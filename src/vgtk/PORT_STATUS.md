@@ -56,6 +56,26 @@ scale owner. Filename 2/3/2/3: attempted cell-padding clip change did
 not improve counts, reverted; remains renderer work. One sidebar icon
 pixel at 2x. No whole-client exactness claim.
 
+### Item 8: paired Thunar owner fixture attribution
+
+Current comp6 vs the location-bin owner capture, exact same frozen
+reference bytes in all four cells, both client and frame. C1/C2/F1/F2:
+
+- Client owner 839/3577/810/3513, live 892/3692/835/3636;
+  delta +53/+115/+25/+123. Candidate changes 74/156/42/153,
+  all in bottom corners, rest 0/0/0/0. New bad pixels 54/118/26/124,
+  resolved 1/3/1/1. Owner and live toolbar, rows and status text
+  allocations and interior paints are identical.
+- Titlebar owner 307/1234/315/1263, live 365/1404/365/1432;
+  delta +58/+170/+50/+169. Raw titlebar changes 58/298/50/169.
+  Route to xfwm frame owner; no titlebar source edits here.
+- Frame total owner 1146/4811/1125/4776, live 1257/5096/1200/5068;
+  delta +111/+285/+75/+292. Client bottom grouping shared with
+  Mousepad item 8b, not another Thunar allocation defect.
+
+Evidence `.parity/comp6-regate/thunar-recount.json` and `recount-thunar.py`.
+The count split is complete; bottom grouping fix remains item 8b.
+
 ## Implemented behavioral slices
 
 - Shared GObject signals/properties, containers and widget controls
