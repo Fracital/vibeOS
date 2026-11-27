@@ -55,6 +55,7 @@ export class GtkTreeView extends GtkWidget {
 	private packedRequests=new Map<GtkTreeViewColumn,Map<number,{minimum:number;natural:number}>>();
 	private requestedColumns: GtkTreeViewColumn[] = [];
 	private readonly body: HTMLTableSectionElement;
+	private readonly emptyFocus:HTMLDivElement;
 	private readonly columns: GtkTreeViewColumn[] = [];
 	private readonly columnSignals = new Map<GtkTreeViewColumn, number>();
 	private model?: GtkTreeStore;
@@ -78,11 +79,13 @@ export class GtkTreeView extends GtkWidget {
 		this.table = document.createElement('table');
 		this.table.style.width = '100%';
 		this.element.style.minWidth = '0';
+		this.element.style.position='relative';
 		this.colgroup = document.createElement('colgroup');
 		this.table.append(this.colgroup);
 		this.allocationObserver = new ResizeObserver(() => {
 			if (!this.requests.length && this.requestedColumns.length) this.measureColumns();
 			this.allocateColumns();
+			this.updateEmptyFocus();
 		});
 		this.allocationObserver.observe(this.element);
 		this.table.style.borderCollapse = 'separate';
@@ -93,6 +96,12 @@ export class GtkTreeView extends GtkWidget {
 		this.body = this.table.createTBody();
 		this.allocationObserver.observe(this.body);
 		this.element.append(this.table);
+		this.emptyFocus=document.createElement('div');
+		this.emptyFocus.dataset.vgtkTreeEmptyFocus='';
+		this.emptyFocus.setAttribute('aria-hidden','true');
+		Object.assign(this.emptyFocus.style,{position:'absolute',left:'0',right:'0',bottom:'0',pointerEvents:'none'});
+		this.element.append(this.emptyFocus);
+		this.element.dataset.vgtkTreeKeyfocus='';
 		this.element.tabIndex = 0;
 		this.element.setAttribute('role', 'treegrid');
 		this.element.classList.add('view');
@@ -106,12 +115,15 @@ export class GtkTreeView extends GtkWidget {
 		this.scrollObserver=new ResizeObserver(()=>this.flushScroll());
 		this.scrollObserver.observe(this.element);
 		this.setModel(this.getProperty<GtkTreeStore | undefined>('model'));
+		this.listen('pointerdown',()=>{delete this.element.dataset.vgtkTreeKeyfocus;});
+		this.listen('focus',()=>{if(this.element.matches(':focus-visible'))this.element.dataset.vgtkTreeKeyfocus='';});
 		this.listen('keydown', event => {
 			const key = event as KeyboardEvent;
 			if (this.editor) return;
 			const rows = [...this.rowNodes.keys()].filter(iter => !this.separator?.(this.model!, iter));
 			const current = rows.findIndex(iter => iter===this.cursor);
 			if (key.key === 'ArrowDown' || key.key === 'ArrowUp') {
+				this.element.dataset.vgtkTreeKeyfocus='';
 				const next = rows[Math.max(0, Math.min(rows.length - 1, current + (key.key === 'ArrowDown' ? 1 : -1)))];
 				if (next && this.model) this.setCursor(this.model.getPath(next),this.focusColumn);
 				key.preventDefault();
@@ -242,7 +254,7 @@ export class GtkTreeView extends GtkWidget {
 		}
 		this.body.replaceChildren();
 		this.rowNodes.clear();
-		if (!model) { this.measureColumns();this.allocateColumns();return; }
+		if (!model) { this.updateEmptyFocus();this.measureColumns();this.allocateColumns();return; }
 		let changed = false;
 		for (const iter of this.selected) if (!model.has(iter)) { this.selected.delete(iter); changed = true; }
 		for (const iter of this.expanded) if (!model.has(iter)) this.expanded.delete(iter);
@@ -407,6 +419,7 @@ export class GtkTreeView extends GtkWidget {
 					const column=columnAtEvent(event);
 					if(!column||this.model!==model||!model.has(iter))return;
 					this.focusColumn=column;this.cursor=iter;this.select(iter, event.ctrlKey || event.metaKey);
+						this.updateSelection();
 					this.emit('cursor-changed');
 					if(this.model===model&&model.has(iter)&&this.getProperty('activate-on-single-click')&&event.detail<=1&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey)
 						this.rowActivated(model.getPath(iter),column);
@@ -425,6 +438,7 @@ export class GtkTreeView extends GtkWidget {
 		this.updateSelection();
 		this.measureColumns();this.allocateColumns();
 		if(this.cursor&&!this.rowNodes.has(this.cursor)){this.cursor=undefined;this.emit('cursor-changed');}
+		this.updateEmptyFocus();
 		this.flushScroll();
 		if (changed) this.emit('selection-changed');
 	}
@@ -743,8 +757,15 @@ export class GtkTreeView extends GtkWidget {
 	private updateSelection(): void {
 		for (const [iter, row] of this.rowNodes) {
 			row.classList.toggle('selected', this.selected.has(iter));
+			row.toggleAttribute('data-vgtk-tree-cursor',iter===this.cursor);
 			row.setAttribute('aria-selected', String(this.selected.has(iter)));
 		}
+	}
+	// gtktreeview.c draw_empty renders the bin-window focus only when
+	// there are no rows. Populated views render it on the keyboard cursor.
+	private updateEmptyFocus():void{
+		this.emptyFocus.hidden=this.rowNodes.size!==0;
+		this.emptyFocus.style.top=(this.head.hidden?0:this.head.offsetHeight)+'px';
 	}
 	private select(iter: TreeIter, toggle: boolean): void {
 		const mode = this.getProperty('selection-mode');
@@ -790,6 +811,7 @@ export class GtkTreeView extends GtkWidget {
 		const iter=this.model?.getIter(path);
 		this.cursor=iter&&this.rowNodes.has(iter)&&!this.separator?.(this.model!,iter)?iter:undefined;
 		if(this.cursor){this.select(this.cursor,false);this.scrollToCell(path,undefined);}
+		this.updateSelection();
 		this.emit('cursor-changed');
 		if(column&&this.columns.includes(column)&&column.getProperty('visible')){
 			this.focusColumn=column;

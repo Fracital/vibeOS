@@ -492,6 +492,22 @@ try {
 	iconFocusView.element.classList.add('backdrop');assert(visibleOutline().every(v=>v==='none'),'backdrop suppresses icon cursor focus');iconFocusView.element.classList.remove('backdrop');
 	iconFocusModel.remove(iconFocusModel.getRows()[1]);await Promise.resolve();assert(visibleOutline().every(v=>v==='none'),'deleted cursor clears focus paint');
 	iconFocusView.destroy();iconFocusModel.dispose();iconFocusStyle.remove();
+	const treeFocusTheme=await new ThemeEngine({readText:async()=>'treeview {outline:1px dashed red;outline-offset:-2px;}',resolveUrl:async p=>p}).compile('/tree-focus.css','tree-focus-fixture');
+	const treeFocusStyle=document.createElement('style');treeFocusStyle.textContent=treeFocusTheme.css;document.head.append(treeFocusStyle);
+	const treeFocusModel=new GtkListStore();treeFocusModel.append(['one']);treeFocusModel.append(['two']);
+	const treeFocusView=new GtkTreeView({visible:true,model:treeFocusModel});treeFocusView.appendColumn(new GtkTreeViewColumn({title:'Name',textColumn:0}));
+	treeFocusView.element.classList.add('tree-focus-fixture');Object.assign(treeFocusView.element.style,{width:'180px',height:'130px'});root.append(treeFocusView.element);
+	await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+	treeFocusView.grabFocus();
+	const binFocus=treeFocusView.element.querySelector('[data-vgtk-tree-empty-focus]');const rowOutlines=()=>[...treeFocusView.element.querySelectorAll('tbody tr')].map(row=>getComputedStyle(row).outlineStyle);
+	assert(binFocus.hidden&&getComputedStyle(treeFocusView.element).outlineStyle==='none'&&rowOutlines().every(x=>x==='none'),'populated tree without cursor paints no viewport or row focus');
+	treeFocusView.setCursor([0]);assert(rowOutlines()[0]==='dashed'&&rowOutlines()[1]==='none','tree keyboard focus paints only cursor row');
+	treeFocusView.element.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));assert(rowOutlines().every(x=>x==='none'),'tree pointer clears key focus');
+	treeFocusView.element.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'ArrowDown'}));assert(rowOutlines()[1]==='dashed'&&rowOutlines()[0]==='none','tree keyboard movement restores focus at new cursor');
+	treeFocusView.element.classList.add('backdrop');assert(rowOutlines().every(x=>x==='none'),'tree backdrop suppresses row focus');treeFocusView.element.classList.remove('backdrop');
+	treeFocusView.setModel(new GtkListStore());await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+	assert(!binFocus.hidden&&getComputedStyle(binFocus).outlineStyle==='dashed'&&binFocus.getBoundingClientRect().top===treeFocusView.element.querySelector('thead').getBoundingClientRect().bottom,'empty tree focus occupies bin below headers');
+	treeFocusView.destroy();treeFocusModel.dispose();treeFocusStyle.remove();
 
 	const scrollModel = new GtkListStore();
 	for(let i=0;i<30;i++)scrollModel.append(['entry '+i]);

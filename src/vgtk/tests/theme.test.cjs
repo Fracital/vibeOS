@@ -78,8 +78,16 @@ test('tool-item CSS margins preserve cascade, shorthand and physical directions'
 test('icon view focus declarations target cursor text rather than viewport',async()=>{
  const engine=new ThemeEngine({readText:async()=> 'iconview {outline:1px dashed red;} button {outline:2px solid blue;}',resolveUrl:async p=>p});
  const result=await engine.compile('/focus.css');
- assert.match(result.css,/\.g-iconview[^{}]*:where\(:not\(\.g-iconview,\.g-iconview > \.g-cell\)\)/);
+ assert.match(result.css,/\.g-iconview[^{}]*:where\(:not\(\.g-treeview,\.g-iconview,\.g-iconview > \.g-cell\)\)/);
  assert.match(result.css,/\.g-iconview:where\(\.g-iconview\[data-vgtk-icon-keyfocus\]:focus-within:not\(\.backdrop,\.backdrop \*\)\) > :where\(\.g-cell\[data-vgtk-icon-cursor\]\) > :where\(\[data-vgtk-icon-focus\]\)/);
+});
+
+test('tree view focus declarations target only empty bin or keyboard cursor row',async()=>{
+ const engine=new ThemeEngine({readText:async()=> 'treeview {outline:1px dashed red;outline-offset:-2px;}',resolveUrl:async p=>p});
+ const result=await engine.compile('/focus.css');
+ assert.match(result.css,/\.g-treeview[^{}]*:where\(:not\(\.g-treeview,\.g-iconview,\.g-iconview > \.g-cell\)\)/);
+ assert.ok(result.css.includes('.g-treeview:where(.g-treeview:focus-visible:not(.backdrop,.backdrop *)) > :where([data-vgtk-tree-empty-focus]:not([hidden]))'));
+ assert.ok(result.css.includes(':where([data-vgtk-tree-keyfocus]) > :where(table) > :where(tbody) > :where(tr[data-vgtk-tree-cursor])'));
 });
 
 test('Cairo high byte alpha for hard black inset shadow, not blurred or colored shadows',async()=>{
