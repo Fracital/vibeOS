@@ -86,6 +86,9 @@ const logicalFocusVisible=':is(:focus-visible,:has(> :where(input.g-entry-text):
 export function translateSelector(selector:string):string {
 	// GTK node names are CSS classes in vgtk. Keep class/id and attribute selectors.
 	return selector.replace(selectorTokens,(_m,lead,name)=>lead+'.g-'+name)
+		// GtkMenuShell selection sets GTK_STATE_FLAG_PRELIGHT. For menu
+		// items owned by a popup, derive it from the shell's selected item.
+		.replace(/\.g-menuitem:hover\b/g,'.g-menuitem:is(:hover:not(:where(.g-menu > .g-menuitem)),[data-vgtk-menu-selected])')
 		.replace(/:selected\b/g,'.selected')
 		.replace(/:checked\b/g,'.checked')
 		.replace(/:indeterminate\b/g,'.inconsistent')

@@ -315,3 +315,26 @@ exact RGBA, full popup viewport union 2209/10991/1610/10075 (previous
 C1/C2/F1/F2. This is actual boot/click capture, not a consecutive-frame
 focus gate. Popup visual/geometry/focus residual remains separate.
 Evidence .parity/resume-0127/panel-release-garcon/comparison-vgtk.json.
+
+## GtkMenuShell popup focus and selection
+
+GTK mouse-popup map leaves the shell focused without selecting the first
+item (gtk_menu_popup_internal); selection drives PRELIGHT, not a DOM focus
+outline (gtk_menu_item_render). Pointer enter/leave, keyboard Down/Up,
+insensitive-item skip, wrap, Right/Left submenu navigation and Escape
+focus restoration covered by shared tests. Theme units 12/12; combined
+allocation + menu smoke 405/405 each Chromium and Firefox; strict TS.
+Private protected panel release 57e1711e + subtree 99a47684 + Garcon and
+both widget overlays: verified actual source before rebuild, leak gate pass.
+Earlier nested git apply skipped paths; rejected captures retained in
+panel-allocation-focus-invalid-skipped-patch, not used for results.
+Real four-cell click-open popup focus/settle/Down/Escape passed: no initial
+selected item or focus outline, consecutive popup RGBA 0/0/0/0,
+Down selects Run Program..., Escape hides popup. Geometry exactly matches
+reference outer (-6,21,185,274), inner (0,26,173,262). Raw viewport-clipped
+popup differences C1/C2/F1/F2 1913/9943/1610/10075 (Garcon-only
+2209/10991/1610/10075), interior 45/126/36/116. All middle rows and
+four separators exact; first and last row 2/4/2/4 each. Remaining border,
+corner and shadow raster differences not claimed fixed. Evidence
+.parity/resume-0127/panel-allocation-focus/{comparison-vgtk.json,
+allocation-focus-evidence.json}, raw captures and immutable manifest.
