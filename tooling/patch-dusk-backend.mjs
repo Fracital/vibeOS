@@ -8,7 +8,7 @@
 // fail closed.
 import { createHash } from 'node:crypto';
 
-export const BACKEND_PATCH_REVISION = 'dusk-injected-persistent-backend-v6-stock-command-dispatch';
+export const BACKEND_PATCH_REVISION = 'dusk-injected-persistent-backend-v7-native-descriptors';
 const expectedSha256 = '20da7079d741ed990b736e0bc4fa5451b6e2af5aeced596a1788008d548020be';
 const original =
 	'  const persistent = ((options == null ? void 0 : options.fs) ?? "tfs") === "memory" ? createMemoryBackend() : await createTfsBackend();';
@@ -63,6 +63,15 @@ export const patchDuskBackend = (source) => {
 		'    this.registerLazyBinary("/bin/python", loadPython);\n    this.setBinaryRuntime("/bin/python", "wasm");\n    this.setBinaryRuntime("/bin/python3", "wasm");');
 	replace('    for (const [name, src] of Object.entries(BUILTIN_BINARIES)) {',
 		'    for (const name of ["/bin/dpm", "/bin/npm", "/bin/pnpm", "/bin/npx", "/bin/dpx"]) this.setBinaryRuntime(name, "wasm");\n    for (const [name, src] of Object.entries(BUILTIN_BINARIES)) {');
+	// Native launchers are data in the synthetic /bin, not JS binary
+	// sources. Keep their read/stat view separate from ProcessManager's
+	// executable source map (which the worker would otherwise evaluate).
+	replace('  registerBinary(name, jsSource) {',
+		'  registerNativeDescriptor(path, source) { if (!/^\\/bin\\/[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(path) || !this.hasBinary(path) || !/^#!vibeos-wasm [A-Za-z0-9][A-Za-z0-9._+-]*\\n$/.test(source)) throw Error("invalid native descriptor"); (this.nativeDescriptors ??= new Map()).set(path, source); }\n  registerBinary(name, jsSource) {');
+	replace('  const fileFor = async (name) => {\n    const src = pm.getBinarySource(name);',
+		'  const fileFor = async (name) => {\n    const descriptor = pm.nativeDescriptors?.get(name);\n    if (descriptor !== void 0) return descriptor;\n    const src = pm.getBinarySource(name);');
+	replace('      if (pm.hasBinary(name)) return staticStat(true, false);',
+		'      if (pm.hasBinary(name)) return {...staticStat(true, false), size: pm.nativeDescriptors?.get(name)?.length ?? 0};');
 	// The memory backend's namespace is synchronous; check and rename in
 	// the same invocation, never across an await in the layout adapter.
 	replace('    rename: async (from, to) => {\n      vfs.rename(from, to);', '    renameNoReplace: async (from, to) => {\n      if (vfs.exists(to)) throw errWithCode("EEXIST: " + to, "EEXIST");\n      if (!vfs.stat(dirname(norm(to))).isDirectory) throw errWithCode("ENOTDIR: " + to, "ENOTDIR");\n      vfs.rename(from, to);\n      emit({ type: "rename", path: to, previousPath: from });\n    },\n    rename: async (from, to) => {\n      vfs.rename(from, to);');

@@ -57,6 +57,10 @@ const SIGKILL = 9;
 // the programs of the session that are not commands: services the session
 // starts itself, and its BusyBox
 const notCommands = new Set(['busybox', 'xfconfd', 'xfce4-notifyd']);
+// Explicit applet publication: keep all existing host shell adapters and
+// userland replacements, and preserve BusyBox's argv[0] dispatch.
+const busyboxLaunchers = ['/bin/busybox', '/bin/stty'] as const;
+const nativeCommandPrograms = new Map<string, string>();
 // shell variables and session settings a native program must not inherit
 // from dsh: the session sets its own
 const privateEnv =
@@ -648,7 +652,7 @@ const nativeEnv = (env: Record<string, string>, cwd: string): Record<string, str
 };
 
 const nativeCommand =
-	(kernel: VibeKernel, name: string) =>
+	(kernel: VibeKernel, name: string, program = name) =>
 	({ args, cwd, env, stdin, stdout, stderr, pid, callerPid, argv0 }: {
 		args: string[]; cwd: string; env: Record<string, string>; stdin: ReadableStream<Uint8Array>;
 		stdout(chunk: Uint8Array): Promise<void>; stderr(chunk: Uint8Array): Promise<void>;
@@ -666,7 +670,7 @@ const nativeCommand =
 			try {
 				const session = await startNativeSession();
 				if (abort.signal.aborted) return 128 + SIGKILL;
-				const options = { executable: name, fixedPid: pid, callerPid, cwd, env: nativeEnv(env, cwd), signal: abort.signal };
+				const options = { executable: program, fixedPid: pid, callerPid, cwd, env: nativeEnv(env, cwd), signal: abort.signal };
 				const shell = toTerminal
 					? [...bridges.values()].find(b => b.duskPid === callerPid && b.pty && !b.nativeEnded) : undefined;
 				if (shell) {
@@ -838,7 +842,7 @@ export const installNativeCommands = (kernel: VibeKernel): Promise<void> => {
 			if (kind === 'host' && manager.hostBinaries.has(target) && !manager.streamingHostBinaries.has(target)) return undefined;
 			const cwd=options.cwd ?? KERNEL_HOME;
 			return port.run(session.pty.spawn.bind(session.pty), [command,...args], {
-				executable:native?name:kind==='host'&&registered?'vibeos-host':command, callerPid, cwd,
+				executable:native?(nativeCommandPrograms.get(name) ?? name):kind==='host'&&registered?'vibeos-host':command, callerPid, cwd,
 				env:kind==='native'?nativeEnv(options.env??{},cwd):options.env,
 			}, job=>onStart(job.pid,job.signal.bind(job))).then(shellExitStatus);
 		});
@@ -895,6 +899,23 @@ export const installNativeCommands = (kernel: VibeKernel): Promise<void> => {
 			runtimeManager(manager).setBinaryRuntime(name, 'wasm');
 			manager.registerAlias('/bin/' + name, name);
 			nativeCommands.add(name);
+		}
+		if (table.busybox) {
+			const { readNativeLaunchers } = await import('./nativeApplications');
+			const descriptors = await readNativeLaunchers(assetUrl(nativeSessionBase), busyboxLaunchers);
+			const registry = manager as typeof manager & { registerNativeDescriptor(path: string, source: string): void };
+			for (const [path, descriptor] of descriptors) {
+				const name = path.slice('/bin/'.length);
+				// Opt-in coreutils stty already owns its aliases; do not
+				// replace it or any genuine registered command.
+				if (manager.hasBinary(path) || manager.hasBinary('/usr/bin/' + name) || manager.hasBinary(name)) continue;
+				manager.registerStreamingHostBinary(name, nativeCommand(kernel, name, 'busybox'));
+				runtimeManager(manager).setBinaryRuntime(name, 'wasm');
+				manager.registerAlias(path, name);
+				registry.registerNativeDescriptor(path, descriptor);
+				nativeCommands.add(name);
+				nativeCommandPrograms.set(name, 'busybox');
+			}
 		}
 		for (const name of ['xfce-open', 'exo-open'])
 			if (!manager.hasBinary(name) && !manager.hasBinary('/bin/' + name)) registerStreaming(manager, name, openCommand(kernel, name));

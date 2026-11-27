@@ -986,3 +986,33 @@ reference has its old prompt and wrong tty output. No normalization.
 Evidence .parity/shell-options/ (raw PTY JSON, native-oracle.json,
 comparison.json, PNGs, losslessly compressed RGBA, unit/build logs).
 Private build removed; 322795404 bytes freed, 7834045 evidence bytes retained.
+
+## 2026-11-27 native composition 2: BusyBox launcher publication
+
+Deployed 5c86bafb C1 native session root image has executable /bin/busybox
+and /bin/stty (22 bytes, mode 0100755, '#!vibeos-wasm busybox' plus LF);
+programKind reports native, native spawnCapture busybox --list succeeds
+and lists stty. Dusk command -v, ls -l and cat report missing; stty size
+and /bin/busybox ls --color=always fail in the shell. The first failing
+boundary is Dusk's synthetic /bin registry, not packed rootfs or WASM.
+Live transcript and independent native probe: .parity/next-composition-2/live-c1.json.
+The frozen packed image has the same descriptors; frozen Dusk likewise
+fails these commands. Do not modify BusyBox objects or rootfs packing.
+
+Publish only the two exact verified root-image descriptor paths to the
+existing host registry and synthetic /bin view; nativeDescriptor data
+is separate from the JS executable source map. Existing stock shell
+adapters and opt-in coreutils stty retain precedence. Both routes use
+the busybox program while preserving invocation argv[0] (stty vs
+busybox); native command names are excluded from host publication to
+avoid replacing their own packed descriptors. Share the existing root
+image reader instead of duplicating downloads. No broad PATH aliases.
+
+Strict desktop TS, exact Bash 5.2.37 oracle 49/49, focused foreground,
+cwd and resolver tests pass. Synthetic /bin tests check exact bytes,
+size, read-only behavior, resolver selection and no JS source. Protected
+build and leak gate pass (8 immutable addresses). Initial C1/F1
+candidate transcript confirms 23 79, actual BusyBox ANSI dir/file output,
+nested stty, exact descriptor read and status 0. Harness compares direct
+native callback LF with shell outer-PTY ONLCR (CRLF); raw pixel evidence
+is always unmasked. Full four-cell results follow after capture.

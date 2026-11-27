@@ -84,3 +84,33 @@ test('Dusk legacy rm/ls adapters win over stock stubs; genuine overrides win ove
  streamingHostBinaries.set('/bin/ls',()=>{});assert.equal(manager.isShellWrapper('/bin/ls'),false);
  hostBinaries.set('/usr/bin/rm',()=>{});assert.deepEqual(await resolveShellExecutable(fs,manager,'rm',cwd,env),{path:'/usr/bin/rm',command:'/usr/bin/rm',args:[]});
 });
+
+// A native descriptor is visible in synthetic /bin but is not JS source.
+// Use the actual staged implementation, not a second filesystem model.
+test('BusyBox native launchers are executable descriptor data, never JS source',async()=>{
+ const {patchDuskBackend}=await import('./patch-dusk-backend.mjs');
+ const vendor=readFileSync(new URL('../node_modules/@nightnetwork/dusk/lib/duskjs.js',import.meta.url),'utf8');
+ const patched=patchDuskBackend(vendor).patched;
+ const method=patched.match(/^  registerNativeDescriptor\(path, source\) \{.*\}$/m)?.[0];
+ const a=patched.indexOf('const buildSyntheticBin ='),b=patched.indexOf('const formatProcStatus =',a);
+ assert.ok(method&&a>=0&&b>a);
+ const {buildSyntheticBin,registerNativeDescriptor}=new Function('norm','staticStat','enotEnt','enotDir','erofs','syntheticByteStubs',patched.slice(a,b)+'\nreturn {buildSyntheticBin,registerNativeDescriptor:({'+method+'}).registerNativeDescriptor};')(
+  s=>s, (isFile,isDirectory)=>({isFile,isDirectory,size:0}),s=>Error('ENOENT '+s),s=>Error('ENOTDIR '+s),s=>Error('EROFS '+s),()=>({}));
+ const registered=new Set(['/bin/busybox','/bin/stty','/bin/ls']);
+ const pm={registerNativeDescriptor,hasBinary:p=>registered.has(p),listBinaries:()=>[...registered],
+  getBinarySource:p=>p==='/bin/ls'?'stock ls':undefined,loadBinarySource:async()=>undefined};
+ const fs=buildSyntheticBin(pm),descriptor='#!vibeos-wasm busybox\n';
+ for(const path of ['/bin/busybox','/bin/stty']){
+  pm.registerNativeDescriptor(path,descriptor);
+  assert.equal(await fs.readFile(path.slice(4)),descriptor);
+  assert.deepEqual(await fs.stat(path.slice(4)),{isFile:true,isDirectory:false,size:22});
+  assert.equal(pm.getBinarySource(path),undefined);
+  assert.equal(await fs.exists(path.slice(4)),true);
+ }
+ assert.equal(await fs.readFile('/ls'),'stock ls');
+ assert.throws(()=>pm.registerNativeDescriptor('/bin/absent',descriptor),/invalid/);
+ assert.throws(()=>pm.registerNativeDescriptor('/bin/ls','bad'),/invalid/);
+ await assert.rejects(fs.writeFile('/busybox','replacement'),/EROFS/);
+ const r={hasBinary:pm.hasBinary,isShellWrapper:p=>p==='/bin/ls'};
+ assert.deepEqual(await resolveShellExecutable({stat:()=>Promise.reject(Object.assign(Error('ENOENT'),{code:'ENOENT'}))},r,'stty','/home/user',{PATH:'/usr/bin:/bin'}),{path:'/bin/stty',command:'/bin/stty',args:[]});
+});
