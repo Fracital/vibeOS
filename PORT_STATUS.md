@@ -1149,3 +1149,53 @@ also remains. W95/emulator all 4 cells pass, all W95 saved-state
 fetches 200/5054779 bytes, no DST modal 75s. All assigned ports free.
 Initial matrix exits A=1 (fixture fixed, retry 0), B=1 (strict terminal
 comparison), C=0. No push/deploy; coordinator to decide acceptance.
+
+## Lazy packed rootfs population (2026-11-27)
+
+Stage 0 follow-up assigned in native-ports.md (2026-11-25 20:47Z).
+Base 3e9b0827, tested source changes only proc-worker.js, private protected
+native asset version c86f14825bed082c. Packed directories are still real
+MEMFS nodes. Packed files and symbolic links reserve directory keys and inode
+IDs in the original insertion order, but allocate their nodes and shared byte
+views on first lookup. Materialization does not change parent timestamps or
+the next unreserved inode ID. The existing write/msync copy-on-write contract
+is retained. No changes to the release dist or other worktrees.
+
+Focused differential tests use the actual staged Emscripten BusyBox MEMFS
+library (fixed clock for exact timestamp comparison). Four new tests pass,
+including all 13,655 packed file stat records in reverse lookup order, listing
+order of all 337 packed directories, inode allocation, rename/unlink/overwrite,
+nonempty directory errors, symlinks/dangling links, open/truncate and write/msync
+isolation. The focused transport/DBus suite plus the new tests is 12/12.
+The differential tests require the staged loader; the full image test also
+requires rootfs.json. They report a skip when those artifacts are absent.
+
+Six alternating per-process population samples using the full packed image:
+13,989 allocated nodes eager, 334 lazy (13,655 file allocations deferred);
+median 165.00 ms eager, 15.53 ms lazy. The 334 excludes the three directories
+already present in the fixture. Browser startup measurements use actual
+kernel=worker and native shell at 1280x800, eight fresh BusyBox true launches
+per build/engine, with the first and warm median (remaining seven) separated:
+
+| Engine | First eager / lazy (ms) | Warm median eager / lazy (ms) |
+| --- | ---: | ---: |
+| Chromium | 174.66 / 125.87 | 139.67 / 61.71 |
+| headed Firefox | 239.36 / 143.20 | 232.32 / 76.62 |
+
+These are spawn-to-exit observations, not isolated launch-only timings or
+a statistically controlled benchmark of every GTK program. All 32 command
+runs exit zero; all four startup sessions actually use the Worker.
+
+Gates: strict TS, raw staging/build, protection/leak and immutable checks
+pass. Only proc-worker.js differs in the raw runtime manifest. Default-off
+desktop exact RGBA C1/C2/F1/F2 = 0/0/0/0 against ref-aefc3ef. Shell 36/36,
+coreutils 4/4, terminal lifecycle 4/4. All 24 terminal states have matching
+geometry and zero raw/client/frame pixel differences against composition 2.
+Frozen terminal prompt frame residuals remain 1395/4886/1394/4885; all six
+states have unchanged frozen counts, and the frozen shell lacks colored ls.
+The strict frozen terminal comparator remains nonzero, not a new regression.
+All 18 serial browser invocations passed. Evidence .parity/lazy-rootfs:
+units.log, focused-all.log, stage-delta.log, build.log, gates.log,
+terminal-delta.json, terminal-frozen.json, summary.json, startup-*.json,
+fixed-manifests.sha256 and raw capture directories. Release and candidate
+manifest checks pass after the gates; assigned ports free. No push/deploy.

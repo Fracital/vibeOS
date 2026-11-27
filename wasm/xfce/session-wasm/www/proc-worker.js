@@ -29,6 +29,112 @@
 // lets the display close the process's streams.
 'use strict';
 
+// Reserve packed entries in eager MEMFS insertion order, but allocate file and
+// link nodes (including the view of the shared bytes) only on first lookup.
+// Directories remain real MEMFS nodes, including for the shared mount setup.
+function populatePackedRoot(FS, rootfs, linkError) {
+	const bytes = new Uint8Array(rootfs.buffer);
+	const parents = new Map();
+	let shared = null;
+	const unshare = (node)=>{
+		if(!node.vibeosShared)return;
+		node.vibeosShared = false;
+		node.contents = node.contents.slice(0, node.usedBytes);
+	};
+	const fileData = (node, start, end)=>{
+		if(shared == null) {
+			const base = node.stream_ops;
+			shared = {
+				...base,
+				write(stream, ...rest) {
+					unshare(stream.node);
+					return base.write(stream, ...rest);
+				},
+				msync(stream, ...rest) {
+					unshare(stream.node);
+					return base.msync(stream, ...rest);
+				}
+			};
+		}
+		node.contents = bytes.subarray(start, end);
+		node.usedBytes = end - start;
+		node.vibeosShared = true;
+		node.stream_ops = shared;
+	};
+	rootfs.index.dirs.forEach(([path, mode])=>{
+		try {
+			FS.mkdir(path, mode);
+		} catch (err) {
+			// it exists (/tmp, /dev, /home)
+		}
+	});
+	const reserve = (path, mode, start, end, target)=>{
+		const slash = path.lastIndexOf('/');
+		const dir = path.slice(0, slash) || '/';
+		const name = path.slice(slash + 1);
+		let state = parents.get(dir);
+		if(!state) {
+			const parent = FS.lookupPath(path, { parent: true }).node;
+			const base = parent.node_ops;
+			const pending = new Map();
+			state = { parent, pending };
+			parents.set(dir, state);
+			// All Emscripten MEMFS lookups first consult the inode hash.
+			// A reserved entry has a directory key but no hash node yet.
+			parent.node_ops = {
+				...base,
+				lookup(node, key) {
+					const entry = pending.get(key);
+					if(!entry)return base.lookup(node, key);
+					const { id, time, mode, start, end, target } = entry;
+					const next = FS.nextInode;
+					const { atime, mtime, ctime } = node;
+					try {
+						// MEMFS.createNode inserts into the hash using this id.
+						// Reserve ids at boot so even reverse lookup order and
+						// later creates have exactly the eager inode numbers.
+						FS.nextInode = id;
+						const child = target === undefined
+							? base.mknod(node, key, (mode & 0o7777) | 0o100000, 0)
+							: base.symlink(node, key, target);
+						if(target === undefined)fileData(child, start, end);
+						child.atime = child.mtime = child.ctime = time;
+						pending.delete(key);
+						return child;
+					} finally {
+						FS.nextInode = next;
+						Object.assign(node, { atime, mtime, ctime });
+					}
+				}
+			};
+		}
+		const { parent, pending } = state;
+		// Preserve the normal FS error for duplicate/invalid names. The
+		// ordinary lookup path materializes an earlier reservation if needed.
+		if(!name || name === '.' || name === '..' || name === '__proto__' ||
+			Object.prototype.hasOwnProperty.call(parent.contents, name)) {
+			if(target === undefined)fileData(FS.create(path, mode), start, end);
+			else FS.symlink(target, path);
+			return;
+		}
+		const time = Date.now();
+		pending.set(name, { id: FS.nextInode++, time, mode, start, end, target });
+		// Keep the actual insertion order (including numeric keys), and let
+		// MEMFS readdir and nonempty directory checks see pending children.
+		// Rename/unlink/mknod go through FS.lookupNode/mayCreate first.
+		parent.contents[name] = null;
+		parent.atime = parent.mtime = parent.ctime = time;
+	};
+	rootfs.index.files.forEach(([path, mode, start, end])=>reserve(path, mode, start, end));
+	rootfs.index.links.forEach(([path, target])=>{
+		try {
+			reserve(path, 0, 0, 0, target);
+		} catch (err) {
+			linkError(path, err);
+		}
+	});
+}
+
 self.onmessage = (e)=>{
 	const { script, factory, pid, ppid, pgid, sid, argv, env, cwd, kfs, rootfs, fds, sigign, pthreadUrl, displayPort, kernelPort, systemBusFds } = e.data;
 	self.onmessage = null;
@@ -370,52 +476,6 @@ self.onmessage = (e)=>{
 	self.onmessage = receive;
 	if(kernelPort)kernelPort.onmessage = receive;
 
-	// the root file system: directories, files as views into the shared
-	// buffer (copied on the first write), symbolic links
-	const populate = (FS)=>{
-		const bytes = new Uint8Array(rootfs.buffer);
-		let shared = null;
-		const unshare = (node)=>{
-			if(!node.vibeosShared)return;
-			node.vibeosShared = false;
-			node.contents = node.contents.slice(0, node.usedBytes);
-		};
-		rootfs.index.dirs.forEach(([path, mode])=>{
-			try {
-				FS.mkdir(path, mode);
-			} catch (err) {
-				// it exists (/tmp, /dev, /home)
-			}
-		});
-		rootfs.index.files.forEach(([path, mode, start, end])=>{
-			const node = FS.create(path, mode);
-			if(shared == null) {
-				const base = node.stream_ops;
-				shared = {
-					...base,
-					write(stream, ...rest) {
-						unshare(stream.node);
-						return base.write(stream, ...rest);
-					},
-					msync(stream, ...rest) {
-						unshare(stream.node);
-						return base.msync(stream, ...rest);
-					}
-				};
-			}
-			node.contents = bytes.subarray(start, end);
-			node.usedBytes = end - start;
-			node.vibeosShared = true;
-			node.stream_ops = shared;
-		});
-		rootfs.index.links.forEach(([path, target])=>{
-			try {
-				FS.symlink(target, path);
-			} catch (err) {
-				kernelPost({ type: 'output', fd: 2, text: `vibeos-proc: cannot link ${path}: ${err}` });
-			}
-		});
-	};
 	const underKfs = (path)=>kfs != null && kfs.mounts.some(([root])=>path === root || path.startsWith(`${root}/`));
 
 	const finish = (code)=>{
@@ -451,7 +511,9 @@ self.onmessage = (e)=>{
 				m.ENV[k] = undefined;
 			});
 			Object.assign(m.ENV, env);
-			if(rootfs)populate(m.FS);
+			if(rootfs)populatePackedRoot(m.FS, rootfs, (path, err)=>{
+				kernelPost({ type: 'output', fd: 2, text: `vibeos-proc: cannot link ${path}: ${err}` });
+			});
 			// the shared file system is mounted when the runtime is up
 			// (vibeos-kfd.js); a working directory in it is entered then
 			if(cwd && underKfs(cwd)) {
