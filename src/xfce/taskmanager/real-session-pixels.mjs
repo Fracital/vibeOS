@@ -23,6 +23,8 @@ const diagnosticFocus=process.env.TASKMANAGER_FOCUS_DIAGNOSTIC==='1';
 assert.ok(!diagnosticFocus||settledFocus,'diagnostic still requires a trusted titlebar click');
 const fixtureMode=variant==='fixture';
 const pinFirstRefresh=process.env.TASKMANAGER_PIN_FIRST_REFRESH==='1';
+const fastSettle=process.env.TASKMANAGER_FAST_SETTLE==='1';
+assert.ok(!fastSettle||settledFocus&&!diagnosticFocus,'fast settle requires the original strict 15s gate');
 assert.ok(!pinFirstRefresh||fixtureMode,'first-refresh pin is fixture-only');
 assert.ok(!pinFirstRefresh||settledFocus&&!diagnosticFocus,'first-refresh pin requires the original strict settle gate');
 // Both apps collect immediately at startup. Use a test-only xfconf interval
@@ -52,6 +54,7 @@ const settingsTrace=process.env.TASKMANAGER_SETTINGS_TRACE==='1';
 await mkdir(out,{recursive:true});
 const provenance={captureProtocol:diagnosticFocus?'focus BODY, not gated':settledFocus?'trusted-titlebar-settled':'diagnostic',frameFocus,identifyOptIn,reference:fixtureMode?'8fc540a WASM task manager and recorded proc fixture; private shared shell':'ref-aefc3ef',variant,site,mode,fixtureSha256:fixtureBytes?hash(fixtureBytes):null,shippingManifestSha256:shippingManifest?hash(shippingManifest):null,nativeBase:mode==='compare'?null:JSON.parse(await readFile(join(site,'native/session.json'),'utf8')).base};
 if(pinFirstRefresh)Object.assign(provenance,{pinFirstRefresh:true,fixtureRefreshRate:pinnedRefreshRate,gtkCursorBlink:false});
+if(fastSettle)Object.assign(provenance,{fastSettle:true,fullFrame:true});
 // Explicit fixture-only source for protected builds. The overlay is validated
 // before serving, and its input hash is recorded independently of the site.
 const fixtureSourcePath=process.env.TASKMANAGER_FIXTURE_KERNEL_SOURCE;
@@ -504,6 +507,55 @@ async function collect(browser,engine,dpr){
 				graphs:[...r.querySelectorAll('.g-drawingarea')].map(e=>({rect:geom(e),width:e.width,height:e.height,title:e.title,paint:e.dataset.xtmRasterizer})),status:r.innerText.split(String.fromCharCode(10)).slice(0,4)};
 		})()`);
 
+		// Fast path: the first member of each disjoint consecutive pair
+		// has full state before capture, the second member gets full state
+		// before acceptance. Fast observations preserve focus/visibility,
+		// frame/content geometry and real surface identity around the pair.
+		// The extra full-state checks must not be put between screenshots.
+		const fastObserve=()=>page.eval(`(()=>{
+			const w=${winQuery},d=document.activeElement;
+			const f={active:!!w?.classList.contains('vo-active'),documentFocus:document.hasFocus(),owner:d?.closest('.vo-window')?.querySelector('.vo-window-title')?.textContent??null,element:d?.className??null,animations:[...document.getAnimations(),...(document.querySelector('iframe.vo-native-session-frame')?.contentDocument?.getAnimations()??[])].filter(a=>a.playState==='running'||a.pending).length};
+			if(!w)return {focus:f,visible:false};
+			const surface=w.querySelector('canvas.vo-gtk-surface')??w.querySelector('.vo-gtk-holder canvas'),root=w.querySelector('[data-native-port="taskmanager"]'),box=surface??root;
+			if(!box)return {focus:f,visible:false};
+			const rect=e=>{const r=e.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height};};
+			const frame=rect(w),content=rect(box),visible=content.width>=100&&content.height>=100&&w.contains(document.elementFromPoint(frame.x+frame.width/2,frame.y+frame.height/2));
+			const caret=root?.querySelector('.vgtk-entry-caret'),input=root?.querySelector('.g-entry-text');
+			return {focus:f,frame,content,visible,wasm:!!surface,native:!!root,backing:surface?[surface.width,surface.height]:null,program:w.dataset.gtkProgram??null,pid:Number(w.dataset.gtkPid??0),observation:root?{time:performance.now(),caret:caret?{hidden:caret.hidden,rect:rect(caret)}:null,input:input?{value:input.value,focused:document.activeElement===input}:null}:null};
+		})()`);
+		const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+		const sameSurface=(a,b)=>a&&b&&a.visible&&b.visible&&['frame','content','wasm','native','backing','program','pid'].every(k=>same(a[k],b[k]));
+		const fullChecks=[];
+		let fastRejection=null;
+		if(fastSettle){
+			let first=null;
+			while(Date.now()-start<15000){
+				const full=first?null:await state(page);
+				const current=await fastObserve();
+				if(!current.visible||!valid(current.focus)){
+					first=null;await pause(150);continue;
+				}
+				if(!first&&!sameSurface(full,current)){
+					fastRejection={reason:'first full-state check rejected',full,current};break;
+				}
+				if(Date.now()-start>=15000)break;
+				const shot=await page.screenshot(),crop=cropPng(shot,current.frame,dpr);
+				attempts++;
+				if(traceSettle)traceFrames.push({index:attempts,elapsedMs:Date.now()-start,frame:current.frame,observation:current.observation,focus:current.focus,pairStart:!first,shot});
+				if(!first){
+					first={current,full,bytes:Buffer.from(crop.data),index:attempts};
+					await pause(150);continue;
+				}
+				if(sameSurface(first.current,current)&&Buffer.compare(first.bytes,crop.data)===0){
+					const final=await state(page),post=await fastObserve();
+					const accepted=sameSurface(final,current)&&sameSurface(post,current)&&valid(post.focus)&&sameSurface(first.full,final)&&Date.now()-start<15000;
+					fullChecks.push({first:first.index,second:attempts,accepted,firstFull:{frame:first.full.frame,content:first.full.content,visible:first.full.visible,wasm:first.full.wasm,native:first.full.native},secondFull:final?{frame:final.frame,content:final.content,visible:final.visible,wasm:final.wasm,native:final.native}:null,postFocus:post.focus});
+					if(!accepted){fastRejection={reason:'matching pair rejected by full-state/postcapture/deadline check',first:first.index,second:attempts};break;}
+					settled=final;png=shot;settle={focus:current.focus,elapsedMs:Date.now()-start,attempts,identicalConsecutiveFrames:true,excludedFromSettle:[],fastSettle:true,acceptedPair:[first.index,attempts],fullChecks};break;
+				}
+				first=null;await pause(150);
+			}
+		}else
 		while(Date.now()-start<(diagnosticFocus?5000:15000)){
 			const f=await focus();
 			if(!valid(f)){prev=null;await pause(150);continue;}
@@ -530,12 +582,12 @@ async function collect(browser,engine,dpr){
 				await writeFile(join(dir,name),encodePng(cropPng(shot,frame.frame,dpr)));
 				metadata.push({...frame,file:name});
 			}
-			await writeFile(join(dir,'frames.json'),JSON.stringify({provenance,engine,dpr,settle,frames:metadata},null,2)+'\n');
+			await writeFile(join(dir,'frames.json'),JSON.stringify({provenance,engine,dpr,settle,fastRejection,fullChecks,frames:metadata},null,2)+'\n');
 		}
 		if(!settle){
 			const failed=await focus();
 			const trace=await page.eval('window.__taskmanagerFocusTrace??[]');
-			await writeFile(join(out,mode+'-'+engine+'-'+dpr+'x-failed-focus.json'),JSON.stringify({provenance,focus:failed,trace,state:await state(page)},null,2)+'\n');
+			await writeFile(join(out,mode+'-'+engine+'-'+dpr+'x-failed-focus.json'),JSON.stringify({provenance,focus:failed,trace,fastRejection,fullChecks,state:await state(page)},null,2)+'\n');
 			if(diagnosticFocus){
 				settled=await state(page);png=await page.screenshot();
 				settle={focus:failed,elapsedMs:Date.now()-start,attempts,identicalConsecutiveFrames:false,gated:false,reason:'toplevel focus or pixel settling failed'};
