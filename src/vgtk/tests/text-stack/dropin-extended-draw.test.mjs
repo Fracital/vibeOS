@@ -101,6 +101,20 @@ if(group==='wrap'){
  }
 }
 
+if(group==='alignment'){
+ for(const direction of [0,1])for(const autoDir of [true,false])for(const alignment of [0,1,2]){
+  for(const value of ['one two three','שלום abc','one two\nthree','שלום\n123\nabc']){
+   add(value,{markup:false,width:110,alignment,autoDir},{direction});
+  }
+ }
+ for(const justifyLastLine of [false,true])for(const width of [72,92.5,120]){
+  for(const value of ['one two three four five','aa bbb c dddd','abcdef','office ffi','one two\nthree four','a b c d','שלום abc xyz']){
+   add(value,{markup:false,width,justify:true,justifyLastLine});
+  }
+ }
+ for(const alignment of [0,1,2])add('one two\nthree',{markup:false,alignment});
+}
+
 try{
  for(const [id,input] of cases.entries()){
   const a=native.createLayout(input.font),b=ts.createLayout(input.font);

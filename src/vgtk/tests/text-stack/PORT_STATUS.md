@@ -1027,3 +1027,19 @@ da320720bd3b67c015930bccdf45bb279950348d46cfc3730d840e585fe8899d.
 
 Reproduce: dropin-extended-draw.test.mjs group wrap; pango-break.test.mjs
 with compiled ts directory and extended native module.
+
+### Alignment, justification and auto direction
+
+LEFT/CENTER/RIGHT include unconstrained widest-line offsets and
+direction-relative alignment against the context base. Auto direction
+propagates the preceding strong paragraph direction into neutral
+paragraphs, and can be disabled to force the context base. Justification
+distributes proportional expandable-space advances, with the native
+pixel-rounding residual, and falls back to grapheme cluster gaps.
+Last-line justification is separate from wrapped-line justification.
+The existing raw layout-options entry supplies both flags and auto-dir.
+
+93/93 raw geometry, 279/279 BGRA each scale (three backdrops), 4396/4396
+original geometry/runs, strict TS and raw bridge contract pass.
+Native oracle da320720bd3b67c015930bccdf45bb279950348d46cfc3730d840e585fe8899d.
+Reproduce with dropin-extended-draw.test.mjs group alignment.
