@@ -440,3 +440,137 @@ Cleanup removed the private overlays and build intermediates (about
 650 MiB); retained 64086016 allocated bytes of artifacts, snapshot/oracle,
 harnesses and evidence. Production artifact and both test-only replay
 binaries remain distinctly located. No frozen source permissions changed.
+
+## Production 3e9b0827 dock-terminal regression (2026-11-27 02:41Z)
+
+True merge 01c9b70c parents ed6dc43e,3e9b0827, no push/deploy.
+Used private physical copy of the existing locally built/deployed
+3e9b0827 site, native asset version 3b96ce8e57c902a7. Production btop
+WASM SHA256 26d2f2ea034ed22682c644500c6a2c53ca7356c3c256b9265b5e57a84f4ca411,
+matches composition 2 record. No live site access or modifications.
+All browsers private Xvfb, serial, assigned HTTP 4660/4661 CDP 9650/9651.
+
+Reproduced in C1 on plain URL with real native dock click (328,576
+on the 800x600 desktop), actual default WASM xfce4-terminal, no
+terminal config override. Dock invokes xfce-open --launch TerminalEmulator
+and xfce4-terminal --working-directory /home/user. Fresh profile
+window 793x513, client 793x483, stty size 24 77. User reported 24 79
+on their profile; both are below upstream minimum. Same frozen
+aefc3ef real dock launch at 800x600 also 77x24. This is not new btop
+geometry. Upstream xfce4-terminal-c99590fe
+terminal/terminal-preferences.c:900-904 misc-default-geometry 80x24.
+btop 1.4.5 btop_draw.cpp:1139,1505 min widths Mem=36, Proc=44;
+btop_tools.cpp:125-148 computes 80x24 from shown boxes. Do not
+change upstream minimum or lie to TIOCGWINSZ. At 800px our fresh
+profile has ~10px character width, even maximize is 78 cols. Terminal
+owner must reconcile actual VTE allocation, font, decorations and
+workarea against upstream geometry and the inherited frozen result.
+
+### Actual default-URL PTY evidence (C1)
+
+Outer PTY 0 fg dsh19, flags iflag16384/oflag4/lflag2608
+(ISIG, ICANON, ECHO cleared), VMIN1; inner PTY1 fg btop21,
+flags 17664/5/35377 (ISIG set, ICANON/ECHO cleared), VMIN0.
+These are correct outer byte channel and upstream btop noncanonical
+mode. btop warning "Width = 77 Height = 24", "Needed ... 80 ... 24".
+Inner input exactly 0x04 before/after q. Outer input stty size CR,
+btop CR, q; q echoed at end of warning. btop stays alive. On real
+maximize outer 77x24 -> 78x27, inner remains 77x24 with unchanged
+warning. Ctrl+C outer 0x03, kernel logs btop[21] killed by signal 15;
+btop disappears and prompt is emitted but NO alternate screen
+restore ESC[?1049l. Do not call that a clean Ctrl+C pass.
+
+### Owner requests (relayed to lil xan before commits)
+
+- native-port-plan: src/dom/nativeKernelFeatures.ts:3-8 and
+  nativeHost.ts:829-847 install generic launchForeground only under
+  native-* opt-in, although btop native binary registration is
+  unconditional at nativeHost.ts:898. Default URL routes to legacy
+  nativeCommand:664-695, separate PTY with initial winsize and
+  stdin reader, not TerminalPtyPort active foreground. Enable the
+  generic foreground ownership path for shipped native interactive
+  commands on default URL; do not enable unrelated experimental
+  features or special-case btop's keys/termios. Keep explicit
+  redirect/pipeline/background semantics. Native VTE bridge
+  :476-529 makes outer raw and registers a TerminalPtyPort already;
+  :600-609 forwards SIGWINCH to the port/shell only. With actual
+  active job, terminalPty.ts:64-80,112-116 forwards real size to
+  job.resize, which drives kernel-tty.mjs:546-555 TIOCSWINSZ and
+  SIGWINCH to child foreground group. In legacy path there is no
+  such active job. NativeHost.ts:687 injects EOF into inner PTY
+  when host stream closes.
+- dsh-readline: jobControl.ts:419-447 uses launchForeground for
+  interactive uncaptured terminal stdin; :448-467 falls through
+  and closes host binary stdin when no worker dispatch owner.
+  Use real active foreground transport for shipped command rather
+  than legacy stream closure. :227-257,259-264 and :818-829
+  must route Ctrl+C to foreground signal or actual PTY ISIG,
+  not abort/force-TERM host job. Restore alternate screen before
+  returning prompt. Preserve interactive and pipeline/redirection
+  behavior; test both default URL and explicit opt-ins.
+- port-terminal-2 (+ WM as necessary): verify initial upstream
+  80x24 geometry preference and actual VTE grid; fresh frozen
+  and deployed local 77x24 at 800x600, earlier frozen 79x24
+  at larger viewport. Fix actual geometry, not stty reporting;
+  coordinate with WM constraint if 80 columns cannot fit.
+  No btop-owned modification to preferences or min dimensions.
+
+### Isolation controls
+
+Same copied deployed site, same real dock, only ?native-kernel=1:
+77x24 initial warning as before. Inner input starts empty (no EOF).
+q exits status0 and emits alternate-screen restoration; prompt
+returns. Relaunch then maximize: both outer and inner 78x27,
+warning redraws actual width78 height27; Ctrl+C exits status0,
+emits second ESC[?1049l and prompt returns. This isolates generic
+foreground routing, not app termios/handlers.
+
+Direct deployed-binary control C1/F1: original 80x24 full UI,
+availability, menu, mouse, resize, q/EOF/restore/PID removal PASS.
+New 77x24 undersize cases independently launch the same program:
+q, actual 0x03 with ISIG, and TIOCSWINSZ resize to 100x30 into
+real process table then q. All three pass in BOTH engines, status0,
+EOF, alternate-screen restoration, PID removal, no browser errors.
+Upstream btop.cpp:165-170 polls q while undersized, :261-269 SIGINT
+handler cleans up, :285 handles SIGWINCH; btop_tools.cpp:67-87,
+:155-178 configures/restores termios. No btop production code
+change is indicated by these bugs. Do not ship an app-specific
+workaround for the shell/terminal owner defects.
+
+Evidence .parity/live-3e9b0827/results/{C1,ref-C1,opt-C1,direct-C1,
+direct-F1} plus logs. C1 original test identified prompt-only
+false pass on Ctrl+C; strict dock gate below requires real restoration.
+First F1 harness attempt hit xdotool literal-space error, corrected
+to keysym space before final matrix.
+
+### Real dock baseline (all four cells)
+
+The default-URL 3e9b0827 local release assets were copied privately;
+no production writes or remote live browser. C1/C2/F1/F2 at 800x600
+all reproduce 77x24, the upstream 80x24 minimum warning, q stuck,
+outer maximize to 78x27 with inner size unchanged, and Ctrl+C
+without alternate-screen restoration. F1's corrected trusted BiDi
+input retry records SIGINT then SIGTERM 0.76ms later. Both outer
+and inner termios are already correct. Frozen aefc3ef at identical
+viewport is 77x24; larger frozen reference is 79x24. The upstream
+terminal preference is 80x24, not a promise of the allocated grid.
+No geometry fudge or change of minimum is justified in btop.
+
+Added smoke-btop-terminal.mjs, real dock click and trusted keyboard,
+actual stty size, live inner/outer PTYs and signal events, fresh output
+on resize, alternate-screen restore and child removal, and a second
+shell command after each quit. Default test requires 80x24 and actual
+process-table output, so an inherited undersize grid is a genuine
+failure. BTOP_EXPECT_UNDERSIZE=1 with BTOP_EXPECT_GRID provides a
+separate constrained-viewport control, not a waiver of that gate.
+Use BTOP_SITE, BTOP_TEST_OUTPUT, BTOP_VIEWPORT_WIDTH/HEIGHT, ENGINE,
+DPR, DEBUG_PORT and HTTP_PORT under private Xvfb; never opt in a
+feature for a default-route release test. BTOP_REFERENCE=1 only
+captures reference terminal geometry (frozen ref has no btop).
+
+Neighbor c1d5ff23 fixes foreground dispatch on default URL. Its
+private candidate at 800x600 passes q and fresh shell command,
+resize to actual 78x27 and child SIGWINCH in C1/F1, but Ctrl+C
+following undersize resize sometimes stalls despite child SIGINT.
+A second, app-owned issue is isolated below. Both candidate 1024x768
+runs failed native desktop boot before btop, not btop test results.
