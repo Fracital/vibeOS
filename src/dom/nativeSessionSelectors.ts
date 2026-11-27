@@ -3,4 +3,5 @@
 export function forwardGlobalNativeSelectors(pageQuery:URLSearchParams,sessionQuery:URLSearchParams):void{
 	const text=pageQuery.get('vgtk-text');
 	if(text==='js'||text==='wasm')sessionQuery.set('vgtk-text',text);
+	if(pageQuery.get('native-button-paint')==='1')sessionQuery.set('native-button-paint','1');
 }

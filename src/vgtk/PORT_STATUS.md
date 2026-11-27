@@ -8476,6 +8476,9 @@ Total mechanically identified definitions: 7700. All not done.
 - Read-only terminal trace at registered-1711/.parity/spacing-trace/chromium-1-candidate.json identifies absence of the wildcard scrollbar-spacing CSS rule. Its source 88279232 predates the translator already in 850e40f4/a8e483fe. Merged staged Adwaita process-scope fixture (.parity/terminal-scope-spacing/run.log): computed spacing 0px, column gap 0px, no overlay indicator DOM, VTE-sized child width 798 and bar width 15; exact settled scrollbar crop C1/F1 0/6705, C2/F2 0/26820. Added isolated compiler regression for wildcard zero and explicit nonzero rule. The actual terminal build must compose the updated GTK tree; no app-side hardcoding.
 - Desktop wallpaper/saturation: existing fb43325d shared pixops oracle remains green. Desktop owner backdrop CSS background-size still requires adoption of those routines, routed via coordinator.
 
+### Renderer F2 logout baseline investigation (2026-11-26)
+
+- The earlier 34272 differing pixels in the F2 logout reference comparison were not reproduced. Five independent recaptures (Stage 5 lazy loader with peer, original direct WASM loader with peer, exact pre-seam 2129bf01, Stage 5 without peer, and pre-seam with original uninstrumented harness) all have 34310 differences and identical candidate crop SHA-256 0c06afe1f8821f2812b2d75959f59769ab1d789ce5e29ed7da8eecd109198b38. Geometry matches exactly. The earlier crop's 1065-pixel difference is a one-logical-pixel horizontal Cancel label translation; current JS/WASM crops are identical. The loader hypothesis is negative, and the earlier baseline is not reproducible; no layout or loader correction justified. Evidence .parity/vgtk-render/f2-loader/.
 ### 2026-11-26 follow-up: menu image and opt-in client paint
 
 - 171a7b2d: GtkImageMenuItem installs an optional image gadget with distinct resolved file/GIcon and themed ICON_NAME source kinds. Explicit worker symbolic metadata is retained. URL-only PNG force-size unit and menu smoke pass, 314 checks in each browser.
@@ -8737,3 +8740,29 @@ GTK gtkentry.c icon sensitivity/activatable setters and icon gadget event handli
 ### 2026-11-27: Thunar packed sidebar residual ownership
 - Existing packed renderer fix 2f2bf270 uses integer GDK alpha at native PNG size. Same fresh settled four-cell gate above: entire sidebar [0,67,171,480) differs 17/32/15/31; bottom-left corner alone 17/31/15/30 (route rounded window-corner raster to xfwm-parity/vgtk-render). Packed cell region [0,68,170,346) differs 0/1/0/1. No other sidebar pixels differ. Both 2x cells have the identical single pixel at physical (68,204), logical (34,102), frozen 6e4272ff and candidate 6e4373ff.
 - Independent native GTK3 3.24.49/GdkPixbuf 2.42.12/Cairo 1.18.4 C oracle: extract exact guest Tango /usr/share/icons/Tango/48x48/actions/go-home.png from retained rootfs, SHA256 a470b2ad6e6927a617d3aca1bacdcb820e7b056b0d3bf51ee12b7d514b40ceb9; gdk_cairo_set_source_pixbuf/cairo_paint over actual selected background (53,132,228). Compare the 48x48 output to captured icon at physical (32,192), no scaling. Both current DPR2 candidates match native GDK 2304/2304; both frozen images differ by exactly that one pixel. The same was true in prior owner captures. Route remaining frozen single-pixel discrepancy to vgtk-render/reference investigation (native/browser/wasm library or source discrepancy; exact cause not established), not shared cell allocation; no pixel-specific offset, tolerance or alternate rounding introduced. Full frozen packed-sidebar parity remains 0/1/0/1, not asserted exact. Evidence .parity/broadway-review-0256/{sidebar-current-gdk-proof.json,sidebar-gdk.c,sidebar-gdk-composite.png,guest-go-home.png,thunar-main-current.json}.
+### Finished TypeScript text stack opt-in application gate (2026-11-27)
+
+- 4544707f protected build, default-off desktop C1/C2/F1/F2 exact. Actual registered Logout with vgtk-text=js versus default WASM Pango has byte-identical native window PNGs in all four cells, selector forwarded, equal geometry. Both against frozen aefc3ef: 14645/56794/8830/34310 differing pixels. Log Out and Cancel still fall back on their zero-blur CSS text shadows; Restart and Shut Down use transparent Cairo. No full application parity or default activation claim. Evidence .parity/vgtk-render/57e-site/finished-{js,wasm}/.
+
+### Zero-blur GTK text shadows (2026-11-27)
+
+- gtkcssshadowvalue.c no-blur path uses the same Pango glyph layout at the shadow offset before foreground. Noninteractive plain text now draws these layers in reverse CSS order in one premultiplied destination; blurred/markup shadows retain fallback. Ink clip includes shadow overhang; allocation is unchanged. CSS shadow is suppressed only while rasterized, restored on fallback. Strict TS and three focused units passed.
+- Registered Logout on 4544707f composition: previously fallback Cancel and Log Out now use Cairo in all four cells. Frozen whole-dialog differences 14645/56794/8830/34310 -> 14460/56121/8679/33546; Cancel crop 587/2290/372/1151 -> 553/2115/343/919; Log Out crop 583/2251/358/1051 -> 436/1767/246/555. Geometry exact. Gradient-backed transparent glyph compositing and the Cancel origin remain residuals, not a full parity claim. Evidence .parity/vgtk-render/57e-site/cancel-shadow/.
+
+### 2026-11-27: panel pager and separator Cairo paint
+
+- Constant opaque linear-image text backdrops use a solid Cairo destination
+  only in a proven interior rectangle or a uniform crop of the actual
+  button raster. Nonuniform images and unsupported clips keep transparent
+  paint. GTK render_line uses the Cairo square cap, 1px width and half-pixel
+  offsets on the same surface as the known backdrop.
+- Focused units 4/4; strict TS and protected build, eight immutable addresses.
+  Private panel composition uses c1a57cf7 alignment, native-button-paint=1,
+  and a separator caller adapter (panel owner to wire). Against frozen
+  panel-57e reference C1/C2/F1/F2: pager 202/510/338/728 -> 0/0/0/0,
+  dock 8/8/8/8 -> 0/0/0/0, Applications/actions/icon all 0/0/0/0.
+  Button-only control removed all outer pager pixels, leaving text
+  165/416/290/631. Evidence .parity/vgtk-render/panel-regate/{button-probe,renderer-1}/regions.json.
+- No panel or alignment source committed on this branch. Panel owner must
+  adopt gtkRenderLine/paintGtkCairoDrawing and enable the existing supported
+  Cairo button paint path for the panel parity composition.

@@ -107,3 +107,15 @@ EMSCRIPTEN_KEEPALIVE int vgtk_test_gtk_outset(int w,int h,double scale,const dou
  for(int j=0;j<h;j++)memcpy(out+j*w,cairo_image_surface_get_data(s)+j*stride,w*4);
  int ok=cairo_status(cr)==CAIRO_STATUS_SUCCESS;cairo_destroy(cr);cairo_surface_destroy(s);return ok;
 }
+
+EMSCRIPTEN_KEEPALIVE int vgtk_test_gtk_button_box(int w,int h,double scale,int margin,const double *v,uint32_t *out){
+ cairo_surface_t *s=cairo_image_surface_create(CAIRO_FORMAT_ARGB32,w,h);
+ cairo_surface_set_device_scale(s,scale,scale);cairo_t *cr=cairo_create(s);
+ color(cr,v+32);cairo_paint(cr);Box b={margin,margin,w/scale-2*margin,h/scale-2*margin,{{0}}};
+ memcpy(b.r,v,8*sizeof(double));
+ outset(cr,b,v[57],v[55],v[56],v[58],v+59);
+ paint_button(cr,b,v);
+ cairo_surface_flush(s);int stride=cairo_image_surface_get_stride(s);
+ for(int j=0;j<h;j++)memcpy(out+j*w,cairo_image_surface_get_data(s)+j*stride,w*4);
+ int ok=cairo_status(cr)==CAIRO_STATUS_SUCCESS;cairo_destroy(cr);cairo_surface_destroy(s);return ok;
+}

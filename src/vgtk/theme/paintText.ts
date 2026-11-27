@@ -4,6 +4,8 @@
 import {getGuestPageText,type GuestPageText} from './guestText';
 import {parseFontDescription} from './fontDescription';
 import {pangoEllipsizedMinimum} from './fontMetrics';
+import {parseGtkLinearImage,splitCssList} from './gtkLinearImage';
+import {gtkButtonSolidRegion} from './gtkButtonDomPaint';
 import {publishClientRaster,needsClientRaster} from './clientPaintProducer';
 import type {PangoTextLayout,TextColor,TextFontOptions,TextLayoutOptions,TextLayoutMetrics,TextCursorPositions} from './textRasterizer';
 
@@ -50,6 +52,7 @@ export function iconCellTextOptions(properties:IconCellTextProperties):PangoPain
 		xalign:xalign??0.5,yalign:yalign??0.5,
 	};
 }
+export interface PangoTextShadow {x:number;y:number;color:TextColor}
 export interface PangoTextSurface {
 	width:number;
 	height:number;
@@ -60,11 +63,12 @@ export interface PangoTextSurface {
 	// Opaque backdrop may be supplied when the text region is known to
 	// contain one solid color. Cairo then blends directly into that color.
 	backdrop?:TextColor;
+	shadows?:readonly PangoTextShadow[];
 }
 const clamp=(value:number)=>Math.max(0,Math.min(1,value));
 const bytes=(color:TextColor)=>[Math.round(color.blue*color.alpha*255),Math.round(color.green*color.alpha*255),Math.round(color.red*color.alpha*255),Math.round(color.alpha*255)];
 export function rasterizePangoText(layout:PangoTextLayout,surface:PangoTextSurface,raw?:(pixels:Uint8Array)=>void):ImageData{
-	const {width,height,scale,x,y,color,backdrop}=surface;
+	const {width,height,scale,x,y,color,backdrop,shadows}=surface;
 	const w=Math.round(width*scale),h=Math.round(height*scale);
 	if(w<=0||h<=0||!Number.isSafeInteger(w*h)||w*h>16777216)throw RangeError('Invalid Pango text surface');
 	const pixels=new Uint8Array(w*h*4);
@@ -72,7 +76,9 @@ export function rasterizePangoText(layout:PangoTextLayout,surface:PangoTextSurfa
 		const bg=bytes(backdrop);
 		for(let i=0;i<pixels.length;i+=4)pixels.set(bg,i);
 	}
-	layout.draw({pixels,width:w,height:h,stride:w*4,scale},x,y,color);
+	const target={pixels,width:w,height:h,stride:w*4,scale};
+	for(const shadow of [...(shadows??[])].reverse())layout.draw(target,x+shadow.x,y+shadow.y,shadow.color);
+	layout.draw(target,x,y,color);
 	raw?.(pixels);
 	// Cairo ARGB32 on wasm32 is premultiplied BGRA. ImageData accepts
 	// straight RGBA. For opaque surfaces no unpremultiplication occurs.
@@ -106,14 +112,68 @@ export function cssColor(value:string):TextColor|undefined{
 	if(![...rgb,alpha].every(Number.isFinite))return;
 	return {red:clamp(rgb[0]),green:clamp(rgb[1]),blue:clamp(rgb[2]),alpha:clamp(alpha)};
 }
-function solidBackdrop(node:HTMLElement,region?:{left:number;top:number;right:number;bottom:number}):TextColor|undefined{
+// GTK's no-blur shadow path paints the same layout at the CSS offset.
+export function parsePangoTextShadows(value:string):PangoTextShadow[]|undefined{
+ if(value==='none')return [];
+ const parts=splitCssList(value);if(!parts.length)return;
+ const shadows:PangoTextShadow[]=[];
+ for(const part of parts){
+  const c=/rgba?\([^)]*\)/.exec(part)?.[0],color=c&&cssColor(c);
+  if(!color)return;
+  const offsets=part.replace(c!,'').trim().split(/\s+/);
+  if(offsets.length<2||offsets.length>3||offsets.some(v=>!/^[-+]?(?:\d+(?:\.\d*)?|\.\d+)px$/.test(v)))return;
+  const [x,y,blur=0]=offsets.map(parseFloat);
+  if(!Number.isFinite(x+y)||blur!==0)return;
+  if(color.alpha>0)shadows.push({x,y,color});
+ }
+ return shadows;
+}
+type PaintRegion={left:number;top:number;right:number;bottom:number};
+// GTK themes express some solid gadget fills as a two-stop linear image.
+// A constant opaque image is equivalent to a solid surface only away from
+// its clipped edges. Reject other images, shadows and ambiguous CSS boxes.
+export function constantLinearBackdrop(image:string):TextColor|undefined{
+ const gradient=parseGtkLinearImage(image);
+ if(!gradient||gradient.repeating)return;
+ const [first,...rest]=gradient.stops;
+ const [red,green,blue,alpha]=first.color;
+ if(alpha!==1||!rest.every(s=>s.color.every((v,i)=>v===first.color[i])))return;
+ return {red,green,blue,alpha};
+}
+function imageInterior(style:CSSStyleDeclaration,rect:DOMRect,region:PaintRegion):boolean{
+ if(style.boxShadow!=='none'||!['border-box','padding-box'].includes(style.backgroundClip)||
+ !['border-box','padding-box'].includes(style.backgroundOrigin)||!['auto','auto auto'].includes(style.backgroundSize)||
+ !['0% 0%','0px 0px'].includes(style.backgroundPosition))return false;
+ const px=(s:string)=>/^\d+(?:\.\d+)?px$/.test(s)?parseFloat(s):NaN;
+ const [t,r,b,l]=[style.borderTopWidth,style.borderRightWidth,style.borderBottomWidth,style.borderLeftWidth].map(px);
+ if(![t,r,b,l].every(Number.isFinite))return false;
+ const inner={left:rect.left+l,top:rect.top+t,right:rect.right-r,bottom:rect.bottom-b};
+ if(region.left<inner.left||region.top<inner.top||region.right>inner.right||region.bottom>inner.bottom)return false;
+ const corners=[style.borderTopLeftRadius,style.borderTopRightRadius,style.borderBottomRightRadius,style.borderBottomLeftRadius];
+ for(let i=0;i<4;i++){
+  const [x,y=x]=corners[i].split(' ').map(px);
+  if(!Number.isFinite(x)||!Number.isFinite(y))return false;
+  const left=i===0||i===3,top=i<2;
+  // Excluding the entire corner bounding box is conservative even when
+  // GTK shrinks radii to fit the allocation.
+  if((left?region.left<rect.left+x:region.right>rect.right-x)&&
+     (top?region.top<rect.top+y:region.bottom>rect.bottom-y))return false;
+ }
+ return true;
+}
+function solidBackdrop(node:HTMLElement,region:PaintRegion,expanded:boolean):TextColor|undefined{
 	for(let current:HTMLElement|null=node;current;current=current.parentElement){
 		const style=getComputedStyle(current);
-		if(style.backgroundImage!=='none'||style.mixBlendMode!=='normal'||style.filter!=='none')return;
+		if(style.mixBlendMode!=='normal'||style.filter!=='none')return;
+  if(style.backgroundImage!=='none'){
+   const color=constantLinearBackdrop(style.backgroundImage);
+   return color&&style.opacity==='1'&&(imageInterior(style,current.getBoundingClientRect(),region)||
+    gtkButtonSolidRegion(current,region,[color.red,color.green,color.blue,color.alpha]))?color:undefined;
+  }
 		const color=cssColor(style.backgroundColor);
 		if(!color||color.alpha===0)continue;
 		if(color.alpha!==1)return;
-		if(region){
+		if(expanded){
 			const rect=current.getBoundingClientRect();
 			if(region.left<rect.left||region.top<rect.top||region.right>rect.right||region.bottom>rect.bottom)return;
 		}
@@ -214,9 +274,13 @@ class TextPainter{
 	private readonly resize:ResizeObserver;
 	constructor(private readonly doc:Document){
 		this.resize=new ResizeObserver(()=>this.schedule());
+		const shadowStyle=doc.createElement('style');
+		shadowStyle.textContent='[data-vgtk-pango-shadow]{text-shadow:none!important}';
+		doc.head.append(shadowStyle);
 		const observer=new MutationObserver(()=>this.schedule());
 		observer.observe(doc.documentElement,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['class','style','hidden','aria-disabled','aria-selected','data-vgtk-inactive']});
 		for(const event of ['focusin','focusout','pointerover','pointerout','resize'])doc.defaultView?.addEventListener(event,()=>this.schedule(),true);
+  doc.addEventListener('vgtk:button-raster',()=>this.schedule());
 	}
 	schedule():void{
 		if(this.pending)return;
@@ -250,7 +314,10 @@ class TextPainter{
 		if(!node.getClientRects().length)return;
 		const value=entry.options.markupText??node.textContent??'';
 		if(!value){restore(node,entry);return;}
-		const style=getComputedStyle(node);
+		const hadShadow=node.hasAttribute('data-vgtk-pango-shadow');
+		if(hadShadow)node.removeAttribute('data-vgtk-pango-shadow');
+		const style=getComputedStyle(node),shadowValue=style.textShadow;
+		if(hadShadow)node.setAttribute('data-vgtk-pango-shadow','');
 		const color=cssColor(style.color);
 		// Registration is for non-selectable text only. The browser may
 		// inherit user-select:text from the desktop window content; that
@@ -265,7 +332,8 @@ class TextPainter{
 		const horizontal=px('padding-left')+px('padding-right');
 		const vertical=px('padding-top')+px('padding-bottom');
 		applyNaturalSize(node,entry,layout,value);
-		if(!color||style.textShadow!=='none'||style.transform!=='none'){
+		const shadows=shadowValue==='none'?[]:!entry.options.markup?parsePangoTextShadows(shadowValue):undefined;
+		if(!color||!shadows||style.transform!=='none'){
 			restore(node,entry,true);if(node.dataset.vgtkPangoPaint!=='fallback')node.dataset.vgtkPangoPaint='fallback';return;
 		}
 		// Use the actual allocation. GtkLabel and GtkCellRendererText
@@ -277,19 +345,24 @@ class TextPainter{
 		const scale=this.doc.defaultView?.devicePixelRatio??1;
 		const x=Math.floor(Math.max(0,width-metrics.logical.width)*clamp(options.direction===1?1-xalign:xalign))-metrics.logical.x;
 		const y=Math.floor(Math.max(0,height-metrics.logical.height)*clamp(yalign))-metrics.logical.y;
-		const bounds=entry.options.inkOverhang&&style.overflowX==='visible'&&style.overflowY==='visible'
+		let bounds=entry.options.inkOverhang&&style.overflowX==='visible'&&style.overflowY==='visible'
 			?pangoInkSurface(width,height,x,y,metrics.ink):{left:0,top:0,width,height};
+		if(shadows.length&&metrics.ink.width>0&&metrics.ink.height>0&&style.overflowX==='visible'&&style.overflowY==='visible'){
+   const ink=metrics.ink,l=Math.min(bounds.left,...shadows.map(s=>Math.floor(x+ink.x+s.x))),t=Math.min(bounds.top,...shadows.map(s=>Math.floor(y+ink.y+s.y)));
+   const r=Math.max(bounds.left+bounds.width,...shadows.map(s=>Math.ceil(x+ink.x+ink.width+s.x))),b=Math.max(bounds.top+bounds.height,...shadows.map(s=>Math.ceil(y+ink.y+ink.height+s.y)));
+   bounds={left:l,top:t,width:r-l,height:b-t};
+  }
 		const expanded=bounds.left!==0||bounds.top!==0||bounds.width!==width||bounds.height!==height;
 		const left=px('padding-left')+bounds.left,top=px('padding-top')+bounds.top;
 		const rect=node.getBoundingClientRect();
 		const screenLeft=rect.left+px('border-left-width')+left,screenTop=rect.top+px('border-top-width')+top;
 		// Keep opaque Cairo composition only if the expanded ink lies
 		// entirely within the solid backdrop's rectangle.
-		const background=solidBackdrop(node,expanded?{left:screenLeft,top:screenTop,right:screenLeft+bounds.width,bottom:screenTop+bounds.height}:undefined);
-		const key=JSON.stringify([value,fontKey,entry.options,width,height,scale,color,background,xalign,yalign,bounds,left,top]);
+			const background=solidBackdrop(node,{left:screenLeft,top:screenTop,right:screenLeft+bounds.width,bottom:screenTop+bounds.height},expanded);
+		const key=JSON.stringify([value,fontKey,entry.options,width,height,scale,color,background,shadowValue,shadows,xalign,yalign,bounds,left,top]);
 		if(entry.key===key&&entry.canvas?.parentElement===node)return;
 		let raw:Uint8Array|undefined;
-		const image=rasterizePangoText(layout,{width:bounds.width,height:bounds.height,scale,x:x-bounds.left,y:y-bounds.top,color,backdrop:background},needsClientRaster(node)?pixels=>{raw=pixels;}:undefined);
+		const image=rasterizePangoText(layout,{width:bounds.width,height:bounds.height,scale,x:x-bounds.left,y:y-bounds.top,color,backdrop:background,shadows},needsClientRaster(node)?pixels=>{raw=pixels;}:undefined);
 		let canvas=entry.canvas;
 		if(!canvas){
 			canvas=this.doc.createElement('canvas');
@@ -307,6 +380,7 @@ class TextPainter{
 		if(style.position==='static')node.style.position='relative';
 		node.style.setProperty('-webkit-text-fill-color','transparent');
 		node.style.userSelect='none';
+		node.toggleAttribute('data-vgtk-pango-shadow',shadowValue!=='none');
 		node.dataset.vgtkPangoPaint=background?'cairo-solid':'cairo-transparent';
 		entry.key=key;
 	}
@@ -333,7 +407,7 @@ export function refreshPangoNaturalSize(root:HTMLElement):void{
 	}
 }
 function restore(node:HTMLElement,entry:Registration,preserveRequisition=false):void{
-	entry.canvas?.remove();entry.canvas=undefined;entry.key=undefined;
+	entry.canvas?.remove();entry.canvas=undefined;entry.key=undefined;node.removeAttribute('data-vgtk-pango-shadow');
 	if(!preserveRequisition&&entry.sourceWidth!==undefined&&node.style.width!==entry.sourceWidth)node.style.width=entry.sourceWidth;
 	if(entry.sourcePosition!==undefined&&node.style.position!==entry.sourcePosition)node.style.position=entry.sourcePosition;
 	if(!preserveRequisition&&entry.sourceHeight!==undefined&&node.style.height!==entry.sourceHeight)node.style.height=entry.sourceHeight;

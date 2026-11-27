@@ -29,6 +29,7 @@ import {desktopParentAllocation} from './transientPlacement';
 import {applyThemeScope,defaultThemeScope} from '../theme/scope';
 import type {LiveThemeSnapshot} from '../theme/liveTheme';
 import {cairoBackendFromSearch} from '../theme/cairoRasterizer';
+import {selectGuestTextModule,type TsGuestTextProvider} from '../theme/guestTextBackend';
 import {prepareGuestPageText,installGuestPageText,type GuestPageText,type GuestTextRead,type TextModule} from '../theme/guestText';
 import type {SessionAction,SessionActions} from './types';
 import {LogoutKeyboardGrabs,captureRootBacking,nativeWindowHints,type LogoutKeyboardProvider,type LogoutGrabTarget} from './logoutHost';
@@ -63,6 +64,8 @@ function attachOptInClientPaint(win:DesktopWindow,root:HTMLElement):(()=>void)|u
 // Optional only for older builds before the shared clipboard landed.
 const clipboardPages=import.meta.glob('../../dom/clipboardPage.ts',{eager:true}) as Record<string,{clipboardPage:SharedClipboardPage}>;
 const clipboardStores=import.meta.glob('../../dom/clipboardStore.ts',{eager:true}) as Record<string,SharedClipboardStoreModule>;
+// The peer implementation is composed independently; no default-path import.
+const tsGuestTextModules=import.meta.glob<TsGuestTextProvider>('../theme/textRasterizerTs.ts');
 const sessionActionModules=import.meta.glob('../../xfce/session/session-actions.page.ts') as Record<string,()=>Promise<{virtualSessionActions():SessionActions;attachSessionActions(invoke:(argv:readonly string[])=>Promise<void>):()=>void}>>;
 
 interface View {
@@ -269,14 +272,23 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		if(!textLoad){
 			const options=snapshot.textFontOptions,fs=guestTextFs,env=bridge.env;
 			textLoad=(async()=>{
-				const url=new URL('native-text-rasterizer.mjs',base).href;
-				const asset=await fetch(url,{method:'HEAD'});
-				if(asset.status===404)return undefined; // old stages: renderer capability absent
-				if(!asset.ok)throw Error('Guest text rasterizer HTTP '+asset.status);
-				const {default:create}=await import(/* @vite-ignore */url) as {default:(options?:unknown)=>Promise<TextModule>};
-				const service=await prepareGuestPageText(await create(),fs,env,options,cairoBackendFromSearch(search));
+				const module=await selectGuestTextModule(search,async()=>{
+					const url=new URL('native-text-rasterizer.mjs',base).href;
+					const asset=await fetch(url,{method:'HEAD'});
+					if(asset.status===404)return undefined; // old stages: renderer capability absent
+					if(!asset.ok)throw Error('Guest text rasterizer HTTP '+asset.status);
+					const {default:create}=await import(/* @vite-ignore */url) as {default:(options?:unknown)=>Promise<TextModule>};
+					return create();
+				},tsGuestTextModules['../theme/textRasterizerTs.ts'],env);
+				if(!module)return undefined;
+				const service=await prepareGuestPageText(module,fs,env,options,cairoBackendFromSearch(search));
 				if(dead){service.dispose();return undefined;}
-				textService=service;releaseText=installGuestPageText(service);return service;
+				textService=service;releaseText=installGuestPageText(service);
+				if(new URLSearchParams(search).get('native-button-paint')==='1'){
+					const {installGtkButtonDomPaint}=await import('../theme/gtkButtonDomPaint');
+					if(!dead)cleanups.push(installGtkButtonDomPaint(document));
+				}
+				return service;
 			})();
 		}
 		return textLoad;
