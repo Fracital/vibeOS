@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createGuestWispCounters} from '../../../../src/dom/guestNetworkCounters.ts';
+import {createGuestWispCounters,guestNetworkSnapshot,installGuestWispFactory} from '../../../../src/dom/guestNetworkCounters.ts';
 import {ProcFs} from '../www/kernel-proc.mjs';
 class Socket extends EventTarget {
 	static OPEN=1;
@@ -48,4 +48,30 @@ test('procfs virtual interface availability, absent until provider and flag',()=
 		assert.equal(fs.procAvailable('/sys/class/net/wisp0/address',null),false);
 		snapshot=null;assert.equal(fs.procAvailable('/proc/net/dev',null),false);
 	}finally{fs.close();off.close();}
+});
+
+test('default guest network reports absent until transport is instrumented; exact zero opts out',()=>{
+	const oldLocation=Object.getOwnPropertyDescriptor(globalThis,'location');
+	const oldSocket=Object.getOwnPropertyDescriptor(globalThis,'WebSocket');
+	const location={search:''};
+	Object.defineProperty(globalThis,'location',{value:location,configurable:true});
+	Object.defineProperty(globalThis,'WebSocket',{value:Socket,configurable:true});
+	try{
+		assert.equal(guestNetworkSnapshot(),null);
+		location.search='?kernel-counters=0';
+		let Factory;
+		const transport={setGuestWebSocketFactory:factory=>{Factory=factory;}};
+		installGuestWispFactory(transport);
+		assert.equal(Factory,undefined);assert.equal(guestNetworkSnapshot(),null);
+		location.search='';
+		installGuestWispFactory(transport);
+		assert.deepEqual(guestNetworkSnapshot(),{rxBytes:0,txBytes:0,rxPackets:0,txPackets:0,operstate:'down'});
+		const s=new Factory('ws://fixture.invalid');s.open();s.send(data(7));s.receive(data(5));
+		assert.deepEqual(guestNetworkSnapshot(),{rxBytes:5,txBytes:7,rxPackets:1,txPackets:1,operstate:'up'});
+		s.close();
+		location.search='?kernel-counters=0';assert.equal(guestNetworkSnapshot(),null);
+	}finally{
+		if(oldLocation)Object.defineProperty(globalThis,'location',oldLocation);else delete globalThis.location;
+		if(oldSocket)Object.defineProperty(globalThis,'WebSocket',oldSocket);else delete globalThis.WebSocket;
+	}
 });

@@ -606,7 +606,7 @@ function systemFacts() {
 	} catch (err) {
 		// a vibeOS page of another origin
 	}
-	const counters=query.get('kernel-counters')==='1';
+	const counters=query.get('kernel-counters')!=='0';
 	const memory=counters?new BrowserMemorySampler(top.performance,10000,top.navigator):null;
 	if(memory)window.addEventListener('pagehide',event=>{if(!event.persisted)memory.close();});
 	return {

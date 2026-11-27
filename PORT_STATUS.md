@@ -1994,3 +1994,59 @@ Default-off frozen desktop RGBA C1/C2/F1/F2 = 0/0/0/0, all eight
 browser invocations passed. Evidence at .parity/browser-counters/ceiling-fix
 including reports, screenshot captures, private gate and logs. No
 factory relink, default-on, push or deployment.
+
+### Named difference: measured guest counters by default (2026-11-27)
+
+Vida approved enabling measured guest counters on plain URLs. The exact
+`kernel-counters=0` opt-out restores the frozen compatibility provider;
+`kernel-counters=1` remains accepted. No clock policy change.
+
+Named difference from ref-aefc3ef: the system-accounting values consumed by
+top, free and uptime (where available) are now measured guest values rather
+than frozen compatibility values. This deliberately changes /proc/stat,
+ /proc/meminfo, /proc/loadavg and guest Wisp /proc/net/dev and /sys/class/net
+availability. CPU ticks describe measured guest execution, not physical
+host core activity; memory totals describe the guest WASM capacity ceiling,
+not host physical memory pressure. No synthetic per-core rows are added.
+
+Protected stage 0238ebb5aa8916de, based on live 5312c3d1: all production WASM
+factories byte-identical. Focused units 27/27. Four-cell order C1/C2/F1/F2:
+desktop raw RGBA vs frozen, default-on 0/0/0/0 and opt-out 0/0/0/0.
+The actual difference is accounting, not desktop painting.
+
+With a real native busy loop, observed aggregate user ticks on/off/frozen
+were 808/87/119, 824/103/138, 841/104/110, 868/127/133; these are elapsed
+snapshots, not identical-duration benchmarks. Measured system ticks were
+11/12/28/36. Default-on has zero invented cpuN rows; frozen has 27/27/32/32.
+MemTotal on was 18874368 KiB in every cell, versus 33554432/33554432/
+18874368/18874368 KiB off/frozen. MemAvailable on was 17793024 KiB.
+Load averages on were 0.15/0.03/0.01, 0.08/0.02/0.01, 0.08/0.02/0.01,
+0.15/0.03/0.01; off/frozen loadavg was absent.
+
+Correction to the requested BusyBox command comparison: shipped BusyBox
+has CONFIG_TOP, CONFIG_FREE and CONFIG_UPTIME disabled. Direct applet probes
+returned applet-not-found; actual plain Dusk shell top/free/uptime exit 127
+in all four cells in all three states. No nonexistent command output is
+claimed. Separate native-coreutils=1 controls (Chromium and Firefox 1x)
+show procps-ng top load averages 0.23/0.05/0.02 and 0.08/0.02/0.01 on,
+versus ?, ?, ? off. The grouped CPU/memory summary remains unavailable.
+Free still fails closed on unavailable cache/reclaimable accounting; uptime
+still fails closed on unavailable login accounting, on and off. Their
+existing opt-in policy is unchanged.
+
+Network honesty: plain URL btop lifecycle, memory and actual Wisp traffic
+4/4. Each cell started with zero measured bytes/frames and available
+instrumentation; 24 actual guest curl requests produced exactly 1464 RX
+bytes, 2208 TX bytes and 24/24 DATA frames, matching independent relay and
+procfs counters. Display RX/TX rates during traffic were 181/273, 182/274,
+88/133, 60/91 B/s; all settled at 0/0 B/s without losing cumulative counts.
+The provider remains unavailable before the transport is instrumented.
+No additional network implementation change was needed.
+
+Evidence: .parity/browser-counters/default-on/summary.json, gates.log,
+matrix-rerun.log, commands-*/report.json and desktop/screen PNGs,
+procps-gates.log and procps-*/report.json. Initial direct BusyBox fixture
+failures retained; corrected command captures passed. Independent PNG
+decoder counted the exact raw desktop RGBA differences. Full screen
+captures retained separately; desktop counts do not claim full-screen
+clock or other dynamic UI identity. No push/deploy.

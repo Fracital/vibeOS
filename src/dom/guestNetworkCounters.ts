@@ -57,7 +57,7 @@ export function createGuestWispCounters(Base: SocketConstructor) {
 	}:null};
 }
 
-const wanted = () => typeof location !== 'undefined' && new URLSearchParams(location.search).get('kernel-counters') === '1';
+const wanted = () => typeof location !== 'undefined' && new URLSearchParams(location.search).get('kernel-counters') !== '0';
 let collector: ReturnType<typeof createGuestWispCounters> | undefined;
 
 

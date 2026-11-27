@@ -28,10 +28,15 @@ test('button paint is explicit opt-in and leaves other selectors unchanged',()=>
  }
 });
 
-test('kernel counters require the exact opt-in value',()=>{
- for(const [page,expected] of [['','wm=1'],['?kernel-counters=0','wm=1'],['?kernel-counters=true','wm=1'],['?kernel-counters=1','wm=1&kernel-counters=1']]){
+test('kernel counters default on and only exact zero opts out',()=>{
+ for(const [page,expected] of [['','wm=1'],['?kernel-counters=0','wm=1&kernel-counters=0'],['?kernel-counters=true','wm=1'],['?kernel-counters=1','wm=1&kernel-counters=1']]){
   const query=new URLSearchParams('wm=1');
   forward(new URLSearchParams(page),query);
   assert.equal(query.toString(),expected);
  }
+});
+
+test('page transport and session use the same exact zero opt-out',()=>{
+ assert.match(read('../src/dom/guestNetworkCounters.ts'),/get\('kernel-counters'\) !== '0'/);
+ assert.match(read('../wasm/xfce/vibeos-session-wasm/www/vibeos-session.mjs'),/query.get\('kernel-counters'\)!=='0'/);
 });

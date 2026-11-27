@@ -12,7 +12,6 @@ import {completeFrames,counterFrame,processMetrics,completeCounters,parseLoadavg
 const root=resolve(process.env.BTOP_SITE||'dist'),out=resolve(process.env.BTOP_TEST_OUTPUT||'.parity/btop-terminal');
 const ff=process.env.ENGINE==='firefox',scale=Number(process.env.DPR||1),port=Number(process.env.DEBUG_PORT||9650),http=Number(process.env.HTTP_PORT||4660);
 const reference=process.env.BTOP_REFERENCE==='1',flags=process.env.BTOP_TEST_FLAGS||'';
-const counterGate=new URLSearchParams(flags).get('kernel-counters')==='1';
 // Release profiles preserve the frozen dock geometry and upstream btop minimum.
 // The former strict initial-UI gate is diagnostic-only, explicitly opt-in.
 const width=Number(process.env.BTOP_VIEWPORT_WIDTH||800),height=Number(process.env.BTOP_VIEWPORT_HEIGHT||600);
@@ -21,11 +20,12 @@ const strictInitialUI=process.env.BTOP_STRICT_INITIAL_UI==='1';
 const undersize=!strictInitialUI;
 const smallProfile=width===800&&height===600;
 const roomyProfile=width===1280&&height===800;
+const counterGate=!reference&&roomyProfile&&!strictInitialUI&&new URLSearchParams(flags).get('kernel-counters')!=='0';
 const expectedGrid=process.env.BTOP_EXPECT_GRID||(strictInitialUI?'80x24':roomyProfile?'79x24':smallProfile?'77x24':null);
 assert.ok(reference||expectedGrid,'use an accepted viewport or specify BTOP_EXPECT_GRID for a diagnostic');
 const requireMaximizedUI=roomyProfile||strictInitialUI||counterGate;
 assert.ok(!counterGate||(!reference&&roomyProfile&&!strictInitialUI),
- 'kernel-counters=1 gate uses the accepted 1280x800 roomy dock profile');
+ 'measured-counter gate uses the accepted 1280x800 roomy dock profile');
 assert.ok(port>=9650&&port<=9666&&http>=4660&&http<=4662,'reserved test range');
 assert.ok(process.env.DISPLAY&&!/^:10(?:\.|$)/.test(process.env.DISPLAY),'private Xvfb required');
 if(ff)assert.equal(process.env.VIBEOS_FIREFOX_HEADED,'1');
