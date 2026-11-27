@@ -1434,3 +1434,97 @@ build logs in .parity/resume-0127/button-allocation; evidence in
 - Paired actual panel release captures, only menu.ts differing between 18c290c1 and acc85339: C1/C2/F1/F2 popup RGBA 0/0/0/0 before vs after, frozen counts on both 1913/9943/1610/10075, icon and separator 0. Thunar owner true merge a962e79c plus only acc85339 menu source, private stage 6570a80aba51722b (identical retained rasterizer and kernel inputs): all eight Back/Forward before-vs-after crops exact, including both DPR2 browser captures, structure and trusted focus/settle identical. Native Broadway scale 1 only; native 2x raster unavailable, not claimed.
 - Native Broadway 1x natural Back C1/F1 totals 1377/1321, ring 1343/1290, border 32/30, row 2/1; Forward totals 1349/1295, ring 1314/1266, border 34/28, row 1/1. Matched exact native backdrop Back totals 1256/1174, ring 1219/1142, border 35/31, row 2/1; Forward totals 1115/1058, ring 1083/1031, border 31/26, row 1/1. Icons and labels exact in both controls. All matched border+row differences fall in 5x5 rounded corner neighborhoods; no allocation/straight edge/interior row residual. Route corner and shadow raster to vgtk-render, not WM/owner geometry. Reference hashes 325c28e34ef1e2623a080f8a4c85181d517ff1972b55be5f6ca19cb763307739 and 4d566602468d1740b794573428822f0b171576068e10c9b54821a14a13759d45.
 - Strict TS, 28/28 focused units, smoke 417/417 each. Evidence .parity/broadway-review-0256/{panel-default-comparison.json,thunar-popup-review.json,broadway-pixel-attribution.json,broadway-allocation-trace.tsv,focused-units.log,smoke.log}, paired raw PNGs and manifests. No mask, resampling or owner production edit.
+
+## Thunar follow-up: remaining client corner pixels and history popup
+
+### Bottom corners after 29fa78e5
+
+Read-only evidence at port-thunar/.parity/wm29fa-evidence (6927f0c3)
+and port-thunar-integration/.parity/thunar-ref-settled-aefc3ef/results.
+All comparisons use 12 logical px corner squares at the exact frame
+(192,129,640,510), DPR 1/2. On the retained images TL/TR are exact.
+Every remaining bottom-corner pixel differs between the frozen raw
+Broadway canvas and its own rounded viewport crop; no residual falls
+in the opaque client interior. The left sidebar difference is a
+multi-layer client paint edge; the right status corner has small
+channel-rounding differences. No frame radius, shadow, background,
+allocation or clip adjustment is supported by these measurements.
+
+| Retained evidence | C1 | C2 | F1 | F2 |
+| --- | ---: | ---: | ---: | ---: |
+| Top-left / top-right | 0/0 | 0/0 | 0/0 | 0/0 |
+| Bottom-left / bottom-right | 17/12 | 31/21 | 15/10 | 30/16 |
+| Different pixels outside frozen raw-vs-screen corner footprint | 0 | 0 | 0 | 0 |
+| Max channel delta left/right | 52/1 | 47/3 | 45/1 | 45/1 |
+
+Actual live controls use a private copy of port-thunar 3e0a83fd's
+immutable stage feebb78d3ea831bf, not a rebuilt or modified owner
+worktree. Although newer than 6927f0c3, all four live corner counts
+exactly reproduce that retained baseline. The frame and content
+computed backgrounds are #ccc, frame radius 9px, content bottom radius
+9px. Focus and 1024x768 logical viewport were checked; all captures use
+the exact RGBA comparator. CSS changes were diagnostic only, applied
+and removed in the private page, not committed production rules.
+Isolation, rectangular containment and the alternative rounded clips
+do not solve both corners safely. Root compositing via filter:opacity(1)
+is an intentionally rejected diagnostic: it flattens the client and
+can eliminate the corners while damaging already correct interior paint.
+The candidate's own unrounded client was also captured and presented
+as a single Broadway-like canvas with the existing rounded WM clip.
+This is a diagnostic only, not an application paint implementation,
+not a frozen-pixel substitution and not a candidate parity pass.
+The existing opt-in complete-client WM presentation boundary is the
+correct endpoint for renderer-owned Cairo client groups; the vGTK
+producer/renderer must provide a complete client paint group. No CSS
+compensation, tolerance, crop masking or fake screenshot renderer.
+
+| Live diagnostic (C1/C2/F1/F2) | C1 | C2 | F1 | F2 |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline frame differences | 2156 | 8836 | 2596 | 9482 |
+| Root filter corner differences (all four corners) | 0 | 0 | 0 | 0 |
+| Root filter frame differences | 3990 | 13578 | 5437 | 16113 |
+| Root filter changed pixels vs candidate | 1944 | 5000 | 3027 | 7093 |
+| Single canvas bottom-left/right vs frozen | 0/32 | 0/110 | 0/32 | 0/110 |
+| Unrounded candidate bottom-left/right vs raw frozen backing | 0/32 | 0/117 | 0/32 | 0/117 |
+
+The single-canvas control has exact top corners too. The raw right
+corner mismatch is exposed by removing the clip, not a new WM defect;
+its raw count and on-screen count are different because some raw pixels
+are fully outside the rounded clip. The grouped CSS diagnostic is exact
+at all corners but worse in the full frame in every cell. Route these
+remaining client paint edges to vgtk-render and port-vgtk-4. Full
+matrix: .parity/thunar-corner-followup/control-matrix.json.
+
+### History popup owner boundary
+
+Native upstream Thunar history menu reports a noncomposited GTK popup.
+The retained popup matrix in port-thunar/.parity/popup-native-retained-evidence
+uses the native oracle because frozen ref-aefc3ef cannot render this popup.
+All eight native surface rectangles equal their menu rectangles, and all
+eight candidate menu rectangles equal the native menu rectangles. Only the
+candidate's exterior surface adds 6/5/6/7 logical px (left/top/right/bottom).
+The implementation is GtkMenu.place in src/vgtk/widgets/menu.ts, which
+creates .vgtk-menu-surface and g-decoration, appends to document.body
+(outside #vibeos-root), computes padding via measureDecorationShadow,
+and positions its own surface. Neither wmHost.mountPopup nor the WM
+compositor owns this decoration. Route the noncomposited decoration
+choice, border/background and extent sizing to port-vgtk-4 (renderer
+painting as appropriate); no global popup shadow change is justified.
+
+| Unmasked retained popup differing pixels | C1 | C2 | F1 | F2 |
+| --- | ---: | ---: | ---: | ---: |
+| Back exterior surface-placement ring | 1133 | 4195 | 1500 | 4956 |
+| Forward exterior surface-placement ring | 1098 | 4115 | 1424 | 4803 |
+| Back menu-background region | 272 | 1084 | 272 | 1084 |
+| Forward menu-background region | 269 | 1072 | 268 | 1070 |
+| Outside both surfaces (each popup) | 0 | 0 | 0 | 0 |
+
+Evidence .parity/thunar-corner-followup/retained-corners.json,
+popup-ownership.json and per-cell results/summary.json. No changes to
+production source in this checkpoint: the previous Terminal and Notifyd
+four-cell corner gates at 29fa78e5 therefore apply to the identical
+production code (retained .parity/shadow-regression/gate-comparison.json).
+Those app gates are not a fresh browser rerun for this documentation
+checkpoint. The terminal residual remains 31/60/30/59; Notifyd's
+owner-control corner residual remains 252/412/0/0. No production
+regressions are introduced by the documentation.
