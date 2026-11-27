@@ -1112,3 +1112,40 @@ rootfs grew 88,609 bytes. Normal stage-native regenerated the full
 production manifest and license notices. The prior C application
 binaries are retained unchanged. Build and rootfs proof:
 .parity/next-composition-2/btop-build. Live gates follow.
+
+### Composition 2 — completed release matrix
+Tested source 56ff4b6b128a1bfca34aa7fb8d028fa88e1147cb, native
+asset version 3b96ce8e57c902a7. Full evidence and verdict in
+.parity/next-composition-2/release/VERDICT.md and sibling functional-summary.json.
+Functional release gates GREEN; strict frozen RGBA AMBER / not exact.
+Readline option persistence and BusyBox/stty functional 4/4 each;
+`stty size` 23 79, direct native ANSI color output identical, status 0.
+Frozen shell failure/old options produce unmasked terminal differences:
+stty C1/C2/F1/F2 4835/16338/4835/16338; colored ls
+9457/31517/9457/25991; option result 7078/23868/7078/20115.
+Full unit suite 1923 pass, 0 fail, 7 skip; 8 provider units pass.
+Default-off desktop exact 0/0/0/0, shell and standalone both engines,
+coreutils 4/4, terminal lifecycle 4/4, geometry 24/24, Identify 4/4
+(C1 retry after restored scratch icon), rm/TTY/fastfetch/top both engines.
+TTY oracle 575 bytes identical in both engines. Production btop 4/4,
+48/48 actual provider assertions; additional direct PTY 4/4, menu/mouse,
+resize, q/wait/EOF/terminal restore/PID removal, no browser errors.
+Frozen ref has no btop program, so no live pixel equality claim.
+Protected manifests verified after matrix; 8 immutable addresses,
+176 scripts, zero unexpected fallback/unprotected. Production 28/0/5 warnings.
+Notifyd daemon both engines and settings 4/4, all 16 page regional
+reports identical to 5c86bafb. Terminal strict comparator nonzero:
+prompt/typed/builtin-ls frame exact vs 5c86 all four, changes begin at
+restored colored ls. Frozen prompt frames 1395/4886/1394/4885,
+pre-compositor prompt frames/corners exact. Xfdesktop 4/4 functional,
+backgrounds all 0, frozen folder counts 13983/78210/27386/114070.
+C2 folder panel variability: first two candidate captures lack the
+Create New Folder taskbar button (78210/78130 differing pixels);
+live 5c86 control has it, third unchanged candidate has it at the
+original 350ms point and later (58434 vs prior 58396). C2 dialog
+client 23774 and frame 1782 unchanged. Retain all captures; not a
+resolved deterministic parity result. Existing F1/F2 panel absence
+also remains. W95/emulator all 4 cells pass, all W95 saved-state
+fetches 200/5054779 bytes, no DST modal 75s. All assigned ports free.
+Initial matrix exits A=1 (fixture fixed, retry 0), B=1 (strict terminal
+comparison), C=0. No push/deploy; coordinator to decide acceptance.
