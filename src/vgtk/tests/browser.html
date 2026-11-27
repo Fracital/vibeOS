@@ -21,6 +21,7 @@ import {
 } from '/compiled/index.js';
 
 import {takeWindowMove} from '/compiled/widgets/windowPosition';
+import {IntegerAlignment} from '/compiled/widgets/integerAlignment';
 import {windowGeometryRequest} from '/compiled/widgets/windowGeometry';
 import {floorCenteredPopup} from '/compiled/platform/popupPlacement';
 import {structureCss} from '/compiled/theme/liveTheme';
@@ -35,6 +36,22 @@ const assert = (condition, name) => {
 };
 const root = document.getElementById('root');
 try {
+	{
+	const parent=document.createElement('div'),flow=document.createElement('div'),positioned=document.createElement('div');
+	Object.assign(parent.style,{position:'relative',display:'flex',justifyContent:'center',alignItems:'center',width:'26px',height:'26px'});
+	Object.assign(flow.style,{width:'17px',height:'17px'});
+	Object.assign(positioned.style,{position:'absolute',top:'4.5px',left:'4.5px',width:'17px',height:'17px'});
+	root.append(parent);parent.append(flow,positioned);const alignment=new IntegerAlignment(parent);
+	alignment.set(flow,true,true);alignment.set(positioned,true,true);alignment.update();
+	const origin=parent.getBoundingClientRect();
+	assert(flow.getBoundingClientRect().top-origin.top===4&&flow.getBoundingClientRect().left-origin.left===4&&getComputedStyle(flow).translate==='none','ordinary flow alignment snaps both axes without a transform');
+	assert(positioned.style.position==='absolute'&&positioned.style.top==='4.5px'&&getComputedStyle(positioned).translate!=='none'&&positioned.getBoundingClientRect().top-origin.top===4,'constrained absolute child retains legacy correction');
+	alignment.update();assert(flow.getBoundingClientRect().top-origin.top===4&&positioned.getBoundingClientRect().top-origin.top===4,'repeated alignment does not accumulate corrections');
+	alignment.remove(positioned);assert(positioned.style.translate===''&&positioned.style.top==='4.5px','fallback removal restores caller positioning');
+	parent.style.height='25px';alignment.update();assert(flow.getBoundingClientRect().top-origin.top===4&&getComputedStyle(flow).translate==='none','integer allocation recomputes after resizing');
+	alignment.dispose();assert(!flow.hasAttribute('data-vgtk-integer-align')&&flow.style.getPropertyValue('--vgtk-integer-align-x')===''&&getComputedStyle(flow).position==='static','disposal clears only alignment-owned offsets');parent.remove();
+	}
+
 	{
 	const client=document.createElement('div');Object.assign(client.style,{width:'80px',height:'60px',backgroundColor:'rgb(10,20,30)',position:'relative'});root.append(client);
 	const producer=createClientPaintProducer(client);let changed=0;const off=producer.subscribe(()=>changed++);
@@ -155,6 +172,7 @@ try {
 	const origin=host.getBoundingClientRect(),r1=entry.element.getBoundingClientRect(),r2=button.element.getBoundingClientRect(),p=panel.element.getBoundingClientRect(),l=label.element.getBoundingClientRect();
 	assert(r1.left-origin.left===12&&r1.top-origin.top===12&&r1.width===336&&r2.left-origin.left===12&&r2.width===336,'GtkContainer 12px border and pack false false cross FILL: '+[r1.left-origin.left,r1.top-origin.top,r1.width,r2.left-origin.left,r2.width]);
 	assert(l.top-p.top===4&&l.height===17,'GtkBox centered cross-axis allocation floors 4.5 to 4: '+[l.top-p.top,l.height]);
+	assert(getComputedStyle(label.element).translate==='none'&&getComputedStyle(label.element).position==='relative','integer centered child uses layout rather than compositor translation');
 	const centeredButton=new GtkButton({visible:true,label:'Title'});Object.assign(centeredButton.element.style,{position:'absolute',top:'0',height:'24px',padding:'0',border:'1px solid transparent',font:'13px/17px sans-serif'});host.append(centeredButton.element);await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(r))));
 	assert(centeredButton.element.firstElementChild.getBoundingClientRect().top-centeredButton.element.getBoundingClientRect().top===4,'GtkButton centers odd label in integer allocation');centeredButton.destroy();
 	const customButton=new GtkToggleButton({visible:true,relief:'none'});Object.assign(customButton.element.style,{position:'absolute',top:'0',width:'102px',height:'26px',padding:'1px',border:'1px solid transparent',boxSizing:'border-box',font:'13px/17px sans-serif'});host.append(customButton.element);
@@ -172,6 +190,7 @@ try {
 	assert(first.element.getBoundingClientRect().width===56&&second.element.getBoundingClientRect().width===81&&second.element.getBoundingClientRect().left-expanding.element.getBoundingClientRect().left===102,'GtkBox recomputes nonfill integer allocation after resize');expanding.destroy();
 	label.setProperty('valign','fill');await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
 	assert(label.element.getBoundingClientRect().height===26&&label.element.firstElementChild.getBoundingClientRect().top-label.element.getBoundingClientRect().top===4,'GtkLabel content centers with integer floor inside FILL allocation');
+	assert(getComputedStyle(label.element.firstElementChild).translate==='none'&&getComputedStyle(label.element.firstElementChild).position==='relative'&&!label.element.hasAttribute('data-vgtk-integer-align'),'integer correction follows resized content and clears the former child');
 	borderBox.setBorderWidth(6);assert(entry.element.getBoundingClientRect().width===348,'GtkContainer dynamic border width');
 	const grid=new GtkGrid({visible:true,'border-width':12});host.append(grid.element);const item=new GtkLabel({visible:true,label:'grid'});grid.attach(item,0,0);assert(item.element.getBoundingClientRect().left-grid.element.getBoundingClientRect().left===12,'GtkGrid container border applies to children');
 	grid.destroy();borderBox.destroy();host.remove();
