@@ -13,6 +13,9 @@ export type FolderFileSystem = ThunarFileSystem & Pick<FileSystem, 'readDir'>;
 export class ThunarFolder extends GObject {
 	private readonly filesMap = new Set<ThunarFile>();
 	private readonly loadedFilesMap = new Set<ThunarFile>();
+	private readonly directoryRetention:()=>void;
+	private readonly fileRetentions=new Map<ThunarFile,()=>void>();
+	private readonly loadedRetentions=new Map<ThunarFile,()=>void>();
 	private readonly fileHandlers = new Map<ThunarFile, number[]>();
 	private readonly directoryHandlers: number[];
 	private stopMonitor?: () => void;
@@ -31,6 +34,7 @@ export class ThunarFolder extends GObject {
 		this.correspondingFile = file;
 		this.fs = fs;
 		this.cache = cache;
+		this.directoryRetention=cache.retain(file);
 		this.directoryHandlers = [
 			file.connect('changed', () => this.folderChanged()),
 			file.connect('destroy', () => this.folderDestroyed()),
@@ -40,6 +44,7 @@ export class ThunarFolder extends GObject {
 	private addFile(file: ThunarFile): void {
 		if (this.filesMap.has(file)) return;
 		this.filesMap.add(file);
+		this.fileRetentions.set(file,this.cache.retain(file));
 		this.fileHandlers.set(file,[
 			file.connect('changed', () => this.emit('files-changed', [file])),
 			file.connect('destroy', () => this.removeFile(file)),
@@ -49,12 +54,21 @@ export class ThunarFolder extends GObject {
 		if (!this.filesMap.delete(file)) return;
 		for (const id of this.fileHandlers.get(file) ?? []) file.disconnect(id);
 		this.fileHandlers.delete(file);
+		this.fileRetentions.get(file)?.();this.fileRetentions.delete(file);
 		if (emit) this.emit('files-removed',[file]);
 	}
 	private error(error: unknown): void { this.emit('error',error); }
 	private filesReady(files: readonly ThunarFile[]): void {
-		for (const file of files) this.loadedFilesMap.add(file);
+		for (const file of files) {
+			if(this.loadedFilesMap.has(file))continue;
+			this.loadedFilesMap.add(file);this.loadedRetentions.set(file,this.cache.retain(file));
+		}
 	}
+	private clearLoadedFiles():void {
+		for(const release of this.loadedRetentions.values())release();
+		this.loadedRetentions.clear();this.loadedFilesMap.clear();
+	}
+
 	private async finished(generation: number): Promise<void> {
 		if (generation !== this.generation || this.inDestruction) return;
 		const added: ThunarFile[] = [];
@@ -69,7 +83,7 @@ export class ThunarFolder extends GObject {
 			this.removeFile(file,false);
 			removed.push(file);
 		}
-		this.loadedFilesMap.clear();
+		this.clearLoadedFiles();
 		if (added.length) this.emit('files-added', added);
 		if (removed.length) this.emit('files-removed', removed);
 		// Reload info only after membership is reconciled, as in folder_finished.
@@ -120,7 +134,7 @@ export class ThunarFolder extends GObject {
 		if (this.inDestruction) return;
 		const generation = ++this.generation;
 		this.reloadInfo = reloadInfo;
-		this.loadedFilesMap.clear();
+		this.clearLoadedFiles();
 		this.loaded = false;
 		this.notify('loading');
 		this.resetMonitor();
@@ -148,7 +162,7 @@ export class ThunarFolder extends GObject {
 				await this.finished(generation);
 			} catch (error) {
 				if (generation !== this.generation || this.inDestruction) return;
-				this.loadedFilesMap.clear();
+				this.clearLoadedFiles();
 				this.error(error);
 				this.loaded = true;
 				this.notify('loading');
@@ -174,7 +188,8 @@ export class ThunarFolder extends GObject {
 		this.stopMonitor = undefined;
 		for (const id of this.directoryHandlers) this.correspondingFile.disconnect(id);
 		for (const file of [...this.filesMap]) this.removeFile(file,false);
-		this.loadedFilesMap.clear();
+		this.clearLoadedFiles();
+		this.directoryRetention();
 		this.emit('destroy');
 		super.dispose();
 	}

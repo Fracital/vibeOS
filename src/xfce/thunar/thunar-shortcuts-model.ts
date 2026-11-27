@@ -3,7 +3,7 @@
 // Places, filesystem and GTK bookmarks. Devices, GVfs mounts, mutation and
 // eject require the real guest volume monitor/operations.
 import type { FileSystem, IconLookup } from '../../vgtk/platform/types';
-import { ThunarFileCache, localLocation, fileLocation } from './thunar-file';
+import { ThunarFileCache, localLocation, fileLocation, type ThunarFile } from './thunar-file';
 import type { ThunarFileMetadata } from './thunar-file-metadata';
 import type { ThunarPreferences } from './thunar-preferences';
 export interface Shortcut { label:string; uri:string|null; iconUrl:string; tooltip:string }
@@ -18,6 +18,7 @@ export function parseBookmarks(text:string):{uri:string;label?:string}[]{
 }
 export class ThunarShortcutsModel {
 	private generation=0;
+	private fileRetentions:(()=>void)[]=[];
 	private disposed=false;
 	private stopWatch?:()=>void;
 	private readonly prefSignals:number[]=[];
@@ -51,10 +52,12 @@ export class ThunarShortcutsModel {
 		const generation=++this.generation,home=this.env.HOME??'/home/user';
 		const hidden=new Set(this.prefs.getProperty<string[]|null>('hidden-bookmarks')??[]);
 		const size=Number(this.prefs.getProperty<string>('shortcuts-icon-size').split('_').pop())||24;
-		const placeRows:Shortcut[]=[],deviceRows:Shortcut[]=[];
+		const placeRows:Shortcut[]=[],deviceRows:Shortcut[]=[],modelFiles=new Set<ThunarFile>();
 		const add=async(rows:Shortcut[],uri:string,label?:string,icon?:string,tooltip='')=>{
 			const file=await this.files.getForUri(uri).catch(()=>null);
-			if(!file||hidden.has(file.uri)||rows.some(row=>row.uri===file.uri))return;
+			if(!file)return;
+			modelFiles.add(file);
+			if(hidden.has(file.uri)||rows.some(row=>row.uri===file.uri))return;
 			const iconUrl=icon?(await this.icons.lookup(icon,size,this.scale()).catch(()=>undefined))?.url:await this.metadata.icon(file,size,this.scale()).catch(()=>undefined);
 			rows.push({label:label??file.displayName,uri:file.uri,iconUrl:iconUrl??'',tooltip});
 		};
@@ -65,8 +68,11 @@ export class ThunarShortcutsModel {
 		for(const entry of bookmarks)await add(placeRows,entry.uri,entry.label);
 		await add(deviceRows,'file:///','File System','drive-harddisk','Browse the file system');
 		if(this.disposed||generation!==this.generation)return;
+		const previous=this.fileRetentions;
+		this.fileRetentions=[...modelFiles].map(file=>this.files.retain(file));
+		for(const release of previous)release();
 		const heading=(label:string):Shortcut=>({label,uri:null,iconUrl:'',tooltip:''});
 		this.update([...placeRows.length?[heading('Places'),...placeRows]:[],...deviceRows.length?[heading('Devices'),...deviceRows]:[]]);
 	}
-	dispose():void{this.disposed=true;this.generation++;this.stopWatch?.();for(const id of this.prefSignals)this.prefs.disconnect(id)}
+	dispose():void{this.disposed=true;this.generation++;for(const release of this.fileRetentions)release();this.fileRetentions=[];this.stopWatch?.();for(const id of this.prefSignals)this.prefs.disconnect(id)}
 }

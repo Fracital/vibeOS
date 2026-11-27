@@ -1,4 +1,5 @@
 import { installThunarApplicationCss } from './thunar-application-css';
+import { packThunarSidepane } from './thunar-sidepane-layout';
 // Thunar 4.21.7 c5787ce8, thunar/thunar-window.c, thunar-location-entry.c,
 // thunar-shortcuts-view.c and thunar-statusbar.c. GPL-2.0-or-later.
 // Shared-resource multi-tab window. GTK packed shortcut renderers, toolbar
@@ -20,7 +21,7 @@ import type { CloneValue, ViewContext, ViewProgram, ProgramMessage } from '../..
 import type { StandardViewState } from './thunar-standard-view';
 import type { WindowSettings, WindowTabsState } from './thunar-window';
 import type { Shortcut } from './thunar-shortcuts-model';
-import type { HistoryMenuEntry } from './thunar-history';
+import { sameHistoryMenuRequest, type HistoryMenuEntry, type HistoryMenuRequest } from './thunar-history';
 import { showHistoryMenu } from './thunar-history.view';
 import { ThunarDetailsView } from './thunar-details-view.view';
 import { ThunarPathEntryView } from './thunar-path-entry.view';
@@ -66,7 +67,9 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	col.packStart({kind:'text',textColumn:0,visibleColumn:3,ellipsize:'end'},true);
 	tree.appendColumn(col);
 	tree.setSelectionFunc(path=>shortcutRows[path[0]]?.uri!=null);
-	side.add(tree);pane.pack1(side,false,false);
+	side.add(tree);
+	const sidepaneBox=new GtkBox({orientation:'vertical',spacing:0,visible:true});
+	packThunarSidepane(pane,sidepaneBox,side);
 	const content=new GtkBox({orientation:'vertical',visible:true,hexpand:true,vexpand:true});
 	const notebook=new GtkNotebook({visible:true,hexpand:true,vexpand:true,'show-tabs':false});
 	let activeId:number|null=null,applyingTabs=false;
@@ -113,14 +116,14 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	notebook.connect('switch-page',(_sender,child:GtkWidget)=>{
 		if(applyingTabs)return;
 		const found=[...pages].find(([,p])=>p.page===child);
-		if(found){activeId=found[0];context.send('switch-tab',found[0]);if(found[1].state){applyPageState(found[0],found[1].state);applyState(found[1].state)}}
+		if(found){if(activeId!==found[0])cancelHistoryMenu();activeId=found[0];context.send('switch-tab',found[0]);if(found[1].state){applyPageState(found[0],found[1].state);applyState(found[1].state)}}
 	});
 	notebook.connect('page-reordered',(_sender,child:GtkWidget,position:number)=>{
 		if(applyingTabs)return;
 		const found=[...pages].find(([,p])=>p.page===child);if(found)context.send('reorder-tab',{id:found[0],position});
 	});
 	function applyTabs(next:WindowTabsState):void{
-		const changed=activeId!==next.activeId;
+		const changed=activeId!==next.activeId;if(changed)cancelHistoryMenu();
 		applyingTabs=true;
 		try{
 			const desired=new Set(next.pages.map(p=>p.id));
@@ -150,7 +153,7 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	}
 	root.packStart(menubar);root.packStart(toolbar);root.packStart(pane,true,true);
 	context.root.append(root.element);
-	const pathEntry=new ThunarPathEntryView((type,payload)=>context.send(type,payload));
+	const pathEntry=new ThunarPathEntryView((type,payload)=>context.send(type,payload),()=>endTemporaryEntry());
 	const location=pathEntry.entry;
 	const locationBar=new GtkBox({orientation:'horizontal',visible:true,hexpand:true,'margin-start':5,'margin-end':5});
 	const locationItem=new GtkToolItem({visible:true,expand:true});locationItem.add(locationBar);
@@ -170,7 +173,19 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	let store=new GtkListStore(),applying=false,disposed=false,popup:GtkMenu|undefined,toolbarSpec='';
 	let menuActions:{menu:GtkMenu;items:Map<GtkMenuItem,string>}|undefined;
 	let associationSerial=0,associationMenu:{id:number;item:GtkMenuItem;menu:GtkMenu;parent:GtkMenu}|undefined;
-	let historyPointer:{clientX:number;clientY:number}|undefined;
+	let historySerial=0,historyPopup:GtkMenu|undefined;
+	let pendingHistory:{request:HistoryMenuRequest;pointer?:{clientX:number;clientY:number}}|undefined;
+	function cancelHistoryMenu():void{
+		pendingHistory=undefined;
+		const menu=historyPopup;historyPopup=undefined;
+		if(menu){if(popup===menu)popup=undefined;menu.popdown()}
+	}
+	function requestHistoryMenu(type:'back'|'forward',pointer?:{clientX:number;clientY:number}):void{
+		if(activeId===null||!state?.directory||!(type==='back'?state.canBack:state.canForward))return;
+		cancelHistoryMenu();popup?.popdown();
+		const request:HistoryMenuRequest={requestId:++historySerial,tab:activeId,directory:state.directory,type};
+		pendingHistory={request,pointer};context.send('history-menu',request as unknown as CloneValue);
+	}
 	let path='';
 	let fileActions={create:false,folder:false,rename:false,copy:false,cut:false,paste:false,pasteLink:false},closeDialog:(()=>void)|undefined;
 	const actionSensitive=(action:string)=>action==='open-selected'||action==='open-with-menu'?!!state?.selected.length:action==='request-create-file'?fileActions.create&&!!context.mountTransient:action==='request-create-folder'?fileActions.folder&&!!context.mountTransient:action==='request-rename'?fileActions.rename&&!!context.mountTransient:action==='copy-files'?fileActions.copy:action==='cut-files'?fileActions.cut:action==='paste-files'?fileActions.paste:action==='paste-link'?fileActions.pasteLink:action==='request-select-pattern'?!!context.mountTransient:true;
@@ -188,7 +203,7 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 		else context.send(action);
 	};
 	function openMenu(parent:GtkWidget,entries:MenuAction[]):void{
-		popup?.popdown();const menu=new GtkMenu();popup=menu;const items=new Map<GtkMenuItem,string>();menuActions={menu,items};
+		cancelHistoryMenu();popup?.popdown();const menu=new GtkMenu();popup=menu;const items=new Map<GtkMenuItem,string>();menuActions={menu,items};
 		for(const [label,action] of entries){
 			const checked=action==='toggle-show-hidden'?settings?.showHidden:action==='toggle-menubar'?settings?.menubar:action==='toggle-statusbar'?settings?.statusbar:action==='location-style-buttons'?settings?.locationStyle==='ThunarLocationButtons':action==='location-style-entry'?settings?.locationStyle==='ThunarLocationEntry':undefined;
 			const item=checked===undefined?new GtkMenuItem({label,sensitive:!!action&&actionSensitive(action)}):new GtkCheckMenuItem({label,active:checked});
@@ -208,12 +223,25 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	function makeTool(id:string):GtkToolButton{
 		const old=toolButtons.get(id);if(old)return old.button;
 		const [label,action]=actions[id]??[id];
-		const image=new GtkImage({visible:true,'pixel-size':24});
+		const image=new GtkImage({visible:true,'icon-size':24});
 		const button=new GtkToolButton({visible:true,label,'tooltip-text':label,sensitive:!!action||id==='menu'});button.setIconWidget(image);
 		button.connect('clicked',()=>{if(action)run(action);else if(id==='menu')openMenu(button,Object.values(menus).flat())});
-		if(id==='back'||id==='forward')button.connect('popup-menu',(_sender,event:MouseEvent)=>{
-			historyPointer={clientX:event.clientX,clientY:event.clientY};context.send('history-menu',id);return true;
-		});
+		if(id==='back'||id==='forward'){
+			// thunar_window_history_clicked handles button 3 on press, and
+			// popup-menu handles the keyboard equivalent. Suppress the later
+			// browser contextmenu after the same right-button press.
+			button.connect('button-press-event',(_sender,event:PointerEvent)=>{
+				if(event.button!==2)return false;
+				requestHistoryMenu(id,{clientX:event.clientX,clientY:event.clientY});return true;
+			});
+			button.connect('popup-menu',(_sender,event:MouseEvent)=>{
+				if(event.button!==2)requestHistoryMenu(id);return true;
+			});
+			button.connect('key-press-event',(_sender,event:KeyboardEvent)=>{
+				if(event.key==='ContextMenu'||event.key==='F10'&&event.shiftKey){requestHistoryMenu(id);return true}
+				return false;
+			});
+		}
 		toolButtons.set(id,{button,image});return button;
 	}
 	function applySettings(next:WindowSettings):void{
@@ -233,7 +261,10 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 				if(!next.menubar&&!toolbar.getChildren().includes(makeTool('menu')))toolbar.insert(makeTool('menu'),-1);
 			}
 			for(const [id,{button,image}] of toolButtons){
-				image.setProperty('src',next.icons[id]??'');image.setProperty('pixel-size',next.smallIcons?16:24);
+				image.setProperty('icon-size',next.smallIcons?16:24);
+				image.setProperty('icon-surface',next.toolbarIconSurfaces[id]);
+				image.setProperty('symbolic',next.toolbarIconSymbolic[id]);
+				image.setProperty('src',next.icons[id]??'');
 				if(id==='back')button.setSensitive(state?.canBack??false);
 				else if(id==='forward')button.setSensitive(state?.canForward??false);
 				else if(id==='open-parent')button.setSensitive(state?.directory!=='file:///');
@@ -257,6 +288,7 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 
 		setStatus(next.statusbarText);
 		if(directoryChanged){
+			cancelHistoryMenu();
 			path=next.fullParsedPath;
 			if(next.directory?.startsWith('file:')&&path&&!path.endsWith('/'))path+='/';
 			pathEntry.setDirectory(path);applyShortcuts(shortcutRows);
@@ -312,9 +344,17 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 				case 'window-settings':applySettings(message.payload as unknown as WindowSettings);break;
 				case 'shortcuts':applyShortcuts(message.payload as unknown as Shortcut[]);break;
 				case 'history-menu':{
-					const data=message.payload as unknown as {type:'back'|'forward';entries:HistoryMenuEntry[]};
-					const parent=toolButtons.get(data.type)?.button;if(parent){popup?.popdown();popup=showHistoryMenu(data.entries,parent,id=>context.send('history-activate',{type:data.type,id}),historyPointer)}
-					historyPointer=undefined;break;
+					const data=message.payload as unknown as HistoryMenuRequest&{entries:HistoryMenuEntry[]},pending=pendingHistory;
+					if(!pending||!sameHistoryMenuRequest(pending.request,data)||data.tab!==activeId||data.directory!==state?.directory)break;
+					const parent=toolButtons.get(data.type)?.button;
+					if(!parent?.getProperty('sensitive')||!data.entries.length){pendingHistory=undefined;break}
+					popup?.popdown();
+					const menu=showHistoryMenu(data.entries,parent.getChildren()[0]??parent,id=>{
+						if(sameHistoryMenuRequest(pendingHistory?.request,pending.request)&&activeId===data.tab&&state?.directory===data.directory){pendingHistory=undefined;context.send('history-activate',{request:pending.request,id} as unknown as CloneValue)}
+					},pending.pointer);
+					if(menu){popup=historyPopup=menu;menu.connect('deactivate',()=>{if(popup===menu)popup=undefined;if(historyPopup===menu)historyPopup=undefined;if(sameHistoryMenuRequest(pendingHistory?.request,pending.request))pendingHistory=undefined})}
+					else pendingHistory=undefined;
+					break;
 				}
 				case 'path-entry-result':pathEntry.applyResult(message.payload as unknown as PathEntryResult&{id:number;append:boolean;tab:boolean});break;
 				case 'location-reset':path=String(message.payload??'');pathEntry.setDirectory(path);endTemporaryEntry();break;
@@ -354,6 +394,6 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 				case 'error':setStatus(String(message.payload));break;
 			}
 		},
-		dispose(){disposed=true;closeDialog?.();popup?.destroy();pathEntry.dispose();locationButtons.dispose();for(const id of [...pages.keys()])disposePage(id);store.dispose();root.destroy();removeApplicationCss()},
+		dispose(){disposed=true;cancelHistoryMenu();closeDialog?.();popup?.destroy();pathEntry.dispose();locationButtons.dispose();for(const id of [...pages.keys()])disposePage(id);store.dispose();root.destroy();removeApplicationCss()},
 	};
 }

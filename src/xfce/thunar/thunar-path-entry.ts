@@ -8,7 +8,7 @@ import type { FileSystem } from '../../vgtk/platform/types';
 import { GioError, ThunarFileCache, type FileLocation, localLocation, fileLocation, parentLocation, compareByName, type ThunarFile } from './thunar-file';
 
 export interface ParsedPathEntry { file:FileLocation; folder:FileLocation|null }
-export interface CompletionMatch { name:string; text:string; directory:boolean }
+export interface CompletionMatch { name:string; text:string; directory:boolean; displayName:string; iconUrl:string }
 export interface PathEntryResult { text:string;matches:CompletionMatch[];completedText:string|null;iconUrl:string }
 export async function expandFilename(text:string,workingDirectory:string|null,env:Readonly<Record<string,string>>,readUsers:()=>Promise<string>):Promise<string>{
 	if(!text||text.includes('\0'))throw new GioError('INVAL','Invalid path','g-file-error-quark');
@@ -95,7 +95,7 @@ export class ThunarPathEntry {
 			for(const item of batch)if(item&&(part||!item.isHidden()))entries.push(item);
 		}
 		entries.sort((a,b)=>a.isDirectory()!==b.isDirectory()?a.isDirectory()?-1:1:compareByName(a,b,false,true));
-		const matches=entries.map(item=>({name:item.getBasename(),text:prefix+item.getBasename()+(item.isDirectory()?'/':''),directory:item.isDirectory()}));
+		const matches=await Promise.all(entries.map(async item=>({name:item.getBasename(),displayName:item.getDisplayName(),text:prefix+item.getBasename()+(item.isDirectory()?'/':''),directory:item.isDirectory(),iconUrl:await this.icon(item).catch(()=> '')})));
 		const common=part?commonPrefix(entries.filter(item=>casefold(item.getBasename()).startsWith(casefold(part))).map(item=>item.getBasename())):null;
 		const append=common===null?null:common+(entries.length===1&&entries[0].isDirectory()&&entries[0]!==file?'/':'');
 		const completedText=append!==null&&[...append].length>[...part].length?prefix+append:null;

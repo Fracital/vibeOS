@@ -40,7 +40,9 @@ test('directory-specific view type overrides last view only when enabled and val
 		try{return next(specifier,context)}catch(e){if(specifier.startsWith('.')&&!specifier.endsWith('.ts'))return next(specifier+'.ts',context);throw e}
 	}});
 	try{
-		const {viewTypeForDirectory}=require('../thunar-window.ts');
+		const {viewTypeForDirectory,windowTitle}=require('../thunar-window.ts');
+		const state={directory:'file:///home/user/Documents',displayName:'Documents',fullParsedPath:'/home/user/Documents'};
+		for(const [style,title] of Object.entries({FOLDER_NAME_WITH_THUNAR_SUFFIX:'Documents - Thunar',FOLDER_NAME_WITHOUT_THUNAR_SUFFIX:'Documents',FULL_PATH_WITH_THUNAR_SUFFIX:'/home/user/Documents - Thunar',FULL_PATH_WITHOUT_THUNAR_SUFFIX:'/home/user/Documents'}))assert.equal(windowTitle(state,'THUNAR_WINDOW_TITLE_STYLE_'+style),title);
 		const dir={getMetadataSetting:key=>key==='thunar-view-type'?'ThunarCompactView':null};
 		assert.equal(viewTypeForDirectory(dir,true,'ThunarDetailsView'),'ThunarCompactView');
 		assert.equal(viewTypeForDirectory(dir,false,'ThunarDetailsView'),'ThunarDetailsView');
@@ -65,25 +67,28 @@ test('live window worker routes tagged scroll/pattern/navigation to the correct 
 	};
 	const displaySubscribers=new Set(),iconSubscribers=new Set();
 	const subscribe=(set,fn)=>{set.add(fn);return()=>set.delete(fn)};
-	const messages=[];
+	const messages=[],iconLookups=[],titles=[];
 	const services={
 		env:{HOME:'/home/xfce'},
 		fs:{async stat(path){if(!children[path]&&!entries.has(path))throw Object.assign(Error('missing'),{code:'ENOENT'});return {directory:!!children[path],size:42,mtime:1}},async readDir(path){if(!children[path])throw Error('not directory');return children[path]},async readFile(){throw Error('missing')},watch(){return()=>{}}},
 		xfconf:{channel:()=>channel},
 		display:{monitors:()=>[{id:'m',scale:2}],activeMonitor:()=>'m',subscribe:fn=>subscribe(displaySubscribers,fn)},
-		icons:{lookup:async()=>undefined,subscribe:fn=>subscribe(iconSubscribers,fn)},
+		icons:{lookup:async(name,size,scale,options)=>{iconLookups.push({name,size,scale,options});if(name==='go-previous'||name==='go-previous-symbolic')return {path:'/icons/back.png',url:'blob:back',size,scale,symbolic:true,surface:{scale,factor:1.5}};return undefined},subscribe:fn=>subscribe(iconSubscribers,fn)},
 		launcher:{openUri:async()=>{}}
 	};
 	let worker;
 	try{
 		const {createThunarWindowWorker}=require('../thunar-window.ts');
-		worker=await createThunarWindowWorker({id:'test-window',services,send:(type,payload)=>messages.push({type,payload})});
+		worker=await createThunarWindowWorker({id:'test-window',services,send:(type,payload)=>messages.push({type,payload})},async title=>{titles.push(title)});
 		const receive=async(type,payload)=>{await worker.receive({type,payload});await tick();await tick()};
 		const lastTabs=()=>messages.filter(m=>m.type==='tabs').at(-1)?.payload;
 		const state=id=>messages.filter(m=>m.type==='tab-state'&&m.payload.id===id).at(-1)?.payload.state;
 		const route=(id,type,payload)=>receive('tab-event',{id,type,payload});
 		await receive('window-init','/home/xfce');
+		assert.equal(titles.at(-1),'xfce - Thunar');
 		const a=lastTabs().activeId;assert.equal(lastTabs().pages.length,1);assert.equal(lastTabs().showTabs,false);
+		const toolbar=messages.filter(m=>m.type==='window-settings').at(-1)?.payload;assert.equal(toolbar.icons.back,'blob:back');assert.deepEqual(toolbar.toolbarIconSurfaces.back,{scale:2,factor:1.5});assert.equal(toolbar.toolbarIconSymbolic.back,true);
+		assert.ok(iconLookups.some(r=>r.name.startsWith('go-previous')&&r.options?.natural===true));assert.ok(iconLookups.some(r=>r.name==='window-close-symbolic'&&!r.options?.natural));
 		assert.equal(listeners.size,1);
 		await route(a,'select-by-pattern',{pattern:'file2'});assert.deepEqual(state(a).selected,['file:///home/xfce/file2']);
 		assert.equal(state(a).cursorRequest.uri,'file:///home/xfce/file2');
@@ -94,10 +99,24 @@ test('live window worker routes tagged scroll/pattern/navigation to the correct 
 		assert.deepEqual(state(b).selected,['file:///home/xfce/file10']);
 		assert.equal(state(b).scrollRequest.uri,'file:///home/xfce/file10');
 		assert.deepEqual(state(a).selected,['file:///home/xfce/file2']);
-		await route(b,'activate','file:///home/xfce/Folder');assert.equal(state(b).directory,'file:///home/xfce/Folder');assert.equal(state(a).directory,'file:///home/xfce');
-		await receive('switch-tab',a);assert.equal(lastTabs().activeId,a);assert.deepEqual(state(a).selected,['file:///home/xfce/file2']);
+		await route(b,'activate','file:///home/xfce/Folder');assert.equal(state(b).directory,'file:///home/xfce/Folder');assert.equal(state(a).directory,'file:///home/xfce');assert.equal(titles.at(-1),'Folder - Thunar');
+		await channel.setProperty('/misc-window-title-style','THUNAR_WINDOW_TITLE_STYLE_FULL_PATH_WITHOUT_THUNAR_SUFFIX');await tick();assert.equal(titles.at(-1),'/home/xfce/Folder');
+		await receive('switch-tab',a);assert.equal(titles.at(-1),'/home/xfce');
+		await channel.setProperty('/misc-window-title-style','THUNAR_WINDOW_TITLE_STYLE_FOLDER_NAME_WITH_THUNAR_SUFFIX');await tick();assert.equal(titles.at(-1),'xfce - Thunar');assert.equal(lastTabs().activeId,a);assert.deepEqual(state(a).selected,['file:///home/xfce/file2']);
 		await route(a,'activate','file:///home/xfce/Folder');await route(a,'back');
 		assert.equal(state(a).scrollRequest.uri,'file:///home/xfce/file2');
+		const request={requestId:1,tab:a,directory:'file:///home/xfce',type:'forward'};
+		const menus=()=>messages.filter(m=>m.type==='history-menu');
+		await receive('history-menu',{...request,tab:b});assert.equal(menus().length,0);
+		await receive('history-menu',request);assert.equal(menus().length,1);
+		const reply=menus()[0].payload;assert.equal(reply.requestId,1);assert.equal(reply.tab,a);assert.equal(reply.entries.length,1);assert.equal(reply.entries[0].uri,'file:///home/xfce/Folder');
+		const id=reply.entries[0].id;
+		await receive('history-activate',{request:{...request,requestId:2},id});assert.equal(state(a).directory,request.directory);
+		await receive('history-activate',{request,id:id+100});assert.equal(state(a).directory,request.directory);
+		await receive('switch-tab',b);await receive('history-activate',{request,id});assert.equal(state(a).directory,request.directory);await receive('switch-tab',a);
+		await receive('history-activate',{request,id});assert.equal(state(a).directory,'file:///home/xfce/Folder');assert.equal(titles.at(-1),'Folder - Thunar');
+		await receive('history-activate',{request,id});assert.equal(state(a).directory,'file:///home/xfce/Folder');assert.equal(titles.at(-1),'Folder - Thunar');
+		await route(a,'back');assert.equal(state(a).directory,request.directory);
 		await receive('reorder-tab',{id:b,position:0});assert.deepEqual(lastTabs().pages.map(p=>p.id),[b,a]);assert.equal(lastTabs().activeId,a);
 		await receive('close-tab',b);assert.equal(lastTabs().pages.length,1);assert.equal(lastTabs().activeId,a);assert.equal(listeners.size,1);
 		await route(b,'open','/home/xfce/Folder');assert.equal(lastTabs().pages.length,1);

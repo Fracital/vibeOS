@@ -15,6 +15,7 @@ export function showHistoryMenu(
 	// thunar_gtk_menu_run_at_event does not show empty menus.
 	if (!entries.length) return undefined;
 	const menu = new GtkMenu();
+	menu.element.classList.add('thunar-history-menu');
 	for (const entry of entries) {
 		const item = new GtkImageMenuItem({
 			label: entry.displayName,
@@ -29,7 +30,7 @@ export function showHistoryMenu(
 	// The toolkit's popdown restores focus after emitting deactivate.
 	// Defer destruction until that callback completes.
 	menu.connect('deactivate', () => queueMicrotask(() => menu.destroy()));
-	if (pointer) menu.popupAtPointer(pointer);
+	if (pointer) menu.popupAtPointer(pointer,parent);
 	else menu.popupAtWidget(parent, 'south-west', 'north-west');
 	return menu;
 }

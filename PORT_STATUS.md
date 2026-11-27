@@ -696,6 +696,46 @@ Evidence .parity/takeover-strut/ (oracle.json, adjacent-revision
 traces, fixed-chromium.json, fixed-firefox.json, gate-*.log). The
 focused probes and gate verify geometry and lifecycle, not a new full
 application RGBA matrix. Integration owner runs the final release gate.
+## TreeView focus paint — restart recovery 2026-11-27
+
+Whole-view focus outlines are suppressed in favor of GTK cursor-row focus
+or the actual empty-bin focus rectangle; no fabricated empty-area outline
+for a populated model. Focused units 15/15, shared Chromium/Firefox smoke
+387/387 each. Fresh protected Thunar gate (focus-only base d43738b66035dc8d):
+client 1946/7834/2406/8725; frame 2836/10785/3297/11734; empty crop
+(172,345,467,109) 0/0/0/0, C1/C2/F1/F2, exact RGBA, all owner/focus/settle
+checks passed. Evidence .parity/resume-0127/thunar-focus/comparison.json.
+Task Manager owner e6b661be private composition overlaid with only the
+four shared focus/pixbuf implementation files (baseline hashes checked),
+retained owner Cairo and kernel artifacts, protected base 8ab13c0e7c55f2b8.
+Initial archive build lacked compiled C kernel; copied exact retained owner
+pair and protected build/leak checks passed. Fresh frozen client/frame
+20303/63685/20385/64346 (last diagnostic only). Header 2437/8207/2437/8207,
+rows 17684/54871/17684/54871, empty 0/0/0/0; no row/header regression.
+C1/C2/F1 accepted; F2 repeated the unchanged default-rate settling failure
+(active/document/entry owner correct, zero animations), no retry or masking.
+Live graph/status/caret differences not claimed fixed. Owner labelled fixture
+427px column allocation remains upstream-correct; no shrink workaround.
+Evidence .parity/resume-0127/taskmanager/comparison-vgtk.json.
+
+## Packed TreeView pixbuf native surface paint
+
+Use the existing integer GDK source-over path only for packed cell pixbufs
+whose content rectangle exactly matches the device-pixel PNG size and
+solid backing. Padding and renderer placement remain unchanged; overlays
+excluded from requisition and allocation. Native PNG profile chunks (e.g.
+Tango cHRM) accepted for this decode path; cache separates profile mode.
+Non-solid/scaled/fractional cases retain existing fallback. Focused units
+20/20, shared smoke 392/392 each browser, strict TS and protected leak gate
+passed. Final Thunar C1/C2/F1/F2 client 1877/7566/2307/8344, frame
+2767/10517/3198/11353, sidebar crop (0,68,170,278) 0/1/0/1, empty
+0/0/0/0. All four trusted focus/settle gates passed. Remaining one 2x
+home-icon pixel also reproduced by independent raw GDK composition using
+the native Tango source, not adjusted. Full frozen parity remains open.
+Task Manager regression gate is the combined overlay documented above.
+Evidence .parity/tree-pixbuf/live-results-final/results/comparison.json;
+immutable-manifest-final.json, units-final.log, smoke-final.log in parent
+.parity/tree-pixbuf. No owner code changes or deployment.
 
 ## 2026-11-26 22:33Z - shell test -t and master integration
 
