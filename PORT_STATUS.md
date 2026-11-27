@@ -1082,3 +1082,10 @@ storage backend calls are not physical disk traffic. Existing stopped
 state, nice, thread count and elapsed measurements remain. Unit covers
 growth, missing host/page data, caller scope and exit; btop keeps
 physical RSS and unbacked process I/O unavailable.
+
+### btop provider group 8: uptime
+Preserve frozen two-decimal elapsed boot seconds and compatibility
+idle 0.00; advance elapsed time from the monotonic performance clock
+anchored at the session boot timestamp, independent of wall-clock
+adjustments and process starts. uptime / 1 is backed; idle / 2 is not.
+Unit checks shape, monotonicity and availability.

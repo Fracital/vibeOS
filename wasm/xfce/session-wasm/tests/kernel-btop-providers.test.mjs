@@ -100,3 +100,13 @@ test('PID statm uses the native 64 KiB WASM page ABI; no physical RSS or storage
  memory.grow(1);assert.equal(read('/proc/101/statm'),'8 3 0 0 0 0 0\n');
  proc.exited=true;assert.equal(fs.procAvailable('/proc/101/statm',null),false);
 });
+test('uptime is monotonic elapsed seconds, idle is compatibility only',()=>{
+ const {kernel,fs,read}=fixture({bootTime:Date.now()-12345});
+ const a=read('/proc/uptime');assert.match(a,/^12\.\d\d 0\.00\n$/);
+ kernel.procs.set(101,{pid:101,name:'test'});
+ assert.ok(parseFloat(read('/proc/uptime'))>=parseFloat(a));
+ assert.equal(fs.procAvailable('/proc/uptime','uptime'),true);
+ assert.equal(fs.procAvailable('/proc/uptime','1'),true);
+ assert.equal(fs.procAvailable('/proc/uptime','idle'),false);
+ assert.equal(fs.procAvailable('/proc/uptime','2'),false);
+});

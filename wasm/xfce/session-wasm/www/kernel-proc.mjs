@@ -110,6 +110,8 @@ export class ProcFs {
 	constructor(kernel, { bootTime = Date.now() - performance.now(), uname, display = null, hostProcesses = null, pageProcesses = [], blockSnapshot = null } = {}) {
 		this.kernel = kernel;
 		this.bootTime = bootTime;
+		this.uptimeStart = Math.max(0,Date.now()-bootTime);
+		this.uptimeClock = performance.now();
 		this.uname = uname;
 		this.display = display;
 		this.hostProcesses = hostProcesses;
@@ -259,7 +261,7 @@ export class ProcFs {
 	// ---- file contents ----
 
 	uptimeText() {
-		const up = Math.max(0, (Date.now() - this.bootTime) / 1000);
+		const up = Math.max(0,this.uptimeStart+performance.now()-this.uptimeClock)/1000;
 		// the idle time of all cores is not something a page can know
 		return `${up.toFixed(2)} 0.00\n`;
 	}
