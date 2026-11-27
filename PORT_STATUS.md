@@ -297,3 +297,21 @@ Task Manager regression gate is the combined overlay documented above.
 Evidence .parity/tree-pixbuf/live-results-final/results/comparison.json;
 immutable-manifest-final.json, units-final.log, smoke-final.log in parent
 .parity/tree-pixbuf. No owner code changes or deployment.
+
+## Garcon explicit layout reservation
+
+Reserve all explicit Filename/Menuname slots before any Merge; mixed Merge
+all sorts remaining entries together, typed merges exclude reserved entries.
+Upstream garcon-menu.c 1574–1660. Two focused fixture tests and strict DOM
+TS pass. First private panel composition e6b661be lacked the scoped panel
+XDG_DATA_DIRS provider and was rejected (wrong catalog). Recreated release
+57e1711e plus 99a47684 panel subtree, only Garcon change overlaid, retained
+release-input rootfs/Cairo/kernel binaries, protected build and leak gate
+passed (native base b7c0d9bfc4a93e8c). Four sequential panel captures against
+retained frozen aefc3ef screenshots: all ten expected entries, separators
+at y55/131/157/233; About y234, Log Out y259. New separator crop 0/0/0/0
+exact RGBA, full popup viewport union 2209/10991/1610/10075 (previous
+3523/15946/2963/14753); panel icon residual 165/345/0/345 unchanged.
+C1/C2/F1/F2. This is actual boot/click capture, not a consecutive-frame
+focus gate. Popup visual/geometry/focus residual remains separate.
+Evidence .parity/resume-0127/panel-release-garcon/comparison-vgtk.json.
