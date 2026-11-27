@@ -36,6 +36,26 @@ no renderer source change warranted. Evidence (private):
 `xfdesktop/native-settled-candidate-dialogs/`. Counts include all RGBA
 channels, no tolerance or alignment. Not a whole-desktop parity claim.
 
+### Item 7: GTK entry text on live comp6
+
+Protected scratch build on live 2644524c, no master merge. Actual frozen
+RGBA client 892/3692/835/3636 -> 335/1962/303/1964; frame
+1257/5096/1200/5068 -> 700/3366/668/3396 (C1/C2/F1/F2). Entry
+content 557/1730/532/1672 -> 0/0/0/0. All four focus probes remove
+paint synchronously, select the 11-character native input value, and
+restore the raster after blur. GtkEntry get_layout_position translated
+for the fully visible unfocused LTR solid-backed input, with native
+input preserved for editing, selection, scroll and IME. Focused units
+pass; guarded protected build passes. Evidence: .parity/comp6-regate/item7-final/.
+
+Remaining search icon 251/853/251/853: Thunar Search action is absent
+and button disabled, not compositing. Location icon 0/938/0/938:
+source PNG is 16x16/32x32, and independent integer GDK OVER matches
+candidate 0/0/0/0, frozen 0/938/0/938. Route to Thunar icon selection/
+scale owner. Filename 2/3/2/3: attempted cell-padding clip change did
+not improve counts, reverted; remains renderer work. One sidebar icon
+pixel at 2x. No whole-client exactness claim.
+
 ## Implemented behavioral slices
 
 - Shared GObject signals/properties, containers and widget controls

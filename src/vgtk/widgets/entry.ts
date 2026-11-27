@@ -2,7 +2,7 @@
 // Native text editing and selection replace the GDK input method.
 import { GObject } from '../object';
 import { GtkWidget, type WidgetProperties } from './widget';
-import {measurePangoFontWidths} from '../theme/paintText';
+import {measurePangoFontWidths,UnfocusedEntryTextPaint} from '../theme/paintText';
 import {paintPixbuf,clearPixbuf} from '../theme/pixbufPaint';
 import {installEntryBorderPaint} from '../theme/entryBorderPaint';
 import {EmptyEntryCaret} from './entryCaret';
@@ -41,6 +41,7 @@ export class GtkEntry extends GtkWidget {
 	private readonly popup: HTMLElement;
 	private completion?: GtkEntryCompletion;
 	private readonly caret:EmptyEntryCaret;
+	private readonly textPaint:UnfocusedEntryTextPaint;
 	private readonly requestObserver:ResizeObserver;
 	private readonly requestThemeChanged=()=>this.refreshTextRequest();
 	constructor(properties: WidgetProperties = {}, node = 'entry') {
@@ -62,6 +63,7 @@ export class GtkEntry extends GtkWidget {
 		Object.assign(this.popup.style, { position: 'absolute', top: '100%', left: '0', right: '0', zIndex: '1' });
 		this.element.append(this.icons.primary, this.input, this.icons.secondary, this.popup);
 		this.caret=new EmptyEntryCaret(this.element,this.input);
+		this.textPaint=new UnfocusedEntryTextPaint(this.element,this.input);
 		this.requestObserver=new ResizeObserver(()=>this.refreshTextRequest());
 		for(const node of [this.element,...Object.values(this.icons)])this.requestObserver.observe(node);
 		this.element.ownerDocument.addEventListener('vgtk:theme-changed',this.requestThemeChanged);
@@ -97,6 +99,7 @@ export class GtkEntry extends GtkWidget {
 		this.input.disabled = !this.getProperty('sensitive');
 		for(const position of ['primary','secondary'] as const)this.icons[position].disabled=!this.getProperty('sensitive')||!this.getIconSensitive(position);
 		this.caret.reset();this.refreshTextRequest();
+		this.textPaint.refresh();
 	}
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);
@@ -187,7 +190,7 @@ export class GtkEntry extends GtkWidget {
 		}
 		this.popup.hidden = !matches.length;
 	}
-	override dispose(): void { this.requestObserver.disconnect();this.element.ownerDocument.removeEventListener('vgtk:theme-changed',this.requestThemeChanged);for(const button of Object.values(this.icons))clearPixbuf(button);this.caret.dispose(); this.completion?.attach(); super.dispose(); }
+	override dispose(): void { this.textPaint.dispose();this.requestObserver.disconnect();this.element.ownerDocument.removeEventListener('vgtk:theme-changed',this.requestThemeChanged);for(const button of Object.values(this.icons))clearPixbuf(button);this.caret.dispose(); this.completion?.attach(); super.dispose(); }
 }
 export class GtkSearchEntry extends GtkEntry {
 	private timer?: ReturnType<typeof setTimeout>;
