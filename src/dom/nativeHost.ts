@@ -506,7 +506,8 @@ const startBridge = async (proc: NativeProc, init: NativeInit): Promise<void> =>
 		const transport = new TerminalPtyPort({
 			write: bytes => master.masterWrite(bytes),
 			resize: dims => master.resize(dims.columns,dims.rows),
-			getWinsize: nativeKernelFeaturesWanted() ? async () => {
+			// Foreground handoff always needs the current outer geometry.
+			getWinsize: async () => {
 				const reply = await hostCall(proc, { op: K.IOCTL, a: id, b: TIOCGWINSZ, c: 0 });
 				if (reply.value < 0 || !reply.bytes || reply.bytes.length < 4)
 					throw Error('terminal winsize ioctl failed: '+reply.value);
@@ -514,7 +515,7 @@ const startBridge = async (proc: NativeProc, init: NativeInit): Promise<void> =>
 				const rows = view.getUint16(0,true), columns = view.getUint16(2,true);
 				if (!rows || !columns) throw Error('terminal winsize is unallocated');
 				return {rows,columns,pixelWidth:reply.bytes.length>=8?view.getUint16(4,true):0,pixelHeight:reply.bytes.length>=8?view.getUint16(6,true):0};
-			} : undefined,
+			},
 			output,
 			error: error => log('terminal transport: '+errorText(error)),
 		}, {columns:size.cols,rows:size.rows,pixelWidth:size.pixelWidth,pixelHeight:size.pixelHeight});
@@ -599,7 +600,7 @@ const kernelHost: VibeosNativeHost['kernelHost'] = {
 		if(bridge.streamSignals){for(const listener of bridge.streamSignals){try{listener(signal);}catch(error){log(errorText(error));}}}
 		if (signal === SIGWINCH && bridge.pty && bridge.master) {
 			const master = bridge.master;
-			if(nativeKernelFeaturesWanted() && bridge.transport){
+			if(bridge.transport && (nativeKernelFeaturesWanted() || bridge.transport.ownsForeground)){
 				void bridge.transport.refreshWinsize().catch(error=>log('terminal winsize: '+errorText(error)));
 				return;
 			}
@@ -826,11 +827,14 @@ let commandsInstalled: Promise<void> | null = null;
 export const installNativeCommands = (kernel: VibeKernel): Promise<void> => {
 	commandsInstalled ??= (async () => {
 		vibe = kernel;
-		if (nativeKernelFeaturesWanted()) setForegroundLauncher((callerPid, command, args, options, onStart) => {
+		// Published native commands need a real foreground PTY on the default
+		// desktop too. Keep the extended host/program resolver opt-in.
+		setForegroundLauncher((callerPid, command, args, options, onStart) => {
 			const port = terminalPort(callerPid), session = runningNativeSession();
 			if (!port || !session || !kernel.manager.getProcessRecord(callerPid)) return undefined;
 			const name = command.split('/').pop() || command;
 			const native = nativeCommands.has(name) && (command === name || command === '/bin/'+name || command === '/usr/bin/'+name);
+			if (!native && !nativeKernelFeaturesWanted()) return undefined;
 			const manager = kernel.manager as unknown as {
 				hasBinary(command:string):boolean; resolveAlias(command:string,args:string[]):{cmd:string};
 				hostBinaries:Map<string,unknown>; streamingHostBinaries:Map<string,unknown>;

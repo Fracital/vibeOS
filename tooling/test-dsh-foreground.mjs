@@ -85,3 +85,105 @@ test('native foreground exit and signal wait statuses reach the shell decoded on
   }finally{release();}
  }
 });
+
+// Load the actual nativeHost registration block, rather than substituting
+// a launcher that is always enabled and therefore cannot catch the default
+// URL regression. Keep nativeSession and the process registry as doubles.
+const nativeHostSource=readFileSync(new URL('../src/dom/nativeHost.ts',import.meta.url),'utf8');
+const registrationStart=nativeHostSource.indexOf('setForegroundLauncher((callerPid, command, args, options, onStart) => {');
+const registrationEnd=nativeHostSource.indexOf('\n\t\tlet table:',registrationStart);
+assert.ok(registrationStart>=0&&registrationEnd>registrationStart);
+const registration=nativeHostSource.slice(nativeHostSource.lastIndexOf('\n',registrationStart)+1,registrationEnd);
+const installActualLauncher=new Function('setForegroundLauncher','terminalPort','runningNativeSession','kernel',
+ 'nativeCommands','nativeCommandPrograms','nativeKernelFeaturesWanted','KERNEL_HOME','nativeEnv','shellExitStatus',
+ ts.transpileModule(registration,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText);
+const {nativeKernelFeaturesWanted}=await import(compile('nativeKernelFeatures'));
+const tick=()=>new Promise(r=>setImmediate(r));
+test('default published native commands use actual foreground registration; opt-in host route stays available',async()=>{
+ const manager={getProcessRecord:pid=>pid===10?{}:undefined,resolveAlias:(command)=>({cmd:command.split('/').pop()}),
+  hasBinary:command=>['btop','/bin/btop','/bin/stty','/bin/busybox','/bin/node','/bin/ordinary'].includes(command),
+  hostBinaries:new Map([['ordinary',{}]]),streamingHostBinaries:new Map([['node',{}]])};
+ const native=new Set(['btop','stty','busybox']),programs=new Map([['stty','busybox'],['busybox','busybox']]);
+ let search='',launcher;
+ const starts=[],port={run:async(spawn,argv,opts,onStart)=>{starts.push({argv,opts});const job=await spawn(argv,opts,{});onStart(job);return 0x100;}};
+ const session={programKind:c=>c==='/usr/bin/guest-custom'?'native':undefined,
+  pty:{spawn:async()=>({pid:30,signal:async()=>{}})}};
+ installActualLauncher(fn=>launcher=fn,pid=>pid===10?port:undefined,()=>session,{manager},native,programs,
+  ()=>nativeKernelFeaturesWanted(search),'/home/user',(env,cwd)=>({...env,PWD:cwd}),shellExitStatus);
+ const start=()=>{};
+ for(const query of ['', '?native-terminal=0', '?native-terminal=1&native-kernel=0']){
+  search=query;
+  for(const [command,executable] of [['btop','btop'],['/bin/btop','btop'],['/usr/bin/btop','btop'],['/bin/stty','busybox'],['/bin/busybox','busybox']]){
+   assert.equal(await launcher(10,command,['arg'],{cwd:'/tmp',env:{TERM:'xterm'}},start),1);
+   assert.deepEqual(starts.at(-1),{argv:[command,'arg'],opts:{executable,callerPid:10,cwd:'/tmp',env:{TERM:'xterm',PWD:'/tmp'}}});
+  }
+  for(const command of ['/bin/node','/bin/ordinary','/usr/bin/guest-custom','/tmp/btop'])
+   assert.equal(launcher(10,command,[],{},start),undefined,query+' '+command);
+ }
+ search='?native-terminal=1';
+ assert.equal(await launcher(10,'/bin/node',[],{},start),1);
+ assert.equal(starts.at(-1).opts.executable,'vibeos-host');
+ assert.equal(await launcher(10,'/usr/bin/guest-custom',[],{},start),1);
+ assert.equal(starts.at(-1).opts.executable,'/usr/bin/guest-custom');
+ assert.equal(launcher(10,'/bin/ordinary',[],{},start),undefined);
+ assert.equal(launcher(11,'btop',[],{},start),undefined);
+});
+
+test('actual default launcher routes q, current winsize, resize, SIGINT and restores shell',async()=>{
+ const manager={processes:new Map([[10,{pid:10,ppid:1,pgid:10,argv0:'/bin/dsh',execPath:'/bin/dsh',signalListeners:new Set(),stdinBuffer:[]}]]),
+  dispatchByPid:new Map(),ptyManager:{get:()=>undefined},buildSpawnFuncs:()=>({}),engineFactory:async()=>{},
+  getProcessRecord:pid=>manager.processes.get(pid),resolveAlias:command=>({cmd:command.split('/').pop()}),
+  hasBinary:()=>true,hostBinaries:new Map(),streamingHostBinaries:new Map(),
+  spawn:async()=>{throw Error('foreground command must not fall back to host stream')}};
+ const jobs=installJobControl(manager,{},{});jobs.markInteractive(10);const table={};manager.install(10,table);
+ const call=(name,message={})=>new Promise(resolve=>table[name](message,resolve));
+ const idle=[],input=[],resizes=[],signals=[],output=[];
+ let current={rows:24,columns:77,pixelWidth:616,pixelHeight:408},finish,handlers;
+ const exit=new Promise(r=>finish=r);
+ const port=new TerminalPtyPort({write:b=>idle.push(...b),resize(){},getWinsize:async()=>current,
+  output:b=>output.push(...b),error:e=>assert.fail(String(e))},{rows:20,columns:60,pixelWidth:0,pixelHeight:0});
+ const release=registerTerminalPort(10,port);
+ const session={pty:{spawn:async(argv,opts,h)=>{
+  assert.deepEqual(argv,['/bin/btop']);assert.equal(opts.executable,'btop');
+  assert.deepEqual({rows:opts.rows,columns:opts.columns,pixelWidth:opts.pixelWidth,pixelHeight:opts.pixelHeight},current);
+  handlers=h;
+  return {pid:20,write:async b=>{input.push(...b);return b.length;},resize:async(...dims)=>resizes.push(dims),
+   signal:async n=>signals.push(n),wait:()=>exit,close:async()=>{}};
+ }}};
+ installActualLauncher(setForegroundLauncher,terminalPort,()=>session,{manager},new Set(['btop']),new Map(),()=>false,
+  '/home/user',(env,cwd)=>({...env,PWD:cwd}),shellExitStatus);
+ try{
+  const starting=call('vibe.child.start',{command:'/bin/btop',options:{vibeForeground:true,vibeTty:true}});
+  assert.ok(port.ownsForeground);port.write(bytes('q'));
+  const {value:token}=await starting;await tick();
+  assert.deepEqual(input,[113]);assert.deepEqual(idle,[]);
+  current={rows:27,columns:78,pixelWidth:624,pixelHeight:459};await port.refreshWinsize();await tick();
+  assert.deepEqual(resizes,[[27,78,624,459]]);
+  // Outer VTE sends raw Ctrl+C to the inner kernel's ISIG discipline.
+  port.write(Uint8Array.of(3));await tick();assert.deepEqual(input,[113,3]);
+  jobs.deliver(10,'SIGINT');assert.deepEqual(signals,[2]);
+  handlers.onData(bytes('done'));assert.deepEqual(output,[100,111,110,101]);
+  handlers.onExit(0);finish(0);assert.equal(port.ownsForeground,true);handlers.onEnd();
+  assert.deepEqual(await call('vibe.child.wait',{token,wait:100}),{value:{stdout:[],stderr:[],status:0}});
+  assert.equal(port.ownsForeground,false);port.write(bytes('x'));assert.deepEqual(idle,[120]);
+ }finally{release();}
+});
+test('default foreground launcher remains bypassed by pipes, redirections and background jobs',async()=>{
+ const spawns=[];let launches=0;
+ const manager={processes:new Map(),dispatchByPid:new Map(),ptyManager:{get:()=>undefined},buildSpawnFuncs:()=>({}),engineFactory:async()=>{},
+  spawn:async(command,args,options)=>{spawns.push({command,args,options});return {pid:20+spawns.length,
+   stdin:{close:async()=>{}},stdout:new ReadableStream({start:c=>{c.enqueue(bytes('out'));c.close()}}),
+   stderr:new ReadableStream({start:c=>c.close()}),exit:Promise.resolve(0)};}};
+ setForegroundLauncher(()=>{launches++;throw Error('unexpected foreground reservation')});
+ const jobs=installJobControl(manager,{},{});jobs.markInteractive(10);const table={};manager.install(10,table);
+ const call=(name,message={})=>new Promise(resolve=>table[name](message,resolve));
+ for(const options of [{vibeTty:true},{vibeTty:false,vibeForeground:true},{stdin:[120]}]){
+  const {value:token}=await call('vibe.child.start',{command:'/bin/stty',args:['size'],options});
+  assert.deepEqual(await call('vibe.child.wait',{token,wait:100}),{value:{stdout:[111,117,116],stderr:[],status:0}});
+ }
+ const background=await call('vibe.jobs.spawn',{script:'btop',cwd:'/tmp',env:{PATH:'/bin'}});
+ assert.equal(background.value.interactive,true);
+ assert.equal(spawns.at(-1).command,'/bin/dsh');assert.deepEqual(spawns.at(-1).args,['-c','btop']);
+ await tick();assert.equal(launches,0);
+ assert.equal(spawns.length,4);
+});
