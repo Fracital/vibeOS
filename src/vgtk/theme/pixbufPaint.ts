@@ -275,6 +275,7 @@ export function clearPixbuf(node:HTMLElement):void{const e=entries.get(node);if(
 // filter changes no source color/alpha; the WM still owns the outer clip.
 const groupedClients=new WeakSet<HTMLElement>();
 export function registerIdentityClientFilter(root:HTMLElement):void{groupedClients.add(root);}
+export function unregisterIdentityClientFilter(root:HTMLElement):void{groupedClients.delete(root);}
 // Only the exact identity filter installed at a renderer-owned client
 // boundary may be traversed by painters. Author filters remain unsupported.
 export function identityClientFilter(node:HTMLElement,style:CSSStyleDeclaration):boolean{

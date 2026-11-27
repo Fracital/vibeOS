@@ -30,7 +30,7 @@ test('symbolic PNG palette weights and alpha are applied after scaling',()=>{
 });
 
 test('only a registered client boundary permits an exact identity filter',()=>{
- const {identityClientFilter,registerIdentityClientFilter}=require('../../../.parity/vgtk-tests/theme/pixbufPaint.js');
+ const {identityClientFilter,registerIdentityClientFilter,unregisterIdentityClientFilter}=require('../../../.parity/vgtk-tests/theme/pixbufPaint.js');
  const root={},other={};
  assert.equal(identityClientFilter(root,{filter:'none'}),true);
  assert.equal(identityClientFilter(root,{filter:'opacity(1)'}),false);
@@ -39,4 +39,7 @@ test('only a registered client boundary permits an exact identity filter',()=>{
  assert.equal(identityClientFilter(root,{filter:'opacity(0.5)'}),false);
  assert.equal(identityClientFilter(root,{filter:'opacity(1) blur(1px)'}),false);
  assert.equal(identityClientFilter(other,{filter:'opacity(1)'}),false);
+ unregisterIdentityClientFilter(root);
+ assert.equal(identityClientFilter(root,{filter:'opacity(1)'}),false);
+ assert.equal(identityClientFilter(root,{filter:'none'}),true);
 });
