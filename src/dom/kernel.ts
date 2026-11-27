@@ -342,7 +342,7 @@ const shellPatches: Array<[string, string]> = [
 	],
 	[
 		'opts={cwd:dshCwdState,stdin,env:{...proc?.env??{},...positionalEnv,PATH:composeNpmPath(dshCwdState,path2)}},result2=await bash.exec(script,opts),',
-		'opts={cwd:dshCwdState,stdin,signal:globalThis.__vibeSignal(),vibeTty:globalThis.__vibeTty.on,vibeOut:!0,env:{...proc?.env??{},...positionalEnv,PWD:dshCwdState,PATH:composeNpmPath(dshCwdState,path2)}},result2=globalThis.__vibeAfterExec(await bash.exec(script,opts),opts.signal,bash),',
+		'opts={cwd:dshCwdState,stdin,signal:globalThis.__vibeSignal(),vibeTty:globalThis.__vibeTty.on,vibeOut:!0,vibePersistOptions:!0,vibeInteractive:interactive,env:{...proc?.env??{},...positionalEnv,PWD:dshCwdState,PATH:composeNpmPath(dshCwdState,path2)}},result2=globalThis.__vibeAfterExec(await bash.exec(script,opts),opts.signal,bash),',
 	],
 	[
 		'return{stdout:`-rw-r--r-- 1 user user ${sizeStr} ${dateStr} ${path2}${fileSuffix}\n`,stderr:"",exitCode:0}',
@@ -387,7 +387,7 @@ const shellPatches: Array<[string, string]> = [
 	],
 	[
 		'try{exitCode=await runOnce(bash,script,"")}',
-		'try{if(globalThis.__vibeTty.exit=!1,exitCode=await globalThis.__vibeTty.run(()=>runOnce(bash,script,"")),globalThis.__vibeTty.exit)return exitCode}',
+		'try{if(globalThis.__vibeTty.exit=!1,exitCode=await globalThis.__vibeTty.run(()=>runOnce(bash,script,"",[],"dsh",!0)),globalThis.__vibeTty.exit)return exitCode}',
 	],
 	[
 		// exit N ends the interactive shell with status N: just-bash turns the

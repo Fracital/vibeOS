@@ -15,7 +15,7 @@ import { BASH_HISTORY } from './readline/bash-history.mjs';
 import { BIND } from './readline/bind.mjs';
 import { BASH_BIND } from './readline/bash-bind.mjs';
 
-export const SHELL_PATCH_REVISION = 'dusk-line-editing-readline-v6-cwd';
+export const SHELL_PATCH_REVISION = 'dusk-line-editing-readline-v7-shell-options';
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 const once = (text, anchor, replacement, name) => {
 	if (text.split(anchor).length !== 2)
@@ -356,6 +356,52 @@ const patchShellBinary = (source) => {
 		'new Interpreter(interpreterOptions,execState).executeScript(ast);execResult.vibeCwd=execState.cwd;execResult.vibePreviousDir=execState.previousDir;return metadata', 'actual interpreter cwd');
 	shell = once(shell, 'nextPwd=result2.env?.PWD;',
 		'nextPwd=result2.vibeCwd;globalThis.__dshPromptEnv=result2.env;if(typeof result2.vibePreviousDir==="string")bash.state.previousDir=result2.vibePreviousDir;', 'cwd and environment');
+	// Bash.exec is also used recursively for child shells. Only runOnce owns
+	// the persistent shell options; commit even when execution aborts early.
+	// SHELLOPTS is a derived, readonly view, never the source of the flags.
+	shell = once(shell, 'normalized=commandLine;options?.rawScript',
+		'normalized=commandLine;execState.vibeInteractive=!!options?.vibeInteractive;execState.env.set("SHELLOPTS",buildShellopts(execState.options));options?.rawScript', 'derived shell options');
+	shell = once(shell, 'finally{defenseHandle?.deactivate()}',
+		'finally{if(options?.vibePersistOptions){this.state.options={...execState.options};this.state.env.set("SHELLOPTS",buildShellopts(this.state.options))}defenseHandle?.deactivate()}', 'persistent shell options');
+	// Bash ignores noexec in an interactive shell. Without this guard, making
+	// options persistent would trap the prompt in a permanent no-op state.
+	shell = once(shell, 'runOnce=async(bash,script,stdin,positionalArgs=[],scriptName="dsh")=>',
+		'runOnce=async(bash,script,stdin,positionalArgs=[],scriptName="dsh",interactive=!1)=>', 'interactive runOnce');
+	shell = once(shell, 'function setShellOption(ctx,optionKey,value){optionKey!==null',
+		'function setShellOption(ctx,optionKey,value){if(ctx.state.vibeInteractive&&optionKey==="noexec")return;optionKey!==null', 'interactive noexec');
+	shell = once(shell, 'if(key)if(setFlag)key==="vi"?ctx.state.options.emacs=!1:key==="emacs"&&(ctx.state.options.vi=!1),ctx.state.options[key]=!0,updateShellopts(ctx);else if(unsetFlag)ctx.state.options[key]=!1,updateShellopts(ctx);',
+		'if(key)if(setFlag)setShellOption(ctx,key,!0);else if(unsetFlag)setShellOption(ctx,key,!1);', 'shopt set-option dispatch');
+	// A real unhandled errexit ends an interactive Bash shell. Do not infer
+	// this from an arbitrary nonzero result (conditional failures are legal).
+	shell = once(shell, 'if(error instanceof ErrexitError)return appendOutput(error.stdout,error.stderr),exitCode=error.exitCode,this.ctx.state.lastExitCode=exitCode,this.ctx.state.env.set("?",String(exitCode)),{stdout,stderr,exitCode,env:mapToRecord(this.ctx.state.env)};',
+		'if(error instanceof ErrexitError)return appendOutput(error.stdout,error.stderr),exitCode=error.exitCode,this.ctx.state.lastExitCode=exitCode,this.ctx.state.env.set("?",String(exitCode)),{stdout,stderr,exitCode,vibeExit:!0,env:mapToRecord(this.ctx.state.env)};', 'errexit exit result');
+	// The upstream pipeline already scopes the environment of each non-lastpipe
+	// stage. Scope option mutations identically so child changes do not commit.
+	shell = once(shell, 'new Map(ctx.state.env):null,result2;try{result2=await executeCommand2(command,stdin)}',
+		'new Map(ctx.state.env):null,savedOptions=savedEnv?{...ctx.state.options}:null,result2;try{result2=await executeCommand2(command,stdin)}', 'pipeline option snapshot');
+	shell = once(shell, 'else throw savedEnv&&(ctx.state.env=savedEnv),error',
+		'else throw savedEnv&&(ctx.state.env=savedEnv,ctx.state.options=savedOptions),error', 'pipeline exceptional option restore');
+	shell = once(shell, 'savedEnv&&(ctx.state.env=savedEnv),pipestatusExitCodes',
+		'savedEnv&&(ctx.state.env=savedEnv,ctx.state.options=savedOptions),pipestatusExitCodes', 'pipeline option restore');
+	// Both command-substitution implementations already save env and cwd.
+	// Preserve the parent options too; ordinary Bash substitutions clear -e
+	// unless POSIX mode is active (the vendor has no inherit_errexit option).
+	const substitutionSnapshot='savedSuppressVerbose=ctx.state.suppressVerbose;ctx.state.suppressVerbose=!0;';
+	const substitutionRestore=[
+		'ctx.state.env=savedEnv,ctx.state.cwd=savedCwd,ctx.state.suppressVerbose=savedSuppressVerbose',
+		'ctx.state.env=savedEnv,ctx.state.cwd=savedCwd,ctx.state.bashPid=savedBashPid'
+	];
+	const twice=(anchor,replacement,name)=>{
+		if(shell.split(anchor).length!==3)throw Error('Dusk shell patch: expected two '+name+' anchors');
+		shell=shell.split(anchor).join(replacement);
+	};
+	twice(substitutionSnapshot,
+		'savedSuppressVerbose=ctx.state.suppressVerbose,savedOptions={...ctx.state.options};ctx.state.suppressVerbose=!0;if(!ctx.state.options.posix){ctx.state.options.errexit=!1;updateShellopts(ctx)}', 'substitution option snapshot');
+	for(const anchor of substitutionRestore)twice(anchor,'ctx.state.options=savedOptions,'+anchor,'substitution option restore');
+	// The special quoted-default expansion path must be allowed to inspect
+	// an unset variable, just like the general parameter expansion path.
+	shell = once(shell, 'isSet=await isVariableSet(ctx,varName),varValue=await getVariable2(ctx,varName),isEmpty2=varValue===""',
+		'isSet=await isVariableSet(ctx,varName),varValue=await getVariable2(ctx,varName,!1),isEmpty2=varValue===""', 'quoted default under nounset');
 	return source.slice(0, start) + JSON.stringify(shell) + source.slice(end);
 };
 
