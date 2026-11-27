@@ -105,16 +105,25 @@ export class GuestGarcon implements Garcon{
 			const menus:MenuTree[]=[];
 			for(const menu of node.children.filter(n=>n.name==='Menu')){const tree=await build(menu,parent+'/'+id);if(tree.children.length)menus.push(tree);}
 			const children:MenuNode[]=[],remainingItems=new Map(items.map(e=>[e.id,e])),remainingMenus=new Map(menus.map(m=>[m.id.split('/').at(-1)!,m]));
-			const appendItems=()=>{for(const e of [...remainingItems.values()].sort((a,b)=>a.name.localeCompare(b.name)))children.push({kind:'item',entry:e});remainingItems.clear();};
-			const appendMenus=()=>{for(const m of [...remainingMenus.values()].sort((a,b)=>a.name.localeCompare(b.name)))children.push({kind:'menu',...m});remainingMenus.clear();};
 			const layout=child(node,'Layout')??child(node,'DefaultLayout');
+			// garcon-menu.c:layout_elements_collect checks the entire layout,
+			// including names *after* a Merge. Explicit entries stay reserved
+			// until their Filename/Menuname slot, independent of merge order.
+			const reservedItems=new Set(layout?.children.filter(n=>n.name==='Filename').map(n=>n.text.trim())??[]);
+			const reservedMenus=new Set(layout?.children.filter(n=>n.name==='Menuname').map(n=>n.text.trim())??[]);
+			const appendMerge=(type:string)=>{
+				const merged:{key:string;name:string;node:MenuNode}[]=[];
+				if(type!=='files')for(const [key,m] of remainingMenus)if(!reservedMenus.has(key))merged.push({key,name:m.name,node:{kind:'menu',...m}});
+				if(type!=='menus')for(const [key,e] of remainingItems)if(!reservedItems.has(key))merged.push({key,name:e.name,node:{kind:'item',entry:e}});
+				for(const {key,node:entry} of merged.sort((a,b)=>a.name.localeCompare(b.name))){children.push(entry);if(entry.kind==='menu')remainingMenus.delete(key);else remainingItems.delete(key);}
+			};
 			if(layout){for(const n of layout.children){
 				const name=n.text.trim();
 				if(n.name==='Filename'){const e=remainingItems.get(name);if(e){children.push({kind:'item',entry:e});remainingItems.delete(name);}}
 				else if(n.name==='Menuname'){const m=remainingMenus.get(name);if(m){children.push({kind:'menu',...m});remainingMenus.delete(name);}}
 				else if(n.name==='Separator')children.push({kind:'separator'});
-				else if(n.name==='Merge'){if(n.attrs.type!=='files')appendMenus();if(n.attrs.type!=='menus')appendItems();}
-			}}else{appendMenus();appendItems();}
+				else if(n.name==='Merge')appendMerge(n.attrs.type??'all');
+			}}else{appendMerge('menus');appendMerge('files');}
 			const cleaned=children.filter((n,i)=>n.kind!=='separator'||i>0&&children[i-1].kind!=='separator'&&children.slice(i+1).some(m=>m.kind!=='separator'));
 			return {id:parent+'/'+id,name:info.name??id,icon:info.icon,children:info.hidden?[]:cleaned};
 		};

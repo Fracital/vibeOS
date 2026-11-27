@@ -1,0 +1,1274 @@
+{
+  "ownerCommit": "1f5c2596487e39d1cfc50259855beeb0727f7bb3",
+  "laneBCommit": "3dfa0af2f9ae0d2e0665656d8239b9791c6ccb4b",
+  "laneBParent": "a8e483fe3d9b45070033b5d9318537b75e33ff51",
+  "scratchCommit": "c08dc565c3bfcf8e340651c8dffff30e4f93c65e",
+  "wmProvider": "76dc7622f2be7d34db8629386b6c7fb2ec00720e",
+  "patchSha256": "18f92b710b501ff548415a1f7a5b03594e35276942e671e9fc678dcfe5397141",
+  "site": "7c519104885b7f44",
+  "wasmSha256": "36bbf58f0afe3dcc212ab485477dfc330ffc6520252ca343ea770a270b06c7da",
+  "jsSha256": "8db24480561b3a66df8ecf734436b063e81626429d835cc11a741915b931acdd",
+  "rootfs": {
+    "originalFiles": 13615,
+    "unchangedFiles": 13614,
+    "changedGeneratedFiles": [
+      "/usr/share/icons/hicolor/icon-theme.cache"
+    ],
+    "added": [
+      {
+        "path": "/usr/share/icons/hicolor/16x16/actions/xc_crosshair-symbolic.symbolic.png",
+        "sha256": "a1a5b12aec540ee4157b18ad18033e9ff91a804bb08eea68183d72cfc2fa2e98"
+      },
+      {
+        "path": "/usr/share/icons/hicolor/32x32/actions/xc_crosshair-symbolic.symbolic.png",
+        "sha256": "26c6df1596c4b91f1c561410ada0087eeb14a0141efe46a1bdd1d324887c93ed"
+      }
+    ],
+    "newDirectories": [
+      "/usr/share/icons/hicolor/16x16/actions",
+      "/usr/share/icons/hicolor/32x32/actions"
+    ],
+    "rootfsSha256": "6454d3c0445cf6c6c52a8c175980da7d46cd76e96d156cb8d78e1d3b1700c856",
+    "indexSha256": "8ae1761b4b8b40294805ca5bdfec4f081344248cfbad370b3e98b4f265f06f4c",
+    "cacheSha256": "6e2e87c0fa83ae24080d15f666941cbc2137bc464d5068cd87d8d7d9885c462b"
+  },
+  "toolbarWaitMs": 600,
+  "functionalAndIcon": [
+    {
+      "provenance": {
+        "captureProtocol": "diagnostic",
+        "frameFocus": false,
+        "identifyOptIn": false,
+        "reference": "ref-aefc3ef",
+        "variant": "patched-wasm",
+        "site": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/dist",
+        "mode": "reference",
+        "fixtureSha256": null,
+        "shippingManifestSha256": null,
+        "nativeBase": "/native/v/7c519104885b7f44/"
+      },
+      "engine": "chromium",
+      "dpr": 1,
+      "taskmanager": {
+        "pid": 20,
+        "ppid": 0,
+        "pgid": 20,
+        "sid": 20,
+        "name": "xfce4-taskmanager",
+        "program": "xfce4-taskmanager",
+        "argv": [
+          "xfce4-taskmanager"
+        ],
+        "display": true,
+        "host": false,
+        "runtime": "wasm"
+      },
+      "target": {
+        "pid": 21,
+        "ppid": 0,
+        "pgid": 21,
+        "sid": 21,
+        "name": "xfce4-terminal",
+        "program": "xfce4-terminal",
+        "argv": [
+          "xfce4-terminal"
+        ],
+        "display": true,
+        "host": false,
+        "runtime": "wasm"
+      },
+      "targetWindow": {
+        "id": "vo-window-3",
+        "pid": 21,
+        "program": "xfce4-terminal"
+      },
+      "proc": {
+        "comm": "xfce4-terminal",
+        "cmdline": "xfce4-terminal\u0000"
+      },
+      "button": {
+        "x": 503,
+        "y": 136
+      },
+      "exposed": {
+        "x": 239,
+        "y": 179
+      },
+      "firstShield": {
+        "cursor": "crosshair",
+        "focus": true
+      },
+      "secondShield": {
+        "cursor": "crosshair",
+        "focus": true
+      },
+      "before": {
+        "ink": [
+          177,
+          187
+        ],
+        "inkScanlines": 11,
+        "selected": null,
+        "selectedScanlines": 0
+      },
+      "selected": {
+        "ink": null,
+        "inkScanlines": 0,
+        "selected": [
+          171,
+          193
+        ],
+        "selectedScanlines": 23
+      },
+      "afterEscape": {
+        "ink": null,
+        "inkScanlines": 0,
+        "selected": [
+          171,
+          193
+        ],
+        "selectedScanlines": 23
+      },
+      "iconProof": {
+        "sourceSha256": "a1a5b12aec540ee4157b18ad18033e9ff91a804bb08eea68183d72cfc2fa2e98",
+        "logicalRect": [
+          60,
+          14,
+          16,
+          16
+        ],
+        "foreground": [
+          46,
+          52,
+          54
+        ],
+        "background": [
+          246,
+          245,
+          244
+        ],
+        "dimensions": [
+          16,
+          16
+        ],
+        "report": {
+          "identical": true,
+          "geometryEqual": true,
+          "reference": [
+            16,
+            16
+          ],
+          "candidate": [
+            16,
+            16
+          ],
+          "differingPixels": 0,
+          "totalPixels": 256,
+          "maxChannelDelta": 0,
+          "diffBounds": null
+        }
+      },
+      "selectedPid": 21,
+      "selectionProof": "unique terminal process and real filtered GTK row; selected-color scanlines",
+      "cancelled": true,
+      "consumedTargetClick": true
+    },
+    {
+      "provenance": {
+        "captureProtocol": "diagnostic",
+        "frameFocus": false,
+        "identifyOptIn": false,
+        "reference": "ref-aefc3ef",
+        "variant": "patched-wasm",
+        "site": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/dist",
+        "mode": "reference",
+        "fixtureSha256": null,
+        "shippingManifestSha256": null,
+        "nativeBase": "/native/v/7c519104885b7f44/"
+      },
+      "engine": "chromium",
+      "dpr": 2,
+      "taskmanager": {
+        "pid": 20,
+        "ppid": 0,
+        "pgid": 20,
+        "sid": 20,
+        "name": "xfce4-taskmanager",
+        "program": "xfce4-taskmanager",
+        "argv": [
+          "xfce4-taskmanager"
+        ],
+        "display": true,
+        "host": false,
+        "runtime": "wasm"
+      },
+      "target": {
+        "pid": 21,
+        "ppid": 0,
+        "pgid": 21,
+        "sid": 21,
+        "name": "xfce4-terminal",
+        "program": "xfce4-terminal",
+        "argv": [
+          "xfce4-terminal"
+        ],
+        "display": true,
+        "host": false,
+        "runtime": "wasm"
+      },
+      "targetWindow": {
+        "id": "vo-window-3",
+        "pid": 21,
+        "program": "xfce4-terminal"
+      },
+      "proc": {
+        "comm": "xfce4-terminal",
+        "cmdline": "xfce4-terminal\u0000"
+      },
+      "button": {
+        "x": 503,
+        "y": 136
+      },
+      "exposed": {
+        "x": 239,
+        "y": 179
+      },
+      "firstShield": {
+        "cursor": "crosshair",
+        "focus": true
+      },
+      "secondShield": {
+        "cursor": "crosshair",
+        "focus": true
+      },
+      "before": {
+        "ink": [
+          354,
+          373
+        ],
+        "inkScanlines": 20,
+        "selected": null,
+        "selectedScanlines": 0
+      },
+      "selected": {
+        "ink": null,
+        "inkScanlines": 0,
+        "selected": [
+          342,
+          387
+        ],
+        "selectedScanlines": 46
+      },
+      "afterEscape": {
+        "ink": null,
+        "inkScanlines": 0,
+        "selected": [
+          342,
+          387
+        ],
+        "selectedScanlines": 46
+      },
+      "iconProof": {
+        "sourceSha256": "26c6df1596c4b91f1c561410ada0087eeb14a0141efe46a1bdd1d324887c93ed",
+        "logicalRect": [
+          60,
+          14,
+          16,
+          16
+        ],
+        "foreground": [
+          46,
+          52,
+          54
+        ],
+        "background": [
+          246,
+          245,
+          244
+        ],
+        "dimensions": [
+          32,
+          32
+        ],
+        "report": {
+          "identical": true,
+          "geometryEqual": true,
+          "reference": [
+            32,
+            32
+          ],
+          "candidate": [
+            32,
+            32
+          ],
+          "differingPixels": 0,
+          "totalPixels": 1024,
+          "maxChannelDelta": 0,
+          "diffBounds": null
+        }
+      },
+      "selectedPid": 21,
+      "selectionProof": "unique terminal process and real filtered GTK row; selected-color scanlines",
+      "cancelled": true,
+      "consumedTargetClick": true
+    },
+    {
+      "provenance": {
+        "captureProtocol": "diagnostic",
+        "frameFocus": false,
+        "identifyOptIn": false,
+        "reference": "ref-aefc3ef",
+        "variant": "patched-wasm",
+        "site": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/dist",
+        "mode": "reference",
+        "fixtureSha256": null,
+        "shippingManifestSha256": null,
+        "nativeBase": "/native/v/7c519104885b7f44/"
+      },
+      "engine": "firefox",
+      "dpr": 1,
+      "taskmanager": {
+        "pid": 20,
+        "ppid": 0,
+        "pgid": 20,
+        "sid": 20,
+        "name": "xfce4-taskmanager",
+        "program": "xfce4-taskmanager",
+        "argv": [
+          "xfce4-taskmanager"
+        ],
+        "display": true,
+        "host": false,
+        "runtime": "wasm"
+      },
+      "target": {
+        "pid": 21,
+        "ppid": 0,
+        "pgid": 21,
+        "sid": 21,
+        "name": "xfce4-terminal",
+        "program": "xfce4-terminal",
+        "argv": [
+          "xfce4-terminal"
+        ],
+        "display": true,
+        "host": false,
+        "runtime": "wasm"
+      },
+      "targetWindow": {
+        "id": "vo-window-3",
+        "pid": 21,
+        "program": "xfce4-terminal"
+      },
+      "proc": {
+        "comm": "xfce4-terminal",
+        "cmdline": "xfce4-terminal\u0000"
+      },
+      "button": {
+        "x": 503,
+        "y": 136
+      },
+      "exposed": {
+        "x": 239,
+        "y": 179
+      },
+      "firstShield": {
+        "cursor": "crosshair",
+        "focus": true
+      },
+      "secondShield": {
+        "cursor": "crosshair",
+        "focus": true
+      },
+      "before": {
+        "ink": [
+          177,
+          187
+        ],
+        "inkScanlines": 11,
+        "selected": null,
+        "selectedScanlines": 0
+      },
+      "selected": {
+        "ink": null,
+        "inkScanlines": 0,
+        "selected": [
+          171,
+          193
+        ],
+        "selectedScanlines": 23
+      },
+      "afterEscape": {
+        "ink": null,
+        "inkScanlines": 0,
+        "selected": [
+          171,
+          193
+        ],
+        "selectedScanlines": 23
+      },
+      "iconProof": {
+        "sourceSha256": "a1a5b12aec540ee4157b18ad18033e9ff91a804bb08eea68183d72cfc2fa2e98",
+        "logicalRect": [
+          60,
+          14,
+          16,
+          16
+        ],
+        "foreground": [
+          46,
+          52,
+          54
+        ],
+        "background": [
+          246,
+          245,
+          244
+        ],
+        "dimensions": [
+          16,
+          16
+        ],
+        "report": {
+          "identical": true,
+          "geometryEqual": true,
+          "reference": [
+            16,
+            16
+          ],
+          "candidate": [
+            16,
+            16
+          ],
+          "differingPixels": 0,
+          "totalPixels": 256,
+          "maxChannelDelta": 0,
+          "diffBounds": null
+        }
+      },
+      "selectedPid": 21,
+      "selectionProof": "unique terminal process and real filtered GTK row; selected-color scanlines",
+      "cancelled": true,
+      "consumedTargetClick": true
+    },
+    {
+      "provenance": {
+        "captureProtocol": "diagnostic",
+        "frameFocus": false,
+        "identifyOptIn": false,
+        "reference": "ref-aefc3ef",
+        "variant": "patched-wasm",
+        "site": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/dist",
+        "mode": "reference",
+        "fixtureSha256": null,
+        "shippingManifestSha256": null,
+        "nativeBase": "/native/v/7c519104885b7f44/"
+      },
+      "engine": "firefox",
+      "dpr": 2,
+      "taskmanager": {
+        "pid": 20,
+        "ppid": 0,
+        "pgid": 20,
+        "sid": 20,
+        "name": "xfce4-taskmanager",
+        "program": "xfce4-taskmanager",
+        "argv": [
+          "xfce4-taskmanager"
+        ],
+        "display": true,
+        "host": false,
+        "runtime": "wasm"
+      },
+      "target": {
+        "pid": 21,
+        "ppid": 0,
+        "pgid": 21,
+        "sid": 21,
+        "name": "xfce4-terminal",
+        "program": "xfce4-terminal",
+        "argv": [
+          "xfce4-terminal"
+        ],
+        "display": true,
+        "host": false,
+        "runtime": "wasm"
+      },
+      "targetWindow": {
+        "id": "vo-window-3",
+        "pid": 21,
+        "program": "xfce4-terminal"
+      },
+      "proc": {
+        "comm": "xfce4-terminal",
+        "cmdline": "xfce4-terminal\u0000"
+      },
+      "button": {
+        "x": 503,
+        "y": 136
+      },
+      "exposed": {
+        "x": 239,
+        "y": 179
+      },
+      "firstShield": {
+        "cursor": "crosshair",
+        "focus": true
+      },
+      "secondShield": {
+        "cursor": "crosshair",
+        "focus": true
+      },
+      "before": {
+        "ink": [
+          354,
+          373
+        ],
+        "inkScanlines": 20,
+        "selected": null,
+        "selectedScanlines": 0
+      },
+      "selected": {
+        "ink": null,
+        "inkScanlines": 0,
+        "selected": [
+          342,
+          387
+        ],
+        "selectedScanlines": 46
+      },
+      "afterEscape": {
+        "ink": null,
+        "inkScanlines": 0,
+        "selected": [
+          342,
+          387
+        ],
+        "selectedScanlines": 46
+      },
+      "iconProof": {
+        "sourceSha256": "26c6df1596c4b91f1c561410ada0087eeb14a0141efe46a1bdd1d324887c93ed",
+        "logicalRect": [
+          60,
+          14,
+          16,
+          16
+        ],
+        "foreground": [
+          46,
+          52,
+          54
+        ],
+        "background": [
+          246,
+          245,
+          244
+        ],
+        "dimensions": [
+          32,
+          32
+        ],
+        "report": {
+          "identical": true,
+          "geometryEqual": true,
+          "reference": [
+            32,
+            32
+          ],
+          "candidate": [
+            32,
+            32
+          ],
+          "differingPixels": 0,
+          "totalPixels": 1024,
+          "maxChannelDelta": 0,
+          "diffBounds": null
+        }
+      },
+      "selectedPid": 21,
+      "selectionProof": "unique terminal process and real filtered GTK row; selected-color scanlines",
+      "cancelled": true,
+      "consumedTargetClick": true
+    }
+  ],
+  "immediateRefocusIcon": [
+    {
+      "engine": "chromium",
+      "dpr": 1,
+      "sourceSha256": "a1a5b12aec540ee4157b18ad18033e9ff91a804bb08eea68183d72cfc2fa2e98",
+      "logicalRect": [
+        60,
+        14,
+        16,
+        16
+      ],
+      "foreground": [
+        46,
+        52,
+        54
+      ],
+      "background": [
+        246,
+        245,
+        244
+      ],
+      "dimensions": [
+        16,
+        16
+      ],
+      "report": {
+        "identical": true,
+        "geometryEqual": true,
+        "reference": [
+          16,
+          16
+        ],
+        "candidate": [
+          16,
+          16
+        ],
+        "differingPixels": 0,
+        "totalPixels": 256,
+        "maxChannelDelta": 0,
+        "diffBounds": null
+      }
+    },
+    {
+      "engine": "chromium",
+      "dpr": 2,
+      "sourceSha256": "26c6df1596c4b91f1c561410ada0087eeb14a0141efe46a1bdd1d324887c93ed",
+      "logicalRect": [
+        60,
+        14,
+        16,
+        16
+      ],
+      "foreground": [
+        46,
+        52,
+        54
+      ],
+      "background": [
+        246,
+        245,
+        244
+      ],
+      "dimensions": [
+        32,
+        32
+      ],
+      "report": {
+        "identical": false,
+        "geometryEqual": true,
+        "reference": [
+          32,
+          32
+        ],
+        "candidate": [
+          32,
+          32
+        ],
+        "differingPixels": 316,
+        "totalPixels": 1024,
+        "maxChannelDelta": 95,
+        "diffBounds": {
+          "x": 2,
+          "y": 2,
+          "width": 28,
+          "height": 28
+        }
+      }
+    },
+    {
+      "engine": "firefox",
+      "dpr": 1,
+      "sourceSha256": "a1a5b12aec540ee4157b18ad18033e9ff91a804bb08eea68183d72cfc2fa2e98",
+      "logicalRect": [
+        60,
+        14,
+        16,
+        16
+      ],
+      "foreground": [
+        46,
+        52,
+        54
+      ],
+      "background": [
+        246,
+        245,
+        244
+      ],
+      "dimensions": [
+        16,
+        16
+      ],
+      "report": {
+        "identical": false,
+        "geometryEqual": true,
+        "reference": [
+          16,
+          16
+        ],
+        "candidate": [
+          16,
+          16
+        ],
+        "differingPixels": 96,
+        "totalPixels": 256,
+        "maxChannelDelta": 78,
+        "diffBounds": {
+          "x": 1,
+          "y": 1,
+          "width": 14,
+          "height": 14
+        }
+      }
+    },
+    {
+      "engine": "firefox",
+      "dpr": 2,
+      "sourceSha256": "26c6df1596c4b91f1c561410ada0087eeb14a0141efe46a1bdd1d324887c93ed",
+      "logicalRect": [
+        60,
+        14,
+        16,
+        16
+      ],
+      "foreground": [
+        46,
+        52,
+        54
+      ],
+      "background": [
+        246,
+        245,
+        244
+      ],
+      "dimensions": [
+        32,
+        32
+      ],
+      "report": {
+        "identical": false,
+        "geometryEqual": true,
+        "reference": [
+          32,
+          32
+        ],
+        "candidate": [
+          32,
+          32
+        ],
+        "differingPixels": 316,
+        "totalPixels": 1024,
+        "maxChannelDelta": 84,
+        "diffBounds": {
+          "x": 2,
+          "y": 2,
+          "width": 28,
+          "height": 28
+        }
+      }
+    }
+  ],
+  "rawFrozen": [
+    {
+      "engine": "chromium",
+      "dpr": 1,
+      "reference": {
+        "captureProtocol": "trusted-titlebar-settled",
+        "reference": "ref-aefc3ef",
+        "variant": "frozen",
+        "site": "/home/dev/src/vibeos/.parity/ref-aefc3ef",
+        "mode": "reference",
+        "fixtureSha256": null,
+        "shippingManifestSha256": null,
+        "nativeBase": "/native/v/0a2a5de8c9da0b53/"
+      },
+      "candidate": {
+        "captureProtocol": "diagnostic",
+        "frameFocus": false,
+        "identifyOptIn": false,
+        "reference": "ref-aefc3ef",
+        "variant": "patched-wasm",
+        "site": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/dist",
+        "mode": "reference",
+        "fixtureSha256": null,
+        "shippingManifestSha256": null,
+        "nativeBase": "/native/v/7c519104885b7f44/"
+      },
+      "frame": {
+        "x": 440,
+        "y": 85,
+        "width": 400,
+        "height": 630
+      },
+      "content": {
+        "x": 440,
+        "y": 115,
+        "width": 400,
+        "height": 600
+      },
+      "raw": {
+        "viewport": {
+          "identical": false,
+          "geometryEqual": true,
+          "reference": [
+            1280,
+            800
+          ],
+          "candidate": [
+            1280,
+            800
+          ],
+          "differingPixels": 21550,
+          "totalPixels": 1024000,
+          "maxChannelDelta": 255,
+          "diffBounds": {
+            "x": 452,
+            "y": 14,
+            "width": 720,
+            "height": 475
+          }
+        },
+        "frame": {
+          "identical": false,
+          "geometryEqual": true,
+          "reference": [
+            400,
+            630
+          ],
+          "candidate": [
+            400,
+            630
+          ],
+          "differingPixels": 21381,
+          "totalPixels": 252000,
+          "maxChannelDelta": 255,
+          "diffBounds": {
+            "x": 12,
+            "y": 36,
+            "width": 388,
+            "height": 368
+          }
+        },
+        "client": {
+          "identical": false,
+          "geometryEqual": true,
+          "reference": [
+            400,
+            600
+          ],
+          "candidate": [
+            400,
+            600
+          ],
+          "differingPixels": 21381,
+          "totalPixels": 240000,
+          "maxChannelDelta": 255,
+          "diffBounds": {
+            "x": 12,
+            "y": 6,
+            "width": 388,
+            "height": 368
+          }
+        },
+        "toolbar": {
+          "identical": false,
+          "geometryEqual": true,
+          "reference": [
+            400,
+            45
+          ],
+          "candidate": [
+            400,
+            45
+          ],
+          "differingPixels": 949,
+          "totalPixels": 18000,
+          "maxChannelDelta": 209,
+          "diffBounds": {
+            "x": 61,
+            "y": 6,
+            "width": 144,
+            "height": 34
+          }
+        }
+      }
+    },
+    {
+      "engine": "chromium",
+      "dpr": 2,
+      "reference": {
+        "captureProtocol": "trusted-titlebar-settled",
+        "reference": "ref-aefc3ef",
+        "variant": "frozen",
+        "site": "/home/dev/src/vibeos/.parity/ref-aefc3ef",
+        "mode": "reference",
+        "fixtureSha256": null,
+        "shippingManifestSha256": null,
+        "nativeBase": "/native/v/0a2a5de8c9da0b53/"
+      },
+      "candidate": {
+        "captureProtocol": "diagnostic",
+        "frameFocus": false,
+        "identifyOptIn": false,
+        "reference": "ref-aefc3ef",
+        "variant": "patched-wasm",
+        "site": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/dist",
+        "mode": "reference",
+        "fixtureSha256": null,
+        "shippingManifestSha256": null,
+        "nativeBase": "/native/v/7c519104885b7f44/"
+      },
+      "frame": {
+        "x": 440,
+        "y": 85,
+        "width": 400,
+        "height": 630
+      },
+      "content": {
+        "x": 440,
+        "y": 115,
+        "width": 400,
+        "height": 600
+      },
+      "raw": {
+        "viewport": {
+          "identical": false,
+          "geometryEqual": true,
+          "reference": [
+            2560,
+            1600
+          ],
+          "candidate": [
+            2560,
+            1600
+          ],
+          "differingPixels": 68324,
+          "totalPixels": 4096000,
+          "maxChannelDelta": 255,
+          "diffBounds": {
+            "x": 904,
+            "y": 28,
+            "width": 1439,
+            "height": 950
+          }
+        },
+        "frame": {
+          "identical": false,
+          "geometryEqual": true,
+          "reference": [
+            800,
+            1260
+          ],
+          "candidate": [
+            800,
+            1260
+          ],
+          "differingPixels": 67789,
+          "totalPixels": 1008000,
+          "maxChannelDelta": 255,
+          "diffBounds": {
+            "x": 24,
+            "y": 72,
+            "width": 776,
+            "height": 736
+          }
+        },
+        "client": {
+          "identical": false,
+          "geometryEqual": true,
+          "reference": [
+            800,
+            1200
+          ],
+          "candidate": [
+            800,
+            1200
+          ],
+          "differingPixels": 67789,
+          "totalPixels": 960000,
+          "maxChannelDelta": 255,
+          "diffBounds": {
+            "x": 24,
+            "y": 12,
+            "width": 776,
+            "height": 736
+          }
+        },
+        "toolbar": {
+          "identical": false,
+          "geometryEqual": true,
+          "reference": [
+            800,
+            90
+          ],
+          "candidate": [
+            800,
+            90
+          ],
+          "differingPixels": 3584,
+          "totalPixels": 72000,
+          "maxChannelDelta": 209,
+          "diffBounds": {
+            "x": 122,
+            "y": 12,
+            "width": 288,
+            "height": 68
+          }
+        }
+      }
+    },
+    {
+      "engine": "firefox",
+      "dpr": 1,
+      "reference": {
+        "captureProtocol": "trusted-titlebar-settled",
+        "reference": "ref-aefc3ef",
+        "variant": "frozen",
+        "site": "/home/dev/src/vibeos/.parity/ref-aefc3ef",
+        "mode": "reference",
+        "fixtureSha256": null,
+        "shippingManifestSha256": null,
+        "nativeBase": "/native/v/0a2a5de8c9da0b53/"
+      },
+      "candidate": {
+        "captureProtocol": "diagnostic",
+        "frameFocus": false,
+        "identifyOptIn": false,
+        "reference": "ref-aefc3ef",
+        "variant": "patched-wasm",
+        "site": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/dist",
+        "mode": "reference",
+        "fixtureSha256": null,
+        "shippingManifestSha256": null,
+        "nativeBase": "/native/v/7c519104885b7f44/"
+      },
+      "frame": {
+        "x": 440,
+        "y": 85,
+        "width": 400,
+        "height": 630
+      },
+      "content": {
+        "x": 440,
+        "y": 115,
+        "width": 400,
+        "height": 600
+      },
+      "raw": {
+        "viewport": {
+          "identical": false,
+          "geometryEqual": true,
+          "reference": [
+            1280,
+            800
+          ],
+          "candidate": [
+            1280,
+            800
+          ],
+          "differingPixels": 21436,
+          "totalPixels": 1024000,
+          "maxChannelDelta": 255,
+          "diffBounds": {
+            "x": 452,
+            "y": 14,
+            "width": 720,
+            "height": 475
+          }
+        },
+        "frame": {
+          "identical": false,
+          "geometryEqual": true,
+          "reference": [
+            400,
+            630
+          ],
+          "candidate": [
+            400,
+            630
+          ],
+          "differingPixels": 21308,
+          "totalPixels": 252000,
+          "maxChannelDelta": 255,
+          "diffBounds": {
+            "x": 12,
+            "y": 36,
+            "width": 388,
+            "height": 368
+          }
+        },
+        "client": {
+          "identical": false,
+          "geometryEqual": true,
+          "reference": [
+            400,
+            600
+          ],
+          "candidate": [
+            400,
+            600
+          ],
+          "differingPixels": 21308,
+          "totalPixels": 240000,
+          "maxChannelDelta": 255,
+          "diffBounds": {
+            "x": 12,
+            "y": 6,
+            "width": 388,
+            "height": 368
+          }
+        },
+        "toolbar": {
+          "identical": false,
+          "geometryEqual": true,
+          "reference": [
+            400,
+            45
+          ],
+          "candidate": [
+            400,
+            45
+          ],
+          "differingPixels": 949,
+          "totalPixels": 18000,
+          "maxChannelDelta": 209,
+          "diffBounds": {
+            "x": 61,
+            "y": 6,
+            "width": 144,
+            "height": 34
+          }
+        }
+      }
+    },
+    {
+      "engine": "firefox",
+      "dpr": 2,
+      "reference": {
+        "captureProtocol": "trusted-titlebar-settled",
+        "reference": "ref-aefc3ef",
+        "variant": "frozen",
+        "site": "/home/dev/src/vibeos/.parity/ref-aefc3ef",
+        "mode": "reference",
+        "fixtureSha256": null,
+        "shippingManifestSha256": null,
+        "nativeBase": "/native/v/0a2a5de8c9da0b53/"
+      },
+      "candidate": {
+        "captureProtocol": "diagnostic",
+        "frameFocus": false,
+        "identifyOptIn": false,
+        "reference": "ref-aefc3ef",
+        "variant": "patched-wasm",
+        "site": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/dist",
+        "mode": "reference",
+        "fixtureSha256": null,
+        "shippingManifestSha256": null,
+        "nativeBase": "/native/v/7c519104885b7f44/"
+      },
+      "frame": {
+        "x": 440,
+        "y": 85,
+        "width": 400,
+        "height": 630
+      },
+      "content": {
+        "x": 440,
+        "y": 115,
+        "width": 400,
+        "height": 600
+      },
+      "raw": {
+        "viewport": {
+          "identical": false,
+          "geometryEqual": true,
+          "reference": [
+            2560,
+            1600
+          ],
+          "candidate": [
+            2560,
+            1600
+          ],
+          "differingPixels": 68025,
+          "totalPixels": 4096000,
+          "maxChannelDelta": 255,
+          "diffBounds": {
+            "x": 904,
+            "y": 28,
+            "width": 1439,
+            "height": 950
+          }
+        },
+        "frame": {
+          "identical": false,
+          "geometryEqual": true,
+          "reference": [
+            800,
+            1260
+          ],
+          "candidate": [
+            800,
+            1260
+          ],
+          "differingPixels": 67489,
+          "totalPixels": 1008000,
+          "maxChannelDelta": 255,
+          "diffBounds": {
+            "x": 24,
+            "y": 72,
+            "width": 776,
+            "height": 736
+          }
+        },
+        "client": {
+          "identical": false,
+          "geometryEqual": true,
+          "reference": [
+            800,
+            1200
+          ],
+          "candidate": [
+            800,
+            1200
+          ],
+          "differingPixels": 67489,
+          "totalPixels": 960000,
+          "maxChannelDelta": 255,
+          "diffBounds": {
+            "x": 24,
+            "y": 12,
+            "width": 776,
+            "height": 736
+          }
+        },
+        "toolbar": {
+          "identical": false,
+          "geometryEqual": true,
+          "reference": [
+            800,
+            90
+          ],
+          "candidate": [
+            800,
+            90
+          ],
+          "differingPixels": 3584,
+          "totalPixels": 72000,
+          "maxChannelDelta": 209,
+          "diffBounds": {
+            "x": 122,
+            "y": 12,
+            "width": 288,
+            "height": 68
+          }
+        }
+      }
+    }
+  ],
+  "rawComparisonLimit": "Diagnostic full-frame comparison, intentionally new toolbar and live process data, not release parity. No masks, alignment or tolerance."
+}

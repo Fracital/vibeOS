@@ -1,5 +1,5 @@
 // Icon theme directory selection from the actual guest index.theme.
-import type { FileSystem, IconLookup, IconResult } from './types';
+import type { FileSystem, IconLookup, IconResult, IconSurfaceSpec } from './types';
 export function ini(text:string):Map<string,Map<string,string>>{
 	const result=new Map<string,Map<string,string>>();let section:Map<string,string>|undefined;
 	for(const line of text.split(/\r?\n/)){
@@ -36,6 +36,16 @@ function betterDirectory(a:Directory,da:number,b:Directory,db:number,size:number
  return Math.abs(size*scale-a.size*a.scale)<=Math.abs(size*scale-b.size*b.scale);
 }
 interface Theme {directories:Directory[];inherits:string[]}
+interface IconMatch {path:string;directory:Directory}
+// gtkicontheme.c: icon_info_ensure_scale_and_pixbuf and the unscaled
+// lookup in choose_icon. Keep a fixed/threshold icon at the 1x lookup's
+// logical size, even if the 2x lookup selects a different directory.
+function naturalSurface(directory:Directory,unscaled:Directory|undefined,size:number,scale:number):IconSurfaceSpec{
+ if(directory.kind==='Fixed'||directory.kind==='Threshold')return {scale,factor:unscaled&&scale!==1?unscaled.size*scale/(directory.size*directory.scale):1};
+ const wanted=size*scale,dirScale=directory.scale;
+ const factor=wanted<directory.minimum*dirScale?directory.minimum/directory.size:wanted>directory.maximum*dirScale?directory.maximum/directory.size:wanted/(directory.size*dirScale);
+ return {scale,factor};
+}
 const comma=(value:string|undefined)=>(value??'').split(',').map(v=>v.trim()).filter(Boolean);
 const safeName=(name:string)=>!!name&&!/[\/\\\0]/.test(name)&&name!=='.'&&name!=='..';
 export class GuestIconLookup implements IconLookup{
@@ -140,7 +150,7 @@ export class GuestIconLookup implements IconLookup{
 		}
 		return pending;
 	}
-	private async findInTheme(name:string,theme:string,size:number,scale:number):Promise<string|undefined>{
+	private async findInTheme(name:string,theme:string,size:number,scale:number):Promise<IconMatch|undefined>{
 		const index=await this.load(theme);
 		let best:Directory|undefined,bestDifference=0,bestPath:string|undefined;
 		for(const d of index.directories){
@@ -153,18 +163,18 @@ export class GuestIconLookup implements IconLookup{
 				if(await this.fileExists(path)){best=d;bestDifference=difference;bestPath=path;break;}
 			}
 		}
-		return bestPath;
+		return best&&bestPath?{path:bestPath,directory:best}:undefined;
 	}
 	private async *themeOrder(theme:string,seen:Set<string>):AsyncGenerator<string>{
 		if(seen.has(theme)||!safeName(theme))return;seen.add(theme);
 		yield theme;
 		for(const parent of (await this.load(theme)).inherits)yield* this.themeOrder(parent,seen);
 	}
-	async lookup(name:string,size:number,scale=1,options:{theme?:string;symbolic?:boolean;color?:string;gicon?:boolean}={}):Promise<IconResult|undefined>{
+	async lookup(name:string,size:number,scale=1,options:{theme?:string;symbolic?:boolean;color?:string;gicon?:boolean;natural?:boolean}={}):Promise<IconResult|undefined>{
 		await this.ensureCurrent();
-		const theme=options.theme??this.theme,key=JSON.stringify([name,size,scale,theme,options.symbolic,options.color,options.gicon]);
+		const theme=options.theme??this.theme,key=JSON.stringify([name,size,scale,theme,options.symbolic,options.color,options.gicon,options.natural]);
 		if(this.leases.has(key))return this.leases.get(key);
-		let path:string|undefined;
+		let path:string|undefined,surface:IconSurfaceSpec|undefined;
 		if(name.startsWith('/')){try{if(!(await this.fs.stat(name)).directory)path=name;}catch{}}
 		else if(safeName(name)){
 			const regular=name.endsWith('-symbolic')?name.slice(0,-9):name;
@@ -176,7 +186,7 @@ export class GuestIconLookup implements IconLookup{
 			for(const names of [symbolic,candidates]){
 				if(!names.length)continue;const seen=new Set<string>();
 				for(const fallback of [theme,'Adwaita','gnome','hicolor']){
-					for await(const t of this.themeOrder(fallback,seen)){for(const candidate of names){path=await this.findInTheme(candidate,t,size,scale);if(path)break;}if(path)break;}
+					for await(const t of this.themeOrder(fallback,seen)){for(const candidate of names){const match=await this.findInTheme(candidate,t,size,scale);if(match){path=match.path;if(options.natural&&path.endsWith('.png')){const unscaled=scale!==1?await this.findInTheme(candidate,t,size,1):undefined;surface=naturalSurface(match.directory,unscaled?.directory,size,scale);}break;}}if(path)break;}
 					if(path)break;
 				}
 				if(path)break;
@@ -191,7 +201,9 @@ export class GuestIconLookup implements IconLookup{
 
 		}
 		if(!path)return;
-		const opened=await this.fs.openUrl(path),result={path,url:opened.url,size,scale,symbolic:path.includes('-symbolic.')};
+		// Unthemed raster icons are never enlarged without FORCE_SIZE.
+		if(options.natural&&path.endsWith('.png')&&!surface)surface={scale,limit:size*scale};
+		const opened=await this.fs.openUrl(path),result={path,url:opened.url,size,scale,symbolic:path.includes('-symbolic.'),...(surface?{surface}:{})};
 		this.leases.set(key,result);this.releases.add(opened.releaseId);return result;
 	}
 	dispose():void{for(const id of this.releases.values())this.fs.releaseUrl(id);this.releases.clear();this.clearIndex();this.listeners.clear();}

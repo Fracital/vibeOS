@@ -1,0 +1,802 @@
+[
+  {
+    "engine": "chromium",
+    "dpr": 1,
+    "privateCommit": "4e13269d409772ad763bccc4bc01cdaae2afb9b6",
+    "privateTree": "3a4ef996aeccd8b81b4004404fb206ecf88e9071",
+    "ownedCommit": "8710e0278018f1e5ee3b4d00e6376816a35125bc",
+    "toolbarHeight": 45,
+    "candidateEntry": [
+      169,
+      6,
+      226,
+      34
+    ],
+    "referenceVisibleEntryPixels": [
+      156,
+      6,
+      239,
+      34
+    ],
+    "candidateVisibleEntryPixels": [
+      169,
+      6,
+      226,
+      34
+    ],
+    "regions": [
+      {
+        "name": "toolbar",
+        "logicalBounds": [
+          0,
+          0,
+          400,
+          45
+        ],
+        "differingPixels": 1477,
+        "totalPixels": 18000,
+        "differingBoundsDevice": [
+          14,
+          6,
+          381,
+          34
+        ]
+      },
+      {
+        "name": "toolbuttons",
+        "logicalBounds": [
+          0,
+          0,
+          75,
+          45
+        ],
+        "differingPixels": 317,
+        "totalPixels": 3375,
+        "differingBoundsDevice": [
+          14,
+          9,
+          53,
+          27
+        ]
+      },
+      {
+        "name": "search-union",
+        "logicalBounds": [
+          75,
+          0,
+          325,
+          45
+        ],
+        "differingPixels": 1160,
+        "totalPixels": 14625,
+        "differingBoundsDevice": [
+          156,
+          6,
+          239,
+          34
+        ]
+      },
+      {
+        "name": "search-widget-union",
+        "logicalBounds": [
+          156,
+          6,
+          239,
+          34
+        ],
+        "differingPixels": 1160,
+        "totalPixels": 8126,
+        "differingBoundsDevice": [
+          156,
+          6,
+          239,
+          34
+        ]
+      },
+      {
+        "name": "legend-start",
+        "logicalBounds": [
+          13,
+          577,
+          16,
+          17
+        ],
+        "differingPixels": 70,
+        "totalPixels": 272,
+        "differingBoundsDevice": [
+          13,
+          577,
+          16,
+          17
+        ],
+        "referenceNonBackgroundDevice": [
+          13,
+          577,
+          16,
+          17
+        ],
+        "candidateNonBackgroundDevice": [
+          13,
+          578,
+          16,
+          16
+        ]
+      },
+      {
+        "name": "legend-change",
+        "logicalBounds": [
+          134,
+          577,
+          16,
+          17
+        ],
+        "differingPixels": 74,
+        "totalPixels": 272,
+        "differingBoundsDevice": [
+          134,
+          577,
+          16,
+          17
+        ],
+        "referenceNonBackgroundDevice": [
+          134,
+          577,
+          16,
+          17
+        ],
+        "candidateNonBackgroundDevice": [
+          134,
+          578,
+          16,
+          16
+        ]
+      },
+      {
+        "name": "legend-stop",
+        "logicalBounds": [
+          265,
+          577,
+          16,
+          17
+        ],
+        "differingPixels": 74,
+        "totalPixels": 272,
+        "differingBoundsDevice": [
+          265,
+          577,
+          16,
+          17
+        ],
+        "referenceNonBackgroundDevice": [
+          265,
+          577,
+          16,
+          17
+        ],
+        "candidateNonBackgroundDevice": [
+          265,
+          578,
+          16,
+          16
+        ]
+      },
+      {
+        "name": "legend-entire",
+        "logicalBounds": [
+          0,
+          570,
+          400,
+          30
+        ],
+        "differingPixels": 249,
+        "totalPixels": 12000,
+        "differingBoundsDevice": [
+          0,
+          577,
+          400,
+          23
+        ]
+      }
+    ]
+  },
+  {
+    "engine": "chromium",
+    "dpr": 2,
+    "privateCommit": "4e13269d409772ad763bccc4bc01cdaae2afb9b6",
+    "privateTree": "3a4ef996aeccd8b81b4004404fb206ecf88e9071",
+    "ownedCommit": "8710e0278018f1e5ee3b4d00e6376816a35125bc",
+    "toolbarHeight": 45,
+    "candidateEntry": [
+      169,
+      6,
+      226,
+      34
+    ],
+    "referenceVisibleEntryPixels": [
+      312,
+      12,
+      478,
+      68
+    ],
+    "candidateVisibleEntryPixels": [
+      338,
+      12,
+      452,
+      68
+    ],
+    "regions": [
+      {
+        "name": "toolbar",
+        "logicalBounds": [
+          0,
+          0,
+          400,
+          45
+        ],
+        "differingPixels": 5541,
+        "totalPixels": 72000,
+        "differingBoundsDevice": [
+          28,
+          12,
+          762,
+          68
+        ]
+      },
+      {
+        "name": "toolbuttons",
+        "logicalBounds": [
+          0,
+          0,
+          75,
+          45
+        ],
+        "differingPixels": 1296,
+        "totalPixels": 13500,
+        "differingBoundsDevice": [
+          28,
+          18,
+          106,
+          54
+        ]
+      },
+      {
+        "name": "search-union",
+        "logicalBounds": [
+          75,
+          0,
+          325,
+          45
+        ],
+        "differingPixels": 4245,
+        "totalPixels": 58500,
+        "differingBoundsDevice": [
+          312,
+          12,
+          478,
+          68
+        ]
+      },
+      {
+        "name": "search-widget-union",
+        "logicalBounds": [
+          156,
+          6,
+          239,
+          34
+        ],
+        "differingPixels": 4245,
+        "totalPixels": 32504,
+        "differingBoundsDevice": [
+          312,
+          12,
+          478,
+          68
+        ]
+      },
+      {
+        "name": "legend-start",
+        "logicalBounds": [
+          13,
+          577,
+          16,
+          17
+        ],
+        "differingPixels": 182,
+        "totalPixels": 1088,
+        "differingBoundsDevice": [
+          26,
+          1154,
+          32,
+          34
+        ],
+        "referenceNonBackgroundDevice": [
+          26,
+          1154,
+          32,
+          34
+        ],
+        "candidateNonBackgroundDevice": [
+          26,
+          1156,
+          32,
+          32
+        ]
+      },
+      {
+        "name": "legend-change",
+        "logicalBounds": [
+          134,
+          577,
+          16,
+          17
+        ],
+        "differingPixels": 182,
+        "totalPixels": 1088,
+        "differingBoundsDevice": [
+          268,
+          1154,
+          32,
+          34
+        ],
+        "referenceNonBackgroundDevice": [
+          268,
+          1154,
+          32,
+          34
+        ],
+        "candidateNonBackgroundDevice": [
+          268,
+          1156,
+          32,
+          32
+        ]
+      },
+      {
+        "name": "legend-stop",
+        "logicalBounds": [
+          265,
+          577,
+          16,
+          17
+        ],
+        "differingPixels": 185,
+        "totalPixels": 1088,
+        "differingBoundsDevice": [
+          530,
+          1154,
+          32,
+          34
+        ],
+        "referenceNonBackgroundDevice": [
+          530,
+          1154,
+          32,
+          34
+        ],
+        "candidateNonBackgroundDevice": [
+          530,
+          1156,
+          32,
+          32
+        ]
+      },
+      {
+        "name": "legend-entire",
+        "logicalBounds": [
+          0,
+          570,
+          400,
+          30
+        ],
+        "differingPixels": 593,
+        "totalPixels": 48000,
+        "differingBoundsDevice": [
+          0,
+          1154,
+          800,
+          46
+        ]
+      }
+    ]
+  },
+  {
+    "engine": "firefox",
+    "dpr": 1,
+    "privateCommit": "4e13269d409772ad763bccc4bc01cdaae2afb9b6",
+    "privateTree": "3a4ef996aeccd8b81b4004404fb206ecf88e9071",
+    "ownedCommit": "8710e0278018f1e5ee3b4d00e6376816a35125bc",
+    "toolbarHeight": 45,
+    "candidateEntry": [
+      169,
+      6,
+      226,
+      34
+    ],
+    "referenceVisibleEntryPixels": [
+      156,
+      6,
+      239,
+      34
+    ],
+    "candidateVisibleEntryPixels": [
+      169,
+      6,
+      226,
+      34
+    ],
+    "regions": [
+      {
+        "name": "toolbar",
+        "logicalBounds": [
+          0,
+          0,
+          400,
+          45
+        ],
+        "differingPixels": 1465,
+        "totalPixels": 18000,
+        "differingBoundsDevice": [
+          14,
+          6,
+          381,
+          34
+        ]
+      },
+      {
+        "name": "toolbuttons",
+        "logicalBounds": [
+          0,
+          0,
+          75,
+          45
+        ],
+        "differingPixels": 317,
+        "totalPixels": 3375,
+        "differingBoundsDevice": [
+          14,
+          9,
+          53,
+          27
+        ]
+      },
+      {
+        "name": "search-union",
+        "logicalBounds": [
+          75,
+          0,
+          325,
+          45
+        ],
+        "differingPixels": 1148,
+        "totalPixels": 14625,
+        "differingBoundsDevice": [
+          156,
+          6,
+          239,
+          34
+        ]
+      },
+      {
+        "name": "search-widget-union",
+        "logicalBounds": [
+          156,
+          6,
+          239,
+          34
+        ],
+        "differingPixels": 1148,
+        "totalPixels": 8126,
+        "differingBoundsDevice": [
+          156,
+          6,
+          239,
+          34
+        ]
+      },
+      {
+        "name": "legend-start",
+        "logicalBounds": [
+          13,
+          577,
+          16,
+          17
+        ],
+        "differingPixels": 70,
+        "totalPixels": 272,
+        "differingBoundsDevice": [
+          13,
+          577,
+          16,
+          17
+        ],
+        "referenceNonBackgroundDevice": [
+          13,
+          577,
+          16,
+          17
+        ],
+        "candidateNonBackgroundDevice": [
+          13,
+          578,
+          16,
+          16
+        ]
+      },
+      {
+        "name": "legend-change",
+        "logicalBounds": [
+          134,
+          577,
+          16,
+          17
+        ],
+        "differingPixels": 72,
+        "totalPixels": 272,
+        "differingBoundsDevice": [
+          134,
+          577,
+          16,
+          17
+        ],
+        "referenceNonBackgroundDevice": [
+          134,
+          577,
+          16,
+          17
+        ],
+        "candidateNonBackgroundDevice": [
+          134,
+          578,
+          16,
+          16
+        ]
+      },
+      {
+        "name": "legend-stop",
+        "logicalBounds": [
+          265,
+          577,
+          16,
+          17
+        ],
+        "differingPixels": 72,
+        "totalPixels": 272,
+        "differingBoundsDevice": [
+          265,
+          577,
+          16,
+          17
+        ],
+        "referenceNonBackgroundDevice": [
+          265,
+          577,
+          16,
+          17
+        ],
+        "candidateNonBackgroundDevice": [
+          265,
+          578,
+          16,
+          16
+        ]
+      },
+      {
+        "name": "legend-entire",
+        "logicalBounds": [
+          0,
+          570,
+          400,
+          30
+        ],
+        "differingPixels": 236,
+        "totalPixels": 12000,
+        "differingBoundsDevice": [
+          0,
+          577,
+          400,
+          23
+        ]
+      }
+    ]
+  },
+  {
+    "engine": "firefox",
+    "dpr": 2,
+    "privateCommit": "4e13269d409772ad763bccc4bc01cdaae2afb9b6",
+    "privateTree": "3a4ef996aeccd8b81b4004404fb206ecf88e9071",
+    "ownedCommit": "8710e0278018f1e5ee3b4d00e6376816a35125bc",
+    "toolbarHeight": 45,
+    "candidateEntry": [
+      169,
+      6,
+      226,
+      34
+    ],
+    "referenceVisibleEntryPixels": [
+      312,
+      12,
+      478,
+      68
+    ],
+    "candidateVisibleEntryPixels": [
+      338,
+      12,
+      452,
+      68
+    ],
+    "regions": [
+      {
+        "name": "toolbar",
+        "logicalBounds": [
+          0,
+          0,
+          400,
+          45
+        ],
+        "differingPixels": 5204,
+        "totalPixels": 72000,
+        "differingBoundsDevice": [
+          28,
+          12,
+          762,
+          68
+        ]
+      },
+      {
+        "name": "toolbuttons",
+        "logicalBounds": [
+          0,
+          0,
+          75,
+          45
+        ],
+        "differingPixels": 1296,
+        "totalPixels": 13500,
+        "differingBoundsDevice": [
+          28,
+          18,
+          106,
+          54
+        ]
+      },
+      {
+        "name": "search-union",
+        "logicalBounds": [
+          75,
+          0,
+          325,
+          45
+        ],
+        "differingPixels": 3908,
+        "totalPixels": 58500,
+        "differingBoundsDevice": [
+          312,
+          12,
+          478,
+          68
+        ]
+      },
+      {
+        "name": "search-widget-union",
+        "logicalBounds": [
+          156,
+          6,
+          239,
+          34
+        ],
+        "differingPixels": 3908,
+        "totalPixels": 32504,
+        "differingBoundsDevice": [
+          312,
+          12,
+          478,
+          68
+        ]
+      },
+      {
+        "name": "legend-start",
+        "logicalBounds": [
+          13,
+          577,
+          16,
+          17
+        ],
+        "differingPixels": 175,
+        "totalPixels": 1088,
+        "differingBoundsDevice": [
+          26,
+          1154,
+          32,
+          34
+        ],
+        "referenceNonBackgroundDevice": [
+          26,
+          1154,
+          32,
+          34
+        ],
+        "candidateNonBackgroundDevice": [
+          26,
+          1155,
+          32,
+          32
+        ]
+      },
+      {
+        "name": "legend-change",
+        "logicalBounds": [
+          134,
+          577,
+          16,
+          17
+        ],
+        "differingPixels": 176,
+        "totalPixels": 1088,
+        "differingBoundsDevice": [
+          268,
+          1154,
+          32,
+          34
+        ],
+        "referenceNonBackgroundDevice": [
+          268,
+          1154,
+          32,
+          34
+        ],
+        "candidateNonBackgroundDevice": [
+          268,
+          1155,
+          32,
+          32
+        ]
+      },
+      {
+        "name": "legend-stop",
+        "logicalBounds": [
+          265,
+          577,
+          16,
+          17
+        ],
+        "differingPixels": 176,
+        "totalPixels": 1088,
+        "differingBoundsDevice": [
+          530,
+          1154,
+          32,
+          34
+        ],
+        "referenceNonBackgroundDevice": [
+          530,
+          1154,
+          32,
+          34
+        ],
+        "candidateNonBackgroundDevice": [
+          530,
+          1155,
+          32,
+          32
+        ]
+      },
+      {
+        "name": "legend-entire",
+        "logicalBounds": [
+          0,
+          570,
+          400,
+          30
+        ],
+        "differingPixels": 563,
+        "totalPixels": 48000,
+        "differingBoundsDevice": [
+          0,
+          1154,
+          800,
+          46
+        ]
+      }
+    ]
+  }
+]

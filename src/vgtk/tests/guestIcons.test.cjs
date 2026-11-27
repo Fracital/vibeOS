@@ -67,3 +67,18 @@ test('GThemedIcon names include the alternate symbolic form in GTK theme order',
  const icon=await icons.lookup('insert-link',16,1,{gicon:true});assert.equal(icon.path,'/icons/Adwaita/16x16/actions/insert-link-symbolic.symbolic.png');assert.equal(icon.symbolic,true);
  assert.equal((await icons.lookup('regular',16,1,{gicon:true})).path,'/icons/Tango/16x16/actions/regular-symbolic.symbolic.png');icons.dispose();
 });
+
+test('natural themed raster uses 1x directory size at 2x without FORCE_SIZE',async()=>{
+ const lookup=themeLookup([['48',48,'Fixed'],['22',22,'Threshold']]);
+ const a=await lookup.lookup('test',24,1,{natural:true});
+ const b=await lookup.lookup('test',24,2,{natural:true});
+ assert.deepEqual([a.path,a.surface,b.path,b.surface],['/icons/Tango/22/test.png',{scale:1,factor:1},'/icons/Tango/48/test.png',{scale:2,factor:44/48}]);
+ assert.equal((await lookup.lookup('test',24,2)).surface,undefined);
+ lookup.dispose();
+});
+test('natural scalable raster clamps to the directory size bounds',async()=>{
+ const lookup=themeLookup([['scalable',32,'Scalable',1,16,48]]);
+ assert.deepEqual((await lookup.lookup('test',24,1,{natural:true})).surface,{scale:1,factor:.75});
+ assert.deepEqual((await lookup.lookup('test',32,2,{natural:true})).surface,{scale:2,factor:1.5});
+ lookup.dispose();
+});

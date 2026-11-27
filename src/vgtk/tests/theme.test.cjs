@@ -6,11 +6,11 @@ const {readDefaultGtkSettings,LiveTheme}=require('../../../.parity/vgtk-tests/th
 test('GTK defaults use installed settings.ini and process configuration in GTK order',async()=>{
 	const files={'/etc/gtk-3.0/settings.ini':'[Settings]\ngtk-icon-theme-name=Tango\ngtk-font-name=DejaVu Sans 9',
 		'/custom/gtk-3.0/settings.ini':'[Settings]\ngtk-font-name=Sans 11\ngtk-xft-dpi=122880',
-		'/home/test/.config/gtk-3.0/settings.ini':'[Settings]\ngtk-font-name=Sans 12\ngtk-xft-hinting=0'};
+		'/home/test/.config/gtk-3.0/settings.ini':'[Settings]\ngtk-font-name=Sans 12\ngtk-xft-hinting=0\ngtk-long-press-time=350\ngtk-dnd-drag-threshold=12'};
 	const reads=[];
 	const fs={readFile:async path=>{reads.push(path);if(!(path in files))throw Error('missing');return new TextEncoder().encode(files[path]);}};
 	const env={HOME:'/home/test',XDG_CONFIG_DIRS:'/custom',GTK_THEME:'Adwaita:dark'};
-	assert.deepEqual(await readDefaultGtkSettings(fs,env),{theme:'Adwaita',font:'Sans 12',icon:'Tango',dpi:120,antialias:-1,hinting:0,hintStyle:'',rgba:'',preferDark:true,themeOverride:true,cursorBlink:true,cursorBlinkTime:1200,cursorBlinkTimeout:10,keynavUseCaret:false,buttonImages:false});
+	assert.deepEqual(await readDefaultGtkSettings(fs,env),{theme:'Adwaita',font:'Sans 12',icon:'Tango',dpi:120,antialias:-1,hinting:0,hintStyle:'',rgba:'',preferDark:true,themeOverride:true,cursorBlink:true,cursorBlinkTime:1200,cursorBlinkTimeout:10,keynavUseCaret:false,buttonImages:false,primaryButtonWarpsSlider:true,longPressTime:350,dragThreshold:12});
 	assert.deepEqual(reads,['/usr/share/gtk-3.0/settings.ini','/etc/gtk-3.0/settings.ini','/custom/gtk-3.0/settings.ini','/home/test/.config/gtk-3.0/settings.ini']);
 	const channel={connect(){throw Error('unexpected xsettings subscription');},getProperty(){throw Error('unexpected xsettings read');}};
 	const theme=new LiveTheme(channel,fs,{list:async()=>[]},{},()=>{},()=>{},undefined,'',{scope:'isolated',ignoreXsettings:true,environment:env});
@@ -78,8 +78,16 @@ test('tool-item CSS margins preserve cascade, shorthand and physical directions'
 test('icon view focus declarations target cursor text rather than viewport',async()=>{
  const engine=new ThemeEngine({readText:async()=> 'iconview {outline:1px dashed red;} button {outline:2px solid blue;}',resolveUrl:async p=>p});
  const result=await engine.compile('/focus.css');
- assert.match(result.css,/\.g-iconview[^{}]*:where\(:not\(\.g-iconview,\.g-iconview > \.g-cell\)\)/);
+ assert.match(result.css,/\.g-iconview[^{}]*:where\(:not\(\.g-treeview,\.g-iconview,\.g-iconview > \.g-cell\)\)/);
  assert.match(result.css,/\.g-iconview:where\(\.g-iconview\[data-vgtk-icon-keyfocus\]:focus-within:not\(\.backdrop,\.backdrop \*\)\) > :where\(\.g-cell\[data-vgtk-icon-cursor\]\) > :where\(\[data-vgtk-icon-focus\]\)/);
+});
+
+test('tree view focus declarations target only empty bin or keyboard cursor row',async()=>{
+ const engine=new ThemeEngine({readText:async()=> 'treeview {outline:1px dashed red;outline-offset:-2px;}',resolveUrl:async p=>p});
+ const result=await engine.compile('/focus.css');
+ assert.match(result.css,/\.g-treeview[^{}]*:where\(:not\(\.g-treeview,\.g-iconview,\.g-iconview > \.g-cell\)\)/);
+ assert.ok(result.css.includes('.g-treeview:where(.g-treeview:focus-visible:not(.backdrop,.backdrop *)) > :where([data-vgtk-tree-empty-focus]:not([hidden]))'));
+ assert.ok(result.css.includes(':where([data-vgtk-tree-keyfocus]) > :where(table) > :where(tbody) > :where(tr[data-vgtk-tree-cursor])'));
 });
 
 test('Cairo high byte alpha for hard black inset shadow, not blurred or colored shadows',async()=>{
@@ -95,4 +103,9 @@ test('GTK wildcard scrollbar spacing survives compilation into a process scope',
  assert.match(result.css,/:where\(\.vgtk-process-1\) \*[^{}]*\{--vgtk-scrolledwindow-scrollbar-spacing:0px/);
  assert.match(result.css,/\.g-scrolledwindow\.special[^{}]*\{--vgtk-scrolledwindow-scrollbar-spacing:7px/);
  assert.ok(!result.unsupported.includes('-GtkScrolledWindow-scrollbar-spacing'));
+});
+
+
+test('menu item prelight follows menu shell selection',()=>{
+ assert.equal(translateSelector('menu menuitem:hover > label'),'.g-menu .g-menuitem:is(:hover:not(:where(.g-menu > .g-menuitem)),[data-vgtk-menu-selected]) > .g-label');
 });

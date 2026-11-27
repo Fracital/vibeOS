@@ -1,0 +1,58 @@
+[
+  {
+    "d": 1,
+    "engine": "chromium",
+    "kind": "reference",
+    "different": 0,
+    "total": 8126
+  },
+  {
+    "d": 1,
+    "engine": "chromium",
+    "kind": "candidate",
+    "different": 503,
+    "total": 8126
+  },
+  {
+    "d": 1,
+    "engine": "firefox",
+    "kind": "reference",
+    "different": 0,
+    "total": 8126
+  },
+  {
+    "d": 1,
+    "engine": "firefox",
+    "kind": "candidate",
+    "different": 553,
+    "total": 8126
+  },
+  {
+    "d": 2,
+    "engine": "chromium",
+    "kind": "reference",
+    "different": 1405,
+    "total": 32504
+  },
+  {
+    "d": 2,
+    "engine": "chromium",
+    "kind": "candidate",
+    "different": 3093,
+    "total": 32504
+  },
+  {
+    "d": 2,
+    "engine": "firefox",
+    "kind": "reference",
+    "different": 1405,
+    "total": 32504
+  },
+  {
+    "d": 2,
+    "engine": "firefox",
+    "kind": "candidate",
+    "different": 2845,
+    "total": 32504
+  }
+]

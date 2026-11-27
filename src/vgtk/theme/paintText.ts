@@ -98,12 +98,15 @@ export function pangoInkSurface(width:number,height:number,x:number,y:number,ink
 	const left=Math.min(0,x+ink.x),top=Math.min(0,y+ink.y);
 	return {left,top,width:Math.max(width,x+ink.x+ink.width)-left,height:Math.max(height,y+ink.y+ink.height)-top};
 }
-function cssColor(value:string):TextColor|undefined{
-	const match=/^rgba?\((.*)\)$/.exec(value);
+export function cssColor(value:string):TextColor|undefined{
+	// color-mix(in srgb, currentColor ..., transparent) is serialized as
+	// color(srgb ...) by the browser rather than legacy rgba().
+	const srgb=/^color\(srgb\s+(.*)\)$/.exec(value);
+	const match=srgb??/^rgba?\((.*)\)$/.exec(value);
 	if(!match)return;
 	const channels=match[1].split(/[,\s/]+/).filter(Boolean);
 	if(channels.length!==3&&channels.length!==4)return;
-	const rgb=channels.slice(0,3).map(v=>v.endsWith('%')?parseFloat(v)/100:Number(v)/255);
+	const rgb=channels.slice(0,3).map(v=>v.endsWith('%')?parseFloat(v)/100:Number(v)/(srgb?1:255));
 	const alpha=channels[3]===undefined?1:channels[3].endsWith('%')?parseFloat(channels[3])/100:Number(channels[3]);
 	if(![...rgb,alpha].every(Number.isFinite))return;
 	return {red:clamp(rgb[0]),green:clamp(rgb[1]),blue:clamp(rgb[2]),alpha:clamp(alpha)};

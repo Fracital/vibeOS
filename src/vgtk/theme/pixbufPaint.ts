@@ -107,7 +107,7 @@ function solidBackdrop(element:HTMLElement):RGB|undefined{
 	}
 	return color;
 }
-interface Entry{symbolic?:boolean;kind:'image'|'mask'|'gtk-image'|'entry-icon';url?:string;source?:Pixbuf;canvas?:HTMLCanvasElement;key?:string;loading?:boolean;failed?:boolean;maskStyle?:{maskImage:string;backgroundColor:string;position:string};entryPosition?:string;}
+interface Entry{symbolic?:boolean;kind:'image'|'mask'|'gtk-image'|'entry-icon'|'cell-pixbuf';url?:string;source?:Pixbuf;canvas?:HTMLCanvasElement;key?:string;loading?:boolean;failed?:boolean;maskStyle?:{maskImage:string;backgroundColor:string;position:string};entryPosition?:string;}
 const entries=new WeakMap<HTMLElement,Entry>(),painters=new WeakMap<Document,PixbufPainter>();
 function restore(node:HTMLElement,e:Entry):void{
 	e.canvas?.remove();e.canvas=undefined;e.key=undefined;
@@ -132,13 +132,14 @@ class PixbufPainter{
 		doc.addEventListener('load',()=>this.schedule(),true);
 	}
 	schedule():void{if(this.pending)return;this.pending=true;this.doc.defaultView?.requestAnimationFrame(()=>{this.pending=false;this.paint();});}
-	private fetch(url:string):Promise<Pixbuf>{
-		let promise=this.cache.get(url);if(!promise){
+	private fetch(url:string,allowProfile=false):Promise<Pixbuf>{
+		const key=JSON.stringify([url,allowProfile]);
+		let promise=this.cache.get(key);if(!promise){
 			promise=(async()=>{const response=await fetch(url);if(!response.ok||!response.body)throw Error('Pixmap unavailable');const reader=response.body.getReader(),parts:Uint8Array<ArrayBuffer>[]=[];let length=0;
 				try{for(;;){const {done,value}=await reader.read();if(done)break;length+=value.length;if(length>limit)throw Error('Pixmap too large');parts.push(new Uint8Array(value));}}
 				finally{await reader.cancel().catch(()=>{});}
-				const bytes=new Uint8Array(length);let offset=0;for(const part of parts){bytes.set(part,offset);offset+=part.length;}return decodePixbufPng(bytes);
-			})();this.cache.set(url,promise);if(this.cache.size>128)this.cache.delete(this.cache.keys().next().value!);
+				const bytes=new Uint8Array(length);let offset=0;for(const part of parts){bytes.set(part,offset);offset+=part.length;}return decodePixbufPng(bytes,{allowProfile});
+			})();this.cache.set(key,promise);if(this.cache.size>128)this.cache.delete(this.cache.keys().next().value!);
 		}return promise;
 	}
 	private paint():void{
@@ -156,12 +157,12 @@ class PixbufPainter{
 		const source=entry&&!symbolic?/^url\(["']?(.*?)["']?\)$/.exec(style.getPropertyValue('--vgtk-entry-png').trim())?.[1]:symbolic?/^url\(["']?(.*?)["']?\)$/.exec(style.getPropertyValue('--vgtk-symbolic-png').trim())?.[1]:(node as HTMLImageElement).currentSrc;
 		if(!source||!safeSource(source,this.doc)){restore(node,e);return;}
 		if(e.url!==source){restore(node,e);e.url=source;e.source=undefined;e.loading=false;e.failed=false;}
-		if(!e.source&&!e.loading&&!e.failed){e.loading=true;void this.fetch(source).then(p=>{if(e.url===source){e.source=p;e.loading=false;this.schedule();}},()=>{if(e.url===source){e.failed=true;e.loading=false;}});}
+		if(!e.source&&!e.loading&&!e.failed){e.loading=true;void this.fetch(source,e.kind==='cell-pixbuf').then(p=>{if(e.url===source){e.source=p;e.loading=false;this.schedule();}},()=>{if(e.url===source){e.failed=true;e.loading=false;}});}
 		const p=e.source,rect=node.getBoundingClientRect(),scale=this.doc.defaultView?.devicePixelRatio??1;
 		const bg=node.parentElement&&solidBackdrop(node.parentElement);
 		const color=symbolic?rgb(style.color):undefined;
 		if(entry){this.paintEntryIcon(node,e,p,bg??undefined,rect,scale,style,symbolic);return;}
-		if(e.kind==='gtk-image'){
+		if(e.kind==='gtk-image'||e.kind==='cell-pixbuf'){
 			this.paintGtkImage(node,e,p,bg??undefined,rect,scale,style);return;
 		}
 		// Only a one-to-one device-pixel allocation, with no scaling,
@@ -205,7 +206,8 @@ class PixbufPainter{
 	// OVER instead of browser-specific alpha rounding. The sibling canvas
 	// occupies only the intrinsic image rectangle, not the widget allocation.
 	private paintGtkImage(node:HTMLElement,e:Entry,p:Pixbuf|undefined,bg:RGB|undefined,rect:DOMRect,scale:number,style:CSSStyleDeclaration):void{
-		const [x,y]=style.objectPosition.split(' ').map(v=>/^[-.0-9]+px$/.test(v)?parseFloat(v):NaN);
+		const cell=e.kind==='cell-pixbuf';
+		const [x,y]=cell?[0,0]:style.objectPosition.split(' ').map(v=>/^[-.0-9]+px$/.test(v)?parseFloat(v):NaN);
 		const w=p?p.width/scale:0,h=p?p.height/scale:0;
 		const fg=e.symbolic?rgb(style.color):undefined;
 		const palette=fg?{foreground:fg.color,alpha:Math.trunc(fg.alpha*255),
@@ -214,15 +216,22 @@ class PixbufPainter{
 			error:rgb(style.getPropertyValue('--vgtk-color-error_color'))?.color??[203,0,0] as RGB}:undefined;
 		const image=node as HTMLImageElement,px=(v:string)=>parseFloat(v)||0;
 		const left=rect.left+px(style.borderLeftWidth)+px(style.paddingLeft)+x,top=rect.top+px(style.borderTopWidth)+px(style.paddingTop)+y;
+		// GtkCellRendererPixbuf uses the allocated content rectangle, after
+		// its renderer padding. Never substitute an unscaled surface for
+		// a scaled or letterboxed browser image.
+		const contentWidth=rect.width-px(style.borderLeftWidth)-px(style.borderRightWidth)-px(style.paddingLeft)-px(style.paddingRight);
+		const contentHeight=rect.height-px(style.borderTopWidth)-px(style.borderBottomWidth)-px(style.paddingTop)-px(style.paddingBottom);
+		if(cell&&(!p||!nativeCellPixbufSize(p,contentWidth,contentHeight,scale)||!['contain','fill','none'].includes(style.objectFit))){restore(node,e);return;}
 		const integral=Number.isInteger(left*scale)&&Number.isInteger(top*scale);
 		// gtk_icon_info_load_symbolic_for_context resolves the palette
 		// before rendering, even if a fractional browser allocation prevents
 		// an exact opaque OVER. Never display raw palette-weight RGB there.
 		const backing=integral?bg:undefined;
-		if(!p||(!backing&&!palette)||e.symbolic&&!palette||!simple(style)||style.objectFit!=='none'||style.visibility!=='visible'||!image.complete||!node.getClientRects().length||!Number.isFinite(x+y)||w>node.clientWidth||h>node.clientHeight||x<0||y<0||x+w>node.clientWidth||y+h>node.clientHeight){restore(node,e);return;}
+		if(!p||(!backing&&!palette)||e.symbolic&&!palette||!simple(style)||!cell&&style.objectFit!=='none'||style.visibility!=='visible'||!image.complete||!node.getClientRects().length||!Number.isFinite(x+y)||w>node.clientWidth||h>node.clientHeight||x<0||y<0||x+w>node.clientWidth||y+h>node.clientHeight){restore(node,e);return;}
 		const key=JSON.stringify([e.url,backing,palette,rect.x,rect.y,rect.width,rect.height,scale,x,y]);
 		if(e.key===key&&e.canvas?.isConnected&&e.canvas.parentElement===node.parentElement)return;
 		const canvas=e.canvas??this.doc.createElement('canvas');e.canvas=canvas;canvas.setAttribute('aria-hidden','true');
+		if(cell)canvas.dataset.vgtkCellPixbufOverlay='';
 		canvas.width=p.width;canvas.height=p.height;
 		Object.assign(canvas.style,{position:'absolute',display:'block',pointerEvents:'none',width:w+'px',height:h+'px',left:'0px',top:'0px',maxWidth:'none',maxHeight:'none',margin:'0',padding:'0',border:'0',zIndex:'0'});
 		if(canvas.parentElement!==node.parentElement)node.after(canvas);
@@ -235,7 +244,10 @@ class PixbufPainter{
 	}
 
 }
-export function paintPixbuf(node:HTMLElement,kind:'image'|'mask'|'gtk-image'|'entry-icon'='image'):void{
+export function nativeCellPixbufSize(pixbuf:Pick<Pixbuf,'width'|'height'>,width:number,height:number,scale:number):boolean{
+	return width>0&&height>0&&scale>0&&pixbuf.width===width*scale&&pixbuf.height===height*scale;
+}
+export function paintPixbuf(node:HTMLElement,kind:'image'|'mask'|'gtk-image'|'entry-icon'|'cell-pixbuf'='image'):void{
 	if(entries.has(node))return;entries.set(node,{kind});node.setAttribute('data-vgtk-pixbuf','');
 	let painter=painters.get(node.ownerDocument);if(!painter){painter=new PixbufPainter(node.ownerDocument);painters.set(node.ownerDocument,painter);}
 	painter.schedule();

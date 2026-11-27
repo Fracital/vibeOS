@@ -1,0 +1,58 @@
+[
+  {
+    "gdkScale": 2,
+    "d": 2,
+    "engine": "chromium",
+    "kind": "reference",
+    "different": 0,
+    "total": 32504,
+    "regions": {
+      "primary": 0,
+      "secondary": 0,
+      "border": 0,
+      "other": 0
+    }
+  },
+  {
+    "gdkScale": 2,
+    "d": 2,
+    "engine": "chromium",
+    "kind": "candidate",
+    "different": 1688,
+    "total": 32504,
+    "regions": {
+      "primary": 0,
+      "secondary": 0,
+      "border": 1620,
+      "other": 68
+    }
+  },
+  {
+    "gdkScale": 2,
+    "d": 2,
+    "engine": "firefox",
+    "kind": "reference",
+    "different": 0,
+    "total": 32504,
+    "regions": {
+      "primary": 0,
+      "secondary": 0,
+      "border": 0,
+      "other": 0
+    }
+  },
+  {
+    "gdkScale": 2,
+    "d": 2,
+    "engine": "firefox",
+    "kind": "candidate",
+    "different": 1629,
+    "total": 32504,
+    "regions": {
+      "primary": 86,
+      "secondary": 103,
+      "border": 1372,
+      "other": 68
+    }
+  }
+]
