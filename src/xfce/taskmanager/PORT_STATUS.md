@@ -2,6 +2,34 @@
 
 Pinned upstream: xfce4-taskmanager 1.6.0, SHA256 29bdc7840ab8b9025f6c0e456a83a31090d1c9fd9e26b359baa4a4010cfb0b90.
 
+## 2026-11-27: pinned first-refresh F2 settle and 29fa78e5 WM corner recount
+
+Coordinator 00:38Z confirmed harness-only symmetric xfconf refresh-rate=60000 and GTK cursor blink=false; not default-rate release proof. Restaged retained pre-WM source e761cb49761b395093b09f777a10ec66df99f444 as protected base 7e5ac5b580aba279 (not identical old faa49e047226d964 site). Same recorded /proc fixture SHA256 4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e, 9 PIDs / 40 files, checked actual caller bytes on both sides, labelled 8fc540a WASM reference in same private shell. Both read back refresh=60000, /Net/CursorBlink=false and user GTK settings.ini gtk-cursor-blink=false before launch; native computed blink=0, focused. Initial immediate sample only; 3305/11063ms launch-to-capture (<60000). The original 15s strict gate uses the entire frame in fixture mode, no excluded rows, tolerance, or masks. Reference settled in 647ms, candidate 864ms, both 2 attempts, adjacent full-frame RGBA 0/0. Cross-implementation client/frame 34, viewport 111401; header 1, legend/corners 33, all toolbar/search/icons/graphs/status/rows/empty/titlebar 0. Graph step size follows test refresh setting, so this is a same-settings diagnostic, not frozen default-rate parity. **Default-rate F2 settling remains OPEN**.
+
+True owner merge 9e67db15fc247e59d1adf43fe913e2e9adbb5867, parents ded0e69335f713948cb0a3b96e7fb68cc3b3cd6a / 29fa78e536798c124a8b8b84679ad8b5ded830ec, tree 418328f2fb452aa14aefea4af57a193b4ba74fe1. Thirteen shared vGTK conflicts: preserved exact owner widget/test files (11 paths with zero net incoming changes against merge base 5b5c978a); combined incoming FileClipboardService type/import/member into platform index/types and kept auto-merged RPC and exclusive tests. WM desktop.css and xfwmBehavior.ts byte-identical incoming; owner taskmanager subtree unchanged by merge. Private retained Cairo composition e6b661beddf524fd2d7a456fba5ade999ec8cbee / 0eee2f173848089707b18ef021dbb19c82cb41a9, private runtime kernel-fs.mjs updated to exact merged source b194bc1420b1c8fbb41428be0394c603782731ab0b62173ee837aab79ae2a7ee. Protected site 99d127b7f005acc6, strict TS and 37/37 owner units pass. Default compositor, no upstream opt-in.
+
+Default-rate raw frozen comparison against retained ref-aefc3ef stack-0558/frozen-ref (same geometry and protocol; F2 failure capture diagnostic only):
+
+| Region | C1 | C2 | F1 | F2 diagnostic |
+|---|---:|---:|---:|---:|
+| Toolbar | 17 | 0 | 0 | 0 |
+| CPU graph | 3 | 32 | 3 | 112 |
+| Memory graph | 12 | 83 | 20 | 533 |
+| Status | 132 | 422 | 204 | 625 |
+| Header | 2437 | 8207 | 2437 | 8207 |
+| Rows | 17684 | 54871 | 17684 | 54871 |
+| Legend entire | 35 | 41 | 20 | 33 |
+| Bottom corner subset | 29 | 41 | 20 | 33 |
+| Left corner | 15 | 24 | 11 | 19 |
+| Right corner | 14 | 17 | 9 | 14 |
+| Non-corner legend | 6 | 0 | 0 | 0 |
+| Client/frame | 20320 | 63656 | 20368 | 64381 |
+| Full viewport | 48541 | 175449 | 48610 | 176198 |
+
+Settings/Identify, empty, titlebar and titlebar icon exact all four. C1/C2/F1 accepted. F2 default-rate original settle failed as before; separate post-WM first-refresh candidate passes in 921ms, 2 attempts, zero consecutive-frame differing pixels, and against the frozen reference legend/corners 33/33 (19 left, 14 right), same exact coordinate/RGBA delta list as both pre-WM and default-rate failure screenshot. This is a settled corner-specific comparison, not acceptance of default-rate F2. All four pre/post legend difference lists are byte-for-byte identical in coordinates and RGBA. Pre-WM composition does not contain fc245cd6, already has legacy #ccc background and CSS shadow. Therefore 29fa78e5 cannot be expected to remove this pre-existing Task Manager residual; not a regression from its native compositor change. Six C1 non-corner pixels at legend-dot AA edges (shared renderer); corner residual routed to xfwm-parity-3 / shared client clipping/paint for investigation, no app-local offset or radius patch. Exact full frozen parity remains NOT DONE.
+
+Evidence: parity-widgets/settle-wm-proof.json and legend-corner-comparison.mjs; raw screenshots/metadata in .parity/taskmanager-pixels-943c7b70-first-refresh-F2, .parity/taskmanager-pixels-29fa78e5-frozen and .parity/taskmanager-pixels-29fa78e5-first-refresh-F2. Private logs in .parity/master-9388e75/.parity/settle-wm. All new harness logic fixture-only. No push/deploy.
+
 ## 2026-11-26: 943c7b70 tree requisition and owner-function release gate
 
 True owner merge 48960d483577b08ac521b67c8500a7577b057056 (parents 6b578439e7cd5af876e93769c97eaebd2482704b / 943c7b70087342ca88d1453f46c9b1cb34123695), tree 829bfc28d72d8c77824bc75a15c9120f29dbae77, no conflict or owner source change. Private retained guest Cairo composition e761cb49761b395093b09f777a10ec66df99f444 / ed29234a5b2a0db63eda27272b7fea489363b3b7, protected native base faa49e047226d964. Existing staged guest binaries and retained text rasterizer from the preceding 211dcf78 composition, no shared source edits beyond the true merge. Strict TS, protected build and 37/37 owner unit tests passed. Native default remains off. All four frozen cells attempted; C1/C2/F1 accepted, F2 failed the unchanged 15s settle gate, so only the failure screenshot is diagnostic. Unmasked RGBA, no tolerance/alignment, against retained same-protocol ref-aefc3ef captures in .parity/stack-0558/frozen-ref:

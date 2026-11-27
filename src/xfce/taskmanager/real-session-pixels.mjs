@@ -22,6 +22,13 @@ const settledFocus=process.env.TASKMANAGER_SETTLED_FOCUS==='1';
 const diagnosticFocus=process.env.TASKMANAGER_FOCUS_DIAGNOSTIC==='1';
 assert.ok(!diagnosticFocus||settledFocus,'diagnostic still requires a trusted titlebar click');
 const fixtureMode=variant==='fixture';
+const pinFirstRefresh=process.env.TASKMANAGER_PIN_FIRST_REFRESH==='1';
+assert.ok(!pinFirstRefresh||fixtureMode,'first-refresh pin is fixture-only');
+assert.ok(!pinFirstRefresh||settledFocus&&!diagnosticFocus,'first-refresh pin requires the original strict settle gate');
+// Both apps collect immediately at startup. Use a test-only xfconf interval
+// outside the capture window. Graph step size follows this setting too;
+// this is a separate same-settings diagnostic, not default-rate pixel parity.
+const pinnedRefreshRate=60000;
 const frameFocus=mode==='candidate'&&process.env.TASKMANAGER_FRAME_FOCUS==='1';
 const identifyOptIn=mode==='candidate'&&(process.env.TASKMANAGER_IDENTIFY_LIVE==='1'||process.env.TASKMANAGER_IDENTIFY_ENOSYS==='1');
 const hash=b=>createHash('sha256').update(b).digest('hex');
@@ -44,6 +51,7 @@ const secondary=process.env.TASKMANAGER_SECONDARY==='1';
 const settingsTrace=process.env.TASKMANAGER_SETTINGS_TRACE==='1';
 await mkdir(out,{recursive:true});
 const provenance={captureProtocol:diagnosticFocus?'focus BODY, not gated':settledFocus?'trusted-titlebar-settled':'diagnostic',frameFocus,identifyOptIn,reference:fixtureMode?'8fc540a WASM task manager and recorded proc fixture; private shared shell':'ref-aefc3ef',variant,site,mode,fixtureSha256:fixtureBytes?hash(fixtureBytes):null,shippingManifestSha256:shippingManifest?hash(shippingManifest):null,nativeBase:mode==='compare'?null:JSON.parse(await readFile(join(site,'native/session.json'),'utf8')).base};
+if(pinFirstRefresh)Object.assign(provenance,{pinFirstRefresh:true,fixtureRefreshRate:pinnedRefreshRate,gtkCursorBlink:false});
 // Explicit fixture-only source for protected builds. The overlay is validated
 // before serving, and its input hash is recorded independently of the site.
 const fixtureSourcePath=process.env.TASKMANAGER_FIXTURE_KERNEL_SOURCE;
@@ -370,6 +378,37 @@ async function collect(browser,engine,dpr){
 	const setting=await call(`async s=>{const p='/'+'Vibeos/RenderAtScreenResolution';const current=await s.xfconfQuery(['-c','xsettings','-p',p]);return await s.xfconfQuery(['-c','xsettings','-p',p,...(current.code===0?[]:['-n','-t','bool']),'-s','true']);}`);
 	assert.equal(setting.code,0);
 	const settings=await call(`async s=>({theme:await s.xfconfQuery(['-c','xsettings','-p','/'+'Net/ThemeName']),font:await s.xfconfQuery(['-c','xsettings','-p','/'+'Gtk/FontName']),proc:s.processes().map(p=>({name:p.name,pid:p.pid}))})`);
+	if(pinFirstRefresh){
+		// Serialize this function into the private browser session, preserving
+		// escape sequences rather than interpolating a nested script literal.
+		const configure=async(s,rate)=>{
+			const set=async(channel,path,type,value)=>{
+				const args=['-c',channel,'-p',path];
+				const old=await s.xfconfQuery(args);
+				const write=await s.xfconfQuery([...args,...(old.code===0?[]:['-n','-t',type]),'-s',String(value)]);
+				if(write.code!==0)throw Error('setting '+path+': '+JSON.stringify(write));
+				const read=await s.xfconfQuery(args);
+				if(read.code!==0||read.stdout.trim()!==String(value))throw Error('readback '+path+': '+JSON.stringify(read));
+				return {path,type,old:old.stdout?.trim(),value:read.stdout.trim()};
+			};
+			const refresh=await set('xfce4-taskmanager','/interface/refresh-rate','uint',rate);
+			const blink=await set('xsettings','/Net/CursorBlink','bool',false);
+			// GTK Broadway can read settings.ini rather than XSettings. Preserve
+			// the existing configuration in this isolated browser profile.
+			const path='/home/user/.config/gtk-3.0/settings.ini';
+			let ini='';try{ini=await s.fs('text',path)}catch{}
+			if(typeof ini!=='string')ini='';
+			if(/^\s*gtk-cursor-blink\s*=/m.test(ini))ini=ini.replace(/^\s*gtk-cursor-blink\s*=.*$/gm,'gtk-cursor-blink=false');
+			else if(/^\[Settings\]\s*$/m.test(ini))ini=ini.replace(/^\[Settings\]\s*$/m,'[Settings]\ngtk-cursor-blink=false\n');
+			else ini+='\n[Settings]\ngtk-cursor-blink=false\n';
+			await s.fs('write',path,ini);
+			const written=await s.fs('text',path);
+			if(!/^gtk-cursor-blink=false$/m.test(written))throw Error('GTK cursor blink settings.ini readback');
+			return {refresh,blink,iniPath:path,ini:written};
+		};
+		settings.firstRefresh=await call('s=>('+configure.toString()+')(s,'+pinnedRefreshRate+')');
+		await writeFile(join(out,mode+'-'+engine+'-'+dpr+'x-first-refresh-settings.json'),JSON.stringify(settings.firstRefresh,null,2)+'\n');
+	}
 	// Observe real DOM focus and first-map classes, without changing them.
 	await page.eval(`(()=>{
 		const trace=[];window.__taskmanagerFocusTrace=trace;
@@ -387,6 +426,7 @@ async function collect(browser,engine,dpr){
 	})()`);
 	const available=await page.eval('window.vibeosApps?.list().find(a=>a.exec?.split(/\\s+/)[0]==="xfce4-taskmanager")');
 	console.log('app',available);
+	const launchTime=Date.now();
 	if(available){const launched=await page.eval('window.vibeosApps.launch('+JSON.stringify(available.id)+')');assert.ok(launched,await page.eval('[...document.querySelectorAll(".vo-native-gtk-message")].map(e=>e.textContent).join("\\n")')||'desktop launch failed');}
 	else if(mode==='reference')await call('s=>s.spawn(["xfce4-taskmanager"])');
 	else assert.ok(await call('s=>s.launchNative(["xfce4-taskmanager"])'));
@@ -501,6 +541,18 @@ async function collect(browser,engine,dpr){
 				settle={focus:failed,elapsedMs:Date.now()-start,attempts,identicalConsecutiveFrames:false,gated:false,reason:'toplevel focus or pixel settling failed'};
 			}else assert.fail('trusted titlebar focus and two identical consecutive window frames did not settle: '+JSON.stringify(failed));
 		}
+	}
+	if(pinFirstRefresh){
+		// The configured interval starts after the immediate initial sample.
+		// A gate that took longer than the interval is not a first-sample gate.
+		settings.firstRefresh.elapsedSinceLaunchMs=Date.now()-launchTime;
+		assert.ok(settings.firstRefresh.elapsedSinceLaunchMs<pinnedRefreshRate,'capture completed before the second refresh');
+		if(mode==='candidate'){
+			const blink=await page.eval(`(()=>{const e=document.querySelector('[data-native-port="taskmanager"] .g-entry-text');return {value:getComputedStyle(e).getPropertyValue('--vgtk-cursor-blink').trim(),focused:document.activeElement===e};})()`);
+			assert.equal(blink.value,'0','native GTK cursor blink disabled');
+			settings.firstRefresh.nativeBlink=blink;
+		}
+		await writeFile(join(out,mode+'-'+engine+'-'+dpr+'x-first-refresh-settings.json'),JSON.stringify(settings.firstRefresh,null,2)+'\n');
 	}
 	if(mode==='candidate'&&process.env.TASKMANAGER_REQUIRE_PANGO==='1'){
 		assert.equal(settled.textRequisition,'pango','guest Pango requisition, not browser fallback');
