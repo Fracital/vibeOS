@@ -341,11 +341,18 @@ export class ThemeEngine {
 				// but the renderer paints only the cursor text aligned area.
 				// Never attach these outline parameters to its entire viewport
 				// or the DOM item tab stop. Keep rule specificity and cascade.
-				const ordinary=selectors.map(selector=>selector+gate+':where(:not(.g-iconview,.g-iconview > .g-cell))');
+					const ordinary=selectors.map(selector=>selector+gate+':where(:not(.g-treeview,.g-iconview,.g-iconview > .g-cell))');
 				output.push(ordinary.join(',')+'{'+focus.join(';')+'}');
 				const cellGate=':where(.g-iconview[data-vgtk-icon-keyfocus]:focus-within:not(.backdrop,.backdrop *)) > :where(.g-cell[data-vgtk-icon-cursor]) > :where([data-vgtk-icon-focus])';
 				const cellSelectors=selectors.filter(selector=>!selector.includes('::')).map(selector=>selector+cellGate);
 				if(cellSelectors.length)output.push(cellSelectors.join(',')+'{'+focus.join(';')+'}');
+					// Tree focus is painted in the bin window: only an empty
+					// model gets the bin outline; otherwise the key cursor row.
+					const treeGate=':where(.g-treeview:focus-visible:not(.backdrop,.backdrop *))';
+					const treeSelectors=selectors.filter(selector=>!selector.includes('::')).flatMap(selector=>[
+						selector+treeGate+' > :where([data-vgtk-tree-empty-focus]:not([hidden]))',
+						selector+treeGate+':where([data-vgtk-tree-keyfocus]) > :where(table) > :where(tbody) > :where(tr[data-vgtk-tree-cursor])']);
+					if(treeSelectors.length)output.push(treeSelectors.join(',')+'{'+focus.join(';')+'}');
 			}
 		}
 		const namedColors:Record<string,string>=Object.create(null);

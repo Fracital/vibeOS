@@ -17,7 +17,7 @@ import {applyThemeScope} from '/compiled/theme/scope';
 import {
 	ThemeEngine, measureNaturalClient, measureInitialClient, GtkWindow, GtkSettings, GtkCalendar, GtkStackSwitcher, GtkRevealer, GtkInfoBar, GtkListBox, GtkListBoxRow, GtkExpander, GtkTextBuffer, GtkTextView, GtkFileChooserButton, GtkFileChooserDialog, GtkFontChooserDialog, captureShortcut, dragSourceSet, dragDestSet, GtkWidget, GtkBox, GtkGrid, GtkStack, GtkLabel, GtkButton, GtkToggleButton,
 	GtkCheckButton, GtkRadioButton, GtkSwitch, GtkScale, GtkAdjustment,
-	GtkColorButton, GtkCellRendererToggle, GtkProgressBar, GtkSeparator, GtkImage, GtkSpinButton, GtkFontButton, GtkTreeStore, GtkListStore, GtkTreeView, GtkTreeViewColumn, GtkIconView, GtkPaned, GtkScrolledWindow, GtkScrollbar, GtkViewport, GtkEntry, GtkSearchEntry, GtkEntryCompletion, GtkMenu, GtkMenuItem, GtkImageMenuItem, GtkCheckMenuItem, GtkDialog, GtkMessageDialog, GtkNotebook, GtkComboBoxText, GtkToolbar, GtkToolItem, GtkToolButton, GtkAlignment, GtkStatusbar, GtkFrame, GtkDrawingArea, GtkPopover,
+	GtkColorButton, GtkCellRendererToggle, GtkProgressBar, GtkSeparator, GtkImage, GtkSpinButton, GtkFontButton, GtkTreeStore, GtkListStore, GtkTreeView, GtkTreeViewColumn, GtkIconView, GtkPaned, GtkScrolledWindow, GtkScrollbar, GtkViewport, GtkEntry, GtkSearchEntry, GtkEntryCompletion, GtkMenu, GtkMenuItem, GtkAccelLabel, GtkImageMenuItem, GtkCheckMenuItem, GtkDialog, GtkMessageDialog, GtkNotebook, GtkComboBoxText, GtkToolbar, GtkToolItem, GtkToolButton, GtkAlignment, GtkStatusbar, GtkFrame, GtkDrawingArea, GtkPopover,
 } from '/compiled/index.js';
 
 import {takeWindowMove} from '/compiled/widgets/windowPosition';
@@ -340,6 +340,14 @@ try {
 	compositeTree.appendColumn(packedMarkupColumn);await Promise.resolve();
 	const packedMarkup=compositeTree.element.querySelector('[data-vgtk-renderer-slot][data-pango-markup]');
 	assert(packedMarkup.textContent==='title\ndescription'&&packedMarkup.style.whiteSpace==='pre'&&packedMarkup.dataset.ellipsizedText==='3','packed markup preserves multiline layout');
+	const explicitSingle=new GtkTreeViewColumn({markupColumn:1,ellipsize:'end','single-line-mode':true,widthChars:3});
+	compositeTree.appendColumn(explicitSingle);await Promise.resolve();
+	const singleMarkup=[...compositeTree.element.querySelectorAll('[data-pango-markup]')].find(n=>n.hasAttribute('data-pango-single-paragraph'));
+	assert(singleMarkup?.style.whiteSpace==='nowrap'&&singleMarkup.dataset.widthChars==='3','explicit single-line markup renderer preserves Pango mode and width-chars');
+	const packedSingle=new GtkTreeViewColumn();packedSingle.packStart({kind:'text',markupColumn:1,ellipsize:'end',singleParagraphMode:true},true);
+	compositeTree.appendColumn(packedSingle);await Promise.resolve();
+	assert(compositeTree.element.querySelector('[data-vgtk-renderer-slot][data-pango-single-paragraph]')?.style.whiteSpace==='nowrap','packed single-paragraph markup is not multiline');
+	explicitSingle.setProperty('visible',false);packedSingle.setProperty('visible',false);
 	packedMarkupColumn.setProperty('visible',false);await Promise.resolve();
 	const iconRendererColumn=compositeTree.getColumns()[0];
 	iconRendererColumn.setProperty('iconXpad',1);iconRendererColumn.setProperty('iconYpad',1);
@@ -457,7 +465,23 @@ try {
 	assert([...pixbufSource.nextElementSibling.getContext('2d').getImageData(0,0,1,1).data].join(',')==='153,156,157,255','opaque pixbuf bytes match integer GDK composition');
 	pixbufHost.style.backgroundImage='linear-gradient(white,black)';await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
 	assert(!pixbufSource.hasAttribute('data-vgtk-pixbuf-painted'),'non-solid icon view backdrop restores original image');
-	pixbufIcon.destroy();pixbufModel.dispose();pixbufHost.remove();
+	pixbufIcon.destroy();pixbufHost.style.backgroundImage='none';
+	pixbufModel.set(pixbufModel.getRows()[0],1,'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAIGNIUk0AAHomAACAhAAA+gAAAIDoAAB1MAAA6mAAADqYAAAXcJy6UTwAAAAbSURBVHicY5g+a/ZvPRMzMYb/DAz/////zwAASGYIcbcitjwAAAAASUVORK5CYII=');
+	const pixbufTree=new GtkTreeView({visible:true,model:pixbufModel,'headers-visible':false});
+	const pixbufColumn=new GtkTreeViewColumn();pixbufColumn.packStart({kind:'pixbuf',iconColumn:1,size:2,xpad:1,ypad:1});pixbufColumn.packStart({kind:'text',textColumn:0},true);pixbufTree.appendColumn(pixbufColumn);pixbufHost.append(pixbufTree.element);
+	for(let i=0;i<60&&!pixbufTree.element.querySelector('[data-vgtk-cell-pixbuf-overlay]');i++)await new Promise(resolve=>requestAnimationFrame(resolve));
+	const treePixmap=pixbufTree.element.querySelector('img'),treeOverlay=treePixmap?.nextElementSibling;
+	assert(treePixmap?.dataset.vgtkPixbufPainted==='opaque'&&treeOverlay?.hasAttribute('data-vgtk-cell-pixbuf-overlay'),'packed tree pixbuf uses exact opaque Cairo composition');
+	assert([...treeOverlay.getContext('2d').getImageData(0,0,1,1).data].join(',')==='153,156,157,255','packed tree pixbuf bytes match GDK composition');
+	const imageRect=treePixmap.getBoundingClientRect(),overlayRect=treeOverlay.getBoundingClientRect();
+	assert(overlayRect.x===imageRect.x+1&&overlayRect.y===imageRect.y+1&&overlayRect.width===2&&overlayRect.height===2,'tree pixbuf overlay covers only intrinsic padded content');
+	const imageRow=treePixmap.closest('tr');imageRow.style.backgroundColor='rgb(51,102,153)';
+	await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+	assert([...treeOverlay.getContext('2d').getImageData(0,0,1,1).data].join(',')==='150,154,155,255','tree pixbuf recomposites on changed row background');
+	pixbufHost.style.backgroundImage='linear-gradient(white,black)';imageRow.style.backgroundColor='';
+	await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+	assert(!treePixmap.hasAttribute('data-vgtk-pixbuf-painted')&&!treeOverlay.isConnected,'tree pixbuf restores browser image on non-solid background');
+	pixbufTree.destroy();pixbufModel.dispose();pixbufHost.remove();
 	const icons = new GtkIconView({ model: list, 'markup-column': 0, visible: true });
 	box.add(icons);
 	await Promise.resolve();
@@ -484,6 +508,22 @@ try {
 	iconFocusView.element.classList.add('backdrop');assert(visibleOutline().every(v=>v==='none'),'backdrop suppresses icon cursor focus');iconFocusView.element.classList.remove('backdrop');
 	iconFocusModel.remove(iconFocusModel.getRows()[1]);await Promise.resolve();assert(visibleOutline().every(v=>v==='none'),'deleted cursor clears focus paint');
 	iconFocusView.destroy();iconFocusModel.dispose();iconFocusStyle.remove();
+	const treeFocusTheme=await new ThemeEngine({readText:async()=>'treeview {outline:1px dashed red;outline-offset:-2px;}',resolveUrl:async p=>p}).compile('/tree-focus.css','tree-focus-fixture');
+	const treeFocusStyle=document.createElement('style');treeFocusStyle.textContent=treeFocusTheme.css;document.head.append(treeFocusStyle);
+	const treeFocusModel=new GtkListStore();treeFocusModel.append(['one']);treeFocusModel.append(['two']);
+	const treeFocusView=new GtkTreeView({visible:true,model:treeFocusModel});treeFocusView.appendColumn(new GtkTreeViewColumn({title:'Name',textColumn:0}));
+	treeFocusView.element.classList.add('tree-focus-fixture');Object.assign(treeFocusView.element.style,{width:'180px',height:'130px'});root.append(treeFocusView.element);
+	await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+	treeFocusView.grabFocus();
+	const binFocus=treeFocusView.element.querySelector('[data-vgtk-tree-empty-focus]');const rowOutlines=()=>[...treeFocusView.element.querySelectorAll('tbody tr')].map(row=>getComputedStyle(row).outlineStyle);
+	assert(binFocus.hidden&&getComputedStyle(treeFocusView.element).outlineStyle==='none'&&rowOutlines().every(x=>x==='none'),'populated tree without cursor paints no viewport or row focus');
+	treeFocusView.setCursor([0]);assert(rowOutlines()[0]==='dashed'&&rowOutlines()[1]==='none','tree keyboard focus paints only cursor row');
+	treeFocusView.element.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));assert(rowOutlines().every(x=>x==='none'),'tree pointer clears key focus');
+	treeFocusView.element.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'ArrowDown'}));assert(rowOutlines()[1]==='dashed'&&rowOutlines()[0]==='none','tree keyboard movement restores focus at new cursor');
+	treeFocusView.element.classList.add('backdrop');assert(rowOutlines().every(x=>x==='none'),'tree backdrop suppresses row focus');treeFocusView.element.classList.remove('backdrop');
+	treeFocusView.setModel(new GtkListStore());await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+	assert(!binFocus.hidden&&getComputedStyle(binFocus).outlineStyle==='dashed'&&binFocus.getBoundingClientRect().top===treeFocusView.element.querySelector('thead').getBoundingClientRect().bottom,'empty tree focus occupies bin below headers');
+	treeFocusView.destroy();treeFocusModel.dispose();treeFocusStyle.remove();
 
 	const scrollModel = new GtkListStore();
 	for(let i=0;i<30;i++)scrollModel.append(['entry '+i]);
@@ -571,6 +611,25 @@ try {
 	entry.setIconActivatable('secondary',true);entryIcon.dispatchEvent(new PointerEvent('pointerdown'));
 	entry.setIconSensitive('secondary',false);
 	assert(iconPress===1&&entryIcon.disabled&&entryIcon.style.padding==='0px','entry icon activation and sensitivity');
+	let iconRelease=0;entry.connect('icon-release',()=>iconRelease++);
+	entry.setProperty('secondary-icon-sensitive',true);
+	assert(!entryIcon.disabled&&entryIcon.style.cursor==='pointer','direct icon sensitivity property re-enables icon');
+	entry.setProperty('secondary-icon-activatable',false);
+	entryIcon.dispatchEvent(new PointerEvent('pointerup'));
+	assert(iconRelease===0&&!entryIcon.disabled&&entryIcon.style.cursor==='default','non-activatable sensitive icon retains paint but blocks release');
+	entry.setProperty('secondary-icon-activatable',true);entry.setSensitive(false);
+	entryIcon.dispatchEvent(new PointerEvent('pointerdown'));entryIcon.dispatchEvent(new PointerEvent('pointerup'));
+	assert(iconPress===1&&iconRelease===0&&entryIcon.disabled&&entryIcon.style.cursor==='default','insensitive entry blocks icon events');
+	entry.setSensitive(true);entryIcon.dispatchEvent(new PointerEvent('pointerdown'));entryIcon.dispatchEvent(new PointerEvent('pointerup'));
+	assert(iconPress===2&&iconRelease===1&&!entryIcon.disabled&&entryIcon.style.cursor==='pointer','entry sensitivity restores icon events');
+	const iconDown=new PointerEvent('pointerdown',{cancelable:true});entryIcon.dispatchEvent(iconDown);
+	assert(iconDown.defaultPrevented&&iconPress===3,'icon press suppresses native button focus transfer');
+	entry.setIconFromIconName('secondary','');entryIcon.dispatchEvent(new PointerEvent('pointerdown'));
+	assert(iconPress===3&&entryIcon.hidden,'missing icon cannot activate');
+	const passiveEntry=new GtkEntry({visible:true,'primary-icon-sensitive':false,'primary-icon-activatable':false});
+	passiveEntry.setIconFromIconName('primary','edit-find-symbolic');
+	const passiveIcon=passiveEntry.element.querySelector('.vgtk-entry-icon[data-icon-name]');
+	assert(passiveIcon.disabled&&passiveIcon.style.cursor==='default','constructor icon properties control initial gadget state');passiveEntry.destroy();
 	const completions = new GtkListStore();
 	completions.append(['alpha']); completions.append(['beta']);
 	entry.setCompletion(new GtkEntryCompletion({model: completions}));
@@ -696,6 +755,10 @@ try {
 	const checkLabel=sizedCheck.getChild().element.getBoundingClientRect();
 	assert(normalLabel.left===checkLabel.left,'menu shared toggle allocation');
 	assert(sizedMenuItem.accelWidth()>=sizedCheck.accelWidth(),'menu accelerator requisition');
+	const accelLabel=sizedMenuItem.getChild();assert(accelLabel instanceof GtkAccelLabel,'ordinary menu labels are GtkAccelLabel');
+	accelLabel.setAccel(0x63,4);assert(accelLabel.getAccel().key===0x63 && sizedMenuItem.element.querySelector('.g-accelerator')?.textContent==='Ctrl+C','manual accel is rendered in menu');
+	assert(accelLabel.getAccelWidth()>3,'accelerator width includes measured text and GTK padding');
+	accelLabel.setAccel(0,0);assert(sizedMenuItem.accelWidth()===0,'cleared accelerator width is zero');
 	sizedMenu.destroy();menuThemeTest.remove();
 	{
 	const popupStyle=await new ThemeEngine({readText:async()=>'.csd.popup decoration {box-shadow:0 1px 2px rgba(0,0,0,0.2),0 0 0 1px rgba(0,0,0,0.13);} menu {border:1px solid black;padding:4px 0;} .csd menu {border:none;} menuitem {padding:4px 6px;} menuitem {-GtkMenuItem-toggle-spacing:5;}',resolveUrl:async p=>p}).compile('/popup.css','popup-fixture');

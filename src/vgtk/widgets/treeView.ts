@@ -18,7 +18,7 @@ export interface TreeCellRenderer {
 	iconColumn?:number; iconUrl?:string; size?:number;
 	visibleColumn?:number; activeColumn?:number; visible?:boolean;
 	xpad?:number; ypad?:number; xalign?:number; yalign?:number;
-	weight?:number; ellipsize?:'none'|'start'|'middle'|'end'; widthChars?:number;
+	weight?:number; ellipsize?:'none'|'start'|'middle'|'end'; widthChars?:number; singleParagraphMode?:boolean;
 	activatable?:boolean;
 }
 interface PackedCell {renderer:TreeCellRenderer;expand:boolean;end:boolean;id:number}
@@ -55,6 +55,7 @@ export class GtkTreeView extends GtkWidget {
 	private packedRequests=new Map<GtkTreeViewColumn,Map<number,{minimum:number;natural:number}>>();
 	private requestedColumns: GtkTreeViewColumn[] = [];
 	private readonly body: HTMLTableSectionElement;
+	private readonly emptyFocus:HTMLDivElement;
 	private readonly columns: GtkTreeViewColumn[] = [];
 	private readonly columnSignals = new Map<GtkTreeViewColumn, number>();
 	private model?: GtkTreeStore;
@@ -78,11 +79,13 @@ export class GtkTreeView extends GtkWidget {
 		this.table = document.createElement('table');
 		this.table.style.width = '100%';
 		this.element.style.minWidth = '0';
+		this.element.style.position='relative';
 		this.colgroup = document.createElement('colgroup');
 		this.table.append(this.colgroup);
 		this.allocationObserver = new ResizeObserver(() => {
 			if (!this.requests.length && this.requestedColumns.length) this.measureColumns();
 			this.allocateColumns();
+			this.updateEmptyFocus();
 		});
 		this.allocationObserver.observe(this.element);
 		this.table.style.borderCollapse = 'separate';
@@ -93,6 +96,12 @@ export class GtkTreeView extends GtkWidget {
 		this.body = this.table.createTBody();
 		this.allocationObserver.observe(this.body);
 		this.element.append(this.table);
+		this.emptyFocus=document.createElement('div');
+		this.emptyFocus.dataset.vgtkTreeEmptyFocus='';
+		this.emptyFocus.setAttribute('aria-hidden','true');
+		Object.assign(this.emptyFocus.style,{position:'absolute',left:'0',right:'0',bottom:'0',pointerEvents:'none'});
+		this.element.append(this.emptyFocus);
+		this.element.dataset.vgtkTreeKeyfocus='';
 		this.element.tabIndex = 0;
 		this.element.setAttribute('role', 'treegrid');
 		this.element.classList.add('view');
@@ -106,12 +115,15 @@ export class GtkTreeView extends GtkWidget {
 		this.scrollObserver=new ResizeObserver(()=>this.flushScroll());
 		this.scrollObserver.observe(this.element);
 		this.setModel(this.getProperty<GtkTreeStore | undefined>('model'));
+		this.listen('pointerdown',()=>{delete this.element.dataset.vgtkTreeKeyfocus;});
+		this.listen('focus',()=>{if(this.element.matches(':focus-visible'))this.element.dataset.vgtkTreeKeyfocus='';});
 		this.listen('keydown', event => {
 			const key = event as KeyboardEvent;
 			if (this.editor) return;
 			const rows = [...this.rowNodes.keys()].filter(iter => !this.separator?.(this.model!, iter));
 			const current = rows.findIndex(iter => iter===this.cursor);
 			if (key.key === 'ArrowDown' || key.key === 'ArrowUp') {
+				this.element.dataset.vgtkTreeKeyfocus='';
 				const next = rows[Math.max(0, Math.min(rows.length - 1, current + (key.key === 'ArrowDown' ? 1 : -1)))];
 				if (next && this.model) this.setCursor(this.model.getPath(next),this.focusColumn);
 				key.preventDefault();
@@ -242,7 +254,7 @@ export class GtkTreeView extends GtkWidget {
 		}
 		this.body.replaceChildren();
 		this.rowNodes.clear();
-		if (!model) { this.measureColumns();this.allocateColumns();return; }
+		if (!model) { this.updateEmptyFocus();this.measureColumns();this.allocateColumns();return; }
 		let changed = false;
 		for (const iter of this.selected) if (!model.has(iter)) { this.selected.delete(iter); changed = true; }
 		for (const iter of this.expanded) if (!model.has(iter)) this.expanded.delete(iter);
@@ -356,7 +368,8 @@ export class GtkTreeView extends GtkWidget {
 					if (markup !== undefined && markup >= 0) {
 						label.dataset.pangoMarkup=String(model.get(iter,markup)??'');
 						label.append(pangoMarkup(label.dataset.pangoMarkup,document));
-						label.style.whiteSpace='pre';
+						label.style.whiteSpace=column.getProperty('single-line-mode')?'nowrap':'pre';
+						if(column.getProperty('single-line-mode'))label.dataset.pangoSingleParagraph='';
 					}
 					else if(Number(column.getProperty('textColumn'))>=0) {
 						label.textContent = String(model.get(iter, Number(column.getProperty('textColumn'))) ?? '');
@@ -366,9 +379,9 @@ export class GtkTreeView extends GtkWidget {
 						padText(label);
 						contents.append(label);
 						if(label.hasAttribute('data-pango-plain-text'))paintPangoText(label,{singleParagraph:true,
-							ellipsize:mode,naturalWidth:mode===0,
+							ellipsize:mode,widthChars:column.getProperty<number>('widthChars'),naturalWidth:mode===0,
 							xalign:Number(column.getProperty('xalign'))||0});
-						else if(label.dataset.pangoMarkup!==undefined)paintPangoText(label,{markup:true,markupText:label.dataset.pangoMarkup,singleParagraph:false,ellipsize:mode,naturalWidth:mode===0,xalign:Number(column.getProperty('xalign'))||0});
+						else if(label.dataset.pangoMarkup!==undefined)paintPangoText(label,{markup:true,markupText:label.dataset.pangoMarkup,singleParagraph:label.hasAttribute('data-pango-single-paragraph'),ellipsize:mode,widthChars:column.getProperty<number>('widthChars'),naturalWidth:mode===0,xalign:Number(column.getProperty('xalign'))||0});
 					}
 					const suffixColumn=column.getProperty<number|undefined>('suffixColumn');
 					if(suffixColumn!==undefined&&suffixColumn>=0){
@@ -406,6 +419,7 @@ export class GtkTreeView extends GtkWidget {
 					const column=columnAtEvent(event);
 					if(!column||this.model!==model||!model.has(iter))return;
 					this.focusColumn=column;this.cursor=iter;this.select(iter, event.ctrlKey || event.metaKey);
+						this.updateSelection();
 					this.emit('cursor-changed');
 					if(this.model===model&&model.has(iter)&&this.getProperty('activate-on-single-click')&&event.detail<=1&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey)
 						this.rowActivated(model.getPath(iter),column);
@@ -424,6 +438,7 @@ export class GtkTreeView extends GtkWidget {
 		this.updateSelection();
 		this.measureColumns();this.allocateColumns();
 		if(this.cursor&&!this.rowNodes.has(this.cursor)){this.cursor=undefined;this.emit('cursor-changed');}
+		this.updateEmptyFocus();
 		this.flushScroll();
 		if (changed) this.emit('selection-changed');
 	}
@@ -441,6 +456,7 @@ export class GtkTreeView extends GtkWidget {
 				node.src=String(r.iconColumn!==undefined?model.get(iter,r.iconColumn)??'':r.iconUrl??'');node.alt='';
 				if(r.size!==undefined&&r.size>0){node.style.width=r.size+'px';node.style.height=r.size+'px';}
 				node.style.objectFit='contain';
+				paintPixbuf(node,'cell-pixbuf');
 			}else if(r.kind==='spinner'){
 				node.className='g-spinner';node.classList.toggle('checked',r.activeColumn===undefined||Boolean(model.get(iter,r.activeColumn)));
 				node.style.width=(r.size??16)+'px';node.style.height=(r.size??16)+'px';
@@ -448,11 +464,11 @@ export class GtkTreeView extends GtkWidget {
 				const mode=r.ellipsize==='start'?1:r.ellipsize==='middle'?2:r.ellipsize==='end'?3:0;
 				node.style.whiteSpace='nowrap';node.style.textAlign=(r.xalign??0)>=0.5?'right':'left';
 				if(r.weight!==undefined)node.style.fontWeight=String(r.weight);
-				if(r.markupColumn!==undefined){node.dataset.pangoMarkup=String(model.get(iter,r.markupColumn)??'');node.append(pangoMarkup(node.dataset.pangoMarkup,document));node.style.whiteSpace='pre';}
+				if(r.markupColumn!==undefined){node.dataset.pangoMarkup=String(model.get(iter,r.markupColumn)??'');node.append(pangoMarkup(node.dataset.pangoMarkup,document));node.style.whiteSpace=r.singleParagraphMode?'nowrap':'pre';if(r.singleParagraphMode)node.dataset.pangoSingleParagraph='';}
 				else{node.textContent=String(r.textColumn!==undefined?model.get(iter,r.textColumn)??'':r.text??'');node.dataset.pangoPlainText='';}
 				if(mode){node.dataset.ellipsizedText=String(mode);node.dataset.widthChars=String(r.widthChars??-1);node.style.overflow='hidden';node.style.textOverflow='ellipsis';}
 				if(node.hasAttribute('data-pango-plain-text'))paintPangoText(node,{singleParagraph:true,ellipsize:mode,widthChars:r.widthChars,xalign:r.xalign??0,yalign:r.yalign??0.5});
-				else if(node.dataset.pangoMarkup!==undefined)paintPangoText(node,{markup:true,markupText:node.dataset.pangoMarkup,singleParagraph:false,ellipsize:mode,widthChars:r.widthChars,xalign:r.xalign??0,yalign:r.yalign??0.5});
+				else if(node.dataset.pangoMarkup!==undefined)paintPangoText(node,{markup:true,markupText:node.dataset.pangoMarkup,singleParagraph:!!r.singleParagraphMode,ellipsize:mode,widthChars:r.widthChars,xalign:r.xalign??0,yalign:r.yalign??0.5});
 			}
 			if(r.activatable){node.style.cursor='pointer';node.onclick=event=>{event.stopPropagation();column.emit('renderer-activated',r,model.getPath(iter));};}
 			contents.append(node);
@@ -465,6 +481,7 @@ export class GtkTreeView extends GtkWidget {
 		if (!this.requestedColumns.length || !this.element.isConnected || !this.element.getClientRects().length) return;
 		const probe=this.table.cloneNode(true) as HTMLTableElement;
 		probe.querySelector('colgroup')?.remove();
+		probe.querySelectorAll('[data-vgtk-cell-pixbuf-overlay]').forEach(node=>node.remove());
 		Object.assign(probe.style,{position:'absolute',visibility:'hidden',pointerEvents:'none',left:'-100000px',top:'0',width:'min-content',tableLayout:'auto'});
 		// Pango and Cairo use the same computed font as the actual cell.
 		// GTK's requisition is content width + renderer padding, not a
@@ -478,15 +495,16 @@ export class GtkTreeView extends GtkWidget {
 		for(const label of rendererNodes){
 			const markup=label.dataset.pangoMarkup!==undefined;
 			const value=label.dataset.pangoMarkup??label.textContent??'';
+			const singleParagraph=!markup||label.hasAttribute('data-pango-single-paragraph');
 			const ellipsize=Number(label.dataset.ellipsizedText??0);
 			const style=getComputedStyle(label);
 			const widthChars=Number(label.dataset.widthChars??-1);
-			const key=JSON.stringify([value,markup,ellipsize,widthChars,style.fontFamily,style.fontSize,style.fontWeight,style.fontStyle,style.direction]);
+			const key=JSON.stringify([value,markup,singleParagraph,ellipsize,widthChars,style.fontFamily,style.fontSize,style.fontWeight,style.fontStyle,style.direction]);
 			let request=widths.get(key);
 			if(!request){
 				try{
-					const minimum=measurePangoText(value,{markup,singleParagraph:!markup,ellipsize,widthChars},label);
-					const natural=ellipsize||widthChars>0?measurePangoText(value,{markup,singleParagraph:!markup,width:-1},label):minimum;
+					const minimum=measurePangoText(value,{markup,singleParagraph,ellipsize,widthChars},label);
+					const natural=ellipsize||widthChars>0?measurePangoText(value,{markup,singleParagraph,width:-1},label):minimum;
 					if(minimum&&natural){request={minimum:minimum.logical.width,natural:Math.max(minimum.logical.width,natural.logical.width)};widths.set(key,request);}
 				}catch(error){if(!markup)throw error;/* Invalid markup retains semantic fallback. */}
 			}
@@ -664,7 +682,7 @@ export class GtkTreeView extends GtkWidget {
 			const trailing=(parseFloat(style.paddingBottom)||0)+(parseFloat(style.borderBottomWidth)||0);
 			const areaHeight=Math.max(0,Math.floor(r.height-leading-trailing));
 			for(const child of contents.children){
-				if(!(child instanceof HTMLElement))continue;
+				if(!(child instanceof HTMLElement)||child.hasAttribute('data-vgtk-cell-pixbuf-overlay'))continue;
 				const rect=child.getBoundingClientRect();
 				const unshiftedTop=rect.top-(parseFloat(child.style.top)||0);
 				const target=r.top+leading+treeCellYOffset(areaHeight,Math.ceil(rect.height),Number(child.dataset.vgtkCellYalign??0.5));
@@ -741,8 +759,15 @@ export class GtkTreeView extends GtkWidget {
 	private updateSelection(): void {
 		for (const [iter, row] of this.rowNodes) {
 			row.classList.toggle('selected', this.selected.has(iter));
+			row.toggleAttribute('data-vgtk-tree-cursor',iter===this.cursor);
 			row.setAttribute('aria-selected', String(this.selected.has(iter)));
 		}
+	}
+	// gtktreeview.c draw_empty renders the bin-window focus only when
+	// there are no rows. Populated views render it on the keyboard cursor.
+	private updateEmptyFocus():void{
+		this.emptyFocus.hidden=this.rowNodes.size!==0;
+		this.emptyFocus.style.top=(this.head.hidden?0:this.head.offsetHeight)+'px';
 	}
 	private select(iter: TreeIter, toggle: boolean): void {
 		const mode = this.getProperty('selection-mode');
@@ -788,6 +813,7 @@ export class GtkTreeView extends GtkWidget {
 		const iter=this.model?.getIter(path);
 		this.cursor=iter&&this.rowNodes.has(iter)&&!this.separator?.(this.model!,iter)?iter:undefined;
 		if(this.cursor){this.select(this.cursor,false);this.scrollToCell(path,undefined);}
+		this.updateSelection();
 		this.emit('cursor-changed');
 		if(column&&this.columns.includes(column)&&column.getProperty('visible')){
 			this.focusColumn=column;
