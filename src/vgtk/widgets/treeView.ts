@@ -201,7 +201,7 @@ export class GtkTreeView extends GtkWidget {
 			cell.append(headerContents);
 			const title=document.createElement('span');title.className='g-label';title.textContent=String(column.getProperty('title')??'');
 			title.style.gridColumn='2';title.style.display='block';title.style.position='relative';title.dataset.pangoHeaderText='';titleSlot.append(title);headerContents.append(titleSlot);
-			paintPangoText(title,{singleParagraph:true,naturalWidth:true});
+			paintPangoText(title,{singleParagraph:true,naturalWidth:true,inkOverhang:true});
 			cell.style.whiteSpace='nowrap';
 			if(order==='ascending'||order==='descending'||column.getProperty<number>('sortColumnId')>=0){
 				const arrow=document.createElement('span');arrow.className='g-image vgtk-sort-arrow';

@@ -8580,3 +8580,15 @@ Total mechanically identified definitions: 7700. All not done.
   and gradient sources not covered by the fail-closed producer. Need
   widget-tree draw/snapshot contracts and renderer paint/clip ordering;
   no screenshot-derived backing is used in production.
+
+### 2026-11-27: TreeView header label ink clip
+
+- The taskmanager fixture's single header pixel at 39,161 (78,323
+  at 2x) is the trailing Task glyph's ink, not a separator. Enable
+  the existing GtkLabel ink-union paint path for the header label;
+  no requisition or alignment changes.
+- Private ca253d74 + renderer composition, protected build (eight
+  immutable checks), label ink unit 1/1. Same-data retained reference
+  C1/C2/F1/F2 header 1/1/1/1 -> 0/0/0/0, rows 0/0/0/0,
+  full client 35/41/20/33. Evidence
+  .parity/vgtk-render/taskmanager-header/regions.json and run.log.
