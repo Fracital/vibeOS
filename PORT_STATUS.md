@@ -2050,3 +2050,14 @@ failures retained; corrected command captures passed. Independent PNG
 decoder counted the exact raw desktop RGBA differences. Full screen
 captures retained separately; desktop counts do not claim full-screen
 clock or other dynamic UI identity. No push/deploy.
+
+Composition 9 release verification (2026-11-27): accepted named default-on
+rendering footprint, Notifyd Appearance / unselected General tab corner.
+Chromium DPR1 only: exactly two desktop RGBA pixels (270,162 and 270,163)
+change by one channel level (AA); no introduced frozen differences, frozen
+client/frame counts unchanged (52555/52607), allocations and geometry exact.
+The other 15 tab captures are paired-exact. Two independent default-on runs
+reproduced the footprint; a fresh protected comp8 control and explicit
+`kernel-counters=0` comp9 control were both paired-exact on all four C1 tabs.
+Lil xan explicitly accepted this named difference in
+mcp-20261127T215048-ce796c. No broader visual tolerance or code change.
