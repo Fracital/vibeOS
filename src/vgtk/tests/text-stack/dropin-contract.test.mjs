@@ -1,0 +1,67 @@
+import assert from 'node:assert/strict';
+import {fixture,configPath,metrics} from './dropin-fixture.mjs';
+const [compiled,root]=process.argv.slice(2);
+const {makeModule,makeRasterizer,createTsGuestTextModule,prepareGuestPageText,guestRead,env,compositor,TsTextFontTree,fonts}=await fixture(compiled,root);
+const font={description:'Sans 10',language:'C',direction:0,dpi:96,antialias:0,hintStyle:0,hintMetrics:2,subpixelOrder:0};
+const target=()=>({pixels:new Uint8Array(4*16*16),width:16,height:16,stride:64,scale:1});
+const color={red:.1,green:.2,blue:.3,alpha:1};
+const m=makeModule(),call=(name,args)=>m.ccall(name,'number',args.map(x=>typeof x==='string'?'string':'number'),args);
+assert.equal(m._malloc(-1),0);assert.equal(m._malloc(Infinity),0);
+const a=m._malloc(8),b=m._malloc(16);assert(a&&b&&a%8===0&&b%8===0);
+m.HEAP32[a/4]=0x12345678;
+const big=m._malloc(1000000);assert(big);assert.equal(m.HEAP32[a/4],0x12345678);
+assert.equal(m.HEAPU8[a],0x78);
+m._free(b);m._free(a);assert.equal(m._malloc(24),a);m._free(a);m._free(big);
+assert.throws(()=>m._free(big),/Invalid text heap free/);
+assert.equal(call('vgtk_text_font_map',['/not/there.conf']),0);
+const map=call('vgtk_text_font_map',[configPath]);assert(map);
+const h=call('vgtk_text_new',[map,font.description,font.language,font.direction,font.dpi,font.antialias,font.hintStyle,font.hintMetrics,font.subpixelOrder]);assert(h);
+const out=m._malloc(40);assert.equal(call('vgtk_text_context_metrics',[h,out+2]),0);
+assert.equal(call('vgtk_text_context_metrics',[h,0]),0);
+assert.equal(call('vgtk_text_layout_units',[h,'abc',0,-1,-1,2,0,0,0,out]),1);
+const raw=Array.from(m.HEAP32.subarray(out/4,out/4+10));
+assert.equal(call('vgtk_text_layout',[h,'abc',0,-1,-1,2,0,0,0,out]),1);
+assert.equal(call('vgtk_text_cursor',[h,99,out]),0);
+call('vgtk_text_font_map_free',[map]);
+assert.equal(call('vgtk_text_new',[map,font.description,font.language,0,96,0,0,2,0]),0);
+assert.equal(call('vgtk_text_context_metrics',[h,out]),1,'layout retains own font map');
+call('vgtk_text_free',[h]);assert.equal(call('vgtk_text_context_metrics',[h,out]),0);
+m._free(out);assert.throws(()=>call('vgtk_cairo_image_new',[16,16,1]),/Unsupported TypeScript Pango bridge entry/);
+const r=makeRasterizer(),l=r.createLayout(font);
+assert.throws(()=>l.draw(target(),0,0,color),/not been measured/);
+assert.throws(()=>l.cursorPosition(0),/Invalid Pango cursor/);
+assert.deepEqual(metrics(l.measureUnits('abc')),raw);
+assert.throws(()=>l.measure('<b>unclosed',{markup:true}),/Invalid Pango layout or markup/);
+assert.throws(()=>l.draw(target(),0,0,color),/not been measured/);
+assert.throws(()=>l.measure('a\0b'),/Embedded NUL/);
+assert.throws(()=>l.measure('x',{width:-2}),/Invalid Pango layout size/);
+l.measureUnits('');
+const cursor=l.cursorPosition(0);assert(cursor&&cursor.strong.height<30000&&cursor.strong.height>0);
+assert.equal(l.cursorPosition(1),undefined);
+l.measure('abc');assert.throws(()=>l.draw({...target(),stride:63},0,0,color),/Invalid Cairo text target/);
+l.dispose();l.dispose();assert.throws(()=>l.fontMetrics(),/Disposed Pango layout/);
+const remaining=r.createLayout(font);r.dispose();r.dispose();
+assert.throws(()=>remaining.contextMetrics(),/Disposed Pango layout/);
+assert.throws(()=>r.createLayout(font),/Disposed Pango font map/);
+// Stage the exact guest font tree through the real owner helper, not a
+// prepared FcFontSet. The TS module is structural TextModule and requires
+// no WASM FS, pthread or browser.
+const guest=createTsGuestTextModule(compositor);
+const service=await prepareGuestPageText(guest,guestRead,env,font);
+const layout=service.createLayout();
+assert.deepEqual(metrics(layout.measureUnits('abc')),raw);
+const t=target();layout.draw(t,0,0,color);assert(t.pixels.some(Boolean));
+service.dispose();assert.throws(()=>layout.measure('abc'),/Disposed Pango layout/);
+// Active config symlinks, required and optional include paths; unused
+// sibling config must not enter the matcher.
+const tree=new TsTextFontTree(env),enc=new TextEncoder();
+tree.writeFile('/etc/fonts/fonts.conf',enc.encode('<fontconfig><dir>/usr/share/fonts</dir><include>conf.d</include><include ignore_missing="yes">absent</include></fontconfig>'));
+tree.writeFile('/usr/share/fontconfig/conf.avail/10-test.conf',enc.encode('<fontconfig></fontconfig>'));
+tree.symlink('../../../usr/share/fontconfig/conf.avail/10-test.conf','/etc/fonts/conf.d/10-test.conf');
+tree.writeFile('/usr/share/fontconfig/conf.avail/unused.conf',enc.encode('<fontconfig></fontconfig>'));
+tree.writeFile(fonts[0].file,fonts[0].bytes);
+const source=tree.sources(configPath);assert.deepEqual(source.configs.map(c=>c.file),[configPath,'/etc/fonts/conf.d/10-test.conf']);
+assert.equal(source.fonts.length,1);
+tree.writeFile('/etc/fonts/conf.d/20-required.conf',enc.encode('<fontconfig><include>missing-required</include></fontconfig>'));
+assert.throws(()=>tree.sources(configPath),/Missing guest Fontconfig include/);
+console.log('raw heap, lifetime, validation, default-off flag, active guest font mirror, raw cursor and draw contract exact');
