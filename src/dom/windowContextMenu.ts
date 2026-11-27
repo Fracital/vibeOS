@@ -8,7 +8,7 @@ import { getWorkspaces } from './workspaces';
 
 export interface WindowContextMenuOptions {
 	window: HTMLElement;
-	titlebar: HTMLElement;
+	titlebar(): HTMLElement;
 	focus(): void;
 	minimize(): void;
 	minimizeOthers(): void;
@@ -318,6 +318,7 @@ export interface WindowContextMenu {
 	// xfwm4's popup_menu_key (Alt+Space by default): src/dom/desktop.ts runs it from the
 	// binding on the Keyboard tab of xfwm4-settings, so a rebound key opens the menu instead
 	popupFromKeyboard(): void;
+	popupFromPointer(x: number, y: number): void;
 	dispose(): void;
 }
 
@@ -370,24 +371,18 @@ export const createWindowContextMenu = (options: WindowContextMenuOptions): Wind
 		if (!options.window.isConnected || options.window.hidden) return;
 		popup(rows(), { window: options.window, x, y, keyboard, pointer, done: options.focus });
 	};
-	const context = (event: MouseEvent): void => {
-		if (!(event.target instanceof Element) || event.target.closest('button, input, select, textarea, a')) return;
-		event.preventDefault();
-		event.stopPropagation();
-		// a contextmenu event that a press fired has buttons set; the title icon's synthetic one does not
-		open(event.clientX, event.clientY, false, event.buttons ? { x: event.clientX, y: event.clientY } : null);
-	};
-	options.titlebar.addEventListener('contextmenu', context);
 	return {
 		// the active window's menu under its title, with the first item selected
 		popupFromKeyboard() {
 			if (!options.window.classList.contains('vo-active') || options.window.closest('[inert]') || current) return;
-			const title = options.titlebar.getBoundingClientRect();
+			const title = options.titlebar().getBoundingClientRect();
 			open(title.left, title.bottom, true, null);
+		},
+		popupFromPointer(x, y) {
+			open(x, y, false, null);
 		},
 		dispose() {
 			if (current?.window === options.window) current.dismiss();
-			options.titlebar.removeEventListener('contextmenu', context);
 		},
 	};
 };
