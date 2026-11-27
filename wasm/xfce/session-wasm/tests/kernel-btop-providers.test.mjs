@@ -14,3 +14,8 @@ test('CPU identity is browser topology, not measured frequency',()=>{
  assert.doesNotMatch(read('/proc/cpuinfo'),/cpu MHz/);
  assert.equal(fs.procAvailable('/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq',null),false);
 });
+test('load averages require a runnable/uninterruptible provider, not synthetic zero',()=>{
+ const {fs,read}=fixture();
+ for(const f of [null,'load1','load5','load15','loadavg','running','total','lastPid'])assert.equal(fs.procAvailable('/proc/loadavg',f),false);
+ assert.throws(()=>read('/proc/loadavg'),{errno:44});
+});

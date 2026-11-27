@@ -1022,3 +1022,10 @@ Frozen CPU identity text and browser logical core count are retained. The
 identity keys model name, processor and cpu cores are available; cpu MHz
 and cpufreq are unavailable, not zero. Browser Worker timing does not
 measure hardware frequency. Unit: kernel-btop-providers.test.mjs.
+
+### btop provider group 2: load averages
+Native frozen /proc/loadavg is absent. The host guestVfs compatibility
+zero averages and active PID count do not supply Linux runnable and
+uninterruptible state. Keep load1/load5/load15/loadavg unavailable until
+a scheduler with those measured states exists; no invented zero average.
+Negative contract unit added; btop's owner availability guard omits it.
