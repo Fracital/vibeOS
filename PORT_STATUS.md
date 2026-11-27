@@ -1149,3 +1149,75 @@ also remains. W95/emulator all 4 cells pass, all W95 saved-state
 fetches 200/5054779 bytes, no DST modal 75s. All assigned ports free.
 Initial matrix exits A=1 (fixture fixed, retry 0), B=1 (strict terminal
 comparison), C=0. No push/deploy; coordinator to decide acceptance.
+
+### 2026-11-27 default native foreground handoff (live 3e9b0827)
+
+Coordinator GO: 2G disk, 6G RAM, 30 min, serial browser slots.
+Merged 3e9b0827 by git merge --no-edit (fast-forward because the
+prior owner head 080f9468 is already an ancestor). Production
+nativeKernelFeaturesWanted() is false on the default URL, so the
+old installNativeCommands guard never installs the foreground
+launcher. jobControl's uncaptured foreground invocation falls
+through to nativeCommand's Dusk host stream and separate PTY; the
+stream closes with 0x04 while actual terminal keys and later
+geometry changes stay on the outer PTY. The btop owner reproduced
+q echo, stale inner geometry, and SIGTERM instead of SIGINT.
+
+Fix is limited to nativeHost.ts: install the existing launcher
+regardless of native feature switches, but on default/explicit
+disable accept only already published nativeCommands (including
+BusyBox descriptors). Keep the extended host/program resolver
+behind its original opt-in switch. The existing TerminalPtyPort
+reserves visible terminal input before spawning, relays raw bytes
+to the foreground job, drains output, and restores the shell after
+exit and EOF. Query actual outer TIOCGWINSZ on handoff even on
+default; refresh on SIGWINCH while foreground is owned. Default
+idle key/resize behavior remains as before. The existing provider's
+TIOCSWINSZ and ISIG deliver SIGWINCH and SIGINT to the controlling
+foreground group. Do not create a second job-control path, change
+the default terminal grid, or promote other native ports. No
+jobControl, terminalPty, proc-worker, C/WASM or btop source change.
+
+23/23 focused tests: actual nativeHost registration from source
+(including disabled native-kernel, published btop/stty/busybox,
+non-published and opt-in host resolution), real jobControl and
+TerminalPtyPort with provider double (queued q, 0x03, fresh outer
+winsize, later resize, SIGINT, output and exit/EOF restoration),
+pipe/redirection/background bypass, wait-status decoding, feature
+selection, signal dispositions, winsize races, and real ProcKernel
+foreground PTY and pipe tests. Scope: these verify routing and
+provider contracts, not live btop behavior. Pipe/background dispatch
+and opt-in route code remain unchanged. A separate paired browser
+transcript test was not executed because coordinator instructed
+hold after shell/default-off and before the owner dock gate.
+
+Private archive 3e9b0827 plus nativeHost edit; copied production
+raw staged native assets and approved kfs artifact, ran stage-dusk,
+strict DOM TS, Astro full build, check-build, protect-build,
+version-native and protected/leak checks. Native version remains
+3b96ce8e57c902a7, manifest SHA256 identical to production
+6b3cf3e2f25531a7afb99347472ff8e9c4eccf81a0175dad6240c62a28d075d0.
+Candidate immutable-manifest SHA256
+0f10cbe049ea0f46cad9f9a5860878cf4906ab9d23346894977618334e148154.
+Shell release gate: Chromium 18/18, headed Firefox 18/18, total
+36/36, including unchanged lite baseline. Default-off desktop
+canvas exact RGBA against frozen ref-aefc3ef: C1/C2/F1/F2
+0/0/0/0 (raw full-canvas SHA256 at scale 1
+a0ed3859c3497ce893da4db3b93a0ae3d696f3e12f2818545efc1379dfc1f27c,
+scale 2
+0ab2eb5c242e6122a92e4cc4c5ecff55c53cae7c79db8747514b843c20762eda).
+No live btop RGBA equality claim: frozen ref lacks btop.
+
+Owner dock gate pending. Coordinator 02:50Z response
+mcp-20261127T025006-262971: port-btop-wasm is mid-turn, uncommitted
+dock harness; queue candidate path for owner C1/F1 (1024x768 draw,
+q, maximize, Ctrl+C, shell restore; 800x600 too-small screen,
+q, prompt). Frozen ref also opens dock terminal at 24x77 at 800x600;
+preserve its grid. Coordinator instructed finish shell/default-off,
+commit, hold, and do not run owner's uncommitted harness.
+Retain read-only candidate for owner at
+.parity/default-native-foreground-3e9b0827/build/dist.
+Evidence in sibling summary.json, focused.log, build.log, RGBA and
+shell logs, build/.parity shell screenshots. Private build ~746 MB
+retained specifically for owner gate; all own HTTP/CDP ports and
+browser slots released. No push, no deploy, no other worktree writes.
