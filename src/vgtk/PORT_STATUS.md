@@ -8563,14 +8563,14 @@ Private Thunar integration only: replace toolbar image pixel-size with icon-size
 
 ## 2026-11-26 shared API request audit
 
-Snapshot: `.handoff/vgtk-api-requests.md` (SHA256 `8cb036c22daef7335d1fe4e5a2f5f62c138ea6cb55c9c5aeb55d477651dcb958`), branch baseline `3a92d574`. All 139 non-heading, nonblank ledger entries are covered, including historical replies. Done (41) means the requested shared API/adapter exists, not full GTK parity; Partial (88) includes incomplete API behavior, external provider work, or outstanding owner-window gates; Open (10) means the requested shared surface is absent or its implementation remains open. All listed commit IDs are reachable from the audited baseline. Full owner/application completion and exact RGBA are separate gates.
+Snapshot: `.handoff/vgtk-api-requests.md` (SHA256 `8cb036c22daef7335d1fe4e5a2f5f62c138ea6cb55c9c5aeb55d477651dcb958`), branch baseline `9f5e91bb` (refreshed 2026-11-27). All 139 non-heading, nonblank ledger entries are covered, including historical replies. Done (41) means the requested shared API/adapter exists, not full GTK parity; Partial (88) includes incomplete API behavior, external provider work, or outstanding owner-window gates; Open (10) means the requested shared surface is absent or its implementation remains open. All listed commit IDs were revalidated as ancestors of the audited baseline. The ledger itself is byte-identical to the original audit snapshot; later owner and widget evidence is reflected below. Full owner/application completion and exact RGBA are separate gates.
 
 | Ledger line | Owner | State | Shared commits | Evidence / remaining work |
 |---:|---|---|---|---|
 | 1 | panel | Done | 69e3fe50 | DisplayHost monitor, dock and strut adapter; live panel geometry is owner's gate. |
 | 2 | panel | Done | 69e3fe50 | WindowList global showDesktop and event via WM. |
 | 3 | panel | Partial | 091bc4ea, ad53b7e9 | Session actions use real provider; unsupported actions remain capability-gated. |
-| 4 | panel | Partial | 8c35dd78, f0986494 | Preferred sizes, allocation and label angle; exact full layout open. |
+| 4 | panel | Partial | 8c35dd78, f0986494, 91a62093, c1a57cf7 | Full custom GtkBox button allocation, integer ordinary flow offsets; Applications button exact 4/4. Vertical angle/full other layouts still separate. |
 | 5 | xfdesktop | Partial | c9828810, 9b4fc385 | Guest metadata and mutations; complete GIO attributes and magic MIME open. |
 | 6 | xfdesktop | Done | 69e3fe50 | Monitor/workarea and desktop mount seam. |
 | 7 | xfdesktop | Partial | 69e3fe50 | Guest URL leasing; thumbnail lookup/release currently throw unsupported. |
@@ -8579,11 +8579,11 @@ Snapshot: `.handoff/vgtk-api-requests.md` (SHA256 `8cb036c22daef7335d1fe4e5a2f5f
 | 10 | notifyd | Partial | 69e3fe50, 9b4fc385 | Atomic writes/mkdir; SQLite history migration is notifyd owner, not toolkit. |
 | 11 | taskmanager | Partial | cde0cf20, 8931eb7d | Scoped procfs; GuestProcesses still rejects STOP/CONT and setPriority. Kernel provider and adapter follow-up. |
 | 12 | appfinder | Done | 69e3fe50, a92dfe71 | Guest mkdir/unlink and per-instance env; argv expansion component-owned. |
-| 13 | appfinder | Partial | 50f07512, 21582d93, e3013537, 78711eb1 | Entry completion basic, separator and view hooks; custom matching, inline keyboard and exact layouts open. |
+| 13 | appfinder | Partial | 50f07512, 21582d93, e3013537, 78711eb1, cdb75436, 943c7b70 | Entry icon state/focus and explicit single-paragraph markup now implemented; completion match function, inline keyboard and exact owner layouts open. |
 | 14 | xfconfd | Done | 69e3fe50, 9b4fc385 | Guest mkdir/rename/unlink. Optional sync is not a durability promise. |
-| 15 | taskmanager | Partial | bd6c8723, f291b1a2, 5ad24659, 50f07512 | Tree headers/sort/reorder, drawing area/combo/frame/toolbar/menu; owner exact header, ellipsis and paint open. |
+| 15 | taskmanager | Partial | bd6c8723, f291b1a2, 5ad24659, 50f07512, 943c7b70, e3bb4e58, 4c86927e | Header 25px, END and single-line renderer implemented; same-data rows exact 4/4, header raster 1/1/1/1; remaining full frozen/paint separate. |
 | 16 | taskmanager | Done | c9fbefde, 4f75e1b9, 8931eb7d | Close geometry, lifecycle and WM transient seam; owner persists settings. |
-| 17 | session | Partial | 8c35dd78, 181594e9, e32c0f20 | Custom button child and dialog controls; modal keyboard provider separate, exact paint open. |
+| 17 | session | Partial | 8c35dd78, 181594e9, e32c0f20, 91a62093, c1a57cf7 | Custom box/button image allocation and integer centering; default response/transient supported, exact logout keyboard/paint still owner gate. |
 | 18 | session | Done | 6dd9d5f2, 4bbabb4b, ce9c85dc | ICE/env lifecycle and session boot adapter; descriptor owned by session. |
 | 19 | notifyd | Done | 50f07512 | Safe GtkLabel hyperlink/activate-link subset. |
 | 20 | xfconf-query | Done | 9e385011, 433ab897, d5544d5f | Typed and invocation-local xfconf, CLI descriptor/kernel bridge; app registry descriptors external. |
@@ -8594,14 +8594,14 @@ Snapshot: `.handoff/vgtk-api-requests.md` (SHA256 `8cb036c22daef7335d1fe4e5a2f5f
 | 25 | xfwm4-settings | Partial | e6efcae1, 99096528, 651e395e | Font/spin/editable tree, local DnD and shortcut capture; guest URI and exact grab/chooser open. |
 | 26 | settings-manager | Done | c9fbefde, 8931eb7d | Authoritative close geometry and state. |
 | 27 | settings-manager | Done | c9fbefde | Independent per-launch instances for descriptors without bus owners. |
-| 28 | settings-manager | Partial | 21582d93, 5ad24659, 4095d7f8 | Tree markup/packed cells; composite icon preview owner, exact cells open. |
+| 28 | settings-manager | Partial | 21582d93, 5ad24659, 4095d7f8, 943c7b70, 2f2bf270 | Packed markup and native-size opaque pixbuf composition, explicit single-paragraph support; preview composite owner, exact owner cells open. |
 | 29 | settings-manager | Partial | 99096528, d5544d5f, 6d29cc9d | Guest chooser and raw wait/capture; cross-guest URI DnD and GSettings open. |
 | 30 | xfdesktop-settings | Done | e6efcae1 | Reserved ID and opt-in discovery. |
 | 31 | xfdesktop-settings | Partial | 99096528, a7b5ca9f, e6efcae1 | Chooser/color/spin/toggle/shortcut subset; exact chooser/layout pending. |
 | 32 | appfinder | Partial | 587b638f, c9fbefde | Registry and persistent keep-running; multiple windows per same bus instance still open. |
-| 33 | appfinder | Partial | 50f07512, 78711eb1 | Resolved icons/basic completion; setMatchFunc, insertPrefix and popup keyboard grab absent. |
-| 34 | appfinder | Partial | 21582d93, 8fb10e47, c0e72ed2, 4095d7f8 | Tree and icon allocation/markup/cursor; URI cross-surface drag and exact text open. |
-| 35 | appfinder | Partial | 7493bfe8, e3013537, 181594e9, c299e771 | Paned/WM geometry and transient, menu separators and icons; exact owner windows open. |
+| 33 | appfinder | Partial | 50f07512, 78711eb1, cdb75436 | Entry icon URL, sensitivity and activation semantics implemented; custom completion, inline and popup grab not implemented. |
+| 34 | appfinder | Partial | 21582d93, 8fb10e47, c0e72ed2, 4095d7f8, 943c7b70, 2f2bf270, 4c86927e | Packed text/pixbuf, multiline default with explicit single paragraph, cursor row focus; URI cross-surface drag and exact owner text open. |
+| 35 | appfinder | Partial | 7493bfe8, e3013537, 181594e9, c299e771, b925f379, e3b8dd86, 91a62093 | Menu selection/focus/full child allocation and button custom box improved; exact preferences/menu owner gate open. |
 | 36 | panel | Done | 587b638f | Reserved panel ID; actual descriptor/activation owner. |
 | 37 | panel | Partial | 69e3fe50, 4f75e1b9 | Dock and WM children mounted; multiple independent dock/dialog ownership not verified. |
 | 38 | panel | Partial | 852f8ff9, bfd5a032, 47aa31e6 | Widgets subset; no full GtkSizeGroup, XfceTitledDialog or model-backed general GtkComboBox. |
@@ -8611,7 +8611,7 @@ Snapshot: `.handoff/vgtk-api-requests.md` (SHA256 `8cb036c22daef7335d1fe4e5a2f5f
 | 42 | xfdesktop | Partial | a940deda | Shared text/PRIMARY clipboard; file URI clipboard and cross-Broadway DnD not exposed here. |
 | 43 | xfdesktop | Open | -- | Monitor connector distinct from viewport ID not exposed in DisplayInfo. |
 | 44 | taskmanager | Partial | c9fbefde, 8931eb7d | Per-launch and persistent handle lifecycle; mixed per-argv singleton/hidden launch semantics not certified. |
-| 45 | taskmanager | Partial | 181594e9, 78711eb1, f291b1a2, 8fb10e47 | Transient, entry icon URL and tree selection/reorder; exact context menus/dialogs open. |
+| 45 | taskmanager | Partial | 181594e9, 78711eb1, f291b1a2, 8fb10e47, cdb75436, 4c86927e | Entry icons verified exact 4/4, sensitivity/activatable + focus preserved; tree cursor focus corrected. Exact context menus/dialogs open. |
 | 46 | taskmanager | Open | -- | GuestProcesses explicitly rejects STOP/CONT and setPriority; needs authoritative kernel integration (np2). |
 | 47 | xfdesktop-settings | Done | 9e385011 | Typed av element signature incl doubles. |
 | 48 | xfdesktop-settings | Partial | 16f75fc7 | Actual WM id; monitor connector still missing. |
@@ -8619,9 +8619,9 @@ Snapshot: `.handoff/vgtk-api-requests.md` (SHA256 `8cb036c22daef7335d1fe4e5a2f5f
 | 50 | notifyd | Done | 69e3fe50, a1989feb | Theme service and scoped component CSS. |
 | 51 | mousepad | Partial | ac2fa40e, 1af687d9, e6007f8f, d259414f | Text models and caret; full text btree, IME, gutter, cursor mapping open. |
 | 52 | mousepad | Partial | 587b638f, c9fbefde | Reserved ID, per-launch seam; multiwindow GApplication and GSettings open. |
-| 53 | vgtk | Partial | b37d2890, 71798c04, 78a293fb | Widget size improvements; historical exact fixture failures and unsupported CSS remain. |
+| 53 | vgtk | Partial | b37d2890, 71798c04, 78a293fb, c1a57cf7 | Integer flow centering prevents fractional compositor resampling; historical exact fixture failures and unsupported CSS remain. |
 | 54 | notifyd | Done | a1989feb, ce3ae9a3 | Valid theme directory names incl ! and XDG search; CSS fidelity separately open. |
-| 55 | settings-manager | Partial | 50f07512, 21582d93, 5ad24659 | Safe links/tree composite; internal action allowlist not verified. |
+| 55 | settings-manager | Partial | 50f07512, 21582d93, 5ad24659, 943c7b70, 2f2bf270 | Packed text/pixbuf and safe links; internal app-action allowlist not verified. |
 | 56 | notifyd | Partial | e6efcae1, 852f8ff9, b16b95e6 | Registry and settings widgets; exact list/header/expander APIs still partial. |
 | 57 | settings-manager | Open | -- | Real pointer/monitor configuration capability requires WM/host provider; do not fake. |
 | 58 | fastfetch | Partial | 757d2f2a, d5544d5f, 6d29cc9d | Real CLI argv/FD/wait and spawnCapture; guestSystem identity/uname/statvfs parity not supplied. |
@@ -8635,27 +8635,27 @@ Snapshot: `.handoff/vgtk-api-requests.md` (SHA256 `8cb036c22daef7335d1fe4e5a2f5f
 | 66 | xfdesktop | Partial | c0e72ed2, 79bef7eb, f1c9008a, da0c63a1 | Integer icon allocation, label focus/radius and text seam; complete xfdesktop style and text stack open. |
 | 67 | appfinder | Partial | e3013537, fc143b05, 5ea25e4c, f2c8c33c | Client-coordinate geometry/requisition and WM position; owner recapture; no app-specific compensation. |
 | 69 | session | Partial | d5544d5f, a92dfe71, 9b4fc385 | waitForExit/env/readlink; D-Bus PID metadata and Hidden desktop lookup not verified. |
-| 70 | appfinder | Partial | c299e771, 21582d93, 4095d7f8 | Constrained box and markup renderer; exact expanded list gate owner. |
+| 70 | appfinder | Partial | c299e771, 21582d93, 4095d7f8, 943c7b70, 4c86927e | Constrained box, markup/single paragraph and cursor focus; exact expanded list gate owner. |
 | 71 | xfwm4-settings | Partial | ce3ae9a3, e3013537, bfd5a032, 651e395e | Theme, notebook, dialog and capture; XfceTitledDialog, fonts, action icon and exact selected paint open. |
-| 72 | appfinder | Partial | c299e771, e3013537, 64ef92ac, 65211da6, bfd5a032 | Popup scope and sizing; preferences/dialog/menu exact owner gate open. |
-| 73 | appfinder | Partial | c299e771, 5c1af0cf, 78711eb1, cafebd4f | Symbolic fallback/entry icons/menu theme; all icon formats and live exact pixels open. |
-| 74 | xfdesktop | Partial | a7b5ca9f, c0e72ed2, 64ef92ac, 65211da6 | Theme colors/icon geometry/popup sizes; exact style and WM shadows open. |
+| 72 | appfinder | Partial | c299e771, e3013537, 64ef92ac, 65211da6, bfd5a032, b925f379, e3b8dd86 | Scoped composited menu, unselected mouse map and full child allocation; preferences/dialog/menu exact owner gate open. |
+| 73 | appfinder | Partial | c299e771, 5c1af0cf, 78711eb1, cafebd4f, 3a92d574, cdb75436 | Natural PNG surface metadata and entry icon state; SVG/XPM natural metadata and live exact pixels open. |
+| 74 | xfdesktop | Partial | a7b5ca9f, c0e72ed2, 64ef92ac, 65211da6, b925f379, e3b8dd86 | Scoped popup geometry/selection and full child; rounded corner/shadow raster renderer; desktop icon style/WM exact gate open. |
 | 75 | xfdesktop | Partial | 181594e9, 5ea25e4c, affef357 | Natural transient client and placement; filename input validation owner/shared Xfce widget open. |
 | 76 | vgtk reply | Partial | c299e771, e3013537, 21582d93 | Historical relay, no new request; remaining paint and natural sizing open. |
 | 77 | screenshooter | Partial | 4213d98f, f0986494, e6efcae1, 99096528, 766178bf | Registry/border/editable tree/chooser/capture seam; SAVE/PNG clipboard/preview/DnD/host hide and exact capture open. |
-| 78 | appfinder | Partial | f291b1a2, 8fb10e47, c0e72ed2, 4095d7f8 | Stable reorder/selection and markup alpha; exact icon/text gate owner. |
+| 78 | appfinder | Partial | f291b1a2, 8fb10e47, c0e72ed2, 4095d7f8, 943c7b70, 4c86927e | Explicit single paragraph, cursor row focus; markup alpha and stable reorder; exact icon/text gate owner. |
 | 80 | xfdesktop | Partial | 8931eb7d, 2740bdc1, fb43325d | WindowState/workspace capability contract and icon pixel transforms; actual WM provider external. |
 | 81 | taskmanager | Partial | cde0cf20, 8931eb7d | Actual per-PID procfs/kill adapter; STOP/CONT/priority unsupported by current GuestProcesses. |
-| 82 | taskmanager | Partial | 3c853da5, 4095d7f8, 35fe7a2f, f524f209, 3ec00003, 943c7b70, 9f1b5083, cdb75436, e3b8dd86 | Header 25px, Pango END/single-line and suffix requisition verified in real same-data four-cell gate (rows 0/0/0/0, header paint 1/1/1/1); manual GtkAccelLabel and entry icon behavior implemented. AboutDialog and full frozen parity remain open. |
-| 83 | taskmanager | Partial | 3ec00003, 181594e9, e32c0f20, 64ef92ac, 65211da6, 9f1b5083, b925f379, e3b8dd86 | Manual GtkAccelLabel, menu shell focus and full child allocation implemented; real Ctrl+C visible inside label, no process action activated. Automatic GtkAccelGroup/closure binding and exact kill/menu pixel matrix remain open. |
+| 82 | taskmanager | Partial | 3c853da5, 4095d7f8, 35fe7a2f, f524f209, 3ec00003, 943c7b70, 9f1b5083, cdb75436, e3b8dd86, e3bb4e58 | All five named shared widget blockers implemented and owner-gated: header 25px, END/single-line, rows 0/0/0/0, header paint 1/1/1/1 same-data; manual Ctrl+C and entry icon state verified. AboutDialog/full frozen still open. |
+| 83 | taskmanager | Partial | 3ec00003, 181594e9, e32c0f20, 64ef92ac, 65211da6, 9f1b5083, b925f379, e3b8dd86, e3bb4e58 | Manual GtkAccelLabel, menu focus/full child; real Ctrl+C visible. Automatic GtkAccelGroup/closure binding and exact kill/menu matrix still open. |
 | 84 | xfconf-query | Done | 433ab897 | Process-local uncached query channel with close. |
 | 85 | xfconf-query | Partial | da0c63a1, 1af687d9, bfd5a032, 479b7b41, 5ea25e4c | Pango seam/paragraph tags/buttonbox/scrollbar/placement; exact full About still open. |
 | 86 | mousepad | Partial | ac2fa40e, 1af687d9 | Unicode offsets and CR/LF/CRLF/U+2029 paragraphs; requested visible cursor/word/search/setLineOffset methods missing. |
-| 87 | thunar | Partial | 9b4fc385, c9828810, 8fb10e47, c0e72ed2 | lstat/readlink, basic metadata, icon/tree selection and cursor; watchFile events, full GIO attrs, URI backend and complete rubber-band/keyboard open. |
+| 87 | thunar | Partial | 9b4fc385, c9828810, 8fb10e47, c0e72ed2, 4c86927e, 2f2bf270 | Tree cursor focus/packed pixbuf; watchFile events, full GIO attrs/URI backend and rubber-band still incomplete. |
 | 88 | mousepad | Open | -- | TextIter tag toggles, tag table setPriority, removeAllTags and damage/iteration need shared port. |
-| 89 | taskmanager | Done | 42a1f56f, 5ad24659 | Trailing renderer/suffix column; owner live labels confirmed, exact primary text still row 82. |
+| 89 | taskmanager | Done | 42a1f56f, 5ad24659, 943c7b70, e3bb4e58 | Trailing renderer/suffix visible, primary END and single-line rows exact 4/4 with same-data fixture. |
 | 91 | terminal | Partial | 1073e8ad, a940deda, da0c63a1 | Real PTY, shared clipboard, guest Pango seam; complete text and VTE parity owner. |
-| 92 | thunar | Partial | 9b4fc385, 5ad24659, 3c853da5 | Atomic rename, tree sizing and reorder; readRange/content magic and full metadata open. |
+| 92 | thunar | Partial | 9b4fc385, 5ad24659, 3c853da5, 943c7b70, fef41cf3 | Tree renderer requisition/single paragraph and integer offsets; atomic rename done, readRange/magic and metadata open. |
 | 93 | native-port-plan | Done | 8931eb7d, cde0cf20 | Real controller PID registration, proc identity and cleanup. |
 | 94 | thunar | Partial | 9b4fc385, c9828810 | FilesystemId and MIME filename lookup; GAppInfo and complete GIO attributes open. |
 | 95 | taskmanager | Done | 8931eb7d, cde0cf20 | Controller-scoped PID; signal priority gaps tracked rows 46/81. |
@@ -8664,10 +8664,10 @@ Snapshot: `.handoff/vgtk-api-requests.md` (SHA256 `8cb036c22daef7335d1fe4e5a2f5f
 | 98 | thunar | Open | -- | Real GVfs metadata/thumbnail request and identity/emblem operations incomplete, no fake store. |
 | 100 | mousepad | Open | -- | GObject weakRef/isDisposed public contract not present. |
 | 103 | thunar | Done | 9b4fc385 | Actual statfs with nullable number byte values; not proposed bigint shape. |
-| 104 | thunar | Partial | 50f07512, 3cf97c1c | Menu/menubar CSS and anchored submenu subset; GtkMenuBar class and full keyboard navigation absent. |
-| 105 | thunar | Partial | e776bca5, 35fe7a2f, 32b5d64c, 3a92d574 | Toolbar/tool item/button API and natural themed PNG surfaces; SVG/XPM and remaining toolbar pixels open. |
+| 104 | thunar | Partial | 50f07512, 3cf97c1c, b925f379, e3b8dd86 | Popup menu shell selection/keyboard and full child allocation; GtkMenuBar class/complete mnemonic navigation remain absent. |
+| 105 | thunar | Partial | e776bca5, 35fe7a2f, 32b5d64c, 3a92d574, 91a62093, c1a57cf7 | Natural PNG surfaces, toolbar/box allocation and integer alignment; SVG/XPM and toolbar residual paint open. |
 | 106 | thunar | Done | e776bca5 | Statusbar contexts/messages; exact allocation still checked with owner. |
-| 107 | thunar | Done | 78711eb1, f524f209 | Resolved entry URL and image node; icon paint/state gate row 82. |
+| 107 | thunar | Done | 78711eb1, f524f209, cdb75436 | Entry URL, image node and icon state; live primary/secondary icon crops exact and clear/focus behavior verified. |
 | 108 | thunar | Done | f291b1a2, 7493bfe8, 96f5aa25 | SelectionFunc and themed paned handle; owner exact 1px geometry checked. |
 | 109 | thunar | Open | -- | FileSystem.getImageInfo absent. |
 | 110 | terminal | Done | d750fb48, 1073e8ad | Real PTY read enable/erase char contract and bridge. |
@@ -8681,7 +8681,7 @@ Snapshot: `.handoff/vgtk-api-requests.md` (SHA256 `8cb036c22daef7335d1fe4e5a2f5f
 | 121 | notifyd | Partial | 852f8ff9, 47aa31e6, e776bca5 | Placeholder/toolbutton/expander subset; label widget/header callbacks/sizegroup/mnemonic parity open. |
 | 122 | notifyd | Partial | 9b4fc385, 329760e2 | Statfs and symbolic paint subset; allocated file size, locale formatting and lookup options.color exact recolor open. |
 | 124 | thunar | Done | 24cf88e0, fa0a01fb, 2f2b2f2e | Active stack/page allocation and notebook API. |
-| 126 | thunar | Partial | 7493bfe8, 5ad24659, 3c853da5, fef41cf3, 3a92d574 | Paned, header/row and sidebar requisitions; exact Name region; toolbar PNG surface improved; empty-area focus, packed sidebar and toolbar residuals remain. |
+| 126 | thunar | Partial | 7493bfe8, 5ad24659, 3c853da5, fef41cf3, 3a92d574, 4c86927e, 2f2bf270, 91a62093, c1a57cf7 | Empty-area focus and packed sidebar integer composition landed; accepted Thunar main empty region 0/0/0/0. Sidebar residual corner/one GDK 2x pixel, toolbar and full owner parity open. |
 | 127 | notifyd | Partial | 24cf88e0, fc143b05, fa0a01fb, 296a8537 | Homogeneous stack, grid, first-map min and switcher; live exact gate owner. |
 | 128 | notifyd | Partial | 47aa31e6, 209ad61d, 1a338f4c, 65582801, 5ea25e4c | Switch/combo/stack sizing and position/icon; full combo model/popup/paint owner gate open. |
 | 129 | notifyd | Partial | 24cf88e0, fa0a01fb, e776bca5, 47aa31e6 | Viewport/placeholder, toolbar; all-tab exact RGBA still open. |
