@@ -1,0 +1,21 @@
+import {readFileSync} from 'node:fs';
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import ts from 'typescript';
+const read=path=>readFileSync(new URL(path,import.meta.url),'utf8');
+const js=ts.transpileModule(read('../src/dom/nativeSessionSelectors.ts'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+const {forwardGlobalNativeSelectors:forward}=await import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));
+test('global vgtk-text selector is forwarded without enabling any native port',()=>{
+ for(const [page,expected] of [['','wm=1'],['?vgtk-text=js','wm=1&vgtk-text=js'],['?vgtk-text=wasm','wm=1&vgtk-text=wasm'],['?vgtk-text=bad&other=1','wm=1'],['?native-terminal=1&vgtk-text=js','wm=1&vgtk-text=js']]){
+  const query=new URLSearchParams('wm=1');
+  forward(new URLSearchParams(page),query);
+  assert.equal(query.toString(),expected);
+ }
+});
+test('actual iframe query forwards global selector before port registry gating',()=>{
+ const source=read('../src/dom/nativeSession.ts');
+ const call=source.indexOf('forwardGlobalNativeSelectors(pageQuery,sessionQuery)');
+ const gate=source.indexOf("if (pageQuery.has('native-all')");
+ const iframe=source.indexOf('iframe.src = `${nativeSessionBase}${sessionEntry}?${sessionQuery}`');
+ assert.ok(call>=0&&call<gate&&gate<iframe);
+});

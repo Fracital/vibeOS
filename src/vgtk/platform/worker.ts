@@ -127,6 +127,12 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 	const notificationName='org.freedesktop.Notifications',notificationPath='/org/freedesktop/Notifications';
 	const services:PlatformServices={
 		fs,env,xfconf,garcon,icons,fonts,theme,bus,processes,session,thumbnails,statusIcons,display:wm.display,windows:wm.windows,windowState:wm.windowState,
+		fileClipboard:{
+			get:()=>rpc.call('fileClipboard.get'),
+			set:(paths,cut)=>rpc.call('fileClipboard.set',[[...paths],cut]),
+			subscribe:callback=>rpc.on('fileClipboard.changed',callback),
+			clearIfOwned:revision=>rpc.call('fileClipboard.clearIfOwned',[revision]),
+		},
 		guestAuthorityFs(pid){
 			return {
 				page:(op,path,data)=>rpc.call('guest.authority.page',[pid,op,path,data]),

@@ -1,4 +1,5 @@
 import { nativeKernelFeaturesWanted } from './nativeKernelFeatures';
+import { forwardGlobalNativeSelectors } from './nativeSessionSelectors';
 // The vibeOS native session (docs/VIBEOS_NATIVE_SESSION.md): one hidden
 // frame runs the session runtime (wasm/xfce/vibeos-session-wasm, staged as
 // /native/session/): one broadwayd, one D-Bus session bus, one xfconfd,
@@ -611,6 +612,7 @@ const ensureSession = (api: DesktopAPI | null, app: NativeSessionApp | null): Pr
 		nativeHost?.installNativeHost();
 		const sessionQuery = new URLSearchParams({ wm: '1' });
 		const pageQuery = new URLSearchParams(location.search);
+		forwardGlobalNativeSelectors(pageQuery,sessionQuery);
 		// Keep the default path independent of the native shell code and worker.
 		if (pageQuery.has('native-all') || [...pageQuery.keys()].some(key => key.startsWith('native-'))) {
 			const { enabledNativePorts, nativePortIds } = await import('../vgtk/platform/nativePorts');

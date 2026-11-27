@@ -2,7 +2,7 @@ import { nativeKernelFeaturesWanted } from './nativeKernelFeatures';
 import { resolveWindowApplication, type WindowApplicationIdentity } from './windowIdentity';
 import { openAppManager, registerApplications } from './apps';
 import { applicationEntries, entryIcon, installApplicationRegistry, menuAppEntries, onApplicationsChanged, openVibeosApp, registerProgram, runCommand, setIconImage, vibeosAppsApi, windowDesktopId } from './appRegistry';
-import { launchBrowser, mountProxiedWebview, setBrowserHost } from './browser';
+import { browserErrorPage, launchBrowser, mountProxiedWebview, setBrowserHost } from './browser';
 import { launchEmulator, setEmulatorHost } from './emulator';
 import { openMouseSettings, applyMouseSettings, readMouseSettings } from './mouse';
 import { cachedSiteInfo, inspectSite, installSite } from './catalog';
@@ -25,6 +25,7 @@ import {createSessionController} from './sessionActions';
 import {installWmHost} from './wmHost';
 import {keyboardGrabOwner} from './xfwmKeyboardGrab';
 import {constrainClientAxis,copyGeometryHints,type ClientGeometryHints} from './xfwmGeometry';
+import {attachClientPaint,type ClientPaintHost} from './xfwmClientPaint';
 import {readPanelWindow} from './xfceLayout';
 import type {PanelInsets} from './xfceLayout';
 import {guestClipboardGet, guestClipboardPaste} from './guestClipboard';
@@ -391,7 +392,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	// strut: the work area edge is the larger of the two (workspaceUpdateArea ())
 	let rawWorkarea: PanelInsets = {...workarea};
 	let dockInsets: PanelInsets = {top: 0, right: 0, bottom: 0, left: 0};
-	const applyWorkarea = (raw: PanelInsets): void => {
+	const applyWorkarea = (raw: PanelInsets, preserveHtmlWindows = false): void => {
 		rawWorkarea = {...raw};
 		const next: PanelInsets = {
 			top: Math.max(raw.top, dockInsets.top, xfwmOption('/general/margin_top')),
@@ -405,7 +406,9 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		workarea = {...next};
 		if(changed)for(const element of windowsLayer.querySelectorAll<HTMLElement>('.vo-window')){
 			if(element.classList.contains('vo-maximized'))fillWorkarea(element);
-			else positionInsideDesktop(element,element.offsetWidth,element.offsetHeight,element.offsetLeft,element.offsetTop,true);
+			else if(!preserveHtmlWindows || element.hasAttribute('data-gtk-surface') ||
+				element.dataset.appId?.startsWith('native-') || element.querySelector('[data-native-port]'))
+				positionInsideDesktop(element,element.offsetWidth,element.offsetHeight,element.offsetLeft,element.offsetTop,true);
 		}
 		if(changed){gtkWmLayoutChanged();wmHostChanged();}
 		schedulePanelOcclusion();
@@ -677,9 +680,11 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		window.addEventListener('blur', onHostBlur);
 		let onDestroy: void | (() => void);
 		let closed = false;
+		let clientPaint: ClientPaintHost | undefined;
 		const close = (force = false) => {
 			if(closed || (!force && spec.beforeClose && spec.beforeClose() === false))return;
 			closed = true;
+			clientPaint?.dispose();
 			releaseProcess();
 			try { onDestroy?.(); } finally {
 				windowGeometryObserver.disconnect();
@@ -967,6 +972,12 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				refreshApplication();
 			},
 			setGeometryHints,
+			attachClientPaint(semanticRoot) {
+				if(closed)throw Error('Cannot attach client paint to a closed window');
+				clientPaint?.dispose();
+				clientPaint = attachClientPaint(content,semanticRoot);
+				return clientPaint;
+			},
 			setSize(width, height, options) {
 				if(maximized || closed)return;
 				width = constrainWidth(width);
@@ -1355,17 +1366,15 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 						win.setIcon(saved.icon);
 						win.element.title = saved.description;
 					}
-					const status = create('div', 'vo-web-app-status', 'Connecting to web proxy...');
-					win.content.append(status);
 					void mountProxiedWebview(iframe, url, () => !closed).then(cleanup => {
 						detach = cleanup;
 						if(closed)cleanup();
-						else {
-							status.remove();
-							readMetadata();
-						}
+						else readMetadata();
 					}).catch(error => {
-						if(!closed)status.textContent = 'Could not load the page: ' + String(error instanceof Error ? error.message : error);
+						if(!closed){
+							iframe.hidden = true;
+							win.content.append(browserErrorPage(url, String(error instanceof Error ? error.message : error)));
+						}
 					});
 				}else{
 					iframe.src = new URL(assetUrl(url), document.baseURI).href;
@@ -1483,7 +1492,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		root.dataset.nativeShell = 'native';
 		performance.mark('vibeos:shell-native');
 		window.dispatchEvent(new Event('vibeos:shell-native'));
-		applyWorkarea(nativePanelWorkarea());
+		// Exchanging the shell is not a move/resize request from an existing
+		// HTML client. Preserve its bounds, even if a newly reserved panel
+		// overlaps it. Maximized clients still follow the new workarea.
+		applyWorkarea(nativePanelWorkarea(),true);
 		gtkWmLayoutChanged();
 		nativeShellChanged();
 	};
@@ -1591,7 +1603,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		nativeShellActive = false;
 		shellSurfaces.clear();
 		root.dataset.nativeShell = 'legacy';
-		applyWorkarea(legacyWorkarea);
+		applyWorkarea(legacyWorkarea,true);
 		gtkWmLayoutChanged();
 		nativeShellChanged();
 		refreshApplicationMenu();
@@ -1620,7 +1632,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		bootFallback = true;
 		root.dataset.nativeShell = 'legacy';
 		performance.mark('vibeos:shell-fallback');
-		applyWorkarea(legacyWorkarea);
+		applyWorkarea(legacyWorkarea,true);
 		gtkWmLayoutChanged();
 		nativeShellChanged();
 		refreshApplicationMenu();
@@ -2044,7 +2056,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	const wmHost = installWmHost({root,windowsLayer,listWindows,workspaces,
 		workarea: () => workarea, setDockInsets(insets){
 			if(Object.keys(insets).every(edge => insets[edge as keyof PanelInsets] === dockInsets[edge as keyof PanelInsets]))return;
-			dockInsets = insets;applyWorkarea(rawWorkarea);
+			dockInsets = insets;applyWorkarea(rawWorkarea,nativeShellPreparing && !nativeShellActive);
 		}, getShowingDesktop: () => showingDesktop, setShowingDesktop,
 		unminimize: win => {if(win.element.hidden)restoreWindows.get(win.element)?.();},
 	});

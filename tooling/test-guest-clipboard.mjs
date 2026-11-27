@@ -11,7 +11,7 @@ registerHooks({resolve(specifier, context, next) {
 }});
 const { clipboardStore, selectionText, staticSelection } = await import('../src/dom/clipboardStore.ts');
 const { clipboardTransport } = await import('../src/dom/clipboardTransport.ts');
-const { guestClipboardGet } = await import('../src/dom/guestClipboard.ts');
+const { guestClipboardGet, guestClipboardGetRevisioned, guestClipboardSet, guestClipboardClearIfOwned } = await import('../src/dom/guestClipboard.ts');
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 const filePeer = (offers, declared = true) => {
 	let peer;
@@ -66,4 +66,21 @@ test('late remote URI responses cannot resurrect a replaced clipboard', async ()
 	await tick();
 	assert.equal(guestClipboardGet(),null);
 	peer.close();
+});
+
+
+test('worker clipboard generation compare-clear cannot erase a newer selection', async()=>{
+	guestClipboardSet({path:'/home/user/one',paths:['/home/user/one'],cut:true},true);
+	const first=guestClipboardGetRevisioned();assert.equal(first.cut,true);
+	guestClipboardSet({path:'/home/user/two',paths:['/home/user/two'],cut:true},true);
+	const second=guestClipboardGetRevisioned();assert.notEqual(first.revision,second.revision);
+	guestClipboardClearIfOwned(first.revision);assert.deepEqual(guestClipboardGetRevisioned(),second);
+	guestClipboardClearIfOwned(second.revision);assert.equal(guestClipboardGetRevisioned(),null);
+});
+
+test('worker compare-clear does not clear a remote GTK owner', async()=>{
+	const peer=filePeer({'x-special/gnome-copied-files':'cut\nfile:///home/user/remote'});
+	await tick();const entry=guestClipboardGetRevisioned();assert.equal(entry.cut,true);
+	guestClipboardClearIfOwned(entry.revision);assert.deepEqual(guestClipboardGetRevisioned(),entry);
+	peer.close();assert.equal(guestClipboardGetRevisioned(),null);
 });
