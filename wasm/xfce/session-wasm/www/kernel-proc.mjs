@@ -19,6 +19,7 @@
 // read only.
 
 import {GuestCpuAccounting} from './kernel-counters.mjs';
+import {GuestLoadAverage} from './kernel-loadavg.mjs';
 
 const ENOENT = 44, EINVAL = 28, ENOSYS = 52, EBADF = 8, EROFS = 69, ENOTDIR = 54, EISDIR = 31;
 const S_IFDIR = 0o040000, S_IFREG = 0o100000, S_IFLNK = 0o120000;
@@ -138,9 +139,28 @@ export class ProcFs {
 		this.cpuEnded = 0;
 		this.cpuObserved = false;
 		this.guestCpu=kernelCounters?new GuestCpuAccounting(kernel):null;
+		this.guestLoad=kernelCounters?new GuestLoadAverage():null;
+		if(this.guestLoad){
+			this.loadTimer=setInterval(()=>this.sampleLoad(),5000);
+			this.loadTimer.unref?.();
+		}
 		this.mountIds = new Map();
 		this.nextMountId = 1;
 		this.build();
+	}
+
+	close(){if(this.loadTimer!=null)clearInterval(this.loadTimer);this.loadTimer=null;}
+	sampleLoad(now=performance.now()){
+		if(!this.guestLoad)return false;
+		const snapshot=this.guestCpu.snapshot();
+		const available=this.guestLoad.sample(now,snapshot);
+		if(available)this.loadRunning=snapshot.running;
+		return available;
+	}
+	loadAvailable(){return !!this.guestLoad?.available&&this.guestCpu.snapshot().available;}
+	loadavgText(){
+		const snapshot=this.guestCpu.snapshot();
+		return this.guestLoad.text(snapshot.available?snapshot.running:this.loadRunning,this.processes().size,this.kernel.lastPid??0);
 	}
 
 	// the microseconds the threads of PROC (a process of this kernel) ran:
@@ -222,6 +242,7 @@ export class ProcFs {
 		file(PROC_ROOT, 'meminfo', ()=>this.meminfoText());
 		file(PROC_ROOT, 'cpuinfo', ()=>this.cpuinfoText());
 		file(PROC_ROOT, 'stat', ()=>this.statText());
+		if(this.guestLoad)add(next++,PROC_ROOT,'loadavg','file',{text:()=>this.loadavgText(),visible:()=>this.loadAvailable()});
 		file(PROC_ROOT, 'version', ()=>{
 			const u = this.uname;
 			return `${u.sysname} version ${u.release} (${u.machine}) ${u.version}\n`;
@@ -648,7 +669,7 @@ procs_blocked 0
 		if(path==='/proc/cpuinfo')return ['model name','processor','cpu cores'].includes(field);
 		if(path==='/proc/uptime')return field==='uptime'||field==='1';
 		if(path==='/proc/meminfo')return field==='VibeosWasmHeapAllocated'||(field==='VibeosWasmHeapLimit'&&this.wasmHeapTotals().limit!==null)||field==='SwapTotal'||field==='SwapFree';
-		if(path==='/proc/loadavg')return false;
+		if(path==='/proc/loadavg')return this.loadAvailable()&&['load1','load5','load15','loadavg','running','total','lastPid'].includes(field);
 		if(path==='/proc/stat'){
 			if(this.guestCpu){
 				const a=this.guestCpu.snapshot();
@@ -700,12 +721,13 @@ procs_blocked 0
 		if(ino===this.blockRoot || ino>=FIXED+0x100000&&ino<PIDS)this.refreshBlockNodes();
 		const fixed = this.fixed.get(ino);
 		if(fixed) {
+			if(fixed.visible&&!fixed.visible())fail(ENOENT);
 			return {
 				ino, kind: fixed.kind, mtime: this.mountTime,
 				text: fixed.text,
 				link: fixed.link ? ()=>fixed.link(caller) : null,
 				entries: fixed.kind === 'dir' ? ()=>{
-					const list = [...fixed.entries];
+					const list = [...fixed.entries].filter(([,ino])=>{const child=this.fixed.get(ino);return !child?.visible||child.visible();});
 					if(fixed.pids)for(const pid of [...this.processes().keys()].sort((a, b)=>a - b))list.push([String(pid), PIDS + pid * 16]);
 					return list;
 				} : null

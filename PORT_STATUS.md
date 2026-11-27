@@ -1766,3 +1766,22 @@ probe-*.log,default-*.log,chromium-*.json,firefox-*.json,units.log,
 immutable-manifest.json,native-manifest.json,stage-build-rerun.log}.
 Full production factory relink and final integrated btop collector gate
 remain separately held. No push or deployment.
+
+### Measured guest load averages (2026-11-27)
+
+Source-only opt-in provider: Linux fixed-point calc_load and decimal
+formatting, measured runnable samples every five seconds, running/total
+and last PID from the guest scheduler. No observed sample or incomplete
+CPU coverage means no available load fields. Missed intervals and absent
+coverage reset the estimator rather than inventing history. C oracle
+matched 2009 input windows at all three time constants; unit tests passed.
+
+Isolated real instrumented process-kernel probe C1/C2/F1/F2: busy load1
+0.08/0.08/0.08/0.08, idle decay 0.07/0.07/0.07/0.07, settled idle
+CPU delta zero in each cell. Initial assertion missed the later idle
+sample; early timer jitter could also skip a five-second sample. Retained
+failed-idle-window and failed-timer evidence; corrected test window and
+100ms timer tolerance. Rerun private protected stage 3ebb31334fc619d3:
+all eight browser invocations passed, frozen default-off RGBA 0/0/0/0,
+production WASM bytes unchanged. Evidence .parity/browser-counters/loadavg.
+Full production btop load availability remains held on factory relinks.

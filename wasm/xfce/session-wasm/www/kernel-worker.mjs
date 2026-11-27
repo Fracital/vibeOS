@@ -191,7 +191,7 @@ export function createKernelWorkerRuntime(send, config) {
 				for(const notify of shellListeners)notify();
 			} else broker.receive(msg);
 		},
-		close() { for(const proc of kernel.procs.values())if(proc.cli&&!proc.exited)kernel.reap(proc,0,9);ice.close();broker.close();rpc.close(); }
+		close() { kernel.procfs.close();for(const proc of kernel.procs.values())if(proc.cli&&!proc.exited)kernel.reap(proc,0,9);ice.close();broker.close();rpc.close(); }
 	};
 }
 

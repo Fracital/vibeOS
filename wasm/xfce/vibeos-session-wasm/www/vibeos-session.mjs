@@ -711,7 +711,10 @@ async function main() {
 		});
 		window.addEventListener('pagehide', event=>{if(!event.persisted)kernel.close();});
 		log('vibeos-session: the process kernel runs in its own Worker');
-	} else kernel = new ProcKernel(kernelOptions);
+	} else {
+		kernel = new ProcKernel(kernelOptions);
+		window.addEventListener('pagehide',event=>{if(!event.persisted)kernel.procfs.close();});
+	}
 	// a failed early compile is forgotten, as in compiled (): the process compiles again
 	for(const [url, module] of earlyModules) {
 		kernel.modules.set(url, module);
