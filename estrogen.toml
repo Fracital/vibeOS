@@ -45,6 +45,7 @@ inline_vm = true
 # directory the build serves, so a new session script stays in the VM until it
 # is listed here.
 no_vm_globs = [
+	'_astro/vgtk-pixops.js',
 	'native/session/broadway-display-page.js',
 	'native/session/broadway-display-worker.js',
 	'native/session/broadway-socket.js',

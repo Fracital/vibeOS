@@ -827,3 +827,38 @@ PNG, losslessly compressed RGBA, native oracle bytes and logs).
 No main checkout or shared runtime mutations, no push. Private build
 removed; 297542668 bytes freed including compression, 11998604
 bytes retained. Final verification 22:56:14Z, within authorized GO.
+
+## Native xfdesktop protected pixops release gate
+
+d29be2f3's protected Astro parent spent 219.338 s in the native
+xfdesktop initialization profile, 90% in VM dispatch. Isolate only
+src/vgtk/theme/pixbufPaint.ts and pixops.ts (no imported dependencies)
+in the exact protection input _astro/vgtk-pixops.js. The build rejects
+any other module or dependency in that chunk. estrogen.toml has exactly
+that one new no_vm_globs path; no broad pattern. After protection, the
+file and its importers still use final-byte SHA-256 immutable URLs.
+The inventory permits exactly one verified final path for this fixed
+input; self-tests reject changed bytes, duplicate outputs and a fixed
+plus content-addressed pair.
+
+A fresh d29be2f3-config raw build compared with the split raw build:
+4721 vs 4722 files; every file except the Astro entry/chunk/CSS names
+and index.html is byte-identical. HTML differs only by the asset URLs.
+The CSS's 1215 rules are the same multiset (bundling reorders rules).
+Paired raw C1 desktop, selection, root menu and create-folder captures
+with the same protected native runtime each differ by exactly 0 RGBA
+pixels, including the clock. The initial time-separated comparison
+differed by 220 clock pixels only; no tolerance or mask applied.
+
+Protection and final leak gates pass with zero leaks, zero unprotected
+scripts and zero unexpected literal-pool fallbacks; both raw and
+protected pixops chunks contain none of the watched names/canaries.
+Eight immutable addresses, five unchanged including the native runtime
+b573f68c3542f68c and both workers and kernel JS/wasm. Default-off
+desktop backing vs frozen ref-aefc3ef is exact C1/C2/F1/F2.
+Protected native xfdesktop desktop/selection/menu/folder all complete
+in all four cells. Paired C1 profiles with identical protected native
+runtime: old raw parent 10296 ms; split raw 9482 ms; protected 17448 ms
+(1.84x split raw, 1.69x old raw). Initial fully raw/protected runs
+8544/17807 ms differed in runtime treatment; retained, not used as
+the matched comparison. Evidence .parity/pixops-release/.
