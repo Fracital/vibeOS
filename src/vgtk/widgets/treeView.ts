@@ -326,6 +326,7 @@ export class GtkTreeView extends GtkWidget {
 						image.style.paddingBlock=Math.max(0,Number(column.getProperty('iconYpad'))||0)+'px';
 						image.style.flexShrink = '0';
 						contents.append(image);
+						paintPixbuf(image,'cell-pixbuf');
 					}
 					const toggleColumn=column.getProperty<number|undefined>('toggleColumn');
 					const renderer=column.getProperty<GtkCellRendererToggle|undefined>('toggleRenderer');
@@ -377,11 +378,14 @@ export class GtkTreeView extends GtkWidget {
 					}
 					if ((markup !== undefined && markup >= 0) || Number(column.getProperty('textColumn')) >= 0) {
 						padText(label);
+						// gtk_cell_renderer_text_render clips to the allocated cell,
+						// not the smaller logical Pango extent.
+						if(mode===0)label.dataset.vgtkCellInk='';
 						contents.append(label);
 						if(label.hasAttribute('data-pango-plain-text'))paintPangoText(label,{singleParagraph:true,
-							ellipsize:mode,widthChars:column.getProperty<number>('widthChars'),naturalWidth:mode===0,
+							ellipsize:mode,widthChars:column.getProperty<number>('widthChars'),naturalWidth:mode===0,inkOverhang:mode===0,
 							xalign:Number(column.getProperty('xalign'))||0});
-						else if(label.dataset.pangoMarkup!==undefined)paintPangoText(label,{markup:true,markupText:label.dataset.pangoMarkup,singleParagraph:label.hasAttribute('data-pango-single-paragraph'),ellipsize:mode,widthChars:column.getProperty<number>('widthChars'),naturalWidth:mode===0,xalign:Number(column.getProperty('xalign'))||0});
+						else if(label.dataset.pangoMarkup!==undefined)paintPangoText(label,{markup:true,markupText:label.dataset.pangoMarkup,singleParagraph:label.hasAttribute('data-pango-single-paragraph'),ellipsize:mode,widthChars:column.getProperty<number>('widthChars'),naturalWidth:mode===0,inkOverhang:mode===0,xalign:Number(column.getProperty('xalign'))||0});
 					}
 					const suffixColumn=column.getProperty<number|undefined>('suffixColumn');
 					if(suffixColumn!==undefined&&suffixColumn>=0){
@@ -673,7 +677,7 @@ export class GtkTreeView extends GtkWidget {
 	// Relative positioning preserves the browser's intrinsic row sizing,
 	// while removing its fractional flex/table centering.
 	private allocateRowRenderers():void{
-		const changes:{node:HTMLElement;top:string}[]=[];
+		const changes:{node:HTMLElement;top:string;clip?:string}[]=[];
 		for(const row of this.body.rows)for(const cell of row.cells){
 			const contents=cell.querySelector<HTMLElement>(':scope > [data-vgtk-tree-cell-contents]');
 			if(!contents)continue;
@@ -681,17 +685,30 @@ export class GtkTreeView extends GtkWidget {
 			const leading=(parseFloat(style.paddingTop)||0)+(parseFloat(style.borderTopWidth)||0);
 			const trailing=(parseFloat(style.paddingBottom)||0)+(parseFloat(style.borderBottomWidth)||0);
 			const areaHeight=Math.max(0,Math.floor(r.height-leading-trailing));
-			for(const child of contents.children){
-				if(!(child instanceof HTMLElement)||child.hasAttribute('data-vgtk-cell-pixbuf-overlay'))continue;
+			const renderers=Array.from(contents.children).filter((child):child is HTMLElement=>child instanceof HTMLElement&&!child.hasAttribute('data-vgtk-cell-pixbuf-overlay'));
+			for(const child of renderers){
 				const rect=child.getBoundingClientRect();
 				const unshiftedTop=rect.top-(parseFloat(child.style.top)||0);
 				const target=r.top+leading+treeCellYOffset(areaHeight,Math.ceil(rect.height),Number(child.dataset.vgtkCellYalign??0.5));
-				changes.push({node:child,top:(target-unshiftedTop)+'px'});
+				let clip:string|undefined;
+				if(child.hasAttribute('data-vgtk-cell-ink')){
+					let left=r.left+(parseFloat(style.paddingLeft)||0)+(parseFloat(style.borderLeftWidth)||0);
+					let right=r.right-(parseFloat(style.paddingRight)||0)-(parseFloat(style.borderRightWidth)||0);
+					for(const other of renderers){
+						if(other===child)continue;
+						const bounds=other.getBoundingClientRect();
+						if(bounds.right<=rect.left)left=Math.max(left,bounds.right);
+						if(bounds.left>=rect.right)right=Math.min(right,bounds.left);
+					}
+					clip='inset('+[r.top+leading-target,rect.right-right,target+rect.height-(r.bottom-trailing),left-rect.left].map(n=>n+'px').join(' ')+')';
+				}
+				changes.push({node:child,top:(target-unshiftedTop)+'px',clip});
 			}
 		}
-		for(const {node,top} of changes){
+		for(const {node,top,clip} of changes){
 			if(node.style.position!=='relative')node.style.position='relative';
 			if(node.style.top!==top)node.style.top=top;
+			if(clip!==undefined&&node.style.clipPath!==clip)node.style.clipPath=clip;
 		}
 	}
 	private allocatePackedCells(widths:readonly number[]):void{
