@@ -498,6 +498,37 @@
 	touch-action: none;
 }
 
+/* Upper handles occupy only the exterior, preserving the frozen titlebar
+   and the existing side/bottom hit regions. No new painted decoration. */
+.vo-resize-top {
+	top: -5px;
+	left: 12px;
+	right: 12px;
+	height: 5px;
+	cursor: var(--vo-cursor-ns, ns-resize);
+}
+
+.vo-resize-top-left,
+.vo-resize-top-right {
+	top: -5px;
+	width: 17px;
+	height: 5px;
+}
+
+.vo-resize-top-left {
+	left: -5px;
+	cursor: var(--vo-cursor-nwse, nwse-resize);
+}
+
+.vo-resize-top-right {
+	right: -5px;
+	cursor: var(--vo-cursor-nesw, nesw-resize);
+}
+
+.vo-window.vo-maximized > :is(.vo-resize-top, .vo-resize-top-left, .vo-resize-top-right) {
+	pointer-events: none;
+}
+
 .vo-resize-left {
 	top: 30px;
 	bottom: 12px;

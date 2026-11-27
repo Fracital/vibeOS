@@ -1370,7 +1370,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		};
 		bindTitlebar(titlebar);
 
-		if(spec.resizable !== false)for(const edge of ['left', 'right', 'bottom', 'bottom-left', 'bottom-right'] as const) {
+		if(spec.resizable !== false)for(const edge of ['left', 'right', 'bottom', 'bottom-left', 'bottom-right', 'top', 'top-left', 'top-right'] as const) {
 			const handle = create('div', `vo-resize vo-resize-${edge}`);
 			handle.setAttribute('aria-hidden', 'true');
 			element.append(handle);

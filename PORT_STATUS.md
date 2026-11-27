@@ -1656,3 +1656,90 @@ using production serving; RenderAtScreenResolution=true in the isolated
 guest for both. The preference control is restored before further
 captures. This is a documentation-only checkpoint; production source is
 unchanged and the frozen default remains.
+
+## 2026-11-27: shared titlebar input and exterior upper resize handles
+
+Owner follow-up to 911b3dfb (shared DesktopWindow.bindTitlebar) and
+3f02c416 (browser adapter). Those two source commits are in comp6
+ea4f465e, with all five titlebar source files byte-identical. The
+private composition was built from tracked 3f02c416 with the retained
+native asset version 6049f8178584eeb7; this is not a new protected
+comp6 production build. Strict desktop TypeScript and full Astro
+compilation passed for both the tracked composition and the edge
+patch. No shared staged assets were changed.
+
+The chrome audit finds one producer of vo-window-chrome: vibeBrowser
+(browser.ts, chrome: true). Its replacement tab strip shares the WM
+press classifier and drag implementation with the standard titlebar.
+All six double_click_action values, Button2 lower, Button3 menu or
+drag, vertical shade and horizontal opacity, Alt+mouse move/resize,
+Alt+F7/F8/F9/F10/F11 and Alt+space were checked with trusted input.
+Tab, new-tab and window-button double actions remain excluded from the
+strip classifier. The existing five resize handles are unchanged.
+
+1280x800 native-shell matrix, fresh profiles, CDP Chromium and headed
+BiDi Firefox under private Xvfb, DPR 1 and 2, against ref-aefc3ef:
+
+| Gate | C1 | C2 | F1 | F2 |
+| --- | ---: | ---: | ---: | ---: |
+| Tracked titlebar composition checks | 45/45 | 45/45 | 45/45 | 45/45 |
+| Desktop backing RGBA differences | 0 | 0 | 0 | 0 |
+| Terminal titlebar RGBA differences | 0 | 0 | 0 | 0 |
+| Terminal full-frame differences | 1364 | 4826 | 1364 | 4826 |
+| Terminal viewport differences | 1407 | 5216 | 1497 | 5273 |
+
+Full-frame residuals are the existing prompt difference, not new WM
+paint. Whole viewport includes dynamic panel differences; no claim
+of full application/viewport pixel identity. The native Terminal
+fullscreen geometry is frozen behavior, not a titlebar regression:
+all four cells in both builds have initial/restored logical
+(234,144,813,513), fullscreen (0,27,1273,768). Browser fullscreen
+toggle and restoration also pass. No fullscreen code changed.
+
+The frozen upper exterior hit regions have no resize handles and do
+not resize. The new top, top-left and top-right handles only occupy
+y=-5..0 relative to the frame: top x=12..width-12, corner widths 17
+from x=-5 and x=width-12. They paint nothing and do not intersect
+the existing five handle rectangles or titlebar interior. They are
+pointer-inactive when maximized, hidden by existing shaded/fullscreen
+rules, and reuse startResize and its size hints without change.
+No additional non-resizable-window handles are created.
+
+| Edge audit | C1 | C2 | F1 | F2 |
+| --- | ---: | ---: | ---: | ---: |
+| Frozen five-handle oracle checks | 19/19 | 19/19 | 19/19 | 19/19 |
+| Eight-handle candidate checks | 23/23 | 23/23 | 23/23 | 23/23 |
+| Desktop backing RGBA differences | 0 | 0 | 0 | 0 |
+| Terminal frame + 5px exterior, handles shown vs hidden | 0 | 0 | 0 | 0 |
+| Browser frame + 5px exterior, handles shown vs hidden | 0 | 0 | 0 | 0 |
+| Terminal titlebar vs frozen | 0 | 0 | 0 | 0 |
+| Original five handle rectangles (both apps) | 5/5 each | 5/5 each | 5/5 each | 5/5 each |
+| Interior hit targets (55 per app) | 110/110 | 110/110 | 110/110 | 110/110 |
+| Settled original Terminal resize and reverse deltas | 5/5 | 5/5 | 5/5 | 5/5 |
+
+For a 24px outward pointer movement, Browser upper deltas (x,y,w,h)
+are (0,-24,0,24), (-24,-24,24,24), (0,-24,24,24) at every scale.
+Terminal top is (0,-24,0,24) in C1, (0,-24,0,19) otherwise;
+top-left (-24,-24,20,19) and top-right (0,-24,20,19) in all cells.
+Native cell negotiation can change the apparent opposite edge by a
+few pixels. The original five Browser resize deltas and reverse
+drags match frozen in all cells. The rapid multi-motion Terminal
+oracle and candidate match C1/C2/F1, but F2 left and bottom-right
+differ by one 10px width increment in opposite directions; preserve
+this diagnostic rather than masking it. A separate fresh Terminal
+per handle, one pointer motion with 400ms held settle and 500ms
+post-release settle, proves all 20 old resize/restoration deltas
+identical to frozen (6/6 checks per cell including desktop). The
+original first C1/C2 oracle attempts incorrectly required exact
+opposite edge anchoring in a hinted native client; retained and
+repeated with measured frozen increments. No drag path changed.
+
+Evidence under .parity/titlebar-xfwm:
+- v2/comparison.json (titlebar/fullscreen matrix), SHA256
+  761aa9a250829d92f6c8608c60ffb70599b4eb987484a7b140d133bdc1c66e26
+- v3/comparison.json (edge matrix), SHA256
+  ec51ab0dc2d29206f9523da7d23cc0cd457b4b70edf183bad726eb39cbc82a47
+- control/comparison.json (settled input control), SHA256
+  250532ee6bbf366602f38ba32e6634af200ec95b233854ca30ecd178eaa81de2
+Per-cell result.json, logs, unmasked PNGs, harness and source/build
+hashes retained. Local commit only, no push/deploy.
