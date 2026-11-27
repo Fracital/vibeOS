@@ -117,7 +117,7 @@ function solidBackdrop(element:HTMLElement,region:DOMRect):RGB|undefined{
 	for(let node:HTMLElement|null=element;node;node=node.parentElement){
 		const style=getComputedStyle(node);
 		// Even an opaque child participates in ancestor opacity/filter.
-		if(style.opacity!=='1'||style.filter!=='none'||style.mixBlendMode!=='normal'||style.transform!=='none')return;
+		if(style.opacity!=='1'||!identityClientFilter(node,style)||style.mixBlendMode!=='normal'||style.transform!=='none')return;
 		if(color)continue;
 		if(style.backgroundImage!=='none')return;
 		const bg=node.hasAttribute('data-vgtk-popup-solid')?popupSolidBackground(node,region):style.backgroundColor;
@@ -280,3 +280,16 @@ export function paintScaledGtkImage(node:HTMLImageElement,pixbuf:Pixbuf,symbolic
 	const entry=entries.get(node)!;entry.source=pixbuf;entry.url=node.currentSrc;entry.symbolic=symbolic;
 }
 export function clearPixbuf(node:HTMLElement):void{const e=entries.get(node);if(e)restore(node,e);entries.delete(node);node.removeAttribute('data-vgtk-pixbuf');}
+
+// A GDK window's client is composited as one backing surface before the
+// window manager's outer clip. CSS filter-effects establish a single
+// isolated group, even for nested DOM paints and in Firefox. The identity
+// filter changes no source color/alpha; the WM still owns the outer clip.
+const groupedClients=new WeakSet<HTMLElement>();
+export function registerIdentityClientFilter(root:HTMLElement):void{groupedClients.add(root);}
+export function unregisterIdentityClientFilter(root:HTMLElement):void{groupedClients.delete(root);}
+// Only the exact identity filter installed at a renderer-owned client
+// boundary may be traversed by painters. Author filters remain unsupported.
+export function identityClientFilter(node:HTMLElement,style:CSSStyleDeclaration):boolean{
+ return style.filter==='none'||groupedClients.has(node)&&style.filter==='opacity(1)';
+}

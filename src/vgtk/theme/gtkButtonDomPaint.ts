@@ -1,3 +1,4 @@
+import {identityClientFilter} from './pixbufPaint';
 // GTK button paint adapter. The real control still owns layout, input, focus
 // and accessibility; the canvas contains only its CSS gadget paint.
 import {gtkButtonBoxPixels,gtkButtonCorePixels,type GtkButtonCoreStyle} from './gtkButtonPaint';
@@ -56,7 +57,7 @@ function safeBackdrop(node:HTMLElement,rect:Rect,margin:number):boolean{
  const area=pad(rect,margin);
  for(let child=node,parent=node.parentElement;parent;child=parent,parent=parent.parentElement){
   const s=getComputedStyle(parent),r=parent.getBoundingClientRect();
-  if(s.transform!=='none'||s.clipPath!=='none'||s.opacity!=='1'||s.filter!=='none'||s.mixBlendMode!=='normal'||s.backgroundImage!=='none')return false;
+  if(s.transform!=='none'||s.clipPath!=='none'||s.opacity!=='1'||!identityClientFilter(parent,s)||s.mixBlendMode!=='normal'||s.backgroundImage!=='none')return false;
   if((s.overflowX!=='visible'||s.overflowY!=='visible')&&!inside(area,r))return false;
   for(const sibling of parent.children){
    if(sibling===child||!sibling.getClientRects().length)continue;

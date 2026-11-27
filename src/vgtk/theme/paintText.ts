@@ -1,3 +1,4 @@
+import {identityClientFilter} from './pixbufPaint';
 // GTK text is shaped by the guest Pango context and painted by Cairo.
 // The DOM owns allocation, text semantics, hit testing and input. The
 // canvas below is only the text surface, not a replacement widget tree.
@@ -165,7 +166,7 @@ function imageInterior(style:CSSStyleDeclaration,rect:DOMRect,region:PaintRegion
 function solidBackdrop(node:HTMLElement,region:PaintRegion,expanded:boolean):TextColor|undefined{
 	for(let current:HTMLElement|null=node;current;current=current.parentElement){
 		const style=getComputedStyle(current);
-		if(style.mixBlendMode!=='normal'||style.filter!=='none')return;
+		if(style.mixBlendMode!=='normal'||!identityClientFilter(current,style))return;
   if(style.backgroundImage!=='none'){
    const color=constantLinearBackdrop(style.backgroundImage);
    return color&&style.opacity==='1'&&(imageInterior(style,current.getBoundingClientRect(),region)||
