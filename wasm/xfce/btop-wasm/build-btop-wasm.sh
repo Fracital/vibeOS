@@ -48,6 +48,10 @@ export BTOP_OBJECTS="$work/objects"
             -o "$BTOP_OBJECTS/$(basename "$1" .cpp).o"
     ' _ @
 )
+# Link btop's strong getloadavg over the Emscripten weak stub. No other
+# native program receives this object.
+emcc -std=c11 -pthread -O2 -Wall -Wextra -Werror \
+    -c "$here/vibeos-btop-loadavg.c" -o "$BTOP_OBJECTS/vibeos-btop-loadavg.o"
 objs=()
 for f in vibeos-proc vibeos-proc-write vibeos-kfd vibeos-user vibeos-uname vibeos-cpu vibeos-kpipe vibeos-proc-poll; do
     objs+=("$runtime/$f.o")

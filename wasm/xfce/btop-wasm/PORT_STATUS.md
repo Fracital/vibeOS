@@ -835,3 +835,53 @@ audit.py SHA256
 50f9bfad7ebcb916f92f2e203986d8c3acde8442c1a558a30c1d0aeec7301628.
 Only status documentation changed; no new product binary, no staging,
 push or deployment. Provider handoff to np3 via lil xan.
+
+### Opt-in browser-measured counters: piece 1, loadavg link
+
+Coordinator handoff .handoff/kernel-browser-counters.md (2026-11-27):
+vida approved browser-measured guest counters behind kernel-counters=1,
+default OFF. np3 owns the provider, scheduler, memory and network.
+This is separate from composition 5; no default-on approval.
+
+The previous Emscripten weak getloadavg returned a constant 0.1
+(emscripten_libc_stubs.c:250-256). btop's existing Linux collector
+calls getloadavg at upstream btop_collect.cpp:937. Add a strong
+btop-only symbol in vibeos-btop-loadavg.c; the build links it into
+btop and no other program. Open the guest /proc/loadavg on every
+call. Coordinate standard five fields with np3:
+1/5/15-minute ASCII decimal loads, runnable/total, last PID.
+Parse the first three, cap the return count at three, preserve output
+on invalid/truncated/missing input; return -1 for unavailable file,
+never invent a value. Native upstream build is unchanged. Source
+offer now includes the new C source. Availability-aware rendering
+still hides missing load on the default-off provider.
+
+Focused C test:
+cc -std=c11 -O2 -Wall -Wextra -Werror \
+  wasm/xfce/btop-wasm/{vibeos-btop-loadavg.c,tests/loadavg.c} -lm -o TEST
+TEST passes valid decimal/count 3/1/2, real zero, zero count, twelve
+malformed/overlong records, invalid count/file, and real Linux
+/proc/loadavg. No test-only runtime override or fabricated provider.
+
+Clean private Emscripten build, using the retained composition-3
+canonical runtime objects, succeeded. llvm-nm reports strong T
+getloadavg, WebAssembly.validate true.
+btop.wasm 2425324 bytes SHA256
+c67027179f8e9c4c83344174ea98fc9f9b2721199e26a2cd3d930342e0cbbca5;
+raw btop.js 258925 bytes remains c72e4171 (same as 1bbf281d).
+Private composition-3 site copy from .parity/composition-4/base-dist
+(native e2643e998eb00513); replace only btop.wasm in native/session and
+versioned session (protected JS unchanged). Immutable manifest not
+restaged: test overlay only, not release candidate.
+Default-off direct btop PTY suites: C1/C2/F1/F2 12/12 each,
+all exits 0, no browser errors. Unknown standard counters remain
+N/A; menu, mouse, resize, q, SIGINT, undersize burst unchanged.
+Frozen desktop canvas RGBA comparison (same approved pty-root-rgba
+oracle, private ports, at 1280x800) C1/C2/F1/F2 0/0/0/0.
+C1/F1 hash a0ed3859c3497ce893da4db3b93a0ae3d696f3e12f2818545efc1379dfc1f27c;
+C2/F2 hash 0ab2eb5c242e6122a92e4cc4c5ecff55c53cae7c79db8747514b843c20762eda.
+This proves the desktop surface, not btop pixel parity (no btop in
+ref-aefc3ef) or the future provider switch. Evidence
+.parity/kernel-counters-btop/{build-loadavg.log,*-pty.log,*-rgba.log,www}.
+Actual flag-on collector/gate remains dependent on np3's measured
+provider and exact field contract. No push, deploy or staging.
