@@ -1564,3 +1564,95 @@ not the visible native panel. UTC normalization 3c684384 is reverted
 per owner ruling: it incorrectly changed an existing frozen guest
 behavior. Retain the before/after evidence in .parity/clock-zone.
 An upstream-consistent system zone must be explicit opt-in only.
+
+## Maximized windows and the intelligently autohidden dock (frozen oracle)
+
+Production report 1bbf281d (also 5c86bafb): Terminal maximizes under the
+bottom dock at 1024x768. Preserve the frozen default: this is not a
+missing bottom strut. The named policy distinction is **autohide/no
+reserved strut vs non-autohide/reserved strut**. The frozen default and
+upstream agree for the same panel settings; always reserving dock height
+would be a different policy, not an upstream parity fix. No additional
+`xfwm-upstream-placement=1` flag is needed for this behavior.
+
+Upstream xfwm4 4.20.0 `src/client.c:3355-3370` computes maximized size
+from `clientMaxSpaceForGeometry` (`3433-3437` calls it);
+`src/placement.c:208-216,294-320` restricts geometry by eligible
+same-monitor struts, with bottom intersection at `249-253`.
+`src/netwm.c:1060-1085,1086-1119` reads partial/full struts;
+`src/workspaces.c:523,558-612` publishes the workarea. Upstream Xfce
+Panel `panel/panel-window.c:2209-2216` returns no strut when autohide
+is not NEVER (or struts disabled). Local bridge
+`wasm/xfce/session-wasm/proc/vibeos-gtk-frame.c:151-169` implements
+that condition; `src/dom/xfceLayout.ts:217-218,263-270` agrees and
+`src/dom/desktop.ts:60-65,766-768,1439-1457` consumes the workarea.
+`src/dom/xfconf.ts:331-341` defaults panel 2 to intelligent autohide
+(1), with struts enabled. Actual guest config confirms autohide 1,
+size 48; its shown surface is 49px including border.
+
+Actual native WASM Terminal and Thunar, maximized using the titlebar
+button, on the frozen ref-aefc3ef and immutable production successor
+20db09bec46bed6fee663830e26082b38e1930be (stage 228f09e3af79584d).
+The ten relevant WM/layout/config/bridge source blobs are identical
+in 50bf9a5d, 5c86bafb, 1bbf281d and 20db09be (see evidence).
+Candidate dist index, immutable manifest and native session hashes
+verified unchanged. No build, source changes or deployment.
+
+All 32 paired default captures (both apps, both viewport sizes,
+C1/C2/F1/F2, pointer away/hover) have matching frame, client and dock
+rectangles, workarea top 27 / bottom 0 / left 0 / right 0 and dock
+hit-testing true; all titlebars are exact RGBA. Logical x,y,w,h:
+
+| Viewport | Frame (all four cells) | Client (all four cells) | Dock (all four cells) |
+| --- | --- | --- | --- |
+| 1024x768 | 0,27,1024,741 | 0,57,1024,711 | 359,719,306,49 |
+| 1280x800 | 0,27,1280,773 | 0,57,1280,743 | 487,751,306,49 |
+
+Positive C1 1024 control in both reference and candidate: set guest
+panel 2 autohide to NEVER (0), leaving reserve enabled. The already
+maximized Terminal immediately shrinks to frame 0,27,1024,692 and
+client 0,57,1024,662; workarea bottom is 49. Restoring autohide 1
+restores bottom 0 and the original rectangles. This is an existing
+configuration option (Panel Preferences, Never autohide and reserve
+space), not a new WM mode.
+
+Exact unmasked RGBA differing pixels below, away/hover counts per
+cell. Frame differences equal client differences in every row.
+
+| Viewport/app/region | C1 | C2 | F1 | F2 |
+| --- | ---: | ---: | ---: | ---: |
+| 1024 Terminal frame | 1364/1364 | 4826/4826 | 1364/1364 | 4826/4826 |
+| 1024 Terminal viewport | 1400/1400 | 4974/4974 | 1397/1401 | 4959/4959 |
+| 1024 Thunar frame | 0/0 | 0/51617 | 2572/0 | 155/155 |
+| 1024 Thunar viewport | 36/36 | 148/51765 | 2609/37 | 288/288 |
+| 1280 Terminal frame | 1364/1364 | 4826/4826 | 1364/1364 | 4826/4826 |
+| 1280 Terminal viewport | 1485/1485 | 4974/4974 | 1492/1492 | 4959/4959 |
+| 1280 Thunar frame | 60/60 | 0/51617 | 0/0 | 155/155 |
+| 1280 Thunar viewport | 181/181 | 148/51765 | 128/128 | 288/288 |
+| Both viewports Terminal dock and bottom 49px band | 0/0 | 0/0 | 0/0 | 0/0 |
+| Both viewports Thunar dock | 0/0 | 0/9838 | 0/0 | 0/0 |
+| 1024 Thunar bottom 49px band | 0/0 | 0/9838 | 0/0 | 155/155 |
+| 1280 Thunar bottom 49px band | 60/60 | 0/9838 | 0/0 | 155/155 |
+
+No global pixel-parity claim. Terminal differences are confined to the
+prompt (1x x1,y83,w180,h19; 2x x3,y166,w359,h38). Small Thunar
+status-text and icon-area residuals and the top panel clock remain.
+C2 Thunar hover is a separate launcher tooltip/hover-state residual:
+visual inspection shows the frozen Web Browser tooltip above the dock;
+reference away-to-hover changes exactly 51617 pixels at each size,
+candidate away-to-hover changes zero. Both C2 pointer-away frames and
+docks are exact. Record the hover difference, not mask or subtract it;
+not evidence of incorrect maximized geometry or strut. The tooltip
+appearance/timing is a panel/tooltip diagnostic, not fixed here.
+
+Evidence `.parity/maximized-dock/{oracle-matrix.json,matrix.json,wm-source-blobs.txt}`,
+per-cell result.json and PNGs, run logs and candidate hash manifest.
+The two initial 1024x768 1x frozen cold boots fell back to legacy shell
+and are retained as failed attempts, not accepted samples. Repeated with
+native 1280x800 startup then viewport resize before app launch; all
+accepted cases use native shell at measured viewport/DPR. Reference
+served read-only using the prior static require-corp harness, candidate
+using production serving; RenderAtScreenResolution=true in the isolated
+guest for both. The preference control is restored before further
+captures. This is a documentation-only checkpoint; production source is
+unchanged and the frozen default remains.
