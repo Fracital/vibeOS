@@ -885,3 +885,54 @@ ref-aefc3ef) or the future provider switch. Evidence
 .parity/kernel-counters-btop/{build-loadavg.log,*-pty.log,*-rgba.log,www}.
 Actual flag-on collector/gate remains dependent on np3's measured
 provider and exact field contract. No push, deploy or staging.
+
+### Opt-in browser-measured counters: piece 3, dock gate
+
+BTOP_TEST_FLAGS='?kernel-counters=1', BTOP_VIEWPORT_WIDTH=1280,
+BTOP_VIEWPORT_HEIGHT=800 selects the real dock gate after maximize.
+DPR 1/2 and chromium/firefox are independent cells. The same frozen
+initial geometry and warning still apply. Counter gate is not enabled
+by default; the default-off dock lifecycle is unchanged.
+
+The gate records caller-scoped real provider files and availability,
+rejects missing files, checks aggregate CPU, meminfo and interface
+byte counters, and requires two fresh complete synchronized btop
+frames with numeric CPU/load/memory/network and btop PID MemB/Cpu%.
+The three rendered loads must match a bracketing guest /proc/loadavg
+sample. No synthetic procfs or app-launch override. The workload is a
+separate native BusyBox shell with bounded CPU-bound chunks and
+kill -0 on its own PID between chunks (real guest K_KILL syscall,
+not a host signal). Require positive workload Cpu%, increasing raw
+PID ticks and higher 1-minute load within 15 seconds; SIGSTOP the
+same PID at a syscall boundary, then require zero Cpu%, stable raw
+ticks and declining load within 20 seconds; remove only that PID.
+No injected measurements. PID comm is read from guest procfs.
+
+Focused frame/parser tests: 4/4, including real numeric zero,
+incomplete and stale frames, rejecting N/A, PID row isolation,
+malformed loadavg and stat. Syntax and diff checks pass.
+Old composition-3 overlay, default-off constrained dock C1/C2/F1/F2:
+4/4 pass, seven recorded lifecycle states each, no harness failures.
+Desktop canvas RGBA remains 0/0/0/0 as tested for piece 1.
+Old provider flag-on negative control C1/F1: both reach full btop
+UI, explicitly reject /proc/loadavg, /proc/net/dev, /sys/class/net
+(ENOENT 44). C1 exits 1; F1 harness records the expected rejection
+but xvfb-run cleanup returns 5. Neither is a positive flag-on pass.
+Initial native BusyBox /dev/null-boundary control timed out on legacy
+zero ticks in both engines. Revised kill -0 boundary control C1/F1:
+2/2, observed actual guest signal-0 event, R -> T, stable ticks while
+parked, dedicated PID removed. Legacy CPU ticks are still 0/0, as
+expected; this checks the workload lifecycle, not measured CPU.
+Evidence .parity/kernel-counters-btop/{*-off-dock,*-final-negative,
+*-busy-control2.json,*.log}. Positive measured-provider C1/C2/F1/F2
+remains BLOCKED pending np3 contract/site.
+
+Piece 2 remains on coordinator HOLD (04:43:38Z, mcp-20261127T044338-127195):
+private network collector draft and native C++ strict sysfs fixture
+pass, no btop WASM relink or speculative production collector changes.
+Fixture verifies true zero, uint64 max, two interfaces, optional
+address/operstate, unavailable and malformed counters. Await confirmed
+net interface names/state, availability keys and guest-scoped CPU,
+memory/RSS semantics. Private evidence in
+.parity/kernel-counters-btop/collector-draft. No default-on approval,
+no push, no deploy, no composition 5 changes.

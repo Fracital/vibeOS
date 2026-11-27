@@ -1,5 +1,6 @@
 // Real dock -> default xfce4-terminal -> Dusk -> btop. No synthetic PTY,
-// app spawn API, terminal preferences, or direct byte injection.
+// btop app spawn API, terminal preferences, or direct byte injection.
+// The optional measured-counter gate spawns only a separate native workload.
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {createReadStream,existsSync,statSync,mkdirSync,writeFileSync} from 'node:fs';
@@ -7,9 +8,11 @@ import {resolve,extname} from 'node:path';
 import {once} from 'node:events';
 import {launchBrowser,openPage,pause} from '../../../tooling/cdp-browser.mjs';
 import {startFirefox} from '../../../tooling/xfwm-firefox-bidi.mjs';
+import {completeFrames,counterFrame,processMetrics,completeCounters,parseLoadavg,parsePidStat} from './counter-frame.mjs';
 const root=resolve(process.env.BTOP_SITE||'dist'),out=resolve(process.env.BTOP_TEST_OUTPUT||'.parity/btop-terminal');
 const ff=process.env.ENGINE==='firefox',scale=Number(process.env.DPR||1),port=Number(process.env.DEBUG_PORT||9650),http=Number(process.env.HTTP_PORT||4660);
 const reference=process.env.BTOP_REFERENCE==='1',flags=process.env.BTOP_TEST_FLAGS||'';
+const counterGate=new URLSearchParams(flags).get('kernel-counters')==='1';
 // Release profiles preserve the frozen dock geometry and upstream btop minimum.
 // The former strict initial-UI gate is diagnostic-only, explicitly opt-in.
 const width=Number(process.env.BTOP_VIEWPORT_WIDTH||800),height=Number(process.env.BTOP_VIEWPORT_HEIGHT||600);
@@ -20,7 +23,9 @@ const smallProfile=width===800&&height===600;
 const roomyProfile=width===1280&&height===800;
 const expectedGrid=process.env.BTOP_EXPECT_GRID||(strictInitialUI?'80x24':roomyProfile?'79x24':smallProfile?'77x24':null);
 assert.ok(reference||expectedGrid,'use an accepted viewport or specify BTOP_EXPECT_GRID for a diagnostic');
-const requireMaximizedUI=roomyProfile||strictInitialUI;
+const requireMaximizedUI=roomyProfile||strictInitialUI||counterGate;
+assert.ok(!counterGate||(!reference&&roomyProfile&&!strictInitialUI),
+ 'kernel-counters=1 gate uses the accepted 1280x800 roomy dock profile');
 assert.ok(port>=9650&&port<=9666&&http>=4660&&http<=4662,'reserved test range');
 assert.ok(process.env.DISPLAY&&!/^:10(?:\.|$)/.test(process.env.DISPLAY),'private Xvfb required');
 if(ff)assert.equal(process.env.VIBEOS_FIREFOX_HEADED,'1');
@@ -36,7 +41,7 @@ const server=createServer((req,res)=>{
 });
 server.listen(http,'127.0.0.1');await once(server,'listening');
 let browser,fx,tab;
-const report={engine:ff?'firefox':'chromium',scale,width,height,flags,reference,undersize,strictInitialUI,expectedGrid,requireMaximizedUI,steps:{},failures:[]};
+const report={engine:ff?'firefox':'chromium',scale,width,height,flags,reference,undersize,strictInitialUI,expectedGrid,requireMaximizedUI,counterGate,steps:{},failures:[]};
 const fail=(name,detail)=>{report.failures.push({name,detail});console.error('FAIL',name,detail);};
 const save=()=>writeFileSync(out+'/report.json',JSON.stringify(report,null,2));
 const wait=async(fn,label,ms=15000)=>{let last;for(const end=Date.now()+ms;Date.now()<end;){try{last=await fn();if(last)return last;}catch(e){last=String(e);}await pause(100);}throw Error(label+': '+JSON.stringify(last));};
@@ -62,6 +67,124 @@ const cleanPrompt=async offset=>{const s=await prompt(offset);return s&&delta(s,
 const cleanExit=(s,pid)=>pid&&s?.events?.some(e=>e.kind==='exit'&&e.pid===pid&&e.code===0&&e.signal===0)&&!s.events.some(e=>e.kind==='signal'&&e.pid===pid&&[9,15].includes(e.signal));
 const rawOk=p=>p&&!(p.termios.lflag&0o13); // outer byte channel: no ISIG/ICANON/ECHO
 const foregroundOk=p=>p&&!(p.termios.lflag&0o12)&&(p.termios.lflag&1); // inner ISIG remains
+
+// Real provider files, scoped to the running btop caller. A missing file
+// fails the opt-in gate rather than treating a compatibility zero as data.
+const readProcText=(path,pid)=>session(`return new TextDecoder().decode(await s.readProc('read',${JSON.stringify(path)},${pid}));`);
+const loadSample=async pid=>parseLoadavg(await readProcText('/proc/loadavg',pid));
+const pidSample=async(pid,caller)=>parsePidStat(await readProcText('/proc/'+pid+'/stat',caller));
+const ticks=v=>v.utime+v.stime;
+const sameLoads=(a,b)=>a.every((v,i)=>Math.abs(v-b[i])<0.005);
+async function runCounterGate(btopPid){
+ assert.ok(Number.isInteger(btopPid)&&btopPid>0,'running btop PID');
+ const evidence=report.counters={provider:null,baseline:[],busy:[],idle:[],workload:null};
+ const provider=await session(`const pid=${btopPid},dec=new TextDecoder(),files={},availability={},missing={};
+ const read=async path=>{try{files[path]=dec.decode(await s.readProc('read',path,pid));}catch(e){missing[path]=String(e);}};
+ for(const path of ['/proc/stat','/proc/meminfo','/proc/loadavg','/proc/net/dev','/proc/'+pid+'/stat'])await read(path);
+ let ifaces=[];
+ try{ifaces=await s.readProc('list','/sys/class/net',pid);}catch(e){missing['/sys/class/net']=String(e);}
+ for(const iface of ifaces)for(const field of ['rx_bytes','tx_bytes']){
+  const path='/sys/class/net/'+iface+'/statistics/'+field;
+  await read(path);availability[path+':<exists>']=await s.procAvailable(path,null,pid);
+ }
+ for(const [path,fields] of [['/proc/stat',['user','nice','system','idle','iowait','irq','softirq','steal']],['/proc/meminfo',['MemTotal','MemFree','MemAvailable','Cached']],['/proc/loadavg',['load1','load5','load15']],['/proc/'+pid+'/stat',['utime','stime','rss','physical_rss','wasm_heap_pages']]])for(const field of fields)availability[path+':'+field]=await s.procAvailable(path,field,pid);
+ return {files,availability,ifaces,missing};`);
+ evidence.provider=provider;save();
+ assert.deepEqual(Object.keys(provider.missing),[],'missing measured provider paths: '+JSON.stringify(provider.missing));
+ assert.ok(/^cpu\s+(?:[0-9]+\s+){7}[0-9]+/.test(provider.files['/proc/stat']),'aggregate CPU ticks');
+ for(const field of ['MemTotal','MemFree','MemAvailable','Cached'])
+  assert.ok(new RegExp('^'+field+':\\s+[0-9]+\\s+kB$','m').test(provider.files['/proc/meminfo']),'measured meminfo '+field);
+ assert.ok(provider.ifaces.length,'measured guest interfaces');
+ const netDev=provider.files['/proc/net/dev'].split('\n');
+ for(const iface of provider.ifaces){
+  const row=netDev.find(line=>line.trim().startsWith(iface+':'));
+  assert.ok(row&&row.slice(row.indexOf(':')+1).trim().split(/\s+/).length>=16,'net/dev row for '+iface);
+ }
+ for(const iface of provider.ifaces)for(const field of ['rx_bytes','tx_bytes']){
+  const path='/sys/class/net/'+iface+'/statistics/'+field;
+  assert.ok(/^[0-9]+\s*$/.test(provider.files[path])&&provider.availability[path+':<exists>']===true,'actual '+iface+' '+field);
+ }
+ parseLoadavg(provider.files['/proc/loadavg']);
+ parsePidStat(provider.files['/proc/'+btopPid+'/stat']);
+ // Each observation starts after the previous transcript, waits for a
+ // complete synchronized render, and brackets it with real procfs loads.
+ // Thus old numeric text or the historical libc 0.1 cannot pass.
+ const observe=async(label,target,deadline)=>{
+  const before=await loadSample(btopPid);
+  const offset=outer(await snapshot()).transcript.output.length;
+  const result=await wait(async()=>{
+   const state=await snapshot();
+   for(const frame of completeFrames(delta(state,offset))){
+    const value=counterFrame(frame,btopPid,'btop');
+    if(!completeCounters(value))continue;
+    const process=target?processMetrics(frame,target,evidence.workload.comm):null;
+    if(target&&(!process||process.cpu===null||process.memory==='N/A'))continue;
+    return {value,process};
+   }
+   return null;
+  },label,Math.max(1,deadline-Date.now()));
+  const after=await loadSample(btopPid);
+  assert.ok(sameLoads(result.value.load,before.loads)||sameLoads(result.value.load,after.loads),
+   label+' displayed loadavg does not match live guest: '+JSON.stringify({display:result.value.load,before,after}));
+  const targetStat=target?await pidSample(target,btopPid):null;
+  const sample={...result,before,after,targetStat,at:new Date().toISOString()};
+  console.log('PASS',label,JSON.stringify(sample).slice(0,1000));
+  return sample;
+ };
+ for(let i=0;i<2;i++){
+  evidence.baseline.push(await observe('counter refresh '+(i+1),null,Date.now()+12000));save();
+ }
+ await record('counters-baseline');
+ const baseline=Math.max(...evidence.baseline.map(v=>v.value.load[0]));
+ // One actual WASM BusyBox process. The shell executes bounded busy
+ // chunks and kill -0 on its own PID between chunks so a kernel
+ // STOP can reach an actual syscall boundary (not synthetic CPU ticks).
+ const workload=['/bin/busybox','sh','-c','while :; do i=0; while [ "$i" -lt 5000 ]; do i=$((i+1)); done; kill -0 "$$" || exit 1; done'];
+ const spawned=await session(`return s.spawn(${JSON.stringify(workload)},{nativeOnly:true});`);
+ const pid=spawned?.pid;
+ assert.ok(Number.isInteger(pid)&&pid>0&&pid!==btopPid,'native busy-loop process PID');
+ evidence.workload={pid,argv:workload};
+ try {
+  const deadline=Date.now()+15000;
+  const started=await wait(async()=>{
+   const state=await snapshot();
+   const p=state?.processes?.find(p=>p.pid===pid&&p.runtime==='wasm');
+   return p&&await pidSample(pid,btopPid);
+  },'busy-loop native process',Math.max(1,deadline-Date.now()));
+  evidence.workload.initial=started;
+  evidence.workload.comm=(await readProcText('/proc/'+pid+'/comm',btopPid)).trim();
+  assert.ok(evidence.workload.comm,'workload comm');
+  let peak=null;
+  while(Date.now()<deadline){
+   const v=await observe('busy-loop refresh',pid,deadline);evidence.busy.push(v);save();
+   if(v.process.cpu>0&&v.value.load[0]>baseline&&ticks(v.targetStat)>ticks(started)){peak=v;break;}
+  }
+  assert.ok(peak,'within 15s busy loop must raise live loadavg, its Cpu% and raw PID ticks');
+  await record('counters-busy');
+  // Park the same process at a real kernel boundary. Its displayed
+  // Cpu% must return to zero and the 1-minute load must decay.
+  assert.equal(await session(`return s.killAcknowledged(${pid},19);`),0,'STOP workload');
+  const stopDeadline=Date.now()+20000;
+  const stopped=await wait(async()=>{
+   const v=await pidSample(pid,btopPid);
+   return v.state==='T'&&v;
+  },'workload parked at kernel boundary',Math.max(1,stopDeadline-Date.now()));
+  evidence.workload.stopped=stopped;
+  let idle=null;
+  while(Date.now()<stopDeadline){
+   const v=await observe('idle refresh',pid,stopDeadline);evidence.idle.push(v);save();
+   if(v.process.cpu===0&&v.value.load[0]<peak.value.load[0]&&ticks(v.targetStat)===ticks(stopped)){idle=v;break;}
+  }
+  assert.ok(idle,'idle stopped workload must have zero Cpu%, stable raw ticks and falling load');
+  await record('counters-idle');
+ }finally{
+  // Only terminate the dedicated test process, never btop or other
+  // guest processes. Keep cleanup observable even when an assertion fails.
+  assert.equal(await session(`return s.killAcknowledged(${pid},9);`),0,'cleanup busy-loop PID');
+  await wait(async()=>!(await snapshot()).processes.some(p=>p.pid===pid),'workload removed',10000);
+  evidence.workload.removed=true;save();
+ }
+}
 
 try{
  if(ff){
@@ -146,6 +269,7 @@ try{
    await check('fresh btop redraw after maximize',async()=>{const s=await snapshot();const d=delta(s,beforeOutput);return g.cols>=80&&g.rows>=24?d.includes('Pid:')&&new RegExp('\\x1b\\[\\d+;'+g.cols+'f').test(d):d.includes('Terminal size too small:')&&plain(d).includes('Width = '+g.cols+' Height = '+g.rows);},8000);
   }
   const maxState=await record('maximized');
+  if(counterGate)await runCounterGate(proc(maxState)?.pid);
   if(maxPid&&!maxState.events.some(e=>e.kind==='signal'&&e.pid===maxPid&&e.signal===28&&e.t>=maxTime))fail('SIGWINCH reaches btop','no child SIGWINCH event after maximize');
   const interruptPid=proc(maxState)?.pid,interruptTime=maxState.events.at(-1)?.t??0;
   await key('c',true);
