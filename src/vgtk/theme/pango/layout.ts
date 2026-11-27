@@ -4,6 +4,7 @@ import {paragraphLevels,visualOrder} from '../fribidi/bidi.js';
 import type {TextFontOptions,TextLayoutOptions,TextLayoutMetrics,TextRectangle} from '../textRasterizer.js';
 import {ttLoadGlyph} from '../freetype/ttgload.js';
 import {ftOutlineGetCBox} from '../freetype/ftoutln.js';
+import {spaceRuns,expandTabs,trimSpacing} from './tabs.js';
 import {justifyRuns} from './justify.js';
 import {breakOpportunities} from './breaks.js';
 import type {PangoLayoutOptions} from './layoutOptions.js';
@@ -58,7 +59,7 @@ function unknown(map:PangoFontMap,font:PangoFont,cp:number):{ink:TextRectangle;l
 }
 function shapeRun(map:PangoFontMap,font:PangoFont,list:Character[],raw=false):PangoGlyph[]{
  const text=list.map(c=>c.text).join(''),start=list[0].start;
- const shape=font.shaper.shape(text,{scale:raw?Math.round(font.pixelSize*1024):font.scale,script:list[0].script,language:list[0].style?.language??font.options.language,rtl:!!(list[0].level&1)});
+ const shape=font.shaper.shape(text,{scale:raw?Math.round(font.pixelSize*1024):font.scale,script:list[0].script,language:list[0].style?.language??font.options.language,rtl:!!(list[0].level&1),letterSpacing:list[0].style?.letterSpacing});
  const glyphs:PangoGlyph[]=[];
  for(const g of shape){
   const cluster=start+g.cluster,cp=list.find(c=>c.start===cluster)?.cp??0;
@@ -78,7 +79,7 @@ function itemize(map:PangoFontMap,options:TextFontOptions,desc:PangoFontDescript
   if(c.script==='Hebr'&&desc.families.some(s=>s.toLowerCase()==='monospace'))f=map.load(options,use,[0x05d0]);
   if((c.script==='Hebr'||c.script==='Arab')&&desc.families.some(s=>s.toLowerCase()==='serif'))f=map.load(options,use,[c.script==='Hebr'?0x05d0:0x0627]);
   if(c.cp===32&&group.length&&last!.script===c.script&&last!.level===c.level&&!c.emoji&&!last!.emoji&&c.style===last!.style&&font!.match.font.cmap.charIndex(32))f=font!;
-  if(c.cp===9){flush();runs.push({start:c.start,length:c.end-c.start,level:c.level,flags:128,font:f,glyphs:[{id:EMPTY,cluster:c.start,width:0,xOffset:0,yOffset:0}]});last=undefined;continue;}
+  if(c.cp===9){flush();runs.push({start:c.start,length:c.end-c.start,level:c.level,flags:128,font:f,style:c.style,glyphs:[{id:EMPTY,cluster:c.start,width:0,xOffset:0,yOffset:0}]});last=undefined;continue;}
   if(group.length&&(f!==font||c.level!==last!.level||c.script!==last!.script||c.emoji!==last!.emoji||c.style!==last!.style))flush();
   font=f;group.push(c);last=c;
  }
@@ -143,9 +144,7 @@ export class PangoLayout {
   if(wrapEnd&&last){
    const run=runs.find(r=>last.start>=r.start&&last.start<r.start+r.length);
    if(run){
-    if(/\s/u.test(last.text)){
-     const g=run.glyphs.find(g=>g.cluster===last.start);if(g){g.id=EMPTY;g.width=0;g.xOffset=0;g.yOffset=0;}
-    }else if(insertHyphen){
+    if(!/\s/u.test(last.text)&&insertHyphen){
      const hyphen=run.font.shaper.shape('\u2010',{scale:run.font.scale,script:last.script,language:this.options.language});
      run.flags|=4;
      run.glyphs.push(...hyphen.map(g=>({id:g.id,cluster:last.start,width:roundUnits(g.xAdvance),xOffset:g.xOffset,yOffset:-g.yOffset||0})));
@@ -153,12 +152,13 @@ export class PangoLayout {
    }
   }
   const tab=baseFont.shaper.shape('        ',{scale:baseFont.scale,script:'Latn',language:this.options.language}).reduce((a,g)=>a+roundUnits(g.xAdvance),0);
-  // Tabs are expanded before the logical cluster gap is selected.
+  spaceRuns(runs,list);
+  expandTabs(runs,list,tab||51200,indent,options.tabs);
+  if(wrapEnd&&last&&/\s/u.test(last.text)){
+   const g=runs.flatMap(r=>r.glyphs).find(g=>g.cluster===last.start);
+   if(g){g.id=EMPTY;g.width=0;g.xOffset=0;g.yOffset=0;}
+  }
   if(ellipsize){
-   let advance=0;for(const r of [...runs].sort((a,b)=>a.start-b.start))for(const g of r.glyphs){
-    if(g.id===EMPTY&&list.find(c=>c.start===g.cluster)?.cp===9)g.width=tab-advance%tab;
-    advance+=g.width;
-   }
    runs=ellipsizeRuns(runs,lineWidth,options.ellipsize??0,byte=>{
     const c=list.find(c=>c.start===byte)!;
     const desc=c.style?styledDescription(this.desc,c.style):this.desc;
@@ -169,12 +169,12 @@ export class PangoLayout {
     return {font,glyphs};
    },byte=>{const c=list.find(c=>c.start===byte);return !c||!/^\p{M}$/u.test(c.text);});
   }
+  trimSpacing(runs,list,!!base);
   if(applyJustify&&options.justify&&lineWidth>=0&&(wrapEnd||options.justifyLastLine||ellipsize&&runs.some(r=>r.flags&2)))
    justifyRuns(runs,list,lineWidth);
   for(const r of runs){
    let runInk:TextRectangle|null=null,runLogical:TextRectangle|null=null;const startX=x,rise=r.rise??0;
    for(const g of r.glyphs){
-    if(!ellipsize&&g.id===EMPTY&&list.find(c=>c.start===g.cluster)?.cp===9)g.width=tab-x%tab;
     const ext=g.id&UNKNOWN?unknown(this.map,r.font,g.id&~UNKNOWN):{ink:r.font.ink(g.id),logical:r.font.logical};
     if(ext.ink.width&&ext.ink.height)runInk=union(runInk,{...ext.ink,x:x-startX+g.xOffset+ext.ink.x,y:g.yOffset+ext.ink.y});
     runLogical=union(runLogical,{...ext.logical,x:0,width:0});x+=g.width;

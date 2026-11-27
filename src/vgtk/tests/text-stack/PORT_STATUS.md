@@ -1043,3 +1043,19 @@ The existing raw layout-options entry supplies both flags and auto-dir.
 original geometry/runs, strict TS and raw bridge contract pass.
 Native oracle da320720bd3b67c015930bccdf45bb279950348d46cfc3730d840e585fe8899d.
 Reproduce with dropin-extended-draw.test.mjs group alignment.
+
+### Tab arrays and letter spacing
+
+Native tab stop selection, repeated final gap, default space minimum,
+left/right/center/decimal alignment, custom decimal character and
+indent-relative positions. Scoped letter_spacing in Pango units,
+ligature feature suppression and grapheme spacing with hinted half
+distribution, trim at visual edges and adjacent tabs, and zero final
+wrapped whitespace after spacing. Raw layout-options setter accepts
+tab triples; shared wrapper remains unchanged.
+
+57/57 raw geometry, 171/171 BGRA at each scale over three backdrops,
+4396/4396 previous layout/run records, strict TS and raw contract pass.
+Native oracle da320720bd3b67c015930bccdf45bb279950348d46cfc3730d840e585fe8899d.
+Reproduce with dropin-extended-draw.test.mjs group tabs. Directed guest
+scope, not a claim of all mixed-bidi tab/attribute/wrap combinations.

@@ -115,6 +115,23 @@ if(group==='alignment'){
  for(const alignment of [0,1,2])add('one two\nthree',{markup:false,alignment});
 }
 
+if(group==='tabs'){
+ for(const alignment of [0,1,2,3]){
+  const tabs=[{position:64,alignment},{position:120,alignment},{position:180,alignment,decimal:44}];
+  for(const value of ['a\tb','a\t12.34\txyz','abc\tlong text\t12,5','a\tb\tc\td\te','a\t','a\t12.3']){
+   add(value,{markup:false,tabs,width:300});
+  }
+ }
+ for(const letterSpacing of [-1024,512,1024,2048,1537]){
+  for(const value of ['AV office ffi','e\u0301cole','a b c','שלום','abc <b>bold</b> end','a\tb']){
+   add('<span letter_spacing="'+letterSpacing+'">'+value+'</span>');
+  }
+ }
+ add('abc <span letter_spacing="2048">xyz</span> def');
+ add('<span letter_spacing="1024">one two three four five</span>',{width:90});
+ add('a\tb\tc',{markup:false,tabs:[{position:65},{position:115}],indent:12,width:220});
+}
+
 try{
  for(const [id,input] of cases.entries()){
   const a=native.createLayout(input.font),b=ts.createLayout(input.font);

@@ -8,7 +8,7 @@ import {joiningType} from './arabicJoining.js';
 import {coverage,glyphClass,OtLayout,type OtLookup} from './otLayout.js';
 export interface HbGlyph {id:number;cluster:number;xAdvance:number;yAdvance:number;xOffset:number;yOffset:number}
 interface BufferGlyph extends HbGlyph {cp:number;joining?:string;ligComponent?:number;attach?:BufferGlyph}
-export interface HbShapeOptions {scale:number;script:string;language?:string;rtl?:boolean}
+export interface HbShapeOptions {scale:number;script:string;language?:string;rtl?:boolean;letterSpacing?:number}
 const encoder=new TextEncoder();
 const mark=(cp:number)=>/\p{Mark}/u.test(String.fromCodePoint(cp));
 const langTag=(s:string|undefined)=>({tr:'TRK ',az:'AZE ',sr:'SRB ',mk:'MKD ',ar:'ARA ',he:'IWR '} as Record<string,string>)[(s??'').split('-')[0]];
@@ -166,7 +166,7 @@ export class OpenTypeShaper{
   apply([' RQD','ccmp','locl']);
   if(script==='arab')for(const feature of ['isol','fina','fin2','fin3','medi','med2','init'])
    for(const id of features.get(feature)??[])for(let i=0;i<b.length;i++)if(b[i].joining===feature)this.sub(b,i,id);
-  apply(['rlig']);apply(['liga','clig','calt']);
+  apply(['rlig']);apply(o.letterSpacing?['calt']:['liga','clig','calt']);
   for(const g of b)g.xAdvance=script==='arab'&&this.klass(g.id)===3?0:round(ttFaceGetMetrics(this.face,g.id).advance*scale);
   const pf=this.gpos?.featureMap(script,tag)??new Map<string,number[]>();
   for(const id of [...new Set(['kern','mark','mkmk','curs','dist'].flatMap(k=>pf.get(k)??[]))].sort((a,b)=>a-b))for(let i=0;i<b.length;i++)this.position(b,i,id,scale);

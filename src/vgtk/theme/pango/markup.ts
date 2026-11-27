@@ -60,6 +60,7 @@ function apply(tag:string,attrs:Record<string,string>,parent:MarkupStyle):Markup
   case 'font_weight':case 'weight':s.weight=/^\d+$/.test(v)?integer(v):parseFontDescription('Sans '+v).weight;break;
   case 'font_style':case 'style':if(v!=='normal'&&v!=='italic'&&v!=='oblique')fail('invalid style');s.style=v as PangoFontDescription['style'];break;
   case 'font_size':case 'size':size(v);break;
+  case 'letter_spacing':s.letterSpacing=integer(v);break;
   case 'rise':s.rise=integer(v);break;
   case 'underline':if(!['none','single','double','low','error','single-line','double-line','error-line'].includes(v))fail('invalid underline');s.underline=v;break;
   case 'overline':if(v!=='none'&&v!=='single')fail('invalid overline');s.overline=v;break;
