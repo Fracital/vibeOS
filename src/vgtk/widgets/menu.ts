@@ -20,14 +20,12 @@ export class GtkMenu extends GtkContainer {
 	private popupListeners?: AbortController;
 	private surface?:HTMLElement;
 	private decoration?:HTMLElement;
-	private frame?:HTMLElement;
-	private borderBefore?:string;
 	private focusedBefore?: HTMLElement;
 	private submenu?: GtkMenu;
 	private owner?: GtkMenuItem;
 	private selected?:GtkMenuItem;
 	constructor(properties: WidgetProperties = {}) {
-		super({'reserve-toggle-size':true,'client-shadow':true,...properties}, 'menu');
+		super({'reserve-toggle-size':true,...properties}, 'menu');
 		this.element.style.display = 'flex';
 		this.element.style.flexDirection = 'column';
 		this.element.style.position = 'fixed';
@@ -88,18 +86,11 @@ export class GtkMenu extends GtkContainer {
 				Object.assign(this.element.style,{position:'relative',left:'auto',top:'auto',zIndex:'1',pointerEvents:'auto',margin:'0'});
 			}
 			applyThemeScope(this.surface,scope);
-			// gtk_window_supports_client_shadow(): Broadway supports CSD;
-			// an X11 screen without compositing does not. The caller's
-			// display capability selects the GTK CSS context, not the app.
-			const shadow=this.getProperty<boolean>('client-shadow');
-			this.surface.classList.toggle('csd',shadow);
 			this.surface.style.display='flex';
-			this.decoration!.style.display=shadow?'':'none';
 			if(!this.surface.isConnected)document.body.append(this.surface);
-			const e=shadow?measureDecorationShadow(this.decoration!,true):{top:0,right:0,bottom:0,left:0};
+			const e=measureDecorationShadow(this.decoration!,true);
 			Object.assign(this.surface.style,{padding:[e.top,e.right,e.bottom,e.left].map(v=>v+'px').join(' ')});
 			Object.assign(this.decoration!.style,{top:e.top+'px',right:e.right+'px',bottom:e.bottom+'px',left:e.left+'px'});
-			this.updateMenuFrame();
 		}else if (!this.element.isConnected) document.body.append(this.element);
 		this.showAll();
 		this.element.style.width='max-content';
@@ -124,25 +115,6 @@ export class GtkMenu extends GtkContainer {
 			if (!this.containsPopup(event.target as Node)) this.popdown();
 		}, { capture: true, signal: this.popupListeners.signal });
 		this.selectItem();
-	}
-	// gtk_menu_get_preferred_width/size_allocate read CSS padding, not
-	// CSS border; gtk_menu_draw renders its background and frame before
-	// propagating child drawing. A CSS layout border would shrink every
-	// item and move the popup anchor. Paint it in a non-layout layer.
-	private updateMenuFrame():void{
-		if(this.borderBefore!==undefined)this.element.style.borderWidth=this.borderBefore;
-		else this.borderBefore=this.element.style.borderWidth;
-		this.frame?.remove();this.frame=undefined;
-		const style=getComputedStyle(this.element);
-		const sides=['top','right','bottom','left'];
-		const values=sides.map(side=>[style.getPropertyValue('border-'+side+'-width'),style.getPropertyValue('border-'+side+'-style'),style.getPropertyValue('border-'+side+'-color')]);
-		if(!values.some(v=>parseFloat(v[0])>0&&v[1]!=='none'&&v[1]!=='hidden'))return;
-		const frame=this.element.ownerDocument.createElement('div');
-		frame.setAttribute('aria-hidden','true');frame.dataset.vgtkMenuFrame='';
-		Object.assign(frame.style,{position:'absolute',inset:'0',boxSizing:'border-box',pointerEvents:'none',zIndex:'-1',borderRadius:style.borderRadius});
-		for(const [i,side] of sides.entries())frame.style.setProperty('border-'+side,values[i].join(' '));
-		this.element.style.borderWidth='0';
-		this.element.prepend(frame);this.frame=frame;
 	}
 	// gtk_menu_get_preferred_width: all visible items share the maximum
 	// indicator and accelerator requisitions, with a matching trailing
