@@ -30,9 +30,50 @@
 // over a Worker, since all of it stays in the page's agent cluster.
 'use strict';
 
+// Emscripten 7.0.1's external-zoneinfo libc implements localtime, mktime
+// and tzset via JavaScript Date, ignoring TZ and /etc/localtime. Each
+// process and its pthreads have their own isolated global realm. Virtualize
+// only the local-time Date operations in those realms when UTC is requested;
+// epoch time, UTC methods, and the browser/page's clock are unchanged.
+// The full session explicitly supplies a system zone; legacy workers and
+// bus/display helper realms without one retain their original Date.
+function installGuestUtcClock(timeZone) {
+	if(!['UTC', 'UTC0', 'Etc/UTC', 'GMT', 'GMT0', 'Etc/GMT', ''].includes(timeZone))return;
+	const BrowserDate = self.Date;
+	class GuestDate extends BrowserDate {
+		constructor(...args) {
+			super(...(args.length > 1 ? [BrowserDate.UTC(...args)] : args));
+		}
+		getTimezoneOffset() { return Number.isNaN(this.getTime()) ? NaN : 0; }
+		getYear() { return this.getUTCFullYear() - 1900; }
+		setYear(year) {
+			year = Number(year);
+			if(Number.isNaN(year))return this.setTime(NaN);
+			year = Math.trunc(year);
+			return this.setUTCFullYear(year >= 0 && year <= 99 ? 1900 + year : year);
+		}
+	}
+	for(const part of ['FullYear', 'Month', 'Date', 'Day', 'Hours', 'Minutes', 'Seconds', 'Milliseconds']) {
+		GuestDate.prototype['get' + part] = BrowserDate.prototype['getUTC' + part];
+		if(part !== 'Day')GuestDate.prototype['set' + part] = BrowserDate.prototype['setUTC' + part];
+	}
+	// Emscripten uses numeric Date constructors. Keep Date() callable as
+	// well, and make the local formatting methods use this realm's zone.
+	GuestDate.prototype.toString = function() { return this.toUTCString(); };
+	for(const method of ['toLocaleString', 'toLocaleDateString', 'toLocaleTimeString']) {
+		GuestDate.prototype[method] = function(locale, options) {
+			return BrowserDate.prototype[method].call(this, locale, { ...options, timeZone: options?.timeZone ?? 'UTC' });
+		};
+	}
+	self.Date = new Proxy(GuestDate, {
+		apply() { return new GuestDate().toString(); }
+	});
+}
+
 if(self.name === 'em-pthread') {
 	self.onmessage = (e)=>{
-		const { port, url, module } = e.data;
+		const { port, url, module, timeZone } = e.data;
+		installGuestUtcClock(timeZone);
 		self.onmessage = null;
 		self.postMessage = (msg, transfer)=>port.postMessage(msg, transfer || []);
 		Object.defineProperty(self, 'onmessage', {
@@ -50,7 +91,8 @@ if(self.name === 'em-pthread') {
 		else importScripts(url);
 	};
 } else {
-	self.vibeosPageThreads = (post)=>{
+	self.vibeosPageThreads = (post, timeZone)=>{
+		installGuestUtcClock(timeZone);
 		const threads = new Map();
 		let nextId = 0;
 		class PageWorker {
@@ -66,6 +108,7 @@ if(self.name === 'em-pthread') {
 					id: this.id,
 					url: new URL(String(url), self.location.href).href,
 					module: options.type === 'module',
+					timeZone,
 					port: channel.port2
 				}, [channel.port2]);
 			}

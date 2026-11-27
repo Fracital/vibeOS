@@ -40,6 +40,7 @@ import { DBusWasmRouter, startBusWorker, startProcess } from './dbus-wasm-host.m
 import { ProcKernel, rootProgramResolver, mergeNativeAppTree, foregroundPty, mergedPipe } from './proc-kernel.mjs';
 import { startKernelWorker } from './kernel-page.mjs';
 import { KernelFs, rootImagePage } from './kernel-fs.mjs';
+import { GUEST_TIME_ZONE, packGuestLocaltime } from './guest-timezone.mjs';
 
 const { record } = window.vibeosBroadway;
 const query = new URLSearchParams(location.search);
@@ -66,6 +67,7 @@ const sessionEnv = {
 	SHELL: nativeHost ? '/bin/dsh' : '/bin/sh',
 	PATH: '/usr/bin:/bin',
 	LANG: 'C.UTF-8',
+	TZ: GUEST_TIME_ZONE,
 	TMPDIR: '/tmp',
 	DBUS_SESSION_BUS_ADDRESS: 'wasm:bus=session',
 	XDG_CONFIG_HOME: `${home}/.config`,
@@ -175,14 +177,11 @@ async function loadRootfs() {
 		fetchRootfsData()
 	]);
 	if(data.byteLength !== index.size)throw new Error(`rootfs.data has ${data.byteLength} bytes, the index ${index.size}`);
-	const buffer = new SharedArrayBuffer(data.byteLength);
-	new Uint8Array(buffer).set(new Uint8Array(data));
 	// mtab follows the caller's live procfs, including mounted images.
 	index.files=index.files.filter(([path])=>path!=='/etc/mtab');
 	index.links=index.links.filter(([path])=>path!=='/etc/mtab');
 	index.links.push(['/etc/mtab','/proc/self/mounts']);
-	const byPath = new Map(index.files.map((f)=>[f[0], f]));
-	return { buffer, index, byPath };
+	return packGuestLocaltime(index, data);
 }
 
 function rootfsBytes(path) {
@@ -601,6 +600,7 @@ function systemFacts() {
 	}
 	return {
 		bootTime: Math.min(performance.timeOrigin, top.performance.timeOrigin),
+		timeZone: GUEST_TIME_ZONE,
 		display: ()=>({ width: top.innerWidth, height: top.innerHeight }),
 		blockSnapshot:()=>nativeHost?.blockSnapshot?.(),
 		hostProcesses: nativeHost && typeof nativeHost.processes === 'function' ? ()=>nativeHost.processes() : null,

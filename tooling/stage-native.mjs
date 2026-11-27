@@ -760,7 +760,7 @@ const runtimes = [
 	});
 	const union = (lists) => [...new Set(lists.flat())];
 	const kernelProc = ['vibeos-proc.c', 'vibeos-proc.h', 'vibeos-proc-write.c', 'vibeos-proc-poll.c', 'vibeos-kfd.c', 'vibeos-kfd.js', 'vibeos-kfd-internal.h', 'vibeos-kpipe.c', 'vibeos-vfork.h', 'vibeos-user.c', 'vibeos-gtk-frame.c', 'vibeos-spawn.c', 'vibeos-uname.c', 'vibeos-cpu.c'].map((name) => `wasm/xfce/session-wasm/proc/${name}`);
-	const kernelWww = ['proc-kernel.mjs', 'kernel-tty.mjs', 'kernel-fs.mjs', 'kernel-proc.mjs', 'proc-worker.js', 'pthread-port.js', 'kernel-worker.mjs', 'kernel-page.mjs', 'kernel-host-rpc.mjs', 'kernel-worker-broker.mjs', 'kernel-ice-rpc.mjs'].map((name) => `wasm/xfce/session-wasm/www/${name}`);
+	const kernelWww = ['proc-kernel.mjs', 'kernel-tty.mjs', 'kernel-fs.mjs', 'kernel-proc.mjs', 'proc-worker.js', 'pthread-port.js', 'guest-timezone.mjs', 'kernel-worker.mjs', 'kernel-page.mjs', 'kernel-host-rpc.mjs', 'kernel-worker-broker.mjs', 'kernel-ice-rpc.mjs'].map((name) => `wasm/xfce/session-wasm/www/${name}`);
 	const programs = [
 		['thunar', 'upstream Thunar 4.21 with its plugins linked in (CLIENT role)'],
 		['mousepad', 'upstream Mousepad with the shortcuts plugin (CLIENT role)'],
@@ -837,6 +837,7 @@ const runtimes = [
 			['kernel-proc.mjs', 'vibeOS /proc and /sys of the process kernel (processes, uptime, memory, processors, the display)'],
 			['proc-worker.js', 'vibeOS process runtime, one worker per process'],
 			['pthread-port.js', 'vibeOS pthread Workers of the processes and the bus, made by the page'],
+			['guest-timezone.mjs', 'guest system time zone and packed localtime file'],
 			...broadwayFiles,
 			['dbus-wasm-host.mjs', 'vibeOS host for the D-Bus bus module (bus router, the bus Worker)'],
 			['dbus-wasm-bus-worker.mjs', 'vibeOS Worker that runs the session bus off the page'],

@@ -59,7 +59,7 @@ const SIGKILL = 9;
 const notCommands = new Set(['busybox', 'xfconfd', 'xfce4-notifyd']);
 // Explicit applet publication: keep all existing host shell adapters and
 // userland replacements, and preserve BusyBox's argv[0] dispatch.
-const busyboxLaunchers = ['/bin/busybox', '/bin/stty'] as const;
+const busyboxLaunchers = ['/bin/busybox', '/bin/stty', '/bin/date'] as const;
 const nativeCommandPrograms = new Map<string, string>();
 // shell variables and session settings a native program must not inherit
 // from dsh: the session sets its own
