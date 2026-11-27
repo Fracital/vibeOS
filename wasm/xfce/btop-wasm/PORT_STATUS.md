@@ -671,3 +671,167 @@ test by the owning chat, per coordinator. Not a btop release failure.
 
 HOLD after this local status/gate commit. main-integration-2 owns
 release staging; no staging, push or deploy from port-btop-wasm.
+
+### Live counter audit (production 1bbf281d, 2026-11-27)
+
+Owner report: btop starts and enumerates 11 processes, but CPU/load,
+memory, process MemB/Cpu% and network are N/A. Production composition
+3 is Cloudflare 1c304536, native e2643e998eb00513. Public native pointer
+and btop.wasm SHA256
+3e8b69d1def55274121a512524e0ea6c83f5345e95b00f0233f88e767595d66b
+verified. No tracked btop source differences between owner 91e76a16
+and 1bbf281d. Source lines below refer to the pinned upstream
+1.4.5 src/linux/btop_collect.cpp and the deployed 1bbf281d
+wasm/xfce/session-wasm/www/kernel-proc.mjs (provider).
+
+Real measurement method: fresh private browser profiles, public
+production default URL and ?native-kernel=1, 1024x768 DPR1, dock
+Terminal Emulator launch, stty size 24 79, maximize, type plain btop
+at actual 100x36, wait for process table, then capture two samples
+about 2 seconds apart while btop PID21 remains alive. All files read
+through the actual running guest session readProc(op,path,pid), not
+host /proc or synthesized fixture. procAvailable(path,field,pid)
+uses that same ProcFs (proc-kernel.mjs:258,330-331; native C
+vibeos-proc.c:657-666 and proc-kernel.mjs:1671-1676 share it).
+Captured raw bytes, file sizes/SHA256, missing errno, field booleans,
+PTY transcript, screenshots and process identities. q restores shell.
+Exact capture harness and audit checker retained at
+.parity/counters-1bbf281d/{capture.mjs,audit.py}; each browser/mode has
+sample-{0,1}/manifest.json, original files, report.json and btop.ansi.
+
+Collector/availability audit:
+
+| Linux counter | Upstream collector source and input | Deployed provider source / interpretation |
+|---|---|---|
+| CPU aggregate and per-core | 944-1057, /proc/stat cpu/cpuN fields 1-8; subtract guest slots, compute delta of total and idle+iowait | 426-438 compatibility user=between-futex busy ticks, idle=elapsed*cores-user, equal cpuN shares; 622 explicitly rejects all standard CPU fields and per-core rows |
+| CPU frequency / identity | 99,110,368,555-589,624-625 /sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq, /proc/cpuinfo cpu MHz/model/topology | 205-258 no cpufreq tree; 441-455 browser Wasm model/topology only; 618 no cpu MHz |
+| Load avg | 937 getloadavg(3); Linux normally uses system load accounting, not direct file read by btop | 205-258 no /proc/loadavg; 621 all fields false. Also Emscripten 7.0.1 system/lib/libc/emscripten_libc_stubs.c:250-256 weak getloadavg returns 0.1, so providing file alone will not fix collection |
+| Physical Total | 1899-1911 /proc/meminfo MemTotal | 287-323 compatibility total derived from navigator.deviceMemory or summed heap maxima; 620 false |
+| Physical Free/Available/Cached/Used | 1925-1985 /proc/meminfo MemFree, MemAvailable, Cached; optional ZFS arcstats; Used=Total-Available (fallback Free); percentage 1989-2002 | 287-323 estimated free/available and synthetic Cached/Buffers zero; 620 all false. Actual deduplicated WASM linear allocations/limits at 270-285,320-322 are separately named and true, not physical RAM |
+| Swap | 1962-1982 /proc/meminfo SwapTotal/SwapFree | 226-227,319,620 no swap is real; zero/zero and empty /proc/swaps, upstream no-swap layout |
+| Process identity | 2860-2948 /proc/PID/{comm,cmdline,status,stat}, passwd/getpwuid | 459-496 process registry, 534-563 identity, UID and known thread count; live list works |
+| Process MemB/% | 2993-3023 /proc/PID/stat field 24 RSS*pagesize, statm fallback; 2713-2747 detail smaps | 499-531,544-571 existing stat/statm RSS slot is WASM 65536-byte linear-memory pages; 639-655 reports wasm_heap_pages true where present, physical_rss false. 42 no smaps |
+| Process Cpu% | 2849-2856 aggregate /proc/stat denominator; 2970-2976 PID stat fields 14/15 utime/stime; 3025-3032 interval/cumulative ratios | 517-531 and 654-655 per-PID accounting can be true; aggregate standard denominator false at 622. vibeos-cpu.c:1-18,31-43 measures between-futex wall intervals, not host scheduled CPU. Cannot report it as Linux Cpu% |
+| Network rate/total/address | 2473-2528 getifaddrs; 2531-2564 /sys/class/net/IFACE/address, statistics/rx_bytes,tx_bytes | 205-258 no interface tree, 614-615 lookup fails, 658 no provider; no session getifaddrs/netlink provider found. Both interface discovery and actual cumulative bytes needed |
+| Process detail I/O | 2749-2772 /proc/PID/io read_bytes/write_bytes | 42 pidEntries excludes io and smaps; 680-687 absent |
+| Disk discovery and I/O | 2029-2150 /proc/filesystems and /proc/self/mountinfo; 2115 /sys/dev/block/MAJOR:MINOR/stat; 2182-2199 statvfs | 350-385 mount records and fs types, 390-417 statfs, 624-630 measured capacity availability; 230-231,599-611 block registry. Empty /sys/block on these fresh profiles; no /proc/diskstats or /sys/dev/block. Upstream physical filesystem filter excludes nodev types by default; not a rejection of a measured physical device |
+| Elapsed uptime | 3142-3154 /proc/uptime first value | 263-267 monotonic elapsed time; 619 true first field, second zero is compatibility only |
+| Optional sensors/battery/power | 403-478 /sys/class/hwmon, /sys/devices/platform/coretemp.0/hwmon, /sys/class/thermal; 700 /sys/class/power_supply; 892 /sys/class/powercap/intel-rapl:0/energy_uj | 205-258 absent; no fabricated physical sensors |
+
+Availability-aware port e9bb64f9 (draw patch) checks
+vibeos_proc_available == 1. The exact deployed provider contract tests
+kernel-btop-providers.test.mjs are unchanged from owner 91e76a16;
+8/8 pass, including explicit negatives for physical RAM/RSS,
+aggregate/per-core CPU, frequency, loadavg, and network. A file's
+existence or nonzero compatibility number is not evidence of the
+standard Linux field. Physical RSS and process CPU ratio require
+the measured operands, not simply existing WASM page/busy counters.
+No unmeasured field promoted to a number. Existing process sorting
+still uses compatibility input and is not a measured ranking.
+
+Frozen oracle: .parity/ref-aefc3ef/native/session/programs.json has
+no btop entry, and frozen tree contains no btop asset. Used retained
+upstream Linux 1.4.5 oracle binary (SHA256
+703f5574e66057f983fb78512807eb5eecc7f8da5051c0eefc12b3e7140f40e1);
+its only collector alteration is the test proc-root patch
+native-proc-root.patch, explicitly set BTOP_REPLAY_PROC=/proc
+(actual Linux tree, not old frozen replay). At 100x36 numeric CPU,
+load averages, Total/Used/Available/Cached/Free and process MemB/Cpu%
+rendered, q exited 0; raw native.ansi and Linux input records under
+.parity/counters-1bbf281d/native-oracle. First oracle attempt with
+missing required environment variable failed before UI; corrected.
+Native Linux values are semantic reference, not a comparable workload
+or a new RGBA parity claim. No rendering changes in this audit, no
+fabricated pixel counts.
+
+Owner requests delivered to lil xan/np3: provide actual scoped
+runnable/blocked task load and route getloadavg to it (or agree WASM
+btop parse of real /proc/loadavg), genuine session interface identity
+and rx/tx counters plus getifaddrs, per-PID measured I/O if supported,
+and a defensible CPU denominator/aggregate only if measurable.
+Browser does not expose host physical RSS/RAM, per-core scheduler
+counters or interface stats; do not set availability true for
+compatibility estimates. Already measured WASM heap and busy intervals
+could be displayed with explicit WASM scope and labels as a separately
+approved product difference, never as unqualified Linux physical
+RAM/RSS/CPU%. No valid Linux operand identified that the current
+btop gate wrongly rejects in this report. Therefore no production
+btop source or binary change justified; this is provider coverage
+and explicit metric semantics, not native-kernel flag gating.
+
+Live result matrix (1024x768, real dock terminal, maximized 100x36):
+
+| Cell / URL | Readable files / missing paths per sample | Process count | Reported counters | q/restore |
+|---|---:|---:|---|---|
+| C1 default | 84 / 41 | 11 | N/A | PASS |
+| C1 native-kernel=1 | 84 / 41 | 11 | N/A | PASS |
+| F1 default | 84 / 41 | 11 | N/A | PASS |
+| F1 native-kernel=1 | 84 / 41 | 11 | N/A | PASS |
+
+All four browser runs exit 0. Eight sample manifests and all 672
+file contents independently verified by SHA256 and byte length.
+All 411 field/existence query results, readable path sets and missing
+path sets identical across eight samples (values may naturally vary).
+The opt-in does not supply these counters. Both URLs use the same
+versioned native iframe, /native/v/e2643e998eb00513/index.html?wm=1.
+nativeHost.ts:832-851 routes published btop to the same native PTY
+regardless of native-kernel; :991 gates block-registry installation,
+not this ProcFs accounting.
+
+Actual raw guest samples (sample 0 -> sample 1, ticks at 100 Hz):
+
+| Cell / URL | /proc/stat first user/idle slots | /proc/uptime seconds | btop PID21 stat utime/stime | RSS compatibility pages |
+|---|---|---|---|---:|
+| C1 default | 200/100995 -> 205/106822 | 37.48 -> 39.64 | 8/4 -> 10/5 | 1024 |
+| C1 opt | 197/104388 -> 206/110219 | 38.74 -> 40.90 | 10/4 -> 14/7 | 1024 |
+| F1 default | 186/54866 -> 193/61969 | 17.21 -> 19.43 | 6/5 -> 9/8 | 1024 |
+| F1 opt | 167/53662 -> 174/60778 | 16.82 -> 19.06 | 6/5 -> 9/8 | 1024 |
+
+C1 default sample 0 literal first /proc/stat line:
+`cpu  200 0 0 100995 0 0 0 0 0 0`; cpu0:
+`cpu0 7 0 0 3741 0 0 0 0 0 0`. The other cpuN rows are equal
+shares, not core measurements. user/nice/system/idle/iowait/irq/
+softirq/steal/guest/guest_nice and queried cpu0-3 all false;
+vibeos_wasm_busy_ticks and btime true. In C1 default sample 0
+/proc/21/stat begins
+`21 (btop) R 19 21 21 34817 -1 0 0 0 0 0 8 4 0 0 20 0 5 0 3602 2147483648 1024`;
+statm `32768 1024 0 0 0 0 0`, status VmSize 2097152 kB,
+VmRSS 65536 kB, Threads 5, VibeosRuntime wasm.
+utime/stime/rss/wasm_heap_pages/num_threads/starttime true,
+physical_rss false. 1024*65536 = 67108864 allocated linear bytes
+(64 MiB), not measured physical RSS.
+
+C1 default sample 0 /proc/meminfo:
+```
+MemTotal:       33554432 kB
+MemFree:        32060613 kB
+MemAvailable:   32060613 kB
+Buffers:        0 kB
+Cached:         0 kB
+SwapTotal:      0 kB
+SwapFree:       0 kB
+VibeosWasmHeapAllocated: 1376256 kB
+VibeosWasmHeapLimit: 18874368 kB
+```
+C1 opt initial MemFree/Available 32060658 kB. Firefox initial and
+second samples in both modes have MemTotal 18874368, MemFree and
+MemAvailable 17498112 kB; heap allocation/limit identical to C1.
+All physical mem keys false; both heap keys and no-swap keys true.
+C1 uses browser deviceMemory; F1 fallback uses heap maxima.
+Neither is physical RAM. In all cells /proc/loadavg, /sys/class/net,
+lo/eth0 address and rx/tx counters, /proc/21/io and smaps,
+cpufreq and optional sensor directories return ENOENT (WASM errno44).
+/sys/class listing is ["drm"]; /sys/devices ["virtual"];
+/sys/block empty. /proc/self/mountinfo has rootfs, vkfs /home/user,
+tmpfs /tmp, devtmpfs, proc, sysfs, devpts; /proc/filesystems lists
+these as nodev, /proc/partitions header only, /proc/swaps header only.
+
+Evidence index .parity/counters-1bbf281d/audit-summary.json SHA256
+1b646c27ef0a183176eebe36e16f23f972fbdebd5e51721cda571b1c1739a370.
+Each sample manifest includes exact original path hashes and
+availability booleans; capture.mjs SHA256
+b59ecc4afc683848954847b2bc85b7223711e81872fbe5942bb32bbafa3fa373,
+audit.py SHA256
+50f9bfad7ebcb916f92f2e203986d8c3acde8442c1a558a30c1d0aeec7301628.
+Only status documentation changed; no new product binary, no staging,
+push or deployment. Provider handoff to np3 via lil xan.
