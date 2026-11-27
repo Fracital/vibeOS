@@ -35,6 +35,7 @@ mkdir -p "$work/objects"
 EMSDK_QUIET=1 source "$demo/toolchains/emsdk/emsdk_env.sh" >/dev/null 2>&1
 export BINARYEN_CORES=4
 export BTOP_OBJECTS="$work/objects"
+export BTOP_PORT_HEADERS="$here"
 (
     cd "$work/source"
     sed -e 's|@GIT_COMMIT@||' -e 's|@CONFIGURE_COMMAND@|vibeOS Emscripten|' \
@@ -44,7 +45,7 @@ export BTOP_OBJECTS="$work/objects"
     # that are not in Emscripten's libc++. Select Linux only in btop's source.
     printf '%s\n' src/*.cpp src/linux/*.cpp | xargs -P4 -I@ bash -c '
         em++ -std=c++20 -pthread -fexceptions -O2 -DFMT_HEADER_ONLY \
-            -isystem include -Isrc -I"$BTOP_OBJECTS" -c "$1" \
+            -isystem include -Isrc -I"$BTOP_PORT_HEADERS" -I"$BTOP_OBJECTS" -c "$1" \
             -o "$BTOP_OBJECTS/$(basename "$1" .cpp).o"
     ' _ @
 )
@@ -60,6 +61,14 @@ for f in getpw_r getpw_a getpwent_a nscd_query getpwent getgr_a getgr_r getgrent
     objs+=("$runtime/musl-passwd-$f.o")
 done
 wraps=(_exit _Exit quick_exit setpriority getpriority fsync fdatasync fallocate posix_fallocate ioctl fcntl dup dup2 dup3 close open chdir __sigaction sigaction __ptsname_r ptsname_r write writev emscripten_futex_wait exit getpwuid getpwnam getpwent pipe pipe2)
+# The measured-counter provider publishes the optional canonical live-CPU
+# object. Its main/pthread trampolines are disabled unless the session sets
+# kernel-counters=1. Old runtime object sets still support the default-off
+# regression build, but cannot satisfy the positive counter gate.
+if [[ -f "$runtime/vibeos-cpu-live.o" ]]; then
+    objs+=("$runtime/vibeos-cpu-live.o")
+    wraps+=(main pthread_create)
+fi
 em++ "$BTOP_OBJECTS/"*.o "${objs[@]}" "${wraps[@]/#/-Wl,--wrap=}" \
     -pthread -fexceptions -O1 -sASSERTIONS=0 -sEXIT_RUNTIME=1 -sMODULARIZE=1 -sENVIRONMENT=web,worker \
     -sALLOW_MEMORY_GROWTH=1 -sERROR_ON_UNDEFINED_SYMBOLS=1 --js-library "$kernel/proc/vibeos-kfd.js" \

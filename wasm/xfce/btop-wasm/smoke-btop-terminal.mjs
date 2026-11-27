@@ -8,7 +8,7 @@ import {resolve,extname} from 'node:path';
 import {once} from 'node:events';
 import {launchBrowser,openPage,pause} from '../../../tooling/cdp-browser.mjs';
 import {startFirefox} from '../../../tooling/xfwm-firefox-bidi.mjs';
-import {completeFrames,counterFrame,processMetrics,completeCounters,parseLoadavg,parsePidStat} from './counter-frame.mjs';
+import {completeFrames,counterFrame,processMetrics,completeCounters,parseLoadavg,parsePidStat,matchesHeapPages} from './counter-frame.mjs';
 const root=resolve(process.env.BTOP_SITE||'dist'),out=resolve(process.env.BTOP_TEST_OUTPUT||'.parity/btop-terminal');
 const ff=process.env.ENGINE==='firefox',scale=Number(process.env.DPR||1),port=Number(process.env.DEBUG_PORT||9650),http=Number(process.env.HTTP_PORT||4660);
 const reference=process.env.BTOP_REFERENCE==='1',flags=process.env.BTOP_TEST_FLAGS||'';
@@ -83,27 +83,49 @@ async function runCounterGate(btopPid){
  for(const path of ['/proc/stat','/proc/meminfo','/proc/loadavg','/proc/net/dev','/proc/'+pid+'/stat'])await read(path);
  let ifaces=[];
  try{ifaces=await s.readProc('list','/sys/class/net',pid);}catch(e){missing['/sys/class/net']=String(e);}
- for(const iface of ifaces)for(const field of ['rx_bytes','tx_bytes']){
+ for(const iface of ifaces)for(const field of ['rx_bytes','tx_bytes','rx_packets','tx_packets']){
   const path='/sys/class/net/'+iface+'/statistics/'+field;
   await read(path);availability[path+':<exists>']=await s.procAvailable(path,null,pid);
  }
- for(const [path,fields] of [['/proc/stat',['user','nice','system','idle','iowait','irq','softirq','steal']],['/proc/meminfo',['MemTotal','MemFree','MemAvailable','Cached']],['/proc/loadavg',['load1','load5','load15']],['/proc/'+pid+'/stat',['utime','stime','rss','physical_rss','wasm_heap_pages']]])for(const field of fields)availability[path+':'+field]=await s.procAvailable(path,field,pid);
+ for(const iface of ifaces)await read('/sys/class/net/'+iface+'/operstate');
+ for(const [path,fields] of [['/proc/stat',['user','nice','system','idle','iowait','irq','softirq','steal','guest','guest_nice','cpu0','kernel_counters']],['/proc/meminfo',['MemTotal','MemFree','MemAvailable','Cached']],['/proc/loadavg',['load1','load5','load15','running','total','lastPid']],['/proc/'+pid+'/stat',['utime','stime','rss','physical_rss','wasm_heap_pages','wasm_heap_limit_bytes']]])for(const field of fields)availability[path+':'+field]=await s.procAvailable(path,field,pid);
  return {files,availability,ifaces,missing};`);
  evidence.provider=provider;save();
  assert.deepEqual(Object.keys(provider.missing),[],'missing measured provider paths: '+JSON.stringify(provider.missing));
- assert.ok(/^cpu\s+(?:[0-9]+\s+){7}[0-9]+/.test(provider.files['/proc/stat']),'aggregate CPU ticks');
+ const aggregate=provider.files['/proc/stat'].split('\n')[0].trim().split(/\s+/);
+ assert.equal(aggregate.shift(),'cpu');
+ assert.equal(aggregate.length,10,'ten Linux aggregate slots');
+ assert.ok(aggregate.every(v=>/^[0-9]+$/.test(v)),'aggregate CPU ticks');
+ for(const field of ['user','system','idle'])
+  assert.equal(provider.availability['/proc/stat:'+field],true,'measured aggregate '+field);
+ for(const [field,slot] of [['iowait',4],['irq',5],['softirq',6],['steal',7],['guest',8],['guest_nice',9]]){
+  assert.equal(provider.availability['/proc/stat:'+field],false,'unmeasured '+field);
+  assert.equal(Number(aggregate[slot]),0,'Linux compatibility slot '+field);
+ }
+ if(!provider.availability['/proc/stat:nice'])assert.equal(Number(aggregate[1]),0,'unmeasured nice');
+ assert.equal(provider.availability['/proc/stat:cpu0'],false,'no physical affinity');
+ for(const field of ['load1','load5','load15','running','total','lastPid'])
+  assert.equal(provider.availability['/proc/loadavg:'+field],true,'measured loadavg '+field);
+ for(const field of ['utime','stime','wasm_heap_pages','wasm_heap_limit_bytes'])
+  assert.equal(provider.availability['/proc/'+btopPid+'/stat:'+field],true,'measured btop '+field);
+ assert.equal(provider.availability['/proc/'+btopPid+'/stat:physical_rss'],false,'not physical RSS');
+ for(const field of ['MemTotal','MemAvailable','MemFree'])
+  assert.equal(provider.availability['/proc/meminfo:'+field],true,'measured memory '+field);
+ const cachedMeasured=provider.availability['/proc/meminfo:Cached']===true;
  for(const field of ['MemTotal','MemFree','MemAvailable','Cached'])
   assert.ok(new RegExp('^'+field+':\\s+[0-9]+\\s+kB$','m').test(provider.files['/proc/meminfo']),'measured meminfo '+field);
- assert.ok(provider.ifaces.length,'measured guest interfaces');
+ assert.ok(provider.ifaces.includes('wisp0'),'measured virtual relay interface wisp0');
  const netDev=provider.files['/proc/net/dev'].split('\n');
  for(const iface of provider.ifaces){
   const row=netDev.find(line=>line.trim().startsWith(iface+':'));
-  assert.ok(row&&row.slice(row.indexOf(':')+1).trim().split(/\s+/).length>=16,'net/dev row for '+iface);
+  const fields=row?.slice(row.indexOf(':')+1).trim().split(/\s+/);
+  assert.ok(fields?.length===16&&fields.every(v=>/^[0-9]+$/.test(v)),'numeric net/dev row for '+iface);
  }
- for(const iface of provider.ifaces)for(const field of ['rx_bytes','tx_bytes']){
+ for(const iface of provider.ifaces)for(const field of ['rx_bytes','tx_bytes','rx_packets','tx_packets']){
   const path='/sys/class/net/'+iface+'/statistics/'+field;
   assert.ok(/^[0-9]+\s*$/.test(provider.files[path])&&provider.availability[path+':<exists>']===true,'actual '+iface+' '+field);
  }
+ for(const iface of provider.ifaces)assert.ok(/^(up|down)\s*$/.test(provider.files['/sys/class/net/'+iface+'/operstate']),'actual relay connection state '+iface);
  parseLoadavg(provider.files['/proc/loadavg']);
  parsePidStat(provider.files['/proc/'+btopPid+'/stat']);
  // Each observation starts after the previous transcript, waits for a
@@ -111,12 +133,14 @@ async function runCounterGate(btopPid){
  // Thus old numeric text or the historical libc 0.1 cannot pass.
  const observe=async(label,target,deadline)=>{
   const before=await loadSample(btopPid);
+  const beforeMem=await pidSample(btopPid,btopPid);
+  const beforeTarget=target?await pidSample(target,btopPid):null;
   const offset=outer(await snapshot()).transcript.output.length;
   const result=await wait(async()=>{
    const state=await snapshot();
    for(const frame of completeFrames(delta(state,offset))){
     const value=counterFrame(frame,btopPid,'btop');
-    if(!completeCounters(value))continue;
+    if(!value.guestCpu||!completeCounters(value,cachedMeasured))continue;
     const process=target?processMetrics(frame,target,evidence.workload.comm):null;
     if(target&&(!process||process.cpu===null||process.memory==='N/A'))continue;
     return {value,process};
@@ -124,10 +148,14 @@ async function runCounterGate(btopPid){
    return null;
   },label,Math.max(1,deadline-Date.now()));
   const after=await loadSample(btopPid);
+  const afterMem=await pidSample(btopPid,btopPid);
+  assert.ok(matchesHeapPages(result.value.process.memory,beforeMem.rss)||matchesHeapPages(result.value.process.memory,afterMem.rss),
+   label+' MemB does not match guest 64KiB pages: '+JSON.stringify({display:result.value.process.memory,beforeMem,afterMem}));
   assert.ok(sameLoads(result.value.load,before.loads)||sameLoads(result.value.load,after.loads),
    label+' displayed loadavg does not match live guest: '+JSON.stringify({display:result.value.load,before,after}));
   const targetStat=target?await pidSample(target,btopPid):null;
-  const sample={...result,before,after,targetStat,at:new Date().toISOString()};
+  if(target)assert.ok(matchesHeapPages(result.process.memory,beforeTarget.rss)||matchesHeapPages(result.process.memory,targetStat.rss),label+' workload MemB disagrees with measured WASM pages');
+  const sample={...result,before,after,beforeMem,afterMem,targetStat,at:new Date().toISOString()};
   console.log('PASS',label,JSON.stringify(sample).slice(0,1000));
   return sample;
  };

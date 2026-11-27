@@ -49,10 +49,11 @@ export function counterFrame(frame,pid,name) {
         down:metric(text,new RegExp('\\u25bc\\s+('+size+'/s)')),
         up:metric(text,new RegExp('\\u25b2\\s+('+size+'/s)'))
     };
-    return {cpu:cpu===null?null:Number(cpu),load:load?load.slice(1,4).map(Number):null,mem,net,process:processMetrics(frame,pid,name)};
+    return {cpu:cpu===null?null:Number(cpu),guestCpu:/\bCPU\s+[0-9]+(?:\.[0-9]+)?% guest/.test(text),cacheUnavailable:/Cached:\s*N\/A/.test(text),load:load?load.slice(1,4).map(Number):null,mem,net,process:processMetrics(frame,pid,name)};
 }
-export const completeCounters=value=>value.cpu!==null&&value.load!==null
-    &&Object.values(value.mem).every(v=>v!==null)
+// Cache accounting is optional; a missing cache source must remain N/A.
+export const completeCounters=(value,cachedMeasured=true)=>value.cpu!==null&&value.load!==null
+    &&Object.entries(value.mem).every(([key,v])=>key==='Cached'&&!cachedMeasured?v===null&&value.cacheUnavailable:v!==null)
     &&Object.values(value.net).every(v=>v!==null)
     &&value.process!==null&&value.process.memory!=='N/A'&&value.process.cpu!==null;
 
@@ -72,4 +73,15 @@ export function parsePidStat(text) {
     if(i<0||fields.length<22||!ticks.every(v=>Number.isSafeInteger(v)&&v>=0)||ticks.length!==2||!Number.isSafeInteger(Number(fields[21]))||Number(fields[21])<0)
         throw Error('invalid /proc/PID/stat: '+JSON.stringify(text));
     return {state:fields[0],utime:ticks[0],stime:ticks[1],rss:Number(fields[21])};
+}
+
+// btop's compact MemB uses the first letter of the binary unit (64M,
+// 5.6M, etc.). Bound the error by one displayed unit of precision.
+// This detects the 4KiB vs 64KiB RSS conversion, including exact zero.
+export function matchesHeapPages(display,pages) {
+    const m=/^([0-9]+(?:\.([0-9]+))?)([BKMGTPEZY])$/.exec(display??'');
+    if(!m||!Number.isSafeInteger(pages)||pages<0)return false;
+    const unit=1024**'BKMGTPEZY'.indexOf(m[3]);
+    const expected=pages*65536,shown=Number(m[1])*unit;
+    return Number.isFinite(shown)&&Math.abs(shown-expected)<=(expected===0?0:unit*10**-(m[2]?.length??0));
 }

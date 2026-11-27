@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {completeFrames,counterFrame,processMetrics,completeCounters,parseLoadavg,parsePidStat} from '../counter-frame.mjs';
+import {completeFrames,counterFrame,processMetrics,completeCounters,parseLoadavg,parsePidStat,matchesHeapPages} from '../counter-frame.mjs';
 
 const pos=(y,x)=>'\x1b['+y+';'+x+'f';
 const color='\x1b[38;2;1;2;3m',reset='\x1b[0m';
@@ -49,4 +49,32 @@ test('standard loadavg and PID stat fields; malformed rejected',()=>{
     assert.deepEqual(parsePidStat('21 (btop name) R 19 21 21 34817 -1 0 0 0 0 0 8 4 0 0 20 0 5 0 3602 2147483648 1024 0'),
         {state:'R',utime:8,stime:4,rss:1024});
     assert.throws(()=>parsePidStat('21 (btop) R'));
+});
+
+test('optional unmeasured cache is N/A, not a fabricated numeric zero',()=>{
+    const value=counterFrame(frame(),21,'btop');
+    assert.ok(completeCounters(value,true));
+    assert.equal(completeCounters(value,false),false);
+    value.mem.Cached=null;
+    assert.equal(completeCounters(value,false),false);
+    value.cacheUnavailable=true;
+    assert.ok(completeCounters(value,false));
+    assert.equal(completeCounters(value,true),false);
+});
+test('MemB is scaled by 64KiB WASM pages, not 4KiB Linux pages',()=>{
+    assert.ok(matchesHeapPages('64M',1024));
+    assert.ok(matchesHeapPages('64.0M',1024));
+    assert.ok(matchesHeapPages('16M',256));
+    assert.ok(matchesHeapPages('1.5M',24));
+    assert.ok(matchesHeapPages('0B',0));
+    assert.equal(matchesHeapPages('4M',1024),false);
+    assert.equal(matchesHeapPages('N/A',1024),false);
+    assert.equal(matchesHeapPages('0B',1),false);
+});
+test('guest aggregate label is distinct from a physical CPU meter',()=>{
+    const value=counterFrame(frame().replace('4%','4% guest').replace('\u25a0\u25a0 ',''),21,'btop');
+    assert.equal(value.cpu,4);
+    assert.equal(value.guestCpu,true);
+    assert.equal(counterFrame(frame(),21,'btop').guestCpu,false);
+    assert.equal(counterFrame(frame(true),21,'btop').guestCpu,false);
 });
