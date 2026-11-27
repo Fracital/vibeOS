@@ -1656,3 +1656,68 @@ using production serving; RenderAtScreenResolution=true in the isolated
 guest for both. The preference control is restored before further
 captures. This is a documentation-only checkpoint; production source is
 unchanged and the frozen default remains.
+
+## Browser counters track: focused in-flight busy-loop ABI probe (2026-11-27)
+
+Independent branch claude/kernel-browser-counters, based on shipped
+composition 5 e07946c9 (native 6049f8178584eeb7). This commit adds only
+test sources and the reproducible focused probe recipe. It does not
+enable kernel-counters, change /proc, or relink a production factory.
+
+The existing vibeos-cpu.c adds a pthread's elapsed runnable interval
+only at its next emscripten_futex_wait call; a tight loop can run for
+seconds without updating the counter or /proc/PID/stat field 14.
+A Worker busy in WASM cannot answer messages, and the actual blocking
+WASM memory.atomic.wait32 instruction is not a JavaScript Atomics.wait
+call that a page can instrument. The focused probe uses a shared
+seqlock-protected slot with completed microseconds and in-flight start
+timestamp, a pthread entry/cleanup trampoline, and futex wait boundaries.
+The original C counter remains in the test for a simultaneous control.
+The cross-realm monotonic epoch is performance.timeOrigin+performance.now.
+This measures elapsed runnable intervals, not actual physical CPU time.
+
+Build: tests/build-kernel-busy-probe.sh, using pinned Emscripten 7.0.1
+and retained composition-3 runtime objects; only the probe links. Probe
+wasm SHA256 1f5658ae3635b3bb59ab12fe9b5b5349f950f296c56f7e51579ba5090ec8a57e;
+JS e21b71061c3f22370aaaf26f5971fec770917f96d01afd15e9058c4d631b1c28.
+Serve the probe at /abi-probe/ in a private clone of the exact composition
+5 protected dist; run tests/kernel-busy-probe.mjs in each browser/scale.
+The test spawns the real guest WASM through its page-owned process kernel.
+During a seven-second uninterrupted pthread loop, sample the shared slots
+and real /proc/PID/stat every 200ms; then observe a seven-second blocking
+wait and another two-second loop. The browser sees the in-flight interval
+without any cooperation from the busy loop.
+
+| Cell | Busy / idle samples | In-flight busy us delta | Legacy us delta | Settled idle us delta | utime ticks delta |
+|---|---:|---:|---:|---:|---:|
+| C1 | 35 / 35 | 6812585 | 0 | 0 | 0 |
+| C2 | 35 / 35 | 6810295 | 0 | 0 | 0 |
+| F1 | 35 / 35 | 6881360 | 0 | 0 | 0 |
+| F2 | 35 / 35 | 6857540 | 0 | 0 | 0 |
+
+Every busy sample had a runnable slot; every settled idle sample had
+none. All four probes exited zero. RSS field 24 was 256 WASM pages (64 KiB
+each); Chromium reported 27 logical CPUs, Firefox 32. No core affinity
+or physical CPU measurement is inferred. Private stage protected/immutable
+checks pass; default-off frozen desktop RGBA C1/C2/F1/F2 0/0/0/0.
+All eight serial browser invocations pass. This is a no-product-change
+control, not a gate of a completed provider.
+
+The focused test's eight lifetime slots are deliberately not a production
+allocator. Before general use, qualify non-proxy main runtime execution
+(BusyBox), cancellation/exit and slot reuse, and preserve the legacy
+counter when the flag is off. Full in-flight instrumentation must link
+into the guest runtime factories. The exact 22 unique factories in the
+shipped programs.json are: btop, busybox, fastfetch, gtk-apps, gtk-client,
+gtk-shell, iceauth, mousepad, notify-send, thunar, vibeos-window-icon,
+wrapper-2.0, xfce4-about, xfce4-popup-applicationsmenu,
+xfce4-popup-whiskermenu, xfce4-session, xfce4-taskmanager, xfce4-terminal,
+xfconf-query, xfconfd, xfdesktop-settings, xfwm4. btop is coordinated with
+its owner; no infrastructure factory relink is implied. Broad relink
+requires separate resource authorization.
+
+Evidence .parity/browser-counters/{build.log,protected.log,gates.log,
+probe-summary.json,chromium-1.json,chromium-2.json,firefox-1.json,
+firefox-2.json,probe-*.log,default-*.log,base-manifests.sha256}.
+Summary SHA256 00958f73438f7b81e7a4003b32ea261f36d913d371d45cc67368ea56f272b63e.
+Original protected manifests unchanged. No push or deployment.
