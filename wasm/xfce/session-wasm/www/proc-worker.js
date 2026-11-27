@@ -136,7 +136,7 @@ function populatePackedRoot(FS, rootfs, linkError) {
 }
 
 self.onmessage = (e)=>{
-	const { script, factory, pid, ppid, pgid, sid, argv, env, timeZone, cwd, kfs, rootfs, fds, sigign, pthreadUrl, displayPort, kernelPort, systemBusFds } = e.data;
+	const { script, factory, pid, ppid, pgid, sid, argv, env, cwd, kfs, rootfs, fds, sigign, pthreadUrl, displayPort, kernelPort, systemBusFds } = e.data;
 	self.onmessage = null;
 	// The kernel's request/reply stream is independent of the display and
 	// page clipboard. Old launchers omit the port and use the page relay.
@@ -147,7 +147,7 @@ self.onmessage = (e)=>{
 	let pthreadError = null;
 	if(pthreadUrl) {
 		importScripts(pthreadUrl);
-		pthreadError = self.vibeosPageThreads(kernelPost, timeZone);
+		pthreadError = self.vibeosPageThreads(kernelPost);
 	}
 	importScripts(script);
 

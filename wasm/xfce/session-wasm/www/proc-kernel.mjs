@@ -247,7 +247,6 @@ export class ProcKernel {
 		this.programs = programs;
 		this.log = log;
 		this.rootfs = rootfs;
-		this.timeZone = system.timeZone ?? null;
 		this.resolve = resolve;
 		if(fs == null) {
 			fs = new KernelFs({ log });
@@ -553,7 +552,6 @@ export class ProcKernel {
 			sid: proc.sid, nice: proc.nice,
 			argv: proc.argv,
 			env,
-			timeZone: this.timeZone === null ? null : env.TZ ?? this.timeZone,
 			cwd: cwd || env.HOME || '/',
 			// proc: the /proc and /sys mounts (kernel-proc.mjs), apart from
 			// MOUNTS so a runtime built before them keeps Emscripten's /proc
@@ -1830,7 +1828,7 @@ export class ProcKernel {
 				e.preventDefault();
 				if(proc.worker === worker && !proc.exited)worker.postMessage({ type: 'pthread-error', id: msg.id, message: e.message, filename: e.filename, lineno: e.lineno });
 			};
-			thread.postMessage({ port: msg.port, url: msg.url, module: msg.module, timeZone: msg.timeZone }, [msg.port]);
+			thread.postMessage({ port: msg.port, url: msg.url, module: msg.module }, [msg.port]);
 			if(proc.threads == null)proc.threads = new Map();
 			proc.threads.set(msg.id, thread);
 			break;

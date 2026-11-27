@@ -847,7 +847,7 @@ stage4() {
 	cp "$gtk_src/gdk/broadway/rawinflate.min.js" "$www/"
 	cp "$broadway"/www/broadwayd.{js,wasm} "$www/"
 	cp "$broadway_src"/www/{broadway-socket.js,broadway-split.js,broadway-display-page.js,broadway-display-worker.js} "$www/"
-	cp "$kernel"/www/{proc-kernel.mjs,kernel-tty.mjs,kernel-fs.mjs,kernel-proc.mjs,proc-worker.js,pthread-port.js,guest-timezone.mjs,kernel-worker.mjs,kernel-page.mjs,kernel-host-rpc.mjs,kernel-worker-broker.mjs,kernel-ice-rpc.mjs} "$www/"
+	cp "$kernel"/www/{proc-kernel.mjs,kernel-tty.mjs,kernel-fs.mjs,kernel-proc.mjs,proc-worker.js,pthread-port.js,kernel-worker.mjs,kernel-page.mjs,kernel-host-rpc.mjs,kernel-worker-broker.mjs,kernel-ice-rpc.mjs} "$www/"
 	cp "$dbus"/www/{gdbus-wasm-bus.mjs,gdbus-wasm-bus.wasm} "$www/"
 	# the bus runs in its own Worker (dbus-wasm-bus-worker.mjs); both files
 	# come from the source, the bus module from build-dbus-wasm.sh

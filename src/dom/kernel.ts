@@ -1,5 +1,4 @@
 import { nativeKernelFeaturesWanted } from './nativeKernelFeatures';
-import { GUEST_TIME_ZONE, guestLocaltimeBytes } from '../../wasm/xfce/session-wasm/www/guest-timezone.mjs';
 // Browser process and filesystem runtime backed by the independently maintained
 // Dusk engine. Each guest JS process runs in its own Web Worker.
 import type { BootReplResult } from '@nightnetwork/dusk';
@@ -36,7 +35,6 @@ export const KERNEL_ENV: Record<string, string> = {
 	HOSTNAME: 'vibeos',
 	PATH: DEFAULT_EXEC_PATH,
 	TERM: 'xterm-256color',
-	...(typeof __VIBEOS_NATIVE__ !== 'undefined' && __VIBEOS_NATIVE__ ? { TZ: GUEST_TIME_ZONE } : {}),
 	SHELL: KERNEL_SHELL,
 	HISTFILE: KERNEL_HOME + '/.dsh_history',
 	HISTSIZE: '1000',
@@ -612,12 +610,6 @@ const bootstrap = async (): Promise<VibeKernel> => {
 		'/etc/passwd',
 		'root:x:0:0:root:/root:/bin/sh\nuser:x:1000:1000:user:' + KERNEL_HOME + ':' + KERNEL_SHELL + '\n'
 	);
-	// The native guest and its WASM processes expose the same TZif file.
-	if (KERNEL_ENV.TZ === GUEST_TIME_ZONE) {
-		await fs.writeFileBytes('/etc/localtime', guestLocaltimeBytes());
-		await vfs.chown('/etc/localtime', 0, 0);
-		await vfs.chmod('/etc/localtime', 0o444);
-	}
 	await fs.mkdir(KERNEL_WORKSPACE, { recursive: true });
 	await fs.mkdir(KERNEL_HOME + '/Desktop', { recursive: true });
 	const knownHostsFile = KERNEL_HOME + '/.ssh/known_hosts';

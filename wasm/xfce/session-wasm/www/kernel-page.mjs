@@ -280,7 +280,7 @@ export async function startKernelWorker(options, {
 	worker.postMessage({type:'init',config:{
 		programs,rootfs,workerUrl,pthreadUrl,host:!!host,shell:true,systemBusFds:!!fdBroker,
 		fs:{genBuffer:fs.genBuffer,slotBuffer:fs.slotBuffer,mounts:fs.mounts(),quota:fs.quota},
-		system:{bootTime:system.bootTime,uname:system.uname,timeZone:system.timeZone}
+		system:{bootTime:system.bootTime,uname:system.uname}
 	}});
 	return ready;
 }
