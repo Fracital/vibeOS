@@ -8542,3 +8542,21 @@ Total mechanically identified definitions: 7700. All not done.
 
 - gtkcssshadowvalue.c no-blur path uses the same Pango glyph layout at the shadow offset before foreground. Noninteractive plain text now draws these layers in reverse CSS order in one premultiplied destination; blurred/markup shadows retain fallback. Ink clip includes shadow overhang; allocation is unchanged. CSS shadow is suppressed only while rasterized, restored on fallback. Strict TS and three focused units passed.
 - Registered Logout on 4544707f composition: previously fallback Cancel and Log Out now use Cairo in all four cells. Frozen whole-dialog differences 14645/56794/8830/34310 -> 14460/56121/8679/33546; Cancel crop 587/2290/372/1151 -> 553/2115/343/919; Log Out crop 583/2251/358/1051 -> 436/1767/246/555. Geometry exact. Gradient-backed transparent glyph compositing and the Cancel origin remain residuals, not a full parity claim. Evidence .parity/vgtk-render/57e-site/cancel-shadow/.
+
+### 2026-11-27: panel pager and separator Cairo paint
+
+- Constant opaque linear-image text backdrops use a solid Cairo destination
+  only in a proven interior rectangle or a uniform crop of the actual
+  button raster. Nonuniform images and unsupported clips keep transparent
+  paint. GTK render_line uses the Cairo square cap, 1px width and half-pixel
+  offsets on the same surface as the known backdrop.
+- Focused units 4/4; strict TS and protected build, eight immutable addresses.
+  Private panel composition uses c1a57cf7 alignment, native-button-paint=1,
+  and a separator caller adapter (panel owner to wire). Against frozen
+  panel-57e reference C1/C2/F1/F2: pager 202/510/338/728 -> 0/0/0/0,
+  dock 8/8/8/8 -> 0/0/0/0, Applications/actions/icon all 0/0/0/0.
+  Button-only control removed all outer pager pixels, leaving text
+  165/416/290/631. Evidence .parity/vgtk-render/panel-regate/{button-probe,renderer-1}/regions.json.
+- No panel or alignment source committed on this branch. Panel owner must
+  adopt gtkRenderLine/paintGtkCairoDrawing and enable the existing supported
+  Cairo button paint path for the panel parity composition.

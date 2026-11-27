@@ -4,7 +4,8 @@
 import {getGuestPageText,type GuestPageText} from './guestText';
 import {parseFontDescription} from './fontDescription';
 import {pangoEllipsizedMinimum} from './fontMetrics';
-import {splitCssList} from './gtkLinearImage';
+import {parseGtkLinearImage,splitCssList} from './gtkLinearImage';
+import {gtkButtonSolidRegion} from './gtkButtonDomPaint';
 import {publishClientRaster,needsClientRaster} from './clientPaintProducer';
 import type {PangoTextLayout,TextColor,TextFontOptions,TextLayoutOptions,TextLayoutMetrics,TextCursorPositions} from './textRasterizer';
 
@@ -124,14 +125,52 @@ export function parsePangoTextShadows(value:string):PangoTextShadow[]|undefined{
  }
  return shadows;
 }
-function solidBackdrop(node:HTMLElement,region?:{left:number;top:number;right:number;bottom:number}):TextColor|undefined{
+type PaintRegion={left:number;top:number;right:number;bottom:number};
+// GTK themes express some solid gadget fills as a two-stop linear image.
+// A constant opaque image is equivalent to a solid surface only away from
+// its clipped edges. Reject other images, shadows and ambiguous CSS boxes.
+export function constantLinearBackdrop(image:string):TextColor|undefined{
+ const gradient=parseGtkLinearImage(image);
+ if(!gradient||gradient.repeating)return;
+ const [first,...rest]=gradient.stops;
+ const [red,green,blue,alpha]=first.color;
+ if(alpha!==1||!rest.every(s=>s.color.every((v,i)=>v===first.color[i])))return;
+ return {red,green,blue,alpha};
+}
+function imageInterior(style:CSSStyleDeclaration,rect:DOMRect,region:PaintRegion):boolean{
+ if(style.boxShadow!=='none'||!['border-box','padding-box'].includes(style.backgroundClip)||
+ !['border-box','padding-box'].includes(style.backgroundOrigin)||!['auto','auto auto'].includes(style.backgroundSize)||
+ !['0% 0%','0px 0px'].includes(style.backgroundPosition))return false;
+ const px=(s:string)=>/^\d+(?:\.\d+)?px$/.test(s)?parseFloat(s):NaN;
+ const [t,r,b,l]=[style.borderTopWidth,style.borderRightWidth,style.borderBottomWidth,style.borderLeftWidth].map(px);
+ if(![t,r,b,l].every(Number.isFinite))return false;
+ const inner={left:rect.left+l,top:rect.top+t,right:rect.right-r,bottom:rect.bottom-b};
+ if(region.left<inner.left||region.top<inner.top||region.right>inner.right||region.bottom>inner.bottom)return false;
+ const corners=[style.borderTopLeftRadius,style.borderTopRightRadius,style.borderBottomRightRadius,style.borderBottomLeftRadius];
+ for(let i=0;i<4;i++){
+  const [x,y=x]=corners[i].split(' ').map(px);
+  if(!Number.isFinite(x)||!Number.isFinite(y))return false;
+  const left=i===0||i===3,top=i<2;
+  // Excluding the entire corner bounding box is conservative even when
+  // GTK shrinks radii to fit the allocation.
+  if((left?region.left<rect.left+x:region.right>rect.right-x)&&
+     (top?region.top<rect.top+y:region.bottom>rect.bottom-y))return false;
+ }
+ return true;
+}
+function solidBackdrop(node:HTMLElement,region:PaintRegion,expanded:boolean):TextColor|undefined{
 	for(let current:HTMLElement|null=node;current;current=current.parentElement){
 		const style=getComputedStyle(current);
-		if(style.backgroundImage!=='none'||style.mixBlendMode!=='normal'||style.filter!=='none')return;
+		if(style.mixBlendMode!=='normal'||style.filter!=='none')return;
+  if(style.backgroundImage!=='none'){
+   const color=constantLinearBackdrop(style.backgroundImage);
+   return color&&style.opacity==='1'&&(imageInterior(style,current.getBoundingClientRect(),region)||
+    gtkButtonSolidRegion(current,region,[color.red,color.green,color.blue,color.alpha]))?color:undefined;
+  }
 		const color=cssColor(style.backgroundColor);
 		if(!color||color.alpha===0)continue;
 		if(color.alpha!==1)return;
-		if(region){
+		if(expanded){
 			const rect=current.getBoundingClientRect();
 			if(region.left<rect.left||region.top<rect.top||region.right>rect.right||region.bottom>rect.bottom)return;
 		}
@@ -238,6 +277,7 @@ class TextPainter{
 		const observer=new MutationObserver(()=>this.schedule());
 		observer.observe(doc.documentElement,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['class','style','hidden','aria-disabled','aria-selected','data-vgtk-inactive']});
 		for(const event of ['focusin','focusout','pointerover','pointerout','resize'])doc.defaultView?.addEventListener(event,()=>this.schedule(),true);
+  doc.addEventListener('vgtk:button-raster',()=>this.schedule());
 	}
 	schedule():void{
 		if(this.pending)return;
@@ -315,7 +355,7 @@ class TextPainter{
 		const screenLeft=rect.left+px('border-left-width')+left,screenTop=rect.top+px('border-top-width')+top;
 		// Keep opaque Cairo composition only if the expanded ink lies
 		// entirely within the solid backdrop's rectangle.
-		const background=solidBackdrop(node,expanded?{left:screenLeft,top:screenTop,right:screenLeft+bounds.width,bottom:screenTop+bounds.height}:undefined);
+			const background=solidBackdrop(node,{left:screenLeft,top:screenTop,right:screenLeft+bounds.width,bottom:screenTop+bounds.height},expanded);
 		const key=JSON.stringify([value,fontKey,entry.options,width,height,scale,color,background,shadowValue,shadows,xalign,yalign,bounds,left,top]);
 		if(entry.key===key&&entry.canvas?.parentElement===node)return;
 		let raw:Uint8Array|undefined;

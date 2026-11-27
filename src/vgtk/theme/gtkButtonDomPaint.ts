@@ -30,6 +30,21 @@ function styleFor(node:HTMLElement):{core:GtkButtonCoreStyle;outset?:GtkOutsetSh
 }
 
 type Rect={left:number;top:number;right:number;bottom:number};
+const buttonRaster=new WeakMap<HTMLElement,{width:number;height:number;scale:number;offset:number;pixels:Uint32Array}>();
+// A text layer may flatten into this already-composed gadget only when
+// every pixel of its entire allocation is the same opaque color.
+export function gtkButtonSolidRegion(node:HTMLElement,region:Rect,color:Rgba):boolean{
+ const raster=buttonRaster.get(node);if(!raster)return false;
+ const {width,height,scale,offset,pixels}=raster,r=node.getBoundingClientRect();
+ if((r.width+2*offset)*scale!==width||(r.height+2*offset)*scale!==height)return false;
+ const [l,t,rr,b]=[(region.left-r.left+offset)*scale,(region.top-r.top+offset)*scale,(region.right-r.left+offset)*scale,(region.bottom-r.top+offset)*scale];
+ if(![l,t,rr,b].every(Number.isInteger)||l<0||t<0||rr>width||b>height||rr<=l||b<=t)return false;
+ const [red,green,blue,alpha]=color;
+ if(alpha!==1)return false;
+ const word=(0xff000000|(Math.round(red*255)<<16)|(Math.round(green*255)<<8)|Math.round(blue*255))>>>0;
+ for(let y=t;y<b;y++)for(let x=l;x<rr;x++)if(pixels[y*width+x]!==word)return false;
+ return true;
+}
 const inside=(a:Rect,b:Rect)=>a.left>=b.left&&a.top>=b.top&&a.right<=b.right&&a.bottom<=b.bottom;
 const intersect=(a:Rect,b:Rect)=>a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a.bottom>b.top;
 function pad(r:Rect,n:number):Rect{return {left:r.left-n,top:r.top-n,right:r.right+n,bottom:r.bottom+n};}
@@ -60,7 +75,7 @@ export function installGtkButtonDomPaint(doc:Document):()=>void{
  const style=doc.createElement('style');
  style.textContent='button[data-vgtk-button-rasterized]{position:relative!important;isolation:isolate}';
  doc.head.append(style);
- const clear=(node:HTMLElement)=>{const old=cache.get(node);if(!old)return;old.canvas.remove();cache.delete(node);delete node.dataset.vgtkButtonRasterized;};
+ const clear=(node:HTMLElement)=>{const old=cache.get(node);if(!old)return;old.canvas.remove();cache.delete(node);buttonRaster.delete(node);delete node.dataset.vgtkButtonRasterized;node.dispatchEvent(new Event('vgtk:button-raster',{bubbles:true}));};
  const resize=new ResizeObserver(()=>schedule());
  const observed=new Set<HTMLElement>();
  function paint(){
@@ -94,7 +109,9 @@ export function installGtkButtonDomPaint(doc:Document):()=>void{
     const [t,,,l]=parsed.core.borderWidths;
     Object.assign(canvas.style,{position:'absolute',left:-(l+offset)+'px',top:-(t+offset)+'px',width:w/scale+'px',height:h/scale+'px',maxWidth:'none',maxHeight:'none',pointerEvents:'none',zIndex:'-1'});
     canvas.width=w;canvas.height=h;canvas.getContext('2d')!.putImageData(new ImageData(rgba,w,h),0,0);
+    buttonRaster.set(node,{width:w,height:h,scale,offset,pixels});
     if(!old)node.prepend(canvas);node.dataset.vgtkButtonRasterized=full?'box':'interior';cache.set(node,{canvas,key});
+    node.dispatchEvent(new Event('vgtk:button-raster',{bubbles:true}));
    }catch{clear(node);}
   }
  }

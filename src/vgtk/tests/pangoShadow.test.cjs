@@ -1,7 +1,14 @@
 const assert=require('node:assert/strict');
 const {test}=require('node:test');
-const {parsePangoTextShadows,rasterizePangoText}=require('../../../.parity/vgtk-tests/theme/paintText.js');
+const {parsePangoTextShadows,rasterizePangoText,constantLinearBackdrop}=require('../../../.parity/vgtk-tests/theme/paintText.js');
 const color=(red,green,blue,alpha=1)=>({red,green,blue,alpha});
+test('only opaque constant linear images supply a solid text backdrop',()=>{
+ assert.deepEqual(constantLinearBackdrop('linear-gradient(rgb(30, 30, 30), rgb(30, 30, 30))'),color(30/255,30/255,30/255));
+ assert.equal(constantLinearBackdrop('linear-gradient(rgb(30, 30, 30), rgb(31, 30, 30))'),undefined);
+ assert.equal(constantLinearBackdrop('linear-gradient(rgba(30, 30, 30, 0.5), rgba(30, 30, 30, 0.5))'),undefined);
+ assert.equal(constantLinearBackdrop('url(image.png)'),undefined);
+ assert.equal(constantLinearBackdrop('repeating-linear-gradient(rgb(30, 30, 30), rgb(30, 30, 30))'),undefined);
+});
 test('GTK no-blur text shadow parser preserves offset and layer order',()=>{
  assert.deepEqual(parsePangoTextShadows('none'),[]);
  assert.deepEqual(parsePangoTextShadows('rgba(255, 255, 255, 0.77) 0px 1px 0px, rgb(0, 0, 0) -0.5px 2px'),[
