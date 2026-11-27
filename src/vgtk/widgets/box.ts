@@ -2,6 +2,7 @@
 // Common layout uses flexbox; exact size allocation beyond natural sizes is pending.
 import { GtkContainer } from './container';
 import {IntegerAlignment} from './integerAlignment';
+import {GtkImage} from './image';
 import type { GtkWidget, WidgetProperties, Orientation } from './widget';
 
 interface Packing { end: boolean; expand: boolean; fill: boolean; padding: number }
@@ -106,6 +107,7 @@ export class GtkBox extends GtkContainer {
 				return align === 'fill' ? (main&&!pack.fill&&homogeneous?'center':'stretch') : align;
 			};
 			style.alignSelf = alignment(vertical && !homogeneous ? 'halign' : 'valign');
+			if(child instanceof GtkImage)child.setBoxCrossFill(!homogeneous&&child.getProperty(vertical?'halign':'valign')==='fill'?(vertical?'width':'height'):undefined);
 			if(homogeneous)style.justifySelf = alignment('halign');
 			else style.justifySelf = child.getProperty<string>('halign') === 'fill' ? 'stretch' : child.getProperty<string>('halign');
 			style.marginInlineStart = child.getProperty<number>('margin-start') + (vertical ? 0 : pack.padding) + 'px';
@@ -136,7 +138,7 @@ export class GtkBox extends GtkContainer {
 	packStart(child: GtkWidget, expand = false, fill = true, padding = 0): void { this.pack(child, false, expand, fill, padding); }
 	packEnd(child: GtkWidget, expand = false, fill = true, padding = 0): void { this.pack(child, true, expand, fill, padding); }
 	override add(child: GtkWidget): void { this.packStart(child); }
-	override remove(child: GtkWidget): void { this.resetExpansion();this.expansionObserver.unobserve(child.element);this.integerAlignment.remove(child.element);for(const id of this.alignSignals.get(child)??[])child.disconnect(id);this.alignSignals.delete(child);super.remove(child); this.packing.delete(child); this.layout(); }
+	override remove(child: GtkWidget): void { if(child instanceof GtkImage)child.setBoxCrossFill();this.resetExpansion();this.expansionObserver.unobserve(child.element);this.integerAlignment.remove(child.element);for(const id of this.alignSignals.get(child)??[])child.disconnect(id);this.alignSignals.delete(child);super.remove(child); this.packing.delete(child); this.layout(); }
 	override dispose():void{cancelAnimationFrame(this.expansionFrame);this.expansionObserver.disconnect();this.element.ownerDocument.removeEventListener('vgtk:theme-changed',this.expansionThemeChanged);this.resetExpansion();this.integerAlignment.dispose();super.dispose();}
 	reorderChild(child: GtkWidget, position: number): void {
 		const index = this.children.indexOf(child);

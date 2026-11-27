@@ -338,3 +338,21 @@ four separators exact; first and last row 2/4/2/4 each. Remaining border,
 corner and shadow raster differences not claimed fixed. Evidence
 .parity/resume-0127/panel-allocation-focus/{comparison-vgtk.json,
 allocation-focus-evidence.json}, raw captures and immutable manifest.
+
+## GtkButton custom child and GtkBox image cross allocation
+
+Native GTK 3.24.49 oracle (both GDK_SCALE 1 and 2): button 102x26,
+custom box (2,2,98,22), image allocation (2,2,16,22), label (20,2,80,22).
+Pass custom GtkBox full gadget allocation; let loaded images fill their
+box cross axis while retaining native-size surface and integer GtkImage
+placement; restore intrinsic dimensions on removal. No panel offsets.
+Browser regression tests cover allocation, paint origin and removal.
+Combined 405/405 Chromium and Firefox, strict TS, protected/leak pass.
+Same real panel four-cell gate as preceding menu commit: image allocation
+(2,2,16,22), overlay (2,5,16,16), 16/32px backing as appropriate, exact
+Applications icon crop 0/0/0/0 vs 165/345/0/345. Full Applications button
+430/1050/433/1050 vs 595/1395/433/1395; non-clock top remainder unchanged
+0/0/0/0 against Garcon-only capture, bottom panel unchanged frozen
+residual 8/8/8/8. Full panel and popup parity not claimed. Oracle and
+build logs in .parity/resume-0127/button-allocation; evidence in
+.parity/resume-0127/panel-allocation-focus/allocation-focus-evidence.json.
