@@ -4,6 +4,7 @@ import type {BootReplResult} from '@nightnetwork/dusk';
 import * as vfs from './fsPromises';
 import {Buffer} from 'buffer';
 import {assetUrl} from './types';
+import {installGuestWispFactory} from './guestNetworkCounters';
 
 type Git = typeof import('isomorphic-git');
 type GitFS = Parameters<Git['init']>[0]['fs'];
@@ -19,11 +20,13 @@ const httpClient = (): Promise<GitHTTP> => {
 		const url = new URL(assetUrl('/dusk/nova/nova_wasm.js'), location.origin).href;
 		const nova = await import(/* @vite-ignore */ url) as {
 			default(): Promise<unknown>;
+			setGuestWebSocketFactory?: (factory:typeof WebSocket)=>void;
 			LibCurl: new () => {
 				set_websocket(value: string): void;
 				fetch(input: string, options: RequestInit): Promise<Response>;
 			};
 		};
+		installGuestWispFactory(nova);
 		await nova.default();
 		const curl = new nova.LibCurl();
 		curl.set_websocket(wispUrl);

@@ -1,3 +1,4 @@
+import { installGuestWispFactory } from './guestNetworkCounters';
 import { nativeKernelFeaturesWanted } from './nativeKernelFeatures';
 // Browser process and filesystem runtime backed by the independently maintained
 // Dusk engine. Each guest JS process runs in its own Web Worker.
@@ -137,7 +138,7 @@ const relayUrl = 'wss://holywisp.fracit.al/';
 // that a host page's bundler of src/dom/embed.ts cannot resolve (docs/EMBED.md)
 let sshLoading: Promise<typeof LunaSshDusk> | undefined;
 const loadSsh = (): Promise<typeof LunaSshDusk> => {
-	sshLoading ??= (import(/* @vite-ignore */ new URL(assetUrl('/dusk/ssh/dusk.mjs'), location.origin).href) as Promise<typeof LunaSshDusk>).catch((error: unknown) => {
+	sshLoading ??= (import(/* @vite-ignore */ new URL(assetUrl('/dusk/ssh/dusk.mjs'), location.origin).href) as Promise<typeof LunaSshDusk & {setGuestWebSocketFactory?: (factory:typeof WebSocket)=>void}>).then(module=>{installGuestWispFactory(module);return module;}).catch((error: unknown) => {
 		sshLoading = undefined;
 		throw error;
 	});
@@ -175,7 +176,9 @@ const makeNetworking = () => ({
 		const nova = (await import(/* @vite-ignore */ url)) as {
 			default: () => Promise<unknown>;
 			LibCurl: new () => unknown;
+			setGuestWebSocketFactory?: (factory:typeof WebSocket)=>void;
 		};
+		installGuestWispFactory(nova);
 		await nova.default();
 		return new nova.LibCurl();
 	},

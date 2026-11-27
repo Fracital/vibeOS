@@ -111,7 +111,7 @@ export class ProcFs {
 	//    commands) that have no process here;
 	//  pageProcesses: [{ pid, name, argv, runtime }] parts of the system that run on
 	//    the page itself, not as programs (the window manager)
-	constructor(kernel, { bootTime = Date.now() - performance.now(), uname, display = null, hostProcesses = null, pageProcesses = [], blockSnapshot = null, kernelCounters = false, browserMemory = null } = {}) {
+	constructor(kernel, { bootTime = Date.now() - performance.now(), uname, display = null, hostProcesses = null, pageProcesses = [], blockSnapshot = null, kernelCounters = false, browserMemory = null, networkSnapshot = null } = {}) {
 		this.kernel = kernel;
 		this.bootTime = bootTime;
 		this.uptimeStart = Math.max(0,Date.now()-bootTime);
@@ -141,6 +141,7 @@ export class ProcFs {
 		this.cpuObserved = false;
 		this.guestCpu=kernelCounters?new GuestCpuAccounting(kernel):null;
 		this.browserMemory=kernelCounters?browserMemory:null;
+		this.networkSnapshot=kernelCounters?networkSnapshot:null;
 		this.guestLoad=kernelCounters?new GuestLoadAverage():null;
 		if(this.guestLoad){
 			this.loadTimer=setInterval(()=>this.sampleLoad(),5000);
@@ -225,6 +226,22 @@ export class ProcFs {
 		return [['/proc', PROC_ROOT], ['/sys', SYS_ROOT]];
 	}
 
+	// The virtual Wisp relay interface counts measured DATA payloads and
+	// frames, not physical NIC/IP packets. Unknown means absent.
+	networkFields(){
+		try{
+			const n=this.networkSnapshot?.();
+			if(n&&['up','down'].includes(n.operstate)&&['rxBytes','txBytes','rxPackets','txPackets'].every(k=>Number.isSafeInteger(n[k])&&n[k]>=0))return n;
+		}catch{}
+		return null;
+	}
+	networkText(){
+		const n=this.networkFields();if(!n)fail(ENOENT);
+		return 'Inter-|   Receive                                                |  Transmit\n'+
+			' face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n'+
+			' wisp0: '+[n.rxBytes,n.rxPackets,0,0,0,0,0,0,n.txBytes,n.txPackets,0,0,0,0,0,0].join(' ')+'\n';
+	}
+
 	// ---- the fixed tree ----
 
 	build() {
@@ -259,6 +276,17 @@ export class ProcFs {
 			class: dir(SYS_ROOT, 'class'),
 			devices: dir(SYS_ROOT, 'devices')
 		};
+		if(this.networkSnapshot){
+			const visible=()=>!!this.networkFields();
+			const net=add(next++,PROC_ROOT,'net','dir',{visible});
+			add(next++,net,'dev','file',{visible,text:()=>this.networkText()});
+			const cls=add(next++,sys.class,'net','dir',{visible});
+			const relay=add(next++,cls,'wisp0','dir',{visible});
+			add(next++,relay,'operstate','file',{visible,text:()=>this.networkFields().operstate+'\n'});
+			const stats=add(next++,relay,'statistics','dir',{visible});
+			for(const [name,key] of [['rx_bytes','rxBytes'],['tx_bytes','txBytes'],['rx_packets','rxPackets'],['tx_packets','txPackets']])
+				add(next++,stats,name,'file',{visible,text:()=>this.networkFields()[key]+'\n'});
+		}
 		// the display vibeOS draws on, as a DRM connector
 		const drm = dir(sys.class, 'drm');
 		// the GPU: the browser's WebGL renderer as a device of the Open
@@ -679,6 +707,10 @@ procs_blocked 0
 		try { this.readPage('stat',path,caller); } catch { return false; }
 		if(field==null||field==='')return true;
 		if(path.startsWith('/proc/self/'))path='/proc/'+caller+path.slice('/proc/self'.length);
+		if(path==='/proc/net/dev')return ['interfaces','wisp0:rx_bytes','wisp0:tx_bytes','wisp0:rx_packets','wisp0:tx_packets'].includes(field);
+		if(path==='/sys/class/net')return field==='interfaces';
+		if(path==='/sys/class/net/wisp0/operstate')return field==='operstate';
+		if(path.startsWith('/sys/class/net/wisp0/statistics/'))return field===path.split('/').pop();
 		if(path==='/proc/cpuinfo')return ['model name','processor','cpu cores'].includes(field);
 		if(path==='/proc/uptime')return field==='uptime'||field==='1';
 		if(path==='/proc/meminfo'&&this.guestCpu){const fields=this.memoryFields();return field==='guest_wasm_memory'?Object.hasOwn(fields,'MemTotal'):Object.hasOwn(fields,field);}

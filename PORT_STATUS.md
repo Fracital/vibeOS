@@ -1808,3 +1808,30 @@ all ten browser invocations passed, production WASM bytes unchanged.
 Initial invocation aborted before headed Firefox because it inherited
 shared DISPLAY; full rerun used private Xvfb. Evidence retained under
 .parity/browser-counters/memory. No factory relink, push or deployment.
+
+### Scoped guest Wisp network provider (2026-11-27)
+
+Opt-in virtual wisp0 counts DATA payload bytes and frames from guest
+Nova and LunaSSH transport constructors, not physical NIC/IP counters.
+TX is accepted by an open WebSocket, not proof of peer receipt. RX is
+received DATA. Other browser sockets, tab resources, emulator traffic,
+control frames and custom transports are excluded. operstate reflects
+whether a measured socket is open. No address, no invented errors or
+other availability. Directory absent without the opt-in installed
+provider. Four measured proc/net/dev availability keys are wisp0:rx_bytes,
+wisp0:rx_packets, wisp0:tx_bytes, wisp0:tx_packets. Corresponding sysfs
+statistics and operstate are provided.
+
+Two focused tests passed. C1/C2/F1/F2 page and C1/F1 worker each ran
+guest dsh curl against a private local Wisp v1 relay: pong, 61 RX bytes,
+92 TX bytes, one frame each, exact relay/procfs agreement; unrelated
+socket increments zero. Git Nova and LunaSSH use the same collector
+boundary; separate real Git and SSH transfers were not exercised.
+Protected stage b82dbb7132e1e064 passed all ten browser invocations,
+default-off RGBA 0/0/0/0, production WASM bytes unchanged. First
+separate vendor-path attempt failed existing leak gate; switched to
+optional constructor injection at original guest-only paths without
+altering protection rules. Two initial browser harnesses returned
+before async transfer completion; corrected to dsh builtin and
+observed-counter wait. Retained failures and final evidence at
+.parity/browser-counters/network. No factory relink, push or deployment.

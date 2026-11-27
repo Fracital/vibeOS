@@ -2,6 +2,7 @@
 // Serve it intact as static assets instead of bundling the workers into Astro.
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { patchDuskCounters } from './patch-dusk-counters.mjs';
 import { join, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PATCH_REVISION, WORLD_CHUNK, patchDuskPath } from './patch-dusk-path.mjs';
@@ -34,8 +35,10 @@ const chunkOf = (name) => {
 	return found[1];
 };
 const pyodideLoader = `export { loadPyodide } from './chunks/${chunkOf('pyodide')}';\nexport { version } from './chunks/${chunkOf('package')}';\n`;
+const counterAssets = patchDuskCounters(readFileSync(join(nova,'nova_wasm.js'),'utf8'),readFileSync(join(ssh,'dist/index.mjs'),'utf8'),readFileSync(join(ssh,'dist/dusk.mjs'),'utf8'));
 const stamp = join(target, '.version');
 const release = [
+	...Object.values(counterAssets).map(text=>createHash('sha256').update(text).digest('hex')),
 	version,
 	sshVersion,
 	PATCH_REVISION,
@@ -59,6 +62,7 @@ if (
 	existsSync(join(target, 'nova/nova_wasm_bg.wasm')) &&
 	existsSync(join(target, 'ssh/lunassh.wasm')) &&
 	existsSync(join(target, 'ssh/dusk.mjs')) &&
+	Object.entries(counterAssets).every(([name,text])=>existsSync(join(target,name))&&readFileSync(join(target,name),'utf8')===text) &&
 	existsSync(join(target, 'chunks', WORLD_CHUNK)) &&
 	createHash('sha256')
 		.update(readFileSync(join(target, 'chunks', WORLD_CHUNK)))
@@ -97,5 +101,6 @@ mkdirSync(join(target, 'ssh'), { recursive: true });
 // dusk.mjs (the ssh command, src/dom/kernel.ts imports it from here) and the client it imports
 for (const name of ['lunassh.wasm', 'wasm_exec.js', 'dusk.mjs', 'index.mjs']) cpSync(join(ssh, 'dist', name), join(target, 'ssh', name));
 if (existsSync(join(ssh, 'LICENSE.md'))) cpSync(join(ssh, 'LICENSE.md'), join(target, 'ssh', 'LICENSE.md'));
+for(const [name,text] of Object.entries(counterAssets))writeFileSync(join(target,name),text);
 writeFileSync(stamp, release);
 console.log('Staged Dusk ' + version + ' worker runtime and Nova networking assets.');

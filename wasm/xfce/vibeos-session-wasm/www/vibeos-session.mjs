@@ -607,6 +607,7 @@ function systemFacts() {
 		bootTime: Math.min(performance.timeOrigin, top.performance.timeOrigin),
 		kernelCounters: counters,
 		browserMemory: memory?()=>memory.snapshot():null,
+		networkSnapshot: counters?()=>nativeHost?.networkSnapshot?.()??null:null,
 		display: ()=>({ width: top.innerWidth, height: top.innerHeight }),
 		blockSnapshot:()=>nativeHost?.blockSnapshot?.(),
 		hostProcesses: nativeHost && typeof nativeHost.processes === 'function' ? ()=>nativeHost.processes() : null,
