@@ -1108,3 +1108,72 @@ Oracle c9ceaa5f399f724792bad92f5d112d599f71154b6b51279e0b26588cc9d2a348
 Reproduce dropin-byte-cursor.test.mjs with the extended native module.
 Strict TS and raw bridge contract pass. This qualifies the directed
 byte cases, not every possible grapheme or malformed sequence.
+
+### Protected browser integration diagnostic (2026-11-27)
+
+The text/renderer composition was built in private scratch:
+renderer 4544707ff3e78b5f7b79ccd6d78f7355c5962270 (includes
+2d5ff365 and the strokePath/fillCircle wiring), with the two raw-cursor
+source files overlaid from d42d7a4d1e784ff5fd5601decbc2655aa9506c47,
+Task Manager ab12d8ae87722a87ece6346412e6f3407d79cba3 and Mousepad
+7df2e860ced78ef287c7486876d9d03fd47b58f1 owner directories. Runtime
+assets were copied from np3 56ff4b6b128a1bfca34aa7fb8d028fa88e1147cb.
+Strict TS, native manifest, protection, immutable address and leak
+checks passed. No owner tree was changed. This is a private source
+composition, not a claim that these independent refs are true-merged.
+
+The worker-kernel candidate (both text backends) hit HTML shell
+fallback before any app was captured. kernel=c had a ready native
+session but only a 1x1 mapped canvas while waiting for shell takeover.
+The user-approved diagnostics explicitly allowed fallback. All measured
+cells have nativeShell=legacy; **full browser parity is blocked**.
+Do not interpret the diagnostic as a passing release gate. Reproduce
+with browser-parity.mjs STAGE OUTPUT ENGINE DPR under a private Xvfb and
+coordinator browser slot; the default requires native takeover and
+exact stable client/frame crops. TEXT_ALLOW_FALLBACK=1 permits
+diagnostic captures but does not pass the exact gate. C1 reference
+was newly captured; C2/F1/F2 reuse frozen owner reference captures,
+with exact source paths and hashes in browser-parity-evidence.json.
+Those controls have differing app/session state and some different
+viewport sizes, not a pinned same-proc fixture. All crops are natural
+size, without rescaling, offset matching or pixel normalization.
+
+C1 same-build WASM vs JS client/frame differences: Thunar 0/0,
+Mousepad 0/5, Task Manager 94/94, Notifyd 0/0. All four client
+dimensions matched. Task Manager control text differed (Processes 0
+vs 9); table/header/body control regions all 0. Mousepad control
+frame residual bbox x585..639 y5..20 (title controls, xfwm owner
+candidate). This does not prove a text/Cairo defect. Notifyd had 11
+DOM fallback markers in both modes, not exact raster qualification.
+
+Owner-region evidence: Thunar frozen divider x170/171 vs candidate
+x320/321, identical across the C1 backends. Thunar/vGTK layout owners:
+toolbar, sidebar, list and statusbar. Mousepad/vGTK notebook/textview
+lower edge; frame residual to xfwm owner. Task Manager/vGTK table
+geometry/state and palette: C2 frozen 667373 #fcfcfc pixels vs JS
+666674 white pixels; C1 table region 20127 frozen differences,
+0 control. Dynamic graph/toolbar differences require identical
+process fixture. Notifyd/vGTK grid and layout/DOM text fallback;
+C1 grid 26158 frozen differences, 0 control. C1 Notifyd frame
+difference above the client is shared; route frame to xfwm owner.
+These are routing classifications, not proof of causes in cells
+without a same-build backend control. Region counts overlap and are
+clipped to the natural client intersection in the evidence JSON.
+
+Final diagnostic matrix (frozen vs JS client/frame RGBA differing pixels;
+* = captured but unsettled; NA = no capture):
+
+| App | C1 | C2 | F1 | F2 |
+| --- | ---: | ---: | ---: | ---: |
+| thunar | 36407/37232 | 125229/128006 | 47832/48669 | 140048/142881 |
+| mousepad | 41/46 | 172/427 | 52/102 | 174/343 |
+| taskmanager | 20359/20359 | 720682/720850 | 20477/20527* | NA |
+| notifyd-config | 42458/43918 | 154770/160610 | 19696/19696 | 75010/75010* |
+
+F2 Task Manager had two timed-out attempts; no pixels reported. F1
+Task Manager and F2 Notifyd are unsettled. Other 13 candidate windows
+are stable. No same-build WASM capture in C2/F1/F2 within the approved
+allocation. Native-shell fallback present in all four JS cells, and
+C1 WASM. The integrated gate remains blocked on shell startup and
+matching application/session state. No browser process is intentionally
+left running.
