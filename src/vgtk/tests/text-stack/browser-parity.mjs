@@ -1,9 +1,7 @@
 // Natural client/frame RGBA comparison, with a same-build WASM control.
 import assert from 'node:assert/strict';
-import {createServer} from 'node:http';
-import {createReadStream,statSync,existsSync,mkdirSync,writeFileSync,readFileSync} from 'node:fs';
-import {resolve,extname} from 'node:path';
-import {once} from 'node:events';
+import {mkdirSync,writeFileSync,readFileSync} from 'node:fs';
+import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 const [stage,out,engine='chromium',scaleArg='1']=process.argv.slice(2),scale=Number(scaleArg),cell=(engine==='chromium'?'C':'F')+scale;
 assert(!/^:10(?:\.|$)/.test(process.env.DISPLAY??''));
@@ -11,22 +9,14 @@ const load=f=>import(pathToFileURL(resolve(stage,f)).href);
 const {launchBrowser,openPage,pause,decodePng}=await load('tooling/cdp-browser.mjs');
 const {startFirefox}=await load('tooling/xfwm-firefox-bidi.mjs');
 const {cropPng,encodePng}=await load('src/vgtk/tests/pixel/diff.mjs');
-const frozen='/home/dev/src/vibeos/.parity/ref-aefc3ef',candidate=resolve(stage,'dist');
-const bad=p=>[4321,9357,4642,4643,4644].includes(p)||(p>=9610&&p<=9626);
-const listen=async s=>{for(;;){s.listen(0,'127.0.0.1');await once(s,'listening');let p=s.address().port;if(!bad(p))return p;await new Promise(r=>s.close(r));}};
-const port=async()=>{const s=createServer(),p=await listen(s);await new Promise(r=>s.close(r));return p;};
-const mime={'.html':'text/html','.mjs':'text/javascript','.js':'text/javascript','.json':'application/json','.wasm':'application/wasm','.css':'text/css','.svg':'image/svg+xml','.png':'image/png','.ttf':'font/ttf','.woff2':'font/woff2','.woff':'font/woff'};
-const serve=async root=>{
- const s=createServer((req,res)=>{let f=resolve(root,'.'+decodeURIComponent(new URL(req.url,'http://localhost').pathname));
- if(f!==root&&!f.startsWith(root+'/'))return res.writeHead(403).end();
- if(existsSync(f)&&statSync(f).isDirectory())f=resolve(f,'index.html');if(!existsSync(f))return res.writeHead(404).end();
- res.writeHead(200,{'Cross-Origin-Opener-Policy':'same-origin','Cross-Origin-Embedder-Policy':'require-corp','Content-Type':mime[extname(f)]||'application/octet-stream','Cache-Control':'no-store'});createReadStream(f).pipe(res);});
- return {s,url:'http://127.0.0.1:'+await listen(s)+'/'};
-};
-const servers=[await serve(frozen),await serve(candidate)];
+// Coordinator assigned HTTP 4690-4692, CDP 9710-9726. No arbitrary ports.
+const debug=Number(process.env.TEXT_CDP_PORT??9710);
+assert(debug>=9710&&debug<=9726);
+const urls=[process.env.TEXT_REFERENCE_URL??'http://127.0.0.1:4690/',process.env.TEXT_CANDIDATE_URL??'http://127.0.0.1:4691/'];
+for(const url of urls)assert([4690,4691,4692].includes(Number(new URL(url).port)));
 mkdirSync(out,{recursive:true});
-const q=JSON.stringify,session='document.querySelector("iframe.vo-native-session-frame")?.contentWindow.vibeosSession',width=1024,height=768;
-const report={cell,scale,engine,diagnosticFallback:process.env.TEXT_ALLOW_FALLBACK==='1',kernel:process.env.TEXT_KERNEL??'c',provenance:readFileSync(resolve(stage,'provenance.txt'),'utf8'),results:{},comparisons:{},errors:[]};
+const q=JSON.stringify,session='document.querySelector("iframe.vo-native-session-frame")?.contentWindow.vibeosSession',width=1280,height=800;
+const report={cell,scale,engine,viewport:[width,height],kernel:'worker',provenance:readFileSync(resolve(stage,'.parity/text-regate/provenance.txt'),'utf8'),results:{},comparisons:{},errors:[]};
 const record=()=>writeFileSync(resolve(out,cell+'.json'),JSON.stringify(report,null,2)+'\n');
 const apps=[['thunar','thunar','Thunar|user'],['mousepad','mousepad','Mousepad'],['taskmanager','xfce4-taskmanager','Task Manager'],['notifyd-config','xfce4-notifyd-config','Notifications']];
 const compare=(a,b)=>{
@@ -37,7 +27,7 @@ const compare=(a,b)=>{
  return {sizeMatch,reference:[a.width,a.height],candidate:[b.width,b.height],overlapPixels:w*h,diff,nonoverlap:a.width*a.height+b.width*b.height-2*w*h,bbox:diff?[minX,minY,maxX+1,maxY+1]:null,exact:sizeMatch&&!diff};
 };
 async function browser(){
- const debug=await port();
+
  if(engine==='chromium'){
   const b=await launchBrowser(debug,'text-stack-integrated'),p=await openPage(b.endpoint,{width,height});
   await p.send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:scale,mobile:false});
@@ -51,10 +41,10 @@ async function browser(){
 }
 async function poll(label,fn,ms=45000){let last;const end=Date.now()+ms;do{try{last=await fn();if(last)return last;}catch(e){last=String(e);}await pause(150);}while(Date.now()<end);throw Error(label+': '+q(last));}
 const pics={};
-if(process.env.TEXT_REUSE_REF==='1'||process.env.TEXT_REUSE_JS==='1'){
+if(process.env.TEXT_REUSE_REF==='1'||process.env.TEXT_REUSE_JS==='1'||process.env.TEXT_REUSE_WASM==='1'){
  const old=JSON.parse(readFileSync(resolve(out,cell+'.json')));
  assert.equal(old.cell,cell);
- for(const mode of ['reference','js'].filter(m=>process.env[m==='reference'?'TEXT_REUSE_REF':'TEXT_REUSE_JS']==='1')){
+ for(const mode of ['reference','js','wasm'].filter(m=>process.env[m==='reference'?'TEXT_REUSE_REF':m==='js'?'TEXT_REUSE_JS':'TEXT_REUSE_WASM']==='1')){
   report.results[mode]=old.results[mode];pics[mode]={};
   for(const [app] of apps){
    if(!report.results[mode]?.[app]?.state)continue;
@@ -63,21 +53,42 @@ if(process.env.TEXT_REUSE_REF==='1'||process.env.TEXT_REUSE_JS==='1'){
  }
 }
 for(const mode of (process.env.TEXT_MODES??'reference,js,wasm').split(',')){
- let b,p;report.results[mode]??={};pics[mode]??={};const native=mode!=='reference';
+ let b,p;report.results[mode]??={};pics[mode]??={};const native=mode==='js'||mode==='wasm'||mode==='default';
  try{
   b=await browser();p=b.p;
   const call=body=>p.eval('(async()=>{const s='+session+';if(!s)return null;'+body+'})()');
-  const suffix=native?'?kernel='+ (process.env.TEXT_KERNEL??'c') +'&native-thunar=1&native-mousepad=1&native-taskmanager=1&native-notifyd-config=1&vgtk-text='+mode:'';
-  await p.goto(servers[native?1:0].url+suffix);
+  const suffix=native?'?kernel=worker&native-thunar=1&native-mousepad=1&native-taskmanager=1&native-notifyd-config=1'+(mode==='default'?'':'&vgtk-text='+mode):'';
+  await p.goto(urls[mode==='reference'||mode==='off-reference'?0:1]+suffix);
+  if(engine==='firefox')await p.eval('(()=>{window.dispatchEvent(new Event("resize"));return true})()');
   await poll('desktop boot',()=>p.eval('document.querySelector("#vibeos-root")?.dataset.booted==="true"'),90000);
   await p.eval('document.querySelector(".vo-welcome .vo-welcome-button.vo-welcome-primary")?.click()');
   await poll('loader removed',()=>p.eval('!document.querySelector("#vo-loader")'),90000);
-  if(process.env.TEXT_ALLOW_FALLBACK!=='1')await poll('native shell takeover',()=>p.eval('document.querySelector("#vibeos-root")?.dataset.nativeShell==="native"'),120000);
+  await poll('native shell takeover',()=>p.eval('document.querySelector("#vibeos-root")?.dataset.nativeShell==="native"'),120000);
   report.results[mode].shell=await p.eval('document.querySelector("#vibeos-root")?.dataset.nativeShell');record();
   await poll('session ready',()=>call('await s.ready;return !!window.vibeosGtkWm?.sessions().length;'),90000);
   assert.deepEqual(await p.eval('[innerWidth,innerHeight,devicePixelRatio]'),[width,height,scale]);
+  const proof=await call('return {worker:s.lines.some(l=>l.includes("process kernel runs in its own Worker")),url:document.querySelector("iframe.vo-native-session-frame").contentWindow.location.href,ports:'+q(apps.map(a=>a[1]))+'.map(p=>[p,!!s.replacesNative?.(p)]),canvases:[...document.querySelectorAll("canvas[data-gtk-shell]")].map(c=>({kind:c.dataset.gtkShell,w:c.width,h:c.height,rect:[c.getBoundingClientRect().width,c.getBoundingClientRect().height]}))};');
+  report.results[mode].proof=proof;record();
+  if(native){assert(proof.worker,'actual Worker absent');assert(proof.ports.every(x=>x[1]),'native descriptor absent');assert.equal(new URL(proof.url).searchParams.get('vgtk-text'),mode==='default'?null:mode);}
+  assert(proof.canvases.some(c=>c.kind==='desktop'&&c.rect[0]===width&&c.rect[1]===height),'native desktop size');
+  assert.equal(proof.canvases.filter(c=>c.kind==='panel').length,2,'both panels mapped');
+  for(const c of proof.canvases){assert(c.w>1&&c.h>1,'invalid shell backing');assert.deepEqual([c.w,c.h],c.rect.map(v=>Math.round(v*scale)),'shell backing size');}
+  if(mode.startsWith('off-')){
+   // Match the existing default-off root gate: natural Broadway desktop
+   // RGBA, not the wall-clock-dependent panel/viewport screenshot.
+   const snapshot=()=>p.eval(`(async()=>{const c=document.querySelector('canvas[data-gtk-shell="desktop"]');const out=document.createElement('canvas');out.width=c.width;out.height=c.height;const ctx=out.getContext('2d');if(c.vibeosSnapshot){const b=await c.vibeosSnapshot(c.width,c.height);if(!b)throw Error("no snapshot");ctx.drawImage(b,0,0);b.close();}else ctx.drawImage(c,0,0);return out.toDataURL('image/png').split(',')[1];})()`);
+   await pause(1400);
+   let shot,last=null,stable=false;
+   for(let i=0;i<10;i++){shot=Buffer.from(await snapshot(),'base64');const im=decodePng(shot);if(last&&Buffer.compare(im.data,last)===0){stable=true;break;}last=im.data;await pause(200);}
+   const image=decodePng(shot);pics[mode].desktop=image;report.results[mode].stable=stable;report.results[mode].rootSize=[image.width,image.height];writeFileSync(resolve(out,cell+'-'+mode+'-desktop.png'),shot);record();continue;
+  }
   const conf=await call('const result=[];for(const [c,k,t,v] of [["xsettings","Vibeos/RenderAtScreenResolution","bool","true"],["xsettings","Gtk/CursorBlink","bool","false"],["thunar","default-view","string","ThunarDetailsView"],["thunar","last-view","string","ThunarDetailsView"]]){const p="/"+k,r=await s.xfconfQuery(["-c",c,"-p",p]);result.push(await s.xfconfQuery(["-c",c,"-p",p,...(r.code===0?[]:["-n","-t",t]),"-s",v]));}return result;');
   assert(conf?.every(x=>x.code===0),'xfconf configuration');report.results[mode].config=conf;
+  if(process.env.TEXT_TASK_REFRESH){
+   const rate=Number(process.env.TEXT_TASK_REFRESH);assert([500,750,1000,2000,5000,10000].includes(rate),'supported Task Manager refresh');
+   const refresh=await call('const p="/interface/refresh-rate",c="xfce4-taskmanager",r=await s.xfconfQuery(["-c",c,"-p",p]);return s.xfconfQuery(["-c",c,"-p",p,...(r.code===0?[]:["-n","-t","uint"]),"-s",'+q(String(rate))+']);');
+   assert.equal(refresh.code,0);report.results[mode].taskRefresh=rate;
+  }
   await pause(500);
   for(const [app,program,title] of [apps[3],apps[0],apps[1],apps[2]]){
    if(process.env.TEXT_APPS&&!process.env.TEXT_APPS.split(',').includes(app))continue;
@@ -89,11 +100,21 @@ for(const mode of (process.env.TEXT_MODES??'reference,js,wasm').split(',')){
     assert(row.launch,'launch returned '+q(row.launch));console.log(cell,mode,app,'launched');record();
     const find='(()=>{const ws=[...document.querySelectorAll(".vo-window")].filter(w=>!w.hidden&&w.getClientRects().length);const w=ws.findLast(w=>'+(native?'w.querySelector('+q('[data-native-port="'+app+'"]')+')':'new RegExp('+q(title)+',"i").test(w.querySelector(".vo-window-title")?.textContent??"")&&w.querySelector(".vo-gtk-holder canvas")')+');if(!w)return null;const c=w.querySelector('+q(native?'[data-native-port="'+app+'"]':'.vo-gtk-holder canvas')+');if(!c)return null;const b=e=>{const r=e.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height}};const f=b(w),client=b(c);if(client.width<100||client.height<100)return null;const labels=[...c.querySelectorAll("[data-vgtk-pango-paint]")];return {frame:f,client,title:w.querySelector(".vo-window-title")?.textContent,id:w.dataset.windowId,active:w.classList.contains("vo-active"),wasm:c instanceof HTMLCanvasElement,backing:c instanceof HTMLCanvasElement?[c.width,c.height]:null,focus:document.hasFocus(),paint:labels.reduce((m,e)=>(m[e.dataset.vgtkPangoPaint]=(m[e.dataset.vgtkPangoPaint]??0)+1,m),{}),regions:[...c.querySelectorAll(".g-menubar,.g-toolbar,.g-treeview,.g-treeview thead,.g-treeview tbody,.g-statusbar,.g-textview,.g-notebook,#general")].filter(e=>e.getClientRects().length).map(e=>({cls:e.className?.baseVal??e.className,tag:e.tagName,...b(e)})),text:c.innerText?.slice(0,4000)};})()';
     let state=await poll(app+' window',()=>p.eval(find),45000);
+    // A stable empty sidebar or unresolved MIME description is not a
+    // settled list model. This is a readiness condition, not pixel masking.
+    if(native&&app==='thunar'){
+     const ready=()=>p.eval(find).then(s=>s?.text?.includes('Places')&&s.text.includes('File System')&&s.text.includes('Folder')&&!s.text.includes('inode/directory')?s:null);
+     state=await poll('Thunar populated sidebar and MIME model',ready,60000);
+    }
+    if(native&&app==='taskmanager'){
+     const ready=()=>p.eval(find).then(s=>s?.text?.includes('xfce4-taskmanager')&&s.text.includes('xfconfd')&&s.text.includes('xfdesktop')&&s.text.includes('xfce4-panel')&&/Processes:\s*[1-9]/.test(s.text)?s:null);
+     state=await poll('Task Manager populated process table',ready,60000);
+    }
     console.log(cell,mode,app,'found',q(state.client));assert.equal(state.wasm,!native);
     if(state.backing)assert.deepEqual(state.backing,[Math.round(state.client.width*scale),Math.round(state.client.height*scale)]);
     await p.click(state.frame.x+state.frame.width/2,state.frame.y+15);await pause(800);
     let shot,last=null,stable=false;
-    for(let i=0;i<(app==='taskmanager'?3:5);i++){
+    for(let i=0;i<10;i++){
      state=await p.eval(find);shot=await p.screenshot();
      const frame=cropPng(shot,state.frame,scale);
      if(last&&Buffer.compare(frame.data,last)===0&&state.active&&state.focus){stable=true;break;}
@@ -122,12 +143,13 @@ for(const [app] of apps){
   const j=pics.js[app].client,f=pics.reference[app].client,k=pics.wasm?.[app]?.client;
   a.regions=rs.regions.map(r=>{
    const box={x:Math.round((r.x-rs.client.x)*scale),y:Math.round((r.y-rs.client.y)*scale),width:Math.round(r.width*scale),height:Math.round(r.height*scale)};
-   const sub=(p)=>{if(!p||box.x<0||box.y<0||box.x+box.width>p.width||box.y+box.height>p.height||box.width<=0||box.height<=0)return;const data=Buffer.alloc(box.width*box.height*4);for(let y=0;y<box.height;y++)p.data.copy(data,y*box.width*4,((y+box.y)*p.width+box.x)*4,((y+box.y)*p.width+box.x+box.width)*4);return {width:box.width,height:box.height,data};};
-   return {cls:r.cls,tag:r.tag,box,frozenVsJs:compare(sub(f),sub(j)),wasmVsJs:compare(sub(k),sub(j))};
+   const sub=(p)=>{if(!p)return;const x=Math.max(0,box.x),y0=Math.max(0,box.y),w=Math.min(j.width,f.width,k?.width??Infinity,box.x+box.width)-x,h=Math.min(j.height,f.height,k?.height??Infinity,box.y+box.height)-y0;if(w<=0||h<=0)return;const data=Buffer.alloc(w*h*4);for(let y=0;y<h;y++)p.data.copy(data,y*w*4,((y+y0)*p.width+x)*4,((y+y0)*p.width+x+w)*4);return {width:w,height:h,data};};
+   return {cls:r.cls,tag:r.tag,box,frozenVsJs:compare(sub(f),sub(j)),frozenVsWasm:compare(sub(f),sub(k)),wasmVsJs:compare(sub(k),sub(j))};
   });
  }
 }
-report.exactGate=report.results.js?.shell==='native'&&apps.every(([app])=>report.results.js?.[app]?.stable&&report.comparisons[app]?.client?.frozenVsJs?.exact&&report.comparisons[app]?.frame?.frozenVsJs?.exact)&&!report.errors.length;
-record();console.log(cell,JSON.stringify(report.comparisons));
-for(const {s} of servers){s.closeAllConnections();s.close();}
-if(!report.exactGate)process.exitCode=1;
+report.exactGate=['js','wasm'].every(m=>report.results[m]?.shell==='native'&&report.results[m]?.proof?.worker)&&apps.every(([app])=>['reference','js','wasm'].every(m=>report.results[m]?.[app]?.stable)&&['client','frame'].every(k=>['frozenVsJs','frozenVsWasm','wasmVsJs'].every(c=>report.comparisons[app]?.[k]?.[c]?.exact)))&&!report.errors.length;
+report.defaultOff=compare(pics['off-reference']?.desktop,pics['off-candidate']?.desktop);
+if(report.defaultOff)report.defaultOff.stable=!!report.results['off-reference']?.stable&&!!report.results['off-candidate']?.stable;
+record();console.log(cell,JSON.stringify({comparisons:report.comparisons,defaultOff:report.defaultOff}));
+if(!report.exactGate&&!(report.defaultOff?.exact&&report.defaultOff.stable))process.exitCode=1;
