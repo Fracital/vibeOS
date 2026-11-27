@@ -6,7 +6,7 @@ import {FcFontSet,type FontSource,type ConfigSource} from './fontconfig/fontSet.
 import {PangoFontMap} from './pango/font.js';
 import {PangoLayout,pixelMetrics} from './pango/layout.js';
 import {PangoGlyphPainter,type PangoGlyphCompositor} from './pango/draw.js';
-import {cursorPositions,moveCursorVisually} from './pango/cursor.js';
+import {cursorPositions,moveCursorVisually,indexToPosition,xyToIndex} from './pango/cursor.js';
 import {decodePangoBytes} from './pango/ignorables.js';
 import type {PangoLayoutOptions} from './pango/layoutOptions.js';
 import {TsTextFontTree} from './pango/fontTree.js';
@@ -23,7 +23,7 @@ export interface TsTextModuleOptions {
 }
 type Entry={layout:PangoLayout;ready:boolean;extra?:PangoLayoutOptions;lastOptions?:PangoLayoutOptions;byteMap?:ReturnType<typeof decodePangoBytes>};
 type Block={address:number;size:number};
-const bridgeEntries=new Set(['vgtk_text_font_map','vgtk_text_font_map_free','vgtk_text_new','vgtk_text_free','vgtk_text_font_metrics','vgtk_text_context_metrics','vgtk_text_layout','vgtk_text_layout_units','vgtk_text_cursor','vgtk_text_move_cursor','vgtk_text_set_layout_options','vgtk_text_layout_bytes','vgtk_text_draw']);
+const bridgeEntries=new Set(['vgtk_text_font_map','vgtk_text_font_map_free','vgtk_text_new','vgtk_text_free','vgtk_text_font_metrics','vgtk_text_context_metrics','vgtk_text_layout','vgtk_text_layout_units','vgtk_text_cursor','vgtk_text_move_cursor','vgtk_text_set_layout_options','vgtk_text_layout_bytes','vgtk_text_index_to_pos','vgtk_text_xy_to_index','vgtk_text_draw']);
 const limit=0x7ffffff8;
 const align=(bytes:number)=>Math.ceil(bytes/8)*8;
 const n=(v:number|string)=>Number(v);
@@ -54,6 +54,8 @@ export class TsTextRasterizerModule implements TextRasterizerModule {
  readonly _vgtk_text_move_cursor=true;
  readonly _vgtk_text_set_layout_options=true;
  readonly _vgtk_text_layout_bytes=true;
+ readonly _vgtk_text_index_to_pos=true;
+ readonly _vgtk_text_xy_to_index=true;
  constructor(private readonly options:TsTextModuleOptions){
   this.painter=new PangoGlyphPainter(options.compositor);
  }
@@ -164,6 +166,19 @@ export class TsTextRasterizerModule implements TextRasterizerModule {
     }
     entry.lastOptions=opts;entry.ready=true;
     return this.write(out,metrics(name==='vgtk_text_layout'?pixelMetrics(value):value));
+   }
+   case 'vgtk_text_index_to_pos':{
+    if(!entry.ready||!this.valid(n(args[2]),16))return 0;
+    const index=entry.byteMap?entry.byteMap.internal[entry.byteMap.external.indexOf(n(args[1]))]:n(args[1]);
+    const position=indexToPosition(entry.layout,index);
+    return position?this.write(n(args[2]),rect(position)):0;
+   }
+   case 'vgtk_text_xy_to_index':{
+    if(!entry.ready||!this.valid(n(args[3]),12))return 0;
+    const hit=xyToIndex(entry.layout,n(args[1]),n(args[2]));
+    if(!hit)return 0;
+    const index=entry.byteMap?entry.byteMap.external[entry.byteMap.internal.indexOf(hit.index)]:hit.index;
+    return this.write(n(args[3]),[Number(hit.inside),index,hit.trailing]);
    }
    case 'vgtk_text_cursor':{
     if(!entry.ready||!this.valid(n(args[2]),32))return 0;

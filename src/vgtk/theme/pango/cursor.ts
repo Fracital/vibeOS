@@ -151,3 +151,53 @@ export function moveCursorVisually(layout:PangoLayout,strong:boolean,index:numbe
  }
  return {index:next,trailing:tail};
 }
+
+// pango_layout_index_to_pos: leading/trailing edges, run logical y and height.
+export function indexToPosition(layout:PangoLayout,index:number):TextRectangle|undefined{
+ const {chars,length}=cursorCharacters(layout.text);
+ if(!Number.isInteger(index)||index<0||index>length||index!==length&&!chars.some(c=>c.byte===index))return;
+ const line=[...layout.lines].reverse().find(l=>l.start<=index);if(!line)return;
+ index=Math.min(index,line.start+line.length);
+ const run=runAt(line,index),logical=run?.logical;
+ const x=indexToX(line,index,false,chars);
+ return {x:line.logical.x+x,y:logical?line.baseline+logical.y:line.logical.y,
+  width:run?indexToX(line,index,true,chars)-x:0,height:logical?.height??line.logical.height};
+}
+export interface HitPosition extends VisualCursor {inside:boolean}
+// pango_layout_xy_to_index, pango_layout_line_x_to_index, glyphstring x_to_index.
+export function xyToIndex(layout:PangoLayout,x:number,y:number):HitPosition|undefined{
+ const {chars,length}=cursorCharacters(layout.text),lines=layout.lines;
+ if(!lines.length)return;
+ let i=lines.findIndex((l,i)=>y<l.logical.y+l.logical.height||i+1<lines.length&&y<Math.trunc((l.logical.y+l.logical.height+lines[i+1].logical.y)/2));
+ if(i<0)i=lines.length-1;
+ const l=lines[i],end=l.start+l.length,insideY=y>=lines[0].logical.y&&y<lines.at(-1)!.logical.y+lines.at(-1)!.logical.height;
+ const boundaries=chars.filter(c=>c.byte>=l.start&&c.byte<end&&c.boundary);
+ if(!boundaries.length)return {inside:false,index:l.start,trailing:0};
+ const last=boundaries.at(-1)!,lastTrailing=chars.filter(c=>c.byte>=last.byte&&c.byte<end).length;
+ const suppress=lines[i+1]?.start===end;
+ x-=l.logical.x;
+ if(x<0)return {inside:false,index:l.direction?last.byte:l.start,trailing:l.direction&&!suppress?lastTrailing:0};
+ if(x>=l.logical.width)return {inside:false,index:l.direction?l.start:last.byte,trailing:!l.direction&&!suppress?lastTrailing:0};
+ let pos=0;
+ for(const r of l.runs){
+  const groups=new Map<number,{left:number;right:number}>();
+  for(const g of r.glyphs){
+   const old=groups.get(g.cluster);if(old)old.right=pos+g.width;else groups.set(g.cluster,{left:pos,right:pos+g.width});
+   pos+=g.width;
+  }
+  const starts=[...groups.keys()].sort((a,b)=>a-b);
+  for(const [j,start] of starts.entries()){
+   const {left,right}=groups.get(start)!;
+   if(x<left||x>=right)continue;
+   const clusterChars=chars.filter(c=>c.byte>=start&&c.byte<(starts[j+1]??r.start+r.length));
+   if(!clusterChars.length)continue;
+   const rtl=!!(r.level&1),cp=(rtl?right-x:x-left)*clusterChars.length/(right-left);
+   const at=Math.min(clusterChars.length-1,Math.max(0,rtl?Math.ceil(cp)-1:Math.floor(cp)));
+   const trailing=rtl?(clusterChars.length-cp)%1<.5:cp%1>=.5;
+   const char=clusterChars[at],a=[...boundaries].reverse().find(c=>c.byte<=char.byte)??boundaries[0],b=boundaries.find(c=>c.byte>char.byte)?.byte??end;
+   const count=chars.filter(c=>c.byte>=a.byte&&c.byte<b).length,offset=chars.filter(c=>c.byte>=a.byte&&c.byte<char.byte).length;
+   return {inside:insideY,index:a.byte,trailing:suppress&&b===end||offset+Number(trailing)<=Math.trunc(count/2)?0:count};
+  }
+ }
+ return {inside:false,index:last.byte,trailing:lastTrailing};
+}

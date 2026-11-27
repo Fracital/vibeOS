@@ -1091,3 +1091,20 @@ ignorable shaping interactions, malformed-byte cursor operations or
 foreign fonts. No new browser run. Earlier retained-session error was
 cleared by coordinator restart; the prepared patch passed without
 implementation changes.
+
+### Raw-byte cursor oracle
+
+Added index_to_pos and xy_to_index raw bridge operations, using
+the original byte boundaries and grapheme rectangles, including
+outside hits and trailing counts. All eleven item-10 raw byte
+cases, including valid controls and embedded NUL, were compared
+at every character boundary and end, all valid trailing counts
+in each movement direction and strong/weak mode, and device-pixel
+hit grid plus edges/midpoints +/- one Pango unit, with five y values.
+1x: index 33/33, move 316/316, xy 2125/2125, draw 11/11.
+2x: index 33/33, move 316/316, xy 3525/3525, draw 11/11.
+Oracle c9ceaa5f399f724792bad92f5d112d599f71154b6b51279e0b26588cc9d2a348
+(test-only native exports rebuilt with pinned archives).
+Reproduce dropin-byte-cursor.test.mjs with the extended native module.
+Strict TS and raw bridge contract pass. This qualifies the directed
+byte cases, not every possible grapheme or malformed sequence.

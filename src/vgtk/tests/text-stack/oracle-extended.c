@@ -82,3 +82,13 @@ EMSCRIPTEN_KEEPALIVE int vgtk_test_raw_bytes(VgtkText *text, const char *bytes,i
  out[8]=pango_layout_get_baseline(text->layout);out[9]=pango_layout_get_unknown_glyphs_count(text->layout);
  return 1;
 }
+EMSCRIPTEN_KEEPALIVE int vgtk_test_index_to_pos(VgtkText *text,int index,int *out) {
+ PangoRectangle r;
+ pango_layout_index_to_pos(text->layout,index,&r);
+ out[0]=r.x;out[1]=r.y;out[2]=r.width;out[3]=r.height;
+ return 1;
+}
+EMSCRIPTEN_KEEPALIVE int vgtk_test_xy_to_index(VgtkText *text,int x,int y,int *out) {
+ out[0]=pango_layout_xy_to_index(text->layout,x,y,out+1,out+2);
+ return 1;
+}
