@@ -137,7 +137,9 @@ export class ThunarStandardView extends GObject implements ThunarNavigator {
 		if(name==='selected-files'){this.setSelectedFiles(value as string[]);return}
 		super.setProperty(name,value);
 	}
+	private directoryRetention?:()=>void;
 	private disconnectDirectory():void {
+		this.directoryRetention?.();this.directoryRetention=undefined;
 		for(const id of this.dirSignals)this.currentDirectory?.disconnect(id);
 		this.dirSignals=[];
 		if(this.folder){
@@ -166,6 +168,7 @@ export class ThunarStandardView extends GObject implements ThunarNavigator {
 		this.selectedFiles=[];
 		this.currentDirectory=directory;this.freeBytes=undefined;this.refreshFreeSpace();
 		if(!directory){this.setLoading(false);this.notify('current-directory');this.publish();return}
+		this.directoryRetention=this.services.files.retain(directory);
 		this.dirSignals=[
 			directory.connect('destroy',()=>{void this.loadFallbackDirectory(directory).catch(this.services.error)}),
 			directory.connect('changed',()=>{this.notify('display-name');this.notify('full-parsed-path');this.publish()}),
@@ -464,7 +467,7 @@ export async function createStandardViewSession(context:WorkerContext,shared?:St
 		homeUri:localLocation(home).uri,
 		parseName:uri=>{try{return fileLocation(uri).path??uri}catch{return uri}},
 		cachedFileIcon:async(uri,size,scale)=>{
-			const file=files.cacheLookup(fileLocation(uri));return file?metadata.icon(file,size,scale):undefined;
+			const file=files.cacheLookupRetained(fileLocation(uri));return file?metadata.icon(file,size,scale):undefined;
 		},
 		lookupIcon:async(name,size,scale)=>(await services.icons.lookup(name,size,scale))?.url,
 	};

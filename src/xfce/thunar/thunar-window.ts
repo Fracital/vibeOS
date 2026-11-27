@@ -166,7 +166,8 @@ export async function createThunarWindowWorker(context:WorkerContext):Promise<Wo
 		}));
 		const directory=view?.getCurrentDirectory()??null,locationIcon=directory?await metadata.icon(directory,16,scale()).catch(()=>undefined):undefined;
 		const locationStyle=prefs.getProperty<string>('last-location-bar');
-		const locationButtons=locationStyle==='ThunarLocationButtons'?await pathButtons.setCurrentDirectory(directory,visiblePathButtons):[];
+		if(disposed||id!==generation)return;
+		const locationButtons=locationStyle==='ThunarLocationButtons'?await pathButtons.setCurrentDirectory(directory,visiblePathButtons):(pathButtons.clear(),[]);
 		if(disposed||id!==generation)return;
 		const state:WindowSettings={menubar:prefs.getProperty('last-menubar-visible'),statusbar:prefs.getProperty('last-statusbar-visible'),showHidden:prefs.getProperty('last-show-hidden'),separator:prefs.getProperty('last-separator-position'),toolbar:prefs.getProperty('last-toolbar-items'),smallIcons,shortcutIconSize:Number(prefs.getProperty<string>('shortcuts-icon-size').split('_').pop())||24,icons,toolbarIconSurfaces,toolbarIconSymbolic,locationIcon:locationIcon??'',locationStyle,locationButtons};
 		context.send('window-settings',state as unknown as CloneValue);
@@ -377,6 +378,6 @@ export async function createThunarWindowWorker(context:WorkerContext):Promise<Wo
 				}
 			}catch(error){context.send('error',error instanceof Error?error.message:String(error))}
 		},
-		dispose(){disposed=true;generation++;job?.abort();conflict?.resolve('cancel');conflict=undefined;createRequest=undefined;patternRequest=undefined;clearRenameRequest();stopClipboard?.();stopIcons();stopScale();shortcuts.dispose();for(const id of [...prefSignals,...tabPrefSignals])prefs.disconnect(id);tabs.dispose();resources.dispose()},
+		dispose(){disposed=true;generation++;job?.abort();conflict?.resolve('cancel');conflict=undefined;createRequest=undefined;patternRequest=undefined;clearRenameRequest();stopClipboard?.();stopIcons();stopScale();shortcuts.dispose();pathButtons.clear();for(const id of [...prefSignals,...tabPrefSignals])prefs.disconnect(id);tabs.dispose();resources.dispose()},
 	};
 }

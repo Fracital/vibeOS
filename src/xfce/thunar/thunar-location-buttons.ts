@@ -7,6 +7,7 @@ import { ThunarFileCache, type ThunarFile } from './thunar-file';
 export interface LocationButtonRow {uri:string;label:string;iconUrl:string;active:boolean;home:boolean}
 export class ThunarLocationButtonsModel {
 	private files:ThunarFile[]=[];
+	private fileRetentions:(()=>void)[]=[];
 	private current:ThunarFile|null=null;
 	private generation=0;
 	private readonly cache:ThunarFileCache;
@@ -15,6 +16,7 @@ export class ThunarLocationButtonsModel {
 	private desktop:string|null;
 	constructor(cache:ThunarFileCache,home:string,icon:(file:ThunarFile)=>Promise<string>,desktop:string|null=null){this.cache=cache;this.home=home;this.icon=icon;this.desktop=desktop}
 	setDesktop(path:string|null):void{this.desktop=path;}
+	clear():void{this.generation++;for(const release of this.fileRetentions)release();this.fileRetentions=[];this.files=[];this.current=null;}
 	async setCurrentDirectory(directory:ThunarFile|null,visible?:ReadonlySet<string>):Promise<LocationButtonRow[]>{
 		const generation=++this.generation;
 		if(directory!==this.current){
@@ -27,6 +29,9 @@ export class ThunarLocationButtonsModel {
 					file=await this.cache.getParent(file).catch(()=>null);
 				}
 				if(generation!==this.generation)return [];
+				const previous=this.fileRetentions;
+				this.fileRetentions=next.map(file=>this.cache.retain(file));
+				for(const release of previous)release();
 				this.files=next;this.current=directory;
 			}
 		}

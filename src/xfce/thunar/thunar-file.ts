@@ -444,6 +444,7 @@ interface Watch { count: number; stop?: () => void; active: boolean; pending: bo
 export class ThunarFileCache {
 	private readonly cache = new Map<string, WeakRef<ThunarFile>>();
 	private readonly pending = new Map<string, Promise<ThunarFile>>();
+	private readonly retained = new Map<ThunarFile,number>();
 	private readonly watches = new Map<ThunarFile, Watch>();
 	private readonly finalizers = new FinalizationRegistry<string>(key => {
 		if (!this.cache.get(key)?.deref()) this.cache.delete(key);
@@ -699,6 +700,23 @@ export class ThunarFileCache {
 		file.signalDestroy();
 	}
 	cacheLookup(location: FileLocation): ThunarFile | null { return this.cache.get(location.uri)?.deref() ?? null; }
+	// Native GWeakRef stops returning a file at the last g_object_unref.
+	// JS WeakRef collection is nondeterministic; track the model owners for
+	// callers (notably history menus) that require the native live-ref test.
+	retain(file:ThunarFile):()=>void {
+		this.retained.set(file,(this.retained.get(file)??0)+1);
+		let released=false;
+		return ()=>{
+			if(released)return;released=true;
+			const count=this.retained.get(file)??0;
+			if(count<=1)this.retained.delete(file);else this.retained.set(file,count-1);
+		};
+	}
+	cacheLookupRetained(location:FileLocation):ThunarFile|null {
+		const file=this.cacheLookup(location);
+		return file&&this.retained.has(file)?file:null;
+	}
+
 	cachedDisplayName(location: FileLocation): string {
 		const cached=this.cacheLookup(location);
 		if(cached)return cached.getDisplayName();
@@ -712,6 +730,7 @@ export class ThunarFileCache {
 	dispose(): void {
 		for (const [file,watch] of this.watches) this.stopWatch(file,watch);
 		this.cache.clear();
+		this.retained.clear();
 	}
 }
 

@@ -59,3 +59,17 @@ test('folder errors emitted and loading completes without synthetic files',async
 	assert.equal(err.message,'read failure');assert.equal(folder.getLoading(),false);assert.equal(folder.getFiles().size,0);
 	folder.dispose();f.files.dispose();
 });
+test('history cache uses logical file references, not GC timing',async()=>{
+	const f=await fixture(),folders=new ThunarFolderCache(f.fs,f.files);
+	const child=await f.files.getForUri('/home/b'),location={path:child.path,uri:child.uri};
+	assert.equal(f.files.cacheLookup(location),child);
+	assert.equal(f.files.cacheLookupRetained(location),null);
+	const a=folders.getForFile(f.directory),b=folders.getForFile(f.directory);
+	await next();assert.equal(f.files.cacheLookupRetained(location),child);
+	const bookmark=f.files.retain(child);
+	a.release();assert.equal(f.files.cacheLookupRetained(location),child);
+	b.release();assert.equal(f.files.cacheLookupRetained(location),child);
+	bookmark();bookmark();assert.equal(f.files.cacheLookupRetained(location),null);
+	assert.equal(f.files.cacheLookup(location),child);
+	folders.dispose();f.files.dispose();
+});
