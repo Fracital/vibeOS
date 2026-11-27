@@ -780,6 +780,11 @@ try {
 	const normalLabel=sizedMenuItem.getChild().element.getBoundingClientRect();
 	const checkLabel=sizedCheck.getChild().element.getBoundingClientRect();
 	assert(normalLabel.left===checkLabel.left,'menu shared toggle allocation');
+	const menuRight=sizedMenuItem.element.getBoundingClientRect().right-parseFloat(getComputedStyle(sizedMenuItem.element).paddingRight)-parseFloat(getComputedStyle(sizedMenuItem.element).borderRightWidth);
+	assert(normalLabel.right===menuRight,'GtkMenu reserves trailing toggle for requisition only, full child allocation');
+	assert(sizedMenuItem.getChild().element.contains(sizedMenuItem.element.querySelector('.g-accelerator')),'GtkAccelLabel paints accelerator inside allocated label');
+	const measuredWidth=sizedMenu.element.getBoundingClientRect().width;sizedMenu.popdown();sizedMenu.popupAtPointer({clientX:20,clientY:20});
+	assert(sizedMenu.element.getBoundingClientRect().width===measuredWidth,'GtkMenu reopening preserves requisition despite child allocation');
 	assert(sizedMenuItem.accelWidth()>=sizedCheck.accelWidth(),'menu accelerator requisition');
 	const accelLabel=sizedMenuItem.getChild();assert(accelLabel instanceof GtkAccelLabel,'ordinary menu labels are GtkAccelLabel');
 	accelLabel.setAccel(0x63,4);assert(accelLabel.getAccel().key===0x63 && sizedMenuItem.element.querySelector('.g-accelerator')?.textContent==='Ctrl+C','manual accel is rendered in menu');
@@ -796,6 +801,7 @@ try {
 	const popupRect=popup.element.getBoundingClientRect(),surfaceRect=popup.element.parentElement.getBoundingClientRect();
 	assert(surfaceRect.x===95&&surfaceRect.y===96&&surfaceRect.width===popupRect.width+12&&surfaceRect.height===popupRect.height+12&&popupRect.x===101&&popupRect.y===101,'popup CSD surface shadow extent and one-pixel pointer anchor');
 	assert(imgItem.toggleWidth()===21&&imgItem.getChild().element.getBoundingClientRect().x===textItem.getChild().element.getBoundingClientRect().x,'GtkImageMenuItem toggle spacing reserves matching columns');
+	assert(imgItem.getChild().element.getBoundingClientRect().right===imgItem.element.getBoundingClientRect().right-6,'GtkImageMenuItem label uses entire post-toggle allocation');
 	popup.popdown();popup.popupAtPointer({clientX:0,clientY:100});
 	const edgeBody=popup.element.getBoundingClientRect(),edgeSurface=popup.element.parentElement.getBoundingClientRect();
 	assert(edgeBody.x===1&&edgeSurface.x===-5,'popup near left edge clamps visible content rather than decoration');

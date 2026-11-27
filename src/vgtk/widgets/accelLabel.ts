@@ -57,7 +57,11 @@ export class GtkAccelLabel extends GtkLabel{
   const label=this.element.firstElementChild as HTMLElement|undefined;
   const fit=!!this.host||this.element.clientWidth>=(label?.getBoundingClientRect().width??0)+this.getAccelWidth();
   this.accelNode.style.visibility=text&&fit?'':'hidden';
-  if(!this.host&&label)this.accelNode.style.top=Math.max(0,Math.trunc(label.getBoundingClientRect().top-this.element.getBoundingClientRect().top))+'px';
+  if(!this.host&&label){
+   const l=measurePangoText(this.getProperty<string>('label'),{singleParagraph:true},label);
+   const a=text?measurePangoText(text,{singleParagraph:true},this.accelNode):undefined;
+   this.accelNode.style.top=Math.trunc(label.getBoundingClientRect().top-this.element.getBoundingClientRect().top)+(l&&a?Math.round((l.baseline-a.baseline)/1024):0)+'px';
+  }
   if(this.host&&label&&text&&this.element.isConnected){
    const l=measurePangoText(this.getProperty<string>('label'),{singleParagraph:true},label);
    const a=measurePangoText(text,{singleParagraph:true},this.accelNode);

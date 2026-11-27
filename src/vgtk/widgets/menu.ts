@@ -96,7 +96,13 @@ export class GtkMenu extends GtkContainer {
 		this.element.style.width='max-content';
 		this.element.style.maxWidth='calc(100vw - 2px)';
 		refreshPangoNaturalSize(this.element);
-		this.allocateColumns();
+		const items=this.measureColumns();
+		// gtk_menu_get_preferred_width reserves two toggle columns, but
+		// gtk_menu_item_allocate subtracts only the leading toggle and any
+		// real submenu arrow. Keep that measured menu width while allocating
+		// the full remaining child rectangle (including accelerator space).
+		this.element.style.width=getComputedStyle(this.element).width;
+		for(const item of items)item.allocateChild();
 		const rect = this.element.getBoundingClientRect();
 		const [ax, ay] = anchor(new DOMRect(0, 0, rect.width, rect.height), menuAnchor);
 		const view = document.defaultView!,surface=this.surface??this.element;
@@ -114,7 +120,7 @@ export class GtkMenu extends GtkContainer {
 	// indicator and accelerator requisitions, with a matching trailing
 	// indicator allowance. Query the theme's real check gadget when none
 	// of the items has one (ordinary menus reserve toggle size).
-	private allocateColumns():void{
+	private measureColumns():GtkMenuItem[]{
 		const items=this.children.filter((child):child is GtkMenuItem=>child instanceof GtkMenuItem&&child.getProperty('visible'));
 		let toggle=Math.max(0,...items.map(item=>item.toggleWidth()));
 		if(toggle===0&&this.getProperty('reserve-toggle-size')){
@@ -127,6 +133,7 @@ export class GtkMenu extends GtkContainer {
 		}
 		const accel=Math.max(0,...items.map(item=>item.accelWidth()));
 		for(const item of items)item.allocateColumns(toggle,accel);
+		return items;
 	}
 	private containsPopup(node: Node): boolean { return this.element.contains(node) || Boolean(this.submenu?.containsPopup(node)); }
 	popupAtPointer(event: {clientX: number; clientY: number;target?:EventTarget|null},owner?:GtkWidget): void {
@@ -236,6 +243,16 @@ export class GtkMenuItem extends GtkBin {
 		this.trailing.style.width=toggle+'px';
 		this.accelerator.style.boxSizing='border-box';
 		this.accelerator.style.minWidth=accel+'px';
+	}
+	allocateChild():void{
+		this.trailing.style.width='0px';
+		const child=this.getChild();
+		if(child instanceof GtkAccelLabel){
+			// gtk_accel_label_draw places its own accelerator within the
+			// allocated label, at the trailing edge, not a sibling column.
+			child.setAccelHost();
+			this.accelerator.style.minWidth='0px';
+		}
 	}
 
 	protected override propertyChanged(name: string, value: unknown): void {
