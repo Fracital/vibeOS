@@ -1281,3 +1281,36 @@ and stable frames, plus actual Worker and shell backing size; default-off
 is independent. No release activation or push. No confirmed remaining
 Pango raster residual on matched text; owner differences still prevent
 the exact full application gate.
+
+### Backend follow-up 1: Thunar hidden folder state (2026-11-27)
+
+Same accepted protected source cd51b2a8, asset 6c273dc74655011a;
+no production change. Direct s.fs list/stat before launch and around
+status readiness plus after capture establish the actual home contents.
+Natural C1 reproduces 60 pixels with reversed direction from b709b899:
+JS has .fontconfig (13 directories), WASM lacks it (12); all other
+names/types match. F1 both 12, exact. This is the documented legacy
+Fontconfig cache boot race (edaad5ad; Thunar PORT_STATUS), not a
+backend shaping, raster, or status-count implementation difference.
+The status counts the model's getAllFiles(), including hidden folders.
+TEXT_HOME_FIXTURE=1 seeds the actual .fontconfig directory in disposable
+homes before enumeration, not a text override, exclusion or pixel mask.
+Verify actual count, identical list across the readiness interval, and
+unchanged fixture at capture. C1 reuses the naturally matching 13-folder
+JS capture and seeds WASM. C2/F2 both 13, F1 natural 12/12.
+F2 initial JS sidebar/MIME readiness timed out; retry at 120s succeeded.
+Fresh same-build controls, reused independent frozen reference captures.
+All paired client/frame dimensions match, all 8 captures stable.
+
+| Cell | Frozen/JS client/frame | Frozen/WASM client/frame | WASM/JS client/frame |
+| --- | ---: | ---: | ---: |
+| C1 | 2509/3334 | 2509/3334 | 0/0 |
+| C2 | 9757/12535 | 9757/12535 | 0/0 |
+| F1 | 2937/3775 | 2937/3775 | 0/0 |
+| F2 | 10379/13212 | 10379/13212 | 0/0 |
+
+The frozen controls may have a different hidden-folder count; those
+unmasked residuals remain owner diagnostics, not a matched-data
+frozen parity claim. The backend gate is exact 4/4. Provenance, actual
+directory inventories, pixel hashes, natural mismatch and failed
+readiness diagnostic: thunar-backend-evidence.json.

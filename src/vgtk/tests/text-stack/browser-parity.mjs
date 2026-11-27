@@ -95,6 +95,18 @@ for(const mode of (process.env.TEXT_MODES??'reference,js,wasm').split(',')){
    if(process.env.TEXT_SKIP_CAPTURED==='1'&&pics[mode]?.[app])continue;
    const row=report.results[mode][app]={};console.log(cell,mode,app,'start');
    try{
+    const homeState=()=>call('const entries=await s.fs("list","/home/user");return Promise.all(entries.map(async name=>({name,type:(await s.fs("stat","/home/user/"+name)).type})));');
+    if(app==='thunar'&&native){
+     row.homeBefore=await homeState();
+     console.log(cell,mode,'homeBefore',q(row.homeBefore));
+     if(process.env.TEXT_HOME_FIXTURE==='1'){
+      // Match the known fontconfig legacy-cache boot race (edaad5ad).
+      // Seed the real directory in both disposable guest homes before
+      // enumeration, never override the displayed status text.
+      if(!row.homeBefore.some(e=>e.name==='.fontconfig'))await call('return s.fs("mkdir","/home/user/.fontconfig");');
+      row.homeFixture=await homeState();
+     }
+    }
     const argv=program==='thunar'?[program,['','home','user'].join('/')]:[program],env=program==='mousepad'?{XDG_DATA_DIRS:['','home','user','.local','share','vibeos'].join('/')+':'+['','usr','local','share'].join('/')+':'+['','usr','share'].join('/')}:{};
     row.launch=await call(native?'if(!s.replacesNative('+q(program)+'))throw Error("not registered");return Promise.race([s.launchNative('+q(argv)+','+q(env)+'),new Promise(r=>setTimeout(()=>r("launch-pending"),12000))]);':'return s.spawn('+q(argv)+',{env:'+q(env)+',nativeOnly:true}).pid;');
     assert(row.launch,'launch returned '+q(row.launch));console.log(cell,mode,app,'launched');record();
@@ -103,8 +115,17 @@ for(const mode of (process.env.TEXT_MODES??'reference,js,wasm').split(',')){
     // A stable empty sidebar or unresolved MIME description is not a
     // settled list model. This is a readiness condition, not pixel masking.
     if(native&&app==='thunar'){
-     const ready=()=>p.eval(find).then(s=>s?.text?.includes('Places')&&s.text.includes('File System')&&s.text.includes('Folder')&&!s.text.includes('inode/directory')?s:null);
-     state=await poll('Thunar populated sidebar and MIME model',ready,60000);
+     const ready=()=>p.eval(find).then(s=>{row.lastModelText=s?.text;return s?.text?.includes('Places')&&s.text.includes('File System')&&s.text.includes('Folder')&&!s.text.includes('inode/directory')?s:null});
+     state=await poll('Thunar populated sidebar and MIME model',ready,Number(process.env.TEXT_MODEL_TIMEOUT??60000));
+     const snapshots=[];
+     state=await poll('Thunar status agrees with actual guest directory',async()=>{
+      const before=await homeState(),s=await p.eval(find),after=await homeState();
+      const text=s?.text?.match(/(\d+) folders?  \|  Free space:/)?.[1],count=after.filter(e=>e.type==='dir').length;
+      snapshots.push({before,after,status:s?.text?.split('\n').at(-1),count});
+      row.homeSamples=snapshots.slice(-12);record();
+      if(!s||q(before)!==q(after)||Number(text)!==count)return null;
+      return s;
+     },60000);
     }
     if(native&&app==='taskmanager'){
      const ready=()=>p.eval(find).then(s=>s?.text?.includes('xfce4-taskmanager')&&s.text.includes('xfconfd')&&s.text.includes('xfdesktop')&&s.text.includes('xfce4-panel')&&/Processes:\s*[1-9]/.test(s.text)?s:null);
@@ -122,7 +143,15 @@ for(const mode of (process.env.TEXT_MODES??'reference,js,wasm').split(',')){
     }
     assert.deepEqual([shot.readUInt32BE(16),shot.readUInt32BE(20)],[width*scale,height*scale]);
     const client=cropPng(shot,state.client,scale),frame=cropPng(shot,state.frame,scale);
-    Object.assign(row,{state,stable});pics[mode][app]={client,frame};
+    Object.assign(row,{state,stable});
+    if(native&&app==='thunar'){
+     row.homeAfter=await homeState();
+     const count=row.homeAfter.filter(e=>e.type==='dir').length;
+     assert.equal(Number(state.text.match(/(\d+) folders?  \|  Free space:/)?.[1]),count,'captured folder count matches guest fs');
+     if(process.env.TEXT_HOME_FIXTURE==='1')assert.deepEqual(row.homeAfter,row.homeFixture,'directory fixture changed during capture');
+     console.log(cell,mode,'homeAfter',q(row.homeAfter),state.text.split('\n').at(-1));
+    }
+    pics[mode][app]={client,frame};
     for(const [name,img] of Object.entries(pics[mode][app]))writeFileSync(resolve(out,cell+'-'+mode+'-'+app+'-'+name+'.png'),encodePng(img));
     console.log(cell,mode,app,'captured',q({client:state.client,frame:state.frame,stable,paint:state.paint}));
     const close=await p.eval('(()=>{const w=[...document.querySelectorAll(".vo-window")].find(w=>w.dataset.windowId==='+q(state.id)+');const b=w?.querySelector(".vo-window-close,.vo-titlebar-close");const r=b?.getBoundingClientRect();return r&&{x:r.x+r.width/2,y:r.y+r.height/2}})()');

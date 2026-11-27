@@ -1,0 +1,7795 @@
+{
+  "source": "cd51b2a8a2566601a25243e57e8c816ecf715e48",
+  "accepted": "b709b899db81e64f929b61e6f315e394f74d315f",
+  "nativeVersion": "6c273dc74655011a",
+  "reference": "ref-aefc3ef",
+  "viewport": [
+    1280,
+    800
+  ],
+  "naturalC1": {
+    "comparisons": {
+      "client": {
+        "frozenVsJs": {
+          "sizeMatch": true,
+          "reference": [
+            640,
+            480
+          ],
+          "candidate": [
+            640,
+            480
+          ],
+          "overlapPixels": 307200,
+          "diff": 2509,
+          "nonoverlap": 0,
+          "bbox": [
+            0,
+            29,
+            640,
+            480
+          ],
+          "exact": false
+        },
+        "frozenVsWasm": {
+          "sizeMatch": true,
+          "reference": [
+            640,
+            480
+          ],
+          "candidate": [
+            640,
+            480
+          ],
+          "overlapPixels": 307200,
+          "diff": 2569,
+          "nonoverlap": 0,
+          "bbox": [
+            0,
+            29,
+            640,
+            480
+          ],
+          "exact": false
+        },
+        "wasmVsJs": {
+          "sizeMatch": true,
+          "reference": [
+            640,
+            480
+          ],
+          "candidate": [
+            640,
+            480
+          ],
+          "overlapPixels": 307200,
+          "diff": 60,
+          "nonoverlap": 0,
+          "bbox": [
+            193,
+            462,
+            201,
+            472
+          ],
+          "exact": false
+        }
+      },
+      "frame": {
+        "frozenVsJs": {
+          "sizeMatch": true,
+          "reference": [
+            640,
+            510
+          ],
+          "candidate": [
+            640,
+            510
+          ],
+          "overlapPixels": 326400,
+          "diff": 3334,
+          "nonoverlap": 0,
+          "bbox": [
+            0,
+            7,
+            640,
+            510
+          ],
+          "exact": false
+        },
+        "frozenVsWasm": {
+          "sizeMatch": true,
+          "reference": [
+            640,
+            510
+          ],
+          "candidate": [
+            640,
+            510
+          ],
+          "overlapPixels": 326400,
+          "diff": 3394,
+          "nonoverlap": 0,
+          "bbox": [
+            0,
+            7,
+            640,
+            510
+          ],
+          "exact": false
+        },
+        "wasmVsJs": {
+          "sizeMatch": true,
+          "reference": [
+            640,
+            510
+          ],
+          "candidate": [
+            640,
+            510
+          ],
+          "overlapPixels": 326400,
+          "diff": 60,
+          "nonoverlap": 0,
+          "bbox": [
+            193,
+            492,
+            201,
+            502
+          ],
+          "exact": false
+        }
+      },
+      "regions": [
+        {
+          "cls": "g-box horizontal g-menubar",
+          "tag": "DIV",
+          "box": {
+            "x": 0,
+            "y": 0,
+            "width": 640,
+            "height": 25
+          },
+          "frozenVsJs": {
+            "sizeMatch": true,
+            "reference": [
+              640,
+              25
+            ],
+            "candidate": [
+              640,
+              25
+            ],
+            "overlapPixels": 16000,
+            "diff": 0,
+            "nonoverlap": 0,
+            "bbox": null,
+            "exact": true
+          },
+          "frozenVsWasm": {
+            "sizeMatch": true,
+            "reference": [
+              640,
+              25
+            ],
+            "candidate": [
+              640,
+              25
+            ],
+            "overlapPixels": 16000,
+            "diff": 0,
+            "nonoverlap": 0,
+            "bbox": null,
+            "exact": true
+          },
+          "wasmVsJs": {
+            "sizeMatch": true,
+            "reference": [
+              640,
+              25
+            ],
+            "candidate": [
+              640,
+              25
+            ],
+            "overlapPixels": 16000,
+            "diff": 0,
+            "nonoverlap": 0,
+            "bbox": null,
+            "exact": true
+          }
+        },
+        {
+          "cls": "g-hexpand horizontal g-toolbar",
+          "tag": "DIV",
+          "box": {
+            "x": 0,
+            "y": 25,
+            "width": 640,
+            "height": 42
+          },
+          "frozenVsJs": {
+            "sizeMatch": true,
+            "reference": [
+              640,
+              42
+            ],
+            "candidate": [
+              640,
+              42
+            ],
+            "overlapPixels": 26880,
+            "diff": 2433,
+            "nonoverlap": 0,
+            "bbox": [
+              16,
+              4,
+              629,
+              39
+            ],
+            "exact": false
+          },
+          "frozenVsWasm": {
+            "sizeMatch": true,
+            "reference": [
+              640,
+              42
+            ],
+            "candidate": [
+              640,
+              42
+            ],
+            "overlapPixels": 26880,
+            "diff": 2433,
+            "nonoverlap": 0,
+            "bbox": [
+              16,
+              4,
+              629,
+              39
+            ],
+            "exact": false
+          },
+          "wasmVsJs": {
+            "sizeMatch": true,
+            "reference": [
+              640,
+              42
+            ],
+            "candidate": [
+              640,
+              42
+            ],
+            "overlapPixels": 26880,
+            "diff": 0,
+            "nonoverlap": 0,
+            "bbox": null,
+            "exact": true
+          }
+        },
+        {
+          "cls": "g-treeview view",
+          "tag": "DIV",
+          "box": {
+            "x": 0,
+            "y": 68,
+            "width": 170,
+            "height": 412
+          },
+          "frozenVsJs": {
+            "sizeMatch": true,
+            "reference": [
+              170,
+              412
+            ],
+            "candidate": [
+              170,
+              412
+            ],
+            "overlapPixels": 70040,
+            "diff": 17,
+            "nonoverlap": 0,
+            "bbox": [
+              0,
+              403,
+              9,
+              412
+            ],
+            "exact": false
+          },
+          "frozenVsWasm": {
+            "sizeMatch": true,
+            "reference": [
+              170,
+              412
+            ],
+            "candidate": [
+              170,
+              412
+            ],
+            "overlapPixels": 70040,
+            "diff": 17,
+            "nonoverlap": 0,
+            "bbox": [
+              0,
+              403,
+              9,
+              412
+            ],
+            "exact": false
+          },
+          "wasmVsJs": {
+            "sizeMatch": true,
+            "reference": [
+              170,
+              412
+            ],
+            "candidate": [
+              170,
+              412
+            ],
+            "overlapPixels": 70040,
+            "diff": 0,
+            "nonoverlap": 0,
+            "bbox": null,
+            "exact": true
+          }
+        },
+        {
+          "cls": "",
+          "tag": "TBODY",
+          "box": {
+            "x": 0,
+            "y": 68,
+            "width": 170,
+            "height": 132
+          },
+          "frozenVsJs": {
+            "sizeMatch": true,
+            "reference": [
+              170,
+              132
+            ],
+            "candidate": [
+              170,
+              132
+            ],
+            "overlapPixels": 22440,
+            "diff": 0,
+            "nonoverlap": 0,
+            "bbox": null,
+            "exact": true
+          },
+          "frozenVsWasm": {
+            "sizeMatch": true,
+            "reference": [
+              170,
+              132
+            ],
+            "candidate": [
+              170,
+              132
+            ],
+            "overlapPixels": 22440,
+            "diff": 0,
+            "nonoverlap": 0,
+            "bbox": null,
+            "exact": true
+          },
+          "wasmVsJs": {
+            "sizeMatch": true,
+            "reference": [
+              170,
+              132
+            ],
+            "candidate": [
+              170,
+              132
+            ],
+            "overlapPixels": 22440,
+            "diff": 0,
+            "nonoverlap": 0,
+            "bbox": null,
+            "exact": true
+          }
+        },
+        {
+          "cls": "g-notebook g-hexpand g-vexpand",
+          "tag": "DIV",
+          "box": {
+            "x": 171,
+            "y": 67,
+            "width": 469,
+            "height": 388
+          },
+          "frozenVsJs": {
+            "sizeMatch": true,
+            "reference": [
+              469,
+              388
+            ],
+            "candidate": [
+              469,
+              388
+            ],
+            "overlapPixels": 181972,
+            "diff": 47,
+            "nonoverlap": 0,
+            "bbox": [
+              29,
+              34,
+              337,
+              262
+            ],
+            "exact": false
+          },
+          "frozenVsWasm": {
+            "sizeMatch": true,
+            "reference": [
+              469,
+              388
+            ],
+            "candidate": [
+              469,
+              388
+            ],
+            "overlapPixels": 181972,
+            "diff": 47,
+            "nonoverlap": 0,
+            "bbox": [
+              29,
+              34,
+              337,
+              262
+            ],
+            "exact": false
+          },
+          "wasmVsJs": {
+            "sizeMatch": true,
+            "reference": [
+              469,
+              388
+            ],
+            "candidate": [
+              469,
+              388
+            ],
+            "overlapPixels": 181972,
+            "diff": 0,
+            "nonoverlap": 0,
+            "bbox": null,
+            "exact": true
+          }
+        },
+        {
+          "cls": "g-treeview g-hexpand g-vexpand view",
+          "tag": "DIV",
+          "box": {
+            "x": 171,
+            "y": 68,
+            "width": 469,
+            "height": 385
+          },
+          "frozenVsJs": {
+            "sizeMatch": true,
+            "reference": [
+              469,
+              385
+            ],
+            "candidate": [
+              469,
+              385
+            ],
+            "overlapPixels": 180565,
+            "diff": 47,
+            "nonoverlap": 0,
+            "bbox": [
+              29,
+              33,
+              337,
+              261
+            ],
+            "exact": false
+          },
+          "frozenVsWasm": {
+            "sizeMatch": true,
+            "reference": [
+              469,
+              385
+            ],
+            "candidate": [
+              469,
+              385
+            ],
+            "overlapPixels": 180565,
+            "diff": 47,
+            "nonoverlap": 0,
+            "bbox": [
+              29,
+              33,
+              337,
+              261
+            ],
+            "exact": false
+          },
+          "wasmVsJs": {
+            "sizeMatch": true,
+            "reference": [
+              469,
+              385
+            ],
+            "candidate": [
+              469,
+              385
+            ],
+            "overlapPixels": 180565,
+            "diff": 0,
+            "nonoverlap": 0,
+            "bbox": null,
+            "exact": true
+          }
+        },
+        {
+          "cls": "g-header",
+          "tag": "THEAD",
+          "box": {
+            "x": 171,
+            "y": 68,
+            "width": 469,
+            "height": 25
+          },
+          "frozenVsJs": {
+            "sizeMatch": true,
+            "reference": [
+              469,
+              25
+            ],
+            "candidate": [
+              469,
+              25
+            ],
+            "overlapPixels": 11725,
+            "diff": 0,
+            "nonoverlap": 0,
+            "bbox": null,
+            "exact": true
+          },
+          "frozenVsWasm": {
+            "sizeMatch": true,
+            "reference": [
+              469,
+              25
+            ],
+            "candidate": [
+              469,
+              25
+            ],
+            "overlapPixels": 11725,
+            "diff": 0,
+            "nonoverlap": 0,
+            "bbox": null,
+            "exact": true
+          },
+          "wasmVsJs": {
+            "sizeMatch": true,
+            "reference": [
+              469,
+              25
+            ],
+            "candidate": [
+              469,
+              25
+            ],
+            "overlapPixels": 11725,
+            "diff": 0,
+            "nonoverlap": 0,
+            "bbox": null,
+            "exact": true
+          }
+        },
+        {
+          "cls": "",
+          "tag": "TBODY",
+          "box": {
+            "x": 171,
+            "y": 93,
+            "width": 469,
+            "height": 252
+          },
+          "frozenVsJs": {
+            "sizeMatch": true,
+            "reference": [
+              469,
+              252
+            ],
+            "candidate": [
+              469,
+              252
+            ],
+            "overlapPixels": 118188,
+            "diff": 47,
+            "nonoverlap": 0,
+            "bbox": [
+              29,
+              8,
+              337,
+              236
+            ],
+            "exact": false
+          },
+          "frozenVsWasm": {
+            "sizeMatch": true,
+            "reference": [
+              469,
+              252
+            ],
+            "candidate": [
+              469,
+              252
+            ],
+            "overlapPixels": 118188,
+            "diff": 47,
+            "nonoverlap": 0,
+            "bbox": [
+              29,
+              8,
+              337,
+              236
+            ],
+            "exact": false
+          },
+          "wasmVsJs": {
+            "sizeMatch": true,
+            "reference": [
+              469,
+              252
+            ],
+            "candidate": [
+              469,
+              252
+            ],
+            "overlapPixels": 118188,
+            "diff": 0,
+            "nonoverlap": 0,
+            "bbox": null,
+            "exact": true
+          }
+        },
+        {
+          "cls": "g-hexpand horizontal g-statusbar",
+          "tag": "DIV",
+          "box": {
+            "x": 181,
+            "y": 455,
+            "width": 449,
+            "height": 25
+          },
+          "frozenVsJs": {
+            "sizeMatch": true,
+            "reference": [
+              449,
+              25
+            ],
+            "candidate": [
+              449,
+              25
+            ],
+            "overlapPixels": 11225,
+            "diff": 0,
+            "nonoverlap": 0,
+            "bbox": null,
+            "exact": true
+          },
+          "frozenVsWasm": {
+            "sizeMatch": true,
+            "reference": [
+              449,
+              25
+            ],
+            "candidate": [
+              449,
+              25
+            ],
+            "overlapPixels": 11225,
+            "diff": 60,
+            "nonoverlap": 0,
+            "bbox": [
+              12,
+              7,
+              20,
+              17
+            ],
+            "exact": false
+          },
+          "wasmVsJs": {
+            "sizeMatch": true,
+            "reference": [
+              449,
+              25
+            ],
+            "candidate": [
+              449,
+              25
+            ],
+            "overlapPixels": 11225,
+            "diff": 60,
+            "nonoverlap": 0,
+            "bbox": [
+              12,
+              7,
+              20,
+              17
+            ],
+            "exact": false
+          }
+        }
+      ]
+    },
+    "errors": [],
+    "modes": {
+      "reference": {
+        "proof": {
+          "worker": false,
+          "url": "http://127.0.0.1:4690/native/v/0a2a5de8c9da0b53/?wm=1",
+          "ports": [
+            [
+              "thunar",
+              false
+            ],
+            [
+              "mousepad",
+              false
+            ],
+            [
+              "xfce4-taskmanager",
+              false
+            ],
+            [
+              "xfce4-notifyd-config",
+              false
+            ]
+          ],
+          "canvases": [
+            {
+              "kind": "desktop",
+              "w": 1280,
+              "h": 800,
+              "rect": [
+                1280,
+                800
+              ]
+            },
+            {
+              "kind": "panel",
+              "w": 1280,
+              "h": 27,
+              "rect": [
+                1280,
+                27
+              ]
+            },
+            {
+              "kind": "panel",
+              "w": 306,
+              "h": 49,
+              "rect": [
+                306,
+                49
+              ]
+            }
+          ]
+        },
+        "stable": true,
+        "status": "",
+        "text": "",
+        "paint": {},
+        "hashes": {}
+      },
+      "js": {
+        "proof": {
+          "worker": true,
+          "url": "http://127.0.0.1:4691/native/v/6c273dc74655011a/?wm=1&vgtk-text=js&native-taskmanager=1&native-notifyd-config=1&native-thunar=1&native-mousepad=1",
+          "ports": [
+            [
+              "thunar",
+              true
+            ],
+            [
+              "mousepad",
+              true
+            ],
+            [
+              "xfce4-taskmanager",
+              true
+            ],
+            [
+              "xfce4-notifyd-config",
+              true
+            ]
+          ],
+          "canvases": [
+            {
+              "kind": "desktop",
+              "w": 1280,
+              "h": 800,
+              "rect": [
+                1280,
+                800
+              ]
+            },
+            {
+              "kind": "panel",
+              "w": 1280,
+              "h": 27,
+              "rect": [
+                1280,
+                27
+              ]
+            },
+            {
+              "kind": "panel",
+              "w": 306,
+              "h": 49,
+              "rect": [
+                306,
+                49
+              ]
+            }
+          ]
+        },
+        "homeBefore": [
+          {
+            "name": ".cache",
+            "type": "dir"
+          },
+          {
+            "name": ".config",
+            "type": "dir"
+          },
+          {
+            "name": ".fontconfig",
+            "type": "dir"
+          },
+          {
+            "name": ".local",
+            "type": "dir"
+          },
+          {
+            "name": "Desktop",
+            "type": "dir"
+          },
+          {
+            "name": "Documents",
+            "type": "dir"
+          },
+          {
+            "name": "Downloads",
+            "type": "dir"
+          },
+          {
+            "name": "Music",
+            "type": "dir"
+          },
+          {
+            "name": "Pictures",
+            "type": "dir"
+          },
+          {
+            "name": "Templates",
+            "type": "dir"
+          },
+          {
+            "name": "Videos",
+            "type": "dir"
+          },
+          {
+            "name": "project",
+            "type": "dir"
+          },
+          {
+            "name": "workspace",
+            "type": "dir"
+          }
+        ],
+        "homeFixture": [
+          {
+            "name": ".cache",
+            "type": "dir"
+          },
+          {
+            "name": ".config",
+            "type": "dir"
+          },
+          {
+            "name": ".fontconfig",
+            "type": "dir"
+          },
+          {
+            "name": ".local",
+            "type": "dir"
+          },
+          {
+            "name": "Desktop",
+            "type": "dir"
+          },
+          {
+            "name": "Documents",
+            "type": "dir"
+          },
+          {
+            "name": "Downloads",
+            "type": "dir"
+          },
+          {
+            "name": "Music",
+            "type": "dir"
+          },
+          {
+            "name": "Pictures",
+            "type": "dir"
+          },
+          {
+            "name": "Templates",
+            "type": "dir"
+          },
+          {
+            "name": "Videos",
+            "type": "dir"
+          },
+          {
+            "name": "project",
+            "type": "dir"
+          },
+          {
+            "name": "workspace",
+            "type": "dir"
+          }
+        ],
+        "homeAfter": [
+          {
+            "name": ".cache",
+            "type": "dir"
+          },
+          {
+            "name": ".config",
+            "type": "dir"
+          },
+          {
+            "name": ".fontconfig",
+            "type": "dir"
+          },
+          {
+            "name": ".local",
+            "type": "dir"
+          },
+          {
+            "name": "Desktop",
+            "type": "dir"
+          },
+          {
+            "name": "Documents",
+            "type": "dir"
+          },
+          {
+            "name": "Downloads",
+            "type": "dir"
+          },
+          {
+            "name": "Music",
+            "type": "dir"
+          },
+          {
+            "name": "Pictures",
+            "type": "dir"
+          },
+          {
+            "name": "Templates",
+            "type": "dir"
+          },
+          {
+            "name": "Videos",
+            "type": "dir"
+          },
+          {
+            "name": "project",
+            "type": "dir"
+          },
+          {
+            "name": "workspace",
+            "type": "dir"
+          }
+        ],
+        "homeSamples": [
+          {
+            "before": [
+              {
+                "name": ".cache",
+                "type": "dir"
+              },
+              {
+                "name": ".config",
+                "type": "dir"
+              },
+              {
+                "name": ".fontconfig",
+                "type": "dir"
+              },
+              {
+                "name": ".local",
+                "type": "dir"
+              },
+              {
+                "name": "Desktop",
+                "type": "dir"
+              },
+              {
+                "name": "Documents",
+                "type": "dir"
+              },
+              {
+                "name": "Downloads",
+                "type": "dir"
+              },
+              {
+                "name": "Music",
+                "type": "dir"
+              },
+              {
+                "name": "Pictures",
+                "type": "dir"
+              },
+              {
+                "name": "Templates",
+                "type": "dir"
+              },
+              {
+                "name": "Videos",
+                "type": "dir"
+              },
+              {
+                "name": "project",
+                "type": "dir"
+              },
+              {
+                "name": "workspace",
+                "type": "dir"
+              }
+            ],
+            "after": [
+              {
+                "name": ".cache",
+                "type": "dir"
+              },
+              {
+                "name": ".config",
+                "type": "dir"
+              },
+              {
+                "name": ".fontconfig",
+                "type": "dir"
+              },
+              {
+                "name": ".local",
+                "type": "dir"
+              },
+              {
+                "name": "Desktop",
+                "type": "dir"
+              },
+              {
+                "name": "Documents",
+                "type": "dir"
+              },
+              {
+                "name": "Downloads",
+                "type": "dir"
+              },
+              {
+                "name": "Music",
+                "type": "dir"
+              },
+              {
+                "name": "Pictures",
+                "type": "dir"
+              },
+              {
+                "name": "Templates",
+                "type": "dir"
+              },
+              {
+                "name": "Videos",
+                "type": "dir"
+              },
+              {
+                "name": "project",
+                "type": "dir"
+              },
+              {
+                "name": "workspace",
+                "type": "dir"
+              }
+            ],
+            "status": "13 folders  |  Free space: 10.0 GiB",
+            "count": 13
+          }
+        ],
+        "stable": true,
+        "status": "13 folders  |  Free space: 10.0 GiB",
+        "text": "File\nEdit\nView\nGo\nBookmarks\nHelp\nPlaces\n\n\nuser\n\n\nDesktop\n\n\nDevices\n\n\nFile System\nName\n\t\nSize\n\t\nType\n\t\nDate Modified\n\n\nDesktop\n\t\n\t\nFolder\n\t\nToday\n\n\nDocuments\n\t\n\t\nFolder\n\t\nToday\n\n\nDownloads\n\t\n\t\nFolder\n\t\nToday\n\n\nMusic\n\t\n\t\nFolder\n\t\nToday\n\n\nPictures\n\t\n\t\nFolder\n\t\nToday\n\n\nproject\n\t\n\t\nFolder\n\t\nToday\n\n\nTemplates\n\t\n\t\nFolder\n\t\nToday\n\n\nVideos\n\t\n\t\nFolder\n\t\nToday\n\n\nworkspace\n\t\n\t\nFolder\n\t\nToday\n13 folders  |  Free space: 10.0 GiB",
+        "paint": {
+          "cairo-solid": 43
+        },
+        "hashes": {
+          "client": "b3d49091ab7416b0eada5839e50e21dae2e91f4c4771e5138ba37e82f9a5f254",
+          "frame": "da86e2998210bfa1e63d7f468a91f32d41bb986804fc73a15d0ac48dc5a1e232"
+        }
+      },
+      "wasm": {
+        "proof": {
+          "worker": true,
+          "url": "http://127.0.0.1:4691/native/v/6c273dc74655011a/?wm=1&vgtk-text=wasm&native-taskmanager=1&native-notifyd-config=1&native-thunar=1&native-mousepad=1",
+          "ports": [
+            [
+              "thunar",
+              true
+            ],
+            [
+              "mousepad",
+              true
+            ],
+            [
+              "xfce4-taskmanager",
+              true
+            ],
+            [
+              "xfce4-notifyd-config",
+              true
+            ]
+          ],
+          "canvases": [
+            {
+              "kind": "desktop",
+              "w": 1280,
+              "h": 800,
+              "rect": [
+                1280,
+                800
+              ]
+            },
+            {
+              "kind": "panel",
+              "w": 1280,
+              "h": 27,
+              "rect": [
+                1280,
+                27
+              ]
+            },
+            {
+              "kind": "panel",
+              "w": 306,
+              "h": 49,
+              "rect": [
+                306,
+                49
+              ]
+            }
+          ]
+        },
+        "homeBefore": [
+          {
+            "name": ".cache",
+            "type": "dir"
+          },
+          {
+            "name": ".config",
+            "type": "dir"
+          },
+          {
+            "name": ".local",
+            "type": "dir"
+          },
+          {
+            "name": "Desktop",
+            "type": "dir"
+          },
+          {
+            "name": "Documents",
+            "type": "dir"
+          },
+          {
+            "name": "Downloads",
+            "type": "dir"
+          },
+          {
+            "name": "Music",
+            "type": "dir"
+          },
+          {
+            "name": "Pictures",
+            "type": "dir"
+          },
+          {
+            "name": "Templates",
+            "type": "dir"
+          },
+          {
+            "name": "Videos",
+            "type": "dir"
+          },
+          {
+            "name": "project",
+            "type": "dir"
+          },
+          {
+            "name": "workspace",
+            "type": "dir"
+          }
+        ],
+        "homeFixture": [
+          {
+            "name": ".cache",
+            "type": "dir"
+          },
+          {
+            "name": ".config",
+            "type": "dir"
+          },
+          {
+            "name": ".local",
+            "type": "dir"
+          },
+          {
+            "name": "Desktop",
+            "type": "dir"
+          },
+          {
+            "name": "Documents",
+            "type": "dir"
+          },
+          {
+            "name": "Downloads",
+            "type": "dir"
+          },
+          {
+            "name": "Music",
+            "type": "dir"
+          },
+          {
+            "name": "Pictures",
+            "type": "dir"
+          },
+          {
+            "name": "Templates",
+            "type": "dir"
+          },
+          {
+            "name": "Videos",
+            "type": "dir"
+          },
+          {
+            "name": "project",
+            "type": "dir"
+          },
+          {
+            "name": "workspace",
+            "type": "dir"
+          }
+        ],
+        "homeAfter": [
+          {
+            "name": ".cache",
+            "type": "dir"
+          },
+          {
+            "name": ".config",
+            "type": "dir"
+          },
+          {
+            "name": ".local",
+            "type": "dir"
+          },
+          {
+            "name": "Desktop",
+            "type": "dir"
+          },
+          {
+            "name": "Documents",
+            "type": "dir"
+          },
+          {
+            "name": "Downloads",
+            "type": "dir"
+          },
+          {
+            "name": "Music",
+            "type": "dir"
+          },
+          {
+            "name": "Pictures",
+            "type": "dir"
+          },
+          {
+            "name": "Templates",
+            "type": "dir"
+          },
+          {
+            "name": "Videos",
+            "type": "dir"
+          },
+          {
+            "name": "project",
+            "type": "dir"
+          },
+          {
+            "name": "workspace",
+            "type": "dir"
+          }
+        ],
+        "homeSamples": [
+          {
+            "before": [
+              {
+                "name": ".cache",
+                "type": "dir"
+              },
+              {
+                "name": ".config",
+                "type": "dir"
+              },
+              {
+                "name": ".local",
+                "type": "dir"
+              },
+              {
+                "name": "Desktop",
+                "type": "dir"
+              },
+              {
+                "name": "Documents",
+                "type": "dir"
+              },
+              {
+                "name": "Downloads",
+                "type": "dir"
+              },
+              {
+                "name": "Music",
+                "type": "dir"
+              },
+              {
+                "name": "Pictures",
+                "type": "dir"
+              },
+              {
+                "name": "Templates",
+                "type": "dir"
+              },
+              {
+                "name": "Videos",
+                "type": "dir"
+              },
+              {
+                "name": "project",
+                "type": "dir"
+              },
+              {
+                "name": "workspace",
+                "type": "dir"
+              }
+            ],
+            "after": [
+              {
+                "name": ".cache",
+                "type": "dir"
+              },
+              {
+                "name": ".config",
+                "type": "dir"
+              },
+              {
+                "name": ".local",
+                "type": "dir"
+              },
+              {
+                "name": "Desktop",
+                "type": "dir"
+              },
+              {
+                "name": "Documents",
+                "type": "dir"
+              },
+              {
+                "name": "Downloads",
+                "type": "dir"
+              },
+              {
+                "name": "Music",
+                "type": "dir"
+              },
+              {
+                "name": "Pictures",
+                "type": "dir"
+              },
+              {
+                "name": "Templates",
+                "type": "dir"
+              },
+              {
+                "name": "Videos",
+                "type": "dir"
+              },
+              {
+                "name": "project",
+                "type": "dir"
+              },
+              {
+                "name": "workspace",
+                "type": "dir"
+              }
+            ],
+            "status": "12 folders  |  Free space: 10.0 GiB",
+            "count": 12
+          }
+        ],
+        "stable": true,
+        "status": "12 folders  |  Free space: 10.0 GiB",
+        "text": "File\nEdit\nView\nGo\nBookmarks\nHelp\nPlaces\n\n\nuser\n\n\nDesktop\n\n\nDevices\n\n\nFile System\nName\n\t\nSize\n\t\nType\n\t\nDate Modified\n\n\nDesktop\n\t\n\t\nFolder\n\t\nToday\n\n\nDocuments\n\t\n\t\nFolder\n\t\nToday\n\n\nDownloads\n\t\n\t\nFolder\n\t\nToday\n\n\nMusic\n\t\n\t\nFolder\n\t\nToday\n\n\nPictures\n\t\n\t\nFolder\n\t\nToday\n\n\nproject\n\t\n\t\nFolder\n\t\nToday\n\n\nTemplates\n\t\n\t\nFolder\n\t\nToday\n\n\nVideos\n\t\n\t\nFolder\n\t\nToday\n\n\nworkspace\n\t\n\t\nFolder\n\t\nToday\n12 folders  |  Free space: 10.0 GiB",
+        "paint": {
+          "cairo-solid": 43
+        },
+        "hashes": {
+          "client": "88b68200eeaaceec7ef33697b6c7143103c5bd28065723a13d938fb85a65c759",
+          "frame": "c40c131386529b685931df2d2b5060bf3bf8311fdfe949d796992cefa4dce8b4"
+        }
+      }
+    }
+  },
+  "cells": {
+    "C1": {
+      "comparisons": {
+        "client": {
+          "frozenVsJs": {
+            "sizeMatch": true,
+            "reference": [
+              640,
+              480
+            ],
+            "candidate": [
+              640,
+              480
+            ],
+            "overlapPixels": 307200,
+            "diff": 2509,
+            "nonoverlap": 0,
+            "bbox": [
+              0,
+              29,
+              640,
+              480
+            ],
+            "exact": false
+          },
+          "frozenVsWasm": {
+            "sizeMatch": true,
+            "reference": [
+              640,
+              480
+            ],
+            "candidate": [
+              640,
+              480
+            ],
+            "overlapPixels": 307200,
+            "diff": 2509,
+            "nonoverlap": 0,
+            "bbox": [
+              0,
+              29,
+              640,
+              480
+            ],
+            "exact": false
+          },
+          "wasmVsJs": {
+            "sizeMatch": true,
+            "reference": [
+              640,
+              480
+            ],
+            "candidate": [
+              640,
+              480
+            ],
+            "overlapPixels": 307200,
+            "diff": 0,
+            "nonoverlap": 0,
+            "bbox": null,
+            "exact": true
+          }
+        },
+        "frame": {
+          "frozenVsJs": {
+            "sizeMatch": true,
+            "reference": [
+              640,
+              510
+            ],
+            "candidate": [
+              640,
+              510
+            ],
+            "overlapPixels": 326400,
+            "diff": 3334,
+            "nonoverlap": 0,
+            "bbox": [
+              0,
+              7,
+              640,
+              510
+            ],
+            "exact": false
+          },
+          "frozenVsWasm": {
+            "sizeMatch": true,
+            "reference": [
+              640,
+              510
+            ],
+            "candidate": [
+              640,
+              510
+            ],
+            "overlapPixels": 326400,
+            "diff": 3334,
+            "nonoverlap": 0,
+            "bbox": [
+              0,
+              7,
+              640,
+              510
+            ],
+            "exact": false
+          },
+          "wasmVsJs": {
+            "sizeMatch": true,
+            "reference": [
+              640,
+              510
+            ],
+            "candidate": [
+              640,
+              510
+            ],
+            "overlapPixels": 326400,
+            "diff": 0,
+            "nonoverlap": 0,
+            "bbox": null,
+            "exact": true
+          }
+        },
+        "regions": [
+          {
+            "cls": "g-box horizontal g-menubar",
+            "tag": "DIV",
+            "box": {
+              "x": 0,
+              "y": 0,
+              "width": 640,
+              "height": 25
+            },
+            "frozenVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                640,
+                25
+              ],
+              "candidate": [
+                640,
+                25
+              ],
+              "overlapPixels": 16000,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            },
+            "frozenVsWasm": {
+              "sizeMatch": true,
+              "reference": [
+                640,
+                25
+              ],
+              "candidate": [
+                640,
+                25
+              ],
+              "overlapPixels": 16000,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            },
+            "wasmVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                640,
+                25
+              ],
+              "candidate": [
+                640,
+                25
+              ],
+              "overlapPixels": 16000,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            }
+          },
+          {
+            "cls": "g-hexpand horizontal g-toolbar",
+            "tag": "DIV",
+            "box": {
+              "x": 0,
+              "y": 25,
+              "width": 640,
+              "height": 42
+            },
+            "frozenVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                640,
+                42
+              ],
+              "candidate": [
+                640,
+                42
+              ],
+              "overlapPixels": 26880,
+              "diff": 2433,
+              "nonoverlap": 0,
+              "bbox": [
+                16,
+                4,
+                629,
+                39
+              ],
+              "exact": false
+            },
+            "frozenVsWasm": {
+              "sizeMatch": true,
+              "reference": [
+                640,
+                42
+              ],
+              "candidate": [
+                640,
+                42
+              ],
+              "overlapPixels": 26880,
+              "diff": 2433,
+              "nonoverlap": 0,
+              "bbox": [
+                16,
+                4,
+                629,
+                39
+              ],
+              "exact": false
+            },
+            "wasmVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                640,
+                42
+              ],
+              "candidate": [
+                640,
+                42
+              ],
+              "overlapPixels": 26880,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            }
+          },
+          {
+            "cls": "g-treeview view",
+            "tag": "DIV",
+            "box": {
+              "x": 0,
+              "y": 68,
+              "width": 170,
+              "height": 412
+            },
+            "frozenVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                170,
+                412
+              ],
+              "candidate": [
+                170,
+                412
+              ],
+              "overlapPixels": 70040,
+              "diff": 17,
+              "nonoverlap": 0,
+              "bbox": [
+                0,
+                403,
+                9,
+                412
+              ],
+              "exact": false
+            },
+            "frozenVsWasm": {
+              "sizeMatch": true,
+              "reference": [
+                170,
+                412
+              ],
+              "candidate": [
+                170,
+                412
+              ],
+              "overlapPixels": 70040,
+              "diff": 17,
+              "nonoverlap": 0,
+              "bbox": [
+                0,
+                403,
+                9,
+                412
+              ],
+              "exact": false
+            },
+            "wasmVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                170,
+                412
+              ],
+              "candidate": [
+                170,
+                412
+              ],
+              "overlapPixels": 70040,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            }
+          },
+          {
+            "cls": "",
+            "tag": "TBODY",
+            "box": {
+              "x": 0,
+              "y": 68,
+              "width": 170,
+              "height": 132
+            },
+            "frozenVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                170,
+                132
+              ],
+              "candidate": [
+                170,
+                132
+              ],
+              "overlapPixels": 22440,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            },
+            "frozenVsWasm": {
+              "sizeMatch": true,
+              "reference": [
+                170,
+                132
+              ],
+              "candidate": [
+                170,
+                132
+              ],
+              "overlapPixels": 22440,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            },
+            "wasmVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                170,
+                132
+              ],
+              "candidate": [
+                170,
+                132
+              ],
+              "overlapPixels": 22440,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            }
+          },
+          {
+            "cls": "g-notebook g-hexpand g-vexpand",
+            "tag": "DIV",
+            "box": {
+              "x": 171,
+              "y": 67,
+              "width": 469,
+              "height": 388
+            },
+            "frozenVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                469,
+                388
+              ],
+              "candidate": [
+                469,
+                388
+              ],
+              "overlapPixels": 181972,
+              "diff": 47,
+              "nonoverlap": 0,
+              "bbox": [
+                29,
+                34,
+                337,
+                262
+              ],
+              "exact": false
+            },
+            "frozenVsWasm": {
+              "sizeMatch": true,
+              "reference": [
+                469,
+                388
+              ],
+              "candidate": [
+                469,
+                388
+              ],
+              "overlapPixels": 181972,
+              "diff": 47,
+              "nonoverlap": 0,
+              "bbox": [
+                29,
+                34,
+                337,
+                262
+              ],
+              "exact": false
+            },
+            "wasmVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                469,
+                388
+              ],
+              "candidate": [
+                469,
+                388
+              ],
+              "overlapPixels": 181972,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            }
+          },
+          {
+            "cls": "g-treeview g-hexpand g-vexpand view",
+            "tag": "DIV",
+            "box": {
+              "x": 171,
+              "y": 68,
+              "width": 469,
+              "height": 385
+            },
+            "frozenVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                469,
+                385
+              ],
+              "candidate": [
+                469,
+                385
+              ],
+              "overlapPixels": 180565,
+              "diff": 47,
+              "nonoverlap": 0,
+              "bbox": [
+                29,
+                33,
+                337,
+                261
+              ],
+              "exact": false
+            },
+            "frozenVsWasm": {
+              "sizeMatch": true,
+              "reference": [
+                469,
+                385
+              ],
+              "candidate": [
+                469,
+                385
+              ],
+              "overlapPixels": 180565,
+              "diff": 47,
+              "nonoverlap": 0,
+              "bbox": [
+                29,
+                33,
+                337,
+                261
+              ],
+              "exact": false
+            },
+            "wasmVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                469,
+                385
+              ],
+              "candidate": [
+                469,
+                385
+              ],
+              "overlapPixels": 180565,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            }
+          },
+          {
+            "cls": "g-header",
+            "tag": "THEAD",
+            "box": {
+              "x": 171,
+              "y": 68,
+              "width": 469,
+              "height": 25
+            },
+            "frozenVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                469,
+                25
+              ],
+              "candidate": [
+                469,
+                25
+              ],
+              "overlapPixels": 11725,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            },
+            "frozenVsWasm": {
+              "sizeMatch": true,
+              "reference": [
+                469,
+                25
+              ],
+              "candidate": [
+                469,
+                25
+              ],
+              "overlapPixels": 11725,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            },
+            "wasmVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                469,
+                25
+              ],
+              "candidate": [
+                469,
+                25
+              ],
+              "overlapPixels": 11725,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            }
+          },
+          {
+            "cls": "",
+            "tag": "TBODY",
+            "box": {
+              "x": 171,
+              "y": 93,
+              "width": 469,
+              "height": 252
+            },
+            "frozenVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                469,
+                252
+              ],
+              "candidate": [
+                469,
+                252
+              ],
+              "overlapPixels": 118188,
+              "diff": 47,
+              "nonoverlap": 0,
+              "bbox": [
+                29,
+                8,
+                337,
+                236
+              ],
+              "exact": false
+            },
+            "frozenVsWasm": {
+              "sizeMatch": true,
+              "reference": [
+                469,
+                252
+              ],
+              "candidate": [
+                469,
+                252
+              ],
+              "overlapPixels": 118188,
+              "diff": 47,
+              "nonoverlap": 0,
+              "bbox": [
+                29,
+                8,
+                337,
+                236
+              ],
+              "exact": false
+            },
+            "wasmVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                469,
+                252
+              ],
+              "candidate": [
+                469,
+                252
+              ],
+              "overlapPixels": 118188,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            }
+          },
+          {
+            "cls": "g-hexpand horizontal g-statusbar",
+            "tag": "DIV",
+            "box": {
+              "x": 181,
+              "y": 455,
+              "width": 449,
+              "height": 25
+            },
+            "frozenVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                449,
+                25
+              ],
+              "candidate": [
+                449,
+                25
+              ],
+              "overlapPixels": 11225,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            },
+            "frozenVsWasm": {
+              "sizeMatch": true,
+              "reference": [
+                449,
+                25
+              ],
+              "candidate": [
+                449,
+                25
+              ],
+              "overlapPixels": 11225,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            },
+            "wasmVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                449,
+                25
+              ],
+              "candidate": [
+                449,
+                25
+              ],
+              "overlapPixels": 11225,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            }
+          }
+        ]
+      },
+      "errors": [],
+      "modes": {
+        "reference": {
+          "proof": {
+            "worker": false,
+            "url": "http://127.0.0.1:4690/native/v/0a2a5de8c9da0b53/?wm=1",
+            "ports": [
+              [
+                "thunar",
+                false
+              ],
+              [
+                "mousepad",
+                false
+              ],
+              [
+                "xfce4-taskmanager",
+                false
+              ],
+              [
+                "xfce4-notifyd-config",
+                false
+              ]
+            ],
+            "canvases": [
+              {
+                "kind": "desktop",
+                "w": 1280,
+                "h": 800,
+                "rect": [
+                  1280,
+                  800
+                ]
+              },
+              {
+                "kind": "panel",
+                "w": 1280,
+                "h": 27,
+                "rect": [
+                  1280,
+                  27
+                ]
+              },
+              {
+                "kind": "panel",
+                "w": 306,
+                "h": 49,
+                "rect": [
+                  306,
+                  49
+                ]
+              }
+            ]
+          },
+          "stable": true,
+          "status": "",
+          "text": "",
+          "paint": {},
+          "hashes": {
+            "client": "6b64c14fce3154c3e1db89e815283a12e2687035c66c236b0e31a65b8883e02b",
+            "frame": "6a7523c80a346386d008d8334c8ba18f4c340916c8073106dcc533510b6c8691"
+          }
+        },
+        "js": {
+          "proof": {
+            "worker": true,
+            "url": "http://127.0.0.1:4691/native/v/6c273dc74655011a/?wm=1&vgtk-text=js&native-taskmanager=1&native-notifyd-config=1&native-thunar=1&native-mousepad=1",
+            "ports": [
+              [
+                "thunar",
+                true
+              ],
+              [
+                "mousepad",
+                true
+              ],
+              [
+                "xfce4-taskmanager",
+                true
+              ],
+              [
+                "xfce4-notifyd-config",
+                true
+              ]
+            ],
+            "canvases": [
+              {
+                "kind": "desktop",
+                "w": 1280,
+                "h": 800,
+                "rect": [
+                  1280,
+                  800
+                ]
+              },
+              {
+                "kind": "panel",
+                "w": 1280,
+                "h": 27,
+                "rect": [
+                  1280,
+                  27
+                ]
+              },
+              {
+                "kind": "panel",
+                "w": 306,
+                "h": 49,
+                "rect": [
+                  306,
+                  49
+                ]
+              }
+            ]
+          },
+          "homeBefore": [
+            {
+              "name": ".cache",
+              "type": "dir"
+            },
+            {
+              "name": ".config",
+              "type": "dir"
+            },
+            {
+              "name": ".fontconfig",
+              "type": "dir"
+            },
+            {
+              "name": ".local",
+              "type": "dir"
+            },
+            {
+              "name": "Desktop",
+              "type": "dir"
+            },
+            {
+              "name": "Documents",
+              "type": "dir"
+            },
+            {
+              "name": "Downloads",
+              "type": "dir"
+            },
+            {
+              "name": "Music",
+              "type": "dir"
+            },
+            {
+              "name": "Pictures",
+              "type": "dir"
+            },
+            {
+              "name": "Templates",
+              "type": "dir"
+            },
+            {
+              "name": "Videos",
+              "type": "dir"
+            },
+            {
+              "name": "project",
+              "type": "dir"
+            },
+            {
+              "name": "workspace",
+              "type": "dir"
+            }
+          ],
+          "homeFixture": [
+            {
+              "name": ".cache",
+              "type": "dir"
+            },
+            {
+              "name": ".config",
+              "type": "dir"
+            },
+            {
+              "name": ".fontconfig",
+              "type": "dir"
+            },
+            {
+              "name": ".local",
+              "type": "dir"
+            },
+            {
+              "name": "Desktop",
+              "type": "dir"
+            },
+            {
+              "name": "Documents",
+              "type": "dir"
+            },
+            {
+              "name": "Downloads",
+              "type": "dir"
+            },
+            {
+              "name": "Music",
+              "type": "dir"
+            },
+            {
+              "name": "Pictures",
+              "type": "dir"
+            },
+            {
+              "name": "Templates",
+              "type": "dir"
+            },
+            {
+              "name": "Videos",
+              "type": "dir"
+            },
+            {
+              "name": "project",
+              "type": "dir"
+            },
+            {
+              "name": "workspace",
+              "type": "dir"
+            }
+          ],
+          "homeAfter": [
+            {
+              "name": ".cache",
+              "type": "dir"
+            },
+            {
+              "name": ".config",
+              "type": "dir"
+            },
+            {
+              "name": ".fontconfig",
+              "type": "dir"
+            },
+            {
+              "name": ".local",
+              "type": "dir"
+            },
+            {
+              "name": "Desktop",
+              "type": "dir"
+            },
+            {
+              "name": "Documents",
+              "type": "dir"
+            },
+            {
+              "name": "Downloads",
+              "type": "dir"
+            },
+            {
+              "name": "Music",
+              "type": "dir"
+            },
+            {
+              "name": "Pictures",
+              "type": "dir"
+            },
+            {
+              "name": "Templates",
+              "type": "dir"
+            },
+            {
+              "name": "Videos",
+              "type": "dir"
+            },
+            {
+              "name": "project",
+              "type": "dir"
+            },
+            {
+              "name": "workspace",
+              "type": "dir"
+            }
+          ],
+          "homeSamples": [
+            {
+              "before": [
+                {
+                  "name": ".cache",
+                  "type": "dir"
+                },
+                {
+                  "name": ".config",
+                  "type": "dir"
+                },
+                {
+                  "name": ".fontconfig",
+                  "type": "dir"
+                },
+                {
+                  "name": ".local",
+                  "type": "dir"
+                },
+                {
+                  "name": "Desktop",
+                  "type": "dir"
+                },
+                {
+                  "name": "Documents",
+                  "type": "dir"
+                },
+                {
+                  "name": "Downloads",
+                  "type": "dir"
+                },
+                {
+                  "name": "Music",
+                  "type": "dir"
+                },
+                {
+                  "name": "Pictures",
+                  "type": "dir"
+                },
+                {
+                  "name": "Templates",
+                  "type": "dir"
+                },
+                {
+                  "name": "Videos",
+                  "type": "dir"
+                },
+                {
+                  "name": "project",
+                  "type": "dir"
+                },
+                {
+                  "name": "workspace",
+                  "type": "dir"
+                }
+              ],
+              "after": [
+                {
+                  "name": ".cache",
+                  "type": "dir"
+                },
+                {
+                  "name": ".config",
+                  "type": "dir"
+                },
+                {
+                  "name": ".fontconfig",
+                  "type": "dir"
+                },
+                {
+                  "name": ".local",
+                  "type": "dir"
+                },
+                {
+                  "name": "Desktop",
+                  "type": "dir"
+                },
+                {
+                  "name": "Documents",
+                  "type": "dir"
+                },
+                {
+                  "name": "Downloads",
+                  "type": "dir"
+                },
+                {
+                  "name": "Music",
+                  "type": "dir"
+                },
+                {
+                  "name": "Pictures",
+                  "type": "dir"
+                },
+                {
+                  "name": "Templates",
+                  "type": "dir"
+                },
+                {
+                  "name": "Videos",
+                  "type": "dir"
+                },
+                {
+                  "name": "project",
+                  "type": "dir"
+                },
+                {
+                  "name": "workspace",
+                  "type": "dir"
+                }
+              ],
+              "status": "13 folders  |  Free space: 10.0 GiB",
+              "count": 13
+            }
+          ],
+          "stable": true,
+          "status": "13 folders  |  Free space: 10.0 GiB",
+          "text": "File\nEdit\nView\nGo\nBookmarks\nHelp\nPlaces\n\n\nuser\n\n\nDesktop\n\n\nDevices\n\n\nFile System\nName\n\t\nSize\n\t\nType\n\t\nDate Modified\n\n\nDesktop\n\t\n\t\nFolder\n\t\nToday\n\n\nDocuments\n\t\n\t\nFolder\n\t\nToday\n\n\nDownloads\n\t\n\t\nFolder\n\t\nToday\n\n\nMusic\n\t\n\t\nFolder\n\t\nToday\n\n\nPictures\n\t\n\t\nFolder\n\t\nToday\n\n\nproject\n\t\n\t\nFolder\n\t\nToday\n\n\nTemplates\n\t\n\t\nFolder\n\t\nToday\n\n\nVideos\n\t\n\t\nFolder\n\t\nToday\n\n\nworkspace\n\t\n\t\nFolder\n\t\nToday\n13 folders  |  Free space: 10.0 GiB",
+          "paint": {
+            "cairo-solid": 43
+          },
+          "hashes": {
+            "client": "b3d49091ab7416b0eada5839e50e21dae2e91f4c4771e5138ba37e82f9a5f254",
+            "frame": "da86e2998210bfa1e63d7f468a91f32d41bb986804fc73a15d0ac48dc5a1e232"
+          }
+        },
+        "wasm": {
+          "proof": {
+            "worker": true,
+            "url": "http://127.0.0.1:4692/native/v/6c273dc74655011a/?wm=1&vgtk-text=wasm&native-taskmanager=1&native-notifyd-config=1&native-thunar=1&native-mousepad=1",
+            "ports": [
+              [
+                "thunar",
+                true
+              ],
+              [
+                "mousepad",
+                true
+              ],
+              [
+                "xfce4-taskmanager",
+                true
+              ],
+              [
+                "xfce4-notifyd-config",
+                true
+              ]
+            ],
+            "canvases": [
+              {
+                "kind": "desktop",
+                "w": 1280,
+                "h": 800,
+                "rect": [
+                  1280,
+                  800
+                ]
+              },
+              {
+                "kind": "panel",
+                "w": 1280,
+                "h": 27,
+                "rect": [
+                  1280,
+                  27
+                ]
+              },
+              {
+                "kind": "panel",
+                "w": 306,
+                "h": 49,
+                "rect": [
+                  306,
+                  49
+                ]
+              }
+            ]
+          },
+          "homeBefore": [
+            {
+              "name": ".cache",
+              "type": "dir"
+            },
+            {
+              "name": ".config",
+              "type": "dir"
+            },
+            {
+              "name": ".local",
+              "type": "dir"
+            },
+            {
+              "name": "Desktop",
+              "type": "dir"
+            },
+            {
+              "name": "Documents",
+              "type": "dir"
+            },
+            {
+              "name": "Downloads",
+              "type": "dir"
+            },
+            {
+              "name": "Music",
+              "type": "dir"
+            },
+            {
+              "name": "Pictures",
+              "type": "dir"
+            },
+            {
+              "name": "Templates",
+              "type": "dir"
+            },
+            {
+              "name": "Videos",
+              "type": "dir"
+            },
+            {
+              "name": "project",
+              "type": "dir"
+            },
+            {
+              "name": "workspace",
+              "type": "dir"
+            }
+          ],
+          "homeFixture": [
+            {
+              "name": ".cache",
+              "type": "dir"
+            },
+            {
+              "name": ".config",
+              "type": "dir"
+            },
+            {
+              "name": ".fontconfig",
+              "type": "dir"
+            },
+            {
+              "name": ".local",
+              "type": "dir"
+            },
+            {
+              "name": "Desktop",
+              "type": "dir"
+            },
+            {
+              "name": "Documents",
+              "type": "dir"
+            },
+            {
+              "name": "Downloads",
+              "type": "dir"
+            },
+            {
+              "name": "Music",
+              "type": "dir"
+            },
+            {
+              "name": "Pictures",
+              "type": "dir"
+            },
+            {
+              "name": "Templates",
+              "type": "dir"
+            },
+            {
+              "name": "Videos",
+              "type": "dir"
+            },
+            {
+              "name": "project",
+              "type": "dir"
+            },
+            {
+              "name": "workspace",
+              "type": "dir"
+            }
+          ],
+          "homeAfter": [
+            {
+              "name": ".cache",
+              "type": "dir"
+            },
+            {
+              "name": ".config",
+              "type": "dir"
+            },
+            {
+              "name": ".fontconfig",
+              "type": "dir"
+            },
+            {
+              "name": ".local",
+              "type": "dir"
+            },
+            {
+              "name": "Desktop",
+              "type": "dir"
+            },
+            {
+              "name": "Documents",
+              "type": "dir"
+            },
+            {
+              "name": "Downloads",
+              "type": "dir"
+            },
+            {
+              "name": "Music",
+              "type": "dir"
+            },
+            {
+              "name": "Pictures",
+              "type": "dir"
+            },
+            {
+              "name": "Templates",
+              "type": "dir"
+            },
+            {
+              "name": "Videos",
+              "type": "dir"
+            },
+            {
+              "name": "project",
+              "type": "dir"
+            },
+            {
+              "name": "workspace",
+              "type": "dir"
+            }
+          ],
+          "homeSamples": [
+            {
+              "before": [
+                {
+                  "name": ".cache",
+                  "type": "dir"
+                },
+                {
+                  "name": ".config",
+                  "type": "dir"
+                },
+                {
+                  "name": ".fontconfig",
+                  "type": "dir"
+                },
+                {
+                  "name": ".local",
+                  "type": "dir"
+                },
+                {
+                  "name": "Desktop",
+                  "type": "dir"
+                },
+                {
+                  "name": "Documents",
+                  "type": "dir"
+                },
+                {
+                  "name": "Downloads",
+                  "type": "dir"
+                },
+                {
+                  "name": "Music",
+                  "type": "dir"
+                },
+                {
+                  "name": "Pictures",
+                  "type": "dir"
+                },
+                {
+                  "name": "Templates",
+                  "type": "dir"
+                },
+                {
+                  "name": "Videos",
+                  "type": "dir"
+                },
+                {
+                  "name": "project",
+                  "type": "dir"
+                },
+                {
+                  "name": "workspace",
+                  "type": "dir"
+                }
+              ],
+              "after": [
+                {
+                  "name": ".cache",
+                  "type": "dir"
+                },
+                {
+                  "name": ".config",
+                  "type": "dir"
+                },
+                {
+                  "name": ".fontconfig",
+                  "type": "dir"
+                },
+                {
+                  "name": ".local",
+                  "type": "dir"
+                },
+                {
+                  "name": "Desktop",
+                  "type": "dir"
+                },
+                {
+                  "name": "Documents",
+                  "type": "dir"
+                },
+                {
+                  "name": "Downloads",
+                  "type": "dir"
+                },
+                {
+                  "name": "Music",
+                  "type": "dir"
+                },
+                {
+                  "name": "Pictures",
+                  "type": "dir"
+                },
+                {
+                  "name": "Templates",
+                  "type": "dir"
+                },
+                {
+                  "name": "Videos",
+                  "type": "dir"
+                },
+                {
+                  "name": "project",
+                  "type": "dir"
+                },
+                {
+                  "name": "workspace",
+                  "type": "dir"
+                }
+              ],
+              "status": "13 folders  |  Free space: 10.0 GiB",
+              "count": 13
+            }
+          ],
+          "stable": true,
+          "status": "13 folders  |  Free space: 10.0 GiB",
+          "text": "File\nEdit\nView\nGo\nBookmarks\nHelp\nPlaces\n\n\nuser\n\n\nDesktop\n\n\nDevices\n\n\nFile System\nName\n\t\nSize\n\t\nType\n\t\nDate Modified\n\n\nDesktop\n\t\n\t\nFolder\n\t\nToday\n\n\nDocuments\n\t\n\t\nFolder\n\t\nToday\n\n\nDownloads\n\t\n\t\nFolder\n\t\nToday\n\n\nMusic\n\t\n\t\nFolder\n\t\nToday\n\n\nPictures\n\t\n\t\nFolder\n\t\nToday\n\n\nproject\n\t\n\t\nFolder\n\t\nToday\n\n\nTemplates\n\t\n\t\nFolder\n\t\nToday\n\n\nVideos\n\t\n\t\nFolder\n\t\nToday\n\n\nworkspace\n\t\n\t\nFolder\n\t\nToday\n13 folders  |  Free space: 10.0 GiB",
+          "paint": {
+            "cairo-solid": 43
+          },
+          "hashes": {
+            "client": "b3d49091ab7416b0eada5839e50e21dae2e91f4c4771e5138ba37e82f9a5f254",
+            "frame": "da86e2998210bfa1e63d7f468a91f32d41bb986804fc73a15d0ac48dc5a1e232"
+          }
+        }
+      }
+    },
+    "C2": {
+      "comparisons": {
+        "client": {
+          "frozenVsJs": {
+            "sizeMatch": true,
+            "reference": [
+              1280,
+              960
+            ],
+            "candidate": [
+              1280,
+              960
+            ],
+            "overlapPixels": 1228800,
+            "diff": 9757,
+            "nonoverlap": 0,
+            "bbox": [
+              0,
+              58,
+              1280,
+              960
+            ],
+            "exact": false
+          },
+          "frozenVsWasm": {
+            "sizeMatch": true,
+            "reference": [
+              1280,
+              960
+            ],
+            "candidate": [
+              1280,
+              960
+            ],
+            "overlapPixels": 1228800,
+            "diff": 9757,
+            "nonoverlap": 0,
+            "bbox": [
+              0,
+              58,
+              1280,
+              960
+            ],
+            "exact": false
+          },
+          "wasmVsJs": {
+            "sizeMatch": true,
+            "reference": [
+              1280,
+              960
+            ],
+            "candidate": [
+              1280,
+              960
+            ],
+            "overlapPixels": 1228800,
+            "diff": 0,
+            "nonoverlap": 0,
+            "bbox": null,
+            "exact": true
+          }
+        },
+        "frame": {
+          "frozenVsJs": {
+            "sizeMatch": true,
+            "reference": [
+              1280,
+              1020
+            ],
+            "candidate": [
+              1280,
+              1020
+            ],
+            "overlapPixels": 1305600,
+            "diff": 12535,
+            "nonoverlap": 0,
+            "bbox": [
+              0,
+              13,
+              1280,
+              1020
+            ],
+            "exact": false
+          },
+          "frozenVsWasm": {
+            "sizeMatch": true,
+            "reference": [
+              1280,
+              1020
+            ],
+            "candidate": [
+              1280,
+              1020
+            ],
+            "overlapPixels": 1305600,
+            "diff": 12535,
+            "nonoverlap": 0,
+            "bbox": [
+              0,
+              13,
+              1280,
+              1020
+            ],
+            "exact": false
+          },
+          "wasmVsJs": {
+            "sizeMatch": true,
+            "reference": [
+              1280,
+              1020
+            ],
+            "candidate": [
+              1280,
+              1020
+            ],
+            "overlapPixels": 1305600,
+            "diff": 0,
+            "nonoverlap": 0,
+            "bbox": null,
+            "exact": true
+          }
+        },
+        "regions": [
+          {
+            "cls": "g-box horizontal g-menubar",
+            "tag": "DIV",
+            "box": {
+              "x": 0,
+              "y": 0,
+              "width": 1280,
+              "height": 50
+            },
+            "frozenVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                1280,
+                50
+              ],
+              "candidate": [
+                1280,
+                50
+              ],
+              "overlapPixels": 64000,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            },
+            "frozenVsWasm": {
+              "sizeMatch": true,
+              "reference": [
+                1280,
+                50
+              ],
+              "candidate": [
+                1280,
+                50
+              ],
+              "overlapPixels": 64000,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            },
+            "wasmVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                1280,
+                50
+              ],
+              "candidate": [
+                1280,
+                50
+              ],
+              "overlapPixels": 64000,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            }
+          },
+          {
+            "cls": "g-hexpand horizontal g-toolbar",
+            "tag": "DIV",
+            "box": {
+              "x": 0,
+              "y": 50,
+              "width": 1280,
+              "height": 84
+            },
+            "frozenVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                1280,
+                84
+              ],
+              "candidate": [
+                1280,
+                84
+              ],
+              "overlapPixels": 107520,
+              "diff": 9652,
+              "nonoverlap": 0,
+              "bbox": [
+                32,
+                8,
+                1257,
+                78
+              ],
+              "exact": false
+            },
+            "frozenVsWasm": {
+              "sizeMatch": true,
+              "reference": [
+                1280,
+                84
+              ],
+              "candidate": [
+                1280,
+                84
+              ],
+              "overlapPixels": 107520,
+              "diff": 9652,
+              "nonoverlap": 0,
+              "bbox": [
+                32,
+                8,
+                1257,
+                78
+              ],
+              "exact": false
+            },
+            "wasmVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                1280,
+                84
+              ],
+              "candidate": [
+                1280,
+                84
+              ],
+              "overlapPixels": 107520,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            }
+          },
+          {
+            "cls": "g-treeview view",
+            "tag": "DIV",
+            "box": {
+              "x": 0,
+              "y": 136,
+              "width": 340,
+              "height": 824
+            },
+            "frozenVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                340,
+                824
+              ],
+              "candidate": [
+                340,
+                824
+              ],
+              "overlapPixels": 280160,
+              "diff": 32,
+              "nonoverlap": 0,
+              "bbox": [
+                0,
+                68,
+                69,
+                824
+              ],
+              "exact": false
+            },
+            "frozenVsWasm": {
+              "sizeMatch": true,
+              "reference": [
+                340,
+                824
+              ],
+              "candidate": [
+                340,
+                824
+              ],
+              "overlapPixels": 280160,
+              "diff": 32,
+              "nonoverlap": 0,
+              "bbox": [
+                0,
+                68,
+                69,
+                824
+              ],
+              "exact": false
+            },
+            "wasmVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                340,
+                824
+              ],
+              "candidate": [
+                340,
+                824
+              ],
+              "overlapPixels": 280160,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            }
+          },
+          {
+            "cls": "",
+            "tag": "TBODY",
+            "box": {
+              "x": 0,
+              "y": 136,
+              "width": 340,
+              "height": 264
+            },
+            "frozenVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                340,
+                264
+              ],
+              "candidate": [
+                340,
+                264
+              ],
+              "overlapPixels": 89760,
+              "diff": 1,
+              "nonoverlap": 0,
+              "bbox": [
+                68,
+                68,
+                69,
+                69
+              ],
+              "exact": false
+            },
+            "frozenVsWasm": {
+              "sizeMatch": true,
+              "reference": [
+                340,
+                264
+              ],
+              "candidate": [
+                340,
+                264
+              ],
+              "overlapPixels": 89760,
+              "diff": 1,
+              "nonoverlap": 0,
+              "bbox": [
+                68,
+                68,
+                69,
+                69
+              ],
+              "exact": false
+            },
+            "wasmVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                340,
+                264
+              ],
+              "candidate": [
+                340,
+                264
+              ],
+              "overlapPixels": 89760,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            }
+          },
+          {
+            "cls": "g-notebook g-hexpand g-vexpand",
+            "tag": "DIV",
+            "box": {
+              "x": 342,
+              "y": 134,
+              "width": 938,
+              "height": 776
+            },
+            "frozenVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                938,
+                776
+              ],
+              "candidate": [
+                938,
+                776
+              ],
+              "overlapPixels": 727888,
+              "diff": 57,
+              "nonoverlap": 0,
+              "bbox": [
+                59,
+                68,
+                674,
+                524
+              ],
+              "exact": false
+            },
+            "frozenVsWasm": {
+              "sizeMatch": true,
+              "reference": [
+                938,
+                776
+              ],
+              "candidate": [
+                938,
+                776
+              ],
+              "overlapPixels": 727888,
+              "diff": 57,
+              "nonoverlap": 0,
+              "bbox": [
+                59,
+                68,
+                674,
+                524
+              ],
+              "exact": false
+            },
+            "wasmVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                938,
+                776
+              ],
+              "candidate": [
+                938,
+                776
+              ],
+              "overlapPixels": 727888,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            }
+          },
+          {
+            "cls": "g-treeview g-hexpand g-vexpand view",
+            "tag": "DIV",
+            "box": {
+              "x": 342,
+              "y": 136,
+              "width": 938,
+              "height": 770
+            },
+            "frozenVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                938,
+                770
+              ],
+              "candidate": [
+                938,
+                770
+              ],
+              "overlapPixels": 722260,
+              "diff": 57,
+              "nonoverlap": 0,
+              "bbox": [
+                59,
+                66,
+                674,
+                522
+              ],
+              "exact": false
+            },
+            "frozenVsWasm": {
+              "sizeMatch": true,
+              "reference": [
+                938,
+                770
+              ],
+              "candidate": [
+                938,
+                770
+              ],
+              "overlapPixels": 722260,
+              "diff": 57,
+              "nonoverlap": 0,
+              "bbox": [
+                59,
+                66,
+                674,
+                522
+              ],
+              "exact": false
+            },
+            "wasmVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                938,
+                770
+              ],
+              "candidate": [
+                938,
+                770
+              ],
+              "overlapPixels": 722260,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            }
+          },
+          {
+            "cls": "g-header",
+            "tag": "THEAD",
+            "box": {
+              "x": 342,
+              "y": 136,
+              "width": 938,
+              "height": 50
+            },
+            "frozenVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                938,
+                50
+              ],
+              "candidate": [
+                938,
+                50
+              ],
+              "overlapPixels": 46900,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            },
+            "frozenVsWasm": {
+              "sizeMatch": true,
+              "reference": [
+                938,
+                50
+              ],
+              "candidate": [
+                938,
+                50
+              ],
+              "overlapPixels": 46900,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            },
+            "wasmVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                938,
+                50
+              ],
+              "candidate": [
+                938,
+                50
+              ],
+              "overlapPixels": 46900,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            }
+          },
+          {
+            "cls": "",
+            "tag": "TBODY",
+            "box": {
+              "x": 342,
+              "y": 186,
+              "width": 938,
+              "height": 504
+            },
+            "frozenVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                938,
+                504
+              ],
+              "candidate": [
+                938,
+                504
+              ],
+              "overlapPixels": 472752,
+              "diff": 57,
+              "nonoverlap": 0,
+              "bbox": [
+                59,
+                16,
+                674,
+                472
+              ],
+              "exact": false
+            },
+            "frozenVsWasm": {
+              "sizeMatch": true,
+              "reference": [
+                938,
+                504
+              ],
+              "candidate": [
+                938,
+                504
+              ],
+              "overlapPixels": 472752,
+              "diff": 57,
+              "nonoverlap": 0,
+              "bbox": [
+                59,
+                16,
+                674,
+                472
+              ],
+              "exact": false
+            },
+            "wasmVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                938,
+                504
+              ],
+              "candidate": [
+                938,
+                504
+              ],
+              "overlapPixels": 472752,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            }
+          },
+          {
+            "cls": "g-hexpand horizontal g-statusbar",
+            "tag": "DIV",
+            "box": {
+              "x": 362,
+              "y": 910,
+              "width": 898,
+              "height": 50
+            },
+            "frozenVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                898,
+                50
+              ],
+              "candidate": [
+                898,
+                50
+              ],
+              "overlapPixels": 44900,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            },
+            "frozenVsWasm": {
+              "sizeMatch": true,
+              "reference": [
+                898,
+                50
+              ],
+              "candidate": [
+                898,
+                50
+              ],
+              "overlapPixels": 44900,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            },
+            "wasmVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                898,
+                50
+              ],
+              "candidate": [
+                898,
+                50
+              ],
+              "overlapPixels": 44900,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            }
+          }
+        ]
+      },
+      "errors": [],
+      "modes": {
+        "reference": {
+          "proof": {
+            "worker": false,
+            "url": "http://127.0.0.1:4690/native/v/0a2a5de8c9da0b53/?wm=1",
+            "ports": [
+              [
+                "thunar",
+                false
+              ],
+              [
+                "mousepad",
+                false
+              ],
+              [
+                "xfce4-taskmanager",
+                false
+              ],
+              [
+                "xfce4-notifyd-config",
+                false
+              ]
+            ],
+            "canvases": [
+              {
+                "kind": "desktop",
+                "w": 2560,
+                "h": 1600,
+                "rect": [
+                  1280,
+                  800
+                ]
+              },
+              {
+                "kind": "panel",
+                "w": 2560,
+                "h": 54,
+                "rect": [
+                  1280,
+                  27
+                ]
+              },
+              {
+                "kind": "panel",
+                "w": 612,
+                "h": 98,
+                "rect": [
+                  306,
+                  49
+                ]
+              }
+            ]
+          },
+          "stable": true,
+          "status": "",
+          "text": "",
+          "paint": {},
+          "hashes": {
+            "client": "f9ead6fdefd03de1320ff7598cba7e1f57a22bda86d90d048633ed6e203c2309",
+            "frame": "6f9f06dc6a559c6574dba810bad2aff49351110601f4b7413769eefc5d48b675"
+          }
+        },
+        "js": {
+          "proof": {
+            "worker": true,
+            "url": "http://127.0.0.1:4691/native/v/6c273dc74655011a/?wm=1&vgtk-text=js&native-taskmanager=1&native-notifyd-config=1&native-thunar=1&native-mousepad=1",
+            "ports": [
+              [
+                "thunar",
+                true
+              ],
+              [
+                "mousepad",
+                true
+              ],
+              [
+                "xfce4-taskmanager",
+                true
+              ],
+              [
+                "xfce4-notifyd-config",
+                true
+              ]
+            ],
+            "canvases": [
+              {
+                "kind": "desktop",
+                "w": 2560,
+                "h": 1600,
+                "rect": [
+                  1280,
+                  800
+                ]
+              },
+              {
+                "kind": "panel",
+                "w": 2560,
+                "h": 54,
+                "rect": [
+                  1280,
+                  27
+                ]
+              },
+              {
+                "kind": "panel",
+                "w": 612,
+                "h": 98,
+                "rect": [
+                  306,
+                  49
+                ]
+              }
+            ]
+          },
+          "homeBefore": [
+            {
+              "name": ".cache",
+              "type": "dir"
+            },
+            {
+              "name": ".config",
+              "type": "dir"
+            },
+            {
+              "name": ".local",
+              "type": "dir"
+            },
+            {
+              "name": "Desktop",
+              "type": "dir"
+            },
+            {
+              "name": "Documents",
+              "type": "dir"
+            },
+            {
+              "name": "Downloads",
+              "type": "dir"
+            },
+            {
+              "name": "Music",
+              "type": "dir"
+            },
+            {
+              "name": "Pictures",
+              "type": "dir"
+            },
+            {
+              "name": "Templates",
+              "type": "dir"
+            },
+            {
+              "name": "Videos",
+              "type": "dir"
+            },
+            {
+              "name": "project",
+              "type": "dir"
+            },
+            {
+              "name": "workspace",
+              "type": "dir"
+            }
+          ],
+          "homeFixture": [
+            {
+              "name": ".cache",
+              "type": "dir"
+            },
+            {
+              "name": ".config",
+              "type": "dir"
+            },
+            {
+              "name": ".fontconfig",
+              "type": "dir"
+            },
+            {
+              "name": ".local",
+              "type": "dir"
+            },
+            {
+              "name": "Desktop",
+              "type": "dir"
+            },
+            {
+              "name": "Documents",
+              "type": "dir"
+            },
+            {
+              "name": "Downloads",
+              "type": "dir"
+            },
+            {
+              "name": "Music",
+              "type": "dir"
+            },
+            {
+              "name": "Pictures",
+              "type": "dir"
+            },
+            {
+              "name": "Templates",
+              "type": "dir"
+            },
+            {
+              "name": "Videos",
+              "type": "dir"
+            },
+            {
+              "name": "project",
+              "type": "dir"
+            },
+            {
+              "name": "workspace",
+              "type": "dir"
+            }
+          ],
+          "homeAfter": [
+            {
+              "name": ".cache",
+              "type": "dir"
+            },
+            {
+              "name": ".config",
+              "type": "dir"
+            },
+            {
+              "name": ".fontconfig",
+              "type": "dir"
+            },
+            {
+              "name": ".local",
+              "type": "dir"
+            },
+            {
+              "name": "Desktop",
+              "type": "dir"
+            },
+            {
+              "name": "Documents",
+              "type": "dir"
+            },
+            {
+              "name": "Downloads",
+              "type": "dir"
+            },
+            {
+              "name": "Music",
+              "type": "dir"
+            },
+            {
+              "name": "Pictures",
+              "type": "dir"
+            },
+            {
+              "name": "Templates",
+              "type": "dir"
+            },
+            {
+              "name": "Videos",
+              "type": "dir"
+            },
+            {
+              "name": "project",
+              "type": "dir"
+            },
+            {
+              "name": "workspace",
+              "type": "dir"
+            }
+          ],
+          "homeSamples": [
+            {
+              "before": [
+                {
+                  "name": ".cache",
+                  "type": "dir"
+                },
+                {
+                  "name": ".config",
+                  "type": "dir"
+                },
+                {
+                  "name": ".fontconfig",
+                  "type": "dir"
+                },
+                {
+                  "name": ".local",
+                  "type": "dir"
+                },
+                {
+                  "name": "Desktop",
+                  "type": "dir"
+                },
+                {
+                  "name": "Documents",
+                  "type": "dir"
+                },
+                {
+                  "name": "Downloads",
+                  "type": "dir"
+                },
+                {
+                  "name": "Music",
+                  "type": "dir"
+                },
+                {
+                  "name": "Pictures",
+                  "type": "dir"
+                },
+                {
+                  "name": "Templates",
+                  "type": "dir"
+                },
+                {
+                  "name": "Videos",
+                  "type": "dir"
+                },
+                {
+                  "name": "project",
+                  "type": "dir"
+                },
+                {
+                  "name": "workspace",
+                  "type": "dir"
+                }
+              ],
+              "after": [
+                {
+                  "name": ".cache",
+                  "type": "dir"
+                },
+                {
+                  "name": ".config",
+                  "type": "dir"
+                },
+                {
+                  "name": ".fontconfig",
+                  "type": "dir"
+                },
+                {
+                  "name": ".local",
+                  "type": "dir"
+                },
+                {
+                  "name": "Desktop",
+                  "type": "dir"
+                },
+                {
+                  "name": "Documents",
+                  "type": "dir"
+                },
+                {
+                  "name": "Downloads",
+                  "type": "dir"
+                },
+                {
+                  "name": "Music",
+                  "type": "dir"
+                },
+                {
+                  "name": "Pictures",
+                  "type": "dir"
+                },
+                {
+                  "name": "Templates",
+                  "type": "dir"
+                },
+                {
+                  "name": "Videos",
+                  "type": "dir"
+                },
+                {
+                  "name": "project",
+                  "type": "dir"
+                },
+                {
+                  "name": "workspace",
+                  "type": "dir"
+                }
+              ],
+              "status": "13 folders  |  Free space: 10.0 GiB",
+              "count": 13
+            }
+          ],
+          "stable": true,
+          "status": "13 folders  |  Free space: 10.0 GiB",
+          "text": "File\nEdit\nView\nGo\nBookmarks\nHelp\nPlaces\n\n\nuser\n\n\nDesktop\n\n\nDevices\n\n\nFile System\nName\n\t\nSize\n\t\nType\n\t\nDate Modified\n\n\nDesktop\n\t\n\t\nFolder\n\t\nToday\n\n\nDocuments\n\t\n\t\nFolder\n\t\nToday\n\n\nDownloads\n\t\n\t\nFolder\n\t\nToday\n\n\nMusic\n\t\n\t\nFolder\n\t\nToday\n\n\nPictures\n\t\n\t\nFolder\n\t\nToday\n\n\nproject\n\t\n\t\nFolder\n\t\nToday\n\n\nTemplates\n\t\n\t\nFolder\n\t\nToday\n\n\nVideos\n\t\n\t\nFolder\n\t\nToday\n\n\nworkspace\n\t\n\t\nFolder\n\t\nToday\n13 folders  |  Free space: 10.0 GiB",
+          "paint": {
+            "cairo-solid": 43
+          },
+          "hashes": {
+            "client": "a85f2b00a6b56d0d5a048eff52b9a64cf10b502b53f0a9026edff6903bdd7f1a",
+            "frame": "d69962fb59f203d7bd2b627dad1ec18980d074aa40584390db5f480077ed01b9"
+          }
+        },
+        "wasm": {
+          "proof": {
+            "worker": true,
+            "url": "http://127.0.0.1:4691/native/v/6c273dc74655011a/?wm=1&vgtk-text=wasm&native-taskmanager=1&native-notifyd-config=1&native-thunar=1&native-mousepad=1",
+            "ports": [
+              [
+                "thunar",
+                true
+              ],
+              [
+                "mousepad",
+                true
+              ],
+              [
+                "xfce4-taskmanager",
+                true
+              ],
+              [
+                "xfce4-notifyd-config",
+                true
+              ]
+            ],
+            "canvases": [
+              {
+                "kind": "desktop",
+                "w": 2560,
+                "h": 1600,
+                "rect": [
+                  1280,
+                  800
+                ]
+              },
+              {
+                "kind": "panel",
+                "w": 2560,
+                "h": 54,
+                "rect": [
+                  1280,
+                  27
+                ]
+              },
+              {
+                "kind": "panel",
+                "w": 612,
+                "h": 98,
+                "rect": [
+                  306,
+                  49
+                ]
+              }
+            ]
+          },
+          "homeBefore": [
+            {
+              "name": ".cache",
+              "type": "dir"
+            },
+            {
+              "name": ".config",
+              "type": "dir"
+            },
+            {
+              "name": ".fontconfig",
+              "type": "dir"
+            },
+            {
+              "name": ".local",
+              "type": "dir"
+            },
+            {
+              "name": "Desktop",
+              "type": "dir"
+            },
+            {
+              "name": "Documents",
+              "type": "dir"
+            },
+            {
+              "name": "Downloads",
+              "type": "dir"
+            },
+            {
+              "name": "Music",
+              "type": "dir"
+            },
+            {
+              "name": "Pictures",
+              "type": "dir"
+            },
+            {
+              "name": "Templates",
+              "type": "dir"
+            },
+            {
+              "name": "Videos",
+              "type": "dir"
+            },
+            {
+              "name": "project",
+              "type": "dir"
+            },
+            {
+              "name": "workspace",
+              "type": "dir"
+            }
+          ],
+          "homeFixture": [
+            {
+              "name": ".cache",
+              "type": "dir"
+            },
+            {
+              "name": ".config",
+              "type": "dir"
+            },
+            {
+              "name": ".fontconfig",
+              "type": "dir"
+            },
+            {
+              "name": ".local",
+              "type": "dir"
+            },
+            {
+              "name": "Desktop",
+              "type": "dir"
+            },
+            {
+              "name": "Documents",
+              "type": "dir"
+            },
+            {
+              "name": "Downloads",
+              "type": "dir"
+            },
+            {
+              "name": "Music",
+              "type": "dir"
+            },
+            {
+              "name": "Pictures",
+              "type": "dir"
+            },
+            {
+              "name": "Templates",
+              "type": "dir"
+            },
+            {
+              "name": "Videos",
+              "type": "dir"
+            },
+            {
+              "name": "project",
+              "type": "dir"
+            },
+            {
+              "name": "workspace",
+              "type": "dir"
+            }
+          ],
+          "homeAfter": [
+            {
+              "name": ".cache",
+              "type": "dir"
+            },
+            {
+              "name": ".config",
+              "type": "dir"
+            },
+            {
+              "name": ".fontconfig",
+              "type": "dir"
+            },
+            {
+              "name": ".local",
+              "type": "dir"
+            },
+            {
+              "name": "Desktop",
+              "type": "dir"
+            },
+            {
+              "name": "Documents",
+              "type": "dir"
+            },
+            {
+              "name": "Downloads",
+              "type": "dir"
+            },
+            {
+              "name": "Music",
+              "type": "dir"
+            },
+            {
+              "name": "Pictures",
+              "type": "dir"
+            },
+            {
+              "name": "Templates",
+              "type": "dir"
+            },
+            {
+              "name": "Videos",
+              "type": "dir"
+            },
+            {
+              "name": "project",
+              "type": "dir"
+            },
+            {
+              "name": "workspace",
+              "type": "dir"
+            }
+          ],
+          "homeSamples": [
+            {
+              "before": [
+                {
+                  "name": ".cache",
+                  "type": "dir"
+                },
+                {
+                  "name": ".config",
+                  "type": "dir"
+                },
+                {
+                  "name": ".fontconfig",
+                  "type": "dir"
+                },
+                {
+                  "name": ".local",
+                  "type": "dir"
+                },
+                {
+                  "name": "Desktop",
+                  "type": "dir"
+                },
+                {
+                  "name": "Documents",
+                  "type": "dir"
+                },
+                {
+                  "name": "Downloads",
+                  "type": "dir"
+                },
+                {
+                  "name": "Music",
+                  "type": "dir"
+                },
+                {
+                  "name": "Pictures",
+                  "type": "dir"
+                },
+                {
+                  "name": "Templates",
+                  "type": "dir"
+                },
+                {
+                  "name": "Videos",
+                  "type": "dir"
+                },
+                {
+                  "name": "project",
+                  "type": "dir"
+                },
+                {
+                  "name": "workspace",
+                  "type": "dir"
+                }
+              ],
+              "after": [
+                {
+                  "name": ".cache",
+                  "type": "dir"
+                },
+                {
+                  "name": ".config",
+                  "type": "dir"
+                },
+                {
+                  "name": ".fontconfig",
+                  "type": "dir"
+                },
+                {
+                  "name": ".local",
+                  "type": "dir"
+                },
+                {
+                  "name": "Desktop",
+                  "type": "dir"
+                },
+                {
+                  "name": "Documents",
+                  "type": "dir"
+                },
+                {
+                  "name": "Downloads",
+                  "type": "dir"
+                },
+                {
+                  "name": "Music",
+                  "type": "dir"
+                },
+                {
+                  "name": "Pictures",
+                  "type": "dir"
+                },
+                {
+                  "name": "Templates",
+                  "type": "dir"
+                },
+                {
+                  "name": "Videos",
+                  "type": "dir"
+                },
+                {
+                  "name": "project",
+                  "type": "dir"
+                },
+                {
+                  "name": "workspace",
+                  "type": "dir"
+                }
+              ],
+              "status": "13 folders  |  Free space: 10.0 GiB",
+              "count": 13
+            }
+          ],
+          "stable": true,
+          "status": "13 folders  |  Free space: 10.0 GiB",
+          "text": "File\nEdit\nView\nGo\nBookmarks\nHelp\nPlaces\n\n\nuser\n\n\nDesktop\n\n\nDevices\n\n\nFile System\nName\n\t\nSize\n\t\nType\n\t\nDate Modified\n\n\nDesktop\n\t\n\t\nFolder\n\t\nToday\n\n\nDocuments\n\t\n\t\nFolder\n\t\nToday\n\n\nDownloads\n\t\n\t\nFolder\n\t\nToday\n\n\nMusic\n\t\n\t\nFolder\n\t\nToday\n\n\nPictures\n\t\n\t\nFolder\n\t\nToday\n\n\nproject\n\t\n\t\nFolder\n\t\nToday\n\n\nTemplates\n\t\n\t\nFolder\n\t\nToday\n\n\nVideos\n\t\n\t\nFolder\n\t\nToday\n\n\nworkspace\n\t\n\t\nFolder\n\t\nToday\n13 folders  |  Free space: 10.0 GiB",
+          "paint": {
+            "cairo-solid": 43
+          },
+          "hashes": {
+            "client": "a85f2b00a6b56d0d5a048eff52b9a64cf10b502b53f0a9026edff6903bdd7f1a",
+            "frame": "d69962fb59f203d7bd2b627dad1ec18980d074aa40584390db5f480077ed01b9"
+          }
+        }
+      }
+    },
+    "F1": {
+      "comparisons": {
+        "client": {
+          "frozenVsJs": {
+            "sizeMatch": true,
+            "reference": [
+              640,
+              480
+            ],
+            "candidate": [
+              640,
+              480
+            ],
+            "overlapPixels": 307200,
+            "diff": 2937,
+            "nonoverlap": 0,
+            "bbox": [
+              0,
+              29,
+              640,
+              480
+            ],
+            "exact": false
+          },
+          "frozenVsWasm": {
+            "sizeMatch": true,
+            "reference": [
+              640,
+              480
+            ],
+            "candidate": [
+              640,
+              480
+            ],
+            "overlapPixels": 307200,
+            "diff": 2937,
+            "nonoverlap": 0,
+            "bbox": [
+              0,
+              29,
+              640,
+              480
+            ],
+            "exact": false
+          },
+          "wasmVsJs": {
+            "sizeMatch": true,
+            "reference": [
+              640,
+              480
+            ],
+            "candidate": [
+              640,
+              480
+            ],
+            "overlapPixels": 307200,
+            "diff": 0,
+            "nonoverlap": 0,
+            "bbox": null,
+            "exact": true
+          }
+        },
+        "frame": {
+          "frozenVsJs": {
+            "sizeMatch": true,
+            "reference": [
+              640,
+              510
+            ],
+            "candidate": [
+              640,
+              510
+            ],
+            "overlapPixels": 326400,
+            "diff": 3775,
+            "nonoverlap": 0,
+            "bbox": [
+              0,
+              6,
+              640,
+              510
+            ],
+            "exact": false
+          },
+          "frozenVsWasm": {
+            "sizeMatch": true,
+            "reference": [
+              640,
+              510
+            ],
+            "candidate": [
+              640,
+              510
+            ],
+            "overlapPixels": 326400,
+            "diff": 3775,
+            "nonoverlap": 0,
+            "bbox": [
+              0,
+              6,
+              640,
+              510
+            ],
+            "exact": false
+          },
+          "wasmVsJs": {
+            "sizeMatch": true,
+            "reference": [
+              640,
+              510
+            ],
+            "candidate": [
+              640,
+              510
+            ],
+            "overlapPixels": 326400,
+            "diff": 0,
+            "nonoverlap": 0,
+            "bbox": null,
+            "exact": true
+          }
+        },
+        "regions": [
+          {
+            "cls": "g-box horizontal g-menubar",
+            "tag": "DIV",
+            "box": {
+              "x": 0,
+              "y": 0,
+              "width": 640,
+              "height": 25
+            },
+            "frozenVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                640,
+                25
+              ],
+              "candidate": [
+                640,
+                25
+              ],
+              "overlapPixels": 16000,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            },
+            "frozenVsWasm": {
+              "sizeMatch": true,
+              "reference": [
+                640,
+                25
+              ],
+              "candidate": [
+                640,
+                25
+              ],
+              "overlapPixels": 16000,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            },
+            "wasmVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                640,
+                25
+              ],
+              "candidate": [
+                640,
+                25
+              ],
+              "overlapPixels": 16000,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            }
+          },
+          {
+            "cls": "g-hexpand horizontal g-toolbar",
+            "tag": "DIV",
+            "box": {
+              "x": 0,
+              "y": 25,
+              "width": 640,
+              "height": 42
+            },
+            "frozenVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                640,
+                42
+              ],
+              "candidate": [
+                640,
+                42
+              ],
+              "overlapPixels": 26880,
+              "diff": 2408,
+              "nonoverlap": 0,
+              "bbox": [
+                16,
+                4,
+                629,
+                39
+              ],
+              "exact": false
+            },
+            "frozenVsWasm": {
+              "sizeMatch": true,
+              "reference": [
+                640,
+                42
+              ],
+              "candidate": [
+                640,
+                42
+              ],
+              "overlapPixels": 26880,
+              "diff": 2408,
+              "nonoverlap": 0,
+              "bbox": [
+                16,
+                4,
+                629,
+                39
+              ],
+              "exact": false
+            },
+            "wasmVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                640,
+                42
+              ],
+              "candidate": [
+                640,
+                42
+              ],
+              "overlapPixels": 26880,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            }
+          },
+          {
+            "cls": "g-treeview view",
+            "tag": "DIV",
+            "box": {
+              "x": 0,
+              "y": 68,
+              "width": 170,
+              "height": 412
+            },
+            "frozenVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                170,
+                412
+              ],
+              "candidate": [
+                170,
+                412
+              ],
+              "overlapPixels": 70040,
+              "diff": 15,
+              "nonoverlap": 0,
+              "bbox": [
+                0,
+                403,
+                9,
+                412
+              ],
+              "exact": false
+            },
+            "frozenVsWasm": {
+              "sizeMatch": true,
+              "reference": [
+                170,
+                412
+              ],
+              "candidate": [
+                170,
+                412
+              ],
+              "overlapPixels": 70040,
+              "diff": 15,
+              "nonoverlap": 0,
+              "bbox": [
+                0,
+                403,
+                9,
+                412
+              ],
+              "exact": false
+            },
+            "wasmVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                170,
+                412
+              ],
+              "candidate": [
+                170,
+                412
+              ],
+              "overlapPixels": 70040,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            }
+          },
+          {
+            "cls": "",
+            "tag": "TBODY",
+            "box": {
+              "x": 0,
+              "y": 68,
+              "width": 170,
+              "height": 132
+            },
+            "frozenVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                170,
+                132
+              ],
+              "candidate": [
+                170,
+                132
+              ],
+              "overlapPixels": 22440,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            },
+            "frozenVsWasm": {
+              "sizeMatch": true,
+              "reference": [
+                170,
+                132
+              ],
+              "candidate": [
+                170,
+                132
+              ],
+              "overlapPixels": 22440,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            },
+            "wasmVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                170,
+                132
+              ],
+              "candidate": [
+                170,
+                132
+              ],
+              "overlapPixels": 22440,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            }
+          },
+          {
+            "cls": "g-notebook g-hexpand g-vexpand",
+            "tag": "DIV",
+            "box": {
+              "x": 171,
+              "y": 67,
+              "width": 469,
+              "height": 388
+            },
+            "frozenVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                469,
+                388
+              ],
+              "candidate": [
+                469,
+                388
+              ],
+              "overlapPixels": 181972,
+              "diff": 448,
+              "nonoverlap": 0,
+              "bbox": [
+                5,
+                32,
+                337,
+                273
+              ],
+              "exact": false
+            },
+            "frozenVsWasm": {
+              "sizeMatch": true,
+              "reference": [
+                469,
+                388
+              ],
+              "candidate": [
+                469,
+                388
+              ],
+              "overlapPixels": 181972,
+              "diff": 448,
+              "nonoverlap": 0,
+              "bbox": [
+                5,
+                32,
+                337,
+                273
+              ],
+              "exact": false
+            },
+            "wasmVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                469,
+                388
+              ],
+              "candidate": [
+                469,
+                388
+              ],
+              "overlapPixels": 181972,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            }
+          },
+          {
+            "cls": "g-treeview g-hexpand g-vexpand view",
+            "tag": "DIV",
+            "box": {
+              "x": 171,
+              "y": 68,
+              "width": 469,
+              "height": 385
+            },
+            "frozenVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                469,
+                385
+              ],
+              "candidate": [
+                469,
+                385
+              ],
+              "overlapPixels": 180565,
+              "diff": 448,
+              "nonoverlap": 0,
+              "bbox": [
+                5,
+                31,
+                337,
+                272
+              ],
+              "exact": false
+            },
+            "frozenVsWasm": {
+              "sizeMatch": true,
+              "reference": [
+                469,
+                385
+              ],
+              "candidate": [
+                469,
+                385
+              ],
+              "overlapPixels": 180565,
+              "diff": 448,
+              "nonoverlap": 0,
+              "bbox": [
+                5,
+                31,
+                337,
+                272
+              ],
+              "exact": false
+            },
+            "wasmVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                469,
+                385
+              ],
+              "candidate": [
+                469,
+                385
+              ],
+              "overlapPixels": 180565,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            }
+          },
+          {
+            "cls": "g-header",
+            "tag": "THEAD",
+            "box": {
+              "x": 171,
+              "y": 68,
+              "width": 469,
+              "height": 25
+            },
+            "frozenVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                469,
+                25
+              ],
+              "candidate": [
+                469,
+                25
+              ],
+              "overlapPixels": 11725,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            },
+            "frozenVsWasm": {
+              "sizeMatch": true,
+              "reference": [
+                469,
+                25
+              ],
+              "candidate": [
+                469,
+                25
+              ],
+              "overlapPixels": 11725,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            },
+            "wasmVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                469,
+                25
+              ],
+              "candidate": [
+                469,
+                25
+              ],
+              "overlapPixels": 11725,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            }
+          },
+          {
+            "cls": "",
+            "tag": "TBODY",
+            "box": {
+              "x": 171,
+              "y": 93,
+              "width": 469,
+              "height": 252
+            },
+            "frozenVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                469,
+                252
+              ],
+              "candidate": [
+                469,
+                252
+              ],
+              "overlapPixels": 118188,
+              "diff": 448,
+              "nonoverlap": 0,
+              "bbox": [
+                5,
+                6,
+                337,
+                247
+              ],
+              "exact": false
+            },
+            "frozenVsWasm": {
+              "sizeMatch": true,
+              "reference": [
+                469,
+                252
+              ],
+              "candidate": [
+                469,
+                252
+              ],
+              "overlapPixels": 118188,
+              "diff": 448,
+              "nonoverlap": 0,
+              "bbox": [
+                5,
+                6,
+                337,
+                247
+              ],
+              "exact": false
+            },
+            "wasmVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                469,
+                252
+              ],
+              "candidate": [
+                469,
+                252
+              ],
+              "overlapPixels": 118188,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            }
+          },
+          {
+            "cls": "g-hexpand horizontal g-statusbar",
+            "tag": "DIV",
+            "box": {
+              "x": 181,
+              "y": 455,
+              "width": 449,
+              "height": 25
+            },
+            "frozenVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                449,
+                25
+              ],
+              "candidate": [
+                449,
+                25
+              ],
+              "overlapPixels": 11225,
+              "diff": 60,
+              "nonoverlap": 0,
+              "bbox": [
+                12,
+                7,
+                20,
+                17
+              ],
+              "exact": false
+            },
+            "frozenVsWasm": {
+              "sizeMatch": true,
+              "reference": [
+                449,
+                25
+              ],
+              "candidate": [
+                449,
+                25
+              ],
+              "overlapPixels": 11225,
+              "diff": 60,
+              "nonoverlap": 0,
+              "bbox": [
+                12,
+                7,
+                20,
+                17
+              ],
+              "exact": false
+            },
+            "wasmVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                449,
+                25
+              ],
+              "candidate": [
+                449,
+                25
+              ],
+              "overlapPixels": 11225,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            }
+          }
+        ]
+      },
+      "errors": [],
+      "modes": {
+        "reference": {
+          "proof": {
+            "worker": false,
+            "url": "http://127.0.0.1:4690/native/v/0a2a5de8c9da0b53/?wm=1",
+            "ports": [
+              [
+                "thunar",
+                false
+              ],
+              [
+                "mousepad",
+                false
+              ],
+              [
+                "xfce4-taskmanager",
+                false
+              ],
+              [
+                "xfce4-notifyd-config",
+                false
+              ]
+            ],
+            "canvases": [
+              {
+                "kind": "desktop",
+                "w": 1280,
+                "h": 800,
+                "rect": [
+                  1280,
+                  800
+                ]
+              },
+              {
+                "kind": "panel",
+                "w": 1280,
+                "h": 27,
+                "rect": [
+                  1280,
+                  27
+                ]
+              },
+              {
+                "kind": "panel",
+                "w": 306,
+                "h": 49,
+                "rect": [
+                  306,
+                  49
+                ]
+              }
+            ]
+          },
+          "stable": true,
+          "status": "",
+          "text": "",
+          "paint": {},
+          "hashes": {
+            "client": "cfeb4ec3e13bb938b4a32ab9dbcd440ec8a9734fae415f3c879af7038ac43be1",
+            "frame": "95f15c72854d79c7bfebecf71ef1b2c75a58a0a60bed6bac7b42745a4fbdf857"
+          }
+        },
+        "js": {
+          "proof": {
+            "worker": true,
+            "url": "http://127.0.0.1:4691/native/v/6c273dc74655011a/?wm=1&vgtk-text=js&native-taskmanager=1&native-notifyd-config=1&native-thunar=1&native-mousepad=1",
+            "ports": [
+              [
+                "thunar",
+                true
+              ],
+              [
+                "mousepad",
+                true
+              ],
+              [
+                "xfce4-taskmanager",
+                true
+              ],
+              [
+                "xfce4-notifyd-config",
+                true
+              ]
+            ],
+            "canvases": [
+              {
+                "kind": "desktop",
+                "w": 1280,
+                "h": 800,
+                "rect": [
+                  1280,
+                  800
+                ]
+              },
+              {
+                "kind": "panel",
+                "w": 1280,
+                "h": 27,
+                "rect": [
+                  1280,
+                  27
+                ]
+              },
+              {
+                "kind": "panel",
+                "w": 306,
+                "h": 49,
+                "rect": [
+                  306,
+                  49
+                ]
+              }
+            ]
+          },
+          "homeBefore": [
+            {
+              "name": ".cache",
+              "type": "dir"
+            },
+            {
+              "name": ".config",
+              "type": "dir"
+            },
+            {
+              "name": ".local",
+              "type": "dir"
+            },
+            {
+              "name": "Desktop",
+              "type": "dir"
+            },
+            {
+              "name": "Documents",
+              "type": "dir"
+            },
+            {
+              "name": "Downloads",
+              "type": "dir"
+            },
+            {
+              "name": "Music",
+              "type": "dir"
+            },
+            {
+              "name": "Pictures",
+              "type": "dir"
+            },
+            {
+              "name": "Templates",
+              "type": "dir"
+            },
+            {
+              "name": "Videos",
+              "type": "dir"
+            },
+            {
+              "name": "project",
+              "type": "dir"
+            },
+            {
+              "name": "workspace",
+              "type": "dir"
+            }
+          ],
+          "homeFixture": [
+            {
+              "name": ".cache",
+              "type": "dir"
+            },
+            {
+              "name": ".config",
+              "type": "dir"
+            },
+            {
+              "name": ".local",
+              "type": "dir"
+            },
+            {
+              "name": "Desktop",
+              "type": "dir"
+            },
+            {
+              "name": "Documents",
+              "type": "dir"
+            },
+            {
+              "name": "Downloads",
+              "type": "dir"
+            },
+            {
+              "name": "Music",
+              "type": "dir"
+            },
+            {
+              "name": "Pictures",
+              "type": "dir"
+            },
+            {
+              "name": "Templates",
+              "type": "dir"
+            },
+            {
+              "name": "Videos",
+              "type": "dir"
+            },
+            {
+              "name": "project",
+              "type": "dir"
+            },
+            {
+              "name": "workspace",
+              "type": "dir"
+            }
+          ],
+          "homeAfter": [
+            {
+              "name": ".cache",
+              "type": "dir"
+            },
+            {
+              "name": ".config",
+              "type": "dir"
+            },
+            {
+              "name": ".local",
+              "type": "dir"
+            },
+            {
+              "name": "Desktop",
+              "type": "dir"
+            },
+            {
+              "name": "Documents",
+              "type": "dir"
+            },
+            {
+              "name": "Downloads",
+              "type": "dir"
+            },
+            {
+              "name": "Music",
+              "type": "dir"
+            },
+            {
+              "name": "Pictures",
+              "type": "dir"
+            },
+            {
+              "name": "Templates",
+              "type": "dir"
+            },
+            {
+              "name": "Videos",
+              "type": "dir"
+            },
+            {
+              "name": "project",
+              "type": "dir"
+            },
+            {
+              "name": "workspace",
+              "type": "dir"
+            }
+          ],
+          "homeSamples": [
+            {
+              "before": [
+                {
+                  "name": ".cache",
+                  "type": "dir"
+                },
+                {
+                  "name": ".config",
+                  "type": "dir"
+                },
+                {
+                  "name": ".local",
+                  "type": "dir"
+                },
+                {
+                  "name": "Desktop",
+                  "type": "dir"
+                },
+                {
+                  "name": "Documents",
+                  "type": "dir"
+                },
+                {
+                  "name": "Downloads",
+                  "type": "dir"
+                },
+                {
+                  "name": "Music",
+                  "type": "dir"
+                },
+                {
+                  "name": "Pictures",
+                  "type": "dir"
+                },
+                {
+                  "name": "Templates",
+                  "type": "dir"
+                },
+                {
+                  "name": "Videos",
+                  "type": "dir"
+                },
+                {
+                  "name": "project",
+                  "type": "dir"
+                },
+                {
+                  "name": "workspace",
+                  "type": "dir"
+                }
+              ],
+              "after": [
+                {
+                  "name": ".cache",
+                  "type": "dir"
+                },
+                {
+                  "name": ".config",
+                  "type": "dir"
+                },
+                {
+                  "name": ".local",
+                  "type": "dir"
+                },
+                {
+                  "name": "Desktop",
+                  "type": "dir"
+                },
+                {
+                  "name": "Documents",
+                  "type": "dir"
+                },
+                {
+                  "name": "Downloads",
+                  "type": "dir"
+                },
+                {
+                  "name": "Music",
+                  "type": "dir"
+                },
+                {
+                  "name": "Pictures",
+                  "type": "dir"
+                },
+                {
+                  "name": "Templates",
+                  "type": "dir"
+                },
+                {
+                  "name": "Videos",
+                  "type": "dir"
+                },
+                {
+                  "name": "project",
+                  "type": "dir"
+                },
+                {
+                  "name": "workspace",
+                  "type": "dir"
+                }
+              ],
+              "status": "12 folders  |  Free space: 6.2 GiB",
+              "count": 12
+            }
+          ],
+          "stable": true,
+          "status": "12 folders  |  Free space: 6.2 GiB",
+          "text": "File\nEdit\nView\nGo\nBookmarks\nHelp\nPlaces\n\n\nuser\n\n\nDesktop\n\n\nDevices\n\n\nFile System\nName\n\t\nSize\n\t\nType\n\t\nDate Modified\n\n\nDesktop\n\t\n\t\nFolder\n\t\nToday\n\n\nDocuments\n\t\n\t\nFolder\n\t\nToday\n\n\nDownloads\n\t\n\t\nFolder\n\t\nToday\n\n\nMusic\n\t\n\t\nFolder\n\t\nToday\n\n\nPictures\n\t\n\t\nFolder\n\t\nToday\n\n\nproject\n\t\n\t\nFolder\n\t\nToday\n\n\nTemplates\n\t\n\t\nFolder\n\t\nToday\n\n\nVideos\n\t\n\t\nFolder\n\t\nToday\n\n\nworkspace\n\t\n\t\nFolder\n\t\nToday\n12 folders  |  Free space: 6.2 GiB",
+          "paint": {
+            "cairo-solid": 43
+          },
+          "hashes": {
+            "client": "c7a58f114223defb8c644af351465fc0144d4a28ef5edd1af4fe45c8d25849ca",
+            "frame": "f9bfc74e1378b770fcdfe59a2c3bee385ced3314a01c183c7984f0aed97c4d04"
+          }
+        },
+        "wasm": {
+          "proof": {
+            "worker": true,
+            "url": "http://127.0.0.1:4691/native/v/6c273dc74655011a/?wm=1&vgtk-text=wasm&native-taskmanager=1&native-notifyd-config=1&native-thunar=1&native-mousepad=1",
+            "ports": [
+              [
+                "thunar",
+                true
+              ],
+              [
+                "mousepad",
+                true
+              ],
+              [
+                "xfce4-taskmanager",
+                true
+              ],
+              [
+                "xfce4-notifyd-config",
+                true
+              ]
+            ],
+            "canvases": [
+              {
+                "kind": "desktop",
+                "w": 1280,
+                "h": 800,
+                "rect": [
+                  1280,
+                  800
+                ]
+              },
+              {
+                "kind": "panel",
+                "w": 1280,
+                "h": 27,
+                "rect": [
+                  1280,
+                  27
+                ]
+              },
+              {
+                "kind": "panel",
+                "w": 306,
+                "h": 49,
+                "rect": [
+                  306,
+                  49
+                ]
+              }
+            ]
+          },
+          "homeBefore": [
+            {
+              "name": ".cache",
+              "type": "dir"
+            },
+            {
+              "name": ".config",
+              "type": "dir"
+            },
+            {
+              "name": ".local",
+              "type": "dir"
+            },
+            {
+              "name": "Desktop",
+              "type": "dir"
+            },
+            {
+              "name": "Documents",
+              "type": "dir"
+            },
+            {
+              "name": "Downloads",
+              "type": "dir"
+            },
+            {
+              "name": "Music",
+              "type": "dir"
+            },
+            {
+              "name": "Pictures",
+              "type": "dir"
+            },
+            {
+              "name": "Templates",
+              "type": "dir"
+            },
+            {
+              "name": "Videos",
+              "type": "dir"
+            },
+            {
+              "name": "project",
+              "type": "dir"
+            },
+            {
+              "name": "workspace",
+              "type": "dir"
+            }
+          ],
+          "homeFixture": [
+            {
+              "name": ".cache",
+              "type": "dir"
+            },
+            {
+              "name": ".config",
+              "type": "dir"
+            },
+            {
+              "name": ".local",
+              "type": "dir"
+            },
+            {
+              "name": "Desktop",
+              "type": "dir"
+            },
+            {
+              "name": "Documents",
+              "type": "dir"
+            },
+            {
+              "name": "Downloads",
+              "type": "dir"
+            },
+            {
+              "name": "Music",
+              "type": "dir"
+            },
+            {
+              "name": "Pictures",
+              "type": "dir"
+            },
+            {
+              "name": "Templates",
+              "type": "dir"
+            },
+            {
+              "name": "Videos",
+              "type": "dir"
+            },
+            {
+              "name": "project",
+              "type": "dir"
+            },
+            {
+              "name": "workspace",
+              "type": "dir"
+            }
+          ],
+          "homeAfter": [
+            {
+              "name": ".cache",
+              "type": "dir"
+            },
+            {
+              "name": ".config",
+              "type": "dir"
+            },
+            {
+              "name": ".local",
+              "type": "dir"
+            },
+            {
+              "name": "Desktop",
+              "type": "dir"
+            },
+            {
+              "name": "Documents",
+              "type": "dir"
+            },
+            {
+              "name": "Downloads",
+              "type": "dir"
+            },
+            {
+              "name": "Music",
+              "type": "dir"
+            },
+            {
+              "name": "Pictures",
+              "type": "dir"
+            },
+            {
+              "name": "Templates",
+              "type": "dir"
+            },
+            {
+              "name": "Videos",
+              "type": "dir"
+            },
+            {
+              "name": "project",
+              "type": "dir"
+            },
+            {
+              "name": "workspace",
+              "type": "dir"
+            }
+          ],
+          "homeSamples": [
+            {
+              "before": [
+                {
+                  "name": ".cache",
+                  "type": "dir"
+                },
+                {
+                  "name": ".config",
+                  "type": "dir"
+                },
+                {
+                  "name": ".local",
+                  "type": "dir"
+                },
+                {
+                  "name": "Desktop",
+                  "type": "dir"
+                },
+                {
+                  "name": "Documents",
+                  "type": "dir"
+                },
+                {
+                  "name": "Downloads",
+                  "type": "dir"
+                },
+                {
+                  "name": "Music",
+                  "type": "dir"
+                },
+                {
+                  "name": "Pictures",
+                  "type": "dir"
+                },
+                {
+                  "name": "Templates",
+                  "type": "dir"
+                },
+                {
+                  "name": "Videos",
+                  "type": "dir"
+                },
+                {
+                  "name": "project",
+                  "type": "dir"
+                },
+                {
+                  "name": "workspace",
+                  "type": "dir"
+                }
+              ],
+              "after": [
+                {
+                  "name": ".cache",
+                  "type": "dir"
+                },
+                {
+                  "name": ".config",
+                  "type": "dir"
+                },
+                {
+                  "name": ".local",
+                  "type": "dir"
+                },
+                {
+                  "name": "Desktop",
+                  "type": "dir"
+                },
+                {
+                  "name": "Documents",
+                  "type": "dir"
+                },
+                {
+                  "name": "Downloads",
+                  "type": "dir"
+                },
+                {
+                  "name": "Music",
+                  "type": "dir"
+                },
+                {
+                  "name": "Pictures",
+                  "type": "dir"
+                },
+                {
+                  "name": "Templates",
+                  "type": "dir"
+                },
+                {
+                  "name": "Videos",
+                  "type": "dir"
+                },
+                {
+                  "name": "project",
+                  "type": "dir"
+                },
+                {
+                  "name": "workspace",
+                  "type": "dir"
+                }
+              ],
+              "status": "12 folders  |  Free space: 6.2 GiB",
+              "count": 12
+            }
+          ],
+          "stable": true,
+          "status": "12 folders  |  Free space: 6.2 GiB",
+          "text": "File\nEdit\nView\nGo\nBookmarks\nHelp\nPlaces\n\n\nuser\n\n\nDesktop\n\n\nDevices\n\n\nFile System\nName\n\t\nSize\n\t\nType\n\t\nDate Modified\n\n\nDesktop\n\t\n\t\nFolder\n\t\nToday\n\n\nDocuments\n\t\n\t\nFolder\n\t\nToday\n\n\nDownloads\n\t\n\t\nFolder\n\t\nToday\n\n\nMusic\n\t\n\t\nFolder\n\t\nToday\n\n\nPictures\n\t\n\t\nFolder\n\t\nToday\n\n\nproject\n\t\n\t\nFolder\n\t\nToday\n\n\nTemplates\n\t\n\t\nFolder\n\t\nToday\n\n\nVideos\n\t\n\t\nFolder\n\t\nToday\n\n\nworkspace\n\t\n\t\nFolder\n\t\nToday\n12 folders  |  Free space: 6.2 GiB",
+          "paint": {
+            "cairo-solid": 43
+          },
+          "hashes": {
+            "client": "c7a58f114223defb8c644af351465fc0144d4a28ef5edd1af4fe45c8d25849ca",
+            "frame": "f9bfc74e1378b770fcdfe59a2c3bee385ced3314a01c183c7984f0aed97c4d04"
+          }
+        }
+      }
+    },
+    "F2": {
+      "comparisons": {
+        "client": {
+          "frozenVsJs": {
+            "sizeMatch": true,
+            "reference": [
+              1280,
+              960
+            ],
+            "candidate": [
+              1280,
+              960
+            ],
+            "overlapPixels": 1228800,
+            "diff": 10379,
+            "nonoverlap": 0,
+            "bbox": [
+              0,
+              58,
+              1280,
+              960
+            ],
+            "exact": false
+          },
+          "frozenVsWasm": {
+            "sizeMatch": true,
+            "reference": [
+              1280,
+              960
+            ],
+            "candidate": [
+              1280,
+              960
+            ],
+            "overlapPixels": 1228800,
+            "diff": 10379,
+            "nonoverlap": 0,
+            "bbox": [
+              0,
+              58,
+              1280,
+              960
+            ],
+            "exact": false
+          },
+          "wasmVsJs": {
+            "sizeMatch": true,
+            "reference": [
+              1280,
+              960
+            ],
+            "candidate": [
+              1280,
+              960
+            ],
+            "overlapPixels": 1228800,
+            "diff": 0,
+            "nonoverlap": 0,
+            "bbox": null,
+            "exact": true
+          }
+        },
+        "frame": {
+          "frozenVsJs": {
+            "sizeMatch": true,
+            "reference": [
+              1280,
+              1020
+            ],
+            "candidate": [
+              1280,
+              1020
+            ],
+            "overlapPixels": 1305600,
+            "diff": 13212,
+            "nonoverlap": 0,
+            "bbox": [
+              0,
+              11,
+              1280,
+              1020
+            ],
+            "exact": false
+          },
+          "frozenVsWasm": {
+            "sizeMatch": true,
+            "reference": [
+              1280,
+              1020
+            ],
+            "candidate": [
+              1280,
+              1020
+            ],
+            "overlapPixels": 1305600,
+            "diff": 13212,
+            "nonoverlap": 0,
+            "bbox": [
+              0,
+              11,
+              1280,
+              1020
+            ],
+            "exact": false
+          },
+          "wasmVsJs": {
+            "sizeMatch": true,
+            "reference": [
+              1280,
+              1020
+            ],
+            "candidate": [
+              1280,
+              1020
+            ],
+            "overlapPixels": 1305600,
+            "diff": 0,
+            "nonoverlap": 0,
+            "bbox": null,
+            "exact": true
+          }
+        },
+        "regions": [
+          {
+            "cls": "g-box horizontal g-menubar",
+            "tag": "DIV",
+            "box": {
+              "x": 0,
+              "y": 0,
+              "width": 1280,
+              "height": 50
+            },
+            "frozenVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                1280,
+                50
+              ],
+              "candidate": [
+                1280,
+                50
+              ],
+              "overlapPixels": 64000,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            },
+            "frozenVsWasm": {
+              "sizeMatch": true,
+              "reference": [
+                1280,
+                50
+              ],
+              "candidate": [
+                1280,
+                50
+              ],
+              "overlapPixels": 64000,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            },
+            "wasmVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                1280,
+                50
+              ],
+              "candidate": [
+                1280,
+                50
+              ],
+              "overlapPixels": 64000,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            }
+          },
+          {
+            "cls": "g-hexpand horizontal g-toolbar",
+            "tag": "DIV",
+            "box": {
+              "x": 0,
+              "y": 50,
+              "width": 1280,
+              "height": 84
+            },
+            "frozenVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                1280,
+                84
+              ],
+              "candidate": [
+                1280,
+                84
+              ],
+              "overlapPixels": 107520,
+              "diff": 9790,
+              "nonoverlap": 0,
+              "bbox": [
+                32,
+                8,
+                1257,
+                78
+              ],
+              "exact": false
+            },
+            "frozenVsWasm": {
+              "sizeMatch": true,
+              "reference": [
+                1280,
+                84
+              ],
+              "candidate": [
+                1280,
+                84
+              ],
+              "overlapPixels": 107520,
+              "diff": 9790,
+              "nonoverlap": 0,
+              "bbox": [
+                32,
+                8,
+                1257,
+                78
+              ],
+              "exact": false
+            },
+            "wasmVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                1280,
+                84
+              ],
+              "candidate": [
+                1280,
+                84
+              ],
+              "overlapPixels": 107520,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            }
+          },
+          {
+            "cls": "g-treeview view",
+            "tag": "DIV",
+            "box": {
+              "x": 0,
+              "y": 136,
+              "width": 340,
+              "height": 824
+            },
+            "frozenVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                340,
+                824
+              ],
+              "candidate": [
+                340,
+                824
+              ],
+              "overlapPixels": 280160,
+              "diff": 31,
+              "nonoverlap": 0,
+              "bbox": [
+                0,
+                68,
+                69,
+                824
+              ],
+              "exact": false
+            },
+            "frozenVsWasm": {
+              "sizeMatch": true,
+              "reference": [
+                340,
+                824
+              ],
+              "candidate": [
+                340,
+                824
+              ],
+              "overlapPixels": 280160,
+              "diff": 31,
+              "nonoverlap": 0,
+              "bbox": [
+                0,
+                68,
+                69,
+                824
+              ],
+              "exact": false
+            },
+            "wasmVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                340,
+                824
+              ],
+              "candidate": [
+                340,
+                824
+              ],
+              "overlapPixels": 280160,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            }
+          },
+          {
+            "cls": "",
+            "tag": "TBODY",
+            "box": {
+              "x": 0,
+              "y": 136,
+              "width": 340,
+              "height": 264
+            },
+            "frozenVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                340,
+                264
+              ],
+              "candidate": [
+                340,
+                264
+              ],
+              "overlapPixels": 89760,
+              "diff": 1,
+              "nonoverlap": 0,
+              "bbox": [
+                68,
+                68,
+                69,
+                69
+              ],
+              "exact": false
+            },
+            "frozenVsWasm": {
+              "sizeMatch": true,
+              "reference": [
+                340,
+                264
+              ],
+              "candidate": [
+                340,
+                264
+              ],
+              "overlapPixels": 89760,
+              "diff": 1,
+              "nonoverlap": 0,
+              "bbox": [
+                68,
+                68,
+                69,
+                69
+              ],
+              "exact": false
+            },
+            "wasmVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                340,
+                264
+              ],
+              "candidate": [
+                340,
+                264
+              ],
+              "overlapPixels": 89760,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            }
+          },
+          {
+            "cls": "g-notebook g-hexpand g-vexpand",
+            "tag": "DIV",
+            "box": {
+              "x": 342,
+              "y": 134,
+              "width": 938,
+              "height": 776
+            },
+            "frozenVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                938,
+                776
+              ],
+              "candidate": [
+                938,
+                776
+              ],
+              "overlapPixels": 727888,
+              "diff": 542,
+              "nonoverlap": 0,
+              "bbox": [
+                8,
+                68,
+                674,
+                544
+              ],
+              "exact": false
+            },
+            "frozenVsWasm": {
+              "sizeMatch": true,
+              "reference": [
+                938,
+                776
+              ],
+              "candidate": [
+                938,
+                776
+              ],
+              "overlapPixels": 727888,
+              "diff": 542,
+              "nonoverlap": 0,
+              "bbox": [
+                8,
+                68,
+                674,
+                544
+              ],
+              "exact": false
+            },
+            "wasmVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                938,
+                776
+              ],
+              "candidate": [
+                938,
+                776
+              ],
+              "overlapPixels": 727888,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            }
+          },
+          {
+            "cls": "g-treeview g-hexpand g-vexpand view",
+            "tag": "DIV",
+            "box": {
+              "x": 342,
+              "y": 136,
+              "width": 938,
+              "height": 770
+            },
+            "frozenVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                938,
+                770
+              ],
+              "candidate": [
+                938,
+                770
+              ],
+              "overlapPixels": 722260,
+              "diff": 542,
+              "nonoverlap": 0,
+              "bbox": [
+                8,
+                66,
+                674,
+                542
+              ],
+              "exact": false
+            },
+            "frozenVsWasm": {
+              "sizeMatch": true,
+              "reference": [
+                938,
+                770
+              ],
+              "candidate": [
+                938,
+                770
+              ],
+              "overlapPixels": 722260,
+              "diff": 542,
+              "nonoverlap": 0,
+              "bbox": [
+                8,
+                66,
+                674,
+                542
+              ],
+              "exact": false
+            },
+            "wasmVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                938,
+                770
+              ],
+              "candidate": [
+                938,
+                770
+              ],
+              "overlapPixels": 722260,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            }
+          },
+          {
+            "cls": "g-header",
+            "tag": "THEAD",
+            "box": {
+              "x": 342,
+              "y": 136,
+              "width": 938,
+              "height": 50
+            },
+            "frozenVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                938,
+                50
+              ],
+              "candidate": [
+                938,
+                50
+              ],
+              "overlapPixels": 46900,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            },
+            "frozenVsWasm": {
+              "sizeMatch": true,
+              "reference": [
+                938,
+                50
+              ],
+              "candidate": [
+                938,
+                50
+              ],
+              "overlapPixels": 46900,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            },
+            "wasmVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                938,
+                50
+              ],
+              "candidate": [
+                938,
+                50
+              ],
+              "overlapPixels": 46900,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            }
+          },
+          {
+            "cls": "",
+            "tag": "TBODY",
+            "box": {
+              "x": 342,
+              "y": 186,
+              "width": 938,
+              "height": 504
+            },
+            "frozenVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                938,
+                504
+              ],
+              "candidate": [
+                938,
+                504
+              ],
+              "overlapPixels": 472752,
+              "diff": 542,
+              "nonoverlap": 0,
+              "bbox": [
+                8,
+                16,
+                674,
+                492
+              ],
+              "exact": false
+            },
+            "frozenVsWasm": {
+              "sizeMatch": true,
+              "reference": [
+                938,
+                504
+              ],
+              "candidate": [
+                938,
+                504
+              ],
+              "overlapPixels": 472752,
+              "diff": 542,
+              "nonoverlap": 0,
+              "bbox": [
+                8,
+                16,
+                674,
+                492
+              ],
+              "exact": false
+            },
+            "wasmVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                938,
+                504
+              ],
+              "candidate": [
+                938,
+                504
+              ],
+              "overlapPixels": 472752,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            }
+          },
+          {
+            "cls": "g-hexpand horizontal g-statusbar",
+            "tag": "DIV",
+            "box": {
+              "x": 362,
+              "y": 910,
+              "width": 898,
+              "height": 50
+            },
+            "frozenVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                898,
+                50
+              ],
+              "candidate": [
+                898,
+                50
+              ],
+              "overlapPixels": 44900,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            },
+            "frozenVsWasm": {
+              "sizeMatch": true,
+              "reference": [
+                898,
+                50
+              ],
+              "candidate": [
+                898,
+                50
+              ],
+              "overlapPixels": 44900,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            },
+            "wasmVsJs": {
+              "sizeMatch": true,
+              "reference": [
+                898,
+                50
+              ],
+              "candidate": [
+                898,
+                50
+              ],
+              "overlapPixels": 44900,
+              "diff": 0,
+              "nonoverlap": 0,
+              "bbox": null,
+              "exact": true
+            }
+          }
+        ]
+      },
+      "errors": [],
+      "modes": {
+        "reference": {
+          "proof": {
+            "worker": false,
+            "url": "http://127.0.0.1:4690/native/v/0a2a5de8c9da0b53/?wm=1",
+            "ports": [
+              [
+                "thunar",
+                false
+              ],
+              [
+                "mousepad",
+                false
+              ],
+              [
+                "xfce4-taskmanager",
+                false
+              ],
+              [
+                "xfce4-notifyd-config",
+                false
+              ]
+            ],
+            "canvases": [
+              {
+                "kind": "desktop",
+                "w": 2560,
+                "h": 1600,
+                "rect": [
+                  1280,
+                  800
+                ]
+              },
+              {
+                "kind": "panel",
+                "w": 2560,
+                "h": 54,
+                "rect": [
+                  1280,
+                  27
+                ]
+              },
+              {
+                "kind": "panel",
+                "w": 612,
+                "h": 98,
+                "rect": [
+                  306,
+                  49
+                ]
+              }
+            ]
+          },
+          "stable": true,
+          "status": "",
+          "text": "",
+          "paint": {},
+          "hashes": {
+            "client": "3c547f8812a8522fcf47f1bd4720ad9b2bc0d22436910df968e065d0fd3a91bf",
+            "frame": "ed3e24b47ee5ba2e96668f569acfcbe1e3cebce791311c4ef728fe472b1e0441"
+          }
+        },
+        "js": {
+          "proof": {
+            "worker": true,
+            "url": "http://127.0.0.1:4691/native/v/6c273dc74655011a/?wm=1&vgtk-text=js&native-taskmanager=1&native-notifyd-config=1&native-thunar=1&native-mousepad=1",
+            "ports": [
+              [
+                "thunar",
+                true
+              ],
+              [
+                "mousepad",
+                true
+              ],
+              [
+                "xfce4-taskmanager",
+                true
+              ],
+              [
+                "xfce4-notifyd-config",
+                true
+              ]
+            ],
+            "canvases": [
+              {
+                "kind": "desktop",
+                "w": 2560,
+                "h": 1600,
+                "rect": [
+                  1280,
+                  800
+                ]
+              },
+              {
+                "kind": "panel",
+                "w": 2560,
+                "h": 54,
+                "rect": [
+                  1280,
+                  27
+                ]
+              },
+              {
+                "kind": "panel",
+                "w": 612,
+                "h": 98,
+                "rect": [
+                  306,
+                  49
+                ]
+              }
+            ]
+          },
+          "homeBefore": [
+            {
+              "name": ".cache",
+              "type": "dir"
+            },
+            {
+              "name": ".config",
+              "type": "dir"
+            },
+            {
+              "name": ".fontconfig",
+              "type": "dir"
+            },
+            {
+              "name": ".local",
+              "type": "dir"
+            },
+            {
+              "name": "Desktop",
+              "type": "dir"
+            },
+            {
+              "name": "Documents",
+              "type": "dir"
+            },
+            {
+              "name": "Downloads",
+              "type": "dir"
+            },
+            {
+              "name": "Music",
+              "type": "dir"
+            },
+            {
+              "name": "Pictures",
+              "type": "dir"
+            },
+            {
+              "name": "Templates",
+              "type": "dir"
+            },
+            {
+              "name": "Videos",
+              "type": "dir"
+            },
+            {
+              "name": "project",
+              "type": "dir"
+            },
+            {
+              "name": "workspace",
+              "type": "dir"
+            }
+          ],
+          "homeFixture": [
+            {
+              "name": ".cache",
+              "type": "dir"
+            },
+            {
+              "name": ".config",
+              "type": "dir"
+            },
+            {
+              "name": ".fontconfig",
+              "type": "dir"
+            },
+            {
+              "name": ".local",
+              "type": "dir"
+            },
+            {
+              "name": "Desktop",
+              "type": "dir"
+            },
+            {
+              "name": "Documents",
+              "type": "dir"
+            },
+            {
+              "name": "Downloads",
+              "type": "dir"
+            },
+            {
+              "name": "Music",
+              "type": "dir"
+            },
+            {
+              "name": "Pictures",
+              "type": "dir"
+            },
+            {
+              "name": "Templates",
+              "type": "dir"
+            },
+            {
+              "name": "Videos",
+              "type": "dir"
+            },
+            {
+              "name": "project",
+              "type": "dir"
+            },
+            {
+              "name": "workspace",
+              "type": "dir"
+            }
+          ],
+          "homeAfter": [
+            {
+              "name": ".cache",
+              "type": "dir"
+            },
+            {
+              "name": ".config",
+              "type": "dir"
+            },
+            {
+              "name": ".fontconfig",
+              "type": "dir"
+            },
+            {
+              "name": ".local",
+              "type": "dir"
+            },
+            {
+              "name": "Desktop",
+              "type": "dir"
+            },
+            {
+              "name": "Documents",
+              "type": "dir"
+            },
+            {
+              "name": "Downloads",
+              "type": "dir"
+            },
+            {
+              "name": "Music",
+              "type": "dir"
+            },
+            {
+              "name": "Pictures",
+              "type": "dir"
+            },
+            {
+              "name": "Templates",
+              "type": "dir"
+            },
+            {
+              "name": "Videos",
+              "type": "dir"
+            },
+            {
+              "name": "project",
+              "type": "dir"
+            },
+            {
+              "name": "workspace",
+              "type": "dir"
+            }
+          ],
+          "homeSamples": [
+            {
+              "before": [
+                {
+                  "name": ".cache",
+                  "type": "dir"
+                },
+                {
+                  "name": ".config",
+                  "type": "dir"
+                },
+                {
+                  "name": ".fontconfig",
+                  "type": "dir"
+                },
+                {
+                  "name": ".local",
+                  "type": "dir"
+                },
+                {
+                  "name": "Desktop",
+                  "type": "dir"
+                },
+                {
+                  "name": "Documents",
+                  "type": "dir"
+                },
+                {
+                  "name": "Downloads",
+                  "type": "dir"
+                },
+                {
+                  "name": "Music",
+                  "type": "dir"
+                },
+                {
+                  "name": "Pictures",
+                  "type": "dir"
+                },
+                {
+                  "name": "Templates",
+                  "type": "dir"
+                },
+                {
+                  "name": "Videos",
+                  "type": "dir"
+                },
+                {
+                  "name": "project",
+                  "type": "dir"
+                },
+                {
+                  "name": "workspace",
+                  "type": "dir"
+                }
+              ],
+              "after": [
+                {
+                  "name": ".cache",
+                  "type": "dir"
+                },
+                {
+                  "name": ".config",
+                  "type": "dir"
+                },
+                {
+                  "name": ".fontconfig",
+                  "type": "dir"
+                },
+                {
+                  "name": ".local",
+                  "type": "dir"
+                },
+                {
+                  "name": "Desktop",
+                  "type": "dir"
+                },
+                {
+                  "name": "Documents",
+                  "type": "dir"
+                },
+                {
+                  "name": "Downloads",
+                  "type": "dir"
+                },
+                {
+                  "name": "Music",
+                  "type": "dir"
+                },
+                {
+                  "name": "Pictures",
+                  "type": "dir"
+                },
+                {
+                  "name": "Templates",
+                  "type": "dir"
+                },
+                {
+                  "name": "Videos",
+                  "type": "dir"
+                },
+                {
+                  "name": "project",
+                  "type": "dir"
+                },
+                {
+                  "name": "workspace",
+                  "type": "dir"
+                }
+              ],
+              "status": "13 folders  |  Free space: 6.2 GiB",
+              "count": 13
+            }
+          ],
+          "stable": true,
+          "status": "13 folders  |  Free space: 6.2 GiB",
+          "text": "File\nEdit\nView\nGo\nBookmarks\nHelp\nPlaces\n\n\nuser\n\n\nDesktop\n\n\nDevices\n\n\nFile System\nName\n\t\nSize\n\t\nType\n\t\nDate Modified\n\n\nDesktop\n\t\n\t\nFolder\n\t\nToday\n\n\nDocuments\n\t\n\t\nFolder\n\t\nToday\n\n\nDownloads\n\t\n\t\nFolder\n\t\nToday\n\n\nMusic\n\t\n\t\nFolder\n\t\nToday\n\n\nPictures\n\t\n\t\nFolder\n\t\nToday\n\n\nproject\n\t\n\t\nFolder\n\t\nToday\n\n\nTemplates\n\t\n\t\nFolder\n\t\nToday\n\n\nVideos\n\t\n\t\nFolder\n\t\nToday\n\n\nworkspace\n\t\n\t\nFolder\n\t\nToday\n13 folders  |  Free space: 6.2 GiB",
+          "paint": {
+            "cairo-solid": 43
+          },
+          "hashes": {
+            "client": "695d6b84194bcc6476aa1c335b351ad9016d0f8e852f30f7b0e59dadba227350",
+            "frame": "437ea06a218d14fc3f877e1562920d1c33a53f39fc1db67affa23a7400fa6c87"
+          }
+        },
+        "wasm": {
+          "proof": {
+            "worker": true,
+            "url": "http://127.0.0.1:4691/native/v/6c273dc74655011a/?wm=1&vgtk-text=wasm&native-taskmanager=1&native-notifyd-config=1&native-thunar=1&native-mousepad=1",
+            "ports": [
+              [
+                "thunar",
+                true
+              ],
+              [
+                "mousepad",
+                true
+              ],
+              [
+                "xfce4-taskmanager",
+                true
+              ],
+              [
+                "xfce4-notifyd-config",
+                true
+              ]
+            ],
+            "canvases": [
+              {
+                "kind": "desktop",
+                "w": 2560,
+                "h": 1600,
+                "rect": [
+                  1280,
+                  800
+                ]
+              },
+              {
+                "kind": "panel",
+                "w": 2560,
+                "h": 54,
+                "rect": [
+                  1280,
+                  27
+                ]
+              },
+              {
+                "kind": "panel",
+                "w": 612,
+                "h": 98,
+                "rect": [
+                  306,
+                  49
+                ]
+              }
+            ]
+          },
+          "homeBefore": [
+            {
+              "name": ".cache",
+              "type": "dir"
+            },
+            {
+              "name": ".config",
+              "type": "dir"
+            },
+            {
+              "name": ".local",
+              "type": "dir"
+            },
+            {
+              "name": "Desktop",
+              "type": "dir"
+            },
+            {
+              "name": "Documents",
+              "type": "dir"
+            },
+            {
+              "name": "Downloads",
+              "type": "dir"
+            },
+            {
+              "name": "Music",
+              "type": "dir"
+            },
+            {
+              "name": "Pictures",
+              "type": "dir"
+            },
+            {
+              "name": "Templates",
+              "type": "dir"
+            },
+            {
+              "name": "Videos",
+              "type": "dir"
+            },
+            {
+              "name": "project",
+              "type": "dir"
+            },
+            {
+              "name": "workspace",
+              "type": "dir"
+            }
+          ],
+          "homeFixture": [
+            {
+              "name": ".cache",
+              "type": "dir"
+            },
+            {
+              "name": ".config",
+              "type": "dir"
+            },
+            {
+              "name": ".fontconfig",
+              "type": "dir"
+            },
+            {
+              "name": ".local",
+              "type": "dir"
+            },
+            {
+              "name": "Desktop",
+              "type": "dir"
+            },
+            {
+              "name": "Documents",
+              "type": "dir"
+            },
+            {
+              "name": "Downloads",
+              "type": "dir"
+            },
+            {
+              "name": "Music",
+              "type": "dir"
+            },
+            {
+              "name": "Pictures",
+              "type": "dir"
+            },
+            {
+              "name": "Templates",
+              "type": "dir"
+            },
+            {
+              "name": "Videos",
+              "type": "dir"
+            },
+            {
+              "name": "project",
+              "type": "dir"
+            },
+            {
+              "name": "workspace",
+              "type": "dir"
+            }
+          ],
+          "homeAfter": [
+            {
+              "name": ".cache",
+              "type": "dir"
+            },
+            {
+              "name": ".config",
+              "type": "dir"
+            },
+            {
+              "name": ".fontconfig",
+              "type": "dir"
+            },
+            {
+              "name": ".local",
+              "type": "dir"
+            },
+            {
+              "name": "Desktop",
+              "type": "dir"
+            },
+            {
+              "name": "Documents",
+              "type": "dir"
+            },
+            {
+              "name": "Downloads",
+              "type": "dir"
+            },
+            {
+              "name": "Music",
+              "type": "dir"
+            },
+            {
+              "name": "Pictures",
+              "type": "dir"
+            },
+            {
+              "name": "Templates",
+              "type": "dir"
+            },
+            {
+              "name": "Videos",
+              "type": "dir"
+            },
+            {
+              "name": "project",
+              "type": "dir"
+            },
+            {
+              "name": "workspace",
+              "type": "dir"
+            }
+          ],
+          "homeSamples": [
+            {
+              "before": [
+                {
+                  "name": ".cache",
+                  "type": "dir"
+                },
+                {
+                  "name": ".config",
+                  "type": "dir"
+                },
+                {
+                  "name": ".fontconfig",
+                  "type": "dir"
+                },
+                {
+                  "name": ".local",
+                  "type": "dir"
+                },
+                {
+                  "name": "Desktop",
+                  "type": "dir"
+                },
+                {
+                  "name": "Documents",
+                  "type": "dir"
+                },
+                {
+                  "name": "Downloads",
+                  "type": "dir"
+                },
+                {
+                  "name": "Music",
+                  "type": "dir"
+                },
+                {
+                  "name": "Pictures",
+                  "type": "dir"
+                },
+                {
+                  "name": "Templates",
+                  "type": "dir"
+                },
+                {
+                  "name": "Videos",
+                  "type": "dir"
+                },
+                {
+                  "name": "project",
+                  "type": "dir"
+                },
+                {
+                  "name": "workspace",
+                  "type": "dir"
+                }
+              ],
+              "after": [
+                {
+                  "name": ".cache",
+                  "type": "dir"
+                },
+                {
+                  "name": ".config",
+                  "type": "dir"
+                },
+                {
+                  "name": ".fontconfig",
+                  "type": "dir"
+                },
+                {
+                  "name": ".local",
+                  "type": "dir"
+                },
+                {
+                  "name": "Desktop",
+                  "type": "dir"
+                },
+                {
+                  "name": "Documents",
+                  "type": "dir"
+                },
+                {
+                  "name": "Downloads",
+                  "type": "dir"
+                },
+                {
+                  "name": "Music",
+                  "type": "dir"
+                },
+                {
+                  "name": "Pictures",
+                  "type": "dir"
+                },
+                {
+                  "name": "Templates",
+                  "type": "dir"
+                },
+                {
+                  "name": "Videos",
+                  "type": "dir"
+                },
+                {
+                  "name": "project",
+                  "type": "dir"
+                },
+                {
+                  "name": "workspace",
+                  "type": "dir"
+                }
+              ],
+              "status": "13 folders  |  Free space: 6.2 GiB",
+              "count": 13
+            }
+          ],
+          "stable": true,
+          "status": "13 folders  |  Free space: 6.2 GiB",
+          "text": "File\nEdit\nView\nGo\nBookmarks\nHelp\nPlaces\n\n\nuser\n\n\nDesktop\n\n\nDevices\n\n\nFile System\nName\n\t\nSize\n\t\nType\n\t\nDate Modified\n\n\nDesktop\n\t\n\t\nFolder\n\t\nToday\n\n\nDocuments\n\t\n\t\nFolder\n\t\nToday\n\n\nDownloads\n\t\n\t\nFolder\n\t\nToday\n\n\nMusic\n\t\n\t\nFolder\n\t\nToday\n\n\nPictures\n\t\n\t\nFolder\n\t\nToday\n\n\nproject\n\t\n\t\nFolder\n\t\nToday\n\n\nTemplates\n\t\n\t\nFolder\n\t\nToday\n\n\nVideos\n\t\n\t\nFolder\n\t\nToday\n\n\nworkspace\n\t\n\t\nFolder\n\t\nToday\n13 folders  |  Free space: 6.2 GiB",
+          "paint": {
+            "cairo-solid": 43
+          },
+          "hashes": {
+            "client": "695d6b84194bcc6476aa1c335b351ad9016d0f8e852f30f7b0e59dadba227350",
+            "frame": "437ea06a218d14fc3f877e1562920d1c33a53f39fc1db67affa23a7400fa6c87"
+          }
+        }
+      }
+    }
+  },
+  "incompleteF2": {
+    "comparisons": {
+      "client": {
+        "frozenVsJs": null,
+        "frozenVsWasm": {
+          "sizeMatch": true,
+          "reference": [
+            1280,
+            960
+          ],
+          "candidate": [
+            1280,
+            960
+          ],
+          "overlapPixels": 1228800,
+          "diff": 10379,
+          "nonoverlap": 0,
+          "bbox": [
+            0,
+            58,
+            1280,
+            960
+          ],
+          "exact": false
+        },
+        "wasmVsJs": null
+      },
+      "frame": {
+        "frozenVsJs": null,
+        "frozenVsWasm": {
+          "sizeMatch": true,
+          "reference": [
+            1280,
+            1020
+          ],
+          "candidate": [
+            1280,
+            1020
+          ],
+          "overlapPixels": 1305600,
+          "diff": 13212,
+          "nonoverlap": 0,
+          "bbox": [
+            0,
+            11,
+            1280,
+            1020
+          ],
+          "exact": false
+        },
+        "wasmVsJs": null
+      }
+    },
+    "errors": [
+      "js thunar Error: Thunar populated sidebar and MIME model: null"
+    ],
+    "modes": {
+      "reference": {
+        "proof": {
+          "worker": false,
+          "url": "http://127.0.0.1:4690/native/v/0a2a5de8c9da0b53/?wm=1",
+          "ports": [
+            [
+              "thunar",
+              false
+            ],
+            [
+              "mousepad",
+              false
+            ],
+            [
+              "xfce4-taskmanager",
+              false
+            ],
+            [
+              "xfce4-notifyd-config",
+              false
+            ]
+          ],
+          "canvases": [
+            {
+              "kind": "desktop",
+              "w": 2560,
+              "h": 1600,
+              "rect": [
+                1280,
+                800
+              ]
+            },
+            {
+              "kind": "panel",
+              "w": 2560,
+              "h": 54,
+              "rect": [
+                1280,
+                27
+              ]
+            },
+            {
+              "kind": "panel",
+              "w": 612,
+              "h": 98,
+              "rect": [
+                306,
+                49
+              ]
+            }
+          ]
+        },
+        "stable": true,
+        "status": "",
+        "text": "",
+        "paint": {},
+        "hashes": {}
+      },
+      "js": {
+        "proof": {
+          "worker": true,
+          "url": "http://127.0.0.1:4691/native/v/6c273dc74655011a/?wm=1&vgtk-text=js&native-taskmanager=1&native-notifyd-config=1&native-thunar=1&native-mousepad=1",
+          "ports": [
+            [
+              "thunar",
+              true
+            ],
+            [
+              "mousepad",
+              true
+            ],
+            [
+              "xfce4-taskmanager",
+              true
+            ],
+            [
+              "xfce4-notifyd-config",
+              true
+            ]
+          ],
+          "canvases": [
+            {
+              "kind": "desktop",
+              "w": 2560,
+              "h": 1600,
+              "rect": [
+                1280,
+                800
+              ]
+            },
+            {
+              "kind": "panel",
+              "w": 2560,
+              "h": 54,
+              "rect": [
+                1280,
+                27
+              ]
+            },
+            {
+              "kind": "panel",
+              "w": 612,
+              "h": 98,
+              "rect": [
+                306,
+                49
+              ]
+            }
+          ]
+        },
+        "homeBefore": [
+          {
+            "name": ".cache",
+            "type": "dir"
+          },
+          {
+            "name": ".config",
+            "type": "dir"
+          },
+          {
+            "name": ".local",
+            "type": "dir"
+          },
+          {
+            "name": "Desktop",
+            "type": "dir"
+          },
+          {
+            "name": "Documents",
+            "type": "dir"
+          },
+          {
+            "name": "Downloads",
+            "type": "dir"
+          },
+          {
+            "name": "Music",
+            "type": "dir"
+          },
+          {
+            "name": "Pictures",
+            "type": "dir"
+          },
+          {
+            "name": "Templates",
+            "type": "dir"
+          },
+          {
+            "name": "Videos",
+            "type": "dir"
+          },
+          {
+            "name": "project",
+            "type": "dir"
+          },
+          {
+            "name": "workspace",
+            "type": "dir"
+          }
+        ],
+        "homeFixture": [
+          {
+            "name": ".cache",
+            "type": "dir"
+          },
+          {
+            "name": ".config",
+            "type": "dir"
+          },
+          {
+            "name": ".fontconfig",
+            "type": "dir"
+          },
+          {
+            "name": ".local",
+            "type": "dir"
+          },
+          {
+            "name": "Desktop",
+            "type": "dir"
+          },
+          {
+            "name": "Documents",
+            "type": "dir"
+          },
+          {
+            "name": "Downloads",
+            "type": "dir"
+          },
+          {
+            "name": "Music",
+            "type": "dir"
+          },
+          {
+            "name": "Pictures",
+            "type": "dir"
+          },
+          {
+            "name": "Templates",
+            "type": "dir"
+          },
+          {
+            "name": "Videos",
+            "type": "dir"
+          },
+          {
+            "name": "project",
+            "type": "dir"
+          },
+          {
+            "name": "workspace",
+            "type": "dir"
+          }
+        ],
+        "error": "Error: Thunar populated sidebar and MIME model: null",
+        "hashes": {}
+      },
+      "wasm": {
+        "proof": {
+          "worker": true,
+          "url": "http://127.0.0.1:4691/native/v/6c273dc74655011a/?wm=1&vgtk-text=wasm&native-taskmanager=1&native-notifyd-config=1&native-thunar=1&native-mousepad=1",
+          "ports": [
+            [
+              "thunar",
+              true
+            ],
+            [
+              "mousepad",
+              true
+            ],
+            [
+              "xfce4-taskmanager",
+              true
+            ],
+            [
+              "xfce4-notifyd-config",
+              true
+            ]
+          ],
+          "canvases": [
+            {
+              "kind": "desktop",
+              "w": 2560,
+              "h": 1600,
+              "rect": [
+                1280,
+                800
+              ]
+            },
+            {
+              "kind": "panel",
+              "w": 2560,
+              "h": 54,
+              "rect": [
+                1280,
+                27
+              ]
+            },
+            {
+              "kind": "panel",
+              "w": 612,
+              "h": 98,
+              "rect": [
+                306,
+                49
+              ]
+            }
+          ]
+        },
+        "homeBefore": [
+          {
+            "name": ".cache",
+            "type": "dir"
+          },
+          {
+            "name": ".config",
+            "type": "dir"
+          },
+          {
+            "name": ".local",
+            "type": "dir"
+          },
+          {
+            "name": "Desktop",
+            "type": "dir"
+          },
+          {
+            "name": "Documents",
+            "type": "dir"
+          },
+          {
+            "name": "Downloads",
+            "type": "dir"
+          },
+          {
+            "name": "Music",
+            "type": "dir"
+          },
+          {
+            "name": "Pictures",
+            "type": "dir"
+          },
+          {
+            "name": "Templates",
+            "type": "dir"
+          },
+          {
+            "name": "Videos",
+            "type": "dir"
+          },
+          {
+            "name": "project",
+            "type": "dir"
+          },
+          {
+            "name": "workspace",
+            "type": "dir"
+          }
+        ],
+        "homeFixture": [
+          {
+            "name": ".cache",
+            "type": "dir"
+          },
+          {
+            "name": ".config",
+            "type": "dir"
+          },
+          {
+            "name": ".fontconfig",
+            "type": "dir"
+          },
+          {
+            "name": ".local",
+            "type": "dir"
+          },
+          {
+            "name": "Desktop",
+            "type": "dir"
+          },
+          {
+            "name": "Documents",
+            "type": "dir"
+          },
+          {
+            "name": "Downloads",
+            "type": "dir"
+          },
+          {
+            "name": "Music",
+            "type": "dir"
+          },
+          {
+            "name": "Pictures",
+            "type": "dir"
+          },
+          {
+            "name": "Templates",
+            "type": "dir"
+          },
+          {
+            "name": "Videos",
+            "type": "dir"
+          },
+          {
+            "name": "project",
+            "type": "dir"
+          },
+          {
+            "name": "workspace",
+            "type": "dir"
+          }
+        ],
+        "homeAfter": [
+          {
+            "name": ".cache",
+            "type": "dir"
+          },
+          {
+            "name": ".config",
+            "type": "dir"
+          },
+          {
+            "name": ".fontconfig",
+            "type": "dir"
+          },
+          {
+            "name": ".local",
+            "type": "dir"
+          },
+          {
+            "name": "Desktop",
+            "type": "dir"
+          },
+          {
+            "name": "Documents",
+            "type": "dir"
+          },
+          {
+            "name": "Downloads",
+            "type": "dir"
+          },
+          {
+            "name": "Music",
+            "type": "dir"
+          },
+          {
+            "name": "Pictures",
+            "type": "dir"
+          },
+          {
+            "name": "Templates",
+            "type": "dir"
+          },
+          {
+            "name": "Videos",
+            "type": "dir"
+          },
+          {
+            "name": "project",
+            "type": "dir"
+          },
+          {
+            "name": "workspace",
+            "type": "dir"
+          }
+        ],
+        "homeSamples": [
+          {
+            "before": [
+              {
+                "name": ".cache",
+                "type": "dir"
+              },
+              {
+                "name": ".config",
+                "type": "dir"
+              },
+              {
+                "name": ".fontconfig",
+                "type": "dir"
+              },
+              {
+                "name": ".local",
+                "type": "dir"
+              },
+              {
+                "name": "Desktop",
+                "type": "dir"
+              },
+              {
+                "name": "Documents",
+                "type": "dir"
+              },
+              {
+                "name": "Downloads",
+                "type": "dir"
+              },
+              {
+                "name": "Music",
+                "type": "dir"
+              },
+              {
+                "name": "Pictures",
+                "type": "dir"
+              },
+              {
+                "name": "Templates",
+                "type": "dir"
+              },
+              {
+                "name": "Videos",
+                "type": "dir"
+              },
+              {
+                "name": "project",
+                "type": "dir"
+              },
+              {
+                "name": "workspace",
+                "type": "dir"
+              }
+            ],
+            "after": [
+              {
+                "name": ".cache",
+                "type": "dir"
+              },
+              {
+                "name": ".config",
+                "type": "dir"
+              },
+              {
+                "name": ".fontconfig",
+                "type": "dir"
+              },
+              {
+                "name": ".local",
+                "type": "dir"
+              },
+              {
+                "name": "Desktop",
+                "type": "dir"
+              },
+              {
+                "name": "Documents",
+                "type": "dir"
+              },
+              {
+                "name": "Downloads",
+                "type": "dir"
+              },
+              {
+                "name": "Music",
+                "type": "dir"
+              },
+              {
+                "name": "Pictures",
+                "type": "dir"
+              },
+              {
+                "name": "Templates",
+                "type": "dir"
+              },
+              {
+                "name": "Videos",
+                "type": "dir"
+              },
+              {
+                "name": "project",
+                "type": "dir"
+              },
+              {
+                "name": "workspace",
+                "type": "dir"
+              }
+            ],
+            "status": "13 folders  |  Free space: 6.2 GiB",
+            "count": 13
+          }
+        ],
+        "stable": true,
+        "status": "13 folders  |  Free space: 6.2 GiB",
+        "text": "File\nEdit\nView\nGo\nBookmarks\nHelp\nPlaces\n\n\nuser\n\n\nDesktop\n\n\nDevices\n\n\nFile System\nName\n\t\nSize\n\t\nType\n\t\nDate Modified\n\n\nDesktop\n\t\n\t\nFolder\n\t\nToday\n\n\nDocuments\n\t\n\t\nFolder\n\t\nToday\n\n\nDownloads\n\t\n\t\nFolder\n\t\nToday\n\n\nMusic\n\t\n\t\nFolder\n\t\nToday\n\n\nPictures\n\t\n\t\nFolder\n\t\nToday\n\n\nproject\n\t\n\t\nFolder\n\t\nToday\n\n\nTemplates\n\t\n\t\nFolder\n\t\nToday\n\n\nVideos\n\t\n\t\nFolder\n\t\nToday\n\n\nworkspace\n\t\n\t\nFolder\n\t\nToday\n13 folders  |  Free space: 6.2 GiB",
+        "paint": {
+          "cairo-solid": 43
+        },
+        "hashes": {}
+      }
+    }
+  }
+}
