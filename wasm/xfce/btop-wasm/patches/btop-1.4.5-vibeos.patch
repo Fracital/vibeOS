@@ -1,0 +1,491 @@
+--- a/src/btop.cpp
++++ b/src/btop.cpp
+@@ -866,7 +866,7 @@
+ 	}
+ 
+ 	//? Try to find global btop theme path relative to binary path
+-#ifdef __linux__
++#if defined(__linux__) || defined(__EMSCRIPTEN__)
+ 	{ 	std::error_code ec;
+ 		Global::self_path = fs::read_symlink("/proc/self/exe", ec).remove_filename();
+ 	}
+--- a/src/btop_menu.cpp
++++ b/src/btop_menu.cpp
+@@ -56,7 +56,7 @@
+ 
+    const array<string, 32> P_Signals = {
+ 	   "0",
+-#ifdef __linux__
++#if defined(__linux__) || defined(__EMSCRIPTEN__)
+ #if defined(__hppa__)
+ 		"SIGHUP", "SIGINT", "SIGQUIT", "SIGILL",
+ 		"SIGTRAP", "SIGABRT", "SIGSTKFLT", "SIGFPE",
+--- a/src/btop_shared.hpp
++++ b/src/btop_shared.hpp
+@@ -318,11 +318,11 @@
+ 	};
+ 
+ 	class IfAddrsPtr {
+-		struct ifaddrs* ifaddr;
++		struct ifaddrs* ifaddr = nullptr;
+ 		int status;
+ 	public:
+ 		IfAddrsPtr() { status = getifaddrs(&ifaddr); }
+-		~IfAddrsPtr() noexcept { freeifaddrs(ifaddr); }
++		~IfAddrsPtr() noexcept { if (status == 0) freeifaddrs(ifaddr); }
+ 		IfAddrsPtr(const IfAddrsPtr &) = delete;
+ 		IfAddrsPtr& operator=(IfAddrsPtr& other) = delete;
+ 		IfAddrsPtr(IfAddrsPtr &&) = delete;
+--- a/src/btop_draw.cpp
++++ b/src/btop_draw.cpp
+@@ -19,6 +19,7 @@
+ #include <algorithm>
+ #include <array>
+ #include <cmath>
++#include <initializer_list>
+ #include <ranges>
+ #include <stdexcept>
+ #include <string>
+@@ -51,6 +52,41 @@
+ using namespace Tools;
+ using namespace std::literals; // for operator""s
+ namespace rng = std::ranges;
++
++// Linux-shaped compatibility records are not necessarily measurements.
++#ifdef __EMSCRIPTEN__
++extern "C" int vibeos_proc_available(const char*, const char*);
++#endif
++namespace {
++	bool measured(const string& path, const char* field = nullptr) {
++#ifdef __EMSCRIPTEN__
++		return vibeos_proc_available(path.c_str(), field) == 1;
++#else
++		return true;
++#endif
++	}
++	bool measured_all(const string& path, std::initializer_list<const char*> fields) {
++		for (auto field : fields) if (!measured(path, field)) return false;
++		return true;
++	}
++	bool cpu_measured() {
++		return measured_all("/proc/stat", {"user", "nice", "system", "idle", "iowait", "irq", "softirq", "steal"});
++	}
++	bool memory_measured() {
++		return measured_all("/proc/meminfo", {"MemTotal", "MemAvailable", "MemFree", "Cached"});
++	}
++	bool swap_measured() {
++		return measured_all("/proc/meminfo", {"SwapTotal", "SwapFree"});
++	}
++	string proc_stat(size_t pid) { return "/proc/" + to_string(pid) + "/stat"; }
++	bool physical_rss_measured(size_t pid) {
++		// rss alone describes WASM heap pages on the current provider.
++		return measured_all(proc_stat(pid), {"rss", "physical_rss"});
++	}
++	bool proc_cpu_measured(size_t pid, bool aggregate) {
++		return aggregate && measured_all(proc_stat(pid), {"utime", "stime"});
++	}
++}
+ 
+ namespace Symbols {
+ 	const string meter = "■";
+@@ -339,7 +375,7 @@
+ 		for (const auto& [c_format, replacement] : clock_custom_format) {
+ 			if (s_contains(clock_str, c_format)) {
+ 				if (c_format == "/uptime") {
+-					string upstr = sec_to_dhms(system_uptime());
++					string upstr = measured("/proc/uptime", "uptime") ? sec_to_dhms(system_uptime()) : "N/A";
+ 					if (upstr.size() > 8) upstr.resize(upstr.size() - 3);
+ 					clock_str = s_replace(clock_str, c_format, upstr);
+ 				}
+@@ -538,6 +574,16 @@
+     string draw(const cpu_info& cpu, const vector<Gpu::gpu_info>& gpus, bool force_redraw, bool data_same) {
+ 		if (Runner::stopping) return "";
+ 		if (force_redraw) redraw = true;
++		const bool cpu_known = cpu_measured();
++		bool cores_known = cpu_known;
++		if (cores_known) {
++			for (size_t i = 0; i < cpu.core_percent.size(); ++i) {
++				if (!measured("/proc/stat", ("cpu" + to_string(i)).c_str())) { cores_known = false; break; }
++			}
++		}
++		static bool previously_known = true;
++		if (!cores_known || previously_known != cores_known) redraw = true;
++		previously_known = cores_known;
+ 		bool show_temps = (Config::getB("check_temp") and got_sensors);
+ 		bool show_watts = (Config::getB("show_cpu_watts") and supports_watts);
+ 		auto single_graph = Config::getB("cpu_single_graph");
+@@ -600,6 +646,25 @@
+ 			Input::mouse_mappings["-"] = {button_y, x + width - (int)update.size() - 7, 1, 2};
+ 			Input::mouse_mappings["+"] = {button_y, x + width - 5, 1, 2};
+ 
++			if (!cores_known) {
++				const string usage = cpu_known && !safeVal(cpu.cpu_percent, "total"s).empty()
++					? to_string(safeVal(cpu.cpu_percent, "total"s).back()) + "%" : "N/A";
++				out += Mv::to(b_y + 1, b_x + 1) + Theme::c("main_fg") + Fx::b + "CPU " + usage + Fx::ub;
++				if (b_height > 3) {
++					string load = "N/A";
++					if (measured_all("/proc/loadavg", {"load1", "load5", "load15"})) {
++						load.clear();
++						for (const auto val : cpu.load_avg) load += fmt::format(" {:.2f}", val);
++					}
++					out += Mv::to(b_y + 2, b_x + 1) + Theme::c("main_fg") + uresize("Load avg: " + load, b_width - 2);
++				}
++				if (Config::getB("show_uptime")) {
++					const string uptime = measured("/proc/uptime", "uptime") ? sec_to_dhms(system_uptime()) : "N/A";
++					out += Mv::to(y + 1, x + 2) + Theme::c("graph_text") + "up " + uptime;
++				}
++				return out + Fx::reset;
++			}
++
+ 			//? Graphs & meters
+ 			const int graph_default_width = x + width - b_width - 3;
+ 
+@@ -803,7 +868,7 @@
+ 
+ 			//? Uptime
+ 			if (Config::getB("show_uptime")) {
+-				string upstr = sec_to_dhms(system_uptime());
++				string upstr = measured("/proc/uptime", "uptime") ? sec_to_dhms(system_uptime()) : "N/A";
+ 				if (upstr.size() > 8) {
+ 					upstr.resize(upstr.size() - 3);
+ 					upstr = trans(upstr);
+@@ -813,7 +878,7 @@
+ 			}
+ 
+ 			//? Cpu clock and cpu meter
+-			if (Config::getB("show_cpu_freq") and not cpuHz.empty())
++			if (Config::getB("show_cpu_freq") and not cpuHz.empty() and measured("/proc/cpuinfo", "cpu MHz"))
+ 				out += Mv::to(b_y, b_x + b_width - 10) + Fx::ub + Theme::c("div_line") + Symbols::h_line * (7 - cpuHz.size())
+ 					+ Symbols::title_left + Fx::b + Theme::c("title") + cpuHz + Fx::ub + Theme::c("div_line") + Symbols::title_right;
+ 
+@@ -885,9 +950,9 @@
+ 			string load_avg_pre = "Load avg:";
+ 			string load_avg;
+ 
+-			for (const auto& val : cpu.load_avg) {
+-				load_avg += fmt::format(" {:.2f}", val);
+-			}
++			if (measured_all("/proc/loadavg", {"load1", "load5", "load15"})) {
++				for (const auto& val : cpu.load_avg) load_avg += fmt::format(" {:.2f}", val);
++			} else load_avg = " N/A";
+ 
+ 			int len = load_avg_pre.size() + load_avg.size();
+ 			out += Mv::to(b_y + cy, b_x + 1) + string(max(b_width - len - 2, 0), ' ') + Theme::c("main_fg") + Fx::b + load_avg_pre + Fx::ub + load_avg;
+@@ -1153,7 +1218,7 @@
+ 		if (Runner::stopping) return "";
+ 		if (force_redraw) redraw = true;
+ 		auto show_swap = Config::getB("show_swap");
+-		auto swap_disk = Config::getB("swap_disk");
++		auto swap_disk = Config::getB("swap_disk") && swap_measured();
+ 		auto show_disks = Config::getB("show_disks");
+ 		auto show_io_stat = Config::getB("show_io_stat");
+ 		auto io_mode = Config::getB("io_mode");
+@@ -1162,6 +1227,15 @@
+ 		auto tty_mode = Config::getB("tty_mode");
+ 		auto& graph_symbol = (tty_mode ? "tty" : Config::getS("graph_symbol_mem"));
+ 		auto& graph_bg = Symbols::graph_symbols.at((graph_symbol == "default" ? Config::getS("graph_symbol") + "_up" : graph_symbol + "_up")).at(6);
++		const bool mem_known = memory_measured();
++		const bool swap_known = swap_measured();
++		const bool disk_known = measured("/proc/self/mountinfo") && measured("/proc/filesystems");
++		static bool previously_known = true, previously_swap = true, previously_disk = true;
++		if (!mem_known || previously_known != mem_known || previously_swap != swap_known || previously_disk != disk_known) redraw = true;
++		previously_known = mem_known;
++		previously_swap = swap_known;
++		previously_disk = disk_known;
++		show_swap = show_swap && swap_known;
+ 		auto totalMem = Mem::get_totalMem();
+ 		string out;
+ 		out.reserve(height * width);
+@@ -1176,7 +1250,7 @@
+ 			io_graphs.clear();
+ 
+ 			//? Mem graphs and meters
+-			for (const auto& name : mem_names) {
++			if (mem_known) for (const auto& name : mem_names) {
+ 
+ 				if (use_graphs)
+ 					mem_graphs[name] = Draw::Graph{mem_meter, graph_height, name, safeVal(mem.percent, name), graph_symbol};
+@@ -1194,7 +1268,7 @@
+ 
+ 			//? Disk meters and io graphs
+ 			if (show_disks) {
+-				if (show_io_stat or io_mode) {
++				if (disk_known && (show_io_stat or io_mode)) {
+ 					std::unordered_map<string, int> custom_speeds;
+ 					int half_height = 0;
+ 					if (io_mode) {
+@@ -1243,7 +1317,7 @@
+ 					}
+ 				}
+ 
+-				for (int i = 0; const auto& [name, ignored] : mem.disks) {
++				if (disk_known) for (int i = 0; const auto& [name, ignored] : mem.disks) {
+ 					if (i * 2 > height - 2) break;
+ 					disk_meters_used[name] = Draw::Meter{disk_meter, "used"};
+ 					if (cmp_less_equal(mem.disks.size() * 3, height - 1))
+@@ -1264,7 +1338,7 @@
+ 		string up = (graph_height >= 2 ? Mv::l(mem_width - 2) + Mv::u(graph_height - 1) : "");
+ 		bool big_mem = mem_width > 21;
+ 
+-		out += Mv::to(y + 1, x + 2) + Theme::c("title") + Fx::b + "Total:" + rjust(floating_humanizer(totalMem), mem_width - 9) + Fx::ub + Theme::c("main_fg");
++		out += Mv::to(y + 1, x + 2) + Theme::c("title") + Fx::b + "Total:" + rjust(measured("/proc/meminfo", "MemTotal") ? floating_humanizer(totalMem) : "N/A", mem_width - 9) + Fx::ub + Theme::c("main_fg");
+ 		vector<string> comb_names (mem_names.begin(), mem_names.end());
+ 		if (show_swap and has_swap and not swap_disk) comb_names.insert(comb_names.end(), swap_names.begin(), swap_names.end());
+ 		for (const auto& name : comb_names) {
+@@ -1285,16 +1359,21 @@
+ 				title = "Free";
+ 
+ 			if (title.empty()) title = capitalize(name);
+-			const string humanized = floating_humanizer(safeVal(mem.stats, name));
++			const bool field_known = name.starts_with("swap_") ? swap_known
++				: name == "free" ? measured("/proc/meminfo", "MemFree")
++				: name == "available" ? measured("/proc/meminfo", "MemAvailable")
++				: name == "cached" ? measured("/proc/meminfo", "Cached") : mem_known;
++			const bool percent_known = name.starts_with("swap_") ? swap_known : mem_known;
++			const string humanized = field_known ? floating_humanizer(safeVal(mem.stats, name)) : "N/A";
+ 			const int offset = max(0, divider.empty() ? 9 - (int)humanized.size() : 0);
+-			const string graphics = (
++			const string graphics = !percent_known ? string(max(0, mem_meter), char(32)) : (
+ 				use_graphs and mem_graphs.contains(name) ? mem_graphs.at(name)(safeVal(mem.percent, name), redraw or data_same)
+ 				: mem_meters.contains(name) ? mem_meters.at(name)(safeVal(mem.percent, name).back())
+ 				: "");
+ 			if (mem_size > 2) {
+ 				out += Mv::to(y+1+cy, x+1+cx) + divider + title.substr(0, big_mem ? 10 : 5) + ":"
+ 					+ Mv::to(y+1+cy, x+cx + mem_width - 2 - humanized.size()) + (divider.empty() ? Mv::l(offset) + string(" ") * offset + humanized : trans(humanized))
+-					+ Mv::to(y+2+cy, x+cx + (graph_height >= 2 ? 0 : 1)) + graphics + up + rjust(to_string(safeVal(mem.percent, name).back()) + "%", 4);
++					+ Mv::to(y+2+cy, x+cx + (graph_height >= 2 ? 0 : 1)) + graphics + up + rjust(percent_known ? to_string(safeVal(mem.percent, name).back()) + "%" : "N/A", 4);
+ 				cy += (graph_height == 0 ? 2 : graph_height + 1);
+ 			}
+ 			else {
+@@ -1307,7 +1386,9 @@
+ 			out += Mv::to(y+1+cy, x+1+cx) + divider;
+ 
+ 		//? Disks
+-		if (show_disks) {
++		if (show_disks && !disk_known)
++			out += Mv::to(y + 1, x + mem_width + 2) + Theme::c("title") + "N/A";
++		if (show_disks && disk_known) {
+ 			const auto& disks = mem.disks;
+ 			cx = mem_width; cy = 0;
+ 			bool big_disk = disks_width >= 25;
+@@ -1418,6 +1499,13 @@
+ 		auto net_auto = Config::getB("net_auto");
+ 		auto tty_mode = Config::getB("tty_mode");
+ 		auto& graph_symbol = (tty_mode ? "tty" : Config::getS("graph_symbol_net"));
++		const string stats_path = "/sys/class/net/" + selected_iface + "/statistics/";
++#ifdef __EMSCRIPTEN__
++		if (selected_iface.empty() || !measured(stats_path + "rx_bytes") || !measured(stats_path + "tx_bytes")) {
++			redraw = true;
++			return box + Mv::to(y + 1, x + 2) + Theme::c("title") + "N/A" + Fx::reset;
++		}
++#endif
+ 		string ip_addr = (net.ipv4.empty() ? net.ipv6 : net.ipv4);
+ 		if (old_ip != ip_addr) {
+ 			old_ip = ip_addr;
+@@ -1591,7 +1679,13 @@
+ 		auto& graph_bg = Symbols::graph_symbols.at((graph_symbol == "default" ? Config::getS("graph_symbol") + "_up" : graph_symbol + "_up")).at(6);
+ 		auto mem_bytes = Config::getB("proc_mem_bytes");
+ 		auto vim_keys = Config::getB("vim_keys");
++		const bool aggregate_known = cpu_measured();
++		const bool total_known = measured("/proc/meminfo", "MemTotal");
+ 		auto show_graphs = Config::getB("proc_cpu_graphs");
++		// Keep the upstream column geometry even when graphs are unavailable.
++		static bool previous_aggregate = true;
++		if (previous_aggregate != aggregate_known) redraw = true;
++		previous_aggregate = aggregate_known;
+ 		start = Config::getI("proc_start");
+ 		selected = Config::getI("proc_selected");
+ 		const int y = show_detailed ? Proc::y + 8 : Proc::y;
+@@ -1781,6 +1875,9 @@
+ 		//? Draw details box if shown
+ 		if (show_detailed) {
+ 			bool alive = detailed.status != "Dead";
++			const string stat = proc_stat(detailed.entry.pid);
++			const bool detail_cpu_known = proc_cpu_measured(detailed.entry.pid, aggregate_known);
++			const bool detail_mem_known = physical_rss_measured(detailed.entry.pid) && total_known;
+ 			const int item_fit = floor((double)(d_width - 2) / 10);
+ 			const int item_width = floor((double)(d_width - 2) / min(item_fit, 8));
+ 
+@@ -1790,25 +1887,29 @@
+ 				cpu_str.resize(4);
+ 				if (cpu_str.ends_with('.')) { cpu_str.pop_back(); cpu_str.pop_back(); }
+ 			}
+-			out += Mv::to(d_y + 1, dgraph_x + 1) + Fx::ub + detailed_cpu_graph(detailed.cpu_percent, (redraw or data_same or not alive))
+-				+ Mv::to(d_y + 1, dgraph_x + 1) + Theme::c("title") + Fx::b + rjust(cpu_str, 4) + "%";
++			if (detail_cpu_known)
++				out += Mv::to(d_y + 1, dgraph_x + 1) + Fx::ub + detailed_cpu_graph(detailed.cpu_percent, (redraw or data_same or not alive))
++					+ Mv::to(d_y + 1, dgraph_x + 1) + Theme::c("title") + Fx::b + rjust(cpu_str, 4) + "%";
++			else
++				out += Mv::to(d_y + 1, dgraph_x + 1) + Theme::c("title") + Fx::b + " N/A ";
+ 			for (int i = 0; const auto& l : {'C', 'P', 'U'})
+ 					out += Mv::to(d_y + 3 + i++, dgraph_x + 1) + l;
+ 
+ 			//? Info part of box
+-			const string stat_color = (not alive ? Theme::c("inactive_fg") : (detailed.status == "Running" ? Theme::c("proc_misc") : Theme::c("main_fg")));
++			const string stat_color = (not alive ? Theme::c("inactive_fg") : (measured(stat, "state") && detailed.status == "Running" ? Theme::c("proc_misc") : Theme::c("main_fg")));
+ 			out += Mv::to(d_y + 2, d_x + 1) + stat_color + Fx::ub
+-									+ cjust(detailed.status, item_width) + Theme::c("main_fg")
+-									+ cjust(detailed.elapsed, item_width);
+-			if (item_fit >= 3) out += cjust(detailed.io_read, item_width);
+-			if (item_fit >= 4) out += cjust(detailed.io_write, item_width);
++									+ cjust(!alive || measured(stat, "state") ? detailed.status : "N/A", item_width) + Theme::c("main_fg")
++									+ cjust(measured(stat, "starttime") && measured("/proc/uptime", "uptime") ? detailed.elapsed : "N/A", item_width);
++			if (item_fit >= 3) out += cjust(measured("/proc/" + to_string(detailed.entry.pid) + "/io", "read_bytes") ? detailed.io_read : "N/A", item_width);
++			if (item_fit >= 4) out += cjust(measured("/proc/" + to_string(detailed.entry.pid) + "/io", "write_bytes") ? detailed.io_write : "N/A", item_width);
+ 			if (item_fit >= 5) out += cjust(detailed.parent, item_width, true);
+ 			if (item_fit >= 6) out += cjust(detailed.entry.user, item_width, true);
+-			if (item_fit >= 7) out += cjust(to_string(detailed.entry.threads), item_width);
+-			if (item_fit >= 8) out += cjust(to_string(detailed.entry.p_nice), item_width);
+-
+-
+-			const double mem_p = detailed.mem_bytes.back() * 100.0 / totalMem;
++			if (item_fit >= 7) out += cjust(measured(stat, "num_threads") ? to_string(detailed.entry.threads) : "N/A", item_width);
++			if (item_fit >= 8) out += cjust(measured(stat, "nice") ? to_string(detailed.entry.p_nice) : "N/A", item_width);
++
++
++			if (detail_mem_known) {
++				const double mem_p = detailed.mem_bytes.back() * 100.0 / totalMem;
+ 			string mem_str = fmt::format("{:.2f}", mem_p);
+ 			mem_str.resize(4);
+ 			if (mem_str.ends_with('.')) mem_str.pop_back();
+@@ -1816,6 +1917,9 @@
+ 				+ Theme::c("inactive_fg") + Fx::ub + graph_bg * (d_width / 3) + Mv::l(d_width / 3)
+ 				+ Theme::c("proc_misc") + detailed_mem_graph(detailed.mem_bytes, (redraw or data_same or not alive)) + ' '
+ 				+ Theme::c("title") + Fx::b + detailed.memory;
++			} else {
++				out += Mv::to(d_y + 4, d_x + 1) + Theme::c("title") + Fx::b + "Memory: N/A";
++			}
+ 		}
+ 
+ 		//? Check bounds of current selection and view
+@@ -1832,6 +1936,9 @@
+ 		int lc = 0;
+ 		for (int n=0; auto& p : plist) {
+ 			if (p.filtered or (proc_tree and p.tree_index == plist.size()) or n++ < start) continue;
++			const bool row_cpu_known = proc_cpu_measured(p.pid, aggregate_known);
++			const bool row_mem_known = physical_rss_measured(p.pid) && (mem_bytes || total_known);
++			const bool row_threads_known = measured(proc_stat(p.pid), "num_threads");
+ 			bool is_selected = (lc + 1 == selected);
+ 			if (is_selected) {
+ 				selected_pid = (int)p.pid;
+@@ -1841,7 +1948,7 @@
+ 
+ 			//? Update graphs for processes with above 0.0% cpu usage, delete if below 0.1% 10x times
+ 			bool has_graph = show_graphs ? p_counters.contains(p.pid) : false;
+-			if (show_graphs and ((p.cpu_p > 0 and not has_graph) or (not data_same and has_graph))) {
++			if (row_cpu_known and show_graphs and ((p.cpu_p > 0 and not has_graph) or (not data_same and has_graph))) {
+ 				if (not has_graph) {
+ 					p_graphs[p.pid] = Draw::Graph{5, 1, "", {}, graph_symbol};
+ 					p_counters[p.pid] = 0;
+@@ -1865,7 +1972,7 @@
+ 			}
+ 			else {
+ 				int calc = (selected > lc) ? selected - lc : lc - selected;
+-				if (proc_colors) {
++				if (proc_colors && row_cpu_known && row_mem_known && total_known && row_threads_known) {
+ 					end = Theme::c("main_fg") + Fx::ub;
+ 					array<string, 3> colors;
+ 					for (int i = 0; int v : {(int)round(p.cpu_p), (int)round(p.mem * 100 / totalMem), (int)p.threads / 3}) {
+@@ -1919,16 +2026,16 @@
+ 				out += string(max(0, width_left), ' ') + Mv::to(y+2+lc, x+2+tree_size);
+ 			}
+ 			//? Common end of line
+-			string cpu_str = fmt::format("{:.2f}", p.cpu_p);
+-			if (p.cpu_p < 10 or (p.cpu_p >= 100 and p.cpu_p < 1000)) cpu_str.resize(3);
+-			else if (p.cpu_p >= 10'000) {
++			string cpu_str = row_cpu_known ? fmt::format("{:.2f}", p.cpu_p) : "N/A";
++			if (row_cpu_known && (p.cpu_p < 10 or (p.cpu_p >= 100 and p.cpu_p < 1000))) cpu_str.resize(3);
++			else if (row_cpu_known && p.cpu_p >= 10'000) {
+ 				cpu_str = fmt::format("{:.2f}", p.cpu_p / 1000);
+ 				cpu_str.resize(3);
+ 				if (cpu_str.ends_with('.')) cpu_str.pop_back();
+ 				cpu_str += "k";
+ 			}
+-			string mem_str = (mem_bytes ? floating_humanizer(p.mem, true) : "");
+-			if (not mem_bytes) {
++			string mem_str = row_mem_known && mem_bytes ? floating_humanizer(p.mem, true) : "N/A";
++			if (row_mem_known && not mem_bytes) {
+ 				double mem_p = clamp((double)p.mem * 100 / totalMem, 0.0, 100.0);
+ 				mem_str = mem_p < 0.01 ? "0" : fmt::format("{:.1f}", mem_p);
+ 				if (mem_str.size() > 3) mem_str.resize(3);
+@@ -1936,8 +2043,12 @@
+ 				mem_str += '%';
+ 			}
+ 
++			if (!row_cpu_known) cpu_str = "N/A";
++			if (!row_mem_known) mem_str = "N/A";
++
+ 			// Shorten process thread representation when larger than 5 digits: 10000 -> 10K ...
+-			const std::string proc_threads_string = [&] {
++			const std::string proc_threads_string = [&]() -> string {
++				if (!row_threads_known) return "N/A";
+ 				if (p.threads > 9999) {
+ 					return std::to_string(p.threads / 1000) + 'K';
+ 				} else {
+@@ -1948,8 +2059,8 @@
+ 			out += (thread_size > 0 ? t_color + rjust(proc_threads_string, thread_size) + ' ' + end : "" )
+ 				+ g_color + ljust((cmp_greater(p.user.size(), user_size) ? p.user.substr(0, user_size - 1) + '+' : p.user), user_size) + ' '
+ 				+ m_color + rjust(mem_str, 5) + end + ' '
+-				+ (is_selected ? "" : Theme::c("inactive_fg")) + (show_graphs ? graph_bg * 5: "")
+-				+ (p_graphs.contains(p.pid) ? Mv::l(5) + c_color + p_graphs.at(p.pid)({(p.cpu_p >= 0.1 and p.cpu_p < 5 ? 5ll : (long long)round(p.cpu_p))}, data_same) : "") + end + ' '
++				+ (is_selected ? "" : Theme::c("inactive_fg")) + (show_graphs ? (row_cpu_known ? graph_bg * 5 : string(5, ' ')) : "")
++				+ (row_cpu_known && p_graphs.contains(p.pid) ? Mv::l(5) + c_color + p_graphs.at(p.pid)({(p.cpu_p >= 0.1 and p.cpu_p < 5 ? 5ll : (long long)round(p.cpu_p))}, data_same) : "") + end + ' '
+ 				+ c_color + rjust(cpu_str, 4) + "  " + end;
+ 			if (lc++ > height - 5) break;
+ 		}
+--- a/src/linux/btop_collect.cpp
++++ b/src/linux/btop_collect.cpp
+@@ -33,6 +33,11 @@
+ #include <future>
+ #include <dlfcn.h>
+ #include <utility>
++#include <sstream>
++
++#ifdef __EMSCRIPTEN__
++extern "C" int vibeos_proc_available(const char*, const char*);
++#endif
+ 
+ #if defined(RSMI_STATIC)
+ 	#include <rocm_smi/rocm_smi.h>
+@@ -2073,12 +2078,21 @@
+ 					vector<string> found;
+ 					found.reserve(last_found.size());
+ 					string dev, major_minor, mountpoint, fstype, _;
+-					while (not diskread.eof()) {
+-						// See proc_pid_mountinfo(5) for the file format
+-						// We specifically want the major/minor device numbers
++					for (string record; std::getline(diskread, record);) {
++						// mountinfo has zero or more optional fields before "-".
+ 						std::error_code ec;
+-						diskread >> _ >> _ >> major_minor >> _ >> mountpoint >> _ >> _ >> _ >> fstype >> dev >> _;
+-						diskread.ignore(SSmax, '\n');
++						std::istringstream fields(record);
++						if (!(fields >> _ >> _ >> major_minor >> _ >> mountpoint >> _)) continue;
++						while (fields >> _ && _ != "-") {}
++						if (_ != "-" || !(fields >> fstype >> dev >> _)) continue;
++#ifdef __EMSCRIPTEN__
++						// Emscripten statvfs can return compatibility defaults
++						// for a mount without a real capacity provider.
++						bool capacity = true;
++						for (const char* name : {"blocks", "frsize", "bfree", "bavail"})
++							capacity &= vibeos_proc_available("/proc/self/mountinfo", ("statvfs:" + mountpoint + ":" + name).c_str()) == 1;
++						if (!capacity) continue;
++#endif
+ 
+ 						// A mountpoint can ascii escape codes, which will not work with `statvfs`.
+ 						mountpoint = convert_ascii_escapes(mountpoint);
+--- a/src/btop_draw.cpp
++++ b/src/btop_draw.cpp
+@@ -1229,7 +1229,11 @@
+ 		auto& graph_bg = Symbols::graph_symbols.at((graph_symbol == "default" ? Config::getS("graph_symbol") + "_up" : graph_symbol + "_up")).at(6);
+ 		const bool mem_known = memory_measured();
+ 		const bool swap_known = swap_measured();
+-		const bool disk_known = measured("/proc/self/mountinfo") && measured("/proc/filesystems");
++		const bool disk_known = measured("/proc/self/mountinfo") && measured("/proc/filesystems")
++#ifdef __EMSCRIPTEN__
++			&& !mem.disks.empty() && (!io_mode || disk_ios > 0)
++#endif
++			;
+ 		static bool previously_known = true, previously_swap = true, previously_disk = true;
+ 		if (!mem_known || previously_known != mem_known || previously_swap != swap_known || previously_disk != disk_known) redraw = true;
+ 		previously_known = mem_known;

@@ -3,6 +3,9 @@
 import { GObject } from '../object';
 import { GtkWidget, type WidgetProperties } from './widget';
 import {measurePangoFontWidths} from '../theme/paintText';
+import {paintPixbuf,clearPixbuf} from '../theme/pixbufPaint';
+import {installEntryBorderPaint} from '../theme/entryBorderPaint';
+import {EmptyEntryCaret} from './entryCaret';
 import {pangoEntryCharPixels} from '../theme/fontMetrics';
 import type { GtkTreeStore, TreeIter } from './treeStore';
 type IconPosition = 'primary' | 'secondary';
@@ -37,20 +40,31 @@ export class GtkEntry extends GtkWidget {
 	private readonly icons: Record<IconPosition, HTMLButtonElement>;
 	private readonly popup: HTMLElement;
 	private completion?: GtkEntryCompletion;
+	private readonly caret:EmptyEntryCaret;
+	private readonly requestObserver:ResizeObserver;
+	private readonly requestThemeChanged=()=>this.refreshTextRequest();
 	constructor(properties: WidgetProperties = {}, node = 'entry') {
 		super({ text: '', 'placeholder-text': '', editable: true, visibility: true, 'width-chars':-1, 'max-width-chars':-1, ...properties }, node);
 		this.element.style.display = 'inline-flex';
 		this.element.style.position = 'relative';
+		installEntryBorderPaint(this.element.ownerDocument);
 		this.input = document.createElement('input');
 		this.input.className = 'g-entry-text';
 		this.input.style.flex = '1 1 auto';
 		this.input.style.minWidth = '0';
+		// gtk_entry_measure: an ordinary entry requests 150 content pixels,
+		// not the browser's UA-dependent default input size (20ch).
+		this.input.style.width='150px';
 		this.icons = { primary: this.icon('primary'), secondary: this.icon('secondary') };
 		this.popup = document.createElement('div');
 		this.popup.className = 'g-menu';
 		this.popup.hidden = true;
 		Object.assign(this.popup.style, { position: 'absolute', top: '100%', left: '0', right: '0', zIndex: '1' });
 		this.element.append(this.icons.primary, this.input, this.icons.secondary, this.popup);
+		this.caret=new EmptyEntryCaret(this.element,this.input);
+		this.requestObserver=new ResizeObserver(()=>this.refreshTextRequest());
+		for(const node of [this.element,...Object.values(this.icons)])this.requestObserver.observe(node);
+		this.element.ownerDocument.addEventListener('vgtk:theme-changed',this.requestThemeChanged);
 		this.listen('input', () => this.setText(this.input.value), this.input);
 		this.listen('keydown', event => {
 			const key = event as KeyboardEvent;
@@ -62,13 +76,14 @@ export class GtkEntry extends GtkWidget {
 	}
 	private icon(position: IconPosition): HTMLButtonElement {
 		const button = document.createElement('button');
-		button.type = 'button'; button.className = 'g-image vgtk-entry-icon'; button.hidden = true;
+		button.type = 'button'; button.className = 'g-image vgtk-entry-icon '+(position==='primary'?'left':'right'); button.hidden = true;
 		button.tabIndex=-1;
 		button.style.flexShrink='0';
 		button.style.width='16px';button.style.height='16px';
 		button.style.padding='0';button.style.border='0';
 		button.style.backgroundSize='16px 16px';button.style.backgroundRepeat='no-repeat';button.style.backgroundPosition='center';
 		button.style.maskSize='16px 16px';button.style.maskRepeat='no-repeat';button.style.maskPosition='center';
+		paintPixbuf(button,'entry-icon');
 		this.listen('pointerdown', event => {if(this.getIconActivatable(position)&&this.getIconSensitive(position))this.emit('icon-press', position, event);}, button);
 		this.listen('pointerup', event => {if(this.getIconActivatable(position)&&this.getIconSensitive(position))this.emit('icon-release', position, event);}, button);
 		return button;
@@ -81,32 +96,47 @@ export class GtkEntry extends GtkWidget {
 		this.input.type = this.getProperty('visibility') ? 'text' : 'password';
 		this.input.disabled = !this.getProperty('sensitive');
 		for(const position of ['primary','secondary'] as const)this.icons[position].disabled=!this.getProperty('sensitive')||!this.getIconSensitive(position);
+		this.caret.reset();this.refreshTextRequest();
 	}
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);
 		if (['text','placeholder-text','editable','visibility','sensitive'].includes(name)) this.update();
 		if (name === 'text') { this.emit('changed'); this.completion?.complete(); }
-		if(name==='width-chars'||name==='max-width-chars')this.queueResize();
+		if(name==='width-chars'||name==='max-width-chars'){this.refreshTextRequest();this.queueResize();}
 	}
-	// gtk_entry_measure(): MIN_ENTRY_WIDTH is 150 content pixels, not
-	// an HTML input's intrinsic width. Character requests use Pango's
-	// rounded-up approximate char/digit widths; CSS gadget adds its edges.
-	override getPreferredWidth():{minimum:number;natural:number}{
+	// gtk_entry_measure requests the greater of the Pango text width
+	// and the sum of icon gadget widths; icons do not add to that request.
+	private contentWidthRequest():{minimum:number;natural:number;icons:number}|undefined{
 		const chars=this.getProperty<number>('width-chars'),maxChars=this.getProperty<number>('max-width-chars');
 		const metrics=chars>=0||maxChars>=0?measurePangoFontWidths(this.element):undefined;
-		if((chars>=0||maxChars>=0)&&!metrics)return super.getPreferredWidth();
-		const charPixels=metrics?pangoEntryCharPixels(metrics):0;
-		const style=getComputedStyle(this.element),px=(v:string)=>parseFloat(v)||0;
-		const edges=px(style.paddingLeft)+px(style.paddingRight)+px(style.borderLeftWidth)+px(style.borderRightWidth);
+		if((chars>=0||maxChars>=0)&&!metrics)return;
+		const charPixels=metrics?pangoEntryCharPixels(metrics):0,px=(v:string)=>parseFloat(v)||0;
 		const icons=Object.values(this.icons).filter(icon=>!icon.hidden).reduce((sum,icon)=>{
 			const css=getComputedStyle(icon);
 			const extra=css.boxSizing==='border-box'?0:px(css.paddingLeft)+px(css.paddingRight)+px(css.borderLeftWidth)+px(css.borderRightWidth);
 			return sum+Math.max(px(css.width),px(css.minWidth))+extra+px(css.marginLeft)+px(css.marginRight);
 		},0);
+		const minimum=Math.max(chars<0?150:chars*charPixels,icons);
+		return {minimum,natural:Math.max(minimum,maxChars<0?minimum:maxChars*charPixels),icons};
+	}
+	private refreshTextRequest():void{
+		const req=this.contentWidthRequest();
+		if(!req)return;
+		const width=Math.max(0,req.natural-req.icons)+'px';
+		if(this.input.style.width!==width)this.input.style.width=width;
+	}
+	// CSS gadget edges and explicit GtkWidget requests are separate from
+	// the entry content width; match the live DOM request to this ABI.
+	override getPreferredWidth():{minimum:number;natural:number}{
+		const request=this.contentWidthRequest();
+		if(!request)return super.getPreferredWidth();
+		this.refreshTextRequest();
+		const style=getComputedStyle(this.element),px=(v:string)=>parseFloat(v)||0;
+		const edges=px(style.paddingLeft)+px(style.paddingRight)+px(style.borderLeftWidth)+px(style.borderRightWidth);
 		const explicit=this.getProperty<number>('width-request');
 		const cssMin=explicit>=0?0:Math.max(0,px(style.minWidth)-(style.boxSizing==='border-box'?edges:0));
-		const minimum=Math.max(chars<0?150:chars*charPixels,icons,cssMin);
-		const natural=Math.max(minimum,maxChars<0?minimum:maxChars*charPixels);
+		const minimum=Math.max(request.minimum,cssMin);
+		const natural=Math.max(minimum,request.natural);
 		return {minimum:Math.ceil(Math.max(explicit,minimum+edges)),natural:Math.ceil(Math.max(explicit,natural+edges))};
 	}
 	setText(text: string): void { this.setProperty('text', text); }
@@ -115,22 +145,25 @@ export class GtkEntry extends GtkWidget {
 	setCompletion(completion?: GtkEntryCompletion): void { this.completion?.attach(); this.completion = completion; completion?.attach(this); }
 	setIconFromIconName(position: IconPosition, name: string): void {
 		const button = this.icons[position];
-		button.dataset.iconName = name;
+		clearPixbuf(button);button.dataset.iconName = name;
+		button.style.removeProperty('--vgtk-symbolic-png');button.style.removeProperty('--vgtk-entry-png');paintPixbuf(button,'entry-icon');
 		button.style.removeProperty('background-image');
 		button.style.removeProperty('mask-image');
 		button.style.removeProperty('background-color');
 		button.hidden = !name;
 		button.setAttribute('aria-label', name);
-		this.queueResize();
+		this.refreshTextRequest();this.queueResize();
 	}
 	setIconFromUrl(position:IconPosition,url:string,symbolic=false):void {
 		const button=this.icons[position];
-		delete button.dataset.iconName;
+		clearPixbuf(button);delete button.dataset.iconName;
+		button.style.setProperty('--vgtk-symbolic-png',symbolic&&url?'url('+JSON.stringify(url)+')':'none');
+		button.style.setProperty('--vgtk-entry-png',!symbolic&&url?'url('+JSON.stringify(url)+')':'none');paintPixbuf(button,'entry-icon');
 		button.hidden=!url;
 		button.style.backgroundImage=symbolic?'none':'url('+JSON.stringify(url)+')';
 		button.style.maskImage=symbolic?'url('+JSON.stringify(url)+')':'none';
 		button.style.backgroundColor=symbolic?'currentColor':'transparent';
-		this.queueResize();
+		this.refreshTextRequest();this.queueResize();
 	}
 	setIconSensitive(position:IconPosition,value:boolean):void {
 		this.setProperty(position+'-icon-sensitive',value);
@@ -154,11 +187,12 @@ export class GtkEntry extends GtkWidget {
 		}
 		this.popup.hidden = !matches.length;
 	}
-	override dispose(): void { this.completion?.attach(); super.dispose(); }
+	override dispose(): void { this.requestObserver.disconnect();this.element.ownerDocument.removeEventListener('vgtk:theme-changed',this.requestThemeChanged);for(const button of Object.values(this.icons))clearPixbuf(button);this.caret.dispose(); this.completion?.attach(); super.dispose(); }
 }
 export class GtkSearchEntry extends GtkEntry {
 	private timer?: ReturnType<typeof setTimeout>;
-	constructor(properties: WidgetProperties = {}) { super(properties, 'searchentry'); }
+	// gtk_search_entry_init adds GTK_STYLE_CLASS_SEARCH to GtkEntry's node.
+	constructor(properties: WidgetProperties = {}) { super(properties);this.addCssClass('search'); }
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);
 		if (name === 'text') {

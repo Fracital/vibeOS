@@ -1,0 +1,87 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {runInNewContext} from 'node:vm';
+import {KernelFs,OP,rootImagePage} from '../www/kernel-fs.mjs';
+
+test('exclusive create and copy publish only new regular files and preserve existing bytes',async()=>{
+	const fs=new KernelFs({quota:16});
+	await fs.start();
+	const create=(name,options={})=>fs.page('create','/tmp/'+name,{exclusive:true,...options});
+	assert.equal(create('source',{bytes:runInNewContext('Uint8Array.of(0,255,1)'),mode:0o600}),0);
+	assert.equal(fs.page('stat','/tmp/source').mode&0o777,0o600);
+	assert.throws(()=>create('source',{bytes:Uint8Array.of(9)}),{errno:20,code:'EEXIST'});
+	assert.equal(fs.page('copy','/tmp/source',{destination:'/tmp/dest',overwrite:false}),0);
+	assert.deepEqual(fs.page('read','/tmp/dest'),Uint8Array.of(0,255,1));
+	assert.equal(fs.page('stat','/tmp/dest').mode&0o777,0o600);
+	assert.throws(()=>fs.page('copy','/tmp/source',{destination:'/tmp/dest',overwrite:false}),{errno:20});
+	assert.throws(()=>create('missing/new'),{errno:44});
+	assert.throws(()=>create('source/new'),{errno:54});
+	assert.throws(()=>create('huge',{bytes:new Uint8Array(16)}),{errno:51});
+	assert.equal(fs.page('exists','/tmp/huge'),false);
+	const dir=fs.page('stat','/tmp').ino;
+	fs.run(0,OP.SYMLINK,0,0,{dir,name:'dangling',target:'missing'},null);
+	assert.throws(()=>create('dangling'),{errno:20});
+	assert.equal(fs.page('exists','/tmp/missing'),false);
+	assert.throws(()=>fs.page('copy','/tmp/source',{destination:'/tmp/dangling',overwrite:false}),{errno:20});
+	const results=await Promise.allSettled(Array.from({length:8},(_,i)=>Promise.resolve().then(()=>create('race',{bytes:Uint8Array.of(i)}))));
+	assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
+	assert.ok(results.filter(r=>r.status==='rejected').every(r=>r.reason.errno===20));
+	assert.deepEqual(fs.page('read','/tmp/source'),Uint8Array.of(0,255,1));
+});
+test('no-follow, cross-mount copy and statfs report the backing mount and shared quota',async()=>{
+	const fs=new KernelFs({home:'/home/user',quota:64});await fs.start();
+	fs.page('create','/home/user/a',{exclusive:true,mode:0o640,bytes:Uint8Array.of(1,2,3)});
+	fs.page('symlink','/tmp/link',{exclusive:true,target:'/home/user/a'});
+	assert.throws(()=>fs.page('copy','/tmp/link',{destination:'/tmp/b',overwrite:false,noFollowSource:true}),{errno:32});
+	assert.equal(fs.page('copy','/home/user/a',{destination:'/tmp/b',overwrite:false,noFollowSource:true}),0);
+	assert.deepEqual(fs.page('read','/tmp/b'),Uint8Array.of(1,2,3));
+	const source=fs.page('stat','/home/user/a'),dest=fs.page('stat','/tmp/b');
+	assert.notEqual(source.filesystemId,dest.filesystemId);
+	assert.equal(dest.mode&0o777,0o640);
+	assert.equal(fs.page('lstat','/tmp/link').target,'/home/user/a');
+	assert.equal(fs.page('stat','/tmp/link',{follow:true}).inode,source.inode);
+	assert.equal(fs.page('statfs','/tmp/b').freeBytes,58);
+	assert.throws(()=>fs.page('rename','/home/user/a',{destination:'/tmp/new',overwrite:false}),{errno:75});
+});
+test('packed read-only image copies through exclusive destination reservation',async()=>{
+	const fs=new KernelFs({home:'/home/user',quota:64});await fs.start();
+	const buffer=new SharedArrayBuffer(4);new Uint8Array(buffer).set([0,1,2,255]);
+	const image={buffer,index:{dirs:[['/usr',0o40755],['/usr/share',0o40755]],files:[['/usr/share/asset',0o100640,0,4]],links:[['/usr/link','share/asset']]}};
+	const page=rootImagePage(image,fs.page.bind(fs));
+	await assert.rejects(page('copy','/usr/link',{destination:'/tmp/a',overwrite:false,noFollowSource:true}),{errno:32});
+	assert.equal(await page('copy','/usr/share/asset',{destination:'/tmp/a',overwrite:false,noFollowSource:true}),0);
+	assert.deepEqual(await page('read','/tmp/a'),Uint8Array.of(0,1,2,255));
+	assert.equal((await page('stat','/tmp/a')).mode&0o777,0o640);
+	await assert.rejects(page('copy','/usr/share/asset',{destination:'/tmp/a',overwrite:false}),{errno:20});
+	assert.deepEqual(await page('statfs','/usr/share/asset'),{type:'rootfs',filesystemId:'rootfs',totalBytes:4,usedBytes:4,freeBytes:0,availableBytes:0,capacityScope:'mount'});
+	assert.equal((await page('lstat','/usr/link')).target,'share/asset');
+	assert.equal((await page('stat','/usr/link',{follow:true})).size,4);
+	await assert.rejects(page('rename','/usr/share/asset',{destination:'/tmp/moved',overwrite:false}),{errno:75});
+});
+
+// Thunar owner original same-realm bytes case (in addition to the kernel cross-realm case).
+test('Thunar exclusive create and copy with same-realm bytes',async()=>{
+	const fs=new KernelFs({quota:16});
+	await fs.start();
+	const create=(name,options={})=>fs.page('create','/tmp/'+name,{exclusive:true,...options});
+	assert.equal(create('source',{bytes:Uint8Array.of(0,255,1),mode:0o600}),0);
+	assert.equal(fs.page('stat','/tmp/source').mode&0o777,0o600);
+	assert.throws(()=>create('source',{bytes:Uint8Array.of(9)}),{errno:20,code:'EEXIST'});
+	assert.equal(fs.page('copy','/tmp/source',{destination:'/tmp/dest',overwrite:false}),0);
+	assert.deepEqual(fs.page('read','/tmp/dest'),Uint8Array.of(0,255,1));
+	assert.equal(fs.page('stat','/tmp/dest').mode&0o777,0o600);
+	assert.throws(()=>fs.page('copy','/tmp/source',{destination:'/tmp/dest',overwrite:false}),{errno:20});
+	assert.throws(()=>create('missing/new'),{errno:44});
+	assert.throws(()=>create('source/new'),{errno:54});
+	assert.throws(()=>create('huge',{bytes:new Uint8Array(16)}),{errno:51});
+	assert.equal(fs.page('exists','/tmp/huge'),false);
+	const dir=fs.page('stat','/tmp').ino;
+	fs.run(0,OP.SYMLINK,0,0,{dir,name:'dangling',target:'missing'},null);
+	assert.throws(()=>create('dangling'),{errno:20});
+	assert.equal(fs.page('exists','/tmp/missing'),false);
+	assert.throws(()=>fs.page('copy','/tmp/source',{destination:'/tmp/dangling',overwrite:false}),{errno:20});
+	const results=await Promise.allSettled(Array.from({length:8},(_,i)=>Promise.resolve().then(()=>create('race',{bytes:Uint8Array.of(i)}))));
+	assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
+	assert.ok(results.filter(r=>r.status==='rejected').every(r=>r.reason.errno===20));
+	assert.deepEqual(fs.page('read','/tmp/source'),Uint8Array.of(0,255,1));
+});

@@ -1,9 +1,21 @@
+import {syncDialogInsets} from './dialogInset';
+import {refreshPangoNaturalSize} from '../theme/paintText';
 // Measure a realized GTK content root at a requested width (height-for-width).
 // The browser measures actual styled content; no WM fallback size is used.
 // This is not yet a complete port of GtkWidget's size request cache.
 // gtk_stack_measure includes visible pages even when they are not mapped.
 // Unmap them only on the live tree, not in the offscreen requisition clone.
 export function prepareRequisitionClone(clone:HTMLElement,axis:'width'|'height'):void{
+	// Allocation-only GtkBox fill=false margins must not inflate intrinsic
+	// requisitions on a live child's or ancestor's measurement clone.
+	for(const node of [clone,...clone.querySelectorAll<HTMLElement>('[data-vgtk-nonfill-expansion]')]){
+		const value=node.dataset.vgtkNonfillExpansion;if(!value)continue;
+		const old=JSON.parse(value) as {before:string;after:string;grow:string;shrink:string;axis:'horizontal'|'vertical'};
+		node.style.flexGrow=old.grow;node.style.flexShrink=old.shrink;
+		if(old.axis==='horizontal'){node.style.marginInlineStart=old.before;node.style.marginInlineEnd=old.after;}
+		else{node.style.marginTop=old.before;node.style.marginBottom=old.after;}
+		delete node.dataset.vgtkNonfillExpansion;
+	}
 	for(const stack of [clone,...clone.querySelectorAll<HTMLElement>('.g-stack[data-vgtk]')]){
 		if(!stack.matches('.g-stack[data-vgtk]'))continue;
 		const homogeneous=stack.getAttribute(axis==='width'?'data-vgtk-hhomogeneous':'data-vgtk-vhomogeneous')!=='false';
@@ -32,7 +44,18 @@ export function measureHomogeneousBoxes(clone:HTMLElement,axis:'width'|'height')
 		box.style[auto]='minmax('+Math.ceil(Math.max(0,...tracks))+'px,1fr)';
 	}
 }
+// gtk_window_compute_configure_request_size: explicit default/resize
+// size overrides the guessed size on each axis, then minimum constraints
+// are enforced. The descriptor is only a fallback when unspecified.
+export function measureInitialClient(element:HTMLElement,width=-1,height=-1):{width:number;height:number}{
+	const requested=(value:string|undefined,fallback:number)=>{
+		const n=Number(value);
+		return Number.isFinite(n)&&n>0?n:fallback;
+	};
+	return measureNaturalClient(element,requested(element.dataset.vgtkDefaultWidth,width),requested(element.dataset.vgtkDefaultHeight,height));
+}
 export function measureNaturalClient(element:HTMLElement,width=-1,height=-1):{width:number;height:number}{
+	syncDialogInsets(element);refreshPangoNaturalSize(element);
 	const clone=element.cloneNode(true) as HTMLElement;
 	const host=element.parentElement;
 	if(!host)throw Error('Natural client measurement requires a themed host');

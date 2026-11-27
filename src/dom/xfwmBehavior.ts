@@ -6,6 +6,9 @@
 // key. docs/XFWM4_SETTINGS.md lists every option and how far it is honored.
 import { xfconf, type XfwmChannel } from './xfconf';
 import { iconUrl } from './types';
+import { installCompositorShadows } from './xfwmCompositor';
+import { loadXfwmTheme, type LoadedXfwmTheme } from './xfwmTheme';
+import {tryGrabKeyboard} from './xfwmKeyboardGrab';
 import { matchesXfwmAccelerator, xfwmAcceleratorsOf, xfwmModalActionFor, type XfwmAction } from './xfwmShortcuts';
 
 type Option = keyof XfwmChannel & string;
@@ -96,6 +99,45 @@ export const xfwmPlace = (
 		}
 	}
 	return clamp(best.x, best.y);
+};
+
+// Match the frozen desktop by default; upstream placement is diagnostic.
+export const frozenPlacementEnabled = (): boolean =>
+	typeof location === 'undefined' || new URLSearchParams(location.search).get('xfwm-upstream-placement') !== '1';
+
+// Frozen desktop aefc3ef placement policy (src/dom/xfwmBehavior.ts).
+// It deliberately inverts XFWM 4.20 placement.c:849-935: small frames
+// and ratio >= 100 use its 8px smart scan, larger frames use center/mouse.
+// Use the display area for the preferred location, then let the WM fit
+// the frame into the real workarea. See PORT_STATUS.md for the conflict.
+export const xfwmPlaceFrozen = (width: number, height: number, area: Rect, others: readonly Rect[]): { x: number; y: number } => {
+	const ratio = xfwmOption('/general/placement_ratio');
+	const clamp = (x: number, y: number) => ({
+		x: Math.round(Math.max(area.x, Math.min(x, area.x + area.width - width))),
+		y: Math.round(Math.max(area.y, Math.min(y, area.y + area.height - height))),
+	});
+	if (ratio >= 100 || 100 * width * height < ratio * area.width * area.height) {
+		let best = { x: area.x, y: area.y };
+		let bestOverlap = Infinity;
+		const xmax = area.x + area.width - width;
+		const ymax = area.y + area.height - height;
+		scan: for (let y = area.y; y <= Math.max(area.y, ymax); y += 8) {
+			for (let x = area.x; x <= Math.max(area.x, xmax); x += 8) {
+				const candidate = { x, y, width, height };
+				let total = 0;
+				for (const other of others) total += overlap(candidate, other);
+				if (total < bestOverlap) {
+					bestOverlap = total;
+					best = { x, y };
+					if (total === 0) break scan;
+				}
+			}
+		}
+		return clamp(best.x, best.y);
+	}
+	if (xfwmOption('/general/placement_mode') === 'mouse')
+		return clamp(pointer.x - width / 2, pointer.y - height / 2);
+	return clamp(area.x + (area.width - width) / 2, area.y + (area.height - height) / 2);
 };
 
 // clientSnapPosition () (moveresize.c) with snap_to_border and
@@ -197,32 +239,71 @@ export const easyClickHeld = (event: MouseEvent | KeyboardEvent): boolean => {
 // desktop.css reads. Without use_compositing xfwm4 draws no shadow and no
 // opacity, so neither does this.
 export const installXfwmEffects = (root: HTMLElement): (() => void) => {
+	// The frozen browser reference is authoritative; the native compositor
+	// remains available for upstream diagnostics.
+	const upstream = typeof location !== 'undefined' &&
+		new URLSearchParams(location.search).get('xfwm-upstream-compositor') === '1';
+	root.dataset.xfwmUpstreamCompositor = String(upstream);
+	let theme: LoadedXfwmTheme | null = null;
+	let themeGeneration = 0;
+	const shadowOption = (key: 'shadow_opacity' | 'shadow_delta_x' | 'shadow_delta_y' | 'shadow_delta_width' | 'shadow_delta_height'): number => {
+		const value = Number.parseInt(theme?.rc.get(key) ?? '', 10);
+		return Number.isFinite(value) ? value : xfwmOption(`/general/${key}`);
+	};
+	const percent = (path: Option): number => Math.max(0, Math.min(100, xfwmOption(path) as number)) / 100;
+	const shadows = upstream ? installCompositorShadows(root, () => ({
+		enabled: xfwmOption('/general/use_compositing'),
+		frame: xfwmOption('/general/show_frame_shadow'),
+		popup: xfwmOption('/general/show_popup_shadow'),
+		dock: xfwmOption('/general/show_dock_shadow'),
+		frameOpacity: percent('/general/frame_opacity'),
+		shadowOpacity: Math.max(0, Math.min(100, shadowOption('shadow_opacity'))) / 100,
+		delta: {
+			x: -shadowOption('shadow_delta_x'),
+			y: -shadowOption('shadow_delta_y'),
+			width: -shadowOption('shadow_delta_width'),
+			height: -shadowOption('shadow_delta_height'),
+		},
+	})) : null;
 	const apply = (): void => {
 		const compositing = xfwmOption('/general/use_compositing');
-		const percent = (path: Option): string =>
-			String(compositing ? Math.max(0, Math.min(100, xfwmOption(path) as number)) / 100 : 1);
 		root.dataset.xfwmCompositing = String(compositing);
 		root.dataset.xfwmFrameShadow = String(compositing && xfwmOption('/general/show_frame_shadow'));
 		root.dataset.xfwmPopupShadow = String(compositing && xfwmOption('/general/show_popup_shadow'));
 		root.dataset.xfwmDockShadow = String(compositing && xfwmOption('/general/show_dock_shadow'));
-		root.style.setProperty('--xfwm-frame-opacity', percent('/general/frame_opacity'));
-		root.style.setProperty('--xfwm-inactive-opacity', percent('/general/inactive_opacity'));
-		root.style.setProperty('--xfwm-move-opacity', percent('/general/move_opacity'));
-		root.style.setProperty('--xfwm-resize-opacity', percent('/general/resize_opacity'));
-		root.style.setProperty('--xfwm-popup-opacity', percent('/general/popup_opacity'));
-		// compositor.c: a 12 px radius shadow, moved by shadow_delta_x and
-		// shadow_delta_y and grown by shadow_delta_width and _height (CSS
-		// has one spread for both)
-		root.style.setProperty('--xfwm-shadow-x', xfwmOption('/general/shadow_delta_x') + 'px');
-		root.style.setProperty('--xfwm-shadow-y', xfwmOption('/general/shadow_delta_y') + 'px');
-		root.style.setProperty(
-			'--xfwm-shadow-spread',
-			Math.round((xfwmOption('/general/shadow_delta_width') + xfwmOption('/general/shadow_delta_height')) / 4) + 'px'
-		);
-		root.style.setProperty('--xfwm-shadow-alpha', String(Math.max(0, Math.min(100, xfwmOption('/general/shadow_opacity'))) / 100));
+		root.dataset.xfwmUnredirect = String(compositing && xfwmOption('/general/unredirect_overlays'));
+		root.style.setProperty('--xfwm-frame-opacity', String(compositing ? percent('/general/frame_opacity') : 1));
+		root.style.setProperty('--xfwm-inactive-opacity', String(compositing ? percent('/general/inactive_opacity') : 1));
+		root.style.setProperty('--xfwm-move-opacity', String(compositing && (!upstream || !xfwmOption('/general/box_move')) ? percent('/general/move_opacity') : 1));
+		root.style.setProperty('--xfwm-resize-opacity', String(compositing && (!upstream || !xfwmOption('/general/box_resize')) ? percent('/general/resize_opacity') : 1));
+		root.style.setProperty('--xfwm-popup-opacity', String(compositing ? percent('/general/popup_opacity') : 1));
+		if (!upstream) {
+			root.style.setProperty('--xfwm-shadow-x', xfwmOption('/general/shadow_delta_x') + 'px');
+			root.style.setProperty('--xfwm-shadow-y', xfwmOption('/general/shadow_delta_y') + 'px');
+			root.style.setProperty('--xfwm-shadow-spread', Math.round((xfwmOption('/general/shadow_delta_width') + xfwmOption('/general/shadow_delta_height')) / 4) + 'px');
+			root.style.setProperty('--xfwm-shadow-alpha', String(percent('/general/shadow_opacity')));
+		}
+		shadows?.refresh();
+	};
+	// settings.c:424-431 negates all four deltas after reading the theme.
+	const selectTheme = async (): Promise<void> => {
+		const generation = ++themeGeneration;
+		const next = await loadXfwmTheme(xfwmOption('/general/theme'));
+		if (generation !== themeGeneration) return;
+		theme = next;
+		shadows?.refresh();
 	};
 	apply();
-	return xfconf.subscribe(apply, { channel: 'xfwm4' });
+	if (upstream) void selectTheme();
+	const off = xfconf.subscribe(change => {
+		apply();
+		if (upstream && change.path === '/general/theme') void selectTheme();
+	}, { channel: 'xfwm4' });
+	return () => {
+		themeGeneration++;
+		off();
+		shadows?.dispose();
+	};
 };
 
 // zoom_desktop: the easy click modifier and the mouse wheel zoom the whole
@@ -319,6 +400,7 @@ export const createXfwmCycle = (layer: HTMLElement, host: CycleHost) => {
 		// every modifier of the opening chord was seen going down
 		physical: boolean;
 		action: XfwmAction;
+		unlock(): void;
 	} | null = null;
 
 	const select = (kind: XfwmAction): CycleWindow[] => {
@@ -407,8 +489,9 @@ export const createXfwmCycle = (layer: HTMLElement, host: CycleHost) => {
 
 	const close = (accept: boolean): void => {
 		if (!open) return;
-		const { list, index, popup, frame, stacking } = open;
+		const { list, index, popup, frame, stacking, unlock } = open;
 		open = null;
+		unlock();
 		popup.remove();
 		frame?.remove();
 		const chosen = list[index]?.element;
@@ -426,6 +509,8 @@ export const createXfwmCycle = (layer: HTMLElement, host: CycleHost) => {
 	const start = (action: XfwmAction, event: KeyboardEvent, reverse: boolean): boolean => {
 		const list = select(action);
 		if (list.length < 1) return false;
+		const unlock = tryGrabKeyboard('cycle');
+		if (!unlock) return false;
 		const popup = document.createElement('div');
 		popup.className = 'vo-xfwm-tabwin';
 		popup.dataset.mode = xfwmOption('/general/cycle_tabwin_mode') === 1 ? 'list' : 'grid';
@@ -464,7 +549,7 @@ export const createXfwmCycle = (layer: HTMLElement, host: CycleHost) => {
 		const active = host.activeElement();
 		const first = list.findIndex((win) => win.element === active);
 		open = {
-			list, popup, frame, action,
+			list, popup, frame, action, unlock,
 			index: first >= 0 ? first : 0,
 			stacking: host.windows().map((win) => win.element),
 			modifiers: { alt: event.altKey, ctrl: event.ctrlKey, shift: event.shiftKey && !reverse, meta: event.metaKey },

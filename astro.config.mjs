@@ -1,6 +1,7 @@
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'astro/config';
+import { buildCommits } from './tooling/build-commits.mjs';
 
 // Build variants (docs/BUILD_VARIANTS.md). VIBEOS_VARIANT=full (the default)
 // builds dist/ with the native wasm XFCE runtimes staged in public/native/.
@@ -12,6 +13,21 @@ import { defineConfig } from 'astro/config';
 const variant = process.env.VIBEOS_VARIANT || 'full';
 if(variant !== 'full' && variant !== 'lite')throw new Error(`VIBEOS_VARIANT must be full or lite, got ${variant}`);
 const nativeEnabled = variant === 'full';
+const pixopsModule = /\/src\/vgtk\/theme\/(?:pixbufPaint|pixops)\.ts$/;
+
+// only the two self-contained pixbuf modules may take the literal-pool path.
+// the final protected asset still gets its content hash in protect-build.
+const pixopsChunk = {
+	name: 'vibeos-pixops-chunk-boundary',
+	generateBundle(_options, bundle) {
+		if(this.environment.name !== 'client')return;
+		const chunk = bundle['_astro/vgtk-pixops.js'];
+		if(!chunk || chunk.type !== 'chunk' || chunk.imports.length || chunk.dynamicImports.length ||
+			(Object.keys(chunk.modules).length !== 2 || Object.keys(chunk.modules).some(id => !pixopsModule.test(id)))){
+			throw Error('Unexpected module or dependency in vgtk-pixops chunk');
+		}
+	},
+};
 
 // remove the _headers rules (with their leading comments) for /native/ paths
 const withoutNativeRules = (text) => text
@@ -55,12 +71,30 @@ export default defineConfig({
 		// chunks import its entry back, so keep those modules in one chunk.
 		// Worker entrypoints and emitted binary assets remain separate.
 		build: {rolldownOptions: {output: {codeSplitting: false}}},
+		environments: {
+			client: {
+				build: {
+					rolldownOptions: {
+						output: {
+							codeSplitting: {
+								groups: [
+									{name: 'vgtk-pixops', test: pixopsModule, priority: 1},
+									{name: 'desktop', test: id => !pixopsModule.test(id)},
+								],
+							},
+							chunkFileNames: chunk => chunk.name === 'vgtk-pixops' ? '_astro/vgtk-pixops.js' : '_astro/[name].[hash].js',
+						},
+					},
+				},
+			},
+		},
 		define: {
 			__VIBEOS_NATIVE__: JSON.stringify(nativeEnabled),
+			__VIBEOS_COMMITS__: JSON.stringify(buildCommits()),
 			// the site is never the embedded desktop (src/dom/embed.ts, docs/EMBED.md)
 			__VIBEOS_EMBED__: 'false',
 		},
-		plugins: [{
+		plugins: [pixopsChunk, {
 			name: 'vibeos-cross-origin-isolation',
 			configureServer(server) {
 				server.middlewares.use((_request, response, next) => {

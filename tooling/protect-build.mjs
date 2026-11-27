@@ -110,6 +110,23 @@ const selfTest = async () => {
 		await expectFailure('a no_vm_globs entry missing from its served directory', () => {}, () => {}, [...exempt, 'session/typo.js']);
 		await expectFailure('a versioned copy with other bytes than its original', () => writeFileSync(copy, Buffer.concat([warm, Buffer.from('\n')])), () => writeFileSync(copy, warm));
 		await expectFailure('a VM chunk listed in no_vm_globs', () => {}, () => {}, [...exempt, 'main.js']);
+		// A fixed Astro protection input becomes exactly one content-addressed
+		// served path, not a general filename-pattern exemption.
+		const pixops = '_astro/vgtk-pixops.js';
+		const pixopsList = [...exempt, pixops];
+		const astro = join(build, '_astro');
+		mkdirSync(astro);
+		const hot = readFileSync(join(build, 'session/hot.js'));
+		const hashed = join(astro, finalName('vgtk-pixops.js', hot));
+		writeFileSync(hashed, hot);
+		const mapped = await vmInventory(build, pixopsList);
+		if(mapped.failures.length || !mapped.inventory.exempt.includes('_astro/' + finalName('vgtk-pixops.js', hot)))problems.push('the content-addressed pixops exemption fails');
+		await expectFailure('modified content-addressed pixops bytes', () => writeFileSync(hashed, Buffer.concat([hot, Buffer.from('\n')])), () => writeFileSync(hashed, hot), pixopsList);
+		const second = Buffer.concat([hot, Buffer.from('\n')]);
+		const other = join(astro, finalName('vgtk-pixops.js', second));
+		await expectFailure('multiple content-addressed pixops chunks', () => writeFileSync(other, second), () => rmSync(other), pixopsList);
+		await expectFailure('fixed and content-addressed pixops together', () => writeFileSync(join(build, pixops), hot), () => rmSync(join(build, pixops)), pixopsList);
+		rmSync(hashed);
 		writeFileSync(config, "[options]\nno_vm_globs = ['session/*.js']\n");
 		try {
 			await vmExemptions(config);

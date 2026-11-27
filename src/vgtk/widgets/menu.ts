@@ -3,8 +3,12 @@
 import { GtkContainer, GtkBin } from './container';
 import { GtkLabel } from './label';
 import { GtkImage } from './image';
+import {imageSource} from './imageSource';
 import {applyThemeScope,themeScopeOf,defaultThemeScope} from '../theme/scope';
 import { GtkWidget, type WidgetProperties } from './widget';
+import {measureDecorationShadow} from './windowRequisition';
+import {refreshPangoNaturalSize} from '../theme/paintText';
+import {paintPixbuf} from '../theme/pixbufPaint';
 
 export type MenuAnchor = 'north-west' | 'north-east' | 'south-west' | 'south-east' | 'north' | 'south' | 'west' | 'east' | 'center';
 function anchor(rect: DOMRect, name: MenuAnchor): [number, number] {
@@ -14,6 +18,8 @@ function anchor(rect: DOMRect, name: MenuAnchor): [number, number] {
 
 export class GtkMenu extends GtkContainer {
 	private popupListeners?: AbortController;
+	private surface?:HTMLElement;
+	private decoration?:HTMLElement;
 	private focusedBefore?: HTMLElement;
 	private submenu?: GtkMenu;
 	private owner?: GtkMenuItem;
@@ -44,17 +50,39 @@ export class GtkMenu extends GtkContainer {
 		const document = this.element.ownerDocument;
 		this.focusedBefore = document.activeElement as HTMLElement | null ?? undefined;
 		// GTK popups have their own CSS context, even outside the parent widget tree.
-		applyThemeScope(this.element,this.getProperty<string|undefined>('theme-scope')??themeScopeOf(anchorNode)??themeScopeOf(this.owner?.element)??themeScopeOf(this.parent?.element)??themeScopeOf(this.focusedBefore)??defaultThemeScope);
-		if (!this.element.isConnected) document.body.append(this.element);
+		const scope=this.getProperty<string|undefined>('theme-scope')??themeScopeOf(anchorNode)??themeScopeOf(this.owner?.element)??themeScopeOf(this.parent?.element)??themeScopeOf(this.focusedBefore)??defaultThemeScope;
+		applyThemeScope(this.element,scope);
+		// gtk_menu_init creates an undecorated GTK_WINDOW_POPUP with CSD.
+		// Its decoration owns the shadow, and its child owns the menu box.
+		// GtkPopover currently uses this class for input only.
+		if(!this.element.classList.contains('g-popover')){
+			if(!this.surface){
+				this.surface=document.createElement('div');
+				this.surface.className='g-window background csd popup vgtk-menu-surface';
+				this.decoration=document.createElement('div');this.decoration.className='g-decoration';
+				Object.assign(this.surface.style,{position:'fixed',display:'flex',flexDirection:'column',zIndex:'10000',pointerEvents:'none',boxSizing:'content-box',margin:'0',border:'0'});
+				Object.assign(this.decoration.style,{position:'absolute',margin:'0',pointerEvents:'none'});
+				this.surface.append(this.decoration,this.element);
+				Object.assign(this.element.style,{position:'relative',left:'auto',top:'auto',zIndex:'1',pointerEvents:'auto',margin:'0'});
+			}
+			applyThemeScope(this.surface,scope);
+			this.surface.style.display='flex';
+			if(!this.surface.isConnected)document.body.append(this.surface);
+			const e=measureDecorationShadow(this.decoration!,true);
+			Object.assign(this.surface.style,{padding:[e.top,e.right,e.bottom,e.left].map(v=>v+'px').join(' ')});
+			Object.assign(this.decoration!.style,{top:e.top+'px',right:e.right+'px',bottom:e.bottom+'px',left:e.left+'px'});
+		}else if (!this.element.isConnected) document.body.append(this.element);
 		this.showAll();
 		this.element.style.width='max-content';
 		this.element.style.maxWidth='calc(100vw - 2px)';
+		refreshPangoNaturalSize(this.element);
 		this.allocateColumns();
 		const rect = this.element.getBoundingClientRect();
 		const [ax, ay] = anchor(new DOMRect(0, 0, rect.width, rect.height), menuAnchor);
-		const view = document.defaultView!;
-		this.element.style.left = Math.max(0, Math.min(x - ax, view.innerWidth - rect.width)) + 'px';
-		this.element.style.top = Math.max(0, Math.min(y - ay, view.innerHeight - rect.height)) + 'px';
+		const view = document.defaultView!,surface=this.surface??this.element;
+		const bounds=surface.getBoundingClientRect();
+		surface.style.left = (Math.max(0, Math.min(x - ax, view.innerWidth - rect.width)) - (rect.left-bounds.left)) + 'px';
+		surface.style.top = (Math.max(0, Math.min(y - ay, view.innerHeight - rect.height)) - (rect.top-bounds.top)) + 'px';
 		this.popupListeners?.abort();
 		this.popupListeners = new AbortController();
 		document.addEventListener('pointerdown', event => {
@@ -83,7 +111,7 @@ export class GtkMenu extends GtkContainer {
 	private containsPopup(node: Node): boolean { return this.element.contains(node) || Boolean(this.submenu?.containsPopup(node)); }
 	popupAtPointer(event: {clientX: number; clientY: number;target?:EventTarget|null},owner?:GtkWidget): void {
 		const target=owner?.element??(event.target instanceof Element?event.target:this.element.ownerDocument.elementFromPoint(event.clientX,event.clientY)??undefined);
-		this.place(event.clientX,event.clientY,'north-west',target);
+		this.place(event.clientX+(this.element.classList.contains('g-popover')?0:1),event.clientY+(this.element.classList.contains('g-popover')?0:1),'north-west',target);
 	}
 	popupAtWidget(widget: GtkWidget, widgetAnchor: MenuAnchor = 'south-west', menuAnchor: MenuAnchor = 'north-west'): void {
 		const [x, y] = anchor(widget.element.getBoundingClientRect(), widgetAnchor);
@@ -100,6 +128,7 @@ export class GtkMenu extends GtkContainer {
 		this.submenu?.popdown(); this.submenu = undefined;
 		this.popupListeners?.abort(); this.popupListeners = undefined;
 		this.hide();
+		if(this.surface)this.surface.style.display='none';
 		this.emit('deactivate');
 		if (this.focusedBefore?.isConnected) this.focusedBefore.focus({preventScroll: true});
 	}
@@ -108,7 +137,7 @@ export class GtkMenu extends GtkContainer {
 		this.popdown();
 		if (parent instanceof GtkMenu) parent.popdownChain();
 	}
-	override dispose(): void { this.popupListeners?.abort(); this.submenu?.popdown(); super.dispose(); }
+	override dispose(): void { this.popupListeners?.abort(); this.submenu?.popdown();this.surface?.remove(); super.dispose(); }
 }
 
 export class GtkMenuItem extends GtkBin {
@@ -118,6 +147,7 @@ export class GtkMenuItem extends GtkBin {
 	private readonly trailing:HTMLElement;
 	private readonly accelerator:HTMLElement;
 	private arrow?:HTMLElement;
+	private arrowResize?:ResizeObserver;
 	private submenu?: GtkMenu;
 	constructor(properties: WidgetProperties = {}, node = 'menuitem') {
 		super({ label: '', accelerator:'', ...properties }, node);
@@ -167,7 +197,7 @@ export class GtkMenuItem extends GtkBin {
 		return this.outerWidth(this.accelerator);
 	}
 	allocateColumns(toggle:number,accel:number):void{
-		this.leading.style.width=Math.max(0,toggle-this.toggleWidth())+'px';
+		this.leading.style.width=Math.max(0,toggle-this.outerWidth(this.toggleNode))+'px';
 		this.trailing.style.width=toggle+'px';
 		this.accelerator.style.boxSizing='border-box';
 		this.accelerator.style.minWidth=accel+'px';
@@ -182,10 +212,23 @@ export class GtkMenuItem extends GtkBin {
 		this.submenu = menu; this.element.setAttribute('aria-haspopup', 'menu');
 		if(!this.arrow){
 			this.arrow=document.createElement('span');
-			this.arrow.className='g-arrow right';
+			this.arrow.className='g-arrow right vgtk-menu-arrow';
+			this.arrow.style.boxSizing='content-box';
+			paintPixbuf(this.arrow,'entry-icon');
 			this.arrow.style.flex='0 0 auto';
-			this.element.insertBefore(this.arrow,this.trailing);
+			this.element.append(this.arrow);
+			this.arrowResize=new ResizeObserver(()=>this.alignArrow());
+			this.arrowResize.observe(this.element);this.arrowResize.observe(this.arrow);
 		}
+	}
+	private alignArrow():void{
+		if(!this.arrow)return;
+		const row=getComputedStyle(this.element),arrow=getComputedStyle(this.arrow);
+		const num=(value:string)=>parseFloat(value)||0;
+		const inner=this.element.getBoundingClientRect().height-num(row.paddingTop)-num(row.paddingBottom)-num(row.borderTopWidth)-num(row.borderBottomWidth);
+		const height=this.arrow.getBoundingClientRect().height;
+		const top=Math.max(0,Math.floor((inner-height)/2));
+		this.arrow.style.alignSelf='flex-start';this.arrow.style.marginTop=top+'px';
 	}
 	openSubmenu(): void { if (this.submenu && this.parent instanceof GtkMenu) this.parent.openSubmenu(this, this.submenu); }
 	activate(): void {
@@ -194,17 +237,67 @@ export class GtkMenuItem extends GtkBin {
 		this.emit('activate');
 		if (this.parent instanceof GtkMenu) this.parent.popdownChain();
 	}
-	override destroy(): void { this.submenu?.destroy(); super.destroy(); }
+	override destroy(): void { this.arrowResize?.disconnect();this.submenu?.destroy(); super.destroy(); }
 }
 export class GtkImageMenuItem extends GtkMenuItem {
-	private readonly image: GtkImage;
+	private image?: GtkImage;
+	private readonly imageResize:ResizeObserver;
+	private imageStyle?:{alignSelf:string;marginTop:string};
 	constructor(properties: WidgetProperties = {}) {
 		super(properties, 'menuitem');
-		this.image = new GtkImage({ visible: true, 'icon-name': properties['icon-name'], src: properties.src, 'pixel-size': properties['pixel-size'] ?? 16 });
-		this.toggleNode=this.image.element;
-		this.element.prepend(this.image.element);
+		this.imageResize=new ResizeObserver(()=>this.alignImage());
+		this.imageResize.observe(this.element);
+		const source=imageSource(properties['icon-name'],properties.src);
+		// gtk_image_menu_item_ensure_image creates an image only when
+		// needed; a GFileIcon has no ICON_NAME storage property.
+		if(source.kind!=='empty'){
+			const image=new GtkImage({visible:true,'no-show-all':true,'pixel-size':properties['pixel-size']??16,
+				...(source.kind==='icon-name'?{'icon-name':source.name}:{}),src:source.url,symbolic:properties.symbolic});
+			this.setImage(image);
+		}
 	}
-	override destroy(): void { this.image.destroy(); super.destroy(); }
+	getImage():GtkImage|undefined{return this.image;}
+	setImage(image?:GtkImage):void{
+		if(this.image===image)return;
+		if(this.image){
+			this.imageResize.unobserve(this.image.element);
+			if(this.imageStyle)Object.assign(this.image.element.style,this.imageStyle);
+			this.image.element.remove();
+		}
+		this.imageStyle=undefined;
+		this.image=image;
+		this.toggleNode=image?.element;
+		if(image){
+			image.setProperty('no-show-all',true);
+			this.imageStyle={alignSelf:image.element.style.alignSelf,marginTop:image.element.style.marginTop};
+			this.element.prepend(image.element);
+			this.imageResize.observe(image.element);
+			this.alignImage();
+		}
+		this.queueResize();
+	}
+	// gtk_image_menu_item_size_allocate centers the image in the full
+	// row allocation with integer division, not a fractional flex origin.
+	private alignImage():void{
+		const image=this.image;if(!image||!this.element.getClientRects().length)return;
+		const row=this.element.getBoundingClientRect(),r=image.element.getBoundingClientRect();
+		const css=getComputedStyle(this.element),px=(v:string)=>parseFloat(v)||0;
+		const before=image.getProperty<number>('margin-top'),after=image.getProperty<number>('margin-bottom');
+		const y=Math.max(0,Math.trunc((row.height-r.height-before-after)/2))+before;
+		const top=y-px(css.paddingTop)-px(css.borderTopWidth);
+		image.element.style.alignSelf='flex-start';
+		if(image.element.style.marginTop!==top+'px')image.element.style.marginTop=top+'px';
+	}
+	override allocateColumns(toggle:number,accel:number):void{
+		super.allocateColumns(toggle,accel);this.alignImage();
+	}
+	override toggleWidth():number{
+		const width=super.toggleWidth();
+		if(!width)return 0;
+		const spacing=parseFloat(getComputedStyle(this.element).getPropertyValue('--vgtk-menuitem-toggle-spacing'));
+		return width+(Number.isFinite(spacing)?Math.max(0,Math.trunc(spacing)):5);
+	}
+	override destroy(): void { this.imageResize.disconnect();this.image?.destroy(); super.destroy(); }
 }
 export class GtkCheckMenuItem extends GtkMenuItem {
 	private readonly indicator: HTMLElement;

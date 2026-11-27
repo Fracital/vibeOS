@@ -1,8 +1,11 @@
 // GTK gtk/gtkwidget.c, f90db0289333c52b86b08060d6c5ee49742adb28.
 // GDK realization, surfaces and event masks are replaced by DOM nodes and events.
 import { GObject } from '../object';
+import {installMenubarPaint} from '../theme/menubarPaint';
 import type { Allocation } from '../display';
 import type { RequestedSize } from '../sizeRequest';
+import {syncDialogInsets} from './dialogInset';
+import {refreshPangoNaturalSize} from '../theme/paintText';
 import { prepareRequisitionClone, measureHomogeneousBoxes } from './requisition';
 
 export type WidgetProperties = Record<string, unknown>;
@@ -21,25 +24,34 @@ function installStructureStyles(document: Document): void {
 	// GtkTreeView allocates its bin window to at least the visible viewport,
 	// while longer models extend the scrollable content.
 	sheet.textContent = `
-		[data-vgtk][hidden], [data-vgtk-inactive] { display: none !important; }
+		[data-vgtk][hidden], [data-vgtk-inactive], [data-vgtk-pane-collapsed] { display: none !important; }
+		[data-vgtk-paned-child] { min-width:0!important; min-height:0!important; }
+		img[data-vgtk-pixbuf-painted="symbolic"] {clip-path:inset(100%);}
+		[data-vgtk-entry-icon-painted] {background-image:none!important;mask-image:none!important;background-color:transparent!important;}
+		.g-entry[data-vgtk-entry-painted] > :is(input.g-entry-text,.vgtk-entry-icon) {position:relative;z-index:1}
+		.g-text[data-vgtk-textview-caret-suppressed] {caret-color:transparent!important}
+		.g-textview > .vgtk-textview-caret[hidden] {display:none!important}
+		.g-entry > input[data-vgtk-empty-caret] {caret-color:transparent!important}
+		.g-entry > .vgtk-entry-caret[hidden],.g-entry:not(:has(> input:focus)) > .vgtk-entry-caret,.backdrop .g-entry > .vgtk-entry-caret {display:none!important}
 		.g-scrolledwindow:has(> .g-treeview) { display: flex; flex-direction: column; align-items: stretch; }
 		.g-scrolledwindow > .g-treeview { flex: 1 0 auto; align-self: stretch; }
 		:where(.g-treeview th) { --vgtk-css-min-height: 0px; }
 		:where(.g-iconview,.g-iconview > .g-cell) { outline: none; }
 		:where(.g-paned > .g-separator) { min-width: 1px; min-height: 1px; }
-		:where([data-vgtk-toolitem-child]) {
+		:where([data-vgtk-toolitem-child],[data-vgtk-gadget-child]) {
 			--vgtk-css-margin-top: 0px; --vgtk-css-margin-right: 0px;
 			--vgtk-css-margin-bottom: 0px; --vgtk-css-margin-left: 0px;
 			--vgtk-css-margin-start: var(--vgtk-css-margin-left);
 			--vgtk-css-margin-end: var(--vgtk-css-margin-right);
 		}
-		:where([data-vgtk-toolitem-child]:dir(rtl)) {
+		:where(:is([data-vgtk-toolitem-child],[data-vgtk-gadget-child]):dir(rtl)) {
 			--vgtk-css-margin-start: var(--vgtk-css-margin-right);
 			--vgtk-css-margin-end: var(--vgtk-css-margin-left);
 		}
 	`;
 	document.head.append(sheet);
 	styledDocuments.add(document);
+	installMenubarPaint(document);
 }
 
 const alignments: Record<string, string> = { fill: 'stretch', start: 'start', end: 'end', center: 'center', baseline: 'baseline' };
@@ -110,9 +122,13 @@ export class GtkWidget extends GObject {
 		for(const name of ['margin-top','margin-bottom','margin-start','margin-end'])
 			this.applyWidgetProperty(name,this.getProperty(name));
 	}
+	setCssGadgetChildMargin(enabled:boolean):void{
+		this.element.toggleAttribute('data-vgtk-gadget-child',enabled);
+		for(const name of ['margin-top','margin-bottom','margin-start','margin-end'])this.applyWidgetProperty(name,this.getProperty(name));
+	}
 	private widgetMargin(side:string,value:unknown):string{
 		const widget=Number(value)+'px';
-		return this.element.hasAttribute('data-vgtk-toolitem-child')?'calc('+widget+' + var(--vgtk-css-margin-'+side+', 0px))':widget;
+		return this.element.matches('[data-vgtk-toolitem-child],[data-vgtk-gadget-child]')?'calc('+widget+' + var(--vgtk-css-margin-'+side+', 0px))':widget;
 	}
 	private applyWidgetProperty(name: string, value: unknown): void {
 		const element = this.element;
@@ -165,13 +181,14 @@ export class GtkWidget extends GObject {
 
 	// explicit size requests use browser intrinsic sizes in the current theme.
 	private measure(axis: 'width' | 'height'): RequestedSize {
+		syncDialogInsets(this.element);refreshPangoNaturalSize(this.element);
 		const clone = this.element.cloneNode(true) as HTMLElement;
 		const root = this.element.parentElement ?? document.body;
 		if (!root) return { minimum: 0, natural: 0 };
 		clone.removeAttribute('id');
 		for (const child of clone.querySelectorAll('[id]')) child.removeAttribute('id');
 		clone.hidden = false;
-		clone.removeAttribute('data-vgtk-inactive');
+		clone.removeAttribute('data-vgtk-inactive');clone.removeAttribute('data-vgtk-pane-collapsed');clone.removeAttribute('data-vgtk-paned-child');
 		prepareRequisitionClone(clone,axis);
 		Object.assign(clone.style, { position: 'absolute', visibility: 'hidden', pointerEvents: 'none', inset: 'auto', left: '-100000px', top: '0', flex: 'none' });
 		root.append(clone);

@@ -1,0 +1,202 @@
+// Thunar 4.21.7 c5787ce8: thunar-file.c (info reload, icon lookup),
+// thunar-user.c and thunar-icon-factory.c worker adapter. Guest shared-mime-info and passwd/group
+// are authoritative. Magic sniffing, thumbnails and emblem composition pending.
+import {parseMimeAliases} from '../../vgtk/platform/guestMime';
+import type { FileSystem, IconLookup } from '../../vgtk/platform/types';
+import { localLocation, type ThunarFile } from './thunar-file';
+import type { FileRowMetadata } from './thunar-tree-view-model';
+
+const specialDirs = [
+	['DESKTOP','user-desktop'],['DOCUMENTS','folder-documents'],['DOWNLOAD','folder-download'],
+	['MUSIC','folder-music'],['PICTURES','folder-pictures'],['PUBLICSHARE','folder-publicshare'],
+	['TEMPLATES','folder-templates'],['VIDEOS','folder-videos'],
+] as const;
+
+// GLib's XDG user-dirs parser reads double-quoted paths, expands only the
+// leading HOME token, and unescapes backslashes. Never evaluate shell code.
+export function parseUserDirs(text:string, home:string):Map<string,string> {
+	const paths=new Map<string,string>();
+	for(const line of text.split('\n')){
+		const m=/^\s*XDG_([A-Z]+)_DIR\s*=\s*"((?:[^"\\]|\\.)*)"\s*(?:#.*)?$/.exec(line);
+		if(!m)continue;
+		let path=m[2];
+		if(path==='$HOME'||path.startsWith('$HOME/'))path=home+path.slice(5);
+		else if(!path.startsWith('/'))continue;
+		path=path.replace(/\\(.)/g,'$1');
+		paths.set(m[1],localLocation(path).path);
+	}
+	if(!paths.has('DESKTOP'))paths.set('DESKTOP',localLocation(home+'/Desktop').path);
+	return paths;
+}
+
+// GKeyFile strings in the Desktop Entry group, no Exec evaluation.
+export function desktopIcon(text:string):string|undefined {
+	let group='';
+	for(const line of text.split(/\r?\n/)){
+		const header=/^\s*\[([^\]]+)\]\s*$/.exec(line);
+		if(header){group=header[1];continue}
+		const m=/^\s*Icon\s*=\s*(.*)$/.exec(line);
+		if(group!=='Desktop Entry'||!m)continue;
+		let icon=m[1].replace(/\\([sntr\\])/g,(_,c:string)=>({s:' ',n:'\n',t:'\t',r:'\r','\\':'\\'}[c]??c));
+		if(!icon)return undefined;
+		if(!icon.startsWith('/'))icon=icon.replace(/\.(png|xpm|svg)$/,'');
+		return icon||undefined;
+	}
+	return undefined;
+}
+interface Glob { weight:number; mime:string; glob:string; pattern:RegExp }
+function globPattern(glob:string,caseSensitive:boolean):RegExp {
+	let pattern='^';
+	for (const char of glob) {
+		if (char==='*') pattern+='.*';
+		else if (char==='?') pattern+='.';
+		else pattern+=char.replace(/[.*+?^${}()|\[\]\\]/g,'\\$&');
+	}
+	return new RegExp(pattern+'$',caseSensitive?'u':'iu');
+}
+const decodeXml = (value:string) => value.replace(/&(amp|lt|gt|quot|apos|#\d+|#x[0-9a-f]+);/gi,(_match,key:string)=>{
+	if (key.startsWith('#')) {
+		const code=key[1].toLowerCase()==='x'?parseInt(key.slice(2),16):parseInt(key.slice(1),10);
+		return code>0&&code<=0x10ffff?String.fromCodePoint(code):'\ufffd';
+	}
+	return ({amp:'&',lt:'<',gt:'>',quot:'"',apos:"'"} as Record<string,string>)[key]??_match;
+});
+export class ThunarFileMetadata {
+	private readonly fs:Pick<FileSystem,'readFile'|'readDir'> & Partial<Pick<FileSystem,'stat'>>;
+	private readonly icons:IconLookup;
+	private readonly home:string;
+	private readonly roots:string[];
+	private readonly dataDirs:string[];
+	private readonly configHome:string;
+	private userDirs=new Map<string,string>();
+	private index?:Promise<void>;
+	private globs:Glob[]=[];
+	private aliases=new Map<string,string>();
+	private genericIcons=new Map<string,string>();
+	private namedIcons=new Map<string,string>();
+	private users=new Map<number,{name:string;real:string}>();
+	private groups=new Map<number,string>();
+	private descriptions=new Map<string,Promise<string>>();
+	constructor(fs:Pick<FileSystem,'readFile'|'readDir'> & Partial<Pick<FileSystem,'stat'>>,icons:IconLookup,env:Readonly<Record<string,string>>) {
+		this.fs=fs;this.icons=icons;this.home=env.HOME??'/home/user';
+		const dataHome=env.XDG_DATA_HOME??this.home+'/.local/share';
+		this.dataDirs=(env.XDG_DATA_DIRS??'/usr/local/share:/usr/share').split(':').filter(p=>p.startsWith('/'));
+		this.configHome=env.XDG_CONFIG_HOME??this.home+'/.config';
+		this.roots=[dataHome,...this.dataDirs].filter(p=>p.startsWith('/')).map(p=>p.replace(/\/$/,'')+'/mime');
+	}
+	private async text(path:string):Promise<string> {
+		try{return new TextDecoder().decode(await this.fs.readFile(path))}catch{return ''}
+	}
+	private async load():Promise<void> {
+		if (!this.index) this.index=(async()=>{
+			this.userDirs=parseUserDirs(await this.text(this.configHome+'/user-dirs.dirs'),this.home);
+			for (const root of this.roots) {
+				for(const [from,to] of parseMimeAliases(await this.text(root+'/aliases')))if(!this.aliases.has(from))this.aliases.set(from,to);
+				for (const line of (await this.text(root+'/globs2')).split('\n')) {
+					const match=/^(\d+):([^:]+):(.+?)(:cs)?$/.exec(line);
+					if (!match) continue;
+					try{this.globs.push({weight:Number(match[1]),mime:match[2],glob:match[3],pattern:globPattern(match[3],!!match[4])})}catch{}
+				}
+				for (const [file,map] of [['generic-icons',this.genericIcons],['icons',this.namedIcons]] as const) {
+					for (const line of (await this.text(root+'/'+file)).split('\n')) {
+						const index=line.indexOf(':'); if(index<1||line.startsWith('#'))continue;
+						const key=line.slice(0,index);if(!map.has(key))map.set(key,line.slice(index+1).trim());
+					}
+				}
+			}
+			this.globs.sort((a,b)=>b.weight-a.weight||b.glob.length-a.glob.length);
+			for (const line of (await this.text('/etc/passwd')).split('\n')) {
+				const [name,,uid,,gecos]=line.split(':');
+				if(uid&&/^\d+$/.test(uid))this.users.set(Number(uid),{name,real:(gecos??'').split(',')[0].replaceAll('&',name.charAt(0).toUpperCase()+name.slice(1))});
+			}
+			for (const line of (await this.text('/etc/group')).split('\n')) {
+				const [name,,gid]=line.split(':');if(gid&&/^\d+$/.test(gid))this.groups.set(Number(gid),name);
+			}
+		})();
+		await this.index;
+	}
+	contentTypeEquals(a:string,b:string):boolean{
+		const canonical=(type:string)=>{const seen=new Set<string>();while(this.aliases.has(type)&&!seen.has(type)){seen.add(type);type=this.aliases.get(type)!}return type};
+		return canonical(a)===canonical(b);
+	}
+	async contentType(file:ThunarFile):Promise<string> {
+		await this.load();
+		const type=file.getContentType();if(type)return type;
+		const mime=this.globs.find(g=>g.pattern.test(file.getBasename()))?.mime??'application/octet-stream';
+		file.setContentType(mime);return mime;
+	}
+	private description(mime:string):Promise<string> {
+		let result=this.descriptions.get(mime);
+		if(!result){
+			result=(async()=>{
+				if(!/^[a-z0-9_.+-]+\/[a-z0-9_.+-]+$/i.test(mime))return mime;
+				for(const root of this.roots){
+					const xml=await this.text(root+'/'+mime+'.xml');
+					const match=/<comment\s*>([^<]*)<\/comment>/.exec(xml);
+					if(match)return decodeXml(match[1]);
+				}
+				return mime==='inode/directory'?'folder':mime==='application/octet-stream'?'unknown':mime+' type';
+			})();
+			this.descriptions.set(mime,result);
+		}
+		return result;
+	}
+	getXdgName(file:ThunarFile):string|undefined {
+		for(const [key] of specialDirs)if(file.path===this.userDirs.get(key))return key;
+		return undefined;
+	}
+	async getSpecialDirs():Promise<ReadonlyMap<string,string>> { await this.load();return new Map(this.userDirs); }
+	async reloadSpecialDirs():Promise<ReadonlyMap<string,string>> {
+		await this.load();
+		this.userDirs=parseUserDirs(await this.text(this.configHome+'/user-dirs.dirs'),this.home);
+		return new Map(this.userDirs);
+	}
+	async icon(file:ThunarFile,size:number,scale:number,state:'default'|'drop'|'open'='default'):Promise<string|undefined> {
+		const mime=await this.contentType(file);
+		const names:string[]=[];
+		let custom=file.getCustomIcon();
+		// The wasm reference has no GVfs. An executable desktop file (or one
+		// in system XDG_DATA_DIRS) provides its Icon, but not a trusted Name.
+		if(file.isDesktopFile()&&file.path!==null){
+			const path=file.path;
+			const allowed=file.getInfo()?.executable===true||this.dataDirs.some(dir=>path.startsWith(dir));
+			custom=allowed?desktopIcon(await this.text(path))??null:null;
+		}
+		if(custom&&!custom.includes('/'))names.push(custom);
+		if(file.isDirectory()){
+			if(file.path==='/')names.push('drive-harddisk');
+			else if(file.isHome(this.home))names.push('user-home');
+			else if(file.isLocal()){
+				const xdg=this.getXdgName(file);
+				const special=specialDirs.find(([key])=>key===xdg);
+				if(special)names.push(special[1]);
+			}else if(!file.getParentLocation()){
+				if(file.isTrash())names.push(file.getTrashItemCount()?'user-trash-full':'user-trash','user-trash');
+				else if(file.isRecent())names.push('document-open-recent');
+				else if(file.uri.startsWith('network:'))names.push('network-workgroup');
+				else if(file.uri.startsWith('computer:'))names.push('computer');
+			}
+			names.push('folder');
+		}
+		const named=this.namedIcons.get(mime);if(named)names.push(named);
+		names.push(mime.replace('/','-'));
+		const generic=this.genericIcons.get(mime);if(generic)names.push(generic);
+		names.push(mime.split('/')[0]+'-x-generic','text-x-generic');
+		for(const name of new Set(names)){
+			const lookupName=(name==='folder'||name==='inode-directory')&&state!=='default'?(state==='drop'?'folder-drag-accept':'folder-open'):name;
+			const icon=await this.icons.lookup(lookupName,size,scale).catch(()=>undefined);
+			if(icon)return icon.url;
+		}
+		return undefined;
+	}
+	async describe(file:ThunarFile,size:number,scale:number,countFolders:boolean):Promise<FileRowMetadata> {
+		const mime=await this.contentType(file),info=file.getInfo();
+		const user=info?.uid===undefined?undefined:this.users.get(info.uid);
+		const owner=user?(user.real&&user.real!==user.name?user.real+' ('+user.name+')':user.name):undefined;
+		const group=info?.gid===undefined?undefined:this.groups.get(info.gid);
+		const count=countFolders&&file.isDirectory()&&file.path!==null
+			?file.countFiles(this.fs):Promise.resolve(undefined);
+		const [description,iconUrl,itemCount]=await Promise.all([this.description(mime),this.icon(file,size,scale),count]);
+		return {description,owner,ownerName:user?.name,group,itemCount,iconUrl};
+	}
+}

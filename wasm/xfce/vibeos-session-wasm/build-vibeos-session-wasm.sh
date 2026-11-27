@@ -104,7 +104,7 @@ check_disk
 # vibeos-proc.c); exit is added by relink.py and proc_link
 # write and writev wake the threads waiting in poll () (vibeos-proc-write.c);
 # emscripten_futex_wait measures the CPU time of the process (vibeos-cpu.c)
-wraps=(_exit _Exit ioctl fcntl dup dup2 dup3 close open chdir __sigaction sigaction __ptsname_r ptsname_r write writev emscripten_futex_wait)
+wraps=(_exit _Exit quick_exit setpriority getpriority fsync fdatasync fallocate posix_fallocate ioctl fcntl dup dup2 dup3 close open chdir __sigaction sigaction __ptsname_r ptsname_r write writev emscripten_futex_wait)
 kfd_js="$kernel/proc/vibeos-kfd.js"
 passwd_sources=(getpw_r getpw_a getpwent_a nscd_query getpwent getgr_a getgr_r getgrent getgrent_a getgrouplist)
 passwd_objs=()
@@ -290,7 +290,9 @@ programs=(
 	"xfconf-query createXfconfQuery 0 own -"
 	"busybox create_busybox 0 own -"
 	"fastfetch createFastfetch 0 own -"
+	"btop createBtop 0 own -"
 	"xfwm4 createXfwm4 0 own -"
+	"vibeos-window-icon createWindowIcon 0 own -"
 )
 aliases=(xfrun4=xfce4-appfinder Thunar=thunar)
 # programs whose descriptor is not in /usr/bin: NAME=PATH, where upstream
@@ -339,6 +341,7 @@ trees=(
 	"$parity/xfdesktop-wasm/rootfs"
 	"$parity/xfce-session-wasm/rootfs"
 	"$parity/fastfetch-wasm/rootfs"
+	"$parity/btop-wasm/rootfs"
 	"$parity/taskmanager-wasm/rootfs"
 )
 # what the shell programs' trees have that the session does not take: their
@@ -351,13 +354,14 @@ union_skip=(/home/xfce/Desktop /etc/passwd /etc/group /etc/fonts)
 fc_etc="$gtk3/fontconfig-chain/prefix/etc/fonts"
 stage2() {
 	local root="$work/rootfs" t entry name f
+	"$here/../btop-wasm/build-btop-wasm.sh" --rootfs-only
 	for t in "${trees[@]}"; do
 		[[ -d "$t" ]] || fail "missing root file system $t"
 	done
 	rm -rf -- "$root"
 	python3 -I "$here/rootfs.py" union "$root" "${trees[@]}" --skip "${union_skip[@]}" > "$logs/rootfs.log" 2>&1 || fail "rootfs union (see $logs/rootfs.log)"
 	[[ -s "$fc_etc/fonts.conf" ]] || fail "missing $fc_etc/fonts.conf (run build-gtk3-broadway.sh)"
-	mkdir -p "$root/etc/fonts"
+	mkdir -p "$root/etc/fonts" "$root/opt"
 	cp -rL -- "$fc_etc/." "$root/etc/fonts/"
 	# one descriptor per program, and the aliases (xfrun4 is
 	# xfce4-appfinder started under that name, as upstream's symlink;
@@ -679,6 +683,27 @@ link_xfwm4() {
 	note "PASS linked xfwm4 in $((SECONDS - begin)) s: the session's xfwm4 (xfwm4.c), $(stat -c %s "$www/xfwm4.wasm") bytes"
 }
 
+# GtkIconTheme lookup for page-native windows. No GTK window or display
+# connection is created; the theme is the native xsettings channel value.
+link_window_icon() {
+	local begin=$SECONDS broadway_libs
+	broadway_libs="$(pkg-config --libs --maximum-traverse-depth=2 vibeos-broadway-wasm-client)"
+	# shellcheck disable=SC2046,SC2086
+	emcc -pthread -O2 -I"$gtk_src/gdk/broadway" $(pkg-config --cflags gtk+-3.0) -c "$here/window-icon.c" -o "$obj/window-icon.o" > "$logs/window-icon-link.log" 2>&1 ||
+		fail "window-icon.c (see $logs/window-icon-link.log)"
+	rm -f "$www/vibeos-window-icon.js" "$www/vibeos-window-icon.wasm"
+	# shellcheck disable=SC2046,SC2086
+	emcc "$obj/window-icon.o" "${runtime_objs[@]}" "$dbus/obj/gdbus-wasm-transport.o" "$dbus/obj/gdbusaddress.o" \
+		$broadway_libs $(pkg-config --libs --static gtk+-3.0) \
+		"${proc_link[@]}" -sEMULATE_FUNCTION_POINTER_CASTS=1 -sBINARYEN_EXTRA_PASSES=--pass-arg=max-func-params@24 \
+		-sPROXY_TO_PTHREAD=1 -sSTACK_SIZE=1048576 -sPTHREAD_POOL_SIZE=2 -sEXPORT_NAME=createWindowIcon \
+		-o "$www/vibeos-window-icon.js" >> "$logs/window-icon-link.log" 2>&1 ||
+		fail "link of window-icon (see $logs/window-icon-link.log)"
+	no_signature_mismatch "$logs/window-icon-link.log"
+	validate "$www/vibeos-window-icon.wasm"
+	note "PASS linked GTK window icon helper in $((SECONDS - begin)) s"
+}
+
 link_busybox() {
 	local bb="$parity/terminal-wasm/src/busybox-1.37.0" dir libs=() begin=$SECONDS
 	[[ -f "$bb/applets/built-in.o" ]] || fail 'missing BusyBox objects (run build-terminal-wasm.sh --stage=3)'
@@ -757,7 +782,12 @@ stage3() {
 			;;
 		busybox) link_busybox ;;
 		fastfetch) link_fastfetch ;;
+		btop)
+			BTOP_RUNTIME_OBJECTS="$obj" BTOP_OUTPUT_DIR="$www" "$here/../btop-wasm/build-btop-wasm.sh"
+			validate "$www/btop.wasm"
+			;;
 		xfwm4) link_xfwm4 ;;
+			vibeos-window-icon) link_window_icon ;;
 		*) link_saved "$name" "$factory" "$link" "$dir" ;;
 		esac
 	done
@@ -821,7 +851,7 @@ stage4() {
 	cp "$dbus"/www/{gdbus-wasm-bus.mjs,gdbus-wasm-bus.wasm} "$www/"
 	# the bus runs in its own Worker (dbus-wasm-bus-worker.mjs); both files
 	# come from the source, the bus module from build-dbus-wasm.sh
-	cp "$repo"/wasm/xfce/dbus-wasm/{dbus-wasm-host.mjs,dbus-wasm-bus-worker.mjs,dbus-wire.mjs,gdbus-daemon.mjs,dbus-activation.mjs,dbus-js-client.mjs,dbus-helpers.mjs} "$www/"
+	cp "$repo"/wasm/xfce/dbus-wasm/{dbus-wasm-host.mjs,dbus-wasm-bus-worker.mjs,dbus-wire.mjs,gdbus-daemon.mjs,dbus-activation.mjs,dbus-js-client.mjs,dbus-helpers.mjs,dbus-system.mjs,dbus-fd-grants.mjs,udisks2-service.mjs} "$www/"
 	cp "$here"/www/{index.html,vibeos-session.mjs} "$www/"
 	rm -f -- "$www"/*.data.part
 	for f in "$www"/*.js "$www"/*.mjs; do

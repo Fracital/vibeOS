@@ -30,6 +30,12 @@ export interface GuestStatFs {
 export interface ExclusiveCreateOptions {exclusive:true;mode?:number;bytes?:Uint8Array}
 export interface CopyOptions {overwrite:false;mode?:number;noFollowSource?:boolean}
 export interface RenameOptions {overwrite:false}
+export interface FileClipboardService {
+	get():Promise<{paths:string[];cut:boolean;revision:number|string}|null>;
+	set(paths:readonly string[],cut:boolean):Promise<void>;
+	subscribe(callback:()=>void):Unsubscribe;
+	clearIfOwned(revision:number|string):Promise<void>;
+}
 export interface FileSystem {
 	readFile(path: string): Promise<Uint8Array>;
 	readDir(path: string): Promise<string[]>;
@@ -70,13 +76,17 @@ export interface Garcon {
 }
 export interface IconResult { path: string; url: string; size: number; scale: number; symbolic: boolean }
 export interface IconLookup {
-	lookup(name: string, size: number, scale?: number, options?: { theme?: string; symbolic?: boolean; color?: string }): Promise<IconResult | undefined>;
+	lookup(name: string, size: number, scale?: number, options?: { theme?: string; symbolic?: boolean; color?: string; gicon?: boolean }): Promise<IconResult | undefined>;
 	setTheme(name: string): void;
 	subscribe(callback: () => void): Unsubscribe;
 }
+export interface SpawnCaptureOptions {cwd?:string;env?:Record<string,string>;signal?:AbortSignal}
+export interface SpawnCaptureResult {stdout:Uint8Array;stderr:Uint8Array;status:number}
 export interface Launcher {
 	launch(entry: DesktopEntry, options?: { files?: string[]; uris?: string[]; action?: string; terminal?: boolean }): Promise<void>;
 	spawn(argv: string[], options?: { cwd?: string; env?: Record<string, string> }): Promise<number>;
+	/** Kernel-owned byte streams and raw POSIX wait status, after both EOFs. */
+	spawnCapture(argv:string[],options?:SpawnCaptureOptions):Promise<SpawnCaptureResult>;
 	openUri(uri: string): Promise<void>;
 	/** Actual POSIX wait status, not an exit code or a spawn acknowledgement. */
 	waitForExit?(pid:number):Promise<number>;
@@ -109,11 +119,11 @@ export interface WindowStateProvider {
 export interface GuestPtyOptions {
 	/** Executable separate from argv[0], for G_SPAWN_FILE_AND_ARGV_ZERO. */
 	executable?:string;
-	cwd?:string; env?:Record<string,string>;
+	cwd?:string; env?:Record<string,string>; callerPid?:number;
 	rows:number; columns:number; pixelWidth:number; pixelHeight:number;
 }
 export interface GuestPtyHandlers {
-	onData(bytes:Uint8Array):void;
+	onData(bytes:Uint8Array):void|Promise<void>;
 	onExit(status:number):void;
 	onEnd():void;
 	onWritable():void;
@@ -149,6 +159,8 @@ export type WindowEvent = { type: 'added' | 'changed'; window: WindowInfo } | { 
 	{ type: 'workspace-changed'; workspace: number } | { type: 'workspaces-changed'; workspaces: WorkspaceInfo[] } |
 	{ type: 'showing-desktop-changed'; showing: boolean };
 export interface WindowList {
+	/** Process-owned WM picker; positive PID, zero on cancellation, negative guest errno. */
+	pickWindow?(signal?:AbortSignal):Promise<number>;
 	list(): readonly WindowInfo[];
 	subscribe(callback: (event: WindowEvent) => void): Unsubscribe;
 	activate(id: string): Promise<void>;

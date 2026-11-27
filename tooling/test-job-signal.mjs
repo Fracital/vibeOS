@@ -1,0 +1,32 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {readFileSync} from 'node:fs';
+import ts from 'typescript';
+const load=async(name,replacements={})=>{
+	let source=readFileSync(new URL('../src/dom/'+name+'.ts',import.meta.url),'utf8');
+	for(const [from,to] of Object.entries(replacements))source=source.replaceAll(from,to);
+	const js=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+	return 'data:text/javascript;base64,'+Buffer.from(js).toString('base64');
+};
+const signals=await load('processSignalDisposition');
+const transport=await load('terminalPty');
+const completion='data:text/javascript;base64,'+Buffer.from('export const completeShell=()=>{throw Error(\'unexpected completion\')}').toString('base64');
+const ipc='data:text/javascript;base64,'+Buffer.from('export const extendGuestIpc=(m,f)=>m.extensions.push(f)').toString('base64');
+const {registerProcessSignal}=await import(signals);
+const {installJobControl}=await import(await load('jobControl',{'\'./processSignalDisposition\'':JSON.stringify(signals),'\'./terminalPty\'':JSON.stringify(transport),'\'./shellCompletion\'':JSON.stringify(completion),'\'./guestVfs\'':JSON.stringify(ipc),'\'../../wasm/xfce/session-wasm/www/kernel-tty.mjs\'':JSON.stringify(new URL('../wasm/xfce/session-wasm/www/kernel-tty.mjs',import.meta.url).href)}));
+test('registered stop handlers win over default, SIGSTOP cannot be caught, CONT resumes before handler',()=>{
+	const record={pid:42,ppid:0,pgid:42,argv0:'worker',execPath:'/bin/worker',argv:['worker'],handle:{kill(){assert.fail('unexpected kill')}},signalListeners:new Set(),stdinBuffer:[]};
+	const m={processes:new Map([[42,record]]),dispatchByPid:new Map(),extensions:[],buildSpawnFuncs:()=>({}),engineFactory:()=>Promise.resolve({})};
+	const jobs=installJobControl(m),seen=[];
+	const off=registerProcessSignal(m,42,20,()=>seen.push(jobs.state(42)));
+	jobs.deliver(42,'SIGTSTP');assert.deepEqual(seen,['S']);assert.equal(jobs.state(42),'S');
+	off();
+	const ignore=registerProcessSignal(m,42,20,'ignore');
+	jobs.deliver(42,'SIGTSTP');assert.equal(jobs.state(42),'S');ignore();
+	jobs.deliver(42,'SIGTSTP');assert.equal(jobs.state(42),'T');
+	registerProcessSignal(m,42,20,()=>seen.push(jobs.state(42)));
+	registerProcessSignal(m,42,18,()=>seen.push(jobs.state(42)));
+	jobs.deliver(42,'SIGTSTP');assert.deepEqual(seen,['S']);
+	jobs.deliver(42,'SIGCONT');assert.deepEqual(seen,['S','S','S']);assert.equal(jobs.state(42),'S');
+	jobs.deliver(42,'SIGSTOP');assert.equal(jobs.state(42),'T');
+});

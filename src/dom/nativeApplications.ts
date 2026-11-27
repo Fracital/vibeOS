@@ -95,6 +95,23 @@ const readRange = async (url: string, start: number, end: number): Promise<Uint8
 	return bytes.slice(start, end);
 };
 
+// The native host publishes selected packed launchers in Dusk's synthetic
+// /bin. Verify their bytes with the same shared root-image reader as icons.
+export const readNativeLaunchers = async (base: string, paths: readonly string[]): Promise<Map<string, string>> => {
+	const response = await fetch(base + 'rootfs.json');
+	if (!response.ok) throw Error(`rootfs.json: HTTP ${response.status}`);
+	const index = (await response.json()) as RootfsIndex;
+	const result = new Map<string, string>();
+	for (const path of paths) {
+		const entry = index.files.find(file => file[0] === path);
+		if (!entry || entry[1] !== 0o100755) throw Error('Native launcher missing: ' + path);
+		const text = new TextDecoder().decode(await readRange(base + 'rootfs.data', entry[2], entry[3]));
+		if (text !== '#!vibeos-wasm busybox\n') throw Error('Unexpected BusyBox launcher: ' + path);
+		result.set(path, text);
+	}
+	return result;
+};
+
 // where an icon theme name is in the session's themes at 16 px, as GTK looks
 // it up (the hicolor fallback, then Tango)
 // an icon's files in the session's themes, 16 px first: the hicolor icons
@@ -124,7 +141,8 @@ const iconFiles = (paths: ReadonlyMap<string, RootfsFile>, name: string): Array<
 const identityFor = (argv0: string, entry: DesktopEntry | null): NativeSessionApp['identity'] => {
 	const known = Object.values(nativeSessionApps).find((app) => app.argv[0] === argv0);
 	return (
-		known?.identity ?? { appId: 'native-' + argv0, title: entry?.name ?? argv0, icon: entryIcon(entry?.icon ?? '') }
+		{ ...(known?.identity ?? { appId: 'native-' + argv0, title: entry?.name ?? argv0, icon: entryIcon(entry?.icon ?? '') }),
+			desktopId: entry?.id, program: argv0 }
 	);
 };
 

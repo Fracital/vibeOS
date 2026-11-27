@@ -2,12 +2,23 @@
 // Native button focus and activation replace GtkButton's GDK input window.
 import { GtkBin } from './container';
 import { GtkLabel } from './label';
+import { GtkBox } from './box';
+import { GtkSettings } from './settings';
+import {IntegerAlignment} from './integerAlignment';
 import type { GtkWidget, WidgetProperties } from './widget';
 
 export class GtkButton extends GtkBin {
 	private labelWidget?: GtkLabel;
+	private imageContent?: GtkBox;
+	private managedImage?: GtkWidget;
+	private imageObserver?:ResizeObserver;
+	private imageSettingId?:number;
+	private imageLayoutStyle?:{display:string;alignItems:string;justifyContent:string};
+	private readonly imageThemeChanged=()=>this.updateImageVisibility();
+	private readonly integerAlignment:IntegerAlignment;
 	constructor(properties: WidgetProperties = {}, node = 'button') {
-		super({ label: '', relief: 'normal', ...properties }, node, 'button');
+		super({ label: '', relief: 'normal', image:undefined, 'image-position':'left', 'always-show-image':false, ...properties }, node, 'button');
+		this.integerAlignment=new IntegerAlignment(this.element);
 		(this.element as HTMLButtonElement).type = 'button';
 		this.listen('click', () => this.clicked());
 		this.listen('pointerdown', () => this.emit('pressed'));
@@ -16,6 +27,8 @@ export class GtkButton extends GtkBin {
 		this.updateRelief();
 	}
 	private updateLabel(): void {
+		const image=this.getProperty<GtkWidget|undefined>('image');
+		if(image||this.imageContent){this.rebuildImageChild(image);return;}
 		const label = this.getProperty<string>('label');
 		if (!label) {
 			if (this.labelWidget) {
@@ -29,23 +42,82 @@ export class GtkButton extends GtkBin {
 			this.getChild()?.destroy();
 			this.labelWidget = new GtkLabel({ visible: true, label });
 			super.add(this.labelWidget);
+			this.integerAlignment.set(this.labelWidget.element,true,true);
 		} else this.labelWidget.setText(label);
 		this.element.classList.add('text-button');
 	}
+	// gtk_button_construct_child: image+label uses the ordinary button
+	// gadget, not text-button or image-button. The latter are exclusive.
+	private rebuildImageChild(image:GtkWidget|undefined):void{
+		if(this.imageContent){
+			if(this.managedImage?.parent===this.imageContent)this.imageContent.remove(this.managedImage);
+			this.imageContent.destroy();this.imageContent=undefined;this.labelWidget=undefined;
+		}
+		this.managedImage=image;
+		this.element.classList.remove('text-button','image-button');
+		if(!image){this.stopImageWatch();this.restoreImageLayout();this.updateLabel();return;}
+		this.getChild()?.destroy();this.labelWidget=undefined;
+		const label=this.getProperty<string>('label'),position=this.getProperty<string>('image-position');
+		const vertical=position==='top'||position==='bottom';
+		const content=new GtkBox({visible:true,halign:'center',valign:'center',orientation:vertical?'vertical':'horizontal'});
+		this.imageContent=content;
+		image.setProperty('no-show-all',true);
+		image.setProperty('valign','center');
+		image.setProperty('halign','center');
+		const trailing=position==='right'||position==='bottom';
+		if(label)this.labelWidget=new GtkLabel({visible:true,label,valign:'center',halign:'center'});
+		const children=trailing?[this.labelWidget,image]:[image,this.labelWidget];
+		for(const child of children)if(child)content.packStart(child,false,false);
+		if(!this.imageLayoutStyle)this.imageLayoutStyle={display:this.element.style.display,alignItems:this.element.style.alignItems,justifyContent:this.element.style.justifyContent};
+		Object.assign(this.element.style,{display:'inline-flex',alignItems:'center',justifyContent:'center'});
+		content.element.style.display='inline-flex';
+		content.element.style.verticalAlign='middle';
+		content.element.style.gap='var(--vgtk-button-image-spacing, 2px)';
+		super.add(content);this.integerAlignment.set(content.element,true,true);
+		if(!label)this.element.classList.add('image-button');
+		if(!this.imageObserver){
+			this.imageObserver=new ResizeObserver(this.imageThemeChanged);this.imageObserver.observe(this.element);
+			this.imageSettingId=GtkSettings.getDefault().connect('notify::gtk-button-images',this.imageThemeChanged);
+			this.element.ownerDocument.addEventListener('vgtk:theme-changed',this.imageThemeChanged);
+		}
+		this.updateImageVisibility();this.queueResize();
+	}
+	private updateImageVisibility():void{
+		if(!this.managedImage)return;
+		const scoped=getComputedStyle(this.element).getPropertyValue('--vgtk-button-images').trim();
+		const setting=scoped?scoped==='1':GtkSettings.getDefault().getProperty<boolean>('gtk-button-images');
+		this.managedImage.setVisible(!this.getProperty('label')||!!this.getProperty('always-show-image')||setting);
+	}
+	private restoreImageLayout():void{if(this.imageLayoutStyle){Object.assign(this.element.style,this.imageLayoutStyle);this.imageLayoutStyle=undefined;}}
+	private stopImageWatch():void{
+		this.imageObserver?.disconnect();this.imageObserver=undefined;
+		if(this.imageSettingId!==undefined)GtkSettings.getDefault().disconnect(this.imageSettingId);
+		this.imageSettingId=undefined;
+		this.element.ownerDocument.removeEventListener('vgtk:theme-changed',this.imageThemeChanged);
+	}
+	setImage(image?:GtkWidget):void{this.setProperty('image',image);}
+	getImage():GtkWidget|undefined{return this.getProperty('image');}
+	setImagePosition(position:'left'|'right'|'top'|'bottom'):void{this.setProperty('image-position',position);}
+	setAlwaysShowImage(value:boolean):void{this.setProperty('always-show-image',value);}
 	private updateRelief(): void {
 		this.element.classList.toggle('flat', this.getProperty('relief') === 'none');
 	}
 	override add(child: GtkWidget): void {
+		if(this.imageContent){this.setImage(undefined);}
 		if (this.labelWidget) {
 			this.labelWidget.destroy();
 			this.labelWidget = undefined;
 			this.element.classList.remove('text-button');
 		}
 		super.add(child);
+		this.integerAlignment.set(child.element,true,true);
 	}
+	override remove(child:GtkWidget):void{this.integerAlignment.remove(child.element);super.remove(child);}
+	override dispose():void{this.stopImageWatch();this.integerAlignment.dispose();super.dispose();}
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);
-		if (name === 'label') this.updateLabel();
+		if (name === 'label'||name==='image'||name==='image-position') this.updateLabel();
+		if(name==='always-show-image')this.updateImageVisibility();
 		if (name === 'relief') this.updateRelief();
 	}
 	setLabel(label: string): void { this.setProperty('label', label); }

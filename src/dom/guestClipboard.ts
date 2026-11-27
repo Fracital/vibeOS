@@ -28,6 +28,19 @@ export const guestClipboardGet = (): GuestClipboardEntry | null =>
 		? { path: current.paths[0], paths: [...current.paths], cut: current.cut }
 		: null;
 
+// Native worker clients use the same selection claim, including a generation
+// token. Reading and clearing are synchronous on the page, so an older cut
+// operation cannot clear another clipboard owner.
+export const guestClipboardGetRevisioned = (): {paths:string[];cut:boolean;revision:number}|null =>
+	current && currentClaim && currentClaim === clipboardStore.current('CLIPBOARD')
+		? {paths:[...current.paths],cut:current.cut,revision:currentClaim.generation}
+		: null;
+export const guestClipboardClearIfOwned = (revision:number|string): void => {
+	if(current?.cut && currentClaim && currentClaim.owner.id===guestFileOwner && currentClaim.generation===revision &&
+		currentClaim === clipboardStore.current('CLIPBOARD'))
+		guestClipboardSet(null,false);
+};
+
 // Only local file URIs, never arbitrary copied text or remote URLs, can
 // become guest file operations. Preserve the GNOME cut/copy marker.
 const parseGuestFiles = (value: string, gnome: boolean): StoredGuestClipboard | null => {

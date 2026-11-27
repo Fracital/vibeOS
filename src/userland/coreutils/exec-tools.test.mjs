@@ -1,0 +1,21 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
+import {registerHooks} from 'node:module';
+registerHooks({resolve(s,c,n){return /^\.\.?\//.test(s)&&!s.endsWith('.ts')?n(s+'.ts',c):n(s,c);}});
+const {main}=await import('./exec-tools.ts');
+const native=(p,args,env={})=>{const r=spawnSync('/usr/bin/'+p,args,{env:{LC_ALL:'C',PATH:'/usr/bin:/bin',...env},encoding:'utf8',argv0:p});return {stdout:r.stdout,stderr:r.stderr,status:r.status};};
+test('nice nohup stdbuf native CLI and actual isolated execution',async()=>{
+ let priority=Number(native('nice',[]).stdout);
+ const io={getpriority:async()=>priority,setpriority:async n=>{priority=n;}};
+ for(const [name,args] of [['nice',[]],['nice',['-n','bad','true']],['nice',['-n','2']],['nice',['--bad']],['nohup',[]],['nohup',['-x']],['stdbuf',['true']],['stdbuf',['-iL','true']],['stdbuf',['-ox','true']],['stdbuf',['-oL']]])assert.deepEqual(await main(name,args,io),native(name,args));
+ for(const name of ['nice','nohup','stdbuf'])for(const arg of ['--help','--version'])assert.deepEqual(await main(name,[arg],io),native(name,[arg]));
+ let plan;
+ const exec=async p=>{plan=p;return {stdout:'child\n',stderr:'',status:7};};
+ assert.equal((await main('nice',['-n','4','echo','child'],{...io,exec})).status,7);assert.equal(priority,Math.min(19,Number(native('nice',[]).stdout)+4));assert.deepEqual(plan.argv,['echo','child']);
+ assert.equal((await main('nohup',['echo','child'],{...io,exec,tty:async()=>false})).status,7);assert.equal(plan.ignoreHangup,true);
+ assert.equal((await main('stdbuf',['-oL','-e2K','echo','child'],{...io,exec})).status,7);assert.deepEqual(plan.buffer,{_STDBUF_O:'L',_STDBUF_E:'2048'});
+ assert.match(native('stdbuf',['-oL','/usr/bin/env']).stdout,/_STDBUF_O=L/);
+ assert.equal(native('nohup',['/bin/sh','-c','kill -HUP $$; exit 7']).status,7);
+ assert.equal((await main('nice',['true'],io)).status,125);
+});
