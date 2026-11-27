@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {completeFrames,counterFrame,processMetrics,completeCounters,parseLoadavg,parsePidStat,matchesHeapPages} from '../counter-frame.mjs';
+import {completeFrames,counterFrame,processMetrics,completeCounters,parseLoadavg,parsePidStat,matchesHeapPages,matchesMemoryBox} from '../counter-frame.mjs';
 
 const pos=(y,x)=>'\x1b['+y+';'+x+'f';
 const color='\x1b[38;2;1;2;3m',reset='\x1b[0m';
@@ -77,4 +77,12 @@ test('guest aggregate label is distinct from a physical CPU meter',()=>{
     assert.equal(value.guestCpu,true);
     assert.equal(counterFrame(frame(),21,'btop').guestCpu,false);
     assert.equal(counterFrame(frame(true),21,'btop').guestCpu,false);
+});
+
+test('memory box must match the real configured ceiling and live allocation',()=>{
+    const text='MemTotal: 18874368 kB\nMemFree: 17498112 kB\nMemAvailable: 17498112 kB\nVibeosWasmHeapAllocated: 1376256 kB\n';
+    assert.ok(matchesMemoryBox({Total:'18.0 GiB',Used:'1.31GiB',Available:'16.6GiB',Free:'16.6GiB'},text));
+    assert.equal(matchesMemoryBox({Total:'1.31 GiB',Used:'1.31GiB',Available:'0Byte',Free:'0Byte'},text),false);
+    assert.equal(matchesMemoryBox({Total:'18.0 GiB',Used:'1.31GiB',Available:'N/A',Free:'N/A'},text),false);
+    assert.equal(matchesMemoryBox({Total:'18.0 GiB',Used:'1.31GiB',Available:'16.6GiB',Free:'16.6GiB'},text.replace(/MemTotal:.*\n/,'')),false);
 });

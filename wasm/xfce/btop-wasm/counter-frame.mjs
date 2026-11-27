@@ -85,3 +85,20 @@ export function matchesHeapPages(display,pages) {
     const expected=pages*65536,shown=Number(m[1])*unit;
     return Number.isFinite(shown)&&Math.abs(shown-expected)<=(expected===0?0:unit*10**-(m[2]?.length??0));
 }
+
+// Compare the actual memory box with a procfs sample, not merely whether
+// the text is numeric. btop truncates sizes to the displayed precision.
+export function matchesMemoryBox(display,meminfo) {
+    const values=Object.fromEntries([...meminfo.matchAll(/^([A-Za-z][A-Za-z0-9_]*):\s+([0-9]+) kB$/gm)]
+        .map(m=>[m[1],Number(m[2])*1024]));
+    const matches=(text,actual)=>{
+        const m=/^([0-9]+(?:\.([0-9]+))?)\s*(Byte|[KMGTPEZY]i?B|B)$/.exec(text??'');
+        if(!m||!Number.isSafeInteger(actual)||actual<0)return false;
+        const unit=m[3]==='Byte'||m[3]==='B'?1:1024**'BKMGTPEZY'.indexOf(m[3][0]);
+        return Math.abs(Number(m[1])*unit-actual)<=unit*10**-(m[2]?.length??0);
+    };
+    const {MemTotal:total,MemAvailable:available,MemFree:free}=values;
+    return total>0&&available>=0&&available<=total&&free>=0&&free<=total
+        &&matches(display.Total,total)&&matches(display.Available,available)
+        &&matches(display.Free,free)&&matches(display.Used,total-available);
+}

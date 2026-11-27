@@ -8,7 +8,7 @@ import {resolve,extname} from 'node:path';
 import {once} from 'node:events';
 import {launchBrowser,openPage,pause} from '../../../tooling/cdp-browser.mjs';
 import {startFirefox} from '../../../tooling/xfwm-firefox-bidi.mjs';
-import {completeFrames,counterFrame,processMetrics,completeCounters,parseLoadavg,parsePidStat,matchesHeapPages} from './counter-frame.mjs';
+import {completeFrames,counterFrame,processMetrics,completeCounters,parseLoadavg,parsePidStat,matchesHeapPages,matchesMemoryBox} from './counter-frame.mjs';
 const root=resolve(process.env.BTOP_SITE||'dist'),out=resolve(process.env.BTOP_TEST_OUTPUT||'.parity/btop-terminal');
 const ff=process.env.ENGINE==='firefox',scale=Number(process.env.DPR||1),port=Number(process.env.DEBUG_PORT||9650),http=Number(process.env.HTTP_PORT||4660);
 const reference=process.env.BTOP_REFERENCE==='1',flags=process.env.BTOP_TEST_FLAGS||'';
@@ -134,6 +134,7 @@ async function runCounterGate(btopPid){
  const observe=async(label,target,deadline)=>{
   const before=await loadSample(btopPid);
   const beforeMem=await pidSample(btopPid,btopPid);
+  const beforeBox=await readProcText('/proc/meminfo',btopPid);
   const beforeTarget=target?await pidSample(target,btopPid):null;
   const offset=outer(await snapshot()).transcript.output.length;
   const result=await wait(async()=>{
@@ -149,13 +150,16 @@ async function runCounterGate(btopPid){
   },label,Math.max(1,deadline-Date.now()));
   const after=await loadSample(btopPid);
   const afterMem=await pidSample(btopPid,btopPid);
+  const afterBox=await readProcText('/proc/meminfo',btopPid);
+  assert.ok(matchesMemoryBox(result.value.mem,beforeBox)||matchesMemoryBox(result.value.mem,afterBox),
+   label+' displayed memory box disagrees with measured ceiling: '+JSON.stringify({display:result.value.mem,beforeBox,afterBox}));
   assert.ok(matchesHeapPages(result.value.process.memory,beforeMem.rss)||matchesHeapPages(result.value.process.memory,afterMem.rss),
    label+' MemB does not match guest 64KiB pages: '+JSON.stringify({display:result.value.process.memory,beforeMem,afterMem}));
   assert.ok(sameLoads(result.value.load,before.loads)||sameLoads(result.value.load,after.loads),
    label+' displayed loadavg does not match live guest: '+JSON.stringify({display:result.value.load,before,after}));
   const targetStat=target?await pidSample(target,btopPid):null;
   if(target)assert.ok(matchesHeapPages(result.process.memory,beforeTarget.rss)||matchesHeapPages(result.process.memory,targetStat.rss),label+' workload MemB disagrees with measured WASM pages');
-  const sample={...result,before,after,beforeMem,afterMem,targetStat,at:new Date().toISOString()};
+  const sample={...result,before,after,beforeMem,afterMem,beforeBox,afterBox,targetStat,at:new Date().toISOString()};
   console.log('PASS',label,JSON.stringify(sample).slice(0,1000));
   return sample;
  };

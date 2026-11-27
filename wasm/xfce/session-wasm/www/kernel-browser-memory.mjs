@@ -3,8 +3,9 @@
 // that origin footprint to either the JS heap or the guest WASM allocations.
 const bytes=value=>Number.isSafeInteger(value)&&value>=0?value:null;
 export class BrowserMemorySampler {
-	constructor(perf,interval=10000){
+	constructor(perf,interval=10000,nav=globalThis.navigator){
 		this.perf=perf;
+		this.nav=nav;
 		this.active=true;
 		this.pending=false;
 		this.originBytes=null;
@@ -28,23 +29,41 @@ export class BrowserMemorySampler {
 			jsUsed=bytes(mem?.usedJSHeapSize);
 			jsLimit=bytes(mem?.jsHeapSizeLimit);
 		}catch{}
-		return {originBytes:this.originBytes,jsUsed,jsLimit};
+		let deviceBytes=null;
+		try{deviceBytes=bytes(this.nav?.deviceMemory*1024**3);}catch{}
+		return {originBytes:this.originBytes,jsUsed,jsLimit,deviceBytes};
 	}
 	close(){this.active=false;clearInterval(this.timer);}
 }
 
 export function measuredMemoryFields(wasm,browser){
-	const fields={VibeosWasmHeapAllocated:wasm.allocated,SwapTotal:0,SwapFree:0};
-	// Configured maxima, not physical RAM or a promise that the browser
-	// can satisfy all growth. No total without all live maxima.
-	if(wasm.limit!==null&&Number.isSafeInteger(wasm.limit)&&wasm.limit>=wasm.allocated){
-		fields.VibeosWasmHeapLimit=wasm.limit;
-		fields.MemTotal=wasm.limit;
-		fields.MemFree=fields.MemAvailable=wasm.limit-wasm.allocated;
+	const fields={};
+	const allocated=bytes(wasm.allocated);
+	const wasmLimit=bytes(wasm.limit);
+	const jsUsed=bytes(browser?.jsUsed),jsLimit=bytes(browser?.jsLimit);
+	const origin=bytes(browser?.originBytes),device=bytes(browser?.deviceBytes);
+	// Match numerator and denominator scopes. Origin-wide measurement may
+	// overlap both JS and WASM; never add it to either. Device memory is
+	// a coarse browser-reported estimate, not a guaranteed allocation.
+	let total=null,used=null;
+	if(wasmLimit>0&&allocated!==null&&wasmLimit>=allocated){
+		total=wasmLimit;used=allocated;
+	}else if(jsLimit>0&&jsUsed!==null){
+		total=jsLimit;used=jsUsed;
+	}else if(device>0&&(origin!==null||allocated>0)){
+		total=device;used=origin??allocated;
 	}
-	for(const [field,key] of [['VibeosBrowserMemory','originBytes'],['VibeosJsHeapUsed','jsUsed'],['VibeosJsHeapLimit','jsLimit']]){
-		const value=bytes(browser?.[key]);
+	// Linux consumers (including btop) expect MemTotal first and may stop
+	// at Cached or SwapFree. Put the standard totals ahead of diagnostics.
+	if(total!==null){
+		fields.MemTotal=total;
+		fields.MemFree=fields.MemAvailable=Math.max(0,total-used);
+	}
+	if(allocated!==null)fields.VibeosWasmHeapAllocated=allocated;
+	if(wasmLimit>0&&allocated!==null&&wasmLimit>=allocated)fields.VibeosWasmHeapLimit=wasmLimit;
+	for(const [field,value] of [['VibeosBrowserMemory',origin],['VibeosJsHeapUsed',jsUsed],['VibeosJsHeapLimit',jsLimit],['VibeosDeviceMemory',device]]){
 		if(value!==null)fields[field]=value;
 	}
+	fields.SwapTotal=fields.SwapFree=0;
 	return fields;
 }

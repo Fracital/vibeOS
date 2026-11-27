@@ -607,7 +607,7 @@ function systemFacts() {
 		// a vibeOS page of another origin
 	}
 	const counters=query.get('kernel-counters')==='1';
-	const memory=counters?new BrowserMemorySampler(top.performance):null;
+	const memory=counters?new BrowserMemorySampler(top.performance,10000,top.navigator):null;
 	if(memory)window.addEventListener('pagehide',event=>{if(!event.persisted)memory.close();});
 	return {
 		bootTime: Math.min(performance.timeOrigin, top.performance.timeOrigin),
