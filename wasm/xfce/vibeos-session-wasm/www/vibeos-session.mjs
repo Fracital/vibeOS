@@ -40,6 +40,7 @@ import { DBusWasmRouter, startBusWorker, startProcess } from './dbus-wasm-host.m
 import { ProcKernel, rootProgramResolver, mergeNativeAppTree, foregroundPty, mergedPipe } from './proc-kernel.mjs';
 import { startKernelWorker } from './kernel-page.mjs';
 import { KernelFs, rootImagePage } from './kernel-fs.mjs';
+import { BrowserMemorySampler } from './kernel-browser-memory.mjs';
 
 const { record } = window.vibeosBroadway;
 const query = new URLSearchParams(location.search);
@@ -599,9 +600,13 @@ function systemFacts() {
 	} catch (err) {
 		// a vibeOS page of another origin
 	}
+	const counters=query.get('kernel-counters')==='1';
+	const memory=counters?new BrowserMemorySampler(top.performance):null;
+	if(memory)window.addEventListener('pagehide',event=>{if(!event.persisted)memory.close();});
 	return {
 		bootTime: Math.min(performance.timeOrigin, top.performance.timeOrigin),
-		kernelCounters: query.get('kernel-counters')==='1',
+		kernelCounters: counters,
+		browserMemory: memory?()=>memory.snapshot():null,
 		display: ()=>({ width: top.innerWidth, height: top.innerHeight }),
 		blockSnapshot:()=>nativeHost?.blockSnapshot?.(),
 		hostProcesses: nativeHost && typeof nativeHost.processes === 'function' ? ()=>nativeHost.processes() : null,

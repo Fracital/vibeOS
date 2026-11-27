@@ -760,7 +760,7 @@ const runtimes = [
 	});
 	const union = (lists) => [...new Set(lists.flat())];
 	const kernelProc = ['vibeos-proc.c', 'vibeos-proc.h', 'vibeos-proc-write.c', 'vibeos-proc-poll.c', 'vibeos-kfd.c', 'vibeos-kfd.js', 'vibeos-kfd-internal.h', 'vibeos-kpipe.c', 'vibeos-vfork.h', 'vibeos-user.c', 'vibeos-gtk-frame.c', 'vibeos-spawn.c', 'vibeos-uname.c', 'vibeos-cpu.c','vibeos-cpu-live.c','vibeos-cpu-live.h'].map((name) => `wasm/xfce/session-wasm/proc/${name}`);
-	const kernelWww = ['proc-kernel.mjs', 'kernel-tty.mjs', 'kernel-fs.mjs', 'kernel-proc.mjs', 'kernel-counters.mjs', 'kernel-loadavg.mjs', 'proc-worker.js', 'pthread-port.js', 'kernel-worker.mjs', 'kernel-page.mjs', 'kernel-host-rpc.mjs', 'kernel-worker-broker.mjs', 'kernel-ice-rpc.mjs'].map((name) => `wasm/xfce/session-wasm/www/${name}`);
+	const kernelWww = ['proc-kernel.mjs', 'kernel-tty.mjs', 'kernel-fs.mjs', 'kernel-proc.mjs', 'kernel-counters.mjs', 'kernel-loadavg.mjs', 'kernel-browser-memory.mjs', 'proc-worker.js', 'pthread-port.js', 'kernel-worker.mjs', 'kernel-page.mjs', 'kernel-host-rpc.mjs', 'kernel-worker-broker.mjs', 'kernel-ice-rpc.mjs'].map((name) => `wasm/xfce/session-wasm/www/${name}`);
 	const programs = [
 		['thunar', 'upstream Thunar 4.21 with its plugins linked in (CLIENT role)'],
 		['mousepad', 'upstream Mousepad with the shortcuts plugin (CLIENT role)'],
@@ -824,6 +824,7 @@ const runtimes = [
 			['broadway-display-worker.js', 'Broadway daemon and OffscreenCanvas renderer in a dedicated worker'],
 			['kernel-counters.mjs', 'opt-in measured guest CPU accounting'],
 			['kernel-loadavg.mjs', 'opt-in guest runnable load averages'],
+			['kernel-browser-memory.mjs', 'opt-in scoped browser memory observations'],
 			['kernel-worker.mjs', 'Worker-owned process kernel runtime'],
 			['kernel-page.mjs', 'Page facade and host services for the process kernel Worker'],
 			['kernel-host-rpc.mjs', 'Kernel and host control RPC'],

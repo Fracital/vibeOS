@@ -43,6 +43,7 @@ export async function startKernelWorker(options, {
 		display: ()=>system.display?.() ?? null,
 		hostProcesses: ()=>system.hostProcesses?.() ?? [],
 		blockSnapshot:()=>system.blockSnapshot?.() ?? null,
+		browserMemory:()=>system.browserMemory?.() ?? null,
 		hostSignal: (pid,sig)=>system.hostSignal?.(pid,sig) ?? false,
 		hostSetNice: (pid,nice)=>system.hostSetNice?.(pid,nice)??false,
 		dbusOpen(bus) {

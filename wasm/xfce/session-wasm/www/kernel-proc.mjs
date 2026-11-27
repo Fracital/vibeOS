@@ -20,6 +20,7 @@
 
 import {GuestCpuAccounting} from './kernel-counters.mjs';
 import {GuestLoadAverage} from './kernel-loadavg.mjs';
+import {measuredMemoryFields} from './kernel-browser-memory.mjs';
 
 const ENOENT = 44, EINVAL = 28, ENOSYS = 52, EBADF = 8, EROFS = 69, ENOTDIR = 54, EISDIR = 31;
 const S_IFDIR = 0o040000, S_IFREG = 0o100000, S_IFLNK = 0o120000;
@@ -110,7 +111,7 @@ export class ProcFs {
 	//    commands) that have no process here;
 	//  pageProcesses: [{ pid, name, argv, runtime }] parts of the system that run on
 	//    the page itself, not as programs (the window manager)
-	constructor(kernel, { bootTime = Date.now() - performance.now(), uname, display = null, hostProcesses = null, pageProcesses = [], blockSnapshot = null, kernelCounters = false } = {}) {
+	constructor(kernel, { bootTime = Date.now() - performance.now(), uname, display = null, hostProcesses = null, pageProcesses = [], blockSnapshot = null, kernelCounters = false, browserMemory = null } = {}) {
 		this.kernel = kernel;
 		this.bootTime = bootTime;
 		this.uptimeStart = Math.max(0,Date.now()-bootTime);
@@ -139,6 +140,7 @@ export class ProcFs {
 		this.cpuEnded = 0;
 		this.cpuObserved = false;
 		this.guestCpu=kernelCounters?new GuestCpuAccounting(kernel):null;
+		this.browserMemory=kernelCounters?browserMemory:null;
 		this.guestLoad=kernelCounters?new GuestLoadAverage():null;
 		if(this.guestLoad){
 			this.loadTimer=setInterval(()=>this.sampleLoad(),5000);
@@ -308,7 +310,18 @@ export class ProcFs {
 			limit:records.length&&records.every(m=>m.limit!==null)?records.reduce((a,m)=>a+m.limit,0):null};
 	}
 
+	memoryFields(){
+		let browser=null;
+		try{browser=this.browserMemory?.();}catch{}
+		return measuredMemoryFields(this.wasmHeapTotals(),browser);
+	}
+
 	meminfoText() {
+		if(this.guestCpu){
+			const fields=this.memoryFields();
+			// Linux parser compatibility only; there is no measured cache.
+			return [...Object.entries(fields),['Buffers',0],['Cached',0]].map(([k,v])=>`${k}: ${Math.round(v/1024)} kB`).join('\n')+'\n';
+		}
 		const nav = globalThis.navigator;
 		const kb = (bytes)=>`${Math.round(bytes / 1024)} kB`;
 		// what the session's processes hold: each one's wasm memory, and the
@@ -668,6 +681,7 @@ procs_blocked 0
 		if(path.startsWith('/proc/self/'))path='/proc/'+caller+path.slice('/proc/self'.length);
 		if(path==='/proc/cpuinfo')return ['model name','processor','cpu cores'].includes(field);
 		if(path==='/proc/uptime')return field==='uptime'||field==='1';
+		if(path==='/proc/meminfo'&&this.guestCpu){const fields=this.memoryFields();return field==='guest_wasm_memory'?Object.hasOwn(fields,'MemTotal'):Object.hasOwn(fields,field);}
 		if(path==='/proc/meminfo')return field==='VibeosWasmHeapAllocated'||(field==='VibeosWasmHeapLimit'&&this.wasmHeapTotals().limit!==null)||field==='SwapTotal'||field==='SwapFree';
 		if(path==='/proc/loadavg')return this.loadAvailable()&&['load1','load5','load15','loadavg','running','total','lastPid'].includes(field);
 		if(path==='/proc/stat'){

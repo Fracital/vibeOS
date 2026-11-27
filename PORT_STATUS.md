@@ -1785,3 +1785,26 @@ failed-idle-window and failed-timer evidence; corrected test window and
 all eight browser invocations passed, frozen default-off RGBA 0/0/0/0,
 production WASM bytes unchanged. Evidence .parity/browser-counters/loadavg.
 Full production btop load availability remains held on factory relinks.
+
+### Scoped guest memory provider (2026-11-27)
+
+Opt-in MemTotal is the sum of configured maxima of observed live WASM
+memories, deduplicated by memory, not host RAM or guaranteed growth.
+MemFree/MemAvailable are that capacity less observed allocation, absent
+if a maximum is missing. Cached/Buffers remain compatibility zero but
+unavailable; no physical RAM availability. Browser origin-wide and JS
+heap measurements have separate Vibeos fields, never added to WASM totals.
+Chromium's measureUserAgentSpecificMemory API was present but produced no
+sample within the 40-second observation window in three invocations;
+that field remained unavailable. Firefox lacked both browser heap APIs.
+
+Three focused tests passed. Real page kernel C1/C2/F1/F2 and worker
+kernel C1/F1 passed with exact capacity arithmetic and availability.
+Allocated/limit KiB page: 1048576/14680064, 1048576/14680064,
+1048576/14680064, 1114112/16777216; worker C1/F1 both
+1048576/14680064. Chromium JS heap used KiB: 91893,118738,99180.
+Private protected stage f6422b0bab11ee22; default-off RGBA 0/0/0/0,
+all ten browser invocations passed, production WASM bytes unchanged.
+Initial invocation aborted before headed Firefox because it inherited
+shared DISPLAY; full rerun used private Xvfb. Evidence retained under
+.parity/browser-counters/memory. No factory relink, push or deployment.
