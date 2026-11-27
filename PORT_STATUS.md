@@ -1070,3 +1070,15 @@ traffic are not Linux host NIC counters; no invented interface,
 address, rx_bytes or tx_bytes. Keep path and field availability false
 until a real guest interface/counter provider exists. Negative unit
 covers both interface and per-counter queries, including loopback.
+
+### btop provider group 7: PID measurements
+Keep frozen /proc/PID/stat layout and native WASM 65536-byte page ABI;
+add statm for backed WASM heap only (limit and allocated pages), with
+explicit wasm_heap_limit_pages / wasm_heap_pages availability, not
+physical resident. Stat aliases wasm_heap_pages and wasm_heap_limit_bytes
+identify the existing rss-page/vsize-byte fields. physical_rss is false.
+No fake smaps VMAs or per-PID physical read_bytes/write_bytes; guest
+storage backend calls are not physical disk traffic. Existing stopped
+state, nice, thread count and elapsed measurements remain. Unit covers
+growth, missing host/page data, caller scope and exit; btop keeps
+physical RSS and unbacked process I/O unavailable.

@@ -39,7 +39,7 @@ const PROC_ROOT = FIXED + 1;
 const SYS_ROOT = FIXED + 2;
 
 // the entries of /proc/PID, by index (0 is the directory)
-const pidEntries = ['', 'stat', 'cmdline', 'comm', 'exe', 'status', 'loginuid', 'fd', 'mounts', 'mountinfo'];
+const pidEntries = ['', 'stat', 'cmdline', 'comm', 'exe', 'status', 'loginuid', 'fd', 'mounts', 'mountinfo', 'statm'];
 
 // statvfs () flags (Linux's ST_RDONLY, ST_NOSUID)
 const ST_RDONLY = 1, ST_NOSUID = 2;
@@ -563,6 +563,11 @@ export class ProcFs {
 			return this.mountsText();
 		case 'mountinfo':
 			return this.mountinfoText();
+		case 'statm': {
+			const a=this.accountingOf(info);
+			if(a.rss==null||a.vsize==null)fail(ENOENT);
+			return Math.ceil(a.vsize/65536)+' '+Math.floor(a.rss/65536)+' 0 0 0 0 0\n';
+		}
 		case 'loginuid':
 			return `${uid}`;
 		default:
@@ -623,12 +628,20 @@ export class ProcFs {
 		}
 		const identity=/^\/proc\/(\d+)\/(cmdline|exe|comm|mounts)$/.exec(path);
 		if(identity)return true;
-		const match=/^\/proc\/(\d+)\/(stat|status)$/.exec(path);
+		const match=/^\/proc\/(\d+)\/(stat|status|statm)$/.exec(path);
 		if(match){
 			const info=this.processes().get(Number(match[1]));
 			if(!info)return false;
 			if(field==='State'||field==='state'||field==='3')return !!info.proc?.stopped||info.state==='T';
 			const a=this.accountingOf(info);
+			if(match[2]==='statm')return (field==='wasm_heap_pages'||field==='wasm_heap_limit_pages')&&a.rss!=null&&a.vsize!=null;
+			if(match[2]==='stat'){
+				if(field==='physical_rss')return false;
+				// Aliases identify the existing byte/page quantities in
+				// stat. RSS is in WASM pages, vsize in bytes.
+				if(field==='wasm_heap_pages')return a.rss!=null;
+				if(field==='wasm_heap_limit_bytes')return a.vsize!=null;
+			}
 			if(match[2]==='status'){
 				if(field==='Threads')return a.num_threads!=null;
 				if(field==='VmSize'||field==='VmRSS')return a.vsize!=null;
@@ -664,10 +677,12 @@ export class ProcFs {
 		const info = this.processes().get(pid);
 		if(info == null || index >= pidEntries.length)fail(ENOENT);
 		const entry = pidEntries[index];
+		const hasStatm=()=>this.accountingOf(info).rss!=null;
+		if(entry==='statm'&&!hasStatm())fail(ENOENT);
 		if(entry === '' || entry === 'fd') {
 			return {
 				ino, kind: 'dir', mtime: info.start,
-				entries: entry === '' ? ()=>pidEntries.map((name, i)=>[name, PIDS + pid * 16 + i]).filter(([name])=>name && (name !== 'exe' || info.exe)) : ()=>[]
+				entries: entry === '' ? ()=>pidEntries.map((name, i)=>[name, PIDS + pid * 16 + i]).filter(([name])=>name && (name !== 'exe' || info.exe) && (name !== 'statm' || hasStatm())) : ()=>[]
 			};
 		}
 		if(entry === 'exe') {

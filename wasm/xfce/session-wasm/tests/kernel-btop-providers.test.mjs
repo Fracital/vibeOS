@@ -79,3 +79,24 @@ test('network interfaces and traffic stay unavailable without an actual guest ne
   assert.equal(fs.procAvailable(path,field),false);assert.throws(()=>read(path),{errno:44});
  }
 });
+test('PID statm uses the native 64 KiB WASM page ABI; no physical RSS or storage I/O',()=>{
+ const {kernel,fs,read}=fixture();
+ const memory=new WebAssembly.Memory({initial:2,maximum:8});
+ const proc={pid:101,name:'guest',ppid:1,pgid:101,sid:101,inbox:{memory},heapMax:524288,livePthreads:new Set([1,2]),nice:0,started:fs.bootTime+1000,stopped:true};
+ kernel.procs.set(101,proc);
+ kernel.procs.set(102,{pid:102,name:'host',pageManaged:true});
+ assert.equal(read('/proc/self/statm',101),'8 2 0 0 0 0 0\n');
+ assert.equal(fs.procAvailable('/proc/101/statm','wasm_heap_pages'),true);
+ assert.equal(fs.procAvailable('/proc/101/statm','resident'),false);
+ assert.equal(fs.procAvailable('/proc/101/stat','physical_rss'),false);
+ assert.equal(fs.procAvailable('/proc/101/stat','wasm_heap_pages'),true);
+ assert.equal(fs.procAvailable('/proc/101/stat','wasm_heap_limit_bytes'),true);
+ assert.equal(fs.procAvailable('/proc/101/stat','state'),true);
+ assert.equal(fs.procAvailable('/proc/101/stat','num_threads'),true);
+ assert.match(read('/proc/101/status'),/Threads:\t3/);
+ assert.equal(fs.procAvailable('/proc/102/statm',null),false);
+ assert.equal(fs.procAvailable('/proc/102/stat','rss'),false);
+ for(const [path,f] of [['/proc/101/smaps','Rss'],['/proc/101/io','read_bytes'],['/proc/101/io','write_bytes']])assert.equal(fs.procAvailable(path,f),false);
+ memory.grow(1);assert.equal(read('/proc/101/statm'),'8 3 0 0 0 0 0\n');
+ proc.exited=true;assert.equal(fs.procAvailable('/proc/101/statm',null),false);
+});
