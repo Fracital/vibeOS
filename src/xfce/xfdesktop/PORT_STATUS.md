@@ -64,6 +64,44 @@ files byte for byte. SHA-256:
 - Patched gtk-shell.wasm (16,803,656 bytes): `43f4587a9545ab3ae23522d7f5b6e01678016c36c23cff806ab69d69c117d2c8`
 - gtk-shell.js (unchanged, 325,540 bytes): `81304c99105926eccce3b06cbfc8eeb0b48bb03b67eb2af57b9f73c1c9e40545`
 
+Exact relink reconstruction recipe for integration:
+
+1. Keep the release input trees read-only. Use the original Emscripten 7.0.1
+   and retained GTK compile command. Recompile the unpatched
+   gdkscreen-broadway.c first and compare its object hash to the pinned
+   archive member; then compile the patched file with the same command.
+   Replace only that member in a private copy of libgdk-3.a.
+2. If release runtime objects were pruned, reconstruct stage 1 of
+   build-vibeos-session-wasm.sh using the original release paths and
+   a private output directory. Check the retained runtime-object hashes.
+3. Recreate the panel Meson tree from the pinned 461-file source with its two
+   release patches. The source and build directory layout matters: place
+   the source at <scratch>/src/xfce4-panel-e801d6e2 and the build at
+   <scratch>/panel-build. The retained factory contains relative paths
+   starting ../src/xfce4-panel-e801d6e2/; compiling from the remote source
+   directory or an absolute source path changes the data section.
+   Use the retained release Meson options and build just the targets
+   listed by the original gtk-shell link command. The exact private
+   configuration and target list are retained as panel-build.sh and
+   panel-targets.txt in .parity/stored-profile.
+4. The generated panel xfce-revision.h must contain
+   #define REVISION "d7e4d38" for this historical release reconstruction,
+   not the enclosing integration checkout's Git hash. This exact value
+   was independently observed in the original WASM data. Recompile
+   panel-dialogs.c.o with its existing Meson command after correcting the
+   generated header; the original retained multicall inputs already
+   carry the correct revision. Do not pin this historical revision for a
+   new release build.
+5. Reuse the retained gtk-shell link recipe, redirecting output and the
+   restored objects to the private scratch tree. First link against the
+   original GDK archive, validate with wasm-opt --all-features and
+   optimize with wasm-opt -O2 -g. Both JS and WASM must match the original
+   byte-for-byte; only then repeat with the patched archive. Exact
+   commands and evidence remain in .parity/stored-profile/gdk and
+   runtime-rebuild-exact.sh. The full integration rebuild should use
+   the normal newly pinned GTK build and relink all GTK factories,
+   rather than relying on this historical one-factory substitution.
+
 The private protected 3e9 site was cloned and only gtk-shell.wasm replaced;
 manifest and content address were regenerated, leak gate passed. This is a
 targeted factory validation, not a complete rebuild of all GTK factories.
