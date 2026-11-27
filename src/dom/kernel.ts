@@ -7,12 +7,13 @@ import type * as LunaSshDusk from '@nightnetwork/lunassh/dusk';
 import { registerGitCommand } from './git';
 import { registerProcessTools, setProcessStateSource } from './processTools';
 import { guardProcEnvironments } from './procSecurity';
-import { createGuestFsBackend } from './guestFs';
+import { createGuestFsBackend, normalizePath } from './guestFs';
 import { extendGuestIpc, installGuestVfs, type GuestVfs } from './guestVfs';
+import { extendPublishedUserlandResolver, nativeCoreutilsEnabled, patchUserlandShellResolver, publishUserlandFiles } from '../userland/publication';
 import { installJobControl, type JobControl } from './jobControl';
 import { installPythonStreaming } from './pythonStream';
 import { assetUrl } from './types';
-import { DEFAULT_EXEC_PATH, envInvocation, executablePath, nodeScript } from './guestExec';
+import { DEFAULT_EXEC_PATH, envInvocation, executablePath, nodeScript, resolveShellExecutable } from './guestExec';
 // build variant constants (astro.config.mjs, src/dom/variant.ts)
 declare const __VIBEOS_NATIVE__: boolean | undefined;
 declare const __VIBEOS_EMBED__: boolean | undefined;
@@ -233,19 +234,60 @@ P.realpath=async function(p){return vibeIpc("vibe.fs.realpath",{path:resolvePath
 P.readdirWithFileTypes=async function(p){return vibeIpc("vibe.fs.readdirTypes",{path:p})};P.ensureParent=function(){}})();
 globalThis.__vibeLs={line(s){let m=s.rawMode??s.mode??(s.isDirectory?16877:33188),t=s.isSymbolicLink?"l":(m&61440)===16384?"d":(m&61440)===8192?"c":"-",r="",b="rwxrwxrwx";for(let i=0;i<9;i++)r+=m&256>>i?b[i]:"-";m&512&&(r=r.slice(0,8)+(m&1?"t":"T"));let o=u=>u===0?"root":u===1000||u===void 0?"user":String(u);return t+r+" "+(s.nlink??1)+" "+o(s.uid)+" "+o(s.gid)},async arrow(ctx,s,p){if(!s.isSymbolicLink)return"";try{return" -> "+await ctx.fs.readlink(p)}catch{return""}}};
 globalThis.__vibeSignal=()=>{let ctl=new AbortController,signal=ctl.signal,last=0,fresh=!0,timer=null,listeners=0,check=()=>{let now=Date.now();if(signal.aborted||now-last<20)return;last=now;let q=[];try{q=vibeIpc("vibe.signal.poll")||[]}catch{}for(let s of q){if(fresh&&(s==="SIGINT"||s==="SIGQUIT"))continue;globalThis.__vibeInterrupted=s;ctl.abort();break}},loop=()=>vibeTrusted(()=>{timer=null;check();!signal.aborted&&listeners>0&&(timer=_setTimeout(loop,50))});check();fresh=!1;return{get aborted(){return check(),signal.aborted},get reason(){return signal.reason},addEventListener(t,f,o){signal.addEventListener(t,f,o);listeners++;timer===null&&typeof _setTimeout=="function"&&vibeTrusted(()=>{timer=_setTimeout(loop,50)})},removeEventListener(t,f,o){signal.removeEventListener(t,f,o);listeners=Math.max(0,listeners-1);listeners===0&&timer!==null&&(vibeTrusted(()=>_clearTimeout(timer)),timer=null)},throwIfAborted(){check(),signal.throwIfAborted()},poll(){return last=0,check(),signal.aborted},dispose(){timer!==null&&vibeTrusted(()=>_clearTimeout(timer));timer=null}}};
-globalThis.__vibeHostCommand=(name,ctx,pathOverride)=>{let target;try{let env={};for(let[k,v]of ctx.state.env.entries())env[k]=String(v);if(pathOverride!==void 0)env.PATH=pathOverride;target=vibeIpc("vibe.commands.resolve",{name,cwd:ctx.state.cwd,env});if(!target)return null}catch{return null}return{name,path:target.path,trusted:!0,async execute(argv,ctx){try{let env={};for(let[k,v]of ctx.env.entries())env[k]=String(v);let stdin=String(ctx.stdin??""),options={cwd:ctx.cwd,env};stdin.length>0&&(options.stdin=Array.from(stdin,c=>c.charCodeAt(0)&255));ctx.vibeTerminal&&(options.vibeTty=!0);if(ctx.vibeOut)return await globalThis.__vibeOut.child(target.command,[...target.args,...argv],options,ctx);let r=vibeIpc("process.spawnSync",{command:target.command,args:[...target.args,...argv],options});r.status>128&&ctx.signal?.poll?.();return{stdout:vibeLatin(r.stdout),stderr:vibeLatin(r.stderr),exitCode:r.status}}catch(e){return{stdout:"",stderr:name+": "+(e&&e.message||e)+"\n",exitCode:127}}}}};
+globalThis.__vibeHostCommand=(name,ctx,pathOverride)=>{let target;try{let env={};for(let[k,v]of ctx.state.env.entries())env[k]=String(v);if(pathOverride!==void 0)env.PATH=pathOverride;target=vibeIpc("vibe.commands.resolve",{name,cwd:ctx.state.cwd,env});if(!target)return null}catch{return null}return{name,path:target.path,trusted:!0,vibeRegistered:!0,async execute(argv,ctx){try{let env={};for(let[k,v]of ctx.env.entries())env[k]=String(v);let stdin=String(ctx.stdin??""),options={cwd:ctx.cwd,env};stdin.length>0&&(options.stdin=Array.from(stdin,c=>c.charCodeAt(0)&255));ctx.vibeTerminal&&(options.vibeTty=!0,ctx.vibeTtyOut&&(options.vibeTtyOut=!0));ctx.vibeForeground&&!options.vibeTtyOut&&(options.vibeForeground=!0);if(ctx.vibeOut&&!options.vibeTtyOut)return await globalThis.__vibeOut.child(target.command,[...target.args,...argv],options,ctx);let r=vibeIpc("process.spawnSync",{command:target.command,args:[...target.args,...argv],options});r.status>128&&ctx.signal?.poll?.();return{stdout:vibeLatin(r.stdout),stderr:vibeLatin(r.stderr),exitCode:r.status}}catch(e){return{stdout:"",stderr:name+": "+(e&&e.message||e)+"\n",exitCode:127}}}}};
 globalThis.__vibeBackground=(ctx,node)=>{let text=typeof node.sourceText=="string"?node.sourceText.replace(/\s*&\s*$/,""):typeof serializeStatement=="function"?serializeStatement({...node,background:!1}):"",env={};for(let[k,v]of ctx.state.env.entries())env[k]=String(v);try{let r=vibeIpc("vibe.jobs.spawn",{script:text,cwd:ctx.state.cwd,env});ctx.state.lastBackgroundPid=r.pid;ctx.state.lastExitCode=0;ctx.state.env.set("?","0");return{stdout:"",stderr:r.interactive?"["+r.id+"] "+r.pid+"\n":"",exitCode:0}}catch(e){return{stdout:"",stderr:"dsh: "+(e&&e.message||e)+"\n",exitCode:1}}};
 globalThis.__vibeWait=args=>{try{let r=vibeIpc("vibe.jobs.wait",{specs:args.filter(a=>!/^-/.test(a))});return{stdout:vibeLatin(r.stdout),stderr:vibeLatin(r.stderr),exitCode:r.status}}catch(e){return{stdout:"",stderr:"dsh: wait: "+(e&&e.message||e)+"\n",exitCode:1}}};
 globalThis.__vibeAfterExec=(r,sig,bash)=>{sig&&sig.dispose&&sig.dispose();let s=globalThis.__vibeInterrupted;if(!s)return bash&&bash.state&&(bash.state.lastExitCode=r.exitCode),r;globalThis.__vibeInterrupted=void 0;let n={SIGHUP:1,SIGINT:2,SIGQUIT:3,SIGUSR1:10,SIGUSR2:12,SIGPIPE:13,SIGALRM:14,SIGTERM:15}[s]||15;if(s!=="SIGINT"&&s!=="SIGQUIT"){let p=globalThis.process;r.stdout&&p?.stdout.write(r.stdout);r.stderr&&p?.stderr.write(r.stderr);p?.exit?.(128+n)}bash&&bash.state&&(bash.state.lastExitCode=128+n);return{...r,exitCode:128+n}};
 {let why=e=>{let m=String(e&&e.message||e),c=/^(E[A-Z]+)/.exec(m)?.[1],p=/'([^']*)'/.exec(m)?.[1]||"",t={ENOENT:"No such file or directory",EACCES:"Permission denied",EPERM:"Operation not permitted",ENOTDIR:"Not a directory",EISDIR:"Is a directory",ENOSPC:"No space left on device",EROFS:"Read-only file system",ELOOP:"Too many levels of symbolic links"}[c];return"bash: "+(p?p+": ":"")+(t||m)+"\n"},pre=preOpenOutputRedirects,apply=applyRedirections;preOpenOutputRedirects=async function(ctx,r){try{return await pre(ctx,r)}catch(e){return{stdout:"",stderr:why(e),exitCode:1}}};applyRedirections=async function(ctx,res,...rest){try{return await apply(ctx,res,...rest)}catch(e){return{...res,stdout:"",stderr:(res&&res.stderr||"")+why(e),exitCode:1}}}}
+// A builtin runs in the interpreter, not a spawned process. Its effective
+// fds are the real caller fds with the shell's virtual pipes and redirections
+// overlaid. Keep the overlay scoped to execution, not an output capture flag.
+globalThis.__vibeFd={
+number(value){let text=String(value);if(!/^\s*[+-]?\d+\s*$/.test(text))return -1;let n=Number(text);return Number.isSafeInteger(n)&&n>=0&&n<=2147483647?n:-1},
+base(fd){try{return vibeIpc("tty.isatty",{fd})===!0}catch{return !1}},
+isatty(ctx,operand="1"){let fd=this.number(operand);return fd>=0&&(ctx.state.vibeFds?.has(fd)?ctx.state.vibeFds.get(fd):this.base(fd))},
+async scope(ctx,changes,fn){let saved=ctx.state.vibeFds;ctx.state.vibeFds=new Map(saved);for(let [fd,tty] of changes)ctx.state.vibeFds.set(fd,tty);try{return await fn()}finally{ctx.state.vibeFds=saved}},
+async redirect(ctx,redirs,targets){
+ let table=ctx.state.vibeFds??(ctx.state.vibeFds=new Map);
+ for(let i=0;i<redirs.length;i++){
+  let r=redirs[i],op=r.operator,fd=r.fd??(op.startsWith("<")?0:1),target=targets?.get(i);
+  if(r.fdVariable){let allocated=this.number(ctx.state.env.get(r.fdVariable));if(allocated<0)continue;fd=allocated}
+  if(target===void 0&&r.target.type==="Word"&&(op===">&"||op==="<&"))target=await expandWord(ctx,r.target);
+  let duplicate=op===">&"||op==="<&",m=typeof target==="string"&&(/^\/dev\/fd\/(\d+)$/.exec(target)||({"/dev/stdin":["",0],"/dev/stdout":["",1],"/dev/stderr":["",2]}[target]));
+  let tty=!1;
+  if(duplicate&&target!=="-"){let source=this.number(String(target).replace(/-$/,""));if(source>=0){tty=this.isatty(ctx,source);if(String(target).endsWith("-"))table.set(source,!1)}}
+  else if(m)tty=this.isatty(ctx,m[1]);
+  table.set(fd,tty);
+  if(op==="&>"||op==="&>>"||(op===">&"&&r.fd==null&&target!=="-"&&this.number(target)<0))table.set(2,tty);
+ }
+},
+async command(ctx,redirs,targets,fn){
+ let pipeErr=ctx.state.vibePipeErr;
+ if(!redirs?.length&&!pipeErr)return fn();
+ let saved=ctx.state.vibeFds;
+ ctx.state.vibeFds=new Map(saved);ctx.state.vibePipeErr=!1;
+ try{await this.redirect(ctx,redirs??[],targets);if(pipeErr)ctx.state.vibeFds.set(2,this.isatty(ctx,1));return await fn()}
+ finally{ctx.state.vibeFds=saved;ctx.state.vibePipeErr=pipeErr}
+},
+async pipe(ctx,first,last,merge,fn){
+ if(first&&last)return fn();
+ let changes=[];if(!first)changes.push([0,!1]);if(!last)changes.push([1,!1]);
+ let saved=ctx.state.vibePipeErr;ctx.state.vibePipeErr=merge&&!last;
+ try{return await this.scope(ctx,changes,fn)}finally{ctx.state.vibePipeErr=saved}
+},
+async compound(ctx,node,fn){
+ if(node.type==="SimpleCommand"||node.type==="FunctionDef")return fn();
+ let run=async()=>{let reds=node.redirections??[],expanded=reds.length?await preExpandRedirectTargets(ctx,reds):{targets:new Map};if(expanded.error)return failure(expanded.error,1);return this.command(ctx,reds,expanded.targets,fn)};
+ return node.type==="Subshell"?this.scope(ctx,[],run):run()
+}};
 globalThis.__vibeTty={on:!1,buf:"",tty:!0,filters:new Set("cat tac head tail wc sort uniq grep egrep fgrep sed awk tr tee cut paste rev nl fold expand unexpand column base64 md5sum sha1sum sha256sum od strings xargs jq yq".split(" ")),
 run:async function(f){this.on=this.tty;try{return await f()}finally{this.on=!1}},
 poll(wait){if(this.buf){let b=this.buf;return this.buf="",b}let v;if(this.tty)try{v=vibeIpc("vibe.tty.read",{wait})}catch{this.tty=!1}if(!this.tty)try{v=vibeIpc("proc.readStdin")}catch{v=null}return v==null?null:vibeLatin(v)},
 take(ctx,stop){let s="";for(;;){if((ctx.state?ctx.state.signal:ctx.signal)?.aborted)return s;let c=this.poll(200);if(c===null)return s;s+=c;let i=stop===void 0?-1:s.indexOf(stop);if(i>=0)return this.buf=s.slice(i+1),s.slice(0,i+1)}},
-here(ctx,node,stdin,name,args){ctx.state.vibeTtyNow=!!ctx.state.vibeTty&&stdin===""&&ctx.state.groupStdin===""&&!node.redirections.some(r=>r.operator[0]==="<"&&!r.fd);ctx.state.vibeTtyBare=ctx.state.vibeTtyNow&&!node.redirections.length&&!ctx.substitutionDepth;ctx.state.vibeTtyCall=[name,...args]},
+here(ctx,node,stdin,name,args){ctx.state.vibeTtyNow=!!ctx.state.vibeTty&&stdin===""&&ctx.state.groupStdin===""&&!node.redirections.some(r=>r.operator[0]==="<"&&!r.fd);ctx.state.vibeTtyBare=ctx.state.vibeTtyNow&&!node.redirections.length&&!ctx.substitutionDepth&&!ctx.state.vibePipeline;ctx.state.vibeTtyCall=[name,...args]},
 child(){if(this.isChild===void 0)try{this.isChild=!!vibeIpc("vibe.tty.is")}catch{this.isChild=!1}return this.isChild},
 runChild(f){return this.child()?this.run(f):f()},
-ctx(ctx,c,name){ctx.state.vibeTty===!0&&(c.vibeFg=!0);c.vibeOut=globalThis.__vibeOut.on(ctx);if(!ctx.state.vibeTtyNow)return c;ctx.state.vibeTtyNow=!1;if(c.stdin!=="")return c;if(!this.filters.has(name))return c.vibeTerminal=!0,c.vibeTtyOut=ctx.state.vibeTtyBare&&/^(sh|bash|dsh|jsh)$/.test(name)&&(a=>a.length===1&&a[0]===name||a.length===2&&a[0]!==name&&a[1]===name)(ctx.state.vibeTtyCall||[]),c;let v;Object.defineProperty(c,"stdin",{get:()=>v??=this.take(ctx),configurable:!0,enumerable:!0});return c},
+ctx(ctx,c,name,registered){ctx.state.vibeTty===!0&&(c.vibeFg=!0);c.vibeOut=globalThis.__vibeOut.on(ctx);if(!ctx.state.vibeTtyNow)return c;ctx.state.vibeTtyNow=!1;if(c.stdin!=="")return c;if(registered||!this.filters.has(name))return c.vibeTerminal=!0,c.vibeForeground=ctx.state.vibeTtyBare,c.vibeTtyOut=ctx.state.vibeTtyBare&&/^(sh|bash|dsh|jsh)$/.test(name)&&(a=>a.length===1&&a[0]===name||a.length===2&&a[0]!==name&&a[1]===name)(ctx.state.vibeTtyCall||[]),c;let v;Object.defineProperty(c,"stdin",{get:()=>v??=this.take(ctx),configurable:!0,enumerable:!0});return c},
 read(ctx,prompt,delim){if(!ctx.state.vibeTtyNow)return;ctx.state.vibeTtyNow=!1;prompt&&vibeTrusted(()=>globalThis.process?.stderr?.write(prompt));ctx.state.groupStdin=this.take(ctx,delim)}};
 globalThis.__vibeOut={on:ctx=>!!ctx.state.vibeOut&&!ctx.substitutionDepth,
 write(o,e,bytes){let P=globalThis.process,b=t=>bytes?Uint8Array.from(t,c=>c.charCodeAt(0)&255):t;P&&(o||e)&&vibeTrusted(()=>{o&&P.stdout.write(b(o));e&&P.stderr.write(b(e))})},
@@ -270,12 +312,37 @@ async wait(){for(;!stopped&&!failed&&!ctx?.signal?.aborted;){let w=wants();if(w)
 `;
 const shellPatches: Array<[string, string]> = [
 	[
+		'case"-t":return!1;case"-N":',
+		'case"-t":return globalThis.__vibeFd.isatty(ctx,operand);case"-N":',
+	],
+	[
+		'if(args.length===1)return testResult(!!args[0]);',
+		'if(args.length===1)return args[0]==="-t"?testResult(globalThis.__vibeFd.isatty(ctx,1)):testResult(!!args[0]);',
+	],
+	[
+		'let result2=await ctx.executeScript(part.body),exitCode=result2.exitCode;',
+		'let result2=await globalThis.__vibeFd.scope(ctx,[[1,!1]],()=>ctx.executeScript(part.body)),exitCode=result2.exitCode;',
+	],
+	[
+		'let cmdResult,controlFlowError=null;try{',
+		'let cmdResult,controlFlowError=null,vibeTargets;try{let expanded=await preExpandRedirectTargets(this.ctx,node.redirections);if(expanded.error)return failure(expanded.error,1);vibeTargets=expanded.targets;',
+	],
+	[
+		'cmdResult=await applyRedirections(this.ctx,cmdResult,node.redirections),controlFlowError',
+		'cmdResult=await applyRedirections(this.ctx,cmdResult,node.redirections,vibeTargets),controlFlowError',
+	],
+	[
+		'if(commandName==="exec"&&(args.length===0||args[0]==="--")){',
+		'if(commandName==="exec"&&(args.length===0||args[0]==="--")){let expanded=await preExpandRedirectTargets(this.ctx,node.redirections);if(expanded.error)return failure(expanded.error,1);await globalThis.__vibeFd.redirect(this.ctx,node.redirections,expanded.targets);',
+	],
+
+	[
 		'return this._pathsCache=out,this._pathsCacheAt=now,out}};',
 		'return this._pathsCache=out,this._pathsCacheAt=now,out}};' + shellPrelude,
 	],
 	[
 		'opts={cwd:dshCwdState,stdin,env:{...proc?.env??{},...positionalEnv,PATH:composeNpmPath(dshCwdState,path2)}},result2=await bash.exec(script,opts),',
-		'opts={cwd:dshCwdState,stdin,signal:globalThis.__vibeSignal(),vibeTty:globalThis.__vibeTty.on,vibeOut:!0,env:{...proc?.env??{},...positionalEnv,PATH:composeNpmPath(dshCwdState,path2)}},result2=globalThis.__vibeAfterExec(await bash.exec(script,opts),opts.signal,bash),',
+		'opts={cwd:dshCwdState,stdin,signal:globalThis.__vibeSignal(),vibeTty:globalThis.__vibeTty.on,vibeOut:!0,vibePersistOptions:!0,vibeInteractive:interactive,env:{...proc?.env??{},...positionalEnv,PWD:dshCwdState,PATH:composeNpmPath(dshCwdState,path2)}},result2=globalThis.__vibeAfterExec(await bash.exec(script,opts),opts.signal,bash),',
 	],
 	[
 		'return{stdout:`-rw-r--r-- 1 user user ${sizeStr} ${dateStr} ${path2}${fileSuffix}\n`,stderr:"",exitCode:0}',
@@ -301,14 +368,10 @@ const shellPatches: Array<[string, string]> = [
 		'if(commandName==="wait")return globalThis.__vibeWait?globalThis.__vibeWait(args):OK;',
 	],
 	[
-		// A command the kernel has as a host binary but dsh has no adapter
-		// for (vibeos-open, xfce-open, the native session's programs) runs
-		// through the process manager like git and ps. python3 and python are
-		// dsh's own commands: just-bash ran Dusk's /bin/python3 program file
-		// as a shell script instead (python is on its browser-excluded list,
-		// which trusts only its generated stub), a parse error.
+		// PATH-registered executables override stale command adapters.
+		// Unregistered shell builtins retain their existing dispatch.
 		'async function resolveCommand(ctx,commandName,pathOverride){',
-		'async function resolveCommand(ctx,commandName,pathOverride){if((commandName.includes("/")' + (nativeKernelFeaturesWanted() ? '||["node","python","python3"].includes(commandName)' : '') + '||!ctx.commands.has(commandName))&&globalThis.__vibeHostCommand){let c=globalThis.__vibeHostCommand(commandName,ctx,pathOverride);if(c)return{cmd:c,path:c.path}}if(/^python3?$/.test(commandName)&&ctx.commands.has(commandName))return{cmd:ctx.commands.get(commandName),path:"/bin/"+commandName};',
+		'async function resolveCommand(ctx,commandName,pathOverride){if(globalThis.__vibeHostCommand){let c=globalThis.__vibeHostCommand(commandName,ctx,pathOverride);if(c)return{cmd:c,path:c.path}}',
 	],
 	[
 		// The in-process node command reads process.cwd(); keep it on the shell cwd.
@@ -324,7 +387,7 @@ const shellPatches: Array<[string, string]> = [
 	],
 	[
 		'try{exitCode=await runOnce(bash,script,"")}',
-		'try{if(globalThis.__vibeTty.exit=!1,exitCode=await globalThis.__vibeTty.run(()=>runOnce(bash,script,"")),globalThis.__vibeTty.exit)return exitCode}',
+		'try{if(globalThis.__vibeTty.exit=!1,exitCode=await globalThis.__vibeTty.run(()=>runOnce(bash,script,"",[],"dsh",!0)),globalThis.__vibeTty.exit)return exitCode}',
 	],
 	[
 		// exit N ends the interactive shell with status N: just-bash turns the
@@ -340,11 +403,11 @@ const shellPatches: Array<[string, string]> = [
 	],
 	[
 		'cmdResult=await this.runCommand(commandName,args,quotedArgs,stdin,!1,!1,stdinSourceFd)',
-		'cmdResult=(globalThis.__vibeTty.here(this.ctx,node,stdin,commandName,args),await this.runCommand(commandName,args,quotedArgs,stdin,!1,!1,stdinSourceFd))',
+		'cmdResult=(globalThis.__vibeTty.here(this.ctx,node,stdin,commandName,args),await globalThis.__vibeFd.command(this.ctx,node.redirections,vibeTargets,()=>this.runCommand(commandName,args,quotedArgs,stdin,!1,!1,stdinSourceFd)))',
 	],
 	[
 		'guardedCmdCtx=createDefenseAwareCommandContext(cmdCtx,commandName);',
-		'guardedCmdCtx=globalThis.__vibeTty.ctx(ctx,createDefenseAwareCommandContext(cmdCtx,commandName),commandName);',
+		'guardedCmdCtx=globalThis.__vibeTty.ctx(ctx,createDefenseAwareCommandContext(cmdCtx,commandName),commandName,cmd.vibeRegistered);',
 	],
 	[
 		'let effectiveStdin=stdin;fileDescriptor>=0?',
@@ -479,15 +542,15 @@ const shellPatches: Array<[string, string]> = [
 	['let result2=await this.executePipeline(pipeline);', 'let result2=globalThis.__vibeOut.emit(this.ctx,await this.executePipeline(pipeline));'],
 	[
 		'try{result2=await executeCommand2(command,stdin)}catch(error){if(error instanceof BadSubstitutionError)',
-		'try{result2=await(isLast?executeCommand2(command,stdin):globalThis.__vibeOut.off(ctx,()=>executeCommand2(command,stdin)))}catch(error){if(error instanceof BadSubstitutionError)',
+		'try{let savedTty=ctx.state.vibeTty,savedPipeline=ctx.state.vibePipeline;ctx.state.vibePipeline=!!savedPipeline||isMultiCommandPipeline;if(!isFirst)ctx.state.vibeTty=!1;try{result2=await globalThis.__vibeFd.pipe(ctx,isFirst,isLast,node.pipeStderr?.[i],()=>isLast?executeCommand2(command,stdin):globalThis.__vibeOut.off(ctx,()=>executeCommand2(command,stdin)))}finally{ctx.state.vibeTty=savedTty;ctx.state.vibePipeline=savedPipeline}}catch(error){if(error instanceof BadSubstitutionError)',
 	],
 	[
 		'async executeCommand(node,stdin){switch(',
-		'async executeCommand(node,stdin){return globalThis.__vibeOut.hold(this.ctx,node.redirections,()=>this.vibeCommand(node,stdin))}async vibeCommand(node,stdin){switch(',
+		'async executeCommand(node,stdin){return globalThis.__vibeFd.compound(this.ctx,node,()=>globalThis.__vibeOut.hold(this.ctx,node.redirections,()=>this.vibeCommand(node,stdin)))}async vibeCommand(node,stdin){switch(',
 	],
 	[
 		'execResult=await ctx.executeCommand(func.body,effectiveStdin);',
-		'execResult=await globalThis.__vibeOut.hold(ctx,func.redirections,()=>ctx.executeCommand(func.body,effectiveStdin));',
+		'execResult=await globalThis.__vibeFd.command(ctx,func.redirections,preExpandedTargets,()=>globalThis.__vibeOut.hold(ctx,func.redirections,()=>ctx.executeCommand(func.body,effectiveStdin)));',
 	],
 ];
 const patchShellSource = (source: string, command: string): string => {
@@ -537,7 +600,7 @@ const bootstrap = async (): Promise<VibeKernel> => {
 	const fs = (manager as unknown as { fs?: FSBackend }).fs;
 	if (!fs) throw Error('Dusk booted without a filesystem backend');
 	const vfs = installGuestVfs(manager, fs, persistent);
-	const jobs = installJobControl(manager);
+	const jobs = installJobControl(manager, fs, vfs);
 	installPythonStreaming(manager);
 	vfs.processState = jobs.state;
 	setProcessStateSource(jobs.state);
@@ -588,10 +651,27 @@ const bootstrap = async (): Promise<VibeKernel> => {
 	runtimeManager(manager).setBinaryRuntime('ssh', 'wasm');
 	registerGitCommand(manager);
 	registerProcessTools(manager);
+	// No eager command module load, registry IPC, or filesystem changes when
+	// disabled. Use the staged native program manifest for collision priority.
+	let userlandNames: ReadonlySet<string> = new Set();
+	if (nativeCoreutilsEnabled(location.search)) {
+		const { initializeUserland, userlandCommandFiles } = await import('../userland/registry');
+		let programs = {};
+		if (typeof __VIBEOS_NATIVE__ !== 'undefined' && __VIBEOS_NATIVE__ &&
+		    !(typeof __VIBEOS_EMBED__ !== 'undefined' && __VIBEOS_EMBED__)) {
+			const response = await fetch(assetUrl('/native/session/programs.json'), {cache:'no-cache'});
+			if (!response.ok || !(response.headers.get('content-type') ?? '').includes('json'))
+				throw Error('Coreutils native program manifest unavailable');
+			programs = await response.json();
+		}
+		initializeUserland(manager, fs, vfs);
+		userlandNames = await publishUserlandFiles(userlandCommandFiles(programs), manager, fs, vfs);
+	}
 	// dsh asks whether a command it has no adapter for is a streaming host
 	// binary of the process manager (registered now or later)
 	const binaries = manager as unknown as {
 		streamingHostBinaries: Map<string, unknown>;
+		isShellWrapper(name: string): boolean;
 		aliases: Map<string, { target: string }>;
 	};
 	extendGuestIpc(manager, (_pid, table) => {
@@ -600,20 +680,18 @@ const bootstrap = async (): Promise<VibeKernel> => {
 				const name = String(message['name']);
 				const cwd = String(message['cwd'] || KERNEL_HOME);
 				const env = (message['env'] ?? {}) as Record<string, string>;
-				const path = await executablePath(fs, manager, name, cwd, env);
-				if (!path) return send({value: null});
-				const script = await nodeScript(fs, manager, path, [], cwd, env);
-				if (script) return send({value: {path, command: script.command, args: script.args}});
-				const target = binaries.aliases.get(path)?.target ?? path;
-				if (binaries.streamingHostBinaries.has(target) || (nativeKernelFeaturesWanted() && ['/bin/node','/bin/python','/bin/python3'].includes(path))) return send({value: {path, command: path, args: []}});
-				send({value: null});
+				send({value: await resolveShellExecutable(fs, {
+					hasBinary: path => manager.hasBinary(path),
+					isShellWrapper: path => binaries.isShellWrapper(path),
+				}, name, cwd, env)});
 			})().catch(error => send({error: String(error.message || error)}));
 		};
 		table['vibe.commands.host'] = (message, send) => {
 			const name = String(message['name']);
 			const target = binaries.aliases.get('/bin/' + name)?.target ?? name;
-			send({ value: /^[A-Za-z0-9._+-]+$/.test(name) && binaries.streamingHostBinaries.has(target) });
+			send({ value: /^[A-Za-z0-9._+-]+$/.test(name) && (binaries.streamingHostBinaries.has(target) || userlandNames.has(name)) });
 		};
+		extendPublishedUserlandResolver(table, userlandNames, manager, vfs, normalizePath, _pid);
 	});
 	// env is a real host executable. It searches guest PATH, preserves
 	// argv and environment, and forwards byte streams and child status.
@@ -689,7 +767,7 @@ const bootstrap = async (): Promise<VibeKernel> => {
 		const original = manager.getBinarySource(command);
 		if (!original?.includes(dshMarker) || !original.includes('sleepCommand={name:"sleep",'))
 			throw Error('Dusk shell command ABI changed: ' + command);
-		const source = patchShellSource(original, command);
+		const source = patchUserlandShellResolver(patchShellSource(original, command), userlandNames);
 		manager.registerBinary(
 			command,
 			source.replace(

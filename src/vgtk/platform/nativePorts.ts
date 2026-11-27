@@ -198,6 +198,8 @@ export interface NativePortAdapter {
 	services: PlatformServices;
 	/** The actual desktop session launch environment, supplied by the page. */
 	desktopEnvironment?:Readonly<Record<string,string>>;
+	/** Mirrored catalog is visible to the panel process only. */
+	panelDataDirs?:string;
 	/** Actual page WM/desktop capability, not host DISPLAY or process guesses. */
 	cliDisplayAvailable?:boolean;
 	connectDBus(): Promise<DBusPeer>;
@@ -264,9 +266,10 @@ export class NativePortRuntime {
 			await existing.handle.launch(argv);
 			return;
 		}
-		// One environment rule for all native GUI processes, including the
-		// desktop boot services. CLI invocations instead retain io.env exactly.
-		const env=Object.freeze({...this.services.env,...this.adapter.desktopEnvironment,...this.sessionEnvironment,...environment});
+		// The panel's frozen process sees the mirrored desktop catalog.
+		// Do not inject its XDG search path into Appfinder or other services.
+		// CLI invocations retain io.env exactly.
+		const env=Object.freeze({...this.services.env,...this.adapter.desktopEnvironment,...this.sessionEnvironment,...environment,...(port.id==='panel'&&this.adapter.panelDataDirs?{XDG_DATA_DIRS:this.adapter.panelDataDirs}:{})});
 		let live = true;
 		const host: NativePortHost = {
 			setTitle:this.adapter.setTitle?async title=>{
@@ -471,7 +474,11 @@ export class NativePortRuntime {
 		const id=this.registry.program(argv[0]??''),port=id&&this.selected.get(id);
 		if(!port||this.registry.route(this.search,argv)!=='gui'){
 			if(!this.adapter.spawnGuest)throw Error('Guest session client launcher unavailable');
-			const pid=await this.adapter.spawnGuest(argv,options);
+			// A native session can still delegate to the WASM panel. Give
+			// that real process the same catalog as the normal shell path.
+			const guestOptions=basename(argv[0]??'')==='xfce4-panel'&&this.adapter.panelDataDirs
+				?{...options,env:{...options?.env,XDG_DATA_DIRS:this.adapter.panelDataDirs}}:options;
+			const pid=await this.adapter.spawnGuest(argv,guestOptions);
 			if(!Number.isSafeInteger(pid)||pid<=0)throw Error('Guest session client has no allocated PID');
 			return {kind:'guest',pid};
 		}

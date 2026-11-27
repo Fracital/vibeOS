@@ -39,7 +39,7 @@ const PROC_ROOT = FIXED + 1;
 const SYS_ROOT = FIXED + 2;
 
 // the entries of /proc/PID, by index (0 is the directory)
-const pidEntries = ['', 'stat', 'cmdline', 'comm', 'exe', 'status', 'loginuid', 'fd', 'mounts'];
+const pidEntries = ['', 'stat', 'cmdline', 'comm', 'exe', 'status', 'loginuid', 'fd', 'mounts', 'mountinfo', 'statm'];
 
 // statvfs () flags (Linux's ST_RDONLY, ST_NOSUID)
 const ST_RDONLY = 1, ST_NOSUID = 2;
@@ -110,6 +110,8 @@ export class ProcFs {
 	constructor(kernel, { bootTime = Date.now() - performance.now(), uname, display = null, hostProcesses = null, pageProcesses = [], blockSnapshot = null } = {}) {
 		this.kernel = kernel;
 		this.bootTime = bootTime;
+		this.uptimeStart = Math.max(0,Date.now()-bootTime);
+		this.uptimeClock = performance.now();
 		this.uname = uname;
 		this.display = display;
 		this.hostProcesses = hostProcesses;
@@ -132,6 +134,9 @@ export class ProcFs {
 		// used (the cpu line of /proc/stat counts both, as Linux does)
 		this.cpuSeen = new Map();
 		this.cpuEnded = 0;
+		this.cpuObserved = false;
+		this.mountIds = new Map();
+		this.nextMountId = 1;
 		this.build();
 	}
 
@@ -143,6 +148,7 @@ export class ProcFs {
 		if(proc.cpu && !proc.exited) {
 			try {
 				us = Math.max(us,(proc.cpuOffset??0)+Number(Atomics.load(proc.cpu, 0)));
+				this.cpuObserved = true;
 			} catch (err) {
 				// a memory that is gone with its worker: the last figure
 			}
@@ -220,6 +226,7 @@ export class ProcFs {
 		// no swap: the header and no device, as Linux prints it
 		file(PROC_ROOT, 'swaps', ()=>'Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n');
 		file(PROC_ROOT, 'mounts', ()=>this.mountsText());
+		file(PROC_ROOT, 'filesystems', ()=>this.filesystemsText());
 		file(PROC_ROOT,'partitions',()=>this.blockSnapshot()?.partitions||'major minor  #blocks  name\n\n');
 		this.blockRoot=dir(SYS_ROOT,'block');
 		const sys = {
@@ -254,9 +261,27 @@ export class ProcFs {
 	// ---- file contents ----
 
 	uptimeText() {
-		const up = Math.max(0, (Date.now() - this.bootTime) / 1000);
+		const up = Math.max(0,this.uptimeStart+performance.now()-this.uptimeClock)/1000;
 		// the idle time of all cores is not something a page can know
 		return `${up.toFixed(2)} 0.00\n`;
+	}
+
+	// Measured WASM linear memory, not resident host RAM. Deduplicate
+	// memories shared by threads; a missing maximum is not a zero limit.
+	wasmHeapTotals() {
+		const memories=new Map();
+		for(const proc of this.kernel.procs.values()) {
+			if(proc.exited||proc.placeholder||!proc.inbox?.memory)continue;
+			try {
+				const mem=proc.inbox.memory, allocated=mem.buffer.byteLength;
+				const limit=Number.isFinite(proc.heapMax)&&proc.heapMax>=allocated?proc.heapMax:null;
+				const prev=memories.get(mem);
+				memories.set(mem,{allocated,limit:prev?.limit??limit});
+			} catch {}
+		}
+		const records=[...memories.values()];
+		return {allocated:records.reduce((a,m)=>a+m.allocated,0),
+			limit:records.length&&records.every(m=>m.limit!==null)?records.reduce((a,m)=>a+m.limit,0):null};
 	}
 
 	meminfoText() {
@@ -292,6 +317,9 @@ export class ProcFs {
 			lines.push(`MemTotal:       ${kb(total)}`, `MemFree:        ${kb(free)}`, `MemAvailable:   ${kb(free)}`);
 		}
 		lines.push('Buffers:        0 kB', 'Cached:         0 kB', 'SwapTotal:      0 kB', 'SwapFree:       0 kB');
+		const measured=this.wasmHeapTotals();
+		lines.push('VibeosWasmHeapAllocated: '+kb(measured.allocated));
+		if(measured.limit!==null)lines.push('VibeosWasmHeapLimit: '+kb(measured.limit));
 		return lines.join('\n') + '\n';
 	}
 
@@ -312,6 +340,51 @@ export class ProcFs {
 		return lines.join('\n') + '\n' + (this.blockSnapshot()?.mounts||'');
 	}
 
+	// The native session has one mount namespace. The mount table is the
+	// same registry as /proc/mounts; stable guest mount IDs are independent
+	// of physical device IDs. Linux's optional propagation fields are absent.
+	mountRecords() {
+		const escape=s=>s.replace(/[\\ \t\n]/g,c=>'\\'+c.charCodeAt(0).toString(8).padStart(3,'0'));
+		const shared=this.kernel.fs?.mounts?.()??[];
+		const snapshot=this.blockSnapshot()??{};
+		const rows=[{source:'rootfs',path:'/',type:'rootfs',opts:'rw',ino:null}];
+		for(const [path,ino] of shared) {
+			const type=path==='/dev'?'devtmpfs':path===shared[0]?.[0]?'vkfs':'tmpfs';
+			rows.push({source:type,path,type,opts:'rw,nosuid,nodev',ino:type==='devtmpfs'?null:ino});
+		}
+		rows.push({source:'proc',path:'/proc',type:'proc',opts:'rw,nosuid,nodev,noexec,relatime',ino:PROC_ROOT},
+			{source:'sysfs',path:'/sys',type:'sysfs',opts:'ro,nosuid,nodev,noexec,relatime',ino:SYS_ROOT},
+			{source:'devpts',path:'/dev/pts',type:'devpts',opts:'rw,nosuid,noexec,relatime,mode=620',ino:null});
+		const unescape=s=>s.replace(/\\([0-7]{3})/g,(_,n)=>String.fromCharCode(parseInt(n,8)));
+		for(const line of (snapshot.mounts??'').split('\n').filter(Boolean)) {
+			const [source,target,type,opts]=line.split(/\s+/);
+			if(!source||!target||!type||!opts)continue;
+			const device=snapshot.devices?.find(d=>d.path===unescape(source));
+			if(!device)continue;
+			rows.push({source:unescape(source),path:unescape(target),type,opts,ino:null,device:device.major+':'+device.minor});
+		}
+		for(const row of rows) {
+			const key=JSON.stringify([row.path,row.source,row.type]);
+			if(!this.mountIds.has(key))this.mountIds.set(key,this.nextMountId++);
+			row.id=this.mountIds.get(key); row.escaped=escape(row.path);
+			row.device??='0:'+row.id;
+		}
+		const live=new Set(rows.map(r=>JSON.stringify([r.path,r.source,r.type])));
+		for(const key of this.mountIds.keys())if(!live.has(key))this.mountIds.delete(key);
+		for(const row of rows) {
+			const parent=rows.filter(r=>r!==row&&(r.path==='/'||row.path.startsWith(r.path+'/'))).sort((a,b)=>b.path.length-a.path.length)[0];
+			row.parent=parent?.id??row.id;
+			row.line=row.id+' '+row.parent+' '+row.device+' / '+row.escaped+' '+row.opts+' - '+row.type+' '+escape(row.source)+' '+row.opts;
+		}
+		return rows;
+	}
+	mountinfoText() { return this.mountRecords().map(r=>r.line).join('\n')+'\n'; }
+	filesystemsText() {
+		const types=new Map([['rootfs',true],['vkfs',true],['tmpfs',true],['proc',true],['sysfs',true],['devpts',true],['devtmpfs',true]]);
+		for(const r of this.mountRecords())if(!types.has(r.type))types.set(r.type,false);
+		return [...types].map(([type,nodev])=>(nodev?'nodev\t':'\t')+type).join('\n')+'\n';
+	}
+
 	// statvfs () of the mount whose root is INO: null to leave the answer
 	// to the process (Emscripten's defaults)
 	statfs(ino) {
@@ -324,7 +397,7 @@ export class ProcFs {
 		if(ino >= FIXED)return reply(0, 0, 0, ST_NOSUID | (ino === SYS_ROOT ? ST_RDONLY : 0));
 		const fs = this.kernel.fs;
 		const shared = fs && typeof fs.mounts === 'function' ? fs.mounts() : [];
-		const own = typeof fs.quota === 'number' && typeof fs.used === 'number';
+		const own = typeof fs?.quota === 'number' && typeof fs.used === 'number';
 		if(shared.length && ino === shared[0][1]) {
 			// the home: what the browser grants the origin (it holds the
 			// store, the Origin Private File System or IndexedDB), within
@@ -490,6 +563,13 @@ export class ProcFs {
 		}
 		case 'mounts':
 			return this.mountsText();
+		case 'mountinfo':
+			return this.mountinfoText();
+		case 'statm': {
+			const a=this.accountingOf(info);
+			if(a.rss==null||a.vsize==null)fail(ENOENT);
+			return Math.ceil(a.vsize/65536)+' '+Math.floor(a.rss/65536)+' 0 0 0 0 0\n';
+		}
 		case 'loginuid':
 			return `${uid}`;
 		default:
@@ -535,17 +615,35 @@ export class ProcFs {
 		try { this.readPage('stat',path,caller); } catch { return false; }
 		if(field==null||field==='')return true;
 		if(path.startsWith('/proc/self/'))path='/proc/'+caller+path.slice('/proc/self'.length);
+		if(path==='/proc/cpuinfo')return ['model name','processor','cpu cores'].includes(field);
 		if(path==='/proc/uptime')return field==='uptime'||field==='1';
-		if(path==='/proc/meminfo'||path==='/proc/loadavg')return false;
-		if(path==='/proc/stat')return field==='btime';
+		if(path==='/proc/meminfo')return field==='VibeosWasmHeapAllocated'||(field==='VibeosWasmHeapLimit'&&this.wasmHeapTotals().limit!==null)||field==='SwapTotal'||field==='SwapFree';
+		if(path==='/proc/loadavg')return false;
+		if(path==='/proc/stat')return field==='btime'||(field==='vibeos_wasm_busy_ticks'&&this.cpuObserved);
+		if(path==='/proc/filesystems')return field==='types';
+		if(/^\/proc\/\d+\/mountinfo$/.test(path)){
+			if(field==='mounts')return true;
+			const m=/^statvfs:(.*):(blocks|frsize|bfree|bavail)$/.exec(field);
+			if(!m)return false;
+			const row=this.mountRecords().find(r=>r.escaped===m[1]);
+			return row?.ino!=null&&Number.isFinite(this.statfs(row.ino)?.[m[2]]);
+		}
 		const identity=/^\/proc\/(\d+)\/(cmdline|exe|comm|mounts)$/.exec(path);
 		if(identity)return true;
-		const match=/^\/proc\/(\d+)\/(stat|status)$/.exec(path);
+		const match=/^\/proc\/(\d+)\/(stat|status|statm)$/.exec(path);
 		if(match){
 			const info=this.processes().get(Number(match[1]));
 			if(!info)return false;
 			if(field==='State'||field==='state'||field==='3')return !!info.proc?.stopped||info.state==='T';
 			const a=this.accountingOf(info);
+			if(match[2]==='statm')return (field==='wasm_heap_pages'||field==='wasm_heap_limit_pages')&&a.rss!=null&&a.vsize!=null;
+			if(match[2]==='stat'){
+				if(field==='physical_rss')return false;
+				// Aliases identify the existing byte/page quantities in
+				// stat. RSS is in WASM pages, vsize in bytes.
+				if(field==='wasm_heap_pages')return a.rss!=null;
+				if(field==='wasm_heap_limit_bytes')return a.vsize!=null;
+			}
 			if(match[2]==='status'){
 				if(field==='Threads')return a.num_threads!=null;
 				if(field==='VmSize'||field==='VmRSS')return a.vsize!=null;
@@ -581,10 +679,12 @@ export class ProcFs {
 		const info = this.processes().get(pid);
 		if(info == null || index >= pidEntries.length)fail(ENOENT);
 		const entry = pidEntries[index];
+		const hasStatm=()=>this.accountingOf(info).rss!=null;
+		if(entry==='statm'&&!hasStatm())fail(ENOENT);
 		if(entry === '' || entry === 'fd') {
 			return {
 				ino, kind: 'dir', mtime: info.start,
-				entries: entry === '' ? ()=>pidEntries.map((name, i)=>[name, PIDS + pid * 16 + i]).filter(([name])=>name && (name !== 'exe' || info.exe)) : ()=>[]
+				entries: entry === '' ? ()=>pidEntries.map((name, i)=>[name, PIDS + pid * 16 + i]).filter(([name])=>name && (name !== 'exe' || info.exe) && (name !== 'statm' || hasStatm())) : ()=>[]
 			};
 		}
 		if(entry === 'exe') {

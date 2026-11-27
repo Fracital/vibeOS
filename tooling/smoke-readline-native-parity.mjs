@@ -1,0 +1,73 @@
+// Compare the real native terminal window with the frozen site, not replayed
+// xterm cells. Run one candidate/reference pair per reserved browser slot.
+import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {createReadStream,statSync,existsSync,writeFileSync,mkdirSync} from 'node:fs';
+import {resolve,extname} from 'node:path';
+import {once} from 'node:events';
+import {createHash} from 'node:crypto';
+import {launchBrowser,openPage,decodePng,pause} from './cdp-browser.mjs';
+import {startFirefox} from './xfwm-firefox-bidi.mjs';
+
+const roots=[resolve(process.argv[2]||'dist'),resolve(process.argv[3]||'.parity/ref-aefc3ef')];
+const browserName=process.argv[4]||'chrome',scale=Number(process.env.SCALE||1),port=Number(process.env.DEBUG_PORT||9834);
+assert.ok(port!==9357&&port!==4321);
+const out=resolve(process.env.VIBEOS_TERMINAL_SMOKE_OUT||'.parity/readline-native');mkdirSync(out,{recursive:true});
+const serve=async root=>{
+ const server=createServer((req,res)=>{
+  let file=resolve(root,'.'+decodeURIComponent(new URL(req.url,'http://localhost').pathname));
+  if(!file.startsWith(root+'/')&&file!==root){res.writeHead(403).end();return;}
+  if(existsSync(file)&&statSync(file).isDirectory())file+='/index.html';
+  if(!existsSync(file)){res.writeHead(404).end();return;}
+  const types={'.html':'text/html','.js':'text/javascript','.mjs':'text/javascript','.json':'application/json','.wasm':'application/wasm','.css':'text/css','.svg':'image/svg+xml','.png':'image/png','.woff2':'font/woff2'};
+  res.writeHead(200,{'Cross-Origin-Opener-Policy':'same-origin','Cross-Origin-Embedder-Policy':'require-corp','Content-Type':types[extname(file)]||'application/octet-stream'});createReadStream(file).pipe(res);
+ });server.listen(0,'127.0.0.1');await once(server,'listening');return server;
+};
+const servers=await Promise.all(roots.map(serve));let browser,tab,ff;
+const hash=b=>createHash('sha256').update(b).digest('hex');
+const wait=async(expr,label,ms=45000)=>{const end=Date.now()+ms;let last;while(Date.now()<end){try{last=await tab.eval(expr);if(last)return last;}catch(e){last=String(e);}await pause(100);}throw Error(label+': '+JSON.stringify(last));};
+const frame='document.querySelector("iframe.vo-native-session-frame")?.contentWindow';
+const session=body=>tab.eval(`(async()=>{const w=${frame},s=w?.vibeosSession;if(!s)return null;${body}})()`);
+const transcript=`(()=>{const k=(${frame})?.vibeosSession?.kernel;if(!k)return null;const p=[...k.ptys.values()].at(-1);return p?k.transcriptText(p.transcript):null;})()`;
+const key=async(name,mods=0)=>{await tab.key(name,mods);await pause(35);};
+const type=async(s)=>{for(const c of s)await key(c);};
+const get=()=>tab.eval(transcript);
+const waitOutput=async (mark,offset=0)=>wait(`((${transcript})?.output||'').slice(${offset}).includes(${JSON.stringify(mark)})`,mark,12000);
+const enter=async s=>{await type(s);await key('Enter');await pause(350);};
+const image=async path=>{const b=ff?Buffer.from((await ff.send('browsingContext.captureScreenshot',{context:ff.context})).data,'base64'):await tab.screenshot();writeFileSync(path,b);return decodePng(b);};
+const crop=(png,r)=>{const x=Math.round(r.x*scale),y=Math.round(r.y*scale),w=Math.round(r.w*scale),h=Math.round(r.h*scale);assert.ok(x>=0&&y>=0&&x+w<=png.width&&y+h<=png.height,'terminal within viewport');const b=Buffer.alloc(w*h*4);for(let row=0;row<h;row++)png.data.copy(b,row*w*4,((y+row)*png.width+x)*4,((y+row)*png.width+x+w)*4);return {w,h,bytes:b,sha256:hash(b)};};
+const run=async(i)=>{
+ const label=i?'reference':'candidate',started=Date.now(),url='http://127.0.0.1:'+servers[i].address().port;
+ await tab.goto(url);await wait('document.querySelector("#vibeos-root")?.dataset.nativeShell === "native" && !document.getElementById("vo-loader")',label+' native shell',180000);
+ await tab.eval('document.querySelector(".vo-welcome .vo-welcome-button.vo-welcome-primary")?.click()');
+ await wait(`!!(${frame})?.vibeosSession?.kernel`,label+' session');const loadMs=Date.now()-started;
+ const desktop=await wait(`(async()=>{const c=document.querySelector('canvas[data-gtk-shell="desktop"]');if(!c)return null;const o=document.createElement('canvas');o.width=c.width;o.height=c.height;const ctx=o.getContext('2d');if(c.vibeosSnapshot){const b=await c.vibeosSnapshot(c.width,c.height);if(!b)return null;ctx.drawImage(b,0,0);b.close();}else ctx.drawImage(c,0,0);return {w:o.width,h:o.height,sha256:Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',ctx.getImageData(0,0,o.width,o.height).data))).map(x=>x.toString(16).padStart(2,'0')).join('')};})()`,label+' desktop');
+ const title='Readline parity';const proc=await session(`await s.ready;return s.spawn(${JSON.stringify(['xfce4-terminal','--disable-server','--title='+title,'--geometry=80x24+80+100','--hold','--execute','/bin/dsh'])});`);assert.ok(proc?.pid>0,label+' native terminal spawned');
+ const selector=await wait(`(()=>{const s=window.vibeosGtkWm.sessions().find(x=>x.appId==='native-session');const w=s?.windows.find(x=>x.appId==='native-terminal'&&x.title===${JSON.stringify(title)});if(!w)return null;const sel='.vo-window[data-gtk-surface="'+w.id+'"]';return document.querySelector(sel)?.querySelector('canvas')?sel:null;})()`,label+' terminal');
+ const rect=()=>tab.eval(`(()=>{const el=document.querySelector(${JSON.stringify(selector)}),r=el.getBoundingClientRect(),h=el.querySelector('.vo-gtk-holder').getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height,fx:h.x+h.width/2,fy:h.y+h.height/2};})()`);
+ const focus=async()=>{if(ff)await ff.focusContent();const r=await rect();await tab.click(r.fx,r.fy);await pause(200);};
+ const capture=async name=>{await tab.click(1250,760);await tab.move(5,5);await pause(350);const r=await rect();const b=crop(await image(out+'/'+label+'-'+name+'.png'),r);return b;};
+ await waitOutput('$ ');await focus();
+ await enter('echo alpha');await enter('echo beta alpha');await enter('echo gamma');
+ const seeded=await get();assert.ok(seeded.output.includes('gamma'),label+' seeded command');
+ const common=await capture('common');await focus();
+ const start=(await get()).output.length;await key('r',2);await type('alpha');await pause(300);
+ const searchText=(await get()).output.slice(start);const search=await capture('search');await focus();
+ await key('r',2);await key('Enter');await pause(450);const accepted=(await get()).output.slice(start);
+ if(!i){assert.ok(searchText.includes('(reverse-i-search)'), 'candidate search prompt');assert.match(accepted,/\r?\nalpha\r?\n/,'candidate repeated search executes oldest match');}
+ const after=await capture('accepted');const processes=await session('return s.processes();');
+ const info={label,loadMs,desktop,searchText,accepted,processes};writeFileSync(out+'/'+label+'.json',JSON.stringify(info,null,2));console.log('LOAD',label,loadMs,'ms');return {info,common,search,after};
+};
+try{
+ if(browserName==='firefox'){
+  assert.equal(process.env.VIBEOS_FIREFOX_HEADED,'1');ff=await startFirefox({port,width:1280,height:800});await ff.send('browsingContext.setViewport',{context:ff.context,viewport:{width:1280,height:800},devicePixelRatio:scale});
+  tab={eval:ff.evaluate,key:ff.key,move:ff.move,click:async(x,y)=>{await ff.move(x,y);await ff.press();await ff.release();},goto:url=>ff.send('browsingContext.navigate',{context:ff.context,url,wait:'complete'})};
+ }else{
+  browser=await launchBrowser(port,'readline-native-pair');tab=await openPage(browser.endpoint);await tab.send('Emulation.setDeviceMetricsOverride',{width:1280,height:800,deviceScaleFactor:scale,mobile:false});
+  tab.move=(x,y)=>tab.mouse('mouseMoved',x,y);tab.key=async(name,mods)=>{const code=name==='Enter'?'Enter':name===' '?'Space':'Key'+name.toUpperCase();const n=name==='Enter'?13:name===' '?32:name.toUpperCase().charCodeAt(0);await tab.send('Input.dispatchKeyEvent',{type:'keyDown',key:name,code,windowsVirtualKeyCode:n,nativeVirtualKeyCode:n,modifiers:mods,...(name.length===1&&!mods?{text:name,unmodifiedText:name}:{})});await tab.send('Input.dispatchKeyEvent',{type:'keyUp',key:name,code,windowsVirtualKeyCode:n,nativeVirtualKeyCode:n,modifiers:mods});};
+ }
+ const a=await run(0),b=await run(1),comp={browser:browserName,scale,desktopExact:JSON.stringify(a.info.desktop)===JSON.stringify(b.info.desktop),loadMs:[a.info.loadMs,b.info.loadMs],cases:{}};
+ for(const name of ['common','search','after']){const x=a[name],y=b[name];let count=null;if(x.w===y.w&&x.h===y.h){count=0;for(let i=0;i<x.bytes.length;i+=4)if(x.bytes.readUInt32BE(i)!==y.bytes.readUInt32BE(i))count++;}comp.cases[name]={candidate:{w:x.w,h:x.h,sha256:x.sha256},reference:{w:y.w,h:y.h,sha256:y.sha256},differingPixels:count,exact:count===0};}
+ writeFileSync(out+'/comparison.json',JSON.stringify(comp,null,2));console.log('PAIR',JSON.stringify(comp));if(!comp.desktopExact||Object.values(comp.cases).some(c=>!c.exact))process.exitCode=1;
+}catch(e){console.error(e);try{console.log('PTY',JSON.stringify(await get()));await image(out+'/failure.png');}catch{}process.exitCode=1;}
+finally{await tab?.close?.();await browser?.close();await ff?.stop();for(const server of servers){server.closeAllConnections();server.close();}}

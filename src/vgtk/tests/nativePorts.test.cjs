@@ -558,3 +558,27 @@ test('boot process capability belongs only to registered session and explicit ma
 	assert.equal(runtime.ready('session'),true);
 	await runtime.dispose();
 });
+
+test('panel catalog environment is scoped to native panel and delegated WASM panel, not Appfinder',async()=>{
+	const dirs='/home/user/.local/share/vibeos:/usr/local/share:/usr/share';
+	for(const enabled of [false,true]){
+		const seen=[],spawned=[];let launch;
+		const env={XDG_DATA_DIRS:'/usr/share',HOME:'/home/user'};
+		const {runtime,adapter}=fixture([
+			descriptor('session',async host=>{launch=host.launchSessionClient;return {dispose(){}};}),
+			descriptor('panel',(_host,ctx)=>{seen.push(['panel',ctx.env.XDG_DATA_DIRS,ctx.services.env.XDG_DATA_DIRS]);return {dispose(){}};},{replaces:['xfce4-panel']}),
+			descriptor('appfinder',(_host,ctx)=>{seen.push(['appfinder',ctx.env.XDG_DATA_DIRS,ctx.services.env.XDG_DATA_DIRS]);return {dispose(){}};},{startup:'on-demand'}),
+		], '?native-session=1&native-appfinder=1&native-panel='+Number(enabled),env);
+		adapter.panelDataDirs=dirs;
+		adapter.spawnGuest=async(argv,options)=>{spawned.push([argv,options.env]);return 91;};
+		await runtime.startService('session');
+		const client=await launch(['/usr/bin/xfce4-panel'],{env:{LANG:'C'}});
+		if(enabled){assert.equal(client.kind,'native');await client.ready;}
+		else{assert.equal(client.kind,'guest');assert.deepEqual(spawned,[ [['/usr/bin/xfce4-panel'],{...env,LANG:'C',XDG_DATA_DIRS:dirs}] ]);}
+		await runtime.startBoot();
+		await runtime.launch(['appfinder']);
+		assert.deepEqual(seen,enabled?[['panel',dirs,dirs],['appfinder','/usr/share','/usr/share']]:[['appfinder','/usr/share','/usr/share']]);
+		assert.equal(env.XDG_DATA_DIRS,'/usr/share');
+		await runtime.dispose();
+	}
+});

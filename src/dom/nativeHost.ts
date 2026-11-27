@@ -1,3 +1,4 @@
+import { shellExitStatus } from './waitStatus';
 import { nativeKernelFeaturesWanted } from './nativeKernelFeatures';
 import {launchPreferredApplication} from './nativeLaunchRouting';
 import { bindBlockLease, blockSnapshot, installSessionBlockRegistry, sessionSystemBusContext, type BlockDevice, type SessionBlockRegistry, type SessionSystemBusProviders } from './nativeBlock';
@@ -56,6 +57,10 @@ const SIGKILL = 9;
 // the programs of the session that are not commands: services the session
 // starts itself, and its BusyBox
 const notCommands = new Set(['busybox', 'xfconfd', 'xfce4-notifyd']);
+// Explicit applet publication: keep all existing host shell adapters and
+// userland replacements, and preserve BusyBox's argv[0] dispatch.
+const busyboxLaunchers = ['/bin/busybox', '/bin/stty'] as const;
+const nativeCommandPrograms = new Map<string, string>();
 // shell variables and session settings a native program must not inherit
 // from dsh: the session sets its own
 const privateEnv =
@@ -355,7 +360,7 @@ const startBridge = async (proc: NativeProc, init: NativeInit): Promise<void> =>
 	const kernel = vibe ?? (await getKernel());
 	const manager = kernel.manager;
 	const name = (proc.hostPath ?? proc.name).split('/').pop() || proc.name;
-	let command = '/bin/' + name;
+	let command = proc.hostPath && manager.hasBinary(proc.hostPath) ? proc.hostPath : '/bin/' + name;
 	let args = init.argv.slice(1);
 	let cwd = init.cwd || KERNEL_HOME;
 	try {
@@ -647,12 +652,16 @@ const nativeEnv = (env: Record<string, string>, cwd: string): Record<string, str
 };
 
 const nativeCommand =
-	(kernel: VibeKernel, name: string) =>
+	(kernel: VibeKernel, name: string, program = name) =>
 	({ args, cwd, env, stdin, stdout, stderr, pid, callerPid, argv0 }: {
 		args: string[]; cwd: string; env: Record<string, string>; stdin: ReadableStream<Uint8Array>;
 		stdout(chunk: Uint8Array): Promise<void>; stderr(chunk: Uint8Array): Promise<void>;
 		pid?: number; callerPid?: number; argv0?: string;
 	}) => {
+		// jobControl exposes this intent only during manager.spawn(). Capture it
+		// synchronously in the host binary callback, before starting or awaiting
+		// the session; redirected/pipelined commands must still use pipes.
+		const toTerminal = callerPid !== undefined && kernel.jobs.startsToTerminal(callerPid);
 		const abort = new AbortController();
 		const exit = (async (): Promise<number> => {
 			let child: import('./nativeSession').GuestStream | import('./nativeSession').GuestPty | undefined;
@@ -661,8 +670,8 @@ const nativeCommand =
 			try {
 				const session = await startNativeSession();
 				if (abort.signal.aborted) return 128 + SIGKILL;
-				const options = { executable: name, fixedPid: pid, callerPid, cwd, env: nativeEnv(env, cwd), signal: abort.signal };
-				const shell = callerPid && kernel.jobs.startsToTerminal(callerPid)
+				const options = { executable: program, fixedPid: pid, callerPid, cwd, env: nativeEnv(env, cwd), signal: abort.signal };
+				const shell = toTerminal
 					? [...bridges.values()].find(b => b.duskPid === callerPid && b.pty && !b.nativeEnded) : undefined;
 				if (shell) {
 					const size = await winsize(shell.proc, shell.pty);
@@ -713,7 +722,7 @@ const nativeCommand =
 				};
 				const drains = 'readError' in job ? [drain(() => job.read(), stdout), drain(() => job.readError(), stderr)] : [];
 				const [status] = await Promise.all([job.wait(), ...drains]);
-				return status & 127 ? 128 + (status & 127) : (status >>> 8) & 255;
+				return shellExitStatus(status);
 			} catch (error) {
 				if (abort.signal.aborted) return 128 + SIGKILL;
 				await stderr(encoder.encode(name + ': ' + errorText(error) + '\n'));
@@ -822,23 +831,20 @@ export const installNativeCommands = (kernel: VibeKernel): Promise<void> => {
 			if (!port || !session || !kernel.manager.getProcessRecord(callerPid)) return undefined;
 			const name = command.split('/').pop() || command;
 			const native = nativeCommands.has(name) && (command === name || command === '/bin/'+name || command === '/usr/bin/'+name);
-			const kind = native ? 'native' : session.programKind(command);
+			const manager = kernel.manager as unknown as {
+				hasBinary(command:string):boolean; resolveAlias(command:string,args:string[]):{cmd:string};
+				hostBinaries:Map<string,unknown>; streamingHostBinaries:Map<string,unknown>;
+			};
+			const target = manager.resolveAlias(command,args).cmd;
+			const registered = manager.hasBinary(command);
+			const kind = native ? 'native' : registered ? 'host' : session.programKind(command);
 			if (!kind) return undefined;
-			// Streaming host binaries receive the same foreground fd transport.
-			// Non-streaming callbacks have no live I/O contract.
-			if (kind === 'host') {
-				const manager = kernel.manager as unknown as {
-					resolveAlias(command:string,args:string[]):{cmd:string};
-					hostBinaries:Map<string,unknown>;streamingHostBinaries:Map<string,unknown>;
-				};
-				const target=manager.resolveAlias(command,[]).cmd;
-				if (manager.hostBinaries.has(target) && !manager.streamingHostBinaries.has(target)) return undefined;
-			}
+			if (kind === 'host' && manager.hostBinaries.has(target) && !manager.streamingHostBinaries.has(target)) return undefined;
 			const cwd=options.cwd ?? KERNEL_HOME;
 			return port.run(session.pty.spawn.bind(session.pty), [command,...args], {
-				executable:native?name:command, callerPid, cwd,
+				executable:native?(nativeCommandPrograms.get(name) ?? name):kind==='host'&&registered?'vibeos-host':command, callerPid, cwd,
 				env:kind==='native'?nativeEnv(options.env??{},cwd):options.env,
-			}, job=>onStart(job.pid,job.signal.bind(job)));
+			}, job=>onStart(job.pid,job.signal.bind(job))).then(shellExitStatus);
 		});
 		let table: Record<string, { alias?: string }>;
 		try {
@@ -894,6 +900,23 @@ export const installNativeCommands = (kernel: VibeKernel): Promise<void> => {
 			manager.registerAlias('/bin/' + name, name);
 			nativeCommands.add(name);
 		}
+		if (table.busybox) {
+			const { readNativeLaunchers } = await import('./nativeApplications');
+			const descriptors = await readNativeLaunchers(assetUrl(nativeSessionBase), busyboxLaunchers);
+			const registry = manager as typeof manager & { registerNativeDescriptor(path: string, source: string): void };
+			for (const [path, descriptor] of descriptors) {
+				const name = path.slice('/bin/'.length);
+				// Opt-in coreutils stty already owns its aliases; do not
+				// replace it or any genuine registered command.
+				if (manager.hasBinary(path) || manager.hasBinary('/usr/bin/' + name) || manager.hasBinary(name)) continue;
+				manager.registerStreamingHostBinary(name, nativeCommand(kernel, name, 'busybox'));
+				runtimeManager(manager).setBinaryRuntime(name, 'wasm');
+				manager.registerAlias(path, name);
+				registry.registerNativeDescriptor(path, descriptor);
+				nativeCommands.add(name);
+				nativeCommandPrograms.set(name, 'busybox');
+			}
+		}
 		for (const name of ['xfce-open', 'exo-open'])
 			if (!manager.hasBinary(name) && !manager.hasBinary('/bin/' + name)) registerStreaming(manager, name, openCommand(kernel, name));
 		setForeignProcessSource({
@@ -920,7 +943,7 @@ export const installNativeCommands = (kernel: VibeKernel): Promise<void> => {
 const hostCommandNames = (kernel: VibeKernel): string[] => {
 	const names = new Set<string>();
 	for (const entry of kernel.manager.listBinaries()) {
-		const name = entry.startsWith('/bin/') ? entry.slice(5) : entry.includes('/') ? '' : entry;
+		const name = entry.startsWith('/usr/bin/') ? entry.slice(9) : entry.startsWith('/bin/') ? entry.slice(5) : entry.includes('/') ? '' : entry;
 		if (name && !nativeCommands.has(name) && /^[A-Za-z0-9._+-]+$/.test(name)) names.add(name);
 	}
 	return [...names].sort();

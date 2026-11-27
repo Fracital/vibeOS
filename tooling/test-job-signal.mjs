@@ -9,9 +9,11 @@ const load=async(name,replacements={})=>{
 	return 'data:text/javascript;base64,'+Buffer.from(js).toString('base64');
 };
 const signals=await load('processSignalDisposition');
+const transport=await load('terminalPty');
+const completion='data:text/javascript;base64,'+Buffer.from('export const completeShell=()=>{throw Error(\'unexpected completion\')}').toString('base64');
 const ipc='data:text/javascript;base64,'+Buffer.from('export const extendGuestIpc=(m,f)=>m.extensions.push(f)').toString('base64');
 const {registerProcessSignal}=await import(signals);
-const {installJobControl}=await import(await load('jobControl',{'\'./processSignalDisposition\'':JSON.stringify(signals),'\'./guestVfs\'':JSON.stringify(ipc),'\'../../wasm/xfce/session-wasm/www/kernel-tty.mjs\'':JSON.stringify(new URL('../wasm/xfce/session-wasm/www/kernel-tty.mjs',import.meta.url).href)}));
+const {installJobControl}=await import(await load('jobControl',{'\'./processSignalDisposition\'':JSON.stringify(signals),'\'./terminalPty\'':JSON.stringify(transport),'\'./shellCompletion\'':JSON.stringify(completion),'\'./guestVfs\'':JSON.stringify(ipc),'\'../../wasm/xfce/session-wasm/www/kernel-tty.mjs\'':JSON.stringify(new URL('../wasm/xfce/session-wasm/www/kernel-tty.mjs',import.meta.url).href)}));
 test('registered stop handlers win over default, SIGSTOP cannot be caught, CONT resumes before handler',()=>{
 	const record={pid:42,ppid:0,pgid:42,argv0:'worker',execPath:'/bin/worker',argv:['worker'],handle:{kill(){assert.fail('unexpected kill')}},signalListeners:new Set(),stdinBuffer:[]};
 	const m={processes:new Map([[42,record]]),dispatchByPid:new Map(),extensions:[],buildSpawnFuncs:()=>({}),engineFactory:()=>Promise.resolve({})};

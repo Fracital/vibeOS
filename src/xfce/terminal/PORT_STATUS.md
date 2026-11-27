@@ -772,3 +772,175 @@ screenshots, all failed attempts, comparator, matrix and trace,
 Recheck JSON exactly matches matrix report (red gate). Both private
 scratch trees deleted at lil xan's direction after preserving evidence.
 No shared source modifications, no push. Native terminal default-off.
+
+## 2026-11-26 17:36Z: native WM geometry, VTE adjustment, GtkScrollable
+
+Owner 03006758 + merged green shared 45c7398d (6bb73ab8),
+then owner 88279232 (VTE logical scrollbar adjustment and view binding).
+Private composition applied fa82d4a9, bdcfe79e, 705c6428, retaining
+window identity/position contracts, and raw Pango API 7af4b65 for the
+diagnostic renderer only. No reference changes. Strict TS/Astro pass,
+53/53 owner tests (including ring-trim/resize/disposal adjustment test).
+
+First-map with frozen measured native hints as diagnostic input only:
+all four cells client 813x483, frame 813x513 at (234,169), initial
+PTY 79x24 and title "Terminal -". Real title recaptured. Supported
+lifecycle 4/4. No temporary minimum-size workaround. Resize candidate
+903x540, frame903x570, PTY88x27 all four. Old F1 reference resize
+883x521 / PTY86x26 remains a different-size union diagnostic.
+
+a0d11f1b privately applied: actual themed provisional GTK requisitions,
+without captured dimensions, derive vbox291x71, toplevel343x160,
+CSD52x89, initial grid27x2, terminal req272x40, base73x122, inc10x19,
+min113x141 and default request821x489. All four map exactly as above.
+Theme gadget requisition must be queried before the parent measurement;
+live percentage sizes must not become intrinsic pre-map requests.
+Both incorrect provisional attempts retained. Dynamic and diagnostic
+geometry matrices have identical RGBA counts. No captured constants in
+the owner branch.
+
+e5ff1a9a private placement diagnostic: actual scrollbar consumes 15px,
+VTE798x458; all four supported lifecycles pass, initial geometry exact.
+C2 first attempt did not launch from the normal menu click; the single
+approved fresh retry passed. No simulated spawn, focus or terminal
+output. Latest full unmasked equal-size client/frame differences:
+
+| State | C1 client/frame | C2 client/frame | F1 client/frame | F2 client/frame |
+| --- | ---: | ---: | ---: | ---: |
+| prompt | 1399/1399 | 4892/4892 | 1398/1398 | 4891/4891 |
+| typed | 2490/2490 | 8331/8331 | 2489/2489 | 8330/8330 |
+| builtin-ls | 3523/3523 | 11791/11791 | 3522/3522 | 11790/11790 |
+| color-ls | 6490/6490 | 21329/21329 | 6489/6489 | 21328/21328 |
+| ls | 7674/7674 | 25337/25337 | 7673/7673 | 25336/25336 |
+| resize | 7674/7674 | 25337/25337 | 42687/44167 union | 25336/25336 |
+
+Full client/frame parity 0/4; all equal-size frame residuals equal
+client residuals. Prompt diagnostic region counts (menu, VTE, scrollbar
+strip): C1 (4,1379,16), C2 (6,4856,30), F1 (4,1379,15),
+F2 (6,4855,30). Scrollbar strip differences confined to composited
+bottom-right corner, physical bounds C1/F1 x804..812 y474..482;
+C2/F2 x1608..1625 y948..965. No interior scrollbar difference.
+Named prompt difference: actual current dsh colored user@vibeos prompt
+versus frozen dsh$. Both shells reject the actual color-ls commands.
+Not a successful color oracle. No normalization, crop mask or injected
+output. Menubar/WM owner coordinates reported to lil xan.
+
+Live logical scrollbar C1 trusted 20 echo commands and real thumb drag:
+17 -> 0 -> 17, same PTY, exact restored backing-buffer hash and normal
+exit. First attempt had insufficient drag travel for slider overhang;
+retry preserved in scroll-smoke-retry.
+
+850e40f4 privately applied, replacing standalone placement with
+GtkScrollable drawing area and GtkScrolledWindow (propagate natural
+width/height, placement from preference, actual adjustment ownership).
+Strict TS/Astro pass. First actual C1 exposed DOM minimum sizing leak;
+owner drawing now reports VTE minimum grid 2x1 and natural cell
+requisitions independently of current canvas CSS size. C1 actual
+normal lifecycle, 813x483 and PTY79x24, resize903x540 and PTY88x27.
+Shared theme spacing is incorrectly 3px, although native resource
+Adwaita gtk-contained.css wildcard specifies
+-GtkScrolledWindow-scrollbar-spacing: 0. VTE width795 instead of798,
+885 instead of888 after resize. Relayed to port-vgtk; no private
+shared theme override. First scroll smoke picked hidden indicator
+instead of the real range; read-only selector corrected to visible
+role scrollbar / aria-orientation vertical. Actual retry PASS:
+17 -> 0 -> 17, raw SHA256
+bbc54652d9daf5e2b71ab9820842ec0d380f3085f34b258257d36173e1f4d919
+restored exactly, same PTY and clean exit. The new wiring remains
+private pending green shared integration and full matrix.
+
+Evidence: .parity/registered-1711/.parity/ (captures, provisional-c1,
+placement-captures, placement-c2-first-failure, placement-comparison.json,
+scrollable-first-failure, scrollable-captures, scrollable-scroll-smoke-retry,
+diagnostic-source.patch, provisional-source.patch, scrollable-owner.patch,
+scrollable-composition.patch, owner-tests.log, build logs). All compared
+against unmodified .parity/full-port-reference/final-captures from
+ref-aefc3ef. Reproduce current full placement comparison from private
+composition with:
+
+    node tooling/compare-terminal-matched.mjs --registered \
+      .parity/placement-captures ../full-port-reference/final-captures
+
+Native terminal remains default-off; no push.
+
+Read-only C1 live spacing trace: .parity/registered-1711/.parity/spacing-trace/
+chromium-1-candidate.json, state.spacingTrace at prompt and resize:
+both custom and original GTK spacing property empty, no matching
+CSSOM rules, computed gap "0px 3px". Includes full outerHTML and computed
+descendants (role-less zero-area overlay indicators, hidden horizontal
+range, actual vertical range 15px). Normal menu, resize and exit pass.
+Relayed exact path to vgtk owner. Coordinator authorized local owner
+GtkScrollable + dynamic geometry commit before merging green shared
+base. This owner commit requires the shared provisional geometry and
+GtkScrollable APIs from the next integrated base; standalone 45c7398d
+does not expose them. Actual composition strict build passed. Raw Pango
+structural guard retained on owner branch. The pending 3px shared gap
+is not fixed or bypassed by this commit.
+
+## 2026-11-26: port-terminal-2 shared-base merge and live recapture
+
+C1 trusted slider trace against untouched ref-aefc3ef and the prior
+registered-1711 stage: .parity/slider-overhang-trace.json. Twenty real
+shell echo commands; candidate adjustment 17 -> 0 -> 17, identical
+restored backing hash and normal exit. Reference painted trough strip
+x1032 y224 15x458, thumb x1036 y227/417 8x262; candidate DOM trough
+x1033 y224 14x458, thumb x1032 y223/413 16x270. The latter overhangs
+by 1px at each end; logical travel 190px. At 4px pointer increments,
+188px not saturated, first sampled bound 192px in both directions.
+Reference pointer y546->354 and 358->550, candidate y548->356 and
+358->550. Reference bounds are inferred from rendered saturation,
+not direct GTK adjustment values. Earlier renderer observation
+816 at x232 vs 813 at x234 is recorded separately; this prior stage
+had client 813 at x234 on both sides. Initial harness CDP and pressed
+thumb color-detection failures retained; corrected trusted retry passed.
+Trace relayed to lil xan; no application workaround.
+
+True local merges 2fdfa3bd (a8e483fe) and 38214142 (5b5c978a).
+Coordinator explicitly approved retaining only the newer owner
+terminal.view.ts and PORT_STATUS.md on the first merge; second clean.
+Inherited session iceauth.LICENSE whitespace left untouched. Strict
+TS and owner tests 53/53 pass. Initial 38214142 browser matrix fails
+all four before PTY because shared PangoTextLayout lacked measureUnits
+and contextMetrics. Evidence .parity/merged-38214142/ (captures, logs,
+matrix-comparison.json). Coordinator approved true clean merge 6921d4d5
+of 7af4b658, restoring the raw Pango adapter (two shared renderer files,
+no edits). Strict TS and Astro pass. Private diagnostic stage rebuilt
+page and native worker and tracked session glue from 6921d4d5, reused
+pinned provider WASM/data and raw Pango pair from registered-1711;
+not a new native relink or production release. Exact stage hashes and
+recipe in .parity/merged-6921d4d5/. Firefox uses read-only private
+4a2e1cca focus helper and isolated Xvfb.
+
+Actual normal terminal lifecycle 4/4 passes; all first-map geometry
+exact, client 813x483, VTE 798x458, PTY 79x24. Resize 903x540 client,
+VTE 888x515, PTY 88x27. Shared 3px gap absent without terminal spacing
+changes. Fresh frozen F1 recapture with same trusted drag gives 903x540
+(88x27) vs old reference 883x521 (86x26); old capture kept unchanged.
+With fresh F1 reference, geometry exact 24/24 states. Unmasked full
+client/frame RGBA differing pixel counts (client equals frame in each):
+
+| State | C1 | C2 | F1 fresh | F2 |
+|---|---:|---:|---:|---:|
+| prompt | 1395 | 4886 | 1394 | 4885 |
+| typed | 2486 | 8325 | 2485 | 8324 |
+| builtin-ls | 3519 | 11785 | 3518 | 11784 |
+| color-ls | 6486 | 21323 | 6485 | 21322 |
+| ls | 7670 | 25331 | 7669 | 25330 |
+| resize | 7670 | 25331 | 7670 | 25330 |
+
+Prompt diagnostic region counts (menu/VTE/scrollbar): 0/1379/16,
+0/4856/30, 0/1379/15, 0/4855/30. Full parity 0/4, no normalization
+or masks. The actual colored user@vibeos dsh prompt differs from frozen
+dsh$; all actual transcripts differ, and both shells fail color-ls.
+Remaining shell output parity belongs to dsh owner; shared scrollbar
+corner/overhang evidence relayed to vgtk. No owner spacing change;
+HOLD remains in effect. Native terminal default-off; no push.
+
+Evidence .parity/merged-6921d4d5/{captures,matrix-comparison.json,
+f1-fresh-reference,f1-fresh-comparison.json,matrix-with-fresh-f1.json}.
+The matched-reference directory links unchanged original C1/C2/F2
+captures and separate fresh F1; combined comparison remains nonzero.
+Stage scripts, hashes, logs, raw RGBA captures and frozen reference
+files retained; temporary rebuilt dist, dusk and duplicate worker
+outputs removed after testing. Next: wait for dsh and shared renderer
+owners to resolve named residuals, then exact unmasked four-cell gate.

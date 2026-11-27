@@ -7,12 +7,16 @@ import { GtkBox } from './box';
 import { GtkLabel } from './label';
 import { GtkButton } from './button';
 import { GtkImage } from './image';
+import {paintPangoText,clearPangoText} from '../theme/paintText';
+import {paintPixbuf,clearPixbuf} from '../theme/pixbufPaint';
 import { GtkMenu, GtkMenuItem, type MenuAnchor } from './menu';
 
 export class GtkComboBoxText extends GtkWidget {
 	readonly select: HTMLSelectElement;
 	private readonly button: HTMLButtonElement;
 	private readonly cell: HTMLElement;
+	private readonly arrow:HTMLElement;
+	private readonly cellResize:ResizeObserver;
 	private popup?:GtkMenu;
 	constructor(properties: WidgetProperties = {}) {
 		super({active: -1, 'active-id': undefined, ...properties}, 'combobox');
@@ -21,20 +25,39 @@ export class GtkComboBoxText extends GtkWidget {
 		this.button.setAttribute('aria-haspopup','menu');this.button.setAttribute('aria-expanded','false');
 		Object.assign(this.button.style,{display:'flex',alignItems:'center',flex:'1 1 auto',minWidth:'0',boxSizing:'content-box'});
 		const box=document.createElement('span');box.className='g-box horizontal linked';box.style.display='flex';
-		const inner=document.createElement('span');inner.className='g-box horizontal';Object.assign(inner.style,{display:'flex',flex:'1 1 auto',alignItems:'center',gap:'4px'});
-		this.cell=document.createElement('span');this.cell.className='g-cellview';Object.assign(this.cell.style,{display:'grid',flex:'1 1 auto',textAlign:'start'});
-		const arrow=document.createElement('span');arrow.className='g-arrow vgtk-sort-arrow';arrow.dataset.iconName='pan-down-symbolic';Object.assign(arrow.style,{display:'block',width:'16px',height:'16px',flex:'0 0 auto'});
-		inner.append(this.cell,arrow);this.button.append(inner);box.append(this.button);this.element.append(box,this.select);
+		const inner=document.createElement('span');inner.className='g-box horizontal';Object.assign(inner.style,{display:'flex',flex:'1 1 auto',alignItems:'stretch',alignSelf:'stretch',gap:'0px'});
+		this.cell=document.createElement('span');this.cell.className='g-cellview';Object.assign(this.cell.style,{display:'grid',alignContent:'start',flex:'1 1 auto',textAlign:'start'});
+		this.arrow=document.createElement('span');this.arrow.className='g-arrow vgtk-sort-arrow';this.arrow.dataset.iconName='pan-down-symbolic';Object.assign(this.arrow.style,{display:'block',width:'16px',height:'16px',flex:'0 0 auto',alignSelf:'start',position:'relative'});
+		paintPixbuf(this.arrow,'entry-icon');
+		this.cellResize=new ResizeObserver(()=>this.alignCells());
+		this.cellResize.observe(this.cell);this.cellResize.observe(this.arrow);
+		inner.append(this.cell,this.arrow);this.button.append(inner);box.append(this.button);this.element.append(box,this.select);
 		this.listen('change', () => this.setProperty('active', this.select.selectedIndex),this.select);
 		this.listen('click',()=>this.openPopup(),this.button);
 		this.listen('keydown',event=>{const e=event as KeyboardEvent;if(e.key!=='ArrowDown'&&e.key!=='ArrowUp')return;e.preventDefault();const direction=e.key==='ArrowDown'?1:-1;for(let i=this.select.selectedIndex+direction;i>=0&&i<this.select.options.length;i+=direction)if(!this.select.options[i].disabled){this.setProperty('active',i);break;}},this.button);
 		this.sync();
 	}
 	private sync():void{
+		for(const label of this.cell.children){this.cellResize.unobserve(label);clearPangoText(label as HTMLElement);}
 		this.cell.replaceChildren();
-		for(const option of this.select.options){const label=document.createElement('span');label.className='g-label';label.textContent=option.text;Object.assign(label.style,{gridArea:'1 / 1',whiteSpace:'nowrap',visibility:option.selected?'visible':'hidden'});this.cell.append(label);}
+		for(const option of this.select.options){const label=document.createElement('span');label.className='g-label';label.textContent=option.text;Object.assign(label.style,{gridArea:'1 / 1',whiteSpace:'nowrap',visibility:option.selected?'visible':'hidden',boxSizing:'content-box',padding:'2px',position:'relative'});this.cell.append(label);
+			// GtkCellView fits the largest row's GtkCellRendererText requisition.
+			// Renderer xpad/ypad=2 on each side, no box spacing in gtkcombobox.ui.
+			paintPangoText(label,{singleParagraph:true,naturalWidth:true,naturalHeight:true,xalign:0,yalign:0.5});this.cellResize.observe(label);}
 		this.button.disabled=!this.getProperty('sensitive');
 		this.button.setAttribute('aria-label',this.getActiveText()??'');
+		this.alignCells();this.queueResize();
+	}
+	// gtk_cell_renderer_text_get_size uses gint y_offset and its 2px
+	// ypad inside the allocated GtkCellView. The GtkBox arrow is also
+	// integer-centered. Relative offsets affect paint, not requisition.
+	private alignCells():void{
+		if(!this.cell.getClientRects().length)return;
+		const height=this.cell.getBoundingClientRect().height;
+		for(const node of [...this.cell.children,this.arrow] as HTMLElement[]){
+			const offset=Math.max(0,Math.trunc((height-node.getBoundingClientRect().height)/2))+'px';
+			if(node.style.top!==offset)node.style.top=offset;
+		}
 	}
 	private openPopup():void{
 		if(!this.getProperty('sensitive')||!this.select.options.length)return;
@@ -68,7 +91,7 @@ export class GtkComboBoxText extends GtkWidget {
 		}else if(name==='sensitive')this.sync();
 	}
 	override grabFocus():void{this.button.focus({preventScroll:true});}
-	override destroy():void{this.popup?.popdown();this.popup?.destroy();super.destroy();}
+	override destroy():void{this.cellResize.disconnect();clearPixbuf(this.arrow);for(const label of this.cell.children)clearPangoText(label as HTMLElement);this.popup?.popdown();this.popup?.destroy();super.destroy();}
 }
 export class GtkFrame extends GtkBin {
 	private readonly labelElement: HTMLElement;
@@ -524,8 +547,4 @@ export class GtkTooltip extends GObject {
 	setText(text: string): void { this.setProperty('text',text); this.setProperty('markup',''); }
 	setMarkup(markup: string): void { this.setProperty('markup',markup); }
 }
-export class GtkSettings extends GObject {
-	private static instance?:GtkSettings;
-	static getDefault():GtkSettings{return this.instance??=new GtkSettings();}
-	constructor(properties: Record<string,unknown> = {}) { super({'gtk-theme-name':'Arc','gtk-icon-theme-name':'Adwaita','gtk-font-name':'Sans 10','gtk-alternative-button-order':false,...properties}); }
-}
+export { GtkSettings } from './settings';

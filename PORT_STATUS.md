@@ -1,3 +1,239 @@
+# Dusk Readline port status
+
+Branch: `claude/dsh-readline`. No push. Original Tab completion baseline `44d9abc`; initial Readline port `f8a0bd4`, native-port-plan held-12 baseline `9536175`, foreground dispatch `576fb93`, exact single-row redisplay `7d8a428`.
+
+## Upstream sources
+
+- GNU Readline 8.2: https://ftp.gnu.org/gnu/readline/readline-8.2.tar.gz, SHA256 `3feb7171f16a84ee82ca18a36d7b9be109a52c04f492a053331d7d1095007c35`.
+- GNU Bash 5.2: https://ftp.gnu.org/gnu/bash/bash-5.2.tar.gz, SHA256 `a139c166df7ff4471c5e0733051642ee5556c1cc8a4a78f145583c5c81ab32fb`.
+- Read-only extracted trees in `.claude/upstream-src/readline-8.2` and `bash-5.2`. Archive hashes reverified from official URLs on 2026-11-26 UTC.
+- Oracle executable: devbox GNU Bash 5.2.37(1), x86_64-pc-linux-gnu; TERM=xterm-256color, 80x24. The fixture and its generator are in `tooling/readline/`.
+
+## Foreground seam
+
+Held-12 cumulative patch SHA256 `955ab1c3f7d7795b00906a8e297be728c340ccc6ba2a6c994a0091db15523cfb` was verified before applying. Shell resolution uses guest PATH and real registry entries, not a hard-coded list of language REPLs. Generated Dusk wrappers stay in the shell dispatcher. Uncaptured interactive foreground execution goes through `launchForeground`; capture/pipelines retain the original route. Both terminal transports register the port. The 13 focused foreground, guest execution and kernel foreground tests pass, and DOM TypeScript checking passes. Real foreground Python REPL verification is owned by repl-python, not duplicated here.
+
+## Editor checks
+
+- `node tooling/smoke-readline-oracle.mjs`: 54/54 final buffer and cursor, 54/54 exact PTY byte chunks (previously 9/54). Both counts are asserted.
+- `node tooling/smoke-readline-history.mjs`: 30/30 history expansion cases.
+- Actual patched Dusk shell smoke passes, including existing Tab completion, custom bind and vi-mode cases.
+- Lite real-key matrix: Chromium and headed Firefox at 1x and 2x, all four passed on both the foreground-seam build and the final redisplay build.
+- Same-renderer RGBA replay: 54/54 at each browser and scale, 216/216 exact with zero differing pixels. The final redisplay port produces identical oracle bytes, not just identical rendered cells.
+- Isolated devbox XFCE terminal capture: 802x458, SHA256 `7ebaa330d854a0c5fc829ac8a276ada77d4aed40870d049f0f9b25eb3a7eb80e`.
+
+The oracle is a finite set of short, single-row scripts; wide and wrapped rows use a full repaint fallback. This is not proof of every GNU Readline binding, mode, locale, or terminal width. Browser-reserved chords are a separate OS-level delivery probe (`tooling/smoke-readline-reserved.mjs`), not an assertion that the web page can intercept all browser shortcuts.
+
+## Frozen native site comparison
+
+Private copy of integration-native's staged session (base origin/master `8fc540a`, original manifest SHA256 `7e62923dd9ba195cabc0fdbe1ae7b4e1b585a774246ad8f122eaef036aa57d56`). Recompiled only the held-12 `vibeos-kfd.c` object, relinked `xfce4-terminal`, and restaged changed held-12 JS modules and the session launch seam. Relinked terminal wasm SHA256 `8e804a953c287f27a0ff67547a952802c7752f2715f949ba92623511e758d4cb`. Reused the already-built held-12 kfs module after comparing its C sources, headers and build script byte-for-byte with this checkout. No other wasm rebuild. Full Astro build succeeded.
+
+`tooling/smoke-readline-native-parity.mjs` runs a candidate/reference pair in one browser slot, using fresh origins, real browser keyboard events, the actual native terminal, and raw RGBA comparison of the window. No pixels are excluded. The frozen reference has the old `dsh$` prompt and treats Ctrl+R as a literal character, so a correct reverse-search implementation cannot be identical to it in the affected terminal window. The candidate must show the search prompt and execute the oldest matching entry on repeated search. The desktop canvas is checked separately.
+
+| Browser / scale | Candidate boot ms | Reference boot ms | Desktop exact | Common differing pixels | Search differing pixels | Accepted differing pixels |
+| --- | ---: | ---: | --- | ---: | ---: | ---: |
+| chrome 1x | 30162 | 6890 | yes | 6654 | 8281 | 9657 |
+| chrome 2x | 23079 | 6967 | yes | 23479 | 20174 | 22630 |
+| firefox 1x | 5372 | 9537 | yes | 7163 | 6257 | 6970 |
+| firefox 2x | 6718 | 8747 | yes | 23479 | 20174 | 22630 |
+
+All four native candidates passed the reverse-search and repeat/accept assertions; all four frozen references failed Ctrl+R in the same way. Desktop RGBA is exact in all four pairs, terminal window RGBA is not. The frozen baseline cannot serve as the correct Readline rendering oracle for the intentional behavior change. No screenshots or pixels were normalized. The direct Bash transcript oracle remains exact on all 54 recorded cases.
+
+## 2026-11-26 prompt / echo follow-up (port-procps-top top-1415)
+
+The 02:40Z coordinator handoff in .handoff/lilxan-relays-2026-11-25.md
+requires keeping the colored U+2B22 user@vibeos prompt and completion:
+compare unaffected content to ref-aefc3ef and changed prompt cells to
+native Bash in XFCE Terminal. A literal frozen-window pass is incompatible
+with the new prompt. The full raw counts are retained, not normalized.
+
+Read-only input: port-procps-top-integration/.parity/top-1415/results.
+The 17-cell current prompt shifts the typed echo and cursor by 12 cells
+relative to the 5-cell frozen prompt. The actual command output stays
+at the same coordinates. The independently compared cell regions below
+are not a substitute for the full-window pixel count.
+
+| Browser | Raw window diff | Outside prompt-bearing rows | Translated typed echo | Output line | Translated cursor | Title frame |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Chromium 1x | 2938 | 0 | 0 | 0 | 0 | 0 |
+| Chromium 2x | 10136 | 0 | 0 | 0 | 0 | 0 |
+| Firefox 1x | 2938 | 0 | 0 | 0 | 0 | 0 |
+| Firefox 2x | 10136 | 0 | 0 | 0 | 0 | 0 |
+
+Native Bash oracle: actual X11 typing, focused XFCE Terminal, stable two
+consecutive identical frames, Inconsolata 10.5 from the frozen reference
+font directory, matching 39x99 grid, configured palette verified through
+xfconf (and bright green #00ff00 in the captured pixels).
+Private HOME/XDG configuration is created before the private D-Bus session
+starts. The first capture used the default #55ff55 bright green and is
+diagnostic only; the corrected captures supersede it.
+
+| Scale | Native RGBA dimensions | Raw SHA256 |
+| --- | --- | --- |
+| 1x | 794x665 | 04addd02a47c81b7021f44b601ca0d26cab4a1589884d6298d85cf9e3216e2ba |
+| 2x | 1588x1330 | baeba2089a0ea351d172a9e94410bdf846844b5e51b95022ae04d97245adefcc |
+
+The browser clients are 798x669 and 1596x1338. Native cell regions can
+be compared without scaling, but the full clients cannot be equal.
+With both browser engines producing the same per-region counts:
+
+| Scale | First prompt | Typed echo | Output | Second prompt | Cursor |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1x | 391 | 322 | 239 | 400 | 0 |
+| 2x | 1173 | 1195 | 811 | 1207 | 0 |
+
+The remaining native differences include ordinary uncolored text, not
+just the new prompt. Host XFCE Terminal 1.1.4 / VTE 0.80.1 / Pango 1.56.3
+differs from the frozen WASM XFCE Terminal 1.2.0 / VTE 0.76.6 / Pango 1.56.4.
+This is a renderer-oracle discrepancy, not evidence of a Dusk byte or
+cursor regression. Version differences are a lead, not a proven root cause.
+Matching the native rendering stack and the grid extent is required for the
+remaining exact native RGBA gate; coordinate with port-terminal and
+vgtk-render. Do not change the shell prompt or paint compensating pixels.
+
+Reproduce the native oracle in a coordinator-approved browser slot:
+```sh
+d=$(mktemp -d /tmp/dsh-prompt-oracle-XXXXXX)
+trap 'rm -rf -- "$d"' EXIT
+XDG_CONFIG_HOME="$d" XDG_CACHE_HOME="$d/cache" HOME="$d" \
+  xvfb-run -a -s '-screen 0 1800x1600x24' dbus-run-session -- \
+  node tooling/smoke-readline-prompt-oracle.mjs
+```
+Compare existing raw captures with:
+```sh
+python3 tooling/compare-readline-prompt-rgba.py \
+  /home/dev/src/vibeos/.claude/worktrees/port-procps-top-integration/.parity/top-1415/results \
+  .parity/prompt-parity
+```
+
+## 2026-11-26 09:55Z foreground REPL dispatch follow-up
+
+Production fix `3c1a4744ed406d7f0ed183162fd4b6d6858c589e` removes the
+upstream Dusk interactive-loop special case that called runNodeRepl directly
+for exactly the string "node". The preexisting generic `launchForeground`
+hook in `jobControl.runChild` was already correct; the shortcut never
+reached that hook or command resolution. No language-specific dispatch is
+added. Staging revision v5 and the actual patched executable assertion
+protect against reintroducing the shortcut. Keep the shell patch when
+composing the Node and Python staging overlays.
+
+Private held-12 build composed the owner Node/Python runtime overlays with
+the shell patch and used the previously staged native assets read-only.
+Both REPLs were tested by trusted input in real XFCE Terminal at all four
+browser/scale cells. The Node banner is "Welcome to Node.js v20.0.0.",
+Python identifies itself as 3.14.2 on emscripten. Both foreground child
+processes are parented to dsh, evaluate 1+2 as 3, exit on Ctrl+D, and the
+same dsh process executes a following echo. Neither child remains in the
+process list. All 28 candidate phases (seven per cell) complete. The
+13 focused tests, 54/54 exact Readline byte chunks, 30/30 history expansions
+and the patched shell editor smoke also pass.
+
+Frozen reference retains the old DuskJS Node REPL and no functioning
+Python REPL. These are genuine whole-window pixel differences, not an
+equal-transcript rendering comparison. No masks or normalization.
+
+| Browser / scale | Baseline | Node banner | Node value | Node returned | Python banner | Python value | Python returned |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Chromium 1x | 2733 | 6293 | 6662 | 10359 | 21288 | 21573 | 25221 |
+| Chromium 2x | 9379 | 20628 | 21854 | 33914 | 68403 | 69278 | 81310 |
+| Firefox 1x | 2733 | 6293 | 6662 | 10359 | 21288 | 21573 | 25221 |
+| Firefox 2x | 9379 | 20628 | 21854 | 30063 | 61119 | 61994 | 72167 |
+
+Desktop RGBA exact 4/4; terminal whole-window exact 0/28.
+Evidence: `.parity/repl-foreground-evidence/`, including raw RGBA
+(gzip, original hashes independently verified), process lists, transcripts,
+screenshots, failed diagnostic harness runs, and `summary.json`.
+The harness initially treated PTY identifiers as unique and applied the
+shell offset to a child transcript; those IDs are reused. Final harness
+checkpoints transcript history positions, preserves every raw byte, and
+recognizes PyREPL's ESC > sequence only for semantic result assertions.
+The headed Firefox keyboard path uses actual X11 input inside isolated Xvfb.
+The held-12 2x transcript sometimes wraps short shell lines after first-map
+winsize or foreground exit. This is consistent with port-terminal's known
+stale idle/foreground grid defect, not a proven new glyph issue. The
+port-terminal held-13 live-winsize and idle-refresh patches are the owner
+fix; integrate those instead of duplicating them. The private build was
+removed after copying evidence; net 878811118 bytes freed.
+
+## 2026-11-26 native guest-font oracle isolation
+
+The frozen native rootfs contains five DejaVu TTF files and no Inconsolata.
+The earlier native oracle exposed an actual Inconsolata WOFF2 to the host
+fontconfig; fc-match alone did not prove what VTE rendered. The revised
+oracle can extract the exact guest font/config files from rootfs.data using
+the start/end index, relocate config paths and reset host font discovery.
+It asserts every discovered font comes from that private root. With
+`VIBEOS_PROMPT_GUEST_FONTS=1`, the selected family is DejaVu Sans Mono,
+TTF SHA256
+`54bf827eb99404e8f430c330ad30f063334f637eba0109b6a18d4f566a8e9dd8`.
+Both native RGBA hashes are identical to the earlier captures (not merely
+similar), and all five native prompt/echo/output/cursor difference counts
+at each scale are unchanged. Thus the font availability hypothesis is
+rejected. Native client size remains 794x665 or 1588x1330. The guest
+client is 798x669 or 1596x1338. The diagnostic +/-3 logical pixel
+translation search for the first prompt, typed echo and output finds
+the minimum at zero shift for both scales. For plain output, the
+candidate-only ink / native-only ink / common ink with different intensity
+counts are 72/10/157 at 1x and 238/55/518 at 2x.
+
+The native VTE/Pango version and rendering configuration remain possible
+causes. Do not alter shell bytes, font resources, or geometry to hide this
+gap. Port-terminal's held-13 equivalent-output gate separately proves
+exact full-client and frame RGBA on all four cells with the same real
+PTY transcript; see its PORT_STATUS.md, equivalent-output-results and
+equivalent-output-f2-retry. That is not a full native Bash visual pass.
+Revised oracle data:
+`.parity/prompt-parity-guest-fonts/`. To reproduce use the private Xvfb
+command above with VIBEOS_PROMPT_GUEST_FONTS=1 and pass a separate
+destination directory to the script. No renderer or production font change
+is made here.
+
+## 2026-11-26 13:03Z Lane B rebase and verification
+
+Rebased the full prerequisite chain onto exact origin/master
+`9388e75b8ddefa189daaf88f2863f2e65b136885`, including vgtk 7f58038
+and 32b5d64. No changes to src/vgtk relative to that master. The two
+proc-kernel conflicts in pick/capture were additive method insertions:
+retained both the master's D-Bus helper and the native pick/capture
+methods. Range-diff confirms the foreground seam, bare-node fix and
+previous evidence patches are unchanged.
+
+| Original | Rebased |
+| --- | --- |
+| 576fb93 | a7cf5255da011c5e1e139d8278557c27b32607c0 |
+| 3c1a474 | 4595f2c7b9e7ab95ef5d22bc2407ae392e5462d2 |
+| 695fcce | c5f25d0a8af50230dbc68a5654330d7fdfbf6861 |
+
+Coordinator GO mcp-20261126T130421-27d5a3 (2G disk, 4G RAM, 15 min).
+One private full Astro build passed. Test overlays pinned to repl-node
+949859c and repl-python a49d41d, preserving shellPatch.patched; same
+held-12 native stage as previous matrix, read-only source copies, with
+rebased session JS and the paired native-text-rasterizer assets from
+integration-native's existing stage. This is a private regression build,
+not a new native link or release manifest. No winsize or renderer fixes
+were introduced. DOM TypeScript check passed. All 16 foreground,
+guest-exec, kernel-foreground, pick and capture tests passed; patched
+shell smoke, exact byte oracle 54/54 and history 30/30 passed.
+
+Four serial browser pairs completed under the approved slot (headed
+Firefox in private Xvfb). All 28 candidate phases passed, including both
+real REPL banners, dsh child ownership, 1+2 result and Ctrl+D cleanup.
+All four desktop comparisons exact. Each of the 56 candidate/reference
+window RGBA hashes and all 28 raw differing-pixel counts are identical
+to the pre-rebase matrix above; independently recalculated every hash
+and pixel count. Full frozen-window exact remains 0/28, not a parity
+pass; the old reference behavior and prompt are unchanged. No masks or
+normalization. The 2x stale-wrap issue remains port-terminal's
+idle-refresh responsibility; renderer versions remain vgtk-render
+f05729c / Lane B. Evidence with compressed raw RGBA, hashes, process
+lists, transcripts, stage hashes and build log:
+`.parity/rebase-9388e75-evidence/`. Private build removed, 848729675
+bytes net freed. Local commits only, no push.
+
+---
+
+## Master 02d36131 status (retained verbatim)
+
 # XFWM parity on 9388e75
 
 ## First-map placement
@@ -460,3 +696,456 @@ Evidence .parity/takeover-strut/ (oracle.json, adjacent-revision
 traces, fixed-chromium.json, fixed-firefox.json, gate-*.log). The
 focused probes and gate verify geometry and lifecycle, not a new full
 application RGBA matrix. Integration owner runs the final release gate.
+
+## 2026-11-26 22:33Z - shell test -t and master integration
+
+True merge 03bbdd336ce7c447230d93eaad9415e27fa4ae10 has parents
+98ae3749b953077aa3d81bdee1fb326295b3c427 and
+02d36131a12616be3842126c521077d7ca93bb4f. Both PORT_STATUS texts retained.
+Preserved master shared kernel, terminal refresh and renderer changes and
+the owner Readline/foreground seam. Existing master native-feature gates
+remain in place. No push.
+
+Production commit c0d659e6777bcb108886fe3a3bb6dc3c483ba742 replaces the
+unconditional false test -t with caller tty.isatty IPC and a scoped overlay
+for virtual interpreter descriptors: pipeline ends, ordered redirections,
+dup/close, compound commands, subshells and command substitution. The
+explicit requested missing operand defaults to fd 1 (Bash 5.2's one-word
+test -t instead tests string truthiness; these differ on non-TTY stdout).
+The oracle exercises direct shell builtins, not a general proof of inherited
+or persistent exec redirections across independent command invocations.
+No claim that fastfetch's own native isatty or btop's PTY route is fixed by
+this shell builtin change alone.
+
+Native Bash 5.2.37 in an XFCE Terminal PTY: 32 descriptor tests, marker-
+delimited output 575 bytes, SHA256
+1c35b2f50496980ea553a5b0cdf381c5da6dcb26540f428034e04e710c55abe6.
+All four default WASM XFCE terminal cells exactly match those bytes,
+including bare fd 1 true and piped/redirected fd 1 false. Frozen reference
+returns false for the bare explicit-fd test. Harness-only 9714b205 waits
+for shell prompt restoration and removes unnecessary cleanup from the
+disposable guest; second full matrix also passes all bytes. Initial
+fixture's trailing rm returned EACCES rm '/' on 1x candidate, outside
+oracle markers, and 2x transcript capture preceded cleanup. Original
+evidence retained and observation routed to coordinator; no FS fix claimed.
+
+Final unmasked whole-window RGBA against .parity/ref-aefc3ef (number of
+differing pixels; candidate/reference dimensions identical):
+
+| Cell | Native bytes | Desktop RGBA | Baseline | Result |
+| --- | --- | --- | ---: | ---: |
+| C1 | 575/575 | exact | 5042 | 7210 |
+| C2 | 575/575 | exact | 18336 | 25000 |
+| F1 | 575/575 | exact | 5038 | 7206 |
+| F2 | 575/575 | exact | 18335 | 24999 |
+
+Whole-window RGBA remains non-exact, including pre-existing prompt/frame
+differences and changed descriptor results. No masked pixels or
+normalization. Recomputed all raw hashes and pixel counts independently.
+Evidence .parity/tty-test-02d36131/ (initial), retry/ (final),
+native.typescript/native.bytes, comparison.json, compressed raw RGBA
+and PNGs. Reproduce native oracle via private Xvfb and
+tooling/readline/capture-tty-oracle.sh; browser pairs via
+tooling/smoke-dsh-tty.mjs with TTY_ORACLE_BYTES, SCALE and
+VIBEOS_TERMINAL_SMOKE_OUT. Private build reused read-only 02d36131
+staged runtime assets; production src/dom/kernel.ts identical to commit.
+Private build removed; 825601548 bytes freed including compression,
+11816788 bytes retained.
+
+Strict DOM TypeScript 0 errors; 17/17 foreground/kernel regression
+tests (16 requested plus master metadata test); exact Readline PTY
+chunks 54/54; history expansion 30/30; patched Dusk shell smoke PASS,
+before and after production fix. Frozen /bin/stty is an executable
+#!vibeos-wasm busybox descriptor, CONFIG_STTY=y in reference BusyBox
+configuration. Route stty availability to BusyBox/native kernel owner,
+not GNU coreutils.
+
+## 2026-11-26 22:44Z relative rm regression (coordinator GO)
+
+Reproduced in the actual default WASM xfce4-terminal on deployed
+02d36131 (immutable-manifest SHA256
+13dfda8c8d35eb29fb5f177af79d3671328be9128d47123b5131753895f3d480),
+07112a10 private build, and frozen ref-aefc3ef. Every cell C1/C2/F1/F2
+has complete PTY transcripts, commands, filesystem existence checks,
+and stable raw terminal RGBA. All removal operands are a unique filename
+in the isolated scratch cwd /home/user/dsh-rm-probe-07112a10 or its
+nested subdirectory; a root namesake was verified absent before testing.
+
+All four master and frozen cells remove the two scratch files, exit 0.
+All four 07112a10 cells retain both files, exit 1, ENOTDIR /name on ls,
+EACCES rm '/' on removal. All three old versions independently reproduce
+the inherited stale PWD bug: cd nested succeeds, one pwd prints nested,
+then the next pwd reverts. The first C1 run stopped before the second
+rm when the exact scratch file was absent. Reruns guard the nested
+compound command with the intended PWD and file existence.
+
+Root cause is shell resolver ownership, not BusyBox, coreutils, or native
+kernel: a7cf5255 recognized untouched handwritten Dusk stock executable
+stubs as real registered commands. The /bin/rm stub passes the raw name
+to __fs.rm; guestVfs resolves it root-relative as /name and checks the
+parent '/', generating the EACCES diagnostic. It did not resolve the
+actual deletion target to '/' or remove any other file. /bin/ls exhibits
+the same path bypass. The normal in-shell adapter resolves against cwd.
+86fd8024 classifies unmodified stock sources as fallback adapters while
+preserving actual JS/host registrations, including at stock paths, and
+prevents wrapper elision for replacements. It also carries the interpreter
+cwd and previousDir separately from the inherited process environment,
+rather than interpreting mutable PWD as the actual cwd. The existing raw
+standalone __fs stubs are a separate Dusk bridge concern (reported to
+coordinator); no shared VFS/native kernel change is made here.
+
+Restored relative rm cleanup inside tty-oracle.sh with failure marker,
+browser fixture moved into a dedicated scratch cwd and verifies absence.
+Resolver regression 3/3, combined focused tests 18/18, actual staged and
+runtime-patched runOnce cwd test PASS (repeat pwd, relative ls/rm, cd -,
+subshell, PWD assignment), strict DOM TS PASS, Readline bytes 54/54 and
+history 30/30. Harness committed 9436951b; pre-fix harness copies and
+first interrupted C1 transcript retained under
+.parity/rm-relative-07112a10/. Fixed browser matrix below.
+
+Fixed browser results (all actual WASM XFCE terminal, separate interactive
+commands after cd and compound reproduction; 12/12 removal cases):
+
+| Cell | Master vs ref | 07112a10 vs ref | 86fd8024 vs ref | Fixed rm | TTY | Desktop RGBA |
+| --- | ---: | ---: | ---: | --- | --- | --- |
+| C1 | 42931 | 56208 | 49808 | 3/3 | 575/575 | exact |
+| C2 | 144299 | 186466 | 166050 | 3/3 | 575/575 | exact |
+| F1 | 42839 | 56190 | 49719 | 3/3 | 575/575 | exact |
+| F2 | 144624 | 148138 | 140512 | 3/3 | 575/575 | exact |
+
+Every fixed cell persists cwd across successive prompts, ls reports
+the expected scratch file, rm returns 0 and the file is absent.
+All four TTY oracle bytes exactly match native Bash, including restored
+cleanup inside markers; the tty-oracle-file is independently absent.
+Counts are unmasked whole-terminal RGBA differences with frozen
+ref-aefc3ef from the matching pre-fix cell (655x462 or 1310x924);
+frozen retains stale cwd and old prompt, ls includes live timestamps.
+Exact whole-terminal RGBA not achieved, not claimed. All raw hashes
+and counts independently recomputed. Desktop RGBA exact 4/4.
+Evidence .parity/rm-relative-07112a10/ (old/fixed JSON transcripts,
+PNG, losslessly compressed RGBA, native oracle bytes and logs).
+No main checkout or shared runtime mutations, no push. Private build
+removed; 297542668 bytes freed including compression, 11998604
+bytes retained. Final verification 22:56:14Z, within authorized GO.
+
+## Native xfdesktop protected pixops release gate
+
+d29be2f3's protected Astro parent spent 219.338 s in the native
+xfdesktop initialization profile, 90% in VM dispatch. Isolate only
+src/vgtk/theme/pixbufPaint.ts and pixops.ts (no imported dependencies)
+in the exact protection input _astro/vgtk-pixops.js. The build rejects
+any other module or dependency in that chunk. estrogen.toml has exactly
+that one new no_vm_globs path; no broad pattern. After protection, the
+file and its importers still use final-byte SHA-256 immutable URLs.
+The inventory permits exactly one verified final path for this fixed
+input; self-tests reject changed bytes, duplicate outputs and a fixed
+plus content-addressed pair.
+
+A fresh d29be2f3-config raw build compared with the split raw build:
+4721 vs 4722 files; every file except the Astro entry/chunk/CSS names
+and index.html is byte-identical. HTML differs only by the asset URLs.
+The CSS's 1215 rules are the same multiset (bundling reorders rules).
+Paired raw C1 desktop, selection, root menu and create-folder captures
+with the same protected native runtime each differ by exactly 0 RGBA
+pixels, including the clock. The initial time-separated comparison
+differed by 220 clock pixels only; no tolerance or mask applied.
+
+Protection and final leak gates pass with zero leaks, zero unprotected
+scripts and zero unexpected literal-pool fallbacks; both raw and
+protected pixops chunks contain none of the watched names/canaries.
+Eight immutable addresses, five unchanged including the native runtime
+b573f68c3542f68c and both workers and kernel JS/wasm. Default-off
+desktop backing vs frozen ref-aefc3ef is exact C1/C2/F1/F2.
+Protected native xfdesktop desktop/selection/menu/folder all complete
+in all four cells. Paired C1 profiles with identical protected native
+runtime: old raw parent 10296 ms; split raw 9482 ms; protected 17448 ms
+(1.84x split raw, 1.69x old raw). Initial fully raw/protected runs
+8544/17807 ms differed in runtime treatment; retained, not used as
+the matched comparison. Evidence .parity/pixops-release/.
+
+## Frozen compositor default / upstream compositor opt-in
+
+The frozen ref-aefc3ef appearance wins where it is defined, just as with
+placement. fc245cd6 switched to transparent frames plus independent native
+shadow siblings, which changes the antialiased rounded frame corners.
+The default is again the frozen compositor policy: #ccc regular frame
+background, the CSS box shadow on the rounded frame (default 0px -3px
+24px 0px rgb(0 0 0 / 50%)), the original shadow delta/spread and opacity
+properties, and the frozen popup/dock and move/resize opacity rules.
+The selectors use :where() so policy selection does not change specificity.
+
+The named difference, upstream compositor, is selected only by
+?xfwm-upstream-compositor=1. It keeps the fc245cd6 shadow observer and
+xfwmCompositor.ts implementation unchanged: xfwm4 4.20 compositor.c:282-619
+finite 36-device-pixel Gaussian, 26 opacity levels, independent deltas
+(settings.c:424, default y becomes +3), and paint_all:2558 shape subtraction.
+Only the opt-in installs shadow siblings or reads the theme's native
+shadow overrides. No rounding or pixel tolerance is used to hide residuals.
+
+Validation: strict desktop TypeScript passes. The registered-app matrix
+uses a private archive of integration 9529ebbd, whose two WM files match
+6441235f before the patch, with copies of staged runtime assets. The
+branch itself does not contain the integrated Notifyd port. No other
+worktree was changed. Headed Firefox used the read-only 4a2e1cca focus
+helper on private Xvfb. Each comparison counts exact differing RGBA pixels.
+
+| Gate | C1 | C2 | F1 | F2 |
+| --- | ---: | ---: | ---: | ---: |
+| Desktop backing vs frozen | 0 | 0 | 0 | 0 |
+| Terminal client/frame/raw vs pre-fc245cd6 | 0/0/0 | 0/0/0 | 0/0/0 | 0/0/0 |
+| Terminal frame vs frozen (all pixels) | 1395 | 4886 | 1394 | 4885 |
+| Terminal frozen corner residual | 31 | 60 | 30 | 59 |
+| Terminal menu glyph strip vs frozen | 0 | 0 | 0 | 0 |
+| Notifyd four frame corners, all four pages vs pre-fc245cd6 | 0 | 0 | 0 | 0 |
+| Notifyd Applications corners vs owner old-frame control | 252 | 412 | 0 | 0 |
+| Notifyd maximum corner channel delta vs owner control | 1 | 1 | 0 | 0 |
+| Opt-in Terminal client/frame/raw vs native baseline | 0/0/0 | 0/0/0 | 0/0/0 | 0/0/0 |
+| Opt-in frame/popup/dock fixture vs pre-patch native path | 0 | 0 | 0 | 0 |
+
+The terminal remaining corner pixels are the DOM flattening residual;
+the Notifyd Chromium one-channel differences and other app/renderer
+interior differences remain owned elsewhere. For example, Notifyd
+Applications frame vs frozen is 17602/63064/9103/33210; this is not a
+claim of full registered-app parity. The native fixture uses the actual
+installXfwmEffects entry point, both old and new source, three 400x240
+targets, non-default opacity and independent deltas. The entire viewport
+matches the pre-patch native path; all three shadow siblings are present
+in both native cases and absent by default. This is a pre/post native
+policy gate, not a new pixel comparison to X11 compositor output.
+
+Evidence: .parity/shadow-regression/gate-comparison.json (actual app
+captures and unmasked frame/client regions), gate-desktop-*.log,
+gate-policy/comparison.json and gate-policy/*.png, gate-harness/.
+All 16 app/desktop runs exited zero. Initial fixture attempt rejected
+private :105 due to an overbroad :10* guard, before browser launch; the
+corrected guard and fresh private Xvfb were coordinator-approved and the
+final fixture run exited zero. The private archive/site is freed.
+## 2026-11-26 23:19Z interactive shell option persistence
+
+Owner fix 5246bc35 on 5114972a (no np2 changes copied). Pinned Dusk
+Bash.exec constructs execState.options as a copy of this.state.options
+for each invocation. handleSet modifies only the invocation copy, so
+the sourced/same-line pipefail behavior is correct while the next
+Readline command sees the default. The exact two-prompt oracle fails
+on the unmodified parent: expected notty, actual tty.
+Pre-fix unit output saved under .parity/shell-options/pre-fix-unit.log.
+
+runOnce now opts in to committing the owning interpreter's options
+in Bash.exec's finally block, including failure paths. Nested execs
+do not commit options. Derived SHELLOPTS is rebuilt from the flags,
+rather than read back as state. Pipeline stages and command
+substitutions save and restore options with the existing environment
+scope; ordinary non-POSIX command substitution clears errexit.
+A real ErrexitError marks the result as a shell exit, using the
+existing runInteractive exit mechanism, rather than treating every
+nonzero status as fatal. Interactive noexec remains ignored (both
+set and shopt) so persistence cannot permanently disable the shell.
+The quoted-default expansion special case now checks unset values
+without triggering nounset before applying the default, matching the
+existing general expansion path.
+
+Native oracle: tooling/readline/capture-options-oracle.py creates a
+private PTY with Bash 5.2.37 --noprofile --norc --noediting -i and a
+sentinel prompt; each fixture line is a separate input, followed by
+a separate echo $? probe, or actual wait status for the final
+unhandled errexit. Raw PTY output retained in native-oracle.json.
+tooling/test-dsh-options.mjs executes the exact staged and runtime
+patched Dusk runOnce (in-memory guest filesystem and mocked terminal
+descriptor base). 49/49 Bash output/status/exit cases exact, including
+next prompt status, enabling/disabling the four requested options,
+scope isolation, nounset default expansion, noclobber override,
+and noexec safety. Unit oracle intentionally excludes line-editing
+echo; existing Readline oracle covers PTY chunks. Strict DOM TS PASS,
+18/18 focused foreground/registry/kernel tests, 54/54 Readline chunks,
+30/30 history, actual patched PTY and cwd smoke PASS.
+This is not a claim of exhaustive Bash option/expansion parity;
+the upstream interpreter has no inherit_errexit option.
+
+Live gate uses a private archive of 5114972a plus the owner patch,
+read-only 02d36131 staged native assets and approved kfs artifact.
+No merge of 08c657fc or d29be2f3: those arrive in the next true
+master merge, as directed. Actual WASM XFCE terminal and physical
+browser keys, scratch cwd /home/user/option-probe. Candidate runs
+all four option probes and checks actual dsh exit event; frozen
+runs exactly the first two prompt commands for unmasked baseline,
+set, result RGBA comparison. Reference retains stale pipefail
+and wrong tty result. See matrix below.
+
+| Cell | Options | Pipefail result | Pipeline status | Desktop RGBA | Baseline | Set | Result |
+| --- | --- | --- | ---: | --- | ---: | ---: | ---: |
+| C1 | 4/4 | notty | 1 | exact | 5657 | 7727 | 11066 |
+| C2 | 4/4 | notty | 1 | exact | 20464 | 27567 | 38464 |
+| F1 | 4/4 | notty | 1 | exact | 5653 | 7723 | 11062 |
+| F2 | 4/4 | notty | 1 | exact | 20463 | 27566 | 34710 |
+
+All 16/16 live option gates pass; unhandled errexit terminates dsh
+with actual exit event code 1 in every cell. All 24 raw capture
+hashes and 12 unmasked differing pixel counts independently
+recomputed. Exact whole-terminal RGBA is NOT achieved: the frozen
+reference has its old prompt and wrong tty output. No normalization.
+Evidence .parity/shell-options/ (raw PTY JSON, native-oracle.json,
+comparison.json, PNGs, losslessly compressed RGBA, unit/build logs).
+Private build removed; 322795404 bytes freed, 7834045 evidence bytes retained.
+
+## 2026-11-27 native composition 2: BusyBox launcher publication
+
+Deployed 5c86bafb C1 native session root image has executable /bin/busybox
+and /bin/stty (22 bytes, mode 0100755, '#!vibeos-wasm busybox' plus LF);
+programKind reports native, native spawnCapture busybox --list succeeds
+and lists stty. Dusk command -v, ls -l and cat report missing; stty size
+and /bin/busybox ls --color=always fail in the shell. The first failing
+boundary is Dusk's synthetic /bin registry, not packed rootfs or WASM.
+Live transcript and independent native probe: .parity/next-composition-2/live-c1.json.
+The frozen packed image has the same descriptors; frozen Dusk likewise
+fails these commands. Do not modify BusyBox objects or rootfs packing.
+
+Publish only the two exact verified root-image descriptor paths to the
+existing host registry and synthetic /bin view; nativeDescriptor data
+is separate from the JS executable source map. Existing stock shell
+adapters and opt-in coreutils stty retain precedence. Both routes use
+the busybox program while preserving invocation argv[0] (stty vs
+busybox); native command names are excluded from host publication to
+avoid replacing their own packed descriptors. Share the existing root
+image reader instead of duplicating downloads. No broad PATH aliases.
+
+Strict desktop TS, exact Bash 5.2.37 oracle 49/49, focused foreground,
+cwd and resolver tests pass. Synthetic /bin tests check exact bytes,
+size, read-only behavior, resolver selection and no JS source. Protected
+build and leak gate pass (8 immutable addresses). Initial C1/F1
+candidate transcript confirms 23 79, actual BusyBox ANSI dir/file output,
+nested stty, exact descriptor read and status 0. Harness compares direct
+native callback LF with shell outer-PTY ONLCR (CRLF); raw pixel evidence
+is always unmasked. Full four-cell results follow after capture.
+
+### Composition 2 — btop provider group 1: CPU frequency
+Frozen CPU identity text and browser logical core count are retained. The
+identity keys model name, processor and cpu cores are available; cpu MHz
+and cpufreq are unavailable, not zero. Browser Worker timing does not
+measure hardware frequency. Unit: kernel-btop-providers.test.mjs.
+
+### btop provider group 2: load averages
+Native frozen /proc/loadavg is absent. The host guestVfs compatibility
+zero averages and active PID count do not supply Linux runnable and
+uninterruptible state. Keep load1/load5/load15/loadavg unavailable until
+a scheduler with those measured states exists; no invented zero average.
+Negative contract unit added; btop's owner availability guard omits it.
+
+### btop provider group 3: aggregate and per-core CPU
+Frozen /proc/stat layout is retained, including compatibility idle and
+equal-share CPU rows. The first aggregate user slot has a separately
+named availability key vibeos_wasm_busy_ticks once a real WASM counter
+has been read: 100 Hz elapsed intervals outside futex, accumulated
+across live/retired processes and exec offsets, not physical CPU usage.
+All standard aggregate and per-core measurement keys remain false:
+browser CPU affinity, physical idle, interrupt and scheduler counters
+are unavailable. btop does not calculate a physical percentage from
+these compatibility slots. Unit covers no observation, exec and exit.
+
+### btop provider group 4: memory and swap
+The frozen compatibility MemTotal/free/available estimates and zero
+cache/buffer slots remain; they are not physical RAM measurements.
+Append measured VibeosWasmHeapAllocated and, when all live WASM
+memory maxima are known, VibeosWasmHeapLimit, in KiB. Shared memory
+is counted once. Guest swap has no implementation/device, so the
+existing zero SwapTotal/SwapFree fields are available as guest-only
+policy, not host swap. Unit exercises growth, exit, shared memory,
+unknown maxima and false physical-memory fields. btop retains its
+N/A physical memory pane, and absent-swap handling.
+
+### btop provider group 5: mount discovery
+The frozen /proc/mounts text remains unchanged. Add caller-scoped
+/proc/PID/mountinfo and /proc/filesystems from the same native mount
+registry, with stable namespace-local IDs, registered loop major/minor
+and Linux octal path escaping. No invented block device. Capacity
+availability uses statvfs:<escaped-path>:blocks/frsize/bfree/bavail
+only where the existing kernel statfs provider returns a value.
+Root Emscripten defaults and attached block images lacking a statfs
+provider are not measured; disk I/O remains unavailable. Units check
+escape, parent, dynamic unmount, missing quota and caller scope.
+
+### btop provider group 6: network
+Frozen native /sys/class/net and /proc/net/dev are absent, as are
+getifaddrs-backed guest interfaces. Browser networking and relay
+traffic are not Linux host NIC counters; no invented interface,
+address, rx_bytes or tx_bytes. Keep path and field availability false
+until a real guest interface/counter provider exists. Negative unit
+covers both interface and per-counter queries, including loopback.
+
+### btop provider group 7: PID measurements
+Keep frozen /proc/PID/stat layout and native WASM 65536-byte page ABI;
+add statm for backed WASM heap only (limit and allocated pages), with
+explicit wasm_heap_limit_pages / wasm_heap_pages availability, not
+physical resident. Stat aliases wasm_heap_pages and wasm_heap_limit_bytes
+identify the existing rss-page/vsize-byte fields. physical_rss is false.
+No fake smaps VMAs or per-PID physical read_bytes/write_bytes; guest
+storage backend calls are not physical disk traffic. Existing stopped
+state, nice, thread count and elapsed measurements remain. Unit covers
+growth, missing host/page data, caller scope and exit; btop keeps
+physical RSS and unbacked process I/O unavailable.
+
+### btop provider group 8: uptime
+Preserve frozen two-decimal elapsed boot seconds and compatibility
+idle 0.00; advance elapsed time from the monotonic performance clock
+anchored at the session boot timestamp, independent of wall-clock
+adjustments and process starts. uptime / 1 is backed; idle / 2 is not.
+Unit checks shape, monotonicity and availability.
+
+### btop production composition
+True-merged the availability-aware owner tip ed6dc43e (merge e9bb64f9).
+The upstream mountinfo reader assumed exactly one optional field. Parse
+each line through its "-" separator, including no optional fields;
+require all four provider capacity keys before allowing an Emscripten
+statvfs reading. Keep the disk pane N/A when no backed disk remains (or
+I/O view has no measured devices). Native upstream parser remains
+compatible with real Linux optional propagation fields. No replay or
+test-only binary is staged.
+
+Relinked upstream btop 1.4.5 with the pinned tarball and current C
+runtime, 2,423,427-byte WASM and 258,925-byte loader, SHA256
+26d2f2ea034ed22682c644500c6a2c53ca7356c3c256b9265b5e57a84f4ca411
+and c72e417149fe4d3ee116f925b610160cf4b17357acd7e995138e59b1d1ba0244.
+The build and rootfs inputs are reproducible via the merged owner
+build-btop-wasm.sh and build-vibeos-session-wasm.sh stages 2/3.
+For this bounded release, preserve all 13,617 previous packed files'
+bytes and offsets, append 38 btop paths (launcher, themes, licenses);
+rootfs grew 88,609 bytes. Normal stage-native regenerated the full
+production manifest and license notices. The prior C application
+binaries are retained unchanged. Build and rootfs proof:
+.parity/next-composition-2/btop-build. Live gates follow.
+
+### Composition 2 — completed release matrix
+Tested source 56ff4b6b128a1bfca34aa7fb8d028fa88e1147cb, native
+asset version 3b96ce8e57c902a7. Full evidence and verdict in
+.parity/next-composition-2/release/VERDICT.md and sibling functional-summary.json.
+Functional release gates GREEN; strict frozen RGBA AMBER / not exact.
+Readline option persistence and BusyBox/stty functional 4/4 each;
+`stty size` 23 79, direct native ANSI color output identical, status 0.
+Frozen shell failure/old options produce unmasked terminal differences:
+stty C1/C2/F1/F2 4835/16338/4835/16338; colored ls
+9457/31517/9457/25991; option result 7078/23868/7078/20115.
+Full unit suite 1923 pass, 0 fail, 7 skip; 8 provider units pass.
+Default-off desktop exact 0/0/0/0, shell and standalone both engines,
+coreutils 4/4, terminal lifecycle 4/4, geometry 24/24, Identify 4/4
+(C1 retry after restored scratch icon), rm/TTY/fastfetch/top both engines.
+TTY oracle 575 bytes identical in both engines. Production btop 4/4,
+48/48 actual provider assertions; additional direct PTY 4/4, menu/mouse,
+resize, q/wait/EOF/terminal restore/PID removal, no browser errors.
+Frozen ref has no btop program, so no live pixel equality claim.
+Protected manifests verified after matrix; 8 immutable addresses,
+176 scripts, zero unexpected fallback/unprotected. Production 28/0/5 warnings.
+Notifyd daemon both engines and settings 4/4, all 16 page regional
+reports identical to 5c86bafb. Terminal strict comparator nonzero:
+prompt/typed/builtin-ls frame exact vs 5c86 all four, changes begin at
+restored colored ls. Frozen prompt frames 1395/4886/1394/4885,
+pre-compositor prompt frames/corners exact. Xfdesktop 4/4 functional,
+backgrounds all 0, frozen folder counts 13983/78210/27386/114070.
+C2 folder panel variability: first two candidate captures lack the
+Create New Folder taskbar button (78210/78130 differing pixels);
+live 5c86 control has it, third unchanged candidate has it at the
+original 350ms point and later (58434 vs prior 58396). C2 dialog
+client 23774 and frame 1782 unchanged. Retain all captures; not a
+resolved deterministic parity result. Existing F1/F2 panel absence
+also remains. W95/emulator all 4 cells pass, all W95 saved-state
+fetches 200/5054779 bytes, no DST modal 75s. All assigned ports free.
+Initial matrix exits A=1 (fixture fixed, retry 0), B=1 (strict terminal
+comparison), C=0. No push/deploy; coordinator to decide acceptance.

@@ -618,6 +618,56 @@
 	display: none;
 }
 
+/* Frozen aefc3ef CSS compositor (default). Without
+   use_compositing xfwm4 draws no shadow and every opacity is 100%. */
+#vibeos-root:where(:not([data-xfwm-upstream-compositor="true"])) .vo-windows > .vo-window {
+	--xfwm-opacity: 1;
+}
+#vibeos-root:where(:not([data-xfwm-upstream-compositor="true"])) .vo-windows > .vo-window:not(.vo-window-chrome) {
+	opacity: calc(var(--vo-window-opacity) * var(--xfwm-opacity) * var(--xfwm-user-opacity, 1));
+}
+#vibeos-root:where(:not([data-xfwm-upstream-compositor="true"])) .vo-windows > .vo-window.vo-window-chrome {
+	opacity: calc(var(--xfwm-opacity) * var(--xfwm-user-opacity, 1));
+}
+#vibeos-root:where(:not([data-xfwm-upstream-compositor="true"]))[data-xfwm-compositing='true'] .vo-windows > .vo-window:not(.vo-active) {
+	--xfwm-opacity: var(--xfwm-inactive-opacity);
+}
+#vibeos-root:where(:not([data-xfwm-upstream-compositor="true"]))[data-xfwm-compositing='true'] .vo-windows > .vo-window.vo-xfwm-moving {
+	--xfwm-opacity: var(--xfwm-move-opacity);
+}
+#vibeos-root:where(:not([data-xfwm-upstream-compositor="true"]))[data-xfwm-compositing='true'] .vo-windows > .vo-window.vo-xfwm-resizing {
+	--xfwm-opacity: var(--xfwm-resize-opacity);
+}
+#vibeos-root:where(:not([data-xfwm-upstream-compositor="true"]))[data-xfwm-compositing='false'] .vo-windows > .vo-window {
+	--xfwm-user-opacity: 1;
+}
+/* frame_opacity: the decorations only */
+#vibeos-root:where(:not([data-xfwm-upstream-compositor="true"]))[data-xfwm-compositing='true'] .vo-windows > .vo-window > :is(.vo-titlebar, .vo-xfwm-part, .vo-xfwm-side) {
+	opacity: var(--xfwm-frame-opacity);
+}
+/* show_frame_shadow and the shadow_* options: one 12 px radius shadow
+   (compositor.c) under regular windows that are not maximized */
+#vibeos-root#vibeos-root:where(:not([data-xfwm-upstream-compositor="true"]))[data-xfwm-frame-shadow='true'] .vo-windows > .vo-window:not(.vo-maximized, .vo-xfwm-fullscreen) {
+	box-shadow: var(--xfwm-shadow-x) var(--xfwm-shadow-y) 24px var(--xfwm-shadow-spread) rgb(0 0 0 / calc(var(--xfwm-shadow-alpha) * 100%));
+}
+#vibeos-root#vibeos-root:where(:not([data-xfwm-upstream-compositor="true"]))[data-xfwm-frame-shadow='false'] .vo-windows > .vo-window {
+	box-shadow: none;
+}
+/* popup_opacity and show_popup_shadow: GTK menus, combo lists and tooltips */
+#vibeos-root:where(:not([data-xfwm-upstream-compositor="true"]))[data-xfwm-compositing='true'] .vo-gtk-overlay > .vo-gtk-surface[data-gtk-temp] {
+	opacity: var(--xfwm-popup-opacity);
+}
+#vibeos-root:where(:not([data-xfwm-upstream-compositor="true"]))[data-xfwm-popup-shadow='true'] .vo-gtk-overlay > .vo-gtk-surface[data-gtk-temp] {
+	box-shadow: var(--xfwm-shadow-x) var(--xfwm-shadow-y) 24px var(--xfwm-shadow-spread) rgb(0 0 0 / calc(var(--xfwm-shadow-alpha) * 100%));
+}
+/* show_dock_shadow: xfce4-panel (a DOCK window) and the legacy panel */
+#vibeos-root:where(:not([data-xfwm-upstream-compositor="true"]))[data-xfwm-dock-shadow='true'] .vo-gtk-overlay > .vo-gtk-surface[data-gtk-shell='panel'] {
+	box-shadow: var(--xfwm-shadow-x) var(--xfwm-shadow-y) 24px var(--xfwm-shadow-spread) rgb(0 0 0 / calc(var(--xfwm-shadow-alpha) * 100%));
+}
+#vibeos-root:where(:not([data-xfwm-upstream-compositor="true"]))[data-xfwm-dock-shadow='false'] .vo-panel {
+	box-shadow: none;
+}
+
 /* The compositor keeps shadows separate from the window opacity, just like
    XRender's A8 shadow picture. See xfwmCompositor.ts. */
 .vo-xfwm-shadow {
@@ -630,42 +680,42 @@
 .vo-xfwm-shadow[hidden] {
 	display: none !important;
 }
-#vibeos-root .vo-windows > .vo-window {
+#vibeos-root:where([data-xfwm-upstream-compositor="true"]) .vo-windows > .vo-window {
 	--xfwm-inactive: 1;
 	--xfwm-moving: 1;
 	--xfwm-resizing: 1;
 	box-shadow: none !important;
 }
-#vibeos-root[data-xfwm-compositing='true'] .vo-windows > .vo-window {
+#vibeos-root:where([data-xfwm-upstream-compositor="true"])[data-xfwm-compositing='true'] .vo-windows > .vo-window {
 	opacity: calc(var(--xfwm-inactive) * var(--xfwm-moving) * var(--xfwm-resizing) * var(--xfwm-user-opacity, 1));
 	background-color: transparent;
 }
-#vibeos-root[data-xfwm-compositing='true'] .vo-windows > .vo-window:not(.vo-window-chrome) {
+#vibeos-root:where([data-xfwm-upstream-compositor="true"])[data-xfwm-compositing='true'] .vo-windows > .vo-window:not(.vo-window-chrome) {
 	opacity: calc(var(--vo-window-opacity) * var(--xfwm-inactive) * var(--xfwm-moving) * var(--xfwm-resizing) * var(--xfwm-user-opacity, 1));
 }
-#vibeos-root[data-xfwm-compositing='true'] .vo-windows > .vo-window:not(.vo-active) {
+#vibeos-root:where([data-xfwm-upstream-compositor="true"])[data-xfwm-compositing='true'] .vo-windows > .vo-window:not(.vo-active) {
 	--xfwm-inactive: var(--xfwm-inactive-opacity);
 }
-#vibeos-root[data-xfwm-compositing='true'] .vo-windows > .vo-window.vo-xfwm-moving {
+#vibeos-root:where([data-xfwm-upstream-compositor="true"])[data-xfwm-compositing='true'] .vo-windows > .vo-window.vo-xfwm-moving {
 	--xfwm-moving: var(--xfwm-move-opacity);
 }
-#vibeos-root[data-xfwm-compositing='true'] .vo-windows > .vo-window.vo-xfwm-resizing {
+#vibeos-root:where([data-xfwm-upstream-compositor="true"])[data-xfwm-compositing='true'] .vo-windows > .vo-window.vo-xfwm-resizing {
 	--xfwm-resizing: var(--xfwm-resize-opacity);
 }
-#vibeos-root[data-xfwm-compositing='false'] .vo-windows > .vo-window,
-#vibeos-root[data-xfwm-unredirect='true'] .vo-windows > .vo-window.vo-xfwm-fullscreen {
+#vibeos-root:where([data-xfwm-upstream-compositor="true"])[data-xfwm-compositing='false'] .vo-windows > .vo-window,
+#vibeos-root:where([data-xfwm-upstream-compositor="true"])[data-xfwm-unredirect='true'] .vo-windows > .vo-window.vo-xfwm-fullscreen {
 	opacity: 1 !important;
 }
 /* clientSetOpacity multiplies the move, resize and inactive flags. The frame
    opacity applies to the decorations, not to the application content. */
-#vibeos-root[data-xfwm-compositing='true'] .vo-windows > .vo-window > :is(.vo-titlebar, .vo-xfwm-part, .vo-xfwm-side) {
+#vibeos-root:where([data-xfwm-upstream-compositor="true"])[data-xfwm-compositing='true'] .vo-windows > .vo-window > :is(.vo-titlebar, .vo-xfwm-part, .vo-xfwm-side) {
 	opacity: var(--xfwm-frame-opacity);
 }
-#vibeos-root .vo-gtk-overlay > .vo-gtk-surface,
-#vibeos-root :is(.vo-panel, .vo-application-menu, .vo-panel-popup, .vo-directory-menu-popup, .vo-desktop-popup, .vo-xfwm-tabwin) {
+#vibeos-root:where([data-xfwm-upstream-compositor="true"]) .vo-gtk-overlay > .vo-gtk-surface,
+#vibeos-root:where([data-xfwm-upstream-compositor="true"]) :is(.vo-panel, .vo-application-menu, .vo-panel-popup, .vo-directory-menu-popup, .vo-desktop-popup, .vo-xfwm-tabwin) {
 	box-shadow: none !important;
 }
-#vibeos-root[data-xfwm-compositing='true'] :is(
+#vibeos-root:where([data-xfwm-upstream-compositor="true"])[data-xfwm-compositing='true'] :is(
 	.vo-gtk-overlay > .vo-gtk-surface[data-gtk-temp],
 	.vo-gtk-overlay > .vo-gtk-surface[data-gtk-compositor='popup'],
 	.vo-application-menu, .vo-panel-popup, .vo-directory-menu-popup, .vo-desktop-popup, .vo-xfwm-tabwin

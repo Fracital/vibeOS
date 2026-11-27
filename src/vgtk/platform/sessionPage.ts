@@ -3,6 +3,7 @@
 import {guestClipboardGetRevisioned,guestClipboardSet,guestClipboardClearIfOwned} from '../../dom/guestClipboard';
 import { getWmHost } from '../../dom/wmHost';
 import {dispatchSessionAction} from '../../dom/nativeLaunchRouting';
+import {nativeDataDirs} from '../../dom/appRegistry';
 import type { DesktopAPI, DesktopWindow } from '../../dom/types';
 import type { NativePortDescriptor, NativePortId, NativePortMetadata, NativeViewOpenOptions, NativeCloseGeometry, GtkWindowPosition } from './nativePorts';
 import type { SessionPortHost, SessionBridge } from './sessionContract';
@@ -21,16 +22,44 @@ import type { GtkDialog } from '../widgets/window';
 import {windowGeometryRequest,validateGeometryHints,type GtkWindowGeometryHints} from '../widgets/windowGeometry';
 import {floorCenteredPopup} from './popupPlacement';
 import { measureNaturalClient,measureInitialClient } from '../widgets/requisition';
-import {initialClientPosition,type ClientPosition} from '../widgets/windowPosition';
+import {initialClientPosition,takeWindowMove,mappedMoveBounds,type ClientPosition} from '../widgets/windowPosition';
 import type { DesktopKeyboardGrab } from '../widgets/inputGrab';
 import type { Allocation, DisplayHost } from '../display';
 import {desktopParentAllocation} from './transientPlacement';
 import {applyThemeScope,defaultThemeScope} from '../theme/scope';
 import type {LiveThemeSnapshot} from '../theme/liveTheme';
+import {cairoBackendFromSearch} from '../theme/cairoRasterizer';
 import {prepareGuestPageText,installGuestPageText,type GuestPageText,type GuestTextRead,type TextModule} from '../theme/guestText';
 import type {SessionAction,SessionActions} from './types';
 import {LogoutKeyboardGrabs,captureRootBacking,nativeWindowHints,type LogoutKeyboardProvider,type LogoutGrabTarget} from './logoutHost';
 import {createViewClipboard,type SharedClipboardPage,type SharedClipboardStoreModule} from './textClipboard';
+import {createClientPaintProducer} from '../theme/clientPaintProducer';
+type ClientSnapshot=NonNullable<ReturnType<ReturnType<typeof createClientPaintProducer>['snapshot']>>;
+type PaintGroup={width:number;height:number;compose(layers:ClientSnapshot['layers']):void;present(canvas:HTMLCanvasElement,scale:number):void};
+type PaintFrame={width:number;height:number;scale:number};
+type PaintHost={beginFrame():PaintFrame|undefined;presentComplete(frame:PaintFrame,group:PaintGroup):boolean;invalidate():void;dispose():void};
+const clientPaintModules=import.meta.glob('../theme/clientPaintGroup.ts',{eager:true}) as Record<string,{ClientPaintGroup:new(width:number,height:number)=>PaintGroup}>;
+function attachOptInClientPaint(win:DesktopWindow,root:HTMLElement):(()=>void)|undefined{
+ const provider=win as DesktopWindow&{attachClientPaint?:(root:HTMLElement)=>PaintHost};
+ const renderer=Object.values(clientPaintModules)[0];
+ if(!renderer||!provider.attachClientPaint)return;
+ const host=provider.attachClientPaint(root),producer=createClientPaintProducer(root);
+ let frame=0,dead=false;
+ const schedule=()=>{
+  if(dead)return;
+  host.invalidate();if(frame)return;
+  frame=requestAnimationFrame(()=>{frame=requestAnimationFrame(()=>{
+   frame=0;if(dead)return;
+   const token=host.beginFrame(),snapshot=producer.snapshot();
+   if(!token||!snapshot||token.width!==snapshot.width||token.height!==snapshot.height||token.scale!==snapshot.scale){host.invalidate();return;}
+   try{const group=new renderer.ClientPaintGroup(snapshot.width,snapshot.height);group.compose(snapshot.layers);host.presentComplete(token,group);}
+   catch{host.invalidate();}
+  });});
+ };
+ const off=producer.subscribe(schedule);schedule();
+ return()=>{dead=true;cancelAnimationFrame(frame);off();producer.dispose();host.dispose();};
+}
+
 // Optional only for older builds before the shared clipboard landed.
 const clipboardPages=import.meta.glob('../../dom/clipboardPage.ts',{eager:true}) as Record<string,{clipboardPage:SharedClipboardPage}>;
 const clipboardStores=import.meta.glob('../../dom/clipboardStore.ts',{eager:true}) as Record<string,SharedClipboardStoreModule>;
@@ -127,7 +156,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		const provider=win as DesktopWindow&{setGeometryHints?(hints?:GtkWindowGeometryHints):void};
 		provider.setGeometryHints?.(hints===undefined?undefined:validateGeometryHints(hints));
 	}
-	function bindClientRequests(win:DesktopWindow,root:HTMLElement):void{
+	function bindClientRequests(win:DesktopWindow,root:HTMLElement,initialPending:()=>boolean=()=>false):void{
 		root.addEventListener('vgtk:geometry-hints-request',event=>{
 			if(!(event.target instanceof HTMLElement)||event.target.parentElement!==root)return;
 			const request=windowGeometryRequest(event.target);
@@ -143,10 +172,12 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			}
 		});
 		root.addEventListener('vgtk:move-request',event=>{
-			const request=(event as CustomEvent<{x:number;y:number}>).detail;
-			if(!request||!Number.isFinite(request.x)||!Number.isFinite(request.y))return;
-			const rect=win.element.getBoundingClientRect();
-			win.setBounds(request.x,request.y,rect.width,rect.height);
+			const element=event.target;
+			if(!(element instanceof HTMLElement)||element.parentElement!==root||initialPending()||element.hidden)return;
+			const position=takeWindowMove(element);if(!position)return;
+			const rect=win.element.getBoundingClientRect(),client=win.content.getBoundingClientRect();
+			const at=mappedMoveBounds(position,client,{left:win.element.offsetLeft,top:win.element.offsetTop});
+			win.setBounds(at.x,at.y,rect.width,rect.height);
 		});
 	}
 	// The default client size is a request, not permission to allocate
@@ -167,7 +198,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		const size=measureInitialClient(child,request.width??-1,request.height??-1);
 		view.initialRequisition=undefined;
 		const position=(child.dataset.vgtkWindowPosition as GtkWindowPosition|undefined)??request.position;
-		resizeClient(win,size.width,size.height,true,mapPosition(position,size.width,size.height,request.parent));
+		resizeClient(win,size.width,size.height,true,takeWindowMove(child)??mapPosition(position,size.width,size.height,request.parent));
 		normalGeometry(view);
 	}
 	function normalGeometry(view:View):void{
@@ -216,7 +247,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			const desktopParent=!view.window&&display?desktopParentAllocation(
 				view.root,view.desktopParents,display.monitors(),active,
 			):undefined;
-			resizeClient(win,width,height,true,mapPosition(dialog.getProperty<GtkWindowPosition>('window-position'),width,height,view.window,desktopParent));bindClientRequests(win,frame);
+			resizeClient(win,width,height,true,takeWindowMove(dialog.element)??mapPosition(dialog.getProperty<GtkWindowPosition>('window-position'),width,height,view.window,desktopParent));bindClientRequests(win,frame);
 			win.setModal(Boolean(dialog.getProperty('modal')));
 			win.focus();
 		}catch(error){release();throw error;}
@@ -243,7 +274,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				if(asset.status===404)return undefined; // old stages: renderer capability absent
 				if(!asset.ok)throw Error('Guest text rasterizer HTTP '+asset.status);
 				const {default:create}=await import(/* @vite-ignore */url) as {default:(options?:unknown)=>Promise<TextModule>};
-				const service=await prepareGuestPageText(await create(),fs,env,options);
+				const service=await prepareGuestPageText(await create(),fs,env,options,cairoBackendFromSearch(search));
 				if(dead){service.dispose();return undefined;}
 				textService=service;releaseText=installGuestPageText(service);return service;
 			})();
@@ -306,7 +337,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				const pid=cliPid??processIds.get(id);if(pid!==undefined)win.element.dataset.gtkPid=String(pid);
 				if(!win.element.dataset.windowId)throw Error('Native frame has no WM identity');
 				Object.assign(root.style,{width:'100%',height:'100%',overflow:'auto'});
-				resizeClient(win,options.width,options.height);bindClientRequests(win,root);
+				resizeClient(win,options.width,options.height);bindClientRequests(win,root,()=>!!view.initialRequisition);
 				normalGeometry(view);
 				view.observer=new ResizeObserver(()=>normalGeometry(view));view.observer.observe(win.content);
 				if(options.transientFor){const parent=views.get(options.transientFor)?.window;if(!parent)throw Error('Unknown native transient parent');win.setTransientFor(parent);view.initialRequisition.parent=parent;}
@@ -341,6 +372,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			const keyboardGrab=wm as typeof wm & Partial<DesktopKeyboardGrab>;
 			const clip=createViewClipboard(Object.values(clipboardPages)[0]?.clipboardPage,Object.values(clipboardStores)[0],'vgtk:'+id+':'+nextClipboardOwner++);
 			if(clip)(view.children??=new Set()).add(()=>clip.dispose());
+			if(view.window&&new URLSearchParams(search).get('native-client-paint')==='1'){const release=attachOptInClientPaint(view.window,root);if(release)(view.children??=new Set()).add(release);}
 			view.program=factory({id,root,themeScope,display:portDisplay(wm.display,portId,view),clipboard:clip?.clipboard,
 				keyboardGrab:typeof keyboardGrab.grabKeyboard==='function'?{grabKeyboard:()=>keyboardGrab.grabKeyboard!()}:undefined,
 				mountTransient:dialog=>mountTransient(view,dialog,portId),
@@ -559,7 +591,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			}
 			const provider=getWindowStateProvider();
 			if(provider){snapshot.windowStates=provider.list();cleanups.push(provider.subscribe(event=>rpc.emit('wm.state',[event])));}
-			await rpc.call('initialize',[{...value.env},snapshot,{},Boolean(wm&&getDesktop()),!!value.pty]);
+			await rpc.call('initialize',[{...value.env},snapshot,{},Boolean(wm&&getDesktop()),!!value.pty,nativeDataDirs]);
 		},
 		async startService(id){
 			const started=await rpc.call<boolean>('startService',[id],[],id==='session'?null:60000);

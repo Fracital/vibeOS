@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Notifyd vgtk component smoke</title>
+</head>
+<body>
+<div id="view"></div><div id="popup-layer"></div>
+<script type="module">
+
+const checks = [];
+const assert = (condition, description) => {
+	if (!condition) throw new Error(description);
+	checks.push(description);
+};
+const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+const root = document.querySelector('#view');
+const layer = document.querySelector('#popup-layer');
+const monitors = [{ id: 'primary', x: 0, y: 0, width: 800, height: 600, workarea: { x: 0, y: 40, width: 800, height: 560 }, scale: 1, primary: true }];
+const intents = [];
+const mounts = new Map();
+let view;
+try {
+	const { createView, sanitizeMarkup } = await import('/compiled/xfce/notifyd/notifyd.view.js');
+	view = createView({
+		id: 'notifyd', root,
+		display: {
+			monitors: () => monitors,
+			activeMonitor: () => 'primary',
+			mountPopup(id, element, monitorId) {
+				if (monitorId !== 'primary' || mounts.has(id)) throw new Error('Invalid popup mount');
+				mounts.set(id, element);
+				layer.append(element);
+				return () => { mounts.delete(id); element.remove(); };
+			},
+		},
+		send(type, payload) {
+			intents.push({ type, payload });
+			if (type === 'measure') queueMicrotask(() => view.receive({
+				type: 'position', payload: { id: payload.id, monitorId: payload.monitorId, x: 800 - 16 - payload.width, y: 56 },
+			}));
+		},
+	});
+	const send = (type, payload) => view.receive({ type, payload });
+	const png = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+	const base = {
+		id: 1, monitorId: 'primary', version: 1, summary: 'Summary', body: '<b>Body</b> <img alt="picture"/> <a href="https://example.test/">Link</a>',
+		iconOnly: false, iconUrl: png, actions: [{ id: 'open', label: 'Open', iconUrl: null }],
+		gaugeValue: 0, gaugeValueSet: false, urgency: 1, showTextWithGauge: false,
+		minWidth: 150, opacity: 0.9, slide: 0, location: 2,
+	};
+	send('bubble', base);
+	await frame();
+	const bubble = layer.querySelector('.xfce-notifyd-bubble');
+	const summary = bubble.querySelector('.notifyd-summary');
+	const body = bubble.querySelector('.notifyd-body');
+	assert(mounts.size === 1 && !!bubble, 'popup mounted');
+	assert(bubble.getBoundingClientRect().width >= 150 && bubble.getBoundingClientRect().height > 0, 'nonzero size and configured minimum width');
+	assert(getComputedStyle(bubble).visibility === 'visible' && bubble.style.top === '56px', 'position applied after measurement');
+	assert(summary.textContent === 'Summary' && !summary.hidden, 'summary visible');
+	assert(body.textContent.includes('Body') && body.textContent.includes('[picture]'), 'body markup and image alt');
+	const link = body.querySelector('a');
+	assert(link?.href === 'https://example.test/', 'safe hyperlink rendered by GtkLabel');
+	const event = new MouseEvent('click', { bubbles: true, cancelable: true });
+	link.dispatchEvent(event);
+	assert(event.defaultPrevented && intents.filter(e => e.type === 'link' && e.payload.uri === 'https://example.test/').length === 1, 'hyperlink intent exactly once, no browser navigation');
+	assert(bubble.querySelector('img').getAttribute('src') === png, 'resolved icon URL');
+	const loadTheme = async theme => {
+		const result = await fetch('/theme/' + encodeURIComponent(theme));
+		if (!result.ok) throw Error('Actual upstream theme failed: ' + theme);
+		send('theme', { theme, css: await result.text() });
+		await frame();
+	};
+	await loadTheme('Default');
+	assert(bubble.classList.contains('keycap') && getComputedStyle(bubble).borderTopLeftRadius === '6px', 'actual Default GTK component CSS');
+	for (const [theme, color] of [
+		['Smoke', 'rgb(77, 77, 77)'],
+		['Bright', 'rgb(242, 241, 241)'],
+		['Retro', 'rgb(249, 237, 190)'],
+		['XP-Balloon', 'rgb(255, 255, 225)'],
+		['ZOMG-PONIES!', 'rgb(255, 105, 180)'],
+	]) {
+		await loadTheme(theme);
+		assert(!bubble.classList.contains('keycap') && getComputedStyle(bubble).backgroundColor === color, 'actual ' + theme + ' component CSS applied to existing popup');
+		if (theme === 'XP-Balloon') assert(getComputedStyle(bubble).borderImageSource.startsWith('url("data:image/png;base64,'), 'actual XP-Balloon border asset loaded');
+	}
+	await loadTheme('Default');
+	assert(bubble.classList.contains('keycap'), 'Default GTK theme restored');
+	assert(!bubble.querySelector('button').hidden, 'action button visible');
+	bubble.querySelector('button').click();
+	assert(intents.some(e => e.type === 'action' && e.payload.action === 'open'), 'action intent');
+	bubble.dispatchEvent(new PointerEvent('pointermove', { bubbles: true }));
+	bubble.dispatchEvent(new PointerEvent('pointerleave'));
+	bubble.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+	assert(intents.some(e => e.type === 'motion') && intents.some(e => e.type === 'leave') && intents.some(e => e.type === 'dismiss'), 'pointer intents');
+	send('bubble', { ...base, version: 2, gaugeValue: 42, gaugeValueSet: true });
+	await frame();
+	assert(summary.hidden && body.hidden, 'gauge hides text by default');
+	assert(bubble.querySelector('[role=progressbar]').getAttribute('aria-valuenow') === '42', 'gauge fraction');
+	assert(bubble.querySelector('button').parentElement.hidden, 'gauge hides actions');
+	send('bubble', { ...base, version: 3, iconOnly: true });
+	await frame();
+	assert(summary.hidden && body.hidden && !bubble.querySelector('img').parentElement.hidden, 'icon-only visibility');
+	send('bubble', { ...base, version: 4, iconUrl: null, summary: 'Replaced' });
+	await frame();
+	assert(layer.querySelectorAll('.xfce-notifyd-bubble').length === 1 && summary.textContent === 'Replaced', 'replacement retains popup');
+	assert(!bubble.querySelector('img').hasAttribute('src'), 'icon cleared on replacement');
+	send('opacity', { id: 1, value: 0.5 });
+	send('slide', { id: 1, pixels: 20 });
+	assert(bubble.style.opacity === '0.5' && bubble.style.transform === 'translateX(20px)', 'animation values');
+	assert(sanitizeMarkup('<b>x</b><script>bad<\/script>') === '<b>x</b>bad', 'unsupported markup removed');
+	assert(sanitizeMarkup('<a href="javascript:alert(1)">bad</a>') === 'bad', 'unsafe link removed');
+	assert(sanitizeMarkup('<b>broken') === '&lt;b&gt;broken', 'invalid markup escaped');
+	assert(sanitizeMarkup('<a href="https://example.test?a=1&amp;b=2">link</a>') === '<a href="https://example.test?a=1&amp;b=2">link</a>', 'safe href escaped');
+	send('remove', { id: 1 });
+	assert(mounts.size === 0 && layer.childElementCount === 0, 'popup unmounted on removal');
+	view.dispose();
+	assert(root.querySelectorAll('style').length === 0, 'component stylesheet disposed');
+	await fetch('/result', { method: 'POST', body: JSON.stringify({ checks }) });
+} catch (error) {
+	await fetch('/result', { method: 'POST', body: JSON.stringify({ checks, error: error.stack ?? String(error) }) });
+}
+</script>
+</body>
+</html>

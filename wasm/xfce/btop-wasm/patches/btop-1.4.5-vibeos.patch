@@ -433,3 +433,59 @@
  				+ c_color + rjust(cpu_str, 4) + "  " + end;
  			if (lc++ > height - 5) break;
  		}
+--- a/src/linux/btop_collect.cpp
++++ b/src/linux/btop_collect.cpp
+@@ -33,6 +33,11 @@
+ #include <future>
+ #include <dlfcn.h>
+ #include <utility>
++#include <sstream>
++
++#ifdef __EMSCRIPTEN__
++extern "C" int vibeos_proc_available(const char*, const char*);
++#endif
+ 
+ #if defined(RSMI_STATIC)
+ 	#include <rocm_smi/rocm_smi.h>
+@@ -2073,12 +2078,21 @@
+ 					vector<string> found;
+ 					found.reserve(last_found.size());
+ 					string dev, major_minor, mountpoint, fstype, _;
+-					while (not diskread.eof()) {
+-						// See proc_pid_mountinfo(5) for the file format
+-						// We specifically want the major/minor device numbers
++					for (string record; std::getline(diskread, record);) {
++						// mountinfo has zero or more optional fields before "-".
+ 						std::error_code ec;
+-						diskread >> _ >> _ >> major_minor >> _ >> mountpoint >> _ >> _ >> _ >> fstype >> dev >> _;
+-						diskread.ignore(SSmax, '\n');
++						std::istringstream fields(record);
++						if (!(fields >> _ >> _ >> major_minor >> _ >> mountpoint >> _)) continue;
++						while (fields >> _ && _ != "-") {}
++						if (_ != "-" || !(fields >> fstype >> dev >> _)) continue;
++#ifdef __EMSCRIPTEN__
++						// Emscripten statvfs can return compatibility defaults
++						// for a mount without a real capacity provider.
++						bool capacity = true;
++						for (const char* name : {"blocks", "frsize", "bfree", "bavail"})
++							capacity &= vibeos_proc_available("/proc/self/mountinfo", ("statvfs:" + mountpoint + ":" + name).c_str()) == 1;
++						if (!capacity) continue;
++#endif
+ 
+ 						// A mountpoint can ascii escape codes, which will not work with `statvfs`.
+ 						mountpoint = convert_ascii_escapes(mountpoint);
+--- a/src/btop_draw.cpp
++++ b/src/btop_draw.cpp
+@@ -1229,7 +1229,11 @@
+ 		auto& graph_bg = Symbols::graph_symbols.at((graph_symbol == "default" ? Config::getS("graph_symbol") + "_up" : graph_symbol + "_up")).at(6);
+ 		const bool mem_known = memory_measured();
+ 		const bool swap_known = swap_measured();
+-		const bool disk_known = measured("/proc/self/mountinfo") && measured("/proc/filesystems");
++		const bool disk_known = measured("/proc/self/mountinfo") && measured("/proc/filesystems")
++#ifdef __EMSCRIPTEN__
++			&& !mem.disks.empty() && (!io_mode || disk_ios > 0)
++#endif
++			;
+ 		static bool previously_known = true, previously_swap = true, previously_disk = true;
+ 		if (!mem_known || previously_known != mem_known || previously_swap != swap_known || previously_disk != disk_known) redraw = true;
+ 		previously_known = mem_known;

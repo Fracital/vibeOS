@@ -1,0 +1,94 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Notifyd config fixture</title></head>
+<body style="margin:0"><div id="view" class="vgtk-theme g-window background" style="width:550px;height:600px;position:relative"></div>
+<script type="module">
+const checks = [];
+const assert = (condition, description) => { if (!condition) throw Error(description); checks.push(description); };
+const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+const messages = [];
+const root = document.querySelector('#view');
+const send = (type,payload) => view.receive({type,payload});
+const button = (parent,text) => [...parent.querySelectorAll('button')].find(el=>el.textContent.trim()===text);
+const last = type => messages.filter(m=>m.type===type).at(-1)?.payload;
+const snapshot = { values: null, themes: ['Default','Smoke','ZOMG-PONIES!'], timezone:'UTC', locale:'C' };
+let view, modal;
+try {
+ while(!window.configStart) await new Promise(resolve=>setTimeout(resolve,20));
+ const { createConfigView } = await import('/compiled/xfce/notifyd/config/config.view.js');
+ const { bindings } = await import('/compiled/xfce/notifyd/config/model.js');
+ snapshot.values = Object.fromEntries(Object.entries(bindings).map(([k,v])=>[k,v.fallback]));
+ view = createConfigView({id:'config',root,send:(type,payload)=>messages.push({type,payload}),requestClose:()=>messages.push({type:'close'}),
+  mountTransient(dialog) {modal=dialog;root.append(dialog.element);return()=>{dialog.element.remove();modal=undefined;};}});
+ send('config',snapshot);
+ send('daemon',{running:true,sound:false});
+ await frame();
+ assert(messages.filter(m=>m.type==='ready').length===1,'worker handshake');
+ assert(!messages.some(m=>m.type==='set-property'),'initial binding does not write');
+ assert(root.querySelector('#display_fields select').value==='full','general field default');
+ assert(root.querySelector('#mute_sounds').hidden,'wasm sound-disabled setting hidden');
+ root.querySelector('#do_not_disturb').click();
+ assert(last('set-property').path==='/do-not-disturb'&&last('set-property').value===true,'DND intent');
+ snapshot.values['/do-not-disturb']=true;send('config',snapshot);
+ assert(root.querySelector('#infobar_label').textContent.includes('logging is disabled'),'DND info');
+ const tabs=root.querySelector('#stack_switcher');
+ button(tabs,'Appearance').click(); await frame();
+ assert(!root.querySelector('#appearance').hasAttribute('data-vgtk-inactive'),'Appearance page');
+ assert(root.querySelector('#theme_combo select').options.length===3,'theme options');
+ root.querySelector('#theme_combo select').value='Smoke';root.querySelector('#theme_combo select').dispatchEvent(new Event('change',{bubbles:true}));
+ assert(last('set-property').path==='/theme'&&last('set-property').value==='Smoke','theme change intent');
+ assert(root.querySelector('#min_width input').disabled,'minimum width dependency');
+ root.querySelector('#min_width_enabled').click();snapshot.values['/min-width-enabled']=true;send('config',snapshot);
+ assert(!root.querySelector('#min_width input').disabled,'minimum width enabled');
+ root.querySelector('#preview_button').click();assert(messages.some(m=>m.type==='preview'),'preview intent');
+ root.querySelector('#datetime_format select').value='custom';root.querySelector('#datetime_format select').dispatchEvent(new Event('change',{bubbles:true}));snapshot.values['/date-time-format']='custom';send('config',snapshot);
+ assert(!root.querySelector('#custom_datetime_format input').disabled,'custom timestamp dependency');
+ button(tabs,'Applications').click();send('applications',[]);await frame();
+ const appList=root.querySelector('#applications .g-list');
+ const appPlaceholder=appList.querySelector(':scope > .g-label');
+ assert(appPlaceholder&&appPlaceholder.textContent.includes('no known applications')&&!appPlaceholder.hasAttribute('data-vgtk-inactive'),'empty app list uses real non-row placeholder');
+ send('applications',[{id:'app',name:'Demo App',count:3,icon:null,muted:false,allowCritical:true,includeInLog:true,sensitive:true}]);await frame();
+ assert(root.querySelector('.g-expander').textContent.includes('Demo App'),'known app row');
+ assert(appPlaceholder.hasAttribute('data-vgtk-inactive'),'app row hides existing placeholder');
+ root.querySelector('.g-expander .g-title').click();
+ root.querySelector('.g-expander .g-switch').click();
+ assert(last('application-toggle').id==='app'&&last('application-toggle').active===true,'app mute intent');
+ button(root,'Forget Application').click();
+ assert(modal&&modal.element.textContent.includes('Demo App'),'forget confirmation');
+ button(modal.element,'Cancel').click();assert(!messages.some(m=>m.type==='application-forget'),'cancel does not forget');
+ send('applications',[]);await frame();
+ assert(!appPlaceholder.hasAttribute('data-vgtk-inactive'),'removing last app restores placeholder');
+ button(tabs,'Log').click();
+ const logList=root.querySelector('#log .g-list');
+ const logPlaceholder=logList.querySelector(':scope > .g-label');
+ assert(logPlaceholder&&logPlaceholder.textContent.includes('Empty log'),'log placeholder is not a row');
+ send('history',{entries:[],hasUnread:false,loading:true,exhausted:false});await frame();
+ assert(logPlaceholder.hasAttribute('data-vgtk-inactive')&&logList.querySelector('.g-row')?.textContent.includes('Loading more'),'loading uses a real row, not placeholder');
+ send('history',{entries:[],hasUnread:false,loading:false,exhausted:true});await frame();
+ assert(!logPlaceholder.hasAttribute('data-vgtk-inactive'),'empty history restores placeholder');
+ const tools=[...root.querySelectorAll('#log .g-toolbutton')];
+ assert(tools.length===3&&tools.every(t=>t.querySelector('button .g-image')&&!t.querySelector('button .g-label')),'three icon-only GTK toolbuttons');
+ const logTool=title=>tools.find(t=>t.title===title).querySelector('button');
+ snapshot.values['/notification-log']=true;send('config',snapshot);
+ const base={timestamp:BigInt(Date.UTC(2026,0,2))*1000n,timezone:'UTC',appId:'app',appName:'Demo App',iconId:'',body:'<b>Body</b>',actions:[],expireTimeout:5000,isRead:false};
+ send('history',{entries:[{...base,id:'a',summary:'One'},{...base,id:'b',summary:'Two',isRead:true},{...base,id:'c',summary:'Three'}],hasUnread:true,loading:false,exhausted:true});await frame();
+ assert(root.querySelectorAll('[data-entry-id]').length===3,'history rows');
+ const [a,b,c]=root.querySelectorAll('[data-entry-id]');
+ a.click();c.dispatchEvent(new MouseEvent('click',{bubbles:true,shiftKey:true}));
+ assert(root.querySelectorAll('[data-entry-id].selected').length===3,'shift range selection');
+ b.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:30,clientY:50}));
+ const menu=document.querySelector('.g-menu[role=menu]');
+ assert(menu.textContent.includes('Mark 2 log entries read'),'context read count: '+JSON.stringify({text:menu.textContent,selected:[...root.querySelectorAll('[data-entry-id].selected')].map(row=>row.dataset.entryId)}));
+ [...menu.querySelectorAll('.g-menuitem')].find(el=>el.textContent.includes('Mark 2')).click();
+ assert(last('history-read').ids.join(',')==='a,c','only unread marked');
+ logTool('Clear the notification log').click();assert(messages.some(m=>m.type==='history-clear-prompt'),'clear cache query');
+ send('cache-size','2 icons / 0.5 MB');assert(modal.element.textContent.includes('2 icons / 0.5 MB'),'clear confirmation cache stats');
+ modal.element.querySelector('.g-checkbutton').click();button(modal.element,'Clear').click();
+ assert(last('history-clear').includeCache===true,'explicit icon-cache clearing');
+ logTool('Mark all unread notifications as read').click();assert(messages.some(m=>m.type==='history-read-all'),'read all intent');
+ logTool('Refresh the notification log').click();assert(messages.some(m=>m.type==='history-refresh'),'refresh intent');
+ button(root,'Help').click();assert(messages.some(m=>m.type==='help'),'help action');
+ button(root,'Close').click();assert(messages.some(m=>m.type==='close'),'close action');
+ view.dispose();assert(!root.querySelector('.xfce-notifyd-config'),'view disposed');
+ window.configResult={checks,dpr:devicePixelRatio,focus:document.hasFocus()};
+} catch(error) { window.configResult={checks,error:error.stack,dpr:devicePixelRatio,focus:document.hasFocus()}; }
+</script></body></html>
