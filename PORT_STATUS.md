@@ -1199,3 +1199,21 @@ units.log, focused-all.log, stage-delta.log, build.log, gates.log,
 terminal-delta.json, terminal-frozen.json, summary.json, startup-*.json,
 fixed-manifests.sha256 and raw capture directories. Release and candidate
 manifest checks pass after the gates; assigned ports free. No push/deploy.
+
+## Remaining GTK monitor factories (2026-11-27)
+
+Composition 4 input, on parent 19dcd87b: eleven exact historical relinks
+with the accepted Broadway monitor patch 0b6e2a23 / af5e0d4f. See
+[GTK_MONITOR_FACTORY_RELINK.md](docs/GTK_MONITOR_FACTORY_RELINK.md) for
+the complete reproducible recipe and full raw WASM/JS size and SHA256
+tables. All 22 unpatched factory files exact vs 3e9b0827; all eleven
+patched JS files unchanged, every patched WASM +66 bytes, only the GDK
+screen object changes. Private protected 3e9b0827 + composition 3 gtk-shell
++ these eleven factories: native version c16b2a62314cf78b, exactly twelve
+WASM changes, protected JS unchanged, immutable/leak checks pass. C1/F1
+1024x768 four app maps 8/8, positions translate (-128,-16) from 1280x800,
+unchanged geometry/backings vs both patched and unpatched 1280x800 controls.
+Default-off RGBA 0/0/0/0, shell 36/36, terminal lifecycle 4/4; 24 states
+geometry exact and 72 layer comparisons zero vs composition 2, strict frozen
+terminal residuals unchanged. All 16 browser invocations passed. Evidence
+and private factories .parity/gtk-monitor-relinks. No push/deploy.
