@@ -132,6 +132,7 @@ export class ProcFs {
 		// used (the cpu line of /proc/stat counts both, as Linux does)
 		this.cpuSeen = new Map();
 		this.cpuEnded = 0;
+		this.cpuObserved = false;
 		this.build();
 	}
 
@@ -143,6 +144,7 @@ export class ProcFs {
 		if(proc.cpu && !proc.exited) {
 			try {
 				us = Math.max(us,(proc.cpuOffset??0)+Number(Atomics.load(proc.cpu, 0)));
+				this.cpuObserved = true;
 			} catch (err) {
 				// a memory that is gone with its worker: the last figure
 			}
@@ -538,7 +540,7 @@ export class ProcFs {
 		if(path==='/proc/cpuinfo')return ['model name','processor','cpu cores'].includes(field);
 		if(path==='/proc/uptime')return field==='uptime'||field==='1';
 		if(path==='/proc/meminfo'||path==='/proc/loadavg')return false;
-		if(path==='/proc/stat')return field==='btime';
+		if(path==='/proc/stat')return field==='btime'||(field==='vibeos_wasm_busy_ticks'&&this.cpuObserved);
 		const identity=/^\/proc\/(\d+)\/(cmdline|exe|comm|mounts)$/.exec(path);
 		if(identity)return true;
 		const match=/^\/proc\/(\d+)\/(stat|status)$/.exec(path);

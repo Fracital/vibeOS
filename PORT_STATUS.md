@@ -1029,3 +1029,14 @@ zero averages and active PID count do not supply Linux runnable and
 uninterruptible state. Keep load1/load5/load15/loadavg unavailable until
 a scheduler with those measured states exists; no invented zero average.
 Negative contract unit added; btop's owner availability guard omits it.
+
+### btop provider group 3: aggregate and per-core CPU
+Frozen /proc/stat layout is retained, including compatibility idle and
+equal-share CPU rows. The first aggregate user slot has a separately
+named availability key vibeos_wasm_busy_ticks once a real WASM counter
+has been read: 100 Hz elapsed intervals outside futex, accumulated
+across live/retired processes and exec offsets, not physical CPU usage.
+All standard aggregate and per-core measurement keys remain false:
+browser CPU affinity, physical idle, interrupt and scheduler counters
+are unavailable. btop does not calculate a physical percentage from
+these compatibility slots. Unit covers no observation, exec and exit.
