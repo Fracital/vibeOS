@@ -8476,6 +8476,9 @@ Total mechanically identified definitions: 7700. All not done.
 - Read-only terminal trace at registered-1711/.parity/spacing-trace/chromium-1-candidate.json identifies absence of the wildcard scrollbar-spacing CSS rule. Its source 88279232 predates the translator already in 850e40f4/a8e483fe. Merged staged Adwaita process-scope fixture (.parity/terminal-scope-spacing/run.log): computed spacing 0px, column gap 0px, no overlay indicator DOM, VTE-sized child width 798 and bar width 15; exact settled scrollbar crop C1/F1 0/6705, C2/F2 0/26820. Added isolated compiler regression for wildcard zero and explicit nonzero rule. The actual terminal build must compose the updated GTK tree; no app-side hardcoding.
 - Desktop wallpaper/saturation: existing fb43325d shared pixops oracle remains green. Desktop owner backdrop CSS background-size still requires adoption of those routines, routed via coordinator.
 
+### Renderer F2 logout baseline investigation (2026-11-26)
+
+- The earlier 34272 differing pixels in the F2 logout reference comparison were not reproduced. Five independent recaptures (Stage 5 lazy loader with peer, original direct WASM loader with peer, exact pre-seam 2129bf01, Stage 5 without peer, and pre-seam with original uninstrumented harness) all have 34310 differences and identical candidate crop SHA-256 0c06afe1f8821f2812b2d75959f59769ab1d789ce5e29ed7da8eecd109198b38. Geometry matches exactly. The earlier crop's 1065-pixel difference is a one-logical-pixel horizontal Cancel label translation; current JS/WASM crops are identical. The loader hypothesis is negative, and the earlier baseline is not reproducible; no layout or loader correction justified. Evidence .parity/vgtk-render/f2-loader/.
 ### 2026-11-26 follow-up: menu image and opt-in client paint
 
 - 171a7b2d: GtkImageMenuItem installs an optional image gadget with distinct resolved file/GIcon and themed ICON_NAME source kinds. Explicit worker symbolic metadata is retained. URL-only PNG force-size unit and menu smoke pass, 314 checks in each browser.
@@ -8530,3 +8533,12 @@ Total mechanically identified definitions: 7700. All not done.
 
 - gtk_stack_switcher_init sets both CSS classes stack-switcher and linked. vGTK had only linked and the node class; Adwaita's .stack-switcher > button.text-button override (10px sides, not generic 16px) was missing.
 - Actual copied notifyd view all four cells now group x122 y32 485x34, buttons [121,121,121,122], matching frozen client geometry. No button gradient/shadow claims. 341/341 C/F smoke, strict TS. Evidence .parity/stack-switcher/.
+
+### Finished TypeScript text stack opt-in application gate (2026-11-27)
+
+- 4544707f protected build, default-off desktop C1/C2/F1/F2 exact. Actual registered Logout with vgtk-text=js versus default WASM Pango has byte-identical native window PNGs in all four cells, selector forwarded, equal geometry. Both against frozen aefc3ef: 14645/56794/8830/34310 differing pixels. Log Out and Cancel still fall back on their zero-blur CSS text shadows; Restart and Shut Down use transparent Cairo. No full application parity or default activation claim. Evidence .parity/vgtk-render/57e-site/finished-{js,wasm}/.
+
+### Zero-blur GTK text shadows (2026-11-27)
+
+- gtkcssshadowvalue.c no-blur path uses the same Pango glyph layout at the shadow offset before foreground. Noninteractive plain text now draws these layers in reverse CSS order in one premultiplied destination; blurred/markup shadows retain fallback. Ink clip includes shadow overhang; allocation is unchanged. CSS shadow is suppressed only while rasterized, restored on fallback. Strict TS and three focused units passed.
+- Registered Logout on 4544707f composition: previously fallback Cancel and Log Out now use Cairo in all four cells. Frozen whole-dialog differences 14645/56794/8830/34310 -> 14460/56121/8679/33546; Cancel crop 587/2290/372/1151 -> 553/2115/343/919; Log Out crop 583/2251/358/1051 -> 436/1767/246/555. Geometry exact. Gradient-backed transparent glyph compositing and the Cancel origin remain residuals, not a full parity claim. Evidence .parity/vgtk-render/57e-site/cancel-shadow/.

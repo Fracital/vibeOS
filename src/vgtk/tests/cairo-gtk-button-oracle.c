@@ -43,20 +43,14 @@ static void side(cairo_t *cr,Box b,Box inner,int i,const double *widths){
 }
 static void color(cairo_t *cr,const double *p){cairo_set_source_rgba(cr,p[0],p[1],p[2],p[3]);}
 static int same(const double *a,const double *b){return a[0]==b[0]&&a[1]==b[1]&&a[2]==b[2]&&a[3]==b[3];}
-EMSCRIPTEN_KEEPALIVE int vgtk_test_gtk_button(int w,int h,double scale,const double *v,uint32_t *out){
- // 8 radii, 4 widths, 16 border colors, 4 background, 4 backdrop,
- // 2 clip/origin flags, 1 gradient flag, 2 gradient RGBA stops,
- // 1 inset flag, 3 inset geometry, 4 inset color.
- cairo_surface_t *s=cairo_image_surface_create(CAIRO_FORMAT_ARGB32,w,h);
- cairo_surface_set_device_scale(s,scale,scale);cairo_t *cr=cairo_create(s);
- Box b={0,0,w/scale,h/scale,{{0}}};
+static void paint_button(cairo_t *cr,Box b,const double *v){
  memcpy(b.r,v,8*sizeof(double));
  double f=1;
  f=fmin(f,b.w/(b.r[0][0]+b.r[1][0]));f=fmin(f,b.h/(b.r[1][1]+b.r[2][1]));
  f=fmin(f,b.w/(b.r[2][0]+b.r[3][0]));f=fmin(f,b.h/(b.r[3][1]+b.r[0][1]));
  for(int i=0;i<4;i++)for(int j=0;j<2;j++)b.r[i][j]*=f;
  Box inner=shrink(b,v+8),clip=v[36]?inner:b,origin=v[37]?inner:b;
- color(cr,v+32);cairo_paint(cr);color(cr,v+28);rounded(cr,clip);cairo_fill(cr);
+ color(cr,v+28);rounded(cr,clip);cairo_fill(cr);
  if(v[38]){
   cairo_save(cr);rounded(cr,clip);cairo_clip(cr);
   cairo_translate(cr,origin.x,origin.y);
@@ -86,6 +80,11 @@ EMSCRIPTEN_KEEPALIVE int vgtk_test_gtk_button(int w,int h,double scale,const dou
    color(cr,c+i*4);cairo_fill(cr);
   }
  }
+}
+EMSCRIPTEN_KEEPALIVE int vgtk_test_gtk_button(int w,int h,double scale,const double *v,uint32_t *out){
+ cairo_surface_t *s=cairo_image_surface_create(CAIRO_FORMAT_ARGB32,w,h);
+ cairo_surface_set_device_scale(s,scale,scale);cairo_t *cr=cairo_create(s);
+ color(cr,v+32);cairo_paint(cr);Box b={0,0,w/scale,h/scale,{{0}}};paint_button(cr,b,v);
  cairo_surface_flush(s);int stride=cairo_image_surface_get_stride(s);
  for(int j=0;j<h;j++)memcpy(out+j*w,cairo_image_surface_get_data(s)+j*stride,w*4);
  int ok=cairo_status(cr)==CAIRO_STATUS_SUCCESS;cairo_destroy(cr);cairo_surface_destroy(s);return ok;
