@@ -235,7 +235,7 @@ const componentTable = {
 		name: 'btop (terminal resource monitor)',
 		version: '1.4.5',
 		license: 'Apache-2.0 (btop), MIT (bundled fmt)',
-		modified: ['wasm/xfce/btop-wasm/patches/btop-1.4.5-vibeos.patch (select Linux behavior without globally defining __linux__ for libc++; guard failed getifaddrs cleanup)'],
+		modified: ['wasm/xfce/btop-wasm/patches/btop-1.4.5-vibeos.patch (select Linux behavior without globally defining __linux__ for libc++; guard failed getifaddrs cleanup; availability-aware rendering; mountinfo optional fields and backed statvfs)'],
 		url: 'https://github.com/aristocratos/btop/archive/refs/tags/v1.4.5.tar.gz (sha256 0ffe03d3e26a3e9bbfd5375adf34934137757994f297d6b699a46edd43c3fc02)',
 		texts: [[join(root, '.parity/btop-wasm/source/LICENSE'), 'LICENSE'], [join(root, '.parity/btop-wasm/source/include/fmt/LICENSE.rst'), 'LICENSE.fmt']],
 	},

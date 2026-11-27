@@ -1089,3 +1089,26 @@ idle 0.00; advance elapsed time from the monotonic performance clock
 anchored at the session boot timestamp, independent of wall-clock
 adjustments and process starts. uptime / 1 is backed; idle / 2 is not.
 Unit checks shape, monotonicity and availability.
+
+### btop production composition
+True-merged the availability-aware owner tip ed6dc43e (merge e9bb64f9).
+The upstream mountinfo reader assumed exactly one optional field. Parse
+each line through its "-" separator, including no optional fields;
+require all four provider capacity keys before allowing an Emscripten
+statvfs reading. Keep the disk pane N/A when no backed disk remains (or
+I/O view has no measured devices). Native upstream parser remains
+compatible with real Linux optional propagation fields. No replay or
+test-only binary is staged.
+
+Relinked upstream btop 1.4.5 with the pinned tarball and current C
+runtime, 2,423,427-byte WASM and 258,925-byte loader, SHA256
+26d2f2ea034ed22682c644500c6a2c53ca7356c3c256b9265b5e57a84f4ca411
+and c72e417149fe4d3ee116f925b610160cf4b17357acd7e995138e59b1d1ba0244.
+The build and rootfs inputs are reproducible via the merged owner
+build-btop-wasm.sh and build-vibeos-session-wasm.sh stages 2/3.
+For this bounded release, preserve all 13,617 previous packed files'
+bytes and offsets, append 38 btop paths (launcher, themes, licenses);
+rootfs grew 88,609 bytes. Normal stage-native regenerated the full
+production manifest and license notices. The prior C application
+binaries are retained unchanged. Build and rootfs proof:
+.parity/next-composition-2/btop-build. Live gates follow.
