@@ -8592,3 +8592,16 @@ Total mechanically identified definitions: 7700. All not done.
   C1/C2/F1/F2 header 1/1/1/1 -> 0/0/0/0, rows 0/0/0/0,
   full client 35/41/20/33. Evidence
   .parity/vgtk-render/taskmanager-header/regions.json and run.log.
+
+### 2026-11-27: Rounded empty label background ownership
+
+- Suppress the CSS background color only while the equivalent opaque
+  Cairo raster is installed. Read unsuppressed theme style for eligibility,
+  restore CSS on fallback or nonempty label, publish renderer-owned pixels.
+- Native three-color/two-scale oracle and registry units 3/3; strict TS,
+  protected build eight immutable checks. Same-data taskmanager fixture
+  legend C1/C2/F1/F2 35/41/20/33 -> 29/41/20/33: six exterior dot
+  pixels removed, dots exact all four cells. Header and rows remain
+  0/0/0/0. Remaining bottom client corners require complete-client
+  grouping (see preceding Thunar attribution), not dot paint changes.
+  Evidence .parity/vgtk-render/taskmanager-legend/regions.json.

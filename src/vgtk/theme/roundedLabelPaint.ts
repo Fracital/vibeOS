@@ -6,6 +6,7 @@ import {appendArc} from './cairo/cairoArc';
 import {fillCoverage} from './cairo/cairoFillCoverage';
 import {cairoSolidArgb32} from './cairo/cairoColor';
 import {combine32,PixmanOperator} from './cairo/pixmanCombine32';
+import {clearClientRaster,publishClientRgba} from './clientPaintRaster';
 export type Radius=readonly [number,number];
 export type Rgba=readonly [number,number,number,number];
 const identity=identityMatrix();
@@ -57,21 +58,29 @@ const installed=new WeakSet<Document>();
 // Only paint where the complete opaque backdrop is known; other cases keep CSS.
 export function installRoundedLabelPaint(doc:Document):void{
  if(installed.has(doc))return;installed.add(doc);
+ const painted='data-vgtk-rounded-label-painted';
+ const style=doc.createElement('style');
+ style.textContent='[data-vgtk-rounded-label-painted]{background-color:transparent!important}';
+ doc.head.append(style);
  const cache=new WeakMap<HTMLElement,{key:string;canvas:HTMLCanvasElement;position:string}>();
  const resize=new ResizeObserver(()=>schedule());const observed=new WeakSet<HTMLElement>();let pending=false;
- function paint(){pending=false;for(const node of doc.querySelectorAll<HTMLElement>('.g-label[data-vgtk-empty-label]')){
+ function paint(){pending=false;for(const node of doc.querySelectorAll<HTMLElement>('.g-label[data-vgtk-empty-label],[data-vgtk-rounded-label-painted]')){
   if(!observed.has(node)){resize.observe(node);observed.add(node);}
-  const old=cache.get(node),s=getComputedStyle(node),rect=node.getBoundingClientRect(),bg=roundedBackdrop(node),color=cssRoundedColor(s.backgroundColor),scale=doc.defaultView?.devicePixelRatio??1;
+  const old=cache.get(node);
+  // Read the theme's unsuppressed paint. This attribute is not observed
+  // by this painter, and is restored before returning to the browser.
+  node.removeAttribute(painted);
+  const s=getComputedStyle(node),rect=node.getBoundingClientRect(),bg=roundedBackdrop(node),color=cssRoundedColor(s.backgroundColor),scale=doc.defaultView?.devicePixelRatio??1;
   const corner=(r:string):Radius=>{const [x,y=x]=r.split(' ');const length=(v:string,n:number)=>v.endsWith('%')?parseFloat(v)*n/100:parseFloat(v)||0;return [length(x,rect.width),length(y,rect.height)];};
   const corners=[s.borderTopLeftRadius,s.borderTopRightRadius,s.borderBottomRightRadius,s.borderBottomLeftRadius].map(corner) as [Radius,Radius,Radius,Radius];
-  const eligible=rect.width>0&&rect.height>0&&bg&&color&&color[3]===1&&corners.some(r=>r[0]>0&&r[1]>0)&&s.backgroundImage==='none'&&s.boxShadow==='none'&&s.opacity==='1'&&s.transform==='none'&&[s.borderTopWidth,s.borderRightWidth,s.borderBottomWidth,s.borderLeftWidth].every(v=>parseFloat(v)===0);
-  if(!eligible){if(old){old.canvas.remove();node.style.position=old.position;cache.delete(node);}continue;}
-  const key=JSON.stringify([rect.width,rect.height,scale,corners,color,bg]);if(old?.key===key)continue;
+  const eligible=node.matches('.g-label[data-vgtk-empty-label]')&&rect.width>0&&rect.height>0&&bg&&color&&color[3]===1&&corners.some(r=>r[0]>0&&r[1]>0)&&s.backgroundImage==='none'&&s.boxShadow==='none'&&s.opacity==='1'&&s.transform==='none'&&[s.borderTopWidth,s.borderRightWidth,s.borderBottomWidth,s.borderLeftWidth].every(v=>parseFloat(v)===0);
+  if(!eligible){if(old){clearClientRaster(old.canvas);old.canvas.remove();node.style.position=old.position;cache.delete(node);}continue;}
+  const key=JSON.stringify([rect.width,rect.height,scale,corners,color,bg]);if(old?.key===key){node.setAttribute(painted,'');continue;}
   const canvas=old?.canvas??doc.createElement('canvas'),position=old?.position??node.style.position;
   if(s.position==='static')node.style.position='relative';
   Object.assign(canvas.style,{position:'absolute',inset:'0',width:'100%',height:'100%',pointerEvents:'none'});canvas.setAttribute('aria-hidden','true');canvas.width=Math.round(rect.width*scale);canvas.height=Math.round(rect.height*scale);
   const pixels=roundedLabelPixels(rect.width,rect.height,scale,corners,color!,bg!);canvas.getContext('2d')!.putImageData(new ImageData(pixels,canvas.width,canvas.height),0,0);
-  if(!old)node.append(canvas);cache.set(node,{key,canvas,position});
+  if(!old)node.append(canvas);publishClientRgba(canvas,pixels);node.setAttribute(painted,'');cache.set(node,{key,canvas,position});
  }}
  function schedule(){if(!pending){pending=true;doc.defaultView?.requestAnimationFrame(paint);}}
  new MutationObserver(schedule).observe(doc.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:['class','style','hidden','data-vgtk-empty-label']});
