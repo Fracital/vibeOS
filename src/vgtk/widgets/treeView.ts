@@ -456,6 +456,7 @@ export class GtkTreeView extends GtkWidget {
 				node.src=String(r.iconColumn!==undefined?model.get(iter,r.iconColumn)??'':r.iconUrl??'');node.alt='';
 				if(r.size!==undefined&&r.size>0){node.style.width=r.size+'px';node.style.height=r.size+'px';}
 				node.style.objectFit='contain';
+				paintPixbuf(node,'cell-pixbuf');
 			}else if(r.kind==='spinner'){
 				node.className='g-spinner';node.classList.toggle('checked',r.activeColumn===undefined||Boolean(model.get(iter,r.activeColumn)));
 				node.style.width=(r.size??16)+'px';node.style.height=(r.size??16)+'px';
@@ -480,6 +481,7 @@ export class GtkTreeView extends GtkWidget {
 		if (!this.requestedColumns.length || !this.element.isConnected || !this.element.getClientRects().length) return;
 		const probe=this.table.cloneNode(true) as HTMLTableElement;
 		probe.querySelector('colgroup')?.remove();
+		probe.querySelectorAll('[data-vgtk-cell-pixbuf-overlay]').forEach(node=>node.remove());
 		Object.assign(probe.style,{position:'absolute',visibility:'hidden',pointerEvents:'none',left:'-100000px',top:'0',width:'min-content',tableLayout:'auto'});
 		// Pango and Cairo use the same computed font as the actual cell.
 		// GTK's requisition is content width + renderer padding, not a
@@ -680,7 +682,7 @@ export class GtkTreeView extends GtkWidget {
 			const trailing=(parseFloat(style.paddingBottom)||0)+(parseFloat(style.borderBottomWidth)||0);
 			const areaHeight=Math.max(0,Math.floor(r.height-leading-trailing));
 			for(const child of contents.children){
-				if(!(child instanceof HTMLElement))continue;
+				if(!(child instanceof HTMLElement)||child.hasAttribute('data-vgtk-cell-pixbuf-overlay'))continue;
 				const rect=child.getBoundingClientRect();
 				const unshiftedTop=rect.top-(parseFloat(child.style.top)||0);
 				const target=r.top+leading+treeCellYOffset(areaHeight,Math.ceil(rect.height),Number(child.dataset.vgtkCellYalign??0.5));

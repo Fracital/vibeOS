@@ -278,3 +278,22 @@ C1/C2/F1 accepted; F2 repeated the unchanged default-rate settling failure
 Live graph/status/caret differences not claimed fixed. Owner labelled fixture
 427px column allocation remains upstream-correct; no shrink workaround.
 Evidence .parity/resume-0127/taskmanager/comparison-vgtk.json.
+
+## Packed TreeView pixbuf native surface paint
+
+Use the existing integer GDK source-over path only for packed cell pixbufs
+whose content rectangle exactly matches the device-pixel PNG size and
+solid backing. Padding and renderer placement remain unchanged; overlays
+excluded from requisition and allocation. Native PNG profile chunks (e.g.
+Tango cHRM) accepted for this decode path; cache separates profile mode.
+Non-solid/scaled/fractional cases retain existing fallback. Focused units
+20/20, shared smoke 392/392 each browser, strict TS and protected leak gate
+passed. Final Thunar C1/C2/F1/F2 client 1877/7566/2307/8344, frame
+2767/10517/3198/11353, sidebar crop (0,68,170,278) 0/1/0/1, empty
+0/0/0/0. All four trusted focus/settle gates passed. Remaining one 2x
+home-icon pixel also reproduced by independent raw GDK composition using
+the native Tango source, not adjusted. Full frozen parity remains open.
+Task Manager regression gate is the combined overlay documented above.
+Evidence .parity/tree-pixbuf/live-results-final/results/comparison.json;
+immutable-manifest-final.json, units-final.log, smoke-final.log in parent
+.parity/tree-pixbuf. No owner code changes or deployment.

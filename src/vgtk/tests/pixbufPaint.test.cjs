@@ -28,3 +28,24 @@ test('symbolic PNG palette weights and alpha are applied after scaling',()=>{
  assert.equal(colorSymbolicPixbuf(p,{...palette,alpha:127}).data[7],63);
  assert.equal(p.data[0],0);
 });
+
+
+test('native cell pixbuf only admits exact device-pixel content allocation',()=>{
+ const {nativeCellPixbufSize}=require('../../../.parity/vgtk-tests/theme/pixbufPaint.js');
+ assert.equal(nativeCellPixbufSize({width:24,height:24},24,24,1),true);
+ assert.equal(nativeCellPixbufSize({width:48,height:48},24,24,2),true);
+ assert.equal(nativeCellPixbufSize({width:24,height:24},24,24,2),false);
+ assert.equal(nativeCellPixbufSize({width:48,height:48},24.5,24,2),false);
+ assert.equal(nativeCellPixbufSize({width:48,height:32},24,24,2),false);
+ assert.equal(nativeCellPixbufSize({width:0,height:0},0,0,1),false);
+});
+
+
+test('cell pixbuf profile metadata does not alter decoded straight RGBA',async()=>{
+ const c=Buffer.from('AAAAIGNIUk0AAHomAACAhAAA+gAAAIDoAAB1MAAA6mAAADqYAAAXcJy6UTw=','base64');
+ // The PNG decoder, like the raw GDK pixbuf path, uses straight pixel
+ // samples rather than performing color management when opted in.
+ const withProfile=Buffer.concat([png.subarray(0,33),c,png.subarray(33)]);
+ await assert.rejects(decodePixbufPng(withProfile));
+ assert.deepEqual(await decodePixbufPng(withProfile,{allowProfile:true}),await decodePixbufPng(png));
+});
