@@ -8,6 +8,7 @@ import { ThunarIconView } from './thunar-icon-view.view';
 import { ThunarCompactView } from './thunar-compact-view.view';
 import { GtkNotebook, GtkToolbar, GtkToolButton, GtkToolItem, GtkStatusbar } from '../../vgtk/widgets/misc';
 import { GtkBox } from '../../vgtk/widgets/box';
+import { GtkBin } from '../../vgtk/widgets/container';
 import { GtkButton } from '../../vgtk/widgets/button';
 import { GtkImage } from '../../vgtk/widgets/image';
 import { GtkLabel } from '../../vgtk/widgets/label';
@@ -155,14 +156,15 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	context.root.append(root.element);
 	const pathEntry=new ThunarPathEntryView((type,payload)=>context.send(type,payload),()=>endTemporaryEntry());
 	const location=pathEntry.entry;
-	const locationBar=new GtkBox({orientation:'horizontal',visible:true,hexpand:true,'margin-start':5,'margin-end':5});
+	// ThunarLocationBar derives from GtkBin, not GtkBox (thunar-location-bar.c).
+	const locationBar=new GtkBin({visible:true,hexpand:true,'margin-start':5,'margin-end':5});
 	const locationItem=new GtkToolItem({visible:true,expand:true});locationItem.add(locationBar);
 	const locationButtons=new ThunarLocationButtonsView((type,payload)=>context.send(type,payload),requestEntry);
 	let temporaryEntry=false,locationChild:GtkWidget=location;
-	locationBar.packStart(location,true,true);
+	locationBar.add(location);
 	function installLocation():void{
 		const child=!temporaryEntry&&settings?.locationStyle==='ThunarLocationButtons'?locationButtons.root:location;
-		if(child!==locationChild){locationBar.remove(locationChild);locationChild=child;locationBar.packStart(child,true,true)}
+		if(child!==locationChild){locationBar.remove(locationChild);locationChild=child;locationBar.add(child)}
 		child.show();locationItem.setVisible(temporaryEntry||settings?.locationStyle!=='void');
 	}
 	function requestEntry():void{temporaryEntry=settings?.locationStyle!=='ThunarLocationEntry';installLocation();pathEntry.acceptFocus()}
@@ -210,7 +212,12 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 			if(action==='open-with-menu'){
 				const submenu=new GtkMenu(),id=++associationSerial;item.setSubmenu(submenu);item.setSensitive(false);
 				associationMenu={id,item,menu:submenu,parent:menu};if(state?.selected.length)context.send('request-open-with',id);
-			}else if(action){items.set(item,action);item.connect('activate',()=>run(action));}
+			}else if(action){items.set(item,action);item.connect('activate',()=>{
+				// A menu restores its previous focus on popdown. Transfer focus to
+				// the temporary location entry only after that restoration.
+				if(action==='location')queueMicrotask(()=>{if(!disposed)run(action)});
+				else run(action);
+			});}
 			menu.append(item);
 		}
 		menu.connect('deactivate',()=>queueMicrotask(()=>{if(popup===menu)popup=undefined;if(associationMenu?.parent===menu)associationMenu=undefined;if(menuActions?.menu===menu)menuActions=undefined;menu.destroy()}));
