@@ -49,3 +49,27 @@ test('WASM memory scope has real KiB allocations, deduplicates shared memory, an
  assert.match(read('/proc/swaps'),/^Filename[^\n]*\n$/);
  kernel.procs.clear();assert.match(read('/proc/meminfo'),/VibeosWasmHeapAllocated: 0 kB/);
 });
+test('mountinfo shares live registry and exposes only backed mount capacity',()=>{
+ let snapshot={devices:[{path:'/dev/loop0',major:7,minor:0}],mounts:'/dev/loop0 /home/user/a\\040b ext4 ro 0 0\n'};
+ const {kernel,fs,read}=fixture({blockSnapshot:()=>snapshot});
+ kernel.fs={mounts:()=>[['/home/user',1],['/tmp',2],['/dev',3]],quota:81920,used:8192};
+ kernel.procs.set(101,{pid:101,name:'test'});
+ const path='/proc/self/mountinfo',text=read(path,101);
+ assert.match(text,/7:0 \/ \/home\/user\/a\\040b ro - ext4 \/dev\/loop0 ro/);
+ assert.equal(text,read('/proc/101/mountinfo'));
+ assert.match(read('/proc/filesystems'),/nodev\tvkfs\n/);
+ assert.match(read('/proc/filesystems'),/\text4\n/);
+ assert.equal(fs.procAvailable(path,'mounts',101),true);
+ assert.equal(fs.procAvailable(path,'statvfs:/home/user:blocks',101),true);
+ assert.equal(fs.statfs(1).blocks,20);
+ assert.equal(fs.statfs(1).bavail,18);
+ assert.equal(fs.procAvailable(path,'statvfs:/home/user/a\\040b:blocks',101),false);
+ assert.equal(fs.procAvailable(path,'statvfs:/:blocks',101),false);
+ assert.equal(fs.procAvailable(path,'mounts',999),false);
+ assert.equal(fs.procAvailable('/proc/diskstats',null),false);
+ snapshot={devices:[],mounts:''};
+ assert.doesNotMatch(read(path,101),/loop0/);
+ assert.doesNotMatch(read('/proc/filesystems'),/ext4/);
+ assert.equal(fs.procAvailable(path,'statvfs:/tmp:blocks',101),true);
+ delete kernel.fs.quota;assert.equal(fs.procAvailable(path,'statvfs:/tmp:blocks',101),false);
+});

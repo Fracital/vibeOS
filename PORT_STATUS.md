@@ -1051,3 +1051,14 @@ existing zero SwapTotal/SwapFree fields are available as guest-only
 policy, not host swap. Unit exercises growth, exit, shared memory,
 unknown maxima and false physical-memory fields. btop retains its
 N/A physical memory pane, and absent-swap handling.
+
+### btop provider group 5: mount discovery
+The frozen /proc/mounts text remains unchanged. Add caller-scoped
+/proc/PID/mountinfo and /proc/filesystems from the same native mount
+registry, with stable namespace-local IDs, registered loop major/minor
+and Linux octal path escaping. No invented block device. Capacity
+availability uses statvfs:<escaped-path>:blocks/frsize/bfree/bavail
+only where the existing kernel statfs provider returns a value.
+Root Emscripten defaults and attached block images lacking a statfs
+provider are not measured; disk I/O remains unavailable. Units check
+escape, parent, dynamic unmount, missing quota and caller scope.

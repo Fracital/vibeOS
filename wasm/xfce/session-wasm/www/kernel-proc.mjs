@@ -39,7 +39,7 @@ const PROC_ROOT = FIXED + 1;
 const SYS_ROOT = FIXED + 2;
 
 // the entries of /proc/PID, by index (0 is the directory)
-const pidEntries = ['', 'stat', 'cmdline', 'comm', 'exe', 'status', 'loginuid', 'fd', 'mounts'];
+const pidEntries = ['', 'stat', 'cmdline', 'comm', 'exe', 'status', 'loginuid', 'fd', 'mounts', 'mountinfo'];
 
 // statvfs () flags (Linux's ST_RDONLY, ST_NOSUID)
 const ST_RDONLY = 1, ST_NOSUID = 2;
@@ -133,6 +133,8 @@ export class ProcFs {
 		this.cpuSeen = new Map();
 		this.cpuEnded = 0;
 		this.cpuObserved = false;
+		this.mountIds = new Map();
+		this.nextMountId = 1;
 		this.build();
 	}
 
@@ -222,6 +224,7 @@ export class ProcFs {
 		// no swap: the header and no device, as Linux prints it
 		file(PROC_ROOT, 'swaps', ()=>'Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n');
 		file(PROC_ROOT, 'mounts', ()=>this.mountsText());
+		file(PROC_ROOT, 'filesystems', ()=>this.filesystemsText());
 		file(PROC_ROOT,'partitions',()=>this.blockSnapshot()?.partitions||'major minor  #blocks  name\n\n');
 		this.blockRoot=dir(SYS_ROOT,'block');
 		const sys = {
@@ -335,6 +338,51 @@ export class ProcFs {
 		return lines.join('\n') + '\n' + (this.blockSnapshot()?.mounts||'');
 	}
 
+	// The native session has one mount namespace. The mount table is the
+	// same registry as /proc/mounts; stable guest mount IDs are independent
+	// of physical device IDs. Linux's optional propagation fields are absent.
+	mountRecords() {
+		const escape=s=>s.replace(/[\\ \t\n]/g,c=>'\\'+c.charCodeAt(0).toString(8).padStart(3,'0'));
+		const shared=this.kernel.fs?.mounts?.()??[];
+		const snapshot=this.blockSnapshot()??{};
+		const rows=[{source:'rootfs',path:'/',type:'rootfs',opts:'rw',ino:null}];
+		for(const [path,ino] of shared) {
+			const type=path==='/dev'?'devtmpfs':path===shared[0]?.[0]?'vkfs':'tmpfs';
+			rows.push({source:type,path,type,opts:'rw,nosuid,nodev',ino:type==='devtmpfs'?null:ino});
+		}
+		rows.push({source:'proc',path:'/proc',type:'proc',opts:'rw,nosuid,nodev,noexec,relatime',ino:PROC_ROOT},
+			{source:'sysfs',path:'/sys',type:'sysfs',opts:'ro,nosuid,nodev,noexec,relatime',ino:SYS_ROOT},
+			{source:'devpts',path:'/dev/pts',type:'devpts',opts:'rw,nosuid,noexec,relatime,mode=620',ino:null});
+		const unescape=s=>s.replace(/\\([0-7]{3})/g,(_,n)=>String.fromCharCode(parseInt(n,8)));
+		for(const line of (snapshot.mounts??'').split('\n').filter(Boolean)) {
+			const [source,target,type,opts]=line.split(/\s+/);
+			if(!source||!target||!type||!opts)continue;
+			const device=snapshot.devices?.find(d=>d.path===unescape(source));
+			if(!device)continue;
+			rows.push({source:unescape(source),path:unescape(target),type,opts,ino:null,device:device.major+':'+device.minor});
+		}
+		for(const row of rows) {
+			const key=JSON.stringify([row.path,row.source,row.type]);
+			if(!this.mountIds.has(key))this.mountIds.set(key,this.nextMountId++);
+			row.id=this.mountIds.get(key); row.escaped=escape(row.path);
+			row.device??='0:'+row.id;
+		}
+		const live=new Set(rows.map(r=>JSON.stringify([r.path,r.source,r.type])));
+		for(const key of this.mountIds.keys())if(!live.has(key))this.mountIds.delete(key);
+		for(const row of rows) {
+			const parent=rows.filter(r=>r!==row&&(r.path==='/'||row.path.startsWith(r.path+'/'))).sort((a,b)=>b.path.length-a.path.length)[0];
+			row.parent=parent?.id??row.id;
+			row.line=row.id+' '+row.parent+' '+row.device+' / '+row.escaped+' '+row.opts+' - '+row.type+' '+escape(row.source)+' '+row.opts;
+		}
+		return rows;
+	}
+	mountinfoText() { return this.mountRecords().map(r=>r.line).join('\n')+'\n'; }
+	filesystemsText() {
+		const types=new Map([['rootfs',true],['vkfs',true],['tmpfs',true],['proc',true],['sysfs',true],['devpts',true],['devtmpfs',true]]);
+		for(const r of this.mountRecords())if(!types.has(r.type))types.set(r.type,false);
+		return [...types].map(([type,nodev])=>(nodev?'nodev\t':'\t')+type).join('\n')+'\n';
+	}
+
 	// statvfs () of the mount whose root is INO: null to leave the answer
 	// to the process (Emscripten's defaults)
 	statfs(ino) {
@@ -347,7 +395,7 @@ export class ProcFs {
 		if(ino >= FIXED)return reply(0, 0, 0, ST_NOSUID | (ino === SYS_ROOT ? ST_RDONLY : 0));
 		const fs = this.kernel.fs;
 		const shared = fs && typeof fs.mounts === 'function' ? fs.mounts() : [];
-		const own = typeof fs.quota === 'number' && typeof fs.used === 'number';
+		const own = typeof fs?.quota === 'number' && typeof fs.used === 'number';
 		if(shared.length && ino === shared[0][1]) {
 			// the home: what the browser grants the origin (it holds the
 			// store, the Origin Private File System or IndexedDB), within
@@ -513,6 +561,8 @@ export class ProcFs {
 		}
 		case 'mounts':
 			return this.mountsText();
+		case 'mountinfo':
+			return this.mountinfoText();
 		case 'loginuid':
 			return `${uid}`;
 		default:
@@ -563,6 +613,14 @@ export class ProcFs {
 		if(path==='/proc/meminfo')return field==='VibeosWasmHeapAllocated'||(field==='VibeosWasmHeapLimit'&&this.wasmHeapTotals().limit!==null)||field==='SwapTotal'||field==='SwapFree';
 		if(path==='/proc/loadavg')return false;
 		if(path==='/proc/stat')return field==='btime'||(field==='vibeos_wasm_busy_ticks'&&this.cpuObserved);
+		if(path==='/proc/filesystems')return field==='types';
+		if(/^\/proc\/\d+\/mountinfo$/.test(path)){
+			if(field==='mounts')return true;
+			const m=/^statvfs:(.*):(blocks|frsize|bfree|bavail)$/.exec(field);
+			if(!m)return false;
+			const row=this.mountRecords().find(r=>r.escaped===m[1]);
+			return row?.ino!=null&&Number.isFinite(this.statfs(row.ino)?.[m[2]]);
+		}
 		const identity=/^\/proc\/(\d+)\/(cmdline|exe|comm|mounts)$/.exec(path);
 		if(identity)return true;
 		const match=/^\/proc\/(\d+)\/(stat|status)$/.exec(path);
