@@ -62,12 +62,14 @@ for f in getpw_r getpw_a getpwent_a nscd_query getpwent getgr_a getgr_r getgrent
 done
 wraps=(_exit _Exit quick_exit setpriority getpriority fsync fdatasync fallocate posix_fallocate ioctl fcntl dup dup2 dup3 close open chdir __sigaction sigaction __ptsname_r ptsname_r write writev emscripten_futex_wait exit getpwuid getpwnam getpwent pipe pipe2)
 # The measured-counter provider publishes the optional canonical live-CPU
-# object. Its main/pthread trampolines are disabled unless the session sets
+# object. Its pthread trampoline is disabled unless the session sets
 # kernel-counters=1. Old runtime object sets still support the default-off
 # regression build, but cannot satisfy the positive counter gate.
 if [[ -f "$runtime/vibeos-cpu-live.o" ]]; then
     objs+=("$runtime/vibeos-cpu-live.o")
-    wraps+=(main pthread_create)
+    # Proxy-main is covered by pthread_create. Wrapping main is not needed;
+    # the provider handles non-proxy main via its receiveInstance export.
+    wraps+=(pthread_create)
 fi
 em++ "$BTOP_OBJECTS/"*.o "${objs[@]}" "${wraps[@]/#/-Wl,--wrap=}" \
     -pthread -fexceptions -O1 -sASSERTIONS=0 -sEXIT_RUNTIME=1 -sMODULARIZE=1 -sENVIRONMENT=web,worker \

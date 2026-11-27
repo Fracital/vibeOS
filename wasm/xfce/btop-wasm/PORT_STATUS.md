@@ -1028,3 +1028,41 @@ provider and cannot prove btop's actual guest counters. Prepared a
 private protected overlay script for the held site, including fresh
 native version and immutable checks; not yet exercised on that site.
 No fake measurements, no release staging, default-on, push or deploy.
+
+### Composition 6 instrumented runtime relink
+
+Coordinator GO mcp-20261127T054840-3c0d05, 2026-11-27 05:48Z,
+0.2G disk / 4G RAM / 5min, serial after np3's 21-factory relink.
+Parent 1235da33. Remove --wrap=main for btop's PROXY_TO_PTHREAD
+factory; keep --wrap=pthread_create and the canonical live CPU
+object. The provider's receiveInstance direct-export workaround
+owns the non-proxy main path.
+
+Clean build from pinned btop source with BTOP_RUNTIME_OBJECTS set to
+/home/dev/src/vibeos/.claude/worktrees/c-kernel-005765/.parity/browser-counters/relink/obj.
+No replacement or independently compiled kernel runtime objects.
+Published ../runtime.sha256 SHA256:
+4e3b74c85f44c05afdd386f6cf329a3a36c2209f7162e33ec84d9b8f7ebe87d3.
+Every listed object verified before and after linking; manifest and
+verification output unchanged. Relevant hashes:
+vibeos-cpu-live.o d7853ab6322f1b6cd23d5bf134e9335bc15af5bfb5d6d1733325db4c79cb67fc
+vibeos-cpu.o 444ad29be38e8558e945edb95ee65f6179a98f375f8df7e59ba713cc837b943a
+vibeos-proc.o 39898a5dfd1ec7b56e72d9cb1187ba1184ead5905d5095c90885db04f8f109de.
+
+Raw matching artifact pair in .parity/kernel-counters-btop/comp6/www:
+btop.wasm (2457311 bytes)
+468ff554a9082fe1ddaa17802b29c03b3b32f95ef45158abf2973f8d562ad51b
+btop.js
+e63d2655b61cbab6c0b1e6d435097442c35e5a8f015d89da367bbf1c9e8def42.
+WebAssembly.validate PASS. Exports __main_argc_argv,
+vibeos_cpu_live_main_enter, vibeos_cpu_live_main_leave and
+_emscripten_proxy_main present. Build trace confirms canonical
+live object and pthread_create wrap, no main wrap.
+Evidence: comp6/build.log, artifacts.sha256,
+runtime-manifest-{before,after}.sha256, runtime-{before,after}.log.
+
+No browser run or staging in this worktree per coordinator ruling.
+Composition 6 (main-integration-2) owns protected staging and the
+actual opt-in four-cell positive gate plus default-off exact RGBA.
+Prior legacy-runtime test results are not re-attributed to this
+instrumented binary. No push or deploy.
