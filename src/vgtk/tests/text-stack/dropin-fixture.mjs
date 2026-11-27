@@ -18,6 +18,7 @@ export async function fixture(compiled,root){
  const {CairoFixedPath}=await load('compositor/cairoPathFixed.js');
  const {cairoFixedFromDouble}=await load('compositor/cairoFixed.js');
  const {fillCoverage}=await load('compositor/cairoFillCoverage.js');
+ const {appendArc}=await load('compositor/cairoArc.js');
  const {strokeCoverage}=await load('compositor/cairoStrokeCoverage.js');
  const {solidSource,compositeImage}=await load('compositor/cairoImageComposite.js');
  const expected=JSON.parse(readFileSync(new URL('./expected.json',import.meta.url))),manifest=readFileSync(resolve(root,'rootfs.json'));
@@ -40,13 +41,18 @@ export async function fixture(compiled,root){
   over:(d,s,a)=>combine32(PixmanOperator.OVER,d,s,a),
   overComponentAlpha:combineOverComponentAlpha,
   fillPath(target,paths,color,aa){ paintPath(target,paths,color,aa); },
-  strokePath(target,paths,color,aa,lineWidth){paintPath(target,paths,color,aa,lineWidth);}};
- function paintPath(target,paths,color,aa,lineWidth){
+  strokePath(target,paths,color,aa,lineWidth){paintPath(target,paths,color,aa,lineWidth);},
+  fillCircle(target,x,y,r,color,aa){paintPath(target,[],color,aa,undefined,{x,y,r});}};
+ function paintPath(target,paths,color,aa,lineWidth,circle){
    const {pixels,width,height,stride,scale}=target,path=new CairoFixedPath();
    for(const points of paths){
     if(!points.length)continue;
     const fixed=([x,y])=>({x:cairoFixedFromDouble(x*scale),y:cairoFixedFromDouble(y*scale)});
     path.moveTo(fixed(points[0]));for(const pt of points.slice(1))path.lineTo(fixed(pt));path.closePath();
+   }
+   if(circle){
+    const fixed=(x,y)=>({x:cairoFixedFromDouble(x*scale),y:cairoFixedFromDouble(y*scale)});
+    appendArc({lineTo:(x,y)=>path.lineTo(fixed(x,y)),curveTo:(x1,y1,x2,y2,x3,y3)=>path.curveTo(fixed(x1,y1),fixed(x2,y2),fixed(x3,y3))},{xx:1,xy:0,yx:0,yy:1,x0:0,y0:0},.1,circle.x,circle.y,circle.r,0,2*Math.PI);path.closePath();
    }
    const bounds={x:0,y:0,width,height};
    const coverage=lineWidth===undefined?fillCoverage(path,bounds,0,aa):strokeCoverage(path,{width:lineWidth,cap:0,join:0,miterLimit:2},{xx:scale,xy:0,yx:0,yy:scale,x0:0,y0:0},{dashes:[],offset:0},bounds,aa);

@@ -6,7 +6,7 @@ export type MarkupStyle={
  font?:PangoFontDescription;family?:string;weight?:number;style?:PangoFontDescription['style'];
  size?:number;absolute?:boolean;scale?:number;rise?:number;underline?:string;overline?:string;
  strikethrough?:boolean;foreground?:string;background?:string;foregroundAlpha?:number;backgroundAlpha?:number;
- underlineColor?:string;overlineColor?:string;strikethroughColor?:string;language?:string;letterSpacing?:number;
+ underlineColor?:string;overlineColor?:string;strikethroughColor?:string;language?:string;letterSpacing?:number;show?:number;
 };
 export interface MarkupSpan {start:number;end:number;style:MarkupStyle}
 export interface ParsedMarkup {text:string;attributes:MarkupSpan[]}
@@ -60,6 +60,11 @@ function apply(tag:string,attrs:Record<string,string>,parent:MarkupStyle):Markup
   case 'font_weight':case 'weight':s.weight=/^\d+$/.test(v)?integer(v):parseFontDescription('Sans '+v).weight;break;
   case 'font_style':case 'style':if(v!=='normal'&&v!=='italic'&&v!=='oblique')fail('invalid style');s.style=v as PangoFontDescription['style'];break;
   case 'font_size':case 'size':size(v);break;
+  case 'show':{
+   const flags:Record<string,number>={none:0,spaces:1,'line-breaks':2,ignorables:4};
+   let show=0;for(const flag of v.split('|').map(s=>s.trim())){if(!Object.hasOwn(flags,flag))fail('invalid show flag');show|=flags[flag];}
+   s.show=show;break;
+  }
   case 'letter_spacing':s.letterSpacing=integer(v);break;
   case 'rise':s.rise=integer(v);break;
   case 'underline':if(!['none','single','double','low','error','single-line','double-line','error-line'].includes(v))fail('invalid underline');s.underline=v;break;

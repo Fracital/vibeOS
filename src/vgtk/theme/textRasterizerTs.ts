@@ -7,6 +7,7 @@ import {PangoFontMap} from './pango/font.js';
 import {PangoLayout,pixelMetrics} from './pango/layout.js';
 import {PangoGlyphPainter,type PangoGlyphCompositor} from './pango/draw.js';
 import {cursorPositions,moveCursorVisually} from './pango/cursor.js';
+import {decodePangoBytes} from './pango/ignorables.js';
 import type {PangoLayoutOptions} from './pango/layoutOptions.js';
 import {TsTextFontTree} from './pango/fontTree.js';
 
@@ -20,9 +21,9 @@ export interface TsTextModuleOptions {
  fontSources:TsTextFontSourceProvider;
  compositor:PangoGlyphCompositor;
 }
-type Entry={layout:PangoLayout;ready:boolean;extra?:PangoLayoutOptions};
+type Entry={layout:PangoLayout;ready:boolean;extra?:PangoLayoutOptions;lastOptions?:PangoLayoutOptions;byteMap?:ReturnType<typeof decodePangoBytes>};
 type Block={address:number;size:number};
-const bridgeEntries=new Set(['vgtk_text_font_map','vgtk_text_font_map_free','vgtk_text_new','vgtk_text_free','vgtk_text_font_metrics','vgtk_text_context_metrics','vgtk_text_layout','vgtk_text_layout_units','vgtk_text_cursor','vgtk_text_move_cursor','vgtk_text_set_layout_options','vgtk_text_draw']);
+const bridgeEntries=new Set(['vgtk_text_font_map','vgtk_text_font_map_free','vgtk_text_new','vgtk_text_free','vgtk_text_font_metrics','vgtk_text_context_metrics','vgtk_text_layout','vgtk_text_layout_units','vgtk_text_cursor','vgtk_text_move_cursor','vgtk_text_set_layout_options','vgtk_text_layout_bytes','vgtk_text_draw']);
 const limit=0x7ffffff8;
 const align=(bytes:number)=>Math.ceil(bytes/8)*8;
 const n=(v:number|string)=>Number(v);
@@ -52,6 +53,7 @@ export class TsTextRasterizerModule implements TextRasterizerModule {
  readonly _vgtk_text_cursor=true;
  readonly _vgtk_text_move_cursor=true;
  readonly _vgtk_text_set_layout_options=true;
+ readonly _vgtk_text_layout_bytes=true;
  constructor(private readonly options:TsTextModuleOptions){
   this.painter=new PangoGlyphPainter(options.compositor);
  }
@@ -140,9 +142,17 @@ export class TsTextRasterizerModule implements TextRasterizerModule {
     const m=entry.layout.contextMetrics();
     return this.write(n(args[1]),[m.ascent,m.descent,m.height]);
    }
+   case 'vgtk_text_layout_bytes':{
+    entry.ready=false;entry.byteMap=undefined;
+    const [ptr,len,out]=args.slice(1).map(n);
+    if(!this.valid(ptr,len)||!this.valid(out,40)||out%4)return 0;
+    const decoded=decodePangoBytes(this.heap.subarray(ptr,ptr+len));
+    const value=entry.layout.measureUnits(decoded.text,{...entry.lastOptions,...entry.extra,markup:false});
+    entry.byteMap=decoded;entry.ready=true;return this.write(out,metrics(value));
+   }
    case 'vgtk_text_layout':
    case 'vgtk_text_layout_units':{
-    entry.ready=false;
+    entry.ready=false;entry.byteMap=undefined;
     const out=n(args[9]);if(!this.valid(out,40)||out%4)return 0;
     const opts:PangoLayoutOptions={...entry.extra,markup:!!n(args[2]),width:size(n(args[3])),height:n(args[4])<0?n(args[4]):size(n(args[4])),
      wrap:n(args[5]),ellipsize:n(args[6]),singleParagraph:!!n(args[7]),alignment:n(args[8])};
@@ -152,17 +162,20 @@ export class TsTextRasterizerModule implements TextRasterizerModule {
      if(error instanceof Error&&error.message.startsWith('Invalid Pango markup:'))return 0;
      throw error;
     }
-    entry.ready=true;
+    entry.lastOptions=opts;entry.ready=true;
     return this.write(out,metrics(name==='vgtk_text_layout'?pixelMetrics(value):value));
    }
    case 'vgtk_text_cursor':{
     if(!entry.ready||!this.valid(n(args[2]),32))return 0;
-    const cursor=cursorPositions(entry.layout,n(args[1]));
+    const index=entry.byteMap?entry.byteMap.internal[entry.byteMap.external.indexOf(n(args[1]))]:n(args[1]);
+    const cursor=cursorPositions(entry.layout,index);
     return cursor?this.write(n(args[2]),[...rect(cursor.strong),...rect(cursor.weak)]):0;
    }
    case 'vgtk_text_move_cursor':{
     if(!entry.ready||!this.valid(n(args[5]),8))return 0;
-    const moved=moveCursorVisually(entry.layout,!!n(args[1]),n(args[2]),n(args[3]),n(args[4]));
+    const index=entry.byteMap?entry.byteMap.internal[entry.byteMap.external.indexOf(n(args[2]))]:n(args[2]);
+    const moved=moveCursorVisually(entry.layout,!!n(args[1]),index,n(args[3]),n(args[4]));
+    if(moved&&entry.byteMap&&moved.index>=0&&moved.index!==0x7fffffff)moved.index=entry.byteMap.external[entry.byteMap.internal.indexOf(moved.index)];
     return moved?this.write(n(args[5]),[moved.index,moved.trailing]):0;
    }
    case 'vgtk_text_draw':{

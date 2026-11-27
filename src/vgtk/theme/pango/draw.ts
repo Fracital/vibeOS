@@ -8,6 +8,7 @@ import {CairoFtFont} from '../freetype/cairoFont.js';
 import type {CairoGlyphMask} from '../freetype/cairoMask.js';
 import {PangoFont,EMPTY,UNKNOWN} from './font.js';
 import {hexbox,type PangoLayout} from './layout.js';
+import {boxLabel} from './ignorables.js';
 import {attributeColor,LineDecorations,rectangle,type PaintColor,type Point} from './decorations.js';
 
 /** Bind these operations to vgtk-render's Cairo/Pixman implementations. */
@@ -18,6 +19,8 @@ export interface PangoGlyphCompositor {
  overComponentAlpha(dest:number,src:number,mask:number):number;
  /** Cairo winding path fill on the existing premultiplied target. */
  fillPath?(target:TextTarget,paths:readonly (readonly Point[])[],color:PaintColor,antialias:number):void;
+ /** Native cairo_arc followed by fill for visible space dots. */
+ fillCircle?(target:TextTarget,x:number,y:number,radius:number,color:PaintColor,antialias:number):void;
  strokePath?(target:TextTarget,paths:readonly (readonly Point[])[],color:PaintColor,antialias:number,lineWidth:number):void;
 }
 type SizedFont={ft:CairoFtFont;metricsFt:CairoFtFont;masks:Map<number,CairoGlyphMask>;bounds:Map<number,readonly number[]>};
@@ -102,6 +105,15 @@ export class PangoGlyphPainter {
  private unknown(layout:PangoLayout,font:PangoFont,cp:number,advance:number,x:number,y:number,target:TextTarget,color:PaintColor):void{
   if(cp===0x20)return;
   const h=hexbox(layout.map,font),p=h.pad;
+  if(cp===0x2423||/\p{Zs}/u.test(String.fromCodePoint(cp))){
+   if(!this.compositor.fillCircle)throw Error('Pango visible space requires Cairo circle seam');
+   this.compositor.fillCircle(target,x+advance*.5,y+h.descent-h.height*.5,1.5*p,color,0);return;
+  }
+  if(cp===9){
+   const offset=.2*advance,al=advance-2*offset,tl=Math.min(h.digitWidth,.75*al),tw2=2.5*p,lw2=.5*p,a=x+offset,b=y+h.descent-h.height*.5;
+   if(!this.compositor.fillPath)throw Error('Pango tab requires Cairo fill seam');
+   this.compositor.fillPath(target,[[[a-lw2,b-tw2],[a+lw2,b-tw2],[a+lw2,b-lw2],[a+al-tl,b-lw2],[a+al-tl,b-tw2],[a+al,b],[a+al-tl,b+tw2],[a+al-tl,b+lw2],[a+lw2,b+lw2],[a+lw2,b+tw2],[a-lw2,b+tw2]]],color,0);return;
+  }
   // pangocairo-render.c draws paragraph separators as a bent arrow.
   if(cp===10||cp===0x2028||cp===0x2029){
    const offset=.2*advance,al=advance-2*offset,tl=Math.min(h.digitWidth,.75*al),ah=al-.5*tl,tw2=2.5*p,lw2=.5*p;
@@ -110,8 +122,7 @@ export class PangoGlyphPainter {
    this.compositor.fillPath(target,[[[a,b],[a+tl,b-tw2],[a+tl,b-lw2],[a+al-lw2,b-lw2],[a+al-lw2,b-ah],[a+al+lw2,b-ah],[a+al+lw2,b+lw2],[a+tl,b+lw2],[a+tl,b+tw2]]],color,0);
    return;
   }
-  const digits=cp.toString(16).toUpperCase().padStart(cp>0xffff?6:4,'0');
-  const cols=digits.length/2;
+  const {label:digits,rows,cols}=boxLabel(cp);
   const width=3*p+cols*(h.digitWidth+p);
   const lsb=Math.floor((advance-width)*.5/p)*p;
   const fx=x+lsb+1.5*p,fy=y+h.descent-h.height+p*.5,fw=width-p,fh=h.height-p;
@@ -120,9 +131,10 @@ export class PangoGlyphPainter {
   if(!this.compositor.strokePath)throw Error("Pango hex frame requires Cairo stroke seam");
   this.compositor.strokePath(target,[rectangle(fx,fy,fw,fh)],color,0,p);
   const solid=this.compositor.solid(...color),scale=target.scale;
-  for(let row=0;row<2;row++)for(let col=0;col<cols;col++){
-   const id=h.font.match.font.cmap.charIndex(digits.charCodeAt(row*cols+col));
-   const gx=x+lsb+3*p+col*(h.digitWidth+p),gy=y+h.descent-2*p-(1-row)*(h.digitHeight+p);
+  for(let row=0;row<rows;row++)for(let col=0;col<cols;col++){
+   const c=digits.charCodeAt(row*cols+col);if(!c)continue;
+   const id=h.font.match.font.cmap.charIndex(c);
+   const gx=x+lsb+3*p+col*(h.digitWidth+p),gy=y+h.descent-2*p-(2-rows)*h.digitHeight/2-(rows-1-row)*(h.digitHeight+p);
    this.glyphBatch(h.font,[{id,gx:gx*scale,gy:gy*scale}],target,solid);
   }
  }

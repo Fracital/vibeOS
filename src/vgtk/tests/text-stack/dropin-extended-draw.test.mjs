@@ -132,6 +132,22 @@ if(group==='tabs'){
  add('a\tb\tc',{markup:false,tabs:[{position:65},{position:115}],indent:12,width:220});
 }
 
+if(group==='ignorables'){
+ for(const cp of [0xad,0x34f,0x200b,0x200c,0x200d,0x200e,0x200f,0x2060,0x2061,0x2062,0x2063,0xfeff,0xfe0f,0x2064]){
+  add('<span show="ignorables">a'+String.fromCodePoint(cp)+'b</span>');
+  add('a'+String.fromCodePoint(cp)+'b',{markup:false});
+ }
+ for(const value of ['a b','a\u00a0b','a\tb','a\t12.5','a\u2002b']){
+  add('<span show="spaces">'+value+'</span>');
+ }
+ add('<span show="line-breaks">a\u2028b</span>');
+ add('<span show="spaces|ignorables">a b\u200bc</span>');
+ add('<span show="line-breaks">a\u2028b</span>',{singleParagraph:true});
+ for(const bytes of [[255],[192,175],[226,130],[97,255,98],[97,0,98],[237,160,128],[240,159,153,130],[97,0xf4,0x90,0x80,0x80,98],[0xc3,0xa9,0x80],[0xef,0xbf,0xbd],[]]){
+  cases.push({value:'',bytes,layout:{markup:false},font:{...defaults}});
+ }
+}
+
 try{
  for(const [id,input] of cases.entries()){
   const a=native.createLayout(input.font),b=ts.createLayout(input.font);
@@ -139,6 +155,15 @@ try{
    let want,got,ae,be;
    const measure=(module,layout)=>{
     const opts=input.layout;
+    if(input.bytes){
+     layout.measureUnits('',opts);
+     const ptr=module._malloc(input.bytes.length+1),out=module._malloc(40);
+     try{
+      module.HEAPU8.set([...input.bytes,0],ptr);
+      assert(module.ccall(module===m?'vgtk_test_raw_bytes':'vgtk_text_layout_bytes','number',Array(4).fill('number'),[layout.handle,ptr,input.bytes.length,out]));
+      return Array.from(module.HEAP32.subarray(out/4,out/4+10));
+     }finally{module._free(ptr);module._free(out);}
+    }
     if(group==='wrap'||group==='alignment'||group==='tabs'){
      const tabs=opts.tabs??[],address=tabs.length?module._malloc(tabs.length*12):0;
      try{

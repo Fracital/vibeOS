@@ -1059,3 +1059,35 @@ tab triples; shared wrapper remains unchanged.
 Native oracle da320720bd3b67c015930bccdf45bb279950348d46cfc3730d840e585fe8899d.
 Reproduce with dropin-extended-draw.test.mjs group tabs. Directed guest
 scope, not a claim of all mixed-bidi tab/attribute/wrap combinations.
+
+### Visible ignorables and invalid UTF-8 (item 10)
+
+Native raw-byte probe against da320720bd3b67c015930bccdf45bb279950348d46cfc3730d840e585fe8899d:
+0xff gives one replacement glyph; C0 AF and E2 82 give two;
+ED A0 80 gives three; embedded NUL truncates. Pinned fonts render
+U+FFFD rather than an X-frame for these malformed bytes. Do not use
+TextDecoder's maximal-subpart replacement for this byte entry.
+
+Added raw vgtk_text_layout_bytes(handle,ptr,len,out) and byte boundary
+mapping, scoped show markup flags, nickname geometry, visible tab and
+line-break paths and optional fillCircle compositor seam. Bind fillCircle
+with the renderer's appendArc and fillCoverage as in dropin-fixture.mjs.
+The legacy string wrapper is unchanged; byte entry uses explicit length
+and the previous layout settings. The byte-specific cursor boundary
+mapping is implemented but not independently oracle-qualified.
+
+47/47 directed geometry, 141/141 BGRA at each scale on three backdrops,
+4396/4396 original layout/run records, 4398/4398 font widths,
+1190/1190 cursor pairs, 15056/15056 visual cursor moves, 184/184 cursor
+draws and 926/926 captured draws at each scale. All seven previous
+extended draw groups passed again (1263/1263 BGRA per scale, seven
+expected invalid markup rejections). 235/235 line boundary triples,
+strict TS, markup and bridge contract pass. Reproduce using
+dropin-extended-draw.test.mjs group ignorables with the pinned extended
+native module, then the previous regression commands.
+
+Qualified on the directed frozen-font corpus, not all possible
+ignorable shaping interactions, malformed-byte cursor operations or
+foreign fonts. No new browser run. Earlier retained-session error was
+cleared by coordinator restart; the prepared patch passed without
+implementation changes.

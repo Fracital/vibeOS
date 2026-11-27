@@ -5,6 +5,7 @@ import type {TextFontOptions,TextLayoutOptions,TextLayoutMetrics,TextRectangle} 
 import {ttLoadGlyph} from '../freetype/ttgload.js';
 import {ftOutlineGetCBox} from '../freetype/ftoutln.js';
 import {spaceRuns,expandTabs,trimSpacing} from './tabs.js';
+import {ignorable,ignorableNames,boxLabel} from './ignorables.js';
 import {justifyRuns} from './justify.js';
 import {breakOpportunities} from './breaks.js';
 import type {PangoLayoutOptions} from './layoutOptions.js';
@@ -53,7 +54,11 @@ export function hexbox(map:PangoFontMap,f:PangoFont):HexBox{
  h={font,pad,digitWidth:w,digitHeight:ht,height,descent};hexes.set(f,h);return h;
 }
 function unknown(map:PangoFontMap,font:PangoFont,cp:number):{ink:TextRectangle;logical:TextRectangle}{
- const h=hexbox(map,font),p=h.pad,cols=cp>0xffff?3:2,units=(v:number)=>Math.trunc(v*1024);
+ if(cp===32||cp===0x2423){
+  const width=Math.trunc(Math.round(font.pixelSize*1024)/4);
+  return {ink:{x:0,y:0,width,height:0},logical:{...font.logical,width}};
+ }
+ const h=hexbox(map,font),p=h.pad,cols=boxLabel(cp).cols,units=(v:number)=>Math.trunc(v*1024);
  return {ink:{x:units(p),y:units(h.descent-h.height),width:units(4*p+cols*(h.digitWidth+p)),height:units(h.height)},
  logical:{x:0,y:units(h.descent-h.height-p),width:units(5*p+cols*(h.digitWidth+p)),height:units(h.height+2*p)}};
 }
@@ -63,8 +68,17 @@ function shapeRun(map:PangoFontMap,font:PangoFont,list:Character[],raw=false):Pa
  const glyphs:PangoGlyph[]=[];
  for(const g of shape){
   const cluster=start+g.cluster,cp=list.find(c=>c.start===cluster)?.cp??0;
-  const missing=g.id===0,id=missing?UNKNOWN|cp:g.id;
-  const width=missing?unknown(map,font,cp).logical.width:g.xAdvance;
+  const show=list[0].style?.show??0;
+  let id=g.id||(UNKNOWN|cp),width=g.id?g.xAdvance:unknown(map,font,cp).logical.width;
+  if(ignorable(cp)){
+   id=(show&4)&&ignorableNames[cp]?UNKNOWN|cp:EMPTY;
+   width=id===EMPTY?0:unknown(map,font,cp).logical.width;
+  }else if((show&1)&&/\p{Zs}/u.test(String.fromCodePoint(cp))){
+   if(cp===32){
+    id=font.match.font.cmap.charIndex(0x2423)||(UNKNOWN|0x2423);
+    width=id&UNKNOWN?unknown(map,font,0x2423).logical.width:font.shaper.shape('␣',{scale:font.scale,script:'Latn',language:font.options.language})[0].xAdvance;
+   }else{id=UNKNOWN|cp;width=unknown(map,font,cp).logical.width;}
+  }else if(cp===0x2028||cp===0x2029){id=UNKNOWN|cp;width=unknown(map,font,cp).logical.width;}
   glyphs.push({id,cluster,width:raw?width:roundUnits(width),xOffset:!raw&&!font.hinted?roundUnits(g.xOffset):g.xOffset,yOffset:!raw&&!font.hinted?roundUnits(-g.yOffset):-g.yOffset||0});
  }
  return glyphs;
@@ -79,7 +93,7 @@ function itemize(map:PangoFontMap,options:TextFontOptions,desc:PangoFontDescript
   if(c.script==='Hebr'&&desc.families.some(s=>s.toLowerCase()==='monospace'))f=map.load(options,use,[0x05d0]);
   if((c.script==='Hebr'||c.script==='Arab')&&desc.families.some(s=>s.toLowerCase()==='serif'))f=map.load(options,use,[c.script==='Hebr'?0x05d0:0x0627]);
   if(c.cp===32&&group.length&&last!.script===c.script&&last!.level===c.level&&!c.emoji&&!last!.emoji&&c.style===last!.style&&font!.match.font.cmap.charIndex(32))f=font!;
-  if(c.cp===9){flush();runs.push({start:c.start,length:c.end-c.start,level:c.level,flags:128,font:f,style:c.style,glyphs:[{id:EMPTY,cluster:c.start,width:0,xOffset:0,yOffset:0}]});last=undefined;continue;}
+  if(c.cp===9){flush();runs.push({start:c.start,length:c.end-c.start,level:c.level,flags:128,font:f,style:c.style,glyphs:[{id:(c.style?.show??0)&1?UNKNOWN|9:EMPTY,cluster:c.start,width:0,xOffset:0,yOffset:0}]});last=undefined;continue;}
   if(group.length&&(f!==font||c.level!==last!.level||c.script!==last!.script||c.emoji!==last!.emoji||c.style!==last!.style))flush();
   font=f;group.push(c);last=c;
  }
@@ -154,7 +168,7 @@ export class PangoLayout {
   const tab=baseFont.shaper.shape('        ',{scale:baseFont.scale,script:'Latn',language:this.options.language}).reduce((a,g)=>a+roundUnits(g.xAdvance),0);
   spaceRuns(runs,list);
   expandTabs(runs,list,tab||51200,indent,options.tabs);
-  if(wrapEnd&&last&&/\s/u.test(last.text)){
+  if(wrapEnd&&last&&/\s/u.test(last.text)&&!(last.cp===0x2028&&((last.style?.show??0)&2))){
    const g=runs.flatMap(r=>r.glyphs).find(g=>g.cluster===last.start);
    if(g){g.id=EMPTY;g.width=0;g.xOffset=0;g.yOffset=0;}
   }
@@ -229,17 +243,19 @@ export class PangoLayout {
    let at=0,lineOfParagraph=1;
    do{
     const start=list[at]?.start??pos;
-    let end=list.length;
+    const separator=options.singleParagraph?-1:list.findIndex((c,i)=>i>=at&&c.cp===0x2028);
+    let end=separator<0?list.length:separator+1;
     const boundary=(e:number)=>breaks[e]?.word;
     const hyphen=(e:number)=>e<list.length&&breaks[e]?.hyphen;
     const firstLine=lineOfParagraph===1,indent=options.alignment===1?0:Math.round((firstLine?Math.max(0,options.indent??0):Math.max(0,-(options.indent??0)))*1024);
     const available=width>=0?Math.max(0,width-indent):width;
     const make=(e:number)=>this.line(list.slice(at,e),start,(list[e-1]?.end??start)-start,y,base,options,e<list.length,hyphen(e),false,firstLine);
     const ellipsize=!!options.ellipsize&&width>=0&&(height<0?lineOfParagraph>=-height:lineHeight*2>height*1024-y);
+    if(ellipsize)end=list.length;
     let line=ellipsize?this.line(list.slice(at),start,(list.at(-1)?.end??start)-start,y,base,options,false,false,true,firstLine):make(end);
     if(!ellipsize&&width>=0&&line.logical.width>available&&at<end){
      const wordEnds:number[]=[],charEnds:number[]=[];
-     for(let e=at+1;e<=list.length;e++){
+     for(let e=at+1;e<=(separator<0?list.length:separator+1);e++){
       if(boundary(e))wordEnds.push(e);
       if(breaks[e]?.char)charEnds.push(e);
      }
