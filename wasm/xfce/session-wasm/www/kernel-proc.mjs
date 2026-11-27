@@ -535,6 +535,7 @@ export class ProcFs {
 		try { this.readPage('stat',path,caller); } catch { return false; }
 		if(field==null||field==='')return true;
 		if(path.startsWith('/proc/self/'))path='/proc/'+caller+path.slice('/proc/self'.length);
+		if(path==='/proc/cpuinfo')return ['model name','processor','cpu cores'].includes(field);
 		if(path==='/proc/uptime')return field==='uptime'||field==='1';
 		if(path==='/proc/meminfo'||path==='/proc/loadavg')return false;
 		if(path==='/proc/stat')return field==='btime';

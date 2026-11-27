@@ -1016,3 +1016,9 @@ candidate transcript confirms 23 79, actual BusyBox ANSI dir/file output,
 nested stty, exact descriptor read and status 0. Harness compares direct
 native callback LF with shell outer-PTY ONLCR (CRLF); raw pixel evidence
 is always unmasked. Full four-cell results follow after capture.
+
+### Composition 2 — btop provider group 1: CPU frequency
+Frozen CPU identity text and browser logical core count are retained. The
+identity keys model name, processor and cpu cores are available; cpu MHz
+and cpufreq are unavailable, not zero. Browser Worker timing does not
+measure hardware frequency. Unit: kernel-btop-providers.test.mjs.
