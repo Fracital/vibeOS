@@ -500,3 +500,61 @@ Task Manager regression gate is the combined overlay documented above.
 Evidence .parity/tree-pixbuf/live-results-final/results/comparison.json;
 immutable-manifest-final.json, units-final.log, smoke-final.log in parent
 .parity/tree-pixbuf. No owner code changes or deployment.
+
+## Frozen compositor default / upstream compositor opt-in
+
+The frozen ref-aefc3ef appearance wins where it is defined, just as with
+placement. fc245cd6 switched to transparent frames plus independent native
+shadow siblings, which changes the antialiased rounded frame corners.
+The default is again the frozen compositor policy: #ccc regular frame
+background, the CSS box shadow on the rounded frame (default 0px -3px
+24px 0px rgb(0 0 0 / 50%)), the original shadow delta/spread and opacity
+properties, and the frozen popup/dock and move/resize opacity rules.
+The selectors use :where() so policy selection does not change specificity.
+
+The named difference, upstream compositor, is selected only by
+?xfwm-upstream-compositor=1. It keeps the fc245cd6 shadow observer and
+xfwmCompositor.ts implementation unchanged: xfwm4 4.20 compositor.c:282-619
+finite 36-device-pixel Gaussian, 26 opacity levels, independent deltas
+(settings.c:424, default y becomes +3), and paint_all:2558 shape subtraction.
+Only the opt-in installs shadow siblings or reads the theme's native
+shadow overrides. No rounding or pixel tolerance is used to hide residuals.
+
+Validation: strict desktop TypeScript passes. The registered-app matrix
+uses a private archive of integration 9529ebbd, whose two WM files match
+6441235f before the patch, with copies of staged runtime assets. The
+branch itself does not contain the integrated Notifyd port. No other
+worktree was changed. Headed Firefox used the read-only 4a2e1cca focus
+helper on private Xvfb. Each comparison counts exact differing RGBA pixels.
+
+| Gate | C1 | C2 | F1 | F2 |
+| --- | ---: | ---: | ---: | ---: |
+| Desktop backing vs frozen | 0 | 0 | 0 | 0 |
+| Terminal client/frame/raw vs pre-fc245cd6 | 0/0/0 | 0/0/0 | 0/0/0 | 0/0/0 |
+| Terminal frame vs frozen (all pixels) | 1395 | 4886 | 1394 | 4885 |
+| Terminal frozen corner residual | 31 | 60 | 30 | 59 |
+| Terminal menu glyph strip vs frozen | 0 | 0 | 0 | 0 |
+| Notifyd four frame corners, all four pages vs pre-fc245cd6 | 0 | 0 | 0 | 0 |
+| Notifyd Applications corners vs owner old-frame control | 252 | 412 | 0 | 0 |
+| Notifyd maximum corner channel delta vs owner control | 1 | 1 | 0 | 0 |
+| Opt-in Terminal client/frame/raw vs native baseline | 0/0/0 | 0/0/0 | 0/0/0 | 0/0/0 |
+| Opt-in frame/popup/dock fixture vs pre-patch native path | 0 | 0 | 0 | 0 |
+
+The terminal remaining corner pixels are the DOM flattening residual;
+the Notifyd Chromium one-channel differences and other app/renderer
+interior differences remain owned elsewhere. For example, Notifyd
+Applications frame vs frozen is 17602/63064/9103/33210; this is not a
+claim of full registered-app parity. The native fixture uses the actual
+installXfwmEffects entry point, both old and new source, three 400x240
+targets, non-default opacity and independent deltas. The entire viewport
+matches the pre-patch native path; all three shadow siblings are present
+in both native cases and absent by default. This is a pre/post native
+policy gate, not a new pixel comparison to X11 compositor output.
+
+Evidence: .parity/shadow-regression/gate-comparison.json (actual app
+captures and unmasked frame/client regions), gate-desktop-*.log,
+gate-policy/comparison.json and gate-policy/*.png, gate-harness/.
+All 16 app/desktop runs exited zero. Initial fixture attempt rejected
+private :105 due to an overbroad :10* guard, before browser launch; the
+corrected guard and fresh private Xvfb were coordinator-approved and the
+final fixture run exited zero. The private archive/site is freed.
