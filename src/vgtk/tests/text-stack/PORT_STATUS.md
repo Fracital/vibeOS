@@ -1091,3 +1091,193 @@ ignorable shaping interactions, malformed-byte cursor operations or
 foreign fonts. No new browser run. Earlier retained-session error was
 cleared by coordinator restart; the prepared patch passed without
 implementation changes.
+
+### Raw-byte cursor oracle
+
+Added index_to_pos and xy_to_index raw bridge operations, using
+the original byte boundaries and grapheme rectangles, including
+outside hits and trailing counts. All eleven item-10 raw byte
+cases, including valid controls and embedded NUL, were compared
+at every character boundary and end, all valid trailing counts
+in each movement direction and strong/weak mode, and device-pixel
+hit grid plus edges/midpoints +/- one Pango unit, with five y values.
+1x: index 33/33, move 316/316, xy 2125/2125, draw 11/11.
+2x: index 33/33, move 316/316, xy 3525/3525, draw 11/11.
+Oracle c9ceaa5f399f724792bad92f5d112d599f71154b6b51279e0b26588cc9d2a348
+(test-only native exports rebuilt with pinned archives).
+Reproduce dropin-byte-cursor.test.mjs with the extended native module.
+Strict TS and raw bridge contract pass. This qualifies the directed
+byte cases, not every possible grapheme or malformed sequence.
+
+### Protected browser integration diagnostic (2026-11-27)
+
+The text/renderer composition was built in private scratch:
+renderer 4544707ff3e78b5f7b79ccd6d78f7355c5962270 (includes
+2d5ff365 and the strokePath/fillCircle wiring), with the two raw-cursor
+source files overlaid from d42d7a4d1e784ff5fd5601decbc2655aa9506c47,
+Task Manager ab12d8ae87722a87ece6346412e6f3407d79cba3 and Mousepad
+7df2e860ced78ef287c7486876d9d03fd47b58f1 owner directories. Runtime
+assets were copied from np3 56ff4b6b128a1bfca34aa7fb8d028fa88e1147cb.
+Strict TS, native manifest, protection, immutable address and leak
+checks passed. No owner tree was changed. This is a private source
+composition, not a claim that these independent refs are true-merged.
+
+The worker-kernel candidate (both text backends) hit HTML shell
+fallback before any app was captured. kernel=c had a ready native
+session but only a 1x1 mapped canvas while waiting for shell takeover.
+The user-approved diagnostics explicitly allowed fallback. All measured
+cells have nativeShell=legacy; **full browser parity is blocked**.
+Do not interpret the diagnostic as a passing release gate. Reproduce
+with browser-parity.mjs STAGE OUTPUT ENGINE DPR under a private Xvfb and
+coordinator browser slot; the default requires native takeover and
+exact stable client/frame crops. TEXT_ALLOW_FALLBACK=1 permits
+diagnostic captures but does not pass the exact gate. C1 reference
+was newly captured; C2/F1/F2 reuse frozen owner reference captures,
+with exact source paths and hashes in browser-parity-evidence.json.
+Those controls have differing app/session state and some different
+viewport sizes, not a pinned same-proc fixture. All crops are natural
+size, without rescaling, offset matching or pixel normalization.
+
+C1 same-build WASM vs JS client/frame differences: Thunar 0/0,
+Mousepad 0/5, Task Manager 94/94, Notifyd 0/0. All four client
+dimensions matched. Task Manager control text differed (Processes 0
+vs 9); table/header/body control regions all 0. Mousepad control
+frame residual bbox x585..639 y5..20 (title controls, xfwm owner
+candidate). This does not prove a text/Cairo defect. Notifyd had 11
+DOM fallback markers in both modes, not exact raster qualification.
+
+Owner-region evidence: Thunar frozen divider x170/171 vs candidate
+x320/321, identical across the C1 backends. Thunar/vGTK layout owners:
+toolbar, sidebar, list and statusbar. Mousepad/vGTK notebook/textview
+lower edge; frame residual to xfwm owner. Task Manager/vGTK table
+geometry/state and palette: C2 frozen 667373 #fcfcfc pixels vs JS
+666674 white pixels; C1 table region 20127 frozen differences,
+0 control. Dynamic graph/toolbar differences require identical
+process fixture. Notifyd/vGTK grid and layout/DOM text fallback;
+C1 grid 26158 frozen differences, 0 control. C1 Notifyd frame
+difference above the client is shared; route frame to xfwm owner.
+These are routing classifications, not proof of causes in cells
+without a same-build backend control. Region counts overlap and are
+clipped to the natural client intersection in the evidence JSON.
+
+Final diagnostic matrix (frozen vs JS client/frame RGBA differing pixels;
+* = captured but unsettled; NA = no capture):
+
+| App | C1 | C2 | F1 | F2 |
+| --- | ---: | ---: | ---: | ---: |
+| thunar | 36407/37232 | 125229/128006 | 47832/48669 | 140048/142881 |
+| mousepad | 41/46 | 172/427 | 52/102 | 174/343 |
+| taskmanager | 20359/20359 | 720682/720850 | 20477/20527* | NA |
+| notifyd-config | 42458/43918 | 154770/160610 | 19696/19696 | 75010/75010* |
+
+F2 Task Manager had two timed-out attempts; no pixels reported. F1
+Task Manager and F2 Notifyd are unsettled. Other 13 candidate windows
+are stable. No same-build WASM capture in C2/F1/F2 within the approved
+allocation. Native-shell fallback present in all four JS cells, and
+C1 WASM. The integrated gate remains blocked on shell startup and
+matching application/session state. No browser process is intentionally
+left running.
+
+### Native-shell protected browser regate (2026-11-27)
+
+Supersedes the fallback diagnostic above. Verified np3's read-only recipe
+SHA256 ed0acd2cd947fd6d78fd78f1ae39fb81f5970ed688dbf5bf8d2c50d03b29d9dd.
+True merges: release 3e9b0827 (21b680af), renderer 2eb13b36
+(8e6d707d), Task Manager 2aedb667 (de1c2b1c), Mousepad 7df2e860
+(cd51b2a8). The Task Manager merge resolved two status-document
+conflicts by retaining both histories. Source cd51b2a8a2566601a25243e57e8c816ecf715e48,
+tree 942633c1e59d1f590f16a8a631b668246936f679.
+
+Fresh kernel and pinned text rasterizer, tracked runtime modules, native
+stage and normal protected build. Private inputs required the 53
+upstream license texts, generated GTK resource archive source and
+matching Notifyd SQLite pair. Initial b86c51a74916e5fd stage failed
+native launch (Invalid GVDB header); corrected stage 6c273dc74655011a
+passed strict TS, protection/leak and eight immutable-address checks.
+Native manifest b933d9ccfee67ce53372649f31df052a1fb920bc96982f47ea275ae7f9c0dcd1,
+immutable manifest 1f0adcf72baaf5b4a4b4d094dcb9011044c394ee93004d47310fb5954ad9b8f7.
+Full provenance in browser-regate-evidence.json.
+
+1280x800, explicit kernel=worker, all four built descriptors enabled,
+both text selectors forwarded. Native shell and actual process Worker
+8/8 opt-in boots, desktop and both panels at correct DPR backing sizes.
+Unflagged root-canvas default-off gate 4/4 exact, stable:
+C1 0/1024000, C2 0/4096000, F1 0/1024000, F2 0/4096000.
+Fresh frozen references at the same viewport; 1x references reused
+after private restage, independent of candidate build. Natural client
+and frame crops, no mask, normalization or repositioning. Prior 1024
+monitor bug is avoided, not a change to the release's monitor code.
+
+All 16 JS and 16 reference windows populated and stable. All 16 WASM
+control windows captured; 15 stable. C1/F1 Thunar readiness retries
+reject an empty sidebar or unresolved MIME labels. F2 Task Manager
+readiness retry captures all 75 painted labels. The default 750ms F2
+WASM control's whole frame remained unsettled; table/header/body are
+exact vs JS, but live process count and graph differ. A separate
+10000ms attempt with the same supported refresh setting across modes
+settled the reference and WASM but JS failed the populated-table
+readiness predicate. Retained both attempts; final matrix restores
+the 750ms captures, not a mixed-refresh result. F1 Task Manager and
+F2 Notifyd previous unsettled JS captures and F2 Task Manager
+previous missing JS capture are now stable.
+
+Each entry below is differing RGBA pixels, client/frame; all compared
+crop sizes match. Exact whole-window frozen parity is NOT achieved.
+
+| App | C1 frozen/JS | C2 frozen/JS | F1 frozen/JS | F2 frozen/JS |
+| --- | ---: | ---: | ---: | ---: |
+| Thunar | 2569/3394 | 9757/12535 | 2877/3715 | 10534/13367 |
+| Mousepad | 51/51 | 52/52 | 25/25 | 52/52 |
+| Task Manager | 20364/20364 | 63714/63714 | 20409/20409 | 64030/64030 |
+| Notifyd settings | 41359/42819 | 150828/156668 | 18658/18658 | 69545/69545 |
+
+| App | C1 frozen/WASM | C2 frozen/WASM | F1 frozen/WASM | F2 frozen/WASM |
+| --- | ---: | ---: | ---: | ---: |
+| Thunar | 2509/3334 | 9912/12690 | 2877/3715 | 10534/13367 |
+| Mousepad | 51/51 | 52/52 | 25/25 | 52/52 |
+| Task Manager | 20364/20364 | 63570/63570 | 20361/20361 | 64033/64033* |
+| Notifyd settings | 41359/42819 | 150828/156668 | 18584/18584 | 69545/69545 |
+
+| App | C1 WASM/JS | C2 WASM/JS | F1 WASM/JS | F2 WASM/JS |
+| --- | ---: | ---: | ---: | ---: |
+| Thunar | 60/60 | 155/155 | 0/0 | 0/0 |
+| Mousepad | 0/0 | 0/0 | 0/0 | 0/0 |
+| Task Manager | 2/2 | 290/290 | 163/163 | 554/554* |
+| Notifyd settings | 24/24 | 0/0 | 368/368 | 0/0 |
+
+* F2 WASM Task Manager whole-frame unsettled. Neither backend is an
+identical proc fixture; these counts are not a passing exact gate.
+
+Residual routing (C1/C2/F1/F2):
+- port-thunar/vGTK: toolbar 2433/9652/2408/9790 frozen/JS,
+  sidebar 17/32/15/31, list body 47/57/448/542; each same-build
+  control zero. Menubar and list header zero in all cells. Status
+  60/155/0/0 control differences are folder count text (12 vs 13);
+  route state to port-thunar.
+- port-mousepad/vGTK: notebook 37/37/18/36, textview 22/10/6/10
+  frozen/JS, overlapping regions, lower corner/edge; controls zero.
+- port-taskmanager/vGTK: table 20097/63013/20085/63025 frozen/JS,
+  header 2437/8207/2437/8207, body 17660/54806/17648/54818.
+  Table control 0/0/73/0; F1 differing live row CPU text.
+  Live process counts/graph and refresh readiness to port-taskmanager
+  (np3 if confirmed proc-provider issue); C1 two graph AA pixels
+  to graph renderer/vgtk-render. No matched-data text fault established.
+- port-notifyd/vGTK: settings grid 25091/89212/13067/47204
+  frozen/JS; same-build 24/0/0/0. C1 switch edge single-channel
+  coverage differences to vgtk-render; F1 368 pixels outside grid
+  on Help/Close icons, focus/icon state to port-notifyd/vGTK.
+  All four cells have 20 Cairo-painted labels (12 transparent,
+  8 solid), zero DOM text fallback. F2 prior unsettled state closed.
+- xfwm-parity: shared frame/title residuals (Thunar and Notifyd).
+  All frame-only counts are available by subtracting the matched
+  client count from the frame count, no masking.
+
+Per-region comparisons (all three pairings, natural clipped overlapping
+boxes), model text, stability, proof, capture hashes and provenance
+committed in browser-regate-evidence.json. Private raw PNGs and logs
+in .parity/text-regate/{captures,default-off,pre-readiness,refresh-750,
+refresh-10000}. Harness now requires both backend exact comparisons
+and stable frames, plus actual Worker and shell backing size; default-off
+is independent. No release activation or push. No confirmed remaining
+Pango raster residual on matched text; owner differences still prevent
+the exact full application gate.

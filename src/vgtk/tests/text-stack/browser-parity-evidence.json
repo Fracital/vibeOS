@@ -1,0 +1,3627 @@
+{
+  "provenance": "renderer 4544707ff3e78b5f7b79ccd6d78f7355c5962270\ntext d42d7a4d1e784ff5fd5601decbc2655aa9506c47\nbase 5c86bafb0220c29d058f5fdf523b5d5b9de88a2e\nruntime inputs 56ff4b6b128a1bfca34aa7fb8d028fa88e1147cb\nae3cdc1b9d8449a0c25136a222ff3a514290073cbd651b78df369f3120183628  /home/dev/src/vibeos/.claude/worktrees/c-kernel-005765/public/native/session/manifest.json\n1077c0b00eac5ec1fd6695b651331a7c89da171a28f82badebf6b5cba95dea19  /home/dev/src/vibeos/.claude/worktrees/c-kernel-005765/wasm/vibeos-kernel/build/vibeos-kfs.mjs\n88048f051fd8fa4a147e2dce7568635983f6249f442facdd02d95c383178597a  /home/dev/src/vibeos/.claude/worktrees/c-kernel-005765/wasm/vibeos-kernel/build/vibeos-kfs.wasm\n07da5a8e73d8d5037f20fda990bb5b5ed7d3a16bed2e7f8efc580c8b0ab326cb  dist/index.html\naea854b32eca069f63f8e0e4f9f726168205683586a646b9f6dbd591f8b64deb  dist/native/session/manifest.json\ntaskmanager ab12d8ae87722a87ece6346412e6f3407d79cba3\nmousepad 7df2e860ced78ef287c7486876d9d03fd47b58f1\nowner composition protected\n474c3a60b4b75ff26ada016c3f3c6386ca0021a0b6b4e585f020ddd2f37fbd18  dist/index.html\n09c5adc8f4f5bf10cef65078b8ba8bdc2cc67d9861ed5ae3d6987559d867ac54  dist/native/session/manifest.json\n",
+  "cells": {
+    "C1": {
+      "shell": {
+        "js": "legacy",
+        "wasm": "legacy"
+      },
+      "errors": [],
+      "apps": {
+        "thunar": {
+          "stable": true,
+          "paint": {
+            "cairo-solid": 43
+          },
+          "source": "direct frozen C1 capture",
+          "error": null,
+          "comparisons": {
+            "client": {
+              "frozenVsJs": {
+                "count": 36407,
+                "compared": 307200,
+                "bbox": [
+                  0,
+                  29,
+                  640,
+                  480
+                ],
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": false
+              },
+              "frozenVsWasm": {
+                "count": 36407,
+                "compared": 307200,
+                "bbox": [
+                  0,
+                  29,
+                  640,
+                  480
+                ],
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": false
+              },
+              "wasmVsJs": {
+                "count": 0,
+                "compared": 307200,
+                "bbox": null,
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": true
+              }
+            },
+            "frame": {
+              "frozenVsJs": {
+                "count": 37232,
+                "compared": 326400,
+                "bbox": [
+                  0,
+                  7,
+                  640,
+                  510
+                ],
+                "reference": [
+                  640,
+                  510
+                ],
+                "candidate": [
+                  640,
+                  510
+                ],
+                "exact": false
+              },
+              "frozenVsWasm": {
+                "count": 37232,
+                "compared": 326400,
+                "bbox": [
+                  0,
+                  7,
+                  640,
+                  510
+                ],
+                "reference": [
+                  640,
+                  510
+                ],
+                "candidate": [
+                  640,
+                  510
+                ],
+                "exact": false
+              },
+              "wasmVsJs": {
+                "count": 0,
+                "compared": 326400,
+                "bbox": null,
+                "reference": [
+                  640,
+                  510
+                ],
+                "candidate": [
+                  640,
+                  510
+                ],
+                "exact": true
+              }
+            }
+          },
+          "regions": [
+            {
+              "name": "g-box horizontal g-menubar",
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 640,
+                "height": 25
+              },
+              "frozenVsJs": {
+                "count": 0,
+                "compared": 16000,
+                "bbox": null,
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": true,
+                "region": [
+                  0,
+                  0,
+                  640,
+                  25
+                ]
+              },
+              "wasmVsJs": {
+                "count": 0,
+                "compared": 16000,
+                "bbox": null,
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": true,
+                "region": [
+                  0,
+                  0,
+                  640,
+                  25
+                ]
+              }
+            },
+            {
+              "name": "g-hexpand horizontal g-toolbar",
+              "rect": {
+                "x": 0,
+                "y": 25,
+                "width": 640,
+                "height": 42
+              },
+              "frozenVsJs": {
+                "count": 2433,
+                "compared": 26880,
+                "bbox": [
+                  16,
+                  29,
+                  629,
+                  64
+                ],
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": false,
+                "region": [
+                  0,
+                  25,
+                  640,
+                  67
+                ]
+              },
+              "wasmVsJs": {
+                "count": 0,
+                "compared": 26880,
+                "bbox": null,
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": true,
+                "region": [
+                  0,
+                  25,
+                  640,
+                  67
+                ]
+              }
+            },
+            {
+              "name": "g-treeview view",
+              "rect": {
+                "x": 0,
+                "y": 68,
+                "width": 320,
+                "height": 412
+              },
+              "frozenVsJs": {
+                "count": 15472,
+                "compared": 131840,
+                "bbox": [
+                  0,
+                  68,
+                  320,
+                  480
+                ],
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": false,
+                "region": [
+                  0,
+                  68,
+                  320,
+                  480
+                ]
+              },
+              "wasmVsJs": {
+                "count": 0,
+                "compared": 131840,
+                "bbox": null,
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": true,
+                "region": [
+                  0,
+                  68,
+                  320,
+                  480
+                ]
+              }
+            },
+            {
+              "name": "TBODY",
+              "rect": {
+                "x": 0,
+                "y": 68,
+                "width": 320,
+                "height": 132
+              },
+              "frozenVsJs": {
+                "count": 7596,
+                "compared": 42240,
+                "bbox": [
+                  17,
+                  68,
+                  320,
+                  200
+                ],
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": false,
+                "region": [
+                  0,
+                  68,
+                  320,
+                  200
+                ]
+              },
+              "wasmVsJs": {
+                "count": 0,
+                "compared": 42240,
+                "bbox": null,
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": true,
+                "region": [
+                  0,
+                  68,
+                  320,
+                  200
+                ]
+              }
+            },
+            {
+              "name": "g-notebook g-hexpand g-vexpand",
+              "rect": {
+                "x": 321,
+                "y": 67,
+                "width": 319,
+                "height": 388
+              },
+              "frozenVsJs": {
+                "count": 16761,
+                "compared": 123772,
+                "bbox": [
+                  323,
+                  68,
+                  640,
+                  451
+                ],
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": false,
+                "region": [
+                  321,
+                  67,
+                  640,
+                  455
+                ]
+              },
+              "wasmVsJs": {
+                "count": 0,
+                "compared": 123772,
+                "bbox": null,
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": true,
+                "region": [
+                  321,
+                  67,
+                  640,
+                  455
+                ]
+              }
+            },
+            {
+              "name": "g-treeview g-hexpand g-vexpand view",
+              "rect": {
+                "x": 321,
+                "y": 68,
+                "width": 319,
+                "height": 385
+              },
+              "frozenVsJs": {
+                "count": 16761,
+                "compared": 122815,
+                "bbox": [
+                  323,
+                  68,
+                  640,
+                  451
+                ],
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": false,
+                "region": [
+                  321,
+                  68,
+                  640,
+                  453
+                ]
+              },
+              "wasmVsJs": {
+                "count": 0,
+                "compared": 122815,
+                "bbox": null,
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": true,
+                "region": [
+                  321,
+                  68,
+                  640,
+                  453
+                ]
+              }
+            },
+            {
+              "name": "g-header",
+              "rect": {
+                "x": 321,
+                "y": 68,
+                "width": 374,
+                "height": 25
+              },
+              "frozenVsJs": {
+                "count": 2068,
+                "compared": 7975,
+                "bbox": [
+                  328,
+                  68,
+                  640,
+                  92
+                ],
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": false,
+                "region": [
+                  321,
+                  68,
+                  640,
+                  93
+                ]
+              },
+              "wasmVsJs": {
+                "count": 0,
+                "compared": 7975,
+                "bbox": null,
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": true,
+                "region": [
+                  321,
+                  68,
+                  640,
+                  93
+                ]
+              }
+            },
+            {
+              "name": "TBODY",
+              "rect": {
+                "x": 321,
+                "y": 93,
+                "width": 374,
+                "height": 252
+              },
+              "frozenVsJs": {
+                "count": 14278,
+                "compared": 80388,
+                "bbox": [
+                  323,
+                  94,
+                  638,
+                  345
+                ],
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": false,
+                "region": [
+                  321,
+                  93,
+                  640,
+                  345
+                ]
+              },
+              "wasmVsJs": {
+                "count": 0,
+                "compared": 80388,
+                "bbox": null,
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": true,
+                "region": [
+                  321,
+                  93,
+                  640,
+                  345
+                ]
+              }
+            },
+            {
+              "name": "g-hexpand horizontal g-statusbar",
+              "rect": {
+                "x": 331,
+                "y": 455,
+                "width": 299,
+                "height": 25
+              },
+              "frozenVsJs": {
+                "count": 1265,
+                "compared": 7475,
+                "bbox": [
+                  331,
+                  461,
+                  553,
+                  476
+                ],
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": false,
+                "region": [
+                  331,
+                  455,
+                  630,
+                  480
+                ]
+              },
+              "wasmVsJs": {
+                "count": 0,
+                "compared": 7475,
+                "bbox": null,
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": true,
+                "region": [
+                  331,
+                  455,
+                  630,
+                  480
+                ]
+              }
+            }
+          ],
+          "hashes": {
+            "reference-client": "951398f2721315a513de3ff9990a325075d586704503bc7b3827f76ffea2226b",
+            "js-client": "4f5948f46e061cbd0f0230a0da5577f08f694923ef527577995196ac59dc0cd2",
+            "wasm-client": "4f5948f46e061cbd0f0230a0da5577f08f694923ef527577995196ac59dc0cd2",
+            "reference-frame": "f8659ad5a7c2e8f9f789bafb907b653427fd884b64b77583a1c9e7eb740bd035",
+            "js-frame": "45ca235600fc43f55f4d51307debd05bc1d531fa30cce847d9774377b93d6b4a",
+            "wasm-frame": "45ca235600fc43f55f4d51307debd05bc1d531fa30cce847d9774377b93d6b4a"
+          },
+          "sameControlText": true
+        },
+        "mousepad": {
+          "stable": true,
+          "paint": {
+            "cairo-solid": 6
+          },
+          "source": "direct frozen C1 capture",
+          "error": null,
+          "comparisons": {
+            "client": {
+              "frozenVsJs": {
+                "count": 41,
+                "compared": 307200,
+                "bbox": [
+                  0,
+                  469,
+                  640,
+                  480
+                ],
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": false
+              },
+              "frozenVsWasm": {
+                "count": 41,
+                "compared": 307200,
+                "bbox": [
+                  0,
+                  469,
+                  640,
+                  480
+                ],
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": false
+              },
+              "wasmVsJs": {
+                "count": 0,
+                "compared": 307200,
+                "bbox": null,
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": true
+              }
+            },
+            "frame": {
+              "frozenVsJs": {
+                "count": 46,
+                "compared": 326400,
+                "bbox": [
+                  0,
+                  5,
+                  640,
+                  510
+                ],
+                "reference": [
+                  640,
+                  510
+                ],
+                "candidate": [
+                  640,
+                  510
+                ],
+                "exact": false
+              },
+              "frozenVsWasm": {
+                "count": 41,
+                "compared": 326400,
+                "bbox": [
+                  0,
+                  499,
+                  640,
+                  510
+                ],
+                "reference": [
+                  640,
+                  510
+                ],
+                "candidate": [
+                  640,
+                  510
+                ],
+                "exact": false
+              },
+              "wasmVsJs": {
+                "count": 5,
+                "compared": 326400,
+                "bbox": [
+                  585,
+                  5,
+                  640,
+                  21
+                ],
+                "reference": [
+                  640,
+                  510
+                ],
+                "candidate": [
+                  640,
+                  510
+                ],
+                "exact": false
+              }
+            }
+          },
+          "regions": [
+            {
+              "name": "g-box horizontal g-menubar",
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 640,
+                "height": 25
+              },
+              "frozenVsJs": {
+                "count": 0,
+                "compared": 16000,
+                "bbox": null,
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": true,
+                "region": [
+                  0,
+                  0,
+                  640,
+                  25
+                ]
+              },
+              "wasmVsJs": {
+                "count": 0,
+                "compared": 16000,
+                "bbox": null,
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": true,
+                "region": [
+                  0,
+                  0,
+                  640,
+                  25
+                ]
+              }
+            },
+            {
+              "name": "g-notebook",
+              "rect": {
+                "x": 0,
+                "y": 27,
+                "width": 640,
+                "height": 451
+              },
+              "frozenVsJs": {
+                "count": 29,
+                "compared": 288640,
+                "bbox": [
+                  0,
+                  469,
+                  640,
+                  478
+                ],
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": false,
+                "region": [
+                  0,
+                  27,
+                  640,
+                  478
+                ]
+              },
+              "wasmVsJs": {
+                "count": 0,
+                "compared": 288640,
+                "bbox": null,
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": true,
+                "region": [
+                  0,
+                  27,
+                  640,
+                  478
+                ]
+              }
+            },
+            {
+              "name": "g-textview",
+              "rect": {
+                "x": 1,
+                "y": 28,
+                "width": 638,
+                "height": 449
+              },
+              "frozenVsJs": {
+                "count": 14,
+                "compared": 286462,
+                "bbox": [
+                  1,
+                  470,
+                  639,
+                  477
+                ],
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": false,
+                "region": [
+                  1,
+                  28,
+                  639,
+                  477
+                ]
+              },
+              "wasmVsJs": {
+                "count": 0,
+                "compared": 286462,
+                "bbox": null,
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": true,
+                "region": [
+                  1,
+                  28,
+                  639,
+                  477
+                ]
+              }
+            }
+          ],
+          "hashes": {
+            "reference-client": "2d1f5310db8ac22c26c894a952ac72a2236d01a1b8edb9972e71a12980cb6b00",
+            "js-client": "5b416bf7dad29b2f203098564cb97211d4e3f04e64ed5bad9743923e94f9eb06",
+            "wasm-client": "5b416bf7dad29b2f203098564cb97211d4e3f04e64ed5bad9743923e94f9eb06",
+            "reference-frame": "ebe554576f52c36ff3f0593a5a6c2abede65d9e4802f7f4db9c95c28d0c6ef18",
+            "js-frame": "165aef0d85ad8d35a90bb285df4cd0f91142cd46a7bbf647012f2a40fd6eba5f",
+            "wasm-frame": "23d4ca25d589b7ca0eadb0d35aab2b13f3b8bb9230315e7d1f78dcdc22c5674f"
+          },
+          "sameControlText": true
+        },
+        "taskmanager": {
+          "stable": true,
+          "paint": {
+            "cairo-solid": 75
+          },
+          "source": "direct frozen C1 capture",
+          "error": null,
+          "comparisons": {
+            "client": {
+              "frozenVsJs": {
+                "count": 20359,
+                "compared": 240000,
+                "bbox": [
+                  0,
+                  123,
+                  400,
+                  600
+                ],
+                "reference": [
+                  400,
+                  600
+                ],
+                "candidate": [
+                  400,
+                  600
+                ],
+                "exact": false
+              },
+              "frozenVsWasm": {
+                "count": 20309,
+                "compared": 240000,
+                "bbox": [
+                  0,
+                  14,
+                  400,
+                  600
+                ],
+                "reference": [
+                  400,
+                  600
+                ],
+                "candidate": [
+                  400,
+                  600
+                ],
+                "exact": false
+              },
+              "wasmVsJs": {
+                "count": 94,
+                "compared": 240000,
+                "bbox": [
+                  174,
+                  14,
+                  399,
+                  141
+                ],
+                "reference": [
+                  400,
+                  600
+                ],
+                "candidate": [
+                  400,
+                  600
+                ],
+                "exact": false
+              }
+            },
+            "frame": {
+              "frozenVsJs": {
+                "count": 20359,
+                "compared": 252000,
+                "bbox": [
+                  0,
+                  153,
+                  400,
+                  630
+                ],
+                "reference": [
+                  400,
+                  630
+                ],
+                "candidate": [
+                  400,
+                  630
+                ],
+                "exact": false
+              },
+              "frozenVsWasm": {
+                "count": 20309,
+                "compared": 252000,
+                "bbox": [
+                  0,
+                  44,
+                  400,
+                  630
+                ],
+                "reference": [
+                  400,
+                  630
+                ],
+                "candidate": [
+                  400,
+                  630
+                ],
+                "exact": false
+              },
+              "wasmVsJs": {
+                "count": 94,
+                "compared": 252000,
+                "bbox": [
+                  174,
+                  44,
+                  399,
+                  171
+                ],
+                "reference": [
+                  400,
+                  630
+                ],
+                "candidate": [
+                  400,
+                  630
+                ],
+                "exact": false
+              }
+            }
+          },
+          "regions": [
+            {
+              "name": "horizontal g-toolbar",
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 400,
+                "height": 45
+              },
+              "frozenVsJs": {
+                "count": 0,
+                "compared": 18000,
+                "bbox": null,
+                "reference": [
+                  400,
+                  600
+                ],
+                "candidate": [
+                  400,
+                  600
+                ],
+                "exact": true,
+                "region": [
+                  0,
+                  0,
+                  400,
+                  45
+                ]
+              },
+              "wasmVsJs": {
+                "count": 17,
+                "compared": 18000,
+                "bbox": [
+                  187,
+                  14,
+                  188,
+                  31
+                ],
+                "reference": [
+                  400,
+                  600
+                ],
+                "candidate": [
+                  400,
+                  600
+                ],
+                "exact": false,
+                "region": [
+                  0,
+                  0,
+                  400,
+                  45
+                ]
+              }
+            },
+            {
+              "name": "g-treeview g-hexpand g-vexpand view",
+              "rect": {
+                "x": 0,
+                "y": 146,
+                "width": 400,
+                "height": 425
+              },
+              "frozenVsJs": {
+                "count": 20127,
+                "compared": 170000,
+                "bbox": [
+                  12,
+                  146,
+                  400,
+                  374
+                ],
+                "reference": [
+                  400,
+                  600
+                ],
+                "candidate": [
+                  400,
+                  600
+                ],
+                "exact": false,
+                "region": [
+                  0,
+                  146,
+                  400,
+                  571
+                ]
+              },
+              "wasmVsJs": {
+                "count": 0,
+                "compared": 170000,
+                "bbox": null,
+                "reference": [
+                  400,
+                  600
+                ],
+                "candidate": [
+                  400,
+                  600
+                ],
+                "exact": true,
+                "region": [
+                  0,
+                  146,
+                  400,
+                  571
+                ]
+              }
+            },
+            {
+              "name": "g-header",
+              "rect": {
+                "x": 0,
+                "y": 146,
+                "width": 427,
+                "height": 25
+              },
+              "frozenVsJs": {
+                "count": 2437,
+                "compared": 10000,
+                "bbox": [
+                  39,
+                  146,
+                  400,
+                  170
+                ],
+                "reference": [
+                  400,
+                  600
+                ],
+                "candidate": [
+                  400,
+                  600
+                ],
+                "exact": false,
+                "region": [
+                  0,
+                  146,
+                  400,
+                  171
+                ]
+              },
+              "wasmVsJs": {
+                "count": 0,
+                "compared": 10000,
+                "bbox": null,
+                "reference": [
+                  400,
+                  600
+                ],
+                "candidate": [
+                  400,
+                  600
+                ],
+                "exact": true,
+                "region": [
+                  0,
+                  146,
+                  400,
+                  171
+                ]
+              }
+            },
+            {
+              "name": "TBODY",
+              "rect": {
+                "x": 0,
+                "y": 171,
+                "width": 427,
+                "height": 207
+              },
+              "frozenVsJs": {
+                "count": 17690,
+                "compared": 82800,
+                "bbox": [
+                  12,
+                  176,
+                  400,
+                  374
+                ],
+                "reference": [
+                  400,
+                  600
+                ],
+                "candidate": [
+                  400,
+                  600
+                ],
+                "exact": false,
+                "region": [
+                  0,
+                  171,
+                  400,
+                  378
+                ]
+              },
+              "wasmVsJs": {
+                "count": 0,
+                "compared": 82800,
+                "bbox": null,
+                "reference": [
+                  400,
+                  600
+                ],
+                "candidate": [
+                  400,
+                  600
+                ],
+                "exact": true,
+                "region": [
+                  0,
+                  171,
+                  400,
+                  378
+                ]
+              }
+            }
+          ],
+          "hashes": {
+            "reference-client": "e5bf6e78ada77b7e96e8673fb9297bd071799e3b82aba5c3d03d755d0b8e3875",
+            "js-client": "f33ff0d9b806fd2a671fb3103ac6c36f7bcc706a7f45ddd759947d8a4076b639",
+            "wasm-client": "ee7111c0eecf2a29ac0a0819c0fab6526737c715004746a8cde9f5799ea4003a",
+            "reference-frame": "c38b81c15c24a4578437d4e74de030ac9098f290c8158b1982c6ef8ba15ed3c8",
+            "js-frame": "936f06fff7f7f925727ab5f4928b301d5c8c849bab8d9b2e2e07c2f4a67b9e3a",
+            "wasm-frame": "9bef30da35a90691750e735f37cd763257637ddab75ca02a528e95d134bed9d3"
+          },
+          "sameControlText": false
+        },
+        "notifyd-config": {
+          "stable": true,
+          "paint": {
+            "cairo-transparent": 1,
+            "fallback": 11,
+            "cairo-solid": 8
+          },
+          "source": "direct frozen C1 capture",
+          "error": null,
+          "comparisons": {
+            "client": {
+              "frozenVsJs": {
+                "count": 42458,
+                "compared": 438000,
+                "bbox": [
+                  0,
+                  0,
+                  730,
+                  600
+                ],
+                "reference": [
+                  730,
+                  600
+                ],
+                "candidate": [
+                  730,
+                  600
+                ],
+                "exact": false
+              },
+              "frozenVsWasm": {
+                "count": 42458,
+                "compared": 438000,
+                "bbox": [
+                  0,
+                  0,
+                  730,
+                  600
+                ],
+                "reference": [
+                  730,
+                  600
+                ],
+                "candidate": [
+                  730,
+                  600
+                ],
+                "exact": false
+              },
+              "wasmVsJs": {
+                "count": 0,
+                "compared": 438000,
+                "bbox": null,
+                "reference": [
+                  730,
+                  600
+                ],
+                "candidate": [
+                  730,
+                  600
+                ],
+                "exact": true
+              }
+            },
+            "frame": {
+              "frozenVsJs": {
+                "count": 43918,
+                "compared": 459900,
+                "bbox": [
+                  0,
+                  28,
+                  730,
+                  630
+                ],
+                "reference": [
+                  730,
+                  630
+                ],
+                "candidate": [
+                  730,
+                  630
+                ],
+                "exact": false
+              },
+              "frozenVsWasm": {
+                "count": 43918,
+                "compared": 459900,
+                "bbox": [
+                  0,
+                  28,
+                  730,
+                  630
+                ],
+                "reference": [
+                  730,
+                  630
+                ],
+                "candidate": [
+                  730,
+                  630
+                ],
+                "exact": false
+              },
+              "wasmVsJs": {
+                "count": 0,
+                "compared": 459900,
+                "bbox": null,
+                "reference": [
+                  730,
+                  630
+                ],
+                "candidate": [
+                  730,
+                  630
+                ],
+                "exact": true
+              }
+            }
+          },
+          "regions": [
+            {
+              "name": "g-grid",
+              "rect": {
+                "x": 20,
+                "y": 78,
+                "width": 690,
+                "height": 466
+              },
+              "frozenVsJs": {
+                "count": 26158,
+                "compared": 321540,
+                "bbox": [
+                  20,
+                  99,
+                  710,
+                  346
+                ],
+                "reference": [
+                  730,
+                  600
+                ],
+                "candidate": [
+                  730,
+                  600
+                ],
+                "exact": false,
+                "region": [
+                  20,
+                  78,
+                  710,
+                  544
+                ]
+              },
+              "wasmVsJs": {
+                "count": 0,
+                "compared": 321540,
+                "bbox": null,
+                "reference": [
+                  730,
+                  600
+                ],
+                "candidate": [
+                  730,
+                  600
+                ],
+                "exact": true,
+                "region": [
+                  20,
+                  78,
+                  710,
+                  544
+                ]
+              }
+            }
+          ],
+          "hashes": {
+            "reference-client": "c23d333c1e80fa82fbd89947e9a79a35f4fd8e662958428ac77f024151c3235c",
+            "js-client": "cc6bc5feb657f93a6c57869d1dfd6a52fbc0810cb12eafcd8567be88c8423e35",
+            "wasm-client": "cc6bc5feb657f93a6c57869d1dfd6a52fbc0810cb12eafcd8567be88c8423e35",
+            "reference-frame": "7d4ebe5130732f769755c8bd8d361c6e7caa6e031f28cdf6f04524aaf8b8e022",
+            "js-frame": "3a5d5da6924eda5229bdb2e4e7290b1508ddd9784fcd314d113419c579f9cf5c",
+            "wasm-frame": "3a5d5da6924eda5229bdb2e4e7290b1508ddd9784fcd314d113419c579f9cf5c"
+          },
+          "sameControlText": true
+        }
+      }
+    },
+    "C2": {
+      "shell": {
+        "js": "legacy",
+        "wasm": null
+      },
+      "errors": [],
+      "apps": {
+        "thunar": {
+          "stable": true,
+          "paint": {
+            "cairo-solid": 43
+          },
+          "source": "/home/dev/src/vibeos/.claude/worktrees/port-thunar-integration/.parity/thunar-ref-settled-aefc3ef/results",
+          "error": null,
+          "comparisons": {
+            "client": {
+              "frozenVsJs": {
+                "count": 125229,
+                "compared": 1228800,
+                "bbox": [
+                  0,
+                  58,
+                  1280,
+                  960
+                ],
+                "reference": [
+                  1280,
+                  960
+                ],
+                "candidate": [
+                  1280,
+                  960
+                ],
+                "exact": false
+              },
+              "frozenVsWasm": null,
+              "wasmVsJs": null
+            },
+            "frame": {
+              "frozenVsJs": {
+                "count": 128006,
+                "compared": 1305600,
+                "bbox": [
+                  0,
+                  13,
+                  1280,
+                  1020
+                ],
+                "reference": [
+                  1280,
+                  1020
+                ],
+                "candidate": [
+                  1280,
+                  1020
+                ],
+                "exact": false
+              },
+              "frozenVsWasm": null,
+              "wasmVsJs": null
+            }
+          },
+          "regions": [
+            {
+              "name": "g-box horizontal g-menubar",
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 1280,
+                "height": 50
+              },
+              "frozenVsJs": {
+                "count": 0,
+                "compared": 64000,
+                "bbox": null,
+                "reference": [
+                  1280,
+                  960
+                ],
+                "candidate": [
+                  1280,
+                  960
+                ],
+                "exact": true,
+                "region": [
+                  0,
+                  0,
+                  1280,
+                  50
+                ]
+              },
+              "wasmVsJs": null
+            },
+            {
+              "name": "g-hexpand horizontal g-toolbar",
+              "rect": {
+                "x": 0,
+                "y": 50,
+                "width": 1280,
+                "height": 84
+              },
+              "frozenVsJs": {
+                "count": 9652,
+                "compared": 107520,
+                "bbox": [
+                  32,
+                  58,
+                  1257,
+                  128
+                ],
+                "reference": [
+                  1280,
+                  960
+                ],
+                "candidate": [
+                  1280,
+                  960
+                ],
+                "exact": false,
+                "region": [
+                  0,
+                  50,
+                  1280,
+                  134
+                ]
+              },
+              "wasmVsJs": null
+            },
+            {
+              "name": "g-treeview view",
+              "rect": {
+                "x": 0,
+                "y": 136,
+                "width": 640,
+                "height": 824
+              },
+              "frozenVsJs": {
+                "count": 56913,
+                "compared": 527360,
+                "bbox": [
+                  0,
+                  136,
+                  640,
+                  960
+                ],
+                "reference": [
+                  1280,
+                  960
+                ],
+                "candidate": [
+                  1280,
+                  960
+                ],
+                "exact": false,
+                "region": [
+                  0,
+                  136,
+                  640,
+                  960
+                ]
+              },
+              "wasmVsJs": null
+            },
+            {
+              "name": "TBODY",
+              "rect": {
+                "x": 0,
+                "y": 136,
+                "width": 640,
+                "height": 264
+              },
+              "frozenVsJs": {
+                "count": 27898,
+                "compared": 168960,
+                "bbox": [
+                  33,
+                  136,
+                  640,
+                  400
+                ],
+                "reference": [
+                  1280,
+                  960
+                ],
+                "candidate": [
+                  1280,
+                  960
+                ],
+                "exact": false,
+                "region": [
+                  0,
+                  136,
+                  640,
+                  400
+                ]
+              },
+              "wasmVsJs": null
+            },
+            {
+              "name": "g-notebook g-hexpand g-vexpand",
+              "rect": {
+                "x": 642,
+                "y": 134,
+                "width": 638,
+                "height": 776
+              },
+              "frozenVsJs": {
+                "count": 53012,
+                "compared": 495088,
+                "bbox": [
+                  646,
+                  136,
+                  1280,
+                  902
+                ],
+                "reference": [
+                  1280,
+                  960
+                ],
+                "candidate": [
+                  1280,
+                  960
+                ],
+                "exact": false,
+                "region": [
+                  642,
+                  134,
+                  1280,
+                  910
+                ]
+              },
+              "wasmVsJs": null
+            },
+            {
+              "name": "g-treeview g-hexpand g-vexpand view",
+              "rect": {
+                "x": 642,
+                "y": 136,
+                "width": 638,
+                "height": 770
+              },
+              "frozenVsJs": {
+                "count": 53012,
+                "compared": 491260,
+                "bbox": [
+                  646,
+                  136,
+                  1280,
+                  902
+                ],
+                "reference": [
+                  1280,
+                  960
+                ],
+                "candidate": [
+                  1280,
+                  960
+                ],
+                "exact": false,
+                "region": [
+                  642,
+                  136,
+                  1280,
+                  906
+                ]
+              },
+              "wasmVsJs": null
+            },
+            {
+              "name": "g-header",
+              "rect": {
+                "x": 642,
+                "y": 136,
+                "width": 748,
+                "height": 50
+              },
+              "frozenVsJs": {
+                "count": 6848,
+                "compared": 31900,
+                "bbox": [
+                  656,
+                  136,
+                  1280,
+                  184
+                ],
+                "reference": [
+                  1280,
+                  960
+                ],
+                "candidate": [
+                  1280,
+                  960
+                ],
+                "exact": false,
+                "region": [
+                  642,
+                  136,
+                  1280,
+                  186
+                ]
+              },
+              "wasmVsJs": null
+            },
+            {
+              "name": "TBODY",
+              "rect": {
+                "x": 642,
+                "y": 186,
+                "width": 748,
+                "height": 504
+              },
+              "frozenVsJs": {
+                "count": 44724,
+                "compared": 321552,
+                "bbox": [
+                  646,
+                  189,
+                  1276,
+                  690
+                ],
+                "reference": [
+                  1280,
+                  960
+                ],
+                "candidate": [
+                  1280,
+                  960
+                ],
+                "exact": false,
+                "region": [
+                  642,
+                  186,
+                  1280,
+                  690
+                ]
+              },
+              "wasmVsJs": null
+            },
+            {
+              "name": "g-hexpand horizontal g-statusbar",
+              "rect": {
+                "x": 662,
+                "y": 910,
+                "width": 598,
+                "height": 50
+              },
+              "frozenVsJs": {
+                "count": 3831,
+                "compared": 29900,
+                "bbox": [
+                  662,
+                  924,
+                  1105,
+                  951
+                ],
+                "reference": [
+                  1280,
+                  960
+                ],
+                "candidate": [
+                  1280,
+                  960
+                ],
+                "exact": false,
+                "region": [
+                  662,
+                  910,
+                  1260,
+                  960
+                ]
+              },
+              "wasmVsJs": null
+            }
+          ],
+          "hashes": {
+            "reference-client": "36858a462c69d802de1cefeded4235f443430d4cbece864dc84c0815683d8044",
+            "js-client": "dac0bfdb8b16b3ae547e3e935d3039b2141b7bd67b31f911b009807054710465",
+            "reference-frame": "489b1db70457f7ec4b57cab31fbb095977b732fabe56871ed3acc4559dd4c6bd",
+            "js-frame": "434e4070ca4aedcfaead20487bfa58521b8576f1fdbdbf87ee882895cea4169c"
+          },
+          "sameControlText": null
+        },
+        "mousepad": {
+          "stable": true,
+          "paint": {
+            "cairo-solid": 6
+          },
+          "source": "/home/dev/src/vibeos/.claude/worktrees/port-mousepad/.parity/matrix-baseline",
+          "error": null,
+          "comparisons": {
+            "client": {
+              "frozenVsJs": {
+                "count": 172,
+                "compared": 1228800,
+                "bbox": [
+                  0,
+                  942,
+                  1280,
+                  960
+                ],
+                "reference": [
+                  1280,
+                  960
+                ],
+                "candidate": [
+                  1280,
+                  960
+                ],
+                "exact": false
+              },
+              "frozenVsWasm": null,
+              "wasmVsJs": null
+            },
+            "frame": {
+              "frozenVsJs": {
+                "count": 427,
+                "compared": 1305600,
+                "bbox": [
+                  0,
+                  0,
+                  1280,
+                  1020
+                ],
+                "reference": [
+                  1280,
+                  1020
+                ],
+                "candidate": [
+                  1280,
+                  1020
+                ],
+                "exact": false
+              },
+              "frozenVsWasm": null,
+              "wasmVsJs": null
+            }
+          },
+          "regions": [
+            {
+              "name": "g-box horizontal g-menubar",
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 1280,
+                "height": 50
+              },
+              "frozenVsJs": {
+                "count": 0,
+                "compared": 64000,
+                "bbox": null,
+                "reference": [
+                  1280,
+                  960
+                ],
+                "candidate": [
+                  1280,
+                  960
+                ],
+                "exact": true,
+                "region": [
+                  0,
+                  0,
+                  1280,
+                  50
+                ]
+              },
+              "wasmVsJs": null
+            },
+            {
+              "name": "g-notebook",
+              "rect": {
+                "x": 0,
+                "y": 54,
+                "width": 1280,
+                "height": 902
+              },
+              "frozenVsJs": {
+                "count": 78,
+                "compared": 1154560,
+                "bbox": [
+                  0,
+                  942,
+                  1280,
+                  956
+                ],
+                "reference": [
+                  1280,
+                  960
+                ],
+                "candidate": [
+                  1280,
+                  960
+                ],
+                "exact": false,
+                "region": [
+                  0,
+                  54,
+                  1280,
+                  956
+                ]
+              },
+              "wasmVsJs": null
+            },
+            {
+              "name": "g-textview",
+              "rect": {
+                "x": 2,
+                "y": 56,
+                "width": 1276,
+                "height": 898
+              },
+              "frozenVsJs": {
+                "count": 14,
+                "compared": 1145848,
+                "bbox": [
+                  2,
+                  950,
+                  1278,
+                  954
+                ],
+                "reference": [
+                  1280,
+                  960
+                ],
+                "candidate": [
+                  1280,
+                  960
+                ],
+                "exact": false,
+                "region": [
+                  2,
+                  56,
+                  1278,
+                  954
+                ]
+              },
+              "wasmVsJs": null
+            }
+          ],
+          "hashes": {
+            "reference-client": "a9557a5b78d2bd8fcf491a4a1cfe08aede4d67cea8ad8bd774991cf4fca6bcdb",
+            "js-client": "36cef0c65b90943f6a640ba82ca6c755c029b70ba856f6a246aba00946fb9c01",
+            "reference-frame": "58c52e51c9a294205801b88805332163e08388644e6b582307b153aacc6f37dd",
+            "js-frame": "114604597e6cb4dfd8da767c006f83516741de8f26905e830464dfe1a31b8a4c"
+          },
+          "sameControlText": null
+        },
+        "taskmanager": {
+          "stable": true,
+          "paint": {
+            "cairo-solid": 75
+          },
+          "source": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/taskmanager-pixels",
+          "error": null,
+          "comparisons": {
+            "client": {
+              "frozenVsJs": {
+                "count": 720682,
+                "compared": 960000,
+                "bbox": [
+                  0,
+                  12,
+                  800,
+                  1200
+                ],
+                "reference": [
+                  800,
+                  1200
+                ],
+                "candidate": [
+                  800,
+                  1200
+                ],
+                "exact": false
+              },
+              "frozenVsWasm": null,
+              "wasmVsJs": null
+            },
+            "frame": {
+              "frozenVsJs": {
+                "count": 720850,
+                "compared": 1008000,
+                "bbox": [
+                  0,
+                  0,
+                  800,
+                  1260
+                ],
+                "reference": [
+                  800,
+                  1260
+                ],
+                "candidate": [
+                  800,
+                  1260
+                ],
+                "exact": false
+              },
+              "frozenVsWasm": null,
+              "wasmVsJs": null
+            }
+          },
+          "regions": [
+            {
+              "name": "horizontal g-toolbar",
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 800,
+                "height": 90
+              },
+              "frozenVsJs": {
+                "count": 32705,
+                "compared": 72000,
+                "bbox": [
+                  34,
+                  12,
+                  790,
+                  80
+                ],
+                "reference": [
+                  800,
+                  1200
+                ],
+                "candidate": [
+                  800,
+                  1200
+                ],
+                "exact": false,
+                "region": [
+                  0,
+                  0,
+                  800,
+                  90
+                ]
+              },
+              "wasmVsJs": null
+            },
+            {
+              "name": "g-treeview g-hexpand g-vexpand view",
+              "rect": {
+                "x": 0,
+                "y": 292,
+                "width": 800,
+                "height": 850
+              },
+              "frozenVsJs": {
+                "count": 679806,
+                "compared": 680000,
+                "bbox": [
+                  0,
+                  292,
+                  800,
+                  1142
+                ],
+                "reference": [
+                  800,
+                  1200
+                ],
+                "candidate": [
+                  800,
+                  1200
+                ],
+                "exact": false,
+                "region": [
+                  0,
+                  292,
+                  800,
+                  1142
+                ]
+              },
+              "wasmVsJs": null
+            },
+            {
+              "name": "g-header",
+              "rect": {
+                "x": 0,
+                "y": 292,
+                "width": 854,
+                "height": 50
+              },
+              "frozenVsJs": {
+                "count": 39981,
+                "compared": 40000,
+                "bbox": [
+                  0,
+                  292,
+                  800,
+                  342
+                ],
+                "reference": [
+                  800,
+                  1200
+                ],
+                "candidate": [
+                  800,
+                  1200
+                ],
+                "exact": false,
+                "region": [
+                  0,
+                  292,
+                  800,
+                  342
+                ]
+              },
+              "wasmVsJs": null
+            },
+            {
+              "name": "TBODY",
+              "rect": {
+                "x": 0,
+                "y": 342,
+                "width": 854,
+                "height": 414
+              },
+              "frozenVsJs": {
+                "count": 331025,
+                "compared": 331200,
+                "bbox": [
+                  0,
+                  342,
+                  800,
+                  756
+                ],
+                "reference": [
+                  800,
+                  1200
+                ],
+                "candidate": [
+                  800,
+                  1200
+                ],
+                "exact": false,
+                "region": [
+                  0,
+                  342,
+                  800,
+                  756
+                ]
+              },
+              "wasmVsJs": null
+            }
+          ],
+          "hashes": {
+            "reference-client": "5a0271155b07025c323cf6c94d2075e80f0e5877e30cdbacfd0e36e34e796e94",
+            "js-client": "a2feb7a697f4e6b567732edd622c601577e2c7562caa5273f1506d124f50bba2",
+            "reference-frame": "527f04a8f3e7e9aa08986900852fed0397809afceef1160cbe794cf649d733f1",
+            "js-frame": "0a6dee4a5a1d70b462dfaeb12378402fde4ff7145dd7614e6b31bbe810ff4204"
+          },
+          "sameControlText": null
+        },
+        "notifyd-config": {
+          "stable": true,
+          "paint": {
+            "cairo-transparent": 1,
+            "fallback": 11,
+            "cairo-solid": 8
+          },
+          "source": "/home/dev/src/vibeos/.claude/worktrees/port-notifyd/.parity/notifyd-71798c04-settings",
+          "error": null,
+          "comparisons": {
+            "client": {
+              "frozenVsJs": {
+                "count": 154770,
+                "compared": 1752000,
+                "bbox": [
+                  0,
+                  0,
+                  1460,
+                  1200
+                ],
+                "reference": [
+                  1460,
+                  1200
+                ],
+                "candidate": [
+                  1460,
+                  1200
+                ],
+                "exact": false
+              },
+              "frozenVsWasm": null,
+              "wasmVsJs": null
+            },
+            "frame": {
+              "frozenVsJs": {
+                "count": 160610,
+                "compared": 1839600,
+                "bbox": [
+                  0,
+                  56,
+                  1460,
+                  1260
+                ],
+                "reference": [
+                  1460,
+                  1260
+                ],
+                "candidate": [
+                  1460,
+                  1260
+                ],
+                "exact": false
+              },
+              "frozenVsWasm": null,
+              "wasmVsJs": null
+            }
+          },
+          "regions": [
+            {
+              "name": "g-grid",
+              "rect": {
+                "x": 40,
+                "y": 156,
+                "width": 1380,
+                "height": 932
+              },
+              "frozenVsJs": {
+                "count": 92951,
+                "compared": 1286160,
+                "bbox": [
+                  40,
+                  198,
+                  1420,
+                  693
+                ],
+                "reference": [
+                  1460,
+                  1200
+                ],
+                "candidate": [
+                  1460,
+                  1200
+                ],
+                "exact": false,
+                "region": [
+                  40,
+                  156,
+                  1420,
+                  1088
+                ]
+              },
+              "wasmVsJs": null
+            }
+          ],
+          "hashes": {
+            "reference-client": "162cddb6acb4965ec95603eb4462ec860c9b6166a64c005464a8957b6d93e143",
+            "js-client": "090989d22e35b2ad9b52d20f3b150bd5a574143bd422535b3f0997daeca8490a",
+            "reference-frame": "b486769eab79fbf1a6cb3ffcf9908726392f04a64a383b8c724b2e9a07f345df",
+            "js-frame": "761da51b12692f020af74c4f1dd08179da67b9f8975568cb84f427712c328251"
+          },
+          "sameControlText": null
+        }
+      }
+    },
+    "F1": {
+      "shell": {
+        "js": "legacy",
+        "wasm": null
+      },
+      "errors": [],
+      "apps": {
+        "thunar": {
+          "stable": true,
+          "paint": {
+            "cairo-solid": 38
+          },
+          "source": "/home/dev/src/vibeos/.claude/worktrees/port-thunar-integration/.parity/thunar-ref-settled-aefc3ef/results",
+          "error": null,
+          "comparisons": {
+            "client": {
+              "frozenVsJs": {
+                "count": 47832,
+                "compared": 307200,
+                "bbox": [
+                  0,
+                  29,
+                  640,
+                  480
+                ],
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": false
+              },
+              "frozenVsWasm": null,
+              "wasmVsJs": null
+            },
+            "frame": {
+              "frozenVsJs": {
+                "count": 48669,
+                "compared": 326400,
+                "bbox": [
+                  0,
+                  6,
+                  640,
+                  510
+                ],
+                "reference": [
+                  640,
+                  510
+                ],
+                "candidate": [
+                  640,
+                  510
+                ],
+                "exact": false
+              },
+              "frozenVsWasm": null,
+              "wasmVsJs": null
+            }
+          },
+          "regions": [
+            {
+              "name": "g-box horizontal g-menubar",
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 640,
+                "height": 25
+              },
+              "frozenVsJs": {
+                "count": 0,
+                "compared": 16000,
+                "bbox": null,
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": true,
+                "region": [
+                  0,
+                  0,
+                  640,
+                  25
+                ]
+              },
+              "wasmVsJs": null
+            },
+            {
+              "name": "g-hexpand horizontal g-toolbar",
+              "rect": {
+                "x": 0,
+                "y": 25,
+                "width": 640,
+                "height": 7
+              },
+              "frozenVsJs": {
+                "count": 1308,
+                "compared": 4480,
+                "bbox": [
+                  157,
+                  29,
+                  595,
+                  32
+                ],
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": false,
+                "region": [
+                  0,
+                  25,
+                  640,
+                  32
+                ]
+              },
+              "wasmVsJs": null
+            },
+            {
+              "name": "g-treeview view",
+              "rect": {
+                "x": 0,
+                "y": 33,
+                "width": 320,
+                "height": 447
+              },
+              "frozenVsJs": {
+                "count": 24898,
+                "compared": 143040,
+                "bbox": [
+                  0,
+                  33,
+                  320,
+                  480
+                ],
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": false,
+                "region": [
+                  0,
+                  33,
+                  320,
+                  480
+                ]
+              },
+              "wasmVsJs": null
+            },
+            {
+              "name": "TBODY",
+              "rect": {
+                "x": 0,
+                "y": 33,
+                "width": 320,
+                "height": 0
+              },
+              "frozenVsJs": null,
+              "wasmVsJs": null
+            },
+            {
+              "name": "g-notebook g-hexpand g-vexpand",
+              "rect": {
+                "x": 321,
+                "y": 32,
+                "width": 319,
+                "height": 423
+              },
+              "frozenVsJs": {
+                "count": 19577,
+                "compared": 134937,
+                "bbox": [
+                  321,
+                  32,
+                  640,
+                  406
+                ],
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": false,
+                "region": [
+                  321,
+                  32,
+                  640,
+                  455
+                ]
+              },
+              "wasmVsJs": null
+            },
+            {
+              "name": "g-treeview g-hexpand g-vexpand view",
+              "rect": {
+                "x": 321,
+                "y": 33,
+                "width": 319,
+                "height": 420
+              },
+              "frozenVsJs": {
+                "count": 19258,
+                "compared": 133980,
+                "bbox": [
+                  321,
+                  33,
+                  640,
+                  406
+                ],
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": false,
+                "region": [
+                  321,
+                  33,
+                  640,
+                  453
+                ]
+              },
+              "wasmVsJs": null
+            },
+            {
+              "name": "g-header",
+              "rect": {
+                "x": 321,
+                "y": 33,
+                "width": 387,
+                "height": 25
+              },
+              "frozenVsJs": {
+                "count": 2379,
+                "compared": 7975,
+                "bbox": [
+                  321,
+                  33,
+                  640,
+                  58
+                ],
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": false,
+                "region": [
+                  321,
+                  33,
+                  640,
+                  58
+                ]
+              },
+              "wasmVsJs": null
+            },
+            {
+              "name": "TBODY",
+              "rect": {
+                "x": 321,
+                "y": 58,
+                "width": 387,
+                "height": 360
+              },
+              "frozenVsJs": {
+                "count": 16879,
+                "compared": 114840,
+                "bbox": [
+                  321,
+                  58,
+                  640,
+                  406
+                ],
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": false,
+                "region": [
+                  321,
+                  58,
+                  640,
+                  418
+                ]
+              },
+              "wasmVsJs": null
+            },
+            {
+              "name": "g-hexpand horizontal g-statusbar",
+              "rect": {
+                "x": 331,
+                "y": 455,
+                "width": 299,
+                "height": 25
+              },
+              "frozenVsJs": {
+                "count": 1221,
+                "compared": 7475,
+                "bbox": [
+                  331,
+                  461,
+                  545,
+                  476
+                ],
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": false,
+                "region": [
+                  331,
+                  455,
+                  630,
+                  480
+                ]
+              },
+              "wasmVsJs": null
+            }
+          ],
+          "hashes": {
+            "reference-client": "a8e5ad6f827b06c6a2299c60ee81ef16ef4ed752c90e41c74b711474cce4a699",
+            "js-client": "1f85756f936d199986f9b35bb4dccc8193d4ad956da928ea0aea0889d5da26da",
+            "reference-frame": "12933e6d707e3cdca4fa140a58d9f9d315c6942442943c1b988edff4a45599e9",
+            "js-frame": "eb5c5dc73d88f3ef056a87dcfe9b57c600cc846165b993f4700ab1e3830b3ec1"
+          },
+          "sameControlText": null
+        },
+        "mousepad": {
+          "stable": true,
+          "paint": {
+            "cairo-solid": 6
+          },
+          "source": "/home/dev/src/vibeos/.claude/worktrees/port-mousepad/.parity/matrix-baseline",
+          "error": null,
+          "comparisons": {
+            "client": {
+              "frozenVsJs": {
+                "count": 52,
+                "compared": 307200,
+                "bbox": [
+                  0,
+                  471,
+                  640,
+                  480
+                ],
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": false
+              },
+              "frozenVsWasm": null,
+              "wasmVsJs": null
+            },
+            "frame": {
+              "frozenVsJs": {
+                "count": 102,
+                "compared": 326400,
+                "bbox": [
+                  0,
+                  0,
+                  640,
+                  510
+                ],
+                "reference": [
+                  640,
+                  510
+                ],
+                "candidate": [
+                  640,
+                  510
+                ],
+                "exact": false
+              },
+              "frozenVsWasm": null,
+              "wasmVsJs": null
+            }
+          },
+          "regions": [
+            {
+              "name": "g-box horizontal g-menubar",
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 640,
+                "height": 25
+              },
+              "frozenVsJs": {
+                "count": 0,
+                "compared": 16000,
+                "bbox": null,
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": true,
+                "region": [
+                  0,
+                  0,
+                  640,
+                  25
+                ]
+              },
+              "wasmVsJs": null
+            },
+            {
+              "name": "g-notebook",
+              "rect": {
+                "x": 0,
+                "y": 27,
+                "width": 640,
+                "height": 451
+              },
+              "frozenVsJs": {
+                "count": 26,
+                "compared": 288640,
+                "bbox": [
+                  0,
+                  471,
+                  640,
+                  478
+                ],
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": false,
+                "region": [
+                  0,
+                  27,
+                  640,
+                  478
+                ]
+              },
+              "wasmVsJs": null
+            },
+            {
+              "name": "g-textview",
+              "rect": {
+                "x": 1,
+                "y": 28,
+                "width": 638,
+                "height": 449
+              },
+              "frozenVsJs": {
+                "count": 6,
+                "compared": 286462,
+                "bbox": [
+                  1,
+                  475,
+                  639,
+                  477
+                ],
+                "reference": [
+                  640,
+                  480
+                ],
+                "candidate": [
+                  640,
+                  480
+                ],
+                "exact": false,
+                "region": [
+                  1,
+                  28,
+                  639,
+                  477
+                ]
+              },
+              "wasmVsJs": null
+            }
+          ],
+          "hashes": {
+            "reference-client": "a41bfd1c620cfae1a698a38520a8811d85a1752105a4ba2f10fef7d4cd1ecc1a",
+            "js-client": "be7aafa6a0e65547a0de6cb6b6b4b4572b5a52ebd280a6e22fde44a91b4b2f8c",
+            "reference-frame": "f36c0824c9169bd5c5b34f8a7a7508dd6a542d0be7b4627df010731667a78b74",
+            "js-frame": "e8e54f731badc0c9cd446fd6986e6c51f79c4d4c9061321bc7cdf359eb8992dc"
+          },
+          "sameControlText": null
+        },
+        "taskmanager": {
+          "stable": null,
+          "paint": null,
+          "source": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/taskmanager-pixels",
+          "error": null,
+          "comparisons": {
+            "client": {
+              "frozenVsJs": {
+                "count": 20477,
+                "compared": 240000,
+                "bbox": [
+                  0,
+                  14,
+                  400,
+                  600
+                ],
+                "reference": [
+                  400,
+                  600
+                ],
+                "candidate": [
+                  400,
+                  600
+                ],
+                "exact": false
+              },
+              "frozenVsWasm": null,
+              "wasmVsJs": null
+            },
+            "frame": {
+              "frozenVsJs": {
+                "count": 20527,
+                "compared": 252000,
+                "bbox": [
+                  0,
+                  0,
+                  400,
+                  630
+                ],
+                "reference": [
+                  400,
+                  630
+                ],
+                "candidate": [
+                  400,
+                  630
+                ],
+                "exact": false
+              },
+              "frozenVsWasm": null,
+              "wasmVsJs": null
+            }
+          },
+          "regions": [],
+          "hashes": {
+            "reference-client": "2c721ea996cb41e07963332a36515254e5ddadb81ce95e3a0fa096fb4e17cb8d",
+            "js-client": "d1ba7875651c414ebf9935413bdd80c78df0e1cdca0962028ca2dfbd72c831eb",
+            "reference-frame": "f910c32b955644740289c256957f5f4d0ffd82c99c6bcc309aead0f9277e56f2",
+            "js-frame": "4f26618c6615401639ef2df2270adccd9b43c32d9b918895df8e44a6083fa908"
+          },
+          "sameControlText": null
+        },
+        "notifyd-config": {
+          "stable": true,
+          "paint": {
+            "cairo-transparent": 1,
+            "fallback": 11,
+            "cairo-solid": 8
+          },
+          "source": "/home/dev/src/vibeos/.claude/worktrees/port-notifyd/.parity/notifyd-71798c04-settings",
+          "error": null,
+          "comparisons": {
+            "client": {
+              "frozenVsJs": {
+                "count": 19696,
+                "compared": 438000,
+                "bbox": [
+                  0,
+                  30,
+                  730,
+                  600
+                ],
+                "reference": [
+                  730,
+                  600
+                ],
+                "candidate": [
+                  730,
+                  600
+                ],
+                "exact": false
+              },
+              "frozenVsWasm": null,
+              "wasmVsJs": null
+            },
+            "frame": {
+              "frozenVsJs": {
+                "count": 19696,
+                "compared": 459900,
+                "bbox": [
+                  0,
+                  60,
+                  730,
+                  630
+                ],
+                "reference": [
+                  730,
+                  630
+                ],
+                "candidate": [
+                  730,
+                  630
+                ],
+                "exact": false
+              },
+              "frozenVsWasm": null,
+              "wasmVsJs": null
+            }
+          },
+          "regions": [
+            {
+              "name": "g-grid",
+              "rect": {
+                "x": 20,
+                "y": 78,
+                "width": 690,
+                "height": 466
+              },
+              "frozenVsJs": {
+                "count": 14067,
+                "compared": 321540,
+                "bbox": [
+                  20,
+                  99,
+                  710,
+                  348
+                ],
+                "reference": [
+                  730,
+                  600
+                ],
+                "candidate": [
+                  730,
+                  600
+                ],
+                "exact": false,
+                "region": [
+                  20,
+                  78,
+                  710,
+                  544
+                ]
+              },
+              "wasmVsJs": null
+            }
+          ],
+          "hashes": {
+            "reference-client": "ad2d6b055a0359e3409840bca34fe2aabb082e00e254488fb03bdc3b37a52951",
+            "js-client": "3c70b873d4ba6c06ee2e982282f84d0d2172cbccde1474fe9cb14510e4b83d0d",
+            "reference-frame": "7d9b84264edeb604ca8bf4e86e61b43d0227821cb71b3c140ba15de0009cb2ae",
+            "js-frame": "e1247f2c2944a2fb8767abd9a1fc86638ea7b327d649defeb5bfe4352906ae15"
+          },
+          "sameControlText": null
+        }
+      }
+    },
+    "F2": {
+      "shell": {
+        "js": "legacy",
+        "wasm": null
+      },
+      "errors": [],
+      "apps": {
+        "thunar": {
+          "stable": true,
+          "paint": {
+            "cairo-solid": 11
+          },
+          "source": "/home/dev/src/vibeos/.claude/worktrees/port-thunar-integration/.parity/thunar-ref-settled-aefc3ef/results",
+          "error": null,
+          "comparisons": {
+            "client": {
+              "frozenVsJs": {
+                "count": 140048,
+                "compared": 1228800,
+                "bbox": [
+                  0,
+                  58,
+                  1280,
+                  960
+                ],
+                "reference": [
+                  1280,
+                  960
+                ],
+                "candidate": [
+                  1280,
+                  960
+                ],
+                "exact": false
+              },
+              "frozenVsWasm": null,
+              "wasmVsJs": null
+            },
+            "frame": {
+              "frozenVsJs": {
+                "count": 142881,
+                "compared": 1305600,
+                "bbox": [
+                  0,
+                  11,
+                  1280,
+                  1020
+                ],
+                "reference": [
+                  1280,
+                  1020
+                ],
+                "candidate": [
+                  1280,
+                  1020
+                ],
+                "exact": false
+              },
+              "frozenVsWasm": null,
+              "wasmVsJs": null
+            }
+          },
+          "regions": [
+            {
+              "name": "g-box horizontal g-menubar",
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 1280,
+                "height": 50
+              },
+              "frozenVsJs": {
+                "count": 0,
+                "compared": 64000,
+                "bbox": null,
+                "reference": [
+                  1280,
+                  960
+                ],
+                "candidate": [
+                  1280,
+                  960
+                ],
+                "exact": true,
+                "region": [
+                  0,
+                  0,
+                  1280,
+                  50
+                ]
+              },
+              "wasmVsJs": null
+            },
+            {
+              "name": "g-hexpand horizontal g-toolbar",
+              "rect": {
+                "x": 0,
+                "y": 50,
+                "width": 1280,
+                "height": 14
+              },
+              "frozenVsJs": {
+                "count": 5226,
+                "compared": 17920,
+                "bbox": [
+                  314,
+                  58,
+                  1190,
+                  64
+                ],
+                "reference": [
+                  1280,
+                  960
+                ],
+                "candidate": [
+                  1280,
+                  960
+                ],
+                "exact": false,
+                "region": [
+                  0,
+                  50,
+                  1280,
+                  64
+                ]
+              },
+              "wasmVsJs": null
+            },
+            {
+              "name": "g-treeview view",
+              "rect": {
+                "x": 0,
+                "y": 66,
+                "width": 640,
+                "height": 894
+              },
+              "frozenVsJs": {
+                "count": 92227,
+                "compared": 572160,
+                "bbox": [
+                  0,
+                  66,
+                  640,
+                  960
+                ],
+                "reference": [
+                  1280,
+                  960
+                ],
+                "candidate": [
+                  1280,
+                  960
+                ],
+                "exact": false,
+                "region": [
+                  0,
+                  66,
+                  640,
+                  960
+                ]
+              },
+              "wasmVsJs": null
+            },
+            {
+              "name": "TBODY",
+              "rect": {
+                "x": 0,
+                "y": 66,
+                "width": 640,
+                "height": 0
+              },
+              "frozenVsJs": null,
+              "wasmVsJs": null
+            },
+            {
+              "name": "g-notebook g-hexpand g-vexpand",
+              "rect": {
+                "x": 642,
+                "y": 64,
+                "width": 638,
+                "height": 846
+              },
+              "frozenVsJs": {
+                "count": 36232,
+                "compared": 539748,
+                "bbox": [
+                  642,
+                  64,
+                  1280,
+                  676
+                ],
+                "reference": [
+                  1280,
+                  960
+                ],
+                "candidate": [
+                  1280,
+                  960
+                ],
+                "exact": false,
+                "region": [
+                  642,
+                  64,
+                  1280,
+                  910
+                ]
+              },
+              "wasmVsJs": null
+            },
+            {
+              "name": "g-treeview g-hexpand g-vexpand view",
+              "rect": {
+                "x": 642,
+                "y": 66,
+                "width": 638,
+                "height": 840
+              },
+              "frozenVsJs": {
+                "count": 34958,
+                "compared": 535920,
+                "bbox": [
+                  642,
+                  66,
+                  1280,
+                  676
+                ],
+                "reference": [
+                  1280,
+                  960
+                ],
+                "candidate": [
+                  1280,
+                  960
+                ],
+                "exact": false,
+                "region": [
+                  642,
+                  66,
+                  1280,
+                  906
+                ]
+              },
+              "wasmVsJs": null
+            },
+            {
+              "name": "g-header",
+              "rect": {
+                "x": 642,
+                "y": 66,
+                "width": 680,
+                "height": 50
+              },
+              "frozenVsJs": {
+                "count": 9918,
+                "compared": 31900,
+                "bbox": [
+                  642,
+                  66,
+                  1280,
+                  116
+                ],
+                "reference": [
+                  1280,
+                  960
+                ],
+                "candidate": [
+                  1280,
+                  960
+                ],
+                "exact": false,
+                "region": [
+                  642,
+                  66,
+                  1280,
+                  116
+                ]
+              },
+              "wasmVsJs": null
+            },
+            {
+              "name": "TBODY",
+              "rect": {
+                "x": 642,
+                "y": 116,
+                "width": 680,
+                "height": 0
+              },
+              "frozenVsJs": null,
+              "wasmVsJs": null
+            },
+            {
+              "name": "g-hexpand horizontal g-statusbar",
+              "rect": {
+                "x": 662,
+                "y": 910,
+                "width": 598,
+                "height": 50
+              },
+              "frozenVsJs": {
+                "count": 3133,
+                "compared": 29900,
+                "bbox": [
+                  662,
+                  924,
+                  998,
+                  950
+                ],
+                "reference": [
+                  1280,
+                  960
+                ],
+                "candidate": [
+                  1280,
+                  960
+                ],
+                "exact": false,
+                "region": [
+                  662,
+                  910,
+                  1260,
+                  960
+                ]
+              },
+              "wasmVsJs": null
+            }
+          ],
+          "hashes": {
+            "reference-client": "f0cb19efb3a7259759bc9a925ac6f6ec1940d641d25d1d9f507833c322f76874",
+            "js-client": "e01613b36f073addd62249f50f5393ebd4adb5d37c33d4b84e6dd382302efaf9",
+            "reference-frame": "cee64f03592052cb03fc1469390f256a554104ba9a8d4b3cb64781f6e7eae6cd",
+            "js-frame": "246ab5072848b06352684c0e38ee39fa6c79347a887327a1101e79994b41c6b3"
+          },
+          "sameControlText": null
+        },
+        "mousepad": {
+          "stable": true,
+          "paint": {
+            "cairo-solid": 6
+          },
+          "source": "/home/dev/src/vibeos/.claude/worktrees/port-mousepad/.parity/matrix-baseline",
+          "error": null,
+          "comparisons": {
+            "client": {
+              "frozenVsJs": {
+                "count": 174,
+                "compared": 1228800,
+                "bbox": [
+                  0,
+                  942,
+                  1280,
+                  960
+                ],
+                "reference": [
+                  1280,
+                  960
+                ],
+                "candidate": [
+                  1280,
+                  960
+                ],
+                "exact": false
+              },
+              "frozenVsWasm": null,
+              "wasmVsJs": null
+            },
+            "frame": {
+              "frozenVsJs": {
+                "count": 343,
+                "compared": 1305600,
+                "bbox": [
+                  0,
+                  0,
+                  1280,
+                  1020
+                ],
+                "reference": [
+                  1280,
+                  1020
+                ],
+                "candidate": [
+                  1280,
+                  1020
+                ],
+                "exact": false
+              },
+              "frozenVsWasm": null,
+              "wasmVsJs": null
+            }
+          },
+          "regions": [
+            {
+              "name": "g-box horizontal g-menubar",
+              "rect": {
+                "x": 0,
+                "y": 0,
+                "width": 1280,
+                "height": 50
+              },
+              "frozenVsJs": {
+                "count": 0,
+                "compared": 64000,
+                "bbox": null,
+                "reference": [
+                  1280,
+                  960
+                ],
+                "candidate": [
+                  1280,
+                  960
+                ],
+                "exact": true,
+                "region": [
+                  0,
+                  0,
+                  1280,
+                  50
+                ]
+              },
+              "wasmVsJs": null
+            },
+            {
+              "name": "g-notebook",
+              "rect": {
+                "x": 0,
+                "y": 54,
+                "width": 1280,
+                "height": 902
+              },
+              "frozenVsJs": {
+                "count": 78,
+                "compared": 1154560,
+                "bbox": [
+                  0,
+                  942,
+                  1280,
+                  956
+                ],
+                "reference": [
+                  1280,
+                  960
+                ],
+                "candidate": [
+                  1280,
+                  960
+                ],
+                "exact": false,
+                "region": [
+                  0,
+                  54,
+                  1280,
+                  956
+                ]
+              },
+              "wasmVsJs": null
+            },
+            {
+              "name": "g-textview",
+              "rect": {
+                "x": 2,
+                "y": 56,
+                "width": 1276,
+                "height": 898
+              },
+              "frozenVsJs": {
+                "count": 14,
+                "compared": 1145848,
+                "bbox": [
+                  2,
+                  950,
+                  1278,
+                  954
+                ],
+                "reference": [
+                  1280,
+                  960
+                ],
+                "candidate": [
+                  1280,
+                  960
+                ],
+                "exact": false,
+                "region": [
+                  2,
+                  56,
+                  1278,
+                  954
+                ]
+              },
+              "wasmVsJs": null
+            }
+          ],
+          "hashes": {
+            "reference-client": "47bd9f8492ad1181673b042b8913b0f813d2932d5f4c6ce2ff5ffa26bb205c44",
+            "js-client": "6efb2cbf10688418d2bbfad95ca49d4066edb99e3e67250fcb46de7594bc4781",
+            "reference-frame": "f9bbe3dbd1a8179d959f4946e37d6de4120ba11706dcee5c2c3eced621cead16",
+            "js-frame": "77a7dbe7dbd252eb0dcfd0fab94913b3bdb656386fe8bc02d22b61571fd0229f"
+          },
+          "sameControlText": null
+        },
+        "taskmanager": {
+          "stable": null,
+          "paint": null,
+          "source": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/taskmanager-pixels",
+          "error": null,
+          "comparisons": {
+            "client": {
+              "frozenVsJs": null,
+              "frozenVsWasm": null,
+              "wasmVsJs": null
+            },
+            "frame": {
+              "frozenVsJs": null,
+              "frozenVsWasm": null,
+              "wasmVsJs": null
+            }
+          },
+          "regions": [],
+          "hashes": {
+            "reference-client": "f766d06a5d9b5946163f78bc48faf4a96db77e9c43175abce34e909ceb1bffd5",
+            "reference-frame": "0dcf0353da096eb14199cb6a71d4f52fe4d4e273541da3fd34bdeee48c9b6674"
+          },
+          "sameControlText": null
+        },
+        "notifyd-config": {
+          "stable": false,
+          "paint": {
+            "cairo-transparent": 1,
+            "fallback": 11,
+            "cairo-solid": 8
+          },
+          "source": "/home/dev/src/vibeos/.claude/worktrees/port-notifyd/.parity/notifyd-71798c04-settings",
+          "error": null,
+          "comparisons": {
+            "client": {
+              "frozenVsJs": {
+                "count": 75010,
+                "compared": 1752000,
+                "bbox": [
+                  0,
+                  60,
+                  1460,
+                  1200
+                ],
+                "reference": [
+                  1460,
+                  1200
+                ],
+                "candidate": [
+                  1460,
+                  1200
+                ],
+                "exact": false
+              },
+              "frozenVsWasm": null,
+              "wasmVsJs": null
+            },
+            "frame": {
+              "frozenVsJs": {
+                "count": 75010,
+                "compared": 1839600,
+                "bbox": [
+                  0,
+                  120,
+                  1460,
+                  1260
+                ],
+                "reference": [
+                  1460,
+                  1260
+                ],
+                "candidate": [
+                  1460,
+                  1260
+                ],
+                "exact": false
+              },
+              "frozenVsWasm": null,
+              "wasmVsJs": null
+            }
+          },
+          "regions": [
+            {
+              "name": "g-grid",
+              "rect": {
+                "x": 40,
+                "y": 156,
+                "width": 1380,
+                "height": 932
+              },
+              "frozenVsJs": {
+                "count": 51949,
+                "compared": 1286160,
+                "bbox": [
+                  40,
+                  198,
+                  1420,
+                  695
+                ],
+                "reference": [
+                  1460,
+                  1200
+                ],
+                "candidate": [
+                  1460,
+                  1200
+                ],
+                "exact": false,
+                "region": [
+                  40,
+                  156,
+                  1420,
+                  1088
+                ]
+              },
+              "wasmVsJs": null
+            }
+          ],
+          "hashes": {
+            "reference-client": "63589db03a2e04ba8af14ca04645a7a537a0abf74d4d8525bb8bea11142e183b",
+            "js-client": "a44b908a8b87651b3e4a4e6527053d03932c22416292f24f5c2a225f27961089",
+            "reference-frame": "a96a87489f23e063171dc1ffc47a01f44356a304e8b410fa23da1f8ef1de7661",
+            "js-frame": "c699f3cda1d62195adf333c9b670ddbdbd37ebac8bd965173f54a189660ca8a4"
+          },
+          "sameControlText": null
+        }
+      }
+    }
+  }
+}
