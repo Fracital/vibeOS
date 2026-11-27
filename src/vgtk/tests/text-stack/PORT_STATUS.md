@@ -1281,3 +1281,134 @@ and stable frames, plus actual Worker and shell backing size; default-off
 is independent. No release activation or push. No confirmed remaining
 Pango raster residual on matched text; owner differences still prevent
 the exact full application gate.
+
+### Backend follow-up 1: Thunar hidden folder state (2026-11-27)
+
+Same accepted protected source cd51b2a8, asset 6c273dc74655011a;
+no production change. Direct s.fs list/stat before launch and around
+status readiness plus after capture establish the actual home contents.
+Natural C1 reproduces 60 pixels with reversed direction from b709b899:
+JS has .fontconfig (13 directories), WASM lacks it (12); all other
+names/types match. F1 both 12, exact. This is the documented legacy
+Fontconfig cache boot race (edaad5ad; Thunar PORT_STATUS), not a
+backend shaping, raster, or status-count implementation difference.
+The status counts the model's getAllFiles(), including hidden folders.
+TEXT_HOME_FIXTURE=1 seeds the actual .fontconfig directory in disposable
+homes before enumeration, not a text override, exclusion or pixel mask.
+Verify actual count, identical list across the readiness interval, and
+unchanged fixture at capture. C1 reuses the naturally matching 13-folder
+JS capture and seeds WASM. C2/F2 both 13, F1 natural 12/12.
+F2 initial JS sidebar/MIME readiness timed out; retry at 120s succeeded.
+Fresh same-build controls, reused independent frozen reference captures.
+All paired client/frame dimensions match, all 8 captures stable.
+
+| Cell | Frozen/JS client/frame | Frozen/WASM client/frame | WASM/JS client/frame |
+| --- | ---: | ---: | ---: |
+| C1 | 2509/3334 | 2509/3334 | 0/0 |
+| C2 | 9757/12535 | 9757/12535 | 0/0 |
+| F1 | 2937/3775 | 2937/3775 | 0/0 |
+| F2 | 10379/13212 | 10379/13212 | 0/0 |
+
+The frozen controls may have a different hidden-folder count; those
+unmasked residuals remain owner diagnostics, not a matched-data
+frozen parity claim. The backend gate is exact 4/4. Provenance, actual
+directory inventories, pixel hashes, natural mismatch and failed
+readiness diagnostic: thunar-backend-evidence.json.
+
+### Backend follow-up 2: Notifyd icon and CSS completion (2026-11-27)
+
+Same protected cd51b2a8 / 6c273dc74655011a, fresh JS/WASM native
+sessions at 1280x800, reused independent frozen references. No production
+change. C1 original 24-pixel difference is on the right edge of the
+gauge_ignores_dnd and do_fadeout switches: the shared GtkSwitch CSS
+slider, not Pango. Early snapshot shows eight running 200ms border-color
+transitions, checked slider border rgb(191,184,177) before completion
+and rgb(21,83,158) after. Settled JS differs from old JS exactly 24
+pixels at [698,173,710,312), matches old WASM exactly. F1 original 368
+pixels at [21,573,675,589) are Help/Close icons: config.worker.ts
+publishes settings before its async themed icon set; GtkImage then
+decodes/scales/composites. Early JS images have no source/natural
+dimensions; final sources 16x16, both force-size ready, matching
+source hashes and symbolic Close overlay hash. Settled JS differs from
+old JS exactly 368 pixels, matches old WASM exactly. No text or icon
+raster algorithm defect established. Require both actual button image
+sources loaded, no pending force-size work, no active CSS transitions,
+three consecutive identical widget-state probes, then original strict
+whole-frame settle gate. Record early/ready/after computed state, image
+bytes/overlay hashes, raw screenshots. All eight final captures stable;
+both backends have 12 transparent + 8 solid Cairo text labels, no fallback.
+
+| Cell | Frozen/JS client/frame | Frozen/WASM client/frame | WASM/JS client/frame |
+| --- | ---: | ---: | ---: |
+| C1 | 41359/42819 | 41359/42819 | 0/0 |
+| C2 | 150828/156668 | 150828/156668 | 0/0 |
+| F1 | 18584/18584 | 18584/18584 | 0/0 |
+| F2 | 69545/69545 | 69545/69545 | 0/0 |
+
+No masking, synthetic CSS freeze, animation disabling or asset replacement.
+Full client/frame backend equivalence 4/4; shared frozen residuals remain
+owner-owned. notifyd-backend-evidence.json and private
+.parity/text-backend-residuals/notifyd retain all evidence.
+
+### Backend follow-up 3: Task Manager first populated sample (2026-11-27)
+
+Same protected cd51b2a8 / 6c273dc74655011a. No production source
+change. taskmanager.worker.ts collectData gets systemInfo before
+updateModel; task-manager.ts getSystemInfo takes numProcesses from
+the previous task list. The initial populated table legitimately has
+Processes: 0 (task-manager.test.mjs, 4/4 pass). Replace the incorrect
+positive-count readiness condition with actual process rows and sampled
+CPU/memory status; verify refresh readback, retain consecutive-frame
+settling and model observations. F2 10000ms live JS and WASM both
+settled; old same-settings frozen reference reused. Live backend delta
+154/154, consisting of 68 caret pixels at [374,28,376,62) and 86 graph
+pixels on rows 251-254. Header/table/body exact. No relaxation of the
+750ms frozen gate or assertion that live histories are identical.
+
+Separate caller-scoped recorded-proc diagnostic uses the Task Manager
+owner's fixtureKernelSource helper. Fixture SHA256
+4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e;
+raw kernel-proc SHA256
+b29bee4d843ae45d8606f072d71a46c1d9bba3b0433d841169d2cdf5bce5f48b;
+overlay SHA256
+c97e29f230098cc1a8742b609c1d2581d436dc10e5e12b13242867bdab3e2a62.
+Private HTTP proxy replaces only the versioned kernel-proc module;
+all other assets served by the original protected production server.
+Protected stage on disk unchanged. Both actual application callers
+verified nine PIDs and bytes of all 40 proc files. F2 10000ms fixture
+pair stable, identical model, graph exact, 68-pixel caret phase only.
+The owner already proved default 750ms graph history movement across
+capture intervals in taskmanager/PORT_STATUS.md; this follow-up resolves
+the 10000ms readiness failure, not the live/default-rate graph gate.
+
+| F2 diagnostic | Frozen/JS client/frame | Frozen/WASM client/frame | WASM/JS client/frame |
+| --- | ---: | ---: | ---: |
+| Live 10000ms, frozen 10000ms | 64048/64048 | 63976/63976 | 154/154 |
+| Matched proc 10000ms, frozen 750ms | 64333/64333 | 64265/64265 | 68/68 |
+
+Symmetric first-sample diagnostic across all four cells: same proc
+fixture, 60000ms refresh, /Net/CursorBlink=false and guest GTK settings.ini
+readback, native computed blink=0 and focused entry. Require populated
+first model with Processes: 0, stable two consecutive whole frames,
+capture within 60000ms of readiness, actual caller fixture bytes.
+All eight captures stable, identical model text on each pair, no pixel
+mask or excluded regions. F2 JS launch-to-final capture 62066ms
+(including 48760ms before model readiness); capture 13306ms after
+readiness with count still 0. This is a first-populated-sample predicate,
+not the stricter owner launch-to-capture <60000ms gate. Reused original
+750ms live frozen references, which are not matched fixture or
+refresh/caret settings.
+
+| Cell | Frozen/JS client/frame | Frozen/WASM client/frame | WASM/JS client/frame |
+| --- | ---: | ---: | ---: |
+| C1 | 20614/20614 | 20614/20614 | 0/0 |
+| C2 | 64850/64850 | 64850/64850 | 0/0 |
+| F1 | 20662/20662 | 20662/20662 | 0/0 |
+| F2 | 65255/65255 | 65255/65255 | 0/0 |
+
+Full client/frame backend equivalence 4/4 under controlled matching
+inputs. Original live 750ms differences and original failed F2
+readiness are retained, not overwritten. Frozen counts are unmasked
+owner diagnostics, not exact frozen application parity. No backend
+raster defect established. Evidence taskmanager-backend-evidence.json,
+private .parity/text-backend-residuals/{task-live,task-fixture,task-first-sample}.

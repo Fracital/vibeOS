@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdirSync,writeFileSync,readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {createHash} from 'node:crypto';
 const [stage,out,engine='chromium',scaleArg='1']=process.argv.slice(2),scale=Number(scaleArg),cell=(engine==='chromium'?'C':'F')+scale;
 assert(!/^:10(?:\.|$)/.test(process.env.DISPLAY??''));
 const load=f=>import(pathToFileURL(resolve(stage,f)).href);
@@ -40,6 +41,28 @@ async function browser(){
  return {p:{eval:f.evaluate,goto:async url=>{await f.send('browsingContext.navigate',{context:f.context,url,wait:'complete'});await f.focusContent();await setViewport();},click:async(x,y)=>{await f.move(x,y);await f.press();await f.release();},screenshot:async()=>Buffer.from((await f.send('browsingContext.captureScreenshot',{context:f.context,origin:'viewport'})).data,'base64')},close:f.stop};
 }
 async function poll(label,fn,ms=45000){let last;const end=Date.now()+ms;do{try{last=await fn();if(last)return last;}catch(e){last=String(e);}await pause(150);}while(Date.now()<end);throw Error(label+': '+q(last));}
+// This function runs in the browser realm and is serialized by the harness.
+async function notifydPaintState(hashes=false) {
+ const c=document.querySelector('[data-native-port="notifyd-config"]');
+ if(!c)return null;
+ const rect=e=>{const r=e.getBoundingClientRect(),o=c.getBoundingClientRect();return [r.x-o.x,r.y-o.y,r.width,r.height]};
+ const css=e=>{const s=getComputedStyle(e);return Object.fromEntries(['backgroundColor','backgroundImage','borderTopColor','borderRadius','boxShadow','color','opacity','transform','objectPosition','visibility','clipPath'].map(k=>[k,s[k]]))};
+ const digest=async bytes=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),v=>v.toString(16).padStart(2,'0')).join('');
+ const images=await Promise.all([...c.querySelectorAll('#help_btn img,#close_btn img')].map(async i=>{
+  const sibling=i.nextElementSibling;
+  let sourceHash=null,overlayHash=null;
+  if(hashes&&i.currentSrc){try{sourceHash=await digest(await(await fetch(i.currentSrc)).arrayBuffer());}catch{}}
+  if(hashes&&sibling instanceof HTMLCanvasElement){try{overlayHash=await digest(sibling.getContext('2d').getImageData(0,0,sibling.width,sibling.height).data);}catch{}}
+  return {id:i.closest('button')?.id,icon:i.dataset.iconName,visible:!!i.getClientRects().length,rect:rect(i),natural:[i.naturalWidth,i.naturalHeight],complete:i.complete,source:!!i.currentSrc,forceSize:i.dataset.vgtkForceSize??null,pixbuf:i.dataset.vgtkPixbufPainted??null,css:css(i),parentCss:css(i.parentElement),overlay:sibling instanceof HTMLCanvasElement?rect(sibling):null,sourceHash,overlayHash};
+ }));
+ const switches=[...c.querySelectorAll('.g-switch')].filter(e=>e.getClientRects().length).map(e=>({id:e.id,checked:e.getAttribute('aria-checked'),rect:rect(e),css:css(e),slider:rect(e.querySelector('.g-slider')),sliderCss:css(e.querySelector('.g-slider'))}));
+ const animations=c.getAnimations({subtree:true}).filter(a=>a.playState==='running'||a.pending).map(a=>({kind:a.constructor.name,property:a.transitionProperty??null,duration:a.effect?.getTiming().duration}));
+ return {images,switches,animations};
+}
+
+const fixtureBytes=process.env.TEXT_TASK_PROC_FIXTURE?readFileSync(process.env.TEXT_TASK_PROC_FIXTURE):null;
+const procFixture=fixtureBytes?JSON.parse(fixtureBytes):null;
+if(fixtureBytes)assert.equal(createHash('sha256').update(fixtureBytes).digest('hex'),'4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e');
 const pics={};
 if(process.env.TEXT_REUSE_REF==='1'||process.env.TEXT_REUSE_JS==='1'||process.env.TEXT_REUSE_WASM==='1'){
  const old=JSON.parse(readFileSync(resolve(out,cell+'.json')));
@@ -85,16 +108,51 @@ for(const mode of (process.env.TEXT_MODES??'reference,js,wasm').split(',')){
   const conf=await call('const result=[];for(const [c,k,t,v] of [["xsettings","Vibeos/RenderAtScreenResolution","bool","true"],["xsettings","Gtk/CursorBlink","bool","false"],["thunar","default-view","string","ThunarDetailsView"],["thunar","last-view","string","ThunarDetailsView"]]){const p="/"+k,r=await s.xfconfQuery(["-c",c,"-p",p]);result.push(await s.xfconfQuery(["-c",c,"-p",p,...(r.code===0?[]:["-n","-t",t]),"-s",v]));}return result;');
   assert(conf?.every(x=>x.code===0),'xfconf configuration');report.results[mode].config=conf;
   if(process.env.TEXT_TASK_REFRESH){
-   const rate=Number(process.env.TEXT_TASK_REFRESH);assert([500,750,1000,2000,5000,10000].includes(rate),'supported Task Manager refresh');
+   const rate=Number(process.env.TEXT_TASK_REFRESH);assert([500,750,1000,2000,5000,10000].includes(rate)||(procFixture&&rate===60000),'supported Task Manager refresh or controlled first sample');
    const refresh=await call('const p="/interface/refresh-rate",c="xfce4-taskmanager",r=await s.xfconfQuery(["-c",c,"-p",p]);return s.xfconfQuery(["-c",c,"-p",p,...(r.code===0?[]:["-n","-t","uint"]),"-s",'+q(String(rate))+']);');
-   assert.equal(refresh.code,0);report.results[mode].taskRefresh=rate;
+   assert.equal(refresh.code,0);
+   const readback=await call('return s.xfconfQuery(["-c","xfce4-taskmanager","-p","/interface/refresh-rate"]);');
+   assert.equal(readback.code,0);assert.equal(Number(readback.stdout.trim()),rate,'actual Task Manager refresh setting');report.results[mode].taskRefresh=rate;
+  }
+  if(procFixture&&process.env.TEXT_TASK_FIRST_SAMPLE==='1'){
+   assert.equal(report.results[mode].taskRefresh,60000,'first-sample fixture refresh');
+   const configure=async(s)=>{
+    const args=['-c','xsettings','-p','/Net/CursorBlink'];
+    const old=await s.xfconfQuery(args);
+    const write=await s.xfconfQuery([...args,...(old.code===0?[]:['-n','-t','bool']),'-s','false']);
+    const read=await s.xfconfQuery(args);
+    if(write.code!==0||read.code!==0||read.stdout.trim()!=='false')throw Error('cursor blink setting/readback');
+    const path='/home/user/.config/gtk-3.0/settings.ini';
+    let ini='';try{ini=await s.fs('text',path)}catch{}
+    if(typeof ini!=='string')ini='';
+    if(/^\s*gtk-cursor-blink\s*=/m.test(ini))ini=ini.replace(/^\s*gtk-cursor-blink\s*=.*$/gm,'gtk-cursor-blink=false');
+    else if(/^\[Settings\]\s*$/m.test(ini))ini=ini.replace(/^\[Settings\]\s*$/m,'[Settings]\ngtk-cursor-blink=false\n');
+    else ini+='\n[Settings]\ngtk-cursor-blink=false\n';
+    await s.fs('write',path,ini);
+    const written=await s.fs('text',path);
+    if(!/^gtk-cursor-blink=false$/m.test(written))throw Error('GTK settings.ini readback');
+    return {blink:read.stdout.trim(),ini:written};
+   };
+   report.results[mode].taskFirstSampleSettings=await call('return ('+configure.toString()+')(s)');
   }
   await pause(500);
   for(const [app,program,title] of [apps[3],apps[0],apps[1],apps[2]]){
    if(process.env.TEXT_APPS&&!process.env.TEXT_APPS.split(',').includes(app))continue;
    if(process.env.TEXT_SKIP_CAPTURED==='1'&&pics[mode]?.[app])continue;
-   const row=report.results[mode][app]={};console.log(cell,mode,app,'start');
+   const row=report.results[mode][app]={};const launchedAt=Date.now();console.log(cell,mode,app,'start');
    try{
+    const homeState=()=>call('const entries=await s.fs("list","/home/user");return Promise.all(entries.map(async name=>({name,type:(await s.fs("stat","/home/user/"+name)).type})));');
+    if(app==='thunar'&&native){
+     row.homeBefore=await homeState();
+     console.log(cell,mode,'homeBefore',q(row.homeBefore));
+     if(process.env.TEXT_HOME_FIXTURE==='1'){
+      // Match the known fontconfig legacy-cache boot race (edaad5ad).
+      // Seed the real directory in both disposable guest homes before
+      // enumeration, never override the displayed status text.
+      if(!row.homeBefore.some(e=>e.name==='.fontconfig'))await call('return s.fs("mkdir","/home/user/.fontconfig");');
+      row.homeFixture=await homeState();
+     }
+    }
     const argv=program==='thunar'?[program,['','home','user'].join('/')]:[program],env=program==='mousepad'?{XDG_DATA_DIRS:['','home','user','.local','share','vibeos'].join('/')+':'+['','usr','local','share'].join('/')+':'+['','usr','share'].join('/')}:{};
     row.launch=await call(native?'if(!s.replacesNative('+q(program)+'))throw Error("not registered");return Promise.race([s.launchNative('+q(argv)+','+q(env)+'),new Promise(r=>setTimeout(()=>r("launch-pending"),12000))]);':'return s.spawn('+q(argv)+',{env:'+q(env)+',nativeOnly:true}).pid;');
     assert(row.launch,'launch returned '+q(row.launch));console.log(cell,mode,app,'launched');record();
@@ -103,26 +161,92 @@ for(const mode of (process.env.TEXT_MODES??'reference,js,wasm').split(',')){
     // A stable empty sidebar or unresolved MIME description is not a
     // settled list model. This is a readiness condition, not pixel masking.
     if(native&&app==='thunar'){
-     const ready=()=>p.eval(find).then(s=>s?.text?.includes('Places')&&s.text.includes('File System')&&s.text.includes('Folder')&&!s.text.includes('inode/directory')?s:null);
-     state=await poll('Thunar populated sidebar and MIME model',ready,60000);
+     const ready=()=>p.eval(find).then(s=>{row.lastModelText=s?.text;return s?.text?.includes('Places')&&s.text.includes('File System')&&s.text.includes('Folder')&&!s.text.includes('inode/directory')?s:null});
+     state=await poll('Thunar populated sidebar and MIME model',ready,Number(process.env.TEXT_MODEL_TIMEOUT??60000));
+     const snapshots=[];
+     state=await poll('Thunar status agrees with actual guest directory',async()=>{
+      const before=await homeState(),s=await p.eval(find),after=await homeState();
+      const text=s?.text?.match(/(\d+) folders?  \|  Free space:/)?.[1],count=after.filter(e=>e.type==='dir').length;
+      snapshots.push({before,after,status:s?.text?.split('\n').at(-1),count});
+      row.homeSamples=snapshots.slice(-12);record();
+      if(!s||q(before)!==q(after)||Number(text)!==count)return null;
+      return s;
+     },60000);
     }
     if(native&&app==='taskmanager'){
-     const ready=()=>p.eval(find).then(s=>s?.text?.includes('xfce4-taskmanager')&&s.text.includes('xfconfd')&&s.text.includes('xfdesktop')&&s.text.includes('xfce4-panel')&&/Processes:\s*[1-9]/.test(s.text)?s:null);
-     state=await poll('Task Manager populated process table',ready,60000);
+     // collectData reads system info before updateModel (upstream order).
+     // Its first complete model intentionally has Processes: 0; the
+     // actual rows and memory sample, not the previous task count, prove readiness.
+     const ready=()=>p.eval(find).then(s=>{
+      const status=s?.text?.split('\n').slice(0,3),model=s?.text??'';
+      const populated=['xfce4-taskmanager','xfconfd','xfdesktop','xfce4-panel'].every(name=>model.includes(name));
+      const sampled=/CPU: [0-9.]+%/.test(model)&&/Processes: [0-9]+/.test(model)&&/Memory: [0-9.]+% \(/.test(model);
+      (row.taskReadiness??=[]).push({elapsedMs:Date.now()-launchedAt,status,populated,sampled});
+      if(row.taskReadiness.length>80)row.taskReadiness.shift();
+      row.lastModelText=model;
+      return populated&&sampled&&(!procFixture||process.env.TEXT_TASK_FIRST_SAMPLE!=='1'||status?.[1]==='Processes: 0')?s:null;
+     });
+     state=await poll('Task Manager populated process table and first sample',ready,Number(process.env.TEXT_MODEL_TIMEOUT??120000));
+     row.taskReadyElapsedMs=Date.now()-launchedAt;record();
     }
     console.log(cell,mode,app,'found',q(state.client));assert.equal(state.wasm,!native);
     if(state.backing)assert.deepEqual(state.backing,[Math.round(state.client.width*scale),Math.round(state.client.height*scale)]);
     await p.click(state.frame.x+state.frame.width/2,state.frame.y+15);await pause(800);
-    let shot,last=null,stable=false;
+    if(native&&app==='notifyd-config'){
+     const snap=hashes=>p.eval('('+notifydPaintState.toString()+')('+String(hashes)+')');
+     const early=await p.screenshot();
+     row.notifydEarly=await snap(true);
+     writeFileSync(resolve(out,cell+'-'+mode+'-notifyd-early-client.png'),encodePng(cropPng(early,state.client,scale)));
+     // The worker delivers the themed icon set after publishing settings.
+     // A stable blank image or incomplete scale/pixbuf request is not ready.
+     let key=null,consecutive=0;
+     row.notifydReady=await poll('Notifyd visible icons decoded and CSS settled',async()=>{
+      const v=await snap(false);
+      row.notifydLast=v;
+      if(!v||v.images.length!==2||v.images.some(i=>!i.visible||!i.source||!i.complete||!i.natural[0]||!i.natural[1]||i.forceSize==='pending')||v.animations.length){key=null;consecutive=0;return null;}
+      const k=q(v);consecutive=k===key?consecutive+1:1;key=k;
+      return consecutive>=3?v:null;
+     },120000);
+     row.notifydReady=await snap(true);
+     console.log(cell,mode,'notifyd assets',q(row.notifydReady.images.map(i=>({id:i.id,icon:i.icon,forceSize:i.forceSize,pixbuf:i.pixbuf,sourceHash:i.sourceHash,overlayHash:i.overlayHash}))));
+     record();
+    }
+    let shot,last=null,stable=false,lastAt=null;
     for(let i=0;i<10;i++){
      state=await p.eval(find);shot=await p.screenshot();
      const frame=cropPng(shot,state.frame,scale);
+     if(app==='taskmanager'){
+      const now=Date.now();
+      (row.taskSettle??=[]).push({elapsedMs:now-launchedAt,intervalMs:lastAt===null?null:now-lastAt,modelText:state.text,active:state.active,focus:state.focus,diff:last?compare({width:frame.width,height:frame.height,data:last},frame):null});
+      lastAt=now;
+     }
      if(last&&Buffer.compare(frame.data,last)===0&&state.active&&state.focus){stable=true;break;}
      last=Buffer.from(frame.data);await pause(150);
     }
     assert.deepEqual([shot.readUInt32BE(16),shot.readUInt32BE(20)],[width*scale,height*scale]);
     const client=cropPng(shot,state.client,scale),frame=cropPng(shot,state.frame,scale);
-    Object.assign(row,{state,stable});pics[mode][app]={client,frame};
+    Object.assign(row,{state,stable});
+    if(native&&app==='taskmanager'&&procFixture){
+     if(process.env.TEXT_TASK_FIRST_SAMPLE==='1'){
+      row.taskFirstSample={elapsedMs:row.taskSettle.at(-1).elapsedMs,status:state.text.split('\n').slice(0,3),blink:await p.eval('(()=>{const e=document.querySelector(\"[data-native-port=taskmanager] .g-entry-text\");return {value:getComputedStyle(e).getPropertyValue(\"--vgtk-cursor-blink\").trim(),focused:document.activeElement===e};})()')};
+      assert.equal(row.taskFirstSample.status[1],'Processes: 0','first sample, not subsequent history');
+      assert.equal(row.taskFirstSample.blink.value,'0','native cursor blink off');
+      assert(row.taskFirstSample.elapsedMs-row.taskReadyElapsedMs<60000,'capture within first refresh after ready');
+     }
+     // Verify bytes at the actual app caller, not a page or fixture-only mock.
+     const check=await call('const matches=s.processes().filter(p=>p.name==="xfce4-taskmanager");if(matches.length!==1)throw Error("Expected exactly one Task Manager caller");const pid=matches[0].pid,k=s.kernel??s,decode=new TextDecoder();const pids=(await k.readProc("list","/proc",pid)).filter(x=>/^\\d+$/.test(x)).map(Number).sort((a,b)=>a-b);const files=Object.fromEntries(await Promise.all('+q(Object.keys(procFixture?.files??{}))+'.map(async path=>[path,decode.decode(await k.readProc("read",path,pid))])));return {pid,pids,files};');
+     assert.deepEqual(check.pids,procFixture.pids);assert.deepEqual(check.files,procFixture.files);
+     row.procFixtureProof={pid:check.pid,pids:check.pids,files:Object.keys(check.files).length,sha256:createHash('sha256').update(fixtureBytes).digest('hex')};
+    }
+    if(native&&app==='notifyd-config')row.notifydAfter=await p.eval('('+notifydPaintState.toString()+')(true)');
+    if(native&&app==='thunar'){
+     row.homeAfter=await homeState();
+     const count=row.homeAfter.filter(e=>e.type==='dir').length;
+     assert.equal(Number(state.text.match(/(\d+) folders?  \|  Free space:/)?.[1]),count,'captured folder count matches guest fs');
+     if(process.env.TEXT_HOME_FIXTURE==='1')assert.deepEqual(row.homeAfter,row.homeFixture,'directory fixture changed during capture');
+     console.log(cell,mode,'homeAfter',q(row.homeAfter),state.text.split('\n').at(-1));
+    }
+    pics[mode][app]={client,frame};
     for(const [name,img] of Object.entries(pics[mode][app]))writeFileSync(resolve(out,cell+'-'+mode+'-'+app+'-'+name+'.png'),encodePng(img));
     console.log(cell,mode,app,'captured',q({client:state.client,frame:state.frame,stable,paint:state.paint}));
     const close=await p.eval('(()=>{const w=[...document.querySelectorAll(".vo-window")].find(w=>w.dataset.windowId==='+q(state.id)+');const b=w?.querySelector(".vo-window-close,.vo-titlebar-close");const r=b?.getBoundingClientRect();return r&&{x:r.x+r.width/2,y:r.y+r.height/2}})()');
