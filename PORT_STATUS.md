@@ -558,3 +558,61 @@ All 16 app/desktop runs exited zero. Initial fixture attempt rejected
 private :105 due to an overbroad :10* guard, before browser launch; the
 corrected guard and fresh private Xvfb were coordinator-approved and the
 final fixture run exited zero. The private archive/site is freed.
+## Garcon explicit layout reservation
+
+Reserve all explicit Filename/Menuname slots before any Merge; mixed Merge
+all sorts remaining entries together, typed merges exclude reserved entries.
+Upstream garcon-menu.c 1574–1660. Two focused fixture tests and strict DOM
+TS pass. First private panel composition e6b661be lacked the scoped panel
+XDG_DATA_DIRS provider and was rejected (wrong catalog). Recreated release
+57e1711e plus 99a47684 panel subtree, only Garcon change overlaid, retained
+release-input rootfs/Cairo/kernel binaries, protected build and leak gate
+passed (native base b7c0d9bfc4a93e8c). Four sequential panel captures against
+retained frozen aefc3ef screenshots: all ten expected entries, separators
+at y55/131/157/233; About y234, Log Out y259. New separator crop 0/0/0/0
+exact RGBA, full popup viewport union 2209/10991/1610/10075 (previous
+3523/15946/2963/14753); panel icon residual 165/345/0/345 unchanged.
+C1/C2/F1/F2. This is actual boot/click capture, not a consecutive-frame
+focus gate. Popup visual/geometry/focus residual remains separate.
+Evidence .parity/resume-0127/panel-release-garcon/comparison-vgtk.json.
+
+## GtkMenuShell popup focus and selection
+
+GTK mouse-popup map leaves the shell focused without selecting the first
+item (gtk_menu_popup_internal); selection drives PRELIGHT, not a DOM focus
+outline (gtk_menu_item_render). Pointer enter/leave, keyboard Down/Up,
+insensitive-item skip, wrap, Right/Left submenu navigation and Escape
+focus restoration covered by shared tests. Theme units 12/12; combined
+allocation + menu smoke 405/405 each Chromium and Firefox; strict TS.
+Private protected panel release 57e1711e + subtree 99a47684 + Garcon and
+both widget overlays: verified actual source before rebuild, leak gate pass.
+Earlier nested git apply skipped paths; rejected captures retained in
+panel-allocation-focus-invalid-skipped-patch, not used for results.
+Real four-cell click-open popup focus/settle/Down/Escape passed: no initial
+selected item or focus outline, consecutive popup RGBA 0/0/0/0,
+Down selects Run Program..., Escape hides popup. Geometry exactly matches
+reference outer (-6,21,185,274), inner (0,26,173,262). Raw viewport-clipped
+popup differences C1/C2/F1/F2 1913/9943/1610/10075 (Garcon-only
+2209/10991/1610/10075), interior 45/126/36/116. All middle rows and
+four separators exact; first and last row 2/4/2/4 each. Remaining border,
+corner and shadow raster differences not claimed fixed. Evidence
+.parity/resume-0127/panel-allocation-focus/{comparison-vgtk.json,
+allocation-focus-evidence.json}, raw captures and immutable manifest.
+
+## GtkButton custom child and GtkBox image cross allocation
+
+Native GTK 3.24.49 oracle (both GDK_SCALE 1 and 2): button 102x26,
+custom box (2,2,98,22), image allocation (2,2,16,22), label (20,2,80,22).
+Pass custom GtkBox full gadget allocation; let loaded images fill their
+box cross axis while retaining native-size surface and integer GtkImage
+placement; restore intrinsic dimensions on removal. No panel offsets.
+Browser regression tests cover allocation, paint origin and removal.
+Combined 405/405 Chromium and Firefox, strict TS, protected/leak pass.
+Same real panel four-cell gate as preceding menu commit: image allocation
+(2,2,16,22), overlay (2,5,16,16), 16/32px backing as appropriate, exact
+Applications icon crop 0/0/0/0 vs 165/345/0/345. Full Applications button
+430/1050/433/1050 vs 595/1395/433/1395; non-clock top remainder unchanged
+0/0/0/0 against Garcon-only capture, bottom panel unchanged frozen
+residual 8/8/8/8. Full panel and popup parity not claimed. Oracle and
+build logs in .parity/resume-0127/button-allocation; evidence in
+.parity/resume-0127/panel-allocation-focus/allocation-focus-evidence.json.

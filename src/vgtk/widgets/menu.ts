@@ -23,6 +23,7 @@ export class GtkMenu extends GtkContainer {
 	private focusedBefore?: HTMLElement;
 	private submenu?: GtkMenu;
 	private owner?: GtkMenuItem;
+	private selected?:GtkMenuItem;
 	constructor(properties: WidgetProperties = {}) {
 		super({'reserve-toggle-size':true,...properties}, 'menu');
 		this.element.style.display = 'flex';
@@ -31,20 +32,39 @@ export class GtkMenu extends GtkContainer {
 		this.element.style.zIndex = '10000';
 		this.element.setAttribute('role', 'menu');
 		this.element.tabIndex = -1;
+		// GtkMenu draws its background/frame, not a widget focus outline.
+		this.element.style.outline='none';
 		this.listen('keydown', event => this.key(event as KeyboardEvent));
 	}
 	append(child: GtkWidget): void { this.add(child); }
 	private items(): GtkMenuItem[] { return this.children.filter((child): child is GtkMenuItem => child instanceof GtkMenuItem && child.getProperty<boolean>('visible') && child.getProperty<boolean>('sensitive')); }
+	// GtkMenuShell owns a single active item. DOM focus stays on the
+	// shell until an actual pointer or keyboard selection, not on item 0
+	// when the popup is mapped (gtk_menu_popup_internal).
+	selectItem(item?:GtkMenuItem):void{
+		if(item&&!this.items().includes(item))return;
+		if(this.selected!==item){
+			this.selected?.element.removeAttribute('data-vgtk-menu-selected');
+			if(this.submenu&&this.submenu.owner!==item){this.submenu.popdown();this.submenu=undefined;}
+			this.selected=item;
+			item?.element.setAttribute('data-vgtk-menu-selected','');
+		}
+		(item??this).grabFocus();
+	}
+	leaveItem(item:GtkMenuItem):void{
+		// gtk_menu_shell_leave_notify deselects ordinary items; preserve
+		// submenu parents while crossing into their detached popup.
+		if(this.selected===item&&!item.element.hasAttribute('aria-haspopup'))this.selectItem();
+	}
 	private key(event: KeyboardEvent): void {
 		const items = this.items();
-		const active = this.element.ownerDocument.activeElement;
-		const index = items.findIndex(item => item.element === active || item.element.contains(active));
+		const index = this.selected?items.indexOf(this.selected):-1;
 		if (event.key === 'Escape' || event.key === 'ArrowLeft' && this.owner) { this.popdown(); event.preventDefault(); event.stopPropagation(); }
 		else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-			const next = index < 0 ? 0 : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
-			items[next]?.grabFocus(); event.preventDefault(); event.stopPropagation();
-		} else if (event.key === 'ArrowRight' && index >= 0) { items[index].openSubmenu(); event.preventDefault(); }
-		else if ((event.key === 'Enter' || event.key === ' ') && index >= 0) { items[index].activate(); event.preventDefault(); }
+			const next = index < 0 ? (event.key==='ArrowDown'?0:items.length-1) : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+			if(items[next])this.selectItem(items[next]); event.preventDefault(); event.stopPropagation();
+		} else if (event.key === 'ArrowRight' && index >= 0) { items[index].openSubmenu(true); event.preventDefault();event.stopPropagation(); }
+		else if ((event.key === 'Enter' || event.key === ' ') && index >= 0) { items[index].activate(); event.preventDefault();event.stopPropagation(); }
 	}
 	private place(x: number, y: number, menuAnchor: MenuAnchor, anchorNode?:Element): void {
 		const document = this.element.ownerDocument;
@@ -88,7 +108,7 @@ export class GtkMenu extends GtkContainer {
 		document.addEventListener('pointerdown', event => {
 			if (!this.containsPopup(event.target as Node)) this.popdown();
 		}, { capture: true, signal: this.popupListeners.signal });
-		this.items()[0]?.grabFocus();
+		this.selectItem();
 	}
 	// gtk_menu_get_preferred_width: all visible items share the maximum
 	// indicator and accelerator requisitions, with a matching trailing
@@ -117,15 +137,18 @@ export class GtkMenu extends GtkContainer {
 		const [x, y] = anchor(widget.element.getBoundingClientRect(), widgetAnchor);
 		this.place(x, y, menuAnchor,widget.element);
 	}
-	openSubmenu(owner: GtkMenuItem, menu: GtkMenu): void {
+	openSubmenu(owner: GtkMenuItem, menu: GtkMenu,keyboard=false): void {
+		this.selectItem(owner);
 		if (this.submenu !== menu) this.submenu?.popdown();
 		this.submenu = menu;
 		menu.owner = owner;
-		menu.popupAtWidget(owner, 'north-east', 'north-west');
+		if(!menu.getProperty('visible'))menu.popupAtWidget(owner, 'north-east', 'north-west');
+		if(keyboard)menu.selectItem(menu.items()[0]);
 	}
 	popdown(): void {
 		if (!this.getProperty('visible')) return;
 		this.submenu?.popdown(); this.submenu = undefined;
+		this.selected?.element.removeAttribute('data-vgtk-menu-selected');this.selected=undefined;
 		this.popupListeners?.abort(); this.popupListeners = undefined;
 		this.hide();
 		if(this.surface)this.surface.style.display='none';
@@ -153,6 +176,8 @@ export class GtkMenuItem extends GtkBin {
 		super({ label: '', accelerator:'', ...properties }, node);
 		this.element.setAttribute('role', 'menuitem');
 		this.element.tabIndex = -1;
+		// GtkMenuItem selection is PRELIGHT, not gtk_render_focus.
+		this.element.style.outline='none';
 		this.element.style.display = 'flex';
 		this.element.style.alignItems='center';
 		this.leading=document.createElement('span');
@@ -164,7 +189,8 @@ export class GtkMenuItem extends GtkBin {
 		this.updateAccelerator();
 		this.setLabel(String(this.getProperty('label') ?? ''));
 		this.listen('click', event => { event.stopPropagation(); this.activate(); });
-		this.listen('pointerenter', () => { this.grabFocus(); if (this.submenu) this.openSubmenu(); });
+		this.listen('pointerenter', () => { if(!this.getProperty('sensitive'))return;if(this.parent instanceof GtkMenu)this.parent.selectItem(this);else this.grabFocus();if (this.submenu) this.openSubmenu(); });
+		this.listen('pointerleave', () => {if(this.parent instanceof GtkMenu)this.parent.leaveItem(this);});
 	}
 	setLabel(label: string): void {
 		if (this.getProperty('label') !== label) this.setProperty('label', label);
@@ -239,7 +265,7 @@ export class GtkMenuItem extends GtkBin {
 		const top=Math.max(0,Math.floor((inner-height)/2));
 		this.arrow.style.alignSelf='flex-start';this.arrow.style.marginTop=top+'px';
 	}
-	openSubmenu(): void { if (this.submenu && this.parent instanceof GtkMenu) this.parent.openSubmenu(this, this.submenu); }
+	openSubmenu(keyboard=false): void { if (this.submenu && this.parent instanceof GtkMenu) this.parent.openSubmenu(this, this.submenu,keyboard); }
 	activate(): void {
 		if (!this.getProperty('sensitive')) return;
 		if (this.submenu) { this.openSubmenu(); return; }

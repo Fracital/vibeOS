@@ -157,6 +157,13 @@ try {
 	assert(l.top-p.top===4&&l.height===17,'GtkBox centered cross-axis allocation floors 4.5 to 4: '+[l.top-p.top,l.height]);
 	const centeredButton=new GtkButton({visible:true,label:'Title'});Object.assign(centeredButton.element.style,{position:'absolute',top:'0',height:'24px',padding:'0',border:'1px solid transparent',font:'13px/17px sans-serif'});host.append(centeredButton.element);await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(r))));
 	assert(centeredButton.element.firstElementChild.getBoundingClientRect().top-centeredButton.element.getBoundingClientRect().top===4,'GtkButton centers odd label in integer allocation');centeredButton.destroy();
+	const customButton=new GtkToggleButton({visible:true,relief:'none'});Object.assign(customButton.element.style,{position:'absolute',top:'0',width:'102px',height:'26px',padding:'1px',border:'1px solid transparent',boxSizing:'border-box',font:'13px/17px sans-serif'});host.append(customButton.element);
+	const customContent=new GtkBox({visible:true,orientation:'horizontal',spacing:2});const customImage=new GtkImage({visible:true,'pixel-size':16,src:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAG0lEQVR4nGOYPmv2bz0TMzGG/wwM/////88AAEhmCHG3IrY8AAAAAElFTkSuQmCC'});customContent.packStart(customImage,false,false);customContent.packStart(new GtkLabel({visible:true,label:'Applications'}),false,false);customButton.add(customContent);
+	for(let i=0;i<200&&customImage.image.dataset.vgtkForceSize!=='ready';i++)await new Promise(r=>setTimeout(r,10));await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+	const cb=customButton.element.getBoundingClientRect(),cc=customContent.element.getBoundingClientRect(),ci=customImage.element.getBoundingClientRect();
+	assert(cc.x-cb.x===2&&cc.y-cb.y===2&&cc.width===98&&cc.height===22,'GtkButton custom GtkBox gets full GTK gadget content allocation: '+[cc.x-cb.x,cc.y-cb.y,cc.width,cc.height]);
+	assert(ci.x-cb.x===2&&ci.y-cb.y===2&&ci.width===16&&ci.height===22&&customImage.image.style.objectPosition==='0px 3px','GtkBox fill allocates full image cross-axis; GTK icon paints at (2,5): '+[ci.x-cb.x,ci.y-cb.y,ci.width,ci.height,customImage.image.style.objectPosition]);
+	customContent.remove(customImage);assert(customImage.image.style.height==='16px','GtkBox removal restores image intrinsic dimension');customImage.destroy();customButton.destroy();
 	const expanding=new GtkBox({visible:true,orientation:'horizontal',spacing:16});expanding.element.style.width='192px';host.append(expanding.element);
 	const first=new GtkWidget({visible:true,'width-request':56}),second=new GtkWidget({visible:true,'width-request':81});first.element.style.width='56px';second.element.style.width='81px';expanding.packStart(first,true,false);expanding.packStart(second,true,false);
 	await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(r))));
@@ -739,6 +746,25 @@ try {
 	const scopedPopover=new GtkPopover({'relative-to':scopedAnchor});scopedPopover.append(new GtkMenuItem({visible:true,label:'Popover'}));scopedPopover.popup();
 	assert(scopedPopover.element.dataset.vgtkThemeScope==='vgtk-test-dark','popover uses relative widget scope');scopedPopover.destroy();scopedAnchor.destroy();scopedRoot.remove();
 
+	{
+	const focusMenu=new GtkMenu();const first=new GtkMenuItem({label:'First'}),disabled=new GtkMenuItem({label:'Disabled',sensitive:false}),last=new GtkMenuItem({label:'Last'});
+	for(const row of [first,disabled,last])focusMenu.append(row);
+	const prior=new GtkButton({visible:true,label:'Before menu'});root.append(prior.element);prior.grabFocus();focusMenu.popupAtWidget(prior);
+	const selected=()=>focusMenu.element.querySelector('[data-vgtk-menu-selected]');
+	const key=(key)=>document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));
+	assert(document.activeElement===focusMenu.element&&!selected(),'mouse popup owns keyboard input without preselecting row zero');
+	assert(getComputedStyle(focusMenu.element).outlineStyle==='none'&&getComputedStyle(first.element).outlineStyle==='none','menu shell/items never draw DOM focus outline');
+	key('ArrowDown');assert(document.activeElement===first.element&&selected()===first.element,'Down selects first item from empty shell');
+	key('ArrowDown');assert(selected()===last.element,'Down skips insensitive item');
+	key('ArrowDown');assert(selected()===first.element,'menu selection wraps');
+	first.element.dispatchEvent(new PointerEvent('pointerleave'));assert(document.activeElement===focusMenu.element&&!selected(),'ordinary pointer leave deselects menu item');
+	key('ArrowUp');assert(selected()===last.element,'Up selects last item from empty shell');
+	const nested=new GtkMenu();const nestedFirst=new GtkMenuItem({label:'Nested'});nested.append(nestedFirst);last.setSubmenu(nested);
+	key('ArrowRight');assert(nested.getProperty('visible')&&document.activeElement===nestedFirst.element,'keyboard submenu opens and selects first item');
+	key('ArrowLeft');assert(!nested.getProperty('visible')&&document.activeElement===last.element,'submenu left restores parent item');
+	key('Escape');assert(!focusMenu.getProperty('visible')&&document.activeElement===prior.element&&!selected(),'Escape clears selection and restores previous focus');
+	focusMenu.destroy();prior.destroy();
+	}
 	assert(menu.getProperty('visible') && menu.element.isConnected, 'menu popup');
 	menuItem.element.click();
 	assert(activated && !menu.getProperty('visible'), 'menu activation and dismissal');

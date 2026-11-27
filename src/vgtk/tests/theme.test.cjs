@@ -104,3 +104,8 @@ test('GTK wildcard scrollbar spacing survives compilation into a process scope',
  assert.match(result.css,/\.g-scrolledwindow\.special[^{}]*\{--vgtk-scrolledwindow-scrollbar-spacing:7px/);
  assert.ok(!result.unsupported.includes('-GtkScrolledWindow-scrollbar-spacing'));
 });
+
+
+test('menu item prelight follows menu shell selection',()=>{
+ assert.equal(translateSelector('menu menuitem:hover > label'),'.g-menu .g-menuitem:is(:hover:not(:where(.g-menu > .g-menuitem)),[data-vgtk-menu-selected]) > .g-label');
+});
