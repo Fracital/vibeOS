@@ -40,6 +40,25 @@ async function browser(){
  return {p:{eval:f.evaluate,goto:async url=>{await f.send('browsingContext.navigate',{context:f.context,url,wait:'complete'});await f.focusContent();await setViewport();},click:async(x,y)=>{await f.move(x,y);await f.press();await f.release();},screenshot:async()=>Buffer.from((await f.send('browsingContext.captureScreenshot',{context:f.context,origin:'viewport'})).data,'base64')},close:f.stop};
 }
 async function poll(label,fn,ms=45000){let last;const end=Date.now()+ms;do{try{last=await fn();if(last)return last;}catch(e){last=String(e);}await pause(150);}while(Date.now()<end);throw Error(label+': '+q(last));}
+// This function runs in the browser realm and is serialized by the harness.
+async function notifydPaintState(hashes=false) {
+ const c=document.querySelector('[data-native-port="notifyd-config"]');
+ if(!c)return null;
+ const rect=e=>{const r=e.getBoundingClientRect(),o=c.getBoundingClientRect();return [r.x-o.x,r.y-o.y,r.width,r.height]};
+ const css=e=>{const s=getComputedStyle(e);return Object.fromEntries(['backgroundColor','backgroundImage','borderTopColor','borderRadius','boxShadow','color','opacity','transform','objectPosition','visibility','clipPath'].map(k=>[k,s[k]]))};
+ const digest=async bytes=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),v=>v.toString(16).padStart(2,'0')).join('');
+ const images=await Promise.all([...c.querySelectorAll('#help_btn img,#close_btn img')].map(async i=>{
+  const sibling=i.nextElementSibling;
+  let sourceHash=null,overlayHash=null;
+  if(hashes&&i.currentSrc){try{sourceHash=await digest(await(await fetch(i.currentSrc)).arrayBuffer());}catch{}}
+  if(hashes&&sibling instanceof HTMLCanvasElement){try{overlayHash=await digest(sibling.getContext('2d').getImageData(0,0,sibling.width,sibling.height).data);}catch{}}
+  return {id:i.closest('button')?.id,icon:i.dataset.iconName,visible:!!i.getClientRects().length,rect:rect(i),natural:[i.naturalWidth,i.naturalHeight],complete:i.complete,source:!!i.currentSrc,forceSize:i.dataset.vgtkForceSize??null,pixbuf:i.dataset.vgtkPixbufPainted??null,css:css(i),parentCss:css(i.parentElement),overlay:sibling instanceof HTMLCanvasElement?rect(sibling):null,sourceHash,overlayHash};
+ }));
+ const switches=[...c.querySelectorAll('.g-switch')].filter(e=>e.getClientRects().length).map(e=>({id:e.id,checked:e.getAttribute('aria-checked'),rect:rect(e),css:css(e),slider:rect(e.querySelector('.g-slider')),sliderCss:css(e.querySelector('.g-slider'))}));
+ const animations=c.getAnimations({subtree:true}).filter(a=>a.playState==='running'||a.pending).map(a=>({kind:a.constructor.name,property:a.transitionProperty??null,duration:a.effect?.getTiming().duration}));
+ return {images,switches,animations};
+}
+
 const pics={};
 if(process.env.TEXT_REUSE_REF==='1'||process.env.TEXT_REUSE_JS==='1'||process.env.TEXT_REUSE_WASM==='1'){
  const old=JSON.parse(readFileSync(resolve(out,cell+'.json')));
@@ -134,6 +153,25 @@ for(const mode of (process.env.TEXT_MODES??'reference,js,wasm').split(',')){
     console.log(cell,mode,app,'found',q(state.client));assert.equal(state.wasm,!native);
     if(state.backing)assert.deepEqual(state.backing,[Math.round(state.client.width*scale),Math.round(state.client.height*scale)]);
     await p.click(state.frame.x+state.frame.width/2,state.frame.y+15);await pause(800);
+    if(native&&app==='notifyd-config'){
+     const snap=hashes=>p.eval('('+notifydPaintState.toString()+')('+String(hashes)+')');
+     const early=await p.screenshot();
+     row.notifydEarly=await snap(true);
+     writeFileSync(resolve(out,cell+'-'+mode+'-notifyd-early-client.png'),encodePng(cropPng(early,state.client,scale)));
+     // The worker delivers the themed icon set after publishing settings.
+     // A stable blank image or incomplete scale/pixbuf request is not ready.
+     let key=null,consecutive=0;
+     row.notifydReady=await poll('Notifyd visible icons decoded and CSS settled',async()=>{
+      const v=await snap(false);
+      row.notifydLast=v;
+      if(!v||v.images.length!==2||v.images.some(i=>!i.visible||!i.source||!i.complete||!i.natural[0]||!i.natural[1]||i.forceSize==='pending')||v.animations.length){key=null;consecutive=0;return null;}
+      const k=q(v);consecutive=k===key?consecutive+1:1;key=k;
+      return consecutive>=3?v:null;
+     },120000);
+     row.notifydReady=await snap(true);
+     console.log(cell,mode,'notifyd assets',q(row.notifydReady.images.map(i=>({id:i.id,icon:i.icon,forceSize:i.forceSize,pixbuf:i.pixbuf,sourceHash:i.sourceHash,overlayHash:i.overlayHash}))));
+     record();
+    }
     let shot,last=null,stable=false;
     for(let i=0;i<10;i++){
      state=await p.eval(find);shot=await p.screenshot();
@@ -144,6 +182,7 @@ for(const mode of (process.env.TEXT_MODES??'reference,js,wasm').split(',')){
     assert.deepEqual([shot.readUInt32BE(16),shot.readUInt32BE(20)],[width*scale,height*scale]);
     const client=cropPng(shot,state.client,scale),frame=cropPng(shot,state.frame,scale);
     Object.assign(row,{state,stable});
+    if(native&&app==='notifyd-config')row.notifydAfter=await p.eval('('+notifydPaintState.toString()+')(true)');
     if(native&&app==='thunar'){
      row.homeAfter=await homeState();
      const count=row.homeAfter.filter(e=>e.type==='dir').length;

@@ -1314,3 +1314,38 @@ unmasked residuals remain owner diagnostics, not a matched-data
 frozen parity claim. The backend gate is exact 4/4. Provenance, actual
 directory inventories, pixel hashes, natural mismatch and failed
 readiness diagnostic: thunar-backend-evidence.json.
+
+### Backend follow-up 2: Notifyd icon and CSS completion (2026-11-27)
+
+Same protected cd51b2a8 / 6c273dc74655011a, fresh JS/WASM native
+sessions at 1280x800, reused independent frozen references. No production
+change. C1 original 24-pixel difference is on the right edge of the
+gauge_ignores_dnd and do_fadeout switches: the shared GtkSwitch CSS
+slider, not Pango. Early snapshot shows eight running 200ms border-color
+transitions, checked slider border rgb(191,184,177) before completion
+and rgb(21,83,158) after. Settled JS differs from old JS exactly 24
+pixels at [698,173,710,312), matches old WASM exactly. F1 original 368
+pixels at [21,573,675,589) are Help/Close icons: config.worker.ts
+publishes settings before its async themed icon set; GtkImage then
+decodes/scales/composites. Early JS images have no source/natural
+dimensions; final sources 16x16, both force-size ready, matching
+source hashes and symbolic Close overlay hash. Settled JS differs from
+old JS exactly 368 pixels, matches old WASM exactly. No text or icon
+raster algorithm defect established. Require both actual button image
+sources loaded, no pending force-size work, no active CSS transitions,
+three consecutive identical widget-state probes, then original strict
+whole-frame settle gate. Record early/ready/after computed state, image
+bytes/overlay hashes, raw screenshots. All eight final captures stable;
+both backends have 12 transparent + 8 solid Cairo text labels, no fallback.
+
+| Cell | Frozen/JS client/frame | Frozen/WASM client/frame | WASM/JS client/frame |
+| --- | ---: | ---: | ---: |
+| C1 | 41359/42819 | 41359/42819 | 0/0 |
+| C2 | 150828/156668 | 150828/156668 | 0/0 |
+| F1 | 18584/18584 | 18584/18584 | 0/0 |
+| F2 | 69545/69545 | 69545/69545 | 0/0 |
+
+No masking, synthetic CSS freeze, animation disabling or asset replacement.
+Full client/frame backend equivalence 4/4; shared frozen residuals remain
+owner-owned. notifyd-backend-evidence.json and private
+.parity/text-backend-residuals/notifyd retain all evidence.
