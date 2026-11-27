@@ -19,6 +19,81 @@ a C arithmetic oracle is evidence of full session parity.
 - Not done (in scope): 917
 - Not done (excluded by build/plan): 67
 
+## Default-off production monitor initialization regression (2026-11-27)
+
+Production report on `3e9b0827`: plain URL, Chromium 1024x768 DPR 1,
+Home/File System/Trash absent, empty sessionStorage and IndexedDB, with the
+reported localStorage state. The same failure reproduces on the retained
+deployed-equivalent local `5c86bafb` build. A fresh profile also fails at that
+size. On `3e9b0827`, all reported keys, xfconf alone, all keys except xfconf,
+and no keys produce the same legacy fallback. At 1023x768, 1025x768,
+1024x767 and 800x600 the complete stored profile starts the native desktop.
+For unspecified values of sites, commands and shortcuts, the reproducer seeds
+empty JSON objects. No settings reset is needed.
+
+Cause: GTK 3.24.53 (`f90db0289333c52b86b08060d6c5ee49742adb28`)
+`gdk/broadway/gdkscreen-broadway.c:43-44,101-106`. The initial GdkScreen
+dimensions are 1024x768, but its newly allocated GdkMonitor has zero geometry.
+The first resize message at exactly the default dimensions returns before
+gdk_monitor_set_size(), leaving xfdesktop with a 1x1 canvas and a backdrop
+width assertion. The native takeover gate in `src/dom/desktop.ts` then times
+out and exposes the HTML fallback, which does not draw those special icons.
+The xfconf defaults path is not at fault.
+
+Fix: pin `gtk-3.24.53-broadway-initialize-monitor.patch` in
+`wasm/xfce/build-gtk3-broadway.sh`. Only skip an equal-size notification when
+the monitor geometry also matches; use the existing GDK setters and signals.
+Focused browser regression: `tooling/smoke-xfdesktop-screen-init.mjs`,
+seeds the reported values before navigation, checks the pre-boot storage,
+asserts native takeover and desktop/panel geometry, and captures raw RGBA
+and the displayed desktop. It exercises the default WASM application path,
+not the experimental TS xfdesktop.
+
+Rebuild provenance: the pinned unpatched GDK object was independently
+recompiled and matched its original SHA-256. Exactly 57 of 58 archive members
+are unchanged. The retained gtk-shell link recipe was reconstructed in a
+private directory, using verified release runtime objects and a verified
+461-file panel source copy. The original release's generated panel revision
+`d7e4d38` was read from its WASM data, rather than using the enclosing Git
+checkout revision. The unpatched relink reproduced both deployed factory
+files byte for byte. SHA-256:
+
+- Unpatched screen object: `1a3ed2a69dcccd37a064921618db424b980a27de48fc5815e0d181f52f0eea69`
+- Patched screen object: `d66f1b39c5ace6f39cec8f14be8747ffb98c500a51b29cb6ee424563cb7e6cc8`
+- Unpatched gtk-shell.wasm (16,803,590 bytes): `e8b93b36f07067c7aa5d6d9134d2996ef8d8567d57260a1db11e3a0a0522f2da`
+- Patched gtk-shell.wasm (16,803,656 bytes): `43f4587a9545ab3ae23522d7f5b6e01678016c36c23cff806ab69d69c117d2c8`
+- gtk-shell.js (unchanged, 325,540 bytes): `81304c99105926eccce3b06cbfc8eeb0b48bb03b67eb2af57b9f73c1c9e40545`
+
+The private protected 3e9 site was cloned and only gtk-shell.wasm replaced;
+manifest and content address were regenerated, leak gate passed. This is a
+targeted factory validation, not a complete rebuild of all GTK factories.
+Screen-init gates: 20/20 passed. Chromium and headed Firefox at 1024x768,
+fresh and complete stored profile, each map a 1024x768 desktop, 1024x27 top
+panel and 306x49 dock. Both seeded screenshots visibly contain Home, File
+System and Trash. All four raw desktop RGBA hashes are
+`c76eb1594fcc99334bf03ae5fb39bd2a1803550395594ce1e7e599d33a7cf813`.
+Eight before/after neighboring viewport pairs (the four sizes above, both
+browsers) are exact, with zero differing raw RGBA bytes and identical
+desktop/panel geometry.
+
+Default-off desktop gate against frozen ref-aefc3ef: C1/C2/F1/F2 all exact
+(4/4), no masks or tolerance. The raw backing-canvas SHA-256 is
+`a0ed3859c3497ce893da4db3b93a0ae3d696f3e12f2818545efc1379dfc1f27c`
+at 1280x800 and
+`0ab2eb5c242e6122a92e4cc4c5ecff55c53cae7c79db8747514b843c20762eda`
+at 2560x1600, in both browsers. This is the existing release desktop
+RGBA gate, not a claim about experimental TS port parity.
+
+Additional notification gates: 2/2 JS daemon startup, guest D-Bus
+notification, visible popup and history; 2/2 default-off WASM daemon restart
+and notification at 1024x768, both browsers. The WASM popup settles at
+(851,16,157,62), wholly within the viewport. Protected-build leak gate passed.
+All verification runs used private local sites and a private headed Firefox
+Xvfb. The production site and frozen reference were not modified.
+
+No production writes, no push. Evidence: `.parity/stored-profile/`,
+including control/fixed screenshots, exact archive and link proofs.
+
 ## Real-session gates
 
 | Gate | Status |

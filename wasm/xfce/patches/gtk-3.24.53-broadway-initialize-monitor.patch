@@ -1,0 +1,29 @@
+--- a/gdk/broadway/gdkscreen-broadway.c
++++ b/gdk/broadway/gdkscreen-broadway.c
+@@ -92,6 +92,7 @@
+ {
+   GdkBroadwayScreen *broadway_screen = GDK_BROADWAY_SCREEN (screen);
+   GdkMonitor *monitor;
++  GdkRectangle geometry;
+   gint width, height;
+   GList *toplevels, *l;
+
+@@ -101,11 +102,15 @@
+   broadway_screen->width   = msg->width;
+   broadway_screen->height  = msg->height;
+
++  monitor = GDK_BROADWAY_DISPLAY (broadway_screen->display)->monitor;
++  gdk_monitor_get_geometry (monitor, &geometry);
++
++  /* The screen defaults to 1024x768, but the monitor starts at 0x0.
++   * An equal-size first notification must initialize the monitor too. */
+   if (width == gdk_screen_get_width (screen) &&
+-      height == gdk_screen_get_height (screen))
++      height == gdk_screen_get_height (screen) &&
++      geometry.width == msg->width && geometry.height == msg->height)
+     return;
+-
+-  monitor = GDK_BROADWAY_DISPLAY (broadway_screen->display)->monitor;
+
+   gdk_monitor_set_size (monitor, msg->width, msg->height);
+   gdk_monitor_set_physical_size (monitor, msg->width * 25.4 / 96, msg->height * 25.4 / 96);
