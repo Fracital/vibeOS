@@ -17,6 +17,8 @@ export class GtkImage extends GtkWidget {
 	private readonly scaleChanged=()=>{this.watchScale();this.forceSize();};
 	private intrinsicCssSize?:string;
 	private sourceSize?:{width:number;height:number};
+	private boxCrossFill?:'width'|'height';
+	private boxCrossOwned?:'width'|'height';
 	private readonly allocationObserver:ResizeObserver;
 	constructor(properties: WidgetProperties = {}) {
 		super({ 'pixel-size': -1, 'force-size':true, ...properties, 'icon-name':typeof properties['icon-name']==='string'?properties['icon-name']:'', src:typeof properties.src==='string'?properties.src:'' }, 'image', 'img');
@@ -102,6 +104,24 @@ export class GtkImage extends GtkWidget {
 			this.place();paintScaledGtkImage(this.image,scaled,symbolic);this.image.dataset.vgtkForceSize='ready';
 		})().catch(()=>{if(generation===this.generation)this.image.dataset.vgtkForceSize='fallback';});
 	}
+	// GtkBox supplies the cross-axis allocation, whereas pixel-size is
+	// only GtkImage's intrinsic requisition/paint size. Keep explicit
+	// externally allocated dimensions, and let a loaded replaced element
+	// stretch on the cross axis without scaling its object-fit:none image.
+	setBoxCrossFill(axis?:'width'|'height'):void{
+		if(this.boxCrossFill!==axis){this.restoreBoxCrossFill();this.boxCrossFill=axis;}
+		this.syncBoxCrossFill();
+	}
+	private restoreBoxCrossFill():void{
+		const axis=this.boxCrossOwned;
+		if(axis&&this.image.style[axis]==='auto')this.image.style[axis]=this.intrinsicCssSize??'';
+		this.boxCrossOwned=undefined;
+	}
+	private syncBoxCrossFill():void{
+		const axis=this.boxCrossFill;
+		if(!axis||!this.sourceSize){this.restoreBoxCrossFill();return;}
+		if(this.image.style[axis]===(this.intrinsicCssSize??'')){this.image.style[axis]='auto';this.boxCrossOwned=axis;}
+	}
 	private updateDensity():void{
 		const size=this.getProperty<number>('pixel-size'),source=this.sourceSize;
 		const density=this.naturalSurface()?.scale??(size>0&&source?Math.max(source.width,source.height)/size:1);
@@ -111,6 +131,7 @@ export class GtkImage extends GtkWidget {
 		const sizes=candidate&&source?`${source.width/density}px`:'';
 		if(this.image.sizes!==sizes)this.image.sizes=sizes;
 		if(this.image.srcset!==candidate)this.image.srcset=candidate;
+		this.syncBoxCrossFill();
 	}
 	private place():void{
 		if(!this.image.isConnected)return;

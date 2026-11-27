@@ -16,6 +16,7 @@ export class GtkButton extends GtkBin {
 	private imageLayoutStyle?:{display:string;alignItems:string;justifyContent:string};
 	private readonly imageThemeChanged=()=>this.updateImageVisibility();
 	private readonly integerAlignment:IntegerAlignment;
+	private customBoxDisplay?:string;
 	constructor(properties: WidgetProperties = {}, node = 'button') {
 		super({ label: '', relief: 'normal', image:undefined, 'image-position':'left', 'always-show-image':false, ...properties }, node, 'button');
 		this.integerAlignment=new IntegerAlignment(this.element);
@@ -110,9 +111,19 @@ export class GtkButton extends GtkBin {
 			this.element.classList.remove('text-button');
 		}
 		super.add(child);
-		this.integerAlignment.set(child.element,true,true);
+		if(child instanceof GtkBox){
+			// gtk_button_allocate passes the full gadget content allocation
+			// to a custom child. A native HTML button otherwise centers its
+			// anonymous content box at a fractional CSS position.
+			this.customBoxDisplay=this.element.style.display;
+			this.element.style.display='inline-grid';
+			this.integerAlignment.set(child.element,child.getProperty('halign')==='center',child.getProperty('valign')==='center');
+		}else this.integerAlignment.set(child.element,true,true);
 	}
-	override remove(child:GtkWidget):void{this.integerAlignment.remove(child.element);super.remove(child);}
+	override remove(child:GtkWidget):void{
+		if(child===this.getChild()&&this.customBoxDisplay!==undefined){this.element.style.display=this.customBoxDisplay;this.customBoxDisplay=undefined;}
+		this.integerAlignment.remove(child.element);super.remove(child);
+	}
 	override dispose():void{this.stopImageWatch();this.integerAlignment.dispose();super.dispose();}
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);

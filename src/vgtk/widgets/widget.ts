@@ -36,7 +36,7 @@ function installStructureStyles(document: Document): void {
 		.g-scrolledwindow:has(> .g-treeview) { display: flex; flex-direction: column; align-items: stretch; }
 		.g-scrolledwindow > .g-treeview { flex: 1 0 auto; align-self: stretch; }
 		:where(.g-treeview th) { --vgtk-css-min-height: 0px; }
-		:where(.g-iconview,.g-iconview > .g-cell) { outline: none; }
+			:where(.g-treeview,.g-iconview,.g-iconview > .g-cell) { outline: none; }
 		:where(.g-paned > .g-separator) { min-width: 1px; min-height: 1px; }
 		:where([data-vgtk-toolitem-child],[data-vgtk-gadget-child]) {
 			--vgtk-css-margin-top: 0px; --vgtk-css-margin-right: 0px;
