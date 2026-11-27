@@ -574,3 +574,57 @@ resize to actual 78x27 and child SIGWINCH in C1/F1, but Ctrl+C
 following undersize resize sometimes stalls despite child SIGINT.
 A second, app-owned issue is isolated below. Both candidate 1024x768
 runs failed native desktop boot before btop, not btop test results.
+
+### WASM signal-dispatch fix (4b9f3378)
+
+On the default-foreground candidate c1d5ff23, actual dock C1/F1
+reproduced a second stall: q and resize work, but a burst of SIGWINCH
+while the grid stays undersized can leave btop waiting after SIGINT.
+The upstream SIGWINCH handler calls term_resize (btop.cpp:285), which
+can take the resize lock and enter the indefinite undersize input loop
+(:142-188). The session's WASM dispatcher runs handlers serially on
+one signal thread (vibeos-proc.c:371-387). Do not block that thread.
+WASM-only btop handlers now set the existing atomic resize/quit flags
+and return; the main thread checks quit inside the undersize loop and
+owns term_resize and cleanup. Native upstream behavior stays intact.
+This addresses the schedule-dependent app-owned stall, not the legacy
+route or incorrect initial allocation.
+
+Rebuilt with current merged master C runtime source and pinned btop
+1.4.5. WebAssembly.validate passed. Raw artifacts: btop.wasm 2423563
+bytes SHA256 3e8b69d1def55274121a512524e0ea6c83f5345e95b00f0233f88e767595d66b;
+btop.js 258925 bytes SHA256 c72e417149fe4d3ee116f925b610160cf4b17357acd7e995138e59b1d1ba0244.
+Build output and hashes completed; outer helper returned status 1
+without a fatal compile/link error in its log. Browser execution
+validates the resulting binary. Test-only private copy of c1d5ff23
+candidate, replacing btop JS/WASM in versioned/native session dirs;
+manifest not restaged, so not a deployable site. Owner candidate and
+production trees untouched. New artifact must go through release stage.
+
+Added direct 77x24 -> 78x27 -> 77x27 -> 78x27 burst then actual
+Ctrl+C, checking the fresh warning and clean exit/EOF/restore. Old
+binary happens to pass this direct timing; real dock candidate C1/F1
+is the failing control. New C1/F1 direct suites pass all steps, with
+no browser errors. Combined private candidate C1/F1 at 800x600:
+actual initial 77x24, q clean, shell reusable, maximize to 78x27
+both PTYs, fresh warning, child SIGWINCH, child SIGINT, exit 0/no
+SIGTERM and alternate-screen restore, shell reusable. At 1280x800:
+actual initial 79x24 warning, q clean, maximize fresh btop to full
+126x37 UI, Ctrl+C clean and shell reusable in C1/F1. Both native
+shell boot failures at 1024x768 belong to the earlier candidate
+control, before btop was started. No pixel-equivalence claim for btop
+because original frozen ref contains no btop scene. Strict 80x24
+initial UI gate remains blocked on terminal actual geometry.
+
+Final corrected matrix: C1/C2/F1/F2 direct PTY suites PASS,
+including burst SIGWINCH then SIGINT; no browser errors. Real dock
+800x600 constrained control PASS in all four cells. All four traces
+show both btop children exit code 0/signal 0, without SIGTERM/SIGKILL;
+actual SIGWINCH and SIGINT, restore and shell reuse verified. C1/F1
+1280x800 control PASS (full UI after maximize). Added explicit normal
+exit/no forced termination assertions in dock gate, executed in C2/F2;
+C1/F1 saved traces independently verified against same assertions.
+All evidence: .parity/live-3e9b0827/results/fixed-*. No production
+push/deploy. The strict default UI gate remains red until the terminal
+owner resolves real 77/79-column allocation or explicitly coordinates
+an alternative release policy. The 80x24 upstream minimum remains.

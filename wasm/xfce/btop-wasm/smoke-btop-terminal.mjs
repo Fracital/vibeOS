@@ -54,6 +54,7 @@ const plain=s=>s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g,'');
 const inner=s=>{const p=proc(s);return p&&s.ptys.find(t=>t.index!==outerIndex&&t.fg===p.pgid);};
 const sameGrid=(a,b)=>a&&b&&a.rows===b.rows&&a.cols===b.cols;
 const cleanPrompt=async offset=>{const s=await prompt(offset);return s&&delta(s,offset).includes('\x1b[?1049l')&&s.ptys.length===1&&s;};
+const cleanExit=(s,pid)=>pid&&s?.events?.some(e=>e.kind==='exit'&&e.pid===pid&&e.code===0&&e.signal===0)&&!s.events.some(e=>e.kind==='signal'&&e.pid===pid&&[9,15].includes(e.signal));
 const rawOk=p=>p&&!(p.termios.lflag&0o13); // outer byte channel: no ISIG/ICANON/ECHO
 const foregroundOk=p=>p&&!(p.termios.lflag&0o12)&&(p.termios.lflag&1); // inner ISIG remains
 
@@ -116,6 +117,7 @@ try{
   await key('q');
   let exited=await check('q returns foreground and restores screen',()=>cleanPrompt(offset),8000);
   const afterQ=await record('after-q');
+  if(exited&&!cleanExit(afterQ,proc(started)?.pid))fail('q exits normally','missing status 0 or forced termination');
   // Preserve the same stuck job for the resize/SIGINT diagnostics if q fails.
   if(exited){
    await type('echo qok');
@@ -144,6 +146,7 @@ try{
   const interrupted=await check('Ctrl+C interrupts and restores screen',()=>cleanPrompt(offset),8000);
   const afterC=await record('after-ctrl-c');
   if(interruptPid&&!afterC.events.some(e=>e.kind==='signal'&&e.pid===interruptPid&&e.signal===2&&e.t>=interruptTime))fail('SIGINT reaches btop','no child SIGINT event after Ctrl+C');
+  if(interrupted&&!cleanExit(afterC,interruptPid))fail('Ctrl+C exits normally','missing status 0 or forced termination');
   if(!interrupted&&delta(afterC,offset).endsWith('$ '))console.log('DIAGNOSTIC prompt emitted without alternate-screen restoration');
   if(interrupted){
    await type('echo cintok');
