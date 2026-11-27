@@ -549,3 +549,200 @@
  		static bool previously_known = true, previously_swap = true, previously_disk = true;
  		if (!mem_known || previously_known != mem_known || previously_swap != swap_known || previously_disk != disk_known) redraw = true;
  		previously_known = mem_known;
+--- a/src/linux/btop_collect.cpp
++++ b/src/linux/btop_collect.cpp
+@@ -38,0 +39,2 @@
++#include "vibeos-btop-net.hpp"
++#include "vibeos-btop-counters.hpp"
+@@ -39,0 +42,5 @@
++static bool guest_counter_scope() {
++    return VibeosCounters::guest_scope([](const char* path, const char* field) {
++        return vibeos_proc_available(path, field) == 1;
++    });
++}
+@@ -284 +291,5 @@
+-		pageSize = sysconf(_SC_PAGE_SIZE);
++		#ifdef __EMSCRIPTEN__
++        // Kernel stat/statm RSS units are WebAssembly linear-memory pages.
++        pageSize = VibeosCounters::wasm_page_bytes;
++#else
++        pageSize = sysconf(_SC_PAGE_SIZE);
+@@ -290 +301,5 @@
+-		clkTck = sysconf(_SC_CLK_TCK);
++		#endif
++#ifdef __EMSCRIPTEN__
++        clkTck = VibeosCounters::user_hz;
++#else
++        clkTck = sysconf(_SC_CLK_TCK);
+@@ -295,0 +311,2 @@
++		#endif
++
+@@ -304,0 +322,4 @@
++#ifdef __EMSCRIPTEN__
++            if (guest_counter_scope() &&
++                field != "total" && vibeos_proc_available("/proc/stat", field.c_str()) != 1) continue;
++#endif
+@@ -942,0 +964,3 @@
++#ifdef __EMSCRIPTEN__
++            cpu.load_avg.fill(std::numeric_limits<double>::quiet_NaN());
++#endif
+@@ -1008 +1032,7 @@
+-						const long long calc_idles = max(1ll, idles - cpu_old.at("idles"));
++						const long long calc_idles = max(
++#ifdef __EMSCRIPTEN__
++                            guest_counter_scope() ? 0ll : 1ll,
++#else
++                            1ll,
++#endif
++                            idles - cpu_old.at("idles"));
+@@ -2485,0 +2516,28 @@
++#ifdef __EMSCRIPTEN__
++		// The browser session exposes actual guest interfaces through
++		// procfs/sysfs, not host rtnetlink. Retry a newly available
++		// provider even if the legacy getifaddrs attempts failed.
++		const auto available = [](const fs::path& path) {
++			return vibeos_proc_available(path.c_str(), nullptr) == 1;
++		};
++		const bool guest_net = available("/sys/class/net");
++		std::unordered_map<string, array<uint64_t, 2>> guest_bytes;
++		if (not no_update and (errors < 3 || guest_net)) {
++			if (guest_net) {
++				interfaces.clear();
++				for (const auto& iface : VibeosNet::collect("/sys/class/net", available)) {
++					interfaces.push_back(iface.name);
++					guest_bytes.emplace(iface.name, array<uint64_t, 2>{iface.rx, iface.tx});
++					const auto& name = iface.name;
++					net[name].connected = iface.connected;
++					net[name].ipv4 = iface.address;
++					net[name].ipv6.clear();
++				}
++				if (interfaces.empty()) {
++					net.clear();
++					selected_iface.clear();
++					redraw = true;
++					return empty_net;
++				}
++			} else {
++#else
+@@ -2486,0 +2545 @@
++#endif
+@@ -2544,0 +2604,3 @@
++#ifdef __EMSCRIPTEN__
++			}
++#endif
+@@ -2548 +2610,5 @@
+-				if (netif.ipv4.empty() and netif.ipv6.empty())
++				if (netif.ipv4.empty() and netif.ipv6.empty()
++#ifdef __EMSCRIPTEN__
++					&& !guest_net
++#endif
++				)
+@@ -2556,0 +2623,4 @@
++#ifdef __EMSCRIPTEN__
++					if (guest_net) val = guest_bytes.at(iface)[dir == "download" ? 0 : 1];
++					else {
++#endif
+@@ -2559,0 +2630,3 @@
++#ifdef __EMSCRIPTEN__
++					}
++#endif
+@@ -2729 +2802,5 @@
+-		if (not detailed.skip_smaps and fs::exists(pid_path / "smaps")) {
++		if (not detailed.skip_smaps and fs::exists(pid_path / "smaps")
++#ifdef __EMSCRIPTEN__
++            && !guest_counter_scope()
++#endif
++        ) {
+@@ -3008,2 +3085,5 @@
+-								if (cmp_greater(short_str.size(), totalMem_len))
+-									new_proc.mem = totalMem;
++								#ifdef __EMSCRIPTEN__
++                                new_proc.mem = VibeosCounters::heap_bytes(stoull(short_str));
++#else
++                                if (cmp_greater(short_str.size(), totalMem_len))
++                                    new_proc.mem = totalMem;
+@@ -3011,0 +3092 @@
++#endif
+@@ -3030 +3111,6 @@
+-				if (new_proc.mem >= totalMem) {
++				#ifdef __EMSCRIPTEN__
++            // No physical RSS fallback or clamping to an unrelated total.
++            if (!guest_counter_scope() && new_proc.mem >= totalMem) {
++#else
++            if (new_proc.mem >= totalMem) {
++#endif
+--- a/src/btop_draw.cpp
++++ b/src/btop_draw.cpp
+@@ -57,0 +58 @@
++#include "vibeos-btop-counters.hpp"
+@@ -73 +74,4 @@
+-		return measured_all("/proc/stat", {"user", "nice", "system", "idle", "iowait", "irq", "softirq", "steal"});
++		#ifdef __EMSCRIPTEN__
++        if (VibeosCounters::guest_scope(measured)) return VibeosCounters::cpu(measured);
++#endif
++        return measured_all("/proc/stat", {"user", "nice", "system", "idle", "iowait", "irq", "softirq", "steal"});
+@@ -77,0 +82,6 @@
++    bool memory_field_measured(const string& name) {
++        if (name == "free") return measured("/proc/meminfo", "MemFree");
++        if (name == "available") return measured("/proc/meminfo", "MemAvailable");
++        if (name == "cached") return measured("/proc/meminfo", "Cached");
++        return measured_all("/proc/meminfo", {"MemTotal", "MemAvailable"});
++    }
+@@ -82,3 +92,6 @@
+-	bool physical_rss_measured(size_t pid) {
+-		// rss alone describes WASM heap pages on the current provider.
+-		return measured_all(proc_stat(pid), {"rss", "physical_rss"});
++	bool process_memory_measured(size_t pid) {
++#ifdef __EMSCRIPTEN__
++        return VibeosCounters::process_memory(measured, proc_stat(pid));
++#else
++        return true;
++#endif
+@@ -621 +634 @@
+-			or safeVal(cpu.core_percent, 0).empty()
++			or (cores_known and safeVal(cpu.core_percent, 0).empty())
+@@ -624 +637 @@
+-			or safeVal(cpu.core_percent, 0).empty()
++			or (cores_known and safeVal(cpu.core_percent, 0).empty())
+@@ -652 +665,5 @@
+-				out += Mv::to(b_y + 1, b_x + 1) + Theme::c("main_fg") + Fx::b + "CPU " + usage + Fx::ub;
++				out += Mv::to(b_y + 1, b_x + 1) + Theme::c("main_fg") + Fx::b + "CPU " + usage + Fx::ub
++#ifdef __EMSCRIPTEN__
++                    + (cpu_known && VibeosCounters::guest_scope(measured) ? " guest" : "")
++#endif
++                    ;
+@@ -655 +672 @@
+-					if (measured_all("/proc/loadavg", {"load1", "load5", "load15"})) {
++					if (measured_all("/proc/loadavg", {"load1", "load5", "load15"}) && rng::all_of(cpu.load_avg, [](double v) { return std::isfinite(v) && v >= 0; })) {
+@@ -953 +970 @@
+-			if (measured_all("/proc/loadavg", {"load1", "load5", "load15"})) {
++			if (measured_all("/proc/loadavg", {"load1", "load5", "load15"}) && rng::all_of(cpu.load_avg, [](double v) { return std::isfinite(v) && v >= 0; })) {
+@@ -1257 +1274,2 @@
+-			if (mem_known) for (const auto& name : mem_names) {
++			for (const auto& name : mem_names) {
++                if (!measured("/proc/meminfo", "MemTotal") || !memory_field_measured(name)) continue;
+@@ -1366,5 +1384,2 @@
+-			const bool field_known = name.starts_with("swap_") ? swap_known
+-				: name == "free" ? measured("/proc/meminfo", "MemFree")
+-				: name == "available" ? measured("/proc/meminfo", "MemAvailable")
+-				: name == "cached" ? measured("/proc/meminfo", "Cached") : mem_known;
+-			const bool percent_known = name.starts_with("swap_") ? swap_known : mem_known;
++			const bool field_known = name.starts_with("swap_") ? swap_known : memory_field_measured(name);
++			const bool percent_known = name.starts_with("swap_") ? swap_known : field_known && measured("/proc/meminfo", "MemTotal");
+@@ -1567,0 +1583,7 @@
++		// Guest byte counters are valid even without an exposed physical
++		// link-state or IP. Do not freeze measured graphs in that case.
++		const bool no_link_data = not net.connected
++#ifdef __EMSCRIPTEN__
++			&& !measured("/sys/class/net")
++#endif
++			;
+@@ -1569 +1591 @@
+-			out += Mv::to(y+1 + (dir == "upload" ? u_graph_height : 0), x + 1) + graphs.at(dir)(safeVal(net.bandwidth, dir), redraw or data_same or not net.connected)
++			out += Mv::to(y+1 + (dir == "upload" ? u_graph_height : 0), x + 1) + graphs.at(dir)(safeVal(net.bandwidth, dir), redraw or data_same or no_link_data)
+@@ -1884 +1906 @@
+-			const bool detail_mem_known = physical_rss_measured(detailed.entry.pid) && total_known;
++			const bool detail_mem_known = process_memory_measured(detailed.entry.pid) && total_known;
+@@ -1944 +1966 @@
+-			const bool row_mem_known = physical_rss_measured(p.pid) && (mem_bytes || total_known);
++			const bool row_mem_known = process_memory_measured(p.pid) && (mem_bytes || total_known);

@@ -835,3 +835,196 @@ audit.py SHA256
 50f9bfad7ebcb916f92f2e203986d8c3acde8442c1a558a30c1d0aeec7301628.
 Only status documentation changed; no new product binary, no staging,
 push or deployment. Provider handoff to np3 via lil xan.
+
+### Opt-in browser-measured counters: piece 1, loadavg link
+
+Coordinator handoff .handoff/kernel-browser-counters.md (2026-11-27):
+vida approved browser-measured guest counters behind kernel-counters=1,
+default OFF. np3 owns the provider, scheduler, memory and network.
+This is separate from composition 5; no default-on approval.
+
+The previous Emscripten weak getloadavg returned a constant 0.1
+(emscripten_libc_stubs.c:250-256). btop's existing Linux collector
+calls getloadavg at upstream btop_collect.cpp:937. Add a strong
+btop-only symbol in vibeos-btop-loadavg.c; the build links it into
+btop and no other program. Open the guest /proc/loadavg on every
+call. Coordinate standard five fields with np3:
+1/5/15-minute ASCII decimal loads, runnable/total, last PID.
+Parse the first three, cap the return count at three, preserve output
+on invalid/truncated/missing input; return -1 for unavailable file,
+never invent a value. Native upstream build is unchanged. Source
+offer now includes the new C source. Availability-aware rendering
+still hides missing load on the default-off provider.
+
+Focused C test:
+cc -std=c11 -O2 -Wall -Wextra -Werror \
+  wasm/xfce/btop-wasm/{vibeos-btop-loadavg.c,tests/loadavg.c} -lm -o TEST
+TEST passes valid decimal/count 3/1/2, real zero, zero count, twelve
+malformed/overlong records, invalid count/file, and real Linux
+/proc/loadavg. No test-only runtime override or fabricated provider.
+
+Clean private Emscripten build, using the retained composition-3
+canonical runtime objects, succeeded. llvm-nm reports strong T
+getloadavg, WebAssembly.validate true.
+btop.wasm 2425324 bytes SHA256
+c67027179f8e9c4c83344174ea98fc9f9b2721199e26a2cd3d930342e0cbbca5;
+raw btop.js 258925 bytes remains c72e4171 (same as 1bbf281d).
+Private composition-3 site copy from .parity/composition-4/base-dist
+(native e2643e998eb00513); replace only btop.wasm in native/session and
+versioned session (protected JS unchanged). Immutable manifest not
+restaged: test overlay only, not release candidate.
+Default-off direct btop PTY suites: C1/C2/F1/F2 12/12 each,
+all exits 0, no browser errors. Unknown standard counters remain
+N/A; menu, mouse, resize, q, SIGINT, undersize burst unchanged.
+Frozen desktop canvas RGBA comparison (same approved pty-root-rgba
+oracle, private ports, at 1280x800) C1/C2/F1/F2 0/0/0/0.
+C1/F1 hash a0ed3859c3497ce893da4db3b93a0ae3d696f3e12f2818545efc1379dfc1f27c;
+C2/F2 hash 0ab2eb5c242e6122a92e4cc4c5ecff55c53cae7c79db8747514b843c20762eda.
+This proves the desktop surface, not btop pixel parity (no btop in
+ref-aefc3ef) or the future provider switch. Evidence
+.parity/kernel-counters-btop/{build-loadavg.log,*-pty.log,*-rgba.log,www}.
+Actual flag-on collector/gate remains dependent on np3's measured
+provider and exact field contract. No push, deploy or staging.
+
+### Opt-in browser-measured counters: piece 3, dock gate
+
+BTOP_TEST_FLAGS='?kernel-counters=1', BTOP_VIEWPORT_WIDTH=1280,
+BTOP_VIEWPORT_HEIGHT=800 selects the real dock gate after maximize.
+DPR 1/2 and chromium/firefox are independent cells. The same frozen
+initial geometry and warning still apply. Counter gate is not enabled
+by default; the default-off dock lifecycle is unchanged.
+
+The gate records caller-scoped real provider files and availability,
+rejects missing files, checks aggregate CPU, meminfo and interface
+byte counters, and requires two fresh complete synchronized btop
+frames with numeric CPU/load/memory/network and btop PID MemB/Cpu%.
+The three rendered loads must match a bracketing guest /proc/loadavg
+sample. No synthetic procfs or app-launch override. The workload is a
+separate native BusyBox shell with bounded CPU-bound chunks and
+kill -0 on its own PID between chunks (real guest K_KILL syscall,
+not a host signal). Require positive workload Cpu%, increasing raw
+PID ticks and higher 1-minute load within 15 seconds; SIGSTOP the
+same PID at a syscall boundary, then require zero Cpu%, stable raw
+ticks and declining load within 20 seconds; remove only that PID.
+No injected measurements. PID comm is read from guest procfs.
+
+Focused frame/parser tests: 4/4, including real numeric zero,
+incomplete and stale frames, rejecting N/A, PID row isolation,
+malformed loadavg and stat. Syntax and diff checks pass.
+Old composition-3 overlay, default-off constrained dock C1/C2/F1/F2:
+4/4 pass, seven recorded lifecycle states each, no harness failures.
+Desktop canvas RGBA remains 0/0/0/0 as tested for piece 1.
+Old provider flag-on negative control C1/F1: both reach full btop
+UI, explicitly reject /proc/loadavg, /proc/net/dev, /sys/class/net
+(ENOENT 44). C1 exits 1; F1 harness records the expected rejection
+but xvfb-run cleanup returns 5. Neither is a positive flag-on pass.
+Initial native BusyBox /dev/null-boundary control timed out on legacy
+zero ticks in both engines. Revised kill -0 boundary control C1/F1:
+2/2, observed actual guest signal-0 event, R -> T, stable ticks while
+parked, dedicated PID removed. Legacy CPU ticks are still 0/0, as
+expected; this checks the workload lifecycle, not measured CPU.
+Evidence .parity/kernel-counters-btop/{*-off-dock,*-final-negative,
+*-busy-control2.json,*.log}. Positive measured-provider C1/C2/F1/F2
+remains BLOCKED pending np3 contract/site.
+
+Piece 2 remains on coordinator HOLD (04:43:38Z, mcp-20261127T044338-127195):
+private network collector draft and native C++ strict sysfs fixture
+pass, no btop WASM relink or speculative production collector changes.
+Fixture verifies true zero, uint64 max, two interfaces, optional
+address/operstate, unavailable and malformed counters. Await confirmed
+net interface names/state, availability keys and guest-scoped CPU,
+memory/RSS semantics. Private evidence in
+.parity/kernel-counters-btop/collector-draft. No default-on approval,
+no push, no deploy, no composition 5 changes.
+
+### Opt-in browser-measured counters: piece 2, collector ABI
+
+np3 contract relayed 2026-11-27 05:09Z, counter track base e07946c9.
+Coordinator GO mcp-20261127T050907-e163b0: 0.8G/5G/20min,
+private relink and browser matrices, serial, no push. The earlier
+collector HOLD is lifted. Guest measurement scope (not host Linux):
+
+- CPU aggregate requires only measured user/system/idle. User is elapsed
+  runnable guest Worker intervals, system is synchronous guest kernel
+  service, idle is virtual hardwareConcurrency capacity minus busy.
+  Nice only if attributed; iowait/irq/softirq/steal/guest/guest_nice
+  numeric Linux compatibility slots do not imply availability. No cpuN
+  physical affinity. Keep aggregate CPU label with "guest" suffix,
+  do not draw unmeasured per-core data or offer those graph fields.
+  Use actual idle delta (zero is legitimate). Default-off path unchanged.
+- /proc/PID/stat utime/stime use USER_HZ 100. MemB uses the measured
+  wasm_heap_pages field 24, explicitly 65536 bytes per page. Vsize
+  availability key wasm_heap_limit_bytes; no physical RSS or smaps
+  inference, no JS heap unless attributed. Do not clamp guest heap
+  bytes to a different memory total or substitute statm/smaps.
+- Scope is the provider /proc/stat kernel_counters availability marker
+  or the actual opt-in wisp0 registry directory; legacy heap pages and
+  existence of a load file alone cannot turn the renderer on.
+- Loadavg getloadavg from piece 1; render N/A if read fails (clear stale
+  samples to NaN) even if the provider had previously marked available.
+- Meminfo values/graphs are independently availability-aware; Used needs
+  measured Total and Available, cache stays N/A unless actually measured.
+- Linux collector's upstream getifaddrs route does not enumerate guest
+  relay interfaces. WASM provider path reads /sys/class/net registry,
+  strict uint64 rx/tx counters, actual operstate, no fabricated IP/MAC.
+  wisp0 is the virtual relay; valid zero rates are measurements, not
+  missing data. Native and legacy network paths unchanged.
+- New headers vibeos-btop-counters.hpp and vibeos-btop-net.hpp are included
+  in the source offer. Build can link the optional canonical
+  vibeos-cpu-live.o and --wrap=main,pthread_create when supplied by np3,
+  leaving legacy runtime-object builds unchanged. Final provider link
+  is contingent on the owner publishing the actual object set.
+
+Gate updated to require measured user/system/idle, unavailable CPU
+slots and no cpu0 availability, 5-field loadavg and field availability,
+measured PID utime/stime/heap pages/heap limit (physical_rss false),
+numeric /proc/net/dev and wisp0 byte/packet counters, actual up/down,
+and measured meminfo total/free/available. An unavailable cache must
+show explicit N/A, not invented 0. Two fresh synchronized frames must
+display guest CPU and match actual guest load and 64KiB MemB within
+display rounding, including workload MemB. Busy-loop positive/STOP
+requirements remain. Focused JS gate tests 7/7.
+
+Focused native C++ tests:
+c++ -std=c++20 -O2 -Wall -Wextra -Werror tests/counters.cpp -o TEST
+c++ -std=c++20 -O2 -Wall -Wextra -Werror tests/net.cpp -o TEST
+(run from wasm/xfce/btop-wasm). Both PASS: guest scope + legacy hidden
+heap, three aggregate fields, unmeasured PID, 64KiB scaling, overflow
+guard, strict sysfs unsigned values including 0/uint64 max, two
+interfaces, optional state/address, malformed/missing/denied counters.
+
+Clean private relinks with retained legacy canonical runtime objects:
+first provisional build 0232a80b, direct PTY C1/C2/F1/F2 12/12
+each, frozen desktop RGBA 0/0/0/0. Refined source artifact:
+btop.wasm 2454959 B
+6d2dcc229edb04e47caadea9ed0737c534a593682392b25a4035b01805160a75
+raw btop.js SHA256
+8651c340d80250bba70b5773e366f826014a51da27a45327aeeea0cfed72df89
+protected btop.js SHA256 (estrogen VM-classic, no fallback)
+83d5c3c9974d4c352443afb32dc6cc9ea9e0b627928bec5c847e8c6c01c96d33
+WASM.validate PASS. Both raw JS and WASM must be matched: ASM_CONSTS
+offsets changed. Old private composition-3 site copied from composition-4
+base-dist, only matching protected btop.js and btop.wasm replaced in
+fixed and versioned session paths; no production staging or mutation.
+The overlay retains the original manifest/version and is test-only,
+not a protected production release candidate.
+
+Refined source, final default-off C1/C2/F1/F2:
+- direct PTY 12/12 each, unknown CPU/RSS/memory remain N/A,
+  measured uptime, menu/mouse/resize/q/SIGINT and undersize burst PASS,
+  no browser errors;
+- real dock 800x600 lifecycle PASS 4/4, seven states each, no failures;
+- frozen desktop canvas 1280x800 RGBA 0/0/0/0, exact same hashes as
+  piece 1. No btop frozen pixel oracle (ref-aefc3ef has no btop).
+
+Evidence .parity/kernel-counters-btop/collector-final-summary.json,
+collector-final-artifacts.sha256, collector-final-www,
+collector-final-protected, *-collector-final-pty.log,
+*-collector-final-dock/report.json, *-rgba.log. Positive flag-on
+provider matrix remains BLOCKED: np3 has not published the completed
+measured provider site with instrumented canonical runtime and
+BusyBox factory. The preliminary held WASM probe is not a production
+provider and cannot prove btop's actual guest counters. Prepared a
+private protected overlay script for the held site, including fresh
+native version and immutable checks; not yet exercised on that site.
+No fake measurements, no release staging, default-on, push or deploy.
