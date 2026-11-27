@@ -76,6 +76,29 @@ reference bytes in all four cells, both client and frame. C1/C2/F1/F2:
 Evidence `.parity/comp6-regate/thunar-recount.json` and `recount-thunar.py`.
 The count split is complete; bottom grouping fix remains item 8b.
 
+### Item 8b: native client surface grouping
+
+On live comp6 scratch with item 7, group the client before the WM's
+outer clip using an identity filter; only the renderer-registered exact
+identity filter is admitted by backdrop painters. One approved platform
+seam at native root creation; no WM/grip or widget layout change.
+Protected build, immutable-address and leak gates pass; pixbuf units 4/4.
+Mousepad client AND frame RGBA 51/52/25/52 -> 0/0/0/0; lower left
+15/27/13/27 and lower right 36/25/12/25 both -> 0/0/0/0; no introduced
+pixels. Thunar client 335/1962/303/1964 -> 327/1953/297/1957;
+frame 700/3366/668/3396 -> 692/3357/662/3389. All changed Thunar
+pixels are in bottom corners; new bad pixels 0/1/0/2. Remaining corners
+include the different blue vs teal wallpaper through the clip and grip;
+not a claim of backdrop-independent Thunar equality.
+Notifyd client 32719/125879/9304/40797 -> 30225/115944/9034/40762;
+introduced pixels 5997/6100/2/1, net improvements in all cells but not
+an exact or regression-free widget gate. All eight named grid labels
+remain exact. Combos, switches, header, action controls and gridOther
+remain separately attributable paint regions, not text-label layout.
+Evidence: .parity/comp6-regate/item8b-recount.json, item8b-recount.py,
+item8b-text/, item8b-thunar/, item8b-group-build3.log. Tested candidate
+immutable manifest SHA256 61d40de8cb9da4fd00519647f43d8aa7e7311d7675f7be4c4e4ae0ce90cd795b.
+
 ## Implemented behavioral slices
 
 - Shared GObject signals/properties, containers and widget controls

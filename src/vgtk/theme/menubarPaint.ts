@@ -1,3 +1,4 @@
+import {identityClientFilter} from './pixbufPaint';
 // Cairo solid ARGB32 OVER for an unblurred inset line on a uniform
 // opaque menubar. The theme supplies the source alpha and CSS geometry.
 // Other shadows and nonuniform backdrops keep the original CSS path.
@@ -6,7 +7,7 @@ const installed=new WeakSet<Document>();
 function backdrop(node:HTMLElement):number[]|undefined{
 	for(let e:HTMLElement|null=node;e;e=e.parentElement){
 		const css=getComputedStyle(e);
-		if(css.backgroundImage!=='none'||css.opacity!=='1'||css.filter!=='none'||css.mixBlendMode!=='normal')return;
+		if(css.backgroundImage!=='none'||css.opacity!=='1'||!identityClientFilter(e,css)||css.mixBlendMode!=='normal')return;
 		const m=/^rgba?\((.*)\)$/.exec(css.backgroundColor);
 		if(!m)return;
 		const values=m[1].split(/[,\s/]+/).filter(Boolean).map(Number);

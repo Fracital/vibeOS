@@ -1,3 +1,4 @@
+import {identityClientFilter} from './pixbufPaint';
 // GTK gtkroundedbox.c: unit-arc cache, CSS corner radius clamping and
 // _gtk_rounded_box_path. Cairo's fixed paths and pixman remain shared
 // renderer-owned primitives. Browser canvas uploads already composited pixels.
@@ -52,7 +53,7 @@ export function roundedLabelPixels(width:number,height:number,scale:number,corne
  return out;
 }
 export function cssRoundedColor(css:string):Rgba|undefined{const m=/^rgba?\((.*)\)$/.exec(css);if(!m)return;const a=m[1].split(/[,\s/]+/).filter(Boolean).map(Number);if((a.length!==3&&a.length!==4)||a.some(x=>!Number.isFinite(x)))return;return [a[0]/255,a[1]/255,a[2]/255,a[3]??1];}
-export function roundedBackdrop(node:HTMLElement):Rgba|undefined{for(let e=node.parentElement;e;e=e.parentElement){const s=getComputedStyle(e);if(s.backgroundImage!=='none'||s.opacity!=='1'||s.filter!=='none'||s.mixBlendMode!=='normal')return;const c=cssRoundedColor(s.backgroundColor);if(!c||c[3]===0)continue;if(c[3]===1)return c;return;}}
+export function roundedBackdrop(node:HTMLElement):Rgba|undefined{for(let e=node.parentElement;e;e=e.parentElement){const s=getComputedStyle(e);if(s.backgroundImage!=='none'||s.opacity!=='1'||!identityClientFilter(e,s)||s.mixBlendMode!=='normal')return;const c=cssRoundedColor(s.backgroundColor);if(!c||c[3]===0)continue;if(c[3]===1)return c;return;}}
 const installed=new WeakSet<Document>();
 // Solid rounded empty labels are GTK CSS gadgets, not browser rounded boxes.
 // Only paint where the complete opaque backdrop is known; other cases keep CSS.

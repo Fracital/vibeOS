@@ -349,6 +349,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				const pid=cliPid??processIds.get(id);if(pid!==undefined)win.element.dataset.gtkPid=String(pid);
 				if(!win.element.dataset.windowId)throw Error('Native frame has no WM identity');
 				Object.assign(root.style,{width:'100%',height:'100%',overflow:'auto'});
+				createClientPaintProducer.groupNativeClientSurface(root);
 				resizeClient(win,options.width,options.height);bindClientRequests(win,root,()=>!!view.initialRequisition);
 				normalGeometry(view);
 				view.observer=new ResizeObserver(()=>normalGeometry(view));view.observer.observe(win.content);

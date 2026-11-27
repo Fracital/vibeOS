@@ -1,3 +1,5 @@
+import {groupNativeClientSurface} from './clientSurfaceGroup';
+import {identityClientFilter} from './pixbufPaint';
 // A conservative complete-client producer. The renderer contract lives in
 // clientPaintGroup.ts on the renderer branch; these inferred structural
 // records match CompleteClientPaintSnapshot without a second renderer.
@@ -14,8 +16,8 @@ const intersect=(a:Rect,b:Rect):Rect=>{
  return {x,y,width:Math.max(0,Math.min(a.x+a.width,b.x+b.width)-x),height:Math.max(0,Math.min(a.y+a.height,b.y+b.height)-y)};
 };
 const nonzero=(s:string)=>parseFloat(s)!==0;
-function unsupported(s:CSSStyleDeclaration):boolean{
- return s.opacity!=='1'||s.transform!=='none'||s.filter!=='none'||s.mixBlendMode!=='normal'||
+function unsupported(node:HTMLElement,s:CSSStyleDeclaration):boolean{
+ return s.opacity!=='1'||s.transform!=='none'||!identityClientFilter(node,s)||s.mixBlendMode!=='normal'||
  s.backgroundImage!=='none'||s.boxShadow!=='none'||s.textShadow!=='none'||s.clipPath!=='none'||
  s.getPropertyValue('mask-image')!=='none'&&!!s.getPropertyValue('mask-image')||
  s.getPropertyValue('backdrop-filter')!=='none'&&!!s.getPropertyValue('backdrop-filter')||
@@ -41,7 +43,7 @@ export function snapshotClientPaint(root:HTMLElement){
  const visit=(node:HTMLElement,clip:Rect,paintedText=false):boolean=>{
   const s=getComputedStyle(node);
   if(s.display==='none'||s.visibility==='hidden'||s.visibility==='collapse')return true;
-  if(!['DIV','SPAN','CANVAS'].includes(node.tagName)||unsupported(s)||node.scrollLeft||node.scrollTop)return false;
+  if(!['DIV','SPAN','CANVAS'].includes(node.tagName)||unsupported(node,s)||node.scrollLeft||node.scrollTop)return false;
   for(const pseudo of ['::before','::after']){
    const p=getComputedStyle(node,pseudo);if(p.content!=='none'&&p.content!=='normal')return false;
   }
@@ -102,3 +104,5 @@ export function createClientPaintProducer(root:HTMLElement){
  for(const event of ['vgtk:client-raster','focusin','focusout','pointerover','pointerout','input','scroll'])root.removeEventListener(event,change,true);
  doc.removeEventListener('vgtk:theme-changed',change);view?.removeEventListener('resize',change);}};
 }
+
+createClientPaintProducer.groupNativeClientSurface=groupNativeClientSurface;
