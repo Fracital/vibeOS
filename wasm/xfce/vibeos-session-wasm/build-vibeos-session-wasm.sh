@@ -104,7 +104,7 @@ check_disk
 # vibeos-proc.c); exit is added by relink.py and proc_link
 # write and writev wake the threads waiting in poll () (vibeos-proc-write.c);
 # emscripten_futex_wait measures the CPU time of the process (vibeos-cpu.c)
-wraps=(_exit _Exit quick_exit setpriority getpriority fsync fdatasync fallocate posix_fallocate ioctl fcntl dup dup2 dup3 close open chdir __sigaction sigaction __ptsname_r ptsname_r write writev emscripten_futex_wait)
+wraps=(_exit _Exit quick_exit setpriority getpriority fsync fdatasync fallocate posix_fallocate ioctl fcntl dup dup2 dup3 close open chdir __sigaction sigaction __ptsname_r ptsname_r write writev emscripten_futex_wait pthread_create)
 kfd_js="$kernel/proc/vibeos-kfd.js"
 passwd_sources=(getpw_r getpw_a getpwent_a nscd_query getpwent getgr_a getgr_r getgrent getgrent_a getgrouplist)
 passwd_objs=()
@@ -115,7 +115,7 @@ passwd_ldflags=(-Wl,--wrap=getpwuid -Wl,--wrap=getpwnam -Wl,--wrap=getpwent)
 # and group database and uname () from the kernel (vibeos-uname.c; musl's
 # gethostname () calls it too, so the host name is the kernel's "vibeos")
 # and the CPU time the process used (vibeos-cpu.c, read by /proc)
-runtime_objs=("$obj/vibeos-proc.o" "$obj/vibeos-proc-write.o" "$obj/vibeos-kfd.o" "$obj/gspawn-posix.o" "$obj/vibeos-user.o" "$obj/vibeos-uname.o" "$obj/vibeos-cpu.o" "${passwd_objs[@]}")
+runtime_objs=("$obj/vibeos-proc.o" "$obj/vibeos-proc-write.o" "$obj/vibeos-kfd.o" "$obj/gspawn-posix.o" "$obj/vibeos-user.o" "$obj/vibeos-uname.o" "$obj/vibeos-cpu.o" "$obj/vibeos-cpu-live.o" "${passwd_objs[@]}")
 frame_obj="$obj/vibeos-gtk-frame.o"
 # the programs relinked from their saved links (all GTK and GIO programs):
 # a D-Bus call with an fd list goes without it on the session bus, which
@@ -207,7 +207,7 @@ stage1() {
 		-I"$musl/arch/emscripten" -I"$musl/arch/generic" -I"$musl/src/internal" -I"$musl/src/include"
 		-I"$musl/include" -I"$musl/../.." -I"$musl/../../../pthread")
 	: > "$logs/runtime-compile.log"
-	for f in vibeos-proc vibeos-proc-write vibeos-kfd vibeos-kpipe vibeos-proc-poll vibeos-user vibeos-spawn vibeos-uname vibeos-cpu; do
+	for f in vibeos-proc vibeos-proc-write vibeos-kfd vibeos-kpipe vibeos-proc-poll vibeos-user vibeos-spawn vibeos-uname vibeos-cpu vibeos-cpu-live; do
 		emcc "${cflags[@]}" -c "$kernel/proc/$f.c" -o "$obj/$f.o" >> "$logs/runtime-compile.log" 2>&1 ||
 			fail "$f.c (see $logs/runtime-compile.log)"
 	done
@@ -651,7 +651,7 @@ link_iceauth() {
 	local ice="$parity/xfce-session-wasm/src/iceauth-1.0.11" begin=$SECONDS
 	[[ -s "$ice/iceauth.o" && -s "$ice/process.o" ]] || fail 'missing iceauth objects (run build-session-wasm.sh --stage=1)'
 	emcc "$ice/iceauth.o" "$ice/process.o" \
-		"$obj/vibeos-proc.o" "$obj/vibeos-proc-write.o" "$obj/vibeos-kfd.o" "$obj/vibeos-proc-poll.o" "$obj/vibeos-user.o" "$obj/vibeos-cpu.o" \
+		"$obj/vibeos-proc.o" "$obj/vibeos-proc-write.o" "$obj/vibeos-kfd.o" "$obj/vibeos-proc-poll.o" "$obj/vibeos-user.o" "$obj/vibeos-cpu.o" "$obj/vibeos-cpu-live.o" \
 		-L"$parity/xfce-session-wasm/prefix/lib" -lICE "${proc_link[@]}" \
 		-sSTACK_SIZE=1048576 -sEMULATE_FUNCTION_POINTER_CASTS=1 -sBINARYEN_EXTRA_PASSES=--pass-arg=max-func-params@20 \
 		-sPTHREAD_POOL_SIZE=2 -sEXPORT_NAME=createIceauth -o "$www/iceauth.js" \
@@ -672,7 +672,7 @@ link_xfwm4() {
 	emcc -pthread -O2 -Wall -c "$here/xfwm4.c" -o "$obj/xfwm4.o" > "$logs/xfwm4-link.log" 2>&1 ||
 		fail "xfwm4.c (see $logs/xfwm4-link.log)"
 	emcc "$obj/xfwm4.o" \
-		"$obj/vibeos-proc.o" "$obj/vibeos-proc-write.o" "$obj/vibeos-kfd.o" "$obj/vibeos-proc-poll.o" "$obj/vibeos-user.o" "$obj/vibeos-cpu.o" \
+		"$obj/vibeos-proc.o" "$obj/vibeos-proc-write.o" "$obj/vibeos-kfd.o" "$obj/vibeos-proc-poll.o" "$obj/vibeos-user.o" "$obj/vibeos-cpu.o" "$obj/vibeos-cpu-live.o" \
 		"${proc_link[@]}" -sSTACK_SIZE=1048576 -sPTHREAD_POOL_SIZE=1 -sEXPORT_NAME=createXfwm4 -o "$www/xfwm4.js" \
 		>> "$logs/xfwm4-link.log" 2>&1 || {
 		grep -E 'error|undefined symbol|duplicate symbol' "$logs/xfwm4-link.log" | head -30 >&2
@@ -847,7 +847,7 @@ stage4() {
 	cp "$gtk_src/gdk/broadway/rawinflate.min.js" "$www/"
 	cp "$broadway"/www/broadwayd.{js,wasm} "$www/"
 	cp "$broadway_src"/www/{broadway-socket.js,broadway-split.js,broadway-display-page.js,broadway-display-worker.js} "$www/"
-	cp "$kernel"/www/{proc-kernel.mjs,kernel-tty.mjs,kernel-fs.mjs,kernel-proc.mjs,proc-worker.js,pthread-port.js,kernel-worker.mjs,kernel-page.mjs,kernel-host-rpc.mjs,kernel-worker-broker.mjs,kernel-ice-rpc.mjs} "$www/"
+	cp "$kernel"/www/{proc-kernel.mjs,kernel-tty.mjs,kernel-fs.mjs,kernel-proc.mjs,kernel-counters.mjs,proc-worker.js,pthread-port.js,kernel-worker.mjs,kernel-page.mjs,kernel-host-rpc.mjs,kernel-worker-broker.mjs,kernel-ice-rpc.mjs} "$www/"
 	cp "$dbus"/www/{gdbus-wasm-bus.mjs,gdbus-wasm-bus.wasm} "$www/"
 	# the bus runs in its own Worker (dbus-wasm-bus-worker.mjs); both files
 	# come from the source, the bus module from build-dbus-wasm.sh

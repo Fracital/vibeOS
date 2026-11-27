@@ -1721,3 +1721,48 @@ probe-summary.json,chromium-1.json,chromium-2.json,firefox-1.json,
 firefox-2.json,probe-*.log,default-*.log,base-manifests.sha256}.
 Summary SHA256 00958f73438f7b81e7a4003b32ea261f36d913d371d45cc67368ea56f272b63e.
 Original protected manifests unchanged. No push or deployment.
+
+### Guest runnable CPU ABI v1 and procfs provider (2026-11-27)
+
+Source-only provider following the focused 78c60f7f experiment. The future
+21-factory session link recipe adds vibeos-cpu-live.o and
+--wrap=pthread_create; btop requires its owner's matching link recipe.
+Neither production relink has been run. Only the two test probes linked.
+The first direct-main test failed because --wrap=main does not intercept
+the Emscripten exported __main_argc_argv. Fixed by bracketing that export
+in the opt-in receiveInstance path; proxy-main uses the pthread trampoline.
+The failed evidence is retained under lifecycle/failed-wrap-main.
+
+128 reusable seqlocked shared slots report completed and ongoing runnable
+elapsed intervals; futex waits pause them, cleanup releases claims, and
+slot exhaustion fails closed. This is guest runnable elapsed time, not
+physical CPU time. It includes possible host descheduling and omits
+unobserved browser event callbacks. Legacy counter/exports remain on the
+default path. /proc/stat opt-in user and idle require complete native
+coverage, system is measured kernel request service elapsed time, and
+idle is virtual logical-CPU capacity minus observed busy time. No cpuN
+rows or invented affinity/nice/IRQ/iowait/steal split; availability false
+for unmeasured fields. PID utime/stime USER_HZ=100; field 24 is 64 KiB
+WASM pages, opt-in guest_wasm_rss availability, physical_rss false.
+Old factories without the ABI fail closed, including retired processes.
+
+Four isolated real process-kernel lifecycle cells passed both direct-main
+and proxy-main, cancellation, 140 thread creations/reuse, zero settled
+idle delta and no live slot ghosts. Busy microseconds direct/proxy and
+utime ticks direct/proxy:
+
+| Cell | Busy us | Utime ticks |
+|---|---:|---:|
+| C1 | 6883400 / 6874060 | 688 / 688 |
+| C2 | 6883415 / 6879859 | 688 / 688 |
+| F1 | 6776659 / 6787160 | 678 / 679 |
+| F2 | 6774300 / 6845320 | 678 / 684 |
+
+Private protected stage 660f62f0ea053171, production WASM byte hashes
+unchanged, default-off RGBA 0/0/0/0 against ref-aefc3ef; all eight
+browser invocations passed. Focused unit suites and exact selector tests
+passed. Evidence .parity/browser-counters/lifecycle/{gates-rerun.log,
+probe-*.log,default-*.log,chromium-*.json,firefox-*.json,units.log,
+immutable-manifest.json,native-manifest.json,stage-build-rerun.log}.
+Full production factory relink and final integrated btop collector gate
+remain separately held. No push or deployment.

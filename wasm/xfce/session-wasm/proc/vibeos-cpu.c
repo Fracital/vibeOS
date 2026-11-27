@@ -19,6 +19,7 @@
  *
  * Linked with -Wl,--wrap=emscripten_futex_wait (build-vibeos-session-wasm.sh
  * puts this object and that wrap in every link of the session). */
+#include "vibeos-cpu-live.h"
 #include <stdatomic.h>
 #include <stdint.h>
 #include <emscripten/emscripten.h>
@@ -32,8 +33,8 @@ int __real_emscripten_futex_wait (volatile void *addr, uint32_t val, double max_
  * 0 before its first wait */
 static _Thread_local double resumed;
 
-int
-__wrap_emscripten_futex_wait (volatile void *addr, uint32_t val, double max_wait_ms)
+static int
+legacy_wait (volatile void *addr, uint32_t val, double max_wait_ms)
 {
 	double now;
 	int ret;
@@ -45,5 +46,19 @@ __wrap_emscripten_futex_wait (volatile void *addr, uint32_t val, double max_wait
 		atomic_fetch_add_explicit (&vibeos_cpu_busy_us, (uint64_t) ((now - resumed) * 1000.0), memory_order_relaxed);
 	ret = __real_emscripten_futex_wait (addr, val, max_wait_ms);
 	resumed = emscripten_get_now ();
+	return ret;
+}
+
+/* Keep the original counter (including its main-runtime exclusion) for
+ * default-off compatibility. Only the explicit new ABI pauses/resumes
+ * the in-flight slots, including a non-proxy main. */
+int
+__wrap_emscripten_futex_wait (volatile void *addr, uint32_t val, double max_wait_ms)
+{
+	if (!(&vibeos_cpu_live_enabled && vibeos_cpu_live_enabled))
+		return legacy_wait (addr, val, max_wait_ms);
+	vibeos_cpu_live_pause ();
+	int ret = legacy_wait (addr, val, max_wait_ms);
+	vibeos_cpu_live_resume ();
 	return ret;
 }

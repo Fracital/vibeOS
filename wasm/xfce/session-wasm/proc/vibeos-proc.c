@@ -6,6 +6,7 @@
  * (FRAME_KSTATE), signals are delivered according to the dispositions the
  * process reported, and wait4 () knows process groups. */
 #include "vibeos-proc.h"
+#include "vibeos-cpu-live.h"
 
 #include <emscripten.h>
 #include <emscripten/console.h>
@@ -545,18 +546,19 @@ vibeos_proc_init (void)
 	ok = EM_ASM_INT ({
 		if (!Module.vibeosProc)
 			return 0;
-		Module.vibeosProc.inbox ($0, $1, wasmMemory, $6, $7);
+		Module.vibeosProc.inbox ($0, $1, wasmMemory, $6, $7, Module.vibeosProc.counters ? $8 : 0, $9);
 		HEAP32[$2 >> 2] = Module.vibeosProc.pid;
 		HEAP32[$3 >> 2] = Module.vibeosProc.ppid;
 		HEAP32[$4 >> 2] = Module.vibeosProc.pgid || Module.vibeosProc.pid;
 		HEAP32[$5 >> 2] = Module.vibeosProc.sid || Module.vibeosProc.pid;
-		return 1;
+		return Module.vibeosProc.counters ? 2 : 1;
 	}, inbox, INBOX_CAP, &self_pid, &parent_pid, &self_pgid, &self_sid, (double) emscripten_get_heap_max (),
-		(void *) &vibeos_cpu_busy_us);
+		(void *) &vibeos_cpu_busy_us, vibeos_cpu_live_address ? vibeos_cpu_live_address () : NULL, VIBEOS_CPU_SLOTS);
 	if (!ok) {
 		self_pid = getpid ();
 		return;
 	}
+	if (ok == 2 && vibeos_cpu_live_enable) vibeos_cpu_live_enable ();
 	if (pthread_create (&thread, NULL, pump_main, NULL) != 0) {
 		fprintf (stderr, "vibeos-proc: cannot start the inbox thread\n");
 		abort ();
