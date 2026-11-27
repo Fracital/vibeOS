@@ -2,22 +2,13 @@
 // clientPaintGroup.ts on the renderer branch; these inferred structural
 // records match CompleteClientPaintSnapshot without a second renderer.
 import {cssRoundedColor} from './roundedLabelPaint';
+import {activeClientRoots,getClientRaster,publishClientRgba,clearClientRaster} from './clientPaintRaster';
+import {setPixbufRasterPublisher} from './pixbufPaint';
+export {needsClientRaster,publishClientRaster,clearClientRaster} from './clientPaintRaster';
 type Rect={x:number;y:number;width:number;height:number};
 type Solid={kind:'solid';rect:Rect;rgba:readonly [number,number,number,number];clip?:Rect};
 type Raster={kind:'raster';rect:Rect;pixels:Uint8Array;stride:number;clip?:Rect};
 type Layer=Solid|Raster;
-type RawPaint={width:number;height:number;pixels:Uint8Array};
-const rawPaint=new WeakMap<HTMLCanvasElement,RawPaint>();
-const activeRoots=new WeakSet<HTMLElement>();
-export function needsClientRaster(node:HTMLElement):boolean{for(let n:HTMLElement|null=node;n;n=n.parentElement)if(activeRoots.has(n))return true;return false;}
-export function publishClientRaster(canvas:HTMLCanvasElement,width:number,height:number,pixels:Uint8Array):void{
- if(width!==canvas.width||height!==canvas.height||pixels.length!==width*height*4)throw Error('Invalid client raster');
- rawPaint.set(canvas,{width,height,pixels:pixels.slice()});
- canvas.dispatchEvent(new Event('vgtk:client-raster',{bubbles:true}));
-}
-export function clearClientRaster(canvas:HTMLCanvasElement):void{
- if(rawPaint.delete(canvas))canvas.dispatchEvent(new Event('vgtk:client-raster',{bubbles:true}));
-}
 const intersect=(a:Rect,b:Rect):Rect=>{
  const x=Math.max(a.x,b.x),y=Math.max(a.y,b.y);
  return {x,y,width:Math.max(0,Math.min(a.x+a.width,b.x+b.width)-x),height:Math.max(0,Math.min(a.y+a.height,b.y+b.height)-y)};
@@ -62,7 +53,7 @@ export function snapshotClientPaint(root:HTMLElement){
    layers.push({kind:'solid',rect:r,rgba,clip});
   }
   if(node instanceof HTMLCanvasElement){
-   const raw=rawPaint.get(node);
+   const raw=getClientRaster(node);
    if(!raw||raw.width!==r.width||raw.height!==r.height)return false;
    layers.push({kind:'raster',rect:r,pixels:raw.pixels.slice(),stride:raw.width*4,clip});return true;
   }
@@ -93,7 +84,8 @@ export function snapshotClientPaint(root:HTMLElement){
  return {width,height,scale,layers};
 }
 export function createClientPaintProducer(root:HTMLElement){
- let disposed=false;activeRoots.add(root);
+ setPixbufRasterPublisher({publish:publishClientRgba,clear:clearClientRaster});
+ let disposed=false;activeClientRoots.add(root);
  const listeners=new Set<()=>void>();
  const change=()=>{if(!disposed)for(const f of [...listeners])f();};
  const mutations=new MutationObserver(change);
@@ -106,7 +98,7 @@ export function createClientPaintProducer(root:HTMLElement){
  const tick=()=>{if(disposed)return;if(scale!==view?.devicePixelRatio){scale=view?.devicePixelRatio;change();}frame=view?.requestAnimationFrame(tick)??0;};
  frame=view?.requestAnimationFrame(tick)??0;
  return {snapshot:()=>disposed?undefined:snapshotClientPaint(root),subscribe(listener:()=>void){if(disposed)return()=>{};listeners.add(listener);return()=>listeners.delete(listener);},
- dispose(){if(disposed)return;disposed=true;activeRoots.delete(root);mutations.disconnect();resize.disconnect();view?.cancelAnimationFrame(frame);listeners.clear();
+ dispose(){if(disposed)return;disposed=true;activeClientRoots.delete(root);mutations.disconnect();resize.disconnect();view?.cancelAnimationFrame(frame);listeners.clear();
  for(const event of ['vgtk:client-raster','focusin','focusout','pointerover','pointerout','input','scroll'])root.removeEventListener(event,change,true);
  doc.removeEventListener('vgtk:theme-changed',change);view?.removeEventListener('resize',change);}};
 }

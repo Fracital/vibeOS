@@ -8793,3 +8793,47 @@ GTK gtkentry.c icon sensitivity/activatable setters and icon gadget event handli
 - Help and Close native GtkImage allocations (20,572,16,17)/(658,572,16,17), clips (20,571,16,20)/(658,571,16,20), allocated baseline 13; native GTK_ICON_SIZE_BUTTON, pixel-size -1, image size 16x16. Native labels x38/676, y572, height17, baseline13312. Candidate image elements are 16x16 at the same native paint origins, not full baseline-aligned 17px allocations; the measured icon paint needs no size correction. Existing symbolic Close surface uses same origin/size. Original F1 b709b899 JS image crops contain broken-image placeholders; independently counted 368 total JS/WASM diffs, expanded Help/Close crops 252/116, no other pixels. Unchanged-stage fresh F1 decoded both icons, eliminating the placeholder; remained 56 pixels vs old WASM in Close. Capture readiness now requires mapped complete images and natural size; F1/F2 also require no pending force-size. Same corrected-stage F1 JS and WASM both ready and focused/settled, client/frame exact 0/0, both icons exact between JS and WASM. No GtkImage source change justified by this incident. Frozen icon raster remains nonexact; this is not a frozen parity pass or general GtkImage baseline implementation.
 - Frozen RGBA C1/C2/F1/F2 client 41359/150828/18658/69545 -> 38671/140720/15332/57161, new frame 40131/146560/15332/57161. Grid 25091/89212/13067/47204 -> 22406/79114/9854/34904; Animations heading 761/2521/761/2521 -> 0/0/0/0. Remaining grid label regions 4465/10437/4478/10437, combo regions 11262/42875/1858/4501, switch regions 2147/7590/1300/4012, other grid 4532/18212/2218/15954. These are raw disjoint region counts (not a mask); matched native child geometry distinguishes the residual paint from empty-track allocation. Route label/combobox/switch paint to vgtk-render-2, investigate remaining grid ink/background separately. Help expanded crop 267/1010/249/835, Close 218/791/67/162 -> renderer/icon-source verification; header/stack 10327/38943/3882/15848, action other 3917/14770/1030/3696, remaining gutters 1536/6092/250/1716 -> owner/renderer investigation, not claimed geometry-proven. Entire client/frame remain nonexact.
 - Protected private source cd51b2a8 plus only grid.ts (no application edits), retained exact native asset 6c273dc74655011a with native manifest SHA256 b933d9ccfee67ce53372649f31df052a1fb920bc96982f47ea275ae7f9c0dcd1, candidate immutable manifest SHA256 1feff8f13fabab0220695ab3f40cabd89399451f3a2800b35905d3dd1736b3c4. First prebuild removed copied native runtime because raw build was absent, rejected; restored exact assets and skipped prebuild only, protected/leak/immutable checks pass. Strict TS; focused 8 pass, 1 skip (host hicolor fixture not configured), new grid tests 3/3; shared 428/428 Chromium and Firefox. All four captures active/focused/stable, decoded icons, no errors. Evidence .parity/residuals-0355/{native-notifyd/trace.tsv,notifyd-builder.c,notifyd-before,notifyd-after,notifyd-final-partition.json,notifyd-units.log,notifyd-smoke.log,notifyd-build.log}; native fixture only at stock Broadway 1x, DPR2 frozen reference.
+### 2026-11-27: Thunar complete-client raster inputs and corner attribution
+
+- On private 905fdf98 + renderer composition, corrected raw capture excludes
+  only the WM resize-grip pseudo-element (desktop.css:534-544), restoring it
+  before presentation. Raw backing BL and BR both 0/0/0/0; previous apparent
+  BR 32/117/32/117 was grip overlay contamination, not client raster.
+  Baseline BL 17/31/15/30 and BR 12/21/10/16; diagnostic single backing
+  under unchanged WM clip both 0/0/0/0, full frame 2127/8629/2511/9281
+  (29/52/25/46 differing pixels removed). Renderer grouping, not allocation.
+- Registry accepts renderer-owned premultiplied BGRA from pixbuf, entry
+  border, button and scrollbar painters; callback keeps pixops standalone.
+  Focused units 6/6, strict TS, protected build eight immutable addresses.
+  Evidence .parity/vgtk-render/thunar-group/{integrated-chromium,integrated-firefox}/results/summary.json.
+- Production complete-client presentation remains blocked: opt-in actual
+  window reports canvas=false, ready=false all four cells. Real semantic
+  tree has native input text, table and sticky header, CSS shadows, borders
+  and gradient sources not covered by the fail-closed producer. Need
+  widget-tree draw/snapshot contracts and renderer paint/clip ordering;
+  no screenshot-derived backing is used in production.
+
+### 2026-11-27: TreeView header label ink clip
+
+- The taskmanager fixture's single header pixel at 39,161 (78,323
+  at 2x) is the trailing Task glyph's ink, not a separator. Enable
+  the existing GtkLabel ink-union paint path for the header label;
+  no requisition or alignment changes.
+- Private ca253d74 + renderer composition, protected build (eight
+  immutable checks), label ink unit 1/1. Same-data retained reference
+  C1/C2/F1/F2 header 1/1/1/1 -> 0/0/0/0, rows 0/0/0/0,
+  full client 35/41/20/33. Evidence
+  .parity/vgtk-render/taskmanager-header/regions.json and run.log.
+
+### 2026-11-27: Rounded empty label background ownership
+
+- Suppress the CSS background color only while the equivalent opaque
+  Cairo raster is installed. Read unsuppressed theme style for eligibility,
+  restore CSS on fallback or nonempty label, publish renderer-owned pixels.
+- Native three-color/two-scale oracle and registry units 3/3; strict TS,
+  protected build eight immutable checks. Same-data taskmanager fixture
+  legend C1/C2/F1/F2 35/41/20/33 -> 29/41/20/33: six exterior dot
+  pixels removed, dots exact all four cells. Header and rows remain
+  0/0/0/0. Remaining bottom client corners require complete-client
+  grouping (see preceding Thunar attribution), not dot paint changes.
+  Evidence .parity/vgtk-render/taskmanager-legend/regions.json.

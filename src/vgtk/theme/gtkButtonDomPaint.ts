@@ -4,6 +4,7 @@ import {gtkButtonBoxPixels,gtkButtonCorePixels,type GtkButtonCoreStyle} from './
 import {parseGtkLinearImage,splitCssList} from './gtkLinearImage';
 import {cssRoundedColor,roundedBackdrop,type Corners,type Rgba} from './roundedLabelPaint';
 import {gtkBlurExtent,type GtkOutsetShadow} from './gtkOutsetShadow';
+import {publishClientRgba,clearClientRaster} from './clientPaintRaster';
 type Quad<T>=readonly [T,T,T,T];
 function px(v:string):number{return /^-?(?:\d+(?:\.\d*)?|\.\d+)px$/.test(v)?parseFloat(v):NaN;}
 function styleFor(node:HTMLElement):{core:GtkButtonCoreStyle;outset?:GtkOutsetShadow}|undefined{
@@ -75,7 +76,7 @@ export function installGtkButtonDomPaint(doc:Document):()=>void{
  const style=doc.createElement('style');
  style.textContent='button[data-vgtk-button-rasterized]{position:relative!important;isolation:isolate}';
  doc.head.append(style);
- const clear=(node:HTMLElement)=>{const old=cache.get(node);if(!old)return;old.canvas.remove();cache.delete(node);buttonRaster.delete(node);delete node.dataset.vgtkButtonRasterized;node.dispatchEvent(new Event('vgtk:button-raster',{bubbles:true}));};
+ const clear=(node:HTMLElement)=>{const old=cache.get(node);if(!old)return;clearClientRaster(old.canvas);old.canvas.remove();cache.delete(node);buttonRaster.delete(node);delete node.dataset.vgtkButtonRasterized;node.dispatchEvent(new Event('vgtk:button-raster',{bubbles:true}));};
  const resize=new ResizeObserver(()=>schedule());
  const observed=new Set<HTMLElement>();
  function paint(){
@@ -110,7 +111,7 @@ export function installGtkButtonDomPaint(doc:Document):()=>void{
     Object.assign(canvas.style,{position:'absolute',left:-(l+offset)+'px',top:-(t+offset)+'px',width:w/scale+'px',height:h/scale+'px',maxWidth:'none',maxHeight:'none',pointerEvents:'none',zIndex:'-1'});
     canvas.width=w;canvas.height=h;canvas.getContext('2d')!.putImageData(new ImageData(rgba,w,h),0,0);
     buttonRaster.set(node,{width:w,height:h,scale,offset,pixels});
-    if(!old)node.prepend(canvas);node.dataset.vgtkButtonRasterized=full?'box':'interior';cache.set(node,{canvas,key});
+    if(!old)node.prepend(canvas);publishClientRgba(canvas,rgba);node.dataset.vgtkButtonRasterized=full?'box':'interior';cache.set(node,{canvas,key});
     node.dispatchEvent(new Event('vgtk:button-raster',{bubbles:true}));
    }catch{clear(node);}
   }

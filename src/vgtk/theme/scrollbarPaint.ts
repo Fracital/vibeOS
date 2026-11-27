@@ -2,6 +2,7 @@
 // rounded path rather than the browser's edge coverage. Keep the transparent
 // border and the range's real hit target/allocation in the DOM.
 import {cssRoundedColor,roundedBackdrop,roundedLabelPixels,type Corners,type Radius} from './roundedLabelPaint';
+import {publishClientRgba,clearClientRaster} from './clientPaintRaster';
 
 export class ScrollbarThumbPaint {
  private canvas?:HTMLCanvasElement;
@@ -14,7 +15,7 @@ export class ScrollbarThumbPaint {
   this.schedule();
  }
  schedule():void{if(!this.frame)this.frame=requestAnimationFrame(()=>{this.frame=0;this.paint();});}
- private clear():void{this.canvas?.remove();this.canvas=undefined;this.key='';}
+ private clear():void{if(this.canvas){clearClientRaster(this.canvas);this.canvas.remove();}this.canvas=undefined;this.key='';}
  private paint():void{
   const node=this.slider,s=getComputedStyle(node),r=node.getBoundingClientRect(),scale=node.ownerDocument.defaultView?.devicePixelRatio??1;
   const bg=roundedBackdrop(node),color=cssRoundedColor(s.backgroundColor),borders=[s.borderTopWidth,s.borderRightWidth,s.borderBottomWidth,s.borderLeftWidth].map(parseFloat);
@@ -31,8 +32,8 @@ export class ScrollbarThumbPaint {
    const c=this.canvas??node.ownerDocument.createElement('canvas');c.setAttribute('aria-hidden','true');
    Object.assign(c.style,{position:'absolute',top:'0',left:'0',width:w+'px',height:h+'px',pointerEvents:'none'});
    c.width=Math.round(w*scale);c.height=Math.round(h*scale);
-   c.getContext('2d')!.putImageData(new ImageData(roundedLabelPixels(w,h,scale,corners,color,bg),c.width,c.height),0,0);
-   if(!this.canvas)node.append(c);this.canvas=c;this.key=key;
+   const pixels=roundedLabelPixels(w,h,scale,corners,color,bg);c.getContext('2d')!.putImageData(new ImageData(pixels,c.width,c.height),0,0);
+   if(!this.canvas)node.append(c);publishClientRgba(c,pixels);this.canvas=c;this.key=key;
   }
   if(node.getAnimations().some(a=>a.playState==='running'))this.schedule();
  }
