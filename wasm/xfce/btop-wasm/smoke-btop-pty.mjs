@@ -19,7 +19,7 @@ const server=createServer((req,res)=>{
  res.writeHead(200,{'Content-Type':{'.html':'text/html','.js':'text/javascript','.mjs':'text/javascript','.json':'application/json','.wasm':'application/wasm'}[extname(f)]||'application/octet-stream','Cross-Origin-Opener-Policy':'same-origin','Cross-Origin-Embedder-Policy':'credentialless','Cache-Control':'no-store'});
  res.end(readFileSync(f));
 });
-await new Promise(r=>server.listen(0,'127.0.0.1',r));
+await new Promise(r=>server.listen(Number(process.env.BTOP_HTTP_PORT||0),'127.0.0.1',r));
 let browser,page;const errors=[];
 const prefix=join(here,(ff?'firefox':'chromium')+'-'+dpr+'-states');
 async function poll(fn,accept,ms=12000){
@@ -89,6 +89,40 @@ try{
  console.log('PTY_WAIT',end,'elapsed_ms',Date.now()-before,'end',state.ended,'event',state.exit,'restored',state.text.includes('\x1b[?1049l'),'active',state.processes.some(p=>p.pid===r.pid));
  if(end!==0||state.exit!==0||!state.ended||!state.text.includes('\x1b[?1049l')||state.processes.some(p=>p.pid===r.pid))throw Error('single q / wait / EOF / restore failed');
  console.log('PASS q, wait, EOF, restore, PID removal');
+ // A small viewport must not strand the foreground. Test the same
+ // upstream warning state as the dock gate, independent of Dusk routing.
+ for(const action of ['q','SIGINT','resize','undersize-resize-SIGINT']){
+   const small=await page.eval(`(async()=>{
+    const S=window.vibeosSession,dec=new TextDecoder();
+    const P=window.btopProbe={text:'',exit:null,ended:false};
+    P.job=await S.pty.spawn(['btop'],{rows:24,columns:77,pixelWidth:770,pixelHeight:480,env:{TERM:'xterm-256color',COLORTERM:'truecolor'}},{onData:b=>{P.text+=dec.decode(b,{stream:true})},onExit:s=>P.exit=s,onEnd:()=>P.ended=true});
+    return {pid:P.job.pid,size:await P.job.getWinsize()};
+   })()`);
+   await poll(text,v=>v.includes('Terminal size too small:')&&v.includes('Width = 80 Height = 24'),15000);
+   const flags=await page.eval('window.btopProbe.job.tcgetattr()');
+   if((flags.lflag&0o12)!==0||!(flags.lflag&1))throw Error('undersize requires noncanonical/noecho with ISIG');
+   if(action==='resize'){
+     const offset=(await text()).length;
+     await page.eval('window.btopProbe.job.resize(30,100,1000,600)');
+     await poll(async()=> (await text()).slice(offset),v=>v.includes('Pid:')&&/\x1b\[\d+;100f/.test(v),10000);
+     console.log('PASS undersize resize into real UI',await page.eval('window.btopProbe.job.getWinsize()'));
+     await input('q');
+   }else if(action==='undersize-resize-SIGINT'){
+     const offset=(await text()).length;
+     // Real VTE maximize can briefly report intermediate widths while it
+     // settles. Never let an undersize SIGWINCH handler starve SIGINT.
+     await page.eval('(async()=>{const j=window.btopProbe.job;for(const cols of [78,77,78])await j.resize(27,cols,cols*10,540);})()');
+     await poll(async()=>strip((await text()).slice(offset)),v=>v.includes('Width = 78 Height = 27'),10000);
+     await input('\x03');
+   }else await input(action==='q'?'q':'\x03');
+   const status=await page.eval('Promise.race([window.btopProbe.job.wait(),new Promise(r=>setTimeout(()=>r("TIMEOUT"),6000))])');
+   await pause(100);
+   const final=await page.eval('({exit:window.btopProbe.exit,ended:window.btopProbe.ended,text:window.btopProbe.text,processes:window.vibeosSession.processes()})');
+   writeFileSync(prefix+'-undersize-'+action+'.ansi',final.text);
+   if(status!==0||final.exit!==0||!final.ended||!final.text.includes('\x1b[?1049l')||final.processes.some(p=>p.pid===small.pid))throw Error('undersize '+action+' failed: '+JSON.stringify({status,exit:final.exit,ended:final.ended,restored:final.text.includes('\x1b[?1049l')}));
+   console.log('PASS undersize '+action+' exit/EOF/alternate screen restore/PID removal');
+ }
+
  console.log('errors',errors,page.errors||[]);
  if(errors.length || page.errors?.length)throw Error('browser errors');
 
