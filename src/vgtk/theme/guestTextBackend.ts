@@ -5,6 +5,7 @@ import {cairoBackendFromSearch} from './cairoRasterizer';
 import {cairoSolidArgb32} from './cairo/cairoColor';
 import {combine32,combineOverComponentAlpha,PixmanOperator} from './cairo/pixmanCombine32';
 import {compositeCairoGlyphRun} from './cairo/cairoGlyphRun';
+import {compositeCairoTextPath} from './cairo/cairoTextPath';
 
 export const guestGlyphCompositor={
  solid:cairoSolidArgb32,
@@ -12,6 +13,7 @@ export const guestGlyphCompositor={
  over:(dest:number,src:number,alpha:number)=>combine32(PixmanOperator.OVER,dest,src,alpha),
  overComponentAlpha:combineOverComponentAlpha,
  glyphRun:compositeCairoGlyphRun,
+ fillPath:compositeCairoTextPath,
 };
 export interface TsGuestTextProvider{
  createTsGuestTextModule(compositor:typeof guestGlyphCompositor,env:Readonly<Record<string,string>>):TextModule;

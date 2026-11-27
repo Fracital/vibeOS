@@ -20,4 +20,7 @@ assert.equal(tsCalls,1);assert.equal(nativeCalls,4);
 await assert.rejects(()=>selectGuestTextModule('?vgtk-text=js',loadNative,undefined,env),/TypeScript Pango module is absent/);
 await assert.rejects(()=>selectGuestTextModule('?vgtk-text=js',loadNative,async()=>({}),env),/Invalid TypeScript Pango module/);
 assert.equal(nativeCalls,4);
+const pixels=new Uint8Array(24);pixels.fill(0x55,8,12);pixels.fill(0x55,20,24);
+guestGlyphCompositor.fillPath({pixels,width:2,height:2,stride:12,scale:2},[[[0,0],[1,0],[1,1],[0,1]]],[1,0,0,.5],0);
+assert.deepEqual([...pixels],[0,0,128,128,0,0,128,128,85,85,85,85,0,0,128,128,0,0,128,128,85,85,85,85]);
 console.log('explicit renderer selector, lazy native/JS module loading, no fallback, Pixman bindings: PASS');
