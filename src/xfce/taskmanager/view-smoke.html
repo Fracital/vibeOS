@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Native task manager view smoke</title>
+<style>
+body { margin: 0; font: 13px sans-serif; }
+#root { width: 600px; height: 600px; display: flex; flex-direction: column; }
+</style>
+<div id="root"></div>
+<script type="module">
+import { createView } from '/compiled/xfce/taskmanager/taskmanager.view.js';
+import { defaults } from '/compiled/xfce/taskmanager/settings.js';
+
+const checks = [];
+const check = (value, label) => { if (!value) throw Error(label); checks.push(label); };
+const nextFrame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+const root = document.getElementById('root');
+const messages = [];
+let closes = 0;
+const settings = { ...defaults };
+const row = (id, pid, name, ppid, cpu, runtime) => ({
+	id, pid, ppid, uid: 1000, name, command: name, cmdline: name, runtime, state: 'S',
+	uidName: 'user', cpuUser: cpu, cpuSystem: 0, cpu, cpuStr: cpu + '%', groupCpu: cpu,
+	groupCpuStr: cpu + '%', vsz: 1000000, rss: 65536, prio: 0,
+	vszStr: '1 MiB', rssStr: '64 KiB', groupVszStr: '1 MiB', groupRssStr: '64 KiB',
+	groupCpuUser: cpu, groupCpuSystem: 0, groupVsz: 1000000, groupRss: 65536,
+	background: null, foreground: null, timestamp: 0,
+});
+const snapshot = {
+	settings, ownerUid: 1000, sampleSequence: 1, info: {
+		numProcesses: 2, cpu: 24, memoryUsed: 1048576, memoryTotal: 2097152, swapUsed: 0, swapTotal: 0,
+	}, rows: [row(1, 101, 'alpha', 1, 24, 'wasm'), row(2, 102, 'xfce4-taskmanager', 101, 0, 'js')], tree: null,
+};
+let view;
+try {
+	const scale = Number(new URLSearchParams(location.search).get('scale'));
+	check(Math.abs(devicePixelRatio - scale) < 0.05, 'requested device pixel ratio');
+	view = createView({ id: 'taskmanager', root, requestClose() { closes++; }, send(type, payload) { messages.push({ type, payload }); if(type==='menu-state')queueMicrotask(()=>view.receive({type:'menu-state',payload:{...payload,stopped:false}})); } });
+	view.receive({ type: 'snapshot', payload: snapshot });
+	await nextFrame();
+	const window = root.querySelector('.xtm-process-window');
+	check(window && !window.hidden && window.getBoundingClientRect().height > 0, 'real widgets shown');
+	check(root.querySelectorAll('tbody tr').length === 2, 'process rows present');
+	check(!root.querySelector('tbody .g-expander'), 'flat model has no expanders');
+	const identify = root.querySelector('[title="Identify an open window by clicking on it."]');
+	check(identify && !identify.getClientRects().length, 'Identify Window hidden by default');
+	view.receive({type:'snapshot',payload:{...snapshot,identifyEnabled:true}});
+	await nextFrame();
+	check(identify.getClientRects().length > 0, 'Identify Window opt-in toolbar button');
+	identify.querySelector('button').click();
+	check(messages.some(m => m.type === 'identify-window'), 'Identify Window intent');
+	view.receive({type:'pick-result', payload:102});
+	check(root.querySelector('tbody tr:nth-child(2)').getAttribute('aria-selected') === 'true', 'returned PID selected, not row index');
+	view.receive({type:'pick-result', payload:0});
+	check(root.querySelector('tbody tr:nth-child(2)').getAttribute('aria-selected') === 'true', 'cancellation preserves selection');
+	check(root.querySelector('tbody tr:first-child td').textContent === 'alpha (WASM)', 'WASM suffix rendered in the task column');
+	check(root.querySelector('tbody tr:nth-child(2) td').textContent === 'xfce4-taskmanager (JS)', 'native task manager self suffix rendered from fixture');
+	snapshot.rows[0].runtime = 'js';
+	view.receive({ type: 'snapshot', payload: snapshot });
+	await nextFrame();
+	check(root.querySelector('tbody tr:first-child td').textContent === 'alpha (JS)', 'runtime change refreshes existing row');
+	check([...root.querySelectorAll('th')].map(n => n.textContent).join('|') === 'Task|PID|RSS|Group RSS|CPU|Group CPU' && root.querySelector('th[aria-sort="ascending"] .vgtk-sort-arrow')?.dataset.iconName === 'pan-down-symbolic' , 'upstream visible columns and sort indicator');
+	check(root.textContent.includes('CPU: 24%') && root.textContent.includes('Processes: 2'), 'system labels');
+	const canvases = [...root.querySelectorAll('canvas')];
+	check(canvases.length === 2 && canvases.every(c => c.width > 0 && c.height > 0), 'CPU and memory graphs allocated');
+	check(canvases.every(c => Math.abs(c.width - c.clientWidth * scale) <= 1), 'canvas backing scales with DPR');
+	const input = root.querySelector('input');
+	input.value = 'beta';
+	input.dispatchEvent(new Event('input', { bubbles: true }));
+	check(messages.some(m => m.type === 'filter' && m.payload === 'beta'), 'filter input');
+	const cpu = [...root.querySelectorAll('th')].find(n => n.textContent === 'CPU');
+	cpu.click();
+	check(messages.some(m => m.type === 'sort' && m.payload === 9), 'numeric CPU sort intent');
+	view.receive({type:'snapshot', payload:{...snapshot, settings:{...settings,'sort-column-id':9,'sort-type':1}}});
+	await nextFrame();
+	check([...root.querySelectorAll('th')].some(n => n.textContent === 'CPU' && n.getAttribute('aria-sort') === 'descending' && n.querySelector('.vgtk-sort-arrow')?.dataset.iconName === 'pan-up-symbolic'), 'sort indicator updates');
+	const target = root.querySelector('tbody tr');
+	const rect = target.getBoundingClientRect();
+	target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: rect.x + 3, clientY: rect.y + 3 }));
+	await nextFrame();
+	const menu = document.querySelector('.g-menu:not([hidden])');
+	check(menu && menu.textContent.includes('Terminate') && menu.textContent.includes('Copy command line'), 'context menu');
+	[...menu.querySelectorAll('.g-menuitem')].find(n => n.textContent === 'Kill').click();
+	await nextFrame();
+	const dialog = [...root.querySelectorAll('.g-dialog')].find(n => n.textContent.includes('Kill task'));
+	check(dialog && !dialog.hidden, 'kill requires confirmation');
+	check(!messages.some(m => m.type === 'signal'), 'no signal before confirmation');
+	[...dialog.querySelectorAll('button')].find(n => n.textContent === 'Yes').click();
+	check(messages.some(m => m.type === 'signal' && m.payload.id === 1 && m.payload.signal === 'kill' && m.payload.confirmed), 'confirmed signal intent');
+	root.querySelector('[title="Settings"] button').click();
+	await nextFrame();
+	const prefs = [...root.querySelectorAll('.g-dialog')].find(n => n.getAttribute('aria-label') === 'Task Manager Settings');
+	check(prefs && !prefs.hidden && prefs.textContent.includes('Refresh rate'), 'settings dialog');
+	const refresh = prefs.querySelector('select');
+	refresh.value = '2000';
+	refresh.dispatchEvent(new Event('change', { bubbles: true }));
+	check(messages.some(m => m.type === 'setting' && m.payload.key === 'refresh-rate' && m.payload.value === 2000), 'refresh rate writes settings');
+	[...prefs.querySelectorAll('[role=tab]')].find(n => n.textContent === 'Columns').click();
+	await nextFrame();
+	check(prefs.textContent.includes('Group Resident Bytes'), 'settings column tab');
+	[...prefs.querySelectorAll('button')].find(n => n.textContent === 'Close').click();
+	view.receive({type:'snapshot', payload:{...snapshot, settings:{...settings,'process-tree':true}, tree:[{id:1, children:[{id:2,children:[]}]}]}});
+	await nextFrame();
+	check(root.querySelectorAll('tbody tr').length === 2 && root.querySelector('tbody tr .g-expander'), 'expanded process hierarchy');
+	view.receive({type:'snapshot',payload:snapshot});await nextFrame();
+	check(root.querySelectorAll('tbody tr').length===2&&!root.querySelector('tbody .g-expander'),'return to flat model removes expanders');
+	input.value = '';
+	input.dispatchEvent(new Event('input', { bubbles: true }));
+	input.dispatchEvent(new KeyboardEvent('keydown', { key: 'q', ctrlKey: true, bubbles: true, cancelable: true }));
+	check(closes === 1, 'Ctrl+Q requests host close');
+	view.dispose();
+	view = undefined;
+	check(!root.querySelector('.xtm-process-window'), 'view disposes');
+	await fetch('/result', {method:'POST', body:JSON.stringify({checks})});
+} catch (error) {
+	view?.dispose();
+	await fetch('/result', {method:'POST', body:JSON.stringify({checks,error:String(error.stack || error)})});
+}
+</script>

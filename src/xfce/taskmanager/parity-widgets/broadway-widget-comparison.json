@@ -1,0 +1,514 @@
+[
+  {
+    "engine": "chromium",
+    "dpr": 1,
+    "privateCommit": "f5580f7e45dc848c682b68d69edfef536ab67f7c",
+    "tree": "f3b02e0c924a139262183ebdbf2cbb38b341818f",
+    "proof": {
+      "toolbar": [
+        0,
+        0,
+        400,
+        45
+      ],
+      "entry": [
+        156,
+        6,
+        239,
+        34
+      ],
+      "settings": [
+        4,
+        4,
+        43,
+        38
+      ],
+      "identifyVisible": false
+    },
+    "regions": [
+      {
+        "name": "settings-button",
+        "logicalBounds": [
+          4,
+          4,
+          43,
+          38
+        ],
+        "differing": 255,
+        "total": 1634
+      },
+      {
+        "name": "settings-icon",
+        "logicalBounds": [
+          17,
+          9,
+          16,
+          27
+        ],
+        "differing": 255,
+        "total": 432
+      },
+      {
+        "name": "entry",
+        "logicalBounds": [
+          156,
+          6,
+          239,
+          34
+        ],
+        "differing": 503,
+        "total": 8126
+      },
+      {
+        "name": "primary-icon",
+        "logicalBounds": [
+          165,
+          15,
+          16,
+          16
+        ],
+        "differing": 0,
+        "total": 256
+      },
+      {
+        "name": "secondary-icon",
+        "logicalBounds": [
+          370,
+          15,
+          16,
+          16
+        ],
+        "differing": 0,
+        "total": 256
+      },
+      {
+        "name": "legend-start",
+        "logicalBounds": [
+          13,
+          577,
+          16,
+          17
+        ],
+        "differing": 0,
+        "total": 272
+      },
+      {
+        "name": "legend-change",
+        "logicalBounds": [
+          134,
+          577,
+          16,
+          17
+        ],
+        "differing": 0,
+        "total": 272
+      },
+      {
+        "name": "legend-stop",
+        "logicalBounds": [
+          265,
+          577,
+          16,
+          17
+        ],
+        "differing": 0,
+        "total": 272
+      },
+      {
+        "name": "legend-entire",
+        "logicalBounds": [
+          0,
+          570,
+          400,
+          30
+        ],
+        "differing": 37,
+        "total": 12000
+      }
+    ]
+  },
+  {
+    "engine": "chromium",
+    "dpr": 2,
+    "privateCommit": "f5580f7e45dc848c682b68d69edfef536ab67f7c",
+    "tree": "f3b02e0c924a139262183ebdbf2cbb38b341818f",
+    "proof": {
+      "toolbar": [
+        0,
+        0,
+        400,
+        45
+      ],
+      "entry": [
+        156,
+        6,
+        239,
+        34
+      ],
+      "settings": [
+        4,
+        4,
+        43,
+        38
+      ],
+      "identifyVisible": false
+    },
+    "regions": [
+      {
+        "name": "settings-button",
+        "logicalBounds": [
+          4,
+          4,
+          43,
+          38
+        ],
+        "differing": 1075,
+        "total": 6536
+      },
+      {
+        "name": "settings-icon",
+        "logicalBounds": [
+          17,
+          9,
+          16,
+          27
+        ],
+        "differing": 1075,
+        "total": 1728
+      },
+      {
+        "name": "entry",
+        "logicalBounds": [
+          156,
+          6,
+          239,
+          34
+        ],
+        "differing": 1688,
+        "total": 32504
+      },
+      {
+        "name": "primary-icon",
+        "logicalBounds": [
+          165,
+          15,
+          16,
+          16
+        ],
+        "differing": 0,
+        "total": 1024
+      },
+      {
+        "name": "secondary-icon",
+        "logicalBounds": [
+          370,
+          15,
+          16,
+          16
+        ],
+        "differing": 0,
+        "total": 1024
+      },
+      {
+        "name": "legend-start",
+        "logicalBounds": [
+          13,
+          577,
+          16,
+          17
+        ],
+        "differing": 0,
+        "total": 1088
+      },
+      {
+        "name": "legend-change",
+        "logicalBounds": [
+          134,
+          577,
+          16,
+          17
+        ],
+        "differing": 0,
+        "total": 1088
+      },
+      {
+        "name": "legend-stop",
+        "logicalBounds": [
+          265,
+          577,
+          16,
+          17
+        ],
+        "differing": 0,
+        "total": 1088
+      },
+      {
+        "name": "legend-entire",
+        "logicalBounds": [
+          0,
+          570,
+          400,
+          30
+        ],
+        "differing": 44,
+        "total": 48000
+      }
+    ]
+  },
+  {
+    "engine": "firefox",
+    "dpr": 1,
+    "privateCommit": "f5580f7e45dc848c682b68d69edfef536ab67f7c",
+    "tree": "f3b02e0c924a139262183ebdbf2cbb38b341818f",
+    "proof": {
+      "toolbar": [
+        0,
+        0,
+        400,
+        45
+      ],
+      "entry": [
+        156,
+        6,
+        239,
+        34
+      ],
+      "settings": [
+        4,
+        4,
+        43,
+        38
+      ],
+      "identifyVisible": false
+    },
+    "regions": [
+      {
+        "name": "settings-button",
+        "logicalBounds": [
+          4,
+          4,
+          43,
+          38
+        ],
+        "differing": 255,
+        "total": 1634
+      },
+      {
+        "name": "settings-icon",
+        "logicalBounds": [
+          17,
+          9,
+          16,
+          27
+        ],
+        "differing": 255,
+        "total": 432
+      },
+      {
+        "name": "entry",
+        "logicalBounds": [
+          156,
+          6,
+          239,
+          34
+        ],
+        "differing": 553,
+        "total": 8126
+      },
+      {
+        "name": "primary-icon",
+        "logicalBounds": [
+          165,
+          15,
+          16,
+          16
+        ],
+        "differing": 55,
+        "total": 256
+      },
+      {
+        "name": "secondary-icon",
+        "logicalBounds": [
+          370,
+          15,
+          16,
+          16
+        ],
+        "differing": 68,
+        "total": 256
+      },
+      {
+        "name": "legend-start",
+        "logicalBounds": [
+          13,
+          577,
+          16,
+          17
+        ],
+        "differing": 0,
+        "total": 272
+      },
+      {
+        "name": "legend-change",
+        "logicalBounds": [
+          134,
+          577,
+          16,
+          17
+        ],
+        "differing": 0,
+        "total": 272
+      },
+      {
+        "name": "legend-stop",
+        "logicalBounds": [
+          265,
+          577,
+          16,
+          17
+        ],
+        "differing": 0,
+        "total": 272
+      },
+      {
+        "name": "legend-entire",
+        "logicalBounds": [
+          0,
+          570,
+          400,
+          30
+        ],
+        "differing": 22,
+        "total": 12000
+      }
+    ]
+  },
+  {
+    "engine": "firefox",
+    "dpr": 2,
+    "privateCommit": "f5580f7e45dc848c682b68d69edfef536ab67f7c",
+    "tree": "f3b02e0c924a139262183ebdbf2cbb38b341818f",
+    "proof": {
+      "toolbar": [
+        0,
+        0,
+        400,
+        45
+      ],
+      "entry": [
+        156,
+        6,
+        239,
+        34
+      ],
+      "settings": [
+        4,
+        4,
+        43,
+        38
+      ],
+      "identifyVisible": false
+    },
+    "regions": [
+      {
+        "name": "settings-button",
+        "logicalBounds": [
+          4,
+          4,
+          43,
+          38
+        ],
+        "differing": 1075,
+        "total": 6536
+      },
+      {
+        "name": "settings-icon",
+        "logicalBounds": [
+          17,
+          9,
+          16,
+          27
+        ],
+        "differing": 1075,
+        "total": 1728
+      },
+      {
+        "name": "entry",
+        "logicalBounds": [
+          156,
+          6,
+          239,
+          34
+        ],
+        "differing": 1629,
+        "total": 32504
+      },
+      {
+        "name": "primary-icon",
+        "logicalBounds": [
+          165,
+          15,
+          16,
+          16
+        ],
+        "differing": 86,
+        "total": 1024
+      },
+      {
+        "name": "secondary-icon",
+        "logicalBounds": [
+          370,
+          15,
+          16,
+          16
+        ],
+        "differing": 103,
+        "total": 1024
+      },
+      {
+        "name": "legend-start",
+        "logicalBounds": [
+          13,
+          577,
+          16,
+          17
+        ],
+        "differing": 0,
+        "total": 1088
+      },
+      {
+        "name": "legend-change",
+        "logicalBounds": [
+          134,
+          577,
+          16,
+          17
+        ],
+        "differing": 0,
+        "total": 1088
+      },
+      {
+        "name": "legend-stop",
+        "logicalBounds": [
+          265,
+          577,
+          16,
+          17
+        ],
+        "differing": 0,
+        "total": 1088
+      },
+      {
+        "name": "legend-entire",
+        "logicalBounds": [
+          0,
+          570,
+          400,
+          30
+        ],
+        "differing": 36,
+        "total": 48000
+      }
+    ]
+  }
+]

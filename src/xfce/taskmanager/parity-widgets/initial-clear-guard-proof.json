@@ -1,0 +1,1042 @@
+{
+  "privateCommit": "3025d2be6998a59a71868e4613222dfef1e69a1c",
+  "nativeBase": "7cc5f74af781bf06",
+  "units": 38,
+  "strictTS": "pass",
+  "protectedBuild": "pass",
+  "pinnedRaw": {
+    "engine": "firefox",
+    "dpr": 2,
+    "focusGate": true,
+    "geometry": {
+      "candidate": {
+        "x": 440,
+        "y": 85,
+        "width": 400,
+        "height": 630
+      },
+      "reference": {
+        "x": 440,
+        "y": 85,
+        "width": 400,
+        "height": 630
+      }
+    },
+    "client": 34,
+    "frame": 34,
+    "viewport": 111258,
+    "regions": {
+      "toolbar": 0,
+      "settings-identify": 0,
+      "search": 0,
+      "cpu-plot": 0,
+      "mem-plot": 0,
+      "status": 0,
+      "header": 1,
+      "rows": 0,
+      "empty": 0,
+      "legend": 33,
+      "titlebar": 0,
+      "titlebarIcon": 0
+    }
+  },
+  "pinnedReference": {
+    "provenance": {
+      "captureProtocol": "trusted-titlebar-settled",
+      "frameFocus": false,
+      "identifyOptIn": false,
+      "reference": "8fc540a WASM task manager and recorded proc fixture; private shared shell",
+      "variant": "fixture",
+      "site": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/dist",
+      "mode": "reference",
+      "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+      "shippingManifestSha256": "7e62923dd9ba195cabc0fdbe1ae7b4e1b585a774246ad8f122eaef036aa57d56",
+      "nativeBase": "/native/v/7cc5f74af781bf06/",
+      "pinFirstRefresh": true,
+      "fixtureRefreshRate": 60000,
+      "gtkCursorBlink": false,
+      "fixtureKernelSource": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/public/native/session/kernel-proc.mjs",
+      "fixtureKernelSourceSha256": "a2de9bcac87371f05416c996b3fe7cb9b73d0b1bc29ed2598b0abca7f4c54329",
+      "fixtureKernelOverlaySha256": "5b94fff94df5816d39d7456ee40812163004452ca4df136721ad407f66eb7189"
+    },
+    "settle": {
+      "focus": {
+        "active": true,
+        "documentFocus": true,
+        "owner": "Task Manager",
+        "element": "vo-gtk-holder",
+        "animations": 0
+      },
+      "elapsedMs": 598,
+      "attempts": 2,
+      "identicalConsecutiveFrames": true,
+      "excludedFromSettle": []
+    },
+    "settings": {
+      "refresh": {
+        "path": "/interface/refresh-rate",
+        "type": "uint",
+        "old": "",
+        "value": "60000"
+      },
+      "blink": {
+        "path": "/Net/CursorBlink",
+        "type": "bool",
+        "old": "true",
+        "value": "false"
+      },
+      "iniPath": "/home/user/.config/gtk-3.0/settings.ini",
+      "ini": "\n[Settings]\ngtk-cursor-blink=false\n",
+      "elapsedSinceLaunchMs": 3254
+    }
+  },
+  "pinnedCandidate": {
+    "provenance": {
+      "captureProtocol": "trusted-titlebar-settled",
+      "frameFocus": false,
+      "identifyOptIn": false,
+      "reference": "8fc540a WASM task manager and recorded proc fixture; private shared shell",
+      "variant": "fixture",
+      "site": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/dist",
+      "mode": "candidate",
+      "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+      "shippingManifestSha256": "7e62923dd9ba195cabc0fdbe1ae7b4e1b585a774246ad8f122eaef036aa57d56",
+      "nativeBase": "/native/v/7cc5f74af781bf06/",
+      "pinFirstRefresh": true,
+      "fixtureRefreshRate": 60000,
+      "gtkCursorBlink": false,
+      "fixtureKernelSource": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/public/native/session/kernel-proc.mjs",
+      "fixtureKernelSourceSha256": "a2de9bcac87371f05416c996b3fe7cb9b73d0b1bc29ed2598b0abca7f4c54329",
+      "fixtureKernelOverlaySha256": "5b94fff94df5816d39d7456ee40812163004452ca4df136721ad407f66eb7189"
+    },
+    "settle": {
+      "focus": {
+        "active": true,
+        "documentFocus": true,
+        "owner": "Task Manager",
+        "element": "g-entry-text",
+        "animations": 0
+      },
+      "elapsedMs": 861,
+      "attempts": 2,
+      "identicalConsecutiveFrames": true,
+      "excludedFromSettle": []
+    },
+    "settings": {
+      "refresh": {
+        "path": "/interface/refresh-rate",
+        "type": "uint",
+        "old": "",
+        "value": "60000"
+      },
+      "blink": {
+        "path": "/Net/CursorBlink",
+        "type": "bool",
+        "old": "true",
+        "value": "false"
+      },
+      "iniPath": "/home/user/.config/gtk-3.0/settings.ini",
+      "ini": "\n[Settings]\ngtk-cursor-blink=false\n",
+      "elapsedSinceLaunchMs": 10682,
+      "nativeBlink": {
+        "value": "0",
+        "focused": true
+      }
+    }
+  },
+  "clearInteraction": {
+    "initial": {
+      "hidden": false,
+      "disabled": false,
+      "focused": true,
+      "iconName": null,
+      "background": "none",
+      "mask": "none",
+      "explicitSource": "url(\"blob:http://127.0.0.1:39243/e4b11ace-e6e1-42ba-9cbd-19ad821e3b42\")",
+      "symbolicSource": "none",
+      "painted": true,
+      "canvas": [
+        32,
+        32
+      ],
+      "x": 818,
+      "y": 138,
+      "text": "",
+      "entryClass": "g-entry search"
+    },
+    "typed": {
+      "hidden": false,
+      "disabled": false,
+      "focused": true,
+      "iconName": "edit-clear-symbolic",
+      "background": "none",
+      "mask": "none",
+      "explicitSource": "",
+      "symbolicSource": "url(\"blob:http://127.0.0.1:39243/945ef349-adfa-4a3c-ae3e-15730f33fb50\")",
+      "painted": true,
+      "canvas": [
+        32,
+        32
+      ],
+      "x": 818,
+      "y": 138,
+      "text": "xfce",
+      "entryClass": "g-entry search"
+    },
+    "cleared": {
+      "hidden": true,
+      "disabled": true,
+      "focused": true,
+      "iconName": "",
+      "background": "none",
+      "mask": "none",
+      "explicitSource": "",
+      "symbolicSource": "",
+      "painted": false,
+      "canvas": null,
+      "x": 0,
+      "y": 0,
+      "text": "",
+      "entryClass": "g-entry search"
+    }
+  },
+  "defaultTrace": {
+    "engine": "firefox",
+    "dpr": 2,
+    "provenance": {
+      "captureProtocol": "trusted-titlebar-settled",
+      "frameFocus": false,
+      "identifyOptIn": false,
+      "reference": "8fc540a WASM task manager and recorded proc fixture; private shared shell",
+      "variant": "fixture",
+      "site": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/dist",
+      "mode": "candidate",
+      "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+      "shippingManifestSha256": "7e62923dd9ba195cabc0fdbe1ae7b4e1b585a774246ad8f122eaef036aa57d56",
+      "nativeBase": "/native/v/7cc5f74af781bf06/",
+      "fastSettle": true,
+      "fullFrame": true,
+      "fixtureKernelSource": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/public/native/session/kernel-proc.mjs",
+      "fixtureKernelSourceSha256": "a2de9bcac87371f05416c996b3fe7cb9b73d0b1bc29ed2598b0abca7f4c54329",
+      "fixtureKernelOverlaySha256": "5b94fff94df5816d39d7456ee40812163004452ca4df136721ad407f66eb7189"
+    },
+    "settled": false,
+    "frames": 19,
+    "pairs": [
+      {
+        "from": 1,
+        "to": 2,
+        "elapsedMs": [
+          492,
+          1116
+        ],
+        "intervalMs": 624,
+        "total": 153,
+        "regions": {
+          "caret": {
+            "pixels": 68,
+            "bounds": [
+              374,
+              88,
+              375,
+              121
+            ]
+          },
+          "memory-graph": {
+            "pixels": 59,
+            "bounds": [
+              789,
+              307,
+              796,
+              314
+            ]
+          },
+          "cpu-graph": {
+            "pixels": 26,
+            "bounds": [
+              385,
+              311,
+              391,
+              314
+            ]
+          }
+        },
+        "observationChanged": {
+          "caret": true,
+          "input": false,
+          "icons": false,
+          "graphs": false,
+          "status": false
+        },
+        "caretHidden": [
+          true,
+          false
+        ],
+        "sameGeometry": true
+      },
+      {
+        "from": 2,
+        "to": 3,
+        "elapsedMs": [
+          1116,
+          1999
+        ],
+        "intervalMs": 883,
+        "total": 82,
+        "regions": {
+          "memory-graph": {
+            "pixels": 54,
+            "bounds": [
+              788,
+              307,
+              795,
+              314
+            ]
+          },
+          "cpu-graph": {
+            "pixels": 28,
+            "bounds": [
+              383,
+              311,
+              390,
+              314
+            ]
+          }
+        },
+        "observationChanged": {
+          "caret": false,
+          "input": false,
+          "icons": false,
+          "graphs": false,
+          "status": false
+        },
+        "caretHidden": [
+          false,
+          false
+        ],
+        "sameGeometry": true
+      },
+      {
+        "from": 3,
+        "to": 4,
+        "elapsedMs": [
+          1999,
+          2948
+        ],
+        "intervalMs": 949,
+        "total": 156,
+        "regions": {
+          "caret": {
+            "pixels": 68,
+            "bounds": [
+              374,
+              88,
+              375,
+              121
+            ]
+          },
+          "memory-graph": {
+            "pixels": 60,
+            "bounds": [
+              787,
+              307,
+              794,
+              314
+            ]
+          },
+          "cpu-graph": {
+            "pixels": 28,
+            "bounds": [
+              381,
+              311,
+              388,
+              314
+            ]
+          }
+        },
+        "observationChanged": {
+          "caret": true,
+          "input": false,
+          "icons": false,
+          "graphs": false,
+          "status": false
+        },
+        "caretHidden": [
+          false,
+          true
+        ],
+        "sameGeometry": true
+      },
+      {
+        "from": 4,
+        "to": 5,
+        "elapsedMs": [
+          2948,
+          3529
+        ],
+        "intervalMs": 581,
+        "total": 158,
+        "regions": {
+          "caret": {
+            "pixels": 68,
+            "bounds": [
+              374,
+              88,
+              375,
+              121
+            ]
+          },
+          "memory-graph": {
+            "pixels": 60,
+            "bounds": [
+              785,
+              307,
+              792,
+              314
+            ]
+          },
+          "cpu-graph": {
+            "pixels": 30,
+            "bounds": [
+              379,
+              311,
+              386,
+              314
+            ]
+          }
+        },
+        "observationChanged": {
+          "caret": true,
+          "input": false,
+          "icons": false,
+          "graphs": false,
+          "status": false
+        },
+        "caretHidden": [
+          true,
+          false
+        ],
+        "sameGeometry": true
+      },
+      {
+        "from": 5,
+        "to": 6,
+        "elapsedMs": [
+          3529,
+          4334
+        ],
+        "intervalMs": 805,
+        "total": 157,
+        "regions": {
+          "caret": {
+            "pixels": 68,
+            "bounds": [
+              374,
+              88,
+              375,
+              121
+            ]
+          },
+          "memory-graph": {
+            "pixels": 59,
+            "bounds": [
+              783,
+              307,
+              790,
+              314
+            ]
+          },
+          "cpu-graph": {
+            "pixels": 30,
+            "bounds": [
+              379,
+              311,
+              386,
+              314
+            ]
+          }
+        },
+        "observationChanged": {
+          "caret": false,
+          "input": false,
+          "icons": false,
+          "graphs": false,
+          "status": false
+        },
+        "caretHidden": [
+          false,
+          false
+        ],
+        "sameGeometry": true
+      },
+      {
+        "from": 6,
+        "to": 7,
+        "elapsedMs": [
+          4334,
+          5116
+        ],
+        "intervalMs": 782,
+        "total": 150,
+        "regions": {
+          "caret": {
+            "pixels": 68,
+            "bounds": [
+              374,
+              88,
+              375,
+              121
+            ]
+          },
+          "memory-graph": {
+            "pixels": 54,
+            "bounds": [
+              782,
+              307,
+              789,
+              314
+            ]
+          },
+          "cpu-graph": {
+            "pixels": 28,
+            "bounds": [
+              377,
+              311,
+              384,
+              314
+            ]
+          }
+        },
+        "observationChanged": {
+          "caret": false,
+          "input": false,
+          "icons": false,
+          "graphs": false,
+          "status": false
+        },
+        "caretHidden": [
+          false,
+          false
+        ],
+        "sameGeometry": true
+      },
+      {
+        "from": 7,
+        "to": 8,
+        "elapsedMs": [
+          5116,
+          5915
+        ],
+        "intervalMs": 799,
+        "total": 88,
+        "regions": {
+          "memory-graph": {
+            "pixels": 60,
+            "bounds": [
+              781,
+              307,
+              788,
+              314
+            ]
+          },
+          "cpu-graph": {
+            "pixels": 28,
+            "bounds": [
+              375,
+              311,
+              382,
+              314
+            ]
+          }
+        },
+        "observationChanged": {
+          "caret": false,
+          "input": false,
+          "icons": false,
+          "graphs": false,
+          "status": false
+        },
+        "caretHidden": [
+          false,
+          false
+        ],
+        "sameGeometry": true
+      },
+      {
+        "from": 8,
+        "to": 9,
+        "elapsedMs": [
+          5915,
+          6691
+        ],
+        "intervalMs": 776,
+        "total": 90,
+        "regions": {
+          "memory-graph": {
+            "pixels": 60,
+            "bounds": [
+              779,
+              307,
+              786,
+              314
+            ]
+          },
+          "cpu-graph": {
+            "pixels": 30,
+            "bounds": [
+              373,
+              311,
+              380,
+              314
+            ]
+          }
+        },
+        "observationChanged": {
+          "caret": false,
+          "input": false,
+          "icons": false,
+          "graphs": false,
+          "status": false
+        },
+        "caretHidden": [
+          false,
+          false
+        ],
+        "sameGeometry": true
+      },
+      {
+        "from": 9,
+        "to": 10,
+        "elapsedMs": [
+          6691,
+          7392
+        ],
+        "intervalMs": 701,
+        "total": 89,
+        "regions": {
+          "memory-graph": {
+            "pixels": 59,
+            "bounds": [
+              777,
+              307,
+              784,
+              314
+            ]
+          },
+          "cpu-graph": {
+            "pixels": 30,
+            "bounds": [
+              373,
+              311,
+              380,
+              314
+            ]
+          }
+        },
+        "observationChanged": {
+          "caret": false,
+          "input": false,
+          "icons": false,
+          "graphs": false,
+          "status": false
+        },
+        "caretHidden": [
+          false,
+          false
+        ],
+        "sameGeometry": true
+      },
+      {
+        "from": 10,
+        "to": 11,
+        "elapsedMs": [
+          7392,
+          8226
+        ],
+        "intervalMs": 834,
+        "total": 82,
+        "regions": {
+          "memory-graph": {
+            "pixels": 54,
+            "bounds": [
+              776,
+              307,
+              783,
+              314
+            ]
+          },
+          "cpu-graph": {
+            "pixels": 28,
+            "bounds": [
+              371,
+              311,
+              378,
+              314
+            ]
+          }
+        },
+        "observationChanged": {
+          "caret": false,
+          "input": false,
+          "icons": false,
+          "graphs": false,
+          "status": false
+        },
+        "caretHidden": [
+          false,
+          false
+        ],
+        "sameGeometry": true
+      },
+      {
+        "from": 11,
+        "to": 12,
+        "elapsedMs": [
+          8226,
+          8988
+        ],
+        "intervalMs": 762,
+        "total": 88,
+        "regions": {
+          "memory-graph": {
+            "pixels": 60,
+            "bounds": [
+              775,
+              307,
+              782,
+              314
+            ]
+          },
+          "cpu-graph": {
+            "pixels": 28,
+            "bounds": [
+              369,
+              311,
+              376,
+              314
+            ]
+          }
+        },
+        "observationChanged": {
+          "caret": false,
+          "input": false,
+          "icons": false,
+          "graphs": false,
+          "status": false
+        },
+        "caretHidden": [
+          false,
+          false
+        ],
+        "sameGeometry": true
+      },
+      {
+        "from": 12,
+        "to": 13,
+        "elapsedMs": [
+          8988,
+          9811
+        ],
+        "intervalMs": 823,
+        "total": 90,
+        "regions": {
+          "memory-graph": {
+            "pixels": 60,
+            "bounds": [
+              773,
+              307,
+              780,
+              314
+            ]
+          },
+          "cpu-graph": {
+            "pixels": 30,
+            "bounds": [
+              367,
+              311,
+              374,
+              314
+            ]
+          }
+        },
+        "observationChanged": {
+          "caret": false,
+          "input": false,
+          "icons": false,
+          "graphs": false,
+          "status": false
+        },
+        "caretHidden": [
+          false,
+          false
+        ],
+        "sameGeometry": true
+      },
+      {
+        "from": 13,
+        "to": 14,
+        "elapsedMs": [
+          9811,
+          10577
+        ],
+        "intervalMs": 766,
+        "total": 89,
+        "regions": {
+          "memory-graph": {
+            "pixels": 59,
+            "bounds": [
+              771,
+              307,
+              778,
+              314
+            ]
+          },
+          "cpu-graph": {
+            "pixels": 30,
+            "bounds": [
+              367,
+              311,
+              374,
+              314
+            ]
+          }
+        },
+        "observationChanged": {
+          "caret": false,
+          "input": false,
+          "icons": false,
+          "graphs": false,
+          "status": false
+        },
+        "caretHidden": [
+          false,
+          false
+        ],
+        "sameGeometry": true
+      },
+      {
+        "from": 14,
+        "to": 15,
+        "elapsedMs": [
+          10577,
+          11389
+        ],
+        "intervalMs": 812,
+        "total": 82,
+        "regions": {
+          "memory-graph": {
+            "pixels": 54,
+            "bounds": [
+              770,
+              307,
+              777,
+              314
+            ]
+          },
+          "cpu-graph": {
+            "pixels": 28,
+            "bounds": [
+              365,
+              311,
+              372,
+              314
+            ]
+          }
+        },
+        "observationChanged": {
+          "caret": false,
+          "input": false,
+          "icons": false,
+          "graphs": false,
+          "status": false
+        },
+        "caretHidden": [
+          false,
+          false
+        ],
+        "sameGeometry": true
+      },
+      {
+        "from": 15,
+        "to": 16,
+        "elapsedMs": [
+          11389,
+          12132
+        ],
+        "intervalMs": 743,
+        "total": 88,
+        "regions": {
+          "memory-graph": {
+            "pixels": 60,
+            "bounds": [
+              769,
+              307,
+              776,
+              314
+            ]
+          },
+          "cpu-graph": {
+            "pixels": 28,
+            "bounds": [
+              363,
+              311,
+              370,
+              314
+            ]
+          }
+        },
+        "observationChanged": {
+          "caret": false,
+          "input": false,
+          "icons": false,
+          "graphs": false,
+          "status": false
+        },
+        "caretHidden": [
+          false,
+          false
+        ],
+        "sameGeometry": true
+      },
+      {
+        "from": 16,
+        "to": 17,
+        "elapsedMs": [
+          12132,
+          12929
+        ],
+        "intervalMs": 797,
+        "total": 90,
+        "regions": {
+          "memory-graph": {
+            "pixels": 60,
+            "bounds": [
+              767,
+              307,
+              774,
+              314
+            ]
+          },
+          "cpu-graph": {
+            "pixels": 30,
+            "bounds": [
+              361,
+              311,
+              368,
+              314
+            ]
+          }
+        },
+        "observationChanged": {
+          "caret": false,
+          "input": false,
+          "icons": false,
+          "graphs": false,
+          "status": false
+        },
+        "caretHidden": [
+          false,
+          false
+        ],
+        "sameGeometry": true
+      },
+      {
+        "from": 17,
+        "to": 18,
+        "elapsedMs": [
+          12929,
+          13714
+        ],
+        "intervalMs": 785,
+        "total": 89,
+        "regions": {
+          "memory-graph": {
+            "pixels": 59,
+            "bounds": [
+              765,
+              307,
+              772,
+              314
+            ]
+          },
+          "cpu-graph": {
+            "pixels": 30,
+            "bounds": [
+              361,
+              311,
+              368,
+              314
+            ]
+          }
+        },
+        "observationChanged": {
+          "caret": false,
+          "input": false,
+          "icons": false,
+          "graphs": false,
+          "status": false
+        },
+        "caretHidden": [
+          false,
+          false
+        ],
+        "sameGeometry": true
+      },
+      {
+        "from": 18,
+        "to": 19,
+        "elapsedMs": [
+          13714,
+          14507
+        ],
+        "intervalMs": 793,
+        "total": 82,
+        "regions": {
+          "memory-graph": {
+            "pixels": 54,
+            "bounds": [
+              764,
+              307,
+              771,
+              314
+            ]
+          },
+          "cpu-graph": {
+            "pixels": 28,
+            "bounds": [
+              359,
+              311,
+              366,
+              314
+            ]
+          }
+        },
+        "observationChanged": {
+          "caret": false,
+          "input": false,
+          "icons": false,
+          "graphs": false,
+          "status": false
+        },
+        "caretHidden": [
+          false,
+          false
+        ],
+        "sameGeometry": true
+      }
+    ]
+  },
+  "fastRejection": null,
+  "fullChecks": [],
+  "defaultRegionCounts": {
+    "caret": 5,
+    "memory-graph": 18,
+    "cpu-graph": 18
+  },
+  "pngSha256": {
+    "taskmanager-pixels-clear-guard-pinned-F2/candidate-firefox-2x-main-viewport.png": "21f67bf345a5d841ddc15c2612dea886c44b781196963177183d974974e66eb4",
+    "taskmanager-pixels-clear-guard-pinned-F2/reference-firefox-2x-main-viewport.png": "d4f7980e44ce92c64a4bb0576b139571340ec8ce13b080200d38accde287f592",
+    "taskmanager-pixels-clear-guard-default-F2/candidate-firefox-2x-settle-frames/frame-001.png": "8a8f127363181d5ec9987ccd83cce703c65c9a2c3d068b7d42dbbbd2e9207190",
+    "taskmanager-pixels-clear-guard-default-F2/candidate-firefox-2x-settle-frames/frame-002.png": "d65c868a7fffbc6ce37519e68067b35c4b9ecc49843f775cc8a8e6724d1ad0bb"
+  }
+}

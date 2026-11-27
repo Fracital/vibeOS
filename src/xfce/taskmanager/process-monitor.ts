@@ -1,0 +1,149 @@
+// xfce4-taskmanager 1.6.0, src/process-monitor.c.
+// Release SHA-256: 29bdc7840ab8b9025f6c0e456a83a31090d1c9fd9e26b359baa4a4010cfb0b90.
+// Copyright (c) 2010 Mike Massonnet.
+// GPL-2.0-or-later; see COPYING.
+// Upstream Cairo graph, using the shared guest Cairo surface/path bridge.
+// The canvas is only the destination for the completed opaque RGBA surface.
+// Omitted: GtkDrawingArea registration and GDK invalidation, handled by the view.
+
+import type { CairoImageSurface } from '../../vgtk/theme/cairoRasterizer';
+
+type Color = readonly [number, number, number];
+export type MonitorSurfaceFactory = (width: number, height: number, scale?: number) => CairoImageSurface;
+
+export class XtmProcessMonitor {
+	private stepSize = 1;
+	private type = 0;
+	private history: number[] = [];
+	private historySwap: number[] = [];
+	private darkMode = false;
+
+	onNotifyThemeName(darkMode: boolean): void {
+		this.darkMode = darkMode;
+	}
+
+	draw(createSurface: MonitorSurfaceFactory, width: number, height: number, scale: number): Uint8ClampedArray<ArrayBuffer> | undefined {
+		const minimumHistoryLength = Math.floor(Math.fround(width / this.stepSize));
+		if (this.history.length < minimumHistoryLength) {
+			const size = minimumHistoryLength + 1;
+			while (this.history.length < size) this.history.push(0);
+			if (this.type === 1) {
+				while (this.historySwap.length < size) this.historySwap.push(0);
+			}
+		}
+		if (height < 3 || width < 1) return;
+		const cr = createSurface(width, height, scale);
+		try {
+			this.paint(cr, createSurface, width, height);
+			return cr.readRgba();
+		} finally {
+			cr.dispose();
+		}
+	}
+
+	private cairoSetSourceRgba(cr: CairoImageSurface, color: Color, alpha: number): void {
+		const [r, g, b] = color.map(value => this.darkMode ? 1 - value : value);
+		cr.setSourceRgba(r, g, b, alpha);
+	}
+
+	private cairoSetSourceRgb(cr:CairoImageSurface,color:Color):void{this.cairoSetSourceRgba(cr,color,1);}
+
+	private graphSurfaceCreate(createSurface: MonitorSurfaceFactory, width: number, height: number): CairoImageSurface | undefined {
+		if (this.history.length <= 1 || width < 1) return;
+		const cr = createSurface(width, height);
+		try {
+			const stepSize = this.stepSize;
+			cr.translate(stepSize, 0);
+			cr.setLineWidth(0.85);
+			cr.setLineCap(1); // CAIRO_LINE_CAP_ROUND
+			cr.setLineJoin(1); // CAIRO_LINE_JOIN_ROUND
+			cr.setAntialias(0); // CAIRO_ANTIALIAS_DEFAULT
+			const drawSeries = (history: number[], color: Color): number => {
+				cr.moveTo(width, height);
+				cr.lineTo(width, (1 - (history[0] ?? 0)) * height);
+				let i = 0;
+				for (; stepSize * (i - 1) <= width; i++) {
+					cr.translate(-stepSize, 0);
+					cr.lineTo(width, (1 - (history[i] ?? 0)) * height);
+				}
+				cr.lineTo(width, height);
+				this.cairoSetSourceRgba(cr, color, 0.3);
+				cr.fillPreserve();
+				this.cairoSetSourceRgba(cr, color, 1);
+				cr.stroke();
+				return i;
+			};
+			const i = drawSeries(this.history, this.type === 0 ? [1, 0.43, 0] : [0.67, 0.09, 0.32]);
+			if (this.type === 1) {
+				cr.translate(stepSize * i, 0);
+				drawSeries(this.historySwap, [0.33, 0.04, 0.16]);
+			}
+			return cr;
+		} catch (error) {
+			cr.dispose();
+			throw error;
+		}
+	}
+
+	private paint(cr: CairoImageSurface, createSurface: MonitorSurfaceFactory, width: number, height: number): void {
+		cr.rectangle(0, 0, width, height);
+		this.cairoSetSourceRgb(cr, [0.96, 0.96, 0.96]);
+		cr.fillPreserve();
+		this.cairoSetSourceRgb(cr, [0, 0, 0]);
+		cr.setLineWidth(0.75);
+		cr.stroke();
+
+		this.cairoSetSourceRgba(cr, [0, 0, 0], 0.3);
+		cr.setLineWidth(1);
+		cr.setDash([1.5]);
+		for (let i = 25; i <= 75; i += 25) {
+			cr.moveTo(1.5, Math.floor(i * height / 100) + 0.5);
+			cr.lineTo(width - 0.5, Math.floor(i * height / 100) + 0.5);
+			cr.stroke();
+		}
+
+		// Upstream makes the ARGB32 graph at logical scale 1, then Cairo
+		// samples it onto the device-scaled destination with EXTEND_NONE.
+		const graph = this.graphSurfaceCreate(createSurface, width - 1, height - 1);
+		if (graph) {
+			try {
+				cr.setSourceSurface(graph, 0, 0);
+				cr.paint();
+			} finally {
+				graph.dispose();
+			}
+		}
+	}
+
+	addPeak(peak: number, peakSwap = -1): void {
+		if (peak < 0 || peak > 1 || !Number.isFinite(peak)) return;
+		this.history.unshift(Math.fround(peak));
+		if (this.history.length > 1) this.history.pop();
+		if (this.type === 1) {
+			this.historySwap.unshift(Math.fround(peakSwap));
+			if (this.historySwap.length > 1) this.historySwap.pop();
+		}
+	}
+
+	setStepSize(stepSize: number): void {
+		// GtkParamSpecFloat lower bound is 0.1.
+		this.stepSize = Math.max(Math.fround(0.1), Math.fround(stepSize));
+	}
+
+	setType(type: number): void {
+		this.type = Math.max(0, Math.trunc(type));
+	}
+
+	getStepSize():number{return this.stepSize;}
+	getType():number{return this.type;}
+	dispose():void{this.clear();}
+
+	clear(): void {
+		this.history.length = 0;
+		this.historySwap.length = 0;
+	}
+}
+
+export function widgetIsDarkMode(red: number, green: number, blue: number): boolean {
+	return 0.2126 * red + 0.7152 * green + 0.0722 * blue < 0.5;
+}

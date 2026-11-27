@@ -1,0 +1,1521 @@
+{
+  "entryOwnerMerge": "d0a7d71096dde663fd9354d919402ca900261dad",
+  "entryProvider": "f524f2091e9932a3e742679a8a266e7c4b25e8c3",
+  "entryScratch": "4d0075fbfbb6133ccba9048a3c832ffc68c62c9a",
+  "entrySite": "9b3ed8849b3598af",
+  "statusOwnerMerge": "ece85128941c2123ba33b1d3ab80f182826f875e",
+  "statusProvider": "211dcf781399a0a2a4dcd26253be5ee0efff4cc1",
+  "statusScratch": "b8a7cc21fad94613ddda568c05dad5ef2954887e",
+  "statusSite": "336d8dd4b4706bea",
+  "frozenRaw": [
+    {
+      "engine": "chromium",
+      "dpr": 1,
+      "focusGate": true,
+      "geometry": {
+        "candidate": {
+          "x": 440,
+          "y": 85,
+          "width": 400,
+          "height": 630
+        },
+        "reference": {
+          "x": 440,
+          "y": 85,
+          "width": 400,
+          "height": 630
+        }
+      },
+      "identity": {
+        "desktopId": "xfce4-taskmanager",
+        "program": "xfce4-taskmanager",
+        "icon": "data:image/png;base64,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",
+        "loaded": true,
+        "natural": [
+          64,
+          64
+        ],
+        "rect": [
+          12,
+          5,
+          20,
+          20
+        ]
+      },
+      "client": 20804,
+      "frame": 20804,
+      "viewport": 48986,
+      "regions": {
+        "toolbar": 0,
+        "settings-identify": 0,
+        "search": 0,
+        "cpu-plot": 3,
+        "mem-plot": 12,
+        "status": 633,
+        "header": 2437,
+        "rows": 17684,
+        "empty": 0,
+        "legend": 35,
+        "titlebar": 0,
+        "titlebarIcon": 0
+      }
+    },
+    {
+      "engine": "chromium",
+      "dpr": 2,
+      "focusGate": true,
+      "geometry": {
+        "candidate": {
+          "x": 440,
+          "y": 85,
+          "width": 400,
+          "height": 630
+        },
+        "reference": {
+          "x": 440,
+          "y": 85,
+          "width": 400,
+          "height": 630
+        }
+      },
+      "identity": {
+        "desktopId": "xfce4-taskmanager",
+        "program": "xfce4-taskmanager",
+        "icon": "data:image/png;base64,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",
+        "loaded": true,
+        "natural": [
+          64,
+          64
+        ],
+        "rect": [
+          12,
+          5,
+          20,
+          20
+        ]
+      },
+      "client": 64878,
+      "frame": 64878,
+      "viewport": 176500,
+      "regions": {
+        "toolbar": 0,
+        "settings-identify": 0,
+        "search": 0,
+        "cpu-plot": 32,
+        "mem-plot": 83,
+        "status": 1644,
+        "header": 8207,
+        "rows": 54871,
+        "empty": 0,
+        "legend": 41,
+        "titlebar": 0,
+        "titlebarIcon": 0
+      }
+    },
+    {
+      "engine": "firefox",
+      "dpr": 1,
+      "focusGate": true,
+      "geometry": {
+        "candidate": {
+          "x": 440,
+          "y": 85,
+          "width": 400,
+          "height": 630
+        },
+        "reference": {
+          "x": 440,
+          "y": 85,
+          "width": 400,
+          "height": 630
+        }
+      },
+      "identity": {
+        "desktopId": "xfce4-taskmanager",
+        "program": "xfce4-taskmanager",
+        "icon": "data:image/png;base64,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",
+        "loaded": true,
+        "natural": [
+          64,
+          64
+        ],
+        "rect": [
+          12,
+          5,
+          20,
+          20
+        ]
+      },
+      "client": 20888,
+      "frame": 20888,
+      "viewport": 49118,
+      "regions": {
+        "toolbar": 17,
+        "settings-identify": 0,
+        "search": 17,
+        "cpu-plot": 3,
+        "mem-plot": 20,
+        "status": 707,
+        "header": 2437,
+        "rows": 17684,
+        "empty": 0,
+        "legend": 20,
+        "titlebar": 0,
+        "titlebarIcon": 0
+      }
+    },
+    {
+      "engine": "firefox",
+      "dpr": 2,
+      "focusGate": false,
+      "geometry": {
+        "candidate": {
+          "x": 440,
+          "y": 85,
+          "width": 400,
+          "height": 630
+        },
+        "reference": {
+          "x": 440,
+          "y": 85,
+          "width": 400,
+          "height": 630
+        }
+      },
+      "identity": {
+        "desktopId": "xfce4-taskmanager",
+        "program": "xfce4-taskmanager",
+        "icon": "data:image/png;base64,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",
+        "loaded": true,
+        "natural": [
+          64,
+          64
+        ],
+        "rect": [
+          12,
+          5,
+          20,
+          20
+        ]
+      },
+      "client": 65527,
+      "frame": 65527,
+      "viewport": 177307,
+      "regions": {
+        "toolbar": 0,
+        "settings-identify": 0,
+        "search": 0,
+        "cpu-plot": 112,
+        "mem-plot": 457,
+        "status": 1847,
+        "header": 8207,
+        "rows": 54871,
+        "empty": 0,
+        "legend": 33,
+        "titlebar": 0,
+        "titlebarIcon": 0
+      }
+    }
+  ],
+  "entry": [
+    {
+      "engine": "chromium",
+      "dpr": 1,
+      "accepted": true,
+      "focus": {
+        "active": true,
+        "documentFocus": true,
+        "owner": "Task Manager",
+        "element": "g-entry-text",
+        "animations": 0
+      },
+      "geometry": {
+        "ref": {
+          "x": 440,
+          "y": 115,
+          "width": 400,
+          "height": 600
+        },
+        "candidate": {
+          "x": 440,
+          "y": 115,
+          "width": 400,
+          "height": 600
+        }
+      },
+      "provenance": {
+        "captureProtocol": "trusted-titlebar-settled",
+        "frameFocus": false,
+        "identifyOptIn": false,
+        "reference": "ref-aefc3ef",
+        "variant": "frozen",
+        "site": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/dist",
+        "mode": "candidate",
+        "fixtureSha256": null,
+        "shippingManifestSha256": null,
+        "nativeBase": "/native/v/9b3ed8849b3598af/"
+      },
+      "reference": {
+        "captureProtocol": "trusted-titlebar-settled",
+        "reference": "ref-aefc3ef",
+        "variant": "frozen",
+        "site": "/home/dev/src/vibeos/.parity/ref-aefc3ef",
+        "mode": "reference",
+        "fixtureSha256": null,
+        "shippingManifestSha256": null,
+        "nativeBase": "/native/v/0a2a5de8c9da0b53/"
+      },
+      "crops": {
+        "toolbar": {
+          "identical": true,
+          "geometryEqual": true,
+          "reference": [
+            400,
+            45
+          ],
+          "candidate": [
+            400,
+            45
+          ],
+          "differingPixels": 0,
+          "totalPixels": 18000,
+          "maxChannelDelta": 0,
+          "diffBounds": null
+        },
+        "entry": {
+          "identical": true,
+          "geometryEqual": true,
+          "reference": [
+            239,
+            34
+          ],
+          "candidate": [
+            239,
+            34
+          ],
+          "differingPixels": 0,
+          "totalPixels": 8126,
+          "maxChannelDelta": 0,
+          "diffBounds": null
+        },
+        "primary": {
+          "identical": true,
+          "geometryEqual": true,
+          "reference": [
+            16,
+            16
+          ],
+          "candidate": [
+            16,
+            16
+          ],
+          "differingPixels": 0,
+          "totalPixels": 256,
+          "maxChannelDelta": 0,
+          "diffBounds": null
+        },
+        "secondary": {
+          "identical": true,
+          "geometryEqual": true,
+          "reference": [
+            16,
+            16
+          ],
+          "candidate": [
+            16,
+            16
+          ],
+          "differingPixels": 0,
+          "totalPixels": 256,
+          "maxChannelDelta": 0,
+          "diffBounds": null
+        },
+        "settings": {
+          "identical": true,
+          "geometryEqual": true,
+          "reference": [
+            16,
+            16
+          ],
+          "candidate": [
+            16,
+            16
+          ],
+          "differingPixels": 0,
+          "totalPixels": 256,
+          "maxChannelDelta": 0,
+          "diffBounds": null
+        }
+      },
+      "paint": [
+        {
+          "name": "edit-find-symbolic",
+          "hidden": false,
+          "rect": [
+            165,
+            15,
+            16,
+            16
+          ],
+          "painted": true,
+          "canvas": [
+            16,
+            16
+          ],
+          "color": "rgb(88, 93, 94)",
+          "source": "url(\"blob:http://127.0.0.1:43983/f03df1d8-0837-4981-93cc-6448e11d8dae\")",
+          "explicitSource": "",
+          "background": "none",
+          "mask": "none"
+        },
+        {
+          "name": null,
+          "hidden": false,
+          "rect": [
+            370,
+            15,
+            16,
+            16
+          ],
+          "painted": true,
+          "canvas": [
+            16,
+            16
+          ],
+          "color": "rgb(88, 93, 94)",
+          "source": "none",
+          "explicitSource": "url(\"blob:http://127.0.0.1:43983/a8166142-1d22-46e2-bca1-5fa6350b3d53\")",
+          "background": "none",
+          "mask": "none"
+        }
+      ],
+      "statusText": [
+        "CPU: 0%",
+        "Processes: 9",
+        "Memory: 3% (1.0 GiB / 32.0 GiB)"
+      ]
+    },
+    {
+      "engine": "chromium",
+      "dpr": 2,
+      "accepted": true,
+      "focus": {
+        "active": true,
+        "documentFocus": true,
+        "owner": "Task Manager",
+        "element": "g-entry-text",
+        "animations": 0
+      },
+      "geometry": {
+        "ref": {
+          "x": 440,
+          "y": 115,
+          "width": 400,
+          "height": 600
+        },
+        "candidate": {
+          "x": 440,
+          "y": 115,
+          "width": 400,
+          "height": 600
+        }
+      },
+      "provenance": {
+        "captureProtocol": "trusted-titlebar-settled",
+        "frameFocus": false,
+        "identifyOptIn": false,
+        "reference": "ref-aefc3ef",
+        "variant": "frozen",
+        "site": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/dist",
+        "mode": "candidate",
+        "fixtureSha256": null,
+        "shippingManifestSha256": null,
+        "nativeBase": "/native/v/9b3ed8849b3598af/"
+      },
+      "reference": {
+        "captureProtocol": "trusted-titlebar-settled",
+        "reference": "ref-aefc3ef",
+        "variant": "frozen",
+        "site": "/home/dev/src/vibeos/.parity/ref-aefc3ef",
+        "mode": "reference",
+        "fixtureSha256": null,
+        "shippingManifestSha256": null,
+        "nativeBase": "/native/v/0a2a5de8c9da0b53/"
+      },
+      "crops": {
+        "toolbar": {
+          "identical": true,
+          "geometryEqual": true,
+          "reference": [
+            800,
+            90
+          ],
+          "candidate": [
+            800,
+            90
+          ],
+          "differingPixels": 0,
+          "totalPixels": 72000,
+          "maxChannelDelta": 0,
+          "diffBounds": null
+        },
+        "entry": {
+          "identical": true,
+          "geometryEqual": true,
+          "reference": [
+            478,
+            68
+          ],
+          "candidate": [
+            478,
+            68
+          ],
+          "differingPixels": 0,
+          "totalPixels": 32504,
+          "maxChannelDelta": 0,
+          "diffBounds": null
+        },
+        "primary": {
+          "identical": true,
+          "geometryEqual": true,
+          "reference": [
+            32,
+            32
+          ],
+          "candidate": [
+            32,
+            32
+          ],
+          "differingPixels": 0,
+          "totalPixels": 1024,
+          "maxChannelDelta": 0,
+          "diffBounds": null
+        },
+        "secondary": {
+          "identical": true,
+          "geometryEqual": true,
+          "reference": [
+            32,
+            32
+          ],
+          "candidate": [
+            32,
+            32
+          ],
+          "differingPixels": 0,
+          "totalPixels": 1024,
+          "maxChannelDelta": 0,
+          "diffBounds": null
+        },
+        "settings": {
+          "identical": true,
+          "geometryEqual": true,
+          "reference": [
+            32,
+            32
+          ],
+          "candidate": [
+            32,
+            32
+          ],
+          "differingPixels": 0,
+          "totalPixels": 1024,
+          "maxChannelDelta": 0,
+          "diffBounds": null
+        }
+      },
+      "paint": [
+        {
+          "name": "edit-find-symbolic",
+          "hidden": false,
+          "rect": [
+            165,
+            15,
+            16,
+            16
+          ],
+          "painted": true,
+          "canvas": [
+            32,
+            32
+          ],
+          "color": "rgb(88, 93, 94)",
+          "source": "url(\"blob:http://127.0.0.1:43983/97999573-c9f2-4674-bf1b-8de19a287076\")",
+          "explicitSource": "",
+          "background": "none",
+          "mask": "none"
+        },
+        {
+          "name": null,
+          "hidden": false,
+          "rect": [
+            370,
+            15,
+            16,
+            16
+          ],
+          "painted": true,
+          "canvas": [
+            32,
+            32
+          ],
+          "color": "rgb(88, 93, 94)",
+          "source": "none",
+          "explicitSource": "url(\"blob:http://127.0.0.1:43983/c87a2750-b9a9-4bd6-ac1e-ae5409204803\")",
+          "background": "none",
+          "mask": "none"
+        }
+      ],
+      "statusText": [
+        "CPU: 0%",
+        "Processes: 9",
+        "Memory: 3% (1.0 GiB / 32.0 GiB)"
+      ]
+    },
+    {
+      "engine": "firefox",
+      "dpr": 1,
+      "accepted": true,
+      "focus": {
+        "active": true,
+        "documentFocus": true,
+        "owner": "Task Manager",
+        "element": "g-entry-text",
+        "animations": 0
+      },
+      "geometry": {
+        "ref": {
+          "x": 440,
+          "y": 115,
+          "width": 400,
+          "height": 600
+        },
+        "candidate": {
+          "x": 440,
+          "y": 115,
+          "width": 400,
+          "height": 600
+        }
+      },
+      "provenance": {
+        "captureProtocol": "trusted-titlebar-settled",
+        "frameFocus": false,
+        "identifyOptIn": false,
+        "reference": "ref-aefc3ef",
+        "variant": "frozen",
+        "site": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/dist",
+        "mode": "candidate",
+        "fixtureSha256": null,
+        "shippingManifestSha256": null,
+        "nativeBase": "/native/v/9b3ed8849b3598af/"
+      },
+      "reference": {
+        "captureProtocol": "trusted-titlebar-settled",
+        "reference": "ref-aefc3ef",
+        "variant": "frozen",
+        "site": "/home/dev/src/vibeos/.parity/ref-aefc3ef",
+        "mode": "reference",
+        "fixtureSha256": null,
+        "shippingManifestSha256": null,
+        "nativeBase": "/native/v/0a2a5de8c9da0b53/"
+      },
+      "crops": {
+        "toolbar": {
+          "identical": false,
+          "geometryEqual": true,
+          "reference": [
+            400,
+            45
+          ],
+          "candidate": [
+            400,
+            45
+          ],
+          "differingPixels": 17,
+          "totalPixels": 18000,
+          "maxChannelDelta": 209,
+          "diffBounds": {
+            "x": 187,
+            "y": 14,
+            "width": 1,
+            "height": 17
+          }
+        },
+        "entry": {
+          "identical": false,
+          "geometryEqual": true,
+          "reference": [
+            239,
+            34
+          ],
+          "candidate": [
+            239,
+            34
+          ],
+          "differingPixels": 17,
+          "totalPixels": 8126,
+          "maxChannelDelta": 209,
+          "diffBounds": {
+            "x": 31,
+            "y": 8,
+            "width": 1,
+            "height": 17
+          }
+        },
+        "primary": {
+          "identical": true,
+          "geometryEqual": true,
+          "reference": [
+            16,
+            16
+          ],
+          "candidate": [
+            16,
+            16
+          ],
+          "differingPixels": 0,
+          "totalPixels": 256,
+          "maxChannelDelta": 0,
+          "diffBounds": null
+        },
+        "secondary": {
+          "identical": true,
+          "geometryEqual": true,
+          "reference": [
+            16,
+            16
+          ],
+          "candidate": [
+            16,
+            16
+          ],
+          "differingPixels": 0,
+          "totalPixels": 256,
+          "maxChannelDelta": 0,
+          "diffBounds": null
+        },
+        "settings": {
+          "identical": true,
+          "geometryEqual": true,
+          "reference": [
+            16,
+            16
+          ],
+          "candidate": [
+            16,
+            16
+          ],
+          "differingPixels": 0,
+          "totalPixels": 256,
+          "maxChannelDelta": 0,
+          "diffBounds": null
+        }
+      },
+      "paint": [
+        {
+          "name": "edit-find-symbolic",
+          "hidden": false,
+          "rect": [
+            165,
+            15,
+            16,
+            16
+          ],
+          "painted": true,
+          "canvas": [
+            16,
+            16
+          ],
+          "color": "rgb(88, 93, 94)",
+          "source": "url(\"blob:http://127.0.0.1:43983/6e89226f-6a70-4d77-93ea-63ab7a772b85\")",
+          "explicitSource": "",
+          "background": "none",
+          "mask": "none"
+        },
+        {
+          "name": null,
+          "hidden": false,
+          "rect": [
+            370,
+            15,
+            16,
+            16
+          ],
+          "painted": true,
+          "canvas": [
+            16,
+            16
+          ],
+          "color": "rgb(88, 93, 94)",
+          "source": "none",
+          "explicitSource": "url(\"blob:http://127.0.0.1:43983/f9158f99-6187-4593-a29f-b3672ef620be\")",
+          "background": "none",
+          "mask": "none"
+        }
+      ],
+      "statusText": [
+        "CPU: 0%",
+        "Processes: 9",
+        "Memory: 7% (1.0 GiB / 14.0 GiB)"
+      ]
+    },
+    {
+      "engine": "firefox",
+      "dpr": 2,
+      "accepted": false,
+      "focus": {
+        "active": true,
+        "documentFocus": true,
+        "owner": "Task Manager",
+        "element": "g-entry-text",
+        "animations": 0
+      },
+      "geometry": {
+        "ref": {
+          "x": 440,
+          "y": 115,
+          "width": 400,
+          "height": 600
+        },
+        "candidate": {
+          "x": 440,
+          "y": 115,
+          "width": 400,
+          "height": 600
+        }
+      },
+      "provenance": {
+        "captureProtocol": "trusted-titlebar-settled",
+        "frameFocus": false,
+        "identifyOptIn": false,
+        "reference": "ref-aefc3ef",
+        "variant": "frozen",
+        "site": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/dist",
+        "mode": "candidate",
+        "fixtureSha256": null,
+        "shippingManifestSha256": null,
+        "nativeBase": "/native/v/9b3ed8849b3598af/"
+      },
+      "reference": {
+        "captureProtocol": "trusted-titlebar-settled",
+        "reference": "ref-aefc3ef",
+        "variant": "frozen",
+        "site": "/home/dev/src/vibeos/.parity/ref-aefc3ef",
+        "mode": "reference",
+        "fixtureSha256": null,
+        "shippingManifestSha256": null,
+        "nativeBase": "/native/v/0a2a5de8c9da0b53/"
+      },
+      "crops": {
+        "toolbar": {
+          "identical": true,
+          "geometryEqual": true,
+          "reference": [
+            800,
+            90
+          ],
+          "candidate": [
+            800,
+            90
+          ],
+          "differingPixels": 0,
+          "totalPixels": 72000,
+          "maxChannelDelta": 0,
+          "diffBounds": null
+        },
+        "entry": {
+          "identical": true,
+          "geometryEqual": true,
+          "reference": [
+            478,
+            68
+          ],
+          "candidate": [
+            478,
+            68
+          ],
+          "differingPixels": 0,
+          "totalPixels": 32504,
+          "maxChannelDelta": 0,
+          "diffBounds": null
+        },
+        "primary": {
+          "identical": true,
+          "geometryEqual": true,
+          "reference": [
+            32,
+            32
+          ],
+          "candidate": [
+            32,
+            32
+          ],
+          "differingPixels": 0,
+          "totalPixels": 1024,
+          "maxChannelDelta": 0,
+          "diffBounds": null
+        },
+        "secondary": {
+          "identical": true,
+          "geometryEqual": true,
+          "reference": [
+            32,
+            32
+          ],
+          "candidate": [
+            32,
+            32
+          ],
+          "differingPixels": 0,
+          "totalPixels": 1024,
+          "maxChannelDelta": 0,
+          "diffBounds": null
+        },
+        "settings": {
+          "identical": true,
+          "geometryEqual": true,
+          "reference": [
+            32,
+            32
+          ],
+          "candidate": [
+            32,
+            32
+          ],
+          "differingPixels": 0,
+          "totalPixels": 1024,
+          "maxChannelDelta": 0,
+          "diffBounds": null
+        }
+      },
+      "paint": null,
+      "statusText": [
+        "CPU: 0%",
+        "Processes: 9",
+        "Memory: 7% (1.0 GiB / 14.0 GiB)"
+      ]
+    }
+  ],
+  "statusFixture": [
+    {
+      "engine": "chromium",
+      "dpr": 1,
+      "accepted": true,
+      "focus": {
+        "active": true,
+        "documentFocus": true,
+        "owner": "Task Manager",
+        "element": "g-entry-text",
+        "animations": 0
+      },
+      "geometry": {
+        "ref": {
+          "x": 440,
+          "y": 115,
+          "width": 400,
+          "height": 600
+        },
+        "candidate": {
+          "x": 440,
+          "y": 115,
+          "width": 400,
+          "height": 600
+        }
+      },
+      "provenance": {
+        "captureProtocol": "trusted-titlebar-settled",
+        "frameFocus": false,
+        "identifyOptIn": false,
+        "reference": "8fc540a WASM task manager and recorded proc fixture; private shared shell",
+        "variant": "fixture",
+        "site": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/dist",
+        "mode": "candidate",
+        "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+        "shippingManifestSha256": "7e62923dd9ba195cabc0fdbe1ae7b4e1b585a774246ad8f122eaef036aa57d56",
+        "nativeBase": "/native/v/336d8dd4b4706bea/",
+        "fixtureKernelSource": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/public/native/session/kernel-proc.mjs",
+        "fixtureKernelSourceSha256": "a2de9bcac87371f05416c996b3fe7cb9b73d0b1bc29ed2598b0abca7f4c54329",
+        "fixtureKernelOverlaySha256": "5b94fff94df5816d39d7456ee40812163004452ca4df136721ad407f66eb7189"
+      },
+      "reference": {
+        "captureProtocol": "trusted-titlebar-settled",
+        "reference": "8fc540a WASM task manager and recorded proc fixture; private shared shell",
+        "variant": "fixture",
+        "site": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/dist",
+        "mode": "reference",
+        "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+        "shippingManifestSha256": "7e62923dd9ba195cabc0fdbe1ae7b4e1b585a774246ad8f122eaef036aa57d56",
+        "nativeBase": "/native/v/d25935904057776f/"
+      },
+      "crops": {
+        "status": {
+          "identical": true,
+          "geometryEqual": true,
+          "reference": [
+            400,
+            17
+          ],
+          "candidate": [
+            400,
+            17
+          ],
+          "differingPixels": 0,
+          "totalPixels": 6800,
+          "maxChannelDelta": 0,
+          "diffBounds": null
+        },
+        "cpu": {
+          "identical": true,
+          "geometryEqual": true,
+          "reference": [
+            95,
+            17
+          ],
+          "candidate": [
+            95,
+            17
+          ],
+          "differingPixels": 0,
+          "totalPixels": 1615,
+          "maxChannelDelta": 0,
+          "diffBounds": null
+        },
+        "processes": {
+          "identical": true,
+          "geometryEqual": true,
+          "reference": [
+            102,
+            17
+          ],
+          "candidate": [
+            102,
+            17
+          ],
+          "differingPixels": 0,
+          "totalPixels": 1734,
+          "maxChannelDelta": 0,
+          "diffBounds": null
+        },
+        "memory": {
+          "identical": true,
+          "geometryEqual": true,
+          "reference": [
+            197,
+            17
+          ],
+          "candidate": [
+            197,
+            17
+          ],
+          "differingPixels": 0,
+          "totalPixels": 3349,
+          "maxChannelDelta": 0,
+          "diffBounds": null
+        }
+      },
+      "paint": [
+        {
+          "name": "edit-find-symbolic",
+          "hidden": false,
+          "rect": [
+            165,
+            15,
+            16,
+            16
+          ],
+          "painted": true,
+          "canvas": [
+            16,
+            16
+          ],
+          "color": "rgb(88, 93, 94)",
+          "source": "url(\"blob:http://127.0.0.1:46555/6e23a9d4-56cd-48a5-8309-f03f88a7c4ab\")",
+          "explicitSource": "",
+          "background": "none",
+          "mask": "none"
+        },
+        {
+          "name": null,
+          "hidden": false,
+          "rect": [
+            370,
+            15,
+            16,
+            16
+          ],
+          "painted": true,
+          "canvas": [
+            16,
+            16
+          ],
+          "color": "rgb(88, 93, 94)",
+          "source": "none",
+          "explicitSource": "url(\"blob:http://127.0.0.1:46555/cb1a4229-e801-4255-83e6-cc642ac83ee7\")",
+          "background": "none",
+          "mask": "none"
+        }
+      ],
+      "statusText": [
+        "CPU: 0%",
+        "Processes: 9",
+        "Memory: 3% (1.0 GiB / 32.0 GiB)"
+      ]
+    },
+    {
+      "engine": "chromium",
+      "dpr": 2,
+      "accepted": true,
+      "focus": {
+        "active": true,
+        "documentFocus": true,
+        "owner": "Task Manager",
+        "element": "g-entry-text",
+        "animations": 0
+      },
+      "geometry": {
+        "ref": {
+          "x": 440,
+          "y": 115,
+          "width": 400,
+          "height": 600
+        },
+        "candidate": {
+          "x": 440,
+          "y": 115,
+          "width": 400,
+          "height": 600
+        }
+      },
+      "provenance": {
+        "captureProtocol": "trusted-titlebar-settled",
+        "frameFocus": false,
+        "identifyOptIn": false,
+        "reference": "8fc540a WASM task manager and recorded proc fixture; private shared shell",
+        "variant": "fixture",
+        "site": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/dist",
+        "mode": "candidate",
+        "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+        "shippingManifestSha256": "7e62923dd9ba195cabc0fdbe1ae7b4e1b585a774246ad8f122eaef036aa57d56",
+        "nativeBase": "/native/v/336d8dd4b4706bea/",
+        "fixtureKernelSource": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/public/native/session/kernel-proc.mjs",
+        "fixtureKernelSourceSha256": "a2de9bcac87371f05416c996b3fe7cb9b73d0b1bc29ed2598b0abca7f4c54329",
+        "fixtureKernelOverlaySha256": "5b94fff94df5816d39d7456ee40812163004452ca4df136721ad407f66eb7189"
+      },
+      "reference": {
+        "captureProtocol": "trusted-titlebar-settled",
+        "reference": "8fc540a WASM task manager and recorded proc fixture; private shared shell",
+        "variant": "fixture",
+        "site": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/dist",
+        "mode": "reference",
+        "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+        "shippingManifestSha256": "7e62923dd9ba195cabc0fdbe1ae7b4e1b585a774246ad8f122eaef036aa57d56",
+        "nativeBase": "/native/v/d25935904057776f/"
+      },
+      "crops": {
+        "status": {
+          "identical": true,
+          "geometryEqual": true,
+          "reference": [
+            800,
+            34
+          ],
+          "candidate": [
+            800,
+            34
+          ],
+          "differingPixels": 0,
+          "totalPixels": 27200,
+          "maxChannelDelta": 0,
+          "diffBounds": null
+        },
+        "cpu": {
+          "identical": true,
+          "geometryEqual": true,
+          "reference": [
+            190,
+            34
+          ],
+          "candidate": [
+            190,
+            34
+          ],
+          "differingPixels": 0,
+          "totalPixels": 6460,
+          "maxChannelDelta": 0,
+          "diffBounds": null
+        },
+        "processes": {
+          "identical": true,
+          "geometryEqual": true,
+          "reference": [
+            204,
+            34
+          ],
+          "candidate": [
+            204,
+            34
+          ],
+          "differingPixels": 0,
+          "totalPixels": 6936,
+          "maxChannelDelta": 0,
+          "diffBounds": null
+        },
+        "memory": {
+          "identical": true,
+          "geometryEqual": true,
+          "reference": [
+            394,
+            34
+          ],
+          "candidate": [
+            394,
+            34
+          ],
+          "differingPixels": 0,
+          "totalPixels": 13396,
+          "maxChannelDelta": 0,
+          "diffBounds": null
+        }
+      },
+      "paint": [
+        {
+          "name": "edit-find-symbolic",
+          "hidden": false,
+          "rect": [
+            165,
+            15,
+            16,
+            16
+          ],
+          "painted": true,
+          "canvas": [
+            32,
+            32
+          ],
+          "color": "rgb(88, 93, 94)",
+          "source": "url(\"blob:http://127.0.0.1:46555/6de80b57-4a47-4142-b3e6-7144e41c0a82\")",
+          "explicitSource": "",
+          "background": "none",
+          "mask": "none"
+        },
+        {
+          "name": null,
+          "hidden": false,
+          "rect": [
+            370,
+            15,
+            16,
+            16
+          ],
+          "painted": true,
+          "canvas": [
+            32,
+            32
+          ],
+          "color": "rgb(88, 93, 94)",
+          "source": "none",
+          "explicitSource": "url(\"blob:http://127.0.0.1:46555/f05d204c-1af5-492f-8e05-a778eb7d77e6\")",
+          "background": "none",
+          "mask": "none"
+        }
+      ],
+      "statusText": [
+        "CPU: 0%",
+        "Processes: 9",
+        "Memory: 3% (1.0 GiB / 32.0 GiB)"
+      ]
+    },
+    {
+      "engine": "firefox",
+      "dpr": 1,
+      "accepted": true,
+      "focus": {
+        "active": true,
+        "documentFocus": true,
+        "owner": "Task Manager",
+        "element": "g-entry-text",
+        "animations": 0
+      },
+      "geometry": {
+        "ref": {
+          "x": 440,
+          "y": 115,
+          "width": 400,
+          "height": 600
+        },
+        "candidate": {
+          "x": 440,
+          "y": 115,
+          "width": 400,
+          "height": 600
+        }
+      },
+      "provenance": {
+        "captureProtocol": "trusted-titlebar-settled",
+        "frameFocus": false,
+        "identifyOptIn": false,
+        "reference": "8fc540a WASM task manager and recorded proc fixture; private shared shell",
+        "variant": "fixture",
+        "site": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/dist",
+        "mode": "candidate",
+        "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+        "shippingManifestSha256": "7e62923dd9ba195cabc0fdbe1ae7b4e1b585a774246ad8f122eaef036aa57d56",
+        "nativeBase": "/native/v/336d8dd4b4706bea/",
+        "fixtureKernelSource": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/public/native/session/kernel-proc.mjs",
+        "fixtureKernelSourceSha256": "a2de9bcac87371f05416c996b3fe7cb9b73d0b1bc29ed2598b0abca7f4c54329",
+        "fixtureKernelOverlaySha256": "5b94fff94df5816d39d7456ee40812163004452ca4df136721ad407f66eb7189"
+      },
+      "reference": {
+        "captureProtocol": "trusted-titlebar-settled",
+        "reference": "8fc540a WASM task manager and recorded proc fixture; private shared shell",
+        "variant": "fixture",
+        "site": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/dist",
+        "mode": "reference",
+        "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+        "shippingManifestSha256": "7e62923dd9ba195cabc0fdbe1ae7b4e1b585a774246ad8f122eaef036aa57d56",
+        "nativeBase": "/native/v/d25935904057776f/"
+      },
+      "crops": {
+        "status": {
+          "identical": true,
+          "geometryEqual": true,
+          "reference": [
+            400,
+            17
+          ],
+          "candidate": [
+            400,
+            17
+          ],
+          "differingPixels": 0,
+          "totalPixels": 6800,
+          "maxChannelDelta": 0,
+          "diffBounds": null
+        },
+        "cpu": {
+          "identical": true,
+          "geometryEqual": true,
+          "reference": [
+            95,
+            17
+          ],
+          "candidate": [
+            95,
+            17
+          ],
+          "differingPixels": 0,
+          "totalPixels": 1615,
+          "maxChannelDelta": 0,
+          "diffBounds": null
+        },
+        "processes": {
+          "identical": true,
+          "geometryEqual": true,
+          "reference": [
+            102,
+            17
+          ],
+          "candidate": [
+            102,
+            17
+          ],
+          "differingPixels": 0,
+          "totalPixels": 1734,
+          "maxChannelDelta": 0,
+          "diffBounds": null
+        },
+        "memory": {
+          "identical": true,
+          "geometryEqual": true,
+          "reference": [
+            197,
+            17
+          ],
+          "candidate": [
+            197,
+            17
+          ],
+          "differingPixels": 0,
+          "totalPixels": 3349,
+          "maxChannelDelta": 0,
+          "diffBounds": null
+        }
+      },
+      "paint": [
+        {
+          "name": "edit-find-symbolic",
+          "hidden": false,
+          "rect": [
+            165,
+            15,
+            16,
+            16
+          ],
+          "painted": true,
+          "canvas": [
+            16,
+            16
+          ],
+          "color": "rgb(88, 93, 94)",
+          "source": "url(\"blob:http://127.0.0.1:46555/77890547-202c-42cf-9d3b-df7b1df0b8e6\")",
+          "explicitSource": "",
+          "background": "none",
+          "mask": "none"
+        },
+        {
+          "name": null,
+          "hidden": false,
+          "rect": [
+            370,
+            15,
+            16,
+            16
+          ],
+          "painted": true,
+          "canvas": [
+            16,
+            16
+          ],
+          "color": "rgb(88, 93, 94)",
+          "source": "none",
+          "explicitSource": "url(\"blob:http://127.0.0.1:46555/5f94d809-01ee-4dbc-9bf9-f75ec3816529\")",
+          "background": "none",
+          "mask": "none"
+        }
+      ],
+      "statusText": [
+        "CPU: 0%",
+        "Processes: 9",
+        "Memory: 3% (1.0 GiB / 32.0 GiB)"
+      ]
+    },
+    {
+      "engine": "firefox",
+      "dpr": 2,
+      "accepted": false,
+      "focus": {
+        "active": true,
+        "documentFocus": true,
+        "owner": "Task Manager",
+        "element": "g-entry-text",
+        "animations": 0
+      },
+      "geometry": {
+        "ref": {
+          "x": 440,
+          "y": 115,
+          "width": 400,
+          "height": 600
+        },
+        "candidate": {
+          "x": 440,
+          "y": 115,
+          "width": 400,
+          "height": 600
+        }
+      },
+      "provenance": {
+        "captureProtocol": "trusted-titlebar-settled",
+        "frameFocus": false,
+        "identifyOptIn": false,
+        "reference": "8fc540a WASM task manager and recorded proc fixture; private shared shell",
+        "variant": "fixture",
+        "site": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/dist",
+        "mode": "candidate",
+        "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+        "shippingManifestSha256": "7e62923dd9ba195cabc0fdbe1ae7b4e1b585a774246ad8f122eaef036aa57d56",
+        "nativeBase": "/native/v/336d8dd4b4706bea/",
+        "fixtureKernelSource": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/public/native/session/kernel-proc.mjs",
+        "fixtureKernelSourceSha256": "a2de9bcac87371f05416c996b3fe7cb9b73d0b1bc29ed2598b0abca7f4c54329",
+        "fixtureKernelOverlaySha256": "5b94fff94df5816d39d7456ee40812163004452ca4df136721ad407f66eb7189"
+      },
+      "reference": {
+        "captureProtocol": "trusted-titlebar-settled",
+        "reference": "8fc540a WASM task manager and recorded proc fixture; private shared shell",
+        "variant": "fixture",
+        "site": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/dist",
+        "mode": "reference",
+        "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+        "shippingManifestSha256": "7e62923dd9ba195cabc0fdbe1ae7b4e1b585a774246ad8f122eaef036aa57d56",
+        "nativeBase": "/native/v/d25935904057776f/"
+      },
+      "crops": {
+        "status": {
+          "identical": true,
+          "geometryEqual": true,
+          "reference": [
+            800,
+            34
+          ],
+          "candidate": [
+            800,
+            34
+          ],
+          "differingPixels": 0,
+          "totalPixels": 27200,
+          "maxChannelDelta": 0,
+          "diffBounds": null
+        },
+        "cpu": {
+          "identical": true,
+          "geometryEqual": true,
+          "reference": [
+            190,
+            34
+          ],
+          "candidate": [
+            190,
+            34
+          ],
+          "differingPixels": 0,
+          "totalPixels": 6460,
+          "maxChannelDelta": 0,
+          "diffBounds": null
+        },
+        "processes": {
+          "identical": true,
+          "geometryEqual": true,
+          "reference": [
+            204,
+            34
+          ],
+          "candidate": [
+            204,
+            34
+          ],
+          "differingPixels": 0,
+          "totalPixels": 6936,
+          "maxChannelDelta": 0,
+          "diffBounds": null
+        },
+        "memory": {
+          "identical": true,
+          "geometryEqual": true,
+          "reference": [
+            394,
+            34
+          ],
+          "candidate": [
+            394,
+            34
+          ],
+          "differingPixels": 0,
+          "totalPixels": 13396,
+          "maxChannelDelta": 0,
+          "diffBounds": null
+        }
+      },
+      "paint": null,
+      "statusText": [
+        "CPU: 0%",
+        "Processes: 9",
+        "Memory: 3% (1.0 GiB / 32.0 GiB)"
+      ]
+    }
+  ],
+  "limits": {
+    "F1": "17 caret-phase pixels at entry-local x31 y8..24, frozen RGB46,52,54 vs white candidate, no icon differences. Routed to vgtk-2.",
+    "F2": "Trusted titlebar, active, document focus, entry owner and animations=0, but consecutive full frames do not settle; both captures diagnostic. Coordinator said no retry.",
+    "status": "Recorded-process fixture comparison only; no claim that live process data matches frozen."
+  }
+}

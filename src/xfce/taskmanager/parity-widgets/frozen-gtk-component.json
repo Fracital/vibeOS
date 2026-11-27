@@ -1,0 +1,13 @@
+{
+  "id": "gtk",
+  "name": "GTK",
+  "version": "3.24.53",
+  "license": "LGPL-2.0-or-later",
+  "url": "https://gitlab.gnome.org/GNOME/gtk (branch gtk-3-24)",
+  "commit": "f90db0289333c52b86b08060d6c5ee49742adb28",
+  "modified": [
+    "wasm/xfce/broadway-wasm/patch-broadway-wasm.py (Broadway on wasm32)",
+    "wasm/xfce/patches/gtk-3.24.53-broadway-keymap-consumed-modifiers.patch (applied by wasm/xfce/build-gtk3-broadway.sh)",
+    "wasm/xfce/patches/gtk-3.24.53-accel-map-save-one-write.patch (applied by wasm/xfce/build-gtk3-broadway.sh)"
+  ]
+}

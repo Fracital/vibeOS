@@ -1270,6 +1270,7 @@ units.log, focused-all.log, stage-delta.log, build.log, gates.log,
 terminal-delta.json, terminal-frozen.json, summary.json, startup-*.json,
 fixed-manifests.sha256 and raw capture directories. Release and candidate
 manifest checks pass after the gates; assigned ports free. No push/deploy.
+
 ## TreeView focus paint — restart recovery 2026-11-27
 
 Whole-view focus outlines are suppressed in favor of GTK cursor-row focus
