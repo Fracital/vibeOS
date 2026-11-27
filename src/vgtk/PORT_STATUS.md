@@ -8560,3 +8560,23 @@ Total mechanically identified definitions: 7700. All not done.
 - No panel or alignment source committed on this branch. Panel owner must
   adopt gtkRenderLine/paintGtkCairoDrawing and enable the existing supported
   Cairo button paint path for the panel parity composition.
+
+### 2026-11-27: Thunar complete-client raster inputs and corner attribution
+
+- On private 905fdf98 + renderer composition, corrected raw capture excludes
+  only the WM resize-grip pseudo-element (desktop.css:534-544), restoring it
+  before presentation. Raw backing BL and BR both 0/0/0/0; previous apparent
+  BR 32/117/32/117 was grip overlay contamination, not client raster.
+  Baseline BL 17/31/15/30 and BR 12/21/10/16; diagnostic single backing
+  under unchanged WM clip both 0/0/0/0, full frame 2127/8629/2511/9281
+  (29/52/25/46 differing pixels removed). Renderer grouping, not allocation.
+- Registry accepts renderer-owned premultiplied BGRA from pixbuf, entry
+  border, button and scrollbar painters; callback keeps pixops standalone.
+  Focused units 6/6, strict TS, protected build eight immutable addresses.
+  Evidence .parity/vgtk-render/thunar-group/{integrated-chromium,integrated-firefox}/results/summary.json.
+- Production complete-client presentation remains blocked: opt-in actual
+  window reports canvas=false, ready=false all four cells. Real semantic
+  tree has native input text, table and sticky header, CSS shadows, borders
+  and gradient sources not covered by the fail-closed producer. Need
+  widget-tree draw/snapshot contracts and renderer paint/clip ordering;
+  no screenshot-derived backing is used in production.

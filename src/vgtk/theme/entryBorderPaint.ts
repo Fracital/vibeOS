@@ -6,6 +6,7 @@ import {fillCoverage} from './cairo/cairoFillCoverage';
 import {appendRoundedBox,cssRoundedColor,roundedBackdrop,type Corners,type Rgba} from './roundedLabelPaint';
 import {cairoSolidArgb32} from './cairo/cairoColor';
 import {combine32,PixmanOperator} from './cairo/pixmanCombine32';
+import {publishClientRgba,clearClientRaster} from './clientPaintRaster';
 
 export interface EntryBorderStyle {
  corners:Corners;
@@ -72,7 +73,7 @@ export function installEntryBorderPaint(doc:Document):void{
    const corner=(v:string)=>{const [x,y=x]=v.split(' ');return [x.endsWith('%')?parseFloat(x)*r.width/100:parseFloat(x),y.endsWith('%')?parseFloat(y)*r.height/100:parseFloat(y)] as const;};
    const corners=[s.borderTopLeftRadius,s.borderTopRightRadius,s.borderBottomRightRadius,s.borderBottomLeftRadius].map(corner) as unknown as Corners;
    const eligible=r.width>2*b&&r.height>2*b&&b>0&&widths.every(v=>v===b)&&[s.borderTopStyle,s.borderRightStyle,s.borderBottomStyle,s.borderLeftStyle].every(v=>v==='solid')&&[s.borderRightColor,s.borderBottomColor,s.borderLeftColor].every(v=>v===s.borderTopColor)&&border&&background&&backdrop&&inset!==false&&['border-box','padding-box'].includes(s.backgroundClip)&&s.backgroundImage==='none'&&s.borderImageSource==='none'&&s.opacity==='1'&&s.transform==='none'&&s.filter==='none'&&s.mixBlendMode==='normal'&&Number.isInteger(r.width)&&Number.isInteger(r.height)&&Number.isInteger(r.x*scale)&&Number.isInteger(r.y*scale);
-   if(!eligible){if(old){old.canvas.remove();cache.delete(node);node.removeAttribute('data-vgtk-entry-painted');}continue;}
+   if(!eligible){if(old){clearClientRaster(old.canvas);old.canvas.remove();cache.delete(node);node.removeAttribute('data-vgtk-entry-painted');}continue;}
    const style:EntryBorderStyle={corners,background:background!,backdrop:backdrop!,border:border!,borderWidth:b,backgroundClip:s.backgroundClip as EntryBorderStyle['backgroundClip'],inset:inset||undefined};
    const key=JSON.stringify([r.width,r.height,scale,style]);
    if(old?.key!==key){
@@ -80,7 +81,7 @@ export function installEntryBorderPaint(doc:Document):void{
     Object.assign(canvas.style,{position:'absolute',left:-b+'px',top:-b+'px',width:r.width+'px',height:r.height+'px',pointerEvents:'none',zIndex:'0'});
     canvas.width=Math.round(r.width*scale);canvas.height=Math.round(r.height*scale);
     const data=entryBorderPixels(r.width,r.height,scale,style);canvas.getContext('2d')!.putImageData(new ImageData(data,canvas.width,canvas.height),0,0);
-    if(!old)node.prepend(canvas);node.dataset.vgtkEntryPainted='';cache.set(node,{key,canvas});
+    if(!old)node.prepend(canvas);publishClientRgba(canvas,data);node.dataset.vgtkEntryPainted='';cache.set(node,{key,canvas});
    }
    if(node.getAnimations().some(animation=>animation.playState==='running'))schedule();
   }

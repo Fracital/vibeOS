@@ -2,6 +2,10 @@
 // A native-size guest PNG can be composited against a known opaque CSS
 // backdrop before browser upload. This avoids a second, browser-specific
 // alpha rounding operation. No inferred colors or screen pixels are used.
+// The pixops chunk must stay dependency-free. The opted-in client producer
+// installs these callbacks without importing desktop code into that chunk.
+let clientRasterPublisher:{publish(canvas:HTMLCanvasElement,rgba:Uint8Array|Uint8ClampedArray):void;clear(canvas:HTMLCanvasElement):void}|undefined;
+export function setPixbufRasterPublisher(publisher:typeof clientRasterPublisher):void{clientRasterPublisher=publisher;}
 export interface Pixbuf {width:number;height:number;data:Uint8Array;hasAlpha?:boolean;}
 type RGB=readonly [number,number,number];
 type SymbolicPalette={foreground:RGB;success:RGB;warning:RGB;error:RGB;alpha:number};
@@ -110,7 +114,7 @@ function solidBackdrop(element:HTMLElement):RGB|undefined{
 interface Entry{symbolic?:boolean;kind:'image'|'mask'|'gtk-image'|'entry-icon';url?:string;source?:Pixbuf;canvas?:HTMLCanvasElement;key?:string;loading?:boolean;failed?:boolean;maskStyle?:{maskImage:string;backgroundColor:string;position:string};entryPosition?:string;}
 const entries=new WeakMap<HTMLElement,Entry>(),painters=new WeakMap<Document,PixbufPainter>();
 function restore(node:HTMLElement,e:Entry):void{
-	e.canvas?.remove();e.canvas=undefined;e.key=undefined;
+	if(e.canvas){clientRasterPublisher?.clear(e.canvas);e.canvas.remove();}e.canvas=undefined;e.key=undefined;
 	if(e.maskStyle){Object.assign(node.style,e.maskStyle);e.maskStyle=undefined;}
 	if(e.entryPosition!==undefined){node.style.position=e.entryPosition;e.entryPosition=undefined;}
 	node.removeAttribute('data-vgtk-entry-icon-painted');
@@ -174,10 +178,11 @@ class PixbufPainter{
 		canvas.width=p.width;canvas.height=p.height;
 		Object.assign(canvas.style,{position:'absolute',display:'block',pointerEvents:'none',width:rect.width+'px',height:rect.height+'px',left:symbolic?'0px':style.left,top:symbolic?'0px':style.top,maxWidth:'none',maxHeight:'none'});
 		const context=canvas.getContext('2d',{alpha:false});if(!context)throw Error('Pixmap canvas unavailable');
-		context.putImageData(new ImageData(compositePixbuf(p,bg,color?.color),p.width,p.height),0,0);
+		const pixels=compositePixbuf(p,bg,color?.color);
+		context.putImageData(new ImageData(pixels,p.width,p.height),0,0);
 		if(symbolic){e.maskStyle??={position:node.style.position,maskImage:node.style.maskImage,backgroundColor:node.style.backgroundColor};if(style.position==='static')node.style.position='relative';node.style.maskImage='none';node.style.backgroundColor='transparent';node.append(canvas);}
 		else node.after(canvas);
-		node.setAttribute('data-vgtk-pixbuf-painted','opaque');e.key=key;
+		clientRasterPublisher?.publish(canvas,pixels);node.setAttribute('data-vgtk-pixbuf-painted','opaque');e.key=key;
 	}
 	// GtkEntry icons are CSS image/mask gadgets, not img elements.
 	// Resolve the same guest PNG as the theme, then composite directly
@@ -195,9 +200,10 @@ class PixbufPainter{
 		canvas.width=p.width;canvas.height=p.height;
 		Object.assign(canvas.style,{position:'absolute',display:'block',pointerEvents:'none',width:rect.width+'px',height:rect.height+'px',left:'0px',top:'0px',maxWidth:'none',maxHeight:'none',margin:'0',padding:'0',border:'0'});
 		const context=canvas.getContext('2d',{alpha:false});if(!context)throw Error('Entry icon canvas unavailable');
-		context.putImageData(new ImageData(compositePixbuf(p,bg,fg?.color),p.width,p.height),0,0);
+		const pixels=compositePixbuf(p,bg,fg?.color);
+		context.putImageData(new ImageData(pixels,p.width,p.height),0,0);
 		e.entryPosition??=node.style.position;if(style.position==='static')node.style.position='relative';
-		node.append(canvas);node.setAttribute('data-vgtk-entry-icon-painted','');e.key=key;
+		node.append(canvas);clientRasterPublisher?.publish(canvas,pixels);node.setAttribute('data-vgtk-entry-icon-painted','');e.key=key;
 	}
 
 	// GtkImage retains its allocation and semantic image. For an actual
@@ -230,7 +236,9 @@ class PixbufPainter{
 		canvas.style.left=(left-base.left)+'px';canvas.style.top=(top-base.top)+'px';
 		const colored=palette?colorSymbolicPixbuf(p,palette):p;
 		const context=canvas.getContext('2d',{alpha:true});if(!context){restore(node,e);return;}
-		context.putImageData(new ImageData(backing?compositePixbuf(colored,backing):new Uint8ClampedArray(colored.data),p.width,p.height),0,0);
+		const pixels=backing?compositePixbuf(colored,backing):new Uint8ClampedArray(colored.data);
+		context.putImageData(new ImageData(pixels,p.width,p.height),0,0);
+		clientRasterPublisher?.publish(canvas,pixels);
 		node.setAttribute('data-vgtk-pixbuf-painted',backing?'opaque':'symbolic');e.key=key;
 	}
 
