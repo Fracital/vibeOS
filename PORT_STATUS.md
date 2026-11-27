@@ -1656,3 +1656,29 @@ using production serving; RenderAtScreenResolution=true in the isolated
 guest for both. The preference control is restored before further
 captures. This is a documentation-only checkpoint; production source is
 unchanged and the frozen default remains.
+### Explicit upstream-consistent clock mode
+
+Separate opt-in `?guest-local-time=1` selects the browser's resolved IANA
+time zone, exports TZ to native and Dusk processes, and appends exactly
+the selected TZif bytes to the packed root at both /etc/localtime and
+/usr/share/zoneinfo/<zone>. The Dusk filesystem also gets the root-owned
+0444 localtime. Pinned public-domain IANA 2026f source and generated archive
+are in wasm/xfce/vibeos-session-wasm/tzdata; 598 names, 436 unique TZif
+files, 623924 archive bytes. Only the opt-in loads the helper and archive.
+No guest Date override, no WASM relink, no change to the default policy.
+An unknown browser zone fails explicitly, rather than inventing an offset.
+The zone is selected at session startup; live browser zone changes and
+arbitrary per-process TZ overrides of Emscripten libc are not extended.
+
+Focused 6/6; independent TZif parser 2392 conversions, archive regeneration
+byte exact. Private protected version d32e74c296151ba5. C1/F1 New York:
+BusyBox date 23:14:01/23:14:15 -0500, btop 23:14:03/23:14:18,
+panel 23:14 on Nov 26. C1/F1 Kathmandu: date 09:59:52/10:00:07 +0545,
+btop 09:59:55/10:00:10, panel 09:59/10:00 on Nov 27.
+Dusk date matches in both zones; January and July date conversions pass,
+including New York -0500/-0400. Chromium resolves Asia/Katmandu and
+Firefox Asia/Kathmandu; both exact aliases. Default-off RGBA 0/0/0/0;
+all four cells fetch neither zone helper nor archive, localtime absent.
+Eight browser runs pass. Screenshots and PTY verified. Evidence
+.parity/clock-zone/opt-in; reverted default readings in
+.parity/clock-zone/reverted. No push or deployment.

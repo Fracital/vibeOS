@@ -1024,8 +1024,10 @@ const stage = (spec) => {
 	const peerFiles = spec.id === 'session' ? new Map([
 		['dbus-js-client.mjs', 'JavaScript D-Bus peer'],
 		['dbus-wire.mjs', 'D-Bus wire codec'],
+		['guest-timezone.mjs', 'opt-in guest system time zone'],
+		['zoneinfo.json', 'pinned public-domain IANA TZif archive (2026f)'],
 	]) : new Map();
-	const peerPath = name => join(root, 'wasm/xfce/dbus-wasm', name);
+	const peerPath = name => join(root, name==='guest-timezone.mjs' ? 'wasm/xfce/vibeos-session-wasm/www' : name==='zoneinfo.json' ? 'wasm/xfce/vibeos-session-wasm/tzdata' : 'wasm/xfce/dbus-wasm', name);
 	const runtimePath = name => peerFiles.has(name) ? peerPath(name) : join(www, name);
 	const missingRuntime = [...spec.files.map(([name]) => runtimePath(name)), ...[...peerFiles.keys()].map(peerPath)].filter((path) => !existsSync(path) || statSync(path).size === 0);
 	if(missingRuntime.length)return busy(`missing ${missingRuntime.map(display).join(', ')}`);
@@ -1132,7 +1134,7 @@ const stage = (spec) => {
 			return `stage-native: ERROR native port worker: ${error.message}`;
 		}
 	}
-	const chain = [...new Set([...spec.scripts, ...[...peerFiles.keys()].map(peerPath), ...portSources, self].map((path) => resolve(root, path)))];
+	const chain = [...new Set([...spec.scripts, ...[...peerFiles.keys()].map(peerPath), ...(spec.id==='session' ? ['wasm/xfce/vibeos-session-wasm/tzdata/tzdata.zi','wasm/xfce/vibeos-session-wasm/tzdata/generate.py','wasm/xfce/vibeos-session-wasm/tzdata/README.md'] : []), ...portSources, self].map((path) => resolve(root, path)))];
 	const missingScripts = chain.filter((path) => !existsSync(path));
 	if(missingScripts.length)console.log(`stage-native: ${spec.id}: build chain files not found, not listed in the manifest: ${missingScripts.map(display).join(', ')}`);
 	const scripts = chain.filter((path) => existsSync(path)).map((path) => ({ path: display(path), sha256: sha256(path) }));
