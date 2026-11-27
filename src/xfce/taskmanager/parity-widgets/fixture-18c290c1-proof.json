@@ -1,0 +1,3326 @@
+{
+  "ownerMerge": "ca253d740c79217bd8c3f4bf84bde1ee21a79672",
+  "privateMerge": "8e88a8fa3b7ab97a96731451901dd77720d03d62",
+  "site": "0bd0516f486a29d3",
+  "strictTS": "pass",
+  "protectedBuild": "pass",
+  "units": 37,
+  "raw": [
+    {
+      "engine": "chromium",
+      "dpr": 1,
+      "focusGate": true,
+      "geometry": {
+        "candidate": {
+          "x": 440,
+          "y": 85,
+          "width": 400,
+          "height": 630
+        },
+        "reference": {
+          "x": 440,
+          "y": 85,
+          "width": 400,
+          "height": 630
+        }
+      },
+      "client": 36,
+      "frame": 36,
+      "viewport": 28138,
+      "regions": {
+        "toolbar": 0,
+        "settings-identify": 0,
+        "search": 0,
+        "cpu-plot": 0,
+        "mem-plot": 0,
+        "status": 0,
+        "header": 1,
+        "rows": 0,
+        "empty": 0,
+        "legend": 35,
+        "titlebar": 0,
+        "titlebarIcon": 0
+      }
+    },
+    {
+      "engine": "chromium",
+      "dpr": 2,
+      "focusGate": true,
+      "geometry": {
+        "candidate": {
+          "x": 440,
+          "y": 85,
+          "width": 400,
+          "height": 630
+        },
+        "reference": {
+          "x": 440,
+          "y": 85,
+          "width": 400,
+          "height": 630
+        }
+      },
+      "client": 42,
+      "frame": 42,
+      "viewport": 111391,
+      "regions": {
+        "toolbar": 0,
+        "settings-identify": 0,
+        "search": 0,
+        "cpu-plot": 0,
+        "mem-plot": 0,
+        "status": 0,
+        "header": 1,
+        "rows": 0,
+        "empty": 0,
+        "legend": 41,
+        "titlebar": 0,
+        "titlebarIcon": 0
+      }
+    },
+    {
+      "engine": "firefox",
+      "dpr": 1,
+      "focusGate": true,
+      "geometry": {
+        "candidate": {
+          "x": 440,
+          "y": 85,
+          "width": 400,
+          "height": 630
+        },
+        "reference": {
+          "x": 440,
+          "y": 85,
+          "width": 400,
+          "height": 630
+        }
+      },
+      "client": 21,
+      "frame": 21,
+      "viewport": 28131,
+      "regions": {
+        "toolbar": 0,
+        "settings-identify": 0,
+        "search": 0,
+        "cpu-plot": 0,
+        "mem-plot": 0,
+        "status": 0,
+        "header": 1,
+        "rows": 0,
+        "empty": 0,
+        "legend": 20,
+        "titlebar": 0,
+        "titlebarIcon": 0
+      }
+    },
+    {
+      "engine": "firefox",
+      "dpr": 2,
+      "focusGate": true,
+      "geometry": {
+        "candidate": {
+          "x": 440,
+          "y": 85,
+          "width": 400,
+          "height": 630
+        },
+        "reference": {
+          "x": 440,
+          "y": 85,
+          "width": 400,
+          "height": 630
+        }
+      },
+      "client": 34,
+      "frame": 34,
+      "viewport": 111398,
+      "regions": {
+        "toolbar": 0,
+        "settings-identify": 0,
+        "search": 0,
+        "cpu-plot": 0,
+        "mem-plot": 0,
+        "status": 0,
+        "header": 1,
+        "rows": 0,
+        "empty": 0,
+        "legend": 33,
+        "titlebar": 0,
+        "titlebarIcon": 0
+      }
+    }
+  ],
+  "firstCapture": [
+    {
+      "engine": "chromium",
+      "dpr": 1,
+      "reference": {
+        "provenance": {
+          "captureProtocol": "trusted-titlebar-settled",
+          "frameFocus": false,
+          "identifyOptIn": false,
+          "reference": "8fc540a WASM task manager and recorded proc fixture; private shared shell",
+          "variant": "fixture",
+          "site": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/dist",
+          "mode": "reference",
+          "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+          "shippingManifestSha256": "7e62923dd9ba195cabc0fdbe1ae7b4e1b585a774246ad8f122eaef036aa57d56",
+          "nativeBase": "/native/v/0bd0516f486a29d3/",
+          "pinFirstRefresh": true,
+          "fixtureRefreshRate": 60000,
+          "gtkCursorBlink": false,
+          "fixtureKernelSource": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/public/native/session/kernel-proc.mjs",
+          "fixtureKernelSourceSha256": "a2de9bcac87371f05416c996b3fe7cb9b73d0b1bc29ed2598b0abca7f4c54329",
+          "fixtureKernelOverlaySha256": "5b94fff94df5816d39d7456ee40812163004452ca4df136721ad407f66eb7189"
+        },
+        "settle": {
+          "focus": {
+            "active": true,
+            "documentFocus": true,
+            "owner": "Task Manager",
+            "element": "vo-gtk-holder",
+            "animations": 0
+          },
+          "elapsedMs": 332,
+          "attempts": 2,
+          "identicalConsecutiveFrames": true,
+          "excludedFromSettle": []
+        },
+        "settings": {
+          "refresh": {
+            "path": "/interface/refresh-rate",
+            "type": "uint",
+            "old": "",
+            "value": "60000"
+          },
+          "blink": {
+            "path": "/Net/CursorBlink",
+            "type": "bool",
+            "old": "true",
+            "value": "false"
+          },
+          "iniPath": "/home/user/.config/gtk-3.0/settings.ini",
+          "ini": "\n[Settings]\ngtk-cursor-blink=false\n",
+          "elapsedSinceLaunchMs": 2589
+        },
+        "fixture": {
+          "pid": 26,
+          "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+          "pids": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            9,
+            20
+          ],
+          "files": 40
+        }
+      },
+      "candidate": {
+        "provenance": {
+          "captureProtocol": "trusted-titlebar-settled",
+          "frameFocus": false,
+          "identifyOptIn": false,
+          "reference": "8fc540a WASM task manager and recorded proc fixture; private shared shell",
+          "variant": "fixture",
+          "site": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/dist",
+          "mode": "candidate",
+          "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+          "shippingManifestSha256": "7e62923dd9ba195cabc0fdbe1ae7b4e1b585a774246ad8f122eaef036aa57d56",
+          "nativeBase": "/native/v/0bd0516f486a29d3/",
+          "pinFirstRefresh": true,
+          "fixtureRefreshRate": 60000,
+          "gtkCursorBlink": false,
+          "fixtureKernelSource": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/public/native/session/kernel-proc.mjs",
+          "fixtureKernelSourceSha256": "a2de9bcac87371f05416c996b3fe7cb9b73d0b1bc29ed2598b0abca7f4c54329",
+          "fixtureKernelOverlaySha256": "5b94fff94df5816d39d7456ee40812163004452ca4df136721ad407f66eb7189"
+        },
+        "settle": {
+          "focus": {
+            "active": true,
+            "documentFocus": true,
+            "owner": "Task Manager",
+            "element": "g-entry-text",
+            "animations": 0
+          },
+          "elapsedMs": 437,
+          "attempts": 2,
+          "identicalConsecutiveFrames": true,
+          "excludedFromSettle": []
+        },
+        "settings": {
+          "refresh": {
+            "path": "/interface/refresh-rate",
+            "type": "uint",
+            "old": "",
+            "value": "60000"
+          },
+          "blink": {
+            "path": "/Net/CursorBlink",
+            "type": "bool",
+            "old": "true",
+            "value": "false"
+          },
+          "iniPath": "/home/user/.config/gtk-3.0/settings.ini",
+          "ini": "\n[Settings]\ngtk-cursor-blink=false\n",
+          "elapsedSinceLaunchMs": 4281,
+          "nativeBlink": {
+            "value": "0",
+            "focused": true
+          }
+        },
+        "fixture": {
+          "pid": 26,
+          "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+          "pids": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            9,
+            20
+          ],
+          "files": 40
+        }
+      },
+      "differingPixels": 36,
+      "totalPixels": 240000,
+      "regions": {
+        "header": [
+          {
+            "x": 39,
+            "y": 161,
+            "reference": "fefefeff",
+            "candidate": "ffffffff"
+          }
+        ],
+        "legend-other": [
+          {
+            "x": 12,
+            "y": 585,
+            "reference": "f6f5f4ff",
+            "candidate": "f3f4f0ff"
+          },
+          {
+            "x": 29,
+            "y": 585,
+            "reference": "f6f5f4ff",
+            "candidate": "f3f4f0ff"
+          },
+          {
+            "x": 133,
+            "y": 585,
+            "reference": "f6f5f4ff",
+            "candidate": "f6f5efff"
+          },
+          {
+            "x": 150,
+            "y": 585,
+            "reference": "f6f5f4ff",
+            "candidate": "f6f5f3ff"
+          },
+          {
+            "x": 264,
+            "y": 585,
+            "reference": "f6f5f4ff",
+            "candidate": "f5f0efff"
+          },
+          {
+            "x": 281,
+            "y": 585,
+            "reference": "f6f5f4ff",
+            "candidate": "f5f0efff"
+          }
+        ],
+        "rounded-client-clip": [
+          {
+            "x": 0,
+            "y": 591,
+            "reference": "f2f1f0ff",
+            "candidate": "f1f0f0ff"
+          },
+          {
+            "x": 399,
+            "y": 591,
+            "reference": "f2f1f0ff",
+            "candidate": "f1f0f0ff"
+          },
+          {
+            "x": 0,
+            "y": 592,
+            "reference": "e5e7e8ff",
+            "candidate": "e5e8e8ff"
+          },
+          {
+            "x": 399,
+            "y": 592,
+            "reference": "e5e7e8ff",
+            "candidate": "e5e8e8ff"
+          },
+          {
+            "x": 0,
+            "y": 593,
+            "reference": "cedadeff",
+            "candidate": "cedcdfff"
+          },
+          {
+            "x": 399,
+            "y": 593,
+            "reference": "cedadeff",
+            "candidate": "cedbdeff"
+          },
+          {
+            "x": 0,
+            "y": 594,
+            "reference": "56a7c0ff",
+            "candidate": "56a8c1ff"
+          },
+          {
+            "x": 1,
+            "y": 594,
+            "reference": "f4f3f2ff",
+            "candidate": "f5f4f3ff"
+          },
+          {
+            "x": 399,
+            "y": 594,
+            "reference": "7d9197ff",
+            "candidate": "7d9198ff"
+          },
+          {
+            "x": 1,
+            "y": 595,
+            "reference": "c7d7dcff",
+            "candidate": "c7d8dcff"
+          },
+          {
+            "x": 398,
+            "y": 595,
+            "reference": "999d9fff",
+            "candidate": "999e9fff"
+          },
+          {
+            "x": 1,
+            "y": 596,
+            "reference": "128eb4ff",
+            "candidate": "118eb4ff"
+          },
+          {
+            "x": 2,
+            "y": 596,
+            "reference": "ececebff",
+            "candidate": "eeedecff"
+          },
+          {
+            "x": 397,
+            "y": 596,
+            "reference": "a3a3a3ff",
+            "candidate": "a3a4a3ff"
+          },
+          {
+            "x": 398,
+            "y": 596,
+            "reference": "0887afff",
+            "candidate": "0787aeff"
+          },
+          {
+            "x": 2,
+            "y": 597,
+            "reference": "78b5c7ff",
+            "candidate": "80b9caff"
+          },
+          {
+            "x": 3,
+            "y": 597,
+            "reference": "f5f4f3ff",
+            "candidate": "f6f5f4ff"
+          },
+          {
+            "x": 396,
+            "y": 597,
+            "reference": "a6a5a5ff",
+            "candidate": "a6a6a5ff"
+          },
+          {
+            "x": 397,
+            "y": 597,
+            "reference": "68adc2ff",
+            "candidate": "68adc3ff"
+          },
+          {
+            "x": 3,
+            "y": 598,
+            "reference": "0c8cb2ff",
+            "candidate": "0b8bb2ff"
+          },
+          {
+            "x": 5,
+            "y": 598,
+            "reference": "f5f4f3ff",
+            "candidate": "f6f5f4ff"
+          },
+          {
+            "x": 394,
+            "y": 598,
+            "reference": "f5f4f3ff",
+            "candidate": "f6f5f4ff"
+          },
+          {
+            "x": 396,
+            "y": 598,
+            "reference": "0c88afff",
+            "candidate": "0b88afff"
+          },
+          {
+            "x": 5,
+            "y": 599,
+            "reference": "5fabc2ff",
+            "candidate": "5facc3ff"
+          },
+          {
+            "x": 6,
+            "y": 599,
+            "reference": "bed3d9ff",
+            "candidate": "bed3daff"
+          },
+          {
+            "x": 7,
+            "y": 599,
+            "reference": "e0e4e5ff",
+            "candidate": "e1e4e5ff"
+          },
+          {
+            "x": 392,
+            "y": 599,
+            "reference": "e0e4e5ff",
+            "candidate": "e1e4e5ff"
+          },
+          {
+            "x": 393,
+            "y": 599,
+            "reference": "bfd4daff",
+            "candidate": "bfd3d9ff"
+          },
+          {
+            "x": 394,
+            "y": 599,
+            "reference": "809298ff",
+            "candidate": "809398ff"
+          }
+        ]
+      }
+    },
+    {
+      "engine": "chromium",
+      "dpr": 2,
+      "reference": {
+        "provenance": {
+          "captureProtocol": "trusted-titlebar-settled",
+          "frameFocus": false,
+          "identifyOptIn": false,
+          "reference": "8fc540a WASM task manager and recorded proc fixture; private shared shell",
+          "variant": "fixture",
+          "site": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/dist",
+          "mode": "reference",
+          "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+          "shippingManifestSha256": "7e62923dd9ba195cabc0fdbe1ae7b4e1b585a774246ad8f122eaef036aa57d56",
+          "nativeBase": "/native/v/0bd0516f486a29d3/",
+          "pinFirstRefresh": true,
+          "fixtureRefreshRate": 60000,
+          "gtkCursorBlink": false,
+          "fixtureKernelSource": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/public/native/session/kernel-proc.mjs",
+          "fixtureKernelSourceSha256": "a2de9bcac87371f05416c996b3fe7cb9b73d0b1bc29ed2598b0abca7f4c54329",
+          "fixtureKernelOverlaySha256": "5b94fff94df5816d39d7456ee40812163004452ca4df136721ad407f66eb7189"
+        },
+        "settle": {
+          "focus": {
+            "active": true,
+            "documentFocus": true,
+            "owner": "Task Manager",
+            "element": "vo-gtk-holder",
+            "animations": 0
+          },
+          "elapsedMs": 571,
+          "attempts": 2,
+          "identicalConsecutiveFrames": true,
+          "excludedFromSettle": []
+        },
+        "settings": {
+          "refresh": {
+            "path": "/interface/refresh-rate",
+            "type": "uint",
+            "old": "",
+            "value": "60000"
+          },
+          "blink": {
+            "path": "/Net/CursorBlink",
+            "type": "bool",
+            "old": "true",
+            "value": "false"
+          },
+          "iniPath": "/home/user/.config/gtk-3.0/settings.ini",
+          "ini": "\n[Settings]\ngtk-cursor-blink=false\n",
+          "elapsedSinceLaunchMs": 3336
+        },
+        "fixture": {
+          "pid": 26,
+          "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+          "pids": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            9,
+            20
+          ],
+          "files": 40
+        }
+      },
+      "candidate": {
+        "provenance": {
+          "captureProtocol": "trusted-titlebar-settled",
+          "frameFocus": false,
+          "identifyOptIn": false,
+          "reference": "8fc540a WASM task manager and recorded proc fixture; private shared shell",
+          "variant": "fixture",
+          "site": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/dist",
+          "mode": "candidate",
+          "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+          "shippingManifestSha256": "7e62923dd9ba195cabc0fdbe1ae7b4e1b585a774246ad8f122eaef036aa57d56",
+          "nativeBase": "/native/v/0bd0516f486a29d3/",
+          "pinFirstRefresh": true,
+          "fixtureRefreshRate": 60000,
+          "gtkCursorBlink": false,
+          "fixtureKernelSource": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/public/native/session/kernel-proc.mjs",
+          "fixtureKernelSourceSha256": "a2de9bcac87371f05416c996b3fe7cb9b73d0b1bc29ed2598b0abca7f4c54329",
+          "fixtureKernelOverlaySha256": "5b94fff94df5816d39d7456ee40812163004452ca4df136721ad407f66eb7189"
+        },
+        "settle": {
+          "focus": {
+            "active": true,
+            "documentFocus": true,
+            "owner": "Task Manager",
+            "element": "g-entry-text",
+            "animations": 0
+          },
+          "elapsedMs": 701,
+          "attempts": 2,
+          "identicalConsecutiveFrames": true,
+          "excludedFromSettle": []
+        },
+        "settings": {
+          "refresh": {
+            "path": "/interface/refresh-rate",
+            "type": "uint",
+            "old": "",
+            "value": "60000"
+          },
+          "blink": {
+            "path": "/Net/CursorBlink",
+            "type": "bool",
+            "old": "true",
+            "value": "false"
+          },
+          "iniPath": "/home/user/.config/gtk-3.0/settings.ini",
+          "ini": "\n[Settings]\ngtk-cursor-blink=false\n",
+          "elapsedSinceLaunchMs": 5620,
+          "nativeBlink": {
+            "value": "0",
+            "focused": true
+          }
+        },
+        "fixture": {
+          "pid": 26,
+          "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+          "pids": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            9,
+            20
+          ],
+          "files": 40
+        }
+      },
+      "differingPixels": 42,
+      "totalPixels": 960000,
+      "regions": {
+        "header": [
+          {
+            "x": 78,
+            "y": 323,
+            "reference": "fcfcfcff",
+            "candidate": "ffffffff"
+          }
+        ],
+        "rounded-client-clip": [
+          {
+            "x": 0,
+            "y": 1182,
+            "reference": "f4f3f2ff",
+            "candidate": "f5f4f3ff"
+          },
+          {
+            "x": 0,
+            "y": 1183,
+            "reference": "f0efefff",
+            "candidate": "f1f0efff"
+          },
+          {
+            "x": 799,
+            "y": 1183,
+            "reference": "eeeeedff",
+            "candidate": "eeedecff"
+          },
+          {
+            "x": 0,
+            "y": 1185,
+            "reference": "e3e6e7ff",
+            "candidate": "e3e6e6ff"
+          },
+          {
+            "x": 799,
+            "y": 1185,
+            "reference": "dce2e3ff",
+            "candidate": "dce3e4ff"
+          },
+          {
+            "x": 0,
+            "y": 1186,
+            "reference": "c1d4daff",
+            "candidate": "c2d5dbff"
+          },
+          {
+            "x": 0,
+            "y": 1187,
+            "reference": "56a7bfff",
+            "candidate": "56a7c0ff"
+          },
+          {
+            "x": 1,
+            "y": 1187,
+            "reference": "f5f4f3ff",
+            "candidate": "f6f5f4ff"
+          },
+          {
+            "x": 798,
+            "y": 1187,
+            "reference": "f5f4f3ff",
+            "candidate": "f6f5f4ff"
+          },
+          {
+            "x": 799,
+            "y": 1187,
+            "reference": "3898b6ff",
+            "candidate": "3898b7ff"
+          },
+          {
+            "x": 1,
+            "y": 1189,
+            "reference": "aacbd4ff",
+            "candidate": "abcbd5ff"
+          },
+          {
+            "x": 1,
+            "y": 1190,
+            "reference": "088ab2ff",
+            "candidate": "078ab1ff"
+          },
+          {
+            "x": 2,
+            "y": 1190,
+            "reference": "ededecff",
+            "candidate": "edededff"
+          },
+          {
+            "x": 797,
+            "y": 1190,
+            "reference": "a4a4a3ff",
+            "candidate": "a4a4a4ff"
+          },
+          {
+            "x": 2,
+            "y": 1191,
+            "reference": "97c2cfff",
+            "candidate": "97c3d0ff"
+          },
+          {
+            "x": 3,
+            "y": 1192,
+            "reference": "d9e0e2ff",
+            "candidate": "d8e0e2ff"
+          },
+          {
+            "x": 3,
+            "y": 1193,
+            "reference": "0c8bb1ff",
+            "candidate": "0b8ab1ff"
+          },
+          {
+            "x": 4,
+            "y": 1193,
+            "reference": "e9eaeaff",
+            "candidate": "eaebebff"
+          },
+          {
+            "x": 796,
+            "y": 1193,
+            "reference": "0c88aeff",
+            "candidate": "0b87aeff"
+          },
+          {
+            "x": 4,
+            "y": 1194,
+            "reference": "329abaff",
+            "candidate": "329bbaff"
+          },
+          {
+            "x": 795,
+            "y": 1194,
+            "reference": "2f96b5ff",
+            "candidate": "2f96b7ff"
+          },
+          {
+            "x": 5,
+            "y": 1195,
+            "reference": "2d97b8ff",
+            "candidate": "2c97b8ff"
+          },
+          {
+            "x": 793,
+            "y": 1195,
+            "reference": "a1a2a2ff",
+            "candidate": "a1a1a2ff"
+          },
+          {
+            "x": 794,
+            "y": 1195,
+            "reference": "2d95b5ff",
+            "candidate": "2c95b5ff"
+          },
+          {
+            "x": 6,
+            "y": 1196,
+            "reference": "088bb3ff",
+            "candidate": "078bb3ff"
+          },
+          {
+            "x": 7,
+            "y": 1196,
+            "reference": "d7dfe2ff",
+            "candidate": "d7dfe1ff"
+          },
+          {
+            "x": 792,
+            "y": 1196,
+            "reference": "9e9fa0ff",
+            "candidate": "9d9fa0ff"
+          },
+          {
+            "x": 793,
+            "y": 1196,
+            "reference": "0888b0ff",
+            "candidate": "0787afff"
+          },
+          {
+            "x": 8,
+            "y": 1197,
+            "reference": "8cbecdff",
+            "candidate": "8dbeceff"
+          },
+          {
+            "x": 9,
+            "y": 1197,
+            "reference": "eeeeedff",
+            "candidate": "eeedecff"
+          },
+          {
+            "x": 790,
+            "y": 1197,
+            "reference": "a4a4a3ff",
+            "candidate": "a4a4a4ff"
+          },
+          {
+            "x": 791,
+            "y": 1197,
+            "reference": "89959aff",
+            "candidate": "89969aff"
+          },
+          {
+            "x": 11,
+            "y": 1198,
+            "reference": "efefeeff",
+            "candidate": "f0efeeff"
+          },
+          {
+            "x": 788,
+            "y": 1198,
+            "reference": "efefeeff",
+            "candidate": "f0efeeff"
+          },
+          {
+            "x": 12,
+            "y": 1199,
+            "reference": "58a9c1ff",
+            "candidate": "58a9c2ff"
+          },
+          {
+            "x": 13,
+            "y": 1199,
+            "reference": "bed3d9ff",
+            "candidate": "bed3daff"
+          },
+          {
+            "x": 14,
+            "y": 1199,
+            "reference": "e5e7e8ff",
+            "candidate": "e5e8e8ff"
+          },
+          {
+            "x": 15,
+            "y": 1199,
+            "reference": "ededecff",
+            "candidate": "edededff"
+          },
+          {
+            "x": 784,
+            "y": 1199,
+            "reference": "ededecff",
+            "candidate": "edededff"
+          },
+          {
+            "x": 785,
+            "y": 1199,
+            "reference": "e5e7e8ff",
+            "candidate": "e5e8e8ff"
+          },
+          {
+            "x": 787,
+            "y": 1199,
+            "reference": "58a6bfff",
+            "candidate": "58a7c0ff"
+          }
+        ]
+      }
+    },
+    {
+      "engine": "firefox",
+      "dpr": 1,
+      "reference": {
+        "provenance": {
+          "captureProtocol": "trusted-titlebar-settled",
+          "frameFocus": false,
+          "identifyOptIn": false,
+          "reference": "8fc540a WASM task manager and recorded proc fixture; private shared shell",
+          "variant": "fixture",
+          "site": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/dist",
+          "mode": "reference",
+          "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+          "shippingManifestSha256": "7e62923dd9ba195cabc0fdbe1ae7b4e1b585a774246ad8f122eaef036aa57d56",
+          "nativeBase": "/native/v/0bd0516f486a29d3/",
+          "pinFirstRefresh": true,
+          "fixtureRefreshRate": 60000,
+          "gtkCursorBlink": false,
+          "fixtureKernelSource": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/public/native/session/kernel-proc.mjs",
+          "fixtureKernelSourceSha256": "a2de9bcac87371f05416c996b3fe7cb9b73d0b1bc29ed2598b0abca7f4c54329",
+          "fixtureKernelOverlaySha256": "5b94fff94df5816d39d7456ee40812163004452ca4df136721ad407f66eb7189"
+        },
+        "settle": {
+          "focus": {
+            "active": true,
+            "documentFocus": true,
+            "owner": "Task Manager",
+            "element": "vo-gtk-holder",
+            "animations": 0
+          },
+          "elapsedMs": 287,
+          "attempts": 2,
+          "identicalConsecutiveFrames": true,
+          "excludedFromSettle": []
+        },
+        "settings": {
+          "refresh": {
+            "path": "/interface/refresh-rate",
+            "type": "uint",
+            "old": "",
+            "value": "60000"
+          },
+          "blink": {
+            "path": "/Net/CursorBlink",
+            "type": "bool",
+            "old": "true",
+            "value": "false"
+          },
+          "iniPath": "/home/user/.config/gtk-3.0/settings.ini",
+          "ini": "\n[Settings]\ngtk-cursor-blink=false\n",
+          "elapsedSinceLaunchMs": 2807
+        },
+        "fixture": {
+          "pid": 26,
+          "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+          "pids": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            9,
+            20
+          ],
+          "files": 40
+        }
+      },
+      "candidate": {
+        "provenance": {
+          "captureProtocol": "trusted-titlebar-settled",
+          "frameFocus": false,
+          "identifyOptIn": false,
+          "reference": "8fc540a WASM task manager and recorded proc fixture; private shared shell",
+          "variant": "fixture",
+          "site": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/dist",
+          "mode": "candidate",
+          "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+          "shippingManifestSha256": "7e62923dd9ba195cabc0fdbe1ae7b4e1b585a774246ad8f122eaef036aa57d56",
+          "nativeBase": "/native/v/0bd0516f486a29d3/",
+          "pinFirstRefresh": true,
+          "fixtureRefreshRate": 60000,
+          "gtkCursorBlink": false,
+          "fixtureKernelSource": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/public/native/session/kernel-proc.mjs",
+          "fixtureKernelSourceSha256": "a2de9bcac87371f05416c996b3fe7cb9b73d0b1bc29ed2598b0abca7f4c54329",
+          "fixtureKernelOverlaySha256": "5b94fff94df5816d39d7456ee40812163004452ca4df136721ad407f66eb7189"
+        },
+        "settle": {
+          "focus": {
+            "active": true,
+            "documentFocus": true,
+            "owner": "Task Manager",
+            "element": "g-entry-text",
+            "animations": 0
+          },
+          "elapsedMs": 542,
+          "attempts": 2,
+          "identicalConsecutiveFrames": true,
+          "excludedFromSettle": []
+        },
+        "settings": {
+          "refresh": {
+            "path": "/interface/refresh-rate",
+            "type": "uint",
+            "old": "",
+            "value": "60000"
+          },
+          "blink": {
+            "path": "/Net/CursorBlink",
+            "type": "bool",
+            "old": "true",
+            "value": "false"
+          },
+          "iniPath": "/home/user/.config/gtk-3.0/settings.ini",
+          "ini": "\n[Settings]\ngtk-cursor-blink=false\n",
+          "elapsedSinceLaunchMs": 7171,
+          "nativeBlink": {
+            "value": "0",
+            "focused": true
+          }
+        },
+        "fixture": {
+          "pid": 26,
+          "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+          "pids": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            9,
+            20
+          ],
+          "files": 40
+        }
+      },
+      "differingPixels": 21,
+      "totalPixels": 240000,
+      "regions": {
+        "header": [
+          {
+            "x": 39,
+            "y": 161,
+            "reference": "fefefeff",
+            "candidate": "ffffffff"
+          }
+        ],
+        "rounded-client-clip": [
+          {
+            "x": 0,
+            "y": 592,
+            "reference": "ededecff",
+            "candidate": "edededff"
+          },
+          {
+            "x": 399,
+            "y": 592,
+            "reference": "ededecff",
+            "candidate": "edededff"
+          },
+          {
+            "x": 0,
+            "y": 593,
+            "reference": "d7e0e2ff",
+            "candidate": "d8e0e2ff"
+          },
+          {
+            "x": 399,
+            "y": 593,
+            "reference": "d7e0e2ff",
+            "candidate": "d8e0e2ff"
+          },
+          {
+            "x": 0,
+            "y": 594,
+            "reference": "86bcceff",
+            "candidate": "86bdceff"
+          },
+          {
+            "x": 1,
+            "y": 595,
+            "reference": "e5e8e8ff",
+            "candidate": "e5e9e9ff"
+          },
+          {
+            "x": 1,
+            "y": 596,
+            "reference": "3fa0beff",
+            "candidate": "3ea0beff"
+          },
+          {
+            "x": 2,
+            "y": 596,
+            "reference": "f1f0efff",
+            "candidate": "f1f1f0ff"
+          },
+          {
+            "x": 397,
+            "y": 596,
+            "reference": "a3a3a3ff",
+            "candidate": "a4a3a3ff"
+          },
+          {
+            "x": 3,
+            "y": 597,
+            "reference": "f2f1f0ff",
+            "candidate": "f2f1f1ff"
+          },
+          {
+            "x": 397,
+            "y": 597,
+            "reference": "63adc4ff",
+            "candidate": "63acc4ff"
+          },
+          {
+            "x": 4,
+            "y": 598,
+            "reference": "e8e9e9ff",
+            "candidate": "e8eae9ff"
+          },
+          {
+            "x": 395,
+            "y": 598,
+            "reference": "a1a1a1ff",
+            "candidate": "a1a2a1ff"
+          },
+          {
+            "x": 396,
+            "y": 598,
+            "reference": "50a5bfff",
+            "candidate": "50a5c0ff"
+          },
+          {
+            "x": 5,
+            "y": 599,
+            "reference": "76b7cbff",
+            "candidate": "75b7ccff"
+          },
+          {
+            "x": 6,
+            "y": 599,
+            "reference": "d0dde0ff",
+            "candidate": "d0dde1ff"
+          },
+          {
+            "x": 7,
+            "y": 599,
+            "reference": "ebebebff",
+            "candidate": "ebecebff"
+          },
+          {
+            "x": 392,
+            "y": 599,
+            "reference": "ebebebff",
+            "candidate": "ebecebff"
+          },
+          {
+            "x": 393,
+            "y": 599,
+            "reference": "d1dde0ff",
+            "candidate": "d1dde1ff"
+          },
+          {
+            "x": 394,
+            "y": 599,
+            "reference": "859499ff",
+            "candidate": "849499ff"
+          }
+        ]
+      }
+    },
+    {
+      "engine": "firefox",
+      "dpr": 2,
+      "reference": {
+        "provenance": {
+          "captureProtocol": "trusted-titlebar-settled",
+          "frameFocus": false,
+          "identifyOptIn": false,
+          "reference": "8fc540a WASM task manager and recorded proc fixture; private shared shell",
+          "variant": "fixture",
+          "site": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/dist",
+          "mode": "reference",
+          "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+          "shippingManifestSha256": "7e62923dd9ba195cabc0fdbe1ae7b4e1b585a774246ad8f122eaef036aa57d56",
+          "nativeBase": "/native/v/0bd0516f486a29d3/",
+          "pinFirstRefresh": true,
+          "fixtureRefreshRate": 60000,
+          "gtkCursorBlink": false,
+          "fixtureKernelSource": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/public/native/session/kernel-proc.mjs",
+          "fixtureKernelSourceSha256": "a2de9bcac87371f05416c996b3fe7cb9b73d0b1bc29ed2598b0abca7f4c54329",
+          "fixtureKernelOverlaySha256": "5b94fff94df5816d39d7456ee40812163004452ca4df136721ad407f66eb7189"
+        },
+        "settle": {
+          "focus": {
+            "active": true,
+            "documentFocus": true,
+            "owner": "Task Manager",
+            "element": "vo-gtk-holder",
+            "animations": 0
+          },
+          "elapsedMs": 571,
+          "attempts": 2,
+          "identicalConsecutiveFrames": true,
+          "excludedFromSettle": []
+        },
+        "settings": {
+          "refresh": {
+            "path": "/interface/refresh-rate",
+            "type": "uint",
+            "old": "",
+            "value": "60000"
+          },
+          "blink": {
+            "path": "/Net/CursorBlink",
+            "type": "bool",
+            "old": "true",
+            "value": "false"
+          },
+          "iniPath": "/home/user/.config/gtk-3.0/settings.ini",
+          "ini": "\n[Settings]\ngtk-cursor-blink=false\n",
+          "elapsedSinceLaunchMs": 3179
+        },
+        "fixture": {
+          "pid": 26,
+          "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+          "pids": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            9,
+            20
+          ],
+          "files": 40
+        }
+      },
+      "candidate": {
+        "provenance": {
+          "captureProtocol": "trusted-titlebar-settled",
+          "frameFocus": false,
+          "identifyOptIn": false,
+          "reference": "8fc540a WASM task manager and recorded proc fixture; private shared shell",
+          "variant": "fixture",
+          "site": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/dist",
+          "mode": "candidate",
+          "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+          "shippingManifestSha256": "7e62923dd9ba195cabc0fdbe1ae7b4e1b585a774246ad8f122eaef036aa57d56",
+          "nativeBase": "/native/v/0bd0516f486a29d3/",
+          "pinFirstRefresh": true,
+          "fixtureRefreshRate": 60000,
+          "gtkCursorBlink": false,
+          "fixtureKernelSource": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/public/native/session/kernel-proc.mjs",
+          "fixtureKernelSourceSha256": "a2de9bcac87371f05416c996b3fe7cb9b73d0b1bc29ed2598b0abca7f4c54329",
+          "fixtureKernelOverlaySha256": "5b94fff94df5816d39d7456ee40812163004452ca4df136721ad407f66eb7189"
+        },
+        "settle": {
+          "focus": {
+            "active": true,
+            "documentFocus": true,
+            "owner": "Task Manager",
+            "element": "g-entry-text",
+            "animations": 0
+          },
+          "elapsedMs": 799,
+          "attempts": 2,
+          "identicalConsecutiveFrames": true,
+          "excludedFromSettle": []
+        },
+        "settings": {
+          "refresh": {
+            "path": "/interface/refresh-rate",
+            "type": "uint",
+            "old": "",
+            "value": "60000"
+          },
+          "blink": {
+            "path": "/Net/CursorBlink",
+            "type": "bool",
+            "old": "true",
+            "value": "false"
+          },
+          "iniPath": "/home/user/.config/gtk-3.0/settings.ini",
+          "ini": "\n[Settings]\ngtk-cursor-blink=false\n",
+          "elapsedSinceLaunchMs": 10756,
+          "nativeBlink": {
+            "value": "0",
+            "focused": true
+          }
+        },
+        "fixture": {
+          "pid": 26,
+          "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+          "pids": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            9,
+            20
+          ],
+          "files": 40
+        }
+      },
+      "differingPixels": 34,
+      "totalPixels": 960000,
+      "regions": {
+        "header": [
+          {
+            "x": 78,
+            "y": 323,
+            "reference": "fcfcfcff",
+            "candidate": "ffffffff"
+          }
+        ],
+        "rounded-client-clip": [
+          {
+            "x": 0,
+            "y": 1184,
+            "reference": "e8e9e9ff",
+            "candidate": "e8eae9ff"
+          },
+          {
+            "x": 799,
+            "y": 1184,
+            "reference": "e8e9e9ff",
+            "candidate": "e8eae9ff"
+          },
+          {
+            "x": 0,
+            "y": 1185,
+            "reference": "dde3e4ff",
+            "candidate": "dde3e5ff"
+          },
+          {
+            "x": 799,
+            "y": 1185,
+            "reference": "dde3e4ff",
+            "candidate": "dde3e5ff"
+          },
+          {
+            "x": 0,
+            "y": 1186,
+            "reference": "b2cfd8ff",
+            "candidate": "b2d0d8ff"
+          },
+          {
+            "x": 0,
+            "y": 1187,
+            "reference": "3b9cbaff",
+            "candidate": "3a9cbaff"
+          },
+          {
+            "x": 1,
+            "y": 1187,
+            "reference": "f5f4f3ff",
+            "candidate": "f6f5f4ff"
+          },
+          {
+            "x": 1,
+            "y": 1188,
+            "reference": "e8e9e9ff",
+            "candidate": "e8eae9ff"
+          },
+          {
+            "x": 798,
+            "y": 1188,
+            "reference": "e5e8e8ff",
+            "candidate": "e5e8e9ff"
+          },
+          {
+            "x": 2,
+            "y": 1190,
+            "reference": "e9ebeaff",
+            "candidate": "eaebeaff"
+          },
+          {
+            "x": 797,
+            "y": 1190,
+            "reference": "a1a1a1ff",
+            "candidate": "a1a2a1ff"
+          },
+          {
+            "x": 3,
+            "y": 1192,
+            "reference": "cedbe0ff",
+            "candidate": "cedce0ff"
+          },
+          {
+            "x": 3,
+            "y": 1193,
+            "reference": "0588b0ff",
+            "candidate": "0487b0ff"
+          },
+          {
+            "x": 4,
+            "y": 1193,
+            "reference": "e4e7e7ff",
+            "candidate": "e4e8e8ff"
+          },
+          {
+            "x": 796,
+            "y": 1193,
+            "reference": "0584acff",
+            "candidate": "0483acff"
+          },
+          {
+            "x": 793,
+            "y": 1195,
+            "reference": "a1a2a2ff",
+            "candidate": "a2a2a2ff"
+          },
+          {
+            "x": 794,
+            "y": 1195,
+            "reference": "2d96b6ff",
+            "candidate": "2c96b6ff"
+          },
+          {
+            "x": 6,
+            "y": 1196,
+            "reference": "0f8bb1ff",
+            "candidate": "0e8bb1ff"
+          },
+          {
+            "x": 7,
+            "y": 1196,
+            "reference": "dce3e4ff",
+            "candidate": "dce4e5ff"
+          },
+          {
+            "x": 793,
+            "y": 1196,
+            "reference": "0f89aeff",
+            "candidate": "0e88aeff"
+          },
+          {
+            "x": 8,
+            "y": 1197,
+            "reference": "84bcceff",
+            "candidate": "84bdceff"
+          },
+          {
+            "x": 9,
+            "y": 1197,
+            "reference": "e8e9e9ff",
+            "candidate": "e8eae9ff"
+          },
+          {
+            "x": 790,
+            "y": 1197,
+            "reference": "a1a2a2ff",
+            "candidate": "a1a2a1ff"
+          },
+          {
+            "x": 10,
+            "y": 1198,
+            "reference": "80bbcdff",
+            "candidate": "80bccdff"
+          },
+          {
+            "x": 11,
+            "y": 1198,
+            "reference": "e0e5e6ff",
+            "candidate": "e1e5e6ff"
+          },
+          {
+            "x": 788,
+            "y": 1198,
+            "reference": "e0e5e6ff",
+            "candidate": "e1e5e6ff"
+          },
+          {
+            "x": 15,
+            "y": 1199,
+            "reference": "ededecff",
+            "candidate": "edededff"
+          },
+          {
+            "x": 16,
+            "y": 1199,
+            "reference": "f1f0efff",
+            "candidate": "f2f1f0ff"
+          },
+          {
+            "x": 17,
+            "y": 1199,
+            "reference": "f4f3f2ff",
+            "candidate": "f5f4f3ff"
+          },
+          {
+            "x": 782,
+            "y": 1199,
+            "reference": "f4f3f2ff",
+            "candidate": "f5f4f3ff"
+          },
+          {
+            "x": 783,
+            "y": 1199,
+            "reference": "f1f0efff",
+            "candidate": "f2f1f0ff"
+          },
+          {
+            "x": 784,
+            "y": 1199,
+            "reference": "edededff",
+            "candidate": "eeededff"
+          },
+          {
+            "x": 787,
+            "y": 1199,
+            "reference": "2a94b5ff",
+            "candidate": "2a94b6ff"
+          }
+        ]
+      }
+    }
+  ],
+  "correctedInteractionCapture": [
+    {
+      "engine": "chromium",
+      "dpr": 1,
+      "reference": {
+        "provenance": {
+          "captureProtocol": "trusted-titlebar-settled",
+          "frameFocus": false,
+          "identifyOptIn": false,
+          "reference": "8fc540a WASM task manager and recorded proc fixture; private shared shell",
+          "variant": "fixture",
+          "site": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/dist",
+          "mode": "reference",
+          "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+          "shippingManifestSha256": "7e62923dd9ba195cabc0fdbe1ae7b4e1b585a774246ad8f122eaef036aa57d56",
+          "nativeBase": "/native/v/0bd0516f486a29d3/",
+          "pinFirstRefresh": true,
+          "fixtureRefreshRate": 60000,
+          "gtkCursorBlink": false,
+          "fixtureKernelSource": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/public/native/session/kernel-proc.mjs",
+          "fixtureKernelSourceSha256": "a2de9bcac87371f05416c996b3fe7cb9b73d0b1bc29ed2598b0abca7f4c54329",
+          "fixtureKernelOverlaySha256": "5b94fff94df5816d39d7456ee40812163004452ca4df136721ad407f66eb7189"
+        },
+        "settle": {
+          "focus": {
+            "active": true,
+            "documentFocus": true,
+            "owner": "Task Manager",
+            "element": "vo-gtk-holder",
+            "animations": 0
+          },
+          "elapsedMs": 332,
+          "attempts": 2,
+          "identicalConsecutiveFrames": true,
+          "excludedFromSettle": []
+        },
+        "settings": {
+          "refresh": {
+            "path": "/interface/refresh-rate",
+            "type": "uint",
+            "old": "",
+            "value": "60000"
+          },
+          "blink": {
+            "path": "/Net/CursorBlink",
+            "type": "bool",
+            "old": "true",
+            "value": "false"
+          },
+          "iniPath": "/home/user/.config/gtk-3.0/settings.ini",
+          "ini": "\n[Settings]\ngtk-cursor-blink=false\n",
+          "elapsedSinceLaunchMs": 2589
+        },
+        "fixture": {
+          "pid": 26,
+          "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+          "pids": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            9,
+            20
+          ],
+          "files": 40
+        }
+      },
+      "candidate": {
+        "provenance": {
+          "captureProtocol": "trusted-titlebar-settled",
+          "frameFocus": false,
+          "identifyOptIn": false,
+          "reference": "8fc540a WASM task manager and recorded proc fixture; private shared shell",
+          "variant": "fixture",
+          "site": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/dist",
+          "mode": "candidate",
+          "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+          "shippingManifestSha256": "7e62923dd9ba195cabc0fdbe1ae7b4e1b585a774246ad8f122eaef036aa57d56",
+          "nativeBase": "/native/v/0bd0516f486a29d3/",
+          "pinFirstRefresh": true,
+          "fixtureRefreshRate": 60000,
+          "gtkCursorBlink": false,
+          "fixtureKernelSource": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/public/native/session/kernel-proc.mjs",
+          "fixtureKernelSourceSha256": "a2de9bcac87371f05416c996b3fe7cb9b73d0b1bc29ed2598b0abca7f4c54329",
+          "fixtureKernelOverlaySha256": "5b94fff94df5816d39d7456ee40812163004452ca4df136721ad407f66eb7189"
+        },
+        "settle": {
+          "focus": {
+            "active": true,
+            "documentFocus": true,
+            "owner": "Task Manager",
+            "element": "g-entry-text",
+            "animations": 0
+          },
+          "elapsedMs": 455,
+          "attempts": 2,
+          "identicalConsecutiveFrames": true,
+          "excludedFromSettle": []
+        },
+        "settings": {
+          "refresh": {
+            "path": "/interface/refresh-rate",
+            "type": "uint",
+            "old": "",
+            "value": "60000"
+          },
+          "blink": {
+            "path": "/Net/CursorBlink",
+            "type": "bool",
+            "old": "true",
+            "value": "false"
+          },
+          "iniPath": "/home/user/.config/gtk-3.0/settings.ini",
+          "ini": "\n[Settings]\ngtk-cursor-blink=false\n",
+          "elapsedSinceLaunchMs": 4422,
+          "nativeBlink": {
+            "value": "0",
+            "focused": true
+          }
+        },
+        "fixture": {
+          "pid": 26,
+          "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+          "pids": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            9,
+            20
+          ],
+          "files": 40
+        }
+      },
+      "differingPixels": 36,
+      "totalPixels": 240000,
+      "regions": {
+        "header": [
+          {
+            "x": 39,
+            "y": 161,
+            "reference": "fefefeff",
+            "candidate": "ffffffff"
+          }
+        ],
+        "legend-other": [
+          {
+            "x": 12,
+            "y": 585,
+            "reference": "f6f5f4ff",
+            "candidate": "f3f4f0ff"
+          },
+          {
+            "x": 29,
+            "y": 585,
+            "reference": "f6f5f4ff",
+            "candidate": "f3f4f0ff"
+          },
+          {
+            "x": 133,
+            "y": 585,
+            "reference": "f6f5f4ff",
+            "candidate": "f6f5efff"
+          },
+          {
+            "x": 150,
+            "y": 585,
+            "reference": "f6f5f4ff",
+            "candidate": "f6f5f3ff"
+          },
+          {
+            "x": 264,
+            "y": 585,
+            "reference": "f6f5f4ff",
+            "candidate": "f5f0efff"
+          },
+          {
+            "x": 281,
+            "y": 585,
+            "reference": "f6f5f4ff",
+            "candidate": "f5f0efff"
+          }
+        ],
+        "rounded-client-clip": [
+          {
+            "x": 0,
+            "y": 591,
+            "reference": "f2f1f0ff",
+            "candidate": "f1f0f0ff"
+          },
+          {
+            "x": 399,
+            "y": 591,
+            "reference": "f2f1f0ff",
+            "candidate": "f1f0f0ff"
+          },
+          {
+            "x": 0,
+            "y": 592,
+            "reference": "e5e7e8ff",
+            "candidate": "e5e8e8ff"
+          },
+          {
+            "x": 399,
+            "y": 592,
+            "reference": "e5e7e8ff",
+            "candidate": "e5e8e8ff"
+          },
+          {
+            "x": 0,
+            "y": 593,
+            "reference": "cedadeff",
+            "candidate": "cedcdfff"
+          },
+          {
+            "x": 399,
+            "y": 593,
+            "reference": "cedadeff",
+            "candidate": "cedbdeff"
+          },
+          {
+            "x": 0,
+            "y": 594,
+            "reference": "56a7c0ff",
+            "candidate": "56a8c1ff"
+          },
+          {
+            "x": 1,
+            "y": 594,
+            "reference": "f4f3f2ff",
+            "candidate": "f5f4f3ff"
+          },
+          {
+            "x": 399,
+            "y": 594,
+            "reference": "7d9197ff",
+            "candidate": "7d9198ff"
+          },
+          {
+            "x": 1,
+            "y": 595,
+            "reference": "c7d7dcff",
+            "candidate": "c7d8dcff"
+          },
+          {
+            "x": 398,
+            "y": 595,
+            "reference": "999d9fff",
+            "candidate": "999e9fff"
+          },
+          {
+            "x": 1,
+            "y": 596,
+            "reference": "128eb4ff",
+            "candidate": "118eb4ff"
+          },
+          {
+            "x": 2,
+            "y": 596,
+            "reference": "ececebff",
+            "candidate": "eeedecff"
+          },
+          {
+            "x": 397,
+            "y": 596,
+            "reference": "a3a3a3ff",
+            "candidate": "a3a4a3ff"
+          },
+          {
+            "x": 398,
+            "y": 596,
+            "reference": "0887afff",
+            "candidate": "0787aeff"
+          },
+          {
+            "x": 2,
+            "y": 597,
+            "reference": "78b5c7ff",
+            "candidate": "80b9caff"
+          },
+          {
+            "x": 3,
+            "y": 597,
+            "reference": "f5f4f3ff",
+            "candidate": "f6f5f4ff"
+          },
+          {
+            "x": 396,
+            "y": 597,
+            "reference": "a6a5a5ff",
+            "candidate": "a6a6a5ff"
+          },
+          {
+            "x": 397,
+            "y": 597,
+            "reference": "68adc2ff",
+            "candidate": "68adc3ff"
+          },
+          {
+            "x": 3,
+            "y": 598,
+            "reference": "0c8cb2ff",
+            "candidate": "0b8bb2ff"
+          },
+          {
+            "x": 5,
+            "y": 598,
+            "reference": "f5f4f3ff",
+            "candidate": "f6f5f4ff"
+          },
+          {
+            "x": 394,
+            "y": 598,
+            "reference": "f5f4f3ff",
+            "candidate": "f6f5f4ff"
+          },
+          {
+            "x": 396,
+            "y": 598,
+            "reference": "0c88afff",
+            "candidate": "0b88afff"
+          },
+          {
+            "x": 5,
+            "y": 599,
+            "reference": "5fabc2ff",
+            "candidate": "5facc3ff"
+          },
+          {
+            "x": 6,
+            "y": 599,
+            "reference": "bed3d9ff",
+            "candidate": "bed3daff"
+          },
+          {
+            "x": 7,
+            "y": 599,
+            "reference": "e0e4e5ff",
+            "candidate": "e1e4e5ff"
+          },
+          {
+            "x": 392,
+            "y": 599,
+            "reference": "e0e4e5ff",
+            "candidate": "e1e4e5ff"
+          },
+          {
+            "x": 393,
+            "y": 599,
+            "reference": "bfd4daff",
+            "candidate": "bfd3d9ff"
+          },
+          {
+            "x": 394,
+            "y": 599,
+            "reference": "809298ff",
+            "candidate": "809398ff"
+          }
+        ]
+      }
+    },
+    {
+      "engine": "chromium",
+      "dpr": 2,
+      "reference": {
+        "provenance": {
+          "captureProtocol": "trusted-titlebar-settled",
+          "frameFocus": false,
+          "identifyOptIn": false,
+          "reference": "8fc540a WASM task manager and recorded proc fixture; private shared shell",
+          "variant": "fixture",
+          "site": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/dist",
+          "mode": "reference",
+          "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+          "shippingManifestSha256": "7e62923dd9ba195cabc0fdbe1ae7b4e1b585a774246ad8f122eaef036aa57d56",
+          "nativeBase": "/native/v/0bd0516f486a29d3/",
+          "pinFirstRefresh": true,
+          "fixtureRefreshRate": 60000,
+          "gtkCursorBlink": false,
+          "fixtureKernelSource": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/public/native/session/kernel-proc.mjs",
+          "fixtureKernelSourceSha256": "a2de9bcac87371f05416c996b3fe7cb9b73d0b1bc29ed2598b0abca7f4c54329",
+          "fixtureKernelOverlaySha256": "5b94fff94df5816d39d7456ee40812163004452ca4df136721ad407f66eb7189"
+        },
+        "settle": {
+          "focus": {
+            "active": true,
+            "documentFocus": true,
+            "owner": "Task Manager",
+            "element": "vo-gtk-holder",
+            "animations": 0
+          },
+          "elapsedMs": 571,
+          "attempts": 2,
+          "identicalConsecutiveFrames": true,
+          "excludedFromSettle": []
+        },
+        "settings": {
+          "refresh": {
+            "path": "/interface/refresh-rate",
+            "type": "uint",
+            "old": "",
+            "value": "60000"
+          },
+          "blink": {
+            "path": "/Net/CursorBlink",
+            "type": "bool",
+            "old": "true",
+            "value": "false"
+          },
+          "iniPath": "/home/user/.config/gtk-3.0/settings.ini",
+          "ini": "\n[Settings]\ngtk-cursor-blink=false\n",
+          "elapsedSinceLaunchMs": 3336
+        },
+        "fixture": {
+          "pid": 26,
+          "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+          "pids": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            9,
+            20
+          ],
+          "files": 40
+        }
+      },
+      "candidate": {
+        "provenance": {
+          "captureProtocol": "trusted-titlebar-settled",
+          "frameFocus": false,
+          "identifyOptIn": false,
+          "reference": "8fc540a WASM task manager and recorded proc fixture; private shared shell",
+          "variant": "fixture",
+          "site": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/dist",
+          "mode": "candidate",
+          "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+          "shippingManifestSha256": "7e62923dd9ba195cabc0fdbe1ae7b4e1b585a774246ad8f122eaef036aa57d56",
+          "nativeBase": "/native/v/0bd0516f486a29d3/",
+          "pinFirstRefresh": true,
+          "fixtureRefreshRate": 60000,
+          "gtkCursorBlink": false,
+          "fixtureKernelSource": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/public/native/session/kernel-proc.mjs",
+          "fixtureKernelSourceSha256": "a2de9bcac87371f05416c996b3fe7cb9b73d0b1bc29ed2598b0abca7f4c54329",
+          "fixtureKernelOverlaySha256": "5b94fff94df5816d39d7456ee40812163004452ca4df136721ad407f66eb7189"
+        },
+        "settle": {
+          "focus": {
+            "active": true,
+            "documentFocus": true,
+            "owner": "Task Manager",
+            "element": "g-entry-text",
+            "animations": 0
+          },
+          "elapsedMs": 740,
+          "attempts": 2,
+          "identicalConsecutiveFrames": true,
+          "excludedFromSettle": []
+        },
+        "settings": {
+          "refresh": {
+            "path": "/interface/refresh-rate",
+            "type": "uint",
+            "old": "",
+            "value": "60000"
+          },
+          "blink": {
+            "path": "/Net/CursorBlink",
+            "type": "bool",
+            "old": "true",
+            "value": "false"
+          },
+          "iniPath": "/home/user/.config/gtk-3.0/settings.ini",
+          "ini": "\n[Settings]\ngtk-cursor-blink=false\n",
+          "elapsedSinceLaunchMs": 5689,
+          "nativeBlink": {
+            "value": "0",
+            "focused": true
+          }
+        },
+        "fixture": {
+          "pid": 26,
+          "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+          "pids": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            9,
+            20
+          ],
+          "files": 40
+        }
+      },
+      "differingPixels": 42,
+      "totalPixels": 960000,
+      "regions": {
+        "header": [
+          {
+            "x": 78,
+            "y": 323,
+            "reference": "fcfcfcff",
+            "candidate": "ffffffff"
+          }
+        ],
+        "rounded-client-clip": [
+          {
+            "x": 0,
+            "y": 1182,
+            "reference": "f4f3f2ff",
+            "candidate": "f5f4f3ff"
+          },
+          {
+            "x": 0,
+            "y": 1183,
+            "reference": "f0efefff",
+            "candidate": "f1f0efff"
+          },
+          {
+            "x": 799,
+            "y": 1183,
+            "reference": "eeeeedff",
+            "candidate": "eeedecff"
+          },
+          {
+            "x": 0,
+            "y": 1185,
+            "reference": "e3e6e7ff",
+            "candidate": "e3e6e6ff"
+          },
+          {
+            "x": 799,
+            "y": 1185,
+            "reference": "dce2e3ff",
+            "candidate": "dce3e4ff"
+          },
+          {
+            "x": 0,
+            "y": 1186,
+            "reference": "c1d4daff",
+            "candidate": "c2d5dbff"
+          },
+          {
+            "x": 0,
+            "y": 1187,
+            "reference": "56a7bfff",
+            "candidate": "56a7c0ff"
+          },
+          {
+            "x": 1,
+            "y": 1187,
+            "reference": "f5f4f3ff",
+            "candidate": "f6f5f4ff"
+          },
+          {
+            "x": 798,
+            "y": 1187,
+            "reference": "f5f4f3ff",
+            "candidate": "f6f5f4ff"
+          },
+          {
+            "x": 799,
+            "y": 1187,
+            "reference": "3898b6ff",
+            "candidate": "3898b7ff"
+          },
+          {
+            "x": 1,
+            "y": 1189,
+            "reference": "aacbd4ff",
+            "candidate": "abcbd5ff"
+          },
+          {
+            "x": 1,
+            "y": 1190,
+            "reference": "088ab2ff",
+            "candidate": "078ab1ff"
+          },
+          {
+            "x": 2,
+            "y": 1190,
+            "reference": "ededecff",
+            "candidate": "edededff"
+          },
+          {
+            "x": 797,
+            "y": 1190,
+            "reference": "a4a4a3ff",
+            "candidate": "a4a4a4ff"
+          },
+          {
+            "x": 2,
+            "y": 1191,
+            "reference": "97c2cfff",
+            "candidate": "97c3d0ff"
+          },
+          {
+            "x": 3,
+            "y": 1192,
+            "reference": "d9e0e2ff",
+            "candidate": "d8e0e2ff"
+          },
+          {
+            "x": 3,
+            "y": 1193,
+            "reference": "0c8bb1ff",
+            "candidate": "0b8ab1ff"
+          },
+          {
+            "x": 4,
+            "y": 1193,
+            "reference": "e9eaeaff",
+            "candidate": "eaebebff"
+          },
+          {
+            "x": 796,
+            "y": 1193,
+            "reference": "0c88aeff",
+            "candidate": "0b87aeff"
+          },
+          {
+            "x": 4,
+            "y": 1194,
+            "reference": "329abaff",
+            "candidate": "329bbaff"
+          },
+          {
+            "x": 795,
+            "y": 1194,
+            "reference": "2f96b5ff",
+            "candidate": "2f96b7ff"
+          },
+          {
+            "x": 5,
+            "y": 1195,
+            "reference": "2d97b8ff",
+            "candidate": "2c97b8ff"
+          },
+          {
+            "x": 793,
+            "y": 1195,
+            "reference": "a1a2a2ff",
+            "candidate": "a1a1a2ff"
+          },
+          {
+            "x": 794,
+            "y": 1195,
+            "reference": "2d95b5ff",
+            "candidate": "2c95b5ff"
+          },
+          {
+            "x": 6,
+            "y": 1196,
+            "reference": "088bb3ff",
+            "candidate": "078bb3ff"
+          },
+          {
+            "x": 7,
+            "y": 1196,
+            "reference": "d7dfe2ff",
+            "candidate": "d7dfe1ff"
+          },
+          {
+            "x": 792,
+            "y": 1196,
+            "reference": "9e9fa0ff",
+            "candidate": "9d9fa0ff"
+          },
+          {
+            "x": 793,
+            "y": 1196,
+            "reference": "0888b0ff",
+            "candidate": "0787afff"
+          },
+          {
+            "x": 8,
+            "y": 1197,
+            "reference": "8cbecdff",
+            "candidate": "8dbeceff"
+          },
+          {
+            "x": 9,
+            "y": 1197,
+            "reference": "eeeeedff",
+            "candidate": "eeedecff"
+          },
+          {
+            "x": 790,
+            "y": 1197,
+            "reference": "a4a4a3ff",
+            "candidate": "a4a4a4ff"
+          },
+          {
+            "x": 791,
+            "y": 1197,
+            "reference": "89959aff",
+            "candidate": "89969aff"
+          },
+          {
+            "x": 11,
+            "y": 1198,
+            "reference": "efefeeff",
+            "candidate": "f0efeeff"
+          },
+          {
+            "x": 788,
+            "y": 1198,
+            "reference": "efefeeff",
+            "candidate": "f0efeeff"
+          },
+          {
+            "x": 12,
+            "y": 1199,
+            "reference": "58a9c1ff",
+            "candidate": "58a9c2ff"
+          },
+          {
+            "x": 13,
+            "y": 1199,
+            "reference": "bed3d9ff",
+            "candidate": "bed3daff"
+          },
+          {
+            "x": 14,
+            "y": 1199,
+            "reference": "e5e7e8ff",
+            "candidate": "e5e8e8ff"
+          },
+          {
+            "x": 15,
+            "y": 1199,
+            "reference": "ededecff",
+            "candidate": "edededff"
+          },
+          {
+            "x": 784,
+            "y": 1199,
+            "reference": "ededecff",
+            "candidate": "edededff"
+          },
+          {
+            "x": 785,
+            "y": 1199,
+            "reference": "e5e7e8ff",
+            "candidate": "e5e8e8ff"
+          },
+          {
+            "x": 787,
+            "y": 1199,
+            "reference": "58a6bfff",
+            "candidate": "58a7c0ff"
+          }
+        ]
+      }
+    },
+    {
+      "engine": "firefox",
+      "dpr": 1,
+      "reference": {
+        "provenance": {
+          "captureProtocol": "trusted-titlebar-settled",
+          "frameFocus": false,
+          "identifyOptIn": false,
+          "reference": "8fc540a WASM task manager and recorded proc fixture; private shared shell",
+          "variant": "fixture",
+          "site": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/dist",
+          "mode": "reference",
+          "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+          "shippingManifestSha256": "7e62923dd9ba195cabc0fdbe1ae7b4e1b585a774246ad8f122eaef036aa57d56",
+          "nativeBase": "/native/v/0bd0516f486a29d3/",
+          "pinFirstRefresh": true,
+          "fixtureRefreshRate": 60000,
+          "gtkCursorBlink": false,
+          "fixtureKernelSource": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/public/native/session/kernel-proc.mjs",
+          "fixtureKernelSourceSha256": "a2de9bcac87371f05416c996b3fe7cb9b73d0b1bc29ed2598b0abca7f4c54329",
+          "fixtureKernelOverlaySha256": "5b94fff94df5816d39d7456ee40812163004452ca4df136721ad407f66eb7189"
+        },
+        "settle": {
+          "focus": {
+            "active": true,
+            "documentFocus": true,
+            "owner": "Task Manager",
+            "element": "vo-gtk-holder",
+            "animations": 0
+          },
+          "elapsedMs": 287,
+          "attempts": 2,
+          "identicalConsecutiveFrames": true,
+          "excludedFromSettle": []
+        },
+        "settings": {
+          "refresh": {
+            "path": "/interface/refresh-rate",
+            "type": "uint",
+            "old": "",
+            "value": "60000"
+          },
+          "blink": {
+            "path": "/Net/CursorBlink",
+            "type": "bool",
+            "old": "true",
+            "value": "false"
+          },
+          "iniPath": "/home/user/.config/gtk-3.0/settings.ini",
+          "ini": "\n[Settings]\ngtk-cursor-blink=false\n",
+          "elapsedSinceLaunchMs": 2807
+        },
+        "fixture": {
+          "pid": 26,
+          "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+          "pids": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            9,
+            20
+          ],
+          "files": 40
+        }
+      },
+      "candidate": {
+        "provenance": {
+          "captureProtocol": "trusted-titlebar-settled",
+          "frameFocus": false,
+          "identifyOptIn": false,
+          "reference": "8fc540a WASM task manager and recorded proc fixture; private shared shell",
+          "variant": "fixture",
+          "site": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/dist",
+          "mode": "candidate",
+          "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+          "shippingManifestSha256": "7e62923dd9ba195cabc0fdbe1ae7b4e1b585a774246ad8f122eaef036aa57d56",
+          "nativeBase": "/native/v/0bd0516f486a29d3/",
+          "pinFirstRefresh": true,
+          "fixtureRefreshRate": 60000,
+          "gtkCursorBlink": false,
+          "fixtureKernelSource": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/public/native/session/kernel-proc.mjs",
+          "fixtureKernelSourceSha256": "a2de9bcac87371f05416c996b3fe7cb9b73d0b1bc29ed2598b0abca7f4c54329",
+          "fixtureKernelOverlaySha256": "5b94fff94df5816d39d7456ee40812163004452ca4df136721ad407f66eb7189"
+        },
+        "settle": {
+          "focus": {
+            "active": true,
+            "documentFocus": true,
+            "owner": "Task Manager",
+            "element": "g-entry-text",
+            "animations": 0
+          },
+          "elapsedMs": 543,
+          "attempts": 2,
+          "identicalConsecutiveFrames": true,
+          "excludedFromSettle": []
+        },
+        "settings": {
+          "refresh": {
+            "path": "/interface/refresh-rate",
+            "type": "uint",
+            "old": "",
+            "value": "60000"
+          },
+          "blink": {
+            "path": "/Net/CursorBlink",
+            "type": "bool",
+            "old": "true",
+            "value": "false"
+          },
+          "iniPath": "/home/user/.config/gtk-3.0/settings.ini",
+          "ini": "\n[Settings]\ngtk-cursor-blink=false\n",
+          "elapsedSinceLaunchMs": 7784,
+          "nativeBlink": {
+            "value": "0",
+            "focused": true
+          }
+        },
+        "fixture": {
+          "pid": 26,
+          "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+          "pids": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            9,
+            20
+          ],
+          "files": 40
+        }
+      },
+      "differingPixels": 21,
+      "totalPixels": 240000,
+      "regions": {
+        "header": [
+          {
+            "x": 39,
+            "y": 161,
+            "reference": "fefefeff",
+            "candidate": "ffffffff"
+          }
+        ],
+        "rounded-client-clip": [
+          {
+            "x": 0,
+            "y": 592,
+            "reference": "ededecff",
+            "candidate": "edededff"
+          },
+          {
+            "x": 399,
+            "y": 592,
+            "reference": "ededecff",
+            "candidate": "edededff"
+          },
+          {
+            "x": 0,
+            "y": 593,
+            "reference": "d7e0e2ff",
+            "candidate": "d8e0e2ff"
+          },
+          {
+            "x": 399,
+            "y": 593,
+            "reference": "d7e0e2ff",
+            "candidate": "d8e0e2ff"
+          },
+          {
+            "x": 0,
+            "y": 594,
+            "reference": "86bcceff",
+            "candidate": "86bdceff"
+          },
+          {
+            "x": 1,
+            "y": 595,
+            "reference": "e5e8e8ff",
+            "candidate": "e5e9e9ff"
+          },
+          {
+            "x": 1,
+            "y": 596,
+            "reference": "3fa0beff",
+            "candidate": "3ea0beff"
+          },
+          {
+            "x": 2,
+            "y": 596,
+            "reference": "f1f0efff",
+            "candidate": "f1f1f0ff"
+          },
+          {
+            "x": 397,
+            "y": 596,
+            "reference": "a3a3a3ff",
+            "candidate": "a4a3a3ff"
+          },
+          {
+            "x": 3,
+            "y": 597,
+            "reference": "f2f1f0ff",
+            "candidate": "f2f1f1ff"
+          },
+          {
+            "x": 397,
+            "y": 597,
+            "reference": "63adc4ff",
+            "candidate": "63acc4ff"
+          },
+          {
+            "x": 4,
+            "y": 598,
+            "reference": "e8e9e9ff",
+            "candidate": "e8eae9ff"
+          },
+          {
+            "x": 395,
+            "y": 598,
+            "reference": "a1a1a1ff",
+            "candidate": "a1a2a1ff"
+          },
+          {
+            "x": 396,
+            "y": 598,
+            "reference": "50a5bfff",
+            "candidate": "50a5c0ff"
+          },
+          {
+            "x": 5,
+            "y": 599,
+            "reference": "76b7cbff",
+            "candidate": "75b7ccff"
+          },
+          {
+            "x": 6,
+            "y": 599,
+            "reference": "d0dde0ff",
+            "candidate": "d0dde1ff"
+          },
+          {
+            "x": 7,
+            "y": 599,
+            "reference": "ebebebff",
+            "candidate": "ebecebff"
+          },
+          {
+            "x": 392,
+            "y": 599,
+            "reference": "ebebebff",
+            "candidate": "ebecebff"
+          },
+          {
+            "x": 393,
+            "y": 599,
+            "reference": "d1dde0ff",
+            "candidate": "d1dde1ff"
+          },
+          {
+            "x": 394,
+            "y": 599,
+            "reference": "859499ff",
+            "candidate": "849499ff"
+          }
+        ]
+      }
+    },
+    {
+      "engine": "firefox",
+      "dpr": 2,
+      "reference": {
+        "provenance": {
+          "captureProtocol": "trusted-titlebar-settled",
+          "frameFocus": false,
+          "identifyOptIn": false,
+          "reference": "8fc540a WASM task manager and recorded proc fixture; private shared shell",
+          "variant": "fixture",
+          "site": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/dist",
+          "mode": "reference",
+          "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+          "shippingManifestSha256": "7e62923dd9ba195cabc0fdbe1ae7b4e1b585a774246ad8f122eaef036aa57d56",
+          "nativeBase": "/native/v/0bd0516f486a29d3/",
+          "pinFirstRefresh": true,
+          "fixtureRefreshRate": 60000,
+          "gtkCursorBlink": false,
+          "fixtureKernelSource": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/public/native/session/kernel-proc.mjs",
+          "fixtureKernelSourceSha256": "a2de9bcac87371f05416c996b3fe7cb9b73d0b1bc29ed2598b0abca7f4c54329",
+          "fixtureKernelOverlaySha256": "5b94fff94df5816d39d7456ee40812163004452ca4df136721ad407f66eb7189"
+        },
+        "settle": {
+          "focus": {
+            "active": true,
+            "documentFocus": true,
+            "owner": "Task Manager",
+            "element": "vo-gtk-holder",
+            "animations": 0
+          },
+          "elapsedMs": 571,
+          "attempts": 2,
+          "identicalConsecutiveFrames": true,
+          "excludedFromSettle": []
+        },
+        "settings": {
+          "refresh": {
+            "path": "/interface/refresh-rate",
+            "type": "uint",
+            "old": "",
+            "value": "60000"
+          },
+          "blink": {
+            "path": "/Net/CursorBlink",
+            "type": "bool",
+            "old": "true",
+            "value": "false"
+          },
+          "iniPath": "/home/user/.config/gtk-3.0/settings.ini",
+          "ini": "\n[Settings]\ngtk-cursor-blink=false\n",
+          "elapsedSinceLaunchMs": 3179
+        },
+        "fixture": {
+          "pid": 26,
+          "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+          "pids": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            9,
+            20
+          ],
+          "files": 40
+        }
+      },
+      "candidate": {
+        "provenance": {
+          "captureProtocol": "trusted-titlebar-settled",
+          "frameFocus": false,
+          "identifyOptIn": false,
+          "reference": "8fc540a WASM task manager and recorded proc fixture; private shared shell",
+          "variant": "fixture",
+          "site": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/dist",
+          "mode": "candidate",
+          "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+          "shippingManifestSha256": "7e62923dd9ba195cabc0fdbe1ae7b4e1b585a774246ad8f122eaef036aa57d56",
+          "nativeBase": "/native/v/0bd0516f486a29d3/",
+          "pinFirstRefresh": true,
+          "fixtureRefreshRate": 60000,
+          "gtkCursorBlink": false,
+          "fixtureKernelSource": "/home/dev/src/vibeos/.claude/worktrees/port-taskmanager/.parity/master-9388e75/public/native/session/kernel-proc.mjs",
+          "fixtureKernelSourceSha256": "a2de9bcac87371f05416c996b3fe7cb9b73d0b1bc29ed2598b0abca7f4c54329",
+          "fixtureKernelOverlaySha256": "5b94fff94df5816d39d7456ee40812163004452ca4df136721ad407f66eb7189"
+        },
+        "settle": {
+          "focus": {
+            "active": true,
+            "documentFocus": true,
+            "owner": "Task Manager",
+            "element": "g-entry-text",
+            "animations": 0
+          },
+          "elapsedMs": 888,
+          "attempts": 2,
+          "identicalConsecutiveFrames": true,
+          "excludedFromSettle": []
+        },
+        "settings": {
+          "refresh": {
+            "path": "/interface/refresh-rate",
+            "type": "uint",
+            "old": "",
+            "value": "60000"
+          },
+          "blink": {
+            "path": "/Net/CursorBlink",
+            "type": "bool",
+            "old": "true",
+            "value": "false"
+          },
+          "iniPath": "/home/user/.config/gtk-3.0/settings.ini",
+          "ini": "\n[Settings]\ngtk-cursor-blink=false\n",
+          "elapsedSinceLaunchMs": 9289,
+          "nativeBlink": {
+            "value": "0",
+            "focused": true
+          }
+        },
+        "fixture": {
+          "pid": 26,
+          "fixtureSha256": "4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e",
+          "pids": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            9,
+            20
+          ],
+          "files": 40
+        }
+      },
+      "differingPixels": 34,
+      "totalPixels": 960000,
+      "regions": {
+        "header": [
+          {
+            "x": 78,
+            "y": 323,
+            "reference": "fcfcfcff",
+            "candidate": "ffffffff"
+          }
+        ],
+        "rounded-client-clip": [
+          {
+            "x": 0,
+            "y": 1184,
+            "reference": "e8e9e9ff",
+            "candidate": "e8eae9ff"
+          },
+          {
+            "x": 799,
+            "y": 1184,
+            "reference": "e8e9e9ff",
+            "candidate": "e8eae9ff"
+          },
+          {
+            "x": 0,
+            "y": 1185,
+            "reference": "dde3e4ff",
+            "candidate": "dde3e5ff"
+          },
+          {
+            "x": 799,
+            "y": 1185,
+            "reference": "dde3e4ff",
+            "candidate": "dde3e5ff"
+          },
+          {
+            "x": 0,
+            "y": 1186,
+            "reference": "b2cfd8ff",
+            "candidate": "b2d0d8ff"
+          },
+          {
+            "x": 0,
+            "y": 1187,
+            "reference": "3b9cbaff",
+            "candidate": "3a9cbaff"
+          },
+          {
+            "x": 1,
+            "y": 1187,
+            "reference": "f5f4f3ff",
+            "candidate": "f6f5f4ff"
+          },
+          {
+            "x": 1,
+            "y": 1188,
+            "reference": "e8e9e9ff",
+            "candidate": "e8eae9ff"
+          },
+          {
+            "x": 798,
+            "y": 1188,
+            "reference": "e5e8e8ff",
+            "candidate": "e5e8e9ff"
+          },
+          {
+            "x": 2,
+            "y": 1190,
+            "reference": "e9ebeaff",
+            "candidate": "eaebeaff"
+          },
+          {
+            "x": 797,
+            "y": 1190,
+            "reference": "a1a1a1ff",
+            "candidate": "a1a2a1ff"
+          },
+          {
+            "x": 3,
+            "y": 1192,
+            "reference": "cedbe0ff",
+            "candidate": "cedce0ff"
+          },
+          {
+            "x": 3,
+            "y": 1193,
+            "reference": "0588b0ff",
+            "candidate": "0487b0ff"
+          },
+          {
+            "x": 4,
+            "y": 1193,
+            "reference": "e4e7e7ff",
+            "candidate": "e4e8e8ff"
+          },
+          {
+            "x": 796,
+            "y": 1193,
+            "reference": "0584acff",
+            "candidate": "0483acff"
+          },
+          {
+            "x": 793,
+            "y": 1195,
+            "reference": "a1a2a2ff",
+            "candidate": "a2a2a2ff"
+          },
+          {
+            "x": 794,
+            "y": 1195,
+            "reference": "2d96b6ff",
+            "candidate": "2c96b6ff"
+          },
+          {
+            "x": 6,
+            "y": 1196,
+            "reference": "0f8bb1ff",
+            "candidate": "0e8bb1ff"
+          },
+          {
+            "x": 7,
+            "y": 1196,
+            "reference": "dce3e4ff",
+            "candidate": "dce4e5ff"
+          },
+          {
+            "x": 793,
+            "y": 1196,
+            "reference": "0f89aeff",
+            "candidate": "0e88aeff"
+          },
+          {
+            "x": 8,
+            "y": 1197,
+            "reference": "84bcceff",
+            "candidate": "84bdceff"
+          },
+          {
+            "x": 9,
+            "y": 1197,
+            "reference": "e8e9e9ff",
+            "candidate": "e8eae9ff"
+          },
+          {
+            "x": 790,
+            "y": 1197,
+            "reference": "a1a2a2ff",
+            "candidate": "a1a2a1ff"
+          },
+          {
+            "x": 10,
+            "y": 1198,
+            "reference": "80bbcdff",
+            "candidate": "80bccdff"
+          },
+          {
+            "x": 11,
+            "y": 1198,
+            "reference": "e0e5e6ff",
+            "candidate": "e1e5e6ff"
+          },
+          {
+            "x": 788,
+            "y": 1198,
+            "reference": "e0e5e6ff",
+            "candidate": "e1e5e6ff"
+          },
+          {
+            "x": 15,
+            "y": 1199,
+            "reference": "ededecff",
+            "candidate": "edededff"
+          },
+          {
+            "x": 16,
+            "y": 1199,
+            "reference": "f1f0efff",
+            "candidate": "f2f1f0ff"
+          },
+          {
+            "x": 17,
+            "y": 1199,
+            "reference": "f4f3f2ff",
+            "candidate": "f5f4f3ff"
+          },
+          {
+            "x": 782,
+            "y": 1199,
+            "reference": "f4f3f2ff",
+            "candidate": "f5f4f3ff"
+          },
+          {
+            "x": 783,
+            "y": 1199,
+            "reference": "f1f0efff",
+            "candidate": "f2f1f0ff"
+          },
+          {
+            "x": 784,
+            "y": 1199,
+            "reference": "edededff",
+            "candidate": "eeededff"
+          },
+          {
+            "x": 787,
+            "y": 1199,
+            "reference": "2a94b5ff",
+            "candidate": "2a94b6ff"
+          }
+        ]
+      }
+    }
+  ],
+  "clearIcon": {
+    "chromium-1x": {
+      "initial": {
+        "hidden": false,
+        "disabled": false,
+        "focused": true,
+        "iconName": null,
+        "background": "none",
+        "mask": "none",
+        "explicitSource": "url(\"blob:http://127.0.0.1:32895/afafb8b3-b1f4-4f22-a6c0-a8fbe10e9b3e\")",
+        "symbolicSource": "none",
+        "painted": true,
+        "canvas": [
+          16,
+          16
+        ],
+        "x": 818,
+        "y": 138,
+        "text": "",
+        "entryClass": "g-entry search"
+      },
+      "typed": {
+        "hidden": false,
+        "disabled": false,
+        "focused": true,
+        "iconName": "edit-clear-symbolic",
+        "background": "none",
+        "mask": "url(\"blob:http://127.0.0.1:32895/1a078e2e-8f4e-4fc0-aa2b-c7bc17dfb787\")",
+        "explicitSource": "",
+        "symbolicSource": "url(\"blob:http://127.0.0.1:32895/1a078e2e-8f4e-4fc0-aa2b-c7bc17dfb787\")",
+        "painted": false,
+        "canvas": null,
+        "x": 818,
+        "y": 138,
+        "text": "xfce",
+        "entryClass": "g-entry search"
+      },
+      "cleared": {
+        "hidden": true,
+        "disabled": true,
+        "focused": true,
+        "iconName": "",
+        "background": "none",
+        "mask": "none",
+        "explicitSource": "",
+        "symbolicSource": "",
+        "painted": false,
+        "canvas": null,
+        "x": 0,
+        "y": 0,
+        "text": "",
+        "entryClass": "g-entry search"
+      }
+    },
+    "chromium-2x": {
+      "initial": {
+        "hidden": false,
+        "disabled": false,
+        "focused": true,
+        "iconName": null,
+        "background": "none",
+        "mask": "none",
+        "explicitSource": "url(\"blob:http://127.0.0.1:32895/5e223f76-7cde-4f94-aea3-756a6f53c67a\")",
+        "symbolicSource": "none",
+        "painted": true,
+        "canvas": [
+          32,
+          32
+        ],
+        "x": 818,
+        "y": 138,
+        "text": "",
+        "entryClass": "g-entry search"
+      },
+      "typed": {
+        "hidden": false,
+        "disabled": false,
+        "focused": true,
+        "iconName": "edit-clear-symbolic",
+        "background": "none",
+        "mask": "url(\"blob:http://127.0.0.1:32895/83ca7ff3-dabd-44aa-9494-4e4f513a0fa7\")",
+        "explicitSource": "",
+        "symbolicSource": "url(\"blob:http://127.0.0.1:32895/83ca7ff3-dabd-44aa-9494-4e4f513a0fa7\")",
+        "painted": false,
+        "canvas": null,
+        "x": 818,
+        "y": 138,
+        "text": "xfce",
+        "entryClass": "g-entry search"
+      },
+      "cleared": {
+        "hidden": true,
+        "disabled": true,
+        "focused": true,
+        "iconName": "",
+        "background": "none",
+        "mask": "none",
+        "explicitSource": "",
+        "symbolicSource": "",
+        "painted": false,
+        "canvas": null,
+        "x": 0,
+        "y": 0,
+        "text": "",
+        "entryClass": "g-entry search"
+      }
+    },
+    "firefox-1x": {
+      "initial": {
+        "hidden": false,
+        "disabled": false,
+        "focused": true,
+        "iconName": null,
+        "background": "none",
+        "mask": "none",
+        "explicitSource": "url(\"blob:http://127.0.0.1:32895/f0030aab-f1ee-4032-a7a5-59d1b8483221\")",
+        "symbolicSource": "none",
+        "painted": true,
+        "canvas": [
+          16,
+          16
+        ],
+        "x": 818,
+        "y": 138,
+        "text": "",
+        "entryClass": "g-entry search"
+      },
+      "typed": {
+        "hidden": false,
+        "disabled": false,
+        "focused": true,
+        "iconName": "edit-clear-symbolic",
+        "background": "none",
+        "mask": "none",
+        "explicitSource": "",
+        "symbolicSource": "url(\"blob:http://127.0.0.1:32895/a1f8ab6c-401e-4746-9555-c165107e2df0\")",
+        "painted": true,
+        "canvas": [
+          16,
+          16
+        ],
+        "x": 818,
+        "y": 138,
+        "text": "xfce",
+        "entryClass": "g-entry search"
+      },
+      "cleared": {
+        "hidden": true,
+        "disabled": true,
+        "focused": true,
+        "iconName": "",
+        "background": "none",
+        "mask": "none",
+        "explicitSource": "",
+        "symbolicSource": "",
+        "painted": false,
+        "canvas": null,
+        "x": 0,
+        "y": 0,
+        "text": "",
+        "entryClass": "g-entry search"
+      }
+    },
+    "firefox-2x": {
+      "initial": {
+        "hidden": false,
+        "disabled": false,
+        "focused": true,
+        "iconName": null,
+        "background": "none",
+        "mask": "none",
+        "explicitSource": "url(\"blob:http://127.0.0.1:32895/2a46e6a1-bfd9-48ee-a850-f82082e2df94\")",
+        "symbolicSource": "none",
+        "painted": true,
+        "canvas": [
+          32,
+          32
+        ],
+        "x": 818,
+        "y": 138,
+        "text": "",
+        "entryClass": "g-entry search"
+      },
+      "typed": {
+        "hidden": false,
+        "disabled": false,
+        "focused": true,
+        "iconName": "edit-clear-symbolic",
+        "background": "none",
+        "mask": "none",
+        "explicitSource": "",
+        "symbolicSource": "url(\"blob:http://127.0.0.1:32895/9736e157-e9d6-4eba-868e-e6f2cac5f34b\")",
+        "painted": true,
+        "canvas": [
+          32,
+          32
+        ],
+        "x": 818,
+        "y": 138,
+        "text": "xfce",
+        "entryClass": "g-entry search"
+      },
+      "cleared": {
+        "hidden": true,
+        "disabled": true,
+        "focused": true,
+        "iconName": "",
+        "background": "none",
+        "mask": "none",
+        "explicitSource": "",
+        "symbolicSource": "",
+        "painted": false,
+        "canvas": null,
+        "x": 0,
+        "y": 0,
+        "text": "",
+        "entryClass": "g-entry search"
+      }
+    }
+  },
+  "interactionRaw": [
+    {
+      "engine": "chromium",
+      "dpr": 1,
+      "focusGate": true,
+      "geometry": {
+        "candidate": {
+          "x": 440,
+          "y": 85,
+          "width": 400,
+          "height": 630
+        },
+        "reference": {
+          "x": 440,
+          "y": 85,
+          "width": 400,
+          "height": 630
+        }
+      },
+      "client": 36,
+      "frame": 36,
+      "viewport": 28179,
+      "regions": {
+        "toolbar": 0,
+        "settings-identify": 0,
+        "search": 0,
+        "cpu-plot": 0,
+        "mem-plot": 0,
+        "status": 0,
+        "header": 1,
+        "rows": 0,
+        "empty": 0,
+        "legend": 35,
+        "titlebar": 0,
+        "titlebarIcon": 0
+      }
+    },
+    {
+      "engine": "chromium",
+      "dpr": 2,
+      "focusGate": true,
+      "geometry": {
+        "candidate": {
+          "x": 440,
+          "y": 85,
+          "width": 400,
+          "height": 630
+        },
+        "reference": {
+          "x": 440,
+          "y": 85,
+          "width": 400,
+          "height": 630
+        }
+      },
+      "client": 42,
+      "frame": 42,
+      "viewport": 111530,
+      "regions": {
+        "toolbar": 0,
+        "settings-identify": 0,
+        "search": 0,
+        "cpu-plot": 0,
+        "mem-plot": 0,
+        "status": 0,
+        "header": 1,
+        "rows": 0,
+        "empty": 0,
+        "legend": 41,
+        "titlebar": 0,
+        "titlebarIcon": 0
+      }
+    },
+    {
+      "engine": "firefox",
+      "dpr": 1,
+      "focusGate": true,
+      "geometry": {
+        "candidate": {
+          "x": 440,
+          "y": 85,
+          "width": 400,
+          "height": 630
+        },
+        "reference": {
+          "x": 440,
+          "y": 85,
+          "width": 400,
+          "height": 630
+        }
+      },
+      "client": 21,
+      "frame": 21,
+      "viewport": 28166,
+      "regions": {
+        "toolbar": 0,
+        "settings-identify": 0,
+        "search": 0,
+        "cpu-plot": 0,
+        "mem-plot": 0,
+        "status": 0,
+        "header": 1,
+        "rows": 0,
+        "empty": 0,
+        "legend": 20,
+        "titlebar": 0,
+        "titlebarIcon": 0
+      }
+    },
+    {
+      "engine": "firefox",
+      "dpr": 2,
+      "focusGate": true,
+      "geometry": {
+        "candidate": {
+          "x": 440,
+          "y": 85,
+          "width": 400,
+          "height": 630
+        },
+        "reference": {
+          "x": 440,
+          "y": 85,
+          "width": 400,
+          "height": 630
+        }
+      },
+      "client": 34,
+      "frame": 34,
+      "viewport": 111483,
+      "regions": {
+        "toolbar": 0,
+        "settings-identify": 0,
+        "search": 0,
+        "cpu-plot": 0,
+        "mem-plot": 0,
+        "status": 0,
+        "header": 1,
+        "rows": 0,
+        "empty": 0,
+        "legend": 33,
+        "titlebar": 0,
+        "titlebarIcon": 0
+      }
+    }
+  ],
+  "pngSha256": {
+    "taskmanager-pixels-18c290c1-fixture/candidate-chromium-1x-main-viewport.png": "5e428a014cf95b8e486fadaca60abac229f838905d31c5a8da590c71c67addae",
+    "taskmanager-pixels-18c290c1-fixture/candidate-chromium-2x-main-viewport.png": "a505be731163a82b610bda7d51abe5799e25d731ec0481715b5de97c84b042dd",
+    "taskmanager-pixels-18c290c1-fixture/candidate-firefox-1x-main-viewport.png": "c469556c7b88775b34a4785aa22108976b00f5eaaa91181533eb9015c42c053b",
+    "taskmanager-pixels-18c290c1-fixture/candidate-firefox-2x-main-viewport.png": "09b634e0ad2b2350c23d9d5b44e21cf7410dfacbc2bc929985868a5b782f8bc8",
+    "taskmanager-pixels-18c290c1-fixture/reference-chromium-1x-main-viewport.png": "3d6a7bb24f3d9919e1b16a1ddea3815e21dc403bd43d94fe48eaadc2afefb30c",
+    "taskmanager-pixels-18c290c1-fixture/reference-chromium-2x-main-viewport.png": "c7a42862c0064e0c3935a041330c0b0f4b9803231a409eaffb92caf76e1e1707",
+    "taskmanager-pixels-18c290c1-fixture/reference-firefox-1x-main-viewport.png": "b4e19166b91eff5addb8e8e028119280f88f85b94079edd7750e57f06368bd4a",
+    "taskmanager-pixels-18c290c1-fixture/reference-firefox-2x-main-viewport.png": "b9bc3519105a17faf07ca8ab75a453ff68bde3133f33e56ccddc8d0de4645632",
+    "taskmanager-pixels-18c290c1-fixture-interaction/candidate-chromium-1x-main-viewport.png": "eb192803b4f700956509f1788ae5b5c80642db4afd6a2204d6db2ab421810519",
+    "taskmanager-pixels-18c290c1-fixture-interaction/candidate-chromium-2x-main-viewport.png": "b9aa0f086e5265d808b7465c784005c2130d17f90b7848f1faac3b2cc333a074",
+    "taskmanager-pixels-18c290c1-fixture-interaction/candidate-firefox-1x-main-viewport.png": "bb0a3872224b3f026fc4f3cf219fc6ebb9cfede7ba3933cb92113753cc434b77",
+    "taskmanager-pixels-18c290c1-fixture-interaction/candidate-firefox-2x-main-viewport.png": "330b5e6333c760b2f7ce21ed9150078058a7c2790340e0191d20cef07fee9544",
+    "taskmanager-pixels-18c290c1-fixture-interaction/reference-chromium-1x-main-viewport.png": "3d6a7bb24f3d9919e1b16a1ddea3815e21dc403bd43d94fe48eaadc2afefb30c",
+    "taskmanager-pixels-18c290c1-fixture-interaction/reference-chromium-2x-main-viewport.png": "c7a42862c0064e0c3935a041330c0b0f4b9803231a409eaffb92caf76e1e1707",
+    "taskmanager-pixels-18c290c1-fixture-interaction/reference-firefox-1x-main-viewport.png": "b4e19166b91eff5addb8e8e028119280f88f85b94079edd7750e57f06368bd4a",
+    "taskmanager-pixels-18c290c1-fixture-interaction/reference-firefox-2x-main-viewport.png": "b9bc3519105a17faf07ca8ab75a453ff68bde3133f33e56ccddc8d0de4645632"
+  }
+}

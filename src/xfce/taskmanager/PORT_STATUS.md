@@ -2,6 +2,28 @@
 
 Pinned upstream: xfce4-taskmanager 1.6.0, SHA256 29bdc7840ab8b9025f6c0e456a83a31090d1c9fd9e26b359baa4a4010cfb0b90.
 
+## 2026-11-27: 18c290c1 merged widget checkpoint and same-data matrix
+
+True merge ca253d740c79217bd8c3f4bf84bde1ee21a79672, parents ab12d8ae / 18c290c12e443851cb9518fe58233302d9ec71fd, tree 32463040db03dce411c8e95a010116e39c1e3965. Only root PORT_STATUS.md append/append conflict, concatenated both exact additions relative to base 943c7b70. Owner taskmanager subtree unchanged, shared widget/theme files exact provider, acc85339 excluded. Private retained Cairo composition 8e88a8fa3b7ab97a96731451901dd77720d03d62, protected site 0bd0516f486a29d3, strict TS and 37/37 owner tests pass. Fresh labelled 8fc540a WASM reference and native candidate in same shell, same recorded /proc hash 4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e, 9 PIDs/40 files checked at actual caller. Approved first-refresh settings 60000ms and GTK cursor blink off on both, original strict 15s gate, no excluded pixels. Ref settle 332/571/287/571ms, candidate 437/701/542/799ms, two frames each with zero within-side differences. All eight accepted.
+
+| Region | C1 | C2 | F1 | F2 |
+|---|---:|---:|---:|---:|
+| Toolbar/search/settings | 0 | 0 | 0 | 0 |
+| CPU graph | 0 | 0 | 0 | 0 |
+| Memory graph | 0 | 0 | 0 | 0 |
+| Status | 0 | 0 | 0 | 0 |
+| Header | 1 | 1 | 1 | 1 |
+| Rows | 0 | 0 | 0 | 0 |
+| Empty | 0 | 0 | 0 | 0 |
+| Legend | 35 | 41 | 20 | 33 |
+| Titlebar/icon | 0 | 0 | 0 | 0 |
+| Client/frame | 36 | 42 | 21 | 34 |
+| Full viewport | 28138 | 111391 | 28131 | 111398 |
+
+Matches port-vgtk-4 independent same-data matrix exactly. Owner split: vgtk-render header separator pixel (39,161 fefefeff -> ffffffff at 1x; 78,323 fcfcfcff -> ffffffff at 2x). Legend corners 29/41/20/33 are known shared grouped client clipping/paint (xfwm-parity-3 and vGTK renderer). C1 non-corner six pixels x=12,29,133,150,264,281 y=585 immediately outside nominal exact 16x17 dot rasters: vgtk-render roundedLabelPaint, likely underlying CSS rounded background AA not suppressed when exact Cairo canvas is overlaid. Taskmanager uses upstream GtkLabel 16x16 request, 50% radius, colors and packing; no app-specific offsets. All row crops exact, no owner layout residual. Live /proc rows are diagnostic only; this same-data labelled-reference gate is not default-rate release proof or a replacement for ref-aefc3ef. Default-rate F2 remains OPEN until separately traced.
+
+First matrix old optional post-capture clear-icon smoke falsely failed because CSS background/mask are both none with a valid GDK compositor canvas. Owner harness now verifies explicit source and actual 16*dpr canvas paint or CSS image fallback, typed symbolic icon enabled/focused/rendered, and hidden/disabled cleared icon with entry focus retained. Four fresh candidate interaction captures against retained identical-data reference all passed (exit 0), exact same client and residual coordinate/RGBA lists 36/42/21/34. No runtime source changes. Evidence parity-widgets/fixture-residuals.mjs and fixture-18c290c1-proof.json; raw captures in .parity/taskmanager-pixels-18c290c1-fixture{,-interaction}. Logs in private .parity/merge-18c290c1.
+
 ## 2026-11-27: pinned first-refresh F2 settle and 29fa78e5 WM corner recount
 
 Coordinator 00:38Z confirmed harness-only symmetric xfconf refresh-rate=60000 and GTK cursor blink=false; not default-rate release proof. Restaged retained pre-WM source e761cb49761b395093b09f777a10ec66df99f444 as protected base 7e5ac5b580aba279 (not identical old faa49e047226d964 site). Same recorded /proc fixture SHA256 4f997c9313bf3c53d7dd01c2af15166f5e64997874f5ae1d38d1a4c03c0c603e, 9 PIDs / 40 files, checked actual caller bytes on both sides, labelled 8fc540a WASM reference in same private shell. Both read back refresh=60000, /Net/CursorBlink=false and user GTK settings.ini gtk-cursor-blink=false before launch; native computed blink=0, focused. Initial immediate sample only; 3305/11063ms launch-to-capture (<60000). The original 15s strict gate uses the entire frame in fixture mode, no excluded rows, tolerance, or masks. Reference settled in 647ms, candidate 864ms, both 2 attempts, adjacent full-frame RGBA 0/0. Cross-implementation client/frame 34, viewport 111401; header 1, legend/corners 33, all toolbar/search/icons/graphs/status/rows/empty/titlebar 0. Graph step size follows test refresh setting, so this is a same-settings diagnostic, not frozen default-rate parity. **Default-rate F2 settling remains OPEN**.

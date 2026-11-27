@@ -630,14 +630,18 @@ async function collect(browser,engine,dpr){
 
 	console.log(mode,engine,dpr,JSON.stringify(settled));
 	if(mode==='candidate'&&process.env.TASKMANAGER_REQUIRE_CLEAR_ICON==='1'){
-		const icon=()=>page.eval(`(()=>{const input=document.querySelector('[data-native-port="taskmanager"] .g-entry-text');const entry=input?.parentElement;const el=entry?.querySelectorAll('.vgtk-entry-icon')[1];if(!el)return null;const r=el.getBoundingClientRect(),s=getComputedStyle(el);return {hidden:el.hidden,iconName:el.dataset.iconName??null,background:s.backgroundImage,mask:s.maskImage,x:r.x+r.width/2,y:r.y+r.height/2,text:input.value,entryClass:entry.className};})()`);
-		const initial=await poll('initial guest edit-clear asset',icon,v=>v&&!v.hidden&&v.iconName===null&&(v.background!=='none'||v.mask!=='none'),10000);
+		const icon=()=>page.eval(`(()=>{const input=document.querySelector('[data-native-port="taskmanager"] .g-entry-text');const entry=input?.parentElement;const el=entry?.querySelectorAll('.vgtk-entry-icon')[1];if(!el)return null;const r=el.getBoundingClientRect(),s=getComputedStyle(el),canvas=el.querySelector('canvas');return {hidden:el.hidden,disabled:el.disabled,focused:document.activeElement===input,iconName:el.dataset.iconName??null,background:s.backgroundImage,mask:s.maskImage,explicitSource:s.getPropertyValue('--vgtk-entry-png').trim(),symbolicSource:s.getPropertyValue('--vgtk-symbolic-png').trim(),painted:el.hasAttribute('data-vgtk-entry-icon-painted'),canvas:canvas?[canvas.width,canvas.height]:null,x:r.x+r.width/2,y:r.y+r.height/2,text:input.value,entryClass:entry.className};})()`);
+		// The shared GDK compositor may replace CSS image/mask with a
+		// device-sized canvas. Require an actual source and rendered pixels,
+		// not the old CSS representation alone.
+		const rendered=v=>v&&(v.background!=='none'||v.mask!=='none'||(v.painted&&v.canvas?.[0]===16*dpr&&v.canvas?.[1]===16*dpr));
+		const initial=await poll('initial guest edit-clear asset',icon,v=>v&&!v.hidden&&v.iconName===null&&[v.explicitSource,v.symbolicSource].some(x=>x.startsWith('url('))&&rendered(v),10000);
 		const entryPoint=await page.eval(`(()=>{const r=document.querySelector('[data-native-port="taskmanager"] .g-entry-text').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
 		await page.click(entryPoint.x,entryPoint.y);
 		if(engine==='chromium')await page.send('Input.insertText',{text:'xfce'});else for(const ch of 'xfce')await page.key(ch);
-		const typed=await poll('typed GTK symbolic clear',icon,v=>v?.text==='xfce'&&v.iconName==='edit-clear-symbolic'&&!v.hidden,5000);
+		const typed=await poll('typed GTK symbolic clear',icon,v=>v?.text==='xfce'&&v.iconName==='edit-clear-symbolic'&&!v.hidden&&!v.disabled&&v.focused&&rendered(v),5000);
 		await page.click(typed.x,typed.y);
-		const cleared=await poll('cleared GTK icon removed',icon,v=>v?.text===''&&v.hidden,5000);
+		const cleared=await poll('cleared GTK icon removed',icon,v=>v?.text===''&&v.hidden&&v.disabled&&v.focused,5000);
 		await writeFile(join(out,mode+'-'+engine+'-'+dpr+'x-clear-icon.json'),JSON.stringify({initial,typed,cleared},null,2)+'\n');
 	}
 	if(process.env.TASKMANAGER_IDENTIFY_ENOSYS==='1'){
