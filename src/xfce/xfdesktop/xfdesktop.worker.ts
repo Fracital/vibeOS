@@ -142,6 +142,13 @@ export class XfdesktopWorker implements LegacyIconBackend {
 		return this.folder;
 	}
 
+	// What xfdesktop_file_icon_manager_new (newFileIconManager) is built over:
+	// the worker's GIO file utilities, MIME hierarchy and templates directory.
+	// templatesDir is null when it is the home directory, as the manager expects.
+	fileIconsOptions(): { fileUtils: XfdesktopFileUtils; mime: ContentTypeHierarchy; templatesDir: string | null } {
+		return { fileUtils: this.fileUtils, mime: this.mime, templatesDir: this.templatesDir === this.home ? null : this.templatesDir };
+	}
+
 	/** Everything that does not need the desktops. */
 	async prepare(): Promise<void> {
 		this.home = this.services.env.HOME;
@@ -216,26 +223,9 @@ export class XfdesktopWorker implements LegacyIconBackend {
 	}
 
 	private async ensureFileModel(): Promise<void> {
-		const fileMode = this.setting<number>('/desktop-icons/style', 2) === 2;
-		if (!fileMode) {
-			if (this.fileModel) {
-				this.fileModel.dispose();
-				this.fileModel = undefined;
-			}
-			return;
-		}
-		const size = this.iconSize();
-		const scale = this.services.display.monitors().find(monitor => monitor.primary)?.scale ?? 1;
-		const thumbnails = this.setting('/desktop-icons/show-thumbnails', true);
-		if (!this.fileModel) {
-			await this.services.fs.mkdir(this.folder, true);
-			this.fileModel = new XfdesktopFileIconModel(this.services, this.folder, this.home, () => this.queueRefresh(), this.reportError);
-			this.fileModel.setIconSettings(size, scale, thumbnails);
-			await this.fileModel.start();
-		} else {
-			this.fileModel.setIconSettings(size, scale, thumbnails);
-		}
-		this.fileModel.sortFoldersBeforeFiles = this.setting('/desktop-icons/sort-folders-before-files', true);
+		// The translated XfdesktopFileIconManager (newFileIconManager) now owns
+		// the file icon model, filter and position store for the FILE style;
+		// the worker no longer runs a parallel legacy file-icon engine.
 	}
 
 	private iconSize(): number {
@@ -281,7 +271,7 @@ export class XfdesktopWorker implements LegacyIconBackend {
 		}
 	}
 
-	publishIcons(sortMonitor?: string): void {
+	publishIcons(): void {
 		if (this.disposed) return;
 		const style = this.setting<number>('/desktop-icons/style', 2);
 		const iconSize = this.iconSize();
@@ -289,57 +279,10 @@ export class XfdesktopWorker implements LegacyIconBackend {
 		const frames: DesktopFrame[] = [];
 		for (const state of this.states.values()) {
 			const monitor = state.monitor;
-			// xfdesktop-icon-view.c style defaults: width proportion 1.9,
-			// cell padding 6. Theme style properties can override these.
+			// xfdesktop-icon-view.c style defaults: width proportion 1.9, cell
+			// padding 6. The frame carries only the desktop window's per-monitor
+			// settings; the translated icon view renders the icons itself now.
 			const grid = buildGridParams(monitor.workarea.width, monitor.workarea.height, iconSize * 1.9 + 12);
-			const entries: DesktopIcon[] = [];
-			const items: ViewItem[] = [];
-			if (grid && !(this.setting('/desktop-icons/primary', false) && !monitor.primary)) {
-				if (style === 2 && this.fileModel) {
-					const filter = new XfdesktopFileIconModelFilter(state.positionMonitor.id, monitor.primary, id => this.positions!.configs.lookup(id)?.monitor.id);
-					filter.showSpecialHome = this.setting('/desktop-icons/file-icons/show-home', true);
-					filter.showSpecialFilesystem = this.setting('/desktop-icons/file-icons/show-filesystem', true);
-					filter.showSpecialTrash = this.setting('/desktop-icons/file-icons/show-trash', true);
-					filter.showHiddenFiles = this.setting('/desktop-icons/show-hidden-files', false);
-					for (const icon of this.fileModel.getIcons()) {
-						const filtered: FileIcon = icon.kind === 'special'
-							? { id: icon.id, kind: 'special', iconType: icon.iconType! }
-							: { id: icon.id, kind: 'regular', hidden: icon.hidden };
-						if (!filter.visible(filtered)) continue;
-						const position = this.positions!.configs.lookup(icon.id);
-						items.push({ id: icon.id, row: sortMonitor === monitor.id ? -1 : position?.row ?? -1, col: sortMonitor === monitor.id ? -1 : position?.col ?? -1, placed: false });
-						entries.push({
-							id: icon.id, path: icon.path, label: icon.label, url: icon.url, tooltip: icon.tooltip,
-							opacity: icon.opacity, kind: icon.kind, directory: icon.directory,
-							executable: !!icon.info && fileIsExecutable({ name: icon.path, mimeType: icon.info.mimeType, executable: icon.info.executable }, (a, b) => this.mime.isA(a, b), type => this.mime.canonical(type)),
-							row: -1, col: -1, x: 0, y: 0,
-						});
-					}
-				}
-				const view = new XfdesktopIconView(grid, this.setting('/desktop-icons/gravity', 0));
-				if (sortMonitor === monitor.id) {
-					const models = new Map(entries.map(entry => [entry.id, {
-						label: entry.label,
-						priority: entry.kind === 'special' ? 0
-							: this.fileModel?.sortFoldersBeforeFiles && !entry.directory ? 3 : 2,
-					}]));
-					view.sortIcons(items, item => models.get(item.id) ?? null);
-				} else view.placeItems(items);
-				for (let i = items.length - 1; i >= 0; i--) {
-					const item = items[i];
-					const entry = entries[i];
-					const coords = item.placed ? view.slotCoordsToWidgetCoords(item.row, item.col) : null;
-					if (!coords) {
-						entries.splice(i, 1);
-						continue;
-					}
-					Object.assign(entry, { row: item.row, col: item.col, x: coords.x, y: coords.y });
-					const old = this.positions!.configs.lookup(item.id);
-					if (!old || old.row !== item.row || old.col !== item.col || old.monitor.id !== state.positionMonitor.id) {
-						this.positions!.configs.setIconPosition(state.positions, item.id, item.row, item.col, 0n);
-					}
-				}
-			}
 			const getColor = (name: string, fallback: Rgba): Rgba | null => {
 				if (!this.setting('/desktop-icons/use-custom-label-' + name + '-color', false)) return null;
 				const value = this.setting<unknown>('/desktop-icons/label-' + name + '-color', fallback);
@@ -347,7 +290,7 @@ export class XfdesktopWorker implements LegacyIconBackend {
 					? value as Rgba : fallback;
 			};
 			const frame: DesktopFrame = {
-				monitor, grid, icons: entries, iconSize, iconStyle: style,
+				monitor, grid, icons: [], iconSize, iconStyle: style,
 				fontSize: this.setting('/desktop-icons/use-custom-font-size', false) ? this.setting('/desktop-icons/font-size', 12) : null,
 				labelColors: { foreground: getColor('text', [1,1,1,1]), background: getColor('background', [0,0,0,0.5]) },
 				singleClick: this.setting('/desktop-icons/single-click', false),
@@ -360,8 +303,6 @@ export class XfdesktopWorker implements LegacyIconBackend {
 			state.frame = frame;
 			frames.push(frame);
 		}
-		const retired = this.fileModel?.takeRetired() ?? [];
-		if (retired.length) this.retired.set(revision, retired);
 		this.context.send('desktop-frames', message(frames));
 	}
 
@@ -413,7 +354,7 @@ export class XfdesktopWorker implements LegacyIconBackend {
 		this.schedule(async () => {
 			await this.syncDesktops();
 			await this.ensureFileModel();
-			for (const desktop of desktops) if (this.states.has(desktop.id)) this.publishIcons(desktop.id);
+			for (const desktop of desktops) if (this.states.has(desktop.id)) this.publishIcons();
 		});
 	}
 
@@ -586,7 +527,7 @@ export class XfdesktopWorker implements LegacyIconBackend {
 			case 'settings': await this.services.launcher.spawn(['xfdesktop-settings']); break;
 			case 'arrange':
 				if (state) {
-					this.publishIcons(state.monitor.id);
+					this.publishIcons();
 				}
 				break;
 			case 'next': state?.desktop.cycleBackdrop(); break;
@@ -729,7 +670,7 @@ export class XfdesktopProgram implements WorkerProgram {
 			exit: async status => { await this.lifecycle?.exit(status); },
 			desktopMenu: this.desktopMenu, windowListMenu: this.windowListMenu,
 			menuItems: this.backend.menuItems, desktopDirectory: this.backend.getFolder(),
-			iconBackend: this.backend, reportError: this.backend.reportError,
+			iconBackend: this.backend, fileIcons: this.backend.fileIconsOptions(), reportError: this.backend.reportError,
 			debugSet: enabled => {
 				this.debugEnabled = enabled;
 				if (this.debugEnabled) console.debug('DBG[xfdesktop-common.c:421] xfdesktop_debug_set(): debugging enabled');
