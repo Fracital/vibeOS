@@ -6,17 +6,35 @@ import { XfwmSettings } from './xfwm4-settings.ts';
 import { TweaksSettings } from './tweaks-settings.ts';
 import { WorkspaceSettings } from './workspace-settings.ts';
 import { GuestFontService } from '../../vgtk/platform/choosers.ts';
-import { Help } from './help.ts';
+import { DialogBridge, Help, helpHost } from './help.ts';
 import { dialogs, type DialogName, type SettingsProcess } from './cli.ts';
+import { GTK_RESPONSE_NO, GTK_RESPONSE_YES, type XfceMessageDialogSpec } from '../libxfce4ui/xfce-dialogs.ts';
 
 // The launch table lives with the mains in cli.ts; re-exported for the
 // modules that imported it from here.
 export { dialogs, dialogName, type DialogName, type SettingsProcess } from './cli.ts';
 
+// xfwm4-settings.c xfwm_settings_shortcut_reset_clicked: xfce_dialog_confirm
+// (NULL, "gtk-yes", NULL, secondary, "Reset to Defaults"). No title, icon
+// dialog-question, "No" (GTK_RESPONSE_NO) and a mixed "Yes" with gtk-yes
+// (GTK_RESPONSE_YES).
+const resetConfirmSpec: XfceMessageDialogSpec = {
+	icon: 'dialog-question',
+	primary: 'Reset to Defaults',
+	secondary: 'This will reset all shortcuts to their default values. Do you really want to do this?',
+	buttons: [
+		{ type: 'stock', label: 'No', response: GTK_RESPONSE_NO },
+		{ type: 'mixed', icon: 'gtk-yes', label: 'Yes', response: GTK_RESPONSE_YES },
+	],
+	modal: true,
+};
+
 export async function createWorker(context: WorkerContext, dialog: DialogName, process?: SettingsProcess): Promise<WorkerProgram> {
 	const {services} = context;
 	const channel = services.xfconf.channel('xfwm4');
-	const help = new Help(services.fs, services.launcher, services.env, dialogs[dialog].help);
+	const bridge = new DialogBridge((type, payload) => context.send(type, payload as never), services.icons);
+	const help = new Help(helpHost(services.fs, services.launcher, services.env, bridge, process?.log),
+		dialogs[dialog].help, process?.prgname ?? dialog);
 	const publish = (values: SettingMap) => context.send('settings', values);
 	const warn = process ? (domain: string, message: string) => process.warn(domain, message) : undefined;
 	let model: XfwmSettings | TweaksSettings | WorkspaceSettings;
@@ -32,6 +50,10 @@ export async function createWorker(context: WorkerContext, dialog: DialogName, p
 		model = new WorkspaceSettings(channel, publish, rows => context.send('workspace-rows', rows.map(row => [...row])), warn);
 		await model.workspaceDialogConfigureWidgets();
 	}
+	const settings = (): XfwmSettings => {
+		if (!(model instanceof XfwmSettings)) throw Error('Not the window manager dialog');
+		return model;
+	};
 	return {
 		async receive(message: ProgramMessage) {
 			switch (message.type) {
@@ -47,56 +69,61 @@ export async function createWorker(context: WorkerContext, dialog: DialogName, p
 					break;
 				}
 				case 'font-list': {
-					if (!(model instanceof XfwmSettings)) throw Error('Not the window manager dialog');
-					const home=services.env.HOME;
-					const fonts=services.fonts ?? new GuestFontService(services.fs,['/usr/share/fonts','/usr/local/share/fonts',...(home?[home+'/.fonts',(services.env.XDG_DATA_HOME??home+'/.local/share')+'/fonts']:[])]);
-					context.send('fonts',(await fonts.list()).map(family=>({name:family.name,faces:family.faces.map(face=>({...face}))})));
+					settings();
+					const home = services.env.HOME;
+					const fonts = services.fonts ?? new GuestFontService(services.fs, ['/usr/share/fonts', '/usr/local/share/fonts',
+						...(home ? [home + '/.fonts', (services.env.XDG_DATA_HOME ?? home + '/.local/share') + '/fonts'] : [])]);
+					context.send('fonts', (await fonts.list()).map(family => ({name: family.name, faces: family.faces.map(face => ({...face}))})));
 					break;
 				}
 				case 'shortcut-clear':
-					if (!(model instanceof XfwmSettings)) throw Error('Not the window manager dialog');
-					await model.shortcutClearClicked(message.payload as string[]);
+					await settings().shortcutClearClicked(message.payload as string[]);
 					break;
-				case 'shortcut-reset-confirm': {
-					if (!(model instanceof XfwmSettings)) throw Error('Not the window manager dialog');
-					const icon=await services.icons.lookup('dialog-question',48,1);
-					context.send('shortcut-reset-confirm',{icon:icon?.url??''});
+				// xfwm_settings_shortcut_reset_clicked: confirm through the shared
+				// message dialog, then reset on GTK_RESPONSE_YES.
+				case 'shortcut-reset': {
+					const model = settings();
+					const response = await bridge.run(resetConfirmSpec);
+					await model.shortcutResetClicked(response === GTK_RESPONSE_YES);
 					break;
 				}
-				case 'shortcut-reset':
-					if (!(model instanceof XfwmSettings)) throw Error('Not the window manager dialog');
-					await model.shortcutResetClicked(message.payload === true);
-					break;
 				case 'shortcut-validate': {
-					if (!(model instanceof XfwmSettings)) throw Error('Not the window manager dialog');
 					const {feature, shortcut} = message.payload as {feature: string; shortcut: string};
-					const conflict = await model.validateShortcut(shortcut, feature);
+					const conflict = await settings().validateShortcut(shortcut, feature);
 					context.send('shortcut-validation', {feature, shortcut, conflict: conflict ? {...conflict} : null});
 					break;
 				}
 				case 'shortcut-edit': {
-					if (!(model instanceof XfwmSettings)) throw Error('Not the window manager dialog');
 					const {feature, shortcut, replace} = message.payload as {feature: string; shortcut: string; replace: boolean};
-					await model.shortcutRowActivated(feature, shortcut, replace);
+					await settings().shortcutRowActivated(feature, shortcut, replace);
 					break;
 				}
+				// libxfce4kbd-private g_warning from the view's capture dialog
+				// (xfce_shortcut_dialog_run "Could not grab the keyboard.").
+				case 'warn': {
+					const {domain, message: text} = message.payload as {domain: string; message: string};
+					if (process) process.warn(domain, text);
+					else console.warn(text);
+					break;
+				}
+				// The question and error dialogs wait for an 'xfce-dialog-response',
+				// which arrives as a later message: it must not hold this queue.
 				case 'help':
-					if(await help.autoOnline()){
-						try{await help.open();}catch(error){context.send('help-error',String(error));}
-					}else{
-						const icon=await services.icons.lookup('dialog-question',48,1);
-						context.send('help-confirm',{icon:icon?.url??''});
-					}
+					void help.show().catch(console.error);
 					break;
-				case 'help-auto':
-					await help.autoToggled(message.payload===true);
+				case 'xfce-dialog-toggled': {
+					const {id, active} = message.payload as {id: number; active: boolean};
+					bridge.toggled(id, active);
 					break;
-				case 'help-response':
-					try{await help.response(message.payload===true);}catch(error){context.send('help-error',String(error));}
+				}
+				case 'xfce-dialog-response': {
+					const {id, response} = message.payload as {id: number; response: number};
+					bridge.response(id, response);
 					break;
+				}
 				default: throw Error('Unknown settings message: ' + message.type);
 			}
 		},
-		dispose: () => model.dispose(),
+		dispose: () => { bridge.dispose(); model.dispose(); },
 	};
 }

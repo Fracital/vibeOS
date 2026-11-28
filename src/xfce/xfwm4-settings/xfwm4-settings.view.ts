@@ -1,13 +1,17 @@
 // xfwm4 4.20, settings-dialogs/xfwm4-settings.c and xfwm4-dialog.glade, 7cadce332.
 // GPL-2.0-or-later. Shared vgtk owns rendering; the missing GTK/libxfce4ui
 // widgets are explicit dependencies, not substituted HTML controls.
-import { GtkAlignment, GtkBox, GtkButton, GtkComboBoxText, GtkDialog, GtkImage, GtkLabel, GtkFontButton, GtkFontChooserDialog, GtkListStore,
-	GtkScrolledWindow, GtkTreeView, GtkTreeViewColumn, type TreeIter, type ViewContext } from '../../vgtk/index.ts';
+import { GtkAlignment, GtkBox, GtkButton, GtkComboBoxText, GtkDialog, GtkImage, GtkFontButton, GtkFontChooserDialog, GtkListStore,
+	GtkScrolledWindow, GtkTreeView, GtkTreeViewColumn, acceleratorGetLabel, type TreeIter, type ViewContext } from '../../vgtk/index.ts';
 import { DialogView, box, frame, label } from './dialog-view.ts';
 import { XfwmSettings, doubleClickValues, titleAlignValues, sortChangedPosition, sortSequence,
 	type ShortcutConflict, type SortOrder, type Theme, type ShortcutRow } from './xfwm4-settings.ts';
 import { TitlebarLayout, dragIconName } from './titlebar-layout.ts';
-import { DialogPresenter, acceleratorLabel, type DialogContext } from './shortcut-dialog.ts';
+import type { DialogContext } from './shortcut-dialog.ts';
+import { XfceShortcutDialog } from '../libxfce4ui/xfce-shortcut-dialog.view.ts';
+import { xfceShortcutConflictDialog, GTK_RESPONSE_ACCEPT, GTK_RESPONSE_REJECT } from '../libxfce4ui/xfce-shortcuts.ts';
+import { xfceMessageDialogNew, runXfceMessageDialog } from '../libxfce4ui/xfce-dialogs.view.ts';
+import { GTK_RESPONSE_OK, type XfceMessageDialogSpec } from '../libxfce4ui/xfce-dialogs.ts';
 import type { FontFamily } from '../../vgtk/platform/choosers.ts';
 
 // xfwm4-settings.c:62-65, the shortcuts list store columns.
@@ -22,6 +26,10 @@ export const xfwm4SettingsIcons: readonly {name: string; size: number}[] = [
 	{name: 'edit-clear-symbolic', size: 16},
 	{name: 'document-revert-symbolic', size: 16},
 	{name: dragIconName, size: 32},
+	// GTK_ICON_SIZE_DIALOG icons the capture and conflict dialogs show in the
+	// view (xfce_shortcut_conflict_dialog): dialog-question and dialog-error.
+	{name: 'dialog-question', size: 48},
+	{name: 'dialog-error', size: 48},
 ];
 
 export class XfwmSettingsView extends DialogView {
@@ -35,20 +43,22 @@ export class XfwmSettingsView extends DialogView {
 	private readonly sortColumns: GtkTreeViewColumn[];
 	private sortColumn = unsorted;
 	private sortOrder: SortOrder = 'ascending';
-	private readonly presenter: DialogPresenter;
-	private readonly conflictPresenter: DialogPresenter;
 	private readonly font: GtkFontButton;
 	private readonly titlebar: TitlebarLayout;
 	private readonly alignmentBox: GtkBox;
 	private readonly layoutBox: GtkBox;
 	private readonly buttonImages = new Map<string, GtkImage>();
+	private iconUrls: Readonly<Record<string, string>> = {};
 	private editing = false;
+	private captureDialog?: XfceShortcutDialog;
 	private validation?: {feature: string; shortcut: string; resolve: (conflict: ShortcutConflict | null) => void};
+
+	// gtk_image_new_from_icon_name resolution for the vgtk images the capture
+	// and conflict dialogs build; the worker looks the names up (setIcons).
+	private readonly iconSource = (name: string, _size: number): string | undefined => this.iconUrls[name];
 
 	constructor(context: ViewContext) {
 		super(context);
-		this.presenter = new DialogPresenter(context as DialogContext);
-		this.conflictPresenter = new DialogPresenter(context as DialogContext);
 
 		// Style tab
 		const style = this.page('_Style', false);
@@ -110,9 +120,9 @@ export class XfwmSettingsView extends DialogView {
 		// xfwm4-dialog.glade alignment15: yalign 0, xscale 0 around hbox5.
 		const actionsAlignment = new GtkAlignment({yalign: 0, xscale: 0, visible: true});
 		const actions = box(false);
-		const edit = new GtkButton({label: 'Edit', image: this.buttonImage('document-edit-symbolic')});
-		const clear = new GtkButton({label: 'Clear', image: this.buttonImage('edit-clear-symbolic')});
-		const reset = new GtkButton({label: 'Reset to Defaults', image: this.buttonImage('document-revert-symbolic')});
+		const edit = new GtkButton({label: '_Edit', 'use-underline': true, image: this.buttonImage('document-edit-symbolic')});
+		const clear = new GtkButton({label: '_Clear', 'use-underline': true, image: this.buttonImage('edit-clear-symbolic')});
+		const reset = new GtkButton({label: '_Reset to Defaults', 'use-underline': true, image: this.buttonImage('document-revert-symbolic')});
 		actions.packStart(edit, false, false);
 		actions.packStart(clear, false, false);
 		actions.packEnd(reset, false, false, 15);
@@ -125,7 +135,7 @@ export class XfwmSettingsView extends DialogView {
 			const features = this.selectedRows().map(iter => this.shortcutStore.get<string>(iter, featureColumn));
 			this.context.send('shortcut-clear', features);
 		});
-		reset.connect('clicked', () => this.context.send('shortcut-reset-confirm'));
+		reset.connect('clicked', () => this.context.send('shortcut-reset'));
 
 		// Focus tab
 		const focus = this.page('_Focus');
@@ -214,6 +224,7 @@ export class XfwmSettingsView extends DialogView {
 		return image;
 	}
 	setIcons(urls: Readonly<Record<string, string>>): void {
+		this.iconUrls = urls;
 		for (const [name, image] of this.buttonImages) if (urls[name]) image.setFromFile(urls[name]);
 		if (urls[dragIconName]) this.titlebar.setDragIcon(urls[dragIconName]);
 	}
@@ -275,7 +286,7 @@ export class XfwmSettingsView extends DialogView {
 	setShortcuts(rows: ShortcutRow[]): void {
 		const existing = new Map(this.shortcutStore.getRows().map(iter => [this.shortcutStore.get<string>(iter, featureColumn), iter]));
 		for (const row of rows) {
-			const text = acceleratorLabel(row.label);
+			const text = acceleratorGetLabel(row.label);
 			const iter = existing.get(row.feature);
 			if (!iter) { this.shortcutStore.append([row.name, row.feature, row.shortcut, text]); continue; }
 			if (this.shortcutStore.get<string>(iter, shortcutColumn) !== row.shortcut) this.shortcutStore.set(iter, shortcutColumn, row.shortcut);
@@ -308,23 +319,52 @@ export class XfwmSettingsView extends DialogView {
 	private async editFeatures(rows: {feature: string; name: string}[]): Promise<void> {
 		if (this.editing) return;
 		this.editing = true;
+		const grab = (this.context as DialogContext).keyboardGrab;
 		try {
 			for (const {feature, name} of rows) {
-				let replace = false;
-				const shortcut = await this.presenter.capture(name, async candidate => {
-					replace = false;
-					const conflict = await this.validate(feature, candidate);
-					if (!conflict) return true;
-					if (conflict.refused || !this.presenter.isShowing()) return false;
-					replace = await this.conflictPresenter.confirm('Conflicting actions for ' + acceleratorLabel(candidate),
-						'The shortcut is already used for ' + conflict.command + '. Use it for this action instead?', 'Use this action');
-					return replace;
-				});
 				if (!this.editing) break;
-				if (shortcut === null) this.context.send('shortcut-clear', [feature]);
-				else if (shortcut) this.context.send('shortcut-edit', {feature, shortcut, replace});
+				let replace = false;
+				// XfceShortcutDialog with the port's validate-shortcut handler: a
+				// conflict runs xfce_shortcut_conflict_dialog transient to the
+				// capture dialog; GTK_RESPONSE_ACCEPT replaces the other binding.
+				const dialog = new XfceShortcutDialog('xfwm4', name, feature, {
+					label: acceleratorGetLabel,
+					iconSource: this.iconSource,
+					warning: (domain, message) => this.context.send('warn', {domain, message}),
+					validate: async candidate => {
+						replace = false;
+						const conflict = await this.validate(feature, candidate);
+						if (!conflict) return true;
+						if (conflict.refused) return false;
+						const response = await xfceShortcutConflictDialog(spec => this.runConflictDialog(spec, dialog.dialog),
+							{owner: 'xfwm4', other: conflict.provider, shortcut: candidate, ownerAction: feature,
+								otherAction: conflict.command, ignoreSameProvider: true, label: acceleratorGetLabel});
+						replace = response === GTK_RESPONSE_ACCEPT;
+						return replace;
+					},
+				});
+				this.captureDialog = dialog;
+				const response = await dialog.run(grab, widget => this.mountDialog(widget));
+				this.captureDialog = undefined;
+				if (!this.editing) break;
+				// GTK_RESPONSE_REJECT is the Clear button; GTK_RESPONSE_OK an
+				// accepted shortcut (xfwm_settings_shortcut_row_activated).
+				if (response === GTK_RESPONSE_REJECT) this.context.send('shortcut-clear', [feature]);
+				else if (response === GTK_RESPONSE_OK) {
+					const shortcut = dialog.getShortcut();
+					if (shortcut) this.context.send('shortcut-edit', {feature, shortcut, replace});
+				}
 			}
-		} finally { this.editing = false; }
+		} finally { this.editing = false; this.captureDialog = undefined; }
+	}
+	// xfce_message_dialog run transient to the capture dialog; it destroys the
+	// dialog itself, so the mount is released on destroy.
+	private runConflictDialog(spec: XfceMessageDialogSpec, parent: GtkDialog): Promise<number> {
+		const {dialog} = xfceMessageDialogNew(spec, {parent, iconSource: this.iconSource});
+		return runXfceMessageDialog(dialog, widget => {
+			const release = this.mountDialog(widget);
+			widget.connect('destroy', () => release());
+		});
 	}
 	// xfwm_settings_validate_shortcut runs in the worker; it answers with
 	// shortcut-validation.
@@ -342,41 +382,25 @@ export class XfwmSettingsView extends DialogView {
 		pending.resolve(conflict && {provider: conflict.provider ?? '', command: conflict.command, refused: conflict.refused});
 	}
 
-	// xfwm_settings_shortcut_reset_clicked: xfce_dialog_confirm (NULL,
-	// "gtk-yes", NULL, ...), laid out by xfce_message_dialog_new_valist.
-	showReset(icon: string): void {
-		const dialog = new GtkDialog({title: '', modal: true, 'default-width': 500});
-		const row = new GtkBox({orientation: 'horizontal', visible: true, halign: 'start', 'margin-end': 6});
-		const image = new GtkImage({'icon-name': 'dialog-question', src: icon, 'pixel-size': 48, visible: true, 'margin-start': 24, 'margin-end': 24});
-		row.packStart(image, false, true);
-		const labels = new GtkBox({orientation: 'vertical', spacing: 6, visible: true});
-		labels.packStart(new GtkLabel({label: "<span weight='bold' size='large'>Reset to Defaults</span>", 'use-markup': true,
-			xalign: 0, wrap: true, 'max-width-chars': 50, vexpand: true, valign: 'end', visible: true}));
-		labels.packStart(new GtkLabel({label: 'This will reset all shortcuts to their default values. Do you really want to do this?',
-			xalign: 0, wrap: true, 'max-width-chars': 70, vexpand: true, valign: 'start', visible: true}));
-		row.packStart(labels, true, true);
-		dialog.getContentArea().packStart(row, true, true, 4);
-		const actions = dialog.getActionArea();
-		actions.setProperty('homogeneous', true);
-		actions.setLayout('expand');
-		dialog.addButton('No', -9);
-		dialog.addButton('Yes', -8).setImage(new GtkImage({'icon-name': 'gtk-yes', 'pixel-size': 16, visible: true}));
-		this.presenter.show(dialog, response => { if (response === -8) this.context.send('shortcut-reset', true); });
-	}
-
 	setFonts(families: FontFamily[]): void {
 		const chooser = new GtkFontChooserDialog({title: 'Pick a Font'});
 		chooser.setFonts(families);
-		let name: string | undefined;
-		chooser.connect('response', (_sender, response) => { if (response === -3) name = chooser.getFont(); });
-		this.presenter.show(chooser, response => { if (response === -3 && name) this.font.chooseFont(name); });
+		const release = this.mountDialog(chooser);
+		chooser.connect('response', (_sender, response) => {
+			const name = Number(response) === -3 ? chooser.getFont() : undefined;
+			release();
+			chooser.destroy();
+			if (name) this.font.chooseFont(name);
+		});
+		chooser.present();
 	}
 	override dispose(): void {
 		this.editing = false;
 		this.validation?.resolve({provider: '', command: '', refused: true});
 		this.validation = undefined;
-		this.conflictPresenter.cancel();
-		this.presenter.cancel();
+		// gtk_dialog_response (CANCEL) ends an open capture (xfce_shortcut_dialog_run).
+		this.captureDialog?.dialog.response(-6);
+		this.captureDialog = undefined;
 		super.dispose();
 	}
 }

@@ -3,22 +3,30 @@ import { GtkBox, GtkButton, GtkCheckButton, GtkComboBoxText, GtkFrame, GtkLabel,
 	GtkRadioButton, GtkScale, GtkDialog, GtkImage, type GtkWidget, type ViewContext } from '../../vgtk/index.ts';
 import { RangeDebouncer } from './range-debouncer.ts';
 import type { SettingMap, SettingValue } from './bindings.ts';
-import { DialogPresenter } from './shortcut-dialog.ts';
+import type { DialogContext } from './shortcut-dialog.ts';
 import type { DialogChrome } from './cli.ts';
+import { xfceMessageDialogNew, runXfceMessageDialog } from '../libxfce4ui/xfce-dialogs.view.ts';
+import type { XfceMessageDialogSpec } from '../libxfce4ui/xfce-dialogs.ts';
 
-export const mnemonic = (label: string): string => label.replace(/_(.)/g, '$1');
+// The 'xfce-dialog' message: the worker's XfceMessageDialogSpec with the icon
+// URLs it resolved (keyed name + '@' + pixel size, as help.ts iconKey does).
+export interface MessageDialogRequest { id: number; spec: XfceMessageDialogSpec; icons: Readonly<Record<string, string>> }
+
 export const box = (vertical = true, spacing = 6, margin = 0): GtkBox =>
 	new GtkBox({orientation: vertical ? 'vertical' : 'horizontal', spacing,
 		'margin-top': margin, 'margin-bottom': margin, 'margin-start': margin, 'margin-end': margin});
+// gtk_label_new_with_mnemonic: the Glade labels keep their '_' marker and
+// underline the mnemonic through vgtk use-underline (commit 36de846d).
 export const label = (text: string, markup = false): GtkLabel =>
-	new GtkLabel({label: mnemonic(text), xalign: 0, 'use-markup': markup});
+	new GtkLabel({label: text, xalign: 0, 'use-markup': markup, 'use-underline': true});
 // Every frame label of the three Glade files is bold: "<b>...</b>" markup
 // in xfwm4-dialog.glade and xfwm4-tweaks-dialog.glade, a weight attribute
-// in xfwm4-workspace-dialog.glade.
+// in xfwm4-workspace-dialog.glade. use_underline keeps the frame mnemonic
+// (for example The_me, Title _alignment).
 export const frame = (title: string, child: GtkWidget): GtkFrame => {
 	const widget = new GtkFrame({'shadow-type': 'none'});
-	const text = mnemonic(title).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-	widget.setLabelWidget(new GtkLabel({label: '<b>' + text + '</b>', 'use-markup': true, xalign: 0}));
+	const text = title.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+	widget.setLabelWidget(new GtkLabel({label: '<b>' + text + '</b>', 'use-markup': true, 'use-underline': true, xalign: 0}));
 	widget.add(child);
 	return widget;
 };
@@ -31,18 +39,17 @@ export class DialogView {
 	private readonly updates: ((values: SettingMap) => void)[] = [];
 	private readonly ranges: RangeDebouncer[] = [];
 	protected readonly context: ViewContext;
-	private readonly helpPresenter: DialogPresenter;
 	private readonly helpButton: GtkButton;
 	private readonly closeButton: GtkButton;
 	private header?: GtkBox;
 
 	constructor(context: ViewContext) {
 		this.context = context;
-		this.helpPresenter = new DialogPresenter(context);
 		this.root.packStart(this.notebook, true, true);
 		const actions = box(false);
-		const help = new GtkButton({label: 'Help'});
-		const close = new GtkButton({label: 'Close'});
+		// xfwm4-dialog.glade _Help and _Close (use_underline), Alt+H and Alt+C.
+		const help = new GtkButton({label: '_Help', 'use-underline': true});
+		const close = new GtkButton({label: '_Close', 'use-underline': true});
 		help.connect('clicked', () => this.context.send('help'));
 		close.connect('clicked', () => this.response(0));
 		actions.packStart(help);
@@ -106,7 +113,9 @@ export class DialogView {
 
 	page(name: string, vertical = true, margin = 12): GtkBox {
 		const page = box(vertical, 6, margin);
-		this.notebook.appendPage(page, mnemonic(name));
+		// gtk_notebook_append_page_menu with a mnemonic tab label: Alt+letter
+		// switches to the page (gtk_notebook_mnemonic_activate_switch_page).
+		this.notebook.appendPage(page, new GtkLabel({label: name, 'use-underline': true, visible: true}));
 		return page;
 	}
 
@@ -116,7 +125,7 @@ export class DialogView {
 	protected updateWith(update: (values: SettingMap) => void): void { this.updates.push(update); }
 
 	check(parent: GtkBox, key: string, text: string, integer = false, expand = false): GtkCheckButton {
-		const widget = new GtkCheckButton({label: mnemonic(text), name: key});
+		const widget = new GtkCheckButton({label: text, 'use-underline': true, name: key});
 		widget.connect('toggled', () => this.set(key, integer ? Number(widget.getActive()) : widget.getActive()));
 		this.updateWith(values => widget.setActive(Boolean(values[key])));
 		parent.packStart(widget, expand, true);
@@ -124,7 +133,7 @@ export class DialogView {
 	}
 
 	radio(parent: GtkBox, key: string, text: string, value: SettingValue, group?: GtkRadioButton, expand = false): GtkRadioButton {
-		const widget = new GtkRadioButton({label: mnemonic(text), group, name: key + '-' + value});
+		const widget = new GtkRadioButton({label: text, 'use-underline': true, group, name: key + '-' + value});
 		widget.connect('toggled', () => { if (widget.getActive()) this.set(key, value); });
 		this.updateWith(values => { if (Object.is(values[key], value)) widget.setActive(true); });
 		parent.packStart(widget, expand, true);
@@ -145,11 +154,14 @@ export class DialogView {
 
 	scale(parent: GtkBox, key: string, text: string, min: number, max: number,
 		low: string, high: string, debounce = true): GtkScale {
-		parent.packStart(label(text));
+		const caption = label(text);
+		parent.packStart(caption);
 		const row = box(false, 12);
 		row.setProperty('margin-start', 12);
 		row.packStart(label('<i>' + low + '</i>', true));
 		const widget = new GtkScale({min, max, step: 1, 'draw-value': false, name: key, hexpand: true});
+		// xfwm4-dialog.glade mnemonic_widget: Alt+letter focuses the scale.
+		caption.setMnemonicWidget(widget);
 		if (debounce) this.ranges.push(RangeDebouncer.bind(widget, value => this.set(key, value)));
 		else widget.connect('value-changed', () => this.set(key, widget.getValue()));
 		this.updateWith(values => widget.setValue(Number(values[key])));
@@ -159,25 +171,50 @@ export class DialogView {
 		return widget;
 	}
 
-	showHelp(icon: string): void {
-		const dialog = new GtkDialog({title:'Read the manual',modal:true});
-		const row = box(false,12,12);
-		row.packStart(new GtkImage({src:icon,'pixel-size':48}));
-		const text = box(true,12);
-		text.packStart(new GtkLabel({label:'<big><b>Do you want to read the manual online?</b></big>','use-markup':true,wrap:true,xalign:0}));
-		text.packStart(new GtkLabel({label:'You will be redirected to the documentation website where the help pages are maintained and translated.',wrap:true,xalign:0}));
-		row.packStart(text,true,true);
-		dialog.getContentArea().packStart(row,true,true);
-		const automatic = new GtkCheckButton({label:'Always go directly to the online documentation','halign':'end','margin-start':6,'margin-end':6,hexpand:true});
-		automatic.connect('toggled',()=>this.context.send('help-auto',automatic.getActive()));
-		dialog.getContentArea().packEnd(automatic,false,true);
-		dialog.addButton('Cancel',-9);
-		dialog.addButton('Read Online',-8);
-		dialog.setDefaultResponse(-8);
-		this.helpPresenter.show(dialog,response=>this.context.send('help-response',response===-8));
+	// The worker's xfce_dialog_show_help question and xfce_dialog_show_error
+	// (and xfwm4's reset confirmation) arrive as one XfceMessageDialogSpec,
+	// built on vgtk by xfce-dialogs.view.ts. Each check toggle and the final
+	// response go back to the worker; the worker owns what they mean.
+	showMessageDialog(request: MessageDialogRequest): void {
+		const iconSource = (name: string, size: number): string | undefined => request.icons[name + '@' + size];
+		const {dialog} = xfceMessageDialogNew(request.spec, {
+			iconSource,
+			toggled: active => this.context.send('xfce-dialog-toggled', {id: request.id, active}),
+		});
+		void runXfceMessageDialog(dialog, widget => this.autoMountDialog(widget))
+			.then(response => this.context.send('xfce-dialog-response', {id: request.id, response}));
 	}
-	showHelpError(error:string):void {
-		void this.helpPresenter.confirm('Error','Failed to open web browser for online documentation\n'+error,'Close');
+
+	// ViewContext.mountTransient puts a child dialog on screen with the shared
+	// WM frame; without it the dialog is an inert overlay in the native window
+	// until that adapter lands (not a parity claim). Returns an idempotent
+	// unmount.
+	protected mountDialog(dialog: GtkDialog): () => void {
+		const context = this.context as DialogContext;
+		if (context.mountTransient) {
+			const release = context.mountTransient(dialog);
+			let done = false;
+			return () => { if (!done) { done = true; release(); } };
+		}
+		const parent = this.context.root;
+		const previous = parent.ownerDocument.activeElement as HTMLElement | null;
+		const children = [...parent.children] as HTMLElement[];
+		const inert = children.map(child => child.inert);
+		for (const child of children) child.inert = true;
+		parent.append(dialog.element);
+		let done = false;
+		return () => {
+			if (done) return;
+			done = true;
+			children.forEach((child, index) => { child.inert = inert[index]; });
+			if (previous?.isConnected) previous.focus({preventScroll: true});
+		};
+	}
+	// Mount for runXfceMessageDialog, which destroys the dialog itself: unmount
+	// on that destroy.
+	private autoMountDialog(dialog: GtkDialog): void {
+		const release = this.mountDialog(dialog);
+		dialog.connect('destroy', () => release());
 	}
 
 	apply(values: SettingMap): void {
@@ -197,7 +234,6 @@ export class DialogView {
 		this.root.showAll();
 	}
 	dispose(): void {
-		this.helpPresenter.cancel();
 		this.applying = true;
 		for (const range of this.ranges) range.finalize();
 		this.root.destroy();

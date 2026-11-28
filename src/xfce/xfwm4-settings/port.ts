@@ -7,6 +7,7 @@ import type { NativePortDescriptor } from '../../vgtk/platform/nativePorts.ts';
 import type { ViewContext, ViewProgram } from '../../vgtk/shell.ts';
 import { dialogs, runSettingsProgram, type DialogName, type DialogChrome } from './cli.ts';
 import { createWorker } from './worker.ts';
+import type { MessageDialogRequest } from './dialog-view.ts';
 import { TweaksSettingsView } from './tweaks-settings.view.ts';
 import { XfwmSettingsView, xfwm4SettingsIcons } from './xfwm4-settings.view.ts';
 import { WorkspaceSettingsView } from './workspace-settings.view.ts';
@@ -34,12 +35,12 @@ export function createView(context: ViewContext): ViewProgram {
 				else throw Error('Unknown settings dialog');
 				if (payload.chrome) view.configureChrome(payload.chrome);
 			} else if (message.type === 'settings') view?.apply(message.payload as SettingMap);
-			else if (message.type === 'help-confirm') view?.showHelp((message.payload as {icon:string}).icon);
-			else if (message.type === 'help-error') view?.showHelpError(String(message.payload));
+			// xfce_dialog_show_help's question and error, and the shortcut reset
+			// confirmation: one XfceMessageDialogSpec the worker sends.
+			else if (message.type === 'xfce-dialog') view?.showMessageDialog(message.payload as unknown as MessageDialogRequest);
 			else if (message.type === 'workspace-rows' && view instanceof WorkspaceSettingsView) view.setRows(message.payload as unknown as WorkspaceRow[]);
 			else if (view instanceof XfwmSettingsView) {
 				if (message.type === 'icons') view.setIcons(message.payload as Record<string, string>);
-				if (message.type === 'shortcut-reset-confirm') view.showReset((message.payload as {icon:string}).icon);
 				if (message.type === 'fonts') view.setFonts(message.payload as unknown as FontFamily[]);
 				if (message.type === 'themes') view.setThemes(message.payload as unknown as Theme[]);
 				if (message.type === 'shortcuts') view.setShortcuts(message.payload as unknown as ShortcutRow[]);

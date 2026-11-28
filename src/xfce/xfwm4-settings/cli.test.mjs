@@ -1,32 +1,19 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {planXfwm4Program, programs, gtkProgramHelp, gLog, runSettingsProgram} from './cli.ts';
+import {planXfwm4Program, programs, gLog, runSettingsProgram} from './cli.ts';
 
 const try_ = 'Try xfwm4 --help to see a full list of available command line options.\n';
-const plan = (name, args, display = true) => planXfwm4Program([name, ...args], programs[name], display);
-
-// The xfce4-about help bytes captured from the wasm build
-// (claude/infallible-hamilton-a3a712 src/xfce/about/cli.ts): the same
-// goption.c layout with one main entry and no parameter string.
-test('help layout reproduces the captured xfce4-about texts', () => {
-	const about = {prgname: 'xfce4-about', entries: [{long: 'version', short: 'V', arg: 'none', description: 'Version information'}]};
-	const usage = 'Usage:\n  xfce4-about [OPTION…]\n\n';
-	const helpOptions = 'Help Options:\n  -h, --help               Show help options\n  --help-all               Show all help options\n  --help-gtk               Show GTK+ Options\n\n';
-	const appOptions = 'Application Options:\n  -V, --version            Version information\n  --display=DISPLAY        X display to use\n\n';
-	const gtkOptions = display => 'GTK+ Options\n  --class=CLASS            Program class as used by the window manager\n  --name=NAME              Program name as used by the window manager\n'
-		+ (display ? '  --display=DISPLAY        X display to use\n' : '')
-		+ '  --gdk-debug=FLAGS        GDK debugging flags to set\n  --gdk-no-debug=FLAGS     GDK debugging flags to unset\n  --gtk-module=MODULES     Load additional GTK+ modules\n  --g-fatal-warnings       Make all warnings fatal\n  --gtk-debug=FLAGS        GTK+ debugging flags to set\n  --gtk-no-debug=FLAGS     GTK+ debugging flags to unset\n\n';
-	assert.equal(gtkProgramHelp(about, 'main'), usage + helpOptions + appOptions);
-	assert.equal(gtkProgramHelp(about, 'all'), usage + helpOptions + gtkOptions(false) + appOptions);
-	assert.equal(gtkProgramHelp(about, 'gtk'), usage + gtkOptions(true));
-});
+const plan = (name, args, display = true) => planXfwm4Program([name, ...args], {}, programs[name], display);
 
 test('help of the three programs: "." parameter string and their own entries', () => {
 	const help = plan('xfwm4-tweaks-settings', ['--help']);
 	assert.equal(help.code, 0);
 	assert.match(help.stdout, /^Usage:\n  xfwm4-tweaks-settings \[OPTION…\] \.\n\n/);
 	assert.match(help.stdout, /\n  -s, --socket-id=SOCKET ID     Session manager socket\n  -v, --version                 Version information\n/);
-	assert.match(plan('xfwm4-settings', ['-h']).stdout, /-V, --version {17}Version information\n/);
+	assert.equal(plan('xfwm4-settings', ['-h']).stdout, 'Usage:\n  xfwm4-settings [OPTION\u2026] .\n\nHelp Options:\n  -h, --help                    Show help options\n' +
+		'  --help-all                    Show all help options\n  --help-gtk                    Show GTK+ Options\n\nApplication Options:\n' +
+		'  -s, --socket-id=SOCKET ID     Settings manager socket\n  -V, --version                 Version information\n' +
+		'  --display=DISPLAY             X display to use\n\n');
 	assert.match(plan('xfwm4-workspace-settings', ['-?']).stdout, /Settings manager socket/);
 	assert.match(plan('xfwm4-settings', ['--name=other', '--help-all']).stdout, /^Usage:\n  other /);
 	assert.match(plan('xfwm4-settings', ['--help-gtk']).stdout, /^Usage:[^]*\n\nGTK\+ Options\n/);
@@ -57,6 +44,15 @@ test('option errors print the GError message on stdout with exit 1', () => {
 	assert.equal(plan('xfwm4-settings', ['-s', '-010']).socketId, -8);
 	assert.equal(plan('xfwm4-settings', ['--gtk-class=X', '--g-fatal-warnings', 'extra', '--', '--bogus']).fatalWarnings, true);
 	assert.equal(plan('xfwm4-settings', ['--gdk-debug=help']).stderr.startsWith('Supported debug values: events'), true);
+});
+
+test('a normal launch plans a gui window with the parsed socket id and prgname', () => {
+	const gui = plan('xfwm4-settings', ['--socket-id', '5', '--name', 'wm']);
+	assert.equal(gui.kind, 'gui');
+	assert.equal(gui.socketId, 5);
+	assert.equal(gui.prgname, 'wm');
+	assert.equal(gui.version, false);
+	assert.equal(gui.fatalWarnings, false);
 });
 
 test('GLib log lines: no domain prints "** ", colors on a tty', () => {

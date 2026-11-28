@@ -272,11 +272,17 @@ test('window manager themes, coupled wrap option and shortcut defaults', async (
 	model.dispose(); assert.equal(shortcuts.handlers.size,0);
 });
 
-test('help preferences use the guest config file and upstream redirect', async () => {
-	const {Help} = await import('./help.ts');
+test('help wires xfce_dialog_show_help to the guest fs and launcher', async () => {
+	const {Help, helpHost, DialogBridge} = await import('./help.ts');
+	const uri = 'https://docs.xfce.org/help.php?version=4.21&locale=en_US&component=xfwm4&page=preferences';
 	const files = new Map();
-	const urls = [];
+	const spawned = [];
 	const fs = {
+		async stat(path) {
+			if (path === '/usr/bin/xfce-open') return {directory: false, executable: true};
+			if (!files.has(path)) throw Error('ENOENT: ' + path);
+			return {directory: false, executable: false};
+		},
 		async readFile(path) {
 			if (!files.has(path)) throw Error('ENOENT');
 			return new TextEncoder().encode(files.get(path));
@@ -284,15 +290,31 @@ test('help preferences use the guest config file and upstream redirect', async (
 		async mkdir() {},
 		async writeFileAtomic(path, bytes) {files.set(path, new TextDecoder().decode(bytes));},
 	};
-	const help = new Help(fs,{openUri: async url=>urls.push(url)},{HOME:'/home/user',LANG:'en_US.UTF-8'},'preferences');
-	const path='/home/user/.config/xfce4/help.rc';
-	assert.equal(await help.autoOnline(),false);
-	files.set(path,'other=untouched\n');
-	await help.autoToggled(true);
-	assert.equal(await help.autoOnline(),true);
-	assert.match(files.get(path),/other=untouched/);
-	await help.response(false);
-	assert.equal(await help.autoOnline(),false);
-	await help.response(true);
-	assert.deepEqual(urls,['https://docs.xfce.org/help.php?version=4.21&locale=en_US&component=xfwm4&page=preferences']);
+	const launcher = {async spawn(argv) {spawned.push(argv);}, async openUri() {throw Error('xfce-open should be used');}};
+	const icons = {async lookup() {return undefined;}};
+	const env = {HOME: '/home/user', PATH: '/usr/bin', LANG: 'en_US.UTF-8'};
+	const rcPath = '/home/user/.config/xfce4/help.rc';
+
+	// auto-online: xfce_dialog_show_help_uri launches xfce-open without asking.
+	files.set(rcPath, 'auto-online=true\n');
+	const quiet = new DialogBridge(() => {throw Error('no question expected');}, icons);
+	await new Help(helpHost(fs, launcher, env, quiet), 'preferences', 'xfwm4-settings').show();
+	assert.deepEqual(spawned, [['/usr/bin/xfce-open', '--launch', 'WebBrowser', uri]]);
+
+	// Unset: the shared question is asked through the bridge; toggling it
+	// writes help.rc and Read Online (GTK_RESPONSE_YES) spawns the browser.
+	files.clear();
+	spawned.length = 0;
+	const sent = [];
+	const bridge = new DialogBridge((type, payload) => sent.push({type, payload}), icons);
+	const done = new Help(helpHost(fs, launcher, env, bridge), 'preferences', 'xfwm4-settings').show();
+	while (sent.length === 0) await new Promise(resolve => setTimeout(resolve, 0));
+	assert.equal(sent[0].type, 'xfce-dialog');
+	assert.equal(sent[0].payload.spec.primary, 'Do you want to read the manual online?');
+	const {id} = sent[0].payload;
+	bridge.toggled(id, true);
+	bridge.response(id, -8);
+	await done;
+	assert.equal(files.get(rcPath), 'auto-online=true\n\n');
+	assert.deepEqual(spawned, [['/usr/bin/xfce-open', '--launch', 'WebBrowser', uri]]);
 });
