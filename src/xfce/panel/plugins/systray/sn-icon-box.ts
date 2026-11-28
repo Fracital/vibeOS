@@ -64,10 +64,8 @@ export async function snIconBoxLoadIcon(services: SnIconServices, iconTheme: SnI
 // than the icon or smaller in both directions, then a cairo surface with
 // the widget scale factor
 export async function snIconBoxPixbufImage(pixbuf: SnPixbuf, iconSize: number, scale: number): Promise<SnIconImage> {
-	// loaded on first use: the vgtk theme modules use bundler style
-	// extensionless imports, which the Node unit tests cannot resolve
-	const [{scalePixbuf}, {encodePixbufPng}] = await Promise.all([
-		import('../../../../vgtk/theme/pixops.ts'), import('../../../../vgtk/theme/pixbufPng.ts')]);
+	// loaded on first use, see sn-pixops.ts
+	const {scalePixbuf, encodePixbufPng} = await import('./sn-pixops.ts');
 	let width = pixbuf.width, height = pixbuf.height;
 	let work = {width, height, data: pixbuf.data, hasAlpha: true};
 	const size = iconSize * scale;
