@@ -409,3 +409,52 @@ document.hasFocus() true. Candidate GTK caret rectangle at frame
 Relayed results to lil xan for xfwm-parity-2. Evidence raw PNGs,
 focus trace JSON and report in .parity/caret-captures/.
 Flag remains off by default; no push.
+
+### GApplication, multi-window and remote activation (2026-11-28)
+
+- Closes the "per-launch one WM window pending GApplication unique remote
+  activation/multi-window API" gap above. A mousepad exec is now a kernel
+  CLI process (port.ts `cli`, real PID and exit status) running
+  GtkApplication org.xfce.mousepad on the shared layer from 4f7b8676
+  (src/vgtk/platform/gapplication.ts). The first instance owns the name and
+  maps one WM toplevel per MousepadWindow; a later `mousepad FILE` forwards
+  its command line and exits with the primary's status, as the wasm build.
+- mousepad-application.c translated: option entries and opening-mode
+  (mousepad-options.ts), handle_local_options (--version text, --quit through
+  the primary's app.quit action, --disable-server as NON_UNIQUE,
+  --list-encodings, encoding transfer in the options dict), command_line
+  (--opening-mode tab/window/mixed with the invalid-mode message, --line and
+  --column with the 1-based line shift, remaining files resolved against the
+  remote's cwd), activate, open, get_window_for_files and action_quit
+  stopping at the first window the user keeps.
+- Window side: per-window close-window with a per-document discard prompt
+  answered by that window's view, Close Window and Quit as separate actions
+  (the menu mapped Close Window to quit), New Window (Ctrl+Shift+N), Ctrl+Y
+  redo, the stray Document > Encoding item removed, the title updated on
+  edit, save and tab switch (it was set once at launch), the active window
+  following focus as gtk_application_get_active_window does.
+- Not translated here and not faked: --preferences prints that the dialog
+  is missing and exits 1; session restore; detach tab and dragging tabs
+  between windows.
+- Settings: gsettings-keyfile.ts (GLib gkeyfilesettingsbackend.c, GKeyFile,
+  GVariant text format), mousepad-settings-store.c and mousepad-settings.c.
+  The JS port reads and writes the wasm build's $XDG_CONFIG_HOME/Mousepad/
+  settings.conf with the same bytes as host GLib 2.84.4 in every compared
+  sequence (mousepad-settings.test.mjs 7/7, differential against a C
+  GKeyfileSettingsBackend oracle). Wired so far: opening-mode, and the file
+  keys mousepad-file.c reads (add-last-end-of-line, make-backup,
+  monitor-changes, default-encoding). The other keys have no consumer until
+  their UI is translated.
+- Files: mousepad-file.c and mousepad-encoding.c translated in full order
+  (mousepad-file.test.mjs 9/9, mousepad-encoding.test.mjs 10/10). Open and
+  save keep each file's encoding, BOM and line ending; the final newline is
+  added only when add-last-end-of-line is on (the old stub always added it).
+  Exact against host glibc iconv: the Unicode encodings and 38 single-byte
+  charsets. The CJK multibyte charsets (GB18030, GBK, BIG5, EUC-JP,
+  SHIFT_JIS, EUC-KR and others) fail as an unsupported g_convert does,
+  where the wasm build converts them: a known differential gap.
+- Tests: src/xfce/mousepad/mousepad-gapplication.test.mjs 4/4 over the real
+  JS bus (primary plus remotes in tab and window modes, bad option errors
+  from GLib's parser, --quit with and without a primary, per-window dirty
+  close and cancel, independent --disable-server instances, --version and
+  --help, abort), mousepad-application.test.mjs 3/3. No browser run yet.

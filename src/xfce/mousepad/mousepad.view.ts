@@ -17,11 +17,11 @@ import {GtkSourceBuffer} from './gtksourceview/gtksourcebuffer';
 import type {DocumentState} from './mousepad-document';
 interface Page {state:DocumentState;buffer:GtkSourceBuffer;view:GtkTextView;document:GtkScrolledWindow;label:GtkLabel;revision:number}
 const menus:Record<string,[string,string?][]>={
-	File:[['New','new'],['New Window'],['New From Template'],['Open...','open'],['Open Recent'],['Save','save'],['Save As...'],['Save All'],['Reload'],['Print...'],['Close Tab','close-tab'],['Close Window','quit'],['Quit','quit']],
+	File:[['New','new'],['New Window','new-window'],['New From Template'],['Open...','open'],['Open Recent'],['Save','save'],['Save As...'],['Save All'],['Reload'],['Print...'],['Close Tab','close-tab'],['Close Window','close-window'],['Quit','quit']],
 	Edit:[['Undo','undo'],['Redo','redo'],['Cut'],['Copy'],['Paste'],['Select All','select-all'],['Preferences']],
 	Search:[['Find...'],['Find Next'],['Find Previous'],['Replace...'],['Go to...']],
 	View:[['Font'],['Color Scheme'],['Line Numbers'],['Menubar'],['Toolbar'],['Statusbar'],['Fullscreen']],
-	Document:[['Word Wrap','wrap'],['Auto Indent'],['Tab Size'],['Filetype'],['Line Ending'],['Encoding']],
+	Document:[['Word Wrap','wrap'],['Auto Indent'],['Tab Size'],['Filetype'],['Line Ending']],
 	Help:[['Contents'],['About']],
 };
 export function createView(ctx:ViewContext):ViewProgram{
@@ -42,14 +42,18 @@ export function createView(ctx:ViewContext):ViewProgram{
 	const current=()=>active===null?undefined:pages.get(active);
 	function closeDialog(){const old=dialog;dialog=undefined;chooser=undefined;unmount?.();unmount=undefined;old?.destroy();}
 	function showDialog(d:GtkDialog){closeDialog();dialog=d;unmount=ctx.mountTransient?.(d);if(!unmount)throw Error('Mousepad dialog requires transient host');}
-	function confirm(action:'quit'|'close-tab'){
-		const p=current(),modified=action==='quit'?[...pages.values()].some(page=>page.buffer.getModified()):p?.buffer.getModified();
-		if(!modified){ctx.send(action,{id:p?.state.id});return;}
+	function ask(answer:(discard:boolean)=>void){
 		const d=new GtkDialog({title:'Save changes?',modal:true,visible:true});
 		d.getContentArea().packStart(new GtkLabel({label:'The document has unsaved changes.',visible:true}));
 		d.addButton('Cancel',-6);d.addButton('Discard',-2);
-		d.connect('response',(_d,id:number)=>{closeDialog();if(id===-2)ctx.send(action,{id:p?.state.id,discard:true});});
+		let answered=false;
+		d.connect('response',(_d,id:number)=>{if(answered)return;answered=true;closeDialog();answer(id===-2);});
 		showDialog(d);
+	}
+	function confirm(action:'close-tab'){
+		const p=current();
+		if(!p?.buffer.getModified()){ctx.send(action,{id:p?.state.id});return;}
+		ask(discard=>{if(discard)ctx.send(action,{id:p.state.id,discard:true});});
 	}
 	function openDialog(){
 		const d=new GtkFileChooserDialog({title:'Open File',action:'open',visible:true});
@@ -61,7 +65,8 @@ export function createView(ctx:ViewContext):ViewProgram{
 		const p=current();
 		switch(name){
 			case 'open':openDialog();break;
-			case 'quit':case 'close-tab':confirm(name);break;
+			case 'close-tab':confirm(name);break;
+			case 'quit':case 'close-window':case 'new-window':ctx.send(name);break;
 			case 'undo':p?.buffer.undo();break;
 			case 'redo':p?.buffer.redo();break;
 			case 'select-all':if(p)p.buffer.selectRange(p.buffer.getEndIter(),p.buffer.getStartIter());break;
@@ -108,9 +113,12 @@ export function createView(ctx:ViewContext):ViewProgram{
 		notebook.removePage(notebook.pageNum(p.document));p.document.destroy();p.buffer.dispose();pages.delete(id);
 	}
 	notebook.connect('switch-page',(_n,document:GtkScrolledWindow)=>{if(sync)return;for(const [id,p] of pages)if(p.document===document){active=id;ctx.send('select',{id});break;}});
+	window.element.addEventListener('focusin',()=>{if(!dead)ctx.send('focus');});
 	window.element.addEventListener('keydown',event=>{
 		if(!event.ctrlKey&&!event.metaKey)return;
-		const key=event.key.toLowerCase(),name=key==='z'?(event.shiftKey?'redo':'undo'):({n:'new',o:'open',s:'save',w:'close-tab',q:'quit',a:'select-all'} as Record<string,string>)[key];
+		// mousepad_application_set_accels: Ctrl+Y is redo, Ctrl+Shift+N and W are
+		// window actions; Ctrl+Shift+Z is GtkSourceView's own redo binding
+		const key=event.key.toLowerCase(),name=event.shiftKey?({n:'new-window',w:'close-window',z:'redo'} as Record<string,string>)[key]:({z:'undo',y:'redo',n:'new',o:'open',s:'save',w:'close-tab',q:'quit',a:'select-all'} as Record<string,string>)[key];
 		if(name){event.preventDefault();action(name);}
 	});
 	return {
@@ -131,8 +139,8 @@ export function createView(ctx:ViewContext):ViewProgram{
 			}else if(message.type==='directory'){
 				const data=message.payload as unknown as {path:string;entries:GuestFileEntry[];generation:number};
 				chooser?.setDirectory(data.path,data.entries,data.generation);
-			}else if(message.type==='confirm-close')confirm('quit');
-			else if(message.type==='request-close')ctx.requestClose();
+			}else if(message.type==='confirm-close')ask(discard=>ctx.send('close-answer',{discard}));
+			else if(message.type==='present'){current()?.view.grabFocus();ctx.send('focus');}
 			else if(message.type==='error'){
 				const d=new GtkDialog({title:'Mousepad',modal:true,visible:true});
 				d.getContentArea().packStart(new GtkLabel({label:String(message.payload),visible:true}));d.addButton('Close',-7);d.connect('response',()=>closeDialog());showDialog(d);
