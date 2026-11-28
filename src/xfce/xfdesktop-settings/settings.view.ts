@@ -9,10 +9,9 @@ import type { BackgroundSnapshot } from './xfdesktop-background-settings';
 import type { SpecialIconRow } from './xfdesktop-file-icon-settings';
 import type { MessageDialogSpec } from './worker';
 import { ShortcutsEditorView,type EditorSection } from './xfce-shortcuts-editor.view';
-import { xfce_message_dialog_new, mnemonic_text } from './xfce-dialogs.view';
+import { xfce_message_dialog_new } from './xfce-dialogs.view';
 
 const visible={visible:true};
-const strip=mnemonic_text;
 const margins=(n:number)=>({'margin-top':n,'margin-bottom':n,'margin-start':n,'margin-end':n});
 const GTK_RESPONSE_ACCEPT=-3;
 const GTK_RESPONSE_HELP=-11;
@@ -46,7 +45,7 @@ export function createView(ctx:ViewContext):ViewProgram{
 	const page=(spacing:number)=>{const p=box('vertical',spacing,margins(12));Object.assign(p.element.style,{minHeight:'0',minWidth:'0'});return p;};
 	const tip=(text?:string):WidgetProperties=>text?{'tooltip-text':text}:{};
 	const check=(id:string,label:string,active=false,props:WidgetProperties={})=>{
-		const w=register(id,new GtkCheckButton({label:strip(label),active,...visible,...props}));
+		const w=register(id,new GtkCheckButton({label,'use-underline':true,active,...visible,...props}));
 		w.connect('toggled',()=>{if(!applying)ctx.send('setting',{widget:id,property:'active',value:w.getActive()});});return w;
 	};
 	const combo=(id:string,items:string[],active=0,props:WidgetProperties={})=>{
@@ -69,7 +68,15 @@ export function createView(ctx:ViewContext):ViewProgram{
 		w.connect('color-set',()=>{if(applying)return;const c=w.getRgba();ctx.send('setting',{widget:id,property:'rgba',value:[c.red,c.green,c.blue,c.alpha]});});
 		return w;
 	};
-	const label=(text:string,props:WidgetProperties={})=>new GtkLabel({label:strip(text),xalign:0,...visible,...props});
+	// gtk_label_new_with_mnemonic: the '_' marks the mnemonic, shown when Alt
+	// is held. A mnemonic label also carries its mnemonic-widget, which the
+	// glade files set for the folder, style, color, icon-type, icon-size and
+	// placement labels.
+	const label=(text:string,props:WidgetProperties={})=>new GtkLabel({label:text,'use-underline':true,xalign:0,...visible,...props});
+	const mlabel=(text:string,widget:GtkWidget,props:WidgetProperties={})=>new GtkLabel({label:text,'use-underline':true,'mnemonic-widget':widget,xalign:0,...visible,...props});
+	// gtk_notebook_append_page: the tab label keeps its mnemonic (Alt+letter
+	// switches tabs) with no mnemonic-widget of its own.
+	const tab=(text:string)=>new GtkLabel({label:text,'use-underline':true,...visible});
 	const frame=(title:string,content:GtkWidget,id?:string)=>{
 		const f=new GtkFrame({label:title,'shadow-type':'none',...visible});f.add(content);Object.assign(f.element.style,{border:'0',padding:'0',margin:'0',minWidth:'0',minHeight:'0'});
 		const legend=f.element.querySelector<HTMLElement>('legend');if(legend)legend.style.fontWeight='bold';if(id)register(id,f);return f;
@@ -127,9 +134,10 @@ export function createView(ctx:ViewContext):ViewProgram{
 	});
 	const apply=register('btn_folder_apply',new GtkButton({label:'Apply',visible:false}));apply.connect('clicked',()=>ctx.send('folder-apply'));
 	const style=combo('combo_style',['None','Centered','Tiled','Stretched','Scaled','Zoomed','Spanning Screens'],5,tip('Specify how the image will be resized to fit the screen.'));
-	grid.attach(label('_Folder:'),0,0);grid.attach(folder,1,0);grid.attach(apply,2,0,2);
-	grid.attach(label('St_yle:'),5,0);grid.attach(style,6,0);
-	grid.attach(label('C_olor:'),0,1);grid.attach(combo('combo_colors',['Solid color','Horizontal gradient','Vertical gradient','Transparent'],0,tip('Specify the style of the color drawn behind the backdrop image.')),1,1);
+	const colors=combo('combo_colors',['Solid color','Horizontal gradient','Vertical gradient','Transparent'],0,tip('Specify the style of the color drawn behind the backdrop image.'));
+	grid.attach(mlabel('_Folder:',folder),0,0);grid.attach(folder,1,0);grid.attach(apply,2,0,2);
+	grid.attach(mlabel('St_yle:',style),5,0);grid.attach(style,6,0);
+	grid.attach(mlabel('C_olor:',colors),0,1);grid.attach(colors,1,1);
 	const black={red:0,green:0,blue:0,alpha:1};
 	grid.attach(color('color1_btn',false,'Select First Color',black,tip('Specifies the solid color, or the "left" or "top" color of the gradient.')),2,1);
 	grid.attach(color('color2_btn',false,'Select Second Color',black,tip('Specifies the "right" or "bottom" color of the gradient.')),3,1);
@@ -139,7 +147,7 @@ export function createView(ctx:ViewContext):ViewProgram{
 	cycle.packStart(combo('combo_cycle_backdrop_period',['in seconds:','in minutes:','in hours:','at start up','every hour','every day','chronologically'],1,tip('Specify how often the background will change.')));
 	cycle.packStart(spin('spin_backdrop_time',1,65535,1,10,10,tip('Amount of time before a different background is selected.')));
 	cycle.packStart(check('chk_random_backdrop_order','_Random Order',false,tip('Randomly selects another image from the same directory when the wallpaper is to cycle.')));background.packStart(cycle);
-	notebook.appendPage(background,strip('_Background'));
+	notebook.appendPage(background,tab('_Background'));
 	// Menus page. Hidden unbound legacy mouse button/modifier controls in
 	// Glade are intentionally not mapped, as in the WASM reference.
 	const menus=page(12);
@@ -155,11 +163,11 @@ export function createView(ctx:ViewContext):ViewProgram{
 	const namesOptions=register('box_winlist_names_subopts',box('vertical',0,{'margin-start':12}));
 	namesOptions.packStart(check('chk_show_winlist_ws_submenus','Use _submenus for the windows in each workspace'));winOptions.packStart(namesOptions);
 	addChecks(winOptions,[['chk_show_winlist_sticky_once','Show s_ticky windows only in active workspace'],['chk_show_urgent_windows_section','Show a section listing all _urgent windows on other workspaces'],['chk_show_add_remove_workspaces','Show a_dd and remove workspace options in list',true]]);
-	winMenu.packStart(winOptions);menus.packStart(frame('Window List Menu',winMenu));notebook.appendPage(menus,strip('_Menus'));
+	winMenu.packStart(winOptions);menus.packStart(frame('Window List Menu',winMenu));notebook.appendPage(menus,tab('_Menus'));
 	// Desktop icons.
-	const icons_page=page(8);const typeRow=box('horizontal',6);typeRow.packStart(label('Icon _type:'));typeRow.packStart(combo('combo_icons',['None','Minimized application icons','File/launcher icons'],2));icons_page.packStart(typeRow);
+	const icons_page=page(8);const typeRow=box('horizontal',6);const comboIcons=combo('combo_icons',['None','Minimized application icons','File/launcher icons'],2);typeRow.packStart(mlabel('Icon _type:',comboIcons));typeRow.packStart(comboIcons);icons_page.packStart(typeRow);
 	const appearance=new GtkGrid({...visible,'margin-start':12,'margin-top':6,'row-spacing':6,'column-spacing':12});
-	appearance.attach(label('Icon _size:'),0,0);appearance.attach(spin('spin_icon_size',16,192,2,48,10),1,0);
+	const iconSizeSpin=spin('spin_icon_size',16,192,2,48,10);appearance.attach(mlabel('Icon _size:',iconSizeSpin),0,0);appearance.attach(iconSizeSpin,1,0);
 	appearance.attach(check('chk_custom_font_size','Fo_nt size:'),0,1);appearance.attach(spin('spin_font_size',2,144,1,12,10),1,1);
 	appearance.attach(check('chk_custom_font_color','Font co_lor:'),0,2);
 	// GtkColorButton's own "title" default is "Pick a Color".
@@ -169,9 +177,9 @@ export function createView(ctx:ViewContext):ViewProgram{
 	appearance.attach(check('chk_show_tooltips','Show icon toolt_ips. Size:',true),0,4);appearance.attach(spin('spin_tooltip_size',0,256,4,64,8,tip('Size of the tooltip preview image.')),1,4);
 	icons_page.packStart(frame('Appearance',appearance,'box_icons_appearance_settings'));
 	const behavior=box('vertical',6,{'margin-start':12,'margin-top':6});
-	const orient=box('horizontal',6);orient.packStart(label('Placement _direction:'));orient.packStart(combo('combo_orientation',['Top Left Vertical','Top Left Horizontal','Top Right Vertical','Top Right Horizontal','Bottom Left Vertical','Bottom Left Horizontal','Bottom Right Vertical','Bottom Right Horizontal']));behavior.packStart(orient);
+	const orient=box('horizontal',6);const orientCombo=combo('combo_orientation',['Top Left Vertical','Top Left Horizontal','Top Right Vertical','Top Right Horizontal','Bottom Left Vertical','Bottom Left Horizontal','Bottom Right Vertical','Bottom Right Horizontal']);orient.packStart(mlabel('Placement _direction:',orientCombo));orient.packStart(orientCombo);behavior.packStart(orient);
 	addChecks(behavior,[['primary','Show icons only on _primary display'],['chk_single_click','Single click to _activate items'],['chk_single_click_underline','_Underline text on hover',false,12],['chk_confirm_icon_sorting','Show confirmation dialog before arran_ging icons',true]]);
-	icons_page.packStart(frame('Behavior',behavior,'box_icons_behavior_settings'));notebook.appendPage(icons_page,strip('Desktop _Icons'));
+	icons_page.packStart(frame('Behavior',behavior,'box_icons_behavior_settings'));notebook.appendPage(icons_page,tab('Desktop _Icons'));
 	// File/Launcher icons.
 	const files=page(12);
 	const disabled=register('infobar_file_launcher_icons_disabled',new GtkInfoBar({visible:false}));
@@ -201,13 +209,13 @@ export function createView(ctx:ViewContext):ViewProgram{
 	column.connect('toggled',(_c,path:number[])=>ctx.send('special-toggle',[...path]));
 	treeView.appendColumn(column);
 	const treeScroll=new GtkScrolledWindow({...visible,'margin-start':12,'margin-top':6,'shadow-type':'etched-in',vexpand:true});treeScroll.add(treeView);
-	const treeFrame=frame('Default Icons',treeScroll);Object.assign(treeFrame.element.style,{display:'flex',flexDirection:'column'});treeScroll.element.style.flex='1 1 0';fileContent.packStart(treeFrame,true,true);files.packStart(fileContent,true,true);notebook.appendPage(files,strip('_File/Launcher Icons'));
+	const treeFrame=frame('Default Icons',treeScroll);Object.assign(treeFrame.element.style,{display:'flex',flexDirection:'column'});treeScroll.element.style.flex='1 1 0';fileContent.packStart(treeFrame,true,true);files.packStart(fileContent,true,true);notebook.appendPage(files,tab('_File/Launcher Icons'));
 	const shortcuts=new ShortcutsEditorView(ctx);
-	const keyboard=page(12);keyboard.packStart(shortcuts.root,true,true);keyboard.element.style.minHeight='0';notebook.appendPage(keyboard,strip('_Keyboard Shortcuts'));
+	const keyboard=page(12);keyboard.packStart(shortcuts.root,true,true);keyboard.element.style.minHeight='0';notebook.appendPage(keyboard,tab('_Keyboard Shortcuts'));
 	// The action area: _Help (secondary, response -11) and _Close (-3).
 	const actions=box('horizontal',6,margins(2));
-	const help=new GtkButton({label:strip('_Help'),...visible,image:icon('help-browser')});help.connect('clicked',()=>ctx.send('response',GTK_RESPONSE_HELP));
-	const close=new GtkButton({label:strip('_Close'),...visible,image:icon('window-close-symbolic')});close.connect('clicked',()=>ctx.send('response',GTK_RESPONSE_ACCEPT));
+	const help=new GtkButton({label:'_Help','use-underline':true,...visible,image:icon('help-browser')});help.connect('clicked',()=>ctx.send('response',GTK_RESPONSE_HELP));
+	const close=new GtkButton({label:'_Close','use-underline':true,...visible,image:icon('window-close-symbolic')});close.connect('clicked',()=>ctx.send('response',GTK_RESPONSE_ACCEPT));
 	actions.packStart(help);actions.packEnd(close);root.packEnd(actions);
 	// GtkDialog's Escape binding and XfceTitledDialog's Ctrl+w and Ctrl+W
 	// run "close", which sends the dialog a delete event.

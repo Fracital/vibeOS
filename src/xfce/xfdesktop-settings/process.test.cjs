@@ -29,13 +29,21 @@ function channelFixture(initial = {}, failing = false) {
 }
 
 test('options: version, debug, GTK options and parse errors with main.c exit codes', () => {
-	const plan = argv => cli.xfdesktop_settings_plan_pending_s2(['xfdesktop-settings', ...argv]);
-	assert.deepEqual(plan(['-V']).values, {version: true});
-	assert.deepEqual(plan(['-eV']).values, {'enable-debug': true, version: true});
-	assert.deepEqual(plan(['--enable-debug', '--display=:1', '--name', 'foo', '--g-fatal-warnings', 'extra']), {kind: 'gui', stderr: '', values: {'enable-debug': true}, rest: ['xfdesktop-settings', 'extra'], gtk: {name: 'foo', fatalWarnings: true}});
+	const plan = argv => cli.xfdesktop_settings_plan(['xfdesktop-settings', ...argv], {});
+	assert.deepEqual(plan(['-V']).values, {version: true, 'enable-debug': false});
+	assert.deepEqual(plan(['-eV']).values, {version: true, 'enable-debug': true});
+	// gtk_init_with_args drops the GTK options and leaves the rest; --name
+	// becomes the prgname and the program class is the capitalized name.
+	assert.deepEqual(plan(['--enable-debug', '--name', 'foo', '--g-fatal-warnings', 'extra']), {kind: 'gui', stderr: '', values: {version: false, 'enable-debug': true}, rest: ['extra'], prgname: 'foo', gtk: {programClass: 'Xfdesktop-settings', fatalWarnings: true, gdkDebug: [], gtkDebug: [], modules: [], name: 'foo'}});
 	assert.deepEqual(plan(['--bogus']), {kind: 'exit', code: 1, stdout: '', stderr: "xfdesktop-settings: Unknown option --bogus.\nType 'xfdesktop-settings --help' for usage.\n"});
 	assert.deepEqual(plan(['-x']), {kind: 'exit', code: 1, stdout: '', stderr: "xfdesktop-settings: Unknown option -x.\nType 'xfdesktop-settings --help' for usage.\n"});
-	for (const help of ['--help', '-h', '-?', '--help-all', '--help-gtk']) assert.equal(plan([help]).code, 0);
+	// --help and friends print the GOption usage text and exit 0.
+	for (const help of ['--help', '-h', '-?', '--help-all', '--help-gtk']) {
+		const result = plan([help]);
+		assert.equal(result.kind, 'exit');
+		assert.equal(result.code, 0);
+		assert.match(result.stdout, /^Usage:\n {2}xfdesktop-settings \[OPTION/);
+	}
 	assert.equal(main.xfdesktop_settings_version_text(),
 		'xfdesktop-settings 4.21.1 (Xfce 4.21)\n\nCopyright (c) 2004-2026\n\tThe Xfce development team. All rights reserved.\n\nPlease report bugs to <https://gitlab.xfce.org/xfce/xfdesktop/-/issues>.\n');
 });

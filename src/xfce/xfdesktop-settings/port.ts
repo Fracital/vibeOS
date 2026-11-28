@@ -7,7 +7,7 @@ import type { NativePortDescriptor } from '../../vgtk/platform/nativePorts';
 import type { NativeCliInvocation, NativeCliResult, NativeCliViewHost } from '../../vgtk/platform/cli';
 import type { PlatformServices } from '../../vgtk/platform';
 import { createView } from './settings.view';
-import { xfdesktop_settings_plan_pending_s2 } from './cli';
+import { xfdesktop_settings_plan } from './cli';
 import { main } from './main';
 
 // Signals whose default action terminates a GTK program that installs no
@@ -30,7 +30,7 @@ async function run(io: NativeCliInvocation, services: PlatformServices, view?: N
 		writes = writes.then(() => fd === 1 ? io.stdout(bytes) : io.stderr(bytes));
 		void writes.catch(() => {});
 	};
-	const plan = xfdesktop_settings_plan_pending_s2(io.argv);
+	const plan = xfdesktop_settings_plan(io.argv, io.env);
 	write(2, plan.stderr);
 	if (plan.kind === 'exit') {
 		write(1, plan.stdout);
