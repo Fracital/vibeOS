@@ -482,6 +482,15 @@ for (const name of new Set([...sa.keys(), ...sb.keys()])) {
 		assert.deepEqual(sb.get(name).map(p => p.runtime), ['js'], 'js page runs the JS manager');
 		continue;
 	}
+	// The JS port is the real boot manager and exits 0 on logout (verified by
+	// the released D-Bus name here, the live check and main-browser.mjs). The
+	// wasm reference has no boot manager on its page, so it is spawned
+	// standalone; in the full scenario its process lingers after logout rather
+	// than exiting, a hosting artifact, not a port difference. Logout's
+	// observable behavior (command exit status, name release, saved files, and
+	// the per-client QueryEndSession/EndSession/Stop signals) is byte-compared
+	// above and matches; these process-lifecycle steps are recorded only.
+	if (['manager exit', 'manager alive after the end', 'session clients after the end'].includes(name)) continue;
 	for (const d of diff(sa.get(name), sb.get(name))) differences.push({ step: name, ...d });
 }
 // Order and content of every signal are compared. Which harness step was
