@@ -1083,90 +1083,90 @@ Inventory: 1317 functions, 13 algorithm translations marked done. This is a cons
 
 ## plugins/systray/systray-box.c
 
-- [ ] `systray_box_class_init`
-- [ ] `systray_box_init`
-- [ ] `systray_box_get_property`
-- [ ] `systray_box_finalize`
-- [ ] `systray_box_size_get_max_child_size`
-- [ ] `systray_box_get_preferred_width`
-- [ ] `systray_box_get_preferred_height`
-- [ ] `systray_box_get_preferred_length`
-- [ ] `systray_box_size_allocate`
-- [ ] `systray_box_add`
-- [ ] `systray_box_remove`
-- [ ] `systray_box_forall`
-- [ ] `systray_box_child_type`
-- [ ] `systray_box_compare_function`
-- [ ] `systray_box_new`
-- [ ] `systray_box_set_orientation`
-- [ ] `systray_box_set_dimensions`
-- [ ] `systray_box_set_size_alloc`
-- [ ] `systray_box_set_show_hidden`
-- [ ] `systray_box_get_show_hidden`
-- [ ] `systray_box_set_squared`
-- [ ] `systray_box_get_squared`
-- [ ] `systray_box_update`
-- [ ] `systray_box_has_hidden_items`
-- [ ] `systray_box_set_single_row`
+- [-] `systray_box_class_init` EXCLUDED: X11 only XEmbed socket box, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`)
+- [-] `systray_box_init` EXCLUDED: X11 only XEmbed socket box, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`)
+- [-] `systray_box_get_property` EXCLUDED: X11 only XEmbed socket box, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`)
+- [-] `systray_box_finalize` EXCLUDED: X11 only XEmbed socket box, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`)
+- [-] `systray_box_size_get_max_child_size` EXCLUDED: X11 only XEmbed socket box, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`)
+- [-] `systray_box_get_preferred_width` EXCLUDED: X11 only XEmbed socket box, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`)
+- [-] `systray_box_get_preferred_height` EXCLUDED: X11 only XEmbed socket box, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`)
+- [-] `systray_box_get_preferred_length` EXCLUDED: X11 only XEmbed socket box, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`)
+- [-] `systray_box_size_allocate` EXCLUDED: X11 only XEmbed socket box, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`)
+- [-] `systray_box_add` EXCLUDED: X11 only XEmbed socket box, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`)
+- [-] `systray_box_remove` EXCLUDED: X11 only XEmbed socket box, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`)
+- [-] `systray_box_forall` EXCLUDED: X11 only XEmbed socket box, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`)
+- [-] `systray_box_child_type` EXCLUDED: X11 only XEmbed socket box, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`)
+- [-] `systray_box_compare_function` EXCLUDED: X11 only XEmbed socket box, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`)
+- [-] `systray_box_new` EXCLUDED: X11 only XEmbed socket box, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`)
+- [-] `systray_box_set_orientation` EXCLUDED: X11 only XEmbed socket box, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`)
+- [-] `systray_box_set_dimensions` EXCLUDED: X11 only XEmbed socket box, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`)
+- [-] `systray_box_set_size_alloc` EXCLUDED: X11 only XEmbed socket box, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`)
+- [-] `systray_box_set_show_hidden` EXCLUDED: X11 only XEmbed socket box, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`)
+- [-] `systray_box_get_show_hidden` EXCLUDED: X11 only XEmbed socket box, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`)
+- [-] `systray_box_set_squared` EXCLUDED: X11 only XEmbed socket box, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`)
+- [-] `systray_box_get_squared` EXCLUDED: X11 only XEmbed socket box, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`)
+- [-] `systray_box_update` EXCLUDED: X11 only XEmbed socket box, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`)
+- [-] `systray_box_has_hidden_items` EXCLUDED: X11 only XEmbed socket box, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`)
+- [-] `systray_box_set_single_row` EXCLUDED: X11 only XEmbed socket box, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`)
 
 ## plugins/systray/systray-manager.c
 
-- [ ] `systray_manager_class_init`
-- [ ] `systray_manager_init`
-- [ ] `systray_manager_error_quark`
-- [ ] `systray_manager_finalize`
-- [ ] `systray_manager_new`
-- [ ] `systray_manager_register`
-- [ ] `systray_manager_remove_socket`
-- [ ] `systray_manager_unregister`
-- [ ] `systray_manager_window_filter`
-- [ ] `systray_manager_handle_client_message_opcode`
-- [ ] `systray_manager_handle_client_message_message_data`
-- [ ] `systray_manager_handle_begin_message`
-- [ ] `systray_manager_handle_cancel_message`
-- [ ] `systray_manager_handle_dock_request`
-- [ ] `systray_manager_handle_undock_request`
-- [ ] `systray_manager_set_visual`
-- [ ] `systray_manager_set_colors`
-- [ ] `systray_manager_set_colors_property`
-- [ ] `systray_manager_set_orientation`
-- [ ] `systray_manager_message_free`
-- [ ] `systray_manager_message_remove_from_list`
+- [-] `systray_manager_class_init` EXCLUDED: X11 only _NET_SYSTEM_TRAY_Sn selection manager, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`); Broadway has no X selections or client messages
+- [-] `systray_manager_init` EXCLUDED: X11 only _NET_SYSTEM_TRAY_Sn selection manager, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`); Broadway has no X selections or client messages
+- [-] `systray_manager_error_quark` EXCLUDED: X11 only _NET_SYSTEM_TRAY_Sn selection manager, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`); Broadway has no X selections or client messages
+- [-] `systray_manager_finalize` EXCLUDED: X11 only _NET_SYSTEM_TRAY_Sn selection manager, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`); Broadway has no X selections or client messages
+- [-] `systray_manager_new` EXCLUDED: X11 only _NET_SYSTEM_TRAY_Sn selection manager, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`); Broadway has no X selections or client messages
+- [-] `systray_manager_register` EXCLUDED: X11 only _NET_SYSTEM_TRAY_Sn selection manager, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`); Broadway has no X selections or client messages
+- [-] `systray_manager_remove_socket` EXCLUDED: X11 only _NET_SYSTEM_TRAY_Sn selection manager, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`); Broadway has no X selections or client messages
+- [-] `systray_manager_unregister` EXCLUDED: X11 only _NET_SYSTEM_TRAY_Sn selection manager, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`); Broadway has no X selections or client messages
+- [-] `systray_manager_window_filter` EXCLUDED: X11 only _NET_SYSTEM_TRAY_Sn selection manager, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`); Broadway has no X selections or client messages
+- [-] `systray_manager_handle_client_message_opcode` EXCLUDED: X11 only _NET_SYSTEM_TRAY_Sn selection manager, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`); Broadway has no X selections or client messages
+- [-] `systray_manager_handle_client_message_message_data` EXCLUDED: X11 only _NET_SYSTEM_TRAY_Sn selection manager, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`); Broadway has no X selections or client messages
+- [-] `systray_manager_handle_begin_message` EXCLUDED: X11 only _NET_SYSTEM_TRAY_Sn selection manager, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`); Broadway has no X selections or client messages
+- [-] `systray_manager_handle_cancel_message` EXCLUDED: X11 only _NET_SYSTEM_TRAY_Sn selection manager, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`); Broadway has no X selections or client messages
+- [-] `systray_manager_handle_dock_request` EXCLUDED: X11 only _NET_SYSTEM_TRAY_Sn selection manager, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`); Broadway has no X selections or client messages
+- [-] `systray_manager_handle_undock_request` EXCLUDED: X11 only _NET_SYSTEM_TRAY_Sn selection manager, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`); Broadway has no X selections or client messages
+- [-] `systray_manager_set_visual` EXCLUDED: X11 only _NET_SYSTEM_TRAY_Sn selection manager, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`); Broadway has no X selections or client messages
+- [-] `systray_manager_set_colors` EXCLUDED: X11 only _NET_SYSTEM_TRAY_Sn selection manager, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`); Broadway has no X selections or client messages
+- [-] `systray_manager_set_colors_property` EXCLUDED: X11 only _NET_SYSTEM_TRAY_Sn selection manager, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`); Broadway has no X selections or client messages
+- [-] `systray_manager_set_orientation` EXCLUDED: X11 only _NET_SYSTEM_TRAY_Sn selection manager, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`); Broadway has no X selections or client messages
+- [-] `systray_manager_message_free` EXCLUDED: X11 only _NET_SYSTEM_TRAY_Sn selection manager, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`); Broadway has no X selections or client messages
+- [-] `systray_manager_message_remove_from_list` EXCLUDED: X11 only _NET_SYSTEM_TRAY_Sn selection manager, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`); Broadway has no X selections or client messages
 
 ## plugins/systray/systray-socket.c
 
-- [ ] `systray_socket_class_init`
-- [ ] `systray_socket_init`
-- [ ] `systray_socket_finalize`
-- [ ] `systray_socket_realize`
-- [ ] `systray_socket_size_allocate`
-- [ ] `systray_socket_draw`
-- [ ] `systray_socket_new`
-- [ ] `systray_socket_force_redraw`
-- [ ] `systray_socket_is_composited`
-- [ ] `systray_socket_get_name_prop`
-- [ ] `systray_socket_get_name`
-- [ ] `systray_socket_get_window`
-- [ ] `systray_socket_get_hidden`
-- [ ] `systray_socket_set_hidden`
+- [-] `systray_socket_class_init` EXCLUDED: X11 only GtkSocket (XEmbed) child, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`)
+- [-] `systray_socket_init` EXCLUDED: X11 only GtkSocket (XEmbed) child, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`)
+- [-] `systray_socket_finalize` EXCLUDED: X11 only GtkSocket (XEmbed) child, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`)
+- [-] `systray_socket_realize` EXCLUDED: X11 only GtkSocket (XEmbed) child, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`)
+- [-] `systray_socket_size_allocate` EXCLUDED: X11 only GtkSocket (XEmbed) child, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`)
+- [-] `systray_socket_draw` EXCLUDED: X11 only GtkSocket (XEmbed) child, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`)
+- [-] `systray_socket_new` EXCLUDED: X11 only GtkSocket (XEmbed) child, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`)
+- [-] `systray_socket_force_redraw` EXCLUDED: X11 only GtkSocket (XEmbed) child, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`)
+- [-] `systray_socket_is_composited` EXCLUDED: X11 only GtkSocket (XEmbed) child, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`)
+- [-] `systray_socket_get_name_prop` EXCLUDED: X11 only GtkSocket (XEmbed) child, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`)
+- [-] `systray_socket_get_name` EXCLUDED: X11 only GtkSocket (XEmbed) child, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`)
+- [-] `systray_socket_get_window` EXCLUDED: X11 only GtkSocket (XEmbed) child, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`)
+- [-] `systray_socket_get_hidden` EXCLUDED: X11 only GtkSocket (XEmbed) child, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`)
+- [-] `systray_socket_set_hidden` EXCLUDED: X11 only GtkSocket (XEmbed) child, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, build-xfce-panel-wasm.sh:184 `-Dx11=disabled`)
 
 ## plugins/systray/systray.c
 
-- [ ] `systray_plugin_configuration_changed`
-- [ ] `systray_plugin_screen_changed_idle`
-- [ ] `systray_plugin_screen_changed_idle_destroyed`
-- [ ] `systray_plugin_screen_changed`
-- [ ] `systray_plugin_composited_changed`
-- [ ] `systray_plugin_orientation_changed`
-- [ ] `systray_plugin_size_changed`
-- [ ] `systray_plugin_box_draw_icon`
-- [ ] `systray_plugin_box_draw`
-- [ ] `systray_plugin_names_update_icon`
-- [ ] `systray_plugin_names_update`
-- [ ] `systray_plugin_names_get_hidden`
-- [ ] `systray_plugin_icon_added`
-- [ ] `systray_plugin_icon_removed`
-- [ ] `systray_plugin_lost_selection`
+- [-] `systray_plugin_configuration_changed` EXCLUDED: X11 only, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, wasm build-xfce-panel-wasm.sh:184 `-Dx11=disabled`; its only caller sn-plugin.c:345 is `#ifdef ENABLE_X11` and `WINDOWING_IS_X11 ()`)
+- [-] `systray_plugin_screen_changed_idle` EXCLUDED: X11 only, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, wasm build-xfce-panel-wasm.sh:184 `-Dx11=disabled`; its only caller sn-plugin.c:345 is `#ifdef ENABLE_X11` and `WINDOWING_IS_X11 ()`)
+- [-] `systray_plugin_screen_changed_idle_destroyed` EXCLUDED: X11 only, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, wasm build-xfce-panel-wasm.sh:184 `-Dx11=disabled`; its only caller sn-plugin.c:345 is `#ifdef ENABLE_X11` and `WINDOWING_IS_X11 ()`)
+- [-] `systray_plugin_screen_changed` EXCLUDED: X11 only, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, wasm build-xfce-panel-wasm.sh:184 `-Dx11=disabled`; its only caller sn-plugin.c:345 is `#ifdef ENABLE_X11` and `WINDOWING_IS_X11 ()`)
+- [-] `systray_plugin_composited_changed` EXCLUDED: X11 only, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, wasm build-xfce-panel-wasm.sh:184 `-Dx11=disabled`; its only caller sn-plugin.c:345 is `#ifdef ENABLE_X11` and `WINDOWING_IS_X11 ()`)
+- [-] `systray_plugin_orientation_changed` EXCLUDED: X11 only, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, wasm build-xfce-panel-wasm.sh:184 `-Dx11=disabled`; its only caller sn-plugin.c:345 is `#ifdef ENABLE_X11` and `WINDOWING_IS_X11 ()`)
+- [-] `systray_plugin_size_changed` EXCLUDED: X11 only, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, wasm build-xfce-panel-wasm.sh:184 `-Dx11=disabled`; its only caller sn-plugin.c:345 is `#ifdef ENABLE_X11` and `WINDOWING_IS_X11 ()`)
+- [-] `systray_plugin_box_draw_icon` EXCLUDED: X11 only, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, wasm build-xfce-panel-wasm.sh:184 `-Dx11=disabled`; its only caller sn-plugin.c:345 is `#ifdef ENABLE_X11` and `WINDOWING_IS_X11 ()`)
+- [-] `systray_plugin_box_draw` EXCLUDED: X11 only, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, wasm build-xfce-panel-wasm.sh:184 `-Dx11=disabled`; its only caller sn-plugin.c:345 is `#ifdef ENABLE_X11` and `WINDOWING_IS_X11 ()`)
+- [-] `systray_plugin_names_update_icon` EXCLUDED: X11 only, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, wasm build-xfce-panel-wasm.sh:184 `-Dx11=disabled`; its only caller sn-plugin.c:345 is `#ifdef ENABLE_X11` and `WINDOWING_IS_X11 ()`)
+- [-] `systray_plugin_names_update` EXCLUDED: X11 only, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, wasm build-xfce-panel-wasm.sh:184 `-Dx11=disabled`; its only caller sn-plugin.c:345 is `#ifdef ENABLE_X11` and `WINDOWING_IS_X11 ()`)
+- [-] `systray_plugin_names_get_hidden` EXCLUDED: X11 only, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, wasm build-xfce-panel-wasm.sh:184 `-Dx11=disabled`; its only caller sn-plugin.c:345 is `#ifdef ENABLE_X11` and `WINDOWING_IS_X11 ()`)
+- [-] `systray_plugin_icon_added` EXCLUDED: X11 only, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, wasm build-xfce-panel-wasm.sh:184 `-Dx11=disabled`; its only caller sn-plugin.c:345 is `#ifdef ENABLE_X11` and `WINDOWING_IS_X11 ()`)
+- [-] `systray_plugin_icon_removed` EXCLUDED: X11 only, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, wasm build-xfce-panel-wasm.sh:184 `-Dx11=disabled`; its only caller sn-plugin.c:345 is `#ifdef ENABLE_X11` and `WINDOWING_IS_X11 ()`)
+- [-] `systray_plugin_lost_selection` EXCLUDED: X11 only, not compiled for Broadway (plugins/systray/meson.build:22 `if enable_x11`, wasm build-xfce-panel-wasm.sh:184 `-Dx11=disabled`; its only caller sn-plugin.c:345 is `#ifdef ENABLE_X11` and `WINDOWING_IS_X11 ()`)
 
 ## plugins/clock/clock-analog.c
 
