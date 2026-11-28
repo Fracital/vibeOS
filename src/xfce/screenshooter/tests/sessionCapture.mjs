@@ -12,7 +12,7 @@ import { resolve, join, extname } from 'node:path';
 const dist = resolve(process.argv[2] ?? '/home/dev/src/vibeos/.parity/ref-aefc3ef');
 const mode = process.argv[3] ?? 'wasm';
 assert.ok(['wasm', 'native'].includes(mode));
-const out = resolve('.parity/screenshooter-session-captures', mode + '-' + (mode === 'wasm' ? 'ref-aefc3ef' : 'candidate') + (process.env.SCREENSHOOTER_BEHAVIOR === '1' ? '-behavior' : ''));
+const out = resolve('.parity/screenshooter-session-captures', mode + '-' + (mode === 'wasm' ? 'ref-aefc3ef' : 'candidate') + (process.env.SCREENSHOOTER_READBACK === '1' ? '-readback' : process.env.SCREENSHOOTER_BEHAVIOR === '1' ? '-behavior' : ''));
 await mkdir(out, { recursive: true });
 const types = { '.html':'text/html', '.js':'text/javascript', '.mjs':'text/javascript', '.css':'text/css', '.json':'application/json', '.wasm':'application/wasm', '.png':'image/png', '.svg':'image/svg+xml', '.woff2':'font/woff2', '.woff':'font/woff', '.jpg':'image/jpeg', '.webp':'image/webp' };
 const server = createServer(async (req, res) => {
@@ -20,6 +20,16 @@ const server = createServer(async (req, res) => {
 		const path = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
 		let file = resolve(dist, '.' + path);
 		assert.ok(file === dist || file.startsWith(dist + '/'));
+		if(process.env.SCREENSHOOTER_PACKET_TRACE==='1'&&path.startsWith('/screenshooter-test/packet/')){
+			const filename=path.split('/').at(-1);
+			assert.match(filename,/^[0-9]+-[0-9]+-[0-9]+-[0-9]+-[bB]\.bin$/);
+			const packets=join(out,'packets');await mkdir(packets,{recursive:true});
+			if(req.method==='POST'){
+				const chunks=[];let total=0;for await(const chunk of req){total+=chunk.length;assert.ok(total<=32*1024*1024);chunks.push(chunk);}
+				await writeFile(join(packets,filename),Buffer.concat(chunks));res.writeHead(204);res.end();return;
+			}
+			file=join(packets,filename);
+		}
 		if ((await stat(file)).isDirectory()) {
 			if (!path.endsWith('/')) { res.writeHead(308, { location: path + '/' }); res.end(); return; }
 			file = join(file, 'index.html');
@@ -99,6 +109,7 @@ async function capture(browser, scale) {
 			await protocol.call('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:scale,mobile:false});
 			commands = {
 				navigate:(target=url)=>protocol.call('Page.navigate',{url:target}),
+				resize:(w,h,dpr)=>protocol.call('Emulation.setDeviceMetricsOverride',{width:w,height:h,deviceScaleFactor:dpr,mobile:false}),
 				eval:async expression => {
 					const result = await protocol.call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});
 					if(result.exceptionDetails)throw Error(JSON.stringify(result.exceptionDetails));
@@ -131,6 +142,7 @@ async function capture(browser, scale) {
 			await protocol.call('browsingContext.setViewport',{context,viewport:{width,height},devicePixelRatio:scale});
 			commands = {
 				navigate:(target=url)=>protocol.call('browsingContext.navigate',{context,url:target,wait:'interactive'}),
+				resize:(w,h,dpr)=>protocol.call('browsingContext.setViewport',{context,viewport:{width:w,height:h},devicePixelRatio:dpr}),
 				eval:async expression=>{
 					const result=await protocol.call('script.evaluate',{expression,target:{context},awaitPromise:true});
 					if(result.type==='exception')throw Error(JSON.stringify(result));
@@ -164,6 +176,80 @@ async function capture(browser, scale) {
 		const screenshot = async name=>writeFile(prefix+'-'+name+'.png',Buffer.from(await commands.shot(),'base64'));
 		const welcome = await commands.eval(`(()=>{const e=document.querySelector('.vo-welcome-primary');if(!e)return null;const r=e.getBoundingClientRect();return JSON.stringify({x:r.x+r.width/2,y:r.y+r.height/2});})()`);
 		if(welcome){const {x,y}=JSON.parse(welcome);await commands.click(x,y);await pause(400);}
+		if(process.env.SCREENSHOOTER_READBACK==='1'){
+			const logSession=()=>commands.eval(`(()=>JSON.stringify([...document.querySelectorAll('iframe')].map(f=>({src:f.src,logs:f.contentWindow?.vibeosGtkLog,lines:f.contentWindow?.vibeosSession?.lines}))))()`);
+			const wait=async()=>{await commands.eval('window.dispatchEvent(new Event("resize")); true');await pause(3000);};
+			const loadFixture=async()=>{
+				await commands.eval(`(()=>{if(!window.screenshooterReadback){const s=document.createElement('script');s.type='module';s.src='/screenshooter-test/readback.mjs';document.head.append(s);}return true;})()`);
+				await poll(()=>commands.eval('!!window.screenshooterReadback'),'readback module loaded',10000);
+			};
+			const evaluateTask=async(expression,label)=>{
+				await commands.eval(`(()=>{window.readbackResult=null;Promise.resolve(${expression}).then(value=>window.readbackResult=JSON.stringify({value}),error=>window.readbackResult=JSON.stringify({error:String(error)}));return true;})()`);
+				const result=JSON.parse(await poll(()=>commands.eval('window.readbackResult'),label,20000));
+				if(result.error)throw Error(result.error);
+				return result.value;
+			};
+			for(const renderer of (process.env.SCREENSHOOTER_PAGE_CONTROL==='1'?['worker','page']:['worker'])){
+				if(renderer==='page'){
+					await commands.navigate(url.replace('display=worker','display=page'));
+					await poll(()=>commands.eval(stateExpression),'page renderer real desktop',90000);await pause(2000);
+					const welcome=await commands.eval(`(()=>{const e=document.querySelector('.vo-welcome-primary');if(!e)return null;const r=e.getBoundingClientRect();return JSON.stringify({x:r.x+r.width/2,y:r.y+r.height/2});})()`);
+					if(welcome){const {x,y}=JSON.parse(welcome);await commands.click(x,y);await pause(400);}
+				}
+				await loadFixture();
+				for(const dpr of [1,2]){
+					await commands.resize(width,height,dpr);await wait();
+					assert.equal(await commands.eval('devicePixelRatio'),dpr);
+					const name=join(out,browser+'-'+dpr+'x'+(renderer==='page'?'-page':''));
+					const inspect=async(label)=>{
+						await writeFile(name+'-'+label+'-live.png',Buffer.from(await commands.shot(),'base64'));
+						await writeFile(name+'-'+label+'-pre-session.json',await logSession());
+						try{
+							const data=await evaluateTask('window.screenshooterReadback.readDesktop(false)','raw desktop surface');
+							for(const [i,source] of data.sources.entries()){
+								await writeFile(name+'-'+label+'-surface-'+i+'.png',Buffer.from(source.png.split(',')[1],'base64'));delete source.png;
+							}
+							await writeFile(name+'-'+label+'-surface.json',JSON.stringify(data,null,2));
+							console.log('surface',browser,dpr,renderer,label,JSON.stringify(data));
+							const full=await evaluateTask('window.screenshooterReadback.readDesktop(true)','composed desktop');
+							await writeFile(name+'-'+label+'-composed.png',Buffer.from(full.composed.png.split(',')[1],'base64'));delete full.composed.png;
+							for(const source of full.sources)delete source.png;
+							await writeFile(name+'-'+label+'.json',JSON.stringify(full,null,2));
+							console.log('desktop',browser,dpr,renderer,label,JSON.stringify(full));
+						}catch(error){console.error('readback failed',browser,dpr,renderer,label,error.message);}
+						await writeFile(name+'-'+label+'-session.json',await logSession());
+					};
+					await inspect('initial');
+					if(process.env.SCREENSHOOTER_PACKET_TRACE==='1'){
+						const session=`[...document.querySelectorAll('iframe')].find(f=>{try{return !!f.contentWindow.vibeosSession}catch{return false}}).contentWindow.vibeosSession`;
+						const reloaded=await commands.eval(`(async()=>JSON.stringify(await (${session}).spawn(['xfdesktop','--reload'],{nativeOnly:true})))()`);
+						console.log('xfdesktop reload',reloaded);
+						await pause(5000);await inspect('reloaded');
+						const packetFiles=(await import('node:fs/promises')).readdir(join(out,'packets'));
+						const names=(await packetFiles).sort((a,b)=>Number(a.split('-')[1])-Number(b.split('-')[1]));
+						const first=names[0],id=first?.split('-')[0];
+						const matching=names.filter(n=>n.split('-')[0]===id);
+						if(matching.length){
+							const replay=await evaluateTask('window.screenshooterReadback.replayPackets('+JSON.stringify(matching)+')','packet replay');
+							for(const result of replay){await writeFile(join(out,'packets',result.file+'.png'),Buffer.from(result.png.split(',')[1],'base64'));delete result.png;}
+							await writeFile(name+'-packet-replay.json',JSON.stringify(replay,null,2));console.log('packet replay',JSON.stringify(replay));
+						}
+						return;
+					}
+
+					try{
+						const fixture=await evaluateTask('window.screenshooterReadback.readbackFixture('+dpr+')','known nonblack frame');
+						for(const key of ['normal','transferred'])delete fixture[key].png;
+						await writeFile(name+'-fixture.json',JSON.stringify(fixture,null,2));
+						console.log('fixture',browser,dpr,renderer,JSON.stringify(fixture));
+					}catch(error){console.error('fixture failed',browser,dpr,renderer,error.message);process.exitCode=1;}
+					await commands.resize(width-16,height-16,dpr);await wait();
+					await commands.resize(width,height,dpr);await wait();
+					await inspect('resized');
+				}
+			}
+			return;
+		}
 		const launched=await commands.eval(`(async()=>{const f=[...document.querySelectorAll('iframe')].find(f=>{try{return !!f.contentWindow.vibeosSession}catch{return false}});const s=f.contentWindow.vibeosSession;return JSON.stringify(await (${mode==='native'?'s.launchNative(["xfce4-screenshooter"])':'s.spawn(["xfce4-screenshooter"],{nativeOnly:true})'}));})()`);
 		console.log('launched',browser,scale,mode,launched);
 		const snapshot = `(()=>JSON.stringify([...document.querySelectorAll('.vo-window, [data-native-port], .vo-gtk-surface, [role=dialog]')].filter(e=>e.getBoundingClientRect().width&&e.getBoundingClientRect().height).map(e=>({cls:e.className,title:e.getAttribute('title'),text:e.textContent.slice(0,160),rect:e.getBoundingClientRect().toJSON(),dataset:{...e.dataset},html:e.outerHTML.slice(0,600)}))))()`;
@@ -241,6 +327,7 @@ try {
 	for(const browser of ['chromium','firefox']) for(const scale of [1,2]) {
 		if(process.env.SCREENSHOOTER_BROWSER && process.env.SCREENSHOOTER_BROWSER!==browser)continue;
 		if(process.env.SCREENSHOOTER_SCALE && Number(process.env.SCREENSHOOTER_SCALE)!==scale)continue;
+		if(process.env.SCREENSHOOTER_READBACK==='1'&&scale!==1)continue;
 		try{await capture(browser,scale);}catch(error){console.error('capture failed',browser,scale,mode,error);process.exitCode=1;}
 	}
 } finally {
