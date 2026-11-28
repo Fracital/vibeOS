@@ -205,10 +205,14 @@ const session = `[...document.querySelectorAll('iframe')].find(f => { try { retu
 async function record(page, home) {
 	return page.eval(`(async () => {
 		const w = ${session}, S = w.vibeosSession;
-		const yaml = await S.fs('read', ${JSON.stringify(home + '/.config/xfce4/desktop/icons.screen0.yaml')}).then(b => new TextDecoder().decode(b)).catch(e => 'ERROR ' + e.message);
-		const xfconf = (await S.xfconfQuery(['-c', 'xfce4-desktop', '-lv'])).stdout;
-		const desktop = (await S.run(['ls', '-1A', ${JSON.stringify(home + '/Desktop')}])).stdout;
-		const processes = (await S.processes()).map(p => p.name);
+		// Each part has its own limit, so a stall is reported by name instead
+		// of timing out the whole evaluation.
+		const within = (label, promise, ms = 15000) => Promise.race([Promise.resolve(promise),
+			new Promise(resolve => setTimeout(() => resolve('TIMEOUT ' + label), ms))]);
+		const yaml = await within('yaml', S.fs('read', ${JSON.stringify(home + '/.config/xfce4/desktop/icons.screen0.yaml')}).then(b => new TextDecoder().decode(b)).catch(e => 'ERROR ' + e.message));
+		const xfconf = await within('xfconf', S.xfconfQuery(['-c', 'xfce4-desktop', '-lv']).then(r => r.stdout));
+		const desktop = await within('desktop', S.run(['ls', '-1A', ${JSON.stringify(home + '/Desktop')}]).then(r => r.stdout));
+		const processes = await within('processes', Promise.resolve(S.processes()).then(list => list.map(p => p.name)));
 		// Keep the body bytes; drop offsets that only restate the header.
 		const hex = bytes => [...new Uint8Array(bytes)].map(b => b.toString(16).padStart(2, '0')).join('');
 		// Unique names differ between any two runs. Label each by the
@@ -216,7 +220,11 @@ async function record(page, home) {
 		const roles = new Map();
 		for (const name of ['org.xfce.xfdesktop', 'org.xfce.Xfconf', 'org.xfce.FileManager', 'org.freedesktop.FileManager1', 'org.xfce.Thunar', 'org.freedesktop.thumbnails.Thumbnailer1', 'org.freedesktop.Notifications', 'org.xfce.SessionManager', 'org.xfce.Panel']) {
 			try {
-				const [owner] = await w.__xfdDiff.client.call({ destination: 'org.freedesktop.DBus', path: '/org/freedesktop/DBus', interface: 'org.freedesktop.DBus', member: 'GetNameOwner', signature: 's', values: [name] });
+				// A daemon that never answers for an unowned name must not stall the step.
+				const [owner] = await Promise.race([
+					w.__xfdDiff.client.call({ destination: 'org.freedesktop.DBus', path: '/org/freedesktop/DBus', interface: 'org.freedesktop.DBus', member: 'GetNameOwner', signature: 's', values: [name] }),
+					new Promise((_, reject) => setTimeout(() => reject(Error('GetNameOwner timeout')), 2000)),
+				]);
 				roles.set(owner, name);
 			} catch { /* not owned now */ }
 		}
@@ -233,7 +241,7 @@ async function record(page, home) {
 			fields: Object.fromEntries([...(m.fields instanceof Map ? m.fields : Object.entries(m.fields ?? {}))].map(([k, v]) => [k, label(v?.value ?? v)])),
 			body: m.buffer ? hex(m.buffer).slice((m.bodyOffset ?? 0) * 2) : null,
 		}, (k, v) => typeof v === 'bigint' ? String(v) : v));
-		return JSON.stringify({ yaml, xfconf, desktop, processes, messages });
+		return JSON.stringify({ yaml, xfconf, desktop, processes, messages, self: self ?? null, roles: [...roles.values()] });
 	})()`).then(JSON.parse);
 }
 
@@ -255,12 +263,15 @@ async function run(mode) {
 		})()`), mode + ' desktop');
 		const welcome = await page.eval(`(() => { const e = document.querySelector('.vo-welcome-primary'); if (!e) return null; const r = e.getBoundingClientRect(); return JSON.stringify({ x: r.x + r.width / 2, y: r.y + r.height / 2 }); })()`);
 		if (welcome) { const { x, y } = JSON.parse(welcome); await page.click(x, y); }
+		console.log(mode, 'desktop up');
 		const monitor = await page.eval(installMonitor);
+		console.log(mode, 'bus recorder', monitor);
 		const home = await page.eval(`${session}.vibeosSession.run(['sh', '-c', 'printf %s "$HOME"']).then(r => r.stdout)`);
 		await pause(3000);
 		const step = async (name, action, settle = 2500) => {
 			if (action) await action();
 			await pause(settle);
+			console.log(mode, 'record', name);
 			const state = await record(page, home);
 			await writeFile(join(out, `${browser}-${scale}x-${mode}-${steps.length}-${name}.png`), Buffer.from(await page.shot(), 'base64'));
 			steps.push({ name, ...state });
