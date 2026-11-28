@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {nativeCoreutilsEnabled,publishUserlandFiles} from './publication.ts';
+import {nativeCoreutilsEnabled,nativeCoreutilsDisabled,defaultUserlandFiles,publishUserlandFiles} from './publication.ts';
 import {CommandRegistry} from './registry.ts';
 test('coreutils opt-in is off by default, explicit override wins over native-all',()=>{
  for(const s of ['', '?native-coreutils=0','?native-coreutils=true','?native-all=0','?native-all=1&native-coreutils=0','?native-all=1&native-coreutils='])assert.equal(nativeCoreutilsEnabled(s),false,s);
@@ -87,4 +87,11 @@ test('new resolver uses real caller PATH and defers to an existing resolution',a
  assert.deepEqual(await call('factor','/tmp:/bin'),{value:null});
  assert.deepEqual(await call('/tmp/factor','/bin'),{value:null});
  assert.deepEqual(await call('other','/bin'),{value:{path:'/bin/other'}});
+});
+
+test('default publication holds commands that replace a default program',()=>{
+ for(const s of ['?native-coreutils=0','?native-all=0','?native-all=1&native-coreutils=0'])assert.equal(nativeCoreutilsDisabled(s),true,s);
+ for(const s of ['','?native-coreutils=1','?native-all=0&native-coreutils=1','?native-coreutils=true'])assert.equal(nativeCoreutilsDisabled(s),false,s);
+ const file=name=>({path:'/usr/bin/'+name,mode:0o100755,bytes:new Uint8Array()});
+ assert.deepEqual(defaultUserlandFiles([file('free'),file('stty'),file('uptime')]).map(f=>f.path),['/usr/bin/free','/usr/bin/uptime']);
 });

@@ -10,7 +10,7 @@ import { registerProcessTools, setProcessStateSource } from './processTools';
 import { guardProcEnvironments } from './procSecurity';
 import { createGuestFsBackend, normalizePath } from './guestFs';
 import { extendGuestIpc, installGuestVfs, type GuestVfs } from './guestVfs';
-import { extendPublishedUserlandResolver, nativeCoreutilsEnabled, patchUserlandShellResolver, publishUserlandFiles } from '../userland/publication';
+import { defaultUserlandFiles, extendPublishedUserlandResolver, nativeCoreutilsDisabled, nativeCoreutilsEnabled, patchUserlandShellResolver, publishUserlandFiles } from '../userland/publication';
 import { installJobControl, type JobControl } from './jobControl';
 import { installPythonStreaming } from './pythonStream';
 import { assetUrl } from './types';
@@ -655,9 +655,10 @@ const bootstrap = async (): Promise<VibeKernel> => {
 	registerGitCommand(manager);
 	registerProcessTools(manager);
 	// No eager command module load, registry IPC, or filesystem changes when
-	// disabled. Use the staged native program manifest for collision priority.
+	// disabled (native-coreutils=0). Use the staged native program manifest
+	// for collision priority.
 	let userlandNames: ReadonlySet<string> = new Set();
-	if (nativeCoreutilsEnabled(location.search)) {
+	if (!nativeCoreutilsDisabled(location.search)) {
 		const { initializeUserland, userlandCommandFiles } = await import('../userland/registry');
 		let programs = {};
 		if (typeof __VIBEOS_NATIVE__ !== 'undefined' && __VIBEOS_NATIVE__ &&
@@ -668,7 +669,8 @@ const bootstrap = async (): Promise<VibeKernel> => {
 			programs = await response.json();
 		}
 		initializeUserland(manager, fs, vfs);
-		userlandNames = await publishUserlandFiles(userlandCommandFiles(programs), manager, fs, vfs);
+		const files = userlandCommandFiles(programs);
+		userlandNames = await publishUserlandFiles(nativeCoreutilsEnabled(location.search) ? files : defaultUserlandFiles(files), manager, fs, vfs);
 	}
 	// dsh asks whether a command it has no adapter for is a streaming host
 	// binary of the process manager (registered now or later)

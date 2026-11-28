@@ -2,7 +2,9 @@
 // Coordinator-approved browser slot; fresh origin and profile per run.
 // COREUTILS_QUERY='?native-coreutils=1' COREUTILS_MODE=on SCALE=1 DEBUG_PORT=9851 \
 //   node tooling/smoke-coreutils-opt-in.mjs dist chrome
-// Use VIBEOS_FIREFOX_HEADED=1 and xvfb-run for Firefox.
+// Use VIBEOS_FIREFOX_HEADED=1 and xvfb-run for Firefox. Userland publishes
+// by default since the unix-commands flip: COREUTILS_MODE=off needs
+// COREUTILS_QUERY="?native-coreutils=0".
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {createReadStream,statSync,existsSync,writeFileSync,mkdirSync} from 'node:fs';

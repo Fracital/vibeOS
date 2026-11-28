@@ -9,6 +9,23 @@ export function nativeCoreutilsEnabled(search: string): boolean {
  return (params.get('native-coreutils') ?? params.get('native-all')) === '1';
 }
 
+// An explicit native-coreutils=0 (or native-all=0 with no native-coreutils)
+// turns every userland command off, the default included.
+export function nativeCoreutilsDisabled(search: string): boolean {
+ const params = new URLSearchParams(search);
+ return (params.get('native-coreutils') ?? params.get('native-all')) === '0';
+}
+
+// Names a JS port would take over from a program the default URL already
+// runs (/bin/stty). They publish only with native-coreutils=1 until vida's
+// default-on go (.handoff/js-ports-default-on.md). Every other registered
+// name is absent on the default URL (live probe 2026-11-27,
+// tooling/probe-unix-commands.mjs), so it publishes by default.
+export const replacingUserlandNames: ReadonlySet<string> = new Set(['stty']);
+export function defaultUserlandFiles(files: readonly CommandFile[]): CommandFile[] {
+ return files.filter(file => !replacingUserlandNames.has(file.path.slice(file.path.lastIndexOf('/')+1)));
+}
+
 const decoder = new TextDecoder();
 const pathPattern = /^\/usr\/bin\/([A-Za-z0-9][A-Za-z0-9._+-]*)$/;
 async function missing(vfs: Pick<GuestVfs,'lstat'>, path: string): Promise<boolean> {
