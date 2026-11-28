@@ -49,6 +49,12 @@ export interface XfdesktopIconViewRow {
 	tooltipImage: string | null;
 	tooltipText: string | null;
 	sensitive: boolean;
+	/**
+	 * The image column holds a GFileIcon (usually a thumbnail), which
+	 * xfdesktop_icon_view_get_surface_for_item may draw wider than icon-size.
+	 * Absent means a themed icon.
+	 */
+	imageIsFile?: boolean;
 }
 
 export interface XfdesktopIconViewGridGeometry {
@@ -66,11 +72,20 @@ export interface XfdesktopIconViewGridGeometry {
  * - `query-icon-tooltip` (key: string, x: number, y: number, keyboardTooltip: boolean) => tooltip or null
  * - `start-grid-resize` (newRows: number, newCols: number)
  * - `end-grid-resize` ()
- * - GtkWidget drag signals the managers connect: `drag-data-get`,
- *   `drag-motion`, `drag-data-received`, `drag-drop`, `drag-leave`, with
- *   the view's drag context serialized by the implementation.
+ * - GtkWidget drag signals the managers connect, with GTK's argument order
+ *   after the emitting handle (see XfdesktopIconViewDragContext):
+ *   `drag-data-get` (context, selectionData: GtkSelectionData, info, time),
+ *   `drag-motion` (context, x, y, time) => boolean,
+ *   `drag-leave` (context, time),
+ *   `drag-drop` (context, x, y, time) => boolean,
+ *   `drag-data-received` (context, x, y, selectionData: GtkSelectionData, info, time).
+ *   As in GTK, drag-motion and drag-drop handlers run before the icon
+ *   view's own class handler, which runs only when every handler returned
+ *   false; drag-data-received and drag-leave handlers run before it too.
  */
 export interface XfdesktopIconViewHandle extends GObject {
+	/** Unique per icon view (a monitor can get a new one when the icon style changes). */
+	readonly id: string;
 	readonly monitorId: string;
 
 	// xfdesktop_icon_view_set_model / get_model
@@ -94,6 +109,13 @@ export interface XfdesktopIconViewHandle extends GObject {
 	enableDragDest(targets: readonly GtkTargetEntry[], actions: number): void;
 	unsetDragSource(): void;
 	unsetDragDest(): void;
+	/**
+	 * gtk_drag_dest_unset on the icon view widget: no drops at all, not even
+	 * internal icon moves (unsetDragDest keeps those).
+	 */
+	gtkDragDestUnset(): void;
+	/** xfdesktop_icon_view_get_drag_dest_targets, in GtkTargetList order. */
+	getDragDestTargets(): readonly GtkTargetEntry[];
 	drawHighlight(row: number, col: number): void;
 	unsetHighlight(): void;
 
@@ -160,7 +182,163 @@ export interface XfdesktopIconViewModelSource extends GObject {
 export interface XfdesktopIconViewHolderHandle {
 	getDesktop(): import('./xfce-desktop-handle.ts').XfceDesktopHandle;
 	getIconView(): XfdesktopIconViewHandle;
-	/** The widget menus attach to; on Broadway the icon view itself. */
-	getMenuParent(): XfdesktopIconViewHandle;
+	/**
+	 * The widget menus attach to. On Broadway (the init_for_x11 path)
+	 * xfdesktop_icon_view_holder_get_menu_parent returns NULL.
+	 */
+	getMenuParent(): XfdesktopIconViewHandle | null;
 	destroy(): void;
+}
+
+// xfdesktop-icon-view.c XFDESKTOP_ICON_NAME and TARGET_XFDESKTOP_ICON
+export const XFDESKTOP_ICON_NAME = 'XFDESKTOP_ICON';
+export const TARGET_XFDESKTOP_ICON = 9999;
+
+// GtkTargetFlags
+export const enum GtkTargetFlags {
+	SameApp = 1 << 0,
+	SameWidget = 1 << 1,
+	OtherApp = 1 << 2,
+	OtherWidget = 1 << 3,
+}
+
+// GdkDragAction as the bit mask GDK uses; GdkDragAction above names one bit.
+export const enum GdkDragActionMask {
+	Default = 1 << 0,
+	Copy = 1 << 1,
+	Move = 1 << 2,
+	Link = 1 << 3,
+	Private = 1 << 4,
+	Ask = 1 << 5,
+}
+
+// xfdesktop-icon-view.c icon_view_targets
+export const iconViewTargets: readonly GtkTargetEntry[] = [
+	{ target: XFDESKTOP_ICON_NAME, flags: GtkTargetFlags.SameApp, info: TARGET_XFDESKTOP_ICON },
+];
+
+// xfdesktop-icon-view.c xfdesktop_icon_view_get_icon_drag_info
+export function xfdesktopIconViewGetIconDragInfo(): number {
+	return TARGET_XFDESKTOP_ICON;
+}
+
+// xfdesktop-icon-view.c xfdesktop_icon_view_get_icon_drag_target
+export function xfdesktopIconViewGetIconDragTarget(): string {
+	return XFDESKTOP_ICON_NAME;
+}
+
+/**
+ * The structured-clone form of a GdkDragContext the view sends with each
+ * drag signal. Internal drags (from any xfdesktop icon view in this
+ * document) carry the source view; external ones (files from the shell or
+ * another app) have sourceIconViewId null.
+ */
+export interface XfdesktopDragContextData {
+	/** One id per drag operation, stable from drag-motion to drag-leave. */
+	dragId: number;
+	/** gdk_drag_context_list_targets, in the source's order. */
+	targets: string[];
+	/** gdk_drag_context_get_actions, GdkDragActionMask bits. */
+	actions: number;
+	/** gdk_drag_context_get_suggested_action. */
+	suggestedAction: number;
+	/** gdk_drag_context_get_selected_action. */
+	selectedAction: number;
+	/** gtk_drag_get_source_widget: the source icon view's handle id, or null. */
+	sourceIconViewId: string | null;
+}
+
+/**
+ * gtk_selection_data_* on the data a drag-data-get handler fills or a
+ * drag-data-received handler reads. data holds the bytes as a string
+ * (text/uri-list is CRLF-separated URIs); for the XFDESKTOP_ICON target the
+ * received form has iconList set instead.
+ */
+export interface GtkSelectionData {
+	target: string;
+	type: string | null;
+	format: number;
+	data: string | null;
+	/** XfdesktopDraggedIconList for TARGET_XFDESKTOP_ICON. */
+	iconList?: XfdesktopDraggedIconList;
+	/** gtk_selection_data_get_length; -1 before anything was set. */
+	getLength(): number;
+	/** gtk_selection_data_set */
+	set(type: string, format: number, data: string): void;
+	/** gtk_selection_data_set_uris */
+	setUris(uris: readonly string[]): boolean;
+	/** gtk_selection_data_get_uris */
+	getUris(): string[];
+}
+
+/** xfdesktop-icon-view.h XfdesktopDraggedIconList, worker side. */
+export interface XfdesktopDraggedIconList {
+	sourceIconView: XfdesktopIconViewHandle;
+	/** The dragged icons as source-model keys (their GtkTreeIter), in drag order. */
+	draggedIcons: string[];
+}
+
+/**
+ * The worker-side GdkDragContext the handle passes to drag-* handlers.
+ * status, finish and getData are recorded and sent back to the view,
+ * which applies them to the browser drag in the same order.
+ */
+export interface XfdesktopIconViewDragContext {
+	readonly data: Readonly<XfdesktopDragContextData>;
+	listTargets(): readonly string[];
+	getActions(): number;
+	getSuggestedAction(): number;
+	getSelectedAction(): number;
+	/** gtk_drag_get_source_widget */
+	getSourceWidget(): XfdesktopIconViewHandle | null;
+	/** gdk_drag_status */
+	status(action: number, time: number): void;
+	/** gtk_drag_finish */
+	finish(success: boolean, del: boolean, time: number): void;
+	/** gtk_drag_get_data: the view answers with drag-data-received. */
+	getData(target: string, time: number): void;
+}
+
+// gtk_drag_dest_find_target: the first destination target the source offers
+// whose GtkTargetFlags allow this source, or null (GDK_NONE).
+export function gtkDragDestFindTarget(widgetId: string, context: Readonly<XfdesktopDragContextData>,
+	targetList: readonly GtkTargetEntry[] | null): string | null {
+	if (targetList === null) return null;
+	const sourceWidget = context.sourceIconViewId;
+	for (const pair of targetList) {
+		for (const source of context.targets) {
+			if (source !== pair.target) continue;
+			if ((!(pair.flags & GtkTargetFlags.SameApp) || sourceWidget !== null)
+				&& (!(pair.flags & GtkTargetFlags.SameWidget) || sourceWidget === widgetId)
+				&& (!(pair.flags & GtkTargetFlags.OtherApp) || sourceWidget === null)
+				&& (!(pair.flags & GtkTargetFlags.OtherWidget) || sourceWidget !== widgetId)) return pair.target;
+			break;
+		}
+	}
+	return null;
+}
+
+// gtk_target_list_new followed by gtk_target_list_add_table: the table is
+// prepended in its own order, so its entries come first.
+export function gtkTargetListWithTable(targets: readonly GtkTargetEntry[] | null, table: readonly GtkTargetEntry[]): GtkTargetEntry[] {
+	return [...table.map(entry => ({ ...entry })), ...(targets ?? []).map(entry => ({ ...entry }))];
+}
+
+/** A GtkSelectionData for drag-data-get handlers to fill. */
+export function gtkSelectionDataNew(target: string): GtkSelectionData {
+	const selection: GtkSelectionData = {
+		target, type: null, format: 0, data: null,
+		getLength() { return selection.data === null ? -1 : new TextEncoder().encode(selection.data).length; },
+		set(type, format, data) { selection.type = type; selection.format = format; selection.data = data; },
+		setUris(uris) {
+			if (target !== 'text/uri-list') return false;
+			selection.set('text/uri-list', 8, uris.map(uri => uri + '\r\n').join(''));
+			return true;
+		},
+		getUris() {
+			if (selection.data === null) return [];
+			return selection.data.split(/\r?\n/).filter(line => line !== '' && !line.startsWith('#'));
+		},
+	};
+	return selection;
 }

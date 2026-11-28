@@ -1,7 +1,10 @@
 // xfdesktop src/xfdesktop-icon-view.c, 37729c47.
 // SPDX-License-Identifier: GPL-2.0-or-later
-// View side of XfdesktopIconView: one widget per monitor. DOM/CSS replaces
-// upstream custom Cairo icon drawing; vgtk supplies image and label widgets.
+// View side of XfdesktopIconView. XfdesktopIconViewDom (below) is the
+// proxy-driven widget over the translated xfdesktop-icon-view.ts.
+// XfdesktopMonitorView is the frame-driven compatibility path the live
+// desktop uses until the worker switches to XfdesktopIconViewProxy.
+// DOM/CSS replaces upstream custom Cairo icon drawing.
 import { GtkWidget, GtkImage } from '../../vgtk/index.ts';
 import type { ActionIntent, DesktopBackdrop, DesktopFrame, DesktopIcon, DropIntent } from './messages.ts';
 import { renderBackdrop } from './backdrop/view.ts';
@@ -11,6 +14,22 @@ import { defaultIconCellStyle, rectangleContains, rectangleIntersects } from './
 import { desktopRootMenu, fileContextMenu } from './menu.ts';
 import { fileIconListToFileList, fileListFromString, fileListToUriArray } from './file-utils.ts';
 import type { XfdesktopView } from './xfdesktop.view.ts';
+import {
+	XfdesktopIconView, GDK_BUTTON1_MASK, GDK_BUTTON3_MASK,
+	type GdkEventButton, type GdkEventMotion, type IconViewDragContext, type IconViewSelectionData,
+	type XfdesktopIconViewBackend, type XfdesktopIconViewStyle,
+} from './xfdesktop-icon-view.ts';
+import { XfdesktopIconViewRemote } from './icon-view-remote.ts';
+import type { IconViewToView, IconViewToWorker } from './icon-view-messages.ts';
+import type { IconSurface } from './icon-view-support.ts';
+import {
+	GtkCellRendererState, PANGO_SCALE,
+	type GtkTextDirection, type PangoLayoutSpec, type PangoMeasurer, type PangoRectangle, type XfdesktopIconLabelRender,
+} from './xfdesktop-cell-renderer-icon-label.ts';
+import {
+	GdkDragActionMask, TARGET_XFDESKTOP_ICON, XFDESKTOP_ICON_NAME,
+	type GtkTargetEntry, type Rect, type XfdesktopDragContextData,
+} from './xfdesktop-icon-view-handle.ts';
 
 const INTERNAL_DND = 'application/x-vibeos-xfdesktop-icon-list';
 
@@ -424,5 +443,756 @@ export class XfdesktopMonitorView {
 		this.cells.clear();
 		this.iconView.destroy();
 		this.element.remove();
+	}
+}
+
+// The proxy-driven XfdesktopIconView, view side. XfdesktopIconViewDom is the
+// GtkWidget half: its element is the icon view's GdkWindow, it turns DOM
+// events into the GdkEvents the translated handlers take, measures text with
+// the DOM, paints draw() as positioned elements and runs browser drags as
+// GdkDragContexts. XfdesktopIconViewHost routes ICON_VIEW_MESSAGE payloads.
+
+const PREFETCH_MIME = 'application/x-vibeos-xfdesktop-icon-drag';
+
+/** gdk_keyval_name for a KeyboardEvent. */
+export function gdkKeyvalName(event: Pick<KeyboardEvent, 'key' | 'location'>): string {
+	const keypad = event.location === 3;
+	const named: Record<string, string> = {
+		ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right', Home: 'Home', End: 'End',
+		PageUp: 'Page_Up', PageDown: 'Page_Down', Enter: 'Return', Escape: 'Escape', Delete: 'Delete', Insert: 'Insert',
+		Backspace: 'BackSpace', Tab: 'Tab', ContextMenu: 'Menu', ' ': 'space',
+	};
+	if (keypad && event.key === 'Enter') return 'KP_Enter';
+	const name = named[event.key];
+	if (name) return keypad && !['Return', 'Tab', 'BackSpace', 'Escape'].includes(name) ? 'KP_' + name : name;
+	return event.key;
+}
+
+/** gdk_keyval_to_unicode for the same key. */
+export function gdkKeyvalToUnicode(event: Pick<KeyboardEvent, 'key'>): number {
+	const control: Record<string, number> = { Enter: 0x0d, Escape: 0x1b, Tab: 0x09, Backspace: 0x08, Delete: 0x7f };
+	if (control[event.key] !== undefined) return control[event.key];
+	const chars = [...event.key];
+	return chars.length === 1 ? chars[0].codePointAt(0)! : 0;
+}
+
+/** GdkModifierType bits of a DOM event, with the pressed buttons. */
+export function gdkEventState(event: MouseEvent | KeyboardEvent): number {
+	let state = 0;
+	if (event.shiftKey) state |= 1 << 0;
+	if (event.ctrlKey) state |= 1 << 2;
+	if (event.altKey) state |= 1 << 3;
+	if (event.metaKey) state |= 1 << 26;
+	if ('buttons' in event) {
+		if (event.buttons & 1) state |= GDK_BUTTON1_MASK;
+		if (event.buttons & 4) state |= 1 << 9;
+		if (event.buttons & 2) state |= GDK_BUTTON3_MASK;
+	}
+	return state;
+}
+
+/** PangoMeasurer over a hidden label element styled like the real labels. */
+export class DomPangoMeasurer implements PangoMeasurer {
+	private readonly box: HTMLElement;
+	private readonly text: HTMLElement;
+	private readonly cache = new Map<string, PangoRectangle>();
+
+	constructor(parent: HTMLElement) {
+		this.box = parent.ownerDocument.createElement('div');
+		this.box.className = 'g-XfdesktopIconView view cell label xfdesktop-measure';
+		this.box.setAttribute('aria-hidden', 'true');
+		Object.assign(this.box.style, { position: 'absolute', visibility: 'hidden', pointerEvents: 'none', left: '0', top: '0', padding: '0', whiteSpace: 'pre-wrap' });
+		this.text = parent.ownerDocument.createElement('span');
+		this.box.append(this.text);
+		parent.append(this.box);
+	}
+
+	invalidate(): void {
+		this.cache.clear();
+	}
+
+	private apply(spec: Readonly<PangoLayoutSpec>): void {
+		const style = this.box.style;
+		style.width = spec.width < 0 ? 'max-content' : spec.width / PANGO_SCALE + 'px';
+		style.fontSize = spec.fontSize === null ? '' : spec.fontSize / PANGO_SCALE + 'pt';
+		style.overflowWrap = spec.wrap === 'word' ? 'normal' : 'anywhere';
+		style.wordBreak = spec.wrap === 'char' ? 'break-all' : 'normal';
+		style.hyphens = spec.attributes.insertHyphens === false ? 'manual' : 'auto';
+		this.text.textContent = spec.text;
+	}
+
+	logicalExtents(spec: Readonly<PangoLayoutSpec>): PangoRectangle {
+		const key = JSON.stringify(spec);
+		const cached = this.cache.get(key);
+		if (cached) return { ...cached };
+		this.apply(spec);
+		const computed = getComputedStyle(this.box);
+		const fontSize = parseFloat(computed.fontSize) || 13;
+		const lineHeight = parseFloat(computed.lineHeight) || Math.round(fontSize * 1.2);
+		let lines = [...this.text.getClientRects()];
+		if (!lines.length) lines = [new DOMRect(0, 0, 0, lineHeight)];
+		let count = lines.length;
+		if (spec.ellipsize !== 'none' && spec.height >= 0) count = Math.min(count, Math.max(1, Math.floor(spec.height / PANGO_SCALE / lineHeight)));
+		else if (spec.ellipsize !== 'none' && spec.height < -1) count = Math.min(count, -spec.height);
+		const widest = Math.max(...lines.slice(0, count).map(line => line.width));
+		const width = spec.width < 0 ? widest : Math.min(widest, spec.width / PANGO_SCALE);
+		const result = { x: 0, y: 0, width: Math.round(width * PANGO_SCALE), height: Math.round(count * lineHeight * PANGO_SCALE) };
+		if (this.cache.size > 2000) this.cache.clear();
+		this.cache.set(key, result);
+		return { ...result };
+	}
+
+	approximateCharWidth(spec: Readonly<PangoLayoutSpec>): number {
+		this.apply({ ...spec, text: 'abcdefghijklmnopqrstuvwxyz', width: -1 });
+		return Math.round((this.text.getBoundingClientRect().width / 26) * PANGO_SCALE);
+	}
+
+	dispose(): void {
+		this.box.remove();
+	}
+}
+
+/** What the XfceDesktop window around the icon view provides. */
+export interface XfdesktopIconViewDomOwner {
+	/** ICON_VIEW_MESSAGE to the worker. */
+	send(message: IconViewToWorker): void;
+	/** The button press propagating to XfceDesktop (widget coordinates); true if handled. */
+	propagateButtonPress(monitorId: string, event: GdkEventButton): boolean;
+	/** True when the toplevel's accel group takes this key before the icon view (GTK order). */
+	isAccelerator?(keyval: string, state: number): boolean;
+	/** A key the icon view did not consume, for the accel group in the worker. */
+	keyUnhandled?(monitorId: string, keyval: string, state: number, event: KeyboardEvent): void;
+	/** gtk_window_set_accept_focus on the toplevel. */
+	setAcceptFocus?(monitorId: string, accept: boolean): void;
+}
+
+interface DomDrag {
+	data: XfdesktopDragContextData;
+	source: XfdesktopIconViewDom | null;
+	sourceContext: IconViewDragContext | null;
+	external: Record<string, string | null>;
+}
+
+const activeDrags = new Map<number, DomDrag>();
+let dragSequence = 0;
+
+const dropEffects: Array<[number, DataTransfer['dropEffect']]> = [
+	[GdkDragActionMask.Move, 'move'], [GdkDragActionMask.Copy, 'copy'], [GdkDragActionMask.Link, 'link'],
+];
+
+function effectAllowed(actions: number): DataTransfer['effectAllowed'] {
+	const copy = (actions & GdkDragActionMask.Copy) !== 0, move = (actions & GdkDragActionMask.Move) !== 0, link = (actions & GdkDragActionMask.Link) !== 0;
+	if (copy && move && link) return 'all';
+	if (copy && move) return 'copyMove';
+	if (copy && link) return 'copyLink';
+	if (move && link) return 'linkMove';
+	return copy ? 'copy' : move ? 'move' : link ? 'link' : 'none';
+}
+
+function actionsFromEffect(effect: string): number {
+	switch (effect) {
+		case 'copy': return GdkDragActionMask.Copy;
+		case 'move': return GdkDragActionMask.Move;
+		case 'link': return GdkDragActionMask.Link;
+		case 'copyMove': return GdkDragActionMask.Copy | GdkDragActionMask.Move;
+		case 'copyLink': return GdkDragActionMask.Copy | GdkDragActionMask.Link;
+		case 'linkMove': return GdkDragActionMask.Link | GdkDragActionMask.Move;
+		case 'none': return 0;
+		default: return GdkDragActionMask.Copy | GdkDragActionMask.Move | GdkDragActionMask.Link;
+	}
+}
+
+// GDK's suggested action from the modifiers held during a drag.
+function suggestedAction(event: DragEvent, actions: number): number {
+	const wanted = event.ctrlKey && event.shiftKey || event.altKey ? GdkDragActionMask.Link
+		: event.ctrlKey ? GdkDragActionMask.Copy : event.shiftKey ? GdkDragActionMask.Move : GdkDragActionMask.Move;
+	return actions & wanted ? wanted : actions & GdkDragActionMask.Move ? GdkDragActionMask.Move : actions & GdkDragActionMask.Copy ? GdkDragActionMask.Copy : actions & GdkDragActionMask.Link;
+}
+
+class DomDragContext implements IconViewDragContext {
+	readonly objects = new Map<string, unknown>();
+	lastStatus = 0;
+	finished: boolean | null = null;
+	cancelled = false;
+	iconSurface: IconSurface | null = null;
+
+	constructor(readonly data: XfdesktopDragContextData, private readonly drag: DomDrag, private readonly dest: XfdesktopIconViewDom | null,
+		private readonly position: () => { x: number; y: number }) {}
+
+	status(action: number): void { this.lastStatus = action; }
+	finish(success: boolean): void { this.finished = success; }
+	cancel(): void { this.cancelled = true; }
+	setIconSurface(surface: IconSurface): void { this.iconSurface = surface; }
+
+	// gtk_drag_get_data: the source answers (drag-data-get), the destination
+	// receives it (drag-data-received).
+	getData(widget: XfdesktopIconView, target: string, time: number): void {
+		const selection: IconViewSelectionData = { target, length: -1, data: null };
+		const source = this.drag.source;
+		if (target === XFDESKTOP_ICON_NAME && source && this.drag.sourceContext) {
+			source.remote.view.dragDataGet(this.drag.sourceContext, selection, TARGET_XFDESKTOP_ICON, time);
+		} else {
+			selection.data = this.drag.external[target] ?? null;
+			selection.length = selection.data === null ? -1 : selection.data.length;
+		}
+		const dest = this.dest;
+		if (!dest || dest.remote.view !== widget) return;
+		const info = widget.getDragDestTargets().find(entry => entry.target === target)?.info ?? 0;
+		const { x, y } = this.position();
+		void dest.remote.dragDataReceived(this, x, y, selection, info, time);
+	}
+}
+
+export class XfdesktopIconViewDom implements XfdesktopIconViewBackend {
+	readonly element: HTMLElement;
+	readonly remote: XfdesktopIconViewRemote;
+	readonly measurer: DomPangoMeasurer;
+	private readonly abort = new AbortController();
+	private readonly cells = new Map<string, { root: HTMLElement; icon: HTMLElement; image: HTMLImageElement; label: HTMLElement; text: HTMLElement }>();
+	private readonly decorations: { band: HTMLElement; highlight: HTMLElement; tooltip: HTMLElement };
+	private readonly icons = new Map<string, { width: number; height: number } | null>();
+	private drawQueued = false;
+	private grabbed = false;
+	private nativeDragStart = false;
+	private sourceActions: number = GdkDragActionMask.Move;
+	private destActions: number | null = GdkDragActionMask.Move;
+	private prefetched: Promise<Record<string, string | null>> | null = null;
+	private prefetchedData: Record<string, string | null> = {};
+	private dropContexts = new Map<number, DomDragContext>();
+	private dragPosition = { x: 0, y: 0 };
+	private motionPending = false;
+	private tooltipTimer: ReturnType<typeof setTimeout> | undefined;
+	private labelCss: HTMLStyleElement | null = null;
+
+	constructor(readonly owner: XfdesktopIconViewDomOwner, id: string, readonly monitorId: string, properties: Record<string, unknown>) {
+		const document = globalThis.document;
+		this.element = document.createElement('div');
+		this.element.className = 'g-XfdesktopIconView view xfdesktop-icon-view';
+		this.element.tabIndex = 0;
+		this.element.setAttribute('role', 'listbox');
+		this.element.dataset.iconViewId = id;
+		Object.assign(this.element.style, { position: 'absolute', overflow: 'hidden', outline: 'none' });
+		this.measurer = new DomPangoMeasurer(this.element);
+		const decoration = (className: string) => {
+			const node = document.createElement('div');
+			node.className = className;
+			node.hidden = true;
+			Object.assign(node.style, { position: 'absolute', pointerEvents: 'none', boxSizing: 'border-box', zIndex: '100000' });
+			this.element.append(node);
+			return node;
+		};
+		this.decorations = {
+			band: decoration('rubberband g-rubberband'),
+			highlight: decoration('drop-slot xfdesktop-highlight'),
+			tooltip: decoration('tooltip g-tooltip background xfdesktop-tooltip'),
+		};
+		this.remote = new XfdesktopIconViewRemote({ id, monitorId, backend: this, send: message => owner.send(message) }, properties);
+		this.listen();
+	}
+
+	/** gtk_widget_realize once the element is in the document. */
+	attach(parent: HTMLElement, allocation: Rect): void {
+		parent.append(this.element);
+		this.sizeAllocate(allocation);
+		if (!this.remote.view.realized) this.remote.view.realize();
+		this.remote.flushState();
+		this.queueDraw();
+	}
+
+	/** gtk_widget_size_allocate from the holder (workarea in monitor coordinates). */
+	sizeAllocate(allocation: Rect): void {
+		Object.assign(this.element.style, { left: allocation.x + 'px', top: allocation.y + 'px', width: allocation.width + 'px', height: allocation.height + 'px' });
+		this.remote.view.sizeAllocate(allocation);
+		this.remote.flushState();
+	}
+
+	/** style_updated after a theme change; measurements start over. */
+	styleUpdated(): void {
+		this.measurer.invalidate();
+		this.remote.view.styleUpdated();
+		this.remote.view.invalidateAll(true);
+		this.remote.flushState();
+	}
+
+	// XfdesktopIconViewBackend
+	getDirection(): GtkTextDirection {
+		return getComputedStyle(this.element).direction === 'rtl' ? 'rtl' : 'ltr';
+	}
+	getScaleFactor(): number {
+		return Math.max(1, Math.round(globalThis.devicePixelRatio || 1));
+	}
+	styleGet(): Partial<XfdesktopIconViewStyle> {
+		const style = getComputedStyle(this.element);
+		const number = (name: string) => {
+			const value = parseFloat(style.getPropertyValue('--XfdesktopIconView-' + name));
+			return Number.isFinite(value) ? value : undefined;
+		};
+		const ellipsize = style.getPropertyValue('--XfdesktopIconView-ellipsize-icon-labels').trim();
+		return {
+			cellSpacing: number('cell-spacing'), cellPadding: number('cell-padding'),
+			cellTextWidthProportion: number('cell-text-width-proportion'), labelRadius: number('label-radius'),
+			tooltipSize: number('tooltip-size'),
+			ellipsizeIconLabels: ellipsize === '' ? undefined : ellipsize !== 'false' && ellipsize !== '0',
+		};
+	}
+	queueDrawArea(): void { this.queueDraw(); }
+	queueDrawRegion(): void { this.queueDraw(); }
+	grabFocus(): void {
+		if (this.element.ownerDocument.activeElement !== this.element) this.element.focus({ preventScroll: true });
+	}
+	hasFocus(): boolean { return this.element.ownerDocument.activeElement === this.element; }
+	grabAdd(): void { this.grabbed = true; }
+	grabRemove(): void { this.grabbed = false; }
+	hasGrab(): boolean { return this.grabbed; }
+	setCursor(cursor: 'hand2' | null): void { this.element.style.cursor = cursor === 'hand2' ? 'pointer' : ''; }
+	getMenuPopupDelay(): number { return 225; }
+	dragCheckThreshold(startX: number, startY: number, x: number, y: number): boolean {
+		// The browser starts native drags before GTK's 8 px; its dragstart is
+		// the motion that crosses the threshold.
+		return this.nativeDragStart || Math.abs(x - startX) > 8 || Math.abs(y - startY) > 8;
+	}
+	dragBegin(targets: readonly GtkTargetEntry[], actions: number, _button: number, _event: GdkEventMotion): void {
+		this.beginNativeDrag?.(targets, actions);
+	}
+	dragSourceSet(actions: number): void { this.sourceActions = actions; }
+	dragDestSet(actions: number): void { this.destActions = actions; }
+	dragDestUnset(): void { this.destActions = null; }
+	loadIcon(url: string, size: number, scale: number, isFile: boolean): { width: number; height: number } | null {
+		if (!isFile) return { width: size * scale, height: size * scale };
+		const key = url;
+		if (!this.icons.has(key)) {
+			this.icons.set(key, null);
+			const image = new Image();
+			image.onload = () => {
+				this.icons.set(key, { width: image.naturalWidth, height: image.naturalHeight });
+				this.remote.view.iconThemeChanged();
+				this.remote.flushState();
+			};
+			image.src = url;
+		}
+		const natural = this.icons.get(key);
+		if (!natural) return null;
+		// GTK_ICON_LOOKUP_FORCE_SIZE fits a loadable icon in size x size.
+		const ratio = (size * scale) / Math.max(natural.width, natural.height);
+		return { width: Math.max(1, Math.round(natural.width * ratio)), height: Math.max(1, Math.round(natural.height * ratio)) };
+	}
+	propagateButtonPress(event: GdkEventButton): boolean { return this.owner.propagateButtonPress(this.monitorId, event); }
+	setToplevelFocus(acceptFocus: boolean): void { this.owner.setAcceptFocus?.(this.monitorId, acceptFocus); }
+	setLabelBgCss(css: string | null): void {
+		this.labelCss?.remove();
+		this.labelCss = null;
+		if (css === null) return;
+		// GTK_STYLE_PROVIDER_PRIORITY_USER outranks the theme in every state.
+		const style = this.element.ownerDocument.createElement('style');
+		style.textContent = css.replace('XfdesktopIconView.view.label', '.g-XfdesktopIconView.view.label').replace(/;\s*\}$/, ' !important;}');
+		this.element.ownerDocument.head.append(style);
+		this.labelCss = style;
+	}
+	warning(message: string): void { console.warn('xfdesktop: ' + message); }
+
+	private beginNativeDrag?: (targets: readonly GtkTargetEntry[], actions: number) => void;
+
+	private point(event: MouseEvent): { x: number; y: number } {
+		const rect = this.element.getBoundingClientRect();
+		return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+	}
+
+	private buttonEvent(event: MouseEvent, type: GdkEventButton['type']): GdkEventButton {
+		return { type, button: event.button + 1, ...this.point(event), state: gdkEventState(event), time: Math.trunc(event.timeStamp) };
+	}
+
+	private listen(): void {
+		const signal = this.abort.signal;
+		const element = this.element;
+		const document = element.ownerDocument;
+		const view = this.remote.view;
+		element.addEventListener('mousedown', event => {
+			this.hideTooltip();
+			let handled = view.buttonPress(this.buttonEvent(event, 'button-press'));
+			if (event.detail === 2) handled = view.buttonPress(this.buttonEvent(event, '2button-press')) || handled;
+			if (!handled) handled = this.propagateButtonPress(this.buttonEvent(event, event.detail === 2 ? '2button-press' : 'button-press'));
+			if (handled && event.button !== 0) event.preventDefault();
+			if (view.maybeBeginDrag && view.cursor) this.prefetchSourceData(event);
+			this.remote.flushState();
+		}, { signal });
+		document.addEventListener('mouseup', event => {
+			if (!this.grabbed && !element.contains(event.target as Node)) return;
+			view.buttonRelease(this.buttonEvent(event, 'button-release'));
+			this.remote.flushState();
+		}, { signal });
+		document.addEventListener('mousemove', event => {
+			if (!this.grabbed && !element.contains(event.target as Node)) return;
+			view.motionNotify({ ...this.point(event), state: gdkEventState(event), time: Math.trunc(event.timeStamp) });
+			this.scheduleTooltip(event);
+			this.remote.flushState();
+		}, { signal });
+		element.addEventListener('mouseleave', () => {
+			this.hideTooltip();
+			view.leaveNotify();
+		}, { signal });
+		element.addEventListener('contextmenu', event => event.preventDefault(), { signal });
+		element.addEventListener('focus', () => { view.focusIn(); this.queueDraw(); }, { signal });
+		element.addEventListener('blur', () => { view.focusOut(); this.queueDraw(); this.remote.flushState(); }, { signal });
+		element.addEventListener('keydown', event => {
+			const keyval = gdkKeyvalName(event);
+			const state = gdkEventState(event);
+			if (this.owner.isAccelerator?.(keyval, state)) return;
+			if (view.keyPress({ keyval, unicode: gdkKeyvalToUnicode(event), state, time: Math.trunc(event.timeStamp) })) {
+				event.preventDefault();
+				event.stopPropagation();
+			} else {
+				this.owner.keyUnhandled?.(this.monitorId, keyval, state, event);
+			}
+			this.remote.flushState();
+		}, { signal });
+		element.addEventListener('dragstart', event => this.dragStart(event), { signal });
+		element.addEventListener('dragend', () => {
+			view.buttonRelease({ type: 'button-release', button: 0, x: 0, y: 0, state: 0, time: 0 });
+			this.remote.flushState();
+		}, { signal });
+		element.addEventListener('dragover', event => this.dragOver(event), { signal });
+		element.addEventListener('dragleave', event => {
+			if (element.contains(event.relatedTarget as Node | null)) return;
+			const context = this.dropContexts.get(this.currentDragId(event) ?? -1);
+			if (context) void this.remote.dragLeave(context, Math.trunc(event.timeStamp));
+		}, { signal });
+		element.addEventListener('drop', event => this.drop(event), { signal });
+	}
+
+	private prefetchSourceData(event: MouseEvent): void {
+		const view = this.remote.view;
+		const foreign = view.sourceTargets.filter(entry => entry.target !== XFDESKTOP_ICON_NAME).map(entry => entry.target);
+		this.prefetchedData = {};
+		if (!foreign.length) return;
+		const data: XfdesktopDragContextData = {
+			dragId: dragSequence + 1, targets: view.sourceTargets.map(entry => entry.target), actions: this.sourceActions,
+			suggestedAction: GdkDragActionMask.Move, selectedAction: GdkDragActionMask.Move, sourceIconViewId: this.remote.id,
+		};
+		const context = new DomDragContext(data, { data, source: this, sourceContext: null, external: {} }, null, () => this.point(event));
+		const pending = this.remote.requestSourceData(context, foreign, Math.trunc(event.timeStamp));
+		this.prefetched = pending;
+		void pending.then(result => { if (this.prefetched === pending) this.prefetchedData = result; });
+	}
+
+	private dragStart(event: DragEvent): void {
+		const transfer = event.dataTransfer;
+		const view = this.remote.view;
+		if (!transfer) { event.preventDefault(); return; }
+		let begun = false;
+		this.beginNativeDrag = (targets, actions) => {
+			begun = true;
+			const dragId = ++dragSequence;
+			const data: XfdesktopDragContextData = {
+				dragId, targets: targets.map(entry => entry.target), actions, suggestedAction: GdkDragActionMask.Move,
+				selectedAction: GdkDragActionMask.Move, sourceIconViewId: this.remote.id,
+			};
+			const drag: DomDrag = { data, source: this, sourceContext: null, external: { ...this.prefetchedData } };
+			const context = new DomDragContext(data, drag, null, () => this.dragPosition);
+			drag.sourceContext = context;
+			activeDrags.set(dragId, drag);
+			transfer.effectAllowed = effectAllowed(actions);
+			transfer.setData(PREFETCH_MIME, String(dragId));
+			for (const [target, value] of Object.entries(this.prefetchedData)) if (value !== null) transfer.setData(target, value);
+			// The drag-begin class handler sets the drag icon.
+			view.dragBegin(context);
+			const surface = context.iconSurface;
+			const image = surface ? [...this.cells.values()].find(cell => cell.image.src === surface.url)?.image : undefined;
+			if (image) transfer.setDragImage(image, Math.trunc(image.width / 2), Math.trunc(image.height / 2));
+		};
+		this.nativeDragStart = true;
+		try {
+			view.motionNotify({ ...this.point(event), state: gdkEventState(event) | GDK_BUTTON1_MASK, time: Math.trunc(event.timeStamp) });
+		} finally {
+			this.nativeDragStart = false;
+			this.beginNativeDrag = undefined;
+		}
+		if (!begun) event.preventDefault();
+		this.remote.flushState();
+	}
+
+	private currentDragId(event: DragEvent): number | null {
+		const transfer = event.dataTransfer;
+		if (!transfer || !transfer.types.includes(PREFETCH_MIME)) return this.externalDragId(event);
+		// Only the drop event may read the data; the active drag is the
+		// newest one this document started.
+		return dragSequence;
+	}
+
+	private externalDrag?: { id: number; types: string };
+
+	private externalDragId(event: DragEvent): number {
+		const types = [...(event.dataTransfer?.types ?? [])].join(',');
+		if (!this.externalDrag || this.externalDrag.types !== types || !activeDrags.has(this.externalDrag.id)) {
+			const id = ++dragSequence;
+			const actions = actionsFromEffect(event.dataTransfer?.effectAllowed ?? 'all');
+			activeDrags.set(id, {
+				data: { dragId: id, targets: types ? types.split(',').filter(type => type !== 'Files') : [], actions, suggestedAction: suggestedAction(event, actions), selectedAction: 0, sourceIconViewId: null },
+				source: null, sourceContext: null, external: {},
+			});
+			this.externalDrag = { id, types };
+		}
+		return this.externalDrag.id;
+	}
+
+	private destContext(event: DragEvent): DomDragContext | null {
+		const id = this.currentDragId(event);
+		const drag = id === null ? undefined : activeDrags.get(id);
+		if (!drag) return null;
+		let context = this.dropContexts.get(drag.data.dragId);
+		if (!context) {
+			context = new DomDragContext({ ...drag.data }, drag, this, () => this.dragPosition);
+			this.dropContexts.set(drag.data.dragId, context);
+		}
+		return context;
+	}
+
+	private dragOver(event: DragEvent): void {
+		if (this.destActions === null || !event.dataTransfer) return;
+		const context = this.destContext(event);
+		if (!context) return;
+		event.preventDefault();
+		const point = this.point(event);
+		const changed = point.x !== this.dragPosition.x || point.y !== this.dragPosition.y;
+		this.dragPosition = point;
+		event.dataTransfer.dropEffect = dropEffects.find(([bit]) => context.lastStatus & bit)?.[1] ?? 'none';
+		if (!changed || this.motionPending) return;
+		this.motionPending = true;
+		void this.remote.dragMotion(context, point.x, point.y, Math.trunc(event.timeStamp)).finally(() => { this.motionPending = false; });
+	}
+
+	private drop(event: DragEvent): void {
+		if (this.destActions === null || !event.dataTransfer) return;
+		const context = this.destContext(event);
+		if (!context) return;
+		event.preventDefault();
+		const drag = activeDrags.get(context.data.dragId);
+		if (drag && !drag.source) {
+			for (const type of event.dataTransfer.types) if (type !== 'Files') drag.external[type] = event.dataTransfer.getData(type);
+		}
+		this.dragPosition = this.point(event);
+		const { x, y } = this.dragPosition;
+		void this.remote.dragDrop(context, x, y, Math.trunc(event.timeStamp)).finally(() => {
+			this.dropContexts.delete(context.data.dragId);
+			this.externalDrag = undefined;
+		});
+	}
+
+	private scheduleTooltip(event: MouseEvent): void {
+		clearTimeout(this.tooltipTimer);
+		if (!this.remote.view.hasTooltip) return;
+		const point = this.point(event);
+		// gtk-tooltip-timeout
+		this.tooltipTimer = setTimeout(() => this.showTooltipAt(point.x, point.y), 500);
+	}
+
+	private showTooltipAt(x: number, y: number): void {
+		const tip = this.remote.view.showTooltip(x, y, false);
+		const node = this.decorations.tooltip;
+		if (!tip) { node.hidden = true; return; }
+		node.replaceChildren();
+		Object.assign(node.style, { display: 'flex', gap: '8px', alignItems: 'center', pointerEvents: 'none' });
+		if (tip.icon) {
+			const image = node.ownerDocument.createElement('img');
+			image.src = tip.icon;
+			image.width = image.height = tip.iconSize;
+			image.style.objectFit = 'contain';
+			node.append(image);
+		}
+		if (tip.text !== null) {
+			const label = node.ownerDocument.createElement('span');
+			label.className = 'g-label';
+			label.textContent = tip.text;
+			label.style.whiteSpace = 'pre';
+			node.append(label);
+		}
+		const area = tip.tipArea ?? { x, y, width: 0, height: 0 };
+		node.style.left = area.x + 'px';
+		node.style.top = area.y + area.height + 4 + 'px';
+		node.hidden = false;
+	}
+
+	private hideTooltip(): void {
+		clearTimeout(this.tooltipTimer);
+		this.decorations.tooltip.hidden = true;
+	}
+
+	/** gtk_widget_queue_draw: one repaint per frame. */
+	queueDraw(): void {
+		if (this.drawQueued) return;
+		this.drawQueued = true;
+		const run = () => { this.drawQueued = false; this.paint(); };
+		if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+		else queueMicrotask(run);
+	}
+
+	private cell(key: string) {
+		let cell = this.cells.get(key);
+		if (cell) return cell;
+		const document = this.element.ownerDocument;
+		const root = document.createElement('div');
+		root.className = 'xfdesktop-cell';
+		root.dataset.iconKey = key;
+		root.setAttribute('role', 'option');
+		const icon = document.createElement('div');
+		icon.className = 'xfdesktop-cell-icon';
+		const image = document.createElement('img');
+		image.alt = '';
+		image.draggable = false;
+		icon.append(image);
+		for (const effect of ['insensitive', 'selected', 'prelit']) {
+			const overlay = document.createElement('div');
+			overlay.className = 'xfdesktop-icon-effect ' + effect;
+			icon.append(overlay);
+		}
+		const label = document.createElement('div');
+		const text = document.createElement('span');
+		label.append(text);
+		root.append(icon, label);
+		for (const node of [icon, label]) Object.assign(node.style, { position: 'absolute', boxSizing: 'border-box' });
+		this.element.append(root);
+		cell = { root, icon, image, label, text };
+		this.cells.set(key, cell);
+		return cell;
+	}
+
+	// The draw handler: paints xfdesktop_icon_view_draw's list.
+	private paint(): void {
+		const list = this.remote.view.draw();
+		const seen = new Set<string>();
+		const draggable = this.sourceActions !== 0;
+		list.items.forEach((drawn, index) => {
+			if (drawn.key === null) return;
+			seen.add(drawn.key);
+			const cell = this.cell(drawn.key);
+			cell.root.style.zIndex = String(index + 1);
+			cell.root.setAttribute('aria-selected', String(drawn.selected));
+			const row = this.remote.view.model?.row(drawn.key);
+			cell.root.setAttribute('aria-label', row?.label ?? '');
+			const icon = drawn.icon;
+			cell.icon.hidden = icon === null;
+			cell.icon.draggable = draggable;
+			if (icon) {
+				Object.assign(cell.icon.style, { left: icon.clip.x + 'px', top: icon.clip.y + 'px', width: icon.clip.width + 'px', height: icon.clip.height + 'px', overflow: 'hidden' });
+				if (cell.image.getAttribute('src') !== icon.surface.url) cell.image.src = icon.surface.url;
+				Object.assign(cell.image.style, {
+					position: 'absolute', left: (icon.rect.x - icon.clip.x) + 'px', top: (icon.rect.y - icon.clip.y) + 'px',
+					width: icon.surface.width + 'px', height: icon.surface.height + 'px', opacity: String(icon.surface.opacity),
+				});
+				// update_icon_surface_for_state: multiply by the insensitive
+				// color, 40% of the active color atop, color dodge by 0.2 gray,
+				// each masked by the icon's own alpha.
+				for (const overlay of cell.icon.querySelectorAll<HTMLElement>('.xfdesktop-icon-effect')) {
+					const effect = overlay.classList.contains('insensitive') ? 'insensitive' : overlay.classList.contains('selected') ? 'selected' : 'prelit';
+					const on = icon.surface.effects[effect];
+					overlay.hidden = !on;
+					if (!on) continue;
+					const mask = 'url("' + icon.surface.url.replace(/"/g, '%22') + '")';
+					Object.assign(overlay.style, {
+						position: 'absolute', left: cell.image.style.left, top: cell.image.style.top, width: cell.image.style.width, height: cell.image.style.height,
+						pointerEvents: 'none', maskImage: mask, maskSize: '100% 100%', webkitMaskImage: mask, webkitMaskSize: '100% 100%',
+						backgroundColor: effect === 'insensitive' ? 'var(--xfdesktop-insensitive-color, GrayText)'
+							: effect === 'selected' ? 'var(--xfdesktop-active-color, Highlight)' : 'rgb(51, 51, 51)',
+						opacity: effect === 'selected' ? '0.4' : '1',
+						mixBlendMode: effect === 'insensitive' ? 'multiply' : effect === 'prelit' ? 'color-dodge' : 'normal',
+					});
+				}
+			}
+			const label = drawn.label;
+			cell.label.hidden = label === null;
+			cell.label.draggable = draggable;
+			if (label) this.paintLabel(cell.label, cell.text, label);
+		});
+		for (const [key, cell] of this.cells) {
+			if (seen.has(key)) continue;
+			cell.root.remove();
+			this.cells.delete(key);
+		}
+		const band = this.decorations.band, highlight = this.decorations.highlight;
+		band.hidden = list.rubberBand === null;
+		if (list.rubberBand) Object.assign(band.style, { left: list.rubberBand.x + 'px', top: list.rubberBand.y + 'px', width: list.rubberBand.width + 'px', height: list.rubberBand.height + 'px' });
+		highlight.hidden = list.highlight === null;
+		if (list.highlight) Object.assign(highlight.style, { left: list.highlight.x + 'px', top: list.highlight.y + 'px', width: list.highlight.width + 'px', height: list.highlight.height + 'px' });
+	}
+
+	// xfdesktop_cell_renderer_icon_label_render's background, frame, focus
+	// and layout, as one box with the layout inside its padding.
+	private paintLabel(node: HTMLElement, text: HTMLElement, render: XfdesktopIconLabelRender): void {
+		const flags = render.flags;
+		node.className = 'g-XfdesktopIconView view cell label';
+		node.classList.toggle('selected', (flags & GtkCellRendererState.Selected) !== 0);
+		node.classList.toggle('prelight', (flags & GtkCellRendererState.Prelit) !== 0);
+		node.classList.toggle('insensitive', (flags & GtkCellRendererState.Insensitive) !== 0);
+		node.classList.toggle('backdrop', !this.hasFocus());
+		const { box, layout } = render;
+		const xpad = render.layoutX - box.x, ypad = render.layoutY - box.y;
+		Object.assign(node.style, {
+			left: box.x + 'px', top: box.y + 'px', width: box.width + 'px', height: box.height + 'px',
+			padding: ypad + 'px ' + xpad + 'px', overflow: 'hidden',
+			outline: render.focus ? '1px dotted currentColor' : '', outlineOffset: render.focus ? '-1px' : '',
+			fontSize: layout.fontSize === null ? '' : layout.fontSize / PANGO_SCALE + 'pt',
+		});
+		const attributes = layout.attributes;
+		const fg = attributes.foreground;
+		const lines = layout.ellipsize !== 'none' && layout.height >= 0 ? Math.max(1, Math.floor(layout.height / PANGO_SCALE / (parseFloat(getComputedStyle(node).lineHeight) || 16))) : 0;
+		text.textContent = layout.text;
+		Object.assign(text.style, {
+			display: '-webkit-box', webkitBoxOrient: 'vertical', overflow: 'hidden',
+			width: layout.width < 0 ? 'max-content' : layout.width / PANGO_SCALE + 'px',
+			whiteSpace: 'pre-wrap', overflowWrap: layout.wrap === 'word' ? 'normal' : 'anywhere',
+			wordBreak: layout.wrap === 'char' ? 'break-all' : 'normal', hyphens: attributes.insertHyphens === false ? 'manual' : 'auto',
+			textAlign: layout.alignment, textOverflow: 'ellipsis',
+			webkitLineClamp: lines ? String(lines) : 'unset',
+			textDecoration: attributes.underline === 'single' ? 'underline' : '',
+			color: fg ? 'rgba(' + fg.map(value => value / 65535 * 255).join(',') + ',' + (attributes.foregroundAlpha ?? 65535) / 65535 + ')' : '',
+		});
+	}
+
+	dispose(): void {
+		this.abort.abort();
+		this.hideTooltip();
+		this.setLabelBgCss(null);
+		this.remote.view.unrealize();
+		this.remote.dispose();
+		this.measurer.dispose();
+		this.element.remove();
+	}
+}
+
+/** Routes ICON_VIEW_MESSAGE payloads to the view-side widgets. */
+export class XfdesktopIconViewHost {
+	private readonly views = new Map<string, XfdesktopIconViewDom>();
+
+	constructor(private readonly owner: XfdesktopIconViewDomOwner) {}
+
+	receive(message: IconViewToView): XfdesktopIconViewDom | undefined {
+		if (message.kind === 'new') {
+			const view = new XfdesktopIconViewDom(this.owner, message.id, message.monitorId, message.properties);
+			this.views.set(message.id, view);
+			return view;
+		}
+		const view = this.views.get(message.id);
+		if (!view) return undefined;
+		if (message.kind === 'destroy') {
+			view.dispose();
+			this.views.delete(message.id);
+			return undefined;
+		}
+		view.remote.receive(message);
+		view.queueDraw();
+		return view;
+	}
+
+	/** The widgets on a monitor, newest last (the holder mounts the newest). */
+	forMonitor(monitorId: string): XfdesktopIconViewDom[] {
+		return [...this.views.values()].filter(view => view.monitorId === monitorId);
+	}
+
+	styleUpdated(): void {
+		for (const view of this.views.values()) view.styleUpdated();
+	}
+
+	dispose(): void {
+		for (const view of this.views.values()) view.dispose();
+		this.views.clear();
 	}
 }
