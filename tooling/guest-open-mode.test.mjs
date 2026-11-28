@@ -1,125 +1,19 @@
 // open(2) create mode through src/dom/guestFs.ts and src/dom/guestVfs.ts:
 // O_CREAT applies the requested mode less the caller's umask in the same
 // step that creates the name (mkstemp's O_CREAT|O_EXCL 0600). The guest
-// filesystem runs here on an in-memory stand-in for the OPFS directory
-// handles it uses, under Dusk's real mount table, so no browser profile or
-// user file is touched. Expected modes come from real Linux open(2) in a
-// temporary directory on this host.
+// filesystem comes from guest-vfs-fixture.mjs. Expected modes come from real
+// Linux open(2) in a temporary directory on this host.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { registerHooks } from 'node:module';
 import { mkdtempSync, openSync, closeSync, statSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-
-// src/dom imports its siblings without the .ts extension (Astro resolves them).
-registerHooks({
-	resolve(specifier, context, next) {
-		if (/^\.\.?\//.test(specifier) && !/\.[a-z]+$/.test(specifier) && context.parentURL?.endsWith('.ts'))
-			return next(specifier + '.ts', context);
-		return next(specifier, context);
-	},
-});
-const { createGuestFsBackend } = await import('../src/dom/guestFs.ts');
-const { installGuestVfs } = await import('../src/dom/guestVfs.ts');
-const { createLayoutBackend, createMemoryBackend } = await import('@nightnetwork/dusk');
+import { bootGuest } from './guest-vfs-fixture.mjs';
 
 const O_RDONLY = 0, O_WRONLY = 1, O_RDWR = 2, O_CREAT = 64, O_EXCL = 128, O_TRUNC = 512;
 
-// The subset of FileSystemDirectoryHandle and FileSystemFileHandle that
-// guestFs.ts calls, with the DOMException names Chromium raises.
-const domError = (name) => new DOMException(name, name);
-class FakeFile {
-	kind = 'file';
-	constructor(name) {
-		this.name = name;
-		this.data = new Uint8Array(0);
-		this.lastModified = Date.now();
-	}
-	async getFile() {
-		return new File([this.data], this.name, { lastModified: this.lastModified });
-	}
-	async createWritable() {
-		const chunks = [];
-		return {
-			write: async (data) => {
-				chunks.push(typeof data === 'string' ? new TextEncoder().encode(data) : new Uint8Array(data.buffer ?? data, data.byteOffset ?? 0, data.byteLength));
-			},
-			close: async () => {
-				const size = chunks.reduce((total, chunk) => total + chunk.length, 0);
-				const next = new Uint8Array(size);
-				let at = 0;
-				for (const chunk of chunks) next.set(chunk, (at += chunk.length) - chunk.length);
-				this.data = next;
-				this.lastModified = Date.now();
-			},
-			abort: async () => {},
-		};
-	}
-}
-class FakeDirectory {
-	kind = 'directory';
-	constructor(name) {
-		this.name = name;
-		this.children = new Map();
-	}
-	async getDirectoryHandle(name, options = {}) {
-		const child = this.children.get(name);
-		if (child?.kind === 'directory') return child;
-		if (child) throw domError('TypeMismatchError');
-		if (!options.create) throw domError('NotFoundError');
-		const made = new FakeDirectory(name);
-		this.children.set(name, made);
-		return made;
-	}
-	async getFileHandle(name, options = {}) {
-		const child = this.children.get(name);
-		if (child?.kind === 'file') return child;
-		if (child) throw domError('TypeMismatchError');
-		if (!options.create) throw domError('NotFoundError');
-		const made = new FakeFile(name);
-		this.children.set(name, made);
-		return made;
-	}
-	async removeEntry(name, options = {}) {
-		const child = this.children.get(name);
-		if (!child) throw domError('NotFoundError');
-		if (child.kind === 'directory' && child.children.size && !options.recursive)
-			throw domError('InvalidModificationError');
-		this.children.delete(name);
-	}
-	async *entries() {
-		for (const entry of [...this.children]) yield entry;
-	}
-	async *keys() {
-		for (const name of [...this.children.keys()]) yield name;
-	}
-}
-
-let lockCount = 0;
 const boot = async () => {
-	const root = new FakeDirectory('');
-	const persistent = await createGuestFsBackend({ root, lockName: 'guest-open-mode-' + ++lockCount });
-	const records = new Map([
-		[1, { ppid: 1, cwd: '/', env: {} }],
-		[42, { ppid: 1, cwd: '/home/user', env: {} }],
-	]);
-	const manager = {
-		getProcessRecord: (pid) => records.get(pid),
-		getBinarySource: () => undefined,
-		loadBinarySource: async () => undefined,
-		hasBinary: () => false,
-		// installGuestVfs extends the guest IPC table Dusk builds per process
-		buildFuncs: () => ({}),
-	};
-	const layout = await createLayoutBackend({
-		ephemeral: createMemoryBackend(),
-		persistent,
-		processManager: manager,
-		user: 'user',
-		hostname: 'vibeos',
-	});
-	const vfs = installGuestVfs(manager, layout, persistent);
+	const { root, persistent, layout, vfs } = await bootGuest();
 	// counted after installGuestVfs wrapped the store: a create mode must
 	// never be applied by a later chmod
 	let chmods = 0;

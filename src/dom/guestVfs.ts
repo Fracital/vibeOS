@@ -915,7 +915,12 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 		const target = resolveEntry(path, caller, 'mkdir');
 		const area = areaOf(target);
 		if (area !== 'persistent' && area !== 'memory') {
-			if (options?.recursive && (await existsAt(target, caller))) return;
+			// mkdir(2) reports an existing name as EEXIST before any
+			// permission or read-only check (mkdir -p walks /home this way)
+			if (await existsAt(target, caller)) {
+				if (options?.recursive) return;
+				throw fsError('EEXIST', 'mkdir', target);
+			}
 			readOnly(target, 'mkdir');
 		}
 		if (await existsAt(target, caller)) {
@@ -965,6 +970,16 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 			demandParent(path, caller, 'rename');
 		}
 		demandSticky(source, caller, 'rename');
+		if (areaOf(source) === 'memory' && areaOf(destination) === 'memory' && source !== destination) {
+			// Dusk's memory store replaces whatever the destination is; rename(2)
+			// keeps a directory from being replaced by a file and the reverse
+			const moving = await statAt(source, caller, 'rename');
+			const replaced = await statAt(destination, caller, 'rename').catch(() => undefined);
+			if (replaced?.isDirectory && !moving.isDirectory) throw fsError('EISDIR', 'rename', destination);
+			if (replaced && !replaced.isDirectory && moving.isDirectory) throw fsError('ENOTDIR', 'rename', destination);
+			if (replaced?.isDirectory && (await base.readdir(destination, caller)).length)
+				throw fsError('ENOTEMPTY', 'rename', destination);
+		}
 		await base.rename(source, destination, caller);
 		if (areaOf(source) === 'memory') moveMemory(source, destination);
 	};
