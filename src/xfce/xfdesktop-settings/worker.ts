@@ -14,6 +14,7 @@ import { XfdesktopKeyboardShortcuts } from './xfdesktop-keyboard-shortcuts';
 import { xfdesktop_keyboard_shortcut_settings_init } from './xfdesktop-keyboard-shortcuts-settings';
 import { xfce_shortcuts_editor_validate_shortcut, xfce_shortcuts_editor_shortcut_clear_clicked, xfce_shortcuts_editor_shortcut_reset_clicked, type ShortcutEditResult } from './xfce-shortcuts-editor';
 import { xfdesktop_settings_response, GTK_RESPONSE_HELP } from './main';
+import { showHelpWithVersion, type HelpHost, type XfceMessageDialogSpec } from '../libxfce4ui/xfce-dialogs';
 
 export interface SettingsProcess {
 	services: PlatformServices;
@@ -31,6 +32,10 @@ const GTK_RESPONSE_YES = -8;
 const GTK_RESPONSE_NO = -9;
 const GTK_RESPONSE_ACCEPT = -3;
 const GTK_RESPONSE_DELETE_EVENT = -4;
+
+// VERSION_SHORT of the wasm build; xfce_dialog_show_help_with_version passes
+// it as the help URI's version.
+const VERSION_SHORT = '4.21';
 
 // One xfce_message_dialog_new_valist button: XFCE_BUTTON_TYPE_MIXED with an
 // icon, or a stock (label only) button.
@@ -56,6 +61,24 @@ export function g_warning_text(prgname: string, pid: number, domain: string, mes
 
 // common/xfdesktop-common.c xfdesktop_debug: XF_DEBUG prints to stdout.
 export const xf_debug_text = (file: string, line: number, func: string, message: string) => 'DBG[' + file + ':' + line + '] ' + func + '(): ' + message + '\n';
+
+// GLib's default log writer for a message or critical line (no color), the
+// HelpHost.log output of xfce_dialog_show_help_uri's g_message and a
+// libxfce4ui g_critical.
+export function g_log_text(prgname: string, pid: number, level: 'message' | 'critical', domain: string, message: string, now = new Date()): string {
+	const pad = (n: number, w = 2) => String(n).padStart(w, '0');
+	const time = pad(now.getHours()) + ':' + pad(now.getMinutes()) + ':' + pad(now.getSeconds()) + '.' + pad(now.getMilliseconds(), 3);
+	const tag = level === 'critical' ? domain + '-CRITICAL **' : domain + '-Message';
+	return '\n(' + prgname + ':' + pid + '): ' + tag + ': ' + time + ': ' + message + '\n';
+}
+
+// GTK_ICON_SIZE_DIALOG (48) for the dialog image, GTK_ICON_SIZE_BUTTON (16)
+// for a mixed button's icon (xfce-dialogs.view.ts).
+function specIcons(spec: XfceMessageDialogSpec): {name: string; size: number}[] {
+	const list = spec.icon !== undefined ? [{name: spec.icon, size: 48}] : [];
+	for (const button of spec.buttons) if (button.type === 'mixed' && button.icon) list.push({name: button.icon, size: 16});
+	return list;
+}
 
 // gtk_dialog_run on xfce_message_dialog windows: the worker waits for the
 // view's response. Messages keep flowing while a dialog is up, as the
@@ -86,6 +109,41 @@ class DialogHost {
 	}
 }
 
+// The 'xfce-dialog' round trip for the shared xfce_message_dialog_new dialogs
+// (the Read the manual question with its check button, and the help error),
+// built in the view by xfce-dialogs.view.ts. Separate from DialogHost, which
+// carries the port's own MessageDialogSpec dialogs; the shared spec renders
+// the check button and the YES/NO buttons the help flow needs. The view
+// answers with 'xfce-dialog-toggled' per check toggle and one
+// 'xfce-dialog-response'.
+class XfceDialogBridge {
+	private next = 1;
+	private readonly pending = new Map<number, {resolve: (response: number) => void; toggled?: (active: boolean) => void}>();
+	constructor(private readonly proc: SettingsProcess) {}
+	async run(spec: XfceMessageDialogSpec, toggled?: (active: boolean) => void): Promise<number> {
+		const lookup = this.proc.services.icons;
+		const icons: Record<string, string> = {};
+		for (const {name, size} of specIcons(spec)) {
+			try { const icon = await lookup.lookup(name, size); if (icon?.url) icons[name + '@' + size] = icon.url; }
+			catch { /* the image stays empty */ }
+		}
+		const id = this.next++;
+		return new Promise(resolve => {
+			this.pending.set(id, {resolve, toggled});
+			this.proc.send('xfce-dialog', {id, spec, icons} as unknown as CloneValue);
+		});
+	}
+	toggled(id: number, active: boolean): void { this.pending.get(id)?.toggled?.(active); }
+	response(id: number, response: number): void {
+		const pending = this.pending.get(id);
+		this.pending.delete(id);
+		pending?.resolve(response);
+	}
+	dispose(): void {
+		for (const id of [...this.pending.keys()]) this.response(id, GTK_RESPONSE_DELETE_EVENT);
+	}
+}
+
 export class XfdesktopSettingsWorker {
 	readonly channel: XfconfChannel;
 	readonly bindings: SettingsBindings;
@@ -94,6 +152,8 @@ export class XfdesktopSettingsWorker {
 	private tree: SpecialIconRow[] = [];
 	private readonly iconTimer: IconSizeTimer = {value: 48};
 	private readonly dialogs: DialogHost;
+	private readonly xfceDialogs: XfceDialogBridge;
+	private readonly helpHost: HelpHost;
 	private window_size?: {width: number; height: number};
 	private orientation_connected = false;
 	private orientation?: number;
@@ -104,8 +164,45 @@ export class XfdesktopSettingsWorker {
 	constructor(private readonly proc: SettingsProcess) {
 		this.channel = proc.services.xfconf.channel('xfce4-desktop');
 		this.dialogs = new DialogHost(proc);
+		this.xfceDialogs = new XfceDialogBridge(proc);
+		this.helpHost = this.make_help_host();
 		this.bindings = new SettingsBindings(this.channel, (widget, property, value) => this.setting(widget, property, value),
 			message => proc.stderr(g_warning_text(proc.prgname, proc.pid, 'xfconf', message)));
+	}
+
+	// The HelpHost of xfce_dialog_show_help_with_version on the guest services:
+	// help.rc through fs, xfce-open through the launcher, and the question and
+	// error dialogs through the xfce-dialog bridge.
+	private make_help_host(): HelpHost {
+		const {fs, env, launcher} = this.proc.services;
+		const missing = (error: unknown) => /ENOENT|not found|no such file/i.test(String(error));
+		return {
+			env,
+			cwd: env.PWD,
+			// XfceRc reads a regular file only
+			async readFile(path) {
+				try {
+					const info = await fs.stat(path);
+					if (info.directory) return undefined;
+					return new TextDecoder().decode(await fs.readFile(path));
+				} catch (error) {
+					if (missing(error)) return undefined;
+					throw error;
+				}
+			},
+			writeFileAtomic: (path, text) => fs.writeFileAtomic(path, new TextEncoder().encode(text)),
+			mkdir: path => fs.mkdir(path, true),
+			log: (level, domain, text) => this.proc.stderr(g_log_text(this.proc.prgname, this.proc.pid, level, domain, text)),
+			// g_file_test (G_FILE_TEST_IS_EXECUTABLE) && !G_FILE_TEST_IS_DIR
+			async isExecutable(path) {
+				try { const info = await fs.stat(path); return !info.directory && info.executable === true; }
+				catch { return false; }
+			},
+			async spawn(argv, childEnv) { await launcher.spawn(argv, {env: childEnv}); },
+			showUri: uri => launcher.openUri(uri),
+			question: (spec, toggled) => this.xfceDialogs.run(spec, toggled),
+			message: spec => this.xfceDialogs.run(spec),
+		};
 	}
 
 	private send(type: string, payload?: unknown): void {
@@ -168,7 +265,7 @@ export class XfdesktopSettingsWorker {
 		return this.dialogs.run({parent: false, title: 'Desktop Settings', icon: 'dialog-error', primary: 'Unable to contact settings server', secondary: message,
 			buttons: [{stock_id: 'application-exit', label: 'Quit', response: GTK_RESPONSE_ACCEPT}]});
 	}
-	dispose_dialogs(): void { this.dialogs.dispose(); }
+	dispose_dialogs(): void { this.dialogs.dispose(); this.xfceDialogs.dispose(); }
 
 	// main.c 148-158: xfdesktop_keyboard_shortcuts_init, main's own
 	// accel_map_changed handler, then xfdesktop_debug_set.
@@ -186,9 +283,14 @@ export class XfdesktopSettingsWorker {
 	async init(): Promise<void> {
 		const {services} = this.proc;
 		const icons: Record<string, string> = {};
-		for (const name of ['edit-clear', 'edit-undo', 'help-browser', 'window-close-symbolic', 'info']) {
+		// The editor row buttons and infobar at GTK_ICON_SIZE_BUTTON (16);
+		// dialog-warning is the conflict warning's GTK_ICON_SIZE_DIALOG (48)
+		// image (xfce_dialog_show_warning). Keyed by name; the view's
+		// iconSource ignores the size.
+		const iconSpecs: [string, number][] = [['edit-clear', 16], ['edit-undo', 16], ['help-browser', 16], ['window-close-symbolic', 16], ['info', 16], ['dialog-warning', 48]];
+		for (const [name, size] of iconSpecs) {
 			try {
-				const icon = await services.icons.lookup(name, 16);
+				const icon = await services.icons.lookup(name, size);
 				if (icon) icons[name] = icon.url;
 			} catch { /* missing theme icon: the image stays empty */ }
 		}
@@ -225,7 +327,13 @@ export class XfdesktopSettingsWorker {
 	// xfdesktop_settings_response
 	async xfdesktop_settings_response_handler(response_id: number): Promise<void> {
 		if (response_id === GTK_RESPONSE_HELP) {
-			await xfce_dialog_show_help_with_version_pending_s2(this.proc.services);
+			// xfce_dialog_show_help_with_version (dialog, "xfdesktop", "start",
+			// NULL, VERSION_SHORT). The C returns at once and handles the answer
+			// from the main loop, so this does not block the message queue. The
+			// program never calls g_set_application_name, so the application
+			// name is the prgname and the question uses the generic primary text.
+			void showHelpWithVersion(this.helpHost, {component: 'xfdesktop', page: 'start', version: VERSION_SHORT,
+				applicationName: this.proc.prgname, prgname: this.proc.prgname, parent: true}).catch(error => this.internal_error(error));
 			return;
 		}
 		if (this.window_size) await xfdesktop_settings_response(this.channel, {...this.window_size, ...this.window_state()});
@@ -239,7 +347,9 @@ export class XfdesktopSettingsWorker {
 	// nested main loop.
 	receive(message: ProgramMessage): void {
 		if (this.dead) return;
-		if (message.type === 'dialog-response' || message.type === 'configure') {
+		// Dialog answers and toggles bypass the queue so they arrive while a
+		// dialog's run awaits them, as gtk_dialog_run's nested main loop does.
+		if (message.type === 'dialog-response' || message.type === 'configure' || message.type === 'xfce-dialog-toggled' || message.type === 'xfce-dialog-response') {
 			void this.dispatch(message).catch(error => this.internal_error(error));
 			return;
 		}
@@ -252,6 +362,23 @@ export class XfdesktopSettingsWorker {
 			case 'dialog-response': {
 				const {id, response} = message.payload as {id: number; response: number};
 				this.dialogs.response(id, response);
+				break;
+			}
+			case 'xfce-dialog-toggled': {
+				const {id, active} = message.payload as {id: number; active: boolean};
+				this.xfceDialogs.toggled(id, active);
+				break;
+			}
+			case 'xfce-dialog-response': {
+				const {id, response} = message.payload as {id: number; response: number};
+				this.xfceDialogs.response(id, response);
+				break;
+			}
+			// libxfce4kbd-private g_warning from the view's capture dialog
+			// (xfce_shortcut_dialog_run "Could not grab the keyboard.").
+			case 'warn': {
+				const {domain, message: text} = message.payload as {domain: string; message: string};
+				this.proc.stderr(g_warning_text(this.proc.prgname, this.proc.pid, domain, text));
 				break;
 			}
 			case 'configure': {
@@ -298,6 +425,7 @@ export class XfdesktopSettingsWorker {
 		if (this.dead) return;
 		this.dead = true;
 		this.dialogs.dispose();
+		this.xfceDialogs.dispose();
 		if (this.iconTimer.timer !== undefined) clearTimeout(this.iconTimer.timer);
 		await this.queue;
 		await this.orientation_queue;
@@ -305,11 +433,4 @@ export class XfdesktopSettingsWorker {
 		await this.background?.xfdesktop_background_settings_destroy();
 		this.bindings.dispose();
 	}
-}
-
-// Placeholder for S2's showHelpWithVersion (xfce_dialog_show_help_with_version
-// (dialog, "xfdesktop", "start", NULL, VERSION_SHORT)): keeps the earlier
-// launch of the guest help program until S2's dialog flow replaces it.
-export async function xfce_dialog_show_help_with_version_pending_s2(services: PlatformServices): Promise<void> {
-	await services.launcher.spawn(['xfce4-help', 'xfdesktop', 'start']);
 }

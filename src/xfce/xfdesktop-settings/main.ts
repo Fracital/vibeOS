@@ -3,8 +3,8 @@
 // 2011 Jannis Pohlmann. SPDX-License-Identifier: GPL-2.0-or-later.
 // One xfdesktop-settings process: the kernel allocated its PID, the window
 // is that process's view, and main () returns its exit status. The help
-// response goes to xfce_dialog_show_help_with_version_pending_s2 until S2's
-// showHelpWithVersion lands.
+// response runs xfce_dialog_show_help_with_version through the shared
+// libxfce4ui dialogs (worker.ts helpHost).
 import type { NativeCliResult, NativeCliViewHost, NativeViewOptions, XfconfChannel } from '../../vgtk/platform';
 import type { ProgramMessage } from '../../vgtk';
 import type { GtkProgramPlan } from './cli';

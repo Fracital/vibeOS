@@ -10,6 +10,8 @@ import type { SpecialIconRow } from './xfdesktop-file-icon-settings';
 import type { MessageDialogSpec } from './worker';
 import { ShortcutsEditorView,type EditorSection } from './xfce-shortcuts-editor.view';
 import { xfce_message_dialog_new } from './xfce-dialogs.view';
+import { xfceMessageDialogNew, runXfceMessageDialog } from '../libxfce4ui/xfce-dialogs.view';
+import type { XfceMessageDialogSpec } from '../libxfce4ui/xfce-dialogs';
 
 const visible={visible:true};
 const margins=(n:number)=>({'margin-top':n,'margin-bottom':n,'margin-start':n,'margin-end':n});
@@ -107,6 +109,26 @@ export function createView(ctx:ViewContext):ViewProgram{
 			ctx.send('dialog-response',{id:spec.id,response});
 		});
 		dialogs.set(spec.id,{dialog,release});
+	};
+	// The shared xfce_message_dialog_new dialogs the worker sends through the
+	// xfce-dialog bridge (the Read the manual question and the help error).
+	// xfceMessageDialogNew renders the "Always go directly" check; each toggle
+	// and the final response go back to the worker.
+	const xfceDialogs=new Set<GtkDialog>();
+	const mountXfce=(dialog:GtkDialog):(()=>void)=>{
+		if(ctx.mountTransient)return ctx.mountTransient(dialog);
+		root.setVisible(false);
+		Object.assign(dialog.element.style,{width:'100%',height:'100%',boxSizing:'border-box'});
+		ctx.root.append(dialog.element);dialog.showAll();
+		let done=false;
+		return ()=>{if(done)return;done=true;dialog.element.remove();root.setVisible(true);};
+	};
+	const showXfceDialog=(req:{id:number;spec:XfceMessageDialogSpec;icons:Record<string,string>})=>{
+		const iconSource=(name:string,size:number)=>req.icons[name+'@'+size];
+		const {dialog}=xfceMessageDialogNew(req.spec,{iconSource,toggled:active=>ctx.send('xfce-dialog-toggled',{id:req.id,active})});
+		xfceDialogs.add(dialog);
+		void runXfceMessageDialog(dialog,w=>{const release=mountXfce(w);w.connect('destroy',()=>{xfceDialogs.delete(w);release();});})
+			.then(response=>ctx.send('xfce-dialog-response',{id:req.id,response}));
 	};
 	// Background page, in appearance-frame Glade order.
 	const background=page(6);
@@ -220,7 +242,7 @@ export function createView(ctx:ViewContext):ViewProgram{
 	// GtkDialog's Escape binding and XfceTitledDialog's Ctrl+w and Ctrl+W
 	// run "close", which sends the dialog a delete event.
 	const keydown=(event:KeyboardEvent)=>{
-		if(event.defaultPrevented||dialogs.size||chooser)return;
+		if(event.defaultPrevented||dialogs.size||xfceDialogs.size||chooser)return;
 		const escape=event.key==='Escape'&&!event.ctrlKey&&!event.altKey&&!event.shiftKey&&!event.metaKey;
 		const ctrlW=(event.key==='w'||event.key==='W')&&event.ctrlKey&&!event.altKey&&!event.metaKey;
 		if(escape||ctrlW){event.preventDefault();ctx.requestClose();}
@@ -272,12 +294,14 @@ export function createView(ctx:ViewContext):ViewProgram{
 					case 'shortcut-result':{const {path,conflict,rejected}=message.payload as {path:string;conflict?:string;rejected?:boolean};shortcuts.result(path,conflict,rejected===true);break;}
 					case 'shortcut-label':{const {path,accelerator}=message.payload as {path:string;accelerator:string};shortcuts.setLabel(path,accelerator);break;}
 					case 'message-dialog':showDialog(message.payload as unknown as MessageDialogSpec);break;
+					case 'xfce-dialog':showXfceDialog(message.payload as unknown as {id:number;spec:XfceMessageDialogSpec;icons:Record<string,string>});break;
 				}
 			}finally{applying=false;}
 		},
 		dispose(){
 			observer.disconnect();ctx.root.removeEventListener('keydown',keydown);
 			for(const {dialog,release} of dialogs.values()){release();dialog.destroy();}dialogs.clear();
+			for(const dialog of xfceDialogs)dialog.destroy();xfceDialogs.clear();
 			releaseChooser?.();chooser?.destroy();shortcuts.dispose();root.destroy();
 		},
 	};

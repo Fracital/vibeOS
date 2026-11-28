@@ -175,3 +175,55 @@ test('-e prints XF_DEBUG lines to stdout', async () => {
 	await worker.keyboard_shortcuts_init();
 	assert.deepEqual(out, ['DBG[../src/xfdesktop-37729c47/common/xfdesktop-common.c:421] xfdesktop_debug_set(): debugging enabled\n']);
 });
+
+// XS-HELP-01..05: the Help response runs xfce_dialog_show_help_with_version
+// (dialog, "xfdesktop", "start", NULL, "4.21") through the shared libxfce4ui
+// flow: help.rc on the guest fs, the Read the manual question with the
+// "Always go directly" check, and xfce-open --launch WebBrowser '<uri>'.
+test('help: reads help.rc, asks with the check, writes it, and launches xfce-open', async () => {
+	const uri = 'https://docs.xfce.org/help.php?version=4.21&locale=en_US&component=xfdesktop&page=start';
+	const files = new Map();
+	const spawned = [];
+	const fs = {
+		async stat(p) {
+			if (p === '/usr/bin/xfce-open') return {directory: false, executable: true};
+			if (!files.has(p)) throw Error('ENOENT: ' + p);
+			return {directory: false, executable: false};
+		},
+		async readFile(p) { if (!files.has(p)) throw Error('ENOENT'); return new TextEncoder().encode(files.get(p)); },
+		async writeFileAtomic(p, bytes) { files.set(p, new TextDecoder().decode(bytes)); },
+		async mkdir() {}, async readDir() { return []; }, async writeFile() {}, watch() { return () => {}; },
+	};
+	const launcher = {async spawn(argv) { spawned.push(argv); return 7; }, async openUri() { throw Error('xfce-open should be used'); }};
+	const env = {HOME: '/home/user', PATH: '/usr/bin', LANG: 'en_US.UTF-8'};
+	const {proc, sent} = process(services(channelFixture().channel, {fs, launcher, env}));
+	const worker = new XfdesktopSettingsWorker(proc);
+	await worker.xfconf_init();
+	const rcPath = '/home/user/.config/xfce4/help.rc';
+
+	// auto-online=true: xfce_dialog_show_help_uri launches xfce-open, no question.
+	files.set(rcPath, 'auto-online=true\n');
+	await worker.xfdesktop_settings_response_handler(-11);
+	while (spawned.length === 0) await tick();
+	assert.deepEqual(spawned, [['/usr/bin/xfce-open', '--launch', 'WebBrowser', uri]]);
+	assert.equal(sent.filter(m => m.type === 'xfce-dialog').length, 0);
+
+	// Unset: the shared question is asked; toggling the check writes help.rc
+	// and Read Online (GTK_RESPONSE_YES = -8) launches the browser.
+	files.delete(rcPath);
+	spawned.length = 0;
+	sent.length = 0;
+	void worker.xfdesktop_settings_response_handler(-11);
+	while (sent.filter(m => m.type === 'xfce-dialog').length === 0) await tick();
+	const req = sent.find(m => m.type === 'xfce-dialog').payload;
+	assert.equal(req.spec.title, 'Read the manual');
+	assert.equal(req.spec.primary, 'Do you want to read the manual online?');
+	assert.equal(req.spec.check.label, '_Always go directly to the online documentation');
+	assert.deepEqual(req.spec.buttons.map(b => [b.label, b.response]), [['_Cancel', -9], ['_Read Online', -8]]);
+	assert.equal(req.icons['dialog-question@48'], 'icon:dialog-question@48');
+	worker.receive({type: 'xfce-dialog-toggled', payload: {id: req.id, active: true}});
+	worker.receive({type: 'xfce-dialog-response', payload: {id: req.id, response: -8}});
+	while (spawned.length === 0) await tick();
+	assert.match(files.get(rcPath), /auto-online=true/);
+	assert.deepEqual(spawned, [['/usr/bin/xfce-open', '--launch', 'WebBrowser', uri]]);
+});
