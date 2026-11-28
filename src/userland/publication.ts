@@ -3,6 +3,9 @@
 import type {FSBackend, ProcessManager} from '@nightnetwork/dusk';
 import type {GuestVfs, IpcTable} from '../dom/guestVfs';
 import type {CommandFile} from './registry';
+// guestFs.ts GUEST_UID and GUEST_GID; a value import of it would pull the
+// guest filesystem into the userland chunk.
+const GUEST_UID = 1000, GUEST_GID = 1000;
 
 export function nativeCoreutilsEnabled(search: string): boolean {
  const params = new URLSearchParams(search);
@@ -58,14 +61,20 @@ export async function publishUserlandFiles(
   entries.push({file,name:match[1],source});
  }
  if (!entries.length) return new Set();
+ // The directories get the owner just-bash gives them when it creates
+ // them itself (initCommonDirectories, run as the guest user): each dsh
+ // writes a stub /usr/bin/NAME for its own commands (tar, history, time,
+ // sha1sum), and which and command lookup find those commands only
+ // through the stubs. A root-owned /usr/bin made the writes fail and hid
+ // them. The launchers themselves stay root-owned and read only.
  for (const dir of ['/usr','/usr/bin']) {
   if (await missing(vfs,dir)) {
    await fs.mkdir(dir,{recursive:false});
-   await vfs.chown(dir,0,0);
+   await vfs.chown(dir,GUEST_UID,GUEST_GID);
    await vfs.chmod(dir,0o755);
   } else {
    const stat = await vfs.lstat(dir);
-   if (!stat.isDirectory || stat.isSymlink || stat.uid !== 0 || (stat.mode & 0o022))
+   if (!stat.isDirectory || stat.isSymlink || (stat.uid !== 0 && stat.uid !== GUEST_UID) || (stat.mode & 0o022))
     throw Error('Unsafe userland launcher directory: '+dir);
   }
  }
