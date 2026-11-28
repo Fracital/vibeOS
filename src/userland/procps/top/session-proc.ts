@@ -84,11 +84,16 @@ export async function session_summary(reader: ProcReader, rows: ReadonlyMap<numb
 		load=[values[0],values[1],values[2]];
 	}
 	let mem:MemSample|null=null;
-	const keys=['MemTotal','MemFree','MemAvailable','Cached','SReclaimable','Buffers','SwapTotal','SwapFree'];
+	// The totals must be measured. The page cache rows are optional:
+	// library/meminfo.c zeroes its struct, so a field the kernel does not
+	// report reads 0, and the guest kernel has no page cache (it writes
+	// Buffers and Cached as 0 rows and reports them unavailable).
+	const keys=['MemTotal','MemFree','MemAvailable','SwapTotal','SwapFree'];
 	if(await fields('/proc/meminfo',keys)) {
 		const m=parse_meminfo(decode.decode(await reader.read('/proc/meminfo')));
 		const get=(key:string)=>{const v=m.get(key);if(v===undefined)throw new ProcUnavailable('/proc/meminfo',key);return v;};
-		mem={total:get('MemTotal'),free:get('MemFree'),available:get('MemAvailable'),cached:get('Cached')+get('SReclaimable'),buffers:get('Buffers'),swapTotal:get('SwapTotal'),swapFree:get('SwapFree')};
+		const optional=async(key:string)=>await reader.available('/proc/meminfo',key)?m.get(key)??0n:0n;
+		mem={total:get('MemTotal'),free:get('MemFree'),available:get('MemAvailable'),cached:await optional('Cached')+await optional('SReclaimable'),buffers:await optional('Buffers'),swapTotal:get('SwapTotal'),swapFree:get('SwapFree')};
 	}
 	let cpu:CpuSample|null=null;
 	const cpus:CpuSample[]=[];

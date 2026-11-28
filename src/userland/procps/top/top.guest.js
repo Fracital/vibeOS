@@ -4805,9 +4805,6 @@
 			"MemTotal",
 			"MemFree",
 			"MemAvailable",
-			"Cached",
-			"SReclaimable",
-			"Buffers",
 			"SwapTotal",
 			"SwapFree"
 		])) {
@@ -4817,12 +4814,13 @@
 				if (v === void 0) throw new ProcUnavailable("/proc/meminfo", key);
 				return v;
 			};
+			const optional = async (key) => await reader.available("/proc/meminfo", key) ? m.get(key) ?? 0n : 0n;
 			mem = {
 				total: get("MemTotal"),
 				free: get("MemFree"),
 				available: get("MemAvailable"),
-				cached: get("Cached") + get("SReclaimable"),
-				buffers: get("Buffers"),
+				cached: await optional("Cached") + await optional("SReclaimable"),
+				buffers: await optional("Buffers"),
 				swapTotal: get("SwapTotal"),
 				swapFree: get("SwapFree")
 			};
