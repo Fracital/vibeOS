@@ -3,11 +3,15 @@
 import { GtkBox, GtkCheckButton, GtkComboBoxText, GtkDialog, GtkFrame, GtkLabel, GtkSpinButton, GtkEntry, GtkSwitch, GtkNotebook, GtkRadioButton, GtkFileChooserButton, type GtkWidget } from '../../vgtk/index.ts';
 import type { ConfiguredPlugin } from './panel-application.ts';
 import { propertySpec, type PropertyValue } from './plugin-properties.ts';
+import { GtkRevealer, GtkButton } from '../../vgtk/index.ts';
+import { ActionsItemsView } from './plugins/actions/actions.view.ts';
+import { actionsPluginDefaultArray } from './plugins/actions/actions-entries.ts';
 
 export const pluginTitles: Record<string, string> = {
 	applicationsmenu: 'Applications Menu', tasklist: 'Window Buttons', separator: 'Separator',
 	pager: 'Workspace Switcher', systray: 'Status Tray Items', clock: 'Clock',
 	actions: 'Action Buttons', showdesktop: 'Show Desktop', launcher: 'Launcher', directorymenu: 'Directory Menu',
+	windowmenu: 'Window Menu', whiskermenu: 'Whisker Menu',
 };
 
 export class PluginPropertiesView extends GtkDialog {
@@ -18,6 +22,14 @@ export class PluginPropertiesView extends GtkDialog {
 	private readonly dependencies: (()=>void)[]=[];
 	private readonly modeControls: {widget:GtkWidget;modes:number[]}[]=[];
 	private values = new Map<string,PropertyValue>();
+	private editMenuButton?: GtkButton;
+	private editMenu?: ()=>void;
+	// the worker's g_find_program_in_path (menu_editor) result and its spawn
+	setMenuEditor(found:boolean,edit:()=>void):void{
+		this.editMenu=edit;
+		this.editMenuButton?.setProperty('no-show-all',!found);
+		this.editMenuButton?.setVisible(found);
+	}
 	constructor(readonly plugin: ConfiguredPlugin, private readonly changed: (key: string, value: PropertyValue) => void, help: () => void, private readonly chooseFile?:(key:string,initial:string,folder:boolean)=>void) {
 		super({title: pluginTitles[plugin.name ?? ''] ?? plugin.name, resizable: false, visible: true});
 		this.boundProperties = plugin.properties;
@@ -38,10 +50,17 @@ export class PluginPropertiesView extends GtkDialog {
 			const appearance=new GtkComboBoxText({visible:true,active:0,sensitive:false});
 			appearance.appendText('Buttons');appearance.appendText('Miniature View');this.row(box,'Appearance:',appearance);
 			this.spin(box,'Number of rows:','rows',1,10);
-			this.toggle(box,'Show workspace numbers','numbering');
+			this.toggle(box,'Show workspace number','numbering');
 			this.toggle(box,'Switch workspaces using the mouse wheel','workspace-scrolling');
 			const wrap=this.toggle(box,'Wrap around workspaces','wrap-workspaces');
 			this.dependencies.push(()=>wrap.setSensitive(this.values.get('workspace-scrolling')!==false));
+		} else if(plugin.name==='windowmenu'){
+			// windowmenu-dialog.glade; off X11 the workspace-names check and
+			// the Filtering frame (all-workspaces) are hidden (windowmenu.c:655)
+			const box=this.frame('Appearance');
+			this.combo(box,'Button layout:','style',['Icon','Arrow','Text']);
+			this.check(box,'Show workspace actions','workspace-actions');
+			this.check(box,'Enable urgency notification','urgentcy-notification');
 		} else if(plugin.name==='tasklist'){
 			const appearance=this.frame('Appearance');
 			this.check(appearance,'Show button labels','show-labels');
@@ -53,9 +72,17 @@ export class PluginPropertiesView extends GtkDialog {
 			this.combo(behavior,'Middle click action:','middle-click',['Nothing','Close Window','Minimize Window','New Instance']);
 			this.check(behavior,'Group windows by application','grouping');
 			this.check(behavior,'Switch windows using the mouse wheel','window-scrolling');
+			// include-all-workspaces, switch-workspace-on-unminimize and
+			// show-wireframes are hidden off X11 (tasklist.c:271)
 			const filtering=this.frame('Filtering');
+			// xfce_tasklist_populate_output_list: the per-monitor rows need
+			// tasklist->n_monitors > 1, and the vibeOS display has one monitor
+			const monitors=new GtkComboBoxText({visible:true});
+			monitors.append('all','all monitors');monitors.append('panel-monitor','panel\'s monitor');
+			this.row(filtering,'Show windows from:',monitors);
+			this.bindings.set('monitors-to-include',{set:value=>monitors.setProperty('active',value==='panel-monitor'?1:0)});
+			monitors.connect('changed',()=>this.change('monitors-to-include',monitors.getProperty<number>('active')===1?'panel-monitor':'all'));
 			this.check(filtering,'Show only minimized windows','show-only-minimized');
-			// The monitor combo needs the guest monitor list and exact monitor IDs.
 		} else if(plugin.name==='directorymenu'){
 			const appearance=this.frame('Appearance');
 			this.file(appearance,'Base Directory:','base-directory',true);
@@ -79,30 +106,46 @@ export class PluginPropertiesView extends GtkDialog {
 			this.check(appearance,'Show button on one line','small');
 			this.check(appearance,'Show generic application names','show-generic-names');
 			this.check(appearance,'Show icons in menu','show-menu-icons');
-			this.check(appearance,'Show application descriptions','show-tooltips');
+			this.check(appearance,'Show application description in tooltip','show-tooltips');
 			const menu=this.frame('Menu File');
 			const def=new GtkRadioButton({label:'Use the default menu',visible:true});
 			const custom=new GtkRadioButton({label:'Use custom menu file:',group:def,visible:true});
-			menu.add(def);menu.add(custom);
+			// applications_menu_plugin_configure_plugin: "edit-menu-button" shows
+			// only when menu-editor is in PATH, sensitive with the default menu
+			const defaultRow=new GtkBox({orientation:'horizontal',spacing:12,visible:true});
+			defaultRow.packStart(def,true,true);
+			this.editMenuButton=new GtkButton({label:'Edit Menu',visible:false,'no-show-all':true});
+			defaultRow.packEnd(this.editMenuButton,false,false);
+			this.editMenuButton.connect('clicked',()=>this.editMenu?.());
+			this.dependencies.push(()=>this.editMenuButton?.setSensitive(this.values.get('custom-menu')!==true));
+			menu.add(defaultRow);menu.add(custom);
 			this.bindings.set('custom-menu',{set:v=>custom.setActive(Boolean(v))});
 			custom.connect('toggled',()=>this.change('custom-menu',custom.getActive()));
 			const file=this.file(menu,'Menu File:','custom-menu-file',false);
 			this.dependencies.push(()=>file.setSensitive(this.values.get('custom-menu')===true));
-		} else if(plugin.name==='launcher'){
-			const book=new GtkNotebook({visible:true});
-			const advanced=new GtkBox({orientation:'vertical',spacing:6,visible:true});
-			book.appendPage(advanced,'Advanced');this.getContentArea().add(book);
-			this.check(advanced,'Disable tooltips','disable-tooltips');
-			this.check(advanced,'Show label instead of icon','show-label');
-			this.check(advanced,'Show last used item in panel','move-first');
-			this.combo(advanced,'Arrow button position:','arrow-position',['Default','North','West','East','South','Inside Button']);
 		} else if(plugin.name==='actions'){
 			const general=this.frame('General');
 			this.combo(general,'Appearance:','appearance',['Action Buttons','Session Menu']);
-			this.combo(general,'Title:','button-title',['Full Name','Username','User ID','Custom']);
-			const custom=this.entry(general,'Custom title:','custom-title');
-			this.dependencies.push(()=>custom.setSensitive(this.values.get('button-title')===3));
-			this.check(this.frame('Actions'),'Show confirmation dialog','ask-confirmation');
+			// actions_plugin_configure_plugin: revealer-title follows appearance,
+			// the custom title row is sensitive for BUTTON_TITLE_TYPE_CUSTOM only
+			const revealer=new GtkRevealer({visible:true,'reveal-child':true});
+			const titles=new GtkBox({orientation:'vertical',spacing:6,visible:true});
+			revealer.add(titles);general.packStart(revealer,false,true);
+			this.combo(titles,'Title:','button-title',['Full Name','Username','User ID','Custom']);
+			const customRow=new GtkBox({orientation:'vertical',visible:true});titles.packStart(customRow,false,true);
+			this.entry(customRow,'Custom title:','custom-title');
+			const actionsBox=this.frame('Actions');
+			const items=new ActionsItemsView(rows=>this.changed('items',JSON.stringify(rows.map(row=>({visible:row.visible,name:row.name})))));
+			actionsBox.packStart(items,true,true);
+			let shownItems='';
+			this.dependencies.push(()=>{
+				revealer.setRevealChild(this.values.get('appearance')!==0);
+				customRow.setSensitive(this.values.get('button-title')===3);
+				const configured=Array.isArray(this.boundProperties.items)?this.boundProperties.items.filter((v):v is string=>typeof v==='string'):actionsPluginDefaultArray();
+				const key=JSON.stringify(configured);
+				if(key!==shownItems){shownItems=key;items.setItems(configured);}
+			});
+			this.check(actionsBox,'Show confirmation dialog','ask-confirmation');
 		} else if(plugin.name==='systray'){
 			const icons=this.frame('Icons');
 			const size=this.spin(icons,'Fixed icon size (pixels):','icon-size',0,64);
@@ -117,36 +160,8 @@ export class PluginPropertiesView extends GtkDialog {
 			const features=this.frame('Features');
 			this.check(features,'Menu is primary action','menu-is-primary');
 			this.check(features,'Request symbolic icons','symbolic-icons');
-		} else if(plugin.name==='clock'){
-			const settings=this.frame('Time Settings');
-			this.entry(settings,'Timezone:','timezone');
-			this.entry(settings,'Time configuration tool:','time-config-tool');
-			const calendar=this.frame('Calendar');
-			this.entry(calendar,'Command:','command');
-			this.check(calendar,'Show week numbers','show-week-numbers');
-			const appearance=this.frame('Appearance');
-			this.entry(appearance,'Tooltip format:','tooltip-format');
-			this.combo(appearance,'Layout:','mode',['Analog','Binary','Digital','Fuzzy','LCD']);
-			const options=this.frame('Clock Options');
-			const analog=new GtkBox({orientation:'vertical',spacing:6,visible:true});options.add(analog);
-			this.check(analog,'Display seconds','show-seconds');this.modeControls.push({widget:analog,modes:[0,1,4]});
-			const military=new GtkBox({orientation:'vertical',spacing:6,visible:true});options.add(military);
-			this.check(military,'24-hour clock','show-military');this.modeControls.push({widget:military,modes:[0,4]});
-			const binary=new GtkBox({orientation:'vertical',spacing:6,visible:true});options.add(binary);
-			this.combo(binary,'Binary mode:','binary-mode',['Decimal','Sexagesimal','Binary time']);
-			this.check(binary,'Show grid','show-grid');this.modeControls.push({widget:binary,modes:[1]});
-			const inactive=new GtkBox({orientation:'vertical',spacing:6,visible:true});options.add(inactive);
-			this.check(inactive,'Show inactive segments','show-inactive');this.modeControls.push({widget:inactive,modes:[1,4]});
-			const lcd=new GtkBox({orientation:'vertical',spacing:6,visible:true});options.add(lcd);
-			this.check(lcd,'Show AM/PM','show-meridiem');this.check(lcd,'Flash time separators','flash-separators');this.modeControls.push({widget:lcd,modes:[4]});
-			const fuzzy=new GtkBox({orientation:'vertical',spacing:6,visible:true});options.add(fuzzy);
-			this.spin(fuzzy,'Fuzziness:','fuzziness',0,3);this.modeControls.push({widget:fuzzy,modes:[3]});
-			const digital=new GtkBox({orientation:'vertical',spacing:6,visible:true});options.add(digital);
-			this.combo(digital,'Layout:','digital-layout',['Date, then time','Time, then date','Date Only','Time Only']);
-			this.entry(digital,'Date font:','digital-date-font');this.entry(digital,'Date format:','digital-date-format');
-			this.entry(digital,'Time font:','digital-time-font');this.entry(digital,'Time format:','digital-time-format');
-			this.modeControls.push({widget:digital,modes:[2]});
 		}
+		// the launcher and clock dialogs are launcher-dialog.view.ts and clock-dialog.view.ts
 		this.updateProperties(plugin.properties);
 		this.addButton('Help', -11);
 		this.addButton('Close', -7);
@@ -226,8 +241,7 @@ export class PluginPropertiesView extends GtkDialog {
 			this.boundProperties=properties;
 			for(const [key,binding] of this.bindings) {
 				const spec=propertySpec(this.plugin.name ?? '',key);
-				let value=properties[key] ?? spec?.initial;
-				if(this.plugin.name==='clock' && properties[key]===undefined && Number(properties.mode)===4 && key==='show-military') value=true;
+				const value=properties[key] ?? spec?.initial;
 				if(typeof value==='boolean'||typeof value==='number'||typeof value==='string') {this.values.set(key,value);binding.set(value);}
 			}
 			this.updateDependencies();

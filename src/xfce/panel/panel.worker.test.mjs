@@ -14,6 +14,10 @@ function servicesFor(config) {
 		services: {
 			xfconf: { channel: () => ({
 				getProperties: async () => config,
+				// panel_application_init reads /configver before the first load
+				getProperty: async (path, fallback) => path === '/configver' ? 2 : path in config ? config[path] : fallback,
+				hasProperty: async path => path in config,
+				resetProperty: async (...args) => writes.push(['reset', ...args]),
 				connect: () => 1, disconnect: () => {},
 				setProperty: async (...args) => writes.push(args),
 			}) },
@@ -26,6 +30,7 @@ function servicesFor(config) {
 			},
 			launcher: { launch: async (entry) => launches.push(entry.id) },
 			display: { monitors: () => [{ primary: true, scale: 2 }] },
+			env: { PATH: '/usr/bin:/bin', HOME: '/home/user' },
 			windows: {
 				getShowingDesktop: () => showing,
                 list: () => [],
@@ -51,7 +56,7 @@ test('worker reads actual xfconf shape, prepares cached menu and forwards WM and
 	});
 	const worker = await createWorker(context);
 	const snapshot = messages[0].payload;
-	assert.equal(snapshot.data[1].nodes[0].label, 'Generic');
+	assert.equal(snapshot.data[1].state.nodes[0].label, 'Generic');
 	assert.equal(snapshot.data[3].active, false);
 	await worker.receive({ type: 'plugin-event', payload: { id: 1, event: 'activate', value: 'one.desktop' } });
 	assert.deepEqual(launches, ['one.desktop']);
@@ -90,10 +95,10 @@ test('plugin property changes preserve xfconf types and reject unknown keys and 
 	worker.dispose();
 });
 
-test('watcher starts and stops when tray is inserted and removed without restarting panel', async () => {
+test('tray inserted and removed without restarting panel; no watcher without HAVE_DBUSMENU', async () => {
 	const config={'/panels':[1],'/panels/panel-1/plugin-ids':[1],'/plugins/plugin-1':'separator'};
 	const {context,messages}=servicesFor(config);
-	let onConfig,subscribed=false;
+	let onConfig;
 	const names=[];
 	const exports=new Map();
 	const channel=context.services.xfconf.channel();
@@ -101,18 +106,18 @@ test('watcher starts and stops when tray is inserted and removed without restart
 	context.services.xfconf.channel=()=>channel;
 	context.services.bus={
 		exportObject:(_path,name,handlers)=>{exports.set(name,handlers);return()=>exports.delete(name);},
-		subscribe:()=>()=>{},emitSignal:()=>{},
+		subscribe:()=>()=>{},emitSignal:()=>{},call:async()=>{throw Object.assign(Error('no owner'),{name:'org.freedesktop.DBus.Error.NameHasNoOwner'});},
 		requestName:async name=>names.push(name),releaseName:async name=>names.push('-'+name),
 	};
-	context.services.statusIcons={list:()=>[],subscribe(){subscribed=true;return()=>{subscribed=false;};}};
 	const worker=await createWorker(context);
-	assert.deepEqual(names,[]);assert.equal(subscribed,false);
-	config['/panels/panel-1/plugin-ids']=[1,2];config['/plugins/plugin-2']='systray';onConfig();
-	await new Promise(resolve=>setTimeout(resolve,0));
-	assert.equal(messages.at(-1).payload.data[2].name,'systray');assert.equal(subscribed,true);
+	config['/panels/panel-1/plugin-ids']=[1,2];config['/plugins/plugin-2']='systray';config['/plugins/plugin-2/known-items']=['nm-applet'];onConfig();
+	await new Promise(resolve=>setTimeout(resolve,10));
+	const tray=messages.filter(m=>m.type==='snapshot').at(-1).payload.data[2];
+	assert.equal(tray.name,'systray');assert.equal(tray.state.haveDbusmenu,false);assert.deepEqual(tray.state.known,['nm-applet']);
+	// the wasm build (-Ddbusmenu=disabled) never owns org.kde.StatusNotifierWatcher
+	assert.deepEqual(names,[]);assert.equal(exports.size,0);
 	config['/panels/panel-1/plugin-ids']=[1];onConfig();
-	await new Promise(resolve=>setTimeout(resolve,0));
-	assert.equal(subscribed,false);assert.equal(exports.size,0);
-	assert.deepEqual(names,['org.kde.StatusNotifierWatcher','-org.kde.StatusNotifierWatcher']);
+	await new Promise(resolve=>setTimeout(resolve,10));
+	assert.equal(messages.filter(m=>m.type==='snapshot').at(-1).payload.data[2],undefined);
 	await worker.dispose();
 });

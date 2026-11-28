@@ -41,11 +41,14 @@ test('show desktop uses actual WM global state and tooltip', async () => {
 	model.dispose();
 });
 
-test('default plugin registry rejects optional external plugins', () => {
+test('default plugin registry keeps optional plugins out of the default layout', () => {
 	assert.equal(defaultPluginNames.length, 10);
 	assert.equal(new Set(defaultPluginNames).size, 10);
 	assert.equal(isDefaultPlugin('whiskermenu'), false);
 	assert.equal(isDefaultPlugin('docklike'), false);
 	assert.equal(isDefaultPlugin(null), false);
-	assert.equal(implementedPluginNames.every(isDefaultPlugin), true);
+	// windowmenu and whiskermenu are implemented but are not on the default panel
+	const optional = new Set(['windowmenu', 'whiskermenu']);
+	assert.equal(implementedPluginNames.filter(name => !optional.has(name)).every(isDefaultPlugin), true);
+	assert.equal(defaultPluginNames.every(name => implementedPluginNames.includes(name)), true);
 });

@@ -19,7 +19,8 @@ export const pluginProperties = {
 	tasklist: {
 		grouping:b(false),'flat-buttons':b(false),'show-labels':b(true),'show-only-minimized':b(false),
 		'show-handle':b(true),'show-tooltips':b(true),'sort-order':u(1,0,4),'middle-click':u(0,0,3),
-		'window-scrolling':b(true),'monitors-to-include':s('all'),
+		'window-scrolling':b(true),'monitors-to-include':s('all'),'wrap-windows':b(false),
+		'include-all-blinking':b(true),'label-decorations':b(false),
 	},
 	actions: {appearance:u(1,0,1),'button-title':u(0,0,3),'custom-title':s('Session Menu'),'ask-confirmation':b(true)},
 	launcher: {'disable-tooltips':b(false),'move-first':b(false),'show-label':b(false),'arrow-position':u(0,0,5)},
@@ -28,7 +29,7 @@ export const pluginProperties = {
 		mode:u(2,0,4),timezone:s(''),'tooltip-format':s('%A %d %B %Y'),'rotate-vertically':b(true),
 		command:s(''),'show-week-numbers':b(true),'time-config-tool':s('time-admin'),
 		'show-seconds':b(false),'show-military':b(false),'binary-mode':u(0,0,2),'show-inactive':b(true),
-		'show-grid':b(false),'show-meridiem':b(false),'flash-separators':b(false),fuzziness:u(0,0,3),
+		'show-grid':b(false),'show-meridiem':b(true),'flash-separators':b(false),fuzziness:u(0,0,2),
 		'digital-layout':u(0,0,3),'digital-date-font':s('Sans Regular 8'),'digital-time-font':s('Sans Regular 8'),
 		'digital-date-format':s('%Y-%m-%d'),'digital-time-format':s('%R'),
 	},
@@ -40,6 +41,12 @@ export const pluginProperties = {
 	showdesktop: {
 		'show-on-hover': { type: 'b', initial: false },
 		'show-tooltip': { type: 'b', initial: true },
+	},
+	// window_menu_plugin_init: names and all-workspaces start as
+	// WINDOWING_IS_X11 (), FALSE on Broadway
+	windowmenu: {
+		style:u(0,0,2),'workspace-actions':b(false),'workspace-names':b(false),
+		'urgentcy-notification':b(true),'all-workspaces':b(false),
 	},
 } as const;
 
