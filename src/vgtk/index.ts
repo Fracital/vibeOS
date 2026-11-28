@@ -28,6 +28,7 @@ export * from './widgets/entry';
 export * from './widgets/menu';
 export * from './widgets/menuBar';
 export * from './widgets/mnemonic';
+export * from './widgets/separatorMenuItem';
 export * from './widgets/window';
 export * from './widgets/aboutDialog';
 export * from './widgets/misc';
@@ -43,6 +44,7 @@ export {GtkColorChooserDialog,GtkColorChooserWidget,GtkColorSwatch,GtkColorEdito
 export * from './widgets/inputGrab';
 export * from './widgets/gtkAccelerator';
 export * from './widgets/drag';
+export * from './widgets/cursor';
 export * from './theme/fontMetrics';
 
 export * from './theme/fontDescription';
