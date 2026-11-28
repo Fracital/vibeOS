@@ -13,13 +13,21 @@ import { GtkSettings } from './misc';
 import type {GtkWindowPosition} from '../platform/nativePorts';
 import {registerWindowMoveTranslator,recordWindowMove,translateWindowMove,type GtkWindowGravity} from './windowPosition';
 import {measurePangoText} from '../theme/paintText';
+import {GDK_MOD1_MASK,GDK_SHIFT_MASK,MnemonicHash,MnemonicsDisplayTimeout,altMnemonicsTransition,defaultModMask,keyEventKeyvals,keyEventModifiers,mnemonicLabelsIn,syncMnemonicLabels,widgetIsSensitive,widgetIsViewable,widgetMnemonicActivate} from './mnemonic';
 
 export class GtkWindow extends GtkBin {
 	private readonly observer: ResizeObserver;
 	private positionExplicit:boolean;
+	private readonly mnemonicHash=new MnemonicHash<GtkWidget>();
+	private readonly mnemonicLabels=new Map<GtkWidget,number>();
+	private readonly mnemonicsTimeout=new MnemonicsDisplayTimeout();
+	private readonly mnemonicListeners=new AbortController();
 	constructor(properties: WidgetProperties = {}, node = 'window') {
+		// mnemonics-visible starts TRUE in gtk_window_init and gtk_window_map
+		// clears it unless it was set; vgtk has no map, so it starts FALSE.
 		super({ title: '', modal: false, decorated: true, resizable: true, 'default-width': -1, 'default-height': -1,
-			'keep-above': false, 'close-on-focus-out': false, gravity:'north-west', 'window-position':node==='dialog'?'center-on-parent':'none', ...properties }, node);
+			'keep-above': false, 'close-on-focus-out': false, gravity:'north-west', 'window-position':node==='dialog'?'center-on-parent':'none',
+			'mnemonics-visible': false, 'mnemonic-modifier': GDK_MOD1_MASK, ...properties }, node);
 		this.positionExplicit=Object.prototype.hasOwnProperty.call(properties,'window-position');
 		registerWindowMoveTranslator(this.element,position=>{const d=this.provisionalDecoration();return translateWindowMove(position,d.shadow,d.title.natural.height,this.getProperty<GtkWindowGravity>('gravity'));});
 		this.element.tabIndex = -1;
@@ -32,7 +40,54 @@ export class GtkWindow extends GtkBin {
 		this.listen('focusout', event => {
 			if (this.getProperty('close-on-focus-out') && !this.element.contains((event as FocusEvent).relatedTarget as Node | null)) this.close();
 		});
+		this.element.dataset.vgtkToplevel='';
+		// gtk_window_key_press_event runs gtk_window_activate_key before the
+		// focus widget sees the key, so mnemonics listen in the capture phase.
+		const options={capture:true,signal:this.mnemonicListeners.signal};
+		this.element.addEventListener('keydown',event=>this.mnemonicKey(event),options);
+		this.element.addEventListener('keyup',event=>this.mnemonicKey(event),options);
+		// gtk_window_focus_out_event hides mnemonics.
+		this.element.addEventListener('focusout',event=>{
+			if(!this.element.contains(event.relatedTarget as Node|null))this.setMnemonicsVisible(false);
+		},{signal:this.mnemonicListeners.signal});
 		this.update();
+	}
+	private mnemonicKey(event:KeyboardEvent):void{
+		if(!this.ownsNode(event.target))return;
+		// gtk_main_do_event: Alt alone shows mnemonics after MNEMONICS_DELAY.
+		const transition=altMnemonicsTransition(event);
+		if(transition==='schedule')this.mnemonicsTimeout.schedule(()=>this.setMnemonicsVisible(true));
+		else if(transition==='hide')this.setMnemonicsVisible(false);
+		if(event.type!=='keydown'||event.defaultPrevented||event.isComposing)return;
+		if(!GtkSettings.getDefault().getProperty('gtk-enable-mnemonics'))return;
+		// The key hash consumes Shift when it selects the keyval's level.
+		const modifier=keyEventModifiers(event)&~GDK_SHIFT_MASK;
+		if(modifier!==this.getMnemonicModifier())return;
+		for(const keyval of keyEventKeyvals(event)){
+			if(this.mnemonicActivate(keyval,modifier)){event.preventDefault();event.stopPropagation();return;}
+		}
+	}
+	// A toplevel mounted inside another one keeps its own mnemonic table.
+	private ownsNode(node:EventTarget|null):boolean{
+		return node instanceof Element&&node.closest('[data-vgtk-toplevel]')===this.element;
+	}
+	private ownLabels(){return mnemonicLabelsIn(this.element).filter(label=>this.ownsNode(label.element));}
+	addMnemonic(keyval:number,target:GtkWidget):void{this.mnemonicHash.add(keyval,target);}
+	removeMnemonic(keyval:number,target:GtkWidget):void{this.mnemonicHash.remove(keyval,target);}
+	// gtk_window_mnemonic_activate. Labels join the hash here rather than on
+	// hierarchy-changed: the window collects the labels inside its element.
+	mnemonicActivate(keyval:number,modifier:number):boolean{
+		if(this.getMnemonicModifier()!==(modifier&defaultModMask))return false;
+		syncMnemonicLabels(this.mnemonicHash,this.mnemonicLabels,this.ownLabels().map(label=>({target:label as GtkWidget,keyval:label.getMnemonicKeyval()})));
+		return this.mnemonicHash.activate(keyval,widget=>widgetIsSensitive(widget)&&widgetIsViewable(widget),widgetMnemonicActivate);
+	}
+	setMnemonicModifier(modifier:number):void{this.setProperty('mnemonic-modifier',modifier&defaultModMask);}
+	getMnemonicModifier():number{return this.getProperty<number>('mnemonic-modifier');}
+	getMnemonicsVisible():boolean{return Boolean(this.getProperty('mnemonics-visible'));}
+	// gtk_window_set_mnemonics_visible also cancels a pending Alt timeout.
+	setMnemonicsVisible(visible:boolean):void{
+		this.mnemonicsTimeout.cancel();
+		this.setProperty('mnemonics-visible',Boolean(visible));
 	}
 	// A transient measurement tree models GtkWindow's decoration CSS node
 	// and create_titlebar() without ever allocating another visible frame.
@@ -119,6 +174,11 @@ export class GtkWindow extends GtkBin {
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);
 		if(name==='window-position')this.positionExplicit=true;
+		// label_mnemonics_visible_changed
+		if(name==='mnemonics-visible'){
+			this.mnemonicsTimeout.cancel();
+			for(const label of this.ownLabels())label.applyMnemonicsVisible(Boolean(value));
+		}
 		if (['title','modal','decorated','default-width','default-height','window-position','border-width'].includes(name)) this.update();
 	}
 	present(): void { this.showAll(); this.grabFocus(); this.emit('present'); }
@@ -144,7 +204,7 @@ export class GtkWindow extends GtkBin {
 	setPosition(position:GtkWindowPosition):void{this.positionExplicit=true;this.setProperty('window-position',position);this.update();}
 	setKeepAbove(value: boolean): void { this.setProperty('keep-above', value); }
 	setCloseOnFocusOut(value: boolean): void { this.setProperty('close-on-focus-out', value); }
-	override dispose(): void { this.observer.disconnect(); super.dispose(); }
+	override dispose(): void { this.observer.disconnect();this.mnemonicsTimeout.cancel();this.mnemonicListeners.abort(); super.dispose(); }
 }
 
 export class GtkDialog extends GtkWindow {
@@ -195,7 +255,8 @@ export class GtkDialog extends GtkWindow {
 	}
 	getContentArea(): GtkBox { return this.content; }
 	addButton(label: string, responseId: number): GtkButton {
-		const button = new GtkButton({label, visible: true});
+		// gtk_dialog_add_button sets use-underline.
+		const button = new GtkButton({label, 'use-underline': true, visible: true});
 		button.connect('clicked', () => this.response(responseId));
 		this.actions.packStart(button);
 		this.buttons.set(responseId, button);

@@ -2,6 +2,7 @@
 // clicked is RUN_FIRST; toggled precedes normal clicked handlers.
 import { GtkButton } from './button';
 import type { WidgetProperties } from './widget';
+import { widgetCanFocus } from './mnemonic';
 
 export class GtkToggleButton extends GtkButton {
 	constructor(properties: WidgetProperties = {}, node = 'button') {
@@ -28,6 +29,13 @@ export class GtkToggleButton extends GtkButton {
 	override setProperty(name: string, value: unknown): void {
 		if (name === 'active') this.setActive(Boolean(value));
 		else super.setProperty(name, value);
+	}
+	// gtk_toggle_button_mnemonic_activate focuses even without a conflict;
+	// CheckButton and RadioButton inherit it.
+	mnemonicActivate(groupCycling:boolean):boolean{
+		if(widgetCanFocus(this))this.grabFocus();
+		if(!groupCycling)this.activate();
+		return true;
 	}
 	setActive(active: boolean): void {
 		if (this.getActive() !== active) this.clicked();

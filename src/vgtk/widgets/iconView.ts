@@ -4,9 +4,11 @@ import {scrollViewport,viewportRect,scrollDelta,validAlign} from './viewScroll';
 import { pangoMarkup } from './label';
 import {iconCellTextOptions,measurePangoText,paintPangoText,clearPangoText} from '../theme/paintText';
 import {paintPixbuf,clearPixbuf} from '../theme/pixbufPaint';
-import {layoutIcons,type CellRequest,type IconLayout} from './iconLayout';
+import {layoutIcons,type CellRequest,type IconLayout,type IconAllocation} from './iconLayout';
+import {iconItemAtCoords,iconCursorTarget,iconItemsBetween,iconMoveBinding,type IconMovementStep} from './iconCursor';
 import { GtkWidget, type WidgetProperties } from './widget';
 import { GtkTreeStore, type TreeIter, type TreePath } from './treeStore';
+export type {IconMovementStep} from './iconCursor';
 
 export class GtkIconView extends GtkWidget {
 	private model?: GtkTreeStore;
@@ -16,6 +18,8 @@ export class GtkIconView extends GtkWidget {
 	private queued = false;
 	private dead = false;
 	private cursor?:TreeIter;
+	private anchor?:TreeIter;
+	private lastSingleClicked?:TreeIter;
 	private drawKeyFocus=true;
 	private pendingScroll?:{iter:TreeIter;align:boolean;row:number;col:number};
 	private readonly scrollObserver:ResizeObserver;
@@ -26,7 +30,7 @@ export class GtkIconView extends GtkWidget {
 	private readonly fontChange=()=>this.schedule();
 	constructor(properties: WidgetProperties = {}) {
 		super({ 'selection-mode': 'single', 'item-width': 96, 'item-orientation': 'vertical', 'layout-mode':'rows', columns: -1,
-			'pixbuf-size': -1, 'item-padding': 6, 'text-wrap-width':-1,'text-width-chars':-1,'text-xalign':0.5,'text-yalign':0.5,'text-alignment':'left','text-ellipsize':'none','text-wrap-mode':'word-char','icon-xpad':0,'icon-ypad':0,'text-xpad':0,'text-ypad':0, margin: 6, 'tooltip-column': -1, 'single-click-activate': false, 'text-column': 0, 'markup-column': -1, 'pixbuf-column': -1, spacing: 0, 'row-spacing': 6, 'column-spacing': 6, ...properties }, 'iconview');
+			'pixbuf-size': -1, 'item-padding': 6, 'text-wrap-width':-1,'text-width-chars':-1,'text-xalign':0.5,'text-yalign':0.5,'text-alignment':'left','text-ellipsize':'none','text-wrap-mode':'word-char','pixbuf-xalign':0.5,'pixbuf-yalign':0.5,'icon-xpad':0,'icon-ypad':0,'text-xpad':0,'text-ypad':0, margin: 6, 'tooltip-column': -1, 'single-click-activate': false, 'text-column': 0, 'markup-column': -1, 'pixbuf-column': -1, spacing: 0, 'row-spacing': 6, 'column-spacing': 6, ...properties }, 'iconview');
 		this.element.style.display='block';
 		this.element.style.position='relative';
 		this.element.tabIndex = 0;
@@ -34,12 +38,22 @@ export class GtkIconView extends GtkWidget {
 		// XfceIconView button_press clears DRAW_KEYFOCUS. Keyboard
 		// navigation/focus restores it without treating viewport focus
 		// itself as a cursor item.
-		this.listen('pointerdown',()=>{this.drawKeyFocus=false;this.updateCursorFocus();});
+		this.listen('pointerdown',event=>{
+			this.drawKeyFocus=false;this.updateCursorFocus();
+			// A button-press-event handler that returned TRUE stops the
+			// class handler, as appfinder's right-click popup does.
+			const pointer=event as PointerEvent;
+			if(!pointer.defaultPrevented&&pointer.button===0)this.buttonPress(pointer);
+		});
+		this.listen('pointerup',event=>{const pointer=event as PointerEvent;if(!pointer.defaultPrevented&&pointer.button===0)this.buttonRelease(pointer);});
+		this.listen('dblclick',event=>this.doubleClick(event as MouseEvent));
 		this.listen('keydown',event=>{
 			const key=event as KeyboardEvent;
 			if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Home','End','PageUp','PageDown','Tab'].includes(key.key)){
 				this.drawKeyFocus=true;this.updateCursorFocus();
 			}
+			const binding=key.defaultPrevented?undefined:iconMoveBinding(key.key,key.ctrlKey,key.shiftKey,key.altKey,key.metaKey);
+			if(binding&&this.moveCursor(binding.step,binding.count,{modify:key.ctrlKey,extend:key.shiftKey})){key.preventDefault();return;}
 			if(event.target===this.element&&key.key==='Enter'&&this.cursor&&this.model?.has(this.cursor))
 				this.emit('item-activated',this.model.getPath(this.cursor));
 		});
@@ -54,7 +68,7 @@ export class GtkIconView extends GtkWidget {
 		for (const id of this.signals) this.model?.disconnect(id);
 		this.signals = [];
 		this.model = model;
-		this.cursor=undefined;this.pendingScroll=undefined;this.updateCursorFocus();
+		this.cursor=undefined;this.anchor=undefined;this.lastSingleClicked=undefined;this.pendingScroll=undefined;this.updateCursorFocus();
 		this.selected.clear();
 		if (model) for (const name of ['row-inserted', 'row-deleted', 'row-changed', 'rows-reordered']) this.signals.push(model.connect(name, () => this.schedule()));
 		if (this.getProperty('model') !== model) super.setProperty('model', model);
@@ -77,6 +91,8 @@ export class GtkIconView extends GtkWidget {
 		this.nodes.clear();
 		if (!this.model) return;
 		if(this.cursor&&!this.model.has(this.cursor))this.cursor=undefined;
+		if(this.anchor&&!this.model.has(this.anchor))this.anchor=undefined;
+		if(this.lastSingleClicked&&!this.model.has(this.lastSingleClicked))this.lastSingleClicked=undefined;
 		const model = this.model;
 		let changed = false;
 		for (const iter of this.selected) if (!model.has(iter)) { this.selected.delete(iter); changed = true; }
@@ -93,6 +109,10 @@ export class GtkIconView extends GtkWidget {
 				const image = document.createElement('img');
 				image.src = String(model.get(iter, iconColumn));
 				image.alt = '';
+				// GtkIconView is a drag source only through
+				// gtk_drag_source_set; a browser image drag would
+				// otherwise export the icon URL.
+				image.draggable=false;
 				const size=this.getProperty<number>('pixbuf-size');
 				if(size>0){image.style.maxWidth=size+'px';image.style.maxHeight=size+'px';image.style.objectFit='scale-down';}
 				image.style.flexShrink='0';
@@ -122,8 +142,6 @@ export class GtkIconView extends GtkWidget {
 			if(markupColumn<0)paintPangoText(label,this.textOptions());
 			const tooltip=this.getProperty<number>('tooltip-column');
 			if(tooltip>=0)item.title=String(model.get(iter,tooltip)??'');
-			item.onclick = event => {this.cursor=iter;this.drawKeyFocus=false;this.updateCursorFocus();this.select(iter, event.ctrlKey || event.metaKey);if(this.getProperty('single-click-activate')&&event.detail<=1)this.emit('item-activated',model.getPath(iter));};
-			item.ondblclick = () => {if(!this.getProperty('single-click-activate'))this.emit('item-activated', model.getPath(iter));};
 			item.onfocus=()=>{if(item.matches(':focus-visible')){this.cursor=iter;this.drawKeyFocus=true;this.updateCursorFocus();}};
 			item.onkeydown = event => { if (event.key === 'Enter') this.emit('item-activated', model.getPath(iter)); };
 			this.nodes.set(iter, item);
@@ -151,6 +169,8 @@ export class GtkIconView extends GtkWidget {
 		});
 	}
 	private number(name:string):number{return Math.max(0,Number(this.getProperty(name))||0);}
+	// GtkCellRenderer xalign/yalign are gfloat properties clamped to 0..1.
+	private alignment(name:string):number{const value=Number(this.getProperty(name));return Number.isFinite(value)?Math.min(1,Math.max(0,value)):0.5;}
 	private allocateItems():void{
 		if(this.dead||!this.element.isConnected)return;
 		const viewport=scrollViewport(this.element);
@@ -167,7 +187,7 @@ export class GtkIconView extends GtkWidget {
 				const iconSize=Number(this.getProperty('pixbuf-size'));
 				const iw=iconSize>0?iconSize:image.naturalWidth,ih=iconSize>0?iconSize:image.naturalHeight;
 				const xpad=this.number('icon-xpad'),ypad=this.number('icon-ypad');
-				cells.push({width:iw+2*xpad,height:ih+2*ypad,xpad,ypad,xalign:0.5,yalign:0.5});
+				cells.push({width:iw+2*xpad,height:ih+2*ypad,xpad,ypad,xalign:this.alignment('pixbuf-xalign'),yalign:this.alignment('pixbuf-yalign')});
 			}
 			const xpad=this.number('text-xpad'),ypad=this.number('text-ypad');
 			const metrics=markup?undefined:measurePangoText(text,options,label);
@@ -200,7 +220,12 @@ export class GtkIconView extends GtkWidget {
 			if(cell.image){
 				const r=a.cells[i],c=req[i++];
 				const w=Math.max(0,c.width-2*c.xpad),h=Math.max(0,c.height-2*c.ypad);
-				Object.assign(cell.image.style,{left:pad+r.x+Math.trunc((r.width-w)*c.xalign)+'px',top:pad+r.y+Math.trunc((r.height-h)*c.yalign)+'px',width:w+'px',height:h+'px',objectFit:'contain'});
+				// gtk_cell_renderer_pixbuf_get_size: the aligned offset of
+				// the padded request is truncated and clamped at 0, then the
+				// pad is added; RTL mirrors xalign.
+				const xalign=getComputedStyle(this.element).direction==='rtl'?1-c.xalign:c.xalign;
+				const x=Math.max(0,Math.trunc((r.width-c.width)*xalign))+c.xpad,y=Math.max(0,Math.trunc((r.height-c.height)*c.yalign))+c.ypad;
+				Object.assign(cell.image.style,{left:pad+r.x+x+'px',top:pad+r.y+y+'px',width:w+'px',height:h+'px',objectFit:'contain'});
 			}
 			const r=a.cells[i],c=req[i];
 			Object.assign(cell.label.style,{left:pad+r.x+'px',top:pad+r.y+'px',width:Math.max(0,r.width-2*c.xpad)+'px',height:Math.max(0,r.height-2*c.ypad)+'px',padding:c.ypad+'px '+c.xpad+'px',overflow:'hidden',textAlign:this.getProperty('text-alignment')});
@@ -218,6 +243,122 @@ export class GtkIconView extends GtkWidget {
 		const padding=Number(this.getProperty('item-padding'));
 		const visible=[...this.nodes].filter(([,node])=>{const r=node.getBoundingClientRect();return r.width>0&&r.height>0&&r.right-padding>=view.left&&r.bottom-padding>=view.top&&r.left+padding<=view.right&&r.top+padding<=view.bottom;});
 		if(visible.length)return {start:this.model.getPath(visible[0][0]),end:this.model.getPath(visible[visible.length-1][0])};
+	}
+	// The layout is index-aligned with cellNodes; a layout from before the
+	// last render (not yet allocated) has no usable item areas.
+	private allocations():readonly IconAllocation[]|undefined{
+		const items=this.layout?.items;
+		return items&&items.length===this.cellNodes.size?items:undefined;
+	}
+	private hitTest(x:number,y:number,onlyInCell:boolean):{iter:TreeIter;cell?:number}|undefined{
+		const items=this.allocations();
+		const hit=items&&iconItemAtCoords(items,x,y,this.number('row-spacing'),this.number('column-spacing'),onlyInCell);
+		return hit?{iter:[...this.cellNodes.keys()][hit.index],cell:hit.cell}:undefined;
+	}
+	// The DOM bin_window: items are positioned in the element's padding box.
+	private binCoords(event:{clientX:number;clientY:number}):[number,number]{
+		const rect=this.element.getBoundingClientRect();
+		return [event.clientX-rect.left-this.element.clientLeft,event.clientY-rect.top-this.element.clientTop];
+	}
+	// gtk_icon_view_get_path_at_pos: x and y are bin_window coordinates,
+	// relative to the element's padding box, and must fall on a renderer.
+	getPathAtPos(x:number,y:number):TreePath|undefined{
+		const hit=this.model&&this.hitTest(x,y,true);
+		return hit?this.model!.getPath(hit.iter):undefined;
+	}
+	// gtk_icon_view_get_item_at_pos; vgtk packs no GtkCellRenderer objects,
+	// so the cell is named by the renderer kind.
+	getItemAtPos(x:number,y:number):{path:TreePath;cell:'pixbuf'|'text'}|undefined{
+		const hit=this.model&&this.hitTest(x,y,true);
+		if(!hit)return undefined;
+		const pixbuf=this.cellNodes.get(hit.iter)?.image!==undefined;
+		return {path:this.model!.getPath(hit.iter),cell:pixbuf&&hit.cell===0?'pixbuf':'text'};
+	}
+	private hasFocus():boolean{return this.element.contains(this.element.ownerDocument.activeElement);}
+	private unselectAllInternal():boolean{
+		if(this.getProperty('selection-mode')==='none'||!this.selected.size)return false;
+		this.selected.clear();return true;
+	}
+	private selectAllBetween(anchor:TreeIter,cursor:TreeIter):boolean{
+		const items=this.allocations(),iters=[...this.cellNodes.keys()];
+		const a=iters.indexOf(anchor),c=iters.indexOf(cursor);
+		if(!items||a<0||c<0)return false;
+		let dirty=false;
+		for(const index of iconItemsBetween(items,a,c))if(!this.selected.has(iters[index])){this.selected.add(iters[index]);dirty=true;}
+		return dirty;
+	}
+	// gtk_icon_view_real_move_cursor, the "move-cursor" keybinding signal.
+	// modify and extend are the Ctrl and Shift state of the current event.
+	moveCursor(step:IconMovementStep,count:number,state:{modify?:boolean;extend?:boolean}={}):boolean{
+		if(!this.hasFocus()||!this.model)return false;
+		this.grabFocus();
+		const items=this.allocations()??[],iters=[...this.cellNodes.keys()];
+		const index=this.cursor?iters.indexOf(this.cursor):-1;
+		const viewport=scrollViewport(this.element);
+		const target=iconCursorTarget(items,index<0?undefined:index,step,count,viewport?.clientHeight??0);
+		// gtk_widget_keynav_failed: the default handler rings the error bell
+		// and keeps focus here for arrow directions.
+		if(target.keynavFailed)this.emit('keynav-failed',target.keynavFailed);
+		else if(target.item!==undefined){
+			const iter=iters[target.item],mode=this.getProperty('selection-mode');
+			if(state.modify||!state.extend||!this.anchor||!this.model.has(this.anchor)||mode!=='multiple')this.anchor=iter;
+			this.cursor=iter;
+			let dirty=false;
+			if(!state.modify&&mode!=='none'){dirty=this.unselectAllInternal();dirty=this.selectAllBetween(this.anchor,iter)||dirty;}
+			this.updateSelection();
+			this.scrollToPath(this.model.getPath(iter));
+			if(dirty)this.emit('selection-changed');
+		}
+		this.drawKeyFocus=true;this.updateCursorFocus();
+		return true;
+	}
+	// gtk_icon_view_button_press for GDK_BUTTON_PRIMARY: selection and the
+	// cursor follow the press, not the click, so a drag starting on an item
+	// drags that item.
+	private buttonPress(event:PointerEvent):void{
+		const model=this.model;
+		if(!model)return;
+		if(!this.hasFocus())this.grabFocus();
+		const [x,y]=this.binCoords(event);
+		const hit=this.hitTest(x,y,false),mode=this.getProperty('selection-mode');
+		const modify=event.ctrlKey||event.metaKey,extend=event.shiftKey;
+		let dirty=false;
+		if(hit&&(hit.cell!==undefined||this.selected.has(hit.iter))){
+			const iter=hit.iter;
+			this.scrollToPath(model.getPath(iter));
+			if(mode==='none')this.cursor=iter;
+			else if(mode==='multiple'&&extend){
+				this.unselectAllInternal();
+				this.cursor=iter;
+				if(!this.anchor||!model.has(this.anchor))this.anchor=iter;
+				else this.selectAllBetween(this.anchor,iter);
+				dirty=true;
+			}else{
+				if((mode==='multiple'||(mode==='single'&&this.selected.has(iter)))&&modify){
+					if(!this.selected.delete(iter))this.selected.add(iter);
+				}else{this.unselectAllInternal();this.selected.add(iter);}
+				dirty=true;
+				this.cursor=iter;this.anchor=iter;
+			}
+			this.lastSingleClicked=iter;
+		}else if(mode!=='browse'&&!modify)dirty=this.unselectAllInternal();
+		this.updateCursorFocus();
+		if(dirty){this.updateSelection();this.emit('selection-changed');}
+	}
+	private buttonRelease(event:PointerEvent):void{
+		if(!this.getProperty('single-click-activate')||event.ctrlKey||event.metaKey||event.shiftKey||!this.lastSingleClicked||!this.model)return;
+		const [x,y]=this.binCoords(event);
+		if(this.hitTest(x,y,false)?.iter===this.lastSingleClicked)this.emit('item-activated',this.model.getPath(this.lastSingleClicked));
+		this.lastSingleClicked=undefined;
+	}
+	// GDK_2BUTTON_PRESS; the browser reports it as dblclick after the
+	// second release.
+	private doubleClick(event:MouseEvent):void{
+		if(event.button!==0||this.getProperty('single-click-activate')||!this.model)return;
+		const [x,y]=this.binCoords(event);
+		const iter=this.hitTest(x,y,false)?.iter;
+		if(iter&&iter===this.lastSingleClicked)this.emit('item-activated',this.model.getPath(iter));
+		this.lastSingleClicked=undefined;
 	}
 	setCursor(path:TreePath,_cell?:undefined,_startEditing=false):void {
 		if(path.length!==1)return;

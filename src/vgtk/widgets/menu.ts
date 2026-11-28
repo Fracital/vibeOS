@@ -10,6 +10,9 @@ import {measureDecorationShadow} from './windowRequisition';
 import {refreshPangoNaturalSize} from '../theme/paintText';
 import {paintPixbuf} from '../theme/pixbufPaint';
 import {clearGtkPopupPaint,paintGtkPopup} from '../theme/gtkPopupPaint';
+import {GtkLabel} from './label';
+import {GtkSettings} from './settings';
+import {MnemonicHash,keyEventKeyvals,mnemonicLabelsIn,syncMnemonicLabels,widgetIsSensitive,widgetIsViewable,widgetMnemonicActivate} from './mnemonic';
 
 export type MenuAnchor = 'north-west' | 'north-east' | 'south-west' | 'south-east' | 'north' | 'south' | 'west' | 'east' | 'center';
 function anchor(rect: DOMRect, name: MenuAnchor): [number, number] {
@@ -17,8 +20,23 @@ function anchor(rect: DOMRect, name: MenuAnchor): [number, number] {
 		name.includes('north') || name === 'north' ? rect.top : name.includes('south') || name === 'south' ? rect.bottom : rect.top + rect.height / 2];
 }
 
+// gtk_menu_popup_internal: a popup without a button event (button 0, the
+// popup-menu keybinding) starts in keyboard mode. The DOM equivalent is a
+// key event or a contextmenu event that no mouse button produced.
+function keyboardTrigger(trigger:Event|undefined):boolean{
+	if(!trigger)return false;
+	if(typeof KeyboardEvent!=='undefined'&&trigger instanceof KeyboardEvent)return true;
+	const mouse=trigger as MouseEvent;
+	return trigger.type==='contextmenu'&&mouse.button===0&&!mouse.ctrlKey;
+}
+const currentEvent=(document:Document)=>(document.defaultView as unknown as {event?:Event}|null)?.event;
+
 export class GtkMenu extends GtkContainer {
 	private popupListeners?: AbortController;
+	private keyboardMode=false;
+	private mnemonicsVisible=false;
+	private readonly mnemonicHash=new MnemonicHash<GtkWidget>();
+	private readonly mnemonicTargets=new Map<GtkWidget,number>();
 	private surface?:HTMLElement;
 	private decoration?:HTMLElement;
 	private focusedBefore?: HTMLElement;
@@ -38,7 +56,7 @@ export class GtkMenu extends GtkContainer {
 		this.listen('keydown', event => this.key(event as KeyboardEvent));
 	}
 	append(child: GtkWidget): void { this.add(child); }
-	private items(): GtkMenuItem[] { return this.children.filter((child): child is GtkMenuItem => child instanceof GtkMenuItem && child.getProperty<boolean>('visible') && child.getProperty<boolean>('sensitive')); }
+	private items(): GtkMenuItem[] { return this.children.filter((child): child is GtkMenuItem => child instanceof GtkMenuItem && child.isSelectable()); }
 	// GtkMenuShell owns a single active item. DOM focus stays on the
 	// shell until an actual pointer or keyboard selection, not on item 0
 	// when the popup is mapped (gtk_menu_popup_internal).
@@ -49,8 +67,41 @@ export class GtkMenu extends GtkContainer {
 			if(this.submenu&&this.submenu.owner!==item){this.submenu.popdown();this.submenu=undefined;}
 			this.selected=item;
 			item?.element.setAttribute('data-vgtk-menu-selected','');
+			this.updateMnemonics();
 		}
 		(item??this).grabFocus();
+	}
+	// _gtk_menu_shell_set_keyboard_mode / _get_keyboard_mode
+	setKeyboardMode(value:boolean):void{this.keyboardMode=Boolean(value);}
+	getKeyboardMode():boolean{return this.keyboardMode;}
+	// The menu's popup GtkWindow mnemonics-visible, as labels read it.
+	getMnemonicsVisible():boolean{return this.mnemonicsVisible;}
+	private parentMenu():GtkMenu|undefined{const parent=this.owner?.parent;return parent instanceof GtkMenu?parent:undefined;}
+	private applyMnemonicsVisible(visible:boolean):void{
+		this.mnemonicsVisible=visible;
+		for(const label of mnemonicLabelsIn(this.element,'own'))label.applyMnemonicsVisible(visible);
+	}
+	// _gtk_menu_shell_update_mnemonics: keyboard mode spreads up the menu
+	// chain, and only the innermost menu with an active item (or a mapped
+	// top-level popup) shows underlines.
+	private updateMnemonics():void{
+		let found=false;
+		for(let target:GtkMenu|undefined=this;target;target=target.parentMenu()){
+			if(this.keyboardMode)target.keyboardMode=true;
+			const visible=target.keyboardMode&&(Boolean(target.selected)&&!found||target===this&&!target.parentMenu()&&Boolean(target.getProperty('visible')));
+			target.applyMnemonicsVisible(visible);
+			if(target.selected)found=true;
+		}
+	}
+	// gtk_menu_shell_activate_mnemonic: the plain key, no Alt, in the menu
+	// that has the active item.
+	private activateMnemonic(event:KeyboardEvent):boolean{
+		if(event.ctrlKey||event.altKey||event.metaKey||!GtkSettings.getDefault().getProperty('gtk-enable-mnemonics'))return false;
+		const parent=this.parentMenu();
+		if(!this.selected&&parent)return parent.activateMnemonic(event);
+		syncMnemonicLabels(this.mnemonicHash,this.mnemonicTargets,mnemonicLabelsIn(this.element,'own').map(label=>({target:label as GtkWidget,keyval:label.getMnemonicKeyval()})));
+		const usable=(widget:GtkWidget)=>widgetIsSensitive(widget)&&widgetIsViewable(widget);
+		return keyEventKeyvals(event).some(keyval=>this.mnemonicHash.activate(keyval,usable,widgetMnemonicActivate));
 	}
 	leaveItem(item:GtkMenuItem):void{
 		// gtk_menu_shell_leave_notify deselects ordinary items; preserve
@@ -58,6 +109,8 @@ export class GtkMenu extends GtkContainer {
 		if(this.selected===item&&!item.element.hasAttribute('aria-haspopup'))this.selectItem();
 	}
 	private key(event: KeyboardEvent): void {
+		// gtk_menu_shell_key_press
+		this.keyboardMode=true;
 		const items = this.items();
 		const index = this.selected?items.indexOf(this.selected):-1;
 		if (event.key === 'Escape' || event.key === 'ArrowLeft' && this.owner) { this.popdown(); event.preventDefault(); event.stopPropagation(); }
@@ -66,9 +119,12 @@ export class GtkMenu extends GtkContainer {
 			if(items[next])this.selectItem(items[next]); event.preventDefault(); event.stopPropagation();
 		} else if (event.key === 'ArrowRight' && index >= 0) { items[index].openSubmenu(true); event.preventDefault();event.stopPropagation(); }
 		else if ((event.key === 'Enter' || event.key === ' ') && index >= 0) { items[index].activate(); event.preventDefault();event.stopPropagation(); }
+		else if (!event.isComposing&&this.activateMnemonic(event)) { event.preventDefault();event.stopPropagation(); }
 	}
-	private place(x: number, y: number, menuAnchor: MenuAnchor, anchorNode?:Element): void {
+	private place(x: number, y: number, menuAnchor: MenuAnchor, anchorNode?:Element,trigger?:Event): void {
 		const document = this.element.ownerDocument;
+		const parentMenu=this.parentMenu();
+		this.keyboardMode=parentMenu?parentMenu.keyboardMode:keyboardTrigger(trigger??currentEvent(document));
 		this.focusedBefore = document.activeElement as HTMLElement | null ?? undefined;
 		// GTK popups have their own CSS context, even outside the parent widget tree.
 		const scope=this.getProperty<string|undefined>('theme-scope')??themeScopeOf(anchorNode)??themeScopeOf(this.owner?.element)??themeScopeOf(this.parent?.element)??themeScopeOf(this.focusedBefore)??defaultThemeScope;
@@ -117,6 +173,7 @@ export class GtkMenu extends GtkContainer {
 			if (!this.containsPopup(event.target as Node)) this.popdown();
 		}, { capture: true, signal: this.popupListeners.signal });
 		this.selectItem();
+		this.updateMnemonics();
 		if(this.surface&&this.decoration)paintGtkPopup(this.surface,this.decoration,this.element);
 	}
 	// gtk_menu_get_preferred_width: all visible items share the maximum
@@ -139,13 +196,15 @@ export class GtkMenu extends GtkContainer {
 		return items;
 	}
 	private containsPopup(node: Node): boolean { return this.element.contains(node) || Boolean(this.submenu?.containsPopup(node)); }
-	popupAtPointer(event: {clientX: number; clientY: number;target?:EventTarget|null},owner?:GtkWidget): void {
+	// trigger is gtk_menu_popup_at_pointer's trigger_event; it defaults
+	// to the event being dispatched, as gtk_get_current_event.
+	popupAtPointer(event: {clientX: number; clientY: number;target?:EventTarget|null},owner?:GtkWidget,trigger?:Event): void {
 		const target=owner?.element??(event.target instanceof Element?event.target:this.element.ownerDocument.elementFromPoint(event.clientX,event.clientY)??undefined);
-		this.place(event.clientX+(this.element.classList.contains('g-popover')?0:1),event.clientY+(this.element.classList.contains('g-popover')?0:1),'north-west',target);
+		this.place(event.clientX+(this.element.classList.contains('g-popover')?0:1),event.clientY+(this.element.classList.contains('g-popover')?0:1),'north-west',target,trigger??(typeof Event!=='undefined'&&event instanceof Event?event:undefined));
 	}
-	popupAtWidget(widget: GtkWidget, widgetAnchor: MenuAnchor = 'south-west', menuAnchor: MenuAnchor = 'north-west'): void {
+	popupAtWidget(widget: GtkWidget, widgetAnchor: MenuAnchor = 'south-west', menuAnchor: MenuAnchor = 'north-west',trigger?:Event): void {
 		const [x, y] = anchor(widget.element.getBoundingClientRect(), widgetAnchor);
-		this.place(x, y, menuAnchor,widget.element);
+		this.place(x, y, menuAnchor,widget.element,trigger);
 	}
 	openSubmenu(owner: GtkMenuItem, menu: GtkMenu,keyboard=false): void {
 		this.selectItem(owner);
@@ -161,6 +220,8 @@ export class GtkMenu extends GtkContainer {
 		this.selected?.element.removeAttribute('data-vgtk-menu-selected');this.selected=undefined;
 		this.popupListeners?.abort(); this.popupListeners = undefined;
 		this.hide();
+		// gtk_menu_shell_deactivate leaves keyboard mode.
+		this.keyboardMode=false;this.updateMnemonics();
 		if(this.surface){clearGtkPopupPaint(this.surface);this.surface.style.display='none';}
 		this.emit('deactivate');
 		if (this.focusedBefore?.isConnected) this.focusedBefore.focus({preventScroll: true});
@@ -183,7 +244,7 @@ export class GtkMenuItem extends GtkBin {
 	private arrowResize?:ResizeObserver;
 	private submenu?: GtkMenu;
 	constructor(properties: WidgetProperties = {}, node = 'menuitem') {
-		super({ label: '', accelerator:'', ...properties }, node);
+		super({ label: '', 'use-underline': false, accelerator:'', ...properties }, node);
 		this.element.setAttribute('role', 'menuitem');
 		this.element.tabIndex = -1;
 		// GtkMenuItem selection is PRELIGHT, not gtk_render_focus.
@@ -205,10 +266,14 @@ export class GtkMenuItem extends GtkBin {
 	setLabel(label: string): void {
 		if (this.getProperty('label') !== label) this.setProperty('label', label);
 		if (!this.labelWidget && !this.getChild()) {
-			this.labelWidget = new GtkAccelLabel({label, visible: true, xalign: 0, accelerator:this.getProperty('accelerator')});
+			this.labelWidget = new GtkAccelLabel({label, 'use-underline':Boolean(this.getProperty('use-underline')), visible: true, xalign: 0, accelerator:this.getProperty('accelerator')});
 			super.add(this.labelWidget);this.placeContent();
-		} else this.labelWidget?.setText(label);
+		} else if (this.getProperty('use-underline')) this.labelWidget?.setTextWithMnemonic(label);
+		else this.labelWidget?.setText(label);
 	}
+	// gtk_menu_item_set_use_underline applies to any GtkLabel child.
+	setUseUnderline(value:boolean):void{this.setProperty('use-underline',Boolean(value));}
+	getUseUnderline():boolean{const child=this.getChild();return child instanceof GtkLabel?child.getUseUnderline():Boolean(this.getProperty('use-underline'));}
 	override add(child: GtkWidget): void { this.labelWidget?.destroy(); this.labelWidget = undefined; super.add(child);this.placeContent(); }
 	override remove(child:GtkWidget):void{
 		if(child instanceof GtkAccelLabel&&child===this.getChild())child.setAccelHost();
@@ -261,6 +326,7 @@ export class GtkMenuItem extends GtkBin {
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);
 		if (name === 'label') this.setLabel(String(value));
+		if(name==='use-underline'){const child=this.getChild();if(child instanceof GtkLabel)child.setUseUnderline(Boolean(value));}
 		if(name==='accelerator')this.updateAccelerator();
 	}
 	setSubmenu(menu: GtkMenu): void {
@@ -286,6 +352,19 @@ export class GtkMenuItem extends GtkBin {
 		this.arrow.style.alignSelf='flex-start';this.arrow.style.marginTop=top+'px';
 	}
 	openSubmenu(keyboard=false): void { if (this.submenu && this.parent instanceof GtkMenu) this.parent.openSubmenu(this, this.submenu,keyboard); }
+	// _gtk_menu_item_is_selectable; GtkSeparatorMenuItem overrides it.
+	isSelectable(): boolean { return this.getProperty<boolean>('visible') && this.getProperty<boolean>('sensitive'); }
+	// gtk_menu_item_mnemonic_activate: with several items on one key the
+	// press only selects (cycling); otherwise it is activate-item, which
+	// opens a submenu from the keyboard or activates the item.
+	mnemonicActivate(groupCycling:boolean):boolean{
+		const parent=this.parent;
+		if(parent instanceof GtkMenu)parent.setKeyboardMode(true);
+		if(groupCycling&&parent instanceof GtkMenu&&parent.getProperty('visible'))parent.selectItem(this);
+		else if(this.submenu)this.openSubmenu(true);
+		else this.activate();
+		return true;
+	}
 	activate(): void {
 		if (!this.getProperty('sensitive')) return;
 		if (this.submenu) { this.openSubmenu(); return; }

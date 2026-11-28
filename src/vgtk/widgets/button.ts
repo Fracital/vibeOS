@@ -18,7 +18,7 @@ export class GtkButton extends GtkBin {
 	private readonly integerAlignment:IntegerAlignment;
 	private customBoxDisplay?:string;
 	constructor(properties: WidgetProperties = {}, node = 'button') {
-		super({ label: '', relief: 'normal', image:undefined, 'image-position':'left', 'always-show-image':false, ...properties }, node, 'button');
+		super({ label: '', 'use-underline': false, relief: 'normal', image:undefined, 'image-position':'left', 'always-show-image':false, ...properties }, node, 'button');
 		this.integerAlignment=new IntegerAlignment(this.element);
 		(this.element as HTMLButtonElement).type = 'button';
 		this.listen('click', () => this.clicked());
@@ -41,10 +41,16 @@ export class GtkButton extends GtkBin {
 		}
 		if (!this.labelWidget) {
 			this.getChild()?.destroy();
-			this.labelWidget = new GtkLabel({ visible: true, label });
+			this.labelWidget = this.newLabel({ visible: true, label });
 			super.add(this.labelWidget);
 			this.integerAlignment.set(this.labelWidget.element,true,true);
-		} else this.labelWidget.setText(label);
+		} else if (this.getProperty('use-underline')) {
+			this.labelWidget.setTextWithMnemonic(label);
+			this.labelWidget.setMnemonicWidget(this);
+		} else {
+			this.labelWidget.setText(label);
+			this.labelWidget.setMnemonicWidget(undefined);
+		}
 		this.element.classList.add('text-button');
 	}
 	// gtk_button_construct_child: image+label uses the ordinary button
@@ -66,7 +72,7 @@ export class GtkButton extends GtkBin {
 		image.setProperty('valign','center');
 		image.setProperty('halign','center');
 		const trailing=position==='right'||position==='bottom';
-		if(label)this.labelWidget=new GtkLabel({visible:true,label,valign:'center',halign:'center'});
+		if(label)this.labelWidget=this.newLabel({visible:true,label,valign:'center',halign:'center'});
 		const children=trailing?[this.labelWidget,image]:[image,this.labelWidget];
 		for(const child of children)if(child)content.packStart(child,false,false);
 		if(!this.imageLayoutStyle)this.imageLayoutStyle={display:this.element.style.display,alignItems:this.element.style.alignItems,justifyContent:this.element.style.justifyContent};
@@ -82,6 +88,12 @@ export class GtkButton extends GtkBin {
 			this.element.ownerDocument.addEventListener('vgtk:theme-changed',this.imageThemeChanged);
 		}
 		this.updateImageVisibility();this.queueResize();
+	}
+	// gtk_button_construct_child: with use-underline the label is
+	// gtk_label_new_with_mnemonic and its mnemonic widget is the button.
+	private newLabel(properties:WidgetProperties):GtkLabel{
+		const underline=Boolean(this.getProperty('use-underline'));
+		return new GtkLabel({...properties,'use-underline':underline,'mnemonic-widget':underline?this:undefined});
 	}
 	private updateImageVisibility():void{
 		if(!this.managedImage)return;
@@ -127,10 +139,19 @@ export class GtkButton extends GtkBin {
 	override dispose():void{this.stopImageWatch();this.integerAlignment.dispose();super.dispose();}
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);
-		if (name === 'label'||name==='image'||name==='image-position') this.updateLabel();
+		if (name === 'label'||name==='use-underline'||name==='image'||name==='image-position') this.updateLabel();
 		if(name==='always-show-image')this.updateImageVisibility();
 		if (name === 'relief') this.updateRelief();
 	}
 	setLabel(label: string): void { this.setProperty('label', label); }
+	setUseUnderline(value:boolean):void{this.setProperty('use-underline',Boolean(value));}
+	getUseUnderline():boolean{return Boolean(this.getProperty('use-underline'));}
 	clicked(): void { this.emit('clicked'); }
+	// gtk_widget_activate on GtkButton's activate_signal. gtk_real_button_activate
+	// shows the button pressed for ACTIVATE_TIMEOUT (250 ms) before clicked;
+	// the native button has no settable :active state, so clicked runs now.
+	activate():void{
+		if(!this.getProperty('sensitive'))return;
+		this.emit('activate');this.clicked();
+	}
 }

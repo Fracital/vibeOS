@@ -314,7 +314,7 @@ export class GtkStatusbar extends GtkBox {
 // Tab labels may contain interactive widgets; a tab is not an HTML button.
 interface NotebookTab {
 	child:GtkWidget; label:GtkWidget; element:HTMLElement;
-	reorderable:boolean; visibleSignal:number;
+	reorderable:boolean; visibleSignal:number; mnemonicSignal:number;
 }
 export class GtkNotebook extends GtkContainer {
 	private readonly tabs: HTMLElement;
@@ -367,7 +367,8 @@ export class GtkNotebook extends GtkContainer {
 	private makeTab(child:GtkWidget,label:GtkWidget):NotebookTab{
 		const tab=document.createElement('div');tab.className='g-tab';tab.setAttribute('role','tab');tab.tabIndex=-1;
 		label.parent=this;tab.append(label.element);label.showAll();
-		const record:NotebookTab={child,label,element:tab,reorderable:false,visibleSignal:0};
+		const record:NotebookTab={child,label,element:tab,reorderable:false,visibleSignal:0,mnemonicSignal:0};
+		record.mnemonicSignal=this.connectTabMnemonic(record);
 		tab.addEventListener('click',event=>{
 			if(!this.interactive(event,tab)&&!this.drag?.active)this.setCurrentPage(this.pageNum(child));
 		});
@@ -414,6 +415,15 @@ export class GtkNotebook extends GtkContainer {
 		});
 		return record;
 	}
+	// gtk_notebook_mnemonic_activate_switch_page, connected to each tab
+	// label's mnemonic-activate; returning true skips the label's handler.
+	private connectTabMnemonic(record:NotebookTab):number{
+		return record.label.connect('mnemonic-activate',()=>{
+			this.setCurrentPage(this.pageNum(record.child));
+			if(this.selected===record.child)record.element.focus({preventScroll:true});
+			return true;
+		});
+	}
 	appendPage(child: GtkWidget, label: GtkWidget | string): number {return this.insertPage(child,label,-1);}
 	insertPage(child:GtkWidget,label:GtkWidget|string,position:number):number{
 		const widget=this.labelWidget(label);
@@ -446,8 +456,9 @@ export class GtkNotebook extends GtkContainer {
 	setTabLabel(child:GtkWidget,label:GtkWidget|string):void{
 		const record=this.record(child);if(!record||record.label===label)return;
 		const widget=this.labelWidget(label);if(widget===child)throw Error('Notebook page cannot be its own tab label');
-		record.label.parent=undefined;record.label.element.remove();
-		record.label=widget;widget.parent=this;record.element.append(widget.element);widget.showAll();this.queueResize();
+		record.label.disconnect(record.mnemonicSignal);record.label.parent=undefined;record.label.element.remove();
+		record.label=widget;widget.parent=this;record.element.append(widget.element);widget.showAll();
+		record.mnemonicSignal=this.connectTabMnemonic(record);this.queueResize();
 	}
 	reorderChild(child:GtkWidget,position:number):void{
 		const index=this.pageNum(child);if(index<0)return;
@@ -488,7 +499,7 @@ export class GtkNotebook extends GtkContainer {
 		}
 		const [record]=this.records.splice(index,1);
 		const selected=this.selected===child?(this.destroying?undefined:this.nextVisible(index)):this.selected;
-		child.disconnect(record.visibleSignal);
+		child.disconnect(record.visibleSignal);record.label.disconnect(record.mnemonicSignal);
 		child.element.style.removeProperty('grid-area');child.element.style.removeProperty('visibility');
 		child.element.toggleAttribute('inert',!child.getProperty('sensitive'));child.element.removeAttribute('aria-hidden');
 		record.label.parent=undefined;record.label.element.remove();record.element.remove();
