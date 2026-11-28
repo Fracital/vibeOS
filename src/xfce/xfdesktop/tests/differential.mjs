@@ -1,0 +1,301 @@
+// Behavior differential: the wasm xfdesktop against the JS port, on the same
+// production build, the same fresh profile and the same real input. For each
+// step it records the guest icon positions file, the xfce4-desktop xfconf
+// channel, the processes xfdesktop started and the D-Bus messages it sent,
+// then compares the two runs. Invoke through `slot browser`; it starts its
+// own server and browser on private ports and removes its profiles.
+//
+// usage: node src/xfce/xfdesktop/tests/differential.mjs <dist> <out-dir>
+// XFDESKTOP_BROWSER=chromium|firefox, XFDESKTOP_SCALE=1|2.
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { createReadStream } from 'node:fs';
+import { mkdir, mkdtemp, readFile, writeFile, stat, rm } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { homedir } from 'node:os';
+import { resolve, join, extname } from 'node:path';
+
+const dist = resolve(process.argv[2] ?? 'dist');
+const out = resolve(process.argv[3] ?? '.parity/xfdesktop-differential');
+const browser = process.env.XFDESKTOP_BROWSER ?? 'chromium';
+const scale = Number(process.env.XFDESKTOP_SCALE ?? '1');
+const width = 1280, height = 800;
+await mkdir(out, { recursive: true });
+
+const types = { '.html':'text/html', '.js':'text/javascript', '.mjs':'text/javascript', '.css':'text/css', '.json':'application/json', '.wasm':'application/wasm', '.png':'image/png', '.svg':'image/svg+xml', '.woff2':'font/woff2', '.woff':'font/woff', '.jpg':'image/jpeg', '.webp':'image/webp' };
+const server = createServer(async (req, res) => {
+	try {
+		const path = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
+		let file = resolve(dist, '.' + path);
+		assert.ok(file === dist || file.startsWith(dist + '/'));
+		if ((await stat(file)).isDirectory()) {
+			if (!path.endsWith('/')) { res.writeHead(308, { location: path + '/' }); res.end(); return; }
+			file = join(file, 'index.html');
+		}
+		const info = await stat(file);
+		res.writeHead(200, {
+			'content-type': types[extname(file)] ?? 'application/octet-stream', 'content-length': info.size,
+			'cross-origin-opener-policy': 'same-origin', 'cross-origin-embedder-policy': 'credentialless',
+			'cache-control': 'no-cache',
+		});
+		createReadStream(file).pipe(res);
+	} catch {
+		res.writeHead(404); res.end('not found');
+	}
+});
+await new Promise(done => server.listen(0, '127.0.0.1', done));
+const base = 'http://127.0.0.1:' + server.address().port + '/';
+const pause = ms => new Promise(done => setTimeout(done, ms));
+async function poll(read, label, timeout = 90000) {
+	const end = Date.now() + timeout;
+	let last;
+	while (Date.now() < end) {
+		try { if (last = await read()) return last; } catch (error) { last = error.message; }
+		await pause(250);
+	}
+	throw Error('Timed out: ' + label + ': ' + JSON.stringify(last));
+}
+
+class Protocol {
+	constructor(socket) {
+		this.socket = socket;
+		this.next = 0;
+		this.pending = new Map();
+		socket.addEventListener('message', event => {
+			const msg = JSON.parse(event.data), pending = this.pending.get(msg.id);
+			if (!pending) return;
+			clearTimeout(pending.timer);
+			this.pending.delete(msg.id);
+			if (msg.error || msg.type === 'error') pending.reject(Error(JSON.stringify(msg)));
+			else pending.resolve(msg.result);
+		});
+	}
+	static async open(url) {
+		const ws = new WebSocket(url);
+		await new Promise((ok, fail) => { ws.addEventListener('open', ok, { once: true }); ws.addEventListener('error', fail, { once: true }); });
+		return new Protocol(ws);
+	}
+	call(method, params = {}) {
+		const id = ++this.next;
+		return new Promise((resolve, reject) => {
+			const timer = setTimeout(() => { this.pending.delete(id); reject(Error('Protocol timeout ' + method)); }, 60000);
+			this.pending.set(id, { resolve, reject, timer });
+			this.socket.send(JSON.stringify({ id, method, params }));
+		});
+	}
+	close() { this.socket.close(); }
+}
+
+// Keys as CDP and BiDi spell them.
+const keyInfo = { Enter: { code: 'Enter', keyCode: 13, bidi: '' }, F2: { code: 'F2', keyCode: 113, bidi: '' }, Delete: { code: 'Delete', keyCode: 46, bidi: '' }, Escape: { code: 'Escape', keyCode: 27, bidi: '' } };
+
+async function openBrowser(profile, url) {
+	let child, protocol, output = '';
+	if (browser === 'chromium') {
+		const executable = process.env.CHROMIUM ?? join(homedir(), '.cache/ms-playwright/chromium-1255/chrome-linux64/chrome');
+		child = spawn(executable, ['--headless=new', '--no-sandbox', '--disable-dev-shm-usage', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--no-first-run', '--no-default-browser-check', '--password-store=basic', '--remote-debugging-port=0', '--window-size=' + width + ',' + height, '--force-device-scale-factor=' + scale, '--user-data-dir=' + profile, 'about:blank'], { stdio: ['ignore', 'pipe', 'pipe'] });
+		child.stderr.on('data', bytes => output += bytes);
+		const port = await poll(async () => (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0], 'Chromium private port', 10000);
+		const pages = await (await fetch('http://127.0.0.1:' + port + '/json/list')).json();
+		protocol = await Protocol.open(pages.find(page => page.type === 'page').webSocketDebuggerUrl);
+		await protocol.call('Page.enable');
+		await protocol.call('Runtime.enable');
+		await protocol.call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: scale, mobile: false });
+		const mouse = async (type, x, y, button = 'none', clickCount = 0) => protocol.call('Input.dispatchMouseEvent', { type, x, y, button, clickCount });
+		return {
+			child, protocol, log: () => output,
+			navigate: () => protocol.call('Page.navigate', { url }),
+			eval: async expression => {
+				const result = await protocol.call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+				if (result.exceptionDetails) throw Error(JSON.stringify(result.exceptionDetails).slice(0, 2000));
+				return result.result.value;
+			},
+			shot: async () => (await protocol.call('Page.captureScreenshot', { format: 'png' })).data,
+			click: async (x, y, button = 'left', count = 1) => {
+				await mouse('mouseMoved', x, y);
+				for (let i = 1; i <= count; i++) {
+					await mouse('mousePressed', x, y, button, i);
+					await mouse('mouseReleased', x, y, button, i);
+				}
+			},
+			drag: async (x0, y0, x1, y1) => {
+				await mouse('mouseMoved', x0, y0);
+				await mouse('mousePressed', x0, y0, 'left', 1);
+				for (let i = 1; i <= 12; i++) await mouse('mouseMoved', x0 + (x1 - x0) * i / 12, y0 + (y1 - y0) * i / 12, 'left');
+				await mouse('mouseReleased', x1, y1, 'left', 1);
+			},
+			key: async name => {
+				const info = keyInfo[name];
+				await protocol.call('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: name, code: info.code, windowsVirtualKeyCode: info.keyCode });
+				await protocol.call('Input.dispatchKeyEvent', { type: 'keyUp', key: name, code: info.code, windowsVirtualKeyCode: info.keyCode });
+			},
+			type: async text => protocol.call('Input.insertText', { text }),
+		};
+	}
+	await writeFile(join(profile, 'user.js'), 'user_pref("layout.css.devPixelsPerPx", "' + scale + '.0");\n');
+	child = spawn(process.env.FIREFOX ?? 'firefox', ['--headless', '--no-remote', '--profile', profile, '--remote-debugging-port', '0', 'about:blank'], { stdio: ['ignore', 'pipe', 'pipe'] });
+	child.stdout.on('data', bytes => output += bytes);
+	child.stderr.on('data', bytes => output += bytes);
+	const endpoint = await poll(() => output.match(/WebDriver BiDi listening on (ws:\/\/[^\s]+)/)?.[1], 'Firefox private BiDi', 15000);
+	protocol = await Protocol.open(endpoint + '/session');
+	await protocol.call('session.new', { capabilities: { alwaysMatch: { acceptInsecureCerts: true } } });
+	const { contexts } = await protocol.call('browsingContext.getTree', { maxDepth: 0 });
+	const context = contexts[0].context;
+	await protocol.call('browsingContext.setViewport', { context, viewport: { width, height }, devicePixelRatio: scale });
+	const pointer = actions => protocol.call('input.performActions', { context, actions: [{ type: 'pointer', id: 'mouse', parameters: { pointerType: 'mouse' }, actions }] });
+	return {
+		child, protocol, log: () => output,
+		navigate: () => protocol.call('browsingContext.navigate', { context, url, wait: 'interactive' }),
+		eval: async expression => {
+			const result = await protocol.call('script.evaluate', { expression: '(async()=>JSON.stringify(await (' + expression + ')))()', target: { context }, awaitPromise: true });
+			if (result.type === 'exception') throw Error(JSON.stringify(result).slice(0, 2000));
+			return result.result.value === undefined ? undefined : JSON.parse(result.result.value);
+		},
+		shot: async () => (await protocol.call('browsingContext.captureScreenshot', { context, origin: 'viewport', format: { type: 'image/png' } })).data,
+		click: async (x, y, button = 'left', count = 1) => {
+			const b = button === 'right' ? 2 : button === 'middle' ? 1 : 0;
+			const actions = [{ type: 'pointerMove', x, y, duration: 0 }];
+			for (let i = 0; i < count; i++) actions.push({ type: 'pointerDown', button: b }, { type: 'pointerUp', button: b });
+			await pointer(actions);
+		},
+		drag: async (x0, y0, x1, y1) => {
+			const actions = [{ type: 'pointerMove', x: x0, y: y0, duration: 0 }, { type: 'pointerDown', button: 0 }];
+			for (let i = 1; i <= 12; i++) actions.push({ type: 'pointerMove', x: Math.round(x0 + (x1 - x0) * i / 12), y: Math.round(y0 + (y1 - y0) * i / 12), duration: 20 });
+			actions.push({ type: 'pointerUp', button: 0 });
+			await pointer(actions);
+		},
+		key: async name => protocol.call('input.performActions', { context, actions: [{ type: 'key', id: 'keyboard', actions: [{ type: 'keyDown', value: keyInfo[name].bidi }, { type: 'keyUp', value: keyInfo[name].bidi }] }] }),
+		type: async text => protocol.call('input.performActions', { context, actions: [{ type: 'key', id: 'keyboard', actions: [...text].flatMap(value => [{ type: 'keyDown', value }, { type: 'keyUp', value }]) }] }),
+	};
+}
+
+// Page-side recorder: a monitor connection on the session bus, installed by
+// this harness only. Messages are kept in the session frame's window.
+const installMonitor = `(async () => {
+	const frame = [...document.querySelectorAll('iframe')].find(f => { try { return !!f.contentWindow.vibeosSession; } catch { return false; } });
+	const w = frame.contentWindow, S = w.vibeosSession;
+	if (w.__xfdDiff) return 'installed';
+	const seen = new Set();
+	const find = (value, depth) => {
+		if (!value || typeof value !== 'object' || depth > 3 || seen.has(value)) return null;
+		seen.add(value);
+		if (typeof value.connect === 'function' && typeof value.whenBus === 'function') return value;
+		for (const key of Object.keys(value)) { const hit = find(value[key], depth + 1); if (hit) return hit; }
+		return null;
+	};
+	const router = find(S.kernel, 0);
+	if (!router) return 'no-router';
+	const { DBusClient } = await import(new URL('dbus-js-client.mjs', w.location.href).href);
+	const client = await DBusClient.connect(router, 'session');
+	w.__xfdDiff = { messages: [], client };
+	client.onMessage(message => w.__xfdDiff.messages.push(message));
+	// Both session daemons (patched GLib gdbusdaemon.c and gdbus-daemon.mjs)
+	// accept eavesdrop match rules; neither implements BecomeMonitor.
+	await client.call({ destination: 'org.freedesktop.DBus', path: '/org/freedesktop/DBus', interface: 'org.freedesktop.DBus', member: 'AddMatch', signature: 's', values: ['eavesdrop=true'] });
+	return 'eavesdrop';
+})()`;
+
+const session = `[...document.querySelectorAll('iframe')].find(f => { try { return !!f.contentWindow.vibeosSession; } catch { return false; } }).contentWindow`;
+
+async function record(page, home) {
+	return page.eval(`(async () => {
+		const w = ${session}, S = w.vibeosSession;
+		const yaml = await S.fs('read', ${JSON.stringify(home + '/.config/xfce4/desktop/icons.screen0.yaml')}).then(b => new TextDecoder().decode(b)).catch(e => 'ERROR ' + e.message);
+		const xfconf = (await S.xfconfQuery(['-c', 'xfce4-desktop', '-lv'])).stdout;
+		const desktop = await S.fs('readdir', ${JSON.stringify(home + '/Desktop')}).catch(e => 'ERROR ' + e.message);
+		const processes = (await S.processes()).map(p => p.name);
+		const messages = (w.__xfdDiff?.messages ?? []).splice(0).map(m => JSON.stringify(m, (k, v) => typeof v === 'bigint' ? String(v) : v instanceof Map ? Object.fromEntries(v) : v));
+		return JSON.stringify({ yaml, xfconf, desktop, processes, messages });
+	})()`).then(JSON.parse);
+}
+
+async function run(mode) {
+	const profile = await mkdtemp(join(out, 'profile-'));
+	const url = base + '?native-xfdesktop=' + (mode === 'native' ? 1 : 0);
+	const page = await openBrowser(profile, url);
+	const steps = [];
+	try {
+		await page.navigate();
+		await poll(() => page.eval('document.readyState === "complete" && !!document.querySelector("#vibeos-root")'), 'page', 30000);
+		await page.eval('window.dispatchEvent(new Event("resize")), true');
+		await poll(() => page.eval(`(async () => {
+			const root = document.querySelector('#vibeos-root');
+			const frame = [...document.querySelectorAll('iframe')].find(f => { try { return !!f.contentWindow.vibeosSession; } catch { return false; } });
+			if (!frame || document.getElementById('vo-loader') || root?.dataset.nativeShell !== 'native') return false;
+			const node = ${mode === 'wasm' ? `document.querySelector('canvas[data-gtk-shell=desktop]')` : `document.querySelector('.vgtk-xfdesktop-monitor')`};
+			return !!node && node.getBoundingClientRect().width > 0;
+		})()`), mode + ' desktop');
+		const welcome = await page.eval(`(() => { const e = document.querySelector('.vo-welcome-primary'); if (!e) return null; const r = e.getBoundingClientRect(); return JSON.stringify({ x: r.x + r.width / 2, y: r.y + r.height / 2 }); })()`);
+		if (welcome) { const { x, y } = JSON.parse(welcome); await page.click(x, y); }
+		const monitor = await page.eval(installMonitor);
+		const home = await page.eval(`${session}.vibeosSession.run(['sh', '-c', 'printf %s "$HOME"']).then(r => r.stdout)`);
+		await pause(3000);
+		const step = async (name, action, settle = 2500) => {
+			if (action) await action();
+			await pause(settle);
+			const state = await record(page, home);
+			await writeFile(join(out, `${browser}-${scale}x-${mode}-${steps.length}-${name}.png`), Buffer.from(await page.shot(), 'base64'));
+			steps.push({ name, ...state });
+		};
+		await step('boot', null, 0);
+		await step('create-folder', async () => {
+			await page.click(500, 350, 'right');
+			await pause(800);
+			await page.click(550, 416);
+			await pause(1500);
+			await page.type('DiffFolder');
+			await page.key('Enter');
+		}, 4000);
+		await step('cli-version', async () => {
+			steps.cli = await page.eval(`${session}.vibeosSession.run(['xfdesktop', '--version']).then(r => JSON.stringify(r))`);
+		});
+		await step('cli-reload', () => page.eval(`${session}.vibeosSession.run(['xfdesktop', '--reload']).then(r => r.code)`));
+		await step('xfconf-icon-size', () => page.eval(`${session}.vibeosSession.xfconfQuery(['-c', 'xfce4-desktop', '-p', '/desktop-icons/icon-size', '-n', '-t', 'int', '-s', '64']).then(r => r.code)`));
+		await step('cli-arrange', async () => {
+			void page.eval(`${session}.vibeosSession.run(['xfdesktop', '--arrange']).then(r => r.code)`);
+			await pause(2500);
+			await page.key('Enter');
+		}, 3000);
+		return { mode, monitor, home, steps };
+	} finally {
+		page.protocol?.close();
+		if (page.child && page.child.exitCode === null) {
+			const exited = new Promise(done => page.child.once('exit', done));
+			page.child.kill('SIGTERM');
+			await Promise.race([exited, pause(3000)]);
+			if (page.child.exitCode === null) { page.child.kill('SIGKILL'); await exited; }
+		}
+		await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+	}
+}
+
+// Normalization: unique bus names, serials and monotonically varying times
+// differ between any two runs of the same program, wasm or JS.
+function normalizeMessages(messages) {
+	return messages.map(text => text
+		.replace(/:1\.\d+/g, ':1.N')
+		.replace(/"serial":\d+/g, '"serial":N')
+		.replace(/"(reply_serial|replySerial)":\d+/g, '"$1":N')
+		.replace(/_TIME\d+/g, '_TIMEN'));
+}
+
+try {
+	const wasm = await run('wasm');
+	const native = await run('native');
+	const report = { browser, scale, dist, monitor: { wasm: wasm.monitor, native: native.monitor }, steps: [] };
+	for (let i = 0; i < wasm.steps.length; i++) {
+		const a = wasm.steps[i], b = native.steps[i];
+		const compare = (field, normalize = value => value) => JSON.stringify(normalize(a[field])) === JSON.stringify(normalize(b[field]));
+		report.steps.push({
+			name: a.name,
+			yaml: compare('yaml'), xfconf: compare('xfconf'), desktop: compare('desktop'),
+			processes: compare('processes', list => [...list].filter(name => name !== 'xfdesktop').sort()),
+			dbus: compare('messages', normalizeMessages),
+		});
+	}
+	await writeFile(join(out, `${browser}-${scale}x-runs.json`), JSON.stringify({ wasm, native }, null, 2) + '\n');
+	await writeFile(join(out, `${browser}-${scale}x-report.json`), JSON.stringify(report, null, 2) + '\n');
+	for (const step of report.steps) console.log(step.name, JSON.stringify(step));
+} finally {
+	server.close();
+}
