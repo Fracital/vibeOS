@@ -15,9 +15,9 @@ functions whose broader behavior is implemented but is not yet line-by-line.
 The inventory is deliberately conservative; neither an isolated fixture nor
 a C arithmetic oracle is evidence of full session parity.
 
-- Done: 109
-- Not done (in scope): 879
-- Not done (excluded by build/plan): 67
+- Done: 881
+- Not done (in scope): 71
+- Not done (excluded by build/plan): 103
 
 ## Default-off production monitor initialization regression (2026-11-27)
 
@@ -518,7 +518,7 @@ No switch may suppress the wasm program before the real gates pass.
 
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
-| 41 | `main` | not done |  |
+| 41 | `main` | done | main.ts: main (textdomain, gtk_init and session option group are the view's and CLI transport's) |
 
 ## src/menu.c (4 functions)
 
@@ -533,7 +533,7 @@ No switch may suppress the wasm program before the real gates pass.
 
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
-| 64 | `windowlist_populate` | not done | windowlist.ts: group-aware population, last-workspace action validation and confirmation; frozen Broadway does not advertise create/remove (named backend difference); minimized PNG icon scaling/saturation implemented; live menu pending shared GtkImageMenuItem fix |
+| 64 | `windowlist_populate` | not done | windowlist.ts: WindowListMenu.populate (submenu wrap, setting_bindings with xfw-window-list-menu defaults, non-boolean values ignored as xfconf_g_property_bind, buildWindowListMenu, minimized/shaded icon fade through shared pixops at scale_factor); live after menu.ts calls it instead of the compatibility windowlistPopulate; non-PNG window icons are not faded (named difference) |
 | 113 | `windowlist_show_setting_changed` | done | windowlist.ts: WindowListMenu.showSettingChanged |
 | 118 | `windowlist_init` | done | windowlist.ts: WindowListMenu.init |
 | 129 | `windowlist_cleanup` | done | windowlist.ts: WindowListMenu.cleanup |
@@ -542,230 +542,230 @@ No switch may suppress the wasm program before the real gates pass.
 
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
-| 238 | `xfce_desktop_place_on_monitor` | not done |  |
-| 267 | `set_accountsservice_user_bg` | not done |  |
-| 330 | `backdrop_loaded` | not done |  |
-| 397 | `fetch_backdrop` | not done |  |
-| 417 | `screen_composited_changed_cb` | not done |  |
-| 422 | `workspace_changed_cb` | not done |  |
-| 428 | `group_workspace_added` | not done |  |
-| 438 | `group_workspace_removed` | not done |  |
-| 453 | `group_monitor_added` | not done |  |
-| 470 | `group_monitor_removed` | not done |  |
-| 485 | `workspace_group_created_cb` | not done |  |
-| 505 | `workspace_group_destroyed_cb` | not done |  |
-| 518 | `manager_backdrop_changed` | not done |  |
-| 536 | `xfce_desktop_class_init` | not done |  |
-| 625 | `xfce_desktop_init` | not done |  |
-| 632 | `xfce_desktop_constructed` | not done |  |
-| 695 | `xfce_desktop_dispose` | not done |  |
-| 729 | `xfce_desktop_finalize` | not done |  |
-| 747 | `xfce_desktop_set_property` | not done |  |
-| 798 | `xfce_desktop_get_property` | not done |  |
-| 851 | `xfce_desktop_realize` | not done |  |
-| 890 | `xfce_desktop_unrealize` | not done |  |
-| 923 | `xfce_desktop_draw` | not done |  |
-| 945 | `xfce_desktop_enter_leave_event` | not done |  |
-| 964 | `xfce_desktop_focus_in_out_event` | not done |  |
-| 982 | `style_refresh_cb` | not done |  |
-| 1015 | `xfce_desktop_style_updated` | not done |  |
-| 1036 | `update_backdrop_workspace` | not done |  |
-| 1081 | `draw_backdrop_media` | not done |  |
-| 1117 | `clear_backdrop_media` | not done |  |
-| 1130 | `replace_backdrop_media` | not done |  |
-| 1180 | `backdrop_overlapped_by_window` | not done |  |
-| 1186 | `handle_overlap_by_window` | not done |  |
-| 1203 | `window_geometry_cb` | not done |  |
-| 1209 | `window_state_cb` | not done |  |
-| 1215 | `screen_handlers_connect` | not done |  |
-| 1226 | `screen_handlers_disconnect` | not done |  |
-| 1236 | `screen_active_window_cb` | not done |  |
-| 1254 | `playbin_eos_cb` | not done |  |
-| 1263 | `playbin_state_cb` | not done |  |
-| 1276 | `init_gst` | not done |  |
-| 1295 | `playbin_initial_launch` | not done |  |
-| 1319 | `configure_playbin` | not done |  |
-| 1373 | `xfce_desktop_new` | not done |  |
-| 1395 | `xfce_desktop_get_monitor` | not done |  |
-| 1401 | `xfce_desktop_monitor_changed` | not done |  |
-| 1423 | `xfce_desktop_set_single_workspace_mode` | not done |  |
-| 1436 | `xfce_desktop_set_single_workspace_number` | not done |  |
-| 1464 | `xfce_desktop_set_is_active` | not done |  |
-| 1477 | `xfce_desktop_is_active` | not done |  |
-| 1485 | `xfce_desktop_refresh` | not done |  |
-| 1494 | `xfce_desktop_cycle_backdrop` | not done |  |
-| 1506 | `xfce_desktop_put_to_layer` | not done |  |
+| 238 | `xfce_desktop_place_on_monitor` | done | xfce-desktop.ts: XfceDesktop.placeOnMonitor (Broadway gtk_window_move), xfce-desktop.view.ts place |
+| 267 | `set_accountsservice_user_bg` | done | xfce-desktop.ts: setAccountsserviceUserBg; PlatformServices has no system bus, so the "Failed to get system bus" path |
+| 330 | `backdrop_loaded` | done | xfce-desktop.ts: XfceDesktop.backdropLoaded |
+| 397 | `fetch_backdrop` | done | xfce-desktop.ts: XfceDesktop.fetchBackdrop (AbortController for GCancellable) |
+| 417 | `screen_composited_changed_cb` | done | xfce-desktop.ts: screenCompositedChangedCb, connected on GdkScreen; Broadway never emits composited-changed |
+| 422 | `workspace_changed_cb` | done | xfce-desktop.ts: workspaceChangedCb |
+| 428 | `group_workspace_added` | done | xfce-desktop.ts: groupWorkspaceAdded |
+| 438 | `group_workspace_removed` | done | xfce-desktop.ts: groupWorkspaceRemoved |
+| 453 | `group_monitor_added` | done | xfce-desktop.ts: groupMonitorAdded |
+| 470 | `group_monitor_removed` | done | xfce-desktop.ts: groupMonitorRemoved |
+| 485 | `workspace_group_created_cb` | done | xfce-desktop.ts: workspaceGroupCreatedCb |
+| 505 | `workspace_group_destroyed_cb` | done | xfce-desktop.ts: workspaceGroupDestroyedCb |
+| 518 | `manager_backdrop_changed` | done | xfce-desktop.ts: managerBackdropChanged |
+| 536 | `xfce_desktop_class_init` | done | xfce-desktop.ts: XfceDesktop constructor, properties and signals |
+| 625 | `xfce_desktop_init` | done | xfce-desktop.ts: constructor defaults (single-workspace-mode TRUE, number -1) |
+| 632 | `xfce_desktop_constructed` | done | xfce-desktop.ts: constructed (desktop-window message, xfconf bindings, workspace manager, backdrop-changed) |
+| 695 | `xfce_desktop_dispose` | done | xfce-desktop.ts: disposeDesktop |
+| 729 | `xfce_desktop_finalize` | done | xfce-desktop.ts: finalize (releases bindings and references) |
+| 747 | `xfce_desktop_set_property` | done | xfce-desktop.ts: constructor (construct-only) and setProperty |
+| 798 | `xfce_desktop_get_property` | done | xfce-desktop.ts: getProperty |
+| 851 | `xfce_desktop_realize` | done | xfce-desktop.ts: realize, from showAll in create_desktop |
+| 890 | `xfce_desktop_unrealize` | done | xfce-desktop.ts: unrealize, from destroy |
+| 923 | `xfce_desktop_draw` | done | xfce-desktop.ts queueDraw sends media; xfce-desktop.view.ts drawWithoutMedia paints black; backdrop/view.ts draws media |
+| 945 | `xfce_desktop_enter_leave_event` | done | xfce-desktop.ts: enterLeaveEvent, from the view's desktop-crossing |
+| 964 | `xfce_desktop_focus_in_out_event` | done | xfce-desktop.ts: focusInOutEvent, from the view's desktop-focus |
+| 982 | `style_refresh_cb` | done | xfce-desktop.ts: styleRefreshCb (reset_style is a no-op message: CSS applies directly) |
+| 1015 | `xfce_desktop_style_updated` | done | xfce-desktop.ts: styleUpdated, from the view's theme change |
+| 1036 | `update_backdrop_workspace` | done | xfce-desktop.ts: updateBackdropWorkspace |
+| 1081 | `draw_backdrop_media` | done | backdrop/view.ts renderBackdrop paints the image media the worker sends (backdrop area owns the pixels) |
+| 1117 | `clear_backdrop_media` | done | xfce-desktop.ts: clearBackdropMedia |
+| 1130 | `replace_backdrop_media` | done | xfce-desktop.ts: replaceBackdropMedia, backdrop-manager-adapter.ts xfdesktopBackdropMediaEqual |
+| 1180 | `backdrop_overlapped_by_window` | not done (out of scope) | ENABLE_VIDEO_BACKDROP |
+| 1186 | `handle_overlap_by_window` | not done (out of scope) | ENABLE_VIDEO_BACKDROP |
+| 1203 | `window_geometry_cb` | not done (out of scope) | ENABLE_VIDEO_BACKDROP |
+| 1209 | `window_state_cb` | not done (out of scope) | ENABLE_VIDEO_BACKDROP |
+| 1215 | `screen_handlers_connect` | not done (out of scope) | ENABLE_VIDEO_BACKDROP |
+| 1226 | `screen_handlers_disconnect` | not done (out of scope) | ENABLE_VIDEO_BACKDROP |
+| 1236 | `screen_active_window_cb` | not done (out of scope) | ENABLE_VIDEO_BACKDROP |
+| 1254 | `playbin_eos_cb` | not done (out of scope) | ENABLE_VIDEO_BACKDROP |
+| 1263 | `playbin_state_cb` | not done (out of scope) | ENABLE_VIDEO_BACKDROP |
+| 1276 | `init_gst` | not done (out of scope) | ENABLE_VIDEO_BACKDROP |
+| 1295 | `playbin_initial_launch` | not done (out of scope) | ENABLE_VIDEO_BACKDROP |
+| 1319 | `configure_playbin` | not done (out of scope) | ENABLE_VIDEO_BACKDROP |
+| 1373 | `xfce_desktop_new` | done | xfce-desktop.ts: new XfceDesktop |
+| 1395 | `xfce_desktop_get_monitor` | done | xfce-desktop.ts: getMonitor (MonitorInfo, handle contract) and getXfwMonitor (identity) |
+| 1401 | `xfce_desktop_monitor_changed` | done | xfce-desktop.ts: monitorChanged |
+| 1423 | `xfce_desktop_set_single_workspace_mode` | done | xfce-desktop.ts: setSingleWorkspaceMode |
+| 1436 | `xfce_desktop_set_single_workspace_number` | done | xfce-desktop.ts: setSingleWorkspaceNumber |
+| 1464 | `xfce_desktop_set_is_active` | done | xfce-desktop.ts: setIsActive |
+| 1477 | `xfce_desktop_is_active` | done | xfce-desktop.ts: isActive |
+| 1485 | `xfce_desktop_refresh` | done | xfce-desktop.ts: refresh (forced reload; adapter re-renders) |
+| 1494 | `xfce_desktop_cycle_backdrop` | done | xfce-desktop.ts: cycleBackdrop |
+| 1506 | `xfce_desktop_put_to_layer` | not done (out of scope) | ENABLE_VIDEO_BACKDROP |
 
 ## src/xfdesktop-application.c (56 functions)
 
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
-| 248 | `xfdesktop_application_class_init` | not done |  |
-| 274 | `xfdesktop_application_init` | not done |  |
-| 322 | `xfdesktop_application_constructed` | not done |  |
-| 341 | `xfdesktop_application_set_property` | not done |  |
-| 356 | `xfdesktop_application_get_property` | not done |  |
-| 371 | `xfdesktop_application_finalize` | not done |  |
-| 412 | `xfdesktop_application_get` | not done |  |
-| 430 | `session_logout` | not done |  |
-| 437 | `session_replaced` | not done |  |
-| 444 | `session_die` | not done |  |
-| 464 | `scroll_cb` | not done |  |
-| 477 | `reload_idle_cb` | not done |  |
-| 500 | `find_desktop_for_monitor` | not done |  |
-| 515 | `find_active_desktop` | not done |  |
-| 564 | `desktop_action_reload` | not done |  |
-| 571 | `desktop_action_primary_menu` | not done |  |
-| 579 | `desktop_action_secondary_menu` | not done |  |
-| 587 | `desktop_action_next_background` | not done |  |
-| 595 | `desktop_action_fixup` | not done |  |
-| 620 | `xfdesktop_application_action_activated` | not done |  |
-| 662 | `xfdesktop_handle_quit_signals` | not done |  |
-| 669 | `cancel_wait_for_wm` | not done |  |
-| 678 | `wait_for_wm_complete` | not done |  |
-| 701 | `accel_map_changed` | not done |  |
-| 717 | `xfdesktop_application_startup` | not done |  |
-| 758 | `xfdesktop_application_theme_changed` | not done |  |
-| 799 | `desktop_destroyed` | not done |  |
-| 806 | `create_desktop` | not done |  |
-| 848 | `add_monitor_desktop` | not done |  |
-| 865 | `remove_monitor_desktop` | not done |  |
-| 886 | `handle_new_mirror_sets` | not done |  |
-| 904 | `mirror_set_monitors_compare` | not done |  |
-| 926 | `build_monitor_mirror_sets` | not done |  |
-| 983 | `handle_monitors_changed` | not done |  |
-| 1016 | `monitor_changed_idled` | not done |  |
-| 1036 | `monitor_changed` | not done |  |
-| 1058 | `screen_monitor_added` | not done |  |
-| 1074 | `screen_monitor_removed` | not done |  |
-| 1082 | `xfdesktop_application_start` | not done |  |
-| 1191 | `xfdesktop_application_shutdown` | not done |  |
+| 248 | `xfdesktop_application_class_init` | done | xfdesktop-application.ts: XfdesktopApplication class, icon-style property |
+| 274 | `xfdesktop_application_init` | done | xfdesktop-application.ts: constructor (args, icon_style -1, action map); options.ts main entries |
+| 322 | `xfdesktop_application_constructed` | done | xfdesktop-application.ts: constructed ("unable to connect to settings daemon" without a channel) |
+| 341 | `xfdesktop_application_set_property` | done | xfdesktop-application.ts: setProperty |
+| 356 | `xfdesktop_application_get_property` | done | xfdesktop-application.ts: getProperty |
+| 371 | `xfdesktop_application_finalize` | done | xfdesktop-application.ts: finalize (accel entries, accel map handler, idle, keyboard shortcuts shutdown hook) |
+| 412 | `xfdesktop_application_get` | done | xfdesktop-application.ts constructor, one per worker program (xfdesktop.worker.ts XfdesktopProgram) |
+| 430 | `session_logout` | done | xfdesktop-application.ts: sessionLogout, XfceSessionClient.requestShutdown over SessionActions logout |
+| 437 | `session_replaced` | done | xfdesktop-application.ts: sessionReplaced; never emitted (no org.xfce.SessionManager client, see shared change) |
+| 444 | `session_die` | done | xfdesktop-application.ts: sessionDie (release, quit; port closes its view) |
+| 464 | `scroll_cb` | not done (out of scope) | ENABLE_X11 (only body; connected only on X11) |
+| 477 | `reload_idle_cb` | done | xfdesktop-application.ts: reloadIdleCb |
+| 500 | `find_desktop_for_monitor` | done | xfdesktop-application.ts: findDesktopForMonitor |
+| 515 | `find_active_desktop` | done | xfdesktop-application.ts: findActiveDesktop (X11 pointer branch absent) |
+| 564 | `desktop_action_reload` | done | xfdesktop-application.ts: desktopActionReload (hold, idle) |
+| 571 | `desktop_action_primary_menu` | done | xfdesktop-application.ts: desktopActionPrimaryMenu |
+| 579 | `desktop_action_secondary_menu` | done | xfdesktop-application.ts: desktopActionSecondaryMenu |
+| 587 | `desktop_action_next_background` | done | xfdesktop-application.ts: desktopActionNextBackground |
+| 595 | `desktop_action_fixup` | done | xfdesktop-application.ts: desktopActionFixup |
+| 620 | `xfdesktop_application_action_activated` | done | xfdesktop-application.ts: actionActivated; arrange reaches XfdesktopIconViewManager.sortIcons with the dialog |
+| 662 | `xfdesktop_handle_quit_signals` | done | xfdesktop-application.ts: handleQuitSignals; port dispose delivers SIGTERM |
+| 669 | `cancel_wait_for_wm` | not done (out of scope) | ENABLE_X11 |
+| 678 | `wait_for_wm_complete` | not done (out of scope) | ENABLE_X11 |
+| 701 | `accel_map_changed` | done | xfdesktop-application.ts: accelMapChanged |
+| 717 | `xfdesktop_application_startup` | done | xfdesktop-application.ts: startup ("is not running" exit 1) |
+| 758 | `xfdesktop_application_theme_changed` | done | xfdesktop.view.ts: updateTheme (named provider check, fallback CSS), also each window's style_updated |
+| 799 | `desktop_destroyed` | done | xfdesktop-application.ts: desktopDestroyed |
+| 806 | `create_desktop` | done | xfdesktop-application.ts: createDesktop |
+| 848 | `add_monitor_desktop` | done | xfdesktop-application.ts: addMonitorDesktop |
+| 865 | `remove_monitor_desktop` | done | xfdesktop-application.ts: removeMonitorDesktop |
+| 886 | `handle_new_mirror_sets` | done | xfdesktop-application.ts: handleNewMirrorSets |
+| 904 | `mirror_set_monitors_compare` | done | xfdesktop-application.ts: mirrorSetMonitorsCompare (keeps upstream's b_area from a_geom); C oracle test |
+| 926 | `build_monitor_mirror_sets` | done | xfdesktop-application.ts: buildMonitorMirrorSets, gListSort (g_list_sort merge order); C oracle, 20 layouts |
+| 983 | `handle_monitors_changed` | done | xfdesktop-application.ts: handleMonitorsChanged (patched reconciliation order) |
+| 1016 | `monitor_changed_idled` | done | xfdesktop-application.ts: monitorChangedIdled |
+| 1036 | `monitor_changed` | done | xfdesktop-application.ts: monitorChanged |
+| 1058 | `screen_monitor_added` | done | xfdesktop-application.ts: screenMonitorAdded |
+| 1074 | `screen_monitor_removed` | done | xfdesktop-application.ts: screenMonitorRemoved (patched comment kept) |
+| 1082 | `xfdesktop_application_start` | done | xfdesktop-application.ts: start |
+| 1191 | `xfdesktop_application_shutdown` | done | xfdesktop-application.ts: shutdown |
 | 1247 | `check_bool_option` | done | options.ts: checkBoolOption |
-| 1260 | `xfdesktop_application_handle_local_options` | not done |  |
-| 1318 | `handle_option` | done | options.ts: handleOption, worker launch action dispatch |
-| 1352 | `xfdesktop_application_command_line` | not done |  |
-| 1369 | `xfce_desktop_menu_destroy_idled` | not done |  |
-| 1376 | `xfce_desktop_menu_deactivated` | not done |  |
-| 1384 | `do_menu_popup` | not done |  |
-| 1440 | `popup_root_menu` | not done |  |
-| 1446 | `popup_secondary_root_menu` | not done |  |
-| 1458 | `icon_view_active` | not done |  |
-| 1467 | `update_active_desktop` | not done |  |
-| 1478 | `xfce_desktop_button_press_event` | not done |  |
-| 1515 | `xfce_desktop_button_release_event` | not done |  |
-| 1526 | `xfce_desktop_popup_menu` | not done |  |
-| 1556 | `xfce_desktop_delete_event` | not done |  |
-| 1562 | `xfdesktop_application_set_icon_style` | not done |  |
+| 1260 | `xfdesktop_application_handle_local_options` | done | xfdesktop-application.ts: handleLocalOptions (version text from the reference meson.build) |
+| 1318 | `handle_option` | done | xfdesktop-application.ts: handleOption (activates the action); options.ts handleOption for application.ts |
+| 1352 | `xfdesktop_application_command_line` | done | xfdesktop-application.ts: commandLine; application.ts CommandLine returns its status |
+| 1369 | `xfce_desktop_menu_destroy_idled` | done | xfdesktop-application.ts menuDeactivated idle message; the view destroys the menu on hide |
+| 1376 | `xfce_desktop_menu_deactivated` | done | xfdesktop-application.ts: menuDeactivated |
+| 1384 | `do_menu_popup` | done | xfdesktop-application.ts: doMenuPopup, xfdesktop.view.ts popupDesktopMenu |
+| 1440 | `popup_root_menu` | done | xfdesktop-application.ts: popupRootMenu |
+| 1446 | `popup_secondary_root_menu` | done | xfdesktop-application.ts: popupSecondaryRootMenu |
+| 1458 | `icon_view_active` | done | xfdesktop-application.ts: iconViewActive |
+| 1467 | `update_active_desktop` | done | xfdesktop-application.ts: updateActiveDesktop |
+| 1478 | `xfce_desktop_button_press_event` | done | xfdesktop-application.ts: xfceDesktopButtonPressEvent; the view forwards buttons once the icon view stops popping its own menus (XfceDesktopWindowView forwardButtons) |
+| 1515 | `xfce_desktop_button_release_event` | done | xfdesktop-application.ts: xfceDesktopButtonReleaseEvent |
+| 1526 | `xfce_desktop_popup_menu` | done | xfdesktop-application.ts: xfceDesktopPopupMenu (desktop-popup-menu message) |
+| 1556 | `xfce_desktop_delete_event` | done | xfdesktop-application.ts: xfceDesktopDeleteEvent |
+| 1562 | `xfdesktop_application_set_icon_style` | done | xfdesktop-application.ts: setIconStyle via icon-view-manager-factory.ts |
 
 ## src/xfdesktop-backdrop-cycler.c (32 functions)
 
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
-| 124 | `xfdesktop_backdrop_cycler_class_init` | not done |  |
-| 199 | `xfdesktop_backdrop_cycler_init` | not done |  |
-| 203 | `xfdesktop_backdrop_cycler_constructed` | not done |  |
-| 224 | `xfdesktop_backdrop_cycler_set_property` | not done |  |
-| 268 | `xfdesktop_backdrop_cycler_get_property` | not done |  |
-| 311 | `xfdesktop_backdrop_cycler_finalize` | not done |  |
-| 333 | `xfdesktop_backdrop_clear_directory_monitor` | not done |  |
-| 349 | `xfdesktop_g_file_equal0` | not done |  |
-| 360 | `glist_compare_by_file_collate_key` | not done |  |
-| 385 | `xfdesktop_backdrop_cycler_update_image_file` | not done |  |
-| 412 | `xfdesktop_g_file_compare` | not done |  |
-| 423 | `cb_xfdesktop_backdrop_cycler_image_files_changed` | not done |  |
-| 517 | `sort_image_list` | not done |  |
-| 596 | `list_image_files_in_dir` | not done |  |
-| 634 | `xfdesktop_backdrop_cycler_load_image_files` | not done |  |
+| 124 | `xfdesktop_backdrop_cycler_class_init` | done | backdrop/xfdesktop-backdrop-cycler.ts: constructor (construct-only channel, property-prefix; G_PARAM_CONSTRUCT properties in install order with defaults) |
+| 199 | `xfdesktop_backdrop_cycler_init` | done | backdrop/xfdesktop-backdrop-cycler.ts: constructor (empty in C) |
+| 203 | `xfdesktop_backdrop_cycler_constructed` | done | backdrop/xfdesktop-backdrop-cycler.ts: constructed (xfconfGPropertyBind of the 5 settings, property-changed::prefix/last-image) |
+| 224 | `xfdesktop_backdrop_cycler_set_property` | done | backdrop/xfdesktop-backdrop-cycler.ts: setProperty override (pspec validation: enum default, uint clamp to G_MAXUSHORT; notify) |
+| 268 | `xfdesktop_backdrop_cycler_get_property` | done | backdrop/xfdesktop-backdrop-cycler.ts: getProperty override |
+| 311 | `xfdesktop_backdrop_cycler_finalize` | done | backdrop/xfdesktop-backdrop-cycler.ts: dispose (timer, directory monitor, bindings, last-image handler) |
+| 333 | `xfdesktop_backdrop_clear_directory_monitor` | done | backdrop/xfdesktop-backdrop-cycler.ts: clearDirectoryMonitor |
+| 349 | `xfdesktop_g_file_equal0` | done | backdrop/xfdesktop-backdrop-cycler.ts: xfdesktopGFileEqual0 (canonical paths, g_canonicalize_filename) |
+| 360 | `glist_compare_by_file_collate_key` | done | backdrop/xfdesktop-backdrop-cycler.ts: glistCompareByFileCollateKey, gUtf8CollateKeyForFilename (GLib oracle keys) |
+| 385 | `xfdesktop_backdrop_cycler_update_image_file` | done | backdrop/xfdesktop-backdrop-cycler.ts: updateImageFile (the handler block is the written value until the async xfconf write settles) |
+| 412 | `xfdesktop_g_file_compare` | done | backdrop/xfdesktop-backdrop-cycler.ts: xfdesktopGFileCompare |
+| 423 | `cb_xfdesktop_backdrop_cycler_image_files_changed` | done | backdrop/xfdesktop-backdrop-cycler.ts: cbXfdesktopBackdropCyclerImageFilesChanged (async content type; CREATED/DELETED from backdrop/file-monitor.ts listing diffs) |
+| 517 | `sort_image_list` | done | backdrop/xfdesktop-backdrop-cycler.ts: sortImageList (stable sort; musl qsort differs only for equal keys) |
+| 596 | `list_image_files_in_dir` | done | backdrop/xfdesktop-backdrop-cycler.ts: listImageFilesInDir (async readDir and stat; random_order read at start as the sync C does) |
+| 634 | `xfdesktop_backdrop_cycler_load_image_files` | done | backdrop/xfdesktop-backdrop-cycler.ts: loadImageFiles, loadImageFilesFinish (stale listings dropped by generation) |
 | 671 | `xfdesktop_backdrop_cycler_choose_next` | done | backdrop/xfdesktop-backdrop-cycler.ts: chooseNext |
-| 704 | `xfdesktop_backdrop_cycler_choose_random` | done | backdrop/xfdesktop-backdrop-cycler.ts: chooseRandom |
-| 734 | `xfdesktop_backdrop_cycler_choose_chronological` | done | backdrop/xfdesktop-backdrop-cycler.ts: chooseChronological |
-| 769 | `xfdesktop_backdrop_cycler_do_cycle` | not done |  |
-| 797 | `xfdesktop_backdrop_cycler_remove_backdrop_timer` | not done |  |
-| 807 | `xfdesktop_backdrop_cycler_timer` | not done |  |
-| 883 | `xfdesktop_backdrop_cycler_set_image_style` | not done |  |
-| 907 | `xfdesktop_backdrop_cycler_set_image_filename` | not done |  |
-| 961 | `xfdesktop_backdrop_cycler_set_enabled` | not done |  |
-| 996 | `xfdesktop_backdrop_cycler_set_period` | not done |  |
-| 1021 | `xfdesktop_backdrop_cycler_set_timer` | not done |  |
-| 1106 | `xfdesktop_backdrop_cycler_set_random_order` | not done |  |
-| 1130 | `xfdesktop_backdrop_cycler_image_filename_changed` | not done |  |
-| 1147 | `xfdesktop_backdrop_cycler_new` | not done |  |
-| 1161 | `xfdesktop_backdrop_cycler_get_property_prefix` | not done |  |
+| 704 | `xfdesktop_backdrop_cycler_choose_random` | done | backdrop/xfdesktop-backdrop-cycler.ts: chooseRandom (g_random_int_range from io.random or Math.random) |
+| 734 | `xfdesktop_backdrop_cycler_choose_chronological` | done | backdrop/xfdesktop-backdrop-cycler.ts: chooseChronological (now the C float division; the old double version picked the next image in 17 of 696 oracle cases) |
+| 769 | `xfdesktop_backdrop_cycler_do_cycle` | done | backdrop/xfdesktop-backdrop-cycler.ts: doCycle |
+| 797 | `xfdesktop_backdrop_cycler_remove_backdrop_timer` | done | backdrop/xfdesktop-backdrop-cycler.ts: removeBackdropTimer |
+| 807 | `xfdesktop_backdrop_cycler_timer` | done | backdrop/xfdesktop-backdrop-cycler.ts: cyclerTimer (g_timeout_add_seconds over chained setTimeout for intervals past 24.8 days) |
+| 883 | `xfdesktop_backdrop_cycler_set_image_style` | done | backdrop/xfdesktop-backdrop-cycler.ts: setImageStyle |
+| 907 | `xfdesktop_backdrop_cycler_set_image_filename` | done | backdrop/xfdesktop-backdrop-cycler.ts: setImageFilename |
+| 961 | `xfdesktop_backdrop_cycler_set_enabled` | done | backdrop/xfdesktop-backdrop-cycler.ts: setEnabled |
+| 996 | `xfdesktop_backdrop_cycler_set_period` | done | backdrop/xfdesktop-backdrop-cycler.ts: setPeriod |
+| 1021 | `xfdesktop_backdrop_cycler_set_timer` | done | backdrop/xfdesktop-backdrop-cycler.ts: setTimer (also returns the interval for detached callers) |
+| 1106 | `xfdesktop_backdrop_cycler_set_random_order` | done | backdrop/xfdesktop-backdrop-cycler.ts: setRandomOrder |
+| 1130 | `xfdesktop_backdrop_cycler_image_filename_changed` | done | backdrop/xfdesktop-backdrop-cycler.ts: imageFilenameChanged |
+| 1147 | `xfdesktop_backdrop_cycler_new` | done | backdrop/xfdesktop-backdrop-cycler.ts: xfdesktopBackdropCyclerNew (extra io argument: GIO) |
+| 1161 | `xfdesktop_backdrop_cycler_get_property_prefix` | done | backdrop/xfdesktop-backdrop-cycler.ts: getPropertyPrefix |
 | 1167 | `xfdesktop_backdrop_cycler_is_enabled` | done | backdrop/xfdesktop-backdrop-cycler.ts: isEnabled |
-| 1175 | `xfdesktop_backdrop_cycler_cycle_backdrop` | not done |  |
+| 1175 | `xfdesktop_backdrop_cycler_cycle_backdrop` | done | backdrop/xfdesktop-backdrop-cycler.ts: cycleBackdrop |
 
 ## src/xfdesktop-backdrop-manager.c (39 functions)
 
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
-| 128 | `monitor_ref` | not done |  |
-| 135 | `monitor_unref` | not done |  |
-| 146 | `monitor_new` | not done |  |
-| 164 | `monitor_get_identifier` | not done |  |
-| 170 | `get_or_create_monitor` | not done |  |
-| 183 | `monitor_get_from_identifier` | not done |  |
-| 199 | `backdrop_free` | not done |  |
-| 214 | `render_instance_data_free` | not done |  |
-| 225 | `render_data_free` | not done |  |
-| 247 | `xfdesktop_backdrop_manager_class_init` | not done |  |
-| 284 | `xfdesktop_backdrop_manager_init` | not done |  |
-| 291 | `xfdesktop_backdrop_manager_constructed` | not done |  |
-| 305 | `xfdesktop_backdrop_manager_set_property` | not done |  |
-| 324 | `xfdesktop_backdrop_manager_get_property` | not done |  |
-| 343 | `xfdesktop_backdrop_manager_finalize` | not done |  |
-| 358 | `build_property_prefix_prefix` | done | backdrop/xfdesktop-backdrop-manager.ts: buildPropertyPrefixPrefix |
-| 369 | `build_property_prefix` | not done |  |
-| 430 | `fetch_color` | not done |  |
-| 448 | `find_workspace_by_number` | not done |  |
-| 466 | `parse_property_prefix` | not done |  |
-| 514 | `emit_backdrop_changed` | not done |  |
-| 542 | `invalidate_backdrops_for_property_prefix` | not done |  |
-| 551 | `channel_property_changed` | not done |  |
-| 566 | `backdrops_ht_monitor_removed` | not done |  |
-| 573 | `compute_spanning_geometry` | not done |  |
-| 594 | `screen_monitor_removed` | not done |  |
-| 609 | `notify_complete` | not done |  |
-| 630 | `backdrop_image_file_changed` | not done |  |
-| 681 | `render_finished` | not done |  |
-| 752 | `forward_cancellation` | not done |  |
-| 758 | `create_video_backdrop` | not done |  |
-| 773 | `create_backdrop` | not done |  |
-| 856 | `xfdesktop_backdrop_manager_new` | not done |  |
-| 864 | `xfdesktop_backdrop_manager_get_image_surface` | not done |  |
-| 923 | `get_backdrop_cycler` | not done |  |
-| 932 | `xfdesktop_backdrop_manager_can_cycle_backdrop` | not done |  |
-| 945 | `xfdesktop_backdrop_manager_cycle_backdrop` | not done |  |
-| 960 | `backdrops_ht_invalidate` | not done |  |
-| 972 | `xfdesktop_backdrop_manager_monitor_changed` | not done |  |
+| 128 | `monitor_ref` | done | backdrop/xfdesktop-backdrop-manager.ts: monitorRef |
+| 135 | `monitor_unref` | done | backdrop/xfdesktop-backdrop-manager.ts: monitorUnref (clears the MONITOR_QUARK entry) |
+| 146 | `monitor_new` | done | backdrop/xfdesktop-backdrop-manager.ts: monitorNew (identifier: xfwMonitorGetConnector, Broadway-0 for the viewport) |
+| 164 | `monitor_get_identifier` | done | backdrop/xfdesktop-backdrop-manager.ts: monitorGetIdentifier |
+| 170 | `get_or_create_monitor` | done | backdrop/xfdesktop-backdrop-manager.ts: getOrCreateMonitor (qdata keyed by monitor id) |
+| 183 | `monitor_get_from_identifier` | done | backdrop/xfdesktop-backdrop-manager.ts: monitorGetFromIdentifier |
+| 199 | `backdrop_free` | done | backdrop/xfdesktop-backdrop-manager.ts: backdropFree (media, file monitor, cycler) |
+| 214 | `render_instance_data_free` | done | backdrop/xfdesktop-backdrop-manager.ts: renderInstanceDataFree (abort listener, monitor ref) |
+| 225 | `render_data_free` | done | backdrop/xfdesktop-backdrop-manager.ts: renderDataFree (weak pointer, instances, main cancellable) |
+| 247 | `xfdesktop_backdrop_manager_class_init` | done | backdrop/xfdesktop-backdrop-manager.ts: constructor (screen, channel; signal backdrop-changed (monitor, workspace)) |
+| 284 | `xfdesktop_backdrop_manager_init` | done | backdrop/xfdesktop-backdrop-manager.ts: field initializers (monitors, backdrops, in_progress_rendering) |
+| 291 | `xfdesktop_backdrop_manager_constructed` | done | backdrop/xfdesktop-backdrop-manager.ts: constructed (monitor-removed from display.subscribe diffs, property-changed) |
+| 305 | `xfdesktop_backdrop_manager_set_property` | done | backdrop/xfdesktop-backdrop-manager.ts: constructor (construct-only) |
+| 324 | `xfdesktop_backdrop_manager_get_property` | done | backdrop/xfdesktop-backdrop-manager.ts: getProperty override |
+| 343 | `xfdesktop_backdrop_manager_finalize` | done | backdrop/xfdesktop-backdrop-manager.ts: dispose |
+| 358 | `build_property_prefix_prefix` | done | backdrop/xfdesktop-backdrop-manager.ts: buildPropertyPrefixPrefix method (module function kept for worker.ts) |
+| 369 | `build_property_prefix` | done | backdrop/xfdesktop-backdrop-manager.ts: buildPropertyPrefix method (module function kept for worker.ts and models.test.mjs) |
+| 430 | `fetch_color` | done | backdrop/xfdesktop-backdrop-manager.ts: fetchColor (unwrapped cache cannot tell d from i elements) |
+| 448 | `find_workspace_by_number` | done | backdrop/xfdesktop-backdrop-manager.ts: findWorkspaceByNumber (xfw number is the WorkspaceInfo id, as worker.ts uses) |
+| 466 | `parse_property_prefix` | done | backdrop/xfdesktop-backdrop-manager.ts: parsePropertyPrefix (strtol emulation) |
+| 514 | `emit_backdrop_changed` | done | backdrop/xfdesktop-backdrop-manager.ts: emitBackdropChanged |
+| 542 | `invalidate_backdrops_for_property_prefix` | done | backdrop/xfdesktop-backdrop-manager.ts: invalidateBackdropsForPropertyPrefix |
+| 551 | `channel_property_changed` | done | backdrop/xfdesktop-backdrop-manager.ts: channelPropertyChanged |
+| 566 | `backdrops_ht_monitor_removed` | done | backdrop/xfdesktop-backdrop-manager.ts: backdropsHtMonitorRemoved |
+| 573 | `compute_spanning_geometry` | done | backdrop/xfdesktop-backdrop-manager.ts: computeSpanningGeometry (physical = logical times scale) |
+| 594 | `screen_monitor_removed` | done | backdrop/xfdesktop-backdrop-manager.ts: screenMonitorRemoved |
+| 609 | `notify_complete` | done | backdrop/xfdesktop-backdrop-manager.ts: notifyComplete |
+| 630 | `backdrop_image_file_changed` | done | backdrop/xfdesktop-backdrop-manager.ts: backdropImageFileChanged (file monitor from backdrop/file-monitor.ts) |
+| 681 | `render_finished` | done | backdrop/xfdesktop-backdrop-manager.ts: renderFinished |
+| 752 | `forward_cancellation` | done | backdrop/xfdesktop-backdrop-manager.ts: connectForwardCancellation (g_cancellable_connect semantics) |
+| 758 | `create_video_backdrop` | not done (out of scope) | ENABLE_VIDEO_BACKDROP |
+| 773 | `create_backdrop` | done | backdrop/xfdesktop-backdrop-manager.ts: createBackdrop |
+| 856 | `xfdesktop_backdrop_manager_new` | done | backdrop/xfdesktop-backdrop-manager.ts: new XfdesktopBackdropManager(screen, channel) |
+| 864 | `xfdesktop_backdrop_manager_get_image_surface` | done | backdrop/xfdesktop-backdrop-manager.ts: getImageSurface(monitor, workspace, cancellable, callback, getImageMode, userData); monitor is any XfwMonitorLike (MonitorInfo, xfw-screen.ts XfwMonitor, file icon manager record), workspace any XfwWorkspaceLike (WorkspaceInfo, XfwWorkspace, number) |
+| 923 | `get_backdrop_cycler` | done | backdrop/xfdesktop-backdrop-manager.ts: getBackdropCycler |
+| 932 | `xfdesktop_backdrop_manager_can_cycle_backdrop` | done | backdrop/xfdesktop-backdrop-manager.ts: canCycleBackdrop |
+| 945 | `xfdesktop_backdrop_manager_cycle_backdrop` | done | backdrop/xfdesktop-backdrop-manager.ts: cycleBackdrop |
+| 960 | `backdrops_ht_invalidate` | done | backdrop/xfdesktop-backdrop-manager.ts: backdropsHtInvalidate |
+| 972 | `xfdesktop_backdrop_manager_monitor_changed` | done | backdrop/xfdesktop-backdrop-manager.ts: monitorChanged |
 
 ## src/xfdesktop-backdrop-media.c (14 functions)
 
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
-| 51 | `xfdesktop_backdrop_media_finalize` | not done |  |
-| 73 | `xfdesktop_backdrop_media_class_init` | not done |  |
-| 79 | `xfdesktop_backdrop_media_init` | not done |  |
-| 83 | `xfdesktop_backdrop_media_new_from_image` | not done |  |
-| 91 | `xfdesktop_backdrop_media_get_kind` | not done |  |
-| 97 | `xfdesktop_backdrop_media_get_image_surface` | not done |  |
-| 104 | `xfdesktop_backdrop_media_equal` | not done |  |
-| 134 | `xfdesktop_backdrop_media_new_from_video_uri` | not done |  |
-| 143 | `xfdesktop_backdrop_media_get_video_uri` | not done |  |
-| 150 | `xfdesktop_backdrop_media_video_materialize` | not done |  |
-| 216 | `xfdesktop_backdrop_media_video_dematerialize` | not done |  |
-| 225 | `xfdesktop_backdrop_media_video_is_materialized` | not done |  |
-| 233 | `xfdesktop_backdrop_media_get_video_widget` | not done |  |
-| 242 | `xfdesktop_backdrop_media_get_video_playbin` | not done |  |
+| 51 | `xfdesktop_backdrop_media_finalize` | done | backdrop/xfdesktop-backdrop-media.ts: dispose (image branch; video branch ENABLE_VIDEO_BACKDROP) |
+| 73 | `xfdesktop_backdrop_media_class_init` | done | backdrop/xfdesktop-backdrop-media.ts: class (finalize mapped to dispose) |
+| 79 | `xfdesktop_backdrop_media_init` | done | backdrop/xfdesktop-backdrop-media.ts: constructor (empty in C) |
+| 83 | `xfdesktop_backdrop_media_new_from_image` | done | backdrop/xfdesktop-backdrop-media.ts: newFromImage |
+| 91 | `xfdesktop_backdrop_media_get_kind` | done | backdrop/xfdesktop-backdrop-media.ts: getKind |
+| 97 | `xfdesktop_backdrop_media_get_image_surface` | done | backdrop/xfdesktop-backdrop-media.ts: getImageSurface |
+| 104 | `xfdesktop_backdrop_media_equal` | done | backdrop/xfdesktop-backdrop-media.ts: equal |
+| 134 | `xfdesktop_backdrop_media_new_from_video_uri` | not done (out of scope) | ENABLE_VIDEO_BACKDROP |
+| 143 | `xfdesktop_backdrop_media_get_video_uri` | not done (out of scope) | ENABLE_VIDEO_BACKDROP |
+| 150 | `xfdesktop_backdrop_media_video_materialize` | not done (out of scope) | ENABLE_VIDEO_BACKDROP |
+| 216 | `xfdesktop_backdrop_media_video_dematerialize` | not done (out of scope) | ENABLE_VIDEO_BACKDROP |
+| 225 | `xfdesktop_backdrop_media_video_is_materialized` | not done (out of scope) | ENABLE_VIDEO_BACKDROP |
+| 233 | `xfdesktop_backdrop_media_get_video_widget` | not done (out of scope) | ENABLE_VIDEO_BACKDROP |
+| 242 | `xfdesktop_backdrop_media_get_video_playbin` | not done (out of scope) | ENABLE_VIDEO_BACKDROP |
 
 ## src/xfdesktop-backdrop-renderer.c (18 functions)
 
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
-| 71 | `image_data_complete` | not done |  |
-| 78 | `image_data_error` | not done |  |
-| 113 | `image_data_cancelled` | not done |  |
-| 120 | `image_data_free` | not done |  |
-| 135 | `create_solid` | not done |  |
+| 71 | `image_data_complete` | done | backdrop/xfdesktop-backdrop-renderer.ts: imageDataComplete |
+| 78 | `image_data_error` | done | backdrop/xfdesktop-backdrop-renderer.ts: imageDataError (G_IO_ERROR_UNKNOWN is not a GIO code; unreachable NULL branch uses FAILED) |
+| 113 | `image_data_cancelled` | done | backdrop/xfdesktop-backdrop-renderer.ts: imageDataCancelled |
+| 120 | `image_data_free` | done | backdrop/xfdesktop-backdrop-renderer.ts: imageDataFree |
+| 135 | `create_solid` | done | backdrop/xfdesktop-backdrop-renderer.ts: createSolid (cairo shorts, color_to_uint32, convert_alpha; oracle exact) |
 | 162 | `fast_pow` | done | backdrop/xfdesktop-backdrop-renderer.ts: fastPow |
 | 187 | `decode_gamma` | done | backdrop/xfdesktop-backdrop-renderer.ts: decodeGamma |
 | 196 | `encode_gamma` | done | backdrop/xfdesktop-backdrop-renderer.ts: encodeGamma |
@@ -773,287 +773,287 @@ No switch may suppress the wasm program before the real gates pass.
 | 216 | `gen_threshold` | done | backdrop/xfdesktop-backdrop-renderer.ts: randThreshold |
 | 221 | `interpolate` | done | backdrop/xfdesktop-backdrop-renderer.ts: createGradient (encoded channel loop) |
 | 226 | `create_gradient` | done | backdrop/xfdesktop-backdrop-renderer.ts: createGradient (RGB24 pixel calculation) |
-| 286 | `generate_canvas` | not done |  |
-| 303 | `loader_closed_cb` | not done |  |
-| 505 | `loader_size_prepared_cb` | not done |  |
-| 555 | `file_input_stream_ready_cb` | not done |  |
-| 587 | `file_ready_cb` | not done |  |
-| 612 | `xfdesktop_backdrop_render` | not done |  |
+| 286 | `generate_canvas` | done | backdrop/xfdesktop-backdrop-renderer.ts: generateCanvas (gradients have no alpha channel, as from RGB24) |
+| 303 | `loader_closed_cb` | done | backdrop/xfdesktop-backdrop-renderer.ts: loaderClosedCb (every image style; gdkPixbufComposite, gdkPixbufCopyArea, gdkCairoSurfaceCreateFromPixbuf; oracle exact) |
+| 505 | `loader_size_prepared_cb` | done | backdrop/xfdesktop-backdrop-renderer.ts: loaderSizePreparedCb (GdkPixbufLoader set_size and BILINEAR rescale) |
+| 555 | `file_input_stream_ready_cb` | done | backdrop/xfdesktop-backdrop-renderer.ts: fileInputStreamReadyCb (32768-byte reads, cancellation between reads) |
+| 587 | `file_ready_cb` | done | backdrop/xfdesktop-backdrop-renderer.ts: fileReadyCb, fileReadAsync |
+| 612 | `xfdesktop_backdrop_render` | done | backdrop/xfdesktop-backdrop-renderer.ts: xfdesktopBackdropRender |
 
 ## src/xfdesktop-cell-renderer-icon-label.c (14 functions)
 
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
-| 149 | `xfdesktop_cell_renderer_icon_label_class_init` | not done |  |
-| 252 | `xfdesktop_cell_renderer_icon_label_init` | not done |  |
-| 271 | `xfdesktop_cell_renderer_icon_label_set_property` | not done |  |
-| 335 | `xfdesktop_cell_renderer_icon_label_get_property` | not done |  |
-| 397 | `xfdesktop_cell_renderer_icon_label_finalize` | not done |  |
-| 411 | `xfdesktop_cell_renderer_icon_label_render` | not done |  |
-| 476 | `xfdesktop_cell_renderer_icon_label_get_preferred_width` | not done |  |
-| 520 | `xfdesktop_cell_renderer_icon_label_get_preferred_height` | not done |  |
-| 554 | `xfdesktop_cell_renderer_icon_label_get_preferred_height_for_width` | not done |  |
-| 586 | `xfdesktop_cell_renderer_icon_label_get_preferred_width_for_height` | not done |  |
-| 618 | `xfdesktop_cell_renderer_icon_label_get_aligned_area` | not done |  |
-| 638 | `get_size` | done | icon-label-geometry.ts: getSize (Pango extents input) |
-| 677 | `create_layout` | not done |  |
-| 786 | `xfdesktop_cell_renderer_icon_label_new` | not done |  |
+| 149 | `xfdesktop_cell_renderer_icon_label_class_init` | done | xfdesktop-cell-renderer-icon-label.ts constructor (pspec defaults); metrics from DomPangoMeasurer in the view, not Pango |
+| 252 | `xfdesktop_cell_renderer_icon_label_init` | done | xfdesktop-cell-renderer-icon-label.ts constructor; metrics from DomPangoMeasurer in the view, not Pango |
+| 271 | `xfdesktop_cell_renderer_icon_label_set_property` | done | xfdesktop-cell-renderer-icon-label.ts propertyChanged; metrics from DomPangoMeasurer in the view, not Pango |
+| 335 | `xfdesktop_cell_renderer_icon_label_get_property` | done | xfdesktop-cell-renderer-icon-label.ts GObject store, getAttributes copy; metrics from DomPangoMeasurer in the view, not Pango |
+| 397 | `xfdesktop_cell_renderer_icon_label_finalize` | done | xfdesktop-cell-renderer-icon-label.ts dispose; metrics from DomPangoMeasurer in the view, not Pango |
+| 411 | `xfdesktop_cell_renderer_icon_label_render` | done | xfdesktop-cell-renderer-icon-label.ts render() returns box, focus and layout origin; metrics from DomPangoMeasurer in the view, not Pango |
+| 476 | `xfdesktop_cell_renderer_icon_label_get_preferred_width` | done | xfdesktop-cell-renderer-icon-label.ts getPreferredWidthImpl; metrics from DomPangoMeasurer in the view, not Pango |
+| 520 | `xfdesktop_cell_renderer_icon_label_get_preferred_height` | done | xfdesktop-cell-renderer-icon-label.ts getPreferredHeightImpl; metrics from DomPangoMeasurer in the view, not Pango |
+| 554 | `xfdesktop_cell_renderer_icon_label_get_preferred_height_for_width` | done | xfdesktop-cell-renderer-icon-label.ts getPreferredHeightForWidthImpl; metrics from DomPangoMeasurer in the view, not Pango |
+| 586 | `xfdesktop_cell_renderer_icon_label_get_preferred_width_for_height` | done | xfdesktop-cell-renderer-icon-label.ts getPreferredWidthForHeightImpl; metrics from DomPangoMeasurer in the view, not Pango |
+| 618 | `xfdesktop_cell_renderer_icon_label_get_aligned_area` | done | xfdesktop-cell-renderer-icon-label.ts getAlignedArea; metrics from DomPangoMeasurer in the view, not Pango |
+| 638 | `get_size` | done | xfdesktop-cell-renderer-icon-label.ts getSize over icon-label-geometry.ts getSize; metrics from DomPangoMeasurer in the view, not Pango |
+| 677 | `create_layout` | done | xfdesktop-cell-renderer-icon-label.ts createLayout (PangoLayout spec, extents from a PangoMeasurer); metrics from DomPangoMeasurer in the view, not Pango |
+| 786 | `xfdesktop_cell_renderer_icon_label_new` | done | xfdesktop-cell-renderer-icon-label.ts xfdesktopCellRendererIconLabelNew; metrics from DomPangoMeasurer in the view, not Pango |
 
 ## src/xfdesktop-clipboard-manager.c (18 functions)
 
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
-| 144 | `xfdesktop_clipboard_manager_get_type` | not done |  |
-| 173 | `xfdesktop_clipboard_manager_class_init` | not done |  |
-| 217 | `xfdesktop_clipboard_manager_init` | not done |  |
-| 228 | `xfdesktop_clipboard_manager_finalize` | not done |  |
-| 258 | `xfdesktop_clipboard_manager_get_property` | not done |  |
-| 280 | `xfdesktop_clipboard_manager_file_destroyed` | not done |  |
-| 299 | `xfdesktop_clipboard_manager_owner_changed` | not done |  |
-| 319 | `xfdesktop_clipboard_manager_contents_received` | not done |  |
-| 421 | `xfdesktop_clipboard_manager_targets_received` | not done |  |
-| 460 | `xfdesktop_clipboard_manager_get_callback` | not done |  |
-| 515 | `xfdesktop_clipboard_manager_clear_callback` | not done |  |
-| 540 | `xfdesktop_clipboard_manager_transfer_files` | not done |  |
-| 599 | `xfdesktop_clipboard_manager_get_for_display` | not done |  |
-| 645 | `xfdesktop_clipboard_manager_has_cutted_file` | not done |  |
-| 666 | `xfdesktop_clipboard_manager_copy_files` | not done |  |
-| 685 | `xfdesktop_clipboard_manager_cut_files` | not done |  |
-| 693 | `xfdesktop_clipboard_manager_get_can_paste` | not done |  |
-| 719 | `xfdesktop_clipboard_manager_paste_files` | not done |  |
+| 144 | `xfdesktop_clipboard_manager_get_type` | done | xfdesktop-clipboard-manager.ts: class XfdesktopClipboardManager, static typeName |
+| 173 | `xfdesktop_clipboard_manager_class_init` | done | xfdesktop-clipboard-manager.ts: "changed" signal (RUN_FIRST, no class handler), readable can-paste default FALSE |
+| 217 | `xfdesktop_clipboard_manager_init` | done | xfdesktop-clipboard-manager.ts: constructor, x-special/gnome-copied-files atom |
+| 228 | `xfdesktop_clipboard_manager_finalize` | done | xfdesktop-clipboard-manager.ts: finalize at last unref releases files, unsubscribes owner-change, drops the singleton |
+| 258 | `xfdesktop_clipboard_manager_get_property` | done | xfdesktop-clipboard-manager.ts: getProperty('can-paste') |
+| 280 | `xfdesktop_clipboard_manager_file_destroyed` | done | xfdesktop-clipboard-manager.ts: fileDestroyed(icon); the model calls it when it drops an icon (JS has no weak ref notify) |
+| 299 | `xfdesktop_clipboard_manager_owner_changed` | done | xfdesktop-clipboard-manager.ts: ownerChanged, the fileClipboard.subscribe callback; ref until targets arrive |
+| 319 | `xfdesktop_clipboard_manager_contents_received` | done | xfdesktop-clipboard-manager.ts: contentsReceived, copy/move destination lists, transferFiles, clear of an owned cut, faked owner-change |
+| 421 | `xfdesktop_clipboard_manager_targets_received` | done | xfdesktop-clipboard-manager.ts: targetsReceived, can-paste from fileClipboard.get(), changed + notify, unref |
+| 460 | `xfdesktop_clipboard_manager_get_callback` | done | xfdesktop-clipboard-manager.ts: getCallback(target): text/uri-list, gnome-copied-files, UTF8_STRING |
+| 515 | `xfdesktop_clipboard_manager_clear_callback` | done | xfdesktop-clipboard-manager.ts: clearCallback, run when the shared revision changes (ownership lost) |
+| 540 | `xfdesktop_clipboard_manager_transfer_files` | done | xfdesktop-clipboard-manager.ts: transferFiles, prepend order, fileClipboard.set, faked owner-change (Broadway has no selection notification) |
+| 599 | `xfdesktop_clipboard_manager_get_for_display` | done | xfdesktop-clipboard-manager.ts: static getForDisplay(fileClipboard, fileUtils), one manager per clipboard plus a ref |
+| 645 | `xfdesktop_clipboard_manager_has_cutted_file` | done | xfdesktop-clipboard-manager.ts: hasCuttedFile (icon identity, as C) |
+| 666 | `xfdesktop_clipboard_manager_copy_files` | done | xfdesktop-clipboard-manager.ts: copyFiles |
+| 685 | `xfdesktop_clipboard_manager_cut_files` | done | xfdesktop-clipboard-manager.ts: cutFiles |
+| 693 | `xfdesktop_clipboard_manager_get_can_paste` | done | xfdesktop-clipboard-manager.ts: getCanPaste |
+| 719 | `xfdesktop_clipboard_manager_paste_files` | done | xfdesktop-clipboard-manager.ts: pasteFiles(targetFile); widget and new_files_closure dropped (C never invokes the closure) |
 
 ## src/xfdesktop-file-icon-manager.c (134 functions)
 
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
-| 155 | `monitor_data_for_icon_view` | not done |  |
-| 170 | `monitor_data_free` | not done |  |
-| 196 | `monitor_configuration_response_data_free` | not done |  |
-| 217 | `create_desktop_file_with_position_data_free` | not done |  |
-| 234 | `xds_drop_data_free` | not done |  |
-| 391 | `xfdesktop_file_icon_manager_class_init` | not done |  |
-| 444 | `xfdesktop_file_icon_manager_init` | not done |  |
-| 455 | `xfdesktop_file_icon_manager_constructed` | not done |  |
-| 575 | `xfdesktop_file_icon_manager_set_property` | not done |  |
-| 601 | `xfdesktop_file_icon_manager_get_property` | not done |  |
-| 627 | `xfdesktop_file_icon_manager_dispose` | not done |  |
-| 665 | `xfdesktop_file_icon_manager_finalize` | not done |  |
-| 694 | `toplevel_window_for_monitor_data` | not done |  |
-| 703 | `xfdesktop_file_icon_manager_open_icon` | not done |  |
-| 715 | `xfdesktop_file_icon_menu_executed` | not done |  |
-| 720 | `xfdesktop_file_icon_menu_open_all` | not done |  |
-| 725 | `xfdesktop_file_icon_manager_rename` | not done |  |
-| 761 | `xfdesktop_file_icon_menu_rename` | not done |  |
-| 766 | `xfdesktop_file_icon_manager_delete_selected` | not done |  |
-| 793 | `xfdesktop_file_icon_menu_app_info_executed` | not done |  |
-| 829 | `xfdesktop_file_icon_menu_open_folder` | not done |  |
-| 844 | `xfdesktop_file_icon_menu_open_desktop` | not done |  |
-| 857 | `xfdesktop_file_icon_menu_other_app` | not done |  |
-| 871 | `xfdesktop_file_icon_menu_set_default_app` | not done |  |
-| 885 | `xfdesktop_file_icon_manager_cut_selected_files` | not done |  |
-| 895 | `xfdesktop_file_icon_menu_cut` | not done |  |
-| 900 | `xfdesktop_file_icon_manager_copy_selected_files` | not done |  |
-| 910 | `xfdesktop_file_icon_menu_copy` | not done |  |
-| 915 | `xfdesktop_file_icon_menu_trash` | not done |  |
-| 920 | `xfdesktop_file_icon_menu_delete` | not done |  |
-| 925 | `xfdesktop_file_icon_menu_paste` | not done |  |
-| 930 | `xfdesktop_file_icon_manager_paste_into_folder` | not done |  |
-| 946 | `xfdesktop_file_icon_menu_paste_into_folder` | not done |  |
-| 951 | `xfdesktop_file_icon_menu_arrange_icons` | not done |  |
-| 958 | `xfdesktop_file_icon_menu_next_background` | not done |  |
-| 965 | `xfdesktop_file_icon_manager_show_selected_properties` | not done |  |
-| 981 | `xfdesktop_file_icon_menu_properties` | not done |  |
-| 986 | `xfdesktop_file_icon_manager_desktop_properties` | not done |  |
-| 999 | `xfdesktop_menu_item_from_app_info` | not done |  |
-| 1040 | `xfdesktop_file_icon_menu_free_icon_list_idled` | not done |  |
-| 1047 | `xfdesktop_file_icon_menu_free_icon_list` | not done |  |
-| 1052 | `desktop_file_created` | not done |  |
-| 1086 | `xfdesktop_file_icon_menu_edit_launcher` | not done |  |
-| 1121 | `xfdesktop_file_icon_menu_create_launcher` | not done |  |
-| 1144 | `xfdesktop_file_icon_manager_create_folder` | not done |  |
-| 1162 | `xfdesktop_file_icon_menu_create_folder` | not done |  |
-| 1170 | `create_from_template` | not done |  |
-| 1189 | `xfdesktop_file_icon_template_item_activated` | not done |  |
-| 1197 | `compare_template_files` | not done |  |
-| 1219 | `xfdesktop_file_icon_menu_fill_template_menu` | not done |  |
-| 1311 | `xfdesktop_menu_create_menu_item_from_thunarx_menu_item` | not done |  |
-| 1367 | `xfdesktop_settings_launch` | not done |  |
-| 1389 | `update_icon_monitors` | not done |  |
-| 1420 | `attach_monitor_model` | not done |  |
-| 1432 | `attach_monitor_models` | not done |  |
-| 1447 | `maybe_complete_monitor_update` | not done |  |
-| 1461 | `request_monitor_update` | not done |  |
-| 1467 | `xfdesktop_file_icon_manager_freeze` | not done |  |
-| 1474 | `xfdesktop_file_icon_manager_thaw` | not done |  |
-| 1484 | `finish_create_icon_view` | not done |  |
-| 1558 | `config_chooser_dialog_response` | not done |  |
-| 1587 | `monitor_configuration_response_data_free_closure` | not done |  |
-| 1592 | `begin_create_icon_view` | not done |  |
-| 1698 | `xfdesktop_file_icon_manager_desktop_added` | not done |  |
-| 1706 | `xfdesktop_file_icon_manager_desktop_removed` | not done |  |
-| 1742 | `xfdesktop_file_icon_manager_get_focused_desktop` | not done |  |
-| 1760 | `add_menu_item` | not done |  |
-| 1785 | `add_menu_separator` | not done |  |
-| 1792 | `xfdesktop_file_icon_manager_get_context_menu` | not done |  |
-| 2302 | `xfdesktop_file_icon_manager_activate_icons` | not done |  |
-| 2310 | `xfdesktop_file_icon_manager_toggle_cursor_icon` | not done |  |
-| 2319 | `xfdesktop_file_icon_manager_select_all_icons` | not done |  |
-| 2328 | `xfdesktop_file_icon_manager_unselect_all_icons` | not done |  |
-| 2337 | `xfdesktop_file_icon_manager_sort_icons` | not done |  |
-| 2361 | `xfdesktop_file_icon_manager_reload` | not done |  |
-| 2378 | `xfdesktop_file_icon_manager_get_cached_icon_position` | not done |  |
-| 2407 | `update_icon_position` | not done |  |
-| 2435 | `clear_icon_position` | not done |  |
-| 2443 | `linear_pos` | not done |  |
-| 2452 | `xfdesktop_file_icon_manager_start_grid_resize` | not done |  |
-| 2520 | `xfdesktop_file_icon_manager_end_grid_resize` | not done |  |
-| 2530 | `xfdesktop_file_icon_manager_get_selected_icons` | not done |  |
-| 2552 | `find_active_monitor_data` | not done |  |
-| 2568 | `file_icon_manager_action_create_folder` | not done |  |
-| 2576 | `file_icon_manager_action_create_document` | not done |  |
-| 2584 | `file_icon_manager_action_open` | not done |  |
-| 2592 | `file_icon_manager_action_open_with_other` | not done |  |
-| 2597 | `file_icon_manager_action_open_filesystem` | not done |  |
-| 2612 | `file_icon_manager_action_open_home` | not done |  |
-| 2627 | `file_icon_manager_action_open_trash` | not done |  |
-| 2642 | `file_icon_manager_action_rename` | not done |  |
-| 2650 | `file_icon_manager_action_cut` | not done |  |
-| 2658 | `file_icon_manager_action_copy` | not done |  |
-| 2666 | `file_icon_manager_action_paste` | not done |  |
-| 2677 | `file_icon_manager_action_paste_into_folder` | not done |  |
-| 2685 | `file_icon_manager_action_trash` | not done |  |
-| 2693 | `file_icon_manager_action_delete` | not done |  |
-| 2701 | `file_icon_manager_action_empty_trash` | not done |  |
-| 2708 | `file_icon_manager_action_toggle_show_hidden` | not done |  |
-| 2715 | `file_icon_manager_action_properties` | not done |  |
-| 2723 | `file_icon_manager_action_fixup` | not done |  |
-| 2792 | `accel_map_changed` | not done |  |
-| 2802 | `xfdesktop_file_icon_manager_clipboard_changed` | not done |  |
-| 2826 | `icon_is_writable_directory` | not done |  |
-| 2835 | `files_are_on_same_filesystem` | not done |  |
-| 2843 | `file_is_writable_cached` | not done |  |
-| 2864 | `select_drag_action` | not done |  |
-| 2993 | `determine_icon_on_drop_dest` | not done |  |
-| 3006 | `handle_drag_highlight` | not done |  |
-| 3020 | `xfdesktop_file_icon_manager_drag_motion` | not done |  |
-| 3088 | `fetch_xds_property` | not done |  |
-| 3124 | `update_xds_property` | not done |  |
-| 3135 | `handle_files_drop_data` | not done |  |
-| 3225 | `handle_xdnd_direct_save_drop_data` | not done |  |
-| 3281 | `show_xds_drop_error` | not done |  |
-| 3295 | `close_xds_file_ready` | not done |  |
-| 3315 | `write_all_xds_data_ready` | not done |  |
-| 3335 | `create_xds_file_ready` | not done |  |
-| 3359 | `handle_application_octet_stream_drop_data` | not done |  |
-| 3412 | `handle_netscape_url_drop_data` | not done |  |
-| 3468 | `get_dragged_files_for_icons` | not done |  |
-| 3495 | `xfdesktop_file_icon_manager_drag_data_received` | not done |  |
-| 3554 | `handle_xdnd_direct_save_drop` | not done |  |
-| 3605 | `xfdesktop_file_icon_manager_drag_drop` | not done |  |
-| 3655 | `xfdesktop_file_icon_manager_drag_leave` | not done |  |
-| 3673 | `xfdesktop_dnd_item` | not done |  |
-| 3683 | `xfdesktop_file_icon_manager_drag_drop_ask` | not done |  |
-| 3743 | `xfdesktop_file_icon_manager_drag_data_get` | not done |  |
-| 3786 | `model_ready` | not done |  |
-| 3805 | `model_error` | not done |  |
-| 3852 | `model_icon_removed` | not done |  |
-| 3860 | `xfdesktop_file_icon_manager_icon_moved` | not done |  |
-| 3881 | `xfdesktop_file_icon_manager_activate_selected` | not done |  |
-| 3898 | `xfdesktop_file_icon_manager_new` | not done |  |
+| 155 | `monitor_data_for_icon_view` | done | xfdesktop-file-icon-manager.ts monitorDataForIconView |
+| 170 | `monitor_data_free` | done | xfdesktop-file-icon-manager.ts monitorDataFree; holder destroy, filter dispose, icon view handlers released |
+| 196 | `monitor_configuration_response_data_free` | done | xfdesktop-file-icon-manager.ts monitorConfigurationResponseDataFree |
+| 217 | `create_desktop_file_with_position_data_free` | done | xfdesktop-file-icon-manager.ts createDesktopFileWithPositionDataFree |
+| 234 | `xds_drop_data_free` | done | JS lifetime; XdsDropData holds nothing to release |
+| 391 | `xfdesktop_file_icon_manager_class_init` | done | xfdesktop-file-icon-manager.ts constructor; vfuncs are the *Impl overrides, show-delete-menu property |
+| 444 | `xfdesktop_file_icon_manager_init` | done | xfdesktop-file-icon-manager.ts constructor; field defaults (ready false, show_delete_menu true) |
+| 455 | `xfdesktop_file_icon_manager_constructed` | done | xfdesktop-file-icon-manager.ts constructor; GIO reads (folder info, positions load) awaited in xfdesktopFileIconManagerNew |
+| 575 | `xfdesktop_file_icon_manager_set_property` | done | xfdesktop-file-icon-manager.ts constructor |
+| 601 | `xfdesktop_file_icon_manager_get_property` | done | xfdesktop-file-icon-manager.ts propertyChanged; GObject property show-delete-menu; getFolder() |
+| 627 | `xfdesktop_file_icon_manager_dispose` | done | xfdesktop-file-icon-manager.ts dispose; disposeAsync; dispose() starts it |
+| 665 | `xfdesktop_file_icon_manager_finalize` | done | xfdesktop-file-icon-manager.ts dispose; second half of disposeAsync: position store flush, clipboard ref, D-Bus cleanup |
+| 694 | `toplevel_window_for_monitor_data` | done | xfdesktop-file-icon-manager.ts toplevelWindowForMonitorData |
+| 703 | `xfdesktop_file_icon_manager_open_icon` | done | xfdesktop-file-icon-manager.ts openIcon |
+| 715 | `xfdesktop_file_icon_menu_executed` | done | xfdesktop-file-icon-manager.ts menuExecuted |
+| 720 | `xfdesktop_file_icon_menu_open_all` | done | xfdesktop-file-icon-manager.ts menuOpenAll |
+| 725 | `xfdesktop_file_icon_manager_rename` | done | xfdesktop-file-icon-manager.ts rename |
+| 761 | `xfdesktop_file_icon_menu_rename` | done | xfdesktop-file-icon-manager.ts menuRename |
+| 766 | `xfdesktop_file_icon_manager_delete_selected` | done | xfdesktop-file-icon-manager.ts deleteSelected |
+| 793 | `xfdesktop_file_icon_menu_app_info_executed` | done | xfdesktop-file-icon-manager.ts menuAppInfoExecuted |
+| 829 | `xfdesktop_file_icon_menu_open_folder` | done | xfdesktop-file-icon-manager.ts menuOpenFolder |
+| 844 | `xfdesktop_file_icon_menu_open_desktop` | done | xfdesktop-file-icon-manager.ts menuOpenDesktop |
+| 857 | `xfdesktop_file_icon_menu_other_app` | done | xfdesktop-file-icon-manager.ts menuOtherApp |
+| 871 | `xfdesktop_file_icon_menu_set_default_app` | done | xfdesktop-file-icon-manager.ts menuSetDefaultApp |
+| 885 | `xfdesktop_file_icon_manager_cut_selected_files` | done | xfdesktop-file-icon-manager.ts cutSelectedFiles |
+| 895 | `xfdesktop_file_icon_menu_cut` | done | xfdesktop-file-icon-manager.ts menuCut |
+| 900 | `xfdesktop_file_icon_manager_copy_selected_files` | done | xfdesktop-file-icon-manager.ts copySelectedFiles |
+| 910 | `xfdesktop_file_icon_menu_copy` | done | xfdesktop-file-icon-manager.ts menuCopy |
+| 915 | `xfdesktop_file_icon_menu_trash` | done | xfdesktop-file-icon-manager.ts menuTrash |
+| 920 | `xfdesktop_file_icon_menu_delete` | done | xfdesktop-file-icon-manager.ts menuDelete |
+| 925 | `xfdesktop_file_icon_menu_paste` | done | xfdesktop-file-icon-manager.ts menuPaste |
+| 930 | `xfdesktop_file_icon_manager_paste_into_folder` | done | xfdesktop-file-icon-manager.ts pasteIntoFolder |
+| 946 | `xfdesktop_file_icon_menu_paste_into_folder` | done | xfdesktop-file-icon-manager.ts menuPasteIntoFolder |
+| 951 | `xfdesktop_file_icon_menu_arrange_icons` | done | xfdesktop-file-icon-manager.ts menuArrangeIcons |
+| 958 | `xfdesktop_file_icon_menu_next_background` | done | xfdesktop-file-icon-manager.ts menuNextBackground |
+| 965 | `xfdesktop_file_icon_manager_show_selected_properties` | done | xfdesktop-file-icon-manager.ts showSelectedProperties |
+| 981 | `xfdesktop_file_icon_menu_properties` | done | xfdesktop-file-icon-manager.ts menuProperties |
+| 986 | `xfdesktop_file_icon_manager_desktop_properties` | done | xfdesktop-file-icon-manager.ts desktopProperties |
+| 999 | `xfdesktop_menu_item_from_app_info` | done | xfdesktop-file-icon-manager.ts menuItemFromAppInfo |
+| 1040 | `xfdesktop_file_icon_menu_free_icon_list_idled` | done | xfdesktop-file-icon-manager.ts menuFreeIconList; menuFreeIconList idle |
+| 1047 | `xfdesktop_file_icon_menu_free_icon_list` | done | xfdesktop-file-icon-manager.ts menuFreeIconList; menu deactivate -> menuFreeIconList |
+| 1052 | `desktop_file_created` | done | xfdesktop-file-icon-manager.ts desktopFileCreated |
+| 1086 | `xfdesktop_file_icon_menu_edit_launcher` | done | xfdesktop-file-icon-manager.ts menuEditLauncher |
+| 1121 | `xfdesktop_file_icon_menu_create_launcher` | done | xfdesktop-file-icon-manager.ts menuCreateLauncher |
+| 1144 | `xfdesktop_file_icon_manager_create_folder` | done | xfdesktop-file-icon-manager.ts createFolder |
+| 1162 | `xfdesktop_file_icon_menu_create_folder` | done | xfdesktop-file-icon-manager.ts menuCreateFolder |
+| 1170 | `create_from_template` | done | xfdesktop-file-icon-manager.ts createFromTemplate |
+| 1189 | `xfdesktop_file_icon_template_item_activated` | done | xfdesktop-file-icon-manager.ts templateItemActivated |
+| 1197 | `compare_template_files` | done | xfdesktop-file-icon-manager.ts compareTemplateFiles |
+| 1219 | `xfdesktop_file_icon_menu_fill_template_menu` | done | xfdesktop-file-icon-manager.ts fillTemplateMenu |
+| 1311 | `xfdesktop_menu_create_menu_item_from_thunarx_menu_item` | not done (out of scope) | HAVE_THUNARX absent |
+| 1367 | `xfdesktop_settings_launch` | done | xfdesktop-file-icon-manager.ts settingsLaunch |
+| 1389 | `update_icon_monitors` | done | xfdesktop-file-icon-manager.ts updateIconMonitors |
+| 1420 | `attach_monitor_model` | done | xfdesktop-file-icon-manager.ts attachMonitorModel |
+| 1432 | `attach_monitor_models` | done | xfdesktop-file-icon-manager.ts attachMonitorModels |
+| 1447 | `maybe_complete_monitor_update` | done | xfdesktop-file-icon-manager.ts maybeCompleteMonitorUpdate |
+| 1461 | `request_monitor_update` | done | xfdesktop-file-icon-manager.ts requestMonitorUpdate |
+| 1467 | `xfdesktop_file_icon_manager_freeze` | done | xfdesktop-file-icon-manager.ts freezeImpl |
+| 1474 | `xfdesktop_file_icon_manager_thaw` | done | xfdesktop-file-icon-manager.ts thawImpl |
+| 1484 | `finish_create_icon_view` | done | xfdesktop-file-icon-manager.ts finishCreateIconView |
+| 1558 | `config_chooser_dialog_response` | done | xfdesktop-file-icon-manager.ts configChooserDialogResponse |
+| 1587 | `monitor_configuration_response_data_free_closure` | done | xfdesktop-file-icon-manager.ts monitorConfigurationResponseDataFreeClosure |
+| 1592 | `begin_create_icon_view` | done | xfdesktop-file-icon-manager.ts beginCreateIconView; try_migrate awaited; monitor chooser through dialog runner |
+| 1698 | `xfdesktop_file_icon_manager_desktop_added` | done | xfdesktop-file-icon-manager.ts desktopAddedImpl |
+| 1706 | `xfdesktop_file_icon_manager_desktop_removed` | done | xfdesktop-file-icon-manager.ts desktopRemovedImpl |
+| 1742 | `xfdesktop_file_icon_manager_get_focused_desktop` | done | xfdesktop-file-icon-manager.ts getFocusedDesktopImpl |
+| 1760 | `add_menu_item` | done | xfdesktop-file-icon-manager-menu.ts addMenuItem |
+| 1785 | `add_menu_separator` | done | xfdesktop-file-icon-manager-menu.ts addMenuSeparator |
+| 1792 | `xfdesktop_file_icon_manager_get_context_menu` | done | xfdesktop-file-icon-manager.ts getContextMenuImpl |
+| 2302 | `xfdesktop_file_icon_manager_activate_icons` | done | xfdesktop-file-icon-manager.ts activateIcons |
+| 2310 | `xfdesktop_file_icon_manager_toggle_cursor_icon` | done | xfdesktop-file-icon-manager.ts toggleCursorIcon |
+| 2319 | `xfdesktop_file_icon_manager_select_all_icons` | done | xfdesktop-file-icon-manager.ts selectAllIcons |
+| 2328 | `xfdesktop_file_icon_manager_unselect_all_icons` | done | xfdesktop-file-icon-manager.ts unselectAllIcons |
+| 2337 | `xfdesktop_file_icon_manager_sort_icons` | done | xfdesktop-file-icon-manager.ts sortIconsImpl |
+| 2361 | `xfdesktop_file_icon_manager_reload` | done | xfdesktop-file-icon-manager.ts reloadImpl |
+| 2378 | `xfdesktop_file_icon_manager_get_cached_icon_position` | done | xfdesktop-file-icon-manager.ts getCachedIconPosition |
+| 2407 | `update_icon_position` | done | xfdesktop-file-icon-manager.ts updateIconPosition |
+| 2435 | `clear_icon_position` | done | xfdesktop-file-icon-manager.ts clearIconPosition |
+| 2443 | `linear_pos` | done | xfdesktop-file-icon-manager.ts linearPos |
+| 2452 | `xfdesktop_file_icon_manager_start_grid_resize` | done | xfdesktop-file-icon-manager.ts startGridResize |
+| 2520 | `xfdesktop_file_icon_manager_end_grid_resize` | done | xfdesktop-file-icon-manager.ts endGridResize |
+| 2530 | `xfdesktop_file_icon_manager_get_selected_icons` | done | xfdesktop-file-icon-manager.ts getSelectedIcons |
+| 2552 | `find_active_monitor_data` | done | xfdesktop-file-icon-manager.ts findActiveMonitorData |
+| 2568 | `file_icon_manager_action_create_folder` | done | xfdesktop-file-icon-manager.ts actionCreateFolder |
+| 2576 | `file_icon_manager_action_create_document` | done | xfdesktop-file-icon-manager.ts actionCreateDocument |
+| 2584 | `file_icon_manager_action_open` | done | xfdesktop-file-icon-manager.ts actionOpen |
+| 2592 | `file_icon_manager_action_open_with_other` | done | xfdesktop-file-icon-manager.ts actionOpenWithOther; empty upstream (TODO) |
+| 2597 | `file_icon_manager_action_open_filesystem` | done | xfdesktop-file-icon-manager.ts actionOpenFilesystem |
+| 2612 | `file_icon_manager_action_open_home` | done | xfdesktop-file-icon-manager.ts actionOpenHome |
+| 2627 | `file_icon_manager_action_open_trash` | done | xfdesktop-file-icon-manager.ts actionOpenTrash |
+| 2642 | `file_icon_manager_action_rename` | done | xfdesktop-file-icon-manager.ts actionRename |
+| 2650 | `file_icon_manager_action_cut` | done | xfdesktop-file-icon-manager.ts actionCut |
+| 2658 | `file_icon_manager_action_copy` | done | xfdesktop-file-icon-manager.ts actionCopy |
+| 2666 | `file_icon_manager_action_paste` | done | xfdesktop-file-icon-manager.ts actionPaste |
+| 2677 | `file_icon_manager_action_paste_into_folder` | done | xfdesktop-file-icon-manager.ts actionPasteIntoFolder |
+| 2685 | `file_icon_manager_action_trash` | done | xfdesktop-file-icon-manager.ts actionTrash |
+| 2693 | `file_icon_manager_action_delete` | done | xfdesktop-file-icon-manager.ts actionDelete |
+| 2701 | `file_icon_manager_action_empty_trash` | done | xfdesktop-file-icon-manager.ts actionEmptyTrash |
+| 2708 | `file_icon_manager_action_toggle_show_hidden` | done | xfdesktop-file-icon-manager.ts actionToggleShowHidden |
+| 2715 | `file_icon_manager_action_properties` | done | xfdesktop-file-icon-manager.ts actionProperties |
+| 2723 | `file_icon_manager_action_fixup` | done | xfdesktop-file-icon-manager.ts fileIconManagerActionFixup |
+| 2792 | `accel_map_changed` | done | xfdesktop-file-icon-manager.ts fileIconAccelMapChanged |
+| 2802 | `xfdesktop_file_icon_manager_clipboard_changed` | done | xfdesktop-file-icon-manager.ts clipboardChanged |
+| 2826 | `icon_is_writable_directory` | done | file-icons/drop-action.ts iconIsWritableDirectory |
+| 2835 | `files_are_on_same_filesystem` | done | file-icons/drop-action.ts filesAreOnSameFilesystem |
+| 2843 | `file_is_writable_cached` | done | file-icons/drop-action.ts fileIsWritableCached |
+| 2864 | `select_drag_action` | done | xfdesktop-file-icon-manager.ts selectDragAction; drop-action.ts selectDragAction (async GIO queries) plus manager do_ask branch |
+| 2993 | `determine_icon_on_drop_dest` | done | xfdesktop-file-icon-manager.ts determineIconOnDropDest |
+| 3006 | `handle_drag_highlight` | done | xfdesktop-file-icon-manager.ts handleDragHighlight |
+| 3020 | `xfdesktop_file_icon_manager_drag_motion` | done | xfdesktop-file-icon-manager.ts dragMotion; status sent after awaited select_drag_action, serial guard |
+| 3088 | `fetch_xds_property` | done | xfdesktop-file-icon-manager.ts fetchXdsProperty |
+| 3124 | `update_xds_property` | done | xfdesktop-file-icon-manager.ts updateXdsProperty |
+| 3135 | `handle_files_drop_data` | done | xfdesktop-file-icon-manager.ts handleFilesDropData |
+| 3225 | `handle_xdnd_direct_save_drop_data` | done | xfdesktop-file-icon-manager.ts handleXdndDirectSaveDropData |
+| 3281 | `show_xds_drop_error` | done | xfdesktop-file-icon-manager.ts showXdsDropError |
+| 3295 | `close_xds_file_ready` | done | xfdesktop-file-icon-manager.ts closeXdsFileReady |
+| 3315 | `write_all_xds_data_ready` | done | xfdesktop-file-icon-manager.ts writeAllXdsDataReady |
+| 3335 | `create_xds_file_ready` | done | xfdesktop-file-icon-manager.ts createXdsFileReady |
+| 3359 | `handle_application_octet_stream_drop_data` | done | xfdesktop-file-icon-manager.ts handleApplicationOctetStreamDropData |
+| 3412 | `handle_netscape_url_drop_data` | done | xfdesktop-file-icon-manager.ts handleNetscapeUrlDropData |
+| 3468 | `get_dragged_files_for_icons` | done | xfdesktop-file-icon-manager.ts getDraggedFilesForIcons |
+| 3495 | `xfdesktop_file_icon_manager_drag_data_received` | done | xfdesktop-file-icon-manager.ts dragDataReceivedHandler |
+| 3554 | `handle_xdnd_direct_save_drop` | done | xfdesktop-file-icon-manager.ts handleXdndDirectSaveDrop |
+| 3605 | `xfdesktop_file_icon_manager_drag_drop` | done | xfdesktop-file-icon-manager.ts dragDrop; XDS target: name resolved (async next_new_file_name) before the data request |
+| 3655 | `xfdesktop_file_icon_manager_drag_leave` | done | xfdesktop-file-icon-manager.ts dragLeave |
+| 3673 | `xfdesktop_dnd_item` | done | xfdesktop-file-icon-manager.ts xfdesktopDndItem |
+| 3683 | `xfdesktop_file_icon_manager_drag_drop_ask` | done | xfdesktop-file-icon-manager.ts dragDropAsk; popup through dialog runner; nested main loop is the deactivate wait |
+| 3743 | `xfdesktop_file_icon_manager_drag_data_get` | done | xfdesktop-file-icon-manager.ts dragDataGet |
+| 3786 | `model_ready` | done | xfdesktop-file-icon-manager.ts modelReady |
+| 3805 | `model_error` | done | xfdesktop-file-icon-manager.ts modelError |
+| 3852 | `model_icon_removed` | done | xfdesktop-file-icon-manager.ts modelIconRemoved |
+| 3860 | `xfdesktop_file_icon_manager_icon_moved` | done | xfdesktop-file-icon-manager.ts iconMoved |
+| 3881 | `xfdesktop_file_icon_manager_activate_selected` | done | xfdesktop-file-icon-manager.ts activateSelected |
+| 3898 | `xfdesktop_file_icon_manager_new` | done | xfdesktop-file-icon-manager.ts xfdesktopFileIconManagerNew; xfdesktopFileIconManagerNew (async) |
 
 ## src/xfdesktop-file-icon-model-filter.c (12 functions)
 
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
-| 110 | `xfdesktop_file_icon_model_filter_class_init` | not done |  |
-| 207 | `xfdesktop_file_icon_model_filter_init` | not done |  |
-| 220 | `xfdesktop_file_icon_model_filter_constructed` | not done |  |
-| 234 | `xfdesktop_file_icon_model_filter_set_property` | not done |  |
-| 302 | `xfdesktop_file_icon_model_filter_get_property` | not done |  |
-| 361 | `xfdesktop_file_icon_model_filter_finalize` | not done |  |
-| 368 | `xfdesktop_file_icon_model_filter_visible` | done | file-icons/xfdesktop-file-icon-model-filter.ts: visible (parent visibility input) |
-| 389 | `is_special_file_visible` | done | file-icons/xfdesktop-file-icon-model-filter.ts: isSpecialFileVisible |
-| 404 | `is_volume_visible` | not done |  |
-| 474 | `is_regular_file_visible` | done | file-icons/xfdesktop-file-icon-model-filter.ts: isRegularFileVisible |
-| 479 | `xfdesktop_file_icon_model_filter_new` | not done |  |
-| 497 | `xfdesktop_file_icon_model_filter_get_icon` | not done |  |
+| 110 | `xfdesktop_file_icon_model_filter_class_init` | done | file-icons/xfdesktop-file-icon-model-filter.ts: constructor, nine boolean properties with upstream defaults |
+| 207 | `xfdesktop_file_icon_model_filter_init` | done | file-icons/xfdesktop-file-icon-model-filter.ts: field defaults |
+| 220 | `xfdesktop_file_icon_model_filter_constructed` | done | file-icons/xfdesktop-file-icon-model-filter.ts: constructed, xfconfGPropertyBind of the nine settings; tested |
+| 234 | `xfdesktop_file_icon_model_filter_set_property` | done | file-icons/xfdesktop-file-icon-model-filter.ts: propertyChanged then refilter, keeps the show-unknown-volume into show_device_volumes bug; tested |
+| 302 | `xfdesktop_file_icon_model_filter_get_property` | done | GObject property store; getShowUnknownVolumes for the field only init sets |
+| 361 | `xfdesktop_file_icon_model_filter_finalize` | done | file-icons/xfdesktop-file-icon-model-filter.ts: dispose disconnects child signals and xfconf bindings; tested |
+| 368 | `xfdesktop_file_icon_model_filter_visible` | done | file-icons/xfdesktop-file-icon-model-filter.ts: filterVisible/iconVisible over XfdesktopIconPositionConfigs.lookup and the monitor's primary flag; tested |
+| 389 | `is_special_file_visible` | done | file-icons/xfdesktop-file-icon-model-filter.ts: isSpecialFileVisible; tested |
+| 404 | `is_volume_visible` | done | file-icons/xfdesktop-file-icon-model-filter.ts: isVolumeVisible over the declared GVolume/GMount/GDrive API; unreachable in the wasm build (empty GVolumeMonitor) |
+| 474 | `is_regular_file_visible` | done | file-icons/xfdesktop-file-icon-model-filter.ts: isRegularFileVisible; tested |
+| 479 | `xfdesktop_file_icon_model_filter_new` | done | file-icons/xfdesktop-file-icon-model-filter.ts: constructor(properties); the GtkTreeModelFilter part is the class's own keyed filter, emitting row-inserted/changed/deleted; tested |
+| 497 | `xfdesktop_file_icon_model_filter_get_icon` | done | file-icons/xfdesktop-file-icon-model-filter.ts: getIcon(key); tested |
 
 ## src/xfdesktop-file-icon-model.c (44 functions)
 
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
-| 48 | `add_file_data_free` | not done |  |
-| 61 | `changed_file_data_free` | not done |  |
-| 200 | `xfdesktop_file_icon_model_class_init` | not done |  |
-| 297 | `xfdesktop_file_icon_model_tree_model_init` | not done |  |
-| 303 | `xfdesktop_file_icon_model_init` | not done |  |
-| 321 | `xfdesktop_file_icon_model_constructed` | not done |  |
-| 356 | `xfdesktop_file_icon_model_set_property` | not done |  |
-| 387 | `xfdesktop_file_icon_model_get_property` | not done |  |
-| 418 | `xfdesktop_file_icon_model_finalize` | not done |  |
-| 464 | `xfdesktop_file_icon_model_get_value` | not done | file-icons/xfdesktop-file-icon-model.ts: getValue, getSortPriority tested; monitor position and image provider integration pending |
-| 572 | `xfdesktop_file_icon_model_item_free` | not done |  |
-| 582 | `check_create_desktop_folder` | not done | Owner worker creates folder; upstream stat/error-dialog semantics require owner wiring |
-| 619 | `add_icon` | not done |  |
-| 646 | `remove_icon` | not done |  |
-| 677 | `add_special_file_icon` | not done |  |
-| 685 | `add_volume_icon` | not done |  |
-| 700 | `add_mount_icon` | not done |  |
-| 715 | `volume_added` | not done |  |
-| 723 | `volume_removed` | not done |  |
-| 732 | `volume_changed` | not done |  |
-| 740 | `mount_added` | not done |  |
-| 762 | `mount_removed` | not done |  |
-| 777 | `mount_changed` | not done |  |
-| 785 | `mount_pre_unmount` | not done |  |
-| 802 | `load_removable_media` | not done |  |
-| 823 | `queue_thumbnail` | not done |  |
-| 837 | `add_regular_icon` | not done |  |
-| 854 | `file_info_loaded_for_add` | not done |  |
-| 874 | `file_info_loaded_for_change` | not done |  |
-| 900 | `file_monitor_changed` | not done |  |
-| 1062 | `update_file_info_done` | not done |  |
-| 1082 | `update_file_info` | not done |  |
-| 1106 | `metadata_update_timer` | not done |  |
-| 1116 | `metadata_monitor_changed` | not done |  |
-| 1138 | `enumerator_close_done` | not done |  |
-| 1143 | `enumerator_files_ready` | not done |  |
-| 1219 | `file_enumerator_ready` | not done |  |
-| 1247 | `thumbnail_ready` | not done |  |
-| 1265 | `xfdesktop_file_icon_model_set_show_thumbnails` | not done |  |
-| 1287 | `xfdesktop_file_icon_model_new` | not done |  |
-| 1298 | `xfdesktop_file_icon_model_get_icon` | done | file-icons/xfdesktop-file-icon-model.ts: getIcon (stable ID) |
-| 1314 | `xfdesktop_file_icon_model_get_icon_for_file` | done | file-icons/xfdesktop-file-icon-model.ts: getIconForFile (canonical URI index) |
-| 1326 | `xfdesktop_file_icon_model_get_icon_iter` | done | file-icons/xfdesktop-file-icon-model.ts: getIconIter (stable ID, canonical URI equality) |
-| 1338 | `xfdesktop_file_icon_model_reload` | not done | reload publishes complete snapshots, retains previous rows on enumeration/metadata errors and retires image leases; incremental GFileMonitor event semantics pending |
+| 48 | `add_file_data_free` | done | file-icons/xfdesktop-file-icon-model.ts: addFileDataFree cancels the GCancellable |
+| 61 | `changed_file_data_free` | done | file-icons/xfdesktop-file-icon-model.ts: changedFileDataFree |
+| 200 | `xfdesktop_file_icon_model_class_init` | done | file-icons/xfdesktop-file-icon-model.ts: constructor; signals ready, error, icon-position-request (icon, position out, returns monitor), icon-removed |
+| 297 | `xfdesktop_file_icon_model_tree_model_init` | done | getValue override |
+| 303 | `xfdesktop_file_icon_model_init` | done | field defaults (show-thumbnails, sort-folders-before-files TRUE) |
+| 321 | `xfdesktop_file_icon_model_constructed` | done | constructed: thumbnailer signal, seven GVolumeMonitor signals, two xfconf bindings |
+| 356 | `xfdesktop_file_icon_model_set_property` | done | propertyChanged; tested (sort-folders-before-files) |
+| 387 | `xfdesktop_file_icon_model_get_property` | done | GObject property store, getChannel, getGdkScreen |
+| 418 | `xfdesktop_file_icon_model_finalize` | done | dispose: timer, cancellables, monitors, volume signals, thumbnailer, leases; tested (watches and leases released) |
+| 464 | `xfdesktop_file_icon_model_get_value` | done | getValue: GIcon for image columns, icon position (or the caller's), priorities 0-4; tested |
+| 572 | `xfdesktop_file_icon_model_item_free` | done | modelItemFree disconnects and disposes the icon |
+| 582 | `check_create_desktop_folder` | done | checkCreateDesktopFolder with the desktop-folder-error patch order; CANT_CREATE text "Error creating directory <path>: <strerror>", DESKTOP_NOT_FOLDER text; tested |
+| 619 | `add_icon` | done | addIcon: icon-position-request, label/pixbuf-changed to row-changed, then the image load; tested |
+| 646 | `remove_icon` | done | removeIcon; tested (icon-removed) |
+| 677 | `add_special_file_icon` | done | addSpecialFileIcon; tested |
+| 685 | `add_volume_icon` | done | addVolumeIcon through an XfdesktopVolumeIconFactory; no factory in this build (xfdesktop-volume-icon.c out of scope), never reached with the empty GVolumeMonitor |
+| 700 | `add_mount_icon` | done | addMountIcon; same as add_volume_icon |
+| 715 | `volume_added` | done | volumeAdded |
+| 723 | `volume_removed` | done | volumeRemoved |
+| 732 | `volume_changed` | done | volumeChanged |
+| 740 | `mount_added` | done | mountAdded |
+| 762 | `mount_removed` | done | mountRemoved |
+| 777 | `mount_changed` | done | mountChanged |
+| 785 | `mount_pre_unmount` | done | mountPreUnmount |
+| 802 | `load_removable_media` | done | loadRemovableMedia over GVolumeMonitor (empty, as GIO in the wasm build) |
+| 823 | `queue_thumbnail` | done | queueThumbnail through XfdesktopModelThumbnailer (PlatformServices.thumbnails); tested |
+| 837 | `add_regular_icon` | done | addRegularIcon (the icon is built first, its constructor reads the file) |
+| 854 | `file_info_loaded_for_add` | done | fileInfoLoadedForAdd; tested |
+| 874 | `file_info_loaded_for_change` | done | fileInfoLoadedForChange; tested (desktop entry relabel) |
+| 900 | `file_monitor_changed` | done | fileMonitorChanged over gio.ts GFileMonitor events (diff of FileSystem.watch); RENAMED by inode keeps the position; tested |
+| 1062 | `update_file_info_done` | done | updateFileInfoDone |
+| 1082 | `update_file_info` | done | updateFileInfo |
+| 1106 | `metadata_update_timer` | done | metadataUpdateTimer |
+| 1116 | `metadata_monitor_changed` | done | metadataMonitorChanged, 5 s cool-down; the monitor exists only when a data dir has gvfs-metadata/ |
+| 1138 | `enumerator_close_done` | done | enumeratorCloseDone (nothing to close: one readdir) |
+| 1143 | `enumerator_files_ready` | done | fileEnumeratorReady batch loop of 10; NOT_FOUND skipped as GLocalFileEnumerator does; tested |
+| 1219 | `file_enumerator_ready` | done | fileEnumeratorReady listing step; FOLDER_LIST_FAILED; tested |
+| 1247 | `thumbnail_ready` | done | thumbnailReady; tested |
+| 1265 | `xfdesktop_file_icon_model_set_show_thumbnails` | done | xfdesktopFileIconModelSetShowThumbnails |
+| 1287 | `xfdesktop_file_icon_model_new` | done | constructor(properties) |
+| 1298 | `xfdesktop_file_icon_model_get_icon` | done | getIcon(iter); tested |
+| 1314 | `xfdesktop_file_icon_model_get_icon_for_file` | done | getIconForFile by g_file_get_uri sort key; tested |
+| 1326 | `xfdesktop_file_icon_model_get_icon_iter` | done | getIconIter returns the iter or undefined; tested |
+| 1338 | `xfdesktop_file_icon_model_reload` | done | reload: removes every row, clear, check_create, specials, removable media, enumeration; icon-removed deferred to ready; tested |
 
 ## src/xfdesktop-file-icon.c (23 functions)
 
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
-| 62 | `xfdesktop_file_icon_class_init` | not done |  |
-| 84 | `xfdesktop_file_icon_init` | not done |  |
-| 87 | `xfdesktop_file_icon_finalize` | not done |  |
-| 100 | `xfdesktop_file_icon_set_property` | not done |  |
-| 121 | `xfdesktop_file_icon_get_property` | not done |  |
-| 140 | `xfdesktop_file_icon_get_identifier` | not done |  |
-| 155 | `xfdesktop_file_icon_activate` | not done |  |
-| 188 | `xfdesktop_file_icon_peek_file_info` | not done |  |
-| 203 | `xfdesktop_file_icon_peek_filesystem_info` | done | file-icons/xfdesktop-file-icon.ts: retained filesystemInfo from guest statfs; absent if unavailable |
-| 218 | `xfdesktop_file_icon_peek_file` | not done |  |
-| 233 | `xfdesktop_file_icon_update_file_info` | not done |  |
-| 247 | `xfdesktop_file_icon_can_rename_file` | not done |  |
-| 262 | `xfdesktop_file_icon_can_delete_file` | not done |  |
-| 277 | `xfdesktop_file_icon_is_hidden_file` | not done |  |
-| 289 | `xfdesktop_file_icon_add_emblems` | not done | Requires authoritative GFileInfo metadata::emblems/access attributes and shared exact compositing (port-vgtk-2) |
-| 331 | `xfdesktop_file_icon_invalidate_icon` | not done |  |
-| 340 | `xfdesktop_file_icon_has_gicon` | not done |  |
-| 347 | `xfdesktop_file_icon_get_gicon` | not done |  |
-| 362 | `xfdesktop_file_icon_get_opacity` | done | file-icons/xfdesktop-regular-file-icon.ts and xfdesktop-special-file-icon.ts: default 1.0, volume override out of scope |
-| 374 | `xfdesktop_file_icon_sort_key_for_file` | done | file-icons/xfdesktop-file-icon-model.ts: canonical fileUri key (shared owner helper) |
-| 381 | `xfdesktop_file_icon_peek_sort_key` | done | file-icons/xfdesktop-file-icon-model.ts: URI index built on publication |
-| 409 | `xfdesktop_file_icon_hash` | not done |  |
-| 431 | `xfdesktop_file_icon_equal` | done | file-icons/xfdesktop-file-icon-model.ts: canonical URI equality for lookup |
+| 62 | `xfdesktop_file_icon_class_init` | done | file-icons/xfdesktop-file-icon.ts: XfdesktopFileIcon, gicon property, vfunc slots |
+| 84 | `xfdesktop_file_icon_init` | done | empty |
+| 87 | `xfdesktop_file_icon_finalize` | done | dispose retires the image lease drawn from the GIcon |
+| 100 | `xfdesktop_file_icon_set_property` | done | propertyChanged('gicon') invalidates then stores |
+| 121 | `xfdesktop_file_icon_get_property` | done | GObject property store |
+| 140 | `xfdesktop_file_icon_get_identifier` | done | getIdentifierImpl: path, else URI; tested |
+| 155 | `xfdesktop_file_icon_activate` | done | activateImpl through XfdesktopFileIconUtils (openFolders, execute, launch); reachable once the manager calls activate |
+| 188 | `xfdesktop_file_icon_peek_file_info` | done | peekFileInfo (GFileInfo from gio.ts) |
+| 203 | `xfdesktop_file_icon_peek_filesystem_info` | done | peekFilesystemInfo |
+| 218 | `xfdesktop_file_icon_peek_file` | done | peekFile |
+| 233 | `xfdesktop_file_icon_update_file_info` | done | updateFileInfo (awaitable) |
+| 247 | `xfdesktop_file_icon_can_rename_file` | done | canRenameFile; tested |
+| 262 | `xfdesktop_file_icon_can_delete_file` | done | canDeleteFile |
+| 277 | `xfdesktop_file_icon_is_hidden_file` | done | isHiddenFile; tested |
+| 289 | `xfdesktop_file_icon_add_emblems` | done | addEmblems builds the GEmblemedIcon from metadata::emblems (null without gvfsd-metadata); the renderer draws the base icon only until shared emblem compositing exists |
+| 331 | `xfdesktop_file_icon_invalidate_icon` | done | invalidateIcon |
+| 340 | `xfdesktop_file_icon_has_gicon` | done | hasGicon |
+| 347 | `xfdesktop_file_icon_get_gicon` | done | getGicon (cached); tested |
+| 362 | `xfdesktop_file_icon_get_opacity` | done | getOpacity, default 1.0 |
+| 374 | `xfdesktop_file_icon_sort_key_for_file` | done | XfdesktopFileIcon.sortKeyForFile = g_file_get_uri |
+| 381 | `xfdesktop_file_icon_peek_sort_key` | done | peekSortKey |
+| 409 | `xfdesktop_file_icon_hash` | done | hash: g_str_hash of the path or URI |
+| 431 | `xfdesktop_file_icon_equal` | done | XfdesktopFileIcon.equal |
 
 ## src/xfdesktop-file-utils.c (78 functions)
 
@@ -1062,71 +1062,71 @@ No switch may suppress the wasm program before the real gates pass.
 | 108 | `xfdesktop_file_utils_is_desktop_file` | done | file-utils.ts: isDesktopFile |
 | 122 | `xfdesktop_file_utils_file_is_executable` | done | guest MIME alias and subclass graph; 1876 GLib comparisons on frozen guest data, zero mismatches |
 | 153 | `xfdesktop_file_utils_format_time_for_display` | done | file-utils.ts: formatTimeForDisplay (C.UTF-8 guest) |
-| 204 | `xfdesktop_file_utils_query_key_file` | not done | queryKeyFile preserves comments, translations and source bytes; 129 frozen guest desktop files matched GLib on parse and Name/Icon/Comment lookup; general malformed data and in-flight cancellation remain unverified |
-| 242 | `xfdesktop_file_utils_get_display_name` | not done | getDisplayName MIME + localized Name lookup; real GIO display name and UTF-8 edge cases pending |
+| 204 | `xfdesktop_file_utils_query_key_file` | not done | unchanged: queryKeyFile; GLib comparison of malformed key files still missing |
+| 242 | `xfdesktop_file_utils_get_display_name` | not done | unchanged: getDisplayName; GFileInfo display name for non-UTF-8 names not representable in the guest string fs |
 | 302 | `xfdesktop_file_utils_next_new_file_name` | done | file-utils.ts: nextNewFileName |
 | 334 | `xfdesktop_file_utils_file_icon_list_to_file_list` | done | file-utils.ts: fileIconListToFileList |
-| 351 | `xfdesktop_file_utils_file_list_from_string` | not done | fileListFromString: local paths, GLib extraction and canonical URI semantics; non-UTF-8 bytes unsupported |
-| 368 | `xfdesktop_file_utils_file_list_to_string` | not done | fileListToString: canonical local parse names and control-byte escaping; nonlocal GIO backends unverified |
+| 351 | `xfdesktop_file_utils_file_list_from_string` | not done | unchanged: fileListFromString; nonlocal g_file_new_for_uri forms unverified |
+| 368 | `xfdesktop_file_utils_file_list_to_string` | not done | unchanged: fileListToString; nonlocal parse names unverified |
 | 393 | `xfdesktop_file_utils_file_list_to_uri_array` | done | file-utils.ts: fileListToUriArray |
-| 410 | `xfdesktop_file_utils_file_list_free` | not done | JS array of path strings owns no external GFile references |
-| 420 | `xfdesktop_file_utils_get_fallback_icon` | not done | requires exact GdkPixbuf decode/scale capability; no caller in frozen upstream source |
-| 463 | `xfdesktop_file_utils_set_window_cursor` | not done |  |
-| 479 | `xfdesktop_file_utils_unset_window_cursor` | not done |  |
-| 490 | `xfdesktop_file_utils_change_working_directory` | not done |  |
-| 527 | `xfdesktop_file_utils_app_info_launch` | not done |  |
+| 410 | `xfdesktop_file_utils_file_list_free` | done | JS lifetime: file lists are path or URI strings and hold no GFile |
+| 420 | `xfdesktop_file_utils_get_fallback_icon` | not done | no caller in the 37729c47 tree; needs GdkPixbuf file decode and scale in the worker |
+| 463 | `xfdesktop_file_utils_set_window_cursor` | done | file-utils.ts XfdesktopFileUtils.setWindowCursor: GDK_WATCH as 'desktop-file-cursor' busy=true for the parent monitor; no parent, no cursor |
+| 479 | `xfdesktop_file_utils_unset_window_cursor` | done | file-utils.ts unsetWindowCursor: busy=false; dispatch() unsets even when the transport throws synchronously |
+| 490 | `xfdesktop_file_utils_change_working_directory` | done | file-utils.ts changeWorkingDirectory: process cwd from options.workingDirectory, chdir success = guest stat is a directory |
+| 527 | `xfdesktop_file_utils_app_info_launch` | done | file-utils.ts appInfoLaunch: cwd switched for the launch and restored; launcher.launch with pathDirectory = process cwd (entry Path= wins, as GDesktopAppInfo); public API for the file icon manager's open-with |
 | 575 | `report_open_folders_error` | done | FileOperationError with upstream launch title and text |
 | 587 | `xfdesktop_file_utils_open_folders_fallback` | done | file-utils.ts: spawn real xfce-open --launch FileManager for each URI; retain first failure |
 | 622 | `show_folders_finished` | done | file-utils.ts: openFolders: fallback on ShowFolders failure; report original failure only if fallback fails |
-| 649 | `xfdesktop_file_utils_open_folders` | not done | openFolders: absent proxy fallback, FDO dispatch and callback; multiple fallback-error dialogs not verified |
+| 649 | `xfdesktop_file_utils_open_folders` | done | file-utils.ts openFolders: FileManager1 ShowFolders (ass) then fallback; no proxy: fallback with report_errors, every failure to options.reportError or the first one thrown |
 | 689 | `xfdesktop_file_utils_async_handle_error` | done | asyncFileOperationError; local D-Bus expiration only |
 | 708 | `rename_cb` | done | file-utils.ts: finishFileOperation from renameFile |
-| 716 | `xfdesktop_file_utils_rename_file` | not done | renameFile: upstream absent proxy branch and signature; dispatch cursor pending |
-| 760 | `bulk_rename_cb` | not done |  |
+| 716 | `xfdesktop_file_utils_rename_file` | done | renameFile: RenameFile (sss) on the FileManager proxy inside the dispatch cursor; absent proxy Rename Error |
+| 760 | `bulk_rename_cb` | done | finishFileOperation (async_handle_error); unreachable without HAVE_THUNARX |
 | 768 | `xfdesktop_file_utils_bulk_rename` | done | bulkRename: reference build disables ThunarX; no call, upstream error dialog |
 | 824 | `unlink_files_cb` | done | file-utils.ts: finishFileOperation from unlinkFiles |
-| 832 | `xfdesktop_file_utils_unlink_files` | not done | unlinkFiles: upstream absent proxy branch and signature; dispatch cursor pending |
+| 832 | `xfdesktop_file_utils_unlink_files` | done | unlinkFiles: UnlinkFiles (sasss) '' working dir, cursor around dispatch; absent proxy Delete Error |
 | 885 | `trash_files_cb` | done | file-utils.ts: finishFileOperation from trashFiles |
-| 893 | `xfdesktop_file_utils_trash_files` | not done | trashFiles: upstream absent proxy branch and signature; dispatch cursor pending |
+| 893 | `xfdesktop_file_utils_trash_files` | done | trashFiles: Trash proxy MoveToTrash (asss), cursor; absent proxy Trash Error with trash service text |
 | 946 | `empty_trash_cb` | done | file-utils.ts: finishFileOperation from emptyTrash |
-| 954 | `xfdesktop_file_utils_empty_trash` | not done | emptyTrash: upstream absent proxy branch and signature; dispatch cursor pending |
+| 954 | `xfdesktop_file_utils_empty_trash` | done | emptyTrash: EmptyTrash (ss), cursor; absent proxy Trash Error |
 | 994 | `show_template_creation_error` | done | file-utils.ts: templateCreationError |
 | 1015 | `new_empty_file_name` | done | file-utils.ts: newEmptyFileName, used in promptCreate |
 | 1023 | `template_create_done` | done | file-utils.ts: createFileFromTemplate completion (copy promise) |
-| 1039 | `empty_file_close_done` | not done |  |
-| 1057 | `empty_file_create_done` | not done |  |
+| 1039 | `empty_file_close_done` | done | createFileFromTemplate: the kernel createExclusive creates and closes in one call; a close error gives the same templateCreationError text (the C basename of G_FILE(stream) is an invalid cast, dest basename used) |
+| 1057 | `empty_file_create_done` | done | createFileFromTemplate without template: createExclusive error becomes templateCreationError(dest, basename(dest)) |
 | 1076 | `xfdesktop_file_utils_create_file_from_template` | not done | exclusive copy/create via real GuestFileSystem and kernel (d31b15a); actual adapter regression passes; live dialog action not rerun |
 | 1106 | `folder_create_done` | done | file-utils.ts: folderCreationError and createFolder completion |
 | 1134 | `xfdesktop_file_utils_create_folder` | not done | mkdirExclusive via real GuestFileSystem/kernel; existing directory and race regression passes; live dialog action not rerun |
-| 1139 | `show_editable_file_create_dialog` | not done |  |
-| 1231 | `xfdesktop_file_utils_prompt_for_template_file_name` | not done |  |
-| 1293 | `xfdesktop_file_utils_prompt_for_new_folder_name` | not done |  |
+| 1139 | `show_editable_file_create_dialog` | done | file-utils.view.ts showEditableFileCreateDialog: GtkDialog Cancel/Create, default ACCEPT insensitive, 300 wide, hbox border 6, 48px image with 6 margins, prompt label xalign 0, XfceFilenameInput, select up to the last dot, g_filename_from_utf8 error dialog; live after the xfdesktop.view.ts swap |
+| 1231 | `xfdesktop_file_utils_prompt_for_template_file_name` | done | file-utils.ts promptForTemplateFileName: STANDARD_ICON from the content type (text/plain fallback), next_new_file_name prefill, title text, g_file_get_child canonical result; needs the worker host wiring |
+| 1293 | `xfdesktop_file_utils_prompt_for_new_folder_name` | done | file-utils.ts promptForNewFolderName: inode/directory icon, "New Folder" prefill, Create New Folder title; needs the worker host wiring |
 | 1324 | `show_properties_fdo_cb` | done | file-utils.ts: finishFileOperation from ShowItemProperties |
 | 1334 | `show_properties_cb` | done | file-utils.ts: finishFileOperation from DisplayFileProperties |
-| 1342 | `xfdesktop_file_utils_show_properties_dialog` | not done | showPropertiesDialog: single XFCE proxy or FDO fallback; dispatch cursor pending |
+| 1342 | `xfdesktop_file_utils_show_properties_dialog` | done | showPropertiesDialog: FileManager1 ShowItemProperties (ass) for several files or no Xfce proxy, else DisplayFileProperties (sss); cursor around both |
 | 1411 | `launch_cb` | done | file-utils.ts: finishFileOperation from launch |
-| 1419 | `xfdesktop_file_utils_launch` | not done | launch: upstream absent proxy branch and signature; dispatch cursor pending |
+| 1419 | `xfdesktop_file_utils_launch` | done | launch: LaunchFiles (sasss) with the parent's native path, cursor; absent proxy Launch Error |
 | 1472 | `execute_finished_cb` | done | file-utils.ts: execute: launch error includes escaped URI basename |
-| 1506 | `xfdesktop_file_utils_execute` | not done | execute: raw fallback cwd, explicit URI cwd, URI arguments, absent proxy error; real service unverified |
+| 1506 | `xfdesktop_file_utils_execute` | done | execute: Execute (ssasss), primary g_markup_printf_escaped of the URI basename; NULL working dir uses the caller's fallbackDirectory, which xfdesktop.worker.ts executionFallback reads as the C does (xfce_rc Path, else XDG desktop dir) |
 | 1615 | `display_chooser_cb` | done | file-utils.ts: finishFileOperation from displayAppChooserDialog |
-| 1623 | `xfdesktop_file_utils_display_app_chooser_dialog` | not done | displayAppChooserDialog: both preselect modes and absent proxy error; dispatch cursor pending |
-| 1675 | `xfdesktop_file_utils_build_transfer_file_lists` | not done | buildTransferFileLists: decoded local/URI basenames and ordering; general nonlocal child semantics unverified |
+| 1623 | `xfdesktop_file_utils_display_app_chooser_dialog` | done | displayAppChooserDialog: DisplayApplicationChooserDialog (sbbss), cursor; absent proxy Launch Error |
+| 1675 | `xfdesktop_file_utils_build_transfer_file_lists` | not done | unchanged: buildTransferFileLists; general nonlocal child semantics unverified |
 | 1721 | `transfer_files_cb` | done | file-utils.ts: transferFiles: error callback including timeout |
-| 1744 | `xfdesktop_file_utils_transfer_files` | not done | transferFiles: move/copy/link signatures and absent proxy error; real service unverified |
-| 1812 | `create_desktop_file_data_free` | not done |  |
-| 1821 | `create_desktop_file_stdout_data_ready` | not done |  |
-| 1866 | `xfdesktop_file_utils_create_desktop_file` | not done | real argv with --print-saved-uri, name/command/url/display branches and launch error; actual shared Launcher.spawnCapture consumer, cancellation and saved-URI placement implemented (63bfd6ca); live editor invocation unverified |
-| 1972 | `xfdesktop_file_utils_dbus_init` | not done | init: three asynchronously activated bus proxies; shared connection retained; real-session wire timing not verified |
-| 2029 | `xfdesktop_file_utils_peek_trash_proxy` | not done | peekProxy: Trash interface readiness, independent of name ownership |
-| 2035 | `xfdesktop_file_utils_peek_filemanager_proxy` | not done | peekProxy: FileManager interface readiness |
-| 2041 | `xfdesktop_file_utils_peek_filemanager_fdo_proxy` | not done | peekProxy: FileManager1 interface readiness |
-| 2048 | `xfdesktop_file_utils_peek_thunar_proxy` | not done |  |
-| 2054 | `xfdesktop_file_utils_peek_thunar_proxy` | not done | frozen build has no ThunarX proxy; bulkRename reports upstream error |
-| 2061 | `xfdesktop_file_utils_trash_proxy_new_cb` | not done | init completion sets Trash readiness only for current generation |
-| 2068 | `xfdesktop_file_utils_file_manager_proxy_new_cb` | not done | init completion sets FileManager readiness only for current generation |
-| 2075 | `xfdesktop_file_utils_file_manager_fdo_proxy_new_cb` | not done | init completion sets FileManager1 readiness only for current generation |
-| 2084 | `xfdesktop_file_utils_thunar_proxy_new_cb` | not done |  |
-| 2093 | `xfdesktop_file_utils_dbus_cleanup` | not done | cleanup reference count and pending-generation invalidation; bus owned by host |
+| 1744 | `xfdesktop_file_utils_transfer_files` | done | transferFiles: MoveInto/LinkInto (sassss) with target_uris[0], CopyTo (sasasss); errors (timeouts included) as Transfer Error, absent proxy Transfer Error |
+| 1812 | `create_desktop_file_data_free` | done | createDesktopFileDataFree: releases the buffer and AbortSignal |
+| 1821 | `create_desktop_file_stdout_data_ready` | done | createDesktopFileStdoutDataReady: EOF branch over the captured stdout, LF trimming over the C string (stops at NUL), empty = G_IO_ERROR_CANCELLED "User cancelled dialog", read/cancel error to the callback |
+| 1866 | `xfdesktop_file_utils_create_desktop_file` | not done | createDesktopFile(launcher, argv, signal, callback) with argv from desktopItemEditorArguments; worker still calls the captureDesktopItemEditor wrapper; live editor invocation unverified |
+| 1972 | `xfdesktop_file_utils_dbus_init` | done | XfdesktopFileUtils.init: ref count, host session bus as dbus_gconn, three XfdesktopDBusProxy (gdbusproxy.c async init: StartServiceByName su, GetNameOwner s, GetAll s at the owner, NameOwnerChanged watch); no ThunarX proxy |
+| 2029 | `xfdesktop_file_utils_peek_trash_proxy` | done | peekTrashProxy |
+| 2035 | `xfdesktop_file_utils_peek_filemanager_proxy` | done | peekFilemanagerProxy |
+| 2041 | `xfdesktop_file_utils_peek_filemanager_fdo_proxy` | done | peekFilemanagerFdoProxy |
+| 2048 | `xfdesktop_file_utils_peek_thunar_proxy` | not done (out of scope) | HAVE_THUNARX |
+| 2054 | `xfdesktop_file_utils_peek_thunar_proxy` | done | peekThunarProxy returns null (no HAVE_THUNARX) |
+| 2061 | `xfdesktop_file_utils_trash_proxy_new_cb` | done | trashProxyNewCb: NULL on any proxy init error |
+| 2068 | `xfdesktop_file_utils_file_manager_proxy_new_cb` | done | fileManagerProxyNewCb |
+| 2075 | `xfdesktop_file_utils_file_manager_fdo_proxy_new_cb` | done | fileManagerFdoProxyNewCb |
+| 2084 | `xfdesktop_file_utils_thunar_proxy_new_cb` | not done (out of scope) | HAVE_THUNARX |
+| 2093 | `xfdesktop_file_utils_dbus_cleanup` | done | cleanup: last reference disposes the proxies (signal watches) and clears them; host owns the bus |
 | 2118 | `xfdesktop_thunarx_file_info_get_name` | not done |  |
 | 2127 | `xfdesktop_thunarx_file_info_get_uri` | not done |  |
 | 2136 | `xfdesktop_thunarx_file_info_get_parent_uri` | not done |  |
@@ -1142,39 +1142,39 @@ No switch may suppress the wasm program before the real gates pass.
 
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
-| 137 | `state_str` | not done |  |
-| 179 | `libyaml_strerror` | not done |  |
-| 205 | `compare_configs_by_level` | done | icon-positions.ts: compareConfigsByLevel |
-| 213 | `compare_candidates` | done | icon-positions.ts: compareCandidates |
-| 229 | `xfdesktop_icon_position_monitor_free` | not done |  |
-| 237 | `xfdesktop_icon_position_config_new_internal` | done | icon-positions.ts: newInternal |
-| 248 | `save_icons` | not done |  |
-| 504 | `save_icons_idled` | not done |  |
-| 518 | `schedule_save` | done | icon-position-store.ts: scheduleSave, one pending timer |
-| 525 | `scalar_equal` | not done |  |
-| 532 | `scalar_to_str` | not done |  |
-| 540 | `scalar_to_int` | not done |  |
-| 569 | `scalar_to_uint` | not done |  |
-| 598 | `scalar_to_uint64` | not done |  |
-| 627 | `validate_position_config` | not done |  |
-| 636 | `validate_monitor_config` | not done |  |
-| 653 | `validate_position` | not done |  |
-| 664 | `xfdesktop_icon_position_configs_new` | not done |  |
-| 675 | `xfdesktop_icon_position_configs_load` | not done | icon-position-store.ts and icon-position-yaml.ts: protected invalid backups and fixture round trip tested; full libyaml scalar/event parity pending |
-| 1151 | `xfdesktop_icon_position_configs_lookup` | done | icon-positions.ts: lookup |
+| 137 | `state_str` | not done (out of scope) | compiled only under DEBUG, which the wasm build does not define |
+| 179 | `libyaml_strerror` | done | icon-position-yaml.ts: libyamlStrerror |
+| 205 | `compare_configs_by_level` | done | icon-positions.ts: compareConfigsByLevel (gint wrap) |
+| 213 | `compare_candidates` | done | icon-positions.ts: compareCandidates (gint ABS and wrap) |
+| 229 | `xfdesktop_icon_position_monitor_free` | done | JS lifetime; the monitor holds nothing else |
+| 237 | `xfdesktop_icon_position_config_new_internal` | done | icon-positions.ts: newInternal, GStrHashTable monitors and icon_positions |
+| 248 | `save_icons` | done | icon-position-yaml.ts: saveIcons (event sequence on the libyaml 0.2.5 emitter port, bytes equal to the C oracle); icon-position-store.ts: saveIconsFile (writeFileAtomic for .new + rename) |
+| 504 | `save_icons_idled` | done | icon-position-store.ts: saveIconsIdled, g_message on failure |
+| 518 | `schedule_save` | done | icon-position-store.ts: scheduleSave, one SAVE_DELAY_S timer |
+| 525 | `scalar_equal` | done | icon-position-yaml.ts: scalarEqual (strncmp over the scalar length) |
+| 532 | `scalar_to_str` | done | icon-position-yaml.ts: scalarToStr (g_strndup stops at NUL) |
+| 540 | `scalar_to_int` | done | icon-position-yaml.ts: scalarToInt, wasm32 strtol (emscripten musl strtox) |
+| 569 | `scalar_to_uint` | done | icon-position-yaml.ts: scalarToUint, wasm32 strtoul |
+| 598 | `scalar_to_uint64` | done | icon-position-yaml.ts: scalarToUint64, strtoull |
+| 627 | `validate_position_config` | done | icon-position-yaml.ts: validatePositionConfig |
+| 636 | `validate_monitor_config` | done | icon-position-yaml.ts: validateMonitorConfig |
+| 653 | `validate_position` | done | icon-position-yaml.ts: validatePosition |
+| 664 | `xfdesktop_icon_position_configs_new` | done | icon-positions.ts: XfdesktopIconPositionConfigs constructor; the file is IconPositionStore.path |
+| 675 | `xfdesktop_icon_position_configs_load` | done | icon-position-store.ts: loadConfigs (fopen, reset) and icon-position-yaml.ts: loadConfigsFromBytes (event loop, libyaml 0.2.5 parser port); C oracle corpus, zero mismatches |
+| 1151 | `xfdesktop_icon_position_configs_lookup` | done | icon-positions.ts: lookup (guint read back as gint) |
 | 1194 | `xfdesktop_icon_position_configs_remove_icon` | done | icon-positions.ts: removeIcon |
 | 1208 | `xfdesktop_icon_position_configs_remove_icon_from_all` | done | icon-positions.ts: removeIconFromAll |
-| 1220 | `xfdesktop_icon_position_configs_set_icon_position` | done | icon-positions.ts: setIconPosition |
-| 1255 | `xfdesktop_icon_position_configs_add_monitor` | done | icon-positions.ts: addMonitor |
+| 1220 | `xfdesktop_icon_position_configs_set_icon_position` | done | icon-positions.ts: setIconPosition (position updated in place, keeps its bucket) |
+| 1255 | `xfdesktop_icon_position_configs_add_monitor` | done | icon-positions.ts: addMonitor (bucket order, g_list_sort_with_data) |
 | 1349 | `xfdesktop_icon_position_configs_assign_monitor` | done | icon-positions.ts: assignMonitor |
-| 1374 | `xfdesktop_icon_position_configs_unassign_monitor` | done | icon-positions.ts: unassignMonitor |
+| 1374 | `xfdesktop_icon_position_configs_unassign_monitor` | done | icon-positions.ts: unassignMonitor (config_to_monitor is pointer keyed; Map order stands in) |
 | 1391 | `xfdesktop_icon_position_configs_delete_config` | done | icon-positions.ts: deleteConfig |
-| 1404 | `xfdesktop_icon_position_configs_save` | done | icon-position-store.ts: save writes even clean; atomic replacement, unsigned unplaced sentinel round trip tested |
-| 1411 | `xfdesktop_icon_position_configs_free` | not done |  |
+| 1404 | `xfdesktop_icon_position_configs_save` | done | icon-position-store.ts: save |
+| 1411 | `xfdesktop_icon_position_configs_free` | done | icon-position-store.ts: dispose (cancels the timer, saves now, awaits the guest write) |
 | 1431 | `xfdesktop_icon_position_config_new` | done | icon-positions.ts: newPositionConfig |
 | 1437 | `_xfdesktop_icon_position_config_set_icon_position` | done | icon-positions.ts: setIconPosition (free function) |
-| 1456 | `xfdesktop_icon_position_config_get_monitor_display_names` | done | icon-positions.ts: getMonitorDisplayNames |
-| 1469 | `xfdesktop_icon_position_config_free` | not done |  |
+| 1456 | `xfdesktop_icon_position_config_get_monitor_display_names` | done | icon-positions.ts: getMonitorDisplayNames (bucket order) |
+| 1469 | `xfdesktop_icon_position_config_free` | done | JS lifetime; the tables hold nothing else |
 
 ## src/xfdesktop-icon-position-migration.c (5 functions)
 
@@ -1183,267 +1183,267 @@ No switch may suppress the wasm program before the real gates pass.
 | 34 | `already_migrated` | done | icon-position-store.ts: alreadyMigrated |
 | 43 | `mark_migrated` | done | icon-position-store.ts: markMigrated |
 | 60 | `get_full_workarea_geom` | done | icon-position-store.ts: getFullWorkareaGeom |
-| 80 | `get_icon_view_geometry` | not done | gridGeometryForMetrics accepts style metrics; worker wiring pending |
-| 107 | `xfdesktop_icon_positions_try_migrate` | not done | icon-position-store.ts: null timestamp comparison, shared XfceRc parser, locale and integer edge cases tested; owner guest locale wiring pending |
+| 80 | `get_icon_view_geometry` | done | icon-position-store.ts: getIconViewGeometry over XfdesktopIconViewHandle.gridGeometryForMetrics (the view built from the mirrored style) |
+| 107 | `xfdesktop_icon_positions_try_migrate` | done | icon-position-store.ts: xfdesktopIconPositionsTryMigrate; XfceRc locale from xfceRcLocaleFromEnv (wasm32 musl setlocale), wasm32 strtol in xfce_rc_read_int_entry |
 
 ## src/xfdesktop-icon-view-holder.c (14 functions)
 
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
-| 51 | `xfdesktop_icon_view_holder_class_init` | not done |  |
-| 58 | `xfdesktop_icon_view_holder_init` | not done |  |
-| 61 | `xfdesktop_icon_view_holder_finalize` | not done |  |
-| 73 | `update_x11_icon_view_geometry` | not done |  |
-| 94 | `desktop_monitor_changed` | not done |  |
-| 123 | `init_for_x11` | not done |  |
-| 145 | `forward_button_to_desktop` | not done |  |
-| 154 | `forward_popup_menu_to_desktop` | not done |  |
-| 162 | `forward_enter_leave_to_desktop` | not done |  |
-| 173 | `init_for_wayland` | not done |  |
-| 210 | `xfdesktop_icon_view_holder_new` | not done |  |
-| 253 | `xfdesktop_icon_view_holder_get_desktop` | not done |  |
-| 259 | `xfdesktop_icon_view_holder_get_icon_view` | not done |  |
-| 265 | `xfdesktop_icon_view_holder_get_menu_parent` | not done |  |
+| 51 | `xfdesktop_icon_view_holder_class_init` | done | xfdesktop-icon-view-holder.ts: class and dispose |
+| 58 | `xfdesktop_icon_view_holder_init` | done | xfdesktop-icon-view-holder.ts: private constructor (empty, as upstream) |
+| 61 | `xfdesktop_icon_view_holder_finalize` | done | xfdesktop-icon-view-holder.ts: dispose (monitor handlers, container destroy message) |
+| 73 | `update_x11_icon_view_geometry` | not done | xfdesktop-icon-view-holder.ts: updateX11IconViewGeometry translated (Broadway path); not reachable until the managers create holders and the view handles icon-view-holder-* |
+| 94 | `desktop_monitor_changed` | not done | xfdesktop-icon-view-holder.ts: desktopMonitorChanged translated; not reachable until the managers create holders |
+| 123 | `init_for_x11` | not done | xfdesktop-icon-view-holder.ts: initForX11 (Broadway takes it), xfdesktop-icon-view-holder.view.ts; not reachable until the managers create holders |
+| 145 | `forward_button_to_desktop` | not done (out of scope) | ENABLE_WAYLAND |
+| 154 | `forward_popup_menu_to_desktop` | not done (out of scope) | ENABLE_WAYLAND |
+| 162 | `forward_enter_leave_to_desktop` | not done (out of scope) | ENABLE_WAYLAND |
+| 173 | `init_for_wayland` | not done (out of scope) | ENABLE_WAYLAND |
+| 210 | `xfdesktop_icon_view_holder_new` | not done | xfdesktop-icon-view-holder.ts: XfdesktopIconViewHolder.create / xfdesktopIconViewHolderNew; no caller until the managers land |
+| 253 | `xfdesktop_icon_view_holder_get_desktop` | done | xfdesktop-icon-view-holder.ts: getDesktop |
+| 259 | `xfdesktop_icon_view_holder_get_icon_view` | done | xfdesktop-icon-view-holder.ts: getIconView |
+| 265 | `xfdesktop_icon_view_holder_get_menu_parent` | done | xfdesktop-icon-view-holder.ts: getMenuParentWidget (NULL on Broadway); getMenuParent keeps the handle contract |
 
 ## src/xfdesktop-icon-view-manager.c (28 functions)
 
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
-| 89 | `xfdesktop_icon_view_manager_class_init` | not done |  |
-| 158 | `xfdesktop_icon_view_manager_init` | not done |  |
-| 166 | `xfdesktop_icon_view_manager_constructed` | not done |  |
-| 191 | `xfdesktop_icon_view_manager_set_property` | not done |  |
-| 236 | `xfdesktop_icon_view_manager_get_property` | not done |  |
-| 279 | `xfdesktop_icon_view_manager_finalize` | not done |  |
-| 299 | `xfdesktop_icon_view_manager_set_show_icons_on_primary` | not done |  |
-| 311 | `icon_view_action_activate` | not done |  |
-| 316 | `icon_view_action_toggle_cursor` | not done |  |
-| 321 | `icon_view_action_select_all` | not done |  |
-| 329 | `icon_view_action_unselect_all` | not done |  |
-| 334 | `icon_view_action_arrange_icons` | not done |  |
-| 341 | `icon_view_action_fixup` | not done |  |
-| 370 | `accel_map_changed` | not done |  |
-| 381 | `xfdesktop_icon_view_manager_get_screen` | not done |  |
-| 387 | `xfdesktop_icon_view_manager_get_desktops` | not done |  |
-| 394 | `xfdesktop_icon_view_manager_get_channel` | not done |  |
-| 401 | `xfdesktop_icon_view_manager_get_backdrop_manager` | not done |  |
-| 407 | `xfdesktop_icon_view_manager_get_accel_group` | not done |  |
-| 413 | `xfdesktop_icon_view_manager_get_show_icons_on_primary` | not done |  |
-| 420 | `xfdesktop_icon_view_manager_desktop_added` | not done |  |
-| 434 | `xfdesktop_icon_view_manager_desktop_removed` | not done |  |
-| 448 | `xfdesktop_icon_view_manager_get_focused_desktop` | not done |  |
-| 454 | `xfdesktop_icon_view_manager_get_context_menu` | not done |  |
-| 473 | `xfdesktop_icon_view_manager_sort_icons` | not done |  |
-| 539 | `xfdesktop_icon_view_manager_reload` | not done |  |
-| 548 | `xfdesktop_icon_view_manager_freeze` | not done |  |
-| 557 | `xfdesktop_icon_view_manager_thaw` | not done |  |
+| 89 | `xfdesktop_icon_view_manager_class_init` | done | xfdesktop-icon-view-manager.ts: constructor property defaults, abstract and optional vfuncs |
+| 158 | `xfdesktop_icon_view_manager_init` | done | xfdesktop-icon-view-manager.ts: field defaults |
+| 166 | `xfdesktop_icon_view_manager_constructed` | done | xfdesktop-icon-view-manager.ts: constructedBase (accel map, G_CONNECT_AFTER, setting_bindings) |
+| 191 | `xfdesktop_icon_view_manager_set_property` | done | xfdesktop-icon-view-manager.ts: constructor (construct-only), setProperty/propertyChanged (runs set_property when only the private field differs) |
+| 236 | `xfdesktop_icon_view_manager_get_property` | done | xfdesktop-icon-view-manager.ts: getProperty override |
+| 279 | `xfdesktop_icon_view_manager_finalize` | done | xfdesktop-icon-view-manager.ts: dispose (accel map handler, action entries, xfconf bindings released) |
+| 299 | `xfdesktop_icon_view_manager_set_show_icons_on_primary` | done | xfdesktop-icon-view-manager.ts: setShowIconsOnPrimary |
+| 311 | `icon_view_action_activate` | done | xfdesktop-icon-view-manager.ts: iconViewActionActivate |
+| 316 | `icon_view_action_toggle_cursor` | done | xfdesktop-icon-view-manager.ts: iconViewActionToggleCursor |
+| 321 | `icon_view_action_select_all` | done | xfdesktop-icon-view-manager.ts: iconViewActionSelectAll |
+| 329 | `icon_view_action_unselect_all` | done | xfdesktop-icon-view-manager.ts: iconViewActionUnselectAll |
+| 334 | `icon_view_action_arrange_icons` | done | xfdesktop-icon-view-manager.ts: iconViewActionArrangeIcons (class vfunc, no dialog) |
+| 341 | `icon_view_action_fixup` | done | xfdesktop-icon-view-manager.ts: iconViewActionFixup |
+| 370 | `accel_map_changed` | done | xfdesktop-icon-view-manager.ts: accelMapChanged |
+| 381 | `xfdesktop_icon_view_manager_get_screen` | done | xfdesktop-icon-view-manager.ts: getScreen |
+| 387 | `xfdesktop_icon_view_manager_get_desktops` | done | xfdesktop-icon-view-manager.ts: getDesktops |
+| 394 | `xfdesktop_icon_view_manager_get_channel` | done | xfdesktop-icon-view-manager.ts: getChannel |
+| 401 | `xfdesktop_icon_view_manager_get_backdrop_manager` | done | xfdesktop-icon-view-manager.ts: getBackdropManager |
+| 407 | `xfdesktop_icon_view_manager_get_accel_group` | done | xfdesktop-icon-view-manager.ts: getAccelGroup |
+| 413 | `xfdesktop_icon_view_manager_get_show_icons_on_primary` | done | xfdesktop-icon-view-manager.ts: getShowIconsOnPrimary |
+| 420 | `xfdesktop_icon_view_manager_desktop_added` | done | xfdesktop-icon-view-manager.ts: desktopAdded |
+| 434 | `xfdesktop_icon_view_manager_desktop_removed` | done | xfdesktop-icon-view-manager.ts: desktopRemoved (first link only, as g_list_remove) |
+| 448 | `xfdesktop_icon_view_manager_get_focused_desktop` | done | xfdesktop-icon-view-manager.ts: getFocusedDesktop |
+| 454 | `xfdesktop_icon_view_manager_get_context_menu` | done | xfdesktop-icon-view-manager.ts: getContextMenu (menu_parent in the result) |
+| 473 | `xfdesktop_icon_view_manager_sort_icons` | done | xfdesktop-icon-view-manager.ts: sortIcons; dialog description ARRANGE_ICONS_DIALOG for the view's confirmArrangeIcons; set_bool not awaited, failure ignored |
+| 539 | `xfdesktop_icon_view_manager_reload` | done | xfdesktop-icon-view-manager.ts: reload |
+| 548 | `xfdesktop_icon_view_manager_freeze` | done | xfdesktop-icon-view-manager.ts: freeze |
+| 557 | `xfdesktop_icon_view_manager_thaw` | done | xfdesktop-icon-view-manager.ts: thaw |
 
 ## src/xfdesktop-icon-view-model.c (22 functions)
 
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
-| 74 | `xfdesktop_icon_view_model_class_init` | not done |  |
-| 82 | `xfdesktop_icon_view_model_tree_model_init` | not done |  |
-| 99 | `xfdesktop_icon_view_model_init` | not done |  |
-| 109 | `xfdesktop_icon_view_model_finalize` | not done |  |
-| 127 | `xfdesktop_icon_view_model_get_flags` | not done |  |
-| 133 | `xfdesktop_icon_view_model_get_n_columns` | not done |  |
-| 139 | `xfdesktop_icon_view_model_get_column_type` | not done |  |
-| 167 | `xfdesktop_icon_view_model_get_iter` | not done |  |
-| 188 | `xfdesktop_icon_view_model_get_path` | not done |  |
-| 207 | `xfdesktop_icon_view_model_iter_previous` | not done |  |
-| 224 | `xfdesktop_icon_view_model_iter_next` | not done |  |
-| 241 | `xfdesktop_icon_view_model_iter_parent` | not done |  |
-| 250 | `xfdesktop_icon_view_model_iter_has_child` | not done |  |
-| 257 | `xfdesktop_icon_view_model_iter_n_children` | not done |  |
-| 272 | `xfdesktop_icon_view_model_iter_children` | not done |  |
-| 292 | `xfdesktop_icon_view_model_iter_nth_child` | not done |  |
-| 317 | `xfdesktop_icon_view_model_append` | not done |  |
-| 354 | `xfdesktop_icon_view_model_remove` | not done |  |
-| 380 | `xfdesktop_icon_view_model_changed` | not done |  |
-| 405 | `xfdesktop_icon_view_model_get_model_item` | not done |  |
-| 418 | `xfdesktop_icon_view_model_get_iter_for_key` | not done |  |
-| 443 | `xfdesktop_icon_view_model_clear` | not done |  |
+| 74 | `xfdesktop_icon_view_model_class_init` | done | xfdesktop-icon-view-model.ts: XfdesktopIconViewModel<Key, Item> |
+| 82 | `xfdesktop_icon_view_model_tree_model_init` | done | the class methods |
+| 99 | `xfdesktop_icon_view_model_init` | done | key map |
+| 109 | `xfdesktop_icon_view_model_finalize` | done | dispose frees every item in list order |
+| 127 | `xfdesktop_icon_view_model_get_flags` | done | getFlags; tested |
+| 133 | `xfdesktop_icon_view_model_get_n_columns` | done | getNColumns; tested |
+| 139 | `xfdesktop_icon_view_model_get_column_type` | done | getColumnType; tested |
+| 167 | `xfdesktop_icon_view_model_get_iter` | done | getIter(path) returns iter or null; tested |
+| 188 | `xfdesktop_icon_view_model_get_path` | done | getPath; tested |
+| 207 | `xfdesktop_icon_view_model_iter_previous` | done | iterPrevious; tested |
+| 224 | `xfdesktop_icon_view_model_iter_next` | done | iterNext; tested |
+| 241 | `xfdesktop_icon_view_model_iter_parent` | done | iterParent |
+| 250 | `xfdesktop_icon_view_model_iter_has_child` | done | iterHasChild |
+| 257 | `xfdesktop_icon_view_model_iter_n_children` | done | iterNChildren; tested |
+| 272 | `xfdesktop_icon_view_model_iter_children` | done | iterChildren; tested |
+| 292 | `xfdesktop_icon_view_model_iter_nth_child` | done | iterNthChild; tested |
+| 317 | `xfdesktop_icon_view_model_append` | done | append returns the iter, row-inserted (iter, index); tested |
+| 354 | `xfdesktop_icon_view_model_remove` | done | remove; tested |
+| 380 | `xfdesktop_icon_view_model_changed` | done | changed; tested |
+| 405 | `xfdesktop_icon_view_model_get_model_item` | done | getModelItem(iter) |
+| 418 | `xfdesktop_icon_view_model_get_iter_for_key` | done | getIterForKey returns iter or null; tested |
+| 443 | `xfdesktop_icon_view_model_clear` | done | clear, keeping upstream's past-the-end path index n; tested |
 
 ## src/xfdesktop-icon-view.c (154 functions)
 
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
-| 164 | `view_item_new` | not done |  |
-| 198 | `view_item_get_iter` | not done |  |
-| 222 | `view_item_get_path` | not done |  |
-| 235 | `view_item_free` | not done |  |
-| 255 | `sort_item_new` | not done |  |
-| 268 | `sort_item_compare` | done | `icon-view.ts` compareIconLabels (guest C.UTF-8) |
-| 284 | `sort_item_free` | not done |  |
-| 293 | `int_compare` | not done |  |
-| 620 | `xfdesktop_icon_view_class_init` | not done |  |
-| 980 | `xfdesktop_icon_view_init` | not done |  |
-| 1051 | `xfdesktop_icon_view_constructed` | not done |  |
-| 1098 | `xfdesktop_icon_view_dispose` | not done |  |
-| 1126 | `xfdesktop_icon_view_finalize` | not done |  |
-| 1148 | `xfdesktop_icon_view_set_property` | not done |  |
-| 1259 | `xfdesktop_icon_view_get_property` | not done |  |
-| 1378 | `xfdesktop_icon_view_invalidate_all` | not done |  |
-| 1387 | `xfdesktop_icon_view_invalidate_pixbuf_cache` | not done |  |
-| 1400 | `xfdesktop_icon_view_add_move_binding` | not done |  |
-| 1432 | `xfdesktop_icon_view_clear_drag_event` | not done |  |
-| 1451 | `context_menu_drag_timeout` | not done |  |
-| 1484 | `context_menu_drag_timeout_destroy` | not done |  |
-| 1491 | `xfdesktop_icon_view_set_cursor` | not done |  |
-| 1500 | `update_item_under_pointer` | not done |  |
-| 1536 | `xfdesktop_icon_view_button_press` | not done |  |
-| 1695 | `xfdesktop_icon_view_button_release` | not done |  |
-| 1759 | `xfdesktop_icon_view_cancel_keyboard_navigation` | not done |  |
-| 1774 | `keyboard_navigation_timeout` | not done |  |
-| 1782 | `xfdesktop_icon_view_keyboard_navigate` | not done | icon-selection.ts: sparse-grid navigation, search and invalid label handling tested; exact GLib collation and event parity pending |
-| 1856 | `xfdesktop_icon_view_key_press` | not done |  |
-| 1894 | `xfdesktop_icon_view_focus_in` | not done |  |
-| 1908 | `xfdesktop_icon_view_focus_out` | not done |  |
-| 1927 | `xfdesktop_icon_view_maybe_begin_drag` | not done |  |
-| 1968 | `xfdesktop_icon_view_show_tooltip` | not done |  |
-| 2049 | `xfdesktop_icon_view_xfconf_tooltip_icon_size_changed` | not done |  |
-| 2058 | `xfdesktop_icon_view_motion_notify` | not done | icon-selection.ts: inclusive grow/shrink rubber band model tested; owner motion event and actual image/label rectangles pending |
-| 2178 | `xfdesktop_icon_view_leave_notify` | not done |  |
-| 2198 | `xfdesktop_icon_view_get_surface_for_item` | not done | Exact GdkPixbuf scaling/compositing and Pango geometry pending (port-vgtk-2 and shared TS Pango) |
-| 2309 | `xfdesktop_icon_view_drag_begin` | not done |  |
-| 2331 | `free_dragged_icons` | not done |  |
-| 2336 | `xfdesktop_icon_view_drag_data_get` | not done |  |
-| 2385 | `xfdesktop_icon_view_drag_motion` | not done |  |
-| 2438 | `xfdesktop_icon_view_drag_leave` | not done |  |
-| 2445 | `grid_layout_bytes` | not done |  |
-| 2454 | `xfdesktop_icon_view_drag_drop` | not done |  |
-| 2502 | `xfdesktop_icon_view_drag_data_received` | not done | icon-view.ts: planIconDrop two-pass placement tested; owner drag event and action wiring pending (port-xfdesktop) |
-| 2632 | `xfdesktop_icon_view_sort_icons` | not done | `icon-view.ts` sortIcons: priority buckets, label ordering and placement tested; worker arrange wiring pending |
-| 2702 | `xfdesktop_icon_view_icon_theme_changed` | not done |  |
-| 2708 | `xfdesktop_icon_view_style_updated` | not done |  |
-| 2775 | `scale_factor_changed_cb` | not done |  |
-| 2786 | `xfdesktop_icon_view_size_allocate` | not done |  |
-| 2809 | `xfdesktop_icon_view_realize` | not done |  |
-| 2839 | `xfdesktop_icon_view_unrealize` | not done |  |
-| 2869 | `xfdesktop_icon_view_shift_to_slot_area` | done | icon-view.ts: shiftToSlotArea, grid bounds and fractional coordinate truncation tested |
-| 2886 | `xfdesktop_icon_view_place_item` | not done |  |
-| 2920 | `xfdesktop_icon_view_place_item_in_grid_at` | not done |  |
-| 2935 | `xfdesktop_icon_view_place_item_at` | not done |  |
-| 2962 | `xfdesktop_icon_view_unplace_item` | not done |  |
-| 3006 | `xfdesktop_icon_view_set_cell_properties` | not done |  |
-| 3037 | `xfdesktop_icon_view_unset_cell_properties` | not done |  |
-| 3048 | `xfdesktop_icon_view_update_item_extents` | not done | Exact Pango metrics and rendered image extents pending |
-| 3100 | `update_icon_surface_for_state` | not done | Exact shared scalePixbuf and state compositing pending (port-vgtk-2) |
-| 3175 | `xfdesktop_icon_view_draw_item_cell` | not done | Exact Pango layout and scalePixbuf/state compositing pending |
-| 3232 | `xfdesktop_icon_view_draw_item` | not done |  |
-| 3299 | `xfdesktop_icon_view_draw` | not done |  |
-| 3397 | `xfdesktop_icon_view_select_between` | done | icon-selection.ts: selectBetween |
-| 3437 | `xfdesktop_icon_view_find_first_icon` | done | icon-selection.ts: moveCursor (row-major first) |
-| 3456 | `xfdesktop_icon_view_find_last_icon` | done | icon-selection.ts: moveCursor (row-major last) |
-| 3475 | `xfdesktop_icon_view_move_cursor_direction` | done | icon-selection.ts: moveCursor (directional traversal) |
-| 3566 | `xfdesktop_icon_view_move_cursor_begin_end` | done | icon-selection.ts: moveCursor (first/last) |
-| 3602 | `xfdesktop_icon_view_move_cursor` | not done |  |
-| 3642 | `xfdesktop_icon_view_temp_unplace_items` | not done |  |
-| 3653 | `xfdesktop_icon_view_place_items` | not done |  |
-| 3686 | `_xfdesktop_icon_view_build_grid_params` | done | icon-view.ts: buildGridParams |
-| 3718 | `xfdesktop_icon_view_size_grid` | not done | icon-view.ts: sizeGrid tested for spacing, shrink and remapping; persistent view wiring pending (port-xfdesktop) |
-| 3791 | `xfdesktop_icon_view_queue_draw_item` | not done |  |
-| 3815 | `xfdesktop_icon_view_invalidate_item` | not done |  |
-| 3834 | `xfdesktop_icon_view_invalidate_item_text` | not done |  |
-| 3849 | `xfdesktop_icon_view_select_item_internal` | done | icon-selection.ts: selectItem, placed item and single selection |
-| 3874 | `xfdesktop_icon_view_unselect_item_internal` | done | icon-selection.ts: unselectItem |
-| 3891 | `next_pos` | done | icon-view.ts: nextPos |
-| 3976 | `xfdesktop_icon_view_get_next_free_grid_position_for_grid` | done | icon-view.ts: getNextFreeGridPosition |
-| 4004 | `xfdesktop_icon_view_get_next_free_grid_position` | done | icon-view.ts: getNextFreeGridPosition |
-| 4019 | `xfdesktop_icon_view_item_in_grid_slot` | done | icon-view.ts: itemInGridSlot |
-| 4029 | `xfdesktop_icon_view_item_in_slot` | done | icon-view.ts: itemInGridSlot |
-| 4034 | `xfdesktop_check_icon_clicked` | not done |  |
-| 4044 | `xfdesktop_icon_view_populate_items` | not done |  |
-| 4077 | `xfdesktop_icon_view_connect_model_signals` | not done |  |
-| 4089 | `xfdesktop_icon_view_disconnect_model_signals` | not done |  |
-| 4105 | `xfdesktop_icon_view_model_row_inserted` | not done |  |
-| 4125 | `xfdesktop_icon_view_model_row_changed` | not done |  |
-| 4155 | `xfdesktop_icon_view_model_row_deleted` | not done |  |
-| 4175 | `xfdesktop_icon_view_clear_grid_layout` | not done |  |
-| 4184 | `xfdesktop_icon_view_items_free` | not done |  |
-| 4203 | `xfdesktop_icon_view_get_icon_drag_info` | not done |  |
-| 4208 | `xfdesktop_icon_view_get_icon_drag_target` | not done |  |
-| 4213 | `xfdesktop_icon_view_new` | not done |  |
-| 4221 | `xfdesktop_icon_view_new_with_model` | not done |  |
-| 4232 | `xfdesktop_icon_view_validate_column_type` | not done |  |
-| 4253 | `xfdesktop_icon_view_set_model` | not done |  |
-| 4295 | `xfdesktop_icon_view_get_model` | not done |  |
-| 4302 | `xfdesktop_icon_view_set_column` | not done |  |
-| 4329 | `xfdesktop_icon_view_set_pixbuf_column` | not done |  |
-| 4346 | `xfdesktop_icon_view_set_icon_opacity_column` | not done |  |
-| 4361 | `xfdesktop_icon_view_set_text_column` | not done |  |
-| 4378 | `xfdesktop_icon_view_set_search_column` | not done |  |
-| 4385 | `xfdesktop_icon_view_set_sort_priority_column` | not done |  |
-| 4392 | `xfdesktop_icon_view_set_tooltip_icon_column` | not done |  |
-| 4399 | `xfdesktop_icon_view_set_tooltip_text_column` | not done |  |
-| 4406 | `xfdesktop_icon_view_set_row_column` | not done |  |
-| 4413 | `xfdesktop_icon_view_set_col_column` | not done |  |
-| 4420 | `xfdesktop_icon_view_set_selection_mode` | not done | icon-selection.ts: setSelectionMode, window-mode view wiring pending |
-| 4464 | `xfdesktop_icon_view_get_selection_mode` | done | icon-selection.ts: getSelectionMode |
-| 4473 | `xfdesktop_icon_view_enable_drag_source` | not done |  |
-| 4498 | `xfdesktop_icon_view_enable_drag_dest` | not done |  |
-| 4522 | `xfdesktop_icon_view_unset_drag_source` | not done |  |
-| 4537 | `xfdesktop_icon_view_unset_drag_dest` | not done |  |
-| 4552 | `xfdesktop_icon_view_draw_highlight` | not done |  |
-| 4571 | `xfdesktop_icon_view_unset_highlight` | not done |  |
-| 4590 | `xfdesktop_icon_view_get_drag_dest_targets` | not done |  |
-| 4596 | `xfdesktop_icon_view_widget_coords_to_item_internal` | done | icon-view.ts: widgetCoordsToItem |
-| 4611 | `xfdesktop_icon_view_widget_coords_to_item` | not done |  |
-| 4630 | `xfdesktop_icon_view_widget_coords_to_slot_coords` | done | icon-view.ts: widgetCoordsToSlotCoords |
-| 4654 | `xfdesktop_icon_view_slot_coords_to_widget_coords` | done | icon-view.ts: slotCoordsToWidgetCoords |
-| 4678 | `xfdesktop_icon_view_get_cursor` | done | icon-selection.ts: getCursor |
-| 4702 | `xfdesktop_icon_view_get_selected_items` | done | icon-selection.ts: getSelectedItems, upstream newest-first order; owner event wiring pending |
-| 4720 | `xfdesktop_icon_view_find_item` | not done |  |
-| 4738 | `xfdesktop_icon_view_select_item` | not done |  |
-| 4754 | `xfdesktop_icon_view_toggle_cursor` | not done |  |
-| 4767 | `xfdesktop_icon_view_select_all` | done | icon-selection.ts: selectAll |
-| 4786 | `xfdesktop_icon_view_unselect_item` | not done |  |
-| 4802 | `xfdesktop_icon_view_unselect_all` | done | icon-selection.ts: unselectAll |
-| 4822 | `xfdesktop_icon_view_set_item_sensitive` | not done |  |
-| 4841 | `xfdesktop_icon_view_set_icon_size` | not done |  |
-| 4863 | `xfdesktop_icon_view_get_icon_size` | not done |  |
-| 4870 | `xfdesktop_icon_view_set_font_size` | not done |  |
-| 4894 | `xfdesktop_icon_view_get_font_size` | not done |  |
-| 4901 | `xfdesktop_icon_view_set_use_font_size` | not done |  |
-| 4925 | `xfdesktop_icon_view_set_center_text` | not done |  |
-| 4953 | `insert_icon_label_fg_color_attrs` | not done |  |
-| 4984 | `xfdesktop_icon_view_set_icon_label_fg_color` | not done |  |
-| 5009 | `remove_fg_color_attrs` | not done |  |
-| 5015 | `xfdesktop_icon_view_set_use_icon_label_fg_color` | not done |  |
-| 5049 | `remove_label_bg_style_provider` | not done |  |
-| 5058 | `add_label_bg_style_provider` | not done |  |
-| 5084 | `xfdesktop_icon_view_set_icon_label_bg_color` | not done |  |
-| 5110 | `xfdesktop_icon_view_set_use_icon_label_bg_color` | not done |  |
-| 5132 | `xfdesktop_icon_view_get_single_click` | not done |  |
-| 5140 | `xfdesktop_icon_view_set_single_click` | not done |  |
-| 5165 | `xfdesktop_icon_view_set_single_click_underline_hover` | not done |  |
-| 5191 | `xfdesktop_icon_view_set_gravity` | not done |  |
-| 5206 | `xfdesktop_icon_view_set_show_tooltips` | not done |  |
-| 5220 | `xfdesktop_icon_view_get_tooltip_icon_size` | not done |  |
-| 5236 | `find_slot_for_coords` | done | icon-view.ts: findSlotForCoords |
-| 5245 | `xfdesktop_icon_view_grid_geometry_for_metrics` | not done | icon-view.ts: gridGeometryForMetrics; live style metrics pending |
+| 164 | `view_item_new` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 198 | `view_item_get_iter` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 222 | `view_item_get_path` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 235 | `view_item_free` | done | viewItemFree (drops surface and ref) |
+| 255 | `sort_item_new` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 268 | `sort_item_compare` | done | xfdesktop-icon-view.ts sortItemCompare (compareIconLabels) |
+| 284 | `sort_item_free` | done | sortItemFree |
+| 293 | `int_compare` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 620 | `xfdesktop_icon_view_class_init` | done | xfdesktop-icon-view.ts: bindingSet, settingBindings, propertyRanges, defaultIconViewStyle |
+| 980 | `xfdesktop_icon_view_init` | done | XfdesktopIconView constructor |
+| 1051 | `xfdesktop_icon_view_constructed` | done | constructor (widget half) + XfdesktopIconViewProxy constructor (xfconf bindings, tooltip-size watch) |
+| 1098 | `xfdesktop_icon_view_dispose` | done | dispose() |
+| 1126 | `xfdesktop_icon_view_finalize` | done | dispose() |
+| 1148 | `xfdesktop_icon_view_set_property` | done | setProperty switch with pspec range check |
+| 1259 | `xfdesktop_icon_view_get_property` | done | getProperty switch |
+| 1378 | `xfdesktop_icon_view_invalidate_all` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 1387 | `xfdesktop_icon_view_invalidate_pixbuf_cache` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 1400 | `xfdesktop_icon_view_add_move_binding` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 1432 | `xfdesktop_icon_view_clear_drag_event` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 1451 | `context_menu_drag_timeout` | not done | xfdesktop-icon-view.ts: parent walk is backend.propagateButtonPress; no GdkWindow coordinate translation |
+| 1484 | `context_menu_drag_timeout_destroy` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 1491 | `xfdesktop_icon_view_set_cursor` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 1500 | `update_item_under_pointer` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 1536 | `xfdesktop_icon_view_button_press` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 1695 | `xfdesktop_icon_view_button_release` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 1759 | `xfdesktop_icon_view_cancel_keyboard_navigation` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 1774 | `keyboard_navigation_timeout` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 1782 | `xfdesktop_icon_view_keyboard_navigate` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 1856 | `xfdesktop_icon_view_key_press` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 1894 | `xfdesktop_icon_view_focus_in` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 1908 | `xfdesktop_icon_view_focus_out` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 1927 | `xfdesktop_icon_view_maybe_begin_drag` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 1968 | `xfdesktop_icon_view_show_tooltip` | not done | xfdesktop-icon-view.ts: query-icon-tooltip worker handlers cannot answer synchronously; tooltip-column fallback done |
+| 2049 | `xfdesktop_icon_view_xfconf_tooltip_icon_size_changed` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 2058 | `xfdesktop_icon_view_motion_notify` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 2178 | `xfdesktop_icon_view_leave_notify` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 2198 | `xfdesktop_icon_view_get_surface_for_item` | not done | xfdesktop-icon-view.ts: GdkPixbuf load and scale_down are size-only via backend.loadIcon; DOM draws the URL, no exact pixel scaling |
+| 2309 | `xfdesktop_icon_view_drag_begin` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 2331 | `free_dragged_icons` | done | JS lifetime (list held on context.objects) |
+| 2336 | `xfdesktop_icon_view_drag_data_get` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 2385 | `xfdesktop_icon_view_drag_motion` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 2438 | `xfdesktop_icon_view_drag_leave` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 2445 | `grid_layout_bytes` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 2454 | `xfdesktop_icon_view_drag_drop` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 2502 | `xfdesktop_icon_view_drag_data_received` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 2632 | `xfdesktop_icon_view_sort_icons` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 2702 | `xfdesktop_icon_view_icon_theme_changed` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 2708 | `xfdesktop_icon_view_style_updated` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 2775 | `scale_factor_changed_cb` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 2786 | `xfdesktop_icon_view_size_allocate` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 2809 | `xfdesktop_icon_view_realize` | done | realize(); icon theme and scale signals arrive as iconThemeChanged/scaleFactorChanged |
+| 2839 | `xfdesktop_icon_view_unrealize` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 2869 | `xfdesktop_icon_view_shift_to_slot_area` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 2886 | `xfdesktop_icon_view_place_item` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 2920 | `xfdesktop_icon_view_place_item_in_grid_at` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 2935 | `xfdesktop_icon_view_place_item_at` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 2962 | `xfdesktop_icon_view_unplace_item` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 3006 | `xfdesktop_icon_view_set_cell_properties` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 3037 | `xfdesktop_icon_view_unset_cell_properties` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 3048 | `xfdesktop_icon_view_update_item_extents` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 3100 | `update_icon_surface_for_state` | not done | xfdesktop-icon-view.ts: effects recorded per flag; DOM approximates multiply/atop/color-dodge with CSS masks |
+| 3175 | `xfdesktop_icon_view_draw_item_cell` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 3232 | `xfdesktop_icon_view_draw_item` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 3299 | `xfdesktop_icon_view_draw` | done | draw() returns IconViewDrawList; XfdesktopIconViewDom.paint renders it |
+| 3397 | `xfdesktop_icon_view_select_between` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 3437 | `xfdesktop_icon_view_find_first_icon` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 3456 | `xfdesktop_icon_view_find_last_icon` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 3475 | `xfdesktop_icon_view_move_cursor_direction` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 3566 | `xfdesktop_icon_view_move_cursor_begin_end` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 3602 | `xfdesktop_icon_view_move_cursor` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 3642 | `xfdesktop_icon_view_temp_unplace_items` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 3653 | `xfdesktop_icon_view_place_items` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 3686 | `_xfdesktop_icon_view_build_grid_params` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 3718 | `xfdesktop_icon_view_size_grid` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 3791 | `xfdesktop_icon_view_queue_draw_item` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 3815 | `xfdesktop_icon_view_invalidate_item` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 3834 | `xfdesktop_icon_view_invalidate_item_text` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 3849 | `xfdesktop_icon_view_select_item_internal` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 3874 | `xfdesktop_icon_view_unselect_item_internal` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 3891 | `next_pos` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 3976 | `xfdesktop_icon_view_get_next_free_grid_position_for_grid` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4004 | `xfdesktop_icon_view_get_next_free_grid_position` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4019 | `xfdesktop_icon_view_item_in_grid_slot` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4029 | `xfdesktop_icon_view_item_in_slot` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4034 | `xfdesktop_check_icon_clicked` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4044 | `xfdesktop_icon_view_populate_items` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4077 | `xfdesktop_icon_view_connect_model_signals` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4089 | `xfdesktop_icon_view_disconnect_model_signals` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4105 | `xfdesktop_icon_view_model_row_inserted` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4125 | `xfdesktop_icon_view_model_row_changed` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4155 | `xfdesktop_icon_view_model_row_deleted` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4175 | `xfdesktop_icon_view_clear_grid_layout` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4184 | `xfdesktop_icon_view_items_free` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4203 | `xfdesktop_icon_view_get_icon_drag_info` | done | xfdesktop-icon-view-handle.ts xfdesktopIconViewGetIconDragInfo |
+| 4208 | `xfdesktop_icon_view_get_icon_drag_target` | done | xfdesktop-icon-view-handle.ts xfdesktopIconViewGetIconDragTarget |
+| 4213 | `xfdesktop_icon_view_new` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4221 | `xfdesktop_icon_view_new_with_model` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4232 | `xfdesktop_icon_view_validate_column_type` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4253 | `xfdesktop_icon_view_set_model` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4295 | `xfdesktop_icon_view_get_model` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4302 | `xfdesktop_icon_view_set_column` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4329 | `xfdesktop_icon_view_set_pixbuf_column` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4346 | `xfdesktop_icon_view_set_icon_opacity_column` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4361 | `xfdesktop_icon_view_set_text_column` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4378 | `xfdesktop_icon_view_set_search_column` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4385 | `xfdesktop_icon_view_set_sort_priority_column` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4392 | `xfdesktop_icon_view_set_tooltip_icon_column` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4399 | `xfdesktop_icon_view_set_tooltip_text_column` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4406 | `xfdesktop_icon_view_set_row_column` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4413 | `xfdesktop_icon_view_set_col_column` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4420 | `xfdesktop_icon_view_set_selection_mode` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4464 | `xfdesktop_icon_view_get_selection_mode` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4473 | `xfdesktop_icon_view_enable_drag_source` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4498 | `xfdesktop_icon_view_enable_drag_dest` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4522 | `xfdesktop_icon_view_unset_drag_source` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4537 | `xfdesktop_icon_view_unset_drag_dest` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4552 | `xfdesktop_icon_view_draw_highlight` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4571 | `xfdesktop_icon_view_unset_highlight` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4590 | `xfdesktop_icon_view_get_drag_dest_targets` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4596 | `xfdesktop_icon_view_widget_coords_to_item_internal` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4611 | `xfdesktop_icon_view_widget_coords_to_item` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4630 | `xfdesktop_icon_view_widget_coords_to_slot_coords` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4654 | `xfdesktop_icon_view_slot_coords_to_widget_coords` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4678 | `xfdesktop_icon_view_get_cursor` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4702 | `xfdesktop_icon_view_get_selected_items` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4720 | `xfdesktop_icon_view_find_item` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4738 | `xfdesktop_icon_view_select_item` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4754 | `xfdesktop_icon_view_toggle_cursor` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4767 | `xfdesktop_icon_view_select_all` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4786 | `xfdesktop_icon_view_unselect_item` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4802 | `xfdesktop_icon_view_unselect_all` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4822 | `xfdesktop_icon_view_set_item_sensitive` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4841 | `xfdesktop_icon_view_set_icon_size` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4863 | `xfdesktop_icon_view_get_icon_size` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4870 | `xfdesktop_icon_view_set_font_size` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4894 | `xfdesktop_icon_view_get_font_size` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4901 | `xfdesktop_icon_view_set_use_font_size` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4925 | `xfdesktop_icon_view_set_center_text` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4953 | `insert_icon_label_fg_color_attrs` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 4984 | `xfdesktop_icon_view_set_icon_label_fg_color` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 5009 | `remove_fg_color_attrs` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 5015 | `xfdesktop_icon_view_set_use_icon_label_fg_color` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 5049 | `remove_label_bg_style_provider` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 5058 | `add_label_bg_style_provider` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 5084 | `xfdesktop_icon_view_set_icon_label_bg_color` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 5110 | `xfdesktop_icon_view_set_use_icon_label_bg_color` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 5132 | `xfdesktop_icon_view_get_single_click` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 5140 | `xfdesktop_icon_view_set_single_click` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 5165 | `xfdesktop_icon_view_set_single_click_underline_hover` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 5191 | `xfdesktop_icon_view_set_gravity` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 5206 | `xfdesktop_icon_view_set_show_tooltips` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 5220 | `xfdesktop_icon_view_get_tooltip_icon_size` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 5236 | `find_slot_for_coords` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
+| 5245 | `xfdesktop_icon_view_grid_geometry_for_metrics` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
 
 ## src/xfdesktop-icon.c (16 functions)
 
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
-| 57 | `xfdesktop_icon_class_init` | not done |  |
-| 91 | `xfdesktop_icon_init` | not done |  |
-| 99 | `xfdesktop_icon_finalize` | not done |  |
-| 107 | `xfdesktop_icon_set_monitor` | not done |  |
-| 121 | `xfdesktop_icon_get_monitor` | not done |  |
-| 127 | `xfdesktop_icon_set_position` | not done |  |
-| 146 | `xfdesktop_icon_get_position` | not done |  |
-| 164 | `xfdesktop_icon_peek_label` | not done |  |
-| 177 | `xfdesktop_icon_peek_identifier` | not done |  |
-| 193 | `xfdesktop_icon_peek_tooltip` | not done |  |
-| 225 | `xfdesktop_icon_set_thumbnail_file` | not done |  |
-| 241 | `xfdesktop_icon_activate` | not done |  |
-| 260 | `xfdesktop_icon_populate_context_menu` | not done |  |
-| 278 | `xfdesktop_icon_pixbuf_changed` | not done |  |
-| 285 | `xfdesktop_icon_label_changed` | not done |  |
-| 292 | `xfdesktop_icon_position_changed` | not done |  |
+| 57 | `xfdesktop_icon_class_init` | done | xfdesktop-icon.ts: XfdesktopIcon, three RUN_LAST signals with class closures |
+| 91 | `xfdesktop_icon_init` | done | row and col -1 |
+| 99 | `xfdesktop_icon_finalize` | done | dispose |
+| 107 | `xfdesktop_icon_set_monitor` | done | setMonitor; tested |
+| 121 | `xfdesktop_icon_get_monitor` | done | getMonitor; tested |
+| 127 | `xfdesktop_icon_set_position` | done | setPosition with the g_return_val_if_fail range check; tested |
+| 146 | `xfdesktop_icon_get_position` | done | getPosition returns {row, col} or null; tested |
+| 164 | `xfdesktop_icon_peek_label` | done | peekLabel |
+| 177 | `xfdesktop_icon_peek_identifier` | done | peekIdentifier, cached |
+| 193 | `xfdesktop_icon_peek_tooltip` | done | peekTooltip |
+| 225 | `xfdesktop_icon_set_thumbnail_file` | done | setThumbnailFile (releases the lease when no vfunc) |
+| 241 | `xfdesktop_icon_activate` | done | activate(window) |
+| 260 | `xfdesktop_icon_populate_context_menu` | done | populateContextMenu(menu) over XfdesktopIconMenu; tested |
+| 278 | `xfdesktop_icon_pixbuf_changed` | done | pixbufChanged; tested |
+| 285 | `xfdesktop_icon_label_changed` | done | labelChanged |
+| 292 | `xfdesktop_icon_position_changed` | done | positionChanged |
 
 ## src/xfdesktop-notify.c (15 functions)
 
@@ -1469,62 +1469,62 @@ No switch may suppress the wasm program before the real gates pass.
 
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
-| 165 | `xfdesktop_regular_file_icon_class_init` | not done |  |
-| 263 | `xfdesktop_regular_file_icon_init` | not done |  |
-| 276 | `xfdesktop_regular_file_icon_constructed` | not done |  |
-| 340 | `xfdesktop_regular_file_icon_set_property` | not done |  |
-| 427 | `xfdesktop_regular_file_icon_get_property` | not done |  |
-| 478 | `xfdesktop_regular_file_icon_finalize` | not done |  |
-| 508 | `xfdesktop_regular_file_icon_tfi_init` | not done |  |
-| 524 | `xfdesktop_regular_file_icon_delete_thumbnail_file` | not done |  |
-| 541 | `xfdesktop_regular_file_icon_set_thumbnail_file` | not done |  |
-| 563 | `xfdesktop_check_file_is_valid` | not done | Requires GdkPixbuf image-header probe from shared provider (port-vgtk-2) |
-| 576 | `is_folder_icon` | not done |  |
-| 596 | `xfdesktop_load_icon_location_from_folder` | not done | Folder-cover precedence requires GdkPixbuf header probe and scalePixbuf (port-vgtk-2) |
-| 617 | `xfdesktop_load_icon_from_desktop_file` | not done | Absolute file, exact/suffix theme and pixmaps precedence tested; full GIcon provider and rendering parity pending |
-| 729 | `xfdesktop_regular_file_icon_get_gicon` | not done | Requires standard::icon, access/emblem metadata, folder-cover probe and shared scalePixbuf/compositing (port-vgtk-2) |
-| 835 | `xfdesktop_regular_file_icon_peek_label` | not done |  |
-| 845 | `xfdesktop_regular_file_icon_peek_tooltip` | not done | Null mtime Unknown, guest MIME aliases and descriptions, C-locale size and XfceRc locale lookup tested; translated strings and full GFileInfo provider pending |
-| 921 | `xfdesktop_regular_file_can_write_parent` | not done | Requires guest access::can-write metadata (port-vgtk-2) |
-| 953 | `xfdesktop_regular_file_icon_is_hidden_file` | done | file-icons/xfdesktop-regular-file-icon.ts: hidden field |
-| 958 | `xfdesktop_regular_file_icon_peek_file_info` | not done |  |
-| 965 | `xfdesktop_regular_file_icon_peek_filesystem_info` | done | file-icons/xfdesktop-regular-file-icon.ts: retained guest statfs metadata |
-| 972 | `xfdesktop_regular_file_icon_peek_file` | not done |  |
-| 979 | `xfdesktop_regular_file_icon_update_file_info` | not done |  |
-| 1032 | `cb_folder_contents_changed` | not done |  |
-| 1085 | `is_desktop_file_hidden` | not done | file-icons/xfce-rc.ts shared parser, locale and desktop entry visibility tested; byte edge cases pending |
-| 1117 | `is_file_hidden` | not done | file-icons/xfdesktop-regular-file-icon.ts: isFileHidden (backup suffix, guest GFileInfo backup field pending) |
-| 1141 | `xfdesktop_regular_file_icon_new` | not done |  |
+| 165 | `xfdesktop_regular_file_icon_class_init` | done | file-icons/xfdesktop-regular-file-icon.ts: XfdesktopRegularFileIcon, six boolean properties default TRUE |
+| 263 | `xfdesktop_regular_file_icon_init` | done | field defaults |
+| 276 | `xfdesktop_regular_file_icon_constructed` | done | constructed (awaited by xfdesktopRegularFileIconNew): display name, statfs, is_hidden, folder monitor, six xfconf bindings |
+| 340 | `xfdesktop_regular_file_icon_set_property` | done | propertyChanged: invalidate + pixbuf-changed on change; tested |
+| 427 | `xfdesktop_regular_file_icon_get_property` | done | GObject property store |
+| 478 | `xfdesktop_regular_file_icon_finalize` | done | dispose: bindings, monitor, thumbnail lease |
+| 508 | `xfdesktop_regular_file_icon_tfi_init` | not done (out of scope) | HAVE_THUNARX absent |
+| 524 | `xfdesktop_regular_file_icon_delete_thumbnail_file` | done | deleteThumbnailFileImpl |
+| 541 | `xfdesktop_regular_file_icon_set_thumbnail_file` | done | setThumbnailFileImpl; tested |
+| 563 | `xfdesktop_check_file_is_valid` | done | xfdesktopCheckFileIsValid: regular file whose header a GdkPixbuf loader recognises (JPEG, PNG, GIF, BMP, WebP, TIFF magic); no full loader probe |
+| 576 | `is_folder_icon` | done | isFolderIcon |
+| 596 | `xfdesktop_load_icon_location_from_folder` | done | xfdesktopLoadIconLocationFromFolder |
+| 617 | `xfdesktop_load_icon_from_desktop_file` | done | xfdesktopLoadIconFromDesktopFile + loadIconFromDesktopIconName (file, exact theme, stripped suffix, pixmaps); tested |
+| 729 | `xfdesktop_regular_file_icon_get_gicon` | done | getGiconImpl with emblems; inputs read by prepareGicon; tested |
+| 835 | `xfdesktop_regular_file_icon_peek_label` | done | peekLabelImpl |
+| 845 | `xfdesktop_regular_file_icon_peek_tooltip` | done | peekTooltipImpl, upstream format; tested against the frozen guest shared-mime-info |
+| 921 | `xfdesktop_regular_file_can_write_parent` | done | canWriteParent at info load; access::can-write from guest mode bits (no access(2)) |
+| 953 | `xfdesktop_regular_file_icon_is_hidden_file` | done | isHiddenFileImpl; tested |
+| 958 | `xfdesktop_regular_file_icon_peek_file_info` | done | peekFileInfoImpl |
+| 965 | `xfdesktop_regular_file_icon_peek_filesystem_info` | done | peekFilesystemInfoImpl; tested |
+| 972 | `xfdesktop_regular_file_icon_peek_file` | done | peekFileImpl |
+| 979 | `xfdesktop_regular_file_icon_update_file_info` | done | updateFileInfoImpl; tested |
+| 1032 | `cb_folder_contents_changed` | done | cbFolderContentsChanged |
+| 1085 | `is_desktop_file_hidden` | done | isDesktopFileHidden + isDesktopFileHiddenForFile (XfceRc); tested |
+| 1117 | `is_file_hidden` | done | isFileHiddenForFile (is-hidden, is-backup '~', desktop entry); tested |
+| 1141 | `xfdesktop_regular_file_icon_new` | done | xfdesktopRegularFileIconNew (async) |
 
 ## src/xfdesktop-special-file-icon.c (25 functions)
 
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
-| 104 | `xfdesktop_special_file_icon_class_init` | not done |  |
-| 123 | `xfdesktop_special_file_icon_init` | not done |  |
-| 126 | `xfdesktop_special_file_icon_finalize` | not done |  |
-| 163 | `xfdesktop_special_file_icon_tfi_get_uri_scheme` | not done |  |
-| 174 | `xfdesktop_special_file_icon_tfi_init` | not done |  |
-| 191 | `xfdesktop_special_file_icon_get_gicon` | not done |  |
-| 264 | `xfdesktop_special_file_icon_peek_label` | not done |  |
-| 280 | `xfdesktop_special_file_icon_peek_tooltip` | not done | Home/filesystem null mtime Unknown and metadata tested; authoritative trash item count pending |
-| 336 | `xfdesktop_special_file_icon_trash_open` | not done |  |
-| 353 | `xfdesktop_special_file_icon_trash_empty` | not done |  |
-| 363 | `xfdesktop_special_file_icon_populate_context_menu` | not done |  |
-| 403 | `xfdesktop_special_file_icon_peek_file_info` | not done |  |
-| 410 | `xfdesktop_special_file_icon_peek_filesystem_info` | not done | Home and filesystem retain guest statfs; trash metadata provider pending |
-| 417 | `xfdesktop_special_file_icon_peek_file` | not done |  |
-| 424 | `xfdesktop_special_file_icon_changed` | not done |  |
-| 444 | `child_file_enumerator_close_done` | not done |  |
-| 450 | `child_files_ready` | not done |  |
-| 492 | `child_enumerator_ready` | not done |  |
-| 518 | `xfdesktop_special_file_icon_update_trash_count` | not done |  |
-| 550 | `filesystem_info_loaded` | not done |  |
-| 579 | `file_info_loaded` | not done |  |
-| 607 | `start_metadata_update` | not done |  |
-| 631 | `xfdesktop_special_file_icon_file_for_type` | not done |  |
-| 646 | `xfdesktop_special_file_icon_new` | not done |  |
-| 673 | `xfdesktop_special_file_icon_get_icon_type` | not done |  |
+| 104 | `xfdesktop_special_file_icon_class_init` | done | file-icons/xfdesktop-special-file-icon.ts: XfdesktopSpecialFileIcon |
+| 123 | `xfdesktop_special_file_icon_init` | done | empty |
+| 126 | `xfdesktop_special_file_icon_finalize` | done | dispose: monitor, cancellables |
+| 163 | `xfdesktop_special_file_icon_tfi_get_uri_scheme` | not done (out of scope) | HAVE_THUNARX absent |
+| 174 | `xfdesktop_special_file_icon_tfi_init` | not done (out of scope) | HAVE_THUNARX absent |
+| 191 | `xfdesktop_special_file_icon_get_gicon` | done | getGiconImpl; tested (drive-harddisk, user-trash(-full)) |
+| 264 | `xfdesktop_special_file_icon_peek_label` | done | peekLabelImpl |
+| 280 | `xfdesktop_special_file_icon_peek_tooltip` | done | peekTooltipImpl incl. ngettext trash count; tested |
+| 336 | `xfdesktop_special_file_icon_trash_open` | done | trashOpen through XfdesktopFileIconUtils.openFolders |
+| 353 | `xfdesktop_special_file_icon_trash_empty` | done | trashEmpty through XfdesktopFileIconUtils.emptyTrash; tested |
+| 363 | `xfdesktop_special_file_icon_populate_context_menu` | done | populateContextMenuImpl; tested |
+| 403 | `xfdesktop_special_file_icon_peek_file_info` | done | peekFileInfoImpl |
+| 410 | `xfdesktop_special_file_icon_peek_filesystem_info` | done | peekFilesystemInfoImpl |
+| 417 | `xfdesktop_special_file_icon_peek_file` | done | peekFileImpl |
+| 424 | `xfdesktop_special_file_icon_changed` | done | xfdesktopSpecialFileIconChanged |
+| 444 | `child_file_enumerator_close_done` | done | merged into childEnumeratorReady (one readdir) |
+| 450 | `child_files_ready` | done | childEnumeratorReady count step |
+| 492 | `child_enumerator_ready` | done | childEnumeratorReady |
+| 518 | `xfdesktop_special_file_icon_update_trash_count` | done | xfdesktopSpecialFileIconUpdateTrashCount; tested |
+| 550 | `filesystem_info_loaded` | done | filesystemInfoLoaded |
+| 579 | `file_info_loaded` | done | fileInfoLoaded |
+| 607 | `start_metadata_update` | done | startMetadataUpdate |
+| 631 | `xfdesktop_special_file_icon_file_for_type` | done | xfdesktopSpecialFileIconFileForType |
+| 646 | `xfdesktop_special_file_icon_new` | done | xfdesktopSpecialFileIconNew |
+| 673 | `xfdesktop_special_file_icon_get_icon_type` | done | getIconType; tested |
 
 ## src/xfdesktop-volume-icon.c (41 functions)
 
@@ -1576,74 +1576,74 @@ No switch may suppress the wasm program before the real gates pass.
 
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
-| 59 | `monitor_data_free` | not done |  |
-| 115 | `xfdesktop_window_icon_manager_class_init` | not done |  |
-| 132 | `xfdesktop_window_icon_manager_init` | not done |  |
-| 137 | `xfdesktop_window_icon_manager_constructed` | not done |  |
-| 180 | `xfdesktop_window_icon_manager_finalize` | not done |  |
-| 212 | `xfdesktop_window_icon_manager_desktop_added` | not done |  |
-| 218 | `xfdesktop_window_icon_manager_desktop_removed` | not done |  |
-| 224 | `xfdesktop_window_icon_manager_get_focused_desktop` | not done |  |
-| 242 | `xfce4_appfinder_launch` | not done |  |
-| 249 | `xfdesktop_settings_launch` | not done |  |
-| 254 | `menu_arrange_icons` | not done |  |
-| 261 | `menu_next_background` | not done |  |
-| 268 | `add_menu_item` | not done |  |
-| 284 | `build_root_context_menu` | not done |  |
-| 343 | `xfdesktop_window_icon_manager_get_context_menu` | not done |  |
-| 378 | `find_active_monitor_data` | not done |  |
-| 395 | `xfdesktop_window_icon_manager_activate_icons` | not done |  |
-| 404 | `xfdesktop_window_icon_manager_toggle_cursor_icon` | not done |  |
-| 414 | `xfdesktop_window_icon_manager_unselect_all_icons` | not done |  |
-| 423 | `xfdesktop_window_icon_manager_sort_icons` | not done |  |
-| 447 | `window_for_filter_path` | not done |  |
-| 463 | `icon_view_icon_selection_changed` | not done |  |
-| 481 | `icon_view_icon_activated` | not done |  |
-| 498 | `window_clear_monitor_override` | not done | xfdesktop-window-icon-manager.ts: clearMonitorOverride, monitor removal wiring pending |
-| 504 | `icon_view_icon_moved` | not done | xfdesktop-window-icon-manager.ts: moveIcon, source monitor wiring pending |
-| 544 | `icon_view_drag_data_get` | not done |  |
-| 567 | `filter_visible_func` | not done | xfdesktop-window-icon-manager.ts: filterVisibleFunc, authoritative Xfw monitor membership pending |
-| 595 | `find_workspace_group_for_monitor` | not done |  |
-| 610 | `create_icon_view` | not done |  |
-| 667 | `refilter_model` | not done |  |
-| 683 | `workspace_group_monitor_added` | not done |  |
-| 692 | `workspace_group_monitor_removed` | not done |  |
-| 701 | `workspace_group_active_workspace_changed` | not done |  |
-| 732 | `screen_window_closed` | not done |  |
-| 757 | `refresh_workspace_group_monitors` | not done |  |
-| 765 | `workspace_group_created` | not done |  |
-| 777 | `workspace_group_destroyed` | not done |  |
-| 790 | `workspace_destroyed` | not done |  |
-| 801 | `window_icon_manager_action_unminimize` | not done |  |
-| 815 | `window_icon_manager_action_close` | not done |  |
-| 829 | `window_icon_manager_action_fixup` | not done |  |
-| 844 | `accel_map_changed` | not done |  |
-| 854 | `xfdesktop_window_icon_manager_new` | not done |  |
+| 59 | `monitor_data_free` | not done | xfdesktop-window-icon-manager.ts: monitorDataFree (icon view handlers, holder destroy); live after wiring |
+| 115 | `xfdesktop_window_icon_manager_class_init` | not done | xfdesktop-window-icon-manager.ts: constructor and vfunc overrides; live after wiring |
+| 132 | `xfdesktop_window_icon_manager_init` | not done | xfdesktop-window-icon-manager.ts: monitorData map; live after wiring |
+| 137 | `xfdesktop_window_icon_manager_constructed` | not done | xfdesktop-window-icon-manager.ts: constructed; live after wiring |
+| 180 | `xfdesktop_window_icon_manager_finalize` | not done | xfdesktop-window-icon-manager.ts: finalize; live after wiring |
+| 212 | `xfdesktop_window_icon_manager_desktop_added` | not done | xfdesktop-window-icon-manager.ts: desktopAddedImpl; live after wiring |
+| 218 | `xfdesktop_window_icon_manager_desktop_removed` | not done | xfdesktop-window-icon-manager.ts: desktopRemovedImpl; live after wiring |
+| 224 | `xfdesktop_window_icon_manager_get_focused_desktop` | not done | xfdesktop-window-icon-manager.ts: getFocusedDesktopImpl (desktop hasToplevelFocus); live after wiring |
+| 242 | `xfce4_appfinder_launch` | not done | xfdesktop-window-icon-manager.ts: xfce4AppfinderLaunch (xfce_spawn_command_line as g_shell_parse_argv + launcher.spawn); live after wiring |
+| 249 | `xfdesktop_settings_launch` | not done | xfdesktop-window-icon-manager.ts: xfdesktopSettingsLaunch; live after wiring |
+| 254 | `menu_arrange_icons` | not done | xfdesktop-window-icon-manager.ts: menuArrangeIcons; live after wiring |
+| 261 | `menu_next_background` | not done | xfdesktop-window-icon-manager.ts: menuNextBackground; live after wiring |
+| 268 | `add_menu_item` | not done | xfdesktop-window-icon-manager.ts: addMenuItem (mnemonic label, GTK_ICON_SIZE_MENU icon from menuIcon); live after wiring and view mnemonic support |
+| 284 | `build_root_context_menu` | not done | xfdesktop-window-icon-manager.ts: buildRootContextMenu (g_find_program_in_path cached, can_cycle_backdrop through the backdrop manager); live after wiring |
+| 343 | `xfdesktop_window_icon_manager_get_context_menu` | not done | xfdesktop-window-icon-manager.ts: getContextMenuImpl, menuItemActivated; live after wiring |
+| 378 | `find_active_monitor_data` | not done | xfdesktop-window-icon-manager.ts: findActiveMonitorData; live after wiring |
+| 395 | `xfdesktop_window_icon_manager_activate_icons` | not done | xfdesktop-window-icon-manager.ts: activateIcons; live after wiring |
+| 404 | `xfdesktop_window_icon_manager_toggle_cursor_icon` | not done | xfdesktop-window-icon-manager.ts: toggleCursorIcon; live after wiring |
+| 414 | `xfdesktop_window_icon_manager_unselect_all_icons` | not done | xfdesktop-window-icon-manager.ts: unselectAllIcons; live after wiring |
+| 423 | `xfdesktop_window_icon_manager_sort_icons` | not done | xfdesktop-window-icon-manager.ts: sortIconsImpl; live after wiring |
+| 447 | `window_for_filter_path` | not done | xfdesktop-window-icon-manager.ts: windowForFilterPath; live after wiring |
+| 463 | `icon_view_icon_selection_changed` | not done | xfdesktop-window-icon-manager.ts: iconViewIconSelectionChanged; live after wiring |
+| 481 | `icon_view_icon_activated` | not done | xfdesktop-window-icon-manager.ts: iconViewIconActivated (seat NULL, GDK_CURRENT_TIME); compatibility activate() is live; live after wiring |
+| 498 | `window_clear_monitor_override` | not done | xfdesktop-window-icon-manager.ts: windowClearMonitorOverride as an XfwMonitor weak ref; compatibility clearMonitorOverride is live; live after wiring |
+| 504 | `icon_view_icon_moved` | not done | xfdesktop-window-icon-manager.ts: iconViewIconMoved (weak_unref on the destination monitor kept as upstream); compatibility moveIcon is live; live after wiring |
+| 544 | `icon_view_drag_data_get` | not done | xfdesktop-window-icon-manager.ts: iconViewDragDataGet; live after wiring and the view's drag-data-get signal |
+| 567 | `filter_visible_func` | not done | xfdesktop-window-icon-manager.ts: filterVisibleFunc over GtkTreeModelFilter (gtk-tree-model-filter.ts); compatibility getVisibleItems is live; live after wiring |
+| 595 | `find_workspace_group_for_monitor` | not done | xfdesktop-window-icon-manager.ts: findWorkspaceGroupForMonitor; live after wiring |
+| 610 | `create_icon_view` | not done | xfdesktop-window-icon-manager.ts: createIconView through createIconView/createIconViewHolder; live after wiring |
+| 667 | `refilter_model` | not done | xfdesktop-window-icon-manager.ts: refilterModel; live after wiring |
+| 683 | `workspace_group_monitor_added` | not done | xfdesktop-window-icon-manager.ts: workspaceGroupMonitorAdded; live after wiring |
+| 692 | `workspace_group_monitor_removed` | not done | xfdesktop-window-icon-manager.ts: workspaceGroupMonitorRemoved; live after wiring |
+| 701 | `workspace_group_active_workspace_changed` | not done | xfdesktop-window-icon-manager.ts: workspaceGroupActiveWorkspaceChanged; live after wiring |
+| 732 | `screen_window_closed` | not done | xfdesktop-window-icon-manager.ts: screenWindowClosed; live after wiring |
+| 757 | `refresh_workspace_group_monitors` | not done | xfdesktop-window-icon-manager.ts: refreshWorkspaceGroupMonitors; live after wiring |
+| 765 | `workspace_group_created` | not done | xfdesktop-window-icon-manager.ts: workspaceGroupCreated; live after wiring |
+| 777 | `workspace_group_destroyed` | not done | xfdesktop-window-icon-manager.ts: workspaceGroupDestroyed; live after wiring |
+| 790 | `workspace_destroyed` | not done | xfdesktop-window-icon-manager.ts: workspaceDestroyed; live after wiring |
+| 801 | `window_icon_manager_action_unminimize` | not done | xfdesktop-window-icon-manager.ts: actionUnminimize; live after wiring |
+| 815 | `window_icon_manager_action_close` | not done | xfdesktop-window-icon-manager.ts: actionClose; live after wiring |
+| 829 | `window_icon_manager_action_fixup` | not done | xfdesktop-window-icon-manager.ts: windowIconManagerActionFixup; live after wiring |
+| 844 | `accel_map_changed` | not done | xfdesktop-window-icon-manager.ts: accelMapChanged (module function); live after wiring |
+| 854 | `xfdesktop_window_icon_manager_new` | not done | xfdesktop-window-icon-manager.ts: xfdesktopWindowIconManagerNew; live after wiring |
 
 ## src/xfdesktop-window-icon-model.c (20 functions)
 
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
 | 38 | `model_item_new` | done | xfdesktop-window-icon-model.ts: modelItemNew |
-| 53 | `model_item_free` | not done |  |
-| 111 | `xfdesktop_window_icon_model_class_init` | not done |  |
-| 135 | `xfdesktop_window_icon_model_init` | not done |  |
-| 139 | `xfdesktop_window_icon_model_constructed` | not done |  |
-| 153 | `xfdesktop_window_icon_model_set_property` | not done |  |
-| 168 | `xfdesktop_window_icon_model_get_property` | not done |  |
-| 183 | `xfdesktop_window_icon_model_finalize` | not done |  |
-| 198 | `xfdesktop_window_icon_model_tree_model_init` | not done |  |
-| 204 | `xfdesktop_window_icon_model_get_value` | done | xfdesktop-window-icon-model.ts: getValue (WindowInfo values) |
-| 279 | `xfdesktop_window_icon_model_item_free` | not done |  |
-| 289 | `window_monitors_changed` | not done |  |
-| 294 | `window_state_changed` | not done |  |
+| 53 | `model_item_free` | done | xfdesktop-window-icon-model.ts: modelItemFree (JS lifetime) |
+| 111 | `xfdesktop_window_icon_model_class_init` | done | xfdesktop-window-icon-model.ts: constructor, modelItemFree vfunc, window id iter |
+| 135 | `xfdesktop_window_icon_model_init` | done | xfdesktop-window-icon-model.ts: constructor (empty) |
+| 139 | `xfdesktop_window_icon_model_constructed` | done | xfdesktop-window-icon-model.ts: constructed |
+| 153 | `xfdesktop_window_icon_model_set_property` | done | xfdesktop-window-icon-model.ts: constructor screen |
+| 168 | `xfdesktop_window_icon_model_get_property` | done | xfdesktop-window-icon-model.ts: getScreen |
+| 183 | `xfdesktop_window_icon_model_finalize` | done | xfdesktop-window-icon-model.ts: finalize (screen handler, then items freed) |
+| 198 | `xfdesktop_window_icon_model_tree_model_init` | done | xfdesktop-window-icon-model.ts: getValue override, row() for XfdesktopIconViewModelSource |
+| 204 | `xfdesktop_window_icon_model_get_value` | done | xfdesktop-window-icon-model.ts: getValue (invalid column warning text) |
+| 279 | `xfdesktop_window_icon_model_item_free` | done | xfdesktop-window-icon-model.ts: modelItemFree override (window handlers) |
+| 289 | `window_monitors_changed` | done | xfdesktop-window-icon-model.ts: windowMonitorsChanged |
+| 294 | `window_state_changed` | done | xfdesktop-window-icon-model.ts: windowStateChanged (SKIP_TASKLIST and MINIMIZED mask) |
 | 305 | `window_closed` | done | xfdesktop-window-icon-model.ts: windowClosed |
-| 310 | `window_opened` | not done |  |
-| 332 | `xfdesktop_window_icon_model_new` | not done |  |
-| 340 | `xfdesktop_window_icon_model_changed` | not done |  |
+| 310 | `window_opened` | done | xfdesktop-window-icon-model.ts: windowOpened |
+| 332 | `xfdesktop_window_icon_model_new` | done | xfdesktop-window-icon-model.ts: xfdesktopWindowIconModelNew |
+| 340 | `xfdesktop_window_icon_model_changed` | done | xfdesktop-window-icon-model.ts: changed |
 | 350 | `xfdesktop_window_icon_model_set_position` | done | xfdesktop-window-icon-model.ts: setPosition |
 | 369 | `xfdesktop_window_icon_model_get_window` | done | xfdesktop-window-icon-model.ts: getWindow |
-| 386 | `xfdesktop_window_icon_model_get_window_iter` | done | xfdesktop-window-icon-model.ts: getWindowIter (stable window ID) |
+| 386 | `xfdesktop_window_icon_model_get_window_iter` | done | xfdesktop-window-icon-model.ts: getWindowIter |
 
 ## src/xfdesktop-x11.c (11 functions)
 
@@ -1665,81 +1665,81 @@ No switch may suppress the wasm program before the real gates pass.
 
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
-| 107 | `xfdesktop_compare_paths` | not done |  |
-| 129 | `xfce_translate_image_styles` | not done |  |
-| 146 | `xfdesktop_remove_whitspaces` | not done |  |
-| 168 | `create_menu_item` | not done |  |
-| 203 | `xfdesktop_menu_create_menu_item_with_markup` | not done |  |
-| 215 | `xfdesktop_menu_create_menu_item_with_mnemonic` | not done |  |
-| 226 | `xfdesktop_get_monitor_num` | not done |  |
-| 246 | `xfdesktop_get_current_monitor_num` | not done |  |
-| 265 | `xfdesktop_workspace_get_number_and_total` | not done |  |
-| 293 | `xfdesktop_find_toplevel` | not done |  |
-| 318 | `xfdesktop_widget_unrealize` | not done |  |
-| 327 | `xfdesktop_object_ref` | not done |  |
-| 336 | `xfdesktop_object_unref` | not done |  |
-| 343 | `xfdesktop_find_xfw_seat_for_gdk_seat` | not done |  |
-| 371 | `xfdesktop_find_active_workspace_on_monitor` | not done |  |
-| 395 | `xfdesktop_debug` | not done |  |
-| 417 | `xfdesktop_debug_set` | not done |  |
-| 428 | `maybe_migrate_gdkcolor` | not done |  |
-| 495 | `maybe_migrate_image_show` | not done |  |
-| 528 | `fixup_image_filename` | not done |  |
-| 554 | `xfdesktop_migrate_backdrop_settings` | not done |  |
+| 107 | `xfdesktop_compare_paths` | done | `xfdesktopComparePaths` in xfdesktop-common.ts: g_strcmp0 over local paths (musl strcmp byte difference), XF_DEBUG line 115; tested |
+| 129 | `xfce_translate_image_styles` | done | `xfceTranslateImageStyles`; tested |
+| 146 | `xfdesktop_remove_whitspaces` | done | `xfdesktopRemoveWhitspaces` (returns the new string, NULL check kept); tested |
+| 168 | `create_menu_item` | done | `createMenuItem`: MenuItem with image only when GtkSettings gtk-menu-images is TRUE (GTK default FALSE, unset in the guest settings.ini, so hidden as in wasm); tested |
+| 203 | `xfdesktop_menu_create_menu_item_with_markup` | done | `xfdesktopMenuCreateMenuItemWithMarkup`: XfdesktopMenuItem.useMarkup (extends messages.ts MenuItem); tested |
+| 215 | `xfdesktop_menu_create_menu_item_with_mnemonic` | done | `xfdesktopMenuCreateMenuItemWithMnemonic`: XfdesktopMenuItem.useUnderline; tested |
+| 226 | `xfdesktop_get_monitor_num` | done | `xfdesktopGetMonitorNum` over DisplayInfo.monitors(), same warning; tested |
+| 246 | `xfdesktop_get_current_monitor_num` | done | `xfdesktopGetCurrentMonitorNum` with gdk_display_get_monitor_at_point translated (`gdkDisplayGetMonitorAtPoint`); pointer position is a parameter (the view's last pointer); tested |
+| 265 | `xfdesktop_workspace_get_number_and_total` | done | `xfdesktopWorkspaceGetNumberAndTotal` over workspaceGroups (or the window list as libxfce4windowing's dummy group); tested |
+| 293 | `xfdesktop_find_toplevel` | done | `xfdesktopFindToplevel` over a structural widget tree (parent, isMenu, isWindow, getAttachWidget); tested |
+| 318 | `xfdesktop_widget_unrealize` | done | `xfdesktopWidgetUnrealize` calls widget.unrealize() |
+| 327 | `xfdesktop_object_ref` | done | `xfdesktopObjectRef`: JS lifetime, no effect |
+| 336 | `xfdesktop_object_unref` | done | `xfdesktopObjectUnref`: JS lifetime, no effect |
+| 343 | `xfdesktop_find_xfw_seat_for_gdk_seat` | done | `xfdesktopFindXfwSeatForGdkSeat` over the two seat lists (pairs by position when lengths match); tested |
+| 371 | `xfdesktop_find_active_workspace_on_monitor` | done | `xfdesktopFindActiveWorkspaceOnMonitor`; groups without a monitor list span every monitor (xfw-workspace-group-dummy.c); tested |
+| 395 | `xfdesktop_debug` | done | `xfdesktopDebug`: `DBG[file:line] func(): ` + printf text (`gStrdupPrintf`), file is the wasm __FILE__ (`../src/xfdesktop-37729c47/...`), sink settable (`setXfdesktopDebugSink`, default console.log); tested |
+| 417 | `xfdesktop_debug_set` | done | `xfdesktopDebugSet`, enable_debug FALSE at start (no G_ENABLE_DEBUG); tested |
+| 428 | `maybe_migrate_gdkcolor` | done | `maybeMigrateGdkcolor` on the variant ('av' of four 'q'), set_array of doubles, reset, same messages; tested |
+| 495 | `maybe_migrate_image_show` | done | `maybeMigrateImageShow`; tested |
+| 528 | `fixup_image_filename` | done | `fixupImageFilename` with BACKGROUNDS_DIR /usr/share/backgrounds/xfce; tested |
+| 554 | `xfdesktop_migrate_backdrop_settings` | done | `xfdesktopMigrateBackdropSettings(screen, channel)`: get_uint type check, properties walked in GHashTable bucket order (ghash.ts), sscanf "/backdrop/screen%d/monitor%d/%ms", gdk_monitor_get_model ("0" on Broadway unless MonitorInfo has `model`); tested |
 
 ## common/xfdesktop-extensions.c (2 functions)
 
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
-| 24 | `xfdesktop_g_list_last` | not done |  |
-| 45 | `xfdesktop_g_list_append` | not done |  |
+| 24 | `xfdesktop_g_list_last` | done | `xfdesktopGListLast` over GList links, returns {last, length}; tested |
+| 45 | `xfdesktop_g_list_append` | done | `xfdesktopGListAppend`, returns {list, newLink, newLength}; tested |
 
 ## common/xfdesktop-keyboard-shortcuts.c (16 functions)
 
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
-| 143 | `dummy_callback` | not done |  |
-| 159 | `accel_map_save_timeout` | not done |  |
-| 166 | `accel_map_changed` | not done |  |
-| 179 | `accel_map_append_entry` | not done |  |
-| 206 | `accel_map_save_file` | not done |  |
-| 242 | `find_accel_map_filename` | not done |  |
-| 247 | `load_accel_map` | not done |  |
-| 263 | `accel_map_dir_changed` | not done |  |
-| 287 | `unwatch_accel_map_directory` | not done |  |
-| 298 | `watch_accel_map_directory` | not done |  |
-| 316 | `accel_map_file_changed` | not done |  |
-| 334 | `unwatch_accel_map_file` | not done |  |
-| 345 | `watch_accel_map_file` | not done |  |
-| 363 | `xfdesktop_keyboard_shortcuts_init` | not done |  |
-| 373 | `xfdesktop_keyboard_shortcuts_save` | not done |  |
-| 393 | `xfdesktop_keyboard_shortcuts_shutdown` | not done |  |
+| 143 | `dummy_callback` | done | `dummyCallback` throws (g_assert_not_reached) |
+| 159 | `accel_map_save_timeout` | done | `accelMapSaveTimeout` (vibeOS patch); tested through shutdown |
+| 166 | `accel_map_changed` | done | `accelMapChanged`: 1000 ms timer restarted per change, dummy path ignored; tested |
+| 179 | `accel_map_append_entry` | done | `accelMapAppendEntry` with g_strescape and gtk_accelerator_name; bytes equal real GTK's gtk_accel_map_save (fixture gtk-accel-boot); tested |
+| 206 | `accel_map_save_file` | done | `accelMapSaveFile` / `accelMapSaveText`: header with g_get_prgname (services.prgname, default xfdesktop), one fs.writeFile; a writeFile failure is the silent g_open failure (the write () warning has no separate step); tested |
+| 242 | `find_accel_map_filename` | done | `findAccelMapFilename`: xfce_resource_lookup (xfce-resource.ts) for xfce4/desktop/accels.scm; tested |
+| 247 | `load_accel_map` | done | `loadAccelMap`: gtk_accel_map_load, then `changed` without detail on the dummy path; tested |
+| 263 | `accel_map_dir_changed` | done | `accelMapDirChanged` on GFileMonitor CREATED (g-file-monitor.ts over fs.watch) |
+| 287 | `unwatch_accel_map_directory` | done | `unwatchAccelMapDirectory` |
+| 298 | `watch_accel_map_directory` | done | `watchAccelMapDirectory`: save location with create, g_file_monitor_directory |
+| 316 | `accel_map_file_changed` | done | `accelMapFileChanged`: CHANGED/CHANGES_DONE_HINT reload, DELETED watches the dir; tested (reload) |
+| 334 | `unwatch_accel_map_file` | done | `unwatchAccelMapFile` |
+| 345 | `watch_accel_map_file` | done | `watchAccelMapFile`. Note: wasm GLib has no file monitor (g_file_monitor returns NULL), so only the port reloads on change |
+| 363 | `xfdesktop_keyboard_shortcuts_init` | done | `xfdesktopKeyboardShortcutsInit(services)` (async); not yet called by worker.ts; tested |
+| 373 | `xfdesktop_keyboard_shortcuts_save` | done | `xfdesktopKeyboardShortcutsSave(services?)`, unwatch, write, rewatch; tested |
+| 393 | `xfdesktop_keyboard_shortcuts_shutdown` | done | `xfdesktopKeyboardShortcutsShutdown(services?)`: pending save runs now; tested |
 
 ## common/xfdesktop-mime-type.c (6 functions)
 
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
-| 35 | `xfdesktop_get_file_mime_type` | not done |  |
-| 49 | `build_pixbuf_mime_type_set` | not done |  |
-| 65 | `is_pixbuf_mimetype` | not done |  |
-| 76 | `xfdesktop_media_mime_type_to_filter` | not done |  |
-| 89 | `xfdesktop_file_has_media_mime_type` | not done |  |
-| 115 | `xfdesktop_file_has_video_mime_type` | not done |  |
+| 35 | `xfdesktop_get_file_mime_type` | done | `xfdesktopGetFileMimeType(fs, path)`: fs.stat mimeType (guest globs2 match); no magic sniffing, unmatched names are application/octet-stream; tested |
+| 49 | `build_pixbuf_mime_type_set` | done | `buildPixbufMimeTypeSet`: image/png and image/gif (wasm gdk-pixbuf builtin_loaders png,gif from xfce-demo/build/gdk-pixbuf-wasm-devbox meson-info, no loaders.cache in the guest rootfs; io-png.c, io-gif.c mime_types); tested |
+| 65 | `is_pixbuf_mimetype` | done | `isPixbufMimetype`; tested |
+| 76 | `xfdesktop_media_mime_type_to_filter` | done | `xfdesktopMediaMimeTypeToFilter(filter)` on a GtkFileFilterLike; tested |
+| 89 | `xfdesktop_file_has_media_mime_type` | done | `xfdesktopFileHasMediaMimeType(fs, path)`; tested |
+| 115 | `xfdesktop_file_has_video_mime_type` | not done (out of scope) | ENABLE_VIDEO_BACKDROP not defined |
 
 ## common/xfdesktop-thumbnailer.c (13 functions)
 
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
-| 86 | `xfdesktop_thumbnailer_class_init` | not done |  |
-| 105 | `xfdesktop_thumbnailer_init` | not done |  |
-| 170 | `xfdesktop_thumbnailer_dispose` | not done |  |
-| 194 | `xfdesktop_thumbnailer_finalize` | not done |  |
-| 214 | `xfdesktop_thumbnailer_new` | not done |  |
-| 232 | `xfdesktop_thumbnailer_is_supported` | not done |  |
-| 273 | `xfdesktop_thumbnailer_queue_thumbnail` | not done |  |
-| 316 | `xfdesktop_thumbnailer_dequeue_foreach` | not done |  |
-| 329 | `xfdesktop_thumbnailer_dequeue_thumbnail` | not done |  |
-| 377 | `xfdesktop_thumbnailer_queue_request_timer` | not done |  |
-| 450 | `xfdesktop_thumbnailer_request_finished_dbus` | not done |  |
-| 462 | `xfdesktop_thumbnailer_thumbnail_ready_dbus` | not done |  |
-| 557 | `xfdesktop_thumbnailer_delete_thumbnail` | not done |  |
+| 86 | `xfdesktop_thumbnailer_class_init` | done | XfdesktopThumbnailer class, `thumbnail-ready` (file, thumbnail file) signal, dispose/finalize mapping |
+| 105 | `xfdesktop_thumbnailer_init` | done | constructor + `ready` promise: Thumbnailer1 proxy on PlatformServices.bus, Finished/Ready subscriptions, GetSupported, GetFlavors (the `g_strcmp0(flavor, "large")` quirk kept), "Thumbnailer failed calling GetFlavors" when tumbler is absent; tested both paths |
+| 170 | `xfdesktop_thumbnailer_dispose` | done | `dispose()`: timer, proxy subscriptions, singleton |
+| 194 | `xfdesktop_thumbnailer_finalize` | done | in `dispose()`: queue and supported types released |
+| 214 | `xfdesktop_thumbnailer_new` | done | `XfdesktopThumbnailer.new(services)` singleton with refcount (`unref()`); tested |
+| 232 | `xfdesktop_thumbnailer_is_supported` | done | `isSupported(file)` with g_content_type_is_a from gcontenttype.ts (xdgmime rules over guest aliases/subclasses); tested |
+| 273 | `xfdesktop_thumbnailer_queue_thumbnail` | done | `queueThumbnail(file)`: Dequeue of the running handle, prepend (pointer-compare find never matches), 300 ms timer; tested |
+| 316 | `xfdesktop_thumbnailer_dequeue_foreach` | done | `dequeueForeach` |
+| 329 | `xfdesktop_thumbnailer_dequeue_thumbnail` | done | `dequeueThumbnail(file)`: as upstream, a caller's string never matches a queued copy, only the timer restarts; tested |
+| 377 | `xfdesktop_thumbnailer_queue_request_timer` | done | `queueRequestTimer`: Queue(as uris, as mime types cut at the first NULL, flavor, "default", 0), "DBUS-call failed: %s"; tested |
+| 450 | `xfdesktop_thumbnailer_request_finished_dbus` | done | `requestFinishedDbus` |
+| 462 | `xfdesktop_thumbnailer_thumbnail_ready_dbus` | done | `thumbnailReadyDbus`: MD5 of the URI (gchecksum.ts), $XDG_CACHE_HOME then ~/.thumbnails, emit when the file exists; tested |
+| 557 | `xfdesktop_thumbnailer_delete_thumbnail` | done | `deleteThumbnail(file)`: static Cache1 proxy, Delete(as), "DBUS-call failed:%s"; tested |
