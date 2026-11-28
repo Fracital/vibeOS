@@ -7,6 +7,8 @@ import {box} from './dialog-view.ts';
 import {XfwmSettings} from './xfwm4-settings.ts';
 
 const icons: Record<string,string> = {O:'menu', T:'stick', S:'shade', H:'minimize', M:'maximize', C:'close'};
+// xfwm4-dialog.glade tooltip_text of each title button.
+export const layoutTooltips: Record<string,string> = {'|':'The window title cannot be removed', O:'Menu', T:'Stick', S:'Shade', H:'Minimize', M:'Maximize', C:'Close'};
 const iconUrls: Record<string,string> = {
 	menu:new URL('./icons/xfce-wm-menu.png',import.meta.url).href,
 	stick:new URL('./icons/xfce-wm-stick.png',import.meta.url).href,
@@ -17,6 +19,9 @@ const iconUrls: Record<string,string> = {
 };
 const target = '_xfwm4_button_layout';
 const activeTarget = '_xfwm4_active_layout';
+// gtk_drag_set_icon_default: text-x-generic at GTK_ICON_SIZE_DND, hot spot -2, -2.
+export const dragIconName = 'text-x-generic';
+const dragHotSpot = -2;
 
 export function insertionIndex(midpoints: readonly number[], x: number): number {
 	const index = midpoints.findIndex(midpoint => x < midpoint);
@@ -37,13 +42,18 @@ export class TitlebarLayout extends GtkBox {
 	private readonly activeFrame = new GtkFrame({label:'Active'});
 	private readonly hiddenFrame = new GtkFrame({label:'Hidden'});
 	private readonly indicator = new GtkDrawingArea({'no-show-all':true});
+	// Each title button sits in a slot that receives the pointer, so the
+	// button's own CSS node never matches :hover or :active.
+	private readonly slots = new Map<string,GtkBox>();
 	private readonly buttons = new Map<string,GtkButton>();
 	private readonly title = new GtkLabel({label:'Title', visible:true});
 	private readonly release: (()=>void)[] = [];
+	private readonly heightObserver: ResizeObserver;
 	private active: string[] = ['|'];
 	private hidden = Object.keys(icons);
 	private propertyValue?: string;
 	private dragging?: string;
+	private dragIcon?: HTMLImageElement;
 	private position = -1;
 	private readonly changed: (layout:string)=>void;
 
@@ -60,7 +70,7 @@ export class TitlebarLayout extends GtkBox {
 		this.activeFrame.element.append(this.indicator.element);
 		this.indicator.connect('draw', (_widget, cr:CanvasRenderingContext2D) => this.activeFrameDraw(cr));
 		for (const key of ['|', ...Object.keys(icons)]) {
-			const button = new GtkButton({name:'button-layout-'+key, visible:true});
+			const button = new GtkButton({name:'button-layout-'+key, visible:true, 'tooltip-text':layoutTooltips[key]});
 			if (key === '|') button.add(this.title);
 			else {
 				const icon = icons[key];
@@ -68,12 +78,25 @@ export class TitlebarLayout extends GtkBox {
 					src:iconUrls[icon], visible:true});
 				button.add(image);
 			}
-			button.connect('drag-begin', () => this.titleButtonDragBegin(key));
-			button.connect('drag-end', () => this.titleButtonDragEnd(key));
-			this.release.push(dragSourceSet(button, () => ({
+			// xfwm_settings_signal_blocker on "focus": the buttons never take
+			// focus, and xfwm_settings_title_button_press_event returns TRUE,
+			// so neither a press nor a click reaches GtkButton.
+			button.element.tabIndex = -1;
+			button.element.style.pointerEvents = 'none';
+			const slot = new GtkBox({orientation:'horizontal', visible:true, 'tooltip-text':layoutTooltips[key]});
+			slot.packStart(button, true, true);
+			slot.connect('drag-begin', () => this.titleButtonDragBegin(key));
+			slot.connect('drag-end', () => this.titleButtonDragEnd(key));
+			this.release.push(dragSourceSet(slot, () => ({
 				type:key==='|' ? activeTarget : target,value:key,
 			})));
+			const setIcon = (event: DragEvent) => {
+				if (this.dragIcon?.complete && this.dragIcon.naturalWidth) event.dataTransfer?.setDragImage(this.dragIcon, dragHotSpot, dragHotSpot);
+			};
+			slot.element.addEventListener('dragstart', setIcon);
+			this.release.push(() => slot.element.removeEventListener('dragstart', setIcon));
 			this.buttons.set(key,button);
+			this.slots.set(key,slot);
 		}
 		this.release.push(dragDestSet(this.activeFrame,[target,activeTarget],({data,x})=>this.activeFrameDragData(data.value,x)));
 		this.release.push(dragDestSet(this.hiddenFrame,[target],({data})=>this.hiddenFrameDragData(data.value)));
@@ -84,12 +107,42 @@ export class TitlebarLayout extends GtkBox {
 		this.activeFrame.element.addEventListener('dragleave',event=>{
 			if (!this.activeFrame.element.contains(event.relatedTarget as Node|null)) this.activeFrameDragLeave();
 		},{signal:abort.signal});
+		// The "focus" blocker returns TRUE, so keyboard traversal that reaches
+		// a title button reports focus as handled without moving it: Tab
+		// stays on the widget it started from. Pointer presses in the layout
+		// area do not move the focus either.
+		this.element.tabIndex = 0;
+		this.element.addEventListener('focus',event=>{
+			const previous = event.relatedTarget;
+			if (previous instanceof HTMLElement && previous.isConnected && !this.element.contains(previous)) previous.focus({preventScroll:true});
+			else this.element.blur();
+		},{signal:abort.signal});
 		this.release.push(()=>abort.abort());
+		// Glade sizegroup1 (vertical) holds both rows: an empty Hidden row
+		// keeps the height of the Active row.
+		this.heightObserver = new ResizeObserver(()=>this.syncRowHeights());
+		for (const button of this.buttons.values()) this.heightObserver.observe(button.element);
 		this.setLayout(this.active,this.hidden);
 	}
 
-	private visibleButtons(): GtkButton[] {
-		return this.active.filter(key=>key!==this.dragging).map(key=>this.buttons.get(key)!);
+	private syncRowHeights(): void {
+		const height = Math.max(0, ...[...this.buttons.values()].map(button => button.element.offsetHeight));
+		for (const row of [this.activeBox, this.hiddenBox]) {
+			const value = height ? height + 'px' : '';
+			if (row.element.style.minHeight !== value) row.element.style.minHeight = value;
+		}
+	}
+	// The worker resolves text-x-generic at 32 px for the default drag icon.
+	setDragIcon(url: string): void {
+		if (!url) { this.dragIcon = undefined; return; }
+		const image = this.element.ownerDocument.createElement('img');
+		image.src = url;
+		image.width = 32;
+		image.height = 32;
+		this.dragIcon = image;
+	}
+	private visibleButtons(): GtkBox[] {
+		return this.active.filter(key=>key!==this.dragging).map(key=>this.slots.get(key)!);
 	}
 	private positionAt(x:number): number {
 		const offset=this.activeFrame.element.getBoundingClientRect().left;
@@ -126,19 +179,21 @@ export class TitlebarLayout extends GtkBox {
 		}
 		return true;
 	}
+	// xfwm_settings_title_button_drag_begin
 	titleButtonDragBegin(key:string): void {
 		this.dragging=key;
 		// Keep native drag source connected until dragend, but exclude it
 		// from hit testing and from the layout's allocated width.
-		const button=this.buttons.get(key)!;
-		button.element.style.visibility='hidden';
-		button.element.style.position='absolute';
+		const slot=this.slots.get(key)!;
+		slot.element.style.visibility='hidden';
+		slot.element.style.position='absolute';
 	}
+	// xfwm_settings_title_button_drag_end
 	titleButtonDragEnd(key:string): void {
 		this.dragging=undefined;
-		const button=this.buttons.get(key)!;
-		button.element.style.visibility='';
-		button.element.style.position='';
+		const slot=this.slots.get(key)!;
+		slot.element.style.visibility='';
+		slot.element.style.position='';
 		this.activeFrameDragLeave();
 	}
 	// xfwm_settings_active_frame_draw: port the Cairo polygon coordinates.
@@ -170,23 +225,25 @@ export class TitlebarLayout extends GtkBox {
 		const nextHidden=[...new Set([...hidden,...this.hidden,...Object.keys(icons)])].filter(key=>!active.includes(key)&&Object.hasOwn(icons,key));
 		if (this.active.join('')===active.join('') && this.hidden.join('')===nextHidden.join('') && this.activeBox.getChildren().length) return;
 		this.active=[...active];this.hidden=nextHidden;
-		for(const button of this.buttons.values()) {
-			const parent=button.parent;
-			if(parent===this.activeBox)this.activeBox.remove(button);
-			else if(parent===this.hiddenBox)this.hiddenBox.remove(button);
+		for(const slot of this.slots.values()) {
+			const parent=slot.parent;
+			if(parent===this.activeBox)this.activeBox.remove(slot);
+			else if(parent===this.hiddenBox)this.hiddenBox.remove(slot);
 		}
-		for(const key of this.active)this.activeBox.packStart(this.buttons.get(key)!,key==='|',key==='|');
-		for(const key of this.hidden)this.hiddenBox.packStart(this.buttons.get(key)!);
+		for(const key of this.active)this.activeBox.packStart(this.slots.get(key)!,key==='|',key==='|');
+		for(const key of this.hidden)this.hiddenBox.packStart(this.slots.get(key)!);
 	}
 	// xfwm_settings_save_button_layout
 	saveButtonLayout(): void { this.changed(this.active.join('')); }
-	// xfwm_settings_title_button_alignment_changed
-	setTitleAlignment(value:string): void {
+	// xfwm_settings_title_button_alignment_changed: 0.5 unless the combo has
+	// an active "left" or "right" row.
+	setTitleAlignment(value:string|undefined): void {
 		this.title.setProperty('xalign',value==='left'?0:value==='right'?1:0.5);
 		this.title.element.style.width='100%';
 	}
-	override destroy():void {
+	override destroy():void{
 		for(const release of this.release)release();
+		this.heightObserver.disconnect();
 		this.indicator.destroy();
 		super.destroy();
 	}

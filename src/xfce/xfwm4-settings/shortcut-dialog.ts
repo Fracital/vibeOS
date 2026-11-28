@@ -11,15 +11,43 @@ export type DialogContext = ViewContext & {
 	mountTransient?: (widget:GtkDialog)=>()=>void;
 };
 
+// gdk_keyval_to_unicode for the keysym names an accelerator can carry
+// whose character is printable; the keypad maps to its plain character.
+const keyChars:Record<string,string>={space:' ',exclam:'!',quotedbl:'"',numbersign:'#',dollar:'$',percent:'%',ampersand:'&',
+	apostrophe:"'",parenleft:'(',parenright:')',asterisk:'*',plus:'+',comma:',',minus:'-',period:'.',slash:'/',colon:':',
+	semicolon:';',less:'<',equal:'=',greater:'>',question:'?',at:'@',bracketleft:'[',backslash:'\\',bracketright:']',
+	asciicircum:'^',underscore:'_',grave:'`',braceleft:'{',bar:'|',braceright:'}',asciitilde:'~',
+	KP_Space:' ',KP_Equal:'=',KP_Multiply:'*',KP_Add:'+',KP_Separator:',',KP_Subtract:'-',KP_Decimal:'.',KP_Divide:'/',
+	...Object.fromEntries([...'0123456789'].map(digit=>['KP_'+digit,digit]))};
+// gtk_accelerator_parse modifier names, case-insensitive.
+const modifierNames:Record<string,string>={primary:'Control',control:'Control',ctrl:'Control',ctl:'Control',shift:'Shift',shft:'Shift',
+	alt:'Mod1',mod1:'Mod1',mod2:'Mod2',mod3:'Mod3',mod4:'Mod4',mod5:'Mod5',meta:'Meta',hyper:'Hyper',super:'Super',release:'Release'};
+// _gtk_accel_label_class_get_accelerator_label modifier order and text.
+const modifierLabels:[string,string][]=[['Shift','Shift'],['Control','Ctrl'],['Mod1','Alt'],['Mod2','Mod2'],['Mod3','Mod3'],
+	['Mod4','Mod4'],['Mod5','Mod5'],['Super','Super'],['Hyper','Hyper'],['Meta','Meta']];
+
+// gtk_accelerator_parse followed by gtk_accelerator_get_label (GTK 3.24,
+// not Quartz). Interim until the shared acceleratorGetLabel replaces it.
 export function acceleratorLabel(accelerator:string):string {
-	const names:Record<string,string>={Primary:'Ctrl',Control:'Ctrl',Alt:'Alt',Shift:'Shift',Super:'Super',Meta:'Meta',Hyper:'Hyper',
-		space:'Space',Return:'Return',BackSpace:'BackSpace',Page_Up:'Page Up',Page_Down:'Page Down',Print:'Print',
-		plus:'+',minus:'-',equal:'=',comma:',',period:'.',slash:'/',backslash:'\\',semicolon:';',apostrophe:"'",grave:'`'};
-	const mods=[...accelerator.matchAll(/<([^>]+)>/g)].map(match=>match[1]);
-	const order=['Shift','Control','Primary','Alt','Mod2','Mod3','Mod4','Mod5','Super','Hyper','Meta'];
-	mods.sort((a,b)=>order.indexOf(a)-order.indexOf(b));
-	const key=accelerator.replace(/<[^>]+>/g,'');
-	return [...mods.map(mod=>names[mod]??mod),names[key]??(key.length===1?key.toUpperCase():key)].filter(Boolean).join('+');
+	const mods=new Set<string>();
+	let rest=accelerator;
+	for(let match=/^<([^>]*)>/.exec(rest);match;match=/^<([^>]*)>/.exec(rest)){
+		const name=modifierNames[match[1].toLowerCase()];
+		if(name)mods.add(name);
+		rest=rest.slice(match[0].length);
+	}
+	if(!rest)return '';
+	// gdk_keyval_to_lower for the single-letter keysyms.
+	const key=/^[A-Z]$/.test(rest)?rest.toLowerCase():rest;
+	const parts=modifierLabels.filter(([mask])=>mods.has(mask)).map(([,label])=>label);
+	const ch=key.length===1?key:keyChars[key];
+	if(ch!==undefined){
+		parts.push(ch===' '?'Space':ch==='\\'?'Backslash':ch.toUpperCase());
+		return parts.join('+');
+	}
+	// gtk_accelerator_name (keyval, 0) with substitute_underscores.
+	parts.push(key.replaceAll('_',' '));
+	return parts.join('+');
 }
 
 export class DialogPresenter {
@@ -55,6 +83,7 @@ export class DialogPresenter {
 		dialog.present();
 	}
 	cancel():void {this.current?.finish(-6);}
+	isShowing():boolean {return this.current!==undefined;}
 	confirm(title:string,message:string,accept:string):Promise<boolean> {
 		return new Promise(resolve=>{
 			const dialog=new GtkDialog({title,modal:true});
@@ -65,7 +94,12 @@ export class DialogPresenter {
 			this.show(dialog,response=>resolve(response===-3));
 		});
 	}
-	capture(action:string):Promise<string|undefined|null> {
+	// xfce_shortcut_dialog_run. validate is the "validate-shortcut" signal:
+	// a refused shortcut leaves the dialog open for another key
+	// (xfce_shortcut_dialog_key_released). Resolves to the accepted
+	// shortcut (GTK_RESPONSE_OK), null for Clear (GTK_RESPONSE_REJECT) or
+	// undefined for Cancel and close.
+	capture(action:string,validate?:(shortcut:string)=>Promise<boolean>):Promise<string|undefined|null> {
 		const host=this.context.keyboardGrab;
 		if(!host) {
 			// Fail visibly rather than capture through the page WM's bindings.
@@ -81,15 +115,21 @@ export class DialogPresenter {
 			dialog.getContentArea().packStart(content,true,true);
 			dialog.addButton('Clear',-2);dialog.addButton('Cancel',-6);
 			let accepted:string|undefined;
-			this.show(dialog,response=>resolve(response===-2?null:response===-5?accepted:undefined));
+			let live=true;
+			this.show(dialog,response=>{live=false;resolve(response===-2?null:response===-5?accepted:undefined);});
 			const arm = () => captureShortcut(dialog,host,{
 					accept:shortcut=>{
-						// Return/space can activate the row; keep waiting.
-						if(shortcut==='Return'||shortcut==='space'){
-							arm();
+						if(!validate){
+							// Return/space can activate the row; keep waiting.
+							if(shortcut==='Return'||shortcut==='space'){arm();return;}
+							accepted=shortcut;dialog.response(-5);
 							return;
 						}
-						accepted=shortcut;dialog.response(-5);
+						void validate(shortcut).then(valid=>{
+							if(!live)return;
+							if(valid){accepted=shortcut;dialog.response(-5);}
+							else arm();
+						},error=>{console.error(error);if(live)arm();});
 					},
 					cancel:()=>dialog.response(-6),
 				});
