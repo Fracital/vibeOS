@@ -1,0 +1,130 @@
+# Tasklist status (Window Buttons)
+
+Area tasklist, 2026-11-28. Paths are relative to src/xfce/panel. The wasm panel is built without ENABLE_X11 (meson finds no gdk-x11-3.0), so WINDOWING_IS_X11 () is FALSE (common/panel-private.h:27) and every `#ifdef ENABLE_X11` block is compiled out. libxfce4windowing 4.20.7 runs its Broadway backend; plugins/tasklist/tasklist-xfw.ts mirrors it over the vibeOS WindowList. The worker owns the model (plugins/tasklist/tasklist-widget.ts:TasklistWidget, tasklist.ts:TasklistPlugin); the view (tasklist.view.ts:TasklistView) owns buttons, menus and allocation, with the maths in tasklist-layout.ts and the action menu items in tasklist-menu.ts.
+
+## plugins/tasklist/tasklist-widget.c
+
+- [x] `xfce_tasklist_app_get_name` -> plugins/tasklist/tasklist-widget.ts:appGetName
+- [x] `xfce_tasklist_class_init` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget (GObject class: fields, getProperty/setProperty, tasklistProperties; style property defaults DEFAULT_*; vfuncs as methods)
+- [x] `xfce_tasklist_init` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget field initializers (all_workspaces = !X11, switch_workspace = X11); arrow button in tasklist.view.ts:TasklistView constructor
+- [x] `xfce_tasklist_get_property` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.getProperty
+- [x] `xfce_tasklist_set_property` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.setProperty (absent xfconf value takes the pspec default)
+- [x] `xfce_tasklist_finalize` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.finalize (the wireframe destroy is X11 only)
+- [x] `xfce_tasklist_get_preferred_width` -> plugins/tasklist/tasklist.view.ts:TasklistView.getPreferredWidth
+- [x] `xfce_tasklist_get_preferred_height` -> plugins/tasklist/tasklist.view.ts:TasklistView.getPreferredHeight
+- [x] `xfce_tasklist_get_preferred_length` -> plugins/tasklist/tasklist-layout.ts:preferredLength, tasklist.view.ts:TasklistView.length
+- [x] `xfce_tasklist_size_sort_window` -> plugins/tasklist/tasklist-layout.ts:sizeSortWindow
+- [x] `xfce_tasklist_size_layout` -> plugins/tasklist/tasklist-layout.ts:sizeLayout (overflow kept as a set; the view owns CHILD_TYPE_OVERFLOW_MENU)
+- [x] `xfce_tasklist_size_allocate` -> plugins/tasklist/tasklist-layout.ts:sizeAllocate, tasklist.view.ts:TasklistView.sizeAllocate
+- [x] `xfce_tasklist_style_updated` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.styleUpdated (the vgtk theme engine exposes no -XfceTasklist-* style properties, so the defaults apply)
+- [x] `xfce_tasklist_realize` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.realize
+- [x] `xfce_tasklist_unrealize` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.unrealize
+- [x] `xfce_tasklist_scroll_event` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.scrollEvent, tasklist.view.ts:TasklistView constructor (wheel as GDK_SCROLL_SMOOTH)
+- [x] `xfce_tasklist_free_child` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.freeChild
+- [x] `xfce_tasklist_remove` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.remove; motion timeout in tasklist.view.ts:TasklistView.destroyChild
+- [x] `xfce_tasklist_forall` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.forall
+- [x] `xfce_tasklist_child_type` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.childType
+- [x] `xfce_tasklist_arrow_button_menu_destroy` -> plugins/tasklist/tasklist.view.ts:TasklistView.arrowButtonMenuDestroy (wireframe hide is X11 only)
+- [x] `xfce_tasklist_arrow_button_toggled` -> plugins/tasklist/tasklist.view.ts:TasklistView.arrowButtonToggled
+- [x] `workspace_group_created` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.workspaceGroupCreated (the dummy manager's one group)
+- [x] `workspace_group_destroyed` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.workspaceGroupDestroyed
+- [x] `xfce_tasklist_connect_screen` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.connectScreen (configure-event as XfwScreen monitors-changed)
+- [x] `xfce_tasklist_disconnect_screen` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.disconnectScreen
+- [x] `xfce_tasklist_configure_event` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.configureEvent (driven by display changes in tasklist.ts:TasklistPlugin.construct)
+- [x] `xfce_tasklist_active_window_changed` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.activeWindowChanged
+- [x] `xfce_tasklist_active_workspace_changed` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.activeWorkspaceChanged
+- [x] `xfce_tasklist_window_added` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.windowAdded
+- [x] `xfce_tasklist_window_removed` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.windowRemoved
+- [x] `xfce_tasklist_viewports_changed` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.viewportsChanged
+- [x] `xfce_tasklist_skipped_windows_state_changed` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.skippedWindowsStateChanged
+- [x] `xfce_tasklist_sort` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.sort
+- [-] `xfce_tasklist_update_icon_geometries` EXCLUDED: xfw_window_set_button_geometry always fails on Broadway (libxfce4windowing xfw-window-broadway.c:396); the loop is kept as TasklistWidget.updateIconGeometries with no effect
+- [-] `xfce_tasklist_update_icon_geometries_destroyed` EXCLUDED: clears the idle id of the call above (tasklist-widget.c:2190); no idle source is scheduled
+- [x] `xfce_tasklist_update_monitor_geometry_idle` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.updateMonitorGeometryIdle
+- [x] `xfce_tasklist_update_monitor_geometry_idle_destroy` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.updateMonitorGeometryIdleDestroy
+- [x] `xfce_tasklist_child_drag_motion_timeout` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.childDragMotionTimeout, timer in tasklist.view.ts:TasklistView.childDragMotion
+- [x] `xfce_tasklist_child_drag_motion_timeout_destroyed` -> plugins/tasklist/tasklist.view.ts:TasklistView.childDragMotion (timer field cleared)
+- [x] `xfce_tasklist_child_drag_motion` -> plugins/tasklist/tasklist.view.ts:TasklistView.childDragMotion (own drags go to dragDestSet for MOVE)
+- [x] `xfce_tasklist_child_drag_leave` -> plugins/tasklist/tasklist.view.ts:TasklistView.childDragLeave
+- [x] `xfce_tasklist_child_drag_begin_event` -> plugins/tasklist/tasklist.view.ts:TasklistView.childNew (drag-begin blocks autohide)
+- [x] `xfce_tasklist_child_drag_end_event` -> plugins/tasklist/tasklist.view.ts:TasklistView.childNew (drag-end unblocks autohide)
+- [x] `xfce_tasklist_child_new` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.childNew, tasklist.view.ts:TasklistView.childNew/applyChild (icon padding 3px, minimized lucency, label-hidden 0.75, box spacing 6, label angle 270 vertical)
+- [-] `xfce_tasklist_wireframe_hide` EXCLUDED: `#ifdef ENABLE_X11` (tasklist-widget.c:2444), not compiled in the wasm build
+- [-] `xfce_tasklist_wireframe_destroy` EXCLUDED: `#ifdef ENABLE_X11` (tasklist-widget.c:2444)
+- [-] `xfce_tasklist_wireframe_update` EXCLUDED: `#ifdef ENABLE_X11` (tasklist-widget.c:2444)
+- [x] `xfce_tasklist_find_my_monitor` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.findMyMonitor (Broadway-N connectors, xfw-monitor-broadway.c:127)
+- [x] `xfce_tasklist_button_visible` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.buttonVisible
+- [x] `xfce_tasklist_button_compare` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.buttonCompare, strcasecmp
+- [x] `force_box_layout_update` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.forceBoxLayoutUpdate (queues a resize; the view relayouts the box)
+- [x] `xfce_tasklist_button_icon_changed` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.buttonIconChanged, icon load in tasklist.ts:TasklistPlugin.resolveIcon
+- [x] `xfce_tasklist_button_name_changed` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.buttonNameChanged
+- [x] `xfce_tasklist_button_state_changed` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.buttonStateChanged
+- [x] `xfce_tasklist_button_workspace_changed` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.buttonWorkspaceChanged
+- [x] `xfce_tasklist_button_monitors_changed` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.buttonMonitorsChanged
+- [x] `xfce_tasklist_button_application_changed` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.buttonApplicationChanged
+- [-] `xfce_tasklist_button_geometry_changed` EXCLUDED: `#ifdef ENABLE_X11` (tasklist-widget.c:3122)
+- [-] `xfce_tasklist_button_leave_notify_event` EXCLUDED: `#ifdef ENABLE_X11` (tasklist-widget.c:3122)
+- [-] `xfce_tasklist_button_enter_notify_event` EXCLUDED: its whole body is `#ifdef ENABLE_X11` (tasklist-widget.c:3166); without it the handler returns FALSE
+- [x] `xfce_tasklist_button_get_child_path` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.buttonGetChildPath, /proc/<pid>/exe test in tasklist.ts:TasklistPlugin.instancePath
+- [x] `xfce_tasklist_button_start_new_instance_clicked` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.buttonStartNewInstanceClicked (error dialog through the plugin-error message)
+- [x] `xfce_tasklist_button_add_launch_new_instance_item` -> plugins/tasklist/tasklist.view.ts:TasklistView.addLaunchNewInstanceItem
+- [x] `xfce_tasklist_button_menu_destroy` -> plugins/tasklist/tasklist.view.ts:TasklistView.buttonMenuDestroy
+- [x] `xfce_tasklist_menu_deactivate` -> plugins/tasklist/tasklist.view.ts:TasklistView.newMenu (menu deactivate pops the menu down)
+- [x] `xfce_tasklist_button_button_press_event` -> plugins/tasklist/tasklist.view.ts:TasklistView.buttonButtonPressEvent/forwardToPlugin
+- [x] `xfce_tasklist_button_button_release_event` -> plugins/tasklist/tasklist.view.ts:TasklistView.buttonButtonReleaseEvent, tasklist-widget.ts:TasklistWidget.buttonButtonReleaseEvent
+- [-] `xfce_tasklist_button_enter_notify_event_disconnected` EXCLUDED: only drops the geometry watch (`#ifdef ENABLE_X11`, tasklist-widget.c:3407) and a reference; no X11 wireframe exists
+- [x] `xfce_tasklist_button_proxy_menu_item_activate` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.buttonProxyMenuItemActivate
+- [x] `xfce_tasklist_button_proxy_menu_item` -> plugins/tasklist/tasklist.view.ts:TasklistView.proxyMenuItem, tasklist-menu.ts:proxyMenuItemMarkup
+- [x] `xfce_tasklist_button_activate` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.buttonActivate (the dummy workspace is never virtual, so the viewport branches cannot run)
+- [x] `xfce_tasklist_button_drag_data_get` -> plugins/tasklist/tasklist.view.ts:TasklistView.childNew (dragSourceSet, application/x-wnck-window-id with the window id)
+- [x] `xfce_tasklist_button_drag_begin` -> plugins/tasklist/tasklist.view.ts:TasklistView.buttonDragBegin
+- [x] `xfce_tasklist_button_drag_data_received` -> plugins/tasklist/tasklist.view.ts:TasklistView.buttonDragDataReceived, tasklist-widget.ts:TasklistWidget.buttonDragDataReceived
+- [x] `xfce_tasklist_button_new` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.buttonNew, tasklist.view.ts:TasklistView.childNew
+- [x] `xfce_tasklist_group_button_menu_minimize_all` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.groupButtonMenuMinimizeAll
+- [x] `xfce_tasklist_group_button_menu_unminimize_all` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.groupButtonMenuUnminimizeAll
+- [x] `xfce_tasklist_group_button_menu_maximize_all` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.groupButtonMenuMaximizeAll
+- [x] `xfce_tasklist_group_button_menu_unmaximize_all` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.groupButtonMenuUnmaximizeAll
+- [x] `xfce_tasklist_group_button_menu_close_all` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.groupButtonMenuCloseAll
+- [x] `xfce_tasklist_group_button_menu_close` -> plugins/tasklist/tasklist.view.ts:TasklistView.proxyMenuItem (remove and popdown), tasklist-widget.ts:TasklistWidget.groupButtonMenuClose
+- [x] `xfce_tasklist_group_button_menu` -> plugins/tasklist/tasklist.view.ts:TasklistView.groupButtonMenu
+- [x] `xfce_tasklist_group_button_menu_destroy` -> plugins/tasklist/tasklist.view.ts:TasklistView.groupButtonMenuDestroy
+- [x] `xfce_tasklist_group_button_button_draw` -> plugins/tasklist/tasklist.view.ts:TasklistView.groupButtonButtonDraw (canvas overlay; pango "Mono Bold 8" as bold 8pt monospace)
+- [x] `xfce_tasklist_group_button_button_press_event` -> plugins/tasklist/tasklist.view.ts:TasklistView.groupButtonButtonPressEvent
+- [x] `xfce_tasklist_group_button_button_release_event` -> plugins/tasklist/tasklist.view.ts:TasklistView.groupButtonButtonReleaseEvent, tasklist-widget.ts:TasklistWidget.groupButtonButtonReleaseEvent
+- [x] `xfce_tasklist_group_button_button_size_allocate` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.groupButtonButtonSizeAllocate, sent from tasklist.view.ts:TasklistView.sizeAllocate when the size changes
+- [x] `xfce_tasklist_group_button_name_changed` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.groupButtonNameChanged
+- [x] `xfce_tasklist_group_button_icon_changed` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.groupButtonIconChanged
+- [x] `xfce_tasklist_group_button_remove` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.groupButtonRemove
+- [x] `xfce_tasklist_group_button_keep_dnd_position` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.groupButtonKeepDndPosition
+- [x] `xfce_tasklist_group_button_child_visible_changed` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.groupButtonChildVisibleChanged
+- [x] `xfce_tasklist_group_button_child_destroyed` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.groupButtonChildDestroyed
+- [x] `xfce_tasklist_group_button_sort` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.groupButtonSort
+- [x] `xfce_tasklist_group_button_add_window` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.groupButtonAddWindow
+- [x] `xfce_tasklist_group_button_new` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.groupButtonNew, tasklist.view.ts:TasklistView.childNew (group-button class)
+- [x] `xfce_tasklist_set_include_all_workspaces` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.setIncludeAllWorkspaces
+- [x] `xfce_tasklist_set_monitors_to_include` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.setMonitorsToInclude
+- [x] `xfce_tasklist_set_button_relief` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.setButtonRelief, arrow relief in tasklist.view.ts:TasklistView.update
+- [x] `xfce_tasklist_set_show_labels` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.setShowLabels, packing in tasklist.view.ts:TasklistView.applyChild
+- [x] `xfce_tasklist_set_show_only_minimized` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.setShowOnlyMinimized
+- [x] `xfce_tasklist_set_show_wireframes` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.setShowWireframes (the wireframe destroy is X11 only; the value is always FALSE here)
+- [x] `xfce_tasklist_set_label_decorations` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.setLabelDecorations
+- [x] `xfce_tasklist_set_grouping` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.setGrouping
+- [x] `xfce_tasklist_update_orientation` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.updateOrientation, tasklist.view.ts:TasklistView.applyChild (box orientation, label align and angle)
+- [x] `xfce_tasklist_set_nrows` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.setNrows
+- [x] `xfce_tasklist_set_mode` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.setMode
+- [x] `xfce_tasklist_set_size` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.setSize
+- [x] `xfce_tasklist_update_monitor_geometry` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.updateMonitorGeometry
+- [x] `xfce_tasklist_monitors_to_include_changed` -> plugin-properties.view.ts:PluginPropertiesView constructor (monitors combo changed)
+- [ ] `xfce_tasklist_populate_output_list` -> plugin-properties.view.ts:PluginPropertiesView constructor: "all monitors" and "panel's monitor" only; the per-monitor rows of panel_utils_populate_output_list need the display monitors in the dialog, which PluginPropertiesView does not get (vibeOS reports one monitor, where the C adds none either)
+
+## plugins/tasklist/tasklist.c
+
+- [x] `tasklist_plugin_class_init` -> plugins/tasklist/tasklist.ts:TasklistPlugin (vfuncs as methods, wired in panel.worker.ts and panel.view.ts)
+- [x] `tasklist_plugin_init` -> plugins/tasklist/tasklist.view.ts:TasklistView constructor (box, 8x8 handle bound to show-handle), tasklist.ts:TasklistPlugin constructor
+- [x] `tasklist_plugin_construct` -> plugins/tasklist/tasklist.ts:TasklistPlugin.construct (panel_properties_bind, include-all-monitors migration); Properties item from the panel's plugin menu
+- [x] `tasklist_plugin_mode_changed` -> plugins/tasklist/tasklist.ts:TasklistPlugin.tasklistPluginModeChanged
+- [x] `tasklist_plugin_size_changed` -> plugins/tasklist/tasklist.ts:TasklistPlugin.tasklistPluginSizeChanged
+- [x] `tasklist_plugin_nrows_changed` -> plugins/tasklist/tasklist.ts:TasklistPlugin.tasklistPluginNrowsChanged
+- [x] `tasklist_plugin_screen_position_changed` -> plugins/tasklist/tasklist.ts:TasklistPlugin.tasklistPluginScreenPositionChanged
+- [x] `tasklist_plugin_configure_plugin` -> plugin-properties.view.ts:PluginPropertiesView constructor (tasklist-dialog.glade controls; the three X11 controls hidden as tasklist.c:271 does)
+- [x] `tasklist_plugin_handle_draw` -> plugins/tasklist/tasklist-handle.ts:tasklistHandleRects, tasklist.view.ts:TasklistView constructor (00dd6638, exact C1/C2/F1/F2 region on 50a186b5)
