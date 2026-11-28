@@ -93,7 +93,6 @@
 .vo-session-button:focus-visible {
 	border-color: #7c9fc5;
 	background: linear-gradient(#eef7ff, #d2e4f6);
-	outline: none;
 }
 .vo-session-primary {
 	border-color: #5e88b5;

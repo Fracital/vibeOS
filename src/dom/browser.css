@@ -55,7 +55,6 @@
 
 .vibe-browser-tab-menu button:hover:not(:disabled),
 .vibe-browser-tab-menu button:focus-visible:not(:disabled) {
-	outline: none;
 	background: #cde2f4;
 }
 
@@ -232,11 +231,6 @@
 
 .vibe-browser-tablist.chrome-tabs .chrome-tab .chrome-tab-close:hover {
 	background-color: #d3e0ee;
-}
-
-.vibe-browser-tablist.chrome-tabs .chrome-tab:focus-visible {
-	outline: 1px dotted #315f84;
-	outline-offset: -6px;
 }
 
 .vibe-browser-tablist.chrome-tabs .chrome-tab .chrome-tab-drag-handle {

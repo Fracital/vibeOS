@@ -62,7 +62,6 @@
 .vo-directory-menu-entry:focus-visible {
 	background: #3c78b5;
 	color: white;
-	outline: 0;
 }
 .vo-directory-menu-entry > img {
 	flex: 0 0 16px;

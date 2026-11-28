@@ -25,11 +25,6 @@
 	-webkit-user-select: none;
 }
 
-:where(#vibeos-root, .vo-docklike-popup, .vo-window-popup) :is(button, a, input, textarea, select):focus-visible {
-	outline: 2px solid #287cd5;
-	outline-offset: -2px;
-}
-
 #vibeos-root {
 	color-scheme: light;
 	position: fixed;
@@ -269,7 +264,6 @@
 	background: linear-gradient(90deg, #5da9f9, #3b90e8);
 	border-color: #2b71bc;
 	color: #fff;
-	outline: none;
 }
 
 .vo-menu-arrow {

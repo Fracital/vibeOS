@@ -269,9 +269,6 @@ html[data-gtk-palette]
 	border-radius: 3px;
 	color: var(--gtk-text);
 }
-html[data-gtk-palette] .vo-window-content :is(input, select, textarea):focus-visible {
-	outline-color: var(--gtk-selected-bg);
-}
 html[data-gtk-palette] .vo-window-content :is(input[type='checkbox'], input[type='radio'], input[type='range']) {
 	accent-color: var(--gtk-selected-bg);
 }

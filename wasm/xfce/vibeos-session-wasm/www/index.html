@@ -12,6 +12,13 @@
 		overflow: hidden;
 		background: #3c6e9f;
 	}
+	/* no browser focus rings: XFCE draws focus with the GTK theme */
+	:where(:focus, :focus-visible, :-moz-focusring) {
+		outline: none;
+	}
+	::-moz-focus-inner {
+		border: 0;
+	}
 </style>
 </head>
 <body>

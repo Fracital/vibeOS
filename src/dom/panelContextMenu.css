@@ -31,7 +31,6 @@
 }
 .vo-panel-popup-item:hover,
 .vo-panel-popup-item:focus-visible {
-	outline: none;
 	background: #3874b8;
 	color: white;
 }

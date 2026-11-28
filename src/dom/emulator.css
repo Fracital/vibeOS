@@ -65,10 +65,6 @@
 	overflow: hidden;
 }
 
-.vibe-emulator-screen:focus-visible {
-	outline: 2px solid #287cd5;
-}
-
 .vibe-emulator-screen canvas {
 	display: block;
 	width: 100% !important;

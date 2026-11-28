@@ -60,7 +60,6 @@
 .vo-desktop-popup-item:focus-visible {
 	background: #3879bd;
 	color: white;
-	outline: none;
 }
 
 .vo-desktop-popup-item:disabled {

@@ -22,7 +22,6 @@
 .vo-panel-show-desktop:focus-visible,
 .vo-panel-show-desktop[aria-pressed='true'] {
 	background: rgb(255 255 255 / 14%);
-	outline: none;
 }
 .vo-panel-show-desktop img {
 	width: var(--vo-panel-icon-size);
@@ -92,7 +91,6 @@
 .vo-panel-move-handle:hover,
 .vo-panel-move-handle:focus-visible {
 	background-color: rgb(141 182 224 / 35%);
-	outline: none;
 }
 .vo-panel.vo-panel-dragging {
 	box-shadow: 0 0 0 2px #8db6e0;
@@ -164,7 +162,6 @@
 .vo-launcher-button:focus-visible,
 .vo-launcher-arrow:focus-visible {
 	background: rgb(255 255 255 / 14%);
-	outline: none;
 }
 /* plugins/tasklist */
 .vo-tasklist {
@@ -216,7 +213,6 @@
 .vo-tasklist-button:hover,
 .vo-tasklist-button:focus-visible {
 	background: rgb(255 255 255 / 18%);
-	outline: none;
 }
 .vo-tasklist-button.vo-active {
 	border-color: rgb(141 182 224 / 70%);
@@ -305,7 +301,6 @@
 .vo-pager-workspace:hover,
 .vo-pager-workspace:focus-visible {
 	border-color: #c4dcf3;
-	outline: none;
 }
 .vo-pager-window {
 	position: absolute;
@@ -345,7 +340,6 @@
 .vo-actions-button:focus-visible,
 .vo-actions-menu:focus-visible {
 	background: rgb(255 255 255 / 14%);
-	outline: none;
 }
 .vo-actions-menu span {
 	min-width: 0;
@@ -416,7 +410,6 @@
 .vo-panel .vo-directory-menu-button:focus-visible,
 .vo-panel .vo-directory-menu-button[aria-expanded='true'] {
 	background: rgb(255 255 255 / 14%);
-	outline: none;
 }
 .vo-panel .vo-directory-menu-button img {
 	width: var(--vo-panel-icon-size);

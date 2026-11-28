@@ -1,3 +1,17 @@
+/* the browser's own focus rings are never part of the desktop: XFCE draws
+   focus with the GTK theme. Zero specificity, so outlines that are real
+   decoration (window borders, the xfwm4 box outline, the dock target and
+   the active wallpaper) still apply while their element has focus.
+   :where () parses its list forgivingly, so Chromium drops the Firefox
+   only :-moz-focusring there instead of the whole rule. */
+:where(:focus, :focus-visible, :-moz-focusring) {
+	outline: none;
+}
+
+::-moz-focus-inner {
+	border: 0;
+}
+
 :root {
 	font-family: 'Open Sans', Arial, sans-serif;
 	color-scheme: light;

@@ -257,9 +257,6 @@
 	outline: 2px solid #fff;
 	background: #111;
 }
-#vibeos-root[data-xfce-theme='HighContrast'] button:focus-visible {
-	outline: 3px solid #ffec00;
-}
 #vibeos-root {
 	font-family: var(--vo-ui-font);
 	font-size: calc(var(--vo-ui-font-size) * 1.3);

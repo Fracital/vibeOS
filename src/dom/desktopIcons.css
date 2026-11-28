@@ -62,7 +62,6 @@
 .vo-desktop-icon:focus-visible {
 	border-color: rgb(227 238 255 / 65%);
 	background: rgb(48 117 188 / 56%);
-	outline: none;
 }
 
 .vo-desktop-icon.vo-desktop-icon-dragging {
@@ -116,7 +115,6 @@
 .vo-desktop-icon-menu button:focus-visible {
 	background: #3679c2;
 	color: white;
-	outline: none;
 }
 
 .vo-desktop-icon-menu .vo-desktop-icon-danger:hover {
