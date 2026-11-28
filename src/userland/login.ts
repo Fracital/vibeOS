@@ -24,8 +24,11 @@ export async function guestUtmp(ctx:CommandContext,path:string,checkPids:boolean
   return result;
  });
 }
+// procps-ng 4.0.4 library/uptime.c count_users, the build without systemd:
+// getutent over the default utmp, no PID check. glibc's getutent returns no
+// entries when the file cannot be opened, so an absent utmp counts 0 users.
 export async function guestUserCount(ctx:CommandContext):Promise<number>{
- return (await guestUtmp(ctx,UTMP_FILE,true)).filter(isUserProcess).length;
+ return (await guestUtmp(ctx,UTMP_FILE,false,false)).filter(isUserProcess).length;
 }
 export const loginIO=(ctx:CommandContext):PinkyIO=>({
  readUtmp:(path,checkPids)=>guestUtmp(ctx,path,checkPids),

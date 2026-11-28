@@ -57,7 +57,7 @@ test('guest adapters use actual utmp and passwd data, not host data',async()=>{
  const caller={pid:27},seen=[],out=[],err=[];
  const fs={async readFileBytes(p,c){assert.equal(c,caller);if(p==='/var/run/utmp'||p==='/home/user/file')return records;if(p==='/etc/hostid')return new Uint8Array([0x78,0x56,0x34,0x12]);throw Object.assign(Error(),{code:'ENOENT'});},async readFile(p,c){assert.equal(c,caller);if(p==='/etc/passwd')return 'guest:x:1000:1000:& User:/home/user:/bin/sh\n';throw Object.assign(Error(),{code:'ENOENT'});}};
  const ctx={pid:27,caller,cwd:'/home/user',env:{TZ:'UTC'},fs,vfs:{stat:async()=>{throw Object.assign(Error(),{code:'ENOENT'});}},kernelCall:async(op,a)=>{seen.push([op,a]);return a.path!=='/proc/111';},write:async s=>out.push(s),error:async s=>err.push(s)};
- assert.equal(await guestUserCount(ctx),2);assert.equal(seen.length,3);
+ assert.equal(await guestUserCount(ctx),3);assert.equal(seen.length,0);
  assert.equal((await guestUtmp(ctx,'file',false)).length,12);
  assert.equal(await guestHostid(ctx),0x12345678n);
  assert.deepEqual(await loginIO(ctx).passwd('guest'),{name:'guest',gecos:'& User',home:'/home/user',shell:'/bin/sh'});
@@ -66,6 +66,6 @@ test('guest adapters use actual utmp and passwd data, not host data',async()=>{
  ctx.argv=[];out.length=0;assert.equal(await commands.get('hostid')(ctx),0);assert.equal(out.join(''),'12345678\n');
  assert.equal(err.join(''),'');
  const missing={...ctx,fs:{readFileBytes:async()=>{throw Object.assign(Error(),{code:'ENOENT'});}}};
- await assert.rejects(guestUserCount(missing),{code:'ENOSYS'});await assert.rejects(guestHostid(missing),{code:'ENOSYS'});
+ assert.equal(await guestUserCount(missing),0);await assert.rejects(guestHostid(missing),{code:'ENOSYS'});
  assert.deepEqual(await guestUtmp(missing,'missing',false),[]);
 });

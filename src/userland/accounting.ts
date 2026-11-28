@@ -44,13 +44,26 @@ export async function dfIO(ctx:CommandContext):Promise<DfIO>{
   sync:async()=>{throw Object.assign(Error('sync provider unavailable'),{code:'ENOSYS'});},
  };
 }
-const memFields=['MemTotal','MemFree','MemAvailable','Cached','SReclaimable','Shmem','Buffers','SwapTotal','SwapFree'];
+// free(1) needs these measured. The guest kernel reports SwapTotal and
+// SwapFree as a measured 0 (it has no swap).
+const memRequired=['MemTotal','MemFree','MemAvailable','SwapTotal','SwapFree'];
+// library/meminfo.c leaves a field the kernel does not report at 0: the
+// page cache fields on a kernel with no page cache, High and Low without
+// CONFIG_HIGHMEM (x86_64). The guest kernel writes Buffers and Cached as 0
+// for parser compatibility only and reports them unavailable, so those
+// rows are dropped here and procps' own absent-field rule applies.
+const memOptional=new Set(['Cached','SReclaimable','Shmem','Buffers','HighFree','HighTotal','LowFree','LowTotal']);
+const memRow=/^([^:]+):\s*\d+(?:\s+kB)?\s*$/;
 export const freeIO=(ctx:CommandContext):FreeIO=>({
  async meminfo(extra=[]){
-  const fields=[...memFields,...extra],text=await procText(ctx,'/proc/meminfo',fields);
-  const present=new Set(text.split('\n').filter(line=>/^[^:]+:\s*\d+(?:\s+kB)?\s*$/.test(line)).map(line=>line.split(':')[0]));
-  if(fields.some(field=>!present.has(field)))throw errno('EIO');
-  return text;
+  const required=[...memRequired,...extra.filter(field=>!memOptional.has(field))];
+  const text=await procText(ctx,'/proc/meminfo',required);
+  const absent=new Set<string>();
+  for(const field of memOptional)if(await ctx.kernelCall('vibe.proc.available',{path:'/proc/meminfo',field})!==true)absent.add(field);
+  const lines=text.split('\n').filter(line=>!absent.has(memRow.exec(line)?.[1]??''));
+  const present=new Set(lines.map(line=>memRow.exec(line)?.[1]).filter(Boolean));
+  if(required.some(field=>!present.has(field)))throw errno('EIO');
+  return lines.join('\n');
  },
  write:ctx.write,
  sleep:us=>new Promise<void>((resolve,reject)=>{
