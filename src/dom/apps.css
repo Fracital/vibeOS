@@ -389,9 +389,6 @@
 	tab-size: 4;
 }
 
-.vo-app-editor-text:focus-visible {
-}
-
 .vo-app-editor-context {
 	position: absolute;
 	z-index: 20;
