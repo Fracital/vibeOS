@@ -122,7 +122,9 @@ export class XfwmSettings {
 	static buttonLayoutPropertyChanged(value: string, previous = {active: ['|'], hidden: ['O', 'T', 'S', 'H', 'M', 'C']}): {active: string[]; hidden: string[]} {
 		// GTK moves every non-title active child to the end of the hidden box,
 		// then reparents matching children in string order, including duplicates.
-		const active = previous.active.filter(key => key === '|');
+		// TypeScript 5.5+ infers a '|' literal predicate from this filter; the
+		// list receives every button key below.
+		const active: string[] = previous.active.filter(key => key === '|');
 		const hidden = [...previous.hidden, ...previous.active.filter(key => key !== '|')];
 		for (const key of value) {
 			const list = active.includes(key) ? active : hidden;
