@@ -189,6 +189,20 @@ test('persistent service remains alive after view closes', async () => {
 	await runtime.dispose(); assert.equal(stopped,1);
 });
 
+test('a handle close policy overrides the descriptor when its view closes', async () => {
+	let stopped=0, policy='keep-running';
+	const { runtime } = fixture([descriptor('appfinder', () => ({
+		get closePolicy() { return policy; }, launch() {}, dispose() { stopped++; }
+	}), {startup:'on-demand',closePolicy:'keep-running'})], '?native-appfinder=1');
+	await runtime.launch(['appfinder']);
+	await runtime.viewClosed('appfinder');
+	assert.equal(stopped,0); assert.equal(runtime.ready('appfinder'),true);
+	policy='dispose';
+	await runtime.viewClosed('appfinder');
+	assert.equal(stopped,1); assert.equal(runtime.ready('appfinder'),false);
+	await runtime.dispose();
+});
+
 test('phased startup is idempotent and never starts disabled services', async () => {
 	const order = [];
 	const { runtime } = fixture([

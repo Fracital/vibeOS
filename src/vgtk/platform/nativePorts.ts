@@ -133,6 +133,11 @@ export interface NativePortHandle {
 	 * before gtk_main (xfce4-taskmanager --start-hidden without a tray). The
 	 * runtime disposes the handle and ends the process with this code. */
 	exited?: { code: number };
+	/** Read when the view closes, overriding the descriptor's closePolicy
+	 * for this instance: a GTK program decides at its last window's destroy
+	 * whether gtk_main_quit runs (xfce4-appfinder without its D-Bus service,
+	 * or with /enable-service off). */
+	readonly closePolicy?: 'dispose' | 'keep-running';
 }
 export interface NativePortDescriptor {
 	id: NativePortId;
@@ -703,7 +708,7 @@ export class NativePortRuntime {
 				entry.keyed.delete(key);
 				try{await entry.handle.keyedViewClosed?.(key,geometry&&{...geometry});}
 				finally{await this.adapter.closeView(id);}
-				if(!entry.keyed.size&&!entry.mainView&&entry.port.startup==='on-demand'&&entry.port.closePolicy!=='keep-running')await this.stop(instanceId);
+				if(!entry.keyed.size&&!entry.mainView&&entry.port.startup==='on-demand'&&(entry.handle.closePolicy??entry.port.closePolicy)!=='keep-running')await this.stop(instanceId);
 			});
 			return true;
 		}
@@ -716,7 +721,7 @@ export class NativePortRuntime {
 				await entry.handle.beforeClose({...geometry});
 			}
 			// A process with other windows open keeps running.
-			if (entry.port.startup === 'on-demand' && entry.port.closePolicy !== 'keep-running' && !entry.keyed.size) await this.stop(id);
+			if (entry.port.startup === 'on-demand' && (entry.handle.closePolicy ?? entry.port.closePolicy) !== 'keep-running' && !entry.keyed.size) await this.stop(id);
 		});
 		return true;
 	}
