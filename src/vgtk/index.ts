@@ -29,6 +29,7 @@ export * from './widgets/menu';
 export * from './widgets/menuBar';
 export * from './widgets/mnemonic';
 export * from './widgets/window';
+export * from './widgets/aboutDialog';
 export * from './widgets/misc';
 export * from './widgets/alignment';
 export * from './widgets/spinButton';
