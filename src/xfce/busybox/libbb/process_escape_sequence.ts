@@ -1,71 +1,65 @@
 // BusyBox 1.37.0, libbb/process_escape_sequence.c (GPL-2.0-or-later).
 // Copyright (C) Manuel Novoa III <mjn3@codepoet.org>
 // and Vladimir Oleynik <dzo@simtreas.ru>.
-// Both functions ported, including the C pointer advancement on invalid
-// escape sequences and octal/hex overflow.
+// Both functions ported (WANT_HEX_ESCAPES 1). C strings with an index for
+// the pointer; past the end reads as NUL.
 
-export function bbProcessEscapeSequence(src: Uint8Array, ptr: number): { value: number; ptr: number } {
+const at = (s: string, i: number): number => (i < s.length ? s.charCodeAt(i) & 0xff : 0);
+
+const charmap = [97, 98, 101, 102, 110, 114, 116, 118, 92, 0, 7, 8, 27, 12, 10, 13, 9, 11, 92, 92];
+
+// the byte and the index after the sequence (*ptr)
+export function bb_process_escape_sequence(s: string, ptr: number): { c: number; ptr: number } {
+	let num_digits = 0, n = 0, base = 8;
 	let q = ptr;
-	let numDigits = 0;
-	let n = 0;
-	let base = 8;
-
-	if (src[q] === 120) {
-		q++;
+	if (at(s, q) === 120) {
+		++q;
 		base = 16;
-		numDigits++;
+		++num_digits;
 	}
-
 	do {
-		let d = ((src[q] ?? 0) - 48) >>> 0;
+		let d = (at(s, q) - 48) >>> 0;
 		if (d >= 10) {
-			d = (((src[q] ?? 0) | 0x20) - 97) >>> 0;
+			d = ((at(s, q) | 0x20) - 97) >>> 0;
 			if ((d | 0) >= 0) d += 10;
 		}
 		if (d >= base) {
 			if (base === 16) {
-				numDigits--;
-				if (numDigits === 0) return { value: 92, ptr };
+				--num_digits;
+				if (num_digits === 0) return { c: 92, ptr };
 			}
 			break;
 		}
-
 		const r = n * base + d;
 		if (r > 255) break;
 		n = r;
-		q++;
-	} while (++numDigits < 3);
-
-	if (numDigits === 0) {
-		const charmap = [97, 98, 101, 102, 110, 114, 116, 118, 92, 0,
-			7, 8, 27, 12, 10, 13, 9, 11, 92, 92];
+		++q;
+	} while (++num_digits < 3);
+	if (num_digits === 0) {
 		let p = 0;
 		do {
-			if (charmap[p] === (src[q] ?? 0)) {
+			if (charmap[p] === at(s, q)) {
 				q++;
 				break;
 			}
 		} while (charmap[++p] !== 0);
-		n = charmap[p + charmap.length / 2];
+		n = charmap[p + 10];
 	}
-
-	return { value: n, ptr: q };
+	return { c: n & 0xff, ptr: q };
 }
 
-export function strcpyAndProcessEscapeSequences(src: Uint8Array): Uint8Array {
-	const dst = new Uint8Array(src.length + 1);
-	let from = 0;
-	let to = 0;
-	while (true) {
-		const c = src[from++] ?? 0;
-		let c1 = c;
+export function strcpy_and_process_escape_sequences(src: string): string {
+	let dst = '';
+	let i = 0;
+	for (;;) {
+		let c1 = at(src, i++);
+		const c = c1;
 		if (c1 === 92) {
-			const result = bbProcessEscapeSequence(src, from);
-			c1 = result.value;
-			from = result.ptr;
+			const r = bb_process_escape_sequence(src, i);
+			c1 = r.c;
+			i = r.ptr;
 		}
-		dst[to] = c1;
-		if (c === 0) return dst.subarray(0, to + 1);
-		to++;
+		if (c === 0) return dst;
+		dst += String.fromCharCode(c1);
 	}
 }

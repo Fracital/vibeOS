@@ -1,17 +1,28 @@
 // BusyBox 1.37.0, libbb/full_write.c (GPL-2.0-or-later).
-// Copyright (C) 1999-2004 Erik Andersen <andersen@codepoet.org>.
-// All functions ported. Return the last errno separately from count.
+// Copyright (C) 1999-2004 by Erik Andersen <andersen@codepoet.org>.
+// All of it ported. BUF is bytes or a C string.
 
-import { safeWrite, type Write } from './safe_write.ts';
+import { safe_write } from './safe_write.ts';
+import { bytesOf } from '../runtime/cstr.ts';
 
-export async function fullWrite(write: Write, fd: number, buf: Uint8Array): Promise<{ count: number; errno: number }> {
+// returns the count written, or -1 with errno when nothing was written
+export function full_write(fd: number, buf: Uint8Array | string, len?: number): number {
+	let b = typeof buf === 'string' ? bytesOf(buf) : buf;
+	if (len == null) len = b.length;
 	let total = 0;
-	let len = buf.length;
 	while (len) {
-		const cc = await safeWrite(write, fd, buf.subarray(total));
-		if (cc < 0) return { count: total || -1, errno: -cc };
+		const cc = safe_write(fd, b, len);
+		if (cc < 0) {
+			if (total) {
+				// we already wrote some!
+				// user can do another write to know the error code
+				return total;
+			}
+			return cc;
+		}
 		total += cc;
+		b = b.subarray(cc);
 		len -= cc;
 	}
-	return { count: total, errno: 0 };
+	return total;
 }
