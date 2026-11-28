@@ -316,7 +316,9 @@ test('workspace move submenu labels match GRegex in update_move_submenu', () => 
 test('accelerators: unminimize and close act on the focused desktop selection', async () => {
 	const { desktops, views, windows, accelGroup } = setup({ windows: [win('a')] });
 	views.get('m0').selected = ['a'];
-	assert.equal(accelGroup.activate('o', CONTROL_MASK), true);
+	// The callbacks return void, so GTK's handled accumulator sees FALSE
+	// and activation reports unhandled even though the closure ran.
+	assert.equal(accelGroup.activate('o', CONTROL_MASK), false);
 	desktops[0].focus = true;
 	accelGroup.activate('o', CONTROL_MASK);
 	accelGroup.activate('c', CONTROL_MASK);

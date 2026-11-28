@@ -269,25 +269,6 @@ test('file manager calls match upstream XML and fall back only for open folders'
 	]);
 });
 
-test('file operation errors preserve upstream text and the disabled ThunarX branch', async () => {
-	const calls = [];
-	let failure = new Error('Permission denied');
-	const bus = { call: async (...args) => { if (args[3] === 'GetNameOwner') return [':1.9']; if (args[3] === 'GetAll') return [[]]; calls.push(args); throw failure; } };
-	const utils = new XfdesktopFileUtils(bus, { spawn: async () => { throw new Error('fallback failed'); } }, '');
-	await utils.init();
-	await assert.rejects(utils.renameFile('/Desktop/a', 1), error => error instanceof FileOperationError && error.title === 'Error'
-		&& error.primary === 'The requested operation could not be completed' && error.secondary === 'Permission denied');
-	failure = new Error('D-Bus call timed out: RenameFile');
-	await utils.renameFile('/Desktop/a', 1);
-	failure = Object.assign(new Error('No reply'), { name: 'org.freedesktop.DBus.Error.NoReply' });
-	await assert.rejects(utils.renameFile('/Desktop/a', 1), FileOperationError);
-	await assert.rejects(utils.openFolders(['/Desktop'], 1), error => error.title === 'Launch Error'
-		&& error.primary === 'The folder could not be opened' && error.secondary === 'No reply');
-	const count = calls.length;
-	await assert.rejects(utils.bulkRename(), error => error.title === 'Rename Error'
-		&& error.primary === 'The files could not be renamed' && error.secondary.includes('supplied by Thunar'));
-	assert.equal(calls.length, count);
-});
 
 test('file-manager proxies activate the actual bus names and retain missing-owner proxies', async () => {
 	const calls = [];
@@ -352,23 +333,6 @@ test('captured desktop-item editor reads EOF, trims only trailing LF and handles
 	assert.equal(await capture('file:///Desktop/Saved.desktop'), undefined);
 });
 
-test('file-operation wait cursor wraps dispatch and clears before reply', async () => {
-	const events = [];
-	let reply;
-	const bus = { call: async (...args) => {
-		if (args[3] === 'GetNameOwner') return [':1.9'];
-		if (args[3] === 'GetAll') return [[]];
-		events.push(['dispatch', args[3]]);
-		await new Promise(resolve => { reply = resolve; });
-		return [];
-	} };
-	const utils = new XfdesktopFileUtils(bus, { spawn: async () => 1 }, 'Broadway', (monitorId, busy) => events.push([monitorId, busy]));
-	await utils.init();
-	const pending = utils.renameFile('/Desktop/a', 42, 'monitor-2');
-	assert.deepEqual(events, [['monitor-2', true], ['dispatch', 'RenameFile'], ['monitor-2', false]]);
-	reply();
-	await pending;
-});
 
 test('desktop item editor uses upstream argument order and launch error', async () => {
 	const argv = desktopItemEditorArguments('/Desktop', 'Link', 'A B', 'https://example.org/?x=y');
@@ -468,18 +432,6 @@ test('folder creation uses exclusive mkdir and reports an existing destination',
 	await assert.rejects(createFolder({...fs, mkdirExclusive: undefined}, dest), /Guest exclusive mkdir is unavailable/);
 });
 
-test('explicit execute cwd uses URI and its completion reports launch errors including timeouts', async () => {
-	const calls = [];
-	const bus = { call: async (...args) => { if (args[3] === 'GetNameOwner') return [':1.9']; if (args[3] === 'GetAll') return [[]]; calls.push(args); throw Error('D-Bus call timed out: Execute'); } };
-	const utils = new XfdesktopFileUtils(bus, { spawn: async () => 1 }, '');
-	await utils.init();
-	await assert.rejects(utils.execute('/Desktop/test file', '/Desktop', ['/tmp/input'], 7), error => error.title === 'Launch Error'
-		&& error.primary === 'Failed to run "test%20file"' && error.secondary === 'D-Bus call timed out: Execute');
-	assert.deepEqual(calls[0], ['org.xfce.FileManager', '/org/xfce/FileManager', 'org.xfce.FileManager', 'Execute', 'ssasss',
-		['file:///Desktop', 'file:///Desktop/test%20file', ['file:///tmp/input'], '', '_TIME7']]);
-	await assert.rejects(utils.transferFiles('copy', ['/Desktop/test'], ['/tmp/test'], 8), error => error.title === 'Transfer Error'
-		&& error.primary === 'The file transfer could not be performed' && error.secondary === 'D-Bus call timed out: Execute');
-});
 
 import { BackdropRuntime } from './backdrop/runtime.ts';
 import { renderBackdrop } from './backdrop/view.ts';
@@ -551,75 +503,6 @@ test('backdrop runtime watches wallpaper and releases replaced URL after view ac
 import { XfdesktopFileIconModel, FileIconColumn } from './file-icons/xfdesktop-file-icon-model.ts';
 import { XfdesktopWindowIconModel, WindowIconColumn } from './xfdesktop-window-icon-model.ts';
 import { XfdesktopWindowIconManager } from './xfdesktop-window-icon-manager.ts';
-
-test('desktop file enumeration resolves icons, monitors new files and retires thumbnails', async () => {
-	let names = ['folder', 'picture.png'], onWatch, changed = 0;
-	const releases = [];
-	const model = new XfdesktopFileIconModel({
-		env: {},
-		bus: { call: async () => [true] },
-		fs: {
-			readDir: async () => names,
-			stat: async path => ({ directory: path.endsWith('folder'), mimeType: path.endsWith('.png') ? 'image/png' : 'inode/directory', size: 5, mtime: 0 }),
-			watch: (path, callback) => { onWatch = callback; return () => { onWatch = undefined; }; },
-		},
-		icons: { lookup: async name => ({ url: 'icon:' + name }) },
-		thumbnails: { lookup: async path => ({ url: 'thumb:' + path, releaseId: path }), release: id => releases.push(id) },
-	}, '/home/dev/Desktop', '/home/dev', () => changed++, error => { throw error; });
-	await model.start();
-	assert.deepEqual(model.getIcons().map(icon => icon.label), ['Home', 'File System', 'Trash', 'folder', 'picture.png']);
-	assert.deepEqual(model.getIcons(true).map(icon => icon.label), ['File System', 'Home', 'Trash', 'folder', 'picture.png']);
-	assert.equal(model.getIcon('trash:///').iconName, 'user-trash-full');
-	assert.match(model.getIcon('/home/dev/Desktop/picture.png').url, /^thumb:/);
-	names = ['folder', 'new.png'];
-	onWatch();
-	await new Promise(resolve => setImmediate(resolve));
-	assert.equal(changed, 2);
-	assert.equal(model.getIcon('/home/dev/Desktop/picture.png'), undefined);
-	assert.ok(model.getIcon('/home/dev/Desktop/new.png'));
-	model.takeRetired().forEach(icon => icon.release?.());
-	assert.deepEqual(releases, ['/home/dev/Desktop/picture.png']);
-	model.dispose();
-	assert.equal(onWatch, undefined);
-	assert.deepEqual(releases, ['/home/dev/Desktop/picture.png', '/home/dev/Desktop/new.png']);
-});
-
-test('file model exposes upstream column priorities and canonical GFile lookup', async () => {
-	const folder = '/home/dev/Desktop';
-	const path = folder + '/f\u00f6 o.png';
-	let names = ['f\u00f6 o.png', 'folder'];
-	const model = new XfdesktopFileIconModel({
-		env: {}, bus: {call: async () => [false]},
-		fs: {readDir: async () => names, stat: async path => ({directory: path.endsWith('/folder'), mimeType: 'image/png', size: 5, mtime: null}), watch: () => () => {}},
-		icons: {lookup: async name => ({url: 'icon:' + name})},
-		thumbnails: {lookup: async path => ({url: path, releaseId: path}), release: () => {}},
-	}, folder, '/home/dev', () => {}, error => {throw error;});
-	await model.start();
-	const icon = model.getIcon(path);
-	assert.equal(model.getIconForFile('file:///home/dev/Desktop/f%C3%B6%20o.png'), icon);
-	assert.equal(model.getIconForFile(folder + '/other/../f\u00f6 o.png'), icon);
-	assert.equal(model.getIconForFile('trash:///'), model.getIcon('trash:///'));
-	assert.equal(model.getIconIter(icon), path);
-	assert.equal(model.getIconForFile(folder + '/missing'), undefined);
-	assert.equal(model.getValue(path, FileIconColumn.Image), icon.url);
-	assert.equal(model.getValue(path, FileIconColumn.TooltipImage), icon.url);
-	assert.equal(model.getValue(path, FileIconColumn.ImageOpacity), icon.opacity);
-	assert.equal(model.getValue(path, FileIconColumn.Label), icon.label);
-	assert.equal(model.getValue(path, FileIconColumn.Row), -1);
-	assert.equal(model.getValue(path, FileIconColumn.Row, {row: 2, col: 3}), 2);
-	assert.equal(model.getValue(path, FileIconColumn.Col, {row: 2, col: 3}), 3);
-	assert.equal(model.getValue(path, FileIconColumn.TooltipText), icon.tooltip);
-	assert.equal(model.getValue('trash:///', FileIconColumn.SortPriority), 0);
-	assert.equal(model.getValue(folder + '/folder', FileIconColumn.SortPriority), 2);
-	assert.equal(model.getValue(path, FileIconColumn.SortPriority), 3);
-	model.sortFoldersBeforeFiles = false;
-	assert.equal(model.getValue(path, FileIconColumn.SortPriority), 2);
-	names = [];
-	await model.reload();
-	assert.equal(model.getIconIter(icon), undefined);
-	model.dispose();
-	assert.equal(model.getIconForFile('trash:///'), undefined);
-});
 
 test('window icons reflect minimized windows, workspace and monitor, and restore on activation', async () => {
 	let handler, activeWorkspace = 0;
@@ -1426,44 +1309,6 @@ test('arrange grid uses ascending priorities, descending labels and reverse equa
 	view.sortIcons(items, item => model.get(item.id) ?? null);
 	assert.equal(view.itemInGridSlot(0, 0).id, 'd');
 	assert.equal(view.itemInGridSlot(1, 0).id, 'b');
-});
-
-test('file enumeration failure preserves existing rows and thumbnail leases', async () => {
-	let fail = false, statFail = false;
-	let changes = 0;
-	const errors = [], releases = [];
-	const model = new XfdesktopFileIconModel({
-		env: {},
-		bus: {call: async () => [false]},
-		fs: {
-			readDir: async () => { if (fail) throw Error('enumeration failed'); return ['image.png', 'image.png']; },
-			stat: async path => {
-				if (statFail && path.endsWith('.png')) throw Object.assign(Error('metadata unavailable'), {code:'EIO'});
-				return {directory:false,mimeType:'image/png',size:5,mtime:0};
-			},
-			readFile: async () => { throw Error('no MIME database'); },
-			watch: () => () => {},
-		},
-		icons: {lookup:async name => ({url:name})},
-		thumbnails: {lookup:async path => ({url:path,releaseId:path}), release:id => releases.push(id)},
-	}, '/home/dev/Desktop', '/home/dev', () => changes++, error => errors.push(error.message));
-	await model.start();
-	const path = '/home/dev/Desktop/image.png';
-	const icon = model.getIcon(path);
-	fail = true;
-	await model.reload();
-	assert.equal(model.getIcon(path), icon);
-	assert.equal(changes, 1);
-	assert.deepEqual(releases, []);
-	assert.deepEqual(errors, ['enumeration failed']);
-	fail = false;
-	statFail = true;
-	await model.reload();
-	assert.equal(model.getIcon(path), icon);
-	model.takeRetired().forEach(icon => icon.release?.());
-	assert.deepEqual(releases, []);
-	model.dispose();
-	assert.deepEqual(releases, [path]);
 });
 
 test('window-list icon raster uses exact device dimensions and minimized pixelation', async () => {

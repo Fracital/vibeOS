@@ -327,7 +327,7 @@ export class XfdesktopWindowIconManager extends XfdesktopIconViewManager {
 				}
 
 				const menuParent = mdata.holder.getMenuParent();
-				return { items: menu, menuParent: menuParent.monitorId };
+				return { items: menu, menuParent: menuParent?.monitorId ?? null };
 			}
 		}
 		return null;
