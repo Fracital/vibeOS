@@ -1,70 +1,165 @@
-// xfce4-panel e801d6e2, plugins/systray/sn-box.c and sn-button.c.
-import { GtkContainer,GtkButton,GtkToggleButton,GtkImage } from '../../../../vgtk/index.ts';
-import { SnConfig } from './sn-config.ts';
-import { measureAndAllocate } from './sn-box.ts';
-import type { SnState } from './sn-plugin.ts';
+// xfce4-panel e801d6e2, plugins/systray/sn-plugin.c, widget half.
+// Copyright (c) 2017 Viktor Odintsev <ninetls@xfce.org>. GPL-2.0-or-later.
+// plugin->box with the StatusNotifier box and the arrow button. The XEmbed
+// systray box (ENABLE_X11) is not built for Broadway.
+import { GtkContainer, GtkToggleButton, type GtkMenu, type GtkWidget, type MenuAnchor } from '../../../../vgtk/index.ts';
 import type { PanelProperties } from '../../panel-application.ts';
+import { SnBoxView } from './sn-box.view.ts';
+import { SnButtonView, type SnButtonHost } from './sn-button.view.ts';
+import { SnConfig, type SnOrientation } from './sn-config.ts';
+import type { SnState } from './sn-plugin.ts';
+
+export interface SnPopupHost {
+	widgetAnchor: MenuAnchor;
+	menuAnchor: MenuAnchor;
+	freeze(): void;
+	thaw(): void;
+	themeScope?: string;
+}
+
+type ArrowType = 'left' | 'right' | 'up' | 'down';
+const arrowGlyphs: Record<ArrowType, string> = {left: '◂', right: '▸', up: '▴', down: '▾'};
+
+// box spacing of gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 1)
+const boxSpacing = 1;
 
 export class SnPluginView extends GtkContainer {
-	private config:SnConfig;
-	private state:SnState={items:[],known:[],hidden:[]};
-	private buttons=new Map<string,GtkButton>();
-	private readonly arrow:GtkToggleButton;
-	private showHidden=false;
-	constructor(properties:PanelProperties,size:number,nrows:number,iconSize:number,private readonly horizontal:boolean,
-		private readonly send:(event:string,value:string)=>void,private readonly changed:()=>void){
-		super({visible:true},'box');
-		this.config=new SnConfig(properties,size,nrows,iconSize);
-		this.arrow=new GtkToggleButton({visible:false,relief:'none',label:horizontal?'\u25b8':'\u25be'});
-		this.arrow.addCssClass('panel-arrow-button');
-		this.add(this.arrow);
-		this.arrow.connect('toggled',()=>{
-			this.showHidden=this.arrow.getActive();
-			this.arrow.setLabel(this.horizontal?(this.showHidden?'\u25c2':'\u25b8'):(this.showHidden?'\u25b4':'\u25be'));
-			this.changed();
-		});
+	readonly config: SnConfig;
+	readonly snBox: SnBoxView;
+	readonly button: GtkToggleButton;
+	private readonly buttons = new Map<number, SnButtonView>();
+	private readonly host: SnButtonHost;
+	private hasHiddenSystrayItems = false;
+	private hasHiddenSnItems = false;
+	state: SnState | undefined;
+
+	// sn_plugin_construct (widget half), size_changed and mode_changed
+	constructor(properties: PanelProperties, size: number, nrows: number, iconSize: number, private readonly mode: number,
+		private readonly send: (event: string, value: string) => void, private readonly changed: () => void, popup?: SnPopupHost) {
+		super({visible: true}, 'box');
+		this.element.style.position = 'relative';
+		this.config = new SnConfig();
+		this.config.bindProperties(properties);
+		const panelOrientation: SnOrientation = mode === 0 ? 'horizontal' : 'vertical';
+		this.config.setOrientation(panelOrientation, mode === 1 ? 'vertical' : 'horizontal');
+		this.config.setSize(size, nrows, iconSize);
+		this.host = {
+			send: (event, value) => this.send(event, value),
+			popupMenu: (menu: GtkMenu, widget: GtkWidget) => {
+				popup?.freeze();
+				const thaw = menu.connect('deactivate', () => {
+					menu.disconnect(thaw);
+					popup?.thaw();
+				});
+				menu.popupAtWidget(widget, popup?.widgetAnchor ?? 'south-west', popup?.menuAnchor ?? 'north-west');
+			},
+			themeScope: popup?.themeScope,
+		};
+		// Add statusnotifier box
+		this.snBox = new SnBoxView(this.config, () => this.snboxHasHiddenCb());
+		this.add(this.snBox);
+		// Systray arrow button
+		this.button = new GtkToggleButton({visible: false, relief: 'none', label: arrowGlyphs.right});
+		this.button.addCssClass('panel-arrow-button');
+		this.button.connect('toggled', () => this.buttonToggled());
+		this.add(this.button);
+		this.setArrowType(this.horizontal ? 'right' : 'down');
 	}
-	update(state:SnState):void{
-		this.state=state;
-		this.config.knownItems=state.known;
-		this.config.hiddenItems=new Set(state.hidden);
-		for(const widget of this.buttons.values())widget.destroy();
-		this.buttons.clear();
-		for(const item of state.items){
-			const button=new GtkButton({visible:true,relief:'none',name:'sn-button','tooltip-text':item.tooltip??item.title});
-			button.element.style.padding='0';button.element.style.borderWidth='0';
-			button.add(new GtkImage({visible:true,src:item.url,'pixel-size':this.config.getDimensions().iconSize}));
-			button.connect('button-release-event',(_,event:PointerEvent)=>{
-				if(event.ctrlKey&&event.button===2)return false;
-				const rect=button.element.getBoundingClientRect();
-				if(event.clientX<rect.left||event.clientX>rect.right||event.clientY<rect.top||event.clientY>rect.bottom)return false;
-				this.send('button',JSON.stringify([item.id,event.button+1,event.screenX,event.screenY]));return true;
-			});
-			button.connect('popup-menu',()=>!this.config.menuIsPrimary&&Boolean(item.menuPath));
-			button.connect('scroll-event',(_,event:WheelEvent)=>{
-				this.send('scroll',JSON.stringify([item.id,Math.sign(event.deltaX),Math.sign(event.deltaY)]));return true;
-			});
-			this.add(button);this.buttons.set(item.id,button);
+
+	private get horizontal(): boolean { return this.mode === 0; }
+
+	private setArrowType(type: ArrowType): void {
+		this.button.setLabel(arrowGlyphs[type]);
+	}
+
+	private updateButtonVisibility(): void {
+		const visible = this.hasHiddenSystrayItems || this.hasHiddenSnItems;
+		if (visible !== this.button.getProperty('visible')) {
+			this.button.setVisible(visible);
+			queueMicrotask(() => this.changed());
 		}
 	}
-	private layout(){
-		const dim=this.config.getDimensions();
-		return measureAndAllocate(this.config,this.state.items.map(i=>({id:i.id,name:i.name,width:dim.iconSize,height:dim.iconSize})),this.showHidden,this.horizontal);
+
+	private snboxHasHiddenCb(): void {
+		this.hasHiddenSnItems = this.snBox.hasHiddenItems();
+		this.updateButtonVisibility();
 	}
-	private length(){
-		const l=this.layout();
-		const length=l.length+(l.hidden?13+(l.length?1:0):0);
-		return {minimum:length,natural:length};
+
+	private buttonToggled(): void {
+		const showHidden = this.button.getActive();
+		this.snBox.setShowHidden(showHidden);
+		if (this.horizontal) this.setArrowType(showHidden ? 'left' : 'right');
+		else this.setArrowType(showHidden ? 'up' : 'down');
+		this.changed();
 	}
-	override getPreferredWidth(){return this.horizontal?this.length():{minimum:this.config.panelSize,natural:this.config.panelSize};}
-	override getPreferredHeight(){return this.horizontal?{minimum:this.config.panelSize,natural:this.config.panelSize}:this.length();}
-	override sizeAllocate(rect:{x:number;y:number;width:number;height:number}):void{
+
+	// sn_plugin_item_added / sn_plugin_item_removed as seen from the view:
+	// the worker state lists the buttons of its box
+	update(state: SnState): void {
+		this.state = state;
+		this.config.setProperty('known-items', state.known);
+		this.config.setProperty('hidden-items', state.hidden);
+		const ids = new Set(state.buttons.map(button => button.id));
+		for (const [id, button] of [...this.buttons]) {
+			if (ids.has(id)) continue;
+			this.snBox.removeButton(button);
+			button.destroy();
+			this.buttons.delete(id);
+		}
+		// sn_box_add prepends; adding the newest last keeps the worker order
+		for (const buttonState of [...state.buttons].reverse()) {
+			const existing = this.buttons.get(buttonState.id);
+			if (existing) existing.update(buttonState);
+			else {
+				const button = new SnButtonView(buttonState, this.config, this.host);
+				this.buttons.set(buttonState.id, button);
+				this.snBox.addButton(button);
+			}
+		}
+		this.snBox.listChanged();
+	}
+
+	private arrowLength(): number {
+		if (!this.button.getProperty('visible')) return 0;
+		return boxSpacing + (this.horizontal ? this.button.getPreferredWidth().natural : this.button.getPreferredHeight().natural);
+	}
+
+	override getPreferredWidth(): {minimum: number; natural: number} {
+		const box = this.snBox.getPreferredWidth();
+		if (this.horizontal) {
+			const length = box.natural + this.arrowLength();
+			return {minimum: length, natural: length};
+		}
+		return box;
+	}
+
+	override getPreferredHeight(): {minimum: number; natural: number} {
+		const box = this.snBox.getPreferredHeight();
+		if (!this.horizontal) {
+			const length = box.natural + this.arrowLength();
+			return {minimum: length, natural: length};
+		}
+		return box;
+	}
+
+	// gtk_box allocation: the expanding sn box takes what the arrow leaves
+	override sizeAllocate(rect: {x: number; y: number; width: number; height: number}): void {
 		super.sizeAllocate(rect);
-		const l=this.layout(),visible=new Set(l.allocations.map(a=>a.id));
-		for(const [id,button] of this.buttons)button.setVisible(visible.has(id));
-		for(const a of l.allocations)this.buttons.get(a.id)?.sizeAllocate(a);
-		this.arrow.setVisible(l.hidden>0);
-		const end=l.length+(l.length?1:0);
-		if(l.hidden)this.arrow.sizeAllocate(this.horizontal?{x:end,y:0,width:13,height:rect.height}:{x:0,y:end,width:rect.width,height:13});
+		const arrow = this.arrowLength();
+		const along = this.horizontal ? rect.width : rect.height;
+		const boxLength = Math.max(0, along - arrow);
+		if (this.horizontal) this.snBox.sizeAllocate({x: 0, y: 0, width: boxLength, height: rect.height});
+		else this.snBox.sizeAllocate({x: 0, y: 0, width: rect.width, height: boxLength});
+		if (arrow) {
+			const length = arrow - boxSpacing;
+			if (this.horizontal) this.button.sizeAllocate({x: boxLength + boxSpacing, y: 0, width: length, height: rect.height});
+			else this.button.sizeAllocate({x: 0, y: boxLength + boxSpacing, width: rect.width, height: length});
+		}
+	}
+
+	override destroy(): void {
+		for (const button of this.buttons.values()) button.destroy();
+		this.buttons.clear();
+		super.destroy();
 	}
 }
