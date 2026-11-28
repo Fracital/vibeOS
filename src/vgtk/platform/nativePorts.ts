@@ -6,6 +6,7 @@ import type { Variant, Unsubscribe } from './types';
 import {encodeScaledRootPng} from '../theme/pixbufPng';
 import type {RootScreenshot} from './rootWindow';
 import type {LogoutGrabTarget,NativeWindowHints} from './logoutHost';
+import {nativePortSelected,nativePortExplicit} from './nativeDefaults';
 import {validateCliResult,type NativeCliDescriptor,type NativeCliInvocation,type NativeCliResult,type NativeCliViewHost} from './cli';
 
 export const nativePortIds = ['panel', 'xfdesktop', 'notifyd', 'taskmanager', 'appfinder', 'xfconfd', 'session', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'xfconf-query', 'notifyd-config', 'thunar', 'terminal', 'mousepad', 'fastfetch', 'busybox', 'screenshooter'] as const;
@@ -13,7 +14,7 @@ export type NativePortId = typeof nativePortIds[number];
 
 export function enabledNativePorts(search: string): NativePortId[] {
 	const params = new URLSearchParams(search);
-	return nativePortIds.filter(id => (params.get('native-' + id) ?? params.get('native-all')) === '1');
+	return nativePortIds.filter(id => nativePortSelected(params, id));
 }
 
 export interface DBusMessage {
@@ -168,10 +169,12 @@ export class NativePortRegistry {
 		}
 	}
 	select(search: string): NativePortDescriptor[] {
-		return enabledNativePorts(search).map(id => {
+		const params = new URLSearchParams(search);
+		return enabledNativePorts(search).flatMap(id => {
 			const port = this.ports.get(id);
-			if (!port) throw Error('Native port is enabled but not built: ' + id);
-			return port;
+			if (port) return [port];
+			if (nativePortExplicit(params, id)) throw Error('Native port is enabled but not built: ' + id);
+			return [];
 		});
 	}
 	forwardOptIns(pageQuery:URLSearchParams,sessionQuery:URLSearchParams):void {
