@@ -253,7 +253,9 @@ async function run(mode) {
 	try {
 		await page.navigate();
 		await poll(() => page.eval('document.readyState === "complete" && !!document.querySelector("#vibeos-root")'), 'page', 30000);
-		await page.eval('window.dispatchEvent(new Event("resize")), true');
+		// CDP emulation changes DPR without a resize event; a busy booting page
+		// may miss one evaluation deadline, so retry instead of failing.
+		await poll(() => page.eval('window.dispatchEvent(new Event("resize")), true'), 'resize notification', 240000);
 		await poll(() => page.eval(`(async () => {
 			const root = document.querySelector('#vibeos-root');
 			const frame = [...document.querySelectorAll('iframe')].find(f => { try { return !!f.contentWindow.vibeosSession; } catch { return false; } });
