@@ -10,9 +10,9 @@
 import type { NativeCloseGeometry, NativeViewOptions, PlatformServices } from '../../../vgtk/platform';
 import type { NativeCliResult, NativeCliViewHost } from '../../../vgtk/platform/cli';
 import type { ProgramMessage } from '../../../vgtk/shell';
-import { managerVersion, optionError, planManagerProgram, prgname } from './cli';
+import { managerVersion, optionError, planManagerProgram } from './cli';
 import { gLogFormat, type GLogLevel } from './gmessages';
-import { XfceSettingsManagerDialog, type HelpRequest } from './xfce-settings-manager-dialog';
+import { XfceSettingsManagerDialog } from './xfce-settings-manager-dialog';
 
 /** What main () sees of its process. */
 export interface ManagerInvocation {
@@ -26,9 +26,10 @@ export interface ManagerInvocation {
 	/** Resolves with the wait status a signal imposes. */
 	terminated: Promise<NativeCliResult>;
 	now?: () => Date;
-	/** xfce_dialog_show_help_with_version from libxfce4ui, once it exists. */
-	showHelp?(request: HelpRequest): Promise<void>;
 }
+
+// SIGABRT: g_log aborts on a fatal level
+const SIGABRT = 6;
 
 // dialog.c set_title (NULL, NULL); the desktop id names the vibeOS window
 // group of xfce4-settings-manager.desktop.
@@ -38,7 +39,7 @@ export function managerWindow(width: number, height: number): NativeViewOptions 
 
 // main.c main
 export async function main(io: ManagerInvocation, services: PlatformServices, view?: NativeCliViewHost): Promise<NativeCliResult> {
-	const plan = planManagerProgram(io.argv, io.env);
+	const plan = planManagerProgram(io.argv, io.env, io.now);
 	io.write(2, plan.stderr);
 	if (plan.kind === 'exit') {
 		io.write(1, plan.stdout);
@@ -48,34 +49,42 @@ export async function main(io: ManagerInvocation, services: PlatformServices, vi
 	// before the --version check
 	if (!view) {
 		const failed = optionError('Cannot open display: ');
-		io.write(1, failed.kind === 'exit' ? failed.stdout : '');
-		return { code: 1 };
+		io.write(1, failed.stdout);
+		io.write(2, failed.stderr);
+		return { code: failed.code ?? 1 };
 	}
 	if (plan.values.version === true) {
 		io.write(1, managerVersion);
 		return { code: 0 };
 	}
-	const program = (io.argv[0] ?? '').split('/').pop() || prgname;
+	let finish!: (result: NativeCliResult) => void;
+	const done = new Promise<NativeCliResult>(resolve => { finish = resolve; });
+	void io.terminated.then(finish);
+	let aborted = false;
 	const log = (level: GLogLevel, domain: string, message: string) => {
-		io.write(2, gLogFormat({ prgname: program, pid: io.pid, color: io.stderrIsTty, now: io.now }, level, domain, message));
+		io.write(2, gLogFormat({ prgname: plan.prgname, pid: io.pid, color: io.stderrIsTty, now: io.now }, level, domain, message));
+		// --g-fatal-warnings: g_log_set_always_fatal (WARNING | CRITICAL)
+		if (plan.gtk.fatalWarnings && level !== 'message') {
+			aborted = true;
+			finish({ signal: SIGABRT });
+		}
 	};
 	// g_setenv ("GDK_CORE_DEVICE_EVENTS", "1", TRUE): every spawned dialog
 	// inherits it
 	const env = { ...io.env, GDK_CORE_DEVICE_EVENTS: '1' };
 	let dialog: XfceSettingsManagerDialog;
 	try {
-		dialog = new XfceSettingsManagerDialog(services, (type, payload) => view.send(type, payload), { env, cwd: io.cwd, log, showHelp: io.showHelp });
+		dialog = new XfceSettingsManagerDialog(services, (type, payload) => view.send(type, payload), { env, cwd: io.cwd, log, prgname: plan.prgname });
 	} catch (error) {
 		// xfconf_init: the channel is this process's xfconf connection
 		log('critical', 'xfce4-settings-manager', 'Failed to connect to Xfconf daemon: ' + (error instanceof Error ? error.message : String(error)));
-		return { code: 1 };
+		return aborted ? { signal: SIGABRT } : { code: 1 };
 	}
-	let finish!: (result: NativeCliResult) => void;
-	const done = new Promise<NativeCliResult>(resolve => { finish = resolve; });
-	void io.terminated.then(finish);
 	try {
 		await dialog.init();
+		if (aborted) return await done;
 		const receive = async ({ type, payload }: ProgramMessage) => {
+			const data = payload as { id?: unknown; response?: unknown; active?: unknown } | undefined;
 			if (type === 'ready') {
 				view.send('button-icons', await dialog.buttonIcons());
 				dialog.publish();
@@ -83,9 +92,11 @@ export async function main(io: ManagerInvocation, services: PlatformServices, vi
 			else if (type === 'entry-key' && typeof payload === 'string') await dialog.entryKeyPress(payload);
 			else if (type === 'activate' && typeof payload === 'string') await dialog.itemActivated(payload);
 			else if (type === 'help') await dialog.response(-11);
+			else if (type === 'dialog-response' && typeof data?.id === 'number' && typeof data.response === 'number') dialog.dialogResponse(data.id, data.response);
+			else if (type === 'dialog-toggled' && typeof data?.id === 'number' && typeof data.active === 'boolean') dialog.dialogToggled(data.id, data.active);
 		};
 		// The Close button, Escape, Ctrl+W and the WM close all end in the
-		// delete or close response: save the size, destroy, gtk_main_quit.
+		// delete or close response: save the WM's size, destroy, gtk_main_quit.
 		const closed = async (geometry?: NativeCloseGeometry) => {
 			if (await dialog.response(-4, geometry)) finish({ code: 0 });
 		};

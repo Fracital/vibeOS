@@ -8,12 +8,13 @@
 // management are replaced by the TS class and explicit subscriptions.
 // remove_socket, go_back, plug_added, plug_removed and the socket branch of
 // spawn are X11-only; Broadway, like this port, launches separate dialogs.
-// xfce_dialog_show_help_with_version and xfce_dialog_show_error belong to
-// the shared libxfce4ui module (src/xfce/libxfce4ui/xfce-dialogs.ts); the
-// help request and the error texts are handed to hooks until it lands.
+// xfce_dialog_show_help_with_version and xfce_dialog_show_error are
+// libxfce4ui's (src/xfce/libxfce4ui/xfce-dialogs.ts); this file is their
+// HelpHost, and the view builds the dialogs they describe.
 
 import type { DesktopEntry, MenuTree, PlatformServices, Unsubscribe } from '../../../vgtk/platform';
 import type { CloneValue } from '../../../vgtk/shell';
+import { errorDialogSpec, showHelpWithVersion, type HelpHost, type HelpRequest, type XfceMessageDialogSpec } from '../../libxfce4ui/xfce-dialogs.ts';
 import { garconMenuItemGetElementVisible } from './garcon-menu-item';
 import { gFilenameToUri } from './gconvert';
 import type { GLogLevel } from './gmessages';
@@ -43,20 +44,24 @@ type Row = { item: DialogItem; entry: DesktopEntry; directory: string };
 export type WindowSize = { width: number; height: number; maximized: boolean; fullscreen: boolean };
 type Send = (type: string, payload?: CloneValue) => void;
 
-/** The libxfce4ui HelpRequest of xfce_dialog_show_help_with_version. */
-export interface HelpRequest { component: string; page?: string; offset?: string; version?: string; applicationName: string }
-
 /** The manager process: environ (after g_setenv), working directory, logging. */
 export interface ManagerProcess {
 	env: Readonly<Record<string, string>>;
 	cwd: string;
 	log(level: GLogLevel, domain: string, message: string): void;
-	/** xfce_dialog_show_help_with_version; libxfce4ui's module supplies it. */
-	showHelp?(request: HelpRequest): Promise<void>;
+	/** g_get_prgname (); the manager never calls g_set_application_name. */
+	prgname?: string;
 }
 
-// gtk_get_application_name falls back to g_get_prgname
-const APPLICATION_NAME = 'xfce4-settings-manager';
+/** A libxfce4ui dialog for the view, with the icon URLs it shows. */
+export type XfceDialogMessage = { id: number; spec: XfceMessageDialogSpec; question: boolean; icons: Record<string, string> };
+
+// GTK_ICON_SIZE_DIALOG and GTK_ICON_SIZE_BUTTON, the sizes
+// xfce_message_dialog_new uses for its image and mixed buttons
+const DIALOG_ICON_SIZE = 48;
+
+// libxfce4ui xfce-spawn.c: the g_once message both spawn paths share
+const STARTUP_NOTICE = 'startup notification not supported for wayland sessions';
 
 // xfconf-gvaluefuncs.c xfconf_gvariant_to_gvalue: GType names of the D-Bus
 // types xfconf_channel_get_int can meet.
@@ -69,11 +74,6 @@ const gtypeNames: Record<string, string> = {
 // (text, -1, G_NORMALIZE_DEFAULT)); G_NORMALIZE_DEFAULT is NFD.
 export function filterNormalize(text: string): string {
 	return gUtf8Casefold(text.normalize('NFD'));
-}
-
-/** Stand-in for libxfce4ui's xfce_dialog_show_help_with_version. */
-async function pendingShowHelpWithVersion(services: Services, _request: HelpRequest): Promise<void> {
-	await services.launcher.openUri('https://docs.xfce.org/xfce/xfce4-settings/start');
 }
 
 export class XfceSettingsManagerDialog {
@@ -93,6 +93,12 @@ export class XfceSettingsManagerDialog {
 	private readonly process: ManagerProcess;
 	private readonly spawnProcess: SpawnProcess;
 	private readonly lookup: ProgramLookup;
+	private readonly helpHost: HelpHost;
+	private readonly dialogs = new Map<number, { resolve(response: number): void; toggled?(active: boolean): void }>();
+	private nextDialog = 1;
+	/** The running help flow and error dialog, for tests and shutdown. */
+	helpTask?: Promise<void>;
+	errorTask?: Promise<void>;
 	width = 640;
 	height = 500;
 
@@ -103,7 +109,73 @@ export class XfceSettingsManagerDialog {
 			launcher: services.launcher, lookup: this.lookup,
 			message: text => this.process.log('message', 'libxfce4ui', text),
 		};
+		this.helpHost = this.createHelpHost();
 		this.channel = services.xfconf.channel('xfce4-settings-manager');
+	}
+
+	// libxfce4ui's HelpHost on this process: its environ, files, launcher
+	// (the kernel parents its children to this process) and view.
+	private createHelpHost(): HelpHost {
+		const { fs, launcher } = this.services;
+		const encoder = new TextEncoder(), decoder = new TextDecoder();
+		return {
+			env: this.process.env,
+			cwd: this.process.cwd,
+			isExecutable: async path => {
+				try { const info = await fs.stat(path); return !info.directory && info.executable === true; } catch { return false; }
+			},
+			spawn: async (argv, env) => { await launcher.spawn(argv, { cwd: this.process.cwd, env }); },
+			showUri: uri => launcher.openUri(uri),
+			question: (spec, toggled) => this.runDialog(spec, true, toggled),
+			message: spec => this.runDialog(spec, false),
+			readFile: async path => {
+				try {
+					if ((await fs.stat(path)).directory) return undefined;
+					return decoder.decode(await fs.readFile(path));
+				} catch { return undefined; }
+			},
+			writeFileAtomic: (path, text) => fs.writeFileAtomic(path, encoder.encode(text)),
+			mkdir: path => fs.mkdir(path, true),
+			log: (level, domain, text) => {
+				// g_once: one notice per process, whichever spawn comes first
+				if (text === STARTUP_NOTICE) {
+					if (this.spawnProcess.startupNotifyWarned) return;
+					this.spawnProcess.startupNotifyWarned = true;
+				}
+				this.process.log(level, domain, text);
+			},
+		};
+	}
+
+	// Sends a libxfce4ui dialog to the view and resolves with its response.
+	private async runDialog(spec: XfceMessageDialogSpec, question: boolean, toggled?: (active: boolean) => void): Promise<number> {
+		const icons: Record<string, string> = {};
+		const want: [string, number][] = [];
+		if (spec.icon) want.push([spec.icon, DIALOG_ICON_SIZE]);
+		for (const button of spec.buttons) if (button.type === 'mixed' && button.icon) want.push([button.icon, BUTTON_ICON_SIZE]);
+		for (const [name, size] of want) {
+			const icon = await this.services.icons.lookup(name, size).catch(() => undefined);
+			if (icon) icons[name + '@' + size] = icon.url;
+		}
+		const id = this.nextDialog++;
+		return new Promise(resolve => {
+			this.dialogs.set(id, { resolve, toggled });
+			const message: XfceDialogMessage = { id, spec, question, icons };
+			this.send('xfce-dialog', message as unknown as CloneValue);
+		});
+	}
+
+	/** The view's answer to an xfce-dialog message. */
+	dialogResponse(id: number, response: number): void {
+		const dialog = this.dialogs.get(id);
+		if (!dialog) return;
+		this.dialogs.delete(id);
+		dialog.resolve(response);
+	}
+
+	/** A toggle of the question dialog's check button. */
+	dialogToggled(id: number, active: boolean): void {
+		this.dialogs.get(id)?.toggled?.(active);
 	}
 
 	// xfconf-channel.c xfconf_channel_get_int: the value is used only when
@@ -162,12 +234,19 @@ export class XfceSettingsManagerDialog {
 	async response(responseId: number, size?: WindowSize): Promise<boolean> {
 		if (responseId === -1) return false; // GTK_RESPONSE_NONE
 		if (responseId === -11) { // GTK_RESPONSE_HELP
+			// g_get_application_name falls back to the prgname, which gives
+			// the generic question text; the dialog is the transient parent
+			const prgname = this.process.prgname ?? 'xfce4-settings-manager';
 			const request: HelpRequest = {
-				component: this.helpComponent ?? 'xfce4-settings', applicationName: APPLICATION_NAME,
+				component: this.helpComponent ?? 'xfce4-settings', applicationName: prgname, prgname, parent: true,
 				...(this.helpPage !== null ? { page: this.helpPage } : {}),
 				...(this.helpVersion !== null ? { version: this.helpVersion } : {}),
 			};
-			await (this.process.showHelp ? this.process.showHelp(request) : pendingShowHelpWithVersion(this.services, request));
+			// xfce_dialog_show_help_with_version returns at once; the answer
+			// arrives as a later view message, so the caller must not wait
+			this.helpTask = showHelpWithVersion(this.helpHost, request).catch(error => {
+				this.process.log('critical', 'libxfce4ui', error instanceof Error ? error.message : String(error));
+			});
 			return false;
 		}
 		// the window state and size come from the WM at close; without
@@ -233,7 +312,9 @@ export class XfceSettingsManagerDialog {
 		try {
 			await xfceSpawnCommandLine(this.spawnProcess, command, entry.startupNotify === true);
 		} catch (error) {
-			this.send('spawn-error', { primary: 'Unable to start "' + command + '"', secondary: error instanceof Error ? error.message : String(error) });
+			// xfce_dialog_show_error runs a modal dialog; its answer comes as a
+			// later view message, so the activation does not wait for it
+			this.errorTask = this.helpHost.message(errorDialogSpec('Unable to start "' + command + '"', error instanceof Error ? error.message : String(error))).then(() => {});
 		}
 	}
 

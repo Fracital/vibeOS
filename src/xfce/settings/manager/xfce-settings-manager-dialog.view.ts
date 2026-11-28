@@ -14,11 +14,12 @@
 // when vgtk provides them (XfceIconViewApi).
 
 import {
-	GtkBox, GtkDialog, GtkIconView, GtkImage, GtkLabel, GtkListStore, GtkMessageDialog, GtkScrolledWindow,
+	GtkBox, GtkDialog, GtkIconView, GtkImage, GtkLabel, GtkListStore, GtkScrolledWindow,
 	GtkSearchEntry, GtkSeparator, GtkViewport, type GtkButton, type TreeIter, type TreePath,
 	type ViewContext, type ViewProgram,
 } from '../../../vgtk';
-import type { CategoryFilter, DialogCategory, DialogItem } from './xfce-settings-manager-dialog';
+import { runXfceMessageDialog, xfceMessageDialogNew } from '../../libxfce4ui/xfce-dialogs.view.ts';
+import type { CategoryFilter, DialogCategory, DialogItem, XfceDialogMessage } from './xfce-settings-manager-dialog';
 import { BUTTON_ICON_SIZE, ICON_WIDTH, TEXT_WIDTH } from './xfce-settings-manager-dialog';
 
 const COLUMN_NAME = 0;
@@ -42,13 +43,13 @@ type CategoryView = {
 	items: DialogItem[]; rows: Map<string, TreeIter>; cursor?: TreeIter;
 };
 
-/**
- * Button labels as xfce_titled_dialog_add_button gets them, with
- * gtk_button_set_use_underline (TRUE). Until vgtk's GtkButton honors
- * use-underline (S1), the mnemonic underscore is dropped from the text.
- */
-function mnemonicLabel(text: string): string {
-	return text.replace(/_(.)/g, '$1');
+// ui/titled.c xfce_titled_dialog_add_button: gtk_button_new_with_label with
+// gtk_button_set_use_underline (TRUE), packed in the action area; HELP goes
+// to the secondary group (vgtk GtkDialog does that for -11).
+function addTitledButton(dialog: GtkDialog, text: string, response: number): GtkButton {
+	const button = dialog.addButton(text, response);
+	button.setUseUnderline(true);
+	return button;
 }
 
 export function createView(context: ViewContext): ViewProgram {
@@ -59,10 +60,10 @@ export function createView(context: ViewContext): ViewProgram {
 	dialog.element.style.display = 'flex';
 	dialog.element.style.flexDirection = 'column';
 	// Help, All Settings, Close; Help is the secondary child at the left end
-	const buttonHelp = dialog.addButton(mnemonicLabel('_Help'), -11);
-	const buttonBack = dialog.addButton(mnemonicLabel('All _Settings'), -1);
+	const buttonHelp = addTitledButton(dialog, '_Help', -11);
+	const buttonBack = addTitledButton(dialog, 'All _Settings', -1);
 	buttonBack.setSensitive(false);
-	const buttonClose = dialog.addButton(mnemonicLabel('_Close'), -7);
+	const buttonClose = addTitledButton(dialog, '_Close', -7);
 	const buttonImages: [GtkButton, string][] = [[buttonHelp, 'help-browser'], [buttonBack, 'go-previous-symbolic'], [buttonClose, 'window-close-symbolic']];
 
 	const filterBar = new GtkBox({ orientation: 'horizontal', visible: true, 'margin-top': 4, 'margin-end': 5, halign: 'end' });
@@ -88,9 +89,7 @@ export function createView(context: ViewContext): ViewProgram {
 	categoryBox.setSizeRequest(TEXT_WIDTH + ICON_WIDTH + 5 * 6, -1);
 
 	const categories = new Map<string, CategoryView>();
-	let errorDialog: GtkMessageDialog | undefined;
-	let closeError: (() => void) | undefined;
-	let iconUrls: Record<string, string> = {};
+	const unmounts = new Set<() => void>();
 
 	// C 312-353: style_updated, set_hover_style. GTK palette comes from vgtk;
 	// the pointer cursor is XfceIconView's GDK_HAND2 in single-click mode.
@@ -302,20 +301,24 @@ export function createView(context: ViewContext): ViewProgram {
 		}
 	}
 
-	// C 913-918 via ui/dialogs.c xfce_dialog_show_error: modal, no title,
-	// bold primary text, the GError message, one Close button.
-	function showError(primary: string, secondary: string): void {
-		closeError?.();
-		errorDialog = new GtkMessageDialog({ title: '', visible: true, modal: true, text: primary, 'secondary-text': secondary });
-		const close = errorDialog.addButton('Close', -7);
-		const closeIcon = iconUrls['window-close-symbolic'];
-		if (closeIcon) close.setImage(new GtkImage({ 'icon-name': 'window-close-symbolic', 'pixel-size': BUTTON_ICON_SIZE, src: closeIcon, visible: true }));
-		const shown = errorDialog;
-		const unmount = context.mountTransient?.(shown);
-		if (!unmount) context.root.append(shown.element);
-		closeError = () => { unmount?.(); shown.destroy(); if (errorDialog === shown) errorDialog = undefined; closeError = undefined; };
-		shown.connect('response', () => closeError?.());
-		shown.present();
+	// libxfce4ui dialogs the worker runs (xfce_dialog_show_help_with_version's
+	// question, xfce_dialog_show_error, the browser failure): built by
+	// libxfce4ui's view module, transient for the manager.
+	function showXfceDialog(message: XfceDialogMessage): void {
+		const { dialog: shown } = xfceMessageDialogNew(message.spec, {
+			parent: dialog,
+			iconSource: (name, size) => message.icons[name + '@' + size],
+			toggled: message.question ? active => context.send('dialog-toggled', { id: message.id, active }) : undefined,
+		});
+		let unmount: (() => void) | undefined;
+		void runXfceMessageDialog(shown, mounted => {
+			unmount = context.mountTransient?.(mounted);
+			if (unmount) unmounts.add(unmount);
+			else context.root.append(mounted.element);
+		}).then(response => {
+			if (unmount) { unmounts.delete(unmount); unmount(); }
+			context.send('dialog-response', { id: message.id, response });
+		});
 	}
 
 	context.root.append(dialog.element);
@@ -329,7 +332,6 @@ export function createView(context: ViewContext): ViewProgram {
 			else if (type === 'filter' && Array.isArray(payload)) refilter(payload as CategoryFilter[]);
 			else if (type === 'button-icons' && payload && typeof payload === 'object') {
 				const urls = payload as Record<string, string>;
-				iconUrls = urls;
 				for (const [button, name] of buttonImages) {
 					if (urls[name]) button.setImage(new GtkImage({ 'icon-name': name, 'pixel-size': BUTTON_ICON_SIZE, src: urls[name], visible: true }));
 				}
@@ -340,13 +342,11 @@ export function createView(context: ViewContext): ViewProgram {
 					setCursor(category, [0]);
 					category.iconview.grabFocus();
 				}
-			} else if (type === 'spawn-error' && payload && typeof payload === 'object') {
-				const { primary, secondary } = payload as { primary: string; secondary: string };
-				showError(primary, secondary);
-			}
+			} else if (type === 'xfce-dialog' && payload && typeof payload === 'object') showXfceDialog(payload as unknown as XfceDialogMessage);
 		},
 		dispose() {
-			closeError?.();
+			for (const unmount of unmounts) unmount();
+			unmounts.clear();
 			for (const category of categories.values()) category.model.dispose();
 			categories.clear();
 			dialog.destroy();

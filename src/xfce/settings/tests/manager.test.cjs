@@ -26,7 +26,7 @@ const category = (id, name, children) => ({kind: 'menu', id, name, children});
 const clock = () => new Date(2026, 10, 28, 1, 2, 3, 4);
 
 function fixture() {
-	const events = [], spawns = [], writes = [], subscriptions = [], logs = [], helps = [];
+	const events = [], spawns = [], writes = [], subscriptions = [], logs = [], dirs = [];
 	const appearance = item('xfce-ui-settings.desktop', 'Appearance', {comment: 'Style and themes', keywords: ['Font', 'Color'], icon: 'preferences-desktop-theme', exec: 'xfce4-appearance-settings', startupNotify: true});
 	const keyboard = item('xfce-keyboard-settings.desktop', 'Keyboard', {keywords: ['Shortcut'], icon: '/guest/keyboard.png', exec: 'xfce4-keyboard-settings %i %c %k %x'});
 	const other = item('other.desktop', 'Caf\u00e9 Stra\u00dfe', {keywords: ['A', 'B'], exec: '/opt/other'});
@@ -44,7 +44,7 @@ function fixture() {
 		subscriptions.push(sub);
 		return () => { sub.alive = false; };
 	};
-	const executables = new Set(['/usr/bin/xfce4-appearance-settings', '/usr/bin/xfce4-keyboard-settings', '/opt/other']);
+	const executables = new Set(['/usr/bin/xfce4-appearance-settings', '/usr/bin/xfce4-keyboard-settings', '/opt/other', '/usr/bin/xfce-open']);
 	const files = new Map([
 		['/usr/share/applications/xfce-ui-settings.desktop', '[Desktop Entry]\nName=Appearance\nX-XfcePluggable=true\nX-XfceHelpPage=appearance\n'],
 		['/usr/share/applications/xfce-keyboard-settings.desktop', '[Desktop Entry]\nX-XfcePluggable=true\nX-XfceHelpComponent=kb\n[Desktop Action x]\nName=x\n'],
@@ -71,6 +71,8 @@ function fixture() {
 				throw Error('ENOENT');
 			},
 			async readFile(path) { if (!files.has(path)) throw Error('ENOENT'); return new TextEncoder().encode(files.get(path)); },
+			async writeFileAtomic(path, bytes) { files.set(path, new TextDecoder().decode(bytes)); },
+			async mkdir(path, recursive) { dirs.push([path, recursive]); },
 			async openUrl(path) { assert.equal(path, '/guest/keyboard.png'); return {url: 'blob:file', releaseId: 'file-id'}; },
 			releaseUrl(id) { releases.push(id); },
 		},
@@ -80,10 +82,9 @@ function fixture() {
 	const process = {
 		env: {PATH: '/usr/bin:/bin', HOME: '/home/user', DESKTOP_STARTUP_ID: 'x', GDK_CORE_DEVICE_EVENTS: '1'}, cwd: '/home/user',
 		log: (level, domain, message) => logs.push([level, domain, message]),
-		showHelp: async request => { helps.push(request); },
 	};
 	const dialog = new XfceSettingsManagerDialog(services, send, process);
-	return { dialog, services, menu, events, spawns, writes, subscriptions, releases, loads, send, logs, helps, executables, properties, process };
+	return { dialog, services, menu, events, spawns, writes, subscriptions, releases, loads, send, logs, dirs, files, executables, properties, process };
 }
 
 test('g_utf8_casefold, NFD filter text and g_utf8_collate follow the GLib oracle', () => {
@@ -223,30 +224,75 @@ test('Return activates a single item, otherwise sets the cursor in the first vis
 	f.dialog.finalize();
 });
 
+// answers the next libxfce4ui dialog the worker sends to the view
+async function answer(f, response, toggles = []) {
+	for (let i = 0; i < 20 && !f.events.some(e => e[0] === 'xfce-dialog' && !e.answered); i++) await new Promise(resolve => setTimeout(resolve, 1));
+	const event = f.events.find(e => e[0] === 'xfce-dialog' && !e.answered);
+	assert.ok(event, 'a dialog was sent to the view');
+	event.answered = true;
+	for (const active of toggles) f.dialog.dialogToggled(event[1].id, active);
+	f.dialog.dialogResponse(event[1].id, response);
+	return event[1];
+}
+
 test('spawn expands field codes, parses with g_shell_parse_argv, inherits the process and reads pluggable help keys', async () => {
 	const f = fixture();
 	await f.dialog.init();
-	await f.dialog.response(-11);
-	assert.deepEqual(f.helps, [{component: 'xfce4-settings', applicationName: 'xfce4-settings-manager'}]);
 	await f.dialog.itemActivated('xfce-ui-settings.desktop');
 	await f.dialog.itemActivated('xfce-ui-settings.desktop');
 	assert.deepEqual(f.spawns[0], [['xfce4-appearance-settings'], {cwd: '/home/user', env: {PATH: '/usr/bin:/bin', HOME: '/home/user', GDK_CORE_DEVICE_EVENTS: '1'}}]);
 	// StartupNotify=true logs once per process
 	assert.deepEqual(f.logs, [['message', 'libxfce4ui', 'startup notification not supported for wayland sessions']]);
-	await f.dialog.response(-11);
-	assert.deepEqual(f.helps[1], {component: 'xfce4-settings', page: 'appearance', applicationName: 'xfce4-settings-manager'});
 	assert.equal(await f.dialog.showDialog('xfce-keyboard-settings'), true);
 	assert.deepEqual(f.spawns[2][0], ['xfce4-keyboard-settings', '--icon', '/guest/keyboard.png', 'Keyboard', 'file:///usr/share/applications/xfce-keyboard-settings.desktop']);
-	// its X-XfcePluggable sits in [Desktop Entry], not the last group
-	await f.dialog.response(-11);
-	assert.deepEqual(f.helps[2], f.helps[1]);
 	assert.equal(await f.dialog.showDialog('Keyboard'), false);
 	f.executables.delete('/usr/bin/xfce4-appearance-settings');
 	await f.dialog.itemActivated('xfce-ui-settings.desktop');
-	assert.deepEqual(f.events.at(-1), ['spawn-error', {primary: 'Unable to start "xfce4-appearance-settings"', secondary: 'Failed to execute child process \u201cxfce4-appearance-settings\u201d (No such file or directory)'}]);
+	const error = await answer(f, -7);
+	assert.deepEqual(error, {id: error.id, question: false, icons: {'dialog-error@48': 'blob:dialog-error@48', 'window-close-symbolic@16': 'blob:window-close-symbolic@16'}, spec: {
+		icon: 'dialog-error', primary: 'Unable to start "xfce4-appearance-settings"',
+		secondary: 'Failed to execute child process \u201cxfce4-appearance-settings\u201d (No such file or directory)',
+		buttons: [{type: 'mixed', icon: 'window-close-symbolic', label: 'Close', response: -7}], modal: true,
+	}});
+	await f.dialog.errorTask;
 	f.services.launcher.spawn = async () => { throw Error('spawn: errno 12'); };
 	await f.dialog.itemActivated('other.desktop');
-	assert.deepEqual(f.events.at(-1)[1].secondary, 'spawn: errno 12');
+	assert.equal((await answer(f, -4)).spec.secondary, 'spawn: errno 12');
+	f.dialog.finalize();
+});
+
+test('Help runs xfce_dialog_show_help_with_version with the pluggable component, page and version', async () => {
+	const f = fixture();
+	await f.dialog.init();
+	assert.equal(await f.dialog.response(-11), false);
+	const question = await answer(f, -8);
+	assert.equal(question.question, true);
+	assert.equal(question.spec.primary, 'Do you want to read the manual online?');
+	assert.equal(question.spec.modal, true);
+	assert.deepEqual(question.icons, {'dialog-question@48': 'blob:dialog-question@48'});
+	await f.dialog.helpTask;
+	assert.deepEqual(f.spawns.at(-1), [['/usr/bin/xfce-open', '--launch', 'WebBrowser', 'https://docs.xfce.org/help.php?version=4.21&locale=C&component=xfce4-settings'],
+		{cwd: '/home/user', env: {PATH: '/usr/bin:/bin', HOME: '/home/user', GDK_CORE_DEVICE_EVENTS: '1'}}]);
+	// a pluggable launch sets the page; the g_once notice is not repeated
+	await f.dialog.itemActivated('xfce-ui-settings.desktop');
+	await f.dialog.response(-11);
+	await answer(f, -8);
+	await f.dialog.helpTask;
+	assert.equal(f.spawns.at(-1)[0][3], 'https://docs.xfce.org/help.php?version=4.21&locale=C&component=xfce4-settings&page=appearance');
+	assert.equal(f.logs.filter(l => l[2].startsWith('startup notification')).length, 1);
+	// the keyboard entry's X-XfcePluggable is not in its last group: keys kept
+	await f.dialog.showDialog('xfce-keyboard-settings');
+	// the check button writes auto-online on each toggle; Cancel writes false
+	await f.dialog.response(-11);
+	await answer(f, -9, [true]);
+	await f.dialog.helpTask;
+	assert.match(f.files.get('/home/user/.config/xfce4/help.rc'), /auto-online=false/);
+	f.files.set('/home/user/.config/xfce4/help.rc', '[Global]\nauto-online=true\n');
+	const before = f.spawns.length;
+	await f.dialog.response(-11);
+	await f.dialog.helpTask;
+	assert.equal(f.spawns.length, before + 1);
+	assert.equal(f.spawns.at(-1)[0][3], 'https://docs.xfce.org/help.php?version=4.21&locale=C&component=xfce4-settings&page=appearance');
 	f.dialog.finalize();
 });
 
@@ -285,8 +331,8 @@ test('menu reload discards obsolete async results; a load failure is a g_critica
 
 test('GOption forms of -V and -d, positional arguments and errors', () => {
 	const values = argv => { const plan = planManagerProgram(['xfce4-settings-manager', ...argv], {}); assert.equal(plan.kind, 'gui'); return plan.values; };
-	assert.deepEqual(values(['-d', 'a']), {dialog: 'a'});
-	assert.deepEqual(values(['--dialog', 'a', '--dialog=b']), {dialog: 'b'});
+	assert.deepEqual(values(['-d', 'a']), {version: false, dialog: 'a'});
+	assert.deepEqual(values(['--dialog', 'a', '--dialog=b']), {version: false, dialog: 'b'});
 	assert.deepEqual(values(['-Vd', 'a', 'pos', '--', '-x']), {version: true, dialog: 'a'});
 	assert.deepEqual(values(['-dV', 'a']), {dialog: 'a', version: true});
 	assert.deepEqual(values(['--version=x', '-']), {version: true});
@@ -298,8 +344,16 @@ test('GOption forms of -V and -d, positional arguments and errors', () => {
 	error(['--dialog'], 'Missing argument for --dialog');
 	error(['-dd', 'a', 'b'], 'Error parsing option -d');
 	error(['--x'], 'Unknown option --x');
-	assert.equal(planManagerProgram(['xfce4-settings-manager', '-?'], {}).code, 0);
-	assert.equal(planManagerProgram(['xfce4-settings-manager', '--help-all'], {}).code, 0);
+	const help = planManagerProgram(['xfce4-settings-manager', '-?'], {});
+	assert.equal(help.code, 0);
+	assert.match(help.stdout, /^Usage:\n  xfce4-settings-manager \[OPTION\u2026\]\n/);
+	assert.match(help.stdout, /-V, --version +Version information\n/);
+	assert.match(help.stdout, /-d, --dialog +Settings dialog to show\n/);
+	assert.match(planManagerProgram(['xfce4-settings-manager', '--help-gtk'], {}).stdout, /--class=CLASS/);
+	// the GTK option group is accepted
+	const gtk = planManagerProgram(['xfce4-settings-manager', '--class=Foo', '--name', 'mgr', '--g-fatal-warnings', '-d', 'x'], {});
+	assert.equal(gtk.kind, 'gui');
+	assert.deepEqual([gtk.values.dialog, gtk.prgname, gtk.gtk.fatalWarnings, gtk.gtk.programClass], ['x', 'mgr', true, 'Foo']);
 });
 
 function invocation(argv, extra = {}) {
