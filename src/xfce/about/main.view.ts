@@ -3,10 +3,9 @@
 // GtkBuilder resource translated to vgtk widgets; worker handles platform I/O.
 // Skipped: xfce_about_system and xfce_about_vendor (compile-time disabled in
 // the wasm build); GObject refs and gtk_main (host owns lifecycle).
-// GtkTextView/GtkTextBuffer and transient WM dialogs are pending vgtk APIs.
-// For now, labels show the read-only content; license dialog is in the same view.
-import { GtkBox, GtkButton, GtkDialog, GtkGrid, GtkImage, GtkLabel, GtkNotebook, GtkScrolledWindow, GtkViewport } from '../../vgtk';
-import type { GtkWidget, ViewContext, ViewProgram, ProgramMessage } from '../../vgtk';
+// Text buffers and transient windows use the shared vgtk implementations.
+import { GtkBox, GtkButton, GtkCheckButton, GtkDialog, GtkGrid, GtkImage, GtkLabel, GtkMenu, GtkMenuItem, GtkNotebook, GtkScrolledWindow, GtkSeparator, GtkTextBuffer, GtkTextView, GtkViewport } from '../../vgtk';
+import type { GtkWidget, GtkTextTag, ViewContext, ViewProgram, ProgramMessage } from '../../vgtk';
 import { xfceContributors } from './contributors';
 import { aboutDialog } from './xfce4-about-dialog';
 import { docsUrl, docsUrlSlug, xfceAboutInfo } from './main.worker';
@@ -15,8 +14,88 @@ const margin = 20;
 const padding = (size: number) => ({ 'margin-top': size, 'margin-bottom': size, 'margin-start': size, 'margin-end': size });
 const escapeMarkup = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/'/g, '&apos;').replace(/"/g, '&quot;');
 const textLabel = (label: string, props: Record<string, unknown> = {}) => new GtkLabel({ label, wrap: true, xalign: 0, yalign: 0, visible: true, ...props });
+// GTK mnemonics (use_underline) fire on Alt+letter in the focused window.
+const mnemonic = (event: KeyboardEvent, letter: string) => event.altKey && !event.ctrlKey && !event.metaKey
+	&& (event.key.toLowerCase() === letter || event.code === 'Key' + letter.toUpperCase());
+const menuItem = (menu: GtkMenu, label: string, sensitive: boolean, activate?: () => void) => {
+	const item = new GtkMenuItem({ label, visible: true, sensitive });
+	if (activate) item.connect('activate', activate);
+	menu.append(item);
+};
+
+// gtklabel.c gtk_label_do_popup over a link: "Open Link" and "Copy Link
+// Address". The browser's own link actions (new tab on middle click, link
+// drag, its context menu) do not exist in GTK and are suppressed.
+function linkActions(label: GtkLabel, context: ViewContext): void {
+	const link = (event: Event) => event.target instanceof Element ? event.target.closest('a') : null;
+	label.element.addEventListener('contextmenu', event => {
+		const anchor = link(event);
+		if (!anchor) return;
+		event.preventDefault();
+		event.stopPropagation();
+		const href = anchor.getAttribute('href') ?? '';
+		const menu = new GtkMenu();
+		menuItem(menu, 'Open Link', true, () => context.send('open-uri', href));
+		menuItem(menu, 'Copy Link Address', true, () => { void context.clipboard?.writeText('clipboard', href).catch(error => console.error('Copy Link Address', error)); });
+		menu.popupAtPointer(event, label);
+	});
+	label.element.addEventListener('auxclick', event => { if (link(event)) event.preventDefault(); });
+	label.element.addEventListener('dragstart', event => { if (link(event)) event.preventDefault(); });
+}
+
+// gtktextview.c popup and key bindings for a non-editable view: Copy and
+// Select All work, the editing items stay insensitive. A selection also
+// claims PRIMARY, as gtk_text_buffer_update_primary_selection does.
+function readOnlyText(view: GtkTextView, context: ViewContext): void {
+	const selected = () => {
+		const buffer = view.getBuffer(), bounds = buffer.getSelectionBounds();
+		return bounds ? buffer.getText(bounds[0], bounds[1]) : '';
+	};
+	const copy = () => {
+		const text = selected();
+		if (text) void context.clipboard?.writeText('clipboard', text).catch(error => console.error('Copy', error));
+	};
+	const selectAll = (all: boolean) => {
+		const buffer = view.getBuffer();
+		view.grabFocus();
+		if (all) buffer.selectRange(buffer.getStartIter(), buffer.getEndIter());
+		else buffer.selectRange(buffer.getIterAtMark(buffer.getInsert()), buffer.getIterAtMark(buffer.getInsert()));
+	};
+	let primary = '';
+	const claimPrimary = () => {
+		const text = selected();
+		if (!text || text === primary) return;
+		primary = text;
+		void context.clipboard?.writeText('primary', text).catch(() => {});
+	};
+	view.getBuffer().connect('mark-set', () => queueMicrotask(claimPrimary));
+	view.connect('notify::buffer', () => { primary = ''; view.getBuffer().connect('mark-set', () => queueMicrotask(claimPrimary)); });
+	view.element.addEventListener('contextmenu', event => {
+		event.preventDefault();
+		event.stopPropagation();
+		const menu = new GtkMenu();
+		menuItem(menu, 'Cut', false);
+		menuItem(menu, 'Copy', Boolean(selected()), copy);
+		menuItem(menu, 'Paste', false);
+		menuItem(menu, 'Delete', false);
+		menu.append(new GtkSeparator({ orientation: 'horizontal', visible: true }));
+		menuItem(menu, 'Select All', view.getBuffer().getCharCount() > 0, () => selectAll(true));
+		menuItem(menu, 'Insert Emoji', false);
+		menu.popupAtPointer(event, view);
+	});
+	view.element.addEventListener('keydown', event => {
+		const ctrl = event.ctrlKey && !event.altKey && !event.metaKey;
+		const key = event.key.toLowerCase();
+		if (ctrl && key === 'a') selectAll(!event.shiftKey);
+		else if (ctrl && !event.shiftKey && (key === 'c' || key === 'insert')) copy();
+		else return;
+		event.preventDefault();
+		event.stopPropagation();
+	});
+}
+
 const scroll = (child: GtkWidget) => {
-	const scrolled = new GtkScrolledWindow({ visible: true, 'hscrollbar-policy': 'never', vexpand: true, hexpand: true });
+	const scrolled = new GtkScrolledWindow({ visible: true, 'shadow-type': 'etched-in', vexpand: true, hexpand: true });
 	scrolled.add(child);
 	return scrolled;
 };
@@ -24,9 +103,11 @@ const scroll = (child: GtkWidget) => {
 export function xfceAboutAbout(vbox: GtkBox, context: ViewContext, icon: (name: string, size: number) => GtkImage): void {
 	for (const [name, iconName, displayName, description] of xfceAboutInfo) {
 		const grid = new GtkGrid({ 'column-spacing': 12, 'row-spacing': 3, visible: true });
+		grid.element.style.gridTemplateColumns = '32px minmax(0, 1fr)';
 		const markup = '<b>' + escapeMarkup(displayName) + '</b> (<a href="' + docsUrl + name + docsUrlSlug + '">' + name + '</a>)';
 		const component = textLabel(markup, { 'use-markup': true, valign: 'end' });
 		component.connect('activate-link', (_widget, href) => context.send('open-uri', String(href)));
+		linkActions(component, context);
 		grid.attach(icon(iconName, 32), 0, 0, 1, 2);
 		grid.attach(component, 1, 0);
 		grid.attach(textLabel(description, { valign: 'start' }), 1, 1);
@@ -34,57 +115,84 @@ export function xfceAboutAbout(vbox: GtkBox, context: ViewContext, icon: (name: 
 	}
 }
 
-export function xfceAboutCreditsTranslators(): string {
-	return 'Please see <https://www.xfce.org/about/credits>\n\n';
+export function xfceAboutCreditsTranslators(buffer: GtkTextBuffer): void {
+	buffer.insert(buffer.getEndIter(), 'Please see <https://www.xfce.org/about/credits>');
+	buffer.insert(buffer.getEndIter(), '\n\n');
 }
 
-export function xfceAboutCredits(): GtkBox {
-	const box = new GtkBox({ orientation: 'vertical', visible: true, ...padding(12) });
+function insertTagged(buffer: GtkTextBuffer, text: string, tag: GtkTextTag): void {
+	const offset = buffer.getCharCount();
+	buffer.insert(buffer.getEndIter(), text);
+	buffer.applyTag(tag, buffer.getIterAtOffset(offset), buffer.getEndIter());
+}
+
+export function xfceAboutCredits(buffer: GtkTextBuffer): void {
+	const title = buffer.createTag('title', { 'pixels-below-lines': 6, scale: 1.1, weight: 700 });
+	const indent = buffer.createTag('indent', { 'left-margin': margin, indent: -margin });
 	for (const group of xfceContributors) {
-		box.packStart(textLabel('<b><big>' + escapeMarkup(group.name) + '</big></b>', { 'use-markup': true, 'margin-bottom': 6 }));
-		const names = group.contributors === null ? xfceAboutCreditsTranslators() : group.contributors.join('\n') + '\n';
-		box.packStart(textLabel(names, { 'margin-start': margin, 'margin-bottom': 6 }));
+		insertTagged(buffer, group.name, title);
+		buffer.insert(buffer.getEndIter(), '\n');
+		if (group.contributors !== null) {
+			for (const user of group.contributors) {
+				insertTagged(buffer, user, indent);
+				buffer.insert(buffer.getEndIter(), '\n');
+			}
+		} else xfceAboutCreditsTranslators(buffer);
+		buffer.insert(buffer.getEndIter(), '\n');
 	}
-	box.packStart(textLabel("If you know of anyone missing from this list; don't hesitate and file a bug on <https://gitlab.xfce.org/xfce/libxfce4ui/-/issues> .\n\n"));
-	box.packStart(textLabel('<b><big>Thanks to all who helped making this software available!</big></b>', { 'use-markup': true }));
-	return box;
+	buffer.insert(buffer.getEndIter(), "If you know of anyone missing from this list; don't hesitate and file a bug on <https://gitlab.xfce.org/xfce/libxfce4ui/-/issues> .");
+	buffer.insert(buffer.getEndIter(), '\n\n');
+	insertTagged(buffer, 'Thanks to all who helped making this software available!', title);
+	buffer.insert(buffer.getEndIter(), '\n');
 }
 
-export function xfceAboutCopyright(): string {
-	return 'Xfce 4 is copyright Olivier Fourdan (fourdan@xfce.org). The different components are copyrighted by their respective authors.\n\n'
-		+ 'The libxfce4ui and libxfce4util packages are distributed under the terms of the GNU Library General Public License as published by the Free Software Foundation; either version 2 of the License, or (at your option) any later version.\n\n'
-		+ 'The packages thunar, xfce4-appfinder, xfce4-panel, xfce4-session, xfce4-settings, xfconf, xfdesktop and xfwm4 are distributed under the terms of the GNU General Public License as published by the Free Software Foundation; either version 2 of the License, or (at your option) any later version.\n';
+export function xfceAboutCopyright(buffer: GtkTextBuffer): void {
+	buffer.insert(buffer.getEndIter(), 'Xfce 4 is copyright Olivier Fourdan (fourdan@xfce.org). The different components are copyrighted by their respective authors.');
+	buffer.insert(buffer.getEndIter(), '\n\n');
+	buffer.insert(buffer.getEndIter(), 'The libxfce4ui and libxfce4util packages are distributed under the terms of the GNU Library General Public License as published by the Free Software Foundation; either version 2 of the License, or (at your option) any later version.');
+	buffer.insert(buffer.getEndIter(), '\n\n');
+	buffer.insert(buffer.getEndIter(), 'The packages thunar, xfce4-appfinder, xfce4-panel, xfce4-session, xfce4-settings, xfconf, xfdesktop and xfwm4 are distributed under the terms of the GNU General Public License as published by the Free Software Foundation; either version 2 of the License, or (at your option) any later version.');
+	buffer.insert(buffer.getEndIter(), '\n');
 }
 
-function xfceAboutLicense(dialog: GtkDialog, label: GtkLabel, buffer: string, parent: GtkBox): void {
-	label.setText(buffer);
-	parent.hide();
-	dialog.present();
+type LicensePresenter = (buffer: GtkTextBuffer) => void;
+function xfceAboutLicense(present: LicensePresenter, buffer: GtkTextBuffer): void {
+	present(buffer);
 }
-function xfceAboutLicenseGpl(dialog: GtkDialog, label: GtkLabel, parent: GtkBox): void {
-	xfceAboutLicense(dialog, label, aboutDialog.licenses.GPL, parent);
+function xfceAboutLicenseGpl(present: LicensePresenter, buffer: GtkTextBuffer): void {
+	xfceAboutLicense(present, buffer);
 }
-function xfceAboutLicenseLgpl(dialog: GtkDialog, label: GtkLabel, parent: GtkBox): void {
-	xfceAboutLicense(dialog, label, aboutDialog.licenses.LGPL, parent);
+function xfceAboutLicenseLgpl(present: LicensePresenter, buffer: GtkTextBuffer): void {
+	xfceAboutLicense(present, buffer);
 }
-function xfceAboutLicenseBsd(dialog: GtkDialog, label: GtkLabel, parent: GtkBox): void {
-	xfceAboutLicense(dialog, label, aboutDialog.licenses.BSD, parent);
+function xfceAboutLicenseBsd(present: LicensePresenter, buffer: GtkTextBuffer): void {
+	xfceAboutLicense(present, buffer);
 }
 function xfceAboutHelp(context: ViewContext): void { context.send('help'); }
 
 export function createView(context: ViewContext): ViewProgram {
 	const images = new Map<string, GtkImage[]>();
+	let iconUrls: Record<string, string> = {};
 	const icon = (name: string, size: number) => {
-		const image = new GtkImage({ 'icon-name': name, 'pixel-size': size, visible: true, halign: 'center' });
+		const image = new GtkImage({ 'icon-name': name, 'pixel-size': size, visible: true, halign: 'center', valign: 'center' });
+		if (iconUrls[name]) image.setFromFile(iconUrls[name]);
 		const list = images.get(name) ?? [];
 		list.push(image);
 		images.set(name, list);
 		return image;
 	};
 
+	const textView = (buffer: GtkTextBuffer, properties: Record<string, unknown> = {}) => {
+		const view = new GtkTextView({
+			buffer, visible: true, editable: false, 'cursor-visible': false, 'wrap-mode': 'word',
+			'left-margin': 3, 'right-margin': 3, ...properties,
+		});
+		readOnlyText(view, context);
+		return view;
+	};
 	const main = new GtkBox({ orientation: 'vertical', spacing: 2, visible: true, vexpand: true, hexpand: true });
-	main.element.style.height = '100%';
-	const notebook = new GtkNotebook({ visible: true, vexpand: true, hexpand: true });
+	Object.assign(main.element.style, { height: '100%', padding: '2px', boxSizing: 'border-box', overflow: 'hidden' });
+	const notebook = new GtkNotebook({ visible: true, vexpand: true, hexpand: true, ...padding(6) });
 	notebook.element.style.minHeight = '0';
 	notebook.element.style.overflow = 'hidden';
 	main.packStart(notebook, true, true);
@@ -97,53 +205,151 @@ export function createView(context: ViewContext): ViewProgram {
 	about.packStart(components);
 	const outro = textLabel(aboutDialog.outro, { 'use-markup': true });
 	outro.connect('activate-link', (_widget, href) => context.send('open-uri', String(href)));
+	linkActions(outro, context);
 	about.packStart(outro);
 	const viewport = new GtkViewport({ visible: true });
 	viewport.add(about);
-	notebook.appendPage(scroll(viewport), 'About');
-	notebook.appendPage(scroll(xfceAboutCredits()), 'Credits');
+	const aboutScroll = scroll(viewport);
+	aboutScroll.setProperty('shadow-type', 'none');
+	aboutScroll.setProperty('hscrollbar-policy', 'never');
+	notebook.appendPage(aboutScroll, 'About');
+	const creditsBuffer = new GtkTextBuffer();
+	xfceAboutCredits(creditsBuffer);
+	notebook.appendPage(scroll(textView(creditsBuffer, padding(12))), 'Credits');
 	const copyright = new GtkBox({ orientation: 'vertical', visible: true });
-	copyright.packStart(scroll(textLabel(xfceAboutCopyright(), padding(9))), true, true);
+	const copyrightBuffer = new GtkTextBuffer();
+	xfceAboutCopyright(copyrightBuffer);
+	copyright.packStart(scroll(textView(copyrightBuffer, padding(6))), true, true);
 
-	const licenseDialog = new GtkDialog({ title: aboutDialog.licenseTitle, modal: true, visible: false });
-	licenseDialog.element.style.height = '100%';
-	const licenseText = textLabel('', { ...padding(9), xalign: 0.5 });
+	const licenseBuffers = {
+		GPL: new GtkTextBuffer({ text: aboutDialog.licenses.GPL }),
+		LGPL: new GtkTextBuffer({ text: aboutDialog.licenses.LGPL }),
+		BSD: new GtkTextBuffer({ text: aboutDialog.licenses.BSD }),
+	};
+	const licenseDialog = new GtkDialog({ title: aboutDialog.licenseTitle, modal: true, visible: false,
+		'default-width': aboutDialog.licenseWidth, 'default-height': aboutDialog.licenseHeight });
+	const licenseText = textView(licenseBuffers.GPL, { justification: 'center' });
 	licenseDialog.getContentArea().packStart(scroll(licenseText), true, true);
 	licenseDialog.addButton('Close', 0);
-	const closeLicense = () => { licenseDialog.hide(); main.show(); };
+	let closeTransient: (() => void) | undefined;
+	const closeLicense = () => {
+		licenseDialog.hide();
+		closeTransient?.();
+		closeTransient = undefined;
+	};
 	licenseDialog.connect('response', closeLicense);
 	licenseDialog.connect('delete-event', () => { closeLicense(); return true; });
+	licenseDialog.element.addEventListener('keydown', event => {
+		if (!mnemonic(event, 'c')) return;
+		event.preventDefault();
+		closeLicense();
+	});
+	const presentLicense: LicensePresenter = buffer => {
+		if (!context.mountTransient) throw Error('About License requires a transient WM host');
+		licenseText.setBuffer(buffer);
+		closeTransient ??= context.mountTransient(licenseDialog);
+		licenseDialog.present();
+	};
 	const licenseButtons = new GtkBox({ orientation: 'horizontal', homogeneous: true, visible: true, halign: 'center' });
 	licenseButtons.addCssClass('inline-toolbar');
+	licenseButtons.element.style.width = 'max-content';
 	for (const [title, action] of [['GPL', xfceAboutLicenseGpl], ['LGPL', xfceAboutLicenseLgpl], ['BSD', xfceAboutLicenseBsd]] as const) {
-		const button = new GtkButton({ label: title, visible: true });
-		button.connect('clicked', () => action(licenseDialog, licenseText, main));
+		const button = new GtkButton({ label: title, visible: true, 'width-request': 85 });
+		button.element.style.boxSizing = 'border-box';
+		button.connect('clicked', () => action(presentLicense, licenseBuffers[title]));
 		licenseButtons.packStart(button);
 	}
 	copyright.packEnd(licenseButtons, false, false);
 	notebook.appendPage(copyright, 'Copyright');
 
+	let helpDialog: GtkDialog | undefined;
+	let closeHelp: (() => void) | undefined;
+	const showHelp = () => {
+		if (helpDialog || !context.mountTransient) return;
+		const dialog = new GtkDialog({ title: 'Read the manual', modal: true, visible: true });
+		helpDialog = dialog;
+		const content = new GtkBox({ orientation: 'horizontal', spacing: 12, visible: true, ...padding(12) });
+		content.packStart(icon('dialog-question', 48), false, false);
+		const message = new GtkBox({ orientation: 'vertical', spacing: 12, visible: true });
+		message.packStart(textLabel('<b>Do you want to read the manual online?</b>', { 'use-markup': true }));
+		message.packStart(textLabel('You will be redirected to the documentation website where the help pages are maintained and translated.'));
+		content.packStart(message, true, true);
+		dialog.getContentArea().packStart(content, true, true);
+		const always = new GtkCheckButton({ label: 'Always go directly to the online documentation', visible: true, ...padding(6) });
+		always.connect('toggled', () => context.send('help-auto', always.getActive()));
+		dialog.getContentArea().packEnd(always, false, true);
+		dialog.addButton('Cancel', -9);
+		dialog.addButton('Read Online', -8);
+		dialog.setDefaultResponse(-8);
+		dialog.element.addEventListener('keydown', event => {
+			if (mnemonic(event, 'c')) dialog.response(-9);
+			else if (mnemonic(event, 'r')) dialog.response(-8);
+			else if (mnemonic(event, 'a')) always.setActive(!always.getActive());
+			else return;
+			event.preventDefault();
+		});
+		dialog.connect('response', (_dialog, response) => {
+			context.send('help-response', response === -8);
+			closeHelp?.();
+			closeHelp = undefined;
+			helpDialog = undefined;
+			dialog.destroy();
+		});
+		closeHelp = context.mountTransient(dialog);
+		dialog.present();
+	};
 	const actions = new GtkBox({ orientation: 'horizontal', spacing: 6, visible: true });
 	for (const [title, name, click] of [['Help', 'help-browser', () => xfceAboutHelp(context)], ['Close', 'window-close-symbolic', () => context.requestClose()]] as const) {
 		const button = new GtkButton({ visible: true });
-		const content = new GtkBox({ orientation: 'horizontal', spacing: 6, visible: true });
+		const content = new GtkBox({ orientation: 'horizontal', spacing: 2, visible: true });
+		content.element.style.justifyContent = 'center';
 		content.packStart(icon(name, 16), false, false);
-		content.packStart(textLabel(title), false, false);
+		const label = textLabel(title);
+		label.element.style.paddingInline = '0';
+		content.packStart(label, false, false);
 		button.add(content);
+		button.addCssClass('text-button');
+		button.addCssClass('image-button');
+		// GtkButtonBox's default minimum child width is 85 logical pixels.
+		button.element.style.boxSizing = 'border-box';
+		button.element.style.minWidth = '85px';
+		button.element.style.width = '85px';
 		button.connect('clicked', click);
 		if (title === 'Help') actions.packStart(button, false, false);
 		else actions.packEnd(button, false, false);
 	}
 	main.packEnd(actions, false, true);
-	context.root.append(main.element, licenseDialog.element);
+	// XfceTitledDialog: Escape is gtk_dialog_close, a delete-event that main.c
+	// turns into gtk_main_quit; _Help and _Close are mnemonics.
+	// A mapped GtkWindow owns keyboard focus even when no child widget has
+	// it, so a click on an unfocusable part (the logo, a label) must still
+	// leave the keys with this window.
+	const root = context.root;
+	root.tabIndex = -1;
+	root.addEventListener('pointerdown', event => {
+		if (event.target instanceof Element && event.target.closest('button,input,textarea,a,[tabindex]:not([tabindex="-1"]),[contenteditable="true"],.g-text')) return;
+		queueMicrotask(() => root.focus({ preventScroll: true }));
+	});
+	root.addEventListener('keydown', event => {
+		if (event.defaultPrevented) return;
+		if (event.key === 'Escape' && !event.altKey && !event.ctrlKey && !event.shiftKey && !event.metaKey) context.requestClose();
+		else if (mnemonic(event, 'h')) xfceAboutHelp(context);
+		else if (mnemonic(event, 'c')) context.requestClose();
+		else return;
+		event.preventDefault();
+		event.stopPropagation();
+	});
+	root.append(main.element);
+	requestAnimationFrame(() => { if (root.isConnected && !root.contains(document.activeElement)) root.focus({ preventScroll: true }); });
 	main.showAll();
 	context.send('ready');
 	return {
 		receive(message: ProgramMessage) {
+			if (message.type === 'help-confirm') { showHelp(); return; }
 			if (message.type !== 'icons' || !message.payload || typeof message.payload !== 'object') return;
-			const urls = message.payload as Record<string, string>;
+			const urls = iconUrls = message.payload as Record<string, string>;
 			for (const [name, widgets] of images) for (const widget of widgets) widget.setFromFile(urls[name] ?? '');
 		},
-		dispose() { main.destroy(); licenseDialog.destroy(); },
+		dispose() { closeTransient?.(); closeHelp?.(); helpDialog?.destroy(); main.destroy(); licenseDialog.destroy(); for (const buffer of [creditsBuffer, copyrightBuffer, ...Object.values(licenseBuffers)]) buffer.dispose(); },
 	};
 }
