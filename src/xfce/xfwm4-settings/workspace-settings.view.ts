@@ -3,9 +3,11 @@
 import { GtkGrid, GtkImage, GtkSpinButton, GtkListStore, GtkScrolledWindow, GtkTreeView, GtkTreeViewColumn,
 	type ViewContext } from '../../vgtk/index.ts';
 import { DialogView, box, frame, label } from './dialog-view.ts';
+import type { WorkspaceRow } from './workspace-settings.ts';
 
 export class WorkspaceSettingsView extends DialogView {
 	private unsubscribe?: () => void;
+	private readonly names: GtkListStore;
 	constructor(context: ViewContext) {
 		super(context);
 		const general = this.page('_General', true, 6);
@@ -25,16 +27,7 @@ export class WorkspaceSettingsView extends DialogView {
 		const scroll = new GtkScrolledWindow();
 		scroll.add(tree);
 		general.packStart(frame('Names', scroll), true, true);
-		this.updateWith(values => {
-			const namesArray = values.workspace_names;
-			if (!Array.isArray(namesArray)) return;
-			const rows = names.getRows();
-			for (let i = 0; i < namesArray.length; i++) {
-				if (rows[i]) names.set(rows[i], 1, namesArray[i]);
-				else names.append([i + 1, namesArray[i]]);
-			}
-			for (const row of rows.slice(namesArray.length)) names.remove(row);
-		});
+		this.names = names;
 
 		const margins = this.page('_Margins', true, 6);
 		margins.packStart(label('Margins are areas on the edges of the screen where no window will be placed'));
@@ -67,6 +60,18 @@ export class WorkspaceSettingsView extends DialogView {
 		this.unsubscribe = context.display?.subscribe(resize);
 		margins.packStart(grid, true, true);
 		this.mount();
+	}
+	// The worker owns the list store contents (workspace-settings.c
+	// xfconf_workspace_names_update); rows are matched by position.
+	setRows(rows: readonly WorkspaceRow[]): void {
+		const current = this.names.getRows();
+		for (let i = 0; i < rows.length; i++) {
+			if (current[i]) {
+				this.names.set(current[i], 0, rows[i][0]);
+				this.names.set(current[i], 1, rows[i][1]);
+			} else this.names.append([rows[i][0], rows[i][1]]);
+		}
+		for (const row of current.slice(rows.length)) this.names.remove(row);
 	}
 	override dispose(): void { this.unsubscribe?.(); super.dispose(); }
 }

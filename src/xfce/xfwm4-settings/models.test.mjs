@@ -103,21 +103,146 @@ test('external toggles invoke dependent xfconf writes after initial binding', as
 	model.dispose();
 });
 
-test('workspace names extend with defaults and survive shrinking', async () => {
-	const channel = new Channel({'/general/workspace_count':3, '/general/workspace_names':['One']});
+test('tweaks launch with tile_on_move set writes wrap_windows=false once', async () => {
+	// tweaks-settings.c:323-326 connects the toggled handler before the bind at 382-385
+	const channel = new Channel({'/general/tile_on_move':true, '/general/urgent_blink':true, '/general/repeat_urgent_blink':true});
 	const states = [];
-	const model = new WorkspaceSettings(channel, state => states.push(state));
+	const model = new TweaksSettings(channel, state => states.push(state));
+	await model.wmTweaksDialogConfigureWidgets();
+	assert.deepEqual(channel.writes, [['/general/wrap_windows',false,'b']]);
+	// the bind of urgent_blink clears the unbound repeat check, whose own
+	// bind then applies the channel value
+	assert.equal(states.at(-1).repeat_urgent_blink, true);
+	model.dispose();
+});
+
+test('tweaks unset, removed and mismatched values follow the Glade and pspec defaults', async () => {
+	const channel = new Channel({'/general/placement_ratio':20, '/general/frame_opacity':100,
+		'/general/borderless_maximize':true, '/general/titleless_maximize':true, '/general/cycle_minimum':true});
+	const states = [], warnings = [];
+	const model = new TweaksSettings(channel, state => states.push(state), (domain, text) => warnings.push([domain, text]));
+	await model.wmTweaksDialogConfigureWidgets();
+	const first = states.at(-1);
+	assert.equal(first.inactive_opacity, 90);
+	assert.equal(first.focus_hint, false);
+	assert.equal(first.cycle_tabwin_mode, false);
+	assert.equal(first.placement_ratio, 20);
+	await channel.resetProperty('/general/placement_ratio');
+	assert.equal(states.at(-1).placement_ratio, 0);
+	// removing borderless_maximize unchecks it, and its toggled handler
+	// clears titleless_maximize through that binding
+	await channel.resetProperty('/general/borderless_maximize');
+	await settle();
+	assert.equal(states.at(-1).borderless_maximize, false);
+	assert.deepEqual(channel.writes.at(-1), ['/general/titleless_maximize',false,'b']);
+	// int to bool transforms; a string cannot, warns and keeps the check
+	await channel.setProperty('/general/cycle_minimum', 0, 'i');
+	assert.equal(states.at(-1).cycle_minimum, false);
+	await channel.setProperty('/general/cycle_minimum', 'yes', 's');
+	assert.equal(states.at(-1).cycle_minimum, false);
+	assert.deepEqual(warnings.at(-1), ['xfconf', 'Unable to transform the value of property "active" from type "gchararray" to "gboolean".']);
+	model.dispose();
+});
+
+test('tweaks scales truncate like g_value_transform and own writes do not echo', async () => {
+	const channel = new Channel();
+	const states = [];
+	const model = new TweaksSettings(channel, state => states.push(state));
+	await model.wmTweaksDialogConfigureWidgets();
+	await model.set('placement_ratio', 42.7);
+	await model.set('frame_opacity', 99.99);
+	await model.set('move_opacity', -0.5);
+	assert.deepEqual(channel.writes, [['/general/placement_ratio',42,'i'], ['/general/frame_opacity',99,'i'], ['/general/move_opacity',0,'i']]);
+	// the widget keeps the fraction: no echo snaps it to the written integer
+	assert.equal(states.at(-1).placement_ratio, 42.7);
+	const published = states.length;
+	channel.emit('/general/placement_ratio', 42);
+	assert.equal(states.length, published);
+	await assert.rejects(model.set('placement_ratio', 'x'), /Invalid setting/);
+	model.dispose();
+});
+
+test('tweaks read easy_click, activate_action and placement_mode once', async () => {
+	const channel = new Channel({'/general/easy_click':'Hyper2', '/general/activate_action':'weird', '/general/placement_mode':'mouse'});
+	const states = [];
+	const model = new TweaksSettings(channel, state => states.push(state));
+	await model.wmTweaksDialogConfigureWidgets();
+	assert.deepEqual([states.at(-1).easy_click, states.at(-1).activate_action, states.at(-1).placement_mode], ['None','bring','mouse']);
+	assert.deepEqual(channel.writes, []);
+	const published = states.length;
+	await channel.setProperty('/general/easy_click', 'Super', 's');
+	await channel.setProperty('/general/placement_mode', 'center', 's');
+	assert.equal(states.length, published);
+	await model.cbEasyClickComboBoxChanged(6);
+	assert.equal(states.at(-1).easy_click, 'Super');
+	model.dispose();
+});
+
+// The names list follows workspace-settings.c: rows come only from
+// /general/workspace_names, min(count, length) of them.
+const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+test('workspace rows come only from the names property and follow the count', async () => {
+	const channel = new Channel({'/general/workspace_count':3, '/general/workspace_names':['One']});
+	const rows = [];
+	const model = new WorkspaceSettings(channel, () => {}, value => rows.push(value), () => {});
 	await model.workspaceDialogConfigureWidgets();
-	assert.deepEqual(states.at(-1).workspace_names, ['One','Workspace 2','Workspace 3']);
+	assert.deepEqual(rows.at(-1), [[1,'One']]);
+	// shorter than the count: the list is padded and an edit of an existing
+	// name is dropped (workspace-settings.c:127-137)
 	await model.treeviewWsNamesCellEdited(0,'Main');
-	assert.deepEqual(channel.properties['/general/workspace_names'], ['Main','Workspace 2','Workspace 3']);
+	await settle();
+	assert.deepEqual(channel.writes.at(-1), ['/general/workspace_names',['One','Workspace 2','Workspace 3'],'av']);
+	assert.deepEqual(rows.at(-1), [[1,'One'],[2,'Workspace 2'],[3,'Workspace 3']]);
+	// long enough: the edit replaces, an unchanged name writes nothing
 	await model.treeviewWsNamesCellEdited(2,'Third');
+	await settle();
+	assert.deepEqual(channel.properties['/general/workspace_names'], ['One','Workspace 2','Third']);
+	const writes = channel.writes.length;
+	await model.workspaceNamesUpdateXfconf(2,'Third');
+	assert.equal(channel.writes.length, writes);
 	await model.set('workspace_count',1);
-	assert.deepEqual(states.at(-1).workspace_names, ['Main']);
+	await settle();
+	assert.deepEqual(rows.at(-1), [[1,'One']]);
 	await model.set('workspace_count',3);
-	assert.deepEqual(states.at(-1).workspace_names, ['Main','Workspace 2','Third']);
-	assert.equal(channel.writes[0][2], 'av');
+	await settle();
+	assert.deepEqual(rows.at(-1), [[1,'One'],[2,'Workspace 2'],[3,'Third']]);
+	// removal warns and keeps the rows
+	await channel.resetProperty('/general/workspace_names');
+	await settle();
+	assert.deepEqual(rows.at(-1), [[1,'One'],[2,'Workspace 2'],[3,'Third']]);
 	model.dispose(); assert.equal(channel.handlers.size, 0);
+});
+
+test('workspace names absent give no rows; an edit then writes a whole list', async () => {
+	const channel = new Channel({'/general/workspace_count':2});
+	const rows = [], warnings = [];
+	const model = new WorkspaceSettings(channel, () => {}, value => rows.push(value), (domain, text) => warnings.push([domain, text]));
+	await model.workspaceDialogConfigureWidgets();
+	assert.deepEqual(model.snapshotRows(), []);
+	await model.workspaceNamesUpdateXfconf(1,'Two');
+	await settle();
+	assert.deepEqual(channel.properties['/general/workspace_names'], ['Workspace 1','Two']);
+	assert.deepEqual(rows.at(-1), [[1,'Workspace 1'],[2,'Two']]);
+	// a non-string item is skipped, so the next name lands in the next free row
+	const skipped = new WorkspaceSettings(new Channel({'/general/workspace_count':2, '/general/workspace_names':[5,'b']}), () => {}, () => {},
+		(domain, text) => warnings.push([domain, text]));
+	await skipped.workspaceDialogConfigureWidgets();
+	assert.deepEqual(skipped.snapshotRows(), [[2,'b']]);
+	assert.deepEqual(warnings.at(-1), ['', '(workspace names) Expected string but got gint for item 0']);
+	model.dispose(); skipped.dispose();
+});
+
+test('workspace unset and removed spins use the Glade and pspec defaults', async () => {
+	const channel = new Channel({'/general/workspace_count':4, '/general/margin_top':30});
+	const states = [];
+	const model = new WorkspaceSettings(channel, state => states.push(state), () => {}, () => {});
+	await model.workspaceDialogConfigureWidgets();
+	assert.equal(states.at(-1).margin_left, 0);
+	await channel.resetProperty('/general/workspace_count');
+	await channel.resetProperty('/general/margin_top');
+	assert.equal(states.at(-1).workspace_count, 1);
+	assert.equal(states.at(-1).margin_top, 0);
+	model.dispose();
 });
 
 test('window manager themes, coupled wrap option and shortcut defaults', async () => {
@@ -135,7 +260,8 @@ test('window manager themes, coupled wrap option and shortcut defaults', async (
 	assert.deepEqual(themes.at(-1).map(t=>[t.name,t.buttonLayout]), [['Default',true],['Arc',false]]);
 	assert.equal(rows.at(-1).find(row=>row.feature==='close_window_key').shortcut,'<Alt>F4');
 	await model.set('wrap_windows',true);
-	assert.deepEqual(channel.writes,[['/general/tile_on_move',false,'b'],['/general/wrap_windows',true,'b']]);
+	// the launch writes the selected theme once (XW-STY-05)
+	assert.deepEqual(channel.writes,[['/general/theme','Default','s'],['/general/tile_on_move',false,'b'],['/general/wrap_windows',true,'b']]);
 	await assert.rejects(model.shortcutRowActivated('close_window_key','<Alt>F2'),/already assigned/);
 	await model.shortcutRowActivated('close_window_key','<Alt>F2',true);
 	assert.equal(shortcuts.properties['/commands/custom/<Alt>F2'],undefined);

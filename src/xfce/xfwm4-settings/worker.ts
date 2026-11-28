@@ -7,25 +7,18 @@ import { TweaksSettings } from './tweaks-settings.ts';
 import { WorkspaceSettings } from './workspace-settings.ts';
 import { GuestFontService } from '../../vgtk/platform/choosers.ts';
 import { Help } from './help.ts';
+import { dialogs, type DialogName, type SettingsProcess } from './cli.ts';
 
-export const dialogs = {
-	'xfwm4-settings': {title: 'Window Manager', help: 'preferences'},
-	'xfwm4-tweaks-settings': {title: 'Window Manager Tweaks', help: 'wmtweaks'},
-	'xfwm4-workspace-settings': {title: 'Workspaces', help: 'workspaces'},
-} as const;
-export type DialogName = keyof typeof dialogs;
+// The launch table lives with the mains in cli.ts; re-exported for the
+// modules that imported it from here.
+export { dialogs, dialogName, type DialogName, type SettingsProcess } from './cli.ts';
 
-export function dialogName(argv: readonly string[]): DialogName {
-	const name = argv[0]?.split('/').pop();
-	if (!name || !Object.hasOwn(dialogs, name)) throw Error('Unknown xfwm4 settings executable: ' + name);
-	return name as DialogName;
-}
-
-export async function createWorker(context: WorkerContext, dialog: DialogName): Promise<WorkerProgram> {
+export async function createWorker(context: WorkerContext, dialog: DialogName, process?: SettingsProcess): Promise<WorkerProgram> {
 	const {services} = context;
 	const channel = services.xfconf.channel('xfwm4');
 	const help = new Help(services.fs, services.launcher, services.env, dialogs[dialog].help);
 	const publish = (values: SettingMap) => context.send('settings', values);
+	const warn = process ? (domain: string, message: string) => process.warn(domain, message) : undefined;
 	let model: XfwmSettings | TweaksSettings | WorkspaceSettings;
 	if (dialog === 'xfwm4-settings') {
 		model = new XfwmSettings(channel, services.xfconf.channel('xfce4-keyboard-shortcuts'), services.fs, services.env,
@@ -33,10 +26,10 @@ export async function createWorker(context: WorkerContext, dialog: DialogName): 
 			rows => context.send('shortcuts', rows.map(row => ({...row}))));
 		await model.constructed();
 	} else if (dialog === 'xfwm4-tweaks-settings') {
-		model = new TweaksSettings(channel, publish);
+		model = new TweaksSettings(channel, publish, warn);
 		await model.wmTweaksDialogConfigureWidgets();
 	} else {
-		model = new WorkspaceSettings(channel, publish);
+		model = new WorkspaceSettings(channel, publish, rows => context.send('workspace-rows', rows.map(row => [...row])), warn);
 		await model.workspaceDialogConfigureWidgets();
 	}
 	return {
