@@ -2,13 +2,36 @@
 // Copyright(c) 2006,2024 Brian Tarricone, <brian@tarricone.org>
 // Copyright(c) 2010-2011 Jannis Pohlmann, <jannis@xfce.org>
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Partial port: file naming, URI lists, and file manager D-Bus method bodies.
-// Guest MIME database drives executable checks. File creation uses the
-// kernel exclusive-create/copy adapter and captured desktop-item editor stdout.
+// Partial port: file naming, URI lists, the file manager D-Bus proxies and
+// method bodies, and the worker half of the create prompts. Guest MIME
+// database drives executable checks and content type icons. File creation
+// uses the kernel exclusive-create/copy adapter and captured
+// desktop-item editor stdout. The prompt dialog widget is file-utils.view.ts.
+import type { BusMatch, BusSignal, DesktopEntry } from '../../vgtk/platform/types.ts';
+
 export interface FileInfo {
 	name: string;
 	mimeType?: string;
 	executable?: boolean;
+}
+
+// gthemedicon.c g_themed_icon_update_names with use-default-fallbacks FALSE:
+// unique names in order, then the opposite symbolic variant of each.
+export function themedIconNames(initNames: readonly string[]): string[] {
+	const names: string[] = [];
+	for (const initName of initNames) {
+		const isSymbolic = initName.endsWith('-symbolic');
+		const name = isSymbolic ? initName.slice(0, -9) : initName;
+		if (names.includes(name)) continue;
+		names.push(isSymbolic ? initName : name);
+	}
+	const variants: string[] = [];
+	for (const name of names) {
+		const variant = name.endsWith('-symbolic') ? name.slice(0, -9) : name + '-symbolic';
+		if (names.includes(variant) || variants.includes(variant)) continue;
+		variants.push(variant);
+	}
+	return [...names, ...variants];
 }
 
 // Shared MIME Info database, read from the guest rather than from the host.
@@ -16,8 +39,10 @@ export interface FileInfo {
 export class ContentTypeHierarchy {
 	private readonly aliases = new Map<string, string>();
 	private readonly parents = new Map<string, string[]>();
+	private readonly icons = new Map<string, string>();
+	private readonly genericIcons = new Map<string, string>();
 
-	constructor(aliases = '', subclasses = '') {
+	constructor(aliases = '', subclasses = '', icons = '', genericIcons = '') {
 		for (const line of aliases.split(/\r?\n/)) {
 			const [alias, canonical] = line.trim().split(/\s+/);
 			if (alias && canonical && !alias.startsWith('#')) this.aliases.set(alias, canonical);
@@ -30,6 +55,9 @@ export class ContentTypeHierarchy {
 			list.push(this.canonical(parent));
 			this.parents.set(key, list);
 		}
+		// the mime.cache icon lists hold the same pairs, looked up without unaliasing
+		this.readIconList(icons, this.icons);
+		this.readIconList(genericIcons, this.genericIcons);
 	}
 
 	static async load(readFile: (path: string) => Promise<Uint8Array>): Promise<ContentTypeHierarchy> {
@@ -40,6 +68,53 @@ export class ContentTypeHierarchy {
 		};
 		const [aliases, subclasses] = await Promise.all([read('aliases'), read('subclasses')]);
 		return new ContentTypeHierarchy(aliases, subclasses);
+	}
+
+	// The icons and generic-icons lists for getIcon, read on their own so
+	// load() keeps its two-file contract.
+	async loadIcons(readFile: (path: string) => Promise<Uint8Array>): Promise<this> {
+		const decoder = new TextDecoder();
+		const read = async (name: string) => {
+			try { return decoder.decode(await readFile('/usr/share/mime/' + name)); }
+			catch { return ''; }
+		};
+		const [icons, genericIcons] = await Promise.all([read('icons'), read('generic-icons')]);
+		this.readIconList(icons, this.icons);
+		this.readIconList(genericIcons, this.genericIcons);
+		return this;
+	}
+
+	// xdgmimeicon.c _xdg_mime_icon_read_from_file: "type:icon" lines. The
+	// first entry for a type wins, as bsearch over a sorted list would find
+	// one of them; real lists have no duplicates.
+	private readIconList(text: string, map: Map<string, string>): void {
+		for (const line of text.split('\n')) {
+			if (line.startsWith('#')) continue;
+			const colon = line.indexOf(':');
+			if (colon < 0) continue;
+			if (!map.has(line.slice(0, colon))) map.set(line.slice(0, colon), line.slice(colon + 1));
+		}
+	}
+
+	// gcontenttype-fdo.c g_content_type_get_generic_icon_name_impl
+	getGenericIconName(type: string): string {
+		const xdgIconName = this.genericIcons.get(type);
+		if (xdgIconName === undefined) {
+			const slash = type.indexOf('/');
+			return (slash < 0 ? type : type.slice(0, slash)) + '-x-generic';
+		}
+		return xdgIconName;
+	}
+
+	// gcontenttype-fdo.c g_content_type_get_icon_internal (symbolic FALSE),
+	// returned as g_themed_icon_get_names of the GThemedIcon it builds.
+	getIcon(type: string): string[] {
+		const iconNames: string[] = [];
+		const xdgIcon = this.icons.get(type);
+		if (xdgIcon !== undefined) iconNames.push(xdgIcon);
+		iconNames.push(type.replaceAll('/', '-'));
+		iconNames.push(this.getGenericIconName(type));
+		return themedIconNames(iconNames);
 	}
 
 	canonical(type: string): string {
@@ -332,13 +407,16 @@ export function fileListToUriArray(files: readonly string[]): string[] {
 	return files.map(fileUri);
 }
 
-// Structural subset of the documented vgtk Bus service.
+// Structural subset of the documented vgtk Bus service. subscribe is
+// optional so a bare call recorder still constructs the proxies.
 interface Bus {
 	call(destination: string, path: string, interfaceName: string, method: string, signature: string, args: unknown[]): Promise<unknown[]>;
+	subscribe?(match: BusMatch, callback: (signal: BusSignal) => void): () => void;
 }
 
 interface Launcher {
 	spawn(argv: string[]): Promise<number>;
+	launch?(entry: DesktopEntry, options?: { files?: string[]; uris?: string[] }): Promise<void>;
 }
 
 const FILE_MANAGER = 'org.xfce.FileManager';
@@ -348,12 +426,139 @@ const FDO_FILE_MANAGER = 'org.freedesktop.FileManager1';
 const FDO_FILE_MANAGER_PATH = '/org/freedesktop/FileManager1';
 const DBUS = 'org.freedesktop.DBus';
 const DBUS_PATH = '/org/freedesktop/DBus';
-const missingOwner = (error: unknown) => error instanceof Error &&
-	[DBUS + '.Error.NameHasNoOwner', DBUS + '.Error.ServiceUnknown'].includes(error.name);
+const DBUS_PROPERTIES = DBUS + '.Properties';
+const DBUS_START_REPLY_SUCCESS = 1;
+const DBUS_START_REPLY_ALREADY_RUNNING = 2;
+const dbusErrorName = (error: unknown) => error instanceof Error ? error.name : undefined;
 
 type ProxyInterface = typeof FILE_MANAGER | typeof TRASH | typeof FDO_FILE_MANAGER;
-const proxyAddress = (iface: ProxyInterface): [string, string] => iface === FDO_FILE_MANAGER
-	? [FDO_FILE_MANAGER, FDO_FILE_MANAGER_PATH] : [FILE_MANAGER, FILE_MANAGER_PATH];
+
+// gdbus-codegen *_proxy_new_finish returns NULL on any init error.
+class ProxyInitError extends Error {}
+
+// gio/gdbusproxy.c (GLib 2.86), as constructed by the gdbus-codegen
+// xfdesktop_*_proxy_new functions with G_DBUS_PROXY_FLAGS_NONE on the
+// session bus. Kept: every message the proxy puts on the wire and the choice
+// of call destination (the unique owner when known, else the well-known name
+// so the bus may auto-start the service). The PropertiesChanged and
+// per-object signal subscriptions of async_initable_init_first are left
+// out: xfdesktop connects no proxy signals and these interfaces declare no
+// properties, so they only add AddMatch rules.
+export class XfdesktopDBusProxy {
+	nameOwner: string | null = null;
+	private nameOwnerChangedSubscription?: () => void;
+	private getAllGeneration = 0;
+
+	constructor(private readonly connection: Bus, readonly name: string, readonly objectPath: string, readonly interfaceName: string) {}
+
+	// gdbusproxy.c async_initable_init_first: NameOwnerChanged with arg0 = name.
+	// The vgtk match has no arg0 key, so the name is compared on delivery.
+	private initFirst(): void {
+		this.nameOwnerChangedSubscription = this.connection.subscribe?.(
+			{ sender: DBUS, path: DBUS_PATH, interfaceName: DBUS, member: 'NameOwnerChanged' },
+			signal => { if (signal.args[0] === this.name) this.onNameOwnerChanged(signal.args); });
+	}
+
+	// gdbusproxy.c on_name_owner_changed
+	private onNameOwnerChanged(parameters: unknown[]): void {
+		// cancels a GetAll still loading for an earlier owner
+		const generation = ++this.getAllGeneration;
+		const newOwner = String(parameters[2] ?? '');
+		if (newOwner.length === 0) {
+			this.nameOwner = null;
+			return;
+		}
+		if (newOwner === this.nameOwner) return;
+		const done = () => {
+			// on_name_owner_changed_get_all_cb: a cancelled load does not notify
+			if (generation === this.getAllGeneration) this.nameOwner = newOwner;
+		};
+		this.connection.call(newOwner, this.objectPath, DBUS_PROPERTIES, 'GetAll', 's', [this.interfaceName]).then(done, done);
+	}
+
+	// gdbusproxy.c async_init_data_set_name_owner
+	private async setNameOwner(nameOwner: string | null): Promise<void> {
+		if (nameOwner !== null) this.nameOwner = nameOwner;
+		// G_DBUS_PROXY_FLAGS_DO_NOT_LOAD_PROPERTIES is not set; an unowned
+		// well-known name loads nothing.
+		if (nameOwner === null) return;
+		// async_init_get_all_cb ignores every GetAll error
+		try { await this.connection.call(nameOwner, this.objectPath, DBUS_PROPERTIES, 'GetAll', 's', [this.interfaceName]); }
+		catch { /* the object may have no properties or deny them */ }
+	}
+
+	// gdbusproxy.c async_init_call_get_name_owner and async_init_get_name_owner_cb
+	private async callGetNameOwner(): Promise<void> {
+		let result: unknown[];
+		try {
+			result = await this.connection.call(DBUS, DBUS_PATH, DBUS, 'GetNameOwner', 's', [this.name]);
+		} catch (error) {
+			if (dbusErrorName(error) === DBUS + '.Error.NameHasNoOwner') return this.setNameOwner(null);
+			throw new ProxyInitError(error instanceof Error ? error.message : String(error));
+		}
+		// GDBus rejects a reply that is not (s). dbus-daemon never sends one;
+		// a malformed reply from a test double is taken as no owner, so only
+		// real D-Bus errors change the proxy result.
+		if (result.length !== 1 || typeof result[0] !== 'string') return this.setNameOwner(null);
+		return this.setNameOwner(result[0]);
+	}
+
+	// gdbusproxy.c async_init_call_start_service_by_name and
+	// async_init_start_service_by_name_cb
+	private async callStartServiceByName(): Promise<void> {
+		let result: unknown[] | undefined;
+		try {
+			result = await this.connection.call(DBUS, DBUS_PATH, DBUS, 'StartServiceByName', 'su', [this.name, 0]);
+		} catch (error) {
+			// ServiceUnknown and a masked systemd unit still mean an owner
+			// may appear later, so GLib goes on to GetNameOwner.
+			const remoteError = dbusErrorName(error);
+			if (remoteError !== DBUS + '.Error.ServiceUnknown' && remoteError !== 'org.freedesktop.systemd1.Masked') {
+				throw new ProxyInitError('Error calling StartServiceByName for ' + this.name + ': ' + (error instanceof Error ? error.message : String(error)));
+			}
+		}
+		// as for GetNameOwner, a reply that is not (u) cannot come from
+		// dbus-daemon and is passed over like ServiceUnknown
+		if (result !== undefined && result.length === 1 && typeof result[0] === 'number') {
+			const startServiceResult = result[0];
+			if (startServiceResult !== DBUS_START_REPLY_SUCCESS && startServiceResult !== DBUS_START_REPLY_ALREADY_RUNNING) {
+				throw new ProxyInitError('Unexpected reply ' + startServiceResult + ' from StartServiceByName("' + this.name + '") method');
+			}
+		}
+		return this.callGetNameOwner();
+	}
+
+	// gdbusproxy.c async_initable_init_async: init_first, then
+	// async_initable_init_second_async for a well-known name without
+	// DO_NOT_AUTO_START.
+	async init(): Promise<void> {
+		this.initFirst();
+		try { await this.callStartServiceByName(); }
+		catch (error) {
+			this.dispose();
+			throw error;
+		}
+	}
+
+	// gdbusproxy.c get_destination_for_call and g_dbus_proxy_call_internal
+	call(method: string, signature: string, args: unknown[]): Promise<unknown[]> {
+		return this.connection.call(this.nameOwner ?? this.name, this.objectPath, this.interfaceName, method, signature, args);
+	}
+
+	// g_dbus_proxy_finalize unsubscribes its signal subscriptions.
+	dispose(): void {
+		this.getAllGeneration++;
+		this.nameOwnerChangedSubscription?.();
+		this.nameOwnerChangedSubscription = undefined;
+	}
+}
+
+// gdbus-codegen xfdesktop_<iface>_proxy_new with its _finish in the callback:
+// the callback receives NULL when initialization failed.
+function proxyNew(connection: Bus, name: string, objectPath: string, interfaceName: string, callback: (proxy: XfdesktopDBusProxy | null) => void): Promise<void> {
+	const proxy = new XfdesktopDBusProxy(connection, name, objectPath, interfaceName);
+	return proxy.init().then(() => callback(proxy), () => callback(null));
+}
 
 function missingService(title: string, primary: string, trash = false): FileOperationError {
 	return new FileOperationError(title, primary,
@@ -442,25 +647,102 @@ export async function launchDesktopItemEditor(launcher: Launcher, argv: string[]
 	}
 }
 
-// create_desktop_file_stdout_data_ready: collect until real pipe EOF,
-// remove only trailing LF bytes, and treat empty output as cancellation.
-// Exit status is not the upstream success criterion.
-export async function captureDesktopItemEditor(launcher: Pick<import('../../vgtk/platform/types.ts').Launcher, 'spawnCapture'>, argv: string[], signal?: AbortSignal): Promise<string | undefined> {
+// GIOErrorEnum values the create-desktop-file callback distinguishes.
+export class GIOError extends Error {
+	constructor(readonly code: 'G_IO_ERROR_CANCELLED' | 'G_IO_ERROR_NOT_SUPPORTED' | 'G_IO_ERROR_FAILED', message: string) {
+		super(message);
+		this.name = 'GIOError';
+	}
+}
+
+export type CreateDesktopFileCallback = (file: string | null, error: Error | null) => void;
+
+// CreateDesktopFileData: the GString output and the caller's callback.
+// Its g_input_stream buffer is the capture service's stdout.
+interface CreateDesktopFileData {
+	signal?: AbortSignal;
+	outputString: Uint8Array;
+	callback: CreateDesktopFileCallback;
+}
+
+// xfdesktop-file-utils.c create_desktop_file_data_free: the AbortSignal
+// and buffer are released with the object; nothing else is held.
+function createDesktopFileDataFree(cdfdata: CreateDesktopFileData): void {
+	cdfdata.outputString = new Uint8Array();
+	cdfdata.signal = undefined;
+}
+
+// xfdesktop-file-utils.c create_desktop_file_stdout_data_ready. The
+// platform returns stdout after EOF, so the 256-byte read loop has already
+// appended every chunk: this is the bytes_read == 0 branch over the whole
+// GString, or the bytes_read < 0 branch for a read error.
+function createDesktopFileStdoutDataReady(cdfdata: CreateDesktopFileData, readError: Error | null): void {
+	if (readError !== null) {
+		cdfdata.callback(null, readError);
+		createDesktopFileDataFree(cdfdata);
+		return;
+	}
+	const bytes = cdfdata.outputString;
+	let len = bytes.length;
+	// GString str is a C string: g_str_has_suffix sees it up to the first NUL
+	const strEnd = () => { const nul = bytes.subarray(0, len).indexOf(0); return nul < 0 ? len : nul; };
+	while (strEnd() > 0 && bytes[strEnd() - 1] === 10) {
+		len--;
+	}
+
+	if (len === 0) {
+		cdfdata.callback(null, new GIOError('G_IO_ERROR_CANCELLED', 'User cancelled dialog'));
+	} else {
+		// g_file_new_for_uri (output_string->str)
+		cdfdata.callback(new TextDecoder().decode(bytes.subarray(0, strEnd())), null);
+	}
+
+	createDesktopFileDataFree(cdfdata);
+}
+
+// xfdesktop-file-utils.c xfdesktop_file_utils_create_desktop_file, from the
+// spawn on; desktopItemEditorArguments builds its argv. Without a callback
+// the C spawns with no stdout pipe.
+export async function createDesktopFile(
+	launcher: Pick<import('../../vgtk/platform/types.ts').Launcher, 'spawnCapture'> & Partial<Pick<Launcher, 'spawn'>>,
+	argv: string[], signal: AbortSignal | undefined, callback: CreateDesktopFileCallback | null,
+): Promise<void> {
+	if (callback === null) {
+		try { await launcher.spawn?.(argv); }
+		catch { /* g_error_free(error) with no callback to report to */ }
+		return;
+	}
+	let result: { stdout: Uint8Array };
 	try {
-		const result = await launcher.spawnCapture(argv, { signal });
-		if (signal?.aborted) return undefined;
-		let end = result.stdout.length;
-		while (end && result.stdout[end - 1] === 10) end--;
-		if (!end) return undefined;
-		return new TextDecoder('utf-8', { fatal: true }).decode(result.stdout.subarray(0, end));
+		result = await launcher.spawnCapture(argv, { signal });
 	} catch (error) {
-		const code = (error as { code?: string; gioName?: string; name?: string } | null);
-		if (signal?.aborted || code?.name === 'AbortError' || code?.gioName === 'G_IO_ERROR_CANCELLED'
-			|| code?.gioName === 'G_IO_ERROR_NOT_SUPPORTED' || code?.code === 'ENOTSUP') return undefined;
+		const cancelled = signal?.aborted || (error instanceof Error && error.name === 'AbortError');
+		callback(null, cancelled ? new GIOError('G_IO_ERROR_CANCELLED', 'Operation was cancelled')
+			: error instanceof Error ? error : Error(String(error)));
+		return;
+	}
+	const cdfdata: CreateDesktopFileData = { signal, outputString: result.stdout, callback };
+	// a cancelled read finishes with G_IO_ERROR_CANCELLED, whatever was read
+	createDesktopFileStdoutDataReady(cdfdata, signal?.aborted ? new GIOError('G_IO_ERROR_CANCELLED', 'Operation was cancelled') : null);
+}
+
+// xfdesktop-file-icon-manager.c desktop_file_created error branch folded in
+// for the worker's current caller: cancellation and NOT_SUPPORTED are
+// silent, any other error is the "Launch Error" dialog.
+export async function captureDesktopItemEditor(launcher: Pick<import('../../vgtk/platform/types.ts').Launcher, 'spawnCapture'>, argv: string[], signal?: AbortSignal): Promise<string | undefined> {
+	let file: string | null = null;
+	let failure: Error | null = null;
+	await createDesktopFile(launcher, argv, signal, (created, error) => { file = created; failure = error; });
+	if (failure !== null) {
+		const error: Error = failure;
+		const code = error as { code?: string; gioName?: string };
+		if (code.code === 'G_IO_ERROR_CANCELLED' || code.code === 'G_IO_ERROR_NOT_SUPPORTED'
+			|| code.gioName === 'G_IO_ERROR_CANCELLED' || code.gioName === 'G_IO_ERROR_NOT_SUPPORTED' || code.code === 'ENOTSUP') return undefined;
 		throw new FileOperationError('Launch Error',
 			'Unable to launch "xfce-desktop-item-edit", which is required to create and edit launchers and links on the desktop.',
 			errorMessage(error));
 	}
+	return file ?? undefined;
 }
 
 export function unsupportedBulkRename(): FileOperationError {
@@ -469,88 +751,285 @@ export function unsupportedBulkRename(): FileOperationError {
 		'This feature requires a file manager service to be present (such as the one supplied by Thunar).');
 }
 
+// gmarkup.c g_markup_escape_text, as used by g_markup_printf_escaped for %s
+// (C0 controls other than tab, LF and CR become numeric references).
+export function markupEscapeText(text: string): string {
+	let result = '';
+	for (const char of text) {
+		const code = char.codePointAt(0)!;
+		if (char === '&') result += '&amp;';
+		else if (char === '<') result += '&lt;';
+		else if (char === '>') result += '&gt;';
+		else if (char === '\'') result += '&apos;';
+		else if (char === '"') result += '&quot;';
+		else if ((code >= 0x1 && code <= 0x8) || (code >= 0xb && code <= 0xc) || (code >= 0xe && code <= 0x1f) || (code >= 0x7f && code <= 0x84) || (code >= 0x86 && code <= 0x9f)) {
+			result += '&#x' + code.toString(16) + ';';
+		} else result += char;
+	}
+	return result;
+}
+
+// GFile helpers for the path-or-URI strings the port uses as GFile.
+function fileGetPath(file: string): string | null {
+	if (file.startsWith('/')) return canonicalAbsolutePath(file);
+	return localFilePath(file) ?? null;
+}
+
+// g_file_query_exists, g_file_query_info(STANDARD_ICON) and the
+// gtk_dialog_run of show_editable_file_create_dialog, which runs in the view.
+export interface EditableFileCreateDialogRequest {
+	title: string;
+	// GThemedIcon names, in lookup order
+	icon: string[];
+	prompt: string;
+	prefill: string;
+	// parent GtkWindow: the desktop window of this monitor
+	parent?: string;
+	errorPrimaryText: string;
+}
+
+export interface FileCreatePromptHost {
+	exists(path: string): Promise<boolean>;
+	stat(path: string): Promise<{ directory?: boolean; mimeType?: string }>;
+	contentTypes: Pick<ContentTypeHierarchy, 'getIcon'>;
+	showEditableFileCreateDialog(request: EditableFileCreateDialogRequest): Promise<string | null>;
+}
+
+// glocalfileinfo.c get_icon for an ordinary file or directory: the content
+// type icon. A file whose type cannot be determined is application/octet-stream.
+async function queryStandardIcon(host: FileCreatePromptHost, file: string): Promise<string[] | null> {
+	let info: { directory?: boolean; mimeType?: string };
+	try { info = await host.stat(file); }
+	catch { return null; }
+	return host.contentTypes.getIcon(info.directory ? 'inode/directory' : info.mimeType ?? 'application/octet-stream');
+}
+
+// xfdesktop-file-utils.c xfdesktop_file_utils_prompt_for_template_file_name
+export async function promptForTemplateFileName(parentFolder: string, templateFile: string | null, parent: string | undefined, host: FileCreatePromptHost): Promise<string | null> {
+	let icon: string[] | null = null;
+	if (templateFile !== null) {
+		icon = await queryStandardIcon(host, templateFile);
+	}
+
+	if (icon === null) {
+		icon = host.contentTypes.getIcon('text/plain');
+	}
+
+	let name: string;
+	if (templateFile !== null) {
+		name = basename(templateFile);
+		const newFile = canonicalAbsolutePath(childPath(parentFolder, name));
+		const nextNewFile = await nextNewFileName(newFile, host.exists);
+		name = basename(nextNewFile);
+	} else {
+		const newFile = await newEmptyFileName(parentFolder, host.exists);
+		name = basename(newFile);
+	}
+
+	const title = 'Create Document from template "' + name + '"';
+	const filename = await host.showEditableFileCreateDialog({
+		title, icon, prompt: 'Enter the name:', prefill: name, parent, errorPrimaryText: 'Could not create a new file',
+	});
+
+	if (filename !== null) {
+		// g_file_get_child resolves "." and ".." against the folder
+		return canonicalAbsolutePath(childPath(parentFolder, filename));
+	}
+	return null;
+}
+
+// xfdesktop-file-utils.c xfdesktop_file_utils_prompt_for_new_folder_name
+export async function promptForNewFolderName(parentFolder: string, parent: string | undefined, host: FileCreatePromptHost): Promise<string | null> {
+	const icon = host.contentTypes.getIcon('inode/directory');
+
+	const newFolder = canonicalAbsolutePath(childPath(parentFolder, 'New Folder'));
+	const nextNewFolder = await nextNewFileName(newFolder, host.exists);
+	const prefill = basename(nextNewFolder);
+
+	const folderName = await host.showEditableFileCreateDialog({
+		title: 'Create New Folder', icon, prompt: 'Enter the name:', prefill, parent, errorPrimaryText: 'Could not create a new folder',
+	});
+
+	if (folderName !== null) {
+		return canonicalAbsolutePath(childPath(parentFolder, folderName));
+	}
+	return null;
+}
+
+// GtkImage from a GThemedIcon at GTK_ICON_SIZE_DIALOG: the first name the
+// icon theme resolves. GTK 3 searches each theme of the chain for all names
+// before its parent theme; the guest lookup resolves one name through the
+// whole chain, so a name only in an inherited theme can win early.
+export async function resolveThemedIcon(icons: { lookup(name: string, size: number, scale?: number): Promise<{ url: string } | undefined> }, names: readonly string[], size = 48, scale = 1): Promise<string | undefined> {
+	for (const name of names) {
+		const icon = await icons.lookup(name, size, scale).catch(() => undefined);
+		if (icon) return icon.url;
+	}
+	return undefined;
+}
+
+export interface XfdesktopFileUtilsOptions {
+	// chdir(2) succeeds only for an existing directory
+	fs?: { stat(path: string): Promise<{ directory: boolean }> };
+	// getcwd(3) of the xfdesktop process; undefined makes getcwd fail
+	workingDirectory?: string;
+	// xfce_message_dialog for the per-URI failures of
+	// xfdesktop_file_utils_open_folders_fallback(report_errors = TRUE)
+	reportError?: (error: FileOperationError) => void;
+}
+
 export class XfdesktopFileUtils {
-	private readonly proxies = new Set<ProxyInterface>();
-	private references = 0;
-	private generation = 0;
-	private initializing?: Promise<void>;
+	// xfdesktop-file-utils.c statics dbus_ref_cnt, dbus_gconn and the proxies
+	private dbusRefCnt = 0;
+	private dbusGconn: Bus | null = null;
+	private dbusTrashProxy: XfdesktopDBusProxy | null = null;
+	private dbusFilemanagerProxy: XfdesktopDBusProxy | null = null;
+	private dbusFilemanagerFdoProxy: XfdesktopDBusProxy | null = null;
+	// without HAVE_THUNARX dbus_thunar_proxy stays NULL
+	private readonly dbusThunarProxy: XfdesktopDBusProxy | null = null;
+	private initializing: Promise<void> = Promise.resolve();
+	private processWorkingDirectory?: string;
 
-	// The session bus is already connected by the native host. GDBus proxy
-	// construction requests service activation, but a missing service name
-	// does not by itself prevent constructing a proxy.
-	init(): Promise<void> {
-		if (this.references++) return this.initializing ?? Promise.resolve();
-		const generation = ++this.generation;
-		const create = async (iface: ProxyInterface) => {
-			const [destination, path] = proxyAddress(iface);
-			try {
-				let owner: unknown;
-				try {
-					[owner] = await this.bus.call(DBUS, DBUS_PATH, DBUS, 'GetNameOwner', 's', [destination]);
-				} catch (error) {
-					if (!missingOwner(error)) throw error;
-					try {
-						await this.bus.call(DBUS, DBUS_PATH, DBUS, 'StartServiceByName', 'su', [destination, 0]);
-						[owner] = await this.bus.call(DBUS, DBUS_PATH, DBUS, 'GetNameOwner', 's', [destination]);
-					} catch (activationError) {
-						if (!missingOwner(activationError)) throw activationError;
-					}
-				}
-				if (typeof owner === 'string') {
-					// No properties are declared by these three interfaces.
-					// GDBus ignores errors fetching initial properties.
-					await this.bus.call(owner, path, DBUS + '.Properties', 'GetAll', 's', [iface]).catch(() => []);
-				}
-				if (this.generation === generation && this.references) this.proxies.add(iface);
-			} catch { /* failed proxy construction leaves the corresponding pointer NULL */ }
-		};
-		return this.initializing = Promise.all([create(TRASH), create(FILE_MANAGER), create(FDO_FILE_MANAGER)]).then(() => {});
-	}
-
-	cleanup(): void {
-		if (this.references === 0 || --this.references !== 0) return;
-		this.generation++;
-		this.proxies.clear();
-		this.initializing = undefined;
-		// The bus itself belongs to the host, not to this client.
-	}
-
-	peekProxy(iface: ProxyInterface): boolean {
-		return this.proxies.has(iface);
-	}
-
-	private requireProxy(iface: ProxyInterface, title: string, primary: string): void {
-		if (!this.peekProxy(iface)) throw missingService(title, primary, iface === TRASH);
-	}
 	constructor(
 		private readonly bus: Bus,
 		private readonly launcher: Launcher,
 		private readonly displayName: string,
 		private readonly cursor?: (monitorId: string, busy: boolean) => void,
-	) {}
+		private readonly options: XfdesktopFileUtilsOptions = {},
+	) {
+		this.processWorkingDirectory = options.workingDirectory;
+	}
 
+	// gtk_get_current_event_time printed with "_TIME%d"
 	private startupId(eventTime: number): string {
 		return '_TIME' + (Math.trunc(eventTime) | 0);
 	}
 
-	// GDK_WATCH is installed around dispatch, not for the entire remote
-	// dialog lifetime. Clear it even if the transport throws synchronously.
-	private dispatch(call: () => Promise<unknown[]>, monitorId?: string): Promise<unknown[]> {
-		if (monitorId === undefined || !this.cursor) return call();
-		this.cursor(monitorId, true);
+	// xfdesktop-file-utils.c xfdesktop_file_utils_set_window_cursor. The view
+	// drops the cursor of a monitor that has no realized window. Only
+	// GDK_WATCH is used, which the seam carries as busy = true.
+	setWindowCursor(window: string | undefined, cursorType: 'watch'): void {
+		if (window === undefined || !this.cursor || cursorType !== 'watch') return;
+		this.cursor(window, true);
+	}
+
+	// xfdesktop-file-utils.c xfdesktop_file_utils_unset_window_cursor
+	private unsetWindowCursor(window: string | undefined): void {
+		if (window !== undefined) {
+			this.cursor?.(window, false);
+		}
+	}
+
+	// GDK_WATCH is set around dispatch only, not for the remote call's
+	// lifetime. Unset it even if the transport throws synchronously.
+	private dispatch(parent: string | undefined, call: () => Promise<unknown[]>): Promise<unknown[]> {
+		this.setWindowCursor(parent, 'watch');
 		try { return call(); }
-		finally { this.cursor(monitorId, false); }
+		finally { this.unsetWindowCursor(parent); }
 	}
 
-	private async callFileManager(method: string, signature: string, args: unknown[], monitorId?: string): Promise<void> {
-		await this.finishFileOperation(this.dispatch(() => this.bus.call(FILE_MANAGER, FILE_MANAGER_PATH, FILE_MANAGER, method, signature, args), monitorId));
+	// xfdesktop-file-utils.c xfdesktop_file_utils_change_working_directory
+	private async changeWorkingDirectory(newDirectory: string): Promise<string | null> {
+		if (!newDirectory) return null;
+
+		let oldDirectory: string | null = this.processWorkingDirectory ?? null;
+
+		try {
+			const info = await this.options.fs?.stat(newDirectory);
+			if (!info?.directory) throw Error('Not a directory');
+			this.processWorkingDirectory = newDirectory;
+		} catch {
+			oldDirectory = null;
+		}
+
+		return oldDirectory;
 	}
 
-	private async callTrash(method: string, signature: string, args: unknown[], monitorId?: string): Promise<void> {
-		await this.finishFileOperation(this.dispatch(() => this.bus.call(FILE_MANAGER, FILE_MANAGER_PATH, TRASH, method, signature, args), monitorId));
+	// xfdesktop-file-utils.c xfdesktop_file_utils_app_info_launch. A spawned
+	// GDesktopAppInfo without Path= inherits the process directory, which
+	// the guest launcher takes as the entry's pathDirectory.
+	async appInfoLaunch(appInfo: DesktopEntry, workingDirectory: string | null, files: readonly string[]): Promise<boolean> {
+		let result = false;
+		let newPath: string | null = null;
+		let oldPath: string | null = null;
+
+		if (!files.length || !this.launcher.launch) return false;
+
+		if (workingDirectory !== null) {
+			newPath = fileGetPath(workingDirectory);
+			if (newPath) {
+				oldPath = await this.changeWorkingDirectory(newPath);
+				newPath = null;
+			}
+		}
+
+		let error: unknown;
+		try {
+			const paths = files.flatMap(file => { const path = fileGetPath(file); return path === null ? [] : [path]; });
+			await this.launcher.launch({ ...appInfo, pathDirectory: appInfo.pathDirectory ?? this.processWorkingDirectory }, { files: paths, uris: fileListToUriArray(files) });
+			result = true;
+		} catch (launchError) {
+			error = launchError;
+		}
+
+		if (oldPath) {
+			newPath = await this.changeWorkingDirectory(oldPath);
+		}
+
+		if (error !== undefined) throw error;
+		return result;
 	}
 
-	private async finishFileOperation(result: Promise<unknown[]>): Promise<void> {
+	// xfdesktop-file-utils.c report_open_folders_error
+	private reportOpenFoldersError(error: unknown): FileOperationError {
+		return new FileOperationError('Launch Error', 'The folder could not be opened', errorMessage(error));
+	}
+
+	// xfdesktop-file-utils.c xfdesktop_file_utils_open_folders_fallback.
+	// Without an options.reportError sink the first failure is thrown, so a
+	// caller that awaits gets one dialog.
+	private async openFoldersFallback(uris: string[], reportErrors: boolean): Promise<boolean> {
+		let succeeded = true;
+		let firstError: unknown;
+		for (const uri of uris) {
+			try {
+				// xfce_execute_preferred_application ("FileManager", uri, NULL, NULL)
+				await this.launcher.spawn(['xfce-open', '--launch', 'FileManager', uri]);
+			} catch (error) {
+				if (reportErrors) {
+					if (this.options.reportError) this.options.reportError(this.reportOpenFoldersError(error));
+					else if (firstError === undefined) firstError = error;
+				}
+				succeeded = false;
+			}
+		}
+		if (firstError !== undefined) throw this.reportOpenFoldersError(firstError);
+		return succeeded;
+	}
+
+	// xfdesktop-file-utils.c xfdesktop_file_utils_open_folders and show_folders_finished
+	async openFolders(files: readonly string[], eventTime: number): Promise<void> {
+		if (!files.length) return;
+		const uris = fileListToUriArray(files);
+		if (!uris.length) return;
+
+		const filemanFdoProxy = this.peekFilemanagerFdoProxy();
+		if (filemanFdoProxy !== null) {
+			const startupId = this.startupId(eventTime);
+			try {
+				await filemanFdoProxy.call('ShowFolders', 'ass', [uris, startupId]);
+			} catch (error) {
+				if (!await this.openFoldersFallback(uris, false)) {
+					throw this.reportOpenFoldersError(error);
+				}
+			}
+		} else {
+			await this.openFoldersFallback(uris, true);
+		}
+	}
+
+	// xfdesktop-file-utils.c xfdesktop_file_utils_async_handle_error
+	private async asyncHandleError(result: Promise<unknown[]>): Promise<void> {
 		try { await result; }
 		catch (error) {
 			const dialog = asyncFileOperationError(error);
@@ -558,113 +1037,283 @@ export class XfdesktopFileUtils {
 		}
 	}
 
-	private async openFoldersFallback(uris: string[]): Promise<void> {
-		let firstError: unknown;
-		for (const uri of uris) {
-			try {
-				await this.launcher.spawn(['xfce-open', '--launch', 'FileManager', uri]);
-			} catch (error) {
-				if (firstError === undefined) firstError = error;
-			}
-		}
-		if (firstError !== undefined) throw firstError;
+	// xfdesktop-file-utils.c rename_cb, bulk_rename_cb, unlink_files_cb,
+	// trash_files_cb, empty_trash_cb, show_properties_fdo_cb,
+	// show_properties_cb, launch_cb and display_chooser_cb: each finishes its
+	// call and hands any error to xfdesktop_file_utils_async_handle_error.
+	private finishFileOperation(result: Promise<unknown[]>): Promise<void> {
+		return this.asyncHandleError(result);
 	}
 
-	async openFolders(files: readonly string[], eventTime: number): Promise<void> {
-		const uris = fileListToUriArray(files);
-		if (!uris.length) return;
-		if (!this.peekProxy(FDO_FILE_MANAGER)) {
-			try { await this.openFoldersFallback(uris); }
-			catch (error) { throw new FileOperationError('Launch Error', 'The folder could not be opened', errorMessage(error)); }
-			return;
+	// xfdesktop-file-utils.c xfdesktop_file_utils_rename_file
+	async renameFile(file: string, eventTime: number, parent?: string): Promise<void> {
+		const filemanProxy = this.peekFilemanagerProxy();
+		if (filemanProxy) {
+			const uri = fileUri(file);
+			const displayName = this.displayName;
+			const startupId = this.startupId(eventTime);
+			const call = this.dispatch(parent, () => filemanProxy.call('RenameFile', 'sss', [uri, displayName, startupId]));
+			return this.finishFileOperation(call);
 		}
-		try {
-			await this.bus.call(FDO_FILE_MANAGER, FDO_FILE_MANAGER_PATH, FDO_FILE_MANAGER, 'ShowFolders', 'ass', [uris, this.startupId(eventTime)]);
-		} catch (error) {
-			try {
-				await this.openFoldersFallback(uris);
-			} catch {
-				throw new FileOperationError('Launch Error', 'The folder could not be opened', errorMessage(error));
-			}
-		}
+		throw missingService('Rename Error', 'The file could not be renamed');
 	}
 
-	async bulkRename(): Promise<void> {
+	// xfdesktop-file-utils.c xfdesktop_file_utils_bulk_rename. Callers that
+	// pass no arguments keep working: the absent Thunar proxy reports the
+	// error before any argument is read.
+	async bulkRename(workingDirectory?: string, files: readonly string[] = [], eventTime = 0, parent?: string): Promise<void> {
+		const thunarProxy = this.peekThunarProxy();
+		if (thunarProxy && workingDirectory !== undefined) {
+			const directory = fileGetPath(workingDirectory) ?? '';
+			const filenames = files.map(file => basename(fileGetPath(file) ?? file));
+			const displayName = this.displayName;
+			const startupId = this.startupId(eventTime);
+			const call = this.dispatch(parent, () => thunarProxy.call('BulkRename', 'sasbss', [directory, filenames, false, displayName, startupId]));
+			return this.finishFileOperation(call);
+		}
 		throw unsupportedBulkRename();
 	}
 
-	async renameFile(file: string, eventTime: number, monitorId?: string): Promise<void> {
-		this.requireProxy(FILE_MANAGER, 'Rename Error', 'The file could not be renamed');
-		await this.callFileManager('RenameFile', 'sss', [fileUri(file), this.displayName, this.startupId(eventTime)], monitorId);
-	}
-
-	async unlinkFiles(files: readonly string[], eventTime: number, monitorId?: string): Promise<void> {
+	// xfdesktop-file-utils.c xfdesktop_file_utils_unlink_files
+	async unlinkFiles(files: readonly string[], eventTime: number, parent?: string): Promise<void> {
 		if (!files.length) return;
-		this.requireProxy(FILE_MANAGER, 'Delete Error', 'The selected files could not be deleted');
-		await this.callFileManager('UnlinkFiles', 'sasss', ['', fileListToUriArray(files), this.displayName, this.startupId(eventTime)], monitorId);
-	}
-
-	async trashFiles(files: readonly string[], eventTime: number, monitorId?: string): Promise<void> {
-		if (!files.length) return;
-		this.requireProxy(TRASH, 'Trash Error', 'The selected files could not be moved to the trash');
-		await this.callTrash('MoveToTrash', 'asss', [fileListToUriArray(files), this.displayName, this.startupId(eventTime)], monitorId);
-	}
-
-	async displayTrash(eventTime: number): Promise<void> {
-		this.requireProxy(TRASH, 'Trash Error', 'The trash could not be opened');
-		await this.callTrash('DisplayTrash', 'ss', [this.displayName, this.startupId(eventTime)]);
-	}
-
-	async emptyTrash(eventTime: number, monitorId?: string): Promise<void> {
-		this.requireProxy(TRASH, 'Trash Error', 'Could not empty the trash');
-		await this.callTrash('EmptyTrash', 'ss', [this.displayName, this.startupId(eventTime)], monitorId);
-	}
-
-	async launch(file: string, eventTime: number, monitorId?: string): Promise<void> {
-		this.requireProxy(FILE_MANAGER, 'Launch Error', 'The file could not be opened');
-		await this.callFileManager('LaunchFiles', 'sasss', [parentPath(file), [fileUri(file)], this.displayName, this.startupId(eventTime)], monitorId);
-	}
-
-	async execute(file: string, workingDirectory: string | null, files: readonly string[], eventTime: number, fallbackDirectory = ''): Promise<void> {
-		const uri = fileUri(file);
-		this.requireProxy(FILE_MANAGER, 'Launch Error', 'Failed to run "' + basename(uri) + '"');
-		try {
-			await this.bus.call(FILE_MANAGER, FILE_MANAGER_PATH, FILE_MANAGER, 'Execute', 'ssasss',
-				[workingDirectory === null ? fallbackDirectory : fileUri(workingDirectory), uri, fileListToUriArray(files), this.displayName, this.startupId(eventTime)]);
-		} catch (error) {
-			throw new FileOperationError('Launch Error', 'Failed to run "' + basename(uri) + '"', errorMessage(error));
+		const filemanProxy = this.peekFilemanagerProxy();
+		if (filemanProxy) {
+			const uris = files.map(fileUri);
+			const displayName = this.displayName;
+			const startupId = this.startupId(eventTime);
+			const call = this.dispatch(parent, () => filemanProxy.call('UnlinkFiles', 'sasss', ['', uris, displayName, startupId]));
+			return this.finishFileOperation(call);
 		}
+		throw missingService('Delete Error', 'The selected files could not be deleted');
 	}
 
-	async showPropertiesDialog(files: readonly string[], eventTime: number, monitorId?: string): Promise<void> {
+	// xfdesktop-file-utils.c xfdesktop_file_utils_trash_files
+	async trashFiles(files: readonly string[], eventTime: number, parent?: string): Promise<void> {
 		if (!files.length) return;
-		if (files.length === 1 && this.peekProxy(FILE_MANAGER)) {
-			await this.callFileManager('DisplayFileProperties', 'sss', [fileUri(files[0]), this.displayName, this.startupId(eventTime)], monitorId);
-		} else if (this.peekProxy(FDO_FILE_MANAGER)) {
-			await this.finishFileOperation(this.dispatch(() => this.bus.call(FDO_FILE_MANAGER, FDO_FILE_MANAGER_PATH, FDO_FILE_MANAGER, 'ShowItemProperties', 'ass', [fileListToUriArray(files), this.startupId(eventTime)]), monitorId));
-		} else throw missingService('File Properties Error', 'The file properties dialog could not be opened');
+		const trashProxy = this.peekTrashProxy();
+		if (trashProxy) {
+			const uris = files.map(fileUri);
+			const displayName = this.displayName;
+			const startupId = this.startupId(eventTime);
+			const call = this.dispatch(parent, () => trashProxy.call('MoveToTrash', 'asss', [uris, displayName, startupId]));
+			return this.finishFileOperation(call);
+		}
+		throw missingService('Trash Error', 'The selected files could not be moved to the trash', true);
 	}
 
-	async displayAppChooserDialog(file: string, open: boolean, eventTime: number, preselectDefault = false, monitorId?: string): Promise<void> {
-		this.requireProxy(FILE_MANAGER, 'Launch Error', 'The application chooser could not be opened');
-		await this.callFileManager('DisplayApplicationChooserDialog', 'sbbss', [fileUri(file), open, preselectDefault, this.displayName, this.startupId(eventTime)], monitorId);
+	// Not in xfdesktop-file-utils.c: xfdesktop-special-file-icon.c calls the
+	// Trash proxy's DisplayTrash itself. Kept for the worker's current caller.
+	async displayTrash(eventTime: number): Promise<void> {
+		const trashProxy = this.peekTrashProxy();
+		if (!trashProxy) throw missingService('Trash Error', 'The trash could not be opened', true);
+		await this.finishFileOperation(trashProxy.call('DisplayTrash', 'ss', [this.displayName, this.startupId(eventTime)]));
 	}
 
+	// xfdesktop-file-utils.c xfdesktop_file_utils_empty_trash
+	async emptyTrash(eventTime: number, parent?: string): Promise<void> {
+		const trashProxy = this.peekTrashProxy();
+		if (trashProxy) {
+			const displayName = this.displayName;
+			const startupId = this.startupId(eventTime);
+			const call = this.dispatch(parent, () => trashProxy.call('EmptyTrash', 'ss', [displayName, startupId]));
+			return this.finishFileOperation(call);
+		}
+		throw missingService('Trash Error', 'Could not empty the trash', true);
+	}
+
+	// xfdesktop-file-utils.c xfdesktop_file_utils_show_properties_dialog
+	async showPropertiesDialog(files: readonly string[], eventTime: number, parent?: string): Promise<void> {
+		if (!files.length) return;
+
+		const filemanProxy = this.peekFilemanagerProxy();
+		const filemanFdoProxy = this.peekFilemanagerFdoProxy();
+
+		if ((files.length > 1 || filemanProxy === null) && filemanFdoProxy !== null) {
+			const uris = files.map(fileUri);
+			const startupId = this.startupId(eventTime);
+			const call = this.dispatch(parent, () => filemanFdoProxy.call('ShowItemProperties', 'ass', [uris, startupId]));
+			return this.finishFileOperation(call);
+		} else if (files.length === 1 && filemanProxy) {
+			const uri = fileUri(files[0]);
+			const displayName = this.displayName;
+			const startupId = this.startupId(eventTime);
+			const call = this.dispatch(parent, () => filemanProxy.call('DisplayFileProperties', 'sss', [uri, displayName, startupId]));
+			return this.finishFileOperation(call);
+		}
+		throw missingService('File Properties Error', 'The file properties dialog could not be opened');
+	}
+
+	// xfdesktop-file-utils.c xfdesktop_file_utils_launch. The cursor is set
+	// before the URI list is built; neither step is observable apart.
+	async launch(file: string, eventTime: number, parent?: string): Promise<void> {
+		const filemanProxy = this.peekFilemanagerProxy();
+		if (filemanProxy) {
+			// g_file_get_path (g_file_get_parent (file)); a nonlocal file has
+			// no path, which C would pass to g_variant_new as NULL.
+			const path = fileGetPath(file);
+			const parentDirectory = path === null ? '' : parentPath(path);
+			const displayName = this.displayName;
+			const startupId = this.startupId(eventTime);
+			const uris = [fileUri(file)];
+			const call = this.dispatch(parent, () => filemanProxy.call('LaunchFiles', 'sasss', [parentDirectory, uris, displayName, startupId]));
+			return this.finishFileOperation(call);
+		}
+		throw missingService('Launch Error', 'The file could not be opened');
+	}
+
+	// xfdesktop-file-utils.c xfdesktop_file_utils_execute and
+	// execute_finished_cb. With workingDirectory null the caller passes the
+	// desktop entry's raw Path or the XDG desktop directory as
+	// fallbackDirectory, as the C reads them before dispatch.
+	async execute(file: string, workingDirectory: string | null, files: readonly string[], eventTime: number, fallbackDirectory = ''): Promise<void> {
+		const filemanProxy = this.peekFilemanagerProxy();
+		const uri = fileUri(file);
+		// g_markup_printf_escaped (_("Failed to run \"%s\""), g_filename_display_basename (uri))
+		const primary = 'Failed to run "' + markupEscapeText(basename(uri)) + '"';
+		if (filemanProxy) {
+			const workingDir = workingDirectory !== null ? fileUri(workingDirectory) : fallbackDirectory;
+			const displayName = this.displayName;
+			const startupId = this.startupId(eventTime);
+			const uris = files.map(fileUri);
+			try {
+				await filemanProxy.call('Execute', 'ssasss', [workingDir, uri, uris, displayName, startupId]);
+			} catch (error) {
+				// execute_finished_cb shows every error, timeouts included
+				throw new FileOperationError('Launch Error', primary, errorMessage(error));
+			}
+			return;
+		}
+		throw new FileOperationError('Launch Error', primary,
+			'This feature requires a file manager service to be present (such as the one supplied by Thunar).');
+	}
+
+	// xfdesktop-file-utils.c xfdesktop_file_utils_display_app_chooser_dialog
+	async displayAppChooserDialog(file: string, open: boolean, eventTime: number, preselectDefaultCheckbox = false, parent?: string): Promise<void> {
+		const filemanProxy = this.peekFilemanagerProxy();
+		if (filemanProxy) {
+			const uri = fileUri(file);
+			const displayName = this.displayName;
+			const startupId = this.startupId(eventTime);
+			const call = this.dispatch(parent, () => filemanProxy.call('DisplayApplicationChooserDialog', 'sbbss', [uri, open, preselectDefaultCheckbox, displayName, startupId]));
+			return this.finishFileOperation(call);
+		}
+		throw missingService('Launch Error', 'The application chooser could not be opened');
+	}
+
+	// xfdesktop-file-utils.c xfdesktop_file_utils_transfer_files and transfer_files_cb
 	async transferFiles(action: DragAction, sourceFiles: readonly string[], targetFiles: readonly string[], eventTime: number): Promise<void> {
 		if (!sourceFiles.length || !targetFiles.length) return;
-		this.requireProxy(FILE_MANAGER, 'Transfer Error', 'The file transfer could not be performed');
-		const sourceUris = fileListToUriArray(sourceFiles);
-		const targetUris = fileListToUriArray(targetFiles);
-		const startupId = this.startupId(eventTime);
-		try {
-			const method = action === 'move' ? 'MoveInto' : action === 'copy' ? 'CopyTo' : 'LinkInto';
-			await this.bus.call(FILE_MANAGER, FILE_MANAGER_PATH, FILE_MANAGER, method,
-				action === 'copy' ? 'sasasss' : 'sassss',
-				['', sourceUris, action === 'copy' ? targetUris : targetUris[0], this.displayName, startupId]);
-		} catch (error) {
-			throw new FileOperationError('Transfer Error', 'The file transfer could not be performed',
-				error == null ? 'Unknown' : errorMessage(error));
+		const filemanProxy = this.peekFilemanagerProxy();
+		if (filemanProxy) {
+			const sourceUris = fileListToUriArray(sourceFiles);
+			const targetUris = fileListToUriArray(targetFiles);
+			const displayName = this.displayName;
+			const startupId = this.startupId(eventTime);
+			let call: Promise<unknown[]>;
+			switch (action) {
+				case 'move': call = filemanProxy.call('MoveInto', 'sassss', ['', sourceUris, targetUris[0], displayName, startupId]); break;
+				case 'copy': call = filemanProxy.call('CopyTo', 'sasasss', ['', sourceUris, targetUris, displayName, startupId]); break;
+				case 'link': call = filemanProxy.call('LinkInto', 'sassss', ['', sourceUris, targetUris[0], displayName, startupId]); break;
+			}
+			try { await call; }
+			catch (error) {
+				throw new FileOperationError('Transfer Error', 'The file transfer could not be performed',
+					error == null ? 'Unknown' : errorMessage(error));
+			}
+			return;
 		}
+		throw new FileOperationError('Transfer Error', 'The file transfer could not be performed',
+			'This feature requires a file manager service to be present (such as the one supplied by Thunar).');
+	}
+
+	// xfdesktop-file-utils.c xfdesktop_file_utils_dbus_init. TRUE is decided
+	// synchronously; the promise settles once the proxy callbacks have run.
+	init(): Promise<boolean> {
+		let ret = true;
+
+		if (this.dbusRefCnt++) return this.initializing.then(() => true);
+
+		// g_bus_get_sync: the native host owns the session connection
+		if (!this.dbusGconn) {
+			this.dbusGconn = this.bus ?? null;
+		}
+
+		if (this.dbusGconn) {
+			this.initializing = Promise.all([
+				proxyNew(this.dbusGconn, FILE_MANAGER, FILE_MANAGER_PATH, TRASH, proxy => this.trashProxyNewCb(proxy)),
+				proxyNew(this.dbusGconn, FILE_MANAGER, FILE_MANAGER_PATH, FILE_MANAGER, proxy => this.fileManagerProxyNewCb(proxy)),
+				proxyNew(this.dbusGconn, FDO_FILE_MANAGER, FDO_FILE_MANAGER_PATH, FDO_FILE_MANAGER, proxy => this.fileManagerFdoProxyNewCb(proxy)),
+			]).then(() => {});
+			// HAVE_THUNARX is absent: no xfdesktop_thunar_proxy_new
+		} else {
+			ret = false;
+			this.dbusRefCnt = 0;
+		}
+
+		return this.initializing.then(() => ret);
+	}
+
+	// xfdesktop-file-utils.c xfdesktop_file_utils_peek_trash_proxy
+	private peekTrashProxy(): XfdesktopDBusProxy | null {
+		return this.dbusTrashProxy;
+	}
+
+	// xfdesktop-file-utils.c xfdesktop_file_utils_peek_filemanager_proxy
+	private peekFilemanagerProxy(): XfdesktopDBusProxy | null {
+		return this.dbusFilemanagerProxy;
+	}
+
+	// xfdesktop-file-utils.c xfdesktop_file_utils_peek_filemanager_fdo_proxy
+	private peekFilemanagerFdoProxy(): XfdesktopDBusProxy | null {
+		return this.dbusFilemanagerFdoProxy;
+	}
+
+	// xfdesktop-file-utils.c xfdesktop_file_utils_peek_thunar_proxy (no HAVE_THUNARX)
+	private peekThunarProxy(): XfdesktopDBusProxy | null {
+		return this.dbusThunarProxy;
+	}
+
+	// Compatibility query for callers and tests: is that proxy constructed.
+	peekProxy(iface: ProxyInterface): boolean {
+		return (iface === TRASH ? this.peekTrashProxy() : iface === FILE_MANAGER ? this.peekFilemanagerProxy() : this.peekFilemanagerFdoProxy()) !== null;
+	}
+
+	// The callbacks assign unconditionally, as in C, including a completion
+	// that arrives after cleanup. A replaced proxy is released here where C
+	// would leak it.
+	// xfdesktop-file-utils.c xfdesktop_file_utils_trash_proxy_new_cb
+	private trashProxyNewCb(proxy: XfdesktopDBusProxy | null): void {
+		if (this.dbusTrashProxy !== proxy) this.dbusTrashProxy?.dispose();
+		this.dbusTrashProxy = proxy;
+	}
+
+	// xfdesktop-file-utils.c xfdesktop_file_utils_file_manager_proxy_new_cb
+	private fileManagerProxyNewCb(proxy: XfdesktopDBusProxy | null): void {
+		if (this.dbusFilemanagerProxy !== proxy) this.dbusFilemanagerProxy?.dispose();
+		this.dbusFilemanagerProxy = proxy;
+	}
+
+	// xfdesktop-file-utils.c xfdesktop_file_utils_file_manager_fdo_proxy_new_cb
+	private fileManagerFdoProxyNewCb(proxy: XfdesktopDBusProxy | null): void {
+		if (this.dbusFilemanagerFdoProxy !== proxy) this.dbusFilemanagerFdoProxy?.dispose();
+		this.dbusFilemanagerFdoProxy = proxy;
+	}
+
+	// xfdesktop-file-utils.c xfdesktop_file_utils_dbus_cleanup. C unrefs the
+	// proxies without clearing the statics, so a later peek would use freed
+	// memory; clearing them is the defined equivalent. The connection
+	// belongs to the host and is kept.
+	cleanup(): void {
+		if (this.dbusRefCnt === 0 || --this.dbusRefCnt > 0) return;
+
+		this.dbusTrashProxy?.dispose();
+		this.dbusFilemanagerProxy?.dispose();
+		this.dbusFilemanagerFdoProxy?.dispose();
+		this.dbusTrashProxy = null;
+		this.dbusFilemanagerProxy = null;
+		this.dbusFilemanagerFdoProxy = null;
+		this.initializing = Promise.resolve();
 	}
 }
 
