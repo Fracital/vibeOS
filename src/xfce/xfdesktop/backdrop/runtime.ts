@@ -6,10 +6,17 @@ import type { FileSystem, FileUrl, XfconfChannel } from '../../../vgtk/platform/
 import { createBackdrop, type BackdropSettings } from './xfdesktop-backdrop-manager.ts';
 import { XfdesktopBackdropCycler } from './xfdesktop-backdrop-cycler.ts';
 import { CyclePeriod, ImageStyle } from './types.ts';
+import type { CairoImageSurface } from './xfdesktop-backdrop-media.ts';
+import type { GdkRectangle } from './xfdesktop-backdrop-manager.ts';
 
 export interface BackdropFrame extends BackdropSettings {
 	url: string;
 	revision: number;
+	// XfdesktopBackdropManager output: the rendered surface and the part of
+	// it for this monitor (GetImageSurfaceCallback's surface_region). When
+	// present, backdrop/view.ts paints it instead of decoding url.
+	surface?: CairoImageSurface;
+	region?: GdkRectangle;
 }
 
 export class BackdropRuntime {

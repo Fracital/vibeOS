@@ -6,6 +6,8 @@ import { ColorStyle, ImageStyle, type Rgba } from './types.ts';
 import type { BackdropFrame } from './runtime.ts';
 import { createGradient, rasterizeOpaqueBackdrop } from './xfdesktop-backdrop-renderer.ts';
 import { decodePixbufPng } from '../../../vgtk/theme/pixbufPaint.ts';
+import type { CairoImageSurface } from './xfdesktop-backdrop-media.ts';
+import type { GdkRectangle } from './xfdesktop-backdrop-manager.ts';
 
 function rgba(color: Rgba): string {
 	return 'rgba(' + color.slice(0, 3).map(value => Math.round(value * 255)).join(',') + ',' + color[3] + ')';
@@ -13,7 +15,53 @@ function rgba(color: Rgba): string {
 
 const gradientCache = new WeakMap<HTMLElement, { key: string; image: string }>();
 
+/**
+ * The straight-alpha RGBA of region within a manager surface, for
+ * putImageData. An ARGB32 surface is premultiplied; RGB24 is opaque. Pixels
+ * of the region outside the surface stay transparent.
+ */
+export function backdropSurfaceImageData(surface: CairoImageSurface, region: GdkRectangle): Uint8ClampedArray<ArrayBuffer> {
+	const w = Math.max(0, region.width), h = Math.max(0, region.height);
+	const out = new Uint8ClampedArray(w * h * 4);
+	for (let y = 0; y < h; y++) {
+		const sy = region.y + y;
+		if (sy < 0 || sy >= surface.height) continue;
+		for (let x = 0; x < w; x++) {
+			const sx = region.x + x;
+			if (sx < 0 || sx >= surface.width) continue;
+			const p = (sy * surface.width + sx) * 4, q = (y * w + x) * 4;
+			const a = surface.format === 'rgb24' ? 255 : surface.data[p + 3];
+			for (let c = 0; c < 3; c++) out[q + c] = a === 255 ? surface.data[p + c] : a === 0 ? 0 : Math.min(255, Math.round(surface.data[p + c] * 255 / a));
+			out[q + 3] = a;
+		}
+	}
+	return out;
+}
+
+// xfce-desktop.c paints the manager's surface region 1:1 in device pixels,
+// so the canvas holds exactly that raster and CSS only maps it onto the
+// window's CSS size.
+function paintBackdropSurface(element: HTMLElement, surface: CairoImageSurface, region: GdkRectangle): void {
+	const canvas = element.ownerDocument.createElement('canvas');
+	canvas.width = Math.max(1, region.width);
+	canvas.height = Math.max(1, region.height);
+	const context = canvas.getContext('2d');
+	if (!context) throw Error('Cannot allocate wallpaper surface');
+	context.putImageData(new ImageData(backdropSurfaceImageData(surface, { ...region, width: canvas.width, height: canvas.height }), canvas.width, canvas.height), 0, 0);
+	gradientCache.delete(element);
+	element.style.backgroundColor = 'transparent';
+	element.style.backgroundImage = 'url(' + JSON.stringify(canvas.toDataURL()) + ')';
+	element.style.backgroundRepeat = 'no-repeat';
+	element.style.backgroundSize = '100% 100%';
+	element.style.backgroundPosition = 'left top';
+	element.dataset.backdropRaster = 'surface';
+}
+
 export async function renderBackdrop(element: HTMLElement, frame: BackdropFrame, width: number, height: number, scale: number, signal?: AbortSignal): Promise<void> {
+	if (frame.surface) {
+		paintBackdropSurface(element, frame.surface, frame.region ?? { x: 0, y: 0, width: frame.surface.width, height: frame.surface.height });
+		return;
+	}
 	element.style.backgroundColor = frame.colorStyle === ColorStyle.Transparent ? 'transparent' : rgba(frame.color1);
 	let gradient = 'none';
 	if (frame.colorStyle === ColorStyle.HorizGradient || frame.colorStyle === ColorStyle.VertGradient) {
