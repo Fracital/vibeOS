@@ -1,5 +1,82 @@
 # BusyBox 1.37.0 native port
 
+## How busybox.wasm runs on master a7fa4c5d (surveyed 2026-11-28)
+
+Base a7fa4c5d with the three mp/port-busybox commits (d4d182f7, 5a171e5d,
+ae5be7eb on claude/small-ports-181897): 20/20 Node tests, strict tsc clean.
+
+Two session shapes use BusyBox very differently.
+
+1. The default URL (vibeOS kernel attached, `nativeHost` present). The
+   terminal shell is dsh: /etc/passwd gives user the shell /bin/dsh, and
+   vibeos-session.mjs logs "the shell is dsh". `publishHostCommands`
+   (wasm/xfce/vibeos-session-wasm/www/vibeos-session.mjs:234) replaces every
+   session root path whose name is also a vibeOS kernel command with the
+   host-command descriptor. The release logs record "93 commands of the
+   vibeOS kernel are host programs (... 47 BusyBox applets replaced)"
+   (.handoff/lane-a/release-composition-5 and -8 startup logs). dsh
+   registers `sh` as an alias of /bin/sh (src/dom/kernel.ts:745), so the
+   session's /bin/sh is dsh too. What still runs as busybox.wasm there:
+   - from dsh, the two launchers src/dom/nativeHost.ts:63 publishes:
+     `/bin/busybox` (any `busybox APPLET ...`, including `busybox sh`) and
+     `/bin/stty` (unless opt-in coreutils stty already owns the name,
+     nativeHost.ts:915). Both start program `busybox` in the session kernel
+     through `nativeCommand(kernel, name, 'busybox')`, argv[0] `busybox` or
+     `stty`.
+   - inside the session kernel, a spawn of one of the 14 descriptor paths
+     that no vibeOS command shadows (61 BusyBox descriptor paths in
+     rootfs.json minus the 47 replaced; /bin/hush is one). No file of the
+     session root is a shell script (every `#!` in rootfs.data is a
+     vibeos-wasm or vibeos-linked descriptor), so no session program reaches
+     BusyBox through a script.
+   The exact 14 names still need a browser probe on the default URL.
+2. The standalone session page (.parity/vibeos-session-wasm/www without the
+   vibeOS kernel; wasm/xfce/vibeos-session-wasm/smoke-vibeos-session.mjs).
+   xfce4-terminal runs BusyBox hush as the interactive shell on the pty and
+   every applet name is busybox.wasm. Smoke steps 2 to 8 type `echo`,
+   `echo abc def | tr a-z A-Z`, `cat` then Ctrl+C (exit event name busybox,
+   signal 2), `id`, `cat > /tmp/f` then Ctrl+D, `cat /tmp/f`,
+   `echo hi > $HOME/x.txt`, `notify-send ...; echo $?`,
+   `mousepad $HOME/notes.txt &`, `thunar $HOME &`, `xfrun4 &`, and the page
+   runs `window.vibeosSession.run(["cat", ...])`.
+   src/xfce/session/tests/main-browser.mjs runs `busybox cat /proc/PID/status`.
+
+Names the JS userland already replaces: on the default URL dsh owns the 47
+names above. src/userland (unix-commands, local_bb253dac) publishes GNU ports
+behind native-coreutils=1 only, in the vibeOS kernel, and its PORT_STATUS
+says realpath and hexdump "stay BusyBox". No JS userland command runs inside
+the session kernel.
+
+Order that follows: the multicall dispatcher (appletlib.c, `busybox APPLET`)
+and stty first (default URL); then hush with job control and the applets of
+the session smoke (standalone page); then the other applets.
+
+## Oracle (2026-11-28)
+
+busybox.wasm runs unmodified in Node (tests/oracle/node-kernel.mjs): the
+real ProcKernel and KernelFs of the artifact's own session directory, each
+kernel Worker emulated by a worker_threads Worker that provides
+importScripts, self, location, name and WorkerGlobalScope, with `process`
+hidden so the glue takes its worker path. tests/oracle.test.mjs runs 6
+cases (`echo`, `sh -c` with a pipe and a redirection into /tmp, `id` and
+`uname -a`, and three that read stdin through the kernel's `pageWrite` of a
+pipe end: `cat`, `wc -l`, `read x; cat`) and compares raw stdout, stderr and
+wait status with tests/oracle-reference.json: 6/6 for both the ref-aefc3ef
+artifact (.parity/ref-aefc3ef/native/session, busybox.wasm sha256
+958931de...4298, a protected build with an obfuscated kernel) and the
+current staged artifact (native-a7fa4c5d session-www, busybox.wasm
+7fead360...cf40a, readable glue). Recording (BUSYBOX_ORACLE_RECORD=1) runs
+every case twice and fails on a difference; both artifacts gave identical
+bytes. A new native-current busybox.wasm is a skip until re-recorded.
+
+Planned JS process shape: a classic-script factory that proc-worker.js
+loads exactly like an Emscripten program (programs.busybox script/factory
+swapped when native-busybox=1). It posts its inbox ring, speaks the
+vibeos-proc request wire with blocking Atomics.wait calls in its own
+Worker, and runs proc-worker.js's preRun (populatePackedRoot) on a TS port
+of the Emscripten FS, so inode numbers, readdir order and errno match.
+The differential then swaps only the program image in the same kernel.
+
 Base d8f6bd5, local branch claude/port-busybox. Scope is the exact
 wasm/xfce/terminal-wasm/busybox/busybox-1.37.0.config, not the host BusyBox.
 The config and build use NOMMU hush as /bin/sh; ash and ps are not enabled.
