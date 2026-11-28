@@ -98,7 +98,7 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 	const ptys=ptyAvailable?guestPtyClient(rpc):undefined;
 	if(ptys)cleanups.push(()=>ptys.dispose());
 	const processes=new GuestProcesses(fs,(pid,signal)=>rpc.call('guest.kill',[pid,signal]));
-	const spawn=async(argv:string[],options?:{cwd?:string;env?:Record<string,string>})=>{
+	const spawn=async(argv:string[],options?:{cwd?:string;env?:Record<string,string>;ppid?:number})=>{
 		// A PID-returning guest launch requires the kernel registration seam.
 		// Do not return an invented PID for a worker-owned view.
 		if(registry?.route(search,argv)==='gui'){
@@ -183,7 +183,7 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 			const fs=new GuestFileSystem((op,path,data)=>rpc.call('guest.fs',[op,path,data,pid]));
 			const pick=processInstances.get(pid)==='taskmanager'&&new URLSearchParams(search).get('taskmanager-identify')==='1'?wm.scopePicking(pid):undefined;
 			const garcon=new GuestGarcon(fs,processEnv);
-			const scopedSpawn=(argv:string[],options?:{cwd?:string;env?:Record<string,string>})=>spawn(argv,{...options,env:{...processEnv,...options?.env}});
+			const scopedSpawn=(argv:string[],options?:{cwd?:string;env?:Record<string,string>})=>spawn(argv,{...options,env:{...processEnv,...options?.env},ppid:pid});
 			const launcher:PlatformServices['launcher']={
 				spawn:scopedSpawn,spawnCapture:capture(pid,processEnv),waitForExit:shared.launcher.waitForExit,
 				async launch(entry,options){

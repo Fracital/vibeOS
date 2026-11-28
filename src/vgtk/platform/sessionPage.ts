@@ -544,7 +544,12 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		if(!kernel.waitForExit)throw Error('Native guest wait requires the kernel CLI provider');
 		return await kernel.waitForExit(pid);
 	});
-	rpc.handle('guest.spawn',(argv:string[],options)=>requireBridge().spawn(argv,options).pid);
+	// ppid names the native process that launches the program (Settings Manager
+	// starting a dialog), so the child is that process's child as in the wasm build.
+	rpc.handle('guest.spawn',(argv:string[],options?:{cwd?:string;env?:Record<string,string>;ppid?:number})=>{
+		if(options?.ppid!==undefined&&(!Number.isSafeInteger(options.ppid)||options.ppid<=0||!livePid(options.ppid)))throw Error('Invalid guest spawn parent PID');
+		return requireBridge().spawn(argv,options).pid;
+	});
 	rpc.handle('guest.system.uname',()=>guestUname(requireBridge().kernel as GuestSystemKernel));
 	rpc.handle('guest.system.statvfs',(pid:number,path:string)=>{
 		if(!livePid(pid))throw Object.assign(Error('Guest process no longer exists'),{code:'ESRCH',errno:71});

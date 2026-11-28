@@ -1,6 +1,6 @@
 // Native CLI invocations are owned by the guest kernel, not GUI service handles.
 import type { PlatformServices } from './index';
-import type { NativeViewOptions } from './nativePorts';
+import type { NativeCloseGeometry, NativeViewOptions } from './nativePorts';
 import type { CloneValue, ProgramMessage } from '../shell';
 export interface NativeCliInvocation {
 	readonly pid:number;
@@ -30,7 +30,7 @@ export type NativeCliResult={code:number}|{signal:number};
 // owns its command completion (including signal handling); user close notifies
 // it once, while explicit close, abort and exit only tear down the view.
 export interface NativeCliViewHost {
-	open(options:NativeViewOptions,receive:(message:ProgramMessage)=>void|Promise<void>,onClose:()=>void|Promise<void>):Promise<void>;
+	open(options:NativeViewOptions,receive:(message:ProgramMessage)=>void|Promise<void>,onClose:(geometry?:NativeCloseGeometry)=>void|Promise<void>):Promise<void>;
 	send(type:string,payload?:CloneValue):void;
 	close():Promise<void>;
 }

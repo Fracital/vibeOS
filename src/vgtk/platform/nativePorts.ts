@@ -138,6 +138,11 @@ export interface NativePortMetadata {
 	startup: 'boot' | 'on-demand';
 	cliNames?: readonly string[];
 }
+function validCloseGeometry(geometry: NativeCloseGeometry | undefined): geometry is NativeCloseGeometry {
+	return !!geometry && Number.isFinite(geometry.width) && Number.isFinite(geometry.height) &&
+		geometry.width > 0 && geometry.height > 0 && typeof geometry.maximized === 'boolean' &&
+		typeof geometry.fullscreen === 'boolean';
+}
 function basename(path: string): string { return path.substring(path.lastIndexOf('/') + 1); }
 
 export class NativePortRegistry {
@@ -224,7 +229,7 @@ export interface NativePortAdapter {
 }
 interface CliView {
 	receive(message:ProgramMessage):Promise<void>;
-	userClose():Promise<void>;
+	userClose(geometry?:NativeCloseGeometry):Promise<void>;
 	shutdown():Promise<void>;
 }
 interface ActivePort {
@@ -399,7 +404,7 @@ export class NativePortRuntime {
 		// even a synchronous first message can reach the command.
 		let opening:Promise<unknown>|undefined,closing:Promise<void>|undefined;
 		let receive:((message:ProgramMessage)=>void|Promise<void>)|undefined;
-		let onClose:(()=>void|Promise<void>)|undefined;
+		let onClose:((geometry?:NativeCloseGeometry)=>void|Promise<void>)|undefined;
 		let stopped=false,userClosing=false;
 		let messages=Promise.resolve();
 		let interrupt!:(reason:unknown)=>void;
@@ -416,10 +421,10 @@ export class NativePortRuntime {
 				const next=messages.catch(()=>{}).then(async()=>{if(!stopped&&!userClosing)await receive?.(message);});
 				messages=next;return next;
 			},
-			async userClose(){
+			async userClose(geometry){
 				if(stopped||userClosing)return;
 				userClosing=true;
-				try{await onClose?.();}finally{await close();}
+				try{await onClose?.(geometry);}finally{await close();}
 			},
 			shutdown(){interrupt(Error('Native port runtime is disposed'));return close();},
 		};
@@ -540,15 +545,16 @@ export class NativePortRuntime {
 		try { await entry.handle.dispose(); } finally { try { await this.adapter.closeView(id); } finally { try{if(entry.pid!==undefined&&!alreadyExited)await this.adapter.unregisterProcess?.(id,entry.pid,code,signal);}finally{entry.releaseServices?.();this.emitExit(id);} } }
 	}
 	async viewClosed(id: string, geometry?: NativeCloseGeometry): Promise<void> {
-		const cli=this.cliViews.get(id);if(cli){await cli.userClose();return;}
+		// A CLI view saves its window size from the same WM geometry a GUI
+		// handle gets in beforeClose; a malformed one is dropped, not fatal,
+		// because the close itself must still end the process.
+		const cli=this.cliViews.get(id);if(cli){await cli.userClose(validCloseGeometry(geometry)?{...geometry}:undefined);return;}
 		const modal=this.bootModals.get(id);if(modal){await modal.cancel();return;}
 		await this.serial(id, async () => {
 			const entry = this.handles.get(id);
 			if (!entry) return;
 			if (entry.handle.beforeClose) {
-				if (!geometry || !Number.isFinite(geometry.width) || !Number.isFinite(geometry.height) ||
-					geometry.width <= 0 || geometry.height <= 0 || typeof geometry.maximized !== 'boolean' ||
-					typeof geometry.fullscreen !== 'boolean') throw Error('Native WM close geometry required: ' + id);
+				if (!validCloseGeometry(geometry)) throw Error('Native WM close geometry required: ' + id);
 				await entry.handle.beforeClose({...geometry});
 			}
 			if (entry.port.startup === 'on-demand' && entry.port.closePolicy !== 'keep-running') await this.stop(id);

@@ -594,3 +594,24 @@ test('panel catalog environment is scoped to native panel and delegated WASM pan
 		await runtime.dispose();
 	}
 });
+
+test('CLI view close hands the WM geometry to the command and drops a malformed one',async()=>{
+	const seen=[];
+	const {runtime}=fixture([descriptor('taskmanager',()=>assert.fail('GUI registration'),{
+		startup:'on-demand',view:()=>{},cli:{names:['taskmanager'],async run(io,services,view){
+			const done=deferred();
+			await view.open({title:'CLI'},()=>{},geometry=>{seen.push(geometry);done.resolve();});
+			await done.promise;return {code:0};
+		}}
+	})],'?native-taskmanager=1');
+	const one=runtime.runCli(cliIo(51));
+	await new Promise(resolve=>setTimeout(resolve,0));
+	await runtime.viewClosed('cli:51',{width:640,height:530,maximized:false,fullscreen:false});
+	assert.deepEqual(await one,{code:0});
+	const two=runtime.runCli(cliIo(52));
+	await new Promise(resolve=>setTimeout(resolve,0));
+	await runtime.viewClosed('cli:52',{width:-1,height:530,maximized:false,fullscreen:false});
+	assert.deepEqual(await two,{code:0});
+	assert.deepEqual(seen,[{width:640,height:530,maximized:false,fullscreen:false},undefined]);
+	await runtime.dispose();
+});

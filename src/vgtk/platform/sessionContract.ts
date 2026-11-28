@@ -12,7 +12,7 @@ export interface SessionBridge extends RootWindowProvider {
 	home:string;
 	pty?:GuestPtyService;
 	connectDBus():Promise<MessagePort>;
-	spawn(argv:string[],options?:{cwd?:string;env?:Record<string,string>}):{pid:number};
+	spawn(argv:string[],options?:{cwd?:string;env?:Record<string,string>;ppid?:number}):{pid:number};
 	spawnCapture(argv:string[],options?:SpawnCaptureOptions):Promise<SpawnCaptureResult>;
 	kill(pid:number,signal:number):number;
 	installEnvironment(env:{SESSION_MANAGER:string;ICEAUTHORITY:string}):void;
