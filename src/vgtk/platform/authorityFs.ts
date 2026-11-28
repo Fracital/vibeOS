@@ -1,5 +1,8 @@
-// Restricted iceauth filesystem seam: the real guest server, not an
-// independent lock table. The kernel PID is verified on every operation.
+// iceauth filesystem seam: the real guest server, not an independent lock
+// table. The kernel PID is verified on every operation. Paths are not
+// limited to the home directory and /tmp: the server applies the guest
+// user's own permissions (DESKTOP_USER is uid 1000, as the wasm iceauth
+// process is), so iceauth reaches exactly what the wasm build reaches.
 export interface GuestAuthorityFs {
 	page(op:string,path:string,data?:unknown):Promise<unknown>;
 	request(pid:number,op:number,a:number,b:number,payload:Uint8Array):Promise<{value:number;bytes?:Uint8Array}>;
@@ -8,38 +11,20 @@ interface AuthorityServer {
 	page(op:string,path:string,data?:unknown):unknown|Promise<unknown>;
 	request(pid:number,op:number,a:number,b:number,payload:Uint8Array):{value:number;bytes?:Uint8Array}|Promise<{value:number;bytes?:Uint8Array}>;
 }
-const under=(path:string,root:string)=>path===root||path.startsWith(root+'/');
 const denied=()=>Object.assign(Error('Guest authority operation not permitted'),{code:'EACCES',errno:2});
-export function createGuestAuthorityFs(server:AuthorityServer,pid:number,home:string,live:()=>boolean):GuestAuthorityFs {
+export function createGuestAuthorityFs(server:AuthorityServer,pid:number,_home:string,live:()=>boolean):GuestAuthorityFs {
 	if(!Number.isSafeInteger(pid)||pid<=0||!live())throw denied();
 	const parents=new Map<number,string>();
 	const check=()=>{if(!live())throw Object.assign(Error('Guest process no longer exists'),{code:'ESRCH',errno:71});};
-	const normalize=(path:string)=>{
+	const pathOf=(path:string)=>{
 		if(typeof path!=='string'||!path.startsWith('/')||path.includes('\0'))throw denied();
 		const parts:string[]=[];
 		for(const part of path.split('/')){if(part==='..')parts.pop();else if(part&&part!=='.')parts.push(part);}
 		return '/'+parts.join('/');
 	};
-	const writable=(path:string)=>under(path,home)||under(path,'/tmp');
-	const pathOf=(path:string)=>{
-		const normalized=normalize(path);
-		if(!writable(normalized))throw denied();
-		return normalized;
-	};
 	return {
 		async page(op,path,data){
 			check();
-			// Outside the writable roots a stat still tells a missing path from
-			// a denied one, as open(O_CREAT) does: libICE reports ENOENT as a
-			// lock error and retries EACCES until its timeout.
-			if(op==='stat'&&typeof path==='string'&&!writable(normalize(path))){
-				let exists=true;
-				try{await server.page('stat',normalize(path));}catch(error){
-					if((error as {code?:string})?.code==='ENOENT'||/ENOENT/.test(String(error)))exists=false;
-				}
-				if(!exists)throw Object.assign(Error('No such file or directory'),{code:'ENOENT',errno:44});
-				throw denied();
-			}
 			path=pathOf(path);
 			if(!['stat','read','write','rename','unlink'].includes(op))throw denied();
 			if(op==='rename')data=pathOf(String(data));

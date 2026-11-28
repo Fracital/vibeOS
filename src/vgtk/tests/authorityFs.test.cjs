@@ -17,16 +17,20 @@ test('authority uses real PID and exclusive guest MKNOD without changing errno',
  assert.deepEqual(await fs.request(81,4,0,0,bytes),{value:-20});
  await assert.rejects(fs.request(82,4,0,0,bytes),{code:'EACCES'});
  await assert.rejects(fs.request(81,6,0,0,bytes),{code:'EACCES'});
- await assert.rejects(fs.page('stat','/home/u/../../etc'),{code:'EACCES'});
+ await assert.rejects(fs.page('stat','/home/u\0x'),{code:'EACCES'});
+ await assert.rejects(fs.page('list','/home/u'),{code:'EACCES'});
  alive=false;await assert.rejects(fs.request(81,4,0,0,bytes),{code:'ESRCH'});
 });
 
-test('outside the writable roots a missing path is ENOENT and an existing one EACCES',async()=>{
- const server={page:async(op,path)=>{assert.equal(op,'stat');if(path==='/usr/share')return {ino:5,mode:0o40755,ctime:1};throw Object.assign(Error('ENOENT: no such file or directory'),{code:'ENOENT',errno:-2});},
- async request(){throw Error('no request expected');}};
+test('paths outside home and /tmp reach the server, which applies the guest permissions',async()=>{
+ const seen=[];
+ const server={page:async(op,path)=>{seen.push([op,path]);if(path==='/usr/share')return {ino:5,mode:0o40755,ctime:1};if(path==='/usr/share/x-c')throw Object.assign(Error('EACCES: permission denied'),{code:'EACCES'});throw Object.assign(Error('ENOENT: no such file or directory'),{code:'ENOENT',errno:-2});},
+ async request(){return {value:0};}};
  const fs=createGuestAuthorityFs(server,81,'/home/u',()=>true);
  await assert.rejects(fs.page('stat','/nonexistent/dir'),{code:'ENOENT'});
- await assert.rejects(fs.page('stat','/usr/share'),{code:'EACCES'});
- await assert.rejects(fs.page('read','/nonexistent/dir/x'),{code:'EACCES'});
- await assert.rejects(fs.page('write','/usr/share/x',new Uint8Array()),{code:'EACCES'});
+ assert.equal((await fs.page('stat','/home/u/../../usr/share')).ino,5);
+ await assert.rejects(fs.page('write','/usr/share/x-c',new Uint8Array()),{code:'EACCES'});
+ assert.deepEqual(seen.map(([,path])=>path),['/nonexistent/dir','/usr/share','/usr/share/x-c']);
+ const wire=payload({dir:5,name:'x-c',mode:0o100644});
+ assert.deepEqual(await fs.request(81,4,0,0,wire),{value:0});
 });
