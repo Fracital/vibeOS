@@ -10,6 +10,33 @@ import { GtkCellRendererToggle } from './cellRendererToggle';
 import { pangoMarkup } from './label';
 import {scrollViewport,viewportRect,scrollDelta,validAlign} from './viewScroll';
 import { GtkListStore, GtkTreeStore, type TreeIter, type TreePath } from './treeStore';
+import { GtkEntry } from './entry';
+import { GtkBox } from './box';
+import { GtkFrame, GtkTooltip } from './misc';
+import {applyThemeScope,themeScopeOf,defaultThemeScope} from '../theme/scope';
+
+// GtkTreeViewSearchEqualFunc: TRUE means the row does NOT match.
+export type TreeSearchEqualFunc=(model:GtkTreeStore,column:number,key:string,iter:TreeIter)=>boolean;
+export interface TreeTooltipContext {model:GtkTreeStore;path:TreePath;iter:TreeIter}
+// index is GTK's selected_iter: the 1-based match the cursor is on.
+interface TreeSearchPopup {surface:HTMLElement;frame:GtkFrame;entry:GtkEntry;open:boolean;changed?:number;timer?:ReturnType<typeof setTimeout>;index:number}
+// gtktreeview.c GTK_TREE_VIEW_SEARCH_DIALOG_TIMEOUT.
+export const TREE_SEARCH_DIALOG_TIMEOUT=5000;
+// g_utf8_casefold is full case folding. Folding per code point through
+// upper case maps sharp s to ss and final sigma to sigma, which
+// toLowerCase alone does not; per code point avoids JS's
+// context-sensitive final sigma rule.
+function searchFold(text:string):string{
+	return Array.from(text.normalize('NFKD'),ch=>ch.toUpperCase().toLowerCase()).join('');
+}
+// gtk_tree_view_search_equal_func: G_NORMALIZE_ALL (NFKD) plus casefold,
+// then a prefix comparison. A value that does not transform to a string
+// (or a NULL string) never matches.
+export function treeSearchEqual(model:GtkTreeStore,column:number,key:string,iter:TreeIter):boolean{
+	const value=model.get(iter,column);
+	if(value==null||typeof value==='object'||typeof value==='function'||typeof value==='symbol')return true;
+	return !searchFold(String(value)).startsWith(searchFold(key));
+}
 
 // GtkCellLayout pack_start/pack_end: fixed=TRUE, align=FALSE.
 export interface TreeCellRenderer {
@@ -51,6 +78,8 @@ export class GtkTreeView extends GtkWidget {
 	private readonly colgroup: HTMLTableColElement;
 	private readonly allocationObserver: ResizeObserver;
 	private requests: number[] = [];
+	// Deepest rendered row, 0 for top level (GTK depth - 1).
+	private maxDepth=0;
 	private readonly themeChanged=()=>{this.measureColumns();this.allocateColumns();};
 	private packedRequests=new Map<GtkTreeViewColumn,Map<number,{minimum:number;natural:number}>>();
 	private requestedColumns: GtkTreeViewColumn[] = [];
@@ -73,9 +102,19 @@ export class GtkTreeView extends GtkWidget {
 	private pendingScroll?:{iter?:TreeIter;column?:GtkTreeViewColumn;align:boolean;row:number;col:number};
 	private readonly scrollObserver:ResizeObserver;
 	private editor?: {iter:TreeIter;column:GtkTreeViewColumn;input:HTMLInputElement;finish:(commit:boolean)=>void};
+	private searchEqualFunc:TreeSearchEqualFunc=treeSearchEqual;
+	private search?:TreeSearchPopup;
+	private searchKey?:KeyboardEvent;
+	private readonly searchKeyDecide=(event:Event)=>this.decideSearchKey(event as KeyboardEvent);
+	private readonly searchKeyTarget:EventTarget;
+	private tooltipPointer?:{x:number;y:number};
+	private tooltipNode?:{node:HTMLElement;title:string|null};
+	private tooltipArea?:TreeIter;
+	private tooltipQuery?:GtkTooltip;
+	private tooltipRow?:TreeIter;
 
 	constructor(properties: WidgetProperties = {}) {
-		super({ 'selection-mode': 'single', 'headers-visible': true,'show-expanders':true,'level-indentation':0,'alternative-sort-arrows':false, ...properties }, 'treeview');
+		super({ 'selection-mode': 'single', 'headers-visible': true,'show-expanders':true,'level-indentation':0,'alternative-sort-arrows':false,'enable-search':true,'search-column':-1, ...properties }, 'treeview');
 		this.table = document.createElement('table');
 		this.table.style.width = '100%';
 		this.element.style.minWidth = '0';
@@ -134,7 +173,18 @@ export class GtkTreeView extends GtkWidget {
 				const column=this.focusColumn?.getProperty('visible')?this.focusColumn:this.columns.find(col=>col.getProperty('visible'));
 				if(column)this.rowActivated(this.model.getPath(rows[current]),column);
 			}
+			if(this.searchStartKey(key))this.searchKey=key;
 		});
+		// GTK delivers a key to the toplevel's key-press-event handlers
+		// before the focus widget, so an application shortcut (the task
+		// manager's Ctrl+F) wins over interactive search. DOM bubbling
+		// reaches ancestors after the tree; decide once the event has
+		// finished bubbling, and only when nobody consumed it.
+		const doc=this.element.ownerDocument;
+		this.searchKeyTarget=doc.defaultView??doc;
+		this.searchKeyTarget.addEventListener('keydown',this.searchKeyDecide);
+		this.listen('pointermove',event=>{const pointer=event as PointerEvent;this.pointerTooltip(pointer.clientX,pointer.clientY);});
+		this.listen('pointerleave',()=>{this.tooltipPointer=undefined;this.clearTooltip();});
 	}
 	setModel(model?: GtkTreeStore): void {
 		if (this.model === model && this.modelSignals.length) return;
@@ -147,6 +197,13 @@ export class GtkTreeView extends GtkWidget {
 		if (model) for (const name of ['row-inserted', 'row-deleted', 'row-changed', 'rows-reordered']) {
 			this.modelSignals.push(model.connect(name, () => this.schedule()));
 		}
+		// gtk_tree_view_row_inserted only adds a child to an existing child
+		// rbtree, and gtk_tree_view_row_deleted frees it with the last child.
+		// A row that gains its first child or loses its last is collapsed
+		// until something (the task manager's expand_row) expands it.
+		if(model)this.modelSignals.push(model.connect('row-has-child-toggled',(_model,_path,iter:TreeIter)=>{
+			if(this.expanded.delete(iter))this.schedule();
+		}));
 		if (this.getProperty('model') !== model) super.setProperty('model', model);
 		this.render();
 	}
@@ -258,9 +315,11 @@ export class GtkTreeView extends GtkWidget {
 		let changed = false;
 		for (const iter of this.selected) if (!model.has(iter)) { this.selected.delete(iter); changed = true; }
 		for (const iter of this.expanded) if (!model.has(iter)) this.expanded.delete(iter);
+		this.maxDepth=0;
 		const visit = (parent: TreeIter | undefined, depth: number) => {
 			for (const iter of model.getRows(parent)) {
 				const row = this.body.insertRow();
+				this.maxDepth=Math.max(this.maxDepth,depth);
 				this.rowNodes.set(iter, row);
 				const separator = this.separator?.(model, iter);
 				if (separator) {
@@ -293,7 +352,15 @@ export class GtkTreeView extends GtkWidget {
 							expander.setAttribute('aria-expanded',String(this.expanded.has(iter)));
 							cell.style.position='relative';
 							Object.assign(expander.style,{position:'absolute',insetInlineStart:'calc('+indent+'px + '+depth+' * '+pitch+')',top:'50%',transform:'translateY(-50%)',width:pitch.startsWith('(')?'calc'+pitch:pitch,padding:'0',border:'0',background:'none'});
-							expander.onclick=event=>{event.stopPropagation();if(this.expanded.delete(iter))this.emit('row-collapsed',iter,model.getPath(iter));else{this.expanded.add(iter);this.emit('row-expanded',iter,model.getPath(iter));}this.render();};
+							// gtk_tree_view_button_press on an expander runs the same
+							// real_expand_row/real_collapse_row as the public API.
+							expander.onclick=event=>{
+								event.stopPropagation();
+								if(this.model!==model||!model.has(iter))return;
+								const path=model.getPath(iter);
+								if(this.expanded.has(iter))this.collapseRow(path);else this.expandRow(path);
+								this.queued=false;this.render();
+							};
 							cell.append(expander);
 						}
 					}
@@ -444,6 +511,9 @@ export class GtkTreeView extends GtkWidget {
 		if(this.cursor&&!this.rowNodes.has(this.cursor)){this.cursor=undefined;this.emit('cursor-changed');}
 		this.updateEmptyFocus();
 		this.flushScroll();
+		// The rebuilt rows dropped the title of the hovered row; query again
+		// so a periodically refreshed model keeps its row tooltip.
+		if(this.tooltipPointer){this.clearTooltip();this.pointerTooltip(this.tooltipPointer.x,this.tooltipPointer.y);}
 		if (changed) this.emit('selection-changed');
 	}
 	private renderPackedCells(contents:HTMLElement,column:GtkTreeViewColumn,model:GtkTreeStore,iter:TreeIter):void{
@@ -596,16 +666,45 @@ export class GtkTreeView extends GtkWidget {
 		}
 			const cells=probe.tHead?.rows[0]?.cells;
 			if(!cells)return;
+			const columnWidths=Array.from(cells,cell=>Math.ceil(cell.getBoundingClientRect().width));
+			const expanderFloor=this.expanderRequest(probe);
 			this.requests=this.requestedColumns.map((column,i)=>{
 				const fixed=column.getProperty<number>('width');
 				const min=column.getProperty<number>('minWidth'),max=column.getProperty<number>('maxWidth');
-				let width=fixed>0?fixed:Math.ceil(cells[i].getBoundingClientRect().width);
+				let width=fixed>0?fixed:Math.max(columnWidths[i]??0,expanderFloor?.index===i?expanderFloor.width:0);
 				if(min>=0)width=Math.max(width,min);
 				if(max>=0)width=Math.min(width,max);
 				return Math.max(0,width);
 			});
 		}finally{probe.remove();}
 		this.publishWidthRequest();
+	}
+	// gtk_tree_view_validate_row pushes the expander column's padding,
+	// horizontal-separator + (depth - 1) * level-indentation, plus
+	// depth * gtk_tree_view_get_expander_size when expanders are drawn,
+	// for every row (with or without children), and
+	// _gtk_tree_view_column_request_width adds it to the cell area
+	// minimum. Floor the probe's column width with that sum, so the
+	// indentation always widens the column instead of eating into it.
+	private expanderRequest(probe:HTMLTableElement):{index:number;width:number}|undefined{
+		const model=this.model;
+		if(!model||model instanceof GtkListStore)return;
+		const expanderColumn=this.getProperty<GtkTreeViewColumn|undefined>('expander-column')??this.requestedColumns[0];
+		const index=this.requestedColumns.indexOf(expanderColumn);
+		if(index<0)return;
+		const contents=Array.from(probe.tBodies[0]?.rows??[]).flatMap(row=>{
+			const node=row.cells[index]?.querySelector<HTMLElement>(':scope > [data-vgtk-tree-cell-contents]');return node?[node]:[];
+		});
+		if(!contents.length)return;
+		for(const node of contents)node.style.width='min-content';
+		const area=Math.max(...contents.map(node=>node.getBoundingClientRect().width));
+		const css=getComputedStyle(this.element),style=(name:string,fallback:number)=>{
+			const value=parseFloat(css.getPropertyValue(name));return Number.isFinite(value)?Math.trunc(value):fallback;
+		};
+		const separator=style('--vgtk-treeview-horizontal-separator',2),depth=this.maxDepth+1;
+		let padding=separator+(depth-1)*Math.max(0,Number(this.getProperty('level-indentation'))||0);
+		if(this.getProperty('show-expanders'))padding+=depth*(style('--vgtk-treeview-expander-size',14)+Math.trunc(separator/2));
+		return {index,width:Math.ceil(area+padding)};
 	}
 	// gtk_tree_view_get_preferred_width: both sizes are the sum of visible
 	// column requests, never the widths assigned by size_allocate_columns.
@@ -881,17 +980,356 @@ export class GtkTreeView extends GtkWidget {
 		}
 		this.render();
 	}
-	// gtk_tree_view_collapse_row
-	collapseRow(path:TreePath):boolean{
-		const iter=this.model?.getIter(path);
-		if(!iter||!this.expanded.delete(iter))return false;
-		this.emit('row-collapsed',iter,this.model!.getPath(iter));this.render();
+	// gtk_tree_view_get_cursor: the cursor path (NULL when unset) and the
+	// focus column.
+	getCursor():{path:TreePath;column?:GtkTreeViewColumn}|undefined{
+		if(!this.model||!this.cursor||!this.model.has(this.cursor))return;
+		return {path:this.model.getPath(this.cursor),column:this.focusColumn};
+	}
+	// A row is in GTK's rbtree only while every ancestor is expanded.
+	private rowShown(model:GtkTreeStore,path:TreePath):boolean{
+		for(let depth=1;depth<path.length;depth++){
+			const ancestor=model.getIter(path.slice(0,depth));
+			if(!ancestor||!this.expanded.has(ancestor))return false;
+		}
 		return true;
 	}
-	// gtk_tree_view_row_expanded
-	rowExpanded(path:TreePath):boolean{const iter=this.model?.getIter(path);return iter!==undefined&&this.expanded.has(iter);}
+	private selectable(iter:TreeIter):boolean{
+		const model=this.model;
+		if(!model||this.getProperty('selection-mode')==='none'||this.separator?.(model,iter))return false;
+		return !this.selectionFunc||this.selectionFunc(model.getPath(iter),this.selected.has(iter));
+	}
+	// gtk_tree_view_row_expanded: FALSE for a row hidden by a collapsed
+	// ancestor, as it has no rbtree node.
+	rowExpanded(path:TreePath):boolean{
+		const model=this.model,iter=model?.getIter(path);
+		return Boolean(model&&iter&&this.expanded.has(iter)&&model.getRows(iter).length&&this.rowShown(model,path));
+	}
+	// gtk_tree_view_expand_row: FALSE when the row is hidden, has no
+	// children, is already expanded (without openAll) or test-expand-row
+	// returns TRUE. Siblings and other collapsed rows are left alone.
+	expandRow(path:TreePath,openAll=false):boolean{
+		const model=this.model,iter=model?.getIter(path);
+		if(!model||!iter||!this.rowShown(model,path))return false;
+		const expanded=this.expandIter(model,iter,openAll);
+		if(expanded)this.schedule();
+		return expanded;
+	}
+	private expandIter(model:GtkTreeStore,iter:TreeIter,openAll:boolean):boolean{
+		const children=model.getRows(iter);
+		if(!children.length||this.expanded.has(iter)&&!openAll)return false;
+		if(this.expanded.has(iter)){
+			let any=false;
+			for(const child of children)if(model.has(child)&&this.expandIter(model,child,true))any=true;
+			return any;
+		}
+		if(this.emit('test-expand-row',iter,model.getPath(iter))===true||!model.has(iter)||!model.getRows(iter).length)return false;
+		this.expanded.add(iter);
+		// gtk_tree_view_build_tree(open_all) opens every descendant without
+		// test-expand-row, then row-expanded is emitted for them in pre-order.
+		const opened:TreeIter[]=[];
+		if(openAll){
+			const visit=(parent:TreeIter)=>{
+				for(const child of model.getRows(parent))if(model.getRows(child).length){this.expanded.add(child);opened.push(child);visit(child);}
+			};
+			visit(iter);
+		}
+		this.emit('row-expanded',iter,model.getPath(iter));
+		for(const child of opened)if(model.has(child)&&this.expanded.has(child))this.emit('row-expanded',child,model.getPath(child));
+		return true;
+	}
+	// gtk_tree_view_real_collapse_row frees the child rbtree: descendants
+	// lose expansion and selection, and a hidden cursor moves to the
+	// collapsed row with CLEAR_AND_SELECT.
+	collapseRow(path:TreePath):boolean{
+		const model=this.model,iter=model?.getIter(path);
+		if(!model||!iter||!this.rowShown(model,path)||!this.expanded.has(iter)||!model.getRows(iter).length)return false;
+		if(this.emit('test-collapse-row',iter,path)===true||!model.has(iter))return false;
+		const hidden=new Set<TreeIter>();
+		const visit=(parent:TreeIter)=>{for(const child of model.getRows(parent)){hidden.add(child);visit(child);}};
+		visit(iter);
+		this.expanded.delete(iter);
+		let selectionChanged=false;
+		for(const child of hidden){this.expanded.delete(child);if(this.selected.delete(child))selectionChanged=true;}
+		const cursorHidden=this.cursor!==undefined&&hidden.has(this.cursor);
+		if(cursorHidden){
+			this.cursor=iter;
+			if(this.selectable(iter)&&!(this.selected.size===1&&this.selected.has(iter))){this.selected.clear();this.selected.add(iter);selectionChanged=true;}
+		}
+		this.updateSelection();
+		if(cursorHidden)this.emit('cursor-changed');
+		if(selectionChanged)this.emit('selection-changed');
+		this.emit('row-collapsed',iter,model.getPath(iter));
+		this.schedule();
+		return true;
+	}
+	setEnableSearch(enable:boolean):void{this.setProperty('enable-search',Boolean(enable));}
+	getEnableSearch():boolean{return Boolean(this.getProperty('enable-search'));}
+	// search-column -1 disables interactive search.
+	setSearchColumn(column:number):void{this.setProperty('search-column',Math.max(-1,Math.trunc(column)));}
+	getSearchColumn():number{return this.getProperty<number>('search-column');}
+	// gtk_tree_view_set_search_equal_func with NULL restores the default.
+	setSearchEqualFunc(func?:TreeSearchEqualFunc):void{this.searchEqualFunc=func??treeSearchEqual;}
+	private isSearchBinding(key:KeyboardEvent):boolean{
+		return key.ctrlKey&&!key.altKey&&!key.metaKey&&(key.key==='f'||key.key==='F');
+	}
+	// gtk_tree_view_key_press: the tree (or a column header) has focus and
+	// either Ctrl+F (start-interactive-search binding) or a key that the
+	// search entry's IM context commits as text. Space is bound to
+	// select-cursor-row, and Ctrl/Alt/Meta chords commit nothing.
+	private searchStartKey(key:KeyboardEvent):boolean{
+		if(key.defaultPrevented||key.isComposing||this.getProperty<number>('search-column')<0)return false;
+		if(key.target!==this.element&&!this.head.contains(key.target as Node|null))return false;
+		if(this.isSearchBinding(key))return true;
+		return Boolean(this.getProperty('enable-search'))&&!key.ctrlKey&&!key.altKey&&!key.metaKey&&key.key!==' '&&Array.from(key.key).length===1;
+	}
+	private decideSearchKey(key:KeyboardEvent):void{
+		if(key!==this.searchKey)return;
+		this.searchKey=undefined;
+		if(this.dead||key.defaultPrevented)return;
+		const binding=this.isSearchBinding(key);
+		// The typed character goes into the entry here, so the browser
+		// must not also insert it once focus has moved to the entry.
+		if(this.startInteractiveSearch(binding?'':key.key,binding))key.preventDefault();
+	}
+	// gtk_tree_view_real_start_interactive_search
+	private startInteractiveSearch(text:string,keybinding:boolean):boolean{
+		if(!keybinding&&!this.getProperty('enable-search'))return false;
+		if(this.search?.open)return true;
+		if(this.getProperty<number>('search-column')<0)return false;
+		const search=this.ensureSearch();
+		search.entry.setText(text);
+		search.open=true;
+		applyThemeScope(search.surface,themeScopeOf(this.element)??defaultThemeScope);
+		search.surface.hidden=false;
+		this.positionSearch(search.surface);
+		// gtk_entry_grab_focus_without_selecting
+		search.entry.input.focus({preventScroll:true});
+		search.entry.input.setSelectionRange(text.length,text.length);
+		search.changed??=search.entry.connect('changed',()=>this.searchInit());
+		this.renewSearchTimeout();
+		this.searchInit();
+		return true;
+	}
+	// gtk_tree_view_ensure_interactive_directory: a GTK_WINDOW_POPUP with a
+	// GtkFrame (etched in) around a vertical box (border 3) and a GtkEntry.
+	// POPUP windows never use CSD, so the surface has no decoration.
+	private ensureSearch():TreeSearchPopup{
+		if(this.search)return this.search;
+		const doc=this.element.ownerDocument;
+		const surface=doc.createElement('div');
+		surface.className='g-window background popup vgtk-tree-search';
+		surface.setAttribute('data-vgtk','');
+		surface.hidden=true;
+		Object.assign(surface.style,{position:'fixed',left:'0',top:'0',zIndex:'10000',margin:'0',boxSizing:'content-box'});
+		const frame=new GtkFrame({visible:true,'shadow-type':'etched-in'});
+		const box=new GtkBox({orientation:'vertical',visible:true,'border-width':3});
+		const entry=new GtkEntry({visible:true});
+		box.add(entry);frame.add(box);
+		surface.append(frame.element);
+		doc.body.append(surface);
+		const search:TreeSearchPopup={surface,frame,entry,open:false,index:0};
+		this.search=search;
+		entry.connect('activate',()=>this.searchActivate());
+		this.listen('keydown',event=>this.searchKeyPress(event as KeyboardEvent),entry.input);
+		// gtk_tree_view_focus_out and the search window's button-press
+		// handler both hide it: focus leaving the popup closes the search.
+		this.listen('focusout',event=>{
+			const next=(event as FocusEvent).relatedTarget as Node|null;
+			if(next&&surface.contains(next))return;
+			this.hideSearch(false);
+		},surface);
+		// gtk_tree_view_search_scroll_event
+		this.listen('wheel',event=>{
+			const wheel=event as WheelEvent;
+			if(!search.open||!wheel.deltaY)return;
+			wheel.preventDefault();
+			this.searchMove(wheel.deltaY<0);
+			this.renewSearchTimeout();
+		},surface);
+		return search;
+	}
+	// gtk_tree_view_search_position_func: right-aligned just below the
+	// tree's GdkWindow (the scrolled window viewport), clamped to the screen.
+	private positionSearch(surface:HTMLElement):void{
+		const viewport=scrollViewport(this.element);
+		const rect=(viewport??this.element).getBoundingClientRect();
+		const left=rect.left+(viewport?.clientLeft??0),top=rect.top+(viewport?.clientTop??0);
+		const width=viewport?viewport.clientWidth:rect.width,height=viewport?viewport.clientHeight:rect.height;
+		const box=surface.getBoundingClientRect(),view=this.element.ownerDocument.defaultView;
+		const areaWidth=view?.innerWidth??Infinity,areaHeight=view?.innerHeight??Infinity;
+		const x=left+width>areaWidth?areaWidth-box.width:left+width-box.width<0?0:left+width-box.width;
+		const y=top+height+box.height>areaHeight?areaHeight-box.height:top+height<0?0:top+height;
+		surface.style.left=Math.round(x)+'px';
+		surface.style.top=Math.round(y)+'px';
+	}
+	private renewSearchTimeout():void{
+		const search=this.search;
+		if(!search?.open)return;
+		if(search.timer!==undefined)clearTimeout(search.timer);
+		search.timer=setTimeout(()=>{search.timer=undefined;this.hideSearch(true);},TREE_SEARCH_DIALOG_TIMEOUT);
+	}
+	// gtk_tree_view_search_window_hide disconnects "changed" before
+	// clearing the entry, so the found selection survives, then gives the
+	// focus back to the tree.
+	private hideSearch(refocus:boolean):void{
+		const search=this.search;
+		if(!search?.open)return;
+		search.open=false;
+		if(search.changed!==undefined){search.entry.disconnect(search.changed);search.changed=undefined;}
+		if(search.timer!==undefined){clearTimeout(search.timer);search.timer=undefined;}
+		search.surface.hidden=true;
+		search.entry.setText('');
+		if(refocus&&!this.dead)this.element.focus({preventScroll:true});
+	}
+	// gtk_tree_view_search_key_press_event
+	private searchKeyPress(key:KeyboardEvent):void{
+		const consume=()=>{key.preventDefault();key.stopPropagation();};
+		// GtkEntry's own handler already emitted activate.
+		if(key.key==='Enter'){consume();return;}
+		if(!this.search?.open)return;
+		if(key.key==='Escape'||key.key==='Tab'){consume();this.hideSearch(true);return;}
+		const g=key.ctrlKey&&(key.key==='g'||key.key==='G');
+		const up=key.key==='ArrowUp'||g&&key.shiftKey,down=key.key==='ArrowDown'||g&&!key.shiftKey;
+		if(!up&&!down)return;
+		consume();
+		this.searchMove(up);
+		this.renewSearchTimeout();
+	}
+	// gtk_tree_view_search_activate: activate the cursor row only when it
+	// is also selected (a search that found nothing leaves it unselected).
+	private searchActivate():void{
+		if(!this.search?.open)return;
+		this.hideSearch(true);
+		const model=this.model,cursor=this.cursor;
+		if(!model||!cursor||!model.has(cursor)||!this.selected.has(cursor))return;
+		const column=this.focusColumn?.getProperty('visible')?this.focusColumn:this.columns.find(col=>col.getProperty('visible'));
+		if(column)this.rowActivated(model.getPath(cursor),column);
+	}
+	// gtk_tree_view_search_init: clear the selection, then select the first match.
+	private searchInit():void{
+		const search=this.search;
+		if(!search?.open)return;
+		this.unselectAll();
+		this.renewSearchTimeout();
+		const text=search.entry.getText();
+		if(text&&this.searchSelect(text,1))search.index=1;
+	}
+	// gtk_tree_view_search_move: FALSE when there is text but no further
+	// match, in which case the previous match is selected again.
+	private searchMove(up:boolean):boolean{
+		const search=this.search;
+		if(!search)return false;
+		const text=search.entry.getText();
+		if(up&&search.index===1)return text.length<1;
+		if(!text)return true;
+		this.unselectAll();
+		if(!this.model?.getRows().length)return true;
+		if(this.searchSelect(text,up?search.index-1:search.index+1)){search.index+=up?-1:1;return true;}
+		this.searchSelect(text,search.index);
+		return false;
+	}
+	// gtk_tree_view_search_iter: rows in display order, descending only
+	// into expanded rows; the n-th match is scrolled to the middle,
+	// selected and made the cursor.
+	private searchSelect(text:string,n:number):boolean{
+		const model=this.model,column=this.getProperty<number>('search-column');
+		if(!model||column<0)return false;
+		let count=0;
+		const visit=(parent?:TreeIter):TreeIter|undefined=>{
+			for(const iter of model.getRows(parent)){
+				if(!this.searchEqualFunc(model,column,text,iter)&&++count===n)return iter;
+				if(this.expanded.has(iter)){const found=visit(iter);if(found)return found;}
+			}
+		};
+		const iter=visit();
+		if(!iter)return false;
+		const path=model.getPath(iter);
+		this.setCursor(path);
+		this.scrollToCell(path,undefined,true,0.5,0);
+		return true;
+	}
+	// gtk_tree_view_get_tooltip_context: x and y are relative to the tree
+	// widget's box (as for getPathAtPos); a keyboard tip uses the cursor
+	// row. The column header has no row.
+	getTooltipContext(x:number,y:number,keyboardTip:boolean):TreeTooltipContext|undefined{
+		const model=this.model;
+		if(!model)return;
+		let iter:TreeIter|undefined;
+		if(keyboardTip)iter=this.cursor&&model.has(this.cursor)?this.cursor:undefined;
+		else{const rect=this.element.getBoundingClientRect();iter=this.rowAtClient(rect.left+x,rect.top+y);}
+		return iter?{model,path:model.getPath(iter),iter}:undefined;
+	}
+	// gtk_tree_view_set_tooltip_row: the tooltip area becomes that row, so
+	// motion inside it does not query again.
+	setTooltipRow(tooltip:GtkTooltip,path:TreePath):void{
+		if(tooltip===this.tooltipQuery)this.tooltipRow=this.model?.getIter(path);
+	}
+	// Rendered rows are in display order with increasing tops.
+	private rowAtClient(clientX:number,clientY:number):TreeIter|undefined{
+		if(!this.head.hidden){
+			const head=this.head.getBoundingClientRect();
+			if(clientX>=head.left&&clientX<head.right&&clientY>=head.top&&clientY<head.bottom)return;
+		}
+		const rows=[...this.rowNodes];
+		let low=0,high=rows.length-1;
+		while(low<=high){
+			const mid=(low+high)>>1,box=rows[mid][1].getBoundingClientRect();
+			if(clientY<box.top)high=mid-1;
+			else if(clientY>=box.bottom)low=mid+1;
+			else return clientX>=box.left&&clientX<box.right&&this.model?.has(rows[mid][0])?rows[mid][0]:undefined;
+		}
+	}
+	// gtk_tooltip_handle_event queries on motion unless the pointer stays
+	// in the area set by set_tooltip_row. vgtk tooltips are the native
+	// title attribute (as for tooltip-text); it goes on the hovered row so
+	// moving to another row shows that row's text.
+	private pointerTooltip(clientX:number,clientY:number):void{
+		if(!this.getProperty('has-tooltip')){
+			if(this.tooltipPointer){this.tooltipPointer=undefined;this.clearTooltip();}
+			return;
+		}
+		this.tooltipPointer={x:clientX,y:clientY};
+		const area=this.tooltipArea&&this.tooltipNode?this.rowNodes.get(this.tooltipArea):undefined;
+		if(area){
+			const box=area.getBoundingClientRect();
+			if(clientX>=box.left&&clientX<box.right&&clientY>=box.top&&clientY<box.bottom)return;
+		}
+		const rect=this.element.getBoundingClientRect(),tooltip=new GtkTooltip();
+		this.tooltipQuery=tooltip;this.tooltipRow=undefined;
+		let shown=false;
+		try{shown=this.emit('query-tooltip',clientX-rect.left,clientY-rect.top,false,tooltip)===true;}
+		finally{this.tooltipQuery=undefined;}
+		const row=this.tooltipRow;
+		this.tooltipRow=undefined;
+		const markup=tooltip.getProperty<string>('markup');
+		const text=markup?pangoMarkup(markup,this.element.ownerDocument).textContent??'':String(tooltip.getProperty('text')??'');
+		if(!shown||!text){this.clearTooltip();return;}
+		const hovered=this.rowAtClient(clientX,clientY);
+		const node=(row&&this.rowNodes.get(row))??(hovered&&this.rowNodes.get(hovered))??this.element;
+		if(this.tooltipNode?.node!==node||node.title!==text){
+			this.clearTooltip();
+			this.tooltipNode={node,title:node.getAttribute('title')};
+			node.title=text;
+		}
+		this.tooltipArea=row&&this.rowNodes.has(row)?row:undefined;
+	}
+	private clearTooltip():void{
+		const prior=this.tooltipNode;
+		this.tooltipNode=undefined;this.tooltipArea=undefined;
+		if(!prior)return;
+		if(prior.title===null)prior.node.removeAttribute('title');else prior.node.title=prior.title;
+	}
 	override dispose(): void {
 		this.dead = true;
+		this.searchKeyTarget.removeEventListener('keydown',this.searchKeyDecide);
+		this.hideSearch(false);
+		// GtkWidget.destroy does not recurse into children; the entry owns
+		// observers and a document listener.
+		this.search?.entry.destroy();
+		this.search?.frame.destroy();
+		this.search?.surface.remove();
+		this.clearTooltip();
 		for(const label of this.table.querySelectorAll<HTMLElement>('[data-vgtk-pango-text]'))clearPangoText(label);
 		this.element.ownerDocument.removeEventListener('vgtk:theme-changed',this.themeChanged);
 		this.allocationObserver.disconnect();

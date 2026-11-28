@@ -45,6 +45,8 @@ export class GtkTreeStore extends GObject {
 		siblings.splice(position < 0 ? siblings.length : Math.min(position, siblings.length), 0, row);
 		this.rows.set(iter, row);
 		this.emit('row-inserted', this.getPath(iter), iter);
+		// gtk_tree_store_insert: a parent gaining its first child.
+		if (parentRow && parentRow.children.length === 1 && this.rows.has(parentRow.iter)) this.emit('row-has-child-toggled', this.getPath(parentRow.iter), parentRow.iter);
 		return iter;
 	}
 	remove(iter: TreeIter): boolean {
@@ -59,6 +61,9 @@ export class GtkTreeStore extends GObject {
 		siblings.splice(position, 1);
 		discard(row);
 		this.emit('row-deleted', path);
+		// gtk_tree_store_remove: a parent losing its last child.
+		const parent = row.parent;
+		if (parent && !parent.children.length && this.rows.has(parent.iter)) this.emit('row-has-child-toggled', this.getPath(parent.iter), parent.iter);
 		return position < siblings.length;
 	}
 	// gtk_tree_store_reorder: new_order[new_position] is the old position.
