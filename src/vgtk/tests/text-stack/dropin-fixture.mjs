@@ -81,11 +81,11 @@ export async function fixture(compiled,root){
  assert.deepEqual(staged.configs.map(f=>f.file).sort(),configs.map(f=>f.file).sort());
  const options=()=>({fontSources:path=>tree.sources(path),compositor});
  const native={ccall(){throw Error('unexpected native fallback');}};
- for(const search of ['', '?vgtk-text=wasm','?vgtk-text=JS','?vgtk-text=1']){
-  assert(!tsTextEnabled(search));assert.equal(selectTextRasterizerModule(search,native,()=>{throw Error('default-off allocated TS');}),native);
+ for(const search of ['?vgtk-text=wasm','?native-all=0']){
+  assert(!tsTextEnabled(search));assert.equal(selectTextRasterizerModule(search,native,()=>{throw Error('wasm opt-out allocated TS');}),native);
  }
- assert(tsTextEnabled('?vgtk-text=js'));
- const makeModule=()=>selectTextRasterizerModule('?vgtk-text=js',native,options);
+ for(const search of ['','?vgtk-text=js','?native-all=0&vgtk-text=js'])assert(tsTextEnabled(search));
+ const makeModule=()=>selectTextRasterizerModule('',native,options);
  const makeRasterizer=()=>new PangoTextRasterizer(makeModule(),configPath);
  return {makeModule,makeRasterizer,PangoTextRasterizer,TsTextRasterizerModule,TsTextFontTree,createTsGuestTextModule,prepareGuestPageText,guestRead,env,fonts,configs,compositor,options};
 }

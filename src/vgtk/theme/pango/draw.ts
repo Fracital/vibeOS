@@ -160,7 +160,7 @@ export class PangoGlyphPainter {
     for(const glyph of run.glyphs){
      const gx=x+(runX+glyph.xOffset)/1024,gy=y+(line.baseline-(run.rise??0)+glyph.yOffset)/1024;
      runX+=glyph.width;
-     if(glyph.id===EMPTY)continue;
+     if(glyph.id===EMPTY||run.font.zero)continue;
      if(glyph.id&UNKNOWN)this.unknown(layout,run.font,glyph.id&~UNKNOWN,glyph.width/1024,gx,gy,target,color);
      else glyphs.push({id:glyph.id,gx:gx*scale,gy:gy*scale});
     }

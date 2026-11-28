@@ -2,8 +2,9 @@
 // No browser path rasterization or bitmap replay is involved.
 import type {TextRasterizerModule} from './textRasterizer';
 import {TsCairoRasterizer} from './cairoRasterizerTs';
+import {textBackendFromSearch,type TextBackend} from './textBackend';
 
-export type CairoBackend='wasm'|'js';
+export type CairoBackend=TextBackend;
 export interface CairoSurface extends Omit<CairoImageSurface,'setSourceSurface'>{
 	setSourceSurface(source:CairoSurface,x?:number,y?:number):void;
 }
@@ -12,7 +13,7 @@ export interface CairoSurfaceFactory{
 	dispose():void;
 }
 export function cairoBackendFromSearch(search:string):CairoBackend{
-	return new URLSearchParams(search).get('vgtk-text')==='js'?'js':'wasm';
+	return textBackendFromSearch(search);
 }
 export function createCairoRasterizer(module:TextRasterizerModule,backend:CairoBackend='wasm'):CairoSurfaceFactory{
 	return backend==='js'?new TsCairoRasterizer(module):new CairoRasterizer(module);

@@ -1,5 +1,7 @@
 // The only selection seam for the guest text module. Cairo and Pango share
-// the same explicit opt-in; the default never imports the TS peer module.
+// one selection (textBackend.ts): the TS peer module by default, the guest
+// wasm module only for vgtk-text=wasm or native-all=0, which then never
+// imports the TS peer module.
 import type {TextModule} from './guestText';
 import {cairoBackendFromSearch} from './cairoRasterizer';
 import {cairoSolidArgb32} from './cairo/cairoColor';
@@ -25,7 +27,7 @@ export async function selectGuestTextModule(
  loadTs:(()=>Promise<TsGuestTextProvider>)|undefined,env:Readonly<Record<string,string>>
 ):Promise<TextModule|undefined>{
  if(cairoBackendFromSearch(search)!=='js')return loadNative();
- if(!loadTs)throw Error('vgtk-text=js requested but TypeScript Pango module is absent');
+ if(!loadTs)throw Error('TypeScript Pango module is absent (vgtk-text=wasm selects the wasm text module)');
  const peer=await loadTs();
  if(typeof peer.createTsGuestTextModule!=='function')throw Error('Invalid TypeScript Pango module');
  return peer.createTsGuestTextModule(guestGlyphCompositor,env);

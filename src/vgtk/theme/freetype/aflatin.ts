@@ -4,6 +4,7 @@ import {ttLoadGlyph,ttNominalScale,type FtOutline} from './ttgload.js';
 import {TrueTypeCmap} from './ttcmap.js';
 import {ftMulFix,ftDivFix} from './ftcalc.js';
 import type {SfntFace} from './ttload.js';
+import {afScripts,type AfScriptData} from './afData.js';
 
 interface Segment {first:number;last:number;dir:number;pos:number;delta:number;min:number;max:number;height:number;round:boolean;score:number;link?:Segment;serif?:Segment;edge?:Edge}
 interface Bounds {minPos:number;maxPos:number;min:number;max:number;minFlags:number;maxFlags:number;minOn:number;maxOn:number}
@@ -74,18 +75,13 @@ function quantize(widths:number[],threshold:number):number[]{
  return widths.filter((x,i)=>i===0||x!==0);
 }
 interface Blue {ref:number;shoot:number;asc:number;desc:number;flags:number;refFit:number;shootFit:number}
-export type AfLatinScript='latn'|'hebr'|'arab';
-export interface AfLatinMetrics {xScale:number;yScale:number;widths:number[];blues:Blue[];script?:AfLatinScript}
-// afblue.dat / afscript.h: script-specific zone strings and standard stems.
-const zones:Record<AfLatinScript,[string,number][]>={
- latn:[['THEZOCQS',2],['HEZLOCUS',0],['fijkdbh',2],['uvxzoesc',18],['nrxzoesc',0],['pqgjy',0]],
- hebr:[['בדהחךכםס',2],['בטכםסצ',0],['קךןףץ',0]],
- arab:[['اإلكطظ',2],['تثطظك',0],['ـ',8]],
-};
-const standard:Record<AfLatinScript,string>={latn:'oO0',hebr:'ם',arab:'لحـ'};
+// A glyph's autofit style: a Latin-writing-system script, the one-stem CJK
+// fallback, or dummy (no hinting) for glyphs covered by no script.
+export type AfLatinScript=AfScriptData;
+export interface AfLatinMetrics {xScale:number;yScale:number;widths:number[];blues:Blue[];script?:AfScriptData}
 function blueZone(face:SfntFace,cmap:TrueTypeCmap,chars:string,flags:number):Blue|undefined{
  const top=!!(flags&2),flat:number[]=[],round:number[]=[];let asc=0,desc=0;
- for(const ch of chars){const id=cmap.charIndex(ch.charCodeAt(0));if(!id)continue;const o=ttLoadGlyph(face,id),p=o.points;if(p.length<=2)continue;
+ for(const ch of chars){const id=cmap.charIndex(ch.codePointAt(0)!);if(!id)continue;const o=ttLoadGlyph(face,id),p=o.points;if(p.length<=2)continue;
   let best=-1,first=0,last=-1,contourFirst=-1,contourLast=-1;
   for(const end of o.contours){first=last+1;last=end;if(last<=first)continue;
    for(let i=first;i<=last;i++){const y=p[i].y;if(best<0||(top?y>p[best].y:y<p[best].y)){best=i;if(top)asc=Math.max(asc,y);else desc=Math.min(desc,y);}else if(top)desc=Math.min(desc,y);else asc=Math.max(asc,y);}
@@ -104,10 +100,10 @@ function blueZone(face:SfntFace,cmap:TrueTypeCmap,chars:string,flags:number):Blu
  if(ref!==shoot&&top!==(shoot>ref))ref=shoot=div(ref+shoot,2);
  return {ref,shoot,asc,desc,flags,refFit:0,shootFit:0};
 }
-export function afLatinMetrics(face:SfntFace,size26:number,script:AfLatinScript='latn'):AfLatinMetrics {
- const cmap=new TrueTypeCmap(face),id=[...standard[script]].map(c=>cmap.charIndex(c.codePointAt(0)!)).find(Boolean)??0,o=ttLoadGlyph(face,id),h=afReload(o,65536,65536,face.unitsPerEm),segs=afLatinSegments(h);
+export function afLatinMetrics(face:SfntFace,size26:number,script:AfScriptData=latnScript):AfLatinMetrics {
+ const cmap=new TrueTypeCmap(face),id=[...script.standard].map(c=>cmap.charIndex(c.codePointAt(0)!)).find(Boolean)??0,o=ttLoadGlyph(face,id),h=afReload(o,65536,65536,face.unitsPerEm),segs=afLatinSegments(h);
  afLatinLink(h,segs,[]);const widths=quantize(segs.flatMap((s,i)=>s.link?.link===s&&segs.indexOf(s.link)>i?[Math.abs(s.pos-s.link.pos)]:[]),div(face.unitsPerEm,100));
- const blues=zones[script].map(([chars,flags])=>blueZone(face,cmap,chars,flags)).filter((b):b is Blue=>!!b);
+ const blues=script.blues.map(z=>blueZone(face,cmap,z.chars,z.flags)).filter((b):b is Blue=>!!b);
  const sorted=[...blues].sort((a,b)=>(a.flags&2?a.ref:a.shoot)-(b.flags&2?b.ref:b.shoot));
  for(let i=0;i+1<sorted.length;i++){const a=sorted[i],b=sorted[i+1],k=a.flags&2?'shoot':'ref',v=b.flags&2?b.shoot:b.ref;if(a[k]>v)a[k]=v;}
  const xScale=ttNominalScale(face,size26);let yScale=xScale;const blue=blues.find(b=>b.flags&16);
@@ -115,6 +111,7 @@ export function afLatinMetrics(face:SfntFace,size26:number,script:AfLatinScript=
  for(const b of blues){b.refFit=ftMulFix(b.ref,yScale);b.shootFit=ftMulFix(b.shoot,yScale);const d=ftMulFix(b.ref-b.shoot,yScale);if(Math.abs(d)<=48){const a=Math.abs(d),delta=(d<0?-1:1)*(a<32?0:a<48?32:64);b.refFit=(b.refFit+32)&-64;b.shootFit=b.refFit-delta;b.flags|=1;}}
  return {xScale,yScale,widths,blues,script};
 }
+const latnScript=afScripts.find(s=>s.tag==='latn')!;
 
 // af_latin_hints_compute_edges / af_latin_hint_edges, vertical LIGHT mode.
 interface Edge {fpos:number;opos:number;pos:number;flags:number;dir:number;segments:Segment[];link?:Edge;serif?:Edge;blue?:number;neutral?:boolean}
@@ -241,28 +238,31 @@ export function afLatinNonbaseGlyph(face:SfntFace,glyph:number):boolean {
  }
  return ids.has(glyph);
 }
-// afglobal.c / afranges.c: mapped script and non-base classification.
-const scriptRanges:Record<'hebr'|'arab',readonly (readonly [number,number])[]>={
- hebr:[[0x590,0x5ff],[0xfb1d,0xfb4f]],
- arab:[[0x600,0x6ff],[0x750,0x7ff],[0x8a0,0x8ff],[0xfb50,0xfdff],[0xfe70,0xfeff],[0x1ee00,0x1eeff]],
-};
-const nonbaseRanges:Record<'hebr'|'arab',readonly (readonly [number,number])[]>={
- hebr:[[0x591,0x5bf],[0x5c1,0x5c2],[0x5c4,0x5c5],[0x5c7,0x5c7],[0xfb1e,0xfb1e]],
- arab:[[0x600,0x605],[0x610,0x61a],[0x64b,0x65f],[0x670,0x670],[0x6d6,0x6dc],[0x6df,0x6e4],[0x6e7,0x6e8],[0x6ea,0x6ed],[0x8d3,0x8ff],[0xfbb2,0xfbc1],[0xfe70,0xfe70],[0xfe72,0xfe72],[0xfe74,0xfe74],[0xfe76,0xfe76],[0xfe78,0xfe78],[0xfe7a,0xfe7a],[0xfe7c,0xfe7c],[0xfe7e,0xfe7e]],
-};
-const scripts=new WeakMap<SfntFace,Map<number,{script:'hebr'|'arab';nonbase:boolean}>>();
+// afglobal.c / afranges.c: each glyph takes the first script (in
+// af_script_classes order) whose coverage ranges contain its codepoint.
+// CJK and uncovered glyphs (fallback style AF_STYLE_HANI_DFLT) are left to
+// the CJK path and are not classified here.
+const latinScripts=afScripts.filter(s=>!s.cjk);
+const classified=new WeakMap<SfntFace,Map<number,{script:AfScriptData;nonbase:boolean}>>();
 function scriptMap(face:SfntFace){
- let m=scripts.get(face);if(m)return m;
- m=new Map();for(const [cp,id] of new TrueTypeCmap(face).entries()){
-  for(const script of ['hebr','arab'] as const)if(scriptRanges[script].some(([a,b])=>cp>=a&&cp<=b)){
-   m.set(id,{script,nonbase:nonbaseRanges[script].some(([a,b])=>cp>=a&&cp<=b)});break;
-  }
+ let m=classified.get(face);if(m)return m;
+ m=new Map();
+ for(const [cp,id] of new TrueTypeCmap(face).entries()){
+  if(m.has(id))continue;
+  const script=latinScripts.find(s=>s.ranges.some(([a,b])=>cp>=a&&cp<=b));
+  if(script)m.set(id,{script,nonbase:script.nonbase.some(([a,b])=>cp>=a&&cp<=b)});
  }
- scripts.set(face,m);return m;
+ classified.set(face,m);return m;
 }
-export function afLatinScript(face:SfntFace,glyph:number):AfLatinScript{return scriptMap(face).get(glyph)?.script??'latn';}
+// The glyph's Latin-writing-system script, or undefined when it is CJK or
+// uncovered (handled by the CJK path, not aflatin).
+export function afLatinScript(face:SfntFace,glyph:number):AfScriptData|undefined{return scriptMap(face).get(glyph)?.script;}
 export function afLoadLightGlyph(face:SfntFace,glyph:number,m:AfLatinMetrics):FtOutline{
  const o=ttLoadGlyph(face,glyph),h=afReload(o,m.xScale,m.yScale,face.unitsPerEm),segs=afLatinSegments(h);
- afLatinLink(h,segs,m.widths);const edges=computeEdges(h,segs,m);if(!(m.script&&m.script!=='latn'?scriptMap(face).get(glyph)?.nonbase:afLatinNonbaseGlyph(face,glyph)))blueEdges(h,edges,m);hintEdges(edges);alignPoints(h,segs,edges);
+ const entry=scriptMap(face).get(glyph);
+ // Latin (the base latn style) classifies non-base glyphs by codepoint range;
+ // other scripts carry their own non-base ranges in the classifier.
+ const nonbase=entry&&entry.script.tag!=='latn'?entry.nonbase:afLatinNonbaseGlyph(face,glyph);
+ afLatinLink(h,segs,m.widths);const edges=computeEdges(h,segs,m);if(!nonbase)blueEdges(h,edges,m);hintEdges(edges);alignPoints(h,segs,edges);
  return {...o,points:h.points.map((p,i)=>({...o.points[i],x:p.x,y:p.y})),advance:pixRound(ftMulFix(o.advance,m.xScale)),flags:0};
 }

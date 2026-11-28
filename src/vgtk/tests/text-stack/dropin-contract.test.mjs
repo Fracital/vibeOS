@@ -64,4 +64,4 @@ const source=tree.sources(configPath);assert.deepEqual(source.configs.map(c=>c.f
 assert.equal(source.fonts.length,1);
 tree.writeFile('/etc/fonts/conf.d/20-required.conf',enc.encode('<fontconfig><include>missing-required</include></fontconfig>'));
 assert.throws(()=>tree.sources(configPath),/Missing guest Fontconfig include/);
-console.log('raw heap, lifetime, validation, default-off flag, active guest font mirror, raw cursor and draw contract exact');
+console.log('raw heap, lifetime, validation, default-on flag with wasm opt-outs, active guest font mirror, raw cursor and draw contract exact');

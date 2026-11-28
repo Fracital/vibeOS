@@ -21,7 +21,7 @@ export class CairoFtFont {
  private readonly scale:number;
  private readonly vm?:TTInterpreter;
  private readonly light?:AfLatinMetrics;
- private readonly otherLight=new Map<AfLatinScript,AfLatinMetrics>();
+ private readonly otherLight=new Map<string,AfLatinMetrics>();
  constructor(readonly face:SfntFace,readonly options:CairoFtOptions){
   this.size26=Math.round(options.pixelSize*64);
   this.scale=ttNominalScale(face,this.size26);
@@ -35,7 +35,9 @@ export class CairoFtFont {
  }
  outline(glyph:number):FtOutline{
   let light=this.light;
-  if(light){const script=afLatinScript(this.face,glyph);if(script!=='latn'){light=this.otherLight.get(script);if(!light){light=afLatinMetrics(this.face,this.size26,script);this.otherLight.set(script,light);}}}
+  // Each glyph uses the LIGHT metrics of its own autofit script; CJK and
+  // uncovered glyphs (afLatinScript returns undefined) go to the CJK path.
+  if(light){const script=afLatinScript(this.face,glyph);if(script&&script.tag!=='latn'){let m=this.otherLight.get(script.tag);if(!m){m=afLatinMetrics(this.face,this.size26,script);this.otherLight.set(script.tag,m);}light=m;}}
   const o=light?(afCjkSimpleLight(this.face,glyph,this.size26)??afLoadLightGlyph(this.face,glyph,light)):this.vm?ttLoadHintedGlyph(this.face,glyph,this.vm):ttLoadGlyph(this.face,glyph,this.scale);
   if(this.options.syntheticOblique)for(const p of o.points)p.x+=ftMulFix(p.y,13107);
   return o;

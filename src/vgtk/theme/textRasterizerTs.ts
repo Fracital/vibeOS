@@ -10,6 +10,7 @@ import {cursorPositions,moveCursorVisually,indexToPosition,xyToIndex} from './pa
 import {decodePangoBytes} from './pango/ignorables.js';
 import type {PangoLayoutOptions} from './pango/layoutOptions.js';
 import {TsTextFontTree} from './pango/fontTree.js';
+import {textBackendFromSearch} from './textBackend.js';
 
 export interface TsTextFontSources {
  fonts:readonly FontSource[];
@@ -32,11 +33,12 @@ const rect=(r:{x:number;y:number;width:number;height:number})=>[r.x,r.y,r.width,
 const metrics=(v:TextLayoutMetrics)=>[...rect(v.ink),...rect(v.logical),v.baseline,v.missingGlyphs];
 const size=(units:number)=>units===-1?-1:units/1024;
 
-/** Exact opt-in shared with the renderer's Cairo selection. */
+/** Same selection as the renderer's Cairo backend: on unless
+ * vgtk-text=wasm, or native-all=0 without an explicit vgtk-text. */
 export function tsTextEnabled(search:string):boolean{
- return new URLSearchParams(search).get('vgtk-text')==='js';
+ return textBackendFromSearch(search)==='js';
 }
-/** Default off, and the options callback is not evaluated on the WASM path. */
+/** The options callback is not evaluated on the WASM path. */
 export function selectTextRasterizerModule(search:string,native:TextRasterizerModule,options:()=>TsTextModuleOptions):TextRasterizerModule{
  return tsTextEnabled(search)?new TsTextRasterizerModule(options()):native;
 }

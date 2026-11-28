@@ -1,5 +1,6 @@
 // Pango 1.56.4 pangofc-font.c / pangocairo-font.c font metrics.
-import {parseFontDescription,type PangoFontDescription} from '../fontDescription.js';
+import type {PangoFontDescription} from '../fontDescription.js';
+import {layoutDescription} from './fontDescription.js';
 import {FcFontSet,type FcMatch} from '../fontconfig/fontSet.js';
 import {CairoFtFont} from '../freetype/cairoFont.js';
 import {ttLoadGlyph} from '../freetype/ttgload.js';
@@ -17,13 +18,18 @@ export class PangoFont {
  readonly pixelSize:number;readonly scale:number;readonly hinted:boolean;
  readonly logical:TextRectangle;readonly context:FontContextMetrics;
  readonly shaper:OpenTypeShaper;
- readonly ft:CairoFtFont;
- private readonly metricsFt:CairoFtFont;
+ /** get_scaled_size rounds to 0 Pango units: cairo-ft has a zero matrix,
+  * so every extent, advance and metric is 0 and nothing is drawn. */
+ readonly zero:boolean;
+ private readonly sizedFt?:CairoFtFont;
+ private readonly metricsFt?:CairoFtFont;
+ get ft():CairoFtFont{if(!this.sizedFt)throw Error('Zero-size Pango font has no scaled face');return this.sizedFt;}
  private readonly inkCache=new Map<number,TextRectangle>();
  constructor(readonly match:FcMatch,readonly desc:PangoFontDescription,readonly options:TextFontOptions){
   this.pixelSize=desc.absolute?desc.size:desc.size*options.dpi/72;
   this.scale=Math.trunc(this.pixelSize*SCALE);
   this.hinted=options.hintMetrics!==1;
+  this.zero=Math.trunc(.5+this.pixelSize*SCALE)===0;
   const face=match.font.face,os2=face.table('OS/2');
   const typo=!!(os2.u16(62)&128);
   const scaled=(x:number)=>Math.floor(x*Math.round(this.pixelSize*SCALE)/face.unitsPerEm+0.5);
@@ -33,8 +39,9 @@ export class PangoFont {
   this.context={ascent:asc,descent:des,height:this.hinted?ceilUnits(a+d+gap):a+d+gap};
   this.logical={x:0,y:-asc,width:0,height:asc+des};
   this.shaper=new OpenTypeShaper(face);
-  this.ft=new CairoFtFont(face,{pixelSize:this.pixelSize,antialias:options.antialias,hintStyle:options.hintStyle,hintMetrics:options.hintMetrics,subpixelOrder:options.subpixelOrder,syntheticOblique:match.syntheticOblique});
-  this.metricsFt=match.syntheticOblique?new CairoFtFont(face,{...this.ft.options,syntheticOblique:false}):this.ft;
+  if(this.zero){this.context={ascent:0,descent:0,height:0};this.logical=zeroRect();return;}
+  this.sizedFt=new CairoFtFont(face,{pixelSize:this.pixelSize,antialias:options.antialias,hintStyle:options.hintStyle,hintMetrics:options.hintMetrics,subpixelOrder:options.subpixelOrder,syntheticOblique:match.syntheticOblique});
+  this.metricsFt=match.syntheticOblique?new CairoFtFont(face,{...this.sizedFt.options,syntheticOblique:false}):this.sizedFt;
  }
  decorationMetrics(){
   const face=this.match.font.face,post=face.table('post'),os2=face.table('OS/2'),scale=Math.round(this.pixelSize*1024)/face.unitsPerEm;
@@ -44,10 +51,10 @@ export class PangoFont {
    strikeThickness:metric(os2.i16(26),1024),strikePosition:metric(os2.i16(28),Math.trunc(this.context.ascent/2))};
  }
  ink(glyph:number):TextRectangle{
-  if(glyph===EMPTY)return zeroRect();
+  if(glyph===EMPTY||this.zero)return zeroRect();
   let out=this.inkCache.get(glyph);if(out)return out;
   const face=this.match.font.face;
-  const points=this.hinted?this.metricsFt.outline(glyph).points:ttLoadGlyph(face,glyph).points;
+  const points=this.hinted?this.metricsFt!.outline(glyph).points:ttLoadGlyph(face,glyph).points;
   if(!points.length)out=zeroRect();
   else {
    const minX=Math.min(...points.map(p=>p.x)),maxX=Math.max(...points.map(p=>p.x));
@@ -100,7 +107,7 @@ export class PangoFontMap {
   }
  }
  constructor(readonly fc:FcFontSet){}
- load(options:TextFontOptions,desc=parseFontDescription(options.description),cps:readonly number[]=[]):PangoFont{
+ load(options:TextFontOptions,desc=layoutDescription(options.description),cps:readonly number[]=[]):PangoFont{
   const match=this.fc.match(desc,cps);
   this.touchFontset(options,desc,match);
   const key=JSON.stringify([match.font.file,match.syntheticOblique,desc.size,desc.absolute,options.dpi,options.antialias,options.hintStyle,options.hintMetrics,options.subpixelOrder]);

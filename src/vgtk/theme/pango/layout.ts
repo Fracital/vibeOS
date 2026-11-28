@@ -1,5 +1,6 @@
 // Pango 1.56.4 itemization, shaping and layout extents in Pango units.
-import {parseFontDescription,type PangoFontDescription} from '../fontDescription.js';
+import type {PangoFontDescription} from '../fontDescription.js';
+import {layoutDescription,metricsDescription} from './fontDescription.js';
 import {paragraphLevels,visualOrder} from '../fribidi/bidi.js';
 import type {TextFontOptions,TextLayoutOptions,TextLayoutMetrics,TextRectangle} from '../textRasterizer.js';
 import {ttLoadGlyph} from '../freetype/ttgload.js';
@@ -148,7 +149,10 @@ export class PangoLayout {
  private widthMetrics?:{approximateCharWidth:number;approximateDigitWidth:number};
  private lastMetrics?:TextLayoutMetrics;
  readonly desc:PangoFontDescription;
- constructor(readonly map:PangoFontMap,readonly options:TextFontOptions){this.desc=parseFontDescription(options.description);}
+ // vgtk_text_font_metrics and _context_metrics pass the layout's own
+ // description to pango_context_get_metrics, without the context merge.
+ private readonly metricsDesc:PangoFontDescription;
+ constructor(readonly map:PangoFontMap,readonly options:TextFontOptions){this.desc=layoutDescription(options.description);this.metricsDesc=metricsDescription(options.description);}
  private line(list:Character[],start:number,length:number,y:number,base:number,options:PangoLayoutOptions,wrapEnd=false,insertHyphen=false,ellipsize=false,firstLine=true,applyJustify=false):PangoLine{
   const indent=options.alignment===1?0:Math.round((firstLine?Math.max(0,options.indent??0):Math.max(0,-(options.indent??0)))*1024);
   const fullWidth=Math.round((options.width??-1)*1024),lineWidth=fullWidth>=0?Math.max(0,fullWidth-indent):fullWidth;
@@ -296,13 +300,13 @@ export class PangoLayout {
  fontMetrics(){
   if(this.widthMetrics)return this.widthMetrics;
   const sample=languageSample(this.options.language),list=chars(sample,0,this.options).list;
-  const base=this.map.load(this.options,this.desc);
+  const base=this.map.load(this.options,this.metricsDesc);
   const digitWidth=fontDigitWidth(this.map,base,this.options.language);
-  const runs=itemize(this.map,this.options,this.desc,list,true);
+  const runs=itemize(this.map,this.options,this.metricsDesc,list,true);
   for(const r of runs)fontDigitWidth(this.map,r.font,this.options.language);
   const sum=runs.flatMap(r=>r.glyphs).reduce((a,g)=>a+g.width,0);
   const n=[...sample].reduce((sum,c)=>sum+(/^[\p{Mn}\p{Me}\p{Cf}]$/u.test(c)?0:1),0);
   return this.widthMetrics={approximateCharWidth:Math.trunc(sum/n),approximateDigitWidth:digitWidth};
  }
- contextMetrics(){return this.map.load(this.options,this.desc).context;}
+ contextMetrics(){return this.map.load(this.options,this.metricsDesc).context;}
 }

@@ -1412,3 +1412,64 @@ readiness are retained, not overwritten. Frozen counts are unmasked
 owner diagnostics, not exact frozen application parity. No backend
 raster defect established. Evidence taskmanager-backend-evidence.json,
 private .parity/text-backend-residuals/{task-live,task-fixture,task-first-sample}.
+
+### Default-on differential and the vgtk-text=js flip (2026-11-28)
+
+Flipped the TypeScript text stack to the session default. The guest text
+backend is now chosen by src/vgtk/theme/textBackend.ts: TS by default, and the
+wasm guest Pango/Cairo module only for `vgtk-text=wasm`, or `native-all=0`
+without an explicit `vgtk-text`. nativeSessionSelectors forwards `native-all=0`
+to the session as `vgtk-text=wasm` so turning every JS port off also restores
+the wasm text path. tsTextEnabled / cairoBackendFromSearch / selectTextRasterizerModule
+all route through textBackend.ts; selectGuestTextModule still throws (no silent
+fallback) if the TS module is absent on the default path. Tests updated:
+tooling/test-native-session-selectors.mjs, src/vgtk/tests/guest-text-backend.test.mjs,
+dropin-fixture.mjs, dropin-contract.test.mjs.
+
+Feature table: src/vgtk/tests/text-stack/FEATURE_TABLE.md lists every
+vgtk_text_* feature the wasm program exposes and the oracle that proves the TS
+port matches it.
+
+Functional gaps found and closed:
+- pango_font_description_from_string: ported fonts.c parsing (field maps,
+  size/px, variations/features, field-prefix forms) and the PangoContext
+  default description (serif 12pt) merged onto the layout description, plus the
+  separate metrics description for pango_context_get_metrics. Before this a
+  description without a size or family (e.g. the GTK menu `, weight=0 NaNpx`,
+  or `Monospace`/`Serif` alone) measured with wrong extents and wrong context
+  metrics. src/vgtk/theme/pango/fontDescription.ts, wired into pango/layout.ts
+  and pango/font.ts. Zero/near-zero nominal size now yields a zero matrix (no
+  outline, zero extents), matching native. (lockstep-directed.json)
+- Pango markup font attributes: rebuilt on the attribute-iterator model
+  (pango-markup.c + pango_attr_iterator_get_font): font_desc merges only its
+  set fields, inner attributes of a span win over its font_desc, and nested
+  big/small/size scale levels apply to the absolute base size as native does.
+  src/vgtk/theme/pango/markup.ts. (pango-markup.test.mjs, lockstep-directed.json)
+- Multi-script LIGHT autofit: the port hinted every non-latn glyph with Latin
+  blue zones. Generated the FreeType 2.13.3 style/coverage/blue data
+  (generate-autofit-data.mjs -> afData.ts) and made aflatin.ts data-driven, so
+  grek, cyrl, hebr, arab, latp, latb, thai and the rest use their own blue
+  stringsets, standard characters and non-base ranges. latn/hebr/arab are
+  byte-identical to the previous hardcoded zones (freetype-light 2730/2730).
+  A full-glyph sweep against native FreeType (freetype-sweep.test.mjs) over the
+  five guest DejaVu faces fell from 11170 to 8289 differing glyph/size pairs.
+
+Remaining residual (pixel-parity drive, not a function gap): the 8289 are all
+point-position only; every glyph's advance, point count, contour count and
+layout extents equal native. They are the glyphs that take FreeType's fallback
+autofit style (AF_STYLE_HANI_DFLT, CJK writing system): symbols, box-drawing,
+dingbats, math, arrows, technical, CJK ideographs and emoji outlines.
+afcjkSimple.ts is only the one-stem LIGHT subset of afcjk.c, so their LIGHT
+vertical hinting can differ from native by up to one device pixel. Text lays
+out, wraps, measures, hit-tests and counts missing glyphs identically; only the
+rasterized pixels of these symbol/CJK glyphs differ sub-pixel. The full afcjk.c
+LIGHT autofitter is the coordinator-tracked parity item to close this.
+
+Live lockstep (TS vs the shipping wasm module and the native cursor oracle, in
+Chromium and Firefox at 1x/2x), harness src/vgtk/tests/text-stack/lockstep-*:
+terminal C2 js, 9/9 scenes, 110,000+ vgtk_text_* calls, vgtk_text_layout (pixel
+metrics) 3316/3316 exact; the only diffs are the CJK-fallback glyphs above
+(checkmarks, arrows, emoji), confirmed sub-pixel and offline-reproduced against
+the shipping module (lockstep-probe.mjs). The default desktop in the C/en_US
+locale renders Latin, Greek, Cyrillic, Hebrew, Arabic and the tested scripts
+exactly.
