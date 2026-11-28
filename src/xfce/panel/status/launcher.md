@@ -1,0 +1,97 @@
+## plugins/launcher/launcher-dialog.c
+
+- [x] `launcher_dialog_add_visible_function` -> plugins/launcher/launcher-dialog.ts:addVisible
+- [x] `launcher_dialog_add_store_insert` -> plugins/launcher/launcher.ts:LauncherPlugin.poolRows, launcher-dialog.view.ts:poolRow
+- [x] `launcher_dialog_add_populate_model_idle` -> plugins/launcher/launcher.ts:LauncherPlugin.poolRows, launcher-dialog.view.ts:LauncherAddDialog.setRows (sorted by COL_NAME)
+- [-] `launcher_dialog_add_populate_model_idle_destroyed` EXCLUDED: clears the GSource id (launcher-dialog.c:216); the pool is one worker message, no idle source exists
+- [x] `launcher_dialog_add_populate_model` -> plugins/launcher/launcher-dialog.view.ts:LauncherDialogView.showAddDialog
+- [x] `launcher_dialog_add_drag_data_get` -> plugins/launcher/launcher-dialog.view.ts:LauncherAddDialog constructor (dragSourceSet, text/uri-list)
+- [x] `launcher_dialog_add_selection_changed` -> plugins/launcher/launcher-dialog.view.ts:LauncherAddDialog constructor (selection-changed)
+- [x] `launcher_dialog_add_button_press_event` -> plugins/launcher/launcher-dialog.view.ts:LauncherAddDialog constructor (row-activated on double click)
+- [x] `launcher_dialog_add_key_press_event` -> plugins/launcher/launcher-dialog.view.ts:LauncherAddDialog constructor (row-activated on Return)
+- [x] `launcher_dialog_add_response` -> plugins/launcher/launcher-dialog.view.ts:LauncherDialogView.addResponse, LauncherAddDialog response handler
+- [x] `launcher_dialog_tree_save_foreach` -> plugins/launcher/launcher-dialog.view.ts:LauncherDialogView.treeSave
+- [x] `launcher_dialog_tree_save` -> plugins/launcher/launcher-dialog.view.ts:LauncherDialogView.treeSave, launcher.ts:LauncherPlugin.setItemsFromDialog
+- [x] `launcher_dialog_tree_drag_data_received` -> plugins/launcher/launcher-dialog.view.ts:LauncherDialogView.setupDrag/dropPosition/insertResolved, launcher.ts:LauncherPlugin.resolveUris
+- [x] `launcher_dialog_press_event` -> plugins/launcher/launcher-dialog.view.ts:LauncherAddDialog constructor (sensitive check before response 1)
+- [x] `launcher_dialog_item_desktop_item_edit` -> plugins/launcher/launcher.ts:LauncherPlugin.desktopItemEdit
+- [x] `launcher_dialog_response` -> plugins/launcher/launcher-dialog.view.ts:LauncherDialogView response handler and response0
+- [x] `launcher_dialog_item_changed_foreach` -> plugins/launcher/launcher-dialog.view.ts:LauncherDialogView.refresh
+- [x] `launcher_dialog_item_changed` -> plugins/launcher/launcher-dialog.view.ts:LauncherDialogView.refresh
+- [x] `launcher_dialog_item_list_changed` -> plugins/launcher/launcher-dialog.view.ts:LauncherDialogView.itemListChanged
+- [x] `launcher_dialog_items_set_item` -> plugins/launcher/launcher.ts:LauncherPlugin.snapshot, launcher-dialog.view.ts:itemRow (COL_TOOLTIP is stored; vgtk GtkTreeView has no tooltip column to show it)
+- [-] `launcher_dialog_items_unload` EXCLUDED: only disconnects "changed" handlers and drops references (launcher-dialog.c:793); rows hold plain data
+- [x] `launcher_dialog_items_load` -> plugins/launcher/launcher-dialog.view.ts:LauncherDialogView.itemsLoad
+- [x] `launcher_dialog_item_edit` -> plugins/launcher/launcher-dialog.view.ts:LauncherDialogView.activate (edit-item)
+- [x] `launcher_dialog_item_add` -> plugins/launcher/launcher-dialog.view.ts:LauncherDialogView.activate (add-item)
+- [x] `launcher_dialog_item_remove_items` -> plugins/launcher/launcher-dialog.view.ts:LauncherDialogView.removeItems, launcher-dialog.ts:removeQuestion
+- [x] `launcher_dialog_item_new` -> plugins/launcher/launcher-dialog.view.ts:LauncherDialogView.activate (new-item)
+- [x] `launcher_dialog_item_new_link` -> plugins/launcher/launcher-dialog.view.ts:LauncherDialogView.activate (new-link)
+- [x] `launcher_dialog_show` -> plugins/launcher/launcher-dialog.view.ts:LauncherDialogView constructor, LauncherDialogs.open
+
+## plugins/launcher/launcher.c
+
+- [x] `launcher_plugin_class_init` -> plugins/launcher/launcher.ts:LauncherPlugin (GObject properties as fields, "items-changed" as the itemsChanged counter in LauncherState)
+- [x] `launcher_plugin_init` -> plugins/launcher/launcher.ts:LauncherPlugin constructor, launcher.view.ts:LauncherView.build
+- [-] `launcher_free_array_element` EXCLUDED: GValue free helper for the GPtrArray (launcher.c:445); JS arrays need no destructor
+- [x] `launcher_plugin_get_property` -> plugins/launcher/launcher.ts:LauncherPlugin.getItemsProperty, LauncherPlugin.state
+- [x] `launcher_plugin_item_changed` -> plugins/launcher/launcher.ts:LauncherPlugin.itemChanged
+- [x] `launcher_plugin_item_duplicate` -> plugins/launcher/launcher.ts:LauncherPlugin.itemDuplicate
+- [x] `launcher_plugin_item_load` -> plugins/launcher/launcher.ts:LauncherPlugin.itemLoad
+- [x] `launcher_plugin_items_delete_configs` -> plugins/launcher/launcher.ts:LauncherPlugin.itemsDeleteConfigs
+- [x] `launcher_plugin_items_load` -> plugins/launcher/launcher.ts:LauncherPlugin.itemsLoad (deviation: unresolved desktop ids are kept in the saved list, see pending)
+- [x] `launcher_plugin_set_property` -> plugins/launcher/launcher.ts:LauncherPlugin.setProperty, updateProperties (the xfconf binding); menu destroy and resize by LauncherView.update
+- [x] `launcher_plugin_file_changed` -> plugins/launcher/launcher.ts:LauncherPlugin.fileChanged, monitorChanged (directory listing diff on fs.watch)
+- [x] `launcher_plugin_construct` -> plugins/launcher/launcher.ts:LauncherPlugin.construct, startMonitor; arguments through panel-mutations.ts
+- [x] `launcher_plugin_free_data` -> plugins/launcher/launcher.ts:LauncherPlugin.freeData, dispose
+- [x] `launcher_plugin_removed` -> plugins/launcher/launcher.ts:LauncherPlugin.removed, called from panel.worker.ts remove-items
+- [x] `launcher_plugin_remote_event` -> panel.worker.ts:PanelWorker.remoteEvent, launcher.view.ts:LauncherView.remotePopup
+- [x] `launcher_plugin_save_delayed_timeout_destroyed` -> plugins/launcher/launcher.ts:LauncherPlugin.saveDelayedTimeout (clears saveTimeout)
+- [x] `launcher_plugin_save_delayed_timeout` -> plugins/launcher/launcher.ts:LauncherPlugin.saveDelayedTimeout
+- [x] `launcher_plugin_save_delayed` -> plugins/launcher/launcher.ts:LauncherPlugin.saveDelayed
+- [x] `launcher_plugin_mode_changed` -> plugins/launcher/launcher.view.ts:LauncherView.build (the panel view rebuilds the plugin on a mode change)
+- [x] `launcher_plugin_size_changed` -> plugins/launcher/launcher.ts:sizeChanged, launcher.view.ts:LauncherView.build
+- [x] `launcher_plugin_configure_plugin` -> panel.view.ts:openProperties, launcher-dialog.view.ts:LauncherDialogs.open
+- [x] `launcher_plugin_screen_position_changed` -> plugins/launcher/launcher.view.ts:arrowTypeFromAnchors
+- [x] `launcher_plugin_default_arrow_type` -> plugins/launcher/launcher.ts:defaultArrowType
+- [x] `launcher_plugin_pack_widgets` -> plugins/launcher/launcher.view.ts:LauncherView.build
+- [ ] `launcher_plugin_tooltip_icon` open: the dialog icons are done (snapshot dialogIcon); tooltip icons need a vgtk tooltip that shows a GIcon
+- [x] `launcher_plugin_menu_deactivate` -> plugins/launcher/launcher.view.ts:LauncherView.menuConstruct (deactivate), setPopupState
+- [x] `launcher_plugin_menu_item_activate` -> plugins/launcher/launcher.view.ts:LauncherView.menuConstruct (activate), launcher.ts:LauncherPlugin.menuItemActivate
+- [x] `launcher_plugin_menu_item_drag_data_received` -> plugins/launcher/launcher.view.ts:LauncherView.menuConstruct (drop), launcher.ts:LauncherPlugin.drop
+- [x] `launcher_plugin_menu_construct` -> plugins/launcher/launcher.view.ts:LauncherView.menuConstruct
+- [x] `launcher_plugin_menu_popup_destroyed` -> plugins/launcher/launcher.view.ts:LauncherView (menuTimeout cleared in the timer callback)
+- [x] `launcher_plugin_menu_popup` -> plugins/launcher/launcher.view.ts:LauncherView.menuPopup (the issue 205 manual placement fallback is not needed: the vgtk menu always maps)
+- [x] `launcher_plugin_menu_destroy` -> plugins/launcher/launcher.view.ts:LauncherView.menuDestroy
+- [x] `launcher_plugin_button_update` -> plugins/launcher/launcher.ts:LauncherPlugin.snapshot, launcher.view.ts:LauncherView.build
+- [x] `launcher_plugin_add_desktop_actions` -> panel.view.ts:pluginMenu (launcher actions after the title)
+- [x] `launcher_plugin_button_update_action_menu` -> plugins/launcher/launcher.ts:LauncherPlugin.buttonUpdateActionMenu (keeps the destroy-without-rebuild toggle)
+- [x] `launcher_plugin_button_state_changed` -> plugins/launcher/launcher.view.ts:LauncherView.build (notify::sensitive sync)
+- [x] `launcher_plugin_button_press_event` -> plugins/launcher/launcher.view.ts:LauncherView.connectButton
+- [x] `launcher_plugin_button_release_event` -> plugins/launcher/launcher.view.ts:LauncherView.connectButton, launcher.ts:LauncherPlugin.buttonRelease
+- [ ] `launcher_plugin_button_query_tooltip` open: the conditions are translated (LauncherView.build), but the tooltip is plain "name\ncomment" title text; bold markup and the icon need vgtk rich tooltips
+- [x] `launcher_plugin_button_drag_data_received` -> plugins/launcher/launcher.view.ts:LauncherView.connectButton (drop), launcher.ts:LauncherPlugin.drop
+- [x] `launcher_plugin_supported_drop` -> plugins/launcher/launcher-exec.ts:supportedDrop
+- [x] `launcher_plugin_button_drag_motion` -> plugins/launcher/launcher.view.ts:LauncherView.connectButton (dragover)
+- [x] `launcher_plugin_button_drag_drop` -> plugins/launcher/launcher.view.ts:LauncherView.connectButton (drop)
+- [x] `launcher_plugin_button_drag_leave` -> plugins/launcher/launcher.view.ts:LauncherView.connectButton (dragleave)
+- [x] `launcher_plugin_button_draw` -> plugins/launcher/launcher.view.ts:LauncherView.buttonDraw (a glyph, not the theme's gtk_render_arrow asset)
+- [x] `launcher_plugin_arrow_visibility` -> plugins/launcher/launcher.view.ts:LauncherView.build
+- [x] `launcher_plugin_arrow_press_event` -> plugins/launcher/launcher.view.ts:LauncherView.connectArrow
+- [x] `launcher_plugin_arrow_drag_motion` -> plugins/launcher/launcher.view.ts:LauncherView.arrowDragMotion
+- [x] `launcher_plugin_arrow_drag_leave_timeout` -> plugins/launcher/launcher.view.ts:LauncherView.arrowDragLeave (timer body)
+- [x] `launcher_plugin_arrow_drag_leave` -> plugins/launcher/launcher.view.ts:LauncherView.arrowDragLeave
+- [-] `launcher_plugin_tooltip_icon_invalidate` EXCLUDED: drops the cached tooltip GIcon (launcher.c:2386); no tooltip icon cache exists, each snapshot looks icons up again
+- [-] `launcher_plugin_icon_invalidate` EXCLUDED: drops the cached cairo surface (launcher.c:2394); icons are URLs from each snapshot
+- [ ] `launcher_plugin_item_query_tooltip` open: name and comment as plain title text on menu items; markup and icon need vgtk rich tooltips
+- [x] `launcher_plugin_item_exec_on_screen` -> plugins/launcher/launcher.ts:LauncherPlugin.itemExecOnScreen, spawn (StartupNotify unused: Broadway libxfce4ui has -Dstartup-notification=disabled)
+- [x] `launcher_plugin_item_exec` -> plugins/launcher/launcher.ts:LauncherPlugin.itemExec, launcher-exec.ts:execBatches
+- [x] `launcher_plugin_item_exec_from_clipboard` -> plugins/launcher/launcher.ts:LauncherPlugin.itemExecFromClipboard (upstream reads the text and runs nothing)
+- [x] `launcher_plugin_uri_list_extract` -> plugins/launcher/launcher-exec.ts:uriListExtract
+- [x] `launcher_plugin_get_items` -> plugins/launcher/launcher.ts:LauncherPlugin.snapshot (items)
+- [x] `launcher_plugin_unique_filename` -> plugins/launcher/launcher.ts:LauncherPlugin.uniqueFilename
+- [x] `launcher_plugin_garcon_menu_pool_add` -> plugins/launcher/launcher.ts:LauncherPlugin.garconMenuPool (add)
+- [x] `launcher_plugin_garcon_menu_pool` -> plugins/launcher/launcher.ts:LauncherPlugin.garconMenuPool
+- [x] `launcher_plugin_item_is_editable` -> plugins/launcher/launcher.ts:LauncherPlugin.itemIsEditable
+- [x] `launcher_plugin_get_settings_dialog_pointer` -> plugins/launcher/launcher-dialog.view.ts:LauncherDialogs.open (one dialog per plugin id)
+- [x] `launcher_plugin_set_settings_dialog` -> plugins/launcher/launcher-dialog.view.ts:LauncherDialogs.open
