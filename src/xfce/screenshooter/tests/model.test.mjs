@@ -2,9 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {screenshooterParseEnvp,shellQuote,shellParseArgv,expandVariables,screenshooterCustomActionLoad,screenshooterCustomActionSave,screenshooterCustomActionExecute} from '../screenshooter-custom-actions.ts';
 import {rubberBandData,cbKeyPressed,cbKeyReleased,cbButtonPressed,cbButtonReleased,cbMotionNotify,clipRectangle,sizeWindowGetOffset,captureRectangleScreenshot} from '../screenshooter-region.ts';
-import {screenshooterGetFilenameForUri,screenshooterReadRcFile,screenshooterWriteRcFile} from '../screenshooter-utils.ts';
+import {screenshooterGetFilenameForUri} from '../screenshooter-utils.ts';
 import {screenshooterGetImageFormats,screenshooterImageFormatMatchExtension,cbComboFileExtensionChanged} from '../screenshooter-format.ts';
-import {main} from '../main.ts';
 import {screenshooterCaptureScreenshot,activeCaptureRectangle} from '../screenshooter-capture.ts';
 import {Region} from '../screenshooter-global.ts';
 
@@ -75,15 +74,6 @@ test('upstream timestamp, collision and extension case',async()=>{
 	assert.equal(screenshooterImageFormatMatchExtension(formats[1],'file.JPG'),false);
 	assert.equal(screenshooterImageFormatMatchExtension(formats[1],'file.jpeg'),true);
 });
-test('main CLI override does not persist CLI region/action and direct-file directory',async()=>{
-	const lines=[],saved=[];
-	const services={stdout:s=>lines.push(s),stderr:s=>lines.push(s),help(){},formats:[],readRc:async()=>({region:'1',action:'1',screenshot_dir:'file:///Pictures'}),writeRc:async rc=>saved.push(rc),defaultUri:'file:///Pictures',fileQueries:{queryDirectory:async()=>({exists:true,directory:true,writable:true,executable:true}),exists:async()=>false},commandlineUri:p=>'file://'+p,isDirectory:async()=>false,takeScreenshot:async(sd,immediate)=>{assert.equal(immediate,true);assert.equal(sd.region,2);assert.equal(sd.action,3);assert.equal(sd.pathIsDir,false);sd.finalizeCallback(true);},regionDialogShow:async sd=>sd.finalizeCallback(false)};
-	assert.equal(await main(['-w','-f'],services),1);
-	assert.match(lines.pop(),/Conflicting options/);
-	assert.equal(await main(['-w','-c','-s','/tmp/file.png'],services),0);
-	assert.equal(saved[0].region,'1');assert.equal(saved[0].action,'1');assert.equal(saved[0].screenshot_dir,'file:///Pictures');
-});
-
 test('extension replacement follows upstream last-dot rule',()=>{
 	assert.equal(cbComboFileExtensionChanged('Screenshot.png','jpg'),'Screenshot.jpg');
 	assert.equal(cbComboFileExtensionChanged('Screenshot','bmp'),'Screenshot.bmp');

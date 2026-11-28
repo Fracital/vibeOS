@@ -1,6 +1,7 @@
 // xfce4-screenshooter 1.11.1, lib/screenshooter-dialogs.c (GPL-2.0-or-later).
 import { GtkBox, GtkButton, GtkCheckButton, GtkComboBoxText, GtkDialog, GtkEntry, GtkFrame, GtkGrid, GtkImage, GtkLabel, GtkListStore, GtkRadioButton, GtkScrolledWindow, GtkSpinButton, GtkToggleButton, GtkToolbar, GtkTreeView, GtkTreeViewColumn, GtkWidget } from '../../vgtk';
 import { Action, Region, RESPONSE_PREFERENCES, type ScreenshotData } from './screenshooter-global';
+import { dragSourceSet } from '../../vgtk/widgets/drag';
 export const Response = { Reject:-2, Accept:-3, Delete:-4, Ok:-5, Cancel:-6, Close:-7, Help:-11, Preferences:RESPONSE_PREFERENCES } as const;
 export interface Application { id: string; name: string; command: string; icon?: string }
 import type { CustomAction } from './screenshooter-custom-actions';
@@ -54,7 +55,18 @@ export function customActionLoadLastUsed(combo: GtkComboBoxText, sd: DialogData,
 export function screenshotGetThumbnail(width: number, height: number): {width:number;height:number} {
 	return width >= height ? {width:200,height:Math.floor(200*height/width)} : {width:Math.floor(125*width/height),height:125};
 }
-// The remaining save-transfer, preview-drag and preferences callbacks are tracked in PORT_STATUS.md.
+// preview_drag_begin: gtk_drag_source_set_icon_pixbuf (widget, thumbnail)
+export function previewDragBegin(preview:GtkImage):{element:Element;x:number;y:number}{
+	return {element:preview.element.querySelector('img')??preview.element,x:-2,y:-2};
+}
+// preview_drag_data_get: gtk_selection_data_set_pixbuf as image/png
+export function previewDragData(screenshot:Uint8Array):string{
+	let binary='';
+	for(let i=0;i<screenshot.length;i+=0x8000)binary+=String.fromCharCode(...screenshot.subarray(i,i+0x8000));
+	return 'data:image/png;base64,'+btoa(binary);
+}
+// preview_drag_end: try to put ourself on top again
+export function previewDragEnd(dialog:GtkDialog):void{dialog.present();}
 export function cbDialogResponse(dialog: GtkDialog, response: number, handlers: { help():void; capture():void; preferences():void; cancel():void }): void {
 	if (response === Response.Help) handlers.help();
 	else if (response === Response.Ok) { dialog.destroy(); handlers.capture(); }
@@ -143,7 +155,7 @@ export function screenshooterRegionDialogNew(sd: DialogData, plugin = false): Gt
 	dlg.connect('present',()=>focused?.grabFocus());
 	return dlg;
 }
-export function screenshooterActionsDialogNew(sd: DialogData, applications: readonly Application[], actions: readonly CustomAction[], previewUrl: string, clipboardPersistence: boolean): GtkDialog {
+export function screenshooterActionsDialogNew(sd: DialogData, applications: readonly Application[], actions: readonly CustomAction[], previewUrl: string, clipboardPersistence: boolean, screenshot?: Uint8Array): GtkDialog {
 	const dlg=makeDialog([['Help',Response.Help],['Back',Response.Reject],['Cancel',Response.Cancel],['OK',Response.Ok]]);
 	let outer=dialogMainBox(dlg);
 	const grid=new GtkGrid({'column-spacing':20});
@@ -197,7 +209,19 @@ export function screenshooterActionsDialogNew(sd: DialogData, applications: read
 	const previewBox=box(6);
 	grid.attach(previewBox,1,0);
 	previewBox.packStart(header('Preview','center'),false,false);
-	previewBox.packStart(new GtkImage({src:previewUrl}),false,false);
+	const evbox=box(0);
+	const preview=new GtkImage({src:previewUrl});
+	evbox.packStart(preview,false,false);
+	previewBox.packStart(evbox,false,false);
+	// DND for the preview image: gtk_drag_source_set (evbox, GDK_BUTTON1_MASK,
+	// NULL, 0, GDK_ACTION_COPY) with the image targets, which are image/png
+	// alone for the session's gdk-pixbuf
+	if(screenshot){
+		const data=previewDragData(screenshot);
+		const release=dragSourceSet(evbox,()=>({type:'image/png',value:data}),{actions:'copy',icon:()=>previewDragBegin(preview)});
+		evbox.connect('drag-end',()=>previewDragEnd(dlg));
+		dlg.connect('destroy',release);
+	}
 	dlg.showAll();
 	return dlg;
 }

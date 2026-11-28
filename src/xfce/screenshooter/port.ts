@@ -1,138 +1,253 @@
-// Native xfce4-screenshooter, on demand, one process per launch.
+// Native xfce4-screenshooter: one kernel CLI invocation per launch, as the
+// upstream program is one GTK process per run with no GApplication. The
+// kernel owns argv, stdout, stderr and the exit status; dialogs and captures
+// run in the invocation's view.
 import type { NativePortDescriptor } from '../../vgtk/platform/nativePorts';
-import type { CloneValue } from '../../vgtk/shell';
+import type { NativeCliInvocation, NativeCliViewHost, NativeCliResult } from '../../vgtk/platform/cli';
+import type { PlatformServices } from '../../vgtk/platform';
+import type { CloneValue, ProgramMessage } from '../../vgtk/shell';
 import type { DesktopEntry } from '../../vgtk/platform/types';
-import { main } from './main';
-import { screenshooterTakeScreenshot,type ActionServices } from './screenshooter-actions';
-import { screenshooterCustomActionExecute,screenshooterCustomActionLoad,screenshooterCustomActionSave,shellParseArgv } from './screenshooter-custom-actions';
-import { screenshooterGetImageFormats,screenshooterImageFormatMatchExtension } from './screenshooter-format';
+import { listGuestDirectory, type GuestFileEntry } from '../../vgtk/platform/choosers';
+import { main, PACKAGE } from './main';
+import { screenshooterTakeScreenshot, type ActionServices } from './screenshooter-actions';
+import { screenshooterCustomActionExecute, screenshooterCustomActionLoad, screenshooterCustomActionSave, shellParseArgv, type CustomAction } from './screenshooter-custom-actions';
+import { screenshooterSaveScreenshot, screenshooterSaveScreenshotTo, gFilenameFromUri, gFilenameToUri, commandlineUri, type SaveServices } from './screenshooter-save';
+import { xfceDialogShowHelp } from './xfce-dialogs';
 import type { ScreenshotData } from './screenshooter-global';
-import type { RcEntries } from './screenshooter-utils';
 import { createView } from './screenshooter.view';
-const encode=new TextEncoder(),decode=new TextDecoder();
-const uri=(path:string)=>'file://'+path.split('/').map(encodeURIComponent).join('/');
-const pathOf=(value:string)=>{if(!value.startsWith('file:'))throw Error('Remote GIO transfer not available: '+value);return decodeURIComponent(new URL(value).pathname);};
-const parent=(path:string)=>path.slice(0,path.lastIndexOf('/'))||'/';
-const data=(sd:ScreenshotData)=>{const {finalizeCallback,...rest}=sd;return rest;};
-function parseRc(text:string):RcEntries{
-	const entries:RcEntries=Object.create(null);
-	let group=false;
-	for(const line of text.split('\n')){
-		const trimmed=line.trim();if(trimmed.startsWith('[')){group=true;continue;}
-		if(group||!trimmed||trimmed.startsWith('#'))continue;
-		const i=line.indexOf('=');if(i>0)entries[line.slice(0,i).trim()]=line.slice(i+1);
-	}
-	return entries;
+
+const encoder = new TextEncoder(), decoder = new TextDecoder();
+const parent = (path: string) => path.slice(0, path.lastIndexOf('/')) || '/';
+const data = (sd: ScreenshotData) => { const {finalizeCallback, ...rest} = sd; return rest; };
+// gdk-pixbuf in the session is built with the png and gif modules only; gif
+// has no saver. screenshooter_is_format_supported reads this list.
+export const sessionPixbufFormats = [{name: 'png', writable: true}, {name: 'gif', writable: false}] as const;
+interface Io {
+	argv: readonly string[]; cwd: string; env: Readonly<Record<string, string>>; pid: number;
+	stdout(bytes: Uint8Array): Promise<void>; stderr(bytes: Uint8Array): Promise<void>;
 }
-export const port:NativePortDescriptor={
-	id:'screenshooter',replaces:['xfce4-screenshooter'],busNames:[],startup:'on-demand',instancePolicy:'per-launch',view:createView,
-	async start(host,context){
-		await host.openView({kind:'popup'});
-		let dead=false,next=1;
-		const pending=new Map<number,{resolve(value:any):void;reject(error:Error):void}>();
-		const request=<T>(type:string,...args:CloneValue[]):Promise<T>=>new Promise((resolve,reject)=>{
-			if(dead){reject(Error('Screenshooter closed'));return;}
-			const id=next++;pending.set(id,{resolve,reject});context.send(type,{id,args});
+export async function runScreenshooter(io: Io, services: PlatformServices, view: NativeCliViewHost | undefined): Promise<number> {
+	let writes = Promise.resolve();
+	const write = (fd: 1 | 2, text: string) => {
+		const bytes = encoder.encode(text);
+		writes = writes.then(() => fd === 1 ? io.stdout(bytes) : io.stderr(bytes));
+		void writes.catch(() => {});
+	};
+	const env = io.env, fs = services.fs, home = env.HOME || '/home/user';
+	const prgname = (io.argv[0] ?? PACKAGE).slice((io.argv[0] ?? PACKAGE).lastIndexOf('/') + 1) || PACKAGE;
+	const warning = (message: string) => {
+		const now = new Date(), pad = (n: number, w = 2) => String(n).padStart(w, '0');
+		write(2, '\n** (' + prgname + ':' + io.pid + '): WARNING **: ' + pad(now.getHours()) + ':' + pad(now.getMinutes()) + ':' + pad(now.getSeconds()) + '.' + pad(now.getMilliseconds(), 3) + ': ' + message + '\n');
+	};
+	// The view opens on the first dialog or capture, as gtk_init opens the
+	// display before any window appears.
+	let opened: Promise<void> | undefined, closed = false, next = 1;
+	const pending = new Map<number, {resolve(value: any): void; reject(error: Error): void}>();
+	const handlers = new Map<string, (payload: any) => void>();
+	const receive = (message: ProgramMessage) => {
+		if (message.type !== 'result') { handlers.get(message.type)?.(message.payload); return; }
+		const result = message.payload as unknown as {id: number; error?: string; value: any};
+		const callback = pending.get(result.id); if (!callback) return;
+		pending.delete(result.id);
+		if (result.error) callback.reject(Error(result.error)); else callback.resolve(result.value);
+	};
+	const open = () => {
+		if (!view) return Promise.reject(Error('cannot open display: ' + (env.DISPLAY ?? '')));
+		opened ??= view.open({kind: 'popup'}, receive, () => {
+			closed = true;
+			for (const callback of pending.values()) callback.reject(Error('Screenshooter closed'));
+			pending.clear();
 		});
-		const services=context.services,fs=services.fs,env=services.env,home=env.HOME||'/home/user';
-		const rcPath=(env.XDG_CONFIG_HOME||home+'/.config')+'/xfce4/xfce4-screenshooter';
-		const channel=services.xfconf.channel('xfce4-screenshooter');
-		const formats:[]=[];
-		const fileQueries={
-			async queryDirectory(u:string){try{const f=await fs.stat(pathOf(u));return {exists:true,directory:f.directory,writable:!f.readonly,executable:Boolean(f.executable)};}catch{return {exists:false,directory:false,writable:false,executable:false};}},
-			async exists(u:string){try{await fs.stat(pathOf(u));return true;}catch{return false;}}
-		};
-		const help=async()=>{await services.launcher.openUri('https://docs.xfce.org/apps/screenshooter/start');};
-		const error=(title:string,detail:unknown)=>request<void>('error',title,String(detail));
-		let apps:DesktopEntry[]=[];
-		let preferencesWrite=Promise.resolve();
-		async function applications(){
-			apps=[];
-			for(const entry of await services.garcon.listApplications()){
-				try{const text=decode.decode(await fs.readFile(entry.path));if(/^MimeType=.*(?:^|;)image\/png(?:;|$)/m.test(text)||/^MimeType=image\/png(?:;|$)/m.test(text))apps.push(entry);}catch{/* disappeared */}
-			}
-			return apps.map(app=>({id:app.id,name:app.name,command:shellParseArgv(app.exec??'')?.[0]??'',icon:app.icon}));
+		return opened;
+	};
+	const request = async <T>(type: string, ...args: CloneValue[]): Promise<T> => {
+		await open();
+		if (closed) throw Error('Screenshooter closed');
+		return new Promise<T>((resolve, reject) => {
+			const id = next++; pending.set(id, {resolve, reject});
+			view!.send(type, {id, args});
+		});
+	};
+	const channel = services.xfconf.channel('xfce4-screenshooter');
+	const rcPath = (env.XDG_CONFIG_HOME || home + '/.config') + '/xfce4/xfce4-screenshooter';
+	const helpRcPath = (env.XDG_CONFIG_HOME || home + '/.config') + '/xfce4/help.rc';
+	const tmpDir = env.TMPDIR || '/tmp';
+	const readText = async (path: string) => { try { return decoder.decode(await fs.readFile(path)); } catch { return null; } };
+	const pathOf = (uri: string) => gFilenameFromUri(uri);
+	const fileQueries = {
+		async queryDirectory(uri: string) {
+			const path = pathOf(uri);
+			if (path === null) return {exists: false, directory: false, writable: false, executable: false};
+			try { const f = await fs.stat(path); return {exists: true, directory: f.directory, writable: !f.readonly, executable: f.executable !== false}; }
+			catch { return {exists: false, directory: false, writable: false, executable: false}; }
+		},
+		async exists(uri: string) { const path = pathOf(uri); if (path === null) return false; try { await fs.stat(path); return true; } catch { return false; } },
+	};
+	const passwd = async () => (await readText('/etc/passwd'))?.split('\n').map(line => line.split(':')) ?? [];
+	// g_get_user_name: the passwd name of the process uid, which owns $HOME
+	let userName = env.USER || env.LOGNAME || 'user';
+	try { const uid = (await fs.stat(home)).uid; const row = (await passwd()).find(r => Number(r[2]) === uid); if (row) userName = row[0]; } catch { /* keep the login name */ }
+	const errorDialog = async (markup: string) => {
+		write(2, 'Error: ' + markup + '\n');
+		try { await request<void>('error', markup); } catch { /* the view is gone */ }
+	};
+	const xfceDialog = (kind: 'warning' | 'error', primary: string, secondary: string | null) => request<void>('xfce-dialog', kind, primary, secondary).catch(() => {});
+	const help = () => xfceDialogShowHelp('screenshooter', 'start', '', {
+		env, readRc: () => readText(helpRcPath),
+		writeRc: async text => { await fs.mkdir(parent(helpRcPath), true); await fs.writeFileAtomic(helpRcPath, encoder.encode(text)); },
+		ask: () => request<{response: number; always: boolean[]}>('help-dialog'),
+		findProgram: async name => {
+			for (const dir of (env.PATH ?? '/usr/bin:/bin').split(':')) { try { const f = await fs.stat((dir || '.') + '/' + name); if (!f.directory) return dir + '/' + name; } catch { /* next */ } }
+			return null;
+		},
+		spawn: async argv => { await services.launcher.spawn(argv); },
+		showUri: uri => services.launcher.openUri(uri),
+		error: (primary, secondary) => xfceDialog('error', primary, secondary),
+	});
+	let preferencesWrite = Promise.resolve();
+	handlers.set('warning', message => warning(String(message)));
+	handlers.set('list-folder', async ({path, generation}: {path: string; generation: number}) => {
+		let entries: GuestFileEntry[] = [];
+		try { entries = await listGuestDirectory(fs, path); } catch { /* an unreadable folder lists empty */ }
+		view?.send('folder-listing', {path, generation, entries: entries as unknown as CloneValue});
+	});
+	handlers.set('read-preview', async ({path, generation}: {path: string; generation: number}) => {
+		let bytes: Uint8Array | null = null, type: string | null = null;
+		try {
+			bytes = await fs.readFile(path);
+			type = bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 ? 'image/png' : bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 ? 'image/gif' : null;
+		} catch { bytes = null; }
+		view?.send('preview', {generation, bytes: type ? bytes : null, type});
+	});
+	handlers.set('help', () => { void help(); });
+	handlers.set('preferences-saved', payload => {
+		preferencesWrite = preferencesWrite.then(() => screenshooterCustomActionSave(payload as CustomAction[], channel)).catch(() => {});
+	});
+	let apps: DesktopEntry[] = [];
+	async function applications() {
+		apps = [];
+		for (const entry of await services.garcon.listApplications()) {
+			if (entry.hidden) continue;
+			try { const text = decoder.decode(await fs.readFile(entry.path)); if (/^MimeType=(?:.*;)?image\/png(?:;|$)/m.test(text)) apps.push(entry); } catch { /* disappeared */ }
 		}
-		const defaultUri=uri(home+'/Pictures');
-		const saveTo=async(png:Uint8Array,destination:string|null):Promise<string|null>=>{
-			if(!destination)return null;
-			try{
-				const path=pathOf(destination);
-				const format=screenshooterGetImageFormats(formats).find(f=>f.supported&&screenshooterImageFormatMatchExtension(f,path));
-				const bytes=await request<Uint8Array>('encode',png,format?.type??'png');
-				await fs.writeFile(path,bytes);return path;
-			}catch(e){await error('The screenshot could not be saved.',e);return null;}
-		};
-		const actions:ActionServices={
-			async actionsDialog(sd){const apps=await applications(),custom=await screenshooterCustomActionLoad(channel);
-				const result=await request<{response:number;data:ReturnType<typeof data>}>('actions-dialog',data(sd) as unknown as CloneValue,apps as unknown as CloneValue,custom as unknown as CloneValue);
-				Object.assign(sd,result.data);return result.response;},
-			async regionDialogShow(sd){
-				for(;;){
-					const custom=await screenshooterCustomActionLoad(channel);
-					const icons:Record<string,string>={};
-					for(const name of ['dialog-information','list-add-symbolic','list-remove-symbolic']){
-						try{const icon=await services.icons.lookup(name,name==='dialog-information'?32:16);if(icon)icons[name]=icon.url;}catch{}
-					}
-					const result=await request<{response:number;data:ReturnType<typeof data>;actions:typeof custom}>('region-dialog',data(sd) as unknown as CloneValue,custom as unknown as CloneValue,icons);
-					Object.assign(sd,result.data);
-					await preferencesWrite;
-					if(result.response===-11){await help();continue;}
-					if(result.response===-5)await screenshooterTakeScreenshot(sd,false,actions);
-					else sd.finalizeCallback(false);
-					return;
-				}
-			},
-			help,
-			copyToClipboard:png=>request<void>('clipboard',png),
-			saveScreenshotTo:saveTo,
-			async saveScreenshot(png,directory,filename,extension,dialog,preview){
-				let target=directory.replace(/\/$/,'')+'/'+encodeURIComponent(filename);
-				if(dialog){
-					try{const result=await request<string|null>('save-dialog',directory,filename,extension,preview);if(!result)return null;target=result;}
-					catch(e){await error('Save screenshot as...',e);return null;}
-				}
-				return saveTo(png,target);
-			},
-			defaultUri,tempUri:uri(env.TMPDIR||'/tmp'),files:fileQueries,
-			async showFileInFolder(path){if(path)await services.bus.call('org.freedesktop.FileManager1','/org/freedesktop/FileManager1','org.freedesktop.FileManager1','ShowItems','ass',[[uri(path)],'xfce4-screenshooter-'+Math.floor(performance.now()/1000)]);},
-			async openScreenshot(path,application,appInfo){
-				if(application==='none')return;
-				try{const app=apps.find(a=>a.id===appInfo);if(app)await services.launcher.launch(app,{files:[path]});
-					else{const argv=shellParseArgv(application+' "'+path+'"');if(argv)await services.launcher.spawn(argv);}}
-				catch(e){await error('The application could not be launched.',e);}
-			},
-			async customActionExecute(path,name,command){
-				await screenshooterCustomActionExecute(path,name,command,{env,home,async homeForUser(user){try{return decode.decode(await fs.readFile('/etc/passwd')).split('\n').map(line=>line.split(':')).find(row=>row[0]===user)?.[5];}catch{return undefined;}},
-					async spawn(argv,env){await services.launcher.spawn(argv,{env});},warning:(title,detail)=>error(title,detail),error});
-			},
-			formats,
-			async capture(region,delay,mouse,border){try{return await request<Uint8Array|null>('capture',region,delay,mouse,border);}catch(e){await error('Unable to capture the screenshot',e);return null;}},
-			sleep:ms=>new Promise(resolve=>setTimeout(resolve,ms))
-		};
-		// Do not hold the NativePortRuntime serial launch queue while a dialog waits
-		// for page input. The handle must be registered before view replies arrive.
-		setTimeout(()=>{
-			void main(context.argv.slice(1),{
-				stdout:s=>console.log(s),stderr:s=>console.error(s),help:()=>console.log('xfce4-screenshooter --help'),formats,
-				async readRc(){try{return parseRc(decode.decode(await fs.readFile(rcPath)));}catch{return {};}},
-				async writeRc(rc){await fs.mkdir(parent(rcPath),true);await fs.writeFileAtomic(rcPath,encode.encode(Object.entries(rc).map(([k,v])=>k+'='+v).join('\n')+'\n'));},
-				defaultUri,fileQueries,commandlineUri:path=>path.startsWith('file:')?path:uri(path.startsWith('/')?path:home+'/'+path),
-				async isDirectory(path){try{return (await fs.stat(path)).directory;}catch{return false;}},
-				takeScreenshot:(sd,immediate)=>screenshooterTakeScreenshot(sd,immediate,actions),regionDialogShow:actions.regionDialogShow
-			}).catch(e=>{if(!dead)console.error('Screenshooter:',e);}).finally(()=>{if(!dead)context.send('finished');});
-		},0);
-		return {
-			receive(message){
-				if(message.type==='preferences-saved'){
-					const list=message.payload as unknown as import('./screenshooter-custom-actions').CustomAction[];
-					preferencesWrite=preferencesWrite.then(()=>screenshooterCustomActionSave(list,channel));
-					void preferencesWrite.catch(e=>{if(!dead)console.error('Screenshooter preferences:',e);});
-					return;
-				}
-				if(message.type!=='result')return;const result=message.payload as unknown as {id:number;error?:string;value:any};
-				const callback=pending.get(result.id);if(!callback)return;pending.delete(result.id);if(result.error)callback.reject(Error(result.error));else callback.resolve(result.value);},
-			dispose(){dead=true;for(const callback of pending.values())callback.reject(Error('Screenshooter closed'));pending.clear();}
-		};
+		return apps.map(app => ({id: app.id, name: app.name, command: shellParseArgv(app.exec ?? '')?.[0] ?? '', icon: app.icon}));
 	}
+	const saveServices: SaveServices = {
+		formats: sessionPixbufFormats, tmpDir,
+		encode: (png, type) => request<Uint8Array>('encode', png, type),
+		writeFile: (path, bytes) => fs.writeFile(path, bytes),
+		unlink: path => fs.unlink(path),
+		exists: async path => { try { await fs.stat(path); return true; } catch { return false; } },
+		directoryExists: async path => { try { return (await fs.stat(path)).directory; } catch { return false; } },
+		async ownerOf(path) {
+			let uid: number | undefined;
+			try { uid = (await fs.stat(path)).uid; } catch { return null; }
+			return (await passwd()).find(r => Number(r[2]) === uid)?.[0];
+		},
+		userName,
+		async chmod600(path) { await services.launcher.spawnCapture(['chmod', '600', path]); },
+		warning,
+		error: errorDialog,
+		saveDialog: options => request<string | null>('save-dialog', options as unknown as CloneValue),
+		async transfer(options) {
+			await open();
+			const id = next++;
+			const shown = new Promise<void>(resolve => handlers.set('transfer-closed', () => resolve()));
+			view!.send('transfer-dialog', {id, args: [options.parentUri]});
+			const message = await options.copy();
+			if (message !== null) await errorDialog(message);
+			view!.send('transfer-finished', {id, args: []});
+			await shown;
+		},
+	};
+	const actions: ActionServices = {
+		async actionsDialog(sd) {
+			const list = await applications(), custom = await screenshooterCustomActionLoad(channel);
+			const result = await request<{response: number; data: ReturnType<typeof data>}>('actions-dialog', data(sd) as unknown as CloneValue, list as unknown as CloneValue, custom as unknown as CloneValue);
+			Object.assign(sd, result.data);
+			return result.response;
+		},
+		async regionDialogShow(sd) {
+			const custom = await screenshooterCustomActionLoad(channel);
+			const icons: Record<string, string> = {};
+			for (const name of ['dialog-information', 'list-add-symbolic', 'list-remove-symbolic']) {
+				try { const icon = await services.icons.lookup(name, name === 'dialog-information' ? 32 : 16); if (icon) icons[name] = icon.url; } catch { /* missing icon */ }
+			}
+			const result = await request<{response: number; data: ReturnType<typeof data>}>('region-dialog', data(sd) as unknown as CloneValue, custom as unknown as CloneValue, icons);
+			Object.assign(sd, result.data);
+			await preferencesWrite;
+			// cb_dialog_response
+			if (result.response === -5) await screenshooterTakeScreenshot(sd, false, actions);
+			else sd.finalizeCallback(false);
+		},
+		copyToClipboard: png => request<void>('clipboard', png),
+		saveScreenshotTo: (png, uri) => uri === null ? Promise.resolve(null) : screenshooterSaveScreenshotTo(png, uri, saveServices),
+		saveScreenshot: (png, directory, filename, extension, dialog, preview) => screenshooterSaveScreenshot(png, directory, filename, extension, dialog, preview, saveServices),
+		defaultUri: '', tempUri: gFilenameToUri(tmpDir), files: fileQueries,
+		async showFileInFolder(path) {
+			if (path === null) return;
+			try { await services.bus.call('org.freedesktop.FileManager1', '/org/freedesktop/FileManager1', 'org.freedesktop.FileManager1', 'ShowItems', 'ass', [[gFilenameToUri(path)], 'xfce4-screenshooter-' + Math.floor(performance.now() / 1000)]); }
+			catch { /* g_dbus_proxy_call_sync errors are ignored */ }
+		},
+		async openScreenshot(path, application, appInfo) {
+			if (application === 'none') return;
+			try {
+				const app = apps.find(a => a.id === appInfo);
+				if (appInfo !== null && app) await services.launcher.launch(app, {files: [path]});
+				else {
+					// g_spawn_command_line_async (application + " \"" + path + "\"")
+					const argv = shellParseArgv(application + ' "' + path + '"');
+					if (!argv) throw Error('Text ended before matching quote was found for ".');
+					await services.launcher.spawn(argv);
+				}
+			} catch (e) { await errorDialog('<b>The application could not be launched.</b>\n' + String((e as Error)?.message ?? e)); }
+		},
+		async customActionExecute(path, name, command) {
+			await screenshooterCustomActionExecute(path, name, command, {env, home,
+				async homeForUser(user) { return (await passwd()).find(row => row[0] === user)?.[5]; },
+				async spawn(argv, environment) { await services.launcher.spawn(argv, {env: environment}); },
+				warning: (primary, secondary) => xfceDialog('warning', primary, secondary),
+				error: (primary, error) => xfceDialog('error', primary, String((error as Error)?.message ?? error)),
+			});
+		},
+		formats: sessionPixbufFormats,
+		async capture(region, delay, mouse, border) { return request<Uint8Array | null>('capture', region, delay, mouse, border); },
+		sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
+	};
+	// screenshooter_get_xdg_image_dir_uri: XDG_PICTURES_DIR from user-dirs.dirs, else $HOME
+	const userDirs = await readText((env.XDG_CONFIG_HOME || home + '/.config') + '/user-dirs.dirs');
+	let pictures = userDirs?.match(/^XDG_PICTURES_DIR="([^"]*)"/m)?.[1] ?? null;
+	if (pictures !== null) {
+		pictures = pictures.startsWith('$HOME') ? home + pictures.slice(5) : pictures.startsWith('/') ? pictures : home + '/' + pictures;
+		if (pictures.length > 1 && pictures.endsWith('/')) pictures = pictures.slice(0, -1);
+	}
+	const defaultUri = 'file://' + (pictures ?? home);
+	actions.defaultUri = defaultUri;
+	try {
+		return await main(io.argv, {
+			env, stdout: s => write(1, s), stderr: s => write(2, s), warning, formats: sessionPixbufFormats,
+			// xfce_resource_save_location (..., TRUE) creates the folder first
+			async readRc() { try { await fs.mkdir(parent(rcPath), true); } catch { /* reported by the write */ } return readText(rcPath); },
+			async writeRc(text) { await fs.mkdir(parent(rcPath), true); await fs.writeFileAtomic(rcPath, encoder.encode(text)); },
+			defaultUri, fileQueries, commandlineUri: path => commandlineUri(path, io.cwd),
+			async isDirectory(path) { try { return (await fs.stat(path.startsWith('/') ? path : io.cwd.replace(/\/$/, '') + '/' + path)).directory; } catch { return false; } },
+			takeScreenshot: (sd, immediate) => screenshooterTakeScreenshot(sd, immediate, actions),
+			regionDialogShow: actions.regionDialogShow,
+		});
+	} finally {
+		await writes;
+		if (opened) { try { await opened; } catch { /* never opened */ } await view?.close(); }
+	}
+}
+export const port: NativePortDescriptor = {
+	id: 'screenshooter', replaces: ['xfce4-screenshooter'], busNames: [], startup: 'on-demand', instancePolicy: 'per-launch', view: createView,
+	cli: {
+		names: ['xfce4-screenshooter'],
+		async run(io: NativeCliInvocation, services: PlatformServices, view?: NativeCliViewHost): Promise<NativeCliResult> {
+			return {code: await runScreenshooter(io, services, view)};
+		},
+	},
+	// Every launch routes through the kernel CLI; a GUI start has no process
+	// streams to report to.
+	start() { throw Error('xfce4-screenshooter runs as a kernel CLI invocation'); },
 };

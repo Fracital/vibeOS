@@ -8,7 +8,7 @@ Every C definition in application/library scope, in source order. X11/Wayland-on
 ## src/main.c
 
 - [x] translated `cb_finalize` (line 124)
-- [ ] `main` (line 137)
+- [x] translated `main` (line 137): main.ts, kernel CLI invocation in port.ts; GOption in goption.ts, XfceRcSimple in xfceRc.ts
 
 ## lib/screenshooter-actions.c
 
@@ -36,9 +36,9 @@ Every C definition in application/library scope, in source order. X11/Wayland-on
 
 - [x] excluded backend/glue `find_wm_xid` (line 129)
 - [x] excluded backend/glue `free_pixmap_data` (line 158)
-- [ ] replacement incomplete `get_cursor_pixbuf` (line 164)
-- [ ] replacement incomplete `capture_cursor` (line 263)
-- [ ] replacement incomplete `get_window_screenshot` (line 331)
+- [x] translated page replacement `get_cursor_pixbuf` (line 164): themed CSS cursor under the last pointer position (screenshooter-cursor.ts, view cursorAt)
+- [x] translated `capture_cursor` (line 263)
+- [x] translated page replacement `get_window_screenshot` (line 331): frame rectangle with border, client rectangle without; no XShape mask (see Named differences)
 - [x] translated to page overlay `cb_key_pressed` (line 537)
 - [x] translated to page overlay `cb_key_released` (line 561)
 - [x] translated to page overlay `cb_draw` (line 579)
@@ -49,10 +49,10 @@ Every C definition in application/library scope, in source order. X11/Wayland-on
 - [x] translated page replacement `create_size_window` (line 738)
 - [x] translated to page overlay `cb_motion_notify` (line 781)
 - [x] translated to page overlay `capture_rectangle_screenshot` (line 916)
-- [ ] replacement incomplete `try_grab` (line 957)
+- [x] translated `try_grab` (line 957) on the WM keyboard grab
 - [x] translated page replacement (live host grab/pointer pending) `get_rectangle_screenshot_composited` (line 980)
 - [x] excluded backend/glue `region_filter_func` (line 1088)
-- [ ] replacement incomplete `get_rectangle_screenshot` (line 1324)
+- [x] excluded unreachable `get_rectangle_screenshot` (line 1324): gdk_screen_is_composited is TRUE on Broadway, so the wasm build and the port take the composited path; the XOR GC rubber band is X11 only
 - [x] translated page replacement (live host grab/pointer pending) `screenshooter_capture_screenshot_x11` (line 1463)
 
 ## lib/screenshooter-capture.c
@@ -89,14 +89,14 @@ Every C definition in application/library scope, in source order. X11/Wayland-on
 - [x] translated (shared widget/host parity pending where applicable) `set_default_item` (line 356)
 - [x] translated `custom_action_load_last_used` (line 415)
 - [x] translated (shared widget/host parity pending where applicable) `screenshot_get_thumbnail` (line 476)
-- [ ] `cb_progress_upload` (line 494)
-- [ ] `cb_finished_upload` (line 514)
-- [ ] `cb_transfer_dialog_response` (line 540)
-- [ ] `save_screenshot_to_local_path` (line 555)
-- [ ] `save_screenshot_to_remote_location` (line 595)
-- [ ] `preview_drag_begin` (line 675)
-- [ ] `preview_drag_data_get` (line 682)
-- [ ] `preview_drag_end` (line 690)
+- [x] excluded unreachable `cb_progress_upload` (line 494): with no GVfs backend the copy fails before its first progress callback; the bar stays at 0
+- [x] translated `cb_finished_upload` (line 514): port.ts saveServices.transfer
+- [x] translated `cb_transfer_dialog_response` (line 540): screenshooter.view.ts transferDialog
+- [x] translated `save_screenshot_to_local_path` (line 555): screenshooter-save.ts
+- [x] translated `save_screenshot_to_remote_location` (line 595): the GDummyFile error path, as GIO has no remote backends in the session
+- [x] translated `preview_drag_begin` (line 675)
+- [x] translated `preview_drag_data_get` (line 682): image/png, the only writable pixbuf format in the session
+- [x] translated `preview_drag_end` (line 690)
 - [x] translated (shared widget/host parity pending where applicable) `cb_combo_file_extension_changed` (line 698)
 - [x] translated `cb_dialog_response` (line 722)
 - [x] translated `cb_custom_action_tree_selection` (line 748)
@@ -106,8 +106,8 @@ Every C definition in application/library scope, in source order. X11/Wayland-on
 - [x] translated (shared widget/host parity pending where applicable) `screenshooter_region_dialog_show` (line 844)
 - [x] translated (shared widget/host parity pending where applicable) `screenshooter_region_dialog_new` (line 858)
 - [x] translated (shared widget/host parity pending where applicable) `screenshooter_actions_dialog_new` (line 1115)
-- [ ] `screenshooter_save_screenshot` (line 1355)
-- [ ] `screenshooter_save_screenshot_to` (line 1425)
+- [x] translated `screenshooter_save_screenshot` (line 1355): GtkFileChooserDialog save mode in vgtk
+- [x] translated `screenshooter_save_screenshot_to` (line 1425)
 - [x] translated (shared widget/host parity pending where applicable) `screenshooter_preference_dialog_new` (line 1449)
 - [x] translated (shared widget/host parity pending where applicable) `screenshooter_preference_dialog_run` (line 1624)
 
@@ -146,7 +146,7 @@ Every C definition in application/library scope, in source order. X11/Wayland-on
 - [x] translated `screenshooter_f1_key` (line 500)
 - [x] translated `screenshooter_show_file_in_folder` (line 517)
 - [x] translated shared format support `screenshooter_is_format_supported` (line 551)
-- [ ] `screenshooter_restrict_file_permission` (line 582)
+- [x] translated `screenshooter_restrict_file_permission` (line 582)
 
 ## Reference and capture
 

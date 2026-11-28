@@ -71,6 +71,20 @@ export function createSizeWindow(doc:Document):HTMLDivElement{
 	cbSizeWindowDraw(size);return size;
 }
 export interface RegionGrabHost {grabKeyboard():()=>void;grabPointer?():()=>void}
+// try_grab: gdk_seat_grab up to six times, 100 ms apart, because a global
+// hotkey leaves xfsettingsd's grab in place for a moment. The returned host
+// hands the held grab to the rubber band window.
+export async function tryGrab(host:RegionGrabHost,sleep:(ms:number)=>Promise<void>):Promise<RegionGrabHost|null>{
+	let release:(()=>void)|undefined;
+	for(let attempts=0;;){
+		try{release=host.grabKeyboard();}catch{release=undefined;}
+		if(++attempts>5||release)break;
+		await sleep(100);
+	}
+	if(!release)return null;
+	let held:(()=>void)|undefined=release;
+	return {grabKeyboard(){if(!held)return host.grabKeyboard();const taken=held;held=undefined;return taken;},grabPointer:host.grabPointer?.bind(host)};
+}
 export function getRectangleScreenshotComposited(root:HTMLElement,host:RegionGrabHost,signal?:AbortSignal):Promise<Rectangle|null>{
 	const doc=root.ownerDocument,view=doc.defaultView!;
 	const rb=rubberBandData(),bounds=root.getBoundingClientRect();
