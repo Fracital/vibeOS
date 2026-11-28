@@ -805,3 +805,60 @@ unit tests pass. No live PTY or browser parity claimed by this branch.
   images. Prior provider tests remain unchanged; no new provider
   run or full build requested.
 - Removed previous private build, traces, and all matched captures: 728124 KiB.
+
+## 2026-11-28 default-on flip (unix-commands)
+
+vida's go: "Flip them live" (.handoff/js-ports-default-on.md, "Go
+(2026-11-27)"). Branch claude/unix-commands-release on a7fa4c5d.
+
+- Default on. Every registered userland command that the default URL
+  lacked publishes by default. native-coreutils=0, or native-all=0 with
+  no native-coreutils, publishes none (opt-out). native-coreutils=1 adds
+  the names in publication.ts replacingUserlandNames, today only stty:
+  the JS stty needs vibe.pty.ioctl, which the session lacks, so BusyBox
+  stty keeps /bin/stty on the default URL.
+- Opt-out check, local build: tooling/probe-unix-commands.mjs with
+  ?native-coreutils=0 and ?native-all=0 gives the live 4c941554 found
+  set exactly. Default on adds 49 names (df, free, uptime, nproc, top,
+  realpath, factor, numfmt, tsort, sha224sum, sha384sum, sha512sum,
+  b2sum, cksum, hexdump, cal, who, users, pinky, hostid, lsblk, blkid,
+  fdisk, sfdisk, losetup, mount, umount, lscpu, lsmem, lslocks, dmesg,
+  sysctl, nice, nohup, stdbuf, renice, mkfifo, mknod, shred, script,
+  scriptreplay, logger, uuidgen, runcon, chcon, chroot, unshare,
+  nsenter, setpriv) and changes no path of a name that existed before.
+- free: requires the measured MemTotal, MemFree, MemAvailable and swap
+  rows only. The kernel writes Buffers and Cached as 0 rows and reports
+  them unavailable (no page cache); those and SReclaimable, Shmem,
+  High*, Low* read as 0, as library/meminfo.c's zeroed struct does.
+  free -v fails closed (no CommitLimit or Committed_AS source).
+- uptime: users counted as library/uptime.c count_users without
+  systemd (getutent, no PID check). The guest has no /var/run/utmp, so
+  glibc's getutent yields none: "0 user". Load is the kernel's measured
+  /proc/loadavg.
+- top: memory summary from the measured totals with the page cache rows
+  at 0, as above. %Cpu(s) stays "?": the kernel measures user, system
+  and idle, not nice, iowait, irq, softirq, steal or guest, and top sums
+  all ten. The users field stays "?" (top's guest source has no utmp
+  reader).
+- /usr/bin is created 1000:1000 0755 as just-bash's own
+  initCommonDirectories does; a root-owned /usr/bin made dsh's command
+  stub writes fail and hid 56 dsh commands (history, time, sha1sum, tar
+  and the rest), also under the earlier opt-in. Launchers stay root:root
+  0755 (writing one fails with EACCES).
+- Shell fixes in the same release, independent of the switch: command
+  -v reports any executable on PATH (was: only dsh's own commands, so
+  /bin/btop and /bin/fastfetch were "missing"); ls /bin lists each name
+  once (Dusk listed NAME and /bin/NAME, plus /usr/bin/env); BusyBox vi,
+  tty and reset linked. yes stays unlinked: a dsh pipeline does not
+  close the writer when its reader exits, so yes | head never returns.
+
+Not equivalent yet, kept opt-in or unregistered: stty (vibe.pty.ioctl),
+watch (foreground PTY), install (copy.c, ownership), truncate (sparse
+files, ftruncate), mktemp (atomic exclusive create with mode),
+xdg-user-dirs-update (atomic 0600 create), free -v (commit counters).
+
+Cannot work in a browser, not faked: sudo and su (one guest user, no
+setuid or authentication), chown and chgrp to another user (no second
+uid), gcc and make (no native toolchain in the guest), tmux (needs a
+PTY multiplexer the session does not offer), ping and traceroute (no ICMP
+or raw sockets from a page; the Wisp relay carries TCP and UDP only).
