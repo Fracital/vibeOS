@@ -1,7 +1,11 @@
 // xfce4-panel e801d6e2, plugins/clock/clock-fuzzy.c.
 // Copyright (c) 2007-2010 Nick Schermer <nick@xfce.org>.
-// GPL-2.0-or-later. Worker text calculation; GTK property/lifecycle binding
-// and timeout setup remain pending. Translation callback replaces gettext.
+// GPL-2.0-or-later. XfceClockFuzzy properties, timeout and text in the
+// worker; the view shows the text in a GtkLabel. The translate callback
+// stands in for gettext with the clock's msgctxt values.
+import { ClockWidget, type ClockOrientation, type ClockPropertySpec, type ClockValue } from './clock-widget.ts';
+import { CLOCK_INTERVAL_MINUTE, ClockTimeTimeout, type ClockTime } from './clock-time.ts';
+import type { ClockSleepMonitor } from './clock-sleep-monitor.ts';
 
 export enum Fuzziness {
 	FiveMinutes, FifteenMinutes, Day
@@ -52,4 +56,51 @@ export function fuzzyUpdate(
 		return timeFormat;
 	}
 	return translate(daySectors[Math.trunc(hour / 3)]);
+}
+
+const fuzzySpecs: Record<string, ClockPropertySpec> = {
+	fuzziness: { type: 'u', initial: Fuzziness.FiveMinutes, min: Fuzziness.FiveMinutes, max: Fuzziness.Day },
+};
+
+// XfceClockFuzzy (a GtkLabel subclass upstream)
+export class XfceClockFuzzy extends ClockWidget {
+	readonly specs = fuzzySpecs;
+	fuzziness = Fuzziness.FiveMinutes;
+	// gtk_label_set_angle and the label text; gtk_label_set_justify CENTER
+	angle = 0;
+	text = '';
+
+	// xfce_clock_fuzzy_new; xfce_clock_fuzzy_init sets the defaults
+	constructor(time: ClockTime, sleepMonitor: ClockSleepMonitor | undefined, private readonly translate: Translate = text => text) {
+		super(time);
+		this.timeout = new ClockTimeTimeout(CLOCK_INTERVAL_MINUTE, this.time, sleepMonitor, () => this.update());
+	}
+
+	// xfce_clock_fuzzy_set_property
+	protected setPropertyValue(name: string, value: unknown): boolean {
+		switch (name) {
+			case 'orientation': this.angle = value === 'horizontal' ? 0 : 270; this.queueResize(); return true;
+			case 'container-orientation': this.containerOrientation = value as ClockOrientation; return true;
+			case 'fuzziness':
+				if (this.fuzziness !== value) {
+					this.fuzziness = value as Fuzziness;
+					this.update();
+				}
+				return true;
+		}
+		return false;
+	}
+
+	// xfce_clock_fuzzy_get_property
+	get(name: string): ClockValue | undefined {
+		return name === 'fuzziness' ? this.fuzziness : undefined;
+	}
+
+	// xfce_clock_fuzzy_update
+	update(): boolean {
+		const { hour, minute } = this.time.getTime();
+		this.text = fuzzyUpdate(hour, minute, this.fuzziness ?? Fuzziness.FiveMinutes, this.translate ?? (text => text));
+		this.queueResize();
+		return true;
+	}
 }

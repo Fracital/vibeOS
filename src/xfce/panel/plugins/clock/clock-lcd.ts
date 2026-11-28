@@ -1,7 +1,12 @@
 // xfce4-panel e801d6e2, plugins/clock/clock-lcd.c.
 // Copyright (C) 2007-2010 Nick Schermer <nick@xfce.org>.
-// GPL-2.0-or-later. Original segment polygons and clear stroke paths.
+// GPL-2.0-or-later. XfceClockLcd properties, timeout and sizing in the
+// worker; the original segment polygons, clear stroke paths and digit
+// sequence for the view's SVG painter.
 import type { ClockFields } from './clock-binary.ts';
+import { ClockWidget, type ClockOrientation, type ClockPropertySpec, type ClockValue } from './clock-widget.ts';
+import { CLOCK_INTERVAL_MINUTE, CLOCK_INTERVAL_SECOND, ClockTimeTimeout, type ClockTime } from './clock-time.ts';
+import type { ClockSleepMonitor } from './clock-sleep-monitor.ts';
 export const segmentPoints=[
 	[[0,0],[.5,0],[.4,.1],[.1,.1]],
 	[[.4,.1],[.5,0],[.5,.5],[.4,.45]],
@@ -29,4 +34,101 @@ export function lcdGlyphs(time:ClockFields,opts:LcdOptions,width:number,height:n
 	if(opts.seconds){dots();digit(Math.trunc(time.second/10));digit(time.second%10);}
 	if(opts.meridiem)digit(time.hour>=12?11:10);
 	return glyphs;
+}
+
+const MAX_HEIGHT = 24;
+// the GParamSpec defaults; xfce_clock_lcd_init overrides three of them
+const lcdSpecs: Record<string, ClockPropertySpec> = {
+	'show-seconds': { type: 'b', initial: false },
+	'show-military': { type: 'b', initial: false },
+	'show-meridiem': { type: 'b', initial: true },
+	'flash-separators': { type: 'b', initial: false },
+	'show-inactive': { type: 'b', initial: true },
+};
+
+// xfce_clock_lcd_get_preferred_width_for_height
+export function lcdWidthForHeight(seconds: boolean, meridiem: boolean, height: number): number {
+	return Math.ceil(Math.min(height, MAX_HEIGHT) * lcdRatio(seconds, meridiem));
+}
+
+// xfce_clock_lcd_get_preferred_height_for_width
+export function lcdHeightForWidth(seconds: boolean, meridiem: boolean, width: number): number {
+	return Math.min(Math.ceil(width / lcdRatio(seconds, meridiem)), MAX_HEIGHT);
+}
+
+// XfceClockLcd (a GtkImage subclass upstream)
+export class XfceClockLcd extends ClockWidget {
+	readonly specs = lcdSpecs;
+	showSeconds = false;
+	showMeridiem = false;
+	// 24-hour clock
+	showMilitary = true;
+	flashSeparators = false;
+	showInactive = false;
+
+	// xfce_clock_lcd_new; xfce_clock_lcd_init sets the field defaults
+	constructor(time: ClockTime, sleepMonitor: ClockSleepMonitor | undefined) {
+		super(time);
+		this.containerOrientation = 'horizontal';
+		this.timeout = new ClockTimeTimeout(CLOCK_INTERVAL_MINUTE, this.time, sleepMonitor, () => this.update());
+	}
+
+	// xfce_clock_lcd_set_property
+	protected setPropertyValue(name: string, value: unknown): boolean {
+		let known = true;
+		switch (name) {
+			case 'orientation': break;
+			case 'container-orientation': this.containerOrientation = value as ClockOrientation; break;
+			case 'show-seconds': this.showSeconds = value as boolean; break;
+			case 'show-military': this.showMilitary = value as boolean; break;
+			case 'show-meridiem': this.showMeridiem = value as boolean; break;
+			case 'flash-separators': this.flashSeparators = value as boolean; break;
+			case 'show-inactive': this.showInactive = value as boolean; break;
+			default: known = false;
+		}
+
+		// reschedule the timeout and resize
+		const seconds = this.showSeconds || this.flashSeparators;
+		this.timeout.setInterval(seconds ? CLOCK_INTERVAL_SECOND : CLOCK_INTERVAL_MINUTE);
+		this.queueResize();
+		return known;
+	}
+
+	// xfce_clock_lcd_get_property
+	get(name: string): ClockValue | undefined {
+		switch (name) {
+			case 'show-seconds': return this.showSeconds;
+			case 'show-military': return this.showMilitary;
+			case 'show-meridiem': return this.showMeridiem;
+			case 'flash-separators': return this.flashSeparators;
+			case 'show-inactive': return this.showInactive;
+		}
+		return undefined;
+	}
+
+	// xfce_clock_lcd_get_ratio
+	getRatio(): number {
+		return lcdRatio(this.showSeconds, this.showMeridiem);
+	}
+
+	getPreferredWidthForHeight(height: number): { minimum: number; natural: number } {
+		const width = lcdWidthForHeight(this.showSeconds, this.showMeridiem, height);
+		return { minimum: width, natural: width };
+	}
+
+	getPreferredHeightForWidth(width: number): { minimum: number; natural: number } {
+		const height = lcdHeightForWidth(this.showSeconds, this.showMeridiem, width);
+		return { minimum: height, natural: height };
+	}
+
+	// xfce_clock_lcd_get_request_mode
+	getRequestMode(): 'width-for-height' | 'height-for-width' {
+		return this.containerOrientation === 'horizontal' ? 'width-for-height' : 'height-for-width';
+	}
+
+	// xfce_clock_lcd_update: update if the widget is visible
+	update(): boolean {
+		if (this.visible) this.queueDraw();
+		return true;
+	}
 }
