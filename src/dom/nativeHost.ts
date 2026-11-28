@@ -888,6 +888,14 @@ export const installNativeCommands = (kernel: VibeKernel): Promise<void> => {
 				const result=await session.readProc(op,procPath(m),pid);
 				return ArrayBuffer.isView(result)?Array.from(result as Uint8Array):result;
 			});
+			// the shared-mime-info database lives in the session's root file
+			// system only; the JS gio (src/userland/xdg-utils) reads it here
+			funcs['vibe.sysdata.read']=(m,send)=>reply(send,async()=>{
+				const path=String(m['path']);
+				if(!/^\/usr\/share\/mime\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(path))throw Error('EINVAL: system data path');
+				const session=await startNativeSession();
+				return await session.fs('read',path);
+			});
 			funcs['vibe.proc.kill']=(m,send)=>reply(send,async()=>{
 				const session=await startNativeSession();
 				const target=Number(m['pid']),sig=Number(m['signal']);
