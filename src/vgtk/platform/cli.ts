@@ -1,6 +1,7 @@
 // Native CLI invocations are owned by the guest kernel, not GUI service handles.
 import type { PlatformServices } from './index';
 import type { NativeCloseGeometry, NativeViewOptions } from './nativePorts';
+import type { Bus } from './types';
 import type { CloneValue, ProgramMessage } from '../shell';
 export interface NativeCliInvocation {
 	readonly pid:number;
@@ -33,12 +34,26 @@ export interface NativeCliViewHost {
 	open(options:NativeViewOptions,receive:(message:ProgramMessage)=>void|Promise<void>,onClose:(geometry?:NativeCloseGeometry)=>void|Promise<void>):Promise<void>;
 	send(type:string,payload?:CloneValue):void;
 	close():Promise<void>;
+	// A GtkApplication process maps any number of toplevels for its own
+	// PID. Each closes on its own; the invocation's end closes the rest.
+	openWindow?(options:NativeViewOptions,receive:(message:ProgramMessage)=>void|Promise<void>,onClose:(geometry?:NativeCloseGeometry)=>void|Promise<void>):Promise<NativeCliWindow>;
+}
+export interface NativeCliWindow {
+	readonly id:string;
+	send(type:string,payload?:CloneValue):void;
+	setTitle(title:string):Promise<void>;
+	close():Promise<void>;
+}
+// Per-invocation resources a process gets from the kernel host: its own
+// session bus connection, as a GLib process opens one per g_bus_get.
+export interface NativeCliProcess {
+	connectBus():Promise<Bus&{dispose():void}>;
 }
 export interface NativeCliDescriptor {
 	readonly names:readonly string[];
 	// Synchronous, pure predicate evaluated before kernel allocation.
 	matches?(argv:readonly string[]):boolean;
-	run(io:NativeCliInvocation,services:PlatformServices,view?:NativeCliViewHost):Promise<NativeCliResult>;
+	run(io:NativeCliInvocation,services:PlatformServices,view?:NativeCliViewHost,process?:NativeCliProcess):Promise<NativeCliResult>;
 }
 export function validateCliResult(result:NativeCliResult):NativeCliResult{
 	if('code' in result&&!('signal' in result)&&Number.isInteger(result.code)&&result.code>=0&&result.code<=255)return {code:result.code};

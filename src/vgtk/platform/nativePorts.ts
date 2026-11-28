@@ -7,7 +7,8 @@ import {encodeScaledRootPng} from '../theme/pixbufPng';
 import type {RootScreenshot} from './rootWindow';
 import type {LogoutGrabTarget,NativeWindowHints} from './logoutHost';
 import {nativePortSelected,nativePortExplicit} from './nativeDefaults';
-import {validateCliResult,type NativeCliDescriptor,type NativeCliInvocation,type NativeCliResult,type NativeCliViewHost} from './cli';
+import {validateCliResult,type NativeCliDescriptor,type NativeCliInvocation,type NativeCliResult,type NativeCliViewHost,type NativeCliWindow,type NativeCliProcess} from './cli';
+import {NativeBus} from './bus';
 
 export const nativePortIds = ['panel', 'xfdesktop', 'notifyd', 'taskmanager', 'appfinder', 'xfconfd', 'session', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'xfconf-query', 'notifyd-config', 'thunar', 'terminal', 'mousepad', 'fastfetch', 'busybox', 'screenshooter'] as const;
 export type NativePortId = typeof nativePortIds[number];
@@ -397,8 +398,21 @@ export class NativePortRuntime {
 		const env=Object.freeze({...io.env});
 		const scope=this.adapter.scopeProcessServices?.(io.pid,this.services,env);
 		const services={...(scope?.services??this.services),env};
+		// each connection the process opens closes with the invocation
+		const buses=new Set<NativeBus>();
+		const processHost:NativeCliProcess={
+			connectBus:async()=>{
+				if(this.disposed||io.signal.aborted)throw Error('Native CLI invocation has ended');
+				const bus=new NativeBus(await this.adapter.connectDBus(),message=>this.adapter.readDBusBody(message));
+				buses.add(bus);
+				try{await bus.initialize();}catch(error){buses.delete(bus);bus.dispose();throw error;}
+				const dispose=bus.dispose.bind(bus);
+				return Object.assign(bus,{dispose:()=>{if(buses.delete(bus))dispose();}});
+			},
+		};
+		const closeBuses=()=>{for(const bus of [...buses])bus.dispose();};
 		if(!port.view||!this.adapter.cliDisplayAvailable){
-			try{return validateCliResult(await port.cli.run(io,services));}finally{scope?.dispose();}
+			try{return validateCliResult(await port.cli.run(io,services,undefined,processHost));}finally{closeBuses();scope?.dispose();}
 		}
 		// A view is one-shot for this invocation. Register before opening so
 		// even a synchronous first message can reach the command.
@@ -408,13 +422,49 @@ export class NativePortRuntime {
 		let stopped=false,userClosing=false;
 		let messages=Promise.resolve();
 		let interrupt!:(reason:unknown)=>void;
+		let nextWindow=1;
+		const windows=new Map<string,{close():Promise<void>}>();
 		const close=():Promise<void>=>{
 			if(closing)return closing;
 			stopped=true;receive=undefined;onClose=undefined;
 			closing=(async()=>{
+				await Promise.allSettled([...windows.values()].map(window=>window.close()));
 				if(opening){try{await opening;}catch{/* adapter may have partially opened */}await this.adapter.closeView(instanceId);}
 			})();
 			return closing;
+		};
+		// one toplevel of a multi-window process, routed by its own view id
+		const openWindow=async(options:NativeViewOptions,handler:(message:ProgramMessage)=>void|Promise<void>,closed:(geometry?:NativeCloseGeometry)=>void|Promise<void>):Promise<NativeCliWindow>=>{
+			if(stopped||this.disposed||io.signal.aborted)throw Error('Native CLI view is stopped');
+			const id=instanceId+':'+nextWindow++;
+			let live=true,windowClosing=false,queue=Promise.resolve(),shut:Promise<void>|undefined;
+			const shutdown=()=>{
+				if(shut)return shut;
+				live=false;
+				shut=(async()=>{try{await opened.catch(()=>{});await this.adapter.closeView(id);}finally{windows.delete(id);if(this.cliViews.get(id)===view)this.cliViews.delete(id);}})();
+				return shut;
+			};
+			const view:CliView={
+				receive:message=>{const next=queue.catch(()=>{}).then(async()=>{if(live&&!windowClosing)await handler(message);});queue=next;return next;},
+				async userClose(geometry){
+					if(!live||windowClosing)return;
+					windowClosing=true;
+					// GtkWindow::delete-event: the application decides; a
+					// handler that keeps the window re-arms the close request
+					try{await closed(geometry);}finally{windowClosing=false;}
+				},
+				shutdown,
+			};
+			this.cliViews.set(id,view);windows.set(id,{close:shutdown});
+			const opened=Promise.resolve().then(()=>this.adapter.openView(id,{...options,program:io.argv[0],...(options?.ignoreXsettings?{settingsEnvironment:env}:{})},port.id,io.pid));
+			try{await opened;}catch(error){await shutdown();throw error;}
+			if(io.signal.aborted||this.disposed||stopped){await shutdown();throw Error('Native CLI view is stopped');}
+			return {
+				id,
+				send:(type,payload)=>{if(live&&!this.disposed&&!io.signal.aborted)this.adapter.send(id,structuredClone({type,payload}));},
+				setTitle:async title=>{if(!live)throw Error('Native window is closed: '+id);if(!this.adapter.setTitle)throw Error('Native window titles are unavailable');await this.adapter.setTitle(id,title);},
+				close:shutdown,
+			};
 		};
 		const entry:CliView={
 			receive:message=>{
@@ -439,6 +489,7 @@ export class NativePortRuntime {
 			},
 			send:(type,payload)=>{if(opening&&!stopped&&!this.disposed&&!io.signal.aborted)this.adapter.send(instanceId,structuredClone({type,payload}));},
 			close,
+			openWindow,
 		};
 		this.cliViews.set(instanceId,entry);
 		let abort!:()=>void;
@@ -452,14 +503,14 @@ export class NativePortRuntime {
 			const command=Promise.resolve().then(()=>{
 				if(this.disposed)throw Error('Native port runtime is disposed');
 				if(io.signal.aborted)throw io.signal.reason??Error('Native CLI aborted');
-				return port.cli!.run(io,services,view);
+				return port.cli!.run(io,services,view,processHost);
 			});
 			return validateCliResult(await Promise.race([command,aborted]));
 		}finally{
 			io.signal.removeEventListener('abort',abort);
 			try{await close();}finally{
 				if(this.cliViews.get(instanceId)===entry)this.cliViews.delete(instanceId);
-				scope?.dispose();
+				closeBuses();scope?.dispose();
 			}
 		}
 	}

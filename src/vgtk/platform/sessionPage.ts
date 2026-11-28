@@ -138,6 +138,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			mountDesktop:(id,element,monitor)=>mount('desktop',id,element,monitor),
 			mountPopup:(id,element,monitor)=>{applyThemeScope(element,view.themeScope);return display.mountPopup(id,element,monitor);}};
 	}
+	function cliViewOf(id:string,pid:number):boolean{return id==='cli:'+pid||new RegExp('^cli:'+pid+':[1-9][0-9]*$').test(id);}
 	function disposeView(id:string):void{
 		logoutGrabs.release(id);
 		const view=views.get(id);if(!view)return;views.delete(id);
@@ -322,7 +323,8 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	rpc.handle('view.open',async(id:string,options:NativeViewOpenOptions={},portId:NativePortId,themeScope=defaultThemeScope,cliPid?:number)=>{
 		if(dead)throw Error('Native shell is closed');
 		if(cliPid!==undefined){
-			if(id!=='cli:'+cliPid||cliPids.get(cliPid)!==portId)throw Error('Unknown native CLI view PID');
+			// a GApplication process owns several toplevels: cli:<pid>:<n>
+			if(!cliViewOf(id,cliPid)||cliPids.get(cliPid)!==portId)throw Error('Unknown native CLI view PID');
 		}else if(id.startsWith('cli:'))throw Error('Native CLI view requires a kernel PID');
 		const existing=views.get(id);
 		if(existing){existing.window?.focus();return existing.window?.element.dataset.windowId;}
@@ -447,7 +449,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	const captures=serveGuestCapture(rpc,()=>bridge?.spawnCapture.bind(bridge),livePid);
 	cleanups.push(()=>captures.dispose());
 	cleanups.push(()=>{void ptys.dispose().catch(console.error);});
-	rpc.on('cli.finished',(pid:number)=>{if(cliPids.delete(pid)){captures.release(pid);void ptys.release(pid).catch(console.error);disposeView('cli:'+pid);}});
+	rpc.on('cli.finished',(pid:number)=>{if(cliPids.delete(pid)){captures.release(pid);void ptys.release(pid).catch(console.error);for(const id of [...views.keys()])if(cliViewOf(id,pid))disposeView(id);}});
 	rpc.on('cli.error',(pid:number,message:string)=>console.error('Native CLI '+pid+': '+message));
 	cleanups.push(()=>cliPids.clear());
 	type ProcessKernel={
