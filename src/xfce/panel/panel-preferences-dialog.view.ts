@@ -1,221 +1,777 @@
-// xfce4-panel e801d6e2, panel/panel-preferences-dialog.c and
-// common/resources/panel-preferences-dialog.glade.
+// xfce4-panel e801d6e2, common/resources/panel-preferences-dialog.glade and
+// the view side of panel/panel-preferences-dialog.c.
 // Copyright (C) 2008-2010 Nick Schermer <nick@xfce.org>; GPL-2.0-or-later.
-import {GtkDialog,GtkBox,GtkButton,GtkCheckButton,GtkComboBoxText,GtkFrame,GtkLabel,GtkNotebook,GtkScale,GtkSpinButton,GtkSwitch,GtkListStore,GtkTreeView,GtkTreeViewColumn,GtkFileChooserButton,type GtkWidget,type MonitorInfo} from '../../vgtk/index.ts';
-import type {ConfiguredPanel,ConfiguredPlugin,PanelConfiguration,PanelConfigValue} from './panel-application.ts';
-import {panelProperties,type PanelPropertyKey} from './panel-preferences-properties.ts';
-import {bindingsUpdate,lengthTransformTo,lengthTransformFrom} from './panel-preferences-dialog.ts';
-import {pluginTitles} from './plugin-properties.view.ts';
-import {implementedPluginNames} from './panel-module.ts';
+//
+// PreferencesGlade builds the glade object tree with vgtk widgets and hands
+// it to PanelPreferencesDialog as its PreferencesBuilder. ItemListWidget
+// renders libxfce4ui's XfceItemListView. PanelDialogsHost owns the
+// PanelWindow proxies, the PanelApplication calls of both dialogs and the
+// messages to the worker; panel.view.ts creates one host.
+import {
+	GObject, GtkDialog, GtkBox, GtkButton, GtkCheckButton, GtkComboBoxText, GtkGrid, GtkLabel, GtkNotebook, GtkScale,
+	GtkSpinButton, GtkSwitch, GtkListStore, GtkTreeView, GtkTreeViewColumn, GtkFileChooserButton, GtkFileChooserDialog,
+	GtkColorButton, GtkRevealer, GtkInfoBar, GtkImage, GtkSeparator, GtkScrolledWindow, GtkMenu, GtkMenuItem, GtkAdjustment,
+	GtkMessageDialog, GtkEntry, type GdkRGBA, type GtkWidget, type MonitorInfo,
+} from '../../vgtk/index.ts';
+import type { ConfiguredPanel, PanelConfiguration, PanelConfigValue } from './panel-application.ts';
+import {
+	PanelPreferencesDialog, XfceItemListView, panelPreferencesDialogShow, panelPreferencesDialogShowFromId,
+	panelPreferencesDialogSingleton, panelPreferencesDialogVisible, XFCE_ITEM_LIST_MODEL_COLUMN_ICON,
+	XFCE_ITEM_LIST_MODEL_COLUMN_NAME, XFCE_ITEM_LIST_MODEL_COLUMN_TOOLTIP, RESPONSE_CLOSE, RESPONSE_HELP,
+	type ItemListAction, type ItemListSelection, type PreferencesApplication, type PreferencesBuilder,
+	type PreferencesIcon, type PreferencesItem, type PreferencesWindow, type PrefsDialogWindow, type PrefsObject,
+} from './panel-preferences-dialog.ts';
+import {
+	DesktopItemDialogFactory, panelItemDialogShow, panelItemDialogSingleton, panelItemDialogVisible,
+	type ItemDialogApplication, type PanelDialogData,
+} from './panel-item-dialog.ts';
+import { PanelItemDialogView } from './panel-item-dialog.view.ts';
+import { panelTicTacToeShow } from './panel-tic-tac-toe.view.ts';
+import { pluginTitles } from './plugin-properties.view.ts';
 
-export interface PreferencesCallbacks {
-	change(id:number,key:string,value:PanelConfigValue):void;
-	action(action:string,id:number,value?:PanelConfigValue):void;
-	properties(plugin:ConfiguredPlugin):void;
-	confirm(title:string,description:string,action:()=>void):void;
-	addItems(id:number):void;
-	chooseBackground(id:number,initial:string):void;
+// GtkComboBox with a GtkListStore model, the active iter as a row index.
+// The cell renderer shows `textColumn` of each row.
+class ComboStore extends GObject {
+	private rows: unknown[][] = [];
+	constructor(readonly combo: StoreCombo, private readonly textColumn: number) {
+		super();
+		combo.store = this;
+	}
+	clear(): void {
+		this.rows = [];
+		this.combo.removeAll();
+	}
+	insertWithValues(position: number, values: unknown[]): number {
+		if (position < 0 || position > this.rows.length) position = this.rows.length;
+		this.rows.splice(position, 0, values);
+		if (position === this.rows.length - 1) {
+			this.combo.append(String(position), String(values[this.textColumn] ?? ''));
+		} else {
+			const active = this.combo.getActive();
+			this.combo.removeAll();
+			this.rows.forEach((row, i) => this.combo.append(String(i), String(row[this.textColumn] ?? '')));
+			this.combo.setActive(active >= position ? active + 1 : active);
+		}
+		return position;
+	}
+	get(index: number, column: number): unknown { return this.rows[index]?.[column]; }
+	getNRows(): number { return this.rows.length; }
 }
-export class PanelPreferencesView extends GtkDialog {
-	private config:PanelConfiguration;
-	private monitors:MonitorInfo[];
-	private selectedId:number;
-	private updating=false;
-	private readonly selector:GtkComboBoxText;
-	private readonly book:GtkNotebook;
-	private readonly removeButton:GtkButton;
-	private readonly propertiesControls=new Map<PanelPropertyKey,{get():PanelConfigValue;set(value:PanelConfigValue):void}>();
-	private readonly store=new GtkListStore(['string','int']);
-	private readonly list=new GtkTreeView({model:this.store,'headers-visible':false,'selection-mode':'multiple',visible:true});
-	private readonly output:GtkComboBoxText;
-	private readonly outputRow:GtkBox;
-	private readonly span:GtkCheckButton;
-	private readonly struts:GtkCheckButton;
-	private readonly below:GtkCheckButton;
-	private readonly length:GtkScale;
-	private readonly backgroundFile:GtkFileChooserButton;
-	private readonly backgroundFileRow:GtkBox;
-	private readonly iconSize:GtkSpinButton;
-	private readonly iconSizeRow:GtkBox;
-	private readonly iconAuto:GtkSwitch;
-	private readonly itemButtons:GtkButton[]=[];
-	private readonly itemProps:GtkButton;
-	private readonly itemRemove:GtkButton;
-	private readonly itemUp:GtkButton;
-	private readonly itemDown:GtkButton;
-	constructor(config:PanelConfiguration,monitors:MonitorInfo[],id:number,private readonly callbacks:PreferencesCallbacks){
-		super({title:'Panel Preferences','default-width':440,'default-height':490,visible:true});
-		this.config=config;this.monitors=monitors;this.selectedId=id;
-		const area=this.getContentArea();area.setProperty('spacing',6);
-		area.element.style.padding='6px';
-		const header=new GtkBox({orientation:'horizontal',spacing:6,visible:true});
-		this.selector=new GtkComboBoxText({visible:true});
-		header.packStart(this.selector,true,true);
-		const add=new GtkButton({label:'+',visible:true,'tooltip-text':'Add a new panel'});
-		add.connect('clicked',()=>callbacks.action('add-panel',this.selectedId));
-		header.packStart(add,false,false);
-		this.removeButton=new GtkButton({label:'-',visible:true,'tooltip-text':'Remove the currently selected panel'});
-		this.removeButton.connect('clicked',()=>callbacks.confirm('Are you sure you want to remove panel '+this.selectedId+'?','The panel and plugin configurations will be permanently removed',()=>callbacks.action('remove-panel',this.selectedId)));
-		header.packStart(this.removeButton,false,false);
-		const profiles=new GtkButton({label:'Backup and restore',visible:true});
-		profiles.connect('clicked',()=>callbacks.action('profiles',this.selectedId));header.packEnd(profiles,false,false);
-		area.packStart(header,false,true);
-		this.book=new GtkNotebook({visible:true});area.packStart(this.book,true,true);
-		const display=new GtkBox({orientation:'vertical',spacing:6,visible:true});this.book.appendPage(display,'Display');
-		const general=this.frame(display,'General');
-		this.combo(general,'Mode:','mode',['Horizontal','Vertical','Deskbar']);
-		this.output=new GtkComboBoxText({visible:true});
-		this.outputRow=this.row(general,'Output:',this.output);
-		this.output.connect('changed',()=>{const value=this.output.getProperty<string>('active-id');if(value)this.change('output-name',value);});
-		this.span=this.check(general,'Span monitors','span-monitors');
-		this.check(general,'Lock panel','position-locked');
-		this.combo(general,'Automatically hide the panel:','autohide-behavior',['Never','Intelligently','Always']);
-		this.struts=this.check(general,'Reserve space on screen edges for the panel','enable-struts');
-		this.below=this.check(general,'Keep panel below windows','keep-below');
-		const measurements=this.frame(display,'Measurements');
-		this.spin(measurements,'Row size (pixels):','size',16,128);
-		this.spin(measurements,'Number of rows:','nrows',1,6);
-		this.length=new GtkScale({visible:true,min:1,max:1,step:1});this.row(measurements,'Length (pixels):',this.length);
-		this.length.connect('value-changed',()=>this.change('length',lengthTransformFrom(this.length.getValue(),this.length.getProperty<number>('max'))));
-		this.spin(measurements,'Border width (pixels):','border-width',0,128);
-		this.check(measurements,'Automatically increase the length','length-adjust');
-		const appearance=new GtkBox({orientation:'vertical',spacing:6,visible:true});this.book.appendPage(appearance,'Appearance');
-		const dark=this.frame(appearance,'General');
-		this.toggle(dark,'Dark mode','dark-mode');
-		const background=this.frame(appearance,'Background');
-		this.combo(background,'Style:','background-style',['None (use system style)','Solid color','Background image']);
-		// GtkColorButton is not yet available in vgtk.
-		this.backgroundFile=new GtkFileChooserButton({visible:true,title:'Select A Background Image'});
-		this.backgroundFileRow=this.row(background,'File:',this.backgroundFile);
-		this.backgroundFile.connect('choose-file',()=>callbacks.chooseBackground(this.selectedId,this.backgroundFile.getFilename()??'/'));
-		const icons=this.frame(appearance,'Icons');
-		this.iconAuto=new GtkSwitch({visible:true});this.row(icons,'Adjust size automatically',this.iconAuto);
-		this.iconSize=new GtkSpinButton({lower:0,upper:100,step:1,visible:true,numeric:true});
-		this.iconSizeRow=this.row(icons,'Fixed icon size (pixels):',this.iconSize);
-		this.iconSize.connect('value-changed',()=>this.change('icon-size',this.iconSize.getValueAsInt()));
-		this.iconAuto.connect('state-set',(_,state)=>{this.change('icon-size',state?0:Math.max(16,this.iconSize.getValueAsInt()));return false;});
-		const opacity=this.frame(appearance,'Opacity');
-		this.scale(opacity,'Enter:','enter-opacity',0,100);this.scale(opacity,'Leave:','leave-opacity',0,100);
-		const items=new GtkBox({orientation:'vertical',spacing:6,visible:true});this.book.appendPage(items,'Items');
-		this.list.appendColumn(new GtkTreeViewColumn({title:'Items',textColumn:0,expand:true}));
-		items.packStart(this.list,true,true);
-		const toolbar=new GtkBox({orientation:'horizontal',spacing:6,visible:true});items.packEnd(toolbar,false,true);
-		const button=(label:string,tip:string,action:()=>void)=>{
-			const b=new GtkButton({label,visible:true,'tooltip-text':tip});b.connect('clicked',action);toolbar.packStart(b,false,false);return b;
+
+class StoreCombo extends GtkComboBoxText {
+	store?: ComboStore;
+	getActive(): number { return this.getProperty<number>('active'); }
+	setActive(index: number): void { this.setProperty('active', index); }
+}
+
+// gtk_switch_set_state also sets active, which emits state-set
+class StateSwitch extends GtkSwitch {
+	getState(): boolean { return this.getProperty<boolean>('state'); }
+	setState(state: boolean): void {
+		if (this.getState() === state) return;
+		this.setProperty('state', state);
+		this.setActive(state);
+	}
+}
+
+// gtk_color_button_set_rgba ignores NULL (g_return_if_fail), which is what
+// an unset background-rgba binds
+class RgbaButton extends GtkColorButton {
+	override setProperty(name: string, value: unknown): void {
+		if (name === 'rgba' && value == null) return;
+		super.setProperty(name, value);
+	}
+}
+
+// GtkFileChooser set_uri on the file chooser button
+class UriChooserButton extends GtkFileChooserButton {
+	setUri(uri: string): void {
+		let path = '';
+		if (uri.startsWith('file://')) {
+			try { path = decodeURIComponent(uri.slice(7)); } catch { path = ''; }
+		} else if (uri.startsWith('/')) {
+			path = uri;
+		}
+		this.setProperty('filename', path);
+	}
+}
+
+// the view of the item list, translated from xfce-item-list-view.c init
+// and recreate_buttons; actions come from XfceItemListView
+export class ItemListWidget extends GtkBox implements ItemListSelection {
+	readonly view: XfceItemListView;
+	readonly treeView: GtkTreeView;
+	private readonly rows = new GtkListStore(['string', 'string', 'string']);
+	private readonly vbox: GtkBox;
+	private buttonsVbox?: GtkBox;
+	private buttonsHbox?: GtkBox;
+	private buttons: { action: ItemListAction; button: GtkButton }[] = [];
+	private readonly iconUrl: (icon: PreferencesIcon) => string;
+	constructor(iconUrl: (icon: PreferencesIcon) => string, private readonly themeScope?: string) {
+		super({ orientation: 'horizontal', spacing: 6, visible: true });
+		this.iconUrl = iconUrl;
+		this.vbox = new GtkBox({ orientation: 'vertical', spacing: 0, visible: true });
+		this.packStart(this.vbox, true, true);
+		const scrwin = new GtkScrolledWindow({ 'hscrollbar-policy': 'automatic', 'vscrollbar-policy': 'automatic', 'shadow-type': 'in', hexpand: true, vexpand: true, visible: true });
+		this.vbox.packStart(scrwin, true, true);
+		this.treeView = new GtkTreeView({ model: this.rows, 'headers-visible': false, 'selection-mode': 'multiple', visible: true });
+		// XFCE_ITEM_LIST_VIEW_COLUMN_ICON with "stock-size" GTK_ICON_SIZE_LARGE_TOOLBAR (24px)
+		this.treeView.appendColumn(new GtkTreeViewColumn({ title: '', textColumn: -1, iconColumn: 0, iconSize: 24 }));
+		this.treeView.appendColumn(new GtkTreeViewColumn({ title: 'Name', textColumn: -1, markupColumn: 1, expand: true, ellipsize: 'end' }));
+		scrwin.add(this.treeView);
+		this.view = new XfceItemListView(this);
+		this.treeView.connect('selection-changed', () => this.view.selectionChanged());
+		this.treeView.connect('row-activated', () => this.view.rowActivate());
+		this.treeView.element.addEventListener('keyup', event => this.view.keyReleased(event.key));
+		this.treeView.element.addEventListener('contextmenu', event => this.popupContextMenu(event));
+		this.view.connect('menu-changed', () => this.recreateButtons());
+		this.view.connect('actions-changed', () => this.syncActions());
+		this.view.connect('model-changed', () => this.syncRows());
+	}
+	// GtkTreeView over the XfceItemListStore: icon, markup and tooltip
+	private syncRows(): void {
+		const model = this.view.getModel();
+		const selected = this.getSelectedRows();
+		this.rows.clear();
+		for (let i = 0; i < (model?.getNItems() ?? 0); i++) {
+			const icon = model!.getItemValue(i, XFCE_ITEM_LIST_MODEL_COLUMN_ICON) as PreferencesIcon | null;
+			this.rows.append([icon ? this.iconUrl(icon) : '', String(model!.getItemValue(i, XFCE_ITEM_LIST_MODEL_COLUMN_NAME) ?? ''),
+				String(model!.getItemValue(i, XFCE_ITEM_LIST_MODEL_COLUMN_TOOLTIP) ?? '')]);
+		}
+		for (const index of selected) if (index < this.rows.getRows().length) this.treeView.selectPath([index]);
+	}
+	refreshIcons(): void { this.syncRows(); }
+	getSelectedRows(): number[] { return this.treeView.getSelectedPaths().map(path => path[0]); }
+	selectIndex(index: number): void { this.treeView.selectPath([index]); }
+	unselectAll(): void { this.treeView.unselectAll(); }
+	setCursor(index: number): void { this.treeView.setCursor([index]); }
+	scrollToCell(index: number, useAlign: boolean): void { this.treeView.scrollToCell([index], undefined, useAlign, 0, 0); }
+	// xfce_item_list_view_add_button
+	private addButton(action: ItemListAction): void {
+		let button: GtkButton;
+		if (action.movement) {
+			if (!this.buttonsVbox) {
+				this.buttonsVbox = new GtkBox({ orientation: 'vertical', spacing: 0, visible: true, vexpand: false });
+				this.buttonsVbox.addCssClass('linked');
+				this.packStart(this.buttonsVbox, false, false);
+			}
+			button = new GtkButton({ visible: true });
+			this.buttonsVbox.packStart(button, false, false);
+		} else {
+			if (!this.buttonsHbox) {
+				this.buttonsHbox = new GtkBox({ orientation: 'horizontal', spacing: 0, visible: true });
+				this.buttonsHbox.addCssClass('inline-toolbar');
+				this.vbox.packStart(this.buttonsHbox, false, false);
+			}
+			// label-visibility defaults to FALSE: icon-only buttons
+			button = new GtkButton({ visible: true });
+			this.buttonsHbox.packStart(button, false, false);
+		}
+		if (action.tooltip) button.setProperty('tooltip-text', action.tooltip);
+		if (action.iconName) {
+			button.setProperty('image', new GtkImage({ 'icon-name': action.iconName, 'pixel-size': 16, visible: true }));
+			button.setProperty('always-show-image', true);
+		}
+		button.connect('clicked', () => { if (action.enabled) action.activate(); });
+		this.buttons.push({ action, button });
+	}
+	// xfce_item_list_view_recreate_buttons
+	private recreateButtons(): void {
+		this.buttonsVbox?.destroy();
+		this.buttonsHbox?.destroy();
+		this.buttonsVbox = this.buttonsHbox = undefined;
+		this.buttons = [];
+		for (const action of this.view.menu) this.addButton(action);
+		this.syncActions();
+	}
+	private syncActions(): void {
+		for (const { action, button } of this.buttons) button.setSensitive(action.enabled);
+	}
+	// xfce_item_list_view_tree_button_pressed with GDK_BUTTON_SECONDARY
+	private popupContextMenu(event: MouseEvent): void {
+		event.preventDefault();
+		const items = this.view.contextMenu();
+		if (!items.length) return;
+		const menu = new GtkMenu(this.themeScope ? { 'theme-scope': this.themeScope } : {});
+		for (const action of items) {
+			const item = new GtkMenuItem({ label: action.label.replace('_', ''), visible: true, sensitive: action.enabled });
+			item.connect('activate', () => action.activate());
+			menu.append(item);
+		}
+		menu.connect('deactivate', () => queueMicrotask(() => menu.destroy()));
+		menu.popupAtPointer(event);
+	}
+}
+
+// a bold section header of the glade grids
+function header(text: string): GtkLabel {
+	return new GtkLabel({ label: '<b>' + text + '</b>', 'use-markup': true, xalign: 0, visible: true });
+}
+
+function label(text: string): GtkLabel {
+	return new GtkLabel({ label: text.replace('_', ''), xalign: 0, hexpand: true, visible: true });
+}
+
+// The objects of panel-preferences-dialog.glade by id
+export class PreferencesGlade implements PreferencesBuilder {
+	private readonly objects = new Map<string, PrefsObject>();
+	readonly itemView: XfceItemListView;
+	readonly dialog: GtkDialog & PrefsDialogWindow;
+	readonly items: ItemListWidget;
+	constructor(iconUrl: (icon: PreferencesIcon) => string, themeScope?: string) {
+		const set = <T extends PrefsObject>(id: string, object: T): T => { this.objects.set(id, object); return object; };
+
+		// XfceTitledDialog "dialog"
+		const dialog = set('dialog', new GtkDialog({ title: 'Panel Preferences', 'icon-name': 'org.xfce.panel', visible: true }) as GtkDialog & PrefsDialogWindow);
+		this.dialog = dialog;
+		const close = dialog.addButton('Close', RESPONSE_CLOSE);
+		close.setProperty('image', new GtkImage({ 'icon-name': 'window-close-symbolic', 'pixel-size': 16, visible: true }));
+		const help = dialog.addButton('Help', RESPONSE_HELP);
+		help.setProperty('image', new GtkImage({ 'icon-name': 'help-browser', 'pixel-size': 16, visible: true }));
+		dialog.getActionArea().setChildSecondary(help, true);
+		dialog.setDefaultResponse(RESPONSE_CLOSE);
+
+		// plug-child
+		const plugChild = new GtkBox({ orientation: 'vertical', spacing: 12, 'border-width': 6, visible: true });
+		dialog.getContentArea().setProperty('spacing', 2);
+		dialog.getContentArea().packStart(plugChild, true, true);
+
+		// panel-profiles
+		const profiles = set('panel-profiles', new GtkGrid({ 'row-spacing': 6, 'column-spacing': 12, visible: true }));
+		const hbox7 = new GtkBox({ orientation: 'horizontal', spacing: 6, visible: true });
+		hbox7.packStart(new GtkLabel({ label: 'Profiles:', visible: true }), false, true);
+		profiles.attach(hbox7, 0, 0);
+		profiles.attach(new GtkSeparator({ orientation: 'horizontal', hexpand: true, visible: true }), 0, 1, 2, 1);
+		const panelSwitch = set('panel-switch', new GtkButton({ label: 'Backup and restore', 'tooltip-text': 'Switch between panel presets', visible: true }));
+		panelSwitch.setProperty('image', new GtkImage({ 'icon-name': 'package-x-generic', 'pixel-size': 16, visible: true }));
+		profiles.attach(panelSwitch, 1, 0);
+		plugChild.packStart(profiles, false, true);
+
+		// hbox3: panel-combobox, panel-add, panel-remove
+		const hbox3 = new GtkBox({ orientation: 'horizontal', spacing: 6, visible: true });
+		const panelCombo = set('panel-combobox', new StoreCombo({ hexpand: true, visible: true }));
+		set('panel-store', new ComboStore(panelCombo, 1));
+		hbox3.packStart(panelCombo, true, true);
+		const add = set('panel-add', new GtkButton({ 'tooltip-text': 'Add a new panel', visible: true }));
+		add.setProperty('image', new GtkImage({ 'icon-name': 'list-add', 'pixel-size': 16, visible: true }));
+		hbox3.packStart(add, false, true);
+		const remove = set('panel-remove', new GtkButton({ 'tooltip-text': 'Remove the currently selected panel', sensitive: false, visible: true }));
+		remove.setProperty('image', new GtkImage({ 'icon-name': 'list-remove', 'pixel-size': 16, visible: true }));
+		hbox3.packStart(remove, false, true);
+		plugChild.packStart(hbox3, false, true);
+
+		// notebook
+		const notebook = set('notebook', new GtkNotebook({ sensitive: false, visible: true }));
+		plugChild.packStart(notebook, true, true);
+
+		// Display tab
+		const vbox2 = new GtkBox({ orientation: 'vertical', spacing: 18, 'border-width': 12, visible: true });
+		const general = new GtkGrid({ 'row-spacing': 6, 'column-spacing': 12, visible: true });
+		general.attach(header('General'), 0, 0, 2, 1);
+		const combo = (id: string, values: string[]): StoreCombo => {
+			const widget = set(id, new StoreCombo({ visible: true }));
+			const store = new ComboStore(widget, 0);
+			values.forEach((value, i) => store.insertWithValues(i, [value]));
+			return widget;
 		};
-		button('+','Add new items',()=>callbacks.addItems(this.selectedId));
-		this.itemRemove=button('-','Remove selected items',()=>{
-			const selected=this.selectedItems();if(!selected.length)return;
-			const title=selected.length===1?'Are you sure that you want to remove "'+(pluginTitles[selected[0].name??'']??selected[0].name)+'"?':'Are you sure that you want to remove these '+selected.length+' items?';
-			callbacks.confirm(title,'If you remove the items from the panel, they are permanently lost.',()=>callbacks.action('remove-items',this.selectedId,selected.map(p=>p.id)));
-		});
-		this.itemProps=button('Properties','Edit selected item',()=>{const p=this.selectedItems();if(p.length===1)callbacks.properties(p[0]);});
-		this.itemUp=button('Up','Move item up',()=>this.moveItem(-1));this.itemDown=button('Down','Move item down',()=>this.moveItem(1));
-		this.itemButtons.push(this.itemRemove,this.itemProps,this.itemUp,this.itemDown);
-		this.list.connect('selection-changed',()=>this.updateItemSelection());
-		this.list.connect('row-activated',()=>{const p=this.selectedItems();if(p.length===1)callbacks.properties(p[0]);});
-		this.selector.connect('changed',()=>{
-			if(this.updating)return;
-			const id=Number(this.selector.getProperty<string>('active-id'));
-			if(this.config.panels.some(p=>p.id===id)){this.selectedId=id;this.updateSnapshot(this.config,this.monitors);}
-		});
-		this.addButton('Help',-11);this.addButton('Close',-7);this.setDefaultResponse(-7);
-		this.connect('response',(_,response)=>{if(response===-11)callbacks.action('help',this.selectedId);else this.destroy();});
-		this.updateSnapshot(config,monitors);
+		general.attach(label('M_ode:'), 0, 1);
+		general.attach(combo('mode', ['Horizontal', 'Vertical', 'Deskbar']), 1, 1);
+		general.attach(set('output-label', label('O_utput:')), 0, 2);
+		const output = set('output-name', new StoreCombo({ visible: true }));
+		set('output-store', new ComboStore(output, 1));
+		general.attach(output, 1, 2);
+		const check = (id: string, text: string, row: number): GtkCheckButton => {
+			const widget = set(id, new GtkCheckButton({ label: text.replace('_', ''), 'margin-start': 12, visible: true }));
+			general.attach(widget, 0, row, 2, 1);
+			return widget;
+		};
+		check('span-monitors', 'Span mo_nitors', 3);
+		check('position-locked', '_Lock panel', 4);
+		const autohideBox = new GtkBox({ orientation: 'horizontal', spacing: 12, 'margin-start': 12, visible: true });
+		autohideBox.packStart(new GtkLabel({ label: 'Automatically hide the panel:', xalign: 0, visible: true }), true, true);
+		autohideBox.packStart(combo('autohide-behavior', ['Never', 'Intelligently', 'Always']), false, true);
+		general.attach(autohideBox, 0, 5, 2, 1);
+		check('enable-struts', '_Reserve space on screen edges for the panel', 6);
+		check('keep-below', '_Keep panel below windows', 7);
+		vbox2.packStart(general, false, true);
+
+		const measurements = new GtkGrid({ 'row-spacing': 6, 'column-spacing': 12, visible: true });
+		measurements.attach(header('Measurements'), 0, 0, 2, 1);
+		measurements.attach(label('Row _size (pixels):'), 0, 1);
+		measurements.attach(set('size', new GtkSpinButton({ lower: 16, upper: 128, step: 1, value: 16, numeric: true, halign: 'end', visible: true })), 1, 1);
+		measurements.attach(label('Num_ber of rows:'), 0, 2);
+		measurements.attach(set('nrows', new GtkSpinButton({ lower: 1, upper: 6, step: 1, value: 1, numeric: true, halign: 'end', visible: true })), 1, 2);
+		measurements.attach(label('L_ength (pixels):'), 0, 3);
+		const length = set('length', new GtkAdjustment({ lower: 1, upper: 1, value: 1, 'step-increment': 1, 'page-increment': 100 }));
+		const lengthScale = new GtkScale({ min: 1, max: 1, step: 1, value: 1, digits: 0, 'value-pos': 'right', hexpand: true, visible: true });
+		length.connect('notify::upper', () => lengthScale.setProperty('max', length.getProperty('upper')));
+		length.connect('value-changed', () => lengthScale.setValue(length.getValue()));
+		lengthScale.connect('value-changed', () => length.setValue(lengthScale.getValue()));
+		measurements.attach(lengthScale, 1, 3);
+		measurements.attach(label('Border width (pixels):'), 0, 4);
+		measurements.attach(set('border-width', new GtkSpinButton({ lower: 0, upper: 128, step: 1, value: 0, numeric: true, halign: 'end', visible: true })), 1, 4);
+		const lengthAdjust = set('length-adjust', new GtkCheckButton({ label: 'Automatically increase the length', 'margin-start': 12, visible: true }));
+		measurements.attach(lengthAdjust, 0, 5, 2, 1);
+		vbox2.packStart(measurements, false, true);
+		notebook.appendPage(vbox2, 'Display');
+
+		// Appearance tab
+		const vbox7 = new GtkBox({ orientation: 'vertical', spacing: 18, 'border-width': 12, visible: true });
+		const generalGrid = new GtkGrid({ 'row-spacing': 6, 'column-spacing': 12, visible: true });
+		generalGrid.attach(header('General'), 0, 0, 2, 1);
+		generalGrid.attach(label('Dark mode'), 0, 1);
+		generalGrid.attach(set('dark-mode', new GtkSwitch({ halign: 'end', visible: true })), 1, 1);
+		vbox7.packStart(generalGrid, false, true);
+
+		const background = new GtkGrid({ 'row-spacing': 6, 'column-spacing': 12, visible: true });
+		background.attach(header('Background'), 0, 0, 2, 1);
+		background.attach(label('_Style:'), 0, 1);
+		background.attach(combo('background-style', ['None (use system style)', 'Solid color', 'Background image']), 1, 1);
+		background.attach(set('background-rgba-label', label('C_olor:')), 0, 2);
+		background.attach(set('background-rgba', new RgbaButton({ title: 'Pick a Panel Color', halign: 'end', visible: true })), 1, 2);
+		background.attach(set('background-image-label', label('_File:')), 0, 3);
+		background.attach(set('background-image', new UriChooserButton({ title: 'Select A Background Image', visible: true })), 1, 3);
+		vbox7.packStart(background, false, true);
+
+		const icons = new GtkGrid({ 'row-spacing': 6, 'column-spacing': 12, visible: true });
+		icons.attach(header('Icons'), 0, 0, 2, 1);
+		icons.attach(label('Adjust size au_tomatically'), 0, 1);
+		icons.attach(set('icon-size-switch', new StateSwitch({ halign: 'end', visible: true })), 1, 1);
+		const revealer = set('icon-size-revealer', new GtkRevealer({ visible: true }));
+		const revealBox = new GtkBox({ orientation: 'horizontal', spacing: 12, visible: true });
+		revealBox.packStart(label('Fixed icon _size (pixels):'), true, true);
+		revealBox.packStart(set('icon-size-spinbutton', new GtkSpinButton({ lower: 0, upper: 100, step: 1, numeric: true, visible: true })), false, true);
+		revealer.add(revealBox);
+		icons.attach(revealer, 0, 2, 2, 1);
+		vbox7.packStart(icons, false, true);
+
+		const opacityBox = new GtkBox({ orientation: 'vertical', spacing: 6, visible: true });
+		opacityBox.packStart(header('Opacity'), false, true);
+		const info = set('composited-info', new GtkRevealer({ 'reveal-child': true, visible: true }));
+		const infoBar = new GtkInfoBar({ visible: true });
+		const xfwm4 = set('xfwm4-settings', new GtkButton({ label: 'Configure...', visible: true }));
+		infoBar.getActionArea().add(xfwm4);
+		infoBar.getContentArea().packStart(new GtkImage({ 'icon-name': 'dialog-information-symbolic', 'pixel-size': 16, visible: true }), false, true);
+		infoBar.getContentArea().packStart(new GtkLabel({ label: '<b>Compositing is currently disabled</b>\nEnable compositing in the window manager for opacity settings in the panel.', 'use-markup': true, wrap: true, visible: true }), true, true);
+		info.add(infoBar);
+		opacityBox.packStart(info, false, true);
+		const composited = set('composited', new GtkGrid({ 'row-spacing': 6, 'column-spacing': 12, 'margin-start': 12, visible: true }));
+		composited.attach(label('_Enter:'), 0, 0);
+		composited.attach(set('enter-opacity', new GtkScale({ min: 0, max: 100, step: 1, value: 100, digits: 0, 'value-pos': 'right', hexpand: true, visible: true })), 1, 0);
+		composited.attach(label('_Leave:'), 0, 1);
+		composited.attach(set('leave-opacity', new GtkScale({ min: 0, max: 100, step: 1, value: 100, digits: 0, 'value-pos': 'right', hexpand: true, visible: true })), 1, 1);
+		opacityBox.packStart(composited, false, true);
+		vbox7.packStart(opacityBox, false, true);
+		notebook.appendPage(vbox7, 'Appearance');
+
+		// Items tab
+		const hbox4 = new GtkBox({ orientation: 'horizontal', spacing: 6, 'border-width': 12, visible: true });
+		this.items = new ItemListWidget(iconUrl, themeScope);
+		hbox4.packStart(this.items, true, true);
+		notebook.appendPage(hbox4, 'Items');
+		this.itemView = this.items.view;
 	}
-	private frame(parent:GtkBox,title:string):GtkBox{
-		const frame=new GtkFrame({label:title,visible:true,'shadow-type':'none'});
-		const box=new GtkBox({orientation:'vertical',spacing:6,visible:true,'margin-start':12,'margin-top':6,'margin-bottom':6});
-		frame.add(box);parent.packStart(frame,false,true);return box;
-	}
-	private row(parent:GtkBox,label:string,widget:GtkWidget):GtkBox{
-		const row=new GtkBox({orientation:'horizontal',spacing:6,visible:true});
-		row.packStart(new GtkLabel({label,visible:true,xalign:0}),true,true);row.packEnd(widget,false,false);
-		parent.packStart(row,false,true);return row;
-	}
-	private check(parent:GtkBox,label:string,key:PanelPropertyKey):GtkCheckButton{
-		const w=new GtkCheckButton({label,visible:true});parent.packStart(w,false,true);
-		this.propertiesControls.set(key,{get:()=>w.getActive(),set:v=>w.setActive(Boolean(v))});
-		w.connect('toggled',()=>this.change(key,w.getActive()));return w;
-	}
-	private toggle(parent:GtkBox,label:string,key:PanelPropertyKey){
-		const w=new GtkSwitch({visible:true});this.row(parent,label,w);
-		this.propertiesControls.set(key,{get:()=>w.getActive(),set:v=>w.setActive(Boolean(v))});
-		w.connect('state-set',(_,value)=>{this.change(key,Boolean(value));return false;});
-	}
-	private combo(parent:GtkBox,label:string,key:PanelPropertyKey,values:string[]){
-		const w=new GtkComboBoxText({visible:true});values.forEach((v,i)=>w.append(String(i),v));this.row(parent,label,w);
-		this.propertiesControls.set(key,{get:()=>w.getProperty<number>('active'),set:v=>w.setProperty('active',Number(v))});
-		w.connect('changed',()=>this.change(key,w.getProperty<number>('active')));
-	}
-	private spin(parent:GtkBox,label:string,key:PanelPropertyKey,lower:number,upper:number){
-		const w=new GtkSpinButton({lower,upper,step:1,visible:true,numeric:true});this.row(parent,label,w);
-		this.propertiesControls.set(key,{get:()=>w.getValueAsInt(),set:v=>w.setValue(Number(v))});
-		w.connect('value-changed',()=>this.change(key,w.getValueAsInt()));
-	}
-	private scale(parent:GtkBox,label:string,key:PanelPropertyKey,min:number,max:number){
-		const w=new GtkScale({min,max,step:1,visible:true});this.row(parent,label,w);
-		this.propertiesControls.set(key,{get:()=>w.getValue(),set:v=>w.setValue(Number(v))});
-		w.connect('value-changed',()=>this.change(key,w.getValue()));
-	}
-	private change(key:PanelPropertyKey,value:PanelConfigValue){if(!this.updating)this.callbacks.change(this.selectedId,key,value);}
-	private selectedPanel():ConfiguredPanel|undefined{return this.config.panels.find(p=>p.id===this.selectedId);}
-	private selectedItems():ConfiguredPlugin[]{
-		const p=this.selectedPanel();return this.list.getSelectedPaths().map(path=>p?.plugins[path[0]]).filter((item):item is ConfiguredPlugin=>Boolean(item));
-	}
-	private updateItemSelection(){
-		const paths=this.list.getSelectedPaths(),p=this.selectedPanel();const one=paths.length===1,idx=paths[0]?.[0]??-1;
-		this.itemProps.setSensitive(one);this.itemRemove.setSensitive(paths.length>0);
-		this.itemUp.setSensitive(one&&idx>0);this.itemDown.setSensitive(one&&idx<(p?.plugins.length??0)-1);
-	}
-	private moveItem(delta:number){
-		const paths=this.list.getSelectedPaths(),p=this.selectedPanel();if(paths.length!==1||!p)return;
-		const ids=p.plugins.map(plugin=>plugin.id),index=paths[0][0],next=index+delta;
-		if(next<0||next>=ids.length)return;[ids[index],ids[next]]=[ids[next],ids[index]];
-		this.callbacks.action('reorder-items',p.id,ids);
-	}
-	selectPanel(id:number){if(this.config.panels.some(p=>p.id===id)){this.selectedId=id;this.updateSnapshot(this.config,this.monitors);}}
-	updateSnapshot(config:PanelConfiguration,monitors:MonitorInfo[]){
-		const previous=this.selectedItems().map(item=>item.id);
-		this.config=config;this.monitors=monitors;this.updating=true;
-		try{
-			if(!this.selectedPanel())this.selectedId=config.panels[0]?.id??-1;
-			this.selector.removeAll();for(const panel of config.panels)this.selector.append(String(panel.id),'Panel '+panel.id);
-			this.selector.setProperty('active-id',String(this.selectedId));
-			const p=this.selectedPanel();if(!p)return;
-			this.removeButton.setSensitive(config.panels.length>1);
-			for(const [key,control] of this.propertiesControls)control.set(key==='dark-mode'?config.darkMode:p.properties[key]??panelProperties[key].initial);
-			const outputs=bindingsUpdate(monitors.map(m=>({connector:m.id})),typeof p.properties['output-name']==='string'?p.properties['output-name']:null);
-			this.output.removeAll();for(const item of outputs.rows)this.output.append(item.name,item.title);
-			this.output.setProperty('active',outputs.active);this.outputRow.setProperty('no-show-all',!outputs.visible);this.outputRow.setVisible(outputs.visible);
-			this.span.setSensitive(outputs.spanMonitorsSensitive);
-			const hide=Number(p.properties['autohide-behavior']??0);this.struts.setSensitive(hide===0);this.below.setSensitive(hide===0);
-			const monitor=monitors.find(m=>m.id===p.properties['output-name'])??monitors.find(m=>m.primary)??monitors[0];
-			const upper=Math.max(1,monitor?(Number(p.properties.mode??0)===0?monitor.width:monitor.height):1);
-			this.length.setProperty('max',upper);this.length.setValue(lengthTransformTo(Number(p.properties.length??10),upper));
-			const iconSize=Number(p.properties['icon-size']??0);this.iconSize.setValue(iconSize);this.iconAuto.setActive(iconSize===0);
-			this.iconSizeRow.setProperty('no-show-all',iconSize===0);this.iconSizeRow.setVisible(iconSize!==0);
-			const file=typeof p.properties['background-image']==='string'?p.properties['background-image']:'';
-			if(file)this.backgroundFile.setFilename(file);
-			const hasImage=Number(p.properties['background-style']??0)===2;
-			this.backgroundFileRow.setProperty('no-show-all',!hasImage);this.backgroundFileRow.setVisible(hasImage);
-			this.store.clear();for(const plugin of p.plugins)this.store.append([pluginTitles[plugin.name??'']??plugin.name,plugin.id]);
-			const selected=p.plugins.findIndex(plugin=>previous.includes(plugin.id));if(selected>=0)this.list.selectPath([selected]);
-			this.updateItemSelection();
-		}finally{this.updating=false;}
-	}
-}
-export class AddItemsView extends GtkDialog {
-	constructor(add:(name:string)=>void){
-		super({title:'Add New Items','default-width':360,'default-height':420,visible:true});
-		const model=new GtkListStore(['string','string']);
-		for(const name of [...implementedPluginNames].sort((a,b)=>pluginTitles[a].localeCompare(pluginTitles[b])))model.append([pluginTitles[name],name]);
-		const view=new GtkTreeView({model,'headers-visible':false,visible:true});
-		view.appendColumn(new GtkTreeViewColumn({title:'Items',textColumn:0}));
-		this.getContentArea().packStart(view,true,true);
-		const addSelected=()=>{const path=view.getSelectedPaths()[0],iter=path&&model.getIter(path);if(iter)add(model.get<string>(iter,1));};
-		view.connect('row-activated',addSelected);
-		this.addButton('Add',-3);this.addButton('Close',-7);
-		this.connect('response',(_,id)=>{if(id===-3)addSelected();else this.destroy();});
+	getObject<T extends PrefsObject>(id: string): T | undefined {
+		return this.objects.get(id) as T | undefined;
 	}
 }
+
+// PanelWindow as the dialog sees it: the panel-N xfconf properties under
+// their GObject names, written back through the worker
+export class PanelWindowProxy extends GObject implements PreferencesWindow {
+	private items: PreferencesItem[] = [];
+	constructor(readonly id: number, private readonly write: (key: string, value: PanelConfigValue) => void) {
+		super();
+	}
+	getLocked(): boolean { return false; }
+	getItems(): readonly PreferencesItem[] { return this.items; }
+	// a write from a binding: keep the value like g_object_set does, then
+	// let panel_application_xfconf_window_bindings store it
+	override setProperty(name: string, value: unknown): void {
+		const before = this.getProperty(name);
+		if (sameValue(before, value)) return;
+		super.setProperty(name, value);
+		const xfconf = toXfconf(name, value);
+		if (xfconf !== undefined) this.write(name, xfconf);
+	}
+	update(panel: ConfiguredPanel, darkMode: boolean, lengthMax: number, items: PreferencesItem[]): void {
+		const properties = panelWindowProperties(panel.properties, darkMode, lengthMax);
+		this.freezeNotify();
+		try {
+			for (const [name, value] of Object.entries(properties)) {
+				if (!sameValue(this.getProperty(name), value)) super.setProperty(name, value);
+			}
+		} finally {
+			this.thawNotify();
+		}
+		if (JSON.stringify(items) !== JSON.stringify(this.items)) {
+			this.items = items;
+			this.emit('items-changed');
+		}
+	}
+}
+
+function sameValue(a: unknown, b: unknown): boolean {
+	if (Object.is(a, b)) return true;
+	if (a && b && typeof a === 'object' && typeof b === 'object') return JSON.stringify(a) === JSON.stringify(b);
+	return false;
+}
+
+// panel-window.c and panel-base-window.c property defaults
+export function panelWindowProperties(props: Record<string, PanelConfigValue>, darkMode: boolean, lengthMax: number): Record<string, unknown> {
+	const number = (key: string, fallback: number) => typeof props[key] === 'number' ? Number(props[key]) : fallback;
+	const bool = (key: string, fallback: boolean) => typeof props[key] === 'boolean' ? props[key] as boolean : fallback;
+	const rgba = props['background-rgba'];
+	return {
+		mode: number('mode', 0),
+		'span-monitors': bool('span-monitors', false),
+		'position-locked': bool('position-locked', false),
+		'autohide-behavior': number('autohide-behavior', 0),
+		'enable-struts': bool('enable-struts', true),
+		'keep-below': bool('keep-below', false),
+		size: number('size', 48),
+		nrows: number('nrows', 1),
+		length: number('length', 10),
+		'length-adjust': bool('length-adjust', true),
+		'enter-opacity': number('enter-opacity', 100),
+		'leave-opacity': number('leave-opacity', 100),
+		// gdk_broadway_screen_is_composited returns TRUE
+		composited: true,
+		'background-style': number('background-style', 0),
+		'background-rgba': Array.isArray(rgba) && rgba.length === 4 && rgba.every(v => typeof v === 'number')
+			? { red: rgba[0], green: rgba[1], blue: rgba[2], alpha: rgba[3] } as GdkRGBA : null,
+		'background-image': typeof props['background-image'] === 'string' ? props['background-image'] : null,
+		'icon-size': number('icon-size', 0),
+		'dark-mode': darkMode,
+		'border-width': number('border-width', 0),
+		'output-name': typeof props['output-name'] === 'string' ? props['output-name'] : null,
+		'length-max': lengthMax,
+	};
+}
+
+// the xfconf value of a PanelWindow property set by a binding
+function toXfconf(name: string, value: unknown): PanelConfigValue | undefined {
+	if (name === 'composited' || name === 'length-max') return undefined;
+	if (name === 'background-rgba') {
+		const color = value as GdkRGBA | null;
+		return color ? [color.red, color.green, color.blue, color.alpha] : undefined;
+	}
+	if (name === 'background-image' || name === 'output-name') return typeof value === 'string' ? value : '';
+	if (typeof value === 'number') return name === 'length' ? value : Math.round(value);
+	if (typeof value === 'boolean' || typeof value === 'string') return value;
+	return undefined;
+}
+
+// panel_window_screen_layout_changed: length-max is the monitor width for a
+// horizontal panel and its height otherwise
+export function panelLengthMax(panel: ConfiguredPanel, monitors: readonly MonitorInfo[]): number {
+	const output = panel.properties['output-name'];
+	const monitor = monitors.find(m => m.id === output) ?? monitors.find(m => m.primary) ?? monitors[0];
+	if (!monitor) return 1;
+	return Number(panel.properties.mode ?? 0) === 0 ? monitor.width : monitor.height;
+}
+
+export interface DialogsHostOptions {
+	send(type: string, payload: unknown): void;
+	mountTransient?(dialog: GtkDialog): () => void;
+	openProperties(pluginId: number): void;
+	windowsBlocked(blocked: boolean): void;
+	windowSelect(id: number | null): void;
+	themeScope?: string;
+}
+
+// The PanelApplication side of both dialogs, plus xfce_dialog_confirm and
+// the color and file choosers that vgtk leaves to its owner
+export class PanelDialogsHost {
+	private config: PanelConfiguration = { panels: [], darkMode: false };
+	private monitorList: MonitorInfo[] = [];
+	private readonly windows = new Map<number, PanelWindowProxy>();
+	private data: PanelDialogData = { modules: [], launchers: {}, iconUrls: {}, programs: {}, forceAllExternal: false };
+	private readonly factory = new DesktopItemDialogFactory();
+	private pendingNewWindow?: number;
+	private glade?: PreferencesGlade;
+	private itemView?: PanelItemDialogView;
+	private backgroundDialog?: GtkFileChooserDialog;
+	private readonly dialogs = new Set<GtkDialog>();
+	private pendingRemovals: { panel: number; ids: number[] } | undefined;
+	readonly preferencesApplication: PreferencesApplication;
+	readonly itemApplication: ItemDialogApplication;
+	constructor(private readonly options: DialogsHostOptions) {
+		const host = this;
+		this.preferencesApplication = {
+			getWindows: () => this.config.panels.map(panel => this.window(panel.id)),
+			getWindow: id => this.config.panels.some(panel => panel.id === id) ? this.window(id) : undefined,
+			getLocked: () => false,
+			windowSelect: window => options.windowSelect(window ? window.id : null),
+			windowsBlocked: blocked => options.windowsBlocked(blocked),
+			takeDialog: () => {},
+			newWindow: () => options.send('panel-action', { id: 0, event: 'add-panel' }),
+			removeWindow: window => options.send('panel-action', { id: window.id, event: 'remove-panel' }),
+			reorderChild: (window, uniqueId, destIndex) => {
+				const ids = window.getItems().map(item => item.uniqueId).filter(id => id !== uniqueId);
+				ids.splice(destIndex, 0, uniqueId);
+				options.send('panel-action', { id: window.id, event: 'reorder-items', value: ids });
+			},
+			// the store removes items one by one; the worker gets them as one
+			// write so its reads of plugin-ids cannot race
+			providerRemove: (window, uniqueId) => {
+				if (!this.pendingRemovals) {
+					this.pendingRemovals = { panel: window.id, ids: [] };
+					queueMicrotask(() => {
+						const pending = this.pendingRemovals;
+						this.pendingRemovals = undefined;
+						if (pending) options.send('panel-action', { id: pending.panel, event: 'remove-items', value: pending.ids });
+					});
+				}
+				this.pendingRemovals.ids.push(uniqueId);
+			},
+			showConfigure: uniqueId => options.openProperties(uniqueId),
+			// no internal plugin calls xfce_panel_plugin_menu_show_about
+			showAbout: () => {},
+			itemDialogShow: window => host.showItems(window ? window.id : null),
+			itemDialogVisible: () => panelItemDialogVisible(),
+			kioskWarning: () => false,
+			nMonitors: () => this.monitorList.length,
+			monitors: () => this.monitorList.map(monitor => ({ connector: monitor.id })),
+			confirm: (stockId, confirmLabel, secondary, primary, done) => this.confirm(stockId, confirmLabel, secondary, primary, done),
+			showHelp: page => options.send('panel-action', { id: 0, event: 'help', value: page }),
+			findProgramInPath: program => this.data.programs[program] === true,
+			spawnCommandLineAsync: command => options.send('panel-action', { id: 0, event: 'spawn', value: command }),
+			launchCommandLine: command => options.send('panel-action', { id: 0, event: 'spawn', value: command }),
+			forceAllExternal: () => this.data.forceAllExternal,
+		};
+		this.itemApplication = {
+			takeDialog: () => {},
+			windowsBlocked: blocked => options.windowsBlocked(blocked),
+			windowSelect: window => options.windowSelect(window ? window.id : null),
+			addNewItem: (window, name) => {
+				if (window) options.send('panel-action', { id: window.id, event: 'add-item', value: name });
+				else options.send('panel-action', { id: 0, event: 'add-new-item', value: name });
+			},
+			showHelp: page => options.send('panel-action', { id: 0, event: 'help', value: page }),
+			kioskWarning: () => false,
+			preferencesDialogVisible: () => panelPreferencesDialogVisible(),
+			providerAskRemove: uniqueId => {
+				const panel = this.config.panels.find(p => p.plugins.some(plugin => plugin.id === uniqueId));
+				const plugin = panel?.plugins.find(p => p.id === uniqueId);
+				if (!panel || !plugin) return;
+				const title = this.moduleDisplayName(plugin.name);
+				this.confirm('list-remove', 'Remove', 'If you remove the item from the panel, it is permanently lost.',
+					'Are you sure that you want to remove "' + title + '"?', ok => {
+						if (ok) options.send('panel-action', { id: panel.id, event: 'remove-items', value: [uniqueId] });
+					});
+			},
+		};
+	}
+	private window(id: number): PanelWindowProxy {
+		let window = this.windows.get(id);
+		if (!window) {
+			window = new PanelWindowProxy(id, (key, value) => this.options.send('panel-property', { id, key, value }));
+			this.windows.set(id, window);
+			this.updateWindow(window);
+		}
+		return window;
+	}
+	private moduleDisplayName(name: string | null): string {
+		const module = this.data.modules.find(m => m.name === name);
+		return module?.displayName ?? pluginTitles[name ?? ''] ?? name ?? '';
+	}
+	private items(panel: ConfiguredPanel): PreferencesItem[] {
+		return panel.plugins.map(plugin => {
+			const module = this.data.modules.find(m => m.name === plugin.name);
+			return {
+				uniqueId: plugin.id,
+				name: plugin.name ?? '',
+				moduleDisplayName: module?.displayName ?? pluginTitles[plugin.name ?? ''] ?? plugin.name,
+				moduleIconName: module?.iconName ?? (plugin.name ? 'org.xfce.panel.' + plugin.name : null),
+				launcher: this.data.launchers[plugin.id],
+				external: false,
+				pid: 0,
+				showConfigure: true,
+				showAbout: false,
+			};
+		});
+	}
+	private updateWindow(window: PanelWindowProxy): void {
+		const panel = this.config.panels.find(p => p.id === window.id);
+		if (panel) window.update(panel, this.config.darkMode, panelLengthMax(panel, this.monitorList), this.items(panel));
+	}
+	iconUrl(icon: PreferencesIcon, size = 24): string {
+		if ('file' in icon) return '';
+		return icon.themed ? this.data.iconUrls[icon.themed]?.[size] ?? '' : '';
+	}
+	// a new panel snapshot: update every proxy, rebuild the selector when
+	// panels came or went, and finish a pending panel_preferences_dialog_panel_add
+	update(config: PanelConfiguration, monitors: MonitorInfo[]): void {
+		const before = this.config.panels.map(panel => panel.id).join(',');
+		const monitorsBefore = this.monitorList.length;
+		this.config = config;
+		this.monitorList = monitors;
+		for (const [id, window] of this.windows) {
+			if (config.panels.some(panel => panel.id === id)) this.updateWindow(window);
+			else this.windows.delete(id);
+		}
+		const counts = new Map<string, number>();
+		for (const plugin of config.panels.flatMap(panel => panel.plugins)) if (plugin.name) counts.set(plugin.name, (counts.get(plugin.name) ?? 0) + 1);
+		this.factory.setUseCounts(counts);
+		const dialog = panelPreferencesDialogSingleton();
+		if (dialog && !dialog.isFinalized()) {
+			const after = config.panels.map(panel => panel.id).join(',');
+			if (this.pendingNewWindow !== undefined && config.panels.some(panel => panel.id === this.pendingNewWindow)) {
+				const id = this.pendingNewWindow;
+				this.pendingNewWindow = undefined;
+				dialog.panelAddFinished(id);
+			} else if (before !== after) {
+				dialog.panelComboboxRebuild(dialog.active?.id ?? config.panels[0]?.id ?? -1);
+			} else if (monitorsBefore !== monitors.length) {
+				dialog.monitorsChanged();
+			}
+		}
+		if (panelPreferencesDialogVisible() || panelItemDialogVisible()) this.options.send('dialog-data', { id: 0 });
+	}
+	receiveData(data: PanelDialogData): void {
+		this.data = data;
+		this.factory.setModules(data.modules);
+		for (const window of this.windows.values()) this.updateWindow(window);
+		this.glade?.items.refreshIcons();
+		const items = panelItemDialogSingleton();
+		if (items && !items.isFinalized()) {
+			items.populateStore();
+			items.widgets.refilter();
+			items.selectionChanged();
+		}
+		// panel_preferences_dialog_init checks the programs before the first
+		// worker answer can arrive; apply the same checks once it has
+		if (this.glade) {
+			const programs = this.preferencesApplication.findProgramInPath;
+			this.glade.getObject<GtkGrid>('panel-profiles')?.setVisible(programs('xfpanel-switch') || programs('xfce4-panel-profiles'));
+			this.glade.getObject<GtkButton>('xfwm4-settings')?.setVisible(programs('xfwm4-tweaks-settings'));
+		}
+	}
+	// the worker answers "add-panel" with the new id
+	newWindowCreated(id: number): void {
+		this.pendingNewWindow = id;
+		if (this.config.panels.some(panel => panel.id === id)) this.update(this.config, this.monitorList);
+	}
+	private present(dialog: GtkDialog): void {
+		if (!this.options.mountTransient) { dialog.destroy(); return; }
+		const unmount = this.options.mountTransient(dialog);
+		this.dialogs.add(dialog);
+		dialog.connect('destroy', () => { this.dialogs.delete(dialog); unmount(); });
+		dialog.present();
+	}
+	// panel_preferences_dialog_show (window may be null)
+	showPreferences(id: number | null): void {
+		this.options.send('dialog-data', { id: 0 });
+		const window = id === null ? null : this.preferencesApplication.getWindow(id) ?? null;
+		const existing = panelPreferencesDialogSingleton();
+		panelPreferencesDialogShow(window, this.preferencesApplication, () => {
+			const glade = new PreferencesGlade(icon => this.iconUrl(icon), this.options.themeScope);
+			this.glade = glade;
+			glade.dialog.connect('destroy', () => {
+				if (this.glade === glade) this.glade = undefined;
+				panelPreferencesDialogSingleton()?.finalize();
+			});
+			const background = glade.getObject<UriChooserButton>('background-image')!;
+			background.connect('choose-file', () => this.chooseBackground(background));
+			const color = glade.getObject<GtkColorButton>('background-rgba')!;
+			color.connect('choose-color', (_sender, rgba: GdkRGBA, useAlpha: boolean) => this.chooseColor(color, rgba, useAlpha));
+			return glade;
+		});
+		if (!existing && this.glade) this.present(this.glade.dialog);
+	}
+	// panel_preferences_dialog_show_from_id (D-Bus)
+	showPreferencesFromId(id: number): void {
+		const existing = panelPreferencesDialogSingleton();
+		if (existing) { panelPreferencesDialogShowFromId(id, this.preferencesApplication, () => this.glade!); return; }
+		this.showPreferences(this.preferencesApplication.getWindow(id) ? id : null);
+	}
+	// panel_item_dialog_show (window may be null)
+	showItems(id: number | null): void {
+		this.options.send('dialog-data', { id: 0 });
+		const window = id === null ? null : this.config.panels.some(panel => panel.id === id) ? { id } : null;
+		const existing = panelItemDialogSingleton();
+		panelItemDialogShow(window, this.itemApplication, this.factory, dialog => {
+			const view = new PanelItemDialogView(dialog, name => this.iconUrl({ themed: name }, 32));
+			this.itemView = view;
+			view.dialog.connect('destroy', () => { if (this.itemView === view) this.itemView = undefined; dialog.finalize(); });
+			return view;
+		});
+		if (!existing && this.itemView) this.present(this.itemView.dialog);
+	}
+	// panel_tic_tac_toe_show
+	showTicTacToe(): void {
+		this.present(panelTicTacToeShow());
+	}
+	// xfce_dialog_confirm: question icon, Cancel and the confirm button
+	confirm(stockId: string, confirmLabel: string, secondary: string, primary: string, done: (confirmed: boolean) => void): void {
+		const dialog = new GtkMessageDialog({ title: '', 'message-type': 'question', text: primary, 'secondary-text': secondary, modal: true, visible: true });
+		dialog.addButton('Cancel', -9);
+		const yes = dialog.addButton(confirmLabel.replace('_', ''), -8);
+		yes.setProperty('image', new GtkImage({ 'icon-name': stockId, 'pixel-size': 16, visible: true }));
+		dialog.setDefaultResponse(-8);
+		let answered = false;
+		dialog.connect('response', (_sender, response: number) => {
+			if (answered) return;
+			answered = true;
+			dialog.destroy();
+			done(response === -8);
+		});
+		this.present(dialog);
+	}
+	// GtkFileChooserButton dialog for "background-image"; the listing
+	// comes from the worker (panel-file-list)
+	private chooseBackground(button: UriChooserButton): void {
+		this.backgroundDialog?.destroy();
+		const panel = panelPreferencesDialogSingleton()?.active?.id ?? this.config.panels[0]?.id ?? 0;
+		const dialog = new GtkFileChooserDialog({ title: 'Select A Background Image', visible: true });
+		this.backgroundDialog = dialog;
+		dialog.connect('destroy', () => { if (this.backgroundDialog === dialog) this.backgroundDialog = undefined; });
+		dialog.connect('folder-requested', (_sender, path: string, generation: number) => this.options.send('panel-file-list', { id: panel, path, generation }));
+		dialog.connect('response', (_sender, response: number) => {
+			const value = dialog.getFilename();
+			if (response === -3 && value) button.chooseFile(value);
+			dialog.destroy();
+		});
+		this.present(dialog);
+		const initial = button.getFilename() ?? '/';
+		dialog.requestFolder(initial.slice(0, initial.lastIndexOf('/')) || '/');
+	}
+	fileList(path: string, entries: import('../../vgtk/platform/choosers.ts').GuestFileEntry[], generation: number): void {
+		this.backgroundDialog?.setDirectory(path, entries, generation);
+	}
+	// GtkColorChooserDialog stand-in: vgtk has no color chooser yet, so a
+	// hex entry and an alpha spin button pick the GdkRGBA
+	private chooseColor(button: GtkColorButton, rgba: GdkRGBA, useAlpha: boolean): void {
+		const dialog = new GtkDialog({ title: String(button.getProperty('title') ?? 'Pick a Color'), modal: true, visible: true });
+		const hex = (v: number) => Math.round(v * 255).toString(16).padStart(2, '0');
+		const entry = new GtkEntry({ text: '#' + hex(rgba.red) + hex(rgba.green) + hex(rgba.blue), visible: true });
+		const alpha = new GtkSpinButton({ lower: 0, upper: 100, step: 1, value: Math.round(rgba.alpha * 100), numeric: true, visible: useAlpha, sensitive: useAlpha });
+		const row = new GtkBox({ orientation: 'horizontal', spacing: 6, 'border-width': 6, visible: true });
+		row.packStart(entry, true, true);
+		row.packStart(alpha, false, true);
+		dialog.getContentArea().packStart(row, false, true);
+		dialog.addButton('Cancel', -6);
+		dialog.addButton('Select', -5);
+		dialog.setDefaultResponse(-5);
+		dialog.connect('response', (_sender, response: number) => {
+			const match = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(entry.getText().trim());
+			if (response === -5 && match) {
+				button.chooseRgba({
+					red: parseInt(match[1], 16) / 255, green: parseInt(match[2], 16) / 255, blue: parseInt(match[3], 16) / 255,
+					alpha: useAlpha ? alpha.getValue() / 100 : 1,
+				});
+			}
+			dialog.destroy();
+		});
+		this.present(dialog);
+	}
+	dispose(): void {
+		for (const dialog of [...this.dialogs]) dialog.destroy();
+		this.backgroundDialog?.destroy();
+		panelPreferencesDialogSingleton()?.finalize();
+		panelItemDialogSingleton()?.finalize();
+	}
+}
+
+export { PanelPreferencesDialog };

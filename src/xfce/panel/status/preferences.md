@@ -1,0 +1,85 @@
+## panel/panel-item-dialog.c
+
+- [x] `panel_item_dialog_class_init` -> panel-item-dialog.ts:PanelItemDialog (finalize and response are methods)
+- [x] `panel_item_dialog_init` -> panel-item-dialog.ts:PanelItemDialog.constructor, panel-item-dialog.view.ts:PanelItemDialogView.constructor
+- [x] `panel_item_dialog_finalize` -> panel-item-dialog.ts:PanelItemDialog.finalize
+- [x] `panel_item_dialog_response` -> panel-item-dialog.ts:PanelItemDialog.response
+- [x] `panel_item_dialog_unique_changed` -> panel-item-dialog.ts:PanelItemDialog.uniqueChanged
+- [x] `panel_item_dialog_unique_changed_foreach` -> panel-item-dialog.ts:PanelItemDialog.uniqueChangedForeach
+- [x] `panel_item_dialog_separator_func` -> panel-item-dialog.ts:PanelItemDialog.separatorFunc
+- [x] `panel_item_dialog_selection_changed` -> panel-item-dialog.ts:PanelItemDialog.selectionChanged
+- [x] `panel_item_dialog_get_selected_module` -> panel-item-dialog.ts:PanelItemDialog.getSelectedModule
+- [x] `panel_item_dialog_row_activated` -> panel-item-dialog.ts:PanelItemDialog.rowActivated
+- [x] `panel_item_dialog_drag_begin` -> panel-item-dialog.ts:PanelItemDialog.dragBegin (the chosen icon is recorded; vgtk dragSourceSet has no drag icon API)
+- [x] `panel_item_dialog_drag_data_get` -> panel-item-dialog.ts:PanelItemDialog.dragDataGet
+- [x] `panel_item_dialog_drag_data_received` -> panel-item-dialog.ts:PanelItemDialog.dragDataReceived
+- [x] `panel_item_dialog_populate_store` -> panel-item-dialog.ts:PanelItemDialog.populateStore
+- [x] `panel_item_dialog_compare_func` -> panel-item-dialog.ts:panelItemDialogCompareFunc
+- [x] `search_text_in_module_string` -> panel-item-dialog.ts:searchTextInModuleString
+- [x] `panel_item_dialog_visible_func` -> panel-item-dialog.ts:PanelItemDialog.visibleFunc
+- [x] `panel_item_dialog_text_renderer` -> panel-item-dialog.ts:panelItemDialogTextRenderer
+- [x] `panel_item_dialog_show` -> panel-item-dialog.ts:panelItemDialogShow
+- [x] `panel_item_dialog_show_from_id` -> panel-item-dialog.ts:panelItemDialogShowFromId
+- [x] `panel_item_dialog_visible` -> panel-item-dialog.ts:panelItemDialogVisible
+
+## panel/panel-preferences-dialog.c
+
+- [x] `panel_preferences_dialog_class_init` -> panel-preferences-dialog.ts:PanelPreferencesDialog (finalize is a method)
+- [x] `panel_preferences_dialog_init` -> panel-preferences-dialog.ts:PanelPreferencesDialog.constructor, panel-preferences-dialog.view.ts:PreferencesGlade.constructor (glade tree)
+- [x] `panel_preferences_dialog_finalize` -> panel-preferences-dialog.ts:PanelPreferencesDialog.finalize (the socket plug branch is ENABLE_X11 only)
+- [x] `panel_preferences_dialog_response` -> panel-preferences-dialog.ts:PanelPreferencesDialog.response
+- [x] `panel_preferences_dialog_bindings_unbind` -> panel-preferences-dialog.ts:PanelPreferencesDialog.bindingsUnbind
+- [x] `panel_preferences_dialog_bindings_add` -> panel-preferences-dialog.ts:PanelPreferencesDialog.bindingsAdd (GBinding subset in panel-preferences-dialog.ts:GBinding)
+- [x] `panel_preferences_dialog_bindings_update` -> panel-preferences-dialog.ts:PanelPreferencesDialog.bindingsUpdate
+- [x] `panel_preferences_dialog_output_changed` -> panel-preferences-dialog.ts:PanelPreferencesDialog.outputChanged
+- [x] `panel_preferences_dialog_autohide_changed` -> panel-preferences-dialog.ts:PanelPreferencesDialog.autohideChanged
+- [x] `panel_preferences_dialog_bg_style_changed` -> panel-preferences-dialog.ts:PanelPreferencesDialog.bgStyleChanged
+- [x] `panel_preferences_dialog_bg_image_file_set` -> panel-preferences-dialog.ts:PanelPreferencesDialog.bgImageFileSet
+- [x] `panel_preferences_dialog_bg_image_notified` -> panel-preferences-dialog.ts:PanelPreferencesDialog.bgImageNotified
+- [x] `panel_preferences_dialog_length_max_notified` -> panel-preferences-dialog.ts:PanelPreferencesDialog.lengthMaxNotified
+- [x] `panel_preferences_dialog_length_transform_to` -> panel-preferences-dialog.ts:PanelPreferencesDialog.lengthTransformTo
+- [x] `panel_preferences_dialog_length_transform_from` -> panel-preferences-dialog.ts:PanelPreferencesDialog.lengthTransformFrom
+- [x] `panel_preferences_dialog_panel_sensitive` -> panel-preferences-dialog.ts:PanelPreferencesDialog.panelSensitive
+- [x] `panel_preferences_dialog_panel_combobox_changed` -> panel-preferences-dialog.ts:PanelPreferencesDialog.panelComboboxChanged
+- [x] `panel_preferences_dialog_monitors_changed` -> panel-preferences-dialog.ts:PanelPreferencesDialog.monitorsChanged (called by PanelDialogsHost.update when the monitor count changes)
+- [x] `panel_preferences_dialog_panel_combobox_rebuild` -> panel-preferences-dialog.ts:PanelPreferencesDialog.panelComboboxRebuild
+- [x] `panel_preferences_dialog_panel_add` -> panel-preferences-dialog.ts:PanelPreferencesDialog.panelAdd, PanelPreferencesDialog.panelAddFinished (the worker creates the panel asynchronously)
+- [x] `panel_preferences_dialog_panel_remove` -> panel-preferences-dialog.ts:PanelPreferencesDialog.panelRemove
+- [x] `panel_preferences_dialog_icon_size_state_set` -> panel-preferences-dialog.ts:PanelPreferencesDialog.iconSizeStateSet
+- [x] `panel_preferences_dialog_icon_size_changed` -> panel-preferences-dialog.ts:PanelPreferencesDialog.iconSizeChanged
+- [x] `panel_preferences_dialog_compositing_clicked` -> panel-preferences-dialog.ts:PanelPreferencesDialog.compositingClicked
+- [x] `panel_preferences_dialog_panel_switch` -> panel-preferences-dialog.ts:PanelPreferencesDialog.panelSwitch
+- [x] `panel_preferences_dialog_item_get_selected` -> panel-preferences-dialog.ts:PanelPreferencesDialog.itemGetSelected
+- [x] `get_launcher_data` -> panel-preferences-dialog.ts:readLauncherData (worker side, called from panel-item-dialog.ts:loadPanelDialogData)
+- [x] `panel_preferences_dialog_item_store_rebuild` -> panel-preferences-dialog.ts:PanelPreferencesDialog.itemStoreRebuild
+- [x] `panel_preferences_dialog_before_item_move` -> panel-preferences-dialog.ts:PanelPreferencesDialog.beforeItemMove
+- [x] `panel_preferences_dialog_items_remove` -> panel-preferences-dialog.ts:PanelPreferencesDialog.itemsRemove (xfce_dialog_confirm is asynchronous; the confirmed branch calls XfceItemListView.removeItemsNow)
+- [x] `panel_preferences_dialog_before_item_remove` -> panel-preferences-dialog.ts:PanelPreferencesDialog.beforeItemRemove
+- [x] `panel_preferences_dialog_item_add` -> panel-preferences-dialog.ts:PanelPreferencesDialog.itemAdd
+- [x] `panel_preferences_dialog_item_properties` -> panel-preferences-dialog.ts:PanelPreferencesDialog.itemProperties
+- [x] `panel_preferences_dialog_item_about` -> panel-preferences-dialog.ts:PanelPreferencesDialog.itemAbout
+- [x] `panel_preferences_dialog_item_selection_changed` -> panel-preferences-dialog.ts:PanelPreferencesDialog.itemSelectionChanged
+- [-] `panel_preferences_dialog_plug_deleted` EXCLUDED: only under #ifdef ENABLE_X11 (panel-preferences-dialog.c:1599); the wasm build defines neither ENABLE_X11 nor HAVE_GTK_LAYER_SHELL (compile_commands.json)
+- [x] `panel_preferences_dialog_show_internal` -> panel-preferences-dialog.ts:panelPreferencesDialogShowInternal (socket_window is always 0: the plug branches are ENABLE_X11 only, line 1673; the "prefs-dialog-item" branch is WINDOWING_IS_WAYLAND only, line 1655)
+- [x] `panel_preferences_dialog_show` -> panel-preferences-dialog.ts:panelPreferencesDialogShow
+- [x] `panel_preferences_dialog_show_from_id` -> panel-preferences-dialog.ts:panelPreferencesDialogShowFromId
+- [x] `panel_preferences_dialog_visible` -> panel-preferences-dialog.ts:panelPreferencesDialogVisible
+
+## panel/panel-tic-tac-toe.c
+
+- [x] `panel_tic_tac_toe_class_init` -> panel-tic-tac-toe.ts:PanelTicTacToe (response is a method)
+- [x] `panel_tic_tac_toe_init` -> panel-tic-tac-toe.view.ts:PanelTicTacToeView.constructor, panel-tic-tac-toe.ts:PanelTicTacToe.init
+- [x] `panel_tic_tac_toe_response` -> panel-tic-tac-toe.ts:PanelTicTacToe.response
+- [x] `panel_tic_tac_toe_has_winner` -> panel-tic-tac-toe.ts:hasWinner
+- [x] `panel_tic_tac_toe_best_opening` -> panel-tic-tac-toe.ts:bestOpening
+- [x] `panel_tic_tac_toe_get_random_move` -> panel-tic-tac-toe.ts:getRandomMove
+- [x] `panel_tic_tac_toe_get_legal_moves` -> panel-tic-tac-toe.ts:getLegalMoves
+- [x] `panel_tic_tac_toe_get_winner_move` -> panel-tic-tac-toe.ts:getWinnerMove
+- [x] `panel_tic_tac_toe_get_move_rate` -> panel-tic-tac-toe.ts:getMoveRate
+- [x] `panel_tic_tac_toe_get_move` -> panel-tic-tac-toe.ts:getMove
+- [x] `panel_tic_tac_toe_get_state` -> panel-tic-tac-toe.ts:PanelTicTacToe.getState
+- [x] `panel_tic_tac_toe_move` -> panel-tic-tac-toe.ts:PanelTicTacToe.move
+- [x] `panel_tic_tac_toe_highlight_winner` -> panel-tic-tac-toe.ts:PanelTicTacToe.highlightWinner
+- [x] `panel_tic_tac_toe_button_clicked` -> panel-tic-tac-toe.ts:PanelTicTacToe.buttonClicked
+- [x] `panel_tic_tac_toe_new_game` -> panel-tic-tac-toe.ts:PanelTicTacToe.newGame
+- [x] `panel_tic_tac_toe_show` -> panel-tic-tac-toe.view.ts:panelTicTacToeShow
