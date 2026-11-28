@@ -129,7 +129,12 @@ async function openBrowser(profile, url) {
 				await protocol.call('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: name, code: info.code, windowsVirtualKeyCode: info.keyCode });
 				await protocol.call('Input.dispatchKeyEvent', { type: 'keyUp', key: name, code: info.code, windowsVirtualKeyCode: info.keyCode });
 			},
-			type: async text => protocol.call('Input.insertText', { text }),
+			type: async text => {
+				for (const ch of text) {
+					await protocol.call('Input.dispatchKeyEvent', { type: 'keyDown', key: ch, text: ch, unmodifiedText: ch, code: /[a-z]/i.test(ch) ? 'Key' + ch.toUpperCase() : '', windowsVirtualKeyCode: ch.toUpperCase().charCodeAt(0) });
+					await protocol.call('Input.dispatchKeyEvent', { type: 'keyUp', key: ch, code: /[a-z]/i.test(ch) ? 'Key' + ch.toUpperCase() : '', windowsVirtualKeyCode: ch.toUpperCase().charCodeAt(0) });
+				}
+			},
 		};
 	}
 	await writeFile(join(profile, 'user.js'), 'user_pref("layout.css.devPixelsPerPx", "' + scale + '.0");\n');
@@ -202,9 +207,32 @@ async function record(page, home) {
 		const w = ${session}, S = w.vibeosSession;
 		const yaml = await S.fs('read', ${JSON.stringify(home + '/.config/xfce4/desktop/icons.screen0.yaml')}).then(b => new TextDecoder().decode(b)).catch(e => 'ERROR ' + e.message);
 		const xfconf = (await S.xfconfQuery(['-c', 'xfce4-desktop', '-lv'])).stdout;
-		const desktop = await S.fs('readdir', ${JSON.stringify(home + '/Desktop')}).catch(e => 'ERROR ' + e.message);
+		const desktop = (await S.run(['ls', '-1A', ${JSON.stringify(home + '/Desktop')}])).stdout;
 		const processes = (await S.processes()).map(p => p.name);
-		const messages = (w.__xfdDiff?.messages ?? []).splice(0).map(m => JSON.stringify(m, (k, v) => typeof v === 'bigint' ? String(v) : v instanceof Map ? Object.fromEntries(v) : v));
+		// Keep the body bytes; drop offsets that only restate the header.
+		const hex = bytes => [...new Uint8Array(bytes)].map(b => b.toString(16).padStart(2, '0')).join('');
+		// Unique names differ between any two runs. Label each by the
+		// well-known name it owns, and keep only xfdesktop's own traffic.
+		const roles = new Map();
+		for (const name of ['org.xfce.xfdesktop', 'org.xfce.Xfconf', 'org.xfce.FileManager', 'org.freedesktop.FileManager1', 'org.xfce.Thunar', 'org.freedesktop.thumbnails.Thumbnailer1', 'org.freedesktop.Notifications', 'org.xfce.SessionManager', 'org.xfce.Panel']) {
+			try {
+				const [owner] = await w.__xfdDiff.client.call({ destination: 'org.freedesktop.DBus', path: '/org/freedesktop/DBus', interface: 'org.freedesktop.DBus', member: 'GetNameOwner', signature: 's', values: [name] });
+				roles.set(owner, name);
+			} catch { /* not owned now */ }
+		}
+		const self = [...roles].find(([, name]) => name === 'org.xfce.xfdesktop')?.[0];
+		const label = value => typeof value === 'string' && /^:1\\.\\d+$/.test(value) ? roles.get(value) ?? ':1.N' : value;
+		const raw = (w.__xfdDiff?.messages ?? []).splice(0);
+		const ownTraffic = raw.filter(m => {
+			const fields = m.fields instanceof Map ? m.fields : new Map(Object.entries(m.fields ?? {}).map(([k, v]) => [Number(k), v]));
+			const sender = fields.get(7)?.value, destination = fields.get(6)?.value;
+			return self !== undefined && (sender === self || destination === self || destination === 'org.xfce.xfdesktop');
+		});
+		const messages = ownTraffic.map(m => JSON.stringify({
+			type: m.type, flags: m.flags, serial: m.serial,
+			fields: Object.fromEntries([...(m.fields instanceof Map ? m.fields : Object.entries(m.fields ?? {}))].map(([k, v]) => [k, label(v?.value ?? v)])),
+			body: m.buffer ? hex(m.buffer).slice((m.bodyOffset ?? 0) * 2) : null,
+		}, (k, v) => typeof v === 'bigint' ? String(v) : v));
 		return JSON.stringify({ yaml, xfconf, desktop, processes, messages });
 	})()`).then(JSON.parse);
 }
@@ -275,7 +303,7 @@ function normalizeMessages(messages) {
 	return messages.map(text => text
 		.replace(/:1\.\d+/g, ':1.N')
 		.replace(/"serial":\d+/g, '"serial":N')
-		.replace(/"(reply_serial|replySerial)":\d+/g, '"$1":N')
+		.replace(/"5":\d+/g, '"5":N')
 		.replace(/_TIME\d+/g, '_TIMEN'));
 }
 
