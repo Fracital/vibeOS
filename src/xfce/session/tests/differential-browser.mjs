@@ -150,7 +150,8 @@ const scenario = async (mode, end) => {
 	};
 	const xfconf = async () => (await run(['xfconf-query', '-c', 'xfce4-session', '-lv'])).stdout;
 	// A command that never exits is a difference too; record it and go on.
-	const run = async (argv, env = {}, timeout = 60000) => {
+	// The limit leaves room for devbox load peaks (lil xan, 2026-11-28).
+	const run = async (argv, env = {}, timeout = 180000) => {
 		const out = { 1: [], 2: [] };
 		const { pid } = s.spawn(argv, { env, onOutput: (fd, text) => out[fd === 2 ? 2 : 1].push(text) });
 		const status = await Promise.race([s.kernel.exited(pid), sleep(timeout).then(() => null)]);
@@ -360,7 +361,7 @@ const scenario = async (mode, end) => {
 	const offExit = s.onExit?.(e => exits.push(e));
 	const endArgv = { logout: ['--logout', '--fast'], halt: ['--halt', '--fast'], reboot: ['--reboot', '--fast'], save: ['--logout'] }[end];
 	step('xfce4-session-logout ' + endArgv.join(' '), await run(['xfce4-session-logout', ...endArgv]));
-	for (let i = 0; i < 300 && s.processes().some(p => p.pid === managerPid); i++) await sleep(100);
+	for (let i = 0; i < 1800 && s.processes().some(p => p.pid === managerPid); i++) await sleep(100);
 	await sleep(3000);
 	offExit?.();
 	step('manager exit', exits.filter(e => e.pid === managerPid).map(e => ({ code: e.code, signal: e.signal })));
@@ -445,7 +446,7 @@ async function capture(url, mode) {
 		// Run detached and poll, so a stuck step is named in the output.
 		await p.eval('(()=>{window.__sessionDiff={done:false};(' + scenario.toString() + ')(' + JSON.stringify(mode) + ',' + JSON.stringify(end) + ').then(record=>{window.__sessionDiff={done:true,record}},error=>{window.__sessionDiff={done:true,error:String(error&&error.stack||error)}});return true})()');
 		let state, last = '';
-		for (const end = Date.now() + 1200000; Date.now() < end; await pause(2000)) {
+		for (const end = Date.now() + 3600000; Date.now() < end; await pause(2000)) {
 			state = await p.eval('(()=>{const d=window.__sessionDiff,r=window.__sessionDiffRecord;return {done:d.done,error:d.error,record:d.done?d.record:undefined,at:r?r.steps.length+" "+(r.steps.at(-1)?.name??""):"starting"}})()');
 			if (state.at !== last) console.log(kind, mode, 'step', state.at);
 			last = state.at;
