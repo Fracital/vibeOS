@@ -138,3 +138,26 @@ fade-out and SM proxy code (not compiled into the Broadway wasm build).
 | failsafe session start in priority groups, registration barriers | unit startup, failsafe |
 | saved session restore and active workspace | unit startup, session-store |
 | session chooser | unit chooser (28/28 browser widget tests) |
+
+## Named differences (not emulated)
+
+Each is a decision recorded by the coordinator; nothing else differs.
+
+| What | Why | Decision |
+| --- | --- | --- |
+| `--gtk-debug FLAGS` diagnostic stream on stderr (GTK icon lookups, GtkBuilder dumps, text B-tree dumps, size requests, multihead warnings) | The JS port has no GTK runtime, so it has no GTK diagnostic source; replaying captured text would be faking. The option is accepted and parsed as in the wasm build: same help, errors and exit status. `--gdk-debug`, `--gdk-no-debug` and `$GDK_DEBUG` are emulated. | coordinator, 2026-11-28 |
+| GModule assertion lines (`g_module_symbol`, `g_module_close`) on stderr | wasm-only GLib assertions with no native counterpart | coordinator, 2026-11-26 (PORT_STATUS.md) |
+| ANSI color in GLib messages | the native CLI colors by its real descriptor (a pipe in the differential, so no color) | coordinator, 2026-11-26 (PORT_STATUS.md) |
+
+## What the differential normalizes
+
+Values that differ by construction in every run, in both builds:
+process IDs, timestamps (`HH:MM:SS.mmm`, `LastAccess=`), D-Bus unique
+names, generated client IDs (mapped to the client's Program), inhibitor
+cookies, the ICE listener socket and authority file names, and the
+SESSION_MANAGER transport name (`wasm/vibeos:` for the wasm kernel
+socket, `wasm/emscripten:` for the JS port's host listener; the path after
+it is compared). Child nodes under /org/xfce/SessionClients are compared
+as a set because their GHashTable order follows the random client IDs.
+Client signals between two manager signals are compared per client in
+order, because their interleaving follows separate client processes.

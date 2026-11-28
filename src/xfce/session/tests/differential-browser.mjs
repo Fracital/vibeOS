@@ -416,6 +416,14 @@ function normalize(record) {
 		// fixed names keep their order (gdbus-objects.ts, checked against GLib).
 		if (Array.isArray(value?.values) && typeof value.values[0] === 'string' && value.values[0].includes('<node name="<client'))
 			value.values[0] = value.values[0].replace(/(  <node name="[^"]*"\/>\n)+/, block => block.split(/(?<=\n)/).sort().join(''));
+		// Coordinator decision 2026-11-28: the --gtk-debug diagnostic stream
+		// (GTK's own output: icon lookups, GtkBuilder dumps, text B-tree dumps,
+		// size requests, multihead warnings) is a named, non-emulated
+		// difference; the JS port has no GTK runtime. For a command that
+		// passes --gtk-debug only, keep the lines the program itself writes
+		// and compare those.
+		if (value && typeof value.stderr === 'string' && entry.name.includes('--gtk-debug'))
+			value.stderr = value.stderr.split('\n').filter(line => /^\((?:process|xfce4-session|xfce4-session-logout):<pid>\): xfce4-session(?:-logout)?-|^xfce4-session(?:-logout)?: |^Type '|^Gdk-Message: |^Supported debug values/.test(line)).join('\n');
 		if (value && typeof value.stderr === 'string')
 			// The page joins output lines, so a final newline is not visible.
 			value.stderr = value.stderr.replace(/\n\([a-z0-9-]+:<pid>\): GModule-CRITICAL \*\*: <time>: g_module_(?:symbol|close): assertion 'module != NULL' failed(?:\n|$)/g, '').replace(/\n+$/, '');
