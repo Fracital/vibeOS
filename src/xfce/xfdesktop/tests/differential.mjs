@@ -260,8 +260,9 @@ async function run(mode) {
 			if (!frame || document.getElementById('vo-loader') || root?.dataset.nativeShell !== 'native') return false;
 			const node = ${mode === 'wasm' ? `document.querySelector('canvas[data-gtk-shell=desktop]')` : `document.querySelector('.vgtk-xfdesktop-monitor')`};
 			return !!node && node.getBoundingClientRect().width > 0;
-		})()`), mode + ' desktop');
-		const welcome = await page.eval(`(() => { const e = document.querySelector('.vo-welcome-primary'); if (!e) return null; const r = e.getBoundingClientRect(); return JSON.stringify({ x: r.x + r.width / 2, y: r.y + r.height / 2 }); })()`);
+		})()`), mode + ' desktop', 240000);
+		// A busy page can miss one evaluation deadline; poll catches that.
+		const welcome = await poll(() => page.eval(`(() => { const e = document.querySelector('.vo-welcome-primary'); if (!e) return 'none'; const r = e.getBoundingClientRect(); return JSON.stringify({ x: r.x + r.width / 2, y: r.y + r.height / 2 }); })()`), 'welcome check', 240000).then(v => v === 'none' ? null : v);
 		if (welcome) { const { x, y } = JSON.parse(welcome); await page.click(x, y); }
 		console.log(mode, 'desktop up');
 		const monitor = await page.eval(installMonitor);
