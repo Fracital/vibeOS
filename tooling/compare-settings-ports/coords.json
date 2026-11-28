@@ -1,0 +1,37 @@
+{
+	"_comment": [
+		"Scenario 4 single-clicks the 'Window Manager' category item of the",
+		"Settings Manager. The JS port item is a vgtk DOM element whose rect the",
+		"harness reads, so no coordinate is needed for the candidate. The wasm",
+		"reference window is a Broadway canvas with no DOM target, so the",
+		"integrator must measure the item center here, once per --scale.",
+		"",
+		"dx and dy are CSS-pixel offsets from the vibeOS window element's",
+		"top-left (its getBoundingClientRect x,y, which the harness prints) to",
+		"the center of the 'Window Manager' item. They include the vibeOS",
+		"titlebar, so measure to the item as it sits in the framed window.",
+		"",
+		"Measurement step (run from the repo root through the shared slot",
+		"wrapper, matching how the harness itself is run):",
+		"  /home/dev/.cache/vibeos-coord/slot browser \\",
+		"    node tooling/compare-settings-ports.mjs --program settings \\",
+		"    --scale 1 --measure --url <cross-origin-isolated-site-url>",
+		"  (for Firefox add --browser firefox under xvfb-run; never DISPLAY :10)",
+		"The --measure run launches the wasm Settings Manager, writes",
+		"settings-measure.png to --out and prints the window rect {x,y,w,h}.",
+		"Open the PNG, read the pixel center of the 'Window Manager' item, and",
+		"set dx = itemCenterX - rect.x and dy = itemCenterY - rect.y at the",
+		"matching scale. A null below means not yet measured; the harness exits",
+		"with a clear error naming scale and program until it is filled in."
+	],
+	"scale1": {
+		"xfce4-settings-manager": {
+			"window-manager-item": { "dx": null, "dy": null }
+		}
+	},
+	"scale2": {
+		"xfce4-settings-manager": {
+			"window-manager-item": { "dx": null, "dy": null }
+		}
+	}
+}
