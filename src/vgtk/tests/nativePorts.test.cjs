@@ -672,3 +672,55 @@ test('multi-window CLI modal replies bypass an awaiting action and WM-close canc
 		assert.equal(await close,true);assert.deepEqual(await running,{code:0});assert.equal(mounted.size,0);
 	}finally{await runtime.dispose();}
 });
+
+test('keyed views: one process with several WM frames, routed messages, last close ends it',async()=>{
+	let host,ctx,disposed=0;const received=[],closed=[];
+	const {runtime,events}=fixture([descriptor('terminal',async(h,c)=>{
+		host=h;ctx=c;await h.openKeyedView('1',{title:'Terminal 1'});
+		return {receiveView(key,message){received.push([key,message]);},keyedViewClosed(key){closed.push(key);},dispose(){disposed++;}};
+	},{startup:'on-demand',replaces:['xfce4-terminal']})],'?native-terminal=1');
+	await runtime.launch(['xfce4-terminal']);
+	await host.openKeyedView('2',{title:'Terminal 2'});
+	assert.deepEqual(events.filter(e=>e[0]==='open').map(e=>[e[1],e[2].title,e[2].program]),[['terminal#1','Terminal 1','xfce4-terminal'],['terminal#2','Terminal 2','xfce4-terminal']]);
+	ctx.sendView('2','data',7);ctx.sendView('9','data',8);
+	await assert.rejects(host.openKeyedView('bad#key'),/Invalid native view key/);
+	assert.deepEqual(events.filter(e=>e[0]==='send'),[['send','terminal#2',{type:'data',payload:7}]]);
+	await runtime.receive('terminal#1',{type:'input',payload:1});
+	await runtime.receive('terminal#9',{type:'input',payload:2});
+	assert.deepEqual(received,[['1',{type:'input',payload:1}]]);
+	await runtime.viewClosed('terminal#1');
+	assert.deepEqual(closed,['1']);assert.equal(disposed,0);assert.equal(runtime.ready('terminal'),true);
+	assert.deepEqual(events.filter(e=>e[0]==='close').map(e=>e[1]),['terminal#1']);
+	await runtime.viewClosed('terminal#2');
+	assert.deepEqual(closed,['1','2']);assert.equal(disposed,1);assert.equal(runtime.ready('terminal'),false);
+});
+
+test('keyed views close with their instance and keep a main view process alive',async()=>{
+	let host,disposed=0;
+	const {runtime,events}=fixture([descriptor('mousepad',async h=>{
+		host=h;await h.openView({title:'main'});
+		return {dispose(){disposed++;}};
+	},{startup:'on-demand'})],'?native-mousepad=1');
+	await runtime.launch(['mousepad']);
+	await host.openKeyedView('a');await host.openKeyedView('b');
+	// the main window closing leaves the process running for its other windows
+	await runtime.viewClosed('mousepad');
+	assert.equal(disposed,0);assert.equal(runtime.ready('mousepad'),true);
+	await host.closeKeyedView('a');
+	await runtime.dispose();
+	assert.equal(disposed,1);
+	assert.deepEqual(events.filter(e=>e[0]==='close').map(e=>e[1]),['mousepad#a','mousepad#b','mousepad']);
+});
+
+test('a keyed view that fails to open is released and not routed',async()=>{
+	let host;const received=[];
+	const {runtime,events,adapter}=fixture([descriptor('terminal',async h=>{host=h;return {receiveView(k,m){received.push(k);},dispose(){}};},{startup:'on-demand',replaces:['xfce4-terminal']})],'?native-terminal=1');
+	await runtime.launch(['xfce4-terminal']);
+	const open=adapter.openView;adapter.openView=async()=>{throw Error('WM refused');};
+	await assert.rejects(host.openKeyedView('3'),/WM refused/);
+	adapter.openView=open;
+	await runtime.receive('terminal#3',{type:'x'});
+	assert.deepEqual(received,[]);
+	assert.deepEqual(events.filter(e=>e[0]==='close').map(e=>e[1]),['terminal#3']);
+	await runtime.dispose();
+});

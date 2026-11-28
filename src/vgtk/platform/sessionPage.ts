@@ -364,7 +364,8 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 					}).catch(error=>console.warn('Native window identity lookup failed',id,error));
 				}
 				view.initialRequisition={width:options.width,height:options.height,position:options.position};
-				const pid=cliPid??processIds.get(id);if(pid!==undefined)win.element.dataset.gtkPid=String(pid);
+				// a keyed window ('<instance>#<key>') belongs to its instance's process
+				const pid=cliPid??processIds.get(id.split('#')[0]);if(pid!==undefined)win.element.dataset.gtkPid=String(pid);
 				if(!win.element.dataset.windowId)throw Error('Native frame has no WM identity');
 				Object.assign(root.style,{width:'100%',height:'100%',overflow:'auto'});
 				createClientPaintProducer.groupNativeClientSurface(root);

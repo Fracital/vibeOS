@@ -5,7 +5,7 @@ import { NativeRpc } from './rpc';
 import {guestPtyClient} from './ptyRpc';
 import {guestCaptureClient} from './captureRpc';
 import { loadRegistry } from './registry';
-import { NativePortRuntime, type DBusPeer, type DBusMessage, type NativePortRegistry, type NativePortId } from './nativePorts';
+import { NativePortRuntime, nativeViewOwner, type DBusPeer, type DBusMessage, type NativePortRegistry, type NativePortId } from './nativePorts';
 import { NativeBus } from './bus';
 import { GuestStatusIcons } from './statusIcons';
 import { GuestFileSystem } from './guestFs';
@@ -220,15 +220,17 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 		},
 		async openView(id,options,portId,cliPid){
 			await liveTheme.ensure(); // global fallback and shared icon theme
-			if(options?.preferDark!==undefined)processPreferences.set(id,options.preferDark);
-			const entry=processTheme(id,options?.preferDark);
+			// keyed windows of one process share its theme scope
+			const owner=nativeViewOwner(id).instanceId;
+			if(options?.preferDark!==undefined)processPreferences.set(owner,options.preferDark);
+			const entry=processTheme(owner,options?.preferDark);
 			await entry.theme.configure({preferDark:options?.preferDark,ignoreXsettings:options?.ignoreXsettings,environment:options?.settingsEnvironment??env});
 			const {settingsEnvironment:_,...viewOptions}=options??{};
 			return rpc.call<string|undefined>('view.open',[id,viewOptions,portId,entry.scope,cliPid]);
 		},
 		setTitle:(id,title)=>rpc.call<void>('view.title',[id,title]),
 		async setPreferDark(id,value){processPreferences.set(id,value);await liveTheme.ensure();await processTheme(id,value).theme.setPreferDark(value);},
-		closeView:async id=>{try{await rpc.call('view.close',[id]);}finally{if(id.startsWith('cli:'))processPreferences.delete(id);await dropTheme(id);}},
+		closeView:async id=>{try{await rpc.call('view.close',[id]);}finally{if(nativeViewOwner(id).key===undefined){if(id.startsWith('cli:'))processPreferences.delete(id);await dropTheme(id);}}},
 		send:(id,message)=>rpc.emit('view.message',[id,message]),
 	});
 });

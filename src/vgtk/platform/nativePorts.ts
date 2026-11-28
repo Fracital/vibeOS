@@ -92,6 +92,12 @@ export interface NativePortHost {
 	setPreferDark?(value:boolean):Promise<void>;
 	setTitle?(title:string):Promise<void>;
 	closeView(): Promise<void>;
+	/** A further toplevel of this same process, keyed by the port (one GTK
+	 * process with several windows: xfce4-terminal, Mousepad). Each key is
+	 * its own WM frame; the instance ends when its last view closes. */
+	openKeyedView?(key:string,options?:NativeViewOptions):Promise<string|undefined>;
+	setKeyedTitle?(key:string,title:string):Promise<void>;
+	closeKeyedView?(key:string):Promise<void>;
 }
 // Boot service IO is bound to its registered process and never reuses
 // the command invocation's separate fd table.
@@ -110,9 +116,15 @@ export interface NativePortContext extends WorkerContext {
 	env: Readonly<Record<string,string>>;
 	pid?:number;
 	process?:NativeBootProcess;
+	/** Send to one keyed view (NativePortHost.openKeyedView). */
+	sendView?(key:string,type:string,payload?:CloneValue):void;
 }
 export interface NativePortHandle {
 	receive?(message: ProgramMessage): void | Promise<void>;
+	/** A message from a keyed view. */
+	receiveView?(key:string,message:ProgramMessage):void|Promise<void>;
+	/** The WM closed a keyed view; the runtime has disposed it on the page. */
+	keyedViewClosed?(key:string,geometry?:NativeCloseGeometry):void|Promise<void>;
 	launch?(argv: readonly string[]): void | Promise<void>;
 	beforeClose?(geometry: NativeCloseGeometry): void | Promise<void>;
 	dispose(): void | Promise<void>;
@@ -239,7 +251,19 @@ interface ActivePort {
 	pid?:number;
 	releaseServices?():void;
 	invalidate(): void;
+	// open keyed views of this instance, and whether its own view is open
+	keyed:Set<string>;
+	mainView:boolean;
 }
+// Keyed view ids are '<instance>#<key>'; instance ids never contain '#'.
+const keyedViewId=(instanceId:string,key:string):string=>{
+	if(!/^[A-Za-z0-9_.-]{1,64}$/.test(key))throw Error('Invalid native view key: '+key);
+	return instanceId+'#'+key;
+};
+export const nativeViewOwner=(viewId:string):{instanceId:string;key?:string}=>{
+	const at=viewId.indexOf('#');
+	return at<0?{instanceId:viewId}:{instanceId:viewId.slice(0,at),key:viewId.slice(at+1)};
+};
 
 // Worker-side lifecycle. The adapter is the sole boundary to the real guest
 // kernel, D-Bus router and page view host. No substitute desktop or bus.
@@ -323,12 +347,36 @@ export class NativePortRuntime {
 				if(!live||this.disposed)throw Error('Native session is stopped');
 				return encodeScaledRootPng(image,width,height);
 			}:undefined,
-			openView: options => {
-				if (!live || this.disposed) return Promise.reject(Error('Native port is stopped: ' + port.id));
-				return this.adapter.openView(instanceId, {...options,program:argv[0],...(options?.ignoreXsettings?{settingsEnvironment:env}:{})}, port.id);
+			openView: async options => {
+				if (!live || this.disposed) throw Error('Native port is stopped: ' + port.id);
+				const frame=await this.adapter.openView(instanceId, {...options,program:argv[0],...(options?.ignoreXsettings?{settingsEnvironment:env}:{})}, port.id);
+				if(entry)entry.mainView=true;else mainView=true;
+				return frame;
 			},
-			closeView: () => this.adapter.closeView(instanceId),
+			closeView: async () => {
+				if(entry)entry.mainView=false;else mainView=false;
+				await this.adapter.closeView(instanceId);
+			},
+			openKeyedView: async (key,options) => {
+				if (!live || this.disposed) throw Error('Native port is stopped: ' + port.id);
+				const id=keyedViewId(instanceId,key);
+				// Register before opening: the view's first message may arrive
+				// before the adapter call resolves.
+				keyed.add(key);
+				try{return await this.adapter.openView(id,{...options,program:argv[0],...(options?.ignoreXsettings?{settingsEnvironment:env}:{})},port.id);}
+				catch(error){keyed.delete(key);await this.adapter.closeView(id);throw error;}
+			},
+			setKeyedTitle:this.adapter.setTitle?async(key,title)=>{
+				if(!live||this.disposed||!keyed.has(key))throw Error('Native view is closed: '+port.id+' '+key);
+				await this.adapter.setTitle!(keyedViewId(instanceId,key),title);
+			}:undefined,
+			closeKeyedView: async key => {
+				const id=keyedViewId(instanceId,key);
+				keyed.delete(key);await this.adapter.closeView(id);
+			},
 		};
+		const keyed=new Set<string>();
+		let mainView=false,entry:ActivePort|undefined;
 		let handle: NativePortHandle | undefined;
 		let pid:number|undefined;
 		let scope:ReturnType<NonNullable<NativePortAdapter["scopeProcessServices"]>>|undefined;
@@ -344,6 +392,9 @@ export class NativePortRuntime {
 				send: (type: string, payload?: CloneValue) => {
 					if (live && !this.disposed) this.adapter.send(instanceId, structuredClone({type, payload}));
 				},
+				sendView: (key:string,type:string,payload?:CloneValue) => {
+					if (live && !this.disposed && keyed.has(key)) this.adapter.send(keyedViewId(instanceId,key), structuredClone({type, payload}));
+				},
 			});
 			if (this.disposed) throw Error('Native port runtime is disposed');
 			if (port.id === 'xfconfd') {
@@ -351,10 +402,11 @@ export class NativePortRuntime {
 				this.directXfconf = new XfconfClient(handle.transport);
 				this.services.xfconf = this.directXfconf;
 			}
-			this.handles.set(instanceId, { port, handle,pid,releaseServices:scope&&(()=>scope?.dispose()), invalidate: () => { live = false; } });
+			entry={ port, handle,pid,releaseServices:scope&&(()=>scope?.dispose()), invalidate: () => { live = false; },keyed,mainView };
+			this.handles.set(instanceId, entry);
 		} catch (error) {
 			live = false;
-			try { await this.bootModals.get(instanceId)?.cancel(); await handle?.dispose(); } finally { try{await this.adapter.closeView(instanceId);}finally{try{if(pid!==undefined)await this.adapter.unregisterProcess?.(instanceId,pid,1,0);}finally{scope?.dispose();this.emitExit(instanceId);}} }
+			try { await this.bootModals.get(instanceId)?.cancel(); await handle?.dispose(); } finally { try{await this.closeKeyed(instanceId,keyed);await this.adapter.closeView(instanceId);}finally{try{if(pid!==undefined)await this.adapter.unregisterProcess?.(instanceId,pid,1,0);}finally{scope?.dispose();this.emitExit(instanceId);}} }
 			throw error;
 		}
 	}
@@ -592,7 +644,17 @@ export class NativePortRuntime {
 		if(cli)return cli.receive(message);
 		const modal=this.bootModals.get(id);
 		if(modal)return Promise.resolve().then(()=>modal.receiver.receive(message));
+		const {instanceId,key}=nativeViewOwner(id);
+		if(key!==undefined)return this.serial(instanceId, async () => {
+			const entry=this.handles.get(instanceId);
+			if(entry?.keyed.has(key))await entry.handle.receiveView?.(key,message);
+		});
 		return this.serial(id, async () => { await this.handles.get(id)?.handle.receive?.(message); });
+	}
+	private async closeKeyed(instanceId:string,keyed:Set<string>):Promise<void>{
+		const errors:unknown[]=[];
+		for(const key of [...keyed]){keyed.delete(key);try{await this.adapter.closeView(keyedViewId(instanceId,key));}catch(error){errors.push(error);}}
+		if(errors.length)throw new AggregateError(errors,'Native keyed view close failed');
 	}
 	async processExited(id:string,pid:number,code:number,signal:number):Promise<void>{
 		await this.serial(id,async()=>{
@@ -605,7 +667,7 @@ export class NativePortRuntime {
 		if (!entry) return;
 		this.handles.delete(id);
 		entry.invalidate();
-		try { await entry.handle.dispose(); } finally { try { await this.adapter.closeView(id); } finally { try{if(entry.pid!==undefined&&!alreadyExited)await this.adapter.unregisterProcess?.(id,entry.pid,code,signal);}finally{entry.releaseServices?.();this.emitExit(id);} } }
+		try { await entry.handle.dispose(); } finally { try { await this.closeKeyed(id,entry.keyed);await this.adapter.closeView(id); } finally { try{if(entry.pid!==undefined&&!alreadyExited)await this.adapter.unregisterProcess?.(id,entry.pid,code,signal);}finally{entry.releaseServices?.();this.emitExit(id);} } }
 	}
 	async viewClosed(id: string, geometry?: NativeCloseGeometry): Promise<boolean> {
 		// A CLI view saves its window size from the same WM geometry a GUI
@@ -614,14 +676,28 @@ export class NativePortRuntime {
 		// the close approval: a GtkApplication window may cancel it.
 		const cli=this.cliViews.get(id);if(cli)return cli.userClose(validCloseGeometry(geometry)?{...geometry}:undefined);
 		const modal=this.bootModals.get(id);if(modal){await modal.cancel();return true;}
+		const {instanceId,key}=nativeViewOwner(id);
+		if(key!==undefined){
+			await this.serial(instanceId,async()=>{
+				const entry=this.handles.get(instanceId);
+				if(!entry||!entry.keyed.has(key))return;
+				entry.keyed.delete(key);
+				try{await entry.handle.keyedViewClosed?.(key,geometry&&{...geometry});}
+				finally{await this.adapter.closeView(id);}
+				if(!entry.keyed.size&&!entry.mainView&&entry.port.startup==='on-demand'&&entry.port.closePolicy!=='keep-running')await this.stop(instanceId);
+			});
+			return true;
+		}
 		await this.serial(id, async () => {
 			const entry = this.handles.get(id);
 			if (!entry) return;
+			entry.mainView=false;
 			if (entry.handle.beforeClose) {
 				if (!validCloseGeometry(geometry)) throw Error('Native WM close geometry required: ' + id);
 				await entry.handle.beforeClose({...geometry});
 			}
-			if (entry.port.startup === 'on-demand' && entry.port.closePolicy !== 'keep-running') await this.stop(id);
+			// A process with other windows open keeps running.
+			if (entry.port.startup === 'on-demand' && entry.port.closePolicy !== 'keep-running' && !entry.keyed.size) await this.stop(id);
 		});
 		return true;
 	}
