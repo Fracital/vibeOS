@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createReadStream } from 'node:fs';
 import { mkdir, mkdtemp, readFile, writeFile, stat, rm } from 'node:fs/promises';
+import { rmSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import { resolve, join, extname } from 'node:path';
@@ -46,6 +47,22 @@ const server = createServer(async (req, res) => {
 await new Promise(done => server.listen(0, '127.0.0.1', done));
 const base = 'http://127.0.0.1:' + server.address().port + '/';
 const pause = ms => new Promise(done => setTimeout(done, ms));
+
+// Every browser this harness starts, with its profile. A crash, an unhandled
+// rejection or a signal must not leave a browser running: orphaned trees of
+// earlier runs held about 8G of devbox RAM on 2026-11-28.
+const browsers = new Set();
+function killBrowsersSync() {
+	for (const { child, profile } of browsers) {
+		try { if (child.exitCode === null) process.kill(-child.pid, 'SIGKILL'); } catch { try { child.kill('SIGKILL'); } catch { /* gone */ } }
+		try { rmSync(profile, { recursive: true, force: true }); } catch { /* best effort */ }
+	}
+	browsers.clear();
+}
+process.on('exit', killBrowsersSync);
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => { killBrowsersSync(); process.exit(130); });
+process.on('uncaughtException', error => { console.error(error); killBrowsersSync(); process.exit(1); });
+process.on('unhandledRejection', error => { console.error(error); killBrowsersSync(); process.exit(1); });
 async function poll(read, label, timeout = 90000) {
 	const end = Date.now() + timeout;
 	let last;
@@ -93,7 +110,8 @@ async function openBrowser(profile, url) {
 	let child, protocol, output = '';
 	if (browser === 'chromium') {
 		const executable = process.env.CHROMIUM ?? join(homedir(), '.cache/ms-playwright/chromium-1255/chrome-linux64/chrome');
-		child = spawn(executable, ['--headless=new', '--no-sandbox', '--disable-dev-shm-usage', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--no-first-run', '--no-default-browser-check', '--password-store=basic', '--remote-debugging-port=0', '--window-size=' + width + ',' + height, '--force-device-scale-factor=' + scale, '--user-data-dir=' + profile, 'about:blank'], { stdio: ['ignore', 'pipe', 'pipe'] });
+		child = spawn(executable, ['--headless=new', '--no-sandbox', '--disable-dev-shm-usage', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--no-first-run', '--no-default-browser-check', '--password-store=basic', '--remote-debugging-port=0', '--window-size=' + width + ',' + height, '--force-device-scale-factor=' + scale, '--user-data-dir=' + profile, 'about:blank'], { stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+		browsers.add({ child, profile });
 		child.stderr.on('data', bytes => output += bytes);
 		const port = await poll(async () => (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0], 'Chromium private port', 10000);
 		const pages = await (await fetch('http://127.0.0.1:' + port + '/json/list')).json();
@@ -138,7 +156,8 @@ async function openBrowser(profile, url) {
 		};
 	}
 	await writeFile(join(profile, 'user.js'), 'user_pref("layout.css.devPixelsPerPx", "' + scale + '.0");\n');
-	child = spawn(process.env.FIREFOX ?? 'firefox', ['--headless', '--no-remote', '--profile', profile, '--remote-debugging-port', '0', 'about:blank'], { stdio: ['ignore', 'pipe', 'pipe'] });
+	child = spawn(process.env.FIREFOX ?? 'firefox', ['--headless', '--no-remote', '--profile', profile, '--remote-debugging-port', '0', 'about:blank'], { stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+	browsers.add({ child, profile });
 	child.stdout.on('data', bytes => output += bytes);
 	child.stderr.on('data', bytes => output += bytes);
 	const endpoint = await poll(() => output.match(/WebDriver BiDi listening on (ws:\/\/[^\s]+)/)?.[1], 'Firefox private BiDi', 15000);
@@ -294,9 +313,11 @@ async function run(mode) {
 		await step('cli-reload', () => page.eval(`${session}.vibeosSession.run(['xfdesktop', '--reload']).then(r => r.code)`));
 		await step('xfconf-icon-size', () => page.eval(`${session}.vibeosSession.xfconfQuery(['-c', 'xfce4-desktop', '-p', '/desktop-icons/icon-size', '-n', '-t', 'int', '-s', '64']).then(r => r.code)`));
 		await step('cli-arrange', async () => {
-			void page.eval(`${session}.vibeosSession.run(['xfdesktop', '--arrange']).then(r => r.code)`);
+			// The CLI waits for the dialog, so start it, answer, then await it.
+			const arrange = page.eval(`${session}.vibeosSession.run(['xfdesktop', '--arrange']).then(r => r.code)`).catch(error => 'ERROR ' + error.message);
 			await pause(2500);
 			await page.key('Enter');
+			steps.arrange = await arrange;
 		}, 3000);
 		return { mode, monitor, home, steps };
 	} finally {
