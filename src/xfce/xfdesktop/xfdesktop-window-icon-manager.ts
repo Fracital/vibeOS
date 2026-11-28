@@ -15,7 +15,7 @@ import type { WindowInfo, WindowList } from '../../vgtk/platform/index.ts';
 import { findProgramInPath } from '../session/xfsm-main.ts';
 import { shellArgv } from '../session/guest-spawn.ts';
 import { windowWithState, type WindowStateProvider } from './window-state.ts';
-import { XfdesktopIconViewModelColumn, type GtkTargetEntry, type XfdesktopIconViewHandle, type XfdesktopIconViewHolderHandle } from './xfdesktop-icon-view-handle.ts';
+import { XfdesktopIconViewModelColumn, type GtkSelectionData, type GtkTargetEntry, type XfdesktopIconViewHandle, type XfdesktopIconViewHolderHandle } from './xfdesktop-icon-view-handle.ts';
 import type { XfceDesktopHandle } from './xfce-desktop-handle.ts';
 import {
 	XfdesktopIconViewManager, XfdesktopIconViewManagerSortFlags,
@@ -44,11 +44,6 @@ function gtkTargetListAddTextTargets(list: GtkTargetEntry[], info: number): void
 	for (const target of ['UTF8_STRING', 'COMPOUND_TEXT', 'TEXT', 'STRING', 'text/plain;charset=utf-8', 'text/plain']) {
 		list.push({ target, flags: 0, info });
 	}
-}
-
-/** GtkSelectionData as the view's drag-data-get answers it. */
-export interface GtkSelectionData {
-	setText(text: string, length: number): void;
 }
 
 /** The XfdesktopBackdropManager call build_root_context_menu makes; its owner types it. */

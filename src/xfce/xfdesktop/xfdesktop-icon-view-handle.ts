@@ -265,6 +265,8 @@ export interface GtkSelectionData {
 	getLength(): number;
 	/** gtk_selection_data_set */
 	set(type: string, format: number, data: string): void;
+	/** gtk_selection_data_set_text: stores the text with the requested target as its type. */
+	setText(text: string, length: number): void;
 	/** gtk_selection_data_set_uris */
 	setUris(uris: readonly string[]): boolean;
 	/** gtk_selection_data_get_uris */
@@ -330,6 +332,7 @@ export function gtkSelectionDataNew(target: string): GtkSelectionData {
 		target, type: null, format: 0, data: null,
 		getLength() { return selection.data === null ? -1 : new TextEncoder().encode(selection.data).length; },
 		set(type, format, data) { selection.type = type; selection.format = format; selection.data = data; },
+		setText(text) { selection.set(selection.target, 8, text); },
 		setUris(uris) {
 			if (target !== 'text/uri-list') return false;
 			selection.set('text/uri-list', 8, uris.map(uri => uri + '\r\n').join(''));

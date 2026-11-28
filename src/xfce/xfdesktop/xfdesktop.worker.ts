@@ -14,8 +14,6 @@ import { XfdesktopFileIconModel } from './file-icons/xfdesktop-file-icon-model.t
 import { XfdesktopFileIconModelFilter, type FileIcon } from './file-icons/xfdesktop-file-icon-model-filter.ts';
 import type { DesktopFileIcon } from './file-icons/xfdesktop-file-icon.ts';
 import { readDesktopRc } from './file-icons/xfdesktop-regular-file-icon.ts';
-import { XfdesktopWindowIconModel } from './xfdesktop-window-icon-model.ts';
-import { XfdesktopWindowIconManager } from './xfdesktop-window-icon-manager.ts';
 import { buildGridParams, XfdesktopIconView, type ViewItem } from './icon-view.ts';
 import { newPositionConfig, PositionLevel, xfwBroadwayMonitor, type Monitor, type PositionConfig } from './icon-positions.ts';
 import { IconPositionStore, tryMigrateIconPositions } from './icon-position-store.ts';
@@ -90,8 +88,6 @@ export class XfdesktopWorker implements LegacyIconBackend {
 	private readonly cleanups: (() => void)[] = [];
 	private readonly retired = new Map<number, DesktopFileIcon[]>();
 	private fileModel?: XfdesktopFileIconModel;
-	private windowModel: XfdesktopWindowIconModel;
-	private windowManager: XfdesktopWindowIconManager;
 	private positions?: IconPositionStore;
 	private applications = new Map<string, DesktopEntry>();
 	private templates = new Map<string, string>();
@@ -120,11 +116,6 @@ export class XfdesktopWorker implements LegacyIconBackend {
 		this.services = context.services;
 		this.fileUtils = new XfdesktopFileUtils(this.services.bus, this.services.launcher, 'Broadway',
 			(monitorId, busy) => this.context.send('desktop-file-cursor', message({ monitorId, busy })));
-		this.windowModel = new XfdesktopWindowIconModel(this.services.windows, () => {
-			this.queueRefresh();
-			this.queueMenu();
-		});
-		this.windowManager = new XfdesktopWindowIconManager(this.windowModel, this.services.windows, windowStateProvider(this.services));
 	}
 
 	reportError = (error: unknown): void => {
@@ -165,7 +156,9 @@ export class XfdesktopWorker implements LegacyIconBackend {
 		this.positions = new IconPositionStore(this.services.fs, configHome + '/xfce4/desktop/icons.screen0.yaml', this.reportError);
 		await this.positions.load();
 		if (!this.services.display.monitors().length) throw Error('xfdesktop requires a display monitor');
-		this.windowModel.constructed();
+		// The desktop window-list menu (menu.c) follows the window list; the
+		// window icon view is the translated manager's own concern now.
+		this.cleanups.push(this.services.windows.subscribe(() => this.queueMenu()));
 		const signal = this.channel.connect('property-changed', (_channel, path) => {
 			if (path.startsWith('/desktop-icons/') || path.startsWith('/desktop-menu/') || path.startsWith('/backdrop/')) {
 				this.queueRefresh();
@@ -260,7 +253,6 @@ export class XfdesktopWorker implements LegacyIconBackend {
 		for (const [id, state] of this.states) {
 			if (!ids.has(id)) {
 				for (const [controller, monitorId] of this.pendingDesktopEditors) if (monitorId === id) controller.abort();
-				this.windowManager.clearMonitorOverride(id);
 				this.positions?.configs.unassignMonitor(state.positionMonitor);
 				this.states.delete(id);
 			}
@@ -323,21 +315,12 @@ export class XfdesktopWorker implements LegacyIconBackend {
 							row: -1, col: -1, x: 0, y: 0,
 						});
 					}
-				} else if (style === 1) {
-					for (const item of this.windowManager.getVisibleItems(monitor)) {
-						const window = item.window;
-						items.push({ id: window.id, row: sortMonitor === monitor.id ? -1 : item.row, col: sortMonitor === monitor.id ? -1 : item.col, placed: false });
-						entries.push({
-							id: window.id, path: '', label: window.title, url: window.icon ?? '', tooltip: window.title, opacity: 0.65,
-							kind: 'window', directory: false, executable: false, row: -1, col: -1, x: 0, y: 0,
-						});
-					}
 				}
 				const view = new XfdesktopIconView(grid, this.setting('/desktop-icons/gravity', 0));
 				if (sortMonitor === monitor.id) {
 					const models = new Map(entries.map(entry => [entry.id, {
 						label: entry.label,
-						priority: entry.kind === 'window' ? 0 : entry.kind === 'special' ? 0
+						priority: entry.kind === 'special' ? 0
 							: this.fileModel?.sortFoldersBeforeFiles && !entry.directory ? 3 : 2,
 					}]));
 					view.sortIcons(items, item => models.get(item.id) ?? null);
@@ -351,12 +334,9 @@ export class XfdesktopWorker implements LegacyIconBackend {
 						continue;
 					}
 					Object.assign(entry, { row: item.row, col: item.col, x: coords.x, y: coords.y });
-					if (entry.kind === 'window') this.windowModel.setPosition(item.id, item.row, item.col);
-					else {
-						const old = this.positions!.configs.lookup(item.id);
-						if (!old || old.row !== item.row || old.col !== item.col || old.monitor.id !== state.positionMonitor.id) {
-							this.positions!.configs.setIconPosition(state.positions, item.id, item.row, item.col, 0n);
-						}
+					const old = this.positions!.configs.lookup(item.id);
+					if (!old || old.row !== item.row || old.col !== item.col || old.monitor.id !== state.positionMonitor.id) {
+						this.positions!.configs.setIconPosition(state.positions, item.id, item.row, item.col, 0n);
 					}
 				}
 			}
@@ -490,7 +470,6 @@ export class XfdesktopWorker implements LegacyIconBackend {
 				await this.fileUtils.execute(icon.path, null, [], time, await this.executionFallback(icon));
 			} else await this.fileUtils.launch(icon.path, time, monitorId);
 		}
-		for (const id of ids) if (this.windowModel.getWindow(id)) await this.windowManager.activate(id);
 	}
 
 	private async createFile(intent: ActionIntent, directory: boolean, template?: string): Promise<void> {
@@ -572,9 +551,6 @@ export class XfdesktopWorker implements LegacyIconBackend {
 		const state = this.states.get(intent.monitorId) ?? [...this.states.values()][0];
 		switch (intent.action) {
 			case 'open': await this.activate(intent.ids, time, intent.monitorId); break;
-			case 'close-window':
-				for (const id of intent.ids) if (this.windowModel.getWindow(id)) await this.services.windows.close(id);
-				break;
 			case 'open-desktop': await this.fileUtils.openFolders([this.folder], time); break;
 			case 'create-launcher':
 			case 'create-link': {
@@ -700,8 +676,7 @@ export class XfdesktopWorker implements LegacyIconBackend {
 				col = slot.col;
 				view.placeItemInGridAt(item, row, col);
 			}
-			if (icon.kind === 'window') this.windowManager.moveIcon(icon.id, state.monitor, row, col, sourceMonitors.get(icon.id));
-			else this.positions!.configs.setIconPosition(state.positions, icon.id, row, col, 0n);
+			this.positions!.configs.setIconPosition(state.positions, icon.id, row, col, 0n);
 		}
 		this.publishIcons();
 	}
@@ -712,7 +687,6 @@ export class XfdesktopWorker implements LegacyIconBackend {
 		for (const controller of this.pendingDesktopEditors.keys()) controller.abort();
 		for (const cleanup of this.cleanups.splice(0)) cleanup();
 		for (const cleanup of this.templateWatches.splice(0)) cleanup();
-		this.windowModel.finalize();
 		this.fileModel?.dispose();
 		for (const icons of this.retired.values()) for (const icon of icons) icon.release?.();
 		this.retired.clear();

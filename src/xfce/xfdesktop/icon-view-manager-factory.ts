@@ -17,6 +17,8 @@ import {
 	XfdesktopIconViewManager, XfdesktopIconViewManagerSortFlags,
 	type XfdesktopContextMenu, type XfdesktopDialogRunner,
 } from './xfdesktop-icon-view-manager.ts';
+import { xfdesktopWindowIconManagerNew as translatedWindowIconManagerNew } from './xfdesktop-window-icon-manager.ts';
+import type { MenuIconLookup } from './xfw-window-action-menu.ts';
 
 /** The existing worker icon code, as the adapter needs it. */
 export interface LegacyIconBackend {
@@ -44,6 +46,8 @@ export interface IconViewManagerConstruct {
 	createIconView(desktop: XfceDesktopHandle): XfdesktopIconViewHandle;
 	/** xfdesktop_icon_view_holder_new */
 	createIconViewHolder(desktop: XfceDesktopHandle, iconView: XfdesktopIconViewHandle): XfdesktopIconViewHolderHandle;
+	/** GTK_ICON_SIZE_MENU icons for the window manager's menu items, from a worker cache. */
+	menuIcon?: MenuIconLookup;
 }
 
 /** A context menu whose items run their callbacks through the manager. */
@@ -129,9 +133,22 @@ class LegacyIconViewManager extends XfdesktopIconViewManager {
 	}
 }
 
-// xfdesktop-window-icon-manager.c xfdesktop_window_icon_manager_new
+// xfdesktop-window-icon-manager.c xfdesktop_window_icon_manager_new: the
+// translated manager over the icon view proxy (xfdesktop-window-icon-manager.ts).
+// create_icon_view_holder takes the application's XfwScreen and accel group;
+// the factory already closed over them, so they are dropped here.
 export function xfdesktopWindowIconManagerNew(properties: IconViewManagerConstruct): XfdesktopIconViewManager {
-	return new LegacyIconViewManager(properties, properties.backend, ICON_STYLE_WINDOWS);
+	return translatedWindowIconManagerNew({
+		screen: properties.screen,
+		channel: properties.channel,
+		accelGroup: properties.accelGroup,
+		backdropManager: properties.backdropManager,
+		desktops: [...properties.desktops],
+		dialogs: properties.dialogs,
+		createIconView: desktop => properties.createIconView(desktop),
+		createIconViewHolder: (_screen, desktop, iconView) => properties.createIconViewHolder(desktop, iconView),
+		menuIcon: properties.menuIcon,
+	});
 }
 
 // xfdesktop-file-icon-manager.c xfdesktop_file_icon_manager_new. The

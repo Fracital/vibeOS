@@ -1271,6 +1271,7 @@ export class XfdesktopApplication extends GObject implements XfdesktopFileIconMa
 			desktops: this.desktops, dialogs: this as XfdesktopDialogRunner, backend: this.options.iconBackend,
 			createIconView: (desktop: XfceDesktopHandle) => this.createIconView(desktop),
 			createIconViewHolder: (desktop: XfceDesktopHandle, iconView: XfdesktopIconViewHandle) => this.createIconViewHolder(desktop, iconView),
+			menuIcon: (iconNames: readonly string[]) => this.menuIconLookup(iconNames),
 		});
 		switch (this.iconStyle) {
 			case XfceDesktopIconStyle.None:
@@ -1278,6 +1279,7 @@ export class XfdesktopApplication extends GObject implements XfdesktopFileIconMa
 				break;
 
 			case XfceDesktopIconStyle.Windows:
+				this.prefetchMenuIcons();
 				this.iconViewManager = xfdesktopWindowIconManagerNew(construct());
 				break;
 
@@ -1322,6 +1324,37 @@ export class XfdesktopApplication extends GObject implements XfdesktopFileIconMa
 		}
 		// The existing icon code draws per style; the adapters refresh it.
 		this.options.iconBackend.queueRefresh();
+	}
+
+	// GTK_ICON_SIZE_MENU (16px) icons for build_root_context_menu and the
+	// window action menu, which look them up synchronously. The window
+	// manager's g_object_new has no async step, so the names are prefetched
+	// into this cache and a name not yet resolved shows no image until then.
+	private readonly menuIcons = new Map<string, MenuIcon>();
+	private static readonly windowMenuIconNames: readonly string[] = [
+		'org.xfce.appfinder', 'system-run', 'view-sort-ascending', 'go-next', 'preferences-desktop-wallpaper',
+		'window-minimize-symbolic', 'window-minimize-symbolic.symbolic', 'window-minimize', 'xfce-wm-minimize',
+		'window-maximize-symbolic', 'window-maximize-symbolic.symbolic', 'window-maximize', 'xfce-wm-maximize',
+		'window-close-symbolic', 'window-close-symbolic.symbolic', 'window-close',
+	];
+
+	// gtk_icon_theme_choose_icon_for_scale over a GThemedIcon: the first name
+	// the theme has, from the prefetched cache.
+	private menuIconLookup(iconNames: readonly string[]): MenuIcon | undefined {
+		for (const name of iconNames) {
+			const icon = this.menuIcons.get(name);
+			if (icon) return icon;
+		}
+		return undefined;
+	}
+
+	private prefetchMenuIcons(): void {
+		const scale = Math.max(1, Math.round(this.services.display.monitors().find(monitor => monitor.primary)?.scale ?? 1));
+		for (const name of XfdesktopApplication.windowMenuIconNames) {
+			void this.services.icons.lookup(name, 16, scale, { gicon: true }).then(icon => {
+				if (icon) this.menuIcons.set(name, { url: icon.url, symbolic: icon.symbolic ?? false });
+			}).catch(() => undefined);
+		}
 	}
 
 	/**
