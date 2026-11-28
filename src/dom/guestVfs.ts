@@ -26,6 +26,15 @@ export type IpcReply = { value?: unknown; error?: string };
 export type IpcFunc = (message: Record<string, unknown>, send: (reply: IpcReply) => void) => void;
 export type IpcTable = Record<string, IpcFunc>;
 export type ProcessState = 'R' | 'S' | 'T';
+// The layout's openHandle after installGuestVfs: mode is open(2)'s third
+// argument, applied less the caller's umask when O_CREAT creates the file.
+// Dusk's FSBackend type has no such parameter.
+export type OpenHandleWithMode = (
+	path: string,
+	flags: number,
+	caller?: FSCaller,
+	mode?: number
+) => Promise<{ handle: number; size: number; appendOnly: boolean }>;
 
 export interface GuestStatFs {
 	type: string;
@@ -564,15 +573,18 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 			meta.set(to + key.slice(from.length), value);
 		}
 	};
+	const modeFor = (caller: FSCaller | undefined, directory: boolean, requested?: number): number => {
+		const pid = callerPid(caller);
+		const mask = pid > 0 ? umaskOf(pid) : DEFAULT_UMASK;
+		return (requested ?? (directory ? 0o777 : 0o666)) & ~mask & 0o7777;
+	};
 	const created = async (
 		path: string,
 		caller: FSCaller | undefined,
 		directory: boolean,
 		requested?: number
 	): Promise<void> => {
-		const pid = callerPid(caller);
-		const mask = pid > 0 ? umaskOf(pid) : DEFAULT_UMASK;
-		const mode = (requested ?? (directory ? 0o777 : 0o666)) & ~mask & 0o7777;
+		const mode = modeFor(caller, directory, requested);
 		const area = areaOf(path);
 		if (area === 'memory') {
 			// Seeded system files have no record and stay root-owned. Anything
@@ -956,7 +968,19 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 		await base.rename(source, destination, caller);
 		if (areaOf(source) === 'memory') moveMemory(source, destination);
 	};
-	layout.openHandle = async (path, flags, caller) => {
+	// Dusk's mount table hands the persistent store only (path, flags, caller),
+	// so the create mode of an open(2) travels beside the call. Dusk reaches
+	// the store's openHandle synchronously from base.openHandle, and the store
+	// reads its arguments before its first await.
+	let pendingCreate: { path: string; mode: number } | undefined;
+	const persistentOpen = persistent.openHandle;
+	persistent.openHandle = (path, flags, caller, mode) => {
+		const pending = pendingCreate;
+		pendingCreate = undefined;
+		return persistentOpen(path, flags, caller, mode ?? (pending?.path === path ? pending.mode : undefined));
+	};
+	layout.openHandle = async (path: string, flags: number, caller?: FSCaller, mode?: number) => {
+		if (mode !== undefined && (!Number.isInteger(mode) || mode < 0)) throw fsError('EINVAL', 'open', path);
 		const exclusive = (flags & (O_CREAT | O_EXCL)) === (O_CREAT | O_EXCL);
 		const target = exclusive || flags & O_NOFOLLOW ? resolveEntry(path, caller, 'open') : resolve(path, true, caller, 'open');
 		if(!exclusive && flags & O_NOFOLLOW && (await statAt(target,caller,'open')).isSymlink)throw fsError('ELOOP','open',target);
@@ -996,9 +1020,34 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 			if (fresh && !(flags & O_CREAT)) throw fsError('ENOENT', 'open', target);
 		}
 		if ((flags & O_ACCMODE) !== 1) demand(target, 4, caller, 'open');
-		const opened = await base.openHandle(target, flags, caller);
-		if (fresh) await created(target, caller, false);
-		return opened;
+		// open(2) applies the requested mode, less the caller's umask, only to
+		// a file this call creates, and the new name never shows another mode
+		// (mkstemp's 0600). The access check above ran first, as Linux skips
+		// it for the creator.
+		const createMode = mode !== undefined && flags & O_CREAT ? modeFor(caller, false, mode) : undefined;
+		if (createMode === undefined) {
+			const opened = await base.openHandle(target, flags, caller);
+			if (fresh) await created(target, caller, false);
+			return opened;
+		}
+		if (area === 'persistent') {
+			pendingCreate = { path: backendPath(target), mode: createMode };
+			const opening = base.openHandle(target, flags, caller);
+			const unclaimed = pendingCreate !== undefined;
+			pendingCreate = undefined;
+			const opened = await opening;
+			// a Dusk change that defers the store call loses atomicity, never the mode
+			if (unclaimed && fresh) await created(target, caller, false, mode);
+			return opened;
+		}
+		const record = fresh ? { mode: createMode, uid: GUEST_UID, gid: GUEST_GID } : undefined;
+		if (record) meta.set(target, record);
+		try {
+			return await base.openHandle(target, flags, caller);
+		} catch (error) {
+			if (record && meta.get(target) === record) meta.delete(target);
+			throw error;
+		}
 	};
 	const virtual = (handle: number): VirtualHandle | undefined => {
 		const record = handles.get(handle);

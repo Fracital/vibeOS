@@ -60,6 +60,15 @@ export interface GuestFsBackend extends FSBackend {
 	lstat(path: string, caller?: FSCaller): Promise<GuestStat>;
 	symlink(target: string, path: string, caller?: FSCaller): Promise<void>;
 	readlink(path: string, caller?: FSCaller): Promise<string>;
+	// mode is the final permission set (umask already applied) for a file this
+	// call creates. It lands in the same journal publish as the new name, so no
+	// reader sees the file with the default 0644 first (mkstemp's 0600).
+	openHandle(
+		path: string,
+		flags: number,
+		caller?: FSCaller,
+		mode?: number
+	): Promise<{ handle: number; size: number; appendOnly: boolean }>;
 	// Atomic O_APPEND write: read and rewrite happen under one exclusive lock.
 	appendFileBytes(path: string, data: Uint8Array): Promise<void>;
 	renameNoReplace(from: string, to: string): Promise<void>;
@@ -417,7 +426,12 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 	};
 	// Write a whole file atomically: OPFS commits a writable on close() and
 	// discards it on abort(), so readers see the old or the new contents.
-	const writeBytesUnlocked = async (path: string, data: Uint8Array, syscall = 'open'): Promise<void> => {
+	const writeBytesUnlocked = async (
+		path: string,
+		data: Uint8Array,
+		syscall = 'open',
+		createMode?: number
+	): Promise<void> => {
 		if (path === '/') throw fsError('EISDIR', syscall, path);
 		guard(path, syscall);
 		const existing = await lookup(path);
@@ -428,6 +442,7 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 		let dirty = changed;
 		if (!existing) {
 			dirty = dropInodes(path) || dirty;
+			if (createMode !== undefined) inodes.set(path, { mode: createMode & 0o7777 });
 			touchDirectory(parentOf(path));
 			dirty = true;
 		} else if (isLink(path, existing)) {
@@ -438,7 +453,10 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 		try {
 			await writeAtomic(directory, baseOf(path), copy, path);
 		} catch (error) {
-			if (!existing) await directory.removeEntry(baseOf(path)).catch(() => {});
+			if (!existing) {
+				await directory.removeEntry(baseOf(path)).catch(() => {});
+				if (createMode !== undefined) inodes.delete(path);
+			}
 			throw error;
 		}
 		if (quota !== null) {
@@ -849,8 +867,9 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 		inodes: () => shared(async () => inodes),
 		cachedInodes: () => inodes,
 		usage: () => shared(async () => ({ used: quota === null ? await sizeOfTree(root, '/') : usedBytes, quota })),
-		openHandle: async (path, flags) => {
+		openHandle: async (path, flags, _caller, mode) => {
 			const target = normalizePath(path);
+			if (mode !== undefined && (!Number.isInteger(mode) || mode < 0)) throw fsError('EINVAL', 'open', target);
 			return exclusive(async () => {
 				const entry = await lookup(target);
 				if (entry && flags & O_EXCL && flags & O_CREAT) throw fsError('EEXIST', 'open', target);
@@ -858,7 +877,9 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 				if (!entry && !(flags & O_CREAT)) throw fsError('ENOENT', 'open', target);
 				if (entry?.kind === 'directory') throw fsError('EISDIR', 'open', target);
 				let contents: Uint8Array = new Uint8Array(0);
-				if (!entry || flags & O_TRUNC) await writeBytesUnlocked(target, contents);
+				// as in open(2), the mode applies only when this call creates the file
+				if (!entry || flags & O_TRUNC)
+					await writeBytesUnlocked(target, contents, 'open', entry ? undefined : mode);
 				else contents = await readBytesUnlocked(target);
 				const handle = nextHandle++;
 				handles.set(handle, {
