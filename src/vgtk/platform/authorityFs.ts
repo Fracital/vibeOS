@@ -31,8 +31,12 @@ export function createGuestAuthorityFs(server:AuthorityServer,pid:number,_home:s
 			if(op==='write'&&!(data instanceof Uint8Array))throw denied();
 			const result=await server.page(op,path,data);
 			if(op==='stat'){
-				const attr=result as {ino:number;mode:number;ctime?:number};
-				if(!Number.isSafeInteger(attr.ino)||typeof attr.ctime!=='number'||typeof attr.mode!=='number')throw Error('Guest authority inode metadata unavailable');
+				const attr=result as {ino:number;mode:number};
+				// ino and mode prove the path resolved to real metadata. ctime is
+				// absent for read-only rootfs entries (overlay base), so it is not
+				// required here; iceauth only needs it for lock files, which are
+				// new upper-layer files that carry it.
+				if(!Number.isSafeInteger(attr.ino)||typeof attr.mode!=='number')throw Error('Guest authority inode metadata unavailable');
 				if((attr.mode&0o170000)===0o040000)parents.set(attr.ino,path);
 			}
 			return result;

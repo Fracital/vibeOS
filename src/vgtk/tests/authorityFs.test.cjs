@@ -24,13 +24,20 @@ test('authority uses real PID and exclusive guest MKNOD without changing errno',
 
 test('paths outside home and /tmp reach the server, which applies the guest permissions',async()=>{
  const seen=[];
- const server={page:async(op,path)=>{seen.push([op,path]);if(path==='/usr/share')return {ino:5,mode:0o40755,ctime:1};if(path==='/usr/share/x-c')throw Object.assign(Error('EACCES: permission denied'),{code:'EACCES'});throw Object.assign(Error('ENOENT: no such file or directory'),{code:'ENOENT',errno:-2});},
+ // a read-only rootfs directory has ctime null; a tmpfs lock file has ctime
+ const server={page:async(op,path)=>{seen.push([op,path]);if(path==='/usr/share')return {ino:5,mode:0o40755,ctime:null};if(path==='/usr/share/x-c')throw Object.assign(Error('EACCES: permission denied'),{code:'EACCES'});throw Object.assign(Error('ENOENT: no such file or directory'),{code:'ENOENT',errno:-2});},
  async request(){return {value:0};}};
  const fs=createGuestAuthorityFs(server,81,'/home/u',()=>true);
  await assert.rejects(fs.page('stat','/nonexistent/dir'),{code:'ENOENT'});
+ // the rootfs directory stat passes (ino and mode present) and records the parent
  assert.equal((await fs.page('stat','/home/u/../../usr/share')).ino,5);
  await assert.rejects(fs.page('write','/usr/share/x-c',new Uint8Array()),{code:'EACCES'});
  assert.deepEqual(seen.map(([,path])=>path),['/nonexistent/dir','/usr/share','/usr/share/x-c']);
  const wire=payload({dir:5,name:'x-c',mode:0o100644});
  assert.deepEqual(await fs.request(81,4,0,0,wire),{value:0});
+});
+test('a stat without ino or mode is rejected as unavailable metadata',async()=>{
+ const server={page:async()=>({ctime:5}),async request(){return {value:0};}};
+ const fs=createGuestAuthorityFs(server,81,'/home/u',()=>true);
+ await assert.rejects(fs.page('stat','/home/u/x'),/metadata unavailable/);
 });
