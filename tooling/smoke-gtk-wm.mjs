@@ -254,6 +254,10 @@ const app = async (appId) => {
 const sessionFrame = 'document.querySelector("iframe.vo-native-session-frame")';
 const sessionEval = (body) => tab.eval(`(() => { const f = ${sessionFrame}; const s = f && f.contentWindow.vibeosSession; if(!s)return null; ${body} })()`);
 const running = async (name) => ((await sessionEval('return s.processes();')) ?? []).filter((p) => p.name === name).length;
+// With a session manager (native-session, on by default) the failsafe
+// session runs `Thunar --daemon`, which outlives each window it opens, as on
+// an XFCE desktop. Count only the instances a launch started.
+const launched = async (name) => ((await sessionEval('return s.processes();')) ?? []).filter((p) => p.name === name && !(p.argv ?? []).includes('--daemon')).length;
 const windowOf = (id) => `document.querySelector('.vo-window[data-gtk-surface="${id}"]')`;
 const domWindow = (id) => tab.eval(`(async () => {
 	const w = ${windowOf(id)};
@@ -1222,7 +1226,7 @@ try {
 	await tab.shot('06-thunar-file-menu-close.png');
 	// Close Window is the last item
 	await tab.click(area.x + fileMenu.x + 40, area.y + fileMenu.y + fileMenu.height - 16);
-	await until('Thunar to close', async () => ({windows: await tab.eval('document.querySelectorAll(".vo-window[data-gtk-app=\\"native-thunar\\"]").length'), procs: await running('thunar'), frame: await tab.eval(`!!${sessionFrame}`)}), (r) => r.windows === 0 && r.procs === 0 && r.frame, 30000);
+	await until('Thunar to close', async () => ({windows: await tab.eval('document.querySelectorAll(".vo-window[data-gtk-app=\\"native-thunar\\"]").length'), procs: await launched('thunar'), frame: await tab.eval(`!!${sessionFrame}`)}), (r) => r.windows === 0 && r.procs === 0 && r.frame, 30000);
 	pass('File > Close Window closed the vibeOS window; Thunar exited and the session frame stays for the next program');
 
 	// 7. Mousepad: typing reaches GTK, vibeOS shortcuts keep working, and a
@@ -1310,7 +1314,7 @@ try {
 	// the vibeOS close button of the main window: GTK closes it, Thunar exits
 	assert.deepEqual(await hostFailures(), [], 'session host failures');
 	await clickButton(small.id, 'close');
-	await until('Thunar to close from the vibeOS close button', async () => ({windows: await tab.eval('document.querySelectorAll(".vo-window[data-gtk-app=\\"native-thunar\\"]").length'), procs: await running('thunar')}), (r) => r.windows === 0 && r.procs === 0, 30000);
+	await until('Thunar to close from the vibeOS close button', async () => ({windows: await tab.eval('document.querySelectorAll(".vo-window[data-gtk-app=\\"native-thunar\\"]").length'), procs: await launched('thunar')}), (r) => r.windows === 0 && r.procs === 0, 30000);
 	pass('the vibeOS close button closed Thunar\'s main window in GTK and Thunar exited');
 	assert.deepEqual(await hostFailures(), [], 'session host failures');
 	assert.deepEqual(errors, [], 'uncaught errors on the page');
