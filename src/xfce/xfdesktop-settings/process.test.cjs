@@ -1,0 +1,169 @@
+// The process level of settings/main.c: options, version text, window
+// options, xfconf bindings' value transforms, dialogs and their order.
+const assert = require('node:assert/strict');
+const {test} = require('node:test');
+const path = require('node:path');
+const built = path.resolve(__dirname, '../../../.parity/xfdesktop-settings-tests');
+const {XfconfClient, variantFor} = require(built + '/vgtk/platform/xfconfChannel.js');
+const base = built + '/xfce/xfdesktop-settings/';
+const cli = require(base + 'cli.js');
+const main = require(base + 'main.js');
+const {SettingsBindings} = require(base + 'bindings.js');
+const {XfdesktopSettingsWorker} = require(base + 'worker.js');
+const tick = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms));
+
+function channelFixture(initial = {}, failing = false) {
+	const data = new Map(Object.entries(initial).map(([p, v]) => [p, v && v.signature ? v : variantFor(v)]));
+	const writes = [];
+	let callback = () => {};
+	const transport = {
+		async get(channel, p) { if (failing) throw Error('Could not connect: No such file or directory'); return structuredClone(data.get(p)); },
+		async getAll() { if (failing) throw Error('Could not connect: No such file or directory'); return Object.fromEntries(data); },
+		async set(channel, p, v) { writes.push([p, v]); data.set(p, v); callback(channel, p, v); },
+		async reset(channel, p) { data.delete(p); callback(channel, p, undefined); },
+		subscribe(fn) { callback = fn; return () => {}; },
+	};
+	const channel = new XfconfClient(transport).channel('xfce4-desktop');
+	const emit = (p, value) => { const v = value === undefined ? undefined : value.signature ? value : variantFor(value); if (v) data.set(p, v); else data.delete(p); callback('xfce4-desktop', p, v); };
+	return {channel, writes, emit, data};
+}
+
+test('options: version, debug, GTK options and parse errors with main.c exit codes', () => {
+	const plan = argv => cli.xfdesktop_settings_plan_pending_s2(['xfdesktop-settings', ...argv]);
+	assert.deepEqual(plan(['-V']).values, {version: true});
+	assert.deepEqual(plan(['-eV']).values, {'enable-debug': true, version: true});
+	assert.deepEqual(plan(['--enable-debug', '--display=:1', '--name', 'foo', '--g-fatal-warnings', 'extra']), {kind: 'gui', stderr: '', values: {'enable-debug': true}, rest: ['xfdesktop-settings', 'extra'], gtk: {name: 'foo', fatalWarnings: true}});
+	assert.deepEqual(plan(['--bogus']), {kind: 'exit', code: 1, stdout: '', stderr: "xfdesktop-settings: Unknown option --bogus.\nType 'xfdesktop-settings --help' for usage.\n"});
+	assert.deepEqual(plan(['-x']), {kind: 'exit', code: 1, stdout: '', stderr: "xfdesktop-settings: Unknown option -x.\nType 'xfdesktop-settings --help' for usage.\n"});
+	for (const help of ['--help', '-h', '-?', '--help-all', '--help-gtk']) assert.equal(plan([help]).code, 0);
+	assert.equal(main.xfdesktop_settings_version_text(),
+		'xfdesktop-settings 4.21.1 (Xfce 4.21)\n\nCopyright (c) 2004-2026\n\tThe Xfce development team. All rights reserved.\n\nPlease report bugs to <https://gitlab.xfce.org/xfce/xfdesktop/-/issues>.\n');
+});
+
+test('window identity and gtk_window_set_default_size with -1 axes', () => {
+	assert.deepEqual(main.xfdesktop_settings_window_options({width: -1, height: -1}), {title: 'Desktop', iconName: 'org.xfce.xfdesktop', position: 'center-on-parent', resizable: true});
+	assert.deepEqual(main.xfdesktop_settings_window_options({width: 700, height: -1}), {title: 'Desktop', iconName: 'org.xfce.xfdesktop', position: 'center-on-parent', resizable: true, width: 700});
+	assert.deepEqual(main.xfdesktop_settings_window_options({width: 700, height: 500}).height, 500);
+});
+
+test('xfconf bindings transform stored values like g_value_transform and reset to GParamSpec defaults', async () => {
+	const {channel, emit} = channelFixture({'/b': 7, '/d': variantFor(1.5, 'd'), '/combo': variantFor(true, 'b'), '/spin': variantFor(true, 'b'), '/rgba': [0.1, 0.2, 0.3, 0.4]});
+	const view = new Map(), warnings = [];
+	const bindings = new SettingsBindings(channel, (w, p, v) => view.set(w + ':' + p, v), m => warnings.push(m));
+	await bindings.boolean('check', '/b', false);
+	assert.equal(view.get('check:active'), true);
+	await bindings.boolean('check2', '/d', true);
+	assert.equal(view.get('check2:active'), true);
+	assert.deepEqual(warnings, ['Unable to transform the value of property "active" from type "gdouble" to "gboolean".']);
+	await bindings.bind({widget: 'combo', property: 'active', path: '/combo', signature: 'i', fallback: 2});
+	assert.equal(view.get('combo:active'), 1);
+	await bindings.bind({widget: 'spin', property: 'value', path: '/spin', signature: 'd', fallback: 12});
+	assert.equal(view.get('spin:value'), 12);
+	assert.equal(warnings.length, 2);
+	await bindings.bind({widget: 'color', property: 'rgba', path: '/rgba', signature: 'av', fallback: [1, 1, 1, 1]});
+	assert.deepEqual(view.get('color:rgba'), [0.1, 0.2, 0.3, 0.4]);
+	emit('/b', undefined);
+	emit('/combo', undefined);
+	emit('/spin', undefined);
+	emit('/rgba', undefined);
+	emit('/rgba', variantFor([0.5, 0.5]));
+	assert.deepEqual([view.get('check:active'), view.get('combo:active'), view.get('spin:value'), view.get('color:rgba')], [false, -1, 0, [0.1, 0.2, 0.3, 0.4]]);
+	emit('/d', variantFor(2.5, 'd'));
+	assert.equal(view.get('check2:active'), true);
+	assert.equal(warnings.length, 3);
+	bindings.dispose();
+});
+
+function services(channel, extra = {}) {
+	const spawned = [];
+	return {
+		spawned,
+		xfconf: {channel: () => channel},
+		icons: {async lookup(name, size) { return {url: 'icon:' + name + '@' + size}; }},
+		launcher: {async spawn(argv) { spawned.push(argv); return 7; }},
+		fs: {async readDir() { return []; }, async stat() { throw Error('ENOENT'); }, async readFile() { throw Error('ENOENT'); }, async writeFile() {}, async mkdir() {}, watch() { return () => {}; }},
+		env: {HOME: '/home/user'},
+		thumbnails: {async lookup() { return undefined; }},
+		display: {monitors: () => [{id: 'viewport', x: 0, y: 0, width: 1280, height: 800, scale: 1, primary: true}], activeMonitor: () => 'viewport', subscribe: () => () => {}},
+		windows: {getWorkspace: () => 0, list: () => [], listWorkspaces: () => [{id: 0, name: 'Workspace 1'}], subscribe: () => () => {}},
+		...extra,
+	};
+}
+function process(svc) {
+	const sent = [], out = [], err = [];
+	return {sent, out, err, proc: {services: svc, pid: 42, prgname: 'xfdesktop-settings', debug: false, stdout: t => out.push(t), stderr: t => err.push(t), send: (type, payload) => sent.push({type, payload: structuredClone(payload)})}};
+}
+
+test('xfconf unavailable: the Desktop Settings error dialog with a Quit button', async () => {
+	const {channel} = channelFixture({}, true);
+	const {proc, sent} = process(services(channel));
+	const worker = new XfdesktopSettingsWorker(proc);
+	const error = await worker.xfconf_init();
+	assert.equal(error, 'Could not connect: No such file or directory');
+	const done = worker.xfconf_unavailable_dialog(error);
+	await tick();
+	assert.deepEqual(sent.at(-1), {type: 'message-dialog', payload: {parent: false, title: 'Desktop Settings', icon: 'dialog-error', primary: 'Unable to contact settings server', secondary: error,
+		buttons: [{stock_id: 'application-exit', label: 'Quit', response: -3, iconUrl: 'icon:application-exit@16'}], id: 1, iconUrl: 'icon:dialog-error@48'}});
+	worker.receive({type: 'dialog-response', payload: {id: 1, response: -3}});
+	assert.equal(await done, -3);
+});
+
+test('placement direction: the confirm dialog runs, xfdesktop --arrange is spawned, then gravity is written', async () => {
+	const {channel, writes, emit} = channelFixture({'/desktop-icons/gravity': 1});
+	const svc = services(channel);
+	const {proc, sent} = process(svc);
+	const worker = new XfdesktopSettingsWorker(proc);
+	await worker.xfconf_init();
+	await worker.keyboard_shortcuts_init();
+	await worker.init();
+	await tick(10);
+	writes.length = 0;
+	worker.receive({type: 'setting', payload: {widget: 'combo_orientation', property: 'active', value: 3}});
+	await tick(10);
+	const dialog = sent.filter(m => m.type === 'message-dialog').at(-1).payload;
+	assert.deepEqual([dialog.title, dialog.icon, dialog.primary, dialog.secondary, dialog.buttons.map(b => [b.label, b.response, b.stock_id])],
+		[null, 'dialog-question', 'Would you like to arrange all existing\nicons according to the selected orientation?', null, [['Cancel', -9, undefined], ['Arrange icons', -8, 'view-sort-ascending']]]);
+	assert.deepEqual(writes, []);
+	worker.receive({type: 'dialog-response', payload: {id: dialog.id, response: -8}});
+	await tick(10);
+	assert.deepEqual(svc.spawned, [['xfdesktop', '--arrange']]);
+	assert.deepEqual(writes, [['/desktop-icons/gravity', {signature: 'i', value: 3}]]);
+	// An xfconf change that moves the combo pops the dialog too, and
+	// writes nothing back.
+	const count = sent.filter(m => m.type === 'message-dialog').length;
+	emit('/desktop-icons/gravity', 5);
+	await tick(10);
+	const external = sent.filter(m => m.type === 'message-dialog');
+	assert.equal(external.length, count + 1);
+	worker.receive({type: 'dialog-response', payload: {id: external.at(-1).payload.id, response: -9}});
+	await tick(10);
+	assert.deepEqual(writes.length, 1);
+	assert.deepEqual(svc.spawned.length, 1);
+	await worker.shutdown();
+});
+
+test('closing saves the last configure size unless the window is maximized', async () => {
+	for (const maximized of [false, true]) {
+		const {channel, writes} = channelFixture();
+		const svc = services(channel, {windows: {getWorkspace: () => 0, list: () => [{id: 'w', pid: 42, title: 'Desktop', maximized, x: 0, y: 0, width: 700, height: 600, workspace: 0, sticky: false}], listWorkspaces: () => [{id: 0, name: 'Workspace 1'}], subscribe: () => () => {}}});
+		const {proc} = process(svc);
+		const worker = new XfdesktopSettingsWorker(proc);
+		await worker.xfconf_init();
+		let quit = 0;
+		worker.onQuit = () => quit++;
+		worker.receive({type: 'configure', payload: {width: 653.4, height: 563}});
+		await worker.xfdesktop_settings_response_handler(-4);
+		assert.equal(quit, 1);
+		assert.deepEqual(writes, maximized ? [] : [['/last/window-width', {signature: 'i', value: 653}], ['/last/window-height', {signature: 'i', value: 563}]]);
+	}
+});
+
+test('-e prints XF_DEBUG lines to stdout', async () => {
+	const {channel} = channelFixture();
+	const {proc, out} = process(services(channel));
+	proc.debug = true;
+	const worker = new XfdesktopSettingsWorker(proc);
+	await worker.xfconf_init();
+	await worker.keyboard_shortcuts_init();
+	assert.deepEqual(out, ['DBG[../src/xfdesktop-37729c47/common/xfdesktop-common.c:421] xfdesktop_debug_set(): debugging enabled\n']);
+});

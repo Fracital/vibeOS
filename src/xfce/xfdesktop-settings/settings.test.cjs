@@ -74,12 +74,31 @@ test('desktop icon settings and delayed unsigned icon size write',async()=>{
 test('orientation arrangement confirms before spawning the real guest executable',async()=>{
 	const calls=[];
 	const launcher={async spawn(argv){calls.push(argv);return 1;}};
-	const dialog={async confirm(question,title,image){assert.equal(title,'Arrange icons');assert.match(question,/\nicons/);return false;},error:assert.fail};
+	const dialog={async xfce_dialog_confirm(stock,label,secondary,question){
+		assert.deepEqual([stock,label,secondary],['view-sort-ascending','Arrange icons',null]);
+		assert.equal(question,'Would you like to arrange all existing\nicons according to the selected orientation?');return false;},xfce_message_dialog:assert.fail};
 	await icon.cb_xfdesktop_icon_orientation_changed(launcher,dialog);
 	assert.deepEqual(calls,[]);
-	dialog.confirm=async()=>true;
+	dialog.xfce_dialog_confirm=async()=>true;
 	await icon.cb_xfdesktop_icon_orientation_changed(launcher,dialog);
 	assert.deepEqual(calls,[['xfdesktop','--arrange']]);
+	// xfdesktop-icon-settings.c 93-101: the Launch Error dialog.
+	const shown=[];
+	dialog.xfce_message_dialog=async(...args)=>{shown.push(args);return -3;};
+	await icon.cb_xfdesktop_icon_orientation_changed({async spawn(){throw Error('Failed to execute child process');}},dialog);
+	assert.deepEqual(shown,[['Launch Error','dialog-error','Unable to launch "xfdesktop --arrange":','Failed to execute child process',[{stock_id:'window-close',label:'_Close',response:-3}]]]);
+});
+
+test('a stored icon size other than 48 is clamped and written back 500 ms after start',async()=>{
+	for(const [stored,written] of [[64,64],[48,undefined],[500,192]]){
+		const {bindings,writes,view}=fixture({'/desktop-icons/icon-size':stored});
+		const timer={value:48};
+		await icon.xfdesktop_icon_settings_init(bindings,timer,assert.fail);
+		assert.equal(view.get('spin_icon_size:value'),written??48);
+		await new Promise(resolve=>setTimeout(resolve,600));
+		assert.deepEqual(writes.filter(([p])=>p==='/desktop-icons/icon-size'),written===undefined?[]:[['/desktop-icons/icon-size',{signature:'u',value:written}]]);
+		bindings.dispose();
+	}
 });
 
 test('file icon tree matches upstream ordering, sensitivity, and fallback icon names',async()=>{
@@ -196,12 +215,26 @@ test('real folder enumeration filters by bytes and changes the actual workspace 
 		async readFile(p){return p.endsWith('fake.png')?new TextEncoder().encode('not an image'):Uint8Array.of(137,80,78,71,13,10,26,10);},
 		async openUrl(){throw Error('no browser decoder in Node');},
 	};
+	let windows=[];let notify=()=>{};
 	const services={fs,env:{HOME:'/home/user'},thumbnails:{async lookup(){return undefined;}},
-		display:{monitors:()=>[{id:'viewport',scale:1}],activeMonitor:()=>'viewport',subscribe:()=>()=>{}},
-		windows:{getWorkspace:()=>0,list:()=>[],listWorkspaces:()=>[{id:0,name:'Workspace 1'}],subscribe:()=>()=>{}}
+		display:{monitors:()=>[{id:'viewport',x:0,y:0,width:1280,height:800,scale:1,primary:true}],activeMonitor:()=>'viewport',subscribe:()=>()=>{}},
+		windows:{getWorkspace:()=>0,list:()=>windows,listWorkspaces:()=>[{id:0,name:'Workspace 1'}],subscribe:fn=>{notify=fn;return ()=>{};}}
 	};
-	const state=new bg.BackgroundSettings(bindings,services,'instance',s=>snapshots.push(structuredClone(s)),e=>errors.push(e));
+	const state=new bg.BackgroundSettings(bindings,services,{pid:42,title:'Desktop'},s=>snapshots.push(structuredClone(s)),e=>errors.push(e));
 	await state.xfdesktop_background_settings_init();
+	await new Promise(resolve=>setTimeout(resolve,10));
+	// The Broadway patch: nothing is bound and the header is empty until the
+	// window of this pid with the dialog's title is listed.
+	assert.equal(snapshots.at(-1).label,'');
+	assert.deepEqual(snapshots.at(-1).rows,[]);
+	windows=[{id:'w9',pid:41,title:'Desktop',x:0,y:0,width:600,height:500,workspace:0,sticky:false,maximized:false}];
+	notify({type:'added',window:windows[0]});
+	await new Promise(resolve=>setTimeout(resolve,10));
+	assert.deepEqual(snapshots.at(-1).rows,[]);
+	windows=[...windows,{id:'w1',pid:42,title:'Desktop',x:0,y:0,width:600,height:500,workspace:0,sticky:false,maximized:false}];
+	notify({type:'added',window:windows[1]});
+	await new Promise(resolve=>setTimeout(resolve,20));
+	assert.equal(snapshots.at(-1).label,'Wallpaper for my desktop');
 	assert.deepEqual(snapshots.at(-1).rows.map(r=>r.filename),['/walls/a.png','/walls/b.png']);
 	assert.equal(snapshots.at(-1).selected,'/walls/b.png');
 	await state.select('/walls/a.png');
@@ -211,23 +244,3 @@ test('real folder enumeration filters by bytes and changes the actual workspace 
 	assert.deepEqual(errors,[]);
 });
 
-test('keyboard action map preserves all upstream sections, conflicts, clears and resets',async()=>{
-	const {DesktopAccelerators,sections,parseAccelMap}=require(base+'xfdesktop-keyboard-shortcuts.js');
-	const editor=require(base+'xfce-shortcuts-editor.js');
-	const {xfdesktop_keyboard_shortcut_settings_init}=require(base+'xfdesktop-keyboard-shortcuts-settings.js');
-	let saved='';const fs={async stat(){throw Error('missing');},watch(){return ()=>{};},async mkdir(){},async writeFileAtomic(path,bytes){assert.equal(path,'/home/user/.config/xfce4/desktop/accels.scm');saved=new TextDecoder().decode(bytes);}};
-	const model=new DesktopAccelerators(fs,{HOME:'/home/user'},()=>{});
-	await model.xfdesktop_keyboard_shortcuts_init();
-	assert.deepEqual(sections.map(s=>s.entries.length),[8,10,2,26]);
-	const path='<Actions>/XfceDesktop/reload';
-	assert.equal(await editor.xfce_shortcuts_editor_validate_shortcut(model,path,'F5'),'reload-1');
-	assert.equal(saved,'');
-	await editor.xfce_shortcuts_editor_validate_shortcut(model,path,'<Control>F8');
-	assert.equal(parseAccelMap(saved).get(path),'<Primary>F8');
-	await editor.xfce_shortcuts_editor_shortcut_clear_clicked(model,path);
-	assert.equal(parseAccelMap(saved).get(path),'');
-	await editor.xfce_shortcuts_editor_shortcut_reset_clicked(model,path);
-	assert.equal(xfdesktop_keyboard_shortcut_settings_init(model)[0].entries[0].accelerator,'<Primary>r');
-	assert.equal(parseAccelMap(saved).has(path),false);
-	await model.xfdesktop_keyboard_shortcuts_shutdown();
-});

@@ -1,17 +1,33 @@
 // xfdesktop 4.21.1, settings/xfdesktop-settings-ui.glade and
 // xfdesktop-settings-appearance-frame-ui.glade, 37729c47.
 // SPDX-License-Identifier: GPL-2.0-or-later.
-// Candidate uses the real vgtk widgets and source object IDs. Color buttons
-// and checkable tree columns remain toolkit blockers; they are not simulated.
-import { GtkBox,GtkButton,GtkCheckButton,GtkComboBoxText,GtkSpinButton,GtkAdjustment,GtkFrame,GtkGrid,GtkLabel,GtkNotebook,GtkScrolledWindow,GtkIconView,GtkListStore,GtkTreeStore,GtkTreeView,GtkTreeViewColumn,GtkInfoBar,GtkFileChooserButton,GtkFileChooserDialog,GtkDialog,type GtkWidget,type WidgetProperties,type ViewContext,type ProgramMessage,type ViewProgram } from '../../vgtk';
+// The widgets of both glade files with their object IDs. Mnemonics are
+// shown without the underscore until S1's use-underline support lands.
+import { GtkBox,GtkButton,GtkCheckButton,GtkComboBoxText,GtkSpinButton,GtkAdjustment,GtkFrame,GtkGrid,GtkLabel,GtkNotebook,GtkScrolledWindow,GtkIconView,GtkListStore,GtkTreeStore,GtkTreeView,GtkTreeViewColumn,GtkCellRendererToggle,GtkInfoBar,GtkImage,GtkFileChooserButton,GtkFileChooserDialog,GtkColorButton,type GdkRGBA,type GtkDialog,type GtkWidget,type WidgetProperties,type ViewContext,type ProgramMessage,type ViewProgram } from '../../vgtk';
 import type { GuestFileEntry, XfconfValue } from '../../vgtk/platform';
 import type { BackgroundSnapshot } from './xfdesktop-background-settings';
 import type { SpecialIconRow } from './xfdesktop-file-icon-settings';
+import type { MessageDialogSpec } from './worker';
 import { ShortcutsEditorView,type EditorSection } from './xfce-shortcuts-editor.view';
+import { xfce_message_dialog_new, mnemonic_text } from './xfce-dialogs.view';
 
 const visible={visible:true};
-const strip=(text:string)=>text.replace(/_/g,'');
+const strip=mnemonic_text;
 const margins=(n:number)=>({'margin-top':n,'margin-bottom':n,'margin-start':n,'margin-end':n});
+const GTK_RESPONSE_ACCEPT=-3;
+const GTK_RESPONSE_HELP=-11;
+const clamp01=(v:number)=>Math.min(1,Math.max(0,Number.isFinite(v)?v:0));
+const rgbaOf=(value:XfconfValue):GdkRGBA|undefined=>{
+	if(!Array.isArray(value)||value.length<4)return undefined;
+	// GdkRGBA keeps any double; GtkColorButton here holds [0,1].
+	const [red,green,blue,alpha]=value.map(v=>clamp01(Number(v)));
+	return {red,green,blue,alpha};
+};
+
+// gtk_color_button_clicked opens a GtkColorChooserDialog; vgtk has no such
+// dialog yet (see the port report), so the button reports the request only.
+function gtk_color_button_clicked_pending_vgtk(_button:GtkColorButton):void{}
+
 export function createView(ctx:ViewContext):ViewProgram{
 	const widgets=new Map<string,GtkWidget>();let applying=false;
 	const register=<T extends GtkWidget>(id:string,w:T):T=>{widgets.set(id,w);w.setProperty('name',id);return w;};
@@ -28,6 +44,7 @@ export function createView(ctx:ViewContext):ViewProgram{
 	Object.assign(stack.style,{flex:'1 1 0',minHeight:'0',minWidth:'0',gridTemplateRows:'minmax(0,1fr)',gridTemplateColumns:'minmax(0,1fr)'});
 	const box=(orientation:'horizontal'|'vertical',spacing=0,props:WidgetProperties={})=>new GtkBox({orientation,spacing,...visible,...props});
 	const page=(spacing:number)=>{const p=box('vertical',spacing,margins(12));Object.assign(p.element.style,{minHeight:'0',minWidth:'0'});return p;};
+	const tip=(text?:string):WidgetProperties=>text?{'tooltip-text':text}:{};
 	const check=(id:string,label:string,active=false,props:WidgetProperties={})=>{
 		const w=register(id,new GtkCheckButton({label:strip(label),active,...visible,...props}));
 		w.connect('toggled',()=>{if(!applying)ctx.send('setting',{widget:id,property:'active',value:w.getActive()});});return w;
@@ -36,38 +53,61 @@ export function createView(ctx:ViewContext):ViewProgram{
 		const w=register(id,new GtkComboBoxText({active,...visible,...props}));for(const item of items)w.appendText(item);
 		w.connect('changed',()=>{if(!applying)ctx.send('setting',{widget:id,property:'active',value:w.getProperty<number>('active')});});return w;
 	};
-	const spin=(id:string,lower:number,upper:number,step:number,value:number,pageIncrement:number)=>{
+	const spin=(id:string,lower:number,upper:number,step:number,value:number,pageIncrement:number,props:WidgetProperties={})=>{
 		const adjustment=new GtkAdjustment({lower,upper,value,'step-increment':step,'page-increment':pageIncrement});
-		const w=register(id,new GtkSpinButton({adjustment,...visible,halign:'start',numeric:true}));
+		const w=register(id,new GtkSpinButton({adjustment,...visible,halign:'start',numeric:true,...props}));
 		// GtkSpinButton requests space for the largest adjustment value, not
 		// the browser input's default 20 characters.
 		w.input.size=Math.max(3,String(upper).length);w.input.style.flex='0 1 auto';w.input.style.width=Math.max(3,String(upper).length)+'ch';
 		w.connect('value-changed',()=>{if(!applying)ctx.send('setting',{widget:id,property:'value',value:w.getValue()});});return w;
+	};
+	// GtkColorButton: use-alpha and title from the glade file; "color-set"
+	// is the user's choice, which the binding writes as four doubles.
+	const color=(id:string,useAlpha:boolean,title:string,rgba:GdkRGBA,props:WidgetProperties={})=>{
+		const w=register(id,new GtkColorButton({...visible,'use-alpha':useAlpha,title,rgba,...props}));
+		w.connect('choose-color',()=>gtk_color_button_clicked_pending_vgtk(w));
+		w.connect('color-set',()=>{if(applying)return;const c=w.getRgba();ctx.send('setting',{widget:id,property:'rgba',value:[c.red,c.green,c.blue,c.alpha]});});
+		return w;
 	};
 	const label=(text:string,props:WidgetProperties={})=>new GtkLabel({label:strip(text),xalign:0,...visible,...props});
 	const frame=(title:string,content:GtkWidget,id?:string)=>{
 		const f=new GtkFrame({label:title,'shadow-type':'none',...visible});f.add(content);Object.assign(f.element.style,{border:'0',padding:'0',margin:'0',minWidth:'0',minHeight:'0'});
 		const legend=f.element.querySelector<HTMLElement>('legend');if(legend)legend.style.fontWeight='bold';if(id)register(id,f);return f;
 	};
-	const addChecks=(parent:GtkBox,list:[string,string,boolean?,number?][])=>{
-		for(const [id,text,value,indent] of list)parent.packStart(check(id,text,value,indent?{'margin-start':indent}:{}),false,true);
+	const addChecks=(parent:GtkBox,list:[string,string,boolean?,number?,string?][])=>{
+		for(const [id,text,value,indent,tooltip] of list)parent.packStart(check(id,text,value,{...(indent?{'margin-start':indent}:{}),...tip(tooltip)}),false,true);
 	};
-	const missingColor=(id:string)=>register(id,new GtkButton({label:'',...visible,sensitive:false,'width-request':34,'height-request':20,'tooltip-text':'GtkColorButton not yet implemented in vgtk'}));
-	const dialog=(title:string,text:string,buttons:[string,number][],cb:(response:number)=>void)=>{
-		if(!ctx.mountTransient)return;
-		const d=new GtkDialog({title,modal:true,...visible,'default-width':380});
-		d.getContentArea().packStart(label(text,{wrap:true,...margins(12)}),true,true);
-		for(const [name,id] of buttons)d.addButton(name,id);
-		const unmount=ctx.mountTransient(d);let closed=false;
-		d.connect('response',(_d,id:number)=>{if(closed)return;closed=true;unmount();d.destroy();cb(id);});
+	const icons:Record<string,string>={};
+	const images:[GtkImage,string][]=[];
+	const icon=(name:string,size=16)=>{const image=new GtkImage({...visible,'icon-name':name,'pixel-size':size,src:icons[name]??''});images.push([image,name]);return image;};
+	// Message dialogs: transient for the settings dialog, or (no parent) the
+	// process's only window.
+	const dialogs=new Map<number,{dialog:GtkDialog;release:()=>void}>();
+	const showDialog=(spec:MessageDialogSpec)=>{
+		const dialog=xfce_message_dialog_new(spec);
+		let release:()=>void;
+		if(spec.parent&&ctx.mountTransient)release=ctx.mountTransient(dialog);
+		else{
+			root.setVisible(false);
+			Object.assign(dialog.element.style,{width:'100%',height:'100%',boxSizing:'border-box'});
+			ctx.root.append(dialog.element);dialog.showAll();
+			release=()=>dialog.element.remove();
+		}
+		let answered=false;
+		dialog.connect('response',(_d,response:number)=>{
+			if(answered)return;answered=true;
+			dialogs.delete(spec.id);release();dialog.destroy();
+			ctx.send('dialog-response',{id:spec.id,response});
+		});
+		dialogs.set(spec.id,{dialog,release});
 	};
 	// Background page, in appearance-frame Glade order.
 	const background=page(6);
 	const info=register('infobar_header',new GtkInfoBar({visible:false}));
 	const infoLabel=register('infobar_label',label(''));info.getContentArea().add(infoLabel);background.packStart(info);
-	const header=register('label_header',label('Wallpaper for my desktop'));background.packStart(header);
+	const header=register('label_header',label(''));background.packStart(header);
 	const wallpapers=new GtkListStore();
-	const iconview=register('iconview_imagelist',new GtkIconView({...visible,model:wallpapers,'text-column':-1,'pixbuf-column':0,'tooltip-column':2,'selection-mode':'browse','item-width':164,'column-spacing':1,'row-spacing':1,'item-padding':10,margin:2}));
+	const iconview=register('iconview_imagelist',new GtkIconView({...visible,model:wallpapers,'text-column':-1,'pixbuf-column':0,'tooltip-column':2,'selection-mode':'browse','column-spacing':1,'row-spacing':1,'item-padding':10,margin:2}));
 	const scroll=new GtkScrolledWindow({...visible,hexpand:true,vexpand:true,'shadow-type':'etched-in'});
 	scroll.add(iconview);background.packStart(scroll,true,true);scroll.element.style.minHeight='0';
 	iconview.connect('selection-changed',()=>{if(applying)return;const path=iconview.getSelectedPaths()[0];const iter=path&&wallpapers.getIter(path);if(iter)ctx.send('image',String(wallpapers.get(iter,1)));});
@@ -86,66 +126,106 @@ export function createView(ctx:ViewContext):ViewProgram{
 		d.requestFolder(folder.getFilename()??'/usr/share/backgrounds/xfce');
 	});
 	const apply=register('btn_folder_apply',new GtkButton({label:'Apply',visible:false}));apply.connect('clicked',()=>ctx.send('folder-apply'));
-	const style=combo('combo_style',['None','Centered','Tiled','Stretched','Scaled','Zoomed','Spanning Screens'],5);
-	grid.attach(label('Folder:'),0,0);grid.attach(folder,1,0);grid.attach(apply,2,0,2);
-	grid.attach(label('Style:'),5,0);grid.attach(style,6,0);
-	grid.attach(label('Color:'),0,1);grid.attach(combo('combo_colors',['Solid color','Horizontal gradient','Vertical gradient','Transparent']),1,1);
-	grid.attach(missingColor('color1_btn'),2,1);grid.attach(missingColor('color2_btn'),3,1);
-	grid.attach(check('chk_apply_to_all','Apply to all workspaces',true),6,1);background.packStart(grid);
+	const style=combo('combo_style',['None','Centered','Tiled','Stretched','Scaled','Zoomed','Spanning Screens'],5,tip('Specify how the image will be resized to fit the screen.'));
+	grid.attach(label('_Folder:'),0,0);grid.attach(folder,1,0);grid.attach(apply,2,0,2);
+	grid.attach(label('St_yle:'),5,0);grid.attach(style,6,0);
+	grid.attach(label('C_olor:'),0,1);grid.attach(combo('combo_colors',['Solid color','Horizontal gradient','Vertical gradient','Transparent'],0,tip('Specify the style of the color drawn behind the backdrop image.')),1,1);
+	const black={red:0,green:0,blue:0,alpha:1};
+	grid.attach(color('color1_btn',false,'Select First Color',black,tip('Specifies the solid color, or the "left" or "top" color of the gradient.')),2,1);
+	grid.attach(color('color2_btn',false,'Select Second Color',black,tip('Specifies the "right" or "bottom" color of the gradient.')),3,1);
+	grid.attach(check('chk_apply_to_all','Apply to all _workspaces',true),6,1);background.packStart(grid);
 	const cycle=box('horizontal',12);
-	cycle.packStart(check('chk_cycle_backdrop','Change the background '));
-	cycle.packStart(combo('combo_cycle_backdrop_period',['in seconds:','in minutes:','in hours:','at start up','every hour','every day','chronologically'],1));
-	cycle.packStart(spin('spin_backdrop_time',1,65535,1,10,10));cycle.packStart(check('chk_random_backdrop_order','Random Order'));background.packStart(cycle);
-	notebook.appendPage(background,'Background');
+	cycle.packStart(check('chk_cycle_backdrop','Change the _background ',false,tip('Automatically select a different background from the current directory.')));
+	cycle.packStart(combo('combo_cycle_backdrop_period',['in seconds:','in minutes:','in hours:','at start up','every hour','every day','chronologically'],1,tip('Specify how often the background will change.')));
+	cycle.packStart(spin('spin_backdrop_time',1,65535,1,10,10,tip('Amount of time before a different background is selected.')));
+	cycle.packStart(check('chk_random_backdrop_order','_Random Order',false,tip('Randomly selects another image from the same directory when the wallpaper is to cycle.')));background.packStart(cycle);
+	notebook.appendPage(background,strip('_Background'));
 	// Menus page. Hidden unbound legacy mouse button/modifier controls in
 	// Glade are intentionally not mapped, as in the WASM reference.
 	const menus=page(12);
 	const desktopMenu=box('vertical',6,{'margin-start':12,'margin-top':6});
-	desktopMenu.packStart(check('chk_show_desktop_menu','Include applications menu on desktop right click',true));
+	desktopMenu.packStart(check('chk_show_desktop_menu','Include applications menu on _desktop right click',true));
 	const menuOptions=register('box_menu_subopts',box('vertical',6,{'margin-start':12}));
-	menuOptions.packStart(check('chk_menu_show_app_icons','Show application icons in menu',true));desktopMenu.packStart(menuOptions);
+	menuOptions.packStart(check('chk_menu_show_app_icons','Show _application icons in menu',true));desktopMenu.packStart(menuOptions);
 	menus.packStart(frame('Desktop Menu',desktopMenu));
 	const winMenu=box('vertical',6,{'margin-start':12,'margin-top':6});
-	winMenu.packStart(check('chk_show_winlist_menu','Show window list menu on desktop middle click',true));
+	winMenu.packStart(check('chk_show_winlist_menu','Show _window list menu on desktop middle click',true));
 	const winOptions=register('box_winlist_subopts',box('vertical',6,{'margin-start':12}));
-	addChecks(winOptions,[['chk_winlist_show_app_icons','Show application icons in menu',true],['chk_show_all_workspaces','List windows on all workspaces',true],['chk_show_winlist_ws_names','Show workspace names in list',true]]);
+	addChecks(winOptions,[['chk_winlist_show_app_icons','Sh_ow application icons in menu',true],['chk_show_all_workspaces','List windows on a_ll workspaces',true],['chk_show_winlist_ws_names','Show workspace _names in list',true]]);
 	const namesOptions=register('box_winlist_names_subopts',box('vertical',0,{'margin-start':12}));
-	namesOptions.packStart(check('chk_show_winlist_ws_submenus','Use submenus for the windows in each workspace'));winOptions.packStart(namesOptions);
-	addChecks(winOptions,[['chk_show_winlist_sticky_once','Show sticky windows only in active workspace'],['chk_show_urgent_windows_section','Show a section listing all urgent windows on other workspaces'],['chk_show_add_remove_workspaces','Show add and remove workspace options in list',true]]);
-	winMenu.packStart(winOptions);menus.packStart(frame('Window List Menu',winMenu));notebook.appendPage(menus,'Menus');
+	namesOptions.packStart(check('chk_show_winlist_ws_submenus','Use _submenus for the windows in each workspace'));winOptions.packStart(namesOptions);
+	addChecks(winOptions,[['chk_show_winlist_sticky_once','Show s_ticky windows only in active workspace'],['chk_show_urgent_windows_section','Show a section listing all _urgent windows on other workspaces'],['chk_show_add_remove_workspaces','Show a_dd and remove workspace options in list',true]]);
+	winMenu.packStart(winOptions);menus.packStart(frame('Window List Menu',winMenu));notebook.appendPage(menus,strip('_Menus'));
 	// Desktop icons.
-	const icons=page(8);const typeRow=box('horizontal',6);typeRow.packStart(label('Icon type:'));typeRow.packStart(combo('combo_icons',['None','Minimized application icons','File/launcher icons'],2));icons.packStart(typeRow);
+	const icons_page=page(8);const typeRow=box('horizontal',6);typeRow.packStart(label('Icon _type:'));typeRow.packStart(combo('combo_icons',['None','Minimized application icons','File/launcher icons'],2));icons_page.packStart(typeRow);
 	const appearance=new GtkGrid({...visible,'margin-start':12,'margin-top':6,'row-spacing':6,'column-spacing':12});
-	appearance.attach(label('Icon size:'),0,0);appearance.attach(spin('spin_icon_size',16,192,2,48,10),1,0);
-	appearance.attach(check('chk_custom_font_size','Font size:'),0,1);appearance.attach(spin('spin_font_size',2,144,1,12,10),1,1);
-	appearance.attach(check('chk_custom_font_color','Font color:'),0,2);appearance.attach(missingColor('btn_custom_font_color'),1,2);
-	appearance.attach(check('chk_custom_label_bg_color','Label background color:'),0,3);appearance.attach(missingColor('btn_custom_label_bg_color'),1,3);
-	appearance.attach(check('chk_show_tooltips','Show icon tooltips. Size:',true),0,4);appearance.attach(spin('spin_tooltip_size',0,256,4,64,8),1,4);
-	icons.packStart(frame('Appearance',appearance,'box_icons_appearance_settings'));
+	appearance.attach(label('Icon _size:'),0,0);appearance.attach(spin('spin_icon_size',16,192,2,48,10),1,0);
+	appearance.attach(check('chk_custom_font_size','Fo_nt size:'),0,1);appearance.attach(spin('spin_font_size',2,144,1,12,10),1,1);
+	appearance.attach(check('chk_custom_font_color','Font co_lor:'),0,2);
+	// GtkColorButton's own "title" default is "Pick a Color".
+	appearance.attach(color('btn_custom_font_color',true,'Pick a Color',{red:1,green:1,blue:1,alpha:1}),1,2);
+	appearance.attach(check('chk_custom_label_bg_color','Label bac_kground color:'),0,3);
+	appearance.attach(color('btn_custom_label_bg_color',true,'Pick a Color',{red:0,green:0,blue:0,alpha:0.5}),1,3);
+	appearance.attach(check('chk_show_tooltips','Show icon toolt_ips. Size:',true),0,4);appearance.attach(spin('spin_tooltip_size',0,256,4,64,8,tip('Size of the tooltip preview image.')),1,4);
+	icons_page.packStart(frame('Appearance',appearance,'box_icons_appearance_settings'));
 	const behavior=box('vertical',6,{'margin-start':12,'margin-top':6});
-	const orient=box('horizontal',6);orient.packStart(label('Placement direction:'));orient.packStart(combo('combo_orientation',['Top Left Vertical','Top Left Horizontal','Top Right Vertical','Top Right Horizontal','Bottom Left Vertical','Bottom Left Horizontal','Bottom Right Vertical','Bottom Right Horizontal']));behavior.packStart(orient);
-	addChecks(behavior,[['primary','Show icons only on primary display'],['chk_single_click','Single click to activate items'],['chk_single_click_underline','Underline text on hover',false,12],['chk_confirm_icon_sorting','Show confirmation dialog before arranging icons',true]]);
-	icons.packStart(frame('Behavior',behavior,'box_icons_behavior_settings'));notebook.appendPage(icons,'Desktop Icons');
-	// File/Launcher icons. GtkTreeView composite icon/text rendering is
-	// available; GtkCellRendererToggle sensitivity is not yet implemented.
+	const orient=box('horizontal',6);orient.packStart(label('Placement _direction:'));orient.packStart(combo('combo_orientation',['Top Left Vertical','Top Left Horizontal','Top Right Vertical','Top Right Horizontal','Bottom Left Vertical','Bottom Left Horizontal','Bottom Right Vertical','Bottom Right Horizontal']));behavior.packStart(orient);
+	addChecks(behavior,[['primary','Show icons only on _primary display'],['chk_single_click','Single click to _activate items'],['chk_single_click_underline','_Underline text on hover',false,12],['chk_confirm_icon_sorting','Show confirmation dialog before arran_ging icons',true]]);
+	icons_page.packStart(frame('Behavior',behavior,'box_icons_behavior_settings'));notebook.appendPage(icons_page,strip('Desktop _Icons'));
+	// File/Launcher icons.
 	const files=page(12);
 	const disabled=register('infobar_file_launcher_icons_disabled',new GtkInfoBar({visible:false}));
-	disabled.getContentArea().add(label('File/Launcher icons are not enabled. You can enable them from the "Desktop Icons" tab.',{wrap:true}));files.packStart(disabled);
+	const disabledContent=disabled.getContentArea();disabledContent.setProperty('spacing',16);
+	disabledContent.add(icon('info'));
+	disabledContent.add(label('File/Launcher icons are not enabled. You can enable them from the "Desktop Icons" tab.',{wrap:true}));files.packStart(disabled);
 	const fileContent=register('tab_file_launcher_icons_content',box('vertical',18));fileContent.element.style.minHeight='0';
 	const general=box('vertical',6,{'margin-start':12,'margin-top':6});
-	addChecks(general,[['chk_show_hidden_files','Show hidden files on the desktop'],['chk_show_thumbnails','Show thumbnails',true],['chk_show_delete_option','Show "Delete" option in file context menu',true],['chk_sort_folders_before_files','Arrange folders before files',true]]);
+	addChecks(general,[['chk_show_hidden_files','Show hidden files on the desktop'],['chk_show_thumbnails','Show t_humbnails',true,undefined,'Select this option to display preview-able files on the desktop as automatically generated thumbnail icons.'],['chk_show_delete_option','Show "Delete" option in file context menu',true],['chk_sort_folders_before_files','_Arrange folders before files',true]]);
 	fileContent.packStart(frame('General',general));
 	const emblems=box('vertical',6,{'margin-start':12,'margin-top':6});
-	addChecks(emblems,[['chk_show_emblems','Show emblems on file icons',true],['chk_show_user_assigned_emblem','Show user-assigned emblems',true,12],['chk_show_symlink_emblem','Show symlink emblem',true,12],['chk_show_readonly_emblem','Show read-only emblem',true,12],['chk_show_unreadable_emblem','Show unreadable emblem',true,12]]);
+	addChecks(emblems,[
+		['chk_show_emblems','Show _emblems on file icons',true,undefined,'Unchecking this hides all of the emblems below, without changing their individual settings.'],
+		['chk_show_user_assigned_emblem','Show user-assi_gned emblems',true,12,"Select this option to show emblems that were manually assigned to a file, e.g. via Thunar's Properties dialog."],
+		['chk_show_symlink_emblem','Show _symlink emblem',true,12,'Select this option to overlay an emblem on desktop icons that are symbolic links.'],
+		['chk_show_readonly_emblem','Show _read-only emblem',true,12,"Select this option to overlay an emblem on desktop icons for files you don't have permission to write to."],
+		['chk_show_unreadable_emblem','Show _unreadable emblem',true,12,"Select this option to overlay an emblem on desktop icons for files you don't have permission to read."],
+	]);
 	fileContent.packStart(frame('Emblems',emblems));
+	// special_icon_list_init: one column, spacing 6, a toggle cell bound to
+	// COL_ICON_ENABLED and COL_ICON_SENSITIVE, then the icon and the name.
+	// vgtk's simple column draws the icon before the toggle and greys only
+	// the toggle (see the port report for the packed-cell API it needs).
 	const tree=new GtkTreeStore(),treeView=register('treeview_default_icons',new GtkTreeView({model:tree,...visible,'headers-visible':false}));
-	treeView.appendColumn(new GtkTreeViewColumn({textColumn:1,iconColumn:0,iconSize:16,spacing:6,expand:true}));
+	const toggle=new GtkCellRendererToggle();
+	const column=new GtkTreeViewColumn({textColumn:1,iconColumn:0,iconSize:16,spacing:6,expand:true,toggleColumn:2,toggleSensitiveColumn:3,toggleRenderer:toggle});
+	column.connect('toggled',(_c,path:number[])=>ctx.send('special-toggle',[...path]));
+	treeView.appendColumn(column);
 	const treeScroll=new GtkScrolledWindow({...visible,'margin-start':12,'margin-top':6,'shadow-type':'etched-in',vexpand:true});treeScroll.add(treeView);
-	const treeFrame=frame('Default Icons',treeScroll);Object.assign(treeFrame.element.style,{display:'flex',flexDirection:'column'});treeScroll.element.style.flex='1 1 0';fileContent.packStart(treeFrame,true,true);files.packStart(fileContent,true,true);notebook.appendPage(files,'File/Launcher Icons');
+	const treeFrame=frame('Default Icons',treeScroll);Object.assign(treeFrame.element.style,{display:'flex',flexDirection:'column'});treeScroll.element.style.flex='1 1 0';fileContent.packStart(treeFrame,true,true);files.packStart(fileContent,true,true);notebook.appendPage(files,strip('_File/Launcher Icons'));
 	const shortcuts=new ShortcutsEditorView(ctx);
-	const keyboard=page(12);keyboard.packStart(shortcuts.root,true,true);keyboard.element.style.minHeight='0';notebook.appendPage(keyboard,'Keyboard Shortcuts');
-	const actions=box('horizontal',6,margins(2));const help=new GtkButton({label:'Help',...visible});help.connect('clicked',()=>ctx.send('help'));
-	const close=new GtkButton({label:'Close',...visible});close.connect('clicked',()=>ctx.requestClose());actions.packStart(help);actions.packEnd(close);root.packEnd(actions);
+	const keyboard=page(12);keyboard.packStart(shortcuts.root,true,true);keyboard.element.style.minHeight='0';notebook.appendPage(keyboard,strip('_Keyboard Shortcuts'));
+	// The action area: _Help (secondary, response -11) and _Close (-3).
+	const actions=box('horizontal',6,margins(2));
+	const help=new GtkButton({label:strip('_Help'),...visible,image:icon('help-browser')});help.connect('clicked',()=>ctx.send('response',GTK_RESPONSE_HELP));
+	const close=new GtkButton({label:strip('_Close'),...visible,image:icon('window-close-symbolic')});close.connect('clicked',()=>ctx.send('response',GTK_RESPONSE_ACCEPT));
+	actions.packStart(help);actions.packEnd(close);root.packEnd(actions);
+	// GtkDialog's Escape binding and XfceTitledDialog's Ctrl+w and Ctrl+W
+	// run "close", which sends the dialog a delete event.
+	const keydown=(event:KeyboardEvent)=>{
+		if(event.defaultPrevented||dialogs.size||chooser)return;
+		const escape=event.key==='Escape'&&!event.ctrlKey&&!event.altKey&&!event.shiftKey&&!event.metaKey;
+		const ctrlW=(event.key==='w'||event.key==='W')&&event.ctrlKey&&!event.altKey&&!event.metaKey;
+		if(escape||ctrlW){event.preventDefault();ctx.requestClose();}
+	};
+	ctx.root.addEventListener('keydown',keydown);
+	// configure-event: the size gtk_window_get_size reports at close.
+	let lastSize='';
+	const observer=new ResizeObserver(()=>{
+		const width=Math.round(ctx.root.clientWidth),height=Math.round(ctx.root.clientHeight);
+		const size=width+'x'+height;
+		if(width>0&&height>0&&size!==lastSize){lastSize=size;ctx.send('configure',{width,height});}
+	});
+	observer.observe(ctx.root);
 	function updateBackground(s:BackgroundSnapshot){
 		folder.setFilename(s.folder||'/usr/share/backgrounds/xfce');
 		header.setText(s.label);info.setVisible(!!s.infobar);infoLabel.setText(s.infobar??'');
@@ -165,11 +245,14 @@ export function createView(ctx:ViewContext):ViewProgram{
 						const w=widgets.get(widget);if(w){
 							if(w instanceof GtkSpinButton&&property==='value')w.setValue(Number(value));
 							else if(w instanceof GtkCheckButton&&property==='active')w.setActive(Boolean(value));
-							else if(property==='rgba'&&w instanceof GtkButton)w.setProperty('rgba',value);
-							else if(property==='sensitive'&&widget.startsWith('color')&&w instanceof GtkButton)w.setSensitive(false);
-							else if(property==='sensitive'&&widget.startsWith('btn_custom')&&w instanceof GtkButton)w.setSensitive(false);
+							else if(w instanceof GtkColorButton&&property==='rgba'){const c=rgbaOf(value);if(c)w.setRgba(c);}
 							else w.setProperty(property,value);
 						}break;
+					}
+					case 'icons':{
+						Object.assign(icons,message.payload as Record<string,string>);
+						for(const [image,name] of images)if(icons[name])image.setProperty('src',icons[name]);
+						break;
 					}
 					case 'background':updateBackground(message.payload as unknown as BackgroundSnapshot);break;
 					case 'folder-list':{const {path,generation,entries}=message.payload as unknown as {path:string;generation:number;entries:GuestFileEntry[]};chooser?.setDirectory(path,entries,generation);break;}
@@ -177,13 +260,17 @@ export function createView(ctx:ViewContext):ViewProgram{
 						tree.clear();for(const row of message.payload as unknown as SpecialIconRow[]){const iter=tree.append([row.iconUrl??'',row.name,row.enabled,row.sensitive]);for(const child of row.children)tree.append([child.iconUrl??'',child.name,child.enabled,child.sensitive],iter);}
 						treeView.expandAll();break;
 					}
-					case 'shortcuts':{const {sections,icons}=message.payload as unknown as {sections:EditorSection[];icons:Record<string,string>};shortcuts.xfce_shortcuts_editor_create_contents(sections,icons);break;}
-					case 'shortcut-result':{const {path,conflict}=message.payload as {path:string;conflict?:string};shortcuts.result(path,conflict);break;}
-					case 'arrange-confirm':dialog('Arrange icons',String(message.payload),[['Cancel',-6],['Arrange icons',-5]],id=>{if(id===-5)ctx.send('arrange');});break;
-					case 'error':dialog('Desktop Settings',String(message.payload),[['Close',-7]],()=>{});break;
+					case 'shortcuts':{const {sections,icons:editorIcons}=message.payload as unknown as {sections:EditorSection[];icons:Record<string,string>};shortcuts.xfce_shortcuts_editor_create_contents(sections,editorIcons);break;}
+					case 'shortcut-result':{const {path,conflict,rejected}=message.payload as {path:string;conflict?:string;rejected?:boolean};shortcuts.result(path,conflict,rejected===true);break;}
+					case 'shortcut-label':{const {path,accelerator}=message.payload as {path:string;accelerator:string};shortcuts.setLabel(path,accelerator);break;}
+					case 'message-dialog':showDialog(message.payload as unknown as MessageDialogSpec);break;
 				}
 			}finally{applying=false;}
 		},
-		dispose(){releaseChooser?.();chooser?.destroy();shortcuts.dispose();root.destroy();},
+		dispose(){
+			observer.disconnect();ctx.root.removeEventListener('keydown',keydown);
+			for(const {dialog,release} of dialogs.values()){release();dialog.destroy();}dialogs.clear();
+			releaseChooser?.();chooser?.destroy();shortcuts.dispose();root.destroy();
+		},
 	};
 }

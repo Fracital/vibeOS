@@ -1,5 +1,7 @@
 // xfdesktop 4.21.1, common/xfdesktop-keyboard-shortcuts.c, 37729c47.
 // Copyright (c) 2024 Brian Tarricone. SPDX-License-Identifier: GPL-2.0-or-later.
+// With wasm/xfce/patches/xfdesktop-37729c47-accel-map-save.patch: changes
+// are saved 1 s after the last one, and the file is written with one write.
 export interface ShortcutEntry { id: string; path: string; defaultAccelerator: string; label: string | null }
 export interface ShortcutSection { name: string; entries: ShortcutEntry[] }
 export const sections: ShortcutSection[] = [
@@ -60,69 +62,302 @@ export const sections: ShortcutSection[] = [
 ];
 
 import type { FileSystem, Unsubscribe } from '../../vgtk/platform';
-const ACCEL_MAP_REL_FILE='xfce4/desktop/accels.scm';
-export function canonicalAccelerator(value:string):string{
-	const mods=new Set([...value.matchAll(/<([^>]+)>/g)].map(m=>m[1].toLowerCase()));
-	const key=value.replace(/<[^>]+>/g,'');
-	if(!key)return '';
-	const result=(mods.has('shift')?'<Shift>':'')+(['primary','control','ctrl'].some(m=>mods.has(m))?'<Primary>':'')+
-		(mods.has('alt')||mods.has('mod1')?'<Alt>':'')+(mods.has('super')?'<Super>':'')+(mods.has('meta')?'<Meta>':'');
-	return result+(/^[A-Z]$/.test(key)?key.toLowerCase():key);
+import { GtkAccelMap } from './gtk/gtkaccelmap';
+import { gtk_accelerator_name, gtk_accelerator_parse } from './gtk/gtkaccelgroup';
+import { g_strescape, latin1ToBytes, utf8ToLatin1 } from './glib/gstrfuncs';
+
+const ACCEL_MAP_REL_DIR = 'xfce4/desktop/';
+const ACCEL_MAP_REL_FILE = ACCEL_MAP_REL_DIR + 'accels.scm';
+const DUMMY_ACCEL_PATH = '<Actions>/Xfdesktop/dummy';
+const ACCEL_MAP_SAVE_DELAY_MS = 1000;
+
+const g_build_filename = (dir: string, rel: string) => dir.replace(/\/+$/, '') + '/' + rel.replace(/\/+$/, '');
+const g_path_get_dirname = (path: string) => path.slice(0, path.lastIndexOf('/')) || '/';
+
+// libxfce4util 4.21.0 libxfce4util/xfce-resource.c, XFCE_RESOURCE_CONFIG only.
+export class XfceResourceConfig {
+	readonly save: string;
+	readonly list: string[];
+	private readonly homes: string[];
+	private inited?: Promise<void>;
+	constructor(private readonly fs: FileSystem, env: Readonly<Record<string, string>>) {
+		const home = env.HOME ?? '/';
+		// _res_getenv: an empty variable is used as it is, only an unset one
+		// falls back to the default.
+		const getenv = (name: string, fallback: string) => env[name] ?? (fallback.startsWith('~') ? home + fallback.slice(1) : fallback);
+		this.homes = ['XDG_CACHE_HOME', 'XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME']
+			.map((name, i) => getenv(name, ['~/.cache', '~/.local/share', '~/.config', '~/.local/state'][i]));
+		this.save = this.homes[2];
+		const list = [this.save];
+		for (const dirs of [getenv('XDG_CONFIG_DIRS', '/etc/xdg'), '/etc/xdg']) {
+			for (const dir of dirs.split(':')) if (dir.startsWith('/')) list.push(dir);
+		}
+		// _res_remove_duplicates, then _res_remove_trailing_slashes.
+		this.list = [...new Set(list)].map(dir => dir.replace(/\/+$/, '') || '/');
+	}
+
+	// _res_init creates the four home directories on first use.
+	private _res_init(): Promise<void> {
+		this.inited ??= (async () => {
+			for (const dir of this.homes) await this.xfce_mkdirhier(dir);
+		})();
+		return this.inited;
+	}
+
+	private async xfce_mkdirhier(dir: string): Promise<boolean> {
+		try {
+			await this.fs.mkdir(dir, true);
+			return true;
+		} catch {
+			try { return (await this.fs.stat(dir)).directory; } catch { return false; }
+		}
+	}
+
+	// xfce_resource_lookup: G_FILE_TEST_IS_REGULAR for a file name.
+	async xfce_resource_lookup(filename: string): Promise<string | null> {
+		await this._res_init();
+		for (const dir of this.list) {
+			const path = g_build_filename(dir, filename);
+			try {
+				const info = await this.fs.stat(path);
+				if (!info.directory) return path;
+			} catch { /* g_file_test fails on a missing path */ }
+		}
+		return null;
+	}
+
+	// xfce_resource_save_location
+	async xfce_resource_save_location(relpath: string, create: boolean): Promise<string | null> {
+		await this._res_init();
+		const path = g_build_filename(this.save, relpath);
+		const dir = relpath.endsWith('/') ? path : g_path_get_dirname(path);
+		if (create && !(await this.xfce_mkdirhier(dir))) return null;
+		return path;
+	}
 }
-export function parseAccelMap(text:string):Map<string,string>{
-	const map=new Map<string,string>();
-	for(const line of text.split('\n')){
-		const match=/^\s*\(gtk_accel_path\s+("(?:\\.|[^"\\])*")\s+("(?:\\.|[^"\\])*")\s*\)/.exec(line);
-		if(match)try{map.set(JSON.parse(match[1]),canonicalAccelerator(JSON.parse(match[2])));}catch{/* malformed line */}
+
+// The GFileMonitor events this file reacts to.
+type MonitorEvent = 'changed' | 'changes-done-hint' | 'deleted' | 'created';
+
+// common/xfdesktop-keyboard-shortcuts.c with
+// wasm/xfce/patches/xfdesktop-37729c47-accel-map-save.patch. Every file
+// operation runs on one queue: the C functions are synchronous, so a monitor
+// event can never land between unwatching, writing and watching again.
+export class XfdesktopKeyboardShortcuts {
+	readonly accel_map = new GtkAccelMap();
+	private accel_map_file_monitor: Unsubscribe | null = null;
+	private accel_map_dir_monitor: Unsubscribe | null = null;
+	private accel_map_save_id: ReturnType<typeof setTimeout> | null = null;
+	private changed_handler = 0;
+	private queue: Promise<void> = Promise.resolve();
+	private dead = false;
+	readonly resource: XfceResourceConfig;
+	// Writes made, for tests: path and text.
+	onWrite?: (path: string, text: string) => void;
+
+	constructor(private readonly fs: FileSystem, env: Readonly<Record<string, string>>, private readonly prgname: string | null) {
+		this.resource = new XfceResourceConfig(fs, env);
 	}
-	return map;
-}
-export function accelMapText(values:ReadonlyMap<string,string>,defaults:ReadonlyMap<string,string>):string{
-	const lines=['; xfdesktop-settings GtkAccelMap rc-file         -*- scheme -*-','; this file is an automated accelerator map dump',';'];
-	for(const [path,value] of values)lines.push((defaults.get(path)===value?'; ':'')+'(gtk_accel_path '+JSON.stringify(path)+' '+JSON.stringify(value)+')');
-	return lines.join('\n')+'\n';
-}
-export class DesktopAccelerators{
-	readonly defaults=new Map(sections.flatMap(section=>section.entries.map(entry=>[entry.path,canonicalAccelerator(entry.defaultAccelerator)] as const)));
-	readonly values=new Map(this.defaults);
-	private unsubscribe?:Unsubscribe;
-	private readonly filename:string;
-	private readonly lookupPaths:string[];
-	private writing=Promise.resolve();
-	private dead=false;
-	constructor(private readonly fs:FileSystem,env:Readonly<Record<string,string>>,private readonly changed:()=>void){
-		const root=env.XDG_CONFIG_HOME||((env.HOME||'/home/user')+'/.config');
-		this.filename=root+'/'+ACCEL_MAP_REL_FILE;
-		this.lookupPaths=[this.filename,...(env.XDG_CONFIG_DIRS||'/etc/xdg').split(':').filter(Boolean).map(d=>d+'/'+ACCEL_MAP_REL_FILE)];
+
+	private enqueue(work: () => Promise<void>): Promise<void> {
+		const next = this.queue.then(work);
+		this.queue = next.catch(() => {});
+		return next;
 	}
-	async find_accel_map_filename():Promise<string|undefined>{
-		for(const p of this.lookupPaths)try{if(!(await this.fs.stat(p)).directory)return p;}catch{}
-		return undefined;
+
+	// accel_map_save_timeout
+	private accel_map_save_timeout(): void {
+		this.accel_map_save_id = null;
+		void this.xfdesktop_keyboard_shortcuts_save();
 	}
-	async load_accel_map():Promise<boolean>{
-		const filename=await this.find_accel_map_filename();if(!filename)return false;
-		const values=parseAccelMap(new TextDecoder().decode(await this.fs.readFile(filename)));
-		if(this.dead)return false;
-		this.values.clear();for(const [path,value] of this.defaults)this.values.set(path,value);
-		for(const [path,value] of values)this.values.set(path,value);
-		this.changed();return true;
+
+	// accel_map_changed
+	private accel_map_changed(accel_path: string): void {
+		if (accel_path !== DUMMY_ACCEL_PATH) {
+			if (this.accel_map_save_id !== null) clearTimeout(this.accel_map_save_id);
+			this.accel_map_save_id = setTimeout(() => this.accel_map_save_timeout(), ACCEL_MAP_SAVE_DELAY_MS);
+		}
 	}
-	watch_accel_map_directory():void{this.watch_accel_map_file();}
-	unwatch_accel_map_file():void{this.unsubscribe?.();this.unsubscribe=undefined;}
-	watch_accel_map_file():void{
-		this.unwatch_accel_map_file();
-		this.unsubscribe=this.fs.watch(this.filename,()=>{if(!this.dead)void this.writing.then(()=>this.load_accel_map()).catch(()=>{});});
-	}
-	async xfdesktop_keyboard_shortcuts_init():Promise<void>{
-		await this.load_accel_map();this.watch_accel_map_file();
-	}
-	async xfdesktop_keyboard_shortcuts_save():Promise<void>{
-		const content=accelMapText(this.values,this.defaults);
-		const save=this.writing.then(async()=>{
-			await this.fs.mkdir(this.filename.slice(0,this.filename.lastIndexOf('/')),true);
-			await this.fs.writeFileAtomic(this.filename,new TextEncoder().encode(content));
+
+	// accel_map_append_entry and the text half of accel_map_save_file,
+	// built when the save is requested, as the C builds it.
+	accel_map_text(): string {
+		let text = '; ';
+		if (this.prgname !== null) text += utf8ToLatin1(this.prgname);
+		text += ' GtkAccelMap rc-file         -*- scheme -*-\n';
+		text += '; this file is an automated accelerator map dump\n';
+		text += ';\n';
+		this.accel_map.gtk_accel_map_foreach((accel_path, accel_key, accel_mods, changed) => {
+			if (!changed) text += '; ';
+			text += '(gtk_accel_path "' + g_strescape(accel_path) + '" "' + g_strescape(gtk_accelerator_name(accel_key, accel_mods)) + '")\n';
 		});
-		this.writing=save.catch(()=>{});await save;
+		return text;
 	}
-	async xfdesktop_keyboard_shortcuts_shutdown():Promise<void>{this.dead=true;this.unwatch_accel_map_file();await this.writing;}
+
+	// accel_map_save_file: g_open (O_CREAT | O_TRUNC | O_WRONLY) and one
+	// write, so the file keeps its inode. A failed open is silent.
+	private async accel_map_save_file(filename: string, text: string): Promise<void> {
+		try {
+			await this.fs.writeFile(filename, latin1ToBytes(text));
+			this.onWrite?.(filename, text);
+		} catch { /* fd < 0: nothing written, no warning */ }
+	}
+
+	// find_accel_map_filename
+	private find_accel_map_filename(): Promise<string | null> {
+		return this.resource.xfce_resource_lookup(ACCEL_MAP_REL_FILE);
+	}
+
+	// load_accel_map
+	private async load_accel_map(): Promise<boolean> {
+		const accel_map_filename = await this.find_accel_map_filename();
+		if (accel_map_filename === null) return false;
+		let text: string | undefined;
+		try {
+			const bytes = await this.fs.readFile(accel_map_filename);
+			text = '';
+			for (const byte of bytes) text += String.fromCharCode(byte);
+		} catch { /* gtk_accel_map_load: g_open failed */ }
+		if (text !== undefined) this.accel_map.gtk_accel_map_load_scanner(text);
+		this.accel_map.emit_changed(DUMMY_ACCEL_PATH, 0, 0);
+		return true;
+	}
+
+	// accel_map_dir_changed
+	private async accel_map_dir_changed(event: MonitorEvent, file: string): Promise<void> {
+		if (event !== 'created') return;
+		const accel_map_filename = await this.resource.xfce_resource_save_location(ACCEL_MAP_REL_FILE, true);
+		if (accel_map_filename !== null && accel_map_filename === file) {
+			this.unwatch_accel_map_directory();
+			await this.watch_accel_map_file();
+			await this.load_accel_map();
+		}
+	}
+
+	// unwatch_accel_map_directory
+	private unwatch_accel_map_directory(): boolean {
+		if (this.accel_map_dir_monitor === null) return false;
+		this.accel_map_dir_monitor();
+		this.accel_map_dir_monitor = null;
+		return true;
+	}
+
+	// watch_accel_map_directory. The platform watch reports that something
+	// in the directory changed; a CREATED event for the save path is a
+	// transition of that path from missing to present.
+	private async watch_accel_map_directory(): Promise<void> {
+		this.unwatch_accel_map_directory();
+		const accel_map_dirname = await this.resource.xfce_resource_save_location(ACCEL_MAP_REL_DIR, true);
+		if (accel_map_dirname === null || this.dead) return;
+		const target = g_build_filename(accel_map_dirname, 'accels.scm');
+		const exists = async () => { try { await this.fs.stat(target); return true; } catch { return false; } };
+		let present = await exists();
+		let unsubscribe: Unsubscribe | null = null;
+		unsubscribe = this.fs.watch(accel_map_dirname, () => void this.enqueue(async () => {
+			if (this.accel_map_dir_monitor !== unsubscribe) return;
+			const now = await exists();
+			const created = now && !present;
+			present = now;
+			if (created) await this.accel_map_dir_changed('created', target);
+		}));
+		this.accel_map_dir_monitor = unsubscribe;
+	}
+
+	// accel_map_file_changed
+	private async accel_map_file_changed(event: MonitorEvent): Promise<void> {
+		switch (event) {
+			case 'changed':
+			case 'changes-done-hint':
+				await this.load_accel_map();
+				break;
+			case 'deleted':
+				this.unwatch_accel_map_file();
+				await this.watch_accel_map_directory();
+				break;
+		}
+	}
+
+	// unwatch_accel_map_file
+	private unwatch_accel_map_file(): boolean {
+		if (this.accel_map_file_monitor === null) return false;
+		this.accel_map_file_monitor();
+		this.accel_map_file_monitor = null;
+		return true;
+	}
+
+	// watch_accel_map_file: the monitor is on the file that was found, which
+	// may be in XDG_CONFIG_DIRS rather than the save location.
+	private async watch_accel_map_file(): Promise<void> {
+		this.unwatch_accel_map_file();
+		const accel_map_filename = await this.find_accel_map_filename();
+		if (accel_map_filename === null || this.dead) return;
+		let unsubscribe: Unsubscribe | null = null;
+		unsubscribe = this.fs.watch(accel_map_filename, () => void this.enqueue(async () => {
+			if (this.accel_map_file_monitor !== unsubscribe) return;
+			let event: MonitorEvent = 'changed';
+			try { await this.fs.stat(accel_map_filename); } catch { event = 'deleted'; }
+			await this.accel_map_file_changed(event);
+		}));
+		this.accel_map_file_monitor = unsubscribe;
+	}
+
+	// xfdesktop_keyboard_shortcuts_init
+	xfdesktop_keyboard_shortcuts_init(): Promise<void> {
+		return this.enqueue(async () => {
+			if (await this.load_accel_map()) await this.watch_accel_map_file();
+			this.changed_handler = this.accel_map.connect_changed(path => this.accel_map_changed(path));
+		});
+	}
+
+	// xfdesktop_keyboard_shortcuts_save: the map's text is taken when the
+	// save is requested; the file operations follow on the queue.
+	xfdesktop_keyboard_shortcuts_save(): Promise<void> {
+		const text = this.accel_map_text();
+		return this.enqueue(async () => {
+			const accel_map_filename = await this.resource.xfce_resource_save_location(ACCEL_MAP_REL_FILE, true);
+			if (accel_map_filename === null) return;
+			const was_watching_file = this.unwatch_accel_map_file();
+			const was_watching_dir = this.unwatch_accel_map_directory();
+			await this.accel_map_save_file(accel_map_filename, text);
+			if (was_watching_file) await this.watch_accel_map_file();
+			if (was_watching_dir) await this.watch_accel_map_directory();
+		});
+	}
+
+	// xfdesktop_keyboard_shortcuts_shutdown
+	async xfdesktop_keyboard_shortcuts_shutdown(): Promise<void> {
+		this.accel_map.disconnect(this.changed_handler);
+		if (this.accel_map_save_id !== null) {
+			clearTimeout(this.accel_map_save_id);
+			this.accel_map_save_id = null;
+			void this.xfdesktop_keyboard_shortcuts_save();
+		}
+		await this.enqueue(async () => {
+			this.dead = true;
+			this.unwatch_accel_map_file();
+			this.unwatch_accel_map_directory();
+		});
+	}
+
+	// The DEFINE_ACTIONS_INIT_GETTER getters for the four sections in the
+	// order xfdesktop_keyboard_shortcut_settings_init calls them, each
+	// running xfce_gtk_accel_map_add_entries (libxfce4ui
+	// xfce-gtk-extensions.c) on its entries once.
+	private actions_registered = false;
+	xfdesktop_get_actions(): ShortcutSection[] {
+		if (!this.actions_registered) {
+			this.actions_registered = true;
+			for (const section of sections) {
+				for (const entry of section.entries) {
+					const path = utf8ToLatin1(entry.path);
+					if (path === '') continue;
+					if (!this.accel_map.gtk_accel_map_lookup_entry(path)) {
+						const {key, mods} = gtk_accelerator_parse(utf8ToLatin1(entry.defaultAccelerator));
+						this.accel_map.gtk_accel_map_add_entry(path, key, mods);
+					}
+				}
+			}
+		}
+		return sections;
+	}
 }

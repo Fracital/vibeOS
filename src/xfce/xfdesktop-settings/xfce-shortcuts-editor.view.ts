@@ -19,7 +19,9 @@ export class ShortcutsEditorView{
 		const scroll=new GtkScrolledWindow({visible:true,hexpand:true,vexpand:true});scroll.add(this.grid);this.root.packStart(scroll,true,true);
 	}
 	xfce_shortcuts_editor_create_contents(sections:EditorSection[],icons:Record<string,string>):void{
-		if(this.buttons.size){for(const section of sections)for(const entry of section.entries)this.buttons.get(entry.path)?.setLabel(displayLabel(entry.accelerator));return;}
+		// The editor is built once; later accel map changes from accels.scm
+		// do not relabel its buttons.
+		if(this.buttons.size)return;
 		let row=0;
 		for(const [index,section] of sections.entries()){
 			if(index)this.grid.attach(new GtkLabel({label:'',visible:true}),0,row++,2);
@@ -56,10 +58,15 @@ export class ShortcutsEditorView{
 		const c={dialog,unmount,release:()=>{},path,label};this.capture=c;
 		c.release=captureShortcut(dialog,this.context.keyboardGrab,{accept:shortcut=>{prompt.setText(displayLabel(shortcut));this.context.send('shortcut-edit',{path,shortcut});},cancel:()=>this.stop()});
 	}
-	result(path:string,conflict?:string):void{
-		const c=this.capture;if(c?.path===path){const label=c.label;this.stop();if(conflict)this.warning("This keyboard shortcut is currently used by: '"+conflict+"'",()=>this.xfce_shortcuts_editor_shortcut_clicked(path,label));}
+	// A rejected shortcut (empty, unparsable, or equal to the current one,
+	// where gtk_accel_map_change_entry returns FALSE) leaves the capture
+	// prompting again.
+	result(path:string,conflict?:string,rejected=false):void{
+		const c=this.capture;if(c?.path===path){const label=c.label;this.stop();if(conflict)this.warning("This keyboard shortcut is currently used by: '"+conflict+"'",()=>this.xfce_shortcuts_editor_shortcut_clicked(path,label));else if(rejected)this.xfce_shortcuts_editor_shortcut_clicked(path,label);}
 		else if(conflict)this.warning("This keyboard shortcut is currently used by: '"+conflict+"'");
 	}
+	// gtk_button_set_label after an accepted edit, a clear or a reset.
+	setLabel(path:string,accelerator:string):void{this.buttons.get(path)?.setLabel(displayLabel(accelerator));}
 	private warning(message:string,after?:()=>void):void{
 		if(!this.context.mountTransient)return;
 		const dialog=new GtkDialog({title:'Keyboard shortcut already in use',modal:true,visible:true,'default-width':350});

@@ -6,7 +6,7 @@
 // expose the real instance window ID), and GTK file chooser/cell fidelity.
 // Video callbacks and X11-only active-window fallback are excluded by WASM
 // build options. The upstream function inventory is in PORT_STATUS.md.
-import type { FileSystem, XfconfChannel, WorkspaceInfo, PlatformServices, FileUrl, Unsubscribe } from '../../vgtk/platform';
+import type { FileSystem, XfconfChannel, WorkspaceInfo, WindowInfo, PlatformServices, FileUrl, Unsubscribe } from '../../vgtk/platform';
 import type { MonitorInfo } from '../../vgtk/display';
 import type { SettingsBindings } from './bindings';
 
@@ -271,6 +271,20 @@ export function get_monitor_name_from_gtk_widget(monitor: MonitorInfo | undefine
 	return monitor ? (monitor as MonitorInfo & {connector?: string}).connector ?? (monitor.id === 'viewport' ? 'Broadway-0' : monitor.id) : 'default';
 }
 
+// GTK 3.24.53 gdk/gdkdisplay.c gdk_display_get_monitor_at_window: the
+// monitor with the largest intersection area, the first on a tie, else
+// the fallback (primary, then the first monitor).
+export function gdk_display_get_monitor_at_window(monitors: readonly MonitorInfo[], win: {x:number;y:number;width:number;height:number}): MonitorInfo {
+	let area = 0, best: MonitorInfo | undefined;
+	for (const mon of monitors) {
+		const width = Math.min(win.x + win.width, mon.x + mon.width) - Math.max(win.x, mon.x);
+		const height = Math.min(win.y + win.height, mon.y + mon.height) - Math.max(win.y, mon.y);
+		const overlap = width > 0 && height > 0 ? width * height : 0;
+		if (overlap > area) { area = overlap; best = mon; }
+	}
+	return best ?? monitors.find(m => m.primary) ?? monitors[0];
+}
+
 export async function cb_xfdesktop_chk_apply_to_all(background_settings: XfdesktopBackgroundSettings, active: boolean, activeWorkspace: () => Promise<number>, updateBackgroundTab: () => void | Promise<void>, updateFrameName: () => void): Promise<void> {
 	const {settings} = background_settings;
 	await settings.channel.setProperty(SINGLE_WORKSPACE_MODE, active, 'b');
@@ -327,11 +341,15 @@ export class BackgroundSettings implements XfdesktopBackgroundSettings {
 	private stopped=false;
 	private subscriptions: Unsubscribe[]=[];
 	private queue: Promise<void>=Promise.resolve();
-	private label='Wallpaper for my desktop';
+	// label_header has no text in the glade file; it stays empty until
+	// cb_window_opened finds the dialog's window.
+	private label='';
 	private infobar: string|null=null;
 	private styles: boolean[]=[];
-	constructor(readonly settings: SettingsBindings, private readonly services: PlatformServices, private readonly id: string,
-		private readonly publish:(snapshot:BackgroundSnapshot)=>void, private readonly error:(message:string)=>void) {}
+	private xfw_window: string|undefined;
+	constructor(readonly settings: SettingsBindings, private readonly services: PlatformServices, private readonly owner: {pid:number; title:string},
+		private readonly publish:(snapshot:BackgroundSnapshot)=>void, private readonly error:(message:string)=>void,
+		private readonly show_error:(primary:string,secondary:string)=>void=()=>{}) {}
 
 	private send():void {
 		if(!this.stopped)this.publish({folder:this.selected_folder,folders:this.folders,rows:this.preview_model,
@@ -407,7 +425,13 @@ export class BackgroundSettings implements XfdesktopBackgroundSettings {
 	async xfdesktop_image_list_add_dir(folder:string,generation:number):Promise<void>{
 		let entries:string[];
 		try{entries=await this.services.fs.readDir(folder);}
-		catch(error){this.error('Unable to load images from folder "'+folder+'"\n'+String(error));this.send();return;}
+		catch(error){
+			// The chooser goes back to the selected folder (the snapshot
+			// keeps it), then xfce_dialog_show_error names the new one.
+			this.send();
+			if(generation===this.generation&&!this.stopped)this.show_error('Unable to load images from folder "'+folder+'"',error instanceof Error?error.message:String(error));
+			return;
+		}
 		if(generation!==this.generation||this.stopped)return;
 		this.selected_folder=folder;this.preview_model=[];this.selected_items=[];
 		const last_image=await xfdesktop_settings_get_backdrop_image(this,this.settings.channel);
@@ -443,17 +467,31 @@ export class BackgroundSettings implements XfdesktopBackgroundSettings {
 		if(dirname(filename)!==this.selected_folder)await this.update_icon_view_model(dirname(filename));
 		else{this.selected_items=this.preview_model.some(row=>row.filename===filename)?[filename]:[];this.send();}
 	}
-	private is_our_window():ReturnType<PlatformServices['windows']['list']>[number]|undefined{
-		return this.services.windows.list().find(window=>window.id===this.id);
+	// is_our_window, Broadway branch of the settings-broadway-window patch:
+	// the toplevel of this process with the dialog's title.
+	is_our_window(window:WindowInfo):boolean{
+		return window.pid===this.owner.pid&&window.title===this.owner.title;
+	}
+	private our_window():WindowInfo|undefined{
+		return this.xfw_window===undefined?undefined:this.services.windows.list().find(window=>window.id===this.xfw_window);
+	}
+	// cb_window_opened, and broadway_find_listed_window over the screen's
+	// list: nothing is bound until the dialog's own window is known.
+	async cb_window_opened():Promise<void>{
+		if(this.xfw_window!==undefined)return;
+		const window=this.services.windows.list().find(w=>this.is_our_window(w));
+		if(!window)return;
+		this.xfw_window=window.id;
+		await this.cb_update_background_tab();
 	}
 	async cb_update_background_tab():Promise<void>{
+		const window=this.our_window();
+		if(!window)return;
 		const monitors=this.services.display.monitors();if(!monitors.length)return;
-		const window=this.is_our_window();
 		const active=this.services.windows.getWorkspace(),workspaces=this.services.windows.listWorkspaces();
-		const monitor=window?monitors.find(m=>window.x+window.width/2>=m.x&&window.x+window.width/2<m.x+m.width&&window.y+window.height/2>=m.y&&window.y+window.height/2<m.y+m.height):undefined;
-		const chosen=monitor??monitors.find(m=>m.id===this.services.display.activeMonitor())??monitors[0];
+		const chosen=gdk_display_get_monitor_at_window(monitors,window);
 		const nextMonitor=monitors.indexOf(chosen),name=get_monitor_name_from_gtk_widget(chosen);
-		const workspace=await xfdesktop_settings_get_active_workspace(this.settings.channel,window?.sticky?null:window?.workspace??null,active,workspaces.length,async()=>{
+		const workspace=await xfdesktop_settings_get_active_workspace(this.settings.channel,window.sticky?null:window.workspace,active,workspaces.length,async()=>{
 			await this.settings.channel.setProperty(SINGLE_WORKSPACE_MODE,false,'b');
 			this.settings.setView('chk_apply_to_all','active',false);
 		});
@@ -465,12 +503,11 @@ export class BackgroundSettings implements XfdesktopBackgroundSettings {
 			await xfdesktop_settings_background_tab_change_bindings(this,false,()=>void this.schedule(()=>this.last_image_changed()).catch(()=>{}));
 			await this.xfdesktop_settings_update_iconview_folder();
 		}
-		const current=workspaces.find(w=>w.id===(window?.workspace??active));
+		const current=workspaces.find(w=>w.id===(window.sticky?active:window.workspace));
 		if(current){const frame=xfdesktop_settings_update_iconview_frame_name(this,current,monitors.length,workspaces.length,this.settings.get('chk_apply_to_all')===true);this.label=frame.label;this.infobar=frame.infobar;}
 		this.send();
 	}
-	cb_workspace_changed():Promise<void>{return this.schedule(()=>this.cb_update_background_tab());}
-	cb_window_opened():Promise<void>{return this.cb_workspace_changed();}
+	cb_workspace_changed():Promise<void>{return this.schedule(()=>this.xfw_window===undefined?this.cb_window_opened():this.cb_update_background_tab());}
 	cb_monitor_changed():Promise<void>{return this.cb_workspace_changed();}
 	async apply_to_all(active:boolean):Promise<void>{
 		this.settings.setView('chk_apply_to_all','active',active);
@@ -481,15 +518,21 @@ export class BackgroundSettings implements XfdesktopBackgroundSettings {
 	cb_workspace_group_created():Promise<void>{return this.cb_workspace_changed();}
 	cb_workspace_count_changed():Promise<void>{return this.cb_workspace_changed();}
 	workspace_tracking_init():void{
+		// window-opened, name-changed and class-changed of any window look
+		// for ours until it is found; afterwards geometry and workspace
+		// changes of ours, and workspace and monitor changes, rebind.
 		this.subscriptions.push(this.services.windows.subscribe(event=>{
-			if(event.type==='workspace-changed'||event.type==='workspaces-changed'||(('window' in event)&&event.window.id===this.id))void this.cb_workspace_changed().catch(()=>{});
+			if(this.xfw_window===undefined){if('window' in event)void this.schedule(()=>this.cb_window_opened()).catch(()=>{});return;}
+			if(event.type==='workspace-changed'||event.type==='workspaces-changed'||(('window' in event)&&event.window.id===this.xfw_window))void this.cb_workspace_changed().catch(()=>{});
 		}),this.services.display.subscribe(()=>void this.cb_monitor_changed().catch(()=>{})));
 	}
 	async xfdesktop_background_settings_init():Promise<void>{
 		this.workspace_tracking_init();
 		this.folders=await find_background_directories(this.services.fs,this.services.env);
 		this.settings.setView('chk_apply_to_all','active',await this.settings.channel.getProperty(SINGLE_WORKSPACE_MODE,true)??true);
-		await this.cb_update_background_tab();
+		this.send();
+		// broadway_find_listed_window runs from an idle once the tab exists.
+		setTimeout(()=>void this.schedule(()=>this.cb_window_opened()).catch(()=>{}),0);
 	}
 	async xfdesktop_background_settings_destroy():Promise<void>{
 		this.stopped=true;for(const unsubscribe of this.subscriptions)unsubscribe();this.subscriptions=[];
