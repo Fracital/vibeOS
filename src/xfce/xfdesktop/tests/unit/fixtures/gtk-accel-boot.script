@@ -1,0 +1,47 @@
+add	<Actions>/XfceDesktop/reload	<Primary>r
+add	<Actions>/XfceDesktop/reload-1	F5
+add	<Actions>/XfceDesktop/reload-2	Reload
+add	<Actions>/XfceDesktop/primary-menu	<Shift>F10
+add	<Actions>/XfceDesktop/primary-menu-2	Menu
+add	<Actions>/XfceDesktop/secondary-menu	<Primary><Shift>F10
+add	<Actions>/XfceDesktop/secondary-menu-2	<Primary>Menu
+add	<Actions>/XfceDesktop/next-background	
+add	<Actions>/XfdesktopIconView/activate	space
+add	<Actions>/XfdesktopIconView/activate-2	KP_Space
+add	<Actions>/XfdesktopIconView/activate-3	Return
+add	<Actions>/XfdesktopIconView/activate-4	ISO_Enter
+add	<Actions>/XfdesktopIconView/activate-5	KP_Enter
+add	<Actions>/XfdesktopIconView/toggle-cursor	<Primary>space
+add	<Actions>/XfdesktopIconView/toggle-cursor-2	<Primary>KP_Space
+add	<Actions>/XfdesktopIconView/select-all	<Primary>a
+add	<Actions>/XfdesktopIconView/unselect-all	Escape
+add	<Actions>/XfdesktopIconView/arrange-icons	
+add	<Actions>/XfdesktopWindowIconManager/unminimize	<Primary>O
+add	<Actions>/XfdesktopWindowIconManager/close	<Primary>C
+add	<Actions>/XfdesktopFileIconManager/create-folder	<Primary><Shift>n
+add	<Actions>/XfdesktopFileIconManager/create-document	
+add	<Actions>/XfdesktopFileIconManager/open	<Primary>o
+add	<Actions>/XfdesktopFileIconManager/open-with-other	
+add	<Actions>/XfdesktopFileIconManager/open-filesystem	
+add	<Actions>/XfdesktopFileIconManager/open-home	<Alt>Home
+add	<Actions>/XfdesktopFileIconManager/open-trash	
+add	<Actions>/XfdesktopFileIconManager/rename	F2
+add	<Actions>/XfdesktopFileIconManager/cut	<Primary>x
+add	<Actions>/XfdesktopFileIconManager/cut-2	
+add	<Actions>/XfdesktopFileIconManager/copy	<Primary>c
+add	<Actions>/XfdesktopFileIconManager/copy-2	<Primary>Insert
+add	<Actions>/XfdesktopFileIconManager/paste	<Primary>v
+add	<Actions>/XfdesktopFileIconManager/paste-2	<Shift>Insert
+add	<Actions>/XfdesktopFileIconManager/paste-into-folder	
+add	<Actions>/XfdesktopFileIconManager/trash	Delete
+add	<Actions>/XfdesktopFileIconManager/trash-2	KP_Delete
+add	<Actions>/XfdesktopFileIconManager/trash-3	
+add	<Actions>/XfdesktopFileIconManager/empty-trash	
+add	<Actions>/XfdesktopFileIconManager/delete	<Shift>Delete
+add	<Actions>/XfdesktopFileIconManager/delete-2	<Shift>KP_Delete
+add	<Actions>/XfdesktopFileIconManager/delete-3	
+add	<Actions>/XfdesktopFileIconManager/toggle-show-hidden	<Primary>h
+add	<Actions>/XfdesktopFileIconManager/properties	<Alt>Return
+add	<Actions>/XfdesktopFileIconManager/properties-2	<Alt>ISO_Enter
+add	<Actions>/XfdesktopFileIconManager/properties-3	<Alt>KP_Enter
+save

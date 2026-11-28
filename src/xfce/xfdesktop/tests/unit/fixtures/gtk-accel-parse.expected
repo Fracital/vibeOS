@@ -1,0 +1,60 @@
+parse <Primary>r -> 114 4 <Primary>r
+parse F5 -> 65474 0 F5
+parse Reload -> 269025139 0 Reload
+parse XF86Reload -> 269025139 0 Reload
+parse <Shift>F10 -> 65479 1 <Shift>F10
+parse <Primary><Shift>F10 -> 65479 5 <Primary><Shift>F10
+parse <Control><Shift>a -> 97 5 <Primary><Shift>a
+parse <Ctrl>A -> 97 4 <Primary>a
+parse <ctl>q -> 113 4 <Primary>q
+parse <Ctrl><Alt>Delete -> 65535 12 <Primary><Alt>Delete
+parse <Mod1>x -> 120 8 <Alt>x
+parse <mod4>y -> 121 64 <Mod4>y
+parse <Mod5>z -> 122 128 <Mod5>z
+parse <Super>space -> 32 67108864 <Super>space
+parse <Hyper>Home -> 65360 134217728 <Hyper>Home
+parse <Meta>Menu -> 65383 268435456 <Meta>Menu
+parse <Release>a -> 97 1073741824 <Release>a
+parse <Shift><Control><Alt><Super><Hyper><Meta>F1 -> 65470 469762061 <Primary><Shift><Alt><Meta><Hyper><Super>F1
+parse <Foo>a -> 0 0 
+parse <Foo -> 0 0 
+parse a<Shift> -> 0 0 
+parse  -> 0 0 
+parse NoSuchKey -> 0 0 
+parse 0x41 -> 0 0 
+parse 0xzz -> 0 0 
+parse KP_Enter -> 65421 0 KP_Enter
+parse ISO_Enter -> 65076 0 ISO_Enter
+parse Agrave -> 224 0 agrave
+parse agrave -> 224 0 agrave
+parse Greek_OMEGA -> 2041 0 Greek_omega
+parse Cyrillic_YU -> 1728 0 Cyrillic_yu
+parse Lstroke -> 435 0 lstroke
+parse Thorn -> 254 0 thorn
+parse ssharp -> 223 0 ssharp
+parse ydiaeresis -> 255 0 ydiaeresis
+parse quoteright -> 39 0 apostrophe
+parse U+20AC -> 0 0 
+parse EuroSign -> 8364 0 EuroSign
+parse <Primary>Insert -> 65379 4 <Primary>Insert
+parse <Alt>Return -> 65293 8 <Alt>Return
+parse <shft>b -> 98 1 <Shift>b
+parse <SHIFT>c -> 99 1 <Shift>c
+parse <primary>d -> 100 4 <Primary>d
+parse <CONTROL>e -> 101 4 <Primary>e
+parse Tab -> 65289 0 Tab
+parse <Shift>Tab -> 65289 1 <Shift>Tab
+parse VoidSymbol -> 0 0 
+parse <Shift> -> 0 1 <Shift>
+parse <Primary> -> 0 4 <Primary>
+parse space -> 32 0 space
+parse Escape -> 65307 0 Escape
+parse <Primary>O -> 111 4 <Primary>o
+parse <Primary>C -> 99 4 <Primary>c
+parse <Alt>Home -> 65360 8 <Alt>Home
+parse Delete -> 65535 0 Delete
+parse <Shift>Delete -> 65535 1 <Shift>Delete
+parse F35 -> 65504 0 F35
+parse XF86AudioMicMute -> 269025202 0 AudioMicMute
+parse AudioMicMute -> 269025202 0 AudioMicMute
+parse TouchpadOn -> 269025200 0 TouchpadOn
