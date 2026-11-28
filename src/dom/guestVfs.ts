@@ -880,6 +880,16 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 			case 'dev':
 				if (target !== '/dev') throw fsError(deviceOf(target) ? 'ENOTDIR' : 'ENOENT', 'scandir', target);
 				return [...Object.keys(devices),...blockSnapshot().devices.map(d=>d.name)].sort();
+			case 'bin': {
+				demand(target, 4, caller, 'scandir', true);
+				// Dusk lists /bin from every process manager key: a native
+				// program is registered both as NAME and as the alias
+				// /bin/NAME, so ls printed it twice, and keys outside /bin
+				// (/usr/bin/env) showed up as entries with slashes.
+				const names = await base.readdir(target, caller);
+				if (target !== '/bin') return names;
+				return [...new Set(names.filter((name) => !name.includes('/')))].sort();
+			}
 			default: {
 				demand(target, 4, caller, 'scandir', true);
 				const names = await base.readdir(target, caller);

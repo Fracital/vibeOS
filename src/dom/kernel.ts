@@ -314,6 +314,14 @@ async settle(p){if(!p||typeof p.then!="function")return;let done=!1,bad=!1,why;p
 async wait(){for(;!stopped&&!failed&&!ctx?.signal?.aborted;){let w=wants();if(w)if(ctx?.vibeTerminal){let c=globalThis.__vibeTty.poll(live.size?10:50);c===null?end():c&&give(c)}else stdin&&give(stdin),end();else if(!live.size)break;await new Promise(f=>_setTimeout(f,w?0:10))}this.stop()}}};
 `;
 const shellPatches: Array<[string, string]> = [
+	// POSIX command -v reports every executable on PATH. just-bash only
+	// searches PATH for its own registered commands, so a native program
+	// (/bin/btop, /bin/fastfetch) or a user script was "not found" and
+	// scripts testing with command -v took them as missing.
+	[
+		'else if(ctx.commands.has(name)){let pathDirs=(ctx.state.env.get("PATH")??"/usr/bin:/bin").split(":"),foundPath=null;',
+		'else if(ctx.commands.has(name)||await(async()=>{for(let dir of(ctx.state.env.get("PATH")??"/usr/bin:/bin").split(":")){if(!dir)continue;try{let stat=await ctx.fs.stat(`${dir}/${name}`);if(!stat.isDirectory&&(stat.mode&73)!==0)return!0}catch{}}return!1})()){let pathDirs=(ctx.state.env.get("PATH")??"/usr/bin:/bin").split(":"),foundPath=null;',
+	],
 	[
 		'case"-t":return!1;case"-N":',
 		'case"-t":return globalThis.__vibeFd.isatty(ctx,operand);case"-N":',

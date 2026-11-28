@@ -60,7 +60,15 @@ const SIGKILL = 9;
 const notCommands = new Set(['busybox', 'xfconfd', 'xfce4-notifyd']);
 // Explicit applet publication: keep all existing host shell adapters and
 // userland replacements, and preserve BusyBox's argv[0] dispatch.
-const busyboxLaunchers = ['/bin/busybox', '/bin/stty'] as const;
+const busyboxLaunchers = ['/bin/busybox', '/bin/stty', '/bin/vi'] as const;
+// Applets compiled into busybox.wasm (busybox-1.37.0.config CONFIG_TTY,
+// CONFIG_RESET; busybox --list on live 2026-11-28) that the staged rootfs
+// has no launcher file for. BusyBox dispatches on argv[0], so the launcher
+// is the same one line. yes is held: a dsh pipeline does not close the
+// writer when the reader exits, so yes | head never returns.
+// hexdump and realpath are the GNU and util-linux userland ports.
+const busyboxApplets = ['/bin/tty', '/bin/reset'] as const;
+const busyboxLauncher = '#!vibeos-wasm busybox\n';
 const nativeCommandPrograms = new Map<string, string>();
 // shell variables and session settings a native program must not inherit
 // from dsh: the session sets its own
@@ -909,6 +917,7 @@ export const installNativeCommands = (kernel: VibeKernel): Promise<void> => {
 		if (table.busybox) {
 			const { readNativeLaunchers } = await import('./nativeApplications');
 			const descriptors = await readNativeLaunchers(assetUrl(nativeSessionBase), busyboxLaunchers);
+			for (const path of busyboxApplets) if (!descriptors.has(path)) descriptors.set(path, busyboxLauncher);
 			const registry = manager as typeof manager & { registerNativeDescriptor(path: string, source: string): void };
 			for (const [path, descriptor] of descriptors) {
 				const name = path.slice('/bin/'.length);
