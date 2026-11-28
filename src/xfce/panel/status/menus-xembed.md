@@ -1,0 +1,82 @@
+## plugins/applicationsmenu/applicationsmenu.c
+
+- [x] `applications_menu_plugin_class_init` -> plugins/applicationsmenu/applicationsmenu.ts:ApplicationsMenuPlugin field defaults (GObject class and vfuncs map to the worker model and applicationsmenu.view.ts)
+- [x] `applications_menu_plugin_init` -> plugins/applicationsmenu/applicationsmenu.ts:ApplicationsMenuPlugin fields, applicationsmenu.view.ts:ApplicationsMenuView constructor (toggle button, box, image, label); the icon theme "changed" reload is panel.worker.ts:PanelWorker.start icons.subscribe
+- [x] `applications_menu_plugin_get_property` -> plugins/applicationsmenu/applicationsmenu.ts:ApplicationsMenuPlugin.getProperty
+- [x] `applications_menu_plugin_set_property` -> plugins/applicationsmenu/applicationsmenu.ts:ApplicationsMenuPlugin.setProperty (the resize and garcon reload run when the worker rebuilds the plugin on the xfconf change)
+- [x] `applications_menu_plugin_construct` -> plugins/applicationsmenu/applicationsmenu.ts:ApplicationsMenuPlugin.construct
+- [x] `applications_menu_plugin_free_data` -> plugins/applicationsmenu/applicationsmenu.ts:ApplicationsMenuPlugin.dispose, applicationsmenu.view.ts:ApplicationsMenuView.destroy
+- [x] `applications_menu_plugin_size_changed` -> plugins/applicationsmenu/applicationsmenu.ts:ApplicationsMenuPlugin.state (icon size), applicationsmenu.view.ts:ApplicationsMenuView.sizeChanged, applicationsMenuOrientation
+- [x] `applications_menu_plugin_mode_changed` -> plugins/applicationsmenu/applicationsmenu.view.ts:ApplicationsMenuView constructor (label angle 270 in vertical mode; the view is rebuilt per mode)
+- [x] `applications_menu_plugin_configure_plugin_file_set` -> plugin-properties.view.ts:PluginPropertiesView.file (custom-menu-file), panel.view.ts:openFileChooser
+- [ ] `applications_menu_plugin_configure_plugin_icon_chooser` open: vgtk has no XfceIconChooserDialog; the dialog edits button-icon in an entry
+- [x] `applications_menu_plugin_configure_plugin_edit` -> plugins/applicationsmenu/applicationsmenu.ts:ApplicationsMenuPlugin.configureEdit, shellParseArgv; panel.worker.ts edit-menu event
+- [ ] `applications_menu_plugin_configure_plugin` open: every binding, the Edit Menu button (g_find_program_in_path, sensitive with the default menu) and the custom-box sensitivity are in plugin-properties.view.ts applicationsmenu branch and PluginPropertiesView.setMenuEditor; the icon button waits for the icon chooser
+- [x] `applications_menu_plugin_remote_event` -> plugins/applicationsmenu/applicationsmenu.ts:applicationsMenuRemoteEvent, panel.worker.ts:PanelWorker.remoteEvent, applicationsmenu.view.ts:ApplicationsMenuView.remotePopup (panel_utils_device_grab has no browser equivalent; the active-button check stays)
+- [x] `applications_menu_plugin_menu_popdown` -> plugins/applicationsmenu/applicationsmenu.view.ts:ApplicationsMenuView.menuPopdown
+- [x] `applications_menu_plugin_set_garcon_menu` -> plugins/applicationsmenu/applicationsmenu.ts:ApplicationsMenuPlugin.setGarconMenu (garcon reload is panel.worker.ts garcon.subscribe)
+- [x] `applications_menu_plugin_menu` -> plugins/applicationsmenu/applicationsmenu.view.ts:ApplicationsMenuView.popup and the button-press-event handler
+- [x] `applications_menu_button_theme_changed` -> panel.worker.ts:PanelWorker.start icons.subscribe (rebuild runs size_changed)
+
+## plugins/actions/actions.c
+
+- [x] `actions_plugin_class_init` -> plugins/actions/actions.ts:ActionsPlugin field defaults, actions-entries.ts:actionEntries (GObject class and vfuncs map to the worker model and actions.view.ts)
+- [x] `name_appeared` -> plugins/actions/actions.ts:ActionsPlugin.nameAppeared and construct's NameOwnerChanged handler
+- [x] `name_vanished` -> plugins/actions/actions.ts:ActionsPlugin.nameVanished and construct's NameOwnerChanged handler
+- [x] `actions_plugin_init` -> plugins/actions/actions.ts:ActionsPlugin fields and construct (g_bus_watch_name as NameHasOwner plus NameOwnerChanged)
+- [-] `actions_plugin_free_array_element` EXCLUDED: frees one GValue of the items GPtrArray (actions.c:367); the TS array holds plain strings
+- [x] `actions_plugin_get_property` -> plugins/actions/actions.ts:ActionsPlugin.getProperty
+- [x] `actions_plugin_set_property` -> plugins/actions/actions.ts:ActionsPlugin.setProperty (repack runs when the worker rebuilds the plugin)
+- [x] `actions_plugin_construct` -> plugins/actions/actions.ts:ActionsPlugin constructor and construct
+- [x] `actions_plugin_free_data` -> plugins/actions/actions.ts:ActionsPlugin.dispose, actions.view.ts:ActionsView.destroy
+- [x] `actions_plugin_size_changed` -> plugins/actions/actions.view.ts:ActionsView constructor (size / nrows request, icon pixel size)
+- [x] `actions_plugin_configure_store` -> plugins/actions/actions-entries.ts:actionsConfigureStore, actions.ts:ActionsPlugin.configureStore
+- [ ] `actions_plugin_configure_store_idle` open: runs on items-store "row-inserted" after a row drag; vgtk GtkTreeView has no row drag and drop
+- [x] `actions_plugin_configure_visible_toggled` -> plugins/actions/actions-entries.ts:actionsConfigureVisibleToggled, actions.view.ts:ActionsItemsView toggled handler
+- [x] `actions_plugin_lookup_entry` -> plugins/actions/actions-entries.ts:actionsPluginLookupEntry
+- [x] `actions_plugin_combo_title_changed_cb` -> plugin-properties.view.ts actions branch dependency (custom title row sensitive for Custom)
+- [ ] `actions_plugin_configure_plugin` open: combo-mode, revealer-title, combo-title, entry-cust-title, confirmation-dialog and the items store are in plugin-properties.view.ts actions branch and actions.view.ts:ActionsItemsView; the reorderable tree waits for vgtk row drag and drop
+- [x] `actions_plugin_mode_changed` -> panel.view.ts actions case (ActionsView rebuilt with the panel mode)
+- [x] `actions_plugin_nrows_changed` -> panel.view.ts actions case (ActionsView rebuilt with nrows)
+- [x] `actions_plugin_action_confirmation_time` -> plugins/actions/actions.ts:ActionsPlugin.confirm tick
+- [x] `actions_plugin_action_confirmation` -> plugins/actions/actions.ts:ActionsPlugin.confirm, ActionsPlugin.respond, actions.view.ts:ActionConfirmationView
+- [x] `actions_plugin_action_dbus_xfsm` -> plugins/actions/actions.ts:ActionsPlugin.dbusXfsm
+- [x] `actions_plugin_action_dbus_can` -> plugins/actions/actions.ts:ActionsPlugin.dbusCan
+- [x] `actions_plugin_actions_allowed` -> plugins/actions/actions.ts:ActionsPlugin.actionsAllowed
+- [x] `actions_plugin_action_activate` -> plugins/actions/actions.ts:ActionsPlugin.actionActivate
+- [x] `actions_plugin_action_button` -> plugins/actions/actions.ts:ActionsPlugin.actionItem, actions.view.ts:ActionsView button branch
+- [x] `actions_plugin_action_menu_item` -> plugins/actions/actions.ts:ActionsPlugin.actionItem, actions.view.ts:ActionsView menu items (mnemonic shown without its '_' marker, see mnemonicText)
+- [x] `actions_plugin_pack_idle` -> plugins/actions/actions.ts:ActionsPlugin.pack and title, actions.view.ts:ActionsView constructor
+- [x] `actions_plugin_pack_idle_destoyed` -> plugins/actions/actions.ts:ActionsPlugin.pack queue
+- [x] `actions_plugin_pack` -> plugins/actions/actions.ts:ActionsPlugin.pack
+- [x] `actions_plugin_default_array` -> plugins/actions/actions-entries.ts:actionsPluginDefaultArray
+- [x] `actions_plugin_menu_deactivate` -> plugins/actions/actions.view.ts:ActionsView menu deactivate handler
+- [x] `actions_plugin_menu` -> plugins/actions/actions.view.ts:ActionsView toggled handler
+
+## plugins/directorymenu/directorymenu.c
+
+- [x] `directory_menu_plugin_class_init` -> plugins/directorymenu/directorymenu.ts:DirectoryMenuPlugin field defaults (GObject class and vfuncs map to the worker model and directorymenu.view.ts)
+- [x] `directory_menu_plugin_init` -> plugins/directorymenu/directorymenu.ts:DirectoryMenuPlugin fields, directorymenu.view.ts:DirectoryMenuView constructor
+- [x] `directory_menu_plugin_get_property` -> plugins/directorymenu/directorymenu.ts:DirectoryMenuPlugin.getProperty
+- [x] `directory_menu_plugin_set_property` -> plugins/directorymenu/directorymenu.ts:DirectoryMenuPlugin.setProperty, commandlineArgPath
+- [x] `directory_menu_plugin_construct` -> plugins/directorymenu/directorymenu.ts:DirectoryMenuPlugin constructor and snapshot; panel.view.ts directorymenu case (ChildOption.Small)
+- [x] `directory_menu_plugin_free_data` -> plugins/directorymenu/directorymenu.ts:DirectoryMenuPlugin.dispose
+- [x] `directory_menu_plugin_size_changed` -> panel.view.ts:squarePlugin, directorymenu.view.ts:DirectoryMenuView image pixel size
+- [x] `directory_menu_plugin_configure_plugin_file_set` -> plugin-properties.view.ts:PluginPropertiesView.file (base-directory), panel.view.ts:openFileChooser
+- [ ] `directory_menu_plugin_configure_plugin_icon_chooser` open: vgtk has no XfceIconChooserDialog; the dialog edits icon-name in an entry
+- [ ] `directory_menu_plugin_configure_plugin` open: all bindings are in plugin-properties.view.ts directorymenu branch; the icon button waits for the icon chooser
+- [x] `directory_menu_plugin_remote_event` -> plugins/directorymenu/directorymenu.ts:directoryMenuRemoteEvent, panel.worker.ts:PanelWorker.remoteEvent, directorymenu.view.ts:DirectoryMenuView.remotePopup (panel_utils_device_grab has no browser equivalent)
+- [x] `directory_menu_plugin_deactivate` -> plugins/directorymenu/directorymenu.view.ts:DirectoryMenuView root menu deactivate handler
+- [x] `directory_menu_plugin_menu_sort` -> plugins/directorymenu/directorymenu.ts:sortDirectoryEntries
+- [x] `directory_menu_plugin_menu_launch_desktop_file` -> plugins/directorymenu/directorymenu.ts:DirectoryMenuPlugin.menuLaunchDesktopFile
+- [x] `directory_menu_plugin_menu_launch` -> plugins/directorymenu/directorymenu.ts:DirectoryMenuPlugin.menuLaunch (Launcher.openUri resolves the content type default handler)
+- [x] `directory_menu_plugin_menu_open` -> plugins/directorymenu/directorymenu.ts:DirectoryMenuPlugin.menuOpen, executePreferredApplication, fallbackApplication
+- [x] `directory_menu_plugin_menu_open_terminal` -> plugins/directorymenu/directorymenu.ts:DirectoryMenuPlugin.activate terminal
+- [x] `directory_menu_plugin_menu_open_folder` -> plugins/directorymenu/directorymenu.ts:DirectoryMenuPlugin.activate open
+- [x] `directory_menu_plugin_menu_name_entry_changed` -> plugins/directorymenu/directorymenu.view.ts:DirectoryCreateView entry changed handler
+- [x] `directory_menu_plugin_create_new` -> plugins/directorymenu/directorymenu.view.ts:DirectoryCreateView, directorymenu.ts:DirectoryMenuPlugin.create and initialName, panel.worker.ts directory-create event
+- [x] `directory_menu_plugin_menu_new_folder` -> panel.worker.ts directory-action new-folder
+- [x] `directory_menu_plugin_menu_new_document` -> panel.worker.ts directory-action new-document
+- [x] `directory_menu_plugin_menu_unload` -> plugins/directorymenu/directorymenu.view.ts:DirectoryMenuView submenu hide handler
+- [x] `directory_menu_plugin_menu_load` -> plugins/directorymenu/directorymenu.ts:DirectoryMenuPlugin.menuLoad, directorymenu.view.ts:DirectoryMenuView.updateMenu
+- [x] `directory_menu_plugin_menu` -> plugins/directorymenu/directorymenu.view.ts:DirectoryMenuView toggled handler and updateMenu root branch

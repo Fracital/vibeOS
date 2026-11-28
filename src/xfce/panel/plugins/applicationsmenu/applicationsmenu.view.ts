@@ -1,61 +1,125 @@
 // xfce4-panel e801d6e2, plugins/applicationsmenu/applicationsmenu.c.
+// Copyright (C) 2010 Nick Schermer <nick@xfce.org>. GPL-2.0-or-later.
+// The toggle button of applications_menu_plugin_init, the layout of
+// applications_menu_plugin_size_changed and _mode_changed, and the popup of
+// applications_menu_plugin_menu and _menu_popdown.
 import { GtkToggleButton, GtkBox, GtkImage, GtkLabel, GtkMenu, GtkMenuItem, GtkImageMenuItem, GtkSeparator, type MenuAnchor } from '../../../../vgtk/index.ts';
-import type { ApplicationsMenuNode } from './applicationsmenu.ts';
+import type { ApplicationsMenuNode, ApplicationsMenuState } from './applicationsmenu.ts';
+
+export interface ApplicationsMenuViewOptions {
+	state: ApplicationsMenuState;
+	// xfce_panel_plugin_get_size and _get_mode
+	size: number;
+	mode: number;
+	widgetAnchor: MenuAnchor;
+	menuAnchor: MenuAnchor;
+}
+
+// the deskbar test of applications_menu_plugin_size_changed: the label sits
+// beside the icon when its minimum width fits
+export function applicationsMenuOrientation(mode: number, showTitle: boolean, labelWidth: number, size: number, iconSize: number, borderThickness: number): 'horizontal' | 'vertical' {
+	let orientation: 'horizontal' | 'vertical' = mode === 0 ? 'horizontal' : 'vertical';
+	if (showTitle && mode === 2 && labelWidth <= size - iconSize - 2 - borderThickness) orientation = 'horizontal';
+	return orientation;
+}
 
 export class ApplicationsMenuView extends GtkToggleButton {
 	private readonly menu = new GtkMenu();
-	private readonly popup: (pointer?:{clientX:number;clientY:number})=>void;
-	constructor(options: { title: string; showTitle: boolean; iconName: string; iconUrl: string; iconSize: number; mode: number; nodes: ApplicationsMenuNode[]; widgetAnchor: MenuAnchor; menuAnchor: MenuAnchor }, activate: (id: string) => void, blockAutohide: (block: boolean) => void) {
-		super({ visible: true, relief: 'none', name: 'applicationmenu-button', 'tooltip-text': 'Applications' });
+	private readonly box: GtkBox;
+	private readonly image: GtkImage;
+	private readonly label: GtkLabel;
+	private shown = false;
+
+	constructor(private readonly options: ApplicationsMenuViewOptions, activate: (id: string) => void, private readonly blockAutohide: (block: boolean) => void) {
+		const state = options.state;
+		super({ visible: true, relief: 'none', name: 'applicationmenu-button', 'tooltip-text': state.tooltip });
 		this.addCssClass('panel-convenience-button');
-		const box = new GtkBox({ visible: true, orientation: options.mode === 0 ? 'horizontal' : 'vertical', spacing: 2 });
-		box.packStart(new GtkImage({ visible: true, 'icon-name': options.iconName, src: options.iconUrl, 'pixel-size': options.iconSize }), !options.showTitle, !options.showTitle);
-		box.packStart(new GtkLabel({ visible: options.showTitle, label: options.title, angle: options.mode === 1 ? 270 : 0 }));
-		this.add(box);
-		const populate = (menu: GtkMenu, nodes: ApplicationsMenuNode[]) => {
-			for (const node of nodes) {
-				if (node.kind === 'separator') {
-					menu.append(new GtkSeparator({ visible: true }));
-					continue;
-				}
-				const item = node.icon ? new GtkImageMenuItem({ visible: true, label: node.kind === 'menu' ? node.name : node.label, src: node.icon }) : new GtkMenuItem({ visible: true, label: node.kind === 'menu' ? node.name : node.label });
-				if (node.kind === 'menu') {
-					const child = new GtkMenu();
-					populate(child, node.children);
-					item.setSubmenu(child);
-				} else {
-					item.setProperty('tooltip-text', node.tooltip);
-					item.connect('activate', () => activate(node.id));
-				}
-				menu.append(item);
-			}
-		};
-		populate(this.menu, options.nodes);
-		this.popup = (pointer) => {
-			if (this.menu.getProperty<boolean>('visible')) return;
-			this.setActiveInternal(true);
-			blockAutohide(true);
-			if(pointer)this.menu.popupAtPointer(pointer,this);
-			else this.menu.popupAtWidget(this, options.widgetAnchor, options.menuAnchor);
-		};
+		this.box = new GtkBox({ visible: true, orientation: 'horizontal', spacing: 2 });
+		this.add(this.box);
+		this.image = new GtkImage({ visible: true, src: state.icon, 'pixel-size': state.iconSize });
+		this.box.packStart(this.image, !state.showButtonTitle, !state.showButtonTitle);
+		// applications_menu_plugin_mode_changed: rotated in a vertical panel
+		this.label = new GtkLabel({ visible: state.showButtonTitle, 'no-show-all': !state.showButtonTitle, label: state.title, angle: options.mode === 1 ? 270 : 0 });
+		this.box.packStart(this.label, false, false);
+		this.sizeChanged();
+		this.populate(this.menu, state.nodes, activate);
+		// the toggle state is driven by the menu only, never by a click
 		this.setDefaultHandler('clicked', () => {}, 'first');
-		this.connect('clicked', () => this.popup());
 		this.connect('button-press-event', (_, event: PointerEvent) => {
 			if (event.button !== 0 || event.ctrlKey) return false;
-			this.popup();
+			this.popup(false);
 			return true;
 		});
-		this.connect('key-press-event', (_, event: KeyboardEvent) => {
-			if (event.key !== 'Enter' && event.key !== ' ') return false;
-			this.popup();
-			return true;
-		});
-		this.menu.connect('deactivate', () => {
-			this.setActiveInternal(false);
-			blockAutohide(false);
-		});
+		this.menu.connect('deactivate', () => this.menuPopdown());
 	}
-	remotePopup(pointer?:{clientX:number;clientY:number}):void{this.popup(pointer);}
+
+	// applications_menu_plugin_size_changed: orientation only, the worker
+	// already picked the icon at the plugin icon size
+	sizeChanged(): void {
+		const state = this.options.state;
+		let labelWidth = 0, border = 0;
+		if (state.showButtonTitle && this.options.mode === 2) {
+			try { labelWidth = this.label.getPreferredWidth().minimum; } catch { labelWidth = 0; }
+			const style = this.element.isConnected ? getComputedStyle(this.element) : undefined;
+			if (style) {
+				const px = (name: string) => Number.parseFloat(style.getPropertyValue(name)) || 0;
+				border = Math.max(px('padding-left') + px('padding-right') + px('border-left-width') + px('border-right-width'),
+					px('padding-top') + px('padding-bottom') + px('border-top-width') + px('border-bottom-width'));
+			}
+		}
+		this.box.setProperty('orientation', applicationsMenuOrientation(this.options.mode, state.showButtonTitle, labelWidth, this.options.size, state.iconSize, border));
+	}
+
+	// garcon_gtk_menu: one item per entry, submenus for directories
+	private populate(menu: GtkMenu, nodes: ApplicationsMenuNode[], activate: (id: string) => void): void {
+		for (const node of nodes) {
+			if (node.kind === 'separator') {
+				menu.append(new GtkSeparator({ visible: true }));
+				continue;
+			}
+			const label = node.kind === 'menu' ? node.name : node.label;
+			const item = node.icon ? new GtkImageMenuItem({ visible: true, label, src: node.icon }) : new GtkMenuItem({ visible: true, label });
+			if (node.kind === 'menu') {
+				const child = new GtkMenu();
+				this.populate(child, node.children, activate);
+				item.setSubmenu(child);
+			} else {
+				if (node.tooltip) item.setProperty('tooltip-text', node.tooltip);
+				item.connect('activate', () => activate(node.id));
+			}
+			menu.append(item);
+		}
+	}
+
+	// applications_menu_plugin_menu: at the button the toggle goes active
+	// and xfce_panel_plugin_popup_menu blocks autohide; at the pointer it
+	// does neither
+	private popup(atPointer: boolean, pointer?: { clientX: number; clientY: number }): void {
+		if (this.menu.getProperty<boolean>('visible')) return;
+		this.shown = !atPointer;
+		if (atPointer && pointer) {
+			this.menu.popupAtPointer(pointer, this);
+			return;
+		}
+		this.setActiveInternal(true);
+		this.blockAutohide(true);
+		this.menu.popupAtWidget(this, this.options.widgetAnchor, this.options.menuAnchor);
+	}
+
+	// applications_menu_plugin_menu_popdown
+	private menuPopdown(): void {
+		this.setActiveInternal(false);
+		if (this.shown) this.blockAutohide(false);
+		this.shown = false;
+	}
+
+	// the widget half of applications_menu_plugin_remote_event: an active
+	// button means a menu is already shown
+	remotePopup(pointer?: { clientX: number; clientY: number }): void {
+		if (this.getActive() || this.menu.getProperty<boolean>('visible')) return;
+		this.popup(pointer !== undefined, pointer);
+	}
+
 	override destroy(): void {
 		this.menu.popdown();
 		this.menu.destroy();

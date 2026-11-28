@@ -1,112 +1,395 @@
 // xfce4-panel e801d6e2, plugins/actions/actions.c.
-// GPL-2.0-or-later. SessionManager methods retain their upstream arguments.
-import type { PlatformServices, SessionAction } from '../../../../vgtk/platform/index.ts';
-import type { PanelProperties } from '../../panel-application.ts';
+// Copyright (C) 2009-2011 Nick Schermer <nick@xfce.org>,
+// Copyright (c) 2009 Brian Tarricone <brian@tarricone.org>. GPL-2.0-or-later.
+// The worker owns the plugin object: properties, the session manager name
+// watch, the allowed-actions mask and the confirmation timeout. Widgets are
+// built by actions.view.ts from the packed state this file produces.
+import type { PlatformServices } from '../../../../vgtk/platform/index.ts';
+import type { PanelProperties, PanelConfigValue } from '../../panel-application.ts';
+import {
+	ActionType, AppearanceType, ButtonTitleType, DEFAULT_TIMEOUT, DEFAULT_TITLE,
+	actionsPluginDefaultArray, actionsPluginLookupEntry, actionsConfigureStore, actionsConfigureRows,
+	type ActionEntry, type ActionsStoreRow,
+} from './actions-entries.ts';
 
-export const actionEntries = [
-	['separator','','','','','',''],
-	['logout-dialog','Log Out','_Log Out','Are you sure you want to log out?','Logging out in %d seconds.','xfsm-logout','system-log-out'],
-	['logout','Log Out...','Log _Out...','','','xfsm-logout','system-log-out'],
-	['switch-user','Switch User','_Switch User','','','xfsm-switch-user','system-users'],
-	['lock-screen','Lock Screen','Loc_k Screen','','','xfsm-lock','system-lock-screen'],
-	['hibernate','Hibernate','_Hibernate','Do you want to suspend to disk?','Hibernating computer in %d seconds.','xfsm-hibernate','system-hibernate'],
-	['hybrid-sleep','Hybrid Sleep','_Hybrid Sleep','Do you want to hibernate and suspend the system?','Hibernating and Suspending computer in %d seconds.','xfsm-hibernate','system-hibernate'],
-	['suspend','Suspend','Sus_pend','Do you want to suspend to RAM?','Suspending computer in %d seconds.','xfsm-suspend','system-suspend'],
-	['restart','Restart','_Restart','Are you sure you want to restart?','Restarting computer in %d seconds.','xfsm-reboot','system-reboot'],
-	['shutdown','Shut Down','Shut _Down','Are you sure you want to shut down?','Turning off computer in %d seconds.','xfsm-shutdown','system-shutdown'],
-] as const;
-export type ActionName = typeof actionEntries[number][0];
-export const defaultArray = ['+lock-screen','+switch-user','+separator','+suspend','-hibernate','-hybrid-sleep','-separator','+shutdown','-restart','+separator','+logout'];
-export interface ActionItem {name:ActionName;label:string;mnemonic:string;question:string;status:string;icon:string;allowed:boolean}
-export interface ActionsState {appearance:number;title:string;items:ActionItem[]}
-export interface ActionConfirmation {name:ActionName;title:string;question:string;status:string;remaining:number}
+export { ActionType, AppearanceType, ButtonTitleType, actionsPluginDefaultArray, actionsPluginLookupEntry, actionsConfigureRows };
+export const defaultArray = actionsPluginDefaultArray();
 
-const sessionName='org.xfce.SessionManager';
-const sessionPath='/org/xfce/SessionManager';
-const capabilities:Partial<Record<ActionName,SessionAction>>={
-	'logout-dialog':'logout',logout:'logout','switch-user':'switch-user','lock-screen':'lock',hibernate:'hibernate',suspend:'suspend',restart:'restart',shutdown:'shutdown',
-};
+// one packed child, in item order; a separator carries no action
+export interface ActionItem {
+	name: string;
+	type: ActionType;
+	label: string;
+	mnemonic: string;
+	// GTK_ICON_SIZE_BUTTON image for buttons, GTK_ICON_SIZE_MENU for the menu
+	icon: string;
+	menuIcon: string;
+	allowed: boolean;
+}
+export interface ActionsState { appearance: AppearanceType; title: string; items: ActionItem[]; rows: ActionsStoreRow[] }
+export interface ActionConfirmation { name: string; title: string; question: string; status: string; mnemonic: string; icon: string; remaining: number }
+
+const sessionName = 'org.xfce.SessionManager';
+const sessionPath = '/org/xfce/SessionManager';
+const sessionInterface = 'org.xfce.Session.Manager';
+const dbusName = 'org.freedesktop.DBus';
+const dbusPath = '/org/freedesktop/DBus';
+
+export type ActionsServices = Pick<PlatformServices, 'bus' | 'env' | 'fs' | 'icons' | 'launcher'>;
+export interface ActionsCallbacks {
+	confirmation(state: ActionConfirmation | null): void;
+	// xfce_dialog_show_error (NULL, error, primary)
+	showError(primary: string, secondary: string): void;
+	// a pack after the name watch changed the allowed actions
+	packed(state: ActionsState): void;
+	// g_object_notify "items" from actions_plugin_configure_store, which
+	// panel_properties_bind writes to xfconf
+	storeItems(items: string[]): Promise<void>;
+}
+
+interface PasswdEntry { name: string; uid: string; gecos: string }
+
+// g_spawn_command_line_async parses with g_shell_parse_argv; every command
+// here is a fixed literal, so only the quoted empty argument needs handling.
+function commandLineArgv(command: string): string[] {
+	return command.split(' ').map(word => word === "''" ? '' : word);
+}
+
+// g_find_program_in_path over the guest filesystem
+async function findProgramInPath(name: string, services: Pick<PlatformServices, 'env' | 'fs'>): Promise<string | undefined> {
+	const dirs = (services.env.PATH ?? '/usr/local/bin:/usr/bin:/bin').split(':');
+	for (const dir of dirs) {
+		const path = (dir || '.').replace(/\/$/, '') + '/' + name;
+		try {
+			const info = await services.fs.stat(path);
+			if (!info.directory && info.executable !== false) return path;
+		} catch { /* absent */ }
+	}
+	return undefined;
+}
+
+interface ActionTimeout { entry: ActionEntry; timeLeft: number; unattended: boolean; timer?: ReturnType<typeof setInterval>; finish(accept: boolean): void }
 
 export class ActionsPlugin {
-	private pending:ActionItem|undefined;
-	private timer:ReturnType<typeof setTimeout>|undefined;
-	private state:ActionsState|undefined;
+	// actions_plugin_init
+	private type: AppearanceType = AppearanceType.Menu;
+	private buttonTitle: ButtonTitleType = ButtonTitleType.Fullname;
+	private customTitle: string | undefined;
+	private items: string[] | undefined;
+	private askConfirmation = true;
+	private proxy = false;
+	private switchUserCmd: string | undefined;
+	private lockSessionCmd: string | undefined;
+	private watch: (() => void) | undefined;
+	private timeout: ActionTimeout | undefined;
+	private state: ActionsState | undefined;
+	private disposed = false;
+	private packQueue: Promise<ActionsState | undefined> = Promise.resolve(undefined);
 
-	constructor(private readonly services:Pick<PlatformServices,'session'|'bus'|'env'|'fs'|'icons'>,
-		private readonly properties:PanelProperties, private readonly scale:number, private readonly iconSize:number,
-		private readonly confirmation:(state:ActionConfirmation|null)=>void, private readonly reportError:(message:string)=>void) {}
-
-	private async buttonTitle():Promise<string>{
-		const type=Number(this.properties['button-title']??0);
-		const user=this.services.env.USER||this.services.env.LOGNAME||'';
-		if(type===3)return typeof this.properties['custom-title']==='string'?this.properties['custom-title']:'Session Menu';
-		if(type===1)return user||'username';
-		let record:string[]|undefined;
-		try{
-			const passwd=new TextDecoder().decode(await this.services.fs.readFile('/etc'+'/passwd'));
-			record=passwd.split('\n').map(line=>line.split(':')).find(parts=>parts[0]===user);
-		}catch{/* GLib identity fallback */}
-		if(type===2)return record?.[2]??this.services.env.UID??'';
-		const full=record?.[4]?.split(',')[0];
-		return full&&full!=='Unknown'?full:user&&user!=='username'?user:'Little Mouse';
+	constructor(private readonly services: ActionsServices, properties: PanelProperties,
+		private readonly scale: number, private readonly iconSize: number, private readonly callbacks: ActionsCallbacks) {
+		// panel_properties_bind in actions_plugin_construct
+		for (const key of ['items', 'appearance', 'button-title', 'custom-title', 'ask-confirmation'])
+			if (properties[key] !== undefined) this.setProperty(key, properties[key]);
 	}
-	async snapshot():Promise<ActionsState>{
-		const allowed=await this.services.session.capabilities();
-		let hybrid=false;
-		try{hybrid=(await this.services.bus.call(sessionName,sessionPath,sessionName,'CanHybridSleep','',[]))[0]===true;}catch{/* unsupported by host */}
-		const items:ActionItem[]=[];
-		const configured=Array.isArray(this.properties.items)?this.properties.items:defaultArray;
-		for(const value of configured){
-			if(typeof value!=='string'||!value.startsWith('+'))continue;
-			const entry=actionEntries.find(e=>e[0]===value.slice(1));
-			if(!entry)continue;
-			const [name,label,mnemonic,question,status,icon,fallback]=entry;
-			const capability=capabilities[name];
-			const available=name==='separator'||(name==='hybrid-sleep'?hybrid:capability!==undefined&&allowed[capability]===true);
-			const image=icon?(await this.services.icons.lookup(icon,this.iconSize,this.scale))?.url??(await this.services.icons.lookup(fallback,this.iconSize,this.scale))?.url??'':'';
-			items.push({name,label,mnemonic,question,status,icon:image,allowed:available});
+
+	// actions_plugin_get_property
+	getProperty(key: string): PanelConfigValue | undefined {
+		switch (key) {
+			case 'items': return this.items;
+			case 'appearance': return this.type;
+			case 'button-title': return this.buttonTitle;
+			case 'custom-title': return this.customTitle ?? DEFAULT_TITLE;
+			case 'ask-confirmation': return this.askConfirmation;
 		}
-		return this.state={appearance:Number(this.properties.appearance??1),title:await this.buttonTitle(),items};
+		return undefined;
 	}
 
-	async actionActivate(name:string):Promise<void>{
-		const item=this.state?.items.find(i=>i.name===name&&i.allowed);
-		if(!item||item.name==='separator'||this.pending)return;
-		if(this.properties['ask-confirmation']!==false&&item.question&&item.status){
-			this.pending=item;
-			let remaining=30;
-			const tick=()=>{
-				if(this.pending!==item)return;
-				if(remaining===0){void this.respond(true,true);return;}
-				this.confirmation({name:item.name,title:item.label,question:item.question,status:item.status.replace('%d',String(remaining)),remaining});
-				remaining--;this.timer=setTimeout(tick,1000);
+	// actions_plugin_set_property. Packing is an idle source in C, so one
+	// pack after construct covers all bound properties.
+	setProperty(key: string, value: PanelConfigValue): void {
+		switch (key) {
+			case 'items':
+				this.items = Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : undefined;
+				break;
+			case 'appearance':
+				if (typeof value === 'number') this.type = value === AppearanceType.Buttons ? AppearanceType.Buttons : AppearanceType.Menu;
+				break;
+			case 'button-title':
+				if (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= ButtonTitleType.Custom) this.buttonTitle = value;
+				break;
+			case 'custom-title': this.customTitle = typeof value === 'string' ? value : undefined; break;
+			case 'ask-confirmation': this.askConfirmation = value !== false; break;
+		}
+	}
+
+	// actions_plugin_construct, with actions_plugin_init's g_bus_watch_name:
+	// the watcher reports the current owner first, then every change.
+	async construct(): Promise<ActionsState> {
+		let pending: Promise<void> = Promise.resolve();
+		const changed = (owned: boolean) => {
+			pending = pending.then(async () => {
+				if (this.disposed || owned === this.proxy) return;
+				if (owned) this.nameAppeared(); else this.nameVanished();
+				const state = await this.pack();
+				if (state && !this.disposed) this.callbacks.packed(state);
+			}).catch(error => console.warn('actions: session manager watch', error));
+		};
+		this.watch = this.services.bus.subscribe({ sender: dbusName, path: dbusPath, interfaceName: dbusName, member: 'NameOwnerChanged' }, signal => {
+			if (signal.args[0] === sessionName) changed(typeof signal.args[2] === 'string' && signal.args[2] !== '');
+		});
+		try {
+			const [owned] = await this.services.bus.call(dbusName, dbusPath, dbusName, 'NameHasOwner', 's', [sessionName]);
+			this.proxy = owned === true;
+		} catch (error) {
+			console.warn('actions: NameHasOwner ' + sessionName, error);
+		}
+		return (await this.pack())!;
+	}
+
+	// name_appeared: the DO_NOT_AUTO_START proxy records that the name has
+	// an owner; calls go to the well known name.
+	private nameAppeared(): void { this.proxy = true; }
+
+	// name_vanished
+	private nameVanished(): void { this.proxy = false; }
+
+	// actions_plugin_free_data
+	dispose(): void {
+		this.disposed = true;
+		this.watch?.();
+		this.watch = undefined;
+		this.timeout?.finish(false);
+	}
+
+	// actions_plugin_size_changed is view geometry: actions.view.ts sets the
+	// size request of each button to size / nrows and the icon pixel size.
+
+	// actions_plugin_configure_store, actions_plugin_configure_visible_toggled:
+	// the dialog sends its whole store in row order
+	async configureStore(rows: readonly { visible: boolean; name: string }[]): Promise<void> {
+		const array = actionsConfigureStore(rows.filter(row => actionsPluginLookupEntry(row.name)));
+		this.items = array;
+		await this.callbacks.storeItems(array);
+	}
+
+	// actions_plugin_action_confirmation_time and _confirmation: one tick at
+	// once, then each second; at zero the dialog accepts as unattended so
+	// the session is not saved.
+	private async confirm(entry: ActionEntry): Promise<{ accept: boolean; unattended: boolean }> {
+		const icon = await this.lookupIcon(entry, 16);
+		return new Promise(resolve => {
+			const timeout: ActionTimeout = {
+				entry, timeLeft: DEFAULT_TIMEOUT, unattended: false,
+				finish: accept => {
+					clearInterval(timeout.timer);
+					if (this.timeout !== timeout) return;
+					this.timeout = undefined;
+					this.callbacks.confirmation(null);
+					resolve({ accept, unattended: timeout.unattended });
+				},
 			};
+			this.timeout = timeout;
+			const tick = (): boolean => {
+				if (timeout.timeLeft === 0) {
+					timeout.unattended = true;
+					timeout.finish(true);
+				} else {
+					this.callbacks.confirmation({
+						name: entry.name, title: entry.displayName, question: entry.question!,
+						status: entry.status!.replace('%d', String(timeout.timeLeft)), mnemonic: entry.mnemonic, icon, remaining: timeout.timeLeft,
+					});
+				}
+				return --timeout.timeLeft >= 0;
+			};
+			timeout.timer = setInterval(() => { if (!tick()) clearInterval(timeout.timer); }, 1000);
 			tick();
-		}else await this.invoke(item,false);
+		});
 	}
-	async respond(accept:boolean,unattended=false):Promise<void>{
-		const item=this.pending;
-		if(!item)return;
-		clearTimeout(this.timer);this.timer=undefined;this.pending=undefined;
-		this.confirmation(null);
-		if(accept)await this.invoke(item,unattended);
+
+	// gtk_dialog_response from the view; cancel and window close both reject
+	respond(accept: boolean): void {
+		this.timeout?.finish(accept);
 	}
-	private async invoke(item:ActionItem,unattended:boolean):Promise<void>{
-		try{
-			const allowSave=!unattended;
-			const call=(method:string,signature:string,args:unknown[])=>this.services.bus.call(sessionName,sessionPath,sessionName,method,signature,args);
-			switch(item.name){
-				case 'logout-dialog':await call('Logout','bb',[false,allowSave]);break;
-				case 'logout':await call('Logout','bb',[true,allowSave]);break;
-				case 'restart':await call('Restart','b',[allowSave]);break;
-				case 'shutdown':await call('Shutdown','b',[allowSave]);break;
-				case 'hibernate':await call('Hibernate','',[]);break;
-				case 'hybrid-sleep':await call('HybridSleep','',[]);break;
-				case 'suspend':await call('Suspend','',[]);break;
-				case 'switch-user':await call('SwitchUser','',[]);break;
-				case 'lock-screen':await this.services.session.invoke('lock');break;
+
+	// actions_plugin_action_dbus_xfsm
+	private async dbusXfsm(method: string, showDialog: boolean, allowSave: boolean): Promise<void> {
+		if (this.proxy) {
+			const call = (signature: string, args: unknown[]) => this.services.bus.call(sessionName, sessionPath, sessionInterface, method, signature, args);
+			if (method === 'Logout') await call('bb', [showDialog, allowSave]);
+			else if (method === 'Suspend' || method === 'Hibernate' || method === 'HybridSleep' || method === 'SwitchUser') await call('', []);
+			else if (method === 'Restart' || method === 'Shutdown') await call('b', [allowSave]);
+			else throw Error('Unknown session manager method ' + method);
+			return;
+		}
+		let command: string | undefined;
+		if (method === 'Logout') command = "loginctl terminate-session ''";
+		else if (method === 'Suspend') command = 'systemctl suspend';
+		else if (method === 'SwitchUser') command = this.switchUserCmd;
+		else if (method === 'Restart') command = 'shutdown --reboot';
+		else if (method === 'Shutdown') command = 'shutdown --poweroff';
+		if (!command) throw Error('No command for ' + method);
+		await this.services.launcher.spawn(commandLineArgv(command));
+	}
+
+	// actions_plugin_action_dbus_can
+	private async dbusCan(method: string): Promise<boolean> {
+		try {
+			const [allowed] = await this.services.bus.call(sessionName, sessionPath, sessionInterface, method, '', []);
+			return allowed === true;
+		} catch (error) {
+			console.warn('Calling ' + method + ' failed ' + (error instanceof Error ? error.message : String(error)));
+			return false;
+		}
+	}
+
+	// actions_plugin_actions_allowed
+	async actionsAllowed(): Promise<number> {
+		const find = (name: string) => findProgramInPath(name, this.services);
+		let mask: number = ActionType.Separator;
+		if (await find('xflock4')) {
+			mask |= ActionType.LockScreen;
+			this.lockSessionCmd = 'xflock4';
+		}
+		if (this.proxy) {
+			mask |= ActionType.Logout | ActionType.LogoutDialog | ActionType.SwitchUser;
+			if (await this.dbusCan('CanShutdown')) mask |= ActionType.Shutdown;
+			if (await this.dbusCan('CanRestart')) mask |= ActionType.Restart;
+			if (await this.dbusCan('CanSuspend')) mask |= ActionType.Suspend;
+			if (await this.dbusCan('CanHibernate')) mask |= ActionType.Hibernate;
+			if (await this.dbusCan('CanHybridSleep')) mask |= ActionType.HybridSleep;
+			return mask;
+		}
+		if (await find('loginctl')) {
+			mask |= ActionType.LockScreen | ActionType.Logout;
+			this.lockSessionCmd = 'loginctl lock-session';
+		}
+		if (await find('dm-tool')) {
+			mask |= ActionType.SwitchUser;
+			this.switchUserCmd = 'dm-tool switch-to-greeter';
+		} else if (await find('gdmflexiserver')) {
+			mask |= ActionType.SwitchUser;
+			this.switchUserCmd = 'gdmflexiserver';
+		}
+		if (await find('shutdown')) mask |= ActionType.Shutdown | ActionType.Restart;
+		if (await find('systemctl')) mask |= ActionType.Suspend;
+		return mask;
+	}
+
+	// actions_plugin_action_activate
+	async actionActivate(name: string): Promise<void> {
+		const entry = actionsPluginLookupEntry(name);
+		if (!entry || entry.type === ActionType.Separator) return;
+		// gtk_dialog_run is modal: no second activation while it runs
+		if (this.timeout) return;
+		let unattended = false;
+		if (this.askConfirmation && entry.question !== undefined && entry.status !== undefined) {
+			const result = await this.confirm(entry);
+			if (!result.accept) return;
+			unattended = result.unattended;
+		}
+		try {
+			switch (entry.type) {
+				case ActionType.Logout: await this.dbusXfsm('Logout', false, !unattended); break;
+				case ActionType.LogoutDialog: await this.dbusXfsm('Logout', true, !unattended); break;
+				case ActionType.Restart: await this.dbusXfsm('Restart', false, !unattended); break;
+				case ActionType.Shutdown: await this.dbusXfsm('Shutdown', false, !unattended); break;
+				case ActionType.Hibernate: await this.dbusXfsm('Hibernate', false, false); break;
+				case ActionType.HybridSleep: await this.dbusXfsm('HybridSleep', false, false); break;
+				case ActionType.Suspend: await this.dbusXfsm('Suspend', false, false); break;
+				case ActionType.SwitchUser: await this.dbusXfsm('SwitchUser', false, false); break;
+				case ActionType.LockScreen:
+					if (!this.lockSessionCmd) throw Error('No lock command');
+					await this.services.launcher.spawn(commandLineArgv(this.lockSessionCmd));
+					break;
 			}
-		}catch(error){this.reportError('Failed to run action "'+item.label+'": '+String(error));}
+		} catch (error) {
+			this.callbacks.showError('Failed to run action "' + entry.displayName + '"', error instanceof Error ? error.message : String(error));
+		}
 	}
-	dispose():void{clearTimeout(this.timer);this.pending=undefined;this.timer=undefined;}
+
+	// gtk_icon_theme_has_icon (icon_name) else fallback_icon_name
+	private async lookupIcon(entry: ActionEntry, size: number): Promise<string> {
+		if (!entry.iconName) return '';
+		const icon = await this.services.icons.lookup(entry.iconName, size, this.scale)
+			?? (entry.fallbackIconName ? await this.services.icons.lookup(entry.fallbackIconName, size, this.scale) : undefined);
+		return icon?.url ?? '';
+	}
+
+	// the worker half of actions_plugin_action_button and
+	// actions_plugin_action_menu_item: entry, icons and sensitivity
+	private async actionItem(name: string, allowed: number): Promise<ActionItem | undefined> {
+		const entry = actionsPluginLookupEntry(name);
+		if (!entry) return undefined;
+		return {
+			name: entry.name, type: entry.type, label: entry.displayName, mnemonic: entry.mnemonic,
+			icon: await this.lookupIcon(entry, this.iconSize), menuIcon: await this.lookupIcon(entry, 16),
+			allowed: (allowed & entry.type) !== 0,
+		};
+	}
+
+	private async passwdEntry(): Promise<PasswdEntry | undefined> {
+		const user = this.services.env.LOGNAME || this.services.env.USER;
+		try {
+			const text = new TextDecoder().decode(await this.services.fs.readFile('/etc/passwd'));
+			const records = text.split('\n').map(line => line.split(':')).filter(parts => parts.length >= 7);
+			const uid = this.services.env.UID;
+			const record = (user ? records.find(parts => parts[0] === user) : undefined) ?? (uid !== undefined ? records.find(parts => parts[2] === uid) : undefined);
+			return record ? { name: record[0], uid: record[2], gecos: record[4] } : undefined;
+		} catch {
+			return undefined;
+		}
+	}
+
+	// g_get_real_name: the GECOS field up to the first comma, "&" replaced by
+	// the capitalized user name, "Unknown" when empty or without an entry
+	private realName(entry: PasswdEntry | undefined): string {
+		if (!entry) return 'Unknown';
+		let gecos = entry.gecos.split(',')[0];
+		if (gecos.includes('&')) gecos = gecos.replaceAll('&', entry.name.charAt(0).toUpperCase() + entry.name.slice(1));
+		return gecos || 'Unknown';
+	}
+
+	// the button_title switch of actions_plugin_pack_idle
+	private async title(): Promise<string> {
+		const entry = await this.passwdEntry();
+		const userName = entry?.name ?? (this.services.env.LOGNAME || this.services.env.USER || '');
+		switch (this.buttonTitle) {
+			case ButtonTitleType.Fullname: {
+				let title = this.realName(entry);
+				if (!title || title === 'Unknown') {
+					title = userName;
+					if (!title || title === 'username') title = 'Little Mouse';
+				}
+				return title;
+			}
+			case ButtonTitleType.Username: return userName || 'username';
+			case ButtonTitleType.Userid: return entry?.uid ?? this.services.env.UID ?? '';
+			default: return this.customTitle ?? DEFAULT_TITLE;
+		}
+	}
+
+	// actions_plugin_pack, actions_plugin_pack_idle and
+	// actions_plugin_pack_idle_destoyed: requests queue behind the running
+	// pack the way the single idle source id does. actions_plugin_menu
+	// builds its menu from the same items and allowed mask.
+	pack(): Promise<ActionsState | undefined> {
+		this.packQueue = this.packQueue.then(async () => {
+			if (this.disposed) return undefined;
+			if (this.items === undefined) this.items = actionsPluginDefaultArray();
+			const allowed = await this.actionsAllowed();
+			const items: ActionItem[] = [];
+			for (const name of this.items) {
+				if (!name.startsWith('+')) continue;
+				const item = await this.actionItem(name.slice(1), allowed);
+				if (item) items.push(item);
+			}
+			const title = this.type === AppearanceType.Menu ? await this.title() : '';
+			this.state = { appearance: this.type, title, items, rows: actionsConfigureRows(this.items) };
+			return this.state;
+		}).catch(error => { console.warn('actions: pack', error); return undefined; });
+		return this.packQueue;
+	}
+
+	snapshot(): ActionsState | undefined { return this.state; }
 }

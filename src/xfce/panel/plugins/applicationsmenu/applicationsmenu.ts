@@ -1,28 +1,203 @@
 // xfce4-panel e801d6e2, plugins/applicationsmenu/applicationsmenu.c.
 // Copyright (C) 2010 Nick Schermer <nick@xfce.org>. GPL-2.0-or-later.
-// Garcon data is loaded by the worker and handed to the view before popup.
-// Configuration dialog, custom file icons and remote event at pointer pending.
+// The worker owns the plugin properties, the garcon menu and the menu
+// editor; applicationsmenu.view.ts owns the button, the label orientation
+// and the GarconGtkMenu widgets built from the converted tree.
 import type { DesktopEntry, MenuNode, PlatformServices } from '../../../../vgtk/platform/index.ts';
-import type { PanelProperties } from '../../panel-application.ts';
+import type { PanelProperties, PanelConfigValue } from '../../panel-application.ts';
+
+export const DEFAULT_TITLE = 'Applications';
+export const DEFAULT_ICON_NAME = 'org.xfce.panel.applicationsmenu';
+export const DEFAULT_ICON_SIZE = 16;
+export const DIALOG_ICON_SIZE = 48;
+export const DEFAULT_EDITOR = 'menulibre';
 
 export type ApplicationsMenuNode =
 	| { kind: 'separator' }
 	| { kind: 'menu'; name: string; icon: string; children: ApplicationsMenuNode[] }
 	| { kind: 'item'; id: string; label: string; icon: string; tooltip: string };
 
-export class ApplicationsMenuPlugin {
-	private readonly entries = new Map<string, DesktopEntry>();
-	constructor(private readonly services: Pick<PlatformServices, 'garcon' | 'icons' | 'launcher'>, private readonly properties: PanelProperties) {}
+// what applications_menu_plugin_size_changed and the label need
+export interface ApplicationsMenuState {
+	title: string;
+	// gtk_widget_set_tooltip_text: NULL for an empty title
+	tooltip: string;
+	showButtonTitle: boolean;
+	small: boolean;
+	icon: string;
+	iconSize: number;
+	// g_find_program_in_path (menu_editor) for the dialog's Edit Menu button
+	editorFound: boolean;
+	nodes: ApplicationsMenuNode[];
+}
 
-	async setGarconMenu(scale: number): Promise<ApplicationsMenuNode[]> {
-		const path = this.properties['custom-menu'] === true && typeof this.properties['custom-menu-file'] === 'string'
-			? this.properties['custom-menu-file'] : undefined;
-		const tree = await this.services.garcon.load(path);
+export type ApplicationsMenuServices = Pick<PlatformServices, 'garcon' | 'icons' | 'launcher' | 'fs' | 'env'>;
+
+// g_find_program_in_path over the guest filesystem; a name with a slash is
+// checked as given, like GLib
+export async function findProgramInPath(name: string, services: Pick<PlatformServices, 'env' | 'fs'>): Promise<string | undefined> {
+	if (!name) return undefined;
+	const candidates = name.includes('/') ? [name] : (services.env.PATH ?? '/usr/local/bin:/usr/bin:/bin').split(':').map(dir => (dir || '.').replace(/\/$/, '') + '/' + name);
+	for (const path of candidates) {
+		try {
+			const info = await services.fs.stat(path);
+			if (!info.directory && info.executable !== false) return path;
+		} catch { /* absent */ }
+	}
+	return undefined;
+}
+
+// g_shell_parse_argv: blanks separate words, single quotes are literal,
+// double quotes and backslashes escape
+export function shellParseArgv(command: string): string[] {
+	const argv: string[] = [];
+	let word = '', inWord = false, quote: '' | "'" | '"' = '';
+	for (let i = 0; i < command.length; i++) {
+		const c = command[i];
+		if (quote === "'") {
+			if (c === "'") quote = ''; else word += c;
+		} else if (quote === '"') {
+			if (c === '"') quote = '';
+			else if (c === '\\' && i + 1 < command.length && '$`"\\\n'.includes(command[i + 1])) word += command[++i];
+			else word += c;
+		} else if (c === "'" || c === '"') {
+			quote = c;
+			inWord = true;
+		} else if (c === '\\' && i + 1 < command.length) {
+			word += command[++i];
+			inWord = true;
+		} else if (c === ' ' || c === '\t' || c === '\n') {
+			if (inWord) argv.push(word);
+			word = '';
+			inWord = false;
+		} else {
+			word += c;
+			inWord = true;
+		}
+	}
+	if (quote) throw Error('Text ended before matching quote was found for ' + quote + '. (The text was "' + command + '")');
+	if (inWord) argv.push(word);
+	if (!argv.length) throw Error('Text was empty (or contained only whitespace)');
+	return argv;
+}
+
+export class ApplicationsMenuPlugin {
+	// applications_menu_plugin_init and the class_init defaults
+	private showGenericNames = false;
+	private showMenuIcons = true;
+	private showTooltips = false;
+	private showButtonTitle = true;
+	private small = false;
+	private buttonTitle: string | undefined;
+	private buttonIcon = DEFAULT_ICON_NAME;
+	private customMenu = false;
+	private customMenuFile: string | undefined;
+	private menuEditor: string | undefined;
+	private isConstructed = false;
+	private readonly entries = new Map<string, DesktopEntry>();
+	private readonly urls: string[] = [];
+	private nodes: ApplicationsMenuNode[] = [];
+
+	constructor(private readonly services: ApplicationsMenuServices, properties: PanelProperties,
+		private readonly scale = 1, private readonly panelIconSize = DEFAULT_ICON_SIZE, private readonly nrows = 1) {
+		// panel_properties_bind in applications_menu_plugin_construct
+		for (const key of ['show-generic-names', 'show-menu-icons', 'show-button-title', 'show-tooltips', 'small', 'button-title', 'button-icon', 'custom-menu', 'custom-menu-file', 'menu-editor'])
+			if (properties[key] !== undefined) this.setProperty(key, properties[key]);
+	}
+
+	// applications_menu_plugin_get_property
+	getProperty(key: string): PanelConfigValue | undefined {
+		switch (key) {
+			case 'show-generic-names': return this.showGenericNames;
+			case 'show-menu-icons': return this.showMenuIcons;
+			case 'show-tooltips': return this.showTooltips;
+			case 'show-button-title': return this.showButtonTitle;
+			case 'small': return this.small;
+			case 'button-title': return this.buttonTitle ?? DEFAULT_TITLE;
+			case 'button-icon': return this.buttonIcon;
+			case 'custom-menu': return this.customMenu;
+			case 'custom-menu-file': return this.customMenuFile;
+			case 'menu-editor': return this.menuEditor;
+		}
+		return undefined;
+	}
+
+	// applications_menu_plugin_set_property. The resize and menu reload it
+	// triggers happen when the worker rebuilds the state after a change.
+	setProperty(key: string, value: PanelConfigValue): void {
+		switch (key) {
+			case 'show-generic-names': this.showGenericNames = value === true; break;
+			case 'show-menu-icons': this.showMenuIcons = value !== false; break;
+			case 'show-tooltips': this.showTooltips = value === true; break;
+			case 'show-button-title': this.showButtonTitle = value !== false; break;
+			case 'small': this.small = value === true; break;
+			case 'button-title': this.buttonTitle = typeof value === 'string' ? value : undefined; break;
+			case 'button-icon': this.buttonIcon = typeof value === 'string' && value !== '' ? value : DEFAULT_ICON_NAME; break;
+			case 'custom-menu': this.customMenu = value === true; break;
+			case 'custom-menu-file': this.customMenuFile = typeof value === 'string' ? value : undefined; break;
+			case 'menu-editor': this.menuEditor = typeof value === 'string' ? value : undefined; break;
+		}
+	}
+
+	// applications_menu_plugin_construct: load the menu, default the editor
+	async construct(): Promise<ApplicationsMenuState> {
+		this.nodes = await this.setGarconMenu();
+		if (!this.menuEditor) this.menuEditor = DEFAULT_EDITOR;
+		const state = await this.state();
+		this.isConstructed = true;
+		return state;
+	}
+
+	get constructed(): boolean { return this.isConstructed; }
+
+	// applications_menu_plugin_free_data
+	dispose(): void {
+		for (const id of this.urls.splice(0)) this.services.fs.releaseUrl(id);
+		this.entries.clear();
+	}
+
+	// xfce_panel_set_image_from_source: an absolute path is a file, anything
+	// else an icon name
+	private async imageFromSource(source: string, size: number): Promise<string> {
+		if (source.startsWith('/')) {
+			try {
+				const file = await this.services.fs.openUrl(source);
+				this.urls.push(file.releaseId);
+				return file.url;
+			} catch {
+				return '';
+			}
+		}
+		return (await this.services.icons.lookup(source, size, this.scale))?.url ?? '';
+	}
+
+	// the worker half of applications_menu_plugin_size_changed: the icon
+	// size is the panel icon size times nrows unless "small"
+	private async state(): Promise<ApplicationsMenuState> {
+		const iconSize = this.small ? this.panelIconSize : this.panelIconSize * this.nrows;
+		// applications_menu_plugin_init labels the button DEFAULT_TITLE until
+		// a bound "button-title" replaces it; an empty title has no tooltip
+		const title = this.buttonTitle ?? DEFAULT_TITLE;
+		return {
+			title, tooltip: title,
+			showButtonTitle: this.showButtonTitle, small: this.small,
+			icon: await this.imageFromSource(this.buttonIcon, iconSize), iconSize,
+			editorFound: (await findProgramInPath(this.menuEditor ?? DEFAULT_EDITOR, this.services)) !== undefined,
+			nodes: this.nodes,
+		};
+	}
+
+	// applications_menu_plugin_set_garcon_menu with garcon_gtk_menu's item
+	// options: a custom menu file when enabled and set, else the default
+	// applications menu (garcon honors XDG_MENU_PREFIX).
+	async setGarconMenu(): Promise<ApplicationsMenuNode[]> {
+		let tree;
+		if (this.customMenu && this.customMenuFile) {
+			try { tree = await this.services.garcon.load(this.customMenuFile); } catch (error) { console.warn('applicationsmenu: ' + this.customMenuFile, error); }
+		}
+		tree ??= await this.services.garcon.load();
 		const entries = new Map<string, DesktopEntry>();
-		const showIcons = this.properties['show-menu-icons'] !== false;
-		const generic = this.properties['show-generic-names'] === true;
-		const tooltips = this.properties['show-tooltips'] === true;
-		const lookup = async (name?: string) => showIcons && name ? (await this.services.icons.lookup(name, 16, scale))?.url ?? '' : '';
+		const lookup = async (name?: string) => this.showMenuIcons && name ? this.imageFromSource(name, DEFAULT_ICON_SIZE) : '';
 		const convert = async (node: MenuNode): Promise<ApplicationsMenuNode> => {
 			switch (node.kind) {
 				case 'separator': return { kind: 'separator' };
@@ -30,19 +205,44 @@ export class ApplicationsMenuPlugin {
 				case 'item': {
 					const entry = node.entry;
 					entries.set(entry.id, entry);
-					return { kind: 'item', id: entry.id, label: generic && entry.genericName ? entry.genericName : entry.name, icon: await lookup(entry.icon), tooltip: tooltips ? entry.comment ?? '' : '' };
+					const label = this.showGenericNames && entry.genericName ? entry.genericName : entry.name;
+					return { kind: 'item', id: entry.id, label, icon: await lookup(entry.icon), tooltip: this.showTooltips ? entry.comment ?? '' : '' };
 				}
 			}
 		};
 		const nodes = await Promise.all(tree.children.map(convert));
 		this.entries.clear();
 		for (const [id, entry] of entries) this.entries.set(id, entry);
+		this.nodes = nodes;
 		return nodes;
 	}
 
+	// garcon_gtk_menu item activation
 	async activate(id: string): Promise<void> {
 		const entry = this.entries.get(id);
 		if (!entry) throw Error('Unknown applications menu item: ' + id);
 		await this.services.launcher.launch(entry);
 	}
+
+	// applications_menu_plugin_configure_plugin_edit: xfce_spawn_command_line
+	// without terminal or startup notification; failures return the
+	// xfce_dialog_show_error text
+	async configureEdit(): Promise<{ primary: string; secondary: string } | undefined> {
+		const command = this.menuEditor ?? DEFAULT_EDITOR;
+		try {
+			await this.services.launcher.spawn(shellParseArgv(command));
+			return undefined;
+		} catch (error) {
+			return { primary: 'Failed to execute command "' + command + '".', secondary: error instanceof Error ? error.message : String(error) };
+		}
+	}
+
+	snapshot(): Promise<ApplicationsMenuState> { return this.state(); }
+}
+
+// applications_menu_plugin_remote_event: only "popup" is handled; a true
+// boolean value pops up at the pointer
+export function applicationsMenuRemoteEvent(name: string, value: unknown): { handled: boolean; atPointer: boolean } {
+	if (name !== 'popup') return { handled: false, atPointer: false };
+	return { handled: true, atPointer: value === true };
 }

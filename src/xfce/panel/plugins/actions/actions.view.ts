@@ -1,58 +1,155 @@
-// xfce4-panel e801d6e2, plugins/actions/actions.c.
-// Widget tree and session action confirmation content.
-import {GtkBox,GtkGrid,GtkButton,GtkToggleButton,GtkLabel,GtkImage,GtkMenu,GtkImageMenuItem,GtkSeparator,GtkDialog,type MenuAnchor} from '../../../../vgtk/index.ts';
-import type {ActionsState,ActionConfirmation} from './actions.ts';
+// xfce4-panel e801d6e2, plugins/actions/actions.c and actions-dialog.glade.
+// Copyright (C) 2009-2011 Nick Schermer <nick@xfce.org>. GPL-2.0-or-later.
+// Widget halves of actions_plugin_pack_idle, _action_button,
+// _action_menu_item, _menu, _size_changed and _action_confirmation, plus the
+// items tree of the configure dialog.
+import {
+	GtkBox, GtkGrid, GtkButton, GtkToggleButton, GtkLabel, GtkImage, GtkMenu, GtkImageMenuItem, GtkSeparator, GtkDialog,
+	GtkListStore, GtkTreeView, GtkTreeViewColumn, GtkScrolledWindow, type MenuAnchor, type GtkWidget,
+} from '../../../../vgtk/index.ts';
+import type { ActionsState, ActionConfirmation } from './actions.ts';
+import { ActionType, AppearanceType, actionsConfigureRows, actionsConfigureVisibleToggled, mnemonicText, type ActionsStoreRow } from './actions-entries.ts';
 
 export class ActionsView extends GtkBox {
-	private readonly menu=new GtkMenu();
-	constructor(state:ActionsState,mode:number,size:number,nrows:number,iconSize:number,widgetAnchor:MenuAnchor,menuAnchor:MenuAnchor,activate:(name:string)=>void){
-		super({visible:true,orientation:mode===0?'horizontal':'vertical'});
-		if(state.appearance===0){
-			const grid=mode===2?new GtkGrid({visible:true}):undefined;
-			if(grid)this.add(grid);
-			let left=0,top=0;
-			for(const item of state.items){
-				let widget;
-				if(item.name==='separator')widget=new GtkSeparator({visible:true,orientation:mode===0?'horizontal':'vertical'});
-				else{
-					const button=new GtkButton({visible:true,relief:'none',sensitive:item.allowed,'tooltip-text':item.label});
+	private menu?: GtkMenu;
+	constructor(state: ActionsState, mode: number, size: number, nrows: number, iconSize: number,
+		widgetAnchor: MenuAnchor, menuAnchor: MenuAnchor, activate: (name: string) => void, blockAutohide: (block: boolean) => void = () => {}) {
+		super({ visible: true, orientation: mode === 0 ? 'horizontal' : 'vertical' });
+		if (state.appearance === AppearanceType.Buttons) {
+			// XFCE_PANEL_PLUGIN_MODE_DESKBAR packs a grid of nrows columns
+			const panelRows = mode === 2 ? nrows : 0;
+			const orientation = mode === 0 ? 'horizontal' : 'vertical';
+			const grid = panelRows ? new GtkGrid({ visible: true }) : undefined;
+			const box = grid ?? new GtkBox({ visible: true, orientation });
+			this.add(box);
+			let left = 0, top = 0;
+			// actions_plugin_size_changed: square buttons of size / nrows
+			const maxSize = Math.trunc(size / nrows);
+			for (const item of state.items) {
+				let widget: GtkWidget;
+				if (item.type === ActionType.Separator) {
+					widget = new GtkSeparator({ visible: true, orientation });
+				} else {
+					const button = new GtkButton({ visible: true, relief: 'none', sensitive: item.allowed, 'tooltip-text': item.label });
 					button.addCssClass('panel-convenience-button');
-					button.setSizeRequest(Math.trunc(size/nrows),Math.trunc(size/nrows));
-					button.add(new GtkImage({visible:true,src:item.icon,'pixel-size':iconSize}));
-					button.connect('clicked',()=>activate(item.name));widget=button;
+					button.setSizeRequest(maxSize, maxSize);
+					button.add(new GtkImage({ visible: true, src: item.icon, 'pixel-size': iconSize }));
+					button.connect('clicked', () => activate(item.name));
+					widget = button;
 				}
-				if(grid){
-					if(item.name==='separator'){if(left>0)top++;grid.attach(widget,0,top++,nrows,1);left=0;}
-					else{grid.attach(widget,left++,top);if(left>=nrows){left=0;top++;}}
-				}else this.packStart(widget);
-			}
-		}else{
-			const button=new GtkToggleButton({visible:true,name:'actions-button',relief:'none'});
-			button.addCssClass('panel-arrow-button');
-			button.add(new GtkLabel({visible:true,label:state.title,angle:mode===1?270:0,ellipsize:mode===2?'end':'none'}));
-			this.add(button);
-			for(const item of state.items){
-				if(item.name==='separator')this.menu.append(new GtkSeparator({visible:true}));
-				else{
-					const mi=new GtkImageMenuItem({visible:true,label:item.label,src:item.icon,sensitive:item.allowed});
-					mi.connect('activate',()=>activate(item.name));this.menu.append(mi);
+				if (!grid) (box as GtkBox).packStart(widget, false, false);
+				else if (item.type === ActionType.Separator) {
+					if (left > 0) top++;
+					grid.attach(widget, 0, top, panelRows, 1);
+					left = 0;
+					top++;
+				} else {
+					grid.attach(widget, left, top, 1, 1);
+					left++;
+					if (left >= panelRows) {
+						left = 0;
+						top++;
+					}
 				}
 			}
-			button.connect('toggled',()=>{if(button.getActive())this.menu.popupAtWidget(button,widgetAnchor,menuAnchor);});
-			this.menu.connect('deactivate',()=>button.setActive(false));
+			return;
 		}
+		const button = new GtkToggleButton({ visible: true, name: 'actions-button', relief: 'none' });
+		button.addCssClass('panel-arrow-button');
+		button.add(new GtkLabel({ visible: true, label: state.title, angle: mode === 1 ? 270 : 0, ellipsize: mode === 2 ? 'end' : 'none' }));
+		this.add(button);
+		// actions_plugin_menu: "toggled" pops up only when becoming active
+		button.connect('toggled', () => {
+			if (!button.getActive()) return;
+			if (!this.menu) {
+				const menu = new GtkMenu();
+				for (const item of state.items) {
+					if (item.type === ActionType.Separator) {
+						menu.append(new GtkSeparator({ visible: true }));
+						continue;
+					}
+					const mi = new GtkImageMenuItem({ visible: true, label: mnemonicText(item.mnemonic), src: item.menuIcon, sensitive: item.allowed });
+					mi.connect('activate', () => activate(item.name));
+					menu.append(mi);
+				}
+				// actions_plugin_menu_deactivate
+				menu.connect('deactivate', () => {
+					button.setActive(false);
+					blockAutohide(false);
+				});
+				this.menu = menu;
+			}
+			blockAutohide(true);
+			this.menu.popupAtWidget(button, widgetAnchor, menuAnchor);
+		});
 	}
-	override destroy():void{this.menu.popdown();this.menu.destroy();super.destroy();}
+	override destroy(): void {
+		this.menu?.popdown();
+		this.menu?.destroy();
+		super.destroy();
+	}
 }
 
+// xfce_message_dialog_new (NULL, display_name, "dialog-question", question,
+// status, _Cancel, XFCE_BUTTON_TYPE_MIXED icon + mnemonic ACCEPT), default
+// ACCEPT, keep above. panel_utils_gtk_dialog_find_label_by_text finds the
+// status label the timer rewrites.
 export class ActionConfirmationView extends GtkDialog {
-	private readonly status:GtkLabel;
-	constructor(state:ActionConfirmation,respond:(accept:boolean)=>void){
-		super({title:state.title,modal:true,'keep-above':true,visible:true});
-		this.add(new GtkLabel({visible:true,label:state.question,wrap:true}));
-		this.status=new GtkLabel({visible:true,label:state.status});this.add(this.status);
-		this.addButton('Cancel',-6);this.addButton(state.title,-3);this.setDefaultResponse(-3);
-		this.connect('response',(_,response:number)=>respond(response===-3));
+	private readonly status: GtkLabel;
+	constructor(state: ActionConfirmation, respond: (accept: boolean) => void) {
+		super({ title: state.title, modal: true, 'keep-above': true, resizable: false, visible: true, 'skip-taskbar-hint': true });
+		const row = new GtkBox({ visible: true, orientation: 'horizontal', spacing: 12, 'margin-start': 6, 'margin-end': 6, 'margin-top': 6, 'margin-bottom': 6 });
+		row.packStart(new GtkImage({ visible: true, 'icon-name': 'dialog-question', 'pixel-size': 48, valign: 'start' }), false, false);
+		const text = new GtkBox({ visible: true, orientation: 'vertical', spacing: 6 });
+		const primary = new GtkLabel({ visible: true, label: state.question, wrap: true, xalign: 0 });
+		primary.element.style.fontWeight = 'bold';
+		text.packStart(primary, false, false);
+		this.status = new GtkLabel({ visible: true, label: state.status, wrap: true, xalign: 0 });
+		text.packStart(this.status, false, false);
+		row.packStart(text, true, true);
+		this.getContentArea().packStart(row, true, true);
+		this.addButton('Cancel', -6);
+		const accept = this.addButton(mnemonicText(state.mnemonic), -3);
+		if (state.icon) accept.setProperty('image', new GtkImage({ visible: true, src: state.icon, 'pixel-size': 16 }));
+		this.setDefaultResponse(-3);
+		let answered = false;
+		const answer = (value: boolean) => {
+			if (answered) return;
+			answered = true;
+			respond(value);
+		};
+		this.connect('response', (_, response: number) => answer(response === -3));
+		this.connect('destroy', () => answer(false));
 	}
-	updateConfirmation(state:ActionConfirmation):void{this.status.setText(state.status);}
+	updateConfirmation(state: ActionConfirmation): void { this.status.setText(state.status); }
+}
+
+// the actions-treeview of actions-dialog.glade: a "Visible" toggle column on
+// COLUMN_VISIBLE and an "Action" markup column on COLUMN_DISPLAY_NAME.
+// Upstream also saves when rows are dragged ("reorderable", row-inserted);
+// vgtk GtkTreeView has no row drag and drop yet.
+export class ActionsItemsView extends GtkScrolledWindow {
+	private rows: ActionsStoreRow[] = [];
+	private readonly store = new GtkListStore(['boolean', 'string', 'string', 'number']);
+	constructor(store: (rows: ActionsStoreRow[]) => void) {
+		super({ visible: true, 'hscrollbar-policy': 'never', 'vscrollbar-policy': 'automatic', 'min-content-height': 200, vexpand: true, 'shadow-type': 'etched-in' });
+		const view = new GtkTreeView({ visible: true, model: this.store, 'headers-visible': true, reorderable: true });
+		const visible = new GtkTreeViewColumn({ title: 'Visible', toggleColumn: 0 });
+		visible.connect('toggled', (_: unknown, path: number[]) => {
+			this.rows = actionsConfigureVisibleToggled(this.rows, path[0]);
+			this.fill();
+			store(this.rows);
+		});
+		view.appendColumn(visible);
+		view.appendColumn(new GtkTreeViewColumn({ title: 'Action', markupColumn: 1, expand: true }));
+		this.add(view);
+	}
+	setItems(items: readonly string[]): void {
+		this.rows = actionsConfigureRows(items);
+		this.fill();
+	}
+	private fill(): void {
+		this.store.clear();
+		for (const row of this.rows) this.store.append([row.visible, row.displayName, row.name, row.type]);
+	}
 }
