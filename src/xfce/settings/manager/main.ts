@@ -1,52 +1,100 @@
 // xfce4-settings/xfce4-settings-manager/main.c
 // Upstream aacc6077e924fc0947b906b5a45e1d86526bb6a1.
 // Copyright (c) 2008 Brian Tarricone. SPDX-License-Identifier: GPL-2.0-only
-// gtk_init, xfconf_init/shutdown and gtk_main are supplied by NativePortHost.
-// GDK_CORE_DEVICE_EVENTS and the X11 SM-client-id workaround are not applicable.
-// Version/help stdout is not yet exposed by the on-demand native port host.
+//
+// Every manager is a kernel process (port.ts): its window is the view of
+// that process, g_print goes to its stdout, GLib logging to its stderr, and
+// the window closing ends it with status 0. The X11 SM-client-id
+// workaround is not built (ENABLE_X11 is undefined).
 
-import type { NativePortContext, NativePortHandle, NativePortHost } from '../../../vgtk/platform/nativePorts';
-import { XfceSettingsManagerDialog } from './xfce-settings-manager-dialog';
+import type { NativeCloseGeometry, NativeViewOptions, PlatformServices } from '../../../vgtk/platform';
+import type { NativeCliResult, NativeCliViewHost } from '../../../vgtk/platform/cli';
+import type { ProgramMessage } from '../../../vgtk/shell';
+import { managerVersion, optionError, planManagerProgram, prgname } from './cli';
+import { gLogFormat, type GLogLevel } from './gmessages';
+import { XfceSettingsManagerDialog, type HelpRequest } from './xfce-settings-manager-dialog';
 
-export function parseOptions(argv: readonly string[]): { dialog?: string; version: boolean } {
-	let dialog: string | undefined;
-	let version = false;
-	for (let i = 1; i < argv.length; i++) {
-		const arg = argv[i];
-		if (arg === '--version' || arg === '-V') version = true;
-		else if (arg === '--dialog' || arg === '-d') {
-			if (++i >= argv.length) throw Error('Missing argument for ' + arg);
-			dialog = argv[i];
-		} else if (arg.startsWith('--dialog=')) dialog = arg.slice('--dialog='.length);
-		else throw Error('Unknown Settings Manager argument: ' + arg);
-	}
-	return { dialog, version };
+/** What main () sees of its process. */
+export interface ManagerInvocation {
+	argv: readonly string[];
+	env: Readonly<Record<string, string>>;
+	cwd: string;
+	pid: number;
+	/** isatty (2), for GLib's log colors. */
+	stderrIsTty: boolean;
+	write(fd: 1 | 2, text: string): void;
+	/** Resolves with the wait status a signal imposes. */
+	terminated: Promise<NativeCliResult>;
+	now?: () => Date;
+	/** xfce_dialog_show_help_with_version from libxfce4ui, once it exists. */
+	showHelp?(request: HelpRequest): Promise<void>;
 }
 
-export async function main(host: NativePortHost, context: NativePortContext): Promise<NativePortHandle> {
-	const options = parseOptions(context.argv);
-	if (options.version) throw Error('Settings Manager --version requires the guest CLI');
-	const dialog = new XfceSettingsManagerDialog(context.services, context.send);
+// dialog.c set_title (NULL, NULL); the desktop id names the vibeOS window
+// group of xfce4-settings-manager.desktop.
+export function managerWindow(width: number, height: number): NativeViewOptions {
+	return { title: 'Settings', iconName: 'org.xfce.settings.manager', desktopId: 'xfce4-settings-manager.desktop', width, height };
+}
+
+// main.c main
+export async function main(io: ManagerInvocation, services: PlatformServices, view?: NativeCliViewHost): Promise<NativeCliResult> {
+	const plan = planManagerProgram(io.argv, io.env);
+	io.write(2, plan.stderr);
+	if (plan.kind === 'exit') {
+		io.write(1, plan.stdout);
+		return { code: plan.code };
+	}
+	// gtk_init_with_args fails in its post-parse hook without a display,
+	// before the --version check
+	if (!view) {
+		const failed = optionError('Cannot open display: ');
+		io.write(1, failed.kind === 'exit' ? failed.stdout : '');
+		return { code: 1 };
+	}
+	if (plan.values.version === true) {
+		io.write(1, managerVersion);
+		return { code: 0 };
+	}
+	const program = (io.argv[0] ?? '').split('/').pop() || prgname;
+	const log = (level: GLogLevel, domain: string, message: string) => {
+		io.write(2, gLogFormat({ prgname: program, pid: io.pid, color: io.stderrIsTty, now: io.now }, level, domain, message));
+	};
+	// g_setenv ("GDK_CORE_DEVICE_EVENTS", "1", TRUE): every spawned dialog
+	// inherits it
+	const env = { ...io.env, GDK_CORE_DEVICE_EVENTS: '1' };
+	let dialog: XfceSettingsManagerDialog;
+	try {
+		dialog = new XfceSettingsManagerDialog(services, (type, payload) => view.send(type, payload), { env, cwd: io.cwd, log, showHelp: io.showHelp });
+	} catch (error) {
+		// xfconf_init: the channel is this process's xfconf connection
+		log('critical', 'xfce4-settings-manager', 'Failed to connect to Xfconf daemon: ' + (error instanceof Error ? error.message : String(error)));
+		return { code: 1 };
+	}
+	let finish!: (result: NativeCliResult) => void;
+	const done = new Promise<NativeCliResult>(resolve => { finish = resolve; });
+	void io.terminated.then(finish);
 	try {
 		await dialog.init();
-		await host.openView({ title: 'Settings', width: dialog.width, height: dialog.height });
-		dialog.publish();
-		if (options.dialog !== undefined && !await dialog.showDialog(options.dialog)) {
-			context.send('error', 'Dialog "' + options.dialog + '" not found.');
-		}
-	} catch (error) {
-		dialog.finalize();
-		throw error;
-	}
-	return {
-		async receive({ type, payload }) {
-			if (type === 'ready') dialog.publish();
-			else if (type === 'filter' && typeof payload === 'string') dialog.entryChanged(payload);
+		const receive = async ({ type, payload }: ProgramMessage) => {
+			if (type === 'ready') {
+				view.send('button-icons', await dialog.buttonIcons());
+				dialog.publish();
+			} else if (type === 'filter' && typeof payload === 'string') dialog.entryChanged(payload);
 			else if (type === 'entry-key' && typeof payload === 'string') await dialog.entryKeyPress(payload);
 			else if (type === 'activate' && typeof payload === 'string') await dialog.itemActivated(payload);
 			else if (type === 'help') await dialog.response(-11);
-		},
-		async beforeClose(geometry) { await dialog.response(-7, geometry); },
-		dispose() { dialog.finalize(); },
-	};
+		};
+		// The Close button, Escape, Ctrl+W and the WM close all end in the
+		// delete or close response: save the size, destroy, gtk_main_quit.
+		const closed = async (geometry?: NativeCloseGeometry) => {
+			if (await dialog.response(-4, geometry)) finish({ code: 0 });
+		};
+		await view.open(managerWindow(dialog.width, dialog.height), receive, closed);
+		const name = plan.values.dialog;
+		if (typeof name === 'string' && !await dialog.showDialog(name)) log('message', 'xfce4-settings-manager', 'Dialog "' + name + '" not found.');
+		return await done;
+	} finally {
+		dialog.finalize();
+		await view.close();
+	}
 }

@@ -8,35 +8,78 @@
 // management are replaced by the TS class and explicit subscriptions.
 // remove_socket, go_back, plug_added, plug_removed and the socket branch of
 // spawn are X11-only; Broadway, like this port, launches separate dialogs.
-// The libxfce4ui help confirmation and exact Unicode casefold are pending.
-// Window-size persistence is modeled here; the view needs WM state metadata.
+// xfce_dialog_show_help_with_version and xfce_dialog_show_error belong to
+// the shared libxfce4ui module (src/xfce/libxfce4ui/xfce-dialogs.ts); the
+// help request and the error texts are handed to hooks until it lands.
 
 import type { DesktopEntry, MenuTree, PlatformServices, Unsubscribe } from '../../../vgtk/platform';
 import type { CloneValue } from '../../../vgtk/shell';
+import { garconMenuItemGetElementVisible } from './garcon-menu-item';
+import { gFilenameToUri } from './gconvert';
+import type { GLogLevel } from './gmessages';
+import { gUtf8Casefold } from './guniprop';
+import { gUtf8Collate } from './gunicollate';
+import type { ProgramLookup } from './gutils';
+import { xfceExpandDesktopEntryFieldCodes } from './xfce-miscutils';
+import { xfceRcSimpleOpen } from './xfce-rc';
+import { xfceSpawnCommandLine, type SpawnProcess } from './xfce-spawn';
 
 export const TEXT_WIDTH = 128;
 export const ICON_WIDTH = 48;
 export const SETTINGS_MENU = 'menus/xfce-settings-manager.menu';
 export const MENUFILE = '/etc/xdg/' + SETTINGS_MENU;
+// gtk_image_new_from_icon_name (..., GTK_ICON_SIZE_BUTTON) in dialog_init
+export const BUTTON_ICONS = ['help-browser', 'go-previous-symbolic', 'window-close-symbolic'] as const;
+export const BUTTON_ICON_SIZE = 16;
 
 type Services = Pick<PlatformServices, 'xfconf' | 'garcon' | 'icons' | 'launcher' | 'fs' | 'env'>;
 export type DialogItem = {
 	id: string; name: string; iconUrl: string; tooltip: string; filterText: string;
 };
 export type DialogCategory = { id: string; name: string; items: DialogItem[] };
+/** Which items of each category pass the filter, and whether its box is visible. */
+export type CategoryFilter = { id: string; visible: boolean; items: string[] };
 type Row = { item: DialogItem; entry: DesktopEntry; directory: string };
 export type WindowSize = { width: number; height: number; maximized: boolean; fullscreen: boolean };
 type Send = (type: string, payload?: CloneValue) => void;
 
-function normalize(text: string): string {
-	// GLib uses canonical decomposition followed by Unicode case folding.
-	// JS has no casefold method. This covers common expansions explicitly.
-	return text.normalize('NFD').toLowerCase().replace(/\u00df/g, 'ss').replace(/\u03c2/g, '\u03c3');
+/** The libxfce4ui HelpRequest of xfce_dialog_show_help_with_version. */
+export interface HelpRequest { component: string; page?: string; offset?: string; version?: string; applicationName: string }
+
+/** The manager process: environ (after g_setenv), working directory, logging. */
+export interface ManagerProcess {
+	env: Readonly<Record<string, string>>;
+	cwd: string;
+	log(level: GLogLevel, domain: string, message: string): void;
+	/** xfce_dialog_show_help_with_version; libxfce4ui's module supplies it. */
+	showHelp?(request: HelpRequest): Promise<void>;
+}
+
+// gtk_get_application_name falls back to g_get_prgname
+const APPLICATION_NAME = 'xfce4-settings-manager';
+
+// xfconf-gvaluefuncs.c xfconf_gvariant_to_gvalue: GType names of the D-Bus
+// types xfconf_channel_get_int can meet.
+const gtypeNames: Record<string, string> = {
+	i: 'gint', n: 'gint', u: 'guint', q: 'guint', x: 'gint64', t: 'guint64', b: 'gboolean',
+	y: 'guchar', s: 'gchararray', d: 'gdouble', av: 'GPtrArray', as: 'GStrv',
+};
+
+// dialog.c entry_changed and menu_reload: g_utf8_casefold (g_utf8_normalize
+// (text, -1, G_NORMALIZE_DEFAULT)); G_NORMALIZE_DEFAULT is NFD.
+export function filterNormalize(text: string): string {
+	return gUtf8Casefold(text.normalize('NFD'));
+}
+
+/** Stand-in for libxfce4ui's xfce_dialog_show_help_with_version. */
+async function pendingShowHelpWithVersion(services: Services, _request: HelpRequest): Promise<void> {
+	await services.launcher.openUri('https://docs.xfce.org/xfce/xfce4-settings/start');
 }
 
 export class XfceSettingsManagerDialog {
 	private readonly channel;
 	private categories: DialogCategory[] = [];
+	private visibility = new Map<string, boolean>();
 	private store: Row[] = [];
 	private filterText: string | null = null;
 	private subscriptions: Unsubscribe[] = [];
@@ -44,16 +87,40 @@ export class XfceSettingsManagerDialog {
 	private disposed = false;
 	private menuPath = MENUFILE;
 	private iconReleases: string[] = [];
+	private helpPage: string | null = null;
+	private helpComponent: string | null = null;
+	private helpVersion: string | null = null;
+	private readonly process: ManagerProcess;
+	private readonly spawnProcess: SpawnProcess;
+	private readonly lookup: ProgramLookup;
 	width = 640;
 	height = 500;
 
-	constructor(private readonly services: Services, private readonly send: Send) {
+	constructor(private readonly services: Services, private readonly send: Send, process?: ManagerProcess) {
+		this.process = process ?? { env: services.env, cwd: services.env.HOME || '/', log() {} };
+		this.lookup = { fs: services.fs, env: this.process.env, cwd: this.process.cwd };
+		this.spawnProcess = {
+			launcher: services.launcher, lookup: this.lookup,
+			message: text => this.process.log('message', 'libxfce4ui', text),
+		};
 		this.channel = services.xfconf.channel('xfce4-settings-manager');
+	}
+
+	// xfconf-channel.c xfconf_channel_get_int: the value is used only when
+	// xfconfd stores it as an int; read errors fall back silently (the
+	// ERROR_CHECK warning is compiled out of release builds).
+	private async getInt(property: string, fallback: number): Promise<number> {
+		let variant;
+		try { variant = await this.channel.getPropertyVariant(property); } catch { return fallback; }
+		if (!variant) return fallback;
+		if (variant.signature === 'i' || variant.signature === 'n') return Number(variant.value);
+		this.process.log('warning', 'xfconf', 'Type gint does not match type ' + (gtypeNames[variant.signature] ?? variant.signature) + ' of property ' + property);
+		return fallback;
 	}
 
 	// C 180-286: xfce_settings_manager_dialog_init, worker operations.
 	async init(): Promise<void> {
-		const env = this.services.env;
+		const env = this.process.env;
 		const home = env.XDG_CONFIG_HOME || (env.HOME ? env.HOME + '/.config' : '');
 		const roots = [home, ...(env.XDG_CONFIG_DIRS || '/etc/xdg').split(':')].filter(root => root.startsWith('/'));
 		for (const root of roots) {
@@ -62,11 +129,23 @@ export class XfceSettingsManagerDialog {
 				if (!(await this.services.fs.stat(path)).directory) { this.menuPath = path; break; }
 			} catch { /* resource lookup continues */ }
 		}
-		this.width = await this.channel.getProperty<number>('/last/window-width', 640) ?? 640;
-		this.height = await this.channel.getProperty<number>('/last/window-height', 500) ?? 500;
-		this.subscriptions.push(this.services.garcon.subscribe(() => { void this.menuReload(); }));
-		this.subscriptions.push(this.services.icons.subscribe(() => { void this.menuReload(); }));
+		this.width = await this.getInt('/last/window-width', 640);
+		this.height = await this.getInt('/last/window-height', 500);
 		await this.menuReload();
+		this.subscriptions.push(this.services.garcon.subscribe(() => { void this.menuReload(); }));
+		// GIcon cells follow the icon theme; the worker resolves URLs, so a
+		// theme change reloads them.
+		this.subscriptions.push(this.services.icons.subscribe(() => { void this.menuReload(); }));
+	}
+
+	/** Button image URLs for the view (dialog_init gtk_button_set_image). */
+	async buttonIcons(): Promise<Record<string, string>> {
+		const icons: Record<string, string> = {};
+		for (const name of BUTTON_ICONS) {
+			const icon = await this.services.icons.lookup(name, BUTTON_ICON_SIZE).catch(() => undefined);
+			if (icon) icons[name] = icon.url;
+		}
+		return icons;
 	}
 
 	// C 290-308.
@@ -79,44 +158,82 @@ export class XfceSettingsManagerDialog {
 		this.categories = [];
 	}
 
-	// C 357-400.
-	async response(responseId: number, size?: WindowSize): Promise<void> {
-		if (responseId === -1) return; // GTK_RESPONSE_NONE
+	// C 357-400. Returns true when the dialog is destroyed (gtk_main_quit).
+	async response(responseId: number, size?: WindowSize): Promise<boolean> {
+		if (responseId === -1) return false; // GTK_RESPONSE_NONE
 		if (responseId === -11) { // GTK_RESPONSE_HELP
-			await this.services.launcher.openUri('https://docs.xfce.org/xfce/xfce4-settings/start');
-		} else if (size && !size.maximized && !size.fullscreen) {
+			const request: HelpRequest = {
+				component: this.helpComponent ?? 'xfce4-settings', applicationName: APPLICATION_NAME,
+				...(this.helpPage !== null ? { page: this.helpPage } : {}),
+				...(this.helpVersion !== null ? { version: this.helpVersion } : {}),
+			};
+			await (this.process.showHelp ? this.process.showHelp(request) : pendingShowHelpWithVersion(this.services, request));
+			return false;
+		}
+		// the window state and size come from the WM at close; without
+		// them (gdk_window_get_state unknown) nothing is written
+		if (size && !size.maximized && !size.fullscreen) {
 			await this.channel.setProperty('/last/window-width', Math.trunc(size.width), 'i');
 			await this.channel.setProperty('/last/window-height', Math.trunc(size.height), 'i');
 		}
+		return true;
 	}
 
 	// C 651-704.
 	entryChanged(text: string): void {
-		const filterText = text === '' ? null : normalize(text);
+		const filterText = text === '' ? null : filterNormalize(text);
 		if (this.filterText !== filterText) {
 			this.filterText = filterText;
-			this.publish();
+			for (const category of this.categories) this.visibility.set(category.id, this.filteredItems(category).length > 0);
+			this.publishFilter();
+		} else {
+			// upstream frees and clears filter_text here without refiltering,
+			// so a later reload shows every item while the entry has text
+			this.filterText = null;
 		}
-		// The C equal-filter branch clears its internal pointer without
-		// refiltering. Keep the applied filter stable across identical input.
 	}
 
-	// C 708-776: Escape is local text editing; Return uses the filtered model.
+	// C 708-776, Return branch; Escape stays in the view. The view sends
+	// only GDK_KEY_Return, never KP_Enter.
 	async entryKeyPress(key: string): Promise<boolean> {
-		if (key !== 'Enter') return false;
-		const visible = this.visibleCategories().flatMap(category => category.items);
-		if (visible.length === 1) await this.itemActivated(visible[0].id);
-		else if (visible.length > 1) this.send('focus-item', visible[0].id);
+		if (key !== 'Return') return false;
+		let nVisibleItems = 0;
+		for (const category of this.categories) {
+			if (!this.visibility.get(category.id)) continue;
+			nVisibleItems += this.filteredItems(category).length;
+			if (nVisibleItems > 1) break;
+		}
+		for (const category of this.categories) {
+			if (!this.visibility.get(category.id)) continue;
+			const first = this.filteredItems(category)[0];
+			if (nVisibleItems === 1) {
+				if (first) await this.itemActivated(first.id);
+			} else this.send('cursor-first', category.id);
+			break;
+		}
 		return true;
 	}
 
-	// C 820-922: non-X11 branch. Launcher handles desktop entry field codes,
-	// startup notification and guest argv routing. Never evaluate Exec as shell.
+	// C 820-922, non-X11 branch.
 	async spawn(entry: DesktopEntry): Promise<void> {
+		const command = await xfceExpandDesktopEntryFieldCodes(entry.exec, null, entry.icon, entry.name, gFilenameToUri(entry.path), false);
+		// read the keys garcon does not parse; xfce_rc_simple_open returns
+		// NULL for a missing or unreadable file
 		try {
-			await this.services.launcher.launch(entry);
+			if (!(await this.services.fs.stat(entry.path)).directory) {
+				const rc = xfceRcSimpleOpen(new TextDecoder().decode(await this.services.fs.readFile(entry.path)));
+				if (rc.readBoolEntry('X-XfcePluggable', false)) {
+					this.helpPage = rc.readEntry('X-XfceHelpPage') ?? null;
+					this.helpComponent = rc.readEntry('X-XfceHelpComponent') ?? null;
+					this.helpVersion = rc.readEntry('X-XfceHelpVersion') ?? null;
+				}
+			}
+		} catch { /* no rc */ }
+		if (command === null) return;
+		try {
+			await xfceSpawnCommandLine(this.spawnProcess, command, entry.startupNotify === true);
 		} catch (error) {
-			this.send('error', 'Unable to start "' + (entry.exec ?? entry.name) + '": ' + String(error));
+			this.send('spawn-error', { primary: 'Unable to start "' + command + '"', secondary: error instanceof Error ? error.message : String(error) });
 		}
 	}
 
@@ -132,18 +249,17 @@ export class XfceSettingsManagerDialog {
 	}
 
 	// C 1151-1178: recursively collect the visible entries within one category.
-	menuCollect(menu: MenuTree, items: DesktopEntry[]): void {
+	async menuCollect(menu: MenuTree, items: DesktopEntry[]): Promise<void> {
 		for (const node of menu.children) {
 			if (node.kind === 'item') {
-				const entry = node.entry;
-				if (!entry.hidden && !entry.noDisplay) items.unshift(entry);
-			} else if (node.kind === 'menu') this.menuCollect(node, items);
+				if (await garconMenuItemGetElementVisible(this.lookup, node.entry)) items.unshift(node.entry);
+			} else if (node.kind === 'menu') await this.menuCollect(node, items);
 		}
 	}
 
 	// C 1182-1188.
 	menuSort(a: DesktopEntry, b: DesktopEntry): number {
-		return a.name.localeCompare(b.name);
+		return gUtf8Collate(a.name, b.name);
 	}
 
 	// C 1192-1311.
@@ -157,12 +273,12 @@ export class XfceSettingsManagerDialog {
 			for (const element of menu.children) {
 				if (element.kind !== 'menu') continue;
 				const items: DesktopEntry[] = [];
-				this.menuCollect(element, items);
+				await this.menuCollect(element, items);
 				if (!items.length) continue;
 				items.sort((a, b) => this.menuSort(a, b));
 				const category: DialogCategory = { id: element.id, name: element.name, items: [] };
 				for (const entry of items) {
-					const filterText = normalize(entry.name + '\n' + (entry.comment ?? '(null)') + '\n' + entry.keywords.join(''));
+					const filterText = filterNormalize(entry.name + '\n' + (entry.comment ?? '(null)') + '\n' + entry.keywords.join(''));
 					let iconUrl = '';
 					if (entry.icon) {
 						const icon = await this.services.icons.lookup(entry.icon, ICON_WIDTH).catch(() => undefined);
@@ -183,9 +299,18 @@ export class XfceSettingsManagerDialog {
 			this.iconReleases = releases.splice(0);
 			this.store = store;
 			this.categories = categories;
+			// add_category shows every new box, even one the active filter
+			// leaves empty; only the next entry change hides it
+			this.visibility = new Map(categories.map(category => [category.id, true]));
 			this.publish();
 		} catch (error) {
-			if (!this.disposed && generation === this.reloadGeneration) this.send('error', 'Failed to load menu: ' + String(error));
+			if (!this.disposed && generation === this.reloadGeneration) {
+				this.process.log('critical', 'xfce4-settings-manager', 'Failed to load menu: ' + (error instanceof Error ? error.message : String(error)));
+				this.store = [];
+				this.categories = [];
+				this.visibility.clear();
+				this.publish();
+			}
 		} finally {
 			for (const id of releases) this.services.fs.releaseUrl(id);
 		}
@@ -200,14 +325,32 @@ export class XfceSettingsManagerDialog {
 		return true;
 	}
 
-	visibleCategories(): DialogCategory[] {
-		return this.categories.map(category => ({
-			id: category.id, name: category.name,
-			items: this.store.filter(row => this.filterCategory(row, category)).map(row => row.item),
-		})).filter(category => category.items.length > 0);
+	private filteredItems(category: DialogCategory): DialogItem[] {
+		return this.store.filter(row => this.filterCategory(row, category)).map(row => row.item);
 	}
 
+	/** Categories with a visible box and the items their filter model shows. */
+	visibleCategories(): DialogCategory[] {
+		return this.categories.filter(category => this.visibility.get(category.id))
+			.map(category => ({ id: category.id, name: category.name, items: this.filteredItems(category) }));
+	}
+
+	filterState(): CategoryFilter[] {
+		return this.categories.map(category => ({
+			id: category.id, visible: this.visibility.get(category.id) === true,
+			items: this.filteredItems(category).map(item => item.id),
+		}));
+	}
+
+	/** Full rebuild after menu_reload: every category with all its items. */
 	publish(): void {
-		if (!this.disposed) this.send('categories', this.visibleCategories());
+		if (this.disposed) return;
+		this.send('categories', this.categories);
+		this.send('filter', this.filterState());
+	}
+
+	/** gtk_tree_model_filter_refilter and box visibility, keeping the widgets. */
+	private publishFilter(): void {
+		if (!this.disposed) this.send('filter', this.filterState());
 	}
 }
