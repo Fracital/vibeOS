@@ -1,0 +1,61 @@
+# Panel core features
+
+Upstream lines are in xfce4-panel e801d6e2. Tests are in core.test.mjs, port.test.mjs and panel.worker.test.mjs.
+
+| feature | upstream (file:line) | JS (file:symbol) | status | how checked |
+| --- | --- | --- | --- | --- |
+| `-p, --preferences[=PANEL-NUMBER]` | panel/main.c:67, 300 | panel-cli.ts:parsePanelOptions, runPanelClient | works | command line options parse like GOption with optional panel numbers |
+| `-a, --add-items[=PANEL-NUMBER]` | panel/main.c:68, 306 | panel-cli.ts:runPanelClient | works | command line options parse like GOption with optional panel numbers |
+| `-s, --save` | panel/main.c:69, 312 | panel-cli.ts:runPanelClient | works | the panel command sends D-Bus calls and reports failures with exit codes |
+| `--add=PLUGIN-NAME [ARGUMENTS...]` | panel/main.c:70, 318 | panel-cli.ts:runPanelClient, panel-dbus-client.ts:panelDBusClientAddNewItem | works | plugin events parse like panel_dbus_client_plugin_event |
+| `-r, --restart` | panel/main.c:71, 324 | panel-cli.ts:runPanelClient, port-service.ts:start.terminate | works | native descriptor exports real panel bus contract and cleans up its view and name |
+| `-q, --quit` | panel/main.c:72, 324 | panel-cli.ts:runPanelClient | works | the panel command sends D-Bus calls and reports failures with exit codes |
+| `-d, --disable-wm-check` | panel/main.c:73 | panel-cli.ts:parsePanelOptions | excluded (X11 WM_Sn wait only, panel-application.c:1254) | command line options parse like GOption with optional panel numbers |
+| `-V, --version` text and exit 0 | panel/main.c:74, 285 | panel-cli.ts:panelVersion | works | command line options parse like GOption with optional panel numbers |
+| `--plugin-event=PLUGIN-NAME:NAME[:TYPE:VALUE]`, exit 1 when no plugin handled it | panel/main.c:75, 330 | panel-cli.ts:runPanelClient, panel-dbus-client.ts:parsePanelEvent | works | plugin events parse like panel_dbus_client_plugin_event |
+| `--socket-id=N` (settings manager plug) | panel/main.c:76 | panel-cli.ts:parsePanelOptions | works (passed to DisplayPreferencesDialog; embedding is the prefs area's) | command line options parse like GOption with optional panel numbers |
+| `-h, --help`, `--help-all`, `--help-gtk`, `--help-sm-client` | GOption, panel/main.c:270 | panel-cli.ts:panelHelp | works (column layout approximates g_option_context_get_help) | command line options parse like GOption with optional panel numbers |
+| parse error: "xfce4-panel: MESSAGE." and usage hint on stdout, exit 1 | panel/main.c:276 | panel-cli.ts:runPanelClient | works | the panel command sends D-Bus calls and reports failures with exit codes |
+| client error dialog ("Failed to quit the panel" ...) | panel/main.c:421 | panel-cli.ts:runPanelClient | missing (text on stderr; a command process has no display) | the panel command sends D-Bus calls and reports failures with exit codes |
+| "No running instance ... Do you want to start the panel?" | panel/main.c:440 | panel-cli.ts:runPanelClient | missing (stderr text, answer is no) | the panel command sends D-Bus calls and reports failures with exit codes |
+| D-Bus name org.xfce.Panel, path /org/xfce/Panel | panel/main.c:353, common/panel-dbus.h | port-service.ts:start.own | works | native descriptor exports real panel bus contract and cleans up its view and name |
+| D-Bus DisplayPreferencesDialog (uu) | panel-dbus-service-infos.xml:20 | panel-dbus-service.ts:PanelDBusService.displayPreferencesDialog | works | D-Bus service exports the XML methods and maps Terminate and AddNewItem |
+| D-Bus DisplayItemsDialog (u) | panel-dbus-service-infos.xml:31 | panel-dbus-service.ts:PanelDBusService.displayItemsDialog | works | native descriptor exports real panel bus contract and cleans up its view and name |
+| D-Bus Save | panel-dbus-service-infos.xml:40 | panel-dbus-service.ts:PanelDBusService.save | works | native descriptor exports real panel bus contract and cleans up its view and name |
+| D-Bus AddNewItem (sas) | panel-dbus-service-infos.xml:50 | panel-dbus-service.ts:PanelDBusService.addNewItem | works | D-Bus service exports the XML methods and maps Terminate and AddNewItem |
+| D-Bus PluginEvent (ssv) -> b, with delayed remote-event-result handles | panel-dbus-service-infos.xml:66, panel-dbus-service.c:271 | panel-dbus-service.ts:PanelDBusService.pluginEvent, pluginEventResult | works | D-Bus PluginEvent stops at the first handling plugin and chains pending handles |
+| D-Bus Terminate (b) | panel-dbus-service-infos.xml:78 | panel-dbus-service.ts:PanelDBusService.terminate | works | native descriptor exports real panel bus contract and cleans up its view and name |
+| D-Bus introspection of org.xfce.Panel | panel-dbus-service-infos.xml | panel-dbus-service.ts:panelDBusIntrospectionXml | works | D-Bus service exports the XML methods and maps Terminate and AddNewItem |
+| xfconf `/configver` (int, default -1), migrate helper below 2 | panel/panel-application.c:209 | panel-application.ts:PanelApplication.init | works (the helper is not in the guest, so its failure dialog) | configver below 2 runs the migrate helper and reports a failure |
+| xfconf `/force-all-internal`, `/force-all-external` (bool, FALSE) | panel/panel-application.c:220 | panel-application.ts:PanelApplication.init | works (no effect in the static-plugins build) | configver below 2 runs the migrate helper and reports a failure |
+| xfconf `/panels` (uint count or int array) | panel/panel-application.c:433, 1343 | panel-application.ts:loadReal, PanelApplication.save | works | load_real quits on Quit and creates an empty default panel without config |
+| xfconf `/panels/panel-N/plugin-ids` (int array) | panel/panel-application.c:483, 1427 | panel-application.ts:PanelApplication.saveWindow | works | load_real asks to remove plugins that cannot load and saves the ids |
+| xfconf `/plugins/plugin-N` (string, plugin name) | panel/panel-application.c:496, 1416 | panel-application.ts:PanelApplication.saveWindow | works | provider signals pack, lock, remove and forward to the dialogs |
+| xfconf `/panels/dark-mode` (bool, FALSE) | panel/panel-application.c:307 | panel-application.ts:loadReal, panel.worker.ts:load | works | native descriptor exports real panel bus contract and cleans up its view and name |
+| default `position` p=0;x=100;y=30+58*n and `size` 48 | panel/panel-application.c:1620 | panel-application.ts:PanelApplication.newWindow | works | load_real quits on Quit and creates an empty default panel without config |
+| `autohide` -> `autohide-behavior`, `disable-struts` -> `enable-struts` migration | panel/panel-application.c:310, panel-window.c migrate_old_properties | panel-application.ts:PanelApplication.migrateOldProperties | works | old autohide and disable-struts properties migrate to the new ones |
+| kiosk lock of `/`, `/panels`, `/panels/panel-N` | panel/panel-application.c:336, 1318, 1770 | panel-application.ts:getLocked, save, xfconfWindowBindings | works | save skips locked panels and the whole save when /panels is locked |
+| "Plugin loading failure" dialog: Remove or Quit | panel/panel-application.c:344 | panel-dialogs.ts:removePluginDialogText, panel-dialogs.view.ts:showCoreDialog | works | load_real asks to remove plugins that cannot load and saves the ids |
+| empty panel when /panels is empty | panel/panel-application.c:529 | panel-application.ts:PanelApplication.loadReal | works | load_real quits on Quit and creates an empty default panel without config |
+| file deleted: `~/.config/xfce4/panel/NAME-ID.rc` on plugin removal | panel/panel-application.c:397 | panel-application.ts:PanelApplication.pluginDeleteConfig | works | provider signals pack, lock, remove and forward to the dialogs |
+| files read: plugin `.desktop` files under `$XDG_DATA_DIRS/xfce4/panel/plugins` | panel/panel-module-factory.c:133, 197 | panel-module-factory.ts:PanelModuleFactory.loadModules, shippedPanelData | works (shipped files embedded, untranslated) | module directories follow XDG data dirs with the user dir first |
+| plugin name to module lookup, internal or wrapper | panel/panel-module.c:322 | panel-module.ts:PanelModule.newFromDesktopFile | works | plugin desktop files load as static internal or wrapper modules on Broadway |
+| unique ids for new plugins | panel/panel-module-factory.c:478 | panel-module-factory.ts:PanelModuleFactory.newPlugin | works | factory assigns free unique ids and finds plugins by name, then name-id |
+| provider signal move (drag a plugin) | panel/panel-application.c:703 | panel-application.ts:pluginMove | works in the model; the view drag (panel-plugin-move) is missing | provider signals pack, lock, remove and forward to the dialogs |
+| provider signals expand/collapse, shrink/unshrink, small/unsmall | panel/panel-application.c:725 | panel-application.ts:pluginProviderSignal | works | provider signals pack, lock, remove and forward to the dialogs |
+| provider signals LOCK_PANEL and UNLOCK_PANEL (autohide) | panel/panel-application.c:755 | panel-application.ts:pluginProviderSignal | works in the model; view message panel-autohide is missing | provider signals pack, lock, remove and forward to the dialogs |
+| provider signal remove plugin | panel/panel-application.c:765 | panel-application.ts:pluginProviderSignal | works | provider signals pack, lock, remove and forward to the dialogs |
+| provider signals add new items, panel preferences, about, help, logout, focus | panel/panel-application.c:790 | panel-application.ts:pluginProviderSignal | works (the plugin menu must send provider-signal) | provider signals pack, lock, remove and forward to the dialogs |
+| itembar packing: expand, shrink, small, nrows | panel/panel-itembar.c:486 | panel-itembar.ts:PanelItembar.sizeAllocate | works | itembar expands proportionally and excludes invisible plugins |
+| drop insertion index and red 2 px highlight | panel/panel-itembar.c:1172, 791 | panel-itembar.ts:getDropIndex, draw | works in the model; painting is missing in the view | itembar child properties, reorder, highlight and drop index follow panel-itembar.c |
+| drag and drop of plugins between panels | panel/panel-application.c:974 | panel-application.ts:dragDataReceived | works in the model; view drag messages are missing | drag and drop moves a plugin between panels and inserts names and launchers |
+| drop of .desktop files: "Create _Launcher" confirmation | panel/panel-application.c:1030 | panel-application.ts:dragDataReceived | works in the model | drag and drop moves a plugin between panels and inserts names and launchers |
+| drop of a plugin name from Add New Items | panel/panel-application.c:964 | panel-application.ts:dragDataReceived | works in the model | drag and drop moves a plugin between panels and inserts names and launchers |
+| "Add New Item" choose panel dialog with marching ants | panel/panel-dialogs.c:139 | panel-dialogs.ts:panelDialogsChoosePanel, panel-dialogs.view.ts | works | choose panel selects windows for the marching ants and resets the selection |
+| About dialog, tic-tac-toe link | panel/panel-dialogs.c:35, 63 | panel-dialogs.ts:panelDialogsShowAboutEmailHook, panel-dialogs.view.ts:aboutDialog | works (GtkDialog layout, not GtkAboutDialog) | the about dialog opens tic-tac-toe for its hidden author address |
+| kiosk warning | panel/panel-dialogs.c:215 | panel-dialogs.ts:panelDialogsKioskWarning | works | save skips locked panels and the whole save when /panels is locked |
+| logout: session client, else xfce4-session-logout, else confirm and `xfce4-panel --quit` | panel/panel-application.c:1786 | panel-application.ts:PanelApplication.logout | works without a session client | logout asks the session, or quits the panel after a confirmation without one |
+| help: "Read the manual" question and docs.xfce.org redirect, help.rc auto-online | common/panel-utils.c:138 | panel-utils.ts:panelUtilsShowHelp | works | help asks before going online unless help.rc says auto-online |
+| PANEL_DEBUG domains on stderr | common/panel-debug.c:56 | panel-debug.ts:panelDebug | works | PANEL_DEBUG parses like g_parse_debug_string and filters domains |
+| SIGUSR1 restart, SIGTERM quit | panel/main.c:112 | none | missing | none |
+| session management client (restart style, priority, quit) | panel/main.c:365 | none | missing | none |
