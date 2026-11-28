@@ -8,6 +8,8 @@ import { basicCell, Cell, CellAttr } from './cell.ts';
 import * as unistr from './vteunistr.ts';
 import { ByteStream } from './vtestream.ts';
 
+// UTF-8 length of one code point (g_unichar_to_utf8), without a TextEncoder per character
+const utf8Len=(c: number)=>c<0x80?1:c<0x800?2:c<0x10000?3:4;
 export const DEFAULT_MAX_ROWS = 512;
 const HYPERLINK_COUNT_MAX = (1 << 20) - 2;
 const HYPERLINK_IDX_TARGET_IN_STREAM = HYPERLINK_COUNT_MAX + 1;
@@ -137,7 +139,7 @@ export class Ring {
 				if(numChars>1) {
 					attr.setColumns(0);
 					this.lastAttrTextStartOffset=record.textStartOffset+bytes+
-						encoder.encode(String.fromCodePoint(unistr.getBase(cell.c))).length;
+						utf8Len(unistr.getBase(cell.c));
 					this.appendAttrChange(this.lastAttrTextStartOffset);
 					frozeHyperlink ||= Boolean(this.hyperlinks[this.lastAttr.hyperlinkIdx]);
 					this.lastAttr=attr;
@@ -145,7 +147,7 @@ export class Ring {
 				if(cell.c<32 || cell.c>126)record.isAscii=false;
 				const str=unistr.appendToString(cell.c);
 				text+=str;
-				bytes+=encoder.encode(str).length;
+				for(const ch of str)bytes+=utf8Len(ch.codePointAt(0)!);
 			}
 		}
 		if(!row.attr.softWrapped)text+='\n';
@@ -194,7 +196,7 @@ export class Ring {
 				}
 			}
 			const cell=new Cell(ch.codePointAt(0)!,attr.clone());
-			textOffset+=encoder.encode(ch).length;
+			textOffset+=utf8Len(ch.codePointAt(0)!);
 			if(cell.attr.columns()===0) {
 				if(row.len) {
 					const last=row.cells[row.len-1];
@@ -266,6 +268,19 @@ export class Ring {
 
 	index(position: number): RowData | undefined {
 		if(!this.contains(position))return undefined;
+		if(position>=this.writable)return this.getWritableIndex(position);
+		if(this.cachedRowNum!==position) {
+			this.thawRow(position,this.cachedRow,false);
+			this.cachedRowNum=position;
+		}
+		return this.cachedRow;
+	}
+
+	// Ring::index as upstream has it: no contains() check, so a position
+	// outside the ring reads a stale writable slot or the stream record
+	// still stored there (screen_set_size relies on this when the cursor is
+	// above the ring start)
+	indexUnchecked(position: number): RowData {
 		if(position>=this.writable)return this.getWritableIndex(position);
 		if(this.cachedRowNum!==position) {
 			this.thawRow(position,this.cachedRow,false);
@@ -545,8 +560,12 @@ export class Ring {
 			while(paragraphLen>0) {
 				if(attrChange.textEndOffset<=textOffset)
 					attrChange=this.attrStream.get(++attrOffset)??fallbackAttr();
-				let runlength=Math.min(paragraphLen,attrChange.textEndOffset-textOffset);
-				if(runlength<=0)throw new Error('invalid attr stream during rewrap');
+				// gsize arithmetic: an attr change ending before the offset wraps
+				// around and the MIN takes the paragraph; an empty run re-reads
+				// the next attr change on the next pass, as upstream does
+				const runDiff=attrChange.textEndOffset-textOffset;
+				let runlength=runDiff<0?paragraphLen:Math.min(paragraphLen,runDiff);
+				if(runlength===0)continue;
 				if(paragraphWidth<=columns) {
 					textOffset+=runlength;
 					paragraphLen-=runlength;
@@ -556,7 +575,10 @@ export class Ring {
 					paragraphLen-=runlength;
 				} else {
 					while(runlength) {
-						if(col>=columns-attrChange.attr.columns()+1) {
+						// ring.cc compares in unsigned 32-bit arithmetic (column_t is a
+						// 32-bit long on wasm32, columns() is uint32_t): a cell wider
+						// than columns+1 never wraps before itself
+						if((col>>>0)>=((columns-attrChange.attr.columns()+1)>>>0)) {
 							newRecord.width=col;
 							newRecord.softWrapped=true;
 							newRowStream.set(newRowIndex,{...newRecord});

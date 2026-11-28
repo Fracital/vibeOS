@@ -25,4 +25,4 @@ for kind,name,legacy,args in re.findall(r'g_param_spec_(\w+)\s*\("([^"]+)",\s*NU
     else:raise ValueError(kind)
     props[name]=spec
 assert len(props)==len(re.findall(r'g_param_spec_(?:enum|string|boolean|double|uint)\s*\(',s))
-print('// Generated from xfce4-terminal c99590fe terminal-preferences.c/h.\n// SPDX-License-Identifier: GPL-2.0-or-later\nexport const preferenceSchema = '+json.dumps(props,indent=2,ensure_ascii=True)+' as const;')
+print('// Generated from xfce4-terminal '+(sys.argv[2] if len(sys.argv)>2 else 'bcc92696')+' terminal-preferences.c/h by generate-preferences.py.\n// SPDX-License-Identifier: GPL-2.0-or-later\nexport const preferenceSchema = '+json.dumps(props,indent=2,ensure_ascii=True)+' as const;')

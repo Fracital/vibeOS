@@ -18,9 +18,14 @@ export interface KeyboardOptions{
 	clipboard:TerminalClipboard;changeFontSize?:(direction:number)=>void;
 	contextMenu?:()=>void;engine?:BidiEngine;error?:(e:unknown)=>void;
 }
+// VteEraseBinding values, in enum order
+const eraseNames:EraseBinding[]=['auto','ascii-backspace','ascii-delete','delete-sequence','tty'];
 export class TerminalKeyboard {
 	constructor(readonly t:Terminal,readonly options:KeyboardOptions){}
-	private get inputEnabled():boolean{return this.options.inputEnabled!==false;}
+	// the options override the terminal's vte_terminal_set_* settings
+	private get inputEnabled():boolean{return this.options.inputEnabled!==false&&this.t.inputEnabled;}
+	private get scrollOnKeystroke():boolean{return this.options.scrollOnKeystroke??this.t.scrollOnKeystroke;}
+	private get scrollOnInsert():boolean{return this.options.scrollOnInsert??this.t.scrollOnInsert;}
 	copy(selection:ClipboardSelection='clipboard'):void{
 		if(this.t.selection.resolved)this.options.clipboard.writeText(selection,this.t.selection.getSelectedText()).catch(e=>this.options.error?.(e));
 	}
@@ -31,19 +36,16 @@ export class TerminalKeyboard {
 	pasteText(text:string):void{
 		if(!this.inputEnabled)return;
 		this.t.send(pastify(text,this.t.modesPrivate.enabled('XTERM_READLINE_BRACKETED_PASTE')));
-		if(this.options.scrollOnInsert!==false)this.t.setScrollValue(this.t.screen.insertDelta);
+		if(this.scrollOnInsert)this.t.scrollToBottom();
 	}
 	commitText(text:string):void{
 		if(!this.inputEnabled||!text)return;
 		this.t.send(text);
-		if(this.options.scrollOnKeystroke!==false)this.t.setScrollValue(this.t.screen.insertDelta);
+		if(this.scrollOnKeystroke)this.t.scrollToBottom();
 	}
 	focus(inFocus:boolean):void{
 		if(this.t.focused===inFocus)return;
-		if(!inFocus)this.t.selection.maybeEndSelection();
-		this.t.focused=inFocus;
-		if(this.t.modesPrivate.enabled('XTERM_FOCUS'))this.t.send(inFocus?'\x1b[I':'\x1b[O');
-		this.t.events.changed?.();
+		this.t.setHasFocus(inFocus);
 	}
 	private erase(binding:EraseBinding,backspace:boolean):string|undefined {
 		if(binding==='ascii-backspace')return '\x08';
@@ -88,11 +90,11 @@ export class TerminalKeyboard {
 		const modes=t.modesPrivate,appCursor=modes.enabled('DEC_APPLICATION_CURSOR_KEYS'),appKeypad=modes.enabled('DEC_APPLICATION_KEYPAD');
 		let normal:string|undefined,suppressAlt=false;
 		if(key==='BackSpace'){
-			normal=this.erase(this.options.backspaceBinding??'auto',true);
+			normal=this.erase(this.options.backspaceBinding??eraseNames[this.t.backspaceBinding],true);
 			if(ctrl&&normal?.length===1)normal=normal==='\x08'?'\x7f':normal==='\x7f'?'\x08':normal;
 			if(normal==='\x1b[3~'){normal=addKeyModifiers(key,mod,appCursor,normal);suppressAlt=true;}
 		}else if(motion==='Delete'){
-			normal=this.erase(this.options.deleteBinding??'auto',false);
+			normal=this.erase(this.options.deleteBinding??eraseNames[this.t.deleteBinding],false);
 			if(normal==='\x1b[3~')normal=addKeyModifiers(key,mod,appCursor,normal);
 			suppressAlt=true;
 		}else{
@@ -119,7 +121,7 @@ export class TerminalKeyboard {
 		if(normal===undefined||normal.length===0)return false;
 		if(!suppressAlt&&(mod&ALT)&&modes.enabled('XTERM_META_SENDS_ESCAPE'))normal='\x1b'+normal;
 		t.send(normal);
-		if(this.options.scrollOnKeystroke!==false)t.setScrollValue(s.insertDelta);
+		if(this.scrollOnKeystroke)t.scrollToBottom();
 		return true;
 	}
 }

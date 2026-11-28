@@ -66,7 +66,9 @@ test('mode reports, cursor style, status strings, title and hyperlink state',()=
 	t.sequences.allowHyperlink=true;
 	feed(t,'\x1b[?25$p\x1b[?25l\x1b[?25$p\x1b[5 q\x1bP$q q\x1b\\\x1b]2;one\x07\x1b[22t\x1b]2;two\x07\x1b[23t');
 	assert.deepEqual(replies,['\x1b[?25;1$y','\x1b[?25;2$y','\x1bP1$r5 q\x1b\\']);
-	assert.deepEqual(titles,['one','two','one']);
+	// emit_pending_signals: one window-title-changed per processing pass, and
+	// only when the title differs from the last one emitted
+	assert.deepEqual(titles,['one']);
 	feed(t,'\x1b]8;id=abc;https://example.com\x07x\x1b]8;;\x07y');
 	assert.equal(t.screen.rowData.getHyperlinkAtPosition(0,0,false).hyperlink,'abc;https://example.com');
 	assert.equal(t.screen.rowData.index(0).cells[1].attr.hyperlinkIdx,0);

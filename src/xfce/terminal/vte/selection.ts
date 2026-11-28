@@ -3,7 +3,7 @@
 // Visual/logical BiDi mapping and pointer integration belong to RingView/view.
 import type { Terminal } from './vte.ts';
 import type { VisualPosition } from './ring.ts';
-import { appendToString,getBase } from './vteunistr.ts';
+import { getBase } from './vteunistr.ts';
 export type HalfPosition=VisualPosition&{half:0|1};
 export type SelectionType='char'|'word'|'line';
 export type Span={start:VisualPosition;end:VisualPosition};
@@ -17,18 +17,16 @@ export class Selection {
 	resolved?: Span;
 	selecting=false;
 	hadDelta=false;
-	wordCharExceptions='-#%&+,./=?@\\_~·';
-	private primary='';
+	// m_selection[PRIMARY]: the text last copied from a finished selection
+	primary?: string;
 	constructor(readonly t: Terminal){}
-	deselectAll(): void {this.resolved=undefined;this.origin=undefined;this.last=undefined;}
+	// set_word_char_exceptions; reads back the processed exception set
+	get wordCharExceptions(): string {return String.fromCodePoint(...this.t.wordCharExceptions);}
+	set wordCharExceptions(exceptions: string) {this.t.setWordCharExceptions(exceptions);}
+	deselectAll(): void {this.t.deselectAll();this.origin=undefined;this.last=undefined;}
 	private row(row:number){return this.t.screen.rowData.index(row);}
 	private cell(col:number,row:number){return this.row(row)?.get(col);}
-	private isWordChar(c:number):boolean{
-		const s=String.fromCodePoint(c);
-		if(/[\p{L}\p{N}]/u.test(s))return true;
-		if(/[\p{Cc}\p{Cf}\p{Cn}\p{Cs}\p{Z}]/u.test(s))return false;
-		return this.wordCharExceptions.includes(s);
-	}
+	private isWordChar(c:number):boolean{return this.t.isWordChar(c);}
 	private isSameClass(ac:number,ar:number,bc:number,br:number):boolean{
 		const a=this.cell(ac,ar);
 		if(!a||!a.c)return false;
@@ -130,20 +128,11 @@ export class Selection {
 	}
 	maybeEndSelection():boolean{
 		if(!this.selecting)return false;
-		if(this.resolved&&this.hadDelta)this.primary=this.getSelectedText();
+		if(this.resolved&&this.hadDelta){this.primary=this.t.widgetCopy('text');this.t.emitSelectionChanged();}
 		this.selecting=false;return true;
 	}
-	selectAll():void{
-		this.deselectAll();this.block=false;this.hadDelta=true;
-		const ring=this.t.screen.rowData;
-		this.resolved={start:{row:ring.delta(),col:0},end:{row:ring.next(),col:0}};
-		this.primary=this.getSelectedText();
-	}
-	selectText(start:VisualPosition,end:VisualPosition):void{
-		this.deselectAll();this.type='char';this.block=false;this.hadDelta=true;
-		if(compare(start,end)<0)this.resolved={start:{...start},end:{...end}};
-		this.primary=this.getSelectedText();
-	}
+	selectAll():void{this.t.selectAll();}
+	selectText(start:VisualPosition,end:VisualPosition):void{this.t.selectText(start.col,start.row,end.col,end.row);}
 	cellIsSelectedLog(col:number,row:number):boolean{
 		const s=this.resolved;if(!s)return false;
 		if(this.block){
@@ -153,33 +142,9 @@ export class Selection {
 		const p={row,col};return compare(p,s.start)>=0&&compare(p,s.end)<0;
 	}
 	getText(start:VisualPosition,end:VisualPosition,block:boolean,preserveEmpty=false):string{
-		const t=this.t;
-		let text='';
-		let col=block?0:Math.max(start.col,0);
-		for(let row=start.row;row<=end.row;row++,col=0){
-			const data=this.row(row),lineLast=!block&&row===end.row?end.col:t.columns;
-			let lastEmpty=text.length,lastNonempty=text.length,lastEmptyCol=-1;
-			if(data){
-				for(;col<lineLast&&col<data.len;col++){
-					if(block&&(col<start.col||col>=end.col))continue;
-					const cell=data.get(col)!;
-					if(cell.attr.fragment())continue;
-					if(cell.c===0){text+=preserveEmpty?'\0':' ';lastEmpty=text.length;lastEmptyCol=col;}
-					else{text+=appendToString(cell.c);lastNonempty=text.length;}
-				}
-			}
-			if(lastEmpty>lastNonempty&&data){
-				let c=lastEmptyCol+1;
-				for(;c<data.len;c++){const cell=data.get(c)!;if(!cell.attr.fragment()&&cell.c!==0)break;}
-				if(c===data.len)text=text.slice(0,lastNonempty);
-			}
-			if(block||(row<end.row&&!t.screen.rowData.isSoftWrapped(row)))text+='\n';
-		}
-		return text;
+		return this.t.getText(start.row,start.col,end.row,end.col,block,preserveEmpty);
 	}
-	getSelectedText():string{
-		const s=this.resolved;return s?this.getText(s.start,s.end,this.block):'';
-	}
+	getSelectedText():string{return this.t.getSelectedText();}
 	deselectIfChanged():void{
 		if(this.resolved&&this.getSelectedText()!==this.primary)this.deselectAll();
 	}

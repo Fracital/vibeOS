@@ -24,7 +24,6 @@ export class TerminalMouse {
 	private handled=0;
 	private pressed=0;
 	private last:MousePoint={x:0,y:0,modifiers:0};
-	private smooth=0;
 	private autoScroll?:ReturnType<typeof setInterval>;
 	constructor(readonly t:Terminal,readonly options:MouseOptions){}
 	private get inputEnabled():boolean{return this.options.inputEnabled?.()!==false;}
@@ -82,9 +81,11 @@ export class TerminalMouse {
 		return true;
 	}
 	private updateHover(p:MousePoint):void{
-		if(!this.options.hover)return;
+		if(!this.options.hover){const {row,col}=this.coords(p);this.t.hyperlinkHiliteUpdate(this.t.selection.selecting?undefined:{row,col:this.rowView(row).getBidiRow(row).vis2log(col)});return;}
 		const {row,col}=this.coords(p),b=this.rowView(row).getBidiRow(row),logical=b.vis2log(col);
-		const {idx,hyperlink}=this.t.sequences.allowHyperlink?this.t.screen.rowData.getHyperlinkAtPosition(row,logical,true):{idx:0,hyperlink:undefined};
+		// hyperlink_hilite_update: no highlight while selecting or autohidden
+		this.t.hyperlinkHiliteUpdate(this.t.selection.selecting?undefined:{row,col:logical});
+		const {idx,hyperlink}=this.t.allowHyperlink?{idx:this.t.hyperlinkHoverIdx,hyperlink:this.t.hyperlinkHoverUri}:{idx:0,hyperlink:undefined};
 		this.options.hover(idx,hyperlink);this.t.events.changed?.();
 	}
 	private start(p:MousePoint,type:'char'|'word'|'line'):void{
@@ -158,20 +159,20 @@ export class TerminalMouse {
 		this.pressed&=~mask;this.last=event;this.t.events.changed?.();this.updateHover(event);return handled;
 	}
 	scroll(dy:number,event:MousePoint):boolean{
-		this.smooth+=dy;
+		this.t.mouseSmoothScrollDelta+=dy;
 		if(this.tracking!==0){
-			const count=Math.trunc(this.smooth);this.smooth-=count;
+			const count=Math.trunc(this.t.mouseSmoothScrollDelta);this.t.mouseSmoothScrollDelta-=count;
 			for(let i=0;i<Math.abs(count);i++)this.feed({...this.last,modifiers:event.modifiers},count>0?5:4);
 			return true;
 		}
 		const v=Math.max(1,Math.ceil(this.t.rows/10)),m=this.t.modesPrivate;
 		if(this.t.screen===this.t.alternate&&m.enabled('XTERM_ALTBUF_SCROLL')){
-			const count=Math.trunc(v*this.smooth);this.smooth-=count/v;
+			const count=Math.trunc(v*this.t.mouseSmoothScrollDelta);this.t.mouseSmoothScrollDelta-=count/v;
 			const code=keymapMap(count>0?'Down':'Up',event.modifiers,m.enabled('DEC_APPLICATION_CURSOR_KEYS'),m.enabled('DEC_APPLICATION_KEYPAD'));
 			if(code)for(let i=0;i<Math.abs(count);i++)this.t.send(code);
 			return true;
 		}
-		this.t.setScrollValue(this.t.screen.scrollDelta+v*this.smooth);this.smooth=0;return true;
+		this.t.setScrollValue(this.t.screen.scrollDelta+v*this.t.mouseSmoothScrollDelta);this.t.mouseSmoothScrollDelta=0;return true;
 	}
 	private autoScrollStep():void{
 		const {y}=this.last,delta=y<0?-1:y>=this.options.geometry().usableHeight?1:0;

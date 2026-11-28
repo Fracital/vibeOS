@@ -1,8 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {DrawingMetrics} from '../../../.parity/app-oracle/js/vte/drawing-cairo.js';
-import {terminalScreenGeometryHints,terminalScreenForceResizeWindow,constrainTerminalWindow} from '../../../.parity/app-oracle/js/screen-geometry.js';
+import {DrawingMetrics} from './vte/drawing-cairo.ts';
+import {terminalScreenGeometryHints,terminalScreenForceResizeWindow,constrainTerminalWindow} from './screen-geometry.ts';
 const m=new DrawingMetrics({width:8,ascent:13,descent:4}),border={left:1,right:1,top:1,bottom:1};
 test('terminal screen requistion and resize increments: 100x40',()=>{
  const grid={columns:100,rows:40},req={width:802,height:682};

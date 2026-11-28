@@ -1,4 +1,4 @@
-// Generated from xfce4-terminal c99590fe terminal-preferences.c/h.
+// Generated from xfce4-terminal bcc92696 terminal-preferences.c/h by generate-preferences.py.
 // SPDX-License-Identifier: GPL-2.0-or-later
 export const preferenceSchema = {
   "background-mode": [
@@ -64,16 +64,6 @@ export const preferenceSchema = {
       "TERMINAL_ERASE_BINDING_DELETE_SEQUENCE",
       "TERMINAL_ERASE_BINDING_ASCII_BACKSPACE",
       "TERMINAL_ERASE_BINDING_ERASE_TTY"
-    ]
-  ],
-  "binding-shift-enter": [
-    "enum",
-    "BindingShiftEnter",
-    0,
-    [
-      "TERMINAL_SHIFT_ENTER_BINDING_DEFAULT",
-      "TERMINAL_SHIFT_ENTER_BINDING_CSI_U",
-      "TERMINAL_SHIFT_ENTER_BINDING_LF"
     ]
   ],
   "binding-ambiguous-width": [

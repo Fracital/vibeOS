@@ -34,6 +34,8 @@ export class Palette {
 		Array.from({length:263},()=>[undefined,undefined]);
 	constructor(){this.setColors();}
 	getColor(index:number):Rgb|undefined {const e=this.entries[index];return e?.[0]??e?.[1];}
+	// m_palette[index].sources[source] when is_set
+	getSourceColor(index:number,source:0|1):Rgb|undefined {const c=this.entries[index]?.[source];return c?{...c}:undefined;}
 	setColor(index:number,source:0|1,color:Rgb):void {this.entries[index][source]={...color};}
 	resetColor(index:number,source:0|1):void {this.entries[index][source]=undefined;}
 	resetIndexed():void {for(let i=0;i<256;i++)this.resetColor(i,0);}

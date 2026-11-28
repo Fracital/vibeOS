@@ -96,7 +96,7 @@ export class TerminalPainter {
 				const hilite=hyperlink?cell.attr.hyperlinkIdx===options.hyperlinkHover:Boolean(options.regexMatch?.(row,lcol));
 				if(!cell.c||((cell.c===32||cell.c===9)&&!(cell.attr.attr&(UNDERLINE|STRIKETHROUGH|OVERLINE))&&!hyperlink&&!hilite)||cell.attr.fragment()||cell.attr.invisible()){lcol++;continue;}
 				const [fore,back,deco]=this.colors(cell,row,lcol);
-				const attr=options.allowBold===false?cell.attr.attr&~BOLD:cell.attr.attr;
+				const attr=(options.allowBold??t.allowBold)===false?cell.attr.attr&~BOLD:cell.attr.attr;
 				if(run&&(((run.attr^attr)&runMask)||run.fore!==fore||run.back!==back||run.deco!==deco||run.hyperlink!==hyperlink||run.hilite!==hilite))flush();
 				run??={attr,fore,back,deco,hyperlink,hilite,items:[]};
 				const vcol=bidi.log2vis(lcol);let c=cell.c,j=lcol+cell.attr.columns();
@@ -125,7 +125,8 @@ export class TerminalPainter {
 		let x=(vcol-(cell&&rtl?cell.attr.columns()-1:0))*w;
 		const item:TextRequest={c,columns,x,y,mirror:rtl,boxMirror:Boolean((data?.attr.bidiFlags??0)&BIDI_BOX_MIRROR)};
 		const attr=cell?.c?cell.attr.attr:0,[fore,back,deco]=this.colors(cell,row,lcol,true),bg=p.rgbFromIndex(back);
-		const shape=t.cursorStyle===0?options.cursorShape??'block':t.cursorStyle<=2?'block':t.cursorStyle<=4?'underline':'ibeam';
+		// decscusr_cursor_shape(): DECSCUSR wins over vte_terminal_set_cursor_shape
+		const shape=t.cursorStyle===0?options.cursorShape??(['block','ibeam','underline'] as const)[t.cursorShape]??'block':t.cursorStyle<=2?'block':t.cursorStyle<=4?'underline':'ibeam';
 		const nonempty=Boolean(cell?.c&&cell.c!==32&&cell.c!==9);
 		const line=Math.trunc(Math.fround(m.charHeight)*Math.fround(options.cursorAspectRatio??.04)+.5);
 		switch(shape){
@@ -144,7 +145,7 @@ export class TerminalPainter {
 			let width=columns*w;if(nonempty)width=Math.max(width,d.getCharEdges(cell!.c,cell!.attr.columns(),attr).right);
 			if(t.focused){
 				d.fillRectangle(x,y,width,h,bg);
-				if(nonempty)this.drawCells({items:[item],attr:options.allowBold===false?attr&~BOLD:attr,fore,back,deco,hyperlink:t.sequences.allowHyperlink&&cell!.attr.hyperlinkIdx!==0,hilite:false},options,true);
+				if(nonempty)this.drawCells({items:[item],attr:(options.allowBold??t.allowBold)===false?attr&~BOLD:attr,fore,back,deco,hyperlink:t.sequences.allowHyperlink&&cell!.attr.hyperlinkIdx!==0,hilite:false},options,true);
 			}else d.drawRectangle(x-1,y-1,width+2,h+2,bg);
 			break;
 		}

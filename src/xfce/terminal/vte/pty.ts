@@ -23,7 +23,10 @@ export class TerminalPty {
 	private ended=false;
 	private pendingSize?:PtySize;
 	private resizing=false;
-	constructor(readonly service:GuestPtyService,readonly events:PtyEvents){}
+	readonly service:GuestPtyService;
+	readonly events:PtyEvents;
+	// plain fields, not parameter properties: node --test strips types only
+	constructor(service:GuestPtyService,events:PtyEvents){this.service=service;this.events=events;}
 	get pid():number|undefined{return this.pty?.pid;}
 	open(argv:readonly string[],options:PtySpawnOptions):Promise<void>{
 		if(this.closed||this.opening||this.pty)throw new Error('PTY already opened or closed');
