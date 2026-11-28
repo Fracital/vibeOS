@@ -282,6 +282,15 @@ function dispatch(message) {
 		case 'g':
 			args = [cmd.get_16(), cmd.get_bool()];
 			break;
+		case 'C': {
+			// broadway-cursor.inc.c: id, kind, width, height, xhot, yhot,
+			// scale, then the name or RGBA bytes; copied so the message does
+			// not clone the whole socket buffer
+			const fields = [];
+			for(let i = 0; i < 7; i++)fields.push(cmd.get_16());
+			args = [...fields, cmd.get_data().slice()];
+			break;
+		}
 		case 'u': case 'D':
 			args = [];
 			break;

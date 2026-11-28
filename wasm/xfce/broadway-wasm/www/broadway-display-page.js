@@ -13,7 +13,8 @@ const commands = {
 	r: 'cmdRaiseSurface',
 	R: 'cmdLowerSurface',
 	g: 'cmdGrabPointer',
-	u: 'cmdUngrabPointer'
+	u: 'cmdUngrabPointer',
+	C: 'cmdSetCursor'
 };
 
 window.vibeosStartDisplayWorker = async function(workerUrl = 'broadway-display-worker.js') {

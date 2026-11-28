@@ -847,7 +847,6 @@ def apply_selection(root, out):
 # selection and toplevel patches, including its own pinned object/output TUs.
 CURSOR_PINS = {
     'gdkcursor-broadway.c': '534647c7bae5e3ee69af7ee0ccc4972b81cdae8cec016dc5b5b2dde2c10c146c',
-    'broadway-output.c': 'c939cf97e01e0180734abc86b4104f564e5c5dc864935036a3031dc4c1defdfb',
     'broadway.js': '736e9237b8f2a1b3cdc1d2b0d9ff11433f6d452a78ddd6e452acda17477f1064',
 }
 
@@ -947,11 +946,6 @@ def apply_cursor(root, out, client, server, daemon):
     obj = apply(obj, [(anchor, '#ifdef __EMSCRIPTEN__\n'
         '  private->name = g_strdup (name);\n#endif\n' + anchor)], 'named cursor')
     (out / 'gdkcursor-broadway.c').write_text(obj + cursor_include('OBJECT'))
-    output = apply(sources['broadway-output.c'], [
-        ('#include "broadway-output.h"\n', '#include "broadway-output.h"\n'
-         '#include "broadway-protocol.h"\n' + protocol),
-    ], 'cursor output')
-    (out / 'broadway-output.c').write_text(output + cursor_include('OUTPUT'))
 
     js = apply(sources['broadway.js'], [
         ('var active = false;\n', (pathlib.Path(__file__).with_name('broadway-cursor.js').read_text()
@@ -968,6 +962,17 @@ def apply_cursor(root, out, client, server, daemon):
     ], 'browser cursor')
     (out / 'broadway.js').write_text(js)
     return client, server, daemon
+
+
+# broadway-output.c also carries the raw buffer patch in main (), so the
+# cursor op is layered on that text rather than on the pinned upstream copy:
+# writing both from upstream would let the later write drop the other patch.
+def apply_cursor_output(output):
+    output = apply(output, [
+        ('#include "broadway-output.h"\n', '#include "broadway-output.h"\n'
+         '#include "broadway-protocol.h"\n' + cursor_include('PROTOCOL')),
+    ], 'cursor output')
+    return output + cursor_include('OUTPUT')
 
 
 def main():
@@ -1043,7 +1048,7 @@ def main():
          '#endif\n'
          '  compressor = g_zlib_compressor_new (G_ZLIB_COMPRESSOR_FORMAT_RAW, -1);'),
     ], 'broadway-output.c')
-    (out / 'broadway-output.c').write_text(output)
+    (out / 'broadway-output.c').write_text(apply_cursor_output(output))
     print(f'PASS patched upstream Broadway client, server, daemon, drag and selection into {out}')
 
 
