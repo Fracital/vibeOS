@@ -271,13 +271,16 @@ unit tests pass. No live PTY or browser parity claimed by this branch.
 - Rank 19a (Thunar relay): upstream xdg-user-dirs-update.c 0.18,
   https://user-dirs.freedesktop.org/releases/xdg-user-dirs-0.18.tar.gz,
   SHA256 ec6f06d7495cdba37a732039f9b5e1578bcb296576fde0da40edb2f52220df3c.
-  C-locale configuration parsing, --set, default/force updates and save
-  control flow tested against devbox 0.18 with 14 native invocations,
-  exact bytes, file modes and directory trees, plus save failure fixture.
-  Not yet registered: guest openHandle lacks atomic create mode 0600;
-  pathname chmod after creation is not equivalent. Locale/catalog and
-  byte encoding conversion require real providers. Thunar notified via
-  coordinator; save must complete before its cache reload.
+  Function by function port over byte strings, registered as
+  xdg-user-dirs-update (xdg-user-dirs/xdg-user-dirs.command.ts). Save is
+  same-directory mkstemp (O_CREAT|O_EXCL 0600 through the atomic open
+  mode, 0f059c94), write, close and rename. 78 invocations match devbox
+  0.18 byte for byte (stdout, stderr, status, tree with modes) in both the
+  memory and persistent guest areas. C locale only: gettext returns the
+  msgid, and only the C codeset converts (other iconv names fail as
+  without gconv modules). The guest image ships no
+  /etc/xdg/user-dirs.defaults, so a default run fails with "No default
+  user directories" as upstream does; --set (what Thunar calls) works.
 - Rank 20: util-linux 2.41.5 flock.c, taskset.c, ionice.c, prlimit.c,
   setsid.c and cpuset.c command models; six test groups pass including
   isolated native child affinity, ioprio and soft rlimit changes, and
