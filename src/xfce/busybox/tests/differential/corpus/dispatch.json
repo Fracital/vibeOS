@@ -1,0 +1,355 @@
+{
+ "description": "the multi-call dispatcher (appletlib.c), usage texts, true, false, echo",
+ "cases": [
+  {
+   "argv": [
+    "busybox"
+   ],
+   "path": "/bin/busybox"
+  },
+  {
+   "argv": [
+    "busybox",
+    "--list"
+   ],
+   "path": "/bin/busybox"
+  },
+  {
+   "argv": [
+    "busybox",
+    "--list-full"
+   ],
+   "path": "/bin/busybox"
+  },
+  {
+   "argv": [
+    "busybox",
+    "--help"
+   ],
+   "path": "/bin/busybox"
+  },
+  {
+   "argv": [
+    "busybox",
+    "--help",
+    "echo"
+   ],
+   "path": "/bin/busybox"
+  },
+  {
+   "argv": [
+    "busybox",
+    "--help",
+    "ls"
+   ],
+   "path": "/bin/busybox"
+  },
+  {
+   "argv": [
+    "busybox",
+    "--help",
+    "nosuch"
+   ],
+   "path": "/bin/busybox"
+  },
+  {
+   "argv": [
+    "busybox",
+    "nosuch"
+   ],
+   "path": "/bin/busybox"
+  },
+  {
+   "argv": [
+    "busybox",
+    "echo",
+    "via",
+    "busybox"
+   ],
+   "path": "/bin/busybox"
+  },
+  {
+   "argv": [
+    "busybox",
+    "/a/path/echo",
+    "path",
+    "form"
+   ],
+   "path": "/bin/busybox"
+  },
+  {
+   "argv": [
+    "busybox",
+    "true"
+   ],
+   "path": "/bin/busybox"
+  },
+  {
+   "argv": [
+    "busybox",
+    "false"
+   ],
+   "path": "/bin/busybox"
+  },
+  {
+   "argv": [
+    "busybox",
+    "busybox",
+    "--list"
+   ],
+   "path": "/bin/busybox"
+  },
+  {
+   "argv": [
+    "busybox-extra"
+   ],
+   "path": "/bin/busybox"
+  },
+  {
+   "argv": [
+    "-echo",
+    "dash",
+    "name"
+   ],
+   "path": "/bin/echo"
+  },
+  {
+   "argv": [
+    "/usr/bin/echo",
+    "full",
+    "argv0"
+   ],
+   "path": "/bin/echo"
+  },
+  {
+   "argv": [
+    "ls",
+    "--help"
+   ]
+  },
+  {
+   "argv": [
+    "cat",
+    "--help"
+   ]
+  },
+  {
+   "argv": [
+    "cp",
+    "--help"
+   ]
+  },
+  {
+   "argv": [
+    "sort",
+    "--help"
+   ]
+  },
+  {
+   "argv": [
+    "stty",
+    "--help"
+   ]
+  },
+  {
+   "argv": [
+    "sh",
+    "--help"
+   ]
+  },
+  {
+   "argv": [
+    "hush",
+    "--help"
+   ]
+  },
+  {
+   "argv": [
+    "vi",
+    "--help"
+   ]
+  },
+  {
+   "argv": [
+    "grep",
+    "--help"
+   ]
+  },
+  {
+   "argv": [
+    "test",
+    "--help"
+   ]
+  },
+  {
+   "argv": [
+    "[",
+    "--help"
+   ]
+  },
+  {
+   "argv": [
+    "true",
+    "--help"
+   ]
+  },
+  {
+   "argv": [
+    "false",
+    "--help"
+   ]
+  },
+  {
+   "argv": [
+    "echo",
+    "--help"
+   ]
+  },
+  {
+   "argv": [
+    "true",
+    "x"
+   ]
+  },
+  {
+   "argv": [
+    "false",
+    "--help"
+   ]
+  },
+  {
+   "argv": [
+    "echo"
+   ]
+  },
+  {
+   "argv": [
+    "echo",
+    "hello",
+    "world"
+   ]
+  },
+  {
+   "argv": [
+    "echo",
+    "-n",
+    "hello"
+   ]
+  },
+  {
+   "argv": [
+    "echo",
+    "-e",
+    "-E",
+    "a\\nb"
+   ]
+  },
+  {
+   "argv": [
+    "echo",
+    "-E",
+    "a\\nb"
+   ]
+  },
+  {
+   "argv": [
+    "echo",
+    "-neZ",
+    "word"
+   ]
+  },
+  {
+   "argv": [
+    "echo",
+    "-",
+    "-n"
+   ]
+  },
+  {
+   "argv": [
+    "echo",
+    "-e",
+    "a\\cstop",
+    "never"
+   ]
+  },
+  {
+   "argv": [
+    "echo",
+    "-e",
+    "\\0\\0777\\xFF\\xg\\8\\"
+   ]
+  },
+  {
+   "argv": [
+    "echo",
+    "-e",
+    "\\a\\b\\e\\f\\n\\r\\t\\v\\\\"
+   ]
+  },
+  {
+   "argv": [
+    "echo",
+    "-e",
+    "\\123\\400\\x1"
+   ]
+  },
+  {
+   "argv": [
+    "echo",
+    "caf\u00e9",
+    "\u2603"
+   ]
+  },
+  {
+   "argv": [
+    "echo",
+    "-n"
+   ]
+  },
+  {
+   "argv": [
+    "echo",
+    "-e"
+   ]
+  },
+  {
+   "argv": [
+    "echo",
+    "--",
+    "x"
+   ]
+  },
+  {
+   "argv": [
+    "echo",
+    "-nn",
+    "-ee",
+    "-EE",
+    "x\\ty"
+   ]
+  },
+  {
+   "argv": [
+    "echo",
+    "-e",
+    "\\x41\\x4a\\x4G"
+   ]
+  },
+  {
+   "argv": [
+    "echo",
+    "-e",
+    "\\0101\\01011"
+   ]
+  },
+  {
+   "argv": [
+    "echo",
+    "a",
+    "",
+    "b"
+   ]
+  }
+ ]
+}

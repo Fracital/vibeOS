@@ -1,0 +1,1655 @@
+{
+ "description": "stty (coreutils/stty.c) on a pseudo-terminal of the kernel and on pipes",
+ "cases": [
+  {
+   "argv": [
+    "stty"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-g"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "size"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "speed"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-a"
+   ],
+   "tty": {
+    "rows": 50,
+    "cols": 200
+   }
+  },
+  {
+   "argv": [
+    "stty"
+   ],
+   "tty": {
+    "rows": 10,
+    "cols": 40
+   }
+  },
+  {
+   "argv": [
+    "stty",
+    "-a"
+   ],
+   "tty": {
+    "rows": 10,
+    "cols": 40
+   }
+  },
+  {
+   "argv": [
+    "stty",
+    "-a",
+    "-g"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-a",
+    "raw"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-g",
+    "echo"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-x"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-ag"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "nosuch"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-nosuch"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-ek"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-sane"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "raw"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "raw",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-raw"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-raw",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "cooked"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "cooked",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-cooked"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-cooked",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "sane"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "sane",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "ek"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "ek",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "cbreak"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "cbreak",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-cbreak"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-cbreak",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "evenp"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "evenp",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-evenp"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-evenp",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "parity"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "parity",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-parity"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-parity",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "oddp"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "oddp",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-oddp"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-oddp",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "nl"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "nl",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-nl"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-nl",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "pass8"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "pass8",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-pass8"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-pass8",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "litout"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "litout",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-litout"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-litout",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "crt"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "crt",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "dec"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "dec",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "decctlq"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "decctlq",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-decctlq"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-decctlq",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "tabs"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "tabs",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-tabs"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-tabs",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "lcase"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "lcase",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-lcase"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-lcase",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "LCASE"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "LCASE",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-echo"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-echo",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "echo"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "echo",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-icanon"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-icanon",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-isig"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-isig",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "cs7"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "cs7",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "cs5"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "cs5",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "parenb"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "parenb",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-opost"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-opost",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-onlcr"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-onlcr",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "ixany"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "ixany",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-iutf8"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-iutf8",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "tostop"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "tostop",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "echoprt"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "echoprt",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-echoctl"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-echoctl",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-echoke"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-echoke",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "nl1"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "nl1",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "cr2"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "cr2",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "tab3"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "tab3",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "bs1"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "bs1",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "vt1"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "vt1",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "ff1"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "ff1",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "extproc"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "extproc",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "flusho"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "flusho",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "crtscts"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "crtscts",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "cmspar"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "cmspar",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "iuclc"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "iuclc",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "olcuc"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "olcuc",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "xcase"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "xcase",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "hup"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "hup",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-hupcl"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-hupcl",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "clocal"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "clocal",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "cstopb"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "cstopb",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "ignbrk"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "ignbrk",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "brkint"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "brkint",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "imaxbel"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "imaxbel",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "intr",
+    "^X"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "intr",
+    "^X",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "erase",
+    "^?"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "erase",
+    "^?",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "kill",
+    "^-"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "kill",
+    "^-",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "eof",
+    "undef"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "eof",
+    "undef",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "quit",
+    "q"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "quit",
+    "q",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "susp",
+    ""
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "susp",
+    "",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "min",
+    "5"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "min",
+    "5",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "time",
+    "2k"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "time",
+    "2k",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "min",
+    "300"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "min",
+    "300",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "intr",
+    "^Cjunk"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "intr",
+    "^Cjunk",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "intr",
+    "65"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "intr",
+    "65",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "intr",
+    "0x41"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "intr",
+    "0x41",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "intr",
+    "999"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "intr",
+    "999",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "werase",
+    "^w"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "werase",
+    "^w",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "lnext",
+    "^@"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "lnext",
+    "^@",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "eol2",
+    "x"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "eol2",
+    "x",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "swtch",
+    "^Z"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "swtch",
+    "^Z",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "intr"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "min"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "rows",
+    "40"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "cols",
+    "120"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "columns",
+    "90"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "rows",
+    "40",
+    "cols",
+    "100",
+    "size"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "rows"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "rows",
+    "0"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "rows",
+    "x"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "rows",
+    "1b"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "line",
+    "1"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "line"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "ispeed",
+    "9600"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "ospeed",
+    "300"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "9600"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "115200",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "ispeed",
+    "12345"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "ospeed"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "0"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "ispeed",
+    "0",
+    "ospeed",
+    "4800",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "4500:5:4bf:8a3b:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0:0:0:0:0:0:0:0:0:0:0:0:0:0"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "100:5:4bf:8a3b:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0:0:0:0:0:0:0:0:0:0:0:0:0:0",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "4500:5:4bf:8a3b:3:1c"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "4500:5:4bf:8a3b:3:1c:7f:15:4:0:1:0:11:13:1a:0:12:f:17:16:0:0:0:0:0:0:0:0:0:0:0:0:0:0:0:0:extra"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-F",
+    "/dev/tty"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-F",
+    "/dev/null"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-F/dev/nosuch"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-F"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-F",
+    "/dev/tty",
+    "-F",
+    "/dev/tty"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty",
+    "-F",
+    "/dev/tty",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "stty"
+   ]
+  },
+  {
+   "argv": [
+    "stty",
+    "-a"
+   ]
+  },
+  {
+   "argv": [
+    "stty",
+    "size"
+   ]
+  },
+  {
+   "argv": [
+    "stty",
+    "raw"
+   ]
+  },
+  {
+   "argv": [
+    "stty",
+    "--help"
+   ]
+  },
+  {
+   "argv": [
+    "stty",
+    "-h"
+   ]
+  }
+ ]
+}

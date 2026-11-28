@@ -161,3 +161,109 @@ A second test decodes the actual raw input and checks the resulting
 command lines. Ctrl+R is ignored as in the shipped config, which has
 CONFIG_FEATURE_REVERSE_SEARCH disabled. No live JS shell, kernel
 termios/poll adapter, completion or job-control parity claimed yet.
+
+## Feature table
+
+Every applet enabled by wasm/xfce/terminal-wasm/busybox/busybox-1.37.0.config,
+with the config symbols that select it or its features, and the port status.
+"checked" means the JS image matches busybox.wasm byte for byte (stdout,
+stderr, wait status) over a recorded corpus run under the real session kernel
+against both oracle artifacts (ref-aefc3ef and native-current); the corpus and
+counts are named in "Differential corpora" below. "not ported" means the
+applet main is null in applets/applets.ts and the dispatcher reports it as
+upstream does for an unknown applet.
+
+| Applet | Config symbols | Status |
+| --- | --- | --- |
+| busybox (multicall) | BUSYBOX, SHOW_USAGE, FEATURE_VERBOSE_USAGE, LONG_OPTS | checked (dispatch corpus) |
+| echo | ECHO, FEATURE_FANCY_ECHO | checked (dispatch corpus) |
+| true | TRUE | checked (dispatch corpus) |
+| false | FALSE | checked (dispatch corpus) |
+| test, [, [[ | TEST, TEST1, TEST2 | checked (test corpus) |
+| stty | STTY | checked (stty corpus) |
+| sh, hush | SHELL_HUSH, HUSH, SH_IS_HUSH, all HUSH_* options, FEATURE_SH_MATH, FEATURE_SH_MATH_64, FEATURE_EDITING and its options | not ported (input readers and line-edit primitives only) |
+| basename | BASENAME | not ported |
+| cat | CAT, FEATURE_CATN, FEATURE_CATV | not ported |
+| chmod | CHMOD | not ported |
+| clear | CLEAR | not ported |
+| cp | CP, FEATURE_NON_POSIX_CP | not ported |
+| cut | CUT | not ported |
+| date | DATE, FEATURE_DATE_ISOFMT | not ported |
+| dirname | DIRNAME | not ported |
+| du | DU, FEATURE_HUMAN_READABLE | not ported |
+| env | ENV | not ported |
+| expr | EXPR | not ported |
+| find | FIND, FEATURE_FIND_PRINT0, FEATURE_FIND_TYPE, FEATURE_FIND_PATH, FEATURE_FIND_NOT, FEATURE_FIND_MAXDEPTH | not ported |
+| grep, egrep, fgrep | GREP, EGREP, FGREP, FEATURE_GREP_CONTEXT | not ported |
+| head | HEAD, FEATURE_FANCY_HEAD | not ported |
+| hexdump | HEXDUMP | not ported |
+| id | ID | not ported |
+| ln | LN | not ported |
+| ls | LS, FEATURE_LS_FILETYPES, FEATURE_LS_FOLLOWLINKS, FEATURE_LS_RECURSIVE, FEATURE_LS_WIDTH, FEATURE_LS_SORTFILES, FEATURE_LS_TIMESTAMPS, FEATURE_LS_USERNAME, FEATURE_LS_COLOR, FEATURE_LS_COLOR_IS_DEFAULT | not ported |
+| md5sum | MD5SUM | not ported |
+| mkdir | MKDIR | not ported |
+| mv | MV | not ported |
+| od | OD | not ported |
+| printenv | PRINTENV | not ported |
+| printf | PRINTF | not ported |
+| pwd | PWD | not ported |
+| readlink | READLINK | not ported |
+| realpath | REALPATH | not ported |
+| reset | RESET | not ported |
+| rm | RM | not ported |
+| rmdir | RMDIR | not ported |
+| sed | SED | not ported |
+| seq | SEQ | not ported |
+| sha256sum | SHA256SUM | not ported |
+| sleep | SLEEP, FEATURE_FANCY_SLEEP | not ported |
+| sort | SORT, FEATURE_SORT_BIG | not ported |
+| stat | STAT | not ported |
+| tail | TAIL, FEATURE_FANCY_TAIL | not ported |
+| tee | TEE | not ported |
+| touch | TOUCH | not ported |
+| tr | TR | not ported |
+| tty | TTY | not ported |
+| uname | UNAME | not ported |
+| uniq | UNIQ | not ported |
+| wc | WC | not ported |
+| which | WHICH | not ported |
+| whoami | WHOAMI | not ported |
+| xargs | XARGS | not ported |
+| yes | YES | not ported |
+| vi | VI, FEATURE_VI_COLON, FEATURE_VI_YANKMARK, FEATURE_VI_SEARCH, FEATURE_VI_USE_SIGNALS, FEATURE_VI_DOT_CMD, FEATURE_VI_READONLY, FEATURE_VI_SETOPTS, FEATURE_VI_SET, FEATURE_VI_WIN_RESIZE, FEATURE_VI_ASK_TERMINAL, FEATURE_VI_UNDO | not ported |
+
+Build-wide features already carried by the runtime layer: NOMMU (vfork and
+the vfork-return path in runtime/kfd.ts), LFS and 64-bit math types,
+FEATURE_DEVPTS (/dev/pts and /dev/ptmx in runtime/kfd.ts), FEATURE_EDITING
+primitives (libbb/lineedit.ts, libbb/read_key.ts) and FEATURE_TAB_COMPLETION
+(not yet wired to a live shell).
+
+## Differential corpora (2026-11-28)
+
+tests/differential.test.mjs runs each corpus in tests/differential/corpus
+under both oracle artifacts' own ProcKernel and KernelFs, with the program
+image swapped between busybox.wasm and busybox.ts, and compares raw stdout,
+stderr and wait status against references recorded from two separate wasm
+runs (tests/differential/ref/CORPUS.ARTIFACT.json). No output is normalized.
+
+| Corpus | Cases | ref-aefc3ef | native-current |
+| --- | ---: | --- | --- |
+| dispatch (busybox, echo, true, false, usage, --list, --help) | 51 | 51/51 equal | 51/51 equal |
+| test ([ and [[ aliases, all operators) | 132 | 132/132 equal | 132/132 equal |
+| stty (-a, -g, speed, size, settings round trips on a kernel pty) | 215 | 215/215 equal | 215/215 equal |
+
+## Port progress (2026-11-28, second agent)
+
+Verified and ready to commit: the runtime layer (runtime/), the multicall
+dispatcher (busybox.ts, applets/, libbb/appletlib.ts), and the applets echo,
+true, false, test/[/[[ and stty, all byte-equal over the corpora above under
+strict tsc and 20/20 Node unit tests.
+
+Not reached this run and left for a later run, with estimates from the cost
+table above: hush and the shell grammar (owner: main agent), the remaining
+coreutils, findutils and util-linux applets, vi, grep, sed, find, and the
+musl TRE regcomp/regexec, glob, strftime and localtime the text applets
+depend on. The default-on flip is blocked: src/vgtk/platform/nativeDefaults.ts
+with defaultNativePorts is not on origin/master a7fa4c5d (checked 2026-11-28),
+so no flip commit is made. Browser smokes and the site build were not run
+(they need coordinator approval for the ~6G build).
