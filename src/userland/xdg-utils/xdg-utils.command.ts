@@ -117,7 +117,9 @@ export function guestSys(ctx: CommandContext, argv0: string): XdgSys {
 		async systemData(p) {
 			try {
 				const value = await ctx.kernelCall('vibe.sysdata.read', {path: p});
-				if (value instanceof Uint8Array) return value;
+				// the bytes come from the session frame's realm, where
+				// instanceof Uint8Array of this realm is false
+				if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength));
 				return Array.isArray(value) ? Uint8Array.from(value as number[]) : null;
 			} catch {
 				return null;
