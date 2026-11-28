@@ -724,3 +724,61 @@ test('a keyed view that fails to open is released and not routed',async()=>{
 	assert.deepEqual(events.filter(e=>e[0]==='close').map(e=>e[1]),['terminal#3']);
 	await runtime.dispose();
 });
+
+test('a launch that exits without a window ends its registered process with the port exit code', async () => {
+	let disposed = 0, started = 0;
+	const port = descriptor('taskmanager', (host, ctx) => {
+		started++;
+		return ctx.argv.includes('--start-hidden') ? { exited: { code: 0 }, dispose() { disposed++; } } : { dispose() { disposed++; } };
+	}, { startup: 'on-demand', replaces: ['xfce4-taskmanager'] });
+	const { runtime, events, adapter } = fixture([port], '?native-taskmanager=1');
+	let next = 40;
+	adapter.registerProcess = async (id, argv) => { events.push(['register', id, [...argv]]); return next++; };
+	adapter.unregisterProcess = async (id, pid, code, signal) => { events.push(['unregister', id, pid, code, signal]); };
+	assert.deepEqual(await runtime.launchInstance(['xfce4-taskmanager', '--start-hidden']), { instanceId: 'taskmanager', pid: 40 });
+	assert.equal(disposed, 1);
+	assert.equal(runtime.ready('taskmanager'), false);
+	assert.deepEqual(events.filter(e => e[0] === 'unregister'), [['unregister', 'taskmanager', 40, 0, 0]]);
+	// The next ordinary launch starts a fresh instance.
+	assert.deepEqual(await runtime.launchInstance(['xfce4-taskmanager']), { instanceId: 'taskmanager', pid: 41 });
+	assert.equal(started, 2);
+	assert.equal(runtime.ready('taskmanager'), true);
+	// A running singleton receives the hidden launch instead.
+	const launches = [];
+	runtime.handles.get('taskmanager').handle.launch = argv => { launches.push([...argv]); };
+	assert.deepEqual(await runtime.launchInstance(['xfce4-taskmanager', '--start-hidden']), { instanceId: 'taskmanager', pid: 41 });
+	assert.deepEqual(launches, [['xfce4-taskmanager', '--start-hidden']]);
+	await runtime.dispose();
+});
+
+test('an invalid no-window exit code is rejected and cleaned up', async () => {
+	let disposed = 0;
+	const port = descriptor('taskmanager', () => ({ exited: { code: 300 }, dispose() { disposed++; } }), { startup: 'on-demand', replaces: ['xfce4-taskmanager'] });
+	const { runtime, events } = fixture([port], '?native-taskmanager=1');
+	await assert.rejects(runtime.launch(['xfce4-taskmanager']), /exit code/);
+	assert.equal(disposed, 1);
+	assert.deepEqual(events.filter(e => e[0] === 'close').map(e => e[1]), ['taskmanager']);
+	await runtime.dispose();
+});
+
+test('a non-unique argv gets its own instance beside the singleton', async () => {
+	const argvs = new Map();
+	const port = descriptor('taskmanager', (host, ctx) => {
+		argvs.set(ctx.instanceId, [...ctx.argv]);
+		return { launch() {}, dispose() {} };
+	}, { startup: 'on-demand', replaces: ['xfce4-taskmanager'], nonUnique: argv => argv.includes('--standalone') });
+	const { runtime } = fixture([port], '?native-taskmanager=1');
+	const first = await runtime.launchInstance(['xfce4-taskmanager']);
+	const second = await runtime.launchInstance(['xfce4-taskmanager', '--standalone']);
+	const third = await runtime.launchInstance(['xfce4-taskmanager', '--standalone']);
+	assert.equal(first.instanceId, 'taskmanager');
+	assert.match(second.instanceId, /^taskmanager:\d+$/);
+	assert.match(third.instanceId, /^taskmanager:\d+$/);
+	assert.notEqual(second.instanceId, third.instanceId);
+	assert.deepEqual(runtime.instances('taskmanager').sort(), [first.instanceId, second.instanceId, third.instanceId].sort());
+	assert.deepEqual(argvs.get(second.instanceId), ['xfce4-taskmanager', '--standalone']);
+	// Closing a standalone window stops only that instance.
+	await runtime.viewClosed(second.instanceId);
+	assert.deepEqual(runtime.instances('taskmanager').sort(), [first.instanceId, third.instanceId].sort());
+	await runtime.dispose();
+});

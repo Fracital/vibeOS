@@ -129,6 +129,10 @@ export interface NativePortHandle {
 	beforeClose?(geometry: NativeCloseGeometry): void | Promise<void>;
 	dispose(): void | Promise<void>;
 	transport?: XfconfTransport;
+	/** The launch finished without a window, like a GTK main () that returns
+	 * before gtk_main (xfce4-taskmanager --start-hidden without a tray). The
+	 * runtime disposes the handle and ends the process with this code. */
+	exited?: { code: number };
 }
 export interface NativePortDescriptor {
 	id: NativePortId;
@@ -139,6 +143,10 @@ export interface NativePortDescriptor {
 	startup?: 'boot' | 'on-demand';
 	bootArgv?: readonly string[];
 	instancePolicy?: 'singleton' | 'per-launch';
+	/** A singleton port's argv that asks for its own process, as
+	 * G_APPLICATION_NON_UNIQUE does for xfce4-taskmanager --standalone. That
+	 * launch gets a separate per-launch instance and must claim no bus name. */
+	nonUnique?(argv: readonly string[]): boolean;
 	closePolicy?: 'dispose' | 'keep-running';
 	view?: ViewFactory;
 	cli?: NativeCliDescriptor;
@@ -291,13 +299,16 @@ export class NativePortRuntime {
 		void next.finally(() => { if (this.queues.get(id) === next) this.queues.delete(id); }).catch(() => {});
 		return next;
 	}
-	private async start(port: NativePortDescriptor, argv: readonly string[], instanceId = String(port.id), environment?:Readonly<Record<string,string>>): Promise<void> {
+	private instanceKey(port:NativePortDescriptor,argv:readonly string[]):string{
+		return port.instancePolicy==='per-launch'||port.nonUnique?.(argv)?port.id+':'+this.nextInstance++:port.id;
+	}
+	private async start(port: NativePortDescriptor, argv: readonly string[], instanceId = String(port.id), environment?:Readonly<Record<string,string>>): Promise<number|undefined> {
 		if (this.disposed) throw Error('Native port runtime is disposed');
 		const existing = this.handles.get(instanceId);
 		if (existing) {
 			if (!existing.handle.launch) throw Error('Native port does not accept another launch: ' + port.id);
 			await existing.handle.launch(argv);
-			return;
+			return existing.pid;
 		}
 		// The panel's frozen process sees the mirrored desktop catalog.
 		// Do not inject its XDG search path into Appfinder or other services.
@@ -397,6 +408,13 @@ export class NativePortRuntime {
 				},
 			});
 			if (this.disposed) throw Error('Native port runtime is disposed');
+			if (handle.exited) {
+				const code=handle.exited.code;
+				if(!Number.isInteger(code)||code<0||code>255)throw Error('Invalid native port exit code: '+port.id);
+				live = false;
+				try { await handle.dispose(); } finally { try{await this.closeKeyed(instanceId,keyed);await this.adapter.closeView(instanceId);}finally{try{if(pid!==undefined)await this.adapter.unregisterProcess?.(instanceId,pid,code,0);}finally{scope?.dispose();this.emitExit(instanceId);}} }
+				return pid;
+			}
 			if (port.id === 'xfconfd') {
 				if (!handle.transport) throw Error('Native xfconfd did not provide its direct transport');
 				this.directXfconf = new XfconfClient(handle.transport);
@@ -404,6 +422,7 @@ export class NativePortRuntime {
 			}
 			entry={ port, handle,pid,releaseServices:scope&&(()=>scope?.dispose()), invalidate: () => { live = false; },keyed,mainView };
 			this.handles.set(instanceId, entry);
+			return pid;
 		} catch (error) {
 			live = false;
 			try { await this.bootModals.get(instanceId)?.cancel(); await handle?.dispose(); } finally { try{await this.closeKeyed(instanceId,keyed);await this.adapter.closeView(instanceId);}finally{try{if(pid!==undefined)await this.adapter.unregisterProcess?.(instanceId,pid,1,0);}finally{scope?.dispose();this.emitExit(instanceId);}} }
@@ -582,10 +601,10 @@ export class NativePortRuntime {
 		const id=this.registry.program(argv[0]??''),port=id&&this.selected.get(id);
 		if(!port||this.registry.route(this.search,argv)==='wasm')return undefined;
 		if(this.registry.route(this.search,argv)==='cli')throw Error('Native CLI requires kernel invocation: '+argv[0]);
-		const instanceId=port.instancePolicy==='per-launch'?port.id+':'+this.nextInstance++:port.id;
+		const instanceId=this.instanceKey(port,argv);
 		return this.serial(instanceId,async()=>{
-			await this.start(port,argv,instanceId,environment);
-			return {instanceId,pid:this.handles.get(instanceId)?.pid};
+			const pid=await this.start(port,argv,instanceId,environment);
+			return {instanceId,pid};
 		});
 	}
 	async launch(argv:readonly string[],environment?:Readonly<Record<string,string>>):Promise<boolean>{return (await this.launchInstance(argv,environment))!==undefined;}
@@ -607,7 +626,7 @@ export class NativePortRuntime {
 		}
 		if(port.id==='session')throw Error('Session cannot launch itself as a client');
 		if(port.startup!=='on-demand')this.delegatedBoot.add(port.id);
-		const key=port.instancePolicy==='per-launch'?port.id+':'+this.nextInstance++:port.id;
+		const key=this.instanceKey(port,argv);
 		let listeners=this.exits.get(key);
 		if(!listeners)this.exits.set(key,listeners=new Set());
 		const identity=listeners;
