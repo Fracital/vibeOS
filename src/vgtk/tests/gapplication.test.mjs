@@ -270,3 +270,22 @@ test('D-Bus activation starts a service-mode application that answers the held c
 		assert.deepEqual(events.at(-1),['exit',0]);
 	}finally{for(const peer of peers)try{peer.close();}catch{}}
 });
+
+test('NativeBus answers unknown objects, interfaces, methods and wrong signatures as GDBus does', async()=>{
+	const s=session();
+	try{
+		const bus=await s.bus();
+		bus.exportObject('/org/example/Obj','org.example.Iface',{Echo:([v])=>[v]},{methods:{Echo:{inSignature:'s',outSignature:'s'}}});
+		const client=await s.client(),dest=(await s.router,bus.peer?.uniqueName);
+		const [owner]=await client.busCall('ListNames');
+		const target=owner.find(n=>n.startsWith(':')&&n!==client.uniqueName);
+		const call=(path,iface,member,signature='',values=[])=>client.call({destination:target,path,interface:iface,member,signature,values});
+		assert.deepEqual(await call('/org/example/Obj','org.example.Iface','Echo','s',['x']),['x']);
+		await assert.rejects(call('/nope','org.example.Iface','Echo','s',['x']),{name:'org.freedesktop.DBus.Error.UnknownMethod',message:'Object does not exist at path \u201c/nope\u201d'});
+		await assert.rejects(call('/org/example/Obj','org.example.Other','Echo','s',['x']),{message:'No such interface \u201corg.example.Other\u201d on object at path /org/example/Obj'});
+		await assert.rejects(call('/org/example/Obj','org.example.Iface','Nope'),{message:'No such method \u201cNope\u201d'});
+		await assert.rejects(call('/org/example/Obj','org.example.Iface','Echo','i',[1]),{name:'org.freedesktop.DBus.Error.InvalidArgs',message:'Type of message, \u201c(i)\u201d, does not match expected type \u201c(s)\u201d'});
+		const [xml]=await call('/org/example/Obj','org.freedesktop.DBus.Introspectable','Introspect');
+		for(const iface of ['org.freedesktop.DBus.Properties','org.freedesktop.DBus.Introspectable','org.freedesktop.DBus.Peer','org.example.Iface'])assert.ok(xml.includes('"'+iface+'"'),iface);
+	}finally{s.close();}
+});

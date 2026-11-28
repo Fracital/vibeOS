@@ -22,6 +22,10 @@ function splitSignature(signature:string):string[]{
 	for(let i=0;i<signature.length;){const end=one(i);result.push(signature.slice(i,end));i=end;}
 	return result;
 }
+// g_dbus_connection's generic interfaces, which every exported path answers
+const standardXml='<interface name="org.freedesktop.DBus.Properties"><method name="Get"><arg type="s" name="interface_name" direction="in"/><arg type="s" name="property_name" direction="in"/><arg type="v" name="value" direction="out"/></method><method name="GetAll"><arg type="s" name="interface_name" direction="in"/><arg type="a{sv}" name="properties" direction="out"/></method><method name="Set"><arg type="s" name="interface_name" direction="in"/><arg type="s" name="property_name" direction="in"/><arg type="v" name="value" direction="in"/></method><signal name="PropertiesChanged"><arg type="s" name="interface_name"/><arg type="a{sv}" name="changed_properties"/><arg type="as" name="invalidated_properties"/></signal></interface>'+
+	'<interface name="org.freedesktop.DBus.Introspectable"><method name="Introspect"><arg type="s" name="xml_data" direction="out"/></method></interface>'+
+	'<interface name="org.freedesktop.DBus.Peer"><method name="Ping"/><method name="GetMachineId"><arg type="s" name="machine_uuid" direction="out"/></method></interface>';
 interface Exported {handlers:Record<string,BusHandler>;methods:Record<string,{inSignature:string;outSignature:string}>;xml?:string}
 export class NativeBus implements Bus {
 	private readonly objects=new Map<string,Map<string,Exported>>();
@@ -85,11 +89,17 @@ export class NativeBus implements Bus {
 		if(iface==='org.freedesktop.DBus.Peer'&&member==='Ping'){reply();return;}
 		if(objects&&iface==='org.freedesktop.DBus.Introspectable'&&member==='Introspect'){
 			const xml=[...objects.entries()].map(([name,object])=>object.xml??('<interface name="'+escapeXml(name)+'">'+Object.entries(object.methods).map(([method,sig])=>'<method name="'+escapeXml(method)+'">'+splitSignature(sig.inSignature).map(type=>'<arg type="'+escapeXml(type)+'" direction="in"/>').join('')+splitSignature(sig.outSignature).map(type=>'<arg type="'+escapeXml(type)+'" direction="out"/>').join('')+'</method>').join('')+'</interface>')).join('');
-			reply('s',['<node>'+xml+'</node>']);return;
+			reply('s',['<node>'+standardXml+xml+'</node>']);return;
 		}
-		const object=objects?.get(iface),handler=object?.handlers[member],signature=object?.methods[member];
-		if(!handler||!signature){reply('s',['Unknown method '+iface+'.'+member],'org.freedesktop.DBus.Error.UnknownMethod');return;}
-		if(stringField(message,8)!==signature.inSignature){reply('s',['Invalid argument signature'],'org.freedesktop.DBus.Error.InvalidArgs');return;}
+		// the errors and texts of gdbusconnection.c obj_message_func and
+		// distribute_method_call, so callers see what a GDBus peer answers
+		const unknown=(text:string)=>reply('s',[text],'org.freedesktop.DBus.Error.UnknownMethod');
+		if(!objects){unknown('Object does not exist at path \u201c'+path+'\u201d');return;}
+		const object=objects.get(iface);
+		if(!object){unknown('No such interface \u201c'+iface+'\u201d on object at path '+path);return;}
+		const handler=object.handlers[member],signature=object.methods[member];
+		if(!handler||!signature){unknown('No such method \u201c'+member+'\u201d');return;}
+		if(stringField(message,8)!==signature.inSignature){reply('s',['Type of message, \u201c('+stringField(message,8)+')\u201d, does not match expected type \u201c('+signature.inSignature+')\u201d'],'org.freedesktop.DBus.Error.InvalidArgs');return;}
 		try{reply(signature.outSignature,await handler(this.readBody(message),sender));}
 		catch(error){reply('s',[error instanceof Error?error.message:String(error)],error instanceof Error&&/^[\w]+(?:\.[\w]+)+$/.test(error.name)?error.name:'org.freedesktop.DBus.Error.Failed');}
 	}
