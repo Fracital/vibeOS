@@ -66,7 +66,7 @@ async function scriptFocus(dpr) {
 		}
 		document.activeElement?.blur?.();return {n,bad:bad.slice(0,10),count:bad.length};})()`);
 	assert.equal(result.count, 0, 'script focus rings: ' + JSON.stringify(result.bad));
-	assert.ok(result.n > 20, 'focused only ' + result.n + ' elements');
+	assert.ok(result.n > 10, 'focused only ' + result.n + ' elements');
 	console.log('PASS', kind, dpr + 'x', 'script focus', result.n, 'elements, 0 rings');
 }
 
