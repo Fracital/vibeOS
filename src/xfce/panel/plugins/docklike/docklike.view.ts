@@ -1,0 +1,696 @@
+// xfce4-docklike-plugin 0.5.1: the GTK half of Dock.cpp (mBox), Group.cpp
+// (the button, its input callbacks, hover timers, drag and onDraw),
+// GroupMenu.cpp (the popup window), GroupMenuItem.cpp (the window rows),
+// the libxfce4windowingui 4.20.7 xfw_window_action_menu_new menu and
+// Plugin::aboutDialog. The worker half is DocklikePlugin. GPL-3.0-or-later.
+//
+// GtkOverlay is not in vgtk: the window_count label is placed over the
+// image by absolute positioning, with pointer events passed through as
+// gtk_overlay_set_overlay_pass_through does.
+import { GtkBox, GtkButton, GtkCheckMenuItem, GtkDialog, GtkFileChooserDialog, GtkGrid, GtkImage, GtkLabel, GtkMenu, GtkMenuItem, GtkRadioMenuItem, GtkSeparator, GtkWindow } from '../../../../vgtk/index.ts';
+import type { MonitorInfo } from '../../../../vgtk/display.ts';
+import type { GuestFileEntry } from '../../../../vgtk/platform/choosers.ts';
+import type { DockGroupState, DockMenuItemState, DockSettingName, DockState } from './docklike.ts';
+import { GDK_BUTTON_MIDDLE, GDK_BUTTON_PRIMARY, GDK_BUTTON_SECONDARY, groupIndicator, type IndicatorPaint } from './group.ts';
+import { arrowType, menuOrientation, menuThreshold, pointerDistance, positionWidget, updatePosition, type Rect } from './group-menu.ts';
+import { Idle, Timeout } from './helpers.ts';
+import { rgbaParse, rgbaToCss } from './rgba.ts';
+import { DocklikeSettingsDialog } from './settings-dialog.view.ts';
+
+export interface DocklikeHost {
+	send(event: string, args: unknown[]): void;
+	// display.mountPopup on the panel's monitor
+	mountPopup(id: string, element: HTMLElement): (() => void) | null;
+	monitor(): MonitorInfo | undefined;
+	// xfce_panel_plugin_register_menu: the panel stays shown while a menu is up
+	menuShown(active: boolean): void;
+	presentDialog(dialog: GtkDialog): void;
+	// the Select Launcher chooser's folder listing (plugin-file-list)
+	requestFolder(path: string, generation: number): void;
+}
+
+const escapeMarkup = (text: string) => text.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', '\'': '&#39;' }[c]!));
+
+// GDK button numbers from DOM ones
+const gdkButton = (button: number) => button === 0 ? GDK_BUTTON_PRIMARY : button === 1 ? GDK_BUTTON_MIDDLE : button === 2 ? GDK_BUTTON_SECONDARY : button + 1;
+
+// cairo_fill of the onDraw paths
+export function paintIndicator(ctx: CanvasRenderingContext2D, ops: readonly IndicatorPaint[]): void {
+	for (const op of ops) {
+		const fill = op.fill;
+		if (fill.type === 'solid') ctx.fillStyle = rgbaToCss(fill.rgba);
+		else {
+			const gradient = fill.type === 'linear'
+				? ctx.createLinearGradient(fill.x0, fill.y0, fill.x1, fill.y1)
+				: ctx.createRadialGradient(fill.x, fill.y, fill.r0, fill.x, fill.y, fill.r1);
+			for (const [offset, rgba] of fill.stops) gradient.addColorStop(offset, rgbaToCss(rgba));
+			ctx.fillStyle = gradient;
+		}
+		ctx.beginPath();
+		if (op.kind === 'rect') ctx.rect(op.x, op.y, op.width, op.height);
+		else ctx.arc(op.x, op.y, op.radius, 0, 2 * Math.PI);
+		ctx.fill();
+	}
+}
+
+// GroupMenuItem's GtkEventBox: icon, title, close button and preview
+class DockMenuItemView extends GtkBox {
+	private readonly grid: GtkGrid;
+	private readonly icon: GtkImage;
+	private readonly label: GtkLabel;
+	private readonly preview: GtkImage;
+	state!: DockMenuItemState;
+
+	constructor(private readonly group: DockGroupView, state: DockMenuItemState) {
+		super({ visible: true, orientation: 'vertical' });
+		this.addCssClass('menu_item');
+		this.grid = new GtkGrid({ visible: true, 'column-spacing': 6 });
+		this.add(this.grid);
+		this.icon = new GtkImage({ visible: true, 'pixel-size': 16 });
+		this.icon.addCssClass('icon');
+		this.grid.attach(this.icon, 0, 0, 1, 1);
+		this.label = new GtkLabel({ visible: true, label: '', xalign: 0, ellipsize: 'end', 'width-chars': 26 });
+		this.label.addCssClass('title');
+		this.grid.attach(this.label, 1, 0, 1, 1);
+		const close = new GtkButton({ visible: true, relief: 'none' });
+		close.add(new GtkImage({ visible: true, 'icon-name': 'window-close', 'pixel-size': 16 }));
+		this.grid.attach(close, 2, 0, 1, 1);
+		this.preview = new GtkImage({ visible: false });
+		this.preview.addCssClass('preview');
+		this.grid.attach(this.preview, 0, 1, 3, 1);
+
+		this.connect('button-press-event', (_: unknown, event: PointerEvent) => {
+			if ((event.target as Element | null)?.closest('.g-button') === close.element) return false;
+			const button = gdkButton(event.button);
+			if (button === GDK_BUTTON_PRIMARY)
+				this.group.host.send('activate-window', [this.state.windowId]);
+			else if (button === GDK_BUTTON_SECONDARY)
+				this.group.windowMenu(this.state, event);
+			event.preventDefault();
+			return true;
+		});
+		this.element.addEventListener('contextmenu', event => { event.preventDefault(); event.stopPropagation(); });
+		this.connect('enter-notify-event', (_: unknown, event: PointerEvent) => {
+			if (event.buttons & 1)
+				this.group.host.send('activate-window', [this.state.windowId]);
+			this.addCssClass('hover_menu_item');
+			this.paintHover(true);
+			return true;
+		});
+		this.connect('leave-notify-event', () => {
+			this.removeCssClass('hover_menu_item');
+			this.paintHover(false);
+			return true;
+		});
+		close.connect('clicked', () => this.group.host.send('close-window', [this.state.windowId]));
+		this.update(state);
+	}
+
+	// DEFAULT_THEME: grid padding 4px, preview margin 2px 0, and
+	// .hover_menu_item alpha (@menu_item_color_hover, 0.2)
+	private paintHover(hover: boolean): void {
+		this.element.style.backgroundColor = hover && this.group.dock.defaultTheme() ? 'color-mix(in srgb, currentColor 20%, transparent)' : '';
+	}
+
+	update(state: DockMenuItemState): void {
+		this.state = state;
+		this.icon.setProperty('src', state.iconUrl);
+		if (state.labelStyle === 'bold') this.label.setMarkup('<b>' + escapeMarkup(state.label) + '</b>');
+		else if (state.labelStyle === 'italic') this.label.setMarkup('<i>' + escapeMarkup(state.label) + '</i>');
+		else {
+			this.label.setProperty('use-markup', false);
+			this.label.setText(state.label);
+		}
+		if (state.activeMenuItem) this.addCssClass('active_menu_item');
+		else this.removeCssClass('active_menu_item');
+		this.preview.setVisible(this.group.dock.state.settings.showPreviews);
+		const theme = this.group.dock.defaultTheme();
+		this.grid.element.style.margin = theme ? '0px' : '';
+		this.grid.element.style.padding = theme ? '4px' : '';
+		this.preview.element.style.margin = theme ? '2px 0px' : '';
+	}
+}
+
+// GroupMenu: a GTK_WINDOW_POPUP with the item box
+class DockGroupMenuView {
+	readonly window: GtkWindow;
+	readonly box: GtkBox;
+	mVisible = false;
+	mMouseHover = false;
+	private readonly mPopupIdle = new Idle();
+	private readonly items = new Map<string, DockMenuItemView>();
+	private unmount: (() => void) | null = null;
+	// gtk_window_get_position and get_size keep the last values while hidden
+	rect: Rect = { x: 0, y: 0, width: 1, height: 1 };
+
+	constructor(private readonly group: DockGroupView) {
+		this.window = new GtkWindow({ type: 'popup', decorated: false, visible: false, 'default-width': 1, 'default-height': 1 });
+		this.window.addCssClass('xfce-docklike-window');
+		this.box = new GtkBox({ visible: true, orientation: 'vertical', spacing: 0 });
+		this.box.addCssClass('menu');
+		// the theme's menu node paints @menu_bgcolor, the GtkMenu background
+		this.box.element.classList.add('g-menu');
+		this.window.add(this.box);
+
+		this.mPopupIdle.setup(() => {
+			this.popup();
+			return false;
+		});
+
+		this.window.connect('enter-notify-event', () => {
+			this.mMouseHover = true;
+			// updatePreview draws nothing without ENABLE_X11
+			return true;
+		});
+		// pointerleave does not fire for moves into children, the
+		// GDK_NOTIFY_INFERIOR case the C returns early for
+		this.window.connect('leave-notify-event', () => {
+			this.group.setMouseLeaveTimeout();
+			this.mMouseHover = false;
+			return true;
+		});
+		this.window.element.addEventListener('wheel', event => {
+			event.preventDefault();
+			this.group.scroll(event);
+		}, { passive: false });
+	}
+
+	// add () and remove (): the box children follow the worker's list; a
+	// shown window is repositioned, and hidden below the threshold
+	update(state: DockGroupState): void {
+		const before = [...this.items.keys()].join('\n');
+		const live = new Set(state.items.map(item => item.windowId));
+		for (const [id, view] of this.items) if (!live.has(id)) {
+			view.destroy();
+			this.items.delete(id);
+		}
+		for (const item of state.items) {
+			let view = this.items.get(item.windowId);
+			if (view) view.update(item);
+			else {
+				view = new DockMenuItemView(this.group, item);
+				this.items.set(item.windowId, view);
+				this.box.packStart(view, false, true);
+			}
+		}
+		state.items.forEach((item, i) => this.box.reorderChild(this.items.get(item.windowId)!, i));
+		const theme = this.group.dock.defaultTheme();
+		Object.assign(this.box.element.style, theme ? { margin: '0px', padding: '0px', border: '0px' } : { margin: '', padding: '', border: '' });
+		const changed = before !== state.items.map(item => item.windowId).join('\n');
+		if (changed && state.windowsCount < menuThreshold(this.group.dock.state.settings.noWindowsListIfSingle))
+			this.window.hide();
+		if (changed && this.mVisible)
+			this.mPopupIdle.start();
+	}
+
+	popup(): void {
+		const state = this.group.state;
+		if (state.windowsCount < menuThreshold(this.group.dock.state.settings.noWindowsListIfSingle)) return;
+		this.mVisible = true;
+
+		this.updateOrientation();
+
+		if (!this.unmount) this.unmount = this.group.host.mountPopup('docklike-menu-' + this.group.dock.uniqueId + '-' + state.key, this.window.element);
+		const element = this.window.element;
+		element.style.position = 'fixed';
+		element.style.visibility = 'hidden';
+		this.window.show();
+		const size = element.getBoundingClientRect();
+		const button = this.group.button.element.getBoundingClientRect();
+		const monitor = this.group.host.monitor() ?? { x: 0, y: 0, width: innerWidth, height: innerHeight };
+		const dock = this.group.dock.element.getBoundingClientRect();
+		const requisition = { width: Math.round(size.width), height: Math.round(size.height) };
+		const attach = { x: Math.round(button.left), y: Math.round(button.top), width: Math.round(button.width), height: Math.round(button.height) };
+		const arrow = arrowType(this.group.dock.state.screenPosition, { x: dock.left, y: dock.top }, monitor);
+		const { x: wx, y: wy } = positionWidget(attach, requisition, arrow, monitor);
+		const { x, y } = updatePosition(wx, wy, requisition, attach, this.group.dock.state.mode, monitor);
+		element.style.left = x + 'px';
+		element.style.top = y + 'px';
+		element.style.visibility = '';
+		this.rect = { x, y, ...requisition };
+	}
+
+	updateOrientation(): void {
+		this.box.setProperty('orientation', menuOrientation(this.group.dock.state.settings.showPreviews, this.group.dock.state.mode));
+	}
+
+	hide(): void {
+		this.mVisible = false;
+		this.window.hide();
+	}
+
+	getPointerDistance(): number {
+		const pointer = this.group.dock.pointer;
+		return pointerDistance(this.rect, pointer.x, pointer.y);
+	}
+
+	destroy(): void {
+		this.mPopupIdle.stop();
+		this.unmount?.();
+		this.unmount = null;
+		this.window.destroy();
+	}
+}
+
+// Group's GtkButton
+class DockGroupView {
+	readonly button: GtkButton;
+	private readonly image: GtkImage;
+	private readonly label: GtkLabel;
+	private readonly canvas: HTMLCanvasElement;
+	private readonly resizeObserver: ResizeObserver;
+	readonly menu: DockGroupMenuView;
+	private readonly mLeaveTimeout = new Timeout();
+	private readonly mMenuShowTimeout = new Timeout();
+	private mTolerablePointerDistance = 0;
+	private mContextMenu: GtkMenu | null = null;
+	mWindowMenuShown = false;
+	state: DockGroupState;
+
+	constructor(readonly dock: DocklikeView, state: DockGroupState) {
+		this.state = state;
+		this.host = dock.host;
+		this.button = new GtkButton({ visible: state.visible, relief: 'none' });
+		this.image = new GtkImage({ visible: true, valign: 'center' });
+		this.label = new GtkLabel({ visible: true, label: '', 'use-markup': true, halign: 'start', valign: 'start' });
+		const overlay = new GtkBox({ visible: true, orientation: 'horizontal' });
+		overlay.element.style.position = 'relative';
+		overlay.packStart(this.image, true, true);
+		overlay.add(this.label);
+		Object.assign(this.label.element.style, { position: 'absolute', left: '0', top: '0', pointerEvents: 'none' });
+		this.button.add(overlay);
+		this.button.addCssClass('flat');
+		this.button.addCssClass('group');
+		this.label.addCssClass('window_count');
+		this.button.element.style.position = 'relative';
+		this.canvas = document.createElement('canvas');
+		Object.assign(this.canvas.style, { position: 'absolute', left: '0', top: '0', width: '100%', height: '100%', pointerEvents: 'none' });
+		this.button.element.append(this.canvas);
+		this.resizeObserver = new ResizeObserver(() => this.draw());
+		this.resizeObserver.observe(this.button.element);
+		this.menu = new DockGroupMenuView(this);
+
+		this.mLeaveTimeout.setup(40, () => {
+			const distance = this.menu.getPointerDistance();
+
+			if (distance >= this.mTolerablePointerDistance) {
+				this.onMouseLeave();
+				return false;
+			}
+
+			this.mTolerablePointerDistance -= 10;
+			return true;
+		});
+
+		this.mMenuShowTimeout.setup(90, () => {
+			this.onMouseEnter();
+			return false;
+		});
+
+		//--------------------------------------------------
+
+		this.button.connect('button-press-event', (_: unknown, event: PointerEvent) => {
+			const button = gdkButton(event.button);
+			if (button !== GDK_BUTTON_SECONDARY && event.ctrlKey)
+				this.dock.beginDrag(this, event);
+
+			if (event.ctrlKey) {
+				this.menu.hide();
+				return false;
+			}
+
+			event.preventDefault();
+			this.onButtonPress(button);
+			return true;
+		});
+
+		this.button.connect('button-release-event', (_: unknown, event: PointerEvent) => {
+			const button = gdkButton(event.button);
+			if (this.dock.dragging) return true;
+			if (button !== GDK_BUTTON_PRIMARY && button !== GDK_BUTTON_MIDDLE)
+				return false;
+			this.host.send('release', [this.state.key, button, event.shiftKey]);
+			return true;
+		});
+		// the button-press handler stops GTK's own menu for a group
+		this.button.element.addEventListener('contextmenu', event => { event.preventDefault(); event.stopPropagation(); });
+		// GtkButton "clicked" never runs: the press handler returns TRUE
+		this.button.element.addEventListener('click', event => event.stopPropagation());
+
+		this.button.element.addEventListener('wheel', event => {
+			event.preventDefault();
+			this.scroll(event);
+		}, { passive: false });
+
+		// drag-motion of a foreign drag (a file from a file manager)
+		this.button.element.addEventListener('dragover', event => {
+			if (this.dock.dragging) return;
+			this.host.send('foreign-drag', [this.state.key]);
+			if (this.state.windowsCount && !this.menu.mVisible)
+				this.onMouseEnter();
+		});
+
+		this.button.connect('enter-notify-event', () => {
+			this.button.addCssClass('hover_group');
+			this.mLeaveTimeout.stop();
+			this.mMenuShowTimeout.start();
+			// the preview timeouts draw nothing without ENABLE_X11
+			return false;
+		});
+
+		this.button.connect('leave-notify-event', () => {
+			this.button.removeCssClass('hover_group');
+			this.mMenuShowTimeout.stop();
+
+			if (this.state.pinned && !this.state.windowsCount)
+				this.onMouseLeave();
+			else
+				this.setMouseLeaveTimeout();
+			return false;
+		});
+
+		this.update(state);
+	}
+
+	readonly host: DocklikeHost;
+
+	scroll(event: WheelEvent): void {
+		const direction = event.deltaY < 0 ? 'up' : event.deltaY > 0 ? 'down' : 'smooth';
+		this.host.send('scroll', [this.state.key, direction]);
+	}
+
+	update(state: DockGroupState): void {
+		this.state = state;
+		this.button.setVisible(state.visible);
+		this.button.setProperty('tooltip-text', state.tooltip ?? '');
+		this.image.setProperty('src', state.iconUrl);
+		if (this.dock.state.iconSize) this.image.setProperty('pixel-size', this.dock.state.iconSize);
+		if (state.countMarkup) this.label.setMarkup(state.countMarkup);
+		else this.label.setText('');
+		for (const [name, on] of [['open_group', state.openGroup], ['active_group', state.active]] as const) {
+			if (on) this.button.addCssClass(name);
+			else this.button.removeCssClass(name);
+		}
+		this.menu.update(state);
+		this.draw();
+	}
+
+	// g_signal_connect_after (mButton, "draw"): the indicator over the button
+	draw(): void {
+		const rect = this.button.element.getBoundingClientRect();
+		const width = Math.round(rect.width), height = Math.round(rect.height);
+		const scale = window.devicePixelRatio || 1;
+		this.canvas.width = Math.max(1, Math.round(width * scale));
+		this.canvas.height = Math.max(1, Math.round(height * scale));
+		const ctx = this.canvas.getContext('2d');
+		if (!ctx || !width || !height) return;
+		ctx.setTransform(scale, 0, 0, scale, 0, 0);
+		ctx.clearRect(0, 0, width, height);
+		const settings = this.dock.state.settings;
+		paintIndicator(ctx, groupIndicator({
+			width, height, active: this.state.active, windowsCount: this.state.windowsCount,
+			indicatorStyle: settings.indicatorStyle, inactiveIndicatorStyle: settings.inactiveIndicatorStyle,
+			indicatorOrientation: settings.indicatorOrientation,
+			colorFromTheme: settings.indicatorColorFromTheme ? this.dock.themeColor() : null,
+			indicatorColor: settings.indicatorColor, inactiveColor: settings.inactiveColor,
+			mode: this.dock.state.mode, screenPosition: this.dock.state.screenPosition,
+		}));
+	}
+
+	onMouseEnter(): void {
+		for (const group of this.dock.groups.values())
+			if (group !== this)
+				group.onMouseLeave();
+
+		if (this.mContextMenu === null)
+			this.menu.popup();
+	}
+
+	onMouseLeave(): void {
+		if (!this.menu.mMouseHover && !this.mWindowMenuShown)
+			this.menu.hide();
+	}
+
+	setMouseLeaveTimeout(): void {
+		this.mTolerablePointerDistance = 200;
+		this.mLeaveTimeout.start();
+	}
+
+	// buildContextMenu, popped up by onButtonPress
+	private onButtonPress(button: number): void {
+		if (button !== GDK_BUTTON_SECONDARY || !this.state.hasContextMenu) return;
+		const menu = new GtkMenu({});
+		const key = this.state.key;
+		for (const entry of this.state.contextMenu) {
+			if (entry.kind === 'separator') {
+				menu.append(new GtkSeparator({ visible: true }));
+				continue;
+			}
+			if (entry.kind === 'check') {
+				const item = new GtkCheckMenuItem({ visible: true, label: entry.label, active: entry.active });
+				item.connect('toggled', () => this.host.send(entry.action, [key]));
+				menu.append(item);
+				continue;
+			}
+			const item = new GtkMenuItem({ visible: true, label: entry.label });
+			item.connect('activate', () => {
+				if (entry.action === 'select-launcher') this.dock.selectLauncher(key);
+				else this.host.send(entry.action, entry.value === undefined ? [key] : [key, entry.value]);
+			});
+			menu.append(item);
+		}
+		this.mContextMenu = menu;
+		this.host.menuShown(true);
+		menu.connect('deactivate', () => {
+			this.mContextMenu = null;
+			this.host.menuShown(false);
+			queueMicrotask(() => menu.destroy());
+		});
+		menu.popupAtWidget(this.button, 'south-west', 'north-west');
+		this.menu.hide();
+	}
+
+	// xfw_window_action_menu_new on Broadway: only the minimize, maximize
+	// and close capabilities exist (window_capabilities_from_state), so Move,
+	// Resize, Always on Top and the workspace radio items are insensitive and
+	// the workspace move items are hidden (one dummy workspace)
+	windowMenu(item: DockMenuItemState, event: PointerEvent): void {
+		const menu = new GtkMenu({});
+		const send = (action: string) => () => this.host.send('window-action', [item.windowId, action]);
+		const minimize = new GtkMenuItem({ visible: true, label: item.minimized ? 'Unminimize' : 'Minimize' });
+		minimize.connect('activate', send('minimize'));
+		menu.append(minimize);
+		const maximize = new GtkMenuItem({ visible: true, label: item.maximized ? 'Unmaximize' : 'Maximize', sensitive: item.maximized || !item.minimized });
+		maximize.connect('activate', send('maximize'));
+		menu.append(maximize);
+		menu.append(new GtkMenuItem({ visible: true, label: 'Move', sensitive: false }));
+		menu.append(new GtkMenuItem({ visible: true, label: 'Resize', sensitive: false }));
+		menu.append(new GtkSeparator({ visible: true }));
+		menu.append(new GtkCheckMenuItem({ visible: true, label: 'Always on Top', active: false, sensitive: false }));
+		const pin = new GtkRadioMenuItem({ visible: true, label: 'Always on Visible Workspace', sensitive: false });
+		menu.append(pin);
+		const unpin = new GtkRadioMenuItem({ visible: true, label: 'Only on This Workspace', group: pin, sensitive: false });
+		menu.append(unpin);
+		(item.pinned ? pin : unpin).setActive(true);
+		menu.append(new GtkSeparator({ visible: true }));
+		const close = new GtkMenuItem({ visible: true, label: 'Close' });
+		close.connect('activate', send('close'));
+		menu.append(close);
+		this.host.menuShown(true);
+		menu.connect('deactivate', () => {
+			this.host.menuShown(false);
+			this.mWindowMenuShown = false;
+			this.setMouseLeaveTimeout();
+			queueMicrotask(() => menu.destroy());
+		});
+		menu.popupAtPointer(event);
+		this.mWindowMenuShown = true;
+	}
+
+	// ~Group
+	destroy(): void {
+		this.mLeaveTimeout.stop();
+		this.mMenuShowTimeout.stop();
+		this.mContextMenu?.popdown();
+		this.resizeObserver.disconnect();
+		this.menu.destroy();
+		this.button.destroy();
+	}
+}
+
+// Dock::mBox ("docklike-plugin")
+export class DocklikeView extends GtkBox {
+	state: DockState;
+	readonly groups = new Map<number, DockGroupView>();
+	readonly pointer = { x: 0, y: 0 };
+	dragging: { source: DockGroupView; target: DockGroupView | null; icon: HTMLElement; unmount: (() => void) | null } | null = null;
+	private settingsDialog: DocklikeSettingsDialog | null = null;
+	private chooser: GtkFileChooserDialog | null = null;
+	private readonly trackPointer = (event: PointerEvent) => {
+		this.pointer.x = event.clientX;
+		this.pointer.y = event.clientY;
+	};
+
+	constructor(readonly uniqueId: number, state: DockState, readonly host: DocklikeHost) {
+		super({ visible: true, orientation: state.orientation, spacing: state.spacing, name: 'docklike-plugin' });
+		this.state = state;
+		document.addEventListener('pointermove', this.trackPointer, true);
+		this.update(state);
+	}
+
+	// DEFAULT_THEME applies when there is no readable gtk.css
+	defaultTheme(): boolean {
+		return this.state.themeFile === null;
+	}
+
+	// the GtkMenu's normal "color" of indicatorColorFromTheme; vgtk menus
+	// take the panel's theme scope, so the panel text color stands for it
+	themeColor() {
+		return rgbaParse(getComputedStyle(this.element).color.replace(/\s+/g, '')) ?? { red: 0, green: 0, blue: 0, alpha: 1 };
+	}
+
+	update(state: DockState): void {
+		this.state = state;
+		this.setProperty('orientation', state.orientation);
+		this.setProperty('spacing', state.spacing);
+		this.setSizeRequest(state.sizeRequest[0], state.sizeRequest[1]);
+		const live = new Set(state.groups.map(group => group.key));
+		for (const [key, view] of this.groups) if (!live.has(key)) {
+			view.destroy();
+			this.groups.delete(key);
+		}
+		state.groups.forEach((group, i) => {
+			let view = this.groups.get(group.key);
+			if (view) view.update(group);
+			else {
+				view = new DockGroupView(this, group);
+				this.groups.set(group.key, view);
+				this.packStart(view.button, false, false);
+			}
+			this.reorderChild(view.button, i);
+		});
+		this.settingsDialog?.updateSettings(state.settings);
+	}
+
+	// gtk_drag_begin_with_coordinates of a Ctrl+press: the drag follows the
+	// pointer until release, and Ctrl held over a button cancels it
+	beginDrag(source: DockGroupView, event: PointerEvent): void {
+		this.endDrag();
+		// onDragBegin: the group icon at GTK_ICON_SIZE_DND (32)
+		const icon = document.createElement('img');
+		icon.src = source.state.iconUrl;
+		Object.assign(icon.style, { position: 'fixed', width: '32px', height: '32px', pointerEvents: 'none', left: event.clientX + 'px', top: event.clientY + 'px' });
+		this.dragging = { source, target: null, icon, unmount: this.host.mountPopup('docklike-drag-' + this.uniqueId, icon) };
+		const move = (e: PointerEvent) => {
+			const drag = this.dragging;
+			if (!drag) return;
+			drag.icon.style.left = e.clientX + 'px';
+			drag.icon.style.top = e.clientY + 'px';
+			const target = this.groupAt(e.clientX, e.clientY);
+			if (target !== drag.target) {
+				// gtk_drag_highlight / gtk_drag_unhighlight
+				drag.target?.button.element.classList.remove('drop-active');
+				target?.button.element.classList.add('drop-active');
+				drag.target = target;
+			}
+			if (target && e.ctrlKey) {
+				cleanup();
+				this.endDrag();
+			}
+		};
+		const up = (e: PointerEvent) => {
+			const drag = this.dragging;
+			cleanup();
+			const target = this.groupAt(e.clientX, e.clientY);
+			if (drag && target) this.host.send('move', [drag.source.state.key, target.state.key]);
+			// the release ends the drag, not a click on the button
+			setTimeout(() => this.endDrag(), 0);
+		};
+		const cleanup = () => {
+			document.removeEventListener('pointermove', move, true);
+			document.removeEventListener('pointerup', up, true);
+		};
+		document.addEventListener('pointermove', move, true);
+		document.addEventListener('pointerup', up, true);
+	}
+
+	private groupAt(x: number, y: number): DockGroupView | null {
+		const element = document.elementFromPoint(x, y);
+		for (const view of this.groups.values())
+			if (view.state.visible && element && view.button.element.contains(element)) return view;
+		return null;
+	}
+
+	private endDrag(): void {
+		const drag = this.dragging;
+		if (!drag) return;
+		this.dragging = null;
+		drag.target?.button.element.classList.remove('drop-active');
+		drag.unmount?.();
+		drag.icon.remove();
+	}
+
+	// AppInfos::selectLauncher's GtkFileChooserDialog: *.desktop files only,
+	// starting in /usr/share/applications or the first XDG directory
+	selectLauncher(key: number): void {
+		this.chooser?.destroy();
+		const dialog = new GtkFileChooserDialog({ title: 'Select Launcher', action: 'open', visible: true });
+		this.chooser = dialog;
+		dialog.connect('destroy', () => { if (this.chooser === dialog) this.chooser = null; });
+		dialog.connect('folder-requested', (_: unknown, path: string, generation: number) => this.host.requestFolder(path, generation));
+		dialog.connect('response', (_: unknown, response: number) => {
+			const filename = dialog.getFilename();
+			if (response === -3 && filename) this.host.send('select-launcher', [key, filename]);
+			dialog.destroy();
+		});
+		this.host.presentDialog(dialog);
+		dialog.requestFolder(this.state.launcherFolder);
+	}
+
+	// the chooser's listing, filtered by gtk_file_filter_add_pattern "*.desktop"
+	setFileList(path: string, entries: readonly GuestFileEntry[], generation: number): void {
+		this.chooser?.setDirectory(path, entries.filter(entry => entry.directory || entry.name.endsWith('.desktop')), generation);
+	}
+
+	// SettingsDialog::popup ("configure-plugin", remote event "settings")
+	configure(): void {
+		if (this.settingsDialog) {
+			this.settingsDialog.present();
+			return;
+		}
+		const dialog = new DocklikeSettingsDialog(this.state.settings,
+			(name: DockSettingName, value) => this.host.send('setting', [name, value]),
+			() => this.host.send('help', []),
+			child => this.host.presentDialog(child));
+		this.settingsDialog = dialog;
+		dialog.connect('destroy', () => { if (this.settingsDialog === dialog) this.settingsDialog = null; });
+		this.host.presentDialog(dialog);
+	}
+
+	// Plugin::aboutDialog: gtk_show_about_dialog's fields in a GtkDialog,
+	// since vgtk has no GtkAboutDialog
+	about(): void {
+		const dialog = new GtkDialog({ title: 'About xfce4-docklike-plugin', visible: true, 'icon-name': 'preferences-system' });
+		const content = dialog.getContentArea();
+		content.setProperty('spacing', 6);
+		content.element.style.padding = '12px';
+		content.packStart(new GtkImage({ visible: true, 'icon-name': 'preferences-system', 'pixel-size': 64 }), false, false);
+		for (const markup of ['<b>xfce4-docklike-plugin 0.5.1</b>', 'Copyright © 2003-2026 The Xfce development team',
+			'Nicolas Szabo &lt;nszabo@vivaldi.net&gt;\nDavid Keogh &lt;davidtkeogh@gmail.com&gt;',
+			'GNU General Public License, version 3 or later'])
+			content.packStart(new GtkLabel({ visible: true, label: markup, 'use-markup': true, wrap: true }), false, false);
+		dialog.addButton('Close', -7);
+		dialog.connect('response', () => dialog.destroy());
+		this.host.presentDialog(dialog);
+	}
+
+	override destroy(): void {
+		document.removeEventListener('pointermove', this.trackPointer, true);
+		this.endDrag();
+		this.settingsDialog?.destroy();
+		this.chooser?.destroy();
+		for (const view of this.groups.values()) view.destroy();
+		this.groups.clear();
+		super.destroy();
+	}
+}
