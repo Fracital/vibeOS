@@ -1,11 +1,21 @@
 // xfdesktop src/xfdesktop-application.c, 37729c47.
 // SPDX-License-Identifier: GPL-2.0-or-later
-// GApplication actions and remote invocation on the guest session bus.
-// Version/help stdout and remote process exit lifecycle still require the
-// per-invocation CLI transport; unsupported command lines return failure.
+// The org.gtk.Actions, org.gtk.Application and org.freedesktop.Application
+// export GApplication makes for the primary instance, on the guest session
+// bus. Actions and command lines reach XfdesktopApplication
+// (xfdesktop-application.ts) through the program's launch. Version/help
+// stdout of the remote invocation is the CLI transport's.
 import type { Bus, BusHandler, Unsubscribe, Variant } from '../../vgtk/platform/index.ts';
-import type { XfdesktopWorker } from './xfdesktop.worker.ts';
 import { handleOption, parseRemoteOptions } from './options.ts';
+
+/**
+ * The running application as the export reaches it: a command line from
+ * another invocation, answered with its exit status (a void result is 0).
+ * XfdesktopProgram.launch runs xfdesktop_application_command_line.
+ */
+export interface XfdesktopCommandLineTarget {
+	launch(argv: readonly string[]): Promise<number | void> | number | void;
+}
 
 export const APPLICATION_ID = 'org.xfce.xfdesktop';
 export const APPLICATION_PATH = '/org/xfce/xfdesktop';
@@ -21,7 +31,7 @@ function variantValue(value: unknown): unknown {
 	return value;
 }
 
-export async function registerApplication(bus: Bus, app: XfdesktopWorker): Promise<() => Promise<void>> {
+export async function registerApplication(bus: Bus, app: XfdesktopCommandLineTarget): Promise<() => Promise<void>> {
 	const registrations: Unsubscribe[] = [];
 	let owns = false;
 	const activate = async (name: string, parameters: unknown[]): Promise<void> => {
@@ -49,7 +59,9 @@ export async function registerApplication(bus: Bus, app: XfdesktopWorker): Promi
 				if (!actionArgs.has(String(name))) throw Error('Unknown xfdesktop action: ' + name);
 				return [actionDescription(String(name))];
 			},
-			DescribeAll: () => [Object.fromEntries(actions.map(([name]) => [name, actionDescription(name)]))],
+			// The wire writer encodes a{..} from [key, value] pairs; a plain
+			// object made every remote CLI fail before it sent CommandLine.
+			DescribeAll: () => [actions.map(([name]) => [name, actionDescription(name)])],
 			Activate: async ([name, parameters]) => { await activate(String(name), Array.isArray(parameters) ? parameters : []); return []; },
 			SetState: () => { throw Error('xfdesktop actions have no state'); },
 		}, {
@@ -68,10 +80,11 @@ export async function registerApplication(bus: Bus, app: XfdesktopWorker): Promi
 					const bytes = arg instanceof Uint8Array ? arg : Array.isArray(arg) ? Uint8Array.from(arg) : new Uint8Array();
 					return new TextDecoder().decode(bytes).replace(/\0$/, '');
 				});
+				// xfdesktop_application_command_line answers with its status.
 				try {
 					if (!handleOption(parseRemoteOptions(argv))) return [1];
-					await app.launch(argv);
-					return [0];
+					const status = await app.launch(argv);
+					return [typeof status === 'number' ? status : 0];
 				}
 				catch { return [1]; }
 			},

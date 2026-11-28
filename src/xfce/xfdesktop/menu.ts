@@ -182,7 +182,9 @@ export async function buildMenuCache(
 	];
 	if (options.canCycle) root.push(item('Next Background', 'next', icons.next));
 	root.push(separator(), item('Desktop Settings...', 'settings', icons.settings));
-	menuPopulate(root, appItems, options.showApps, icons.applications);
+	// root is the file icon manager's menu alone: do_menu_popup and
+	// desktopRootMenu run menu_populate on a copy, as upstream adds the
+	// Applications submenu to the manager's menu at popup time.
 	const settings = options.windowList ?? windowListSettings((_, fallback) => fallback);
 	const windows = windowlistPopulate(null, buildWindowListMenu(services.windows, settings, windowStateProvider(services), workspaceGroupProvider(services), { add: icons['workspace-add'], remove: icons['workspace-remove'] }), settings.show) ?? [];
 	await prepareWindowListIcons(windows, scale);
@@ -221,12 +223,18 @@ export function fileContextMenu(
 	return result;
 }
 
-export function desktopRootMenu(cache: MenuCache, style: number, canCycle: boolean): MenuItem[] {
-	if (style === 0) return cache.applications;
+/** The icon view manager's own root menu for a style, without menu_populate. */
+export function managerRootMenu(cache: MenuCache, style: number, canCycle: boolean): MenuItem[] | null {
+	if (style === 0) return null;
 	if (style === 2) return cache.root.filter(entry => entry.action !== 'next' || canCycle);
 	const result = [item('Run Program...', 'run'), separator(), item('Arrange Desktop Icons', 'arrange', cache.icons.arrange)];
 	if (canCycle) result.push(item('Next Background', 'next', cache.icons.next));
 	result.push(separator(), item('Desktop Settings...', 'settings', cache.icons.settings));
-	menuPopulate(result, cache.applications, cache.showApplications ?? cache.applications.length > 0, cache.icons.applications);
 	return result;
+}
+
+/** popup_root_menu's result: the manager's menu, then menu_populate. */
+export function desktopRootMenu(cache: MenuCache, style: number, canCycle: boolean): MenuItem[] {
+	const menu = managerRootMenu(cache, style, canCycle);
+	return menuPopulate(menu, cache.applications, cache.showApplications ?? cache.applications.length > 0, cache.icons.applications) ?? [];
 }

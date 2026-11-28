@@ -4,12 +4,16 @@
 // DOM/CSS replaces upstream custom Cairo icon drawing; vgtk supplies image,
 // label, menu and dialog widgets. All file I/O remains in the shell worker.
 import {
-	GtkImage, GtkLabel, GtkMenu, GtkMenuItem, GtkImageMenuItem, GtkSeparator,
-	GtkDialog, GtkEntry, GtkBox, type ViewContext, type ViewProgram, type ProgramMessage, type CloneValue,
+	GtkImage, GtkLabel, GtkMenu, GtkMenuItem, GtkImageMenuItem, GtkSeparator, GtkCheckButton,
+	GtkDialog, GtkBox, type ViewContext, type ViewProgram, type ProgramMessage, type CloneValue,
 } from '../../vgtk/index.ts';
 import type { ActionIntent, DesktopBackdrop, DesktopFrame, MenuCache, MenuItem } from './messages.ts';
 import { XfdesktopMonitorView } from './xfdesktop-icon-view.view.ts';
-import { checkFilename } from './filename-input.ts';
+import { promptName as promptEditableFileName } from './file-utils.view.ts';
+import { XfceDesktopWindowView } from './xfce-desktop.view.ts';
+import type { DesktopPlaceMessage, DesktopWindowMessage } from './xfce-desktop.ts';
+import type { DesktopDialogRequest, DesktopMenuPopup } from './xfdesktop-application.ts';
+import { ARRANGE_ICONS_DIALOG } from './xfdesktop-icon-view-manager.ts';
 
 function clone<T>(value: T): CloneValue {
 	return value as unknown as CloneValue;
@@ -48,11 +52,16 @@ export class XfdesktopView implements ViewProgram {
 	private readonly root = document.createElement('div');
 	private readonly style: HTMLStyleElement;
 	private readonly monitors = new Map<string, XfdesktopMonitorView>();
+	private readonly windows = new Map<string, XfceDesktopWindowView>();
 	private readonly mounts = new Map<string, () => void>();
 	private readonly themeObserver: MutationObserver;
 	private dialogUnmount?: () => void;
 	private menu?: GtkMenu;
+	private menuSerial?: number;
+	private menuDeactivated?: () => void;
 	private dialog?: GtkDialog;
+	private readonly dialogs = new Set<number>();
+	private themeKey?: string;
 	menus?: MenuCache;
 
 	constructor(private readonly context: ViewContext) {
@@ -69,10 +78,20 @@ export class XfdesktopView implements ViewProgram {
 		this.context.send(type, clone(value));
 	}
 
-	// xfdesktop_application_theme_changed: only install fallback styling if
-	// the current named GTK provider has no XfdesktopIconView rules.
+	// xfdesktop-application.c xfdesktop_application_theme_changed: only
+	// install the fallback styling (installStyles' theme-fallback rules, the
+	// fallback_CSS) if the named GTK provider has no XfdesktopIconView rules.
+	// The theme change is also each desktop window's style_updated.
 	private updateTheme(): void {
 		const provider = document.querySelector<HTMLStyleElement>('style[data-vgtk-theme]');
+		// Other head changes are not a theme change; style_updated would
+		// repaint every backdrop.
+		const themeKey = provider ? (provider.dataset.vgtkTheme ?? '') + ':' + (provider.textContent?.length ?? 0) : '';
+		if (themeKey !== this.themeKey) {
+			const first = this.themeKey === undefined;
+			this.themeKey = themeKey;
+			if (!first) for (const window of this.windows.values()) window.styleUpdated();
+		}
 		const fallback = !provider?.textContent?.includes('.g-XfdesktopIconView');
 		const roots = [this.root, ...[...this.monitors.values()].map(view => view.element.parentElement).filter((root): root is HTMLElement => !!root)];
 		for (const root of roots) root.classList.toggle('theme-fallback', fallback);
@@ -107,9 +126,20 @@ export class XfdesktopView implements ViewProgram {
 				surface.append(monitor.element);
 				this.mounts.set(id, this.context.display.mountDesktop(this.context.id + ':' + id, surface, id));
 			} else this.root.append(monitor.element);
+			// The XfceDesktop toplevel's events and placement, on the same element.
+			this.windows.set(id, new XfceDesktopWindowView(monitor.element, id, (type, payload) => this.send(type, payload)));
 			this.updateTheme();
 		}
 		return monitor;
+	}
+
+	private removeMonitor(id: string): void {
+		this.windows.get(id)?.dispose();
+		this.windows.delete(id);
+		this.monitors.get(id)?.dispose();
+		this.mounts.get(id)?.();
+		this.mounts.delete(id);
+		this.monitors.delete(id);
 	}
 
 	receive(message: ProgramMessage): void {
@@ -126,14 +156,30 @@ export class XfdesktopView implements ViewProgram {
 				monitor.setBackdrop(payload);
 				break;
 			}
-			case 'desktop-remove': {
-				const id = String(message.payload);
-				this.monitors.get(id)?.dispose();
-				this.mounts.get(id)?.();
-				this.mounts.delete(id);
-				this.monitors.delete(id);
+			case 'desktop-remove': this.removeMonitor(String(message.payload)); break;
+			case 'desktop-window': {
+				const window = message.payload as unknown as DesktopWindowMessage;
+				this.getMonitor(window.id);
+				this.windows.get(window.id)?.configure(window);
 				break;
 			}
+			case 'desktop-place': {
+				const place = message.payload as unknown as DesktopPlaceMessage;
+				this.getMonitor(place.id);
+				this.windows.get(place.id)?.place(place);
+				break;
+			}
+			case 'desktop-backdrop-clear': this.windows.get(String(message.payload))?.drawWithoutMedia(); break;
+			// gtk_widget_reset_style: CSS applies to the children directly.
+			case 'desktop-reset-style': break;
+			case 'desktop-menu-popup': this.popupDesktopMenu(message.payload as unknown as DesktopMenuPopup); break;
+			case 'desktop-menu-deactivate':
+				// gtk_menu_shell_deactivate
+				if (this.menu && this.menuSerial === Number(message.payload)) this.menu.popdown();
+				break;
+			// xfce_desktop_menu_destroy_idled: the menu was destroyed when hidden.
+			case 'desktop-menu-destroy': break;
+			case 'desktop-dialog': this.runDialog(message.payload as unknown as DesktopDialogRequest); break;
 			case 'desktop-file-cursor': {
 				const { monitorId, busy } = message.payload as unknown as { monitorId: string; busy: boolean };
 				this.monitors.get(monitorId)?.element.classList.toggle('file-operation-busy', busy);
@@ -159,8 +205,17 @@ export class XfdesktopView implements ViewProgram {
 		}
 	}
 
-	popup(items: MenuItem[], pointer: { clientX: number; clientY: number }, activate: (action: string) => void): void {
-		this.menu?.destroy();
+	popup(items: MenuItem[], pointer: { clientX: number; clientY: number }, activate: (action: string) => void, deactivated?: () => void): void {
+		// A new menu replaces the shown one; its owner hears the deactivate.
+		const previous = this.menu;
+		const previousDeactivated = this.menuDeactivated;
+		this.menu = undefined;
+		this.menuSerial = undefined;
+		this.menuDeactivated = undefined;
+		if (previous) {
+			previous.destroy();
+			previousDeactivated?.();
+		}
 		const create = (entries: MenuItem[]): GtkMenu => {
 			const menu = new GtkMenu();
 			menu.element.classList.add('vgtk-theme');
@@ -186,15 +241,85 @@ export class XfdesktopView implements ViewProgram {
 		const menu = create(items);
 		menu.element.classList.add('vgtk-theme');
 		this.menu = menu;
+		this.menuDeactivated = deactivated;
 		menu.connect('deactivate', () => queueMicrotask(() => {
-			if (this.menu === menu) this.menu = undefined;
+			if (this.menu !== menu) return;
+			this.menu = undefined;
+			this.menuSerial = undefined;
+			this.menuDeactivated = undefined;
 			menu.destroy();
+			deactivated?.();
 		}));
 		menu.popupAtPointer(pointer);
 	}
 
+	// The view half of do_menu_popup: xfce_gtk_menu_popup_until_mapped at the
+	// event position, or the pointer when there was no button event.
+	private popupDesktopMenu(popup: DesktopMenuPopup): void {
+		const window = this.windows.get(popup.desktopId);
+		if (!window || !popup.items.length) {
+			this.send('desktop-menu-deactivated', popup.serial);
+			return;
+		}
+		this.popup(popup.items, window.popupPoint(popup.x, popup.y),
+			action => this.send('desktop-menu-activate', { serial: popup.serial, action, time: Math.trunc(performance.now()) }),
+			() => this.send('desktop-menu-deactivated', popup.serial));
+		this.menuSerial = popup.serial;
+	}
+
+	// xfdesktop-icon-view-manager.c xfdesktop_icon_view_manager_sort_icons,
+	// the dialog: gtk_dialog_new_with_buttons (Arrange Icons, Cancel, OK), a
+	// dialog-question image and a label with the "Do not ask me again"
+	// check, default response ACCEPT, the OK button focused.
+	private runDialog(request: DesktopDialogRequest): void {
+		if (request.kind !== 'arrange-icons' || this.dialogs.has(request.serial)) return;
+		this.dialogs.add(request.serial);
+		const spec = ARRANGE_ICONS_DIALOG;
+		// vgtk buttons show no mnemonic underline; the access key is dropped.
+		const mnemonic = (label: string) => label.replace(/_(.)/g, '$1');
+		const dialog = new GtkDialog({ title: spec.title, resizable: spec.resizable, 'icon-name': spec.windowIconName });
+		const buttons = new Map(spec.buttons.map(button => [button.response, dialog.addButton(mnemonic(button.label), button.response)]));
+
+		const hbox = new GtkBox({ orientation: 'horizontal', spacing: spec.spacing, visible: true });
+		dialog.getContentArea().add(hbox);
+
+		// GTK_ICON_SIZE_DIALOG is 48 pixels.
+		const image = new GtkImage({ src: request.icon, 'pixel-size': 48, valign: spec.imageValign, visible: true });
+		hbox.packStart(image, false, false, 0);
+
+		const vbox = new GtkBox({ orientation: 'vertical', spacing: spec.spacing, visible: true });
+		hbox.packStart(vbox, true, true, 0);
+
+		vbox.packStart(new GtkLabel({ label: spec.text, visible: true }), false, false, 0);
+
+		const checkbox = new GtkCheckButton({ label: mnemonic(spec.checkboxMnemonic), visible: true });
+		vbox.packStart(checkbox, false, false, 0);
+
+		dialog.setDefaultResponse(spec.defaultResponse);
+
+		dialog.connect('response', (_dialog, response: number) => {
+			if (!this.dialogs.has(request.serial)) return;
+			this.dialogs.delete(request.serial);
+			this.send('desktop-dialog-response', { serial: request.serial, response, doNotAskAgain: checkbox.getActive() });
+			if (this.dialog === dialog) {
+				this.dialog = undefined;
+				this.dialogUnmount?.();
+				this.dialogUnmount = undefined;
+			}
+			dialog.destroy();
+		});
+		this.mountDialog(dialog);
+		// remove focus outline on checkbox widget visible when sorting via
+		// command line and putting the cursor over the checkbox
+		buttons.get(spec.focusResponse)?.grabFocus();
+	}
+
 	private mountDialog(dialog: GtkDialog): void {
+		// The replaced dialog answers GTK_RESPONSE_DELETE_EVENT, so a worker
+		// waiting in gtk_dialog_run (Arrange Icons) is not left waiting.
+		this.dialog?.response(-4);
 		this.dialog?.destroy();
+		this.dialog = undefined;
 		this.dialogUnmount?.();
 		this.dialogUnmount = undefined;
 		this.dialog = dialog;
@@ -214,61 +339,19 @@ export class XfdesktopView implements ViewProgram {
 		dialog.present();
 	}
 
-	// show_editable_file_create_dialog: GTK box packing and response semantics.
+	// xfdesktop-file-utils.c show_editable_file_create_dialog, translated in
+	// file-utils.view.ts; this window hosts it.
 	promptName(title: string, prefill: string, onAccept: (value: string) => void, icon?: string): void {
-		const dialog = new GtkDialog({ title, modal: true, 'default-width': 300 });
-		const entry = new GtkEntry({ text: prefill, visible: true });
-		const hbox = new GtkBox({ orientation: 'horizontal', spacing: 6, visible: true, 'margin-start': 6, 'margin-end': 6, 'margin-top': 6, 'margin-bottom': 6 });
-		const image = new GtkImage({ visible: true, src: icon, 'pixel-size': 48, 'margin-start': 6, 'margin-end': 6, 'margin-top': 6, 'margin-bottom': 6 });
-		const vbox = new GtkBox({ orientation: 'vertical', spacing: 3, visible: true });
-		hbox.packStart(image, false, true, 0);
-		hbox.packStart(vbox, true, true, 0);
-		vbox.packStart(new GtkLabel({ label: 'Enter the name:', visible: true, xalign: 0 }), false, false, 0);
-		vbox.packStart(entry, false, false, 0);
-		dialog.add(hbox);
-		dialog.addButton('Cancel', -6);
-		const accept = dialog.addButton('Create', -3);
-		let warningTimer: ReturnType<typeof setTimeout> | undefined;
-		const cancelWarning = () => { clearTimeout(warningTimer); warningTimer = undefined; };
-		const update = () => {
-			cancelWarning();
-			const result = checkFilename(entry.getText());
-			entry.setIconFromIconName('secondary', result.icon);
-			entry.element.title = result.tooltip;
-			entry.element.classList.remove('warning');
-			entry.element.classList.toggle('error', !result.valid);
-			accept.setSensitive(result.valid);
-			if (result.whitespaceWarning) warningTimer = setTimeout(() => {
-				warningTimer = undefined;
-				entry.setIconFromIconName('secondary', 'dialog-warning');
-				entry.element.title = 'Filenames should not start or end with a space';
-				entry.element.classList.add('warning');
-			}, 1000);
-		};
-		entry.input.addEventListener('keydown', event => {
-			if (event.ctrlKey && event.key === 'z') {
-				event.preventDefault();
-				event.stopPropagation();
-				entry.setText(prefill);
-			}
-		});
-		dialog.connect('destroy', cancelWarning);
-		entry.connect('changed', update);
-		update();
-		dialog.setDefaultResponse(-3);
-		dialog.connect('response', (_dialog, response) => {
-			if (response === -3 && accept.getProperty('sensitive')) onAccept(entry.getText());
-			if (this.dialog === dialog) {
+		promptEditableFileName(title, prefill, onAccept, {
+			mountDialog: dialog => this.mountDialog(dialog),
+			releaseDialog: dialog => {
+				if (this.dialog !== dialog) return;
 				this.dialog = undefined;
 				this.dialogUnmount?.();
 				this.dialogUnmount = undefined;
-			}
-			dialog.destroy();
-		});
-		this.mountDialog(dialog);
-		entry.grabFocus();
-		const dot = prefill.lastIndexOf('.');
-		entry.input.setSelectionRange(0, dot > 0 ? dot : prefill.length);
+			},
+			showError: error => this.showError(error),
+		}, icon);
 	}
 
 	// libxfce4windowingui remove_workspace: remove only on GTK_RESPONSE_ACCEPT.
@@ -324,6 +407,8 @@ export class XfdesktopView implements ViewProgram {
 	dispose(): void {
 		this.menu?.destroy();
 		this.dialog?.destroy();
+		for (const window of this.windows.values()) window.dispose();
+		this.windows.clear();
 		for (const monitor of this.monitors.values()) monitor.dispose();
 		this.monitors.clear();
 		for (const unmount of this.mounts.values()) unmount();

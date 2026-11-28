@@ -1,14 +1,15 @@
 // xfdesktop src/xfdesktop-application.c, xfdesktop-file-icon-manager.c,
 // xfdesktop-icon-view-manager.c and xfce-desktop.c, 37729c47.
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Worker lifecycle adapter. GDK/Xfw/GIO objects are provided by vgtk services.
+// Worker program. main.ts runs XfdesktopApplication, which owns the
+// desktops, backdrops, actions, menus and quit; XfdesktopWorker below is the
+// existing icon code the icon view manager adapters
+// (icon-view-manager-factory.ts) drive until the translated managers land.
 // Deferred: legacy position migration, MIME application associations, ThunarX,
 // desktop-item editor output pipe, multi-monitor spanning crop.
 import type { CloneValue, ProgramMessage, WorkerContext, WorkerProgram } from '../../vgtk/shell.ts';
 import type { MonitorInfo } from '../../vgtk/display.ts';
 import type { DesktopEntry, PlatformServices, XfconfChannel } from '../../vgtk/platform/index.ts';
-import { BackdropRuntime } from './backdrop/runtime.ts';
-import { buildPropertyPrefix } from './backdrop/xfdesktop-backdrop-manager.ts';
 import { XfdesktopFileIconModel } from './file-icons/xfdesktop-file-icon-model.ts';
 import { XfdesktopFileIconModelFilter, type FileIcon } from './file-icons/xfdesktop-file-icon-model-filter.ts';
 import type { DesktopFileIcon } from './file-icons/xfdesktop-file-icon.ts';
@@ -19,28 +20,26 @@ import { buildGridParams, XfdesktopIconView, type ViewItem } from './icon-view.t
 import { newPositionConfig, PositionLevel, type Monitor, type PositionConfig } from './icon-positions.ts';
 import { IconPositionStore, tryMigrateIconPositions } from './icon-position-store.ts';
 import { buildTransferFileLists, ContentTypeHierarchy, createFileFromTemplate, createFolder, desktopItemEditorArguments, launchDesktopItemEditor, captureDesktopItemEditor, FileOperationError, fileIsExecutable, isDesktopFile, fileUri, localFilePath, newEmptyFileName, nextNewFileName, XfdesktopFileUtils } from './file-utils.ts';
-import { buildMenuCache, menuWidgetScale, DesktopMenu } from './menu.ts';
+import { buildMenuCache, managerRootMenu, menuWidgetScale, DesktopMenu } from './menu.ts';
 import { WindowListMenu, activateWindowListItem, workspaceGroupProvider, workspaceActionTarget, workspaceRemovalPrompt } from './windowlist.ts';
 import { windowStateProvider } from './window-state.ts';
-import { handleOption, parseRemoteOptions } from './options.ts';
 import type { Rgba } from './backdrop/types.ts';
-import type { ActionIntent, DesktopIcon, DesktopFrame, DropIntent, DesktopBackdrop, MenuCache } from './messages.ts';
+import type { ActionIntent, DesktopIcon, DesktopFrame, DropIntent, MenuCache, MenuItem } from './messages.ts';
+import type { LegacyIconBackend } from './icon-view-manager-factory.ts';
+import type { XfceDesktopEvent, XfceDesktopHandle } from './xfce-desktop-handle.ts';
+import type { XfceDesktop } from './xfce-desktop.ts';
+import { XfdesktopApplication, XfdesktopExit, XFDESKTOP_CHANNEL, type DesktopDialogResponse } from './xfdesktop-application.ts';
+import { main } from './main.ts';
 
 function message<T>(value: T): CloneValue {
 	return value as unknown as CloneValue;
 }
 
-function pathForMonitor(monitor: MonitorInfo): string {
-	// The browser's single Broadway output is the existing wasm settings key.
-	// Prefer the explicit connector metadata once the display adapter has it.
-	return (monitor as MonitorInfo & { connector?: string }).connector ?? (monitor.id === 'viewport' ? 'Broadway-0' : monitor.id);
-}
-
-function monitorForPosition(monitor: MonitorInfo): Monitor {
+function monitorForPosition(monitor: MonitorInfo, connector: string): Monitor {
 	const info = monitor as MonitorInfo & { identifier?: string; description?: string };
 	return {
-		id: info.identifier ?? pathForMonitor(monitor),
-		displayName: info.description ?? pathForMonitor(monitor),
+		id: info.identifier ?? connector,
+		displayName: info.description ?? connector,
 		geometry: { x: monitor.x, y: monitor.y, width: monitor.width, height: monitor.height },
 	};
 }
@@ -49,7 +48,7 @@ function isNotFound(error: unknown): boolean {
 	return error instanceof Error && ((error as Error & { code?: string }).code === 'ENOENT' || error.name === 'NotFoundError' || /ENOENT|no such file|not found/i.test(error.message));
 }
 
-async function userDirectory(services: PlatformServices, home: string, configHome: string, kind: 'DESKTOP' | 'TEMPLATES'): Promise<string> {
+export async function userDirectory(services: PlatformServices, home: string, configHome: string, kind: 'DESKTOP' | 'TEMPLATES'): Promise<string> {
 	const key = 'XDG_' + kind + '_DIR';
 	if (services.env[key]?.startsWith('/')) return services.env[key];
 	try {
@@ -65,22 +64,19 @@ async function userDirectory(services: PlatformServices, home: string, configHom
 	return home + (kind === 'DESKTOP' ? '/Desktop' : '/Templates');
 }
 
-interface DesktopMonitorState {
+interface DesktopIconState {
+	desktop: XfceDesktop;
 	monitor: MonitorInfo;
 	positionMonitor: Monitor;
 	positions: PositionConfig;
 	frame?: DesktopFrame;
-	backdrop?: BackdropRuntime;
-	prefix?: string;
-	backdropToken?: number;
-	lastBackdrop?: DesktopBackdrop;
 }
 
-export class XfdesktopWorker implements WorkerProgram {
+/** The existing worker icon code, as the icon view manager adapters drive it. */
+export class XfdesktopWorker implements LegacyIconBackend {
 	private readonly services: PlatformServices;
-	private readonly channel: XfconfChannel;
 	private readonly fileUtils: XfdesktopFileUtils;
-	private readonly states = new Map<string, DesktopMonitorState>();
+	private readonly states = new Map<string, DesktopIconState>();
 	private readonly cleanups: (() => void)[] = [];
 	private readonly retired = new Map<number, DesktopFileIcon[]>();
 	private fileModel?: XfdesktopFileIconModel;
@@ -93,12 +89,9 @@ export class XfdesktopWorker implements WorkerProgram {
 	private templateWatches: (() => void)[] = [];
 	private menuCache?: MenuCache;
 	private menuScale?: number;
-	private readonly desktopMenu: DesktopMenu;
-	private readonly windowListMenu: WindowListMenu;
 	private folder = '';
 	private home = '';
 	private revision = 0;
-	private nextBackdropToken = 0;
 	private mime = new ContentTypeHierarchy();
 	private disposed = false;
 	private readonly pendingDesktopEditors = new Map<AbortController, string>();
@@ -107,11 +100,14 @@ export class XfdesktopWorker implements WorkerProgram {
 	private refreshPending = false;
 	private menuPending = false;
 
-	constructor(private readonly context: WorkerContext) {
+	constructor(
+		private readonly context: WorkerContext,
+		private readonly channel: XfconfChannel,
+		private readonly desktopMenu: DesktopMenu,
+		private readonly windowListMenu: WindowListMenu,
+		private readonly getDesktops: () => readonly XfceDesktop[],
+	) {
 		this.services = context.services;
-		this.channel = this.services.xfconf.channel('xfce4-desktop');
-		this.desktopMenu = new DesktopMenu(this.services.garcon, () => this.queueMenu());
-		this.windowListMenu = new WindowListMenu(() => this.queueMenu());
 		this.fileUtils = new XfdesktopFileUtils(this.services.bus, this.services.launcher, 'Broadway',
 			(monitorId, busy) => this.context.send('desktop-file-cursor', message({ monitorId, busy })));
 		this.windowModel = new XfdesktopWindowIconModel(this.services.windows, () => {
@@ -121,7 +117,7 @@ export class XfdesktopWorker implements WorkerProgram {
 		this.windowManager = new XfdesktopWindowIconManager(this.windowModel, this.services.windows, windowStateProvider(this.services));
 	}
 
-	private reportError = (error: unknown): void => {
+	reportError = (error: unknown): void => {
 		if (this.disposed) return;
 		if (error instanceof FileOperationError) {
 			const payload = { title: error.title, primary: error.primary, secondary: error.secondary };
@@ -141,7 +137,12 @@ export class XfdesktopWorker implements WorkerProgram {
 		return this.channel.getCached<T>(path, fallback) ?? fallback;
 	}
 
-	async start(): Promise<void> {
+	getFolder(): string {
+		return this.folder;
+	}
+
+	/** Everything that does not need the desktops. */
+	async prepare(): Promise<void> {
 		this.home = this.services.env.HOME;
 		if (!this.home?.startsWith('/')) throw Error('xfdesktop requires guest HOME');
 		const configHome = this.services.env.XDG_CONFIG_HOME || this.home + '/.config';
@@ -149,9 +150,6 @@ export class XfdesktopWorker implements WorkerProgram {
 		this.mime = await ContentTypeHierarchy.load(path => this.services.fs.readFile(path));
 		void this.fileUtils.init();
 		this.cleanups.push(() => this.fileUtils.cleanup());
-		this.desktopMenu.init(this.channel);
-		this.windowListMenu.init(this.channel);
-		this.cleanups.push(() => this.desktopMenu.cleanup(this.channel), () => this.windowListMenu.cleanup(this.channel));
 		this.folder = await userDirectory(this.services, this.home, configHome, 'DESKTOP');
 		this.templatesDir = await userDirectory(this.services, this.home, configHome, 'TEMPLATES');
 		this.positions = new IconPositionStore(this.services.fs, configHome + '/xfce4/desktop/icons.screen0.yaml', this.reportError);
@@ -159,11 +157,7 @@ export class XfdesktopWorker implements WorkerProgram {
 		if (!this.services.display.monitors().length) throw Error('xfdesktop requires a display monitor');
 		this.windowModel.constructed();
 		const signal = this.channel.connect('property-changed', (_channel, path) => {
-			if (path.startsWith('/desktop-icons/') || path.startsWith('/desktop-menu/')) {
-				this.queueRefresh();
-				this.queueMenu();
-			}
-			if (path.startsWith('/backdrop/')) {
+			if (path.startsWith('/desktop-icons/') || path.startsWith('/desktop-menu/') || path.startsWith('/backdrop/')) {
 				this.queueRefresh();
 				this.queueMenu();
 			}
@@ -184,19 +178,26 @@ export class XfdesktopWorker implements WorkerProgram {
 		this.cleanups.push(this.services.bus.subscribe({
 			sender: 'org.xfce.FileManager', path: '/org/xfce/FileManager', interfaceName: 'org.xfce.Trash', member: 'TrashChanged',
 		}, () => this.fileModel?.scheduleReload()));
-		await this.refreshMonitors();
+	}
+
+	/** The application has its desktops: build the first frames and menus. */
+	async start(): Promise<void> {
+		await this.syncDesktops();
 		await this.ensureFileModel();
 		this.ready = true;
 		this.publishIcons();
 		await this.refreshMenus();
 	}
 
-	private queueRefresh(): void {
+	/** menu.c / windowlist.c change callbacks. */
+	menuChanged = (): void => this.queueMenu();
+
+	queueRefresh(): void {
 		if (!this.ready || this.disposed || this.refreshPending) return;
 		this.refreshPending = true;
 		this.schedule(async () => {
 			this.refreshPending = false;
-			await this.refreshMonitors();
+			await this.syncDesktops();
 			await this.ensureFileModel();
 			this.publishIcons();
 		});
@@ -238,23 +239,28 @@ export class XfdesktopWorker implements WorkerProgram {
 		return Math.max(16, Math.min(192, this.setting('/desktop-icons/icon-size', 48)));
 	}
 
-	private async refreshMonitors(): Promise<void> {
-		const monitors = this.services.display.monitors();
-		const ids = new Set(monitors.map(monitor => monitor.id));
+	private monitorInfo(desktop: XfceDesktopHandle): MonitorInfo {
+		return { ...desktop.getMonitor(), id: desktop.id };
+	}
+
+	// The application's desktops are the monitors that get icons.
+	private async syncDesktops(): Promise<void> {
+		const desktops = this.getDesktops();
+		const ids = new Set(desktops.map(desktop => desktop.id));
 		for (const [id, state] of this.states) {
 			if (!ids.has(id)) {
 				for (const [controller, monitorId] of this.pendingDesktopEditors) if (monitorId === id) controller.abort();
-				state.backdrop?.dispose();
 				this.windowManager.clearMonitorOverride(id);
 				this.positions?.configs.unassignMonitor(state.positionMonitor);
 				this.states.delete(id);
-				this.context.send('desktop-remove', id);
 			}
 		}
-		for (const monitor of monitors) {
-			let state = this.states.get(monitor.id);
+		const monitors = desktops.map(desktop => this.monitorInfo(desktop));
+		for (const desktop of desktops) {
+			const monitor = this.monitorInfo(desktop);
+			let state = this.states.get(desktop.id);
 			if (!state) {
-				const positionMonitor = monitorForPosition(monitor);
+				const positionMonitor = monitorForPosition(monitor, desktop.getXfwMonitor().getConnector());
 				const level = monitor.primary ? PositionLevel.Primary : PositionLevel.Secondary;
 				const match = this.positions!.configs.addMonitor(positionMonitor, level);
 				const configHome = this.services.env.XDG_CONFIG_HOME || this.home + '/.config';
@@ -263,29 +269,17 @@ export class XfdesktopWorker implements WorkerProgram {
 						[configHome, ...(this.services.env.XDG_CONFIG_DIRS || '/etc/xdg').split(':')],
 						monitor.id, monitor.workarea, monitors.map(m => m.workarea), level, this.iconSize() * 1.9 + 12)
 					: null;
+				if (this.disposed || !this.getDesktops().includes(desktop)) continue;
 				const positions = match.config ?? migrated ?? newPositionConfig(level);
 				if (!match.config) this.positions!.configs.assignMonitor(positions, positionMonitor);
-				state = { monitor, positionMonitor, positions };
-				this.states.set(monitor.id, state);
+				state = { desktop, monitor, positionMonitor, positions };
+				this.states.set(desktop.id, state);
 			}
 			state.monitor = monitor;
-			const { prefix } = buildPropertyPrefix(this.channel, 0, pathForMonitor(monitor), pathForMonitor(monitors[0]), this.services.windows.getWorkspace());
-			if (state.prefix !== prefix) {
-				state.backdrop?.dispose();
-				state.prefix = prefix;
-				const token = ++this.nextBackdropToken;
-				state.backdropToken = token;
-				state.backdrop = new BackdropRuntime(this.channel, this.services.fs, prefix, frame => {
-					const payload: DesktopBackdrop = { monitorId: monitor.id, token, frame };
-					state!.lastBackdrop = payload;
-					this.context.send('desktop-backdrop', message(payload));
-				}, this.reportError);
-				await state.backdrop.start();
-			}
 		}
 	}
 
-	private publishIcons(sortMonitor?: string): void {
+	publishIcons(sortMonitor?: string): void {
 		if (this.disposed) return;
 		const style = this.setting<number>('/desktop-icons/style', 2);
 		const iconSize = this.iconSize();
@@ -370,7 +364,7 @@ export class XfdesktopWorker implements WorkerProgram {
 				underlineHover: this.setting('/desktop-icons/single-click-underline-hover', false),
 				showTooltips: this.setting('/desktop-icons/show-tooltips', true),
 				showDelete: this.setting('/desktop-menu/show-delete', true),
-				canCycle: this.setting((state.prefix ?? '') + '/backdrop-cycle-enable', false),
+				canCycle: state.desktop.canCycleBackdrop(),
 				revision,
 			};
 			state.frame = frame;
@@ -382,7 +376,7 @@ export class XfdesktopWorker implements WorkerProgram {
 	}
 
 	private async refreshMenus(): Promise<void> {
-		const canCycle = [...this.states.values()].some(state => this.setting((state.prefix ?? '') + '/backdrop-cycle-enable', false));
+		const canCycle = [...this.states.values()].some(state => state.desktop.canCycleBackdrop());
 		const scale = menuWidgetScale(this.services.display);
 		const result = await buildMenuCache(this.services, {
 			showApps: this.desktopMenu.show, showAppIcons: this.desktopMenu.showIcons, desktopMenu: this.desktopMenu,
@@ -404,13 +398,50 @@ export class XfdesktopWorker implements WorkerProgram {
 		this.context.send('desktop-menus', message(result.cache));
 	}
 
-	private acknowledgeIcons(revision: number): void {
+	/** The menu items menu_populate and windowlist_populate add. */
+	menuItems = {
+		applications: (): MenuItem[] => structuredClone(this.menuCache?.applications ?? []),
+		applicationsIcon: () => this.menuCache?.icons.applications,
+		windows: (): MenuItem[] => structuredClone(this.menuCache?.windows ?? []),
+	};
+
+	resendMenus(): void {
+		if (this.menuCache) this.context.send('desktop-menus', message(this.menuCache));
+	}
+
+	acknowledgeIcons(revision: number): void {
 		for (const [retiredRevision, icons] of this.retired) {
 			if (retiredRevision <= revision) {
 				for (const icon of icons) icon.release?.();
 				this.retired.delete(retiredRevision);
 			}
 		}
+	}
+
+	// LegacyIconBackend
+	arrange(desktops: readonly XfceDesktopHandle[]): void {
+		this.schedule(async () => {
+			await this.syncDesktops();
+			await this.ensureFileModel();
+			for (const desktop of desktops) if (this.states.has(desktop.id)) this.publishIcons(desktop.id);
+		});
+	}
+
+	reload(): void {
+		this.fileModel?.scheduleReload();
+		this.queueRefresh();
+	}
+
+	rootMenu(style: number): MenuItem[] | null {
+		if (!this.menuCache) return null;
+		const canCycle = [...this.states.values()].some(state => state.desktop.canCycleBackdrop());
+		const menu = managerRootMenu(this.menuCache, style, canCycle);
+		return menu ? structuredClone(menu) : null;
+	}
+
+	activateMenuItem(action: string, desktop: XfceDesktopHandle, time: number): void {
+		if (!action) return;
+		this.schedule(() => this.action({ action, ids: [], monitorId: desktop.id, time }));
 	}
 
 	private selectedFiles(ids: string[]): DesktopFileIcon[] {
@@ -572,8 +603,8 @@ export class XfdesktopWorker implements WorkerProgram {
 					this.publishIcons(state.monitor.id);
 				}
 				break;
-			case 'next': await state?.backdrop?.cycle(); break;
-			case 'reload': this.fileModel?.scheduleReload(); this.queueRefresh(); break;
+			case 'next': state?.desktop.cycleBackdrop(); break;
+			case 'reload': this.reload(); break;
 			case 'rename': {
 				const renameable = files.filter(icon => icon.kind === 'regular');
 				if (renameable.length === 1) await this.fileUtils.renameFile(renameable[0].path, time, intent.monitorId);
@@ -602,9 +633,7 @@ export class XfdesktopWorker implements WorkerProgram {
 		}
 	}
 
-	private debugEnabled = false;
-
-	private async drop(intent: DropIntent): Promise<void> {
+	async drop(intent: DropIntent): Promise<void> {
 		const state = this.states.get(intent.monitorId);
 		if (!state?.frame?.grid) return;
 		const target = intent.targetId ? this.fileModel?.getIcon(intent.targetId) : undefined;
@@ -667,48 +696,6 @@ export class XfdesktopWorker implements WorkerProgram {
 		this.publishIcons();
 	}
 
-	async receive(programMessage: ProgramMessage): Promise<void> {
-		try {
-			switch (programMessage.type) {
-				case 'desktop-ack': this.acknowledgeIcons(Number(programMessage.payload)); break;
-				case 'backdrop-ack': {
-					const ack = programMessage.payload as unknown as { monitorId: string; token: number; revision: number };
-					const state = this.states.get(ack.monitorId);
-					if (state?.backdropToken === ack.token) state.backdrop?.acknowledge(ack.revision);
-					break;
-				}
-				case 'desktop-action': await this.action(programMessage.payload as unknown as ActionIntent); break;
-				case 'desktop-drop': await this.drop(programMessage.payload as unknown as DropIntent); break;
-				case 'desktop-ready':
-					for (const state of this.states.values()) if (state.lastBackdrop) this.context.send('desktop-backdrop', message(state.lastBackdrop));
-					this.publishIcons();
-					if (this.menuCache) this.context.send('desktop-menus', message(this.menuCache));
-					break;
-			}
-		} catch (error) {
-			this.reportError(error);
-		}
-	}
-
-	async launch(argv: readonly string[]): Promise<void> {
-		const monitorId = this.services.display.activeMonitor() ?? [...this.states.keys()][0] ?? '';
-		const common = { ids: [], monitorId, time: 0 };
-		const action = handleOption(parseRemoteOptions(argv));
-		switch (action?.name) {
-			case 'quit': throw Error('xfdesktop quit requires host stop lifecycle');
-			case 'reload': await this.action({ ...common, action: 'reload' }); break;
-			case 'next': await this.action({ ...common, action: 'next' }); break;
-			case 'menu': this.context.send('desktop-popup', action.argument ? 'root' : 'windows'); break;
-			case 'arrange':
-				for (const id of this.states.keys()) await this.action({ ...common, monitorId: id, action: 'arrange' });
-				break;
-			case 'debug':
-				this.debugEnabled = action.argument === true;
-				if (this.debugEnabled) console.debug('DBG[xfdesktop-common.c:421] xfdesktop_debug_set(): debugging enabled');
-				break;
-		}
-	}
-
 	async dispose(): Promise<void> {
 		if (this.disposed) return;
 		this.disposed = true;
@@ -719,20 +706,152 @@ export class XfdesktopWorker implements WorkerProgram {
 		this.fileModel?.dispose();
 		for (const icons of this.retired.values()) for (const icon of icons) icon.release?.();
 		this.retired.clear();
-		for (const state of this.states.values()) state.backdrop?.dispose();
 		this.states.clear();
 		await this.queue;
 		await this.positions?.dispose();
 	}
 }
 
-export async function createWorker(context: WorkerContext): Promise<XfdesktopWorker> {
-	const worker = new XfdesktopWorker(context);
+/** What the native port does when the application's process ends. */
+export interface XfdesktopLifecycle {
+	exit(status: number): void | Promise<void>;
+}
+
+/** The worker program: one xfdesktop process. */
+export class XfdesktopProgram implements WorkerProgram {
+	private readonly channel: XfconfChannel;
+	private readonly desktopMenu: DesktopMenu;
+	private readonly windowListMenu: WindowListMenu;
+	readonly backend: XfdesktopWorker;
+	private app?: XfdesktopApplication;
+	private debugEnabled = false;
+	private disposed = false;
+
+	constructor(private readonly context: WorkerContext, private readonly lifecycle?: XfdesktopLifecycle) {
+		const services = context.services;
+		this.channel = services.xfconf.channel(XFDESKTOP_CHANNEL);
+		let backend: XfdesktopWorker | undefined;
+		this.desktopMenu = new DesktopMenu(services.garcon, () => backend?.menuChanged());
+		this.windowListMenu = new WindowListMenu(() => backend?.menuChanged());
+		backend = new XfdesktopWorker(context, this.channel, this.desktopMenu, this.windowListMenu, () => this.app?.getDesktops() ?? []);
+		this.backend = backend;
+	}
+
+	async start(argv: readonly string[] = ['xfdesktop']): Promise<void> {
+		await this.backend.prepare();
+		const app = new XfdesktopApplication({
+			services: this.context.services, channel: this.channel,
+			send: (type, payload) => { if (!this.disposed) this.context.send(type, payload); },
+			exit: async status => { await this.lifecycle?.exit(status); },
+			desktopMenu: this.desktopMenu, windowListMenu: this.windowListMenu,
+			menuItems: this.backend.menuItems, desktopDirectory: this.backend.getFolder(),
+			iconBackend: this.backend, reportError: this.backend.reportError,
+			debugSet: enabled => {
+				this.debugEnabled = enabled;
+				if (this.debugEnabled) console.debug('DBG[xfdesktop-common.c:421] xfdesktop_debug_set(): debugging enabled');
+			},
+		});
+		this.app = app;
+		const status = main(app, argv);
+		if (status >= 0) throw new XfdesktopExit(status);
+		await this.backend.start();
+		await app.getBackdropManager()?.settled?.();
+	}
+
+	getApplication(): XfdesktopApplication | undefined {
+		return this.app;
+	}
+
+	async receive(programMessage: ProgramMessage): Promise<void> {
+		const app = this.app;
+		if (!app || this.disposed) return;
+		try {
+			const payload = programMessage.payload as unknown;
+			switch (programMessage.type) {
+				case 'desktop-ack': this.backend.acknowledgeIcons(Number(payload)); break;
+				case 'backdrop-ack': {
+					const ack = payload as { monitorId: string; token: number; revision: number };
+					app.getBackdropManager()?.acknowledge(ack.monitorId, ack.token, ack.revision);
+					break;
+				}
+				case 'desktop-action': {
+					const intent = payload as ActionIntent;
+					// F5 in the icon view is the reload accelerator upstream, and
+					// Arrange Desktop Icons is the manager's sort_icons with its
+					// confirmation dialog.
+					const desktop = app.getDesktop(intent.monitorId) ?? app.getDesktops()[0];
+					if (intent.action === 'reload') app.desktopActionReload();
+					else if (intent.action === 'arrange' && desktop) app.iconViewMenuArrange(desktop);
+					else await this.backend.action(intent);
+					break;
+				}
+				case 'desktop-drop': await this.backend.drop(payload as DropIntent); break;
+				case 'desktop-ready':
+					app.viewReady();
+					this.backend.publishIcons();
+					this.backend.resendMenus();
+					break;
+				case 'desktop-event': {
+					const { id, event } = payload as { id: string; event: XfceDesktopEvent };
+					app.getDesktop(id)?.handleEvent(event);
+					break;
+				}
+				case 'desktop-popup-menu': app.getDesktop(String(payload))?.popupMenu(); break;
+				case 'desktop-crossing': {
+					const { id, enter } = payload as { id: string; enter: boolean };
+					app.getDesktop(id)?.enterLeaveEvent(enter);
+					break;
+				}
+				case 'desktop-focus': {
+					const { id, focus } = payload as { id: string; focus: boolean };
+					app.getDesktop(id)?.focusInOutEvent(focus);
+					break;
+				}
+				case 'desktop-style-updated': app.getDesktop(String(payload))?.styleUpdated(); break;
+				case 'desktop-menu-activate': {
+					const { serial, action, time } = payload as { serial: number; action: string; time: number };
+					app.menuActivated(serial, action, time);
+					break;
+				}
+				case 'desktop-menu-deactivated': app.menuDeactivated(Number(payload)); break;
+				case 'desktop-dialog-response': app.dialogResponse(payload as DesktopDialogResponse); break;
+			}
+		} catch (error) {
+			this.backend.reportError(error);
+		}
+	}
+
+	/**
+	 * A command line from another invocation (org.gtk.Application
+	 * CommandLine). Returns its exit status.
+	 */
+	async launch(argv: readonly string[]): Promise<number> {
+		const app = this.app;
+		if (!app || app.isQuitting()) throw Error('xfdesktop is not running');
+		return app.commandLine(argv, true);
+	}
+
+	/** SIGTERM: xfdesktop_handle_quit_signals, then the process is gone. */
+	async dispose(): Promise<void> {
+		if (this.disposed) return;
+		const app = this.app;
+		if (app) {
+			if (!app.isQuitting()) app.deliverSignal(15);
+			if (!app.isQuitting()) app.quit();
+			await app.whenFinished();
+		}
+		this.disposed = true;
+		await this.backend.dispose();
+	}
+}
+
+export async function createWorker(context: WorkerContext, lifecycle?: XfdesktopLifecycle, argv: readonly string[] = ['xfdesktop']): Promise<XfdesktopProgram> {
+	const program = new XfdesktopProgram(context, lifecycle);
 	try {
-		await worker.start();
-		return worker;
+		await program.start(argv);
+		return program;
 	} catch (error) {
-		await worker.dispose();
+		await program.dispose();
 		throw error;
 	}
 }

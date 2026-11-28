@@ -727,6 +727,12 @@ test('native desktop worker starts, updates files, routes actions and persists m
 		const moved = frame().icons.find(icon => icon.label === 'note.txt');
 		assert.deepEqual([moved.row, moved.col], [1, 4]);
 		await action('arrange');
+		// xfdesktop_icon_view_manager_sort_icons asks first; OK is GTK_RESPONSE_ACCEPT.
+		// The dialog is sent after its dialog-question icon lookup settles.
+		for (let i = 0; i < 50 && !messages.some(m => m.type === 'desktop-dialog'); i++) await new Promise(resolve => setTimeout(resolve, 10));
+		const arrangeDialog = messages.findLast(m => m.type === 'desktop-dialog').payload;
+		await worker.receive({ type: 'desktop-dialog-response', payload: { serial: arrangeDialog.serial, response: -3 } });
+		await new Promise(resolve => setTimeout(resolve, 20));
 		const arranged = frame().icons.find(icon => icon.label === 'note.txt');
 		assert.notDeepEqual([arranged.row, arranged.col], [1, 4]);
 		const slotOrder = [...frame().icons].sort((a,b) => a.col-b.col || a.row-b.row);
