@@ -144,10 +144,21 @@ try {
 		await scriptFocus(dpr);
 		await page.click(width - 40, height / 2);
 		await tabFocus(dpr, 'desktop');
+		if (dpr === 2) {
+			await page.eval('window.vibeosApps?.launch("browser")');
+			await poll('vibeBrowser again', () => page.eval('!!document.querySelector(".vibe-browser-address")'), Boolean, 20000);
+		}
 		const address = await page.eval(`(()=>{const a=document.querySelector('.vibe-browser-address');if(!a)return null;const r=a.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
 		assert.ok(address, 'vibeBrowser address bar');
 		await page.click(Math.round(address.x), Math.round(address.y));
 		await tabFocus(dpr, 'browser');
+		// close vibeBrowser so the terminal frame is not covered
+		{
+			const close = await page.eval(`(()=>{const b=document.querySelector('.vibe-browser-address')?.closest('.vo-window')?.querySelector('.vo-window-close');if(!b)return null;const r=b.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
+			assert.ok(close, 'vibeBrowser close button');
+			await page.click(Math.round(close.x), Math.round(close.y));
+			await poll('vibeBrowser closed', () => page.eval('!document.querySelector(".vibe-browser-address")'), Boolean, 10000);
+		}
 		const t = await page.eval(`(()=>{const r=document.querySelector('.vo-window[data-gtk-program="xfce4-terminal"] canvas.vo-gtk-surface').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
 		await page.click(Math.round(t.x), Math.round(t.y));
 		const r = await page.eval(`(${ringOf})(document.activeElement)`);
