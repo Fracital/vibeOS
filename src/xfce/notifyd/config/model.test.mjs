@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readConfig, writeConfig, sensitivity, listThemes, setAppSwitch, forgetApplication, knownApplications, previewNotification } from './model.ts';
+import { readConfig, writeConfig, sensitivity, listThemes, themeChanged, setAppSwitch, forgetApplication, knownApplications, updateAppSwitches,
+	normalizeConfig, strMatchString, desktopValue, previewArgs, PreviewSender } from './model.ts';
 import { knownApplicationsProp, mutedApplicationsProp, deniedCriticalNotificationsProp, excludedFromLogApplicationsProp } from '../xfce-notify-common.ts';
 
 function channel(initial = {}) {
 	const values = new Map(Object.entries(initial)), calls = [];
-	return { values, calls, getProperty: async (path, fallback) => values.get(path) ?? fallback,
+	return { values, calls, getProperty: async (path, fallback) => values.get(path) ?? fallback, hasProperty: async path => values.has(path),
 		setProperty: async (path, value, signature) => { values.set(path, value); calls.push(['set', path, value, signature]); },
 		resetProperty: async (path, recursive) => { values.delete(path); calls.push(['reset', path, recursive]); } };
 }
@@ -25,13 +26,36 @@ test('config binds exact xfconf types and derives sensitivity from live settings
 	await assert.rejects(writeConfig(c, '/unrelated', true), /Unknown/);
 });
 
-test('theme selector searches guest home and XDG dirs, deduplicates and keeps current', async () => {
-	const dirs = new Map([['/home/u/.themes', ['Private', 'Default']], ['/usr/share/themes', ['Default', 'Smoke', 'ZOMG-PONIES!', 'not-notifyd']]]);
+test('theme selector keeps the readdir-order append/prepend rule, dedupes and never adds the current theme', async () => {
+	const dirs = new Map([['/home/u/.themes', ['Private', 'Default']], ['/usr/share/themes', ['Default', 'Smoke', 'not-notifyd', 'Bright', 'ZOMG-PONIES!', 'dir']]]);
 	const fs = {
 		readDir: async path => { if (!dirs.has(path)) throw Error('missing'); return dirs.get(path); },
-		stat: async path => { if (path.includes('not-notifyd')) throw Error('missing'); return { directory: false }; },
+		stat: async path => { if (path.includes('not-notifyd')) throw Error('missing'); return { directory: path.includes('/dir/') }; },
 	};
-	assert.deepEqual(await listThemes(fs, { HOME: '/home/u' }, 'Missing'), ['Default', 'Private', 'Smoke', 'ZOMG-PONIES!', 'Missing']);
+	// ~/.themes: Private appended, Default ("Default/..." < "Private/...") prepended.
+	// /usr/share/themes: Default skipped, Smoke appended (first), not-notifyd
+	// only moves the previous path, Bright < not-notifyd prepended,
+	// ZOMG-PONIES! > Bright appended, dir is not a regular gtk.css.
+	assert.deepEqual(await listThemes(fs, { HOME: '/home/u' }), ['Bright', 'Default', 'Private', 'Smoke', 'ZOMG-PONIES!']);
+	assert.deepEqual(themeChanged(['Default', 'Smoke'], 'Smoke'), { themes: ['Default', 'Smoke'], preview: true });
+	assert.deepEqual(themeChanged(['Default', 'Smoke'], 'Missing'), { themes: ['Default', 'Smoke', 'Missing'], preview: false });
+	assert.deepEqual(themeChanged(['Smoke'], undefined), { themes: ['Smoke', 'Default'], preview: false });
+});
+
+test('setup writes back combo defaults, the custom date default and clamped spin values', async () => {
+	const c = channel({ '/notification-display-fields': 'bogus', '/show-notifications-on': 1, '/date-time-format': 'iso8601',
+		'/min-width': 5000, '/initial-opacity': 1.005, '/expire-timeout': 0, '/log-max-size': 50, '/notify-location': 'nowhere' });
+	await normalizeConfig(c);
+	assert.deepEqual(c.calls, [
+		['set', '/notification-display-fields', 'full', 's'], ['set', '/show-notifications-on', 'active-monitor', 's'],
+		['set', '/min-width', 1000, 'u'], ['set', '/initial-opacity', 1, 'd'], ['set', '/expire-timeout', 1, 'i'],
+		['set', '/date-time-custom-format', '%a %H:%M:%S', 's'],
+	]);
+	const values = await readConfig(c);
+	assert.equal(values['/notify-location'], 'nowhere', 'unknown position id leaves the combo empty');
+	const d = channel({ '/date-time-custom-format': '%H' });
+	await normalizeConfig(d);
+	assert.deepEqual(d.calls, []);
 });
 
 test('known application toggles preserve reversed senses and upstream forget ordering', async () => {
@@ -57,10 +81,43 @@ test('known application toggles preserve reversed senses and upstream forget ord
 	await assert.rejects(forgetApplication(c, ''), /unspecified/);
 });
 
-test('preview sends the upstream notification over the actual bus contract', async () => {
+test('known application rows: fuzzy initial mute, raw-name sort, unspecified defaults, exact switch updates', async () => {
+	const c = channel({
+		[knownApplicationsProp]: ['Zeta', 'alpha', '', 'Firefox Nightly', 'firefox'],
+		[mutedApplicationsProp]: ['Firefox', ''],
+		[deniedCriticalNotificationsProp]: [''],
+		[excludedFromLogApplicationsProp]: [''],
+	});
+	const entries = [{ id: 'org.mozilla.firefox.desktop', name: 'Firefox Web Browser', icon: 'firefox' }];
+	const apps = await knownApplications(c, new Map(), entries);
+	// g_utf8_collate under musl is code point order: "" < "Firefox Nightly" < "Firefox Web Browser" < "Zeta" < "alpha".
+	assert.deepEqual(apps.map(a => a.id), ['', 'Firefox Nightly', 'firefox', 'Zeta', 'alpha']);
+	assert.deepEqual(apps.map(a => a.name), ['Unspecified applications', 'Firefox Nightly', 'Firefox Web Browser', 'Zeta', 'alpha']);
+	assert.deepEqual(apps.map(a => a.muted), [false, true, true, true, true], 'muted "" has no tokens and matches every known app');
+	assert.deepEqual([apps[0].allowCritical, apps[0].includeInLog, apps[0].icon], [true, true, null]);
+	assert.equal(apps[2].icon, 'firefox');
+	const updated = updateAppSwitches(apps, mutedApplicationsProp, ['firefox']);
+	assert.deepEqual(updated.map(a => a.muted), [false, false, true, false, false]);
+	assert.deepEqual(updateAppSwitches(apps, excludedFromLogApplicationsProp, undefined).map(a => a.includeInLog), [true, true, true, true, true]);
+	assert.equal(strMatchString('fire', 'org.mozilla.Firefox'), true);
+	assert.equal(strMatchString('mozilla fox', 'org.mozilla.Firefox'), false);
+	assert.equal(desktopValue('demo', 'name', [{ id: 'demo.desktop', name: 'Demo' }]), 'Demo');
+	assert.equal(desktopValue('', 'name', entries), null);
+});
+
+test('preview sends the libnotify 0.8.9 Notify call for the server spec version', async () => {
+	assert.deepEqual(previewArgs('1.2', 77), ['Xfce4-notifyd settings', 0, '', 'Notification Preview', 'This is what notifications will look like',
+		['button', 'Button'], [['image-path', { signature: 's', value: 'org.xfce.notification' }], ['sender-pid', { signature: 'x', value: 77n }]], -1]);
+	assert.deepEqual(previewArgs('1.1')[6], [['image_path', { signature: 's', value: 'org.xfce.notification' }]]);
+	assert.equal(previewArgs('1.0')[2], 'org.xfce.notification');
 	const calls = [];
-	const bus = { call: async (...args) => { calls.push(args); return [42]; } };
-	assert.equal(await previewNotification(bus), 42);
-	assert.deepEqual(calls[0], ['org.freedesktop.Notifications', '/org/freedesktop/Notifications', 'org.freedesktop.Notifications', 'Notify', 'susssasa{sv}i',
-		['Xfce4-notifyd settings', 0, 'org.xfce.notification', 'Notification Preview', 'This is what notifications will look like', ['button', 'Button'], [], -1]]);
+	const bus = { call: async (...args) => { calls.push(args[3]); return args[3] === 'GetServerInformation' ? ['Xfce Notify Daemon', 'Xfce', '0.9.7', '1.2'] : [42]; } };
+	const sender = new PreviewSender(bus, 9);
+	assert.equal(await sender.send(), 42);
+	await sender.send();
+	sender.ownerChanged();
+	await sender.send();
+	assert.deepEqual(calls, ['GetServerInformation', 'Notify', 'Notify', 'GetServerInformation', 'Notify']);
+	const failing = new PreviewSender({ call: async () => { throw Error('ServiceUnknown'); } });
+	await assert.rejects(failing.send(), /ServiceUnknown/);
 });

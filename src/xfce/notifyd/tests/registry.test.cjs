@@ -9,9 +9,11 @@ const { port, createPort } = require(resolve(parity, 'notifyd-registry/xfce/noti
 const { port: configPort } = require(resolve(parity, 'notifyd-registry/xfce/notifyd/notifyd-config/port.js'));
 const { NativePortRegistry, NativePortRuntime, enabledNativePorts } = require(resolve(parity, 'notifyd-registry/vgtk/platform/nativePorts.js'));
 
-test('native port registry selects notifyd only when requested', () => {
+test('native notifyd is on by default with per-port and native-all opt-outs', () => {
 	const registry = new NativePortRegistry([port]);
-	assert.deepEqual(registry.metadata(''), []);
+	assert.deepEqual(registry.metadata('?native-notifyd=0'), []);
+	assert.deepEqual(registry.metadata('?native-all=0'), []);
+	assert.deepEqual(registry.metadata(''), registry.metadata('?native-notifyd=1'));
 	assert.deepEqual(registry.metadata('?native-notifyd=1'), [{
 		id: 'notifyd', replaces: ['xfce4-notifyd'],
 		busNames: ['org.freedesktop.Notifications', 'org.xfce.Notifyd'], startup: 'boot',
@@ -20,15 +22,20 @@ test('native port registry selects notifyd only when requested', () => {
 	assert.ok(!enabledNativePorts('?native-all=1&native-notifyd=0').includes('notifyd'));
 });
 
-test('settings dialog is independently opt-in, on-demand and per-launch', async () => {
+test('settings dialog is on by default, independently switchable, on-demand and per-launch', async () => {
 	const registry = new NativePortRegistry([port, configPort]);
-	assert.deepEqual(registry.metadata('?native-notifyd-config=1'), [{
-		id: 'notifyd-config', replaces: ['xfce4-notifyd-config'], busNames: [], startup: 'on-demand',
+	assert.equal(registry.route('', ['xfce4-notifyd-config']), 'gui');
+	assert.equal(registry.route('?native-notifyd-config=0', ['xfce4-notifyd-config']), 'wasm');
+	assert.equal(registry.route('?native-all=0', ['xfce4-notifyd-config']), 'wasm');
+	assert.deepEqual(registry.metadata('?native-notifyd=0&native-notifyd-config=1'), [{
+		id: 'notifyd-config', replaces: ['xfce4-notifyd-config'], busNames: [], startup: 'on-demand', cliNames: ['xfce4-notifyd-config'],
 	}]);
+	assert.equal(registry.route('?native-notifyd-config=1', ['xfce4-notifyd-config', '--version']), 'cli');
+	assert.equal(registry.route('?native-notifyd-config=1', ['xfce4-notifyd-config', '--bogus']), 'cli');
 	assert.equal(configPort.instancePolicy, 'per-launch');
 	assert.equal(registry.route('?native-notifyd-config=1', ['xfce4-notifyd-config']), 'gui');
-	assert.equal(registry.route('?native-notifyd-config=1', ['xfce4-notifyd']), 'wasm');
-	assert.equal(registry.route('?native-notifyd=1', ['xfce4-notifyd-config']), 'wasm');
+	assert.equal(registry.route('?native-notifyd=0&native-notifyd-config=1', ['xfce4-notifyd']), 'wasm');
+	assert.equal(registry.route('?native-notifyd=1&native-notifyd-config=0', ['xfce4-notifyd-config']), 'wasm');
 	assert.deepEqual(registry.metadata('?native-notifyd=0&native-notifyd-config=0'), []);
 });
 
@@ -114,7 +121,7 @@ test('native port runtime owns names on startup, releases names on stop and reta
 		closeView: async id => { views.delete(id); },
 		send: (id, message) => messages.push({ id, ...message }),
 	};
-	const disabled = new NativePortRuntime(registry, '', adapter);
+	const disabled = new NativePortRuntime(registry, '?native-notifyd=0', adapter);
 	const enabled = new NativePortRuntime(registry, '?native-notifyd=1', adapter);
 	try {
 		await disabled.startBoot();
@@ -157,6 +164,25 @@ test('native port runtime owns names on startup, releases names on stop and reta
 		await reopened.dispose();
 		assert.deepEqual(await client.busCall('NameHasOwner', 's', [name]), [false]);
 		assert.equal(views.size, 0);
+
+		// xfce_notify_daemon_init: a history that cannot open leaves the daemon
+		// running without a log, and the bad file is kept as it is
+		const bad = new TextEncoder().encode('not a database, keep me');
+		files.set('/home/user/.cache/xfce4/notifyd/log.sqlite', bad);
+		const unlogged = new NativePortRuntime(registry, '?native-notifyd=1', adapter);
+		await unlogged.startBoot();
+		assert.equal(unlogged.ready('notifyd'), true);
+		const [shown] = await client.call({
+			destination: name, path: '/org/freedesktop/Notifications', interface: name, member: 'Notify',
+			signature: 'susssasa{sv}i', values: ['App', 0, '', 'Unlogged', 'Body', [], [], 0],
+		});
+		assert.ok(shown > 0);
+		await assert.rejects(client.call({
+			destination: 'org.xfce.Notifyd', path: '/org/xfce/Notifyd', interface: 'org.xfce.Notifyd.Log',
+			member: 'List', signature: 'sub', values: ['', 20, false],
+		}), /Log is unavailable/);
+		assert.deepEqual(files.get('/home/user/.cache/xfce4/notifyd/log.sqlite'), bad);
+		await unlogged.dispose();
 	} finally {
 		await disabled.dispose();
 		await enabled.dispose();

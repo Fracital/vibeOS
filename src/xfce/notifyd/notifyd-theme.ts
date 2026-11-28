@@ -20,11 +20,22 @@ export class NotifydTheme {
 	private readonly engine: NotifydThemeEngine | undefined;
 	private readonly publish: (theme: string, css: string | undefined) => void;
 	private readonly reportError: (error: unknown) => void;
+	private readonly rename: (theme: string) => void;
 
-	constructor(engine: NotifydThemeEngine | undefined, publish: (theme: string, css: string | undefined) => void, reportError: (error: unknown) => void) {
+	// rename: xfce_notify_daemon_set_theme sets is_default_theme before it
+	// looks for the file, so after a failed change new popups still get or
+	// lose the keycap class by the new name, while open popups and the
+	// loaded provider stay as they were.
+	constructor(
+		engine: NotifydThemeEngine | undefined,
+		publish: (theme: string, css: string | undefined) => void,
+		reportError: (error: unknown) => void,
+		rename: (theme: string) => void = () => {},
+	) {
 		this.engine = engine;
 		this.publish = publish;
 		this.reportError = reportError;
+		this.rename = rename;
 	}
 
 	change(theme: string): Promise<void> {
@@ -38,7 +49,10 @@ export class NotifydTheme {
 				return;
 			}
 			if (!theme || theme.includes('/') || theme === '.' || theme === '..') {
-				if (valid()) this.reportError(Error('Invalid notifyd theme name'));
+				if (valid()) {
+					this.reportError(Error('Invalid notifyd theme name'));
+					this.rename(theme);
+				}
 				return;
 			}
 			try {
@@ -47,7 +61,10 @@ export class NotifydTheme {
 			} catch (error) {
 				// Upstream preserves the previously loaded provider on a
 				// missing or invalid stylesheet.
-				if (valid()) this.reportError(error);
+				if (valid()) {
+					this.reportError(error);
+					this.rename(theme);
+				}
 			}
 		})();
 		return this.pending;

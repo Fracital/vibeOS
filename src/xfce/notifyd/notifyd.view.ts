@@ -5,7 +5,10 @@
 
 import * as vgtk from '../../vgtk/index.ts';
 import { isNotificationLink, positions } from './xfce-notify-common.ts';
-import { childVisibility, slideDirection, type BubbleData } from './xfce-notify-window.ts';
+import {
+	actionTooltip, childVisibility, gaugeWidthRequest, iconImageProperties, nextIconOnlyState, slideDirection,
+	type BubbleData, type IconOnlyState,
+} from './xfce-notify-window.ts';
 import type { ViewContext, ViewProgram, ProgramMessage } from '../../vgtk/shell.ts';
 
 // Use the landed vgtk widget classes directly. Injection is for component
@@ -25,7 +28,8 @@ const escapeMarkup = (text: string) => text.replace(/[&<>"']/g, c => ({
 // the four supported tags, and escape attribute values before setMarkup.
 // Links are sent as explicit worker intents; no untrusted browser navigation.
 export function sanitizeMarkup(markup: string): string {
-	const trimmed = markup.trimStart();
+	// the fallback skips only space, tab, newline and carriage return.
+	const trimmed = markup.replace(/^[ \t\n\r]+/, '');
 	if (/<!DOCTYPE|<!ENTITY/i.test(markup)) return escapeMarkup(trimmed);
 	const xml = new DOMParser().parseFromString(trimmed.startsWith('<markup>') ? markup : '<markup>' + markup + '</markup>', 'application/xml');
 	if (xml.documentElement.nodeName !== 'markup' || xml.querySelector('parsererror')) return escapeMarkup(trimmed);
@@ -77,7 +81,10 @@ class Bubble {
 	private lastSlide = 0;
 	private positionX: number | undefined;
 	private positionedWidth = 0;
-	private hovered = false;
+	// motion_notify cancels expiry on every pointer motion. An update restarts
+	// the timer, so the next motion after a new version must be sent again.
+	private motionSent = false;
+	private iconOnly: IconOnlyState | undefined;
 
 	constructor(context: ViewContext, widgets: NotifyWidgets, data: BubbleData, theme: string) {
 		this.context = context;
@@ -122,12 +129,12 @@ class Bubble {
 		topVBox.packEnd(this.buttons, false, false, 0);
 
 		this.root.element.addEventListener('pointermove', () => {
-			if (this.hovered) return;
-			this.hovered = true;
+			if (this.motionSent) return;
+			this.motionSent = true;
 			this.intent('motion');
 		});
 		this.root.element.addEventListener('pointerleave', () => {
-			this.hovered = false;
+			this.motionSent = false;
 			this.intent('leave');
 		});
 		this.root.element.addEventListener('pointerup', event => {
@@ -163,7 +170,8 @@ class Bubble {
 		for (const child of this.buttons.getChildren()) child.destroy();
 		for (const action of this.data.actions) {
 			if (!action.id) break;
-			const button = new this.widgets.GtkButton({ visible: true, 'margin-top': 7, 'tooltip-text': action.label || 'Default Action' });
+			const tooltip = actionTooltip(action);
+			const button = new this.widgets.GtkButton({ visible: true, 'margin-top': 7, ...(tooltip === null ? {} : { 'tooltip-text': tooltip }) });
 			if (action.iconUrl) {
 				const image = new this.widgets.GtkImage({ visible: true, 'pixel-size': 16 });
 				image.setFromFile(action.iconUrl);
@@ -185,23 +193,26 @@ class Bubble {
 
 	update(data: BubbleData): void {
 		if (data.version < this.data.version) return;
-		const versionChanged = data.version !== this.data.version;
+		if (data.version !== this.data.version) this.motionSent = false;
 		this.data = data;
-		if (versionChanged && this.hovered) this.intent('motion');
+		this.iconOnly = nextIconOnlyState(this.iconOnly, data);
+		const iconOnlyLayout = this.iconOnly?.layout ?? false;
 		this.root.element.style.minWidth = data.minWidth > 0 ? data.minWidth + 'px' : '';
 		const monitor = this.context.display?.monitors().find(monitor => monitor.id === data.monitorId);
 		const maxChars = monitor ? Math.floor(monitor.width / 30) : 0;
 		for (const label of [this.summary, this.body]) label.element.style.maxWidth = maxChars ? maxChars + 'ch' : '';
 		this.summary.setText(data.summary);
 		this.body.setMarkup(sanitizeMarkup(data.body ?? ''));
+		const scale = Math.max(1, Math.round(this.root.element.ownerDocument.defaultView?.devicePixelRatio ?? 1));
+		for (const [property, value] of Object.entries(iconImageProperties(data.iconPixbuf, scale))) this.icon.setProperty(property, value);
 		this.icon.setFromFile(data.iconUrl ?? '');
-		this.iconBox.setSizeRequest(data.iconOnly && data.iconUrl ? 48 * 4 : -1, -1);
-		this.iconBox.setProperty('halign', data.iconOnly ? 'center' : 'start');
-		this.gauge.setSizeRequest(data.iconUrl ? 48 * 4 : 120, -1);
+		this.iconBox.setSizeRequest(iconOnlyLayout ? 48 * 4 : -1, -1);
+		this.iconBox.setProperty('halign', iconOnlyLayout ? 'center' : 'start');
+		this.gauge.setSizeRequest(gaugeWidthRequest, -1);
 		if (data.gaugeValue <= 100) this.gauge.setFraction(data.gaugeValue / 100);
 		this.setActions();
 		// xfce_notify_window_update_child_visibility
-		const visible = childVisibility(data);
+		const visible = childVisibility(data, iconOnlyLayout);
 		this.summary.setVisible(visible.summary);
 		this.body.setVisible(visible.body);
 		this.iconBox.setVisible(visible.icon);
@@ -302,6 +313,11 @@ export function createViewWithWidgets(context: ViewContext, widgets: NotifyWidge
 				context.root.dataset.notifydTheme = theme;
 				themeStyle.textContent = typeof data.css === 'string' ? data.css : '';
 				for (const { bubble } of bubbles.values()) bubble.setTheme(theme);
+				return;
+			}
+			// a failed theme change: only popups created from now on follow it.
+			if (message.type === 'theme-name' && typeof data.theme === 'string') {
+				theme = data.theme;
 				return;
 			}
 			if (typeof data.id !== 'number') return;

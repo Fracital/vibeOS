@@ -1,7 +1,7 @@
 // Native notifyd descriptor for the shared vgtk native port host.
 // The host evaluates native-notifyd / native-all and owns boot suppression.
 import type { NativePortDescriptor, NativePortHost, NativePortContext, NativePortHandle } from '../../vgtk/platform/nativePorts.ts';
-import { createNotifydBus } from './notifyd-bus.ts';
+import { createNotifydBus, readMachineId } from './notifyd-bus.ts';
 import { createNotifydWorker, type NotifydWorkerHandle } from './notifyd.worker.ts';
 import { createView } from './notifyd.view.ts';
 import { getNotifydThemeEngine } from './notifyd-theme.ts';
@@ -24,7 +24,7 @@ export function createPort(loadEngine: SqliteFactory = loadSqlite): NativePortDe
 			const bus = createNotifydBus(peer, message => host.readDBusBody(message), () => {
 				lost = true;
 				if (worker) void dispose().catch(console.error);
-			});
+			}, () => readMachineId(file => ctx.services.fs.readFile(file)));
 			function dispose(): Promise<void> {
 				if (!disposal) disposal = (async () => {
 					try { await worker?.dispose(); }
@@ -41,10 +41,15 @@ export function createPort(loadEngine: SqliteFactory = loadSqlite): NativePortDe
 				// will not suppress a wasm service until start resolves.
 				await host.openView({ kind: 'popup' });
 				viewOpened = true;
-				const storage = new SqliteLogStorage(ctx.services.fs, await loadEngine(), ctx.services.env);
-				// Validate an existing history before taking ownership. A bad database
-				// must not be replaced silently.
-				await storage.readEntries();
+				let storage: SqliteLogStorage | undefined = new SqliteLogStorage(ctx.services.fs, await loadEngine(), ctx.services.env);
+				// Upstream runs without a log when the history cannot open: popups keep
+				// working and every Log method answers "Log is unavailable". A bad
+				// database is left as it is, never replaced.
+				try { await storage.readEntries(); }
+				catch (error) {
+					console.error('xfce4-notifyd: notification log unavailable', error);
+					storage = undefined;
+				}
 				worker = await createNotifydWorker(ctx, storage, bus, () => {
 					void dispose().catch(console.error);
 				});

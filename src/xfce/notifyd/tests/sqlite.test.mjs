@@ -61,12 +61,18 @@ import { cacheLogIcon, serializeImageVariant, pixbufFromImageData } from '../xfc
 test('history icon cache matches GLib GVariant SHA1 and persistent tmp file format', async () => {
 	const directory = '/home/user/.cache/xfce4/notifyd/icons';
 	const files = new Map([['/tmp/test.png', Uint8Array.of(1, 2, 3)]]);
+	// the panel plugin (or the user) created the folder; the daemon never does.
+	const dirs = new Set(['/tmp', directory]);
 	const writes = [];
 	const fs = {
-		mkdir: async () => {},
-		readDir: async dir => [...files.keys()].filter(p => p.startsWith(dir + '/')).map(p => p.slice(dir.length + 1)),
-		readFile: async p => files.get(p),
-		writeFileAtomic: async (p, bytes) => { files.set(p, bytes.slice()); writes.push(p); },
+		mkdir: async () => { throw Error('the daemon must not create the icon folder'); },
+		stat: async p => { if (!files.has(p) && !dirs.has(p)) throw Error('ENOENT ' + p); return { size: 0 }; },
+		readFile: async p => { if (!files.has(p)) throw Error('ENOENT ' + p); return files.get(p); },
+		writeFileAtomic: async (p, bytes) => {
+			if (!dirs.has(p.slice(0, p.lastIndexOf('/')))) throw Error('ENOENT ' + p);
+			files.set(p, bytes.slice());
+			writes.push(p);
+		},
 	};
 	const image = [1, 2, 4, false, 8, 3, [1, 2, 3, 0, 4, 5, 6]];
 	// Independently checked with libglib g_variant_parse/get_data.

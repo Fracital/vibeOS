@@ -52,9 +52,15 @@ export class NotifyLogClient {
 	}
 }
 
+// The toolbar sensitivity follows xfce-notify-log-viewer.c exactly:
+// canClear goes on when a List page or RowAdded brings entries, off at
+// populate and Cleared, and to n_kept > 0 on Truncated; RowDeleted leaves
+// it alone. loading is only the edge-reached "Loading more" row; populate
+// shows no such row.
 export class LogViewerModel {
 	entries: HistoryEntry[] = [];
 	hasUnread = false;
+	canClear = false;
 	loading = false;
 	exhausted = false;
 	private queue: Promise<unknown> = Promise.resolve();
@@ -75,14 +81,20 @@ export class LogViewerModel {
 		return next;
 	}
 	private update() { if (!this.disposed) this.changed(); }
+	// xfce_notify_log_viewer_populate: List and HasUnread are separate
+	// calls; a failure of one only logs a warning and leaves the other.
 	refresh(): Promise<void> {
 		return this.serial(async () => {
-			this.entries = []; this.exhausted = false;
-			this.loading = true; this.update();
-			try {
-				const [entries, unread] = await Promise.all([this.client.list(), this.client.hasUnread()]);
-				this.entries = entries; this.hasUnread = unread; this.exhausted = entries.length < displayLimit;
-			} finally { this.loading = false; this.update(); }
+			this.entries = []; this.exhausted = false; this.canClear = false; this.hasUnread = false;
+			this.update();
+			const [entries, unread] = await Promise.allSettled([this.client.list(), this.client.hasUnread()]);
+			if (entries.status === 'fulfilled') {
+				this.entries = entries.value; this.exhausted = entries.value.length < displayLimit;
+				if (entries.value.length) this.canClear = true;
+			} else this.error(entries.reason);
+			if (unread.status === 'fulfilled') this.hasUnread = unread.value;
+			else this.error(unread.reason);
+			this.update();
 		});
 	}
 	more(): Promise<void> {
@@ -94,6 +106,7 @@ export class LogViewerModel {
 				const seen = new Set(this.entries.map(entry => entry.id));
 				this.entries.push(...rows.filter(entry => !seen.has(entry.id)));
 				this.exhausted = rows.length < displayLimit;
+				if (rows.length) this.canClear = true;
 			} finally { this.loading = false; this.update(); }
 		});
 	}
@@ -101,22 +114,37 @@ export class LogViewerModel {
 		const id = String(signal.args[0] ?? '');
 		switch (signal.member) {
 			case 'RowAdded': {
+				// added_row_fetched: insert at the top; no HasUnread call, an
+				// unread entry only switches Mark All Read on.
 				const entry = await this.client.get(id);
 				this.entries = [entry, ...this.entries.filter(row => row.id !== id)];
-				break;
+				if (!entry.isRead) this.hasUnread = true;
+				this.canClear = true;
+				this.update();
+				return;
 			}
 			case 'RowChanged': {
-				const updated = await Promise.all(this.entries.filter(row => !id || row.id === id).map(row => this.client.get(row.id)));
-				const byId = new Map(updated.map(row => [row.id, row]));
+				// One Get per changed row; a failed Get only skips that row.
+				const targets = this.entries.filter(row => !id || row.id === id).slice(0, id ? 1 : undefined);
+				const fetched = await Promise.allSettled(targets.map(row => this.client.get(row.id)));
+				const byId = new Map<string, HistoryEntry>();
+				fetched.forEach((result, i) => {
+					if (result.status === 'fulfilled') byId.set(targets[i].id, result.value);
+					else this.error(result.reason);
+				});
 				this.entries = this.entries.map(row => byId.get(row.id) ?? row);
 				break;
 			}
 			case 'RowDeleted': this.entries = this.entries.filter(row => row.id !== id); break;
-			case 'Truncated':
-				this.entries = this.entries.slice(0, Math.max(0, Number(signal.args[0])));
-				if (this.entries.length === Number(signal.args[0])) this.exhausted = true;
+			case 'Truncated': {
+				// xfce_notify_log_viewer_log_truncated removes rows with index
+				// n > n_kept_entries, so one row more than kept stays listed.
+				const kept = Math.max(0, Number(signal.args[0]) || 0);
+				this.entries = this.entries.slice(0, kept + 1);
+				this.canClear = kept > 0;
 				break;
-			case 'Cleared': this.entries = []; this.hasUnread = false; this.exhausted = true; this.update(); return;
+			}
+			case 'Cleared': this.entries = []; this.hasUnread = false; this.canClear = false; this.exhausted = true; this.update(); return;
 			default: return;
 		}
 		this.hasUnread = await this.client.hasUnread();
@@ -156,6 +184,16 @@ export class LogSelection {
 		if (this.last && !ids.includes(this.last)) this.last = undefined;
 	}
 	clear(): void { this.selected.clear(); this.last = undefined; }
+}
+
+// notify_log_format_tooltip, including its inverted third branch: with no
+// timestamp, a NULL body prints "(null)" and a body is dropped. The app
+// name goes into the markup unescaped, as upstream does.
+export function logTooltipMarkup(appName: string, timestamp: string | null, body: string | null): string {
+	if (timestamp !== null && body !== null) return '<b>' + appName + '</b> - ' + timestamp + '\n' + body;
+	if (timestamp !== null) return '<b>' + appName + '</b> - ' + timestamp;
+	if (body === null) return '<b>' + appName + '</b>\n(null)';
+	return '<b>' + appName + '</b>';
 }
 
 export function relativeTimestamp(timestamp: bigint, now: bigint): string | undefined {

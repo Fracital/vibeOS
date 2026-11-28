@@ -42,11 +42,11 @@ try {
  root.querySelector('#preview_button').click();assert(messages.some(m=>m.type==='preview'),'preview intent');
  root.querySelector('#datetime_format select').value='custom';root.querySelector('#datetime_format select').dispatchEvent(new Event('change',{bubbles:true}));snapshot.values['/date-time-format']='custom';send('config',snapshot);
  assert(!root.querySelector('#custom_datetime_format input').disabled,'custom timestamp dependency');
- button(tabs,'Applications').click();send('applications',[]);await frame();
+ button(tabs,'Applications').click();send('applications',{rows:[],rebuild:true});await frame();
  const appList=root.querySelector('#applications .g-list');
  const appPlaceholder=appList.querySelector(':scope > .g-label');
  assert(appPlaceholder&&appPlaceholder.textContent.includes('no known applications')&&!appPlaceholder.hasAttribute('data-vgtk-inactive'),'empty app list uses real non-row placeholder');
- send('applications',[{id:'app',name:'Demo App',count:3,icon:null,muted:false,allowCritical:true,includeInLog:true,sensitive:true}]);await frame();
+ send('applications',{rows:[{id:'app',name:'Demo App',count:3,icon:null,muted:false,allowCritical:true,includeInLog:true,sensitive:true}],rebuild:true});await frame();
  assert(root.querySelector('.g-expander').textContent.includes('Demo App'),'known app row');
  assert(appPlaceholder.hasAttribute('data-vgtk-inactive'),'app row hides existing placeholder');
  root.querySelector('.g-expander .g-title').click();
@@ -55,7 +55,7 @@ try {
  button(root,'Forget Application').click();
  assert(modal&&modal.element.textContent.includes('Demo App'),'forget confirmation');
  button(modal.element,'Cancel').click();assert(!messages.some(m=>m.type==='application-forget'),'cancel does not forget');
- send('applications',[]);await frame();
+ send('applications',{rows:[],rebuild:true});await frame();
  assert(!appPlaceholder.hasAttribute('data-vgtk-inactive'),'removing last app restores placeholder');
  button(tabs,'Log').click();
  const logList=root.querySelector('#log .g-list');
@@ -87,6 +87,10 @@ try {
  logTool('Mark all unread notifications as read').click();assert(messages.some(m=>m.type==='history-read-all'),'read all intent');
  logTool('Refresh the notification log').click();assert(messages.some(m=>m.type==='history-refresh'),'refresh intent');
  button(root,'Help').click();assert(messages.some(m=>m.type==='help'),'help action');
+ send('help-prompt');assert(modal&&modal.element.textContent.includes('Do you want to read the manual online?'),'help prompt');
+ button(modal.element,'Cancel').click();assert(last('help-auto')?.active===false,'help cancel stores auto-online=false');
+ send('preview-error','ServiceUnknown');assert(modal&&modal.element.textContent.includes('Notification preview failed')&&modal.element.textContent.includes('ServiceUnknown'),'preview error dialog');
+ button(modal.element,'Close').click();
  button(root,'Close').click();assert(messages.some(m=>m.type==='close'),'close action');
  view.dispose();assert(!root.querySelector('.xfce-notifyd-config'),'view disposed');
  window.configResult={checks,dpr:devicePixelRatio,focus:document.hasFocus()};

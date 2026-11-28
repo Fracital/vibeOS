@@ -29,7 +29,23 @@ interface Active {
 	version: number;
 	releaseId?: string;
 	iconUrl?: string;
+	iconResolved: boolean;
 	actionIcons: (string | undefined)[];
+}
+
+// g_themed_icon_new_with_default_fallbacks: the name, its dash-stripped
+// prefixes, then the -symbolic variant of each. GtkIconHelper shows
+// image-missing when none of them exists.
+export function themedIconNames(name: string): string[] {
+	const symbolic = name.endsWith('-symbolic');
+	const base = symbolic ? name.slice(0, -9) : name;
+	const names = [name];
+	for (let last = base; last.includes('-');) {
+		last = last.slice(0, last.lastIndexOf('-'));
+		names.push(symbolic ? last + '-symbolic' : last);
+	}
+	const variants = names.map(n => n.endsWith('-symbolic') ? n.slice(0, -9) : n + '-symbolic').filter(n => !names.includes(n));
+	return [...names, ...variants, 'image-missing'];
 }
 
 export function selectMonitors(monitors: MonitorInfo[], active: string | undefined, showOn: number): MonitorInfo[] {
@@ -53,6 +69,8 @@ export async function createNotifydWorker(
 	storage?: LogStorage,
 	bus: NotifydBus = context.services.bus,
 	onQuit?: () => void,
+	// opt-in native extension; the wasm baseline has no sound support.
+	options: { sound?: boolean } = {},
 ): Promise<NotifydWorkerHandle> {
 	const { services, send } = context;
 	const active = new Map<number, Active>();
@@ -63,7 +81,8 @@ export async function createNotifydWorker(
 	let unsubscribe = () => {};
 	const reportError = (error: unknown) => console.error('notifyd:', error);
 	const themeProvider = new NotifydTheme(getNotifydThemeEngine(services),
-		(theme, css) => send('theme', { theme, css: css ?? null }), reportError);
+		(theme, css) => send('theme', { theme, css: css ?? null }), reportError,
+		theme => send('theme-name', { theme }));
 	const log = storage ? new XfceNotifyLog(storage, signal => emitLogSignal(bus, signal), reportError) : undefined;
 
 	async function playSound(sound: NotificationSound): Promise<void> {
@@ -92,6 +111,7 @@ export async function createNotifydWorker(
 		send('bubble', {
 			id: entry.notification.id, monitorId: popup.monitor.id, version: entry.version,
 			summary: p.summary, body: p.body, iconOnly: p.iconOnly, iconUrl: entry.iconUrl ?? null,
+			iconPixbuf: !!p.iconPixmap, iconResolved: entry.iconResolved,
 			actions: p.actions.actions.map((a, index) => ({
 				id: a.id, label: a.label, iconUrl: entry.actionIcons[index] ?? null,
 			})),
@@ -102,13 +122,27 @@ export async function createNotifydWorker(
 		});
 	}
 
+	// reserved_rectangles: per monitor, in placement order. The overlap
+	// search takes the first intersecting rectangle, and a window placed
+	// again moves to the end, so the order changes where the next one lands.
+	const reserved = new Map<string, Popup[]>();
+	function unreserve(popup: Popup): void {
+		for (const [monitorId, list] of reserved) {
+			const index = list.indexOf(popup);
+			if (index >= 0) list.splice(index, 1);
+			if (!list.length) reserved.delete(monitorId);
+		}
+	}
+
 	function position(entry: Active, popup: Popup): void {
 		if (!popup.size) return;
+		unreserve(popup);
 		const workarea = popup.monitor.workarea;
-		const reserved = [...active.values()].filter(other => other !== entry)
-			.map(other => other.popups.get(popup.monitor.id)?.geometry)
-			.filter((geometry): geometry is Rectangle => !!geometry);
-		popup.geometry = placeNotificationWindow(popup.size, workarea, entry.config.notifyLocation, reserved);
+		const list = reserved.get(popup.monitor.id) ?? [];
+		popup.geometry = placeNotificationWindow(popup.size, workarea, entry.config.notifyLocation,
+			list.map(other => other.geometry).filter((geometry): geometry is Rectangle => !!geometry));
+		list.push(popup);
+		reserved.set(popup.monitor.id, list);
 		const g = translateGeometry(popup.geometry, workarea, entry.config.notifyLocation, popup.ltr);
 		const direction = slideDirection(entry.config.notifyLocation, popup.ltr);
 		const edgeDistance = direction > 0 ? popup.monitor.x + popup.monitor.width - g.x - g.width : g.x - popup.monitor.x;
@@ -130,12 +164,22 @@ export async function createNotifydWorker(
 		try {
 			if (properties.iconPixmap) url = await pixbufDataUrl(properties.iconPixmap);
 			else if (properties.iconName) {
-				const file = iconFilePath(properties.iconName);
+				// xfce_notify_window_set_icon_name: an absolute path or file://
+				// URI is a file icon or nothing; any other name is a themed icon.
+				const name = properties.iconName;
+				const file = iconFilePath(name);
 				if (file) {
 					const opened = await services.fs.openUrl(file);
 					url = opened.url;
 					releaseId = opened.releaseId;
-				} else url = (await services.icons.lookup(properties.iconName, 48))?.url;
+				} else if (!name.startsWith('/') && !name.startsWith('file://')) {
+					// GTK tries every name in one theme before the next theme;
+					// the lookup service takes one name, so names go one by one.
+					for (const candidate of themedIconNames(name)) {
+						url = (await services.icons.lookup(candidate, 48))?.url;
+						if (url) break;
+					}
+				}
 			}
 		} catch (error) { reportError(error); }
 		const actionIcons = await Promise.all(properties.actions.actions.map(async action => {
@@ -151,20 +195,41 @@ export async function createNotifydWorker(
 		releaseIcon(entry);
 		entry.releaseId = releaseId;
 		entry.iconUrl = url;
+		entry.iconResolved = true;
 		entry.actionIcons = actionIcons;
 		for (const popup of entry.popups.values()) sendPopup(entry, popup);
 	}
 
+	// xfce_notify_daemon_screen_changed and update_workarea_positions.
 	function updateMonitors(monitors: MonitorInfo[]): void {
 		for (const entry of active.values()) {
 			const id = entry.notification.id;
 			const existing = [...entry.popups.values()];
 			const available = existing.filter(popup => monitors.some(monitor => monitor.id === popup.monitor.id));
-			const targets = entry.config.showNotificationsOn === 2 || !available.length
+			// Windows are only created by Notify, so a new monitor gets none, even
+			// for all-monitors. A window whose monitor is gone is placed with
+			// monitor index 0 (xfce_notify_daemon_get_monitor_index). A
+			// notification that never had a monitor is shown now.
+			const targets = !existing.length
 				? selectMonitors(monitors, services.display.activeMonitor(), entry.config.showNotificationsOn)
-				: available.map(popup => monitors.find(monitor => monitor.id === popup.monitor.id)!);
-			for (const [monitorId] of entry.popups) {
+				: available.length
+					? available.map(popup => monitors.find(monitor => monitor.id === popup.monitor.id)!)
+					: monitors.slice(0, 1);
+			if (existing.length && !available.length && targets.length) {
+				// the same window, with its running timer, moves to monitor 0.
+				const [oldId, kept] = entry.popups.entries().next().value!;
+				unreserve(kept);
+				entry.popups.delete(oldId);
+				send('remove', { id, monitorId: oldId });
+				daemon.moveWindow(id, oldId, targets[0].id);
+				kept.monitor = targets[0];
+				kept.size = undefined;
+				entry.popups.set(targets[0].id, kept);
+				sendPopup(entry, kept);
+			}
+			for (const [monitorId, popup] of entry.popups) {
 				if (!targets.some(target => target.id === monitorId)) {
+					unreserve(popup);
 					entry.popups.delete(monitorId);
 					daemon.removeWindow(id, monitorId);
 					send('remove', { id, monitorId });
@@ -183,7 +248,10 @@ export async function createNotifydWorker(
 				}
 			}
 		}
-		for (const entry of active.values()) {
+		// The lists are emptied, then g_tree_foreach places every window again
+		// in the tree's descending ID order.
+		reserved.clear();
+		for (const entry of [...active.values()].sort((a, b) => b.notification.id - a.notification.id)) {
 			for (const popup of entry.popups.values()) position(entry, popup);
 		}
 	}
@@ -193,6 +261,7 @@ export async function createNotifydWorker(
 		settings: services.xfconf.channel('xfce4-notifyd'),
 		monitorIds: config => selectMonitors(services.display.monitors(), services.display.activeMonitor(), config.showNotificationsOn).map(monitor => monitor.id),
 		log,
+		sound: options.sound === true,
 		desktopIcon,
 		cacheIcon: async (data, path, icon, desktopId) => {
 			try { return await cacheLogIcon(services.fs, services.env, data, path, icon, desktopId, desktopIcon); }
@@ -201,7 +270,7 @@ export async function createNotifydWorker(
 		reportError,
 		events: {
 			show(notification, config) {
-				const entry: Active = { notification, config, popups: new Map(), version: 1, actionIcons: [] };
+				const entry: Active = { notification, config, popups: new Map(), version: 1, iconResolved: false, actionIcons: [] };
 				active.set(notification.id, entry);
 				for (const monitor of selectMonitors(services.display.monitors(), services.display.activeMonitor(), config.showNotificationsOn)) {
 					const popup = { monitor, ltr: true, opacity: config.initialOpacity, slide: 0 };
@@ -214,7 +283,9 @@ export async function createNotifydWorker(
 				const entry = active.get(notification.id);
 				if (!entry) return;
 				entry.version++;
-				entry.iconUrl = undefined;
+				// the old icon stays until the new one is resolved; upstream
+				// sets both icon properties within one thawed update.
+				entry.iconResolved = false;
 				entry.actionIcons = [];
 				for (const popup of entry.popups.values()) sendPopup(entry, popup);
 				void resolveIcons(entry);
@@ -223,6 +294,7 @@ export async function createNotifydWorker(
 				const entry = active.get(id);
 				if (!entry) return;
 				active.delete(id);
+				for (const popup of entry.popups.values()) unreserve(popup);
 				send('remove', { id });
 				releaseIcon(entry);
 			},
@@ -261,9 +333,6 @@ export async function createNotifydWorker(
 	try {
 		await daemon.loadConfig();
 		await themeProvider.ready();
-		if (daemon.config.notificationLog && !storage) {
-			throw new Error('Native notifyd requires persistent history storage when notification logging is enabled');
-		}
 		unsubscribe = services.display.subscribe(updateMonitors);
 		releaseBus = await registerNotifyd(bus, daemon, () => {
 			void dispose().catch(reportError).finally(onQuit);

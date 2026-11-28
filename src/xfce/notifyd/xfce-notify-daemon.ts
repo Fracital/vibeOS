@@ -3,7 +3,7 @@
 // 2015 Ali Abdallah; GPL-2.0-only, see COPYING.
 // GObject and generated GDBus skeleton boilerplate omitted. Monitor placement,
 // theme providers and bus-name acquisition are separate view/worker stages.
-// Exact GLib Unicode application matching remains deferred.
+// g_utf8_casefold is approximated by JS upper then lower casing.
 
 import {
 	CloseReason, Urgency, deniedCriticalNotificationsProp, displayFields,
@@ -65,6 +65,10 @@ export function placeNotificationWindow(
 	return widgetGeom;
 }
 
+// a{sv} entries in message order. Upstream walks the dictionary with
+// g_variant_iter, so a repeated key is seen once per occurrence.
+export type NotificationHints = Record<string, unknown> | readonly (readonly [string, unknown])[];
+
 export interface NotificationRequest {
 	appName: string;
 	replacesId: number;
@@ -72,7 +76,7 @@ export interface NotificationRequest {
 	summary: string;
 	body: string;
 	actions: string[];
-	hints: Record<string, unknown>;
+	hints: NotificationHints;
 	expireTimeout: number;
 }
 
@@ -171,16 +175,36 @@ function asciiLower(value: string): string {
 	return value.replace(/[A-Z]/g, (c) => c.toLowerCase());
 }
 
-// g_str_match_string matches each case-folded search token to a token prefix.
-function matchString(search: string, candidate: string): boolean {
-	const tokenize = (s: string) => s.normalize('NFC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-	return tokenize(search).every((token) => tokenize(candidate).some((word) => word.startsWith(token)));
+// g_ascii_strcasecmp compares UTF-8 bytes, which is code point order. The
+// JS < operator compares UTF-16 units and sorts astral characters before
+// U+E000..U+FFFF, which would put known_applications in another order.
+export function asciiStrcasecmp(a: string, b: string): number {
+	const x = Array.from(asciiLower(a), (c) => c.codePointAt(0)!);
+	const y = Array.from(asciiLower(b), (c) => c.codePointAt(0)!);
+	for (let i = 0; i < Math.min(x.length, y.length); ++i) if (x[i] !== y[i]) return x[i] - y[i];
+	return x.length - y.length;
+}
+
+// g_str_tokenize_and_fold: a word is a run of letters, marks and numbers
+// (g_unichar_isalnum or g_unichar_ismark), normalized with G_NORMALIZE_ALL
+// (NFKD) and then case folded. Upper then lower casing stands in for
+// g_utf8_casefold, so the sharp s folds to "ss" as in GLib.
+function tokenizeAndFold(value: string): string[] {
+	return (value.match(/[\p{L}\p{M}\p{N}]+/gu) ?? []).map((word) => word.normalize('NFKD').toUpperCase().toLowerCase());
+}
+
+// g_str_match_string (search, hit, FALSE): every search token must be a
+// prefix of some hit token. A search term without tokens matches anything.
+export function matchString(search: string, candidate: string): boolean {
+	const hits = tokenizeAndFold(candidate);
+	return tokenizeAndFold(search).every((token) => hits.some((word) => word.startsWith(token)));
 }
 
 interface ActiveWindow {
 	window: XfceNotifyWindow;
 	width: number;
 	edgeDistance: number;
+	monitorId: string;
 }
 
 interface Active {
@@ -194,10 +218,10 @@ interface HintValue {
 	value: unknown;
 }
 
-function hint(value: unknown, signature: string): unknown {
+function hint(value: unknown, ...signatures: string[]): unknown {
 	if (value && typeof value === 'object' && 'signature' in value && 'value' in value) {
 		const variant = value as HintValue;
-		return variant.signature === signature ? variant.value : undefined;
+		return signatures.includes(variant.signature) ? variant.value : undefined;
 	}
 	return value;
 }
@@ -211,6 +235,9 @@ export interface DaemonOptions {
 	desktopIcon?: (desktopId: string) => Promise<string | null>;
 	cacheIcon?: (imageData: unknown, imagePath: string | null, appIcon: string, desktopId: string | null) => Promise<string | null>;
 	reportError?: (error: unknown) => void;
+	// ENABLE_SOUND. The wasm baseline builds with -Dsound=disabled, so it
+	// neither advertises "sound" nor reads the sound hints; off by default.
+	sound?: boolean;
 }
 
 export class XfceNotifyDaemon {
@@ -254,7 +281,7 @@ export class XfceNotifyDaemon {
 
 	getCapabilities(): string[] {
 		const capabilities = ['action-icons', 'actions', 'body', 'body-hyperlinks', 'body-markup', 'icon-static'];
-		if (this.options.events.sound) capabilities.push('sound');
+		if (this.options.sound && this.options.events.sound) capabilities.push('sound');
 		capabilities.push('x-canonical-private-icon-only');
 		return capabilities;
 	}
@@ -264,7 +291,7 @@ export class XfceNotifyDaemon {
 		const known = strings(await this.options.settings.getProperty(knownApplicationsProp));
 		let index = 0;
 		for (let i = 0; i < known.length; ++i) {
-			if (asciiLower(known[i]) < asciiLower(newAppName)) index = i + 1;
+			if (asciiStrcasecmp(known[i], newAppName) < 0) index = i + 1;
 			else if (newAppName === known[i]) return;
 		}
 		known.splice(index, 0, newAppName);
@@ -283,7 +310,8 @@ export class XfceNotifyDaemon {
 		const log = this.options.log;
 		if (!log) return null;
 		const id = log.insert(entry);
-		if (this.config.logMaxSizeEnabled && this.config.logMaxSize > 0) log.truncate(this.config.logMaxSize);
+		// upstream reads log-max-size as a signed int: past 2^31-1 it skips truncation
+		if (this.config.logMaxSizeEnabled && (this.config.logMaxSize | 0) > 0) log.truncate(this.config.logMaxSize);
 		return id;
 	}
 
@@ -304,35 +332,47 @@ export class XfceNotifyDaemon {
 	private async notifyImpl(request: NotificationRequest): Promise<{ id: number; suppressed: boolean }> {
 		const { appName, replacesId, appIcon, summary, body, actions: actionsData, hints } = request;
 		let expireTimeout = request.expireTimeout;
+		// a present image-data or icon-data hint of the wrong type still wins
+		// the icon priority; notify_pixbuf_from_image_data then yields none.
 		let imageData: unknown;
+		let imageDataSet = false;
+		// the icon cache hashes the hint as sent, of any variant type, like
+		// xfce_notify_log_cache_icon
+		let imageDataVariant: unknown = null;
 		let iconData: unknown;
+		let iconDataSet = false;
 		let imagePath: string | null = null;
 		let desktopId: string | null = null;
 		let iconName: string | null = null;
 		let iconPixmap: ImageDataHint | null = null;
 		let iconId: string | null = null;
 		let valueHint = 0;
-		let urgency: Urgency = Urgency.Normal;
+		// the raw byte; only 0..2 are valid XfceNotifyUrgency values.
+		let urgency: number = Urgency.Normal;
 		let valueHintSet = false;
 		let iconOnly = false;
 		let transient = false;
 		let actionsAreIconNames = false;
-		let sound: NotificationSound | undefined = this.config.muteSounds ? undefined : {};
+		let sound: NotificationSound | undefined = this.options.sound && this.options.events.sound && !this.config.muteSounds ? {} : undefined;
 		let logLevelOk = false;
 		let logLevelAppsOk = false;
 		const outId = replacesId !== 0 ? replacesId : this.generateId();
 
-		for (const [key, value] of Object.entries(hints)) {
+		for (const [key, value] of Array.isArray(hints) ? hints : Object.entries(hints)) {
 			if (key === 'urgency') {
 				const v = hint(value, 'y');
-				if (v === 0 || v === 1 || v === 2) urgency = v;
+				if (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 255) urgency = v;
 			} else if (key === 'image-data' || key === 'image_data') {
 				imageData = hint(value, '(iiibiiay)');
+				imageDataVariant = value;
+				imageDataSet = true;
 			} else if (key === 'icon-data' || key === 'icon_data') {
 				iconData = hint(value, '(iiibiiay)');
+				iconDataSet = true;
 			} else if (key === 'image-path' || key === 'image_path') {
-				const v = hint(value, 's');
-				if (typeof v === 'string') imagePath = v;
+				// g_variant_get_string reads s, o and g; any other type gives NULL.
+				const v = hint(value, 's', 'o', 'g');
+				imagePath = typeof v === 'string' ? v : null;
 			} else if (key === 'desktop_entry' || key === 'desktop-entry') {
 				const v = hint(value, 's');
 				if (typeof v === 'string') desktopId = v;
@@ -345,7 +385,8 @@ export class XfceNotifyDaemon {
 			} else if (key === 'transient') {
 				transient = true;
 			} else if (key === 'action-icons') {
-				actionsAreIconNames = hint(value, 'b') === true;
+				const v = hint(value, 'b');
+				if (typeof v === 'boolean') actionsAreIconNames = v;
 			} else if (key === 'x-canonical-private-icon-only') {
 				iconOnly = true;
 			} else if (key === 'sound-file' || key === 'sound-name') {
@@ -368,10 +409,10 @@ export class XfceNotifyDaemon {
 		}
 		const applicationIsMuted = this.applicationIsMuted(newAppName);
 
-		if (imageData != null) iconPixmap = pixbufFromImageData(imageData);
+		if (imageDataSet) iconPixmap = imageData != null ? pixbufFromImageData(imageData) : null;
 		else if (imagePath !== null) iconName = imagePath;
 		else if (appIcon !== '') iconName = appIcon;
-		else if (iconData != null) iconPixmap = pixbufFromImageData(iconData);
+		else if (iconDataSet) iconPixmap = iconData != null ? pixbufFromImageData(iconData) : null;
 		else if (desktopId !== null) iconName = await this.options.desktopIcon?.(desktopId) ?? null;
 
 		const actions: NotificationActions = { idsAreIconNames: actionsAreIconNames, actions: [] };
@@ -393,7 +434,7 @@ export class XfceNotifyDaemon {
 		let logId: string | null = null;
 		if (this.config.notificationLog && this.options.log && logLevelOk && logLevelAppsOk &&
 			!transient && !this.excludedFromLog.has(newAppName)) {
-			iconId = this.options.cacheIcon ? await this.options.cacheIcon(imageData, imagePath, appIcon, desktopId) : iconName;
+			iconId = this.options.cacheIcon ? await this.options.cacheIcon(imageDataSet ? imageDataVariant : null, imagePath, appIcon, desktopId) : iconName;
 			const n = active?.notification;
 			if (!n || summary !== n.getSummary() || body !== n.getBody() || iconId !== n.getIconId()) {
 				logId = this.logInsert({ appId: newAppName, summary, body, iconId, expireTimeout, actions });
@@ -409,9 +450,18 @@ export class XfceNotifyDaemon {
 
 		const suppressed = urgency !== Urgency.Critical &&
 			((this.config.doNotDisturb && (!valueHintSet || !this.config.gaugeIgnoresDnd)) || applicationIsMuted);
+		// g_object_new and g_object_set skip a value outside the GParamSpec
+		// range: expire-timeout is uint 0..G_MAXINT, gauge-value uint 0..100 and
+		// urgency an enum. The property keeps its previous value, or the
+		// zero-filled instance value for a new notification, so a -2 timeout
+		// (or the -1 that a /expire-timeout of -1 passes through) never expires.
+		const previous = active?.notification.properties;
 		const properties: NotificationProperties = {
 			summary: summaryText, body: bodyText, iconOnly, iconName, iconPixmap, iconId,
-			gaugeValue: valueHint >>> 0, gaugeValueSet: valueHintSet, actions, expireTimeout, urgency,
+			gaugeValue: valueHint >= 0 && valueHint <= 100 ? valueHint : previous?.gaugeValue ?? 0,
+			gaugeValueSet: valueHintSet, actions,
+			expireTimeout: expireTimeout >= 0 ? expireTimeout : previous?.expireTimeout ?? 0,
+			urgency: urgency <= Urgency.Critical ? urgency as Urgency : previous?.urgency ?? Urgency.Low,
 		};
 		if (this.disposed) throw new Error('notifyd disposed');
 		if (suppressed) {
@@ -454,10 +504,10 @@ export class XfceNotifyDaemon {
 		if (!active || active.windows.has(monitorId)) return;
 		const p = active.notification.properties;
 		const item: ActiveWindow = {
-			width: 300, edgeDistance: 0,
+			width: 300, edgeDistance: 0, monitorId,
 			window: new XfceNotifyWindow({
-				opacity: value => this.options.events.opacity(id, value, monitorId),
-				slide: pixels => this.options.events.slide(id, pixels, monitorId),
+				opacity: value => this.options.events.opacity(id, value, item.monitorId),
+				slide: pixels => this.options.events.slide(id, pixels, item.monitorId),
 				closed: reason => this.closed(id, reason),
 				actionInvoked: action => this.actionInvoked(id, action),
 			}, active.config.initialOpacity, active.notification.doFadeout, active.notification.doSlideout,
@@ -467,6 +517,17 @@ export class XfceNotifyDaemon {
 		item.window.setExpireTimeout(p.expireTimeout);
 		item.window.setUrgency(p.urgency);
 		item.window.realize();
+	}
+
+	// a window whose monitor is gone stays open, with its timer and hover
+	// state, and is placed on another monitor.
+	moveWindow(id: number, from: string, to: string): void {
+		const active = this.activeNotifications.get(id);
+		const item = active?.windows.get(from);
+		if (!item || active!.windows.has(to)) return;
+		active!.windows.delete(from);
+		item.monitorId = to;
+		active!.windows.set(to, item);
 	}
 
 	removeWindow(id: number, monitorId: string): void {
@@ -532,7 +593,11 @@ export class XfceNotifyDaemon {
 			const setting = settings.find((s) => s[0] === path);
 			if (setting) Object.assign(this.config, { [setting[1]]: settingValue(setting, value) });
 			if (path === '/do-not-disturb' && this.config.doNotDisturb) {
-				const toRemove = [...this.activeNotifications.values()].filter((entry) => entry.notification.getUrgency() < Urgency.Critical);
+				// g_tree_foreach walks the descending-ID tree and prepends, so
+				// NotificationClosed goes out in ascending ID order.
+				const toRemove = [...this.activeNotifications.values()]
+					.filter((entry) => entry.notification.getUrgency() < Urgency.Critical)
+					.sort((a, b) => a.notification.id - b.notification.id);
 				for (const entry of toRemove) this.closed(entry.notification.id, CloseReason.Unknown);
 			} else if (path === '/do-fadeout') {
 				for (const entry of this.activeNotifications.values()) {

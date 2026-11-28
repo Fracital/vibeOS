@@ -2,6 +2,7 @@
 import type { NativePortDescriptor } from '../../../vgtk/platform/nativePorts.ts';
 import { createConfigWorker } from '../config/config.worker.ts';
 import { createConfigView } from '../config/config.view.ts';
+import { configCli } from '../config/cli.ts';
 
 export const port: NativePortDescriptor = {
 	id: 'notifyd-config',
@@ -10,6 +11,8 @@ export const port: NativePortDescriptor = {
 	startup: 'on-demand',
 	instancePolicy: 'per-launch',
 	view: createConfigView,
+	// --version, --help and option errors end before the dialog opens
+	cli: configCli,
 	async start(host, context) {
 		const worker = await createConfigWorker(context);
 		try {

@@ -1,20 +1,29 @@
 // xfce4-notifyd-config/main.c and xfce-notify-log-viewer.c, upstream 9031cd94.
 // GPL-2.0-only. All settings and history operations go through guest services.
 import type { WorkerContext, WorkerProgram, ProgramMessage } from '../../../vgtk/shell.ts';
-import { migrateSettings, knownApplicationsProp, mutedApplicationsProp,
+import { migrateSettings, knownApplicationsProp, mutedApplicationsProp, isNotificationLink,
 	deniedCriticalNotificationsProp, excludedFromLogApplicationsProp } from '../xfce-notify-common.ts';
-import { readConfig, writeConfig, sensitivity, listThemes, knownApplications,
-	setAppSwitch, forgetApplication, previewNotification, configProperties, type AppSwitch } from './model.ts';
+import { readConfig, writeConfig, sensitivity, listThemes, knownApplications, normalizeConfig, themeChanged,
+	updateAppSwitches, setAppSwitch, forgetApplication, PreviewSender, configProperties,
+	type AppSwitch, type KnownApplication } from './model.ts';
 import { ConfigAssets } from './assets.ts';
 import { NotifyLogClient, LogViewerModel } from './history.ts';
+import { helpUri, readAutoOnline, writeAutoOnline } from './help.ts';
+
+const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 export async function createConfigWorker(ctx: WorkerContext): Promise<WorkerProgram> {
 	const { bus, xfconf, fs, env, garcon, launcher } = ctx.services;
 	const channel = xfconf.channel('xfce4-notifyd');
 	await migrateSettings(channel);
 	await channel.prefetch();
+	await normalizeConfig(channel);
+	// The theme list is read once, when the dialog is built.
+	let themes = await listThemes(fs, env);
 	const client = new NotifyLogClient(bus);
 	const assets = new ConfigAssets(ctx.services);
+	const preview = new PreviewSender(bus, (ctx as WorkerContext & { pid?: number }).pid);
+	let apps: (KnownApplication & { iconUrl: string | null })[] = [];
 	let historyGeneration = 0;
 	let historyPending: Promise<void> = Promise.resolve();
 	let disposed = false;
@@ -24,7 +33,7 @@ export async function createConfigWorker(ctx: WorkerContext): Promise<WorkerProg
 	};
 	const publishHistory = () => {
 		const generation = ++historyGeneration;
-		const snapshot = { entries: [...history.entries], hasUnread: history.hasUnread, loading: history.loading, exhausted: history.exhausted };
+		const snapshot = { entries: [...history.entries], hasUnread: history.hasUnread, canClear: history.canClear, loading: history.loading, exhausted: history.exhausted };
 		historyPending = historyPending.then(async () => {
 			if (disposed || generation !== historyGeneration) return;
 			const entries = await Promise.all(snapshot.entries.map(async entry => ({ ...entry, ...await assets.history(entry) })));
@@ -39,16 +48,20 @@ export async function createConfigWorker(ctx: WorkerContext): Promise<WorkerProg
 	}
 	async function publishConfig() {
 		const values = await readConfig(channel);
-		const themes = await listThemes(fs, env, String(values['/theme']));
 		if (!disposed) ctx.send('config', { values, sensitivity: sensitivity(values), themes, timezone: env.TZ || 'UTC', locale: env.LC_TIME || env.LC_ALL || env.LANG || 'C' });
 	}
-	async function publishApplications() {
+	// xfce4_notifyd_known_applications_changed: GetAppIdCounts and a full
+	// rebuild only when known_applications changes. Log signals and desktop
+	// file changes do not refresh the counts or names.
+	async function rebuildApplications() {
 		const counts = await client.counts().catch(error => { report(error); return new Map<string, number>(); });
-		const apps = await knownApplications(channel, counts, await garcon.listApplications());
-		const rows = await Promise.all(apps.map(async app => {
-			return { ...app, iconUrl: await assets.application(app.id, app.icon) };
-		}));
-		if (!disposed) ctx.send('applications', rows);
+		const rows = await knownApplications(channel, counts, await garcon.listApplications());
+		apps = await Promise.all(rows.map(async app => ({ ...app, iconUrl: app.sensitive ? await assets.application(app.id, app.icon) : null })));
+		if (!disposed) ctx.send('applications', { rows: apps.map(app => ({ ...app })), rebuild: true });
+	}
+	function updateApplications(path: string, value: unknown) {
+		apps = updateAppSwitches(apps, path, value) as typeof apps;
+		if (!disposed) ctx.send('applications', { rows: apps.map(app => ({ ...app })), rebuild: false });
 	}
 	async function publishDaemon() {
 		const [running] = await bus.call('org.freedesktop.DBus', '/org/freedesktop/DBus',
@@ -61,30 +74,46 @@ export async function createConfigWorker(ctx: WorkerContext): Promise<WorkerProg
 		}
 		if (!disposed) ctx.send('daemon', { running: running === true, sound });
 	}
+	// xfce_notifyd_config_show_notification_preview: a failed show opens
+	// xfce_dialog_show_error with "Notification preview failed".
+	async function showPreview() {
+		try { await preview.send(); }
+		catch (error) { if (!disposed) ctx.send('preview-error', message(error)); }
+	}
+	// xfce_dialog_show_help_uri: xfce-open --launch WebBrowser 'uri', and on
+	// failure an error dialog.
+	async function openHelp() {
+		try { await launcher.spawn(['xfce-open', '--launch', 'WebBrowser', helpUri(env)]); }
+		catch (error) { if (!disposed) ctx.send('help-error', message(error)); }
+	}
 	const properties = new Set<string>(configProperties);
-	const appProperties = new Set([knownApplicationsProp, mutedApplicationsProp, deniedCriticalNotificationsProp, excludedFromLogApplicationsProp]);
-	const changeId = channel.connect('property-changed', (_channel, path) => {
+	const switchProperties = new Set([mutedApplicationsProp, deniedCriticalNotificationsProp, excludedFromLogApplicationsProp]);
+	const changeId = channel.connect('property-changed', (_channel, path, value) => {
 		void serial(async () => {
+			let showThemePreview = false;
+			if (path === '/theme') {
+				const change = themeChanged(themes, value);
+				themes = change.themes; showThemePreview = change.preview;
+			}
 			if (properties.has(path)) await publishConfig();
-			if (appProperties.has(path)) await publishApplications();
-			if (path === '/theme') await previewNotification(bus);
+			if (path === knownApplicationsProp) await rebuildApplications();
+			else if (switchProperties.has(path)) updateApplications(path, value);
+			if (showThemePreview) await showPreview();
 			if (path === '/date-time-format' || path === '/date-time-custom-format') await history.refresh();
 		}).catch(() => undefined);
 	});
+	// g_bus_watch_name (org.freedesktop.Notifications) drives the "not
+	// running" info bar; libnotify asks the new owner for its spec version.
 	const ownerUnsubscribe = bus.subscribe({ sender: 'org.freedesktop.DBus', path: '/org/freedesktop/DBus',
 		interfaceName: 'org.freedesktop.DBus', member: 'NameOwnerChanged' }, signal => {
-		if (signal.args[0] === 'org.freedesktop.Notifications' || signal.args[0] === 'org.xfce.Notifyd')
-			void serial(async () => { await publishDaemon(); await history.refresh(); await publishApplications(); }).catch(() => undefined);
+		if (signal.args[0] !== 'org.freedesktop.Notifications') return;
+		preview.ownerChanged();
+		void serial(publishDaemon).catch(() => undefined);
 	});
-	const countsUnsubscribe = client.subscribe(signal => {
-		if (['RowAdded', 'RowDeleted', 'Truncated', 'Cleared'].includes(signal.member ?? ''))
-			void serial(publishApplications).catch(() => undefined);
-	});
-	const appsUnsubscribe = garcon.subscribe(() => { void serial(publishApplications).catch(() => undefined); });
 	async function dispose() {
 		disposed = true;
 		channel.disconnect(changeId);
-		ownerUnsubscribe(); countsUnsubscribe(); appsUnsubscribe();
+		ownerUnsubscribe();
 		await Promise.all([queue, history.dispose(), historyPending]);
 		assets.dispose();
 	}
@@ -93,22 +122,31 @@ export async function createConfigWorker(ctx: WorkerContext): Promise<WorkerProg
 			const payload = message.payload;
 			const data = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload as Record<string, unknown> : {};
 			switch (message.type) {
-				case 'ready':
-					await publishConfig(); await publishDaemon(); await publishApplications();
-					const names = ['window-close-symbolic', 'help-browser', 'dialog-information-symbolic', 'view-refresh-symbolic', 'edit-clear-symbolic', 'checkbox-checked-symbolic', 'edit-delete-symbolic', 'edit-clear'];
-					const sizes = [16, 16, 16, 16, 16, 16, 16, 48];
+				case 'ready': {
+					await publishConfig(); await publishDaemon(); await rebuildApplications();
+					const names = ['window-close-symbolic', 'help-browser', 'dialog-information-symbolic', 'view-refresh-symbolic', 'edit-clear-symbolic', 'checkbox-checked-symbolic', 'edit-delete-symbolic', 'edit-delete', 'edit-clear', 'dialog-question', 'dialog-error'];
+					const sizes = [16, 16, 16, 16, 16, 16, 16, 16, 48, 48, 48];
 					const iconEntries = await Promise.all(names.map(async (name, i) => [name, await assets.icon(name, sizes[i])]));
 					ctx.send('icons', Object.fromEntries(iconEntries));
 					await history.refresh().catch(report); await historyPending; break;
+				}
 				case 'set-property':
 					await writeConfig(channel, String(data.path), data.value); await publishConfig(); break;
-				case 'preview': await previewNotification(bus); break;
-				case 'help': await launcher.openUri('https://docs.xfce.org/apps/xfce4-notifyd/start'); break;
+				case 'preview': await showPreview(); break;
+				case 'help':
+					if (await readAutoOnline(fs, env)) await openHelp();
+					else ctx.send('help-prompt');
+					break;
+				case 'help-auto': await writeAutoOnline(fs, env, data.active === true); break;
+				case 'help-open': await openHelp(); break;
+				case 'open-link':
+					if (typeof data.uri === 'string' && isNotificationLink(data.uri)) await launcher.openUri(data.uri);
+					break;
 				case 'application-toggle':
 					if (typeof data.active !== 'boolean') throw Error('Invalid switch value');
 					await setAppSwitch(channel, String(data.id), String(data.toggle) as AppSwitch, data.active);
-					await publishApplications(); break;
-				case 'application-forget': await forgetApplication(channel, String(data.id)); await publishApplications(); break;
+					break;
+				case 'application-forget': await forgetApplication(channel, String(data.id)); break;
 				case 'history-refresh': await history.refresh(); break;
 				case 'history-more': await history.more(); break;
 				case 'history-read': case 'history-delete': {

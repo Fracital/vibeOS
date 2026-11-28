@@ -260,6 +260,10 @@ export interface BubbleData {
 	body: string | null;
 	iconOnly: boolean;
 	iconUrl: string | null;
+	// image-data or icon-data: a pixbuf surface rather than a GIcon.
+	iconPixbuf: boolean;
+	// false while the worker still resolves this version's icons.
+	iconResolved: boolean;
 	actions: { id: string; label: string; iconUrl: string | null }[];
 	gaugeValue: number;
 	gaugeValueSet: boolean;
@@ -271,17 +275,58 @@ export interface BubbleData {
 	location: number;
 }
 
-export function childVisibility(data: BubbleData) {
+// The summary and body follow the icon-only flag; the content box follows
+// the icon-only layout, which is a separate state (see nextIconOnlyState).
+export function childVisibility(data: Pick<BubbleData, 'summary' | 'body' | 'iconOnly' | 'iconUrl' | 'actions' | 'gaugeValueSet' | 'showTextWithGauge'>, iconOnlyLayout = data.iconOnly) {
 	const showText = (!data.gaugeValueSet || data.showTextWithGauge) && !data.iconOnly;
 	return {
 		summary: !!data.summary && showText,
 		body: !!data.body && showText,
 		icon: !!data.iconUrl,
-		content: !data.iconOnly,
+		content: !iconOnlyLayout,
 		gauge: data.gaugeValueSet,
 		actions: data.actions.length > 0 && !data.gaugeValueSet,
 	};
 }
+
+export interface IconOnlyState {
+	version: number;
+	flag: boolean;
+	layout: boolean;
+}
+
+// xfce_notify_window_set_icon_only acts only when the flag changes, and
+// applies the layout (content box hidden, icon box four icons wide and
+// centered) only if the icon box is already visible. A new window binds
+// icon-only before icon-name and icon-pixbuf, so a new icon-only
+// notification only hides its text; an update sets the icons first (the
+// thawed notifications run in reverse), so toggling it on later does apply
+// the layout. Evaluate once per version, after the icon is resolved.
+export function nextIconOnlyState(previous: IconOnlyState | undefined, data: Pick<BubbleData, 'version' | 'iconOnly' | 'iconUrl' | 'iconResolved'>): IconOnlyState | undefined {
+	if (!data.iconResolved) return previous;
+	if (!previous) return { version: data.version, flag: data.iconOnly, layout: false };
+	if (data.version <= previous.version) return previous;
+	if (data.iconOnly === previous.flag) return { ...previous, version: data.version };
+	return { version: data.version, flag: data.iconOnly, layout: data.iconOnly && !!data.iconUrl };
+}
+
+// A themed or file icon is a GIcon at GTK_ICON_SIZE_DIALOG, which GtkImage
+// force-scales to 48 px. An image-data pixbuf becomes a cairo surface that
+// xfce_notify_window_set_icon_pixbuf only shrinks to 48 device pixels.
+export function iconImageProperties(pixbuf: boolean, scale: number): Record<string, unknown> {
+	return pixbuf ? { 'pixel-size': -1, 'icon-surface': { scale, limit: 48 * scale } } : { 'pixel-size': 48, 'icon-surface': undefined };
+}
+
+// xfce_notify_window_set_actions sets a tooltip only on a button that shows
+// an icon; a text button has none.
+export function actionTooltip(action: { label: string; iconUrl: string | null }): string | null {
+	return action.iconUrl ? action.label || 'Default Action' : null;
+}
+
+// The gauge is created while the gauge-value binding syncs, before the
+// icon is bound, so its width request is four times the width of an empty
+// GtkImage: zero, which leaves the progress bar's own theme minimum.
+export const gaugeWidthRequest = -1;
 
 // The upstream x11/Broadway slide chooses a physical edge by location and
 // text direction, not by where the notification happens to be stacked.

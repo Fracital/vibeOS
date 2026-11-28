@@ -7,6 +7,15 @@ export function iconCachePath(env: Readonly<Record<string, string>>): string | u
 	const cache = env.XDG_CACHE_HOME || (env.HOME ? env.HOME + '/.cache' : '');
 	return cache.startsWith('/') ? cache.replace(/\/+$/, '') + '/xfce4/notifyd/icons' : undefined;
 }
+// GThemedIcon with use-default-fallbacks: the name, then each shorter
+// dash-separated prefix, then the -symbolic forms of all of those.
+export function themedFallbacks(name: string): string[] {
+	const base = name.endsWith('-symbolic') ? name.slice(0, -'-symbolic'.length) : name;
+	const names = [base];
+	for (let at = base.lastIndexOf('-'); at > 0; at = base.lastIndexOf('-', at - 1)) names.push(base.slice(0, at));
+	const symbolic = names.map(n => n + '-symbolic');
+	return name.endsWith('-symbolic') ? [...symbolic, ...names] : [...names, ...symbolic];
+}
 function basename(name: string): boolean { return !!name && name !== '.' && name !== '..' && !/[\/\\\0]/.test(name); }
 export class ConfigAssets {
 	private readonly leases = new Map<string, { url: string; releaseId: string }>();
@@ -35,11 +44,22 @@ export class ConfigAssets {
 		if (!basename(name)) return null;
 		return (await this.services.icons.lookup(name, size, this.scale).catch(() => undefined))?.url ?? null;
 	}
+	// xfce4_notifyd_known_application_insert_row at GTK_ICON_SIZE_LARGE_TOOLBAR:
+	// the desktop Icon (an existing absolute file, else themed), then the
+	// app ID, its " ."-to-dash form and that form lowercased, each themed
+	// name with g_themed_icon_new_with_default_fallbacks.
 	async application(id: string, icon: string | null): Promise<string | null> {
-		for (const name of [icon, id, id.replace(/[ .]/g, '-'), id.replace(/[ .]/g, '-').toLowerCase()]) {
-			if (!name) continue;
-			const url = await this.icon(name, 24);
+		if (icon?.startsWith('/')) {
+			const url = await this.file(icon);
 			if (url) return url;
+		}
+		const dashed = id.replace(/[ .]/g, '-');
+		for (const name of [icon?.startsWith('/') ? null : icon, id, dashed, dashed.toLowerCase()]) {
+			if (!name) continue;
+			for (const candidate of themedFallbacks(name)) {
+				const url = await this.icon(candidate, 24);
+				if (url) return url;
+			}
 		}
 		return null;
 	}
