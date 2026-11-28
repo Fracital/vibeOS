@@ -11,9 +11,10 @@
 // draw (terminal_screen_draw returns FALSE meanwhile, as for a bad file).
 //
 // GdkPixbuf in the wasm build has the builtin png and gif loaders and no
-// others. PNG decodes with the vgtk GdkPixbuf PNG port (8-bit RGB, RGBA and
-// indexed); GIF, 16-bit and grey PNG are not decoded here and take the
-// "Unable to load background image file" path. gdk_pixbuf_composite and
+// others, so terminal_image_loader_check loads through the vgtk pixbufLoader
+// (gdk_pixbuf_get_file_info + gdk_pixbuf_new_from_file): PNG at every bit
+// depth and the first GIF frame. Any other format takes the "Unable to load
+// background image file" path. gdk_pixbuf_composite and
 // gdk_pixbuf_scale use the pixops filter shapes (box for shrinking, linear
 // for growing) in floating point: geometry is exact, pixel rounding is not
 // the fixed-point pixops.
@@ -21,8 +22,24 @@
 // Skipped: terminal_image_loader_class_init / _init / _finalize (GType
 // boilerplate and unrefs).
 import {GObject} from '../../vgtk/object';
-import {decodePixbufPng,type Pixbuf} from '../../vgtk/theme/pixbufPaint';
-import {decodePixbufAtSize} from '../../vgtk/theme/pixops';
+import type {Pixbuf} from '../../vgtk/theme/pixbufPaint';
+import {scalePixbuf} from '../../vgtk/theme/pixops';
+import {gdkPixbufGetFileInfo,gdkPixbufNewFromBytes} from '../../vgtk/theme/pixbufLoader';
+
+// gdk_pixbuf_new_from_file_at_size with preserve-aspect: decode the PNG or
+// GIF (the only wasm loaders) and scale with pixops, so the decode does not
+// pull the GIF loader into the protected vgtk-pixops chunk.
+async function decodeAtSize(bytes:Uint8Array,width:number,height:number):Promise<Pixbuf>{
+	const p=await gdkPixbufNewFromBytes(bytes,{maxPixels:64*1024*1024});
+	let w=p.width,h=p.height;
+	if(width>0||height>0){
+		if(width<0){w=Math.trunc(w*height/h);h=height;}
+		else if(height<0){h=Math.trunc(h*width/w);w=width;}
+		else if(h*width>w*height){w=Math.trunc(.5+w*height/h);h=height;}
+		else{h=Math.trunc(.5+h*width/w);w=width;}
+	}
+	return scalePixbuf(p,Math.max(w,1),Math.max(h,1),'bilinear');
+}
 import {parseRGBA} from './options.ts';
 import type {TerminalPreferencesView} from './preferences-dialog.view.ts';
 
@@ -182,13 +199,14 @@ export class TerminalImageLoader extends GObject {
 		try{
 			if(path==null)throw Error('no file');
 			const bytes=await this.readFile(path);
-			const info=pixbufFileInfo(bytes);
+			// the wasm GdkPixbuf has only the png and gif builtin loaders:
+			// png at every bit depth and the first gif frame decode here
+			const info=gdkPixbufGetFileInfo(bytes);
 			if(!info)throw Error('unknown image format');
-			if(info.format!=='png')throw Error('no '+info.format+' decoder in the page realm');
 			if(info.width<=MAX_IMAGE_WIDTH&&info.height<=MAX_IMAGE_HEIGHT)
-				pixbuf=await decodePixbufPng(bytes,{allowProfile:true,maxPixels:64*1024*1024,maxBytes:64*1024*1024});
+				pixbuf=await gdkPixbufNewFromBytes(bytes,{maxPixels:64*1024*1024});
 			// upstream passes MAX_IMAGE_WIDTH for both bounds
-			else pixbuf=await decodePixbufAtSize(bytes,MAX_IMAGE_WIDTH,MAX_IMAGE_WIDTH);
+			else pixbuf=await decodeAtSize(bytes,MAX_IMAGE_WIDTH,MAX_IMAGE_WIDTH);
 		}catch(error){
 			if(generation===this.generation)console.warn('Unable to load background image file "'+path+'"',error);
 		}

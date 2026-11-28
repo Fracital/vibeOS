@@ -62,7 +62,7 @@ import type {TerminalWidget,TerminalWidgetActionEntry} from './widget.view.ts';
 import {actionEntries as widgetActionEntries} from './widget.view.ts';
 import {TerminalScreen,TerminalViewHost,type TerminalScreenWindow,type TerminalAccelGroup} from './screen.view.ts';
 import {terminalSearchDialogNew,type TerminalSearchDialog} from './search-dialog.view.ts';
-import {terminalPreferencesDialogNew,terminalPreferencesViewFor,type TerminalPreferencesDialog,type TerminalPreferencesDialogHost} from './preferences-dialog.view.ts';
+import {terminalPreferencesDialogNew,terminalPreferencesViewFor,terminalShortcutsAccelMap,type TerminalPreferencesDialog,type TerminalPreferencesDialogHost} from './preferences-dialog.view.ts';
 import {gGetCharset} from './encoding-action.view.ts';
 import {defaultPreference,preferenceNames,type PreferenceName} from './preferences.ts';
 
@@ -159,6 +159,11 @@ export class TerminalViewShared {
 			read:async()=>(await this.request(ctx,'help-auto-online',{}))===true,
 			write:async(active:boolean)=>{await this.request(ctx,'help-auto-online',{autoOnline:active});},
 		};
+		// xfce_shortcuts_editor_new (7, "Window" entries, "Terminal" entries)
+		// and an XfceShortcutsAccelMap over this view's GtkAccelMap; a change
+		// sends 'accel-changed' so the worker saves accels.scm. The editor
+		// reads the current accelerator from accelMap.lookupEntry.
+		const shortcutPaths=[...actionEntries.map(e=>e.accelPath),...widgetActionEntries.map(e=>e.accelPath)].filter((p):p is string=>!!p);
 		host={
 			mountTransient:ctx.mountTransient,helpAutoOnline:help,
 			preferences:terminalPreferencesViewFor(this.host.preferences),
@@ -167,6 +172,14 @@ export class TerminalViewShared {
 			listDirectory:async path=>(await this.request(ctx,'list-directory',{path})) as unknown as GuestFileEntry[],
 			listFonts:async()=>(await this.request(ctx,'list-fonts',{})) as unknown as FontFamily[],
 			openUri:uri=>this.host.openUri(uri),
+			shortcuts:{
+				sections:[
+					{name:'Window',entries:actionEntries.filter(e=>e.accelPath).map(e=>({path:e.accelPath,label:e.label,defaultAccel:e.defaultAccelerator,hasCallback:!!e.callback}))},
+					{name:'Terminal',entries:widgetActionEntries.map(e=>({path:e.accelPath,label:e.menuItemLabelText,defaultAccel:e.defaultAccelerator,hasCallback:true}))},
+				],
+				accelMap:terminalShortcutsAccelMap(this.accelMap,shortcutPaths,(path,accelStr)=>ctx.send('accel-changed',{path,accel:accelStr} satisfies ViewToWorker['accel-changed'])),
+				keyboardGrab:ctx.keyboardGrab,
+			},
 		};
 		this.dialogHosts.set(ctx,host);
 		return host;

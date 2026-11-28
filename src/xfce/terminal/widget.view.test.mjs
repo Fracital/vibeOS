@@ -138,3 +138,14 @@ test('widget action entries keep upstream accel paths and defaults',()=>{
 test('drop targets keep gtk_drag_dest_find_target order',()=>{
 	assert.deepEqual(w.targets.map(t=>t.target),['text/uri-list','text/x-moz-url','UTF8_STRING','TEXT','COMPOUND_TEXT','STRING','text/plain','application/x-color','GTK_NOTEBOOK_TAB']);
 });
+test('apply_mouse_cursor: gdk_cursor name mapping ("hand2" link cursor is CSS pointer)',()=>{
+	// terminal_widget_update_highlight_urls registers every regex with the
+	// hand2 link cursor; applyHoverCursor maps that GdkCursor name to CSS,
+	// and OSC 8 hyperlinks use VTE_HYPERLINK_CURSOR ("pointer") directly.
+	assert.equal(w.cursorNameToCss('hand2'),'pointer');
+	assert.equal(w.cursorNameToCss('hand1'),'pointer');
+	assert.equal(w.cursorNameToCss('xterm'),'text');
+	assert.equal(w.cursorNameToCss('left_ptr'),'default');
+	// an unknown name passes through as the CSS keyword
+	assert.equal(w.cursorNameToCss('pointer'),'pointer');
+});

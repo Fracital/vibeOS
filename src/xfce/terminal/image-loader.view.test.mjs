@@ -86,6 +86,22 @@ test('load: NULL until the guest image is decoded, then styles, cache and the TI
 	assert.equal(m.terminalImageLoaderGet(prefs,async()=>bytes),m.terminalImageLoaderGet(prefs,async()=>bytes));
 });
 
+test('the first gif frame decodes through the wasm gif loader',async()=>{
+	const prefs=new TerminalPreferencesView(()=>{});
+	// GIF89a 2x1, 2-color global table (red, blue), pixels [0,1]
+	const gif=new Uint8Array([71,73,70,56,57,97,2,0,1,0,128,0,0,255,0,0,0,0,255,44,0,0,0,0,2,0,1,0,0,2,2,68,10,0,59]);
+	assert.deepEqual(m.pixbufFileInfo(gif),{format:'gif',width:2,height:1});
+	const loader=new m.TerminalImageLoader(prefs,async()=>gif);
+	const decoded=new Promise(r=>loader.connect('changed',r));
+	prefs.changed('background-image-file','/a.gif');
+	assert.equal(loader.load(10,10),null,'read pending');
+	await decoded;
+	prefs.changed('background-image-style',m.TERMINAL_BACKGROUND_STYLE_STRETCHED);
+	const p=loader.load(8,4);
+	assert.ok(p.data[0]>200&&p.data[2]<60,'left is red');
+	assert.ok(p.data[(8-1)*4+2]>200&&p.data[(8-1)*4]<60,'right is blue');
+});
+
 test('stretched and filled cover every target pixel',async()=>{
 	const prefs=new TerminalPreferencesView(()=>{});
 	const loader=new m.TerminalImageLoader(prefs,async()=>png(2,1,x=>x?[0,0,255,255]:[255,0,0,255]));

@@ -11,11 +11,15 @@ const m=await import('./preferences-dialog.view.ts');
 const {GObject}=await import('../../vgtk/object.ts');
 const {GtkCheckButton}=await import('../../vgtk/widgets/checkButton.ts');
 const {GtkComboBoxText}=await import('../../vgtk/widgets/misc.ts');
+const {GtkComboBox}=await import('../../vgtk/widgets/comboBox.ts');
 const {GtkSpinButton}=await import('../../vgtk/widgets/spinButton.ts');
 const {GtkScale}=await import('../../vgtk/widgets/scale.ts');
 const {GtkEntry}=await import('../../vgtk/widgets/entry.ts');
 const {GtkColorButton}=await import('../../vgtk/widgets/colorButton.ts');
 const {GtkFontButton}=await import('../../vgtk/widgets/fontButton.ts');
+const {XfceShortcutsEditor}=await import('../../vgtk/widgets/xfceShortcutsEditor.ts');
+const {gtkAcceleratorParse}=await import('../../vgtk/widgets/gtkAccelerator.ts');
+const w=await import('./window.ts');
 
 const UPSTREAM='/home/dev/src/vibeos/.claude/upstream-src/xfce4-terminal-bcc92696';
 const COLORSCHEMES=UPSTREAM+'/colorschemes';
@@ -38,15 +42,26 @@ function guestFs(files){
 const schemeFiles=()=>Object.fromEntries(readdirSync(COLORSCHEMES).filter(f=>f.endsWith('.desktop.in'))
 	.map(f=>['/usr/share/xfce4/terminal/colorschemes/'+f.replace('.desktop.in','.theme'),readFileSync(COLORSCHEMES+'/'+f,'utf8')]));
 
+function makeShortcuts(accelChanges){
+	const map=new w.AccelMap();
+	w.accelMapAddEntries(map);
+	const paths=w.actionEntries.filter(e=>e.accelPath).map(e=>e.accelPath);
+	return {map,paths,data:{
+		sections:[{name:'Window',entries:w.actionEntries.filter(e=>e.accelPath).map(e=>({path:e.accelPath,label:e.label,defaultAccel:e.defaultAccelerator,hasCallback:!!e.callback}))}],
+		accelMap:m.terminalShortcutsAccelMap(map,paths,(path,accel)=>accelChanges.push([path,accel])),
+	}};
+}
 function makeDialog({files={},env={HOME:'/home/user'},show=false,mode=false}={}){
 	const sent=[];
+	const accelChanges=[];
 	const prefs=new m.TerminalPreferencesView((name,value)=>sent.push([name,value]));
 	const fs=guestFs(files);
 	const mounts=[];
+	const shortcuts=makeShortcuts(accelChanges);
 	const host={preferences:prefs,env,defaultCharset:'UTF-8',...fs,openUri:async()=>{},send(){},
-		mountTransient:dialog=>{mounts.push(dialog);return ()=>{};}};
+		mountTransient:dialog=>{mounts.push(dialog);return ()=>{};},shortcuts:shortcuts.data};
 	const dialog=m.terminalPreferencesDialogNew(host,show,mode);
-	return {dialog,prefs,sent,host,mounts};
+	return {dialog,prefs,sent,host,mounts,accelMap:shortcuts.map,accelChanges};
 }
 
 test('every upstream g_object_bind_property on the preferences is bound with the same target and flags',()=>{
@@ -204,12 +219,17 @@ test('reset buttons restore the GParamSpec defaults',()=>{
 
 test('encoding combo: a group header selects its first charset, a charset saves the default',()=>{
 	const {dialog,sent}=makeDialog();
-	const combo=dialog.bindings.length&&[...findAll(dialog,GtkComboBoxText)].find(c=>c.getActiveText?.()==='Default (UTF-8)');
-	assert.ok(combo,'encoding combo starts on Default (UTF-8)');
-	const options=[...combo.select.options].map(o=>o.text.trim());
-	const header=options.indexOf('Cyrillic');
-	combo.setProperty('active',header);
-	assert.equal(combo.getActiveText().trim(),'CP866');
+	const combo=dialog.encodingCombo;
+	assert.ok(combo instanceof GtkComboBox);
+	const store=combo.getModel();
+	// starts on the default row (Default (UTF-8))
+	assert.equal(store.get(combo.getActiveIter(),0),'Default (UTF-8)');
+	// the Cyrillic group header is a non-leaf row with no value
+	const header=store.getRows().find(it=>store.get(it,0)==='Cyrillic');
+	assert.ok(header&&store.getRows(header).length>0,'Cyrillic group has children');
+	combo.setActiveIter(header);
+	// selecting a header jumps to its first charset (CP866), which saves
+	assert.equal(store.get(combo.getActiveIter(),0),'CP866');
 	assert.deepEqual(sent.at(-1),['encoding','CP866']);
 	dialog.destroy();
 });
@@ -246,10 +266,14 @@ test('applying a preset sets every Color property, missing ones back to their de
 	const files=schemeFiles();
 	const {dialog,prefs,sent}=makeDialog({files});
 	await tick();await tick();
-	const combo=[...findAll(dialog,GtkComboBoxText)].find(c=>c.getActiveText?.()==='Select Preset');
-	assert.ok(combo);assert.equal(dialog.nPresets,8);
-	const index=[...combo.select.options].findIndex(o=>o.text==='Solarized (dark)');
-	combo.setProperty('active',index);
+	const combo=dialog.presetsCombo;
+	assert.ok(combo instanceof GtkComboBox);
+	const store=combo.getModel();
+	assert.equal(store.get(combo.getActiveIter(),0),'Select Preset');
+	assert.equal(dialog.nPresets,8);
+	const target=store.getRows().find(it=>store.get(it,0)==='Solarized (dark)');
+	assert.ok(target);
+	combo.setActiveIter(target);
 	await tick();await tick();
 	const got=Object.fromEntries(sent);
 	assert.equal(got['color-foreground'],'#839496');
@@ -261,6 +285,58 @@ test('applying a preset sets every Color property, missing ones back to their de
 	assert.equal(prefs.get('color-cursor-use-default'),true,'missing ColorCursorUseDefault resets to TRUE');
 	assert.equal(prefs.get('color-selection'),'');
 	assert.ok(!('misc-bell' in got),'only blurbs containing Color');
+	dialog.destroy();
+});
+
+test('drop-down Left/Right scale carries the 0/25/50/75/100 marks, Up/Down has none',()=>{
+	const {dialog}=makeDialog();
+	const position=dialog.bindings.find(b=>b.property==='dropdown-position'&&b.target==='value').widget;
+	const vertical=dialog.bindings.find(b=>b.property==='dropdown-position-vertical'&&b.target==='value').widget;
+	assert.deepEqual(position.getMarks().map(mk=>mk.value),[0,25,50,75,100]);
+	assert.ok(position.getMarks().every(mk=>mk.position==='bottom'));
+	assert.equal(vertical.getMarks().length,0);
+	dialog.destroy();
+});
+
+test('terminalShortcutsAccelMap mirrors the terminal GtkAccelMap: unchanged is false, a change writes and reports, replace steals',()=>{
+	const map=new w.AccelMap();
+	w.accelMapAddEntries(map);
+	const paths=w.actionEntries.filter(e=>e.accelPath).map(e=>e.accelPath);
+	const changes=[];
+	const am=m.terminalShortcutsAccelMap(map,paths,(p,a)=>changes.push([p,a]));
+	const copy='<Actions>/terminal-window/copy',paste='<Actions>/terminal-window/paste';
+	// lookup returns the numeric keyval of the registered default accelerator
+	assert.deepEqual(am.lookupEntry(copy),gtkAcceleratorParse('<Primary><Shift>c'));
+	// re-applying the same accelerator is not a change (gtk returns FALSE)
+	const c=gtkAcceleratorParse('<Primary><Shift>c');
+	assert.equal(am.changeEntry(copy,c.key,c.mods,true),false);
+	assert.equal(changes.length,0);
+	// a real change writes the terminal map and reports gtk_accelerator_name
+	const j=gtkAcceleratorParse('<Primary>j');
+	assert.equal(am.changeEntry(copy,j.key,j.mods,true),true);
+	assert.deepEqual(map.lookupEntry(copy),w.parseAccelerator('<Primary>j'));
+	assert.deepEqual(changes.at(-1),[copy,'<Primary>j']);
+	// replace steals the accelerator from the action that holds it (paste)
+	const v=gtkAcceleratorParse('<Primary><Shift>v');
+	assert.deepEqual(am.lookupEntry(paste),v);
+	changes.length=0;
+	assert.equal(am.changeEntry(copy,v.key,v.mods,true),true);
+	assert.deepEqual(map.lookupEntry(paste),w.parseAccelerator(''),'paste was cleared');
+	// gtk_accelerator_name order of the terminal map is Shift before Primary
+	assert.deepEqual(changes,[[paste,''],[copy,'<Shift><Primary>v']]);
+	// without replace, an in-use accelerator is refused
+	const found=w.parseAccelerator(w.acceleratorName(map.lookupEntry('<Actions>/terminal-window/new-tab')));
+	const t=gtkAcceleratorParse(w.acceleratorName(found));
+	assert.equal(am.changeEntry('<Actions>/terminal-window/select-all',t.key,t.mods,false),false);
+});
+
+test('Shortcuts tab builds an xfce_shortcuts_editor over the host accel map',()=>{
+	const {dialog,accelMap}=makeDialog();
+	const editor=[...findAll(dialog,XfceShortcutsEditor)][0];
+	assert.ok(editor,'the Shortcuts page holds an XfceShortcutsEditor');
+	// its accel map is the one built over the terminal GtkAccelMap
+	assert.deepEqual(editor.accelMap.lookupEntry('<Actions>/terminal-window/copy'),gtkAcceleratorParse('<Primary><Shift>c'));
+	assert.deepEqual(accelMap.lookupEntry('<Actions>/terminal-window/copy'),w.parseAccelerator('<Primary><Shift>c'));
 	dialog.destroy();
 });
 

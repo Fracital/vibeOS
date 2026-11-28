@@ -52,6 +52,9 @@ class Node {
 	get isConnected(){let n=this;while(n.parentNode)n=n.parentNode;return n===this.ownerDocument;}
 	append(...nodes){for(const n of nodes)this.insertBefore(typeof n==='string'?this.ownerDocument.createTextNode(n):n,null);}
 	prepend(...nodes){for(const n of nodes.reverse())this.insertBefore(typeof n==='string'?this.ownerDocument.createTextNode(n):n,this.childNodes[0]??null);}
+	get nextSibling(){const s=this.parentNode?.childNodes;const i=s?s.indexOf(this):-1;return i>=0?s[i+1]??null:null;}
+	before(...nodes){const p=this.parentNode;if(!p)return;for(const n of nodes)p.insertBefore(typeof n==='string'?this.ownerDocument.createTextNode(n):n,this);}
+	after(...nodes){const p=this.parentNode;if(!p)return;const ref=this.nextSibling;for(const n of nodes)p.insertBefore(typeof n==='string'?this.ownerDocument.createTextNode(n):n,ref);}
 	appendChild(n){this.insertBefore(n,null);return n;}
 	insertBefore(n,ref){
 		n.remove?.();

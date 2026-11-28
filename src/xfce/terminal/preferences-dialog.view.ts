@@ -18,12 +18,14 @@
 // messages; a set sends 'preference-set' and notifies locally at once, as
 // g_object_set notifies after xfconf_channel_set_property.
 //
+// monospace_filter is the GtkFontChooser filter the font button sets: here
+// the font chooser is given only the families FontFamily.monospace marks
+// (pango_font_family_is_monospace), which pango-families.ts computes.
+//
 // Skipped:
 // - terminal_preferences_dialog_class_init / _init boilerplate: folded into
 //   the constructor.
 // - terminal_pango_attr_list_bold: the section label uses <b> markup.
-// - monospace_filter: the guest FontFamily has no spacing field; see
-//   fontChooser below (all families are listed).
 // - gettext: untranslated C locale strings, the page has no catalogs.
 import {GObject} from '../../vgtk/object';
 import {GtkDialog,type GtkWindow} from '../../vgtk/widgets/window';
@@ -40,18 +42,27 @@ import {GtkFontButton} from '../../vgtk/widgets/fontButton';
 import {GtkColorButton,type GdkRGBA} from '../../vgtk/widgets/colorButton';
 import {GtkFileChooserButton,GtkFileChooserDialog,GtkFileFilter,GtkFontChooserDialog} from '../../vgtk/widgets/chooser';
 import {GtkComboBoxText,GtkFrame,GtkNotebook} from '../../vgtk/widgets/misc';
+import {GtkComboBox} from '../../vgtk/widgets/comboBox';
+import {GtkTreeStore,type TreeIter} from '../../vgtk/widgets/treeStore';
 import {GtkInfoBar} from '../../vgtk/widgets/extra';
 import type {GtkWidget} from '../../vgtk/widgets/widget';
 import type {FontFamily,GuestFileEntry} from '../../vgtk/platform/choosers';
+import {xfceShortcutsEditorNew,type XfceShortcutsAccelMap,type XfceShortcutsPlainEntry} from '../../vgtk/widgets/xfceShortcutsEditor';
+import {gtkAcceleratorName,gtkAcceleratorParse} from '../../vgtk/widgets/gtkAccelerator';
+import type {DesktopKeyboardGrab} from '../../vgtk/widgets/inputGrab';
 import {preferenceSchema} from './preferences-data.ts';
 import {parseRGBA} from './options.ts';
 import {terminalEncodingModelNew,type EncodingRow} from './encoding-action.view.ts';
+import {acceleratorName,parseAccelerator,type AccelMap} from './window.ts';
 import {xfceDialogShowHelp,type DialogHost} from './util.view.ts';
 
 // PRESET_COLUMN_*, GEOMETRY_* and the BACKGROUND_COMBO_SHOW_* ids
 export const GEOMETRY_COLUMN=0,GEOMETRY_ROW=1,N_GEOMETRY_BUTTONS=2;
 export const BACKGROUND_COMBO_SHOW_IMAGE_OPTIONS=1,BACKGROUND_COMBO_SHOW_OPACITY_OPTIONS=2;
 export const N_PALETTE_BUTTONS=16;
+// terminal-encoding-action.h ENCODING_COLUMN_* and the preset store columns
+const ENCODING_COLUMN_TITLE=0,ENCODING_COLUMN_IS_CHARSET=1,ENCODING_COLUMN_VALUE=2;
+const PRESET_COLUMN_TITLE=0,PRESET_COLUMN_IS_SEPARATOR=1,PRESET_COLUMN_PATH=2;
 // GtkResponseType
 const GTK_RESPONSE_CLOSE=-7,GTK_RESPONSE_HELP=-11,GTK_RESPONSE_ACCEPT=-3;
 
@@ -460,6 +471,21 @@ export function terminalPresetValues(rc:XfceRc):[PreferenceName,PreferenceValue]
 	return out;
 }
 
+// terminal_encoding_model_new as a GtkTreeStore (TITLE, IS_CHARSET, VALUE)
+// plus the iter of the current encoding, for gtk_combo_box_set_active_iter
+export function buildEncodingStore(current:string|null,defaultCharset:string):[GtkTreeStore,TreeIter|null]{
+	const model=terminalEncodingModelNew(current,defaultCharset);
+	const store=new GtkTreeStore(['string','boolean','string']);
+	let currentIter:TreeIter|null=null;
+	const add=(r:EncodingRow,parent?:TreeIter):void=>{
+		const iter=store.append([r.title,r.isCharset,r.value],parent);
+		if(r===model.current)currentIter=iter;
+		for(const child of r.children)add(child,iter);
+	};
+	for(const r of model.rows)add(r);
+	return [store,currentIter];
+}
+
 // ---- the dialog ----
 
 // What the owning window supplies. DialogHost (util.view.ts) carries the
@@ -479,9 +505,57 @@ export interface TerminalPreferencesDialogHost extends DialogHost {
 	listFonts?():Promise<FontFamily[]>;
 	// GtkColorChooserDialog of GtkColorButton; vgtk has none yet
 	chooseColor?(parent:GtkWindow,title:string,rgba:GdkRGBA,useAlpha:boolean):Promise<GdkRGBA|undefined>;
-	// libxfce4kbd-private xfce_shortcuts_editor_new with the window and
-	// widget action entries; not part of this port
-	shortcutsEditor?():GtkWidget;
+	// libxfce4kbd-private xfce_shortcuts_editor_new (7, "Window", window
+	// entries, "Terminal", widget entries): the action-entry sections, an
+	// XfceShortcutsAccelMap over the terminal GtkAccelMap (window.view.ts
+	// builds it with terminalShortcutsAccelMap) and ViewContext.keyboardGrab
+	// for the shortcut-capture dialog
+	shortcuts?:{
+		sections:readonly {name:string|null;entries:readonly XfceShortcutsPlainEntry[]}[];
+		accelMap:XfceShortcutsAccelMap;
+		keyboardGrab?:DesktopKeyboardGrab;
+	};
+}
+
+// gtk_accel_map_change_entry on the terminal's one unlocked accel group,
+// as the XfceShortcutsAccelMap the Preferences shortcuts editor drives. The
+// terminal GtkAccelMap (window.ts AccelMap) stores named keyvals while the
+// editor speaks numeric keyvals, so each value crosses gtk_accelerator_name.
+// changeEntry returns FALSE when the accelerator is unchanged and, on a real
+// change with replace, first steals the accelerator from any other action
+// that holds it; then it writes the terminal map and reports the
+// gtk_accelerator_name so accels.scm is saved and every window's menus update.
+export function terminalShortcutsAccelMap(map:AccelMap,paths:readonly string[],onChanged:(path:string,accel:string)=>void):XfceShortcutsAccelMap{
+	const toNumeric=(path:string):{key:number;mods:number}|undefined=>{
+		const k=map.lookupEntry(path);
+		return k?gtkAcceleratorParse(acceleratorName(k)):undefined;
+	};
+	const write=(path:string,key:number,mods:number):void=>{
+		const parsed=parseAccelerator(gtkAcceleratorName(key,mods));
+		map.changeEntry(path,parsed);
+		onChanged(path,acceleratorName(parsed));
+	};
+	return {
+		lookupEntry:path=>toNumeric(path),
+		foreachUnfiltered:func=>{for(const path of paths){const n=toNumeric(path);if(n)func(path,n.key,n.mods,false);}},
+		changeEntry:(path,key,mods,replace)=>{
+			const current=map.lookupEntry(path);
+			const next=parseAccelerator(gtkAcceleratorName(key,mods));
+			// an unchanged accelerator is not a change (returns FALSE)
+			if(current&&current.key===next.key&&current.mods===next.mods)return false;
+			// the actions in the group that already hold the accelerator
+			const held:string[]=[];
+			if(key)for(const p of paths){
+				if(p===path)continue;
+				const o=map.lookupEntry(p);
+				if(o&&o.key===next.key&&o.mods===next.mods)held.push(p);
+			}
+			if(held.length&&!replace)return false;
+			for(const p of held)write(p,0,0);
+			write(path,key,mods);
+			return true;
+		},
+	};
 }
 
 // the "Preferences" source of every g_object_bind_property of the dialog,
@@ -498,6 +572,8 @@ export class TerminalPreferencesDialog extends GtkDialog {
 	readonly dropdownVbox:GtkBox;
 	readonly dropdownNotebook:GtkNotebook;
 	readonly fileChooser:GtkFileChooserButton;
+	readonly encodingCombo:GtkComboBox;
+	readonly presetsCombo:GtkComboBox;
 	nPresets=0;
 	private readonly handlers:number[]=[];
 	private readonly gBindings:GBinding[]=[];
@@ -711,18 +787,19 @@ export class TerminalPreferencesDialog extends GtkDialog {
 
 		/* section: Position */
 		section('Position');
-		const positionRow=(left:string,right:string,property:string)=>{
+		const positionRow=(left:string,right:string,property:string,marks:boolean)=>{
 			grid.attach(label(left),0,row,1,1);
-			// gtk_scale_add_mark (0, 25, 50, 75, 100) on the horizontal
-			// scale: vgtk GtkScale has no marks
 			const s=scale(0,100,1);
+			// gtk_scale_add_mark (0, 25, 50, 75, 100) at GTK_POS_BOTTOM, only
+			// on the Left/Right scale as terminal-preferences-dialog.c does
+			if(marks)for(const v of [0,25,50,75,100])s.addMark(v,'bottom');
 			this.bind(property,s,'value',G_BINDING_BIDIRECTIONAL|G_BINDING_SYNC_CREATE,undefined,transformDoubleToUint);
 			grid.attach(s,1,row,1,1);
 			grid.attach(new GtkLabel({label:mnemonic(right),halign:'start',visible:true}),2,row,1,1);
 			row++;
 		};
-		positionRow('Left','Right','dropdown-position');
-		positionRow('Up','Down','dropdown-position-vertical');
+		positionRow('Left','Right','dropdown-position',true);
+		positionRow('Up','Down','dropdown-position-vertical',false);
 		button=check('_Move to monitor with pointer');
 		this.bind('dropdown-move-to-active',button,'active',G_BINDING_BIDIRECTIONAL|G_BINDING_SYNC_CREATE);
 		grid!.attach(button,0,row,3,1);
@@ -930,7 +1007,8 @@ export class TerminalPreferencesDialog extends GtkDialog {
 		// terminal_preferences_dialog_presets_load finds one
 		const presetsFrame=frame!;
 		presetsFrame.setProperty('no-show-all',true);presetsFrame.hide();
-		const presets=new GtkComboBoxText({halign:'start','no-show-all':true});
+		const presets=new GtkComboBox({'text-column':PRESET_COLUMN_TITLE,halign:'start','no-show-all':true});
+		this.presetsCombo=presets;
 		grid!.attach(presets,0,row,1,1);
 		void this.presetsLoad(presets).then(()=>{
 			if(this.finalized)return;
@@ -984,16 +1062,15 @@ export class TerminalPreferencesDialog extends GtkDialog {
 		/* section: Encoding */
 		section('Encoding');
 		l=label('Default character encoding');grid!.attach(l,0,row,1,1);
-		// a GtkComboBox on the GtkTreeStore: vgtk has only the flat
-		// GtkComboBoxText, so the group rows are items of their own
-		const encoding=new GtkComboBoxText({hexpand:true,visible:true});
-		const model=terminalEncodingModelNew(this.preferences.get('encoding') as string|null,host.defaultCharset);
-		const flat:EncodingRow[]=[];
-		for(const r of model.rows){flat.push(r);for(const child of r.children)flat.push(child);}
-		flat.forEach((r,i)=>encoding.append(String(i),r.parent?'\u2003'+r.title:r.title));
-		encoding.setProperty('active',flat.indexOf(model.current));
-		encoding.connect('changed',()=>this.encodingChanged(encoding,flat));
+		// terminal_encoding_model_new: a GtkComboBox over the GtkTreeStore of
+		// charset groups (non-leaf rows) and their charsets
+		const encoding=new GtkComboBox({'text-column':ENCODING_COLUMN_TITLE,hexpand:true,visible:true});
+		const [encodingStore,currentIter]=buildEncodingStore(this.preferences.get('encoding') as string|null,host.defaultCharset);
+		encoding.setModel(encodingStore);
+		encoding.setActiveIter(currentIter);
+		encoding.connect('changed',()=>this.encodingChanged(encoding,encodingStore));
 		grid!.attach(encoding,1,row,1,1);labelFor(l,encoding);
+		this.encodingCombo=encoding;
 
 		/* section: Shortcuts */
 		section('Shortcuts');
@@ -1037,8 +1114,14 @@ export class TerminalPreferencesDialog extends GtkDialog {
 		page('Shortcuts');
 		frame=new GtkFrame({'border-width':0,'shadow-type':'in',visible:true});
 		vbox!.packStart(frame,false,true,0);
-		const editor=host.shortcutsEditor?.();
-		if(editor){editor.show();frame.add(editor);}
+		// xfce_shortcuts_editor_new (7, "Window", window entries, "Terminal",
+		// widget entries): the host carries the sections, the accel map over
+		// the terminal GtkAccelMap and ViewContext.keyboardGrab
+		const shortcuts=host.shortcuts;
+		if(shortcuts){
+			const editor=xfceShortcutsEditorNew(shortcuts.sections,{accelMap:shortcuts.accelMap,host:{mountTransient:host.mountTransient,keyboardGrab:shortcuts.keyboardGrab}});
+			editor.show();frame.add(editor);
+		}
 	}
 
 	// terminal_preferences_dialog_new_section
@@ -1088,7 +1171,9 @@ export class TerminalPreferencesDialog extends GtkDialog {
 		const list=this.host.listFonts;
 		if(!list){console.warn('xfce4-terminal: no guest font catalog (list-fonts) for the font chooser');return;}
 		const dialog=new GtkFontChooserDialog({title:String(button.getProperty('title'))});
-		list().then(families=>dialog.setFonts(families),error=>console.warn('xfce4-terminal: font chooser:',error));
+		// monospace_filter: gtk_font_chooser_set_filter_func keeps only the
+		// families pango_font_family_is_monospace accepts (FontFamily.monospace)
+		list().then(families=>dialog.setFonts(families.filter(f=>f.monospace)),error=>console.warn('xfce4-terminal: font chooser:',error));
 		this.runChild(dialog,response=>{
 			const name=response===GTK_RESPONSE_ACCEPT?dialog.getFont():undefined;
 			if(name)button.chooseFont(name);
@@ -1149,27 +1234,32 @@ export class TerminalPreferencesDialog extends GtkDialog {
 		try{this.preferences.set('color-palette',value);}finally{this.paletteNotifyBlocked=false;}
 	}
 	// terminal_preferences_dialog_presets_changed
-	private async presetsChanged(combo:GtkComboBoxText,presets:readonly ColorPreset[]):Promise<void>{
-		const index=combo.getProperty<number>('active');
-		// row 0 is "Select Preset" (no path); no separator row in GtkComboBoxText
-		const preset=index>=1?presets[index-1]:undefined;
-		if(!preset)return;
+	private async presetsChanged(combo:GtkComboBox,store:GtkTreeStore):Promise<void>{
+		const iter=combo.getActiveIter();
+		if(!iter)return;
+		// "Select Preset" and the separator have no path
+		const path=store.get<string|null>(iter,PRESET_COLUMN_PATH)??null;
+		if(path==null)return;
 		let rc:XfceRc;
 		// load file
-		try{rc=xfceRcSimpleOpen(await this.host.readFile(preset.path),xfceRcLocale(this.host.env));}catch{return;}
+		try{rc=xfceRcSimpleOpen(await this.host.readFile(path),xfceRcLocale(this.host.env));}catch{return;}
 		for(const [name,value] of terminalPresetValues(rc)){
 			if(!this.preferences.set(name,value))console.warn('Unable to convert scheme property "'+name+'"');
 		}
 	}
 	// terminal_preferences_dialog_presets_load
-	private async presetsLoad(combo:GtkComboBoxText):Promise<void>{
+	private async presetsLoad(combo:GtkComboBox):Promise<void>{
 		const presets=await terminalPresetsLoad(this.host.env,path=>this.host.listDirectory(path),path=>this.host.readFile(path));
 		if(this.finalized)return;
-		// default item + separator (vgtk GtkComboBoxText has no row separator func)
-		combo.appendText('Select Preset');
-		for(const preset of presets)combo.appendText(preset.title);
-		combo.setProperty('active',0);
-		combo.connect('changed',()=>void this.presetsChanged(combo,presets));
+		// the schemes sorted by title, then "Select Preset" at 0 and a separator at 1
+		const store=new GtkTreeStore(['string','boolean','string']);
+		const first=store.append(['Select Preset',false,null]);
+		store.append([null,true,null]);
+		for(const preset of presets)store.append([preset.title,false,preset.path]);
+		combo.setModel(store);
+		combo.setActiveIter(first);
+		combo.setRowSeparatorFunc((model,iter)=>model.get<boolean>(iter,PRESET_COLUMN_IS_SEPARATOR)===true);
+		combo.connect('changed',()=>void this.presetsChanged(combo,store));
 		this.nPresets=presets.length;
 	}
 	// terminal_preferences_dialog_reset_properties
@@ -1183,17 +1273,19 @@ export class TerminalPreferencesDialog extends GtkDialog {
 	// terminal_preferences_dialog_reset_double_click_select
 	resetDoubleClickSelect():void{this.resetProperties(['word-chars']);}
 	// terminal_preferences_dialog_encoding_changed
-	private encodingChanged(combo:GtkComboBoxText,rows:readonly EncodingRow[]):void{
-		const row=rows[combo.getProperty<number>('active')];
-		if(!row)return;
+	private encodingChanged(combo:GtkComboBox,store:GtkTreeStore):void{
+		const iter=combo.getActiveIter();
+		if(!iter)return;
+		const isCharset=store.get<boolean>(iter,ENCODING_COLUMN_IS_CHARSET);
+		const value=store.get<string|null>(iter,ENCODING_COLUMN_VALUE)??null;
 		// select the child if a menu header is clicked
-		if(row.value==null&&!row.isCharset){
-			const child=row.children[0];
-			if(child)combo.setProperty('active',rows.indexOf(child));
+		if(value==null&&!isCharset){
+			const children=store.getRows(iter);
+			if(children.length)combo.setActiveIter(children[0]);
 			return;
 		}
 		// save new default
-		this.preferences.set('encoding',row.value);
+		this.preferences.set('encoding',value);
 	}
 
 	// terminal_preferences_dialog_response
