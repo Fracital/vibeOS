@@ -1,7 +1,7 @@
 // xfce4-session f6e8535b, xfsm-global.c and xfsm-client.c.
 // Guest caller metadata. Never substitute the browser's host PID.
 import type { DBusPeer } from '../../vgtk/platform/nativePorts';
-import type { FileSystem, Processes, Garcon } from '../../vgtk/platform/types';
+import type { FileSystem, Processes, Garcon, Launcher } from '../../vgtk/platform/types';
 import type { XfsmClient } from './xfsm-client.ts';
 
 export async function dbusGetCallerInfo(peer: Pick<DBusPeer, 'busCall'>, sender: string): Promise<number> {
@@ -13,19 +13,22 @@ export async function dbusGetCallerInfo(peer: Pick<DBusPeer, 'busCall'>, sender:
 }
 
 export interface CallerServices {
-	fs: Pick<FileSystem, 'stat'> & {readlink?(path: string): Promise<string>};
+	fs: Pick<FileSystem, 'stat'> & {readlink?(path: string): Promise<string>; readFile?(path: string): Promise<Uint8Array>};
 	processes: Pick<Processes, 'list'>;
 	garcon: Pick<Garcon, 'listApplications'>;
+	launcher?: Pick<Launcher, 'spawnCapture'>;
 }
 
-// Prefer the basename of the actual guest /proc/PID/exe link. The guest
-// process table supplies the ps comm fallback without a second process.
+// Prefer the basename of the actual guest /proc/PID/exe link, then the
+// output of the guest's `ps -p PID -o comm=` as xfsm_client_get_prgname_from_ps
+// runs it. That includes PID 0 (caller unknown), where ps prints nothing and
+// Program is the empty string, as in the wasm build.
 export async function saveCallerProgram(client: XfsmClient, pid: number, services?: CallerServices): Promise<void> {
 	const properties = client.properties;
 	if (!properties) return;
 	properties.pid = pid;
 	properties.setString('ProcessID', String(pid));
-	if (!pid || !services) return;
+	if (!services) return;
 	try {
 		const path = await services.fs.readlink?.('/proc/' + pid + '/exe');
 		if (path) {
@@ -33,6 +36,17 @@ export async function saveCallerProgram(client: XfsmClient, pid: number, service
 			return;
 		}
 	} catch { /* use the guest ps comm fallback */ }
+	if (services.launcher) {
+		let output: string;
+		// g_spawn_command_line_sync succeeds whatever ps exits with; only a
+		// failed spawn leaves Program unset.
+		try { output = new TextDecoder().decode((await services.launcher.spawnCapture(['ps', '-p', String(pid), '-o', 'comm='])).stdout); }
+		catch { return; }
+		const end = output.indexOf('\n');
+		properties.setString('Program', end < 0 ? output : output.slice(0, end));
+		return;
+	}
+	if (!pid) return;
 	try {
 		const proc = (await services.processes.list()).find(p => p.pid === pid);
 		if (proc?.name) properties.setString('Program', proc.name);

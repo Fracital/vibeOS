@@ -4,6 +4,7 @@ import type { NativePortContext, NativePortHandle, NativePortHost } from '../../
 import type { SessionActions } from '../../vgtk/platform/types';
 import { IceConnection, iceAuthority, type IceStream } from './ice-layer.ts';
 import { createIceAuthGuestServices, type GuestAuthorityFs } from './iceauth-guest.ts';
+import { readAuthEntries, writeAuthEntries } from './iceauth-file.ts';
 import { SmLayer } from './sm-layer.ts';
 import { XfsmManager, ManagerState, ManagerCompat, type ShutdownType } from './xfsm-manager.ts';
 import { XfsmSessionStore, sessionFileName } from './xfsm-session-store.ts';
@@ -60,7 +61,7 @@ export async function initDisplay(
 	host: Pick<NativePortHost,'listenNativeIce'|'installSessionEnvironment'>,
 	sm: SmLayer, fs: {writeFileAtomic(path:string,bytes:Uint8Array):Promise<void>},
 	options: {path:string;authority:string;networkId:string;cookie:Uint8Array;xsmpCookie:Uint8Array;
-		unlink():Promise<void>;report(message:string):void}
+		removeEntries():Promise<void>;report(message:string):void}
 ):Promise<SessionDisplay>{
 	const connections=new Set<IceConnection>();
 	let unlisten:(()=>void)|undefined,unsetEnv:(()=>void)|undefined;
@@ -74,7 +75,8 @@ export async function initDisplay(
 		await cleanup(()=>unlisten?.());
 		for(const connection of connections)await cleanup(()=>connection.close());
 		connections.clear();
-		if(written)await cleanup(options.unlink);
+		// ice_cleanup: remove this manager's entries, keep the authority file
+		if(written)await cleanup(options.removeEntries);
 		if(errors.length)throw new AggregateError(errors,'Session display cleanup failed');
 	};
 	try{
@@ -307,7 +309,14 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 				if (services.env.XFSM_VERBOSE !== undefined) verbose.enable();
 				display=await initDisplay(host,sm,authorityFs,{
 					path,authority,networkId,cookie,xsmpCookie,
-					unlink:()=>services.fs.unlink(authority),report:message=>ctx.send('error',message),
+					// ice_cleanup runs `iceauth source` with remove commands for the
+					// ICE and XSMP entries it added; the file and other entries stay.
+					removeEntries:async()=>{
+						const remaining=readAuthEntries(await authorityFs.readFile(authority)).filter(entry=>
+							entry.networkId!==networkId||entry.authName!=='MIT-MAGIC-COOKIE-1'||(entry.protocolName!=='ICE'&&entry.protocolName!=='XSMP'));
+						await authorityFs.writeFileAtomic(authority,writeAuthEntries(remaining));
+					},
+					report:message=>ctx.send('error',message),
 				});
 				manager.setEnvVar('SESSION_MANAGER',networkId);
 			},

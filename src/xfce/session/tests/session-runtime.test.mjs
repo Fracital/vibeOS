@@ -95,7 +95,11 @@ test('runtime installs private authority, exposes panel actions, and cleans up o
 	} finally { await handle.dispose(); }
 	assert.equal(f.ctx.services.session, f.actions);
 	assert.equal(f.files.size, 0);
-	assert.equal(f.kernel.page('exists',authority),false);
+	// ice_cleanup removes the manager's entries and keeps the authority file
+	assert.equal(f.kernel.page('exists',authority),true);
+	assert.equal(f.kernel.page('stat',authority).mode & 0o777,0o600);
+	const {readAuthEntries}=await import('../iceauth-file.ts');
+	assert.deepEqual(readAuthEntries(f.kernel.page('read',authority)),[]);
 	assert.equal(f.accept, undefined);
 	assert.equal(f.env, undefined);
 });
@@ -122,16 +126,16 @@ test('init_display installs authority, listener, then environment and releases t
 		installSessionEnvironment:async env=>{assert.deepEqual(env,{SESSION_MANAGER:'wasm/emscripten:/tmp/listener',ICEAUTHORITY:'/tmp/authority'});events.push('env');return ()=>events.push('unset');}
 	};
 	const options={path:'/tmp/listener',authority:'/tmp/authority',networkId:'wasm/emscripten:/tmp/listener',cookie:new Uint8Array(16),xsmpCookie:new Uint8Array(16).fill(1),
-		unlink:async()=>{events.push('unlink');},report:assert.fail};
+		removeEntries:async()=>{events.push('remove');},report:assert.fail};
 	const fs={writeFileAtomic:async(path,bytes)=>{assert.equal(path,options.authority);assert.deepEqual(readAuthEntries(bytes).map(x=>x.protocolName),['ICE','XSMP']);events.push('write');}};
 	try{
 		const display=await initDisplay(host,new SmLayer(manager),fs,options);
 		assert.deepEqual(events,['write','listen','env']);
 		await display.close();await display.close();
-		assert.deepEqual(events,['write','listen','env','unset','unlisten','unlink']);
+		assert.deepEqual(events,['write','listen','env','unset','unlisten','remove']);
 		events.length=0;
 		await assert.rejects(initDisplay({...host,installSessionEnvironment:async()=>{throw Error('environment failed');}},new SmLayer(manager),fs,options),/environment failed/);
-		assert.deepEqual(events,['write','listen','unlisten','unlink']);
+		assert.deepEqual(events,['write','listen','unlisten','remove']);
 	}finally{manager.dispose();}
 });
 

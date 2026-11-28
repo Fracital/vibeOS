@@ -60,14 +60,12 @@ export class XfsmKeyFile implements KeyFile {
 		return file;
 	}
 
+	// g_key_file_to_data for a file loaded with G_KEY_FILE_NONE: adding a
+	// group puts one blank line after the group before it, so groups are
+	// separated by a blank line and the last group ends the file.
 	serialize(): string {
-		let text = '';
-		for (const [group, values] of this.groups) {
-			text += '[' + group + ']\n';
-			for (const [key, value] of values) text += key + '=' + value + '\n';
-			text += '\n';
-		}
-		return text;
+		return [...this.groups].map(([group, values]) =>
+			'[' + group + ']\n' + [...values].map(([key, value]) => key + '=' + value + '\n').join('')).join('\n');
 	}
 
 	private setRaw(group: string, key: string, value: string): void {

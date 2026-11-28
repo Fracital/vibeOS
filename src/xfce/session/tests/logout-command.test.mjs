@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
 import { runLogoutCommand } from '../xfce4-session-logout.ts';
 function fixture(argv) {
 	const calls = [], stdout = [], stderr = [];
@@ -35,13 +34,85 @@ test('logout propagates D-Bus error as process exit 1', async () => {
 	assert.match(f.stderr.join(''), /Received error while trying to log out \(no owner\)/);
 });
 
-test('help bytes agree with upstream installed GOption parser', {skip: !existsSync('/usr/bin/xfce4-session-logout')}, async () => {
-	const { spawnSync } = await import('node:child_process');
-	for (const flag of ['--help','--help-all','--help-gtk']) {
-		const native = spawnSync('/usr/bin/xfce4-session-logout',[flag],{env:{...process.env,LC_ALL:'C.UTF-8'}});
-		assert.equal(native.status,0);
+// Recorded from the wasm xfce4-session-logout on 2026-11-27
+// (src/xfce/session/tests/differential-browser.mjs); its GTK carries the
+// debug option group. The page joins output chunks without the final newline.
+const wasmHelp = {
+	'--help': [
+		'Usage:',
+		'  xfce4-session-logout [OPTION\u2026]',
+		'',
+		'Help Options:',
+		'  -?, --help               Show help options',
+		'  --help-all               Show all help options',
+		'  --help-gtk               Show GTK+ Options',
+		'',
+		'Application Options:',
+		'  -l, --logout             Log out without displaying the logout dialog',
+		'  -h, --halt               Halt without displaying the logout dialog',
+		'  -r, --reboot             Reboot without displaying the logout dialog',
+		'  -s, --suspend            Suspend without displaying the logout dialog',
+		'  -i, --hibernate          Hibernate without displaying the logout dialog',
+		'  -b, --hybrid-sleep       Hybrid Sleep without displaying the logout dialog',
+		'  -u, --switch-user        Switch user without displaying the logout dialog',
+		'  -f, --fast               Log out quickly; don\'t save the session',
+		'  -V, --version            Print version information and exit',
+		'  --display=DISPLAY        X display to use',
+		'',
+	].join('\n'),
+	'--help-all': [
+		'Usage:',
+		'  xfce4-session-logout [OPTION\u2026]',
+		'',
+		'Help Options:',
+		'  -?, --help               Show help options',
+		'  --help-all               Show all help options',
+		'  --help-gtk               Show GTK+ Options',
+		'',
+		'GTK+ Options',
+		'  --class=CLASS            Program class as used by the window manager',
+		'  --name=NAME              Program name as used by the window manager',
+		'  --gdk-debug=FLAGS        GDK debugging flags to set',
+		'  --gdk-no-debug=FLAGS     GDK debugging flags to unset',
+		'  --gtk-module=MODULES     Load additional GTK+ modules',
+		'  --g-fatal-warnings       Make all warnings fatal',
+		'  --gtk-debug=FLAGS        GTK+ debugging flags to set',
+		'  --gtk-no-debug=FLAGS     GTK+ debugging flags to unset',
+		'',
+		'Application Options:',
+		'  -l, --logout             Log out without displaying the logout dialog',
+		'  -h, --halt               Halt without displaying the logout dialog',
+		'  -r, --reboot             Reboot without displaying the logout dialog',
+		'  -s, --suspend            Suspend without displaying the logout dialog',
+		'  -i, --hibernate          Hibernate without displaying the logout dialog',
+		'  -b, --hybrid-sleep       Hybrid Sleep without displaying the logout dialog',
+		'  -u, --switch-user        Switch user without displaying the logout dialog',
+		'  -f, --fast               Log out quickly; don\'t save the session',
+		'  -V, --version            Print version information and exit',
+		'  --display=DISPLAY        X display to use',
+		'',
+	].join('\n'),
+	'--help-gtk': [
+		'Usage:',
+		'  xfce4-session-logout [OPTION\u2026]',
+		'',
+		'GTK+ Options',
+		'  --class=CLASS            Program class as used by the window manager',
+		'  --name=NAME              Program name as used by the window manager',
+		'  --display=DISPLAY        X display to use',
+		'  --gdk-debug=FLAGS        GDK debugging flags to set',
+		'  --gdk-no-debug=FLAGS     GDK debugging flags to unset',
+		'  --gtk-module=MODULES     Load additional GTK+ modules',
+		'  --g-fatal-warnings       Make all warnings fatal',
+		'  --gtk-debug=FLAGS        GTK+ debugging flags to set',
+		'  --gtk-no-debug=FLAGS     GTK+ debugging flags to unset',
+		'',
+	].join('\n'),
+};
+test('help bytes agree with the wasm build', async () => {
+	for (const [flag, text] of Object.entries(wasmHelp)) {
 		const f = fixture([flag]);
 		assert.equal(await runLogoutCommand(f.io,f.services),0);
-		assert.equal(f.stdout.join(''),native.stdout.toString());
+		assert.equal(f.stdout.join('').replace(/\n+$/, ''), text.replace(/\n+$/, ''), flag);
 	}
 });

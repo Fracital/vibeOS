@@ -3,6 +3,7 @@
 // environment where dbus-launch exists; never invoke the host shell.
 import type { FileSystem } from '../../vgtk/platform/types';
 import { guestPath,encode,type CommandIO } from './cli.ts';
+import { gdkDebugFlags, gdkTryingBackend } from './gdk-debug.ts';
 
 
 export async function requireSessionBus(
@@ -41,7 +42,7 @@ const managerEntries=[
 	['disable-tcp','','Disable binding to TCP ports'],
 	['version','V','Print version information and exit'],
 ] as const;
-export type ManagerOptions={kind:'start';disableTcp:boolean}|{kind:'exit';code:0|1;stdout?:string;stderr?:string};
+export type ManagerOptions={kind:'start';disableTcp:boolean;stderr?:string}|{kind:'exit';code:0|1;stdout?:string;stderr?:string};
 // The standalone daemon is linked against the debug-enabled GTK option
 // group. Unlike the multicall logout binary its help alias is -h.
 export function managerHelp(program:string,topic:string):string{
@@ -56,10 +57,18 @@ export function managerHelp(program:string,topic:string):string{
 	if(topic!=='help-gtk')result+='Application Options:\n'+managerEntries.map(([long,short,desc])=>line(short?'-'+short+', --'+long:'--'+long,desc)).join('')+line('--display=DISPLAY','X display to use')+'\n';
 	return result;
 }
-export function parseManagerOptions(argv:readonly string[]):ManagerOptions{
-	let disableTcp=false,version=false;
+export function parseManagerOptions(argv:readonly string[],env:Readonly<Record<string,string>>={}):ManagerOptions{
+	let disableTcp=false,version=false,display:string|undefined,debugOutput='';
 	const program=argv[0]??'xfce4-session';
-	const invalid=(message:string):ManagerOptions=>({kind:'exit',code:1,stderr:`xfce4-session: ${message}.\nType 'xfce4-session --help' for usage.\n`});
+	const invalid=(message:string):ManagerOptions=>({kind:'exit',code:1,stderr:debugOutput+`xfce4-session: ${message}.\nType 'xfce4-session --help' for usage.\n`});
+	// gdk_pre_parse reads $GDK_DEBUG before any option callback runs
+	let debug=gdkDebugFlags(env,[],text=>{debugOutput+=text;});
+	const debugOption=(name:string,value:string):string|undefined=>{
+		const next=gdkDebugFlags({},[[name,value]],text=>{debugOutput+=text;});
+		if(next.error)return next.error;
+		debug={flags:name==='gdk-debug'?new Set([...debug.flags,...next.flags]):new Set([...debug.flags].filter(key=>!next.flags.has(key)))};
+		return undefined;
+	};
 	for(let i=1;i<argv.length;i++){
 		const arg=argv[i];
 		if(arg==='--')break;
@@ -68,12 +77,25 @@ export function parseManagerOptions(argv:readonly string[]):ManagerOptions{
 		else if(arg==='--version'||arg==='-V')version=true;
 		else if(['--display','--class','--name','--gtk-module','--gdk-debug','--gdk-no-debug','--gtk-debug','--gtk-no-debug'].includes(arg)){
 			if(i+1===argv.length)return invalid('Missing argument for '+arg);
+			if(arg==='--display')display=argv[i+1];
+			if(arg==='--gdk-debug'||arg==='--gdk-no-debug'){const error=debugOption(arg.slice(2),argv[i+1]);if(error)return invalid(error);}
 			i++;
-		}else if(/^--(display|class|name|gtk-module|gdk-debug|gdk-no-debug|gtk-debug|gtk-no-debug)=/.test(arg)||arg==='--g-fatal-warnings')continue;
+		}else if(arg.startsWith('--display='))display=arg.slice(10);
+		else if(/^--gdk-(no-)?debug=/.test(arg)){
+			const eq=arg.indexOf('='),error=debugOption(arg.slice(2,eq),arg.slice(eq+1));
+			if(error)return invalid(error);
+		}
+		else if(/^--(class|name|gtk-module|gdk-debug|gdk-no-debug|gtk-debug|gtk-no-debug)=/.test(arg)||arg==='--g-fatal-warnings')continue;
 		else if(arg.startsWith('-')&&arg.length>1)return invalid('Unknown option '+arg);
 	}
-	if(version)return {kind:'exit',code:0,stdout:'xfce4-session 4.21.2-dev-0a38247 (Xfce 4.21)\n\nCopyright (c) 2003-2026\n\tThe Xfce development team. All rights reserved.\n\nPlease report bugs to <https://gitlab.xfce.org/xfce/xfce4-session/-/issues>.\n'};
-	return {kind:'start',disableTcp};
+	// gtk_init_with_args opens the display after parsing the options. The
+	// wasm Broadway GDK opens only its own display: a --display name or a
+	// $DISPLAY fails, and the message names the --display argument (empty
+	// without one), as the wasm build prints it.
+	if(debug.flags.has('misc'))debugOutput+=gdkTryingBackend();
+	if(display!==undefined||env.DISPLAY!==undefined)return invalid('Cannot open display: '+(display??''));
+	if(version)return {kind:'exit',code:0,...(debugOutput?{stderr:debugOutput}:{}),stdout:'xfce4-session 4.21.2-dev-0a38247 (Xfce 4.21)\n\nCopyright (c) 2003-2026\n\tThe Xfce development team. All rights reserved.\n\nPlease report bugs to <https://gitlab.xfce.org/xfce/xfce4-session/-/issues>.\n'};
+	return {kind:'start',disableTcp,...(debugOutput?{stderr:debugOutput}:{})};
 }
 // Exact structural subset of ce9c85dc NativeBootProcess, kept here so
 // owner unit tests can run against the pre-integration vgtk tree.
@@ -107,11 +129,9 @@ export async function prepareManagerMain(io:MainIO,services:ManagerMainServices)
 		log('CRITICAL','Unable to contact settings server: '+(error instanceof Error?error.message:String(error)));
 		return {kind:'exit',code:1};
 	}
-	const options=parseManagerOptions(io.argv);
-	if(options.kind==='exit'){
-		if(options.stdout)io.stdout(encode(options.stdout));
-		if(options.stderr)io.stderr(encode(options.stderr));
-	}
+	const options=parseManagerOptions(io.argv,io.env);
+	if(options.stderr)io.stderr(encode(options.stderr));
+	if(options.kind==='exit'&&options.stdout)io.stdout(encode(options.stdout));
 	return options;
 }
 export async function runManagerCommand(io:MainIO,services:ManagerMainServices&{start(disableTcp:boolean):Promise<number>}):Promise<number>{

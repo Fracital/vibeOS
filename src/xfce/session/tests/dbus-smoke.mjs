@@ -65,11 +65,11 @@ try {
 	assert.deepEqual(await call('ListClients'), [[legacyPath]]);
 	const [legacyXml]=await call('Introspect','',[],legacyPath,'org.freedesktop.DBus.Introspectable');
 	for(const method of ['GetID','GetState','GetSmProperties','GetAllSmProperties','SetSmProperties','DeleteSmProperties','Terminate','EndSessionResponse'])
-		assert.ok(legacyXml.includes('<method name="'+method+'">'),method);
+		assert.ok(new RegExp('<method name="'+method+'"/?>').test(legacyXml),method);
 	assert.ok(!legacyXml.includes('org.xfce.Session.Client2'));
 	await assert.rejects(call('StateSaved','b',[true],legacyPath,'org.xfce.Session.Client2'),{name:'org.freedesktop.DBus.Error.UnknownMethod'});
 	await call('UnregisterClient','o',[legacyPath]);
-	await assert.rejects(call('GetID','',[],legacyPath,'org.xfce.Session.Client'),{name:'org.freedesktop.DBus.Error.UnknownObject'});
+	await assert.rejects(call('GetID','',[],legacyPath,'org.xfce.Session.Client'),{name:'org.freedesktop.DBus.Error.UnknownMethod'});
 	assert.deepEqual(await call('ListClients'), [[]]);
 	const [emptyPath]=await call('RegisterClient','ss',['','']);
 	assert.equal((await call('GetID','',[],emptyPath,'org.xfce.Session.Client'))[0],'');
@@ -81,7 +81,7 @@ try {
 		const [,second,resumed]=await register('replace');
 		assert.equal(resumed,true);
 		assert.notEqual(first,second);
-		await assert.rejects(call('GetID','',[],first,'org.xfce.Session.Client'),{name:'org.freedesktop.DBus.Error.UnknownObject'});
+		await assert.rejects(call('GetID','',[],first,'org.xfce.Session.Client'),{name:'org.freedesktop.DBus.Error.UnknownMethod'});
 		await register('another');
 		assert.equal(manager.runningClients.length,2);
 	}finally{transient.close();}
@@ -109,7 +109,7 @@ try {
 
 	const [,unexpected]=await call('RegisterClient2','s',['unexpected-state']);
 	await call('StateSaved','b',[true],unexpected,'org.xfce.Session.Client2');
-	await assert.rejects(call('GetID','',[],unexpected,'org.xfce.Session.Client'),{name:'org.freedesktop.DBus.Error.UnknownObject'});
+	await assert.rejects(call('GetID','',[],unexpected,'org.xfce.Session.Client'),{name:'org.freedesktop.DBus.Error.UnknownMethod'});
 	const [id, client, resumed] = await call('RegisterClient2', 's', ['saved-client']);
 	assert.equal(id, 'saved-client');
 	assert.equal(resumed, false);

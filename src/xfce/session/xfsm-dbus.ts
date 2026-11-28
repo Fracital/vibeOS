@@ -10,6 +10,7 @@ import { XfsmInhibition } from './xfsm-inhibition.ts';
 import { XfsmInhibitor } from './xfsm-inhibitor.ts';
 import { dbusGetCallerInfo, saveCallerProgram, saveCallerDesktop, type CallerServices } from './xfsm-caller.ts';
 import { XfsmError, XfsmErrorCode, throwError, xfsmErrorNames } from './xfsm-error.ts';
+import { GDBusObjects } from './gdbus-objects.ts';
 
 export const service = 'org.xfce.SessionManager';
 const managerPath = '/org/xfce/SessionManager';
@@ -36,20 +37,15 @@ export interface SessionBusOptions {
 }
 const variant = (value: PropertyValue): Variant => ({ signature: typeof value === 'string' ? 's' : typeof value === 'number' ? 'y' : 'as', value });
 const text = (value: unknown): string => String(value);
-function introspect(interfaces: [string, Methods, Record<string, string>?][]): string {
-	// These are the signatures used by the upstream XML (no custom methods).
-	const args = (signature: string, direction?: string) => (signature.match(/a\{[^}]+\}|a[os]|[a-z]/g) ?? []).map(t =>
-		'<arg type="' + t + '"' + (direction ? ' direction="' + direction + '"' : '') + '/>').join('');
-	return '<node>' + interfaces.map(([name, methods, signals]) =>
-		'<interface name="' + name + '">' + Object.entries(methods).map(([member, [i, o]]) =>
-			'<method name="' + member + '">' + args(i, 'in') + args(o, 'out') + '</method>').join('') +
-			Object.entries(signals ?? {}).map(([member, sig]) => '<signal name="' + member + '">' + args(sig) + '</signal>').join('') + '</interface>').join('') +
-		'<interface name="org.freedesktop.DBus.Introspectable"><method name="Introspect"><arg type="s" direction="out"/></method></interface></node>';
-}
+// LOCALSTATEDIR of the wasm GLib build: GDBus reads this path first.
+const machineIdPaths = ['/home/dev/src/xfce-demo/build/prefix/var/lib/dbus/machine-id', '/etc/machine-id'] as const;
+const quote = (text: string) => '\u201c' + text + '\u201d';
 
 export class XfsmDbus {
 	private readonly owners = new Map<XfsmClient, string>();
 	private readonly exportedClients=new Map<string,XfsmClient>();
+	// the GDBusConnection export tables, for introspection order
+	private readonly objects=new GDBusObjects();
 	readonly inhibitors: XfsmInhibitor;
 	private off?: () => void;
 	private offSignal?: () => void;
@@ -76,10 +72,18 @@ export class XfsmDbus {
 	clientRegistered(client: XfsmClient): void {
 		if(this.exportedClients.has(client.objectPath))throw Error('Client object path already exported');
 		this.exportedClients.set(client.objectPath,client);
+		// xfsm_client_dbus_init exports Client, then Client2
+		this.objects.export(client.objectPath,clientInterface);
+		if(client.client2)this.objects.export(client.objectPath,client2Interface);
 		this.emit(managerPath, managerInterface, 'ClientRegistered', 'o', [client.objectPath]);
 	}
 	clientFinalized(client:XfsmClient):void{
-		if(this.exportedClients.get(client.objectPath)===client)this.exportedClients.delete(client.objectPath);
+		if(this.exportedClients.get(client.objectPath)===client){
+			this.exportedClients.delete(client.objectPath);
+			// xfsm_client_dbus_cleanup unexports Client2, then Client
+			if(client.client2)this.objects.unexport(client.objectPath,client2Interface);
+			this.objects.unexport(client.objectPath,clientInterface);
+		}
 		this.owners.delete(client);
 	}
 	shutdownCancelled(): void { this.emit(managerPath, managerInterface, 'ShutdownCancelled'); }
@@ -232,37 +236,85 @@ export class XfsmDbus {
 			values:[],afterReply:()=>this.manager.saveYourselfDone(client,Boolean(success)),
 		})] };
 	}
+	// GDBusConnection distribute_method_call, obj_message_func and
+	// handle_generic_unlocked: the same replies and error texts as GDBus.
 	private async dispatch(message: DBusMessage): Promise<void> {
 		if (message.type !== 1) return;
 		const field = (n: number) => message.fields.get(n)?.value;
-		const path = field(1), iface = field(2), member = String(field(3));
+		const path = String(field(1)), member = String(field(3));
+		const iface = field(2) === undefined ? undefined : String(field(2));
+		const signature = String(field(8) ?? '');
 		const sender = String(field(7) ?? '');
-		const respond = (signature: string, values: unknown[], error?: string) => {
-			if (!(message.flags & 1)) this.peer.reply(message, signature, values, error);
+		const respond = (sig: string, values: unknown[], error?: string) => {
+			if (!(message.flags & 1)) this.peer.reply(message, sig, values, error);
 		};
-		const interfaces: [string, Methods, Record<string, string>?][] = [];
-		if (path === managerPath) interfaces.push([managerInterface, this.managerMethods(), { StateChanged: 'uu', ClientRegistered: 'o', ShutdownCancelled: '' }]);
-		else {
-			const client = this.exportedClients.get(String(path));
-			if (client) {
-				interfaces.push([clientInterface, this.clientMethods(client), { StateChanged: 'uu', SmPropertyChanged: 'sv', SmPropertyDeleted: 's', QueryEndSession: 'u', EndSession: 'u', CancelEndSession: '', Stop: '' }]);
-				if (client.client2) interfaces.push([client2Interface, this.client2Methods(client), { RequestSaveState: '', Replaced: '' }]);
+		const fail = (name: string, text: string) => respond('s', [text], name);
+		const methods = (name: string): Methods | undefined => {
+			if (name === managerInterface && path === managerPath) return this.managerMethods();
+			const client = this.exportedClients.get(path);
+			if (!client) return undefined;
+			if (name === clientInterface) return this.clientMethods(client);
+			if (name === client2Interface && client.client2) return this.client2Methods(client);
+			return undefined;
+		};
+		const exported = this.objects.interfaces(path);
+		let objectFound = false;
+		try {
+			if (exported) {
+				if (iface !== undefined) {
+					if (exported.includes(iface)) {
+						const method = methods(iface)?.[member];
+						if (!method || !Object.hasOwn(methods(iface)!, member)) return fail('org.freedesktop.DBus.Error.UnknownMethod', 'No such method ' + quote(member));
+						if (signature !== method[0]) return fail('org.freedesktop.DBus.Error.InvalidArgs', 'Type of message, ' + quote('(' + signature + ')') + ', does not match expected type ' + quote('(' + method[0] + ')'));
+						const result = await method[2](this.readBody(message), sender);
+						if (Array.isArray(result)) respond(method[1], result);
+						else {
+							respond(method[1], result.values);
+							try { result.afterReply(); } catch (error) { this.options.report(error); }
+						}
+						return;
+					}
+					objectFound = true;
+				}
+				if (iface === 'org.freedesktop.DBus.Introspectable' && member === 'Introspect' && signature === '') return respond('s', [this.objects.introspect(path)]);
+				if (iface === 'org.freedesktop.DBus.Properties' && ((member === 'Get' && signature === 'ss') || (member === 'Set' && signature === 'ssv') || (member === 'GetAll' && signature === 's'))) {
+					const [target, property] = this.readBody(message) as [string, string];
+					if (!exported.includes(String(target))) return fail('org.freedesktop.DBus.Error.InvalidArgs', 'No such interface ' + quote(String(target)));
+					// none of the session interfaces has properties
+					if (member === 'GetAll') return respond('a{sv}', [[]]);
+					return fail('org.freedesktop.DBus.Error.InvalidArgs', 'No such property ' + quote(String(property)));
+				}
+			}
+			if (iface === 'org.freedesktop.DBus.Introspectable' && member === 'Introspect' && signature === '') return respond('s', [this.objects.introspect(path)]);
+			if (iface === 'org.freedesktop.DBus.Peer' && member === 'Ping' && signature === '') return respond('', []);
+			if (iface === 'org.freedesktop.DBus.Peer' && member === 'GetMachineId' && signature === '') {
+				const id = await this.machineId();
+				return typeof id === 'string' ? respond('s', [id]) : fail('org.freedesktop.DBus.Error.Failed', id.error);
+			}
+			if (objectFound) return fail('org.freedesktop.DBus.Error.UnknownMethod', 'No such interface ' + quote(String(iface)) + ' on object at path ' + path);
+			return fail('org.freedesktop.DBus.Error.UnknownMethod', 'Object does not exist at path ' + quote(path));
+		} catch (error) { respond('s', [error instanceof Error ? error.message : String(error)], error instanceof XfsmError ? error.name : xfsmErrorNames[XfsmErrorCode.BadState]); }
+	}
+	// _g_dbus_get_machine_id with g_file_get_contents error texts
+	private async machineId(): Promise<string | {error: string}> {
+		const fs = this.options.callerServices?.fs;
+		let text: string | undefined, first = 'No such file or directory';
+		for (const [i, path] of machineIdPaths.entries()) {
+			try {
+				if (!fs?.readFile) throw Object.assign(Error('No such file or directory'), { code: 'ENOENT' });
+				text = new TextDecoder().decode(await fs.readFile(path));
+				break;
+			} catch (error) {
+				// errors from the worker RPC keep their message, not their code
+				const code = (error as { code?: string }).code ?? /\b(ENOENT|EACCES|EISDIR|ENOTDIR)\b/.exec(String(error))?.[1];
+				const reason = ({ ENOENT: 'No such file or directory', EACCES: 'Permission denied', EISDIR: 'Is a directory', ENOTDIR: 'Not a directory' } as Record<string, string>)[code ?? '']
+					?? (error instanceof Error ? error.message : String(error));
+				if (i === 0) first = 'Failed to open file ' + quote(path) + ': ' + reason;
 			}
 		}
-		try {
-			if (!interfaces.length) return respond('s', ['Unknown object'], 'org.freedesktop.DBus.Error.UnknownObject');
-			if (iface === 'org.freedesktop.DBus.Introspectable' && member === 'Introspect') return respond('s', [introspect(interfaces)]);
-			if (iface === 'org.freedesktop.DBus.Peer' && member === 'Ping') return respond('', []);
-			const method = interfaces.find(([name, methods]) => (!iface || iface === name) && Object.hasOwn(methods, member))?.[1][member];
-			if (!method) return respond('s', ['Unknown method'], 'org.freedesktop.DBus.Error.UnknownMethod');
-			if ((field(8) ?? '') !== method[0]) return respond('s', ['Invalid signature'], 'org.freedesktop.DBus.Error.InvalidArgs');
-			const result=await method[2](this.readBody(message),sender);
-			if(Array.isArray(result))respond(method[1],result);
-			else{
-				respond(method[1],result.values);
-				try{result.afterReply();}catch(error){this.options.report(error);}
-			}
-		} catch (error) { respond('s', [error instanceof Error ? error.message : String(error)], error instanceof XfsmError ? error.name : xfsmErrorNames[XfsmErrorCode.BadState]); }
+		if (text === undefined) return { error: 'Unable to load ' + machineIdPaths[0] + ' or ' + machineIdPaths[1] + ': ' + first };
+		const valid = /^[0-9a-f]{32}\n$/.test(text) && /[1-9a-f]/.test(text);
+		return valid ? text.slice(0, 32) : { error: 'Invalid machine ID in ' + machineIdPaths[0] + ' or ' + machineIdPaths[1] };
 	}
 	async start(): Promise<void> {
 		this.off = this.peer.onMessage(message => { void this.dispatch(message).catch(this.options.report); });
@@ -280,6 +332,8 @@ export class XfsmDbus {
 				if (client.properties?.serviceName === oldOwner) this.manager.closeConnection(client);
 			}
 		});
+		// xfsm_manager_dbus_init exports the manager skeleton
+		this.objects.export(managerPath, managerInterface);
 		try {
 			await this.peer.busCall('AddMatch', 's', ["type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged'"]);
 			await this.options.busAcquired?.(this.busName);

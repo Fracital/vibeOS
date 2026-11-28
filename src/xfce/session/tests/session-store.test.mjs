@@ -48,3 +48,8 @@ test('atomic session storage preserves other groups and refuses corrupt data', a
 	await assert.rejects(store.storeSession('Other', [p], [], 0), /Invalid/);
 	assert.equal(new TextDecoder().decode(files.get(path)), 'not a keyfile');
 });
+
+test('session file layout matches g_key_file_to_data: blank line between groups, none after the last', () => {
+	const file = XfsmKeyFile.parse('[Session: Default]\nCount=1\n\n[Session: Other]\nCount=2\n');
+	assert.equal(file.serialize(), '[Session: Default]\nCount=1\n\n[Session: Other]\nCount=2\n');
+});
