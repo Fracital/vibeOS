@@ -108,7 +108,7 @@ test('default published native commands use actual foreground registration; opt-
  const starts=[],port={run:async(spawn,argv,opts,onStart)=>{starts.push({argv,opts});const job=await spawn(argv,opts,{});onStart(job);return 0x100;}};
  const session={programKind:c=>c==='/usr/bin/guest-custom'?'native':undefined,
   pty:{spawn:async()=>({pid:30,signal:async()=>{}})}};
- installActualLauncher(fn=>launcher=fn,pid=>pid===10?port:undefined,()=>session,{manager},native,programs,
+ installActualLauncher(fn=>launcher=fn,pid=>pid===10?port:undefined,()=>session,{manager,userlandNames:new Set()},native,programs,
   ()=>nativeKernelFeaturesWanted(search),'/home/user',(env,cwd)=>({...env,PWD:cwd}),shellExitStatus);
  const start=()=>{};
  for(const query of ['', '?native-terminal=0', '?native-terminal=1&native-kernel=0']){
@@ -150,7 +150,7 @@ test('actual default launcher routes q, current winsize, resize, SIGINT and rest
   return {pid:20,write:async b=>{input.push(...b);return b.length;},resize:async(...dims)=>resizes.push(dims),
    signal:async n=>signals.push(n),wait:()=>exit,close:async()=>{}};
  }}};
- installActualLauncher(setForegroundLauncher,terminalPort,()=>session,{manager},new Set(['btop']),new Map(),()=>false,
+ installActualLauncher(setForegroundLauncher,terminalPort,()=>session,{manager,userlandNames:new Set()},new Set(['btop']),new Map(),()=>false,
   '/home/user',(env,cwd)=>({...env,PWD:cwd}),shellExitStatus);
  try{
   const starting=call('vibe.child.start',{command:'/bin/btop',options:{vibeForeground:true,vibeTty:true}});
@@ -186,4 +186,74 @@ test('default foreground launcher remains bypassed by pipes, redirections and ba
  assert.equal(spawns.at(-1).command,'/bin/dsh');assert.deepEqual(spawns.at(-1).args,['-c','btop']);
  await tick();assert.equal(launches,0);
  assert.equal(spawns.length,4);
+});
+
+// Published userland launchers (src/userland/publication.ts) are Dusk
+// workers. Typed at a native terminal prompt on the default URL they take
+// the real PTY as foreground, as native commands do; anything else on PATH
+// with the same basename keeps the Dusk route.
+test('default URL routes typed published userland launchers to the terminal PTY',async()=>{
+ const userland=new Set(['script','stty']);
+ const binaries=['/usr/bin/script','/bin/script','/usr/bin/stty','/bin/stty','/tmp/script','/usr/bin/cat'];
+ const manager={getProcessRecord:pid=>pid===10?{}:undefined,resolveAlias:(command)=>({cmd:command.startsWith('/bin/')?'/usr/bin/'+command.slice(5):command}),
+  hasBinary:command=>binaries.includes(command),hostBinaries:new Map(),streamingHostBinaries:new Map()};
+ let launcher,search='';
+ const starts=[],port={run:async(spawn,argv,opts,onStart)=>{starts.push({argv,opts});const job=await spawn(argv,opts,{});onStart(job);return 0;}};
+ const session={programKind:()=>undefined,pty:{spawn:async()=>({pid:30,signal:async()=>{}})}};
+ installActualLauncher(fn=>launcher=fn,pid=>pid===10?port:undefined,()=>session,{manager,userlandNames:userland},new Set(['btop']),new Map(),
+  ()=>nativeKernelFeaturesWanted(search),'/home/user',(env,cwd)=>({...env,PWD:cwd}),shellExitStatus);
+ for(const query of ['', '?native-terminal=0', '?native-coreutils=1&native-kernel=0']){
+  search=query;
+  for(const command of ['/usr/bin/script','/bin/script','/usr/bin/stty','/bin/stty']){
+   assert.equal(await launcher(10,command,['-q'],{cwd:'/tmp',env:{TERM:'xterm'}},()=>{}),0,query+' '+command);
+   assert.deepEqual(starts.at(-1),{argv:[command,'-q'],opts:{executable:'vibeos-host',callerPid:10,cwd:'/tmp',env:{TERM:'xterm'}}});
+  }
+  // a same-named file elsewhere on PATH, an unpublished registered binary,
+  // another shell's caller and a shell with no native terminal stay on Dusk
+  assert.equal(launcher(10,'/tmp/script',[],{},()=>{}),undefined,query);
+  assert.equal(launcher(10,'script',[],{},()=>{}),undefined,query);
+  assert.equal(launcher(10,'/usr/bin/cat',[],{},()=>{}),undefined,query);
+  assert.equal(launcher(11,'/usr/bin/script',[],{},()=>{}),undefined,query);
+ }
+ // without the published launcher file the name is not a userland command
+ binaries.splice(binaries.indexOf('/usr/bin/script'),1);search='';
+ assert.equal(launcher(10,'/usr/bin/script',[],{},()=>{}),undefined);
+});
+
+test('typed userland script owns the foreground: winsize, input, ^C, status and shell restore',async()=>{
+ const manager={processes:new Map([[10,{pid:10,ppid:1,pgid:10,argv0:'/bin/dsh',execPath:'/bin/dsh',signalListeners:new Set(),stdinBuffer:[]}]]),
+  dispatchByPid:new Map(),ptyManager:{get:()=>undefined},buildSpawnFuncs:()=>({}),engineFactory:async()=>{},
+  getProcessRecord:pid=>manager.processes.get(pid),resolveAlias:command=>({cmd:command}),
+  hasBinary:command=>command==='/usr/bin/script',hostBinaries:new Map(),streamingHostBinaries:new Map(),
+  spawn:async()=>{throw Error('typed userland foreground must not use the Dusk pipe route')}};
+ const jobs=installJobControl(manager,{},{});jobs.markInteractive(10);const table={};manager.install(10,table);
+ const call=(name,message={})=>new Promise(resolve=>table[name](message,resolve));
+ const idle=[],input=[],signals=[],output=[];
+ const current={rows:24,columns:79,pixelWidth:632,pixelHeight:408};
+ let finish,handlers;
+ const exit=new Promise(r=>finish=r);
+ const port=new TerminalPtyPort({write:b=>idle.push(...b),resize(){},getWinsize:async()=>current,
+  output:b=>output.push(...b),error:e=>assert.fail(String(e))},{rows:20,columns:60,pixelWidth:0,pixelHeight:0});
+ const release=registerTerminalPort(10,port);
+ const session={programKind:()=>undefined,pty:{spawn:async(argv,opts,h)=>{
+  assert.deepEqual(argv,['/usr/bin/script','-q','-e','-c','exit 7']);assert.equal(opts.executable,'vibeos-host');
+  assert.deepEqual({rows:opts.rows,columns:opts.columns},{rows:24,columns:79});
+  handlers=h;
+  return {pid:20,write:async b=>{input.push(...b);return b.length;},resize:async()=>{},
+   signal:async n=>signals.push(n),wait:()=>exit,close:async()=>{}};
+ }}};
+ installActualLauncher(setForegroundLauncher,terminalPort,()=>session,{manager,userlandNames:new Set(['script'])},new Set(),new Map(),
+  ()=>false,'/home/user',(env,cwd)=>({...env,PWD:cwd}),shellExitStatus);
+ try{
+  const starting=call('vibe.child.start',{command:'/usr/bin/script',args:['-q','-e','-c','exit 7'],options:{vibeForeground:true,vibeTty:true}});
+  assert.ok(port.ownsForeground);
+  const {value:token}=await starting;await tick();
+  port.write(bytes('a'));port.write(Uint8Array.of(3));await tick();
+  assert.deepEqual(input,[97,3]);assert.deepEqual(idle,[]);
+  jobs.deliver(10,'SIGINT');assert.deepEqual(signals,[2]);
+  handlers.onData(bytes('rec'));assert.deepEqual(output,[114,101,99]);
+  handlers.onExit(7<<8);finish(7<<8);handlers.onEnd();
+  assert.deepEqual(await call('vibe.child.wait',{token,wait:100}),{value:{stdout:[],stderr:[],status:7}});
+  assert.equal(port.ownsForeground,false);port.write(bytes('x'));assert.deepEqual(idle,[120]);
+ }finally{release();}
 });

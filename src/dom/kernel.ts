@@ -204,6 +204,8 @@ export interface VibeKernel {
 	fs: FSBackend;
 	vfs: GuestVfs;
 	jobs: JobControl;
+	// the userland launchers published under /usr/bin for this boot
+	userlandNames: ReadonlySet<string>;
 	spawn(command: string, args?: string[], options?: ProcessOptions): Promise<KernelProcess>;
 	execFile(command: string, args?: string[], options?: ProcessOptions & { maxBuffer?: number }): Promise<ExecResult>;
 	exec(command: string, options?: ProcessOptions & { maxBuffer?: number }): Promise<ExecResult>;
@@ -1238,6 +1240,7 @@ const bootstrap = async (): Promise<VibeKernel> => {
 		fs,
 		vfs,
 		jobs,
+		userlandNames,
 		spawn,
 		execFile,
 		exec: (command, options) => execFile(KERNEL_SHELL, ['-c', command], options),

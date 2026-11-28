@@ -853,12 +853,19 @@ export const installNativeCommands = (kernel: VibeKernel): Promise<void> => {
 			const port = terminalPort(callerPid), session = runningNativeSession();
 			if (!port || !session || !kernel.manager.getProcessRecord(callerPid)) return undefined;
 			const name = command.split('/').pop() || command;
-			const native = nativeCommands.has(name) && (command === name || command === '/bin/'+name || command === '/usr/bin/'+name);
-			if (!native && !nativeKernelFeaturesWanted()) return undefined;
+			const launcherPath = command === '/bin/'+name || command === '/usr/bin/'+name;
+			const native = nativeCommands.has(name) && (command === name || launcherPath);
 			const manager = kernel.manager as unknown as {
 				hasBinary(command:string):boolean; resolveAlias(command:string,args:string[]):{cmd:string};
 				hostBinaries:Map<string,unknown>; streamingHostBinaries:Map<string,unknown>;
 			};
+			// A typed published userland launcher (stty, script) needs the
+			// terminal's termios, winsize and job signals on the default
+			// desktop, as a native command does. Its worker otherwise reads
+			// a Dusk pipe: no TCGETS, and script's output only at exit. The
+			// shell resolves a typed name to its path (vibe.commands.resolve).
+			const userland = !native && launcherPath && kernel.userlandNames.has(name) && manager.hasBinary('/usr/bin/'+name);
+			if (!native && !userland && !nativeKernelFeaturesWanted()) return undefined;
 			const target = manager.resolveAlias(command,args).cmd;
 			const registered = manager.hasBinary(command);
 			const kind = native ? 'native' : registered ? 'host' : session.programKind(command);
