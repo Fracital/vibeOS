@@ -1,6 +1,6 @@
 // xfce4-panel e801d6e2, plugins/showdesktop/showdesktop.c.
-// Widget construction, size_changed and input callbacks. Properties and
-// plugin context menu pending independent dialog host.
+// show_desktop_plugin_init widgets and their input callbacks; the worker
+// owns the state, and size_changed squares the plugin in panel.view.ts.
 import { GtkToggleButton, GtkImage } from '../../../../vgtk/index.ts';
 
 export class ShowDesktopView extends GtkToggleButton {
@@ -19,8 +19,18 @@ export class ShowDesktopView extends GtkToggleButton {
 		});
 		this.connect('enter-notify-event', () => send('enter'));
 		this.connect('leave-notify-event', () => send('leave'));
-		this.element.addEventListener('dragover', () => send('drag-motion'));
-		this.element.addEventListener('dragleave', () => send('drag-leave'));
+		// gtk_drag_dest_set with no targets: motion highlights the button
+		// and gdk_drag_status (context, 0) refuses the drop, so dragover
+		// never calls preventDefault.
+		this.element.addEventListener('dragover', () => {
+			this.element.classList.add('drop-active');
+			send('drag-motion');
+		});
+		this.element.addEventListener('dragleave', (event) => {
+			if (this.element.contains(event.relatedTarget as Node | null)) return;
+			this.element.classList.remove('drop-active');
+			send('drag-leave');
+		});
 	}
 
 	update(active: boolean, tooltip?: string): void {

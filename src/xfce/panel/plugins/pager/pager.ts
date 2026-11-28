@@ -1,5 +1,7 @@
 // xfce4-panel e801d6e2, plugins/pager/pager.c.
-// GPL-2.0-or-later. Broadway uses the non-X11 pager-buttons path.
+// Copyright (C) 2005-2010 Jasper Huijsmans, Nick Schermer and others.
+// GPL-2.0-or-later. Broadway is not X11, so miniature-view is forced off
+// (pager.c:225, 305) and the pager is always the pager-buttons widget.
 import type { WindowList, WorkspaceInfo } from '../../../../vgtk/platform/index.ts';
 import type { PanelProperties } from '../../panel-application.ts';
 
@@ -9,6 +11,10 @@ export interface PagerState {
 	rows: number;
 	numbering: boolean;
 }
+
+// a pager rows write to another plugin's xfconf base
+export interface PagerRowsWrite { id: number; rows: number }
+
 // libxfce4windowing 4.20.7 xfw-screen-broadway.c installs the dummy
 // workspace manager. Its single XfwWorkspaceDummy (id/number 0) supplies
 // "Workspace 0", not the pager's empty-name fallback "Workspace 1".
@@ -20,29 +26,104 @@ export function broadwayWorkspaceNames(workspaces:WorkspaceInfo[]):WorkspaceInfo
 		return [{...workspace,name:'Workspace 0'}];
 	return workspaces;
 }
+
+const uintRows = (value: unknown): number | undefined =>
+	typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 50 ? value : undefined;
+
 export class PagerPlugin {
-	constructor(private readonly windows: WindowList, private readonly properties: PanelProperties) {}
+	// pager_plugin_init defaults
+	scrolling = true;
+	wrapWorkspaces = false;
+	readonly miniatureView = false;
+	rows = 1;
+	numbering = false;
+
+	// pager_plugin_init looks up a master with xfw_screen NULL, but every
+	// constructed pager already has the default screen, so rows starts at 1;
+	// pager_plugin_construct then binds the stored properties.
+	constructor(private readonly windows: Pick<WindowList, 'listWorkspaces' | 'getWorkspace' | 'activateWorkspace'>, properties: PanelProperties) {
+		this.construct(properties);
+	}
+
+	// pager_plugin_construct: panel_properties_bind of five properties.
+	// The Workspace Settings menu item is X11 only (pager.c:762).
+	private construct(properties: PanelProperties): void {
+		if (typeof properties['workspace-scrolling'] === 'boolean') this.scrolling = properties['workspace-scrolling'];
+		if (typeof properties['wrap-workspaces'] === 'boolean') this.wrapWorkspaces = properties['wrap-workspaces'];
+		const rows = uintRows(properties.rows);
+		if (rows !== undefined) this.rows = rows;
+		if (typeof properties.numbering === 'boolean') this.numbering = properties.numbering;
+	}
+
+	// pager_plugin_get_property
+	getProperty(name: string): boolean | number | undefined {
+		switch (name) {
+			case 'workspace-scrolling': return this.scrolling;
+			case 'wrap-workspaces': return this.wrapWorkspaces;
+			case 'miniature-view': return this.miniatureView;
+			case 'rows': return this.rows;
+			case 'numbering': return this.numbering;
+		}
+		return undefined;
+	}
+
+	// panel_utils_list_workspaces_for_monitor: the Broadway dummy group
+	// spans every monitor, so the list is the WM's whole list.
+	workspaces(): WorkspaceInfo[] {
+		return broadwayWorkspaceNames(this.windows.listWorkspaces());
+	}
+
 	snapshot(): PagerState {
-		return { workspaces: broadwayWorkspaceNames(this.windows.listWorkspaces()), active: this.windows.getWorkspace(),
-			rows: Math.max(1, Math.min(50, Number(this.properties.rows ?? 1))),
-			numbering: this.properties.numbering === true };
+		return { workspaces: this.workspaces(), active: this.windows.getWorkspace(), rows: this.rows, numbering: this.numbering };
 	}
+
+	// pager_plugin_scroll_event, with the smooth deltas already reduced to
+	// a direction: up or left is negative, down or right positive.
 	async scrollEvent(dx: number, dy: number): Promise<void> {
-		if (this.properties['workspace-scrolling'] === false) return;
-		const direction = Math.sign(dy || dx);
+		if (!this.scrolling) return;
+		const direction = dy < 0 ? -1 : dy > 0 ? 1 : dx < 0 ? -1 : dx > 0 ? 1 : 0;
 		if (!direction) return;
-		const {workspaces, active} = this.snapshot();
-		if (workspaces.length <= 1) return;
-		const index = workspaces.findIndex(w => w.id === active);
-		if (index < 0) return;
-		let next = index + direction;
-		if (this.properties['wrap-workspaces'] === true)
-			next = (next + workspaces.length) % workspaces.length;
-		if (next >= 0 && next < workspaces.length && next !== index)
-			await this.windows.activateWorkspace(workspaces[next].id);
+		const workspaces = this.workspaces();
+		let activeN = workspaces.findIndex(w => w.id === this.windows.getWorkspace());
+		const nWorkspaces = workspaces.length - 1;
+		// one workspace: viewport scrolling needs XFW_WORKSPACE_STATE_VIRTUAL,
+		// which only X11 (compiz) sets; the dummy workspace is ACTIVE only
+		if (nWorkspaces <= 0) return;
+		activeN += direction;
+		if (this.wrapWorkspaces) {
+			if (activeN < 0) activeN = nWorkspaces;
+			else if (activeN > nWorkspaces) activeN = 0;
+		} else if (activeN < 0 || activeN > nWorkspaces) return;
+		const next = workspaces[activeN];
+		if (next && next.id !== this.windows.getWorkspace()) await this.windows.activateWorkspace(next.id);
 	}
+
+	// pager_buttons_workspace_button_toggled, for a button turned active
 	async workspaceButtonToggled(id: number): Promise<void> {
 		if (id !== this.windows.getWorkspace() && this.windows.listWorkspaces().some(w => w.id === id))
 			await this.windows.activateWorkspace(id);
 	}
+
+	// pager_plugin_configure_n_workspaces_changed: the rows adjustment
+	// upper bound is the workspace count, and its value is clamped to it.
+	configureRows(): { upper: number; value: number } {
+		const upper = this.workspaces().length;
+		return { upper, value: Math.min(this.rows, upper) };
+	}
+}
+
+// pager_plugin_set_property PROP_ROWS: one master plugin per screen (the
+// first constructed) owns the layout, and a rows change on any pager is
+// forwarded until every pager on the screen has the same rows. Each set
+// notifies its xfconf binding, so the result is a write per other pager.
+// Returns the writes for the pager whose stored rows changed since the
+// previous load, in plugin_list order.
+export function pagerRowsSync(order: number[], previous: Map<number, number>, current: Map<number, number>): PagerRowsWrite[] {
+	const changed = order.find(id => previous.has(id) && previous.get(id) !== current.get(id));
+	if (changed === undefined) return [];
+	const rows = current.get(changed)!;
+	const master = order[0];
+	// a non-master pager set to the master's rows only relayouts itself
+	if (changed !== master && current.get(master) === rows) return [];
+	return order.filter(id => id !== changed && current.get(id) !== rows).map(id => ({ id, rows }));
 }
