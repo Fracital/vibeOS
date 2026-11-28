@@ -458,3 +458,30 @@ Flag remains off by default; no push.
   from GLib's parser, --quit with and without a primary, per-window dirty
   close and cancel, independent --disable-server instances, --version and
   --help, abort), mousepad-application.test.mjs 3/3. No browser run yet.
+
+### 2026-11-28 gate harness and the F2 launchNative bug
+
+- Site build (protected) and lite build pass on this branch rebased onto
+  origin/master 928a3753, with public/native a real copy of native-current
+  (a7fa4c5d), only native-port-worker.mjs rebuilt into it.
+- Shell smoke 18/18 with flags off (no default change) on the full and lite
+  builds. Session smoke (12/12) not run: it needs the session-wasm www
+  staged, a separate build; these ports do not flip, so this is harness
+  validation only.
+- tooling/smoke-gapplication-ports.mjs (new) launches mousepad and Thunar
+  as GtkApplication processes in the real native session with
+  native-mousepad=1 and native-thunar=1: primary plus remote tab and window,
+  --version, --quit for Mousepad; primary, a D-Bus DisplayFolder window and
+  --quit for Thunar. PASS in Chromium 1x and 2x and Firefox 1x and 2x,
+  launchNative at every cell included.
+- Coordinator reported a master bug: with native-mousepad=1 in Firefox at
+  2x only, launchNative throws (on origin/master a7fa4c5d too, so not from
+  this branch's commits). Root cause: on master mousepad is a GUI-routed
+  port, so src/dom/nativeSession.ts openNativeSessionApp does
+  `await session.launchNative(argv)`, launchNative does
+  `await nativePorts.launch(argv)`, and an openView failure at Firefox 2x
+  propagates out of launchNative. This branch routes mousepad through the
+  kernel CLI path (port.ts has a `cli` descriptor): launchNative takes the
+  `spawn` branch, returns true synchronously, and the window opens through
+  runCli asynchronously, so launchNative cannot rethrow. The smoke now
+  exercises the launchNative path at every cell to cover the regression.
