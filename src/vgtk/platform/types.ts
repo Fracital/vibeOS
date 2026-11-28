@@ -27,6 +27,20 @@ export interface GuestStatFs {
 	totalBytes:number|null; freeBytes:number|null; availableBytes:number|null;
 	usedBytes?:number; maxNameLength?:number; capacityScope?:'origin'|'mount'|'shared-kernel';
 }
+export interface GuestUname {sysname:string;nodename:string;release:string;version:string;machine:string}
+// struct statvfs as the session kernel answers it for one of its mounts
+// (kernel-proc.mjs statfs, VKFILES op 19)
+export interface GuestStatvfs {bsize:number;frsize:number;blocks:number;bfree:number;bavail:number;files:number;ffree:number;fsid:number;flags:number;namelen:number}
+// Kernel facts a CLI port needs to answer like a wasm program of the
+// session, bound to the PID of its process scope.
+export interface GuestSystemService {
+	// sysconf (_SC_PAGESIZE) of a session program: Emscripten's PAGESIZE
+	readonly pageSize:number;
+	uname():Promise<GuestUname>;
+	// null: PATH is on no kernel mount, or the kernel has no figure for it
+	// (ENOSYS); a wasm program then keeps Emscripten's placeholder values
+	statvfs(path:string):Promise<GuestStatvfs|null>;
+}
 export interface ExclusiveCreateOptions {exclusive:true;mode?:number;bytes?:Uint8Array}
 export interface CopyOptions {overwrite:false;mode?:number;noFollowSource?:boolean}
 export interface RenameOptions {overwrite:false}

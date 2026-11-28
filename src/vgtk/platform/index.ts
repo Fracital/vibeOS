@@ -3,7 +3,7 @@ import type { ThemeEngine } from '../theme/engine';
 import type { FontService } from './choosers';
 import type { DisplayInfo } from '../display';
 import type { XfconfClient } from './xfconfChannel';
-import type { Bus, FileSystem, FileClipboardService, Garcon, IconLookup, Launcher, Notifications, Processes, SessionActions, StatusIcons, ThumbnailService, WindowList, WindowStateProvider, GuestPtyService, WorkspaceGroups } from './types';
+import type { Bus, FileSystem, FileClipboardService, Garcon, IconLookup, Launcher, Notifications, Processes, SessionActions, StatusIcons, ThumbnailService, WindowList, WindowStateProvider, GuestPtyService, WorkspaceGroups, GuestSystemService } from './types';
 
 export * from './types';
 export * from './xfconfCache';
@@ -32,6 +32,9 @@ export interface PlatformServices {
 	thumbnails: ThumbnailService;
 	fonts?: FontService;
 	guestAuthorityFs?(pid:number):GuestAuthorityFs|Promise<GuestAuthorityFs>;
+	// Only in the scope of a kernel process (CLI invocation or registered
+	// native process), bound to its PID.
+	system?: GuestSystemService;
 	theme?: Pick<ThemeEngine,'loadComponent'>;
 }
 

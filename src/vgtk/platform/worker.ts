@@ -193,7 +193,9 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 				},
 				async openUri(uri){await scopedSpawn(['xfce-open',uri]);},
 			};
-			return {services:{...shared,fs,env:processEnv,garcon,launcher,windows:pick?.windows??shared.windows,pty:ptys?.scoped(pid)},dispose:()=>{pick?.dispose();captures.release(pid);void ptys?.release(pid).catch(console.error);garcon.dispose();fs.dispose();const id=processInstances.get(pid);if(id){processInstances.delete(pid);processPreferences.delete(id);void dropTheme(id).catch(console.error);}}};
+			// Emscripten's PAGESIZE (musl arch/emscripten/bits/limits.h)
+			const system:PlatformServices['system']={pageSize:65536,uname:()=>rpc.call('guest.system.uname'),statvfs:path=>rpc.call('guest.system.statvfs',[pid,path])};
+			return {services:{...shared,fs,env:processEnv,garcon,launcher,system,windows:pick?.windows??shared.windows,pty:ptys?.scoped(pid)},dispose:()=>{pick?.dispose();captures.release(pid);void ptys?.release(pid).catch(console.error);garcon.dispose();fs.dispose();const id=processInstances.get(pid);if(id){processInstances.delete(pid);processPreferences.delete(id);void dropTheme(id).catch(console.error);}}};
 		},
 		unregisterProcess:async(id,pid,code,signal)=>{try{await rpc.call<void>('process.unregister',[id,pid,code,signal]);}finally{await dropTheme(id);}},
 		spawnGuest:(argv,options)=>rpc.call<number>('guest.spawn',[argv,options]),

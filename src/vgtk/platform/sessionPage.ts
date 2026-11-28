@@ -32,6 +32,7 @@ import {cairoBackendFromSearch} from '../theme/cairoRasterizer';
 import {selectGuestTextModule,type TsGuestTextProvider} from '../theme/guestTextBackend';
 import {prepareGuestPageText,installGuestPageText,type GuestPageText,type GuestTextRead,type TextModule} from '../theme/guestText';
 import type {SessionAction,SessionActions} from './types';
+import {guestStatvfs,guestUname,type GuestSystemKernel} from './guestSystem';
 import {LogoutKeyboardGrabs,captureRootBacking,nativeWindowHints,type LogoutKeyboardProvider,type LogoutGrabTarget} from './logoutHost';
 import {createViewClipboard,type SharedClipboardPage,type SharedClipboardStoreModule} from './textClipboard';
 import {createClientPaintProducer} from '../theme/clientPaintProducer';
@@ -543,6 +544,11 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		return await kernel.waitForExit(pid);
 	});
 	rpc.handle('guest.spawn',(argv:string[],options)=>requireBridge().spawn(argv,options).pid);
+	rpc.handle('guest.system.uname',()=>guestUname(requireBridge().kernel as GuestSystemKernel));
+	rpc.handle('guest.system.statvfs',(pid:number,path:string)=>{
+		if(!livePid(pid))throw Object.assign(Error('Guest process no longer exists'),{code:'ESRCH',errno:71});
+		return guestStatvfs(requireBridge().kernel as GuestSystemKernel,path);
+	});
 	rpc.handle('guest.kill',(pid:number,signal:number)=>{const b=requireBridge(),k=b.kernel as ProcessKernel;return k.killAcknowledged?k.killAcknowledged(pid,signal):b.kill(pid,signal);});
 	const liveSession=(id:string)=>!dead&&id==='session'&&descriptors.has('session')&&processIds.has(id);
 	rpc.handle('session.root.capture',async(id:string)=>{
