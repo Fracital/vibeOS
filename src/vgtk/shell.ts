@@ -37,6 +37,10 @@ export interface WorkerProgram {
 export interface ViewProgram {
 	receive(message: ProgramMessage): void | Promise<void>;
 	dispose?(): void;
+	/** GtkWidget delete-event for the WM close button: true keeps the
+	 * window open (a confirmation dialog). ViewContext.requestClose is the
+	 * program's own close and does not ask again. */
+	deleteEvent?(): boolean;
 }
 export type WorkerFactory = (context: WorkerContext) => WorkerProgram | Promise<WorkerProgram>;
 export type ViewFactory = (context: ViewContext) => ViewProgram;

@@ -351,7 +351,12 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 					...identity,
 					...nativeWindowHints(options),
 					resizable:options.resizable,
-					beforeClose(){if(view.approved)return true;requestClose(id);return false;},
+					beforeClose(){
+						if(view.approved)return true;
+						// GTK sends delete-event first; a handler returning true keeps the window
+						try{if(view.program?.deleteEvent?.()===true)return false;}catch(error){console.error(error);}
+						requestClose(id);return false;
+					},
 					render(win){win.content.append(root);},
 				});
 				view.window=win;
