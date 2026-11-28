@@ -25,7 +25,8 @@ import { menuPopulate, type DesktopMenu } from './menu.ts';
 import { windowlistPopulate, type WindowListMenu } from './windowlist.ts';
 import type { MenuIcon, MenuItem } from './messages.ts';
 import { checkBoolOption, parseLocalOptions } from './options.ts';
-import { BackdropManagerAdapter, type XfdesktopBackdropManagerApi } from './backdrop-manager-adapter.ts';
+import { XfceSessionClient, XfceSessionClientPriority, type XfceSessionClientOptionGroup } from './xfce-session-client.ts';
+import { XfdesktopBackdropManager } from './backdrop/xfdesktop-backdrop-manager.ts';
 import { GdkScreen, XfceDesktop } from './xfce-desktop.ts';
 import { GDK_CONTROL_MASK, GDK_SHIFT_MASK, type XfceDesktopEvent, type XfceDesktopHandle } from './xfce-desktop-handle.ts';
 import { xfwScreenGetDefault, xfwScreenReleaseDefault, type XfwMonitor, type XfwScreen } from './xfw-screen.ts';
@@ -33,6 +34,17 @@ import {
 	XfdesktopIconViewManagerSortFlags,
 	type XfdesktopDialogRunner, type XfdesktopIconViewManager,
 } from './xfdesktop-icon-view-manager.ts';
+import { XfdesktopIconViewProxy } from './xfdesktop-icon-view-proxy.ts';
+import { xfdesktopIconViewHolderNew } from './xfdesktop-icon-view-holder.ts';
+import { ICON_VIEW_MESSAGE } from './icon-view-messages.ts';
+import type { XfdesktopIconViewHandle, XfdesktopIconViewHolderHandle } from './xfdesktop-icon-view-handle.ts';
+import { newFileIconManager, XfdesktopFileIconViewProxy, type FileIconManagerHandle } from './xfdesktop-file-icon-manager-wiring.ts';
+import { resolveMenuIcons, type XfdesktopMenuItem } from './xfdesktop-file-icon-manager-menu.ts';
+import type {
+	XfceMessageDialogDescription, XfdesktopFileIconManagerDialogRunner, XfdesktopMonitorChooserDescription,
+	XfdesktopMonitorChooserDialog, XfdesktopMonitorChooserResponse, XfdesktopPopupMenu,
+} from './xfdesktop-file-icon-manager-types.ts';
+import { resolveThemedIcon, type ContentTypeHierarchy, type EditableFileCreateDialogRequest, type FileCreatePromptHost, type XfdesktopFileUtils } from './file-utils.ts';
 import {
 	hasMenuArrangeIcons, isActivatableContextMenu, xfdesktopFileIconManagerNew, xfdesktopWindowIconManagerNew, type LegacyIconBackend,
 } from './icon-view-manager-factory.ts';
@@ -90,48 +102,14 @@ export class XfdesktopExit extends Error {
 	}
 }
 
-/** The libxfce4session-client subset xfdesktop uses. */
+/** The libxfce4session-client calls xfdesktop makes (xfce-session-client.ts). */
 export interface XfceSessionClientApi extends GObject {
-	setRestartStyle(style: 'immediately'): void;
-	setPriority(priority: number): void;
-	setDesktopFile(path: string): void;
-	connectToSessionManager(): { ok: boolean; error?: string };
-	requestShutdown(hint: 'ask'): void;
-	discard(): void;
-}
-
-// XFCE_SESSION_CLIENT_PRIORITY_DESKTOP
-const XFCE_SESSION_CLIENT_PRIORITY_DESKTOP = 35;
-
-/**
- * XfceSessionClient over vgtk SessionActions. vgtk has no
- * org.xfce.SessionManager client, so replaced and quit are never emitted
- * and discard has nothing to remove; request_shutdown (ASK) is the
- * session's logout prompt.
- */
-export class XfceSessionClient extends GObject implements XfceSessionClientApi {
-	private restartStyle = '';
-	private priority = 50;
-	private desktopFile = '';
-
-	constructor(private readonly session: PlatformServices['session'] | undefined) {
-		super();
-	}
-
-	setRestartStyle(style: 'immediately'): void { this.restartStyle = style; }
-	setPriority(priority: number): void { this.priority = priority; }
-	setDesktopFile(path: string): void { this.desktopFile = path; }
-
-	connectToSessionManager(): { ok: boolean; error?: string } {
-		void this.restartStyle; void this.priority; void this.desktopFile;
-		return this.session ? { ok: true } : { ok: false, error: 'Session manager is not available' };
-	}
-
-	requestShutdown(_hint: 'ask'): void {
-		void this.session?.invoke('logout').catch(error => console.error(error));
-	}
-
-	discard(): void {}
+	setRestartStyle(style: 'immediately'): Promise<void>;
+	setPriority(priority: number): Promise<void>;
+	setDesktopFile(path: string): Promise<void>;
+	connectToSessionManager(): Promise<{ ok: boolean; error?: string }>;
+	requestShutdown(hint: 'ask'): Promise<void>;
+	discard(): Promise<void>;
 }
 
 /** One menu the application has popped up, as the view shows it. */
@@ -140,6 +118,8 @@ interface ActiveRootMenu {
 	desktop: XfceDesktopHandle;
 	items: MenuItem[];
 	activate?: (action: string, time: number) => void;
+	/** GtkMenuShell "deactivate" of a manager-built menu. */
+	deactivate?: () => void;
 }
 
 /** do_menu_popup's view message. */
@@ -155,16 +135,50 @@ export interface DesktopMenuPopup {
 }
 
 /** A modal dialog the view runs and answers with desktop-dialog-response. */
-export interface DesktopDialogRequest {
-	serial: number;
-	kind: 'arrange-icons';
-	/** dialog-question, resolved by the worker's icon service. */
-	icon?: string;
-}
+export type DesktopDialogRequest =
+	| {
+		serial: number;
+		kind: 'arrange-icons';
+		/** dialog-question, resolved by the worker's icon service. */
+		icon?: string;
+	}
+	| {
+		serial: number;
+		/** xfce_message_dialog: primary is markup. */
+		kind: 'message';
+		parent: string | null;
+		title: string;
+		icon?: string;
+		primary: string;
+		secondary: string | null;
+		buttons: { icon?: string; label: string; response: number }[];
+	}
+	| ({
+		serial: number;
+		/** xfdesktop-monitor-chooser-ui.glade as begin_create_icon_view fills it. */
+		kind: 'monitor-chooser';
+		parent: string;
+		icon?: string;
+	} & Omit<XfdesktopMonitorChooserDescription, 'transientFor'>);
 export interface DesktopDialogResponse {
 	serial: number;
 	response: number;
 	doNotAskAgain?: boolean;
+	/** monitor chooser: radio_select_monitor and the selected row */
+	selectMonitor?: boolean;
+	selectedRow?: number | null;
+}
+
+/** show_editable_file_create_dialog, run by the view (file-utils.view.ts). */
+export interface DesktopPromptRequest {
+	token: number;
+	title: string;
+	icon?: string;
+	prompt: string;
+	prefill: string;
+	parent?: string;
+	errorPrimaryText: string;
+	errorIcon?: string;
 }
 
 type PopulateMenuFunc = (menu: MenuItem[] | null, scaleFactor: number) => MenuItem[] | null;
@@ -188,22 +202,26 @@ export interface XfdesktopApplicationOptions {
 	desktopDirectory: string;
 	/** The existing icon code the manager adapters drive. */
 	iconBackend: LegacyIconBackend;
+	/** What the file icon manager is built over (the worker's GIO and file utilities). */
+	fileIcons?: { fileUtils: XfdesktopFileUtils; mime: ContentTypeHierarchy; templatesDir: string | null };
 	/** xfdesktop_keyboard_shortcuts_init / _shutdown (common/, other owner). */
 	keyboardShortcuts?: { init(): void; shutdown(): void };
 	/** xfdesktop_migrate_backdrop_settings (common/, other owner). */
 	migrateBackdropSettings?(channel: XfconfChannel): void;
 	/** xfdesktop_debug_set (common/, other owner). */
 	debugSet?(enabled: boolean): void;
-	/** xfdesktop_backdrop_manager_new; defaults to the runtime adapter. */
-	backdropManagerNew?(screen: XfwScreen, channel: XfconfChannel | null): XfdesktopBackdropManagerApi;
-	/** xfce_session_client_new; defaults to the SessionActions adapter. */
+	/** xfdesktop_backdrop_manager_new; defaults to the translated manager over this screen. */
+	backdropManagerNew?(screen: XfwScreen, channel: XfconfChannel): XfdesktopBackdropManager;
+	/** xfce_session_client_new; defaults to the D-Bus client over services.bus. */
 	sessionClientNew?(): XfceSessionClientApi;
+	/** getpid, for the session client's restart command. */
+	pid?: number;
 	reportError?(error: unknown): void;
 	/** The GDK windowing backend; the wasm build runs on Broadway. */
 	windowing?: 'broadway' | 'x11' | 'wayland';
 }
 
-export class XfdesktopApplication extends GObject implements XfdesktopDialogRunner {
+export class XfdesktopApplication extends GObject implements XfdesktopFileIconManagerDialogRunner {
 	private readonly options: XfdesktopApplicationOptions;
 	private readonly services: PlatformServices;
 	private readonly print: (text: string) => void;
@@ -213,7 +231,7 @@ export class XfdesktopApplication extends GObject implements XfdesktopDialogRunn
 	private channel: XfconfChannel | null = null;
 	private screen: XfwScreen | null = null;
 	private gdkscreen: GdkScreen | null = null;
-	private backdropManager: XfdesktopBackdropManagerApi | null = null;
+	private backdropManager: XfdesktopBackdropManager | null = null;
 
 	private accelGroup: GtkAccelGroup | null = null;
 
@@ -228,6 +246,16 @@ export class XfdesktopApplication extends GObject implements XfdesktopDialogRunn
 
 	private iconStyle = -1;
 	private iconViewManager: XfdesktopIconViewManager | null = null;
+	// The file icon manager awaits its GIO reads; a style change meanwhile
+	// drops the one under construction.
+	private fileIconHandle: FileIconManagerHandle | null = null;
+	private iconViewManagerToken = 0;
+	private iconViewManagerReady: Promise<void> = Promise.resolve();
+	private readonly disposals = new Set<Promise<void>>();
+	// gtk_get_current_event_time: the time of the view event being handled.
+	private currentEventTime = 0;
+	private nextPromptToken = 0;
+	private readonly prompts = new Map<number, (value: string | null) => void>();
 
 	private activeRootMenu: ActiveRootMenu | null = null;
 
@@ -331,18 +359,35 @@ export class XfdesktopApplication extends GObject implements XfdesktopDialogRunn
 
 		if (this.iconStyleBinding) xfconfGPropertyUnbind(this.iconStyleBinding);
 		this.iconStyleBinding = 0;
-		this.iconViewManager?.dispose();
-		this.iconViewManager = null;
+		this.disposeIconViewManager();
 		this.backdropManager?.dispose();
 		this.backdropManager = null;
 		for (const dialog of [...this.dialogs.values()]) dialog.resolve({ serial: dialog.request.serial, response: GTK_RESPONSE_NONE });
 		this.dialogs.clear();
+		for (const resolve of [...this.prompts.values()]) resolve(null);
+		this.prompts.clear();
+	}
+
+	// g_object_unref of the manager; the file icon manager's position file
+	// flush and caches finish asynchronously before the process exits.
+	private disposeIconViewManager(): void {
+		this.iconViewManagerToken++;
+		const handle = this.fileIconHandle;
+		this.fileIconHandle = null;
+		if (handle !== null) {
+			const disposal = handle.disposeAsync().catch(this.reportError);
+			this.disposals.add(disposal);
+			void disposal.finally(() => this.disposals.delete(disposal));
+		} else {
+			this.iconViewManager?.dispose();
+		}
+		this.iconViewManager = null;
 	}
 
 	// xfdesktop-application.c session_logout
 	private sessionLogout(): void {
 		if (this.sessionClient !== null) {
-			this.sessionClient.requestShutdown('ask');
+			void this.sessionClient.requestShutdown('ask').catch(this.reportError);
 		}
 	}
 
@@ -481,7 +526,7 @@ export class XfdesktopApplication extends GObject implements XfdesktopDialogRunn
 			}
 		} else if (name === ACTION_QUIT) {
 			if (this.sessionClient !== null) {
-				this.sessionClient.discard();
+				void this.sessionClient.discard().catch(this.reportError);
 			}
 
 			this.sessionDie();
@@ -748,24 +793,30 @@ export class XfdesktopApplication extends GObject implements XfdesktopDialogRunn
 		// ENABLE_X11: the desktop manager selection, absent.
 
 		// setup the session management options
-		this.sessionClient = this.options.sessionClientNew?.() ?? new XfceSessionClient(this.services.session);
-		this.sessionClient.setRestartStyle('immediately');
-		this.sessionClient.setPriority(XFCE_SESSION_CLIENT_PRIORITY_DESKTOP);
-		this.sessionClient.setDesktopFile('/usr/share/xfce4/applications/xfdesktop.desktop');
+		this.sessionClient = this.options.sessionClientNew?.() ?? new XfceSessionClient({
+			bus: this.services.bus, env: this.services.env, fs: this.services.fs, prgname: PACKAGE, pid: this.options.pid,
+			exit: status => { void this.options.exit?.(status); }, reportError: this.reportError,
+		});
+		// The client's methods are serialized promises; the signal handlers
+		// below never await them.
+		void this.sessionClient.setRestartStyle('immediately');
+		void this.sessionClient.setPriority(XfceSessionClientPriority.Desktop);
+		void this.sessionClient.setDesktopFile('/usr/share/xfce4/applications/xfdesktop.desktop');
 		this.sessionClient.connect('replaced', () => this.sessionReplaced());
 		this.sessionClient.connect('quit', () => this.sessionDie());
 
-		const connected = this.sessionClient.connectToSessionManager();
-		if (!connected.ok && connected.error) {
-			this.printerr('Failed to connect to session manager: ' + connected.error + '\n');
-		}
+		void this.sessionClient.connectToSessionManager().then(connected => {
+			if (!connected.ok && connected.error) {
+				this.printerr('Failed to connect to session manager: ' + connected.error + '\n');
+			}
+		}, this.reportError);
 
 		if (this.channel !== null) {
 			this.options.migrateBackdropSettings?.(this.channel);
 		}
 
-		this.backdropManager = this.options.backdropManagerNew?.(this.screen, this.channel)
-			?? new BackdropManagerAdapter(this.screen, this.channel!, this.services.fs, this.reportError);
+		this.backdropManager = this.options.backdropManagerNew?.(this.screen, this.channel!)
+			?? xfdesktopBackdropManagerNew(this.services, this.screen, this.channel!);
 
 		this.options.desktopMenu.init(this.channel ?? undefined);
 		this.options.windowListMenu.init(this.channel ?? undefined);
@@ -926,6 +977,8 @@ export class XfdesktopApplication extends GObject implements XfdesktopDialogRunn
 	run(argv: readonly string[]): number {
 		let options: ReadonlyMap<string, boolean>;
 		try {
+			// g_option_context_parse: the added groups take their options first.
+			for (const group of this.optionGroups) argv = group.parse(argv);
 			options = parseLocalOptions(argv);
 		} catch (error) {
 			this.printerr((error instanceof Error ? error.message : String(error)) + '\n');
@@ -938,6 +991,13 @@ export class XfdesktopApplication extends GObject implements XfdesktopDialogRunn
 		this.commandLine(argv, false);
 		return -1;
 	}
+
+	/** g_application_add_option_group */
+	addOptionGroup(group: XfceSessionClientOptionGroup): void {
+		this.optionGroups.push(group);
+	}
+
+	private readonly optionGroups: XfceSessionClientOptionGroup[] = [];
 
 	/** g_application_hold */
 	hold(): void {
@@ -979,6 +1039,8 @@ export class XfdesktopApplication extends GObject implements XfdesktopDialogRunn
 			} finally {
 				this.finalize();
 			}
+			await this.iconViewManagerReady;
+			while (this.disposals.size) await Promise.all([...this.disposals]);
 			await this.options.exit?.(0);
 		});
 	}
@@ -998,7 +1060,9 @@ export class XfdesktopApplication extends GObject implements XfdesktopDialogRunn
 	// xfdesktop-application.c xfce_desktop_menu_deactivated
 	menuDeactivated(serial: number): void {
 		if (this.activeRootMenu !== null && this.activeRootMenu.serial === serial) {
+			const menu = this.activeRootMenu;
 			this.activeRootMenu = null;
+			menu.deactivate?.();
 		}
 		// g_idle_add (xfce_desktop_menu_destroy_idled, menu)
 		setTimeout(() => this.options.send('desktop-menu-destroy', serial), 0);
@@ -1008,6 +1072,7 @@ export class XfdesktopApplication extends GObject implements XfdesktopDialogRunn
 	menuActivated(serial: number, action: string, time: number): void {
 		const menu = this.activeRootMenu?.serial === serial ? this.activeRootMenu : null;
 		if (menu === null) return;
+		this.currentEventTime = time;
 		if (menu.activate) menu.activate(action, time);
 		else this.options.iconBackend.activateMenuItem(action, menu.desktop, time);
 	}
@@ -1025,11 +1090,9 @@ export class XfdesktopApplication extends GObject implements XfdesktopDialogRunn
 		let menu: MenuItem[] | null = null;
 		let menuParent: string | null = null;
 		let activate: ((action: string, time: number) => void) | undefined;
+		let deactivate: (() => void) | undefined;
 
-		if (this.activeRootMenu !== null) {
-			this.options.send('desktop-menu-deactivate', this.activeRootMenu.serial);
-			this.activeRootMenu = null;
-		}
+		this.deactivateActiveMenu();
 
 		// gtk_widget_has_screen: the desktop always has the default screen.
 		void desktop.getScreen();
@@ -1041,6 +1104,8 @@ export class XfdesktopApplication extends GObject implements XfdesktopDialogRunn
 				menu = [...context.items];
 				menuParent = context.menuParent;
 				if (isActivatableContextMenu(context)) activate = context.activate;
+				const shell = context as Partial<XfdesktopPopupMenu>;
+				if (typeof shell.deactivate === 'function') deactivate = () => shell.deactivate!();
 			}
 		}
 
@@ -1055,13 +1120,47 @@ export class XfdesktopApplication extends GObject implements XfdesktopDialogRunn
 			// initiation of concurrent requests for mouse/keyboard grab
 			// requests." gtk_get_current_event_time is 0 outside an event.
 			const serial = ++this.nextSerial;
-			this.activeRootMenu = { serial, desktop, items: menu, activate };
+			this.activeRootMenu = { serial, desktop, items: menu, activate, deactivate };
 			const popup: DesktopMenuPopup = {
 				serial, desktopId: desktop.id, menuParent: menuParent ?? desktop.id, items: menu, button, x, y, time: activateTime,
 			};
 			// xfce_gtk_menu_popup_until_mapped
-			this.options.send('desktop-menu-popup', popup as unknown as CloneValue);
+			this.sendMenuPopup(popup, desktop.getScaleFactor());
 		}
+	}
+
+	// gtk_menu_shell_deactivate of the menu still shown.
+	private deactivateActiveMenu(): void {
+		if (this.activeRootMenu !== null) {
+			const menu = this.activeRootMenu;
+			this.options.send('desktop-menu-deactivate', menu.serial);
+			this.activeRootMenu = null;
+			menu.deactivate?.();
+		}
+	}
+
+	// The GtkImages of manager-built items load their GIcon from the theme
+	// when the menu maps; the worker resolves them before the view builds it.
+	private sendMenuPopup(popup: DesktopMenuPopup, scale: number): void {
+		void resolveMenuIcons(popup.items as XfdesktopMenuItem[],
+			async (name, size) => this.services.icons.lookup(name, size, scale, { gicon: true }).catch(() => undefined),
+		).then(() => {
+			if (this.activeRootMenu?.serial === popup.serial) this.options.send('desktop-menu-popup', popup as unknown as CloneValue);
+		}, this.reportError);
+	}
+
+	// xfce_gtk_menu_popup_until_mapped for a menu a manager built (the
+	// drop-ask menu): attached to its parent, at the pointer.
+	popupMenu(menu: XfdesktopPopupMenu, button: number, time: number): void {
+		this.deactivateActiveMenu();
+		const desktop = (menu.menuParent !== null ? this.getDesktop(menu.menuParent) : undefined) ?? this.findActiveDesktop();
+		if (!desktop) {
+			menu.deactivate();
+			return;
+		}
+		const serial = ++this.nextSerial;
+		this.activeRootMenu = { serial, desktop, items: menu.items, activate: action => menu.activate(action), deactivate: () => menu.deactivate() };
+		this.sendMenuPopup({ serial, desktopId: desktop.id, menuParent: menu.menuParent ?? desktop.id, items: menu.items, button, x: -1, y: -1, time }, desktop.getScaleFactor());
 	}
 
 	// xfdesktop-application.c popup_root_menu
@@ -1091,6 +1190,7 @@ export class XfdesktopApplication extends GObject implements XfdesktopDialogRunn
 
 	// xfdesktop-application.c xfce_desktop_button_press_event
 	private xfceDesktopButtonPressEvent(desktop: XfceDesktop, evt: XfceDesktopEvent): boolean {
+		this.currentEventTime = evt.time ?? 0;
 		const button = evt.button ?? 0;
 		const state = evt.state ?? 0;
 
@@ -1164,12 +1264,13 @@ export class XfdesktopApplication extends GObject implements XfdesktopDialogRunn
 
 		// FIXME: probably should ensure manager actually got freed and any
 		// icon view instances are no longer present as children
-		this.iconViewManager?.dispose();
-		this.iconViewManager = null;
+		this.disposeIconViewManager();
 
 		const construct = () => ({
 			screen: this.services, channel: this.channel!, accelGroup: this.accelGroup!, backdropManager: this.backdropManager!,
 			desktops: this.desktops, dialogs: this as XfdesktopDialogRunner, backend: this.options.iconBackend,
+			createIconView: (desktop: XfceDesktopHandle) => this.createIconView(desktop),
+			createIconViewHolder: (desktop: XfceDesktopHandle, iconView: XfdesktopIconViewHandle) => this.createIconViewHolder(desktop, iconView),
 		});
 		switch (this.iconStyle) {
 			case XfceDesktopIconStyle.None:
@@ -1182,7 +1283,32 @@ export class XfdesktopApplication extends GObject implements XfdesktopDialogRunn
 
 			case XfceDesktopIconStyle.Files: {
 				const desktopPath = this.options.desktopDirectory;
-				this.iconViewManager = xfdesktopFileIconManagerNew(construct(), desktopPath);
+				const fileIcons = this.options.fileIcons;
+				if (!fileIcons) {
+					this.iconViewManager = xfdesktopFileIconManagerNew(construct(), desktopPath);
+					break;
+				}
+				const token = this.iconViewManagerToken;
+				this.iconViewManagerReady = newFileIconManager({
+					services: this.services, channel: this.channel!, accelGroup: this.accelGroup!,
+					backdropManager: this.backdropManager!, desktops: this.desktops, dialogs: this,
+					folder: desktopPath, templatesDir: fileIcons.templatesDir, fileUtils: fileIcons.fileUtils, mime: fileIcons.mime,
+					promptHost: this.filePromptHost(fileIcons.mime),
+					createIconView: desktop => new XfdesktopFileIconViewProxy({
+						monitorId: desktop.id, channel: this.channel!,
+						send: message => this.options.send(ICON_VIEW_MESSAGE, message as unknown as CloneValue),
+					}),
+					createIconViewHolder: (desktop, iconView) => this.createIconViewHolder(desktop, iconView),
+					eventTime: () => this.currentEventTime,
+					reportError: this.reportError,
+				}).then(handle => {
+					if (token !== this.iconViewManagerToken || this.quitting) {
+						void handle.disposeAsync().catch(this.reportError);
+						return;
+					}
+					this.fileIconHandle = handle;
+					this.iconViewManager = handle.manager;
+				}, this.reportError);
 				break;
 			}
 
@@ -1196,6 +1322,24 @@ export class XfdesktopApplication extends GObject implements XfdesktopDialogRunn
 		}
 		// The existing icon code draws per style; the adapters refresh it.
 		this.options.iconBackend.queueRefresh();
+	}
+
+	/**
+	 * g_object_new (XFDESKTOP_TYPE_ICON_VIEW, "channel", channel, ...), as
+	 * both managers' create_icon_view call it: the worker proxy, whose
+	 * widget half the view builds from the ICON_VIEW_MESSAGE stream.
+	 */
+	createIconView(desktop: XfceDesktopHandle): XfdesktopIconViewProxy {
+		return new XfdesktopIconViewProxy({
+			monitorId: desktop.id, channel: this.channel!,
+			send: message => this.options.send(ICON_VIEW_MESSAGE, message as unknown as CloneValue),
+		});
+	}
+
+	// xfdesktop-icon-view-holder.c xfdesktop_icon_view_holder_new (screen,
+	// desktop, icon_view, accel_group), on the application's XfwScreen.
+	createIconViewHolder(desktop: XfceDesktopHandle, iconView: XfdesktopIconViewHandle): XfdesktopIconViewHolderHandle {
+		return xfdesktopIconViewHolderNew(this.screen!, desktop, iconView, this.accelGroup!);
 	}
 
 	// xfdesktop-icon-view-manager.c xfdesktop_icon_view_manager_sort_icons,
@@ -1220,6 +1364,106 @@ export class XfdesktopApplication extends GObject implements XfdesktopDialogRunn
 		if (!dialog) return;
 		this.dialogs.delete(response.serial);
 		dialog.resolve(response);
+	}
+
+	private runDialog(request: DesktopDialogRequest): Promise<DesktopDialogResponse> {
+		return new Promise(resolve => {
+			this.dialogs.set(request.serial, { request, resolve });
+			this.options.send('desktop-dialog', request as unknown as CloneValue);
+		});
+	}
+
+	private async dialogIcon(name: string): Promise<string | undefined> {
+		return (await this.services.icons.lookup(name, 48).catch(() => undefined))?.url;
+	}
+
+	// xfce_message_dialog (parent, title, icon, primary, secondary, buttons):
+	// gtk_dialog_run in the view, resolving with the response id.
+	async messageDialog(parent: XfceDesktopHandle | null, dialog: XfceMessageDialogDescription): Promise<number> {
+		const serial = ++this.nextSerial;
+		const [icon, buttons] = await Promise.all([
+			this.dialogIcon(dialog.iconName),
+			Promise.all(dialog.buttons.map(async button => ({
+				label: button.label, response: button.response,
+				...(button.iconName !== null ? { icon: (await this.services.icons.lookup(button.iconName, 16).catch(() => undefined))?.url } : {}),
+			}))),
+		]);
+		const response = await this.runDialog({
+			serial, kind: 'message', parent: parent?.id ?? null, title: dialog.title, icon,
+			primary: dialog.primary, secondary: dialog.secondary, buttons,
+		});
+		return response.response;
+	}
+
+	// The monitor chooser begin_create_icon_view shows (gtk_widget_show_all,
+	// not run): onResponse runs at most once, never after destroy.
+	showMonitorChooser(description: XfdesktopMonitorChooserDescription, onResponse: (response: XfdesktopMonitorChooserResponse) => void): XfdesktopMonitorChooserDialog {
+		const serial = ++this.nextSerial;
+		let destroyed = false;
+		const { transientFor, ...fields } = description;
+		void this.dialogIcon(description.iconName).then(icon => {
+			if (destroyed) return;
+			return this.runDialog({ ...fields, serial, kind: 'monitor-chooser', parent: transientFor.id, icon }).then(response => {
+				if (destroyed) return;
+				destroyed = true;
+				onResponse({ response: response.response, selectMonitor: response.selectMonitor === true, selectedRow: response.selectedRow ?? null });
+			});
+		}).catch(this.reportError);
+		return {
+			destroy: () => {
+				if (destroyed) return;
+				destroyed = true;
+				if (this.dialogs.delete(serial)) this.options.send('desktop-dialog-destroy', serial);
+			},
+		};
+	}
+
+	// show_editable_file_create_dialog's gtk_dialog_run, in the view.
+	private filePromptHost(mime: ContentTypeHierarchy): FileCreatePromptHost {
+		const exists = async (path: string) => {
+			try { await this.services.fs.stat(path); return true; }
+			catch (error) {
+				if (error instanceof Error && ((error as Error & { code?: string }).code === 'ENOENT' || /ENOENT|no such file|not found/i.test(error.message))) return false;
+				throw error;
+			}
+		};
+		return {
+			exists,
+			stat: path => this.services.fs.stat(path),
+			contentTypes: mime,
+			showEditableFileCreateDialog: async (request: EditableFileCreateDialogRequest) => {
+				const [icon, errorIcon] = await Promise.all([
+					resolveThemedIcon(this.services.icons, request.icon),
+					this.dialogIcon('dialog-error'),
+				]);
+				const token = ++this.nextPromptToken;
+				return new Promise<string | null>(resolve => {
+					this.prompts.set(token, resolve);
+					const prompt: DesktopPromptRequest = {
+						token, title: request.title, icon, prompt: request.prompt, prefill: request.prefill,
+						parent: request.parent, errorPrimaryText: request.errorPrimaryText, errorIcon,
+					};
+					this.options.send('desktop-prompt-template', prompt as unknown as CloneValue);
+				});
+			},
+		};
+	}
+
+	/** The view answered a create prompt: the entered name, or null on cancel. */
+	promptResponse(token: number, value: string | null): void {
+		const resolve = this.prompts.get(token);
+		if (!resolve) return;
+		this.prompts.delete(token);
+		resolve(value);
+	}
+
+	/** Resolves once the icon view manager of the current style is constructed. */
+	async whenIconViewManagerReady(): Promise<void> {
+		await this.iconViewManagerReady;
+	}
+
+	getFileIconManagerHandle(): FileIconManagerHandle | null {
+		return this.fileIconHandle;
 	}
 
 	/** The view (re)started: replay what GTK would redraw on expose. */
@@ -1247,7 +1491,7 @@ export class XfdesktopApplication extends GObject implements XfdesktopDialogRunn
 		return this.desktops.find(desktop => desktop.id === id);
 	}
 
-	getBackdropManager(): XfdesktopBackdropManagerApi | null {
+	getBackdropManager(): XfdesktopBackdropManager | null {
 		return this.backdropManager;
 	}
 
@@ -1262,6 +1506,14 @@ export class XfdesktopApplication extends GObject implements XfdesktopDialogRunn
 
 /** Response ids the view sends back. */
 export const DialogResponse = { Accept: GTK_RESPONSE_ACCEPT, Cancel: GTK_RESPONSE_CANCEL, None: GTK_RESPONSE_NONE } as const;
+
+// xfdesktop-backdrop-manager.c xfdesktop_backdrop_manager_new (screen,
+// channel). The XfwScreen the manager reads is the display's monitors, the
+// guest file system and the screen's XfwWorkspaceManager, whose workspaces
+// carry xfw_workspace_get_number for find_workspace_by_number.
+export function xfdesktopBackdropManagerNew(services: PlatformServices, screen: XfwScreen, channel: XfconfChannel): XfdesktopBackdropManager {
+	return new XfdesktopBackdropManager({ display: services.display, fs: services.fs, windows: screen.getWorkspaceManager() }, channel);
+}
 
 // xfdesktop-application.c desktop_action_fixup
 export function desktopActionFixup(entry: XfceGtkActionEntry): void {

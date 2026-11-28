@@ -12,7 +12,7 @@ import type { PlatformServices, XfconfChannel } from '../../vgtk/platform/index.
 import type { GtkAccelGroup } from './common/gtk-accel.ts';
 import type { MenuItem } from './messages.ts';
 import type { XfceDesktopHandle } from './xfce-desktop-handle.ts';
-import type { GtkSortType } from './xfdesktop-icon-view-handle.ts';
+import type { GtkSortType, XfdesktopIconViewHandle, XfdesktopIconViewHolderHandle } from './xfdesktop-icon-view-handle.ts';
 import {
 	XfdesktopIconViewManager, XfdesktopIconViewManagerSortFlags,
 	type XfdesktopContextMenu, type XfdesktopDialogRunner,
@@ -40,6 +40,10 @@ export interface IconViewManagerConstruct {
 	desktops: readonly XfceDesktopHandle[];
 	dialogs: XfdesktopDialogRunner;
 	backend: LegacyIconBackend;
+	/** g_object_new (XFDESKTOP_TYPE_ICON_VIEW, ...) for a desktop: the worker proxy. */
+	createIconView(desktop: XfceDesktopHandle): XfdesktopIconViewHandle;
+	/** xfdesktop_icon_view_holder_new */
+	createIconViewHolder(desktop: XfceDesktopHandle, iconView: XfdesktopIconViewHandle): XfdesktopIconViewHolderHandle;
 }
 
 /** A context menu whose items run their callbacks through the manager. */

@@ -138,8 +138,15 @@ test('command lines, menus, reload and the reload accelerator follow the applica
 		// A remote invocation without an action is refused, as upstream.
 		assert.equal(await program.launch(['xfdesktop']), 1);
 
+		// The file icon manager resolves menu icons before it pops the menu up.
+		const popups = () => session.messages.filter(message => message.type === 'desktop-menu-popup').length;
+		const nextPopup = async (before, what) => {
+			await waitFor(() => popups() > before, what);
+			return last(session.messages, 'desktop-menu-popup');
+		};
+		let popupsBefore = popups();
 		await program.launch(['xfdesktop', '--menu']);
-		const root = last(session.messages, 'desktop-menu-popup');
+		const root = await nextPopup(popupsBefore, 'root menu popup');
 		assert.equal(root.desktopId, 'viewport');
 		assert.deepEqual([root.x, root.y, root.button], [-1, -1, 0]);
 		// The manager's menu, then menu_populate's separator and Applications.
@@ -147,14 +154,16 @@ test('command lines, menus, reload and the reload accelerator follow the applica
 		assert.equal(root.items.filter(item => item.label === 'Applications').length, 1);
 		assert.equal(root.items.at(-1).children[0].label, 'Terminal');
 
+		popupsBefore = popups();
 		await program.launch(['xfdesktop', '--windowlist']);
-		const windows = last(session.messages, 'desktop-menu-popup');
+		const windows = await nextPopup(popupsBefore, 'window list popup');
 		assert.notEqual(windows.serial, root.serial);
 		assert.ok(session.messages.some(message => message.type === 'desktop-menu-deactivate' && message.payload === root.serial));
 
 		// A menu item runs its callback through the active menu.
+		popupsBefore = popups();
 		await program.launch(['xfdesktop', '--menu']);
-		const again = last(session.messages, 'desktop-menu-popup');
+		const again = await nextPopup(popupsBefore, 'second root menu popup');
 		await program.receive({ type: 'desktop-menu-activate', payload: { serial: again.serial, action: 'settings', time: 1 } });
 		await waitFor(() => session.calls.some(call => call[0] === 'xfdesktop-settings'), 'settings');
 		await program.receive({ type: 'desktop-menu-deactivated', payload: again.serial });
@@ -163,17 +172,22 @@ test('command lines, menus, reload and the reload accelerator follow the applica
 		assert.ok(!session.calls.some(call => call[0] === 'xfce4-appfinder'));
 
 		// Button 3 on the desktop window pops the root menu at the event.
+		popupsBefore = popups();
 		await program.receive({ type: 'desktop-event', payload: { id: 'viewport', event: { type: 'button-press', button: 3, state: 0, x: 10, y: 20, time: 5 } } });
-		assert.deepEqual([last(session.messages, 'desktop-menu-popup').x, last(session.messages, 'desktop-menu-popup').y], [10, 20]);
+		const pressed = await nextPopup(popupsBefore, 'button 3 popup');
+		assert.deepEqual([pressed.x, pressed.y], [10, 20]);
 
 		// reload_idle_cb refreshes every desktop with a forced backdrop load.
-		const loads = session.calls.filter(call => call[0] === 'openUrl').length;
+		// IMAGE_FORCE_RELOAD renders new media, which the desktop draws.
+		const draws = () => session.messages.filter(message => message.type === 'desktop-backdrop').length;
+		await waitFor(() => draws() > 0 || null, 'first backdrop');
+		const loads = draws();
 		await program.launch(['xfdesktop', '--reload']);
-		await waitFor(() => session.calls.filter(call => call[0] === 'openUrl').length > loads || null, 'reload');
+		await waitFor(() => draws() > loads || null, 'reload');
 		// F5 is <Actions>/XfceDesktop/reload-1 on the desktop window's accel group.
-		const before = session.calls.filter(call => call[0] === 'openUrl').length;
+		const before = draws();
 		await program.receive({ type: 'desktop-event', payload: { id: 'viewport', event: { type: 'key-press', key: 'F5', state: 0 } } });
-		await waitFor(() => session.calls.filter(call => call[0] === 'openUrl').length > before || null, 'accelerator reload');
+		await waitFor(() => draws() > before || null, 'accelerator reload');
 
 		// The view restarting replays the window and its backdrop.
 		const count = session.messages.length;
@@ -198,14 +212,20 @@ test('--quit runs session_die: the application shuts down and the process exits 
 	assert.deepEqual(exits, [0]);
 });
 
-test('delete-event asks the session for logout', async () => {
+test('delete-event asks the session manager for a logout with the dialog', async () => {
 	const session = fakeSession();
 	const program = await createWorker(session.context);
 	try {
 		await waitFor(() => last(session.messages, 'desktop-frames'), 'frames');
+		// xfce_session_client_connect registered with org.xfce.SessionManager.
+		await waitFor(() => session.calls.some(call => call[3] === 'RegisterClient2'), 'registration');
 		await program.receive({ type: 'desktop-event', payload: { id: 'viewport', event: { type: 'delete' } } });
-		await flush();
-		assert.ok(session.calls.some(call => call[0] === 'session' && call[1] === 'logout'));
+		// session_logout: xfce_session_client_request_shutdown (ASK) is Logout (TRUE, TRUE).
+		const logout = await waitFor(() => session.calls.find(call => call[3] === 'Logout'), 'logout');
+		assert.deepEqual(logout.slice(0, 3), ['org.xfce.SessionManager', '/org/xfce/SessionManager', 'org.xfce.Session.Manager']);
+		assert.deepEqual(logout[5], [true, true]);
+		// C has no fallback to the platform session actions.
+		assert.ok(!session.calls.some(call => call[0] === 'session'));
 	} finally { await program.dispose(); }
 });
 
@@ -234,4 +254,54 @@ test('the native port closes its view on --quit and a later launch starts a fres
 	assert.equal(names.at(-1)[0], 'request');
 	await handle.dispose();
 	assert.equal(names.at(-1)[0], 'release');
+});
+
+test('the worker routes ICON_VIEW_MESSAGE to the icon view proxies and the desktop takes the presses they propagate', async () => {
+	const { XfdesktopIconViewProxy } = await import('../../xfdesktop-icon-view-proxy.ts');
+	const { ICON_VIEW_MESSAGE } = await import('../../icon-view-messages.ts');
+	const { xfceDesktopButtonPressHandled } = await import('../../xfce-desktop.view.ts');
+	const session = fakeSession();
+	const program = await createWorker(session.context);
+	try {
+		const posted = [];
+		const proxy = new XfdesktopIconViewProxy({ monitorId: 'viewport', channel: session.channel, send: message => posted.push(message) });
+		assert.equal(posted[0].kind, 'new');
+		const activated = [];
+		proxy.connect('icon-activated', () => activated.push(true));
+		await program.receive({ type: ICON_VIEW_MESSAGE, payload: { kind: 'signal', id: proxy.id, name: 'icon-activated', args: [] } });
+		assert.equal(activated.length, 1);
+		proxy.destroy();
+	} finally { await program.dispose(); }
+	// xfce_desktop_button_press_event answers TRUE only for the menu presses.
+	assert.equal(xfceDesktopButtonPressHandled({ type: 'button-press', button: 3, state: 0 }), true);
+	assert.equal(xfceDesktopButtonPressHandled({ type: 'button-press', button: 1, state: 1 }), true);
+	assert.equal(xfceDesktopButtonPressHandled({ type: 'button-press', button: 2, state: 0 }), true);
+	assert.equal(xfceDesktopButtonPressHandled({ type: 'button-press', button: 1, state: 0 }), false);
+	assert.equal(xfceDesktopButtonPressHandled({ type: '2button-press', button: 3, state: 0 }), false);
+});
+
+test('create_icon_view and xfdesktop_icon_view_holder_new give the view the widget, then its GtkFixed at the workarea', async () => {
+	const session = fakeSession();
+	const program = await createWorker(session.context);
+	try {
+		const app = program.getApplication();
+		const desktop = app.getDesktops()[0];
+		const start = session.messages.length;
+		const iconView = app.createIconView(desktop);
+		const holder = app.createIconViewHolder(desktop, iconView);
+		const sent = session.messages.slice(start);
+		const created = sent.findIndex(message => message.type === 'xfdesktop-icon-view' && message.payload.kind === 'new');
+		const init = sent.findIndex(message => message.type === 'icon-view-holder-init');
+		const geometry = sent.findIndex(message => message.type === 'icon-view-holder-geometry');
+		assert.ok(created >= 0 && created < init && init < geometry);
+		assert.deepEqual(sent[init].payload, { desktopId: 'viewport', iconViewId: 'viewport' });
+		// update_x11_icon_view_geometry: the workarea relative to the monitor.
+		assert.deepEqual(sent[geometry].payload, { desktopId: 'viewport', x: 0, y: 28, width: 1000, height: 672 });
+		// Broadway takes init_for_x11: no menu parent.
+		assert.equal(holder.getMenuParent(), null);
+		holder.destroy();
+		assert.equal(last(session.messages, 'icon-view-holder-destroy'), 'viewport');
+		iconView.destroy();
+		assert.equal(session.messages.findLast(message => message.type === 'xfdesktop-icon-view').payload.kind, 'destroy');
+	} finally { await program.dispose(); }
 });

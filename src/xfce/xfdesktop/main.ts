@@ -4,6 +4,7 @@
 // The application object is built by the worker program, which owns its
 // platform wiring; main runs it.
 import type { XfdesktopApplication } from './xfdesktop-application.ts';
+import { xfceSessionClientGetOptionGroup } from './xfce-session-client.ts';
 
 // main.c main. Returns the exit status, or -1 while the application runs
 // (g_application_run returns only after quit; the port lifecycle observes it).
@@ -13,8 +14,7 @@ export function main(app: XfdesktopApplication, argv: readonly string[]): number
 	// ENABLE_FILE_ICONS: xfdesktop_monitor_chooser_ui_register_resource, the
 	// GResource the file icon manager's monitor chooser loads its UI from;
 	// that dialog is the file icon manager owner's.
-	// g_application_add_option_group (xfce_session_client_get_option_group):
-	// the session client options are the CLI transport's.
+	app.addOptionGroup(xfceSessionClientGetOptionGroup(argv));
 	const ret = app.run(argv);
 
 	// g_object_unref (app) happens when the run ends (quit).

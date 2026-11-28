@@ -21,7 +21,8 @@ import { XfdesktopFileMonitor, GFileMonitorEvent } from './file-monitor.ts';
 
 /** XfwScreen and GIO for the manager: the PlatformServices it uses. */
 export type XfdesktopBackdropScreen = Pick<PlatformServices, 'display' | 'fs'> & {
-	windows: Pick<PlatformServices['windows'], 'listWorkspaces'>;
+	/** xfw_screen_get_workspace_manager: anything listing XfwWorkspaceLike. */
+	windows: { listWorkspaces(): readonly XfwWorkspaceLike[] };
 	hasMediaMimeType?(path: string): Promise<boolean>;
 };
 
@@ -445,7 +446,6 @@ export class XfdesktopBackdropManager extends GObject {
 	private invalidateBackdropsForPropertyPrefix(propertyPrefix: string): void {
 		const backdrop = this.backdrops.get(propertyPrefix);
 		if (backdrop !== undefined) {
-			backdrop.bmedia?.dispose();
 			backdrop.bmedia = null;
 			this.emitBackdropChanged(propertyPrefix, backdrop);
 		}
@@ -588,7 +588,6 @@ export class XfdesktopBackdropManager extends GObject {
 					manager.backdrops.set(rdata.propertyPrefix!, backdrop);
 					rdata.propertyPrefix = null;
 				} else {
-					backdrop.bmedia?.dispose();
 					backdrop.bmedia = null;
 					backdrop.imageFile = null;
 				}
@@ -824,7 +823,6 @@ export class XfdesktopBackdropManager extends GObject {
 	// xfdesktop-backdrop-manager.c backdrops_ht_invalidate
 	private backdropsHtInvalidate(propertyPrefix: string, backdrop: Backdrop, propertyPrefixPrefix: string): void {
 		if (propertyPrefix.startsWith(propertyPrefixPrefix)) {
-			backdrop.bmedia?.dispose();
 			backdrop.bmedia = null;
 			this.emitBackdropChanged(propertyPrefix, backdrop);
 		}
@@ -841,8 +839,10 @@ export class XfdesktopBackdropManager extends GObject {
 }
 
 // xfdesktop-backdrop-manager.c backdrop_free
+// g_clear_object (&backdrop->bmedia) drops the manager's reference only: an
+// XfceDesktop still holding the media keeps drawing its surface until the
+// next one arrives, so the media is not disposed here.
 function backdropFree(backdrop: Backdrop): void {
-	backdrop.bmedia?.dispose();
 	backdrop.bmedia = null;
 	if (backdrop.imageFileMonitor !== null) {
 		backdrop.imageFileMonitor.cancel();
@@ -854,9 +854,7 @@ function backdropFree(backdrop: Backdrop): void {
 	backdrop.cycler = null;
 }
 
-// Compatibility exports for xfdesktop.worker.ts and models.test.mjs, which
-// build the prefix and read the settings for backdrop/runtime.ts without a
-// manager.
+// Prefix and settings readers without a manager, for models.test.mjs.
 export interface BackdropSettingsReader {
 	getCached<T>(path: string, fallback?: T): T | undefined;
 }

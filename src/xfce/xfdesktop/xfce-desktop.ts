@@ -20,10 +20,10 @@ import type { PlatformServices, XfconfChannel } from '../../vgtk/platform/index.
 import type { MonitorInfo } from '../../vgtk/display.ts';
 import { xfconfGPropertyBind, xfconfGPropertyUnbind } from './common/xfconf-binding.ts';
 import type { GtkAccelGroup } from './common/gtk-accel.ts';
-import {
-	GetImageSurfaceFlags, xfdesktopBackdropMediaEqual,
-	type XfdesktopBackdropManagerApi, type XfdesktopBackdropMedia,
-} from './backdrop-manager-adapter.ts';
+import { GetImageMode, type XfdesktopBackdropManager } from './backdrop/xfdesktop-backdrop-manager.ts';
+import { XfdesktopBackdropMedia, XfdesktopBackdropMediaKind } from './backdrop/xfdesktop-backdrop-media.ts';
+import { G_IO_ERROR, G_IO_ERROR_CANCELLED, type GError } from './backdrop/types.ts';
+import type { DesktopBackdrop } from './messages.ts';
 import {
 	xfwScreenGetDefault, XfwMonitor,
 	type XfwScreen, type XfwWorkspace, type XfwWorkspaceGroup, type XfwWorkspaceManager,
@@ -93,7 +93,7 @@ export interface XfceDesktopProperties {
 	monitor: XfwMonitor;
 	channel: XfconfChannel | null;
 	'property-prefix': string;
-	'backdrop-manager': XfdesktopBackdropManagerApi;
+	'backdrop-manager': XfdesktopBackdropManager;
 	/** Platform the default XfwScreen and the system bus come from. */
 	services: PlatformServices;
 	/** The window's view half. */
@@ -110,7 +110,7 @@ export class XfceDesktop extends GObject implements XfceDesktopHandle {
 	private gscreen!: GdkScreen;
 	private xfwScreen!: XfwScreen;
 	private monitor: XfwMonitor | null = null;
-	private backdropManager!: XfdesktopBackdropManagerApi;
+	private backdropManager!: XfdesktopBackdropManager;
 	private workspaceManager!: XfwWorkspaceManager;
 
 	private channel: XfconfChannel | null = null;
@@ -242,7 +242,7 @@ export class XfceDesktop extends GObject implements XfceDesktopHandle {
 		);
 
 		this.backdropHandler = this.backdropManager.connect('backdrop-changed',
-			(manager, monitor: XfwMonitor, workspace: XfwWorkspace) => this.managerBackdropChanged(manager as XfdesktopBackdropManagerApi, monitor, workspace));
+			(manager, monitor: XfwMonitor, workspace: XfwWorkspace) => this.managerBackdropChanged(manager as XfdesktopBackdropManager, monitor, workspace));
 
 		if (this.singleWorkspaceNum === -1) {
 			this.setSingleWorkspaceNumber(0);
@@ -261,9 +261,9 @@ export class XfceDesktop extends GObject implements XfceDesktopHandle {
 	}
 
 	// xfce-desktop.c backdrop_loaded
-	private backdropLoaded(bmedia: XfdesktopBackdropMedia | null, region: GdkRectangle | null, imageFile: string | null, error: { cancelled: boolean; message: string } | null): void {
+	private backdropLoaded(bmedia: XfdesktopBackdropMedia | null, region: GdkRectangle | null, imageFile: string | null, error: GError | null): void {
 		if (error !== null) {
-			if (error.cancelled) {
+			if (error.matches(G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
 				// backdrop loading cancelled
 			} else {
 				this.backdropLoadCancellable = null;
@@ -272,8 +272,8 @@ export class XfceDesktop extends GObject implements XfceDesktopHandle {
 		} else if (bmedia !== null) {
 			this.backdropLoadCancellable = null;
 
-			switch (bmedia.kind) {
-				case 'image':
+			switch (bmedia.getKind()) {
+				case XfdesktopBackdropMediaKind.Image:
 					this.replaceBackdropMedia(bmedia);
 					this.bgSurfaceRegion = { ...region! };
 
@@ -301,12 +301,11 @@ export class XfceDesktop extends GObject implements XfceDesktopHandle {
 			const cancellable = new AbortController();
 			this.backdropLoadCancellable = cancellable;
 
-			this.backdropManager.getImageSurface(cancellable.signal,
-				forceReload ? GetImageSurfaceFlags.ImageForceReload : GetImageSurfaceFlags.ImageGetCached,
-				this.monitor!, this.backdropWorkspace,
+			this.backdropManager.getImageSurface(this.monitor!, this.backdropWorkspace, cancellable.signal,
 				(bmedia, region, imageFile, error) => {
 					if (!this.destroyed) this.backdropLoaded(bmedia, region, imageFile, error);
-				});
+				},
+				forceReload ? GetImageMode.ImageForceReload : GetImageMode.ImageGetCached);
 		}
 	}
 
@@ -418,7 +417,7 @@ export class XfceDesktop extends GObject implements XfceDesktopHandle {
 	}
 
 	// xfce-desktop.c manager_backdrop_changed
-	private managerBackdropChanged(_manager: XfdesktopBackdropManagerApi, monitor: XfwMonitor, workspace: XfwWorkspace): void {
+	private managerBackdropChanged(_manager: XfdesktopBackdropManager, monitor: XfwMonitor, workspace: XfwWorkspace): void {
 		if (monitor === this.monitor && workspace === this.backdropWorkspace) {
 			this.fetchBackdrop(false);
 		}
@@ -495,12 +494,17 @@ export class XfceDesktop extends GObject implements XfceDesktopHandle {
 		this.realized = false;
 	}
 
-	/** gtk_widget_queue_draw: the view paints the current media (xfce_desktop_draw). */
+	/**
+	 * gtk_widget_queue_draw: the view runs xfce_desktop_draw, so it gets
+	 * what draw_backdrop_media reads: the media's image surface and
+	 * bg_surface_region. No surface means the opaque black fallback.
+	 */
 	queueDraw(): void {
 		if (!this.realized || this.destroyed) return;
-		const bmedia = this.bmedia;
-		this.lastDraw = bmedia !== null
-			? { type: 'desktop-backdrop', payload: { monitorId: this.id, token: bmedia.token, frame: bmedia.frame } as unknown as CloneValue }
+		const surface = this.bmedia?.getImageSurface() ?? null;
+		const backdrop: DesktopBackdrop | null = surface !== null ? { monitorId: this.id, surface, region: { ...this.bgSurfaceRegion } } : null;
+		this.lastDraw = backdrop !== null
+			? { type: 'desktop-backdrop', payload: backdrop as unknown as CloneValue }
 			: { type: 'desktop-backdrop-clear', payload: this.id };
 		this.send(this.lastDraw.type, this.lastDraw.payload);
 	}
@@ -617,13 +621,13 @@ export class XfceDesktop extends GObject implements XfceDesktopHandle {
 
 	// xfce-desktop.c replace_backdrop_media
 	private replaceBackdropMedia(bmedia: XfdesktopBackdropMedia | null): void {
-		if (!xfdesktopBackdropMediaEqual(this.bmedia, bmedia)) {
+		if (!XfdesktopBackdropMedia.equal(this.bmedia, bmedia)) {
 			// ENABLE_VIDEO_BACKDROP: init_gst for video media, absent.
 			this.clearBackdropMedia();
 
 			if (bmedia !== null) {
-				switch (bmedia.kind) {
-					case 'image':
+				switch (bmedia.getKind()) {
+					case XfdesktopBackdropMediaKind.Image:
 						this.bmedia = bmedia;
 						break;
 					// ENABLE_VIDEO_BACKDROP: video media, absent.

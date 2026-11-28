@@ -7,6 +7,8 @@
 // state; this side reports crossing, focus, keys and buttons back.
 import type { DesktopPlaceMessage, DesktopWindowMessage } from './xfce-desktop.ts';
 import { GDK_CONTROL_MASK, GDK_SHIFT_MASK, type XfceDesktopEvent } from './xfce-desktop-handle.ts';
+import type { DesktopBackdrop } from './messages.ts';
+import { paintBackdropSurface } from './backdrop/view.ts';
 
 // GdkModifierType Mod1 (Alt) and Super, as gtk-accel.ts uses them.
 const GDK_MOD1_MASK = 1 << 3;
@@ -37,6 +39,19 @@ export function gdkModifierState(event: Pick<MouseEvent, 'shiftKey' | 'ctrlKey' 
 
 export type DesktopViewSend = (type: string, payload: unknown) => void;
 
+/**
+ * xfdesktop-application.c xfce_desktop_button_press_event's return value:
+ * TRUE for the presses that pop up the root menu (button 3, Shift+button 1)
+ * or the window list (button 2). GTK stops propagating a handled press.
+ */
+export function xfceDesktopButtonPressHandled(event: Pick<XfceDesktopEvent, 'type' | 'button' | 'state'>): boolean {
+	if (event.type !== 'button-press') return false;
+	const button = event.button ?? 0;
+	const state = event.state ?? 0;
+	return button === 3 || (button === 1 && (state & GDK_SHIFT_MASK) !== 0) || button === 2
+		|| (button === 1 && (state & GDK_SHIFT_MASK) !== 0 && (state & GDK_CONTROL_MASK) !== 0);
+}
+
 export interface XfceDesktopWindowViewOptions {
 	/**
 	 * Report button presses to the worker's button-press-event handlers.
@@ -62,7 +77,7 @@ export class XfceDesktopWindowView {
 		return this.lastPointer ?? { clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 };
 	}
 
-	constructor(readonly element: HTMLElement, readonly id: string, private readonly send: DesktopViewSend, private readonly options: XfceDesktopWindowViewOptions = {}) {
+	constructor(readonly element: HTMLElement, readonly id: string, private readonly send: DesktopViewSend, readonly options: XfceDesktopWindowViewOptions = {}) {
 		const on = <K extends keyof HTMLElementEventMap>(name: K, callback: (event: HTMLElementEventMap[K]) => void) => {
 			element.addEventListener(name, callback, { signal: this.abort.signal });
 		};
@@ -84,6 +99,8 @@ export class XfceDesktopWindowView {
 			this.send('desktop-event', { id: this.id, event: message });
 		});
 		// mousedown carries the click count GDK turns into 2BUTTON_PRESS.
+		// The desktop pops its own menus (xfce_desktop_button_press_event).
+		on('contextmenu', event => event.preventDefault());
 		on('mousedown', event => this.buttonEvent(event, 'button-press'));
 		on('mouseup', event => this.buttonEvent(event, 'button-release'));
 	}
@@ -103,10 +120,17 @@ export class XfceDesktopWindowView {
 		if (place.move) Object.assign(this.element.style, { left: place.x + 'px', top: place.y + 'px' });
 	}
 
-	// xfce-desktop.c xfce_desktop_draw, when bmedia is NULL: paint opaque
-	// black. Media drawing (draw_backdrop_media) is backdrop/view.ts.
+	// xfce-desktop.c xfce_desktop_draw, when bmedia is NULL or has no
+	// surface: paint opaque black.
 	drawWithoutMedia(): void {
+		delete this.element.dataset.backdropRaster;
 		Object.assign(this.element.style, { backgroundImage: 'none', backgroundColor: 'rgb(0, 0, 0)' });
+	}
+
+	// xfce-desktop.c xfce_desktop_draw with media: draw_backdrop_media
+	// (backdrop/view.ts) paints the surface region.
+	draw(backdrop: DesktopBackdrop): void {
+		paintBackdropSurface(this.element, backdrop.surface, backdrop.region);
 	}
 
 	// xfce-desktop.c xfce_desktop_enter_leave_event, the view half: the
@@ -130,6 +154,9 @@ export class XfceDesktopWindowView {
 
 	private buttonEvent(event: MouseEvent, type: 'button-press' | 'button-release'): void {
 		if (!this.options.forwardButtons) return;
+		// The icon view gets its own presses first and propagates the ones it
+		// leaves (XfdesktopIconViewDomOwner.propagateButtonPress).
+		if (event.target instanceof Element && event.target.closest('.xfdesktop-icon-view')) return;
 		const rect = this.element.getBoundingClientRect();
 		const message: XfceDesktopEvent = {
 			type: type === 'button-press' && event.detail === 2 ? '2button-press' : type === 'button-press' && event.detail === 3 ? '3button-press' : type,

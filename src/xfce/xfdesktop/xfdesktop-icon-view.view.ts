@@ -6,8 +6,7 @@
 // desktop uses until the worker switches to XfdesktopIconViewProxy.
 // DOM/CSS replaces upstream custom Cairo icon drawing.
 import { GtkWidget, GtkImage } from '../../vgtk/index.ts';
-import type { ActionIntent, DesktopBackdrop, DesktopFrame, DesktopIcon, DropIntent } from './messages.ts';
-import { renderBackdrop } from './backdrop/view.ts';
+import type { ActionIntent, DesktopFrame, DesktopIcon, DropIntent } from './messages.ts';
 import { IconSelection } from './icon-selection.ts';
 import { XfdesktopIconLabel } from './icon-label.ts';
 import { defaultIconCellStyle, rectangleContains, rectangleIntersects } from './icon-label-geometry.ts';
@@ -47,9 +46,6 @@ export class XfdesktopMonitorView {
 	private readonly selection = new IconSelection();
 	private readonly abort = new AbortController();
 	private frame?: DesktopFrame;
-	private backdrop?: DesktopBackdrop;
-	private backdropGeometry = '';
-	private backdropRender?: AbortController;
 	private mouseX = 0;
 	private mouseY = 0;
 	private keyboardFocus = false;
@@ -66,8 +62,13 @@ export class XfdesktopMonitorView {
 		this.iconView.element.setAttribute('role', 'listbox');
 		this.iconView.element.setAttribute('aria-multiselectable', 'true');
 		this.element.append(this.iconView.element);
+		// Only the window icon style still runs on this frame path; under the
+		// other styles the translated icon view and the desktop window take
+		// every event.
 		const on = <K extends keyof HTMLElementEventMap>(name: K, callback: (event: HTMLElementEventMap[K]) => void) => {
-			this.element.addEventListener(name, callback, { signal: this.abort.signal });
+			this.element.addEventListener(name, event => {
+				if (this.frame?.iconStyle === 1) callback(event);
+			}, { signal: this.abort.signal });
 		};
 		on('pointerdown', event => this.pointerDown(event));
 		on('pointerup', event => this.pointerUp(event));
@@ -118,7 +119,6 @@ export class XfdesktopMonitorView {
 			left: (monitor.workarea.x - monitor.x) + 'px', top: (monitor.workarea.y - monitor.y) + 'px',
 			width: monitor.workarea.width + 'px', height: monitor.workarea.height + 'px',
 		});
-		this.applyBackdrop();
 		this.selection.setSelectionMode(frame.iconStyle === 1 ? 'single' : 'multiple');
 		if (frame.iconStyle === 1 && this.band) {
 			this.band.node.remove();
@@ -164,28 +164,6 @@ export class XfdesktopMonitorView {
 			});
 		}
 		this.updateSelection();
-	}
-
-	setBackdrop(backdrop: DesktopBackdrop): void {
-		this.backdrop = backdrop;
-		this.backdropGeometry = '';
-		this.applyBackdrop();
-	}
-
-	private applyBackdrop(): void {
-		if (!this.backdrop || !this.frame) return;
-		const { monitor } = this.frame;
-		const geometry = monitor.width + ':' + monitor.height + ':' + monitor.scale;
-		if (this.backdropGeometry === geometry) return;
-		this.backdropRender?.abort();
-		const controller = new AbortController();
-		this.backdropRender = controller;
-		const backdrop = this.backdrop;
-		this.backdropGeometry = geometry;
-		void renderBackdrop(this.element, backdrop.frame, monitor.width, monitor.height, monitor.scale, controller.signal).then(() => {
-			if (!controller.signal.aborted && this.backdrop === backdrop)
-				this.owner.send('backdrop-ack', { monitorId: backdrop.monitorId, token: backdrop.token, revision: backdrop.frame.revision });
-		});
 	}
 
 	private cellFromTarget(target: EventTarget | null, point?: { clientX: number; clientY: number }): Cell | undefined {
@@ -435,7 +413,6 @@ export class XfdesktopMonitorView {
 
 	dispose(): void {
 		this.abort.abort();
-		this.backdropRender?.abort();
 		this.selection.cancelKeyboardNavigation();
 		this.cancelBand();
 		this.clearDropSlot();

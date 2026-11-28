@@ -17,7 +17,7 @@ import { readDesktopRc } from './file-icons/xfdesktop-regular-file-icon.ts';
 import { XfdesktopWindowIconModel } from './xfdesktop-window-icon-model.ts';
 import { XfdesktopWindowIconManager } from './xfdesktop-window-icon-manager.ts';
 import { buildGridParams, XfdesktopIconView, type ViewItem } from './icon-view.ts';
-import { newPositionConfig, PositionLevel, type Monitor, type PositionConfig } from './icon-positions.ts';
+import { newPositionConfig, PositionLevel, xfwBroadwayMonitor, type Monitor, type PositionConfig } from './icon-positions.ts';
 import { IconPositionStore, tryMigrateIconPositions } from './icon-position-store.ts';
 import { buildTransferFileLists, ContentTypeHierarchy, createFileFromTemplate, createFolder, desktopItemEditorArguments, launchDesktopItemEditor, captureDesktopItemEditor, FileOperationError, fileIsExecutable, isDesktopFile, fileUri, localFilePath, newEmptyFileName, nextNewFileName, XfdesktopFileUtils } from './file-utils.ts';
 import { buildMenuCache, managerRootMenu, menuWidgetScale, DesktopMenu } from './menu.ts';
@@ -30,16 +30,26 @@ import type { XfceDesktopEvent, XfceDesktopHandle } from './xfce-desktop-handle.
 import type { XfceDesktop } from './xfce-desktop.ts';
 import { XfdesktopApplication, XfdesktopExit, XFDESKTOP_CHANNEL, type DesktopDialogResponse } from './xfdesktop-application.ts';
 import { main } from './main.ts';
+import { XfdesktopIconViewProxy } from './xfdesktop-icon-view-proxy.ts';
+import { ICON_VIEW_MESSAGE, type IconViewToWorker } from './icon-view-messages.ts';
 
 function message<T>(value: T): CloneValue {
 	return value as unknown as CloneValue;
 }
 
-function monitorForPosition(monitor: MonitorInfo, connector: string): Monitor {
-	const info = monitor as MonitorInfo & { identifier?: string; description?: string };
+// The XfwMonitor identity the position configs store: on Broadway,
+// xfw_monitor_get_identifier is the SHA-1 of "browser|0|Broadway-<index>" and
+// the description names the page with the GdkMonitor geometry the configs
+// first read, which GDK starts at 0x0 (icon-positions.ts xfwBroadwayMonitor).
+export function describeMonitor(monitors: readonly MonitorInfo[], monitor: MonitorInfo): { id: string; displayName: string } {
+	const index = Math.max(0, monitors.findIndex(item => item.id === monitor.id));
+	const { id, displayName } = xfwBroadwayMonitor(index, { x: 0, y: 0, width: 0, height: 0 });
+	return { id, displayName };
+}
+
+function monitorForPosition(monitors: readonly MonitorInfo[], monitor: MonitorInfo): Monitor {
 	return {
-		id: info.identifier ?? connector,
-		displayName: info.description ?? connector,
+		...describeMonitor(monitors, monitor),
 		geometry: { x: monitor.x, y: monitor.y, width: monitor.width, height: monitor.height },
 	};
 }
@@ -260,7 +270,7 @@ export class XfdesktopWorker implements LegacyIconBackend {
 			const monitor = this.monitorInfo(desktop);
 			let state = this.states.get(desktop.id);
 			if (!state) {
-				const positionMonitor = monitorForPosition(monitor, desktop.getXfwMonitor().getConnector());
+				const positionMonitor = monitorForPosition(this.services.display.monitors(), monitor);
 				const level = monitor.primary ? PositionLevel.Primary : PositionLevel.Secondary;
 				const match = this.positions!.configs.addMonitor(positionMonitor, level);
 				const configHome = this.services.env.XDG_CONFIG_HOME || this.home + '/.config';
@@ -345,7 +355,7 @@ export class XfdesktopWorker implements LegacyIconBackend {
 					else {
 						const old = this.positions!.configs.lookup(item.id);
 						if (!old || old.row !== item.row || old.col !== item.col || old.monitor.id !== state.positionMonitor.id) {
-							this.positions!.configs.setIconPosition(state.positions, item.id, item.row, item.col, BigInt(Date.now()) * 1000n);
+							this.positions!.configs.setIconPosition(state.positions, item.id, item.row, item.col, 0n);
 						}
 					}
 				}
@@ -491,7 +501,7 @@ export class XfdesktopWorker implements LegacyIconBackend {
 		else await createFileFromTemplate(this.services.fs, path, template);
 		const state = this.states.get(intent.monitorId);
 		if (state && intent.row !== undefined && intent.col !== undefined && intent.row >= 0 && intent.col >= 0) {
-			this.positions!.configs.setIconPosition(state.positions, path, intent.row, intent.col, BigInt(Date.now()) * 1000n);
+			this.positions!.configs.setIconPosition(state.positions, path, intent.row, intent.col, 0n);
 		}
 		this.fileModel?.scheduleReload();
 	}
@@ -691,7 +701,7 @@ export class XfdesktopWorker implements LegacyIconBackend {
 				view.placeItemInGridAt(item, row, col);
 			}
 			if (icon.kind === 'window') this.windowManager.moveIcon(icon.id, state.monitor, row, col, sourceMonitors.get(icon.id));
-			else this.positions!.configs.setIconPosition(state.positions, icon.id, row, col, BigInt(Date.now()) * 1000n);
+			else this.positions!.configs.setIconPosition(state.positions, icon.id, row, col, 0n);
 		}
 		this.publishIcons();
 	}
@@ -755,7 +765,6 @@ export class XfdesktopProgram implements WorkerProgram {
 		const status = main(app, argv);
 		if (status >= 0) throw new XfdesktopExit(status);
 		await this.backend.start();
-		await app.getBackdropManager()?.settled?.();
 	}
 
 	getApplication(): XfdesktopApplication | undefined {
@@ -768,12 +777,9 @@ export class XfdesktopProgram implements WorkerProgram {
 		try {
 			const payload = programMessage.payload as unknown;
 			switch (programMessage.type) {
+				// The view-side XfdesktopIconView: mirrored state, signals and drags.
+				case ICON_VIEW_MESSAGE: XfdesktopIconViewProxy.receive(payload as IconViewToWorker); break;
 				case 'desktop-ack': this.backend.acknowledgeIcons(Number(payload)); break;
-				case 'backdrop-ack': {
-					const ack = payload as { monitorId: string; token: number; revision: number };
-					app.getBackdropManager()?.acknowledge(ack.monitorId, ack.token, ack.revision);
-					break;
-				}
 				case 'desktop-action': {
 					const intent = payload as ActionIntent;
 					// F5 in the icon view is the reload accelerator upstream, and

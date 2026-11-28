@@ -1,7 +1,8 @@
 // Cloneable worker/view contract for xfdesktop. No GObject, URLs leases or DOM
 // objects cross the worker boundary.
 import type { MonitorInfo } from '../../vgtk/display.ts';
-import type { BackdropFrame } from './backdrop/runtime.ts';
+import type { CairoImageSurface } from './backdrop/xfdesktop-backdrop-media.ts';
+import type { GdkRectangle } from './backdrop/xfdesktop-backdrop-manager.ts';
 import type { GridParams } from './icon-view.ts';
 import type { LabelColors, IconCellStyle } from './icon-label-geometry.ts';
 
@@ -60,10 +61,11 @@ export interface MenuCache {
 	windows: MenuItem[];
 	icons: Record<string, MenuIcon>;
 }
+/** What xfce_desktop_draw paints: the media's surface and bg_surface_region (device pixels). */
 export interface DesktopBackdrop {
 	monitorId: string;
-	token: number;
-	frame: BackdropFrame;
+	surface: CairoImageSurface;
+	region: GdkRectangle;
 }
 export interface ActionIntent {
 	action: string;

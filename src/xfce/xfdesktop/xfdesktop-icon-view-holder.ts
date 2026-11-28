@@ -159,15 +159,10 @@ export class XfdesktopIconViewHolder extends GObject implements XfdesktopIconVie
 		return this.iconView;
 	}
 
-	// xfdesktop-icon-view-holder.c xfdesktop_icon_view_holder_get_menu_parent
-	// NULL outside Wayland; the handle contract returns the icon view, the
-	// widget the menu then attaches to in do_menu_popup's fallback.
-	getMenuParent(): XfdesktopIconViewHandle {
-		return this.iconView;
-	}
-
-	/** xfdesktop_icon_view_holder_get_menu_parent exactly: NULL on Broadway. */
-	getMenuParentWidget(): null {
+	// xfdesktop-icon-view-holder.c xfdesktop_icon_view_holder_get_menu_parent:
+	// the Wayland layer-shell parent only; NULL on the Broadway (X11) path,
+	// so do_menu_popup attaches the menu to the desktop.
+	getMenuParent(): XfdesktopIconViewHandle | null {
 		return null;
 	}
 

@@ -9,8 +9,7 @@
 // drop their result when the image list was reset meanwhile.
 // A cycler made without a channel (new XfdesktopBackdropCycler()) has no
 // xfconf bindings, timers, directory monitor or I/O: it is the selection
-// state backdrop/runtime.ts and models.test.mjs drive with their own
-// listings. The compatibility methods at the end serve those callers.
+// state models.test.mjs drives with its own listings. The compatibility methods at the end serve those callers.
 import { GObject } from '../../../vgtk/object.ts';
 import type { FileSystem, XfconfChannel } from '../../../vgtk/platform/index.ts';
 import { xfconfGPropertyBind, xfconfGPropertyUnbindAll, type XfconfBindingOptions, type XfconfBindingType } from '../common/xfconf-binding.ts';
@@ -1057,8 +1056,7 @@ export class XfdesktopBackdropCycler extends GObject {
 		}
 	}
 
-	// Compatibility for detached callers (backdrop/runtime.ts,
-	// models.test.mjs): directory events with a known content type.
+	// Compatibility for detached callers (models.test.mjs): directory events with a known content type.
 	fileCreated(file: string, hasMediaMimeType: boolean): void {
 		file = canonicalizeFilename(file);
 		if (!this.isEnabled()) return;

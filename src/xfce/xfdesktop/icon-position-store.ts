@@ -105,10 +105,14 @@ export class IconPositionStore {
 		const backupFileRelpath = 'xfce4/desktop/' + base + '.invalid-' + stamp + '.yaml';
 		const backupFilePath = dir + '/' + base + '.invalid-' + stamp + '.yaml';
 		this.message('Backing up invalid icon positions configuration file to ' + backupFileRelpath);
-		// C ignores a failed g_file_move; this port reports it to the caller,
-		// which models.test.mjs pins (an existing backup must not be replaced).
-		if (!this.fs.renameNoReplace) throw Error('Guest exclusive rename is unavailable');
-		await this.fs.renameNoReplace(this.path, backupFilePath);
+		// g_file_move (G_FILE_COPY_NONE) with a NULL GError: a move that fails
+		// (an existing backup, no exclusive rename) is ignored and the load
+		// goes on with what was parsed.
+		try {
+			await this.fs.renameNoReplace?.(this.path, backupFilePath);
+		} catch {
+			// ignored, as the C passes no GError
+		}
 	}
 
 	// xfdesktop-icon-position-configs.c save_icons: the event bytes come from

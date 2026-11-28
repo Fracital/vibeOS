@@ -433,8 +433,30 @@ test('folder creation uses exclusive mkdir and reports an existing destination',
 });
 
 
-import { BackdropRuntime } from './backdrop/runtime.ts';
-import { renderBackdrop } from './backdrop/view.ts';
+import { XfdesktopBackdropManager, GetImageMode } from './backdrop/xfdesktop-backdrop-manager.ts';
+import { xfdesktopBackdropCyclerNew } from './backdrop/xfdesktop-backdrop-cycler.ts';
+import { xfdesktopBackdropRender } from './backdrop/xfdesktop-backdrop-renderer.ts';
+import { XfconfChannel, variantFor } from '../../vgtk/platform/xfconfChannel.ts';
+import { decodePixbufPng } from '../../vgtk/theme/pixbufPaint.ts';
+
+class MemoryXfconf {
+	constructor(entries) { this.store = new Map(entries.map(([path, value]) => [path, variantFor(value)])); }
+	async get(_c, path) { return structuredClone(this.store.get(path)); }
+	async getAll() { return Object.fromEntries([...this.store].map(([path, value]) => [path, structuredClone(value)])); }
+	async set(_c, path, value) { this.store.set(path, value); }
+	async reset(_c, path) { this.store.delete(path); }
+	subscribe() { return () => {}; }
+}
+
+async function memoryXfconfChannel(entries) {
+	const channel = new XfconfChannel('xfce4-desktop', new MemoryXfconf(entries));
+	await channel.prefetch('/');
+	return channel;
+}
+
+const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve)); };
+const rendererFixture = JSON.parse(readFileSync('src/xfce/xfdesktop/tests/unit/xfdesktop-backdrop-renderer.fixture.json', 'utf8'));
+const opaquePng = new Uint8Array(Buffer.from(rendererFixture.pngs['rgb-7x5.png'], 'base64'));
 
 test('opaque wallpaper placement crops, tiles and scales through shared pixops', () => {
 	const source = { width: 3, height: 1, hasAlpha: false, data: Uint8Array.of(10,20,30,255,40,50,60,255,70,80,90,255) };
@@ -460,44 +482,58 @@ test('real guest opaque wallpaper crop matches GdkPixbuf at both backing sizes',
 	}
 });
 
-test('backdrop runtime watches wallpaper and releases replaced URL after view acknowledgement', async () => {
+test('the backdrop renderer gives an opaque PNG the exact pixops raster of the view path', async () => {
+	const source = await decodePixbufPng(opaquePng, { allowProfile: true });
+	for (const [style, width, height] of [[ImageStyle.Zoomed, 4, 3], [ImageStyle.Stretched, 9, 4], [ImageStyle.Tiled, 10, 8], [ImageStyle.Centered, 3, 3]]) {
+		const bmedia = await new Promise(resolve => xfdesktopBackdropRender(new AbortController().signal, ColorStyle.Solid, [0, 0, 0, 1], [0, 0, 0, 1], style, '/wall/a.png', width, height,
+			media => resolve(media), null, { fs: { readFile: async () => opaquePng } }));
+		const surface = bmedia.getImageSurface();
+		const expected = rasterizeOpaqueBackdrop(source, style, width, height);
+		const actual = Uint8ClampedArray.from(surface.data);
+		for (let i = 3; i < actual.length; i += 4) actual[i] = 255;
+		for (let i = 3; i < expected.length; i += 4) if (expected[i] === 0) { expected[i - 3] = expected[i - 2] = expected[i - 1] = 0; expected[i] = 255; }
+		assert.deepEqual([...actual], [...expected], String(style));
+	}
+});
+
+test('backdrop manager re-renders after the image file changes on disk and paints the color for image-style none', async () => {
 	const prefix = '/backdrop/screen0/monitorBroadway-0/workspace0';
-	const properties = new Map([[prefix + '/last-image', '/wall/a.png'], [prefix + '/image-style', ImageStyle.Zoomed]]);
-	const frames = [], released = [], errors = [];
-	let onChange, watch, disconnected = false, unwatched = false, nextLease = 0;
-	const channel = {
-		prefetch: async () => {},
-		getCached: (path, fallback) => properties.get(path) ?? fallback,
-		connect: (signal, cb) => { onChange = cb; return 1; },
-		disconnect: () => { disconnected = true; },
-		setProperty: async (path, value) => { properties.set(path, value); onChange(channel, path, value); },
-	};
-	const fs = {
-		watch: (path, cb) => { assert.equal(path, '/wall'); watch = cb; return () => { unwatched = true; }; },
-		openUrl: async path => ({ url: 'blob:' + path + '/' + ++nextLease, releaseId: String(nextLease) }),
-		releaseUrl: id => released.push(id),
-	};
-	const runtime = new BackdropRuntime(channel, fs, prefix, frame => frames.push(frame), error => errors.push(error));
-	await runtime.start();
-	assert.equal(frames[0].imageFilename, '/wall/a.png');
-	watch();
-	await new Promise(resolve => setImmediate(resolve));
-	assert.equal(frames.length, 2);
-	assert.deepEqual(released, []);
-	runtime.acknowledge(frames[1].revision);
-	assert.deepEqual(released, ['1']);
-	const element = { style: {}, dataset: {} };
-	await renderBackdrop(element, frames[1], 1280, 800, 1);
-	assert.equal(element.style.backgroundSize, 'cover, 100% 100%');
-	assert.match(element.style.backgroundImage, /blob:/);
-	await channel.setProperty(prefix + '/image-style', ImageStyle.None);
-	await new Promise(resolve => setImmediate(resolve));
-	assert.equal(frames.at(-1).url, '');
-	runtime.acknowledge(frames.at(-1).revision);
-	runtime.dispose();
-	assert.ok(disconnected && unwatched);
-	assert.deepEqual(released, ['1', '2']);
-	assert.deepEqual(errors, []);
+	const channel = await memoryXfconfChannel([[prefix + '/last-image', '/wall/a.png'], [prefix + '/image-style', ImageStyle.Stretched], [prefix + '/color-style', ColorStyle.Solid], [prefix + '/rgba1', [0, 0, 1, 1]]]);
+	let mtime = 1;
+	const watches = new Map();
+	const monitor = { id: 'viewport', x: 0, y: 0, width: 2, height: 2, scale: 1, primary: true, workarea: { x: 0, y: 0, width: 2, height: 2 } };
+	const manager = new XfdesktopBackdropManager({
+		display: { monitors: () => [monitor], subscribe: () => () => {}, activeMonitor: () => 'viewport' },
+		windows: { listWorkspaces: () => [{ id: 0, name: 'One' }] },
+		fs: {
+			readFile: async () => opaquePng,
+			stat: async () => ({ size: opaquePng.length, mtime, directory: false, mimeType: 'image/png' }),
+			readDir: async () => ['a.png'],
+			watch: (path, callback) => { watches.set(path, callback); return () => watches.delete(path); },
+		},
+	}, channel);
+	const changed = [];
+	manager.connect('backdrop-changed', (_m, mon, ws) => changed.push([mon.id, ws.id]));
+	const fetch = () => new Promise(resolve => manager.getImageSurface(monitor, { id: 0, name: 'One' }, new AbortController().signal, (bmedia, region, imageFile) => resolve({ bmedia, region, imageFile }), GetImageMode.ImageGetCached));
+	const first = await fetch();
+	assert.equal(first.imageFile, '/wall/a.png');
+	await settle();
+	assert.ok(watches.has('/wall/a.png'));
+	mtime = 2;
+	watches.get('/wall/a.png')();
+	await settle();
+	// backdrop_image_file_changed: CHANGES_DONE_HINT invalidates the cached media.
+	assert.deepEqual(changed, [['viewport', 0]]);
+	const second = await fetch();
+	assert.notEqual(second.bmedia, first.bmedia);
+	// The desktop that held the old media still has its surface.
+	assert.ok(first.bmedia.getImageSurface());
+	channel.receive(prefix + '/image-style', variantFor(ImageStyle.None));
+	const plain = await fetch();
+	assert.equal(plain.imageFile, '/wall/a.png');
+	assert.deepEqual([...plain.bmedia.getImageSurface().data.subarray(0, 4)], [0, 0, 255, 255]);
+	manager.dispose();
+	assert.equal(watches.size, 0);
 });
 
 import { XfdesktopFileIconModel, FileIconColumn } from './file-icons/xfdesktop-file-icon-model.ts';
@@ -596,7 +632,8 @@ test('invalid position reload clears old configs and never replaces an existing 
 		rename: async () => assert.fail('unsafe rename'),
 	}, '/config/icons.yaml', () => {});
 	store.configs.load([newPositionConfig(PositionLevel.Primary)]);
-	await assert.rejects(store.load(), {code:'EEXIST'});
+	// g_file_move's error is ignored (NULL GError): the load continues.
+	await store.load();
 	assert.equal(store.configs.getConfigs().length, 0);
 	assert.equal(operations.length, 1);
 	assert.equal(operations[0][0], '/config/icons.yaml');
@@ -679,6 +716,7 @@ test('native desktop worker starts, updates files, routes actions and persists m
 	try {
 		const frame = () => messages.findLast(m => m.type === 'desktop-frames').payload[0];
 		const menu = messages.findLast(m => m.type === 'desktop-menus').payload;
+		for (let i = 0; i < 50 && !messages.some(m => m.type === 'desktop-backdrop'); i++) await new Promise(resolve => setTimeout(resolve, 10));
 		assert.ok(messages.some(m => m.type === 'desktop-backdrop'));
 		assert.ok(frame().icons.some(icon => icon.label === 'note.txt'));
 		assert.equal(desktopRootMenu(menu, 0, false)[0].label, 'Terminal');
@@ -819,53 +857,41 @@ test('icon label rectangle and item extents follow upstream integer geometry', (
 
 test('wallpaper cycle timer survives unrelated properties and restarts after new image creation', async t => {
 	const prefix = '/backdrop/screen0/monitorBroadway-0/workspace0';
-	const props = new Map([
+	const channel = await memoryXfconfChannel([
 		[prefix + '/last-image', '/wall/a.png'],
 		[prefix + '/backdrop-cycle-enable', true],
 		[prefix + '/backdrop-cycle-period', CyclePeriod.Seconds],
 		[prefix + '/backdrop-cycle-timer', 10],
 	]);
-	let onChange, watcher, files = ['a.png', 'b.png'];
-	const flush = () => new Promise(resolve => setImmediate(resolve));
-	const channel = {
-		prefetch: async () => {},
-		getCached: (key, fallback) => props.get(key) ?? fallback,
-		connect: (_, cb) => { onChange = cb; return 1; },
-		disconnect() {},
-		async setProperty(key, value) { props.set(key, value); onChange(channel, key, value); },
-	};
+	let watcher, files = ['a.png', 'b.png'];
 	const fs = {
 		watch: (_, cb) => { watcher = cb; return () => {}; },
 		readDir: async () => files,
-		stat: async () => ({ directory: false, mimeType: 'image/png' }),
-		openUrl: async name => ({ url: name, releaseId: name }),
-		releaseUrl() {},
+		stat: async path => { if (!files.includes(path.slice(path.lastIndexOf('/') + 1))) throw Object.assign(Error('ENOENT'), { code: 'ENOENT' }); return { size: 1, mtime: 0, directory: false, mimeType: 'image/png' }; },
 	};
-	const errors = [];
 	t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
-	const runtime = new BackdropRuntime(channel, fs, prefix, () => {}, error => errors.push(error));
+	const cycler = xfdesktopBackdropCyclerNew(channel, prefix, '/wall/a.png', { fs });
 	try {
-		await runtime.start();
+		await settle();
 		t.mock.timers.tick(6000);
-		await channel.setProperty(prefix + '/color-style', 1);
-		await flush();
+		channel.receive(prefix + '/color-style', variantFor(1));
+		await settle();
 		t.mock.timers.tick(4000);
-		await flush();
-		assert.equal(props.get(prefix + '/last-image'), '/wall/b.png');
+		await settle();
+		assert.equal(channel.getCached(prefix + '/last-image'), '/wall/b.png');
 		files = [];
 		watcher();
-		await flush();
+		await settle();
 		t.mock.timers.tick(20000);
-		await flush();
-		assert.equal(props.get(prefix + '/last-image'), '/wall/b.png');
+		await settle();
+		assert.equal(channel.getCached(prefix + '/last-image'), '/wall/b.png');
 		files = ['c.png'];
 		watcher();
-		await flush();
+		await settle();
 		t.mock.timers.tick(10000);
-		await flush();
-		assert.equal(props.get(prefix + '/last-image'), '/wall/c.png');
-		assert.deepEqual(errors, []);
-	} finally { runtime.dispose(); }
+		await settle();
+		assert.equal(channel.getCached(prefix + '/last-image'), '/wall/c.png');
+	} finally { cycler.dispose(); }
 });
 
 test('remote action priority follows upstream option table rather than argv order', () => {
@@ -1396,7 +1422,7 @@ test('migration compares missing modification timestamps explicitly, preserving 
 	}
 });
 
-test('legacy migration reads XfceRc groups, locale entries and strtol semantics', async () => {
+test('legacy migration reads XfceRc groups, locale entries and wasm32 strtol in GHashTable order', async () => {
 	const workarea = {x:0,y:0,width:216,height:216};
 	const file = new TextEncoder().encode('row=1\ncol=0\n[localized]\nrow=0\ncol=0\nrow[fr]=1\ncol[fr_CA]=1\n[escaped]\nrow=\\ 1tail\ncol=not-a-number\n[duplicate]\nrow=0\n[duplicate]\ncol=1\n[overflow]\nrow=9223372036854775808\ncol=0\n[wrap]\nrow=4294967296\ncol=1\n[no-col]\nrow=1\n');
 	const fs = {
@@ -1409,15 +1435,24 @@ test('legacy migration reads XfceRc groups, locale entries and strtol semantics'
 	};
 	let migrated = [];
 	const channel = {getCached: () => migrated, setProperty: async (_,ids) => {migrated=ids;}};
-	const config = await tryMigrateIconPositions(fs,channel,['/denied','/config'],'m',workarea,[workarea],PositionLevel.Primary,100,'fr_CA.UTF-8');
-	assert.deepEqual([...config.iconPositions].map(([id,p])=>[id,p.row,p.col]),[
-		['[NULL]',1,0], ['localized',1,1], ['escaped',1,0], ['duplicate',0,1], ['wrap',0,1],
+	const iconView = { gridGeometryForMetrics: () => ({ firstRow: 0, firstCol: 0, lastRow: 1, lastCol: 1 }) };
+	const config = await xfdesktopIconPositionsTryMigrate(fs,channel,['/denied','/config'],{id:'m',workarea},[workarea],PositionLevel.Primary,iconView,xfceRcLocaleFromEnv({LANG:'fr_CA.UTF-8'}));
+	// The 32-bit wasm long makes row=4294967296 ERANGE, so [wrap] falls back
+	// to -1 and is dropped; the table iterates in g_str_hash bucket order.
+	assert.deepEqual([...config.iconPositions].map(([id,p])=>[id,p.row,p.col]).sort(), [
+		['[NULL]',1,0], ['duplicate',0,1], ['escaped',1,0], ['localized',1,1],
 	]);
+	const order = new GStrHashTable();
+	for (const id of ['[NULL]','localized','escaped','duplicate']) order.set(id, 0);
+	assert.deepEqual([...config.iconPositions.keys()], [...order.keys()]);
 	assert.deepEqual(migrated,['m']);
 	const unreadable = {...fs,readFile:async()=>{throw Object.assign(Error('denied'),{code:'EACCES'});}};
-	assert.equal(await tryMigrateIconPositions(unreadable,channel,['/config'],'other',workarea,[workarea],PositionLevel.Primary,100),null);
+	assert.equal(await xfdesktopIconPositionsTryMigrate(unreadable,channel,['/config'],{id:'other',workarea},[workarea],PositionLevel.Primary,iconView),null);
 	assert.deepEqual(migrated,['m']);
 });
+
+import { xfdesktopIconPositionsTryMigrate, xfceRcLocaleFromEnv } from './icon-position-store.ts';
+import { GStrHashTable } from './ghash-table.ts';
 
 test('background press resets the cursor and range anchor while Control preserves selections', () => {
 	const selection = new IconSelection();
