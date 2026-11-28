@@ -86,7 +86,7 @@ export interface DesktopEntry {
 export interface MenuTree { id: string; name: string; icon?: string; directory?: boolean; children: MenuNode[] }
 export type MenuNode = ({ kind: 'menu' } & MenuTree) | { kind: 'item'; entry: DesktopEntry } | { kind: 'separator' };
 export interface Garcon {
-	load(menuPath?: string): Promise<MenuTree>;
+	load(menuPath?: string, options?: { pool?: boolean }): Promise<MenuTree>;
 	listApplications(): Promise<DesktopEntry[]>;
 	subscribe(callback: () => void): Unsubscribe;
 }

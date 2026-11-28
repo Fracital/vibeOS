@@ -76,10 +76,10 @@ export class GuestGarcon implements Garcon{
 			}catch{/* disappeared or invalid */}
 		}
 	}
-	async listApplications():Promise<DesktopEntry[]>{
+	async listApplications(includeHidden=false):Promise<DesktopEntry[]>{
 		const entries=new Map<string,DesktopEntry>();
 		for(const root of this.dirs)await this.scan(root+'/applications','',entries);
-		return [...entries.values()].filter(e=>!e.hidden);
+		return [...entries.values()].filter(e=>includeHidden||!e.hidden);
 	}
 	private async readMenu(path?:string):Promise<Xml>{
 		if(path)return xml(await this.text(path));
@@ -92,9 +92,13 @@ export class GuestGarcon implements Garcon{
 		}
 		return {};
 	}
-	async load(menuPath?:string):Promise<MenuTree>{
+	async load(menuPath?:string,options?:{pool?:boolean}):Promise<MenuTree>{
 		const xmlRoot=await this.readMenu(menuPath),desktop=(this.env.XDG_CURRENT_DESKTOP||'XFCE').split(':');
-		const entries=(await this.listApplications()).filter(e=>!e.noDisplay&&(!e.onlyShowIn?.length||e.onlyShowIn.some(d=>desktop.includes(d)))&&!e.notShowIn?.some(d=>desktop.includes(d)));
+		// pool: every matched item, as garcon's item pool holds them, with
+		// Hidden, NoDisplay and ShowIn left for the caller to apply the way
+		// garcon_menu_item_get_element_visible does. xfce4-appfinder keeps
+		// such items as rows (frecency, command icons) while showing none.
+		const entries=options?.pool?await this.listApplications(true):(await this.listApplications()).filter(e=>!e.noDisplay&&(!e.onlyShowIn?.length||e.onlyShowIn.some(d=>desktop.includes(d)))&&!e.notShowIn?.some(d=>desktop.includes(d)));
 		const allocated=new Set<string>();
 		const build=async(node:Xml,parent:string):Promise<MenuTree>=>{
 			const id=child(node,'Name')?.text.trim()??'',dir=child(node,'Directory')?.text.trim();

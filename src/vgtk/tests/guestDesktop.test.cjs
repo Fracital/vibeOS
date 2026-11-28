@@ -23,3 +23,16 @@ test('Merge all sorts remaining menus and files together, typed merges reserve l
  const typed=menuFixture('<Layout><Merge type="files"/><Separator/><Merge type="menus"/><Separator/><Filename>about.desktop</Filename><Menuname>Tools</Menuname></Layout>');
  assert.deepEqual(names(await typed.load('/menu.xml')),['browser.desktop','logout.desktop','misc.desktop','run.desktop','|','about.desktop','Code tools']);typed.dispose();
 });
+test('pool loads keep NoDisplay, Hidden and ShowIn entries for the caller to filter',async()=>{
+ const g=menuFixture('');
+ const fs=g['fs'];const read=fs.readFile,dir=fs.readDir,stat=fs.stat;
+ const extra=new Map([[root+'demo.desktop',entry('Demo')+'NoDisplay=true\n'],[root+'gone.desktop',entry('Gone')+'Hidden=true\n'],[root+'kde.desktop',entry('Kde')+'OnlyShowIn=KDE;\n']]);
+ fs.readFile=async path=>extra.has(path)?new TextEncoder().encode(extra.get(path)):read(path);
+ fs.stat=async path=>extra.has(path)?{directory:false}:stat(path);
+ fs.readDir=async path=>path==='/usr/share/applications'?[...await dir(path),...[...extra.keys()].map(p=>p.slice(root.length))]:dir(path);
+ const shown=names(await g.load('/menu.xml'));
+ assert.ok(!shown.includes('demo.desktop')&&!shown.includes('gone.desktop')&&!shown.includes('kde.desktop'));
+ const pool=names(await g.load('/menu.xml',{pool:true}));
+ for(const id of ['demo.desktop','gone.desktop','kde.desktop'])assert.ok(pool.includes(id),id);
+ g.dispose();
+});
