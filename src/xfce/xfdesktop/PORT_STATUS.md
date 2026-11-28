@@ -16,8 +16,8 @@ The inventory is deliberately conservative; neither an isolated fixture nor
 a C arithmetic oracle is evidence of full session parity.
 
 - Done: 881
-- Not done (in scope): 71
-- Not done (excluded by build/plan): 103
+- Not done (in scope): 66
+- Not done (excluded by build/plan): 108
 
 ## Default-off production monitor initialization regression (2026-11-27)
 
@@ -1063,14 +1063,14 @@ No switch may suppress the wasm program before the real gates pass.
 | 122 | `xfdesktop_file_utils_file_is_executable` | done | guest MIME alias and subclass graph; 1876 GLib comparisons on frozen guest data, zero mismatches |
 | 153 | `xfdesktop_file_utils_format_time_for_display` | done | file-utils.ts: formatTimeForDisplay (C.UTF-8 guest) |
 | 204 | `xfdesktop_file_utils_query_key_file` | not done | unchanged: queryKeyFile; GLib comparison of malformed key files still missing |
-| 242 | `xfdesktop_file_utils_get_display_name` | not done | unchanged: getDisplayName; GFileInfo display name for non-UTF-8 names not representable in the guest string fs |
+| 242 | `xfdesktop_file_utils_get_display_name` | not done (out of scope) | getDisplayName done for representable names; non-UTF-8 GFileInfo display names cannot exist in the guest string file system (coordinator-accepted exclusion) |
 | 302 | `xfdesktop_file_utils_next_new_file_name` | done | file-utils.ts: nextNewFileName |
 | 334 | `xfdesktop_file_utils_file_icon_list_to_file_list` | done | file-utils.ts: fileIconListToFileList |
-| 351 | `xfdesktop_file_utils_file_list_from_string` | not done | unchanged: fileListFromString; nonlocal g_file_new_for_uri forms unverified |
-| 368 | `xfdesktop_file_utils_file_list_to_string` | not done | unchanged: fileListToString; nonlocal parse names unverified |
+| 351 | `xfdesktop_file_utils_file_list_from_string` | not done (out of scope) | fileListFromString done for local paths; nonlocal URI backends do not exist in the guest (coordinator-accepted exclusion) |
+| 368 | `xfdesktop_file_utils_file_list_to_string` | not done (out of scope) | fileListToString done for local parse names; nonlocal URI backends do not exist in the guest (coordinator-accepted exclusion) |
 | 393 | `xfdesktop_file_utils_file_list_to_uri_array` | done | file-utils.ts: fileListToUriArray |
 | 410 | `xfdesktop_file_utils_file_list_free` | done | JS lifetime: file lists are path or URI strings and hold no GFile |
-| 420 | `xfdesktop_file_utils_get_fallback_icon` | not done | no caller in the 37729c47 tree; needs GdkPixbuf file decode and scale in the worker |
+| 420 | `xfdesktop_file_utils_get_fallback_icon` | not done (out of scope) | no caller in the 37729c47 tree (coordinator-accepted exclusion) |
 | 463 | `xfdesktop_file_utils_set_window_cursor` | done | file-utils.ts XfdesktopFileUtils.setWindowCursor: GDK_WATCH as 'desktop-file-cursor' busy=true for the parent monitor; no parent, no cursor |
 | 479 | `xfdesktop_file_utils_unset_window_cursor` | done | file-utils.ts unsetWindowCursor: busy=false; dispatch() unsets even when the transport throws synchronously |
 | 490 | `xfdesktop_file_utils_change_working_directory` | done | file-utils.ts changeWorkingDirectory: process cwd from options.workingDirectory, chdir success = guest stat is a directory |
@@ -1110,7 +1110,7 @@ No switch may suppress the wasm program before the real gates pass.
 | 1506 | `xfdesktop_file_utils_execute` | done | execute: Execute (ssasss), primary g_markup_printf_escaped of the URI basename; NULL working dir uses the caller's fallbackDirectory, which xfdesktop.worker.ts executionFallback reads as the C does (xfce_rc Path, else XDG desktop dir) |
 | 1615 | `display_chooser_cb` | done | file-utils.ts: finishFileOperation from displayAppChooserDialog |
 | 1623 | `xfdesktop_file_utils_display_app_chooser_dialog` | done | displayAppChooserDialog: DisplayApplicationChooserDialog (sbbss), cursor; absent proxy Launch Error |
-| 1675 | `xfdesktop_file_utils_build_transfer_file_lists` | not done | unchanged: buildTransferFileLists; general nonlocal child semantics unverified |
+| 1675 | `xfdesktop_file_utils_build_transfer_file_lists` | not done (out of scope) | buildTransferFileLists done for local basenames; nonlocal child semantics need backends the guest lacks (coordinator-accepted exclusion) |
 | 1721 | `transfer_files_cb` | done | file-utils.ts: transferFiles: error callback including timeout |
 | 1744 | `xfdesktop_file_utils_transfer_files` | done | transferFiles: MoveInto/LinkInto (sassss) with target_uris[0], CopyTo (sasasss); errors (timeouts included) as Transfer Error, absent proxy Transfer Error |
 | 1812 | `create_desktop_file_data_free` | done | createDesktopFileDataFree: releases the buffer and AbortSignal |
