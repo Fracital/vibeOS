@@ -1,174 +1,597 @@
 // xfdesktop src/xfdesktop-icon-position-configs.c, 37729c47.
 // Copyright(c) 2024 Brian Tarricone.
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Restricted YAML event translation for the upstream position file schema.
-// Accepts block mappings, block sequences (including libyaml's indentless
-// sequences), plain and quoted scalars, and empty flow maps/sequences.
-// Aliases, tags, general flow collections and multiline scalars are rejected.
-import { newPositionConfig, type PositionConfig, type PositionLevel, type Geometry } from './icon-positions.ts';
+// The libyaml side of the position configs: the save_icons event sequence,
+// the configs_load event loop, scalar_* and validate_*. Both run on the
+// libyaml 0.2.5 port in libyaml/, so the bytes written and the files
+// accepted match the wasm build. Numbers parse with the wasm32 libc's
+// strtol, strtoul and strtoull (emscripten musl strtox, 32-bit long).
+import {
+	YamlEncoding, YamlErrorType, YamlEventType, YamlMappingStyle, YamlScalarStyle, YamlSequenceStyle,
+	cString, yamlDocumentEndEventInitialize, yamlDocumentStartEventInitialize, yamlMappingEndEventInitialize,
+	yamlMappingStartEventInitialize, yamlScalarEventInitialize, yamlSequenceEndEventInitialize,
+	yamlSequenceStartEventInitialize, yamlStreamEndEventInitialize, yamlStreamStartEventInitialize, type YamlEvent,
+} from './libyaml/yaml.ts';
+import { yamlEmitterDelete, yamlEmitterEmit, yamlEmitterInitialize, yamlEmitterSetOutput } from './libyaml/emitter.ts';
+import { yamlParserInitialize, yamlParserParse, yamlParserSetInputString } from './libyaml/parser.ts';
+import { PositionLevel, compareConfigsByLevel, gListSort, newInternal, type IconPosition, type PositionConfig, type PositionMonitor } from './icon-positions.ts';
 
-type Node = string | Map<string, Node> | Node[];
-interface Line { indent: number; text: string; number: number }
+// GIOErrorEnum values the configs code reports.
+export const G_IO_ERROR_FAILED = 0;
+export const G_IO_ERROR_NOT_FOUND = 1;
+export const G_IO_ERROR_INVALID_DATA = 35;
 
-function scalar(text: string): string {
-	text = text.trim();
-	if (text.startsWith('"')) {
-		// YAML double-quoted scalars include additional escapes beyond JSON.
-		const end = text.match(/^"(?:[^"\\]|\\.)*"/u)?.[0];
-		if (!end || !/^\s*(?:#.*)?$/.test(text.slice(end.length))) throw Error('Invalid quoted scalar');
-		return end.slice(1, -1).replace(/\\(?:[0abtnvfre"\\/ N_LP]|x[\da-fA-F]{2}|u[\da-fA-F]{4}|U[\da-fA-F]{8})/g, escape => {
-			const table: Record<string, string> = { '0': '\0', a: '\x07', b: '\b', t: '\t', n: '\n', v: '\v', f: '\f', r: '\r', e: '\x1b', '"': '"', '\\': '\\', '/': '/', ' ': ' ', N: '\u0085', _: '\u00a0', L: '\u2028', P: '\u2029' };
-			if (escape[1] in table) return table[escape[1]];
-			return String.fromCodePoint(parseInt(escape.slice(2), 16));
-		});
-	}
-	if (text.startsWith("'")) {
-		const end = text.match(/^'(?:[^']|'')*'/u)?.[0];
-		if (!end || !/^\s*(?:#.*)?$/.test(text.slice(end.length))) throw Error('Invalid quoted scalar');
-		return end.slice(1, -1).replace(/''/g, "'");
-	}
-	if (/^[&*!>|{\[]/.test(text)) throw Error('Unsupported YAML scalar or alias');
-	return text.replace(/\s+#.*$/, '').trimEnd();
+export interface GError {
+	code: number;
+	message: string;
 }
 
-function splitMap(text: string): [string, string] {
-	let quote = '';
-	for (let i = 0; i < text.length; i++) {
-		const ch = text[i];
-		if (quote === '"' && ch === '\\') { i++; continue; }
-		if (quote) {
-			if (ch === quote) {
-				if (quote === "'" && text[i + 1] === "'") i++;
-				else quote = '';
-			}
-		} else if (ch === '"' || ch === "'") quote = ch;
-		else if (ch === ':' && (i === text.length - 1 || /\s/.test(text[i + 1]))) {
-			return [scalar(text.slice(0, i)), text.slice(i + 1).trim()];
-		}
-	}
-	throw Error('Expected mapping key');
+const G_MININT = -2147483648;
+const G_MAXINT = 2147483647;
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+const bytes = (text: string): Uint8Array => encoder.encode(text);
+
+// C text of a byte string up to its first NUL.
+function cText(value: Uint8Array): string {
+	return decoder.decode(cString(value));
 }
 
-function parseDocument(source: string): Node {
-	const lines: Line[] = [];
-	for (const [i, original] of source.replace(/^\uFEFF/, '').split(/\r?\n/).entries()) {
-		const indent = original.match(/^ */)![0].length;
-		const text = original.slice(indent).trimEnd();
-		if (!text || text.startsWith('#') || text === '---' || text === '...') continue;
-		if (text.startsWith('\t')) throw Error('Tabs in YAML indentation');
-		lines.push({ indent, text, number: i + 1 });
+enum ParserState {
+	TOP,
+	TOPLEVEL_MAP,
+	CONFIGS,
+	CONFIGS_ARRAY,
+	CONFIG_MAP,
+	CONFIG_LEVEL,
+	CONFIG_MONITORS,
+	CONFIG_MONITORS_ARRAY,
+	CONFIG_MONITOR_MAP,
+	CONFIG_MONITOR_ID,
+	CONFIG_MONITOR_DISPLAY_NAME,
+	CONFIG_MONITOR_GEOMETRY,
+	CONFIG_MONITOR_GEOMETRY_MAP,
+	CONFIG_MONITOR_GEOMETRY_MAP_X,
+	CONFIG_MONITOR_GEOMETRY_MAP_Y,
+	CONFIG_MONITOR_GEOMETRY_MAP_WIDTH,
+	CONFIG_MONITOR_GEOMETRY_MAP_HEIGHT,
+	CONFIG_ICONS,
+	CONFIG_ICONS_MAP,
+	CONFIG_ICON,
+	CONFIG_ICON_MAP,
+	CONFIG_ICON_MAP_ROW,
+	CONFIG_ICON_MAP_COL,
+	CONFIG_ICON_MAP_LAST_SEEN,
+	DONE,
+	ERROR,
+}
+
+// xfdesktop-icon-position-configs.c state_str is compiled only under DEBUG,
+// which the wasm build does not define.
+
+// xfdesktop-icon-position-configs.c libyaml_strerror
+export function libyamlStrerror(error: YamlErrorType): string {
+	switch (error) {
+		case YamlErrorType.NO_ERROR: return 'Success';
+		case YamlErrorType.MEMORY_ERROR: throw Error('Out of memory allocating for YAML parser/emitter');
+		case YamlErrorType.READER_ERROR: return 'Cannot read or decode YAML input';
+		case YamlErrorType.SCANNER_ERROR: return 'Cannot scan YAML input';
+		case YamlErrorType.PARSER_ERROR: return 'Cannot parse YAML input stream';
+		case YamlErrorType.COMPOSER_ERROR: return 'Cannot compose YAML document';
+		case YamlErrorType.WRITER_ERROR: return 'Cannot write YAML ouptut';
+		case YamlErrorType.EMITTER_ERROR: return 'Cannot emit YAML stream';
+		default: return 'Unknown YAML error';
 	}
-	let i = 0;
-	const isSequence = (line?: Line) => !!line && /^-(?:\s|$)/.test(line.text);
-	const parseValue = (value: string, indent: number): Node => {
-		if (value === '{}') return new Map();
-		if (value === '[]') return [];
-		if (value !== '') return scalar(value);
-		const next = lines[i];
-		if (next && (next.indent > indent || (next.indent === indent && isSequence(next)))) return block(next.indent);
-		return '';
+}
+
+const HEADER = '#\n# DO NOT EDIT THIS FILE WHILE XFDESKTOP IS RUNNING\n#\n';
+
+// The YAML half of xfdesktop-icon-position-configs.c save_icons: the fputs
+// header and the emitted event sequence, as the bytes fwrite would put in
+// the .new file. The fopen, fclose and rename half is IconPositionStore.save.
+export function saveIcons(configs: readonly PositionConfig[]): { bytes: Uint8Array } | { error: GError } {
+	const emitter = yamlEmitterInitialize();
+	const chunks: Uint8Array[] = [bytes(HEADER)];
+	yamlEmitterSetOutput(emitter, chunk => {
+		chunks.push(chunk.slice());
+		return true;
+	});
+	const fail = (): { error: GError } => {
+		const error = { code: G_IO_ERROR_FAILED, message: 'Failed to emit YAML to file: ' + libyamlStrerror(emitter.error) };
+		yamlEmitterDelete(emitter);
+		return { error };
 	};
-	const addPair = (map: Map<string, Node>, text: string, indent: number) => {
-		const [key, value] = splitMap(text);
-		if (map.has(key)) throw Error('Duplicate YAML key ' + key);
-		map.set(key, parseValue(value, indent));
+	// JS strings encode to valid UTF-8, so the initializers cannot fail.
+	const emit = (event: YamlEvent | null): boolean => yamlEmitterEmit(emitter, event!);
+	const str = (value: string, style: YamlScalarStyle): YamlEvent | null => {
+		const value8 = cString(bytes(value));
+		return yamlScalarEventInitialize(null, bytes('tag:yaml.org,2002:str'), value8, value8.length, true, true, style);
 	};
-	const mapping = (indent: number, first?: string): Map<string, Node> => {
-		const map = new Map<string, Node>();
-		if (first !== undefined) addPair(map, first, indent);
-		while (i < lines.length && lines[i].indent === indent && !isSequence(lines[i])) {
-			const line = lines[i++];
-			addPair(map, line.text, indent);
-		}
-		return map;
+	const qstr = (value: string) => emit(str(value, YamlScalarStyle.DOUBLE_QUOTED));
+	const uqstr = (value: string) => emit(str(value, YamlScalarStyle.PLAIN));
+	const num = (text: string) => {
+		const value8 = bytes(text);
+		return emit(yamlScalarEventInitialize(null, bytes('tag:yaml.org,2002:int'), value8, value8.length, true, true, YamlScalarStyle.PLAIN));
 	};
-	const block = (indent: number): Node => {
-		if (!isSequence(lines[i])) return mapping(indent);
-		const sequence: Node[] = [];
-		while (i < lines.length && lines[i].indent === indent && isSequence(lines[i])) {
-			const line = lines[i++];
-			const first = line.text.slice(1).trimStart();
-			if (!first) sequence.push(parseValue('', indent));
-			else sequence.push(mapping(indent + line.text.length - first.length, first));
-		}
-		return sequence;
-	};
-	if (!lines.length) return new Map();
-	const root = block(lines[0].indent);
-	if (i !== lines.length) throw Error('Unexpected YAML at line ' + lines[i].number);
-	return root;
-}
+	const int = (value: number) => num(String(value | 0));
+	const uint = (value: number) => num(String(value >>> 0));
+	const uint64 = (value: bigint) => num(BigInt.asUintN(64, value).toString());
+	const mapStart = () => emit(yamlMappingStartEventInitialize(null, bytes('tag:yaml.org,2002:map'), true, YamlMappingStyle.BLOCK));
+	const seqStart = () => emit(yamlSequenceStartEventInitialize(null, bytes('tag:yaml.org,2002:seq'), true, YamlSequenceStyle.BLOCK));
+	const mapEnd = () => emit(yamlMappingEndEventInitialize());
+	const seqEnd = () => emit(yamlSequenceEndEventInitialize());
 
-function map(node: Node | undefined, allowed?: string[]): Map<string, Node> {
-	if (!(node instanceof Map)) throw Error('Expected YAML mapping');
-	if (allowed) for (const key of node.keys()) if (!allowed.includes(key)) throw Error('Unexpected YAML key ' + key);
-	return node;
-}
-function seq(node: Node | undefined): Node[] {
-	if (!Array.isArray(node)) throw Error('Expected YAML sequence');
-	return node;
-}
-function str(node: Node | undefined): string {
-	if (typeof node !== 'string' || node.length === 0) throw Error('Missing or empty scalar');
-	return node;
-}
-function int(node: Node | undefined, min: bigint, max: bigint): bigint {
-	const value = str(node);
-	if (!/^[+-]?\d+$/.test(value)) throw Error('Invalid integer ' + value);
-	const n = BigInt(value);
-	if (n < min || n > max) throw Error('Integer out of bounds ' + value);
-	return n;
-}
-
-export function loadIconPositions(source: string): PositionConfig[] {
-	const root = map(parseDocument(source), ['configs']);
-	const configs: PositionConfig[] = [];
-	for (const rawConfig of seq(root.get('configs'))) {
-		const config = map(rawConfig, ['level', 'monitors', 'icons']);
-		const level = Number(int(config.get('level'), 0n, 2n)) as PositionLevel;
-		const parsed = newPositionConfig(level);
-		for (const rawMonitor of seq(config.get('monitors') ?? [])) {
-			const monitor = map(rawMonitor, ['id', 'display_name', 'geometry']);
-			const id = str(monitor.get('id'));
-			const displayName = str(monitor.get('display_name'));
-			const geometry = map(monitor.get('geometry'), ['x', 'y', 'width', 'height']);
-			const bounds = {} as Geometry;
-			for (const field of ['x', 'y', 'width', 'height'] as const) {
-				bounds[field] = Number(int(geometry.get(field), -2147483647n, 2147483647n));
-			}
-			parsed.monitors.set(id, { displayName, geometry: bounds });
-		}
-		for (const [id, rawPosition] of map(config.get('icons') ?? new Map())) {
-			const position = map(rawPosition, ['row', 'col', 'last_seen']);
-			// The C file stores guint but lookup returns gint. In particular,
-			// UINT_MAX is the serialized form of an unplaced coordinate (-1).
-			const row = Number(BigInt.asIntN(32, int(position.get('row'), 0n, 4294967295n)));
-			const col = Number(BigInt.asIntN(32, int(position.get('col'), 0n, 4294967295n)));
-			if (row === 2147483647 || col === 2147483647) throw Error('Missing row or col in icon position');
-			const lastSeen = position.has('last_seen') ? int(position.get('last_seen'), 0n, 18446744073709551615n) : 0n;
-			parsed.iconPositions.set(id, { row, col, lastSeen });
-		}
-		configs.push(parsed);
-	}
-	return configs;
-}
-
-export function saveIconPositions(configs: readonly PositionConfig[]): string {
-	const lines = ['#', '# DO NOT EDIT THIS FILE WHILE XFDESKTOP IS RUNNING', '#'];
-	if (!configs.length) return lines.concat('configs: []', '').join('\n');
-	lines.push('configs:');
+	if (!emit(yamlStreamStartEventInitialize(YamlEncoding.UTF8))) return fail();
+	if (!emit(yamlDocumentStartEventInitialize(null, [], true))) return fail();
+	if (!mapStart()) return fail();
+	if (!uqstr('configs')) return fail();
+	if (!seqStart()) return fail();
 	for (const config of configs) {
-		lines.push('- level: ' + config.level);
-		lines.push(config.monitors.size ? '  monitors:' : '  monitors: []');
-		for (const [id, monitor] of config.monitors) {
-			lines.push('  - id: ' + JSON.stringify(id), '    display_name: ' + JSON.stringify(monitor.displayName), '    geometry:');
-			for (const field of ['x', 'y', 'width', 'height'] as const) lines.push('      ' + field + ': ' + monitor.geometry[field]);
+		if (!mapStart()) return fail();
+		if (!uqstr('level')) return fail();
+		if (!int(config.level)) return fail();
+		if (!uqstr('monitors')) return fail();
+		if (!seqStart()) return fail();
+		for (const [id, posMonitor] of config.monitors) {
+			if (!mapStart()) return fail();
+			if (!uqstr('id')) return fail();
+			if (!qstr(id)) return fail();
+			if (!uqstr('display_name')) return fail();
+			if (!qstr(posMonitor.displayName)) return fail();
+			if (!uqstr('geometry')) return fail();
+			if (!mapStart()) return fail();
+			if (!uqstr('x')) return fail();
+			if (!int(posMonitor.geometry.x)) return fail();
+			if (!uqstr('y')) return fail();
+			if (!int(posMonitor.geometry.y)) return fail();
+			if (!uqstr('width')) return fail();
+			if (!int(posMonitor.geometry.width)) return fail();
+			if (!uqstr('height')) return fail();
+			if (!int(posMonitor.geometry.height)) return fail();
+			if (!mapEnd()) return fail();
+			if (!mapEnd()) return fail();
 		}
-		lines.push(config.iconPositions.size ? '  icons:' : '  icons: {}');
+		if (!seqEnd()) return fail();
+		if (!uqstr('icons')) return fail();
+		if (!mapStart()) return fail();
 		for (const [id, position] of config.iconPositions) {
-			lines.push('    ' + JSON.stringify(id) + ':', '      row: ' + (position.row >>> 0), '      col: ' + (position.col >>> 0));
-			if (position.lastSeen !== 0n) lines.push('      last_seen: ' + position.lastSeen);
+			if (!qstr(id)) return fail();
+			if (!mapStart()) return fail();
+			if (!uqstr('row')) return fail();
+			if (!uint(position.row)) return fail();
+			if (!uqstr('col')) return fail();
+			if (!uint(position.col)) return fail();
+			if (position.lastSeen !== 0n) {
+				if (!uqstr('last_seen')) return fail();
+				if (!uint64(position.lastSeen)) return fail();
+			}
+			if (!mapEnd()) return fail();
+		}
+		if (!mapEnd()) return fail();
+		if (!mapEnd()) return fail();
+	}
+	if (!seqEnd()) return fail();
+	if (!mapEnd()) return fail();
+	if (!emit(yamlDocumentEndEventInitialize(true))) return fail();
+	if (!emit(yamlStreamEndEventInitialize())) return fail();
+	yamlEmitterDelete(emitter);
+	const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+	const out = new Uint8Array(total);
+	let offset = 0;
+	for (const chunk of chunks) {
+		out.set(chunk, offset);
+		offset += chunk.length;
+	}
+	return { bytes: out };
+}
+
+// xfdesktop-icon-position-configs.c scalar_equal: strncmp over the event
+// length, so a prefix of the key (or an empty scalar) also matches.
+export function scalarEqual(event: YamlEvent, value: string): boolean {
+	const literal = bytes(value);
+	const scalar = event.value;
+	for (let i = 0; i < scalar.length; i++) {
+		const a = scalar[i];
+		const b = literal[i] ?? 0;
+		if (a !== b) return false;
+		if (a === 0) return true;
+	}
+	return true;
+}
+
+// xfdesktop-icon-position-configs.c scalar_to_str: g_strndup stops at NUL.
+// libyaml never hands out a NULL value, so this never returns null.
+export function scalarToStr(event: YamlEvent): string | null {
+	return cText(event.value);
+}
+
+// emscripten musl stdlib/strtol.c strtox for base 10 on wasm32. Returns the
+// unsigned long long result, whether errno became ERANGE, and the endptr
+// offset into the C string.
+function strtox(s: Uint8Array, lim: bigint): { value: bigint; erange: boolean; end: number } {
+	const ULLONG_MAX = 0xFFFFFFFFFFFFFFFFn;
+	let i = 0;
+	let neg = 0n;
+	let erange = false;
+	const isspace = (ch: number) => ch === 0x20 || (ch >= 0x09 && ch <= 0x0D);
+	while (i < s.length && s[i] && isspace(s[i])) i++;
+	if (s[i] === 0x2B || s[i] === 0x2D) {
+		neg = s[i] === 0x2D ? ULLONG_MAX : 0n;
+		i++;
+	}
+	let foundDigit = false;
+	let overflow = false;
+	let y = 0n;
+	for (; i < s.length; i++) {
+		const ch = s[i];
+		let val: number;
+		if (ch >= 0x30 && ch <= 0x39) val = ch - 0x30;
+		else if (ch >= 0x61 && ch <= 0x7A) val = 10 + ch - 0x61;
+		else if (ch >= 0x41 && ch <= 0x5A) val = 10 + ch - 0x41;
+		else break;
+		if (val >= 10) break;
+		if (y > ULLONG_MAX / 10n || 10n * y > ULLONG_MAX - BigInt(val)) {
+			overflow = true;
+			continue;
+		}
+		foundDigit = true;
+		y = y * 10n + BigInt(val);
+	}
+	const end = foundDigit ? i : 0;
+	if (overflow) {
+		erange = true;
+		y = lim;
+		if (lim & 1n) neg = 0n;
+	}
+	if (y >= lim) {
+		if (!(lim & 1n) && !neg) return { value: lim - 1n, erange: true, end };
+		if (y > lim) return { value: lim, erange: true, end };
+	}
+	return { value: BigInt.asUintN(64, (y ^ neg) - neg), erange, end };
+}
+
+// strtol on the wasm32 libc: the gint result and whether errno is ERANGE.
+export function wasmStrtol(s: Uint8Array): { value: number; erange: boolean; end: number } {
+	const { value, erange, end } = strtox(cString(s), 0x80000000n);
+	return { value: Number(BigInt.asIntN(32, value)), erange, end };
+}
+
+function scalarStyleIsNumeric(event: YamlEvent): boolean {
+	return event.style === YamlScalarStyle.PLAIN || event.style === YamlScalarStyle.LITERAL;
+}
+
+// Shared body of scalar_to_int, scalar_to_uint and scalar_to_uint64.
+function scalarToNumber(event: YamlEvent, key: string, lim: bigint): { value: bigint } | { error: string } {
+	if (!scalarStyleIsNumeric(event)) return { error: 'Bad scalar style ' + event.style + ' for ' + key };
+	const str = cString(event.value);
+	const { value, erange, end } = strtox(str, lim);
+	// endptr points into the strndup copy, which ends at its NUL.
+	if (erange || end !== str.length) return { error: 'Invalid value for ' + key + ': \'' + decoder.decode(str) + '\'' };
+	return { value };
+}
+
+// xfdesktop-icon-position-configs.c scalar_to_int: strtol into a gint, so
+// the 32-bit long result is the stored value. *value is written even when
+// the conversion fails, as in C.
+export function scalarToInt(event: YamlEvent, key: string, store: (value: number) => void): string | null {
+	if (!scalarStyleIsNumeric(event)) return 'Bad scalar style ' + event.style + ' for ' + key;
+	const str = cString(event.value);
+	const { value, erange, end } = strtox(str, 0x80000000n);
+	store(Number(BigInt.asIntN(32, value)));
+	if (erange || end !== str.length) return 'Invalid value for ' + key + ': \'' + decoder.decode(str) + '\'';
+	return null;
+}
+
+// xfdesktop-icon-position-configs.c scalar_to_uint
+export function scalarToUint(event: YamlEvent, key: string, store: (value: number) => void): string | null {
+	if (!scalarStyleIsNumeric(event)) return 'Bad scalar style ' + event.style + ' for ' + key;
+	const str = cString(event.value);
+	const { value, erange, end } = strtox(str, 0xFFFFFFFFn);
+	store(Number(BigInt.asUintN(32, value)));
+	if (erange || end !== str.length) return 'Invalid value for ' + key + ': \'' + decoder.decode(str) + '\'';
+	return null;
+}
+
+// xfdesktop-icon-position-configs.c scalar_to_uint64
+export function scalarToUint64(event: YamlEvent, key: string, store: (value: bigint) => void): string | null {
+	const result = scalarToNumber(event, key, 0xFFFFFFFFFFFFFFFFn);
+	if ('error' in result) {
+		if (scalarStyleIsNumeric(event)) store(strtox(cString(event.value), 0xFFFFFFFFFFFFFFFFn).value);
+		return result.error;
+	}
+	store(result.value);
+	return null;
+}
+
+// xfdesktop-icon-position-configs.c validate_position_config
+export function validatePositionConfig(config: PositionConfig): string | null {
+	if (config.level === PositionLevel.Invalid) return 'Missing config->level';
+	return null;
+}
+
+// xfdesktop-icon-position-configs.c validate_monitor_config
+export function validateMonitorConfig(posMonitor: { displayName: string | null; geometry: PositionMonitor['geometry'] }): string | null {
+	if (posMonitor.displayName === null || posMonitor.displayName === '') return 'Missing or empty config->monitors[]->display_name';
+	if (posMonitor.geometry.x === G_MININT) return 'Missing config->monitors[]->geometry->x';
+	if (posMonitor.geometry.y === G_MININT) return 'Missing config->monitors[]->geometry->y';
+	if (posMonitor.geometry.width === G_MININT) return 'Missing config->monitors[]->geometry->width';
+	if (posMonitor.geometry.height === G_MININT) return 'Missing config->monitors[]->geometry->height';
+	return null;
+}
+
+// xfdesktop-icon-position-configs.c validate_position: row and col are
+// guint compared with G_MAXINT.
+export function validatePosition(position: IconPosition): string | null {
+	if (position.row === G_MAXINT) return 'Missing row in icon position';
+	if (position.col === G_MAXINT) return 'Missing col in icon position';
+	return null;
+}
+
+export interface LoadResult {
+	// The gboolean configs_load returns.
+	ok: boolean;
+	// The GError it sets; a libyaml failure sets it and still returns TRUE.
+	error: GError | null;
+	// configs->configs after the call: g_list_prepend order, then the
+	// stable g_list_sort by level on success, empty after a parse error.
+	configs: PositionConfig[];
+	// The same configs before the sort, in file order.
+	fileOrder: PositionConfig[];
+}
+
+// The event loop of xfdesktop-icon-position-configs.c
+// xfdesktop_icon_position_configs_load, from yaml_parser_set_input_file to
+// the final sort. path is g_file_peek_path(configs->file) for messages.
+export function loadConfigsFromBytes(source: Uint8Array, path: string): LoadResult {
+	const parser = yamlParserInitialize();
+	yamlParserSetInputString(parser, source);
+	// parseError assigns these from a closure, which TS narrowing misses.
+	let error = null as GError | null;
+	let configs: PositionConfig[] = [];
+	let state = ParserState.TOP as ParserState;
+	let curConfig: PositionConfig | null = null;
+	let curPosition: IconPosition | null = null;
+	let curMonitorId: string | null = null;
+	let curPosMonitor: { displayName: string | null; geometry: PositionMonitor['geometry'] } | null = null;
+
+	const parseError = (event: YamlEvent, message: string): void => {
+		error = { code: G_IO_ERROR_INVALID_DATA, message: path + ':' + event.startMark.line + ':' + event.startMark.column + ': ' + message };
+		state = ParserState.ERROR;
+	};
+
+	while (state !== ParserState.DONE && state !== ParserState.ERROR) {
+		const event = yamlParserParse(parser);
+		if (!event) {
+			error = { code: G_IO_ERROR_FAILED, message: libyamlStrerror(parser.error) };
+			break;
+		}
+		switch (event.type) {
+			case YamlEventType.NO_EVENT:
+			case YamlEventType.STREAM_START:
+			case YamlEventType.DOCUMENT_START:
+			case YamlEventType.DOCUMENT_END:
+				break;
+			case YamlEventType.ALIAS:
+				parseError(event, 'YAML aliases not supported');
+				break;
+			case YamlEventType.SCALAR:
+				switch (state) {
+					case ParserState.TOPLEVEL_MAP:
+						if (scalarEqual(event, 'configs')) state = ParserState.CONFIGS;
+						else parseError(event, 'Unexpected toplevel map key ' + scalarToStr(event));
+						break;
+					case ParserState.CONFIG_MAP:
+						if (scalarEqual(event, 'level')) state = ParserState.CONFIG_LEVEL;
+						else if (scalarEqual(event, 'monitors')) state = ParserState.CONFIG_MONITORS;
+						else if (scalarEqual(event, 'icons')) state = ParserState.CONFIG_ICONS;
+						else parseError(event, 'Unexpected scalar in config \'' + scalarToStr(event) + '\'');
+						break;
+					case ParserState.CONFIG_LEVEL: {
+						const config = curConfig!;
+						const errMsg = scalarToInt(event, 'level', value => { config.level = value; });
+						if (errMsg !== null) parseError(event, errMsg);
+						else state = ParserState.CONFIG_MAP;
+						break;
+					}
+					case ParserState.CONFIG_MONITOR_MAP:
+						if (scalarEqual(event, 'id')) state = ParserState.CONFIG_MONITOR_ID;
+						else if (scalarEqual(event, 'display_name')) state = ParserState.CONFIG_MONITOR_DISPLAY_NAME;
+						else if (scalarEqual(event, 'geometry')) state = ParserState.CONFIG_MONITOR_GEOMETRY;
+						else parseError(event, 'Unexpected scalar in monitors \'' + scalarToStr(event) + '\'');
+						break;
+					case ParserState.CONFIG_MONITOR_ID:
+						curMonitorId = scalarToStr(event);
+						if (curMonitorId === null) parseError(event, 'Empty monitor ID');
+						else state = ParserState.CONFIG_MONITOR_MAP;
+						break;
+					case ParserState.CONFIG_MONITOR_DISPLAY_NAME:
+						curPosMonitor!.displayName = scalarToStr(event);
+						if (curPosMonitor!.displayName === null) parseError(event, 'Empty monitor display name');
+						else state = ParserState.CONFIG_MONITOR_MAP;
+						break;
+					case ParserState.CONFIG_MONITOR_GEOMETRY_MAP:
+						if (scalarEqual(event, 'x')) state = ParserState.CONFIG_MONITOR_GEOMETRY_MAP_X;
+						else if (scalarEqual(event, 'y')) state = ParserState.CONFIG_MONITOR_GEOMETRY_MAP_Y;
+						else if (scalarEqual(event, 'width')) state = ParserState.CONFIG_MONITOR_GEOMETRY_MAP_WIDTH;
+						else if (scalarEqual(event, 'height')) state = ParserState.CONFIG_MONITOR_GEOMETRY_MAP_HEIGHT;
+						else parseError(event, 'Unexpected scalar in monitors[]->geometry \'' + scalarToStr(event) + '\'');
+						break;
+					case ParserState.CONFIG_MONITOR_GEOMETRY_MAP_X:
+					case ParserState.CONFIG_MONITOR_GEOMETRY_MAP_Y:
+					case ParserState.CONFIG_MONITOR_GEOMETRY_MAP_WIDTH:
+					case ParserState.CONFIG_MONITOR_GEOMETRY_MAP_HEIGHT: {
+						const field = state === ParserState.CONFIG_MONITOR_GEOMETRY_MAP_X ? 'x'
+							: state === ParserState.CONFIG_MONITOR_GEOMETRY_MAP_Y ? 'y'
+							: state === ParserState.CONFIG_MONITOR_GEOMETRY_MAP_WIDTH ? 'width' : 'height';
+						const geometry = curPosMonitor!.geometry;
+						const errMsg = scalarToInt(event, 'geometry->' + field, value => { geometry[field] = value; });
+						if (errMsg !== null) parseError(event, errMsg);
+						else state = ParserState.CONFIG_MONITOR_GEOMETRY_MAP;
+						break;
+					}
+					case ParserState.CONFIG_ICONS_MAP:
+						if (curPosition !== null) {
+							parseError(event, 'Got new icon position when old position not closed');
+						} else {
+							const id = scalarToStr(event);
+							if (id === null) {
+								parseError(event, 'Empty icon ID');
+							} else {
+								curPosition = { row: G_MAXINT, col: G_MAXINT, lastSeen: 0n };
+								curConfig!.iconPositions.set(id, curPosition);
+								state = ParserState.CONFIG_ICON;
+							}
+						}
+						break;
+					case ParserState.CONFIG_ICON_MAP:
+						if (scalarEqual(event, 'row')) state = ParserState.CONFIG_ICON_MAP_ROW;
+						else if (scalarEqual(event, 'col')) state = ParserState.CONFIG_ICON_MAP_COL;
+						else if (scalarEqual(event, 'last_seen')) state = ParserState.CONFIG_ICON_MAP_LAST_SEEN;
+						else parseError(event, 'Unexpected scalar in icon \'' + scalarToStr(event) + '\'');
+						break;
+					case ParserState.CONFIG_ICON_MAP_ROW: {
+						const position = curPosition!;
+						const errMsg = scalarToUint(event, 'icon->row', value => { position.row = value; });
+						if (errMsg !== null) parseError(event, errMsg);
+						else state = ParserState.CONFIG_ICON_MAP;
+						break;
+					}
+					case ParserState.CONFIG_ICON_MAP_COL: {
+						const position = curPosition!;
+						const errMsg = scalarToUint(event, 'icon->col', value => { position.col = value; });
+						if (errMsg !== null) parseError(event, errMsg);
+						else state = ParserState.CONFIG_ICON_MAP;
+						break;
+					}
+					case ParserState.CONFIG_ICON_MAP_LAST_SEEN: {
+						const position = curPosition!;
+						const errMsg = scalarToUint64(event, 'icon->last_seen', value => { position.lastSeen = value; });
+						if (errMsg !== null) parseError(event, errMsg);
+						else state = ParserState.CONFIG_ICON_MAP;
+						break;
+					}
+					default:
+						parseError(event, 'Unexpected scalar \'' + scalarToStr(event) + '\'');
+						break;
+				}
+				break;
+			case YamlEventType.SEQUENCE_START:
+				switch (state) {
+					case ParserState.CONFIGS: state = ParserState.CONFIGS_ARRAY; break;
+					case ParserState.CONFIG_MONITORS: state = ParserState.CONFIG_MONITORS_ARRAY; break;
+					default: parseError(event, 'Unexpected sequence'); break;
+				}
+				break;
+			case YamlEventType.SEQUENCE_END:
+				switch (state) {
+					case ParserState.CONFIG_MONITORS_ARRAY: state = ParserState.CONFIG_MAP; break;
+					case ParserState.CONFIGS_ARRAY: state = ParserState.TOPLEVEL_MAP; break;
+					default: parseError(event, 'Unexpected sequence end'); break;
+				}
+				break;
+			case YamlEventType.MAPPING_START:
+				switch (state) {
+					case ParserState.TOP:
+						state = ParserState.TOPLEVEL_MAP;
+						break;
+					case ParserState.CONFIGS_ARRAY:
+						if (curConfig !== null) {
+							parseError(event, 'Got new config when old config not closed');
+						} else {
+							state = ParserState.CONFIG_MAP;
+							curConfig = newInternal(PositionLevel.Invalid);
+							configs.unshift(curConfig);
+						}
+						break;
+					case ParserState.CONFIG_MONITORS_ARRAY:
+						if (curPosMonitor !== null) {
+							parseError(event, 'Got new position monitor when old one not closed');
+						} else {
+							curPosMonitor = { displayName: null, geometry: { x: G_MININT, y: G_MININT, width: G_MININT, height: G_MININT } };
+							state = ParserState.CONFIG_MONITOR_MAP;
+						}
+						break;
+					case ParserState.CONFIG_MONITOR_GEOMETRY: state = ParserState.CONFIG_MONITOR_GEOMETRY_MAP; break;
+					case ParserState.CONFIG_ICON: state = ParserState.CONFIG_ICON_MAP; break;
+					case ParserState.CONFIG_ICONS: state = ParserState.CONFIG_ICONS_MAP; break;
+					default: parseError(event, 'Unexpected map'); break;
+				}
+				break;
+			case YamlEventType.MAPPING_END:
+				switch (state) {
+					case ParserState.CONFIG_MONITOR_GEOMETRY_MAP:
+						state = ParserState.CONFIG_MONITOR_MAP;
+						break;
+					case ParserState.CONFIG_ICON_MAP: {
+						const errMsg = validatePosition(curPosition!);
+						if (errMsg !== null) {
+							parseError(event, errMsg);
+						} else {
+							state = ParserState.CONFIG_ICONS_MAP;
+							curPosition = null;
+						}
+						break;
+					}
+					case ParserState.CONFIG_MONITOR_MAP:
+						if (curMonitorId === null) {
+							parseError(event, 'Monitor is missing ID');
+						} else {
+							const errMsg = validateMonitorConfig(curPosMonitor!);
+							if (errMsg !== null) {
+								parseError(event, errMsg);
+							} else {
+								curConfig!.monitors.set(curMonitorId, { displayName: curPosMonitor!.displayName!, geometry: curPosMonitor!.geometry });
+								curMonitorId = null;
+								curPosMonitor = null;
+								state = ParserState.CONFIG_MONITORS_ARRAY;
+							}
+						}
+						break;
+					case ParserState.CONFIG_ICONS_MAP:
+						state = ParserState.CONFIG_MAP;
+						break;
+					case ParserState.CONFIG_MAP: {
+						const errMsg = validatePositionConfig(curConfig!);
+						if (errMsg !== null) {
+							parseError(event, errMsg);
+						} else {
+							state = ParserState.CONFIGS_ARRAY;
+							curConfig = null;
+						}
+						break;
+					}
+					case ParserState.TOPLEVEL_MAP: state = ParserState.TOP; break;
+					case ParserState.CONFIG_ICONS: state = ParserState.CONFIG_MAP; break;
+					default: parseError(event, 'Unexpected end of map'); break;
+				}
+				break;
+			case YamlEventType.STREAM_END:
+				if (state === ParserState.TOP) state = ParserState.DONE;
+				else parseError(event, 'Unexpected end of stream');
+				break;
 		}
 	}
-	return lines.concat('').join('\n');
+
+	if (state === ParserState.ERROR) {
+		return { ok: false, error, configs: [], fileOrder: [] };
+	}
+	const fileOrder = [...configs].reverse();
+	configs = gListSort(configs, compareConfigsByLevel);
+	return { ok: true, error, configs, fileOrder };
+}
+
+// Compatibility for models.test.mjs and older callers: configs in file
+// order, throwing where configs_load returns FALSE.
+export function loadIconPositions(source: string): PositionConfig[] {
+	const result = loadConfigsFromBytes(bytes(source), 'icons.screen0.yaml');
+	if (!result.ok) throw Error(result.error?.message ?? 'Invalid icon positions');
+	return result.fileOrder;
+}
+
+// Compatibility: the save_icons bytes as text.
+export function saveIconPositions(configs: readonly PositionConfig[]): string {
+	const result = saveIcons(configs);
+	if ('error' in result) throw Error(result.error.message);
+	return decoder.decode(result.bytes);
 }

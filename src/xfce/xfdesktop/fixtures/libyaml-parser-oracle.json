@@ -1,0 +1,158 @@
+[
+	{
+		"input": "",
+		"expected": "1 0:0:0 0:0:0 1\n2 0:0:0 0:0:0\n"
+	},
+	{
+		"input": "YTogYgo=",
+		"expected": "1 0:0:0 0:0:0 1\n3 0:0:0 0:0:0 i1\n9 0:0:0 0:0:0 NULL NULL 1 1\n6 0:0:0 1:0:1 NULL NULL 61 1 0 1\n6 3:0:3 4:0:4 NULL NULL 62 1 0 1\n10 5:1:0 5:1:0\n4 5:1:0 5:1:0 i1\n2 5:1:0 5:1:0\n"
+	},
+	{
+		"input": "LSBhCi0gYgo=",
+		"expected": "1 0:0:0 0:0:0 1\n3 0:0:0 0:0:0 i1\n7 0:0:0 0:0:0 NULL NULL 1 1\n6 2:0:2 3:0:3 NULL NULL 61 1 0 1\n6 6:1:2 7:1:3 NULL NULL 62 1 0 1\n8 8:2:0 8:2:0\n4 8:2:0 8:2:0 i1\n2 8:2:0 8:2:0\n"
+	},
+	{
+		"input": "W2EsIHtiOiBjfV0K",
+		"expected": "1 0:0:0 0:0:0 1\n3 0:0:0 0:0:0 i1\n7 0:0:0 1:0:1 NULL NULL 1 2\n6 1:0:1 2:0:2 NULL NULL 61 1 0 1\n9 4:0:4 5:0:5 NULL NULL 1 2\n6 5:0:5 6:0:6 NULL NULL 62 1 0 1\n6 8:0:8 9:0:9 NULL NULL 63 1 0 1\n10 9:0:9 10:0:10\n8 10:0:10 11:0:11\n4 12:1:0 12:1:0 i1\n2 12:1:0 12:1:0\n"
+	},
+	{
+		"input": "JnggYQo=",
+		"expected": "1 0:0:0 0:0:0 1\n3 0:0:0 0:0:0 i1\n6 0:0:0 4:0:4 78 NULL 61 1 0 1\n4 5:1:0 5:1:0 i1\n2 5:1:0 5:1:0\n"
+	},
+	{
+		"input": "KngK",
+		"expected": "1 0:0:0 0:0:0 1\n3 0:0:0 0:0:0 i1\n5 0:0:0 2:0:2 78\n4 3:1:0 3:1:0 i1\n2 3:1:0 3:1:0\n"
+	},
+	{
+		"input": "ISFzdHIgYQo=",
+		"expected": "1 0:0:0 0:0:0 1\n3 0:0:0 0:0:0 i1\n6 0:0:0 7:0:7 NULL 7461673a79616d6c2e6f72672c323030323a737472 61 0 0 1\n4 8:1:0 8:1:0 i1\n2 8:1:0 8:1:0\n"
+	},
+	{
+		"input": "ITx0YWc6eD4gYQo=",
+		"expected": "1 0:0:0 0:0:0 1\n3 0:0:0 0:0:0 i1\n6 0:0:0 10:0:10 NULL 7461673a78 61 0 0 1\n4 11:1:0 11:1:0 i1\n2 11:1:0 11:1:0\n"
+	},
+	{
+		"input": "ISBhCg==",
+		"expected": "1 0:0:0 0:0:0 1\n3 0:0:0 0:0:0 i1\n6 0:0:0 3:0:3 NULL 21 61 1 0 1\n4 4:1:0 4:1:0 i1\n2 4:1:0 4:1:0\n"
+	},
+	{
+		"input": "JVRBRyAhZSEgdGFnOmUsMjAwMDoKLS0tCiFlIXggYQo=",
+		"expected": "1 0:0:0 0:0:0 1\n3 0:0:0 24:1:3 216521 7461673a652c323030303a i0\n6 25:2:0 31:2:6 NULL 7461673a652c323030303a78 61 0 0 1\n4 32:3:0 32:3:0 i1\n2 32:3:0 32:3:0\n"
+	},
+	{
+		"input": "IWUheCBhCg==",
+		"expected": "1 0:0:0 0:0:0 1\n3 0:0:0 0:0:0 i1\nERROR 4 found undefined tag handle 0 0 0:0:0 while parsing a node 0:0:0\n"
+	},
+	{
+		"input": "JVlBTUwgMS4xCi0tLSBhCi4uLgo=",
+		"expected": "1 0:0:0 0:0:0 1\n3 0:0:0 13:1:3 v1.1 i0\n6 14:1:4 15:1:5 NULL NULL 61 1 0 1\n4 16:2:0 19:2:3 i0\n2 20:3:0 20:3:0\n"
+	},
+	{
+		"input": "JVlBTUwgMS4zCi0tLQo=",
+		"expected": "1 0:0:0 0:0:0 1\nERROR 4 found incompatible YAML document 0 0 0:0:0 NULL 0:0:0\n"
+	},
+	{
+		"input": "LS0tIHwrMgogICBhCgo=",
+		"expected": "1 0:0:0 0:0:0 1\n3 0:0:0 3:0:3 i0\n6 4:0:4 14:3:0 NULL NULL 20610a0a 0 1 4\n4 14:3:0 14:3:0 i1\n2 14:3:0 14:3:0\n"
+	},
+	{
+		"input": "Pi0KICBmb2xkCgogIGVkCg==",
+		"expected": "1 0:0:0 0:0:0 1\n3 0:0:0 0:0:0 i1\n6 0:0:0 16:4:0 NULL NULL 666f6c640a6564 0 1 5\n4 16:4:0 16:4:0 i1\n2 16:4:0 16:4:0\n"
+	},
+	{
+		"input": "ImFceDQxXHUwMGU5XFUwMDAxRjYwMFxOXF9cTFxQXDAiCg==",
+		"expected": "1 0:0:0 0:0:0 1\n3 0:0:0 0:0:0 i1\n6 0:0:0 33:0:33 NULL NULL 6141c3a9f09f9880c285c2a0e280a8e280a900 0 1 3\n4 34:1:0 34:1:0 i1\n2 34:1:0 34:1:0\n"
+	},
+	{
+		"input": "J2l0JydzCiAgeCcK",
+		"expected": "1 0:0:0 0:0:0 1\n3 0:0:0 0:0:0 i1\n6 0:0:0 11:1:4 NULL NULL 697427732078 0 1 2\n4 12:2:0 12:2:0 i1\n2 12:2:0 12:2:0\n"
+	},
+	{
+		"input": "YTogYjogYwo=",
+		"expected": "1 0:0:0 0:0:0 1\n3 0:0:0 0:0:0 i1\n9 0:0:0 0:0:0 NULL NULL 1 1\n6 0:0:0 1:0:1 NULL NULL 61 1 0 1\n6 3:0:3 4:0:4 NULL NULL 62 1 0 1\nERROR 3 mapping values are not allowed in this context 0 0 4:0:4 NULL 4:0:4\n"
+	},
+	{
+		"input": "YQliOiBjCg==",
+		"expected": "1 0:0:0 0:0:0 1\n3 0:0:0 0:0:0 i1\n9 0:0:0 0:0:0 NULL NULL 1 1\n6 0:0:0 3:0:3 NULL NULL 610962 1 0 1\n6 5:0:5 6:0:6 NULL NULL 63 1 0 1\n10 7:1:0 7:1:0\n4 7:1:0 7:1:0 i1\n2 7:1:0 7:1:0\n"
+	},
+	{
+		"input": "CWE6IGIK",
+		"expected": "1 0:0:0 0:0:0 1\nERROR 3 found character that cannot start any token 0 0 0:0:0 while scanning for the next token 0:0:0\n"
+	},
+	{
+		"input": "W2EK",
+		"expected": "1 0:0:0 0:0:0 1\n3 0:0:0 0:0:0 i1\n7 0:0:0 1:0:1 NULL NULL 1 2\n6 1:0:1 2:0:2 NULL NULL 61 1 0 1\nERROR 4 did not find expected ',' or ']' 0 0 3:1:0 while parsing a flow sequence 0:0:0\n"
+	},
+	{
+		"input": "IngK",
+		"expected": "1 0:0:0 0:0:0 1\nERROR 3 found unexpected end of stream 0 0 3:1:0 while scanning a quoted scalar 0:0:0\n"
+	},
+	{
+		"input": "ez8gOiBiLCBjfQo=",
+		"expected": "1 0:0:0 0:0:0 1\n3 0:0:0 0:0:0 i1\n9 0:0:0 1:0:1 NULL NULL 1 2\n6 3:0:3 3:0:3 NULL NULL - 1 0 1\n6 5:0:5 6:0:6 NULL NULL 62 1 0 1\n6 8:0:8 9:0:9 NULL NULL 63 1 0 1\n6 9:0:9 9:0:9 NULL NULL - 1 0 1\n10 9:0:9 10:0:10\n4 11:1:0 11:1:0 i1\n2 11:1:0 11:1:0\n"
+	},
+	{
+		"input": "IlxxIgo=",
+		"expected": "1 0:0:0 0:0:0 1\nERROR 3 found unknown escape character 0 0 1:0:1 while parsing a quoted scalar 0:0:0\n"
+	},
+	{
+		"input": "Ilx1ZDgwMCIK",
+		"expected": "1 0:0:0 0:0:0 1\nERROR 3 found invalid Unicode character escape code 0 0 3:0:3 while parsing a quoted scalar 0:0:0\n"
+	},
+	{
+		"input": "ISVjMyVhOSBhCg==",
+		"expected": "1 0:0:0 0:0:0 1\n3 0:0:0 0:0:0 i1\n6 0:0:0 9:0:9 NULL 21c3a9 61 0 0 1\n4 10:1:0 10:1:0 i1\n2 10:1:0 10:1:0\n"
+	},
+	{
+		"input": "ISVjMyBhCg==",
+		"expected": "1 0:0:0 0:0:0 1\nERROR 3 did not find URI escaped octet 0 0 4:0:4 while parsing a tag 0:0:0\n"
+	},
+	{
+		"input": "JVRBRyAhICEKJVRBRyAhICEKLS0tCg==",
+		"expected": "1 0:0:0 0:0:0 1\nERROR 4 found duplicate %TAG directive 0 0 9:1:0 NULL 0:0:0\n"
+	},
+	{
+		"input": "cGxhaW4KICBtdWx0aQoKICBsaW5lCg==",
+		"expected": "1 0:0:0 0:0:0 1\n3 0:0:0 0:0:0 i1\n6 0:0:0 21:3:6 NULL NULL 706c61696e206d756c74690a6c696e65 1 0 1\n4 22:4:0 22:4:0 i1\n2 22:4:0 22:4:0\n"
+	},
+	{
+		"input": "77u/YTogYg0K",
+		"expected": "1 0:0:0 0:0:0 1\n3 0:0:0 0:0:0 i1\n9 0:0:0 0:0:0 NULL NULL 1 1\n6 0:0:0 1:0:1 NULL NULL 61 1 0 1\n6 3:0:3 4:0:4 NULL NULL 62 1 0 1\n10 6:1:0 6:1:0\n4 6:1:0 6:1:0 i1\n2 6:1:0 6:1:0\n"
+	},
+	{
+		"input": "YTogYuKAqGM6IGQK",
+		"expected": "1 0:0:0 0:0:0 1\n3 0:0:0 0:0:0 i1\n9 0:0:0 0:0:0 NULL NULL 1 1\n6 0:0:0 1:0:1 NULL NULL 61 1 0 1\n6 3:0:3 4:0:4 NULL NULL 62 1 0 1\n6 5:1:0 6:1:1 NULL NULL 63 1 0 1\n6 8:1:3 9:1:4 NULL NULL 64 1 0 1\n10 10:2:0 10:2:0\n4 10:2:0 10:2:0 i1\n2 10:2:0 10:2:0\n"
+	},
+	{
+		"input": "eMKFeTogego=",
+		"expected": "1 0:0:0 0:0:0 1\n3 0:0:0 0:0:0 i1\n6 0:0:0 3:1:1 NULL NULL 782079 1 0 1\nERROR 3 mapping values are not allowed in this context 0 0 3:1:1 NULL 3:1:1\n"
+	},
+	{
+		"input": "a2V5OiB2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dgo=",
+		"expected": "1 0:0:0 0:0:0 1\n3 0:0:0 0:0:0 i1\n9 0:0:0 0:0:0 NULL NULL 1 1\n6 0:0:0 3:0:3 NULL NULL 6b6579 1 0 1\n6 5:0:5 1105:0:1105 NULL NULL 7676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676 1 0 1\n10 1106:1:0 1106:1:0\n4 1106:1:0 1106:1:0 i1\n2 1106:1:0 1106:1:0\n"
+	},
+	{
+		"input": "a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2trazogdgo=",
+		"expected": "1 0:0:0 0:0:0 1\n3 0:0:0 0:0:0 i1\n6 0:0:0 1030:0:1030 NULL NULL 6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b 1 0 1\nERROR 3 mapping values are not allowed in this context 0 0 1030:0:1030 NULL 1030:0:1030\n"
+	},
+	{
+		"name": "utf16le",
+		"input": "//5hADoAIABbAGIALAAgACIA6QAiAF0ACgA=",
+		"expected": "1 0:0:0 0:0:0 2\n3 0:0:0 0:0:0 i1\n9 0:0:0 0:0:0 NULL NULL 1 1\n6 0:0:0 1:0:1 NULL NULL 61 1 0 1\n7 3:0:3 4:0:4 NULL NULL 1 2\n6 4:0:4 5:0:5 NULL NULL 62 1 0 1\n6 7:0:7 10:0:10 NULL NULL c3a9 0 1 3\n8 10:0:10 11:0:11\n10 12:1:0 12:1:0\n4 12:1:0 12:1:0 i1\n2 12:1:0 12:1:0\n"
+	},
+	{
+		"name": "utf16 lone high",
+		"input": "//5hAADYYgA=",
+		"expected": "ERROR 2 expected low surrogate area 6 98 0:0:0 NULL 0:0:0\n"
+	},
+	{
+		"name": "invalid utf8",
+		"input": "YTogwygK",
+		"expected": "ERROR 2 invalid trailing UTF-8 octet 4 40 0:0:0 NULL 0:0:0\n"
+	},
+	{
+		"name": "control char",
+		"input": "YTogAQo=",
+		"expected": "ERROR 2 control characters are not allowed 3 1 0:0:0 NULL 0:0:0\n"
+	}
+]
