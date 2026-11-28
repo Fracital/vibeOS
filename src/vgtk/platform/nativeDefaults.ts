@@ -2,7 +2,7 @@
 // (.handoff/js-ports-default-on.md). Kept free of imports so the default
 // desktop path can read it without loading the native port runtime.
 // native-<id>=0 turns one port off, native-all=0 turns every port off.
-export const defaultNativePorts: readonly string[] = ['about', 'xfconf-query'];
+export const defaultNativePorts: readonly string[] = ['about', 'xfconf-query', 'session'];
 
 // CLI programs a JS port provides that the session build does not package
 // as wasm (the xfce4-screenshooter reference is dialog only: Broadway has no
@@ -33,8 +33,10 @@ export function defaultNativePortSelected(params: URLSearchParams): boolean {
 
 // Default-on ports that need the kernel-backed page features (native window
 // identity, the terminal transport, the system bus): a default port without
-// them leaves the default desktop's kernel path as it was.
-export const kernelFeatureDefaultPorts: readonly string[] = [];
+// them leaves the default desktop's kernel path as it was. about and
+// xfconf-query run as kernel processes and shipped with these features on
+// (e16f3585); the session port does not need them.
+export const kernelFeatureDefaultPorts: readonly string[] = ['about', 'xfconf-query'];
 
 export function kernelFeatureDefaultSelected(params: URLSearchParams): boolean {
 	return kernelFeatureDefaultPorts.some(id => nativePortSelected(params, id));

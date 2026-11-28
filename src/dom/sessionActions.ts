@@ -208,10 +208,13 @@ export const createSessionController = (options: SessionOptions): SessionControl
 		layer.append(time, element('p', '', 'Locked by ' + options.userName), unlock);
 		unlock.focus();
 	};
-	const greeter = (): void => {
+	// newSession: the session manager ended the session and its clients (the
+	// panel and the desktop), so logging in starts a new session, as a display
+	// manager would, instead of returning to the emptied desktop.
+	const greeter = (newSession: boolean): void => {
 		const layer = overlay('vo-session-greeter', true);
 		layer.setAttribute('aria-label', 'Log in');
-		const login = dialogButton('Log In', dismiss, 'apps/32/system-users.png');
+		const login = dialogButton('Log In', newSession ? () => location.reload() : dismiss, 'apps/32/system-users.png');
 		login.classList.add('vo-session-primary');
 		layer.append(element('h2', '', 'vibeOS'), element('p', '', options.userName), login);
 		login.focus();
@@ -227,7 +230,7 @@ export const createSessionController = (options: SessionOptions): SessionControl
 		switch (action) {
 			case 'logout':
 				if (!endSession()) throw Error('Session logout cancelled');
-				greeter();
+				greeter(nativeDispatch !== undefined);
 				return;
 			case 'lock':
 				lockScreen();

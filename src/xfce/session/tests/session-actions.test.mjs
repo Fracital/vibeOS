@@ -21,8 +21,10 @@ test('advertises only supplied virtual actions and propagates failures', async (
 	await assert.rejects(actions.invoke('restart'), /client refused/);
 });
 
-test('native session port defaults off', () => {
-	assert.equal(nativeSessionEnabled(''), false);
+test('native session port defaults on, native-session=0 and native-all=0 turn it off', () => {
+	assert.equal(nativeSessionEnabled(''), true);
+	assert.equal(nativeSessionEnabled('?native-all=0'), false);
+	assert.equal(nativeSessionEnabled('?native-all=0&native-session=1'), true);
 	assert.equal(nativeSessionEnabled('?native-session=0'), false);
 	assert.equal(nativeSessionEnabled('?native-session=1'), true);
 	assert.equal(nativeSessionEnabled('?native-all=1'), true);

@@ -2,6 +2,7 @@
 // Guest shutdown backend: the wasm guest has no logind, ConsoleKit or
 // display manager. Virtual desktop power actions remain separate.
 import type { SessionAction, SessionActions } from '../../vgtk/platform/types';
+import { nativePortSelected } from '../../vgtk/platform/nativeDefaults.ts';
 export type { SessionAction, SessionActions } from '../../vgtk/platform/types';
 
 export type SessionActionHandlers = Partial<Record<SessionAction, () => void | Promise<void>>>;
@@ -46,9 +47,8 @@ export function wasmGuestSessionActions(virtual: SessionActions): SessionActions
 	};
 }
 
-// Opt in only. The bootstrap owner must select the wasm fallback when false.
+// On by default (nativeDefaults.ts). The bootstrap owner selects the wasm
+// fallback for native-session=0 or native-all=0.
 export function nativeSessionEnabled(search: string): boolean {
-	const params = new URLSearchParams(search);
-	const enabled = params.get('native-session');
-	return (enabled ?? params.get('native-all')) === '1';
+	return nativePortSelected(new URLSearchParams(search), 'session');
 }
