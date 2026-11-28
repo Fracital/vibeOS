@@ -48,8 +48,13 @@ test('history and favorites keep upstream newline records and hide duplicate com
 	assert.equal(model.favoriteToggle('about.desktop'), 'about.desktop\n');
 	assert.equal(model.items.filter(row => model.getVisible(row, 'favorites', undefined, undefined)).length, 1);
 	assert.equal(model.favoriteToggle('about.desktop'), '');
+	// history_remove_items does nothing while history_mtime is zero.
+	model.clearCommandHistory();
+	assert.equal(model.items.length, 4);
+	model.historyMtime = 1;
 	model.clearCommandHistory();
 	assert.equal(model.items.length, 1);
+	assert.equal(model.historyMtime, 0);
 });
 
 test('search case and frequency follow the upstream matching and integer scoring', () => {
@@ -58,7 +63,10 @@ test('search case and frequency follow the upstream matching and integer scoring
 	assert.equal(XfceAppfinderModel.fuzzyMatch('echo HELLO', 'echo hello'), true);
 	assert.equal(XfceAppfinderModel.fuzzyMatch('echo hello', 'echo HELLO'), false);
 	assert.equal(XfceAppfinderModel.fuzzyMatch('anything', ''), true);
-	assert.equal(casefold('\u13a0\uab70\u0345\u1c80'), '\u13a0\u13a0\u03b9\u0432');
+	// GLib 2.86 g_utf8_casefold: U+13A0 has no casefold_table entry and
+	// lowercases to U+AB70, which folds back to U+13A0.
+	assert.equal(casefold('\u13a0\uab70\u0345\u1c80'), '\uab70\u13a0\u03b9\u0432');
+	assert.equal(casefold('\ua7ce\u{16ea0}'), '\ua7ce\u{16ea0}');
 	assert.equal(collate('a', 'B'), 1);
 	assert.equal(collate('\ufb00', 'ff'), 0);
 	assert.equal(collate('\u00e9', 'e\u0301'), 0);
@@ -361,6 +369,7 @@ test('initial collected history retains duplicate records, while runtime inserti
 	assert.equal(model.getIconForCommand('app').item.id, 'app.desktop');
 	assert.equal(model.saveCommand('repeat'), undefined);
 	assert.equal(model.items.some(row => row.command === 'ignored'), false);
+	model.historyMtime = 1;
 	model.clearCommandHistory();
 	assert.equal(model.getIconForCommand('app'), undefined);
 	assert.equal(model.saveCommand('app'), 'app\n');
@@ -374,4 +383,106 @@ test('desktop URI and tooltip columns use GFile paths and original localized val
 	assert.equal(itemTooltip(undefined), '');
 	assert.equal(itemTooltip({ name: 'A & B', comment: '<comment>', exec: 'app "file" %F', categories: ['Utility','TextEditor'], path: '/usr/share/applications/a.desktop' }),
 		'<b>Name:</b> A &amp; B\n<b>Comment:</b> &lt;comment&gt;\n<b>Command:</b> app &quot;file&quot; %F\n<b>Categories:</b> Utility; TextEditor\n<b>Filename:</b> /usr/share/applications/a.desktop');
+});
+
+// Sources, tokens and results from host GLib 2.84 g_regex_match_simple over
+// the upstream fuzzy patterns (PCRE2 UTF, UCP, NEWLINE_ANY), code point splits.
+const fuzzyOracle = [[".zz.", "zz.", true], [".", ".", true], ["aKcbBZ..éB", "bBZ.", true], ["X/kÉécß.K ", ".K", true],
+	["X..ſaAB cc-kÉ", ".ſaA", true], ["b//B c", ".. ", true], ["xAéſy__ßZBK_a", ".", true],
+	["KcBc/\nſA/z/", "^", true], ["", " +|", true], [" zſ K\u0085", "_.KX", false], [" \nxcz Azké\n/bZ", "\nK( ", false],
+	["K//K-X\n", "}ß\u0085", false], ["é K A c_. Kſca", "]$.\u0085", false], ["ſKyX y", "ß.\u0085", false],
+	["Xa_-  ék\nzK", "^^*$", false], ["/\u0085X.bA KÉ", "]x", false], ["éz", "\n|k", false], ["KÉX/a\né", "é", true],
+	[" \u0085b_-k-é.", "Éa", false], ["X  -\u0085KK", "y}", false], ["/  /\u0085z", "/  ", true], ["ſbéÉ KZ_\u0085\nb", "z", false],
+	["ZXA\u0085\n\u0085", "XA\u0085\n", true], [" É.Aay.b\u0085/é", "ſZ. ", false], ["axK ", "K", true], ["", "ßkßb", false],
+	["BßKBZA\n", "{K\u0085z", false], ["Azzzy\u0085_K  .x", "K ", true], ["K\nbÉkB\u0085", "BÉk", false],
+	["b xKAß", "É", false], [" x\u0085z/K-c_ k", "Kc}.", false],
+	['gcc', 'c++', true], ['notepad', 'note(', false], ['ls | less', 'ls |', true], ['xfce4-terminal', 'term\n', false]];
+
+test('fuzzy match agrees with GLib on metacharacters, newlines and caseless suffixes', () => {
+	for (const [source, token, expected] of fuzzyOracle) {
+		assert.equal(XfceAppfinderModel.fuzzyMatch(source, token), expected, JSON.stringify([source, token]));
+	}
+	// The command part stays case-sensitive; the suffix is caseless with
+	// simple case folding, so K and the Kelvin sign match.
+	assert.equal(XfceAppfinderModel.fuzzyMatch('Kelvin', 'kelvin'), false);
+	assert.equal(XfceAppfinderModel.fuzzyMatch('xKelvin', 'xkelvin'), true);
+	assert.equal(XfceAppfinderModel.fuzzyMatch('a\nb', 'ab'), false);
+});
+
+test('extended key keeps garcon keyword list order and exec-less entries are skipped', () => {
+	const entry = { id: 'k.desktop', name: 'K', exec: 'k', path: '/k.desktop', comment: 'C', genericName: 'G', keywords: ['one', 'two'], categories: [] };
+	assert.equal(XfceAppfinderModel.itemKey(entry, true), 'cgtwo one ');
+	const model = new XfceAppfinderModel();
+	model.collectMenu(menu('root', 'Applications', [menu('m', 'M', [item('noexec.desktop', 'No Exec', undefined), item('ok.desktop', 'Ok', 'ok')])]));
+	assert.deepEqual(model.items.map(row => row.item.id), ['ok.desktop']);
+});
+
+test('item visibility follows garcon environment, TryExec and Exec PATH lookup', async () => {
+	const files = new Map([['/usr/bin/ok', 0o755], ['/usr/bin/plain', 0o644], ['/opt/tool', 0o755]]);
+	const fs = { stat: async path => {
+		if (path === '/usr/bin') return { directory: true, size: 0, mtime: 0 };
+		if (!files.has(path)) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+		return { directory: false, size: 0, mtime: 0, mode: files.get(path), executable: (files.get(path) & 0o111) !== 0 };
+	} };
+	const tree = menu('root', 'Applications', [menu('m', 'M', [
+		item('ok.desktop', 'Ok', 'ok %U'),
+		item('plain.desktop', 'Plain', 'plain'),
+		item('abs.desktop', 'Abs', '/opt/tool --x'),
+		item('try.desktop', 'Try', 'ok', { tryExec: 'missing' }),
+		item('quote.desktop', 'Quote', '"ok'),
+		item('only.desktop', 'Only', 'ok', { onlyShowIn: ['GNOME'] }),
+		item('not.desktop', 'Not', 'ok', { notShowIn: ['XFCE'] }),
+	])]);
+	const model = new XfceAppfinderModel();
+	await model.resolvePrograms(tree, fs, { PATH: '/usr/bin' });
+	model.collectMenu(tree);
+	const hidden = id => model.items.find(row => row.item.id === id).notVisible;
+	assert.deepEqual(['ok', 'plain', 'abs', 'try', 'quote', 'only', 'not'].map(id => hidden(id + '.desktop')),
+		[false, true, false, true, true, true, true]);
+	const all = new XfceAppfinderModel();
+	await all.resolvePrograms(tree, fs, { PATH: '/usr/bin', XDG_CURRENT_DESKTOP: '' });
+	all.collectMenu(tree);
+	assert.equal(all.items.find(row => row.item.id === 'only.desktop').notVisible, false);
+	assert.equal(all.items.find(row => row.item.id === 'not.desktop').notVisible, false);
+});
+
+test('desktop execution builds argv like xfce_appfinder_model_execute', async () => {
+	const { modelExecute, expandDesktopEntryFieldCodes, unescapeDesktopEntryValue } = require(path.join(output, 'appfinder-model.js'));
+	const spawned = [];
+	const warnings = [];
+	const exists = new Set(['/usr/bin/xfce-open', '/home/user']);
+	const services = {
+		env: { PATH: '/usr/bin' },
+		fs: { stat: async p => { if (!exists.has(p)) throw new Error('ENOENT: ' + p); return { directory: p === '/home/user', size: 0, mtime: 0, executable: true }; } },
+		launcher: { spawn: async (argv, options) => { spawned.push({ argv, options }); return 7; } },
+	};
+	const entry = { id: 'a.desktop', name: 'My App', icon: 'my-icon', path: '/usr/share/applications/a b.desktop', categories: [], keywords: [],
+		exec: "sh -c 'echo %f' --file=%U %i %c %k 100%% %x", actions: [{ id: 'new', name: 'New', exec: 'app --new' }] };
+	await modelExecute(entry, undefined, services, w => warnings.push(w));
+	assert.deepEqual(spawned[0].argv, ['sh', '-c', 'echo ', '--file=', '--icon', 'my-icon', 'My App', 'file:///usr/share/applications/a%20b.desktop', '100%']);
+	assert.equal(spawned[0].options, undefined);
+	await modelExecute({ ...entry, exec: 'app', terminal: true, pathDirectory: '/home/user' }, undefined, services);
+	assert.deepEqual(spawned[1], { argv: ['xfce-open', '--launch', 'TerminalEmulator', 'app'], options: { cwd: '/home/user' } });
+	exists.delete('/usr/bin/xfce-open');
+	await modelExecute({ ...entry, terminal: true, pathDirectory: '/missing' }, 'new', services, w => warnings.push(w));
+	assert.deepEqual(spawned[2], { argv: ['exo-open', '--launch', 'TerminalEmulator', 'app', '--new'], options: undefined });
+	assert.deepEqual(warnings, ['Working directory "/missing" does not exist. It won\'t be used when spawning "exo-open".']);
+	await assert.rejects(modelExecute(entry, 'gone', services), /^Error: Application or action has no command$/);
+	// garcon_menu_item_get_action matches the display Name, first action wins.
+	await modelExecute({ ...entry, actions: [{ id: 'a', name: 'Same', exec: 'first' }, { id: 'b', name: 'Same', exec: 'second' }] }, 'b', services);
+	assert.deepEqual(spawned[3].argv, ['first']);
+	await assert.rejects(modelExecute({ ...entry, exec: '' }, undefined, services), /no command/);
+	assert.equal(expandDesktopEntryFieldCodes("x %c", undefined, "it's", '', undefined), "x 'it'\\''s'");
+	assert.equal(expandDesktopEntryFieldCodes('end %', undefined, 'n', '', undefined), 'end %');
+	assert.equal(unescapeDesktopEntryValue('a\\sb\\\\c\;d\\'), 'a b\\c\;d\\');
+});
+
+test('favorite toggle flips only the first matching row and markup escapes controls', () => {
+	const { markupEscape } = require(path.join(output, 'appfinder-row-model.js'));
+	const model = new XfceAppfinderModel();
+	model.collectMenu(menu('root', 'Applications', [item('a.desktop', 'A', 'a'), item('b.desktop', 'B', 'b')]));
+	model.items.push({ ...model.items[0], id: 'desktop:a.desktop\0moved' });
+	assert.equal(model.favoriteToggle('a.desktop'), 'a.desktop\n');
+	assert.deepEqual(model.items.map(row => row.isFavorite), [true, false, false]);
+	assert.equal(markupEscape('a\x01\t\x7f\u0085\u0086\'"'), 'a&#x1;\t&#x7f;\u0085&#x86;&apos;&quot;');
 });

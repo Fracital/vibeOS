@@ -6,8 +6,10 @@ import type { CloneValue, ProgramMessage, WorkerContext, WorkerProgram } from '.
 import { XfceAppfinderActions } from './appfinder-actions';
 import { localFileUri, itemTooltip, XfceAppfinderModel, ModelFiles, type ModelItem } from './appfinder-model';
 import { XfceAppfinderCategoryModel, allApplications } from './appfinder-category-model';
-import { XfceAppfinderPreferences, defaults, iconSizes, type Preference } from './appfinder-preferences';
-import { XfceAppfinderWindow } from './appfinder-window';
+import { XfceAppfinderPreferences, XfceHelpRc, defaults, findProgramInPath, helpUri, iconSizes, isBoundPath, type Preference } from './appfinder-preferences';
+import { XfceAppfinderWindow, shellParseArgv } from './appfinder-window';
+import { editCommandLine } from './appfinder-window-ui';
+import type { Variant } from '../../vgtk/platform';
 
 export async function createWorker(context: WorkerContext): Promise<WorkerProgram> {
 	const { services } = context;
@@ -22,6 +24,10 @@ export async function createWorker(context: WorkerContext): Promise<WorkerProgra
 	let queue: Promise<void> = Promise.resolve();
 	let iconGeneration = 0;
 	let firstWindow = true;
+	// window->last_window_height: the expanded height saved while collapsed
+	let lastWindowHeight: number | undefined;
+	// window->image: a new window starts with icon_find
+	let lastImage = { icon: 'edit-find-symbolic', size: 32 };
 	let menuTimer: ReturnType<typeof setTimeout> | undefined;
 	const icons = new Map<string, Promise<string | undefined>>();
 	const unsubscribes: (() => void)[] = [];
@@ -29,7 +35,14 @@ export async function createWorker(context: WorkerContext): Promise<WorkerProgra
 		if (!disposed) context.send('error', error instanceof Error ? error.message : String(error));
 	};
 	const preferences = new XfceAppfinderPreferences(channel, path => {
-		if (path === '/hide-category-pane' && preferences.values[path]) window.category = allApplications.id;
+		// property_changed puts the side pane cursor on row 0, which runs
+		// category_changed (refilter, and /last/category when remembered).
+		if (path === '/hide-category-pane' && preferences.values[path]) {
+			void schedule(async () => {
+				await window.categoryChanged(allApplications.id);
+				refresh();
+			}).catch(() => {});
+		}
 		refresh();
 	});
 	const actions = new XfceAppfinderActions(channel, onError);
@@ -83,10 +96,17 @@ export async function createWorker(context: WorkerContext): Promise<WorkerProgra
 		const rowIcon = (item: ModelItem) => item.item ? item.item.icon || 'applications-other' : 'system-run-symbolic';
 		if (!rows.some(row => row.id === window.selected)) window.selected = undefined;
 		const selected = rows.find(row => row.id === window.selected);
+		// item_changed and entry_changed_idle: a desktop row (or the desktop item
+		// for the typed command) shows its 48 px icon, nothing selected shows
+		// the 32 px find icon, and a command row has no large icon, so the
+		// image stays as it was.
 		const commandItem = !window.expanded && window.text ? model.getIconForCommand(window.text) : undefined;
-		const imageItem = window.expanded ? selected : commandItem;
-		const imageIcon = imageItem ? rowIcon(imageItem) : 'edit-find-symbolic';
-		const imageSize = imageItem ? 48 : 32;
+		if (window.expanded) {
+			if (!selected) lastImage = { icon: 'edit-find-symbolic', size: 32 };
+			else if (selected.item) lastImage = { icon: rowIcon(selected), size: 48 };
+		} else lastImage = commandItem?.item ? { icon: rowIcon(commandItem), size: 48 } : { icon: 'edit-find-symbolic', size: 32 };
+		const imageIcon = lastImage.icon;
+		const imageSize = lastImage.size;
 		const rowsPayload = rows.map(row => ({
 			id: row.id, title: window.title(row), comment: row.item?.comment ?? '',
 			command: row.command ?? '', uri: row.item ? localFileUri(row.item.path) : '', tooltip: itemTooltip(row.item), favorite: row.isFavorite, desktop: !!row.item,
@@ -112,13 +132,55 @@ export async function createWorker(context: WorkerContext): Promise<WorkerProgra
 			})),
 			lookup(imageIcon, imageSize, true).then(url => ({ id: 'image', url })),
 			...['system-run-symbolic', 'preferences-system-symbolic', 'bookmark-new-symbolic', 'list-remove-symbolic', 'document-properties-symbolic', 'document-revert-symbolic', 'list-add-symbolic', 'edit-delete-symbolic', 'edit-clear-symbolic', 'window-close-symbolic', 'help-browser-symbolic'].map(async name => ({ id: 'chrome:' + name, url: await lookup(name, 16) })),
+			// drag_begin without a selection: gtk_drag_set_icon_name at the
+			// DND size (32 px).
+			lookup('dialog-error-symbolic', 32).then(url => ({ id: 'dnd:dialog-error-symbolic', url })),
 		]).then(results => {
 			if (!disposed && open && generation === iconGeneration) context.send('icons', { generation, results });
 		}).catch(onError);
 	}
 
-	function preferencesChanged(): void {
-		if (preferencesOpen && !disposed) context.send('preferences', { settings: { ...preferences.values }, actions: preferences.actionPopulate().map(id => preferences.actionSelectionChanged(id)) });
+	// The preferences dialog sees channel signals in order. selfWrite is the
+	// property a dialog binding is writing (C blocks that binding's channel
+	// handler); blockActions is action_save's g_signal_handler_block.
+	let selfWrite: string | undefined;
+	let blockActions = false;
+	let helpPending: string | undefined;
+	let preferencesQueue: Promise<void> = Promise.resolve();
+	const helpRc = new XfceHelpRc(services.fs, services.env);
+	function preferencesSend(payload: () => Promise<Record<string, unknown>> | Record<string, unknown>): void {
+		preferencesQueue = preferencesQueue.then(async () => {
+			const value = await payload();
+			if (preferencesOpen && !disposed) context.send('preferences', value as unknown as CloneValue);
+		}).catch(onError);
+	}
+
+	function preferencesForward(path: string, value: Variant | undefined): void {
+		if (!preferencesOpen || disposed || !isBoundPath(path)) return;
+		const self = path === selfWrite;
+		const blocked = path === '/actions' && blockActions;
+		preferencesSend(async () => ({
+			kind: 'property', path, value: value ?? null, self, blocked,
+			fields: path === '/actions' && !blocked ? await preferences.actionFieldValues(value) : undefined,
+		}));
+	}
+
+	async function preferencesActionSave(ids: unknown): Promise<void> {
+		if (!Array.isArray(ids) || !ids.every(id => Number.isInteger(id))) return;
+		blockActions = true;
+		try { await preferences.actionSave(ids as number[]); } finally { blockActions = false; }
+	}
+
+	// libxfce4ui xfce_dialog_show_help_uri: xfce-open from PATH through
+	// xfce_spawn_command_line, else gtk_show_uri_on_window.
+	async function showHelpUri(uri: string): Promise<void> {
+		try {
+			const program = await findProgramInPath(services.fs, services.env, 'xfce-open');
+			if (program) await services.launcher.spawn(shellParseArgv(program + " --launch WebBrowser '" + uri + "'"));
+			else await services.launcher.openUri(uri);
+		} catch (error) {
+			preferencesSend(() => ({ kind: 'help-error', message: error instanceof Error ? error.message : String(error) }));
+		}
 	}
 
 	function close(notify = true): void {
@@ -139,6 +201,9 @@ export async function createWorker(context: WorkerContext): Promise<WorkerProgra
 		window.selected = undefined;
 		window.category = allApplications.id;
 		window.categorySetCategories(true);
+		// a new window creates a new GtkTreeModelSort over the shared model
+		window.resetView();
+		lastImage = { icon: 'edit-find-symbolic', size: 32 };
 		window.setExpanded(expanded);
 		// GTK's initial async model is empty when the cursor is set.
 		// Collecting the native model eagerly must not select its first row.
@@ -152,8 +217,10 @@ export async function createWorker(context: WorkerContext): Promise<WorkerProgra
 
 	async function collectMenu(initial = false): Promise<void> {
 		try {
-			const menu = await services.garcon.load();
+			const menu = await services.garcon.load(undefined, { pool: true });
 			const selected = model.items.find(row => row.id === window.selected);
+			// garcon_menu_item_get_element_visible needs TryExec and Exec in PATH.
+			await model.resolvePrograms(menu, services.fs, services.env);
 			if (initial) model.collectMenu(menu);
 			else model.menuChangedIdle(menu);
 			if (selected && !model.items.includes(selected)) window.selected = undefined;
@@ -183,7 +250,7 @@ export async function createWorker(context: WorkerContext): Promise<WorkerProgra
 				}).catch(() => {});
 			}, 1000);
 		}));
-		const preferenceWatch = channel.connect('property-changed', () => preferencesChanged());
+		const preferenceWatch = channel.connect('property-changed-variant', (_, path, value) => preferencesForward(path, value));
 		unsubscribes.push(() => channel.disconnect(preferenceWatch));
 		unsubscribes.push(services.icons.subscribe(() => {
 			icons.clear();
@@ -206,6 +273,8 @@ export async function createWorker(context: WorkerContext): Promise<WorkerProgra
 				try {
 					switch (message.type) {
 						case 'open':
+							// a new XfceAppfinderWindow reads /last/window-height again
+							if (!open) lastWindowHeight = undefined;
 							openWindow(data.expanded !== false, data.toggle === true);
 							return;
 						case 'view-closed':
@@ -218,6 +287,8 @@ export async function createWorker(context: WorkerContext): Promise<WorkerProgra
 							window.entryChangedIdle(typeof data.text === 'string' ? data.text : '');
 							break;
 						case 'set-expanded':
+							// set_expanded (FALSE) on a visible window keeps its height
+							if (data.expanded !== true && typeof data.height === 'number' && data.height > 0) lastWindowHeight = Math.trunc(data.height);
 							window.setExpanded(data.expanded === true);
 							break;
 						case 'select':
@@ -229,8 +300,17 @@ export async function createWorker(context: WorkerContext): Promise<WorkerProgra
 						case 'activate': {
 							if (typeof data.id === 'string' && window.visibleItems().some(row => row.id === data.id)) window.selected = data.id;
 							if (typeof data.text === 'string') window.entryChangedIdle(data.text);
-							const success = await window.execute(typeof data.action === 'string' ? data.action : undefined);
-							if (success && data.keepOpen !== true) {
+							if (typeof data.action === 'string') {
+								await window.launchAction(data.action);
+								break;
+							}
+							// The view only knows its own selection; launch sensitivity
+							// follows item_changed and entry_changed_idle as in refresh.
+							const canLaunch = window.expanded ? window.selected !== undefined : window.text.length > 0;
+							const { result, icon } = await window.execute(canLaunch);
+							if (icon) context.send('entry-icon', icon);
+							// window_execute (window, close_on_succeed); the popup's Launch passes FALSE.
+							if (result && data.keepOpen !== true) {
 								close();
 								return;
 							}
@@ -241,21 +321,49 @@ export async function createWorker(context: WorkerContext): Promise<WorkerProgra
 						case 'desktop-hide': {
 							const row = model.items.find(row => row.id === data.id)?.item;
 							if (!row) return;
+							// xfce_dialog_show_error from popup_menu_edit and popup_menu_revert
+							const desktopError = async (primary: string, secondary: string) => context.send('desktop-error', {
+								primary, secondary, icon: await lookup('dialog-error', 48), buttonIcon: await lookup('window-close-symbolic', 16),
+							});
 							if (message.type === 'desktop-edit') {
-								await services.launcher.spawn(['xfce-desktop-item-edit', localFileUri(row.path)]);
+								// xfce_appfinder_window_popup_menu_edit: g_spawn_command_line_async
+								try {
+									await services.launcher.spawn(shellParseArgv(editCommandLine(localFileUri(row.path))));
+								} catch (error) {
+									await desktopError('Failed to launch desktop item editor', error instanceof Error ? error.message : String(error));
+								}
 								return;
 							}
-							if (data.confirmed !== true) return;
+							if (data.confirmed !== true) {
+								// the view runs xfce_dialog_confirm with these icons
+								context.send('desktop-confirm', {
+									id: String(data.id), action: message.type === 'desktop-revert' ? 'revert' : 'hide',
+									icon: await lookup('dialog-question', 48),
+									buttonIcon: message.type === 'desktop-revert' ? await lookup('document-revert-symbolic', 16) : undefined,
+								});
+								return;
+							}
 							if (message.type === 'desktop-revert') {
 								if (!row.path.startsWith(dataHome + '/applications/')) return;
-								await services.fs.unlink(row.path);
+								try {
+									await services.fs.unlink(row.path);
+								} catch (error) {
+									await desktopError('Failed to remove desktop file', row.path + ': ' + strerror(error));
+									return;
+								}
 							} else {
 								const root = dataDirs.find(dir => row.path.startsWith(dir + '/applications/'));
 								if (!root) return;
 								const path = dataHome + row.path.slice(root.length);
-								const original = new TextDecoder().decode(await services.fs.readFile(row.path));
-								await services.fs.mkdir(path.slice(0, path.lastIndexOf('/')), true);
-								await services.fs.writeFileAtomic(path, new TextEncoder().encode(hideDesktopEntry(original)));
+								// popup_menu_hide reports nothing; XfceRc failures stay silent
+								try {
+									const original = new TextDecoder().decode(await services.fs.readFile(row.path));
+									await services.fs.mkdir(path.slice(0, path.lastIndexOf('/')), true);
+									await services.fs.writeFileAtomic(path, new TextEncoder().encode(hideDesktopEntry(original)));
+								} catch (error) {
+									console.warn('xfce4-appfinder: failed to hide ' + row.path + ':', error);
+									return;
+								}
 							}
 							cancelMenuReload();
 							await collectMenu();
@@ -271,36 +379,54 @@ export async function createWorker(context: WorkerContext): Promise<WorkerProgra
 							}
 							break;
 						case 'preferences':
+							// xfce_appfinder_window_preferences preloads the actions so
+							// the defaults exist; a second click presents the dialog.
 							await actions.init();
-							preferencesOpen = true;
-							preferencesChanged();
+							if (!preferencesOpen) {
+								preferencesOpen = true;
+								preferencesSend(async () => ({ kind: 'open', properties: await preferences.snapshot() }));
+							} else preferencesSend(() => ({ kind: 'open', properties: {} }));
 							return;
 						case 'preferences-help':
-							await services.launcher.openUri('https://docs.xfce.org/xfce/xfce4-appfinder/preferences');
+							helpPending = helpUri(services.env, 'xfce4-appfinder', 'preferences');
+							if (await helpRc.autoOnline()) await showHelpUri(helpPending);
+							else preferencesSend(() => ({ kind: 'help', uri: helpPending! }));
 							return;
+						case 'preferences-help-open':
+							if (helpPending) await showHelpUri(helpPending);
+							return;
+						case 'preferences-help-auto':
+							await helpRc.setAutoOnline(data.active === true);
+							return;
+						case 'preferences-icons': {
+							const keys = Array.isArray(data.icons) ? data.icons.filter((key): key is string => typeof key === 'string' && key.includes('@')) : [];
+							const results = await Promise.all(keys.map(async id => ({ id, url: await lookup(id.slice(0, id.lastIndexOf('@')), Number(id.slice(id.lastIndexOf('@') + 1))) })));
+							preferencesSend(() => ({ kind: 'icons', results }));
+							return;
+						}
 						case 'preferences-close':
 							preferencesOpen = false;
 							return;
 						case 'action-add': {
 							const id = await preferences.actionAdd(actions);
-							await actions.reloadNow();
-							preferencesChanged();
-							context.send('action-added', { id });
+							preferencesSend(() => ({ kind: 'add', id }));
 							return;
 						}
+						case 'action-save':
+							await preferencesActionSave(data.ids);
+							return;
 						case 'action-remove':
-							if (typeof data.id === 'number' && data.confirmed === true) {
+							if (typeof data.id === 'number' && Number.isInteger(data.id)) {
 								await preferences.actionRemove(data.id);
-								await actions.reloadNow();
+								await preferencesActionSave(data.ids);
 							}
-							preferencesChanged();
 							return;
 						case 'action-edit':
 							if (typeof data.id === 'number' && typeof data.field === 'string' &&
 								(typeof data.value === 'number' || typeof data.value === 'boolean' || typeof data.value === 'string')) {
-								await preferences.actionChanged(data.id, data.field, data.value);
+								selfWrite = '/actions/action-' + data.id + '/' + data.field;
+								try { await preferences.actionChanged(data.id, data.field, data.value); } finally { selfWrite = undefined; }
 							}
-							preferencesChanged();
 							return;
 						case 'clear-history':
 							await files.clearCommandHistory();
@@ -312,15 +438,29 @@ export async function createWorker(context: WorkerContext): Promise<WorkerProgra
 							if (typeof data.path !== 'string' || !Object.hasOwn(defaults, data.path)) return;
 							const path = data.path as Preference;
 							if (typeof data.value === 'boolean' || typeof data.value === 'number' || typeof data.value === 'string') {
-								await preferences.set(path, data.value);
-								if (path === '/hide-category-pane' && preferences.values[path]) window.category = allApplications.id;
+								selfWrite = path;
+								// The preferences watch handles /hide-category-pane like property_changed.
+							try { await preferences.set(path, data.value); } finally { selfWrite = undefined; }
 							}
 							break;
 						}
+						case 'collapsed-resize':
+							// window_state_event: a sensible width, 80 high (the WM corrects it)
+							context.send('resize', { width: preferences.values['/last/window-width'], height: 80 });
+							return;
 						case 'configure':
 							if (typeof data.width === 'number' && data.width > 0) await preferences.set('/last/window-width', Math.trunc(data.width));
-							if (window.expanded && typeof data.height === 'number' && data.height > 0) await preferences.set('/last/window-height', Math.trunc(data.height));
+							// xfce_appfinder_window_unmap: a collapsed window saves last_window_height
+							if (typeof data.height === 'number' && data.height > 0) {
+								// (init reads it from /last/window-height, so an unexpanded
+								// window writes that value back)
+								const height = window.expanded ? Math.trunc(data.height) : lastWindowHeight ?? preferences.values['/last/window-height'];
+								await preferences.set('/last/window-height', height);
+							}
 							if (typeof data.pane === 'number' && data.pane >= 0) await preferences.set('/last/pane-position', Math.trunc(data.pane));
+							// unmap writes the pane position every time, creating the
+							// property with the glade default when it was never moved.
+							else if (data.unmap === true) await preferences.set('/last/pane-position', preferences.values['/last/pane-position']);
 							break;
 						default:
 							return;
@@ -348,6 +488,17 @@ function asRecord(value: CloneValue | undefined): Record<string, CloneValue> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, CloneValue> : {};
 }
 
+
+// g_strerror for the errno values a failed g_unlink reports.
+const errnoText: Record<string, string> = {
+	ENOENT: 'No such file or directory', EACCES: 'Permission denied', EPERM: 'Operation not permitted',
+	EISDIR: 'Is a directory', EROFS: 'Read-only file system', EBUSY: 'Device or resource busy', ENOTDIR: 'Not a directory',
+};
+export function strerror(error: unknown): string {
+	const code = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined;
+	if (typeof code === 'string' && Object.hasOwn(errnoText, code)) return errnoText[code];
+	return error instanceof Error ? error.message : String(error);
+}
 
 // XfceRc writes Hidden=true in the Desktop Entry group, preserving other groups.
 export function hideDesktopEntry(contents: string): string {

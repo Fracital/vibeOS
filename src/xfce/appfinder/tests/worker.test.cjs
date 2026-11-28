@@ -22,7 +22,8 @@ class FakeFS {
 	}
 	async stat(path) {
 		if (!this.files.has(path)) throw missing();
-		return {size: this.files.get(path).length, mtime: this.mtimes.get(path) ?? 10000, directory: false};
+		// Programs under a bin directory are executable for the PATH lookups.
+		return {size: this.files.get(path).length, mtime: this.mtimes.get(path) ?? 10000, directory: false, executable: /\/bin\//.test(path)};
 	}
 	async mkdir() {}
 	async rename(from, to) {
@@ -85,7 +86,7 @@ const app = { id: 'mousepad.desktop', path: '/usr/share/applications/mousepad.de
 	name: 'Mousepad', genericName: 'Text Editor', exec: 'mousepad %F', keywords: ['edit'], categories: [] };
 
 async function fixture() {
-	const fs = new FakeFS({ [cache + 'history']: 'echo test\n', [config + 'bookmarks']: 'mousepad.desktop\n' });
+	const fs = new FakeFS({ [cache + 'history']: 'echo test\n', [config + 'bookmarks']: 'mousepad.desktop\n', '/usr/bin/mousepad': '' });
 	const channel = new FakeChannel({ '/hide-category-pane': false, '/remember-category': true, '/last/category': 'Favorites' });
 	const sent = [];
 	const spawns = [];
@@ -124,7 +125,8 @@ test('worker opens remembered expanded category, launches desktop entry, saves f
 	await f.receive('search', { text: 'text editor' });
 	assert.equal(f.last('state').selected, 'desktop:mousepad.desktop');
 	await f.receive('activate');
-	assert.equal(f.launches[0].entry.id, 'mousepad.desktop');
+	// xfce_appfinder_model_execute: %F expands to nothing, no cwd.
+	assert.deepEqual(f.spawns[0], { argv: ['mousepad'], options: undefined });
 	assert.match(f.fs.files.get(cache + 'frecency'), /mousepad\.desktop:1:\d+\n/);
 	assert.equal(f.sent.at(-1).type, 'close');
 	f.worker.dispose();
@@ -166,20 +168,25 @@ test('preferences custom actions retain xfconf IDs and update execution', async 
 	const f = await fixture();
 	await f.receive('open', { expanded: false });
 	await f.receive('preferences');
-	assert.equal(f.last('preferences').actions.length, 5);
+	const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+	await tick();
+	const prefs = kind => f.sent.filter(message => message.type === 'preferences' && message.payload.kind === kind).map(message => message.payload);
+	assert.deepEqual(prefs('open')[0].properties['/actions'].value.map(item => item.value), [5, 4, 3, 2, 1]);
 	await f.receive('action-add');
-	const id = f.last('action-added').id;
+	await tick();
+	const id = prefs('add').at(-1).id;
 	assert.equal(id, 6);
+	await f.receive('action-save', { ids: [5, 4, 3, 2, 1, id] });
 	await f.receive('action-edit', { id, field: 'pattern', value: '!custom' });
 	await f.receive('action-edit', { id, field: 'command', value: 'echo %s' });
 	await f.receive('action-edit', { id, field: 'name', value: 'Custom' });
-	assert.equal(f.last('preferences').actions.find(action => action.id === id).name, 'Custom');
+	assert.equal(f.channel.values.get('/actions/action-' + id + '/name'), 'Custom');
+	// xfce_appfinder_actions_changed reloads /actions on an idle.
+	await tick();
 	await f.receive('activate', { text: '!custom hello', keepOpen: true });
 	assert.deepEqual(f.spawns[0].argv, ['echo', 'hello']);
-	await f.receive('action-remove', { id, confirmed: false });
-	assert.equal(f.last('preferences').actions.length, 6);
-	await f.receive('action-remove', { id, confirmed: true });
-	assert.equal(f.last('preferences').actions.length, 5);
+	await f.receive('action-remove', { id, ids: [5, 4, 3, 2, 1] });
+	assert.deepEqual(f.channel.values.get('/actions'), [5, 4, 3, 2, 1]);
 	assert.equal(f.channel.values.has('/actions/action-' + id + '/command'), false);
 	f.worker.dispose();
 });
@@ -285,15 +292,15 @@ test('desktop execution records failed attempts but not popup actions or frecenc
 	try {
 		await f.receive('open', { expanded: true });
 		await f.receive('select', { id: 'desktop:mousepad.desktop' });
-		f.services.launcher.launch = async () => { throw new Error('launch failed'); };
+		f.services.launcher.spawn = async () => { throw new Error('spawn: no program mousepad'); };
 		await f.receive('activate');
-		assert.equal(f.last('error'), 'launch failed');
+		assert.deepEqual(f.last('entry-icon'), { error: true, tooltip: 'Failed to execute child process \u201cmousepad\u201d (No such file or directory)' });
 		assert.match(f.fs.files.get(cache + 'frecency'), /mousepad\.desktop:1:\d+\n/);
 		const count = f.sent.filter(message => message.type === 'error').length;
 		await f.receive('activate', { action: 'NewWindow', keepOpen: true });
 		assert.equal(f.sent.filter(message => message.type === 'error').length, count);
 		assert.match(f.fs.files.get(cache + 'frecency'), /mousepad\.desktop:1:\d+\n/);
-		f.services.launcher.launch = async () => {};
+		f.services.launcher.spawn = async () => 123;
 		f.fs.writeFileAtomic = async () => { throw new Error('write failed'); };
 		await f.receive('activate');
 		assert.equal(f.sent.at(-1).type, 'close');

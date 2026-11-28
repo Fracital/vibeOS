@@ -1,12 +1,16 @@
 // xfce4-appfinder src/main.c and appfinder-gdbus.c, 1ce6be94.
-// Opt-in registry descriptor only. Actual guest activation and WM view adapters
-// are owned by vgtk. The current host supports one view per persistent service;
-// /single-window=false, --disable-server, --replace and CLI output are pending.
+// Registry descriptor: the service owner and its window run as a native
+// port; --help, --version, option errors and --quit run as a kernel CLI
+// process like main () returning before gtk_main. The host gives one view
+// per instance, so extra windows (/single-window=false, --disable-server)
+// are non-unique instances beside the service.
 import type { NativePortDescriptor, NativePortHost, NativePortContext } from '../../vgtk/platform/nativePorts';
+import type { NativeCliDescriptor } from '../../vgtk/platform/cli';
 import type { CloneValue, ProgramMessage } from '../../vgtk';
 import { createWorker } from './appfinder.worker';
 import { createView } from './appfinder.view';
 import { parseLaunch } from './appfinder-options';
+import { renderAppfinderCli } from './appfinder-cli';
 export { parseLaunch } from './appfinder-options';
 
 const service = 'org.xfce.Appfinder';
@@ -22,18 +26,59 @@ const introspectionXml = '<node><interface name="org.xfce.Appfinder">' +
 	'<method name="Quit"/></interface></node>';
 
 
+// main.c keeps one process with a windows list. Here each window beyond the
+// service's own is a non-unique instance (its own worker, no bus name), so
+// the descriptor needs the count and the two settings that decide whether
+// appfinder_window_open presents the first window or makes another.
+let openWindows = 0;
+let singleWindow = true;
+let enableService = true;
+const windowsReuse = () => openWindows === 0 || (enableService && singleWindow);
+
 async function start(host: NativePortHost, context: NativePortContext) {
 	const initial = parseLaunch(context.argv);
 	if (initial.version || initial.help) throw Error('Appfinder CLI output requires a kernel invocation');
+	// Only the singleton instance is the D-Bus service; --disable-server and
+	// the extra windows of /single-window=false are not (service_owner FALSE).
+	const serviceOwner = context.instanceId === port.id;
 	let effects: Promise<void> = Promise.resolve();
 	let active = true;
+	let windowOpen = false;
+	let expanded = true;
+	let stateWatch: (() => void) | undefined;
+	const windowClosed = () => {
+		if (windowOpen) openWindows--;
+		windowOpen = false;
+		stateWatch?.();
+		stateWatch = undefined;
+	};
+	// xfce_appfinder_window_window_state_event: the collapsed window refuses
+	// maximize (unmaximize, then /last/window-width by 80) and fullscreen.
+	const watchWindow = (id: string | undefined) => {
+		stateWatch?.();
+		stateWatch = undefined;
+		const provider = context.services.windowState;
+		if (!id || !provider) return;
+		stateWatch = provider.subscribe(event => {
+			if (event.type !== 'changed' || event.state.id !== id || expanded || !active) return;
+			if (event.state.maximized) {
+				void context.services.windows.unmaximize(id).then(() => receive({ type: 'collapsed-resize' })).catch(error => console.warn(error));
+			}
+		});
+	};
 	const send = (type: string, payload?: CloneValue) => {
 		effects = effects.then(async () => {
 			if (!active) return;
 			if (type === 'open') {
 				const options = payload as { expanded: boolean; width: number; height: number; position: 'center' | 'none' };
-				await host.openView({ title: 'Application Finder', width: options.width, height: options.height, position: options.position });
+				if (!windowOpen) openWindows++;
+				windowOpen = true;
+				expanded = options.expanded;
+				watchWindow(await host.openView({ title: 'Application Finder', width: options.width, height: options.height, position: options.position }));
+			} else if (type === 'state') {
+				expanded = (payload as { expanded: boolean }).expanded;
 			} else if (type === 'close') {
+				windowClosed();
 				await host.closeView();
 				return;
 			}
@@ -44,6 +89,20 @@ async function start(host: NativePortHost, context: NativePortContext) {
 	};
 	const worker = await createWorker({ ...context, send });
 	const bus = context.services.bus;
+	// appfinder_window_open and appfinder_window_destroyed read these with
+	// TRUE defaults.
+	const channel = context.services.xfconf.channel('xfce4-appfinder');
+	let watch = 0;
+	if (serviceOwner) {
+		const read = async () => {
+			singleWindow = await channel.getProperty('/single-window', true) !== false;
+			enableService = await channel.getProperty('/enable-service', true) !== false;
+		};
+		await read();
+		watch = channel.connect('property-changed', (_, path) => {
+			if (path === '/single-window' || path === '/enable-service') void read().catch(() => {});
+		});
+	}
 	let unexport: (() => void) | undefined;
 	let owned = false;
 	let serial: Promise<void> = Promise.resolve();
@@ -66,6 +125,8 @@ async function start(host: NativePortHost, context: NativePortContext) {
 	async function dispose() {
 		if (!active) return;
 		active = false;
+		windowClosed();
+		if (watch) channel.disconnect(watch);
 		unexport?.();
 		try {
 			worker.dispose?.();
@@ -76,10 +137,30 @@ async function start(host: NativePortHost, context: NativePortContext) {
 		}
 	}
 	try {
+		if (!serviceOwner) {
+			await launch(context.argv);
+			return {
+				receive, launch,
+				// gtk_main_quit when the last window of a non-service process goes
+				closePolicy: 'dispose' as const,
+				async beforeClose(geometry: { width: number; height: number; maximized: boolean; fullscreen: boolean }) {
+					await receive({ type: 'configure', payload: { width: geometry.width, height: geometry.height, unmap: true } });
+					await receive({ type: 'view-closed' });
+					windowClosed();
+				},
+				dispose,
+			};
+		}
 		unexport = bus.exportObject(objectPath, service, {
 			OpenWindow: async args => { await openWindow(args[0] === true); return []; },
 			ToggleWindow: async args => { await openWindow(args[0] === true, true); return []; },
-			Quit: async () => { await receive({ type: 'close' }); return []; },
+			Quit: async () => {
+				// appfinder_gdbus_method_call QUIT: g_printerr, then gtk_main_quit
+				// destroys every window.
+				console.error('xfce4-appfinder: Forced to quit.');
+				await receive({ type: 'close' });
+				return [];
+			},
 		}, { methods, introspectionXml });
 		await bus.requestName(service);
 		owned = true;
@@ -91,15 +172,54 @@ async function start(host: NativePortHost, context: NativePortContext) {
 	return {
 		receive,
 		launch,
+		// appfinder_window_destroyed: the service quits after its last window
+		// when the user turned /enable-service off.
+		get closePolicy() { return enableService ? 'keep-running' as const : 'dispose' as const; },
 		async beforeClose(geometry: { width: number; height: number; maximized: boolean; fullscreen: boolean }) {
-			if (!geometry.maximized && !geometry.fullscreen) {
-				await receive({ type: 'configure', payload: { width: geometry.width, height: geometry.height } });
-			}
+			// xfce_appfinder_window_unmap stores gtk_window_get_size whatever
+			// the window state.
+			await receive({ type: 'configure', payload: { width: geometry.width, height: geometry.height, unmap: true } });
 			await receive({ type: 'view-closed' });
+			windowClosed();
 		},
 		dispose,
 	};
 }
+
+const encoder = new TextEncoder();
+
+// main (): GOption errors, --help and --version print and return before
+// any D-Bus or window work; --quit returns appfinder_gdbus_action (QUIT).
+const cli: NativeCliDescriptor = {
+	names: ['xfce4-appfinder', 'xfrun4'],
+	matches(argv) {
+		try {
+			const options = parseLaunch(argv);
+			return options.help !== undefined || options.version || options.quit;
+		} catch {
+			return true;
+		}
+	},
+	async run(io, services) {
+		const output = renderAppfinderCli(io.argv);
+		if (output) {
+			if (output.stdout) await io.stdout(encoder.encode(output.stdout));
+			if (output.stderr) await io.stderr(encoder.encode(output.stderr));
+			return { code: output.code };
+		}
+		// g_dbus_connection_call_sync on a name without an owner fails, and
+		// main returns EXIT_FAILURE without a message. Ask the bus first so
+		// the call cannot start this port on demand.
+		try {
+			const [owned] = await services.bus.call('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'NameHasOwner', 's', [service]);
+			if (owned !== true) return { code: 1 };
+			await services.bus.call(service, objectPath, service, 'Quit', '', []);
+			return { code: 0 };
+		} catch {
+			return { code: 1 };
+		}
+	},
+};
 
 export const port: NativePortDescriptor = {
 	id: 'appfinder',
@@ -108,6 +228,17 @@ export const port: NativePortDescriptor = {
 	startup: 'on-demand',
 	closePolicy: 'keep-running',
 	view: createView,
+	cli,
+	// --disable-server never uses or becomes the service, and with
+	// /single-window off (or /enable-service off) another window opens
+	// beside an open one.
+	nonUnique: argv => {
+		try {
+			return parseLaunch(argv).disableServer || !windowsReuse();
+		} catch {
+			return false;
+		}
+	},
 	start,
 };
 export default port;

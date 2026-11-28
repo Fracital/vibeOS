@@ -1,11 +1,12 @@
 // xfce4-appfinder src/appfinder-actions.c, 1ce6be94d8bc0abdd8fd565a55133a1be90496b8.
 // Copyright (C) 2011 Nick Schermer <nick@xfce.org>, GPL-2.0-or-later.
 // Class init, finalize/free and singleton refcount glue are replaced by worker ownership.
-// GRegex uses PCRE. The JavaScript matcher remains incomplete for PCRE-only syntax;
-// replacement reference parsing is independent of the matcher.
+// Regex actions match with the GRegex translation in appfinder-regex.ts and
+// expand with the g_match_info_expand_references grammar below.
 
 import type { XfconfChannel, Variant } from '../../vgtk/platform';
 import { compareUtf8 } from './appfinder-model';
+import { compileRegex, execRegex, type Program } from './appfinder-regex';
 
 export enum AppfinderActionType {
 	Prefix,
@@ -19,7 +20,7 @@ export interface AppfinderAction {
 	name: string | undefined;
 	command: string | undefined;
 	save: boolean;
-	regex?: RegExp;
+	regex?: Program;
 }
 
 export interface ActionResult {
@@ -27,8 +28,10 @@ export interface ActionResult {
 	save: boolean;
 }
 
+// xfconf_basic_gvariant_to_gvalue stores D-Bus int16 and int32 as G_TYPE_INT,
+// which is all xfconf_channel_get_int and G_VALUE_HOLDS_INT accept.
 const intValue = (value: Variant | undefined): number | undefined =>
-	value?.signature === 'i' && typeof value.value === 'number' && Number.isInteger(value.value)
+	(value?.signature === 'i' || value?.signature === 'n') && typeof value.value === 'number' && Number.isInteger(value.value)
 		&& value.value >= -2147483648 && value.value <= 2147483647 ? value.value : undefined;
 const stringValue = (value: Variant | undefined): string | undefined =>
 	value?.signature === 's' && typeof value.value === 'string' ? value.value : undefined;
@@ -169,7 +172,8 @@ export class XfceAppfinderActions {
 		if (propName === '/actions') {
 			if (this.reloadIdleId === undefined) this.reloadIdleId = setTimeout(() => this.reloadIdle(), 0);
 		} else {
-			const match = /^\/actions\/action-([+-]?\d+)\/(\S{1,30})/.exec(propName);
+			// sscanf "%d" and "%30s" both skip leading C whitespace.
+			const match = /^\/actions\/action-[ \t\n\v\f\r]*([+-]?\d+)\/[ \t\n\v\f\r]*([^ \t\n\v\f\r]{1,30})/.exec(propName);
 			if (!match) return;
 			const action = this.actions.find(item => item.uniqueId === Number(match[1]));
 			if (!action) return;
@@ -224,14 +228,17 @@ export class XfceAppfinderActions {
 				case AppfinderActionType.Regex: {
 					if (!action.regex) {
 						try {
-							action.regex = new RegExp(action.pattern);
+							action.regex = compileRegex(action.pattern);
 						} catch (error) {
+							// g_message, then the next action is tried.
 							this.onRegexError(action.pattern, error);
 							break;
 						}
 					}
-					const match = action.regex.exec(text);
-					if (match) command = expandReferences(action.command, match);
+					const match = execRegex(action.regex, text);
+					// An expansion error ends the search with that error
+					// (*error set, found TRUE), which the caller reports.
+					if (match) command = expandReferences(action.command, match.strings);
 					break;
 				}
 			}
@@ -244,7 +251,7 @@ export class XfceAppfinderActions {
 // g_match_info_expand_references uses backslash references rather than the
 // ECMAScript replacement grammar. Keep a case mode across successive pieces,
 // including empty captures, exactly as the GLib interpolation loop does.
-export function expandReferences(command: string, match: RegExpExecArray): string {
+export function expandReferences(command: string, match: ArrayLike<string | undefined> & { groups?: Record<string, string | undefined> }): string {
 	let result = '';
 	let casing: 'none' | 'u' | 'U' | 'l' | 'L' = 'none';
 	function append(value: string): void {

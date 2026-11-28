@@ -5,6 +5,11 @@
 // Execution uses the platform launcher in appfinder-window.ts.
 
 import type { DesktopEntry, MenuTree, FileSystem, Unsubscribe } from '../../vgtk/platform';
+import { compileRegex, execRegex } from './appfinder-regex';
+// Used only inside functions, so the window module's own import of this
+// file does not observe a partly initialized module.
+import { shellParseArgv } from './appfinder-shell';
+import { markupEscape } from './appfinder-row-model';
 
 export interface Category {
 	id: string;
@@ -32,7 +37,7 @@ export function localFileUri(path: string): string {
 
 export function itemTooltip(entry: DesktopEntry | undefined): string {
 	if (!entry) return '';
-	const escaped = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&apos;');
+	const escaped = markupEscape;
 	return '<b>Name:</b> ' + escaped(entry.name)
 		+ '\n<b>Comment:</b> ' + escaped(entry.comment ?? '')
 		+ '\n<b>Command:</b> ' + escaped(entry.exec ?? '')
@@ -72,6 +77,16 @@ export function collate(a: string, b: string): number {
 
 const casefoldCyrillic = [0x432, 0x434, 0x43e, 0x441, 0x442, 0x442, 0x44a, 0x463, 0xa64b];
 
+// GLib 2.86 carries Unicode 16 tables; ICU in current engines already maps
+// these Unicode 17 letters, which g_unichar_tolower leaves unchanged.
+function unicode17Cased(cp: number): boolean {
+	return cp === 0xa7ce || cp === 0xa7cf || (cp >= 0xa7d2 && cp <= 0xa7d5) || cp === 0xa7f1 ||
+		(cp >= 0x16ea0 && cp <= 0x16eb8) || (cp >= 0x16ebb && cp <= 0x16ed3);
+}
+
+// g_utf8_casefold: casefold_table entries, else g_unichar_tolower. Cherokee
+// capitals have no table entry, so U+13A0 folds to U+AB70 while U+AB70 folds
+// back to U+13A0, exactly as GLib 2.86 does.
 export function casefold(text: string): string {
 	let result = '';
 	for (const ch of text.normalize('NFKD')) {
@@ -79,24 +94,67 @@ export function casefold(text: string): string {
 		if (cp === 0xdf || cp === 0x1e9e) result += 'ss';
 		else if (cp === 0x345) result += '\u03b9';
 		else if (cp === 0x3c2) result += '\u03c3';
-		else if (cp >= 0x13a0 && cp <= 0x13f5) result += ch;
 		else if (cp >= 0x13f8 && cp <= 0x13fd) result += String.fromCodePoint(cp - 8);
 		else if (cp >= 0xab70 && cp <= 0xabbf) result += String.fromCodePoint(cp - 0xab70 + 0x13a0);
 		else if (cp >= 0x1c80 && cp <= 0x1c88) result += String.fromCodePoint(casefoldCyrillic[cp - 0x1c80]);
+		else if (unicode17Cased(cp)) result += ch;
 		else result += ch.toLowerCase();
 	}
 	return result;
 }
 
-let scopedFlags = false;
-try {
-	scopedFlags = new RegExp('a(?i:b)').test('aB');
-} catch {
-	// older browsers do not support scoped flags.
+// One ".*<cmd> *.*(?i)<param>.*" pattern per split of the token. A token
+// without PCRE metacharacters keeps every part literal, so the pattern is
+// evaluated directly; anything else goes through the GRegex matcher.
+interface FuzzyPattern {
+	pattern: string;
+	prefix: number[];
+	suffix: number[];
+	caseless: boolean;
+	literal: boolean;
 }
-type FuzzyPattern = RegExp | { prefix: RegExp; suffix: RegExp };
 let previousToken: string | undefined;
 let patterns: FuzzyPattern[] = [];
+const pcreMeta = /[\\^$.[|()?*+{]/;
+// PCRE2 NEWLINE_ANY, which GRegex selects when no newline flag is given:
+// "." and the " *.*" gap never cross these.
+const newlineAny = new Set([0x0a, 0x0b, 0x0c, 0x0d, 0x85, 0x2028, 0x2029]);
+const caselessCache = new Map<number, RegExp>();
+
+// PCRE2 UTF caseless matching compares single code points through Unicode
+// simple case folding, the same relation as an ECMAScript "iu" class.
+function caselessEqual(a: number, b: number): boolean {
+	if (a === b) return true;
+	let re = caselessCache.get(a);
+	if (!re) {
+		re = new RegExp('^[\\u{' + a.toString(16) + '}]$', 'iu');
+		caselessCache.set(a, re);
+	}
+	return re.test(String.fromCodePoint(b));
+}
+
+function literalAt(source: number[], at: number, part: number[], caseless: boolean): boolean {
+	if (at + part.length > source.length) return false;
+	for (let i = 0; i < part.length; i++) {
+		const a = part[i];
+		const b = source[at + i];
+		if (a !== b && !(caseless && caselessEqual(a, b))) return false;
+	}
+	return true;
+}
+
+// ".*P *.*S.*" without metacharacters: some occurrence of P, then S starting
+// anywhere before the next newline after P.
+function literalFuzzy(source: number[], pattern: FuzzyPattern): boolean {
+	for (let i = 0; i + pattern.prefix.length <= source.length; i++) {
+		if (!literalAt(source, i, pattern.prefix, false)) continue;
+		for (let j = i + pattern.prefix.length; j <= source.length; j++) {
+			if (literalAt(source, j, pattern.suffix, pattern.caseless)) return true;
+			if (newlineAny.has(source[j])) break;
+		}
+	}
+	return false;
+}
 
 export class XfceAppfinderModel {
 	items: ModelItem[] = [];
@@ -126,7 +184,9 @@ export class XfceAppfinderModel {
 		if (extended) {
 			str += item.comment ?? '';
 			str += item.genericName ?? '';
-			for (const keyword of item.keywords) str += keyword + ' ';
+			// garcon_menu_item_new prepends each Keywords value, so the GList
+			// runs in reverse file order.
+			for (const keyword of [...item.keywords].reverse()) str += keyword + ' ';
 		} else {
 			str += item.name + ' ';
 			if (item.exec !== undefined) {
@@ -137,7 +197,8 @@ export class XfceAppfinderModel {
 		return casefold(str);
 	}
 
-	static itemNew(menuItem: DesktopEntry): ModelItem {
+	// visible is garcon_menu_element_get_visible; see itemVisible.
+	static itemNew(menuItem: DesktopEntry, visible = !(menuItem.hidden || menuItem.noDisplay)): ModelItem {
 		const command = menuItem.exec;
 		const p = command?.indexOf(' %') ?? -1;
 		return {
@@ -146,15 +207,69 @@ export class XfceAppfinderModel {
 			command: p !== -1 ? command?.slice(0, p) : command,
 			keyBasic: this.itemKey(menuItem, false),
 			keyExtended: this.itemKey(menuItem, true),
-			notVisible: Boolean(menuItem.hidden || menuItem.noDisplay),
+			notVisible: !visible,
 			categories: [],
 			isFavorite: false,
 		};
 	}
 
-	historyRemoveItems(): void {
+	// garcon_get_environment after garcon_set_environment_xdg (XFCE), split on
+	// ':'. An empty XDG_CURRENT_DESKTOP sets no environment: null shows all.
+	environment: string[] | null = ['XFCE'];
+	// g_find_program_in_path results for TryExec/Exec argv[0], filled by
+	// resolvePrograms before a collection. Unset means no lookup was made.
+	programs: Map<string, boolean> | undefined;
+
+	// garcon_menu_item_get_element_visible: Hidden, NoDisplay, OnlyShowIn or
+	// NotShowIn, then TryExec and Exec argv[0] must be found in PATH. An Exec
+	// that g_shell_parse_argv rejects makes the item invisible.
+	itemVisible(entry: DesktopEntry): boolean {
+		if (entry.hidden || entry.noDisplay) return false;
+		const environment = this.environment;
+		if (environment && entry.onlyShowIn?.length) {
+			if (!entry.onlyShowIn.some(name => environment.includes(name))) return false;
+		} else if (environment && entry.notShowIn?.some(name => environment.includes(name))) return false;
+		if (!this.programs) return true;
+		const tryExec = entry.tryExec !== undefined ? argvZero(entry.tryExec) : undefined;
+		if (tryExec !== undefined && !this.programs.get(tryExec)) return false;
+		const exec = entry.exec !== undefined ? argvZero(entry.exec) : undefined;
+		return exec !== undefined && this.programs.get(exec) === true;
+	}
+
+	async resolvePrograms(menu: MenuTree, fs: Pick<FileSystem, 'stat'>, env: Readonly<Record<string, string>>): Promise<void> {
+		const names = new Set<string>();
+		const walk = (tree: MenuTree) => {
+			for (const node of tree.children) {
+				if (node.kind === 'menu') walk(node);
+				else if (node.kind === 'item') {
+					for (const value of [node.entry.tryExec, node.entry.exec]) {
+						const name = value !== undefined ? argvZero(value) : undefined;
+						if (name !== undefined) names.add(name);
+					}
+				}
+			}
+		};
+		walk(menu);
+		const programs = new Map<string, boolean>();
+		for (const name of names) programs.set(name, await findProgramInPath(name, fs, env) !== undefined);
+		const desktop = env.XDG_CURRENT_DESKTOP;
+		this.environment = desktop === undefined ? ['XFCE'] : desktop === '' ? null : desktop.split(':');
+		this.programs = programs;
+	}
+
+	// model->history_mtime and model->favorites_mtime: GFile seconds, 0 for
+	// "history rows already removed", 1 for a missing or empty file.
+	historyMtime = 0;
+	favoritesMtime = 0;
+
+	// No-op while the stamp is zero, so clear and DELETED events only drop
+	// rows once, and rows from a failed first save survive a clear.
+	historyRemoveItems(): boolean {
+		if (this.historyMtime === 0) return false;
 		for (const row of this.items) if (!row.item && row.command !== undefined) this.itemsHash.delete(row.command);
 		this.items = this.items.filter(item => item.item !== undefined);
+		this.historyMtime = 0;
+		return true;
 	}
 
 	resetFrecency(): void {
@@ -218,8 +333,10 @@ export class XfceAppfinderModel {
 	private collectItem(menuItem: DesktopEntry, category: Category | undefined, desktopIds: Map<string, ModelItem>): boolean {
 		const old = desktopIds.get(menuItem.id);
 		if (!old) {
-			if (menuItem.name === undefined) return false;
-			const item = XfceAppfinderModel.itemNew(menuItem);
+			// garcon_menu_item_new returns NULL without Name or Exec, so such an
+			// entry never reaches the item pool.
+			if (menuItem.name === undefined || menuItem.exec === undefined) return false;
+			const item = XfceAppfinderModel.itemNew(menuItem, this.itemVisible(menuItem));
 			if (category) item.categories.push(category.id);
 			item.isFavorite = this.favoritesHash.has(menuItem.id);
 			this.items.push(item);
@@ -257,6 +374,8 @@ export class XfceAppfinderModel {
 	menuChangedIdle(menu: MenuTree): void {
 		const incoming = new XfceAppfinderModel();
 		incoming.favoritesHash = this.favoritesHash;
+		incoming.environment = this.environment;
+		incoming.programs = this.programs;
 		incoming.collectItems(menu, undefined, new Map(), true);
 		const old = new Map(this.items.filter(row => row.item).map(row => [row.item!.id, row]));
 		for (const row of incoming.items) {
@@ -374,49 +493,53 @@ export class XfceAppfinderModel {
 	favoriteToggle(desktopId: string): string {
 		if (!this.favoritesHash.has(desktopId)) this.favoritesHash.add(desktopId);
 		else this.favoritesHash.delete(desktopId);
+		// Only the first row with the id toggles (desktop_id is set to NULL),
+		// and the row flag flips even when it disagreed with the hash.
 		let contents = '';
+		let found = false;
 		for (const row of this.items) {
 			if (!row.item) continue;
-			if (row.item.id === desktopId) row.isFavorite = !row.isFavorite;
+			if (!found && row.item.id === desktopId) {
+				row.isFavorite = !row.isFavorite;
+				found = true;
+			}
 			if (row.isFavorite) contents += row.item.id + '\n';
 		}
 		return contents;
 	}
 
-	// The upstream splits the query at every position, requiring the first part
-	// case-sensitively and treating the suffix case-insensitively unless uppercase.
-	// Scoped regex flags are not universally supported; use two regexes when absent.
+	// xfce_appfinder_model_fuzzy_match. Upstream splits at every byte; a split
+	// inside a UTF-8 sequence hands PCRE2 an invalid pattern under
+	// PCRE2_NO_UTF_CHECK, so only code point boundaries are generated here.
+	// g_ascii_isupper on the remainder picks "(?-i)" over "(?i)".
 	static fuzzyMatch(source: string, token: string): boolean {
 		if (!token.length) return true;
 		if (token !== previousToken) {
 			previousToken = token;
 			patterns = [];
-			for (let index = 1; index <= token.length; index++) {
-				const commandPart = token.slice(0, index);
-				const paramPart = token.slice(index);
-				const prefix = '.*' + commandPart + ' *.*';
-				try {
-					if (!paramPart || /[A-Z]/.test(paramPart)) {
-						patterns.push(new RegExp(prefix + paramPart + '.*'));
-					} else if (scopedFlags) {
-						patterns.push(new RegExp(prefix + '(?i:' + paramPart + '.*)'));
-					} else {
-						patterns.push({ prefix: new RegExp(prefix), suffix: new RegExp(paramPart + '.*', 'i') });
-					}
-				} catch {
-					// GRegex rejects malformed patterns; try the next split.
-				}
+			const cps = Array.from(token, ch => ch.codePointAt(0)!);
+			const literal = !pcreMeta.test(token);
+			for (let index = 1; index <= cps.length; index++) {
+				const prefix = cps.slice(0, index);
+				const suffix = cps.slice(index);
+				const upper = suffix.some(cp => cp >= 0x41 && cp <= 0x5a);
+				patterns.push({
+					pattern: '.*' + String.fromCodePoint(...prefix) + ' *.*' + (upper ? '(?-i)' : '(?i)') + String.fromCodePoint(...suffix) + '.*',
+					prefix, suffix, caseless: !upper, literal,
+				});
 			}
 		}
+		let codePoints: number[] | undefined;
 		for (const pattern of patterns) {
-			if (pattern instanceof RegExp) {
-				if (pattern.test(source)) return true;
-			} else {
-				// Search all possible split positions so a greedy prefix cannot mask a match.
-				for (let split = 0; split <= source.length; split++) {
-					if (pattern.prefix.test(source.slice(0, split)) && pattern.suffix.test(source.slice(split))) return true;
-				}
+			if (pattern.literal) {
+				codePoints ??= Array.from(source, ch => ch.codePointAt(0)!);
+				if (literalFuzzy(codePoints, pattern)) return true;
+				continue;
 			}
+			// g_regex_match_simple returns FALSE when the pattern does not compile.
+			let program;
+			try { program = compileRegex(pattern.pattern); } catch { continue; }
+			if (execRegex(program, source) !== null) return true;
 		}
 		return false;
 	}
@@ -451,6 +574,131 @@ export function asciiStrtoull(text: string): bigint {
 	return BigInt.asUintN(64, negative ? -value : value);
 }
 
+// argv[0] of g_shell_parse_argv, or undefined when GLib rejects the text.
+function argvZero(text: string): string | undefined {
+	try {
+		return shellParseArgv(text)[0];
+	} catch {
+		return undefined;
+	}
+}
+
+async function isExecutableFile(path: string, fs: Pick<FileSystem, 'stat'>): Promise<boolean> {
+	try {
+		const info = await fs.stat(path);
+		if (!info || info.directory) return false;
+		return info.executable ?? ((info.mode ?? 0) & 0o111) !== 0;
+	} catch {
+		return false;
+	}
+}
+
+// g_find_program_in_path: a name with a '/' is tested as given, otherwise
+// each $PATH element (default "/bin:/usr/bin:.", empty means the current
+// directory). Relative candidates resolve against $PWD, else "/".
+export async function findProgramInPath(program: string, fs: Pick<FileSystem, 'stat'>,
+	env: Readonly<Record<string, string>>): Promise<string | undefined> {
+	const cwd = env.PWD || '/';
+	const absolute = (path: string) => path.startsWith('/') ? path : cwd.replace(/\/$/, '') + '/' + path;
+	if (program.includes('/')) return await isExecutableFile(absolute(program), fs) ? program : undefined;
+	if (!program) return undefined;
+	const search = env.PATH ?? '/bin:/usr/bin:.';
+	for (const dir of search.split(':')) {
+		const candidate = dir ? dir.replace(/\/$/, '') + '/' + program : program;
+		if (await isExecutableFile(absolute(candidate), fs)) return candidate;
+	}
+	return undefined;
+}
+
+// g_shell_quote
+function shellQuote(text: string): string {
+	return "'" + text.replaceAll("'", "'\\''") + "'";
+}
+
+// libxfce4util xfce_expand_desktop_entry_field_codes with an empty URI list,
+// as xfce_appfinder_model_execute calls it. Unknown codes expand to nothing.
+export function expandDesktopEntryFieldCodes(command: string, icon: string | undefined, name: string,
+	uri: string, terminalPrefix: string | undefined): string {
+	let result = terminalPrefix ?? '';
+	const chars = Array.from(command);
+	for (let p = 0; p < chars.length; p++) {
+		if (chars[p] === '%' && p + 1 < chars.length) {
+			switch (chars[++p]) {
+				case 'i':
+					if (icon) result += '--icon ' + shellQuote(icon);
+					break;
+				case 'c':
+					if (name) result += shellQuote(name);
+					break;
+				case 'k':
+					if (uri) result += shellQuote(uri);
+					break;
+				case '%':
+					result += '%';
+					break;
+			}
+		} else result += chars[p];
+	}
+	return result;
+}
+
+// libxfce4util xfce_unescape_desktop_entry_value
+export function unescapeDesktopEntryValue(value: string): string {
+	let result = '';
+	for (let p = 0; p < value.length; p++) {
+		if (value[p] === '\\' && p + 1 < value.length) {
+			const ch = value[++p];
+			switch (ch) {
+				case 's': result += ' '; break;
+				case 'n': result += '\n'; break;
+				case 't': result += '\t'; break;
+				case 'r': result += '\r'; break;
+				case '\\': result += '\\'; break;
+				default: result += '\\' + ch; break;
+			}
+		} else result += value[p];
+	}
+	return result;
+}
+
+export interface ExecuteServices {
+	launcher: { spawn(argv: string[], options?: { cwd?: string; env?: Record<string, string> }): Promise<number> };
+	fs: Pick<FileSystem, 'stat'>;
+	env: Readonly<Record<string, string>>;
+}
+
+// xfce_appfinder_model_execute for a desktop row (command rows return FALSE
+// with is_regular_command set, and the window runs their command instead).
+// Builds argv the way libxfce4util and GLib do, then spawns it directly, so
+// Terminal=true goes through "xfce-open --launch TerminalEmulator". Broadway
+// is not X11, so xfce_spawn drops startup notification and keeps $DISPLAY.
+export async function modelExecute(entry: DesktopEntry, actionName: string | undefined, services: ExecuteServices,
+	warn: (message: string) => void = message => console.warn(message)): Promise<number> {
+	// The popup passes garcon_menu_item_get_actions names, which are display
+	// Names, and garcon_menu_item_get_action returns the first action with
+	// that Name. The view identifies the clicked action by id instead.
+	const name = actionName !== undefined ? entry.actions?.find(action => action.id === actionName)?.name : undefined;
+	const command = actionName !== undefined ? entry.actions?.find(action => action.name === name)?.exec : entry.exec;
+	if (!command) throw new Error('Application or action has no command');
+	let prefix: string | undefined;
+	if (entry.terminal) {
+		prefix = await findProgramInPath('xfce-open', services.fs, services.env) !== undefined
+			? 'xfce-open --launch TerminalEmulator ' : 'exo-open --launch TerminalEmulator ';
+	}
+	const expanded = expandDesktopEntryFieldCodes(command, entry.icon, entry.name, localFileUri(entry.path), prefix);
+	const argv = shellParseArgv(unescapeDesktopEntryValue(expanded));
+	let cwd = entry.pathDirectory || undefined;
+	if (cwd !== undefined) {
+		let directory = false;
+		try { directory = (await services.fs.stat(cwd))?.directory === true; } catch { /* g_file_test FALSE */ }
+		if (!directory) {
+			warn('Working directory "' + cwd + '" does not exist. It won\'t be used when spawning "' + argv[0] + '".');
+			cwd = undefined;
+		}
+	}
+	return services.launcher.spawn(argv, cwd !== undefined ? { cwd } : undefined);
+}
+
 // Upstream mapped file parsers consume newline-terminated records only.
 function completeLines(contents: string): string[] {
 	return contents.split('\0', 1)[0].split('\n').slice(0, -1);
@@ -463,7 +711,7 @@ export class ModelFiles {
 	readonly favoritesPath: string;
 	readonly frecencyPath: string;
 	private readonly configDirs: string[];
-	private monitors: Partial<Record<"history" | "favorites", {path: string; mtime: number; stop: Unsubscribe}>> = {};
+	private monitors: Partial<Record<'history' | 'favorites', { path: string; mtime: number; stop: Unsubscribe }>> = {};
 	private queue: Promise<void> = Promise.resolve();
 	private disposed = false;
 
@@ -525,10 +773,19 @@ export class ModelFiles {
 		}
 	}
 
+	// The stamp lives on the model (history_mtime, favorites_mtime); the
+	// monitor record exposes it for callers that hold the monitor.
+	private stamp(kind: 'history' | 'favorites'): { mtime: number } {
+		const model = this.model;
+		return kind === 'history'
+			? { get mtime() { return model.historyMtime; }, set mtime(value: number) { model.historyMtime = value; } }
+			: { get mtime() { return model.favoritesMtime; }, set mtime(value: number) { model.favoritesMtime = value; } };
+	}
+
 	private async monitor(kind: 'history' | 'favorites', path: string): Promise<void> {
 		if (this.disposed) return;
-		let state = this.monitors[kind];
-		if (state?.path !== path) {
+		const stamp = this.stamp(kind);
+		if (this.monitors[kind]?.path !== path) {
 			this.monitorStop(kind);
 			try {
 				const stop = this.fs.watch(path, () => {
@@ -537,11 +794,8 @@ export class ModelFiles {
 						if (current?.path !== path) return;
 						const exists = await this.lookup([path]);
 						if (!exists) {
-							if (kind === 'history') {
-								this.model.historyRemoveItems();
-								current.mtime = 0;
-								this.onChanged();
-							}
+							// history_remove_items is a no-op once the stamp is zero.
+							if (kind === 'history' && this.model.historyRemoveItems()) this.onChanged();
 							return; // favorites deletion is ignored upstream
 						}
 						const mtime = await this.fileGetMtime(path);
@@ -559,11 +813,13 @@ export class ModelFiles {
 						if (kind === 'history') current.mtime = mtime;
 					}).catch(() => {});
 				});
-				state = { path, mtime: 1, stop };
-				this.monitors[kind] = state;
-			} catch (error) { this.onDiagnostic(error); return; }
+				this.monitors[kind] = Object.defineProperties({ path, stop } as { path: string; mtime: number; stop: Unsubscribe }, {
+					mtime: { get: () => stamp.mtime, set: (value: number) => { stamp.mtime = value; }, enumerable: true },
+				});
+			} catch (error) { this.onDiagnostic(error); }
 		}
-		state.mtime = await this.fileGetMtime(path);
+		// Set even when g_file_monitor_file failed.
+		stamp.mtime = await this.fileGetMtime(path);
 	}
 
 	private async renameBookmarksFile(): Promise<void> {
@@ -639,7 +895,6 @@ export class ModelFiles {
 	clearCommandHistory(): Promise<void> {
 		return this.enqueue(async () => {
 			this.model.clearCommandHistory();
-			if (this.monitors.history) this.monitors.history.mtime = 0;
 			await this.unlink(this.historyPath);
 		});
 	}
