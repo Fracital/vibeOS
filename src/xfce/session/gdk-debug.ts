@@ -35,9 +35,24 @@ export function gdkDebugFlags(env: Readonly<Record<string, string>>, options: re
 	return { flags };
 }
 
-// g_message through the default GLib handler: no program prefix at
-// MESSAGE level; GDK_NOTE (MISC, ...) before each backend it tries
-export function gdkTryingBackend(now = new Date()): string {
-	const pad = (n: number, w = 2) => String(n).padStart(w, '0');
-	return 'Gdk-Message: ' + pad(now.getHours()) + ':' + pad(now.getMinutes()) + ':' + pad(now.getSeconds()) + '.' + pad(now.getMilliseconds(), 3) + ': Trying broadway backend\n';
+// apply one --gdk-debug or --gdk-no-debug value to the current flags
+export function applyGdkDebug(flags: Set<string>, name: string, value: string, stderr: (text: string) => void): Set<string> | undefined {
+	const parsed = parseGdkDebug(value, stderr);
+	if (!parsed.size && value !== '') return undefined;
+	return name === 'gdk-debug' ? new Set([...flags, ...parsed]) : new Set([...flags].filter(key => !parsed.has(key)));
 }
+
+// g_message through the default GLib handler: no program prefix at
+// MESSAGE level
+const gdkMessage = (text: string, now: Date) => {
+	const pad = (n: number, w = 2) => String(n).padStart(w, '0');
+	return 'Gdk-Message: ' + pad(now.getHours()) + ':' + pad(now.getMinutes()) + ':' + pad(now.getSeconds()) + '.' + pad(now.getMilliseconds(), 3) + ': ' + text + '\n';
+};
+// gdk_display_open with the misc flag: GDK_NOTE before each backend it
+// tries, and the Broadway backend's note when it cannot reach a named
+// display (the wasm socket layer has no such address family)
+export function gdkOpenDisplayNotes(named: boolean, now = new Date()): string {
+	return gdkMessage('Trying broadway backend', now) +
+		(named ? gdkMessage('Unable to init Broadway server: Unable to create socket: Address family not supported by protocol\n', now) : '');
+}
+export const gdkTryingBackend = (now = new Date()) => gdkOpenDisplayNotes(false, now);

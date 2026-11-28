@@ -119,6 +119,7 @@ const scenario = async (mode, end) => {
 	window.__sessionDiffRecord = record;
 	const step = (name, value) => record.steps.push({ name, value });
 	const home = '/home/user';
+	let authorityPath;
 	const files = async (withAuthority = true) => {
 		const found = {};
 		const walk = async (dir) => {
@@ -141,10 +142,10 @@ const scenario = async (mode, end) => {
 				const st = await s.fs('stat', path);
 				found[path] = { mode: st.mode, text: path.endsWith('.xml') ? String(await s.fs('text', path)) : undefined };
 			}
-		// setup_environment: $ICEAUTHORITY, or ~/.ICEauthority when unset.
-		// The cookies in it are random, so only its existence and mode count.
-		const authority = (await run(['busybox', 'sh', '-c', 'echo "$ICEAUTHORITY"'])).stdout.trim() || home + '/.ICEauthority';
-		if (withAuthority && await s.fs('exists', authority)) found['ICE authority file'] = { mode: (await s.fs('stat', authority)).mode };
+		// setup_environment: $ICEAUTHORITY as the manager saw it, or
+		// ~/.ICEauthority when unset. The cookies in it are random, so only
+		// its existence and mode count.
+		if (withAuthority && authorityPath && await s.fs('exists', authorityPath)) found['ICE authority file'] = { mode: (await s.fs('stat', authorityPath)).mode };
 		return found;
 	};
 	const xfconf = async () => (await run(['xfconf-query', '-c', 'xfce4-session', '-lv'])).stdout;
@@ -194,6 +195,7 @@ const scenario = async (mode, end) => {
 	const managers = s.processes().filter(p => p.name === 'xfce4-session');
 	step('manager processes', managers.map(p => ({ runtime: p.runtime === 'js' ? 'js' : 'wasm', argv: p.argv })));
 	const managerPid = managers[0]?.pid;
+	authorityPath = (await run(['busybox', 'sh', '-c', 'echo "$ICEAUTHORITY"'])).stdout.trim() || home + '/.ICEauthority';
 	bus.onSignal(sig => record.signals.push({ at: record.steps.length, ...sig }));
 	for (const iface of ['org.xfce.Session.Manager', 'org.xfce.Session.Client', 'org.xfce.Session.Client2'])
 		await bus.busCall('AddMatch', 's', ["type='signal',interface='" + iface + "'"]);
@@ -207,6 +209,9 @@ const scenario = async (mode, end) => {
 	step('xfce4-session --display', await run(['xfce4-session', '--display'], { SESSION_MANAGER: '' }));
 	for (const args of [['--gdk-debug=all', '-V'], ['--gdk-debug', 'misc', '--display=:9', '-V'], ['--gdk-debug', 'bogus', '-V'], ['--gdk-debug', 'help', '-V'], ['--gdk-debug', 'all', '--gdk-no-debug', 'misc', '-V'], ['--gtk-debug', 'all', '-V']])
 		step('xfce4-session ' + args.join(' '), await run(['xfce4-session', ...args], { SESSION_MANAGER: '' }));
+	step('xfce4-session -V with BROADWAY_DISPLAY', await run(['xfce4-session', '-V'], { SESSION_MANAGER: '', BROADWAY_DISPLAY: ':9' }));
+	step('xfce4-session -V with empty BROADWAY_DISPLAY', await run(['xfce4-session', '-V'], { SESSION_MANAGER: '', BROADWAY_DISPLAY: '' }));
+	step('xfce4-session --gdk-debug misc -V with BROADWAY_DISPLAY', await run(['xfce4-session', '--gdk-debug', 'misc', '-V'], { SESSION_MANAGER: '', BROADWAY_DISPLAY: ':9' }));
 	step('xfce4-session -V with GDK_DEBUG', await run(['xfce4-session', '-V'], { SESSION_MANAGER: '', GDK_DEBUG: 'misc' }));
 	step('xfce4-session with SESSION_MANAGER set', await run(['xfce4-session'], { SESSION_MANAGER: 'local/unix:/tmp/.ICE-unix/1' }));
 	const logoutCli = [['--help'], ['-?'], ['--help-all'], ['--help-gtk'], ['-V'], ['--version'], ['--display=:9', '-V'], ['--gdk-debug', 'all', '-V'], ['--gdk-debug', 'misc', '-V'], ['--gdk-debug', 'help', '-V'], ['--gdk-debug', 'bogus', '-V'], ['--gdk-debug=all', '--bogus', '-V'], ['--gtk-debug', 'all', '-V'], ['--suspend'], ['-s'], ['--hibernate'], ['--hybrid-sleep'], ['--switch-user'], ['--bogus', '--suspend']];
@@ -224,7 +229,7 @@ const scenario = async (mode, end) => {
 		'iceauth -f ' + ice + ' list',
 		'iceauth -f ' + ice + ' list XSMP',
 		'iceauth -f ' + ice + ' info',
-		'iceauth -f ' + ice + ' extract - XSMP | busybox od -An -tx1',
+		'iceauth -f ' + ice + ' extract /tmp/diff-extract XSMP',
 		'iceauth -f ' + ice + ' remove protoname=ICE',
 		'iceauth -f ' + ice + ' list',
 		'echo help | iceauth -f ' + ice + ' -i',
@@ -241,7 +246,8 @@ const scenario = async (mode, end) => {
 		step('sh: ' + script, { ...r, output: await s.fs('text', capture).catch(e => 'unreadable: ' + e) });
 	}
 	step('iceauth file bytes', await s.fs('read', ice).then(b => [...b]).catch(e => 'unreadable: ' + e));
-	await run(['busybox', 'rm', '-f', ice, capture]);
+	step('iceauth extract bytes', await s.fs('read', '/tmp/diff-extract').then(b => [...b]).catch(e => 'unreadable: ' + e));
+	await run(['busybox', 'rm', '-f', ice, capture, '/tmp/diff-extract']);
 
 	// org.xfce.Session.Manager (xfsm-manager-dbus.xml)
 	step('Introspect manager', await call({ interface: 'org.freedesktop.DBus.Introspectable', member: 'Introspect' }));
@@ -472,19 +478,22 @@ for (const name of new Set([...sa.keys(), ...sb.keys()])) {
 // Order and content of every signal are compared. Which harness step was
 // running when a signal arrived is timing (a CLI may exit before or after
 // the manager's following signal), so the step is kept in the record only.
-// Back-to-back client StateChanged signals with the same transition follow
-// each client's own reply (SaveYourselfDone from two separate processes),
-// so within such a run the clients are compared in path order.
+// Between two manager signals, client signals follow each client's own
+// replies and exit (separate processes), so their interleaving across
+// clients is a race in both builds. Each client's own sequence is compared
+// in order; the manager signals stay in place as barriers.
 const signals = r => {
 	const list = r.signals.map(({ at, ...s }) => s);
-	const same = (a, b) => a.member === 'StateChanged' && b.member === 'StateChanged' && a.interface === 'org.xfce.Session.Client' && b.interface === a.interface && JSON.stringify(a.values) === JSON.stringify(b.values);
+	const out = [];
 	for (let i = 0; i < list.length;) {
-		let j = i + 1;
-		while (j < list.length && same(list[i], list[j])) j++;
-		list.splice(i, j - i, ...list.slice(i, j).sort((a, b) => a.path.localeCompare(b.path)));
+		if (!list[i].path.startsWith('/org/xfce/SessionClients/')) { out.push(list[i++]); continue; }
+		let j = i;
+		while (j < list.length && list[j].path.startsWith('/org/xfce/SessionClients/')) j++;
+		const run = list.slice(i, j), paths = [...new Set(run.map(x => x.path))].sort();
+		for (const path of paths) out.push(...run.filter(x => x.path === path));
 		i = j;
 	}
-	return list;
+	return out;
 };
 const signalsA = signals(a), signalsB = signals(b);
 for (const d of diff(signalsA, signalsB)) differences.push({ step: 'signals', ...d });

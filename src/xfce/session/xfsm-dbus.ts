@@ -34,6 +34,8 @@ export interface SessionBusOptions {
 	nameAcquired?(): void;
 	busAcquired?(name:string):void | Promise<void>;
 	busName?: string;
+	// the logout dialog is up (xfsm_logout_dialog's nested main loop runs)
+	dialogShowing?(): boolean;
 }
 const variant = (value: PropertyValue): Variant => ({ signature: typeof value === 'string' ? 's' : typeof value === 'number' ? 'y' : 'as', value });
 const text = (value: unknown): string => String(value);
@@ -102,8 +104,18 @@ export class XfsmDbus {
 			if (value !== undefined) this.emit(client.objectPath, clientInterface, 'SmPropertyChanged', 'sv', [name, variant(value)]);
 		}
 	}
-	private schedule(operation: () => void | Promise<void>, request: string): void {
-		if (this.saveIdle !== undefined || this.dispatchingSave || this.manager.state !== ManagerState.Idle)
+	// In C the previous request's handler blocks the main loop until its
+	// logout dialog runs a nested loop or the manager leaves the idle state;
+	// a request that arrives meanwhile waits in the socket and is then checked
+	// (xfsm_manager_save_yourself_dbus). The browser preflight is
+	// asynchronous, so a request waits here for that same point.
+	private async settled(): Promise<void> {
+		while (this.dispatchingSave && !this.stopped && this.manager.state === ManagerState.Idle && !this.options.dialogShowing?.())
+			await new Promise(resolve => setTimeout(resolve, 20));
+	}
+	private async schedule(operation: () => void | Promise<void>, request: string): Promise<void> {
+		await this.settled();
+		if (this.saveIdle !== undefined || this.manager.state !== ManagerState.Idle)
 			throwError(XfsmErrorCode.BadState, 'Session manager must be in idle state when requesting a ' + request);
 		this.saveIdle = setTimeout(() => {
 			this.saveIdle = undefined;
@@ -150,8 +162,8 @@ export class XfsmDbus {
 	private managerMethods(): Methods {
 		const actions = this.options.actions;
 		const can = (action: SessionAction): Method => ['', 'b', async () => [(await actions.capabilities())[action]]];
-		const invoke = (action:'suspend'|'hibernate'|'hybrid-sleep'|'switch-user'): Method => ['', '', () => {
-			this.schedule(() => {
+		const invoke = (action:'suspend'|'hibernate'|'hybrid-sleep'|'switch-user'): Method => ['', '', async () => {
+			await this.schedule(() => {
 				if(this.options.transientAction)return this.options.transientAction(action);
 				if(action==='hybrid-sleep')throw Error('Hybrid sleep is unavailable');
 				return actions.invoke(action);
@@ -163,10 +175,10 @@ export class XfsmDbus {
 			GetEnvironment: ['', 'a{ss}', () => [Object.entries(this.options.env())]],
 			ListClients: ['', 'ao', () => [this.manager.runningClients.map(c => c.objectPath)]],
 			GetState: ['', 'u', () => [this.manager.state]],
-			Checkpoint: ['s', '', ([name]) => { this.schedule(() => this.options.checkpoint(text(name)), 'checkpoint'); return []; }],
-			Logout: ['bb', '', ([prompt, save]) => { this.schedule(() => this.options.logout(Boolean(prompt), Boolean(save)), 'shutdown'); return []; }],
-			Shutdown: ['b', '', ([save]) => { this.schedule(() => this.options.shutdown('shutdown', Boolean(save)), 'shutdown'); return []; }],
-			Restart: ['b', '', ([save]) => { this.schedule(() => this.options.shutdown('restart', Boolean(save)), 'restart'); return []; }],
+			Checkpoint: ['s', '', async ([name]) => { await this.schedule(() => this.options.checkpoint(text(name)), 'checkpoint'); return []; }],
+			Logout: ['bb', '', async ([prompt, save]) => { await this.schedule(() => this.options.logout(Boolean(prompt), Boolean(save)), 'shutdown'); return []; }],
+			Shutdown: ['b', '', async ([save]) => { await this.schedule(() => this.options.shutdown('shutdown', Boolean(save)), 'shutdown'); return []; }],
+			Restart: ['b', '', async ([save]) => { await this.schedule(() => this.options.shutdown('restart', Boolean(save)), 'restart'); return []; }],
 			CanShutdown: can('shutdown'), CanRestart: can('restart'), CanSuspend: can('suspend'), CanHibernate: can('hibernate'),
 			CanHybridSleep: ['', 'b', () => [false]],
 			Suspend: invoke('suspend'), Hibernate: invoke('hibernate'), SwitchUser: invoke('switch-user'),

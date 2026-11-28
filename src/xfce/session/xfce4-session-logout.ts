@@ -2,7 +2,7 @@
 // Copyright (c) 2004,2008 Brian Tarricone, 2004 Benedikt Meurer.
 import type { CommandIO } from './cli.ts';
 import { encode } from './cli.ts';
-import { gdkDebugFlags, gdkTryingBackend } from './gdk-debug.ts';
+import { applyGdkDebug, gdkDebugFlags, gdkOpenDisplayNotes } from './gdk-debug.ts';
 import type { Bus } from '../../vgtk/platform/types';
 export const sessionDestination = 'org.xfce.SessionManager';
 export const sessionPath = '/org/xfce/SessionManager';
@@ -45,11 +45,12 @@ export async function runLogoutCommand(io: CommandIO, services: LogoutCommandSer
 	const stderr = (text: string) => io.stderr(encode(text));
 	// gdk_pre_parse reads $GDK_DEBUG before option parsing
 	let debug = gdkDebugFlags(io.env, [], stderr).flags, parsed = true;
+	let display = false;
 	const debugOption = (name: string, value: string | undefined): boolean => {
 		if (value === undefined) return false;
-		const next = gdkDebugFlags({}, [[name, value]], stderr);
-		if (next.error) return false;
-		debug = name === 'gdk-debug' ? new Set([...debug, ...next.flags]) : new Set([...debug].filter(key => !next.flags.has(key)));
+		const next = applyGdkDebug(debug, name, value, stderr);
+		if (!next) return false;
+		debug = next;
 		return true;
 	};
 	// gtk_init_with_args() consumes known GOption/GTK options. Upstream
@@ -68,8 +69,10 @@ export async function runLogoutCommand(io: CommandIO, services: LogoutCommandSer
 			else if (['display','class','name','gtk-module','gdk-debug','gdk-no-debug','gtk-debug','gtk-no-debug'].includes(name)) {
 				if (i + 1 === argv.length) { parsed = false; break; }
 				if ((name === 'gdk-debug' || name === 'gdk-no-debug') && !debugOption(name, argv[i + 1])) { parsed = false; break; }
+				if (name === 'display') display = true;
 				i++;
 			}
+			else if (name.startsWith('display=')) display = true;
 			else if (/^gdk-(no-)?debug=/.test(name)) {
 				const eq = name.indexOf('=');
 				if (!debugOption(name.slice(0, eq), name.slice(eq + 1))) { parsed = false; break; }
@@ -86,7 +89,7 @@ export async function runLogoutCommand(io: CommandIO, services: LogoutCommandSer
 		}
 	}
 	// gdk_display_open: GDK_NOTE (MISC) before the backend it tries
-	if (parsed && debug.has('misc')) stderr(gdkTryingBackend());
+	if (parsed && debug.has('misc')) stderr(gdkOpenDisplayNotes(display || io.env.BROADWAY_DISPLAY !== undefined));
 	if (flags.has('version')) { io.stdout(encode(version)); return 0; }
 	const allowSave = !flags.has('fast');
 	let member = 'Logout', signature = 'bb', args: unknown[] = [!flags.has('logout'), allowSave];

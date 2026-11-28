@@ -26,7 +26,8 @@ test('xfce4-session notes the backend before the display and version', () => {
 	assert.equal(version.code, 0);
 	assert.match(version.stderr, time);
 	const display = parseManagerOptions(['xfce4-session', '--gdk-debug=misc', '--display=:9', '-V']);
-	assert.match(display.stderr, /^Gdk-Message: .*Trying broadway backend\nxfce4-session: Cannot open display: :9\./);
+	assert.match(display.stderr, /^Gdk-Message: .*Trying broadway backend\nGdk-Message: .*: Unable to init Broadway server: Unable to create socket: Address family not supported by protocol\n\nxfce4-session: Cannot open display: :9\./);
+	assert.equal(parseManagerOptions(['xfce4-session', '--gdk-debug', 'all', '--gdk-no-debug', 'misc', '-V']).stderr, undefined);
 	assert.match(parseManagerOptions(['xfce4-session', '-V'], { GDK_DEBUG: 'misc' }).stderr, time);
 	assert.equal(parseManagerOptions(['xfce4-session', '--gdk-debug', 'bogus', '-V']).stderr, "xfce4-session: Error parsing option --gdk-debug.\nType 'xfce4-session --help' for usage.\n");
 	assert.equal(parseManagerOptions(['xfce4-session', '--gdk-debug', 'all', '--help']).stderr, undefined);

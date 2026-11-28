@@ -31,7 +31,8 @@ test('manager GOption parsing distinguishes boot, version, help and invalid opti
 	// the wasm Broadway GDK opens only its own display
 	assert.deepEqual(parseManagerOptions(['xfce4-session','--display',':1','-V']),{kind:'exit',code:1,stderr:"xfce4-session: Cannot open display: :1.\nType 'xfce4-session --help' for usage.\n"});
 	assert.equal(parseManagerOptions(['xfce4-session','--display=','-V']).stderr,"xfce4-session: Cannot open display: .\nType 'xfce4-session --help' for usage.\n");
-	assert.equal(parseManagerOptions(['xfce4-session','-V'],{DISPLAY:':9'}).stderr,"xfce4-session: Cannot open display: .\nType 'xfce4-session --help' for usage.\n");
+	assert.equal(parseManagerOptions(['xfce4-session','-V'],{BROADWAY_DISPLAY:':9'}).stderr,"xfce4-session: Cannot open display: .\nType 'xfce4-session --help' for usage.\n");
+	assert.equal(parseManagerOptions(['xfce4-session','-V'],{DISPLAY:':9'}).code,0);
 	assert.equal(parseManagerOptions(['xfce4-session','--display',':1','--help']).code,0);
 	assert.equal(parseManagerOptions(['xfce4-session','--display',':1','--nonsense']).stderr,"xfce4-session: Unknown option --nonsense.\nType 'xfce4-session --help' for usage.\n");
 	assert.match(parseManagerOptions(['xfce4-session','-V']).stdout,/xfce4-session 4.21.2-dev-0a38247 \(Xfce 4.21\)/);

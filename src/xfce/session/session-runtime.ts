@@ -322,6 +322,7 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 			},
 			actions: lowLevel,
 			busName: services.env.XFCE4_SESSION_DBUS_BUS_NAME,
+			dialogShowing: () => logoutLifecycle.active,
 			nameLost: async()=>{
 				verbose.trace('name_lost','main.c',212,'name_lost\n');
 				verbose.trace('name_lost','main.c',226,'Disconnected from D-Bus');

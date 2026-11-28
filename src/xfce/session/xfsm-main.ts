@@ -3,7 +3,7 @@
 // environment where dbus-launch exists; never invoke the host shell.
 import type { FileSystem } from '../../vgtk/platform/types';
 import { guestPath,encode,type CommandIO } from './cli.ts';
-import { gdkDebugFlags, gdkTryingBackend } from './gdk-debug.ts';
+import { applyGdkDebug, gdkDebugFlags, gdkOpenDisplayNotes } from './gdk-debug.ts';
 
 
 export async function requireSessionBus(
@@ -64,9 +64,9 @@ export function parseManagerOptions(argv:readonly string[],env:Readonly<Record<s
 	// gdk_pre_parse reads $GDK_DEBUG before any option callback runs
 	let debug=gdkDebugFlags(env,[],text=>{debugOutput+=text;});
 	const debugOption=(name:string,value:string):string|undefined=>{
-		const next=gdkDebugFlags({},[[name,value]],text=>{debugOutput+=text;});
-		if(next.error)return next.error;
-		debug={flags:name==='gdk-debug'?new Set([...debug.flags,...next.flags]):new Set([...debug.flags].filter(key=>!next.flags.has(key)))};
+		const next=applyGdkDebug(debug.flags,name,value,text=>{debugOutput+=text;});
+		if(!next)return 'Error parsing option --'+name;
+		debug={flags:next};
 		return undefined;
 	};
 	for(let i=1;i<argv.length;i++){
@@ -89,11 +89,12 @@ export function parseManagerOptions(argv:readonly string[],env:Readonly<Record<s
 		else if(arg.startsWith('-')&&arg.length>1)return invalid('Unknown option '+arg);
 	}
 	// gtk_init_with_args opens the display after parsing the options. The
-	// wasm Broadway GDK opens only its own display: a --display name or a
-	// $DISPLAY fails, and the message names the --display argument (empty
-	// without one), as the wasm build prints it.
-	if(debug.flags.has('misc'))debugOutput+=gdkTryingBackend();
-	if(display!==undefined||env.DISPLAY!==undefined)return invalid('Cannot open display: '+(display??''));
+	// wasm Broadway GDK opens only its default display: a --display name or
+	// $BROADWAY_DISPLAY fails ($DISPLAY is not read by this backend), and the
+	// message names the --display argument, empty without one.
+	const named=display!==undefined||env.BROADWAY_DISPLAY!==undefined;
+	if(debug.flags.has('misc'))debugOutput+=gdkOpenDisplayNotes(named);
+	if(named)return invalid('Cannot open display: '+(display??''));
 	if(version)return {kind:'exit',code:0,...(debugOutput?{stderr:debugOutput}:{}),stdout:'xfce4-session 4.21.2-dev-0a38247 (Xfce 4.21)\n\nCopyright (c) 2003-2026\n\tThe Xfce development team. All rights reserved.\n\nPlease report bugs to <https://gitlab.xfce.org/xfce/xfce4-session/-/issues>.\n'};
 	return {kind:'start',disableTcp,...(debugOutput?{stderr:debugOutput}:{})};
 }
