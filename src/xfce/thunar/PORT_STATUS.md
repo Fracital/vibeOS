@@ -294,3 +294,32 @@ Remaining visual gaps relayed: column requisitions, clipped text, sort-indicator
 - All four fresh captures from the final stage settled with actual focus, 9x28px rows, 27 Cairo text cells, no fallback and deterministic 13-folder home fixture. Frozen ref-aefc3ef before (a962e79c / vgtk18 matrix) -> after full/frame/client C1 2426/2156/1849 -> 1450/1146/839; C2 9790/8681/7447 -> 5913/4811/3577; F1 2856/2536/2221 -> 1452/1125/810; F2 10355/9327/8064 -> 5938/4776/3513. Menu/toolbar/sidebar/header/rows/empty/status after C1 0/808/17/0/2/0/12 C2 0/3521/32/0/3/0/21 F1 0/783/15/0/2/0/10 F2 0/3463/31/0/3/0/16. Toolbar 1773/7337/1748/7475 -> 808/3521/783/3463; rows 47/57/448/542 -> 2/3/2/3; entry frame 934/3694/934/3694 -> 0/0/0/0, gutters 31/122/31/122 -> 0/0/0/0. Type 27/27/27/27 and Date 18/27/18/27 -> zero; row icons 0/0/401/485 -> zero. All requested post-fix references reproduced. Other client regions unchanged. Remaining input text 557/1730/532/1672, location icon 0/938/0/938, search icon 251/853/251/853 and Name overhang 2/3/2/3 routed to vgtk-render-2 (icon source selection still to verify); sidebar/status corners and frame residuals remain shared XFWM/render. Overall exact RGBA still FAIL; no tolerance, masks or alignment shifts.
 - Focused location style gate 16/16 transitions across C1/C2/F1/F2: actual View Pathbar Style, Go Open Location temporary entry with focus, navigate /home/user/Documents/ and restore pathbar, View Toolbar Style restore permanent entry; exactly one bin child each step. Initial C1 interaction failed because GtkMenu activates the action before popdown restores its previous focus, blurring and immediately removing the temporary entry. Owner now defers only the menu-originated location action to a microtask after popdown, with disposed guard; direct keyboard/filler entry request unchanged. Rebuilt and reran all four cells; rejected run retained .parity/location-bin-chromium-1x-menu-focus-failed. This extra focus-order change was discovered by the interaction gate, not a pixel compensation. 127 units passed, one existing skip, strict TS and diff check passed.
 - Serial private Xvfb, HTTP 4670/CDP 9670, distinct private dbus-run-session and prefix xfconfd PID verified equals registered owner per run: C1 453682, C2 457850, F1 462240, F2 466834. Both Firefox captures finished in the original serial invocation after the prior incomplete report; all four retained captures independently recounted 05:27Z and stage hashes verified; no redundant browser launch. Evidence .parity/location-bin-evidence/matrix.json SHA256 c58f341b906cedeeb143b5fe2f6a6ee92c6095f305e7b04bba2e9dfa16435e02; geometry-partition.json SHA256 4913370480bbc280a45979ba6acc09bd2c1f7c56816d7b92b02267e8e03a82dd; raw captures and per-cell private-bus.txt .parity/location-bin-{chromium,firefox}-{1,2}x/. Scratch harness .parity/{composited-location-bin.mjs,run-location-bin-cell.sh,report-location-bin.py}. Local owner commit only, no push/deploy.
+
+### 2026-11-28 GApplication process and D-Bus handlers
+
+- Closes the gaps at :81 (application handlers, bus activation, GApplication
+  CLI interfaces) and :139 (application host/window creation and GApplication
+  registration) on the shared layer from 4f7b8676. A `thunar` or `Thunar`
+  exec is a kernel CLI process running GtkApplication org.xfce.Thunar
+  (thunar-application-host.ts runThunar): the primary owns org.xfce.Thunar
+  plus org.xfce.FileManager and org.freedesktop.FileManager1 (flags 0, as
+  thunar_application_dbus_init), each window is a WM toplevel with its own
+  window worker, and a later invocation forwards its command line. --daemon,
+  --quit, -w, -B, --version and the hidden --sm-client-id follow
+  thunar-application.c; bus activation through the three .service files
+  (--gapplication-service) starts the same process.
+- thunar-dbus-service.c: every method of org.xfce.FileManager, org.xfce.Trash,
+  org.freedesktop.FileManager1 and org.xfce.Thunar in upstream order with
+  its validation. DisplayFolder, DisplayFolderAndSelect, Launch, Execute,
+  LaunchFiles, ShowFolders, ShowItems and Terminate work; trash methods fail
+  with GIO's Operation not supported because the runtime has no GVfs, as the
+  wasm build does. Methods whose dialog or job is not ported (chooser,
+  properties, preferences, bulk renamer, rename and create dialogs,
+  copy/move/link/unlink/trash jobs, empty trash, untrusted launcher prompt)
+  return a G_IO_ERROR_NOT_SUPPORTED D-Bus error naming the missing piece.
+  No method reports success without doing its work.
+- Tests: tests/application-gapp.test.mjs 9/9, tests/dbus-handlers.test.mjs
+  4/4 over the real JS bus with a stub window worker; the existing suite
+  127 pass, 1 skip. The real window worker has not run through this path in
+  a browser yet. Feature table: FEATURES.md (41 of 285 reachable rows done
+  before this slice).

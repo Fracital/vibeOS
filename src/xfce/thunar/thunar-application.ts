@@ -1,15 +1,33 @@
-// Thunar 4.21.7 c5787ce8, thunar-application.c option_entries,
-// process_filenames, process_files and process_files_finish.
+// Thunar 4.21.7 c5787ce8, thunar/thunar-application.c: option_entries,
+// class_init, init, dbus_init, startup, shutdown, handle_local_options,
+// command_line, dbus_register, activate, quit, get_daemon, set_daemon,
+// close_all_windows, get_windows, has_windows, open_window, bulk_rename,
+// process_files_finish, process_files and process_filenames; main.c.
+// Copyright (c) 2005-2007 Benedikt Meurer <benny@xfce.org>
+// Copyright (c) 2005 Jeff Franks <jcfranks@xfce.org>
+// Copyright (c) 2009-2011 Jannis Pohlmann <jannis@xfce.org>
 // GPL-2.0-or-later; see THUNAR.LICENSE.
-// Window creation/presentation, daemon and bulk renamer are host operations.
-// This module does not acquire bus names or fabricate windows.
-import { ThunarFileCache, GioError, type ThunarFile } from './thunar-file';
+// The GApplication D-Bus side is src/vgtk/platform/gapplication.ts and the
+// window, launcher and display glue is thunar-application-host.ts. Session
+// management, udev volume management, libcanberra and the accel map are
+// compiled out of the wasm build or not ported; the dialogs and jobs the
+// operations below need are named in the GError each one returns.
+import { ThunarFileCache, GioError, fileLocation, type ThunarFile } from './thunar-file';
 import { pokeFile, type BrowserMountOperations } from './thunar-browser';
+import { ThunarDBusService, type ThunarDBusApplication, type ThunarDBusWindow, type ThunarScreen } from './thunar-dbus-service';
+import type { ThunarPreferences } from './thunar-preferences';
+import { GProcessExit, canonicalizePath, lookupPlatformData, readBytestring, type GApplication, type GApplicationClass, type GApplicationCommandLine, type ParseCommandLine, type PlatformData } from '../../vgtk/platform/gapplication';
+import { gOptionParser } from '../../vgtk/platform/gapplicationHost';
+import { g_application_add_main_option_entries, g_application_set_option_context_parameter_string, g_application_set_option_context_summary } from '../../vgtk/platform/gapplicationOptions';
+import { G_OPTION_ARG_FILENAME_ARRAY, G_OPTION_ARG_NONE, G_OPTION_ARG_STRING, G_OPTION_FLAG_HIDDEN, G_OPTION_REMAINING, type GOptionBox, type GOptionEntry } from '../../vgtk/platform/goption';
+import type { Bus, Unsubscribe } from '../../vgtk/platform/types';
 
 export interface ApplicationOptions {
 	bulkRename:boolean;forceNewWindow:boolean;daemon:boolean;quit:boolean;version:boolean;
 	smClientId:string|null;filenames:string[];
 }
+// A standalone reading of option_entries, for callers that have no
+// GApplication; the process itself parses through thunarOptionParser.
 export function parseApplicationOptions(argv:readonly string[]):ApplicationOptions {
 	const result:ApplicationOptions={bulkRename:false,forceNewWindow:false,daemon:false,quit:false,version:false,smClientId:null,filenames:[]};
 	const long:Record<string,'bulkRename'|'forceNewWindow'|'daemon'|'quit'|'version'>={'bulk-rename':'bulkRename',window:'forceNewWindow',daemon:'daemon',quit:'quit',version:'version'};
@@ -45,16 +63,20 @@ export interface ApplicationWindow {
 export interface ApplicationHost {
 	openWindow(directory:ThunarFile,startupId:string|null,forceNewWindow:boolean):Promise<ApplicationWindow>;
 	launchFile(file:ThunarFile,startupId:string|null):Promise<void>;
-	showOpenError(fileName:string,error:unknown):Promise<void>|void;
+	// title is the full dialog text; without it the dialog says Failed to open "name"
+	showOpenError(fileName:string,error:unknown,title?:string):Promise<void>|void;
 	setDaemon(value:boolean):Promise<void>|void;
 	quit():Promise<void>|void;
 	bulkRename(cwd:string,filenames:readonly string[],standalone:boolean):Promise<void>;
 	printVersion():Promise<void>|void;
+	// g_application_hold and release around each file that is poked
+	hold?():void;
+	release?():void;
 }
 export type ProcessAction='launch'|'select';
 // Resolve every argument before processing any: upstream aborts the whole
 // request if the first pass cannot get a ThunarFile for one of its filenames.
-export async function processFilenames(files:ThunarFileCache,host:ApplicationHost,cwd:string,filenames:readonly string[],action:ProcessAction,startupId:string|null=null,forceNewWindow=false,mounts?:BrowserMountOperations):Promise<void>{
+export async function resolveFilenames(files:ThunarFileCache,host:ApplicationHost,cwd:string,filenames:readonly string[]):Promise<ThunarFile[]>{
 	const queue:ThunarFile[]=[];
 	for(const filename of filenames){
 		try{
@@ -67,29 +89,44 @@ export async function processFilenames(files:ThunarFileCache,host:ApplicationHos
 			throw error instanceof GioError?new GioError(error.code,message,error.domain):new Error(message);
 		}
 	}
+	return queue;
+}
+// thunar_application_process_files and process_files_finish for one queue
+export async function processFiles(files:ThunarFileCache,host:ApplicationHost,queue:readonly ThunarFile[],action:ProcessAction,startupId:string|null=null,forceNewWindow=false,mounts?:BrowserMountOperations,consumeForceNewWindow?:()=>void):Promise<void>{
 	for(const file of queue){
-		let target:ThunarFile;
-		try{target=(await pokeFile(files,file,mounts)).target}
-		catch(error){
-			if(!(error instanceof GioError&&error.code==='CANCELLED')){
-				const name=file.displayName===file.getBasename()?file.displayName:file.displayName+' ('+file.getBasename()+')';
-				await host.showOpenError(name,error);
+		host.hold?.();
+		try{
+			let target:ThunarFile;
+			try{target=(await pokeFile(files,file,mounts)).target}
+			catch(error){
+				if(!(error instanceof GioError&&error.code==='CANCELLED')){
+					const differs=file.displayName!==file.getBasename();
+					const name=differs?file.displayName+' ('+file.getBasename()+')':file.displayName;
+					await host.showOpenError(name,error,differs?'Failed to open "'+file.displayName+'" ('+file.getBasename()+')':undefined);
+				}
+				return;
 			}
-			return;
-		}
-		if(action==='launch')await host.launchFile(target,startupId);
-		else if(file.isDirectory())await host.openWindow(file,startupId,forceNewWindow);
-		else{
-			const parent=await files.getParent(file).catch(()=>null);
-			if(parent){
-				const window=await host.openWindow(parent,startupId,forceNewWindow);
-				await window.showAndSelectFiles([file.uri]);
+			if(action==='launch')await host.launchFile(target,startupId);
+			else if(file.isDirectory())await host.openWindow(file,startupId,forceNewWindow);
+			else{
+				// for security reasons files passed on the command line are not
+				// executed: the containing directory opens with the file selected
+				const parent=await files.getParent(file).catch(()=>null);
+				if(parent){
+					const window=await host.openWindow(parent,startupId,forceNewWindow);
+					await window.showAndSelectFiles([file.uri]);
+				}
 			}
-		}
-		// Upstream invokes the next poke before clearing force_new_window.
-		// Asynchronous queue dispatch consumes the override on the first item.
-		forceNewWindow=false;
+			// Upstream invokes the next poke before clearing force_new_window.
+			// Asynchronous queue dispatch consumes the override on the first item.
+			forceNewWindow=false;
+			consumeForceNewWindow?.();
+		}finally{host.release?.()}
 	}
+}
+export async function processFilenames(files:ThunarFileCache,host:ApplicationHost,cwd:string,filenames:readonly string[],action:ProcessAction,startupId:string|null=null,forceNewWindow=false,mounts?:BrowserMountOperations):Promise<void>{
+	const queue=await resolveFilenames(files,host,cwd,filenames);
+	await processFiles(files,host,queue,action,startupId,forceNewWindow,mounts);
 }
 export async function commandLine(files:ThunarFileCache,host:ApplicationHost,argv:readonly string[],cwd:string,mounts?:BrowserMountOperations):Promise<number>{
 	try{
@@ -101,4 +138,365 @@ export async function commandLine(files:ThunarFileCache,host:ApplicationHost,arg
 		else await processFilenames(files,host,cwd,options.filenames.length?options.filenames:['.'],'select',null,options.forceNewWindow,mounts);
 		return 0;
 	}catch{return 1}
+}
+
+// PACKAGE_NAME, VERSION_FULL, COPYRIGHT_YEAR, PACKAGE_BUGREPORT (meson.build)
+// and xfce_version_string () of the linked libxfce4ui 4.21
+export const THUNAR_APPLICATION_ID='org.xfce.Thunar';
+export const PACKAGE_NAME='thunar',VERSION_FULL='4.21.7',COPYRIGHT_YEAR='2026';
+export const PACKAGE_BUGREPORT='https://gitlab.xfce.org/xfce/thunar/-/issues';
+const XFCE_VERSION='4.21';
+
+// option_entries; version and sm-client-id keep their own storage and are
+// not packed into the options dictionary
+export interface ThunarOptionValues {version:GOptionBox<boolean>;smClientId:GOptionBox<string|null>}
+function optionEntries(values:ThunarOptionValues):GOptionEntry[]{
+	const entry=(longName:string,shortName:string,flags:number,arg:number,argData:GOptionBox|null,description:string|null):GOptionEntry=>({longName,shortName,flags,arg,argData,description,argDescription:null});
+	return [
+		entry('bulk-rename','B',0,G_OPTION_ARG_NONE,null,'Open the bulk rename dialog'),
+		entry('window','w',0,G_OPTION_ARG_NONE,null,'Force open in a new window'),
+		entry('daemon','',0,G_OPTION_ARG_NONE,null,'Run in daemon mode'),
+		entry('sm-client-id','',G_OPTION_FLAG_HIDDEN,G_OPTION_ARG_STRING,values.smClientId,null),
+		entry('quit','q',0,G_OPTION_ARG_NONE,null,'Quit a running Thunar instance'),
+		entry('version','V',0,G_OPTION_ARG_NONE,values.version,'Print version information and exit'),
+		entry(G_OPTION_REMAINING,'',0,G_OPTION_ARG_FILENAME_ARRAY,null,null),
+	];
+}
+// thunar_application_init's option setup and main.c's g_set_prgname ("Thunar"):
+// GLib names the program in help and errors after the prgname, not argv[0]
+export function thunarOptionParser(app:ThunarApplication):ParseCommandLine{
+	const parse=gOptionParser(options=>{
+		app.optionValues={version:{value:false},smClientId:{value:null}};
+		g_application_add_main_option_entries(options,optionEntries(app.optionValues));
+		g_application_set_option_context_parameter_string(options,'[URL \u2026]');
+		// there is no better idea for formatting the 'Arguments:' section
+		g_application_set_option_context_summary(options,'Arguments:\n'+'  '+'URL'+'                        '+'Location to open');
+	});
+	return (gapp,argv)=>{
+		const result=parse(gapp,argv.length?['Thunar',...argv.slice(1)]:argv);
+		if('argv' in result&&argv.length)result.argv[0]=argv[0];
+		return result;
+	};
+}
+
+export type ThunarParent=ThunarWindowHandle|ThunarScreen|null;
+export interface ThunarWindowHandle extends ApplicationWindow,ThunarDBusWindow {
+	readonly kind:'window';
+}
+// What GTK, GDK and the ported window give the application in this process.
+export interface ThunarApplicationPlatform {
+	readonly files:ThunarFileCache;
+	// g_get_current_dir
+	readonly cwd:string;
+	// gdk_display_get_name of the one display, or null without a display
+	readonly displayName:string|null;
+	stderr(text:string):void|Promise<void>;
+	// thunar_preferences_get
+	createPreferences():Promise<ThunarPreferences>;
+	// gtk_application_get_windows: most recently focused first
+	windows():readonly ThunarWindowHandle[];
+	// g_object_new (THUNAR_TYPE_WINDOW), take_window, gtk_widget_show and
+	// thunar_window_set_current_directory
+	newWindow(directory:ThunarFile|null,startupId:string|null):Promise<ThunarWindowHandle>;
+	// thunar_window_notebook_add_new_tab (THUNAR_NEW_TAB_BEHAVIOR_SWITCH)
+	addTab(window:ThunarWindowHandle,directory:ThunarFile):Promise<void>;
+	// gtk_window_present and gtk_window_close
+	present(window:ThunarWindowHandle):void;
+	closeWindow(window:ThunarWindowHandle):Promise<void>;
+	// thunar_dialogs_show_error
+	showError(parent:ThunarParent,error:unknown,title:string):void|Promise<void>;
+	// thunar_file_launch and thunar_file_execute
+	launchFile(app:ThunarApplication,file:ThunarFile,parent:ThunarParent,startupId:string|null):Promise<void>;
+	executeFile(app:ThunarApplication,file:ThunarFile,workingDirectory:string|null,parent:ThunarParent,inTerminal:boolean,files:readonly string[],startupId:string|null):Promise<void>;
+	// whether g_chdir into path would succeed
+	isDirectory(path:string):Promise<boolean>;
+}
+
+// the GError an operation returns when its dialog or job is not ported
+export const notPorted=(what:string)=>new GioError('NOT_SUPPORTED',what+' is not ported to vibeOS');
+const errorMessage=(error:unknown)=>error instanceof Error?error.message:String(error);
+
+// ThunarApplication
+export class ThunarApplication implements ThunarDBusApplication {
+	gapp!:GApplication;
+	readonly platform:ThunarApplicationPlatform;
+	preferences:ThunarPreferences|null=null;
+	dbusService:ThunarDBusService|null=null;
+	daemon=false;
+	forceNewWindow=false;
+	processFileAction:ProcessAction='select';
+	optionValues:ThunarOptionValues={version:{value:false},smClientId:{value:null}};
+	private ownerIds:Unsubscribe[]=[];
+	// gtk_init's exit (1) without a display
+	exitStatus:number|undefined;
+	constructor(platform:ThunarApplicationPlatform){this.platform=platform;}
+	get files():ThunarFileCache{return this.platform.files;}
+
+	// thunar_application_dbus_init: g_bus_own_name with
+	// G_BUS_NAME_OWNER_FLAGS_NONE on the application's session connection
+	private async dbusInit(bus:Bus):Promise<void>{
+		const own=async(name:string)=>{
+			const lost=()=>console.warn("Name '"+name+"' lost on the message dbus.");
+			const unsubscribe=bus.subscribe({sender:'org.freedesktop.DBus',path:'/org/freedesktop/DBus',interfaceName:'org.freedesktop.DBus',member:'NameLost'},signal=>{if(signal.args[0]===name)lost();});
+			this.ownerIds.push(unsubscribe);
+			// RequestName replies: 1 primary owner, 2 in queue, 3 exists, 4 already owner
+			const [reply]=await bus.call('org.freedesktop.DBus','/org/freedesktop/DBus','org.freedesktop.DBus','RequestName','su',[name,0]);
+			if(reply===3)lost();
+		};
+		// the replies are awaited so the names are held before the first
+		// command line or method call runs; GLib sends both requests in this
+		// order on the same connection
+		await Promise.all([own('org.xfce.FileManager'),own('org.freedesktop.FileManager1')]);
+	}
+
+	// thunar_application_startup
+	async startup(gapp:GApplication):Promise<void>{
+		this.preferences=await this.platform.createPreferences();
+		const bus=gapp.dbusConnection;
+		if(bus)await this.dbusInit(bus);
+		// gtk_application_startup: gtk_init exits when there is no display
+		if(this.platform.displayName===null){
+			await this.platform.stderr('Gtk-WARNING **: cannot open display: \n');
+			this.exitStatus=1;
+			throw new GProcessExit(1);
+		}
+		// the session client, accel map and uca plugin are compiled out or
+		// not ported; the application CSS is applied by each window view
+	}
+
+	// thunar_application_shutdown
+	shutdown():void{
+		this.forceNewWindow=false;
+		this.preferences?.dispose();this.preferences=null;
+		this.dbusService?.dispose();this.dbusService=null;
+		for(const unsubscribe of this.ownerIds.splice(0))unsubscribe();
+	}
+
+	// thunar_application_handle_local_options
+	async handleLocalOptions(gapp:GApplication):Promise<number>{
+		if(this.optionValues.version.value){
+			await gapp.environment.output.stdout(PACKAGE_NAME+' '+VERSION_FULL+' (Xfce '+XFCE_VERSION+')\n\n'+
+				'Copyright (c) 2004-'+COPYRIGHT_YEAR+'\n'+
+				'\tThe Thunar development team. All rights reserved.\n\n'+
+				'Written by Benedikt Meurer <benny@xfce.org>.\n\n'+
+				'Please report bugs to <'+PACKAGE_BUGREPORT+'>.'+'\n');
+			return 0;
+		}
+		// continue processing on the primary instance
+		return -1;
+	}
+
+	// thunar_application_command_line
+	async commandLine(gapp:GApplication,commandLine:GApplicationCommandLine):Promise<number>{
+		const cwd=commandLine.getCwd()??this.platform.cwd;
+		const options=commandLine.getOptionsDict();
+		const lookupBoolean=(key:string)=>{const value=lookupPlatformData(options as PlatformData,key);return value?.signature==='b'?value.value===true:undefined;};
+		const bulkRename=lookupBoolean('bulk-rename')??false;
+		const window=lookupBoolean('window');
+		if(window!==undefined)this.forceNewWindow=window;
+		const quit=lookupBoolean('quit')??false;
+		const daemon=lookupBoolean('daemon')??false;
+		const remaining=lookupPlatformData(options as PlatformData,G_OPTION_REMAINING);
+		const filenames=remaining?.signature==='aay'?(remaining.value as unknown[]).map(readBytestring):null;
+		let error:unknown;
+		out:{
+			// FIXME: --quit should be named --suicide
+			if(quit){gapp.quit();break out;}
+			// check whether we should daemonize
+			if(daemon){this.setDaemon(true);break out;}
+			const openFirstWindow=this.getWindows().length===0;
+			// check if we should open the bulk rename dialog
+			if(bulkRename){
+				try{await this.bulkRename(cwd,filenames??[],true,null,null);}
+				catch(e){error=e;await commandLine.printerr('Thunar: Failed to open bulk rename: '+errorMessage(e)+'\n');}
+				break out;
+			}
+			// if no filenames are provided, open current directory as default
+			try{await this.processFilenames(cwd,filenames??['.'],null,null,'select');}
+			catch(e){error=e;await commandLine.printerr('Thunar: '+errorMessage(e)+'\n');}
+			// reopen tabs if desired and this is the first thunar window we open
+			const restoreTabs=this.preferences?.getProperty<boolean>('last-restore-tabs')??false;
+			if(restoreTabs&&openFirstWindow&&this.getWindows().length)
+				console.warn('Thunar: last-restore-tabs needs thunar_window_notebook_set_current_tab and the split view, which are not ported');
+		}
+		return error!==undefined?1:0;
+	}
+
+	// thunar_application_dbus_register
+	dbusRegister(_gapp:GApplication,bus:Bus):void{
+		if(this.dbusService)return;
+		const service=new ThunarDBusService(this);
+		service.exportOnConnection(bus);
+		this.dbusService=service;
+	}
+
+	// thunar_application_quit: leave daemon mode, close the windows, quit
+	async quitApplication():Promise<void>{
+		this.setDaemon(false);
+		await this.closeAllWindows();
+		this.gapp.quit();
+	}
+	getDaemon():boolean{return this.daemon;}
+	// thunar_application_set_daemon
+	setDaemon(daemonize:boolean):void{
+		if(this.daemon===daemonize)return;
+		this.daemon=daemonize;
+		if(daemonize)this.gapp.hold();
+		else this.gapp.release();
+	}
+	// thunar_application_close_all_windows
+	async closeAllWindows():Promise<void>{
+		for(const window of [...this.platform.windows()])await this.platform.closeWindow(window);
+	}
+	// thunar_application_get_windows: prepending reverses the GTK order,
+	// so the last element is the most recently focused window
+	getWindows():ThunarWindowHandle[]{return [...this.platform.windows()].reverse();}
+	hasWindows():boolean{return this.platform.windows().length>0;}
+
+	// thunar_application_open_window
+	async openWindow(directory:ThunarFile|null,_screen:ThunarScreen|null,startupId:string|null,forceNewWindow:boolean):Promise<ThunarWindowHandle>{
+		const windowList=this.getWindows();
+		const preferences=this.preferences;
+		// open as tab instead, if preferred
+		const openNewWindowAsTab=preferences?.getProperty<boolean>('misc-open-new-window-as-tab')??false;
+		if(!forceNewWindow&&openNewWindowAsTab&&windowList.length){
+			// this will be the topmost window
+			const data=windowList[windowList.length-1];
+			if(directory)await this.platform.addTab(data,directory);
+			// bring the window to front
+			this.platform.present(data);
+			return data;
+		}
+		// the session role, session client and accel map are compiled out
+		const window=await this.platform.newWindow(directory,startupId);
+		if(preferences){
+			// migrate old "misc-open-new-windows-in-split-view" preference; drop for or after 4.22
+			if(await preferences.hasProperty('/misc-open-new-windows-in-split-view')&&!await preferences.hasProperty('/misc-always-enable-split-view'))
+				await preferences.set('misc-always-enable-split-view',preferences.getProperty<boolean>('misc-open-new-windows-in-split-view'));
+			const alwaysSplit=preferences.getProperty<boolean>('misc-always-enable-split-view');
+			const restoreTabs=preferences.getProperty<boolean>('last-restore-tabs');
+			// do not force split view for the first window if tabs restore is active
+			if(alwaysSplit&&(windowList.length||!restoreTabs))
+				console.warn('Thunar: misc-always-enable-split-view needs thunar_window_notebook_toggle_split_view, which is not ported');
+		}
+		return window;
+	}
+
+	// thunar_application_bulk_rename
+	async bulkRename(workingDirectory:string,filenames:readonly string[],_standalone:boolean,_parent:ThunarParent,_startupId:string|null):Promise<void>{
+		// determine the file for the working directory
+		await this.fileGet(this.commandlineArg(workingDirectory,this.platform.cwd));
+		// try to process all filenames and convert them to the appropriate file objects
+		for(const filename of filenames){
+			const absolute=filename.startsWith('/')||/^[A-Za-z][A-Za-z0-9+.-]*:/.test(filename);
+			await this.fileGet(this.commandlineArg(absolute?filename:workingDirectory.replace(/\/+$/,'')+'/'+filename,this.platform.cwd));
+		}
+		// thunar_show_renamer_dialog
+		throw notPorted('The bulk rename dialog (thunar-renamer-dialog.c)');
+	}
+
+	private host(parent:ThunarParent):ApplicationHost{
+		return {
+			openWindow:(directory,startupId,force)=>this.openWindow(directory,null,startupId,force),
+			launchFile:async(file,startupId)=>{
+				// process_files_finish passes its own GError location, which
+				// nobody reads afterwards: a failed launch is not reported
+				try{await this.platform.launchFile(this,file,parent,startupId);}
+				catch(error){console.warn('Thunar: failed to launch '+file.uri+': '+errorMessage(error));}
+			},
+			showOpenError:(name,error,title)=>this.platform.showError(parent,error,title??'Failed to open "'+name+'"'),
+			setDaemon:value=>this.setDaemon(value),
+			quit:()=>this.gapp.quit(),
+			bulkRename:(cwd,filenames,standalone)=>this.bulkRename(cwd,filenames,standalone,parent,null),
+			printVersion:()=>undefined,
+			hold:()=>this.gapp.hold(),
+			release:()=>this.gapp.release(),
+		};
+	}
+
+	// thunar_application_process_filenames: resolve every name now, then
+	// poke and open them one after the other while holding the application
+	async processFilenames(workingDirectory:string,filenames:readonly string[],parent:ThunarParent,startupId:string|null,action:ProcessAction):Promise<void>{
+		const host=this.host(parent);
+		const queue=await resolveFilenames(this.files,host,workingDirectory,filenames);
+		if(!queue.length)return;
+		this.processFileAction=action;
+		const id=startupId!==null&&startupId!==''?startupId:null;
+		void processFiles(this.files,host,queue,action,id,this.forceNewWindow,undefined,()=>{this.forceNewWindow=false;})
+			.catch(error=>console.warn('Thunar: '+errorMessage(error)));
+	}
+
+	// the ThunarDBusApplication side, used by thunar-dbus-service.ts
+	screenOpen(display:string):ThunarScreen{
+		const name=this.platform.displayName;
+		if(display==='')return this.defaultScreen();
+		// the short notation ":0" also matches the long notation ":0.0"
+		if(name!==null&&(name.startsWith(display)||display.startsWith(name)))return {displayName:name};
+		throw new GioError('FAILED','Failed to open display "'+display+'"','g-file-error-quark');
+	}
+	defaultScreen():ThunarScreen{return {displayName:this.platform.displayName??''};}
+	currentDir():string{return this.platform.cwd;}
+	async changeWorkingDirectory(directory:string):Promise<string|null>{
+		const path=directory.startsWith('/')?directory:this.platform.cwd.replace(/\/+$/,'')+'/'+directory;
+		return await this.platform.isDirectory(path).catch(()=>false)?path:null;
+	}
+	// g_file_new_for_commandline_arg_and_cwd: a path is canonicalized
+	commandlineArg(arg:string,cwd:string):string{
+		if(/^[A-Za-z][A-Za-z0-9+.-]*:/.test(arg))return arg;
+		return canonicalizePath(arg.startsWith('/')?arg:cwd+'/'+arg);
+	}
+	fileGet(location:string):Promise<ThunarFile>{return this.files.get(fileLocation(location));}
+	watchFile(file:ThunarFile,changed:()=>void):()=>void{
+		this.files.watch(file);
+		const id=file.connect('changed',changed);
+		// thunar_file_reload_idle
+		this.files.reloadIdle(file);
+		return ()=>{file.disconnect(id);this.files.unwatch(file);};
+	}
+	fileLaunch(file:ThunarFile,screen:ThunarScreen,startupId:string|null):Promise<void>{
+		return this.platform.launchFile(this,file,screen,startupId);
+	}
+	fileExecute(file:ThunarFile,workingDirectory:string|null,screen:ThunarScreen,inTerminal:boolean,files:readonly string[],startupId:string|null):Promise<void>{
+		return this.platform.executeFile(this,file,workingDirectory,screen,inTerminal,files,startupId);
+	}
+	async showChooserDialog():Promise<void>{throw notPorted('The application chooser dialog (thunar-chooser-dialog.c)');}
+	async showPropertiesDialog():Promise<void>{throw notPorted('The file properties dialog (thunar-properties-dialog.c)');}
+	async showPreferencesDialog():Promise<void>{throw notPorted('The preferences dialog (thunar-preferences-dialog.c)');}
+	// thunar_application_rename_file: the launcher question and the rename dialog
+	async renameFile():Promise<void>{throw notPorted('The rename dialog without a Thunar window (thunar_dialogs_show_rename_file)');}
+	// thunar_application_create_file and create_file_from_template
+	async createFile():Promise<void>{throw notPorted('The create file dialog without a Thunar window (thunar_dialogs_show_create)');}
+	async createFileFromTemplate():Promise<void>{throw notPorted('The create file dialog without a Thunar window (thunar_dialogs_show_create)');}
+	// thunar_application_copy_to, copy_into, move_into and link_into
+	async copyTo():Promise<void>{throw notPorted('The progress dialog for transfer jobs (thunar-progress-dialog.c)');}
+	async copyInto():Promise<void>{throw notPorted('The progress dialog for transfer jobs (thunar-progress-dialog.c)');}
+	async moveInto():Promise<void>{throw notPorted('The progress dialog for transfer jobs (thunar-progress-dialog.c)');}
+	async linkInto():Promise<void>{throw notPorted('The progress dialog for transfer jobs (thunar-progress-dialog.c)');}
+	// thunar_application_unlink_files: confirmation dialog, then the unlink job
+	async unlinkFiles(_screen:ThunarScreen,files:readonly ThunarFile[]):Promise<void>{
+		if(!files.length)return;
+		throw notPorted('The delete confirmation dialog and unlink job (thunar_io_jobs_unlink_files)');
+	}
+	// thunar_application_trash_files: an empty list fails its precondition and does nothing
+	async trashFiles(_screen:ThunarScreen,files:readonly ThunarFile[]):Promise<void>{
+		if(!files.length)return;
+		throw notPorted('The trash job (thunar_io_jobs_trash_files)');
+	}
+	// thunar_application_empty_trash
+	async emptyTrash():Promise<void>{throw notPorted('The empty trash confirmation dialog and job (thunar_io_jobs_unlink_files)');}
+	quit():void{this.gapp.quit();}
+}
+
+// thunar_application_class_init
+export function thunarApplicationClass(app:ThunarApplication):GApplicationClass{
+	return {
+		startup:gapp=>app.startup(gapp),
+		shutdown:()=>app.shutdown(),
+		// thunar_application_activate is a TODO upstream; overriding the vfunc
+		// keeps g_application_real_activate from warning
+		activate:()=>undefined,
+		handleLocalOptions:gapp=>app.handleLocalOptions(gapp),
+		commandLine:(gapp,commandLine)=>app.commandLine(gapp,commandLine),
+		dbusRegister:(gapp,bus)=>app.dbusRegister(gapp,bus),
+	};
 }

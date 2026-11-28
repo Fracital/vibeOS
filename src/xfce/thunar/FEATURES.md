@@ -1,0 +1,564 @@
+# Thunar feature table
+
+Every user-visible feature of the wasm Thunar (upstream Thunar 4.21.7, commit c5787ce8) and its
+state in the JS port behind `native-thunar=1`. A port goes default-on only when every row whose
+wasm column is reachable is `done`.
+
+Sources and conventions:
+
+- Upstream paths are relative to `/home/dev/src/xfce-demo/upstream/thunar` (read only). A bare
+  file name such as `thunar-window.c:684` is in `thunar/`. Plugin files keep their directory.
+- JS paths are relative to `src/xfce/thunar/` unless they start with `src/`.
+- Build flags come from `wasm/xfce/thunar-wasm/build-thunar-wasm.sh:173-180`: `-Dx11=disabled
+  -Dsession-management=disabled -Dgio-unix=enabled -Dgudev=disabled -Dlibcanberra=disabled
+  -Dlibnotify=disabled -Dpolkit=disabled -Dterminal=disabled -Dgexiv2=disabled -Dpcre2=disabled
+  -Dthunar-apr=enabled -Dthunar-sbr=enabled -Dthunar-wallpaper=enabled -Dthunar-tpa=disabled`.
+  Only `thunar/thunar.js` and the apr, sbr and wallpaper plugin objects are linked (`:68-72`,
+  `:196`); `plugins/thunar-uca` (the external uca module) and `plugins/thunar-sendto-email` are
+  not linked or staged. The in-tree custom actions (`thunar-uca-*.c`, `thunar-uca/`) are built.
+- The wasm runtime has no GVfs. GIO then supports only the `file` scheme, so
+  `thunar_g_vfs_is_uri_scheme_supported` (thunar-gio-extensions.c) is false for trash, recent,
+  computer, network and sftp, and `thunar_g_vfs_metadata_is_supported`
+  (thunar-gio-extensions.c:1588) is false. No tumbler thumbnailer runs on the session bus, and the
+  staged system default sets `misc-thumbnail-mode` to Never (build-thunar-wasm.sh:268-275).
+
+wasm column:
+
+- `built`: compiled and reachable by a user.
+- `built, fails`: the UI is shown, the operation ends in an error dialog in the wasm build
+  (missing GVfs backend or missing helper program). The JS port must show the same result.
+- `hidden`: compiled, but upstream hides the UI in this runtime (GVfs scheme or metadata check).
+- `no service`: compiled, depends on a session service vibeOS does not run (tumbler).
+- `not built`: compiled out by a build flag or not linked.
+- `not upstream`: listed because the task asked for it; upstream has no such feature.
+
+JS column: `done`, `partial` (the evidence says what is missing), `missing`, or `n/a` for rows that
+are `hidden`, `not built` or `not upstream`.
+
+## Summary
+
+319 rows. 285 are reachable in the wasm build (built, built fails or no service); 34 are `n/a`
+(19 hidden, 12 not built, 3 not upstream). Grouped xfconf rows in section 8 count once each.
+
+| Section | done | partial | missing | n/a | rows |
+| --- | --- | --- | --- | --- | --- |
+| 1. Command line, launchers, lifecycle | 1 | 4 | 10 | 2 | 17 |
+| 2. D-Bus | 0 | 1 | 27 | 1 | 29 |
+| 3. Window menus, accelerators, context menus | 11 | 23 | 53 | 9 | 96 |
+| 4. Toolbar, location bar, side pane, statusbar, tabs, split, search | 10 | 5 | 17 | 2 | 34 |
+| 5. Views | 10 | 9 | 6 | 5 | 30 |
+| 6. Dialogs | 2 | 3 | 55 | 12 | 72 |
+| 7. File operations | 3 | 6 | 9 | 1 | 19 |
+| 8. Configuration and files | 4 | 1 | 15 | 2 | 22 |
+| Total | 41 | 52 | 192 | 34 | 319 |
+
+Of the 285 reachable rows, 41 (14%) are done. In section 6 the JS has only the Select by
+Pattern, Error, Create and Rename dialogs and a 3-button conflict dialog; preferences,
+properties, chooser, progress, bulk renamer, custom actions and the editors have no code.
+
+Largest missing groups, in the order a user who opens Thunar from the vibeOS desktop hits them:
+
+1. D-Bus service and application lifecycle. The vibeOS xfdesktop port opens folders through
+   `org.freedesktop.FileManager1.ShowFolders` and runs launch, execute, rename, delete, trash,
+   properties, Open With and drag and drop through `org.xfce.FileManager` and `org.xfce.Trash`
+   (`src/xfce/xfdesktop/file-utils.ts:344-347, 582-660`). The JS port owns no bus name
+   (`port.ts:7`) and has no method handlers, and its command line parser is never called.
+   Needs: thunar-dbus-service.c (1721 lines), the rest of thunar-application.c (3209).
+2. Context menus for files, folders, empty area, tabs, side pane, location buttons, statusbar and
+   toolbar. No right click opens anything. Needs: thunar-action-manager.c (3701), thunar-menu.c
+   (601), thunar-sendto-model.c (349), the popup parts of thunar-standard-view.c (5404),
+   thunar-shortcuts-view.c (1999), thunar-location-buttons.c (1333), thunar-statusbar.c (429).
+3. Delete, Move to Trash, Duplicate, Make Link, Undo and Redo, the progress window and the full
+   replace dialog. Needs: thunar-io-jobs.c (2330), thunar-transfer-job.c (1893),
+   thunar-job.c (1422), thunar-simple-job.c (223), thunar-io-jobs-util.c (194),
+   thunar-io-scan-directory.c (238), thunar-deep-count-job.c (425), thunar-job-operation.c
+   (792), thunar-job-operation-history.c (596), thunar-progress-dialog.c (449),
+   thunar-progress-view.c (783), the job dialogs of thunar-dialogs.c (1408).
+4. Drag and drop between views, side pane, location buttons, tabs and other windows. Needs:
+   thunar-dnd.c (283), the DnD parts of thunar-standard-view.c, thunar-details-view.c (1910),
+   thunar-abstract-icon-view.c (744), thunar-shortcuts-view.c, thunar-tree-view.c (2237),
+   thunar-location-button.c (1042).
+5. Properties dialog, permissions and Open With Other Application. Needs:
+   thunar-properties-dialog.c (2273), thunar-permissions-chooser.c (1463), thunar-size-label.c
+   (614), thunar-emblem-chooser.c (669), thunar-user.c (744), thunar-chooser-dialog.c (1412),
+   thunar-chooser-button.c (595), thunar-chooser-model.c (437), plugins/thunar-apr (1941 in 6
+   files), thunarx-property-page.c (355), thunarx-property-page-provider.c (140),
+   thunarx-provider-factory.c (409).
+6. Side pane: tree pane (Ctrl+E), side pane toggles, bookmark add, rename, remove and reorder,
+   devices with eject, disk usage bar. Needs: thunar-tree-pane.c (297), thunar-tree-view.c
+   (2237), thunar-tree-model.c (1808), thunar-shortcuts-pane.c (429), thunar-side-pane.c (123),
+   thunar-shortcuts-icon-renderer.c (335), thunar-shortcuts-name-renderer.c (508),
+   thunar-device.c (975), thunar-device-monitor.c (780), the rest of thunar-shortcuts-model.c
+   (2555).
+7. Search (Ctrl+F), split view (F3), New Window, Detach Tab, tab menus and window geometry.
+   Needs: the search, split, tab and geometry parts of thunar-window.c (7551), the search parts
+   of thunar-tree-view-model.c (3555) and thunar-path-entry.c (1602),
+   `thunar_io_jobs_search_directory` in thunar-io-jobs.c.
+8. Preferences dialog (5 tabs). Needs: thunar-preferences-dialog.c (1690); the Shortcuts tab
+   needs the libxfce4kbd shortcuts editor.
+9. Bulk renamer and its 6 built renamers. Needs: thunar-renamer-dialog.c (1982),
+   thunar-renamer-model.c (1538), thunar-renamer-pair.c (201), thunar-renamer-progress.c (493),
+   plugins/thunar-sbr (4143 in 9 files), thunarx-renamer.c (744), thunarx-renamer-provider.c
+   (118).
+10. Custom actions (menu entries, toolbar items, Configure custom actions dialog and editor).
+    Needs: thunar-uca-provider.c (106), thunar-uca-plugin.c (109), thunar-uca-chooser.c (254),
+    thunar-uca-editor.c (894) with thunar-uca-editor.ui, thunar-uca/thunar-uca-model.c (1616),
+    thunar-uca/thunar-uca-base-provider.c (614), thunar-uca/thunar-uca-context.c (139),
+    thunarx-menu-provider.c (301), thunarx-menu-item.c (424), thunarx-menu.c (157).
+11. Toolbar, context menu and column editors. Needs: thunar-toolbar-order-editor.c (665),
+    thunar-context-menu-order-editor.c (530), thunar-context-menu-order-model.c (929),
+    thunar-order-editor.c (361), thunar-column-order-editor.c (337).
+12. Smaller dialogs and plugins: Create Document templates, About, Help, Set as wallpaper,
+    launcher and script prompts. Needs: the rest of thunar-dialogs.c (1076-1200, 1303-1408), the
+    templates part of thunar-action-manager.c (2804-3104), plugins/thunar-wallpaper (488 in 2
+    files).
+
+## 1. Command line, launchers and application lifecycle
+
+| Feature | Upstream | wasm | JS | Evidence |
+| --- | --- | --- | --- | --- |
+| `-B`, `--bulk-rename`: open the bulk rename dialog for the given files | thunar-application.c:92, 626-635, 1792 | built | missing | parsed by `parseApplicationOptions` (thunar-application.ts:13-41); `commandLine` (thunar-application.ts:94) has no caller; no bulk renamer code |
+| `-w`, `--window`: force a new window (there is no `-n` or `--new-window`) | thunar-application.c:93, 598, 1665-1790 | built | partial | parsed only (thunar-application.ts:15); every launch already opens a new window (port.ts:7 `instancePolicy:'per-launch'`), so the option only differs when `misc-open-new-window-as-tab` is on, which the JS ignores |
+| `--daemon`: keep a primary instance without windows | thunar-application.c:94, 611-616, 1526-1541 | built | missing | parsed only; port.ts:7 `startup:'on-demand'`, no hold |
+| `-q`, `--quit`: quit the running instance | thunar-application.c:96, 604-609 | built | missing | parsed only; there is no running instance to reach |
+| `-V`, `--version`: print version and exit | thunar-application.c:97, 558-575 | built | missing | parsed only; `ApplicationHost.printVersion` has no implementation |
+| `--sm-client-id` (hidden) | thunar-application.c:95, 462 | not built (session management disabled, build-thunar-wasm.sh:176) | n/a | parsed and ignored (thunar-application.ts:22-27) |
+| `--gapplication-service` (GLib option used by the 3 D-Bus `.service` files) | org.xfce.Thunar.service.in:3, org.xfce.FileManager.service.in:3, org.xfce.Thunar.FileManager1.service.in:3 | built | missing | no bus activation; port.ts:7 `busNames:[]` |
+| Positional URLs and files: folders open, a file opens its parent and is selected, relative names resolve against the caller's cwd, an error dialog names the bad argument | thunar-application.c:601, 638-642, 1886-1987, 2035-2126 | built | partial | port.ts:11 forwards only the first non-option argument; a file argument fails in `applyCurrentDirectory` (thunar-standard-view.ts:161) and opens nothing; `processFilenames` (thunar-application.ts:57-93) has the upstream logic but is unused |
+| No argument opens the caller's cwd | thunar-application.c:591, 638 | built | partial | opens `$HOME` (thunar-window.ts:216), not the cwd |
+| Restore tabs of both split panes on the first window (`last-restore-tabs`, `last-tabs-left/right`, `last-focused-tab-left/right`) | thunar-application.c:644-717 | built | missing | specs only (thunar-preferences.ts:25-29); `ThunarWindowTabs.getDirectories` (thunar-window-tabs.ts:70) is never saved |
+| Single instance: a second `thunar` call is forwarded to the primary over GApplication | thunar-application.c:355, 580-731 | built | missing | port.ts:7 `per-launch` |
+| `misc-open-new-window-as-tab`, `misc-open-new-windows-in-split-view`, `misc-always-enable-split-view` on window creation | thunar-application.c:1689, 1746, 1753 | built | missing | no consumer in JS |
+| thunar.desktop actions: Home, Computer (`computer:///`), Trash (`trash:///`) | thunar.desktop.in:13-25 | Home built; Computer and Trash built, fails | partial | Home works through argv; Computer and Trash show no upstream error dialog (thunar-application.c:2082-2086) |
+| thunar-bulk-rename.desktop (`thunar --bulk-rename %F`) | thunar-bulk-rename.desktop.in:6 | built | missing | no bulk renamer |
+| thunar-settings.desktop (runs the `thunar-settings` script, which calls DisplayPreferencesDialog) | thunar/thunar-settings, thunar/thunar-settings.desktop.in:6 | built, fails (desktop file staged at build-thunar-wasm.sh:254, script not staged, :298) | missing | no preferences dialog, no D-Bus |
+| Root account warning bar | thunar-window.c:1097 | hidden (the guest user is not root) | n/a | |
+| Application CSS (location buttons, sidebar, standard view, split pane, drop highlight) | thunar-application.c:754-781 | built | done | thunar-application-css.ts:17 |
+
+## 2. D-Bus
+
+`org.xfce.FileManager`, `org.xfce.Trash` and `org.xfce.Thunar` are exported on
+`/org/xfce/FileManager` (thunar-dbus-service-infos.xml, cited as `xml:`),
+`org.freedesktop.FileManager1` on `/org/freedesktop/FileManager1`
+(thunar-dbus-freedesktop-interfaces.xml). The JS keeps every signature in `interfaces`
+(thunar-dbus-service.ts:11-140) and a dispatcher in `exportOnConnection`
+(thunar-dbus-service.ts:177-270) that refuses to start without handlers (:189). No handler exists
+and nothing calls `exportOnConnection`. Callers in the vibeOS xfdesktop port are named where they
+exist.
+
+| Feature | Upstream | wasm | JS | Evidence |
+| --- | --- | --- | --- | --- |
+| Bus names org.xfce.FileManager, org.freedesktop.FileManager1, org.xfce.Thunar | thunar-application.c:403-422, 1474 | built | missing | `busNames` (thunar-dbus-service.ts:144) unused; port.ts:7 `busNames:[]` |
+| Introspection, Peer and Properties on both object paths | gdbus generated skeletons | built | partial | the dispatcher answers them (thunar-dbus-service.ts:209-227) but is never exported |
+| FileManager.DisplayApplicationChooserDialog(uri, open, preselect_default_checkbox, display, startup_id) | xml:49; thunar-dbus-service.c:464 | built | missing | signature only (thunar-dbus-service.ts:16); called by src/xfce/xfdesktop/file-utils.ts:650 |
+| FileManager.DisplayFolder(uri, display, startup_id) | xml:67; thunar-dbus-service.c:500 | built | missing | signature only (:20) |
+| FileManager.DisplayFolderAndSelect(uri, filename, display, startup_id) | xml:93; thunar-dbus-service.c:536 | built | missing | signature only (:24) |
+| FileManager.DisplayFileProperties(uri, display, startup_id) | xml:110; thunar-dbus-service.c:594 | built | missing | signature only (:28); called by file-utils.ts:642 |
+| FileManager.Launch(uri, display, startup_id) | xml:126; thunar-dbus-service.c:639 | built | missing | signature only (:32) |
+| FileManager.Execute(working_directory, uri, files, display, startup_id) | xml:145; thunar-dbus-service.c:672 | built | missing | signature only (:36); called by file-utils.ts:632 |
+| FileManager.DisplayPreferencesDialog(display, startup_id) | xml:162; thunar-dbus-service.c:730 | built | missing | signature only (:40) |
+| FileManager.CopyTo(working_directory, source_filenames, target_filenames, display, startup_id) | xml:181; thunar-dbus-service.c:1303 | built | missing | signature only (:44); called by file-utils.ts:660 |
+| FileManager.CopyInto | xml:203; thunar-dbus-service.c:1333 | built | missing | signature only (:48) |
+| FileManager.MoveInto | xml:225; thunar-dbus-service.c:1364 | built | missing | signature only (:52); called by file-utils.ts:660 |
+| FileManager.LinkInto | xml:247; thunar-dbus-service.c:1395 | built | missing | signature only (:56); called by file-utils.ts:660 |
+| FileManager.UnlinkFiles (confirm, then delete) | xml:268; thunar-dbus-service.c:1425 | built | missing | signature only (:60); called by file-utils.ts:604 |
+| FileManager.LaunchFiles | xml:289; thunar-dbus-service.c:983 | built | missing | signature only (:64); called by file-utils.ts:625 |
+| FileManager.RenameFile (rename dialog) | xml:305; thunar-dbus-service.c:1036 | built | missing | signature only (:68); called by file-utils.ts:598 |
+| FileManager.CreateFile(parent_directory, content_type, display, startup_id) | xml:322; thunar-dbus-service.c:1073 | built | missing | signature only (:72) |
+| FileManager.CreateFileFromTemplate | xml:339; thunar-dbus-service.c:1115 | built | missing | signature only (:76) |
+| Trash.DisplayTrash (opens `trash:///`) | xml:369; thunar-dbus-service.c:772 | built, fails (no GVfs) | missing | signature only (:87); called by file-utils.ts:615 |
+| Trash.EmptyTrash | xml:385; thunar-dbus-service.c:811 | built, fails (no GVfs) | missing | signature only (:91); called by file-utils.ts:620 |
+| Trash.MoveToTrash(filenames, display, startup_id) (GLib local trash) | xml:404; thunar-dbus-service.c:845 | built | missing | signature only (:95); called by file-utils.ts:610 |
+| Trash.QueryTrash() -> full | xml:418; thunar-dbus-service.c:912 | built | missing | signature only (:99); called by src/xfce/xfdesktop/file-icons/xfdesktop-special-file-icon.ts:15 |
+| Trash.TrashChanged signal (trash folder monitor) | xml:430; thunar-dbus-service.c:393-462 | hidden (the trash folder cannot be monitored without GVfs) | n/a | emitter exists (thunar-dbus-service.ts:260-262) |
+| Thunar.BulkRename(working_directory, filenames, standalone, display, startup_id) | xml:472; thunar-dbus-service.c:937 | built | missing | signature only (:110); xfdesktop reports it unsupported (file-utils.ts:466, 593) |
+| Thunar.Terminate() | xml:485; thunar-dbus-service.c:1514 | built | missing | signature only (:114) |
+| FileManager1.ShowFolders(URIs, StartupId) | thunar-dbus-freedesktop-interfaces.xml:23; thunar-dbus-service.c:1532 | built | missing | signature only (:125); called by file-utils.ts:582 |
+| FileManager1.ShowItems | thunar-dbus-freedesktop-interfaces.xml:27; thunar-dbus-service.c:1573 | built | missing | signature only (:129) |
+| FileManager1.ShowItemProperties | thunar-dbus-freedesktop-interfaces.xml:31; thunar-dbus-service.c:1631 | built | missing | signature only (:133) |
+| GApplication on `/org/xfce/Thunar`: org.gtk.Application (Activate, Open, CommandLine), org.gtk.Actions (no actions), org.freedesktop.Application | thunar-application.c:315-320, 355, 736-749 (GLib gapplicationimpl-dbus) | built | missing | no code found |
+
+## 3. Window menus and accelerators
+
+Menubar menus are rebuilt on every open (thunar-window.c:1510-1813). The JS menubar is a flat list
+per menu (thunar-window.view.ts:33-40) without mnemonics, accelerator labels, icons, separators,
+radio items or statusbar tooltips. Keyboard accelerators are a fixed table in
+thunar-window.view.ts:309-339; upstream accelerators come from the GtkAccelMap and are user
+editable.
+
+### File menu (thunar-window.c:1510-1536)
+
+| Feature | Upstream | wasm | JS | Evidence |
+| --- | --- | --- | --- | --- |
+| New Tab (Ctrl+T) | thunar-window.c:668, 3937 | built | done | thunar-window.view.ts:34, 315; thunar-window.ts:218-222 |
+| New Window (Ctrl+N) | thunar-window.c:669, 3950 | built | missing | item disabled (thunar-window.view.ts:34, no action) |
+| Open (Ctrl+O), labelled `Open With "app"` for files and "Open With Default Applications" for several files | thunar-action-manager.c:325, 3412-3480 | built | partial | thunar-window.view.ts:34 and thunar-window.ts:254-256 open the selection; no Ctrl+O, no application label, the item is always listed |
+| Open in New Tab (Ctrl+Shift+P) | thunar-action-manager.c:328, 1487 | built | missing | no code found |
+| Open in New Window (Ctrl+Shift+O) | thunar-action-manager.c:329, 1503 | built | missing | no code found |
+| Open With submenu (every application for the type) | thunar-action-manager.c:3358, 3496-3510 | built | partial | thunar-window.view.ts:212-214, 373-377 and thunar-window.ts:257-270 list and launch apps; no icons, folders excluded (thunar-window.ts:260), no "Open With Other Application..." entry in it |
+| Open With Other Application... | thunar-action-manager.c:331, 1562 | built | missing | no chooser dialog |
+| Set Default Application... | thunar-action-manager.c:332, 1582 | built | missing | no code found |
+| Execute (executables and launchers) | thunar-action-manager.c:326, 3436-3441 | built | missing | no code found |
+| Edit Launcher (single `.desktop` file) | thunar-action-manager.c:327, 3209 | built | missing | no code found |
+| Open Item Location (search results) | thunar-action-manager.c:330, 1528 | built | missing | no search |
+| Send To submenu: Side Pane (Create Shortcut), Desktop (Create Link), removable devices, `Thunar/sendto/*.desktop` | thunar-action-manager.c:336, 2161-2300; thunar-sendto-model.c:135 | built (no sendto `.desktop` files are staged) | missing | no code found |
+| Create Folder... (Ctrl+Shift+N) | thunar-action-manager.c:345, 2754 | built | partial | thunar-window.view.ts:34, 330; thunar-window.ts:336-358; dialog title "New Folder..." where upstream uses "New Folder" (thunar-application.c:2270); no undo record |
+| Create Document submenu: Empty File and every file in the Templates folder (nested folders, `misc-max-number-of-templates`) | thunar-action-manager.c:346, 2804-3104 | built | partial | only "Create Document: Empty File" (thunar-window.view.ts:34; thunar-window.ts:336-358); no templates submenu |
+| Empty Trash (inside the trash) | thunar-action-manager.c:343, 2737 | hidden (no trash scheme) | n/a | |
+| Custom actions section | thunar-action-manager.c:2413 | built | missing | no uca code |
+| Properties... (Alt+Return) | thunar-action-manager.c:339, 2302 | built | missing | item disabled (thunar-window.view.ts:34) |
+| Detach Tab (sensitive with more than one tab) | thunar-window.c:670, 3996 | built | missing | not listed |
+| Close All Windows (Ctrl+Shift+W) | thunar-window.c:673, 4085 | built | missing | not listed |
+| Close Tab (Ctrl+W) | thunar-window.c:671, 4106 | built | done | thunar-window.view.ts:34, 316; thunar-window.ts:228-232 |
+| Close Window (Ctrl+Q) | thunar-window.c:672, 4150 | built | partial | thunar-window.view.ts:34, 198 close the window; no Ctrl+Q |
+
+### Edit menu (thunar-window.c:1541-1616)
+
+| Feature | Upstream | wasm | JS | Evidence |
+| --- | --- | --- | --- | --- |
+| Undo (Ctrl+Z) with operation tooltip | thunar-window.c:676, 1554-1560, 4166 | built | missing | item disabled (thunar-window.view.ts:35) |
+| Redo (Ctrl+Shift+Z) | thunar-window.c:677, 1561-1567, 4176 | built | missing | item disabled (thunar-window.view.ts:35) |
+| Cut (Ctrl+X) | thunar-action-manager.c:362-363, 3105 | built | partial | thunar-window.view.ts:35, 331; thunar-window.ts:359-362; the move is a same-filesystem rename only (thunar-transfer-job.ts:4-5) |
+| Copy (Ctrl+C, Ctrl+Insert) | thunar-action-manager.c:360-361, 3125 | built | partial | thunar-window.view.ts:35, 333; no Ctrl+Insert |
+| Paste (Ctrl+V, Shift+Insert); "Paste Into Folder" when one folder is selected | thunar-action-manager.c:356-358, 3145-3183 | built | partial | thunar-window.view.ts:35, 334; thunar-window.ts:363-370; no Shift+Insert, no Paste Into Folder |
+| Paste Link (no accelerator upstream) | thunar-action-manager.c:359, 3184 | built | partial | labelled "Paste as Link" and bound to Ctrl+Shift+V, which upstream does not have (thunar-window.view.ts:35, 332) |
+| Move to Trash (Delete, KP_Delete) | thunar-action-manager.c:350-352, 2655, 2692; thunar-application.c:2849-2911 | built | missing | no code found |
+| Delete (Shift+Delete; listed when `misc-show-delete-action`) | thunar-action-manager.c:353-355, 2672; thunar-application.c:2794-2848 | built | missing | no code found |
+| Select all Files (Ctrl+A) | thunar-standard-view.c:501 | built | partial | thunar-window.view.ts:35, 337; labelled "Select All" |
+| Select by Pattern... (Ctrl+S) | thunar-standard-view.c:502, 3012 | built | done | thunar-window.ts:386-399; thunar-dialogs.view.ts:57-78; thunar-standard-view.ts:271-277 |
+| Invert Selection (Ctrl+Shift+I) | thunar-standard-view.c:503 | built | done | thunar-window.view.ts:35, 335; thunar-standard-view.ts:289-292 |
+| Unselect all Files (Escape) | thunar-standard-view.c:504 | built | partial | thunar-window.view.ts:35; labelled "Unselect All", no Escape binding |
+| Duplicate | thunar-action-manager.c:341, 2369 | built | missing | no code found |
+| Make Link | thunar-action-manager.c:340, 2336 | built | missing | no code found |
+| Rename... (F2); several files open the bulk renamer | thunar-action-manager.c:342, 2578 | built | partial | thunar-window.ts:303-335; thunar-dialogs.view.ts:95-117; one file only, no launcher rename choice (thunar-application.c:2195-2200) |
+| Restore, Restore and Show (trash) | thunar-action-manager.c:348-349, 2613-2654 | hidden (no trash scheme) | n/a | |
+| Remove from Recent | thunar-action-manager.c:344, 2711 | hidden (no recent scheme) | n/a | |
+| Configure custom actions... (uca preferences provider) | thunar-uca-provider.c:101 | built | missing | no uca code |
+| Preferences... | thunar-window.c:678, 4186 | built | missing | item disabled (thunar-window.view.ts:35) |
+
+### View menu (thunar-window.c:1621-1707)
+
+| Feature | Upstream | wasm | JS | Evidence |
+| --- | --- | --- | --- | --- |
+| Reload (Ctrl+R, F5, Reload key) | thunar-window.c:681-683, 4210 | built | done | thunar-window.view.ts:36, 323; thunar-standard-view.ts:318 |
+| Split View (F3) | thunar-window.c:684, 4239 | built | missing | toolbar item inert (thunar-window.view.ts:44) |
+| Switch Focused Split View Pane | thunar-window.c:685, 3220 | built | missing | no split view |
+| Location Selector > Buttons Style, Text Style (check items) | thunar-window.c:686-688, 4318-4367 | built | partial | thunar-window.view.ts:36, 200-201 as "Pathbar Style" and "Toolbar Style" at top level, not a submenu |
+| Side Pane > Shortcuts (Ctrl+B), Tree (Ctrl+E), Image Preview; F9 toggles the side pane | thunar-window.c:689-693, 2210, 4368-4419 | built | missing | no code found; the shortcuts pane is always shown |
+| Statusbar | thunar-window.c:694, 4480 | built | partial | thunar-window.view.ts:36, labelled "Show Statusbar" |
+| Menubar (Ctrl+M) | thunar-window.c:695, 4509 | built | partial | thunar-window.view.ts:36, 321, labelled "Show Menubar" |
+| Terminal (F4) | thunar-window.c:696-698, 4050 | not built (-Dterminal=disabled) | n/a | |
+| Configure Toolbar... | thunar-window.c:699, 4530 | built | missing | no editor |
+| Configure context menu... | thunar-window.c:700, 4541 | built | missing | no editor |
+| Clear Saved Folder View Settings | thunar-window.c:701, 1671-1676, 4550 | hidden (needs `misc-directory-specific-settings`, which needs GVfs metadata) | n/a | |
+| Show Hidden Files (Ctrl+H) | thunar-window.c:702, 5350 | built | done | thunar-window.view.ts:36, 320; thunar-window.ts:379 |
+| Show File Highlight | thunar-window.c:703, 1679-1684 | hidden (no GVfs metadata) | n/a | |
+| Arrange Items > By Name, Size, Type, Modification Date (Deletion Date in trash), Ascending, Descending, Folders First, Hidden Files Last | thunar-standard-view.c:505-515, 4822-4880 | built | missing | sort only by clicking a details header (thunar-details-view.view.ts:74) |
+| Configure Columns... (details view) | thunar-details-view.c:216, 1571 | built | missing | no column editor |
+| Expandable Folders (details view) | thunar-details-view.c:217, 1758-1890 | built | missing | no code found |
+| Zoom In (Ctrl+plus, Ctrl+KP_Add, Ctrl+equal) | thunar-window.c:704-706 | built | partial | thunar-window.view.ts:36, 327; no KP_Add |
+| Zoom Out (Ctrl+minus, Ctrl+KP_Subtract) | thunar-window.c:707-708 | built | partial | thunar-window.view.ts:36, 328; no KP_Subtract |
+| Normal Size (Ctrl+0, Ctrl+KP_0) | thunar-window.c:709-710 | built | partial | thunar-window.view.ts:36, 329; no KP_0 |
+| Icon View, List View, Compact View (radio, Ctrl+1, 2, 3; icon and compact insensitive while searching) | thunar-window.c:711-713, 4574-4612 | built | partial | thunar-window.view.ts:36, 324-326; plain items labelled "Icon View", "Detailed List", "Compact List", no radio state |
+
+### Go menu (thunar-window.c:1712-1778)
+
+| Feature | Upstream | wasm | JS | Evidence |
+| --- | --- | --- | --- | --- |
+| Open Parent (Alt+Up), insensitive at `/` | thunar-window.c:722, 4725 | built | done | thunar-window.view.ts:37, 313; thunar-standard-view.ts:310-312 |
+| Back (Alt+Left, BackSpace, Back key), sensitive with history | thunar-window.c:734-736, 4753 | built | partial | thunar-window.view.ts:311; no BackSpace or Back key; the menu item ignores history state |
+| Forward (Alt+Right, Forward key) | thunar-window.c:737-738, 4775 | built | partial | thunar-window.view.ts:312; no Forward key |
+| Computer (`computer:///`) | thunar-window.c:719, 4939 | built, fails ("Failed to browse the computer", :4955) | missing | not listed |
+| Home (Alt+Home) | thunar-window.c:717, 4797 | built | done | thunar-window.view.ts:37, 314; thunar-window.ts:271 |
+| Desktop (offers to create a missing folder) | thunar-window.c:718, 4926, 4884 | built | missing | not listed |
+| Recent | thunar-window.c:720, 1738 | hidden (no recent scheme) | n/a | |
+| Trash | thunar-window.c:721, 1740-1766 | hidden (no trash scheme) | n/a | |
+| Templates | thunar-window.c:725, 4975 | built | missing | not listed |
+| File System | thunar-window.c:716, 5057 | built | done | thunar-window.view.ts:37; thunar-window.ts:400 |
+| Browse Network (`network:///`) | thunar-window.c:726, 5165 | built, fails ("Failed to browse the network", :5181) | missing | not listed |
+| Open Location... (Ctrl+L, Alt+D) | thunar-window.c:723-724, 5312 | built | partial | thunar-window.view.ts:37, 319; no Alt+D |
+| Search for Files... (Ctrl+F, Search key) | thunar-window.c:744-745, 5398 | built | missing | toolbar item inert (thunar-window.view.ts:43) |
+| Previous Tab and Next Tab in the Go menu | not upstream (tab context menu only, thunar-window.c:2860-2880) | not upstream | n/a | the JS adds them (thunar-window.view.ts:37); remove for parity |
+
+### Bookmarks and Help menus, other accelerators
+
+| Feature | Upstream | wasm | JS | Evidence |
+| --- | --- | --- | --- | --- |
+| Add Bookmark (Ctrl+D): bookmark the selected folders or the current folder | thunar-action-manager.c:337, 2132; thunar-window.c:1790 | built | missing | item disabled (thunar-window.view.ts:38) |
+| Bookmark list in the Bookmarks menu | thunar-window.c:1792, 3608 | built | missing | no code found |
+| Help > Contents (F1, online documentation prompt) | thunar-window.c:731, 5324 | built | missing | item disabled (thunar-window.view.ts:39) |
+| Help > About | thunar-window.c:732, 5336 | built | missing | item disabled (thunar-window.view.ts:39) |
+| Previous Tab (Ctrl+Page_Up, Ctrl+Shift+Tab), Next Tab (Ctrl+Page_Down, Ctrl+Tab) | thunar-window.c:739-742, 2298-2337 | built | done | thunar-window.view.ts:317-318; thunar-window.ts:238-241 |
+| Stop search (Escape) | thunar-window.c:746, 5420 | built | missing | no search |
+| F10 opens the File menu | thunar-window.c:749, 5509 | built | missing | no code found |
+| `/` and `~` typed in a view open the location entry pre-filled | thunar-standard-view.c:3451 | built | missing | no code found |
+| Menu button (shown when the menubar is hidden) with the menus as submenus | thunar-window.c:748, 5477 | built | partial | thunar-window.view.ts:235, 268; one flat list of all entries instead of submenus |
+| Menu item tooltips shown in the statusbar | thunar-window.c `thunar_window_redirect_menu_tooltips_to_statusbar` | built | missing | no code found |
+| User-edited accelerators loaded from and saved to `accels.scm` | thunar-application.c:78, 840-926 | built | missing | fixed table (thunar-window.view.ts:309-339) |
+
+### Context menus
+
+| Feature | Upstream | wasm | JS | Evidence |
+| --- | --- | --- | --- | --- |
+| File or folder selection: Open section, Send To, Cut, Copy, Paste Into Folder, Move to Trash, Delete, Rename, custom actions, Properties, thunarx items (Set as wallpaper) | thunar-standard-view.c:4526-4605 | built | missing | no right click handling in thunar-details-view.view.ts or thunar-abstract-icon-view.view.ts |
+| Empty area: Create Folder, Create Document, Paste, Paste Link, custom actions, Arrange Items, Zoom, Properties | thunar-standard-view.c:4526-4605 | built | missing | no code found |
+| Right-button drag opens the drop action menu; long press opens the context menu | thunar-standard-view.c:4607-4660 | built | missing | no code found |
+| Tab: New Tab, Detach Tab, Previous Tab, Next Tab, Close Tab | thunar-window.c:2860-2880 | built | missing | no code found |
+| Shortcuts pane row: Open, Open in New Tab, Open in New Window, Mount, Unmount, Eject, Rename Shortcut, Remove Shortcut, Properties, show and hide rows | thunar-shortcuts-view.c:263-266, 1159-1460 | built | missing | no code found |
+| Tree pane row: Open, Open in New Tab and Window, Create Folder, Create Document, Cut, Copy, Paste, Move to Trash, Delete, Rename, custom actions, Mount, Properties | thunar-tree-view.c:1301-1380 | built | missing | no tree pane |
+| Location button: Open section, Send To, Create, Copy, Paste, custom actions, Properties | thunar-location-buttons.c:1280-1333 | built | missing | no code found |
+| Statusbar: Size, Size in bytes, Filetype, Display Name, Last Modified, Hidden Files Count | thunar-statusbar.c:88-95, 249-395 | built | missing | `misc-status-bar-active-info` is read (thunar-standard-view.ts:329), nothing writes it |
+| Toolbar: Configure Toolbar..., Menubar | thunar-window.c:6370-6420 | built | missing | no code found |
+| Back and Forward history menus (right click, Shift+F10, Menu key) | thunar-window.c:6210, 6258; thunar-history.c:530 | built | done | thunar-window.view.ts:236-251, 353-365; thunar-history.view.ts:9; thunar-history.ts:178-198 |
+| Middle click on Back, Forward, Parent and Home opens the target in a new tab | thunar-window.c:6210-6360, 7153-7158 | built | missing | only the right button is handled (thunar-window.view.ts:240-242) |
+
+## 4. Toolbar, location bar, side pane, statusbar, tabs, split view, search
+
+| Feature | Upstream | wasm | JS | Evidence |
+| --- | --- | --- | --- | --- |
+| Toolbar items: Menu, Back, Forward, Parent, Home, New Tab, New Window, Split View, Show Hidden, Undo, Redo, Zoom Out, Zoom In, Normal Size, Icon, List and Compact radio buttons, View Switcher, Location Bar, Reload, Search | thunar-window.c:7111-7206 | built | partial | thunar-window.view.ts:41-48, 230-282; New Window, Split View, Undo, Redo, Search and View Switcher are inert, view buttons are not radio items, Show Hidden is not a toggle |
+| Toolbar order and visibility from `last-toolbar-items` | thunar-window.c:7111-7206 | built | done | thunar-window.ts:195; thunar-window.view.ts:260-269 |
+| Custom actions as toolbar items | thunar-window.c:7327 | built | missing | no uca code |
+| View Switcher (menu button with the three views) | thunar-window.c:6980-7040 | built | missing | item inert (thunar-window.view.ts:47) |
+| Small and symbolic toolbar icons (`misc-small-toolbar-icons`, `misc-symbolic-icons-in-toolbar`) | thunar-window.c:7111-7206 | built | done | thunar-window.ts:176-189; thunar-window.view.ts:258, 270-274 |
+| Location bar host (GtkBin), style switching, temporary entry for Open Location | thunar-location-bar.c:268-408 | built | done | thunar-window.view.ts:159-172, 199 |
+| Text style entry: path parsing, `~` and `$VAR` expansion, folder icon, activation opens a folder or selects a file in its parent | thunar-location-entry.c:313-470; thunar-path-entry.c:611-868, 1226-1295 | built | done | thunar-path-entry.ts:13-104; thunar-location-entry.ts:10-25; thunar-path-entry.view.ts |
+| Entry completion popup, Tab completion, common prefix | thunar-path-entry.c:909-1340 | built | done | thunar-path-completion.view.ts; thunar-path-entry.view.ts:69-103 |
+| Drag the folder icon out of the entry | thunar-path-entry.c:566-610 | built | missing | no DnD |
+| Search mode in the entry (Search: prefix, stop icon, Escape, Return) | thunar-path-entry.c:450-560, 1480-1600; thunar-location-entry.c:512-536 | built | missing | prefix helpers only (thunar-util.ts:125-133), unused |
+| Buttons style: path buttons, fake home root, scroll arrows, filler opens the entry | thunar-location-buttons.c; thunar-location-button.c | built | partial | thunar-location-buttons.ts:47-84; thunar-location-buttons.view.ts; no press-and-hold scrolling, no middle click new tab (thunar-location-button.c:608), no DnD |
+| Shortcuts pane: Places (Home, Desktop, GTK bookmarks), Devices (File System), headers | thunar-shortcuts-model.c:1050-1230 | built | partial | thunar-shortcuts-model.ts:51-76; thunar-window.view.ts:56-71, 283-292; no mounted volumes, no Network header |
+| Shortcuts pane: Trash, Computer, Recent, Browse Network rows | thunar-shortcuts-model.c:1104-1110, 1170-1225 | hidden (no GVfs schemes) | n/a | |
+| Shortcuts pane: middle click opens in a new tab (`misc-middle-click-in-tab`) | thunar-shortcuts-view.c | built | missing | only row activation (thunar-window.view.ts:307) |
+| Shortcuts pane: rename a bookmark in place, remove, reorder by drag, add by dropping a folder | thunar-shortcuts-view.c:786, 1490, 1722-1742 | built | missing | bookmarks are read only (thunar-shortcuts-model.ts:67) |
+| Shortcuts pane: eject button and disk space usage bar with warning and error colours | thunar-shortcuts-view.c:1856; thunar-shortcuts-name-renderer.c:315 | built (no removable devices in the guest; the usage bar applies to mounted volumes) | missing | no code found |
+| Shortcuts pane icon size, emblems and symbolic folder icons (`shortcuts-icon-size`, `shortcuts-icon-emblems`, `misc-symbolic-icons-in-sidepane`) | thunar-shortcuts-icon-renderer.c:207; thunar-preferences-dialog.c:634-680, 873 | built | partial | icon size done (thunar-shortcuts-model.ts:54; thunar-window.view.ts:259); emblems and symbolic icons not read |
+| Tree pane (folder tree, lazy expansion, "Loading...", `tree-icon-size`, `tree-icon-emblems`, `misc-tree-lines-in-tree-sidepane`) | thunar-tree-pane.c; thunar-tree-view.c; thunar-tree-model.c:643 | built | missing | no code found |
+| Side pane width saved in `last-separator-position` | thunar-window.c | built | done | thunar-window.view.ts:308; thunar-window.ts:382 |
+| Image preview (in the side pane or a right pane) from XX-large thumbnails | thunar-window.c:4400-4479, 6458-6600 | no service (needs tumbler; shows "Select an image to preview" or nothing) | missing | no code found |
+| Statusbar: folder summary, selection summary, single file details, free space | thunar-statusbar.c:236; thunar-io-jobs.c:2245-2330 | built | partial | thunar-standard-view.ts:326-335; thunar-util.ts:45-92; image dimensions (`misc-image-size-in-statusbar`, thunar-util.c:1493) missing |
+| Statusbar visibility saved in `last-statusbar-visible` | thunar-window.c:4480 | built | done | thunar-window.ts:195, 381 |
+| Tabs: notebook, close buttons, reorder by drag, tabs shown for 2 or more unless `misc-always-show-tabs`, `misc-switch-to-new-tab`, titles with `misc-full-path-in-tab-title` | thunar-window.c:2616-2760, 2941, 3041-3180 | built | done | thunar-window-tabs.ts:13-80; thunar-window.view.ts:75-146; thunar-window.ts:54-106 |
+| Tabs: middle click closes (`misc-tab-close-middle-click`) | thunar-window.c:2790-2858 | built | missing | no code found |
+| Tabs: drag a tab out to a new window, drop files on a tab | thunar-window.c:2882-2940 | built | missing | no code found |
+| Close window with several tabs: confirmation (`misc-confirm-close-multiple-tabs`) | thunar-window.c:1912-1990 | built | missing | no code found |
+| Window title styles (`misc-window-title-style`) | thunar-window.c:5531 | built | done | thunar-window.ts:41-47, 69-78 |
+| Window icon from the current folder (`misc-change-window-icon`) | thunar-window.c:3488 | built | missing | no code found |
+| Window size and maximized state remembered (`misc-remember-geometry`, `last-window-width`, `last-window-height`, `last-window-maximized`) | thunar-window.c:5751-5800; thunar-util.c:1153 | built | missing | fixed 640x480 (port.ts:12) |
+| Client-side decorations (`misc-use-csd`) | thunar-window.c:2080 | built | missing | no code found |
+| Menubar visibility saved in `last-menubar-visible` | thunar-window.c:4509 | built | done | thunar-window.ts:195, 380; thunar-window.view.ts:257 |
+| Split view: two notebooks, focus indication, inactive pane colour, vertical option, separator position, close-pane confirmation | thunar-window.c:3183-3320, 3381, 4239-4317; thunar-dialogs.c:1239 | built | missing | no code found |
+| Search: recursive per `misc-recursive-search`, Location column, live results, Catfish button | thunar-window.c:1273, 3822-3936, 5398-5455; thunar-io-jobs.c:1795; thunar-tree-view-model.c:3416-3555 | built (Catfish is not staged, so its button fails) | missing | no code found |
+| Trash infobar (Restore Selected Items, Empty Trash) | thunar-window.c:1285-1287 | hidden (no trash scheme) | n/a | |
+
+## 5. Views
+
+| Feature | Upstream | wasm | JS | Evidence |
+| --- | --- | --- | --- | --- |
+| Icon view (XfceIconView, wrap width per zoom, text beside icons) | thunar-icon-view.c; thunar-abstract-icon-view.c | built | partial | thunar-icon-view.ts; thunar-abstract-icon-view.view.ts:27-86; renderer wrapping, ellipsis and exact layout pending (thunar-icon-view.ts:3-4) |
+| Compact view (column-major, `misc-compact-view-max-chars`) | thunar-compact-view.c | built | partial | thunar-compact-view.view.ts; column-major allocation needs vgtk (thunar-compact-view.view.ts:3-4) |
+| Details view (GtkTreeView, columns, header sort indicator) | thunar-details-view.c | built | partial | thunar-details-view.view.ts:25-140; exact column sizing and middle ellipsis pending (:4-5) |
+| Columns: Name, Size, Size in Bytes, Type, Date Modified, Created, Accessed, Owner, Group, Permissions, MIME Type, Location, Recency, Date Deleted; visibility and order from xfconf | thunar-column-model.c | built | done | thunar-enum-types.ts:5-12; thunar-column-model.ts:18-150; thunar-standard-view.ts:375-380 |
+| Column reorder by dragging a header | thunar-details-view.c | built | done | thunar-details-view.view.ts:77-82 |
+| Column widths: fixed (`last-details-view-fixed-columns`) or automatic, saved in `last-details-view-column-widths` | thunar-column-model.c; thunar-details-view.c | built | partial | thunar-details-view.view.ts:108-110; thunar-column-model.ts:106-134; widths are never sent back from the widget |
+| Sort by clicking a column header, toggle direction | thunar-details-view.c:914 | built | done | thunar-details-view.view.ts:74; thunar-standard-view.ts:366-369 |
+| Sort rules: folders first, hidden last, case sensitivity, smart sort, saved `last-sort-column` and `last-sort-order` | thunar-tree-view-model.c; thunar-file.c:407 | built | done | thunar-tree-view-model.ts:32-33, 97-115 |
+| Folder size column shows the item count (`misc-folder-item-count`) | thunar-tree-view-model.c | built | done | thunar-standard-view.ts:356; thunar-tree-view-model.ts:97 |
+| Zoom levels per view saved in `last-*-view-zoom-level` | thunar-window.c:5766; thunar-standard-view.c:2208-2260 | built | done | thunar-standard-view.ts:341-352 |
+| Ctrl+scroll zooms (`misc-ctrl-scroll-wheel-to-zoom`), horizontal wheel navigates (`misc-horizontal-wheel-navigates`) | thunar-standard-view.c:3333-3440 | built | missing | no code found |
+| Per-folder view type, zoom and sort (`misc-directory-specific-settings`) | thunar-file.c:4930-4990 | hidden (no GVfs metadata) | n/a | thunar-window.ts:35-38 reads the setting |
+| Single click activation and hover selection delay (`misc-single-click`, `misc-single-click-timeout`) | thunar-standard-view.c; thunar-preferences-dialog.c:961-1050 | built | partial | thunar-details-view.view.ts:127; thunar-abstract-icon-view.view.ts:80; no hover selection delay |
+| Activate folders and files (double click or Return), launch with the default application | thunar-standard-view.c; thunar-action-manager.c:886-1100 | built | partial | thunar-standard-view.ts:313-317, 460; no executable or script prompt, no `.desktop` launch rules |
+| Selection: click, Ctrl, Shift, rubber band in icon views | thunar-abstract-icon-view.c; XfceIconView | built | partial | multiple selection (thunar-details-view.view.ts:41; thunar-abstract-icon-view.view.ts:39); rubber band and cursor APIs need vgtk (thunar-abstract-icon-view.view.ts:3-5) |
+| Selection and scroll position restored on Back, Forward and Parent | thunar-standard-view.c:1802-1900, 2513 | built | done | thunar-standard-view.ts:192-240 |
+| Type-ahead search in a view (GTK interactive search on the Name column) | thunar-details-view.c:879; thunar-abstract-icon-view.c:410 | built | missing | no code found here or in src/vgtk |
+| Mouse gestures in icon views (middle drag up, left, right) | thunar-abstract-icon-view.c:365-560 | built | missing | no code found |
+| Middle click on a folder opens it in a new tab or window (`misc-middle-click-in-tab`) | thunar-standard-view.c; thunar-details-view.c:936 | built | missing | no code found |
+| Drag and drop: drag files out, drop into folders and the view, Copy Here, Move Here, Link Here menu, `misc-file-drag-mode`, spring-loaded folders, XDS, `_NETSCAPE_URL` links, drop highlight | thunar-standard-view.c:2669-2800, 3600-4280; thunar-dnd.c:61-283 | built | missing | only the drop eligibility rules (thunar-file.ts:569-600) and the drop CSS state (thunar-application-css.ts) |
+| Rename in place in the file views | not upstream: F2 opens a dialog; only the shortcuts pane renames in place (thunar-shortcuts-view.c:416) | not upstream | n/a | |
+| Per-file tooltips | not upstream: the statusbar shows file details | not upstream | n/a | |
+| Cut and hidden files drawn 50% translucent | thunar-icon-renderer.c:603-610 | built | missing | no code found |
+| Emblems on file icons (symbolic link, unreadable, read only) | thunar-file.c; thunar-icon-factory.c | built | partial | names computed (thunar-file.ts:335), no icon composition (thunar-file-metadata.ts:3) |
+| User emblems and file highlight colours | thunar-emblem-chooser.c; thunar-details-view.c:862 | hidden (no GVfs metadata) | n/a | |
+| Thumbnails (`misc-thumbnail-mode`, max file size, frames) via org.freedesktop.thumbnails | thunar-thumbnailer.c; thunar-thumbnail-cache.c | no service (no tumbler; default Never) | partial | state machine only (thunar-file.ts:353-418), no thumbnailer client |
+| Special folder and `.desktop` icons, folder open and drop icons | thunar-icon-factory.c; thunar-file.c | built | done | thunar-file-metadata.ts:154-190; thunar-special-dirs.ts |
+| Launcher names shown instead of filenames (`misc-display-launcher-name-as-filename`) | thunar-file.c:1071-1073 | hidden (needs the GVfs metadata trust check) | n/a | |
+| "Loading folder contents..." and folder monitoring | thunar-folder.c; thunar-standard-view.c | built | done | thunar-folder.ts; thunar-standard-view.ts:253-262, 328 |
+| Fall back to a parent when the current folder is deleted | thunar-standard-view.c | built | done | thunar-standard-view.ts:242-252 |
+
+## 6. Dialogs
+
+### Preferences dialog (thunar-preferences-dialog.c, 5 tabs)
+
+| Feature | Upstream | wasm | JS | Evidence |
+| --- | --- | --- | --- | --- |
+| Display tab, Window Settings: custom window decorations, folder icon as window icon | thunar-preferences-dialog.c:294-345 | built | missing | no preferences dialog code |
+| Display tab, View Settings: default view, remember view per folder (insensitive here, :398), binary file sizes | thunar-preferences-dialog.c:349-415 | built | missing | no code found |
+| Display tab, Thumbnails: mode, maximum size, frames | thunar-preferences-dialog.c:423-500 | built | missing | no code found |
+| Display tab, Icon View: text beside icons | thunar-preferences-dialog.c:510-530 | built | missing | no code found |
+| Display tab, Date: format and custom format | thunar-preferences-dialog.c:542-600 | built | missing | no code found |
+| Side Pane tab: shortcuts icon size, emblems, disk usage bar and thresholds; tree icon size and emblems; symbolic folder icons; image preview mode | thunar-preferences-dialog.c:608-930 | built | missing | no code found |
+| Behavior tab: single or double click, selection delay, drag and drop mode, middle click in tab, new instances as tabs, full paths in tab titles, restore tabs, show Delete action | thunar-preferences-dialog.c:935-1200 | built | missing | no code found |
+| Advanced tab: parallel copy, intermediate file, verify copies, recursive search, folder permissions, execute shell scripts, volume management with Configure link | thunar-preferences-dialog.c:1202-1508, 1632 | built (thunar-volman is not staged, so Configure fails) | missing | no code found |
+| Advanced tab: "Missing dependencies" gvfs warning | thunar-preferences-dialog.c:1510-1536 | built (shown: GVfs is absent) | missing | no code found |
+| Shortcuts tab: keyboard shortcut editor (Window, View, List View, Launcher, Status Bar) | thunar-preferences-dialog.c:1541-1570 | built | missing | no code found |
+| Help and Close buttons | thunar-preferences-dialog.c:268-285 | built | missing | no code found |
+
+### Properties dialog (thunar-properties-dialog.c and plugins/thunar-apr)
+
+| Feature | Upstream | wasm | JS | Evidence |
+| --- | --- | --- | --- | --- |
+| General: icon button (change the icon of a launcher; folder icons need GVfs metadata), Name entry that renames | thunar-properties-dialog.c:355-420, 1130-1280 | built | missing | no properties code |
+| General: Kind, Open With (default application button), Link Target, Location, Volume | thunar-properties-dialog.c:443-560 | built | missing | no code found |
+| General: Original Path and Deleted (trash items) | thunar-properties-dialog.c:496, 624 | hidden (no trash scheme) | n/a | |
+| General: Created, Modified, Accessed | thunar-properties-dialog.c:573-620 | built | missing | no code found |
+| General: Size, Size on Disk, Content (live deep count), Filesystem, Capacity, Usage bar | thunar-properties-dialog.c:654-800; thunar-size-label.c; thunar-deep-count-job.c | built | missing | no code found |
+| Several files: Names, mixed values, Link Targets | thunar-properties-dialog.c:420, 1686, 1780 | built | missing | no code found |
+| Emblems tab | thunar-properties-dialog.c:809; thunar-emblem-chooser.c | hidden (emblems are stored as GVfs metadata) | n/a | |
+| Highlight tab, replaced here by the "Missing dependencies" notice | thunar-properties-dialog.c:824-870 | built (notice shown) | missing | no code found |
+| Permissions tab: owner, group, access for owner, group and others, run as program, untrusted warning, folder permission fix, apply recursively question | thunar-properties-dialog.c:961; thunar-permissions-chooser.c:230-1310 | built | missing | no code found |
+| Launcher or Link tab for `.desktop` files: Description, Command, Working Directory, URL, Comment, startup notification, run in terminal, allow run, trusted | plugins/thunar-apr/thunar-apr-desktop-page.c:254-546 | built | missing | no code found |
+| Image tab: image type and size | plugins/thunar-apr/thunar-apr-image-page.c:117-160 | built | missing | no code found |
+| Image tab: EXIF fields (Date Taken, Camera, Exposure and others) | plugins/thunar-apr/thunar-apr-image-page.c:24-59 | not built (-Dgexiv2=disabled) | n/a | |
+| Window title "%s - Properties", Help and Close | thunar-properties-dialog.c:344-345, 1378-1380 | built | missing | no code found |
+
+### Application chooser and file dialogs
+
+| Feature | Upstream | wasm | JS | Evidence |
+| --- | --- | --- | --- | --- |
+| Open With dialog: application tree, custom command with Browse, use as default, Remove Launcher, Forget Association | thunar-chooser-dialog.c:205-950 | built | missing | no code found |
+| Set Default Application dialog | thunar-chooser-dialog.c:1389 | built | missing | no code found |
+| Create New Folder and Create New File dialogs (name entry, extension not preselected, invalid name warnings) | thunar-dialogs.c:75-210; thunar-application.c:2247-2313 | built | partial | thunar-dialogs.view.ts:17-42; XfceFilenameInput warning text missing (thunar-dialogs.view.ts:3-4) |
+| Create Document from template dialog | thunar-application.c:2314-2384 | built | missing | no templates |
+| Rename dialog | thunar-dialogs.c:213-400 | built | partial | thunar-dialogs.view.ts:95-117; XfceFilenameInput warnings missing |
+| Rename Launcher Options (rename the launcher name or the file) | thunar-application.c:2195-2200 | built | missing | no code found |
+| Select by Pattern dialog | thunar-standard-view.c:3012-3100 | built | done | thunar-dialogs.view.ts:57-78 |
+| Error dialog | thunar-dialogs.c:479 | built | done | thunar-dialogs.view.ts:81-91 |
+| Delete confirmation ("Are you sure that you want to permanently delete") | thunar-application.c:2716-2770 | built | missing | no delete |
+| Move to Trash confirmation (`misc-confirm-move-to-trash`) | thunar-application.c:2723-2726, 2873 | built | missing | no trash |
+| Empty Trash confirmation | thunar-application.c:3008-3022 | built, fails (no GVfs) | missing | no code found |
+| Insecure launcher dialog (Launch Anyway, Mark As Secure And Launch) | thunar-dialogs.c:1076-1200 | built | missing | no code found |
+| Run or display a script (`misc-exec-shell-scripts-by-default`) | thunar-dialogs.c:1303-1384 | built | missing | no code found |
+| About Templates dialog (`misc-show-about-templates`) | thunar-window.c:4992-5040 | built | missing | no code found |
+| Create a missing Desktop or Templates folder question | thunar-window.c:4884-4920 | built | missing | no code found |
+| About dialog | thunar-dialogs.c:403-478 | built | missing | no code found |
+
+### Progress and conflict dialogs
+
+| Feature | Upstream | wasm | JS | Evidence |
+| --- | --- | --- | --- | --- |
+| File Operation Progress window: one row per job, progress bar, Pause, Resume, Cancel, queued jobs | thunar-progress-dialog.c:101; thunar-progress-view.c:399-640; thunar-application.c:1428-1465 | built | missing | no code found |
+| Replace dialog for files, folders and links: Replace, Skip, Rename, Merge, "Apply the action to all", size and date of both files | thunar-dialogs.c:778-1075 | built | partial | thunar-dialogs.view.ts:43-54 offers Cancel, Skip and Rename only |
+| Job question dialog (Yes, Yes to all, No, No to all, Retry, Copy Anyway, Cancel) | thunar-dialogs.c:554-738 | built | missing | no code found |
+
+### Bulk renamer (thunar-renamer-dialog.c, plugins/thunar-sbr)
+
+| Feature | Upstream | wasm | JS | Evidence |
+| --- | --- | --- | --- | --- |
+| Rename Multiple Files dialog: file list (Name, New Name), live preview, Name only, Suffix only, Name and Suffix, Rename Files, Close, Help | thunar-renamer-dialog.c:408-700, 1841 | built | missing | no code found |
+| Add Files (file chooser with Audio, Image and Video filters), remove, Clear, About, list context menu | thunar-renamer-dialog.c:229-232, 1105-1131 | built | missing | no code found |
+| Drop files into the list, reorder rows | thunar-renamer-dialog.c (drop targets) | built | missing | no code found |
+| Rename progress and conflict handling | thunar-renamer-progress.c | built | missing | no code found |
+| Last renamer and its settings in `Thunar/renamerrc`; dialog size in `last-renamer-dialog-*` | thunar-renamer-dialog.c:547, 1036 | built | missing | no code found |
+| Insert Date / Time renamer (Current, Date Accessed, Date Modified; format; position) | plugins/thunar-sbr/thunar-sbr-date-renamer.c:197-592 | built | missing | no code found |
+| Date renamer "Date Picture Taken" | plugins/thunar-sbr/thunar-sbr-enum-types.c:136-137 | not built (-Dgexiv2=disabled) | n/a | |
+| Insert / Overwrite renamer | plugins/thunar-sbr/thunar-sbr-insert-renamer.c:178-387 | built | missing | no code found |
+| Numbering renamer (1 to 00001 and a, b, c formats; start; text format) | plugins/thunar-sbr/thunar-sbr-number-renamer.c:187-523 | built | missing | no code found |
+| Remove Characters renamer (from and to position, front or back) | plugins/thunar-sbr/thunar-sbr-remove-renamer.c:175-419 | built | missing | no code found |
+| Search & Replace renamer (plain text, case sensitive) | plugins/thunar-sbr/thunar-sbr-replace-renamer.c:212-595 | built | missing | no code found |
+| Search & Replace "Regular Expression" option | plugins/thunar-sbr/thunar-sbr-replace-renamer.c:28-97, 234 | not built (-Dpcre2=disabled) | n/a | |
+| Uppercase / Lowercase renamer (lowercase, UPPERCASE, Title Case, first character uppercase) | plugins/thunar-sbr/thunar-sbr-case-renamer.c:115-265 | built | missing | no code found |
+
+### Custom actions (thunar-uca)
+
+| Feature | Upstream | wasm | JS | Evidence |
+| --- | --- | --- | --- | --- |
+| Custom actions in menus, filtered by pattern, range and file types; `%f %F %d %D %n %N` substitution | thunar-uca/thunar-uca-model.c; thunar-uca/thunar-uca-base-provider.c; thunar-uca/thunar-uca-context.c | built | missing | no code found |
+| Default action "Open Terminal Here" from `/etc/xdg/Thunar/uca.xml` | thunar-uca/uca.xml.in:42-43; build-thunar-wasm.sh:258 | built | missing | no code found |
+| Keyboard shortcuts of custom actions | thunar-action-manager.c:2529 | built | missing | no code found |
+| Custom Actions dialog (list, add, edit, delete, help) | thunar-uca-chooser.c:66-254 | built | missing | no code found |
+| Edit Action dialog: Basic (Name, Description, Submenu, Command with Browse, Keyboard Shortcut, Icon, startup notification) and Appearance Conditions (File Pattern, Range, Directories, Audio, Image, Text, Video, Other) | thunar-uca-editor.c; thunar-uca-editor.ui:11-798 | built | missing | no code found |
+
+### Editors
+
+| Feature | Upstream | wasm | JS | Evidence |
+| --- | --- | --- | --- | --- |
+| Configure the Toolbar (order, visibility, symbolic icons, custom actions) | thunar-toolbar-order-editor.c:151-294; thunar-order-editor.c | built | missing | no code found |
+| Configure the context menu (order, visibility, separators, custom actions; `last-context-menu-items`) | thunar-context-menu-order-editor.c:119-221; thunar-context-menu-order-model.c | built | missing | spec only (thunar-preferences.ts:120) |
+| Configure Columns (order, visibility, expand columns, folder item count) | thunar-column-order-editor.c:111-210 | built | missing | model functions exist (thunar-column-model.ts:72-150), no dialog |
+
+### Plugins and optional services
+
+| Feature | Upstream | wasm | JS | Evidence |
+| --- | --- | --- | --- | --- |
+| Set as wallpaper (single image, writes the xfce4-desktop xfconf channel; the workspace lookup is X11 only) | plugins/thunar-wallpaper/twp-provider.c:140-180, 251-300, 349-400 | built (X11 workspace lookup not built) | missing | no code found |
+| Send To Mail Recipient (thunar-sendto-email) | plugins/thunar-sendto-email | not built (helper not linked, desktop file not staged) | n/a | |
+| Trash panel applet (thunar-tpa) | plugins/thunar-tpa | not built (-Dthunar-tpa=disabled) | n/a | |
+| Mount notifications | thunar-notify.c | not built (-Dlibnotify=disabled) | n/a | |
+| Sound feedback | thunar-application.c:451-455 | not built (-Dlibcanberra=disabled) | n/a | |
+| Removable media handling through thunar-volman (udev) | thunar-application.c:431-449, 1195-1420 | not built (-Dgudev=disabled) | n/a | |
+| Polkit actions | org.xfce.thunar.policy.in.in | not built (-Dpolkit=disabled) | n/a | |
+| Embedded terminal (VTE, 7 `terminal-*` properties) | thunar-terminal-widget.c; thunar-preferences.c:1532-1621 | not built (-Dterminal=disabled) | n/a | excluded from the specs (thunar-preferences.ts:4) |
+
+## 7. File operations
+
+| Feature | Upstream | wasm | JS | Evidence |
+| --- | --- | --- | --- | --- |
+| Create empty file (exclusive, no overwrite) | thunar-io-jobs.c:358; thunar-application.c:2912 | built | done | thunar-io-jobs.ts:24-36 |
+| Create folder | thunar-io-jobs.c:526; thunar-application.c:2959 | built | done | thunar-io-jobs.ts:39-50 |
+| Create from template (copy template bytes) | thunar-io-jobs.c:358 | built | partial | `createFiles` takes a template path (thunar-io-jobs.ts:24), no caller |
+| Rename, including the XDG special folder update | thunar-io-jobs.c:1558; thunar-gio-extensions.c:2201 | built | done | thunar-io-jobs.ts:54-61; thunar-special-dirs.ts:6 |
+| Copy files and folders with conflict handling, copy modes, intermediate file, verify (`misc-parallel-copy-mode`, `misc-transfer-use-partial`, `misc-transfer-verify-file`) | thunar-transfer-job.c; thunar-io-jobs.c:763 | built | partial | thunar-transfer-job.ts:127; no replace or merge, no copy modes, no progress |
+| Move files (rename, or copy and delete across filesystems) | thunar-transfer-job.c; thunar-io-jobs.c:739 | built | partial | thunar-transfer-job.ts:130; same filesystem only (thunar-transfer-job.ts:4) |
+| Link files (Paste Link, Make Link, Link Here) | thunar-io-jobs.c:975 | built | partial | thunar-transfer-job.ts:133, used by Paste Link only |
+| Duplicate ("copy of" naming) | thunar-action-manager.c:2369 | built | partial | naming helper (thunar-util.ts:115) used for paste into the same folder; no Duplicate action |
+| Move to Trash (GLib local trash) | thunar-io-jobs.c:1071; thunar-application.c:2849 | built | missing | no code found |
+| Delete permanently | thunar-io-jobs.c:721; thunar-application.c:2794 | built | missing | no code found |
+| Restore from trash | thunar-io-jobs.c:1090; thunar-application.c:3063 | hidden (no trash scheme) | n/a | |
+| Empty Trash | thunar-application.c:2987 | built, fails (no GVfs) | missing | no code found |
+| Change permissions and group, recursively (`misc-recursive-permissions`) | thunar-io-jobs.c:1227, 1378 | built | missing | no code found |
+| Undo and Redo of copy, move, rename, link, create and trash (`misc-undo-redo-history-size`) | thunar-job-operation.c; thunar-job-operation-history.c:207-600 | built | missing | no code found |
+| Clipboard: copy and cut shared with other applications, paste | thunar-clipboard-manager.c | built | partial | thunar-clipboard-manager.ts:13-38 over the session `fileClipboard` service; no cut file dimming |
+| Mount, Unmount, Eject of volumes | thunar-action-manager.c:365-367, 3225-3357; thunar-device.c | built (GIO unix volume monitor; no removable devices in the guest, not verified at runtime) | missing | mount callbacks are optional parameters (thunar-browser.ts:7-45), no provider |
+| Remote and network locations (smb, sftp, ftp, `network:///`) | thunar-browser.c; thunar-location-entry.c | built, fails (no GVfs) | missing | no upstream error path |
+| Recently used files registration on open | thunar-file.c:3384 | built | missing | no code found |
+| Default application association (set default, add, forget) | thunar-chooser-dialog.c:447-520, 866; thunar-chooser-model.c:416; thunar-chooser-button.c:313 | built | missing | read only lookup (thunar-file-applications.ts:12-65) |
+
+## 8. Configuration read and written
+
+### xfconf channel `thunar` (thunar-preferences.c, 107 properties)
+
+All 100 non-VTE properties have typed specs, defaults, xfconf get and set, legacy `thunarrc`
+migration and change notification in thunar-preferences.ts:20-259. The 7 `terminal-*` properties
+(thunar-preferences.c:1539-1614) are not built. Each property listed as unused has a spec and no
+other JS reader or writer.
+
+| Feature | Upstream | wasm | JS | Evidence |
+| --- | --- | --- | --- | --- |
+| Spec, xfconf read and write and notification for all 100 properties | thunar-preferences.c:238-1627 | built | done | thunar-preferences.ts:20-121, 130-240 |
+| Legacy `Thunar/thunarrc` migration | thunar-preferences.c:1834 | built | done | thunar-preferences.ts:242-259; thunar-standard-view.ts:433 |
+| Read by the JS (38): `default-view`, `hidden-bookmarks`, `smart-sort`, `last-compact-view-zoom-level`, `last-details-view-column-order`, `last-details-view-column-widths`, `last-details-view-fixed-columns`, `last-details-view-visible-columns`, `last-details-view-zoom-level`, `last-icon-view-zoom-level`, `last-location-bar`, `last-menubar-visible`, `last-separator-position`, `last-show-hidden`, `misc-directory-specific-settings`, `last-sort-column`, `last-sort-order`, `last-statusbar-visible`, `last-view`, `last-toolbar-items`, `misc-always-show-tabs`, `misc-case-sensitive`, `misc-date-style`, `misc-date-custom-style`, `misc-folders-first`, `misc-hidden-last`, `misc-folder-item-count`, `misc-full-path-in-tab-title`, `misc-window-title-style`, `misc-single-click`, `misc-small-toolbar-icons`, `misc-text-beside-icons`, `misc-file-size-binary`, `misc-status-bar-active-info`, `shortcuts-icon-size`, `misc-switch-to-new-tab`, `misc-compact-view-max-chars`, `misc-symbolic-icons-in-toolbar` | thunar-preferences.c:238-1461 | built | done | thunar-window.ts, thunar-standard-view.ts, thunar-tree-view-model.ts, thunar-column-model.ts, thunar-shortcuts-model.ts |
+| Unused, tabs and windows: `last-restore-tabs`, `last-tabs-left`, `last-tabs-right`, `last-focused-tab-left`, `last-focused-tab-right`, `last-window-width`, `last-window-height`, `last-window-maximized`, `misc-remember-geometry`, `misc-confirm-close-multiple-tabs`, `misc-middle-click-in-tab`, `misc-open-new-window-as-tab`, `misc-tab-close-middle-click`, `misc-change-window-icon`, `misc-use-csd` | thunar-preferences.c:298-348, 633-659, 898-923, 954, 1044, 1134, 1187, 1497 | built | missing | spec only |
+| Unused, split view and side pane: `last-splitview-separator-position`, `misc-vertical-split-pane`, `misc-open-new-windows-in-split-view`, `misc-always-enable-split-view`, `last-side-pane`, `last-image-preview-visible`, `misc-image-preview-mode`, `hidden-devices`, `shortcuts-icon-emblems`, `shortcuts-disk-space-usage-bar`, `shortcuts-disk-space-usage-warning-percent`, `shortcuts-disk-space-usage-error-percent`, `tree-icon-emblems`, `tree-icon-size`, `misc-tree-lines-in-tree-sidepane`, `misc-symbolic-icons-in-sidepane` | thunar-preferences.c:265, 491, 557, 607, 1173, 1214-1305, 1332-1359, 1473 | built | missing | spec only |
+| Unused, toolbar and menus: `last-toolbar-visible-buttons`, `last-toolbar-item-order` (legacy), `last-context-menu-items`, `misc-show-delete-action`, `misc-show-about-templates`, `misc-max-number-of-templates` | thunar-preferences.c:519-544, 979-1003, 1424, 1627 | built | missing | spec only |
+| Unused, views: `misc-single-click-timeout`, `misc-horizontal-wheel-navigates`, `misc-ctrl-scroll-wheel-to-zoom`, `misc-expandable-folders`, `misc-resolve-links`, `misc-image-size-in-statusbar`, `misc-file-drag-mode`, `misc-support-overlay-scrolling`, `misc-thumbnail-mode`, `misc-thumbnail-draw-frames`, `misc-thumbnail-max-file-size` | thunar-preferences.c:872, 886, 966, 1019, 1069-1108, 1437, 1485, 1513, 1525 | built | missing | spec only |
+| Unused, file operations: `misc-exec-shell-scripts-by-default`, `misc-recursive-permissions`, `misc-recursive-search`, `misc-parallel-copy-mode`, `misc-transfer-use-partial`, `misc-transfer-verify-file`, `misc-undo-redo-history-size`, `misc-confirm-move-to-trash`, `misc-volume-management` | thunar-preferences.c:739, 792, 924-953, 1121-1172, 1398, 1411 | built | missing | spec only |
+| Unused, renamer: `last-renamer-dialog-width`, `last-renamer-dialog-height`, `last-renamer-dialog-maximized` | thunar-preferences.c:672-709 | built | missing | spec only |
+| Unused, GVfs metadata dependent: `misc-highlighting-enabled`, `misc-display-launcher-name-as-filename` | thunar-preferences.c:1385, 1449 | hidden | n/a | |
+
+### Files
+
+| Feature | Upstream | wasm | JS | Evidence |
+| --- | --- | --- | --- | --- |
+| GTK bookmarks `~/.config/gtk-3.0/bookmarks` read and watched, `~/.gtk-bookmarks` fallback | thunar-gio-extensions.c:184; thunar-util.c:222-228; thunar-shortcuts-model.c:1195 | built | partial | read and watched (thunar-shortcuts-model.ts:44-48, 67); no `~/.gtk-bookmarks` fallback |
+| GTK bookmarks written (add, rename, remove, reorder) | thunar-shortcuts-model.c:1540-1570 | built | missing | no code found |
+| `Thunar/accels.scm` read and written | thunar-application.c:78, 840-926 | built | missing | no code found |
+| `Thunar/uca.xml` read (XDG config dirs) and written | thunar-uca/thunar-uca-model.c:248, 1307 | built | missing | no code found |
+| `Thunar/renamerrc` read and written | thunar-renamer-dialog.c:547, 1036 | built | missing | no code found |
+| `Thunar/sendto/*.desktop` read and watched | thunar-sendto-model.c:135, 281 | built (none staged) | missing | no code found |
+| `user-dirs.dirs` read; `xdg-user-dirs-update` run on a special folder rename | thunar-gio-extensions.c:2201 | built | done | thunar-file-metadata.ts:17-31, 148-152; thunar-special-dirs.ts:6 |
+| `mimeapps.list` default and added associations (through GIO) | thunar-chooser-dialog.c:490-520 | built | missing | read only through the appfinder service (thunar-file-applications.ts:1-3) |
+| `recently-used.xbel` (GtkRecentManager) | thunar-file.c:3384 | built | missing | no code found |
+| Thumbnail cache cleanup on move, copy and delete (org.freedesktop.thumbnails.Cache1) | thunar-thumbnail-cache.c | no service | missing | no code found |
+| GVfs metadata (`metadata::thunar-*`, emblems, custom icons, highlight) | thunar-file.c:4930-4990; thunar-io-jobs.c:1862-2010 | hidden (no GVfs metadata) | n/a | `setMetadataSetting` exists without a writer (thunar-file.ts:366-386) |
+| `.desktop` launcher files saved by the Launcher tab | plugins/thunar-apr/thunar-apr-desktop-page.c:839 | built | missing | no code found |
