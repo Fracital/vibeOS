@@ -20,6 +20,14 @@ const q=JSON.stringify,session='document.querySelector("iframe.vo-native-session
 const report={cell,scale,engine,viewport:[width,height],kernel:'worker',provenance:readFileSync(resolve(stage,'.parity/text-regate/provenance.txt'),'utf8'),results:{},comparisons:{},errors:[]};
 const record=()=>writeFileSync(resolve(out,cell+'.json'),JSON.stringify(report,null,2)+'\n');
 const apps=[['thunar','thunar','Thunar|user'],['mousepad','mousepad','Mousepad'],['taskmanager','xfce4-taskmanager','Task Manager'],['notifyd-config','xfce4-notifyd-config','Notifications']];
+// TEXT_APPS is an exact-gate scope, not merely a capture-loop optimization.
+// Never require unseen applications or accept a default-off pass in place of
+// the requested application differential.
+const requestedApps=process.env.TEXT_APPS?.split(',').map(s=>s.trim()).filter(Boolean);
+const selectedApps=requestedApps?apps.filter(([app])=>requestedApps.includes(app)):apps;
+assert(selectedApps.length,'TEXT_APPS selected no applications');
+if(requestedApps)assert.deepEqual([...new Set(requestedApps)].sort(),selectedApps.map(([app])=>app).sort(),'unknown TEXT_APPS application');
+report.selectedApps=selectedApps.map(([app])=>app);
 const compare=(a,b)=>{
  if(!a||!b)return null;
  const w=Math.min(a.width,b.width),h=Math.min(a.height,b.height),sizeMatch=a.width===b.width&&a.height===b.height;
@@ -69,7 +77,7 @@ if(process.env.TEXT_REUSE_REF==='1'||process.env.TEXT_REUSE_JS==='1'||process.en
  assert.equal(old.cell,cell);
  for(const mode of ['reference','js','wasm'].filter(m=>process.env[m==='reference'?'TEXT_REUSE_REF':m==='js'?'TEXT_REUSE_JS':'TEXT_REUSE_WASM']==='1')){
   report.results[mode]=old.results[mode];pics[mode]={};
-  for(const [app] of apps){
+  for(const [app] of selectedApps){
    if(!report.results[mode]?.[app]?.state)continue;
    pics[mode][app]=Object.fromEntries(['client','frame'].map(k=>[k,decodePng(readFileSync(resolve(out,cell+'-'+mode+'-'+app+'-'+k+'.png')))]));
   }
@@ -80,7 +88,7 @@ for(const mode of (process.env.TEXT_MODES??'reference,js,wasm').split(',')){
  try{
   b=await browser();p=b.p;
   const call=body=>p.eval('(async()=>{const s='+session+';if(!s)return null;'+body+'})()');
-  const suffix=native?'?kernel=worker&native-thunar=1&native-mousepad=1&native-taskmanager=1&native-notifyd-config=1'+(mode==='default'?'':'&vgtk-text='+mode):'';
+  const suffix=native?'?kernel=worker&'+selectedApps.map(([app])=>'native-'+app+'=1').join('&')+(mode==='default'?'':'&vgtk-text='+mode):'';
   await p.goto(urls[mode==='reference'||mode==='off-reference'?0:1]+suffix);
   if(engine==='firefox')await p.eval('(()=>{window.dispatchEvent(new Event("resize"));return true})()');
   await poll('desktop boot',()=>p.eval('document.querySelector("#vibeos-root")?.dataset.booted==="true"'),90000);
@@ -90,7 +98,7 @@ for(const mode of (process.env.TEXT_MODES??'reference,js,wasm').split(',')){
   report.results[mode].shell=await p.eval('document.querySelector("#vibeos-root")?.dataset.nativeShell');record();
   await poll('session ready',()=>call('await s.ready;return !!window.vibeosGtkWm?.sessions().length;'),90000);
   assert.deepEqual(await p.eval('[innerWidth,innerHeight,devicePixelRatio]'),[width,height,scale]);
-  const proof=await call('return {worker:s.lines.some(l=>l.includes("process kernel runs in its own Worker")),url:document.querySelector("iframe.vo-native-session-frame").contentWindow.location.href,ports:'+q(apps.map(a=>a[1]))+'.map(p=>[p,!!s.replacesNative?.(p)]),canvases:[...document.querySelectorAll("canvas[data-gtk-shell]")].map(c=>({kind:c.dataset.gtkShell,w:c.width,h:c.height,rect:[c.getBoundingClientRect().width,c.getBoundingClientRect().height]}))};');
+  const proof=await call('return {worker:s.lines.some(l=>l.includes("process kernel runs in its own Worker")),url:document.querySelector("iframe.vo-native-session-frame").contentWindow.location.href,ports:'+q(selectedApps.map(a=>a[1]))+'.map(p=>[p,!!s.replacesNative?.(p)]),canvases:[...document.querySelectorAll("canvas[data-gtk-shell]")].map(c=>({kind:c.dataset.gtkShell,w:c.width,h:c.height,rect:[c.getBoundingClientRect().width,c.getBoundingClientRect().height]}))};');
   report.results[mode].proof=proof;record();
   if(native){assert(proof.worker,'actual Worker absent');assert(proof.ports.every(x=>x[1]),'native descriptor absent');assert.equal(new URL(proof.url).searchParams.get('vgtk-text'),mode==='default'?null:mode);}
   assert(proof.canvases.some(c=>c.kind==='desktop'&&c.rect[0]===width&&c.rect[1]===height),'native desktop size');
@@ -136,8 +144,7 @@ for(const mode of (process.env.TEXT_MODES??'reference,js,wasm').split(',')){
    report.results[mode].taskFirstSampleSettings=await call('return ('+configure.toString()+')(s)');
   }
   await pause(500);
-  for(const [app,program,title] of [apps[3],apps[0],apps[1],apps[2]]){
-   if(process.env.TEXT_APPS&&!process.env.TEXT_APPS.split(',').includes(app))continue;
+  for(const [app,program,title] of [apps[3],apps[0],apps[1],apps[2]].filter(([app])=>selectedApps.some(([selected])=>selected===app))){
    if(process.env.TEXT_SKIP_CAPTURED==='1'&&pics[mode]?.[app])continue;
    const row=report.results[mode][app]={};const launchedAt=Date.now();console.log(cell,mode,app,'start');
    try{
@@ -257,7 +264,7 @@ for(const mode of (process.env.TEXT_MODES??'reference,js,wasm').split(',')){
  }catch(e){report.errors.push(mode+' boot '+e);console.log(cell,mode,'ERROR',String(e));if(p)try{report.results[mode].console=p.console?.slice(-20);report.results[mode].diagnostic=await p.eval('({url:location.href,boot:document.querySelector("#vibeos-root")?.dataset,lines:('+session+')?.lines.slice(-20),windows:[...document.querySelectorAll(".vo-window")].map(w=>w.innerText.slice(0,150))})');}catch{}}
  finally{await b?.close();record();}
 }
-for(const [app] of apps){
+for(const [app] of selectedApps){
  const a=report.comparisons[app]={};
  for(const kind of ['client','frame']){
   a[kind]={frozenVsJs:compare(pics.reference?.[app]?.[kind],pics.js?.[app]?.[kind]),frozenVsWasm:compare(pics.reference?.[app]?.[kind],pics.wasm?.[app]?.[kind]),wasmVsJs:compare(pics.wasm?.[app]?.[kind],pics.js?.[app]?.[kind])};
@@ -272,8 +279,8 @@ for(const [app] of apps){
   });
  }
 }
-report.exactGate=['js','wasm'].every(m=>report.results[m]?.shell==='native'&&report.results[m]?.proof?.worker)&&apps.every(([app])=>['reference','js','wasm'].every(m=>report.results[m]?.[app]?.stable)&&['client','frame'].every(k=>['frozenVsJs','frozenVsWasm','wasmVsJs'].every(c=>report.comparisons[app]?.[k]?.[c]?.exact)))&&!report.errors.length;
+report.exactGate=['js','wasm'].every(m=>report.results[m]?.shell==='native'&&report.results[m]?.proof?.worker)&&selectedApps.every(([app])=>['reference','js','wasm'].every(m=>report.results[m]?.[app]?.stable)&&['client','frame'].every(k=>['frozenVsJs','frozenVsWasm','wasmVsJs'].every(c=>report.comparisons[app]?.[k]?.[c]?.exact)))&&!report.errors.length;
 report.defaultOff=compare(pics['off-reference']?.desktop,pics['off-candidate']?.desktop);
 if(report.defaultOff)report.defaultOff.stable=!!report.results['off-reference']?.stable&&!!report.results['off-candidate']?.stable;
 record();console.log(cell,JSON.stringify({comparisons:report.comparisons,defaultOff:report.defaultOff}));
-if(!report.exactGate&&!(report.defaultOff?.exact&&report.defaultOff.stable))process.exitCode=1;
+if(requestedApps?!report.exactGate:!report.exactGate&&!(report.defaultOff?.exact&&report.defaultOff.stable))process.exitCode=1;
