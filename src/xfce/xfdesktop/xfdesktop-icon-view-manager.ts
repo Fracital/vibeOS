@@ -32,6 +32,27 @@ export interface XfdesktopContextMenu {
 	menuParent: string | null;
 }
 
+/**
+ * The dialog xfdesktop_icon_view_manager_sort_icons builds, in upstream
+ * order, for the view that runs confirmArrangeIcons.
+ */
+export const ARRANGE_ICONS_DIALOG = {
+	title: 'Arrange Icons',
+	flags: 'destroy-with-parent',
+	buttons: [{ label: '_Cancel', response: -6 }, { label: '_OK', response: -3 }],
+	spacing: 6,
+	iconName: 'dialog-question',
+	iconSize: 'dialog',
+	imageValign: 'start',
+	text: 'This will reorder all desktop items and place them on different screen positions.\nAre you sure?',
+	checkboxMnemonic: 'Do _not ask me again',
+	windowIconName: 'dialog-question',
+	resizable: false,
+	defaultResponse: -3,
+	// gtk_widget_grab_focus on the OK button, so the checkbox shows no focus outline
+	focusResponse: -3,
+} as const;
+
 /** Modal dialog runner: gtk_dialog_run, answered by the view. */
 export interface XfdesktopDialogRunner {
 	/** Arrange Icons confirmation. Resolves true on GTK_RESPONSE_ACCEPT. */
@@ -65,7 +86,7 @@ export abstract class XfdesktopIconViewManager extends GObject {
 	private confirmSorting = true;
 	private readonly bindings: number[] = [];
 	private accelMapSignal = 0;
-	private constructed = false;
+	private baseConstructed = false;
 
 	// xfdesktop-icon-view-manager.c xfdesktop_icon_view_manager_class_init
 	// xfdesktop-icon-view-manager.c xfdesktop_icon_view_manager_init
@@ -82,11 +103,11 @@ export abstract class XfdesktopIconViewManager extends GObject {
 	}
 
 	// xfdesktop-icon-view-manager.c xfdesktop_icon_view_manager_constructed
-	// Subclasses call this at the end of their own construction, where
-	// g_object_new would run the constructed chain.
+	// A subclass's constructed step calls this first, as its C constructed
+	// chains up before doing its own work.
 	protected constructedBase(): void {
-		if (this.constructed) return;
-		this.constructed = true;
+		if (this.baseConstructed) return;
+		this.baseConstructed = true;
 		this.accelMapChanged();
 		// G_CONNECT_SWAPPED | G_CONNECT_AFTER
 		this.accelMapSignal = GtkAccelMap.get().connect('changed', () => this.accelMapChanged(), { after: true });
@@ -95,11 +116,41 @@ export abstract class XfdesktopIconViewManager extends GObject {
 		}
 	}
 
-	// get_property and set_property for the two bound settings.
+	// xfdesktop-icon-view-manager.c xfdesktop_icon_view_manager_set_property
+	// The construct-only properties are taken by the constructor. The two
+	// read-write ones compare against the private fields, not the GObject
+	// property store, because sortIcons writes priv->confirm_sorting
+	// directly, as upstream does, and the store then lags behind it.
+	override setProperty(name: string, value: unknown): void {
+		if (name === 'icons-on-primary' || name === 'confirm-sorting') {
+			const field = name === 'confirm-sorting' ? this.confirmSorting : this.iconsOnPrimary;
+			if (Object.is(super.getProperty<unknown>(name), value) && field !== value) {
+				this.propertyChanged(name, value);
+				this.notify(name);
+				return;
+			}
+		}
+		super.setProperty(name, value);
+	}
+
 	protected override propertyChanged(name: string, value: unknown): void {
 		switch (name) {
 			case 'icons-on-primary': this.setShowIconsOnPrimary(value === true); break;
 			case 'confirm-sorting': this.confirmSorting = value === true; break;
+		}
+	}
+
+	// xfdesktop-icon-view-manager.c xfdesktop_icon_view_manager_get_property
+	override getProperty<T>(name: string): T {
+		switch (name) {
+			case 'screen': return this.screen as T;
+			case 'desktops': return this.desktops as T;
+			case 'channel': return this.channel as T;
+			case 'backdrop-manager': return this.backdropManager as T;
+			case 'accel-group': return this.accelGroup as T;
+			case 'icons-on-primary': return this.iconsOnPrimary as T;
+			case 'confirm-sorting': return this.confirmSorting as T;
+			default: return super.getProperty<T>(name);
 		}
 	}
 
@@ -167,7 +218,9 @@ export abstract class XfdesktopIconViewManager extends GObject {
 
 	// xfdesktop-icon-view-manager.c xfdesktop_icon_view_manager_desktop_removed
 	desktopRemoved(desktop: XfceDesktopHandle): void {
-		this.desktops = this.desktops.filter(item => item !== desktop);
+		// g_list_remove drops the first matching link only.
+		const index = this.desktops.indexOf(desktop);
+		if (index >= 0) this.desktops = [...this.desktops.slice(0, index), ...this.desktops.slice(index + 1)];
 		this.desktopRemovedImpl(desktop);
 		this.notify('desktops');
 	}
@@ -183,15 +236,19 @@ export abstract class XfdesktopIconViewManager extends GObject {
 	}
 
 	// xfdesktop-icon-view-manager.c xfdesktop_icon_view_manager_sort_icons
-	// gtk_dialog_run becomes an awaited dialog; the default response and the
-	// "Do not ask me again" write match upstream.
+	// gtk_dialog_run becomes an awaited dialog built from
+	// ARRANGE_ICONS_DIALOG. xfconf_channel_set_bool returns at once with the
+	// cache updated and its result ignored, so the write is not awaited and
+	// a failed write still sorts.
 	async sortIcons(sortType: GtkSortType, flags: XfdesktopIconViewManagerSortFlags): Promise<void> {
 		if (!this.sortIconsImpl) return;
 		if (this.confirmSorting) {
 			const response = await this.dialogs.confirmArrangeIcons();
 			if (response.accepted) {
 				this.confirmSorting = !response.doNotAskAgain;
-				if (!this.confirmSorting) await this.channel.setProperty(DESKTOP_ICONS_CONFIRM_SORTING_PROP, false, 'b');
+				if (!this.confirmSorting) {
+					void this.channel.setProperty(DESKTOP_ICONS_CONFIRM_SORTING_PROP, false, 'b').catch(() => undefined);
+				}
 				this.sortIconsImpl(sortType, flags);
 			}
 		} else {

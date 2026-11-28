@@ -51,6 +51,54 @@ export class WindowListMenu {
 		return { ...windowListSettings((path, fallback) => this.channel?.getCached<boolean>(path, fallback) ?? fallback), show: this.show };
 	}
 
+	// windowlist.c windowlist_populate
+	// xfw_window_list_menu_new builds its items when shown; here that is
+	// buildWindowListMenu over the bound properties, then the minimized and
+	// shaded icons are faded at scaleFactor (prepareWindowListIcons).
+	// gtk_menu_set_screen has no counterpart: the view has one GdkScreen.
+	async populate(menu: MenuItem[] | null, scaleFactor: number, services: PlatformServices,
+		icons?: { add?: MenuIcon | string; remove?: MenuIcon | string }): Promise<MenuItem[] | null> {
+		if (this.show) {
+			// If we were given a menu to populate, add the windowlist to a submenu
+			let topMenu: MenuItem[];
+			const listMenu: MenuItem[] = [];
+			if (menu !== null) {
+				menu.push({ kind: 'separator' });
+				const mi: MenuItem = { kind: 'submenu', label: 'Window List', children: listMenu };
+				menu.push(mi);
+				topMenu = menu;
+			} else {
+				topMenu = listMenu;
+			}
+
+			const properties = { ...windowListMenuDefaults };
+			if (this.channel !== undefined) {
+				for (const binding of settingBindings) {
+					// xfconf_g_property_bind: a value that is not a boolean
+					// leaves the menu property at its default.
+					const value = this.channel.getCached<unknown>(binding.setting);
+					if (typeof value === 'boolean') properties[binding.property] = value;
+				}
+			}
+
+			const settings: Settings = {
+				show: true,
+				icons: properties['show-icons'],
+				names: properties['show-workspace-names'],
+				submenus: properties['show-workspace-submenus'],
+				stickyOnce: properties['show-sticky-windows-once'],
+				workspaceActions: properties['show-workspace-actions'],
+				urgent: properties['show-urgent-windows-section'],
+				all: properties['show-all-workspaces'],
+			};
+			listMenu.push(...buildWindowListMenu(services.windows, settings, services.windowState, workspaceGroupProvider(services), icons));
+			await prepareWindowListIcons(listMenu, scaleFactor);
+
+			return topMenu;
+		}
+		return menu;
+	}
+
 	cleanup(channel?: XfconfChannel): void {
 		if (!this.channel || this.channel !== channel) return;
 		if (this.signal !== undefined) channel?.disconnect(this.signal);
@@ -59,6 +107,29 @@ export class WindowListMenu {
 	}
 }
 
+// xfw-window-list-menu.c xfw_window_list_menu_class_init and _init defaults.
+const windowListMenuDefaults = {
+	'show-icons': true,
+	'show-workspace-names': true,
+	'show-workspace-submenus': false,
+	'show-sticky-windows-once': false,
+	'show-urgent-windows-section': false,
+	'show-workspace-actions': true,
+	'show-all-workspaces': true,
+};
+
+// windowlist.c setting_bindings
+const settingBindings: readonly { setting: string; property: keyof typeof windowListMenuDefaults }[] = [
+	{ setting: '/windowlist-menu/show-icons', property: 'show-icons' },
+	{ setting: '/windowlist-menu/show-workspace-names', property: 'show-workspace-names' },
+	{ setting: '/windowlist-menu/show-submenus', property: 'show-workspace-submenus' },
+	{ setting: '/windowlist-menu/show-sticky-once', property: 'show-sticky-windows-once' },
+	{ setting: '/windowlist-menu/show-add-remove-workspaces', property: 'show-workspace-actions' },
+	{ setting: '/windowlist-menu/show-urgent-windows-section', property: 'show-urgent-windows-section' },
+	{ setting: '/windowlist-menu/show-all-workspaces', property: 'show-all-workspaces' },
+];
+
+/** Pre-translation form that menu.ts calls with an already built list; WindowListMenu.populate is windowlist_populate. */
 export function windowlistPopulate(menu: MenuItem[] | null, windows: MenuItem[], show: boolean): MenuItem[] | null {
 	if (!show) return menu;
 	if (menu === null) return windows;
