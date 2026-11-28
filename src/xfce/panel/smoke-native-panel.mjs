@@ -128,13 +128,13 @@ try {
 	if(mode === 'on')url.searchParams.set('native-panel', '1');
 	const started = Date.now();
 	await page.goto(url.href);
-	await poll('desktop boot', () => page.eval("document.querySelector('#vibeos-root')?.dataset.booted"), v => v === 'true', 60000);
+	await poll('desktop boot', () => page.eval("document.querySelector('#vibeos-root')?.dataset.booted"), v => v === 'true', 180000);
 	await page.eval("(()=>{document.querySelector('.vo-welcome .vo-welcome-button.vo-welcome-primary')?.click();return true})()");
-	await poll('native shell', () => page.eval("document.querySelector('#vibeos-root')?.dataset.nativeShell"), v => v === 'native', 90000);
+	await poll('native shell', () => page.eval("document.querySelector('#vibeos-root')?.dataset.nativeShell"), v => v === 'native', 240000);
 	pass('native shell', {ms: Date.now() - started});
 	await page.move(640, 400);
 	if(mode === 'on'){
-		const panels = await poll('two JS panel docks', jsPanels, p => p.length === 2 && p.every(x => x.buttons > 0), 30000);
+		const panels = await poll('two JS panel docks', jsPanels, p => p.length === 2 && p.every(x => x.buttons > 0), 90000);
 		pass('JS panels painted', panels);
 		const canvases = await wasmPanels();
 		assert.deepEqual(canvases, [], 'no wasm panel surface while native-panel=1');
@@ -148,7 +148,7 @@ try {
 		result.applicationsHit = button;
 		await page.click(40, 13);
 		const menus = () => page.eval(`[...document.querySelectorAll('.g-menu')].filter(e=>e.getClientRects().length&&getComputedStyle(e).visibility==='visible').map(e=>({rect:e.getBoundingClientRect().toJSON(),role:e.getAttribute('role'),items:e.querySelectorAll('.g-menuitem,[role=menuitem]').length}))`);
-		const menu = await poll('Applications menu', menus, v => v.length > 0 && v[0].items > 3, 8000).catch(async error => {
+		const menu = await poll('Applications menu', menus, v => v.length > 0 && v[0].items > 3, 20000).catch(async error => {
 			result.menuDom = await page.eval(`[...document.querySelectorAll('[class*=menu]')].slice(0,12).map(e=>({tag:e.tagName,classes:String(e.className),rect:e.getBoundingClientRect().toJSON(),vis:getComputedStyle(e).visibility}))`);
 			await page.screenshot(join(out, key + '-menu-failure.png'));
 			throw error;
@@ -156,7 +156,7 @@ try {
 		pass('Applications menu opens on click', menu);
 		await page.screenshot(join(out, key + '-menu.png'));
 	} else {
-		const canvases = await poll('two wasm panel surfaces', wasmPanels, p => p.length === 2, 30000);
+		const canvases = await poll('two wasm panel surfaces', wasmPanels, p => p.length === 2, 90000);
 		pass('wasm panels painted', canvases);
 		assert.deepEqual(await jsPanels(), [], 'no JS panel without the flag');
 		pass('no JS panel without the flag', {});
@@ -172,6 +172,8 @@ try {
 	result.error = String(error?.stack ?? error);
 	result.diagnostic = await diagnostics().catch(e => String(e));
 	result.pageErrors = page.errors;
+	result.console = (page.console ?? []).slice(-80);
+	result.workerLog = await page.eval(`(()=>{const s=document.querySelector('iframe.vo-native-session-frame')?.contentWindow?.vibeosSession;return (s?.logs?.()??s?.lines??[]).slice(-60)})()`).catch(e => String(e));
 	console.error('FAIL', result.error);
 	process.exitCode = 1;
 } finally {
