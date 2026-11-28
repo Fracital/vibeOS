@@ -97,3 +97,10 @@ test('version matches retained wasm version output', async () => {
 	const { run } = fixture();
 	assert.deepEqual(await run(['-V']), ok('xfconf-query 4.21.2\n\nCopyright (c) 2008-2026\n\tThe Xfce development team. All rights reserved.\n\nPlease report bugs to <https://gitlab.xfce.org/xfce/xfconf/-/issues>.\n'));
 });
+
+test('GLib help banner uses the upstream UTF-8 ellipsis', async () => {
+	const { run } = fixture();
+	const result = await run(['--help']);
+	assert.equal(result.code, 0);
+	assert.ok(result.stdout.startsWith('Usage:\n  xfconf-query [OPTION\u2026] - Xfconf commandline utility\n\n'));
+});

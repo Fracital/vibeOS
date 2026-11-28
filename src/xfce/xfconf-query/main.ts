@@ -88,36 +88,53 @@ const entries = [
 	['monitor', 'm', 'monitor', 'Monitor a channel for property changes'],
 ] as const;
 
+// goption.c g_option_context_parse: help options act where they appear, a
+// short group stops at its first unknown letter and reports the whole
+// argument, and an option that takes a value consumes the next argument
+// whatever it starts with.
 function parseOptions(argv: readonly string[]): QueryOptions | 'help' {
 	const options: QueryOptions = { version: false, list: false, verbose: false, create: false,
 		reset: false, recursive: false, forceArray: false, monitor: false, toggle: false, setValue: [], type: [] };
+	const apply = (key: typeof entries[number][2], value?: string) => {
+		if (key === 'setValue' || key === 'type') options[key].push(value!);
+		else if (key === 'channelName' || key === 'propertyName') options[key] = value;
+		else options[key] = true;
+	};
 	for (let i = 0; i < argv.length; i++) {
 		const arg = argv[i];
 		if (arg === '--') break;
-		if (arg === '--help' || arg === '--help-all' || arg === '-h' || arg === '-?') return 'help';
-		if (arg === '-' || !arg.startsWith('-')) continue;
-		const long = arg.startsWith('--');
-		const equal = long ? arg.indexOf('=') : -1;
-		const names = long ? [arg.slice(2, equal < 0 ? undefined : equal)] : [...arg.slice(1)];
-		for (const name of names) {
-			const entry = entries.find(e => e[long ? 0 : 1] === name);
-			if (!entry) throw Error('Unknown option ' + (long ? arg : '-' + name));
-			const key = entry[2];
-			if (entry[4]) {
-				const value = equal >= 0 ? arg.slice(equal + 1) : argv[++i];
-				if (value === undefined) throw Error('Missing argument for ' + (long ? '--' : '-') + name);
-				if (key === 'setValue' || key === 'type') options[key].push(value);
-				else if (key === 'channelName' || key === 'propertyName') options[key] = value;
-			} else if (key !== 'channelName' && key !== 'propertyName' && key !== 'setValue' && key !== 'type') {
-				options[key] = true;
-			}
+		if (arg[0] !== '-' || arg.length === 1) continue;
+		if (arg[1] === '-') {
+			const name = arg.slice(2);
+			if (name === 'help' || name === 'help-all') return 'help';
+			const entry = entries.find(e => name === e[0] || (name.startsWith(e[0]) && name[e[0].length] === '='));
+			if (!entry) throw Error('Unknown option ' + arg);
+			if (!entry[4]) { apply(entry[2]); continue; }
+			if (name[entry[0].length] === '=') apply(entry[2], name.slice(entry[0].length + 1));
+			else if (i < argv.length - 1) apply(entry[2], argv[++i]);
+			else throw Error('Missing argument for --' + entry[0]);
+			continue;
 		}
+		let parsed = false, consumed = i;
+		for (const c of arg.slice(1)) {
+			if (c === '?' || c === 'h') return 'help';
+			const entry = entries.find(e => e[1] === c);
+			parsed = Boolean(entry);
+			if (!entry) break;
+			if (!entry[4]) { apply(entry[2]); continue; }
+			if (consumed > i) throw Error('Error parsing option -' + c);
+			if (i >= argv.length - 1) throw Error('Missing argument for -' + c);
+			consumed = i + 1;
+			apply(entry[2], argv[consumed]);
+		}
+		if (!parsed) throw Error('Unknown option ' + arg);
+		i = consumed;
 	}
 	return options;
 }
 
 function printHelp(io: QueryIO): void {
-	io.stdout('Usage:\n  xfconf-query [OPTION...] - Xfconf commandline utility\n\nHelp Options:\n  -h, --help            Show help options\n\nApplication Options:\n');
+	io.stdout('Usage:\n  xfconf-query [OPTION\u2026] - Xfconf commandline utility\n\nHelp Options:\n  -h, --help            Show help options\n\nApplication Options:\n');
 	for (const [name, short, , description] of entries) io.stdout(('  -' + short + ', --' + name).padEnd(24) + description + '\n');
 	io.stdout('\n');
 }
@@ -133,10 +150,10 @@ export async function main(argv: readonly string[], client: QueryClient, io: Que
 		io.stdout('xfconf-query 4.21.2\n\nCopyright (c) 2008-2026\n\tThe Xfce development team. All rights reserved.\n\nPlease report bugs to <https://gitlab.xfce.org/xfce/xfconf/-/issues>.\n');
 		return 0;
 	}
-	if (!propertyName && !list && !monitor) return fail('No property specified');
+	if (propertyName === undefined && !list && !monitor) return fail('No property specified');
 	if (create && reset) return fail('--create and --reset options can not be used together');
 	if ((create || reset) && list) return fail('--create and --reset options can not be used together with --list');
-	if (!channelName) {
+	if (channelName === undefined) {
 		io.stdout('Channels:\n');
 		try { for (const name of (await client.listChannels()).sort(xfconfQueryCompareFunc)) io.stdout('  ' + name + '\n'); }
 		catch { return 1; }
@@ -154,7 +171,7 @@ export async function main(argv: readonly string[], client: QueryClient, io: Que
 		} finally { channel.disconnect(id); }
 		return 130;
 	}
-	if (propertyName && !list) {
+	if (propertyName !== undefined && !list) {
 		const missing = 'Property "' + propertyName + '" does not exist on channel "' + channelName + '"';
 		const set = async (value: Variant) => {
 			try { await channel.setPropertyVariant(propertyName, value); return true; }
