@@ -30,3 +30,12 @@ export function nativePortExplicit(params: URLSearchParams, id: string): boolean
 export function defaultNativePortSelected(params: URLSearchParams): boolean {
 	return defaultNativePorts.some(id => nativePortSelected(params, id));
 }
+
+// Default-on ports that need the kernel-backed page features (native window
+// identity, the terminal transport, the system bus): a default port without
+// them leaves the default desktop's kernel path as it was.
+export const kernelFeatureDefaultPorts: readonly string[] = [];
+
+export function kernelFeatureDefaultSelected(params: URLSearchParams): boolean {
+	return kernelFeatureDefaultPorts.some(id => nativePortSelected(params, id));
+}
