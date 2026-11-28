@@ -1,55 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PanelWindow, SnapPosition, StrutsEdge, AutohideBehavior, PanelBorders } from './panel-window.ts';
 import { PanelItembar, ChildOption } from './panel-itembar.ts';
 import { PanelPluginMetrics, PanelPluginMode } from './vgtk-panel/panel-plugin.ts';
 import { Fuzziness, fuzzyUpdate } from './plugins/clock/clock-fuzzy.ts';
 import { BinaryMode, drawBinary, drawTrueBinary, drawBinaryTime, getRows, getCols } from './plugins/clock/clock-binary.ts';
 import { loadReal } from './panel-application.ts';
-
-test('panel geometry uses snap positions, integer centering and monitor offsets', () => {
-	const panel = new PanelWindow();
-	panel.area = { x: 100, y: 50, width: 1001, height: 701 };
-	assert.equal(panel.setPosition('p=6;x=-30;y=40'), true);
-	assert.equal(panel.baseX, 0);
-	assert.deepEqual(panel.sizeAllocateSetXy(200, 26), { x: 100, y: 50, width: 200, height: 26 });
-	panel.setPosition('p=10;x=0;y=0');
-	assert.deepEqual(panel.sizeAllocateSetXy(200, 48), { x: 500, y: 703, width: 200, height: 48 });
-	assert.equal(panel.setPosition('broken'), false);
-	assert.equal(panel.snapPosition, SnapPosition.SC);
-	panel.setPosition('p=99;x=0;y=0');
-	assert.equal(panel.snapPosition, SnapPosition.S);
-});
-
-test('struts and borders for top, bottom, vertical and autohidden panels', () => {
-	const panel = new PanelWindow();
-	panel.snapPosition = SnapPosition.N;
-	panel.length = 1;
-	assert.equal(panel.screenStrutsEdge(), StrutsEdge.Top);
-	assert.equal(panel.screenUpdateBorders(), PanelBorders.Bottom);
-	panel.snapPosition = SnapPosition.SC;
-	assert.equal(panel.screenStrutsEdge(), StrutsEdge.Bottom);
-	panel.autohideBehavior = AutohideBehavior.Intelligently;
-	assert.equal(panel.screenStrutsEdge(), StrutsEdge.None);
-	panel.autohideBehavior = AutohideBehavior.Never;
-	panel.mode = PanelPluginMode.Vertical;
-	panel.snapPosition = SnapPosition.WC;
-	assert.equal(panel.screenStrutsEdge(), StrutsEdge.Left);
-	assert.equal(panel.screenUpdateBorders(), PanelBorders.Right);
-	panel.strutsEnabled = false;
-	assert.equal(panel.screenStrutsEdge(), StrutsEdge.None);
-});
-
-test('snap gravity respects offset and border compensation', () => {
-	const panel = new PanelWindow();
-	panel.area = { x: 100, y: 50, width: 1000, height: 700 };
-	panel.alloc = { x: 500, y: 52, width: 200, height: 26 };
-	assert.equal(panel.getSnapPosition(), SnapPosition.NC);
-	panel.alloc = { x: 100, y: 50, width: 200, height: 26 };
-	assert.equal(panel.getSnapPosition(), SnapPosition.NW);
-	panel.alloc = { x: 350, y: 350, width: 200, height: 26 };
-	assert.equal(panel.getSnapPosition(), SnapPosition.None);
-});
 
 const child = (id, option, naturalLength, minimumLength = naturalLength, visible = true) =>
 	({ id, option, visible, minimumLength, naturalLength, row: 0 });
@@ -157,31 +112,4 @@ test('panel config uses persistent IDs and preserves plugin order and invalid na
 	assert.equal(config.darkMode, true);
 });
 
-test('unlocked panel drag clamps, snaps and persists on release', () => {
-	const panel = new PanelWindow();
-	panel.area = { x: 0, y: 0, width: 1000, height: 700 };
-	panel.alloc = { x: 400, y: 0, width: 200, height: 26 };
-	panel.setPosition('p=9;x=500;y=13');
-	assert.equal(panel.buttonPressEvent(1, false, 5, 12, 100), true);
-	assert.equal(panel.motionNotifyEvent(405, 685), true);
-	assert.equal(panel.alloc.y, 673);
-	assert.equal(panel.snapPosition, SnapPosition.SC);
-	assert.equal(panel.buttonReleaseEvent(), true);
-	assert.equal(panel.getPositionProperty(), 'p=10;x=500;y=686');
-	assert.equal(panel.motionNotifyEvent(20, 20), false);
-	panel.positionLocked = true;
-	assert.equal(panel.buttonPressEvent(1, false, 5, 12, 200), false);
-});
-
-test('panel size request and child allocation include handles and borders', () => {
-	const panel = new PanelWindow();
-	panel.area = { x: 0, y: 0, width: 1000, height: 700 };
-	panel.snapPosition = SnapPosition.N;
-	panel.length = 1;
-	panel.alloc = { x: 0, y: 0, width: 1000, height: 27 };
-	assert.deepEqual(panel.getPreferredWidth({ minimum: 40, natural: 100 }), { minimum: 1000, natural: 1000 });
-	assert.deepEqual(panel.getPreferredHeight({ minimum: 26, natural: 26 }), { minimum: 27, natural: 27 });
-	assert.deepEqual(panel.childAllocation(), { x: 13, y: 0, width: 974, height: 26 });
-	panel.positionLocked = true;
-	assert.deepEqual(panel.childAllocation(), { x: 0, y: 0, width: 1000, height: 26 });
-});
+// the panel window geometry, drag and size request tests are in panel-window.test.mjs
