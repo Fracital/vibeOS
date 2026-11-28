@@ -14,17 +14,33 @@ export function createGuestAuthorityFs(server:AuthorityServer,pid:number,home:st
 	if(!Number.isSafeInteger(pid)||pid<=0||!live())throw denied();
 	const parents=new Map<number,string>();
 	const check=()=>{if(!live())throw Object.assign(Error('Guest process no longer exists'),{code:'ESRCH',errno:71});};
-	const pathOf=(path:string)=>{
+	const normalize=(path:string)=>{
 		if(typeof path!=='string'||!path.startsWith('/')||path.includes('\0'))throw denied();
 		const parts:string[]=[];
 		for(const part of path.split('/')){if(part==='..')parts.pop();else if(part&&part!=='.')parts.push(part);}
-		const normalized='/'+parts.join('/');
-		if(!under(normalized,home)&&!under(normalized,'/tmp'))throw denied();
+		return '/'+parts.join('/');
+	};
+	const writable=(path:string)=>under(path,home)||under(path,'/tmp');
+	const pathOf=(path:string)=>{
+		const normalized=normalize(path);
+		if(!writable(normalized))throw denied();
 		return normalized;
 	};
 	return {
 		async page(op,path,data){
-			check();path=pathOf(path);
+			check();
+			// Outside the writable roots a stat still tells a missing path from
+			// a denied one, as open(O_CREAT) does: libICE reports ENOENT as a
+			// lock error and retries EACCES until its timeout.
+			if(op==='stat'&&typeof path==='string'&&!writable(normalize(path))){
+				let exists=true;
+				try{await server.page('stat',normalize(path));}catch(error){
+					if((error as {code?:string})?.code==='ENOENT'||/ENOENT/.test(String(error)))exists=false;
+				}
+				if(!exists)throw Object.assign(Error('No such file or directory'),{code:'ENOENT',errno:44});
+				throw denied();
+			}
+			path=pathOf(path);
 			if(!['stat','read','write','rename','unlink'].includes(op))throw denied();
 			if(op==='rename')data=pathOf(String(data));
 			if(op==='write'&&!(data instanceof Uint8Array))throw denied();

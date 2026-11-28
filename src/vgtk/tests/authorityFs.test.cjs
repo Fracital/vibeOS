@@ -20,3 +20,13 @@ test('authority uses real PID and exclusive guest MKNOD without changing errno',
  await assert.rejects(fs.page('stat','/home/u/../../etc'),{code:'EACCES'});
  alive=false;await assert.rejects(fs.request(81,4,0,0,bytes),{code:'ESRCH'});
 });
+
+test('outside the writable roots a missing path is ENOENT and an existing one EACCES',async()=>{
+ const server={page:async(op,path)=>{assert.equal(op,'stat');if(path==='/usr/share')return {ino:5,mode:0o40755,ctime:1};throw Object.assign(Error('ENOENT: no such file or directory'),{code:'ENOENT',errno:-2});},
+ async request(){throw Error('no request expected');}};
+ const fs=createGuestAuthorityFs(server,81,'/home/u',()=>true);
+ await assert.rejects(fs.page('stat','/nonexistent/dir'),{code:'ENOENT'});
+ await assert.rejects(fs.page('stat','/usr/share'),{code:'EACCES'});
+ await assert.rejects(fs.page('read','/nonexistent/dir/x'),{code:'EACCES'});
+ await assert.rejects(fs.page('write','/usr/share/x',new Uint8Array()),{code:'EACCES'});
+});
