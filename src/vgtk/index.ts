@@ -26,6 +26,7 @@ export * from './widgets/paned';
 export * from './widgets/scrolledWindow';
 export * from './widgets/entry';
 export * from './widgets/menu';
+export * from './widgets/menuBar';
 export * from './widgets/mnemonic';
 export * from './widgets/window';
 export * from './widgets/misc';
@@ -34,6 +35,10 @@ export * from './widgets/spinButton';
 export * from './widgets/fontButton';
 export * from './theme/engine';
 export * from './widgets/chooser';
+export * from './widgets/overlay';
+export * from './widgets/comboBox';
+export {GtkColorChooserDialog,GtkColorChooserWidget,GtkColorSwatch,GtkColorEditor,
+	gtkColorChooserDialogNew,gdkRgbaParse,gdkRgbaToString,gdkRgbaEqual} from './widgets/colorChooser';
 export * from './widgets/inputGrab';
 export * from './widgets/gtkAccelerator';
 export * from './widgets/drag';
