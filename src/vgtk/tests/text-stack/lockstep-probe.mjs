@@ -51,7 +51,10 @@ for(const [p,target] of manifest.links)if(wanted(p))for(const m of [native,ts]){
 closeSync(fd);
 const config='/etc/fonts/fonts.conf',A=new PangoTextRasterizer(native,config),B=new PangoTextRasterizer(ts,config);
 let rows=JSON.parse(readFileSync(inputFile));
-if(!Array.isArray(rows))rows=rows.diffs.filter(d=>d.font&&(d.input||d.args)).map(d=>({font:d.font,text:d.input?.text??d.args?.[1],options:d.input?.options??d.args?.slice(2,9),entry:d.input?.entry??d.name,draw:d.target&&{...d.target,stride:undefined},cursor:d.name==='vgtk_text_cursor'?[d.args?.[1]]:undefined}));
+if(!Array.isArray(rows))rows=rows.diffs.filter(d=>d.font&&(d.input||d.args)).map(d=>{
+	const layout=d.name==='vgtk_text_layout'||d.name==='vgtk_text_layout_units';
+	return {font:d.font,text:layout?d.args?.[1]??d.input?.text:d.input?.text,options:layout?d.args?.slice(2,9)??d.input?.options:d.input?.options,entry:layout?d.name:d.input?.entry??d.name,draw:d.target&&{...d.target,stride:undefined},cursor:d.name==='vgtk_text_cursor'?[d.args?.[1]]:undefined};
+});
 const key=r=>JSON.stringify(r);const seen=new Set();rows=rows.filter(r=>!seen.has(key(r))&&seen.add(key(r)));
 const fontOf=f=>({description:f[0],language:f[1],direction:f[2],dpi:f[3],antialias:f[4],hintStyle:f[5],hintMetrics:f[6],subpixelOrder:f[7]});
 const optsOf=o=>({markup:!!o[0],width:o[1]===-1?-1:o[1]/1024,height:o[2]===-1?-1:o[2]<0?o[2]:o[2]/1024,wrap:o[3],ellipsize:o[4],singleParagraph:!!o[5],alignment:o[6]});

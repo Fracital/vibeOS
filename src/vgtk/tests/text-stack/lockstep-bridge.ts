@@ -70,6 +70,8 @@ export function createLockstepModule(ts:TextModule,ref:TextModule,oracle?:TextMo
 	};
 	const call=(name:string,result:'number'|null,types:readonly ('number'|'string')[],args:readonly (number|string)[]):number=>{
 		const key=Number(args[0]);
+		// Layout diagnostics must describe this call, not the previous text.
+		if((name==='vgtk_text_layout'||name==='vgtk_text_layout_units')&&inputs.has(key))inputs.get(key)!.last={entry:name,text:args[1],options:args.slice(2,9)};
 		// The wrapper writes inputs (draw backdrops) into TS heap blocks;
 		// copy every live block to the mirrors before the call.
 		for(const m of mirrors){
@@ -108,7 +110,6 @@ export function createLockstepModule(ts:TextModule,ref:TextModule,oracle?:TextMo
 			});
 		}
 		if(name==='vgtk_text_new'&&value)inputs.set(value,{font:args.slice(1)});
-		if((name==='vgtk_text_layout'||name==='vgtk_text_layout_units')&&inputs.has(key))inputs.get(key)!.last={entry:name,text:args[1],options:args.slice(2,9)};
 		if(name==='vgtk_text_free')inputs.delete(key);
 		if(error)throw error;
 		return value;
