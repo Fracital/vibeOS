@@ -21,7 +21,7 @@ async function waitFor(predicate, what) {
 }
 
 function fakeSession(options = {}) {
-	const messages = [], calls = [], files = new Map(), listeners = new Map();
+	const messages = [], calls = [], files = new Map(), directories = new Set(), listeners = new Map();
 	const desktop = '/home/dev/Desktop';
 	const settings = new Map([['/desktop-icons/style', 2], ...(options.settings ?? [])]);
 	const monitor = { id: 'viewport', x: 0, y: 0, width: 1000, height: 700, scale: 1, primary: true, workarea: { x: 0, y: 28, width: 1000, height: 672 } };
@@ -41,8 +41,12 @@ function fakeSession(options = {}) {
 	const fs = {
 		readFile: async path => { if (!files.has(path)) throw missing(path); return files.get(path); },
 		readDir: async path => [...files.keys()].filter(p => p.startsWith(path + '/') && !p.slice(path.length + 1).includes('/')).map(p => p.slice(path.length + 1)),
-		stat: async path => { if (!files.has(path)) throw missing(path); return { directory: false, size: 1, mtime: 0, mimeType: 'text/plain' }; },
-		mkdir: async () => {},
+		stat: async path => {
+			if (directories.has(path)) return { directory: true, size: 0, mtime: 0, mimeType: 'inode/directory' };
+			if (!files.has(path)) throw missing(path);
+			return { directory: false, size: 1, mtime: 0, mimeType: 'text/plain' };
+		},
+		mkdir: async path => { directories.add(path); },
 		writeFile: async (path, bytes) => files.set(path, bytes),
 		writeFileAtomic: async (path, bytes) => files.set(path, bytes),
 		watch: () => () => {},
@@ -63,7 +67,7 @@ function fakeSession(options = {}) {
 		session: { invoke: async action => calls.push(['session', action]), capabilities: async () => ({}) },
 	};
 	const context = { id: 'xfdesktop', services, send: (type, payload) => messages.push({ type, payload: structuredClone(payload) }) };
-	return { messages, calls, settings, channel, context, monitor, desktop };
+	return { messages, calls, settings, channel, context, monitor, desktop, directories };
 }
 
 const last = (messages, type) => messages.findLast(message => message.type === type)?.payload;
@@ -91,6 +95,27 @@ test('set_accountsservice_user_bg takes the system bus warning path', () => {
 	const warnings = [];
 	setAccountsserviceUserBg('/wall.png', message => warnings.push(message));
 	assert.deepEqual(warnings, ['Failed to get system bus: Could not connect: No such file or directory']);
+});
+
+test('startup creates the XDG desktop directory before constructing its translated file icon manager', async () => {
+	const session = fakeSession();
+	assert.equal(session.directories.has(session.desktop), false);
+	const program = await createWorker(session.context);
+	try {
+		assert.equal(session.directories.has(session.desktop), true);
+		const app = program.getApplication();
+		await app?.whenIconViewManagerReady();
+		await app?.getFileIconManagerHandle()?.settled();
+		const before = session.messages.filter(message => message.type === 'desktop-menu-popup').length;
+		assert.equal(await program.launch(['xfdesktop', '--menu']), 0);
+		const menu = await waitFor(() => {
+			const items = session.messages.filter(message => message.type === 'desktop-menu-popup');
+			return items.length > before ? items.at(-1).payload : null;
+		}, 'translated root menu');
+		assert.equal(menu.items[0].label, 'Create Launcher...');
+	} finally {
+		await program.dispose();
+	}
 });
 
 test('--arrange asks with the Arrange Icons dialog, sorts on ACCEPT and remembers Do not ask', async () => {
@@ -134,6 +159,11 @@ test('command lines, menus, reload and the reload accelerator follow the applica
 	const session = fakeSession();
 	const program = await createWorker(session.context);
 	try {
+		// The translated file icon manager prepares app-info/template caches
+		// asynchronously; awaiting only desktop-menus observed the old, empty
+		// manager before its context menu had been installed.
+		await program.getApplication()?.whenIconViewManagerReady();
+		await program.getApplication()?.getFileIconManagerHandle()?.settled();
 		await waitFor(() => last(session.messages, 'desktop-menus'), 'menus');
 		// A remote invocation without an action is refused, as upstream.
 		assert.equal(await program.launch(['xfdesktop']), 1);

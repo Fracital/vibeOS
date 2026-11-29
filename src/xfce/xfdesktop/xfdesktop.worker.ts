@@ -160,6 +160,10 @@ export class XfdesktopWorker implements LegacyIconBackend {
 		this.cleanups.push(() => this.fileUtils.cleanup());
 		this.folder = await userDirectory(this.services, this.home, configHome, 'DESKTOP');
 		this.templatesDir = await userDirectory(this.services, this.home, configHome, 'TEMPLATES');
+		// xfdesktop-file-icon-model.c check_create_desktop_folder: the
+		// translated manager queries this folder during application startup.
+		// The retired legacy ensureFileModel used to create it first.
+		await this.services.fs.mkdir(this.folder, true);
 		this.positions = new IconPositionStore(this.services.fs, configHome + '/xfce4/desktop/icons.screen0.yaml', this.reportError);
 		await this.positions.load();
 		if (!this.services.display.monitors().length) throw Error('xfdesktop requires a display monitor');
