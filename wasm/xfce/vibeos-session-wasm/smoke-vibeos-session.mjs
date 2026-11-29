@@ -163,8 +163,13 @@ class CDP {
 	async processes() {
 		return this.eval('window.vibeosSession.processes()');
 	}
+	// window.vibeosSession.fs is async (kernel-fs.mjs), so the catch has to
+	// await it: without the await a missing name rejects the evaluation and
+	// a poll for a file that does not exist yet fails on its first read
+	// instead of reading again (the Thunar ~/FromThunar step, errno 44 in
+	// Chromium and "Missing stack" in Firefox, 2026-11-28)
 	async fs(op, path, data) {
-		return this.eval(`(() => { try { const r = window.vibeosSession.fs(${JSON.stringify(op)}, ${JSON.stringify(path)}, ${JSON.stringify(data ?? null)}); return r instanceof Uint8Array ? [...r] : r; } catch (e) { return {error: e.message, errno: e.errno}; } })()`);
+		return this.eval(`(async () => { try { const r = await window.vibeosSession.fs(${JSON.stringify(op)}, ${JSON.stringify(path)}, ${JSON.stringify(data ?? null)}); return r instanceof Uint8Array ? [...r] : r; } catch (e) { return {error: e.message, errno: e.errno}; } })()`);
 	}
 	// what the terminal's pty carried: typed input and the shell's output
 	async transcript() {
@@ -484,10 +489,24 @@ async function scenario(cdp, url) {
 	await pause(400);
 	await cdp.key('Escape');
 	await cdp.until(list => !titled(list, /^Rename /), 'the rename dialog to close');
-	await cdp.click(...W(43, 71));
-	const fileMenu = await cdp.until(list => list.find(t => t.temp && t.visible && t.height > 250), 'the File menu');
-	await cdp.click(fileMenu.x + 81, fileMenu.y + 65);
-	await cdp.until(list => titled(list, /^Create New Folder$/), 'the Create New Folder dialog');
+	// under load a click on Create Folder can close the File menu without
+	// activating the item (two of four runs at load 48 on 2026-11-29, the
+	// panel landing gate on 2026-11-28): open the menu again and click again
+	for(let n = 1; ; n++){
+		await cdp.click(...W(43, 71));
+		const fileMenu = await cdp.until(list => list.find(t => t.temp && t.visible && t.height > 250), 'the File menu');
+		await pause(500);
+		await cdp.click(fileMenu.x + 81, fileMenu.y + 65);
+		try {
+			await cdp.until(list => titled(list, /^Create New Folder$/), 'the Create New Folder dialog', T(n < 3 ? 10000 : 60000));
+			break;
+		} catch (err) {
+			if(n >= 3)throw err;
+			console.log(`File > Create Folder click ${n}: no dialog, opening the menu again`);
+			if((await cdp.toplevels()).some(t => t.temp && t.visible))await cdp.key('Escape');
+			await focusWindow(cdp, /Thunar$/, 'the Thunar window');
+		}
+	}
 	await pause(500);
 	await cdp.key('a', 2);
 	await cdp.type('FromThunar');
