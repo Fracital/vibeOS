@@ -337,9 +337,10 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		try{
 			if(!options.kind||options.kind==='window'){
 				const api=getDesktop();if(!api)throw Error('Native toplevel requires the desktop API');
-				// Resolve the actual executable supplied by the kernel/controller.
-				const identity=options.program?await window.vibeosNativeShell?.resolveWindowIdentity?.({program:options.program,desktopId:options.desktopId,iconName:options.iconName}):undefined;
-				if(dead||views.get(id)!==view||(cliPid!==undefined&&cliPids.get(cliPid)!==portId))throw Error('Native view closed during identity resolution');
+				// The actual program and explicit desktop ID are available at map
+				// time. GTK's icon-theme lookup can await guest Xfconf and image
+				// bytes; never hold the WM open RPC hostage to that optional work.
+				const identity={program:options.program,desktopId:options.desktopId};
 				const win=api.openWindow({
 					title:options.title??portId,appId:'native-'+portId,width:options.width,height:options.height,
 					...identity,
@@ -349,6 +350,14 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 					render(win){win.content.append(root);},
 				});
 				view.window=win;
+				if(options.program&&window.vibeosNativeShell?.resolveWindowIdentity){
+					const resolve=window.vibeosNativeShell.resolveWindowIdentity.bind(window.vibeosNativeShell);
+					void Promise.resolve().then(()=>resolve({program:options.program!,desktopId:options.desktopId,iconName:options.iconName})).then(resolved=>{
+						if(dead||views.get(id)!==view||view.window!==win||!win.element.isConnected)return;
+						win.setAppId('native-'+portId,{program:resolved.program,desktopId:resolved.desktopId});
+						if(resolved.icon)win.setIcon(resolved.icon);
+					}).catch(error=>console.warn('Native window identity lookup failed',id,error));
+				}
 				view.initialRequisition={width:options.width,height:options.height,position:options.position};
 				const pid=cliPid??processIds.get(id);if(pid!==undefined)win.element.dataset.gtkPid=String(pid);
 				if(!win.element.dataset.windowId)throw Error('Native frame has no WM identity');

@@ -131,6 +131,18 @@ test('native view forwards GtkWindowPosition center without inventing coordinate
 	await runtime.dispose();
 });
 
+test('a real GUI view-open failure rejects launch and cleans the failed instance',async()=>{
+	const {runtime,adapter,events}=fixture([descriptor('taskmanager',async host=>{
+		await host.openView({title:'Task Manager'});
+		return {dispose(){throw Error('must never install a failed handle');}};
+	},{startup:'on-demand'})],'?native-taskmanager=1');
+	adapter.openView=async()=>{throw Error('WM refused native toplevel');};
+	await assert.rejects(runtime.launch(['taskmanager']),/WM refused native toplevel/);
+	assert.equal(runtime.ready('taskmanager'),false);
+	assert.deepEqual(events.filter(event=>event[0]==='close'),[['close','taskmanager']]);
+	await runtime.dispose();
+});
+
 test('failed boot rolls back previously started components and never reports readiness', async () => {
 	let stopped = 0;
 	const { runtime } = fixture([
