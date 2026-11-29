@@ -1,21 +1,164 @@
 // GTK chooser interaction on vgtk. Directory contents and font metadata come
 // from the guest worker; never use the browser's local file or font picker.
+// Save mode, overwrite confirmation, folder creation and filters follow
+// GTK 3.24 gtk/gtkfilechooserwidget.c, gtkfilechooserdialog.c and
+// gtkfilefilter.c (/home/dev/src/xfce-demo/upstream/gtk3), LGPL-2.1-or-later.
+// File information that GTK reads through GFile (existence, type) comes
+// from FileChooserHost.queryInfo when the owner supplies it, otherwise from
+// the worker listing of the parent folder (requestFolder/setDirectory).
+// Not ported: the places sidebar, recent and search modes, the path bar,
+// location-entry completion, "~" expansion, multiple selection, previews,
+// extra widgets, shortcut folders, gtk_file_filter_add_custom and the
+// FILENAME/URI filter flags.
 import type { FontFamily, GuestFileEntry } from '../platform/choosers';
 import { guestPath } from '../platform/choosers';
-import { GtkDialog } from './window';
+import { GObject } from '../object';
+import { GtkDialog, GtkMessageDialog } from './window';
 import { GtkButton } from './button';
 import { GtkLabel } from './label';
 import { GtkBox } from './box';
 import { GtkEntry } from './entry';
+import { GtkGrid } from './grid';
+import { GtkImage } from './image';
+import { GtkComboBoxText, GtkPopover } from './misc';
 import { GtkSpinButton } from './spinButton';
 import type { WidgetProperties } from './widget';
 
+// GtkFileFilterFlags
+export const GTK_FILE_FILTER_FILENAME=1,GTK_FILE_FILTER_URI=2,GTK_FILE_FILTER_DISPLAY_NAME=4,GTK_FILE_FILTER_MIME_TYPE=8;
+export interface GtkFileFilterInfo {contains:number;displayName?:string;mimeType?:string}
+export interface GdkPixbufFormat {name:string;mimeTypes:readonly string[];extensions:readonly string[]}
+// gdk_pixbuf_get_formats of the wasm build: libgdk_pixbuf-2.0.a in
+// /home/dev/src/xfce-demo/build/prefix links only the io-png and io-gif
+// builtin loaders, whose mime_types are image/png and image/gif
+export const GDK_PIXBUF_FORMATS:readonly GdkPixbufFormat[]=[
+	{name:'png',mimeTypes:['image/png'],extensions:['png']},
+	{name:'gif',mimeTypes:['image/gif'],extensions:['gif']},
+];
+// _gtk_fnmatch (pattern, string, no_leading_period FALSE, casefold FALSE)
+export function gtkFnmatch(pattern:string,string:string):boolean{
+	const p=[...pattern],s=[...string];
+	const match=(pi:number,si:number):boolean=>{
+		while(pi<p.length){
+			const c=p[pi];
+			if(c==='*'){
+				while(p[pi]==='*')pi++;
+				if(pi===p.length)return true;
+				for(let k=si;k<=s.length;k++)if(match(pi,k))return true;
+				return false;
+			}
+			if(si>=s.length)return false;
+			if(c==='?'){pi++;si++;continue;}
+			if(c==='['){
+				let i=pi+1,negate=false,matched=false;
+				if(p[i]==='!'||p[i]==='^'){negate=true;i++;}
+				const start=i;
+				for(;i<p.length&&(p[i]!==']'||i===start);i++){
+					let lo=p[i];
+					if(lo==='\\'&&i+1<p.length)lo=p[++i];
+					let hi=lo;
+					if(p[i+1]==='-'&&p[i+2]!==undefined&&p[i+2]!==']'){hi=p[i+2]==='\\'?p[i+3]??'':p[i+2];i+=p[i+2]==='\\'?3:2;}
+					if(s[si]>=lo&&s[si]<=hi)matched=true;
+				}
+				if(i>=p.length)return false;
+				if(matched===negate)return false;
+				pi=i+1;si++;continue;
+			}
+			const literal=c==='\\'&&pi+1<p.length?p[++pi]:c;
+			if(literal!==s[si])return false;
+			pi++;si++;
+		}
+		return si===s.length;
+	};
+	return match(0,0);
+}
+// g_content_type_is_a for MIME types: equality, media wildcards and the
+// shared-mime-info supertypes every type has (text/plain for text/*,
+// application/octet-stream for non-inode types). Other sub-class-of
+// relations of the guest mime database are not consulted.
+export function contentTypeIsA(type:string,supertype:string):boolean{
+	if(type===supertype)return true;
+	if(supertype.endsWith('/*'))return type.startsWith(supertype.slice(0,-1));
+	if(supertype==='text/plain')return type.startsWith('text/');
+	if(supertype==='application/octet-stream')return !type.startsWith('inode/');
+	return false;
+}
+type FilterRule={type:'pattern';pattern:string}|{type:'mime';mimeType:string}|{type:'pixbuf';formats:readonly GdkPixbufFormat[]};
+export class GtkFileFilter extends GObject {
+	private readonly rules:FilterRule[]=[];
+	constructor(properties:Record<string,unknown>={}){super({name:null,...properties});}
+	setName(name:string|null):void{this.setProperty('name',name);}
+	getName():string|null{return this.getProperty<string|null>('name')??null;}
+	addPattern(pattern:string):void{this.rules.push({type:'pattern',pattern});}
+	addMimeType(mimeType:string):void{this.rules.push({type:'mime',mimeType});}
+	addPixbufFormats(formats:readonly GdkPixbufFormat[]=GDK_PIXBUF_FORMATS):void{this.rules.push({type:'pixbuf',formats:formats.map(f=>({...f}))});}
+	// gtk_file_filter_get_needed
+	getNeeded():number{return this.rules.reduce((n,r)=>n|(r.type==='pattern'?GTK_FILE_FILTER_DISPLAY_NAME:GTK_FILE_FILTER_MIME_TYPE),0);}
+	// gtk_file_filter_filter
+	filter(info:GtkFileFilterInfo):boolean{
+		for(const rule of this.rules){
+			const needed=rule.type==='pattern'?GTK_FILE_FILTER_DISPLAY_NAME:GTK_FILE_FILTER_MIME_TYPE;
+			if((info.contains&needed)!==needed)continue;
+			if(rule.type==='pattern'&&info.displayName!=null&&gtkFnmatch(rule.pattern,info.displayName))return true;
+			if(rule.type==='mime'&&info.mimeType!=null&&contentTypeIsA(info.mimeType,rule.mimeType))return true;
+			if(rule.type==='pixbuf'&&info.mimeType!=null&&rule.formats.some(f=>f.mimeTypes.includes(info.mimeType!)))return true;
+		}
+		return false;
+	}
+}
+// node_should_be_filtered_out: folders always pass in GTK's model
+export function fileFilterAccepts(filter:GtkFileFilter|null|undefined,entry:GuestFileEntry):boolean{
+	if(!filter||entry.directory)return true;
+	const info:GtkFileFilterInfo={contains:GTK_FILE_FILTER_DISPLAY_NAME,displayName:entry.name};
+	if((filter.getNeeded()&GTK_FILE_FILTER_MIME_TYPE)&&entry.mimeType){info.mimeType=entry.mimeType;info.contains|=GTK_FILE_FILTER_MIME_TYPE;}
+	return filter.filter(info);
+}
+
+// gtk_file_chooser_add_filter / remove_filter / set_filter, shared by
+// GtkFileChooserButton (which forwards to its dialog) and the dialog
+class FilterList {
+	filters:GtkFileFilter[]=[];
+	current:GtkFileFilter|null=null;
+	add(filter:GtkFileFilter):boolean{
+		if(this.filters.includes(filter)){console.warn('gtk_file_chooser_add_filter() called on filter already in list');return false;}
+		this.filters.push(filter);
+		return true;
+	}
+	remove(filter:GtkFileFilter):number{
+		const index=this.filters.indexOf(filter);
+		if(index<0){console.warn('gtk_file_chooser_remove_filter() called on filter not in list');return -1;}
+		this.filters.splice(index,1);
+		return index;
+	}
+}
+
 export class GtkFileChooserButton extends GtkButton {
+	private readonly filterList=new FilterList();
 	constructor(properties:WidgetProperties={}){
 		super({title:'Select a File',action:'open',filename:'',...properties});
 		this.element.classList.add('g-filechooserbutton');
 		this.connect('clicked',()=>this.emit('choose-file',this.getFilename(),this.getProperty('action')));
 		this.updateFile();
+	}
+	addFilter(filter:GtkFileFilter):void{if(this.filterList.add(filter)&&!this.filterList.filters.includes(this.filterList.current!))this.setFilter(filter);}
+	removeFilter(filter:GtkFileFilter):void{
+		if(this.filterList.remove(filter)<0)return;
+		if(this.filterList.current===filter)this.setFilter(this.filterList.filters[0]??null);
+	}
+	listFilters():GtkFileFilter[]{return [...this.filterList.filters];}
+	setFilter(filter:GtkFileFilter|null):void{
+		const list=this.filterList;
+		if(list.current===filter||(list.filters.length&&filter&&!list.filters.includes(filter)))return;
+		list.current=filter;this.notify('filter');
+	}
+	getFilter():GtkFileFilter|null{return this.filterList.current;}
+	// the dialog GtkFileChooserButton opens shares its filters: the dialog
+	// lists them in its combo and a filter chosen there becomes the
+	// button's filter
+	attachDialog(dialog:GtkFileChooserDialog):void{
+		for(const filter of this.filterList.filters)dialog.addFilter(filter);
+		dialog.setFilter(this.filterList.current);
+		dialog.connect('notify::filter',()=>this.setFilter(dialog.getFilter()));
 	}
 	private updateFile():void{
 		const path=this.getFilename();
@@ -30,15 +173,57 @@ export class GtkFileChooserButton extends GtkButton {
 	chooseFile(path:string):void{this.setFilename(path);this.emit('file-set');}
 	getUri():string|undefined{const path=this.getFilename();return path?'file://'+path.split('/').map(encodeURIComponent).join('/'):undefined;}
 }
+// GtkFileChooserConfirmation, the confirm-overwrite return values
+export const GTK_FILE_CHOOSER_CONFIRMATION_CONFIRM=0,GTK_FILE_CHOOSER_CONFIRMATION_ACCEPT_FILENAME=1,GTK_FILE_CHOOSER_CONFIRMATION_SELECT_AGAIN=2;
+const GTK_RESPONSE_ACCEPT=-3,GTK_RESPONSE_CANCEL=-6;
+// is_stock_accept_response_id
+const isStockAcceptResponseId=(id:number)=>id===-3||id===-5||id===-8||id===-10;
+
+export interface FileChooserHost {
+	// maps a transient GtkMessageDialog (ViewContext.mountTransient) and
+	// returns the unmap function; needed for overwrite confirmation and
+	// error dialogs
+	mount?(dialog:GtkDialog):(()=>void)|void;
+	// _gtk_file_system_get_info: the entry for path, or null when it does
+	// not exist (G_IO_ERROR_NOT_FOUND); other failures reject
+	queryInfo?(path:string):Promise<GuestFileEntry|null>;
+	// g_file_make_directory; without it the Create Folder button is hidden
+	makeDirectory?(path:string):Promise<void>;
+}
+interface Probe {path:string;resolve:(entries:readonly GuestFileEntry[])=>void;reject:(error:Error)=>void}
+const basename=(path:string)=>path==='/'?'/':path.split('/').filter(Boolean).pop()??'/';
+const dirname=(path:string)=>guestPath(path+'/..');
+const errorText=(error:unknown)=>error instanceof Error?error.message:String(error);
+
 export class GtkFileChooserDialog extends GtkDialog {
 	private readonly pathLabel:GtkLabel;
 	private readonly listing:GtkBox;
 	private readonly accept:GtkButton;
+	private readonly host:FileChooserHost;
+	private readonly filterList=new FilterList();
+	private filterCombo?:GtkComboBoxText;
+	private filterBox?:GtkBox;
+	private readonly newFolderButton?:GtkButton;
+	private saveWidgets?:GtkGrid;
+	private locationEntry?:GtkEntry;
+	private newFolderPopover?:GtkPopover;
+	private newFolderEntry?:GtkEntry;
+	private newFolderCreate?:GtkButton;
+	private newFolderError?:GtkLabel;
 	private selected?:GuestFileEntry;
+	private entries:readonly GuestFileEntry[]=[];
+	private listed=false;
 	private folder='/';
 	private generation=0;
-	constructor(properties:WidgetProperties={}){
-		super({title:'Select a File',action:'open',modal:true,...properties});
+	private readonly probes=new Map<number,Probe>();
+	private responseRequested=false;
+	private respondGeneration=0;
+	private nameCheckGeneration=0;
+	private lastFocus:'list'|'entry'|undefined;
+	private frozenFilterSignal=false;
+	constructor(properties:WidgetProperties={},host:FileChooserHost={}){
+		super({title:'Select a File',action:'open',modal:true,'do-overwrite-confirmation':false,'create-folders':true,filter:null,...properties});
+		this.host=host;
 		this.element.classList.add('g-filechooser');
 		const area=this.getContentArea();
 		const toolbar=new GtkBox({orientation:'horizontal',spacing:6,visible:true});
@@ -46,40 +231,374 @@ export class GtkFileChooserDialog extends GtkDialog {
 		this.pathLabel=new GtkLabel({label:'/',visible:true,xalign:0});
 		up.connect('clicked',()=>this.requestFolder(guestPath(this.folder+'/..')));
 		toolbar.packStart(up,false,false);toolbar.packStart(this.pathLabel,true,true);
+		// browse_new_folder_button: a GtkMenuButton with folder-new-symbolic,
+		// only built when the host can make directories
+		if(host.makeDirectory){
+			this.newFolderButton=new GtkButton({'tooltip-text':'Create Folder',visible:false,'no-show-all':true});
+			this.newFolderButton.add(new GtkImage({'icon-name':'folder-new-symbolic','pixel-size':16,visible:true}));
+			this.newFolderButton.connect('clicked',()=>this.newFolderPopoverActive());
+			toolbar.packEnd(this.newFolderButton,false,false);
+		}
 		area.packStart(toolbar,false,true);
 		this.listing=new GtkBox({orientation:'vertical',visible:true});
 		area.packStart(this.listing,true,true);
-		this.addButton('Cancel',-6);this.accept=this.addButton('Open',-3);this.accept.setSensitive(false);
-		this.setDefaultResponse(-3);
+		this.addButton('Cancel',GTK_RESPONSE_CANCEL);
+		this.accept=this.addButton(this.isSave()?'Save':'Open',GTK_RESPONSE_ACCEPT);
+		this.accept.setSensitive(this.isSave());
+		this.setDefaultResponse(GTK_RESPONSE_ACCEPT);
+		this.updateAppearance();
 	}
-	requestFolder(path:string):number{
+	private isSave():boolean{return this.getProperty('action')==='save';}
+	// update_appearance: save widgets and the create folder button
+	private updateAppearance():void{
+		if(this.isSave())this.saveWidgetsCreate();
+		else this.saveWidgetsDestroy();
+		const visible=Boolean(this.getProperty('create-folders'))&&this.getProperty('action')!=='open';
+		this.newFolderButton?.setVisible(visible);
+		this.accept.setLabel(this.isSave()?'Save':'Open');
+		if(this.isSave())this.accept.setSensitive(true);
+	}
+	protected override propertyChanged(name:string,value:unknown):void{
+		super.propertyChanged(name,value);
+		if((name==='action'||name==='create-folders')&&this.accept)this.updateAppearance();
+	}
+	// save_widgets_create
+	private saveWidgetsCreate():void{
+		if(this.saveWidgets)return;
+		const table=new GtkGrid({visible:true,'border-width':10,'row-spacing':12,'column-spacing':12});
+		const label=new GtkLabel({label:'_Name:','use-underline':true,halign:'start',valign:'center',visible:true});
+		const entry=new GtkEntry({visible:true,hexpand:true});
+		label.setMnemonicWidget(entry);
+		table.attach(label,0,0,1,1);table.attach(entry,1,0,1,1);
+		entry.input.addEventListener('focusin',()=>{this.lastFocus='entry';});
+		this.saveWidgets=table;this.locationEntry=entry;
+		const area=this.getContentArea();
+		area.packStart(table,false,false);
+		area.reorderChild(table,0);
+	}
+	private saveWidgetsDestroy():void{
+		this.saveWidgets?.destroy();
+		this.saveWidgets=undefined;this.locationEntry=undefined;
+	}
+	getLocationEntry():GtkEntry|undefined{return this.locationEntry;}
+	getNewFolderButton():GtkButton|undefined{return this.newFolderButton;}
+	getFilterCombo():GtkComboBoxText|undefined{return this.filterCombo;}
+	// the filter combo sits at the end of the bottom box, built on the
+	// first gtk_file_chooser_add_filter and shown while filters exist
+	// (show_filters)
+	private ensureFilterCombo():GtkComboBoxText{
+		if(this.filterCombo)return this.filterCombo;
+		this.filterBox=new GtkBox({orientation:'horizontal',visible:false,'no-show-all':true});
+		this.filterCombo=new GtkComboBoxText({visible:true});
+		this.filterCombo.connect('changed',()=>this.filterComboChanged());
+		this.filterBox.packEnd(this.filterCombo,false,false);
+		this.getContentArea().packStart(this.filterBox,false,true);
+		return this.filterCombo;
+	}
+	// gtk_file_chooser_set_current_name
+	setCurrentName(name:string):void{
+		if(!this.locationEntry)throw Error('gtk_file_chooser_set_current_name: action is not save');
+		this.locationEntry.setText(name);
+	}
+	getCurrentName():string|undefined{return this.locationEntry?.getText();}
+	setDoOverwriteConfirmation(value:boolean):void{this.setProperty('do-overwrite-confirmation',Boolean(value));}
+	getDoOverwriteConfirmation():boolean{return Boolean(this.getProperty('do-overwrite-confirmation'));}
+	setCreateFolders(value:boolean):void{this.setProperty('create-folders',Boolean(value));}
+	// gtk_file_chooser_set_current_folder
+	setCurrentFolder(path:string):number{return this.requestFolder(path);}
+	requestFolder(path:string):number{return this.changeFolder(path,false);}
+	// gtk_file_chooser_widget_update_current_folder; clear_entry empties
+	// the name entry when the folder came from it
+	private changeFolder(path:string,clearEntry:boolean):number{
 		this.folder=guestPath(path);this.selected=undefined;this.pathLabel.setText(this.folder);
-		this.accept.setSensitive(false);this.listing.getChildren().forEach(c=>c.destroy());
+		this.entries=[];this.listed=false;
+		this.accept.setSensitive(this.isSave());this.listing.getChildren().forEach(c=>c.destroy());
+		if(clearEntry)this.locationEntry?.setText('');
 		const generation=++this.generation;
 		this.emit('folder-requested',this.folder,generation);
 		return generation;
 	}
 	setDirectory(path:string,entries:readonly GuestFileEntry[],generation=this.generation):void{
+		const probe=this.probes.get(generation);
+		if(probe&&guestPath(path)===probe.path){this.probes.delete(generation);probe.resolve(entries);return;}
 		if(guestPath(path)!==this.folder||generation!==this.generation)return;
+		this.entries=entries.filter(entry=>guestPath(entry.path)===guestPath(this.folder+'/'+entry.name)&&!entry.name.includes('/')&&entry.name!=='.'&&entry.name!=='..');
+		this.listed=true;
+		this.renderListing();
+	}
+	// a listing request failed: a parent probe reports the GIO error
+	setDirectoryError(path:string,message:string,generation=this.generation):void{
+		const probe=this.probes.get(generation);
+		if(probe&&guestPath(path)===probe.path){this.probes.delete(generation);probe.reject(Error(message));return;}
+		if(guestPath(path)===this.folder&&generation===this.generation)this.errorMessage('The folder contents could not be displayed',message);
+	}
+	private renderListing():void{
 		this.listing.getChildren().forEach(c=>c.destroy());this.selected=undefined;
-		const foldersOnly=this.getProperty('action')==='select-folder';
-		this.accept.setSensitive(foldersOnly);
-		for(const entry of entries){
-			if(guestPath(entry.path)!==guestPath(this.folder+'/'+entry.name)||entry.name.includes('/')||entry.name==='.'||entry.name==='..')continue;
+		const foldersOnly=this.getProperty('action')==='select-folder',save=this.isSave();
+		this.accept.setSensitive(foldersOnly||save);
+		const filter=this.filterList.current;
+		for(const entry of this.entries){
 			if(foldersOnly&&!entry.directory)continue;
+			if(!fileFilterAccepts(filter,entry))continue;
 			const row=new GtkButton({label:entry.name,visible:true});
 			row.connect('clicked',()=>{
-				this.selected=entry;this.accept.setSensitive(foldersOnly?entry.directory:!entry.directory);
+				this.selected=entry;this.lastFocus='list';
+				if(!save)this.accept.setSensitive(foldersOnly?entry.directory:!entry.directory);
+				// update_chooser_entry: a file's name goes into the save
+				// entry, a folder's does not
+				if(save&&!entry.directory)this.locationEntry?.setText(entry.name);
 				this.emit('selection-changed');
 			});
-			row.element.addEventListener('dblclick',()=>{if(entry.directory)this.requestFolder(entry.path);else if(!foldersOnly){this.selected=entry;this.response(-3);}});
+			row.element.addEventListener('dblclick',()=>{
+				this.lastFocus='list';
+				if(entry.directory)this.requestFolder(entry.path);
+				else if(!foldersOnly){this.selected=entry;if(save)this.locationEntry?.setText(entry.name);this.response(GTK_RESPONSE_ACCEPT);}
+			});
 			this.listing.packStart(row,false,true);
 		}
 	}
 	getCurrentFolder():string{return this.folder;}
 	getFilename():string|undefined{
 		if(this.getProperty('action')==='select-folder')return this.selected?.directory?this.selected.path:this.folder;
+		if(this.isSave()){
+			// gtk_file_chooser_widget_get_files: the file list when it had
+			// focus last, otherwise the save entry
+			if(this.lastFocus==='list'&&this.selected&&!this.selected.directory)return this.selected.path;
+			return this.checkSaveEntry().file;
+		}
 		return this.selected&&!this.selected.directory?this.selected.path:undefined;
+	}
+	getUri():string|undefined{const path=this.getFilename();return path?'file://'+path.split('/').map(encodeURIComponent).join('/'):undefined;}
+	// check_save_entry: the entry's folder is the current folder unless the
+	// text names one; the file part is stripped of surrounding whitespace
+	private checkSaveEntry():{empty:boolean;folder:string;filePart:string;file?:string}{
+		const text=this.locationEntry?.getText()??'';
+		if(!text)return {empty:true,folder:this.folder,filePart:''};
+		const slash=text.lastIndexOf('/');
+		const folderText=slash<0?'':text.slice(0,slash+1);
+		const folder=guestPath(folderText.startsWith('/')?folderText||'/':this.folder+'/'+folderText);
+		const filePart=text.slice(slash+1).trim();
+		if(!filePart)return {empty:false,folder,filePart:'',file:folder};
+		return {empty:false,folder,filePart,file:guestPath(folder+'/'+filePart)};
+	}
+	// the GFileInfo of a path: the host's query, else the parent listing
+	private async fileInfo(path:string):Promise<GuestFileEntry|null>{
+		if(path==='/')return {name:'/',path:'/',directory:true,size:0,mtime:null};
+		if(this.host.queryInfo)return this.host.queryInfo(path);
+		const parent=dirname(path),name=basename(path);
+		const entries=parent===this.folder&&this.listed?this.entries:await this.probeFolder(parent);
+		return entries.find(e=>e.name===name)??null;
+	}
+	// probe ids are negative so a probe never invalidates the generation
+	// of the listing on display
+	private probeFolder(path:string):Promise<readonly GuestFileEntry[]>{
+		return new Promise((resolve,reject)=>{
+			const id=--this.probeSerial;
+			this.probes.set(id,{path,resolve,reject});
+			this.emit('folder-requested',path,id);
+		});
+	}
+	private probeSerial=0;
+	override response(id:number):void{
+		const requested=this.responseRequested;
+		this.responseRequested=false;
+		// response_cb runs before the caller's handlers and stops emission
+		if(isStockAcceptResponseId(id)&&!requested&&!this.shouldRespond())return;
+		super.response(id);
+	}
+	// file_chooser_widget_response_requested
+	private requestResponse():void{
+		this.responseRequested=true;
+		this.response(GTK_RESPONSE_ACCEPT);
+		this.responseRequested=false;
+	}
+	// gtk_file_chooser_widget_should_respond. Open and select-folder keep
+	// vgtk's listing semantics, where Open is sensitive only for a valid
+	// selection.
+	private shouldRespond():boolean{
+		if(!this.isSave())return true;
+		if(this.lastFocus==='list'&&this.selected){
+			if(this.selected.directory){this.requestFolder(this.selected.path);return false;}
+			return this.shouldRespondAfterConfirmOverwrite(this.selected.name,this.folder);
+		}
+		const check=this.checkSaveEntry();
+		if(check.empty){this.locationEntry?.grabFocus();return false;}
+		if(!check.filePart){this.changeFolder(check.folder,true);return false;}
+		const file=check.file!,token=++this.respondGeneration;
+		// file_exists_get_info_cb, then name_entry_get_parent_info_cb
+		void (async()=>{
+			// file_exists_get_info_cb treats any error as a missing file and
+			// leaves the diagnosis to the parent check
+			let info:GuestFileEntry|null;
+			try{info=await this.fileInfo(file);}
+			catch{info=null;}
+			if(token!==this.respondGeneration)return;
+			if(info?.directory){this.changeFolder(file,true);return;}
+			let parent:GuestFileEntry|null;
+			try{parent=await this.fileInfo(check.folder);}
+			catch(error){if(token===this.respondGeneration)this.errorMessage('The folder contents could not be displayed',errorText(error));return;}
+			if(token!==this.respondGeneration)return;
+			if(!parent){this.errorMessage('The folder contents could not be displayed','Error getting information for \u201c'+check.folder+'\u201d: No such file or directory');return;}
+			if(!parent.directory){
+				this.errorMessage('Cannot create a file under file://'+check.folder.split('/').map(encodeURIComponent).join('/')+' as it is not a folder','You need to choose a valid filename.');
+				return;
+			}
+			if(info&&!info.directory){if(this.shouldRespondAfterConfirmOverwrite(check.filePart,check.folder))this.requestResponse();}
+			else this.requestResponse();
+		})();
+		return false;
+	}
+	// should_respond_after_confirm_overwrite
+	private shouldRespondAfterConfirmOverwrite(filePart:string,parent:string):boolean{
+		if(!this.getProperty('do-overwrite-confirmation'))return true;
+		const conf=this.emit('confirm-overwrite');
+		if(conf===GTK_FILE_CHOOSER_CONFIRMATION_ACCEPT_FILENAME)return true;
+		if(conf===GTK_FILE_CHOOSER_CONFIRMATION_SELECT_AGAIN)return false;
+		// GTK_FILE_CHOOSER_CONFIRMATION_CONFIRM: the parent's display name,
+		// then the question dialog
+		const token=++this.respondGeneration;
+		void this.confirmDialogShouldAcceptFilename(filePart,basename(parent)).then(accept=>{
+			if(accept&&token===this.respondGeneration)this.requestResponse();
+		});
+		return false;
+	}
+	private mountMessage(dialog:GtkMessageDialog):Promise<number>{
+		const mount=this.host.mount;
+		if(!mount){dialog.destroy();return Promise.reject(Error('GtkFileChooserDialog needs FileChooserHost.mount for its message dialogs'));}
+		return new Promise(resolve=>{
+			let release:(()=>void)|void,done=false;
+			const finish=(response:number)=>{if(done)return;done=true;release?.();dialog.destroy();resolve(response);};
+			dialog.connect('response',(_d,response:number)=>finish(Number(response)));
+			dialog.connect('destroy',()=>finish(-4));
+			release=mount(dialog);
+			dialog.present();
+		});
+	}
+	// confirm_dialog_should_accept_filename
+	confirmDialogShouldAcceptFilename(filePart:string,folderDisplayName:string):Promise<boolean>{
+		const dialog=new GtkMessageDialog({'message-type':'question',buttons:'none',modal:true,'destroy-with-parent':true,'transient-for':this,
+			text:'A file named \u201c'+filePart+'\u201d already exists.  Do you want to replace it?',
+			'secondary-text':'The file already exists in \u201c'+folderDisplayName+'\u201d.  Replacing it will overwrite its contents.'});
+		dialog.addButton('Cancel',GTK_RESPONSE_CANCEL);
+		dialog.addButton('Replace',GTK_RESPONSE_ACCEPT);
+		dialog.setAlternativeButtonOrder(GTK_RESPONSE_ACCEPT,GTK_RESPONSE_CANCEL,-1);
+		dialog.setDefaultResponse(GTK_RESPONSE_ACCEPT);
+		this.emit('confirm-dialog',dialog);
+		return this.mountMessage(dialog).then(response=>response===GTK_RESPONSE_ACCEPT,error=>{console.error(error);return false;});
+	}
+	// error_message
+	private errorMessage(msg:string,detail:string):void{
+		const dialog=new GtkMessageDialog({'message-type':'error',buttons:'ok',modal:true,'destroy-with-parent':true,'transient-for':this,text:msg,'secondary-text':detail});
+		this.emit('error-dialog',dialog);
+		void this.mountMessage(dialog).catch(error=>console.error(msg+': '+detail,error));
+	}
+	// new_folder_popover_active
+	private newFolderPopoverActive():void{
+		if(!this.newFolderPopover){
+			const popover=new GtkPopover({'relative-to':this.newFolderButton!});
+			const grid=new GtkGrid({visible:true,'margin-top':10,'margin-bottom':10,'margin-start':10,'margin-end':10,'column-spacing':6,'row-spacing':6});
+			const title=new GtkLabel({label:'Folder Name',halign:'start',visible:true});
+			const entry=new GtkEntry({visible:true,'width-chars':25,hexpand:true});
+			title.setMnemonicWidget(entry);
+			const create=new GtkButton({label:'Create',visible:true,sensitive:false});
+			create.addCssClass('suggested-action');
+			const error=new GtkLabel({label:'',halign:'start',visible:true});
+			grid.attach(title,0,0,2,1);grid.attach(entry,0,1,1,1);grid.attach(create,1,1,1,1);grid.attach(error,0,2,2,1);
+			popover.add(grid);
+			entry.connect('changed',()=>this.newFolderNameChanged());
+			entry.connect('activate',()=>{if(create.getProperty('sensitive'))void this.newFolderCreateClicked();});
+			create.connect('clicked',()=>void this.newFolderCreateClicked());
+			this.newFolderPopover=popover;this.newFolderEntry=entry;this.newFolderCreate=create;this.newFolderError=error;
+		}
+		this.newFolderEntry!.setText('');
+		this.newFolderCreate!.setSensitive(false);
+		this.newFolderError!.setText('');
+		this.newFolderPopover!.popup();
+		this.newFolderEntry!.grabFocus();
+	}
+	getNewFolderWidgets():{entry:GtkEntry;create:GtkButton;error:GtkLabel}|undefined{
+		return this.newFolderEntry&&{entry:this.newFolderEntry,create:this.newFolderCreate!,error:this.newFolderError!};
+	}
+	// new_folder_name_changed / check_valid_child_name for a folder
+	private newFolderNameChanged():void{
+		const name=this.newFolderEntry!.getText(),error=this.newFolderError!,button=this.newFolderCreate!;
+		button.setSensitive(false);
+		const token=++this.nameCheckGeneration;
+		if(name==='')error.setText('');
+		else if(name==='.')error.setText('A folder cannot be called \u201c.\u201d');
+		else if(name==='..')error.setText('A folder cannot be called \u201c..\u201d');
+		else if(name.includes('/'))error.setText('Folder names cannot contain \u201c/\u201d');
+		else{
+			error.setText('');
+			if(/^[\t\n\v\f\r ]/.test(name))error.setText('Folder names should not begin with a space');
+			else if(/[\t\n\v\f\r ]$/.test(name))error.setText('Folder names should not end with a space');
+			else if(name.startsWith('.'))error.setText('Folder names starting with a \u201c.\u201d are hidden');
+			// name_exists_get_info_cb
+			void this.fileInfo(guestPath(this.folder+'/'+name)).then(info=>{
+				if(token!==this.nameCheckGeneration)return;
+				if(info){button.setSensitive(false);error.setText(info.directory?'A folder with that name already exists':'A file with that name already exists');}
+				else button.setSensitive(true);
+			},()=>{if(token===this.nameCheckGeneration)button.setSensitive(true);});
+		}
+	}
+	// new_folder_create_clicked
+	private async newFolderCreateClicked():Promise<void>{
+		const name=this.newFolderEntry!.getText(),path=guestPath(this.folder+'/'+name);
+		this.newFolderPopover!.popdown();
+		try{await this.host.makeDirectory!(path);}
+		catch(error){this.errorMessage('The folder could not be created',errorText(error));return;}
+		this.changeFolder(path,false);
+	}
+	// gtk_file_chooser_add_filter
+	addFilter(filter:GtkFileFilter):void{
+		if(!this.filterList.add(filter))return;
+		this.ensureFilterCombo().appendText(filter.getName()??'Untitled filter');
+		if(!this.filterList.filters.includes(this.filterList.current!))this.setCurrentFilter(filter);
+		this.filterBox!.setVisible(true);
+	}
+	// gtk_file_chooser_remove_filter
+	removeFilter(filter:GtkFileFilter):void{
+		const index=this.filterList.remove(filter);
+		if(index<0)return;
+		if(filter===this.filterList.current)this.setCurrentFilter(this.filterList.filters[0]??null);
+		this.frozenFilterSignal=true;
+		try{
+			const active=this.filterList.current?this.filterList.filters.indexOf(this.filterList.current):-1;
+			const combo=this.ensureFilterCombo();
+			combo.removeAll();
+			for(const f of this.filterList.filters)combo.appendText(f.getName()??'Untitled filter');
+			combo.setProperty('active',active);
+		}finally{this.frozenFilterSignal=false;}
+		if(!this.filterList.filters.length)this.filterBox!.setVisible(false);
+	}
+	listFilters():GtkFileFilter[]{return [...this.filterList.filters];}
+	setFilter(filter:GtkFileFilter|null):void{this.setCurrentFilter(filter);}
+	getFilter():GtkFileFilter|null{return this.filterList.current;}
+	// set_current_filter
+	private setCurrentFilter(filter:GtkFileFilter|null):void{
+		const list=this.filterList;
+		if(list.current===filter)return;
+		const index=filter?list.filters.indexOf(filter):-1;
+		if(list.filters.length&&filter&&index<0)return;
+		list.current=filter;
+		if(list.filters.length){
+			this.frozenFilterSignal=true;
+			try{this.ensureFilterCombo().setProperty('active',index);}finally{this.frozenFilterSignal=false;}
+		}
+		if(this.listed)this.renderListing();
+		this.notify('filter');
+	}
+	// filter_combo_changed
+	private filterComboChanged():void{
+		if(this.frozenFilterSignal)return;
+		const index=this.filterCombo!.getProperty<number>('active');
+		this.setCurrentFilter(this.filterList.filters[index]??null);
+	}
+	override destroy():void{
+		for(const probe of this.probes.values())probe.reject(Error('GtkFileChooserDialog destroyed'));
+		this.probes.clear();
+		this.newFolderPopover?.destroy();
+		super.destroy();
 	}
 }
 export class GtkFontChooserDialog extends GtkDialog{

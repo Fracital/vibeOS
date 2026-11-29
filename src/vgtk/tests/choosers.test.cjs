@@ -33,7 +33,7 @@ function fontFixture(){
 }
 test('font catalogue uses SFNT metadata and guest file URL lease',async()=>{
 	const bytes=fontFixture(),path='/guest/fonts/unrelated-filename.ttf';
-	assert.deepEqual(readFontFaces(bytes,path),[{family:'Guest Family',face:{name:'Guest Family Bold',style:'Bold',weight:700,path}}]);
+	assert.deepEqual(readFontFaces(bytes,path),[{family:'Guest Family',face:{name:'Guest Family Bold',style:'Bold',weight:700,path,spacing:0}}]);
 	assert.deepEqual(readFontFaces(new Uint8Array(3),path),[]);
 	const fs={readDir:async()=>['unrelated-filename.ttf'],stat:async()=>({size:bytes.length,mtime:0,directory:false}),readFile:async()=>bytes,openUrl:async p=>({url:'blob:guest',releaseId:p})};
 	const fonts=new GuestFontService(fs,['/guest/fonts']);
