@@ -103,3 +103,25 @@ Both owner commits accepted and relayed to np2, residuals to vgtk-render.
 HOLD per lil xan: ClientPaintGroup gradient/shadow paint in next
 composition; no other assigned item unblocked. Generated stages
 removed, slots released. No push or deployment.
+
+## 2026-11-29 resume on 2f70b119
+
+Rebased b051876c onto 2f70b119; inherited WIP tip ebe99a3b.
+Notifyd-only follow-up wires the upstream Glade mnemonic properties and
+history context-menu mnemonics to the landed toolkit, and bounds history
+D-Bus calls at 1500 ms. Timeout ignores late replies; the Bus API cannot
+cancel the underlying transport call. No shared toolkit edits.
+
+Strict TS check and registry fixture rebuild pass. Combined Node suite
+96/96. Settings browser functional fixture 41/41 in each C1/C2/F1/F2;
+includes Alt+F, Alt+H, context-menu R and preview mnemonic registration.
+Upstream duplicate Alt+P assignments are retained. These are synthetic
+functional fixture events, not a full desktop or exact RGBA gate.
+Evidence: .parity/notifyd-browser/config-results.json and
+.parity/notifyd-resume-2026-11-29-unit.log.
+
+Remaining feature-table gaps include shared expander/list keyboard and
+symbolic icon support, theme priority/order, typed xfconf values, icon
+natural-width handling, log persistence edge cases and locale formatting.
+Full post-rebase release gates remain outstanding. No release build,
+master landing, or deployment was performed.

@@ -130,3 +130,28 @@ test('log row tooltip uses notify_log_format_tooltip branches', () => {
 	assert.equal(logTooltipMarkup('App', null, null), '<b>App</b>\n(null)');
 	assert.equal(logTooltipMarkup('App', null, 'b'), '<b>App</b>');
 });
+
+// main.c: the log proxy has a 1500 ms timeout. A stalled List must not
+// prevent HasUnread or a later refresh, and a late reply must be ignored.
+test('log proxy times out stalled calls without accepting late replies', async () => {
+	let resolveLate, calls = 0;
+	const client = new NotifyLogClient({
+		call: async (_dest, _path, _iface, member) => {
+			if (member === 'HasUnread') return [true];
+			if (++calls === 1) return new Promise(resolve => { resolveLate = resolve; });
+			return [[entry(2)]];
+		},
+		subscribe: () => () => {},
+	});
+	const errors = [];
+	const model = new LogViewerModel(client, () => {}, e => errors.push(e));
+	await model.refresh();
+	assert.deepEqual(errors.map(e => e.message), ['Timeout was reached']);
+	assert.equal(model.hasUnread, true);
+	assert.deepEqual(model.entries, []);
+	await model.refresh();
+	resolveLate([[entry(1)]]);
+	await new Promise(resolve => setImmediate(resolve));
+	assert.deepEqual(model.entries.map(row => row.id), ['2']);
+	await model.dispose();
+});

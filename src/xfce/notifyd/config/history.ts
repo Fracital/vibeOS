@@ -5,6 +5,8 @@ import { notifydName, notifydPath } from '../xfce-notify-daemon-log.ts';
 
 const logInterface = 'org.xfce.Notifyd.Log';
 const displayLimit = 100;
+// main.c: g_dbus_proxy_set_default_timeout(G_DBUS_PROXY(panel->log), 1500).
+const logCallTimeoutMs = 1500;
 export interface HistoryEntry {
 	id: string; timestamp: bigint; timezone: string; appId: string;
 	appName: string; iconId: string; summary: string; body: string;
@@ -27,8 +29,18 @@ export function decodeEntry(value: unknown): HistoryEntry {
 export class NotifyLogClient {
 	private readonly bus: Bus;
 	constructor(bus: Bus) { this.bus = bus; }
-	private call(method: string, signature = '', args: unknown[] = []): Promise<unknown[]> {
-		return this.bus.call(notifydName, notifydPath, logInterface, method, signature, args);
+	private async call(method: string, signature = '', args: unknown[] = []): Promise<unknown[]> {
+		// Bus.call has no cancellation API. Bound the proxy's wait locally;
+		// a late reply must not update the viewer after a timeout.
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		try {
+			return await Promise.race([
+				this.bus.call(notifydName, notifydPath, logInterface, method, signature, args),
+				new Promise<never>((_, reject) => {
+					timer = setTimeout(() => reject(Error('Timeout was reached')), logCallTimeoutMs);
+				}),
+			]);
+		} finally { clearTimeout(timer); }
 	}
 	async list(after = '', count = displayLimit): Promise<HistoryEntry[]> {
 		const [rows] = await this.call('List', 'sub', [after, count, false]);

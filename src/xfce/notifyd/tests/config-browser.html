@@ -40,6 +40,11 @@ try {
  root.querySelector('#min_width_enabled').click();snapshot.values['/min-width-enabled']=true;send('config',snapshot);
  assert(!root.querySelector('#min_width input').disabled,'minimum width enabled');
  root.querySelector('#preview_button').click();assert(messages.some(m=>m.type==='preview'),'preview intent');
+ const mnemonic=(target,key)=>target.dispatchEvent(new KeyboardEvent('keydown',{key,altKey:true,bubbles:true,cancelable:true}));
+ // Glade assigns P to both Default position and Show Preview.
+ assert(root.querySelector('#preview_button [data-vgtk-mnemonic]')?.textContent.trim()==='Show Preview','preview mnemonic registered without changing visible text');
+ mnemonic(root.querySelector('#preview_button'),'f');
+ assert(document.activeElement===root.querySelector('#datetime_format button'),'Alt+F focuses date format combo');
  root.querySelector('#datetime_format select').value='custom';root.querySelector('#datetime_format select').dispatchEvent(new Event('change',{bubbles:true}));snapshot.values['/date-time-format']='custom';send('config',snapshot);
  assert(!root.querySelector('#custom_datetime_format input').disabled,'custom timestamp dependency');
  button(tabs,'Applications').click();send('applications',{rows:[],rebuild:true});await frame();
@@ -78,15 +83,15 @@ try {
  b.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:30,clientY:50}));
  const menu=document.querySelector('.g-menu[role=menu]');
  assert(menu.textContent.includes('Mark 2 log entries read'),'context read count: '+JSON.stringify({text:menu.textContent,selected:[...root.querySelectorAll('[data-entry-id].selected')].map(row=>row.dataset.entryId)}));
- [...menu.querySelectorAll('.g-menuitem')].find(el=>el.textContent.includes('Mark 2')).click();
- assert(last('history-read').ids.join(',')==='a,c','only unread marked');
+ menu.dispatchEvent(new KeyboardEvent('keydown',{key:'r',bubbles:true,cancelable:true}));
+ assert(last('history-read').ids.join(',')==='a,c','context menu mnemonic marks only unread');
  logTool('Clear the notification log').click();assert(messages.some(m=>m.type==='history-clear-prompt'),'clear cache query');
  send('cache-size','2 icons / 0.5 MB');assert(modal.element.textContent.includes('2 icons / 0.5 MB'),'clear confirmation cache stats');
  modal.element.querySelector('.g-checkbutton').click();button(modal.element,'Clear').click();
  assert(last('history-clear').includeCache===true,'explicit icon-cache clearing');
  logTool('Mark all unread notifications as read').click();assert(messages.some(m=>m.type==='history-read-all'),'read all intent');
  logTool('Refresh the notification log').click();assert(messages.some(m=>m.type==='history-refresh'),'refresh intent');
- button(root,'Help').click();assert(messages.some(m=>m.type==='help'),'help action');
+ mnemonic(button(root,'Help'),'h');assert(messages.some(m=>m.type==='help'),'Alt+H help action');
  send('help-prompt');assert(modal&&modal.element.textContent.includes('Do you want to read the manual online?'),'help prompt');
  button(modal.element,'Cancel').click();assert(last('help-auto')?.active===false,'help cancel stores auto-online=false');
  send('preview-error','ServiceUnknown');assert(modal&&modal.element.textContent.includes('Notification preview failed')&&modal.element.textContent.includes('ServiceUnknown'),'preview error dialog');

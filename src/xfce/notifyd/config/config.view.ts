@@ -49,7 +49,8 @@ export function createConfigView(context: ViewContext): ViewProgram {
 	const close = dialog.addButton('Close', -7);
 	help.setProperty('name', 'help_btn'); close.setProperty('name', 'close_btn');
 	dialog.getActionArea().setProperty('homogeneous', true);
-	decorateButton(help, 'Help', 'help-browser'); decorateButton(close, 'Close', 'window-close-symbolic');
+	decorateButton(help, '_Help', 'help-browser'); decorateButton(close, '_Close', 'window-close-symbolic');
+	help.setUseUnderline(true); close.setUseUnderline(true);
 	dialog.connect('response', (_, response) => {
 		if (response === -11) context.send('help');
 		else context.requestClose();
@@ -90,7 +91,7 @@ export function createConfigView(context: ViewContext): ViewProgram {
 		return bind(path, new gtk.GtkSwitch({ ...visible, name, halign: 'end', valign: 'center' }), 'active');
 	}
 	function check(path: ConfigProperty, text: string, name = idOf(path)) {
-		return bind(path, new gtk.GtkCheckButton({ ...visible, name, label: text }), 'active');
+		return bind(path, new gtk.GtkCheckButton({ ...visible, name, label: text, 'use-underline': text.includes('_') }), 'active');
 	}
 	function combo(path: ConfigProperty, name: string, choices: readonly (readonly [string, string])[]) {
 		const widget = new gtk.GtkComboBoxText({ ...visible, name });
@@ -102,7 +103,7 @@ export function createConfigView(context: ViewContext): ViewProgram {
 		return bind(path, new gtk.GtkSpinButton({ ...visible, name, numeric: true, adjustment: adj }), 'value');
 	}
 	function attach(g: gtk.GtkGrid, row: number, text: string, widget: gtk.GtkWidget, props: gtk.WidgetProperties = {}) {
-		const l = label(text, { 'margin-start': 12, ...props });
+		const l = label(text, { 'margin-start': 12, 'use-underline': text.includes('_'), ...props });
 		g.attach(l, 0, row); g.attach(widget, 1, row);
 		return l;
 	}
@@ -118,44 +119,46 @@ export function createConfigView(context: ViewContext): ViewProgram {
 	attach(general, 4, 'Show notifications on', combo('/show-notifications-on', 'show_notifications_on', [
 		['active-monitor', 'monitor with mouse pointer'], ['primary-monitor', 'primary monitor'], ['all-monitors', 'all monitors'],
 	]), { 'tooltip-text': 'By default the notification bubbles will be shown on the display on which the mouse pointer is located.', ellipsize: 'end' });
-	const mute = toggle('/mute-sounds'), muteLabel = attach(general, 5, 'Mute sounds', mute, {
+	const mute = toggle('/mute-sounds'), muteLabel = attach(general, 5, '_Mute sounds', mute, {
+		'mnemonic-widget': mute,
 		'tooltip-text': 'The "Enable event sounds" setting in the Appearance Settings dialog must be checked to hear notification sounds',
 	});
 	mute.hide(); muteLabel.hide();
 	general.attach(label('<b>Animations</b>', { 'use-markup': true, 'margin-top': 12 }), 0, 6);
 	attach(general, 7, 'Fade out', toggle('/do-fadeout'));
-	attach(general, 8, 'Slide out', toggle('/do-slideout'));
+	attach(general, 8, '_Slide out', toggle('/do-slideout'));
 	stack.addTitled(general, 'general', 'General');
 
 	const appearance = grid({ name: 'appearance', 'column-homogeneous': true });
 	appearance.element.style.alignContent = 'start';
 	const themes = combo('/theme', 'theme_combo', []);
-	attach(appearance, 0, 'Theme', themes);
-	attach(appearance, 1, 'Default position', combo('/notify-location', 'position_combo', [
+	attach(appearance, 0, '_Theme', themes);
+	attach(appearance, 1, 'Default _position', combo('/notify-location', 'position_combo', [
 		['top-left', 'Top left'], ['bottom-left', 'Bottom left'], ['top-right', 'Top right'], ['bottom-right', 'Bottom right'], ['top-center', 'Top center'], ['bottom-center', 'Bottom center'],
 	]));
-	const minEnabled = check('/min-width-enabled', 'Minimum notification width');
+	const minEnabled = check('/min-width-enabled', '_Minimum notification width');
 	minEnabled.setProperty('margin-start', 12); appearance.attach(minEnabled, 0, 2);
 	const min = spin('/min-width', 'min_width', 1, 1000, 150);
 	const minBox = box('horizontal', 6); minBox.packEnd(min, false, false); appearance.attach(minBox, 1, 2);
 	const opacity = bind('/initial-opacity', new gtk.GtkScale({ ...visible, name: 'opacity_slider', min: 0, max: 1, step: 0.01, value: 0.9, digits: 2, 'value-pos': 'right' }), 'value');
 	opacity.connect('format-value', (_, value) => Math.trunc(Number(value) * 100) + '%'); opacity.refreshValue();
-	attach(appearance, 3, 'Opacity', opacity);
-	const expires = check('/expire-timeout-enabled', 'Disappear after'); expires.setProperty('margin-start', 12);
+	attach(appearance, 3, '_Opacity', opacity);
+	const expires = check('/expire-timeout-enabled', '_Disappear after'); expires.setProperty('margin-start', 12);
 	appearance.attach(expires, 0, 4);
 	const duration = spin('/expire-timeout', 'expire_timeout_sbtn', 1, 480, 10);
 	const durationBox = box('horizontal', 6); durationBox.packEnd(label('seconds')); durationBox.packEnd(duration, false, false); appearance.attach(durationBox, 1, 4);
 	attach(appearance, 5, 'Honor app-requested "Disappear after" time', toggle('/expire-timeout-allow-override'), {
+		'use-underline': true,
 		'tooltip-text': 'When creating a notification, applications can request how long they\'d like the notification remain on screen. This setting controls whether or not that request is honored.',
 	});
-	attach(appearance, 6, 'Show text with percent values', toggle('/show-text-with-gauge'), {
+	attach(appearance, 6, 'Show text with percent _values', toggle('/show-text-with-gauge'), {
 		'tooltip-text': 'Show the notification summary and body when the notification is a percent value, such as audio volume or screen brightness',
 	});
 	const date = combo('/date-time-format', 'datetime_format', [['locale-default', 'Locale default'], ['relative-times', 'Relative times'], ['iso8601', 'ISO8601'], ['custom', 'Custom']]);
 	const custom = bind('/date-time-custom-format', new gtk.GtkEntry({ ...visible, name: 'custom_datetime_format' }), 'text');
 	const dateBox = box('horizontal', 6); dateBox.packStart(date); dateBox.packStart(custom, true, true);
-	attach(appearance, 7, 'Date/time format', dateBox);
-	const preview = new gtk.GtkButton({ ...visible, name: 'preview_button', label: 'Show Preview', 'margin-top': 6 });
+	attach(appearance, 7, 'Date/time _format', dateBox, { 'mnemonic-widget': date });
+	const preview = new gtk.GtkButton({ ...visible, name: 'preview_button', label: 'Show _Preview', 'use-underline': true, 'margin-top': 6 });
 	preview.connect('clicked', () => context.send('preview')); appearance.attach(preview, 1, 8);
 	stack.addTitled(appearance, 'appearance', 'Appearance');
 
@@ -323,8 +326,8 @@ export function createConfigView(context: ViewContext): ViewProgram {
 		const unread = history.entries.filter(row => ids.includes(row.id) && !row.isRead).map(row => row.id);
 		if (!ids.length) return;
 		const popup = new gtk.GtkMenu({ ...visible }); menu = popup;
-		const read = new gtk.GtkImageMenuItem({ ...visible, 'icon-name': 'checkbox-checked-symbolic', src: assetUrls.get('checkbox-checked-symbolic') ?? '', label: unread.length > 1 ? 'Mark ' + unread.length + ' log entries read' : 'Mark log entry read', sensitive: unread.length > 0 });
-		const del = new gtk.GtkImageMenuItem({ ...visible, 'icon-name': 'edit-delete-symbolic', src: assetUrls.get('edit-delete-symbolic') ?? '', label: ids.length > 1 ? 'Delete ' + ids.length + ' log entries' : 'Delete log entry' });
+		const read = new gtk.GtkImageMenuItem({ ...visible, 'icon-name': 'checkbox-checked-symbolic', src: assetUrls.get('checkbox-checked-symbolic') ?? '', 'use-underline': true, label: unread.length > 1 ? 'Mark ' + unread.length + ' log entries _read' : 'Mark log entry _read', sensitive: unread.length > 0 });
+		const del = new gtk.GtkImageMenuItem({ ...visible, 'icon-name': 'edit-delete-symbolic', src: assetUrls.get('edit-delete-symbolic') ?? '', 'use-underline': true, label: ids.length > 1 ? '_Delete ' + ids.length + ' log entries' : '_Delete log entry' });
 		read.connect('activate', () => context.send('history-read', { ids: unread }));
 		del.connect('activate', () => context.send('history-delete', { ids }));
 		popup.append(read); popup.append(del);
