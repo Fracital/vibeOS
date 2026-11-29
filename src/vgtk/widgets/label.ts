@@ -2,6 +2,8 @@
 // Plain labels use guest Pango; interactive markup remains parsed DOM text.
 import { GtkWidget } from './widget';
 import {IntegerAlignment} from './integerAlignment';
+import {applyPangoLabelAttributes,type PangoAttrList} from './pangoAttributes';
+export {PangoAttrList,pangoAttrForegroundNew,pangoAttrBackgroundNew,pangoAttrForegroundAlphaNew,pangoAttrBackgroundAlphaNew,pangoAttrWeightNew,pangoAttrStyleNew,pangoAttrUnderlineNew,pangoAttrStrikethroughNew,pangoAttrFamilyNew,pangoAttrSizeNew,pangoAttributeCopy,pangoAttributeEqual,PANGO_ATTR_INDEX_FROM_TEXT_BEGINNING,PANGO_ATTR_INDEX_TO_TEXT_END,PANGO_STYLE_NORMAL,PANGO_STYLE_OBLIQUE,PANGO_STYLE_ITALIC,PANGO_WEIGHT_BOLD,PANGO_UNDERLINE_NONE,PANGO_UNDERLINE_SINGLE,PANGO_UNDERLINE_DOUBLE,PANGO_UNDERLINE_LOW,PANGO_UNDERLINE_ERROR,PANGO_SCALE} from './pangoAttributes';
 import type { WidgetProperties } from './widget';
 import {paintPangoText,clearPangoText} from '../theme/paintText';
 import {fontDescriptionStyle} from '../theme/fontDescription';
@@ -77,7 +79,7 @@ export class GtkLabel extends GtkWidget implements MnemonicLabel {
 	private mnemonicTarget?:{widget:GtkWidget;sensitive:number;destroy:number};
 
 	constructor(properties: WidgetProperties = {}) {
-		super({ label: '', 'use-markup': false, 'use-underline': false, 'mnemonic-widget': undefined, 'mnemonic-keyval': GDK_KEY_VoidSymbol, wrap: false, ellipsize: 'none', xalign: 0.5, yalign: 0.5, angle: 0, ...properties }, 'label', 'span');
+		super({ label: '', 'use-markup': false, 'use-underline': false, attributes:null, 'mnemonic-widget': undefined, 'mnemonic-keyval': GDK_KEY_VoidSymbol, wrap: false, ellipsize: 'none', xalign: 0.5, yalign: 0.5, angle: 0, ...properties }, 'label', 'span');
 		this.element.style.display = 'inline-flex';
 		if (this.getProperty<number>('width-request') < 0) this.element.style.minWidth = '0';
 		this.content = document.createElement('span');
@@ -93,7 +95,7 @@ export class GtkLabel extends GtkWidget implements MnemonicLabel {
 		const shown=labelMnemonicDisplay(this.getProperty<string>('label')??'',Boolean(this.getProperty('use-markup')),uline,uline&&this.showMnemonics());
 		if(this.getProperty('mnemonic-keyval')!==shown.keyval)this.setProperty('mnemonic-keyval',shown.keyval);
 		registerMnemonicLabel(this,shown.keyval);
-		return shown;
+		return applyPangoLabelAttributes(shown,this.getAttributes());
 	}
 	// gtk_label_set_pattern_internal and gtk_label_set_markup_internal:
 	// gtk-auto-mnemonics is ignored (always TRUE), so underlines need the
@@ -173,7 +175,7 @@ export class GtkLabel extends GtkWidget implements MnemonicLabel {
 		if(name==='height-request')this.updateEmptyAllocation();
 		if(name==='mnemonic-widget')this.watchMnemonicWidget();
 		if((name==='sensitive'||name==='mnemonic-widget')&&this.getProperty('use-underline'))this.render();
-		if (['label', 'use-markup', 'use-underline', 'wrap', 'ellipsize', 'xalign', 'yalign', 'angle','font-description','max-width-chars','width-chars','justify','selectable'].includes(name)) this.render();
+		if (['label', 'use-markup', 'use-underline', 'attributes', 'wrap', 'ellipsize', 'xalign', 'yalign', 'angle','font-description','max-width-chars','width-chars','justify','selectable'].includes(name)) this.render();
 	}
 	override dispose():void{
 		if(this.settingsSignal!==undefined)GtkSettings.getDefault().disconnect(this.settingsSignal);
@@ -217,6 +219,12 @@ export class GtkLabel extends GtkWidget implements MnemonicLabel {
 	getText():string{return this.content.textContent??'';}
 	setUseUnderline(value:boolean):void{this.setProperty('use-underline',Boolean(value));}
 	getUseUnderline():boolean{return Boolean(this.getProperty('use-underline'));}
+	// GTK relayouts even when a caller mutates and reapplies the same list.
+	setAttributes(attrs:PangoAttrList|null):void{
+		if(this.getAttributes()===attrs){this.render();return;}
+		this.setProperty('attributes',attrs);
+	}
+	getAttributes():PangoAttrList|null{return this.getProperty<PangoAttrList|null>('attributes')??null;}
 	setMnemonicWidget(widget?:GtkWidget):void{this.setProperty('mnemonic-widget',widget);}
 	getMnemonicWidget():GtkWidget|undefined{return this.getProperty<GtkWidget|undefined>('mnemonic-widget');}
 	getMnemonicKeyval():number{return this.getProperty<number>('mnemonic-keyval');}
