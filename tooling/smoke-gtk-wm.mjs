@@ -291,7 +291,10 @@ const domWindow = (id) => tab.eval(`(async () => {
 		z: Number(w.style.zIndex),
 		outer: {x: r.x, y: r.y, w: r.width, h: r.height},
 		content: {x: h.x, y: h.y, w: h.width, h: h.height},
-		canvas: c ? {x: c.x, y: c.y, w: canvas.width, h: canvas.height} : null,
+		// Layout/WM coordinates are CSS pixels. The canvas backing buffer is
+		// intentionally devicePixelRatio times larger for sharp DPR2 painting.
+		canvas: c ? {x: c.x, y: c.y, w: c.width, h: c.height,
+			backing: {w: canvas.width, h: canvas.height}} : null,
 		corners,
 		focused: holder === document.activeElement,
 	};
@@ -1098,6 +1101,7 @@ try {
 	assert.ok(dom.active && dom.focused, `the new window is active and has the keyboard focus: ${JSON.stringify(dom)}`);
 	assert.deepEqual([thunar.x, thunar.y], [Math.round(dom.content.x - area.x), Math.round(dom.content.y - area.y)], 'GTK knows where its content is');
 	assert.deepEqual([dom.canvas.x, dom.canvas.y, dom.canvas.w, dom.canvas.h], [dom.content.x, dom.content.y, dom.content.w, dom.content.h], 'the surface fills the vibeOS content exactly');
+	assert.deepEqual([dom.canvas.backing.w, dom.canvas.backing.h], [Math.round(dom.content.w * dpr), Math.round(dom.content.h * dpr)], 'the GTK surface backing buffer scales with DPR');
 	// a GTK titlebar would be client-side: a frame with a transparent shadow
 	assert.deepEqual(dom.corners, [255, 255, 255, 255], 'no client-side shadow or rounded GTK frame');
 	assert.equal(Math.round(dom.content.y - dom.outer.y), titlebar, 'the content starts right below the vibeOS titlebar');
@@ -1133,6 +1137,7 @@ try {
 	await pause(600);
 	const resizedDom = await domWindow(thunar.id);
 	assert.deepEqual([resizedDom.canvas.w, resizedDom.canvas.h], [resizedDom.content.w, resizedDom.content.h], 'the resized surface fills the content');
+	assert.deepEqual([resizedDom.canvas.backing.w, resizedDom.canvas.backing.h], [Math.round(resizedDom.content.w * dpr), Math.round(resizedDom.content.h * dpr)], 'the resized GTK backing buffer scales with DPR');
 	pass(`a drag on the vibeOS frame's corner resized the content from ${before.content.w}x${before.content.h} to ${resizedDom.content.w}x${resizedDom.content.h}; Thunar resized its GTK window to ${resized.width}x${resized.height}; screenshot ${await tab.shot('03-thunar-resized.png')}`);
 
 	// 4. the File menu: an overlay at the menu bar's File item
