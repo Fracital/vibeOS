@@ -4,9 +4,8 @@
 // (xfce-dialogs.ts), plus xfce-gtk-extensions.c xfce_gtk_button_new_mixed.
 // LGPL-2.0-or-later.
 //
-// Assumed from S1 (src/vgtk, in progress): GtkButton and GtkCheckButton
-// 'use-underline' with mnemonic activation. Until it lands the labels
-// show their '_' mnemonic marker.
+// Appfinder's canonical mnemonic.ts provides GtkButton and GtkCheckButton
+// use-underline activation. Keep GTK's text and response semantics here.
 
 import { GtkBox, GtkCheckButton, GtkDialog, GtkImage, GtkLabel, type GtkWindow } from '../../vgtk/index';
 import { GTK_RESPONSE_DELETE_EVENT, type XfceMessageDialogSpec } from './xfce-dialogs.ts';

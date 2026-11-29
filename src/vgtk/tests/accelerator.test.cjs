@@ -1,7 +1,8 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const grab=require('../../../.parity/vgtk-tests/widgets/inputGrab.js');
-const {acceleratorName,acceleratorParse,acceleratorGetLabel,gtkAcceleratorName,gtkAcceleratorGetLabel,gtkAcceleratorParse,gtkAcceleratorValid,broadwayKeyPress,shortcutDialogKeyPressed,acceleratorKeycaps}=grab;
+const grab=require('../../../.parity/vgtk-tests/widgets/gtkAccelerator.js');
+const {shortcutDialogKeyPressed}=require('../../../.parity/vgtk-tests/widgets/inputGrab.js');
+const {acceleratorName,acceleratorParse,acceleratorGetLabel,gtkAcceleratorName,gtkAcceleratorGetLabel,gtkAcceleratorParse,gtkAcceleratorValid,broadwayKeyPress,acceleratorKeycaps}=grab;
 const key=(key,extra={})=>({key,ctrlKey:false,altKey:false,shiftKey:false,metaKey:false,...extra});
 
 // Expected values: GTK 3.24.53 gtkaccelgroup.c, gtkaccellabel.c and the

@@ -6,12 +6,12 @@
 // xfce-dialogs.view.ts runXfceMessageDialog in a view or HelpHost.message
 // in a worker.
 //
-// gtk_accelerator_parse and gtk_accelerator_get_label are S1's
-// (src/vgtk/widgets/inputGrab.ts acceleratorParse and acceleratorGetLabel,
-// not on master yet): ports pass the label function, and
-// defaultAcceleratorLabel stands in until then.
+// gtk_accelerator_parse and gtk_accelerator_get_label use the canonical
+// src/vgtk/widgets/gtkAccelerator.ts implementation. Callers can override
+// label presentation for their own view, but not the keyval semantics.
 
 import { GTK_RESPONSE_CLOSE, type XfceMessageDialogSpec } from './xfce-dialogs.ts';
+import {acceleratorGetLabel} from '../../vgtk/widgets/gtkAccelerator.ts';
 
 // gtk/gtkdialog.h
 export const GTK_RESPONSE_REJECT = -2;
@@ -111,15 +111,9 @@ export function xfceShortcutsXfwm4GetFeatureList(): string[] {
 	return xfwm4ShortcutValues.map(([feature]) => feature);
 }
 
-// Stand-in for gtk_accelerator_get_label (gtk_accelerator_parse (shortcut))
-// until S1's acceleratorGetLabel: modifiers in GTK's label order joined with
-// '+', a one-character key upper-cased, and the key names GTK spells apart.
+// Use the same GTK 3.24.53 accelerator label as every keyboard dialog.
 export function defaultAcceleratorLabel(accelerator: string): string {
-	const names: Record<string, string> = { Primary: 'Ctrl', Control: 'Ctrl', Alt: 'Alt', Shift: 'Shift', Super: 'Super', Meta: 'Meta', Hyper: 'Hyper', space: 'Space', Page_Up: 'Page Up', Page_Down: 'Page Down', plus: '+', minus: '-', equal: '=', comma: ',', period: '.', slash: '/', backslash: '\\', semicolon: ';', apostrophe: '\'', grave: '`' };
-	const order = ['Shift', 'Control', 'Primary', 'Alt', 'Mod2', 'Mod3', 'Mod4', 'Mod5', 'Super', 'Hyper', 'Meta'];
-	const mods = [...accelerator.matchAll(/<([^>]+)>/g)].map(match => match[1]).sort((a, b) => order.indexOf(a) - order.indexOf(b));
-	const key = accelerator.replace(/<[^>]+>/g, '');
-	return [...mods.map(mod => names[mod] ?? mod), names[key] ?? (key.length === 1 ? key.toUpperCase() : key)].filter(Boolean).join('+');
+	return acceleratorGetLabel(accelerator);
 }
 
 interface ConflictMessage { owner: string; other: string; message: string }

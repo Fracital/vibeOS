@@ -27,6 +27,10 @@ test('xfwm4 feature names', () => {
 	assert.equal(xfceShortcutsXfwm4GetFeatureName('bogus'), undefined);
 	assert.equal(defaultAcceleratorLabel('<Alt><Primary><Shift>t'), 'Shift+Ctrl+Alt+T');
 	assert.equal(defaultAcceleratorLabel('<Super>space'), 'Super+Space');
+	assert.equal(defaultAcceleratorLabel('<Primary>backslash'), 'Ctrl+Backslash');
+	assert.equal(defaultAcceleratorLabel('<Primary>KP_1'), 'Ctrl+KP 1');
+	assert.equal(defaultAcceleratorLabel('F11'), 'F11');
+	assert.equal(defaultAcceleratorLabel('DefinitelyNotAKey'), '');
 });
 
 test('conflict dialog texts and buttons per owner and other provider', () => {

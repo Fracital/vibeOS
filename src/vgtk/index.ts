@@ -35,6 +35,7 @@ export * from './widgets/fontButton';
 export * from './theme/engine';
 export * from './widgets/chooser';
 export * from './widgets/inputGrab';
+export * from './widgets/gtkAccelerator';
 export * from './widgets/drag';
 export * from './theme/fontMetrics';
 

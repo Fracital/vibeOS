@@ -2,9 +2,9 @@
 // XfceShortcutDialog that captures one shortcut for an action, on vgtk
 // (texts in xfce-shortcut-dialog.ts). LGPL-2.0-or-later. The keyboard part (xfce_shortcut_dialog_key_pressed,
 // _key_released, the seat grab) is vgtk's captureShortcut from
-// src/vgtk/widgets/inputGrab.ts, used with its master signature; S1 is
-// making its press and release rules those of the C (every press shown,
-// bare modifiers and Escape as shortcuts). XfceTitledDialog is a GtkDialog
+// src/vgtk/widgets/inputGrab.ts, with the C press and release rules
+// (every press shown, bare modifiers and Escape as shortcuts).
+// XfceTitledDialog is a GtkDialog
 // here: vgtk has no titled dialog.
 //
 // Replaces src/xfce/xfwm4-settings/shortcut-dialog.ts DialogPresenter.capture
@@ -12,7 +12,7 @@
 
 import { GtkBox, GtkDialog, GtkImage, GtkLabel, captureShortcut, type GtkWindow } from '../../vgtk/index';
 import type { DesktopKeyboardGrab } from '../../vgtk/widgets/inputGrab';
-import { GTK_RESPONSE_CANCEL, GTK_RESPONSE_NO, GTK_RESPONSE_OK } from './xfce-dialogs.ts';
+import { GTK_RESPONSE_CANCEL, GTK_RESPONSE_OK } from './xfce-dialogs.ts';
 import { GTK_RESPONSE_REJECT, defaultAcceleratorLabel } from './xfce-shortcuts.ts';
 import { shortcutDialogTexts, shortcutKeycaps, type ShortcutDialogTexts } from './xfce-shortcut-dialog.ts';
 
@@ -106,7 +106,7 @@ export class XfceShortcutDialog {
 				if (done) return;
 				done = true;
 				// clear shortcut if requested by the user
-				if (response === GTK_RESPONSE_NO) this.shortcut = '';
+				if (response === GTK_RESPONSE_REJECT) this.shortcut = '';
 				release?.();
 				if (typeof unmount === 'function') unmount();
 				this.dialog.hide();
@@ -148,7 +148,7 @@ export class XfceShortcutDialog {
 	}
 
 	// xfce_shortcut_dialog_get_shortcut: the last pressed shortcut, "" after
-	// GTK_RESPONSE_NO, undefined before any key press
+	// GTK_RESPONSE_REJECT (Clear), undefined before any key press
 	getShortcut(): string | undefined {
 		return this.shortcut;
 	}
