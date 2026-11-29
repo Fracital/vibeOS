@@ -342,6 +342,7 @@ export class GtkMenuItem extends GtkBin {
 			this.arrowResize.observe(this.element);this.arrowResize.observe(this.arrow);
 		}
 	}
+	getSubmenu():GtkMenu|undefined{return this.submenu;}
 	private alignArrow():void{
 		if(!this.arrow)return;
 		const row=getComputedStyle(this.element),arrow=getComputedStyle(this.arrow);
@@ -476,4 +477,18 @@ export class GtkRadioMenuItem extends GtkCheckMenuItem {
 		if (this.parent instanceof GtkMenu) this.parent.popdownChain();
 	}
 	override dispose(): void { this.group.delete(this); super.dispose(); }
+}
+
+// gtkseparatormenuitem.c: a CSS `separator` node has no child, never
+// participates in menu-shell selection, and cannot activate an item.
+// GtkTreeMenu requires this for row-separator funcs in GtkComboBox.
+export class GtkSeparatorMenuItem extends GtkMenuItem {
+	constructor(properties:WidgetProperties={}){
+		super(properties,'separator');
+		this.element.setAttribute('role','separator');
+		this.element.replaceChildren();
+	}
+	override isSelectable():boolean{return false;}
+	override activate():void{}
+	override setLabel(_label:string):void{}
 }
