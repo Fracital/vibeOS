@@ -204,7 +204,7 @@ upstream does for an unknown applet.
 | mkdir | MKDIR | not ported |
 | mv | MV | not ported |
 | od | OD | not ported |
-| printenv | PRINTENV | not ported |
+| printenv | PRINTENV | checked (printenv corpus, normal output) |
 | printf | PRINTF | not ported |
 | pwd | PWD | not ported |
 | readlink | READLINK | not ported |
@@ -251,6 +251,14 @@ runs (tests/differential/ref/CORPUS.ARTIFACT.json). No output is normalized.
 | dispatch (busybox, echo, true, false, usage, --list, --help) | 51 | 51/51 equal | 51/51 equal |
 | test ([ and [[ aliases, all operators) | 132 | 132/132 equal | 132/132 equal |
 | stty (-a, -g, speed, size, settings round trips on a kernel pty) | 215 | 215/215 equal | 215/215 equal |
+| printenv (direct and multicall, all variables, missing and empty values, UTF-8, literal option-like names, help) | 15 | 15/15 equal | 15/15 equal |
+
+2026-11-28 resume: printenv references recorded twice per artifact under the
+real kernel, then compared with the JS image. Before implementation only
+the help case matched (1/15 per artifact); after registration and implementation
+all 15 match on both artifacts. Output failure paths are not exercised by
+this corpus. Strict standalone BusyBox TypeScript check and 18 hush/echo/line
+editor unit tests pass. No shell grammar or production activation change.
 
 ## Port progress (2026-11-28, second agent)
 

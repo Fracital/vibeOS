@@ -1,0 +1,20 @@
+{
+ "description": "configured printenv, direct and multicall dispatch",
+ "cases": [
+  {"argv":["busybox","printenv"]},
+  {"argv":["busybox","printenv","HOME"]},
+  {"argv":["busybox","printenv","HOME","PATH"]},
+  {"argv":["busybox","printenv","MISSING"]},
+  {"argv":["busybox","printenv","MISSING","HOME"]},
+  {"argv":["busybox","printenv","HOME","MISSING"]},
+  {"argv":["busybox","printenv","HOME","HOME"]},
+  {"argv":["busybox","printenv","EMPTY"],"env":["EMPTY="]},
+  {"argv":["busybox","printenv","UNICODE"],"env":["UNICODE=café ☃"]},
+  {"argv":["busybox","printenv","-0"]},
+  {"argv":["busybox","printenv","--","HOME"]},
+  {"argv":["busybox","printenv","--help"]},
+  {"argv":["printenv","HOME"],"path":"/usr/bin/printenv"},
+  {"argv":["busybox","printenv","HOME=x"]},
+  {"argv":["busybox","printenv",""]}
+ ]
+}
