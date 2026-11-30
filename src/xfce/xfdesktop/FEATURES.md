@@ -43,7 +43,7 @@ the wasm build too).
 | Sort folders before files | file-icon-manager.c sort_icons | pending | |
 | Show icons on primary monitor only | /desktop-icons/primary | pending | |
 | Monitor layout chooser dialog for a new monitor with candidates | file-icon-manager.c begin_create_icon_view | pending | |
-| Window icons: minimized windows, per workspace and monitor | window-icon-manager.c | gap | Translated at 2a472c63, not yet wired. Backend difference: the wasm build's Broadway Xfw has one dummy workspace holding every window, so wasm shows minimized windows of all workspaces; xfw-screen.ts follows the vibeOS WM's real workspaces and shows the active one's. Decide at integration. |
+| Window icons: minimized windows, per workspace and monitor | window-icon-manager.c | gap | Translated manager wired; worker-level style 1 startup, minimized window activation and style 0 cleanup tested. Backend difference: the wasm build's Broadway Xfw has one dummy workspace holding every window, so wasm shows minimized windows of all workspaces; xfw-screen.ts follows the vibeOS WM's real workspaces and shows the active one's. Real-browser differential still pending. |
 
 ## Mouse and keyboard
 

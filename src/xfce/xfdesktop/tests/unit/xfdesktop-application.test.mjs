@@ -86,7 +86,7 @@ function fakeSession(options = {}) {
 		xfconf: { channel: () => channel },
 		fs,
 		display: { monitors: () => [monitor], activeMonitor: () => monitor.id, subscribe: () => () => {} },
-		windows: { list: () => options.windows ?? [], getWorkspace: () => 0, listWorkspaces: () => [{ id: 0, name: 'Workspace 1' }], subscribe: () => () => {} },
+		windows: { list: () => options.windows ?? [], activate: async id => calls.push(['activate-window', id]), getWorkspace: () => 0, listWorkspaces: () => [{ id: 0, name: 'Workspace 1' }], subscribe: () => () => {} },
 		garcon: { load: async () => ({ children: [{ kind: 'item', entry: { id: 'terminal', name: 'Terminal' } }] }), listApplications: async () => options.applications ?? [], subscribe: () => () => {} },
 		icons: { lookup: async name => ({ url: 'icon:' + name }), subscribe: () => () => {} },
 		thumbnails: { lookup: async () => undefined, release: () => {} },
@@ -469,6 +469,32 @@ test('command lines, menus, reload and the reload accelerator follow the applica
 		const replay = session.messages.slice(count).map(message => message.type);
 		for (const type of ['desktop-window', 'desktop-place', 'desktop-backdrop', 'desktop-frames', 'desktop-menus']) assert.ok(replay.includes(type), type);
 	} finally { await program.dispose(); }
+});
+
+test('window icon style uses translated manager and releases the view on style change', async () => {
+	const win = { id: 'w1', title: 'Minimized editor', workspace: 0, minimized: true, maximized: false, active: false, urgent: false, skipTaskbar: false, sticky: false, x: 10, y: 10, width: 100, height: 100 };
+	const session = fakeSession({ settings: [['/desktop-icons/style', 1], ['/windowlist-menu/show', 'invalid'], ['/windowlist-menu/show-workspace-names', false]], windows: [win] });
+	const program = await createWorker(session.context);
+	const link = connectIconView(session, program);
+	try {
+		await link.pump();
+		assert.ok(link.slots()['Minimized editor']);
+		await link.select('Minimized editor');
+		await link.activate();
+		assert.ok(session.calls.some(call => call[0] === 'activate-window' && call[1] === 'w1'));
+		await waitFor(() => last(session.messages, 'desktop-menus'), 'menus');
+		await program.launch(['xfdesktop', '--windowlist']);
+		const popup = await waitFor(() => last(session.messages, 'desktop-menu-popup'), 'window list');
+		assert.deepEqual(popup.items.map(item => item.label), ['[Minimized editor]']);
+		await session.channel.setProperty('/desktop-icons/style', 0);
+		await link.pump();
+		assert.ok(session.messages.some(m => m.type === ICON_VIEW_MESSAGE && m.payload.kind === 'destroy'));
+	} finally {
+		await program.dispose();
+		link.dispose();
+	}
+	assert.equal(session.listeners.size, 0);
+	assert.equal(session.watches.size, 0);
 });
 
 test('--quit runs session_die: the application shuts down and the process exits once', async () => {

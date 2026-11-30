@@ -135,6 +135,7 @@ export class XfdesktopWindowIconManager extends XfdesktopIconViewManager {
 	private readonly monitorOverrides = new Map<XfwWindow, XfwMonitor>();
 	private accelSignal = 0;
 	private constructedDone = false;
+	private managerDisposed = false;
 
 	// xfdesktop-window-icon-manager.c xfdesktop_window_icon_manager_class_init
 	// xfdesktop-window-icon-manager.c xfdesktop_window_icon_manager_init
@@ -215,6 +216,12 @@ export class XfdesktopWindowIconManager extends XfdesktopIconViewManager {
 
 	// xfdesktop-window-icon-manager.c xfdesktop_window_icon_manager_finalize
 	finalize(): void {
+		this.dispose();
+	}
+
+	override dispose(): void {
+		if (this.managerDisposed) return;
+		this.managerDisposed = true;
 		if (this.legacy) {
 			this.legacy.overrides.clear();
 			return;
@@ -230,7 +237,8 @@ export class XfdesktopWindowIconManager extends XfdesktopIconViewManager {
 		this.model?.finalize();
 		this.sourceTargets = [];
 		this.menuCallbacks.clear();
-		this.dispose();
+		this.monitorOverrides.clear();
+		super.dispose();
 	}
 
 	// xfdesktop-window-icon-manager.c xfdesktop_window_icon_manager_desktop_added

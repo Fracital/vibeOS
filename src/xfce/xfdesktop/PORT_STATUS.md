@@ -15,9 +15,9 @@ functions whose broader behavior is implemented but is not yet line-by-line.
 The inventory is deliberately conservative; neither an isolated fixture nor
 a C arithmetic oracle is evidence of full session parity.
 
-- Done: 881
-- Not done (in scope): 66
-- Not done (excluded by build/plan): 108
+- Done: 927
+- Not done (in scope): 10
+- Not done (excluded by build/plan): 118
 
 ## Default-off production monitor initialization regression (2026-11-27)
 
@@ -507,7 +507,7 @@ validation, explicit workspace activation and removal confirmation are
 translated. The frozen Broadway Xfw dummy manager has no create/remove capabilities.
 This is a named backend difference from X11/Wayland, not a parity blocker.
 Minimized/shaded PNG saturation and pixelation now use shared pixops (53a6bb9b); live window-list verification and non-PNG source decoding remain outstanding.
-windowlist_populate is still not done.
+WindowListMenu.populate is now reached by the worker menu cache (f85ec145). Non-PNG fading remains an explicit rendering gap.
 
 The next unblocked items are the remaining icon-view and icon-label functions,
 then backdrop manager/cycler, file utils and other definitions in the source
@@ -533,7 +533,7 @@ No switch may suppress the wasm program before the real gates pass.
 
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
-| 64 | `windowlist_populate` | not done | windowlist.ts: WindowListMenu.populate (submenu wrap, setting_bindings with xfw-window-list-menu defaults, non-boolean values ignored as xfconf_g_property_bind, buildWindowListMenu, minimized/shaded icon fade through shared pixops at scale_factor); live after menu.ts calls it instead of the compatibility windowlistPopulate; non-PNG window icons are not faded (named difference) |
+| 64 | `windowlist_populate` | not done | windowlist.ts: WindowListMenu.populate (submenu wrap, setting_bindings with xfw-window-list-menu defaults, non-boolean values ignored as xfconf_g_property_bind, buildWindowListMenu, minimized/shaded icon fade through shared pixops at scale_factor); worker cache calls the translated populate; non-PNG window icons are not faded (remaining gap) |
 | 113 | `windowlist_show_setting_changed` | done | windowlist.ts: WindowListMenu.showSettingChanged |
 | 118 | `windowlist_init` | done | windowlist.ts: WindowListMenu.init |
 | 129 | `windowlist_cleanup` | done | windowlist.ts: WindowListMenu.cleanup |
@@ -1095,9 +1095,9 @@ No switch may suppress the wasm program before the real gates pass.
 | 1023 | `template_create_done` | done | file-utils.ts: createFileFromTemplate completion (copy promise) |
 | 1039 | `empty_file_close_done` | done | createFileFromTemplate: the kernel createExclusive creates and closes in one call; a close error gives the same templateCreationError text (the C basename of G_FILE(stream) is an invalid cast, dest basename used) |
 | 1057 | `empty_file_create_done` | done | createFileFromTemplate without template: createExclusive error becomes templateCreationError(dest, basename(dest)) |
-| 1076 | `xfdesktop_file_utils_create_file_from_template` | not done | exclusive copy/create via real GuestFileSystem and kernel (d31b15a); actual adapter regression passes; live dialog action not rerun |
+| 1076 | `xfdesktop_file_utils_create_file_from_template` | not done | exclusive copy/create via real GuestFileSystem and kernel (d31b15a); worker-level translated template prompt and exclusive copy tests pass (f85ec145); browser gate pending |
 | 1106 | `folder_create_done` | done | file-utils.ts: folderCreationError and createFolder completion |
-| 1134 | `xfdesktop_file_utils_create_folder` | not done | mkdirExclusive via real GuestFileSystem/kernel; existing directory and race regression passes; live dialog action not rerun |
+| 1134 | `xfdesktop_file_utils_create_folder` | not done | mkdirExclusive via real GuestFileSystem/kernel; existing directory and race regression passes; translated worker Create Folder prompt tested (f85ec145); browser gate pending |
 | 1139 | `show_editable_file_create_dialog` | done | file-utils.view.ts showEditableFileCreateDialog: GtkDialog Cancel/Create, default ACCEPT insensitive, 300 wide, hbox border 6, 48px image with 6 margins, prompt label xalign 0, XfceFilenameInput, select up to the last dot, g_filename_from_utf8 error dialog; live after the xfdesktop.view.ts swap |
 | 1231 | `xfdesktop_file_utils_prompt_for_template_file_name` | done | file-utils.ts promptForTemplateFileName: STANDARD_ICON from the content type (text/plain fallback), next_new_file_name prefill, title text, g_file_get_child canonical result; needs the worker host wiring |
 | 1293 | `xfdesktop_file_utils_prompt_for_new_folder_name` | done | file-utils.ts promptForNewFolderName: inode/directory icon, "New Folder" prefill, Create New Folder title; needs the worker host wiring |
@@ -1115,7 +1115,7 @@ No switch may suppress the wasm program before the real gates pass.
 | 1744 | `xfdesktop_file_utils_transfer_files` | done | transferFiles: MoveInto/LinkInto (sassss) with target_uris[0], CopyTo (sasasss); errors (timeouts included) as Transfer Error, absent proxy Transfer Error |
 | 1812 | `create_desktop_file_data_free` | done | createDesktopFileDataFree: releases the buffer and AbortSignal |
 | 1821 | `create_desktop_file_stdout_data_ready` | done | createDesktopFileStdoutDataReady: EOF branch over the captured stdout, LF trimming over the C string (stops at NUL), empty = G_IO_ERROR_CANCELLED "User cancelled dialog", read/cancel error to the callback |
-| 1866 | `xfdesktop_file_utils_create_desktop_file` | not done | createDesktopFile(launcher, argv, signal, callback) with argv from desktopItemEditorArguments; worker still calls the captureDesktopItemEditor wrapper; live editor invocation unverified |
+| 1866 | `xfdesktop_file_utils_create_desktop_file` | not done | createDesktopFile(launcher, argv, signal, callback) with argv from desktopItemEditorArguments; translated manager calls createDesktopFile through its adapter; live editor invocation unverified |
 | 1972 | `xfdesktop_file_utils_dbus_init` | done | XfdesktopFileUtils.init: ref count, host session bus as dbus_gconn, three XfdesktopDBusProxy (gdbusproxy.c async init: StartServiceByName su, GetNameOwner s, GetAll s at the owner, NameOwnerChanged watch); no ThunarX proxy |
 | 2029 | `xfdesktop_file_utils_peek_trash_proxy` | done | peekTrashProxy |
 | 2035 | `xfdesktop_file_utils_peek_filemanager_proxy` | done | peekFilemanagerProxy |
@@ -1127,16 +1127,16 @@ No switch may suppress the wasm program before the real gates pass.
 | 2075 | `xfdesktop_file_utils_file_manager_fdo_proxy_new_cb` | done | fileManagerFdoProxyNewCb |
 | 2084 | `xfdesktop_file_utils_thunar_proxy_new_cb` | not done (out of scope) | HAVE_THUNARX |
 | 2093 | `xfdesktop_file_utils_dbus_cleanup` | done | cleanup: last reference disposes the proxies (signal watches) and clears them; host owns the bus |
-| 2118 | `xfdesktop_thunarx_file_info_get_name` | not done |  |
-| 2127 | `xfdesktop_thunarx_file_info_get_uri` | not done |  |
-| 2136 | `xfdesktop_thunarx_file_info_get_parent_uri` | not done |  |
-| 2154 | `xfdesktop_thunarx_file_info_get_uri_scheme_file` | not done |  |
-| 2163 | `xfdesktop_thunarx_file_info_get_mime_type` | not done |  |
-| 2172 | `xfdesktop_thunarx_file_info_has_mime_type` | not done |  |
-| 2187 | `xfdesktop_thunarx_file_info_is_directory` | not done |  |
-| 2196 | `xfdesktop_thunarx_file_info_get_file_info` | not done |  |
-| 2204 | `xfdesktop_thunarx_file_info_get_filesystem_info` | not done |  |
-| 2212 | `xfdesktop_thunarx_file_info_get_location` | not done |  |
+| 2118 | `xfdesktop_thunarx_file_info_get_name` | not done (out of scope) | HAVE_THUNARX is disabled in build-xfdesktop-wasm.sh |
+| 2127 | `xfdesktop_thunarx_file_info_get_uri` | not done (out of scope) | HAVE_THUNARX is disabled in build-xfdesktop-wasm.sh |
+| 2136 | `xfdesktop_thunarx_file_info_get_parent_uri` | not done (out of scope) | HAVE_THUNARX is disabled in build-xfdesktop-wasm.sh |
+| 2154 | `xfdesktop_thunarx_file_info_get_uri_scheme_file` | not done (out of scope) | HAVE_THUNARX is disabled in build-xfdesktop-wasm.sh |
+| 2163 | `xfdesktop_thunarx_file_info_get_mime_type` | not done (out of scope) | HAVE_THUNARX is disabled in build-xfdesktop-wasm.sh |
+| 2172 | `xfdesktop_thunarx_file_info_has_mime_type` | not done (out of scope) | HAVE_THUNARX is disabled in build-xfdesktop-wasm.sh |
+| 2187 | `xfdesktop_thunarx_file_info_is_directory` | not done (out of scope) | HAVE_THUNARX is disabled in build-xfdesktop-wasm.sh |
+| 2196 | `xfdesktop_thunarx_file_info_get_file_info` | not done (out of scope) | HAVE_THUNARX is disabled in build-xfdesktop-wasm.sh |
+| 2204 | `xfdesktop_thunarx_file_info_get_filesystem_info` | not done (out of scope) | HAVE_THUNARX is disabled in build-xfdesktop-wasm.sh |
+| 2212 | `xfdesktop_thunarx_file_info_get_location` | not done (out of scope) | HAVE_THUNARX is disabled in build-xfdesktop-wasm.sh |
 
 ## src/xfdesktop-icon-position-configs.c (33 functions)
 
@@ -1193,14 +1193,14 @@ No switch may suppress the wasm program before the real gates pass.
 | 51 | `xfdesktop_icon_view_holder_class_init` | done | xfdesktop-icon-view-holder.ts: class and dispose |
 | 58 | `xfdesktop_icon_view_holder_init` | done | xfdesktop-icon-view-holder.ts: private constructor (empty, as upstream) |
 | 61 | `xfdesktop_icon_view_holder_finalize` | done | xfdesktop-icon-view-holder.ts: dispose (monitor handlers, container destroy message) |
-| 73 | `update_x11_icon_view_geometry` | not done | xfdesktop-icon-view-holder.ts: updateX11IconViewGeometry translated (Broadway path); not reachable until the managers create holders and the view handles icon-view-holder-* |
-| 94 | `desktop_monitor_changed` | not done | xfdesktop-icon-view-holder.ts: desktopMonitorChanged translated; not reachable until the managers create holders |
-| 123 | `init_for_x11` | not done | xfdesktop-icon-view-holder.ts: initForX11 (Broadway takes it), xfdesktop-icon-view-holder.view.ts; not reachable until the managers create holders |
+| 73 | `update_x11_icon_view_geometry` | done | xfdesktop-icon-view-holder.ts: updateX11IconViewGeometry translated (Broadway path); both managers now create holders, worker/view geometry protocol wired and holder cleanup verified |
+| 94 | `desktop_monitor_changed` | done | xfdesktop-icon-view-holder.ts: desktopMonitorChanged translated; both managers now create holders, worker/view geometry protocol wired and holder cleanup verified |
+| 123 | `init_for_x11` | done | xfdesktop-icon-view-holder.ts: initForX11 (Broadway takes it), xfdesktop-icon-view-holder.view.ts; both managers now create holders, worker/view geometry protocol wired and holder cleanup verified |
 | 145 | `forward_button_to_desktop` | not done (out of scope) | ENABLE_WAYLAND |
 | 154 | `forward_popup_menu_to_desktop` | not done (out of scope) | ENABLE_WAYLAND |
 | 162 | `forward_enter_leave_to_desktop` | not done (out of scope) | ENABLE_WAYLAND |
 | 173 | `init_for_wayland` | not done (out of scope) | ENABLE_WAYLAND |
-| 210 | `xfdesktop_icon_view_holder_new` | not done | xfdesktop-icon-view-holder.ts: XfdesktopIconViewHolder.create / xfdesktopIconViewHolderNew; no caller until the managers land |
+| 210 | `xfdesktop_icon_view_holder_new` | done | xfdesktop-icon-view-holder.ts: XfdesktopIconViewHolder.create / xfdesktopIconViewHolderNew; both managers now create holders, worker/view geometry protocol wired and holder cleanup verified |
 | 253 | `xfdesktop_icon_view_holder_get_desktop` | done | xfdesktop-icon-view-holder.ts: getDesktop |
 | 259 | `xfdesktop_icon_view_holder_get_icon_view` | done | xfdesktop-icon-view-holder.ts: getIconView |
 | 265 | `xfdesktop_icon_view_holder_get_menu_parent` | done | xfdesktop-icon-view-holder.ts: getMenuParentWidget (NULL on Broadway); getMenuParent keeps the handle contract |
@@ -1576,49 +1576,49 @@ No switch may suppress the wasm program before the real gates pass.
 
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
-| 59 | `monitor_data_free` | not done | xfdesktop-window-icon-manager.ts: monitorDataFree (icon view handlers, holder destroy); live after wiring |
-| 115 | `xfdesktop_window_icon_manager_class_init` | not done | xfdesktop-window-icon-manager.ts: constructor and vfunc overrides; live after wiring |
-| 132 | `xfdesktop_window_icon_manager_init` | not done | xfdesktop-window-icon-manager.ts: monitorData map; live after wiring |
-| 137 | `xfdesktop_window_icon_manager_constructed` | not done | xfdesktop-window-icon-manager.ts: constructed; live after wiring |
-| 180 | `xfdesktop_window_icon_manager_finalize` | not done | xfdesktop-window-icon-manager.ts: finalize; live after wiring |
-| 212 | `xfdesktop_window_icon_manager_desktop_added` | not done | xfdesktop-window-icon-manager.ts: desktopAddedImpl; live after wiring |
-| 218 | `xfdesktop_window_icon_manager_desktop_removed` | not done | xfdesktop-window-icon-manager.ts: desktopRemovedImpl; live after wiring |
-| 224 | `xfdesktop_window_icon_manager_get_focused_desktop` | not done | xfdesktop-window-icon-manager.ts: getFocusedDesktopImpl (desktop hasToplevelFocus); live after wiring |
-| 242 | `xfce4_appfinder_launch` | not done | xfdesktop-window-icon-manager.ts: xfce4AppfinderLaunch (xfce_spawn_command_line as g_shell_parse_argv + launcher.spawn); live after wiring |
-| 249 | `xfdesktop_settings_launch` | not done | xfdesktop-window-icon-manager.ts: xfdesktopSettingsLaunch; live after wiring |
-| 254 | `menu_arrange_icons` | not done | xfdesktop-window-icon-manager.ts: menuArrangeIcons; live after wiring |
-| 261 | `menu_next_background` | not done | xfdesktop-window-icon-manager.ts: menuNextBackground; live after wiring |
-| 268 | `add_menu_item` | not done | xfdesktop-window-icon-manager.ts: addMenuItem (mnemonic label, GTK_ICON_SIZE_MENU icon from menuIcon); live after wiring and view mnemonic support |
-| 284 | `build_root_context_menu` | not done | xfdesktop-window-icon-manager.ts: buildRootContextMenu (g_find_program_in_path cached, can_cycle_backdrop through the backdrop manager); live after wiring |
-| 343 | `xfdesktop_window_icon_manager_get_context_menu` | not done | xfdesktop-window-icon-manager.ts: getContextMenuImpl, menuItemActivated; live after wiring |
-| 378 | `find_active_monitor_data` | not done | xfdesktop-window-icon-manager.ts: findActiveMonitorData; live after wiring |
-| 395 | `xfdesktop_window_icon_manager_activate_icons` | not done | xfdesktop-window-icon-manager.ts: activateIcons; live after wiring |
-| 404 | `xfdesktop_window_icon_manager_toggle_cursor_icon` | not done | xfdesktop-window-icon-manager.ts: toggleCursorIcon; live after wiring |
-| 414 | `xfdesktop_window_icon_manager_unselect_all_icons` | not done | xfdesktop-window-icon-manager.ts: unselectAllIcons; live after wiring |
-| 423 | `xfdesktop_window_icon_manager_sort_icons` | not done | xfdesktop-window-icon-manager.ts: sortIconsImpl; live after wiring |
-| 447 | `window_for_filter_path` | not done | xfdesktop-window-icon-manager.ts: windowForFilterPath; live after wiring |
-| 463 | `icon_view_icon_selection_changed` | not done | xfdesktop-window-icon-manager.ts: iconViewIconSelectionChanged; live after wiring |
-| 481 | `icon_view_icon_activated` | not done | xfdesktop-window-icon-manager.ts: iconViewIconActivated (seat NULL, GDK_CURRENT_TIME); compatibility activate() is live; live after wiring |
-| 498 | `window_clear_monitor_override` | not done | xfdesktop-window-icon-manager.ts: windowClearMonitorOverride as an XfwMonitor weak ref; compatibility clearMonitorOverride is live; live after wiring |
-| 504 | `icon_view_icon_moved` | not done | xfdesktop-window-icon-manager.ts: iconViewIconMoved (weak_unref on the destination monitor kept as upstream); compatibility moveIcon is live; live after wiring |
-| 544 | `icon_view_drag_data_get` | not done | xfdesktop-window-icon-manager.ts: iconViewDragDataGet; live after wiring and the view's drag-data-get signal |
-| 567 | `filter_visible_func` | not done | xfdesktop-window-icon-manager.ts: filterVisibleFunc over GtkTreeModelFilter (gtk-tree-model-filter.ts); compatibility getVisibleItems is live; live after wiring |
-| 595 | `find_workspace_group_for_monitor` | not done | xfdesktop-window-icon-manager.ts: findWorkspaceGroupForMonitor; live after wiring |
-| 610 | `create_icon_view` | not done | xfdesktop-window-icon-manager.ts: createIconView through createIconView/createIconViewHolder; live after wiring |
-| 667 | `refilter_model` | not done | xfdesktop-window-icon-manager.ts: refilterModel; live after wiring |
-| 683 | `workspace_group_monitor_added` | not done | xfdesktop-window-icon-manager.ts: workspaceGroupMonitorAdded; live after wiring |
-| 692 | `workspace_group_monitor_removed` | not done | xfdesktop-window-icon-manager.ts: workspaceGroupMonitorRemoved; live after wiring |
-| 701 | `workspace_group_active_workspace_changed` | not done | xfdesktop-window-icon-manager.ts: workspaceGroupActiveWorkspaceChanged; live after wiring |
-| 732 | `screen_window_closed` | not done | xfdesktop-window-icon-manager.ts: screenWindowClosed; live after wiring |
-| 757 | `refresh_workspace_group_monitors` | not done | xfdesktop-window-icon-manager.ts: refreshWorkspaceGroupMonitors; live after wiring |
-| 765 | `workspace_group_created` | not done | xfdesktop-window-icon-manager.ts: workspaceGroupCreated; live after wiring |
-| 777 | `workspace_group_destroyed` | not done | xfdesktop-window-icon-manager.ts: workspaceGroupDestroyed; live after wiring |
-| 790 | `workspace_destroyed` | not done | xfdesktop-window-icon-manager.ts: workspaceDestroyed; live after wiring |
-| 801 | `window_icon_manager_action_unminimize` | not done | xfdesktop-window-icon-manager.ts: actionUnminimize; live after wiring |
-| 815 | `window_icon_manager_action_close` | not done | xfdesktop-window-icon-manager.ts: actionClose; live after wiring |
-| 829 | `window_icon_manager_action_fixup` | not done | xfdesktop-window-icon-manager.ts: windowIconManagerActionFixup; live after wiring |
-| 844 | `accel_map_changed` | not done | xfdesktop-window-icon-manager.ts: accelMapChanged (module function); live after wiring |
-| 854 | `xfdesktop_window_icon_manager_new` | not done | xfdesktop-window-icon-manager.ts: xfdesktopWindowIconManagerNew; live after wiring |
+| 59 | `monitor_data_free` | done | xfdesktop-window-icon-manager.ts: monitorDataFree (icon view handlers, holder destroy); translated manager wired |
+| 115 | `xfdesktop_window_icon_manager_class_init` | done | xfdesktop-window-icon-manager.ts: constructor and vfunc overrides; translated manager wired |
+| 132 | `xfdesktop_window_icon_manager_init` | done | xfdesktop-window-icon-manager.ts: monitorData map; translated manager wired |
+| 137 | `xfdesktop_window_icon_manager_constructed` | done | xfdesktop-window-icon-manager.ts: constructed; translated manager wired |
+| 180 | `xfdesktop_window_icon_manager_finalize` | done | xfdesktop-window-icon-manager.ts: finalize; translated manager wired |
+| 212 | `xfdesktop_window_icon_manager_desktop_added` | done | xfdesktop-window-icon-manager.ts: desktopAddedImpl; translated manager wired |
+| 218 | `xfdesktop_window_icon_manager_desktop_removed` | done | xfdesktop-window-icon-manager.ts: desktopRemovedImpl; translated manager wired |
+| 224 | `xfdesktop_window_icon_manager_get_focused_desktop` | done | xfdesktop-window-icon-manager.ts: getFocusedDesktopImpl (desktop hasToplevelFocus); translated manager wired |
+| 242 | `xfce4_appfinder_launch` | done | xfdesktop-window-icon-manager.ts: xfce4AppfinderLaunch (xfce_spawn_command_line as g_shell_parse_argv + launcher.spawn); translated manager wired |
+| 249 | `xfdesktop_settings_launch` | done | xfdesktop-window-icon-manager.ts: xfdesktopSettingsLaunch; translated manager wired |
+| 254 | `menu_arrange_icons` | done | xfdesktop-window-icon-manager.ts: menuArrangeIcons; translated manager wired |
+| 261 | `menu_next_background` | done | xfdesktop-window-icon-manager.ts: menuNextBackground; translated manager wired |
+| 268 | `add_menu_item` | not done | xfdesktop-window-icon-manager.ts: addMenuItem (mnemonic label, GTK_ICON_SIZE_MENU icon from menuIcon); wired; mnemonic keyboard behavior remains unverified |
+| 284 | `build_root_context_menu` | done | xfdesktop-window-icon-manager.ts: buildRootContextMenu (g_find_program_in_path cached, can_cycle_backdrop through the backdrop manager); translated manager wired |
+| 343 | `xfdesktop_window_icon_manager_get_context_menu` | done | xfdesktop-window-icon-manager.ts: getContextMenuImpl, menuItemActivated; translated manager wired |
+| 378 | `find_active_monitor_data` | done | xfdesktop-window-icon-manager.ts: findActiveMonitorData; translated manager wired |
+| 395 | `xfdesktop_window_icon_manager_activate_icons` | done | xfdesktop-window-icon-manager.ts: activateIcons; translated manager wired |
+| 404 | `xfdesktop_window_icon_manager_toggle_cursor_icon` | done | xfdesktop-window-icon-manager.ts: toggleCursorIcon; translated manager wired |
+| 414 | `xfdesktop_window_icon_manager_unselect_all_icons` | done | xfdesktop-window-icon-manager.ts: unselectAllIcons; translated manager wired |
+| 423 | `xfdesktop_window_icon_manager_sort_icons` | done | xfdesktop-window-icon-manager.ts: sortIconsImpl; translated manager wired |
+| 447 | `window_for_filter_path` | done | xfdesktop-window-icon-manager.ts: windowForFilterPath; translated manager wired |
+| 463 | `icon_view_icon_selection_changed` | done | xfdesktop-window-icon-manager.ts: iconViewIconSelectionChanged; translated manager wired |
+| 481 | `icon_view_icon_activated` | done | xfdesktop-window-icon-manager.ts: iconViewIconActivated (seat NULL, GDK_CURRENT_TIME); compatibility activate() is live; translated manager wired |
+| 498 | `window_clear_monitor_override` | done | xfdesktop-window-icon-manager.ts: windowClearMonitorOverride as an XfwMonitor weak ref; compatibility clearMonitorOverride is live; translated manager wired |
+| 504 | `icon_view_icon_moved` | done | xfdesktop-window-icon-manager.ts: iconViewIconMoved (weak_unref on the destination monitor kept as upstream); compatibility moveIcon is live; translated manager wired |
+| 544 | `icon_view_drag_data_get` | done | xfdesktop-window-icon-manager.ts: iconViewDragDataGet; worker proxy drag-data-get wired |
+| 567 | `filter_visible_func` | done | xfdesktop-window-icon-manager.ts: filterVisibleFunc over GtkTreeModelFilter (gtk-tree-model-filter.ts); compatibility getVisibleItems is live; translated manager wired |
+| 595 | `find_workspace_group_for_monitor` | done | xfdesktop-window-icon-manager.ts: findWorkspaceGroupForMonitor; translated manager wired |
+| 610 | `create_icon_view` | done | xfdesktop-window-icon-manager.ts: createIconView through createIconView/createIconViewHolder; translated manager wired |
+| 667 | `refilter_model` | done | xfdesktop-window-icon-manager.ts: refilterModel; translated manager wired |
+| 683 | `workspace_group_monitor_added` | done | xfdesktop-window-icon-manager.ts: workspaceGroupMonitorAdded; translated manager wired |
+| 692 | `workspace_group_monitor_removed` | done | xfdesktop-window-icon-manager.ts: workspaceGroupMonitorRemoved; translated manager wired |
+| 701 | `workspace_group_active_workspace_changed` | done | xfdesktop-window-icon-manager.ts: workspaceGroupActiveWorkspaceChanged; translated manager wired |
+| 732 | `screen_window_closed` | done | xfdesktop-window-icon-manager.ts: screenWindowClosed; translated manager wired |
+| 757 | `refresh_workspace_group_monitors` | done | xfdesktop-window-icon-manager.ts: refreshWorkspaceGroupMonitors; translated manager wired |
+| 765 | `workspace_group_created` | done | xfdesktop-window-icon-manager.ts: workspaceGroupCreated; translated manager wired |
+| 777 | `workspace_group_destroyed` | done | xfdesktop-window-icon-manager.ts: workspaceGroupDestroyed; translated manager wired |
+| 790 | `workspace_destroyed` | done | xfdesktop-window-icon-manager.ts: workspaceDestroyed; translated manager wired |
+| 801 | `window_icon_manager_action_unminimize` | done | xfdesktop-window-icon-manager.ts: actionUnminimize; translated manager wired |
+| 815 | `window_icon_manager_action_close` | done | xfdesktop-window-icon-manager.ts: actionClose; translated manager wired |
+| 829 | `window_icon_manager_action_fixup` | done | xfdesktop-window-icon-manager.ts: windowIconManagerActionFixup; translated manager wired |
+| 844 | `accel_map_changed` | done | xfdesktop-window-icon-manager.ts: accelMapChanged (module function); translated manager wired |
+| 854 | `xfdesktop_window_icon_manager_new` | done | xfdesktop-window-icon-manager.ts: xfdesktopWindowIconManagerNew; translated manager wired |
 
 ## src/xfdesktop-window-icon-model.c (20 functions)
 
