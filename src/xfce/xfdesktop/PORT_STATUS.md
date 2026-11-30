@@ -19,6 +19,41 @@ a C arithmetic oracle is evidence of full session parity.
 - Not done (in scope): 8
 - Not done (excluded by build/plan): 118
 
+## Resume checkpoint (2026-11-30)
+
+Branch `claude/xfdesktop-port-e808bf`, rebased onto `2f70b119`; native
+input `native-fe55d565`. Local implementation checkpoints:
+`f85ec145` (worker paths, drag, persistence, teardown, integration tests),
+`0d908268` (window manager disposal and inventory reconciliation),
+`4937dd3e` (GApplication options, menu metadata, key-file oracle), and
+`042fe273` (Broadway persisted monitor geometry and context menu timeout).
+
+- Full unit run at `042fe273`: 454 passed, 0 failed, 1 skipped
+  (optional real-guest wallpaper oracle), log
+  `.parity/xfdesktop-resume-1130-final2.log`.
+- Private protected production build at `4937dd3e`: source, dist,
+  manifest and protected-build checks passed; 8 immutable addresses.
+  Log `.parity/xfdesktop-resume-1130-build-final.log`.
+  The later geometry fix has unit coverage, not a fresh production capture.
+- Chromium DPR 1 differential at `0d908268`: six of six steps matched
+  xfconf, desktop files and process snapshots; four of six matched raw
+  D-Bus traffic; zero of six matched icon-position YAML. Folder creation
+  succeeded in both. Raw full-screen changed pixels (1280x800):
+  boot 3515, create-folder 8311, version 8311, reload 8311,
+  icon-size 11400, arrange 43805.
+  Evidence `.parity/xfdesktop-resume-1130-differential-C1/`.
+- Retry at `4937dd3e`: same snapshot pass counts. Real CommandLine
+  reply for reload now returns 0 in both ports. Raw D-Bus still differs
+  in dictionary ordering and thumbnail Queue traffic; the native arrange
+  capture contains only DescribeAll request and does not establish arrange
+  success. Folder position remains row 3 vs upstream row 2. Both runs
+  precede the persisted geometry fix.
+  Evidence `.parity/xfdesktop-resume-1130-differential-C1-retry/`.
+
+Eight in-scope function entries remain open below. Exact icon rasterization,
+state compositing, and browser behavioral/visual gates remain open; inventory
+completion is not a parity claim. No default flip, push, master merge or deploy.
+
 ## Default-off production monitor initialization regression (2026-11-27)
 
 Production report on `3e9b0827`: plain URL, Chromium 1024x768 DPR 1,
