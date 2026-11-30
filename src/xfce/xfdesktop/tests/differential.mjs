@@ -269,6 +269,7 @@ async function run(mode) {
 	const url = base + '?native-xfdesktop=' + (mode === 'native' ? 1 : 0);
 	const page = await openBrowser(profile, url);
 	const steps = [];
+	const visibleWindow = title => page.eval(`(() => { const w = [...document.querySelectorAll('.vo-window')].find(e => e.querySelector('.vo-window-title')?.textContent === ${JSON.stringify(title)} && e.getClientRects().length); return w?.getBoundingClientRect().toJSON() ?? null; })()`);
 	try {
 		await page.navigate();
 		await poll(() => page.eval('document.readyState === "complete" && !!document.querySelector("#vibeos-root")'), 'page', 30000);
@@ -291,33 +292,42 @@ async function run(mode) {
 		const home = await page.eval(`${session}.vibeosSession.run(['sh', '-c', 'printf %s "$HOME"']).then(r => r.stdout)`);
 		await pause(3000);
 		const step = async (name, action, settle = 2500) => {
-			if (action) await action();
+			let actionResult;
+			try { if (action) actionResult = await action(); }
+			catch (error) { actionResult = { error: error.message }; console.error(mode, name, error.message); }
 			await pause(settle);
 			console.log(mode, 'record', name);
 			const state = await record(page, home);
 			await writeFile(join(out, `${browser}-${scale}x-${mode}-${steps.length}-${name}.png`), Buffer.from(await page.shot(), 'base64'));
-			steps.push({ name, ...state });
+			steps.push({ name, actionResult, ...state });
+			await writeFile(join(out, `${browser}-${scale}x-${mode}-partial.json`), JSON.stringify(steps, null, 2) + '\n');
 		};
 		await step('boot', null, 0);
 		await step('create-folder', async () => {
 			await page.click(500, 350, 'right');
 			await pause(800);
 			await page.click(550, 416);
-			await pause(1500);
+			await poll(() => visibleWindow('Create New Folder'), 'Create New Folder dialog', 15000);
 			await page.type('DiffFolder');
 			await page.key('Enter');
 		}, 4000);
 		await step('cli-version', async () => {
-			steps.cli = await page.eval(`${session}.vibeosSession.run(['xfdesktop', '--version']).then(r => JSON.stringify(r))`);
+			return page.eval(`${session}.vibeosSession.run(['xfdesktop', '--version']).then(r => ({ code:r.code, stdout:r.stdout, stderr:r.stderr }))`);
 		});
 		await step('cli-reload', () => page.eval(`${session}.vibeosSession.run(['xfdesktop', '--reload']).then(r => r.code)`));
 		await step('xfconf-icon-size', () => page.eval(`${session}.vibeosSession.xfconfQuery(['-c', 'xfce4-desktop', '-p', '/desktop-icons/icon-size', '-n', '-t', 'int', '-s', '64']).then(r => r.code)`));
 		await step('cli-arrange', async () => {
-			// The CLI waits for the dialog, so start it, answer, then await it.
-			const arrange = page.eval(`${session}.vibeosSession.run(['xfdesktop', '--arrange']).then(r => r.code)`).catch(error => 'ERROR ' + error.message);
-			await pause(2500);
-			await page.key('Enter');
-			steps.arrange = await arrange;
+			// Do not send Enter before the actual confirmation window appears.
+			// Save both the open dialog and CLI status, including timeouts.
+			const arrange = page.eval(`${session}.vibeosSession.run(['xfdesktop', '--arrange']).then(r => ({code:r.code,stderr:r.stderr}))`).catch(error => ({error:error.message}));
+			let dialog = null, error = null;
+			try {
+				dialog = await poll(() => visibleWindow('Arrange Icons'), 'Arrange Icons dialog', 20000);
+				await writeFile(join(out, `${browser}-${scale}x-${mode}-arrange-open.png`), Buffer.from(await page.shot(), 'base64'));
+				await page.key('Enter');
+			} catch (e) { error = e.message; }
+			const result = await arrange;
+			return { dialog, result, ...(error ? {error} : {}) };
 		}, 3000);
 		return { mode, monitor, home, steps };
 	} finally {
@@ -351,6 +361,7 @@ try {
 		const compare = (field, normalize = value => value) => JSON.stringify(normalize(a[field])) === JSON.stringify(normalize(b[field]));
 		report.steps.push({
 			name: a.name,
+			actionResult: { wasm: a.actionResult, native: b.actionResult },
 			yaml: compare('yaml'), xfconf: compare('xfconf'), desktop: compare('desktop'),
 			processes: compare('processes', list => [...list].filter(name => name !== 'xfdesktop').sort()),
 			dbus: compare('messages', normalizeMessages),
