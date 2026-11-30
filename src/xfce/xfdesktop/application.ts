@@ -26,6 +26,12 @@ const actions = [
 const actionArgs = new Map<string, string>(actions);
 const actionDescription = (name: string): [boolean, string, Variant[]] => [true, actionArgs.get(name) ?? '', []];
 
+function dictValue(dict: unknown, key: string): unknown {
+	if (Array.isArray(dict)) return dict.find(entry => Array.isArray(entry) && entry[0] === key)?.[1];
+	if (dict && typeof dict === 'object') return (dict as Record<string, unknown>)[key];
+	return undefined;
+}
+
 function variantValue(value: unknown): unknown {
 	if (value && typeof value === 'object' && 'value' in value) return (value as Variant).value;
 	return value;
@@ -74,7 +80,7 @@ export async function registerApplication(bus: Bus, app: XfdesktopCommandLineTar
 		exportInterface('org.gtk.Application', {
 			Activate: () => [],
 			Open: () => { throw Error('xfdesktop does not handle file-open invocations'); },
-			CommandLine: async ([_path, rawArgv]) => {
+			CommandLine: async ([_path, rawArgv, platformData]) => {
 				if (!Array.isArray(rawArgv)) return [1];
 				const argv = rawArgv.map(arg => {
 					const bytes = arg instanceof Uint8Array ? arg : Array.isArray(arg) ? Uint8Array.from(arg) : new Uint8Array();
@@ -82,8 +88,16 @@ export async function registerApplication(bus: Bus, app: XfdesktopCommandLineTar
 				});
 				// xfdesktop_application_command_line answers with its status.
 				try {
-					if (!handleOption(parseRemoteOptions(argv))) return [1];
-					const status = await app.launch(argv);
+					// GLib removes recognized options from argv and sends them in
+					// the platform-data options GVariantDict. Prefer that dict
+					// when present; raw argv remains supported for direct callers.
+					const options = variantValue(dictValue(platformData, 'options'));
+					const parsed = options === undefined ? parseRemoteOptions(argv) : new Map(
+						['quit', 'reload', 'next', 'menu', 'windowlist', 'arrange', 'enable-debug', 'disable-debug']
+							.map(name => [name, variantValue(dictValue(options, name)) === true]));
+					if (!handleOption(parsed)) return [1];
+					const args = options === undefined ? argv : [argv[0] || 'xfdesktop', ...[...parsed].filter(([, enabled]) => enabled).map(([name]) => '--' + name)];
+					const status = await app.launch(args);
 					return [typeof status === 'number' ? status : 0];
 				}
 				catch { return [1]; }

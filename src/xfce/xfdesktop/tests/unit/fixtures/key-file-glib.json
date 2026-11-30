@@ -1,0 +1,137 @@
+{
+  "source": "host GLib 2.84.4",
+  "cases": [
+    {
+      "name": "empty",
+      "bytes": "",
+      "ok": true,
+      "value": null
+    },
+    {
+      "name": "comment-only",
+      "bytes": "IyBjb21tZW50Cg==",
+      "ok": true,
+      "value": null
+    },
+    {
+      "name": "no-group",
+      "bytes": "TmFtZT14Cg==",
+      "ok": false,
+      "value": null
+    },
+    {
+      "name": "missing-bracket",
+      "bytes": "W0Rlc2t0b3AgRW50cnkKTmFtZT14",
+      "ok": false,
+      "value": null
+    },
+    {
+      "name": "inline-group-comment",
+      "bytes": "W0Rlc2t0b3AgRW50cnldICMgeApOYW1lPXg=",
+      "ok": false,
+      "value": null
+    },
+    {
+      "name": "leading-space",
+      "bytes": "ICBbRGVza3RvcCBFbnRyeV0gIAogIE5hbWUgPSB2YWx1ZSAgCg==",
+      "ok": true,
+      "value": "value  "
+    },
+    {
+      "name": "crlf",
+      "bytes": "W0Rlc2t0b3AgRW50cnldDQpOYW1lPWhlbGxvDQo=",
+      "ok": true,
+      "value": "hello"
+    },
+    {
+      "name": "duplicate",
+      "bytes": "W0Rlc2t0b3AgRW50cnldCk5hbWU9Zmlyc3QKTmFtZT1zZWNvbmQ=",
+      "ok": true,
+      "value": "second"
+    },
+    {
+      "name": "duplicate-group",
+      "bytes": "W0Rlc2t0b3AgRW50cnldCk5hbWU9Zmlyc3QKW0Rlc2t0b3AgRW50cnldCk5hbWU9c2Vjb25k",
+      "ok": true,
+      "value": "second"
+    },
+    {
+      "name": "empty-key",
+      "bytes": "W0Rlc2t0b3AgRW50cnldCj12YWx1ZQ==",
+      "ok": false,
+      "value": null
+    },
+    {
+      "name": "empty-value",
+      "bytes": "W0Rlc2t0b3AgRW50cnldCk5hbWU9",
+      "ok": true,
+      "value": ""
+    },
+    {
+      "name": "bad-key-bracket",
+      "bytes": "W0Rlc2t0b3AgRW50cnldCk5hbWVbPXg=",
+      "ok": false,
+      "value": null
+    },
+    {
+      "name": "invalid-key-utf8",
+      "bytes": "W0Rlc2t0b3AgRW50cnldCk5h/21lPXg=",
+      "ok": true,
+      "value": null
+    },
+    {
+      "name": "invalid-value-utf8",
+      "bytes": "W0Rlc2t0b3AgRW50cnldCk5hbWU9/w==",
+      "ok": true,
+      "value": null
+    },
+    {
+      "name": "invalid-duplicate",
+      "bytes": "W0Rlc2t0b3AgRW50cnldCk5hbWU9Z29vZApOYW1lPf8=",
+      "ok": true,
+      "value": null
+    },
+    {
+      "name": "bom",
+      "bytes": "77u/W0Rlc2t0b3AgRW50cnldCk5hbWU9eA==",
+      "ok": false,
+      "value": null
+    },
+    {
+      "name": "nul",
+      "bytes": "W0Rlc2t0b3AgRW50cnldCk5hbWU9YWJjAHRhaWwK",
+      "ok": true,
+      "value": "abc"
+    },
+    {
+      "name": "bad-escape",
+      "bytes": "W0Rlc2t0b3AgRW50cnldCk5hbWU9YWJjXHE=",
+      "ok": true,
+      "value": null
+    },
+    {
+      "name": "good-escape",
+      "bytes": "W0Rlc2t0b3AgRW50cnldCk5hbWU9XHNhYmNcbg==",
+      "ok": true,
+      "value": " abc\n"
+    },
+    {
+      "name": "group-tab",
+      "bytes": "W0Rlc2t0b3AJRW50cnldCk5hbWU9eA==",
+      "ok": false,
+      "value": null
+    },
+    {
+      "name": "bare-line",
+      "bytes": "W0Rlc2t0b3AgRW50cnldCk5hbWU9eApub3QgYSBrZXk=",
+      "ok": false,
+      "value": null
+    },
+    {
+      "name": "non-utf8-comment",
+      "bytes": "I/8KW0Rlc2t0b3AgRW50cnldCk5hbWU9eA==",
+      "ok": true,
+      "value": "x"
+    }
+  ]
+}

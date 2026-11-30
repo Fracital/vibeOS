@@ -57,3 +57,19 @@ test('CommandLine returns the status the running application answers', async () 
 	assert.deepEqual(await exported.get('org.gtk.Application').CommandLine(['/p', argv, {}]), [1]);
 	await dispose();
 });
+
+test('CommandLine dispatches GLib platform-data options after argv is stripped', async () => {
+	const exported = new Map(), launched = [];
+	const dispose = await registerApplication({
+		exportObject: (_path, iface, handlers) => { exported.set(iface, handlers); return () => exported.delete(iface); },
+		requestName: async () => {}, releaseName: async () => {},
+	}, { launch: async argv => { launched.push(argv); return 0; } });
+	for (const name of ['reload', 'arrange']) {
+		const args = marshal('oaaya{sv}', ['/p', [[...new TextEncoder().encode('xfdesktop\0')]], [
+			['options', { signature: 'a{sv}', value: [[name, { signature: 'b', value: true }]] }],
+		]]);
+		assert.deepEqual(await exported.get('org.gtk.Application').CommandLine(args), [0]);
+		assert.deepEqual(launched.at(-1), ['xfdesktop', '--' + name]);
+	}
+	await dispose();
+});

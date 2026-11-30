@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
 	XfdesktopFileUtils, XfdesktopDBusProxy, ContentTypeHierarchy, FileOperationError, GIOError,
-	createDesktopFile, captureDesktopItemEditor, desktopItemEditorArguments, markupEscapeText, themedIconNames,
+	parseKeyFile, keyFileString, createDesktopFile, captureDesktopItemEditor, desktopItemEditorArguments, markupEscapeText, themedIconNames,
 	promptForTemplateFileName, promptForNewFolderName, resolveThemedIcon,
 } from '../../file-utils.ts';
 import { XfceFilenameInput, checkFilename, sensitiseWidget, desensitiseWidget } from '../../filename-input.ts';
@@ -452,4 +452,13 @@ test('filename checks use GRegex UCP whitespace, not JavaScript \\s', () => {
 	assert.equal(checkFilename('a\u2029').whitespaceWarning, true);
 	assert.equal(checkFilename('\u0085a').whitespaceWarning, false);
 	assert.equal(checkFilename(' name ').whitespaceWarning, true);
+});
+
+test('GKeyFile malformed input and Name lookup match the host GLib oracle', () => {
+	const fixture = JSON.parse(readFileSync('src/xfce/xfdesktop/tests/unit/fixtures/key-file-glib.json', 'utf8'));
+	for (const c of fixture.cases) {
+		const bytes = Buffer.from(c.bytes, 'base64');
+		if (!c.ok) assert.throws(() => parseKeyFile(bytes), c.name);
+		else assert.equal(keyFileString(parseKeyFile(bytes).get('Desktop Entry'), 'Name') ?? null, c.value, c.name);
+	}
 });

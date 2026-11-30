@@ -224,7 +224,7 @@ export function parseKeyFile(contents: Uint8Array): KeyFile {
 			continue;
 		}
 		const equalByte = bytes.indexOf(61);
-		const line = decoder.decode(equalByte >= 0 ? bytes.subarray(0, equalByte + 1) : bytes);
+		const line = commentDecoder.decode(equalByte >= 0 ? bytes.subarray(0, equalByte + 1) : bytes);
 		if (!line || line.startsWith('#')) continue;
 		const group = /^\[([^\[\]\u0000-\u001f]+)\][ \t]*$/.exec(line);
 		if (group) {
@@ -239,6 +239,7 @@ export function parseKeyFile(contents: Uint8Array): KeyFile {
 		const equals = line.indexOf('=');
 		const key = equals < 0 ? '' : line.slice(0, equals).replace(/[ \t]+$/, '');
 		if (!current || !key || !/^[^\[\]\u0000-\u001f]+(?:\[[^\[\]\u0000-\u001f]+\])?$/.test(key)) throw Error('Invalid key file line: ' + line);
+		try { decoder.decode(bytes.subarray(0, equalByte)); } catch { pendingComments = []; continue; }
 		groups.setComment(currentName!, key, pendingComments);
 		pendingComments = [];
 		try { current.set(key, decoder.decode(bytes.subarray(equalByte + 1)).replace(/^[ \t\v\f\r]+/, '')); }

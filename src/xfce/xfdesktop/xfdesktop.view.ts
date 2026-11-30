@@ -4,7 +4,7 @@
 // DOM/CSS replaces upstream custom Cairo icon drawing; vgtk supplies image,
 // label, menu and dialog widgets. All file I/O remains in the shell worker.
 import {
-	GtkImage, GtkLabel, GtkMenu, GtkMenuItem, GtkImageMenuItem, GtkSeparator, GtkCheckButton, GtkRadioButton,
+	GtkImage, GtkLabel, GtkMenu, GtkMenuItem, GtkImageMenuItem, GtkCheckMenuItem, GtkRadioMenuItem, GtkSeparator, GtkCheckButton, GtkRadioButton,
 	GtkDialog, GtkBox, type ViewContext, type ViewProgram, type ProgramMessage, type CloneValue,
 } from '../../vgtk/index.ts';
 import type { ActionIntent, DesktopBackdrop, DesktopFrame, MenuCache, MenuItem } from './messages.ts';
@@ -288,13 +288,19 @@ export class XfdesktopView implements ViewProgram {
 		const create = (entries: MenuItem[]): GtkMenu => {
 			const menu = new GtkMenu();
 			menu.element.classList.add('vgtk-theme');
+			let radioGroup: GtkRadioMenuItem | undefined;
 			for (const entry of entries) {
 				if (entry.kind === 'separator') {
+					radioGroup = undefined;
 					menu.append(new GtkSeparator({ visible: true }));
 					continue;
 				}
-				const properties = { label: entry.label ?? '', visible: true, sensitive: entry.sensitive !== false, src: entry.url, symbolic: entry.symbolic };
-				const widget = entry.url ? new GtkImageMenuItem(properties) : new GtkMenuItem(properties);
+				const properties = { label: entry.mnemonic ?? entry.label ?? '', 'use-underline': entry.mnemonic !== undefined || entry.useUnderline === true, visible: true, sensitive: entry.sensitive !== false, src: entry.url, symbolic: entry.symbolic };
+				const widget = entry.toggle === 'check' ? new GtkCheckMenuItem({ ...properties, active: entry.active === true })
+					: entry.toggle === 'radio' ? new GtkRadioMenuItem({ ...properties, active: entry.active === true, group: radioGroup })
+					: entry.url ? new GtkImageMenuItem(properties) : new GtkMenuItem(properties);
+				if (widget instanceof GtkRadioMenuItem) radioGroup = widget;
+				else radioGroup = undefined;
 				const label = widget.getChild();
 				if (label) {
 					if (entry.bold) label.element.style.fontWeight = 'bold';

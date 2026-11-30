@@ -28,6 +28,11 @@ export function menuIconProperties(icon?: MenuIcon | string): { url?: string; sy
 export interface MenuItem {
 	kind: 'item' | 'separator' | 'submenu';
 	label?: string;
+	/** Original GTK mnemonic text, when label is already stripped. */
+	mnemonic?: string;
+	useUnderline?: boolean;
+	toggle?: 'check' | 'radio';
+	active?: boolean;
 	action?: string;
 	url?: string;
 	symbolic?: boolean;
