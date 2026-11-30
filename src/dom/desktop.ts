@@ -2159,6 +2159,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			dockInsets = insets;applyWorkarea(rawWorkarea,nativeShellPreparing && !nativeShellActive);
 		}, getShowingDesktop: () => showingDesktop, setShowingDesktop,
 		unminimize: win => {if(win.element.hidden)restoreWindows.get(win.element)?.();},
+		unfullscreen: win => {if(win.element.classList.contains('vo-xfwm-fullscreen'))xfwmWindowOps.get(win.element)?.toggleFullscreen();},
 	});
 	wmHostChanged = wmHost.changed;
 	const activeWindow = (): DesktopWindow | undefined => {

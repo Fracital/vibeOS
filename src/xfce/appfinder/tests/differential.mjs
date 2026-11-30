@@ -20,6 +20,7 @@ const root = resolve(process.env.APPFINDER_SITE ?? 'dist');
 const out = resolve(process.env.APPFINDER_OUTPUT ?? '.parity/appfinder-differential');
 const engine = process.env.APPFINDER_BROWSER ?? 'Chromium';
 const dpr = Number(process.env.APPFINDER_SCALE ?? 1);
+const closeTimeout = engine === 'Chromium' && dpr === 2 ? 45000 : 15000;
 const headed = engine === 'Firefox' && process.env.APPFINDER_FIREFOX_HEADED === '1';
 const modes = (process.env.APPFINDER_MODES ?? 'wasm,native').split(',');
 await mkdir(out, { recursive: true });
@@ -212,9 +213,9 @@ async function scenario(mode) {
 			const before = new Set((await sleeps()).map(p => p.pid));
 			await page.key('Enter');
 			let closed = false;
-			try { await poll(label + ' closes', () => page.eval(findWindow), v => v === null, expectClose ? 15000 : 3000); closed = true; } catch {}
+			try { await poll(label + ' closes', () => page.eval(findWindow), v => v === null, expectClose ? closeTimeout : 3000); closed = true; } catch {}
 			await pause(1500);
-			const step = { label, text, closed, sleeps: (await sleeps()).filter(p => !before.has(p.pid) && p.name === (p.argv[0] === 'sh' ? 'sh' : 'sleep')).map(p => ({ argv: p.argv })) };
+			const step = { label, text, closed, sleeps: (await sleeps()).filter(p => !before.has(p.pid) && p.name === (p.argv[0] === 'sh' ? 'sh' : 'sleep')).map(p => ({ pid: p.pid, argv: p.argv })) };
 			if (!closed) {
 				step.tooltip = await page.eval(`(()=>{const w=[...document.querySelectorAll('.vo-window')].find(w=>w.querySelector('.vo-window-title')?.textContent==='Application Finder');const i=w?.querySelector('[data-native-port="appfinder"] .vgtk-entry-icon.left');return i&&!i.hidden?i.title:null;})()`);
 				step.stderr = await page.eval(`(()=>{const s=${session};return s.lines.filter(l=>/xfce4-appfinder: failed to execute/.test(l)).slice(-1)[0]??null;})()`);
@@ -227,7 +228,9 @@ async function scenario(mode) {
 		};
 		await run('argv quoting', 'F2', 'sleep 300 "a b" c');
 		const env = await run('environment', 'F2', 'FOO=bar sleep 301');
-		if (env.sleeps[0]) env.environ = (await page.eval(sh('tr "\\000" "\\n" < /proc/' + env.sleeps[0].pid + '/environ | grep ^FOO='))).stdout.trim();
+		assert.ok(env.sleeps[0]?.pid, 'environment launch PID');
+		env.environ = (await page.eval(sh('tr "\\000" "\\n" < /proc/' + env.sleeps[0].pid + '/environ | grep ^FOO='))).stdout.trim();
+		assert.equal(env.environ, 'FOO=bar', 'actual launched process environment');
 		await run('variables', 'F2', 'sh -c "sleep 600; :" 302 $HOME ~/x');
 		await run('regex action', 'F2', 'z 303 abc');
 		await run('prefix action', 'F2', 'q 304');
@@ -243,8 +246,13 @@ async function scenario(mode) {
 		await poll('expanded closes', () => page.eval(findWindow), v => v === null, 15000);
 		await pause(3000);
 		result.desktopLaunch = await page.eval(`(()=>{const s=${session};return s.processes().filter(p=>/about/.test(p.name)).map(p=>({name:p.name,argv:p.argv}));})()`);
-		result.history = (await page.eval(sh('cat "$HOME/.cache/xfce4/appfinder/history"'))).stdout;
-		result.frecency = (await page.eval(sh('cat "$HOME/.cache/xfce4/appfinder/frecency"'))).stdout.replace(/:(\d+):\d+$/gm, ':$1:<time>');
+		const history = await page.eval(sh('cat "$HOME/.cache/xfce4/appfinder/history"'));
+		assert.equal(history.code, 0, 'history file readable: ' + history.stderr);
+		result.history = history.stdout;
+		assert.ok(result.history.includes('sleep 300 "a b" c'), 'history contains launched command');
+		const frecency = await page.eval(sh('cat "$HOME/.cache/xfce4/appfinder/frecency"'));
+		assert.equal(frecency.code, 0, 'frecency file readable: ' + frecency.stderr);
+		result.frecency = frecency.stdout.replace(/:(\d+):\d+$/gm, ':$1:<time>');
 		result.xfconf = (await q(['-c', 'xfce4-appfinder', '-l', '-v'])).stdout;
 		await page.eval(`(()=>{const s=${session};for(const p of s.processes())if(p.name==='sleep'||(p.name==='sh'&&p.argv.includes('sleep 600; :')))s.kill(p.pid,9);return true;})()`);
 	} catch (error) {

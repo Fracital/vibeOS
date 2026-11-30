@@ -107,6 +107,19 @@ class AppfinderView implements ViewProgram {
 	private pointer?: { clientX: number; clientY: number };
 	private hoverPath?: string;
 	private pendingIconSize?: number;
+	private themeStyle?: Element;
+	private readonly scopedThemeChanged = () => {
+		const next = this.findThemeStyle();
+		if (!next || next === this.themeStyle) return;
+		this.themeStyle = next;
+		this.context.send('icon-theme-changed');
+	};
+
+	private findThemeStyle(): Element | undefined {
+		const scope = this.context.themeScope;
+		return Array.from(this.context.root.ownerDocument.querySelectorAll<HTMLElement>('style[data-vgtk-theme-scope]'))
+			.find(style => style.dataset.vgtkThemeScope === scope);
+	}
 
 	constructor(private readonly context: ViewContext) {
 		this.window.addCssClass('xfce4-appfinder');
@@ -189,6 +202,8 @@ class AppfinderView implements ViewProgram {
 				!this.window.element.contains(event.relatedTarget as Node | null)) this.close();
 		});
 		this.context.root.append(this.window.element);
+		this.themeStyle = this.findThemeStyle();
+		this.context.root.ownerDocument.addEventListener('vgtk:theme-changed', this.scopedThemeChanged);
 	}
 
 	// xfce_appfinder_window_view
@@ -807,6 +822,7 @@ class AppfinderView implements ViewProgram {
 
 	dispose(): void {
 		this.dead = true;
+		this.context.root.ownerDocument.removeEventListener('vgtk:theme-changed', this.scopedThemeChanged);
 		this.preferences?.dispose();
 		this.menu?.destroy();
 		this.confirmation?.destroy();

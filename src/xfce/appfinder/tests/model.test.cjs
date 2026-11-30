@@ -486,3 +486,26 @@ test('favorite toggle flips only the first matching row and markup escapes contr
 	assert.deepEqual(model.items.map(row => row.isFavorite), [true, false, false]);
 	assert.equal(markupEscape('a\x01\t\x7f\u0085\u0086\'"'), 'a&#x1;\t&#x7f;\u0085&#x86;&apos;&quot;');
 });
+
+test('real directory visibility prunes subtrees and directory-less menus do not invent categories', () => {
+	const model = new XfceAppfinderModel();
+	const directory = (id, children, flags) => ({ ...menu(id, id, children), directory: flags });
+	model.collectMenu(directory('root', [
+		directory('no-directory', [
+			item('uncategorized.desktop', 'Uncategorized', 'u'),
+			directory('actual', [item('actual.desktop', 'Actual', 'a')], {}),
+		], null),
+		directory('no-display', [item('nodisplay.desktop', 'No Display', 'nd')], { noDisplay: true }),
+		directory('hidden', [item('hidden.desktop', 'Hidden', 'h')], { hidden: true }),
+		directory('only', [item('other.desktop', 'Other', 'o')], { onlyShowIn: ['KDE'] }),
+		directory('not', [item('not.desktop', 'Not', 'n')], { notShowIn: ['XFCE'] }),
+		directory('precedence', [item('visible.desktop', 'Visible', 'v')], { onlyShowIn: ['XFCE'], notShowIn: ['XFCE'] }),
+	], null));
+	assert.deepEqual(model.items.map(row => row.item.id).sort(), ['actual.desktop', 'uncategorized.desktop', 'visible.desktop']);
+	assert.deepEqual(model.items.find(row => row.item.id === 'uncategorized.desktop').categories, []);
+	assert.deepEqual(model.items.find(row => row.item.id === 'actual.desktop').categories, ['actual']);
+	assert.deepEqual(model.getCategories().map(cat => cat.id).sort(), ['actual', 'precedence']);
+	model.menuChangedIdle(directory('root', [directory('actual', [item('actual.desktop', 'Actual', 'a')], { noDisplay: true })], null));
+	assert.equal(model.items.length, 0);
+	assert.deepEqual(model.getCategories(), []);
+});

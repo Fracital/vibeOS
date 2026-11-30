@@ -63,10 +63,11 @@ class FakeFS {
 		return { size: this.files.get(file).length, mtime: 10000, directory: false, mode: this.modes.get(file) ?? 0o644 };
 	}
 	async mkdir() {}
+	async writeGFileContents(path, bytes) { return this.writeFileAtomic(path, bytes); }
 	async writeFileAtomic(file, bytes) { this.files.set(file, new TextDecoder().decode(bytes)); }
 	async unlink(file) { if (!this.files.delete(file)) throw missing(); }
 	async rename(from, to) { this.files.set(to, this.files.get(from)); this.files.delete(from); }
-	watch() { return () => {}; }
+	watchFile() { return () => {}; }
 }
 
 const home = '/home/user';
@@ -82,7 +83,7 @@ async function fixture(values = {}, files = {}, modes = {}, env = {}) {
 		xfconf: { channel: () => channel },
 		garcon: { load: async () => ({ id: 'root', name: 'Applications', children: [] }), subscribe: () => () => {} },
 		icons: { lookup: async (name, size) => ({ url: 'icon:' + name + '@' + size }), subscribe: () => () => {} },
-		display: { activeMonitor: () => 'primary', monitors: () => [{ id: 'primary', scale: 1 }] },
+		display: { activeMonitor: () => 'primary', monitors: () => [{ id: 'primary', scale: 1 }], subscribe: () => () => {} },
 		launcher: {
 			spawn: async argv => { spawns.push(argv); return 1; },
 			launch: async () => {},

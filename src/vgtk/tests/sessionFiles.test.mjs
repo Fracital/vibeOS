@@ -31,3 +31,70 @@ test('guest bytes returned by iframe filesystem are copied into page realm witho
 	const actual=await fs('read','/usr/share/fonts/a.ttf');
 	assert(actual instanceof Uint8Array);assert.deepEqual(actual,Uint8Array.of(0,255,12));assert.equal(await fs('stat','/usr/share/fonts/a.ttf'),info);
 });
+
+test('GFile contents uses the real standalone guest handle through chmod, write, sync and close',async()=>{
+	const {KernelFs,OP}=await import('../../../wasm/xfce/session-wasm/www/kernel-fs.mjs');
+	const kernel=new KernelFs({home:'/home/user'});await kernel.start();
+	const files=createSessionFiles({index:{links:[]}},kernel,{},'/home/user');
+	const path='/home/user/history';
+	kernel.page('write',path,'old');
+	kernel.setAttrs(kernel.resolve(path),{mode:0o444});
+	const original=kernel.request.bind(kernel),calls=[];
+	kernel.request=(pid,op,a,b,payload)=>{calls.push({pid,op,a,b});return original(pid,op,a,b,payload);};
+	assert.equal(await files('g-file-contents',path,Uint8Array.of(1,2,3),321),null);
+	assert.deepEqual(kernel.page('read',path),Uint8Array.of(1,2,3));
+	assert.equal(kernel.page('stat',path).mode&0o777,0o444);
+	assert.deepEqual(kernel.page('list','/home/user'),['history']);
+	assert.equal(kernel.handles.size,0);
+	assert.deepEqual(calls.map(c=>c.op),[OP.MKNOD,OP.OPEN,OP.HSETATTR,OP.WRITE,OP.FSYNC,OP.CLOSE,OP.RENAME,OP.OPEN,OP.FSYNC,OP.CLOSE]);
+	const handle=calls[2].a;
+	assert.ok(calls.slice(2,6).every(c=>c.a===handle&&c.pid===321));
+	calls.length=0;
+	assert.equal(await files('g-file-contents','/home/user/new',Uint8Array.of(4),321),null);
+	assert.deepEqual(calls.map(c=>c.op),[OP.MKNOD,OP.OPEN,OP.WRITE,OP.CLOSE,OP.RENAME]);
+	assert.equal(kernel.page('stat','/home/user/new').mode&0o777,0o644);
+});
+
+test('GFile contents preserves destination and cleans only its own temp on each failure phase',async()=>{
+	const {KernelFs,OP}=await import('../../../wasm/xfce/session-wasm/www/kernel-fs.mjs');
+	for(const [phase,op,errno] of [['create',OP.MKNOD,2],['chmod',OP.HSETATTR,2],['write',OP.WRITE,51],['sync',OP.FSYNC,29],['close',OP.CLOSE,29],['rename',OP.RENAME,31]]){
+		const kernel=new KernelFs({home:'/home/user'});await kernel.start();
+		const files=createSessionFiles({index:{links:[]}},kernel,{},'/home/user');
+		const path='/home/user/history';
+		kernel.page('write',path,'old');
+		const original=kernel.request.bind(kernel);
+		let failed=false;
+		kernel.request=(pid,n,a,b,payload)=>{
+			if(n===op&&!failed){failed=true;if(n===OP.CLOSE)original(pid,n,a,b,payload);return {value:-errno};}
+			return original(pid,n,a,b,payload);
+		};
+		const failure=await files('g-file-contents',path,Uint8Array.of(1,2),321);
+		assert.equal(failure.phase,phase);assert.equal(failure.errno,errno);
+		assert.match(failure.temp,/history\.[A-Z0-9]{6}$/);
+		assert.equal(kernel.page('text',path),'old');
+		assert.deepEqual(kernel.page('list','/home/user'),['history']);
+		assert.equal(kernel.handles.size,0);
+	}
+});
+
+test('GFile contents retries exclusive name collisions and partial/interrupted writes',async()=>{
+	const {KernelFs,OP}=await import('../../../wasm/xfce/session-wasm/www/kernel-fs.mjs');
+	const kernel=new KernelFs({home:'/home/user'});await kernel.start();
+	const files=createSessionFiles({index:{links:[]}},kernel,{},'/home/user');
+	const path='/home/user/history',original=kernel.request.bind(kernel);
+	let collision,interrupted=false,partial=false;
+	kernel.request=(pid,op,a,b,payload)=>{
+		if(op===OP.MKNOD&&!collision){
+			const n=new DataView(payload.buffer,payload.byteOffset,4).getUint32(0,true);
+			collision=JSON.parse(new TextDecoder().decode(payload.subarray(4,4+n))).name;
+			kernel.page('write','/home/user/'+collision,'other writer');
+		}
+		if(op===OP.WRITE&&!interrupted){interrupted=true;return {value:-27};}
+		if(op===OP.WRITE&&!partial){partial=true;return original(pid,op,a,b,payload.subarray(0,payload.length-1));}
+		return original(pid,op,a,b,payload);
+	};
+	assert.equal(await files('g-file-contents',path,Uint8Array.of(1,2,3),321),null);
+	assert.deepEqual(kernel.page('read',path),Uint8Array.of(1,2,3));
+	assert.equal(kernel.page('text','/home/user/'+collision),'other writer');
+	assert.equal(kernel.handles.size,0);
+});

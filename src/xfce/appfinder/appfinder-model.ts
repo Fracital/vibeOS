@@ -348,7 +348,18 @@ export class XfceAppfinderModel {
 	}
 
 	private collectItems(menu: MenuTree, category: Category | undefined, desktopIds: Map<string, ModelItem>, root = false): boolean {
-		const directory: Category = { id: menu.id, name: menu.name, icon: menu.icon };
+		// Garcon distinguishes a menu without a directory from a directory
+		// whose name merely matches the menu. Only real, visible directories
+		// become categories; an invisible directory prunes its whole subtree.
+		const info = menu.directory;
+		if (info) {
+			if (info.hidden || info.noDisplay) return false;
+			const environment = this.environment?.join(':');
+			if (environment !== undefined && info.onlyShowIn !== undefined) {
+				if (!info.onlyShowIn.includes(environment)) return false;
+			} else if (environment !== undefined && info.notShowIn?.includes(environment)) return false;
+		}
+		const directory: Category | undefined = info === null ? undefined : { id: menu.id, name: menu.name, icon: menu.icon };
 		// Only the first directory below the root is assigned to each item.
 		if (!category && !root) category = directory;
 		let hasItems = false;
@@ -358,7 +369,7 @@ export class XfceAppfinderModel {
 		for (const node of menu.children) {
 			if (node.kind === 'menu' && this.collectItems(node, category, desktopIds)) hasItems = true;
 		}
-		if (hasItems) this.categories.unshift(directory);
+		if (hasItems && directory) this.categories.unshift(directory);
 		return hasItems;
 	}
 
@@ -788,12 +799,12 @@ export class ModelFiles {
 		if (this.monitors[kind]?.path !== path) {
 			this.monitorStop(kind);
 			try {
-				const stop = this.fs.watch(path, () => {
+				const stop = this.fs.watchFile(path, event => {
+					if (event !== 'created' && event !== 'deleted') return;
 					void this.enqueue(async () => {
 						const current = this.monitors[kind];
 						if (current?.path !== path) return;
-						const exists = await this.lookup([path]);
-						if (!exists) {
+						if (event === 'deleted') {
 							// history_remove_items is a no-op once the stamp is zero.
 							if (kind === 'history' && this.model.historyRemoveItems()) this.onChanged();
 							return; // favorites deletion is ignored upstream
@@ -870,7 +881,11 @@ export class ModelFiles {
 		return this.enqueue(async () => {
 			const contents = this.model.saveCommand(command);
 			if (contents !== undefined) {
-				await this.write(this.historyPath, contents);
+				// xfce_resource_save_location(XFCE_RESOURCE_CACHE, ..., TRUE)
+				// reports this literal before g_file_set_contents is attempted.
+				try { await this.fs.mkdir(this.historyPath.slice(0, this.historyPath.lastIndexOf('/')), true); }
+				catch { throw new Error('Unable to create history cache file'); }
+				await this.fs.writeGFileContents(this.historyPath, new TextEncoder().encode(contents));
 				await this.monitor('history', this.historyPath);
 			}
 		});

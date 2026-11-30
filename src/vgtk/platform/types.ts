@@ -50,6 +50,7 @@ export interface FileClipboardService {
 	subscribe(callback:()=>void):Unsubscribe;
 	clearIfOwned(revision:number|string):Promise<void>;
 }
+export type FileMonitorEvent = 'created' | 'deleted' | 'changed' | 'changes-done-hint';
 export interface FileSystem {
 	readFile(path: string): Promise<Uint8Array>;
 	readDir(path: string): Promise<string[]>;
@@ -65,6 +66,8 @@ export interface FileSystem {
 	readlink?(path:string):Promise<string>;
 	writeFile(path: string, data: Uint8Array): Promise<void>;
 	writeFileAtomic(path: string, data: Uint8Array): Promise<void>;
+	/** GLib g_file_set_contents: phase-specific G_FILE_ERROR messages. */
+	writeGFileContents(path: string, data: Uint8Array): Promise<void>;
 	sync?(path: string): Promise<void>;
 	mkdir(path: string, recursive?: boolean): Promise<void>;
 	rename(from: string, to: string,options?:RenameOptions): Promise<void>;
@@ -73,6 +76,7 @@ export interface FileSystem {
 	openUrl(path: string): Promise<FileUrl>;
 	releaseUrl(releaseId: string): void;
 	watch(path: string, callback: () => void): Unsubscribe;
+	watchFile(path: string, callback: (event: FileMonitorEvent) => void): Unsubscribe;
 }
 export interface DesktopAction { id: string; name: string; exec: string; icon?: string }
 export interface DesktopEntry {
@@ -81,9 +85,11 @@ export interface DesktopEntry {
 	categories: string[]; keywords: string[]; hidden?: boolean; noDisplay?: boolean;
 	onlyShowIn?: string[]; notShowIn?: string[]; startupNotify?: boolean; actions?: DesktopAction[];
 }
-// directory: false when the menu names no .directory file or none of the
-// desktop-directories dirs has it (garcon_menu_get_directory returns NULL)
-export interface MenuTree { id: string; name: string; icon?: string; directory?: boolean; children: MenuNode[] }
+// directory: null when the menu names no .directory file or none of the
+// desktop-directories dirs has one with a Name (garcon_menu_get_directory
+// returns NULL); undefined when the Garcon does not report it.
+export interface MenuDirectory { hidden?: boolean; noDisplay?: boolean; onlyShowIn?: string[]; notShowIn?: string[] }
+export interface MenuTree { id: string; name: string; icon?: string; children: MenuNode[]; directory?: MenuDirectory | null }
 export type MenuNode = ({ kind: 'menu' } & MenuTree) | { kind: 'item'; entry: DesktopEntry } | { kind: 'separator' };
 export interface Garcon {
 	load(menuPath?: string, options?: { pool?: boolean }): Promise<MenuTree>;
@@ -112,7 +118,7 @@ export interface Launcher {
 }
 export interface WindowInfo {
 	id: string; title: string; appId?: string; icon?: string; pid?: number; workspace: number;
-	minimized: boolean; maximized: boolean; active: boolean; urgent: boolean; skipTaskbar: boolean;
+	minimized: boolean; maximized: boolean; fullscreen: boolean; active: boolean; urgent: boolean; skipTaskbar: boolean;
 	sticky: boolean; x: number; y: number; width: number; height: number;
 }
 // The WM provider owns every field; absence is not a fabricated state.
@@ -187,6 +193,7 @@ export interface WindowList {
 	unminimize(id: string): Promise<void>;
 	maximize(id: string): Promise<void>;
 	unmaximize(id: string): Promise<void>;
+	unfullscreen(id: string): Promise<void>;
 	close(id: string): Promise<void>;
 	moveToWorkspace(id: string, workspace: number): Promise<void>;
 	activateWorkspace(workspace: number): Promise<void>;

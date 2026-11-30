@@ -596,7 +596,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	cleanups.push(()=>detachActions?.());
 	rpc.handle('session.environment',env=>requireBridge().installEnvironment(env));
 	rpc.handle('session.removeEnvironment',()=>requireBridge().removeEnvironment());
-	const wmMethods=new Set(['activate','minimize','unminimize','maximize','unmaximize','close','moveToWorkspace','activateWorkspace','showDesktop']);
+	const wmMethods=new Set(['activate','minimize','unminimize','maximize','unmaximize','unfullscreen','close','moveToWorkspace','activateWorkspace','showDesktop']);
 	rpc.handle('wm.action',(method:string,...args:unknown[])=>{
 		const wm=getWmHost();if(!wm||!wmMethods.has(method))throw Error('Unsupported WM operation '+method);
 		const fn=wm.windows[method as keyof typeof wm.windows] as (...values:unknown[])=>unknown;

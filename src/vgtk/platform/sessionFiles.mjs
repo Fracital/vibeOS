@@ -1,3 +1,4 @@
+import {setGFileContents} from './gfileContents.mjs';
 // The kernel supplies the packed-root + writable mount page facade.
 // Only caller-scoped procfs paths are resolved here; all normal file
 // operations, including atomic copy and metadata, belong to that facade.
@@ -44,6 +45,7 @@ export function createSessionFiles(rootfs,files,kernel,home){
 	};
 	return async(op,requested,data,callerPid=0)=>{
 		const path=clean(requested);
+		if(op==='g-file-contents')return setGFileContents(files,path,data,callerPid,home);
 		const procRead=['read','text','list','stat','lstat','readlink','exists'].includes(op);
 		// Do not independently follow the final symlink for lstat/legacy stat.
 		// A packed alias such as /etc/mtab may lead into caller-local procfs.

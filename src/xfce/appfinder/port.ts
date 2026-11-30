@@ -54,17 +54,37 @@ async function start(host: NativePortHost, context: NativePortContext) {
 	};
 	// xfce_appfinder_window_window_state_event: the collapsed window refuses
 	// maximize (unmaximize, then /last/window-width by 80) and fullscreen.
+	let checkWindowState: (() => void) | undefined;
 	const watchWindow = (id: string | undefined) => {
 		stateWatch?.();
 		stateWatch = undefined;
-		const provider = context.services.windowState;
-		if (!id || !provider) return;
-		stateWatch = provider.subscribe(event => {
-			if (event.type !== 'changed' || event.state.id !== id || expanded || !active) return;
-			if (event.state.maximized) {
-				void context.services.windows.unmaximize(id).then(() => receive({ type: 'collapsed-resize' })).catch(error => console.warn(error));
-			}
+		checkWindowState = undefined;
+		if (!id) return;
+		const windows = context.services.windows;
+		let correcting = false;
+		let stopped = false;
+		const check = () => {
+			if (stopped || correcting || expanded || !active || !windowOpen) return;
+			const state = windows.list().find(window => window.id === id);
+			if (!state || (!state.maximized && !state.fullscreen)) return;
+			correcting = true;
+			void (async () => {
+				// Exit fullscreen before restoring maximized geometry, so
+				// the fullscreen restore does not reapply the larger bounds.
+				if (state.fullscreen) await windows.unfullscreen(id);
+				if (stopped || expanded || !active) return;
+				if (state.maximized) {
+					await windows.unmaximize(id);
+					if (!stopped && !expanded && active) await receive({ type: 'collapsed-resize' });
+				}
+			})().catch(error => console.warn(error)).finally(() => { correcting = false; });
+		};
+		const unsubscribe = windows.subscribe(event => {
+			if ((event.type === 'added' || event.type === 'changed') && event.window.id === id) check();
 		});
+		stateWatch = () => { stopped = true; unsubscribe(); checkWindowState = undefined; };
+		checkWindowState = check;
+		check();
 	};
 	const send = (type: string, payload?: CloneValue) => {
 		effects = effects.then(async () => {
@@ -77,6 +97,7 @@ async function start(host: NativePortHost, context: NativePortContext) {
 				watchWindow(await host.openView({ title: 'Application Finder', width: options.width, height: options.height, position: options.position }));
 			} else if (type === 'state') {
 				expanded = (payload as { expanded: boolean }).expanded;
+				checkWindowState?.();
 			} else if (type === 'close') {
 				windowClosed();
 				await host.closeView();

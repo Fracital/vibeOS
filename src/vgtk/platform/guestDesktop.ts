@@ -1,7 +1,7 @@
 // Desktop Entry and Garcon guest menu data, based on the actual XDG files.
 // All parsing runs in the shell worker. Locale fallbacks are deterministic.
 import {ini} from './guestIcons';
-import type {DesktopEntry,DesktopAction,Garcon,FileSystem,MenuTree,MenuNode} from './types';
+import type {DesktopEntry,DesktopAction,Garcon,FileSystem,MenuTree,MenuNode,MenuDirectory} from './types';
 const unescape=(text:string|undefined)=>text?.replace(/\\([sntr\\;])/g,(_,c:string)=>({s:' ',n:'\n',t:'\t',r:'\r','\\':'\\',';':';'}[c]!));
 const list=(text:string|undefined)=>text?.split(/(?<!\\);/).filter(Boolean).map(s=>unescape(s)!)??[];
 const boolean=(text:string|undefined)=>text==='true';
@@ -86,11 +86,12 @@ export class GuestGarcon implements Garcon{
 		for(const root of this.configDirs){try{return xml(await this.text(root+'/menus/xfce-applications.menu'));}catch{}}
 		throw Error('Guest Xfce applications menu not found');
 	}
-	private async directory(name:string):Promise<{name?:string;icon?:string;hidden?:boolean;found?:boolean}>{
+	private async directory(name:string):Promise<({name?:string;icon?:string}&MenuDirectory)|null>{
 		for(const root of this.dirs){
-			try{const g=ini(await this.text(root+'/desktop-directories/'+name)).get('Desktop Entry');if(g)return {name:localized(g,'Name',this.locale),icon:g.get('Icon'),hidden:boolean(g.get('Hidden')),found:true};}catch{}
+			// garcon_menu_directory_new returns NULL for a file without Name.
+			try{const g=ini(await this.text(root+'/desktop-directories/'+name)).get('Desktop Entry');if(g&&g.has('Name'))return {name:localized(g,'Name',this.locale),icon:g.get('Icon'),hidden:boolean(g.get('Hidden')),noDisplay:boolean(g.get('NoDisplay')),onlyShowIn:g.has('OnlyShowIn')?list(g.get('OnlyShowIn')):undefined,notShowIn:g.has('NotShowIn')?list(g.get('NotShowIn')):undefined};}catch{}
 		}
-		return {};
+		return null;
 	}
 	async load(menuPath?:string,options?:{pool?:boolean}):Promise<MenuTree>{
 		const xmlRoot=await this.readMenu(menuPath),desktop=(this.env.XDG_CURRENT_DESKTOP||'XFCE').split(':');
@@ -102,12 +103,16 @@ export class GuestGarcon implements Garcon{
 		const allocated=new Set<string>();
 		const build=async(node:Xml,parent:string):Promise<MenuTree>=>{
 			const id=child(node,'Name')?.text.trim()??'',dir=child(node,'Directory')?.text.trim();
-			const info=dir?await this.directory(dir):{};
+			const info=dir?await this.directory(dir):null;
 			const included=node.children.filter(n=>n.name==='Include'),excluded=node.children.filter(n=>n.name==='Exclude');
 			const items=entries.filter(e=>(!child(node,'OnlyUnallocated')||!allocated.has(e.id))&&included.some(n=>rule(n,e))&&!excluded.some(n=>rule(n,e)));
 			for(const e of items)allocated.add(e.id);
 			const menus:MenuTree[]=[];
-			for(const menu of node.children.filter(n=>n.name==='Menu')){const tree=await build(menu,parent+'/'+id);if(tree.children.length)menus.push(tree);}
+			for(const menu of node.children.filter(n=>n.name==='Menu')){const tree=await build(menu,parent+'/'+id);if(options?.pool||tree.children.length)menus.push(tree);}
+			// The item pool and submenu list exist independently of the
+			// presentation layout. Appfinder walks both, not get_elements().
+			if(options?.pool)return {id:parent+'/'+id,name:info?.name??id,icon:info?.icon,directory:info,
+				children:[...items.map(entry=>({kind:'item' as const,entry})),...menus.map(m=>({kind:'menu' as const,...m}))]};
 			const children:MenuNode[]=[],remainingItems=new Map(items.map(e=>[e.id,e])),remainingMenus=new Map(menus.map(m=>[m.id.split('/').at(-1)!,m]));
 			const layout=child(node,'Layout')??child(node,'DefaultLayout');
 			// garcon-menu.c:layout_elements_collect checks the entire layout,
@@ -129,13 +134,13 @@ export class GuestGarcon implements Garcon{
 				else if(n.name==='Merge')appendMerge(n.attrs.type??'all');
 			}}else{appendMerge('menus');appendMerge('files');}
 			const cleaned=children.filter((n,i)=>n.kind!=='separator'||i>0&&children[i-1].kind!=='separator'&&children.slice(i+1).some(m=>m.kind!=='separator'));
-			return {id:parent+'/'+id,name:info.name??id,icon:info.icon,directory:info.found===true,children:info.hidden?[]:cleaned};
+			return {id:parent+'/'+id,name:info?.name??id,icon:info?.icon,directory:info,children:info?.hidden?[]:cleaned};
 		};
 		return build(xmlRoot,'');
 	}
 	subscribe(callback:()=>void):()=>void{
 		if(!this.listeners.size){
-			for(const path of [...this.dirs.map(p=>p+'/applications'),...this.configDirs.map(p=>p+'/menus')])
+			for(const path of [...this.dirs.flatMap(p=>[p+'/applications',p+'/desktop-directories']),...this.configDirs.map(p=>p+'/menus')])
 				this.watches.push(this.fs.watch(path,()=>{for(const listener of [...this.listeners])listener();}));
 		}
 		this.listeners.add(callback);return()=>{this.listeners.delete(callback);if(!this.listeners.size)for(const stop of this.watches.splice(0))stop();};

@@ -36,3 +36,45 @@ test('pool loads keep NoDisplay, Hidden and ShowIn entries for the caller to fil
  for(const id of ['demo.desktop','gone.desktop','kde.desktop'])assert.ok(pool.includes(id),id);
  g.dispose();
 });
+test('pool includes directory metadata, directory-less menus and items omitted from the layout',async()=>{
+ const g=menuFixture('<Layout><Filename>about.desktop</Filename></Layout>');
+ const fs=g['fs'],read=fs.readFile;
+ fs.readFile=async path=>{
+  if(path==='/usr/share/desktop-directories/tools.directory')return new TextEncoder().encode('[Desktop Entry]\nName=Code tools\nNoDisplay=true\nOnlyShowIn=XFCE;KDE;\nNotShowIn=GNOME;\n');
+  return read(path);
+ };
+ assert.deepEqual(names(await g.load('/menu.xml')),['about.desktop']);
+ const pool=await g.load('/menu.xml',{pool:true});
+ assert.equal(pool.directory,null);
+ assert.ok(names(pool).includes('run.desktop'));
+ const tools=pool.children.find(n=>n.kind==='menu');
+ assert.equal(tools.name,'Code tools');
+ assert.equal(tools.directory.noDisplay,true);
+ assert.deepEqual(tools.directory.onlyShowIn,['XFCE','KDE']);
+ assert.deepEqual(tools.directory.notShowIn,['GNOME']);
+ assert.deepEqual(names(tools),['tools.desktop']);
+ g.dispose();
+});
+test('Garcon subscribes to .directory edits and releases the watch with the last listener',()=>{
+ const g=menuFixture(''),watches=new Map();
+ g['fs'].watch=(path,callback)=>{watches.set(path,callback);return()=>watches.delete(path);};
+ let calls=0;const stop=g.subscribe(()=>calls++);
+ assert.ok(watches.has('/home/user/.local/share/desktop-directories'));
+ watches.get('/usr/share/desktop-directories')();
+ assert.equal(calls,1);
+ stop();
+ assert.equal(watches.size,0);
+ g.dispose();
+});
+test('menu loads report the resolved .directory, and null when garcon_menu_get_directory is NULL',async()=>{
+ const g=menuFixture('');
+ const tree=await g.load('/menu.xml');
+ assert.equal(tree.directory,null);
+ assert.equal(tree.children.find(n=>n.kind==='menu').directory.hidden,false);
+ const fs=g['fs'];const read=fs.readFile;
+ // garcon_menu_directory_new: a .directory without Name is not found
+ fs.readFile=async path=>path.endsWith('/tools.directory')?new TextEncoder().encode('[Desktop Entry]\nIcon=x\n'):read(path);
+ const unnamed=await g.load('/menu.xml');
+ assert.equal(unnamed.children.find(n=>n.kind==='menu').directory,null);
+ g.dispose();
+});

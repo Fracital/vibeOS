@@ -22,7 +22,7 @@ appfinder-gdbus.c). "wasm" is the unpatched program in the default session
 | Toggle view (entry icon, Down/Ctrl+N collapsed, Up/Ctrl+P expanded), saved width, height and collapsed height | entry_icon_released, entry_key_press_event, set_expanded, unmap | view toggleView/entryKeyPressEvent, worker set-expanded and configure |
 | Typed commands: xfce_expand_variables ($NAME, ~, ~user), leading NAME=value environment words, g_shell_parse_argv, spawn into the guest | execute_command, parse_envp | expandVariables, parseEnvp, shellParseArgv, launcher.spawn (differential below) |
 | Error icon and tooltip on a failed launch, g_printerr diagnostic, the window stays open | window_execute | execute(), entry-icon message, spawnLikeXfce error text |
-| Command history file ~/.cache/xfce4/appfinder/history, saved when the action says so, Commands History category, completion source | save_command, collect_history | ModelFiles, worker |
+| Command history file ~/.cache/xfce4/appfinder/history, saved when the action says so, Commands History category, completion source | save_command, collect_history | ModelFiles, worker; GLib-style descriptor transaction |
 | Custom actions: prefix (%s, %S, %%) and regular expression (GRegex/PCRE2 with \0 to \99, \g<name>, \U \L \u \l \E), first match wins, save flag, defaults and migrations | appfinder-actions.c | appfinder-actions.ts, appfinder-regex.ts (24635/24635 against GLib) |
 | Menu of desktop entries: categories, Favorites, Commands History, All Applications, NoDisplay/Hidden/ShowIn/TryExec visibility | collect_menu, item_new, category model | collectMenu, itemVisible, GuestGarcon pool |
 | Search filter: substring on name, generic name, comment, keywords and command, fuzzy match, ranking by match position, frecency sort | get_visible, fuzzy_match, sort_items, sort_items_frecency | getVisible, fuzzyMatch, sortItems, GtkTreeModelSort order emulation |
@@ -41,23 +41,20 @@ appfinder-gdbus.c). "wasm" is the unpatched program in the default session
 | CLI: --help, --help-all, --help-gtk, --version, option errors, --quit exit codes | main.c | cli descriptor, renderAppfinderCli |
 | Close on focus lost, kept open while preferences or a dialog is up | focus_out, keep_open | view focus-out guard |
 | Category pane: hide, remember last category, restore | category_changed, category_set_categories | categoryChanged, categorySetCategories |
+| Directory visibility and edits | collect_items, directory_changed | GuestGarcon directory metadata and watch paths, appfinder collectItems |
+| Live icon refresh on theme or scale change | icon_theme_changed | worker display subscription and view scoped-theme notification |
+| Collapsed maximize/fullscreen refusal | window_state_event | WM WindowList fields and actual restore requests |
+| History/favorites file monitor event kinds | history_changed, favorites_changed | GLib poll file monitor classification and mtime gates |
 
 ### Not equivalent
 
 | Feature | wasm | JS | Closes in |
 |---|---|---|---|
-| Refuse fullscreen in collapsed mode | gtk_window_unfullscreen | not refused | platform: WindowList unfullscreen request |
 | Preferences outliving a closed main window | dialog stays and reattaches | closes with the window | port: a view that outlives the window |
-| History or favorites file deleted behind the process | GFileMonitor DELETED event | inferred from a stat | platform: fs.watch event types |
-| A .directory file edited while running | reloads the categories | not watched | platform: GuestGarcon watches desktop-directories |
-| Directory NoDisplay/OnlyShowIn on a submenu | skips the category | category shown | platform: MenuTree directory flags |
-| History write error text | g_file_set_contents message | platform fs message | owner |
-| Scale or dark theme change while open | icon_theme_changed reloads | only icon theme changes reload | platform: scale and prefer-dark notifications |
 | List view row tooltips | tooltip column | none | shared vgtk GtkTreeView tooltip-column (Task Manager flip owns it) |
 
-None of these changes what a user launches, types or keeps on disk in the
-default session (/enable-service, /single-window and the paths above at
-their defaults), so the port meets bar item 1 apart from these named gaps.
+The remaining differences are release blockers; the source-boundary translations
+above do not establish real-session equivalence.
 
 ## appfinder-actions.c
 
@@ -157,19 +154,19 @@ their defaults), so the port meets bar item 1 apart from these named gaps.
 | `xfce_appfinder_model_file_get_mtime` | DONE | fileGetMtime converts guest milliseconds to GFile seconds and sentinel |
 | `xfce_appfinder_model_create_model_item` | DONE | initial collection checks command equality against all collected rows but strict duplicates only against model->items (empty then), so duplicate history lines both load; runtime insertion skips strict duplicates |
 | `xfce_appfinder_model_history_insert` | DONE | g_slist_insert_sorted position (first row with compare <= 0), items_hash replace |
-| `xfce_appfinder_model_history_changed` | NOT DONE | mtime gating and remove_items guard translated; fs.watch gives no GFileMonitorEvent, so DELETED vs CREATED is inferred from a stat |
+| `xfce_appfinder_model_history_changed` | DONE | GPollFileMonitor (pinned GLib 2.86.0) CREATED/DELETED are dispatched directly; CHANGED and done hints ignored; original mtime and remove-items guard; event regression tests |
 | `xfce_appfinder_model_history_monitor_stop` | DONE | monitorStop or monitor rebind after successful writes |
 | `xfce_appfinder_model_history_monitor` | DONE | monitorStop or monitor rebind after successful writes |
 | `xfce_appfinder_model_favorites_collect` | DONE | favoritesCollect, NUL-terminated newline records, empty lines skipped |
-| `xfce_appfinder_model_favorites_changed` | NOT DONE | same event-type limitation as history_changed |
+| `xfce_appfinder_model_favorites_changed` | DONE | typed poll monitor as history_changed; CREATED reloads on newer whole-second mtime; DELETED is ignored exactly as the C; regression tests |
 | `xfce_appfinder_model_favorites_monitor_stop` | DONE | monitorStop or monitor rebind after successful writes |
 | `xfce_appfinder_model_favorites_monitor` | DONE | monitorStop or monitor rebind after successful writes |
 | `xfce_appfinder_model_category_compare` | DONE | categoryCompare |
 | `xfce_appfinder_model_ptr_array_find` | DONE | array membership via includes/find |
 | `xfce_appfinder_model_collect_history` | DONE | collectHistory |
 | `xfce_appfinder_model_collect_item` | DONE | first-seen desktop id creates the row with the current first-level category, later menus add categories; entries without Name or Exec are skipped as garcon_menu_item_new returns NULL |
-| `xfce_appfinder_model_directory_changed` | NOT DONE | GuestGarcon.subscribe does not watch desktop-directories, so a .directory edit never reloads |
-| `xfce_appfinder_model_collect_items` | NOT DONE | pool items before submenus, one category level, post-order category prepend; MenuTree does not say whether a menu has a directory or carry directory NoDisplay/OnlyShowIn/NotShowIn |
+| `xfce_appfinder_model_directory_changed` | DONE | GuestGarcon subscribes to XDG desktop-directories and reloads the model on observed changes; subscription and disposal tested; polling remains the platform monitor mechanism |
+| `xfce_appfinder_model_collect_items` | DONE | Garcon pool independent of layout, directory metadata and visibility, pool items before submenus, first visible directory category, post-order category prepend; unit tests |
 | `xfce_appfinder_model_collect_menu` | DONE | collectMenu with a fresh desktop id map, sorted categories |
 | `xfce_appfinder_model_menu_changed_remove` | DONE | menuChangedIdle retains matching desktop path rows and removes remaining old rows |
 | `xfce_appfinder_model_menu_changed_idle` | DONE | same-path mutation, sorted insertion, retained history and category swap |
@@ -188,7 +185,7 @@ their defaults), so the port meets bar item 1 apart from these named gaps.
 | `xfce_appfinder_model_get_visible_command` | DONE | not_visible rows excluded, fuzzy on the raw entry text |
 | `xfce_appfinder_model_execute` | DONE | modelExecute: field codes, unescape, g_shell_parse_argv, xfce-open/exo-open terminal prefix, Path test with the upstream warning, action by display Name, spawned into the guest |
 | `xfce_appfinder_model_load_pixbuf` | DONE | worker lookup(): icon, extension stripped, XDG data pixmaps/<name>, applications-other, size times scale |
-| `xfce_appfinder_model_save_command` | NOT DONE | rows, bytes and monitor rebind on success match; the write error text is the platform fs message, not g_file_set_contents "Failed to create file" |
+| `xfce_appfinder_model_save_command` | DONE | cache mkdir literal; GFile contents uses actual guest descriptor for fchmod, partial write/EINTR, conditional fsync, close, rename and best-effort directory sync; phase/errno/actual temp path diagnostics and collision-safe cleanup tested; real-session gate pending |
 | `xfce_appfinder_model_get_icon_for_command` | DONE | items_hash exact command lookup; desktop icon at 48, command rows system-run-symbolic |
 | `xfce_appfinder_model_icon_theme_changed` | DONE | icons.subscribe clears the scale-keyed cache and refreshes |
 | `xfce_appfinder_model_generic_names_changed` | DONE | refresh recomputes titles and abstracts; tooltip keeps Name |
@@ -228,12 +225,12 @@ their defaults), so the port meets bar item 1 apart from these named gaps.
 | Upstream function | Status | Translation or remaining work |
 | --- | --- | --- |
 | `xfce_appfinder_window_class_init` | DONE | unmap, key_press_event and window_state_event counterparts below |
-| `xfce_appfinder_window_init` | NOT DONE | widget tree, mnemonics (_Preferences, La_unch), completion wiring, drag source; the list view tooltip column needs vgtk GtkTreeView tooltip-column (owned by the Task Manager flip), and set_padding below |
+| `xfce_appfinder_window_init` | NOT DONE | widget tree, mnemonics, completion wiring, drag source and set_padding implemented; list view tooltip column requires canonical GtkTreeView tooltip-column owned by Task Manager |
 | `xfce_appfinder_window_finalize` | DONE | AppfinderView.dispose clears the completion timer, menu, dialogs, window and stores; worker teardown unchanged |
 | `xfce_appfinder_window_focus_out` | DONE | /close-on-focus-lost read live; held off while preferences, the popup menu or a confirm/error dialog is up (keep_open and GTK modal grabs) |
 | `xfce_appfinder_window_unmap` | DONE | port beforeClose sends width and height whatever the window state, collapsed windows store last_window_height (or the value read at init), and /last/pane-position is written at every unmap |
 | `xfce_appfinder_window_key_press_event` | DONE | capture-phase keydown on the window element (GTK runs the toplevel handler first), skipped while the completion grab is held; keyvals via broadway.js translation (Ctrl+KP_Add is GDK_KEY_k, Ctrl+= is equal, so neither acts); Ctrl+0 sets DEFAULT_ITEM; windowKeyAction tested |
-| `xfce_appfinder_window_window_state_event` | NOT DONE | port.ts watches services.windowState for its WM window: a maximize while collapsed is undone with windows.unmaximize and a resize to /last/window-width by 80; fullscreen is not refused, because WindowList has no unfullscreen request |
+| `xfce_appfinder_window_window_state_event` | DONE | actual WM WindowList fullscreen/maximize fields and unfullscreen/unmaximize requests; collapsed restore/resize and expanded acceptance tested |
 | `xfce_appfinder_window_set_item_width` | DONE | widths 60/72/80/96/96/168/160, padding, beside doubles, ellipsize, and the renderer alignment GTK sets per orientation (pixbuf-xalign/yalign, text alignment) |
 | `xfce_appfinder_window_view_button_press_event` | DONE | right press selects the row under the pointer (getPathAtPos on both views) then popup_menu; primary press sets the list cursor as GtkTreeView's gesture does |
 | `xfce_appfinder_window_view_motion_notify_event` | DONE | GDK_HAND2 through gdkWindowSetCursor over rows in single-click mode, hover_path kept across view rebuilds |
@@ -269,7 +266,7 @@ their defaults), so the port meets bar item 1 apart from these named gaps.
 | `xfce_appfinder_window_item_visible` | DONE | visibleItems delegates to model filter (matching parity tracked in model) |
 | `xfce_appfinder_window_item_changed` | DONE | launch sensitivity from the selection, image as update_image |
 | `xfce_appfinder_window_row_activated` | DONE | row-activated/item-activated click Launch only when it is sensitive; single click via activate-on-single-click/single-click-activate, double click otherwise, no duplicate launch |
-| `xfce_appfinder_window_icon_theme_changed` | NOT DONE | the worker clears its icon cache on theme changes; scale-factor and prefer-dark notifications do not reach the window |
+| `xfce_appfinder_window_icon_theme_changed` | DONE | worker refreshes icon cache on icon theme and display scale changes; view forwards replacements of its own process-scoped theme stylesheet, including prefer-dark; worker regression test, live gate pending |
 | `xfce_appfinder_window_execute_command` | DONE | expandVariables (xfce_expand_variables), parseEnvp, g_shell_parse_argv (537/537 host oracle), launcher.spawn into the guest; spawn errors become "Failed to execute child process" with musl strerror (spawnLikeXfce); live differential tests/differential.mjs |
 | `xfce_appfinder_window_launch_clicked` | DONE | launchClicked |
 | `xfce_appfinder_window_execute` | DONE | execute(canLaunch): only_custom_cmd set when Launch is insensitive in expanded mode, desktop rows through modelExecute then update_frecency, command rows via execute_command without saving, entry text saved when the action says so, entry icon and tooltip left alone under only_custom_cmd, g_printerr text on the console, close on success unless the popup's Launch |
@@ -311,6 +308,15 @@ their defaults), so the port meets bar item 1 apart from these named gaps.
 
 ## Gate status
 
-Functions: 58 source-boundary DONE, 142 NOT DONE.
+Audit rows (including header/resource rows): 208 source-boundary DONE, 2 NOT DONE.
+
+2026-11-29 rebase onto 2f70b119: 76 appfinder unit tests and 5 GuestGarcon
+unit tests pass; desktop TypeScript check passes. Chromium 2x close poll
+now allows 45 seconds; the live differential and all flip gates still need
+a fresh run. No release or master landing.
 Exact appfinder/xfrun4 real-session initial pairs: 0/8 client and 0/8 frame, actual shortcuts at both DPRs in both engines. Latest matrix and successive real comparisons in PARITY.md.
 Live boot integration: real opt-in hooks work, production default remains wasm.
+
+2026-11-30: 78/78 appfinder units; 11/11 GuestFS and standalone FS tests; DOM TypeScript passes. Fullscreen refusal and GIO file-monitor semantics are implemented; atomic-write error coverage extended, with remaining open-descriptor semantics explicitly named. No real-session gate yet.
+
+2026-11-30 continuation: the GFile contents transaction supersedes the earlier pathname-only chmod/sync page operations with the existing VKFILES descriptor ABI. Standalone real-kernel and RPC error tests pass 10/10; fresh appfinder 78/78 and GuestGarcon 5/5; protected full build passes, native candidate 33b868726add49b2. Browser differential now verifies the actual launched PID environment and readable history/frecency files. Production browser validation pending.

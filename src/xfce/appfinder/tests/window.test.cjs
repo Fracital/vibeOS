@@ -174,12 +174,13 @@ class FakeFS {
 	}
 	async mkdir() {}
 	async rename(from, to) { this.files.set(to, this.files.get(from)); this.files.delete(from); }
-	async writeFileAtomic(file, bytes) { this.files.set(file, new TextDecoder().decode(bytes)); this.watchers.get(file)?.(); }
+	async writeGFileContents(path, bytes) { return this.writeFileAtomic(path, bytes); }
+	async writeFileAtomic(file, bytes) { this.files.set(file, new TextDecoder().decode(bytes)); this.watchers.get(file)?.('changed'); }
 	async unlink(file) {
 		if (!this.files.delete(file)) throw missing();
-		this.watchers.get(file)?.();
+		this.watchers.get(file)?.('deleted');
 	}
-	watch(file, callback) { this.watchers.set(file, callback); return () => this.watchers.delete(file); }
+	watchFile(file, callback) { this.watchers.set(file, callback); return () => this.watchers.delete(file); }
 }
 
 class FakeChannel {
@@ -227,7 +228,7 @@ async function fixture({ spawnError } = {}) {
 			subscribe: () => () => {},
 		},
 		icons: { lookup: async name => ({ url: 'https://example.test/icons/' + name }), subscribe: () => () => {} },
-		display: { activeMonitor: () => 'primary', monitors: () => [{ id: 'primary', scale: 1 }] },
+		display: { activeMonitor: () => 'primary', monitors: () => [{ id: 'primary', scale: 1 }], subscribe: () => () => {} },
 		launcher: {
 			spawn: async argv => {
 				spawns.push(argv);

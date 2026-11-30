@@ -7,7 +7,7 @@ import type {PanelInsets} from './xfceLayout';
 
 export interface WindowInfo {
 	id: string; title: string; appId?: string; desktopId?: string; program?: string; icon?: string; pid?: number; workspace: number;
-	minimized: boolean; maximized: boolean; active: boolean; urgent: boolean; skipTaskbar: boolean;
+	minimized: boolean; maximized: boolean; fullscreen: boolean; active: boolean; urgent: boolean; skipTaskbar: boolean;
 	sticky: boolean; x: number; y: number; width: number; height: number;
 }
 export interface WorkspaceInfo {id: number; name: string}
@@ -34,6 +34,7 @@ interface Options {
 	getShowingDesktop(): boolean;
 	setShowingDesktop(show: boolean): void;
 	unminimize(win: DesktopWindow): void;
+	unfullscreen(win: DesktopWindow): void;
 }
 const zero = (): PanelInsets => ({top: 0, right: 0, bottom: 0, left: 0});
 const monitorId = 'viewport';
@@ -60,7 +61,7 @@ export const createWmHost = (options: Options) => {
 			icon: node.querySelector<HTMLImageElement>('.vo-title-icon')?.src || undefined,
 			pid: Number.isInteger(pid) && pid > 0 ? pid : undefined,
 			workspace: workspaces.workspaceOf(node),
-			minimized: node.hidden, maximized: win.isMaximized(),
+			minimized: node.hidden, maximized: win.isMaximized(), fullscreen: node.classList.contains('vo-xfwm-fullscreen'),
 			active: !node.hidden && !node.classList.contains('vo-workspace-hidden') && node.classList.contains('vo-active'),
 			urgent: node.dataset.gtkUrgent === 'true', skipTaskbar: node.dataset.gtkSkipTaskbar === 'true',
 			sticky: node.classList.contains('vo-sticky'),
@@ -160,6 +161,7 @@ export const createWmHost = (options: Options) => {
 		async unminimize(id: string){const win = find(id);options.unminimize(win);changed();await waitMinimized(win,false);},
 		maximize: action(win => {if(!win.isMaximized())win.toggleMaximize();}),
 		unmaximize: action(win => {if(win.isMaximized())win.toggleMaximize();}),
+		unfullscreen: action(options.unfullscreen),
 		close: action(win => win.close()),
 		async moveToWorkspace(id: string, workspace: number){validateWorkspace(workspace);workspaces.moveTo(find(id).element,workspace);changed();},
 		async activateWorkspace(workspace: number){validateWorkspace(workspace);workspaces.activate(workspace);changed();},

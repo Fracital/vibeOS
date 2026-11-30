@@ -31,16 +31,17 @@ class FakeFS {
 		this.mtimes.set(to, this.mtimes.get(from) ?? 10000);
 		this.files.delete(from);
 	}
+	async writeGFileContents(path, bytes) { return this.writeFileAtomic(path, bytes); }
 	async writeFileAtomic(path, bytes) {
 		this.files.set(path, new TextDecoder().decode(bytes));
 		this.mtimes.set(path, this.clock += 1000);
-		this.watchers.get(path)?.();
+		this.watchers.get(path)?.('changed');
 	}
 	async unlink(path) {
 		if (!this.files.delete(path)) throw missing();
-		this.watchers.get(path)?.();
+		this.watchers.get(path)?.('deleted');
 	}
-	watch(path, callback) {
+	watchFile(path, callback) {
 		this.watchers.set(path, callback);
 		return () => this.watchers.delete(path);
 	}
@@ -91,6 +92,10 @@ async function fixture() {
 	const sent = [];
 	const spawns = [];
 	const launches = [];
+	const lookups = [];
+	const displayListeners = new Set();
+	let scale = 1;
+	const setScale = value => { scale = value; for (const callback of displayListeners) callback(); };
 	const services = {
 		fs, env: { HOME: home, PATH: '/usr/bin:/bin' },
 		xfconf: { channel: () => channel },
@@ -100,8 +105,8 @@ async function fixture() {
 			] }),
 			subscribe: () => () => {},
 		},
-		icons: { lookup: async name => ({ url: 'https://example.test/icons/' + name }), subscribe: () => () => {} },
-		display: { activeMonitor: () => 'primary', monitors: () => [{ id: 'primary', scale: 1 }] },
+		icons: { lookup: async (name, size, scale) => { lookups.push({ name, size, scale }); return { url: 'https://example.test/icons/' + name }; }, subscribe: () => () => {} },
+		display: { activeMonitor: () => 'primary', monitors: () => [{ id: 'primary', scale }], subscribe(callback) { displayListeners.add(callback); return () => displayListeners.delete(callback); } },
 		launcher: {
 			spawn: async (argv, options) => { spawns.push({ argv, options }); return 123; },
 			launch: async (entry, options) => { launches.push({ entry, options }); },
@@ -110,7 +115,7 @@ async function fixture() {
 	const worker = await createWorker({ id: 'appfinder', services, send: (type, payload) => sent.push({ type, payload: structuredClone(payload) }) });
 	const receive = (type, payload = {}) => worker.receive({ type, payload });
 	const last = type => sent.filter(message => message.type === type).at(-1)?.payload;
-	return { worker, fs, channel, receive, sent, last, spawns, launches, services };
+	return { worker, fs, channel, receive, sent, last, spawns, launches, services, lookups, setScale, displayListeners };
 }
 
 test('worker opens remembered expanded category, launches desktop entry, saves frecency and closes', async () => {
@@ -323,14 +328,18 @@ test('history/favorites monitor mtime gating and bookmark migration conflict fol
 		assert.equal(warnings.length, 1);
 		assert.equal(fs.files.get(config + 'bookmarks'), 'legacy.desktop\n');
 		assert.equal(model.favoritesHash.has('mousepad.desktop'), true);
-		// Simulate same-second replacement and then a newer one.
+		// Simulate CREATED events at the same and newer whole-second stamps.
 		fs.files.set(cache + 'history', 'two\n');
 		fs.mtimes.set(cache + 'history', 10999);
-		fs.watchers.get(cache + 'history')();
+		fs.watchers.get(cache + 'history')('created');
 		await files.saveCommand('');
 		assert.deepEqual(model.items.map(i => i.command), ['one']);
 		fs.mtimes.set(cache + 'history', 11000);
-		fs.watchers.get(cache + 'history')();
+		fs.watchers.get(cache + 'history')('changed');
+		fs.watchers.get(cache + 'history')('changes-done-hint');
+		await files.saveCommand('');
+		assert.deepEqual(model.items.map(i => i.command), ['one']);
+		fs.watchers.get(cache + 'history')('created');
 		await files.saveCommand('');
 		assert.deepEqual(model.items.map(i => i.command), ['one', 'two']);
 		await fs.unlink(cache + 'history');
@@ -389,7 +398,7 @@ test('nullable mtime follows upstream MAX(mtime, 1), including stat races', asyn
 		fs.mtimes.set(file, 2999);
 		assert.equal(await files.fileGetMtime(file), 2);
 		fs.files.set(file, 'two\n');
-		fs.watchers.get(file)();
+		fs.watchers.get(file)('created');
 		await files.saveCommand('');
 		assert.deepEqual(model.items.map(i => i.command), ['one', 'two']);
 		assert.equal(files.monitors.history.mtime, 2);
@@ -458,4 +467,119 @@ test('GLib shell tokenization preserves quoted newlines and exact C locale error
 	assert.throws(() => shellParseArgv('# comment'), {message: 'Text was empty (or contained only whitespace)'});
 	assert.throws(() => shellParseArgv('echo "'), {message: 'Text ended before matching quote was found for ". (The text was \u201cecho "\u201d)'});
 	assert.throws(() => shellParseArgv('echo \\'), {message: 'Text ended just after a \u201c\\\u201d character. (The text was \u201cecho \\\u201d)'});
+});
+
+test('live display scale and process theme changes invalidate icon surfaces without reopening', async () => {
+	const f = await fixture();
+	try {
+		await f.receive('open', { expanded: true });
+		const initial = f.last('state').generation;
+		assert.ok(f.lookups.some(icon => icon.scale === 1));
+		f.lookups.length = 0;
+		f.setScale(2);
+		assert.ok(f.last('state').generation > initial);
+		assert.ok(f.lookups.length && f.lookups.every(icon => icon.scale === 2));
+		const scaled = f.last('state').generation;
+		f.setScale(2);
+		assert.equal(f.last('state').generation, scaled);
+		f.lookups.length = 0;
+		await f.receive('icon-theme-changed');
+		assert.ok(f.last('state').generation > scaled);
+		assert.ok(f.lookups.length && f.lookups.every(icon => icon.scale === 2));
+	} finally { f.worker.dispose(); }
+	assert.equal(f.displayListeners.size, 0);
+});
+
+test('save_command reports the upstream cache directory error and retains the inserted row', async () => {
+	const { ModelFiles, XfceAppfinderModel } = require(path.join(output, 'appfinder-model.js'));
+	const fs = new FakeFS();
+	const model = new XfceAppfinderModel();
+	const errors = [];
+	const files = new ModelFiles(model, fs, { HOME: home }, () => {}, error => errors.push(error));
+	try {
+		await files.collectThread();
+		fs.mkdir = async () => { throw Error('EACCES'); };
+		await assert.rejects(files.saveCommand('one'), { message: 'Unable to create history cache file' });
+		assert.deepEqual(model.items.map(item => item.command), ['one']);
+		assert.equal(fs.files.has(cache + 'history'), false);
+		assert.equal(fs.watchers.has(cache + 'history'), false);
+		assert.equal(errors.length, 1);
+		fs.mkdir = async () => {};
+		await files.saveCommand('two');
+		assert.equal(fs.files.get(cache + 'history'), 'one\ntwo\n');
+		assert.equal(fs.watchers.has(cache + 'history'), true);
+	} finally { files.dispose(); }
+});
+
+test('collapsed window refuses real WM fullscreen and maximize events, but expanded does not', async () => {
+	const f = await fixture();
+	f.worker.dispose();
+	const events = [];
+	const listeners = new Set();
+	const state = { id: 'appfinder-window', maximized: false, fullscreen: false };
+	f.services.windows = {
+		list: () => [{ ...state }],
+		subscribe(callback) { listeners.add(callback); return () => listeners.delete(callback); },
+		async unfullscreen(id) { assert.equal(id, state.id); events.push('unfullscreen'); state.fullscreen = false; },
+		async unmaximize(id) { assert.equal(id, state.id); events.push('unmaximize'); state.maximized = false; },
+	};
+	f.services.bus = { exportObject() { return () => {}; }, async requestName() {}, async releaseName() {} };
+	const handle = await port.start({ async openView() { return state.id; }, async closeView() {} }, {
+		id: 'appfinder', instanceId: 'appfinder', portId: 'appfinder', search: '?native-appfinder=1',
+		argv: ['xfrun4'], services: f.services, send(type, payload) { events.push({type,payload}); },
+	});
+	const emit = () => { for (const callback of listeners) callback({type:'changed', window:{...state}}); };
+	const settle = () => new Promise(resolve => setImmediate(resolve));
+	try {
+		events.length = 0;
+		state.fullscreen = true;
+		emit(); emit();
+		await settle();
+		assert.deepEqual(events, ['unfullscreen']);
+		state.fullscreen = state.maximized = true;
+		emit();
+		await settle();
+		assert.deepEqual(events.slice(1).map(event => typeof event === 'string' ? event : event.type), ['unfullscreen','unmaximize','resize']);
+		assert.equal(events.at(-1).payload.height, 80);
+		await handle.receive({type:'set-expanded',payload:{expanded:true}});
+		events.length = 0;
+		state.fullscreen = true;
+		emit();
+		await settle();
+		assert.deepEqual(events, []);
+		await handle.receive({type:'set-expanded',payload:{expanded:false}});
+		await settle();
+		assert.ok(events.includes('unfullscreen'));
+	} finally { await handle.dispose(); }
+	assert.equal(listeners.size, 0);
+});
+
+test('history and favorites consume the event kind rather than a later existence check', async () => {
+	const { ModelFiles, XfceAppfinderModel } = require(path.join(output, 'appfinder-model.js'));
+	const fs = new FakeFS({ [cache+'history']: 'old\n', [config+'favorites']: 'old.desktop\n' });
+	const model = new XfceAppfinderModel();
+	const errors = [];
+	const files = new ModelFiles(model, fs, {HOME:home}, () => {}, error => errors.push(error));
+	try {
+		await files.collectThread();
+		fs.files.set(cache+'history', 'new\n');
+		fs.mtimes.set(cache+'history', 12000);
+		const history = fs.watchers.get(cache+'history');
+		history('deleted'); history('created');
+		await files.saveCommand('');
+		assert.deepEqual(model.items.map(i=>i.command), ['new']);
+		fs.files.set(config+'favorites','new.desktop\n');
+		fs.mtimes.set(config+'favorites',12000);
+		const favorites=fs.watchers.get(config+'favorites');
+		favorites('changed'); favorites('changes-done-hint');
+		await files.saveCommand('');
+		assert.equal(model.favoritesHash.has('old.desktop'),true);
+		favorites('deleted');
+		await files.saveCommand('');
+		assert.equal(model.favoritesHash.has('old.desktop'),true);
+		favorites('created');
+		await files.saveCommand('');
+		assert.equal(model.favoritesHash.has('new.desktop'),true);
+		assert.deepEqual(errors,[]);
+	} finally { files.dispose(); }
 });

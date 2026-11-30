@@ -57,8 +57,14 @@ export async function createWorker(context: WorkerContext): Promise<WorkerProgra
 		return next;
 	}
 
+	const displayScale = () => services.display.monitors().find(monitor => monitor.id === services.display.activeMonitor())?.scale ?? 1;
+	function iconThemeChanged(): void {
+		icons.clear();
+		refresh();
+	}
+
 	function lookup(name: string | undefined, size: number, modelFallback = false): Promise<string | undefined> {
-		const scale = services.display.monitors().find(monitor => monitor.id === services.display.activeMonitor())?.scale ?? 1;
+		const scale = displayScale();
 		const key = JSON.stringify([name, size, scale, modelFallback]);
 		let pending = icons.get(key);
 		if (!pending) {
@@ -252,9 +258,13 @@ export async function createWorker(context: WorkerContext): Promise<WorkerProgra
 		}));
 		const preferenceWatch = channel.connect('property-changed-variant', (_, path, value) => preferencesForward(path, value));
 		unsubscribes.push(() => channel.disconnect(preferenceWatch));
-		unsubscribes.push(services.icons.subscribe(() => {
-			icons.clear();
-			refresh();
+		unsubscribes.push(services.icons.subscribe(iconThemeChanged));
+		let scale = displayScale();
+		unsubscribes.push(services.display.subscribe(() => {
+			const next = displayScale();
+			if (next === scale) return;
+			scale = next;
+			iconThemeChanged();
 		}));
 		context.send('ready');
 	} catch (error) {
@@ -444,6 +454,11 @@ export async function createWorker(context: WorkerContext): Promise<WorkerProgra
 							}
 							break;
 						}
+						case 'icon-theme-changed':
+							// the page owns the process-local GTK theme, including
+							// gtk-application-prefer-dark-theme.
+							iconThemeChanged();
+							return;
 						case 'collapsed-resize':
 							// window_state_event: a sensible width, 80 high (the WM corrects it)
 							context.send('resize', { width: preferences.values['/last/window-width'], height: 80 });
