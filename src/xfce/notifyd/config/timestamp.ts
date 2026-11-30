@@ -3,6 +3,7 @@
 // Emscripten musl has no MUSL_LOCPATH: all locale names use C LC_TIME
 // data, as verified by the pinned GLib WASM oracle.
 import { relativeTimestamp, unixSeconds } from './history.ts';
+import { guestZoneInfoAt, type GuestZone } from './guest-zone.ts';
 import { constantOffset, zoneOffsetAt } from '../xfce-notify-log-util.ts';
 
 const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -12,9 +13,10 @@ const utcDate = (y: number, m: number, d: number) => { const date = new Date(0);
 
 // g_date_time_to_local preserves sub-minute offsets and floors negative
 // Unix timestamps. Date.UTC's special 1900 rule for 0..99 is not GLib's.
-export function timestampFields(timestamp: bigint, timezone: string) {
+export function timestampFields(timestamp: bigint, timezone: string, zone?: GuestZone | null) {
 	const seconds = Number(unixSeconds(timestamp));
-	const offset = zoneOffsetAt(timezone, seconds);
+	const info = zone ? guestZoneInfoAt(zone, seconds) : undefined;
+	const offset = info?.offset ?? zoneOffsetAt(timezone, seconds);
 	const date = new Date(seconds * 1000);
 	const local = new Date((seconds + offset) * 1000);
 	const y = local.getUTCFullYear(), m = local.getUTCMonth() + 1, d = local.getUTCDate();
@@ -22,7 +24,7 @@ export function timestampFields(timestamp: bigint, timezone: string) {
 	const thursday = utcDate(y, m, d + 4 - weekday);
 	const weekYear = thursday.getUTCFullYear();
 	const week = 1 + Math.floor((thursday.getTime() - utcDate(weekYear, 1, 1).getTime()) / 604800000);
-	return { date, local, y, m, d, h: local.getUTCHours(), min: local.getUTCMinutes(), s: local.getUTCSeconds(), day, weekday, offset, week, weekYear,
+	return { date, local, abbreviation: info?.abbreviation, y, m, d, h: local.getUTCHours(), min: local.getUTCMinutes(), s: local.getUTCSeconds(), day, weekday, offset, week, weekYear,
 		dayOfYear: 1 + Math.round((utcDate(y, m, d).getTime() - utcDate(y, 1, 1).getTime()) / 86400000) };
 }
 
@@ -35,8 +37,8 @@ function formatZone(offset: number, colons: number): string {
 	return sign + h + (abs % 3600 ? ':' + m + (abs % 60 ? ':' + s : '') : '');
 }
 
-export function formatTimestamp(timestamp: bigint, mode: string, custom: string, timezone = 'UTC', _locale = 'C', now = BigInt(Date.now()) * 1000n): string | null {
-	const f = timestampFields(timestamp, timezone);
+export function formatTimestamp(timestamp: bigint, mode: string, custom: string, timezone = 'UTC', _locale = 'C', now = BigInt(Date.now()) * 1000n, zone?: GuestZone | null): string | null {
+	const f = timestampFields(timestamp, timezone, zone);
 	const microsecond = Number(timestamp - unixSeconds(timestamp) * 1000000n);
 	const clock = pad(f.h) + ':' + pad(f.min) + ':' + pad(f.s);
 	const iso = pad(f.y, 4) + '-' + pad(f.m) + '-' + pad(f.d) + 'T' + clock +
@@ -46,6 +48,7 @@ export function formatTimestamp(timestamp: bigint, mode: string, custom: string,
 	const monthName = (long: boolean) => long ? months[f.m - 1] : months[f.m - 1].slice(0, 3);
 	const period = f.h < 12 ? 'AM' : 'PM';
 	const zoneName = () => {
+		if (f.abbreviation !== undefined) return f.abbreviation;
 		const fixed = constantOffset(timezone);
 		if (fixed !== null) return timezone;
 		try { return new Intl.DateTimeFormat('en-US', { timeZone: timezone.replace(/^:/, ''), timeZoneName: 'short' }).formatToParts(f.date).find(p => p.type === 'timeZoneName')?.value ?? 'UTC'; }

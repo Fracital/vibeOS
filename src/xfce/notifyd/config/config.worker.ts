@@ -8,6 +8,7 @@ import { readConfig, writeConfig, sensitivity, listThemes, knownApplications, no
 	type AppSwitch, type KnownApplication } from './model.ts';
 import { ConfigAssets } from './assets.ts';
 import { NotifyLogClient, LogViewerModel } from './history.ts';
+import { loadGuestZone } from './guest-zone.ts';
 import { helpUri, readAutoOnline, writeAutoOnline } from './help.ts';
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -20,6 +21,7 @@ export async function createConfigWorker(ctx: WorkerContext): Promise<WorkerProg
 	await normalizeConfig(channel);
 	// The theme list is read once, when the dialog is built.
 	let themes = await listThemes(fs, env);
+	const localZone = await loadGuestZone(fs, env);
 	const client = new NotifyLogClient(bus);
 	const assets = new ConfigAssets(ctx.services);
 	const preview = new PreviewSender(bus, (ctx as WorkerContext & { pid?: number }).pid);
@@ -48,7 +50,7 @@ export async function createConfigWorker(ctx: WorkerContext): Promise<WorkerProg
 	}
 	async function publishConfig() {
 		const values = await readConfig(channel);
-		if (!disposed) ctx.send('config', { values, sensitivity: sensitivity(values), themes, timezone: env.TZ || 'UTC', locale: env.LC_ALL || env.LC_TIME || env.LANG || 'C' });
+		if (!disposed) ctx.send('config', { values, sensitivity: sensitivity(values), themes, ...localZone, locale: env.LC_ALL || env.LC_TIME || env.LANG || 'C' });
 	}
 	// xfce4_notifyd_known_applications_changed: GetAppIdCounts and a full
 	// rebuild only when known_applications changes. Log signals and desktop

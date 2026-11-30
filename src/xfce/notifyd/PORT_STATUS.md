@@ -151,3 +151,26 @@ Strict TypeScript and rebuilt registry fixture pass; combined Node suite
 .parity/notifyd-date-oracle/wasm.tsv, .parity/notifyd-resume-2026-11-30-unit.log.
 The browser checks are functional fixtures, not full-session RGBA parity.
 No shared toolkit edits, full release build, native-current update or master land.
+
+## 2026-11-30 evening follow-up
+
+Guest TZif data now drives config timestamps (not browser CLDR short names).
+The pinned GLib WASM GTimeZone probe (tests/zone-oracle.c, linked against
+xfce-demo/build/prefix/lib/libglib-2.0.a and libpcre2-8.a, Node NODERAWFS)
+read files extracted from the tracked IANA 2026f guest archive. All 598
+identifiers x 40 timestamps (years 1, 1850, 1900, 1970, 2026, 2038, 2050,
+2998, 2999, 9999; Jan/Apr/Jul/Nov 15 at noon UTC): 23,920/23,920 offset,
+abbreviation, DST triples match. Explicit transitions are used until the
+first generated footer transition after the last TZif record. GLib's
+zero-DST-offset parsing quirk and 2999 generation cutoff are preserved.
+Evidence .parity/notifyd-date-oracle/all-zones.tsv. This is sampled coverage,
+not every possible instant. Custom POSIX rule-only identifiers, unusual
+invalid files and out-of-range GDateTime fallback are not claimed exact.
+The legacy log migration still uses its separate timezone adapter.
+
+History pagination retains last_entry_id through RowAdded/RowDeleted/
+Truncated/Cleared. Explicit bottom wheel gestures can retry short or empty
+pages, while passive scroll uses exhausted and duplicate model requests are
+collapsed. Relative timestamp difference follows upstream gint narrowing.
+Config browser fixture 46/46 each C1/C2/F1/F2. Evidence
+.parity/notifyd-2026-11-30-evening-config.log. No shared vGTK edits or release.

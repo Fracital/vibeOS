@@ -89,6 +89,12 @@ try {
  const emblemPixels=emblem.nextElementSibling.getContext('2d').getImageData(0,0,1,1).data;
  assert([...emblemPixels].join(',')==='201,23,45,255','unread emblem pixel uses error_color rather than blue source weights');
  assert(!b.querySelector('img[data-vgtk-symbolic-source]'),'read entry has no unread emblem');
+ const scroller=logList.closest('.g-scrolledwindow') || logList.parentElement;
+ scroller.scrollTop=scroller.scrollHeight;
+ const moreBefore=messages.filter(m=>m.type==='history-more').length;
+ scroller.dispatchEvent(new WheelEvent('wheel',{deltaY:80,bubbles:true}));
+ assert(messages.filter(m=>m.type==='history-more').length===moreBefore+1,'downward edge can retry after short page');
+
  a.click();c.dispatchEvent(new MouseEvent('click',{bubbles:true,shiftKey:true}));
  assert(root.querySelectorAll('[data-entry-id].selected').length===3,'shift range selection');
  b.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:30,clientY:50}));

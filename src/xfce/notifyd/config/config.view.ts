@@ -4,6 +4,7 @@ import * as gtk from '../../../vgtk/index.ts';
 import type { ViewContext, ViewProgram } from '../../../vgtk/shell.ts';
 import { sanitizeMarkup } from '../notifyd.view.ts';
 import { bindings, type ConfigValues, type ConfigProperty, type KnownApplication, type AppSwitch } from './model.ts';
+import type { GuestZone } from './guest-zone.ts';
 import { formatTimestamp, timestampFields } from './timestamp.ts';
 import { LogSelection, logTooltipMarkup, type HistoryEntry } from './history.ts';
 
@@ -26,7 +27,7 @@ export function createConfigView(context: ViewContext): ViewProgram {
 	let values = Object.fromEntries(Object.entries(bindings).map(([path, b]) => [path, b.fallback])) as ConfigValues;
 	let history: HistorySnapshot = { entries: [], hasUnread: false, canClear: false, loading: false, exhausted: false };
 	let previousThemes: string[] = [];
-	let timezone = 'UTC', locale = 'C';
+	let timezone = 'UTC', locale = 'C', zone: GuestZone | null = null;
 	const assetUrls = new Map<string, string>();
 	const imageBindings: { widget: gtk.GtkImage; icon: string }[] = [];
 	const controls = new Map<ConfigProperty, { widget: gtk.GtkWidget; property: string }>();
@@ -313,10 +314,10 @@ export function createConfigView(context: ViewContext): ViewProgram {
 		for (const id of selection.selected) { const row = logRows.get(id); if (row) logList.selectRow(row); }
 	}
 	function timestamp(entry: HistoryEntry): string {
-		return formatTimestamp(entry.timestamp, String(values['/date-time-format']), String(values['/date-time-custom-format']), timezone, locale) ?? '';
+		return formatTimestamp(entry.timestamp, String(values['/date-time-format']), String(values['/date-time-custom-format']), timezone, locale, undefined, zone) ?? '';
 	}
 	function dateKey(timestamp: bigint) {
-		const fields = timestampFields(timestamp, timezone);
+		const fields = timestampFields(timestamp, timezone, zone);
 		return fields.y + '-' + fields.m + '-' + fields.d;
 	}
 
@@ -352,7 +353,7 @@ export function createConfigView(context: ViewContext): ViewProgram {
 			if (index) outer.packStart(new gtk.GtkSeparator({ ...visible, orientation: 'horizontal' }));
 			const body = entry.body ? sanitizeMarkup(entry.body) : null;
 			// gtk_widget_set_tooltip_markup; the DOM title shows its text.
-			const tooltip = gtk.pangoMarkup(logTooltipMarkup(entry.appName || entry.appId, formatTimestamp(entry.timestamp, 'locale-default', '', timezone, locale), body), document).textContent ?? '';
+			const tooltip = gtk.pangoMarkup(logTooltipMarkup(entry.appName || entry.appId, formatTimestamp(entry.timestamp, 'locale-default', '', timezone, locale, undefined, zone), body), document).textContent ?? '';
 			const line = box('horizontal', 6, { 'tooltip-text': tooltip });
 			const icon = box('horizontal', 0, { 'margin-start': 3, 'width-request': 24, 'height-request': 24 });
 			icon.element.style.position = 'relative';
@@ -402,14 +403,23 @@ export function createConfigView(context: ViewContext): ViewProgram {
 		syncSelection(); logScroll.element.scrollTop = scrollTop;
 		clear.setSensitive(history.canClear ?? history.entries.length > 0); readAll.setSensitive(history.hasUnread);
 	}
-	logScroll.element.addEventListener('scroll', () => {
+	const atLogBottom = () => {
 		const el = logScroll.element;
-		if (!history.loading && !history.exhausted && el.scrollTop + el.clientHeight >= el.scrollHeight - 1) context.send('history-more');
+		return el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
+	};
+	logScroll.element.addEventListener('scroll', () => {
+		if (!history.loading && !history.exhausted && atLogBottom()) context.send('history-more');
 	});
-	function applyConfig(snapshot: { values: ConfigValues; themes: string[]; timezone?: string; locale?: string }) {
+	// GtkScrolledWindow emits edge-reached on another downward gesture
+	// at the bottom, even if the preceding List was short/empty. Keep the
+	// exhausted hint for passive scroll events (including our own render).
+	logScroll.element.addEventListener('wheel', event => {
+		if (event.deltaY > 0 && !history.loading && atLogBottom()) context.send('history-more');
+	}, { passive: true });
+	function applyConfig(snapshot: { values: ConfigValues; themes: string[]; timezone?: string; locale?: string; zone?: GuestZone | null }) {
 		updating = true;
 		try {
-			const old = values; values = snapshot.values; timezone = snapshot.timezone ?? timezone; locale = snapshot.locale ?? locale;
+			const old = values; values = snapshot.values; timezone = snapshot.timezone ?? timezone; locale = snapshot.locale ?? locale; zone = snapshot.zone ?? null;
 			if (JSON.stringify(previousThemes) !== JSON.stringify(snapshot.themes)) {
 				themes.removeAll(); for (const theme of snapshot.themes) themes.append(theme, theme);
 				previousThemes = [...snapshot.themes];
@@ -430,7 +440,7 @@ export function createConfigView(context: ViewContext): ViewProgram {
 		receive(message) {
 			if (disposed) return;
 			switch (message.type) {
-				case 'config': applyConfig(message.payload as unknown as { values: ConfigValues; themes: string[]; timezone?: string; locale?: string }); break;
+				case 'config': applyConfig(message.payload as unknown as { values: ConfigValues; themes: string[]; timezone?: string; locale?: string; zone?: GuestZone | null }); break;
 				case 'applications': {
 					const payload = message.payload as unknown as { rows: AppRow[]; rebuild: boolean };
 					renderApps(payload.rows, payload.rebuild); break;

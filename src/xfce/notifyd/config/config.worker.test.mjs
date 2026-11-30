@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createConfigWorker } from './config.worker.ts';
 
 function fixture({ initial = [['/log-max-size-enabled', true], ['/theme', 'Default'], ['/applications/known_applications', ['demo']]], themes = ['Default', 'Smoke'], files = new Map(), notifyFails = false, spawnFails = false } = {}) {
@@ -146,5 +147,21 @@ test('LC_ALL overrides LC_TIME in the settings snapshot', async () => {
 	const worker = await createConfigWorker(f.ctx);
 	await worker.receive({ type: 'ready' });
 	assert.equal(f.messages.find(([type]) => type === 'config')[1].locale, 'C.UTF-8');
+	await worker.dispose();
+});
+
+test('settings snapshot carries actual guest TZif instead of a browser zone approximation', async () => {
+	const f = fixture();
+	f.ctx.services.env.TZ = 'Europe/Paris';
+	const archive = JSON.parse(readFileSync(new URL('../../../../wasm/xfce/vibeos-session-wasm/tzdata/zoneinfo.json', import.meta.url)));
+	const read = f.ctx.services.fs.readFile;
+	f.ctx.services.fs.readFile = async path => path === '/usr/share/zoneinfo/Europe/Paris'
+		? Buffer.from(archive.files[archive.zones['Europe/Paris']], 'base64') : read(path);
+	const worker = await createConfigWorker(f.ctx);
+	await worker.receive({ type: 'ready' });
+	const data = f.messages.find(([type]) => type === 'config')[1];
+	assert.equal(data.timezone, 'Europe/Paris');
+	assert.ok(data.zone.types.some(t => t.abbreviation === 'CEST'));
+	assert.ok(data.zone.transitions.length > 0);
 	await worker.dispose();
 });

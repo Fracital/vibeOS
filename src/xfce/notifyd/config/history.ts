@@ -75,6 +75,10 @@ export class LogViewerModel {
 	canClear = false;
 	loading = false;
 	exhausted = false;
+	// Upstream changes last_entry_id only when appending a List page or
+	// repopulating. Live row signals do not move this cursor.
+	private lastEntryId = '';
+	private morePending = false;
 	private queue: Promise<unknown> = Promise.resolve();
 	private disposed = false;
 	private unsubscribe: Unsubscribe;
@@ -97,11 +101,11 @@ export class LogViewerModel {
 	// calls; a failure of one only logs a warning and leaves the other.
 	refresh(): Promise<void> {
 		return this.serial(async () => {
-			this.entries = []; this.exhausted = false; this.canClear = false; this.hasUnread = false;
+			this.entries = []; this.lastEntryId = ''; this.exhausted = false; this.canClear = false; this.hasUnread = false;
 			this.update();
 			const [entries, unread] = await Promise.allSettled([this.client.list(), this.client.hasUnread()]);
 			if (entries.status === 'fulfilled') {
-				this.entries = entries.value; this.exhausted = entries.value.length < displayLimit;
+				this.entries = entries.value; this.lastEntryId = entries.value.at(-1)?.id ?? ''; this.exhausted = entries.value.length < displayLimit;
 				if (entries.value.length) this.canClear = true;
 			} else this.error(entries.reason);
 			if (unread.status === 'fulfilled') this.hasUnread = unread.value;
@@ -110,17 +114,20 @@ export class LogViewerModel {
 		});
 	}
 	more(): Promise<void> {
+		// The native edge-reached callback may request again even after a
+		// short/empty page. Collapse concurrent intents while the row loads.
+		if (this.morePending || this.disposed) return Promise.resolve();
+		this.morePending = true;
 		return this.serial(async () => {
-			if (this.loading || this.exhausted) return;
 			this.loading = true; this.update();
 			try {
-				const rows = await this.client.list(this.entries.at(-1)?.id ?? '');
+				const rows = await this.client.list(this.lastEntryId);
 				const seen = new Set(this.entries.map(entry => entry.id));
 				this.entries.push(...rows.filter(entry => !seen.has(entry.id)));
 				this.exhausted = rows.length < displayLimit;
-				if (rows.length) this.canClear = true;
+				if (rows.length) { this.canClear = true; this.lastEntryId = rows.at(-1)!.id; }
 			} finally { this.loading = false; this.update(); }
-		});
+		}).finally(() => { this.morePending = false; });
 	}
 	private async onSignal(signal: BusSignal): Promise<void> {
 		const id = String(signal.args[0] ?? '');
@@ -214,7 +221,9 @@ export function unixSeconds(timestamp: bigint): bigint {
 }
 
 export function relativeTimestamp(timestamp: bigint, now: bigint): string | undefined {
-	const diff = Math.max(0, Number(unixSeconds(now) - unixSeconds(timestamp)));
+	// The upstream MAX(0, now_s - timestamp_s) is assigned to gint.
+	const seconds = unixSeconds(now) - unixSeconds(timestamp);
+	const diff = Number(BigInt.asIntN(32, seconds > 0n ? seconds : 0n));
 	if (!diff) return 'Now';
 	for (const [unit, seconds, limit] of [['second', 1, 60], ['minute', 60, 3600],
 		['hour', 3600, 86400], ['day', 86400, 604800]] as const) {

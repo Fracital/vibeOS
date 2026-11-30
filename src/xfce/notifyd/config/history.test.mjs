@@ -155,3 +155,52 @@ test('log proxy times out stalled calls without accepting late replies', async (
 	assert.deepEqual(model.entries.map(row => row.id), ['2']);
 	await model.dispose();
 });
+
+test('history paging keeps upstream last List cursor through row signals and repeated edges', async () => {
+	let signal, rows = [entry(3), entry(2)], pending;
+	const calls = [];
+	const bus = {
+		call: async (_dest, _path, _iface, member, _sig, args) => {
+			if (member === 'List') {
+				calls.push(args[0]);
+				if (!args[0]) return [rows];
+				if (pending) await pending;
+				return [[]];
+			}
+			if (member === 'Get') return [entry(4)];
+			if (member === 'HasUnread') return [true];
+			return [];
+		},
+		subscribe: (_match, cb) => { signal = cb; return () => {}; },
+	};
+	const model = new LogViewerModel(new NotifyLogClient(bus), () => {}, assert.fail);
+	await model.refresh();
+	assert.equal(model.exhausted, true);
+	signal({ member: 'RowDeleted', args: ['2'] });
+	signal({ member: 'RowAdded', args: ['4'] });
+	await new Promise(resolve => setImmediate(resolve));
+	assert.deepEqual(model.entries.map(e => e.id), ['4', '3']);
+	let release;
+	pending = new Promise(resolve => { release = resolve; });
+	const first = model.more(), duplicate = model.more();
+	await duplicate;
+	release();
+	await first;
+	await model.more();
+	assert.deepEqual(calls, ['', '2', '2']);
+	signal({ member: 'Cleared', args: [] });
+	await new Promise(resolve => setImmediate(resolve));
+	await model.more();
+	assert.deepEqual(calls, ['', '2', '2', '2']);
+	rows = [entry(1)];
+	await model.refresh();
+	await model.more();
+	assert.deepEqual(calls.slice(-2), ['', '1']);
+	await model.dispose();
+});
+
+test('relative display follows gint narrowing for very old entries', () => {
+	const elapsed = 2147483648n * 1000000n;
+	assert.equal(relativeTimestamp(0n, elapsed), '-2147483648 seconds ago');
+	assert.equal(relativeTimestamp(0n, 4294967296n * 1000000n), 'Now');
+});
