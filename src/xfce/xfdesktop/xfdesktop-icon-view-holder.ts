@@ -95,6 +95,9 @@ export class XfdesktopIconViewHolder extends GObject implements XfdesktopIconVie
 
 		// gtk_widget_destroy (holder->container)
 		if (this.container !== null) {
+			// Destroying the GtkFixed destroys its child too. Release the
+			// worker proxy and its xfconf bindings, not just the DOM holder.
+			this.iconView.destroy();
 			this.desktop.sendView?.('icon-view-holder-destroy', this.container.desktopId);
 			this.container = null;
 		}

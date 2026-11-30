@@ -8,6 +8,10 @@ import { createWorker } from '../../xfdesktop.worker.ts';
 import { buildMonitorMirrorSets, gListSort, mirrorSetMonitorsCompare } from '../../xfdesktop-application.ts';
 import { XfwMonitor } from '../../xfw-screen.ts';
 import { setAccountsserviceUserBg } from '../../xfce-desktop.ts';
+import { XfdesktopIconViewRemote } from '../../icon-view-remote.ts';
+import { fixedPitchMeasurer } from '../../xfdesktop-cell-renderer-icon-label.ts';
+import { ICON_VIEW_MESSAGE } from '../../icon-view-messages.ts';
+import { loadIconPositions } from '../../icon-position-yaml.ts';
 
 const flush = async (count = 5) => { for (let i = 0; i < count; i++) await new Promise(resolve => setTimeout(resolve, 0)); };
 
@@ -21,12 +25,21 @@ async function waitFor(predicate, what) {
 }
 
 function fakeSession(options = {}) {
-	const messages = [], calls = [], files = new Map(), directories = new Set(), listeners = new Map();
+	const messages = [], calls = [], files = new Map(), directories = new Set(['/','/home/dev','/home/dev/Templates','/tmp','/home/dev/.local/share/Trash/files']), listeners = new Map(), watches = new Map();
 	const desktop = '/home/dev/Desktop';
 	const settings = new Map([['/desktop-icons/style', 2], ...(options.settings ?? [])]);
 	const monitor = { id: 'viewport', x: 0, y: 0, width: 1000, height: 700, scale: 1, primary: true, workarea: { x: 0, y: 28, width: 1000, height: 672 } };
 	const missing = path => Object.assign(Error('ENOENT: ' + path), { code: 'ENOENT' });
 	for (const name of ['b.txt', 'a.txt', 'c.txt']) files.set(desktop + '/' + name, new Uint8Array([1]));
+	for (const [path, bytes] of options.files ?? []) files.set(path, bytes);
+	const notify = path => {
+		for (const [watched, callbacks] of watches) if (path === watched || path.startsWith(watched + '/')) for (const cb of [...callbacks]) cb();
+	};
+	const write = (path, bytes) => { files.set(path, bytes); notify(path); };
+	const exclusive = (path, bytes) => {
+		if (files.has(path) || directories.has(path)) throw Object.assign(Error('File exists'), { code: 'EEXIST' });
+		write(path, bytes);
+	};
 	let signal = 0;
 	const channel = {
 		prefetch: async () => {},
@@ -40,16 +53,31 @@ function fakeSession(options = {}) {
 	};
 	const fs = {
 		readFile: async path => { if (!files.has(path)) throw missing(path); return files.get(path); },
-		readDir: async path => [...files.keys()].filter(p => p.startsWith(path + '/') && !p.slice(path.length + 1).includes('/')).map(p => p.slice(path.length + 1)),
+		readDir: async path => {
+			const prefix = path === '/' ? '/' : path + '/';
+			return [...new Set([...files.keys(), ...directories])].filter(p => p.startsWith(prefix) && p !== path && !p.slice(prefix.length).includes('/')).map(p => p.slice(prefix.length));
+		},
 		stat: async path => {
 			if (directories.has(path)) return { directory: true, size: 0, mtime: 0, mimeType: 'inode/directory' };
 			if (!files.has(path)) throw missing(path);
-			return { directory: false, size: 1, mtime: 0, mimeType: 'text/plain' };
+			return { directory: false, size: files.get(path).length, mtime: 0, mimeType: path.endsWith('.desktop') ? 'application/x-desktop' : 'text/plain' };
 		},
 		mkdir: async path => { directories.add(path); },
-		writeFile: async (path, bytes) => files.set(path, bytes),
-		writeFileAtomic: async (path, bytes) => files.set(path, bytes),
-		watch: () => () => {},
+		mkdirExclusive: async path => {
+			if (directories.has(path) || files.has(path)) throw Object.assign(Error('File exists'), { code: 'EEXIST' });
+			directories.add(path);
+			notify(path);
+		},
+		writeFile: async (path, bytes) => write(path, bytes),
+		writeFileAtomic: async (path, bytes) => write(path, bytes),
+		createExclusive: async (path, bytes) => exclusive(path, bytes),
+		copyNoReplace: async (from, to) => exclusive(to, files.get(from).slice()),
+		watch: (path, callback) => {
+			let callbacks = watches.get(path);
+			if (!callbacks) watches.set(path, callbacks = new Set());
+			callbacks.add(callback);
+			return () => { callbacks.delete(callback); if (!callbacks.size) watches.delete(path); };
+		},
 		openUrl: async path => { calls.push(['openUrl', path]); return { url: 'blob:' + path, releaseId: path }; },
 		releaseUrl: () => {},
 	};
@@ -58,8 +86,8 @@ function fakeSession(options = {}) {
 		xfconf: { channel: () => channel },
 		fs,
 		display: { monitors: () => [monitor], activeMonitor: () => monitor.id, subscribe: () => () => {} },
-		windows: { list: () => [], getWorkspace: () => 0, listWorkspaces: () => [{ id: 0, name: 'Workspace 1' }], subscribe: () => () => {} },
-		garcon: { load: async () => ({ children: [{ kind: 'item', entry: { id: 'terminal', name: 'Terminal' } }] }), subscribe: () => () => {} },
+		windows: { list: () => options.windows ?? [], getWorkspace: () => 0, listWorkspaces: () => [{ id: 0, name: 'Workspace 1' }], subscribe: () => () => {} },
+		garcon: { load: async () => ({ children: [{ kind: 'item', entry: { id: 'terminal', name: 'Terminal' } }] }), listApplications: async () => options.applications ?? [], subscribe: () => () => {} },
 		icons: { lookup: async name => ({ url: 'icon:' + name }), subscribe: () => () => {} },
 		thumbnails: { lookup: async () => undefined, release: () => {} },
 		bus: { call: async (...args) => { calls.push(args); return [false]; }, subscribe: () => () => {} },
@@ -67,12 +95,72 @@ function fakeSession(options = {}) {
 		session: { invoke: async action => calls.push(['session', action]), capabilities: async () => ({}) },
 	};
 	const context = { id: 'xfdesktop', services, send: (type, payload) => messages.push({ type, payload: structuredClone(payload) }) };
-	return { messages, calls, settings, channel, context, monitor, desktop, directories };
+	return { messages, calls, settings, channel, context, monitor, desktop, directories, files, watches, listeners };
 }
 
 const last = (messages, type) => messages.findLast(message => message.type === type)?.payload;
-const frame = messages => last(messages, 'desktop-frames')[0];
-const slots = messages => Object.fromEntries(frame(messages).icons.map(icon => [icon.label, [icon.row, icon.col]]));
+// Connect the actual DOM-free view widget to the worker proxy. The former
+// desktop-frames.icons array no longer owns any file icon state.
+function connectIconView(session, program) {
+	let offset = 0, remote;
+	const toWorker = [];
+	const backend = {
+		measurer: fixedPitchMeasurer(), getDirection: () => 'ltr', getScaleFactor: () => 1, styleGet: () => ({}),
+		queueDrawArea() {}, queueDrawRegion() {}, grabFocus() {}, hasFocus: () => true, grabAdd() {}, grabRemove() {},
+		hasGrab: () => false, setCursor() {}, getMenuPopupDelay: () => 0, dragCheckThreshold: () => true, dragBegin() {},
+		dragSourceSet() {}, dragDestSet() {}, dragDestUnset() {}, loadIcon: (_url, size) => ({ width: size, height: size }),
+		propagateButtonPress: () => false, setToplevelFocus() {}, setLabelBgCss() {}, warning() {},
+	};
+	const pump = async () => {
+		while (offset < session.messages.length || toWorker.length) {
+			while (offset < session.messages.length) {
+				const message = session.messages[offset++];
+				if (message.type !== ICON_VIEW_MESSAGE) continue;
+				const payload = message.payload;
+				if (payload.kind === 'new') {
+					remote = new XfdesktopIconViewRemote({ id: payload.id, monitorId: payload.monitorId, backend, send: m => toWorker.push(m) }, payload.properties);
+					const { width, height } = session.monitor.workarea;
+					remote.view.sizeAllocate({ x: 0, y: 0, width, height });
+					remote.view.realize();
+					remote.flushState();
+				} else remote?.receive(payload);
+			}
+			while (toWorker.length) await program.receive({ type: ICON_VIEW_MESSAGE, payload: toWorker.shift() });
+		}
+	};
+	return {
+		pump,
+		slots: () => Object.fromEntries((remote?.snapshot().items ?? []).filter(item => item.placed).map(item => [remote.view.getModel().row(item.key).label, [item.row, item.col]])),
+		select: async label => {
+			remote.view.unselectAll();
+			if (label !== null) {
+				const key = remote.snapshot().items.find(item => remote.view.getModel().row(item.key).label === label).key;
+				remote.view.selectItem(key);
+			}
+			remote.flushState();
+			await pump();
+		},
+		activate: async () => {
+			await program.receive({ type: ICON_VIEW_MESSAGE, payload: { kind: 'signal', id: remote.id, name: 'icon-activated', args: [] } });
+		},
+		dropUri: async (row, col, uri) => {
+			const { x, y } = remote.view.slotCoordsToWidgetCoords(row, col);
+			const context = { dragId: 1, targets: ['text/uri-list'], actions: 2, suggestedAction: 2, selectedAction: 2, sourceIconViewId: null };
+			for (const [serial, signal, selection] of [
+				[1, 'drag-motion'], [2, 'drag-data-received', { target: 'text/uri-list', data: null }],
+				[3, 'drag-drop'], [4, 'drag-data-received', { target: 'text/uri-list', data: uri + '\r\n' }],
+			]) {
+				await program.receive({ type: ICON_VIEW_MESSAGE, payload: { kind: 'drag', id: remote.id, serial, signal, context, x: x+2, y: y+2, time: 42, selection, info: 1000 } });
+			}
+		},
+		move: async (label, row, col) => {
+			const key = remote.snapshot().items.find(item => remote.view.getModel().row(item.key).label === label).key;
+			await program.receive({ type: ICON_VIEW_MESSAGE, payload: { kind: 'signal', id: remote.id, name: 'icon-moved', args: [remote.id, key, row, col] } });
+		},
+		sortCount: () => session.messages.filter(m => m.type === ICON_VIEW_MESSAGE && m.payload.kind === 'call' && m.payload.call.method === 'sortIcons').length,
+		dispose: () => remote?.dispose(),
+	};
+}
 
 test('build_monitor_mirror_sets and its g_list_sort order match the C oracle', () => {
 	// Recorded by oracle/mirror-sets.c in the desktop area scratch tree: the
@@ -121,38 +209,190 @@ test('startup creates the XDG desktop directory before constructing its translat
 test('--arrange asks with the Arrange Icons dialog, sorts on ACCEPT and remembers Do not ask', async () => {
 	const session = fakeSession();
 	const program = await createWorker(session.context);
+	const link = connectIconView(session, program);
 	try {
-		await waitFor(() => last(session.messages, 'desktop-frames')?.[0]?.icons.length === 6, 'icons');
-		await program.receive({ type: 'desktop-drop', payload: { ids: [session.desktop + '/a.txt'], uris: [], monitorId: 'viewport', row: 3, col: 4, action: 'move', time: 1 } });
-		assert.deepEqual(slots(session.messages)['a.txt'], [3, 4]);
+		await program.getApplication().whenIconViewManagerReady();
+		await program.getApplication().getFileIconManagerHandle().settled();
+		await link.pump();
+		const before = link.slots();
+		for (const label of ['a.txt', 'b.txt', 'c.txt']) assert.ok(before[label], label);
+		const sorts = link.sortCount();
 
-		// The remote command line answers 0 at once; the dialog runs in the view.
 		assert.equal(await program.launch(['xfdesktop', '--arrange']), 0);
 		const request = await waitFor(() => last(session.messages, 'desktop-dialog'), 'dialog');
 		assert.equal(request.kind, 'arrange-icons');
 		assert.equal(request.icon, 'icon:dialog-question');
-		assert.deepEqual(slots(session.messages)['a.txt'], [3, 4]);
+		assert.deepEqual(link.slots(), before);
 
 		await program.receive({ type: 'desktop-dialog-response', payload: { serial: request.serial, response: -6 } });
 		await flush();
-		assert.deepEqual(slots(session.messages)['a.txt'], [3, 4]);
+		await link.pump();
+		assert.deepEqual(link.slots(), before);
+		assert.equal(link.sortCount(), sorts);
 
 		await program.launch(['xfdesktop', '--arrange']);
 		const second = await waitFor(() => { const value = last(session.messages, 'desktop-dialog'); return value.serial !== request.serial && value; }, 'second dialog');
 		await program.receive({ type: 'desktop-dialog-response', payload: { serial: second.serial, response: -3, doNotAskAgain: true } });
-		await waitFor(() => slots(session.messages)['a.txt']?.join() !== '3,4', 'sort');
-		// The special icons come first, then the files by name.
-		const order = Object.entries(slots(session.messages)).sort(([, a], [, b]) => a[1] - b[1] || a[0] - b[0]).map(([label]) => label);
+		await waitFor(() => link.sortCount() === sorts + 1, 'sort');
+		await link.pump();
+		const order = Object.entries(link.slots()).sort(([, a], [, b]) => a[1] - b[1] || a[0] - b[0]).map(([label]) => label);
 		assert.deepEqual(order.slice(-3), ['a.txt', 'b.txt', 'c.txt']);
 		assert.equal(session.settings.get('/desktop-icons/confirm-sorting'), false);
 
-		// No dialog once confirm-sorting is off; the menu item sorts the active desktop.
 		const dialogs = session.messages.filter(message => message.type === 'desktop-dialog').length;
-		await program.receive({ type: 'desktop-drop', payload: { ids: [session.desktop + '/c.txt'], uris: [], monitorId: 'viewport', row: 4, col: 5, action: 'move', time: 1 } });
-		await program.receive({ type: 'desktop-action', payload: { action: 'arrange', ids: [], monitorId: 'viewport', time: 1 } });
-		await waitFor(() => slots(session.messages)['c.txt']?.join() !== '4,5', 'menu sort');
+		await program.launch(['xfdesktop', '--menu']);
+		const menu = await waitFor(() => last(session.messages, 'desktop-menu-popup'), 'root menu');
+		const arrange = menu.items.find(item => item.label === 'Arrange Desktop Icons');
+		assert.ok(arrange?.action);
+		await program.receive({ type: 'desktop-menu-activate', payload: { serial: menu.serial, action: arrange.action, time: 1 } });
+		await waitFor(() => link.sortCount() === sorts + 2, 'menu sort');
+		await link.pump();
 		assert.equal(session.messages.filter(message => message.type === 'desktop-dialog').length, dialogs);
+	} finally { await program.dispose(); link.dispose(); }
+});
+
+test('translated file icon positions survive worker shutdown', async () => {
+	const session = fakeSession();
+	const program = await createWorker(session.context);
+	const link = connectIconView(session, program);
+	try {
+		await program.getApplication().whenIconViewManagerReady();
+		await program.getApplication().getFileIconManagerHandle().settled();
+		await link.pump();
+		await link.move('a.txt', 1, 4);
+		await link.pump();
+	} finally { await program.dispose(); link.dispose(); }
+	assert.deepEqual(session.messages.filter(m => m.type === 'desktop-error'), []);
+	const path = '/home/dev/.config/xfce4/desktop/icons.screen0.yaml';
+	assert.ok(session.files.has(path), 'position file exists');
+	const configs = loadIconPositions(new TextDecoder().decode(session.files.get(path)));
+	const position = configs.flatMap(config => [...config.iconPositions]).find(([key]) => key.endsWith('/a.txt'))?.[1];
+	assert.ok(position, 'translated file icon position was saved');
+	assert.deepEqual([position.row, position.col], [1, 4]);
+});
+
+test('translated Create Folder menu round trips the prompt response and creates exactly once', async () => {
+	const session = fakeSession();
+	const program = await createWorker(session.context);
+	try {
+		await program.getApplication().whenIconViewManagerReady();
+		await program.getApplication().getFileIconManagerHandle().settled();
+		await program.launch(['xfdesktop', '--menu']);
+		const menu = await waitFor(() => last(session.messages, 'desktop-menu-popup'), 'root menu');
+		const folder = menu.items.find(item => item.label === 'Create Folder...');
+		assert.ok(folder?.action);
+		await program.receive({ type: 'desktop-menu-activate', payload: { serial: menu.serial, action: folder.action, time: 1 } });
+		const prompt = await waitFor(() => last(session.messages, 'desktop-prompt-template'), 'create folder prompt');
+		assert.equal(prompt.title, 'Create New Folder');
+		assert.equal(prompt.prefill, 'New Folder');
+		const destination = session.desktop + '/New Folder';
+		assert.equal(session.directories.has(destination), false);
+		await program.receive({ type: 'desktop-prompt-response', payload: { token: prompt.token, value: 'New Folder' } });
+		await waitFor(() => session.directories.has(destination), 'folder creation');
+		await program.receive({ type: 'desktop-prompt-response', payload: { token: prompt.token, value: 'Duplicate' } });
+		await flush();
+		assert.equal(session.directories.has(session.desktop + '/Duplicate'), false);
 	} finally { await program.dispose(); }
+});
+
+// Former models.test.mjs worker integration scenario, now driving the
+// translated view and per-popup callback IDs, not retired frame actions.
+test('native desktop worker starts, updates files and routes translated actions', async () => {
+	const desktop = '/home/dev/Desktop';
+	const appPath = '/usr/share/applications/editor.desktop';
+	const session = fakeSession({
+		files: [
+			[desktop + '/note.txt', new Uint8Array([1])],
+			[desktop + '/launch.desktop', new TextEncoder().encode('[Desktop Entry]\nType=Application\nName=Launcher\nPath=/opt/test\nExec=editor\n')],
+			['/home/dev/Templates/letter.txt', new Uint8Array([9, 8, 7])],
+			[appPath, new TextEncoder().encode('[Desktop Entry]\nMimeType=text/plain;\n')],
+		],
+		applications: [{ id: 'editor.desktop', path: appPath, name: 'Editor', exec: 'editor %F', categories: [], keywords: [] }],
+	});
+	const { messages, calls, files } = session;
+	const program = await createWorker(session.context);
+	const link = connectIconView(session, program);
+	const settled = () => program.getApplication().getFileIconManagerHandle().settled();
+	const selectMenu = async (label, itemLabel, subLabel) => {
+		await link.select(label);
+		const before = last(messages, 'desktop-menu-popup')?.serial;
+		await program.launch(['xfdesktop', '--menu']);
+		const popup = await waitFor(() => {
+			const value = last(messages, 'desktop-menu-popup');
+			return value?.serial !== before && value;
+		}, 'menu ' + itemLabel);
+		const item = popup.items.find(item => item.label === itemLabel);
+		const action = subLabel === undefined ? item?.action : item?.children?.find(item => item.label === subLabel)?.action;
+		assert.ok(action, JSON.stringify(popup.items.map(item => item.label)));
+		await program.receive({ type: 'desktop-menu-activate', payload: { serial: popup.serial, action, time: 42 } });
+	};
+	const prompt = async (item, subitem, prefill, title, value) => {
+		const previous = last(messages, 'desktop-prompt-template')?.token;
+		await selectMenu(null, item, subitem);
+		const request = await waitFor(() => {
+			const p = last(messages, 'desktop-prompt-template');
+			return p?.token !== previous && p;
+		}, 'prompt ' + prefill);
+		assert.equal(request.prefill, prefill);
+		assert.equal(request.title, title);
+		assert.ok(request.icon);
+		await program.receive({ type: 'desktop-prompt-response', payload: { token: request.token, value } });
+		await settled();
+	};
+	const waitIcon = async label => {
+		for (let i = 0; i < 200; i++) {
+			await link.pump();
+			if (link.slots()[label]) return;
+			await new Promise(resolve => setTimeout(resolve, 5));
+		}
+		assert.fail('icon not visible: ' + label);
+	};
+	try {
+		await program.getApplication().whenIconViewManagerReady();
+		await settled();
+		await link.pump();
+		assert.ok(link.slots()['note.txt']);
+		assert.ok(link.slots().Launcher);
+		await waitFor(() => last(messages, 'desktop-backdrop'), 'backdrop');
+
+		await prompt('Create Document', 'letter', 'letter.txt', 'Create Document from template "letter.txt"', 'letter.txt');
+		assert.deepEqual(files.get(desktop + '/letter.txt'), new Uint8Array([9,8,7]));
+		await prompt('Create Document', 'letter', 'letter 1.txt', 'Create Document from template "letter 1.txt"', null);
+		await prompt('Create Folder...', undefined, 'New Folder', 'Create New Folder', 'New Folder');
+		await prompt('Create Folder...', undefined, 'New Folder 1', 'Create New Folder', null);
+		await prompt('Create Document', 'Empty File', 'New Empty File', 'Create Document from template "New Empty File"', 'created.txt');
+		await prompt('Create Document', 'Empty File', 'New Empty File', 'Create Document from template "New Empty File"', ' spaced ');
+		assert.ok(files.has(desktop + '/ spaced '));
+		await waitIcon('created.txt');
+
+		await link.select('note.txt');
+		await link.activate();
+		await waitFor(() => calls.some(call => call[3] === 'LaunchFiles'), 'LaunchFiles');
+		await link.select('Launcher');
+		await link.activate();
+		const execute = await waitFor(() => calls.findLast(call => call[3] === 'Execute'), 'Execute');
+		assert.deepEqual(execute[5], ['/opt/test', 'file:///home/dev/Desktop/launch.desktop', [], 'Broadway', '_TIME42']);
+		await selectMenu('note.txt', 'Open With Other Application...');
+		await waitFor(() => calls.findLast(call => call[3] === 'DisplayApplicationChooserDialog'), 'chooser');
+		assert.deepEqual(calls.findLast(call => call[3] === 'DisplayApplicationChooserDialog')[5], ['file:///home/dev/Desktop/note.txt',true,false,'Broadway','_TIME42']);
+		await selectMenu('note.txt', 'Set Default Application...');
+		await waitFor(() => calls.findLast(call => call[3] === 'DisplayApplicationChooserDialog')?.[5]?.[2] === true, 'default chooser');
+		assert.deepEqual(calls.findLast(call => call[3] === 'DisplayApplicationChooserDialog')[5], ['file:///home/dev/Desktop/note.txt',true,true,'Broadway','_TIME42']);
+
+		await link.dropUri(1, 4, 'file:///tmp/a%20b.txt');
+		const transfer = await waitFor(() => calls.findLast(call => call[3] === 'CopyTo'), 'CopyTo');
+		assert.ok(JSON.stringify(transfer).includes('a%20b.txt'));
+		assert.ok(!JSON.stringify(transfer).includes('%2520'));
+		await link.move('note.txt', 1, 4);
+		await link.pump();
+		assert.deepEqual(link.slots()['note.txt'], [1,4]);
+		await program.receive({ type: 'desktop-ready' });
+		assert.ok(messages.filter(m => m.type === 'desktop-backdrop').length >= 2);
+		assert.deepEqual(messages.filter(m => m.type === 'desktop-error'), []);
+	} finally { await program.dispose(); link.dispose(); }
+	assert.equal(session.watches.size, 0);
+	assert.equal(session.listeners.size, 0);
+	assert.ok(files.has('/home/dev/.config/xfce4/desktop/icons.screen0.yaml'));
 });
 
 test('command lines, menus, reload and the reload accelerator follow the application actions', async () => {
@@ -194,8 +434,12 @@ test('command lines, menus, reload and the reload accelerator follow the applica
 		popupsBefore = popups();
 		await program.launch(['xfdesktop', '--menu']);
 		const again = await nextPopup(popupsBefore, 'second root menu popup');
-		await program.receive({ type: 'desktop-menu-activate', payload: { serial: again.serial, action: 'settings', time: 1 } });
-		await waitFor(() => session.calls.some(call => call[0] === 'xfdesktop-settings'), 'settings');
+		const settingsAction = again.items.find(item => item.label === 'Desktop Settings...').action;
+		await program.receive({ type: 'desktop-menu-activate', payload: { serial: again.serial, action: settingsAction, time: 1 } });
+		await waitFor(() => session.calls.some(call => call[0] === '/usr/bin/xfdesktop-settings'), 'settings');
+		const terminalAction = again.items.find(item => item.label === 'Applications').children[0].action;
+		await program.receive({ type: 'desktop-menu-activate', payload: { serial: again.serial, action: terminalAction, time: 1 } });
+		await waitFor(() => session.calls.some(call => call[0] === 'launch' && call[1] === 'terminal'), 'application launch');
 		await program.receive({ type: 'desktop-menu-deactivated', payload: again.serial });
 		await program.receive({ type: 'desktop-menu-activate', payload: { serial: again.serial, action: 'run', time: 1 } });
 		await flush();

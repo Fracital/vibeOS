@@ -2341,7 +2341,10 @@ export class XfdesktopFileIconManager extends XfdesktopIconViewManager {
 	// xfdesktop-file-icon-manager.c xfdesktop_file_icon_manager_drag_data_received
 	private async dragDataReceivedHandler(iconView: XfdesktopFileIconViewHandle, context: XfdesktopDragContext, x: number, y: number, data: XfdesktopSelectionData, info: number, time: number, mdata: MonitorData): Promise<void> {
 		if (this.iconOnDropDest != null) {
-			if (!this.dragDataReceived) {
+			// Browser DataTransfer protects external URI bytes until drop.
+			// Re-read the final selection instead of keeping the empty motion
+			// preview. Native GTK supplies the same bytes on both requests.
+			if (!this.dragDataReceived || (this.dragDropped && info === XfdesktopFileIconManagerTarget.TextUriList)) {
 				if (info === XFDESKTOP_ICON_DRAG_INFO && this.iconOnDropDest !== this.desktopIcon) {
 					this.draggedFiles = this.getDraggedFilesForIcons(mdata, context, data);
 					this.dragDataReceived = true;

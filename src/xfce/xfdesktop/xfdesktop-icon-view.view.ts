@@ -824,6 +824,7 @@ export class XfdesktopIconViewDom implements XfdesktopIconViewBackend {
 		}, { signal });
 		element.addEventListener('dragstart', event => this.dragStart(event), { signal });
 		element.addEventListener('dragend', () => {
+			for (const [id, drag] of activeDrags) if (drag.source === this) activeDrags.delete(id);
 			view.buttonRelease({ type: 'button-release', button: 0, x: 0, y: 0, state: 0, time: 0 });
 			this.remote.flushState();
 		}, { signal });
@@ -831,7 +832,14 @@ export class XfdesktopIconViewDom implements XfdesktopIconViewBackend {
 		element.addEventListener('dragleave', event => {
 			if (element.contains(event.relatedTarget as Node | null)) return;
 			const context = this.dropContexts.get(this.currentDragId(event) ?? -1);
-			if (context) void this.remote.dragLeave(context, Math.trunc(event.timeStamp));
+			if (context) {
+				void this.remote.dragLeave(context, Math.trunc(event.timeStamp));
+				this.dropContexts.delete(context.data.dragId);
+				if (context.data.sourceIconViewId === null) {
+					activeDrags.delete(context.data.dragId);
+					this.externalDrag = undefined;
+				}
+			}
 		}, { signal });
 		element.addEventListener('drop', event => this.drop(event), { signal });
 	}
@@ -929,10 +937,13 @@ export class XfdesktopIconViewDom implements XfdesktopIconViewBackend {
 		if (!context) return;
 		event.preventDefault();
 		const point = this.point(event);
-		const changed = point.x !== this.dragPosition.x || point.y !== this.dragPosition.y;
 		this.dragPosition = point;
+		context.data.suggestedAction = suggestedAction(event, context.data.actions);
 		event.dataTransfer.dropEffect = dropEffects.find(([bit]) => context.lastStatus & bit)?.[1] ?? 'none';
-		if (!changed || this.motionPending) return;
+		// A motion can first request data and return status 0; the next
+		// dragover at the same coordinates must ask again after that data
+		// arrived. Modifier changes also do not require pointer motion.
+		if (this.motionPending) return;
 		this.motionPending = true;
 		void this.remote.dragMotion(context, point.x, point.y, Math.trunc(event.timeStamp)).finally(() => { this.motionPending = false; });
 	}
@@ -947,9 +958,11 @@ export class XfdesktopIconViewDom implements XfdesktopIconViewBackend {
 			for (const type of event.dataTransfer.types) if (type !== 'Files') drag.external[type] = event.dataTransfer.getData(type);
 		}
 		this.dragPosition = this.point(event);
+		context.data.suggestedAction = suggestedAction(event, context.data.actions);
 		const { x, y } = this.dragPosition;
 		void this.remote.dragDrop(context, x, y, Math.trunc(event.timeStamp)).finally(() => {
 			this.dropContexts.delete(context.data.dragId);
+			if (context.data.sourceIconViewId === null) activeDrags.delete(context.data.dragId);
 			this.externalDrag = undefined;
 		});
 	}

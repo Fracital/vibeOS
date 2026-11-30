@@ -160,6 +160,43 @@ test('drag-motion goes to the worker handlers first; the class handler runs when
 	link.proxy.destroy();
 });
 
+test('async drag handlers forward late status and finish to the original drag context', async () => {
+	const link = connect(new FakeChannel());
+	link.proxy.setModel(new FakeModel([row('a', 'A')]));
+	link.pump();
+	let finishMotion, finishDrop;
+	link.proxy.connect('drag-motion', (_view, context) => {
+		finishMotion = () => context.status(2, 15);
+		return true;
+	});
+	link.proxy.connect('drag-drop', (_view, context) => {
+		finishDrop = () => context.finish(true, false, 16);
+		return true;
+	});
+	const log = [];
+	const context = {
+		data: { dragId: 8, targets: ['text/uri-list'], actions: 2, suggestedAction: 2, selectedAction: 2, sourceIconViewId: null },
+		objects: new Map(), status: (...args) => log.push(['status', ...args]), finish: (...args) => log.push(['finish', ...args]), getData() {},
+	};
+	const motion = link.remote.dragMotion(context, 20, 20, 15);
+	link.pump();
+	assert.equal(await motion, true);
+	assert.deepEqual(log, []);
+	finishMotion();
+	link.pump();
+	assert.deepEqual(log, [['status', 2, 15]]);
+	const drop = link.remote.dragDrop(context, 20, 20, 16);
+	link.pump();
+	assert.equal(await drop, true);
+	finishDrop();
+	link.pump();
+	assert.deepEqual(log, [['status', 2, 15], ['finish', true, false, 16]]);
+	finishMotion();
+	link.pump();
+	assert.equal(log.length, 2, 'finished drag ignores stale callbacks');
+	link.proxy.destroy();
+});
+
 test('drag-data-get for foreign targets runs the worker handlers and returns the data', async () => {
 	const link = connect(new FakeChannel());
 	link.proxy.setModel(new FakeModel([row('a', 'A')]));

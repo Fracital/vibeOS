@@ -15,8 +15,7 @@ import { XfdesktopFileIconModelFilter, type FileIcon } from './file-icons/xfdesk
 import type { DesktopFileIcon } from './file-icons/xfdesktop-file-icon.ts';
 import { readDesktopRc } from './file-icons/xfdesktop-regular-file-icon.ts';
 import { buildGridParams, XfdesktopIconView, type ViewItem } from './icon-view.ts';
-import { newPositionConfig, PositionLevel, xfwBroadwayMonitor, type Monitor, type PositionConfig } from './icon-positions.ts';
-import { IconPositionStore, tryMigrateIconPositions } from './icon-position-store.ts';
+import { newPositionConfig, PositionLevel, XfdesktopIconPositionConfigs, xfwBroadwayMonitor, type Monitor, type PositionConfig } from './icon-positions.ts';
 import { buildTransferFileLists, ContentTypeHierarchy, createFileFromTemplate, createFolder, desktopItemEditorArguments, launchDesktopItemEditor, captureDesktopItemEditor, FileOperationError, fileIsExecutable, isDesktopFile, fileUri, localFilePath, newEmptyFileName, nextNewFileName, XfdesktopFileUtils } from './file-utils.ts';
 import { buildMenuCache, managerRootMenu, menuWidgetScale, DesktopMenu } from './menu.ts';
 import { WindowListMenu, activateWindowListItem, workspaceGroupProvider, workspaceActionTarget, workspaceRemovalPrompt } from './windowlist.ts';
@@ -88,7 +87,9 @@ export class XfdesktopWorker implements LegacyIconBackend {
 	private readonly cleanups: (() => void)[] = [];
 	private readonly retired = new Map<number, DesktopFileIcon[]>();
 	private fileModel?: XfdesktopFileIconModel;
-	private positions?: IconPositionStore;
+	// The translated file icon manager exclusively owns the on-disk store.
+	// Keep compatibility frame bookkeeping in memory until it is retired.
+	private readonly positions = new XfdesktopIconPositionConfigs(() => {});
 	private applications = new Map<string, DesktopEntry>();
 	private templates = new Map<string, string>();
 	private templatesDir = '';
@@ -164,8 +165,6 @@ export class XfdesktopWorker implements LegacyIconBackend {
 		// translated manager queries this folder during application startup.
 		// The retired legacy ensureFileModel used to create it first.
 		await this.services.fs.mkdir(this.folder, true);
-		this.positions = new IconPositionStore(this.services.fs, configHome + '/xfce4/desktop/icons.screen0.yaml', this.reportError);
-		await this.positions.load();
 		if (!this.services.display.monitors().length) throw Error('xfdesktop requires a display monitor');
 		// The desktop window-list menu (menu.c) follows the window list; the
 		// window icon view is the translated manager's own concern now.
@@ -247,27 +246,19 @@ export class XfdesktopWorker implements LegacyIconBackend {
 		for (const [id, state] of this.states) {
 			if (!ids.has(id)) {
 				for (const [controller, monitorId] of this.pendingDesktopEditors) if (monitorId === id) controller.abort();
-				this.positions?.configs.unassignMonitor(state.positionMonitor);
+				this.positions.unassignMonitor(state.positionMonitor);
 				this.states.delete(id);
 			}
 		}
-		const monitors = desktops.map(desktop => this.monitorInfo(desktop));
 		for (const desktop of desktops) {
 			const monitor = this.monitorInfo(desktop);
 			let state = this.states.get(desktop.id);
 			if (!state) {
 				const positionMonitor = monitorForPosition(this.services.display.monitors(), monitor);
 				const level = monitor.primary ? PositionLevel.Primary : PositionLevel.Secondary;
-				const match = this.positions!.configs.addMonitor(positionMonitor, level);
-				const configHome = this.services.env.XDG_CONFIG_HOME || this.home + '/.config';
-				const migrated = !match.config && !match.candidates.length
-					? await tryMigrateIconPositions(this.services.fs, this.channel,
-						[configHome, ...(this.services.env.XDG_CONFIG_DIRS || '/etc/xdg').split(':')],
-						monitor.id, monitor.workarea, monitors.map(m => m.workarea), level, this.iconSize() * 1.9 + 12)
-					: null;
-				if (this.disposed || !this.getDesktops().includes(desktop)) continue;
-				const positions = match.config ?? migrated ?? newPositionConfig(level);
-				if (!match.config) this.positions!.configs.assignMonitor(positions, positionMonitor);
+				const match = this.positions.addMonitor(positionMonitor, level);
+				const positions = match.config ?? newPositionConfig(level);
+				if (!match.config) this.positions.assignMonitor(positions, positionMonitor);
 				state = { desktop, monitor, positionMonitor, positions };
 				this.states.set(desktop.id, state);
 			}
@@ -315,7 +306,7 @@ export class XfdesktopWorker implements LegacyIconBackend {
 		const scale = menuWidgetScale(this.services.display);
 		const result = await buildMenuCache(this.services, {
 			showApps: this.desktopMenu.show, showAppIcons: this.desktopMenu.showIcons, desktopMenu: this.desktopMenu,
-			windowList: this.windowListMenu.settings(),
+			windowListMenu: this.windowListMenu,
 			canCycle, canPaste: false, templates: this.templatesDir !== this.home ? this.templatesDir : undefined,
 		});
 		if (this.disposed) return;
@@ -425,7 +416,7 @@ export class XfdesktopWorker implements LegacyIconBackend {
 		else await createFileFromTemplate(this.services.fs, path, template);
 		const state = this.states.get(intent.monitorId);
 		if (state && intent.row !== undefined && intent.col !== undefined && intent.row >= 0 && intent.col >= 0) {
-			this.positions!.configs.setIconPosition(state.positions, path, intent.row, intent.col, 0n);
+			this.positions.setIconPosition(state.positions, path, intent.row, intent.col, 0n);
 		}
 		this.fileModel?.scheduleReload();
 	}
@@ -508,7 +499,7 @@ export class XfdesktopWorker implements LegacyIconBackend {
 					const path = localFilePath(uri);
 					const current = this.states.get(monitorId);
 					if (path && current && intent.row !== undefined && intent.col !== undefined && intent.row >= 0 && intent.col >= 0) {
-						this.positions!.configs.setIconPosition(current.positions, path, intent.row, intent.col, 0n);
+						this.positions.setIconPosition(current.positions, path, intent.row, intent.col, 0n);
 						this.publishIcons();
 					}
 					this.fileModel?.scheduleReload();
@@ -621,7 +612,7 @@ export class XfdesktopWorker implements LegacyIconBackend {
 				col = slot.col;
 				view.placeItemInGridAt(item, row, col);
 			}
-			this.positions!.configs.setIconPosition(state.positions, icon.id, row, col, 0n);
+			this.positions.setIconPosition(state.positions, icon.id, row, col, 0n);
 		}
 		this.publishIcons();
 	}
@@ -637,7 +628,7 @@ export class XfdesktopWorker implements LegacyIconBackend {
 		this.retired.clear();
 		this.states.clear();
 		await this.queue;
-		await this.positions?.dispose();
+		this.positions.reset();
 	}
 }
 
@@ -739,6 +730,11 @@ export class XfdesktopProgram implements WorkerProgram {
 					break;
 				}
 				case 'desktop-menu-deactivated': app.menuDeactivated(Number(payload)); break;
+				case 'desktop-prompt-response': {
+					const { token, value } = payload as { token: number; value: string | null };
+					app.promptResponse(token, value);
+					break;
+				}
 				case 'desktop-dialog-response': app.dialogResponse(payload as DesktopDialogResponse); break;
 			}
 		} catch (error) {

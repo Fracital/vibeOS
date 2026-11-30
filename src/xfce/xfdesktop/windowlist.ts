@@ -34,7 +34,8 @@ export class WindowListMenu {
 	init(channel?: XfconfChannel): void {
 		if (!channel) return;
 		this.channel = channel;
-		this.show = channel.getCached<boolean>('/windowlist-menu/show', true) ?? true;
+		const show = channel.getCached<unknown>('/windowlist-menu/show');
+		this.show = typeof show === 'boolean' ? show : true;
 		this.signal = channel.connect('property-changed', (_, path, value) => {
 			if (!path.startsWith('/windowlist-menu/')) return;
 			if (path === '/windowlist-menu/show') this.showSettingChanged(value);
@@ -48,7 +49,10 @@ export class WindowListMenu {
 	}
 
 	settings(): ReturnType<typeof windowListSettings> {
-		return { ...windowListSettings((path, fallback) => this.channel?.getCached<boolean>(path, fallback) ?? fallback), show: this.show };
+		return { ...windowListSettings((path, fallback) => {
+			const value = this.channel?.getCached<unknown>(path);
+			return typeof value === 'boolean' ? value : fallback;
+		}), show: this.show };
 	}
 
 	// windowlist.c windowlist_populate
@@ -129,7 +133,7 @@ const settingBindings: readonly { setting: string; property: keyof typeof window
 	{ setting: '/windowlist-menu/show-all-workspaces', property: 'show-all-workspaces' },
 ];
 
-/** Pre-translation form that menu.ts calls with an already built list; WindowListMenu.populate is windowlist_populate. */
+/** Wrap an already prepared list for compatibility cache consumers. */
 export function windowlistPopulate(menu: MenuItem[] | null, windows: MenuItem[], show: boolean): MenuItem[] | null {
 	if (!show) return menu;
 	if (menu === null) return windows;

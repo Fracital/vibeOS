@@ -641,7 +641,6 @@ test('invalid position reload clears old configs and never replaces an existing 
 	await store.dispose();
 });
 
-import { createWorker } from './xfdesktop.worker.ts';
 import { IconSelection } from './icon-selection.ts';
 import { registerApplication } from './application.ts';
 import { desktopRootMenu } from './menu.ts';
@@ -668,126 +667,8 @@ test('selection preserves multiple items on drag press and applies keyboard and 
 	assert.equal(selection.selected.size, 0);
 });
 
-test('native desktop worker starts, updates files, routes actions and persists moved icons', async () => {
-	const messages = [], calls = [], files = new Map(), watches = new Map(), listeners = new Map();
-	const desktop = '/home/dev/Desktop';
-	const settings = new Map([['/desktop-icons/style', 2]]);
-	const monitor = { id: 'viewport', x: 0, y: 0, width: 1000, height: 700, scale: 1, primary: true, workarea: { x: 0, y: 28, width: 1000, height: 672 } };
-	const missing = path => Object.assign(Error('ENOENT: ' + path), { code: 'ENOENT' });
-	files.set(desktop + '/note.txt', new Uint8Array([1]));
-	files.set(desktop + '/launch.desktop', new TextEncoder().encode('[Desktop Entry]\nName=Launcher\nPath=/opt/test\n'));
-	files.set('/home/dev/Templates/letter.txt', new Uint8Array([9, 8, 7]));
-	let signal = 0;
-	const channel = {
-		prefetch: async () => {},
-		getCached: (key, fallback) => settings.get(key) ?? fallback,
-		connect: (_name, callback) => { listeners.set(++signal, callback); return signal; },
-		disconnect: id => listeners.delete(id),
-		setProperty: async (key, value) => { settings.set(key, value); for (const cb of listeners.values()) cb(channel, key, value); },
-	};
-	const fs = {
-		readFile: async path => { if (!files.has(path)) throw missing(path); return files.get(path); },
-		readDir: async path => [...files.keys()].filter(p => p.startsWith(path + '/') && !p.slice(path.length + 1).includes('/')).map(p => p.slice(path.length + 1)),
-		stat: async path => { if (!files.has(path)) throw missing(path); return { directory: false, size: files.get(path).length, mtime: 0, mimeType: path.endsWith('.desktop') ? 'application/x-desktop' : 'text/plain' }; },
-		mkdir: async () => {},
-		writeFile: async (path, bytes) => { files.set(path, bytes); watches.get(desktop)?.(); },
-		writeFileAtomic: async (path, bytes) => files.set(path, bytes),
-		copy: async (from, to) => { files.set(to, files.get(from).slice()); watches.get(desktop)?.(); },
-		createExclusive: async (path, bytes) => { if (files.has(path)) throw Object.assign(Error('File exists'), {code:'EEXIST'}); files.set(path, bytes); watches.get(desktop)?.(); },
-		copyNoReplace: async (from, to) => { if (files.has(to)) throw Object.assign(Error('File exists'), {code:'EEXIST'}); files.set(to, files.get(from).slice()); watches.get(desktop)?.(); },
-		mkdirExclusive: async path => { if (files.has(path)) throw Object.assign(Error('File exists'), {code:'EEXIST'}); files.set(path,new Uint8Array()); watches.get(desktop)?.(); },
-		watch: (path, callback) => { watches.set(path, callback); return () => watches.delete(path); },
-		openUrl: async path => ({ url: 'blob:' + path, releaseId: path }),
-		releaseUrl: () => {},
-	};
-	const services = {
-		env: { HOME: '/home/dev' },
-		xfconf: { channel: () => channel },
-		fs,
-		display: { monitors: () => [monitor], activeMonitor: () => monitor.id, subscribe: () => () => {} },
-		windows: { list: () => [], getWorkspace: () => 0, listWorkspaces: () => [{ id: 0, name: 'Workspace 1' }], subscribe: () => () => {} },
-		garcon: { load: async () => ({ children: [{ kind: 'item', entry: { id: 'terminal', name: 'Terminal' } }] }), subscribe: () => () => {} },
-		icons: { lookup: async name => ({ url: 'icon:' + name }), subscribe: () => () => {} },
-		thumbnails: { lookup: async () => undefined, release: () => {} },
-		bus: { call: async (...args) => { calls.push(args); return [false]; }, subscribe: () => () => {} },
-		launcher: { launch: async entry => calls.push(['launch', entry.id]), spawn: async argv => calls.push(argv), openUri: async () => {} },
-	};
-	const worker = await createWorker({ id: 'xfdesktop', services, send: (type, payload) => messages.push({ type, payload: structuredClone(payload) }) });
-	try {
-		const frame = () => messages.findLast(m => m.type === 'desktop-frames').payload[0];
-		const menu = messages.findLast(m => m.type === 'desktop-menus').payload;
-		for (let i = 0; i < 50 && !messages.some(m => m.type === 'desktop-backdrop'); i++) await new Promise(resolve => setTimeout(resolve, 10));
-		assert.ok(messages.some(m => m.type === 'desktop-backdrop'));
-		assert.ok(frame().icons.some(icon => icon.label === 'note.txt'));
-		assert.equal(desktopRootMenu(menu, 0, false)[0].label, 'Terminal');
-		assert.equal(desktopRootMenu(menu, 1, false)[0].action, 'run');
-		const template = menu.root.find(item => item.label === 'Create Document').children.find(item => item.label === 'letter');
-		assert.ok(template);
-		const action = (action, ids = [], extra = {}) => worker.receive({ type: 'desktop-action', payload: { action, ids, monitorId: monitor.id, time: 42, ...extra } });
-		await action(template.action);
-		assert.equal(messages.findLast(m => m.type === 'desktop-prompt-template').payload.name, 'letter.txt');
-		assert.equal(messages.findLast(m => m.type === 'desktop-prompt-template').payload.title, 'Create Document from template "letter.txt"');
-		assert.equal(messages.findLast(m => m.type === 'desktop-prompt-template').payload.icon, 'icon:text-plain');
-		await action(template.action, [], { value: 'letter.txt' });
-		assert.deepEqual(files.get(desktop + '/letter.txt'), new Uint8Array([9, 8, 7]));
-		await action(template.action);
-		assert.equal(messages.findLast(m => m.type === 'desktop-prompt-template').payload.name, 'letter 1.txt');
-		await action('open', [desktop + '/note.txt']);
-		assert.ok(calls.some(call => call[3] === 'LaunchFiles'));
-		await action('open', [desktop + '/launch.desktop']);
-		assert.deepEqual(calls.findLast(call => call[3] === 'Execute')[5], ['/opt/test', 'file:///home/dev/Desktop/launch.desktop', [], 'Broadway', '_TIME42']);
-		await action('open-with', [desktop + '/note.txt']);
-		assert.deepEqual(calls.findLast(call => call[3] === 'DisplayApplicationChooserDialog')[5], ['file:///home/dev/Desktop/note.txt',true,false,'Broadway','_TIME42']);
-		await action('default-app', [desktop + '/note.txt']);
-		assert.deepEqual(calls.findLast(call => call[3] === 'DisplayApplicationChooserDialog')[5], ['file:///home/dev/Desktop/note.txt',true,true,'Broadway','_TIME42']);
-		await worker.receive({ type:'desktop-drop', payload:{ ids:[], uris:['file:///tmp/input.txt'], targetId:desktop+'/launch.desktop', monitorId:monitor.id, row:0,col:0, action:'copy',time:42 } });
-		assert.deepEqual(calls.findLast(call => call[3] === 'Execute')[5], ['file:///home/dev/Desktop','file:///home/dev/Desktop/launch.desktop',['file:///tmp/input.txt'],'Broadway','_TIME42']);
-		await action('open', ['trash:///']);
-		assert.ok(calls.some(call => call[3] === 'DisplayTrash'));
-		await action('application:terminal');
-		assert.ok(calls.some(call => call[0] === 'launch' && call[1] === 'terminal'));
-		await action('create-folder');
-		assert.equal(messages.findLast(m => m.type === 'desktop-prompt-template').payload.name, 'New Folder');
-		assert.equal(messages.findLast(m => m.type === 'desktop-prompt-template').payload.title, 'Create New Folder');
-		files.set(desktop + '/New Folder', new Uint8Array());
-		await action('create-folder');
-		assert.equal(messages.findLast(m => m.type === 'desktop-prompt-template').payload.name, 'New Folder 1');
-		await action('create-empty');
-		assert.equal(messages.findLast(m => m.type === 'desktop-prompt-template').payload.name, 'New Empty File');
-		assert.equal(messages.findLast(m => m.type === 'desktop-prompt-template').payload.title, 'Create Document from template "New Empty File"');
-		await action('create-empty', [], { value: 'created.txt', row: 2, col: 3 });
-		await new Promise(resolve => setTimeout(resolve, 100));
-		assert.ok(files.has(desktop + '/created.txt'));
-		await action('create-empty', [], { value: ' spaced ' });
-		assert.ok(files.has(desktop + '/ spaced '));
-		assert.ok(frame().icons.some(icon => icon.label === 'created.txt'));
-		await worker.receive({ type: 'desktop-drop', payload: { ids: [desktop + '/note.txt'], uris: [], monitorId: monitor.id, row: 1, col: 4, action: 'move', time: 42 } });
-		const moved = frame().icons.find(icon => icon.label === 'note.txt');
-		assert.deepEqual([moved.row, moved.col], [1, 4]);
-		await action('arrange');
-		// xfdesktop_icon_view_manager_sort_icons asks first; OK is GTK_RESPONSE_ACCEPT.
-		// The dialog is sent after its dialog-question icon lookup settles.
-		for (let i = 0; i < 50 && !messages.some(m => m.type === 'desktop-dialog'); i++) await new Promise(resolve => setTimeout(resolve, 10));
-		const arrangeDialog = messages.findLast(m => m.type === 'desktop-dialog').payload;
-		await worker.receive({ type: 'desktop-dialog-response', payload: { serial: arrangeDialog.serial, response: -3 } });
-		await new Promise(resolve => setTimeout(resolve, 20));
-		const arranged = frame().icons.find(icon => icon.label === 'note.txt');
-		assert.notDeepEqual([arranged.row, arranged.col], [1, 4]);
-		const slotOrder = [...frame().icons].sort((a,b) => a.col-b.col || a.row-b.row);
-		assert.ok(slotOrder.findIndex(icon => icon.label === 'created.txt') < slotOrder.findIndex(icon => icon.label === 'note.txt'));
-		await worker.receive({ type: 'desktop-drop', payload: { ids: [], uris: ['file:///tmp/a%20b.txt'], monitorId: monitor.id, row: 1, col: 4, action: 'copy', time: 42 } });
-		const transfer = calls.findLast(call => call[3] === 'CopyTo');
-		assert.ok(transfer);
-		assert.ok(JSON.stringify(transfer).includes('a%20b.txt'));
-		assert.ok(!JSON.stringify(transfer).includes('%2520'));
-		await worker.receive({ type: 'desktop-ready' });
-		assert.ok(messages.filter(m => m.type === 'desktop-backdrop').length >= 2);
-		assert.deepEqual(messages.filter(m => m.type === 'desktop-error'), []);
-	} finally { await worker.dispose(); }
-	assert.equal(watches.size, 0);
-	assert.equal(listeners.size, 0);
-	assert.ok(files.has('/home/dev/.config/xfce4/desktop/icons.screen0.yaml'));
-});
+// The worker integration scenario now lives in tests/unit/xfdesktop-application.test.mjs
+// and drives the translated icon view and menu protocol.
 
 test('GApplication registration owns bus name, routes actions and unregisters cleanly', async () => {
 	const handlers = new Map(), calls = [];

@@ -30,6 +30,7 @@ export class XfdesktopIconViewRemote {
 	private lastState = '';
 	private serial = 0;
 	private readonly pending = new Map<number, (handled: boolean, ops: IconViewDragOp[]) => void>();
+	private readonly dragContexts = new Map<number, IconViewDragContext>();
 	private readonly sourceData = new Map<number, (data: Record<string, string | null>) => void>();
 	private disposed = false;
 
@@ -114,6 +115,11 @@ export class XfdesktopIconViewRemote {
 				resolve?.(message.handled, message.ops);
 				break;
 			}
+			case 'drag-op': {
+				const context = this.dragContexts.get(message.dragId);
+				if (context) this.applyOps(context, [message.op]);
+				break;
+			}
 			case 'drag-source-data': {
 				const resolve = this.sourceData.get(message.serial);
 				this.sourceData.delete(message.serial);
@@ -154,6 +160,7 @@ export class XfdesktopIconViewRemote {
 	private dragToWorker(signal: IconViewDragSignal, context: IconViewDragContext, x: number, y: number, time: number,
 		extra: Partial<Extract<IconViewToWorker, { kind: 'drag' }>> = {}): Promise<{ handled: boolean; ops: IconViewDragOp[] }> {
 		const serial = ++this.serial;
+		this.dragContexts.set(context.data.dragId, context);
 		this.flushState();
 		return new Promise(resolve => {
 			this.pending.set(serial, (handled, ops) => resolve({ handled, ops }));
@@ -164,7 +171,10 @@ export class XfdesktopIconViewRemote {
 	private applyOps(context: IconViewDragContext, ops: readonly IconViewDragOp[]): void {
 		for (const op of ops) {
 			if (op.op === 'status') context.status(op.action, op.time);
-			else if (op.op === 'finish') context.finish(op.success, op.del, op.time);
+			else if (op.op === 'finish') {
+				context.finish(op.success, op.del, op.time);
+				this.dragContexts.delete(context.data.dragId);
+			}
 			else context.getData(this.view, op.target, op.time);
 		}
 	}
@@ -192,6 +202,7 @@ export class XfdesktopIconViewRemote {
 		const reply = await this.dragToWorker('drag-leave', context, 0, 0, time);
 		this.applyOps(context, reply.ops);
 		this.view.dragLeave(context, time);
+		this.dragContexts.delete(context.data.dragId);
 		this.flushState();
 	}
 
@@ -226,6 +237,7 @@ export class XfdesktopIconViewRemote {
 		this.disposed = true;
 		remotes.delete(this.id);
 		this.pending.clear();
+		this.dragContexts.clear();
 		this.sourceData.clear();
 		this.view.dispose();
 	}

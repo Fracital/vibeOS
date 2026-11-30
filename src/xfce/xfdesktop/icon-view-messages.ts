@@ -53,6 +53,8 @@ export type IconViewToView =
 	| { kind: 'call'; id: string; call: IconViewCall }
 	/** The worker handlers' answer to a drag signal (see IconViewToWorker drag). */
 	| { kind: 'drag-reply'; id: string; serial: number; handled: boolean; ops: IconViewDragOp[] }
+	/** A GIO query or transfer finished after the synchronous signal reply. */
+	| { kind: 'drag-op'; id: string; dragId: number; op: IconViewDragOp }
 	/** drag-data-get results for the source's foreign targets. */
 	| { kind: 'drag-source-data'; id: string; serial: number; data: Record<string, string | null> };
 

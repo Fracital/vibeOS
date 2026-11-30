@@ -703,10 +703,16 @@ export async function newFileIconManager(options: FileIconManagerWiringOptions):
 		},
 		async disposeAsync() {
 			for (const cleanup of cleanups.splice(0)) cleanup();
-			await manager.disposeAsync();
-			clipboard.unref();
-			appInfos.dispose();
-			templates.dispose();
+			try {
+				await manager.disposeAsync();
+			} finally {
+				// The root-folder icon is not a row of the file model, so
+				// model disposal cannot free its directory watch or bindings.
+				icons.unwrap(desktopIcon)?.dispose();
+				clipboard.unref();
+				appInfos.dispose();
+				templates.dispose();
+			}
 		},
 	};
 }

@@ -539,6 +539,21 @@ test('drag motion asks for data first, then answers with the selected action', a
 	assert.equal(env.positions.lookup('/home/u/Desktop/x.txt').row, 0);
 });
 
+test('external URI drop uses the final data after a protected empty motion preview', async () => {
+	const env = await setup();
+	ready(env);
+	const ctx = fakeContext({ actions: Copy, suggestedAction: Copy });
+	env.view.emit('drag-motion', ctx, 5, 5, 1);
+	env.view.emit('drag-data-received', ctx, 5, 5, { target: 'text/uri-list', type: 'text/uri-list', length: -1, data: null }, 1000, 1);
+	await env.manager.settled();
+	env.view.emit('drag-drop', ctx, 5, 5, 2);
+	const bytes = new TextEncoder().encode('file:///tmp/a%20b.txt\r\n');
+	env.view.emit('drag-data-received', ctx, 5, 5, { target: 'text/uri-list', type: 'text/uri-list', length: bytes.length, data: bytes }, 1000, 2);
+	await env.manager.settled();
+	assert.deepEqual(env.calls.at(-1), ['transferFiles', Copy, ['/tmp/a b.txt'], ['/home/u/Desktop/a b.txt']]);
+	assert.deepEqual(ctx.log.at(-1), ['finish', true]);
+});
+
 test('drag motion outside the grid and internal moves to empty slots are left to the view', async () => {
 	const env = await setup();
 	ready(env);

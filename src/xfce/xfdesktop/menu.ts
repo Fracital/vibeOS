@@ -4,7 +4,7 @@
 // Root menus are prepared in the worker and displayed synchronously by the view.
 // Deferred: custom ThunarX providers, MIME app lists.
 import type { DesktopEntry, MenuNode, MenuTree, PlatformServices, Garcon, XfconfChannel } from '../../vgtk/platform/index.ts';
-import { buildWindowListMenu, windowListSettings, windowlistPopulate, workspaceGroupProvider, prepareWindowListIcons } from './windowlist.ts';
+import { buildWindowListMenu, windowListSettings, windowlistPopulate, workspaceGroupProvider, prepareWindowListIcons, type WindowListMenu } from './windowlist.ts';
 import { windowStateProvider } from './window-state.ts';
 import { menuIconProperties, type DesktopIcon, type MenuCache, type MenuIcon, type MenuItem } from './messages.ts';
 
@@ -98,7 +98,7 @@ export function menuWidgetScale(display: PlatformServices['display']): number {
 }
 
 export async function buildMenuCache(
-	services: PlatformServices, options: { showApps: boolean; showAppIcons: boolean; canCycle: boolean; canPaste: boolean; templates?: string; windowList?: ReturnType<typeof windowListSettings>; desktopMenu?: DesktopMenu },
+	services: PlatformServices, options: { showApps: boolean; showAppIcons: boolean; canCycle: boolean; canPaste: boolean; templates?: string; windowList?: ReturnType<typeof windowListSettings>; windowListMenu?: WindowListMenu; desktopMenu?: DesktopMenu },
 ): Promise<{ cache: MenuCache; applications: Map<string, DesktopEntry>; templates: Map<string, string> }> {
 	const scale = menuWidgetScale(services.display);
 	const icons: Record<string, MenuIcon> = {};
@@ -185,9 +185,16 @@ export async function buildMenuCache(
 	// root is the file icon manager's menu alone: do_menu_popup and
 	// desktopRootMenu run menu_populate on a copy, as upstream adds the
 	// Applications submenu to the manager's menu at popup time.
-	const settings = options.windowList ?? windowListSettings((_, fallback) => fallback);
-	const windows = windowlistPopulate(null, buildWindowListMenu(services.windows, settings, windowStateProvider(services), workspaceGroupProvider(services), { add: icons['workspace-add'], remove: icons['workspace-remove'] }), settings.show) ?? [];
-	await prepareWindowListIcons(windows, scale);
+	const workspaceIcons = { add: icons['workspace-add'], remove: icons['workspace-remove'] };
+	let windows: MenuItem[];
+	if (options.windowListMenu) {
+		windows = await options.windowListMenu.populate(null, scale, services, workspaceIcons) ?? [];
+	} else {
+		// Standalone callers of the compatibility menu cache.
+		const settings = options.windowList ?? windowListSettings((_, fallback) => fallback);
+		windows = windowlistPopulate(null, buildWindowListMenu(services.windows, settings, windowStateProvider(services), workspaceGroupProvider(services), workspaceIcons), settings.show) ?? [];
+		await prepareWindowListIcons(windows, scale);
+	}
 	return { cache: { root, applications: appItems, windows, icons, showApplications: options.showApps }, applications, templates };
 }
 

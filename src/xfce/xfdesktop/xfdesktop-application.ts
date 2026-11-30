@@ -866,6 +866,9 @@ export class XfdesktopApplication extends GObject implements XfdesktopFileIconMa
 			this.channel = null;
 		}
 
+		// The translated managers still need the live desktop monitor while
+		// freeing their holders and persisting icon positions.
+		this.disposeIconViewManager();
 		this.monitors.clear();
 		// Do this carefully, since desktop_destroy will remove each
 		// desktop from the list as it's destroyed
@@ -1034,6 +1037,9 @@ export class XfdesktopApplication extends GObject implements XfdesktopFileIconMa
 		if (this.quitting) return;
 		this.quitting = true;
 		this.finished = new Promise<void>(resolve => setTimeout(resolve, 0)).then(async () => {
+			// A manager constructed during quit must release its live desktops
+			// before shutdown destroys their monitor handles.
+			await this.iconViewManagerReady;
 			try {
 				if (this.startedUp) this.shutdown();
 			} finally {
@@ -1073,7 +1079,9 @@ export class XfdesktopApplication extends GObject implements XfdesktopFileIconMa
 		const menu = this.activeRootMenu?.serial === serial ? this.activeRootMenu : null;
 		if (menu === null) return;
 		this.currentEventTime = time;
-		if (menu.activate) menu.activate(action, time);
+		// menu_populate appends Garcon items with their own action IDs. They
+		// are not part of the icon manager's per-popup callback table.
+		if (menu.activate && !action.startsWith('application:')) menu.activate(action, time);
 		else this.options.iconBackend.activateMenuItem(action, menu.desktop, time);
 	}
 
@@ -1303,9 +1311,9 @@ export class XfdesktopApplication extends GObject implements XfdesktopFileIconMa
 					createIconViewHolder: (desktop, iconView) => this.createIconViewHolder(desktop, iconView),
 					eventTime: () => this.currentEventTime,
 					reportError: this.reportError,
-				}).then(handle => {
+				}).then(async handle => {
 					if (token !== this.iconViewManagerToken || this.quitting) {
-						void handle.disposeAsync().catch(this.reportError);
+						await handle.disposeAsync().catch(this.reportError);
 						return;
 					}
 					this.fileIconHandle = handle;

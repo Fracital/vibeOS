@@ -161,7 +161,7 @@ export class XfdesktopIconViewProxy extends GObject implements XfdesktopIconView
 		this.emit(name, ...args);
 	}
 
-	private dragContext(data: XfdesktopDragContextData, ops: IconViewDragOp[]): XfdesktopIconViewDragContext {
+	private dragContext(data: XfdesktopDragContextData, op: (value: IconViewDragOp) => void): XfdesktopIconViewDragContext {
 		return {
 			data,
 			listTargets: () => data.targets,
@@ -169,15 +169,19 @@ export class XfdesktopIconViewProxy extends GObject implements XfdesktopIconView
 			getSuggestedAction: () => data.suggestedAction,
 			getSelectedAction: () => data.selectedAction,
 			getSourceWidget: () => XfdesktopIconViewProxy.lookup(data.sourceIconViewId),
-			status: (action, time) => { ops.push({ op: 'status', action, time }); },
-			finish: (success, del, time) => { ops.push({ op: 'finish', success, del, time }); },
-			getData: (target, time) => { ops.push({ op: 'get-data', target, time }); },
+			status: (action, time) => { op({ op: 'status', action, time }); },
+			finish: (success, del, time) => { op({ op: 'finish', success, del, time }); },
+			getData: (target, time) => { op({ op: 'get-data', target, time }); },
 		};
 	}
 
 	private handleDrag(message: Extract<IconViewToWorker, { kind: 'drag' }>): void {
 		const ops: IconViewDragOp[] = [];
-		const context = this.dragContext(message.context, ops);
+		let replied = false;
+		const context = this.dragContext(message.context, op => {
+			if (replied) this.send({ kind: 'drag-op', id: this.id, dragId: message.context.dragId, op });
+			else ops.push(op);
+		});
 		let handled = false;
 		switch (message.signal) {
 			case 'drag-motion':
@@ -210,6 +214,7 @@ export class XfdesktopIconViewProxy extends GObject implements XfdesktopIconView
 				return;
 			}
 		}
+		replied = true;
 		this.send({ kind: 'drag-reply', id: this.id, serial: message.serial, handled, ops });
 	}
 
