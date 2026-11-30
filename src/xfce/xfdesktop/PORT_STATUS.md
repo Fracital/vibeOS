@@ -15,8 +15,8 @@ functions whose broader behavior is implemented but is not yet line-by-line.
 The inventory is deliberately conservative; neither an isolated fixture nor
 a C arithmetic oracle is evidence of full session parity.
 
-- Done: 927
-- Not done (in scope): 10
+- Done: 929
+- Not done (in scope): 8
 - Not done (excluded by build/plan): 118
 
 ## Default-off production monitor initialization regression (2026-11-27)
@@ -1062,7 +1062,7 @@ No switch may suppress the wasm program before the real gates pass.
 | 108 | `xfdesktop_file_utils_is_desktop_file` | done | file-utils.ts: isDesktopFile |
 | 122 | `xfdesktop_file_utils_file_is_executable` | done | guest MIME alias and subclass graph; 1876 GLib comparisons on frozen guest data, zero mismatches |
 | 153 | `xfdesktop_file_utils_format_time_for_display` | done | file-utils.ts: formatTimeForDisplay (C.UTF-8 guest) |
-| 204 | `xfdesktop_file_utils_query_key_file` | not done | unchanged: queryKeyFile; GLib comparison of malformed key files still missing |
+| 204 | `xfdesktop_file_utils_query_key_file` | not done | queryKeyFile: 22 host GLib 2.84.4 load/Name cases match; malformed UTF-8 keys are skipped (raw file retained), complete GLib 2.86.0 byte-key and comment semantics not proven |
 | 242 | `xfdesktop_file_utils_get_display_name` | not done (out of scope) | getDisplayName done for representable names; non-UTF-8 GFileInfo display names cannot exist in the guest string file system (coordinator-accepted exclusion) |
 | 302 | `xfdesktop_file_utils_next_new_file_name` | done | file-utils.ts: nextNewFileName |
 | 334 | `xfdesktop_file_utils_file_icon_list_to_file_list` | done | file-utils.ts: fileIconListToFileList |
@@ -1097,7 +1097,7 @@ No switch may suppress the wasm program before the real gates pass.
 | 1057 | `empty_file_create_done` | done | createFileFromTemplate without template: createExclusive error becomes templateCreationError(dest, basename(dest)) |
 | 1076 | `xfdesktop_file_utils_create_file_from_template` | not done | exclusive copy/create via real GuestFileSystem and kernel (d31b15a); worker-level translated template prompt and exclusive copy tests pass (f85ec145); browser gate pending |
 | 1106 | `folder_create_done` | done | file-utils.ts: folderCreationError and createFolder completion |
-| 1134 | `xfdesktop_file_utils_create_folder` | not done | mkdirExclusive via real GuestFileSystem/kernel; existing directory and race regression passes; translated worker Create Folder prompt tested (f85ec145); browser gate pending |
+| 1134 | `xfdesktop_file_utils_create_folder` | done | mkdirExclusive via real GuestFileSystem/kernel; existing directory and race regression passes; translated worker Create Folder prompt tested (f85ec145); Chromium 1x differential creates DiffFolder in both sessions |
 | 1139 | `show_editable_file_create_dialog` | done | file-utils.view.ts showEditableFileCreateDialog: GtkDialog Cancel/Create, default ACCEPT insensitive, 300 wide, hbox border 6, 48px image with 6 margins, prompt label xalign 0, XfceFilenameInput, select up to the last dot, g_filename_from_utf8 error dialog; live after the xfdesktop.view.ts swap |
 | 1231 | `xfdesktop_file_utils_prompt_for_template_file_name` | done | file-utils.ts promptForTemplateFileName: STANDARD_ICON from the content type (text/plain fallback), next_new_file_name prefill, title text, g_file_get_child canonical result; needs the worker host wiring |
 | 1293 | `xfdesktop_file_utils_prompt_for_new_folder_name` | done | file-utils.ts promptForNewFolderName: inode/directory icon, "New Folder" prefill, Create New Folder title; needs the worker host wiring |
@@ -1288,7 +1288,7 @@ No switch may suppress the wasm program before the real gates pass.
 | 1387 | `xfdesktop_icon_view_invalidate_pixbuf_cache` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
 | 1400 | `xfdesktop_icon_view_add_move_binding` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
 | 1432 | `xfdesktop_icon_view_clear_drag_event` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
-| 1451 | `context_menu_drag_timeout` | not done | xfdesktop-icon-view.ts: parent walk is backend.propagateButtonPress; no GdkWindow coordinate translation |
+| 1451 | `context_menu_drag_timeout` | done | xfdesktop-icon-view.ts: parent walk is backend.propagateButtonPress; DOM holder offset translated by xfdesktop.view.ts iconViewOwner; right-click release forwards the original press exactly once and cancels timeout (unit) |
 | 1484 | `context_menu_drag_timeout_destroy` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
 | 1491 | `xfdesktop_icon_view_set_cursor` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
 | 1500 | `update_item_under_pointer` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
@@ -1588,7 +1588,7 @@ No switch may suppress the wasm program before the real gates pass.
 | 249 | `xfdesktop_settings_launch` | done | xfdesktop-window-icon-manager.ts: xfdesktopSettingsLaunch; translated manager wired |
 | 254 | `menu_arrange_icons` | done | xfdesktop-window-icon-manager.ts: menuArrangeIcons; translated manager wired |
 | 261 | `menu_next_background` | done | xfdesktop-window-icon-manager.ts: menuNextBackground; translated manager wired |
-| 268 | `add_menu_item` | not done | xfdesktop-window-icon-manager.ts: addMenuItem (mnemonic label, GTK_ICON_SIZE_MENU icon from menuIcon); wired; mnemonic keyboard behavior remains unverified |
+| 268 | `add_menu_item` | not done | xfdesktop-window-icon-manager.ts: addMenuItem (mnemonic label, GTK_ICON_SIZE_MENU icon from menuIcon); wired; GTK menu view now consumes useUnderline/mnemonic and toggle properties; browser mnemonic keyboard behavior remains unverified |
 | 284 | `build_root_context_menu` | done | xfdesktop-window-icon-manager.ts: buildRootContextMenu (g_find_program_in_path cached, can_cycle_backdrop through the backdrop manager); translated manager wired |
 | 343 | `xfdesktop_window_icon_manager_get_context_menu` | done | xfdesktop-window-icon-manager.ts: getContextMenuImpl, menuItemActivated; translated manager wired |
 | 378 | `find_active_monitor_data` | done | xfdesktop-window-icon-manager.ts: findActiveMonitorData; translated manager wired |

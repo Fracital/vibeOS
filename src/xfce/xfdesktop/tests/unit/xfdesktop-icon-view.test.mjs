@@ -287,6 +287,22 @@ test('label colors: fg as Pango attributes, bg as the USER CSS provider', () => 
 	assert.equal(view.getIconSize(), 48, 'out-of-range icon-size is rejected');
 });
 
+test('right-click release forwards the original press exactly once and clears the drag timeout', async () => {
+	const forwarded = [];
+	const backend = fakeBackend({ propagateButtonPress: event => { forwarded.push(event); return true; } });
+	const { view } = makeView([row('a', 'A')], { backend });
+	const point = itemCenter(view, 'a');
+	const event = { type: 'button-press', button: 3, state: CONTROL, time: 42, ...point };
+	assert.equal(view.buttonPress(event), true);
+	assert.ok(view.dragTimerId);
+	release(view, point, { button: 3, state: CONTROL, time: 43 });
+	assert.deepEqual(forwarded, [event]);
+	assert.equal(view.dragTimerId, 0);
+	assert.equal(view.dragTimerEvent, null);
+	await new Promise(resolve => setTimeout(resolve, 250));
+	assert.equal(forwarded.length, 1);
+});
+
 test('tooltip falls back to the tooltip columns and the tooltip-size order', () => {
 	const { view } = makeView([row('a', 'A', { tooltipImage: 'thumb://a', tooltipText: 'A file' })]);
 	const at = itemCenter(view, 'a');

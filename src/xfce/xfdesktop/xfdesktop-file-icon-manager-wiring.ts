@@ -59,10 +59,9 @@ function isNotFound(error: unknown): boolean {
 // xfw_monitor_get_identifier is the SHA-1 of "browser|0|Broadway-<index>"
 // and the description names the page with the GdkMonitor geometry the
 // configs first read, which GDK starts at 0x0 (icon-positions.ts).
-export function describeBroadwayMonitor(monitors: readonly MonitorInfo[], monitor: MonitorInfo): { id: string; displayName: string } {
+export function describeBroadwayMonitor(monitors: readonly MonitorInfo[], monitor: MonitorInfo): ReturnType<typeof xfwBroadwayMonitor> {
 	const index = Math.max(0, monitors.findIndex(item => item.id === monitor.id));
-	const { id, displayName } = xfwBroadwayMonitor(index, { x: 0, y: 0, width: 0, height: 0 });
-	return { id, displayName };
+	return xfwBroadwayMonitor(index, { x: 0, y: 0, width: 0, height: 0 });
 }
 
 /** Async work the adapters start, with its errors routed to one sink. */

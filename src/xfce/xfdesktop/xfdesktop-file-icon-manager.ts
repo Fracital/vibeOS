@@ -445,14 +445,17 @@ export class XfdesktopFileIconManager extends XfdesktopIconViewManager {
 	/** The XfwMonitor for a display monitor; one stable object per monitor. */
 	xfwMonitor(info: MonitorInfo): XfdesktopXfwMonitor {
 		const description = this.props.describeMonitor(info);
+		// The persisted Broadway identity uses the initial GDK snapshot;
+		// live layout and filtering continue to use info.
+		const geometry = description.geometry ?? { x: info.x, y: info.y, width: info.width, height: info.height };
 		let monitor = this.xfwMonitors.get(info.id);
 		if (!monitor) {
-			monitor = { id: description.id, displayName: description.displayName, geometry: { x: info.x, y: info.y, width: info.width, height: info.height }, info };
+			monitor = { id: description.id, displayName: description.displayName, geometry: { ...geometry }, info };
 			this.xfwMonitors.set(info.id, monitor);
 		} else {
 			monitor.info = info;
 			monitor.displayName = description.displayName;
-			monitor.geometry = { x: info.x, y: info.y, width: info.width, height: info.height };
+			monitor.geometry = { ...geometry };
 		}
 		return monitor;
 	}

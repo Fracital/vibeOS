@@ -398,7 +398,7 @@ export interface XfdesktopFileIconManagerProperties {
 	// xfdesktop_icon_positions_try_migrate
 	tryMigrate(channel: XfconfChannel, screen: PlatformServices, monitor: XfdesktopXfwMonitor, level: PositionLevel): Promise<PositionConfig | null>;
 	/** Xfw monitor identity: connector id and xfw_monitor_get_description. */
-	describeMonitor(info: MonitorInfo): { id: string; displayName: string };
+	describeMonitor(info: MonitorInfo): Pick<Monitor, "id" | "displayName"> & Partial<Pick<Monitor, "geometry">>;
 	fileUtils: XfdesktopFileIconManagerFileUtils;
 	// xfdesktop_clipboard_manager_get_for_display
 	clipboardManagerGetForDisplay(): XfdesktopClipboardManager;

@@ -266,6 +266,7 @@ test('translated file icon positions survive worker shutdown', async () => {
 	const path = '/home/dev/.config/xfce4/desktop/icons.screen0.yaml';
 	assert.ok(session.files.has(path), 'position file exists');
 	const configs = loadIconPositions(new TextDecoder().decode(session.files.get(path)));
+	assert.deepEqual([...configs[0].monitors.values()][0].geometry, { x: 0, y: 0, width: 0, height: 0 });
 	const position = configs.flatMap(config => [...config.iconPositions]).find(([key]) => key.endsWith('/a.txt'))?.[1];
 	assert.ok(position, 'translated file icon position was saved');
 	assert.deepEqual([position.row, position.col], [1, 4]);
