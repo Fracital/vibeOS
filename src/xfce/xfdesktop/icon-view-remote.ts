@@ -7,7 +7,7 @@
 // answer first (drag-reply) and the widget's class handler runs only when
 // none handled the signal. DOM-free: the DOM view supplies the backend and
 // the drag contexts.
-import { XfdesktopIconView, type IconViewDragContext, type IconViewSelectionData, type XfdesktopIconViewBackend } from './xfdesktop-icon-view.ts';
+import { XfdesktopIconView, type IconViewDragContext, type IconViewSelectionData, type XfdesktopIconViewBackend, type IconViewTooltip } from './xfdesktop-icon-view.ts';
 import { XfdesktopIconViewListModel } from './icon-view-support.ts';
 import type { IconViewDragOp, IconViewDragSignal, IconViewMirrorState, IconViewToView, IconViewToWorker, IconViewSignalName } from './icon-view-messages.ts';
 
@@ -33,6 +33,7 @@ export class XfdesktopIconViewRemote {
 	private readonly dragContexts = new Map<number, IconViewDragContext>();
 	private readonly sourceData = new Map<number, (data: Record<string, string | null>) => void>();
 	private disposed = false;
+	private readonly tooltipQueries = new Map<number, (tooltip: IconViewTooltip | null) => void>();
 
 	constructor(options: XfdesktopIconViewRemoteOptions, properties: Record<string, unknown> = {}) {
 		this.id = options.id;
@@ -45,13 +46,7 @@ export class XfdesktopIconViewRemote {
 			return undefined;
 		});
 		for (const name of ['icon-selection-changed', 'icon-activated', 'icon-moved', 'start-grid-resize', 'end-grid-resize'] as const) forward(name);
-		// The worker's query-icon-tooltip handlers cannot answer inside
-		// show_tooltip; it is forwarded with its key and position only, and
-		// the widget uses the tooltip columns.
-		this.view.connect('query-icon-tooltip', (_view, key: string, x: number, y: number, keyboard: boolean) => {
-			this.signal('query-icon-tooltip', [key, x, y, keyboard]);
-			return undefined;
-		});
+
 	}
 
 	static lookup(id: string): XfdesktopIconViewRemote | undefined {
@@ -109,6 +104,10 @@ export class XfdesktopIconViewRemote {
 			case 'row-changed': this.model?.change(message.index, message.row); break;
 			case 'row-deleted': this.model?.delete(message.index); break;
 			case 'call': this.call(message.call); break;
+			case 'tooltip-reply': {
+				this.tooltipQueries.get(message.serial)?.(message.tooltip);
+				break;
+			}
 			case 'drag-reply': {
 				const resolve = this.pending.get(message.serial);
 				this.pending.delete(message.serial);
@@ -155,6 +154,27 @@ export class XfdesktopIconViewRemote {
 			case 'gtkDragDestUnset': view.gtkDragDestUnset(); break;
 			case 'setTooltipIconSizeXfconf': view.xfconfTooltipIconSizeChanged(call.value); break;
 		}
+	}
+
+	/** The signal's worker reply precedes the model-column fallback. */
+	async queryTooltip(x: number, y: number, keyboard: boolean): Promise<IconViewTooltip | null> {
+		const view = this.view;
+		const key = view.itemUnderPointer?.ref;
+		if (this.disposed || !key || !view.model || view.definitelyDragging || !view.showTooltips) return null;
+		const serial = ++this.serial;
+		this.flushState();
+		const tooltip = await new Promise<IconViewTooltip | null>(resolve => {
+			const finish = (value: IconViewTooltip | null) => {
+				clearTimeout(timer);
+				this.tooltipQueries.delete(serial);
+				resolve(value);
+			};
+			const timer = setTimeout(() => finish(null), 1000);
+			this.tooltipQueries.set(serial, finish);
+			this.send({ kind: 'tooltip-query', id: this.id, serial, key, x, y, keyboard });
+		});
+		if (this.disposed || view.itemUnderPointer?.ref !== key || view.definitelyDragging || !view.showTooltips) return null;
+		return tooltip ?? view.showTooltip(x, y, keyboard);
 	}
 
 	private dragToWorker(signal: IconViewDragSignal, context: IconViewDragContext, x: number, y: number, time: number,
@@ -239,6 +259,7 @@ export class XfdesktopIconViewRemote {
 		this.pending.clear();
 		this.dragContexts.clear();
 		this.sourceData.clear();
+		for (const finish of this.tooltipQueries.values()) finish(null);
 		this.view.dispose();
 	}
 }

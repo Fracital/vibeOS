@@ -6,6 +6,8 @@ import type {
 	GtkSelectionMode, GtkSortType, GtkTargetEntry, XfdesktopDragContextData, XfdesktopIconViewRow,
 } from './xfdesktop-icon-view-handle.ts';
 
+import type { IconViewTooltip } from './xfdesktop-icon-view.ts';
+
 export const ICON_VIEW_MESSAGE = 'xfdesktop-icon-view';
 
 /** Widget properties the proxy forwards (set_property names). */
@@ -56,7 +58,8 @@ export type IconViewToView =
 	/** A GIO query or transfer finished after the synchronous signal reply. */
 	| { kind: 'drag-op'; id: string; dragId: number; op: IconViewDragOp }
 	/** drag-data-get results for the source's foreign targets. */
-	| { kind: 'drag-source-data'; id: string; serial: number; data: Record<string, string | null> };
+	| { kind: 'drag-source-data'; id: string; serial: number; data: Record<string, string | null> }
+	| { kind: 'tooltip-reply'; id: string; serial: number; tooltip: IconViewTooltip | null };
 
 /** The widget state the handle's synchronous getters answer from. */
 export interface IconViewMirrorState {
@@ -80,7 +83,7 @@ export interface IconViewMirrorState {
 }
 
 export type IconViewSignalName =
-	| 'icon-selection-changed' | 'icon-activated' | 'icon-moved' | 'start-grid-resize' | 'end-grid-resize' | 'query-icon-tooltip';
+	| 'icon-selection-changed' | 'icon-activated' | 'icon-moved' | 'start-grid-resize' | 'end-grid-resize';
 
 export type IconViewDragSignal = 'drag-motion' | 'drag-drop' | 'drag-leave' | 'drag-data-received' | 'drag-data-get';
 
@@ -89,10 +92,10 @@ export type IconViewToWorker =
 	/**
 	 * A widget signal, sent after the state it was emitted in. icon-moved
 	 * carries [sourceIconViewId, sourceKey, destRow, destCol];
-	 * start-grid-resize [newRows, newCols]; query-icon-tooltip
-	 * [key, x, y, keyboardTooltip].
+	 * start-grid-resize [newRows, newCols].
 	 */
 	| { kind: 'signal'; id: string; name: IconViewSignalName; args: unknown[] }
+	| { kind: 'tooltip-query'; id: string; serial: number; key: string; x: number; y: number; keyboard: boolean }
 	/**
 	 * A GtkWidget drag signal for the worker handlers. The worker answers
 	 * drag-motion and drag-drop with drag-reply (handled = some handler

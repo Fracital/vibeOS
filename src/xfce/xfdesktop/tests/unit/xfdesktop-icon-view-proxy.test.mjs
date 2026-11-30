@@ -212,3 +212,31 @@ test('drag-data-get for foreign targets runs the worker handlers and returns the
 	assert.deepEqual(gtkSelectionDataNew('text/uri-list').getUris(), []);
 	link.proxy.destroy();
 });
+
+test('tooltip query prefers the worker result, falls back to columns, and discards stale replies', async () => {
+	const link = connect(new FakeChannel());
+	for (const [name,value] of [['pixbuf-column',0],['text-column',2],['tooltip-text-column',7]]) link.proxy.setProperty(name,value);
+	link.proxy.setModel(new FakeModel([row('a', 'A', {tooltipText:'A file'}),row('b','B')]));
+	link.pump();
+	const view = link.remote.view;
+	const extents = view.items.find(item => item.ref === 'a').iconSlotRegion.getExtents();
+	const pt = {x:extents.x+extents.width/2,y:extents.y+10};
+	view.motionNotify({...pt,state:0,time:1});
+	assert.equal(view.itemUnderPointer?.ref,'a');
+	const id = link.proxy.connect('query-icon-tooltip', (_v,key,x,y,keyboard,tip) => {
+		assert.equal(key,'a'); tip.text='Custom';return true;
+	});
+	let reply=link.remote.queryTooltip(pt.x,pt.y,false);
+	link.pump();
+	assert.equal((await reply).text,'Custom');
+	link.proxy.disconnect(id);
+	reply=link.remote.queryTooltip(pt.x,pt.y,false);
+	link.pump();
+	assert.equal((await reply).text,'A file\t');
+	reply=link.remote.queryTooltip(pt.x,pt.y,false);
+	view.leaveNotify();
+	link.pump();
+	assert.equal(await reply,null);
+	link.proxy.destroy();
+	link.pump();
+});

@@ -1050,9 +1050,8 @@ export class XfdesktopIconView extends GObject {
 	}
 
 	// xfdesktop-icon-view.c xfdesktop_icon_view_show_tooltip
-	// The query-icon-tooltip signal is re-emitted in the worker, whose
-	// answer cannot arrive inside this call; a handler that wants to own the
-	// tooltip returns an IconViewTooltip from the local emission.
+	// Local signal and column fallback. The remote resolves worker handlers
+	// before invoking this fallback, discarding replies for a departed item.
 	showTooltip(x: number, y: number, keyboardTooltip: boolean): IconViewTooltip | null {
 		if (this.model === null || this.itemUnderPointer === null || this.definitelyDragging || !this.showTooltips) return null;
 		const iter = viewItemGetIter(this.itemUnderPointer, this.model);

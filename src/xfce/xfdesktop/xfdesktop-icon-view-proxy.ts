@@ -12,7 +12,7 @@ import {
 	XfdesktopIconView, settingBindings, propertyRanges, nextPos, DESKTOP_ICONS_TOOLTIP_SIZE_PROP,
 	DEFAULT_ICON_SIZE, DEFAULT_ICON_FONT_SIZE, DEFAULT_ICON_FONT_SIZE_SET, DEFAULT_ICON_CENTER_TEXT,
 	DEFAULT_SHOW_TOOLTIPS, DEFAULT_SINGLE_CLICK, DEFAULT_SINGLE_CLICK_ULINE, DEFAULT_GRAVITY,
-	DEFAULT_TOOLTIP_ICON_SIZE, type XfdesktopIconViewBackend,
+	DEFAULT_TOOLTIP_ICON_SIZE, type XfdesktopIconViewBackend, type IconViewTooltip,
 } from './xfdesktop-icon-view.ts';
 import { fixedPitchMeasurer } from './xfdesktop-cell-renderer-icon-label.ts';
 import {
@@ -145,6 +145,12 @@ export class XfdesktopIconViewProxy extends GObject implements XfdesktopIconView
 			case 'signal':
 				this.reemit(message.name, message.args);
 				break;
+			case 'tooltip-query': {
+				const tooltip: IconViewTooltip = { icon: null, iconSize: 0, text: null, tipArea: null };
+				const result = this.emit('query-icon-tooltip', message.key, message.x, message.y, message.keyboard, tooltip);
+				this.send({ kind: 'tooltip-reply', id: this.id, serial: message.serial, tooltip: result === true ? tooltip : result && typeof result === 'object' ? result as IconViewTooltip : null });
+				break;
+			}
 			case 'drag':
 				this.handleDrag(message);
 				break;

@@ -645,6 +645,7 @@ export class XfdesktopIconViewDom implements XfdesktopIconViewBackend {
 	private dragPosition = { x: 0, y: 0 };
 	private motionPending = false;
 	private tooltipTimer: ReturnType<typeof setTimeout> | undefined;
+	private tooltipRevision = 0;
 	private labelCss: HTMLStyleElement | null = null;
 
 	constructor(readonly owner: XfdesktopIconViewDomOwner, id: string, readonly monitorId: string, properties: Record<string, unknown>) {
@@ -1026,14 +1027,16 @@ export class XfdesktopIconViewDom implements XfdesktopIconViewBackend {
 
 	private scheduleTooltip(event: MouseEvent): void {
 		clearTimeout(this.tooltipTimer);
+		const revision = ++this.tooltipRevision;
 		if (!this.remote.view.hasTooltip) return;
 		const point = this.point(event);
 		// gtk-tooltip-timeout
-		this.tooltipTimer = setTimeout(() => this.showTooltipAt(point.x, point.y), 500);
+		this.tooltipTimer = setTimeout(() => void this.showTooltipAt(point.x, point.y, revision), 500);
 	}
 
-	private showTooltipAt(x: number, y: number): void {
-		const tip = this.remote.view.showTooltip(x, y, false);
+	private async showTooltipAt(x: number, y: number, revision: number): Promise<void> {
+		const tip = await this.remote.queryTooltip(x, y, false);
+		if (revision !== this.tooltipRevision || this.abort.signal.aborted) return;
 		const node = this.decorations.tooltip;
 		if (!tip) { node.hidden = true; return; }
 		node.replaceChildren();
@@ -1059,6 +1062,7 @@ export class XfdesktopIconViewDom implements XfdesktopIconViewBackend {
 	}
 
 	private hideTooltip(): void {
+		this.tooltipRevision++;
 		clearTimeout(this.tooltipTimer);
 		this.decorations.tooltip.hidden = true;
 	}
