@@ -21,6 +21,10 @@ import {
 import { XfdesktopIconViewRemote } from './icon-view-remote.ts';
 import type { IconViewToView, IconViewToWorker } from './icon-view-messages.ts';
 import type { IconSurface } from './icon-view-support.ts';
+import { fetchIconRaster, rasterIconUrl } from './icon-raster.ts';
+import type { Pixbuf } from '../../vgtk/theme/pixbufPaint.ts';
+import type { SolidRgba } from '../../vgtk/theme/cairo/cairoImageComposite.ts';
+import { cssColor } from '../../vgtk/theme/paintText.ts';
 import {
 	GtkCellRendererState, PANGO_SCALE,
 	type GtkTextDirection, type PangoLayoutSpec, type PangoMeasurer, type PangoRectangle, type XfdesktopIconLabelRender,
@@ -627,7 +631,9 @@ export class XfdesktopIconViewDom implements XfdesktopIconViewBackend {
 	private readonly abort = new AbortController();
 	private readonly cells = new Map<string, { root: HTMLElement; icon: HTMLElement; image: HTMLImageElement; label: HTMLElement; text: HTMLElement }>();
 	private readonly decorations: { band: HTMLElement; highlight: HTMLElement; tooltip: HTMLElement };
-	private readonly icons = new Map<string, { width: number; height: number } | null>();
+	private readonly icons = new Map<string, Pixbuf | null>();
+	private readonly rasters = new Map<string, string | null>();
+	private readonly fallbackSizes = new Map<string, { width: number; height: number }>();
 	private drawQueued = false;
 	private grabbed = false;
 	private nativeDragStart = false;
@@ -735,24 +741,75 @@ export class XfdesktopIconViewDom implements XfdesktopIconViewBackend {
 	dragDestSet(actions: number): void { this.destActions = actions; }
 	dragDestUnset(): void { this.destActions = null; }
 	loadIcon(url: string, size: number, scale: number, isFile: boolean): { width: number; height: number } | null {
-		if (!isFile) return { width: size * scale, height: size * scale };
-		const key = url;
-		if (!this.icons.has(key)) {
-			this.icons.set(key, null);
-			const image = new Image();
-			image.onload = () => {
-				this.icons.set(key, { width: image.naturalWidth, height: image.naturalHeight });
+		if (!this.icons.has(url)) {
+			this.icons.set(url, null);
+			void fetchIconRaster(url).then(pix => {
+				if (this.abort.signal.aborted) return;
+				this.icons.set(url, pix);
 				this.remote.view.iconThemeChanged();
 				this.remote.flushState();
-			};
-			image.src = url;
+				this.queueDraw();
+			}, () => {
+				// Preserve natural thumbnail geometry when fetch/decoding is not
+				// available but the original image can still be displayed.
+				if (this.abort.signal.aborted) return;
+				const image = new Image();
+				image.onload = () => {
+					if (this.abort.signal.aborted) return;
+					this.fallbackSizes.set(url, { width: image.naturalWidth, height: image.naturalHeight });
+					this.remote.view.iconThemeChanged();
+					this.remote.flushState();
+				};
+				image.src = url;
+			});
 		}
-		const natural = this.icons.get(key);
-		if (!natural) return null;
-		// GTK_ICON_LOOKUP_FORCE_SIZE fits a loadable icon in size x size.
-		const ratio = (size * scale) / Math.max(natural.width, natural.height);
+		const natural = this.icons.get(url) ?? this.fallbackSizes.get(url);
+		if (!natural) return isFile ? null : { width: size * scale, height: size * scale };
+		const ratio = size * scale / Math.max(natural.width, natural.height);
 		return { width: Math.max(1, Math.round(natural.width * ratio)), height: Math.max(1, Math.round(natural.height * ratio)) };
 	}
+
+	private iconStateColor(property: string, insensitive: boolean): SolidRgba {
+		const probe = this.element.ownerDocument.createElement('div');
+		probe.className = this.element.className;
+		probe.style.cssText = 'position:absolute;width:0;height:0;visibility:hidden;pointer-events:none';
+		probe.style.color = 'var(' + property + ', inherit)';
+		if (insensitive) probe.setAttribute('aria-disabled', 'true');
+		this.element.append(probe);
+		// Use the state-specific theme foreground, not the browser's OS
+		// Highlight color. A separately supplied GTK active color wins.
+		const style = getComputedStyle(probe);
+		const explicit = style.getPropertyValue(property).trim();
+		if (!explicit) probe.style.removeProperty('color');
+		const color = cssColor(getComputedStyle(probe).color);
+		probe.remove();
+		return color ? [color.red, color.green, color.blue, color.alpha] : [0, 0, 0, 1];
+	}
+
+	private rasterForSurface(surface: IconSurface, insensitive: SolidRgba, active: SolidRgba): string | null {
+		const source = this.icons.get(surface.url);
+		if (!source) return null;
+		const key = JSON.stringify([surface, insensitive, active]);
+		if (!this.rasters.has(key)) {
+			// Bound the per-view state/size cache. The original pixbuf remains
+			// available for subsequent sizes and selected/unselected states.
+			// Evict only completed inactive entries, never an entire pending
+			// batch. Keep enough for every displayed icon and its states.
+			const capacity = Math.max(256, this.cells.size * 8);
+			if (this.rasters.size >= capacity) {
+				const old = [...this.rasters].find(([, value]) => value !== null)?.[0];
+				if (old !== undefined) this.rasters.delete(old);
+			}
+			this.rasters.set(key, null);
+			void rasterIconUrl(source, surface, insensitive, active).then(url => {
+				if (this.abort.signal.aborted || !this.rasters.has(key)) return;
+				this.rasters.set(key, url);
+				this.queueDraw();
+			}, () => {});
+		}
+		return this.rasters.get(key) ?? null;
+	}
+
 	propagateButtonPress(event: GdkEventButton): boolean { return this.owner.propagateButtonPress(this.monitorId, event); }
 	setToplevelFocus(acceptFocus: boolean): void { this.owner.setAcceptFocus?.(this.monitorId, acceptFocus); }
 	setLabelBgCss(css: string | null): void {
@@ -881,7 +938,7 @@ export class XfdesktopIconViewDom implements XfdesktopIconViewBackend {
 			// The drag-begin class handler sets the drag icon.
 			view.dragBegin(context);
 			const surface = context.iconSurface;
-			const image = surface ? [...this.cells.values()].find(cell => cell.image.src === surface.url)?.image : undefined;
+			const image = surface ? [...this.cells.values()].find(cell => cell.image.dataset.sourceUrl === surface.url)?.image : undefined;
 			if (image) transfer.setDragImage(image, Math.trunc(image.width / 2), Math.trunc(image.height / 2));
 		};
 		this.nativeDragStart = true;
@@ -1048,6 +1105,8 @@ export class XfdesktopIconViewDom implements XfdesktopIconViewBackend {
 	// The draw handler: paints xfdesktop_icon_view_draw's list.
 	private paint(): void {
 		const list = this.remote.view.draw();
+		const insensitive = this.iconStateColor('--xfdesktop-insensitive-color', true);
+		const active = this.iconStateColor('--xfdesktop-active-color', false);
 		const seen = new Set<string>();
 		const draggable = this.sourceActions !== 0;
 		list.items.forEach((drawn, index) => {
@@ -1063,17 +1122,20 @@ export class XfdesktopIconViewDom implements XfdesktopIconViewBackend {
 			cell.icon.draggable = draggable;
 			if (icon) {
 				Object.assign(cell.icon.style, { left: icon.clip.x + 'px', top: icon.clip.y + 'px', width: icon.clip.width + 'px', height: icon.clip.height + 'px', overflow: 'hidden' });
-				if (cell.image.getAttribute('src') !== icon.surface.url) cell.image.src = icon.surface.url;
+				const raster = this.rasterForSurface(icon.surface, insensitive, active);
+				cell.image.dataset.sourceUrl = icon.surface.url;
+				const url = raster ?? icon.surface.url;
+				if (cell.image.getAttribute('src') !== url) cell.image.src = url;
 				Object.assign(cell.image.style, {
 					position: 'absolute', left: (icon.rect.x - icon.clip.x) + 'px', top: (icon.rect.y - icon.clip.y) + 'px',
-					width: icon.surface.width + 'px', height: icon.surface.height + 'px', opacity: String(icon.surface.opacity),
+					width: icon.surface.width + 'px', height: icon.surface.height + 'px', opacity: String(raster ? 1 : icon.surface.opacity),
 				});
 				// update_icon_surface_for_state: multiply by the insensitive
 				// color, 40% of the active color atop, color dodge by 0.2 gray,
 				// each masked by the icon's own alpha.
 				for (const overlay of cell.icon.querySelectorAll<HTMLElement>('.xfdesktop-icon-effect')) {
 					const effect = overlay.classList.contains('insensitive') ? 'insensitive' : overlay.classList.contains('selected') ? 'selected' : 'prelit';
-					const on = icon.surface.effects[effect];
+					const on = !raster && icon.surface.effects[effect];
 					overlay.hidden = !on;
 					if (!on) continue;
 					const mask = 'url("' + icon.surface.url.replace(/"/g, '%22') + '")';
@@ -1144,6 +1206,9 @@ export class XfdesktopIconViewDom implements XfdesktopIconViewBackend {
 		this.remote.view.unrealize();
 		this.remote.dispose();
 		this.measurer.dispose();
+		this.icons.clear();
+		this.fallbackSizes.clear();
+		this.rasters.clear();
 		this.element.remove();
 	}
 }

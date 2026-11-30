@@ -5,7 +5,7 @@ import type { WindowList, WindowInfo, WorkspaceInfo, WorkspaceGroupInfo, Workspa
 import type { PlatformServices, XfconfChannel } from '../../vgtk/platform/index.ts';
 import { stackedWindows, type WindowStateProvider } from './window-state.ts';
 import { menuIconProperties, type MenuItem, type MenuIcon } from './messages.ts';
-import { decodePixbufPng } from '../../vgtk/theme/pixbufPaint.ts';
+import { decodeIconRaster } from './icon-raster.ts';
 import { scalePixbuf, saturateAndPixelate } from '../../vgtk/theme/pixops.ts';
 import { encodePixbufPng } from '../../vgtk/theme/pixbufPng.ts';
 
@@ -267,7 +267,7 @@ export function buildWindowListMenu(
 // menu scale, scales to both device dimensions, then fades minimized
 // and shaded icons with the default 50% saturation and pixelate=TRUE.
 export async function renderWindowListIcon(bytes: Uint8Array, scale: number, saturation: number): Promise<Uint8Array> {
-	const source = await decodePixbufPng(bytes, {allowProfile:true});
+	const source = await decodeIconRaster(bytes);
 	const extent = 16 * Math.max(1, Math.round(scale));
 	const scaled = scalePixbuf(source, extent, extent, 'bilinear');
 	return encodePixbufPng(saturation < 100 ? saturateAndPixelate(scaled, saturation / 100, true) : scaled);
@@ -289,7 +289,7 @@ export async function prepareWindowListIcons(items: MenuItem[], scale: number): 
 				let binary = '';
 				for (const byte of png) binary += String.fromCharCode(byte);
 				return 'data:image/png;base64,' + btoa(binary);
-			})().catch(() => url); // non-PNG/unsupported source is a named difference
+			})().catch(() => url); // unsupported source is a named difference
 			cache.set(key, prepared);
 		}
 		item.url = await prepared;
