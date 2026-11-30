@@ -48,7 +48,7 @@ export async function createConfigWorker(ctx: WorkerContext): Promise<WorkerProg
 	}
 	async function publishConfig() {
 		const values = await readConfig(channel);
-		if (!disposed) ctx.send('config', { values, sensitivity: sensitivity(values), themes, timezone: env.TZ || 'UTC', locale: env.LC_TIME || env.LC_ALL || env.LANG || 'C' });
+		if (!disposed) ctx.send('config', { values, sensitivity: sensitivity(values), themes, timezone: env.TZ || 'UTC', locale: env.LC_ALL || env.LC_TIME || env.LANG || 'C' });
 	}
 	// xfce4_notifyd_known_applications_changed: GetAppIdCounts and a full
 	// rebuild only when known_applications changes. Log signals and desktop

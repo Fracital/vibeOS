@@ -208,8 +208,13 @@ export function logTooltipMarkup(appName: string, timestamp: string | null, body
 	return '<b>' + appName + '</b>';
 }
 
+// g_date_time_to_unix rounds towards negative infinity.
+export function unixSeconds(timestamp: bigint): bigint {
+	return timestamp / 1000000n - (timestamp % 1000000n < 0n ? 1n : 0n);
+}
+
 export function relativeTimestamp(timestamp: bigint, now: bigint): string | undefined {
-	const diff = Math.max(0, Number(now / 1000000n - timestamp / 1000000n));
+	const diff = Math.max(0, Number(unixSeconds(now) - unixSeconds(timestamp)));
 	if (!diff) return 'Now';
 	for (const [unit, seconds, limit] of [['second', 1, 60], ['minute', 60, 3600],
 		['hour', 3600, 86400], ['day', 86400, 604800]] as const) {

@@ -262,6 +262,8 @@ export interface BubbleData {
 	iconUrl: string | null;
 	// image-data or icon-data: a pixbuf surface rather than a GIcon.
 	iconPixbuf: boolean;
+	// Original device-pixel dimensions, before the upstream downscale.
+	iconPixmapSize?: { width: number; height: number };
 	// false while the worker still resolves this version's icons.
 	iconResolved: boolean;
 	actions: { id: string; label: string; iconUrl: string | null }[];
@@ -293,6 +295,7 @@ export interface IconOnlyState {
 	version: number;
 	flag: boolean;
 	layout: boolean;
+	widthRequest: number;
 }
 
 // xfce_notify_window_set_icon_only acts only when the flag changes, and
@@ -302,12 +305,24 @@ export interface IconOnlyState {
 // notification only hides its text; an update sets the icons first (the
 // thawed notifications run in reverse), so toggling it on later does apply
 // the layout. Evaluate once per version, after the icon is resolved.
-export function nextIconOnlyState(previous: IconOnlyState | undefined, data: Pick<BubbleData, 'version' | 'iconOnly' | 'iconUrl' | 'iconResolved'>): IconOnlyState | undefined {
+// xfce_notify_window_set_icon_pixbuf truncates the scaled dimensions to
+// gint. gtk_icon_helper_get_size gets the cairo surface clip in logical
+// pixels (gdk_cairo_get_clip_rectangle rounds the extent outwards).
+export function iconOnlyWidthRequest(pixmap: BubbleData['iconPixmapSize'], scale: number): number {
+	if (!pixmap) return 48 * 4;
+	const { width, height } = pixmap;
+	const limit = 48 * scale;
+	const pixels = Math.max(width, height) > limit ? Math.trunc(limit * (width / Math.max(width, height))) : width;
+	return Math.ceil(pixels / scale) * 4;
+}
+
+export function nextIconOnlyState(previous: IconOnlyState | undefined, data: Pick<BubbleData, 'version' | 'iconOnly' | 'iconUrl' | 'iconResolved' | 'iconPixmapSize'>, scale = 1): IconOnlyState | undefined {
 	if (!data.iconResolved) return previous;
-	if (!previous) return { version: data.version, flag: data.iconOnly, layout: false };
+	if (!previous) return { version: data.version, flag: data.iconOnly, layout: false, widthRequest: -1 };
 	if (data.version <= previous.version) return previous;
 	if (data.iconOnly === previous.flag) return { ...previous, version: data.version };
-	return { version: data.version, flag: data.iconOnly, layout: data.iconOnly && !!data.iconUrl };
+	const layout = data.iconOnly && !!data.iconUrl;
+	return { version: data.version, flag: data.iconOnly, layout, widthRequest: layout ? iconOnlyWidthRequest(data.iconPixmapSize, scale) : -1 };
 }
 
 // A themed or file icon is a GIcon at GTK_ICON_SIZE_DIALOG, which GtkImage

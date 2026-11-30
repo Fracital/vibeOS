@@ -29,6 +29,7 @@ interface Active {
 	version: number;
 	releaseId?: string;
 	iconUrl?: string;
+	iconPixmapSize?: { width: number; height: number };
 	iconResolved: boolean;
 	actionIcons: (string | undefined)[];
 }
@@ -111,7 +112,8 @@ export async function createNotifydWorker(
 		send('bubble', {
 			id: entry.notification.id, monitorId: popup.monitor.id, version: entry.version,
 			summary: p.summary, body: p.body, iconOnly: p.iconOnly, iconUrl: entry.iconUrl ?? null,
-			iconPixbuf: !!p.iconPixmap, iconResolved: entry.iconResolved,
+			iconPixbuf: !!entry.iconPixmapSize, iconResolved: entry.iconResolved,
+			iconPixmapSize: entry.iconPixmapSize,
 			actions: p.actions.actions.map((a, index) => ({
 				id: a.id, label: a.label, iconUrl: entry.actionIcons[index] ?? null,
 			})),
@@ -195,6 +197,7 @@ export async function createNotifydWorker(
 		releaseIcon(entry);
 		entry.releaseId = releaseId;
 		entry.iconUrl = url;
+		entry.iconPixmapSize = url && properties.iconPixmap ? { width: properties.iconPixmap.width, height: properties.iconPixmap.height } : undefined;
 		entry.iconResolved = true;
 		entry.actionIcons = actionIcons;
 		for (const popup of entry.popups.values()) sendPopup(entry, popup);

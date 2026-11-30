@@ -139,3 +139,12 @@ test('help asks first, stores auto-online and opens the versioned help.php URI w
 	assert.deepEqual(g.messages.at(-1), ['help-error', 'xfce-open: not found']);
 	await other.dispose();
 });
+
+test('LC_ALL overrides LC_TIME in the settings snapshot', async () => {
+	const f = fixture();
+	Object.assign(f.ctx.services.env, { LC_ALL: 'C.UTF-8', LC_TIME: 'fr_FR.UTF-8' });
+	const worker = await createConfigWorker(f.ctx);
+	await worker.receive({ type: 'ready' });
+	assert.equal(f.messages.find(([type]) => type === 'config')[1].locale, 'C.UTF-8');
+	await worker.dispose();
+});

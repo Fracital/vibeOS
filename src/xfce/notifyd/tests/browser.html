@@ -45,7 +45,7 @@ try {
 	const png = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 	const base = {
 		id: 1, monitorId: 'primary', version: 1, summary: 'Summary', body: '<b>Body</b> <img alt="picture"/> <a href="https://example.test/">Link</a>',
-		iconOnly: false, iconUrl: png, actions: [{ id: 'open', label: 'Open', iconUrl: null }],
+		iconOnly: false, iconUrl: png, iconResolved: true, iconPixbuf: false, actions: [{ id: 'open', label: 'Open', iconUrl: null }],
 		gaugeValue: 0, gaugeValueSet: false, urgency: 1, showTextWithGauge: false,
 		minWidth: 150, opacity: 0.9, slide: 0, location: 2,
 	};
@@ -98,10 +98,20 @@ try {
 	assert(summary.hidden && body.hidden, 'gauge hides text by default');
 	assert(bubble.querySelector('[role=progressbar]').getAttribute('aria-valuenow') === '42', 'gauge fraction');
 	assert(bubble.querySelector('button').parentElement.hidden, 'gauge hides actions');
-	send('bubble', { ...base, version: 3, iconOnly: true });
+	const canvas = document.createElement('canvas');
+	canvas.width = 13; canvas.height = 7;
+	canvas.getContext('2d').fillRect(0, 0, 13, 7);
+	const small = { iconPixbuf: true, iconPixmapSize: { width: 13, height: 7 }, iconUrl: canvas.toDataURL('image/png') };
+	send('bubble', { ...base, ...small, version: 3, iconOnly: true });
 	await frame();
-	assert(summary.hidden && body.hidden && !bubble.querySelector('img').parentElement.hidden, 'icon-only visibility');
-	send('bubble', { ...base, version: 4, iconUrl: null, summary: 'Replaced' });
+	const iconBox = bubble.querySelector('img').parentElement;
+	assert(summary.hidden && body.hidden && !iconBox.hidden, 'icon-only visibility');
+	assert(iconBox.style.minWidth === (4 * Math.ceil(13 / devicePixelRatio)) + 'px', 'small pixbuf icon-only width at current scale');
+	send('bubble', { ...base, version: 4, iconOnly: true });
+	await frame();
+	assert(iconBox.style.minWidth === (4 * Math.ceil(13 / devicePixelRatio)) + 'px', 'icon-only width retained across replacement');
+	send('bubble', { ...base, version: 5, iconUrl: null, summary: 'Replaced' });
+	assert(iconBox.style.minWidth === '', 'width request cleared when icon-only disabled');
 	await frame();
 	assert(layer.querySelectorAll('.xfce-notifyd-bubble').length === 1 && summary.textContent === 'Replaced', 'replacement retains popup');
 	assert(!bubble.querySelector('img').hasAttribute('src'), 'icon cleared on replacement');
@@ -116,9 +126,9 @@ try {
 	assert(mounts.size === 0 && layer.childElementCount === 0, 'popup unmounted on removal');
 	view.dispose();
 	assert(root.querySelectorAll('style').length === 0, 'component stylesheet disposed');
-	await fetch('/result', { method: 'POST', body: JSON.stringify({ checks }) });
+	await fetch('/result', { method: 'POST', body: JSON.stringify({ checks, dpr: devicePixelRatio }) });
 } catch (error) {
-	await fetch('/result', { method: 'POST', body: JSON.stringify({ checks, error: error.stack ?? String(error) }) });
+	await fetch('/result', { method: 'POST', body: JSON.stringify({ checks, dpr: devicePixelRatio, error: error.stack ?? String(error) }) });
 }
 </script>
 </body>

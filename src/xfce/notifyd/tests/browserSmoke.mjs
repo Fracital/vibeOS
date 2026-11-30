@@ -1,10 +1,9 @@
 import { createServer } from 'node:http';
-import { readFile, mkdtemp, rm, mkdir } from 'node:fs/promises';
-import { spawn } from 'node:child_process';
+import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { homedir } from 'node:os';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { chromium, firefox, freePort } from './browsers.mjs';
 
 const require = createRequire(import.meta.url);
 const { ThemeEngine } = require(resolve('.parity/notifyd-registry/vgtk/theme/engine.js'));
@@ -69,38 +68,34 @@ const server = createServer(async (request, response) => {
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const url = 'http://127.0.0.1:' + server.address().port;
-const browsers = [
-	['Chromium', process.env.CHROMIUM ?? join(homedir(), '.cache/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell'), profile => ['--headless', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--no-proxy-server', '--no-first-run', '--user-data-dir=' + profile]],
-	['Firefox', process.env.FIREFOX ?? 'firefox', profile => ['--headless', '--no-remote', '--profile', profile]],
-];
+// Reuse the port's CDP/BiDi drivers; Firefox is headed under private Xvfb.
+// No browser launches on the user's DISPLAY and all runs release profiles.
+const results = [];
+const engine = process.argv.find(arg => arg.startsWith('--engine='))?.slice(9);
 try {
-	for (const [name, command, args] of browsers) {
-		const profile = await mkdtemp(join(privateDir, name + '-'));
-		let timer;
-		let child;
+	for (const [name, launch] of [['Chromium', chromium], ['Firefox', firefox]]) {
+		if (engine && name.toLowerCase() !== engine) continue;
+		const browser = await launch(await freePort(), 1, privateDir);
 		try {
-			const result = new Promise((resolve, reject) => {
-				resolveResult = resolve;
-				timer = setTimeout(() => reject(Error(name + ' smoke timed out')), 60000);
-			});
-			child = spawn(command, [...args(profile), url], { stdio: process.env.NOTIFYD_DEBUG ? 'inherit' : 'ignore' });
-			child.once('error', error => resolveResult?.({ error: error.message }));
-			child.once('exit', code => resolveResult?.({ error: name + ' exited before result: ' + code }));
-			const value = await result;
-			assert.ok(!value.error, name + ': ' + value.error + '; passed: ' + JSON.stringify(value.checks));
-			console.log(name + ': ' + value.checks.length + ' checks passed');
-		} finally {
-			clearTimeout(timer);
-			resolveResult = undefined;
-			if (child && child.exitCode === null && child.signalCode === null) {
-				const exited = new Promise(resolve => child.once('exit', resolve));
-				child.kill('SIGTERM');
-				await Promise.race([exited, new Promise(resolve => setTimeout(resolve, 2000))]);
-				if (child.exitCode === null && child.signalCode === null) { child.kill('SIGKILL'); await exited; }
+			for (const dpr of [1, 2]) {
+				await browser.page.scale(dpr);
+				let timer;
+				try {
+					const result = new Promise((resolve, reject) => {
+						resolveResult = resolve;
+						timer = setTimeout(() => reject(Error(name + ' smoke timed out')), 60000);
+					});
+					await browser.page.goto(url);
+					const value = await result;
+					results.push({ name, dpr, ...value });
+					assert.equal(value.dpr, dpr);
+					assert.ok(!value.error, name + ': ' + value.error + '; passed: ' + JSON.stringify(value.checks));
+					console.log(name + ' ' + dpr + 'x: ' + value.checks.length + ' checks passed');
+				} finally { clearTimeout(timer); resolveResult = undefined; }
 			}
-			await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-		}
+		} finally { await browser.close(); }
 	}
 } finally {
 	server.close();
+	await writeFile(join(privateDir, 'popup-results.json'), JSON.stringify(results, null, 2));
 }

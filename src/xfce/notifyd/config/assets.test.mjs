@@ -32,8 +32,8 @@ test('history cache uses upstream icon path, resolves guest files and releases l
 
 test('C locale timestamp matches GLib format and guest timezone, microseconds and relative boundary', () => {
 	const stamp = BigInt(Date.UTC(2026, 0, 2, 3, 4, 5)) * 1000n + 123456n;
-	assert.equal(formatTimestamp(stamp, 'locale-default', '', 'UTC', 'C'), 'Fri Jan  2 03:04:05 2026');
-	assert.equal(formatTimestamp(stamp, 'iso8601', '', 'America/New_York', 'C'), '2026-01-01T22:04:05.123456-05:00');
+	assert.equal(formatTimestamp(stamp, 'locale-default', '', 'UTC', 'C'), 'Fri Jan \u20072 03:04:05 2026');
+	assert.equal(formatTimestamp(stamp, 'iso8601', '', 'America/New_York', 'C'), '2026-01-01T22:04:05.123456-05');
 	assert.equal(formatTimestamp(stamp, 'custom', '%a %H:%M:%S %f %:z', 'UTC'), 'Fri 03:04:05 123456 +00:00');
 	assert.equal(formatTimestamp(stamp, 'relative-times', '', 'UTC', 'C', stamp + 60_000_000n), '1 minute ago');
 });
@@ -48,4 +48,27 @@ test('known application icons follow the C lookup order with GThemedIcon default
 	assert.equal(await assets.application('org.Mozilla.firefox', '/missing.png'), 'icon:org-mozilla');
 	assert.deepEqual(lookups.slice(0, 3), ['org.Mozilla.firefox', 'org.Mozilla.firefox-symbolic', 'org-Mozilla-firefox']);
 	assert.equal(lookups.at(-1), 'org-mozilla');
+});
+
+// Expected strings from GLib gdatetime.c and the host GLib oracle; the
+// pinned source has the same format_z, format_number and directive rules.
+test('GLib custom directives, ISO week boundaries, invalid directives and second offsets', () => {
+	const stamp = BigInt(Date.UTC(2026, 0, 2, 3, 4, 5)) * 1000n + 123456n;
+	assert.equal(formatTimestamp(stamp, 'custom', '%G-W%V-%u %g %h %r %k %l', 'UTC'), '2026-W01-5 26 Jan 03:04:05 AM \u20073 \u20073');
+	assert.equal(formatTimestamp(stamp, 'custom', '%-d %_d %0e %^b %#p %Ec %Od', 'UTC'), '2  2 02 JAN am Fri Jan \u20072 03:04:05 2026 02');
+	assert.equal(formatTimestamp(stamp, 'custom', '%z %:z %::z %:::z', '+05:30:45'), '+0530 +05:30 +05:30:45 +05:30:45');
+	assert.equal(formatTimestamp(stamp, 'iso8601', '', '+05:30:45'), '2026-01-02T08:34:50.123456+05:30:45');
+	assert.equal(formatTimestamp(-1n, 'custom', '%F %T.%f %s %G-W%V-%u', 'UTC'), '1969-12-31 23:59:59.999999 -1 1970-W01-3');
+	assert.equal(formatTimestamp(-62135596800000000n, 'iso8601', '', 'UTC'), '0001-01-01T00:00:00Z');
+	assert.equal(formatTimestamp(stamp, 'custom', 'invalid %D', 'UTC'), null);
+	assert.equal(formatTimestamp(stamp, 'custom', 'abc%', 'UTC'), 'abc');
+	assert.equal(formatTimestamp(-1n, 'relative-times', '', 'UTC', 'C', 0n), '1 second ago');
+});
+
+test('Emscripten musl keeps C time formatting under non-C locale names', () => {
+	const stamp = 1767323045123456n;
+	for (const locale of ['C', 'C.UTF-8', 'de_DE.UTF-8', 'fr_FR.UTF-8']) {
+		assert.equal(formatTimestamp(stamp, 'custom', '%c|%r|%Ob|%Ec|%Z', '-05', locale), 'Thu Jan \u20071 22:04:05 2026|10:04:05 PM|Jan|Thu Jan \u20071 22:04:05 2026|-05');
+		assert.equal(formatTimestamp(stamp, 'custom', '%Z', '+00:00', locale), '+00:00');
+	}
 });

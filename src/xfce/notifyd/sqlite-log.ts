@@ -6,7 +6,7 @@
 // after each change. The bus owner is the sole writer. Never overwrite a
 // live journal/WAL.
 
-import type { FileSystem } from '../../vgtk/platform/types.ts';
+import type { FileInfo, FileSystem } from '../../vgtk/platform/types.ts';
 import { legacyKeyfileEntries, type LogConnection, type LogStorage, type LogOperation } from './xfce-notify-log.ts';
 import type { StoredLogEntry } from './xfce-notify-log-types.ts';
 import { guestLocalTimeZone, timeZoneLoadable, timestampInRange, userCacheDir } from './xfce-notify-log-util.ts';
@@ -71,6 +71,8 @@ const sql = {
 const utf8 = new TextEncoder();
 const decoder = new TextDecoder();
 const maxFileSize = 128 * 1024 * 1024;
+const isReadOnly = (info: FileInfo | undefined) => info?.readonly === true || (info?.mode !== undefined && (info.mode & 0o222) === 0);
+const readOnlyError = () => Object.assign(Error('attempt to write a readonly database'), { code: 'SQLITE_READONLY' });
 
 export function encodeActions(actions: NotificationAction[]): Uint8Array | null {
 	if (!actions.length) return null;
@@ -142,7 +144,7 @@ class Database {
 	}
 	private check(code: number): void {
 		if (code === 0) return;
-		const name = code === 5 ? 'SQLITE_BUSY' : code === 6 ? 'SQLITE_LOCKED' : 'SQLITE_ERROR';
+		const name = code === 5 ? 'SQLITE_BUSY' : code === 6 ? 'SQLITE_LOCKED' : code === 8 ? 'SQLITE_READONLY' : 'SQLITE_ERROR';
 		throw Object.assign(Error(this.db ? this.mod.UTF8ToString(this.mod._sqlite3_errmsg(this.db)) : 'SQLite error ' + code), { code: name });
 	}
 	run(sql: string, params: SqlValue[] = [], count = 0): SqlValue[][] {
@@ -289,16 +291,24 @@ export class SqliteLogStorage implements LogStorage {
 		}
 		return names;
 	}
-	private async load(): Promise<{ db: Database; existed: boolean }> {
+	private async readOnly(existed: boolean): Promise<boolean> {
+		// The guest adapter exposes mode bits, not an SQLite VFS access check.
+		// An atomic replacement must not bypass an explicitly read-only file.
+		const dir = await this.fs.stat(this.directory).catch(() => undefined);
+		return isReadOnly(dir) || (existed && isReadOnly(await this.fs.stat(this.directory + '/log.sqlite')));
+	}
+	private async load(): Promise<{ db: Database; existed: boolean; readOnly: boolean }> {
 		await this.fs.mkdir(this.directory, true);
 		const names = await this.journalCheck();
 		const existed = names.includes('log.sqlite');
 		const bytes = existed ? await this.fs.readFile(this.directory + '/log.sqlite') : undefined;
-		return { db: new Database(this.mod, bytes), existed };
+		const readOnly = await this.readOnly(existed);
+		return { db: new Database(this.mod, bytes), existed, readOnly };
 	}
 	private async writeFile(bytes: Uint8Array): Promise<void> {
 		// another writer left a hot journal: do not clobber its transaction.
-		await this.journalCheck();
+		const names = await this.journalCheck();
+		if (await this.readOnly(names.includes('log.sqlite'))) throw readOnlyError();
 		await this.fs.writeFileAtomic(this.directory + '/log.sqlite', bytes);
 		await this.fs.sync?.(this.directory + '/log.sqlite');
 	}
@@ -339,10 +349,17 @@ export class SqliteLogStorage implements LogStorage {
 	// migrate_old_keyfile.
 	private async initialize(): Promise<LogConnection> {
 		this.localTimeZone = await guestLocalTimeZone(this.fs, this.env);
-		let { db, existed } = await this.load();
+		let { db, existed, readOnly } = await this.load();
 		try {
-			if (!existed || db.createdSchema) await this.writeFile(db.serialize());
-			db = await this.migrateOldKeyfile(db);
+			if (readOnly) {
+				if (!existed || db.createdSchema) throw readOnlyError();
+				// SQL writes fail synchronously before the log emits a signal;
+				// queries and the no-op truncate branch remain available.
+				db.run('PRAGMA query_only = ON');
+			} else {
+				if (!existed || db.createdSchema) await this.writeFile(db.serialize());
+				db = await this.migrateOldKeyfile(db);
+			}
 		} catch (error) {
 			db.close();
 			throw error;

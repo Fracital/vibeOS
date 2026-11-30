@@ -125,3 +125,29 @@ symbolic icon support, theme priority/order, typed xfconf values, icon
 natural-width handling, log persistence edge cases and locale formatting.
 Full post-rebase release gates remain outstanding. No release build,
 master landing, or deployment was performed.
+
+## 2026-11-30 notifyd-owned follow-up
+
+- Icon-only update latches four times the scaled natural pixbuf width, not
+  192 px unconditionally. Metadata stays paired with the resolved icon URL
+  while replacement is pending. Popup fixture now runs both DPRs per engine
+  through the slotted Chromium/headed-Firefox driver: 35/35 in each cell.
+- History timestamp formatter follows GLib directives, padding, ISO weeks,
+  signed epoch seconds and second-resolution fixed offsets. Actual pinned
+  WASM GLib probe (tests/date-oracle.c) gives 16/16 byte-exact rows (custom and
+  ISO formats) across C, C.UTF-8, de_DE and fr_FR with UTC and fixed offsets.
+  Emscripten musl falls back to C LC_TIME, not browser-localized dates.
+  Named-zone abbreviation %Z still relies on browser Intl.
+- Unread symbolic icon metadata survives blob URLs; shared palette painter
+  produces the error_color pixel. Config fixture: 45/45 in every cell.
+- Existing read-only SQLite file/directory is opened query-only; writes fail
+  before signals, reads and persisted bytes stay unchanged. Persistence checks
+  explicit read-only mode before atomic replacement. Dynamic permission/quota
+  failures after open still need a synchronous guest SQLite VFS to match signal
+  and transaction ordering fully.
+
+Strict TypeScript and rebuilt registry fixture pass; combined Node suite
+102/102. Evidence: .parity/notifyd-browser/{popup-results,config-results}.json,
+.parity/notifyd-date-oracle/wasm.tsv, .parity/notifyd-resume-2026-11-30-unit.log.
+The browser checks are functional fixtures, not full-session RGBA parity.
+No shared toolkit edits, full release build, native-current update or master land.

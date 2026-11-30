@@ -3,7 +3,7 @@
 // reader and writer of the guest file.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readdir, readFile, writeFile, rename, stat, rm, unlink, access } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, writeFile, rename, stat, rm, unlink, access, chmod } from 'node:fs/promises';
 import { resolve, join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { SqliteLogStorage } from '../sqlite-log.ts';
@@ -237,4 +237,32 @@ test('a corrupt or foreign database is refused without being replaced', async (t
 	await assert.rejects(g.storage().readEntries(), /Invalid or oversized/);
 	await assert.rejects(g.storage().apply({ type: 'write', entry: entry('x', 1n) }));
 	assert.deepEqual(await readFile(g.path(file)), before);
+});
+
+
+test('read-only existing history rejects writes before signals without replacing the file', async (t) => {
+	for (const target of [file, directory]) {
+		const g = await guest(t);
+		const initial = g.storage();
+		await initial.apply({ type: 'write', entry: entry('a', 1n) });
+		await initial.close();
+		const before = await readFile(g.path(file));
+		await chmod(g.path(target), target === file ? 0o444 : 0o555);
+		try {
+			const s = g.storage(), signals = [], errors = [];
+			const log = new XfceNotifyLog(s, (signal) => signals.push(signal), (error) => errors.push(error));
+			assert.deepEqual((await log.read(null, 10)).map(e => e.id), ['a']);
+			log.insert({ appId: 'app', summary: 'b', body: '', iconId: null, expireTimeout: 0, actions: { idsAreIconNames: false, actions: [] } });
+			log.markRead('a');
+			log.clear();
+			log.truncate(1000);
+			await log.flush();
+			assert.deepEqual(signals, []);
+			assert.deepEqual(errors.map(e => e.code), Array(3).fill('SQLITE_READONLY'));
+			assert.equal((await log.get('a')).isRead, false);
+			assert.deepEqual((await log.read(null, 10)).map(e => e.id), ['a']);
+			await s.close();
+			assert.deepEqual(await readFile(g.path(file)), before);
+		} finally { await chmod(g.path(target), target === file ? 0o644 : 0o755); }
+	}
 });

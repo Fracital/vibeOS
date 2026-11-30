@@ -747,19 +747,19 @@ test('a window moved off a removed monitor keeps its running timer', async () =>
 	f.daemon.dispose();
 });
 
-import { nextIconOnlyState, iconImageProperties, actionTooltip, gaugeWidthRequest } from './xfce-notify-window.ts';
+import { nextIconOnlyState, iconOnlyWidthRequest, iconImageProperties, actionTooltip, gaugeWidthRequest } from './xfce-notify-window.ts';
 test('icon-only layout applies only when toggled on an update with a visible icon', () => {
 	const data = (version, iconOnly, iconUrl = 'blob:icon', iconResolved = true) => ({ version, iconOnly, iconUrl, iconResolved });
 	let state = nextIconOnlyState(undefined, data(1, true, null, false));
 	assert.equal(state, undefined);
 	state = nextIconOnlyState(state, data(1, true));
-	assert.deepEqual(state, { version: 1, flag: true, layout: false });
+	assert.deepEqual(state, { version: 1, flag: true, layout: false, widthRequest: -1 });
 	state = nextIconOnlyState(state, data(2, false));
-	assert.deepEqual(state, { version: 2, flag: false, layout: false });
+	assert.deepEqual(state, { version: 2, flag: false, layout: false, widthRequest: -1 });
 	assert.equal(nextIconOnlyState(state, data(3, true, null, false)), state);
 	state = nextIconOnlyState(state, data(3, true));
-	assert.deepEqual(state, { version: 3, flag: true, layout: true });
-	assert.deepEqual(nextIconOnlyState({ version: 1, flag: false, layout: false }, data(2, true, null)), { version: 2, flag: true, layout: false });
+	assert.deepEqual(state, { version: 3, flag: true, layout: true, widthRequest: 192 });
+	assert.deepEqual(nextIconOnlyState({ version: 1, flag: false, layout: false, widthRequest: -1 }, data(2, true, null)), { version: 2, flag: true, layout: false, widthRequest: -1 });
 	const base = { summary: 'S', body: 'B', iconOnly: true, iconUrl: 'blob:icon', actions: [], gaugeValueSet: true, showTextWithGauge: false };
 	assert.deepEqual(childVisibility(base, false), { summary: false, body: false, icon: true, content: true, gauge: true, actions: false });
 });
@@ -807,7 +807,7 @@ async function workerFixture(monitors, initial = [], icons = {}) {
 	const { handlers } = bus.objects.get('/org/freedesktop/Notifications:org.freedesktop.Notifications');
 	return {
 		worker, messages, bus,
-		notify: (appIcon = '', hints = []) => handlers.Notify(['Test', 0, appIcon, 'Summary', 'Body', [], hints, 0]),
+		notify: (appIcon = '', hints = [], replaces = 0) => handlers.Notify(['Test', replaces, appIcon, 'Summary', 'Body', [], hints, 0]),
 		setMonitors: list => { display.list = list; listener(list); },
 		settle: () => new Promise(resolve => setTimeout(resolve, 50)),
 	};
@@ -853,6 +853,41 @@ test('worker resolves themed fallbacks, image-missing and pixbuf icons', async (
 	assert.equal(last(b).iconUrl, 'icon:missing');
 	assert.equal(last(c).iconUrl, 'file:/tmp/none.png');
 	assert.equal(last(d).iconPixbuf, true);
+	assert.deepEqual(last(d).iconPixmapSize, { width: 1, height: 1 });
 	assert.match(last(d).iconUrl, /^data:image\/png;base64,/);
+	await f.worker.dispose();
+});
+
+test('icon-only width uses the scaled pixbuf clip and is latched until toggled off', () => {
+	assert.equal(iconOnlyWidthRequest(undefined, 2), 192);
+	assert.equal(iconOnlyWidthRequest({ width: 13, height: 7 }, 1), 52);
+	assert.equal(iconOnlyWidthRequest({ width: 13, height: 7 }, 2), 28);
+	assert.equal(iconOnlyWidthRequest({ width: 48, height: 100 }, 2), 92);
+	assert.equal(iconOnlyWidthRequest({ width: 80, height: 20 }, 1), 192);
+	const data = { version: 1, iconOnly: false, iconUrl: 'blob:icon', iconResolved: true, iconPixmapSize: { width: 13, height: 7 } };
+	let state = nextIconOnlyState(undefined, data, 2);
+	state = nextIconOnlyState(state, { ...data, version: 2, iconOnly: true }, 2);
+	assert.equal(state.widthRequest, 28);
+	state = nextIconOnlyState(state, { ...data, version: 3, iconOnly: true, iconPixmapSize: { width: 80, height: 20 } }, 2);
+	assert.equal(state.widthRequest, 28);
+	state = nextIconOnlyState(state, { ...data, version: 4 }, 2);
+	assert.equal(state.widthRequest, -1);
+});
+
+test('unresolved replacement keeps prior icon URL and pixbuf metadata together', async () => {
+	const f = await workerFixture([monitorA], [], { dialog: 'icon:dialog' });
+	const last = id => f.messages.filter(m => m.type === 'bubble' && m.payload.id === id).at(-1).payload;
+	const [id] = await f.notify('', [['image-data', { signature: '(iiibiiay)', value: [1, 1, 3, false, 8, 3, [1, 2, 3]] }]]);
+	await f.settle();
+	const original = last(id);
+	await f.notify('dialog', [], id);
+	const unresolved = f.messages.find(m => m.type === 'bubble' && m.payload.id === id && m.payload.version === 2 && !m.payload.iconResolved).payload;
+	assert.equal(unresolved.iconUrl, original.iconUrl);
+	assert.equal(unresolved.iconPixbuf, true);
+	assert.deepEqual(unresolved.iconPixmapSize, { width: 1, height: 1 });
+	await f.settle();
+	assert.equal(last(id).iconUrl, 'icon:dialog');
+	assert.equal(last(id).iconPixbuf, false);
+	assert.equal(last(id).iconPixmapSize, undefined);
 	await f.worker.dispose();
 });

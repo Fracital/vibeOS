@@ -195,7 +195,8 @@ class Bubble {
 		if (data.version < this.data.version) return;
 		if (data.version !== this.data.version) this.motionSent = false;
 		this.data = data;
-		this.iconOnly = nextIconOnlyState(this.iconOnly, data);
+		const scale = Math.max(1, Math.round(this.root.element.ownerDocument.defaultView?.devicePixelRatio ?? 1));
+		this.iconOnly = nextIconOnlyState(this.iconOnly, data, scale);
 		const iconOnlyLayout = this.iconOnly?.layout ?? false;
 		this.root.element.style.minWidth = data.minWidth > 0 ? data.minWidth + 'px' : '';
 		const monitor = this.context.display?.monitors().find(monitor => monitor.id === data.monitorId);
@@ -203,10 +204,9 @@ class Bubble {
 		for (const label of [this.summary, this.body]) label.element.style.maxWidth = maxChars ? maxChars + 'ch' : '';
 		this.summary.setText(data.summary);
 		this.body.setMarkup(sanitizeMarkup(data.body ?? ''));
-		const scale = Math.max(1, Math.round(this.root.element.ownerDocument.defaultView?.devicePixelRatio ?? 1));
 		for (const [property, value] of Object.entries(iconImageProperties(data.iconPixbuf, scale))) this.icon.setProperty(property, value);
 		this.icon.setFromFile(data.iconUrl ?? '');
-		this.iconBox.setSizeRequest(iconOnlyLayout ? 48 * 4 : -1, -1);
+		this.iconBox.setSizeRequest(this.iconOnly?.widthRequest ?? -1, -1);
 		this.iconBox.setProperty('halign', iconOnlyLayout ? 'center' : 'start');
 		this.gauge.setSizeRequest(gaugeWidthRequest, -1);
 		if (data.gaugeValue <= 100) this.gauge.setFraction(data.gaugeValue / 100);

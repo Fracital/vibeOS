@@ -74,10 +74,21 @@ try {
  assert(tools.length===3&&tools.every(t=>t.querySelector('button .g-image')&&!t.querySelector('button .g-label')),'three icon-only GTK toolbuttons');
  const logTool=title=>tools.find(t=>t.title===title).querySelector('button');
  snapshot.values['/notification-log']=true;send('config',snapshot);
+ // Symbolic PNG blue channel is the GTK error-color palette weight.
+ const emblemSource=document.createElement('canvas');emblemSource.width=emblemSource.height=24*devicePixelRatio;
+ const emblemCtx=emblemSource.getContext('2d');emblemCtx.fillStyle='rgb(0,0,255)';emblemCtx.fillRect(0,0,emblemSource.width,emblemSource.height);
+ root.style.setProperty('--vgtk-color-error_color','rgb(201,23,45)');
  const base={timestamp:BigInt(Date.UTC(2026,0,2))*1000n,timezone:'UTC',appId:'app',appName:'Demo App',iconId:'',body:'<b>Body</b>',actions:[],expireTimeout:5000,isRead:false};
- send('history',{entries:[{...base,id:'a',summary:'One'},{...base,id:'b',summary:'Two',isRead:true},{...base,id:'c',summary:'Three'}],hasUnread:true,loading:false,exhausted:true});await frame();
+ send('history',{entries:[{...base,id:'a',summary:'One',unreadUrl:emblemSource.toDataURL('image/png')},{...base,id:'b',summary:'Two',isRead:true},{...base,id:'c',summary:'Three'}],hasUnread:true,loading:false,exhausted:true});await frame();
  assert(root.querySelectorAll('[data-entry-id]').length===3,'history rows');
  const [a,b,c]=root.querySelectorAll('[data-entry-id]');
+ const emblem=a.querySelector('img[data-vgtk-symbolic-source]');
+ assert(emblem,'unread emblem keeps symbolic metadata on its blob/data URL');
+ for(let i=0;i<120&&!emblem.hasAttribute('data-vgtk-pixbuf-painted');i++)await frame();
+ assert(emblem.hasAttribute('data-vgtk-pixbuf-painted'),'unread emblem painted by shared symbolic palette');
+ const emblemPixels=emblem.nextElementSibling.getContext('2d').getImageData(0,0,1,1).data;
+ assert([...emblemPixels].join(',')==='201,23,45,255','unread emblem pixel uses error_color rather than blue source weights');
+ assert(!b.querySelector('img[data-vgtk-symbolic-source]'),'read entry has no unread emblem');
  a.click();c.dispatchEvent(new MouseEvent('click',{bubbles:true,shiftKey:true}));
  assert(root.querySelectorAll('[data-entry-id].selected').length===3,'shift range selection');
  b.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:30,clientY:50}));

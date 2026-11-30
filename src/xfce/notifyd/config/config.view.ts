@@ -313,7 +313,7 @@ export function createConfigView(context: ViewContext): ViewProgram {
 		for (const id of selection.selected) { const row = logRows.get(id); if (row) logList.selectRow(row); }
 	}
 	function timestamp(entry: HistoryEntry): string {
-		return formatTimestamp(entry.timestamp, String(values['/date-time-format']), String(values['/date-time-custom-format']), timezone, locale);
+		return formatTimestamp(entry.timestamp, String(values['/date-time-format']), String(values['/date-time-custom-format']), timezone, locale) ?? '';
 	}
 	function dateKey(timestamp: bigint) {
 		const fields = timestampFields(timestamp, timezone);
@@ -359,7 +359,9 @@ export function createConfigView(context: ViewContext): ViewProgram {
 			const image = new gtk.GtkImage({ ...visible, src: entry.iconUrl ?? '', 'pixel-size': 24 });
 			icon.packStart(image, false, false);
 			if (!entry.isRead) {
-				const emblem = new gtk.GtkImage({ ...visible, src: entry.unreadUrl ?? '', 'pixel-size': 24 });
+				// The worker sends a blob URL, which loses the -symbolic name.
+				// GtkImage's shared palette painter must receive that bit explicitly.
+				const emblem = new gtk.GtkImage({ ...visible, src: entry.unreadUrl ?? '', 'pixel-size': 24, symbolic: Boolean(entry.unreadUrl) });
 				icon.packStart(emblem);
 				Object.assign(emblem.element.style, { position: 'absolute', inset: '0' });
 				if (!entry.unreadUrl) Object.assign(emblem.element.style, { width: '12px', height: '12px', left: '12px', borderRadius: '50%', backgroundColor: 'var(--vgtk-color-error_color, red)' });
