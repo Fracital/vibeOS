@@ -174,21 +174,28 @@ async function runMode(mode){
 			assert.equal(registered,mode==='js','the JS mode must run the registered port and the wasm mode must not');
 			return {winsize:p.winsize,output:p.transcript.output,input:p.transcript.input};
 		});
+		// tabs through the menus: Ctrl+Shift+W, Ctrl+PageUp and Ctrl+PageDown
+		// are browser shortcuts (close the browser window, switch browser
+		// tabs) that a page cannot keep, so a user and this harness reach the
+		// terminal's tab actions by File > Open Tab, Tabs > Previous/Next Tab
+		// and File > Close Tab
+		const menu=async(bar,item)=>{await tab.key(bar,ALT);await pause(500);await tab.key(item);await pause(800);};
 		const openTab=()=>step('open tab',async()=>{
-			const known=new Set((await ptys()).map(p=>p.index));
-			await tab.key('T',CTRL|SHIFT);
+			const known=new Set(await ptyIndexes());
+			await menu('f','t');
 			const p=await wait(async()=>(await ptys()).find(q=>!known.has(q.index)&&/\$ $/.test(q.transcript.output)),'tab prompt',20000);
 			const first=pty;pty=p.index;const r=await run('echo second tab');
-			// Ctrl+PageUp: which PTY the next line reaches
-			await tab.key('PageUp',CTRL);await pause(600);
+			// Tabs > Previous Tab: which PTY the next line reaches
+			await menu('a','p');
 			const before=new Map((await ptys()).map(q=>[q.index,q.transcript.input.length]));
 			await type('echo which tab');await tab.key('Enter');await pause(1500);
 			const after=await ptys(),switched=after.filter(q=>q.transcript.input.length>(before.get(q.index)??0)).map(q=>q.index===first?'first':q.index===p.index?'second':'other');
-			await tab.key('PageDown',CTRL);await pause(600);pty=p.index;await mark();
-			await tab.key('W',CTRL|SHIFT);
+			await menu('a','n');pty=p.index;await mark();
+			const tabs=await terminals();
+			await menu('f','a');
 			await wait(async()=>!(await ptyIndexes()).includes(p.index),'tab closed',15000);
 			pty=first;
-			return {second:r,switched,winsize:p.winsize,tabs:await terminals()};
+			return {second:r,switched,winsize:p.winsize,tabs,after:await terminals()};
 		});
 		await step('echo',()=>run('echo hello world'));
 		if(process.env.TAB_EARLY)await openTab();
