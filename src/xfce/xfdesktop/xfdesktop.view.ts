@@ -159,10 +159,15 @@ export class XfdesktopView implements ViewProgram {
 		return {
 			send: (message: IconViewToWorker) => this.send(ICON_VIEW_MESSAGE, message),
 			propagateButtonPress: (monitorId: string, event: GdkEventButton) => {
-				const offset = this.holders.get(monitorId)?.geometry ?? { x: 0, y: 0 };
+				// gtk_propagate_event hands the parent the same GdkEvent, and
+				// XfdesktopIconView has its own GdkWindow, so x and y stay
+				// relative to the icon view, not to the desktop under the
+				// panel: xfdesktop_icon_view_widget_coords_to_slot_coords in
+				// get_context_menu reads them that way (a folder made from the
+				// desktop menu landed one row low in the port).
 				const desktopEvent: XfceDesktopEvent = {
 					type: event.type, button: event.button, state: event.state,
-					x: event.x + offset.x, y: event.y + offset.y, time: event.time,
+					x: event.x, y: event.y, time: event.time,
 				};
 				this.send('desktop-event', { id: monitorId, event: desktopEvent });
 				return xfceDesktopButtonPressHandled(desktopEvent);

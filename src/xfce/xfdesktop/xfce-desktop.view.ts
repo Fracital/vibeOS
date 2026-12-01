@@ -71,10 +71,14 @@ export class XfceDesktopWindowView {
 	 * Client coordinates for a popup at desktop-relative (x, y); (-1, -1)
 	 * means the current pointer, as gtk_menu_popup with no position does.
 	 */
+	// xfce_gtk_menu_popup_until_mapped pops at the pointer. The event x and
+	// y can be relative to a child GdkWindow (a press the icon view
+	// propagated), so they only place the menu when no pointer was seen.
 	popupPoint(x: number, y: number): { clientX: number; clientY: number } {
+		if (this.lastPointer) return this.lastPointer;
 		const rect = this.element.getBoundingClientRect();
 		if (x >= 0 && y >= 0) return { clientX: rect.left + x, clientY: rect.top + y };
-		return this.lastPointer ?? { clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 };
+		return { clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 };
 	}
 
 	constructor(readonly element: HTMLElement, readonly id: string, private readonly send: DesktopViewSend, readonly options: XfceDesktopWindowViewOptions = {}) {
@@ -83,6 +87,9 @@ export class XfceDesktopWindowView {
 		};
 		// The pointer position menus popped without an event open at.
 		on('pointermove', event => { this.lastPointer = { clientX: event.clientX, clientY: event.clientY }; });
+		// A press without a move before it (touch, a synthetic click) still
+		// sets the pointer its menu opens at.
+		element.addEventListener('pointerdown', event => { this.lastPointer = { clientX: event.clientX, clientY: event.clientY }; }, { signal: this.abort.signal, capture: true });
 		on('pointerenter', () => this.enterLeaveEvent(true));
 		on('pointerleave', () => this.enterLeaveEvent(false));
 		on('focusin', () => this.focusInOutEvent(true));
