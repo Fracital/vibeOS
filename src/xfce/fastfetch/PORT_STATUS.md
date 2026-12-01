@@ -83,3 +83,11 @@ flock /home/dev/.cache/vibeos-coord/heavy.lock /home/dev/.cache/vibeos-coord/slo
   Memory line and every Memory format argument read real kernel memory.
   Closing it needs a session-www kernel change that counts a JS CLI
   process like the wasm program it replaces.
+- Processes and Top, of the same kind: fastfetch.wasm runs with its own
+  pthreads and has a /proc/PID/statm, so Processes counts its threads (4 to
+  8 more than the port's single-threaded process) and Top lists fastfetch
+  itself; the port's process has no statm and Top skips it.
+- Top's CPU percentages are rates over each run's own sampling window, and
+  Top orders its list by them; Uptime, DateTime and --stat timings read the
+  clock at another moment. The live differential names these residuals
+  (memory, self, sampling, clock, pid) and never counts them as matches.

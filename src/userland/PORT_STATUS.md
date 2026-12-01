@@ -921,3 +921,8 @@ wasm process, so fastfetch.wasm counts its own 2 GiB limit and 64 MiB heap
 ("896 MiB / 10 GiB") and the JS port, which is no wasm process, does not
 ("832 MiB / 8 GiB"). The port prints the kernel's real answer. Closing it
 needs a session-www kernel change, deferred with the pixel parity work.
+Of the same kind: Processes counts fastfetch.wasm's own pthreads and Top
+lists fastfetch.wasm itself (it has a /proc/PID/statm), which the port's
+single-threaded process does not; the differential reports these as the
+"self" residual, with Top's CPU rates as "sampling" and the clock reads as
+"clock".
