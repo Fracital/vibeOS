@@ -102,11 +102,18 @@ export class XfwUnsupportedError extends Error {}
 
 type MergedWindow = WindowInfo & { skipPager?: boolean; shaded?: boolean; fullscreen?: boolean; capabilities?: readonly string[] };
 
+function copyMonitorInfo(info: MonitorInfo): MonitorInfo {
+	return { ...info, workarea: { ...info.workarea } };
+}
+
 export class XfwMonitor extends GObject {
 	private readonly weakRefs: { notify: (data: unknown, monitor: XfwMonitor) => void; data: unknown }[] = [];
 
-	constructor(readonly id: string, private info: MonitorInfo) {
+	private info: MonitorInfo;
+
+	constructor(readonly id: string, info: MonitorInfo) {
 		super();
+		this.info = copyMonitorInfo(info);
 	}
 
 	// g_object_weak_ref: the screen drops a removed monitor's last reference.
@@ -126,8 +133,31 @@ export class XfwMonitor extends GObject {
 		super.dispose();
 	}
 
+	// libxfce4windowing sets each property of an existing XfwMonitor and
+	// notifies the ones that changed. Without the notifies a workarea that
+	// arrives after xfdesktop starts (the panel reserving its strut) never
+	// reached xfdesktop-icon-view-holder.c's notify::workarea handler, and the
+	// icon grid stayed under the panel (2026-12-01 differential).
 	update(info: MonitorInfo): void {
+		// A display service may hand back the object it mutates in place, so
+		// the monitor keeps its own copy to compare against.
+		const old = this.info;
+		info = copyMonitorInfo(info);
 		this.info = info;
+		const same = (a: { x: number; y: number; width: number; height: number }, b: typeof a) =>
+			a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+		this.freezeNotify();
+		if (!same(old, info)) {
+			this.notify('logical-geometry');
+			this.notify('physical-geometry');
+		}
+		if (old.scale !== info.scale) {
+			this.notify('scale');
+			this.notify('physical-geometry');
+		}
+		if (old.primary !== info.primary) this.notify('is-primary');
+		if (!same(old.workarea, info.workarea)) this.notify('workarea');
+		this.thawNotify();
 	}
 
 	// xfw_monitor_get_connector: the Broadway output name for the single page.

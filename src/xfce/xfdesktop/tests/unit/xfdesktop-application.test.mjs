@@ -286,6 +286,29 @@ test('the differential sequence: menu folder, reload, icon size, then --arrange 
 	} finally { await program.dispose(); link.dispose(); }
 });
 
+// The panel reserves its strut after xfdesktop starts: the workarea grows a
+// top inset later, and the icon view holder must move the icon view below it
+// (xfdesktop-icon-view-holder.c notify::workarea). The JS port left the grid
+// under the panel once it started faster than the panel (2026-12-01).
+test('a workarea change after startup moves the icon view holder', async () => {
+	const session = fakeSession();
+	const listeners = new Set();
+	const displayChanged = () => { for (const callback of [...listeners]) callback([session.monitor]); };
+	session.context.services.display.subscribe = callback => { listeners.add(callback); return () => listeners.delete(callback); };
+	session.monitor.workarea = { x: 0, y: 0, width: 1000, height: 700 };
+	const program = await createWorker(session.context);
+	try {
+		await program.getApplication().whenIconViewManagerReady();
+		await program.getApplication().getFileIconManagerHandle().settled();
+		const geometries = () => session.messages.filter(m => m.type === 'icon-view-holder-geometry').map(m => m.payload);
+		assert.deepEqual(geometries().at(-1), { desktopId: 'viewport', x: 0, y: 0, width: 1000, height: 700 });
+		session.monitor.workarea = { x: 0, y: 27, width: 1000, height: 673 };
+		displayChanged();
+		await flush();
+		assert.deepEqual(geometries().at(-1), { desktopId: 'viewport', x: 0, y: 27, width: 1000, height: 673 });
+	} finally { await program.dispose(); }
+});
+
 test('translated file icon positions survive worker shutdown', async () => {
 	const session = fakeSession();
 	const program = await createWorker(session.context);
