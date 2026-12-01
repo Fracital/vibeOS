@@ -13,7 +13,13 @@ const { gUtf8Collate } = load('xfce/settings/manager/gunicollate.js');
 const { gShellParseArgv, gShellQuote } = load('xfce/settings/manager/gshell.js');
 const { gFilenameToUri } = load('xfce/settings/manager/gconvert.js');
 const { xfceExpandDesktopEntryFieldCodes } = load('xfce/settings/manager/xfce-miscutils.js');
-const { xfceRcSimpleOpen } = load('xfce/settings/manager/xfce-rc.js');
+const { XfceRcSimple } = load('xfce/libxfce4ui/xfce-rc.js');
+// xfce_rc_simple_open (path, TRUE) under the guest's C locale
+const xfceRcSimpleOpen = text => {
+	const rc = new XfceRcSimple('/x.desktop', true, {});
+	rc.parse(text);
+	return {readEntry: key => rc.readEntry(key, true), readBoolEntry: (key, fallback) => rc.readBoolEntry(key, fallback)};
+};
 const { gLogFormat } = load('xfce/settings/manager/gmessages.js');
 const { garconMenuItemGetElementVisible } = load('xfce/settings/manager/garcon-menu-item.js');
 

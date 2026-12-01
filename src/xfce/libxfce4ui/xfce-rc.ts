@@ -227,6 +227,15 @@ export class XfceRcSimple {
 		return entry.value;
 	}
 
+	// xfce-rc.c xfce_rc_read_bool_entry (g_ascii_strcasecmp), on a file
+	// opened alone with xfce_rc_simple_open
+	readBoolEntry(key: string, fallback: boolean): boolean {
+		const value = this.readEntry(key, true);
+		if (value === undefined) return fallback;
+		const folded = value.replace(/[A-Z]/g, c => c.toLowerCase());
+		return folded === 'true' || folded === 'on' || folded === 'yes';
+	}
+
 	// xfce-rc-simple.c _xfce_rc_simple_write_entry, into the current group,
 	// which after a parse is the file's last [section]
 	writeEntry(key: string, value: string): void {

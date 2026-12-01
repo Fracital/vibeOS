@@ -11,7 +11,7 @@
 // glib/gunicollate.c, because the dialog's visible results depend on them.
 import { SettingsBindings, general, type SettingsChannel, type SettingMap, type SettingValue } from './bindings.ts';
 import { bindings, removedValues } from './xfwm4-settings-bindings.ts';
-import { features } from './xfce-shortcuts-xfwm4.ts';
+import { xfwm4ShortcutValues } from '../libxfce4ui/xfce-shortcuts.ts';
 
 export const doubleClickValues = [
 	['Shade window', 'shade'], ['Hide window', 'hide'], ['Maximize window', 'maximize'],
@@ -457,7 +457,7 @@ export class XfwmSettings {
 
 	// xfwm4-settings.c xfwm_settings_initialize_shortcuts
 	async initializeShortcuts(): Promise<void> {
-		this.rows = features.map(({name, feature}) => ({name, feature, shortcut: '', label: ''}));
+		this.rows = xfwm4ShortcutValues.map(([feature, name]) => ({name, feature, shortcut: '', label: ''}));
 	}
 
 	// xfwm4-settings.c xfwm_settings_clear_shortcuts_view: the label column

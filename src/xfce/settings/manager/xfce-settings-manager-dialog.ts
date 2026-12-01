@@ -22,7 +22,7 @@ import { gUtf8Casefold } from './guniprop';
 import { gUtf8Collate } from './gunicollate';
 import type { ProgramLookup } from './gutils';
 import { xfceExpandDesktopEntryFieldCodes } from './xfce-miscutils';
-import { xfceRcSimpleOpen } from './xfce-rc';
+import { XfceRcSimple } from '../../libxfce4ui/xfce-rc';
 import { xfceSpawnCommandLine, type SpawnProcess } from './xfce-spawn';
 
 export const TEXT_WIDTH = 128;
@@ -300,11 +300,14 @@ export class XfceSettingsManagerDialog {
 		// NULL for a missing or unreadable file
 		try {
 			if (!(await this.services.fs.stat(entry.path)).directory) {
-				const rc = xfceRcSimpleOpen(new TextDecoder().decode(await this.services.fs.readFile(entry.path)));
+				// xfce_rc_simple_open (path, TRUE); no group is set, so the
+				// reads use the last [section] of the file
+				const rc = new XfceRcSimple(entry.path, true, this.process.env);
+				rc.parse(new TextDecoder().decode(await this.services.fs.readFile(entry.path)));
 				if (rc.readBoolEntry('X-XfcePluggable', false)) {
-					this.helpPage = rc.readEntry('X-XfceHelpPage') ?? null;
-					this.helpComponent = rc.readEntry('X-XfceHelpComponent') ?? null;
-					this.helpVersion = rc.readEntry('X-XfceHelpVersion') ?? null;
+					this.helpPage = rc.readEntry('X-XfceHelpPage', true) ?? null;
+					this.helpComponent = rc.readEntry('X-XfceHelpComponent', true) ?? null;
+					this.helpVersion = rc.readEntry('X-XfceHelpVersion', true) ?? null;
 				}
 			}
 		} catch { /* no rc */ }
