@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import type {ParseCommandLine} from '../../vgtk/platform/gapplication';
 import {gOptionParser} from '../../vgtk/platform/gapplicationHost';
+import {gtk_application_add_gtk_option_group} from '../../vgtk/platform/gtkOptions';
 import {g_application_add_main_option,g_application_add_main_option_entries} from '../../vgtk/platform/gapplicationOptions';
 import {G_OPTION_ARG_CALLBACK,G_OPTION_ARG_FILENAME_ARRAY,G_OPTION_ARG_INT,G_OPTION_ARG_NONE,G_OPTION_ARG_STRING,G_OPTION_FLAG_NONE,G_OPTION_FLAG_OPTIONAL_ARG,G_OPTION_REMAINING} from '../../vgtk/platform/goption';
 import type {MousepadApplication} from './mousepad-application';
@@ -37,6 +38,7 @@ export function mousepadOptionParser(app:MousepadApplication,encodings:MousepadE
 	};
 	const entry=(longName:string,shortName:string,arg:number,description:string|null,argDescription:string|null=null,flags=G_OPTION_FLAG_NONE)=>({longName,shortName,flags,arg,argData:null,description,argDescription});
 	const parse=gOptionParser(options=>{
+		gtk_application_add_gtk_option_group(options);
 		g_application_add_main_option(options,'opening-mode','o',G_OPTION_FLAG_NONE,G_OPTION_ARG_STRING,'File opening mode: "tab", "window" or "mixed" (open tabs in a new window)','MODE');
 		g_application_add_main_option_entries(options,[
 			{...entry('encoding','e',G_OPTION_ARG_CALLBACK,'Encoding to be used to open files (leave empty to open files in the encoding dialog)','ENCODING',G_OPTION_FLAG_OPTIONAL_ARG),argData:parseEncoding},

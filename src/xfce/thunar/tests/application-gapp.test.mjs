@@ -254,6 +254,13 @@ test('GOption errors and help name the program Thunar; main still returns 0', as
 		assert.match(help.out.stdout,/  -B, --bulk-rename +Open the bulk rename dialog\n/);
 		assert.match(help.out.stdout,/  -V, --version +Print version information and exit\n/);
 		assert.doesNotMatch(help.out.stdout,/sm-client-id/);
+		// byte for byte what the wasm Thunar c5787ce8 prints, recorded by
+		// src/xfce/thunar/tests/differential-browser.mjs on 2026-12-01; s.run
+		// joins output chunks, so compare without the final newline
+		assert.equal(help.out.stdout.replace(/\n+$/,''),"Usage:\n  Thunar [OPTION\u2026] [URL \u2026]\n\nArguments:\n  URL                        Location to open\n\nHelp Options:\n  -h, --help                 Show help options\n  --help-all                 Show all help options\n  --help-gapplication        Show GApplication options\n  --help-gtk                 Show GTK+ Options\n\nApplication Options:\n  -B, --bulk-rename          Open the bulk rename dialog\n  -w, --window               Force open in a new window\n  --daemon                   Run in daemon mode\n  -q, --quit                 Quit a running Thunar instance\n  -V, --version              Print version information and exit\n  --display=DISPLAY          X display to use");
+		const all=thunar(s,['thunar','--help-all']);
+		assert.deepEqual(await all.done,{code:0});
+		assert.equal(all.out.stdout.replace(/\n+$/,''),"Usage:\n  Thunar [OPTION\u2026] [URL \u2026]\n\nArguments:\n  URL                        Location to open\n\nHelp Options:\n  -h, --help                 Show help options\n  --help-all                 Show all help options\n  --help-gapplication        Show GApplication options\n  --help-gtk                 Show GTK+ Options\n\nGApplication Options:\n  --gapplication-service     Enter GApplication service mode (use from D-Bus service files)\n\nGTK+ Options\n  --class=CLASS              Program class as used by the window manager\n  --name=NAME                Program name as used by the window manager\n  --gdk-debug=FLAGS          GDK debugging flags to set\n  --gdk-no-debug=FLAGS       GDK debugging flags to unset\n  --gtk-module=MODULES       Load additional GTK+ modules\n  --g-fatal-warnings         Make all warnings fatal\n  --gtk-debug=FLAGS          GTK+ debugging flags to set\n  --gtk-no-debug=FLAGS       GTK+ debugging flags to unset\n\nApplication Options:\n  -B, --bulk-rename          Open the bulk rename dialog\n  -w, --window               Force open in a new window\n  --daemon                   Run in daemon mode\n  -q, --quit                 Quit a running Thunar instance\n  -V, --version              Print version information and exit\n  --display=DISPLAY          X display to use");
 	}finally{s.close();}
 });
 

@@ -21,6 +21,7 @@ import { ThunarDBusService, type ThunarDBusApplication, type ThunarDBusWindow, t
 import type { ThunarPreferences } from './thunar-preferences';
 import { GProcessExit, canonicalizePath, lookupPlatformData, readBytestring, type GApplication, type GApplicationClass, type GApplicationCommandLine, type ParseCommandLine, type PlatformData } from '../../vgtk/platform/gapplication';
 import { gOptionParser } from '../../vgtk/platform/gapplicationHost';
+import { gtk_application_add_gtk_option_group } from '../../vgtk/platform/gtkOptions';
 import { g_application_add_main_option_entries, g_application_set_option_context_parameter_string, g_application_set_option_context_summary } from '../../vgtk/platform/gapplicationOptions';
 import { G_OPTION_ARG_FILENAME_ARRAY, G_OPTION_ARG_NONE, G_OPTION_ARG_STRING, G_OPTION_FLAG_HIDDEN, G_OPTION_REMAINING, type GOptionBox, type GOptionEntry } from '../../vgtk/platform/goption';
 import type { Bus, Unsubscribe } from '../../vgtk/platform/types';
@@ -171,6 +172,7 @@ export function thunarOptionParser(app:ThunarApplication):ParseCommandLine{
 	const parse=gOptionParser(options=>{
 		app.optionValues={version:{value:false},smClientId:{value:null}};
 		g_application_add_main_option_entries(options,optionEntries(app.optionValues));
+		gtk_application_add_gtk_option_group(options);
 		g_application_set_option_context_parameter_string(options,'[URL \u2026]');
 		// there is no better idea for formatting the 'Arguments:' section
 		g_application_set_option_context_summary(options,'Arguments:\n'+'  '+'URL'+'                        '+'Location to open');
