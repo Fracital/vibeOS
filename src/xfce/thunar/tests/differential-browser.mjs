@@ -148,12 +148,12 @@ async function side(query) {
 		await step('dbus MoveInto', () => d.dbus({ ...FM, member: 'MoveInto', signature: 'sassss', values: [ROOT, ['c.txt'], 'dest', '', ''] }));
 		await step('dbus LinkInto', () => d.dbus({ ...FM, member: 'LinkInto', signature: 'sassss', values: [ROOT, ['a.txt'], 'empty', '', ''] }));
 		await step('dbus CopyTo length mismatch', () => d.dbus({ ...FM, member: 'CopyTo', signature: 'sasasss', values: [ROOT, ['a.txt', 'b.txt'], ['x.txt'], '', ''] }));
-		await step('dbus MoveToTrash', () => d.dbus({ ...TR, member: 'MoveToTrash', signature: 'ass', values: [[ROOT + '/trash-me.txt'], '', ''] }));
+		await step('dbus MoveToTrash', () => d.dbus({ ...TR, member: 'MoveToTrash', signature: 'asss', values: [[ROOT + '/trash-me.txt'], '', ''] }));
 		await step('dbus QueryTrash full', () => d.dbus({ ...TR, member: 'QueryTrash', signature: '', values: [] }));
-		await step('dbus UnlinkFiles cancel', () => d.dbus({ ...FM, member: 'UnlinkFiles', signature: 'sass', values: [ROOT, ['delete-me.txt'], '', ''] }));
+		await step('dbus UnlinkFiles cancel', () => d.dbus({ ...FM, member: 'UnlinkFiles', signature: 'sasss', values: [ROOT, ['delete-me.txt'], '', ''] }));
 		await step('escape after UnlinkFiles', escapeTop);
 		await step('dbus UnlinkFiles two', async () => {
-			const reply = d.dbus({ ...FM, member: 'UnlinkFiles', signature: 'sass', values: [ROOT, ['delete-me.txt', 'deldir'], '', ''] });
+			const reply = d.dbus({ ...FM, member: 'UnlinkFiles', signature: 'sasss', values: [ROOT, ['delete-me.txt', 'deldir'], '', ''] });
 			await pause(d.T(4000));
 			await returnTop();
 			return reply;

@@ -304,10 +304,18 @@ export async function runThunar(io:NativeCliInvocation,services:PlatformServices
 		},
 		present(window){const record=(window as HostWindow).record;if(record)windows.focused(record);},
 		closeWindow:window=>destroy(window as HostWindow),
-		// thunar_dialogs_show_error: there is no standalone error dialog in
-		// the port, so the dialog text goes to the primary's stderr
-		async showError(_parent,error,title){
-			await io.stderr(encoder.encode('Thunar: '+title+': '+(error instanceof Error?error.message:String(error))+'\n'));
+		// thunar_dialogs_show_error: a modal GtkMessageDialog run on the
+		// topmost Thunar window (thunar_util_find_associated_window). With no
+		// window the port has no standalone dialog, so the text goes to stderr.
+		async showError(parent,error,title){
+			if(error instanceof GioError&&error.code==='FAILED_HANDLED')return;
+			const message=error instanceof Error?error.message:String(error);
+			const record=windows.activeWindow,handle=record&&bound.get(record);
+			if(record&&handle&&!handle.closed){
+				await platform.messageDialog(parent,{title:'Error',messageType:'error',text:title+'.',...(error!==undefined&&error!==null?{secondaryText:message+'.'}:{}),buttons:[['_Close',-7]],defaultResponse:-7});
+				return;
+			}
+			await io.stderr(encoder.encode('Thunar: '+title+': '+message+'\n'));
 		},
 		// gtk_dialog_run on a GtkMessageDialog transient for the topmost
 		// Thunar window; a window that goes away answers GTK_RESPONSE_DELETE_EVENT
