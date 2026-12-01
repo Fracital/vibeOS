@@ -58,9 +58,20 @@ export function enumNickFromValue(values: readonly string[], value: number): str
 	return values[value];
 }
 
+// xfconf_channel_get_uint: a value of another type is the default. A
+// channel without variants (the unit test fakes) gives untyped numbers.
+async function getUint(channel: SettingsChannel, path: string, fallback: number): Promise<number> {
+	if (typeof channel.getPropertyVariant !== 'function') {
+		const value = await channel.getProperty<unknown>(path);
+		return typeof value === 'number' ? value : fallback;
+	}
+	const variant = await channel.getPropertyVariant(path);
+	return variant?.signature === 'u' && typeof variant.value === 'number' ? variant.value : fallback;
+}
+
 async function migrateLogMaxSizeSetting(channel: SettingsChannel): Promise<void> {
 	if (!(await channel.hasProperty('/log-max-size-enabled'))) {
-		const value = await channel.getProperty('/log-max-size', 1000) ?? 1000;
+		const value = await getUint(channel, '/log-max-size', 1000);
 		await channel.setProperty('/log-max-size-enabled', value > 0, 'b');
 		if (value === 0) {
 			await channel.setProperty('/log-max-size', 1000, 'u');
@@ -70,7 +81,7 @@ async function migrateLogMaxSizeSetting(channel: SettingsChannel): Promise<void>
 
 async function migrateShowNotificationsOnSetting(channel: SettingsChannel): Promise<void> {
 	if (await channel.hasProperty('/primary-monitor')) {
-		const value = await channel.getProperty('/primary-monitor', 0);
+		const value = await getUint(channel, '/primary-monitor', 0);
 		await channel.setProperty('/show-notifications-on', showOn[value === 1 ? 1 : 0], 's');
 		await channel.resetProperty('/primary-monitor', false);
 	}
@@ -78,7 +89,9 @@ async function migrateShowNotificationsOnSetting(channel: SettingsChannel): Prom
 
 async function migrateEnumSetting(channel: SettingsChannel, path: string, values: readonly string[]): Promise<void> {
 	if (await channel.hasProperty(path)) {
-		const value = await channel.getProperty<unknown>(path);
+		// G_VALUE_HOLDS_UINT: only a uint is an old enum value
+		const variant = typeof channel.getPropertyVariant === 'function' ? await channel.getPropertyVariant(path) : undefined;
+		const value = variant ? (variant.signature === 'u' ? variant.value : undefined) : await channel.getProperty<unknown>(path);
 		if (typeof value === 'number') {
 			const nick = enumNickFromValue(values, value);
 			if (nick !== undefined) {

@@ -936,3 +936,26 @@ test('typed xfconf settings: a value of another GType means the default, as upst
 	assert.equal(daemon.config.minWidth, 150);
 	daemon.dispose();
 });
+
+test('typed migrations: only a uint is an old enum value or log size', async () => {
+	const settings = new Map([
+		['/notify-location', { signature: 'u', value: 1 }],
+		['/log-level', { signature: 'i', value: 1 }],
+		['/log-max-size', { signature: 'i', value: 0 }],
+	]);
+	await migrateSettings({
+		hasProperty: async key => settings.has(key),
+		getProperty: async (key, fallback) => settings.get(key)?.value ?? fallback,
+		getPropertyVariant: async key => settings.get(key),
+		setProperty: async (key, value, signature) => { settings.set(key, { signature, value }); },
+		resetProperty: async key => { settings.delete(key); },
+		prefetch: async () => {},
+		connect: () => 1,
+		disconnect: () => {},
+	});
+	assert.deepEqual(settings.get('/notify-location'), { signature: 's', value: 'bottom-left' });
+	assert.deepEqual(settings.get('/log-level'), { signature: 'i', value: 1 });
+	// an int 0 is not read: get_uint gives the default 1000, so logging stays on
+	assert.deepEqual(settings.get('/log-max-size-enabled'), { signature: 'b', value: true });
+	assert.deepEqual(settings.get('/log-max-size'), { signature: 'i', value: 0 });
+});

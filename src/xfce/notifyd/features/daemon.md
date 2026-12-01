@@ -84,10 +84,10 @@ Tests named below live in model.test.mjs (model) and wire.test.mjs (wire).
 
 | Feature | Upstream (file:line) | JS port (file:line) | Status | Notes |
 | --- | --- | --- | --- | --- |
-| Settings table, defaults and enum nicks | daemon.c:132-272, 1929-1953 | xfce-notify-daemon.ts:139-168 | equivalent | Type strictness: see gaps. |
+| Settings table, defaults and enum nicks | daemon.c:132-272, 1929-1953 | xfce-notify-daemon.ts:139-176 | fixed | 2026-12-01: a value of another xfconf type means the default, at load (xfconf_channel_get_uint and friends) and on property-changed (daemon.c:1856-1900). The daemon reads the vgtk channel's variants and compares the D-Bus signature: an int /min-width is 150. Found by the behavior differential (min width case). Test: model "typed xfconf settings". |
 | expire-timeout in seconds, -1 not multiplied | daemon.c:1902-1906, 2034-2036 | xfce-notify-daemon.ts:167 | equivalent | |
 | load_config order: migrate, theme, denied, excluded, settings, /backlog reset, then the change handler | daemon.c:1956-2046 | xfce-notify-daemon.ts:611-630 | equivalent | |
-| migrateSettings (log-max-size-enabled, primary-monitor, enum uint to nick) | common.c:207-262 | xfce-notify-common.ts:45-83 | equivalent | Enum migration of an int (not uint) value: see gaps. |
+| migrateSettings (log-max-size-enabled, primary-monitor, enum uint to nick) | common.c:207-262 | xfce-notify-common.ts:45-83 | fixed | 2026-12-01: only a uint is an old enum value, and /log-max-size and /primary-monitor are read as uint, as upstream. |
 | Live do-fadeout and do-slideout changes | daemon.c:1920-1924, window.c:1609-1623 | xfce-notify-daemon.ts:597-607, xfce-notify-window.ts:167-173 | equivalent | |
 | Theme switching at runtime, keycap class for Default | daemon.c:962-995, 1722-1767, 1823-1827 | notifyd-theme.ts:41-70, notifyd.view.ts:190-193, 310-322 | fixed | A failed change (not found or invalid) still flips is_default_theme upstream, so popups created afterwards get or lose the keycap class while open ones stay. The port now sends theme-name for that case. Test: model "a failed theme change still renames the theme for new popups only". |
 | Theme CSS lookup path: ~/.themes/T, then XDG data dirs themes/T, file xfce-notify-4.0/gtk.css | daemon.c:1732-1750 | notifyd-theme.ts:59, src/vgtk/theme/guestTheme.ts:46 | gap | guestThemeRoots puts XDG_DATA_HOME/themes before ~/.themes. Differs only when a theme exists in both. Needs a root order parameter in the shared ThemeEngine. |
@@ -142,7 +142,7 @@ Tests named below live in model.test.mjs (model) and wire.test.mjs (wire).
 ## Gaps
 
 - Theme lookup root order and provider priority (rows above): need the shared ThemeEngine.
-- Setting value types: upstream property-changed accepts a value only when its GType matches exactly (int, uint, double, bool) and otherwise uses the default (daemon.c:1856-1900); migrateEnumSetting only converts a uint. The JS channel decodes every number to a JS number, so the type is lost. Needs typed values from the vgtk xfconf channel.
+- Setting value types: closed 2026-12-01. Settings and the migrations (get_uint of /log-max-size and /primary-monitor, G_VALUE_HOLDS_UINT for old enum values) compare the variant's D-Bus type when the channel gives variants.
 - known_applications with non-string elements: upstream keeps them in place on write (g_ascii_strcasecmp of NULL returns 0); the port drops them, because writing them back needs their xfconf types.
 - Markup sanitizer: the browser XML parser rejects processing instructions after the root and undeclared namespace prefixes that GMarkup accepts; g_markup_escape_text also escapes C0 and C1 control characters as character references; upstream prints href and alt values unescaped (which can make Pango reject the markup). A GMarkup-compatible parser in the shared toolkit would close these.
 - Hyperlink schemes: see the hyperlink row.
