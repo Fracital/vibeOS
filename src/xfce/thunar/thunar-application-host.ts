@@ -2,6 +2,22 @@
 // and launcher pieces ThunarApplication uses: one WM toplevel per ThunarWindow
 // (gtk_application_add_window), thunar_file_launch and thunar_file_execute
 // (thunar-file.c), thunar_dialogs_show_error and
+// g_spawn_async's G_SPAWN_ERROR for a failed exec (glib/gspawn.c
+// exec_err_to_g_error): the launcher reports a missing program or an errno
+const spawnErrors:Record<string,[string,string]>={
+	ENOENT:['NOENT','No such file or directory'],EACCES:['ACCES','Permission denied'],EPERM:['PERM','Operation not permitted'],
+	ENOEXEC:['NOEXEC','Exec format error'],ENOTDIR:['NOTDIR','Not a directory'],EISDIR:['ISDIR','Is a directory'],
+	ENAMETOOLONG:['NAMETOOLONG','File name too long'],ELOOP:['LOOP','Too many levels of symbolic links'],
+};
+export function spawnError(program:string,error:unknown):GioError{
+	const text=error instanceof Error?error.message:String(error);
+	const errno=(error as {code?:unknown})?.code;
+	const key=typeof errno==='string'&&spawnErrors[errno]?errno:/no program|not found|ENOENT/i.test(text)?'ENOENT':/EACCES|permission denied/i.test(text)?'EACCES':undefined;
+	if(!key)return new GioError('FAILED','Failed to execute child process \u201c'+program+'\u201d ('+text+')','g-exec-error-quark');
+	const [code,message]=spawnErrors[key];
+	return new GioError(code,'Failed to execute child process \u201c'+program+'\u201d ('+message+')','g-exec-error-quark');
+}
+
 // xfce_expand_desktop_entry_field_codes (libxfce4util).
 // GPL-2.0-or-later; see THUNAR.LICENSE.
 // Each window runs the worker of thunar-window.ts against its own view id.
@@ -183,7 +199,8 @@ export async function runThunar(io:NativeCliInvocation,services:PlatformServices
 			}
 		}
 		// xfce_spawn: startup notification has no WM counterpart here
-		await services.launcher.spawn(argv,directory?{cwd:directory}:undefined);
+		try{await services.launcher.spawn(argv,directory?{cwd:directory}:undefined);}
+		catch(error){throw spawnError(argv[0]??'',error);}
 	};
 
 	// thunar_file_launch

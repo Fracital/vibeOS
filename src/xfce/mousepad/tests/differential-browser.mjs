@@ -53,6 +53,7 @@ async function side(query) {
 		const step = async (name, action) => {
 			if (only && !only.some((p) => name.startsWith(p))) return;
 			let result;
+			await d.mark(name);
 			try { result = normalize(await action()); } catch (error) { result = { harnessError: String(error.message || error) }; }
 			await settle();
 			record.push({ step: name, result, windows: await view(), files: await d.snapshot(ROOT) });

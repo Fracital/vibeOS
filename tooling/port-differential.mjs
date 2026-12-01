@@ -198,6 +198,8 @@ export const inSession = (body) => `(async () => { const f = ${frame}; const s =
 // A driver over one booted session page.
 export function sessionDriver(page, slow = 1) {
 	const T = (ms) => Math.round(ms * slow);
+	// a line in the session log, to place kernel and program lines by step
+	const mark = (text) => page.eval(`(() => { const f = ${frame}; f?.contentWindow.vibeosGtkLog?.push(${JSON.stringify('differential: ' + text)}); return true; })()`).catch(() => false);
 	const sessionLog = async () => (await page.eval(`(() => { const f = ${frame}; return f ? [...(f.contentWindow.vibeosGtkLog || [])].map(String) : []; })()`)) ?? [];
 	const failures = async () => {
 		const log = (await sessionLog()).filter((line) => /worker sent an error| FAIL /.test(` ${line}`));
@@ -258,7 +260,7 @@ export function sessionDriver(page, slow = 1) {
 		return out;
 	};
 	const readText = (path) => page.eval(inSession(`try { return await s.fs('text', ${JSON.stringify(path)}); } catch { return null; }`));
-	return { T, sessionLog, failures, poll, toplevels, run, spawnPid, exitStatus, dbus, snapshot, readText };
+	return { T, mark, sessionLog, failures, poll, toplevels, run, spawnPid, exitStatus, dbus, snapshot, readText };
 }
 
 export async function boot(page, url, slow = 1) {
@@ -279,7 +281,23 @@ export function tokenizer() {
 
 // Compare two records step by step. Returns the summary and prints each
 // differing step with both values.
-export function compare(wasm, js, log = console.log) {
+// A step's windows are compared as the change it made (opened +, closed -),
+// so one window left open by an earlier difference is reported once, at the
+// step that caused it, and not again at every later step.
+function windowDelta(record) {
+	let previous = [];
+	return record.map((step) => {
+		if (!step || !Array.isArray(step.windows)) return step;
+		const count = (list) => list.reduce((m, k) => m.set(k, (m.get(k) ?? 0) + 1), new Map());
+		const now = count(step.windows), before = count(previous), delta = [];
+		for (const [k, n] of now) for (let i = (before.get(k) ?? 0); i < n; i++) delta.push('+' + k);
+		for (const [k, n] of before) for (let i = (now.get(k) ?? 0); i < n; i++) delta.push('-' + k);
+		previous = step.windows;
+		return { ...step, windows: delta.sort() };
+	});
+}
+export function compare(wasmRecord, jsRecord, log = console.log) {
+	const wasm = windowDelta(wasmRecord), js = windowDelta(jsRecord);
 	let equal = 0;
 	const differ = [];
 	const steps = Math.max(wasm.length, js.length);

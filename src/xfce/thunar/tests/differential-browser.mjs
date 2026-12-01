@@ -64,6 +64,7 @@ async function side(query) {
 		const step = async (name, action, { settleFirst = true } = {}) => {
 			if (only && !only.some((p) => name.startsWith(p))) return;
 			let result;
+			await d.mark(name);
 			try { result = normalize(await action()); } catch (error) { result = { harnessError: String(error.message || error) }; }
 			if (settleFirst) await settle();
 			record.push({ step: name, result, windows: await view(), files: await files() });
@@ -129,7 +130,13 @@ async function side(query) {
 		await step('remote Thunar sub', () => d.run(['Thunar', ROOT + '/sub']));
 		await step('remote Thunar --window ROOT', () => d.run(['Thunar', '--window', ROOT]));
 		await step('remote Thunar file selects parent', () => d.run(['Thunar', ROOT + '/a.txt']));
-		await step('remote Thunar missing path', () => d.run(['Thunar', ROOT + '/missing']));
+		await step('remote Thunar missing path', async () => {
+			const result = d.run(['Thunar', ROOT + '/missing']).catch((error) => ({ harnessError: String(error.message || error) }));
+			// thunar_dialogs_show_error runs the Error dialog; the remote waits for it
+			const settled = await Promise.race([result, pause(d.T(8000)).then(() => 'waiting')]);
+			return settled === 'waiting' ? { waitingForDialog: true } : settled;
+		});
+		await step('close the Error dialog', escapeTop);
 		await step('remote Thunar -B', () => d.run(['Thunar', '-B', ROOT + '/a.txt']));
 		await step('escape after -B', escapeTop);
 

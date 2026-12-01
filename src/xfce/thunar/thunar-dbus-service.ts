@@ -302,6 +302,9 @@ const errorDomains: Record<string, readonly string[]> = {
 	'g-file-error-quark': ['EXIST', 'ISDIR', 'ACCES', 'NAMETOOLONG', 'NOENT', 'NOTDIR', 'NXIO', 'NODEV', 'ROFS', 'TXTBSY',
 		'FAULT', 'LOOP', 'NOSPC', 'NOMEM', 'MFILE', 'NFILE', 'BADF', 'INVAL', 'PIPE', 'AGAIN', 'INTR', 'IO', 'PERM', 'NOSYS', 'FAILED'],
 	'g-shell-error-quark': ['BAD_QUOTING', 'EMPTY_STRING', 'FAILED'],
+	// GSpawnError
+	'g-exec-error-quark': ['FORK', 'READ', 'CHDIR', 'ACCES', 'PERM', 'TOO_BIG', 'NOEXEC', 'NAMETOOLONG', 'NOENT', 'NOMEM',
+		'NOTDIR', 'LOOP', 'TXTBUSY', 'IO', 'NFILE', 'MFILE', 'INVAL', 'ISDIR', 'LIBBAD', 'FAILED'],
 	'g-key-file-error-quark': ['UNKNOWN_ENCODING', 'PARSE', 'NOT_FOUND', 'KEY_NOT_FOUND', 'GROUP_NOT_FOUND', 'INVALID_VALUE'],
 };
 // g_dbus_error_encode_gerror for an unregistered domain
