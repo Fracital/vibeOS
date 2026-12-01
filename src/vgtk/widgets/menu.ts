@@ -78,6 +78,16 @@ export class GtkMenu extends GtkContainer {
 	getKeyboardMode():boolean{return this.keyboardMode;}
 	// The menu's popup GtkWindow mnemonics-visible, as labels read it.
 	getMnemonicsVisible():boolean{return this.mnemonicsVisible;}
+	private refocusing=false;
+	// the widget popupAtWidget anchored this menu at (a menu bar item for a menu bar's menus)
+	private anchorWidget?:GtkWidget;
+	// the innermost open submenu of this hierarchy (a visited set stops a
+	// stale submenu link that leads back up)
+	private innermostMenu():GtkMenu{
+		let menu:GtkMenu=this;const seen=new Set<GtkMenu>([this]);
+		while(menu.submenu?.getProperty('visible')&&!seen.has(menu.submenu)){menu=menu.submenu;seen.add(menu);}
+		return menu;
+	}
 	private parentMenu():GtkMenu|undefined{const parent=this.owner?.parent;return parent instanceof GtkMenu?parent:undefined;}
 	private applyMnemonicsVisible(visible:boolean):void{
 		this.mnemonicsVisible=visible;
@@ -167,6 +177,29 @@ export class GtkMenu extends GtkContainer {
 		document.addEventListener('pointerdown', event => {
 			if (!this.containsPopup(event.target as Node)) this.popdown();
 		}, { capture: true, signal: this.popupListeners.signal });
+		// A menu bar's menus (anchored at a GtkMenuBar item) share the bar's
+		// own key and focus handling, and a GtkPopover does not grab here.
+		const grab=!parentMenu&&!this.owner&&!this.element.classList.contains('g-popover')&&this.anchorWidget?.parent?.element.getAttribute('role')!=='menubar';
+		// gtk_menu_popup_internal grabs the keyboard (gtk_grab_add and
+		// gdk_seat_grab of the menu's window): keys go to the menu hierarchy
+		// wherever the DOM focus is, the innermost open submenu first. The
+		// right-click or press that opened the menu can leave the focus on
+		// its trigger, and keys sent then went to the page.
+		if(grab)document.addEventListener('keydown', event => {
+			if (event.defaultPrevented || this.containsPopup(event.target as Node)) return;
+			this.innermostMenu().key(event as KeyboardEvent);
+		}, { capture: true, signal: this.popupListeners.signal });
+		// The grab also keeps the focus: a frame (an HTML window's iframe)
+		// that takes it while the menu is up would get the keys meant for
+		// the menu. Only a focus change from outside every menu is undone,
+		// once per change, so two grabbing menus cannot trade the focus.
+		if(grab)document.addEventListener('focusin', event => {
+			const target = event.target as Element | null;
+			if (this.refocusing || !this.getProperty('visible') || this.containsPopup(target as Node) || target?.closest?.('.g-menu,.vgtk-menu-surface')) return;
+			const menu = this.innermostMenu();
+			this.refocusing = true;
+			try { (menu.selected ?? menu).grabFocus(); } finally { this.refocusing = false; }
+		}, { capture: true, signal: this.popupListeners.signal });
 		this.selectItem();
 		this.updateMnemonics();
 		if(this.surface&&this.decoration)paintGtkPopup(this.surface,this.decoration,this.element);
@@ -224,12 +257,14 @@ export class GtkMenu extends GtkContainer {
 	// to the event being dispatched, as gtk_get_current_event.
 	popupAtPointer(event: {clientX: number; clientY: number;target?:EventTarget|null},owner?:GtkWidget,trigger?:Event): void {
 		const target=owner?.element??(event.target instanceof Element?event.target:this.element.ownerDocument.elementFromPoint(event.clientX,event.clientY)??undefined);
+		this.anchorWidget=undefined;
 		const offset=this.element.classList.contains('g-popover')?0:1;
 		const x=event.clientX+offset,y=event.clientY+offset;
 		this.placement={point:()=>[x,y],menuAnchor:'north-west'};
 		this.place(x,y,'north-west',target,trigger??(typeof Event!=='undefined'&&event instanceof Event?event:undefined));
 	}
 	popupAtWidget(widget: GtkWidget, widgetAnchor: MenuAnchor = 'south-west', menuAnchor: MenuAnchor = 'north-west',trigger?:Event): void {
+		this.anchorWidget=widget;
 		this.placement={point:()=>anchor(widget.element.getBoundingClientRect(),widgetAnchor),menuAnchor};
 		const [x, y] = anchor(widget.element.getBoundingClientRect(), widgetAnchor);
 		this.place(x, y, menuAnchor,widget.element,trigger);
