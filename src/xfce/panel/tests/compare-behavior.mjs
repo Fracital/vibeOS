@@ -170,6 +170,9 @@ async function mark() {
 }
 // What one case left behind, against its mark
 async function observe(native, base, extra = {}) {
+	// a tooltip is a temp toplevel in the wasm panel and a DOM node in the
+	// JS one: move the pointer off the panel so neither counts as a popup
+	await move(900, 400); await sleep(400);
 	const spawns = await ev(`return s.kernel.events.slice(globalThis.__panelEvents).filter(e=>e.kind==='spawn'&&JSON.stringify(e.argv)!=='["xfconf-query","-c","xfce4-panel","-lv"]').map(e=>[e.name,e.argv])`);
 	return {spawns, windows: await windows(), popups: await popups(native), xfconf: xfconfDiff(base.xfconf, await xfconf()), ...extra};
 }
