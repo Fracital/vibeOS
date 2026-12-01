@@ -11,6 +11,7 @@ import { columns } from './thunar-enum-types';
 import type { StandardViewState } from './thunar-standard-view';
 import type { FileRow } from './thunar-tree-view-model';
 import { syncFileRows, syncFileSelection, ThunarViewportSync } from './thunar-list-store';
+import { isContextMenuKey, lastSelectedRect, queuePopup, suppressDomContextMenu, type MenuPointer } from './thunar-menu.view';
 
 export interface IconViewLayout {
 	orientation:'horizontal'|'vertical'; width:number; margin:number; layout:'rows'|'columns';
@@ -61,8 +62,37 @@ export abstract class ThunarAbstractIconView {
 		this.viewportObserver.observe(this.scrolledWindow.element);
 		this.iconView.connect('selection-changed',()=>{if(!this.applying)privateSend('selection',this.getSelectedItems())});
 		this.iconView.connect('item-activated',(_sender,path:TreePath)=>{const uri=this.uriAtPath(path);if(uri)privateSend('activate',uri)});
+		this.iconView.connect('button-press-event',(_sender,event:PointerEvent)=>this.buttonPress(event));
+		this.iconView.connect('key-press-event',(_sender,event:KeyboardEvent)=>{
+			// thunar_abstract_icon_view_key_press_event: "Menu" or "<Shift>F10"
+			if(!isContextMenuKey(event))return false;
+			this.contextMenu?.();return true;
+		});
+		suppressDomContextMenu(this.scrolledWindow.element);
 		this.scrolledWindow.showAll();
 	}
+	// thunar_standard_view_context_menu, set by the window
+	contextMenu?:(pointer?:MenuPointer)=>void;
+	// thunar_abstract_icon_view_button_press_event, right button: an item is
+	// selected (Control keeps the others) and the menu queued; an empty
+	// area without modifiers clears the selection and opens the folder menu
+	private buttonPress(event:PointerEvent):boolean{
+		if(event.button!==2||!this.contextMenu)return false;
+		const view=this.iconView,rect=view.element.getBoundingClientRect();
+		view.grabFocus();
+		const item=view.getItemAtPos(event.clientX-rect.left-view.element.clientLeft,event.clientY-rect.top-view.element.clientTop);
+		if(item){
+			const selected=view.getSelectedPaths().some(other=>other.length===item.path.length&&other.every((index,i)=>index===item.path[i]));
+			if(!selected){if(!event.ctrlKey)view.unselectAll();view.selectPath(item.path)}
+			queuePopup(view.element,event,pointer=>this.contextMenu?.(pointer));
+		}else if(!(event.ctrlKey||event.shiftKey||event.altKey||event.metaKey)){
+			view.unselectAll();
+			this.contextMenu({clientX:event.clientX,clientY:event.clientY});
+		}
+		return true;
+	}
+	// thunar_gtk_menu_popup_at_focus: the last selected item
+	keyboardAnchor():DOMRect|undefined{return lastSelectedRect(this.iconView.element,null)}
 	protected abstract getLayout(state:StandardViewState):IconViewLayout;
 	private uriAtPath(path:TreePath):string|undefined{const iter=this.store.getIter(path);return iter?this.store.get<string>(iter,2):undefined}
 	getSelectedItems():string[]{return this.iconView.getSelectedPaths().map(path=>this.uriAtPath(path)).filter((uri):uri is string=>uri!==undefined)}

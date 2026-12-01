@@ -12,6 +12,7 @@ import { detailsNameRendererProperties } from './thunar-column-model';
 import type { StandardViewState } from './thunar-standard-view';
 import type { FileRow } from './thunar-tree-view-model';
 import { syncFileRows, syncFileSelection, ThunarViewportSync } from './thunar-list-store';
+import { isContextMenuKey, lastSelectedRect, queuePopup, suppressDomContextMenu, type MenuPointer } from './thunar-menu.view';
 const iconColumn=columns.length, uriColumn=columns.length+1;
 type Send=(type:string,payload?:CloneValue)=>void;
 // Shared vgtk API is being ported separately. Until that held patch is
@@ -86,8 +87,48 @@ export class ThunarDetailsView {
 		this.treeView.connect('row-activated',(_sender,path:TreePath)=>{
 			const uri=this.uriAtPath(path);if(uri!==undefined)this.send('activate',uri);
 		});
+		this.treeView.connect('button-press-event',(_sender,event:PointerEvent)=>this.buttonPress(event));
+		this.treeView.connect('key-press-event',(_sender,event:KeyboardEvent)=>{
+			// thunar_details_view_key_press_event: "Menu" or "<Shift>F10"
+			if(!isContextMenuKey(event))return false;
+			this.contextMenu?.();return true;
+		});
+		suppressDomContextMenu(this.scrolledWindow.element);
 		this.scrolledWindow.showAll();
 	}
+	// thunar_standard_view_context_menu, set by the window; a pointer opens
+	// the menu there, none at the keyboard focus
+	contextMenu?:(pointer?:MenuPointer)=>void;
+	// thunar_details_view_button_press_event, right button: an empty area
+	// clears the selection and opens the folder menu; the Name column
+	// selects the clicked row, other columns only drop a selection that
+	// does not contain it
+	private buttonPress(event:PointerEvent):boolean{
+		if(event.button!==2||!this.contextMenu)return false;
+		const tree=this.treeView,rect=tree.element.getBoundingClientRect();
+		tree.grabFocus();
+		const path=tree.getPathAtPos(event.clientX-rect.left,event.clientY-rect.top);
+		const modifiers=event.ctrlKey||event.shiftKey||event.altKey||event.metaKey;
+		if(!modifiers&&!path)tree.unselectAll();
+		if(!path){this.contextMenu({clientX:event.clientX,clientY:event.clientY});return true}
+		const selected=tree.getSelectedPaths().some(other=>other.length===path.length&&other.every((index,i)=>index===path[i]));
+		if(!selected){
+			tree.unselectAll();
+			if(this.columnAtEvent(event)==='THUNAR_COLUMN_NAME'&&this.uriAtPath(path)!==undefined)tree.selectPath(path);
+		}
+		queuePopup(tree.element,event,pointer=>this.contextMenu?.(pointer));
+		return true;
+	}
+	// the visible column under the pointer (gtk_tree_view_get_path_at_pos)
+	private columnAtEvent(event:PointerEvent):ThunarColumn|undefined{
+		const cell=event.target instanceof Element?event.target.closest('td'):null;
+		if(!(cell instanceof HTMLTableCellElement))return undefined;
+		const visible=this.treeView.getColumns().filter(column=>column.getProperty('visible'));
+		const widget=visible[cell.cellIndex];
+		return [...this.columnWidgets].find(([,value])=>value===widget)?.[0];
+	}
+	// thunar_gtk_menu_popup_at_focus: the first cell of the last selected row
+	keyboardAnchor():DOMRect|undefined{return lastSelectedRect(this.treeView.element,'td')}
 	private uriAtPath(path:TreePath):string|undefined{
 		const iter=this.store.getIter(path);return iter?this.store.get<string>(iter,uriColumn):undefined;
 	}

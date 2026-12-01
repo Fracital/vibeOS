@@ -23,6 +23,11 @@ import { ThunarPropertiesDialogs, propertiesDialogServices } from './thunar-prop
 import { ThunarChooserDialogs, chooserDialogServices } from './thunar-chooser-dialog';
 import { ThunarRenamerDialogs, renamerFileRename } from './thunar-renamer-dialog';
 import { listGuestDirectory } from '../../vgtk/platform/choosers';
+import { ThunarContentTypes } from './thunar-content-types';
+import { columns } from './thunar-enum-types';
+import type { ThunarColumn } from './thunar-enum-types';
+import { notebookTabMenu, toolbarMenu, statusbarMenu, statusBarInfoToggleBit, notPortedActions, TWP_SET_WALLPAPER, type MenuItem, type MenuNode, type ShortcutGroup } from './thunar-menu';
+import { buildStandardViewMenu, buildLocationButtonMenu, buildShortcutMenu, shortcutsVisibilityMenu, resolveMenuIcons, menuNodeAt, type ContextMenuServices, type ContextMenuTarget } from './thunar-context-menus';
 export interface NewWindowState {history:HistoryLists;firstVisible:string|null}
 export interface WindowTabsState {pages:{id:number;title:TabTitle}[];activeId:number|null;showTabs:boolean}
 export interface WindowSettings {
@@ -276,8 +281,133 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 			else if(openNewWindow)await openNewWindow(uri);
 		}
 	};
+	// the context menus: thunar_standard_view_context_menu,
+	// thunar_location_buttons_context_menu, thunar_shortcuts_view_context_menu,
+	// thunar_window_notebook_popup_menu, thunar_window_toolbar_popup_menu and
+	// thunar_statusbar_context_menu; the view asks, the worker builds the
+	// item list, the view reports the activated item
+	const appInfoService=(services as {appInfo?:ContextMenuServices['appInfo']}).appInfo;
+	const menuServices:ContextMenuServices={
+		files,metadata,types:new ThunarContentTypes(services,metadata),prefs,fs:services.fs,env:services.env,icons:services.icons,scale,home,appInfo:appInfoService,
+		canPaste:async()=>!!clipboard&&await clipboard.getCanPaste(),
+	};
+	type MenuRecord={serial:number;items:MenuNode[];target:ContextMenuTarget|null;view:StandardViewSession['view']|null};
+	let menuRecord:MenuRecord|undefined;
+	const sendMenu=async(serial:number,items:MenuNode[],target:ContextMenuTarget|null,menuView:MenuRecord['view'],redirectTooltips:boolean)=>{
+		const resolved=await resolveMenuIcons(items,menuServices,target?.applications??[]);
+		if(disposed)return;
+		menuRecord={serial,items,target,view:menuView};
+		context.send('context-menu',{serial,items:resolved,redirect:redirectTooltips} as unknown as CloneValue);
+	};
+	const zoomProperty=(type:ThunarViewType)=>type==='ThunarIconView'?'last-icon-view-zoom-level':type==='ThunarCompactView'?'last-compact-view-zoom-level':'last-details-view-zoom-level';
+	const buildMenu=async(serial:number,data:{kind?:unknown;tab?:unknown;selected?:unknown;uri?:unknown;group?:unknown})=>{
+		switch(data.kind){
+			case 'view':{
+				const page=tabs.getPages().find(page=>page.id===data.tab),target=page?.view.session.view,dir=target?.getCurrentDirectory();
+				if(!target||!dir)return;
+				// the selection the view shows when the menu was asked for
+				const uris=new Set(Array.isArray(data.selected)?data.selected.filter((uri):uri is string=>typeof uri==='string'):[]);
+				const selected=target.model.getFiles().filter(file=>uris.has(file.uri));
+				const built=await buildStandardViewMenu(menuServices,dir,selected,{sortColumn:target.model.getSortColumn(),sortOrder:target.model.getSortOrder(),viewType:target.getViewType(),zoomLevel:prefs.getProperty<string>(zoomProperty(target.getViewType()))});
+				await sendMenu(serial,built.items,built.target,target,true);return;
+			}
+			case 'location-button':{
+				if(typeof data.uri!=='string')return;
+				const file=await files.getForUri(data.uri);
+				const built=await buildLocationButtonMenu(menuServices,file,view.getCurrentDirectory());
+				await sendMenu(serial,built.items,built.target,view,true);return;
+			}
+			case 'shortcut':{
+				if(typeof data.uri!=='string'||typeof data.group!=='string')return;
+				const file=await files.getForUri(data.uri);
+				const built=await buildShortcutMenu(menuServices,file,data.group as ShortcutGroup);
+				await sendMenu(serial,built.items,built.target,view,true);return;
+			}
+			case 'shortcut-visibility':await sendMenu(serial,shortcutsVisibilityMenu(shortcuts.getAllRows()),null,null,false);return;
+			case 'tab':await sendMenu(serial,notebookTabMenu(),null,null,false);return;
+			case 'toolbar':await sendMenu(serial,toolbarMenu(prefs.getProperty<boolean>('last-menubar-visible')),null,null,false);return;
+			case 'statusbar':await sendMenu(serial,statusbarMenu(prefs.getProperty<number>('misc-status-bar-active-info')),null,null,false);return;
+		}
+	};
+	// the activate (or toggled) handlers of the menu items
+	const runMenuAction=async(record:MenuRecord,node:MenuItem)=>{
+		const target=record.target,menuView=record.view??view,action=node.action!,arg=node.arg;
+		const targetFiles=target?.files??[];
+		const missing=(key=action)=>context.send('menu-action-missing',{label:node.label.replace(/_(_?)/g,'$1'),text:notPortedActions[key]??key});
+		const sortBy=async(column:unknown)=>{if(typeof column==='string'&&columns.includes(column as ThunarColumn))await menuView.sort(column as ThunarColumn)};
+		switch(action){
+			// thunar_action_manager_action_open: activate the files, folders
+			// change the directory
+			case 'open':
+				for(const file of targetFiles){
+					if(!tabIsOpen(menuView))break;
+					if(menuView.model.getFiles().includes(file))await menuView.activate(file.uri);
+					else if(file.isDirectory())await menuView.navigate(file.uri);
+				}
+				return;
+			case 'open-with-app':{
+				const app=target?.applications.find(app=>app.id===arg);
+				if(app&&appInfoService&&!await appInfoService.launchAppInfo(app,targetFiles.map(file=>file.uri)))throw new GioError('FAILED','Failed to open selection with '+app.displayName);
+				return;
+			}
+			case 'open-in-new-tab':await openFolders(targetFiles.filter(file=>file.isDirectory()).map(file=>file.uri),true);return;
+			case 'open-in-new-window':{
+				const uris=targetFiles.filter(file=>file.isDirectory()).map(file=>file.uri);
+				if(uris.length>1){const id=++requestId;openFoldersRequest={id,uris};context.send('open-folders-dialog',{id,count:uris.length})}
+				else await openFolders(uris,false);
+				return;
+			}
+			case 'open-with-other':case 'set-default-app':
+				if(targetFiles.length===1)await chooserDialogs.open(targetFiles[0],true,action==='set-default-app',true);
+				return;
+			case 'properties':if(targetFiles.length)await propertiesDialogs.open(targetFiles,true);return;
+			case 'rename':await program.receive({type:'request-rename'});return;
+			case 'cut':await program.receive({type:'cut-files'});return;
+			case 'copy':await program.receive({type:'copy-files',payload:targetFiles.map(file=>file.uri)});return;
+			case 'paste':await program.receive({type:'paste-files'});return;
+			case 'paste-link':await program.receive({type:'paste-link'});return;
+			// thunar_action_manager_action_paste_into_folder
+			case 'paste-into-folder':{
+				const folder=targetFiles[0],directory=folder?.path;
+				if(!clipboard||!directory||!folder.isWritable()||job)return;
+				startJob(directory,(signal,completed)=>clipboard.pasteFiles(directory,{signal,ask:askConflict,onCopied:(_source,path)=>completed(path)},false));
+				return;
+			}
+			case 'create-folder':await program.receive({type:'request-create-folder',payload:target?.directory?.uri});return;
+			case 'create-document':
+				if(arg==null)await program.receive({type:'request-create-file',payload:target?.directory?.uri});
+				else missing('create-document-template');
+				return;
+			// thunar_application_trash_files and _unlink_files run in the
+			// application, which owns the confirmation and the job
+			case 'move-to-trash':case 'delete':context.send(action==='delete'?'app-unlink-files':'app-trash-files',{uris:targetFiles.map(file=>file.uri)});return;
+			case 'zoom-in':await menuView.zoom(1);return;
+			case 'zoom-out':await menuView.zoom(-1);return;
+			case 'zoom-reset':await menuView.zoom(0);return;
+			// thunar_standard_view_set_sort_column toggles the order on the
+			// sorted column
+			case 'sort-by-name':case 'sort-by-size':case 'sort-by-type':case 'sort-by-mtime':case 'sort-by-dtime':await sortBy(arg);return;
+			case 'sort-ascending':if(menuView.model.getSortOrder()==='descending')await sortBy(menuView.model.getSortColumn());return;
+			case 'sort-descending':if(menuView.model.getSortOrder()==='ascending')await sortBy(menuView.model.getSortColumn());return;
+			case 'sort-folders-first':await prefs.set('misc-folders-first',!prefs.getProperty<boolean>('misc-folders-first'));return;
+			case 'sort-hidden-last':await prefs.set('misc-hidden-last',!prefs.getProperty<boolean>('misc-hidden-last'));return;
+			case 'new-tab':await program.receive({type:'new-tab'});return;
+			case 'switch-previous-tab':await program.receive({type:'previous-tab'});return;
+			case 'switch-next-tab':await program.receive({type:'next-tab'});return;
+			case 'close-tab':await program.receive({type:'close-tab'});return;
+			case 'view-menubar':await program.receive({type:'toggle-menubar'});return;
+			case 'statusbar-toggle':
+				if(typeof arg==='number')await prefs.set('misc-status-bar-active-info',statusBarInfoToggleBit(prefs.getProperty<number>('misc-status-bar-active-info'),arg));
+				return;
+			// thunar_shortcuts_view_context_menu_visibility_toggled: the item
+			// was active before the toggle, so the row hides
+			case 'shortcut-visibility':if(typeof arg==='string')await shortcuts.setHidden(arg,node.active===true);return;
+			case 'custom-action':missing(arg===TWP_SET_WALLPAPER?'set-wallpaper':'custom-action');return;
+			default:missing();
+		}
+	};
 	let started=false;
-	return {
+	const program:WorkerProgram={
 		async receive(message:ProgramMessage){
 			try{
 				if(message.type!=='window-init'&&!tabs.getActiveView())return;
@@ -359,6 +489,19 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 						if(!openFoldersRequest||reply?.id!==openFoldersRequest.id)return;
 						const request=openFoldersRequest;openFoldersRequest=undefined;
 						if(reply.accepted===true)await openFolders(request.uris,false);
+						return;
+					}
+					case 'context-menu-request':{
+						const data=message.payload as {serial?:unknown}|undefined;
+						if(typeof data?.serial==='number')await buildMenu(data.serial,data as Parameters<typeof buildMenu>[1]);
+						return;
+					}
+					case 'context-menu-activate':{
+						const data=message.payload as {serial?:unknown;path?:unknown}|undefined,record=menuRecord;
+						if(!record||data?.serial!==record.serial||!Array.isArray(data.path)||!data.path.every(index=>typeof index==='number'))return;
+						menuRecord=undefined;
+						const node=menuNodeAt(record.items,data.path as number[]);
+						if(node&&node.kind!=='separator'&&node.action!==undefined)await runMenuAction(record,node);
 						return;
 					}
 					case 'open-selected':{
@@ -537,13 +680,16 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 					case 'request-create-folder':
 					case 'request-create-file':{
 						const folder=message.type==='request-create-folder';
-						const dir=view.getCurrentDirectory();
+						// a context menu names the action manager's folder (a
+						// location button or a shortcut), the menubar the view's
+						const named=typeof message.payload==='string';
+						const dir=named?await files.getForUri(message.payload as string).catch(()=>null):view.getCurrentDirectory();
 						if(job||!(folder?transferFS.mkdirExclusive:services.fs.createExclusive)||!dir?.path||!dir.isWritable())return;
 						const directory=dir.path,id=++requestId;
 						const names=new Set(await services.fs.readDir(directory));
-						if(disposed||view.getCurrentDirectory()?.path!==directory)return;
+						if(disposed||!named&&view.getCurrentDirectory()?.path!==directory)return;
 						const icon=await services.icons.lookup(folder?'folder':'text-x-generic',48,scale()).catch(()=>undefined);
-						if(disposed||view.getCurrentDirectory()?.path!==directory)return;
+						if(disposed||!named&&view.getCurrentDirectory()?.path!==directory)return;
 						createRequest={id,directory,folder};
 						context.send('create-file-dialog',{id,folder,name:nextNewFileNameRaw(names,folder?'New Folder':'New Empty File','new',folder),iconUrl:icon?.url??''});
 						return;
@@ -560,7 +706,8 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 					}
 					case 'cut-files':
 					case 'copy-files':
-						if(clipboard&&!job&&(message.type!=='cut-files'||transferFS.renameNoReplace))await clipboard.copyFiles(view.getSelectedFiles(),message.type==='cut-files');
+						// a context menu copies its action manager's files
+						if(clipboard&&!job&&(message.type!=='cut-files'||transferFS.renameNoReplace))await clipboard.copyFiles(Array.isArray(message.payload)?(message.payload as string[]):view.getSelectedFiles(),message.type==='cut-files');
 						await publishActions();return;
 					case 'paste-link':
 					case 'paste-files':{
@@ -604,6 +751,7 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 				}
 			}catch(error){context.send('error',error instanceof Error?error.message:String(error))}
 		},
-		dispose(){disposed=true;generation++;preferencesDialogs.dispose();propertiesDialogs.dispose();chooserDialogs.dispose();renamerDialogs.dispose();job?.abort();conflict?.resolve('cancel');conflict=undefined;createRequest=undefined;patternRequest=undefined;openFoldersRequest=undefined;clearRenameRequest();stopClipboard?.();stopIcons();stopScale();shortcuts.dispose();pathButtons.clear();for(const id of [...prefSignals,...tabPrefSignals])prefs.disconnect(id);tabs.dispose();resources.dispose()},
+		dispose(){disposed=true;generation++;menuRecord=undefined;preferencesDialogs.dispose();propertiesDialogs.dispose();chooserDialogs.dispose();renamerDialogs.dispose();job?.abort();conflict?.resolve('cancel');conflict=undefined;createRequest=undefined;patternRequest=undefined;openFoldersRequest=undefined;clearRenameRequest();stopClipboard?.();stopIcons();stopScale();shortcuts.dispose();pathButtons.clear();for(const id of [...prefSignals,...tabPrefSignals])prefs.disconnect(id);tabs.dispose();resources.dispose()},
 	};
+	return program;
 }

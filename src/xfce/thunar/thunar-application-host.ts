@@ -322,6 +322,17 @@ export async function runThunar(io:NativeCliInvocation,services:PlatformServices
 					if(pending){dialogs.delete(token!);pending(0);}
 					return;
 				}
+				// thunar_action_manager_action_move_to_trash and _delete call
+				// thunar_application_trash_files and _unlink_files with the window
+				if(type==='app-trash-files'||type==='app-unlink-files'){
+					const uris=(payload as {uris?:unknown}|undefined)?.uris;
+					const list=Array.isArray(uris)?uris.filter((uri):uri is string=>typeof uri==='string'):[];
+					void (async()=>{
+						const fileList=await Promise.all(list.map(uri=>app.fileGet(uri)));
+						if(type==='app-trash-files')await app.trashFiles(handle,fileList);else await app.unlinkFiles(handle,fileList);
+					})().catch(error=>platform.showError(handle,error,type==='app-trash-files'?'Failed to move files to the trash':'Failed to delete files'));
+					return;
+				}
 				if(type==='tabs'){
 					const active=(payload as {activeId?:number|null}|undefined)?.activeId??null;
 					handle.activeTab=active;

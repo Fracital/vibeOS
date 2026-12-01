@@ -32,6 +32,7 @@ import { createPreferencesDialogHost } from './thunar-preferences-dialog.view';
 import { ThunarPropertiesDialogsView } from './thunar-properties-dialog.view';
 import { ThunarChooserDialogsView } from './thunar-chooser-dialog.view';
 import { ThunarRenamerDialogsView } from './thunar-renamer-dialog.view';
+import { showThunarMenu, suppressDomContextMenu, isContextMenuKey, type MenuNodeView, type MenuPointer } from './thunar-menu.view';
 import { showCreateFileDialog, showCopyConflictDialog, showSelectPatternDialog, showErrorDialog, showRenameFileDialog, showOpenFoldersDialog, showAppMessageDialog, type AppMessageDialogSpec } from './thunar-dialogs.view';
 type MenuAction=[label:string,action?:string];
 const menus:Record<string,MenuAction[]>={
@@ -91,6 +92,9 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 			context.send('tab-event',{id,type,payload});
 		};
 		const details=new ThunarDetailsView(send),icons=new ThunarIconView(send),compact=new ThunarCompactView(send);
+		// thunar_standard_view_context_menu with the selection the view shows
+		details.contextMenu=pointer=>requestContextMenu({kind:'view',tab:id,selected:details.getSelectedFiles()},pointer?{pointer,anchor:details.treeView}:{anchor:details.treeView,anchorRect:details.keyboardAnchor()});
+		for(const iconView of [icons,compact])iconView.contextMenu=pointer=>requestContextMenu({kind:'view',tab:id,selected:iconView.getSelectedItems()},pointer?{pointer,anchor:iconView.iconView}:{anchor:iconView.iconView,anchorRect:iconView.keyboardAnchor()});
 		// thunar-window.c:3106-3142, built without VTE: every tab has a
 		// vertical paned with a non-resizing empty placeholder. showAll()
 		// deliberately shows the placeholder again, as in the frozen build.
@@ -105,6 +109,16 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 		const closeIcon=new GtkImage({'pixel-size':16,visible:true});
 		close.add(closeIcon);close.connect('clicked',()=>context.send('close-tab',id));
 		labelBox.packStart(label,true,true);labelBox.packEnd(close,false,false);
+		// thunar_window_notebook_button_press_event, button 3: the clicked tab
+		// becomes current, then thunar_window_notebook_popup_menu
+		labelBox.connect('button-press-event',(_sender,event:PointerEvent)=>{
+			if(event.button!==2)return false;
+			const page=pages.get(id);if(!page)return true;
+			notebook.setCurrentPage(notebook.pageNum(page.page));
+			requestContextMenu({kind:'tab'},{pointer:{clientX:event.clientX,clientY:event.clientY},anchor:labelBox});
+			return true;
+		});
+		suppressDomContextMenu(labelBox.element);
 		if(settings?.icons['close-tab'])closeIcon.setProperty('src',settings.icons['close-tab']);
 		const result={page,labelBox,label,close,closeIcon,details,icons,compact,widget:details.scrolledWindow as GtkWidget,state:undefined as StandardViewState|undefined};
 		pages.set(id,result);return result;
@@ -192,6 +206,64 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 		const request:HistoryMenuRequest={requestId:++historySerial,tab:activeId,directory:state.directory,type};
 		pendingHistory={request,pointer};context.send('history-menu',request as unknown as CloneValue);
 	}
+	// a context menu the worker builds (thunar-menu.ts); the reply pops up
+	// where the request was made
+	type MenuPlacement={pointer?:MenuPointer;anchor:GtkWidget;anchorRect?:DOMRect};
+	let menuSerial=0,pendingMenu:{serial:number;placement:MenuPlacement}|undefined;
+	const menuStatus=status.getContextId('Menu tooltip');
+	function requestContextMenu(request:Record<string,CloneValue>,placement:MenuPlacement):void{
+		if(disposed)return;
+		cancelHistoryMenu();popup?.popdown();
+		const serial=++menuSerial;pendingMenu={serial,placement};
+		context.send('context-menu-request',{...request,serial});
+	}
+	function showContextMenu(data:{serial:number;items:MenuNodeView[];redirect:boolean}):void{
+		const pending=pendingMenu;
+		if(pending?.serial!==data.serial)return;
+		pendingMenu=undefined;popup?.popdown();
+		const menu=showThunarMenu(data.items,{...pending.placement,
+			activate:path=>context.send('context-menu-activate',{serial:data.serial,path}),
+			// thunar_window_redirect_menu_tooltips_to_statusbar
+			statusbar:data.redirect?{push:text=>{status.pop(menuStatus);status.push(menuStatus,text)},pop:()=>status.pop(menuStatus)}:undefined,
+		});
+		if(menu){popup=menu;menu.connect('deactivate',()=>{if(popup===menu)popup=undefined})}
+	}
+	// thunar_window_toolbar_button_press_event and thunar_statusbar_button_press_event:
+	// button 3 anywhere the children leave it (the entry has its own menu)
+	toolbar.connect('button-press-event',(_sender,event:PointerEvent)=>{
+		if(event.button!==2||event.target instanceof Node&&location.element.contains(event.target))return false;
+		requestContextMenu({kind:'toolbar'},{pointer:{clientX:event.clientX,clientY:event.clientY},anchor:toolbar});return true;
+	});
+	status.connect('button-press-event',(_sender,event:PointerEvent)=>{
+		if(event.button!==2)return false;
+		requestContextMenu({kind:'statusbar'},{pointer:{clientX:event.clientX,clientY:event.clientY},anchor:status});return true;
+	});
+	suppressDomContextMenu(status.element);
+	toolbar.element.addEventListener('contextmenu',event=>{if(!(event.target instanceof Node&&location.element.contains(event.target)))event.preventDefault()});
+	locationButtons.contextMenu=(uri,button,pointer)=>requestContextMenu({kind:'location-button',uri},pointer?{pointer,anchor:button}:{anchor:button});
+	// thunar_shortcuts_view_button_press_event, button 3: an item row opens
+	// thunar_shortcuts_view_context_menu, a header or the empty area the
+	// visibility menu; thunar_shortcuts_view_popup_menu for the keyboard
+	const shortcutMenu=(row:Shortcut|undefined,placement:MenuPlacement)=>{
+		if(row?.uri&&row.group)requestContextMenu({kind:'shortcut',uri:row.uri,group:row.group},placement);
+		else requestContextMenu({kind:'shortcut-visibility'},placement);
+	};
+	tree.connect('button-press-event',(_sender,event:PointerEvent)=>{
+		if(event.button!==2)return false;
+		const rect=tree.element.getBoundingClientRect(),path=tree.getPathAtPos(event.clientX-rect.left,event.clientY-rect.top);
+		tree.grabFocus();
+		shortcutMenu(path?shortcutRows[path[0]]:undefined,{pointer:{clientX:event.clientX,clientY:event.clientY},anchor:tree});
+		return true;
+	});
+	tree.connect('key-press-event',(_sender,event:KeyboardEvent)=>{
+		if(!isContextMenuKey(event))return false;
+		const path=tree.getSelectedPaths()[0];
+		if(!path)return false;
+		const cell=tree.element.querySelectorAll('[aria-selected="true"]')[0]?.getBoundingClientRect();
+		shortcutMenu(shortcutRows[path[0]],{anchor:tree,anchorRect:cell});
+		return true;
+	});
+	suppressDomContextMenu(side.element);
 	const preferencesDialogs=createPreferencesDialogHost(context);
 	let path='';
 	let fileActions={create:false,folder:false,rename:false,copy:false,cut:false,paste:false,pasteLink:false},closeDialog:(()=>void)|undefined;
@@ -404,6 +476,16 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 					}
 					pending.item.setSensitive(data.apps.length>0||data.single===true);break;
 				}
+				case 'context-menu':showContextMenu(message.payload as unknown as {serial:number;items:MenuNodeView[];redirect:boolean});break;
+				case 'menu-action-missing':{
+					// an item upstream shows whose action the port lacks
+					const data=message.payload as unknown as {label:string;text:string};
+					if(context.mountTransient){closeDialog?.();closeDialog=showErrorDialog(context,'"'+data.label+'" is not available in this port',data.text,()=>{closeDialog=undefined})}
+					else setStatus('Not available in this port: '+data.text);
+					break;
+				}
+				// only a window of the application host trashes and deletes
+				case 'app-trash-files':case 'app-unlink-files':setStatus('Not available in this port: '+(message.type==='app-trash-files'?'Move to Trash':'Delete')+' without the Thunar application');break;
 				case 'file-actions':fileActions=message.payload as unknown as typeof fileActions;updateMenuSensitivity();break;
 				case 'select-pattern-dialog':{
 					const data=message.payload as unknown as {id:number;iconUrl:string};

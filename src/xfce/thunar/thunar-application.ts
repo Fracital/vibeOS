@@ -549,7 +549,7 @@ export class ThunarApplication implements ThunarDBusApplication {
 		this.launchJob(screen,'Creating symbolic links in "'+displayName(target)+'"...',()=>linkInto(this.platform.fs,list,target));
 	}
 	// thunar_application_unlink_files: confirmation dialog, then the unlink job
-	async unlinkFiles(screen:ThunarScreen,files:readonly ThunarFile[]):Promise<void>{
+	async unlinkFiles(screen:ThunarParent,files:readonly ThunarFile[]):Promise<void>{
 		if(!files.length)return;
 		// thunar_application_drop_descendant_files_from_list
 		const paths=this.collectTargets(files.map(file=>file.uri));
@@ -580,8 +580,10 @@ export class ThunarApplication implements ThunarDBusApplication {
 	}
 	// thunar_application_trash_files: an empty list fails its precondition
 	// and does nothing; _thunar_io_jobs_trash runs g_file_trash per file
-	async trashFiles(screen:ThunarScreen,files:readonly ThunarFile[]):Promise<void>{
+	async trashFiles(screen:ThunarParent,files:readonly ThunarFile[]):Promise<void>{
 		if(!files.length)return;
+		// `misc-confirm-move-to-trash` asks first (default off)
+		if(this.preferences?.getProperty<boolean>('misc-confirm-move-to-trash')&&!await this.confirmFileRemoval(screen,files,false))return;
 		const {fs,home,dataHome}=this.platform;
 		this.launchJob(screen,'Moving files into the trash...',async()=>{
 			for(const file of files)await trashFile(fs,file.uri,home,dataHome);

@@ -8,6 +8,7 @@ import { GtkToggleButton } from '../../vgtk/widgets/toggleButton';
 import { GtkLabel } from '../../vgtk/widgets/label';
 import { GtkImage } from '../../vgtk/widgets/image';
 import type { CloneValue } from '../../vgtk/shell';
+import type { GtkWidget } from '../../vgtk/widgets/widget';
 import { allocateLocationButtons, scrollLocationButtons, type ButtonRange, type LocationButtonRow } from './thunar-location-buttons';
 
 const escapeMarkup=(s:string)=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
@@ -27,6 +28,8 @@ export class ThunarLocationButtonsView {
 	private frame=0;
 	private visibleKey='';
 	private readonly send:(type:string,payload?:CloneValue)=>void;
+	// the window's request for a location button context menu
+	contextMenu?:(uri:string,button:GtkWidget,pointer?:{clientX:number;clientY:number})=>void;
 	constructor(send:(type:string,payload?:CloneValue)=>void,requestEntry:()=>void){
 		this.send=send;
 		this.root.addCssClass('linked');this.root.addCssClass('path-bar');
@@ -59,7 +62,19 @@ export class ThunarLocationButtonsView {
 						if(!this.applying){this.applying=true;try{button.setActive(true)}finally{this.applying=false}this.send('open',row.uri)}
 					});
 					this.root.packStart(button);
-					return {button,label,row};
+					const entry={button,label,row};
+					// thunar_location_button_button_press_event emits
+					// "popup-menu" for button 3, as the keyboard does:
+					// thunar_location_buttons_context_menu
+					button.connect('button-press-event',(_sender,event:PointerEvent)=>{
+						if(event.button!==2||!this.contextMenu)return false;
+						this.contextMenu(entry.row.uri,button,{clientX:event.clientX,clientY:event.clientY});return true;
+					});
+					button.connect('popup-menu',(_sender,event:MouseEvent)=>{
+						if(event.button!==2)this.contextMenu?.(entry.row.uri,button);
+						return true;
+					});
+					return entry;
 				});
 				// GTK displays root-to-leaf, though the model stores leaf-to-root.
 				for(let i=0;i<this.buttons.length;i++)this.root.reorderChild(this.buttons[this.buttons.length-1-i].button,i+1);
