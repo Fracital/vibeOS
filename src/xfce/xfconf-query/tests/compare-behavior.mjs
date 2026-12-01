@@ -107,7 +107,11 @@ async function boot(query) {
 		await pause(250);
 	}
 	// The boot splash covers the desktop and takes its clicks until it fades.
-	for (const until = Date.now() + 180000; await page.eval('(()=>{const l=document.getElementById("vo-loader");return !!l&&l.getClientRects().length>0&&getComputedStyle(l).opacity!=="0";})()');) {
+	// Under load the page main thread can block past one 30 s evaluate while
+	// native apps start (CDP Runtime.evaluate timed out, 2026-12-01 at load
+	// 75), so a failed read counts as "still covered" until the deadline.
+	const covered = () => page.eval('(()=>{const l=document.getElementById("vo-loader");return !!l&&l.getClientRects().length>0&&getComputedStyle(l).opacity!=="0";})()').catch(() => true);
+	for (const until = Date.now() + 180000; await covered();) {
 		if (Date.now() > until) throw Error('boot splash did not clear for ' + query);
 		await pause(250);
 	}
