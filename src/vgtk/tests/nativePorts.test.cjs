@@ -631,6 +631,7 @@ test('CLI view close hands the WM geometry to the command and drops a malformed 
 	assert.deepEqual(await two,{code:0});
 	assert.deepEqual(seen,[{width:640,height:530,maximized:false,fullscreen:false},undefined]);
 	await runtime.dispose();
+});
 
 test('multi-window CLI modal replies bypass an awaiting action and WM-close cancel retains the view',{timeout:10000},async()=>{
 	const ready=deferred(),done=deferred(),sent=[],mounted=new Set(),order=[];
