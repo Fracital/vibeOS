@@ -286,7 +286,10 @@ async function record(page, home) {
 
 async function run(mode) {
 	const profile = await mkdtemp(join(out, 'profile-'));
-	const url = base + '?native-xfdesktop=' + (mode === 'native' ? 1 : 0);
+	// Every JS port shares one session bus connection, so the harness's own
+	// xfconf-query runs (a default-on JS port) would be counted as the JS
+	// xfdesktop's traffic. The wasm xfconf-query keeps them apart in both runs.
+	const url = base + '?native-xfdesktop=' + (mode === 'native' ? 1 : 0) + '&native-xfconf-query=0';
 	const page = await openBrowser(profile, url);
 	const steps = [];
 	const visibleWindow = title => page.eval(`(() => { const w = [...document.querySelectorAll('.vo-window')].find(e => e.querySelector('.vo-window-title')?.textContent === ${JSON.stringify(title)} && e.getClientRects().length); return w?.getBoundingClientRect().toJSON() ?? null; })()`);
