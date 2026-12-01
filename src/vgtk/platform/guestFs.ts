@@ -94,8 +94,16 @@ export class GuestFileSystem implements FileSystem {
 			if(dead||reading)return;reading=true;
 			let current:string;
 			try{
-				const stat=await this.stat(path);
-				current=JSON.stringify(stat.directory?await Promise.all((await this.readDir(path)).map(async name=>[name,await this.stat(path+'/'+name).catch(()=>null)])):stat);
+				// a missing path (an XDG menu or applications directory that
+				// does not exist yet) is polled with exists, which answers
+				// false: a stat would reject with ENOENT every 500 ms, and the
+				// one in flight when the session page goes away is reported
+				// as an uncaught error on the vibeOS page
+				if(await this.call('exists',path)===false)current='missing';
+				else{
+					const stat=await this.stat(path);
+					current=JSON.stringify(stat.directory?await Promise.all((await this.readDir(path)).map(async name=>[name,await this.stat(path+'/'+name).catch(()=>null)])):stat);
+				}
 			}catch(error){current=String(error);}
 			finally{reading=false;}
 			if(dead)return;
