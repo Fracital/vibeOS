@@ -25,8 +25,9 @@ not changed by those patches. Do not treat a Node-only pass as wasm parity.
 
 ## Status
 
-Stage 1 core parser verified on 2026-11-25. Stages 2-6 pending. No browser
-or deployment claim. All 106 active command mappings were generated from
+Stage 1 core parser verified on 2026-11-25. Stages 2 to 6 landed on the
+claude/terminal-flip branch on 2026-12-01, see the section of that date at
+the end. The 2026-11-25 to 2026-11-26 notes below are kept as written. All 106 active command mappings were generated from
 the existing wasm build's parser-seq.py output (PARSER_INCLUDE_NOP off);
 the charset table generator reproduced all three generated files exactly.
 LGPL-3.0-or-later source notices and the license are retained.
@@ -944,3 +945,66 @@ Stage scripts, hashes, logs, raw RGBA captures and frozen reference
 files retained; temporary rebuilt dist, dusk and duplicate worker
 outputs removed after testing. Next: wait for dsh and shared renderer
 owners to resolve named residuals, then exact unmasked four-cell gate.
+
+## 2026-12-01: stages 2 to 6 on master's foundations, default on
+
+Branch claude/terminal-flip (worktree terminal-dsh-27e7b7), base 20306465.
+The terminal app, VTE model and dialogs from claude/terminal-dsh-27e7b7
+(2322c197) are rebased onto the landed foundations #1 to #3 and rewired to
+the canonical modules: the libxfce4ui XfceShortcutsEditor
+(src/xfce/libxfce4ui/xfce-shortcuts-editor.ts), GtkMenuBar.windowKeyEvent
+for Alt and F10, GtkWindow.setMnemonicModifier for shortcuts-no-mnemonics,
+and use-underline labels and buttons in the Preferences dialog.
+src/vgtk/platform/nativeDefaults.ts lists 'terminal' in defaultNativePorts;
+native-terminal=0 keeps the wasm xfce4-terminal and native-all=0 every
+wasm program. kernelFeatureDefaultPorts is not on master yet (xfce4-session
+flip, f1326097); terminal joins it when that lands.
+
+### Behavior differential
+
+tooling/terminal-differential.mjs runs one scripted session with real
+keyboard and pointer input on ?native-terminal=0 and on =1, each in a fresh
+profile, and compares per step the bytes typed into the PTY, the bytes the
+shell answered, the PTY size, the WM windows (title and geometry), the
+saved screen and scrollback text (Terminal > Save Contents into a guest
+file) and the xfce4-terminal xfconf channel before and after. Steps: launch
+from Applications, echo, history, line editing, Ctrl+C on sleep, tab
+completion, OSC 0 title, stty size, tty, environment, colored ls, 120 lines
+of scrollback, Save Contents, Shift+PageUp/PageDown, double click + copy +
+paste and the unsafe paste dialog, open/switch/close a tab, Zoom Out and
+Normal Size, Set Title, Preferences with mnemonics, a second Save Contents,
+exit.
+
+Fixes the differential forced, all on this branch:
+- the window opened at the top left at 802 px with a 78x24 PTY; it now
+  stays unmapped until window-show and opens at 234,169 813x513, 79x24;
+- a second tab resized the window to 817x546 with 80x24 PTYs; the new
+  tab no longer force-resizes from update_scrolling_bar and the VTE
+  queues a resize on a grid change (vte Terminal::set_size);
+- a title escape grew the client past the frame (GtkWindow reapplied its
+  default size on a title change, src/vgtk/widgets/window.ts);
+- Ctrl+C killed dsh (exit 130) and the JS terminal's shell sent different
+  bytes (no ESC[?2004l, ^C echoed): the shell now takes nativeHost's PTY
+  path like the wasm terminal's (src/dom/nativeHost.ts startBridge);
+- Save Contents opened a 247x156 chooser; it is 800x600 with the Name
+  entry focused and Save insensitive until a name is typed;
+- Edit > Preferences opened unfocused (menu items activated before the
+  menu shell went down, src/vgtk/widgets/menu.ts);
+- focus stayed on the body after a dialog or a closed tab (Firefox);
+- hidden notebook pages drew their combo labels over the visible page;
+- icon-name images (toolbar, tab close, dialog buttons) were empty; the
+  worker looks them up in the guest icon theme (icon-lookup).
+
+### Named wasm defect (not compared)
+
+Zoom In (<control>plus): under Broadway the wasm GTK accel match does not
+consume Shift for '+', so Ctrl+Shift+= never zooms the wasm terminal
+(probe 2026-12-01: 79x24, 813x513 unchanged in Chromium). The JS port
+zooms, as GTK on a real keymap does. Zoom Out and Normal Size match.
+
+### Not equivalent (pixels, recorded, not compared)
+
+The Preferences dialog differs in layout: 643x701 against 657x715, wider
+label column, dark unchecked check boxes, no frame around the notebook
+tabs, no icon on Close (window-close is not found in the guest theme), no
+window icon on the dialog frame. Function (mnemonics, writes) matches.
