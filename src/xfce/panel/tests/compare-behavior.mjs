@@ -107,7 +107,7 @@ async function popups(native) {
 		const windows=[...document.querySelectorAll('[data-vgtk-popup-window],.vgtk-popup-window')].filter(vis).length;
 		return {menus:menus+popovers,windows};})()`);
 	return page.eval(`(()=>{const d=${F}?.vibeosDaemon;if(!d)return null;const all=JSON.parse(d.UTF8ToString(d._broadway_wasm_toplevels_json()));
-		const vis=all.filter(t=>t.visible&&!t.listed&&t.type_hint!==6&&t.width>1&&t.height>1);
+		const vis=all.filter(t=>t.visible&&!t.listed&&t.type_hint!==6&&t.width>1&&t.height>1&&t.x+t.width>0&&t.y+t.height>0);
 		return {menus:vis.filter(t=>t.temp).length,windows:vis.filter(t=>!t.temp).length};})()`);
 }
 async function rawToplevels() {
@@ -115,7 +115,9 @@ async function rawToplevels() {
 }
 const xfconf = () => ev(`const r=await s.run(['xfconf-query','-c','xfce4-panel','-lv']);return r.stdout;`);
 function xfconfDiff(before, after) {
-	const parse = t => new Map(String(t ?? '').split('\n').filter(Boolean).map(l => { const m = /^(\S+)\s+(.*)$/.exec(l); return m ? [m[1], m[2]] : [l, '']; }));
+	// launcher items are copies named by the time they were made (launcher.c
+	// launcher_plugin_unique_filename), different in every run
+	const parse = t => new Map(String(t ?? '').replace(/\b\d{8,}\.desktop\b/g, 'N.desktop').split('\n').filter(Boolean).map(l => { const m = /^(\S+)\s+(.*)$/.exec(l); return m ? [m[1], m[2]] : [l, '']; }));
 	const a = parse(before), b = parse(after), out = [];
 	for (const [k, v] of b) if (!a.has(k)) out.push('+ ' + k + ' ' + v); else if (a.get(k) !== v) out.push('~ ' + k + ' ' + a.get(k) + ' -> ' + v);
 	for (const k of a.keys()) if (!b.has(k)) out.push('- ' + k);
@@ -146,7 +148,22 @@ async function boot(query) {
 // Plugin rectangles of the JS panel: each XfcePanelPlugin widget is named
 // "<module>-<id>" (xfce_panel_plugin_set_property PROP_UNIQUE_ID), which
 // vgtk maps to the element id.
-const pluginRects = () => page.eval(`(()=>{const out={};for(const e of document.querySelectorAll('[id]')){const m=/^([a-z-]+)-(\\d+)$/.exec(e.id);if(!m||!e.getClientRects().length)continue;const r=e.getBoundingClientRect();if(r.width<2||r.height<2)continue;out[e.id]={x:r.x,y:r.y,width:r.width,height:r.height};}return out;})()`);
+// A plugin whose widget keeps its own name (the Applications Menu, clock and
+// tray buttons) gets the gap between its neighbors in the default layout.
+const panelOrder = [['applicationsmenu-1','tasklist-2','separator-3','pager-4','separator-5','systray-6','separator-7','clock-8','separator-9','actions-10'],
+	['showdesktop-11','separator-12','launcher-13','launcher-14','launcher-15','launcher-16','separator-17','directorymenu-18']];
+const pluginRects = async () => {
+	const out = await namedPluginRects();
+	for (const order of panelOrder) for (let i = 0; i < order.length; i++) {
+		if (out[order[i]]) continue;
+		const prev = out[order[i - 1]], next = out[order[i + 1]], ref = prev ?? next;
+		if (!ref) continue;
+		const left = prev ? prev.x + prev.width : 0, right = next ? next.x : left + ref.height;
+		if (right - left >= 1) out[order[i]] = {x: left, y: ref.y, width: right - left, height: ref.height};
+	}
+	return out;
+};
+const namedPluginRects = () => page.eval(`(()=>{const out={};for(const e of document.querySelectorAll('[id]')){const m=/^([a-z-]+)-(\\d+)$/.exec(e.id);if(!m||!e.getClientRects().length)continue;const r=e.getBoundingClientRect();if(r.width<2||r.height<2)continue;out[e.id]={x:r.x,y:r.y,width:r.width,height:r.height};}return out;})()`);
 // A visible JS menu item by its label, for the point the wasm run reuses
 const menuItemPoint = label => page.eval(`(()=>{const items=[...document.querySelectorAll('.vgtk-menu-surface [role=menuitem]')].filter(e=>e.getClientRects().length);const e=items.find(e=>e.textContent.replace(/\\s+/g,' ').trim()===${JSON.stringify(label)})??items.find(e=>e.textContent.replace(/\\s+/g,' ').trim().startsWith(${JSON.stringify(label)}));if(!e)return null;const r=e.getBoundingClientRect();return {x:Math.round(r.x+Math.min(r.width/2,60)),y:Math.round(r.y+r.height/2)};})()`);
 const menuLabels = () => page.eval(`[...document.querySelectorAll('.vgtk-menu-surface')].filter(e=>e.getClientRects().length&&getComputedStyle(e).display!=='none').map(m=>[...m.querySelectorAll('[role=menuitem]')].filter(e=>e.getClientRects().length).map(e=>e.textContent.replace(/\\s+/g,' ').trim()))`);
