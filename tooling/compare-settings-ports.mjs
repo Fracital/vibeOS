@@ -330,8 +330,9 @@ async function runCell(options, side, program, scenario, url) {
 		if (scenario === 'help') {
 			const launched = await runDriver(browser, 'launch-window', { program: program.name, files: CONFIG_FILES });
 			if (!launched.windowRect) throw new Error('no WM frame for ' + program.name);
-			// the title bar, left of the title text: focus without a button
-			await browser.clickAt(launched.windowRect.x + 40, launched.windowRect.y + 14);
+			// the middle of the title bar: focuses the window without hitting
+			// the window menu icon or the frame buttons
+			await browser.clickAt(launched.windowRect.x + launched.windowRect.width / 2, launched.windowRect.y + 12);
 			await new Promise((done) => setTimeout(done, 500));
 			await browser.key('h', 1);
 			const after = await runDriver(browser, 'pid-windows', { pid: launched.pid, count: 2, timeout: 10000 });
