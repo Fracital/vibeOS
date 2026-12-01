@@ -1,20 +1,34 @@
-// Mousepad 0.7.0 e9b6bebf, mousepad/mousepad-encoding.c, and the g_convert
-// stand-in, differential against the host GLib and glibc iconv.
+// Mousepad 0.7.0 e9b6bebf, mousepad/mousepad-encoding.c, and g_convert over
+// the musl iconv of mousepad-iconv.ts, differential against the g_convert of
+// mousepad.wasm built for the host (tests/wasm-g-convert.mjs).
 // Run: node --test src/xfce/mousepad/mousepad-encoding.test.mjs
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {registerHooks} from 'node:module';
 import {spawnSync} from 'node:child_process';
-import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
+import {existsSync,mkdtempSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import * as enc from './mousepad-encoding.ts';
+import {MUSL_SRC,buildWasmGConvert,wasmGConvertDecl} from './tests/wasm-g-convert.mjs';
 
-// the oracle: g_convert as is, and read_bom/write_bom copied from
+// the ports use extensionless imports
+registerHooks({resolve(specifier,context,next){
+	if(/^\.\.?\//.test(specifier)&&!/\.[cm]?[jt]s$/.test(specifier)&&context.parentURL?.endsWith('.ts')){
+		const url=new URL(specifier+'.ts',context.parentURL);
+		if(existsSync(url))return {url:url.href,shortCircuit:true};
+	}
+	return next(specifier,context);
+}});
+const enc=await import('./mousepad-encoding.ts');
+const iconvPort=await import('./mousepad-iconv.ts');
+
+// the oracle: the wasm build's g_convert, and read_bom/write_bom copied from
 // mousepad-encoding.c with the MousepadEncoding enum copied from the header
 const oracleSource=String.raw`
 #include <glib.h>
 #include <stdio.h>
 #include <string.h>
+`+wasmGConvertDecl+String.raw`
 typedef enum
 {
   MOUSEPAD_ENCODING_NONE,
@@ -143,7 +157,7 @@ main (void)
           gsize written = 0;
           gchar *out;
           buf = unhex (f[3], &len);
-          out = g_convert ((const gchar *) buf, len, f[1], f[2], NULL, &written, &error);
+          out = wasm_g_convert ((const gchar *) buf, len, f[1], f[2], NULL, &written, &error);
           if (out != NULL)
             { fputs ("OK ", stdout); puthex ((guchar *) out, written); putchar ('\n'); g_free (out); }
           else
@@ -179,8 +193,11 @@ function buildOracle(){
 	const flags=spawnSync('pkg-config',['--cflags','--libs','glib-2.0'],{encoding:'utf8'});
 	if(flags.status!==0)return {skip:'pkg-config glib-2.0 is not available'};
 	const dir=mkdtempSync(join(tmpdir(),'mousepad-encoding-oracle-'));
+	const glibFlags=flags.stdout.trim().split(/\s+/);
+	const wasm=buildWasmGConvert(dir,glibFlags);
+	if(wasm.skip){rmSync(dir,{recursive:true,force:true});return {skip:wasm.skip};}
 	writeFileSync(join(dir,'oracle.c'),oracleSource);
-	const cc=spawnSync('cc',['-O1','-o',join(dir,'oracle'),join(dir,'oracle.c'),...flags.stdout.trim().split(/\s+/)],{encoding:'utf8'});
+	const cc=spawnSync('cc',['-O1','-o',join(dir,'oracle'),join(dir,'oracle.c'),...wasm.objects,...glibFlags],{encoding:'utf8'});
 	if(cc.error||cc.status!==0){rmSync(dir,{recursive:true,force:true});return {skip:cc.error?'cc is not available':'oracle did not compile: '+cc.stderr};}
 	return {dir,bin:join(dir,'oracle')};
 }
@@ -218,8 +235,6 @@ function differential(cases){
 // deterministic xorshift so failures reproduce
 function rng(seed){let s=seed>>>0||1;return ()=>{s^=s<<13;s>>>=0;s^=s>>17;s^=s<<5;s>>>=0;return s/4294967296;};}
 
-const singleByte=enc.encoding_infos.map(i=>i.charset).filter(c=>c&&!/^(UTF|UCS)/.test(c)&&!enc.MOUSEPAD_UNSUPPORTED_CHARSETS.includes(c));
-const unicode=['UTF-8','UTF-7','UTF-16LE','UTF-16BE','UCS-2LE','UCS-2BE','UTF-32LE','UTF-32BE'];
 
 test('encoding table: upstream order, charsets and labels',()=>{
 	assert.equal(enc.encoding_infos.length,enc.MOUSEPAD_N_ENCODINGS);
@@ -264,76 +279,129 @@ test('read_bom and write_bom against the upstream C',{skip},()=>{
 	writes.forEach(([e,h],i)=>{const w=enc.mousepad_encoding_write_bom(e,unhex(h));assert.equal('WBOM '+w.encoding+' '+hex(w.contents),wexpected[i]);});
 });
 
+
+// what musl iconv_open answers for the charsets of the encoding table
+const charsets=enc.encoding_infos.map(i=>i.charset).filter(Boolean);
+const noConversion=['ANSI_X3.4-1968','IBM850','IBM852','IBM855','ISO-IR-111','IBM864','IBM862','ISO-8859-8-I','ARMSCII-8','GEORGIAN-ACADEMY','IBM857','TCVN','VISCII','UTF-7','HZ','EUC-TW','ISO-2022-KR','JOHAB','UHC'];
+const decodeOnly=['GB18030','GB2312','GBK','BIG5','BIG5-HKSCS','EUC-KR'];
+const cjk=['EUC-JP','ISO-2022-JP','SHIFT_JIS',...decodeOnly];
+const unicode=['UTF-8','UTF-16LE','UTF-16BE','UCS-2LE','UCS-2BE','UTF-32LE','UTF-32BE'];
+const singleByte=charsets.filter(c=>!noConversion.includes(c)&&!cjk.includes(c)&&!unicode.includes(c));
+
+test('the iconv tables are the musl headers of the Emscripten sysroot',{skip:existsSync(join(MUSL_SRC,'locale/iconv.c'))?false:'musl sources not found at '+MUSL_SRC},()=>{
+	const t=iconvPort.mousepad_iconv_tables();
+	const numbers=name=>readFileSync(join(MUSL_SRC,'locale',name),'utf8').split(/[^0-9]+/).filter(s=>s!=='').map(Number);
+	for(const [name,header] of [['legacy_chars','legacychars.h'],['jis0208','jis0208.h'],['gb18030','gb18030.h'],['big5','big5.h'],['hkscs','hkscs.h'],['ksc','ksc.h'],['rev_jis','revjis.h']])
+		assert.deepEqual([...t[name]],numbers(header),name);
+	// the charmaps names, in order: the first entry, codepages.h's first and last
+	const text=Buffer.from(t.charmaps).toString('latin1');
+	assert.ok(text.startsWith('utf8\0char\0\0È'));
+	assert.ok(text.includes('iso88591\0latin1\0\0@'));
+	assert.ok(text.includes('ibm1047\0cp1047\0\0\u0001'));
+	assert.equal(t.charmaps.at(-1),0);
+});
+
+test('iconv_open: which charsets of the encoding table convert in the wasm build',()=>{
+	assert.deepEqual(charsets.filter(c=>!enc.g_convert_supported('UTF-8',c)),noConversion);
+	assert.deepEqual(charsets.filter(c=>enc.g_convert_supported('UTF-8',c)&&!enc.g_convert_supported(c,'UTF-8')),decodeOnly);
+	// musl compares names ignoring case and punctuation
+	assert.ok(enc.g_convert_supported('utf_8','Latin-1'));
+	assert.ok(enc.g_convert_supported('UTF-8','shift-jis'));
+	assert.ok(!enc.g_convert_supported('UTF-8','x-unknown'));
+});
+
+test('unsupported and decode-only charsets fail like iconv_open EINVAL',{skip},()=>{
+	const cases=[];
+	for(const cs of [...noConversion,'x-unknown'])cases.push(['UTF-8',cs,Uint8Array.of(0x41)],[cs,'UTF-8',Uint8Array.of(0x41)]);
+	for(const cs of decodeOnly)cases.push([cs,'UTF-8',Uint8Array.of(0x41)]);
+	assert.equal(differential(cases),noConversion.length*2+2+decodeOnly.length);
+	assert.equal(convert('GBK','UTF-8',Uint8Array.of(0x41)),'ERR g_convert_error 0 Conversion from character set “UTF-8” to “GBK” is not supported');
+	assert.equal(convert('UTF-8','UTF-7',Uint8Array.of(0x41)),'ERR g_convert_error 0 Conversion from character set “UTF-7” to “UTF-8” is not supported');
+});
+
 test('single-byte decoders: every byte of every charset',{skip},()=>{
 	const cases=[];
 	for(const cs of singleByte)for(let b=0;b<256;b++)cases.push(['UTF-8',cs,Uint8Array.of(b)]);
 	assert.equal(differential(cases),singleByte.length*256);
+	assert.ok(singleByte.length>=25);
 });
 
-test('single-byte encoders: U+0000 to U+2FFF, U+F900 to U+FFFF, tags and astral samples',{skip},()=>{
+test('single-byte encoders: U+0000 to U+2FFF, U+F900 to U+FFFF and astral samples',{skip},()=>{
 	const cps=[];
 	for(let c=0;c<0x3000;c++)if(c<0xd800||c>0xdfff)cps.push(c);
 	for(let c=0xf900;c<0x10000;c++)cps.push(c);
-	cps.push(0xe0000,0xe0001,0xe0020,0xe007f,0xe0080,0x1f600,0x10ffff,0x10000);
+	cps.push(0xe0000,0xe0001,0xe0020,0x1f600,0x10ffff,0x10000);
 	let n=0;
-	for(const cs of singleByte){
-		const cases=cps.map(c=>[cs,'UTF-8',utf8([c])]);
-		n+=differential(cases);
-	}
+	for(const cs of singleByte)n+=differential(cps.map(c=>[cs,'UTF-8',utf8([c])]));
 	assert.ok(n>singleByte.length*12000);
 });
 
-test('composing decoders and encoders: CP1255, CP1258, TCVN on random text',{skip},()=>{
-	const r=rng(1255);
-	const cases=[];
-	for(const cs of ['WINDOWS-1255','WINDOWS-1258','TCVN']){
-		// bytes the charset defines, biased toward combining marks
-		const valid=[];for(let b=0;b<256;b++){const e={value:null};if(enc.g_convert(Uint8Array.of(b),1,'UTF-8',cs,null,null,e))valid.push(b);}
-		const marks=cs==='WINDOWS-1255'?[0xc0,0xc4,0xc8,0xcc,0xd1,0xd2,0xf9,0xe0,0xe1]:[0xcc,0xec,0xd2,0xde,0xf2,0xb0,0xb1,0xb2,0xb3,0xb4,0x41,0x61,0x55,0x6f];
-		for(let i=0;i<3000;i++){
-			const len=1+Math.floor(r()*8);
-			cases.push(['UTF-8',cs,Uint8Array.from({length:len},()=>r()<0.6?marks[Math.floor(r()*marks.length)]:valid[Math.floor(r()*valid.length)])]);
-		}
-		// precomposed and decomposed Latin and Hebrew text, encoded
-		for(let i=0;i<2000;i++){
-			const len=1+Math.floor(r()*6);
-			cases.push([cs,'UTF-8',utf8(Array.from({length:len},()=>{const p=r();return p<0.4?0xc0+Math.floor(r()*0x1c0):p<0.6?0x1ea0+Math.floor(r()*0x5a):p<0.7?0x300+Math.floor(r()*0x30):p<0.85?0x5b0+Math.floor(r()*0x40):0xfb1d+Math.floor(r()*0x32);}))]);
-		}
+test('CJK decoders: every two-byte sequence, GB18030 four-byte and ISO-2022-JP samples',{skip},()=>{
+	let n=0;
+	for(const cs of ['EUC-JP','SHIFT_JIS','GB18030','GB2312','GBK','BIG5','EUC-KR']){
+		const cases=[];
+		for(let a=0x80;a<0x100;a++)for(let b=0;b<0x100;b++)cases.push(['UTF-8',cs,Uint8Array.of(a,b)]);
+		// single bytes, truncated sequences
+		for(let a=0;a<0x100;a++)cases.push(['UTF-8',cs,Uint8Array.of(a)]);
+		n+=differential(cases);
 	}
-	assert.equal(differential(cases),15000);
+	const r=rng(18030),cases=[];
+	for(let i=0;i<1500;i++)cases.push(['UTF-8','GB18030',Uint8Array.of(0x81+Math.floor(r()*126),0x30+Math.floor(r()*10),0x81+Math.floor(r()*126),0x30+Math.floor(r()*10))]);
+	cases.push(['UTF-8','GB18030',Uint8Array.of(0x81,0x30,0x81)],['UTF-8','GB18030',Uint8Array.of(0x81,0x30,0x7f,0x30)],['UTF-8','GB18030',Uint8Array.of(0x84,0x31,0xa4,0x39)],['UTF-8','GB18030',Uint8Array.of(0x90,0x30,0x81,0x30)]);
+	// ISO-2022-JP: escapes into every state, valid and invalid bytes after them
+	const escapes=[[0x1b,0x28,0x42],[0x1b,0x28,0x4a],[0x1b,0x28,0x49],[0x1b,0x24,0x40],[0x1b,0x24,0x42],[0x1b,0x24,0x41],[0x1b,0x28],[0x1b]];
+	for(let i=0;i<4000;i++){
+		const bytes=[];
+		for(let k=Math.floor(r()*4);k>=0;k--){
+			if(r()<0.4)bytes.push(...escapes[Math.floor(r()*escapes.length)]);
+			for(let j=Math.floor(r()*4);j>0;j--)bytes.push(r()<0.9?0x21+Math.floor(r()*0x5e):[0x0a,0x80,0x20,0x7f,0x5c,0x7e][Math.floor(r()*6)]);
+		}
+		cases.push(['UTF-8','ISO-2022-JP',Uint8Array.from(bytes)]);
+	}
+	// text longer than its bytes: the output buffer grows mid conversion
+	for(let i=0;i<300;i++)cases.push(['UTF-8',['SHIFT_JIS','EUC-JP','GBK','BIG5','EUC-KR'][i%5],Uint8Array.from({length:2+Math.floor(r()*60)},()=>r()<0.2?0x20+Math.floor(r()*0x5f):0xa1+Math.floor(r()*0x50))]);
+	n+=differential(cases);
+	assert.ok(n>7*33000);
+});
+
+test('CJK encoders: SHIFT_JIS, EUC-JP and ISO-2022-JP over the BMP, and growing output',{skip},()=>{
+	const cps=[];
+	for(let c=0;c<0x10000;c++)if(c<0xd800||c>0xdfff)cps.push(c);
+	cps.push(0x1f600,0x10ffff);
+	let n=0;
+	for(const cs of ['SHIFT_JIS','EUC-JP','ISO-2022-JP'])n+=differential(cps.map(c=>[cs,'UTF-8',utf8([c])]));
+	// several characters per conversion: ISO-2022-JP writes up to eight bytes
+	// for three, so the output buffer grows, and a '*' substituted before the
+	// growth is not counted in the call that finishes
+	const r=rng(2022),cases=[];
+	const pick=()=>{const p=r();return p<0.3?0x20+Math.floor(r()*0x5f):p<0.6?0x3041+Math.floor(r()*0x56):p<0.75?0x4e00+Math.floor(r()*0x5000):p<0.85?0xff61+Math.floor(r()*0x3f):p<0.9?[0xa5,0x203e,0x5c,0x7e][Math.floor(r()*4)]:0x80+Math.floor(r()*0x400);};
+	for(const cs of ['SHIFT_JIS','EUC-JP','ISO-2022-JP'])for(let i=0;i<1500;i++)cases.push([cs,'UTF-8',utf8(Array.from({length:1+Math.floor(r()*12)},pick))]);
+	n+=differential(cases);
+	assert.ok(n>3*63000);
 });
 
 test('Unicode codecs: random and edge-case bytes and text',{skip},()=>{
 	const r=rng(16);
 	const cases=[];
-	const edges=['-','2b','2b2d','2b41','2b4147452d','2b414745','2b4147462d','2b41472d','612b622d63','2b2144','2b2f76382d41','2b324433654141','2b324433654141412d','2b4e6f2d','5c','7e','7d','2b41414141','2b3244382d','2b3344412d'];
-	for(const h of edges)cases.push(['UTF-8','UTF-7',unhex(h)]);
-	const utf8Edges=['c3','e282','e2','f09f98','c0af','e080af','eda080','f4908080','f5808080','f88080808080','80','ff','c328','e228a1','f0288cbc','4142c3'];
-	for(const h of utf8Edges)for(const to of ['ISO-8859-1','UTF-16LE','UCS-2BE','UTF-32BE'])cases.push([to,'UTF-8',unhex(h)]);
+	const utf8Edges=['c3','e282','e2','f09f98','c0af','e080af','eda080','f4908080','f5808080','f88080808080','80','ff','c328','e228a1','f0288cbc','4142c3','e0','e080','f0'];
+	for(const h of utf8Edges)for(const to of ['ISO-8859-1','UTF-16LE','UCS-2BE','UTF-32BE','SHIFT_JIS'])cases.push([to,'UTF-8',unhex(h)]);
 	for(const cs of unicode.slice(1)){
 		for(let i=0;i<1500;i++){
 			const len=Math.floor(r()*9);
-			const pick=cs==='UTF-7'?[0x2b,0x2d,0x41,0x2f,0x7a,0x30,0x21,0x5c,0x7e,0x20,0x0a,0x80]:[0x00,0xd8,0xdc,0xdf,0xff,0xfe,0x41,0x10,0x11,0xdb];
+			const pick=[0x00,0xd8,0xdc,0xdf,0xff,0xfe,0x41,0x10,0x11,0xdb];
 			cases.push(['UTF-8',cs,Uint8Array.from({length:len},()=>r()<0.85?pick[Math.floor(r()*pick.length)]:Math.floor(r()*256))]);
 		}
 		for(let i=0;i<1500;i++){
 			const len=Math.floor(r()*7);
-			cases.push([cs,'UTF-8',utf8(Array.from({length:len},()=>{const p=r();if(p<0.3)return Math.floor(r()*0x80);if(p<0.5)return [0x2b,0x2d,0x21,0x5c,0x7e,0x2f,0x41][Math.floor(r()*7)];if(p<0.7)return 0x80+Math.floor(r()*0x7f80);if(p<0.8)return 0xe000+Math.floor(r()*0x2000);if(p<0.9)return 0xe0000+Math.floor(r()*0x100);return 0x10000+Math.floor(r()*0xfffff);}))]);
+			cases.push([cs,'UTF-8',utf8(Array.from({length:len},()=>{const p=r();if(p<0.3)return Math.floor(r()*0x80);if(p<0.7)return 0x80+Math.floor(r()*0x7f80);if(p<0.8)return 0xe000+Math.floor(r()*0x2000);if(p<0.9)return 0xe0000+Math.floor(r()*0x100);return 0x10000+Math.floor(r()*0xfffff);}))]);
 		}
 	}
-	assert.ok(differential(cases)>20000);
-});
-
-test('unsupported charsets fail like iconv_open EINVAL',{skip},()=>{
-	for(const cs of enc.MOUSEPAD_UNSUPPORTED_CHARSETS){
-		if(cs!=='ISO-8859-8-I')assert.equal(convert('UTF-8',cs,Uint8Array.of(0x41)),'ERR g_convert_error 0 Conversion from character set \u201c'+cs+'\u201d to \u201cUTF-8\u201d is not supported');
-		assert.equal(convert(cs,'UTF-8',Uint8Array.of(0x41)),'ERR g_convert_error 0 Conversion from character set \u201cUTF-8\u201d to \u201c'+cs+'\u201d is not supported');
+	// conversions between two non-UTF-8 charsets
+	for(let i=0;i<2000;i++){
+		const pair=[['ISO-8859-15','WINDOWS-1252'],['UTF-16LE','SHIFT_JIS'],['EUC-JP','UTF-32BE'],['UCS-2LE','GBK'],['KOI8R','CP866'],['ISO-2022-JP','BIG5']][i%6];
+		cases.push([pair[0],pair[1],Uint8Array.from({length:Math.floor(r()*8)},()=>Math.floor(r()*256))]);
 	}
-	// glibc has no module for these two, so the oracle agrees byte for byte
-	assert.equal(differential(['ISO-8859-8-I','HZ','x-unknown'].flatMap(cs=>[['UTF-8',cs,Uint8Array.of(0x41)],[cs,'UTF-8',Uint8Array.of(0x41)]])),6);
-	// the CJK modules exist on the host: this is the documented divergence
-	const cjk=enc.MOUSEPAD_UNSUPPORTED_CHARSETS.filter(cs=>cs!=='ISO-8859-8-I'&&cs!=='HZ');
-	assert.deepEqual(run(cjk.map(cs=>'conv UTF-8 '+cs+' 41')),cjk.map(()=>'OK 41'));
+	assert.ok(differential(cases)>20000);
 });
 
 test('partial and illegal input from the UTF-16 and UTF-32 decoders',()=>{
@@ -341,5 +409,64 @@ test('partial and illegal input from the UTF-16 and UTF-32 decoders',()=>{
 	assert.equal(convert('UTF-8','UTF-16LE',Uint8Array.of(0x00,0xd8)),'ERR g_convert_error 3 Partial character sequence at end of input');
 	assert.equal(convert('UTF-8','UTF-16BE',Uint8Array.of(0xdc,0x00)),'ERR g_convert_error 1 Invalid byte sequence in conversion input');
 	assert.equal(convert('UTF-8','UTF-32LE',Uint8Array.of(0,0,0x11,0)),'ERR g_convert_error 1 Invalid byte sequence in conversion input');
-	assert.equal(convert('ISO-8859-1','UTF-8',utf8([0x20ac])),'ERR g_convert_error 1 Invalid byte sequence in conversion input');
+	// musl writes '*' for what the target cannot hold, GLib reports it
+	assert.equal(convert('ISO-8859-1','UTF-8',utf8([0x20ac])),'ERR g_convert_error 1 Unrepresentable character in conversion input');
+	// and UCS-2 takes U+FFFD for astral characters without reporting anything
+	assert.equal(convert('UCS-2LE','UTF-8',utf8([0x1f600])),'OK fdff');
 });
+
+// the newly supported multibyte encodings: text through them and back, and
+// the decode-only ones against text known to be in them
+test('round trips through every newly supported encoding',()=>{
+	const conv=(to,from,bytes)=>{const e={value:null};const out=enc.g_convert(bytes,bytes.length,to,from,null,null,e);if(!out)throw Error(to+' <- '+from+': '+e.value.message);return out;};
+	const text=(bytes)=>new TextDecoder().decode(bytes);
+	const samples={
+		'SHIFT_JIS':'Mousepad 日本語のテキスト ｶﾅ 123\n',
+		'EUC-JP':'漢字とかなとカナ ﾊﾝｶｸ\n',
+		'ISO-2022-JP':'abc 日本 ｶ xyz\n',
+	};
+	for(const [cs,s] of Object.entries(samples)){
+		const encoded=conv(cs,'UTF-8',new TextEncoder().encode(s));
+		assert.equal(text(conv('UTF-8',cs,encoded)),s,cs);
+		// the browser's decoder agrees, except that musl wraps every JIS X 0208
+		// character of ISO-2022-JP in its own ESC $ B ... ESC ( B, and WHATWG
+		// decoders read an escape right after ESC ( B as an error
+		if(cs!=='ISO-2022-JP')assert.equal(new TextDecoder(cs.toLowerCase().replace('_','-')).decode(encoded),s,cs+' TextDecoder');
+	}
+	assert.equal(Buffer.from(conv('ISO-2022-JP','UTF-8',new TextEncoder().encode('日本'))).toString('hex'),'1b2442467c1b28421b24424b5c1b2842');
+	const decodeOnlySamples=[
+		['GB18030','中文文本 € é'],
+		['GBK','简体中文'],
+		['GB2312','你好，世界'],
+		['BIG5','繁體中文'],
+		['BIG5-HKSCS','繁體中文'],
+		['EUC-KR','한국어 텍스트 똥'],
+	];
+	for(const [cs,s] of decodeOnlySamples){
+		// bytes from the browser's encoder side: TextDecoder only decodes, so
+		// encode by search over the two-byte space of this charset
+		const label=cs==='BIG5-HKSCS'?'big5':cs==='GB2312'?'gbk':cs.toLowerCase();
+		const bytes=encodeWith(label,s);
+		assert.equal(text(conv('UTF-8',cs,bytes)),s,cs);
+		const e={value:null};
+		assert.equal(enc.g_convert(new TextEncoder().encode(s),-1,cs,'UTF-8',null,null,e),null);
+		assert.equal(e.value.code,enc.G_CONVERT_ERROR_NO_CONVERSION);
+	}
+});
+
+// an encoder for a few characters built from TextDecoder: the first
+// two-byte (or four-byte GB18030) sequence that decodes to each character
+function encodeWith(label,s){
+	const decoder=new TextDecoder(label),out=[];
+	for(const ch of s){
+		const cp=ch.codePointAt(0);
+		if(cp<0x80){out.push(cp);continue;}
+		let found=null;
+		for(let a=0x81;a<0xff&&!found;a++)for(let b=0x40;b<0xff&&!found;b++)if(decoder.decode(Uint8Array.of(a,b))===ch)found=[a,b];
+		if(!found&&label==='gb18030')
+			for(let a=0x81;a<0x85&&!found;a++)for(let b=0x30;b<0x3a&&!found;b++)for(let c=0x81;c<0xff&&!found;c++)for(let d=0x30;d<0x3a&&!found;d++)if(decoder.decode(Uint8Array.of(a,b,c,d))===ch)found=[a,b,c,d];
+		if(!found)throw Error('no '+label+' bytes for U+'+cp.toString(16));
+		out.push(...found);
+	}
+	return Uint8Array.from(out);
+}

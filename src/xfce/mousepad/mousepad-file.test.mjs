@@ -1,5 +1,7 @@
 // Mousepad 0.7.0 e9b6bebf, mousepad/mousepad-file.c open and save,
-// differential against the same upstream code compiled with the host GLib.
+// differential against the same upstream code compiled with the host GLib,
+// converting through the g_convert of mousepad.wasm (musl iconv, see
+// tests/wasm-g-convert.mjs) as the wasm build does.
 // Run: node --test src/xfce/mousepad/mousepad-file.test.mjs
 //
 // Compared fields, per open: retval, GError domain, code and message, the
@@ -19,6 +21,7 @@ import {existsSync,mkdtempSync,writeFileSync,readFileSync,rmSync,mkdirSync,chmod
 import * as nodefs from 'node:fs/promises';
 import {constants as osConstants,tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {buildWasmGConvert,wasmGConvertDecl} from './tests/wasm-g-convert.mjs';
 
 // vgtk and mousepad sources use bundler-style extensionless relative imports
 registerHooks({resolve(specifier,context,next){
@@ -42,6 +45,8 @@ const oracleSource=String.raw`
 #include <string.h>
 #include <stdlib.h>
 #include <errno.h>
+`+wasmGConvertDecl+String.raw`
+#define g_convert wasm_g_convert
 
 enum { ERROR_READING_FAILED = -1, ERROR_CONVERTING_FAILED = -2, ERROR_ENCODING_NOT_VALID = -3, ERROR_FILE_STATUS_FAILED = -4 };
 enum { MOUSEPAD_EOL_UNIX, MOUSEPAD_EOL_MAC, MOUSEPAD_EOL_DOS };
@@ -449,8 +454,11 @@ function buildOracle(){
 	const flags=spawnSync('pkg-config',['--cflags','--libs','gio-2.0','glib-2.0'],{encoding:'utf8'});
 	if(flags.status!==0)return {skip:'pkg-config gio-2.0 is not available'};
 	const dir=mkdtempSync(join(tmpdir(),'mousepad-file-oracle-'));
+	const glibFlags=flags.stdout.trim().split(/\s+/);
+	const wasm=buildWasmGConvert(dir,glibFlags);
+	if(wasm.skip){rmSync(dir,{recursive:true,force:true});return {skip:wasm.skip};}
 	writeFileSync(join(dir,'oracle.c'),oracleSource);
-	const cc=spawnSync('cc',['-O1','-o',join(dir,'oracle'),join(dir,'oracle.c'),...flags.stdout.trim().split(/\s+/)],{encoding:'utf8'});
+	const cc=spawnSync('cc',['-O1','-o',join(dir,'oracle'),join(dir,'oracle.c'),...wasm.objects,...glibFlags],{encoding:'utf8'});
 	if(cc.error||cc.status!==0){rmSync(dir,{recursive:true,force:true});return {skip:cc.error?'cc is not available':'oracle did not compile: '+cc.stderr};}
 	return {dir,bin:join(dir,'oracle')};
 }
@@ -581,7 +589,19 @@ const openCases=[
 	['BOM against ISO-8859-1, confirmed',b([0xef,0xbb,0xbf],'x\xc3\xa9'),'ISO-8859-1',0,0,1,-8],
 	['BOM against ISO-8859-1, declined',b([0xef,0xbb,0xbf],'x\xc3\xa9'),'ISO-8859-1',0,0,1,-9],
 	['UTF-16 BOM with UTF-16LE chosen',b([0xff,0xfe],'a\x00'),'UTF-16LE'],
-	['charset without a glibc module',b('abc'),'HZ'],
+	['charset musl does not open',b('abc'),'HZ'],
+	['IBM850, which musl does not open',b('caf\x82'),'IBM850'],
+	['UTF-7 chosen',b('Hi +AOk-'),'UTF-7'],
+	['SHIFT_JIS',b([0x82,0xa0,0x93,0xfa,0x0d,0x0a,0xb6]),'SHIFT_JIS'],
+	['EUC-JP',b([0xc6,0xfc,0xcb,0xdc,0x0a,0x8e,0xb6]),'EUC-JP'],
+	['ISO-2022-JP',b([0x61,0x1b,0x24,0x42,0x46,0x7c,0x1b,0x28,0x42,0x0a]),'ISO-2022-JP'],
+	['GBK',b([0xc4,0xe3,0xba,0xc3,0x80,0x0a]),'GBK'],
+	['GB18030 four bytes',b([0x81,0x30,0x81,0x30,0x0a]),'GB18030'],
+	['BIG5 with an HKSCS pair',b([0xa4,0xa4,0x88,0x62,0x0a]),'BIG5-HKSCS'],
+	['EUC-KR extension',b([0xc7,0xd1,0x81,0x41,0x0a]),'EUC-KR'],
+	['SHIFT_JIS invalid, made valid',b([0x82,0xa0,0x85,0x40,0x41]),'SHIFT_JIS',0,1],
+	['SHIFT_JIS truncated',b([0x41,0x82]),'SHIFT_JIS'],
+	['no charset',b('abc'),'-'],
 	['missing file, must exist',null,'UTF-8',0,0,1],
 	['missing file, may be missing',null,'UTF-8',0,0,0],
 	['directory',w=>mkdirSync(join(w,'f')),'UTF-8'],
@@ -623,7 +643,12 @@ saveCases.push(
 	['UTF-8 with BOM',existing,'UTF-8',0,1,0,0,'-','d\n'],
 	['UTF-7 with BOM becomes UTF-8',existing,'UTF-7',0,1,0,0,'-','+\u00e9'],
 	['UCS-2LE astral',existing,'UCS-2LE',0,0,0,0,'-','\ud83d\ude00'],
-	['charset without a glibc module',existing,'HZ',0,0,0,0,'-','x'],
+	['charset musl does not open',existing,'HZ',0,0,0,0,'-','x'],
+	['SHIFT_JIS',existing,'SHIFT_JIS',2,0,1,0,'-','あ日ｶ'],
+	['SHIFT_JIS yen is irreversible',existing,'SHIFT_JIS',0,0,0,0,'-','¥'],
+	['EUC-JP unrepresentable',existing,'EUC-JP',0,0,0,0,'-','é'],
+	['ISO-2022-JP',existing,'ISO-2022-JP',0,0,1,0,'-','a日本b'],
+	['GBK only decodes',existing,'GBK',0,0,0,0,'-','你'],
 	['no charset',existing,'-',0,0,0,0,'-','x'],
 	['current etag',existing,'UTF-8',0,0,0,0,'current','new\n'],
 	['stale etag',existing,'UTF-8',0,0,0,0,'stale','new\n'],
@@ -660,13 +685,13 @@ test('mousepad_file_save differential: line endings, last end of line, encodings
 	assert.equal(bad.join('\n'),'');
 });
 
-test('CJK charsets: the host converts them, the port fails like an unsupported conversion',{skip},async()=>{
-	reset(w=>writeFileSync(join(w,'f'),'abc'));
+test('CJK charsets: GBK opens, and saving in it fails like the wasm build',{skip},async()=>{
+	reset(w=>writeFileSync(join(w,'f'),Buffer.from([0x61,0xc4,0xe3])));
 	const path=join(work,'f');
-	assert.equal(runOracle(['open',path,'GBK',0,0,1,-9]),'OPEN 0 GBK 0 0 0 616263 ERR -');
-	assert.equal(await tsOpen(path,'GBK',0,0,1,-9),'OPEN -2 GBK 0 0 0 - ERR g_convert_error 0 Conversion from character set \u201cGBK\u201d to \u201cUTF-8\u201d is not supported');
+	assert.equal(runOracle(['open',path,'GBK',0,0,1,-9]),'OPEN 0 GBK 0 0 0 61e4bda0 ERR -');
+	assert.equal(await tsOpen(path,'GBK',0,0,1,-9),'OPEN 0 GBK 0 0 0 61e4bda0 ERR -');
 	assert.equal(await tsSave(path,'GBK',0,0,0,0,'-','78'),'EOL - SAVE 0 GBK ERR g_convert_error 0 Conversion from character set \u201cUTF-8\u201d to \u201cGBK\u201d is not supported');
-	assert.equal(readFileSync(path,'utf8'),'abc');
+	assert.deepEqual([...readFileSync(path)],[0x61,0xc4,0xe3]);
 });
 
 test('errno to GIOErrorEnum and strerror match GLib',{skip},()=>{

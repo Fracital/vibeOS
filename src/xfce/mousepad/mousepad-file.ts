@@ -1146,7 +1146,7 @@ export async function mousepad_file_open(file: MousepadFile, line: number, colum
 			// try to convert the contents if needed
 			if (file.encoding !== MOUSEPAD_ENCODING_UTF_8) {
 				const written = { value: 0 };
-				const temp = g_convert(contents, file_size, 'UTF-8', charset ?? '(null)', null, written, error);
+				const temp = g_convert(contents, file_size, 'UTF-8', charset, null, written, error);
 
 				// check if the conversion succeed at least partially
 				if (temp == null) {
