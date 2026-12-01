@@ -1087,7 +1087,17 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void, 
 
 	// the session page's own file access: the operations of kernel-fs.mjs's
 	// page (), on the vibeOS layout
-	const page: NativeFsServer['page'] = async (op, path, data) => {
+	// The session page awaits these from its own realm. When the session
+	// frame goes away with a request in flight (the native shell's session
+	// death, while a JS port polls a missing directory), nothing is left to
+	// take the rejection, and Chromium reports an uncaught ENOENT on this
+	// page. The caller still gets the rejection; it is only marked handled.
+	const page: NativeFsServer['page'] = (op, path, data) => {
+		const result = pageOperation(op, path, data);
+		result.catch(() => undefined);
+		return result;
+	};
+	const pageOperation: NativeFsServer['page'] = async (op, path, data) => {
 		switch (op) {
 			case 'read':
 				return layout.readFileBytes(path, DESKTOP_USER);
