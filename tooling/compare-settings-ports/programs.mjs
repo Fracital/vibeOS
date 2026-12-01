@@ -44,7 +44,7 @@ export const PROGRAMS = {
 		versionFlag: '-V',
 		// -d NAME requires a value (main.c:36,40; "Missing argument for -d.").
 		missingArgFlag: '-d',
-		scenarios: ['cli', 'launch-close', 'settings-manager'],
+		scenarios: ['cli', 'launch-close', 'help', 'settings-manager'],
 		external: [],
 		// Scenario 4: single-click the Window Manager category item, which
 		// spawns xfwm4-settings as a child of the manager (SM-SPAWN-08).
@@ -56,7 +56,7 @@ export const PROGRAMS = {
 		versionFlag: '-V',
 		// -s/--socket-id requires an INT (xfwm4-settings.c:240-249).
 		missingArgFlag: '-s',
-		scenarios: ['cli', 'launch-close', 'external'],
+		scenarios: ['cli', 'launch-close', 'external', 'help'],
 		external: [
 			// Style tab: theme (shipped Dark) and title alignment.
 			{ channel: 'xfwm4', path: '/general/theme', set: ['-s', 'Dark'] },
@@ -68,7 +68,7 @@ export const PROGRAMS = {
 		portId: 'xfwm4-settings',
 		versionFlag: '-v',
 		missingArgFlag: '-s',
-		scenarios: ['cli', 'launch-close', 'external'],
+		scenarios: ['cli', 'launch-close', 'external', 'help'],
 		external: [
 			// Accessibility tab: tile_on_move toggles wrap_windows (XT-ACC-06).
 			{ channel: 'xfwm4', path: '/general/tile_on_move', set: ['-s', 'false'] },
@@ -79,7 +79,7 @@ export const PROGRAMS = {
 		portId: 'xfwm4-settings',
 		versionFlag: '-V',
 		missingArgFlag: '-s',
-		scenarios: ['cli', 'launch-close', 'external'],
+		scenarios: ['cli', 'launch-close', 'external', 'help'],
 		external: [
 			{ channel: 'xfwm4', path: '/general/workspace_count', set: ['-s', '3'] },
 			{
@@ -96,7 +96,7 @@ export const PROGRAMS = {
 		// --display takes a value under the GTK group; -e/--enable-debug and
 		// -V take none, so --display is the missing-argument probe.
 		missingArgFlag: '--display',
-		scenarios: ['cli', 'launch-close', 'external'],
+		scenarios: ['cli', 'launch-close', 'external', 'help'],
 		external: [
 			// Background tab: the backdrop last-image for the Broadway monitor
 			// and workspace 0 (XS-BG per-target path; monitor connector

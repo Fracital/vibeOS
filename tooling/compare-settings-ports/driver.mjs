@@ -153,6 +153,46 @@ export async function driver(op, config) {
 		};
 	}
 
+	// Scenario 5 (help) runs over several evals: the launched process's exit
+	// is kept on the page between them.
+	const state = window.__settingsCompare || (window.__settingsCompare = { exits: {} });
+	if (op === 'launch-window') {
+		const filesBefore = {};
+		for (const file of config.files) filesBefore[file] = await cat(file);
+		const since = eventsNow().length ? eventsNow()[eventsNow().length - 1].t : 0;
+		const { pid, exited } = run([config.program]);
+		state.exits[pid] = null;
+		exited.then((result) => { state.exits[pid] = result; });
+		const window = await until(() => windowForPid(pid), 'window for ' + config.program, 30000);
+		// let the program finish mapping and focusing before input arrives
+		await sleep(1500);
+		const element = document.querySelector('[data-window-id="' + window.windowId + '"]');
+		const rect = element ? element.getBoundingClientRect() : null;
+		return { op, pid, windowId: window.windowId, title: window.title, since, filesBefore,
+			windowRect: rect ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height } : null };
+	}
+	if (op === 'pid-windows') {
+		// the windows the process has once at least config.count are mapped
+		const list = await until(() => {
+			const found = allWindows().filter((w) => w.pid === config.pid);
+			return found.length >= config.count ? found : undefined;
+		}, config.count + ' windows of ' + config.pid, config.timeout ?? 15000).catch(() => allWindows().filter((w) => w.pid === config.pid));
+		return { op, windows: list.map((w) => ({ windowId: w.windowId, title: w.title, appId: w.appId, program: w.program })) };
+	}
+	if (op === 'finish') {
+		// close every window the process still has, newest first, until it exits
+		for (let i = 0; i < 6 && state.exits[config.pid] === null; i++) {
+			const list = allWindows().filter((w) => w.pid === config.pid);
+			if (!list.length) break;
+			try { closeWindow(list[list.length - 1].windowId); } catch (error) { /* gone */ }
+			await until(() => state.exits[config.pid] !== null || allWindows().filter((w) => w.pid === config.pid).length < list.length, 'window closed', 10000).catch(() => null);
+		}
+		const exit = await until(() => state.exits[config.pid], 'exit of ' + config.pid, 15000).catch(() => null);
+		const filesAfter = {};
+		for (const file of config.files) filesAfter[file] = await cat(file);
+		return { op, exit: exit ? { code: exit.code, signal: exit.signal, stdout: exit.stdout, stderr: exit.stderr } : null, filesAfter, spawnEvents: spawnsSince(config.since) };
+	}
+
 	if (op === 'item-rect') {
 		// The vgtk item for the port: a visible element whose trimmed text is
 		// the label, inside the manager window. Null means the window has no

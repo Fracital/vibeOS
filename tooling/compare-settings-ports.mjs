@@ -37,6 +37,12 @@
 //   3. external        launch, set a few properties with xfconf-query while
 //                      the dialog is open, close, compare the writes the
 //                      dialog made in reaction and the exit status.
+//   5. help           launch, focus the window through its title bar, press
+//                      Alt+H (the _Help button's mnemonic), compare the
+//                      windows the process then has (the "Read the manual"
+//                      question of xfce_dialog_show_help), close them
+//                      newest first through the WM, compare the exit status,
+//                      help.rc and the spawn events.
 //   4. settings-manager  (xfce4-settings-manager only) single-click the
 //                      Window Manager item and compare the spawned argv and
 //                      its parent pid. The wasm window is a Broadway canvas,
@@ -62,8 +68,7 @@
 //   --cdp-port <n>               debugging port (never 9357, never 4321;
 //                                a free port is chosen when omitted)
 //   --kernel <mode>              kernel mode query for both runs (default:
-//                                none for the reference, kernel=worker for the
-//                                candidate, which the native CLI ports need)
+//                                none, the URL a default-on port runs under)
 //   --out <dir>                  output directory (default
 //                                .parity/compare-settings-ports)
 //   --measure                    launch the reference manager, write
@@ -104,7 +109,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const coords = JSON.parse(readFileSync(resolve(here, 'compare-settings-ports/coords.json'), 'utf8'));
 
 function parseArgs(argv) {
-	const options = { browser: 'chromium', scale: 1, program: 'all', url: null, site: process.env.VIBEOS_SITE || 'dist', cdpPort: null, kernel: null, out: '.parity/compare-settings-ports', measure: false };
+	const options = { browser: 'chromium', scale: 1, program: 'all', scenario: null, url: null, site: process.env.VIBEOS_SITE || 'dist', cdpPort: null, kernel: null, out: '.parity/compare-settings-ports', measure: false };
 	for (let i = 0; i < argv.length; i++) {
 		const arg = argv[i];
 		const next = () => argv[++i];
@@ -117,6 +122,7 @@ function parseArgs(argv) {
 		else if (arg === '--kernel') options.kernel = next();
 		else if (arg === '--out') options.out = next();
 		else if (arg === '--measure') options.measure = true;
+		else if (arg === '--scenario') options.scenario = next();
 		else throw new Error('Unknown argument ' + arg);
 	}
 	if (!['chromium', 'firefox'].includes(options.browser)) throw new Error('--browser must be chromium or firefox');
@@ -195,6 +201,16 @@ async function withBrowser(options, fn) {
 			eval: (expr) => page.eval(expr),
 			goto: (url) => page.goto(url),
 			clickAt: (x, y) => page.click(Math.round(x), Math.round(y)),
+			// one key with Alt held (mods bit 1), as a user types a mnemonic
+			key: async (key, mods = 0) => {
+				const alt = (mods & 1) !== 0;
+				const code = 'Key' + key.toUpperCase();
+				const vk = key.toUpperCase().charCodeAt(0);
+				if (alt) await page.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Alt', code: 'AltLeft', windowsVirtualKeyCode: 18, modifiers: 1 });
+				await page.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key, code, windowsVirtualKeyCode: vk, modifiers: mods });
+				await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: vk, modifiers: mods });
+				if (alt) await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Alt', code: 'AltLeft', windowsVirtualKeyCode: 18, modifiers: 0 });
+			},
 			screenshot: (file) => page.screenshot(file),
 			close: async () => { try { await page.close(); } finally { await host.close(); } },
 		};
@@ -205,6 +221,7 @@ async function withBrowser(options, fn) {
 			eval: (expr) => host.evaluate(expr),
 			goto: (url) => host.send('browsingContext.navigate', { context: host.context, url, wait: 'none' }),
 			clickAt: async (x, y) => { await host.move(Math.round(x), Math.round(y)); await host.press(); await host.release(); },
+			key: (key, mods = 0) => host.key(key, mods),
 			screenshot: null,
 			close: () => host.stop(),
 		};
@@ -279,6 +296,17 @@ function prepareForCompare(record) {
 			spawnEvents: record.spawnEvents,
 		};
 	}
+	if (record.op === 'help') {
+		return {
+			op: 'help',
+			program: record.program,
+			windowsAfterHelp: record.windowsAfterHelp.map((w) => ({ title: w.title, appId: w.appId, program: w.program })),
+			exit: record.exit,
+			helpRc: record.filesAfter['/home/user/.config/xfce4/help.rc'] ?? null,
+			helpRcBefore: record.filesBefore['/home/user/.config/xfce4/help.rc'] ?? null,
+			spawnEvents: record.spawnEvents,
+		};
+	}
 	if (record.op === 'settings-manager') {
 		return {
 			op: 'settings-manager',
@@ -299,6 +327,17 @@ async function runCell(options, side, program, scenario, url) {
 		if (scenario === 'cli') return runDriver(browser, 'cli', { program: program.name, cases: cliCases(program) });
 		if (scenario === 'launch-close') return runDriver(browser, 'launch-close', { program: program.name, channels: CHANNELS, files: CONFIG_FILES });
 		if (scenario === 'external') return runDriver(browser, 'external', { program: program.name, channels: CHANNELS, files: CONFIG_FILES, external: program.external });
+		if (scenario === 'help') {
+			const launched = await runDriver(browser, 'launch-window', { program: program.name, files: CONFIG_FILES });
+			if (!launched.windowRect) throw new Error('no WM frame for ' + program.name);
+			// the title bar, left of the title text: focus without a button
+			await browser.clickAt(launched.windowRect.x + 40, launched.windowRect.y + 14);
+			await new Promise((done) => setTimeout(done, 500));
+			await browser.key('h', 1);
+			const after = await runDriver(browser, 'pid-windows', { pid: launched.pid, count: 2, timeout: 10000 });
+			const finish = await runDriver(browser, 'finish', { pid: launched.pid, since: launched.since, files: CONFIG_FILES });
+			return { op: 'help', program: program.name, windowsAfterHelp: after.windows, exit: finish.exit, filesBefore: launched.filesBefore, filesAfter: finish.filesAfter, spawnEvents: finish.spawnEvents };
+		}
 		if (scenario === 'settings-manager') {
 			const manager = await runDriver(browser, 'launch-manager', { program: program.name });
 			const itemRect = await runDriver(browser, 'item-rect', { windowId: manager.windowId, itemLabel: program.settingsManager.itemLabel });
@@ -325,7 +364,7 @@ function referenceUrl(base, options) {
 	return buildUrl(base, options.kernel ? { kernel: options.kernel } : {});
 }
 function candidateUrl(base, program, options) {
-	return buildUrl(base, { ['native-' + program.portId]: '1', kernel: options.kernel ?? 'worker' });
+	return buildUrl(base, { ['native-' + program.portId]: '1', kernel: options.kernel });
 }
 
 async function measure(options, base, outDir) {
@@ -351,16 +390,16 @@ async function main() {
 	const outDir = resolve(options.out, options.browser + '-' + options.scale + 'x');
 	await mkdir(outDir, { recursive: true });
 	const site = options.url ? { url: options.url, close: () => {} } : await serveSite(options.site);
-	const header = { browser: options.browser, scale: options.scale, base: site.url, kernel: options.kernel ?? '(reference: none, candidate: worker)', date: new Date().toISOString() };
+	const header = { browser: options.browser, scale: options.scale, base: site.url, kernel: options.kernel ?? 'none', date: new Date().toISOString() };
 	let differences = 0;
 	let failures = 0;
 	const summary = [];
 	try {
 		if (options.measure) { await measure(options, site.url, outDir); return 0; }
-		const programNames = options.program === 'all' ? ALL_PROGRAMS : [options.program];
+		const programNames = options.program === 'all' ? ALL_PROGRAMS : options.program.split(',');
 		for (const name of programNames) {
 			const program = resolveProgram(name);
-			for (const scenario of program.scenarios) {
+			for (const scenario of program.scenarios.filter((name) => !options.scenario || options.scenario.split(',').includes(name))) {
 				const tag = name + '-' + scenario;
 				const applied = new Set();
 				let reference;
