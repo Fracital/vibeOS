@@ -3,15 +3,17 @@
 // GtkApplication org.xfce.mousepad: option entries, handle_local_options,
 // command_line, activate, open, the opening modes and action_quit. The
 // GApplication D-Bus side (unique instance, remote command line, actions)
-// is src/vgtk/platform/gapplication.ts. Settings default to their schema
-// values until the settings store (mousepad-settings-store.c) is ported;
-// session restore, plugins, accels and the preferences dialog are not
-// translated and their option paths say so instead of faking them.
+// is src/vgtk/platform/gapplication.ts. The setting actions and the
+// preferences dialog action are translated; session restore, plugin
+// loading and accels are not, and their option paths say so instead of
+// faking them.
 import {MousepadDocument} from './mousepad-document';
 import {MousepadWindow,type CloseDocument} from './mousepad-window';
 import type {GApplication,GApplicationClass,GApplicationCommandLine,PlatformData} from '../../vgtk/platform/gapplication';
 import {lookupPlatformData,readBytestring} from '../../vgtk/platform/gapplication';
-import type {GSimpleActionGroup} from '../../vgtk/platform/gaction';
+import type {GActionEntry,GSimpleAction,GSimpleActionGroup,GVariant} from '../../vgtk/platform/gaction';
+import {MOUSEPAD_SETTING,G_CONNECT_SWAPPED,mousepadSettingConnect,mousepadSettingDisconnect,mousepadSettingGetStrv,mousepadSettingGetVariant,mousepadSettingSetBoolean,mousepadSettingSetStrv,mousepadSettingSetVariant} from './mousepad-settings';
+import {MOUSEPAD_PLUGIN_PROVIDERS} from './mousepad-prefs-dialog-ui';
 
 export const MOUSEPAD_ID='org.xfce.mousepad';
 export const MOUSEPAD_NAME='Mousepad';
@@ -54,7 +56,17 @@ export interface MousepadWindowHost {
 	listEncodings?():readonly string[];
 	defaultEncoding?():number;
 	findEncoding?(charset:string):number;
+	// mousepad_application_action_preferences: create the one dialog if
+	// there is none, make it transient for window (none when undefined) and
+	// present it. response runs when the user closes it.
+	presentPreferences?(window:MousepadWindow|undefined,response:()=>void):Promise<void>;
+	// gtk_widget_destroy (application->prefs_dialog) in shutdown
+	destroyPreferences?():Promise<void>;
 }
+
+// GtkSourceSpaceLocationFlags
+export const GTK_SOURCE_SPACE_LOCATION_LEADING=1<<0,GTK_SOURCE_SPACE_LOCATION_INSIDE_TEXT=1<<1,GTK_SOURCE_SPACE_LOCATION_TRAILING=1<<2;
+export const GTK_SOURCE_SPACE_LOCATION_ALL=GTK_SOURCE_SPACE_LOCATION_LEADING|GTK_SOURCE_SPACE_LOCATION_INSIDE_TEXT|GTK_SOURCE_SPACE_LOCATION_TRAILING;
 
 export class MousepadApplication{
 	readonly windows:MousepadWindow[]=[];
@@ -68,6 +80,11 @@ export class MousepadApplication{
 	userSetEncoding=false;
 	// mousepad-settings: schema defaults until the settings store is ported
 	settingOpeningMode:OpeningMode=TAB;
+	// application->prefs_dialog != NULL and prefs_dialog_standalone
+	prefsDialog=false;
+	prefsDialogStandalone=false;
+	// the "space-location" property, GTK_SOURCE_SPACE_LOCATION_ALL by default
+	spaceLocationFlags=GTK_SOURCE_SPACE_LOCATION_ALL;
 	constructor(private readonly saveSession:()=>void=()=>{}){}
 	// gtk_application_get_active_window: the most recently focused window
 	get activeWindow():MousepadWindow|undefined{return this.windows[0];}
@@ -95,22 +112,141 @@ export class MousepadApplication{
 
 const option=(options:PlatformData,key:string)=>lookupPlatformData(options,key);
 
+// mousepad_action_get_state_boolean
+const stateBoolean=(action:GSimpleAction)=>action.state?.value===true;
+const FALSE:GVariant={signature:'b',value:false};
+
+// mousepad_application_toggle_activate: save the setting, the action state
+// follows from mousepad_application_action_update
+function toggleActivate(action:GSimpleAction):void{
+	mousepadSettingSetBoolean(action.name,!stateBoolean(action));
+}
+// mousepad_application_radio_activate
+function radioActivate(action:GSimpleAction,parameter:GVariant|null):void{
+	if(parameter)mousepadSettingSetVariant(action.name,parameter);
+}
+const toggle=(name:string,changeState?:GActionEntry['changeState']):GActionEntry=>({name,activate:toggleActivate,state:FALSE,...(changeState?{changeState}:{})});
+
+// dialog_actions, menubar_actions and whitespace_actions, in this order
+// (setting_actions); the action name is the setting name
+export const MOUSEPAD_DIALOG_ACTIONS:readonly string[]=[
+	// "View" tab
+	MOUSEPAD_SETTING.SHOW_LINE_NUMBERS,MOUSEPAD_SETTING.SHOW_WHITESPACE,MOUSEPAD_SETTING.SHOW_LINE_ENDINGS,
+	MOUSEPAD_SETTING.SHOW_RIGHT_MARGIN,MOUSEPAD_SETTING.HIGHLIGHT_CURRENT_LINE,MOUSEPAD_SETTING.MATCH_BRACES,
+	MOUSEPAD_SETTING.WORD_WRAP,MOUSEPAD_SETTING.USE_DEFAULT_FONT,MOUSEPAD_SETTING.COLOR_SCHEME,
+	// "Editor" tab
+	MOUSEPAD_SETTING.INSERT_SPACES,MOUSEPAD_SETTING.AUTO_INDENT,MOUSEPAD_SETTING.INDENT_ON_TAB,MOUSEPAD_SETTING.SMART_BACKSPACE,
+	// "Window" tab
+	MOUSEPAD_SETTING.CLIENT_SIDE_DECORATIONS,MOUSEPAD_SETTING.PATH_IN_TITLE,MOUSEPAD_SETTING.APP_NAME_IN_TITLE,
+	MOUSEPAD_SETTING.REMEMBER_SIZE,MOUSEPAD_SETTING.REMEMBER_POSITION,MOUSEPAD_SETTING.REMEMBER_STATE,
+	MOUSEPAD_SETTING.TOOLBAR_VISIBLE,MOUSEPAD_SETTING.ALWAYS_SHOW_TABS,MOUSEPAD_SETTING.EXPAND_TABS,MOUSEPAD_SETTING.CYCLE_TABS,
+	// "File" tab
+	MOUSEPAD_SETTING.ADD_LAST_EOL,MOUSEPAD_SETTING.MAKE_BACKUP,MOUSEPAD_SETTING.MONITOR_CHANGES,MOUSEPAD_SETTING.AUTO_RELOAD,
+];
+const MENUBAR_ACTIONS=[MOUSEPAD_SETTING.SEARCH_INCREMENTAL,MOUSEPAD_SETTING.SEARCH_HIGHLIGHT_ALL];
+const WHITESPACE_ACTIONS=[MOUSEPAD_SETTING.SHOW_WHITESPACE_LEADING,MOUSEPAD_SETTING.SHOW_WHITESPACE_INSIDE,MOUSEPAD_SETTING.SHOW_WHITESPACE_TRAILING];
+
+// The setting actions of mousepad_application_startup: add them, keep each
+// state in sync with its setting and initialize it. Returns the disconnect
+// that g_signal_connect_object does when the application is finalized.
+export function mousepadApplicationAddSettingActions(app:MousepadApplication,actions:GSimpleActionGroup):()=>void{
+	// mousepad_application_action_whitespace: done once here, then every view
+	// takes its space location flags from the application
+	const whitespace=(action:GSimpleAction,state:GVariant)=>{
+		action.setState(state);
+		const flag=1<<WHITESPACE_ACTIONS.indexOf(action.name as typeof WHITESPACE_ACTIONS[number]);
+		app.spaceLocationFlags=state.value===true?app.spaceLocationFlags|flag:app.spaceLocationFlags&~flag;
+	};
+	const entries:GActionEntry[]=[
+		...MOUSEPAD_DIALOG_ACTIONS.map(name=>name===MOUSEPAD_SETTING.COLOR_SCHEME?{name,activate:radioActivate,parameterType:'s',state:{signature:'s',value:'none'}}:toggle(name)),
+		...MENUBAR_ACTIONS.map(name=>toggle(name)),
+		...WHITESPACE_ACTIONS.map(name=>toggle(name,whitespace)),
+	];
+	actions.addActionEntries(entries);
+	// mousepad_application_action_update: the setting name is the action name
+	const handlers:[string,(a:unknown,key:string)=>void][]=[];
+	for(const {name} of entries){
+		const sync=()=>{
+			const state=mousepadSettingGetVariant(name);
+			if(state)void actions.changeActionState(name,state);
+		};
+		const handler=(_app:unknown,_key:string)=>sync();
+		mousepadSettingConnect(name,handler,app,G_CONNECT_SWAPPED);
+		handlers.push([name,handler]);
+		sync();
+	}
+	return ()=>{for(const [name,handler] of handlers)mousepadSettingDisconnect(name,handler,app);};
+}
+
+// The provider part of mousepad_application_load_plugins: one stateful
+// action per plugin, kept in sync with the enabled-plugins setting. The
+// wasm build links the shortcuts plugin in; this port has its action and
+// setting, not the plugin itself (no XfceShortcutsEditor port).
+export function mousepadApplicationAddPluginActions(app:MousepadApplication,actions:GSimpleActionGroup):()=>void{
+	const disconnects:(()=>void)[]=[];
+	for(const provider of MOUSEPAD_PLUGIN_PROVIDERS){
+		const plugins=mousepadSettingGetStrv(MOUSEPAD_SETTING.ENABLED_PLUGINS)??[];
+		// mousepad_application_plugin_activate
+		const [action]=actions.addActionEntries([{name:provider.name,state:FALSE,activate:a=>{
+			const enabled=!stateBoolean(a);
+			const list=mousepadSettingGetStrv(MOUSEPAD_SETTING.ENABLED_PLUGINS)??[];
+			const contained=list.includes(a.name);
+			let needUpdate=false;
+			if(enabled&&!contained){needUpdate=true;list.push(a.name);}
+			else if(!enabled&&contained){needUpdate=true;list.splice(list.indexOf(a.name),1);}
+			if(needUpdate)mousepadSettingSetStrv(MOUSEPAD_SETTING.ENABLED_PLUGINS,list);
+		}}]);
+		// mousepad_application_plugin_update, for this provider
+		const update=()=>{
+			const contained=(mousepadSettingGetStrv(MOUSEPAD_SETTING.ENABLED_PLUGINS)??[]).includes(action.name);
+			const enabled=stateBoolean(action);
+			if(enabled!==contained)void action.changeState({signature:'b',value:!enabled});
+		};
+		mousepadSettingConnect(MOUSEPAD_SETTING.ENABLED_PLUGINS,update,app,G_CONNECT_SWAPPED);
+		disconnects.push(()=>mousepadSettingDisconnect(MOUSEPAD_SETTING.ENABLED_PLUGINS,update,app));
+		if(plugins.includes(provider.name))action.setState({signature:'b',value:true});
+	}
+	return ()=>{for(const disconnect of disconnects)disconnect();};
+}
+
 // The GApplicationClass of MousepadApplication. Encoding lookups come from
 // the host (mousepad-encoding.c); without them --encoding and
 // --list-encodings fail as an unknown encoding would.
 export function mousepadApplicationClass(app:MousepadApplication,host:MousepadWindowHost,actions:GSimpleActionGroup,setNonUnique:(gapp:GApplication)=>void):GApplicationClass{
 	// mousepad_application_get_window_for_files
 	const windowForFiles=async()=>(app.openingMode===TAB?app.activeWindow:undefined)??await host.createWindow();
+	// mousepad_application_prefs_dialog_standalone: drop the use count that
+	// --preferences took, if it took one
+	const prefsDialogStandalone=(gapp:GApplication)=>{
+		if(app.prefsDialogStandalone){gapp.release();app.prefsDialogStandalone=false;}
+	};
+	let disconnectSettings:(()=>void)|undefined;
 	return {
 		startup(gapp){
-			// stateless_actions; preferences has no dialog in this port yet
-			// mousepad_application_action_quit: close every window, stop at the
-			// first one the user keeps; the last window's release ends the run
-			actions.addActionEntries([{name:'quit',activate:async()=>{
-				app.quitting=true;
-				try{for(const window of [...app.windows])if(!await host.closeWindow(window))return;}
-				finally{app.quitting=false;}
-			}}]);
+			// load plugins (their actions; see mousepadApplicationAddPluginActions)
+			const plugins=mousepadApplicationAddPluginActions(app,actions);
+			// stateless_actions
+			actions.addActionEntries([
+				// mousepad_application_action_preferences
+				{name:'preferences',activate:async()=>{
+					app.prefsDialog=true;
+					await host.presentPreferences?.(app.activeWindow,()=>{
+						// mousepad_application_prefs_dialog_response
+						app.prefsDialog=false;
+						prefsDialogStandalone(gapp);
+					});
+				}},
+				// mousepad_application_action_quit: close every window, stop at the
+				// first one the user keeps; the last window's release ends the run
+				{name:'quit',activate:async()=>{
+					app.quitting=true;
+					try{for(const window of [...app.windows])if(!await host.closeWindow(window))break;}
+					finally{app.quitting=false;}
+					prefsDialogStandalone(gapp);
+				}},
+			]);
+			const settings=mousepadApplicationAddSettingActions(app,actions);
+			disconnectSettings=()=>{plugins();settings();};
 			app.encoding=host.defaultEncoding?.()??0;
 		},
 		// mousepad_application_handle_local_options
@@ -145,9 +281,15 @@ export function mousepadApplicationClass(app:MousepadApplication,host:MousepadWi
 		// mousepad_application_command_line
 		async commandLine(gapp,cmdline:GApplicationCommandLine){
 			const options=cmdline.getOptionsDict();
+			// see if the prefs dialog is to be opened
 			if(option(options,'preferences')){
-				await cmdline.printerr('Mousepad: the preferences dialog is not available in this build\n');
-				return 1;
+				await gapp.activateAction('preferences',null);
+				// increase application use count to keep the prefs dialog alive
+				if(!app.prefsDialogStandalone){
+					gapp.hold();
+					app.prefsDialogStandalone=true;
+				}
+				return 0;
 			}
 			const encoding=option(options,'encoding');if(encoding)app.encoding=Number(encoding.value);
 			const userSetEncoding=!!option(options,'user-set-encoding')?.value;
@@ -202,7 +344,12 @@ export function mousepadApplicationClass(app:MousepadApplication,host:MousepadWi
 				else if(app.windows.includes(window))await host.destroy(window);
 			}
 		},
-		shutdown(){app.dispose();},
+		// mousepad_application_shutdown
+		async shutdown(){
+			if(app.prefsDialog){app.prefsDialog=false;await host.destroyPreferences?.();}
+			app.dispose();
+			disconnectSettings?.();disconnectSettings=undefined;
+		},
 	};
 	// g_application_open carries GFiles; the per-file user-set flags
 	// travel as object data in C, here beside the call
