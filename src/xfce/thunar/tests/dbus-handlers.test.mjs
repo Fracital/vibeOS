@@ -218,7 +218,7 @@ test('org.xfce.FileManager window, launch and execute handlers', async()=>{
 	}finally{await d.stop();}
 });
 
-test('handlers whose dialog or job is not ported validate first, then fail with the missing piece', async()=>{
+test('handlers validate first; jobs reply at once, window dialogs need a window, unported dialogs name the missing piece', async()=>{
 	const d=await daemon();
 	try{
 		const {fm,trash,call}=d;
@@ -232,28 +232,30 @@ test('handlers whose dialog or job is not ported validate first, then fail with 
 		await assert.rejects(fm('DisplayPreferencesDialog','ss','nowhere',''),badDisplay);
 		await assert.rejects(fm('DisplayPreferencesDialog','ss','',''),notPorted('The preferences dialog (thunar-preferences-dialog.c)'));
 
-		const progress=notPorted('The progress dialog for transfer jobs (thunar-progress-dialog.c)');
+		// the transfer jobs are queued and the call returns at once, as
+		// thunar_application_launch does; a job error goes to the error dialog
+		const noWindow=notPorted('A Thunar dialog without a Thunar window');
 		await assert.rejects(fm('CopyTo','sasasss','',[],[],'',''),{name:INVAL,message:'At least one source filename must be specified'});
 		await assert.rejects(fm('CopyTo','sasasss','',['a'],[],'',''),{name:INVAL,message:'The number of source and target filenames must be the same'});
 		await assert.rejects(fm('CopyTo','sasasss','',['a'],['b'],'nowhere',''),badDisplay);
-		await assert.rejects(fm('CopyTo','sasasss','/tmp',['file'],['copy'],'',''),progress);
+		assert.deepEqual(await fm('CopyTo','sasasss','/tmp',['file'],['copy'],'',''),[]);
 		for(const member of ['CopyInto','MoveInto','LinkInto']){
 			await assert.rejects(fm(member,'sassss','',[],'/tmp','',''),{name:INVAL,message:'At least one source filename must be specified'},member);
 			await assert.rejects(fm(member,'sassss','',['/tmp/file'],'/home','nowhere',''),badDisplay,member);
-			await assert.rejects(fm(member,'sassss','',['/tmp/file'],'','',''),progress,member);
+			assert.deepEqual(await fm(member,'sassss','',['/tmp/file'],'/home','',''),[],member);
 		}
 
 		await assert.rejects(fm('UnlinkFiles','sasss','',[],'',''),{name:INVAL,message:'At least one filename must be specified'});
 		await assert.rejects(fm('UnlinkFiles','sasss','',['/tmp/file'],'nowhere',''),badDisplay);
 		await assert.rejects(fm('UnlinkFiles','sasss','/tmp',['nope'],'',''),missingFile('/tmp/nope'));
-		await assert.rejects(fm('UnlinkFiles','sasss','/tmp',['file'],'',''),notPorted('The delete confirmation dialog and unlink job (thunar_io_jobs_unlink_files)'));
+		// the confirmation is transient for the topmost window; a daemon has none
+		await assert.rejects(fm('UnlinkFiles','sasss','/tmp',['file'],'',''),noWindow);
 
-		const rename=notPorted('The rename dialog without a Thunar window (thunar_dialogs_show_rename_file)');
 		await assert.rejects(fm('RenameFile','sss','/none','',''),missingFile('/none'));
-		await assert.rejects(fm('RenameFile','sss','/tmp/file','',''),rename);
+		await assert.rejects(fm('RenameFile','sss','/tmp/file','',''),noWindow);
 		const create=notPorted('The create file dialog without a Thunar window (thunar_dialogs_show_create)');
 		await assert.rejects(fm('CreateFile','ssss','/none','','',''),missingFile('/none'));
-		await assert.rejects(fm('CreateFile','ssss','/tmp','','',''),create);
+		await assert.rejects(fm('CreateFile','ssss','/tmp','','',''),noWindow);
 		await assert.rejects(fm('CreateFileFromTemplate','ssss','/tmp','/none','',''),missingFile('/none'));
 		await assert.rejects(fm('CreateFileFromTemplate','ssss','/tmp','/tmp/file','nowhere',''),badDisplay);
 		await assert.rejects(fm('CreateFileFromTemplate','ssss','/tmp','/tmp/file','',''),create);
@@ -263,12 +265,12 @@ test('handlers whose dialog or job is not ported validate first, then fail with 
 		await assert.rejects(trash('DisplayTrash','ss','',''),noTrash);
 		await assert.rejects(trash('QueryTrash','',),noTrash);
 		await assert.rejects(trash('EmptyTrash','ss','nowhere',''),badDisplay);
-		await assert.rejects(trash('EmptyTrash','ss','',''),notPorted('The empty trash confirmation dialog and job (thunar_io_jobs_unlink_files)'));
+		await assert.rejects(trash('EmptyTrash','ss','',''),noWindow);
 		await assert.rejects(trash('MoveToTrash','asss',['/tmp/file'],'nowhere',''),badDisplay);
 		await assert.rejects(trash('MoveToTrash','asss',['/none'],'',''),missingFile('/none'));
 		// an empty list fails thunar_application_trash_files's precondition only
 		assert.deepEqual(await trash('MoveToTrash','asss',[],'',''),[]);
-		await assert.rejects(trash('MoveToTrash','asss',['/tmp/file'],'',''),notPorted('The trash job (thunar_io_jobs_trash_files)'));
+		assert.deepEqual(await trash('MoveToTrash','asss',['/tmp/file'],'',''),[]);
 
 		await assert.rejects(call('org.xfce.Thunar','BulkRename','sasbss',['/tmp',['file'],true,'nowhere','']),badDisplay);
 		await assert.rejects(call('org.xfce.Thunar','BulkRename','sasbss',['/tmp',['gone'],true,'','']),missingFile('/tmp/gone'));

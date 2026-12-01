@@ -129,11 +129,13 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 	let job:AbortController|undefined;
 	let conflict:{id:number;resolve:(response:ConflictResponse)=>void}|undefined;
 	let patternRequest:{id:number;directory:string|null}|undefined;
-	let renameRequest:{id:number;directory:string;file:ThunarFile;uri:string;destroySignal:number}|undefined;
-	const clearRenameRequest=()=>{const current=renameRequest;renameRequest=undefined;if(current)current.file.disconnect(current.destroySignal);return current};
+	let renameRequest:{id:number;directory:string;file:ThunarFile;uri:string;destroySignal:number;token?:number}|undefined;
+	// an application request (D-Bus RenameFile, CreateFile) waits for its dialog, as gtk_dialog_run does
+	const appDone=(token:number|undefined)=>{if(token!==undefined)context.send('app-request-done',{token})};
+	const clearRenameRequest=()=>{const current=renameRequest;renameRequest=undefined;if(current){current.file.disconnect(current.destroySignal);appDone(current.token)}return current};
 	let openWithRequest:{id:number;tab:number|null;uris:string[];apps:AppInfo[]}|undefined;
 	let openFoldersRequest:{id:number;uris:string[]}|undefined;
-	let requestId=0,createRequest:{id:number;directory:string;folder:boolean}|undefined;
+	let requestId=0,createRequest:{id:number;directory:string;folder:boolean;token?:number}|undefined;
 	let actionGeneration=0;
 	const publishActions=async()=>{
 		const id=++actionGeneration;
@@ -348,6 +350,34 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 						context.send('location-reset',pathEntryText(directory));
 						context.send('focus-current-view');return;
 					}
+					case 'app-rename-file':{
+						// thunar_application_rename_file: thunar_dialogs_show_rename_file for any file
+						const data=message.payload as {token?:number;uri?:string}|undefined;
+						if(typeof data?.token!=='number'||typeof data.uri!=='string')return;
+						let file:ThunarFile;
+						try{file=await files.getForUri(data.uri);}catch{appDone(data.token);return;}
+						const parent=file.path?file.path.slice(0,file.path.lastIndexOf('/'))||'/':null;
+						if(!parent){appDone(data.token);return;}
+						const id=++requestId,uri=file.uri;
+						const icon=await metadata.icon(file,48,scale()).catch(()=>undefined);
+						if(disposed){appDone(data.token);return;}
+						clearRenameRequest();
+						const destroySignal=file.connect('destroy',()=>{if(renameRequest?.id===id){clearRenameRequest();context.send('rename-dismiss',id)}});
+						renameRequest={id,directory:parent,file,uri,destroySignal,token:data.token};
+						context.send('rename-dialog',{id,name:file.getBasename(),directory:file.isDirectory(),iconUrl:icon??''});return;
+					}
+					case 'app-create-file':{
+						// thunar_application_create_file: thunar_dialogs_show_create in any folder
+						const data=message.payload as {token?:number;directory?:string;folder?:boolean;name?:string;title?:string}|undefined;
+						if(typeof data?.token!=='number'||typeof data.directory!=='string'||typeof data.name!=='string')return;
+						const folder=data.folder===true,id=++requestId;
+						const icon=await services.icons.lookup(folder?'folder':'text-x-generic',48,scale()).catch(()=>undefined);
+						if(disposed){appDone(data.token);return;}
+						if(createRequest)appDone(createRequest.token);
+						createRequest={id,directory:data.directory,folder,token:data.token};
+						context.send('create-file-dialog',{id,folder,name:data.name,iconUrl:icon?.url??'',...(data.title?{title:data.title}:{})});
+						return;
+					}
 					case 'request-rename':{
 						const dir=view.getCurrentDirectory(),selected=view.getSelectedFiles();
 						if(job||!transferFS.renameNoReplace||!dir?.path||!dir.isWritable()||selected.length!==1)return;
@@ -398,7 +428,8 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 					case 'create-file-response':{
 						const data=message.payload as {id?:number;name?:string}|undefined;
 						if(!createRequest||data?.id!==createRequest.id)return;
-						const {directory,folder}=createRequest;createRequest=undefined;
+						const {directory,folder,token}=createRequest;createRequest=undefined;
+						appDone(token);
 						if(typeof data?.name!=='string')return;
 						const path=childPath(directory,data.name);
 						startJob(directory,(signal,completed)=>folder?makeDirectories(transferFS,[path],signal,completed):createFiles(services.fs,[path],undefined,signal,completed));

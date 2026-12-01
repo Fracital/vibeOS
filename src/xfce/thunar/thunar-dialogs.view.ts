@@ -14,9 +14,11 @@ import { filenameExtension } from './thunar-util';
 import { labelSetA11yRelation } from './thunar-gtk-extensions.view';
 import type { ConflictResponse } from './thunar-transfer-job';
 
-export function showCreateFileDialog(context:ViewContext,name:string,iconUrl:string,respond:(name:string|undefined)=>void,folder=false):()=>void {
+// thunar_dialogs_show_create: the caller passes the title (thunar-action-manager.c:2772
+// "Create New Folder", :2848 "New Empty File..."; thunar-application.c create_file)
+export function showCreateFileDialog(context:ViewContext,name:string,iconUrl:string,respond:(name:string|undefined)=>void,folder=false,title=folder?'Create New Folder':'New Empty File...'):()=>void {
 	if(!context.mountTransient){respond(undefined);return()=>{}}
-	const dialog=new GtkDialog({title:folder?'New Folder...':'New Empty File...',modal:true,resizable:false,'default-width':300});
+	const dialog=new GtkDialog({title,modal:true,resizable:false,'default-width':300});
 	const cancel=dialog.addButton('Cancel',-6);
 	const create=dialog.addButton('Create',-5);
 	dialog.setDefaultResponse(-5);

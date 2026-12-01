@@ -402,8 +402,8 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 				}
 				case 'rename-dismiss':closeDialog?.();break;
 				case 'create-file-dialog':{
-					const data=message.payload as unknown as {id:number;name:string;iconUrl:string;folder?:boolean};
-					closeDialog?.();closeDialog=showCreateFileDialog(context,data.name,data.iconUrl,name=>{closeDialog=undefined;if(!disposed)context.send('create-file-response',{id:data.id,name})},data.folder===true);break;
+					const data=message.payload as unknown as {id:number;name:string;iconUrl:string;folder?:boolean;title?:string};
+					closeDialog?.();closeDialog=showCreateFileDialog(context,data.name,data.iconUrl,name=>{closeDialog=undefined;if(!disposed)context.send('create-file-response',{id:data.id,name})},data.folder===true,data.title);break;
 				}
 				case 'copy-conflict':{
 					const data=message.payload as unknown as {id:number;source:string;destination:string};

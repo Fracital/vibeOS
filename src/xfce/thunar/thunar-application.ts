@@ -220,6 +220,8 @@ export interface ThunarApplicationPlatform {
 	isDirectory(path:string):Promise<boolean>;
 	// gtk_dialog_run on a modal GtkMessageDialog: the response id
 	messageDialog(parent:ThunarParent,spec:AppMessageDialogSpec):Promise<number>;
+	// run a dialog of the topmost window's worker until it is answered
+	windowRequest(parent:ThunarParent,type:'app-rename-file'|'app-create-file',payload:Record<string,string|boolean>):Promise<void>;
 }
 
 // the GError an operation returns when its dialog or job is not ported
@@ -475,9 +477,17 @@ export class ThunarApplication implements ThunarDBusApplication {
 	async showPropertiesDialog():Promise<void>{throw notPorted('The file properties dialog (thunar-properties-dialog.c)');}
 	async showPreferencesDialog():Promise<void>{throw notPorted('The preferences dialog (thunar-preferences-dialog.c)');}
 	// thunar_application_rename_file: the launcher question and the rename dialog
-	async renameFile():Promise<void>{throw notPorted('The rename dialog without a Thunar window (thunar_dialogs_show_rename_file)');}
+	// (the "Rename Launcher Options" question for a .desktop file is not ported)
+	async renameFile(file:ThunarFile,screen:ThunarScreen,_startupId:string|null):Promise<void>{
+		await this.platform.windowRequest(screen,'app-rename-file',{uri:file.uri});
+	}
 	// thunar_application_create_file and create_file_from_template
-	async createFile():Promise<void>{throw notPorted('The create file dialog without a Thunar window (thunar_dialogs_show_create)');}
+	async createFile(parentDirectory:ThunarFile,contentType:string,screen:ThunarScreen,_startupId:string|null):Promise<void>{
+		const folder=contentType==='inode/directory';
+		const path=parentDirectory.path;
+		if(!path)throw new GioError('NOT_SUPPORTED','Operation not supported');
+		await this.platform.windowRequest(screen,'app-create-file',{directory:path,folder,name:folder?'New Folder':'New File',title:folder?'Create New Folder':'Create New File'});
+	}
 	async createFileFromTemplate():Promise<void>{throw notPorted('The create file dialog without a Thunar window (thunar_dialogs_show_create)');}
 	// thunar_application_launch: the D-Bus method returns once the job is
 	// queued; the job runs on, and its errors go where the progress dialog
@@ -559,7 +569,17 @@ export class ThunarApplication implements ThunarDBusApplication {
 		});
 	}
 	// thunar_application_empty_trash
-	async emptyTrash():Promise<void>{throw notPorted('The empty trash confirmation dialog and job (thunar_io_jobs_unlink_files)');}
+	async emptyTrash(screen:ThunarScreen,_startupId:string|null):Promise<void>{
+		const response=await this.platform.messageDialog(screen,{
+			title:'Empty Trash',messageType:'question',text:'Remove all files and folders from the Trash?',
+			secondaryText:'If you choose to empty the Trash, all items in it will be permanently lost. Please note that you can also delete them separately.',
+			buttons:[['_Cancel',-6],['_Empty Trash',-8]],defaultResponse:-8,
+		});
+		if(response!==-8)return;
+		// unlink_stub on trash:///, which needs GVfs: the job fails as in the
+		// wasm build, where GIO has no trash backend either
+		this.launchJob(screen,'Emptying the Trash...',async()=>{throw new GioError('NOT_SUPPORTED','Operation not supported');});
+	}
 	quit():void{this.gapp.quit();}
 }
 

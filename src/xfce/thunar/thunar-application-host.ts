@@ -285,6 +285,12 @@ export async function runThunar(io:NativeCliInvocation,services:PlatformServices
 				if(handle.closed)return;
 				// the last tab closed: thunar_window_notebook_page_removed destroys the window
 				if(type==='close-window'){void destroy(handle);return;}
+				if(type==='app-request-done'){
+					const token=(payload as {token?:number}|undefined)?.token;
+					const pending=token===undefined?undefined:dialogs.get(token);
+					if(pending){dialogs.delete(token!);pending(0);}
+					return;
+				}
 				if(type==='tabs'){
 					const active=(payload as {activeId?:number|null}|undefined)?.activeId??null;
 					handle.activeTab=active;
@@ -351,6 +357,18 @@ export async function runThunar(io:NativeCliInvocation,services:PlatformServices
 				dialogs.set(id,resolve);
 				record.window.send('app-message-dialog',{id,spec} as unknown as CloneValue);
 				const watch=setInterval(()=>{if(handle.closed&&dialogs.get(id)===resolve){dialogs.delete(id);clearInterval(watch);resolve(-4);}else if(!dialogs.has(id))clearInterval(watch);},500);
+			});
+		},
+		// a window dialog run for the application (RenameFile, CreateFile):
+		// resolves once the dialog is answered or its window goes away
+		async windowRequest(_parent,type,payload){
+			const record=windows.activeWindow,handle=record&&bound.get(record);
+			if(!record||!handle||handle.closed||!handle.worker)throw notPorted('A Thunar dialog without a Thunar window');
+			const token=++dialogId;
+			await new Promise<void>(resolve=>{
+				dialogs.set(token,()=>resolve());
+				void handle.worker!.receive({type,payload:{...payload,token} as unknown as CloneValue});
+				const watch=setInterval(()=>{if(handle.closed&&dialogs.has(token)){dialogs.delete(token);clearInterval(watch);resolve();}else if(!dialogs.has(token))clearInterval(watch);},500);
 			});
 		},
 		launchFile,
