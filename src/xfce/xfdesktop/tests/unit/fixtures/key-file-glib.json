@@ -2,136 +2,867 @@
   "source": "host GLib 2.84.4",
   "cases": [
     {
+      "name": "comments-duplicates",
+      "bytes": "I3RvcApbQV0KI2ZpcnN0Ck5hbWU9eAojc2Vjb25kCk5hbWU9eQojYmVmb3JlIEIKW0JdCiNmaXJzdCBCCk5hbWU9YgojYmVmb3JlIHJlb3BlbmVkIEEKW0FdCiNsYXN0IEEKTmFtZT16CiN0YWlsCg==",
+      "ok": true,
+      "value": null,
+      "raw": [
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmH/bWU=",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmHvv71tZQ==",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcP9FbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": null
+        }
+      ],
+      "comments": [
+        {
+          "group": null,
+          "key": null,
+          "value": "top"
+        },
+        {
+          "group": "A",
+          "key": null,
+          "value": "top"
+        },
+        {
+          "group": "A",
+          "key": "Name",
+          "value": "before B\nlast A"
+        },
+        {
+          "group": "B",
+          "key": null,
+          "value": "tail"
+        },
+        {
+          "group": "B",
+          "key": "Name",
+          "value": "first B"
+        }
+      ]
+    },
+    {
       "name": "empty",
       "bytes": "",
       "ok": true,
-      "value": null
+      "value": null,
+      "raw": [
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmH/bWU=",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmHvv71tZQ==",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcP9FbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": null
+        }
+      ],
+      "comments": []
     },
     {
       "name": "comment-only",
       "bytes": "IyBjb21tZW50Cg==",
       "ok": true,
-      "value": null
+      "value": null,
+      "raw": [
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmH/bWU=",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmHvv71tZQ==",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcP9FbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": null
+        }
+      ],
+      "comments": []
     },
     {
       "name": "no-group",
       "bytes": "TmFtZT14Cg==",
       "ok": false,
-      "value": null
+      "value": null,
+      "raw": [],
+      "comments": []
     },
     {
       "name": "missing-bracket",
       "bytes": "W0Rlc2t0b3AgRW50cnkKTmFtZT14",
       "ok": false,
-      "value": null
+      "value": null,
+      "raw": [],
+      "comments": []
     },
     {
       "name": "inline-group-comment",
       "bytes": "W0Rlc2t0b3AgRW50cnldICMgeApOYW1lPXg=",
       "ok": false,
-      "value": null
+      "value": null,
+      "raw": [],
+      "comments": []
     },
     {
       "name": "leading-space",
       "bytes": "ICBbRGVza3RvcCBFbnRyeV0gIAogIE5hbWUgPSB2YWx1ZSAgCg==",
       "ok": true,
-      "value": "value  "
+      "value": "value  ",
+      "raw": [
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmH/bWU=",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmHvv71tZQ==",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": "dmFsdWUgIA=="
+        },
+        {
+          "group": "RGVza3RvcP9FbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": null
+        }
+      ],
+      "comments": []
     },
     {
       "name": "crlf",
       "bytes": "W0Rlc2t0b3AgRW50cnldDQpOYW1lPWhlbGxvDQo=",
       "ok": true,
-      "value": "hello"
+      "value": "hello",
+      "raw": [
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmH/bWU=",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmHvv71tZQ==",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": "aGVsbG8="
+        },
+        {
+          "group": "RGVza3RvcP9FbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": null
+        }
+      ],
+      "comments": []
     },
     {
       "name": "duplicate",
       "bytes": "W0Rlc2t0b3AgRW50cnldCk5hbWU9Zmlyc3QKTmFtZT1zZWNvbmQ=",
       "ok": true,
-      "value": "second"
+      "value": "second",
+      "raw": [
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmH/bWU=",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmHvv71tZQ==",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": "c2Vjb25k"
+        },
+        {
+          "group": "RGVza3RvcP9FbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": null
+        }
+      ],
+      "comments": []
     },
     {
       "name": "duplicate-group",
       "bytes": "W0Rlc2t0b3AgRW50cnldCk5hbWU9Zmlyc3QKW0Rlc2t0b3AgRW50cnldCk5hbWU9c2Vjb25k",
       "ok": true,
-      "value": "second"
+      "value": "second",
+      "raw": [
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmH/bWU=",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmHvv71tZQ==",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": "c2Vjb25k"
+        },
+        {
+          "group": "RGVza3RvcP9FbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": null
+        }
+      ],
+      "comments": []
     },
     {
       "name": "empty-key",
       "bytes": "W0Rlc2t0b3AgRW50cnldCj12YWx1ZQ==",
       "ok": false,
-      "value": null
+      "value": null,
+      "raw": [],
+      "comments": []
     },
     {
       "name": "empty-value",
       "bytes": "W0Rlc2t0b3AgRW50cnldCk5hbWU9",
       "ok": true,
-      "value": ""
+      "value": "",
+      "raw": [
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmH/bWU=",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmHvv71tZQ==",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": ""
+        },
+        {
+          "group": "RGVza3RvcP9FbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": null
+        }
+      ],
+      "comments": []
     },
     {
       "name": "bad-key-bracket",
       "bytes": "W0Rlc2t0b3AgRW50cnldCk5hbWVbPXg=",
       "ok": false,
-      "value": null
+      "value": null,
+      "raw": [],
+      "comments": []
     },
     {
       "name": "invalid-key-utf8",
       "bytes": "W0Rlc2t0b3AgRW50cnldCk5h/21lPXg=",
       "ok": true,
-      "value": null
+      "value": null,
+      "raw": [
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmH/bWU=",
+          "value": "eA=="
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmHvv71tZQ==",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcP9FbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": null
+        }
+      ],
+      "comments": []
     },
     {
       "name": "invalid-value-utf8",
       "bytes": "W0Rlc2t0b3AgRW50cnldCk5hbWU9/w==",
       "ok": true,
-      "value": null
+      "value": null,
+      "raw": [
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmH/bWU=",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmHvv71tZQ==",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": "/w=="
+        },
+        {
+          "group": "RGVza3RvcP9FbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": null
+        }
+      ],
+      "comments": []
     },
     {
       "name": "invalid-duplicate",
       "bytes": "W0Rlc2t0b3AgRW50cnldCk5hbWU9Z29vZApOYW1lPf8=",
       "ok": true,
-      "value": null
+      "value": null,
+      "raw": [
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmH/bWU=",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmHvv71tZQ==",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": "/w=="
+        },
+        {
+          "group": "RGVza3RvcP9FbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": null
+        }
+      ],
+      "comments": []
     },
     {
       "name": "bom",
       "bytes": "77u/W0Rlc2t0b3AgRW50cnldCk5hbWU9eA==",
       "ok": false,
-      "value": null
+      "value": null,
+      "raw": [],
+      "comments": []
     },
     {
       "name": "nul",
       "bytes": "W0Rlc2t0b3AgRW50cnldCk5hbWU9YWJjAHRhaWwK",
       "ok": true,
-      "value": "abc"
+      "value": "abc",
+      "raw": [
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmH/bWU=",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmHvv71tZQ==",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": "YWJj"
+        },
+        {
+          "group": "RGVza3RvcP9FbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": null
+        }
+      ],
+      "comments": []
     },
     {
       "name": "bad-escape",
       "bytes": "W0Rlc2t0b3AgRW50cnldCk5hbWU9YWJjXHE=",
       "ok": true,
-      "value": null
+      "value": null,
+      "raw": [
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmH/bWU=",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmHvv71tZQ==",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": "YWJjXHE="
+        },
+        {
+          "group": "RGVza3RvcP9FbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": null
+        }
+      ],
+      "comments": []
     },
     {
       "name": "good-escape",
       "bytes": "W0Rlc2t0b3AgRW50cnldCk5hbWU9XHNhYmNcbg==",
       "ok": true,
-      "value": " abc\n"
+      "value": " abc\n",
+      "raw": [
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmH/bWU=",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmHvv71tZQ==",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": "XHNhYmNcbg=="
+        },
+        {
+          "group": "RGVza3RvcP9FbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": null
+        }
+      ],
+      "comments": []
     },
     {
       "name": "group-tab",
       "bytes": "W0Rlc2t0b3AJRW50cnldCk5hbWU9eA==",
       "ok": false,
-      "value": null
+      "value": null,
+      "raw": [],
+      "comments": []
     },
     {
       "name": "bare-line",
       "bytes": "W0Rlc2t0b3AgRW50cnldCk5hbWU9eApub3QgYSBrZXk=",
       "ok": false,
-      "value": null
+      "value": null,
+      "raw": [],
+      "comments": []
     },
     {
       "name": "non-utf8-comment",
       "bytes": "I/8KW0Rlc2t0b3AgRW50cnldCk5hbWU9eA==",
       "ok": true,
-      "value": "x"
+      "value": "x",
+      "raw": [
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmH/bWU=",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmHvv71tZQ==",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": "eA=="
+        },
+        {
+          "group": "RGVza3RvcP9FbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": null
+        }
+      ],
+      "comments": []
+    },
+    {
+      "name": "encoding-valid",
+      "bytes": "W0Rlc2t0b3AgRW50cnldCkVuY29kaW5nPXV0Zi04Ck5hbWU9eA==",
+      "ok": true,
+      "value": "x",
+      "raw": [
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmH/bWU=",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmHvv71tZQ==",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": "eA=="
+        },
+        {
+          "group": "RGVza3RvcP9FbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": null
+        }
+      ],
+      "comments": []
+    },
+    {
+      "name": "encoding-invalid",
+      "bytes": "W0Rlc2t0b3AgRW50cnldCkVuY29kaW5nPUlTTy04ODU5LTEKTmFtZT14",
+      "ok": false,
+      "value": null,
+      "raw": [],
+      "comments": []
+    },
+    {
+      "name": "encoding-trailing-space",
+      "bytes": "W0Rlc2t0b3AgRW50cnldCkVuY29kaW5nPVVURi04IApOYW1lPXg=",
+      "ok": false,
+      "value": null,
+      "raw": [],
+      "comments": []
+    },
+    {
+      "name": "encoding-later-group",
+      "bytes": "W0ZpcnN0XQpOYW1lPXoKW0Rlc2t0b3AgRW50cnldCkVuY29kaW5nPUlTTy04ODU5LTEKTmFtZT14",
+      "ok": true,
+      "value": "x",
+      "raw": [
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmH/bWU=",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmHvv71tZQ==",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": "eA=="
+        },
+        {
+          "group": "RGVza3RvcP9FbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": null
+        }
+      ],
+      "comments": []
+    },
+    {
+      "name": "key-interior-tab",
+      "bytes": "W0Rlc2t0b3AgRW50cnldCk5hCW1lPXgKTmFtZT15",
+      "ok": true,
+      "value": "y",
+      "raw": [
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmH/bWU=",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmHvv71tZQ==",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": "eQ=="
+        },
+        {
+          "group": "RGVza3RvcP9FbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": null
+        }
+      ],
+      "comments": []
+    },
+    {
+      "name": "key-trailing-tab",
+      "bytes": "W0Rlc2t0b3AgRW50cnldCk5hbWUJPXg=",
+      "ok": true,
+      "value": "x",
+      "raw": [
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmH/bWU=",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmHvv71tZQ==",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": "eA=="
+        },
+        {
+          "group": "RGVza3RvcP9FbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": null
+        }
+      ],
+      "comments": []
+    },
+    {
+      "name": "key-trailing-vtab",
+      "bytes": "W0Rlc2t0b3AgRW50cnldCk5hbWULPXg=",
+      "ok": true,
+      "value": null,
+      "raw": [
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmH/bWU=",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmHvv71tZQ==",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcP9FbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": null
+        }
+      ],
+      "comments": []
+    },
+    {
+      "name": "key-interior-control",
+      "bytes": "W0Rlc2t0b3AgRW50cnldCk5hAW1lPXgKTmFtZT15",
+      "ok": true,
+      "value": "y",
+      "raw": [
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmH/bWU=",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmHvv71tZQ==",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": "eQ=="
+        },
+        {
+          "group": "RGVza3RvcP9FbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": null
+        }
+      ],
+      "comments": []
+    },
+    {
+      "name": "group-del",
+      "bytes": "W0Rlc2t0b3B/RW50cnldCk5hbWU9eA==",
+      "ok": false,
+      "value": null,
+      "raw": [],
+      "comments": []
+    },
+    {
+      "name": "locale-space",
+      "bytes": "W0Rlc2t0b3AgRW50cnldCk5hbWVbZnIgY2FdPXgKTmFtZT15",
+      "ok": false,
+      "value": null,
+      "raw": [],
+      "comments": []
+    },
+    {
+      "name": "locale-slash",
+      "bytes": "W0Rlc2t0b3AgRW50cnldCk5hbWVbZnIvY2FdPXgKTmFtZT15",
+      "ok": false,
+      "value": null,
+      "raw": [],
+      "comments": []
+    },
+    {
+      "name": "locale-empty",
+      "bytes": "W0Rlc2t0b3AgRW50cnldCk5hbWVbXT14Ck5hbWU9eQ==",
+      "ok": true,
+      "value": "y",
+      "raw": [
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmH/bWU=",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmHvv71tZQ==",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": "eQ=="
+        },
+        {
+          "group": "RGVza3RvcP9FbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": null
+        }
+      ],
+      "comments": []
+    },
+    {
+      "name": "locale-non-ascii",
+      "bytes": "W0Rlc2t0b3AgRW50cnldCk5hbWVb5pel5pys6KqeXT14Ck5hbWU9eQ==",
+      "ok": true,
+      "value": "y",
+      "raw": [
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmH/bWU=",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmHvv71tZQ==",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": "eQ=="
+        },
+        {
+          "group": "RGVza3RvcP9FbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": null
+        }
+      ],
+      "comments": []
+    },
+    {
+      "name": "locale-invalid-byte",
+      "bytes": "W0Rlc2t0b3AgRW50cnldCk5hbWVbZnL/XT14Ck5hbWU9eQ==",
+      "ok": false,
+      "value": null,
+      "raw": [],
+      "comments": []
+    },
+    {
+      "name": "group-invalid-byte",
+      "bytes": "W0Rlc2t0b3D/RW50cnldCk5hbWU9eApbRGVza3RvcCBFbnRyeV0KTmFtZT15",
+      "ok": true,
+      "value": "y",
+      "raw": [
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmH/bWU=",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmHvv71tZQ==",
+          "value": null
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": "eQ=="
+        },
+        {
+          "group": "RGVza3RvcP9FbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": "eA=="
+        }
+      ],
+      "comments": []
+    },
+    {
+      "name": "key-invalid-byte-and-replacement",
+      "bytes": "W0Rlc2t0b3AgRW50cnldCk5h/21lPXgKTmHvv71tZT15Ck5hbWU9eg==",
+      "ok": true,
+      "value": "z",
+      "raw": [
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmH/bWU=",
+          "value": "eA=="
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmHvv71tZQ==",
+          "value": "eQ=="
+        },
+        {
+          "group": "RGVza3RvcCBFbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": "eg=="
+        },
+        {
+          "group": "RGVza3RvcP9FbnRyeQ==",
+          "key": "TmFtZQ==",
+          "value": null
+        }
+      ],
+      "comments": []
     }
   ]
 }

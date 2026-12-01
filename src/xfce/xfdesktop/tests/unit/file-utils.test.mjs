@@ -459,6 +459,16 @@ test('GKeyFile malformed input and Name lookup match the host GLib oracle', () =
 	for (const c of fixture.cases) {
 		const bytes = Buffer.from(c.bytes, 'base64');
 		if (!c.ok) assert.throws(() => parseKeyFile(bytes), c.name);
-		else assert.equal(keyFileString(parseKeyFile(bytes).get('Desktop Entry'), 'Name') ?? null, c.value, c.name);
+		else {
+			const file = parseKeyFile(bytes);
+			assert.equal(keyFileString(file.get('Desktop Entry'), 'Name') ?? null, c.value, c.name);
+			for (const raw of c.raw) {
+				const value = file.getRawValue(Buffer.from(raw.group, 'base64'), Buffer.from(raw.key, 'base64'));
+				assert.equal(value === undefined ? null : Buffer.from(value).toString('base64'), raw.value, c.name + ' raw bytes');
+			}
+			for (const comment of c.comments) {
+				assert.equal(file.getComment(comment.group, comment.key) ?? null, comment.value, c.name + ' comment');
+			}
+		}
 	}
 });

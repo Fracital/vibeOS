@@ -183,30 +183,98 @@ export function formatTimeForDisplay(fileTime: number, now = new Date()): string
 
 // Read-only GKeyFile data used by the desktop icon. Keep the raw values
 // because GLib validates and unescapes individual values at lookup time.
+// Raw byte strings are keyed independently of their UTF-8 representation:
+// GLib permits malformed bytes in a group/key name and validates values on
+// lookup. A malformed name must not alias a valid U+FFFD name.
+const keyFileByteId = (bytes: Uint8Array): string => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+type KeyFilePair = { key: Uint8Array | null; value: Uint8Array };
+interface KeyFileGroupData {
+	name: Uint8Array | null;
+	pairs: KeyFilePair[];
+	values: Map<string, Uint8Array>;
+}
 export class KeyFile extends Map<string, Map<string, string>> {
 	readonly source: Uint8Array;
-	private readonly comments = new Map<string, string>();
+	private readonly groupsByBytes = new Map<string, KeyFileGroupData>();
+	private readonly ordered: KeyFileGroupData[] = [];
+	private readonly decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 	constructor(source: Uint8Array) {
 		super();
 		this.source = source.slice();
+		this.ordered.push({ name: null, pairs: [], values: new Map() });
 	}
-	setComment(group: string | null, key: string | null, lines: readonly string[]): void {
-		const id = JSON.stringify([group, key]);
-		if (lines.length) this.comments.set(id, lines.join('\n'));
-		else this.comments.delete(id);
+	private decode(bytes: Uint8Array): string | undefined {
+		try { return this.decoder.decode(bytes); } catch { return undefined; }
+	}
+	topGroup(): KeyFileGroupData { return this.ordered[0]; }
+	addGroup(name: Uint8Array): KeyFileGroupData {
+		const id = keyFileByteId(name);
+		const old = this.groupsByBytes.get(id);
+		if (old) return old;
+		const group = { name: name.slice(), pairs: [], values: new Map<string, Uint8Array>() };
+		this.groupsByBytes.set(id, group);
+		this.ordered.push(group);
+		const decoded = this.decode(name);
+		if (decoded !== undefined) this.set(decoded, new Map());
+		return group;
+	}
+	addPair(group: KeyFileGroupData, key: Uint8Array, value: Uint8Array): void {
+		const pair = { key: key.slice(), value: value.slice() };
+		group.pairs.push(pair);
+		group.values.set(keyFileByteId(key), pair.value);
+		const name = this.decode(group.name!), decodedKey = this.decode(key), decodedValue = this.decode(value);
+		if (name !== undefined && decodedKey !== undefined) {
+			const view = this.get(name)!;
+			if (decodedValue === undefined) view.delete(decodedKey);
+			else view.set(decodedKey, decodedValue);
+		}
+	}
+	addComment(group: KeyFileGroupData, value: Uint8Array): void {
+		group.pairs.push({ key: null, value: value.slice() });
+	}
+	getRawValue(group: Uint8Array, key: Uint8Array): Uint8Array | undefined {
+		return this.groupsByBytes.get(keyFileByteId(group))?.values.get(keyFileByteId(key))?.slice();
 	}
 	getComment(group: string | null, key: string | null = null): string | undefined {
-		return this.comments.get(JSON.stringify([group, key]));
+		const encoder = new TextEncoder();
+		let pairs: KeyFilePair[], end: number;
+		if (group === null) {
+			pairs = this.topGroup().pairs;
+			end = pairs.length;
+		} else {
+			const data = this.groupsByBytes.get(keyFileByteId(encoder.encode(group)));
+			if (!data) return undefined;
+			if (key === null) {
+				// GLib stores group comments at the tail of the previous
+				// group's pair list, including for reopened groups.
+				pairs = this.ordered[this.ordered.indexOf(data) - 1].pairs;
+				end = pairs.length;
+			} else {
+				pairs = data.pairs;
+				const id = keyFileByteId(encoder.encode(key));
+				end = pairs.length - 1;
+				while (end >= 0 && (pairs[end].key === null || keyFileByteId(pairs[end].key!) !== id)) end--;
+				if (end < 0) return undefined;
+			}
+		}
+		let start = end;
+		while (start > 0 && pairs[start - 1].key === null) start--;
+		if (start === end) return undefined;
+		const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+		return pairs.slice(start, end).map(pair => {
+			const value = decoder.decode(pair.value);
+			return value.startsWith('#') ? value.slice(1) : value;
+		}).join('\n');
 	}
 }
 
 export function parseKeyFile(contents: Uint8Array): KeyFile {
-	const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 	const groups = new KeyFile(contents);
-	const commentDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
-	let current: Map<string, string> | undefined;
-	let currentName: string | undefined;
-	let pendingComments: string[] = [];
+	const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+	const displayDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
+	const asciiSpace = (byte: number) => byte === 9 || byte === 10 || byte === 12 || byte === 13 || byte === 32;
+	let current = groups.topGroup();
+	let first: KeyFileGroupData | undefined;
 	for (let start = 0; start < contents.length;) {
 		const newline = contents.indexOf(10, start);
 		const end = newline < 0 ? contents.length : newline;
@@ -215,37 +283,49 @@ export function parseKeyFile(contents: Uint8Array): KeyFile {
 		const nul = bytes.indexOf(0);
 		if (nul >= 0) bytes = bytes.subarray(0, nul);
 		if (bytes.at(-1) === 13) bytes = bytes.subarray(0, -1);
-		const rawLine = commentDecoder.decode(bytes);
+		const raw = bytes;
 		let offset = 0;
-		while ([9, 11, 12, 13, 32].includes(bytes[offset])) offset++;
+		while (asciiSpace(bytes[offset])) offset++;
 		bytes = bytes.subarray(offset);
 		if (!bytes.length || bytes[0] === 35) {
-			pendingComments.push(rawLine.startsWith('#') ? rawLine.slice(1) : rawLine);
+			groups.addComment(current, raw);
 			continue;
 		}
-		const equalByte = bytes.indexOf(61);
-		const line = commentDecoder.decode(equalByte >= 0 ? bytes.subarray(0, equalByte + 1) : bytes);
-		if (!line || line.startsWith('#')) continue;
-		const group = /^\[([^\[\]\u0000-\u001f]+)\][ \t]*$/.exec(line);
-		if (group) {
-			if (!groups.size) groups.setComment(null, null, pendingComments);
-			currentName = group[1];
-			groups.setComment(currentName, null, pendingComments);
-			pendingComments = [];
-			current = groups.get(currentName) ?? new Map();
-			groups.set(currentName, current);
+		const close = bytes.indexOf(93);
+		if (bytes[0] === 91 && close >= 1 && bytes.subarray(close + 1).every(byte => byte === 32 || byte === 9)) {
+			const name = bytes.subarray(1, close);
+			if (!name.length || name.some(byte => byte < 32 || byte === 127 || byte === 91 || byte === 93))
+				throw Error('Invalid key file group: ' + displayDecoder.decode(name));
+			current = groups.addGroup(name);
+			first ??= current;
 			continue;
 		}
-		const equals = line.indexOf('=');
-		const key = equals < 0 ? '' : line.slice(0, equals).replace(/[ \t]+$/, '');
-		if (!current || !key || !/^[^\[\]\u0000-\u001f]+(?:\[[^\[\]\u0000-\u001f]+\])?$/.test(key)) throw Error('Invalid key file line: ' + line);
-		try { decoder.decode(bytes.subarray(0, equalByte)); } catch { pendingComments = []; continue; }
-		groups.setComment(currentName!, key, pendingComments);
-		pendingComments = [];
-		try { current.set(key, decoder.decode(bytes.subarray(equalByte + 1)).replace(/^[ \t\v\f\r]+/, '')); }
-		catch { current.delete(key); }
+		const equal = bytes.indexOf(61);
+		let keyEnd = equal;
+		while (keyEnd > 0 && asciiSpace(bytes[keyEnd - 1])) keyEnd--;
+		const key = bytes.subarray(0, keyEnd);
+		const open = key.indexOf(91);
+		const closeKey = key.indexOf(93);
+		const base = open < 0 ? key : key.subarray(0, open);
+		if (!current.name || equal < 1 || !base.length || base[0] === 32 || base.at(-1) === 32 ||
+			(closeKey >= 0 && open < 0) || base.includes(93))
+			throw Error('Invalid key file line: ' + displayDecoder.decode(bytes));
+		if (open >= 0) {
+			if (closeKey !== key.length - 1 || closeKey < open)
+				throw Error('Invalid key file locale');
+			let locale: string;
+			try { locale = decoder.decode(key.subarray(open + 1, closeKey)); }
+			catch { throw Error('Invalid key file locale'); }
+			if (!/^[\p{L}\p{N}_.@-]*$/u.test(locale)) throw Error('Invalid key file locale');
+		}
+		let valueStart = equal + 1;
+		while (asciiSpace(bytes[valueStart])) valueStart++;
+		const value = bytes.subarray(valueStart);
+		if (current === first && displayDecoder.decode(key) === 'Encoding' &&
+			(value.length !== 5 || displayDecoder.decode(value).toLowerCase() !== 'utf-8'))
+			throw Error('Unsupported key file encoding');
+		groups.addPair(current, key, value);
 	}
-	if (!groups.size) groups.setComment(null, null, pendingComments);
 	return groups;
 }
 
