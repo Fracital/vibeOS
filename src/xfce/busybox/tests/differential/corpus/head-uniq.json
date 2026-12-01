@@ -1,0 +1,540 @@
+{
+ "description": "head first/excluding trailing bytes and lines, headers and uniq grouping with output file effects",
+ "skel": {
+  "dirs": [
+   "dir"
+  ],
+  "files": {
+   "a": "x\nx\ny\nlast",
+   "b": "a\nb\nc\n",
+   "out": "old"
+  }
+ },
+ "cases": [
+  {
+   "argv": [
+    "busybox",
+    "head"
+   ],
+   "input": "a\n\nb\nc\nlast"
+  },
+  {
+   "argv": [
+    "busybox",
+    "head",
+    "-n",
+    "2"
+   ],
+   "input": "a\n\nb\nc\nlast"
+  },
+  {
+   "argv": [
+    "busybox",
+    "head",
+    "-2"
+   ],
+   "input": "a\n\nb\nc\nlast"
+  },
+  {
+   "argv": [
+    "busybox",
+    "head",
+    "-n0"
+   ],
+   "input": "a\n\nb\nc\nlast"
+  },
+  {
+   "argv": [
+    "busybox",
+    "head",
+    "-n",
+    "-1"
+   ],
+   "input": "a\n\nb\nc\nlast"
+  },
+  {
+   "argv": [
+    "busybox",
+    "head",
+    "-n",
+    "-0"
+   ],
+   "input": "a\n\nb\nc\nlast"
+  },
+  {
+   "argv": [
+    "busybox",
+    "head",
+    "-c",
+    "3"
+   ],
+   "input": "a\n\nb\nc\nlast"
+  },
+  {
+   "argv": [
+    "busybox",
+    "head",
+    "-c",
+    "-3"
+   ],
+   "input": "a\n\nb\nc\nlast"
+  },
+  {
+   "argv": [
+    "busybox",
+    "head",
+    "-c",
+    "-0"
+   ],
+   "input": "a\n\nb\nc\nlast"
+  },
+  {
+   "argv": [
+    "busybox",
+    "head",
+    "-c",
+    "3",
+    "-n",
+    "2"
+   ],
+   "input": "a\n\nb\nc\nlast"
+  },
+  {
+   "argv": [
+    "busybox",
+    "head",
+    "-n",
+    "-1",
+    "-n",
+    "2"
+   ],
+   "input": "a\n\nb\nc\nlast"
+  },
+  {
+   "argv": [
+    "busybox",
+    "head",
+    "-n",
+    "1k"
+   ],
+   "input": "a\n\nb\nc\nlast"
+  },
+  {
+   "argv": [
+    "busybox",
+    "head",
+    "-v"
+   ],
+   "input": "a\n\nb\nc\nlast"
+  },
+  {
+   "argv": [
+    "busybox",
+    "head",
+    "-q"
+   ],
+   "input": "a\n\nb\nc\nlast"
+  },
+  {
+   "argv": [
+    "busybox",
+    "head",
+    "-n",
+    "-1",
+    "-q"
+   ],
+   "input": "a\n\nb\nc\nlast"
+  },
+  {
+   "argv": [
+    "busybox",
+    "head",
+    "--help"
+   ],
+   "input": "a\n\nb\nc\nlast"
+  },
+  {
+   "argv": [
+    "busybox",
+    "head",
+    "-z"
+   ],
+   "input": "a\n\nb\nc\nlast"
+  },
+  {
+   "argv": [
+    "busybox",
+    "head",
+    "-n"
+   ],
+   "input": "a\n\nb\nc\nlast"
+  },
+  {
+   "argv": [
+    "busybox",
+    "head",
+    "-n",
+    "bad"
+   ],
+   "input": "a\n\nb\nc\nlast"
+  },
+  {
+   "argv": [
+    "busybox",
+    "head",
+    "-n",
+    "+2"
+   ],
+   "input": "a\n\nb\nc\nlast"
+  },
+  {
+   "argv": [
+    "busybox",
+    "head",
+    "-c",
+    "3"
+   ],
+   "input": [
+    0,
+    128,
+    255,
+    10,
+    1
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "head",
+    "-c",
+    "-2"
+   ],
+   "input": [
+    0,
+    128,
+    255,
+    10,
+    1
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "head",
+    "-n",
+    "-1"
+   ],
+   "input": [
+    0,
+    65,
+    10,
+    0,
+    66,
+    10
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "head",
+    "a",
+    "b"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "head",
+    "missing",
+    "a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "head",
+    "-q",
+    "a",
+    "b"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "head",
+    "-v",
+    "a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "head",
+    "-v",
+    "-q",
+    "a",
+    "b"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "head",
+    "-q",
+    "-v",
+    "a",
+    "b"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "head",
+    "dir"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "head",
+    "-n",
+    "1",
+    "-",
+    "a"
+   ],
+   "input": "stdin\nother\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "uniq"
+   ],
+   "input": "a\na\nA\na b\nc b\n\n\nlast"
+  },
+  {
+   "argv": [
+    "busybox",
+    "uniq",
+    "-c"
+   ],
+   "input": "a\na\nA\na b\nc b\n\n\nlast"
+  },
+  {
+   "argv": [
+    "busybox",
+    "uniq",
+    "-d"
+   ],
+   "input": "a\na\nA\na b\nc b\n\n\nlast"
+  },
+  {
+   "argv": [
+    "busybox",
+    "uniq",
+    "-u"
+   ],
+   "input": "a\na\nA\na b\nc b\n\n\nlast"
+  },
+  {
+   "argv": [
+    "busybox",
+    "uniq",
+    "-du"
+   ],
+   "input": "a\na\nA\na b\nc b\n\n\nlast"
+  },
+  {
+   "argv": [
+    "busybox",
+    "uniq",
+    "-i"
+   ],
+   "input": "a\na\nA\na b\nc b\n\n\nlast"
+  },
+  {
+   "argv": [
+    "busybox",
+    "uniq",
+    "-ci"
+   ],
+   "input": "a\na\nA\na b\nc b\n\n\nlast"
+  },
+  {
+   "argv": [
+    "busybox",
+    "uniq",
+    "-z"
+   ],
+   "input": "a\na\nA\na b\nc b\n\n\nlast"
+  },
+  {
+   "argv": [
+    "busybox",
+    "uniq",
+    "-w",
+    "0"
+   ],
+   "input": "a\na\nA\na b\nc b\n\n\nlast"
+  },
+  {
+   "argv": [
+    "busybox",
+    "uniq",
+    "-w",
+    "1"
+   ],
+   "input": "a\na\nA\na b\nc b\n\n\nlast"
+  },
+  {
+   "argv": [
+    "busybox",
+    "uniq",
+    "-f",
+    "1"
+   ],
+   "input": "a\na\nA\na b\nc b\n\n\nlast"
+  },
+  {
+   "argv": [
+    "busybox",
+    "uniq",
+    "-s",
+    "1"
+   ],
+   "input": "a\na\nA\na b\nc b\n\n\nlast"
+  },
+  {
+   "argv": [
+    "busybox",
+    "uniq",
+    "-f",
+    "1",
+    "-s",
+    "1"
+   ],
+   "input": "a\na\nA\na b\nc b\n\n\nlast"
+  },
+  {
+   "argv": [
+    "busybox",
+    "uniq",
+    "-w",
+    "-1"
+   ],
+   "input": "a\na\nA\na b\nc b\n\n\nlast"
+  },
+  {
+   "argv": [
+    "busybox",
+    "uniq",
+    "-w",
+    "2147483648"
+   ],
+   "input": "a\na\nA\na b\nc b\n\n\nlast"
+  },
+  {
+   "argv": [
+    "busybox",
+    "uniq",
+    "-f"
+   ],
+   "input": "a\na\nA\na b\nc b\n\n\nlast"
+  },
+  {
+   "argv": [
+    "busybox",
+    "uniq",
+    "-x"
+   ],
+   "input": "a\na\nA\na b\nc b\n\n\nlast"
+  },
+  {
+   "argv": [
+    "busybox",
+    "uniq",
+    "--help"
+   ],
+   "input": "a\na\nA\na b\nc b\n\n\nlast"
+  },
+  {
+   "argv": [
+    "busybox",
+    "uniq",
+    "-c",
+    "a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "uniq",
+    "a",
+    "out"
+   ],
+   "inspectFiles": [
+    "out"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "uniq",
+    "-",
+    "out"
+   ],
+   "input": "a\na\nb\n",
+   "inspectFiles": [
+    "out"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "uniq",
+    "missing"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "uniq",
+    "dir"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "uniq",
+    "a",
+    "b",
+    "out"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "uniq",
+    "-c"
+   ],
+   "input": [
+    0,
+    65,
+    0,
+    65,
+    10,
+    10,
+    128,
+    10,
+    128
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "uniq",
+    "-i"
+   ],
+   "input": "\u00e9\n\u00c9\n"
+  }
+ ]
+}

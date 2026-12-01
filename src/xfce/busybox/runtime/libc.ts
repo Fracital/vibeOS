@@ -753,4 +753,26 @@ export const getpwnam = (name: string): Passwd | null => scan('/etc/passwd', pwe
 export const getgrgid = (gid: number): Group | null => scan('/etc/group', grent, (e) => e.gr_gid === gid >>> 0);
 export const getgrnam = (name: string): Group | null => scan('/etc/group', grent, (e) => e.gr_name === name);
 
+// musl src/passwd/getgrouplist.c (MIT), without nscd (unavailable in WASM).
+export function getgrouplist(user: string, gid: number, groups: number[], ngroups: { value: number }): number {
+	const nlim = ngroups.value;
+	let n = 1;
+	if (nlim >= 1) groups[0] = gid;
+	const f = fopen('/etc/group', 'rbe');
+	if (!f && errno() !== E.ENOENT && errno() !== E.ENOTDIR) return -1;
+	if (f) {
+		for (;;) {
+			const line = getline(f);
+			if (line === null) break;
+			const gr = grent(line.slice(0, -1));
+			if (gr?.gr_mem.includes(user) && ++n <= nlim) groups[n - 1] = gr.gr_gid;
+		}
+		const error = ferror(f) ? errno() : 0;
+		fclose(f);
+		if (error) return fail(error);
+	}
+	ngroups.value = n;
+	return n > nlim ? -1 : n;
+}
+
 export { fflush, bytesOf, strOf, FS };

@@ -1,0 +1,425 @@
+{
+ "description": "basename, dirname and physical pwd including option and path edges",
+ "cases": [
+  {
+   "argv": [
+    "busybox",
+    "basename",
+    ""
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "basename",
+    "/"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "basename",
+    "//"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "basename",
+    "///"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "basename",
+    "a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "basename",
+    "a/"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "basename",
+    "/a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "basename",
+    "a//b///"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "basename",
+    "/a//b"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "basename",
+    "////a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "basename",
+    "a/."
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "basename",
+    "a/.."
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "basename",
+    "caf\u00e9/\u2603"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "basename",
+    "-"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "basename",
+    "--",
+    "-a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "basename"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "basename",
+    "--help"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "dirname",
+    ""
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "dirname",
+    "/"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "dirname",
+    "//"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "dirname",
+    "///"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "dirname",
+    "a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "dirname",
+    "a/"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "dirname",
+    "/a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "dirname",
+    "a//b///"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "dirname",
+    "/a//b"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "dirname",
+    "////a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "dirname",
+    "a/."
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "dirname",
+    "a/.."
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "dirname",
+    "caf\u00e9/\u2603"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "dirname",
+    "-"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "dirname",
+    "--",
+    "-a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "dirname"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "dirname",
+    "--help"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "basename",
+    "/foo/bar.txt",
+    ".txt"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "basename",
+    "foo",
+    "foo"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "basename",
+    "foo",
+    ""
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "basename",
+    "foo",
+    "o",
+    "extra"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "basename",
+    "-a",
+    "/a",
+    "/b/"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "basename",
+    "-s",
+    ".txt",
+    "a.txt",
+    "b.txt",
+    "c"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "basename",
+    "-as.txt",
+    "a.txt",
+    "b.txt"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "basename",
+    "-s"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "basename",
+    "-q"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "basename",
+    "-a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "dirname",
+    "a",
+    "b"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "dirname",
+    "-a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "pwd"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "pwd",
+    "-L"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "pwd",
+    "-P"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "pwd",
+    "--"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "pwd",
+    "junk"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "pwd",
+    "--help"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "pwd"
+   ],
+   "cwd": "/tmp"
+  },
+  {
+   "argv": [
+    "busybox",
+    "pwd"
+   ],
+   "cwd": "/"
+  },
+  {
+   "argv": [
+    "busybox",
+    "pwd"
+   ],
+   "env": [
+    "PWD=/bogus"
+   ]
+  },
+  {
+   "argv": [
+    "basename",
+    "/x/y"
+   ],
+   "path": "/usr/bin/basename"
+  },
+  {
+   "argv": [
+    "dirname",
+    "/x/y"
+   ],
+   "path": "/usr/bin/dirname"
+  },
+  {
+   "argv": [
+    "pwd"
+   ],
+   "path": "/bin/pwd"
+  }
+ ]
+}

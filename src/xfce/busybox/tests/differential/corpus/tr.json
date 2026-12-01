@@ -1,0 +1,611 @@
+{
+ "description": "tr byte maps, C-locale complement, escapes, ranges, squeeze across buffer reads, disabled classes/equivalence",
+ "cases": [
+  {
+   "argv": [
+    "busybox",
+    "tr"
+   ],
+   "input": "aaabbc\nABC\t123\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "a"
+   ],
+   "input": "aaabbc\nABC\t123\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "a",
+    "b"
+   ],
+   "input": "aaabbc\nABC\t123\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "a-z",
+    "A-Z"
+   ],
+   "input": "aaabbc\nABC\t123\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "A-Z",
+    "a-z"
+   ],
+   "input": "aaabbc\nABC\t123\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "abc",
+    "x"
+   ],
+   "input": "aaabbc\nABC\t123\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "ab",
+    "xyz"
+   ],
+   "input": "aaabbc\nABC\t123\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "z-a",
+    "A"
+   ],
+   "input": "aaabbc\nABC\t123\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "a",
+    "z-a"
+   ],
+   "input": "aaabbc\nABC\t123\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "a",
+    ""
+   ],
+   "input": "aaabbc\nABC\t123\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "",
+    "x"
+   ],
+   "input": "aaabbc\nABC\t123\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "-d",
+    "a-c"
+   ],
+   "input": "aaabbc\nABC\t123\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "-s",
+    "ab"
+   ],
+   "input": "aaabbc\nABC\t123\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "-s",
+    "abc",
+    "x"
+   ],
+   "input": "aaabbc\nABC\t123\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "-ds",
+    "a",
+    "b"
+   ],
+   "input": "aaabbc\nABC\t123\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "-c",
+    "a",
+    "x"
+   ],
+   "input": "aaabbc\nABC\t123\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "-C",
+    "a",
+    "x"
+   ],
+   "input": "aaabbc\nABC\t123\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "-cd",
+    "a-c"
+   ],
+   "input": "aaabbc\nABC\t123\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "-cs",
+    "a",
+    "x"
+   ],
+   "input": "aaabbc\nABC\t123\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "-d",
+    "[:digit:]"
+   ],
+   "input": "aaabbc\nABC\t123\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "[:lower:]",
+    "[:upper:]"
+   ],
+   "input": "aaabbc\nABC\t123\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "[=a=]",
+    "Q"
+   ],
+   "input": "aaabbc\nABC\t123\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "a-",
+    "x-y"
+   ],
+   "input": "aaabbc\nABC\t123\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "-",
+    "+"
+   ],
+   "input": "aaabbc\nABC\t123\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "--",
+    "-",
+    "+"
+   ],
+   "input": "aaabbc\nABC\t123\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "a",
+    "-"
+   ],
+   "input": "aaabbc\nABC\t123\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "-x"
+   ],
+   "input": "aaabbc\nABC\t123\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "a",
+    "b",
+    "c"
+   ],
+   "input": "aaabbc\nABC\t123\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "--help"
+   ],
+   "input": "aaabbc\nABC\t123\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "\\000",
+    "\\377"
+   ],
+   "input": [
+    0,
+    1,
+    2,
+    3,
+    9,
+    10,
+    65,
+    97,
+    98,
+    113,
+    92,
+    127,
+    128,
+    254,
+    255,
+    255,
+    255
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "\\000-\\377",
+    "x"
+   ],
+   "input": [
+    0,
+    1,
+    2,
+    3,
+    9,
+    10,
+    65,
+    97,
+    98,
+    113,
+    92,
+    127,
+    128,
+    254,
+    255,
+    255,
+    255
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "\\n\\t",
+    "__"
+   ],
+   "input": [
+    0,
+    1,
+    2,
+    3,
+    9,
+    10,
+    65,
+    97,
+    98,
+    113,
+    92,
+    127,
+    128,
+    254,
+    255,
+    255,
+    255
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "\\x41",
+    "\\x7f"
+   ],
+   "input": [
+    0,
+    1,
+    2,
+    3,
+    9,
+    10,
+    65,
+    97,
+    98,
+    113,
+    92,
+    127,
+    128,
+    254,
+    255,
+    255,
+    255
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "\\q",
+    "x"
+   ],
+   "input": [
+    0,
+    1,
+    2,
+    3,
+    9,
+    10,
+    65,
+    97,
+    98,
+    113,
+    92,
+    127,
+    128,
+    254,
+    255,
+    255,
+    255
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "\\\\",
+    "x"
+   ],
+   "input": [
+    0,
+    1,
+    2,
+    3,
+    9,
+    10,
+    65,
+    97,
+    98,
+    113,
+    92,
+    127,
+    128,
+    254,
+    255,
+    255,
+    255
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "\\",
+    "x"
+   ],
+   "input": [
+    0,
+    1,
+    2,
+    3,
+    9,
+    10,
+    65,
+    97,
+    98,
+    113,
+    92,
+    127,
+    128,
+    254,
+    255,
+    255,
+    255
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "\\141-z",
+    "A-Z"
+   ],
+   "input": [
+    0,
+    1,
+    2,
+    3,
+    9,
+    10,
+    65,
+    97,
+    98,
+    113,
+    92,
+    127,
+    128,
+    254,
+    255,
+    255,
+    255
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "a-\\172",
+    "A-Z"
+   ],
+   "input": [
+    0,
+    1,
+    2,
+    3,
+    9,
+    10,
+    65,
+    97,
+    98,
+    113,
+    92,
+    127,
+    128,
+    254,
+    255,
+    255,
+    255
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "\\000-\\003",
+    "\\377-\\374"
+   ],
+   "input": [
+    0,
+    1,
+    2,
+    3,
+    9,
+    10,
+    65,
+    97,
+    98,
+    113,
+    92,
+    127,
+    128,
+    254,
+    255,
+    255,
+    255
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "-d",
+    "\\000-\\037"
+   ],
+   "input": [
+    0,
+    1,
+    2,
+    3,
+    9,
+    10,
+    65,
+    97,
+    98,
+    113,
+    92,
+    127,
+    128,
+    254,
+    255,
+    255,
+    255
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "-s",
+    "\\377"
+   ],
+   "input": [
+    0,
+    1,
+    2,
+    3,
+    9,
+    10,
+    65,
+    97,
+    98,
+    113,
+    92,
+    127,
+    128,
+    254,
+    255,
+    255,
+    255
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "-s",
+    "a"
+   ],
+   "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaabaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  {
+   "argv": [
+    "busybox",
+    "tr",
+    "-s",
+    "a-z",
+    "x"
+   ],
+   "input": "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab"
+  }
+ ]
+}

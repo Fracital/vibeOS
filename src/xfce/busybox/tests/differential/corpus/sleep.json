@@ -1,0 +1,143 @@
+{
+ "description": "Integer fancy sleep suffixes, wrapping addition, errors and short delay",
+ "cases": [
+  {
+   "argv": [
+    "busybox",
+    "sleep"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "sleep",
+    "--help"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "sleep",
+    "0"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "sleep",
+    "0s",
+    "0m",
+    "0h",
+    "0d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "sleep",
+    "--",
+    "0"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "sleep",
+    "0.0"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "sleep",
+    "0.01s"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "sleep",
+    "-1"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "sleep",
+    "+0"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "sleep",
+    "bogus"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "sleep",
+    "0x0"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "sleep",
+    "0w"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "sleep",
+    ""
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "sleep",
+    " 0"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "sleep",
+    "0",
+    "bad"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "sleep",
+    "4294967296"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "sleep",
+    "4294967296s"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "sleep",
+    "4294967295",
+    "1"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "sleep",
+    "1"
+   ]
+  }
+ ]
+}

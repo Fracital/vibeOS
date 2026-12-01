@@ -1,0 +1,528 @@
+{
+ "description": "hard and symbolic links, backups, interactive unlink, recursive removal, actual guest file effects",
+ "skel": {
+  "dirs": [
+   "d",
+   "empty"
+  ],
+  "files": {
+   "file": "first",
+   "other": "second",
+   "ask": "confirm",
+   "ask2": "second-confirm",
+   "backup": "old",
+   "backup2": "old2",
+   "d/regular": "content"
+  }
+ },
+ "cases": [
+  {
+   "argv": [
+    "busybox",
+    "ln"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ln",
+    "file",
+    "hard"
+   ],
+   "inspectFiles": [
+    "hard",
+    "file"
+   ],
+   "inspectModes": [
+    "hard",
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ln",
+    "file",
+    "hard"
+   ],
+   "inspectFiles": [
+    "hard"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ln",
+    "-sv",
+    "file",
+    "soft"
+   ],
+   "inspectModes": [
+    "soft"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ln",
+    "-s",
+    "missing",
+    "dangling"
+   ],
+   "inspectModes": [
+    "dangling"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "readlink",
+    "soft"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "readlink",
+    "dangling"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ln",
+    "-f",
+    "other",
+    "hard"
+   ],
+   "inspectFiles": [
+    "hard",
+    "other",
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ln",
+    "-b",
+    "file",
+    "hard"
+   ],
+   "inspectFiles": [
+    "hard",
+    "hard~"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ln",
+    "-bS",
+    ".bak",
+    "other",
+    "hard"
+   ],
+   "inspectFiles": [
+    "hard",
+    "hard.bak"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ln",
+    "-s",
+    "d",
+    "dirlink"
+   ],
+   "inspectModes": [
+    "dirlink"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ln",
+    "-s",
+    "file",
+    "dirlink"
+   ],
+   "inspectModes": [
+    "d/file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ln",
+    "-sf",
+    "-n",
+    "other",
+    "dirlink"
+   ],
+   "inspectModes": [
+    "dirlink"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "readlink",
+    "dirlink"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ln",
+    "-s",
+    "-T",
+    "file",
+    "d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ln",
+    "-T",
+    "file",
+    "other",
+    "d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ln",
+    "-s",
+    "file",
+    "other",
+    "d"
+   ],
+   "inspectModes": [
+    "d/file",
+    "d/other"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ln",
+    "missing",
+    "notcreated"
+   ],
+   "inspectModes": [
+    "notcreated"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ln",
+    "--help"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ln",
+    "-sb",
+    "file",
+    "backup"
+   ],
+   "inspectFiles": [
+    "backup~"
+   ],
+   "inspectModes": [
+    "backup",
+    "backup~"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "readlink",
+    "backup"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ln",
+    "-sbS",
+    ".bak",
+    "other",
+    "backup2"
+   ],
+   "inspectFiles": [
+    "backup2.bak"
+   ],
+   "inspectModes": [
+    "backup2",
+    "backup2.bak"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "readlink",
+    "backup2"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "-R",
+    "a+x",
+    "d"
+   ],
+   "inspectModes": [
+    "d",
+    "d/file",
+    "d/regular",
+    "file",
+    "other"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "700",
+    "soft"
+   ],
+   "inspectModes": [
+    "soft",
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "rm"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "rm",
+    "-f"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "rm",
+    "missing"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "rm",
+    "-f",
+    "missing"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "rm",
+    "."
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "rm",
+    "d/.."
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "rm",
+    "d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "rm",
+    "-i",
+    "ask"
+   ],
+   "input": "n\n",
+   "inspectFiles": [
+    "ask"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "rm",
+    "-i",
+    "ask"
+   ],
+   "input": "   Y\n",
+   "inspectModes": [
+    "ask"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "rm",
+    "-fi",
+    "ask2"
+   ],
+   "input": "n\n",
+   "inspectFiles": [
+    "ask2"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "rm",
+    "-if",
+    "ask2"
+   ],
+   "input": "n\n",
+   "inspectModes": [
+    "ask2"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "rm",
+    "-i",
+    "hard"
+   ],
+   "input": "n\n",
+   "inspectFiles": [
+    "hard"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "rm",
+    "-i",
+    "hard"
+   ],
+   "input": "   Y\n",
+   "inspectModes": [
+    "hard"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "rm",
+    "-fi",
+    "hard~"
+   ],
+   "input": "n\n",
+   "inspectFiles": [
+    "hard~"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "rm",
+    "-if",
+    "hard~"
+   ],
+   "input": "n\n",
+   "inspectModes": [
+    "hard~"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "rm",
+    "-r",
+    "dirlink"
+   ],
+   "inspectModes": [
+    "dirlink",
+    "other"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "rm",
+    "-ir",
+    "empty"
+   ],
+   "input": "n\n",
+   "inspectModes": [
+    "empty"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "rm",
+    "-ir",
+    "empty"
+   ],
+   "input": "y\ny\n",
+   "inspectModes": [
+    "empty"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "rm",
+    "-r",
+    "d"
+   ],
+   "inspectModes": [
+    "d",
+    "d/file",
+    "d/other",
+    "file",
+    "other"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "rm",
+    "-v",
+    "soft"
+   ],
+   "inspectModes": [
+    "soft"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "rm",
+    "-r",
+    "dangling"
+   ],
+   "inspectModes": [
+    "dangling"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "rm",
+    "--help"
+   ]
+  }
+ ]
+}

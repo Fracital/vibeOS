@@ -1,0 +1,405 @@
+{
+ "description": "terminal clear/reset, uname flags, readlink and realpath",
+ "skel": {
+  "dirs": [
+   "d"
+  ],
+  "files": {
+   "file": "x"
+  }
+ },
+ "cases": [
+  {
+   "argv": [
+    "busybox",
+    "clear"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "clear",
+    "ignored"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "clear",
+    "--help"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "clear"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "clear"
+   ],
+   "tty": {
+    "cols": 100,
+    "rows": 30
+   }
+  },
+  {
+   "argv": [
+    "busybox",
+    "reset"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "reset",
+    "ignored"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "reset",
+    "--help"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "reset"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "reset"
+   ],
+   "tty": {
+    "cols": 100,
+    "rows": 30
+   }
+  },
+  {
+   "argv": [
+    "busybox",
+    "uname"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "uname",
+    "-a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "uname",
+    "-s"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "uname",
+    "-n"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "uname",
+    "-r"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "uname",
+    "-v"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "uname",
+    "-m"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "uname",
+    "-p"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "uname",
+    "-i"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "uname",
+    "-o"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "uname",
+    "-omsvrnp"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "uname",
+    "--all"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "uname",
+    "--kernel-name"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "uname",
+    "--release"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "uname",
+    "--operating-system"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "uname",
+    "--nodename"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "uname",
+    "--machine"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "uname",
+    "junk"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "uname",
+    "-z"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "uname",
+    "--help"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "readlink"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "readlink",
+    "/bin/sh"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "readlink",
+    "-n",
+    "/bin/sh"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "readlink",
+    "/bin/busybox"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "readlink",
+    "/home/user/missing"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "readlink",
+    "-f",
+    "/bin/sh"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "readlink",
+    "--",
+    "/bin/sh"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "readlink",
+    "/bin/sh",
+    "/bin/busybox"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "readlink",
+    "--help"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "realpath"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "realpath",
+    "."
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "realpath",
+    ".."
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "realpath",
+    "/"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "realpath",
+    "/bin/sh"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "realpath",
+    "/bin/../bin/busybox"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "realpath",
+    "/tmp/nonexistent"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "realpath",
+    "missing"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "realpath",
+    "d/missing"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "realpath",
+    "/missing/child"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "realpath",
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "realpath",
+    "file/child"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "realpath",
+    "file",
+    "d",
+    "missing"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "realpath",
+    "//tmp///"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "realpath",
+    "--"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "realpath",
+    "--help"
+   ]
+  }
+ ]
+}

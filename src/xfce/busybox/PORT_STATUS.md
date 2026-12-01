@@ -182,52 +182,52 @@ upstream does for an unknown applet.
 | test, [, [[ | TEST, TEST1, TEST2 | checked (test corpus) |
 | stty | STTY | checked (stty corpus) |
 | sh, hush | SHELL_HUSH, HUSH, SH_IS_HUSH, all HUSH_* options, FEATURE_SH_MATH, FEATURE_SH_MATH_64, FEATURE_EDITING and its options | not ported (input readers and line-edit primitives only) |
-| basename | BASENAME | not ported |
-| cat | CAT, FEATURE_CATN, FEATURE_CATV | not ported |
-| chmod | CHMOD | not ported |
-| clear | CLEAR | not ported |
+| basename | BASENAME | ported; differential path |
+| cat | CAT, FEATURE_CATN, FEATURE_CATV | ported; differential cat |
+| chmod | CHMOD | ported; differential chmod |
+| clear | CLEAR | ported; differential system-path |
 | cp | CP, FEATURE_NON_POSIX_CP | not ported |
 | cut | CUT | not ported |
 | date | DATE, FEATURE_DATE_ISOFMT | not ported |
-| dirname | DIRNAME | not ported |
+| dirname | DIRNAME | ported; differential path |
 | du | DU, FEATURE_HUMAN_READABLE | not ported |
 | env | ENV | not ported |
 | expr | EXPR | not ported |
 | find | FIND, FEATURE_FIND_PRINT0, FEATURE_FIND_TYPE, FEATURE_FIND_PATH, FEATURE_FIND_NOT, FEATURE_FIND_MAXDEPTH | not ported |
 | grep, egrep, fgrep | GREP, EGREP, FGREP, FEATURE_GREP_CONTEXT | not ported |
-| head | HEAD, FEATURE_FANCY_HEAD | not ported |
+| head | HEAD, FEATURE_FANCY_HEAD | ported; differential head-uniq |
 | hexdump | HEXDUMP | not ported |
-| id | ID | not ported |
-| ln | LN | not ported |
+| id | ID | ported; differential id-tee |
+| ln | LN | ported; differential links-rm |
 | ls | LS, FEATURE_LS_FILETYPES, FEATURE_LS_FOLLOWLINKS, FEATURE_LS_RECURSIVE, FEATURE_LS_WIDTH, FEATURE_LS_SORTFILES, FEATURE_LS_TIMESTAMPS, FEATURE_LS_USERNAME, FEATURE_LS_COLOR, FEATURE_LS_COLOR_IS_DEFAULT | not ported |
 | md5sum | MD5SUM | not ported |
-| mkdir | MKDIR | not ported |
+| mkdir | MKDIR | ported; differential dirs-which |
 | mv | MV | not ported |
 | od | OD | not ported |
 | printenv | PRINTENV | checked (printenv corpus, normal output) |
 | printf | PRINTF | not ported |
-| pwd | PWD | not ported |
-| readlink | READLINK | not ported |
-| realpath | REALPATH | not ported |
-| reset | RESET | not ported |
-| rm | RM | not ported |
-| rmdir | RMDIR | not ported |
+| pwd | PWD | ported; differential path |
+| readlink | READLINK | ported; differential system-path |
+| realpath | REALPATH | ported; differential system-path |
+| reset | RESET | ported; differential system-path |
+| rm | RM | ported; differential links-rm |
+| rmdir | RMDIR | ported; differential dirs-which |
 | sed | SED | not ported |
 | seq | SEQ | not ported |
 | sha256sum | SHA256SUM | not ported |
-| sleep | SLEEP, FEATURE_FANCY_SLEEP | not ported |
+| sleep | SLEEP, FEATURE_FANCY_SLEEP | ported; differential sleep |
 | sort | SORT, FEATURE_SORT_BIG | not ported |
 | stat | STAT | not ported |
 | tail | TAIL, FEATURE_FANCY_TAIL | not ported |
-| tee | TEE | not ported |
+| tee | TEE | ported; differential id-tee |
 | touch | TOUCH | not ported |
-| tr | TR | not ported |
+| tr | TR | ported; differential tr |
 | tty | TTY | not ported |
-| uname | UNAME | not ported |
-| uniq | UNIQ | not ported |
-| wc | WC | not ported |
-| which | WHICH | not ported |
-| whoami | WHOAMI | not ported |
+| uname | UNAME | ported; differential system-path |
+| uniq | UNIQ | ported; differential head-uniq |
+| wc | WC | ported; differential wc-whoami |
+| which | WHICH | ported; differential dirs-which |
+| whoami | WHOAMI | ported; differential wc-whoami |
 | xargs | XARGS | not ported |
 | yes | YES | not ported |
 | vi | VI, FEATURE_VI_COLON, FEATURE_VI_YANKMARK, FEATURE_VI_SEARCH, FEATURE_VI_USE_SIGNALS, FEATURE_VI_DOT_CMD, FEATURE_VI_READONLY, FEATURE_VI_SETOPTS, FEATURE_VI_SET, FEATURE_VI_WIN_RESIZE, FEATURE_VI_ASK_TERMINAL, FEATURE_VI_UNDO | not ported |
@@ -252,6 +252,17 @@ runs (tests/differential/ref/CORPUS.ARTIFACT.json). No output is normalized.
 | test ([ and [[ aliases, all operators) | 132 | 132/132 equal | 132/132 equal |
 | stty (-a, -g, speed, size, settings round trips on a kernel pty) | 215 | 215/215 equal | 215/215 equal |
 | printenv (direct and multicall, all variables, missing and empty values, UTF-8, literal option-like names, help) | 15 | 15/15 equal | 15/15 equal |
+| cat (binary, numbering, visible bytes, files and errors) | 30 | 30/30 equal | 30/30 equal |
+| path (basename, dirname, pwd) | 58 | 58/58 equal | 58/58 equal |
+| wc-whoami (counts, flags, guest identity and errors) | 27 | 27/27 equal | 27/27 equal |
+| system-path (clear, reset, uname, readlink, realpath) | 55 | 55/55 equal | 55/55 equal |
+| sleep (integer durations and errors) | 19 | 19/19 equal | 19/19 equal |
+| id-tee (identity, binary data and guest file effects) | 39 | 39/39 equal | 39/39 equal |
+| head-uniq (byte/line counts, grouping, output files) | 57 | 57/57 equal | 57/57 equal |
+| dirs-which (creation/removal, modes, executable search) | 51 | 51/51 equal | 51/51 equal |
+| chmod (numeric/symbolic modes, recursion) | 34 | 34/34 equal | 34/34 equal |
+| tr (ranges, binary escapes, complements, squeeze/delete) | 43 | 43/43 equal | 43/43 equal |
+| links-rm (symlinks, backup, force, interactive removal) | 47 | 47/47 equal | 47/47 equal |
 
 2026-11-28 resume: printenv references recorded twice per artifact under the
 real kernel, then compared with the JS image. Before implementation only
@@ -275,3 +286,59 @@ depend on. The default-on flip is blocked: src/vgtk/platform/nativeDefaults.ts
 with defaultNativePorts is not on origin/master a7fa4c5d (checked 2026-11-28),
 so no flip commit is made. Browser smokes and the site build were not run
 (they need coordinator approval for the ~6G build).
+
+## 2026-11-29 resume slice
+
+Rebased all eight BusyBox commits (including printenv) on 2f70b119.
+The native-fe55d565 busybox.wasm SHA-256 still matches the recorded native
+oracle. Next stage 2 slice: cat (all configured options, numbered and binary
+output), basename, dirname and pwd. Estimate 200-300 TS lines plus corpus;
+Node differential under both actual kernels, less than 0.1 GB disk and
+1 GB RAM, 2 minutes. No shared kernel edits or production activation.
+
+Next smoke applet slice: wc (no Unicode support, 32-bit counters), whoami
+from guest passwd. Estimate 100-150 TS lines, same Node oracle budget.
+
+Implemented all six applets and recorded both real-kernel references twice.
+All 115 new cases match each artifact byte-for-byte on stdout, stderr and
+wait status (230 comparisons). Strict TypeScript checks and 18 focused
+Node tests pass. The native-current busybox.wasm hash is unchanged.
+Output write failure paths and live PTY/production integration are not
+covered by the new corpora. Shell grammar, remaining applets, browser and
+site gates remain open. No default-on switch changed.
+
+## 2026-11-30 resume
+
+Rechecked the 130 previous cases per artifact, 52 focused tests and strict
+TypeScript; all passed. Eight new applets above passed all 113 new cases
+per artifact. The differential harness can now compare raw guest file bytes
+after each invocation (tee append/truncate and binary data). Sleep output and
+wait status pass, but signal timing and live Ctrl+C are not certified.
+The next slice is head and uniq, including negative counts and output-file
+side effects. Large allocation behavior remains to be checked.
+
+Head/uniq now pass 57/57 per artifact after translating fclose_if_not_stdin
+and its EIO error mapping (directory read). Total for this resume: ten
+new applets, 170 new cases per artifact, 340 exact comparisons. The
+negative head count uses a lazily growing ring instead of upfront allocation;
+large allocation failure parity remains unverified.
+
+Standalone sleep 100 PTY signal probe: send byte 0x03 after 1500 ms.
+Native-fe55d565 WASM and JS each emit ^C and exit with encoded status 2
+(1642 ms and 1634 ms including test setup). Frozen ref-aefc3ef WASM and
+JS both emit ^C but time out (6659 ms and 6638 ms). The frozen timeout
+is not a pass. Real VTE and shell job-control checks remain open.
+
+## 2026-11-30 evening resume
+
+Rechecked the previous system-path, sleep, id-tee and head-uniq corpora:
+170/170 exact per artifact. Implemented mkdir, rmdir, which, chmod, tr, ln
+and rm with shared permission, directory, executable-search, confirmation
+and removal helpers. The 175 new cases per artifact all match after
+recording each reference twice; stdout, stderr, wait status, file contents
+and inspected guest modes are compared. Successful symlink backup and
+interactive removal are explicitly exercised. Both actual reference
+kernels reject hard links with Too many links; the JS applet preserves
+that kernel error, not a synthetic successful link. Filesystem mutation
+tests remain isolated to guest files. Full browser, shell grammar and
+production activation remain unverified. More configured applets remain.

@@ -1,0 +1,512 @@
+{
+ "description": "Directory creation and removal, numeric/symbolic permissions, PATH search and exit status",
+ "skel": {
+  "dirs": [
+   "nonempty"
+  ],
+  "files": {
+   "file": "x",
+   "nonempty/child": "y"
+  }
+ },
+ "cases": [
+  {
+   "argv": [
+    "busybox",
+    "which"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "which",
+    "busybox"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "which",
+    "-a",
+    "busybox"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "which",
+    "sh"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "which",
+    "-a",
+    "sh",
+    "ls",
+    "no-such-program"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "which",
+    "/bin/sh"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "which",
+    "/bin"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "which",
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "which",
+    "/bin/busybox",
+    "/bin"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "which",
+    "-z"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "which",
+    "--help"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "which",
+    "--",
+    "-a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "which",
+    "-a",
+    "sh"
+   ],
+   "env": []
+  },
+  {
+   "argv": [
+    "busybox",
+    "which",
+    "-a",
+    "sh"
+   ],
+   "env": [
+    "PATH="
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "which",
+    "-a",
+    "sh"
+   ],
+   "env": [
+    "PATH=:/bin::/usr/bin:"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "which",
+    "-a",
+    "sh"
+   ],
+   "env": [
+    "PATH=/bin/:/bin"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "which",
+    "-a",
+    "sh"
+   ],
+   "env": [
+    "PATH=/no-such"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mkdir"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mkdir",
+    "a"
+   ],
+   "inspectModes": [
+    "a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mkdir",
+    "a"
+   ],
+   "inspectModes": [
+    "a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mkdir",
+    "-p",
+    "a"
+   ],
+   "inspectModes": [
+    "a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mkdir",
+    "-m",
+    "700",
+    "a"
+   ],
+   "inspectModes": [
+    "a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mkdir",
+    "-p",
+    "-m",
+    "700",
+    "a"
+   ],
+   "inspectModes": [
+    "a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mkdir",
+    "-p",
+    "-m",
+    "700",
+    "b/c/d"
+   ],
+   "inspectModes": [
+    "b",
+    "b/c",
+    "b/c/d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mkdir",
+    "--mode=711",
+    "--parents",
+    "e//f///g/"
+   ],
+   "inspectModes": [
+    "e",
+    "e/f",
+    "e/f/g"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mkdir",
+    "-m",
+    "u=rwx,g=rx,o=",
+    "h"
+   ],
+   "inspectModes": [
+    "h"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mkdir",
+    "-m",
+    "a=rw",
+    "i"
+   ],
+   "inspectModes": [
+    "i"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mkdir",
+    "-m",
+    "u=rw,g=u,o=g",
+    "j"
+   ],
+   "inspectModes": [
+    "j"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mkdir",
+    "-m",
+    "1777",
+    "sticky"
+   ],
+   "inspectModes": [
+    "sticky"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mkdir",
+    "-m",
+    "888",
+    "bad"
+   ],
+   "inspectModes": [
+    "bad"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mkdir",
+    "-m",
+    "u",
+    "bad"
+   ],
+   "inspectModes": [
+    "bad"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mkdir",
+    "-m",
+    "-w",
+    "nomode"
+   ],
+   "inspectModes": [
+    "nomode"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mkdir",
+    "-v",
+    "verbose"
+   ],
+   "inspectModes": [
+    "verbose"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mkdir",
+    "missing/child"
+   ],
+   "inspectModes": [
+    "missing",
+    "missing/child"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mkdir",
+    "-p",
+    "file/sub"
+   ],
+   "inspectModes": [
+    "file",
+    "file/sub"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mkdir",
+    "-p",
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mkdir",
+    "."
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mkdir",
+    "/"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mkdir",
+    ""
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mkdir",
+    "--help"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "rmdir"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "rmdir",
+    "b/c/d"
+   ],
+   "inspectModes": [
+    "b",
+    "b/c",
+    "b/c/d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "rmdir",
+    "-p",
+    "b/c"
+   ],
+   "inspectModes": [
+    "b",
+    "b/c"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "rmdir",
+    "--parents",
+    "e/f/g/"
+   ],
+   "inspectModes": [
+    "e",
+    "e/f",
+    "e/f/g"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "rmdir",
+    "nonempty"
+   ],
+   "inspectModes": [
+    "nonempty"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "rmdir",
+    "--ignore-fail-on-non-empty",
+    "nonempty"
+   ],
+   "inspectModes": [
+    "nonempty"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "rmdir",
+    "--ignore-fail-on-non-empty",
+    "missing"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "rmdir",
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "rmdir",
+    "-v",
+    "verbose"
+   ],
+   "inspectModes": [
+    "verbose"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "rmdir",
+    "a",
+    "h",
+    "j"
+   ],
+   "inspectModes": [
+    "a",
+    "h",
+    "j"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "rmdir",
+    "--help"
+   ]
+  }
+ ]
+}

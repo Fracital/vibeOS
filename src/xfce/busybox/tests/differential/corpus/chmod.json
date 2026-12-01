@@ -1,0 +1,385 @@
+{
+ "description": "chmod numeric, symbolic, permission copies, recursion, errors and mode effects",
+ "skel": {
+  "dirs": [
+   "d/e"
+  ],
+  "files": {
+   "file": "x",
+   "d/file": "y",
+   "d/e/file": "z"
+  }
+ },
+ "cases": [
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "755",
+    "file"
+   ],
+   "inspectModes": [
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "u+x",
+    "file"
+   ],
+   "inspectModes": [
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "g=u",
+    "file"
+   ],
+   "inspectModes": [
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "o=g",
+    "file"
+   ],
+   "inspectModes": [
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "a-r",
+    "file"
+   ],
+   "inspectModes": [
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "u=rw,g=r,o=",
+    "file"
+   ],
+   "inspectModes": [
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "a+X",
+    "file"
+   ],
+   "inspectModes": [
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "a-x",
+    "file"
+   ],
+   "inspectModes": [
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "a+X",
+    "file"
+   ],
+   "inspectModes": [
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "+w",
+    "file"
+   ],
+   "inspectModes": [
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "-w",
+    "file"
+   ],
+   "inspectModes": [
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "a+s",
+    "file"
+   ],
+   "inspectModes": [
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "o+t",
+    "file"
+   ],
+   "inspectModes": [
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "u-s,g-s",
+    "file"
+   ],
+   "inspectModes": [
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "0640",
+    "file"
+   ],
+   "inspectModes": [
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "0",
+    "file"
+   ],
+   "inspectModes": [
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "",
+    "file"
+   ],
+   "inspectModes": [
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    ",",
+    "file"
+   ],
+   "inspectModes": [
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "u",
+    "file"
+   ],
+   "inspectModes": [
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "u+garbage",
+    "file"
+   ],
+   "inspectModes": [
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "77777",
+    "file"
+   ],
+   "inspectModes": [
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "888",
+    "file"
+   ],
+   "inspectModes": [
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "-R",
+    "a+rx",
+    "d"
+   ],
+   "inspectModes": [
+    "d",
+    "d/e",
+    "d/file",
+    "d/e/file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "-R",
+    "u=rwX,go=rX",
+    "d"
+   ],
+   "inspectModes": [
+    "d",
+    "d/e",
+    "d/file",
+    "d/e/file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "-R",
+    "a+x",
+    "d"
+   ],
+   "inspectModes": [
+    "d",
+    "d/e",
+    "d/file",
+    "d/e/file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "755",
+    "missing"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "garbage",
+    "missing"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "755",
+    "missing",
+    "file"
+   ],
+   "inspectModes": [
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "644"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "-R"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "--help"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "-R",
+    "-x",
+    "d"
+   ],
+   "inspectModes": [
+    "d",
+    "d/e",
+    "d/file",
+    "d/e/file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "u+x",
+    "file",
+    "d/file"
+   ],
+   "inspectModes": [
+    "file",
+    "d/file"
+   ]
+  }
+ ]
+}

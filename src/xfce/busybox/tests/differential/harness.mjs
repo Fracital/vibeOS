@@ -48,7 +48,34 @@ export async function runCorpus(root, mode, corpus) {
 				argv, path: c.path ?? '/bin/' + argv[0], env: c.env ?? ENV, cwd: c.cwd ?? HOME,
 				input: bytes(c.input), timeout: c.timeout ?? 20000, tty: c.tty ?? null,
 			});
-			out.push({ argv, status: r.status, stdout: Array.from(r.stdout), stderr: Array.from(r.stderr) });
+			const result = { argv, status: r.status, stdout: Array.from(r.stdout), stderr: Array.from(r.stderr) };
+			if (c.inspectFiles) {
+				result.files = {};
+				for (const path of c.inspectFiles) {
+					try {
+						const contents = await k.files.page('read', path.startsWith('/') ? path : HOME + '/' + path);
+						if (!(contents instanceof Uint8Array)) throw Error('Expected file bytes: ' + path);
+						result.files[path] = Array.from(contents);
+					} catch (error) {
+						if (error.errno !== 44 && error.errno !== 54) throw error;
+						result.files[path] = null;
+					}
+				}
+			}
+			if (c.inspectModes) {
+				result.modes = {};
+				for (const path of c.inspectModes) {
+					const absolute = path.startsWith('/') ? path : HOME + '/' + path;
+					try {
+						const info = await k.files.page('stat', absolute);
+						result.modes[path] = info.mode;
+					} catch (error) {
+						if (error.errno !== 44 && error.errno !== 54) throw error;
+						result.modes[path] = null;
+					}
+				}
+			}
+			out.push(result);
 		}
 	} finally {
 		await k.stop();

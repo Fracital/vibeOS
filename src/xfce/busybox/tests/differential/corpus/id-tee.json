@@ -1,0 +1,333 @@
+{
+ "description": "Guest user/group lookup and tee byte output and file effects",
+ "skel": {
+  "dirs": [
+   "dir"
+  ],
+  "files": {
+   "out": "old",
+   "out2": "old"
+  }
+ },
+ "cases": [
+  {
+   "argv": [
+    "busybox",
+    "id"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "id",
+    "-u"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "id",
+    "-g"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "id",
+    "-G"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "id",
+    "-un"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "id",
+    "-gn"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "id",
+    "-Gn"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "id",
+    "-ur"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "id",
+    "-gr"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "id",
+    "-Gr"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "id",
+    "-r"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "id",
+    "-n"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "id",
+    "-ug"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "id",
+    "-uG"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "id",
+    "-gG"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "id",
+    "user"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "id",
+    "-G",
+    "user"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "id",
+    "-Gn",
+    "user"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "id",
+    "root"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "id",
+    "-un",
+    "root"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "id",
+    "-gn",
+    "root"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "id",
+    "-G",
+    "root"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "id",
+    "nonexistent"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "id",
+    "1000"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "id",
+    "user",
+    "root"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "id",
+    "--help"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "id",
+    "--",
+    "user"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "id",
+    "-Z"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "tee"
+   ],
+   "input": "hello\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "tee",
+    "-"
+   ],
+   "input": "a\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "tee",
+    "out",
+    "out2"
+   ],
+   "input": [
+    0,
+    1,
+    9,
+    10,
+    128,
+    255
+   ],
+   "inspectFiles": [
+    "out",
+    "out2"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "tee",
+    "-a",
+    "out"
+   ],
+   "input": "append",
+   "inspectFiles": [
+    "out"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "tee",
+    "out"
+   ],
+   "input": "overwrite",
+   "inspectFiles": [
+    "out"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "tee",
+    "missing/file",
+    "out"
+   ],
+   "input": "x",
+   "inspectFiles": [
+    "out"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "tee",
+    "dir"
+   ],
+   "input": "x"
+  },
+  {
+   "argv": [
+    "busybox",
+    "tee",
+    "-i",
+    "out"
+   ],
+   "input": "ignored sigint flag",
+   "inspectFiles": [
+    "out"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "tee",
+    "--",
+    "-a"
+   ],
+   "input": "literal",
+   "inspectFiles": [
+    "-a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "tee",
+    "-z"
+   ],
+   "input": ""
+  },
+  {
+   "argv": [
+    "busybox",
+    "tee",
+    "--help"
+   ]
+  }
+ ]
+}
