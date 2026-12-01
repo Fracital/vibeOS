@@ -510,8 +510,9 @@ async function settingsDialog(browser, arm, shared, step, rec, shot) {
 	await pause(1000);
 	const plan = [
 		['General', '#do_not_disturb'], ['General', '#do_not_disturb'], ['General', '#gauge_ignores_dnd'],
-		['General', '#expire_timeout_enabled'], ['General', '#expire_timeout_allow_override'], ['General', '#expire_timeout_sbtn .g-button.up'],
-		['Appearance', '#do_fadeout'], ['Appearance', '#do_slideout'], ['Appearance', '#show_text_with_gauge'],
+		['General', '#do_fadeout'], ['General', '#do_slideout'],
+		['Appearance', '#expire_timeout_enabled'], ['Appearance', '#expire_timeout_allow_override'], ['Appearance', '#expire_timeout_sbtn .g-button.up'],
+		['Appearance', '#show_text_with_gauge'],
 		['Appearance', '#min_width_enabled'], ['Appearance', '#min_width .g-button.up'],
 		['Log', '#log_switch'], ['Log', '#log_max_size_enabled'],
 	];
