@@ -14,6 +14,7 @@ function servicesFor(pid){
 	const files={
 		'/etc/passwd':'guest:x:1001:1001:Guest User:/home/guest:/bin/sh\n',
 		['/proc/'+pid+'/stat']:pid+' (fastfetch) S 20 20 20 0 0\n',
+		['/proc/'+pid+'/status']:'Name:\tfastfetch\nPid:\t'+pid+'\nPPid:\t20\nUid:\t1001\t1001\t1001\t1001\n',
 		'/etc/os-release':'NAME=vibeOS\nID=vibeos\nPRETTY_NAME="vibeOS 0.1.0"\n',
 		'/proc/meminfo':'MemTotal: 2048 kB\nMemAvailable: 1024 kB\n',
 		'/proc/mounts':'vkfs /home/guest vkfs rw 0 0\n',
@@ -30,14 +31,13 @@ function servicesFor(pid){
 			async readlink(path){if(path==='/proc/'+pid+'/exe')return '/usr/bin/fastfetch';if(path==='/proc/20/exe')return '/bin/sh';if(path==='/proc/10/exe')return '/usr/bin/xfce4-terminal';throw enoent();},
 		},
 		xfconf:{channel(name){return {async getProperty(path){calls.push([name,path]);return path==='/Gtk/MonospaceFontName'?'Monospace 11':undefined;}};}},
-		async guestSystem(actualPid){
-			assert.equal(actualPid,pid);
-			return {
-				uname:async()=>uname,pageSize:async()=>65536,
-				credentials:async()=>({uid:1001,euid:1001,gid:1001,egid:1001}),
-				statvfs:async path=>{assert.equal(path,'/home/guest');return {bsize:4096,frsize:4096,blocks:1024,bfree:768,bavail:768,files:0,ffree:0,flags:0};},
-				execCapture:async(argv,opts)=>{calls.push([argv,opts]);assert.equal(opts.cwd,'/home/guest');return {code:0,stdout:encode('xfce4-terminal 1.2.0 (Xfce 4.21)'),stderr:new Uint8Array()};},
-			};
+		system:{
+			pageSize:65536,
+			uname:async()=>uname,
+			statvfs:async path=>{assert.equal(path,'/home/guest');return {bsize:4096,frsize:4096,blocks:1024,bfree:768,bavail:768,files:0,ffree:0,fsid:0,flags:0,namelen:255};},
+		},
+		launcher:{
+			async spawnCapture(argv,opts){calls.push([argv,opts]);assert.equal(opts.cwd,'/home/guest');return {status:0,stdout:encode('xfce4-terminal 1.2.0 (Xfce 4.21)'),stderr:new Uint8Array()};},
 		},
 	};
 	return {services,readPaths,calls};
@@ -98,8 +98,8 @@ test('concurrent invocations retain each PID and use guest child capture + xfcon
 	assert.ok(a.calls.some(x=>Array.isArray(x[0])&&x[0][0]==='xfce4-terminal'));
 });
 test('missing provider exits once without a synthetic kernel result',async()=>{
-	const {services}=servicesFor(400);delete services.guestSystem;
+	const {services}=servicesFor(400);delete services.system;
 	const r=await invoke(init(400,['-j']),services);
 	assert.equal(r.code,1);assert.equal(r.stdout,'');assert.equal(r.exits,1);
-	assert.ok(r.reports.some(s=>s.includes('PID-bound guestSystem service is not installed')));
+	assert.ok(r.reports.some(s=>s.includes('the session kernel system service is not installed')));
 });
