@@ -211,12 +211,15 @@ async function scenario(mode) {
 			await page.type(text);
 			await pause(800);
 			const before = new Set((await sleeps()).map(p => p.pid));
+			const enterAt = Date.now();
 			await page.key('Enter');
 			let closed = false;
 			try { await poll(label + ' closes', () => page.eval(findWindow), v => v === null, expectClose ? closeTimeout : 3000); closed = true; } catch {}
 			await pause(1500);
-			const step = { label, text, closed, sleeps: (await sleeps()).filter(p => !before.has(p.pid) && p.name === (p.argv[0] === 'sh' ? 'sh' : 'sleep')).map(p => ({ pid: p.pid, argv: p.argv })) };
+			const step = { label, text, closed, closeElapsedMs: Date.now() - enterAt, sleeps: (await sleeps()).filter(p => !before.has(p.pid) && p.name === (p.argv[0] === 'sh' ? 'sh' : 'sleep')).map(p => ({ pid: p.pid, argv: p.argv })) };
 			if (!closed) {
+				step.windowAtDeadline = await page.eval(findWindow);
+				step.inputAtDeadline = await page.eval(`(()=>{const w=[...document.querySelectorAll('.vo-window')].find(w=>w.querySelector('.vo-window-title')?.textContent==='Application Finder');const input=w?.querySelector('[data-native-port="appfinder"] input');return input?{value:input.value,focused:document.activeElement===input}:null;})()`);
 				step.tooltip = await page.eval(`(()=>{const w=[...document.querySelectorAll('.vo-window')].find(w=>w.querySelector('.vo-window-title')?.textContent==='Application Finder');const i=w?.querySelector('[data-native-port="appfinder"] .vgtk-entry-icon.left');return i&&!i.hidden?i.title:null;})()`);
 				step.stderr = await page.eval(`(()=>{const s=${session};return s.lines.filter(l=>/xfce4-appfinder: failed to execute/.test(l)).slice(-1)[0]??null;})()`);
 				await page.key('Escape');
@@ -258,6 +261,7 @@ async function scenario(mode) {
 		assert.equal(frecency.code, 0, 'frecency file readable: ' + frecency.stderr);
 		result.frecency = frecency.stdout.replace(/:(\d+):\d+$/gm, ':$1:<time>');
 		result.xfconf = (await q(['-c', 'xfce4-appfinder', '-l', '-v'])).stdout;
+		result.finalProcesses = await sleeps();
 		await page.eval(`(()=>{const s=${session};for(const p of s.processes())if(p.name==='sleep'||(p.name==='sh'&&p.argv.includes('sleep 600; :')))s.kill(p.pid,9);return true;})()`);
 	} catch (error) {
 		result.error = String(error.stack ?? error);

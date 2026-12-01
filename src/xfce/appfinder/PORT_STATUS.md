@@ -322,3 +322,18 @@ Live boot integration: real opt-in hooks work. This branch selects appfinder by 
 2026-11-30 continuation: the GFile contents transaction supersedes the earlier pathname-only chmod/sync page operations with the existing VKFILES descriptor ABI. Standalone real-kernel and RPC error tests pass 10/10; fresh appfinder 78/78 and GuestGarcon 5/5; protected full build passes, native candidate 33b868726add49b2. Browser differential now verifies real quoted argv and a launched process writing printenv output (guest procfs has no environ entry), plus readable history/frecency files. Chromium 2x real differential: 0 differences (7 command scenarios, actual argv and FOO=bar output, expanded launch, four history records byte-exact, normalized frecency and xfconf, exact error diagnostics). Both full and lite protected builds pass. Other matrix cells and the release gates remain pending.
 
 Additional WM client/window picker regressions: 5/5 passed (real fullscreen state and unfullscreen RPC). Corrected C2 evidence: .parity/appfinder-regate-20261130/c2-probes/Chromium-2x{,-diff}.json. The earlier run with /proc/<pid>/environ was invalid because guest procfs does not implement that entry; it was replaced by a real printenv child output probe, not waived.
+
+Nov 30 gate continuation: protected full/lite candidate 33b868726add49b2
+passed both real 2x WM smokes (Chromium and headed Firefox, including
+Thunar geometry, transient dialogs, maximize/restore, final no-error check).
+C1 differential is RED: variable-expansion step did not close or expose a
+new process by its 15s deadline, although the final four history records
+match byte-for-byte (including that command). Evidence:
+.parity/appfinder-regate-20261130/remaining-matrix/Chromium-1x{,-diff}.json
+and diff-c1.log. No timing waiver. Harness now records elapsed time,
+window/input state on a failed close and final process census.
+The later atomic writer EINTR/errno fix 0f21bc93 passes 11/11 filesystem
+tests and DOM tsc; the earlier candidate is not a final-build regate.
+The F1/F2 sequence was stopped before completion on that superseded
+candidate; do not count partial runs as passes. The two shared API rows
+remain blocked; full release gates still pending.
