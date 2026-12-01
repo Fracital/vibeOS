@@ -28,7 +28,6 @@ export * from './widgets/entry';
 export * from './widgets/menu';
 export * from './widgets/menuBar';
 export * from './widgets/mnemonic';
-export * from './widgets/separatorMenuItem';
 export * from './widgets/window';
 export * from './widgets/aboutDialog';
 export * from './widgets/misc';
