@@ -270,6 +270,7 @@ export async function runMousepad(io:NativeCliInvocation,services:PlatformServic
 			const window=app.createWindow(async document=>{
 				return entry?await closeDocument(entry,document):false;
 			});
+			window.home=home;
 			try{
 				const native=await view!.openWindow!({...viewOptions,title:window.getTitle()},receive(()=>entry),async()=>{if(entry)await closeWindow(entry);},['dialog-answer','directory','search-setting','search-history',...PREFS_VIEW_MESSAGES,...ENCODING_DIALOG_MESSAGES]);
 				entry={window,native,busy:false};

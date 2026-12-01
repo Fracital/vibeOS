@@ -82,7 +82,7 @@ test('first mousepad is primary; later ones open tabs or windows in it and exit 
 		await until(()=>last(primary.windows[0]??{sent:[]},'state')?.documents.length,'primary window');
 		assert.equal(primary.windows.length,1);
 		assert.deepEqual(last(primary.windows[0],'state').documents.map(d=>d.path),['/home/user/a.txt']);
-		assert.equal(primary.windows[0].title,'/home/user/a.txt - Mousepad');
+		assert.equal(primary.windows[0].title,'~/a.txt - Mousepad');
 		// default opening mode is tab: the remote's file joins the active window
 		const second=h.launch(['mousepad','b.txt']);
 		assert.deepEqual(await second.done,{code:0});
@@ -123,7 +123,7 @@ test('a modified document asks its own window, and cancel keeps the primary aliv
 		await until(()=>last(primary.windows[0]??{sent:[]},'state')?.documents.length,'primary window');
 		const w=primary.windows[0],doc=last(w,'state').documents[0];
 		await w.receive({type:'edit',payload:{id:doc.id,text:'changed',modified:true,revision:1}});
-		assert.equal(w.title,'*/home/user/a.txt - Mousepad');
+		assert.equal(w.title,'*~/a.txt - Mousepad');
 		const closing=w.onClose();
 		await until(()=>w.sent.some(([t])=>t==='confirm-close'),'confirm-close');
 		await answer(w,'confirm-close','cancel');
@@ -149,10 +149,10 @@ test('--disable-server instances are independent primaries; --version and help n
 		assert.deepEqual(await one.done,{code:0});assert.deepEqual(await two.done,{code:0});
 		const version=h.launch(['mousepad','--version']);
 		assert.deepEqual(await version.done,{code:0});
-		assert.equal(version.out.stdout,'Mousepad 0.7.0\n\nCopyright (C) 2005-2025\n\tThe Mousepad developers. All rights reserved.\n\nPlease report bugs to <https://gitlab.xfce.org/apps/mousepad>.\n');
+		assert.equal(version.out.stdout,'Mousepad 0.7.0\n\nCopyright (C) 2005-2026\n\tThe Mousepad developers. All rights reserved.\n\nPlease report bugs to <https://gitlab.xfce.org/apps/mousepad/-/issues>.\n');
 		const help=h.launch(['mousepad','--help']);
 		assert.deepEqual(await help.done,{code:0});
-		assert.match(help.out.stdout,/^Usage:\n  mousepad \[OPTION\u2026\] \[FILES...\]\n/);
+		assert.match(help.out.stdout,/^Usage:\n  org\.xfce\.mousepad \[OPTION\u2026\] \[FILES...\]\n/);
 		assert.match(help.out.stdout,/  -o, --opening-mode=MODE +File opening mode/);
 		const killed=h.launch(['mousepad']);await until(()=>killed.windows.length,'window');
 		killed.kill();
@@ -328,7 +328,7 @@ test('Save As cancel, overwrite confirmation, exact encoded bytes and stale repl
 		await until(()=>last(w,'save-as-dialog').request!==stale&&last(w,'save-as-dialog').request>last(w,'replace-dialog').request,'third Save As');
 		await answer(w,'save-as-dialog','save',{path:'/home/user/new.txt',encoding:MOUSEPAD_ENCODING_ISO_8859_1});await third;
 		assert.deepEqual([...h.rawWrites.get('/home/user/new.txt')],[99,97,102,233,13,10,115,101,99,111,110,100]);
-		assert.equal(w.title,'/home/user/new.txt - Mousepad');
+		assert.equal(w.title,'~/new.txt - Mousepad');
 		assert.equal(last(w,'saved').document.format.encoding,MOUSEPAD_ENCODING_ISO_8859_1);
 		await w.receive({type:'file-format',payload:{id:doc.id,revision:3,text:'café\nsecond',writeBom:true}});
 		await w.receive({type:'save',payload:{id:doc.id}});
@@ -362,7 +362,7 @@ test('independent document formats, external modifications and Save on close',as
 		await until(()=>last(a,'save-as-dialog'),'unrepresentable Save As');
 		await answer(a,'save-as-dialog','save',{path:'/home/user/no.txt',encoding:2});
 		await failed;assert.ok(last(a,'error'));assert.equal(h.files.has('/home/user/no.txt'),false);
-		assert.equal(a.title,'*/home/user/a.txt - Mousepad');
+		assert.equal(a.title,'*~/a.txt - Mousepad');
 		const close=a.onClose();await until(()=>last(a,'confirm-close'),'discard');await answer(a,'confirm-close','discard');await close;
 		assert.deepEqual(await primary.done,{code:0});
 	}finally{h.close();}
@@ -411,11 +411,11 @@ test('Reload preserves visual cursor, protects unsaved changes, and reports load
 		await until(()=>last(w,'reload-dialog'),'reload prompt');
 		const old=last(w,'reload-dialog').request;
 		await answer(w,'reload-dialog','cancel');await first;
-		assert.equal(w.title,'*/home/user/a.txt - Mousepad');
+		assert.equal(w.title,'*~/a.txt - Mousepad');
 		const second=w.receive({type:'reload',payload:{id:doc.id,line:0,column:1}});
 		await until(()=>last(w,'reload-dialog').request!==old,'revert prompt');
 		await answer(w,'reload-dialog','reload');await second;
-		assert.equal(reloaded().text,'new\n\tnew\nlast');assert.equal(reloaded().cursorOffset,1);assert.equal(w.title,'/home/user/a.txt - Mousepad');
+		assert.equal(reloaded().text,'new\n\tnew\nlast');assert.equal(reloaded().cursorOffset,1);assert.equal(w.title,'~/a.txt - Mousepad');
 		h.files.delete(doc.path);
 		await w.receive({type:'reload',payload:{id:doc.id,line:0,column:0}});
 		assert.match(last(w,'error'),/No such file or directory/);

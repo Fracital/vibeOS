@@ -77,6 +77,8 @@ function headerMarkup(title:string|null,subtitle:string|null):string{
 }
 
 // struct _MousepadEncodingDialog
+// the WM title of a toplevel the program leaves untitled (g_get_application_name)
+const MOUSEPAD_UNTITLED='Mousepad';
 class MousepadEncodingDialog extends GtkDialog {
 	readonly buttonOk:GtkButton;
 	readonly buttonCancel:GtkButton;
@@ -104,7 +106,9 @@ class MousepadEncodingDialog extends GtkDialog {
 	// mousepad_encoding_dialog_init
 	constructor(readonly request:number,systemRadio:boolean,private readonly read:(encoding:number)=>void){
 		// set some dialog properties
-		super({modal:true,visible:true,'default-width':550,'default-height':350});
+		// upstream sets no title; the wasm program's untitled toplevel shows
+		// g_get_application_name ("Mousepad") in the WM, as the differential records
+		super({modal:true,visible:true,title:MOUSEPAD_UNTITLED,'default-width':550,'default-height':350});
 
 		// add buttons
 		this.addButton(MOUSEPAD_LABEL_CANCEL,MOUSEPAD_RESPONSE_CANCEL);
@@ -340,7 +344,7 @@ export class MousepadEncodingDialogView{
 			// mousepad_dialogs_confirm_encoding
 			case 'encoding-confirm':{
 				const request=Number(p.request);
-				const d=new GtkMessageDialog({modal:true,'message-type':'question',buttons:'yes-no',
+				const d=new GtkMessageDialog({modal:true,title:MOUSEPAD_UNTITLED,'message-type':'question',buttons:'yes-no',
 					text:'The file seems to be encoded in '+String(p.charset)+', but you have chosen '+String(p.userCharset)+' encoding. Do you confirm this choice?',
 					'secondary-text':'If not, the guessed encoding will be used.',visible:true});
 				this.question(d,request);
@@ -349,7 +353,7 @@ export class MousepadEncodingDialogView{
 			// mousepad_dialogs_show_error: no buttons, the window's close answers
 			case 'encoding-error':{
 				const request=Number(p.request);
-				const d=new GtkMessageDialog({modal:true,'message-type':'error',buttons:'none',text:String(p.text),
+				const d=new GtkMessageDialog({modal:true,title:MOUSEPAD_UNTITLED,'message-type':'error',buttons:'none',text:String(p.text),
 					'secondary-text':p.secondary==null?'':String(p.secondary),visible:true});
 				this.question(d,request);
 				return true;

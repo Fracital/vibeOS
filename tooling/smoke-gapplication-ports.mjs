@@ -232,7 +232,7 @@ try {
 	await untitledFocused();await page.ctrlKey('v');
 	await poll('untitled modified',async()=> (await windows('mousepad')).some(w=>/^\*Untitled \d+ - Mousepad$/.test(w.title)),T(15000));
 	await page.ctrlKey('s');await nameFile('gapp-save-as.txt');
-	await poll('Save As title',async()=> (await windows('mousepad')).some(w=>w.title==='/home/user/gapp-save-as.txt - Mousepad'),T(20000));
+	await poll('Save As title',async()=> (await windows('mousepad')).some(w=>w.title==='~/gapp-save-as.txt - Mousepad'),T(20000));
 	assert.deepEqual(await readGuest('/home/user/gapp-save-as.txt'),expected);
 	await focusEditor();await page.ctrlKey('s',true);await nameFile('gapp-b.txt');
 	await poll('overwrite confirmation',()=>hasDialog('Confirm Replace'),T(15000));
@@ -240,7 +240,7 @@ try {
 	await poll('overwrite canceled',async()=>!(await hasDialog('Confirm Replace')),T(10000));
 	assert.deepEqual(await readGuest('/home/user/gapp-b.txt'),Array.from(new TextEncoder().encode('beta\r\n')));
 	await focusEditor();await page.ctrlKey('w');
-	await poll('original tab restored',async()=> (await windows('mousepad')).some(w=>w.title==='/home/user/gapp-a.txt - Mousepad'),T(15000));
+	await poll('original tab restored',async()=> (await windows('mousepad')).some(w=>w.title==='~/gapp-a.txt - Mousepad'),T(15000));
 	await focusEditor();await page.ctrlKey('n');
 	await poll('second untitled',async()=> (await windows('mousepad')).some(w=>/Untitled \d+ - Mousepad$/.test(w.title)),T(15000));
 	await untitledFocused();await page.ctrlKey('v');
@@ -249,13 +249,13 @@ try {
 	await poll('Save Changes dialog',()=>hasDialog('Save Changes'),T(15000));
 	assert.ok(await clickButton('Save Changes','Save'));
 	await nameFile('gapp-save-close.txt');
-	await poll('Save on close returns to original tab',async()=> (await windows('mousepad')).length===1&&(await windows('mousepad'))[0].title==='/home/user/gapp-a.txt - Mousepad',T(20000));
+	await poll('Save on close returns to original tab',async()=> (await windows('mousepad')).length===1&&(await windows('mousepad'))[0].title==='~/gapp-a.txt - Mousepad',T(20000));
 	assert.deepEqual(await readGuest('/home/user/gapp-save-close.txt'),expected);
 	console.log(`PASS ${page.engine}: Mousepad Save As guest bytes, overwrite cancel and Save on Close`);
 	// WM-close is a separate path from Ctrl+W; a canceled delete event must
 	// retain the same mounted view and accept a second close request.
 	assert.equal((await run(['mousepad','--opening-mode=window','/home/user/gapp-save-close.txt'])).code,0);
-	const closeTitle='/home/user/gapp-save-close.txt - Mousepad';
+	const closeTitle='~/gapp-save-close.txt - Mousepad';
 	const closeWindowId=await poll('separate window for WM-close',()=>page.eval(`[...document.querySelectorAll('.vo-window[data-app-id="native-mousepad"]')].find(w=>w.querySelector('.vo-window-title')?.textContent===${JSON.stringify(closeTitle)})?.dataset.windowId??null`),T(30000));
 	const closeSelector=`[data-window-id="${closeWindowId}"]`;
 	await poll('second window editor focus',()=>page.eval(`(() => {const e=document.querySelector(${JSON.stringify(closeSelector+' .g-text[contenteditable]')});e?.focus();return document.activeElement===e;})()`),T(15000));
@@ -277,12 +277,12 @@ try {
 	await page.f5();
 	await poll('F5 reloads guest document',async()=>await editorText()==='disk update\n',T(15000));
 	await focusEditor();await page.ctrlKey('a');await page.ctrlKey('v');
-	await poll('reload target modified',async()=> (await windows('mousepad')).some(w=>w.title==='*/home/user/gapp-a.txt - Mousepad'),T(15000));
+	await poll('reload target modified',async()=> (await windows('mousepad')).some(w=>w.title==='*~/gapp-a.txt - Mousepad'),T(15000));
 	await page.f5();await poll('reload confirmation',()=>hasDialog('Save Changes'),T(15000));
 	assert.ok(await clickButton('Save Changes','Cancel'));await poll('reload canceled',async()=>!(await hasDialog('Save Changes')),T(10000));
 	await focusEditor();await page.f5();await poll('reload confirmation again',()=>hasDialog('Save Changes'),T(15000));
 	assert.ok(await clickButton('Save Changes','Revert'));
-	await poll('revert restores disk',async()=> await editorText()==='disk update\n'&&(await windows('mousepad')).some(w=>w.title==='/home/user/gapp-a.txt - Mousepad'),T(15000));
+	await poll('revert restores disk',async()=> await editorText()==='disk update\n'&&(await windows('mousepad')).some(w=>w.title==='~/gapp-a.txt - Mousepad'),T(15000));
 	await page.eval(inSession(`await s.fs('write','/home/user/gapp-a.txt',Uint8Array.from(${JSON.stringify(expected)}));return true;`));
 	await focusEditor();await page.f5();await poll('restore original guest bytes',async()=>await editorText()===beforeEdit,T(15000));
 	console.log(`PASS ${page.engine}: Mousepad F5 reload, cancel and revert`);

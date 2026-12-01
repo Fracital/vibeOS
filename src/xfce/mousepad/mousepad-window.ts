@@ -41,9 +41,14 @@ export class MousepadWindow{
 		const next=current+direction;
 		this.goToTab(cycle?(next+count)%count:next);
 	}
+	// mousepad_document_set_filename: $HOME becomes a tilde for a non-root user
+	home:string|null=null;
 	getTitle():string{
 		const doc=this.getActive();
-		return doc?(doc.modified?'*':'')+(doc.path??doc.getBasename())+' - Mousepad':'Mousepad';
+		if(!doc)return 'Mousepad';
+		const home=this.home?.replace(/\/+$/,'');
+		const path=doc.path&&home&&doc.path.startsWith(home)?'~'+doc.path.slice(home.length):doc.path;
+		return (doc.modified?'*':'')+(path??doc.getBasename())+' - Mousepad';
 	}
 	async removeDocument(document:MousepadDocument):Promise<boolean>{
 		if(!await this.closeDocument(document))return false;

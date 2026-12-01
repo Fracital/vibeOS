@@ -54,7 +54,9 @@ export function mousepadOptionParser(app:MousepadApplication,encodings:MousepadE
 	});
 	return (gapp,argv)=>{
 		printed='';
-		const result=parse(gapp,argv);
+		// mousepad_application_init: g_set_prgname (MOUSEPAD_ID) names the program in --help
+		const result=parse(gapp,argv.length?['org.xfce.mousepad',...argv.slice(1)]:argv);
+		if('argv' in result&&argv.length)result.argv[0]=argv[0];
 		// the callback's g_printerr comes before any later parse error
 		return {...result,stderr:printed+result.stderr};
 	};

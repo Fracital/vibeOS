@@ -18,8 +18,10 @@ import {MOUSEPAD_PLUGIN_PROVIDERS} from './mousepad-prefs-dialog-ui';
 export const MOUSEPAD_ID='org.xfce.mousepad';
 export const MOUSEPAD_NAME='Mousepad';
 export const VERSION_FULL='0.7.0';
-export const COPYRIGHT_YEAR='2025';
-export const PACKAGE_BUGREPORT='https://gitlab.xfce.org/apps/mousepad';
+// meson.build copyright_year of e9b6bebf
+export const COPYRIGHT_YEAR='2026';
+// meson.build: https://gitlab.xfce.org/<namespace>/<project>/-/issues
+export const PACKAGE_BUGREPORT='https://gitlab.xfce.org/apps/mousepad/-/issues';
 
 // opening mode provided on the command line
 export const TAB=0,WINDOW=1,MIXED=2;
