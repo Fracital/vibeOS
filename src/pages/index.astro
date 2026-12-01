@@ -30,6 +30,17 @@ import { nativeEnabled } from '../dom/variant';
 		<link rel="preload" as="script" href="/scripts/net/libcurl.js" />
 		<link rel="preload" as="script" href="/scripts/stomp/Controller.js" />
 		<link rel="preload" as="script" href="/scripts/v86/libv86.js" />
+		{/* Dusk is the kernel's worker runtime (src/dom/kernel.ts loadDusk):
+		    loader.js is a tiny ES module that imports duskjs.js (1.1 MB). The
+		    page fetched it at ~1151 ms on master, 740 ms into the main thread's
+		    busy stretch after _astro/index.*.js parses. Preloaded here, the
+		    1.1 MB download runs in parallel with the main module parse and is
+		    in the cache by the time loadDusk fires. Both URLs are flat, not
+		    content-addressed (tooling/stage-dusk.mjs), so the hints are stable
+		    across builds. nativeEnabled is not the gate: Dusk is loaded by the
+		    page kernel regardless of the native variant. */}
+		<link rel="modulepreload" href="/dusk/loader.js" />
+		<link rel="modulepreload" href="/dusk/duskjs.js" />
 		{nativeEnabled && (
 			<style is:inline>
 				/* The full build's boot screen, from the first paint until the native panel and
