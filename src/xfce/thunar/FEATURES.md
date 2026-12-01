@@ -37,25 +37,25 @@ are `hidden`, `not built` or `not upstream`.
 
 ## Summary
 
-Incremental audit through 2026-11-30. GApplication, D-Bus and selected window actions updated against the implementation and tests. Other historical rows still need review.
+Incremental audit through 2026-12-01 (preferences dialog rows added 2026-12-01). GApplication, D-Bus and selected window actions updated against the implementation and tests. Other historical rows still need review.
 
 319 rows. 285 are reachable in the wasm build (built, built fails or no service); 34 are `n/a`
 (19 hidden, 12 not built, 3 not upstream). Grouped xfconf rows in section 8 count once each.
 
 | Section | done | partial | missing | n/a | rows |
 | --- | --- | --- | --- | --- | --- |
-| 1. Command line, launchers, lifecycle | 8 | 3 | 4 | 2 | 17 |
-| 2. D-Bus | 6 | 5 | 17 | 1 | 29 |
-| 3. Window menus, accelerators, context menus | 11 | 26 | 50 | 9 | 96 |
+| 1. Command line, launchers, lifecycle | 9 | 3 | 3 | 2 | 17 |
+| 2. D-Bus | 6 | 6 | 16 | 1 | 29 |
+| 3. Window menus, accelerators, context menus | 12 | 26 | 49 | 9 | 96 |
 | 4. Toolbar, location bar, side pane, statusbar, tabs, split, search | 10 | 5 | 17 | 2 | 34 |
 | 5. Views | 10 | 9 | 6 | 5 | 30 |
-| 6. Dialogs | 2 | 3 | 55 | 12 | 72 |
+| 6. Dialogs | 10 | 6 | 44 | 12 | 72 |
 | 7. File operations | 3 | 6 | 9 | 1 | 19 |
 | 8. Configuration and files | 4 | 1 | 15 | 2 | 22 |
-| Total | 54 | 58 | 173 | 34 | 319 |
+| Total | 64 | 62 | 159 | 34 | 319 |
 
-Of the 285 reachable rows, 54 (19%) are done. In section 6 the JS has only the Select by
-Pattern, Error, Create and Rename dialogs and a 3-button conflict dialog; preferences,
+Of the 285 reachable rows, 64 (22%) are done. In section 6 the JS has the preferences dialog,
+the Select by Pattern, Error, Create and Rename dialogs and a 3-button conflict dialog;
 properties, chooser, progress, bulk renamer, custom actions and the editors have no code.
 
 Largest missing groups, in the order a user who opens Thunar from the vibeOS desktop hits them:
@@ -95,8 +95,8 @@ Largest missing groups, in the order a user who opens Thunar from the vibeOS des
    Needs: the search, split, tab and geometry parts of thunar-window.c (7551), the search parts
    of thunar-tree-view-model.c (3555) and thunar-path-entry.c (1602),
    `thunar_io_jobs_search_directory` in thunar-io-jobs.c.
-8. Preferences dialog (5 tabs). Needs: thunar-preferences-dialog.c (1690); the Shortcuts tab
-   needs the libxfce4kbd shortcuts editor.
+8. Preferences dialog: ported; the Shortcuts tab needs Thunar's accel map (accels.scm load,
+   save and key dispatch, thunar-application.c:840-891).
 9. Bulk renamer and its 6 built renamers. Needs: thunar-renamer-dialog.c (1982),
    thunar-renamer-model.c (1538), thunar-renamer-pair.c (201), thunar-renamer-progress.c (493),
    plugins/thunar-sbr (4143 in 9 files), thunarx-renamer.c (744), thunarx-renamer-provider.c
@@ -132,7 +132,7 @@ Largest missing groups, in the order a user who opens Thunar from the vibeOS des
 | `misc-open-new-window-as-tab`, `misc-open-new-windows-in-split-view`, `misc-always-enable-split-view` on window creation | thunar-application.c:1689, 1746, 1753 | built | partial | Tab preference and forced new window tested; split view preferences still missing |
 | thunar.desktop actions: Home, Computer (`computer:///`), Trash (`trash:///`) | thunar.desktop.in:13-25 | Home built; Computer and Trash built, fails | partial | Home works through argv; Computer and Trash show no upstream error dialog (thunar-application.c:2082-2086) |
 | thunar-bulk-rename.desktop (`thunar --bulk-rename %F`) | thunar-bulk-rename.desktop.in:6 | built | missing | no bulk renamer |
-| thunar-settings.desktop (runs the `thunar-settings` script, which calls DisplayPreferencesDialog) | thunar/thunar-settings, thunar/thunar-settings.desktop.in:6 | built, fails (desktop file staged at build-thunar-wasm.sh:254, script not staged, :298) | missing | no preferences dialog, no D-Bus |
+| thunar-settings.desktop (runs the `thunar-settings` script, which calls DisplayPreferencesDialog) | thunar/thunar-settings, thunar/thunar-settings.desktop.in:6 | built, fails (desktop file staged at build-thunar-wasm.sh:254, script not staged, :298) | done | the script is missing from the session in both builds, so the launch fails the same way; the DisplayPreferencesDialog it would call is ported (row in section 2) |
 | Root account warning bar | thunar-window.c:1097 | hidden (the guest user is not root) | n/a | |
 | Application CSS (location buttons, sidebar, standard view, split pane, drop highlight) | thunar-application.c:754-781 | built | done | thunar-application-css.ts:17 |
 
@@ -156,7 +156,7 @@ exist.
 | FileManager.DisplayFileProperties(uri, display, startup_id) | xml:110; thunar-dbus-service.c:594 | built | missing | signature only (:28); called by file-utils.ts:642 |
 | FileManager.Launch(uri, display, startup_id) | xml:126; thunar-dbus-service.c:639 | built | partial | Folder and executable launch tested; default app association bridge and insecure launcher dialog pending |
 | FileManager.Execute(working_directory, uri, files, display, startup_id) | xml:145; thunar-dbus-service.c:672 | built | partial | Local desktop entry and executable dispatch tested; insecure launcher dialog missing |
-| FileManager.DisplayPreferencesDialog(display, startup_id) | xml:162; thunar-dbus-service.c:730 | built | missing | signature only (:40) |
+| FileManager.DisplayPreferencesDialog(display, startup_id) | xml:162; thunar-dbus-service.c:730 | built | partial | thunar-application.ts:481 runs the dialog through the topmost window (app-preferences-dialog, thunar-preferences-dialog.ts:564) and replies once it is sent, as upstream replies after gtk_widget_show; dbus-handlers.test.mjs. Without a Thunar window (daemon) it fails with "A Thunar dialog without a Thunar window" where upstream opens a standalone dialog |
 | FileManager.CopyTo(working_directory, source_filenames, target_filenames, display, startup_id) | xml:181; thunar-dbus-service.c:1303 | built | missing | signature only (:44); called by file-utils.ts:660 |
 | FileManager.CopyInto | xml:203; thunar-dbus-service.c:1333 | built | missing | signature only (:48) |
 | FileManager.MoveInto | xml:225; thunar-dbus-service.c:1364 | built | missing | signature only (:52); called by file-utils.ts:660 |
@@ -234,7 +234,7 @@ editable.
 | Restore, Restore and Show (trash) | thunar-action-manager.c:348-349, 2613-2654 | hidden (no trash scheme) | n/a | |
 | Remove from Recent | thunar-action-manager.c:344, 2711 | hidden (no recent scheme) | n/a | |
 | Configure custom actions... (uca preferences provider) | thunar-uca-provider.c:101 | built | missing | no uca code |
-| Preferences... | thunar-window.c:678, 4186 | built | missing | item disabled (thunar-window.view.ts:35) |
+| Preferences... | thunar-window.c:678, 4186 | built | done | thunar-window.view.ts:36 request-preferences opens a new dialog per activation (thunar_window_action_preferences); no accelerator upstream |
 
 ### View menu (thunar-window.c:1621-1707)
 
@@ -392,17 +392,17 @@ editable.
 
 | Feature | Upstream | wasm | JS | Evidence |
 | --- | --- | --- | --- | --- |
-| Display tab, Window Settings: custom window decorations, folder icon as window icon | thunar-preferences-dialog.c:294-345 | built | missing | no preferences dialog code |
-| Display tab, View Settings: default view, remember view per folder (insensitive here, :398), binary file sizes | thunar-preferences-dialog.c:349-415 | built | missing | no code found |
-| Display tab, Thumbnails: mode, maximum size, frames | thunar-preferences-dialog.c:423-500 | built | missing | no code found |
-| Display tab, Icon View: text beside icons | thunar-preferences-dialog.c:510-530 | built | missing | no code found |
-| Display tab, Date: format and custom format | thunar-preferences-dialog.c:542-600 | built | missing | no code found |
-| Side Pane tab: shortcuts icon size, emblems, disk usage bar and thresholds; tree icon size and emblems; symbolic folder icons; image preview mode | thunar-preferences-dialog.c:608-930 | built | missing | no code found |
-| Behavior tab: single or double click, selection delay, drag and drop mode, middle click in tab, new instances as tabs, full paths in tab titles, restore tabs, show Delete action | thunar-preferences-dialog.c:935-1200 | built | missing | no code found |
-| Advanced tab: parallel copy, intermediate file, verify copies, recursive search, folder permissions, execute shell scripts, volume management with Configure link | thunar-preferences-dialog.c:1202-1508, 1632 | built (thunar-volman is not staged, so Configure fails) | missing | no code found |
-| Advanced tab: "Missing dependencies" gvfs warning | thunar-preferences-dialog.c:1510-1536 | built (shown: GVfs is absent) | missing | no code found |
-| Shortcuts tab: keyboard shortcut editor (Window, View, List View, Launcher, Status Bar) | thunar-preferences-dialog.c:1541-1570 | built | missing | no code found |
-| Help and Close buttons | thunar-preferences-dialog.c:268-285 | built | missing | no code found |
+| Display tab, Window Settings: custom window decorations, folder icon as window icon | thunar-preferences-dialog.c:294-345 | built | done | thunar-preferences-dialog.ts:220; bindings tested in preferences-dialog.test.cjs; the window ignores both settings (section 8) |
+| Display tab, View Settings: default view, remember view per folder (insensitive here, :398), binary file sizes | thunar-preferences-dialog.c:349-415 | built | done | thunar-preferences-dialog.ts:220; the remember button is unset (written back to xfconf) and insensitive without GVfs metadata; preferences-dialog.test.cjs |
+| Display tab, Thumbnails: mode, maximum size, frames | thunar-preferences-dialog.c:423-500 | built | done | thunar-preferences-dialog.ts:220; the size combo reproduces the wasm32 "%ld" quirk (10GiB shows no row); preferences-dialog.test.cjs |
+| Display tab, Icon View: text beside icons | thunar-preferences-dialog.c:510-530 | built | done | thunar-preferences-dialog.ts:220; thunar-standard-view.ts reads misc-text-beside-icons |
+| Display tab, Date: format and custom format | thunar-preferences-dialog.c:542-600 | built | done | thunar-preferences-dialog.ts:220; date samples from humanizeFileTime; the custom entry follows on_date_format_changed (thunar-preferences-dialog.view.ts) |
+| Side Pane tab: shortcuts icon size, emblems, disk usage bar and thresholds; tree icon size and emblems; symbolic folder icons; image preview mode | thunar-preferences-dialog.c:608-930 | built | done | thunar-preferences-dialog.ts:260; the image preview combo keeps upstream's thunar_verify_file_get_type binding; preferences-dialog.test.cjs |
+| Behavior tab: single or double click, selection delay, drag and drop mode, middle click in tab, new instances as tabs, full paths in tab titles, restore tabs, show Delete action | thunar-preferences-dialog.c:935-1200 | built | partial | thunar-preferences-dialog.ts:299; vgtk GtkScale has no gtk_scale_add_mark (no marks under the delay slider) and vgtk has no pango_attr_scale_new (Disabled, Medium, Long are not small); Context Menu frame hidden as upstream without trash:// (:330) |
+| Advanced tab: parallel copy, intermediate file, verify copies, recursive search, folder permissions, execute shell scripts, volume management with Configure link | thunar-preferences-dialog.c:1202-1508, 1632 | built (thunar-volman is not staged, so Configure fails) | partial | thunar-preferences-dialog.ts:336; Configure (:517) looks up thunar-volman in PATH and shows thunar_dialogs_show_error, transient for the Thunar window rather than the dialog; the wasm g_spawn_async error text was not compared |
+| Advanced tab: "Missing dependencies" gvfs warning | thunar-preferences-dialog.c:1510-1536 | built (shown: GVfs is absent) | done | thunar-preferences-dialog.ts:377; links go to the launcher's openUri; preferences-dialog.test.cjs |
+| Shortcuts tab: keyboard shortcut editor (Window, View, List View, Launcher, Status Bar) | thunar-preferences-dialog.c:1541-1570 | built | partial | thunar-action-entries.ts (generated from the five tables) in libxfce4ui/xfce-shortcuts-editor.ts; edits stay in a per-process map (processAccelMap): accels.scm is not loaded or saved and the window's hardcoded keys ignore them; conflict checks see only these five tables |
+| Help and Close buttons | thunar-preferences-dialog.c:268-285 | built | done | thunar-preferences-dialog.view.ts:261; Help runs libxfce4ui showHelp (thunar-preferences-dialog.ts:534), Close and window close destroy the dialog; preferences-dialog.test.cjs |
 
 ### Properties dialog (thunar-properties-dialog.c and plugins/thunar-apr)
 
