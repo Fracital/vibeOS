@@ -166,7 +166,10 @@ async function openBrowser(profile, url) {
 		};
 	}
 	await writeFile(join(profile, 'user.js'), 'user_pref("layout.css.devPixelsPerPx", "' + scale + '.0");\n');
-	child = spawn(process.env.FIREFOX ?? 'firefox', ['--headless', '--no-remote', '--profile', profile, '--remote-debugging-port', '0', 'about:blank'], { stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+	// XFDESKTOP_FIREFOX_HEADED=1 runs a headed Firefox (under xvfb-run -a),
+	// as the vibeOS release gates run it.
+	const headless = process.env.XFDESKTOP_FIREFOX_HEADED === '1' ? [] : ['--headless'];
+	child = spawn(process.env.FIREFOX ?? 'firefox', [...headless, '--no-remote', '--profile', profile, '--remote-debugging-port', '0', 'about:blank'], { stdio: ['ignore', 'pipe', 'pipe'], detached: true });
 	browsers.add({ child, profile });
 	child.stdout.on('data', bytes => output += bytes);
 	child.stderr.on('data', bytes => output += bytes);
@@ -327,6 +330,22 @@ async function run(mode) {
 			await page.type('DiffFolder');
 			await page.key('Enter');
 		}, 4000);
+		// Icon activation: a double click on the new folder's slot. At 1280x800
+		// DPR 1 under the 27 px panel the upstream grid has 103.2 px slots,
+		// xmargin 9, xspacing 2, ymargin 10, yspacing 5, so row 2 col 4 has
+		// its icon centered near (481, 285). The folder opens in the file
+		// manager; its window is compared, then closed by its close button.
+		await step('open-folder', async () => {
+			await page.click(481, 285, 'left', 2);
+			const opened = await poll(() => page.eval(`(() => { const w = [...document.querySelectorAll('.vo-window')].find(e => /DiffFolder/.test(e.querySelector('.vo-window-title')?.textContent ?? '') && e.getClientRects().length); return w ? w.querySelector('.vo-window-title').textContent : null; })()`), 'folder window', 90000).catch(error => ({ error: error.message }));
+			return { opened };
+		}, 2000);
+		await step('close-folder', async () => {
+			const closed = await page.eval(`(() => { const w = [...document.querySelectorAll('.vo-window')].find(e => /DiffFolder/.test(e.querySelector('.vo-window-title')?.textContent ?? '') && e.getClientRects().length); const b = w?.querySelector('.vo-window-close'); if (!b) return false; const r = b.getBoundingClientRect(); return JSON.stringify({ x: r.x + r.width / 2, y: r.y + r.height / 2 }); })()`);
+			if (closed) { const { x, y } = JSON.parse(closed); await page.click(x, y); }
+			await poll(() => page.eval(`![...document.querySelectorAll('.vo-window')].some(e => /DiffFolder/.test(e.querySelector('.vo-window-title')?.textContent ?? '') && e.getClientRects().length)`), 'folder window closed', 30000).catch(() => {});
+			return { closed: !!closed };
+		}, 2000);
 		await step('cli-version', async () => {
 			return page.eval(`${session}.vibeosSession.run(['xfdesktop', '--version']).then(r => ({ code:r.code, stdout:r.stdout, stderr:r.stderr }))`);
 		});
