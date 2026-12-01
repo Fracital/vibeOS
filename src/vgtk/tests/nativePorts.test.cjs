@@ -21,18 +21,18 @@ function fixture(ports, search,env) {
 
 test('defaults, all switch, per-port override, missing build and collisions', () => {
 	// .handoff/js-ports-default-on.md: only ports that met the function bar.
-	assert.deepEqual(enabledNativePorts(''), ['session', 'about', 'xfconf-query']);
-	assert.deepEqual(enabledNativePorts('?native-about=0'), ['session', 'xfconf-query']);
-	assert.deepEqual(enabledNativePorts('?native-session=0'), ['about', 'xfconf-query']);
+	assert.deepEqual(enabledNativePorts(''), ['session', 'about', 'xfconf-query', 'busybox']);
+	assert.deepEqual(enabledNativePorts('?native-about=0'), ['session', 'xfconf-query', 'busybox']);
+	assert.deepEqual(enabledNativePorts('?native-session=0'), ['about', 'xfconf-query', 'busybox']);
 	assert.deepEqual(enabledNativePorts('?native-all=0'), []);
 	assert.deepEqual(enabledNativePorts('?native-all=0&native-about=1'), ['about']);
 	assert.deepEqual(enabledNativePorts('?native-all=0&native-session=1'), ['session']);
-	assert.deepEqual(enabledNativePorts('?native-panel=1&native-notifyd=0'), ['panel', 'session', 'about', 'xfconf-query']);
+	assert.deepEqual(enabledNativePorts('?native-panel=1&native-notifyd=0'), ['panel', 'session', 'about', 'xfconf-query', 'busybox']);
 	// A default-on port missing from the build is skipped, not an error.
 	assert.deepEqual(new NativePortRegistry([]).select(''), []);
 	assert.throws(() => new NativePortRegistry([]).select('?native-about=1'), /not built/);
 	assert.deepEqual(enabledNativePorts('?native-all=1&native-panel=0'),enabledNativePorts('?native-all=1').filter(id=>id!=='panel'));
-	assert.deepEqual(enabledNativePorts('?native-settings=1&native-xfwm4-settings=1'), ['session','settings','xfwm4-settings','about','xfconf-query']);
+	assert.deepEqual(enabledNativePorts('?native-settings=1&native-xfwm4-settings=1'), ['session','settings','xfwm4-settings','about','xfconf-query','busybox']);
 	const registry = new NativePortRegistry([descriptor('panel', () => {}, { replaces: ['/usr/bin/xfce4-panel'] })]);
 	assert.equal(registry.program('xfce4-panel'), 'panel');
 	assert.deepEqual(registry.metadata('?native-panel=1'), [{ id: 'panel', replaces: ['/usr/bin/xfce4-panel'], busNames: [], startup: 'boot' }]);

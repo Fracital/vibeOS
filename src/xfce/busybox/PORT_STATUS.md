@@ -186,26 +186,26 @@ upstream does for an unknown applet.
 | cat | CAT, FEATURE_CATN, FEATURE_CATV | ported; differential cat |
 | chmod | CHMOD | ported; differential chmod |
 | clear | CLEAR | ported; differential system-path |
-| cp | CP, FEATURE_NON_POSIX_CP | not ported |
-| cut | CUT | not ported |
-| date | DATE, FEATURE_DATE_ISOFMT | not ported |
+| cp | CP, FEATURE_NON_POSIX_CP | checked (cp corpus) |
+| cut | CUT | checked (cut corpus) |
+| date | DATE, FEATURE_DATE_ISOFMT | checked (date corpus) |
 | dirname | DIRNAME | ported; differential path |
-| du | DU, FEATURE_HUMAN_READABLE | not ported |
-| env | ENV | not ported |
-| expr | EXPR | not ported |
+| du | DU, FEATURE_HUMAN_READABLE | checked (du corpus) |
+| env | ENV | checked (env corpus) |
+| expr | EXPR | ported, not certified: ":" and match need runtime/regex.ts (expr corpus covers the rest) |
 | find | FIND, FEATURE_FIND_PRINT0, FEATURE_FIND_TYPE, FEATURE_FIND_PATH, FEATURE_FIND_NOT, FEATURE_FIND_MAXDEPTH | not ported |
 | grep, egrep, fgrep | GREP, EGREP, FGREP, FEATURE_GREP_CONTEXT | not ported |
 | head | HEAD, FEATURE_FANCY_HEAD | ported; differential head-uniq |
-| hexdump | HEXDUMP | not ported |
+| hexdump | HEXDUMP | checked (hexdump corpus) |
 | id | ID | ported; differential id-tee |
 | ln | LN | ported; differential links-rm |
-| ls | LS, FEATURE_LS_FILETYPES, FEATURE_LS_FOLLOWLINKS, FEATURE_LS_RECURSIVE, FEATURE_LS_WIDTH, FEATURE_LS_SORTFILES, FEATURE_LS_TIMESTAMPS, FEATURE_LS_USERNAME, FEATURE_LS_COLOR, FEATURE_LS_COLOR_IS_DEFAULT | not ported |
-| md5sum | MD5SUM | not ported |
+| ls | LS, FEATURE_LS_FILETYPES, FEATURE_LS_FOLLOWLINKS, FEATURE_LS_RECURSIVE, FEATURE_LS_WIDTH, FEATURE_LS_SORTFILES, FEATURE_LS_TIMESTAMPS, FEATURE_LS_USERNAME, FEATURE_LS_COLOR, FEATURE_LS_COLOR_IS_DEFAULT | checked (ls corpus) |
+| md5sum | MD5SUM | checked (md5sum corpus) |
 | mkdir | MKDIR | ported; differential dirs-which |
-| mv | MV | not ported |
-| od | OD | not ported |
+| mv | MV | checked (mv corpus) |
+| od | OD | checked (od corpus) |
 | printenv | PRINTENV | checked (printenv corpus, normal output) |
-| printf | PRINTF | not ported |
+| printf | PRINTF | checked (printf corpus) |
 | pwd | PWD | ported; differential path |
 | readlink | READLINK | ported; differential system-path |
 | realpath | REALPATH | ported; differential system-path |
@@ -213,23 +213,23 @@ upstream does for an unknown applet.
 | rm | RM | ported; differential links-rm |
 | rmdir | RMDIR | ported; differential dirs-which |
 | sed | SED | not ported |
-| seq | SEQ | not ported |
-| sha256sum | SHA256SUM | not ported |
+| seq | SEQ | checked (seq corpus) |
+| sha256sum | SHA256SUM | checked (sha256sum corpus) |
 | sleep | SLEEP, FEATURE_FANCY_SLEEP | ported; differential sleep |
-| sort | SORT, FEATURE_SORT_BIG | not ported |
-| stat | STAT | not ported |
-| tail | TAIL, FEATURE_FANCY_TAIL | not ported |
+| sort | SORT, FEATURE_SORT_BIG | checked (sort corpus) |
+| stat | STAT | checked (stat corpus) |
+| tail | TAIL, FEATURE_FANCY_TAIL | checked (tail corpus; follow mode only up to its first poll) |
 | tee | TEE | ported; differential id-tee |
-| touch | TOUCH | not ported |
+| touch | TOUCH | checked (touch corpus) |
 | tr | TR | ported; differential tr |
-| tty | TTY | not ported |
+| tty | TTY | checked (yes-tty corpus) |
 | uname | UNAME | ported; differential system-path |
 | uniq | UNIQ | ported; differential head-uniq |
 | wc | WC | ported; differential wc-whoami |
 | which | WHICH | ported; differential dirs-which |
 | whoami | WHOAMI | ported; differential wc-whoami |
-| xargs | XARGS | not ported |
-| yes | YES | not ported |
+| xargs | XARGS | checked (xargs corpus) |
+| yes | YES | checked (yes-tty corpus for --help; output by a SIGPIPE probe) |
 | vi | VI, FEATURE_VI_COLON, FEATURE_VI_YANKMARK, FEATURE_VI_SEARCH, FEATURE_VI_USE_SIGNALS, FEATURE_VI_DOT_CMD, FEATURE_VI_READONLY, FEATURE_VI_SETOPTS, FEATURE_VI_SET, FEATURE_VI_WIN_RESIZE, FEATURE_VI_ASK_TERMINAL, FEATURE_VI_UNDO | not ported |
 
 Build-wide features already carried by the runtime layer: NOMMU (vfork and
@@ -263,6 +263,26 @@ runs (tests/differential/ref/CORPUS.ARTIFACT.json). No output is normalized.
 | chmod (numeric/symbolic modes, recursion) | 34 | 34/34 equal | 34/34 equal |
 | tr (ranges, binary escapes, complements, squeeze/delete) | 43 | 43/43 equal | 43/43 equal |
 | links-rm (symlinks, backup, force, interactive removal) | 47 | 47/47 equal | 47/47 equal |
+| yes-tty | 21 | 21/21 equal | 21/21 equal |
+| env | 62 | 62/62 equal | 62/62 equal |
+| seq | 83 | 83/83 equal | 83/83 equal |
+| printf | 71 | 71/71 equal | 71/71 equal |
+| cut | 91 | 91/91 equal | 91/91 equal |
+| tail (includes a 1 MB file for the seek-back path; follow mode only to its first poll) | 97 | 97/97 equal | 97/97 equal |
+| expr (every operator except ':' and match) | 104 | 104/104 equal | 104/104 equal |
+| touch | 53 | 53/53 equal | 53/53 equal |
+| cp | 120 | 120/120 equal | 120/120 equal |
+| mv | 97 | 97/97 equal | 97/97 equal |
+| stat | 84 | 84/84 equal | 84/84 equal |
+| du | 119 | 119/119 equal | 119/119 equal |
+| md5sum | 37 | 37/37 equal | 37/37 equal |
+| sha256sum | 37 | 37/37 equal | 37/37 equal |
+| date | 176 | 176/176 equal | 176/176 equal |
+| ls | 208 | 208/208 equal | 208/208 equal |
+| sort | 123 | 123/123 equal | 123/123 equal |
+| hexdump | 121 | 121/121 equal | 121/121 equal |
+| od | 86 | 86/86 equal | 86/86 equal |
+| xargs | 78 | 78/78 equal | 78/78 equal |
 
 2026-11-28 resume: printenv references recorded twice per artifact under the
 real kernel, then compared with the JS image. Before implementation only
@@ -342,3 +362,52 @@ kernels reject hard links with Too many links; the JS applet preserves
 that kernel error, not a synthetic successful link. Filesystem mutation
 tests remain isolated to guest files. Full browser, shell grammar and
 production activation remain unverified. More configured applets remain.
+
+## 2026-12-01: default on, applet by applet
+
+The session kernel runs the applets of certified.ts with the JS image and
+everything else (sh and hush, vi, grep, sed, find, expr) with busybox.wasm.
+The process keeps the program name busybox; /proc/PID/status reports
+VibeosRuntime js or wasm.
+
+- wasm/xfce/session-wasm/www/proc-kernel.mjs: a programImages option
+  ({ busybox: { program: 'busybox-js', applets } }); spawn () (which
+  execve () also goes through) loads the image's script when argv[0], or
+  argv[1] after busybox, names a listed applet. A leading '-' is dropped as
+  appletlib.c does.
+- wasm/xfce/vibeos-session-wasm/www/vibeos-session.mjs: when the busybox
+  native port is selected, fetches busybox-js.json, adds the busybox-js
+  program and passes programImages to the kernel (also in its Worker:
+  kernel-page.mjs, kernel-worker.mjs). A default-on image that fails to load
+  leaves busybox.wasm for every applet; an explicit native-busybox=1 fails.
+- tooling/stage-native.mjs: bundles src/xfce/busybox/busybox.ts as the
+  classic script busybox-js.js (Vite, IIFE) and certified.ts as
+  busybox-js.json into the session runtime.
+- src/xfce/busybox/port.ts: the busybox descriptor, on-demand, owning no
+  program name; src/vgtk/platform/nativeDefaults.ts lists busybox in
+  defaultNativePorts. native-busybox=0 or native-all=0 turns it off. busybox
+  is not in kernelFeatureDefaultPorts: it needs no kernel-backed page
+  feature.
+
+Where the JS image runs: on the default URL, `busybox APPLET`, the
+/bin/busybox and /bin/stty launchers of src/dom/nativeHost.ts, and the
+BusyBox descriptor paths dsh does not shadow; dsh's own commands (cat, ls
+and the rest of the 47 names) are unchanged. In the session kernel, every
+spawn or exec of a certified applet, including the children of the wasm
+hush.
+
+Checks: tests/certified.test.mjs (every certified applet has a main and
+corpus cases; under the worktree kernel and native-current's programs,
+cat, busybox cat, /bin/busybox /bin/cat, -cat and a child of sh -c run as
+js, sh itself and busybox expr ':' run as wasm). tests/browser-diff.mjs
+runs 54 busybox commands on the production page as served and with
+native-busybox=0 and compares code, signal, stdout and stderr.
+
+Not equivalent yet (left on busybox.wasm): sh and hush (stage 1a and 1b:
+parser, expansion, execution, job control), vi, grep/egrep/fgrep, sed,
+find, expr (':' and match need runtime/regex.ts). Not covered by a corpus:
+tail -f after its first poll (coreutils/tail.ts:231, :250, :261), the
+write-error path of yes (coreutils/yes.ts:20), cp -u with a newer source
+(libbb/copy_file.ts:164), hard-linked files in du (the kernels refuse
+link () with EMLINK).
+
