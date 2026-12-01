@@ -83,6 +83,39 @@ completion is not a parity claim. No default flip, push, master merge or deploy.
   or rerun in the browser. Five in-scope function entries remain open; no
   default-on authorization or master land. Shared bus transport not edited.
 
+## Claude stream checkpoint (2026-12-01)
+
+Branch rebased onto `20306465`. Unit suite: 460 pass, 0 fail, 1 optional
+skip. Fixes from the 2026-11-30 and 2026-12-01 Chromium differentials:
+
+- org.gtk.Actions `List` and `DescribeAll` walk the action group in
+  g_str_hash bucket order (quit, arrange, menu, debug, next, reload), as
+  the wasm build answers (`application.ts`).
+- Thumbnails go through the translated tumbler client on the session bus
+  (`file-icons/xfdesktop-file-icon-model.ts` XfdesktopModelThumbnailer);
+  no tumbler in the guest, so no file is thumbnailed, as in the wasm build.
+  `Queue` is sent as `asasssu` and once per burst of dequeues.
+- A press the icon view propagates keeps icon-view coordinates; the
+  menu-created folder lands in row 2 like the wasm build (was row 3).
+- Folder activation spawns `xfce4-mime-helper --launch FileManager <uri>`
+  (libxfce4ui xfce_execute_preferred_application), not `xfce-open`. The
+  host's `xfce-open --launch FileManager` also resolves file: URIs now
+  (`src/dom/nativeHost.ts`, a shared change).
+- Harness: compares visible windows, records the JS port's icons and the
+  page console, opens and closes the new folder, keeps xfconf-query on its
+  wasm build in both runs (JS ports share one bus connection), and can
+  CPU-profile one step (`XFDESKTOP_PROFILE=<step>`).
+
+Chromium differential on the `ef7abd4a` base build (evidence
+`.parity/xfdesktop-1201/diff-C1/`): boot and create-folder matched YAML,
+xfconf, files, windows and processes. Open folder showed Thunar's
+"Failed to open" (fixed above). After `xfdesktop --reload` the JS worker
+did not answer for about 90 s: two xfconf-query `cli.start` RPCs timed
+out at 60 s, the icons were gone until the reload's backdrop finished,
+and `--arrange` then opened its dialog but its CLI status did not return
+within 60 s. That build predates `e221544a` (text stack outside
+estrogen's VM), which may be the cause; rerun pending.
+
 ## Default-off production monitor initialization regression (2026-11-27)
 
 Production report on `3e9b0827`: plain URL, Chromium 1024x768 DPR 1,
