@@ -274,6 +274,8 @@ export function createView(context: ViewContext): ViewProgram {
 		const widget=new PluginPropertiesView(plugin,(key,value)=>context.send('plugin-property',{id:plugin.id,key,value}),
 			()=>context.send('plugin-help',{id:plugin.id}),(key,initial,folder)=>openFileChooser(plugin,key,initial,folder),presentTransient);
 		const menuData=current?.data[plugin.id];
+		if(menuData?.name==='pager')widget.pagerWorkspacesChanged(menuData.state.workspaces.length);
+		if(plugin.name==='tasklist')widget.setTasklistMonitors(display!.monitors().map(monitor=>({connector:monitor.id})));
 		if(menuData?.name==='applicationsmenu')widget.setMenuEditor(menuData.state.editorFound,()=>context.send('plugin-event',{id:plugin.id,event:'edit-menu'}));
 		const unmount=mountTransient(widget);
 		propertyDialogs.set(plugin.id,{widget,unmount});
@@ -330,6 +332,7 @@ export function createView(context: ViewContext): ViewProgram {
 			if(plugin)dialog.widget.updateProperties(plugin.properties);else dialog.widget.destroy();
 			const trayData=snapshot.data[id];
 			if(plugin&&dialog.widget instanceof SnDialogView&&trayData?.name==='systray')dialog.widget.updateState(trayData.state);
+			if(plugin&&dialog.widget instanceof PluginPropertiesView&&trayData?.name==='pager')dialog.widget.pagerWorkspacesChanged(trayData.state.workspaces.length);
 		}
 		// panel windows removed from /panels
 		for(const [id,view] of panels)if(!snapshot.config.panels.some(panel=>panel.id===id)){view.destroy();panels.delete(id);boundProperties.delete(id);}

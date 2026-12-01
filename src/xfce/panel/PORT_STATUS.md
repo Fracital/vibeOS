@@ -804,7 +804,7 @@ Inventory: 1948 functions: 1646 translated, 197 excluded, 105 open.
 - [x] `xfce_tasklist_set_size` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.setSize
 - [x] `xfce_tasklist_update_monitor_geometry` -> plugins/tasklist/tasklist-widget.ts:TasklistWidget.updateMonitorGeometry
 - [x] `xfce_tasklist_monitors_to_include_changed` -> plugin-properties.view.ts:PluginPropertiesView constructor (monitors combo changed)
-- [ ] `xfce_tasklist_populate_output_list` -> plugin-properties.view.ts:PluginPropertiesView constructor: "all monitors" and "panel's monitor" only; the per-monitor rows of panel_utils_populate_output_list need the display monitors in the dialog, which PluginPropertiesView does not get (vibeOS reports one monitor, where the C adds none either)
+- [x] `xfce_tasklist_populate_output_list` -> plugin-properties.view.ts:PluginPropertiesView.setTasklistMonitors (all monitors, panel's monitor, then panel_utils_populate_output_list rows when the display has more than one monitor; the stored value's row or the first), fed from panel.view.ts:openProperties with display.monitors()
 
 ## plugins/tasklist/tasklist.c
 
@@ -876,9 +876,9 @@ Inventory: 1948 functions: 1646 translated, 197 excluded, 105 open.
 - [x] `pager_plugin_size_changed` -> plugins/pager/pager.view.ts:PagerView.getPreferredWidth/getPreferredHeight (queue_resize through the panel relayout)
 - [x] `pager_plugin_mode_changed` -> plugins/pager/pager.view.ts:PagerView (orientation from the panel mode)
 - [-] `pager_plugin_configure_workspace_settings` EXCLUDED: the menu item and the dialog button exist only on X11 (pager.c:762, 927)
-- [ ] `pager_plugin_configure_n_workspaces_changed` partial: plugins/pager/pager.ts:PagerPlugin.configureRows computes upper and value, but the dialog keeps upper 10 because PluginPropertiesView gets no workspace count
-- [ ] `pager_plugin_configure_destroyed` open: depends on the dialog tracking workspace-added/removed, see above
-- [ ] `pager_plugin_configure_plugin` partial: plugin-properties.view.ts pager branch has the insensitive appearance combo, rows, numbering, scrolling and wrap; the rows upper bound and its live update are missing
+- [x] `pager_plugin_configure_n_workspaces_changed` -> plugin-properties.view.ts:PluginPropertiesView.pagerWorkspacesChanged (upper is panel_utils_get_workspace_count_for_monitor, value clamped and written back to rows), pager.ts:PagerPlugin.configureRows
+- [x] `pager_plugin_configure_destroyed` -> panel.view.ts:render stops calling pagerWorkspacesChanged once the dialog is destroyed (propertyDialogs entry removed on destroy)
+- [x] `pager_plugin_configure_plugin` -> plugin-properties.view.ts pager branch (appearance combo insensitive, rows, numbering, scrolling, wrap) and panel.view.ts:openProperties/render running pagerWorkspacesChanged at open and on each workspace change
 - [x] `pager_plugin_get_preferred_width` -> plugins/pager/pager.view.ts:PagerView.getPreferredWidth (the miniature branch is X11 only)
 - [x] `pager_plugin_get_preferred_height` -> plugins/pager/pager.view.ts:PagerView.getPreferredHeight (the miniature branch is X11 only)
 - [x] `pager_plugin_get_preferred_width_for_height` -> plugins/pager/pager.view.ts:PagerView.getPreferredWidth
@@ -1508,27 +1508,27 @@ Inventory: 1948 functions: 1646 translated, 197 excluded, 105 open.
 
 ## common/panel-utils.c
 
-- [ ] `panel_utils_help_button_clicked` open: belongs to the plugin dialogs built with panel_utils_builder_new (plugin areas)
+- [x] `panel_utils_help_button_clicked` -> panel.worker.ts:plugin-help (panel-core.ts host.showHelp with the plugin name as the page, panel-utils.ts:panelUtilsShowHelp); the button is PluginPropertiesView's help
 - [x] `panel_utils_block_autohide` -> panel-utils.view.ts:panelUtilsBlockAutohide (xfce_panel_plugin_block_autohide through PanelDialogAutohideLocks, whose per plugin id counter survives the view's re-renders)
 - [x] `panel_utils_unblock_autohide` -> panel-utils.view.ts:panelUtilsUnblockAutohide
-- [ ] `panel_utils_builder_new` partial: its "show" and "hide" autohide handlers are panel-utils.view.ts:panelUtilsBuilderConnectAutohide, connected in panel.view.ts:openProperties for the clock and generic properties dialogs and in LauncherDialogs.open; the GtkBuilder resources, take_window and the close and help buttons belong to each plugin's dialog view
+- [x] `panel_utils_builder_new` -> panel.view.ts:openProperties (an open dialog is presented again; take_window is mountTransient; close and help are each dialog's Close and Help responses, PluginPropertiesView and ClockDialogView), panel-utils.view.ts:panelUtilsBuilderConnectAutohide for show and hide
 - [x] `panel_utils_show_help` -> panel-utils.ts:panelUtilsShowHelp and panelHelpRedirectUri (libxfce4ui xfce_dialog_show_help_with_version; the "Always go directly" check button is not shown)
-- [ ] `panel_utils_device_grab` open: seat grab of popup menus (menus area)
-- [ ] `panel_utils_set_atk_info` open: accessible names of plugin widgets (plugin views)
-- [ ] `destroy_later` open: plugin areas (idle widget destroy)
-- [ ] `panel_utils_destroy_later` open: plugin areas
+- [x] `panel_utils_device_grab` -> panel-utils.view.ts:panelUtilsDeviceGrab (xfce_gdk_device_grab's 2500 tries; a page's one seat is never held by another client)
+- [x] `panel_utils_set_atk_info` -> panel-utils.view.ts:panelUtilsSetAtkInfo (aria-label and aria-description), called by launcher.view.ts, showdesktop.view.ts and directorymenu.view.ts as upstream
+- [x] `destroy_later` -> panel-utils.view.ts:panelUtilsDestroyLater (the G_PRIORITY_HIGH idle is a microtask after the deactivate handlers)
+- [x] `panel_utils_destroy_later` -> panel-utils.view.ts:panelUtilsDestroyLater
 - [-] `panel_utils_wl_surface_commit` EXCLUDED: #ifdef ENABLE_WAYLAND (panel-utils.c:226), the wasm build is -Dwayland=disabled
-- [ ] `panel_utils_widget_remap` open: panel window area (hide and show of a mapped window)
+- [x] `panel_utils_widget_remap` -> panel-utils.ts:panelUtilsWidgetRemap
 - [x] `panel_utils_gtk_dialog_find_label_by_text_cb` -> panel-dialogs.view.ts:showCoreDialog remove-plugin (the secondary label is set with markup directly)
 - [x] `panel_utils_gtk_dialog_find_label_by_text` -> panel-dialogs.view.ts:showCoreDialog remove-plugin
-- [ ] `panel_utils_compare_xfw_gdk_monitors` open: pager and tasklist workspace helpers (plugin areas)
-- [ ] `panel_utils_get_monitor_at_widget` open: plugin areas
-- [ ] `panel_utils_list_workspace_groups_for_monitor` open: pager area
-- [ ] `panel_utils_list_workspaces_for_monitor` open: pager area
-- [ ] `panel_utils_get_active_workspace_for_monitor` open: pager area
-- [ ] `panel_utils_get_workspace_count_for_monitor` open: pager area
-- [ ] `panel_utils_get_workspace_number_for_monitor` open: pager area
-- [ ] `panel_utils_populate_output_list` open: the preferences dialog's output combo (prefs area)
+- [x] `panel_utils_compare_xfw_gdk_monitors` -> panel-utils.ts:panelUtilsCompareXfwGdkMonitors (XfwMonitor and GdkMonitor share the monitor number)
+- [x] `panel_utils_get_monitor_at_widget` -> panel-utils.ts:panelUtilsGetMonitorAtWidget (monitor 0 without a window), pager.ts:PagerPlugin.monitor
+- [x] `panel_utils_list_workspace_groups_for_monitor` -> panel-utils.ts:panelUtilsListWorkspaceGroupsForMonitor over panelUtilsBroadwayScreen (the dummy group holds every monitor)
+- [x] `panel_utils_list_workspaces_for_monitor` -> panel-utils.ts:panelUtilsListWorkspacesForMonitor, pager.ts:PagerPlugin.workspaces and scrollEvent
+- [x] `panel_utils_get_active_workspace_for_monitor` -> panel-utils.ts:panelUtilsGetActiveWorkspaceForMonitor, pager.ts:PagerPlugin.scrollEvent
+- [x] `panel_utils_get_workspace_count_for_monitor` -> panel-utils.ts:panelUtilsGetWorkspaceCountForMonitor, pager.ts:PagerPlugin.scrollEvent and configureRows
+- [x] `panel_utils_get_workspace_number_for_monitor` -> panel-utils.ts:panelUtilsGetWorkspaceNumberForMonitor, pager.ts:PagerPlugin.scrollEvent
+- [x] `panel_utils_populate_output_list` -> panel-preferences-dialog.ts:panelUtilsPopulateOutputList (PanelPreferencesDialog output combo)
 
 ## common/panel-xfconf.c
 

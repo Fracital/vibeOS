@@ -3,6 +3,7 @@
 import { GtkBox, GtkCheckButton, GtkComboBoxText, GtkDialog, GtkFrame, GtkLabel, GtkSpinButton, GtkEntry, GtkSwitch, GtkNotebook, GtkRadioButton, GtkFileChooserButton, type GtkWidget } from '../../vgtk/index.ts';
 import type { ConfiguredPlugin } from './panel-application.ts';
 import { propertySpec, type PropertyValue } from './plugin-properties.ts';
+import { panelUtilsPopulateOutputList, type OutputMonitor, type PrefsComboBox, type PrefsListStore } from './panel-preferences-dialog.ts';
 import { GtkRevealer, GtkButton } from '../../vgtk/index.ts';
 import { ActionsItemsView } from './plugins/actions/actions.view.ts';
 import { actionsPluginDefaultArray } from './plugins/actions/actions-entries.ts';
@@ -20,6 +21,9 @@ export class PluginPropertiesView extends GtkDialog {
 	private readonly bindings = new Map<string, {set(value: PropertyValue): void}>();
 	private boundProperties: ConfiguredPlugin['properties'];
 	private separatorSize?: GtkSpinButton;
+	private pagerRows?: GtkSpinButton;
+	private tasklistMonitors?: GtkComboBoxText;
+	private tasklistPopulating=false;
 	private readonly dependencies: (()=>void)[]=[];
 	private readonly modeControls: {widget:GtkWidget;modes:number[]}[]=[];
 	private values = new Map<string,PropertyValue>();
@@ -50,7 +54,7 @@ export class PluginPropertiesView extends GtkDialog {
 			const box=this.frame('Appearance');
 			const appearance=new GtkComboBoxText({visible:true,active:0,sensitive:false});
 			appearance.appendText('Buttons');appearance.appendText('Miniature View');this.row(box,'Appearance:',appearance);
-			this.spin(box,'Number of rows:','rows',1,10);
+			this.pagerRows=this.spin(box,'Number of rows:','rows',1,50);
 			this.toggle(box,'Show workspace number','numbering');
 			this.toggle(box,'Switch workspaces using the mouse wheel','workspace-scrolling');
 			const wrap=this.toggle(box,'Wrap around workspaces','wrap-workspaces');
@@ -76,13 +80,15 @@ export class PluginPropertiesView extends GtkDialog {
 			// include-all-workspaces, switch-workspace-on-unminimize and
 			// show-wireframes are hidden off X11 (tasklist.c:271)
 			const filtering=this.frame('Filtering');
-			// xfce_tasklist_populate_output_list: the per-monitor rows need
-			// tasklist->n_monitors > 1, and the vibeOS display has one monitor
 			const monitors=new GtkComboBoxText({visible:true});
-			monitors.append('all','all monitors');monitors.append('panel-monitor','panel\'s monitor');
+			this.tasklistMonitors=monitors;
 			this.row(filtering,'Show windows from:',monitors);
-			this.bindings.set('monitors-to-include',{set:value=>monitors.setProperty('active',value==='panel-monitor'?1:0)});
-			monitors.connect('changed',()=>this.change('monitors-to-include',monitors.getProperty<number>('active')===1?'panel-monitor':'all'));
+			this.setTasklistMonitors([{connector:null}]);
+			// xfce_tasklist_monitors_to_include_changed, connected after the rows are filled
+			monitors.connect('changed',()=>{
+				const name=monitors.getProperty<string|undefined>('active-id');
+				if(!this.tasklistPopulating&&name!==undefined)this.change('monitors-to-include',name);
+			});
 			this.check(filtering,'Show only minimized windows','show-only-minimized');
 		} else if(plugin.name==='directorymenu'){
 			const appearance=this.frame('Appearance');
@@ -197,6 +203,42 @@ export class PluginPropertiesView extends GtkDialog {
 		this.row(box,label,widget);
 		this.bindings.set(key,{set:value => widget.setProperty('active',Number(value))});
 		widget.connect('changed', () => this.change(key,widget.getProperty<number>('active')));
+	}
+	// xfce_tasklist_populate_output_list: "all monitors", "panel's monitor"
+	// and, with more than one monitor, panel_utils_populate_output_list's
+	// rows; the stored value's row is active, else the first
+	setTasklistMonitors(monitors:readonly OutputMonitor[]):void{
+		const combo=this.tasklistMonitors;
+		if(!combo)return;
+		const current=String(this.boundProperties['monitors-to-include']??'all');
+		this.tasklistPopulating=true;
+		try{
+			combo.removeAll();
+			const rows:[string,string][]=[['all','all monitors'],['panel-monitor','panel\'s monitor']];
+			let selected=-1;
+			if(current==='all')selected=0;
+			else if(current==='panel-monitor')selected=1;
+			if(monitors.length>1){
+				const state={outputSelected:selected>=0,n:rows.length};
+				const store={insertWithValues:(_n:number,values:unknown[])=>rows.push([String(values[0]),String(values[1])])-1};
+				const box={setActive:(index:number)=>{selected=index;}};
+				panelUtilsPopulateOutputList(store as unknown as PrefsListStore,box as unknown as PrefsComboBox,current,monitors,state);
+			}
+			for(const [name,title] of rows)combo.append(name,title);
+			combo.setProperty('active',selected<0?0:selected);
+		}finally{this.tasklistPopulating=false;}
+	}
+	// pager_plugin_configure_n_workspaces_changed, run by
+	// pager_plugin_configure_plugin and on the workspace group's
+	// workspace-added and workspace-removed: the rows adjustment upper is the
+	// workspace count, and its value is clamped to it (written back to rows
+	// through the bidirectional binding)
+	pagerWorkspacesChanged(count: number): void {
+		const rows=this.pagerRows;
+		if(!rows)return;
+		const value=Math.min(rows.getValue(),count);
+		rows.getAdjustment().setProperty('upper',count);
+		rows.setValue(value);
 	}
 	private spin(box: GtkBox, label: string, key: string, min: number, max: number): GtkSpinButton {
 		const widget = new GtkSpinButton({visible:true,lower:min,upper:max,step:1,numeric:true});
