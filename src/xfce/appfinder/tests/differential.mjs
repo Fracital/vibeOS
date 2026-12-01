@@ -179,6 +179,8 @@ const findWindow = `(()=>{
 	const r=w.getBoundingClientRect();
 	return {id:w.dataset.windowId,active:w.classList.contains('vo-active'),native:!!w.querySelector('[data-native-port="appfinder"]'),height:r.height};
 })()`;
+// The JS view's selected item rows, cursor row and focused element.
+const viewState = `(()=>{const w=[...document.querySelectorAll('.vo-window')].find(w=>w.querySelector('.vo-window-title')?.textContent==='Application Finder');const root=w?.querySelector('[data-native-port="appfinder"]');if(!root)return null;const rows=[...root.querySelectorAll('tr.g-row')];return {selected:rows.filter(r=>r.classList.contains('selected')||r.getAttribute('aria-selected')==='true').map(r=>r.textContent.trim().slice(0,60)),rows:rows.length,focus:document.activeElement?.tagName+'.'+(document.activeElement?.className||'').slice(0,40)};})()`;
 const sh = command => `(async()=>{const s=${session};const r=await s.run(['sh','-c',${JSON.stringify(command)}]);return r;})()`;
 
 async function scenario(mode) {
@@ -285,10 +287,31 @@ async function scenario(mode) {
 			await pause(2500);
 			const step = { label, heights: [] };
 			let lastKeyAt = 0;
-			for (const k of sequence) {
+			for (const [i, k] of sequence.entries()) {
+				const last = i === sequence.length - 1;
+				// Timeline of the final key, timing only (not compared): the
+				// JS view's selected rows and focus before it, then every
+				// 100 ms the window and any new guest process until it closes.
+				let pids;
+				if (last) {
+					step.beforeLast = await page.eval(viewState);
+					pids = new Set(await page.eval(`(()=>{const s=${session};return s.processes().map(p=>p.pid);})()`));
+				}
 				if (k.startsWith('ctrl+')) await page.ctrl(k.slice(5)); else await page.key(k);
 				lastKeyAt = Date.now();
-				await pause(900);
+				if (last) {
+					step.timeline = [];
+					for (let t = 0; t < 150; t++) {
+						const sample = await page.eval(`(()=>{const s=${session};const w=${findWindow};return {open:!!w,spawned:s.processes().filter(p=>!${JSON.stringify([...pids])}.includes(p.pid)).map(p=>p.argv.join(' '))};})()`);
+						const entry = { ms: Date.now() - lastKeyAt, ...sample };
+						const prev = step.timeline.at(-1);
+						if (!prev || prev.open !== entry.open || prev.spawned.length !== entry.spawned.length) step.timeline.push(entry);
+						if (!entry.open) break;
+						await pause(100);
+					}
+					step.timeline.push({ ms: Date.now() - lastKeyAt, end: true });
+				}
+				await pause(Math.max(0, 900 - (Date.now() - lastKeyAt)));
 				const w = await page.eval(findWindow);
 				step.heights.push(w ? (w.height > 200 ? 'expanded' : 'collapsed') : 'closed');
 			}
