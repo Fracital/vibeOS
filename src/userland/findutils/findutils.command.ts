@@ -60,17 +60,26 @@ function guestSystem(ctx: CommandContext): System & { flush(): Promise<void> } {
 	});
 	// PATH search as execvp does it: registered launchers, then executable
 	// files. Node scripts run through the node binary.
-	const resolve = async (name: string, dir: string, path: string): Promise<{ command: string; args: string[] } | string> => {
+	const resolve = async (name: string, dir: string, path: string): Promise<{ command: string; args: string[]; shell?: boolean } | string> => {
 		const candidates = name.includes('/') ? [name.startsWith('/') ? name : dir.replace(/\/$/, '') + '/' + name]
 			: path.split(':').map(d => (d.startsWith('/') ? d : dir.replace(/\/$/, '') + '/' + (d || '.')).replace(/\/$/, '') + '/' + name);
 		let denied = false;
 		for (const c of candidates) {
-			if (ctx.manager.hasBinary(c)) return { command: c, args: [] };
+			if (ctx.manager.hasBinary(c)) {
+				// A dsh built-in runs through the shell: spawned directly, the
+				// cat and ls built-ins resolve relative names against / instead
+				// of the cwd (env cat has the same fault).
+				const wrapper = (ctx.manager as unknown as { isShellWrapper?(path: string): boolean }).isShellWrapper?.(c);
+				return wrapper ? { command: '/bin/sh', args: [], shell: true } : { command: c, args: [] };
+			}
 			try {
 				const st = await ctx.vfs.stat(c, caller);
 				if ((st.mode & 0o170000) === S_IFDIR || !(st.mode & 0o111)) { denied = true; continue; }
-				const head = decodeUtf8(bstr((await ctx.fs.readFileBytes(c, caller)).subarray(0, 256))).split('\n', 1)[0];
+				const text = decodeUtf8(bstr((await ctx.fs.readFileBytes(c, caller)).subarray(0, 256)));
+				const head = text.split('\n', 1)[0];
 				if (/^#![ \t]*(\/usr\/bin\/env[ \t]+node|\/bin\/node)[ \t]*$/.test(head)) return { command: '/bin/node', args: [c] };
+				// A dsh built-in's stub, made executable by hand.
+				if (text.startsWith('#!/bin/bash\n# Built-in command: ')) return { command: '/bin/sh', args: [], shell: true };
 				return { command: c, args: [] };
 			} catch (e) {
 				const code = errnoOf(e);
@@ -153,7 +162,10 @@ function guestSystem(ctx: CommandContext): System & { flush(): Promise<void> } {
 			const dir = decodeUtf8(o.cwd);
 			const found = await resolve(decodeUtf8(argv[0]), dir, childEnv.PATH ?? '/usr/bin:/bin');
 			if (typeof found === 'string') return { pid: 0, wait: Promise.resolve({ errno: found }) };
-			const child = await ctx.manager.spawn(found.command, [...found.args, ...argv.slice(1).map(decodeUtf8)], { cwd: dir, env: childEnv });
+			const args = argv.map(decodeUtf8);
+			const quoted = (a: string) => "'" + a.replace(/'/g, "'\\''") + "'";
+			const childArgs = found.shell ? ['-c', args.map(quoted).join(' ')] : [...found.args, ...args.slice(1)];
+			const child = await ctx.manager.spawn(found.command, childArgs, { cwd: dir, env: childEnv });
 			// The guest cannot share a descriptor with the child: it reads EOF.
 			void child.stdin.close().catch(() => undefined);
 			const abort = () => child.kill();
