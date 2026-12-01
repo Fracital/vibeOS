@@ -71,6 +71,13 @@ no_vm_globs = [
 	'native/session/kernel-worker-broker.mjs',
 	'native/session/kernel-ice-rpc.mjs',
 	'native/session/mousepad.js',
+	# Every JS port (xfdesktop, panel, notifyd, the settings apps) runs in this
+	# worker. Under the VM the xfdesktop backdrop render and icon raster loops
+	# held it for about 90 s at each xfdesktop --reload in Chromium (2.2 s in
+	# node), so every other JS port, xfconf-query included, stopped answering
+	# (2026-12-01 differential). No apostrophes in these comments: the leak
+	# gate reads every single-quoted string in this array as a path.
+	'native/session/native-port-worker.mjs',
 	'native/session/notify-send.js',
 	'native/session/proc-kernel.mjs',
 	'native/session/proc-worker.js',
