@@ -13,6 +13,8 @@ registerHooks({ resolve(specifier, context, next) {
 	return next(specifier, context);
 } });
 
+const { makeTimeZone } = await import('./parse-datetime.ts');
+
 const B = s => Buffer.from(s, 'latin1');
 const S = b => Buffer.from(b).toString('latin1');
 const fail = e => { throw Object.assign(new Error(e.code ?? 'EIO'), { code: e.code ?? 'EIO' }); };
@@ -44,6 +46,13 @@ function localtime(sec) {
 		year: d.getFullYear() - 1900, wday: d.getDay(), yday: Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()) - start) / 86400000),
 		isdst, gmtoff: off, zone: zone === 'GMT' ? 'UTC' : zone,
 	};
+}
+
+// The ports read TZ from their own environment, as glibc does.
+const zones = new Map();
+function tzOf(tz) {
+	if (!zones.has(tz)) zones.set(tz, makeTimeZone(tz));
+	return zones.get(tz);
 }
 
 // opts: {cwd, stdin (Buffer|string), env, tty: {0,1,2}}
@@ -125,7 +134,7 @@ export function nodeSystem(opts = {}) {
 			return { pid: child.pid ?? 0, wait };
 		},
 		now() { const us = Math.floor((performance.timeOrigin + performance.now()) * 1000); return { sec: Math.floor(us / 1e6), nsec: (us % 1e6) * 1000 }; },
-		localtime,
+		localtime: sec => tzOf(env.TZ).localtime(sec),
 		async getpwuid(uid) { return table('/etc/passwd').find(f => Number(f[2]) === uid)?.[0] ?? null; },
 		async getgrgid(gid) { return table('/etc/group').find(f => Number(f[2]) === gid)?.[0] ?? null; },
 		async getpwnam(name) { const f = table('/etc/passwd').find(f => f[0] === name); return f ? { uid: Number(f[2]), gid: Number(f[3]) } : null; },
