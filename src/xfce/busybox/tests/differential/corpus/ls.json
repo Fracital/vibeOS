@@ -1,0 +1,1854 @@
+{
+ "description": "ls (coreutils/ls.c): formats, sorting keys, filetypes, colors on a kernel pty and on pipes, symlinks, recursion, widths, the session root and errors",
+ "skel": {
+  "dirs": [
+   "d",
+   "d/sub",
+   "d/sub/deep",
+   "empty",
+   ".hidden_dir",
+   "sticky",
+   "locked",
+   "locked/inner",
+   "cols",
+   "cols/sub"
+  ],
+  "files": {
+   "a.txt": "hello\n",
+   "b.c": "int main(void) { return 0; }\n",
+   "c": "",
+   ".dot": "x",
+   "exe.sh": "#!/bin/sh\necho hi\n",
+   "suid": "s",
+   "sgid": "g",
+   "file10": "10",
+   "file9": "9",
+   "file1.5": "1.5",
+   "file01": "01",
+   "Upper": "U",
+   "under_score": "_",
+   "with space": " ",
+   "quote\"back\\slash": "q",
+   "ctrl\u0001name": "c",
+   "utf\u00e9": "u",
+   "a_rather_long_file_name_to_force_fewer_columns.txt": "l",
+   "big": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "bigger": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+   "noext": "",
+   "z.tar.gz": "gz",
+   "y.a": "a",
+   "d/x.tar.gz": "x",
+   "d/y": "y",
+   "d/.hid": "h",
+   "d/sub/z": "z",
+   "d/sub/deep/w": "w",
+   "locked/f": "f",
+   "cols/a": "",
+   "cols/bb": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "cols/ccc": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "cols/dddd": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "cols/e1": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "cols/f22": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "cols/g": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "cols/hh": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "cols/iii": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "cols/j": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "cols/kk": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "cols/l3": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "cols/mm": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "cols/n": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "cols/oo": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "cols/p": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "cols/qqqqq": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "cols/r": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "cols/s7": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "cols/t": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "cols/u": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "cols/vv": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "cols/w": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "cols/xx": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  }
+ },
+ "cases": [
+  {
+   "argv": [
+    "busybox",
+    "ln",
+    "-s",
+    "a.txt",
+    "link_a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ln",
+    "-s",
+    "nowhere",
+    "dangling"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ln",
+    "-s",
+    "d",
+    "link_d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "755",
+    "exe.sh"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "4755",
+    "suid"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "2644",
+    "sgid"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "1777",
+    "sticky"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "tee",
+    "bin.dat"
+   ],
+   "input": [
+    0,
+    1,
+    2,
+    255,
+    254,
+    10,
+    13,
+    128
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-A"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-a"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-1"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-C"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-x"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-x"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-l"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-la"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-ln"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-lg"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-g"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-n"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-li"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-i"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-s"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-sh"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-lh"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-ish"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-s"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-is"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-ld",
+    "d",
+    "empty",
+    "."
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-F"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-p"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-lF"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-F"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-R"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-lR",
+    "d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-R",
+    "d"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-r"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-S"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-Sr"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-lS"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-t"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-tr"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-X"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-Xr"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-v"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-vr"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-c"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-u"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-lc"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-lu"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-ltu"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-L"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-lL"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-l",
+    "link_a",
+    "link_d",
+    "dangling"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-lH",
+    "link_a",
+    "link_d",
+    "dangling"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "link_d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-F",
+    "link_d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-lL",
+    "dangling"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-Q"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-lQ"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-Q"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-k"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-T",
+    "4"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-w",
+    "40"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-w40",
+    "-x"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-w",
+    "0"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-w",
+    "200"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-w",
+    "abc"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-w"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "--full-time"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "--full-time",
+    "-1"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "--group-directories-first"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "--group-directories-first",
+    "-r"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-l",
+    "--group-directories-first",
+    "-S"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "--color"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "--color=never"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "--color=always"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "--color=always",
+    "-l"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "--color=always",
+    "-lF"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "--color=auto"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "--color=tty"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "--color=bogus"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "--colo=al"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "--color=yes",
+    "-1"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "--color=no"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "--color=auto"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "--color=never"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-l"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-la",
+    "d"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-lF"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-Z"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "--nosuch"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "--help"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "missing"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "missing",
+    "a.txt",
+    "nope"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "a.txt",
+    "d",
+    "b.c"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "a.txt",
+    "empty"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-d",
+    "d",
+    "a.txt"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "d/"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "./d/sub"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-R",
+    "."
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "/"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "/"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "/"
+   ],
+   "tty": {
+    "rows": 24,
+    "cols": 20
+   }
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "/"
+   ],
+   "tty": {
+    "rows": 24,
+    "cols": 200
+   }
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-l",
+    "/"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-la",
+    "/"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-l",
+    "/dev"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-l",
+    "/dev"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "/etc",
+    "/bin"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "/etc",
+    "/bin",
+    "/usr/bin"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-lR",
+    "/etc"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-a",
+    "/home"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-li",
+    "/tmp",
+    "/sys"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls"
+   ],
+   "tty": {},
+   "env": [
+    "HOME=/home/user",
+    "PATH=/usr/bin:/bin",
+    "LANG=C.UTF-8",
+    "TERM=xterm-256color",
+    "USER=user",
+    "LOGNAME=user",
+    "LS_COLORS=none"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls"
+   ],
+   "tty": {},
+   "env": [
+    "HOME=/home/user",
+    "PATH=/usr/bin:/bin",
+    "LANG=C.UTF-8",
+    "TERM=xterm-256color",
+    "USER=user",
+    "LOGNAME=user",
+    "LS_COLORS="
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls"
+   ],
+   "tty": {},
+   "env": [
+    "HOME=/home/user",
+    "PATH=/usr/bin:/bin",
+    "LANG=C.UTF-8",
+    "TERM=xterm-256color",
+    "USER=user",
+    "LOGNAME=user",
+    "LS_COLORS=di=01;34"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls"
+   ],
+   "tty": {},
+   "env": [
+    "HOME=/home/user",
+    "PATH=/usr/bin:/bin",
+    "LANG=C.UTF-8",
+    "USER=user",
+    "LOGNAME=user",
+    "TERM=dumb"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "--color=tty"
+   ],
+   "tty": {},
+   "env": [
+    "HOME=/home/user",
+    "PATH=/usr/bin:/bin",
+    "LANG=C.UTF-8",
+    "USER=user",
+    "LOGNAME=user",
+    "TERM=dumb"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "--color=always"
+   ],
+   "tty": {},
+   "env": [
+    "HOME=/home/user",
+    "PATH=/usr/bin:/bin",
+    "LANG=C.UTF-8",
+    "USER=user",
+    "LOGNAME=user",
+    "TERM=dumb"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls"
+   ],
+   "tty": {},
+   "env": [
+    "HOME=/home/user",
+    "PATH=/usr/bin:/bin",
+    "LANG=C.UTF-8",
+    "USER=user",
+    "LOGNAME=user"
+   ]
+  },
+  {
+   "path": "/bin/ls",
+   "argv": [
+    "ls"
+   ]
+  },
+  {
+   "path": "/bin/ls",
+   "argv": [
+    "ls",
+    "-l"
+   ]
+  },
+  {
+   "path": "/bin/ls",
+   "argv": [
+    "ls",
+    "-F",
+    "/"
+   ],
+   "tty": {}
+  },
+  {
+   "path": "/bin/ls",
+   "argv": [
+    "ls",
+    "-1A",
+    "/home/user"
+   ]
+  },
+  {
+   "path": "/bin/ls",
+   "argv": [
+    "ls",
+    "--help"
+   ]
+  },
+  {
+   "path": "/bin/ls",
+   "argv": [
+    "ls",
+    "-y"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-Cs"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-Csi"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-xs"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-1C"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-C1"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-lC"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-Cl"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-x1"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-tS"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-St"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-HL",
+    "-l",
+    "link_d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-LH",
+    "-l",
+    "link_d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-lcu"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-luc"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-gn"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "000",
+    "locked"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "locked"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-ld",
+    "locked"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-R",
+    "locked"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "755",
+    "cols/e1",
+    "cols/qqqqq"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ln",
+    "-s",
+    "a",
+    "cols/lnk"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "cols"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-x",
+    "cols"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-C",
+    "cols"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-s",
+    "cols"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-i",
+    "cols"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-is",
+    "cols"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-sh",
+    "cols"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-F",
+    "cols"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-p",
+    "cols"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-Q",
+    "cols"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-r",
+    "cols"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-S",
+    "cols"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-Sr",
+    "-x",
+    "cols"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-a",
+    "cols"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-1",
+    "cols"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-l",
+    "cols"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-R",
+    "cols"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "--color=never",
+    "cols"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-w",
+    "30",
+    "cols"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-w",
+    "1",
+    "cols"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-w",
+    "0",
+    "cols"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-xw50",
+    "cols"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-Cw50",
+    "cols"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-Cw50",
+    "-is",
+    "cols"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "cols"
+   ],
+   "tty": {
+    "rows": 10,
+    "cols": 20
+   }
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-x",
+    "cols"
+   ],
+   "tty": {
+    "rows": 10,
+    "cols": 33
+   }
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "cols"
+   ],
+   "tty": {
+    "rows": 10,
+    "cols": 120
+   }
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-C",
+    "cols"
+   ],
+   "env": [
+    "HOME=/home/user",
+    "PATH=/usr/bin:/bin",
+    "LANG=C.UTF-8",
+    "TERM=xterm-256color",
+    "USER=user",
+    "LOGNAME=user",
+    "COLUMNS=30"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-C",
+    "cols"
+   ],
+   "env": [
+    "HOME=/home/user",
+    "PATH=/usr/bin:/bin",
+    "LANG=C.UTF-8",
+    "TERM=xterm-256color",
+    "USER=user",
+    "LOGNAME=user",
+    "COLUMNS=abc"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-C",
+    "cols"
+   ],
+   "env": [
+    "HOME=/home/user",
+    "PATH=/usr/bin:/bin",
+    "LANG=C.UTF-8",
+    "TERM=xterm-256color",
+    "USER=user",
+    "LOGNAME=user",
+    "COLUMNS=1"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-C",
+    "cols"
+   ],
+   "env": [
+    "HOME=/home/user",
+    "PATH=/usr/bin:/bin",
+    "LANG=C.UTF-8",
+    "TERM=xterm-256color",
+    "USER=user",
+    "LOGNAME=user",
+    "COLUMNS=100000"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "cols"
+   ],
+   "tty": {},
+   "env": [
+    "HOME=/home/user",
+    "PATH=/usr/bin:/bin",
+    "LANG=C.UTF-8",
+    "TERM=xterm-256color",
+    "USER=user",
+    "LOGNAME=user",
+    "COLUMNS=30"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-RL"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-L",
+    "d",
+    "link_d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-lL"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "--color=always",
+    "-l",
+    "dangling",
+    "link_a",
+    "link_d",
+    "cols/lnk"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "--color=always",
+    "-lL",
+    "link_a",
+    "link_d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "--color=always",
+    "-F",
+    "cols",
+    "d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "--color=always",
+    "-lp",
+    "/dev"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-l",
+    "/dev/null",
+    "/dev/tty"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-ln",
+    "/etc/passwd",
+    "/etc"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-ldF",
+    "d/",
+    "empty/",
+    "link_d",
+    "link_d/"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-lsh",
+    "cols"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-ls",
+    "cols"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-lS",
+    "--full-time",
+    "cols"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-t",
+    "cols"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-ltr",
+    "cols"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "--group-directories-first",
+    "-x",
+    "cols"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-X",
+    "cols",
+    "/bin"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-v",
+    "cols"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "-1",
+    "cols/",
+    "cols/sub",
+    "cols/a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "--color",
+    "-1",
+    "cols"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "--color=if-tty",
+    "-1",
+    "cols"
+   ],
+   "tty": {}
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "--color=force",
+    "-1",
+    "cols"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "--color=",
+    "-1",
+    "cols"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ls",
+    "--color=none",
+    "-1",
+    "cols"
+   ],
+   "tty": {}
+  }
+ ]
+}

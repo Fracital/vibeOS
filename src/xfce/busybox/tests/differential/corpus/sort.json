@@ -1,0 +1,1043 @@
+{
+ "description": "sort (coreutils/sort.c, FEATURE_SORT_BIG): keys, separators, numeric, general, human, month and version orders, stable and unique sorts, -c, -o, -z, NUL bytes and errors",
+ "skel": {
+  "files": {
+   "data.txt": "delta\nalpha\ncharlie\nbravo\nalpha\n",
+   "other.txt": "echo\nAlpha\n"
+  }
+ },
+ "cases": [
+  {
+   "argv": [
+    "busybox",
+    "sort"
+   ],
+   "input": "pear\nApple\nbanana\napple\n  cherry\nBanana\n\npear\n_under\n10\n9\n-3\nzeta\n Apple\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-r"
+   ],
+   "input": "pear\nApple\nbanana\napple\n  cherry\nBanana\n\npear\n_under\n10\n9\n-3\nzeta\n Apple\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-u"
+   ],
+   "input": "pear\nApple\nbanana\napple\n  cherry\nBanana\n\npear\n_under\n10\n9\n-3\nzeta\n Apple\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-ru"
+   ],
+   "input": "pear\nApple\nbanana\napple\n  cherry\nBanana\n\npear\n_under\n10\n9\n-3\nzeta\n Apple\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-f"
+   ],
+   "input": "pear\nApple\nbanana\napple\n  cherry\nBanana\n\npear\n_under\n10\n9\n-3\nzeta\n Apple\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-fu"
+   ],
+   "input": "pear\nApple\nbanana\napple\n  cherry\nBanana\n\npear\n_under\n10\n9\n-3\nzeta\n Apple\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-b"
+   ],
+   "input": "pear\nApple\nbanana\napple\n  cherry\nBanana\n\npear\n_under\n10\n9\n-3\nzeta\n Apple\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-d"
+   ],
+   "input": "a-b\na b\na_c\n#x\nab\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-i"
+   ],
+   "input": "a\u0001b\nab\na\u007fc\n\u0002z\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-n"
+   ],
+   "input": "10\n9\n-3\n+4\n0x10\n1e3\n.5\n\nabc\n2.50\n-0\n0\n007\n1,5\n inf\n-inf\nnan\n12abc\n0x1p3\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-nr"
+   ],
+   "input": "10\n9\n-3\n+4\n0x10\n1e3\n.5\n\nabc\n2.50\n-0\n0\n007\n1,5\n inf\n-inf\nnan\n12abc\n0x1p3\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-nu"
+   ],
+   "input": "10\n9\n-3\n+4\n0x10\n1e3\n.5\n\nabc\n2.50\n-0\n0\n007\n1,5\n inf\n-inf\nnan\n12abc\n0x1p3\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-g"
+   ],
+   "input": "10\n9\n-3\n+4\n0x10\n1e3\n.5\n\nabc\n2.50\n-0\n0\n007\n1,5\n inf\n-inf\nnan\n12abc\n0x1p3\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-gr"
+   ],
+   "input": "10\n9\n-3\n+4\n0x10\n1e3\n.5\n\nabc\n2.50\n-0\n0\n007\n1,5\n inf\n-inf\nnan\n12abc\n0x1p3\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-h"
+   ],
+   "input": "1K\n2M\n512\n1G\n3k\n1m\n0.5K\n2T\n7\n1E\n100Z\n1y\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-hr"
+   ],
+   "input": "1K\n2M\n512\n1G\n3k\n1m\n0.5K\n2T\n7\n1E\n100Z\n1y\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-M"
+   ],
+   "input": "Mar\njan\nDECEMBER\n  feb\nxyz\nMay 5\nsept\nAugust\n\nJUN\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-Mr"
+   ],
+   "input": "Mar\njan\nDECEMBER\n  feb\nxyz\nMay 5\nsept\nAugust\n\nJUN\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-V"
+   ],
+   "input": "file10\nfile9\nfile1.5\nfile01\nfile001\nfile\nv2.10\nv2.9\nv2.09\nfile1\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-Vr"
+   ],
+   "input": "file10\nfile9\nfile1.5\nfile01\nfile001\nfile\nv2.10\nv2.9\nv2.09\nfile1\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-s",
+    "-k2,2"
+   ],
+   "input": "b 2 x\na 10 y\nc 2 a\nd 1 z\na 2 b\ne  3 c\nB 2 x\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-s",
+    "-r",
+    "-k2,2"
+   ],
+   "input": "b 2 x\na 10 y\nc 2 a\nd 1 z\na 2 b\ne  3 c\nB 2 x\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-k2,2"
+   ],
+   "input": "b 2 x\na 10 y\nc 2 a\nd 1 z\na 2 b\ne  3 c\nB 2 x\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-k2"
+   ],
+   "input": "b 2 x\na 10 y\nc 2 a\nd 1 z\na 2 b\ne  3 c\nB 2 x\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-k2n"
+   ],
+   "input": "b 2 x\na 10 y\nc 2 a\nd 1 z\na 2 b\ne  3 c\nB 2 x\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-k2,2n",
+    "-k1,1r"
+   ],
+   "input": "b 2 x\na 10 y\nc 2 a\nd 1 z\na 2 b\ne  3 c\nB 2 x\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-k3"
+   ],
+   "input": "b 2 x\na 10 y\nc 2 a\nd 1 z\na 2 b\ne  3 c\nB 2 x\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-k1.2"
+   ],
+   "input": "xb\nya\nzc\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-k1.2,1.2"
+   ],
+   "input": "xba\nyab\nzca\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-k2b"
+   ],
+   "input": "a   z\nb y\nc  x\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-k2,2b"
+   ],
+   "input": "a z  \nb y\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-b",
+    "-k2"
+   ],
+   "input": "a   z\nb y\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-t:",
+    "-k3,3n"
+   ],
+   "input": "root:x:0:0:root:/root:/bin/sh\nuser:x:1000:1000:User:/home/user:/bin/dsh\nbin:x:2:2:bin:/bin:/sbin/nologin\ndaemon:x:1:1::/:\n:x:5:\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-t:",
+    "-k3n"
+   ],
+   "input": "root:x:0:0:root:/root:/bin/sh\nuser:x:1000:1000:User:/home/user:/bin/dsh\nbin:x:2:2:bin:/bin:/sbin/nologin\ndaemon:x:1:1::/:\n:x:5:\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-t:",
+    "-k5"
+   ],
+   "input": "root:x:0:0:root:/root:/bin/sh\nuser:x:1000:1000:User:/home/user:/bin/dsh\nbin:x:2:2:bin:/bin:/sbin/nologin\ndaemon:x:1:1::/:\n:x:5:\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-t:",
+    "-k1,1",
+    "-u"
+   ],
+   "input": "root:x:0:0:root:/root:/bin/sh\nuser:x:1000:1000:User:/home/user:/bin/dsh\nbin:x:2:2:bin:/bin:/sbin/nologin\ndaemon:x:1:1::/:\n:x:5:\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-t",
+    ":",
+    "-k2.1,2.1",
+    "-k1"
+   ],
+   "input": "root:x:0:0:root:/root:/bin/sh\nuser:x:1000:1000:User:/home/user:/bin/dsh\nbin:x:2:2:bin:/bin:/sbin/nologin\ndaemon:x:1:1::/:\n:x:5:\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-t:",
+    "-k7,7",
+    "-k1,1r"
+   ],
+   "input": "root:x:0:0:root:/root:/bin/sh\nuser:x:1000:1000:User:/home/user:/bin/dsh\nbin:x:2:2:bin:/bin:/sbin/nologin\ndaemon:x:1:1::/:\n:x:5:\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-k1,1",
+    "-u"
+   ],
+   "input": "b 2 x\na 10 y\nc 2 a\nd 1 z\na 2 b\ne  3 c\nB 2 x\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-uk2,2n"
+   ],
+   "input": "b 2 x\na 10 y\nc 2 a\nd 1 z\na 2 b\ne  3 c\nB 2 x\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-k2,2",
+    "-r"
+   ],
+   "input": "b 2 x\na 10 y\nc 2 a\nd 1 z\na 2 b\ne  3 c\nB 2 x\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-k2,2r"
+   ],
+   "input": "b 2 x\na 10 y\nc 2 a\nd 1 z\na 2 b\ne  3 c\nB 2 x\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-k",
+    "2",
+    "-k",
+    "1"
+   ],
+   "input": "b 2 x\na 10 y\nc 2 a\nd 1 z\na 2 b\ne  3 c\nB 2 x\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-k2.10"
+   ],
+   "input": "b 2 x\na 10 y\nc 2 a\nd 1 z\na 2 b\ne  3 c\nB 2 x\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-k1,1.2"
+   ],
+   "input": "abc\nabd\naac\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-z"
+   ],
+   "input": "b\u0000a\u0000c\nd\u0000"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-zr"
+   ],
+   "input": "x\ny\u0000a\u0000"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort"
+   ],
+   "input": "b\u0000hidden\na\nc\u0000z\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort"
+   ],
+   "input": "a\r\nb\nA\r\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort"
+   ],
+   "input": ""
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort"
+   ],
+   "input": "no newline"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-r"
+   ],
+   "input": "a\nb\nc"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-c"
+   ],
+   "input": "a\nb\nc\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-c"
+   ],
+   "input": "a\nc\nb\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-c"
+   ],
+   "input": "a\na\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-cu"
+   ],
+   "input": "a\na\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-cu"
+   ],
+   "input": "a\nb\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-cr"
+   ],
+   "input": "c\nb\na\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-cn"
+   ],
+   "input": "2\n10\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-o",
+    "out.txt"
+   ],
+   "input": "pear\nApple\nbanana\napple\n  cherry\nBanana\n\npear\n_under\n10\n9\n-3\nzeta\n Apple\n",
+   "inspectFiles": [
+    "out.txt"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-o",
+    "data.txt",
+    "data.txt"
+   ],
+   "inspectFiles": [
+    "data.txt"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-m",
+    "-S",
+    "10M",
+    "-T",
+    "/tmp"
+   ],
+   "input": "b\na\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-o",
+    "a",
+    "-o",
+    "b"
+   ],
+   "input": "x\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-t",
+    "a",
+    "-t",
+    "b"
+   ],
+   "input": "x\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-k0"
+   ],
+   "input": "b 2 x\na 10 y\nc 2 a\nd 1 z\na 2 b\ne  3 c\nB 2 x\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-kx"
+   ],
+   "input": "b 2 x\na 10 y\nc 2 a\nd 1 z\na 2 b\ne  3 c\nB 2 x\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-k1x"
+   ],
+   "input": "b 2 x\na 10 y\nc 2 a\nd 1 z\na 2 b\ne  3 c\nB 2 x\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-k1u"
+   ],
+   "input": "b 2 x\na 10 y\nc 2 a\nd 1 z\na 2 b\ne  3 c\nB 2 x\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-k1V"
+   ],
+   "input": "b 2 x\na 10 y\nc 2 a\nd 1 z\na 2 b\ne  3 c\nB 2 x\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-k1,"
+   ],
+   "input": "b 2 x\na 10 y\nc 2 a\nd 1 z\na 2 b\ne  3 c\nB 2 x\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-k1,2,3"
+   ],
+   "input": "b 2 x\na 10 y\nc 2 a\nd 1 z\na 2 b\ne  3 c\nB 2 x\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-k1.0"
+   ],
+   "input": "b 2 x\na 10 y\nc 2 a\nd 1 z\na 2 b\ne  3 c\nB 2 x\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-k"
+   ],
+   "input": "b 2 x\na 10 y\nc 2 a\nd 1 z\na 2 b\ne  3 c\nB 2 x\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-k",
+    ""
+   ],
+   "input": "b 2 x\na 10 y\nc 2 a\nd 1 z\na 2 b\ne  3 c\nB 2 x\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-t",
+    ""
+   ],
+   "input": "b 2 x\na 10 y\nc 2 a\nd 1 z\na 2 b\ne  3 c\nB 2 x\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-t",
+    "ab"
+   ],
+   "input": "b 2 x\na 10 y\nc 2 a\nd 1 z\na 2 b\ne  3 c\nB 2 x\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-ng"
+   ],
+   "input": "a\nb\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-ng"
+   ],
+   "input": "a\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-nM"
+   ],
+   "input": "1\n2\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "--help"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-Q"
+   ],
+   "input": "x\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "--nosuch"
+   ],
+   "input": "x\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "missing"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "data.txt",
+    "missing",
+    "other.txt"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "data.txt",
+    "other.txt"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "data.txt",
+    "-",
+    "other.txt"
+   ],
+   "input": "stdin line\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-u",
+    "data.txt",
+    "data.txt"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "/etc/passwd",
+    "/etc/group"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-t:",
+    "-k3,3n",
+    "/etc/passwd"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "/etc"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-r",
+    "/etc/profile"
+   ]
+  },
+  {
+   "path": "/usr/bin/sort",
+   "argv": [
+    "sort"
+   ],
+   "input": "pear\nApple\nbanana\napple\n  cherry\nBanana\n\npear\n_under\n10\n9\n-3\nzeta\n Apple\n"
+  },
+  {
+   "path": "/usr/bin/sort",
+   "argv": [
+    "sort",
+    "-rn"
+   ],
+   "input": "10\n9\n-3\n+4\n0x10\n1e3\n.5\n\nabc\n2.50\n-0\n0\n007\n1,5\n inf\n-inf\nnan\n12abc\n0x1p3\n"
+  },
+  {
+   "path": "/usr/bin/sort",
+   "argv": [
+    "sort",
+    "-y"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-s"
+   ],
+   "input": "b\na\nb\na\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-su"
+   ],
+   "input": "b\nB\na\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-sf"
+   ],
+   "input": "b\nB\na\nA\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-sfu"
+   ],
+   "input": "b\nB\na\nA\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-fu",
+    "-r"
+   ],
+   "input": "b\nB\na\nA\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort"
+   ],
+   "input": "\u00e9\nz\n\u00ff\na\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-M"
+   ],
+   "input": "june 0\n 1\ndec 2\nFebruary 3\njune 4\n nov 5\n 6\nFebruary 7\noctober 8\nfeb 9\nJan 10\njune 11\nMAR 12\nJul 13\nJan 14\ndec 15\n nov 16\nNov 17\naug 18\n nov 19\n nov 20\naug 21\nJul 22\nfeb 23\nSep 24\n 25\nSep 26\naug 27\nSept 28\n nov 29\nFebruary 30\n 31\njune 32\nSep 33\njune 34\n nov 35\nJan 36\nMay 37\nfeb 38\nFebruary 39\nJul 40\nNov 41\nMAR 42\napr 43\napr 44\nfeb 45\nJul 46\nSept 47\n 48\naug 49\napr 50\nSept 51\napr 52\n nov 53\nSep 54\naug 55\n 56\nSept 57\n 58\napr 59\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-M",
+    "-s"
+   ],
+   "input": "june 0\n 1\ndec 2\nFebruary 3\njune 4\n nov 5\n 6\nFebruary 7\noctober 8\nfeb 9\nJan 10\njune 11\nMAR 12\nJul 13\nJan 14\ndec 15\n nov 16\nNov 17\naug 18\n nov 19\n nov 20\naug 21\nJul 22\nfeb 23\nSep 24\n 25\nSep 26\naug 27\nSept 28\n nov 29\nFebruary 30\n 31\njune 32\nSep 33\njune 34\n nov 35\nJan 36\nMay 37\nfeb 38\nFebruary 39\nJul 40\nNov 41\nMAR 42\napr 43\napr 44\nfeb 45\nJul 46\nSept 47\n 48\naug 49\napr 50\nSept 51\napr 52\n nov 53\nSep 54\naug 55\n 56\nSept 57\n 58\napr 59\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-n"
+   ],
+   "input": "1e2\n1e2\nx\n13\n1e2\n-inf\ninf\n-nan\nNaN\n28\n44\n-inf\nnan\n-inf\n-nan\n-nan\nnan\n-inf\nNaN\n-inf\n-inf\nNaN\n21\n-nan\n5.8\n\n-nan\n\n1e2\n1e2\n0.0\n1e2\nx\n16\n-inf\n\nnan\n-48\nx\n9.2\nNaN\ninf\n-nan\n-inf\n1e2\n-inf\n-inf\nNaN\ninf\n30\n8.8\ninf\nx\n-inf\n1e2\n1e2\n-nan\ninf\ninf\n-inf\n8\n\nNaN\nnan\nnan\n-15\ninf\n\n-nan\nx\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-nr"
+   ],
+   "input": "1e2\n1e2\nx\n13\n1e2\n-inf\ninf\n-nan\nNaN\n28\n44\n-inf\nnan\n-inf\n-nan\n-nan\nnan\n-inf\nNaN\n-inf\n-inf\nNaN\n21\n-nan\n5.8\n\n-nan\n\n1e2\n1e2\n0.0\n1e2\nx\n16\n-inf\n\nnan\n-48\nx\n9.2\nNaN\ninf\n-nan\n-inf\n1e2\n-inf\n-inf\nNaN\ninf\n30\n8.8\ninf\nx\n-inf\n1e2\n1e2\n-nan\ninf\ninf\n-inf\n8\n\nNaN\nnan\nnan\n-15\ninf\n\n-nan\nx\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-g"
+   ],
+   "input": "1e2\n1e2\nx\n13\n1e2\n-inf\ninf\n-nan\nNaN\n28\n44\n-inf\nnan\n-inf\n-nan\n-nan\nnan\n-inf\nNaN\n-inf\n-inf\nNaN\n21\n-nan\n5.8\n\n-nan\n\n1e2\n1e2\n0.0\n1e2\nx\n16\n-inf\n\nnan\n-48\nx\n9.2\nNaN\ninf\n-nan\n-inf\n1e2\n-inf\n-inf\nNaN\ninf\n30\n8.8\ninf\nx\n-inf\n1e2\n1e2\n-nan\ninf\ninf\n-inf\n8\n\nNaN\nnan\nnan\n-15\ninf\n\n-nan\nx\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-gu"
+   ],
+   "input": "1e2\n1e2\nx\n13\n1e2\n-inf\ninf\n-nan\nNaN\n28\n44\n-inf\nnan\n-inf\n-nan\n-nan\nnan\n-inf\nNaN\n-inf\n-inf\nNaN\n21\n-nan\n5.8\n\n-nan\n\n1e2\n1e2\n0.0\n1e2\nx\n16\n-inf\n\nnan\n-48\nx\n9.2\nNaN\ninf\n-nan\n-inf\n1e2\n-inf\n-inf\nNaN\ninf\n30\n8.8\ninf\nx\n-inf\n1e2\n1e2\n-nan\ninf\ninf\n-inf\n8\n\nNaN\nnan\nnan\n-15\ninf\n\n-nan\nx\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-ns"
+   ],
+   "input": "1e2\n1e2\nx\n13\n1e2\n-inf\ninf\n-nan\nNaN\n28\n44\n-inf\nnan\n-inf\n-nan\n-nan\nnan\n-inf\nNaN\n-inf\n-inf\nNaN\n21\n-nan\n5.8\n\n-nan\n\n1e2\n1e2\n0.0\n1e2\nx\n16\n-inf\n\nnan\n-48\nx\n9.2\nNaN\ninf\n-nan\n-inf\n1e2\n-inf\n-inf\nNaN\ninf\n30\n8.8\ninf\nx\n-inf\n1e2\n1e2\n-nan\ninf\ninf\n-inf\n8\n\nNaN\nnan\nnan\n-15\ninf\n\n-nan\nx\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-s",
+    "-k1,1"
+   ],
+   "input": "c 2\ne 4\ne 4\na 3\na 2\nc 0\nc 0\nb 3\nd 1\na 3\nd 2\na 1\na 0\ne 2\na 0\nd 2\ne 4\nb 3\ne 2\nc 0\nc 4\nd 1\nd 1\nd 2\na 4\nc 0\nb 3\nc 1\nb 2\nb 4\nd 0\ne 2\nb 4\ne 1\nc 3\nb 3\nc 0\ne 4\na 2\nd 0\na 0\nb 3\nc 0\ne 1\ne 0\na 1\ne 1\ne 2\nc 0\nc 2\nc 3\ne 4\na 1\nd 2\ne 3\nc 0\nb 3\na 0\ne 4\na 3\nc 2\na 0\na 2\na 2\nd 2\nb 1\nb 0\ne 0\na 4\nc 3\na 3\nc 3\nc 2\ne 1\nc 0\nc 4\nb 1\nc 1\nb 0\nb 4\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-s",
+    "-k2,2n",
+    "-k1,1r"
+   ],
+   "input": "c 2\ne 4\ne 4\na 3\na 2\nc 0\nc 0\nb 3\nd 1\na 3\nd 2\na 1\na 0\ne 2\na 0\nd 2\ne 4\nb 3\ne 2\nc 0\nc 4\nd 1\nd 1\nd 2\na 4\nc 0\nb 3\nc 1\nb 2\nb 4\nd 0\ne 2\nb 4\ne 1\nc 3\nb 3\nc 0\ne 4\na 2\nd 0\na 0\nb 3\nc 0\ne 1\ne 0\na 1\ne 1\ne 2\nc 0\nc 2\nc 3\ne 4\na 1\nd 2\ne 3\nc 0\nb 3\na 0\ne 4\na 3\nc 2\na 0\na 2\na 2\nd 2\nb 1\nb 0\ne 0\na 4\nc 3\na 3\nc 3\nc 2\ne 1\nc 0\nc 4\nb 1\nc 1\nb 0\nb 4\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-u",
+    "-k1,1"
+   ],
+   "input": "c 2\ne 4\ne 4\na 3\na 2\nc 0\nc 0\nb 3\nd 1\na 3\nd 2\na 1\na 0\ne 2\na 0\nd 2\ne 4\nb 3\ne 2\nc 0\nc 4\nd 1\nd 1\nd 2\na 4\nc 0\nb 3\nc 1\nb 2\nb 4\nd 0\ne 2\nb 4\ne 1\nc 3\nb 3\nc 0\ne 4\na 2\nd 0\na 0\nb 3\nc 0\ne 1\ne 0\na 1\ne 1\ne 2\nc 0\nc 2\nc 3\ne 4\na 1\nd 2\ne 3\nc 0\nb 3\na 0\ne 4\na 3\nc 2\na 0\na 2\na 2\nd 2\nb 1\nb 0\ne 0\na 4\nc 3\na 3\nc 3\nc 2\ne 1\nc 0\nc 4\nb 1\nc 1\nb 0\nb 4\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-k2,2n"
+   ],
+   "input": "c 2\ne 4\ne 4\na 3\na 2\nc 0\nc 0\nb 3\nd 1\na 3\nd 2\na 1\na 0\ne 2\na 0\nd 2\ne 4\nb 3\ne 2\nc 0\nc 4\nd 1\nd 1\nd 2\na 4\nc 0\nb 3\nc 1\nb 2\nb 4\nd 0\ne 2\nb 4\ne 1\nc 3\nb 3\nc 0\ne 4\na 2\nd 0\na 0\nb 3\nc 0\ne 1\ne 0\na 1\ne 1\ne 2\nc 0\nc 2\nc 3\ne 4\na 1\nd 2\ne 3\nc 0\nb 3\na 0\ne 4\na 3\nc 2\na 0\na 2\na 2\nd 2\nb 1\nb 0\ne 0\na 4\nc 3\na 3\nc 3\nc 2\ne 1\nc 0\nc 4\nb 1\nc 1\nb 0\nb 4\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort"
+   ],
+   "input": "92\nfoo1\na b\t\na b \n10 \nz\u00ff \nab\n\u00e9t\u00e9 \nbar\na-b1\nab\n9\nab1\n_x \n10\na-b2\nBar1\nfoo\t\n_x1\na b\nbar1\nFoo \na b \na-b\t\nab\t\n\u00e9t\u00e92\n\u00e9t\u00e92\nFoo\t\nbar1\nab \n\u00e9t\u00e9 \nab2\n_x2\nbar1\nbar1\nbar1\nFoo\n_x\nbar2\na b\t\nbar1\nFoo1\n10 \nbar2\na-b1\nbar\t\na-b\nBar \n_x1\nfoo2\na b2\nFoo\nFoo \nab\nBar\t\nFoo\t\nBar\nBar \nFoo2\na-b1\nfoo \nab \nBar\t\nbar\t\n10 \n\u00e9t\u00e9\n101\n92\nBar\t\nfoo1\n\u00e9t\u00e92\nfoo1\na b\n\u00e9t\u00e9\t\nz\u00ff\t\na-b2\nbar2\nbar \na-b \nBar\na b1\n9\t\nab1\n\u00e9t\u00e92\nFoo \na-b \nab1\nz\u00ff2\na b\t\nBar2\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-f"
+   ],
+   "input": "92\nfoo1\na b\t\na b \n10 \nz\u00ff \nab\n\u00e9t\u00e9 \nbar\na-b1\nab\n9\nab1\n_x \n10\na-b2\nBar1\nfoo\t\n_x1\na b\nbar1\nFoo \na b \na-b\t\nab\t\n\u00e9t\u00e92\n\u00e9t\u00e92\nFoo\t\nbar1\nab \n\u00e9t\u00e9 \nab2\n_x2\nbar1\nbar1\nbar1\nFoo\n_x\nbar2\na b\t\nbar1\nFoo1\n10 \nbar2\na-b1\nbar\t\na-b\nBar \n_x1\nfoo2\na b2\nFoo\nFoo \nab\nBar\t\nFoo\t\nBar\nBar \nFoo2\na-b1\nfoo \nab \nBar\t\nbar\t\n10 \n\u00e9t\u00e9\n101\n92\nBar\t\nfoo1\n\u00e9t\u00e92\nfoo1\na b\n\u00e9t\u00e9\t\nz\u00ff\t\na-b2\nbar2\nbar \na-b \nBar\na b1\n9\t\nab1\n\u00e9t\u00e92\nFoo \na-b \nab1\nz\u00ff2\na b\t\nBar2\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-fs"
+   ],
+   "input": "92\nfoo1\na b\t\na b \n10 \nz\u00ff \nab\n\u00e9t\u00e9 \nbar\na-b1\nab\n9\nab1\n_x \n10\na-b2\nBar1\nfoo\t\n_x1\na b\nbar1\nFoo \na b \na-b\t\nab\t\n\u00e9t\u00e92\n\u00e9t\u00e92\nFoo\t\nbar1\nab \n\u00e9t\u00e9 \nab2\n_x2\nbar1\nbar1\nbar1\nFoo\n_x\nbar2\na b\t\nbar1\nFoo1\n10 \nbar2\na-b1\nbar\t\na-b\nBar \n_x1\nfoo2\na b2\nFoo\nFoo \nab\nBar\t\nFoo\t\nBar\nBar \nFoo2\na-b1\nfoo \nab \nBar\t\nbar\t\n10 \n\u00e9t\u00e9\n101\n92\nBar\t\nfoo1\n\u00e9t\u00e92\nfoo1\na b\n\u00e9t\u00e9\t\nz\u00ff\t\na-b2\nbar2\nbar \na-b \nBar\na b1\n9\t\nab1\n\u00e9t\u00e92\nFoo \na-b \nab1\nz\u00ff2\na b\t\nBar2\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-d"
+   ],
+   "input": "92\nfoo1\na b\t\na b \n10 \nz\u00ff \nab\n\u00e9t\u00e9 \nbar\na-b1\nab\n9\nab1\n_x \n10\na-b2\nBar1\nfoo\t\n_x1\na b\nbar1\nFoo \na b \na-b\t\nab\t\n\u00e9t\u00e92\n\u00e9t\u00e92\nFoo\t\nbar1\nab \n\u00e9t\u00e9 \nab2\n_x2\nbar1\nbar1\nbar1\nFoo\n_x\nbar2\na b\t\nbar1\nFoo1\n10 \nbar2\na-b1\nbar\t\na-b\nBar \n_x1\nfoo2\na b2\nFoo\nFoo \nab\nBar\t\nFoo\t\nBar\nBar \nFoo2\na-b1\nfoo \nab \nBar\t\nbar\t\n10 \n\u00e9t\u00e9\n101\n92\nBar\t\nfoo1\n\u00e9t\u00e92\nfoo1\na b\n\u00e9t\u00e9\t\nz\u00ff\t\na-b2\nbar2\nbar \na-b \nBar\na b1\n9\t\nab1\n\u00e9t\u00e92\nFoo \na-b \nab1\nz\u00ff2\na b\t\nBar2\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-i",
+    "-r"
+   ],
+   "input": "92\nfoo1\na b\t\na b \n10 \nz\u00ff \nab\n\u00e9t\u00e9 \nbar\na-b1\nab\n9\nab1\n_x \n10\na-b2\nBar1\nfoo\t\n_x1\na b\nbar1\nFoo \na b \na-b\t\nab\t\n\u00e9t\u00e92\n\u00e9t\u00e92\nFoo\t\nbar1\nab \n\u00e9t\u00e9 \nab2\n_x2\nbar1\nbar1\nbar1\nFoo\n_x\nbar2\na b\t\nbar1\nFoo1\n10 \nbar2\na-b1\nbar\t\na-b\nBar \n_x1\nfoo2\na b2\nFoo\nFoo \nab\nBar\t\nFoo\t\nBar\nBar \nFoo2\na-b1\nfoo \nab \nBar\t\nbar\t\n10 \n\u00e9t\u00e9\n101\n92\nBar\t\nfoo1\n\u00e9t\u00e92\nfoo1\na b\n\u00e9t\u00e9\t\nz\u00ff\t\na-b2\nbar2\nbar \na-b \nBar\na b1\n9\t\nab1\n\u00e9t\u00e92\nFoo \na-b \nab1\nz\u00ff2\na b\t\nBar2\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-V"
+   ],
+   "input": "92\nfoo1\na b\t\na b \n10 \nz\u00ff \nab\n\u00e9t\u00e9 \nbar\na-b1\nab\n9\nab1\n_x \n10\na-b2\nBar1\nfoo\t\n_x1\na b\nbar1\nFoo \na b \na-b\t\nab\t\n\u00e9t\u00e92\n\u00e9t\u00e92\nFoo\t\nbar1\nab \n\u00e9t\u00e9 \nab2\n_x2\nbar1\nbar1\nbar1\nFoo\n_x\nbar2\na b\t\nbar1\nFoo1\n10 \nbar2\na-b1\nbar\t\na-b\nBar \n_x1\nfoo2\na b2\nFoo\nFoo \nab\nBar\t\nFoo\t\nBar\nBar \nFoo2\na-b1\nfoo \nab \nBar\t\nbar\t\n10 \n\u00e9t\u00e9\n101\n92\nBar\t\nfoo1\n\u00e9t\u00e92\nfoo1\na b\n\u00e9t\u00e9\t\nz\u00ff\t\na-b2\nbar2\nbar \na-b \nBar\na b1\n9\t\nab1\n\u00e9t\u00e92\nFoo \na-b \nab1\nz\u00ff2\na b\t\nBar2\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-b",
+    "-u"
+   ],
+   "input": "92\nfoo1\na b\t\na b \n10 \nz\u00ff \nab\n\u00e9t\u00e9 \nbar\na-b1\nab\n9\nab1\n_x \n10\na-b2\nBar1\nfoo\t\n_x1\na b\nbar1\nFoo \na b \na-b\t\nab\t\n\u00e9t\u00e92\n\u00e9t\u00e92\nFoo\t\nbar1\nab \n\u00e9t\u00e9 \nab2\n_x2\nbar1\nbar1\nbar1\nFoo\n_x\nbar2\na b\t\nbar1\nFoo1\n10 \nbar2\na-b1\nbar\t\na-b\nBar \n_x1\nfoo2\na b2\nFoo\nFoo \nab\nBar\t\nFoo\t\nBar\nBar \nFoo2\na-b1\nfoo \nab \nBar\t\nbar\t\n10 \n\u00e9t\u00e9\n101\n92\nBar\t\nfoo1\n\u00e9t\u00e92\nfoo1\na b\n\u00e9t\u00e9\t\nz\u00ff\t\na-b2\nbar2\nbar \na-b \nBar\na b1\n9\t\nab1\n\u00e9t\u00e92\nFoo \na-b \nab1\nz\u00ff2\na b\t\nBar2\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-k1.3b"
+   ],
+   "input": "xx b\nyy  a\nz   c\nw\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-k",
+    "2.2,3.1"
+   ],
+   "input": "a bz cq\nb ay cr\nc bx ca\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-t",
+    "\u00e9",
+    "-k2"
+   ],
+   "input": "a\u00e9b\nc\u00e9a\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-t",
+    "\t",
+    "-k2,2",
+    "-k1,1"
+   ],
+   "input": "a\tz\tq\nb\ty\tr\nc\tz\ta\n"
+  },
+  {
+   "argv": [
+    "busybox",
+    "sort",
+    "-hs"
+   ],
+   "input": "1K\n1k\n1000\n1M\n2K\n1.5K\n-1K\nK\n\n"
+  }
+ ]
+}
