@@ -168,6 +168,12 @@ async function dialogShown(name = 'Read the manual') {
 	for (let i = 0; i < 40 && !(await windowRect(name)); i++) await sleep(250);
 	await sleep(1000);
 }
+// The title of the window holding the keyboard focus: the wasm About is a
+// GTK surface, the JS port DOM widgets, so only the owning window compares.
+const focusWindow = () => page.eval(`document.activeElement?.closest?.('.vo-window')?.querySelector('.vo-window-title')?.textContent ?? null`);
+// A dialog's keyboard response can take over a second in the wasm build at
+// devbox load; wait for the dialog to go instead of a fixed pause.
+async function dialogGone(name = 'Read the manual', ms = 6000) { for (let t = 0; t < ms && (await windows()).includes(name); t += 200) await sleep(200); await sleep(300); }
 async function waitExit(ms = 15000) { for (let t = 0; t < ms && await ev('return globalThis.__aboutStatus==null'); t += 200) await sleep(200); }
 
 const cliCases = [
@@ -208,8 +214,8 @@ async function suite(native) {
 	await run('name link', async () => { await launch(['--name=bar']); await hit(native, 'link'); return observe(); });
 	await run('help cancel', async () => {
 		await launch(); await hit(native, 'help'); await dialogShown(); const opened = await windows();
-		await dialogButton(native, 'Read the manual', 'Cancel', wasmHelp);
-		return {opened, rc: await helpRc(), ...(await observe())};
+		await dialogButton(native, 'Read the manual', 'Cancel', wasmHelp); await dialogGone();
+		return {opened, rc: await helpRc(), focus: await focusWindow(), ...(await observe())};
 	});
 	await run('help always read online', async () => {
 		await launch(); await hit(native, 'help'); await dialogShown();
@@ -223,12 +229,12 @@ async function suite(native) {
 	});
 	await run('help mnemonics', async () => {
 		await launch(); await hit(native, 'logo'); await key('h', 1); await dialogShown(); const opened = await windows();
-		await key('a', 1); await sleep(800); const rc1 = await helpRc(); await key('c', 1); await sleep(1000);
-		return {opened, rc1, rc2: await helpRc(), ...(await observe())};
+		await key('a', 1); await sleep(800); const rc1 = await helpRc(); await key('c', 1); await dialogGone();
+		return {opened, rc1, rc2: await helpRc(), focus: await focusWindow(), ...(await observe())};
 	});
 	await run('help escape', async () => {
-		await launch(); await hit(native, 'help'); await dialogShown(); await key('Escape'); await sleep(1000);
-		return {rc: await helpRc(), ...(await observe())};
+		await launch(); await hit(native, 'help'); await dialogShown(); await key('Escape'); await dialogGone();
+		return {rc: await helpRc(), focus: await focusWindow(), ...(await observe())};
 	});
 	await run('help read online mnemonic', async () => {
 		await launch(); await hit(native, 'help'); await dialogShown(); await key('r', 1); await sleep(2000);
@@ -244,7 +250,8 @@ async function suite(native) {
 			else if (close === 'escape') await key('Escape');
 			else if (close === 'alt+c') await key('c', 1);
 			else await wmClose('License');
-			steps.push({button, close, shown, after: await windows()});
+			await dialogGone('License');
+			steps.push({button, close, shown, after: await windows(), focus: await focusWindow()});
 		};
 		await lic('GPL', 'button'); await lic('LGPL', 'escape'); await lic('BSD', 'alt+c'); await lic('GPL', 'wm');
 		return {steps, ...(await observe())};
