@@ -14,6 +14,7 @@ import type { HostFetch } from './v86files';
 type Disk = { url?: string; image?: string; buffer?: ArrayBuffer; size: number; async?: boolean; fixed_chunk_size?: number; use_parts?: boolean };
 type Profile = {
 	name: string;
+	// the menu a guest is in; 'Games' is the group under the separator of the Systems menu
 	category: 'Systems' | 'Online' | 'Games';
 	streamed?: boolean;
 	fda?: Disk;
@@ -446,7 +447,7 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 			// XFWM_FLAG_IS_RESIZABLE, cleared in client.c when min size equals max size), and
 			// keeps minimize; the Emulator sizes itself to the guest screen
 			win.controls.querySelector<HTMLElement>('.vo-window-maximize')?.style.setProperty('display', 'none');
-			// the running profile: the checked radio item of the Systems, Online and Games menus
+			// the running profile: the checked radio item of the Systems and Online menus
 			let current = initial;
 			let savedState: ArrayBuffer | null = null;
 			const stateFile = document.createElement('input');
@@ -479,9 +480,11 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 				{ label: '_View', rows: () => [
 					{ label: '_Keyboard Input', kind: 'check', checked: root.classList.contains('vibe-emulator-keyboard-open'), activate: () => root.classList.toggle('vibe-emulator-keyboard-open') },
 				] },
-				{ label: 'S_ystems', rows: () => profileRows('Systems') },
+				// two menus (vida, 2026-11-30): Systems holds every guest that boots from an image
+				// vibeOS carries, the boot sector and floppy games under a separator, and Online the
+				// ones streamed from i.copy.sh through the relay
+				{ label: 'S_ystems', rows: () => [...profileRows('Systems'), 'separator', ...profileRows('Games')] },
 				{ label: '_Online', rows: () => profileRows('Online') },
-				{ label: '_Games', rows: () => profileRows('Games') },
 			], { label: 'Emulator', onClose: () => enableKeys() });
 			menubar.element.classList.add('vibe-emulator-menubar');
 			const viewport = document.createElement('div');

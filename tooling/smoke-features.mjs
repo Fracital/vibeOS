@@ -358,7 +358,7 @@ try {
 	assert.equal(vm.overflow, 'hidden', 'VM viewport is still scrollable');
 	assert.ok(vm.width[0] <= vm.width[1] + 1 && vm.height[0] <= vm.height[1] + 1, 'VM canvas spills outside available window');
 		const emulatorMenus = await tab.eval('[...document.querySelectorAll(".vibe-emulator-menubar .vo-gtk-menubar-item")].map(item => item.textContent)');
-		assert.deepEqual(emulatorMenus, ['Machine', 'State', 'View', 'Systems', 'Online', 'Games'], 'The emulator menubar is missing');
+		assert.deepEqual(emulatorMenus, ['Machine', 'State', 'View', 'Systems', 'Online'], 'The emulator menubar is missing');
 		// a press on the menubar item, a move onto the menu item and a release, as GtkMenuShell takes them
 		const pickEmulatorMenu = (menu, item) => tab.eval(`(() => {
 			const head = [...document.querySelectorAll('.vibe-emulator-menubar .vo-gtk-menubar-item')].find(node => node.textContent === ${JSON.stringify(menu)});
@@ -370,7 +370,7 @@ try {
 			node.dispatchEvent(new PointerEvent('pointerup', {bubbles:true, clientX:rect.left + 20, clientY:rect.top + 5}));
 			return !document.querySelector('.vo-gtk-menubar-menu, .vo-gtk-menubar-grab');
 		})()`);
-		assert.ok(await pickEmulatorMenu('Games', 'Floppy Bird'), 'The Games menu stayed open after Floppy Bird');
+		assert.ok(await pickEmulatorMenu('Systems', 'Floppy Bird'), 'The Systems menu stayed open after Floppy Bird');
 		await sleep(2500);
 		const vmGame = await tab.eval(`(() => {
 			const canvas = document.querySelector('.vibe-emulator-screen canvas');
@@ -382,7 +382,7 @@ try {
 				buttons:[...outer.querySelectorAll('.vo-window-minimize, .vo-window-maximize, .vo-window-close')]
 					.filter(button => getComputedStyle(button).display !== 'none').map(button => button.className.match(/vo-window-(minimize|maximize|close)/)[1])};
 		})()`);
-		assert.ok(vmGame.status?.includes('Floppy Bird'), 'Emulator did not load Floppy Bird from the Games menu');
+		assert.ok(vmGame.status?.includes('Floppy Bird'), 'Emulator did not load Floppy Bird from the Systems menu');
 		assert.deepEqual(vmGame.canvas, [320, 200], 'Floppy Bird framebuffer dimensions differ');
 		assert.deepEqual(vmGame.rendered, [640, 400], 'Floppy Bird should render at 2x pixel scale');
 		assert.equal(vmGame.status, 'Running Floppy Bird', 'The statusbar does not say the VM is running');
