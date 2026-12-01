@@ -476,6 +476,11 @@ const startBridge = async (proc: NativeProc, init: NativeInit): Promise<void> =>
 		try {
 			const child=await spawnWithPid(kernel,proc.pid,()=>manager.spawn(command,args,{cwd,env,_parentPid:proc.ppid} as never) as unknown as Promise<DuskHandle>,proc.nice ?? init.nice ?? 0);
 			bridge.duskPid=child.pid;
+			// a shell on the terminal's own PTY is interactive, as on the
+			// non-foreground PTY path below: SIGINT from Ctrl+C ends the
+			// foreground job, not the shell (the JS xfce4-terminal starts its
+			// shell here through the session pty.spawn, and dsh died with 130)
+			if (['dsh', 'sh', 'jsh'].includes(name)) kernel.jobs.markInteractive(child.pid);
 			if(bridge.nativeEnded)child.kill();
 			if(child.pid!==proc.pid)throw Error('foreground Dusk PID mismatch');
 			const code=kernel.jobs.exitCode(child.pid,await child.exit);
