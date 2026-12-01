@@ -14,6 +14,7 @@ import {shellArgv} from '../session/guest-spawn';
 import {parseDesktopFile,stringValue,rawValue,localeValue,booleanValue} from '../../dom/desktopEntry';
 import {ThunarFileCache,GioError,localLocation,type ExecutePolicy,type ThunarFile} from './thunar-file';
 import {ThunarFileMetadata} from './thunar-file-metadata';
+import {ThunarContentTypes} from './thunar-content-types';
 import {ThunarPreferences,readLegacyConfiguration} from './thunar-preferences';
 import {associationSource,getDefaultHandler,type AppInfo} from './thunar-file-applications';
 import {createThunarWindowWorker,type NewWindowState} from './thunar-window';
@@ -88,45 +89,6 @@ function shellParseArgv(command:string):string[]{
 	}
 }
 
-// the xdgmime subclass rules g_content_type_is_a follows
-class ContentTypes {
-	private parents:Map<string,string[]>|undefined;
-	private readonly metadata:ThunarFileMetadata;
-	private readonly services:PlatformServices;
-	constructor(services:PlatformServices,metadata:ThunarFileMetadata){this.services=services;this.metadata=metadata;}
-	async load():Promise<void>{
-		if(this.parents)return;
-		const parents=new Map<string,string[]>(),env=this.services.env;
-		const home=env.HOME??'/home/user';
-		const roots=[env.XDG_DATA_HOME??home+'/.local/share',...(env.XDG_DATA_DIRS??'/usr/local/share:/usr/share').split(':')].filter(root=>root.startsWith('/'));
-		for(const root of roots){
-			let text='';
-			try{text=new TextDecoder().decode(await this.services.fs.readFile(root.replace(/\/$/,'')+'/mime/subclasses'));}catch{continue;}
-			for(const line of text.split('\n')){
-				const [child,parent]=line.trim().split(/\s+/);
-				if(child&&parent)parents.set(child,[...(parents.get(child)??[]),parent]);
-			}
-		}
-		this.parents=parents;
-	}
-	equals(a:string,b:string):boolean{return this.metadata.contentTypeEquals(a,b);}
-	isA(type:string,supertype:string):boolean{
-		const seen=new Set<string>(),queue=[type];
-		while(queue.length){
-			const current=queue.shift()!;
-			if(this.equals(current,supertype))return true;
-			if(seen.has(current))continue;
-			seen.add(current);
-			if(supertype==='text/plain'&&current.startsWith('text/'))return true;
-			if(supertype==='application/octet-stream'&&!current.startsWith('inode/'))return true;
-			queue.push(...(this.parents?.get(current)??[]));
-		}
-		return false;
-	}
-	// g_content_type_can_be_executable on unix
-	canBeExecutable(type:string):boolean{return this.isA(type,'application/x-executable')||this.isA(type,'text/plain');}
-}
-
 const shellScriptPolicy:Record<string,ExecutePolicy['shellScripts']>={
 	THUNAR_EXECUTE_SHELL_SCRIPT_NEVER:'never',THUNAR_EXECUTE_SHELL_SCRIPT_ASK:'ask',THUNAR_EXECUTE_SHELL_SCRIPT_ALWAYS:'always',
 };
@@ -137,7 +99,7 @@ export async function runThunar(io:NativeCliInvocation,services:PlatformServices
 	const environment=await processEnvironment(io,process);
 	const files=new ThunarFileCache(services.fs);
 	const metadata=new ThunarFileMetadata(services.fs,services.icons,services.env);
-	const types=new ContentTypes(services,metadata);
+	const types=new ThunarContentTypes(services,metadata);
 	const bound=new Map<GtkWindowRecord,HostWindow>();
 	// gtk_dialog_run replies, by request id
 	const dialogs=new Map<number,(response:number)=>void>();
