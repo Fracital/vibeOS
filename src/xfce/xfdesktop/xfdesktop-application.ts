@@ -507,7 +507,7 @@ export class XfdesktopApplication extends GObject implements XfdesktopFileIconMa
 	}
 
 	// xfdesktop-application.c xfdesktop_application_action_activated
-	private actionActivated(name: string, parameter: unknown): void {
+	private actionActivated(name: string, parameter: unknown): void | Promise<void> {
 		if (name === ACTION_RELOAD) {
 			this.desktopActionReload();
 		} else if (name === ACTION_NEXT) {
@@ -522,7 +522,7 @@ export class XfdesktopApplication extends GObject implements XfdesktopFileIconMa
 			}
 		} else if (name === ACTION_ARRANGE) {
 			if (this.iconViewManager !== null) {
-				void this.iconViewManager.sortIcons('ascending', XfdesktopIconViewManagerSortFlags.AllDesktops).catch(this.reportError);
+				return this.iconViewManager.sortIcons('ascending', XfdesktopIconViewManagerSortFlags.AllDesktops).catch(this.reportError);
 			}
 		} else if (name === ACTION_QUIT) {
 			if (this.sessionClient !== null) {
@@ -540,7 +540,7 @@ export class XfdesktopApplication extends GObject implements XfdesktopFileIconMa
 	}
 
 	/** g_action_group_activate_action */
-	activateAction(name: string, parameter?: boolean): void {
+	activateAction(name: string, parameter?: boolean): void | Promise<void> {
 		const action = this.actions.get(name);
 		if (!action) {
 			console.warn("g_action_group_activate_action: action '" + name + "' is not in the action group");
@@ -550,7 +550,7 @@ export class XfdesktopApplication extends GObject implements XfdesktopFileIconMa
 			console.error("g_simple_action_activate: assertion parameter type for '" + name + "' failed");
 			return;
 		}
-		this.actionActivated(name, parameter);
+		return this.actionActivated(name, parameter);
 	}
 
 	/** GActionGroup list_actions, for the org.gtk.Actions export. */
@@ -937,7 +937,7 @@ export class XfdesktopApplication extends GObject implements XfdesktopFileIconMa
 	}
 
 	// xfdesktop-application.c handle_option
-	private handleOption(options: ReadonlyMap<string, boolean>): boolean {
+	private async handleOption(options: ReadonlyMap<string, boolean>): Promise<boolean> {
 		const optionsToActions: [string, string, boolean, boolean][] = [
 			[OPTION_QUIT, ACTION_QUIT, false, false],
 			[OPTION_RELOAD, ACTION_RELOAD, false, false],
@@ -951,7 +951,7 @@ export class XfdesktopApplication extends GObject implements XfdesktopFileIconMa
 
 		for (const [optionName, actionName, hasArg, argValue] of optionsToActions) {
 			if (checkBoolOption(options, optionName, false)) {
-				this.activateAction(actionName, hasArg ? argValue : undefined);
+				await this.activateAction(actionName, hasArg ? argValue : undefined);
 				return true;
 			}
 		}
@@ -960,10 +960,10 @@ export class XfdesktopApplication extends GObject implements XfdesktopFileIconMa
 	}
 
 	// xfdesktop-application.c xfdesktop_application_command_line
-	commandLine(argv: readonly string[], isRemote: boolean): number {
+	async commandLine(argv: readonly string[], isRemote: boolean): Promise<number> {
 		const options = parseLocalOptions(argv);
 
-		if (!this.handleOption(options) && isRemote) {
+		if (!await this.handleOption(options) && isRemote) {
 			this.printerr(PACKAGE + ' is already running');
 			this.printerr('\n');
 			return 1;
@@ -991,7 +991,7 @@ export class XfdesktopApplication extends GObject implements XfdesktopFileIconMa
 		if (status >= 0) return status;
 		this.startup();
 		this.startedUp = true;
-		this.commandLine(argv, false);
+		void this.commandLine(argv, false).catch(this.reportError);
 		return -1;
 	}
 

@@ -352,10 +352,8 @@ export class XfdesktopView implements ViewProgram {
 		if (request.kind === 'monitor-chooser') return this.runMonitorChooser(request);
 		this.dialogs.add(request.serial);
 		const spec = ARRANGE_ICONS_DIALOG;
-		// vgtk buttons show no mnemonic underline; the access key is dropped.
-		const mnemonic = (label: string) => label.replace(/_(.)/g, '$1');
 		const dialog = new GtkDialog({ title: spec.title, resizable: spec.resizable, 'icon-name': spec.windowIconName });
-		const buttons = new Map(spec.buttons.map(button => [button.response, dialog.addButton(mnemonic(button.label), button.response)]));
+		const buttons = new Map(spec.buttons.map(button => [button.response, dialog.addButton(button.label, button.response)]));
 
 		const hbox = new GtkBox({ orientation: 'horizontal', spacing: spec.spacing, visible: true });
 		dialog.getContentArea().add(hbox);
@@ -369,7 +367,7 @@ export class XfdesktopView implements ViewProgram {
 
 		vbox.packStart(new GtkLabel({ label: spec.text, visible: true }), false, false, 0);
 
-		const checkbox = new GtkCheckButton({ label: mnemonic(spec.checkboxMnemonic), visible: true });
+		const checkbox = new GtkCheckButton({ label: spec.checkboxMnemonic, 'use-underline': true, visible: true });
 		vbox.packStart(checkbox, false, false, 0);
 
 		dialog.setDefaultResponse(spec.defaultResponse);
@@ -377,6 +375,7 @@ export class XfdesktopView implements ViewProgram {
 		dialog.connect('response', (_dialog, response: number) => {
 			if (!this.dialogs.has(request.serial)) return;
 			this.dialogs.delete(request.serial);
+			this.openDialogs.delete(request.serial);
 			this.send('desktop-dialog-response', { serial: request.serial, response, doNotAskAgain: checkbox.getActive() });
 			if (this.dialog === dialog) {
 				this.dialog = undefined;
@@ -385,6 +384,7 @@ export class XfdesktopView implements ViewProgram {
 			}
 			dialog.destroy();
 		});
+		this.openDialogs.set(request.serial, dialog);
 		this.mountDialog(dialog);
 		// remove focus outline on checkbox widget visible when sorting via
 		// command line and putting the cursor over the checkbox

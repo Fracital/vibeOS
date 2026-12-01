@@ -218,21 +218,25 @@ test('--arrange asks with the Arrange Icons dialog, sorts on ACCEPT and remember
 		for (const label of ['a.txt', 'b.txt', 'c.txt']) assert.ok(before[label], label);
 		const sorts = link.sortCount();
 
-		assert.equal(await program.launch(['xfdesktop', '--arrange']), 0);
+		let commandCompleted = false;
+		const command = program.launch(['xfdesktop', '--arrange']).then(code => { commandCompleted = true; return code; });
 		const request = await waitFor(() => last(session.messages, 'desktop-dialog'), 'dialog');
 		assert.equal(request.kind, 'arrange-icons');
 		assert.equal(request.icon, 'icon:dialog-question');
+		assert.equal(commandCompleted, false, 'CLI waits for the dialog response');
 		assert.deepEqual(link.slots(), before);
 
 		await program.receive({ type: 'desktop-dialog-response', payload: { serial: request.serial, response: -6 } });
+		assert.equal(await command, 0);
 		await flush();
 		await link.pump();
 		assert.deepEqual(link.slots(), before);
 		assert.equal(link.sortCount(), sorts);
 
-		await program.launch(['xfdesktop', '--arrange']);
+		const secondCommand = program.launch(['xfdesktop', '--arrange']);
 		const second = await waitFor(() => { const value = last(session.messages, 'desktop-dialog'); return value.serial !== request.serial && value; }, 'second dialog');
 		await program.receive({ type: 'desktop-dialog-response', payload: { serial: second.serial, response: -3, doNotAskAgain: true } });
+		assert.equal(await secondCommand, 0);
 		await waitFor(() => link.sortCount() === sorts + 1, 'sort');
 		await link.pump();
 		const order = Object.entries(link.slots()).sort(([, a], [, b]) => a[1] - b[1] || a[0] - b[0]).map(([label]) => label);
