@@ -69,7 +69,9 @@ function viewHost(){
 			send(){},async close(){},
 			async openWindow(options,receive,onClose){
 				const window={id:'cli:'+next++,options,sent:[],titles:[],closed:false,receive,
-					send(type,payload){window.sent.push([type,payload]);},
+					send(type,payload){window.sent.push([type,payload]);
+						// the view closes an application dialog (thunar_dialogs_show_error) at once
+						if(type==='app-message-dialog')queueMicrotask(()=>void receive({type:'app-message-dialog-response',payload:{id:payload.id,response:-7}}));},
 					async setTitle(title){window.titles.push(title);},
 					async close(){window.closed=true;},
 					userClose(){return onClose();},
@@ -174,7 +176,10 @@ test('a second Thunar opens its window in the primary and exits 0', async()=>{
 		const missing=thunar(s,['thunar','/tmp/file','nothing'],{view:viewHost(),cwd:'/tmp'});
 		assert.deepEqual(await missing.done,{code:0});
 		assert.equal(missing.out.stderr,'Thunar: Failed to open "nothing": Error when getting information for file \u201c/tmp/nothing\u201d: No such file or directory\n');
-		assert.equal(primary.out.stderr,'Thunar: Failed to open "nothing": Error when getting information for file \u201c/tmp/nothing\u201d: No such file or directory\n');
+		// thunar_dialogs_show_error on the topmost window, not the primary's stderr
+		assert.equal(primary.out.stderr,'');
+		const shown=view.windows.flatMap(w=>w.sent).filter(([type])=>type==='app-message-dialog').map(([,payload])=>payload.spec);
+		assert.deepEqual(shown,[{title:'Error',messageType:'error',text:'Failed to open "nothing".',secondaryText:'Error when getting information for file \u201c/tmp/nothing\u201d: No such file or directory.',buttons:[['_Close',-7]],defaultResponse:-7}]);
 		assert.equal(view.windows.length,3);
 
 		// File > New Window uses the primary application, not a new process.

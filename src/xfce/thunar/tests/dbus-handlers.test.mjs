@@ -67,7 +67,9 @@ function viewHost(){
 			send(){},async close(){},
 			async openWindow(options,receive,onClose){
 				const window={id:'cli:'+next++,options,sent:[],titles:[],closed:false,receive,
-					send(type,payload){window.sent.push([type,payload]);},
+					send(type,payload){window.sent.push([type,payload]);
+						// the view closes an application dialog (thunar_dialogs_show_error) at once
+						if(type==='app-message-dialog')queueMicrotask(()=>void receive({type:'app-message-dialog-response',payload:{id:payload.id,response:-7}}));},
 					async setTitle(title){window.titles.push(title);},
 					async close(){window.closed=true;},
 					userClose(){return onClose();},
