@@ -584,6 +584,28 @@ export class TerminalWindow implements TerminalScreenWindow {
 		return Boolean(this.gtkWindow.element.closest('.vo-maximized'));
 	}
 	isRealized():boolean{return this.gtkWindow.element.isConnected;}
+	// A GtkWindow keeps its focus widget while another window is active:
+	// when the WM makes this frame active again (a transient dialog closed,
+	// another window was used) the VTE of the active tab has the keyboard,
+	// as in the wasm xfce4-terminal. The browser leaves DOM focus on the
+	// body in that case, so keys after Save Contents or Preferences reached
+	// nothing.
+	private frameObserver?:MutationObserver;
+	private watchFrameActive():void{
+		const frame=this.gtkWindow.element.closest('.vo-window');
+		if(!frame||this.frameObserver)return;
+		let wasActive=frame.classList.contains('vo-active');
+		this.frameObserver=new MutationObserver(()=>{
+			const active=frame.classList.contains('vo-active');
+			if(active&&!wasActive)queueMicrotask(()=>{
+				const focus=document.activeElement;
+				if(!this.destroyed&&(!focus||focus===document.body))this.active?.focus();
+			});
+			wasActive=active;
+		});
+		this.frameObserver.observe(frame,{attributes:true,attributeFilter:['class']});
+		this.listeners.signal.addEventListener('abort',()=>{this.frameObserver?.disconnect();this.frameObserver=undefined;});
+	}
 	// gtk_widget_get_mapped: TRUE from the gtk_widget_show that ends
 	// terminal_app_open_window. The WM shows the client element as soon as
 	// the view mounts, so its client rects say nothing about GTK's map, and
@@ -1364,6 +1386,7 @@ export class TerminalWindow implements TerminalScreenWindow {
 	// window-show: the end of terminal_app_open_window
 	windowShow(p:WorkerToView['window-show']):void{
 		this.gtkWindow.element.hidden=false;
+		this.watchFrameActive();
 		this.setGridSize(p.columns,p.rows);
 		this.active?.forceResizeWindow(this,p.columns,p.rows);
 		if(p.x!==null||p.y!==null){

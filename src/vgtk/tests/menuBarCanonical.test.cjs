@@ -162,3 +162,13 @@ test('gtk_menu_shell_select_first skips insensitive items and GtkMenu prepend/in
  assert.deepEqual([...menu.element.children],[c.element,b.element,a.element]);
  menu.dispose();
 });
+test('gtk_menu_shell_activate_item takes the menu and the menu bar down before the item activates',()=>{
+ const {bar,menus}=build();
+ assert.equal(bar.windowActivateMenubar({key:'F10'}),true);
+ const item=menus.File.menu.getChildren()[0];
+ let state;
+ item.connect('activate',()=>{state={menu:menus.File.menu.getProperty('visible'),selected:bar.getSelectedItem()};});
+ item.activate();
+ assert.deepEqual(state,{menu:false,selected:undefined});
+ close(bar);
+});

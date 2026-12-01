@@ -42,6 +42,8 @@ export class GtkMenu extends GtkContainer {
 	private focusedBefore?: HTMLElement;
 	private submenu?: GtkMenu;
 	private owner?: GtkMenuItem;
+	// gtk_menu_attach_to_widget: the item whose submenu this is
+	attachItem?: GtkMenuItem;
 	private selected?:GtkMenuItem;
 	// the position gtk_menu_position recomputes for gtk_menu_reposition
 	private placement?:{point:()=>[number,number];menuAnchor:MenuAnchor};
@@ -304,6 +306,17 @@ export class GtkMenu extends GtkContainer {
 		this.popdown();
 		if (parent instanceof GtkMenu) parent.popdownChain();
 	}
+	// gtk_menu_shell_activate_item with deactivate: every shell from this
+	// menu up to the menu bar is taken down before the item activates, so
+	// focus is back on the window when the action runs (an action that
+	// opens a window, Edit > Preferences, then keeps the focus)
+	deactivateChain(): void {
+		let top: GtkMenu = this;
+		for (let parent = top.parentMenu(); parent; parent = top.parentMenu()) top = parent;
+		const bar = (top.owner ?? top.attachItem)?.parent as unknown as {deactivate?:()=>void} | undefined;
+		this.popdownChain();
+		if (bar && !(bar instanceof GtkMenu) && typeof bar.deactivate === 'function') bar.deactivate();
+	}
 	override dispose(): void { this.popupListeners?.abort(); this.submenu?.popdown();this.surface?.remove(); super.dispose(); }
 }
 
@@ -403,7 +416,7 @@ export class GtkMenuItem extends GtkBin {
 		if(name==='accelerator')this.updateAccelerator();
 	}
 	setSubmenu(menu: GtkMenu): void {
-		this.submenu = menu; this.element.setAttribute('aria-haspopup', 'menu');
+		this.submenu = menu; menu.attachItem = this; this.element.setAttribute('aria-haspopup', 'menu');
 		if(!this.arrow){
 			this.arrow=document.createElement('span');
 			this.arrow.className='g-arrow right vgtk-menu-arrow';
@@ -449,8 +462,8 @@ export class GtkMenuItem extends GtkBin {
 	activate(): void {
 		if (!this.getProperty('sensitive')) return;
 		if (this.submenu) { this.openSubmenu(); return; }
+		if (this.parent instanceof GtkMenu) this.parent.deactivateChain();
 		this.emit('activate');
-		if (this.parent instanceof GtkMenu) this.parent.popdownChain();
 	}
 	override destroy(): void { this.arrowResize?.disconnect();this.submenu?.destroy(); super.destroy(); }
 }
@@ -553,8 +566,8 @@ export class GtkRadioMenuItem extends GtkCheckMenuItem {
 	override activate(): void {
 		if (!this.getProperty('sensitive')) return;
 		this.setActive(true);
+		if (this.parent instanceof GtkMenu) this.parent.deactivateChain();
 		this.emit('activate');
-		if (this.parent instanceof GtkMenu) this.parent.popdownChain();
 	}
 	override dispose(): void { this.group.delete(this); super.dispose(); }
 }

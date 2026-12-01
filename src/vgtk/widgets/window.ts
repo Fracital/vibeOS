@@ -153,12 +153,18 @@ export class GtkWindow extends GtkBin {
 		const content={minimum:{width:w.minimum,height:h.minimum},natural:{width:w.natural,height:h.natural}};
 		return provisionalWindowGeometry(content,this.provisionalDecoration(),this.getBorderWidth(),{width:this.getProperty('default-width'),height:this.getProperty('default-height')},workarea);
 	}
-	private update(): void {
+	private update(changed?: string): void {
 		this.element.setAttribute('aria-label', this.getProperty<string>('title'));
 		this.element.setAttribute('aria-modal', String(this.getProperty('modal')));
 		const width = this.getProperty<number>('default-width'), height = this.getProperty<number>('default-height');
-		this.element.style.width = width >= 0 ? width + 'px' : '';
-		this.element.style.height = height >= 0 ? height + 'px' : '';
+		// Only a default size change sets the size styles: the host replaces
+		// them with its allocation after the map, and a later title change
+		// put the old default size back (a terminal title escape grew the
+		// xfce4-terminal client past its frame and its grid by a column).
+		if (changed === undefined || changed === 'default-width' || changed === 'default-height') {
+			this.element.style.width = width >= 0 ? width + 'px' : '';
+			this.element.style.height = height >= 0 ? height + 'px' : '';
+		}
 		// Preserve GTK's explicit default client request even after the
 		// desktop host replaces the allocation styles with percentages.
 		for(const [key,value] of [['vgtkDefaultWidth',width],['vgtkDefaultHeight',height]] as const){
@@ -179,7 +185,7 @@ export class GtkWindow extends GtkBin {
 			this.mnemonicsTimeout.cancel();
 			for(const label of this.ownLabels())label.applyMnemonicsVisible(Boolean(value));
 		}
-		if (['title','modal','decorated','default-width','default-height','window-position','border-width'].includes(name)) this.update();
+		if (['title','modal','decorated','default-width','default-height','window-position','border-width'].includes(name)) this.update(name);
 	}
 	present(): void { this.showAll(); this.grabFocus(); this.emit('present'); }
 	close(): void { if (this.emit('delete-event') !== true) { this.hide(); this.emit('closed'); } }
