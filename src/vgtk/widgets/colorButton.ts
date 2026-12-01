@@ -2,6 +2,8 @@
 // Dialog presentation is delegated to the owning view, like GtkFontButton.
 import { GtkButton } from './button';
 import { GtkWidget, type WidgetProperties } from './widget';
+import { GtkWindow } from './window';
+import { GtkColorChooserDialog } from './colorChooser';
 
 export interface GdkRGBA { red:number; green:number; blue:number; alpha:number }
 function copyColor(color:GdkRGBA):GdkRGBA {
@@ -11,6 +13,7 @@ function copyColor(color:GdkRGBA):GdkRGBA {
 }
 export class GtkColorButton extends GtkButton {
 	private readonly swatch:GtkWidget;
+	private csDialog?:GtkColorChooserDialog;
 	constructor(properties:WidgetProperties={}) {
 		super({title:'Pick a Color','use-alpha':false,'show-editor':false,...properties,
 			rgba:copyColor((properties.rgba as GdkRGBA|undefined)??{red:0,green:0,blue:0,alpha:1})});
@@ -34,6 +37,8 @@ export class GtkColorButton extends GtkButton {
 	protected override propertyChanged(name:string,value:unknown):void {
 		super.propertyChanged(name,value);
 		if(name==='rgba'||name==='use-alpha') this.paint();
+		// gtk_color_button_set_title retitles an open dialog
+		if(name==='title') this.csDialog?.setProperty('title',value);
 	}
 	getRgba():GdkRGBA { return copyColor(this.getProperty('rgba')); }
 	setRgba(color:GdkRGBA):void { this.setProperty('rgba',color); }
@@ -44,4 +49,41 @@ export class GtkColorButton extends GtkButton {
 		try { this.setRgba(color); this.emit('color-set'); }
 		finally { this.thawNotify(); }
 	}
+	// gtk_color_button_clicked: ensure_dialog, then show-editor, use-alpha and
+	// rgba, then gtk_window_present. Opt-in: a "choose-color" handler calls
+	// it with the view's transient host, which mounts a new dialog.
+	openDialog(present:(dialog:GtkColorChooserDialog)=>void):GtkColorChooserDialog {
+		const existing=this.csDialog;
+		const dialog=this.ensureDialog();
+		dialog.setShowEditor(this.getProperty<boolean>('show-editor'));
+		dialog.setUseAlpha(this.getUseAlpha());
+		dialog.setRgba(this.getRgba());
+		if(existing)dialog.present();
+		else present(dialog);
+		return dialog;
+	}
+	// ensure_dialog. The view mounts the dialog as a WM child frame, so the
+	// hide of dialog_response would leave an empty frame: the dialog is
+	// destroyed instead (dialog_destroy clears cs_dialog) and the next click
+	// builds one. Custom and selected colors live in the chooser's settings
+	// store and show-editor is reset on unmap, so nothing else is lost.
+	private ensureDialog():GtkColorChooserDialog {
+		if(this.csDialog)return this.csDialog;
+		const dialog=new GtkColorChooserDialog({title:this.getProperty<string>('title'),visible:true});
+		let parent=this.parent;
+		while(parent?.parent)parent=parent.parent;
+		if(parent instanceof GtkWindow)dialog.setProperty('modal',Boolean(parent.getProperty('modal')));
+		dialog.connect('response',(_sender,response:number)=>{
+			// dialog_response; dialog_delete_event answers GTK_RESPONSE_CANCEL
+			if(response===-5){
+				const rgba=dialog.getRgba();
+				dialog.destroy();
+				this.chooseRgba(rgba);
+			}else if(response===-6||response===-4)dialog.destroy();
+		});
+		dialog.connect('destroy',()=>{if(this.csDialog===dialog)this.csDialog=undefined;});
+		this.csDialog=dialog;
+		return dialog;
+	}
+	override dispose():void { this.csDialog?.destroy(); super.dispose(); }
 }

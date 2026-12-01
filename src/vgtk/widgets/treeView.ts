@@ -9,7 +9,7 @@ import type {RequestedSize} from '../sizeRequest';
 import { GtkCellRendererToggle } from './cellRendererToggle';
 import { pangoMarkup } from './label';
 import {scrollViewport,viewportRect,scrollDelta,validAlign} from './viewScroll';
-import { GtkListStore, GtkTreeStore, type TreeIter, type TreePath } from './treeStore';
+import { GtkListStore, GtkTreeStore, type TreeIter, type TreePath, type TreeRowDragData } from './treeStore';
 import { GtkEntry } from './entry';
 import { GtkBox } from './box';
 import { GtkFrame, GtkTooltip } from './misc';
@@ -38,12 +38,48 @@ export function treeSearchEqual(model:GtkTreeStore,column:number,key:string,iter
 	return !searchFold(String(value)).startsWith(searchFold(key));
 }
 
+// GtkTreeViewDropPosition, by its GEnum nick.
+export type TreeViewDropPosition='before'|'after'|'into-or-before'|'into-or-after';
+// gtktreeview.c AUTO_EXPAND_TIMEOUT, SCROLL_EDGE_SIZE and the 150 ms
+// add_scroll_timeout interval.
+export const TREE_AUTO_EXPAND_TIMEOUT=500;
+const TREE_SCROLL_EDGE_SIZE=15;
+const TREE_SCROLL_TIMEOUT=150;
+// The GTK_TREE_MODEL_ROW target; GTK_TARGET_SAME_WIDGET keeps it local.
+const TREE_MODEL_ROW='application/x-vgtk-gtk-tree-model-row';
+// g_value_transform to G_TYPE_STRING for the values a vgtk store holds.
+// No transform exists for objects; a NULL string is no tooltip.
+function treeValueString(value:unknown,type?:string):string|undefined{
+	if(value==null)return;
+	if(typeof value==='string')return value;
+	if(typeof value==='boolean')return value?'TRUE':'FALSE';
+	if(typeof value==='bigint')return String(value);
+	if(typeof value!=='number')return;
+	if(type==='double'||type==='float')return value.toFixed(6);
+	return type&&/^u?(?:int|long|int64|char)$/.test(type)?String(Math.trunc(value)):String(value);
+}
+// gtk_cell_renderer_get_state: a renderer whose "sensitive" is FALSE
+// draws with GTK_STATE_FLAG_INSENSITIVE. aria-disabled is the state the
+// theme engine maps :disabled to, so -gtk-icon-effect reaches the pixbuf
+// through --vgtk-icon-opacity. Cell text is not drawn on the treeview CSS
+// node here, so it takes the theme's insensitive_fg_color directly (a
+// selected insensitive row keeps that color instead of the theme's
+// :disabled:selected mix).
+function markCellInsensitive(node:HTMLElement,text:boolean):void{
+	node.setAttribute('aria-disabled','true');
+	node.dataset.vgtkCellInsensitive='';
+	if(text)node.style.color='var(--vgtk-color-insensitive_fg_color, currentColor)';
+	else node.style.opacity='var(--vgtk-icon-opacity, 1)';
+}
+
 // GtkCellLayout pack_start/pack_end: fixed=TRUE, align=FALSE.
 export interface TreeCellRenderer {
 	kind:'text'|'pixbuf'|'spinner';
 	textColumn?:number; text?:string; markupColumn?:number;
 	iconColumn?:number; iconUrl?:string; size?:number;
 	visibleColumn?:number; activeColumn?:number; visible?:boolean;
+	// GtkCellRenderer "sensitive", fixed or as an attribute from a column.
+	sensitive?:boolean; sensitiveColumn?:number;
 	xpad?:number; ypad?:number; xalign?:number; yalign?:number;
 	weight?:number; weightColumn?:number; styleColumn?:number; ellipsize?:'none'|'start'|'middle'|'end'; widthChars?:number; singleParagraphMode?:boolean;
 	activatable?:boolean;
@@ -112,6 +148,21 @@ export class GtkTreeView extends GtkWidget {
 	private tooltipArea?:TreeIter;
 	private tooltipQuery?:GtkTooltip;
 	private tooltipRow?:TreeIter;
+	// gtk_tree_view_set_tooltip_column's query-tooltip handler.
+	private tooltipColumnHandler?:number;
+	// The drag context data GTK keeps for a row drag from this view:
+	// gtk-tree-view-source-row (an iter is the row reference) and, once
+	// dropped, gtk-tree-view-dest-row.
+	private rowDrag?:{model:GtkTreeStore;source:TreeIter;node:HTMLElement};
+	// priv->drag_dest_row (as an iter reference), drag_dest_pos, empty_view_drop
+	private dragDestIter?:TreeIter;
+	private dragDestPos:TreeViewDropPosition='before';
+	private emptyViewDrop=false;
+	private openDestTimer?:ReturnType<typeof setInterval>;
+	private scrollTimer?:ReturnType<typeof setInterval>;
+	// priv->event_last_y, in client coordinates
+	private eventLastY?:number;
+	private readonly dropIndicator:HTMLDivElement;
 
 	constructor(properties: WidgetProperties = {}) {
 		super({ 'selection-mode': 'single', 'headers-visible': true,'show-expanders':true,'level-indentation':0,'alternative-sort-arrows':false,'enable-search':true,'search-column':-1, ...properties }, 'treeview');
@@ -140,6 +191,14 @@ export class GtkTreeView extends GtkWidget {
 		this.emptyFocus.setAttribute('aria-hidden','true');
 		Object.assign(this.emptyFocus.style,{position:'absolute',left:'0',right:'0',bottom:'0',pointerEvents:'none'});
 		this.element.append(this.emptyFocus);
+		// gtk_tree_view_bin_draw renders the drop indicator as a frame on
+		// the treeview CSS node with :drop(active) and before, after or
+		// into: only the frame, never the node's background.
+		this.dropIndicator=document.createElement('div');
+		this.dropIndicator.dataset.vgtkTreeDropIndicator='';
+		this.dropIndicator.setAttribute('aria-hidden','true');
+		Object.assign(this.dropIndicator.style,{display:'none',position:'absolute',left:'0',pointerEvents:'none',boxSizing:'border-box',margin:'0',padding:'0',minWidth:'0',minHeight:'0',background:'none',boxShadow:'none',outline:'none',zIndex:'1'});
+		this.element.append(this.dropIndicator);
 		this.element.dataset.vgtkTreeKeyfocus='';
 		this.element.tabIndex = 0;
 		this.element.setAttribute('role', 'treegrid');
@@ -185,6 +244,12 @@ export class GtkTreeView extends GtkWidget {
 		this.searchKeyTarget.addEventListener('keydown',this.searchKeyDecide);
 		this.listen('pointermove',event=>{const pointer=event as PointerEvent;this.pointerTooltip(pointer.clientX,pointer.clientY);});
 		this.listen('pointerleave',()=>{this.tooltipPointer=undefined;this.clearTooltip();});
+		this.listen('dragstart',event=>this.rowDragBegin(event as DragEvent));
+		this.listen('dragenter',event=>this.rowDragMotion(event as DragEvent));
+		this.listen('dragover',event=>this.rowDragMotion(event as DragEvent));
+		this.listen('dragleave',event=>this.rowDragLeave(event as DragEvent));
+		this.listen('drop',event=>this.rowDragDrop(event as DragEvent));
+		this.applyTooltipColumn();
 	}
 	setModel(model?: GtkTreeStore): void {
 		if (this.model === model && this.modelSignals.length) return;
@@ -210,7 +275,8 @@ export class GtkTreeView extends GtkWidget {
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);
 		if (name === 'model') this.setModel(value as GtkTreeStore);
-		else if (['headers-visible','selection-mode','show-expanders','level-indentation','expander-column','alternative-sort-arrows'].includes(name)) this.schedule();
+		else if (['headers-visible','selection-mode','show-expanders','level-indentation','expander-column','alternative-sort-arrows','reorderable'].includes(name)) this.schedule();
+		else if (name === 'tooltip-column') this.applyTooltipColumn();
 	}
 	appendColumn(column: GtkTreeViewColumn): void {
 		if (this.columns.includes(column)) return;
@@ -311,7 +377,7 @@ export class GtkTreeView extends GtkWidget {
 		}
 		this.body.replaceChildren();
 		this.rowNodes.clear();
-		if (!model) { this.updateEmptyFocus();this.measureColumns();this.allocateColumns();return; }
+		if (!model) { this.updateEmptyFocus();this.updateDropIndicator();this.measureColumns();this.allocateColumns();return; }
 		let changed = false;
 		for (const iter of this.selected) if (!model.has(iter)) { this.selected.delete(iter); changed = true; }
 		for (const iter of this.expanded) if (!model.has(iter)) this.expanded.delete(iter);
@@ -321,6 +387,9 @@ export class GtkTreeView extends GtkWidget {
 				const row = this.body.insertRow();
 				this.maxDepth=Math.max(this.maxDepth,depth);
 				this.rowNodes.set(iter, row);
+				// gtk_tree_view_set_reorderable makes every row a button 1
+				// drag source; row_draggable is asked when the drag starts.
+				if(this.getReorderable())row.draggable=true;
 				const separator = this.separator?.(model, iter);
 				if (separator) {
 					const cell = row.insertCell(); cell.colSpan = Math.max(1, columns.length);
@@ -329,6 +398,7 @@ export class GtkTreeView extends GtkWidget {
 				row.className = 'g-row';
 				for (const [index, column] of columns.entries()) {
 					const cell = row.insertCell();
+					const cellSensitive=this.cellSensitive(column,model,iter);
 					// gtk_tree_view_validate_row: renderer requisition plus
 					// the separator; default GtkTreeView separators are 2px.
 					cell.style.paddingBlock = 'calc(var(--vgtk-treeview-vertical-separator, 2px) / 2)';
@@ -393,6 +463,7 @@ export class GtkTreeView extends GtkWidget {
 						image.style.paddingBlock=Math.max(0,Number(column.getProperty('iconYpad'))||0)+'px';
 						image.style.flexShrink = '0';
 						contents.append(image);
+						if(!cellSensitive)markCellInsensitive(image,false);
 						paintPixbuf(image,'cell-pixbuf');
 					}
 					const toggleColumn=column.getProperty<number|undefined>('toggleColumn');
@@ -404,7 +475,7 @@ export class GtkTreeView extends GtkWidget {
 						const active=toggleColumn!==undefined?Boolean(model.get(iter,toggleColumn)):Boolean(renderer?.getProperty('active'));
 						const sensitiveColumn=column.getProperty<number|undefined>('toggleSensitiveColumn');
 						const sensitive=sensitiveColumn===undefined||Boolean(model.get(iter,sensitiveColumn));
-						toggle.disabled=!sensitive||renderer?.getProperty('activatable')===false||renderer?.getProperty('sensitive')===false;
+						toggle.disabled=!sensitive||!cellSensitive||renderer?.getProperty('activatable')===false||renderer?.getProperty('sensitive')===false;
 						toggle.classList.toggle('checked',active);
 						toggle.classList.toggle('inconsistent',Boolean(renderer?.getProperty('inconsistent')));
 						toggle.setAttribute('role',renderer?.getProperty('radio')?'radio':'checkbox');
@@ -445,6 +516,7 @@ export class GtkTreeView extends GtkWidget {
 					}
 					if ((markup !== undefined && markup >= 0) || Number(column.getProperty('textColumn')) >= 0) {
 						padText(label);
+						if(!cellSensitive)markCellInsensitive(label,true);
 						// gtk_cell_renderer_text_render clips to the allocated cell,
 						// not the smaller logical Pango extent.
 						if(mode===0)label.dataset.vgtkCellInk='';
@@ -470,6 +542,7 @@ export class GtkTreeView extends GtkWidget {
 						suffix.style.whiteSpace='pre';
 						suffix.style.textAlign='left';
 						suffix.textContent=String(model.get(iter,suffixColumn)??'');
+						if(!cellSensitive)markCellInsensitive(suffix,true);
 						if(!suffix.textContent.includes('\n')){
 							suffix.dataset.pangoPlainText='';
 							paintPangoText(suffix,{singleParagraph:true,xalign:0});
@@ -510,6 +583,7 @@ export class GtkTreeView extends GtkWidget {
 		this.measureColumns();this.allocateColumns();
 		if(this.cursor&&!this.rowNodes.has(this.cursor)){this.cursor=undefined;this.emit('cursor-changed');}
 		this.updateEmptyFocus();
+		this.updateDropIndicator();
 		this.flushScroll();
 		// The rebuilt rows dropped the title of the hovered row; query again
 		// so a periodically refreshed model keeps its row tooltip.
@@ -526,6 +600,8 @@ export class GtkTreeView extends GtkWidget {
 			node.style.boxSizing='content-box';node.style.flex=expand?'1 1 auto':'0 0 auto';node.style.minWidth='0';
 			const px=Math.max(0,r.xpad??(r.kind==='text'?2:0)),py=Math.max(0,r.ypad??(r.kind==='text'?2:0));
 			node.style.paddingInline=px+'px';node.style.paddingBlock=py+'px';
+			const sensitive=this.cellSensitive(column,model,iter)&&r.sensitive!==false&&(r.sensitiveColumn===undefined||Boolean(model.get(iter,r.sensitiveColumn)));
+			if(!sensitive)markCellInsensitive(node,r.kind==='text');
 			if(node instanceof HTMLImageElement){
 				node.src=String(r.iconColumn!==undefined?model.get(iter,r.iconColumn)??'':r.iconUrl??'');node.alt='';
 				if(r.size!==undefined&&r.size>0){node.style.width=r.size+'px';node.style.height=r.size+'px';}
@@ -547,7 +623,8 @@ export class GtkTreeView extends GtkWidget {
 				if(node.hasAttribute('data-pango-plain-text'))paintPangoText(node,{singleParagraph:true,ellipsize:mode,widthChars:r.widthChars,xalign:r.xalign??0,yalign:r.yalign??0.5});
 				else if(node.dataset.pangoMarkup!==undefined)paintPangoText(node,{markup:true,markupText:node.dataset.pangoMarkup,singleParagraph:!!r.singleParagraphMode,ellipsize:mode,widthChars:r.widthChars,xalign:r.xalign??0,yalign:r.yalign??0.5});
 			}
-			if(r.activatable){node.style.cursor='pointer';node.onclick=event=>{event.stopPropagation();column.emit('renderer-activated',r,model.getPath(iter));};}
+			// gtk_cell_area_activate_cell: an insensitive renderer is never activated.
+			if(r.activatable&&sensitive){node.style.cursor='pointer';node.onclick=event=>{event.stopPropagation();column.emit('renderer-activated',r,model.getPath(iter));};}
 			contents.append(node);
 		}
 	}
@@ -850,6 +927,8 @@ export class GtkTreeView extends GtkWidget {
 		if (!model || !iter) return false;
 		const editableColumn = column.getProperty<number | undefined>('editableColumn');
 		if (!(editableColumn !== undefined ? model.get(iter,editableColumn) : column.getProperty('editable'))) return false;
+		// gtk_cell_area_activate_cell refuses an insensitive renderer.
+		if (!this.cellSensitive(column, model, iter)) return false;
 		if (this.editor) this.editor.finish(false);
 		const row = this.rowNodes.get(iter);
 		const index = this.columns.filter(col => col.getProperty('visible')).indexOf(column);
@@ -865,6 +944,8 @@ export class GtkTreeView extends GtkWidget {
 			this.schedule();
 		};
 		this.editor = {iter,column,input,finish};
+		// a pointer drag in the entry selects text, not the row
+		if (row) row.draggable = false;
 		cell.replaceChildren(input);
 		input.addEventListener('keydown',event => {
 			if (event.key === 'Enter' || event.key === 'Escape') {
@@ -1320,8 +1401,264 @@ export class GtkTreeView extends GtkWidget {
 		if(!prior)return;
 		if(prior.title===null)prior.node.removeAttribute('title');else prior.node.title=prior.title;
 	}
+	// A "sensitive" attribute on the column applies to each of its
+	// renderers (gtk_tree_view_column_set_attributes on every cell).
+	private cellSensitive(column:GtkTreeViewColumn,model:GtkTreeStore,iter:TreeIter):boolean{
+		const sensitiveColumn=column.getProperty<number|undefined>('sensitiveColumn');
+		return sensitiveColumn===undefined||sensitiveColumn<0||Boolean(model.get(iter,sensitiveColumn));
+	}
+	// gtk_tree_view_set_tooltip_column: -1 disables the feature.
+	setTooltipColumn(column:number):void{this.setProperty('tooltip-column',Math.trunc(column));}
+	getTooltipColumn():number{return this.getProperty<number|undefined>('tooltip-column')??-1;}
+	// Connects gtk_tree_view_set_tooltip_query_cb and sets has-tooltip
+	// when the column leaves -1; disconnects and clears it on -1.
+	private applyTooltipColumn():void{
+		const column=this.getTooltipColumn();
+		if(column===-1){
+			if(this.tooltipColumnHandler===undefined)return;
+			this.disconnect(this.tooltipColumnHandler);this.tooltipColumnHandler=undefined;
+			this.setProperty('has-tooltip',false);
+			return;
+		}
+		if(this.tooltipColumnHandler!==undefined)return;
+		this.tooltipColumnHandler=this.connect('query-tooltip',(_self,x:number,y:number,keyboardTip:boolean,tooltip:GtkTooltip)=>this.tooltipColumnQuery(x,y,keyboardTip,tooltip));
+		this.setProperty('has-tooltip',true);
+	}
+	// gtk_tree_view_set_tooltip_query_cb: the column value as markup on the
+	// whole row; no tooltip when it does not transform or is empty.
+	private tooltipColumnQuery(x:number,y:number,keyboardTip:boolean,tooltip:GtkTooltip):boolean{
+		const context=this.getTooltipContext(x,y,keyboardTip);
+		if(!context)return false;
+		const column=this.getTooltipColumn();
+		const text=treeValueString(context.model.get(context.iter,column),context.model.columnTypes[column]);
+		if(!text)return false;
+		tooltip.setMarkup(text);
+		this.setTooltipRow(tooltip,context.path);
+		return true;
+	}
+
+	// gtk_tree_view_set_reorderable: enable_model_drag_source (button 1)
+	// and enable_model_drag_dest with GTK_TREE_MODEL_ROW on this widget
+	// only and GDK_ACTION_MOVE; FALSE unsets both.
+	setReorderable(reorderable:boolean):void{this.setProperty('reorderable',Boolean(reorderable));}
+	getReorderable():boolean{return Boolean(this.getProperty('reorderable'));}
+	// gtk_tree_view_set_drag_dest_row: the highlighted row and position;
+	// no path removes the highlight. BEFORE [0] on an empty model is the
+	// empty_view_drop special case.
+	setDragDestRow(path:TreePath|undefined,pos:TreeViewDropPosition):void{
+		const model=this.model;
+		this.emptyViewDrop=pos==='before'&&path!==undefined&&path.length===1&&path[0]===0&&model!==undefined&&!model.getRows().length;
+		this.dragDestPos=pos;
+		this.dragDestIter=path&&model?model.getIter(path):undefined;
+		this.updateDropIndicator();
+	}
+	// gtk_tree_view_get_drag_dest_row: an invalidated row reference gives
+	// no path, except [0] for the empty view drop.
+	getDragDestRow():{path?:TreePath;pos:TreeViewDropPosition}{
+		const model=this.model,iter=this.dragDestIter;
+		const path=iter&&model?.has(iter)?model.getPath(iter):this.emptyViewDrop?[0]:undefined;
+		return {path,pos:this.dragDestPos};
+	}
+	// gtk_tree_view_get_dest_row_at_pos: x and y are relative to the tree
+	// widget's box (as for getPathAtPos). The top fourth of a row drops
+	// before it, the bottom fourth after it, the middle into it.
+	getDestRowAtPos(x:number,y:number):{path:TreePath;pos:TreeViewDropPosition}|undefined{
+		const model=this.model;
+		if(x<0||y<0||!model||!this.element.isConnected||!this.rowNodes.size)return;
+		const rect=this.element.getBoundingClientRect();
+		const iter=this.rowAtClient(rect.left+x,rect.top+y);
+		const node=iter&&this.rowNodes.get(iter);
+		if(!iter||!node)return;
+		const cell=node.getBoundingClientRect(),offset=rect.top+y-cell.top,fourth=cell.height/4;
+		const pos:TreeViewDropPosition=offset<fourth?'before':offset<cell.height/2?'into-or-before':offset<cell.height-fourth?'into-or-after':'after';
+		return {path:model.getPath(iter),pos};
+	}
+	private updateDropIndicator():void{
+		const indicator=this.dropIndicator,iter=this.dragDestIter;
+		const node=iter&&this.model?.has(iter)?this.rowNodes.get(iter):undefined;
+		if(!node){indicator.style.display='none';return;}
+		const pos=this.dragDestPos;
+		indicator.className='g-treeview view drop-active '+(pos==='before'?'before':pos==='after'?'after':'into');
+		const rect=this.element.getBoundingClientRect(),row=node.getBoundingClientRect();
+		// the frame spans the whole bin window width, past the last column
+		Object.assign(indicator.style,{display:'block',top:row.top-rect.top+'px',height:row.height+'px',
+			width:Math.max(this.element.clientWidth,this.table.getBoundingClientRect().width)+'px'});
+	}
+	private iterOfRow(node:Element):TreeIter|undefined{
+		for(const [iter,row] of this.rowNodes)if(row===node)return iter;
+	}
+	// gtk_tree_view_maybe_begin_dragging_row and gtk_tree_view_drag_begin:
+	// the browser applies the drag threshold and button 1; the pressed row
+	// must exist and be row_draggable.
+	private rowDragBegin(event:DragEvent):void{
+		const model=this.model;
+		const node=event.target instanceof Element?event.target.closest('tr'):null;
+		if(!node||node.parentElement!==this.body)return;
+		const iter=this.iterOfRow(node);
+		if(!this.getReorderable()||!model||!iter||this.editor)return;
+		if(!model.rowDraggable(model.getPath(iter))){event.preventDefault();return;}
+		this.rowDrag={model,source:iter,node:node as HTMLElement};
+		const transfer=event.dataTransfer;
+		if(transfer){transfer.effectAllowed='move';transfer.setData(TREE_MODEL_ROW,String(iter.id));}
+		// dragend goes to the source row even after a render detached it
+		node.addEventListener('dragend',()=>this.rowDragEnd(node as HTMLElement),{once:true});
+		this.emit('drag-begin');
+	}
+	// gtk_tree_view_drag_end
+	private rowDragEnd(node:HTMLElement):void{
+		if(this.rowDrag?.node!==node)return;
+		this.rowDrag=undefined;
+		this.eventLastY=undefined;
+		this.removeScrollTimeout();this.removeOpenTimeout();
+		this.setDragDestRow(undefined,'before');
+		this.emit('drag-end');
+	}
+	// gtk_drag_dest_find_target: only this view's own row drag carries
+	// GTK_TREE_MODEL_ROW with GTK_TARGET_SAME_WIDGET.
+	private ownRowDrag():{model:GtkTreeStore;source:TreeIter;node:HTMLElement}|undefined{
+		const drag=this.rowDrag;
+		return drag&&this.getReorderable()&&drag.model===this.model?drag:undefined;
+	}
+	// set_destination_row: FALSE (no drop site) over the column headers or
+	// without a target; below the last row is AFTER the last top-level row,
+	// or BEFORE [0] in an empty view.
+	private setDestinationRow(clientX:number,clientY:number):boolean{
+		const model=this.model;
+		const header=!this.head.hidden&&clientY<this.head.getBoundingClientRect().bottom;
+		if(!model||header||!this.ownRowDrag()){
+			this.setDragDestRow(undefined,'before');
+			this.removeScrollTimeout();this.removeOpenTimeout();
+			return false;
+		}
+		const rect=this.element.getBoundingClientRect();
+		const dest=this.getDestRowAtPos(clientX-rect.left,clientY-rect.top);
+		if(!dest){
+			this.removeOpenTimeout();
+			const n=model.getRows().length;
+			this.setDragDestRow(n?[n-1]:[0],n?'after':'before');
+			return true;
+		}
+		// leaving the row's "open" zone cancels the auto expand
+		const old=this.getDragDestRow().path;
+		if(old&&(old.join(':')!==dest.path.join(':')||!(dest.pos==='into-or-after'||dest.pos==='into-or-before')))this.removeOpenTimeout();
+		this.setDragDestRow(dest.path,dest.pos);
+		return true;
+	}
+	// get_logical_dest_row: the row the drop goes in front of. AFTER the
+	// last sibling is drop_append_mode; INTO is path_down_mode.
+	private logicalDestRow():{path:TreePath;pathDown:boolean;append:boolean}|undefined{
+		const {path,pos}=this.getDragDestRow(),model=this.model;
+		if(!path||!model)return;
+		if(pos==='before')return {path,pathDown:false,append:false};
+		if(pos==='into-or-before'||pos==='into-or-after')return {path,pathDown:true,append:false};
+		const next=[...path.slice(0,-1),path[path.length-1]+1];
+		if(!model.getIter(path)||!model.getIter(next))return {path,pathDown:false,append:true};
+		return {path:next,pathDown:false,append:false};
+	}
+	// gtk_tree_view_drag_data_get: the model's drag source data, or the
+	// generic GTK_TREE_MODEL_ROW data; nothing once the source row is gone.
+	private rowDragData(drag:{model:GtkTreeStore;source:TreeIter}):TreeRowDragData|undefined{
+		const model=drag.model;
+		if(!model.has(drag.source))return;
+		const path=model.getPath(drag.source);
+		return model.dragDataGet(path)??{model,path};
+	}
+	// gtk_tree_view_drag_motion and the status-pending branch of
+	// gtk_tree_view_drag_data_received: the drop is possible at the logical
+	// row (into it first in path_down_mode, then before it).
+	private rowDragMotion(event:DragEvent):void{
+		const drag=this.ownRowDrag();
+		if(!drag)return;
+		if(!this.setDestinationRow(event.clientX,event.clientY))return;
+		this.eventLastY=event.clientY;
+		const {path,pos}=this.getDragDestRow();
+		let possible=false;
+		if(path||this.emptyViewDrop){
+			if(this.openDestTimer===undefined&&(pos==='into-or-after'||pos==='into-or-before'))this.openDestTimer=setInterval(()=>this.openRowTimeout(),TREE_AUTO_EXPAND_TIMEOUT);
+			else this.addScrollTimeout();
+			const logical=this.logicalDestRow(),data=this.rowDragData(drag),model=drag.model;
+			if(logical&&data){
+				let dest=logical.pathDown?[...logical.path,0]:logical.path;
+				possible=model.rowDropPossible(dest,data);
+				if(!possible&&logical.pathDown){dest=logical.path;possible=model.rowDropPossible(dest,data);}
+			}
+			// no drop: remove the indicator until the next motion
+			if(!possible)this.setDragDestRow(undefined,'before');
+		}
+		if(event.dataTransfer)event.dataTransfer.dropEffect=possible?'move':'none';
+		if(possible)event.preventDefault();
+	}
+	// gtk_tree_view_drag_leave
+	private rowDragLeave(event:DragEvent):void{
+		if(!this.rowDrag)return;
+		const next=event.relatedTarget as Node|null;
+		if(next&&this.element.contains(next))return;
+		this.setDragDestRow(undefined,'before');
+		this.removeScrollTimeout();this.removeOpenTimeout();
+		this.eventLastY=undefined;
+	}
+	// gtk_tree_view_drag_drop, then the drop branch of
+	// gtk_tree_view_drag_data_received and gtk_drag_finish: the model
+	// inserts the copy (row-inserted, row-changed) and, when it accepted a
+	// MOVE, drag-data-delete removes the source row (row-deleted).
+	private rowDragDrop(event:DragEvent):void{
+		const drag=this.ownRowDrag();
+		if(!drag)return;
+		this.removeScrollTimeout();this.removeOpenTimeout();
+		if(!this.setDestinationRow(event.clientX,event.clientY))return;
+		event.preventDefault();
+		const model=drag.model,logical=this.logicalDestRow();
+		const dest=logical&&{iter:model.getIter(logical.path),pathDown:logical.pathDown,emptyViewDrop:this.emptyViewDrop,append:logical.append};
+		this.setDragDestRow(undefined,'before');
+		if(!dest)return;
+		// get_dest_row
+		let destPath=dest.iter&&model.has(dest.iter)?model.getPath(dest.iter):dest.emptyViewDrop?[0]:undefined;
+		if(!destPath)return;
+		if(dest.append)destPath=[...destPath.slice(0,-1),destPath[destPath.length-1]+1];
+		const data=this.rowDragData(drag);
+		if(data&&dest.pathDown){
+			destPath=[...destPath,0];
+			if(!model.rowDropPossible(destPath,data))destPath=destPath.slice(0,-1);
+		}
+		const accepted=data!==undefined&&model.dragDataReceived(destPath,data);
+		// gtk_tree_view_drag_data_delete through the source row reference
+		if(accepted&&model.has(drag.source))model.dragDataDelete(model.getPath(drag.source));
+		// special special case drag to "0", scroll to first item
+		if(destPath.length===1&&destPath[0]===0&&this.model?.getRows().length&&!this.pendingScroll)this.scrollToCell(destPath,undefined,false,0,0);
+	}
+	// open_row_timeout: repeats until the highlight is INTO a row, then
+	// expands it once.
+	private openRowTimeout():void{
+		const {path,pos}=this.getDragDestRow();
+		if(!path||!(pos==='into-or-after'||pos==='into-or-before'))return;
+		this.removeOpenTimeout();
+		this.expandRow(path,false);
+	}
+	private removeOpenTimeout():void{
+		if(this.openDestTimer!==undefined){clearInterval(this.openDestTimer);this.openDestTimer=undefined;}
+	}
+	private addScrollTimeout():void{
+		this.scrollTimer??=setInterval(()=>this.verticalAutoscroll(),TREE_SCROLL_TIMEOUT);
+	}
+	private removeScrollTimeout():void{
+		if(this.scrollTimer!==undefined){clearInterval(this.scrollTimer);this.scrollTimer=undefined;}
+	}
+	// gtk_tree_view_vertical_autoscroll: within 2 * SCROLL_EDGE_SIZE of the
+	// visible bin edge, scroll by the distance into that band.
+	private verticalAutoscroll():void{
+		const viewport=scrollViewport(this.element),view=viewportRect(this.element,this.head),y=this.eventLastY;
+		if(!viewport||!view||y===undefined)return;
+		let offset=y-(view.top+2*TREE_SCROLL_EDGE_SIZE);
+		if(offset>0){
+			offset=y-(view.bottom-2*TREE_SCROLL_EDGE_SIZE);
+			if(offset<0)return;
+		}
+		viewport.scrollTop=Math.max(viewport.scrollTop+offset,0);
+	}
 	override dispose(): void {
 		this.dead = true;
+		this.removeScrollTimeout();this.removeOpenTimeout();
+		this.rowDrag=undefined;
 		this.searchKeyTarget.removeEventListener('keydown',this.searchKeyDecide);
 		this.hideSearch(false);
 		// GtkWidget.destroy does not recurse into children; the entry owns

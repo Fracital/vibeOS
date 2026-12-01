@@ -43,6 +43,8 @@ export class GtkMenu extends GtkContainer {
 	private submenu?: GtkMenu;
 	private owner?: GtkMenuItem;
 	private selected?:GtkMenuItem;
+	// the position gtk_menu_position recomputes for gtk_menu_reposition
+	private placement?:{point:()=>[number,number];menuAnchor:MenuAnchor};
 	constructor(properties: WidgetProperties = {}) {
 		super({'reserve-toggle-size':true,...properties}, 'menu');
 		this.element.style.display = 'flex';
@@ -151,6 +153,19 @@ export class GtkMenu extends GtkContainer {
 			Object.assign(this.decoration!.style,{top:e.top+'px',right:e.right+'px',bottom:e.bottom+'px',left:e.left+'px'});
 		}else if (!this.element.isConnected) document.body.append(this.element);
 		this.showAll();
+		this.layout(x,y,menuAnchor);
+		this.popupListeners?.abort();
+		this.popupListeners = new AbortController();
+		document.addEventListener('pointerdown', event => {
+			if (!this.containsPopup(event.target as Node)) this.popdown();
+		}, { capture: true, signal: this.popupListeners.signal });
+		this.selectItem();
+		this.updateMnemonics();
+		if(this.surface&&this.decoration)paintGtkPopup(this.surface,this.decoration,this.element);
+	}
+	// the measuring and placing half of gtk_menu_position
+	private layout(x:number,y:number,menuAnchor:MenuAnchor):void{
+		const document=this.element.ownerDocument;
 		this.element.style.width='max-content';
 		this.element.style.maxWidth='calc(100vw - 2px)';
 		refreshPangoNaturalSize(this.element);
@@ -167,13 +182,14 @@ export class GtkMenu extends GtkContainer {
 		const bounds=surface.getBoundingClientRect();
 		surface.style.left = (Math.max(0, Math.min(x - ax, view.innerWidth - rect.width)) - (rect.left-bounds.left)) + 'px';
 		surface.style.top = (Math.max(0, Math.min(y - ay, view.innerHeight - rect.height)) - (rect.top-bounds.top)) + 'px';
-		this.popupListeners?.abort();
-		this.popupListeners = new AbortController();
-		document.addEventListener('pointerdown', event => {
-			if (!this.containsPopup(event.target as Node)) this.popdown();
-		}, { capture: true, signal: this.popupListeners.signal });
-		this.selectItem();
-		this.updateMnemonics();
+	}
+	// gtk_menu_reposition: an open (drawable) menu whose contents changed is
+	// measured and placed again against the anchor it was popped up at
+	reposition():void{
+		if(!this.getProperty('visible')||!this.element.isConnected||!this.placement)return;
+		const [x,y]=this.placement.point();
+		if(this.surface)clearGtkPopupPaint(this.surface);
+		this.layout(x,y,this.placement.menuAnchor);
 		if(this.surface&&this.decoration)paintGtkPopup(this.surface,this.decoration,this.element);
 	}
 	// gtk_menu_get_preferred_width: all visible items share the maximum
@@ -200,9 +216,13 @@ export class GtkMenu extends GtkContainer {
 	// to the event being dispatched, as gtk_get_current_event.
 	popupAtPointer(event: {clientX: number; clientY: number;target?:EventTarget|null},owner?:GtkWidget,trigger?:Event): void {
 		const target=owner?.element??(event.target instanceof Element?event.target:this.element.ownerDocument.elementFromPoint(event.clientX,event.clientY)??undefined);
-		this.place(event.clientX+(this.element.classList.contains('g-popover')?0:1),event.clientY+(this.element.classList.contains('g-popover')?0:1),'north-west',target,trigger??(typeof Event!=='undefined'&&event instanceof Event?event:undefined));
+		const offset=this.element.classList.contains('g-popover')?0:1;
+		const x=event.clientX+offset,y=event.clientY+offset;
+		this.placement={point:()=>[x,y],menuAnchor:'north-west'};
+		this.place(x,y,'north-west',target,trigger??(typeof Event!=='undefined'&&event instanceof Event?event:undefined));
 	}
 	popupAtWidget(widget: GtkWidget, widgetAnchor: MenuAnchor = 'south-west', menuAnchor: MenuAnchor = 'north-west',trigger?:Event): void {
+		this.placement={point:()=>anchor(widget.element.getBoundingClientRect(),widgetAnchor),menuAnchor};
 		const [x, y] = anchor(widget.element.getBoundingClientRect(), widgetAnchor);
 		this.place(x, y, menuAnchor,widget.element,trigger);
 	}

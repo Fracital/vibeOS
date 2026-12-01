@@ -1,7 +1,8 @@
 // GTK gtk/gtkcomboboxtext.c, gtk/gtkframe.c, gtk/gtktoolbar.c,
 // gtk/gtknotebook.c, gtk/gtkdrawingarea.c, gtk/gtkpopover.c, gtk/gtktooltip.c.
 import { GObject } from '../object';
-import { GtkWidget, type WidgetProperties } from './widget';
+import { GtkWidget, registerTooltipType, type WidgetProperties, type TooltipArea, type TooltipWindowHost } from './widget';
+import {applyThemeScope,themeScopeOf,defaultThemeScope} from '../theme/scope';
 import { GtkBin, GtkContainer } from './container';
 import { GtkBox } from './box';
 import { GtkLabel } from './label';
@@ -109,7 +110,23 @@ export class GtkComboBoxText extends GtkWidget {
 		this.quiet=true;
 		try{this.setProperty('active',index);}finally{this.quiet=false;}
 	}
+	// gtk_combo_box_set_row_separator_func: GTK calls it with the model and
+	// iter; vgtk's GtkComboBoxText has rows, read with getRowText/getRowId
+	private rowSeparatorFunc?:(combo:GtkComboBoxText,index:number)=>boolean;
+	setRowSeparatorFunc(func?:(combo:GtkComboBoxText,index:number)=>boolean):void{this.rowSeparatorFunc=func;this.sync();}
+	getRowText(index:number):string|undefined{return this.select.options[index]?.text;}
+	getRowId(index:number):string|undefined{return this.select.options[index]?.value;}
+	// tree_column_row_is_sensitive is FALSE for a separator row, so the
+	// keyboard skips it; the row's own disabled state comes back without one
+	private syncSeparators():void{
+		for(const option of this.select.options){
+			const separator=this.rowSeparatorFunc?.(this,option.index)===true;
+			if(separator){if(option.dataset.vgtkSeparator===undefined)option.dataset.vgtkSeparator=option.disabled?'disabled':'';option.disabled=true;}
+			else if(option.dataset.vgtkSeparator!==undefined){option.disabled=option.dataset.vgtkSeparator==='disabled';delete option.dataset.vgtkSeparator;}
+		}
+	}
 	private sync():void{
+		this.syncSeparators();
 		for(const label of this.cell.children){this.cellResize.unobserve(label);clearPangoText(label as HTMLElement);}
 		this.cell.replaceChildren();
 		for(const option of this.select.options){const label=document.createElement('span');label.className='g-label';label.textContent=option.text;Object.assign(label.style,{gridArea:'1 / 1',whiteSpace:'nowrap',visibility:option.selected?'visible':'hidden',boxSizing:'content-box',padding:'2px',position:'relative'});this.cell.append(label);
@@ -135,7 +152,11 @@ export class GtkComboBoxText extends GtkWidget {
 		if(!this.getProperty('sensitive')||!this.select.options.length)return;
 		if(this.popup?.getProperty('visible')){this.popup.popdown();return;}
 		this.popup?.destroy();const menu=new GtkMenu({'reserve-toggle-size':false});this.popup=menu;
-		for(const option of this.select.options){const row=new GtkMenuItem({label:option.text,visible:true,sensitive:!option.disabled});row.connect('activate',()=>this.setProperty('active',option.index));menu.append(row);}
+		for(const option of this.select.options){
+			// gtktreemenu.c: a GtkSeparatorMenuItem (css name "separator") for a separator row
+			if(option.dataset.vgtkSeparator!==undefined){const separator=new GtkWidget({visible:true},'separator');separator.element.classList.add('horizontal');separator.element.setAttribute('role','separator');menu.append(separator);continue;}
+			const row=new GtkMenuItem({label:option.text,visible:true,sensitive:!option.disabled});row.connect('activate',()=>this.setProperty('active',option.index));menu.append(row);
+		}
 		menu.connect('deactivate',()=>this.button.setAttribute('aria-expanded','false'));
 		menu.element.style.minWidth=this.element.getBoundingClientRect().width+'px';this.button.setAttribute('aria-expanded','true');menu.popupAtWidget(this);
 		const active=menu.getChildren()[this.select.selectedIndex];if(active?.getProperty('sensitive'))active.grabFocus();
@@ -633,9 +654,89 @@ export class GtkPopover extends GtkMenu {
 	}
 	override popdown(): void { const visible = this.getProperty('visible'); super.popdown(); if (visible) this.emit('closed'); }
 }
-export class GtkTooltip extends GObject {
-	constructor(properties: Record<string,unknown> = {}) { super({text:'',markup:'',...properties}); }
+// GtkIconSize (gtkiconfactory.c icon_sizes): menu, small toolbar, large
+// toolbar, button, dnd, dialog
+export type GtkIconSize='menu'|'small-toolbar'|'large-toolbar'|'button'|'dnd'|'dialog'|number;
+const iconSizePixels:Record<string,number>={menu:16,'small-toolbar':16,'large-toolbar':24,button:16,dnd:32,dialog:48};
+const iconSizeEnum=[0,16,16,24,16,32,48];
+function iconPixels(size:GtkIconSize):number{return typeof size==='number'?iconSizeEnum[size]??-1:iconSizePixels[size]??-1;}
+
+// gtk/gtktooltip.c and gtk/gtktooltipwindow.c. The text and markup
+// properties hold the label (markup wins); the icon is a resolved URL as
+// for GtkImage, since icon lookup happens in the worker. The
+// GtkTooltipWindow (gtktooltipwindow.ui: a GtkBox with spacing 6 and margin
+// 6 holding a GtkImage and a wrapping GtkLabel of at most 70 chars, the
+// "tooltip" CSS node with background and csd) is built on first use.
+export class GtkTooltip extends GObject implements TooltipWindowHost {
+	private window?:{root:HTMLElement;box:GtkBox;image:GtkImage;label:GtkLabel};
+	private tipArea?:TooltipArea;
+	constructor(properties: Record<string,unknown> = {}) { super({text:'',markup:'','icon-name':'','icon-url':'','icon-size':-1,...properties}); }
 	setText(text: string): void { this.setProperty('text',text); this.setProperty('markup',''); }
 	setMarkup(markup: string): void { this.setProperty('markup',markup); }
+	// gtk_tooltip_set_icon: GTK takes a GdkPixbuf, vgtk its URL; NULL hides
+	setIcon(url?:string|null):void{this.setImage('',url??'',-1);}
+	// gtk_tooltip_set_icon_from_icon_name; url is the worker's lookup result
+	setIconFromIconName(iconName:string|null|undefined,size:GtkIconSize,url?:string):void{this.setImage(iconName??'',iconName?url??'':'',iconPixels(size));}
+	// gtk_tooltip_set_icon_from_gicon: a GThemedIcon or GFileIcon, resolved to url
+	setIconFromGicon(url:string|null|undefined,size:GtkIconSize):void{this.setImage('',url??'',iconPixels(size));}
+	private setImage(name:string,url:string,size:number):void{
+		this.freezeNotify();
+		this.setProperty('icon-name',name);this.setProperty('icon-url',url);this.setProperty('icon-size',size);
+		this.thawNotify();
+	}
+	// gtk_tooltip_set_tip_area, in widget coordinates; undefined unsets it
+	setTipArea(rect?:TooltipArea|null):void{this.tipArea=rect?{...rect}:undefined;}
+	getTipArea():TooltipArea|undefined{return this.tipArea;}
+	reset():void{
+		this.setMarkup('');this.setProperty('text','');
+		this.setIcon(undefined);
+		this.setTipArea(undefined);
+	}
+	protected override propertyChanged(name:string,value:unknown):void{
+		super.propertyChanged(name,value);
+		if(this.window&&['text','markup','icon-name','icon-url','icon-size'].includes(name))this.syncWindow();
+	}
+	// gtk_tooltip_window_set_label_markup / _text and set_image_icon*:
+	// a NULL label or icon hides that child
+	private syncWindow():void{
+		const window=this.window;if(!window)return;
+		const markup=this.getProperty<string>('markup'),text=this.getProperty<string>('text');
+		if(markup){window.label.setMarkup(markup);window.label.show();}
+		else if(text){window.label.setText(text);window.label.show();}
+		else window.label.hide();
+		const name=this.getProperty<string>('icon-name'),url=this.getProperty<string>('icon-url');
+		if(name||url){
+			window.image.freezeNotify();
+			window.image.setProperty('icon-name',name);window.image.setProperty('src',url);window.image.setProperty('pixel-size',this.getProperty<number>('icon-size'));
+			window.image.thawNotify();
+			window.image.show();
+		}else window.image.hide();
+	}
+	presentWindow(widget:GtkWidget):HTMLElement{
+		if(!this.window){
+			const root=document.createElement('div');
+			root.className='g-tooltip background csd';
+			root.setAttribute('role','tooltip');
+			root.setAttribute('data-vgtk','');
+			Object.assign(root.style,{position:'fixed',left:'0',top:'0',zIndex:'10001',pointerEvents:'none',display:'flex',boxSizing:'border-box'});
+			const box=new GtkBox({orientation:'horizontal',spacing:6,'margin-top':6,'margin-bottom':6,'margin-start':6,'margin-end':6,visible:true});
+			const image=new GtkImage({'icon-name':'image-missing'});
+			const label=new GtkLabel({wrap:true,'max-width-chars':70});
+			box.packStart(image,false,false,0);box.packStart(label,false,false,0);
+			root.append(box.element);
+			this.window={root,box,image,label};
+		}
+		const root=this.window.root;
+		applyThemeScope(root,themeScopeOf(widget.element)??defaultThemeScope);
+		if(!root.isConnected)widget.element.ownerDocument.body.append(root);
+		this.syncWindow();
+		return root;
+	}
+	hideWindow():void{if(this.window)this.window.root.hidden=true;}
+	override dispose():void{
+		if(this.window){this.window.box.destroy();this.window.root.remove();this.window=undefined;}
+		super.dispose();
+	}
 }
+registerTooltipType(GtkTooltip);
 export { GtkSettings } from './settings';

@@ -4,7 +4,14 @@ import { GObject } from '../object';
 
 export type TreePath = number[];
 export interface TreeIter { readonly id: number }
+// gtk_tree_set_row_drag_data: the GTK_TREE_MODEL_ROW target, a model and
+// the source row path in it.
+export interface TreeRowDragData { model: GtkTreeStore; path: TreePath }
 interface Row { iter: TreeIter; parent?: Row; children: Row[]; values: unknown[] }
+// gtk_tree_path_is_ancestor: descendant is strictly below path.
+export function treePathIsAncestor(path: readonly number[], descendant: readonly number[]): boolean {
+	return descendant.length > path.length && path.every((index, depth) => descendant[depth] === index);
+}
 
 export class GtkTreeStore extends GObject {
 	private readonly roots: Row[] = [];
@@ -98,10 +105,89 @@ export class GtkTreeStore extends GObject {
 	}
 	get<T = unknown>(iter: TreeIter, column: number): T { return this.row(iter).values[column] as T; }
 	has(iter: TreeIter): boolean { return this.rows.has(iter); }
+
+	// GtkTreeDragSource, as gtktreestore.c implements it. A model with its
+	// own drag semantics (XfceItemListModel) overrides these.
+	rowDraggable(_path: TreePath): boolean { return true; }
+	dragDataGet(path: TreePath): TreeRowDragData | undefined {
+		return this.getIter(path) ? { model: this, path: [...path] } : undefined;
+	}
+	dragDataDelete(path: TreePath): boolean {
+		const iter = this.getIter(path);
+		if (!iter) return false;
+		this.remove(iter);
+		return true;
+	}
+	// GtkTreeDragDest: gtk_tree_store_row_drop_possible. The store has no
+	// sort column, so GTK_TREE_STORE_IS_SORTED never refuses.
+	rowDropPossible(dest: TreePath, data: TreeRowDragData): boolean {
+		if (data.model !== this) return false;
+		if (treePathIsAncestor(data.path, dest)) return false;
+		return dest.length <= 1 || this.getIter(dest.slice(0, -1)) !== undefined;
+	}
+	// gtk_tree_store_drag_data_received: dest is the path to insert before.
+	// The copy is a new row (row-inserted, then row-changed as the data is
+	// copied, children appended the same way); the source row stays until
+	// the view's drag-data-delete removes it.
+	dragDataReceived(dest: TreePath, data: TreeRowDragData): boolean {
+		if (data.model !== this || !dest.length) return false;
+		const source = this.getIter(data.path);
+		if (!source) return false;
+		const target = this.insertBeforePath(dest);
+		if (!target) return false;
+		this.copyNode(source, target);
+		return true;
+	}
+	// The "path to insert after" logic both stores share: dest at index 0
+	// prepends into dest's parent, otherwise the row goes after dest - 1.
+	protected insertBeforePath(dest: TreePath): TreeIter | undefined {
+		const index = dest[dest.length - 1];
+		if (index === 0) {
+			const parent = dest.length > 1 ? this.getIter(dest.slice(0, -1)) : undefined;
+			if (dest.length > 1 && !parent) return undefined;
+			return this.insert(0, [], parent);
+		}
+		const prev = this.getIter([...dest.slice(0, -1), index - 1]);
+		if (!prev) return undefined;
+		const row = this.row(prev);
+		return this.insert((row.parent?.children ?? this.roots).indexOf(row) + 1, [], row.parent?.iter);
+	}
+	// copy_node_data plus recursive_node_copy
+	private copyNode(source: TreeIter, target: TreeIter): void {
+		this.copyValues(source, target);
+		for (const child of this.getRows(source)) {
+			if (!this.has(child)) continue;
+			this.copyNode(child, this.append([], target));
+		}
+	}
+	protected copyValues(source: TreeIter, target: TreeIter): void {
+		this.row(target).values = [...this.row(source).values];
+		this.emit('row-changed', this.getPath(target), target);
+	}
 }
 export class GtkListStore extends GtkTreeStore {
 	override insert(position: number, values: unknown[] = [], parent?: TreeIter): TreeIter {
 		if (parent) throw Error('GtkListStore does not support children');
 		return super.insert(position, values);
+	}
+	// gtk_list_store_row_drop_possible: a top-level position up to one past
+	// the last row.
+	override rowDropPossible(dest: TreePath, data: TreeRowDragData): boolean {
+		if (data.model !== this || dest.length !== 1) return false;
+		return dest[0] <= this.getRows().length;
+	}
+	// gtk_list_store_drag_data_received: copies the row's values only. A
+	// last index of 0 prepends at any depth; any other deeper path fails
+	// because gtk_list_store_get_iter takes depth 1 only.
+	override dragDataReceived(dest: TreePath, data: TreeRowDragData): boolean {
+		if (data.model !== this || !dest.length) return false;
+		const source = this.getIter(data.path);
+		if (!source) return false;
+		const index = dest[dest.length - 1];
+		if (index !== 0 && dest.length !== 1) return false;
+		const target = index === 0 ? this.insert(0, []) : this.insertBeforePath(dest);
+		if (!target) return false;
+		this.copyValues(source, target);
+		return true;
 	}
 }
