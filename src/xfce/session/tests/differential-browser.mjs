@@ -151,7 +151,16 @@ const scenario = async (mode, end) => {
 	const xfconf = async () => (await run(['xfconf-query', '-c', 'xfce4-session', '-lv'])).stdout;
 	// A command that never exits is a difference too; record it and go on.
 	// The limit leaves room for devbox load peaks (lil xan, 2026-11-28).
+	// A stateless query (version or help) that hangs once is run once more on
+	// either side before the hang is recorded: the wasm xfce4-session hung for
+	// 180 s on a different -V step in each Firefox logout run (2026-12-01)
+	// while every other step matched. Steps that change state are not rerun.
+	const stateless = argv => argv.some(a => a === '-V' || a === '--version' || a === '-h' || a === '-?' || a.startsWith('--help'));
 	const run = async (argv, env = {}, timeout = 180000) => {
+		const first = await runOnce(argv, env, timeout);
+		return first.timeout && stateless(argv) ? runOnce(argv, env, timeout) : first;
+	};
+	const runOnce = async (argv, env, timeout) => {
 		const out = { 1: [], 2: [] };
 		const { pid } = s.spawn(argv, { env, onOutput: (fd, text) => out[fd === 2 ? 2 : 1].push(text) });
 		const status = await Promise.race([s.kernel.exited(pid), sleep(timeout).then(() => null)]);
