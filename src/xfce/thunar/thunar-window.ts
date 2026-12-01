@@ -19,6 +19,7 @@ import { ThunarWindowTabs, tabTitle, type TabTitle, type TabBehavior } from './t
 import { ThunarPreferencesDialogs, processAccelMap } from './thunar-preferences-dialog';
 import type { CloneValue, WorkerContext, WorkerProgram, ProgramMessage } from '../../vgtk/shell';
 import type { IconSurfaceSpec } from '../../vgtk/platform/types';
+import { ThunarPropertiesDialogs, propertiesDialogServices } from './thunar-properties-dialog';
 export interface NewWindowState {history:HistoryLists;firstVisible:string|null}
 export interface WindowTabsState {pages:{id:number;title:TabTitle}[];activeId:number|null;showTabs:boolean}
 export interface WindowSettings {
@@ -179,6 +180,7 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 		});
 	};
 
+	const propertiesDialogs=new ThunarPropertiesDialogs(propertiesDialogServices(context,resources),(type,payload)=>{if(!disposed)context.send(type,payload)});
 	const shortcuts=new ThunarShortcutsModel(services.fs,files,metadata,services.icons,prefs,services.env,scale,rows=>context.send('shortcuts',rows as unknown as CloneValue));
 	const publish=async()=>{
 		const id=++generation,smallIcons=prefs.getProperty<boolean>('misc-small-toolbar-icons');
@@ -227,6 +229,7 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 		async receive(message:ProgramMessage){
 			try{
 				if(message.type!=='window-init'&&!tabs.getActiveView())return;
+				if(await propertiesDialogs.receive(message))return;
 				switch(message.type){
 					case 'window-init':
 						if(started)return;
@@ -381,6 +384,28 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 						context.send('create-file-dialog',{id,folder,name:data.name,iconUrl:icon?.url??'',...(data.title?{title:data.title}:{})});
 						return;
 					}
+					case 'request-properties':{
+						// thunar_action_manager_action_properties: the selection, or
+						// the current folder when nothing is selected
+						const selected=view.getSelectedFiles(),directory=view.getCurrentDirectory();
+						const chosen=selected.map(uri=>view.model.getFiles().find(file=>file.uri===uri)).filter((file):file is ThunarFile=>file!==undefined);
+						const list=chosen.length?chosen:directory?[directory]:[];
+						if(list.length)await propertiesDialogs.open(list,true);
+						return;
+					}
+					case 'app-properties':{
+						// thunar_dbus_service_display_file_properties and
+						// _show_item_properties do not run the dialog: the call
+						// returns once the dialog is shown
+						const data=message.payload as {token?:number;uris?:unknown}|undefined;
+						if(typeof data?.token!=='number')return;
+						try{
+							const uris=Array.isArray(data.uris)?data.uris.filter((uri):uri is string=>typeof uri==='string'):[];
+							const list=await Promise.all(uris.map(uri=>files.getForUri(uri)));
+							if(list.length&&!disposed)await propertiesDialogs.open(list,false);
+						}finally{appDone(data.token)}
+						return;
+					}
 					case 'request-rename':{
 						const dir=view.getCurrentDirectory(),selected=view.getSelectedFiles();
 						if(job||!transferFS.renameNoReplace||!dir?.path||!dir.isWritable()||selected.length!==1)return;
@@ -484,6 +509,6 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 				}
 			}catch(error){context.send('error',error instanceof Error?error.message:String(error))}
 		},
-		dispose(){disposed=true;generation++;preferencesDialogs.dispose();job?.abort();conflict?.resolve('cancel');conflict=undefined;createRequest=undefined;patternRequest=undefined;openFoldersRequest=undefined;clearRenameRequest();stopClipboard?.();stopIcons();stopScale();shortcuts.dispose();pathButtons.clear();for(const id of [...prefSignals,...tabPrefSignals])prefs.disconnect(id);tabs.dispose();resources.dispose()},
+		dispose(){disposed=true;generation++;preferencesDialogs.dispose();propertiesDialogs.dispose();job?.abort();conflict?.resolve('cancel');conflict=undefined;createRequest=undefined;patternRequest=undefined;openFoldersRequest=undefined;clearRenameRequest();stopClipboard?.();stopIcons();stopScale();shortcuts.dispose();pathButtons.clear();for(const id of [...prefSignals,...tabPrefSignals])prefs.disconnect(id);tabs.dispose();resources.dispose()},
 	};
 }

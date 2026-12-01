@@ -90,6 +90,8 @@ function workers(){
 					worker.received.push(message);
 					if(message.type==='window-init'){worker.tab++;context.send('tabs',{pages:[{id:worker.tab}],activeId:worker.tab});await setTitle?.('Thunar window');}
 					if(message.type==='new-tab'){worker.tab++;context.send('tabs',{pages:[],activeId:worker.tab});}
+					// the window shows the properties dialog and answers at once
+					if(message.type==='app-properties')context.send('app-request-done',{token:message.payload.token});
 				},
 				dispose(){worker.disposed=true;},
 			};
@@ -226,9 +228,11 @@ test('handlers validate first; jobs reply at once, window dialogs need a window,
 		await assert.rejects(fm('DisplayApplicationChooserDialog','sbbss','/none',true,false,'',''),missingFile('/none'));
 		await assert.rejects(fm('DisplayApplicationChooserDialog','sbbss','/tmp/file',true,false,'nowhere',''),badDisplay);
 		await assert.rejects(fm('DisplayApplicationChooserDialog','sbbss','/tmp/file',true,false,'',''),chooser);
-		const properties=notPorted('The file properties dialog (thunar-properties-dialog.c)');
+		const noWindow=notPorted('A Thunar dialog without a Thunar window');
 		await assert.rejects(fm('DisplayFileProperties','sss','/none','',''),missingFile('/none'));
-		await assert.rejects(fm('DisplayFileProperties','sss','/tmp/file','',''),properties);
+		await assert.rejects(fm('DisplayFileProperties','sss','/tmp/file','nowhere',''),badDisplay);
+		// the properties dialog is shown by the topmost window; a daemon has none
+		await assert.rejects(fm('DisplayFileProperties','sss','/tmp/file','',''),noWindow);
 		await assert.rejects(fm('DisplayPreferencesDialog','ss','nowhere',''),badDisplay);
 		// the dialog is built by the topmost window; a daemon has none
 		const noWindow=notPorted('A Thunar dialog without a Thunar window');
@@ -295,7 +299,15 @@ test('org.freedesktop.FileManager1 handlers', async()=>{
 		assert.deepEqual(run.worker.list[1].received.map(m=>m.type),['window-init','tab-event']);
 		assert.equal(run.worker.list[1].received[1].payload.payload.uri,'file:///tmp/file');
 		assert.deepEqual(await fdo('ShowItemProperties',['/tmp/file','file:///none'],''),[]);
-		await assert.rejects(fdo('ShowItemProperties',['file:///tmp/file'],''),notPorted('The file properties dialog (thunar-properties-dialog.c)'));
+		// the topmost window shows the dialog for the files that load, and
+		// the call returns once it is shown (gtk_window_present, no gtk_dialog_run)
+		assert.deepEqual(await fdo('ShowItemProperties',['file:///tmp/file','file:///none','file:///home'],''),[]);
+		const asked=run.worker.list.flatMap(w=>w.received).filter(m=>m.type==='app-properties');
+		assert.equal(asked.length,1);
+		assert.deepEqual(asked[0].payload.uris,['file:///tmp/file','file:///home']);
+		await d.fm('DisplayFileProperties','sss','/tmp','','');
+		const second=run.worker.list.flatMap(w=>w.received).filter(m=>m.type==='app-properties');
+		assert.deepEqual(second[1].payload.uris,['file:///tmp']);
 	}finally{await d.stop();}
 });
 

@@ -221,7 +221,7 @@ export interface ThunarApplicationPlatform {
 	// gtk_dialog_run on a modal GtkMessageDialog: the response id
 	messageDialog(parent:ThunarParent,spec:AppMessageDialogSpec):Promise<number>;
 	// run a dialog of the topmost window's worker until it is answered
-	windowRequest(parent:ThunarParent,type:'app-rename-file'|'app-create-file'|'app-preferences-dialog',payload:Record<string,string|boolean>):Promise<void>;
+	windowRequest(parent:ThunarParent,type:'app-rename-file'|'app-create-file'|'app-preferences-dialog'|'app-properties',payload:Record<string,string|boolean|string[]>):Promise<void>;
 }
 
 // the GError an operation returns when its dialog or job is not ported
@@ -474,7 +474,12 @@ export class ThunarApplication implements ThunarDBusApplication {
 		return this.platform.executeFile(this,file,workingDirectory,screen,inTerminal,files,startupId);
 	}
 	async showChooserDialog():Promise<void>{throw notPorted('The application chooser dialog (thunar-chooser-dialog.c)');}
-	async showPropertiesDialog():Promise<void>{throw notPorted('The file properties dialog (thunar-properties-dialog.c)');}
+	// thunar_dbus_service_display_file_properties and _show_item_properties:
+	// a dialog without the Highlight tab, shown by the topmost window, which
+	// answers once the dialog is up (it is not run modally)
+	async showPropertiesDialog(screen:ThunarScreen,files:readonly ThunarFile[],_startupId:string|null):Promise<void>{
+		await this.platform.windowRequest(screen,'app-properties',{uris:files.map(file=>file.uri)});
+	}
 	// thunar_dbus_service_display_preferences_dialog: thunar_preferences_dialog_new
 	// (NULL), gtk_widget_show and thunar_application_take_window, then the reply;
 	// the dialog is built by the topmost window, which answers once it is shown
