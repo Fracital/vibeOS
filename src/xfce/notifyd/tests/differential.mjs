@@ -402,6 +402,9 @@ async function runArm(browser, arm, shared, transcript) {
 	rec('log level not-fully-shown', await xfset('/log-level', 'string', 'not-fully-shown'));
 	await pause(500);
 	await notify('Notify shown, not-fully-shown', ['diff-app', 0, '', 'Shown fully', 'not logged', [], {}, 1000]);
+	// every 1 s popup above expires before do-not-disturb closes what is
+	// open, so the close reason does not depend on how fast a popup maps
+	await settle('log levels before dnd', 4000);
 	await xfset('/do-not-disturb', 'bool', 'true');
 	await pause(500);
 	await notify('Notify hidden by dnd, not-fully-shown', ['diff-app', 0, '', 'Hidden by DnD', 'logged', [], {}, 1000]);
@@ -475,7 +478,11 @@ async function runArm(browser, arm, shared, transcript) {
 	await settle('settings', 1500);
 
 	// Quit releases both names; the next Notify activates the daemon again
-	rec('Quit', await step('call', { destination: 'org.xfce.Notifyd', path: '/org/xfce/Notifyd', interface: 'org.xfce.Notifyd', member: 'Quit' }));
+	// upstream completes the call and then leaves gtk_main; whether the
+	// reply leaves the process before it exits is a race in the wasm build
+	// (a reply in one Chromium DPR1 run, a client timeout in the next, the
+	// names released both times). The gate is that both names go away.
+	ev('Quit reply', await step('call', { destination: 'org.xfce.Notifyd', path: '/org/xfce/Notifyd', interface: 'org.xfce.Notifyd', member: 'Quit' }));
 	await pause(3000);
 	rec('owner after quit', await step('owner', 'org.freedesktop.Notifications'));
 	const again = await notify('Notify after quit', ['diff-app', 0, '', 'Again', 'activated', [], {}, 1000]);
@@ -508,13 +515,18 @@ async function settingsDialog(browser, arm, shared, step, rec, shot) {
 	// clicks write to xfconf, with each value's type, is the gated result.
 	await page.click(client.x + client.width / 2, client.y - 14);
 	await pause(1000);
+	// Only controls that keep the dialog's layout: do-not-disturb and the
+	// log switch change the info bar's lines and move every control under
+	// it, so offsets taken from one arm would miss in the other (2026-12-01,
+	// Chromium DPR1: the wasm arm's later clicks all landed beside their
+	// controls). Their xfconf writes are gated by the xfconf steps above.
 	const plan = [
-		['General', '#do_not_disturb'], ['General', '#do_not_disturb'], ['General', '#gauge_ignores_dnd'],
+		['General', '#gauge_ignores_dnd'],
 		['General', '#do_fadeout'], ['General', '#do_slideout'],
 		['Appearance', '#expire_timeout_enabled'], ['Appearance', '#expire_timeout_allow_override'], ['Appearance', '#expire_timeout_sbtn .g-button.up'],
 		['Appearance', '#show_text_with_gauge'],
 		['Appearance', '#min_width_enabled'], ['Appearance', '#min_width .g-button.up'],
-		['Log', '#log_switch'], ['Log', '#log_max_size_enabled'],
+		['Log', '#log_max_size_enabled'],
 	];
 	if (arm === 'native') {
 		shared.dialogClicks = [];
