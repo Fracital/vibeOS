@@ -18,7 +18,7 @@ export interface TreeCellRenderer {
 	iconColumn?:number; iconUrl?:string; size?:number;
 	visibleColumn?:number; activeColumn?:number; visible?:boolean;
 	xpad?:number; ypad?:number; xalign?:number; yalign?:number;
-	weight?:number; ellipsize?:'none'|'start'|'middle'|'end'; widthChars?:number; singleParagraphMode?:boolean;
+	weight?:number; weightColumn?:number; styleColumn?:number; ellipsize?:'none'|'start'|'middle'|'end'; widthChars?:number; singleParagraphMode?:boolean;
 	activatable?:boolean;
 }
 interface PackedCell {renderer:TreeCellRenderer;expand:boolean;end:boolean;id:number}
@@ -468,6 +468,9 @@ export class GtkTreeView extends GtkWidget {
 				const mode=r.ellipsize==='start'?1:r.ellipsize==='middle'?2:r.ellipsize==='end'?3:0;
 				node.style.whiteSpace='nowrap';node.style.textAlign=(r.xalign??0)>=0.5?'right':'left';
 				if(r.weight!==undefined)node.style.fontWeight=String(r.weight);
+				// the "weight" and "style" attributes bound to model columns
+				if(r.weightColumn!==undefined&&model.get(iter,r.weightColumn)!=null)node.style.fontWeight=String(model.get(iter,r.weightColumn));
+				if(r.styleColumn!==undefined&&model.get(iter,r.styleColumn)==='italic')node.style.fontStyle='italic';
 				if(r.markupColumn!==undefined){node.dataset.pangoMarkup=String(model.get(iter,r.markupColumn)??'');node.append(pangoMarkup(node.dataset.pangoMarkup,document));node.style.whiteSpace=r.singleParagraphMode?'nowrap':'pre';if(r.singleParagraphMode)node.dataset.pangoSingleParagraph='';}
 				else{node.textContent=String(r.textColumn!==undefined?model.get(iter,r.textColumn)??'':r.text??'');node.dataset.pangoPlainText='';}
 				if(mode){node.dataset.ellipsizedText=String(mode);node.dataset.widthChars=String(r.widthChars??-1);node.style.overflow='hidden';node.style.textOverflow='ellipsis';}
@@ -869,6 +872,24 @@ export class GtkTreeView extends GtkWidget {
 		visit(); this.render();
 	}
 	collapseAll(): void { this.expanded.clear(); this.render(); }
+	// gtk_tree_view_expand_to_path: the row and each of its ancestors
+	expandToPath(path:TreePath):void{
+		const model=this.model;if(!model)return;
+		for(let depth=1;depth<=path.length;depth++){
+			const iter=model.getIter(path.slice(0,depth));
+			if(iter&&model.getRows(iter).length&&!this.expanded.has(iter)){this.expanded.add(iter);this.emit('row-expanded',iter,model.getPath(iter));}
+		}
+		this.render();
+	}
+	// gtk_tree_view_collapse_row
+	collapseRow(path:TreePath):boolean{
+		const iter=this.model?.getIter(path);
+		if(!iter||!this.expanded.delete(iter))return false;
+		this.emit('row-collapsed',iter,this.model!.getPath(iter));this.render();
+		return true;
+	}
+	// gtk_tree_view_row_expanded
+	rowExpanded(path:TreePath):boolean{const iter=this.model?.getIter(path);return iter!==undefined&&this.expanded.has(iter);}
 	override dispose(): void {
 		this.dead = true;
 		for(const label of this.table.querySelectorAll<HTMLElement>('[data-vgtk-pango-text]'))clearPangoText(label);

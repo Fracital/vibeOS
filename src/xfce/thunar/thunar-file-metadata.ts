@@ -142,6 +142,16 @@ export class ThunarFileMetadata {
 		}
 		return result;
 	}
+	// g_content_type_get_icon: the xdgmime icon, the type with '/' turned into
+	// '-', then the generic icon or <media>-x-generic, as one GThemedIcon
+	async contentTypeIconNames(mime:string):Promise<string[]> {
+		await this.load();
+		const names:string[]=[];
+		const named=this.namedIcons.get(mime);if(named)names.push(named);
+		names.push(mime.replaceAll('/','-'));
+		names.push(this.genericIcons.get(mime)??mime.split('/')[0]+'-x-generic');
+		return names;
+	}
 	getXdgName(file:ThunarFile):string|undefined {
 		for(const [key] of specialDirs)if(file.path===this.userDirs.get(key))return key;
 		return undefined;

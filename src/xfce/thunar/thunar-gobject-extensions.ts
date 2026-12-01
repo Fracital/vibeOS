@@ -23,3 +23,18 @@ export function patternMatch(pattern:string,text:string):boolean{
 	while(p[i]==='*')i++;
 	return i===p.length;
 }
+
+// thunar_g_strescape (thunar-gobject-extensions.c:136): g_strescape over the
+// UTF-8 bytes leaves spaces alone, so a backslash goes before each space for
+// the chooser dialog's custom command entry to keep a path as one argument
+export function gStrescape(source:string):string{
+	const named:Record<number,string>={8:'b',12:'f',10:'n',13:'r',9:'t',11:'v',92:'\\',34:'"'};
+	let escaped='';
+	for(const byte of new TextEncoder().encode(source)){
+		if(byte===0)break;
+		if(named[byte]!==undefined)escaped+='\\'+named[byte];
+		else if(byte<0x20||byte>=0o177)escaped+='\\'+(byte>>6&7)+(byte>>3&7)+(byte&7);
+		else escaped+=String.fromCharCode(byte);
+	}
+	return escaped.replaceAll(' ','\\ ');
+}
