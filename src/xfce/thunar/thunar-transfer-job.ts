@@ -133,3 +133,42 @@ export function moveInto(fs:TransferFileSystem,sources:readonly string[],directo
 export function linkInto(fs:TransferFileSystem,sources:readonly string[],directory:string,options:TransferOptions={}):Promise<string[]>{
 	return transferInto(fs,sources,directory,'link',options);
 }
+// thunar_io_jobs_copy_files with an explicit target per source
+// (thunar_application_copy_to, FileManager.CopyTo). A target equal to its
+// source gets the next "copy of" name, as thunar_transfer_job_copy_file does.
+export async function copyTo(fs:TransferFileSystem,sources:readonly string[],targets:readonly string[],options:TransferOptions={}):Promise<string[]>{
+	if(sources.length!==targets.length)throw new GioError('INVALID_ARGUMENT','The number of source and target filenames must be the same');
+	if(!fs.lstat||!fs.copyNoReplace)throw new GioError('NOT_SUPPORTED','Exclusive copy is not supported yet');
+	const pairs=sources.map((source,i)=>[localLocation(source).path,localLocation(targets[i]).path] as const);
+	const nodes:TransferNode[]=[];
+	for(const [source] of pairs){
+		check(options);
+		if(source==='/')throw new GioError('NOT_SUPPORTED','The filesystem root cannot be transferred');
+		nodes.push(await collectNode(fs,source,await fs.lstat(source),options));
+	}
+	const completed:string[]=[];
+	for(let i=0;i<pairs.length;i++){
+		const [source,target]=pairs[i],node=nodes[i];
+		const directory=target.slice(0,target.lastIndexOf('/'))||'/',name=target.slice(target.lastIndexOf('/')+1);
+		let destination=target,rename=destination===source;
+		for(;;){
+			check(options);
+			if(rename){
+				const names=new Set(await fs.readDir(directory));names.add(name);
+				destination=childPath(directory,nextNewFileNameRaw(names,name,'copy',node.info.directory&&!symlink(node.info)));
+			}
+			let created=false;
+			try{await copyNode(fs,node,destination,options,()=>{created=true});completed.push(destination);options.onCopied?.(source,destination);break;}
+			catch(error){
+				if(created||!isExists(error,destination))throw queryError(error,destination);
+				if(rename)continue;
+				const choice=await options.ask?.(source,destination)??'cancel';
+				check(options);
+				if(choice==='skip')break;
+				if(choice==='rename'){rename=true;continue}
+				throw queryError(error,destination);
+			}
+		}
+	}
+	return completed;
+}

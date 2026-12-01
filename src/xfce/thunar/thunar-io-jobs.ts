@@ -59,3 +59,61 @@ export async function renameFile(files:ThunarFileCache,file:ThunarFile,name:stri
 	file.changed();
 	notify?.(oldUri,file.uri);
 }
+
+// g_uri_escape_string (path, "/", FALSE): unreserved characters and "/"
+// stay, every other UTF-8 byte is %XX with upper case hex.
+export function escapeTrashPath(path:string):string{
+	let out='';
+	for(const byte of new TextEncoder().encode(path)){
+		const c=String.fromCharCode(byte);
+		out+=/[A-Za-z0-9\-._~/]/.test(c)?c:'%'+byte.toString(16).toUpperCase().padStart(2,'0');
+	}
+	return out;
+}
+// g_date_time_format (local, "%Y-%m-%dT%H:%M:%S")
+function deletionDate(now:Date):string{
+	const p=(n:number)=>String(n).padStart(2,'0');
+	return now.getFullYear()+'-'+p(now.getMonth()+1)+'-'+p(now.getDate())+'T'+p(now.getHours())+':'+p(now.getMinutes())+':'+p(now.getSeconds());
+}
+export type TrashFileSystem=Pick<FileSystem,'stat'|'mkdir'|'rename'|'unlink'>&{createExclusive?:FileSystem['createExclusive'];renameNoReplace?:FileSystem['renameNoReplace']};
+// GLib 2.84 g_local_file_trash for a file under the home directory: the
+// home trash $XDG_DATA_HOME/Trash with info/ and files/ (0700), the first
+// free "NAME" or "NAME.N" (N from 2) claimed by an exclusive .trashinfo,
+// then the rename; the info file is removed again if the rename fails.
+// Files outside the home directory need the per-mount .Trash-UID
+// directories, which the vibeOS guest does not have: G_IO_ERROR_NOT_SUPPORTED
+// as GLib reports when no trash directory can be used.
+export async function trashFile(fs:TrashFileSystem,path:string,home:string,dataHome:string,now=new Date()):Promise<string>{
+	const local=localLocation(path).path;
+	if(local==='/'||!(local.startsWith(home.replace(/\/+$/,'')+'/')))
+		throw new GioError('NOT_SUPPORTED','Unable to find or create trash directory for '+local);
+	if(local.startsWith(dataHome.replace(/\/+$/,'')+'/Trash/')||local===dataHome.replace(/\/+$/,'')+'/Trash')
+		throw new GioError('NOT_SUPPORTED','Unable to trash file '+local+': trashing the trash is not supported');
+	if(!fs.createExclusive)throw new GioError('NOT_SUPPORTED','Exclusive file creation is not supported');
+	try{await fs.stat(local)}catch(error){
+		const mapped=queryError(error,local);
+		if(mapped instanceof GioError)throw new GioError(mapped.code,'Error trashing file '+local+': '+mapped.message.slice(mapped.message.lastIndexOf(': ')+2));
+		throw mapped;
+	}
+	const trash=dataHome.replace(/\/+$/,'')+'/Trash';
+	for(const dir of [trash,trash+'/info',trash+'/files'])await fs.mkdir(dir,true).catch(()=>{});
+	const basename=local.slice(local.lastIndexOf('/')+1);
+	const data=new TextEncoder().encode('[Trash Info]\nPath='+escapeTrashPath(local)+'\nDeletionDate='+deletionDate(now)+'\n');
+	// get_unique_filename: the number goes before the first dot
+	const dot=basename.indexOf('.');
+	for(let i=1;;i++){
+		const name=i===1?basename:dot>=0?basename.slice(0,dot)+'.'+i+basename.slice(dot):basename+'.'+i;
+		const info=trash+'/info/'+name+'.trashinfo';
+		try{await fs.createExclusive(info,data,0o600)}
+		catch(error){if(isExists(error,info)&&i<1000)continue;throw queryError(error,info)}
+		const target=trash+'/files/'+name;
+		try{
+			if(fs.renameNoReplace)await fs.renameNoReplace(local,target);else await fs.rename(local,target);
+		}catch(error){
+			await fs.unlink(info).catch(()=>{});
+			const mapped=queryError(error,local);
+			throw new GioError(mapped instanceof GioError?mapped.code:'FAILED','Unable to trash file '+local+': '+(error instanceof Error?error.message:String(error)));
+		}
+		return target;
+	}
+}

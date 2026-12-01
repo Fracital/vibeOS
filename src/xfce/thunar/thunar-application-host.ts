@@ -249,6 +249,9 @@ export async function runThunar(io:NativeCliInvocation,services:PlatformServices
 
 	const platform:ThunarApplicationPlatform={
 		files,
+		fs:services.fs as ThunarApplicationPlatform['fs'],
+		home:services.env.HOME??'/home/user',
+		dataHome:services.env.XDG_DATA_HOME||(services.env.HOME??'/home/user')+'/.local/share',
 		cwd:io.cwd,
 		displayName:view?.openWindow?services.env.VIBEOS_SESSION_DISPLAY_NAME||'Broadway':null,
 		stderr:text=>environment.output.stderr(text),

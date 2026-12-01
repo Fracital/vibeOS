@@ -12,7 +12,9 @@
 // management, udev volume management, libcanberra and the accel map are
 // compiled out of the wasm build or not ported; the dialogs and jobs the
 // operations below need are named in the GError each one returns.
-import { ThunarFileCache, GioError, fileLocation, type ThunarFile } from './thunar-file';
+import { ThunarFileCache, GioError, fileLocation, localLocation, type ThunarFile } from './thunar-file';
+import { copyTo, copyInto, moveInto, linkInto, type TransferFileSystem } from './thunar-transfer-job';
+import { trashFile, type TrashFileSystem } from './thunar-io-jobs';
 import { pokeFile, type BrowserMountOperations } from './thunar-browser';
 import { ThunarDBusService, type ThunarDBusApplication, type ThunarDBusWindow, type ThunarScreen } from './thunar-dbus-service';
 import type { ThunarPreferences } from './thunar-preferences';
@@ -186,6 +188,11 @@ export interface ThunarWindowHandle extends ApplicationWindow,ThunarDBusWindow {
 // What GTK, GDK and the ported window give the application in this process.
 export interface ThunarApplicationPlatform {
 	readonly files:ThunarFileCache;
+	// the guest file system the transfer and trash jobs run on
+	readonly fs:TransferFileSystem&TrashFileSystem;
+	// g_get_home_dir and g_get_user_data_dir, for the home trash
+	readonly home:string;
+	readonly dataHome:string;
 	// g_get_current_dir
 	readonly cwd:string;
 	// gdk_display_get_name of the one display, or null without a display
@@ -214,6 +221,8 @@ export interface ThunarApplicationPlatform {
 
 // the GError an operation returns when its dialog or job is not ported
 export const notPorted=(what:string)=>new GioError('NOT_SUPPORTED',what+' is not ported to vibeOS');
+// thunar_file_cached_display_name of a local target folder
+const displayName=(location:string)=>{try{const path=localLocation(location).path;return path==='/'?'/':path.slice(path.lastIndexOf('/')+1);}catch{return location;}};
 const errorMessage=(error:unknown)=>error instanceof Error?error.message:String(error);
 
 // ThunarApplication
@@ -467,20 +476,59 @@ export class ThunarApplication implements ThunarDBusApplication {
 	// thunar_application_create_file and create_file_from_template
 	async createFile():Promise<void>{throw notPorted('The create file dialog without a Thunar window (thunar_dialogs_show_create)');}
 	async createFileFromTemplate():Promise<void>{throw notPorted('The create file dialog without a Thunar window (thunar_dialogs_show_create)');}
-	// thunar_application_copy_to, copy_into, move_into and link_into
-	async copyTo():Promise<void>{throw notPorted('The progress dialog for transfer jobs (thunar-progress-dialog.c)');}
-	async copyInto():Promise<void>{throw notPorted('The progress dialog for transfer jobs (thunar-progress-dialog.c)');}
-	async moveInto():Promise<void>{throw notPorted('The progress dialog for transfer jobs (thunar-progress-dialog.c)');}
-	async linkInto():Promise<void>{throw notPorted('The progress dialog for transfer jobs (thunar-progress-dialog.c)');}
+	// thunar_application_launch: the D-Bus method returns once the job is
+	// queued; the job runs on, and its errors go where the progress dialog
+	// would show them (thunar_dialogs_show_job_error)
+	private launchJob(parent:ThunarParent,title:string,job:()=>Promise<unknown>):void{
+		void job().catch(error=>this.platform.showError(parent,error,title));
+	}
+	// thunar_application_collect_and_launch: TARGET/basename per source, an
+	// error for the root node; thunar_application_drop_descendant_files_from_list
+	private collectTargets(sources:readonly string[]):string[]{
+		const paths=sources.map(source=>localLocation(source).path);
+		const kept=paths.filter(path=>!paths.some(other=>other!==path&&path.startsWith(other.replace(/\/+$/,'')+'/')));
+		if(kept.some(path=>path==='/'))throw new GioError('INVAL','Invalid argument','g-file-error-quark');
+		return kept;
+	}
+	// thunar_application_copy_to
+	async copyTo(screen:ThunarScreen,sources:readonly string[],targets:readonly string[]):Promise<void>{
+		if(sources.length!==targets.length)return;
+		this.launchJob(screen,'Copying files...',()=>copyTo(this.platform.fs,sources,targets));
+	}
+	// thunar_application_copy_into
+	async copyInto(screen:ThunarScreen,sources:readonly string[],target:string):Promise<void>{
+		if(!sources.length)return;
+		let list:string[];
+		try{list=this.collectTargets(sources);}catch(error){await this.platform.showError(screen,error,'Failed to launch operation');return;}
+		this.launchJob(screen,'Copying files to "'+displayName(target)+'"...',()=>copyInto(this.platform.fs,list,target));
+	}
+	// thunar_application_move_into
+	async moveInto(screen:ThunarScreen,sources:readonly string[],target:string):Promise<void>{
+		if(!sources.length)return;
+		let list:string[];
+		try{list=this.collectTargets(sources);}catch(error){await this.platform.showError(screen,error,'Failed to launch operation');return;}
+		this.launchJob(screen,'Moving files into "'+displayName(target)+'"...',()=>moveInto(this.platform.fs,list,target));
+	}
+	// thunar_application_link_into
+	async linkInto(screen:ThunarScreen,sources:readonly string[],target:string):Promise<void>{
+		if(!sources.length)return;
+		let list:string[];
+		try{list=this.collectTargets(sources);}catch(error){await this.platform.showError(screen,error,'Failed to launch operation');return;}
+		this.launchJob(screen,'Creating symbolic links in "'+displayName(target)+'"...',()=>linkInto(this.platform.fs,list,target));
+	}
 	// thunar_application_unlink_files: confirmation dialog, then the unlink job
 	async unlinkFiles(_screen:ThunarScreen,files:readonly ThunarFile[]):Promise<void>{
 		if(!files.length)return;
 		throw notPorted('The delete confirmation dialog and unlink job (thunar_io_jobs_unlink_files)');
 	}
-	// thunar_application_trash_files: an empty list fails its precondition and does nothing
-	async trashFiles(_screen:ThunarScreen,files:readonly ThunarFile[]):Promise<void>{
+	// thunar_application_trash_files: an empty list fails its precondition
+	// and does nothing; _thunar_io_jobs_trash runs g_file_trash per file
+	async trashFiles(screen:ThunarScreen,files:readonly ThunarFile[]):Promise<void>{
 		if(!files.length)return;
-		throw notPorted('The trash job (thunar_io_jobs_trash_files)');
+		const {fs,home,dataHome}=this.platform;
+		this.launchJob(screen,'Moving files into the trash...',async()=>{
+			for(const file of files)await trashFile(fs,file.uri,home,dataHome);
+		});
 	}
 	// thunar_application_empty_trash
 	async emptyTrash():Promise<void>{throw notPorted('The empty trash confirmation dialog and job (thunar_io_jobs_unlink_files)');}
