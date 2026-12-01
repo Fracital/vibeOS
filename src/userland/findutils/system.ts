@@ -60,8 +60,9 @@ export interface SpawnOptions {
 	cwd: Bytes;
 	env: Record<Bytes, Bytes>;
 	// 'inherit' keeps the caller's stdin, 'null' reads /dev/null (xargs
-	// without -o), 'tty' opens /dev/tty (xargs -o).
-	stdin: 'inherit' | 'null' | 'tty';
+	// without -o), 'tty' opens /dev/tty (xargs -o), 'closed' leaves fd 0
+	// closed (find -ok: its open_safer of /dev/null cannot take fd 0).
+	stdin: 'inherit' | 'null' | 'tty' | 'closed';
 }
 // Exactly one of status, signal or errno. errno is an exec failure
 // (ENOENT, EACCES, E2BIG...) reported before the program ran.

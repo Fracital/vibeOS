@@ -82,7 +82,7 @@ export async function launch(f: Find, ctl: BuildcmdControl, usercontext: unknown
 	let pid = 0;
 	if (errno === null) {
 		try {
-			const child = await sys.spawn(argv, { cwd, env: sys.env, stdin: execp.close_stdin ? 'null' : 'inherit' });
+			const child = await sys.spawn(argv, { cwd, env: sys.env, stdin: execp.close_stdin ? 'closed' : 'inherit' });
 			pid = child.pid;
 			r = await child.wait;
 		} catch (e) {

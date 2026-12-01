@@ -4,7 +4,7 @@
 // the *.test.mjs files import it.
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
-import { spawn as nodeSpawn } from 'node:child_process';
+import { spawn as nodeSpawn, spawnSync } from 'node:child_process';
 import { registerHooks } from 'node:module';
 
 // Resolve the extensionless relative imports of the .ts sources.
@@ -84,6 +84,20 @@ export function nodeSystem(opts = {}) {
 			const list = [];
 			try { for await (const d of dir) list.push({ name: S(d.name), type: typeOf(d), ino: 0 }); }
 			catch (e) { fail(e); }
+			// d_ino: Node's Dirent lacks it, so lstat each entry; in a
+			// directory without search permission ask Python's scandir.
+			let blocked = false;
+			for (const d of list) {
+				try { d.ino = Number((await fsp.lstat(Buffer.concat([R(p), Buffer.from('/'), B(d.name)]), { bigint: true })).ino); }
+				catch { blocked = true; }
+			}
+			if (blocked) {
+				const r = spawnSync('python3', ['-I', '-c', 'import os,sys\nfor e in os.scandir(os.fsencode(sys.argv[1])): sys.stdout.buffer.write(e.name + b"\\0" + str(e.inode()).encode() + b"\\0")', R(p).toString('latin1')], { encoding: 'latin1' });
+				const f = r.stdout.split('\0');
+				const inos = new Map();
+				for (let i = 0; i + 1 < f.length; i += 2) inos.set(f[i], Number(f[i + 1]));
+				for (const d of list) d.ino = inos.get(d.name) ?? d.ino;
+			}
 			return list;
 		},
 		async readlink(p) { try { return S(await fsp.readlink(R(p), { encoding: 'buffer' })); } catch (e) { fail(e); } },
@@ -110,7 +124,17 @@ export function nodeSystem(opts = {}) {
 		},
 		async spawn(argv, o) {
 			const stdin = o.stdin === 'inherit' ? 'pipe' : 'ignore';
-			const child = nodeSpawn(Buffer.from(argv[0], 'latin1').toString(), argv.slice(1).map(a => Buffer.from(a, 'latin1').toString()), {
+			let file = Buffer.from(argv[0], 'latin1').toString(), args = argv.slice(1).map(a => Buffer.from(a, 'latin1').toString());
+			if (o.stdin === 'closed') {
+				// Node cannot leave fd 0 closed; a shell can. Resolve the
+				// program first so a missing one still fails as an exec error.
+				const dirs = argv[0].includes('/') ? [''] : (o.env.PATH ?? '/usr/bin:/bin').split(':');
+				const found = dirs.map(d => (d ? d + '/' : '') + argv[0]).find(c => { try { fs.accessSync(c.startsWith('/') ? c : Buffer.from(o.cwd, 'latin1').toString() + '/' + c, fs.constants.X_OK); return fs.statSync(c.startsWith('/') ? c : Buffer.from(o.cwd, 'latin1').toString() + '/' + c).isFile(); } catch { return false; } });
+				if (!found) return { pid: 0, wait: Promise.resolve({ errno: 'ENOENT' }) };
+				args = ['-c', 'exec "$@" <&-', 'sh', file, ...args];
+				file = '/bin/sh';
+			}
+			const child = nodeSpawn(file, args, {
 				cwd: Buffer.from(o.cwd, 'latin1').toString(),
 				env: Object.fromEntries(Object.entries(o.env).map(([k, v]) => [Buffer.from(k, 'latin1').toString(), Buffer.from(v, 'latin1').toString()])),
 				stdio: [stdin, 'pipe', 'pipe'],

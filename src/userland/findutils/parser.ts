@@ -1193,13 +1193,15 @@ async function get_relative_timestamp(f: Find, str: Bytes, xval: number, origin:
 	// xstrtod rejects ERANGE overflow, but not a literal "inf".
 	if (!Number.isFinite(offset) && !Number.isNaN(offset) && !/inf/i.test(str)) return null;
 	if (Number.isNaN(offset)) await error(f.proc, 1, 0, 'invalid not-a-number argument: `' + str + "'");
-	if (!Number.isFinite(offset)) await error(f.proc, 1, 0, overflowmessage.replace('%s', str));
 	// Split into whole seconds and a fraction (modf), then nanoseconds.
 	const total = offset * sec_per_unit;
 	const seconds = Math.trunc(total);
 	const nanosec = (total - seconds) * 1.0e9;
-	const sec = origin.sec - seconds;
-	if (!Number.isSafeInteger(sec) || Math.abs(sec) > 9223372036854775807) await error(f.proc, 1, 0, overflowmessage.replace('%s', str));
+	// (time_t) of a double out of range is INT64_MIN on x86-64 (cvttsd2si),
+	// which is what the overflow check below then sees.
+	let sec = origin.sec - seconds;
+	if (!(sec >= -9223372036854775808 && sec < 9223372036854775808)) sec = -9223372036854775808;
+	if ((origin.sec < sec) !== (seconds < 0)) await error(f.proc, 1, 0, overflowmessage.replace('%s', str));
 	const ts = { sec, nsec: Math.trunc(origin.nsec - nanosec) };
 	if (origin.nsec < nanosec) {
 		// Perform a carry operation.

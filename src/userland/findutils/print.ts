@@ -8,7 +8,7 @@ import {
 	type Find, type FormatVal, type ParserTable, type Predicate, type Segment,
 	KIND_PLAIN, KIND_STOP, KIND_FORMAT, NeedsNothing, NeedsLinkName, NeedsType, NeedsInodeNumber, NeedsStatInfo, NeedsAccessInfo,
 } from './defs';
-import { insert_primary_withpred, nonfatal_target_file_error, nonfatal_nontarget_file_error, safely_quote_err_filename } from './util';
+import { insert_primary_withpred, following_links, nonfatal_target_file_error, nonfatal_nontarget_file_error, safely_quote_err_filename } from './util';
 import { base_name, print_quoted } from './pred';
 import { filesystem_type } from './fstype';
 
@@ -366,12 +366,16 @@ async function do_fprintf(f: Find, dest: FormatVal, segment: Segment, pathname: 
 		} else await checked_fprintf(f, dest, text, mode_to_filetype(stat_buf.mode & S_IFMT));
 		break;
 	case 'y': await checked_fprintf(f, dest, text, mode_to_filetype(stat_buf.mode & S_IFMT)); break;
-	case 'Z':
-		// getfilecon fails: no SELinux contexts on this system.
+	case 'Z': {
+		// getfilecon fails: the file has no SELinux context (ENODATA),
+		// unless looking it up fails first, as lgetxattr would.
+		let code = 'ENODATA';
+		try { await (following_links(f) ? f.sys.stat(f.state.rel_sys) : f.sys.lstat(f.state.rel_sys)); } catch (e) { code = errnoOf(e); }
 		await checked_fprintf(f, dest, text, '');
-		await error(f.proc, 0, 'ENODATA', 'getfilecon failed: ' + safely_quote_err_filename(f, pathname));
+		await error(f.proc, 0, code, 'getfilecon failed: ' + safely_quote_err_filename(f, pathname));
 		f.state.exit_status = 1;
 		break;
+	}
 	case '%': await checked_put(f, dest, text.slice(0, segment.text_len)); break;
 	}
 }

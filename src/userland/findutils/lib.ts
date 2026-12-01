@@ -23,7 +23,7 @@ const reasons: Record<string, string> = {
 	ENOTEMPTY: 'Directory not empty', ELOOP: 'Too many levels of symbolic links',
 	EOVERFLOW: 'Value too large for defined data type', ENOTSUP: 'Operation not supported',
 	EOPNOTSUPP: 'Operation not supported', ESTALE: 'Stale file handle', EDQUOT: 'Disk quota exceeded',
-	ENOTCONN: 'Transport endpoint is not connected', ECONNREFUSED: 'Connection refused', ETIMEDOUT: 'Connection timed out',
+	ENODATA: 'No data available', ENOTCONN: 'Transport endpoint is not connected', ECONNREFUSED: 'Connection refused', ETIMEDOUT: 'Connection timed out',
 };
 export const strerror = (code: string): string => reasons[code] ?? code;
 
