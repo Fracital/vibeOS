@@ -2,7 +2,7 @@
 // (.handoff/js-ports-default-on.md). Kept free of imports so the default
 // desktop path can read it without loading the native port runtime.
 // native-<id>=0 turns one port off, native-all=0 turns every port off.
-export const defaultNativePorts: readonly string[] = ['about', 'xfconf-query', 'session', 'busybox', 'notifyd', 'notifyd-config'];
+export const defaultNativePorts: readonly string[] = ['about', 'xfconf-query', 'session', 'busybox', 'notifyd', 'notifyd-config', 'xfdesktop'];
 
 // CLI programs a JS port provides that the session build does not package
 // as wasm (the xfce4-screenshooter reference is dialog only: Broadway has no
