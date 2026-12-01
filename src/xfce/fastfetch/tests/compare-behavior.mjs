@@ -146,9 +146,9 @@ const install = async function (files) {
 // different moment, and so does DateTime; "pid", each run is its own
 // process; "self", the invoking process: fastfetch.wasm has its own pthreads
 // and a /proc/PID/statm, so Processes counts its threads and Top lists it,
-// while the port's process has one thread and no statm; "sampling", Top's
-// CPU percentages are rates over each run's own sampling window, and the
-// list is ordered by them. A pair is a
+// while the port's process has one thread and no statm; "sampling", Top
+// picks and orders its processes by CPU rates over each run's own sampling
+// window. A pair is a
 // residual only when masking exactly those fields makes it byte-identical;
 // it never counts as a match.
 function namedResiduals(wasm, js) {
@@ -173,12 +173,14 @@ function namedResiduals(wasm, js) {
 	const pa = pidMask(wasm.pid)(a), pb = pidMask(js.pid)(b);
 	if ((pa !== a || pb !== b) && a !== b) used.push('pid');
 	a = pa; b = pb;
-	// Top as a set of processes with their memory and I/O, without the CPU
-	// rates and the order the rates gave
+	// Top lists the processes with the highest CPU rate over each run's own
+	// sampling window, so which processes it lists, their order and their
+	// rates all vary between two runs; only the list's presence and shape
+	// are compared here (the trace replay checks Top byte for byte)
 	const sampling = t => {
-		const lines = t.split('\n'), top = lines.filter(l => /Top Processes \d+/.test(l)).map(l => l.replace(/^\x1b\[m\x1b\[\?7l/, '').replace(/Top Processes \d+/, 'Top Processes').replace(/CPU (\x1b\[[0-9;]*m)?[\d.]+%/, 'CPU #')).sort();
-		if (top.length) t = [...lines.filter(l => !/Top Processes \d+/.test(l)), ...top].join('\n');
-		return t.replace(/("type": "Top",\s*"result": \[)([\s\S]*?)(\n    \])/g, (_, head, body, tail) => head + (body.match(/\{[^}]*\}/g) ?? []).map(e => e.replace(/"cpuPercent": [\d.e+-]+/, '"cpuPercent": #')).sort().join(',') + tail);
+		const lines = t.split('\n'), top = lines.filter(l => /Top Processes( \d+)?(\x1b\[m)?:/.test(l));
+		if (top.length) t = [...lines.filter(l => !top.includes(l)), 'Top#'].join('\n');
+		return t.replace(/("type": "Top",\s*"result": )\[[\s\S]*?\n    \]/g, '$1#');
 	};
 	{
 		const sa = sampling(a), sb = sampling(b);
