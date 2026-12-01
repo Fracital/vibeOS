@@ -44,7 +44,7 @@ interface V86Instance {
 	run(): void;
 	restart(): void;
 	destroy(): void | Promise<void>;
-	speaker_adapter?: { audio_context?: AudioContext | null };
+	speaker_adapter?: { audio_context?: AudioContext | null; dac?: { node_processor?: AudioWorkletNode | null } | null };
 	is_running(): boolean;
 	keyboard_set_status(enabled: boolean): void;
 	keyboard_send_text(text: string): Promise<void>;
@@ -115,6 +115,21 @@ let v86ScriptPromise: Promise<void> | null = null;
 let relayInstalled = false;
 
 const quietAudio = new WeakSet<AudioContext>();
+
+// v86's speaker loads its DAC's AudioWorklet module with addModule().then() and no rejection
+// handler, and v86's destroy () closes the AudioContext. A context closed while the module is
+// still loading rejects that promise, uncaught, as "AbortError: Unable to load a worklet's
+// module." (check-production's chromium.console.emulator, about 1 run in 3 on 2026-12-01, when
+// the window closed right after the machine loaded). The module loads in about 10 ms, and the
+// DAC sets node_processor once it has, so the machine is torn down after that. v86's DAC for
+// browsers without AudioWorklet has no node_processor and is torn down at once, and a module that
+// never loads holds the teardown for 5 s at most.
+const speakerLoaded = async (vm: V86Instance): Promise<void> => {
+	const dac = vm.speaker_adapter?.dac;
+	if (!dac || !('node_processor' in dac) || !vm.speaker_adapter?.audio_context) return;
+	const end = Date.now() + 5000;
+	while (!dac.node_processor && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 10));
+};
 
 // the embedding host's network and relay (BrowserHost.fetch, BrowserHost.relay): with them the
 // emulator's files come from their pinned sources and its streamed disks through the host's proxy,
@@ -588,6 +603,7 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 				if (!old) return;
 				await loads.get(old);
 				if (!(old as V86Instance & { v86?: unknown }).v86) return;
+				await speakerLoaded(old);
 				try { await old.stop(); } catch (error) { console.error('v86 stop:', error); }
 				try { await old.destroy(); } catch (error) { console.error('v86 destroy:', error); }
 			};
