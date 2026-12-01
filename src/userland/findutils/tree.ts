@@ -783,4 +783,3 @@ export async function print_tree(f: Find, fp: Stream, node: Predicate | null, in
 		await print_tree(f, fp, node.pred_right, indent + 1);
 	} else await fp.put('no right.\n');
 }
-

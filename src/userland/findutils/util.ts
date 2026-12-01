@@ -454,4 +454,3 @@ export async function fatal_nontarget_file_error(f: Find, e: string | 0, name: B
 	await report_file_err(f, 1, e, false, name);
 	throw new Exit(1);
 }
-

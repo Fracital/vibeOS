@@ -478,4 +478,3 @@ export function pred_sanity_check(predicates: Predicate | null): void {
 		if (t === ARG_ACTION && !p.side_effects) throw new Error('assertion failed: action without side effects');
 	}
 }
-

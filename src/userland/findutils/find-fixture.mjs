@@ -63,4 +63,3 @@ export function makeFixture(root) {
 export function unlock(root) {
 	for (const p of ['locked', 'noexec']) try { fs.chmodSync(join(root, p), 0o755); } catch { /* gone */ }
 }
-
