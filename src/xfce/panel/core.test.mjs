@@ -123,8 +123,8 @@ test('plugin desktop files load as static internal or wrapper modules on Broadwa
 	// docklike's library marker makes it a wrapper (external) module
 	assert.equal(factory.modules.get('docklike').mode, PanelModuleRunMode.External);
 	assert.equal(factory.modules.get('docklike').getApi(), '2.0');
-	// whiskermenu is linked into the wasm panel only, so the JS factory has no module
-	assert.equal(factory.hasModule('whiskermenu'), false);
+	// whiskermenu is linked into both panels (PANEL_STATIC_CONSTRUCT in the wasm build)
+	assert.equal(factory.modules.get('whiskermenu').mode, PanelModuleRunMode.Internal);
 	assert.equal(factory.hasLauncher(), true);
 	// the API check and missing group fail the module
 	const files = panelDataFiles(undefined, { '/d/old.desktop': '[Xfce Panel]\nX-XFCE-Module=clock\n', '/d/none.desktop': 'Name=x\n' });

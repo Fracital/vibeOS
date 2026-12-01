@@ -20,7 +20,7 @@ export const wasmStaticPlugins: Readonly<Record<string, PluginInitKind>> = {
 // worker model and view exist
 const jsStaticPlugins = new Set<string>([
 	'actions', 'applicationsmenu', 'clock', 'directorymenu', 'launcher', 'pager',
-	'separator', 'showdesktop', 'systray', 'tasklist', 'windowmenu',
+	'separator', 'showdesktop', 'systray', 'tasklist', 'windowmenu', 'whiskermenu',
 ]);
 
 export function registerStaticPlugin(moduleName: string): void {

@@ -70,7 +70,7 @@ test('worker reads actual xfconf shape, prepares cached menu and forwards WM and
 });
 
 test('worker refuses incomplete and external configs before emitting a panel snapshot', async () => {
-	for (const name of ['docklike', 'whiskermenu']) {
+	for (const name of ['docklike']) {
 		const { context, messages } = servicesFor({
 			'/panels': [1], '/panels/panel-1/plugin-ids': [1], '/plugins/plugin-1': name,
 		});
