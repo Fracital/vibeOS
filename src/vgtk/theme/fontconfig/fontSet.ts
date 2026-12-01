@@ -64,7 +64,19 @@ export class FcFontSet {
   for(const g of generic){const i=f.indexOf(g);if(i<0)continue;for(const a of this.aliases.filter(x=>x.family===g)){for(const p of a.prefer)if(!f.includes(p))f.splice(f.indexOf(g),0,p);}}
   return [...new Set(f)];
  }
- sorted(desc:PangoFontDescription):FcMatch[]{
+ // PangoFcFontMap keeps the FcFontSort result per pattern in its fontset
+ // cache. The sort reads only families, style and weight, and the font set
+ // and configuration are fixed after construction, so the result is reused:
+ // re-sorting for every itemized run took about 1.2 s of opening xfce4-about
+ // (2026-12-01).
+ private readonly sortCache=new Map<string,readonly FcMatch[]>();
+ sorted(desc:PangoFontDescription):readonly FcMatch[]{
+  const key=JSON.stringify([desc.families,desc.style,desc.weight]);
+  let list=this.sortCache.get(key);
+  if(!list){list=Object.freeze(this.sortedUncached(desc));this.sortCache.set(key,list);}
+  return list;
+ }
+ private sortedUncached(desc:PangoFontDescription):FcMatch[]{
   const families=this.familyList(desc),wantSlant=desc.style==='normal'?0:100;
   const rank=(f:FcFace)=>Math.min(...f.families.map(n=>{const i=families.indexOf(norm(n));return i<0?10000:i;}));
   const list=[...this.fonts].sort((a,b)=>rank(a)-rank(b)||Math.abs(a.slant-wantSlant)-Math.abs(b.slant-wantSlant)||Math.abs(a.weight-desc.weight)-Math.abs(b.weight-desc.weight)||a.file.localeCompare(b.file));
