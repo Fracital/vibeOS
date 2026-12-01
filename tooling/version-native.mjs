@@ -59,6 +59,28 @@ try {
 		await link(join(session, path), join(target, path));
 	}
 	await writeFile(pointer, JSON.stringify({base: `/native/v/${version}/`}) + '\n');
+	// Stamp the versioned base into index.html's inline JSON pointer and
+	// preload hints (astro.config.mjs preloadHints, src/pages/index.astro).
+	// src/dom/nativeSession.ts reads the pointer synchronously, so no
+	// /native/session.json round trip gates the session start, and the
+	// preload hints and the eventual fetches land on the same immutable
+	// /native/v/<hash>/ URLs. Dev builds have no versioned folder, so the
+	// fixed /native/session/ URLs remain there and the fetch fallback runs.
+	const indexPath = join(dist, 'index.html');
+	if(existsSync(indexPath)){
+		const html = await readFile(indexPath, 'utf8');
+		// estrogen minifies the HTML before this step and drops optional
+		// attribute quotes, so this matches both the quoted and the unquoted
+		// form of the inline pointer tag.
+		const re = /<script\s+type=(?:"application\/json"|application\/json)\s+id=(?:"vibeos-native-pointer"|vibeos-native-pointer)>[^<]*<\/script>/;
+		const replacement = `<script type=application/json id=vibeos-native-pointer>{"base":"/native/v/${version}/"}</script>`;
+		let rewritten = re.test(html) ? html.replace(re, replacement) : html;
+		rewritten = rewritten.replaceAll('/native/session/', `/native/v/${version}/`);
+		if(rewritten !== html){
+			await writeFile(indexPath, rewritten);
+			console.log(`version-native: stamped /native/v/${version}/ into index.html`);
+		}
+	}
 	console.log(`version-native: ${files.length} files of native/session/ also at /native/v/${version}/`);
 	writeManifest(dist);
 	const {runGate} = await import('./leak-gate.mjs');

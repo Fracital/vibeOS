@@ -12,6 +12,25 @@ import { nativeEnabled } from '../dom/variant';
 		<title>vibeOS</title>
 		<link rel="icon" type="image/png" href="/favicon.png" />
 		{nativeEnabled && (
+			<Fragment>
+				{/* The versioned native base, inlined by tooling/version-native.mjs
+				    after it finalizes /native/v/<hash>/ (src/dom/nativeSession.ts
+				    reads it synchronously, so no /native/session.json round trip
+				    delays the native session's start). In dev the fixed base
+				    stays; nativeSession.ts then falls back to the fetch. */}
+				<script type="application/json" id="vibeos-native-pointer" set:html='{"base":"/native/session/"}'></script>
+			</Fragment>
+		)}
+		{/* Preload hints: the three vendored transports and the main module
+		    are body scripts the parser reaches last. Head preloads start them
+		    at the HTML's first bytes. tooling/preload-hints.mjs rewrites the
+		    _astro hrefs to their protected content-addressed names, and
+		    tooling/version-native.mjs rewrites the /native/session/ hrefs to
+		    the versioned /native/v/<hash>/ ones. */}
+		<link rel="preload" as="script" href="/scripts/net/libcurl.js" />
+		<link rel="preload" as="script" href="/scripts/stomp/Controller.js" />
+		<link rel="preload" as="script" href="/scripts/v86/libv86.js" />
+		{nativeEnabled && (
 			<style is:inline>
 				/* The full build's boot screen, from the first paint until the native panel and
 				   desktop have drawn (src/dom/desktop.ts sets data-native-shell). Inline, so it paints

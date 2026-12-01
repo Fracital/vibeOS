@@ -45,9 +45,29 @@ import {
 const fixedBase = '/native/session/';
 export let nativeSessionBase = fixedBase;
 const versionedBase = /^\/native\/v\/[0-9a-f]{16}\/$/;
+// The protected build stamps the versioned base into the page's head as an
+// application/json script (tooling/version-native.mjs, src/pages/index.astro).
+// Read it synchronously at module load, so every fetch here and in
+// nativeApplications.ts uses the immutable /native/v/<hash>/ URL and no
+// /native/session.json round trip gates the session start. The dev build
+// leaves the fixed /native/session/ pointer in place, and lookUpBase then
+// falls back to the fetch for backwards compatibility.
+const inlinePointerBase = ((): string | null => {
+	if (typeof document === 'undefined') return null;
+	const element = document.getElementById('vibeos-native-pointer');
+	if (!element) return null;
+	try {
+		const parsed = JSON.parse(element.textContent ?? '') as { base?: unknown };
+		return typeof parsed.base === 'string' && versionedBase.test(parsed.base) ? parsed.base : null;
+	} catch {
+		return null;
+	}
+})();
+if (inlinePointerBase) nativeSessionBase = inlinePointerBase;
 let baseLookup: Promise<void> | null = null;
 const lookUpBase = (): Promise<void> =>
 	(baseLookup ??= (async () => {
+		if (inlinePointerBase) return;
 		try {
 			const response = await fetch('/native/session.json', { cache: 'no-cache' });
 			// a build without the copy (dev, lite) answers with the page itself

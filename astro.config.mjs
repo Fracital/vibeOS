@@ -1,4 +1,4 @@
-import { readFile, rm, writeFile } from 'node:fs/promises';
+import { readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'astro/config';
 import { buildCommits } from './tooling/build-commits.mjs';
@@ -69,10 +69,65 @@ const liteOutput = {
 	},
 };
 
+// Inject <link rel=modulepreload> for the entry chunk and the two depth-two
+// imports (rolldown-runtime, vgtk-text) the main module always needs, into
+// dist/index.html's head. The names here are the vite-emitted ones; later
+// tooling/protect-build.mjs rewrites them to the final content-addressed
+// names along with every other _astro reference in the HTML. Measured cold
+// loads pointed at this chunk graph (fast-boot 2026-12-01): the main module
+// is 2.87 MB and ends at ~400 ms, and rolldown/vgtk-text start only once it
+// parses; preloading them in the head saves one dependency-discovery hop.
+// vgtk-pixops is also a depth-two import but it is tiny (17 KB) and never
+// gates boot, so it is not hinted here.
+const preloadHints = {
+	name: 'vibeos-preload-hints',
+	hooks: {
+		'astro:build:done': async ({dir, logger}) => {
+			const out = fileURLToPath(dir);
+			const astroDir = `${out}/_astro`;
+			const indexPath = `${out}/index.html`;
+			let files;
+			try {
+				files = await readdir(astroDir);
+			} catch {
+				return;
+			}
+			const find = (prefix, ext) => files.find(name => name.startsWith(prefix) && name.endsWith(ext));
+			const entry = find('index.astro_astro_type_script_index_0_lang', '.js');
+			const rolldown = find('rolldown-runtime', '.js');
+			const vgtkText = 'vgtk-text.js';
+			const hints = [];
+			if(entry)hints.push(`<link rel="modulepreload" href="/_astro/${entry}">`);
+			if(rolldown)hints.push(`<link rel="modulepreload" href="/_astro/${rolldown}">`);
+			if(files.includes(vgtkText))hints.push(`<link rel="modulepreload" href="/_astro/${vgtkText}">`);
+			if(nativeEnabled){
+				// Boot-critical native fetches, placeholder /native/session/ URLs
+				// that tooling/version-native.mjs rewrites to the versioned
+				// /native/v/<hash>/ ones after it stamps the deployment.
+				hints.push('<link rel="preload" as="fetch" crossorigin="anonymous" href="/native/session/rootfs.json">');
+				hints.push('<link rel="preload" as="fetch" crossorigin="anonymous" href="/native/session/programs.json">');
+				// 10 MB rootfs archive: fetched by src/dom/nativeApplications.ts
+				// on boot and reused by the session iframe. fetchpriority="low"
+				// so it does not steal from the main module; measured trade is
+				// recorded next to this file (fast-boot 2026-12-01).
+				hints.push('<link rel="preload" as="fetch" crossorigin="anonymous" fetchpriority="low" href="/native/session/rootfs.data.gz">');
+				// gtk-shell.wasm is 5.4 MB, loaded by the iframe at depth 3.
+				hints.push('<link rel="preload" as="fetch" crossorigin="anonymous" fetchpriority="low" href="/native/session/gtk-shell.wasm">');
+			}
+			if(!hints.length)return;
+			const html = await readFile(indexPath, 'utf8');
+			const marker = '</head>';
+			if(!html.includes(marker))throw Error('vibeos-preload-hints: no </head> in dist index.html');
+			await writeFile(indexPath, html.replace(marker, hints.join('') + marker));
+			logger.info(`preload hints: injected ${hints.length} <link> tag(s) into ${indexPath}`);
+		},
+	},
+};
+
 export default defineConfig({
 	output: 'static',
 	outDir: nativeEnabled ? './dist' : './dist-lite',
-	integrations: [liteOutput],
+	integrations: [preloadHints, liteOutput],
 	devToolbar: {
 		enabled: false,
 	},

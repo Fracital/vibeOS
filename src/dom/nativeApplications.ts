@@ -67,17 +67,20 @@ const gunzip = async (buffer: ArrayBuffer): Promise<Uint8Array> => {
 	const stream = new Blob([buffer]).stream().pipeThrough(new DecompressionStream('gzip'));
 	return new Uint8Array(await new Response(stream).arrayBuffer());
 };
+// credentials:'omit' matches the head preload's crossorigin="anonymous",
+// so the browser reuses the preloaded bytes instead of downloading again
+// (astro.config.mjs preloadHints, src/pages/index.astro).
 const fetchWhole = async (url: string): Promise<Uint8Array> => {
 	if (url.endsWith('/rootfs.data') && typeof DecompressionStream === 'function') {
 		try {
-			const response = await fetch(url + '.gz');
+			const response = await fetch(url + '.gz', { credentials: 'omit' });
 			if (!response.ok) throw Error(`HTTP ${response.status}`);
 			return await gunzip(await response.arrayBuffer());
 		} catch (error) {
 			console.warn(`vibeOS: ${url}.gz did not load, fetching ${url}`, error);
 		}
 	}
-	const response = await fetch(url);
+	const response = await fetch(url, { credentials: 'omit' });
 	if (!response.ok) throw Error(`${url}: HTTP ${response.status}`);
 	return new Uint8Array(await response.arrayBuffer());
 };
@@ -98,7 +101,7 @@ const readRange = async (url: string, start: number, end: number): Promise<Uint8
 // The native host publishes selected packed launchers in Dusk's synthetic
 // /bin. Verify their bytes with the same shared root-image reader as icons.
 export const readNativeLaunchers = async (base: string, paths: readonly string[]): Promise<Map<string, string>> => {
-	const response = await fetch(base + 'rootfs.json');
+	const response = await fetch(base + 'rootfs.json', { credentials: 'omit' });
 	if (!response.ok) throw Error(`rootfs.json: HTTP ${response.status}`);
 	const index = (await response.json()) as RootfsIndex;
 	const result = new Map<string, string>();
@@ -152,7 +155,7 @@ const install = async (api: DesktopAPI): Promise<void> => {
 	const base = assetUrl(nativeSessionBase);
 	let index: RootfsIndex;
 	try {
-		const response = await fetch(base + 'rootfs.json');
+		const response = await fetch(base + 'rootfs.json', { credentials: 'omit' });
 		if (!response.ok) throw Error(`HTTP ${response.status}`);
 		index = (await response.json()) as RootfsIndex;
 	} catch (error) {

@@ -671,7 +671,11 @@ const bootstrap = async (): Promise<VibeKernel> => {
 		let programs = {};
 		if (typeof __VIBEOS_NATIVE__ !== 'undefined' && __VIBEOS_NATIVE__ &&
 		    !(typeof __VIBEOS_EMBED__ !== 'undefined' && __VIBEOS_EMBED__)) {
-			const response = await fetch(assetUrl('/native/session/programs.json'), {cache:'no-cache'});
+			// nativeSession's live binding points at /native/v/<hash>/ once the
+			// inline pointer is read (src/dom/nativeSession.ts), so this fetch
+			// lands on the immutable versioned path and reuses the head preload.
+			const { nativeSessionBase } = await import('./nativeSession');
+			const response = await fetch(assetUrl(nativeSessionBase + 'programs.json'), {cache:'no-cache', credentials: 'omit'});
 			if (!response.ok || !(response.headers.get('content-type') ?? '').includes('json'))
 				throw Error('Coreutils native program manifest unavailable');
 			programs = await response.json();
