@@ -7,7 +7,6 @@ import { loadReal, type PanelConfiguration, type PanelProperties } from './panel
 import { listGuestDirectory } from '../../vgtk/platform/choosers.ts';
 import { handleIconChooserMessage, type IconChooserRequest } from './icon-chooser.ts';
 import {validatePanelProperty} from './panel-preferences-properties.ts';
-import {panelHelpUri} from './panel-preferences-dialog.ts';
 import {loadPanelDialogData} from './panel-item-dialog.ts';
 import { ModuleFactoryItemDialogFactory } from './panel-item-dialog-factory.ts';
 import type { Rectangle } from './panel-window.ts';
@@ -18,7 +17,8 @@ import { ShowDesktopPlugin } from './plugins/showdesktop/showdesktop.ts';
 import { ApplicationsMenuPlugin, type ApplicationsMenuState } from './plugins/applicationsmenu/applicationsmenu.ts';
 import { ClockPlugin, clockProperties, type ClockState } from './plugins/clock/clock.ts';
 import { TasklistPlugin, type TasklistPluginState } from './plugins/tasklist/tasklist.ts';
-import { PagerPlugin, pagerRowsSync, type PagerState } from './plugins/pager/pager.ts';
+import { PagerPlugin, broadwayWorkspaceNames, pagerRowsSync, type PagerState } from './plugins/pager/pager.ts';
+import { panelUtilsBroadwayScreen } from './panel-utils.ts';
 import { SeparatorPlugin } from './plugins/separator/separator.ts';
 import { WindowMenuPlugin, type WindowMenuState } from './plugins/windowmenu/windowmenu.ts';
 import { DocklikePlugin, type DockState } from './plugins/docklike/docklike.ts';
@@ -217,7 +217,9 @@ export class PanelWorker implements WorkerProgram {
 					tasklists.set(plugin.id, tasklist);
 					data[plugin.id] = { name: 'tasklist', state: tasklist.snapshot() };
 				} else if (plugin.name === 'pager') {
-					const pager = new PagerPlugin(this.ctx.services.windows, plugin.properties);
+					const services = this.ctx.services;
+					const pager = new PagerPlugin(services.windows, plugin.properties,
+						panelUtilsBroadwayScreen(services.windows, services.workspaceGroups, () => services.display.monitors().length, broadwayWorkspaceNames));
 					pagers.set(plugin.id, pager);
 					data[plugin.id] = {name:'pager',state:pager.snapshot()};
 				} else if (plugin.name === 'systray') {
@@ -546,11 +548,9 @@ export class PanelWorker implements WorkerProgram {
 			if(action==='logout'){await this.core?.application.logout();return;}
 			if(action==='about'){this.core?.application.host.showAbout();return;}
 			if(action==='window-help'){this.core?.application.host.showHelp(null,null);return;}
-			if(action==='help'){
-				// panel_utils_show_help; the libxfce4ui "Read the manual" question is not shown
-				const env=this.ctx.services.env??{},locale=(env.LC_ALL||env.LC_MESSAGES||env.LANG||'C').split('.')[0];
-				await this.ctx.services.launcher.openUri(panelHelpUri(typeof value==='string'?value:'preferences','4.21',locale));return;
-			}
+			// panel_utils_show_help (dialog, page, NULL) of the preferences and
+			// Add New Items dialogs: help.rc auto-online, else "Read the manual"
+			if(action==='help'){this.core?.application.host.showHelp(typeof value==='string'?value:'preferences',null);return;}
 			if(action==='profiles'){await this.ctx.services.launcher.spawn(['xfce4-panel-profiles']);return;}
 			// g_spawn_command_line_async of the dialogs' fixed program names
 			if(action==='spawn'&&typeof value==='string'&&['xfce4-panel-profiles','xfpanel-switch','xfwm4-tweaks-settings'].includes(value)){await this.ctx.services.launcher.spawn([value]);return;}
@@ -590,7 +590,9 @@ export class PanelWorker implements WorkerProgram {
 		}
 		if(message.type==='plugin-help') {
 			const plugin=this.config.panels.flatMap(panel=>panel.plugins).find(plugin=>plugin.id===payload.id);
-			if(plugin?.name) await this.ctx.services.launcher.openUri('https://docs.xfce.org/xfce/xfce4-panel/'+(plugin.name==='systray'?'systray':plugin.name));
+			// panel_utils_help_button_clicked: panel_utils_show_help with the
+			// plugin's name (xfce_panel_plugin_get_name) as the page
+			if(plugin?.name) this.core?.application.host.showHelp(plugin.name,null);
 			return;
 		}
 		if (message.type === 'plugin-property') {

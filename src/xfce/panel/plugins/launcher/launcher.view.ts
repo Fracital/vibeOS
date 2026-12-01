@@ -4,6 +4,7 @@
 // GPL-2.0-or-later.
 import {GtkBox,GtkButton,GtkToggleButton,GtkImage,GtkLabel,GtkMenu,GtkImageMenuItem,type GtkTooltip,type MenuAnchor} from '../../../../vgtk/index.ts';
 import {LauncherArrow,defaultArrowType,sizeChanged,menuPopupDelay,type LauncherState} from './launcher.ts';
+import {panelUtilsSetAtkInfo} from '../../panel-utils.view.ts';
 import {supportedDrop,uriListExtract,dropTargets,itemQueryTooltip,buttonQueryTooltip} from './launcher-exec.ts';
 
 export type ArrowType='up'|'down'|'left'|'right';
@@ -70,13 +71,10 @@ export class LauncherView extends GtkBox {
 		if(state.showLabel)this.button.add(new GtkLabel({visible:true,label:first?first.name:'No items',angle:this.mode===1?270:0}));
 		else this.button.add(new GtkImage({visible:true,src:first?first.icon:state.fallbackIcon,'pixel-size':this.iconSize}));
 		// panel_utils_set_atk_info (button, name, comment)
-		if(first&&!state.showLabel){
-			this.button.element.setAttribute('aria-label',first.name);
-			if(first.comment)this.button.element.setAttribute('aria-description',first.comment);
-		}
+		if(first&&!state.showLabel)panelUtilsSetAtkInfo(this.button,first.name,first.comment||null);
 		this.arrow=new GtkToggleButton({visible:false,relief:'none',name:'launcher-arrow',label:glyphs[this.arrowType],'tooltip-text':''});
 		this.arrow.addCssClass('panel-arrow-button');
-		this.arrow.element.setAttribute('aria-label','Open launcher menu');
+		panelUtilsSetAtkInfo(this.arrow,'Open launcher menu',null);
 		// launcher_plugin_arrow_visibility (launcher.c:2244)
 		const arrowVisible=state.arrow!==LauncherArrow.Internal&&state.items.length>=2;
 		this.arrow.setVisible(arrowVisible);

@@ -4,6 +4,11 @@
 // (pager.c:225, 305) and the pager is always the pager-buttons widget.
 import type { WindowList, WorkspaceInfo } from '../../../../vgtk/platform/index.ts';
 import type { PanelProperties } from '../../panel-application.ts';
+import {
+	panelUtilsBroadwayScreen, panelUtilsGetActiveWorkspaceForMonitor, panelUtilsGetMonitorAtWidget,
+	panelUtilsGetWorkspaceCountForMonitor, panelUtilsGetWorkspaceNumberForMonitor, panelUtilsListWorkspacesForMonitor,
+	type PanelUtilsXfwScreen,
+} from '../../panel-utils.ts';
 
 export interface PagerState {
 	workspaces: WorkspaceInfo[];
@@ -41,9 +46,14 @@ export class PagerPlugin {
 	// pager_plugin_init looks up a master with xfw_screen NULL, but every
 	// constructed pager already has the default screen, so rows starts at 1;
 	// pager_plugin_construct then binds the stored properties.
-	constructor(private readonly windows: Pick<WindowList, 'listWorkspaces' | 'getWorkspace' | 'activateWorkspace'>, properties: PanelProperties) {
+	private readonly screen: PanelUtilsXfwScreen;
+	// the monitor of the plugin's GdkWindow, set by the view once mapped
+	monitorAtWidget: number | undefined;
+	constructor(private readonly windows: Pick<WindowList, 'listWorkspaces' | 'getWorkspace' | 'activateWorkspace'>, properties: PanelProperties, screen?: PanelUtilsXfwScreen) {
+		this.screen = screen ?? panelUtilsBroadwayScreen(windows, undefined, () => 1, broadwayWorkspaceNames);
 		this.construct(properties);
 	}
+	private monitor(): number { return panelUtilsGetMonitorAtWidget(this.monitorAtWidget); }
 
 	// pager_plugin_construct: panel_properties_bind of five properties.
 	// The Workspace Settings menu item is X11 only (pager.c:762).
@@ -67,10 +77,9 @@ export class PagerPlugin {
 		return undefined;
 	}
 
-	// panel_utils_list_workspaces_for_monitor: the Broadway dummy group
-	// spans every monitor, so the list is the WM's whole list.
+	// pager_buttons_rebuild: panel_utils_list_workspaces_for_monitor
 	workspaces(): WorkspaceInfo[] {
-		return broadwayWorkspaceNames(this.windows.listWorkspaces());
+		return panelUtilsListWorkspacesForMonitor(this.screen, this.monitor());
 	}
 
 	snapshot(): PagerState {
@@ -83,9 +92,10 @@ export class PagerPlugin {
 		if (!this.scrolling) return;
 		const direction = dy < 0 ? -1 : dy > 0 ? 1 : dx < 0 ? -1 : dx > 0 ? 1 : 0;
 		if (!direction) return;
-		const workspaces = this.workspaces();
-		let activeN = workspaces.findIndex(w => w.id === this.windows.getWorkspace());
-		const nWorkspaces = workspaces.length - 1;
+		const monitor = this.monitor();
+		const activeWs = panelUtilsGetActiveWorkspaceForMonitor(this.screen, monitor);
+		let activeN = panelUtilsGetWorkspaceNumberForMonitor(this.screen, monitor, activeWs);
+		const nWorkspaces = panelUtilsGetWorkspaceCountForMonitor(this.screen, monitor) - 1;
 		// one workspace: viewport scrolling needs XFW_WORKSPACE_STATE_VIRTUAL,
 		// which only X11 (compiz) sets; the dummy workspace is ACTIVE only
 		if (nWorkspaces <= 0) return;
@@ -94,7 +104,7 @@ export class PagerPlugin {
 			if (activeN < 0) activeN = nWorkspaces;
 			else if (activeN > nWorkspaces) activeN = 0;
 		} else if (activeN < 0 || activeN > nWorkspaces) return;
-		const next = workspaces[activeN];
+		const next = panelUtilsListWorkspacesForMonitor(this.screen, monitor)[activeN];
 		if (next && next.id !== this.windows.getWorkspace()) await this.windows.activateWorkspace(next.id);
 	}
 
@@ -107,7 +117,7 @@ export class PagerPlugin {
 	// pager_plugin_configure_n_workspaces_changed: the rows adjustment
 	// upper bound is the workspace count, and its value is clamped to it.
 	configureRows(): { upper: number; value: number } {
-		const upper = this.workspaces().length;
+		const upper = panelUtilsGetWorkspaceCountForMonitor(this.screen, this.monitor());
 		return { upper, value: Math.min(this.rows, upper) };
 	}
 }

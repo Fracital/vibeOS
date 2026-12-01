@@ -5,6 +5,7 @@
 // and _menu_unload, and the dialog of directory_menu_plugin_create_new.
 import { GtkToggleButton, GtkMenu, GtkImage, GtkImageMenuItem, GtkSeparator, GtkDialog, GtkGrid, GtkLabel, GtkEntry, type MenuAnchor } from '../../../../vgtk/index.ts';
 import type { DirectoryItem, DirectoryState } from './directorymenu.ts';
+import { panelUtilsSetAtkInfo } from '../../panel-utils.view.ts';
 
 export const DIALOG_RESPONSE_CREATE = 0;
 export const DIALOG_RESPONSE_OPEN = 1;
@@ -21,6 +22,8 @@ export class DirectoryMenuView extends GtkToggleButton {
 		super({ visible: true, relief: 'none', 'tooltip-text': state.tooltip, name: 'directorymenu-button' });
 		this.addCssClass('panel-convenience-button');
 		this.add(new GtkImage({ visible: true, src: state.icon, 'pixel-size': iconSize }));
+		// directory_menu_plugin_set_property PROP_BASE_DIRECTORY
+		panelUtilsSetAtkInfo(this, 'Directory Menu', state.tooltip);
 		// directory_menu_plugin_menu runs on "toggled" when becoming active
 		this.connect('toggled', () => {
 			if (this.getActive()) this.send('directory-load', state.path);

@@ -70,3 +70,27 @@ export class PanelDialogAutohideLocks {
 		} else this.counts.set(id, count - 1);
 	}
 }
+
+// panel_utils_set_atk_info: the accessible name and description, here the
+// ARIA name and description of the widget's element. NULL keeps the old value.
+export function panelUtilsSetAtkInfo(widget: { element: HTMLElement }, name: string | null, description: string | null): void {
+	if (name !== null) widget.element.setAttribute('aria-label', name);
+	if (description !== null) widget.element.setAttribute('aria-description', description);
+}
+
+// destroy_later, the G_PRIORITY_HIGH idle of panel_utils_destroy_later: the
+// menu that emitted "deactivate" is destroyed after its handlers return,
+// before the activated item's callbacks that run later in the same cycle
+// would see a destroyed widget.
+export function panelUtilsDestroyLater(widget: { destroy(): void }): void {
+	queueMicrotask(() => widget.destroy());
+}
+
+// panel_utils_device_grab: xfce_gdk_device_grab on the effective toplevel,
+// which retries gdk_seat_grab up to 2500 times 100 microseconds apart. A
+// page has one pointer and keyboard and no other client can hold them, so
+// the first try succeeds unless the grab callback refuses.
+export function panelUtilsDeviceGrab(grab: () => boolean = () => true): boolean {
+	for (let i = 0; i < 2500; i++) if (grab()) return true;
+	return false;
+}
