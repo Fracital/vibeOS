@@ -20,6 +20,10 @@ import {mousepadCursorOffset} from './mousepad-cursor';
 import {mousepad_encoding_find,mousepad_encoding_get_default,mousepad_encoding_get_charset,MOUSEPAD_N_ENCODINGS,MOUSEPAD_ENCODING_NONE,MOUSEPAD_ENCODING_UTF_8,MOUSEPAD_ENCODING_UTF_7,MOUSEPAD_ENCODING_UTF_16LE,MOUSEPAD_ENCODING_UTF_16BE,MOUSEPAD_ENCODING_UTF_32LE,MOUSEPAD_ENCODING_UTF_32BE} from './mousepad-encoding';
 import {MOUSEPAD_SETTING,mousepadSettingsInit,mousepadSettingsFinalize,mousepadSettingGetBoolean,mousepadSettingGetUint,mousepadSettingGetString,mousepadSettingGetEnum,mousepadSettingConnect,mousepadSettingDisconnect,mousepadSettingGetStrv,mousepadSettingSetBoolean,mousepadSettingSetUint,mousepadSettingSetStrv,mousepadSettingReset} from './mousepad-settings';
 import {MousepadSearchSettingsHost} from './mousepad-search-settings';
+import {MousepadPrefsController} from './mousepad-prefs-dialog';
+import {PREFS_DIALOG_ICON,PREFS_DIALOG_TITLE,PREFS_VIEW_MESSAGES} from './mousepad-prefs-dialog-ui';
+import {MousepadWindowBars} from './mousepad-window-bars';
+import {GtkSourceStyleSchemeManager} from './gtksourceview/gtksourcestyleschememanager';
 
 // mousepad_settings_init and _finalize run once per process in C; the
 // processes of this worker share one store over the same settings.conf,
@@ -58,6 +62,7 @@ export async function runMousepad(io:NativeCliInvocation,services:PlatformServic
 	const environment=await processEnvironment(io,process);
 	const actions=new GSimpleActionGroup();
 	let gapp!:GApplication,requestSerial=0,lastSaveFolder=home,searchSettings:MousepadSearchSettingsHost|undefined;
+	let prefs:MousepadPrefsController|undefined,bars:MousepadWindowBars|undefined;
 	const createDocument=()=>{const d=app.createDocument();d.format=defaultFileFormat(fileSettings);return d;};
 	const state=(entry:Bound)=>entry.native.send('state',{documents:entry.window.documents.map(d=>({...d.snapshot()})),active:entry.window.active,home,tabWidth:mousepadSettingGetUint(MOUSEPAD_SETTING.TAB_WIDTH),alwaysShowTabs:mousepadSettingGetBoolean(MOUSEPAD_SETTING.ALWAYS_SHOW_TABS),cycleTabs:mousepadSettingGetBoolean(MOUSEPAD_SETTING.CYCLE_TABS)} as unknown as CloneValue);
 	const retitle=(entry:Bound)=>void entry.native.setTitle(entry.window.getTitle()).catch(()=>{});
@@ -68,6 +73,7 @@ export async function runMousepad(io:NativeCliInvocation,services:PlatformServic
 		window.destroy();
 		if(!entry)return;
 		bound.delete(window);entry.pending?.resolve({choice:'cancel'});entry.pending=undefined;
+		bars?.detach(entry.native);await prefs?.windowClosed(entry.native);
 		try{await entry.native.close();}finally{gapp.release();}
 	};
 	// Dialog replies are independently routed even while an action is waiting.
@@ -195,10 +201,16 @@ export async function runMousepad(io:NativeCliInvocation,services:PlatformServic
 		const entry=get();if(!entry)return;
 		const win=entry.window;
 		try{
-			const p=(message.payload??{}) as {id?:number;path?:string;text?:string;modified?:boolean;revision?:number;generation?:number;index?:number;request?:number;choice?:string;encoding?:number;lineEnding?:number;writeBom?:boolean;line?:number;column?:number};
+			if(await prefs?.receive(entry.native,message))return;
+			const p=(message.payload??{}) as {group?:string;name?:string;id?:number;path?:string;text?:string;modified?:boolean;revision?:number;generation?:number;index?:number;request?:number;choice?:string;encoding?:number;lineEnding?:number;writeBom?:boolean;line?:number;column?:number};
 			const doc=win.documents.find(d=>d.id===p.id);
 			switch(message.type){
 				case 'focus':app.focusWindow(win);return;
+				// a menu item or accelerator of an app. or win. action
+				case 'gaction':
+					if(p.group==='win'&&typeof p.name==='string')bars?.activate(p.name);
+					else if(p.group==='app'&&typeof p.name==='string'){app.focusWindow(win);await actions.activateAction(p.name,null);}
+					return;
 				case 'edit':if(doc&&typeof p.text==='string'&&typeof p.modified==='boolean'&&typeof p.revision==='number'&&p.revision>=doc.revision){const was=doc.modified;doc.text=p.text;doc.modified=p.modified;doc.revision=p.revision;if(was!==doc.modified)retitle(entry);}return;
 				case 'select':if(doc)win.select(doc.id);retitle(entry);return;
 				case 'reorder-tab':if(doc&&typeof p.index==='number')win.reorder(doc.id,p.index);break;
@@ -252,9 +264,9 @@ export async function runMousepad(io:NativeCliInvocation,services:PlatformServic
 				return entry?await closeDocument(entry,document):false;
 			});
 			try{
-				const native=await view!.openWindow!({...viewOptions,title:window.getTitle()},receive(()=>entry),async()=>{if(entry)await closeWindow(entry);},['dialog-answer','directory','search-setting','search-history']);
+				const native=await view!.openWindow!({...viewOptions,title:window.getTitle()},receive(()=>entry),async()=>{if(entry)await closeWindow(entry);},['dialog-answer','directory','search-setting','search-history',...PREFS_VIEW_MESSAGES]);
 				entry={window,native,busy:false};
-				bound.set(window,entry);gapp.hold();
+				bound.set(window,entry);gapp.hold();bars?.attach(native);
 				if(searchSettings)native.send('search-settings',searchSettings.snapshot() as unknown as CloneValue);
 			}catch(error){window.destroy();throw error;}
 			return window;
@@ -284,6 +296,8 @@ export async function runMousepad(io:NativeCliInvocation,services:PlatformServic
 		listEncodings:encodings&&(()=>encodings.list()),
 		defaultEncoding:encodings&&(()=>encodings.getDefault()),
 		closeWindow:async window=>{const entry=bound.get(window);return entry?closeWindow(entry):true;},
+		presentPreferences:async(window,response)=>{await prefs?.present(window,response);},
+		destroyPreferences:async()=>{await prefs?.destroy();},
 	};
 	const klass=mousepadApplicationClass(app,host,actions,g=>{g.flags|=G_APPLICATION_NON_UNIQUE;});
 	gapp=new GApplication(MOUSEPAD_ID,G_APPLICATION_HANDLES_COMMAND_LINE|G_APPLICATION_HANDLES_OPEN,klass,actions,environment,mousepadOptionParser(app,encodings));
@@ -302,6 +316,25 @@ export async function runMousepad(io:NativeCliInvocation,services:PlatformServic
 		connect:(key,callback)=>{const f=()=>callback();mousepadSettingConnect(key,f);return ()=>mousepadSettingDisconnect(key,f);},
 	},()=>{const snapshot=searchSettings?.snapshot() as unknown as CloneValue;for(const entry of bound.values())entry.native.send('search-settings',snapshot);});
 	app.encoding=encodings.getDefault();
+	// _gtk_source_utils_get_default_dirs ("styles"): the user data dir, then
+	// the system data dirs, as GLib reads them from the environment
+	const dataDirs=[io.env.XDG_DATA_HOME||home+'/.local/share',...(io.env.XDG_DATA_DIRS||'/usr/local/share/:/usr/share/').split(':').filter(Boolean)];
+	let schemeManager:GtkSourceStyleSchemeManager|undefined;
+	prefs=new MousepadPrefsController({
+		surfaceOf:window=>bound.get(window)?.native,
+		openStandalone:receive=>view!.openWindow!({kind:'dock',title:PREFS_DIALOG_TITLE,iconName:PREFS_DIALOG_ICON},receive,()=>{},PREFS_VIEW_MESSAGES),
+		schemes:async()=>{
+			schemeManager??=new GtkSourceStyleSchemeManager(fs,dataDirs.map(dir=>(dir+'/gtksourceview-4/styles').replace(/\/+/g,'/')));
+			const rows:[string,string][]=[];
+			for(const id of await schemeManager.getSchemeIds()){const scheme=await schemeManager.getScheme(id);if(scheme)rows.push([scheme.getId(),scheme.getName()]);}
+			return rows;
+		},
+		fonts:async()=>(await services.fonts?.list()??[]) as unknown as CloneValue,
+		encodings:encodings.list(),
+		actions,
+		alive:()=>app.windows.length>0||app.prefsDialogStandalone,
+	});
+	bars=new MousepadWindowBars(()=>mousepad_encoding_get_charset(encodings.getDefault())??'');
 	// keep the opening mode in sync for the open dialog
 	const syncMode=()=>{app.settingOpeningMode=mousepadSettingGetEnum(MOUSEPAD_SETTING.OPENING_MODE) as typeof app.settingOpeningMode;};
 	syncMode();
@@ -317,6 +350,7 @@ export async function runMousepad(io:NativeCliInvocation,services:PlatformServic
 	}finally{
 		io.signal.removeEventListener('abort',stop);
 		for(const window of [...bound.keys()])await destroy(window).catch(()=>{});
+		prefs?.dispose();bars?.dispose();
 		mousepadSettingDisconnect(MOUSEPAD_SETTING.OPENING_MODE,syncMode);
 		for(const key of viewSettings)mousepadSettingDisconnect(key,syncViewSettings);
 		searchSettings?.dispose();
