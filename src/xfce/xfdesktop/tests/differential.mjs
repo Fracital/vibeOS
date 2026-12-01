@@ -365,6 +365,16 @@ async function run(mode) {
 			await pause(800);
 			await page.click(550, 416);
 			await poll(() => visibleWindow('Create New Folder'), 'Create New Folder dialog', 15000);
+			// Click into the name entry as a user does (a triple click selects
+			// the prefilled "New Folder" in GTK and in a DOM input alike), so
+			// the keys go to the dialog: Firefox delivers WebDriver key actions
+			// to the focused DOM node, which after the menu click was not where
+			// Broadway listens (wasm dialog kept "New Folder", 2026-12-01, two
+			// runs). The JS entry is an <input>; the Broadway canvas entry sits
+			// 182,73 px from the dialog frame's top left at DPR 1.
+			const entry = await page.eval(`(() => { const w = [...document.querySelectorAll('.vo-window')].find(e => e.querySelector('.vo-window-title')?.textContent === 'Create New Folder' && e.getClientRects().length); if (!w) return null; const input = w.querySelector('input'); const r = (input ?? w).getBoundingClientRect(); return JSON.stringify(input ? { x: r.x + r.width / 2, y: r.y + r.height / 2 } : { x: r.x + 182, y: r.y + 73 }); })()`);
+			if (entry) { const { x, y } = JSON.parse(entry); await page.click(x, y, 'left', 3); }
+			await pause(300);
 			await page.type('DiffFolder');
 			await page.key('Enter');
 		}, 4000);
