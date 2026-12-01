@@ -17,6 +17,7 @@ import { rmSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import { resolve, join, extname } from 'node:path';
+import { focusFirefoxWindow, focusFirefoxContent } from '../../../../tooling/firefox-x11-focus.mjs';
 
 const dist = resolve(process.argv[2] ?? 'dist');
 const out = resolve(process.argv[3] ?? '.parity/xfdesktop-differential');
@@ -179,7 +180,8 @@ async function openBrowser(profile, url) {
 	await writeFile(join(profile, 'user.js'), 'user_pref("layout.css.devPixelsPerPx", "' + scale + '.0");\n');
 	// XFDESKTOP_FIREFOX_HEADED=1 runs a headed Firefox (under xvfb-run -a),
 	// as the vibeOS release gates run it.
-	const headless = process.env.XFDESKTOP_FIREFOX_HEADED === '1' ? [] : ['--headless'];
+	const headed = process.env.XFDESKTOP_FIREFOX_HEADED === '1';
+	const headless = headed ? [] : ['--headless'];
 	child = spawn(process.env.FIREFOX ?? 'firefox', [...headless, '--no-remote', '--profile', profile, '--remote-debugging-port', '0', 'about:blank'], { stdio: ['ignore', 'pipe', 'pipe'], detached: true });
 	browsers.add({ child, profile });
 	child.stdout.on('data', bytes => output += bytes);
@@ -188,12 +190,30 @@ async function openBrowser(profile, url) {
 	protocol = await Protocol.open(endpoint + '/session');
 	await protocol.call('session.new', { capabilities: { alwaysMatch: { acceptInsecureCerts: true } } });
 	await protocol.call('session.subscribe', { events: ['log.entryAdded'] });
+	// Headed Firefox on its own Xvfb delivers keys to a document only while
+	// its X window and content have the X input focus; without it the wasm
+	// (Broadway) dialogs never saw typed text while the JS <input> did.
+	if (headed) await focusFirefoxWindow(child.pid);
 	const { contexts } = await protocol.call('browsingContext.getTree', { maxDepth: 0 });
 	const context = contexts[0].context;
 	await protocol.call('browsingContext.setViewport', { context, viewport: { width, height }, devicePixelRatio: scale });
 	const pointer = actions => protocol.call('input.performActions', { context, actions: [{ type: 'pointer', id: 'mouse', parameters: { pointerType: 'mouse' }, actions }] });
+	const evalPlain = async expression => {
+		const result = await protocol.call('script.evaluate', { expression: '(async()=>JSON.stringify(await (' + expression + ')))()', target: { context }, awaitPromise: true });
+		return result.type === 'exception' || result.result.value === undefined ? undefined : JSON.parse(result.result.value);
+	};
+	// A trusted X11 click near the content's right edge (on the blank
+	// desktop) gives the page the X input focus; run once before the steps,
+	// since clicking later would take the focus from an open dialog.
+	const focusContent = async () => {
+		if (!headed || await evalPlain('document.hasFocus()')) return;
+		await focusFirefoxContent(evalPlain);
+	};
+	const requireFocus = async () => {
+		if (headed && !await evalPlain('document.hasFocus()')) throw Error('Firefox content lost the X input focus');
+	};
 	return {
-		child, protocol, log: () => output,
+		child, protocol, log: () => output, focusContent,
 		navigate: () => protocol.call('browsingContext.navigate', { context, url, wait: 'interactive' }),
 		eval: async expression => {
 			const result = await protocol.call('script.evaluate', { expression: '(async()=>JSON.stringify(await (' + expression + ')))()', target: { context }, awaitPromise: true });
@@ -213,8 +233,8 @@ async function openBrowser(profile, url) {
 			actions.push({ type: 'pointerUp', button: 0 });
 			await pointer(actions);
 		},
-		key: async name => protocol.call('input.performActions', { context, actions: [{ type: 'key', id: 'keyboard', actions: [{ type: 'keyDown', value: keyInfo[name].bidi }, { type: 'keyUp', value: keyInfo[name].bidi }] }] }),
-		type: async text => protocol.call('input.performActions', { context, actions: [{ type: 'key', id: 'keyboard', actions: [...text].flatMap(value => [{ type: 'keyDown', value }, { type: 'keyUp', value }]) }] }),
+		key: async name => (await requireFocus(), protocol.call('input.performActions', { context, actions: [{ type: 'key', id: 'keyboard', actions: [{ type: 'keyDown', value: keyInfo[name].bidi }, { type: 'keyUp', value: keyInfo[name].bidi }] }] })),
+		type: async text => (await requireFocus(), protocol.call('input.performActions', { context, actions: [{ type: 'key', id: 'keyboard', actions: [...text].flatMap(value => [{ type: 'keyDown', value }, { type: 'keyUp', value }]) }] })),
 	};
 }
 
@@ -319,6 +339,7 @@ async function run(mode) {
 		// A busy page can miss one evaluation deadline; poll catches that.
 		const welcome = await poll(() => page.eval(`(() => { const e = document.querySelector('.vo-welcome-primary'); if (!e) return 'none'; const r = e.getBoundingClientRect(); return JSON.stringify({ x: r.x + r.width / 2, y: r.y + r.height / 2 }); })()`), 'welcome check', 240000).then(v => v === 'none' ? null : v);
 		if (welcome) { const { x, y } = JSON.parse(welcome); await page.click(x, y); }
+		await page.focusContent?.();
 		console.log(mode, 'desktop up');
 		const monitor = await page.eval(installMonitor);
 		console.log(mode, 'bus recorder', monitor);
@@ -365,16 +386,6 @@ async function run(mode) {
 			await pause(800);
 			await page.click(550, 416);
 			await poll(() => visibleWindow('Create New Folder'), 'Create New Folder dialog', 15000);
-			// Click into the name entry as a user does (a triple click selects
-			// the prefilled "New Folder" in GTK and in a DOM input alike), so
-			// the keys go to the dialog: Firefox delivers WebDriver key actions
-			// to the focused DOM node, which after the menu click was not where
-			// Broadway listens (wasm dialog kept "New Folder", 2026-12-01, two
-			// runs). The JS entry is an <input>; the Broadway canvas entry sits
-			// 182,73 px from the dialog frame's top left at DPR 1.
-			const entry = await page.eval(`(() => { const w = [...document.querySelectorAll('.vo-window')].find(e => e.querySelector('.vo-window-title')?.textContent === 'Create New Folder' && e.getClientRects().length); if (!w) return null; const input = w.querySelector('input'); const r = (input ?? w).getBoundingClientRect(); return JSON.stringify(input ? { x: r.x + r.width / 2, y: r.y + r.height / 2 } : { x: r.x + 182, y: r.y + 73 }); })()`);
-			if (entry) { const { x, y } = JSON.parse(entry); await page.click(x, y, 'left', 3); }
-			await pause(300);
 			await page.type('DiffFolder');
 			await page.key('Enter');
 		}, 4000);
