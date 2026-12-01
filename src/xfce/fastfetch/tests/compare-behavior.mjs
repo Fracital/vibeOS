@@ -78,10 +78,11 @@ async function boot(query, fresh = false) {
 		if (Date.now() > until) throw Error('boot splash did not clear for ' + query);
 		await pause(250);
 	}
-	// xfconfd writes a changed channel file 5 s after the change (its
-	// WRITE_TIMEOUT); settle past it, so the first case's Disk used does not
-	// grow between the wasm run and the port's
-	await pause(8000);
+	// the new session writes its first files into the home (xfconfd's channel
+	// files 5 s after a change, WRITE_TIMEOUT, and the desktop's own) during
+	// the first 20 s; settle past them, so Disk used does not grow by 4 KiB
+	// between the wasm run and the port's run of the next case
+	await pause(20000);
 	return page.eval(`(()=>{const s=${S};return {ports:(s.services.nativePorts??[]).map(p=>p.id),worker:!!s.kernel.spawnPage,cli:!!s.kernel.cliNames?.has('fastfetch')};})()`);
 }
 
