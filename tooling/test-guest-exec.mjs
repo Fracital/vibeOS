@@ -11,9 +11,21 @@ const end=normalizer.indexOf('\n};',start)+3;
 const stub='const fsError=(code,syscall,path)=>Object.assign(Error(code+":"+path),{code});\n'+normalizer.slice(start,end);
 const transpile=text=>ts.transpileModule(text,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
 const url=text=>'data:text/javascript;base64,'+Buffer.from(transpile(text)).toString('base64');
-const {envInvocation,executablePath,nodeScript,resolveShellExecutable}=await import(url(source.replace("'./guestFs'",JSON.stringify(url(stub)))));
-const scripts=new Map([['/usr/bin/vibeBrowser','#!/usr/bin/env node\nprocess.exit(0)'],['/tmp/custom/node','#!/bin/node\nprocess.exit(1)']]);
-const registry={hasBinary:path=>['/bin/node','/bin/env','/usr/bin/env'].includes(path)};
+const {envInvocation,executablePath,nodeScript,shebangScript,resolveShellExecutable}=await import(url(source.replace("'./guestFs'",JSON.stringify(url(stub)))));
+const scripts=new Map([
+ ['/usr/bin/vibeBrowser','#!/usr/bin/env node\nprocess.exit(0)'],
+ ['/tmp/custom/node','#!/bin/node\nprocess.exit(1)'],
+ ['/home/user/envpy','#!/usr/bin/env python3\nprint("hi")\n'],
+ ['/home/user/abspy','#!/usr/bin/python3\nprint("hi")\n'],
+ ['/home/user/binpy','#!/bin/python3\nprint("hi")\n'],
+ ['/home/user/plainpy','#!/usr/bin/python\nprint("hi")\n'],
+ ['/home/user/run.sh','#!/bin/sh\necho hi\n'],
+ ['/home/user/strict.sh','#!/bin/sh -e\necho hi\n'],
+ ['/home/user/unitpy','#!/usr/bin/python3 -u\nprint("hi")\n'],
+ ['/home/user/noshebang','echo plain\n'],
+ ['/home/user/unknown','#!/opt/weird/thing --flag\n'],
+]);
+const registry={hasBinary:path=>['/bin/node','/bin/env','/usr/bin/env','/bin/python3','/bin/python','/bin/sh'].includes(path)};
 const fs={
  async stat(path){if(!scripts.has(path))throw Object.assign(Error('ENOENT'),{code:'ENOENT'});return {isFile:true,mode:0o100755};},
  async openHandle(path){return {handle:path};},
@@ -23,11 +35,36 @@ const fs={
 test('env searches guest PATH and retains explicit arguments and environment',async()=>{
  const env={PATH:'/usr/bin:/bin',X:'1'};
  assert.equal(await executablePath(fs,registry,'vibeBrowser','/tmp',env),'/usr/bin/vibeBrowser');
- assert.deepEqual(await nodeScript(fs,registry,'/usr/bin/vibeBrowser',['--help'],'/tmp',env),{command:'/bin/node',args:['/usr/bin/vibeBrowser','--help'],env});
+ assert.deepEqual(await shebangScript(fs,registry,'/usr/bin/vibeBrowser',['--help'],'/tmp',env),{command:'/bin/node',args:['/usr/bin/vibeBrowser','--help'],env});
  assert.deepEqual(await envInvocation(fs,registry,['-u','X','Y=2','node','/usr/bin/vibeBrowser','--help'],'/tmp',env),{command:'/bin/node',args:['/usr/bin/vibeBrowser','--help'],env:{PATH:env.PATH,Y:'2'}});
  assert.deepEqual(await envInvocation(fs,registry,['-i','A=B'],'/tmp',env),{env:{A:'B'}});
  assert.equal(await executablePath(fs,registry,'node','/tmp',{PATH:'/tmp/custom:/bin'}),'/tmp/custom/node');
  await assert.rejects(envInvocation(fs,registry,['node'],'/tmp',{PATH:'/missing'}),{code:'ENOENT'});
+});
+
+test('shebang scripts resolve node, python3, python and sh, env and direct, with the optional argument',async()=>{
+ const env={PATH:'/usr/bin:/bin'};
+ // python3 through env, an absolute path, and the /bin path all reach /bin/python3.
+ assert.deepEqual(await shebangScript(fs,registry,'/home/user/envpy',['a','b'],'/home/user',env),{command:'/bin/python3',args:['/home/user/envpy','a','b'],env});
+ assert.deepEqual(await shebangScript(fs,registry,'/home/user/abspy',[],'/home/user',env),{command:'/bin/python3',args:['/home/user/abspy'],env});
+ assert.deepEqual(await shebangScript(fs,registry,'/home/user/binpy',[],'/home/user',env),{command:'/bin/python3',args:['/home/user/binpy'],env});
+ // python (python2-style name) maps to /bin/python.
+ assert.deepEqual(await shebangScript(fs,registry,'/home/user/plainpy',[],'/home/user',env),{command:'/bin/python',args:['/home/user/plainpy'],env});
+ // sh, and an sh with the single optional shebang argument preserved before the script path.
+ assert.deepEqual(await shebangScript(fs,registry,'/home/user/run.sh',['x'],'/home/user',env),{command:'/bin/sh',args:['/home/user/run.sh','x'],env});
+ assert.deepEqual(await shebangScript(fs,registry,'/home/user/strict.sh',['x'],'/home/user',env),{command:'/bin/sh',args:['-e','/home/user/strict.sh','x'],env});
+ // a direct interpreter path may also carry the single optional argument.
+ assert.deepEqual(await shebangScript(fs,registry,'/home/user/unitpy',[],'/home/user',env),{command:'/bin/python3',args:['-u','/home/user/unitpy'],env});
+ // a file without a shebang, and one naming an unsupported interpreter, fall back to the shell.
+ assert.equal(await shebangScript(fs,registry,'/home/user/noshebang',[],'/home/user',env),null);
+ assert.equal(await shebangScript(fs,registry,'/home/user/unknown',[],'/home/user',env),null);
+ // a registered binary is never treated as a script.
+ assert.equal(await shebangScript(fs,registry,'/bin/python3',[],'/home/user',env),null);
+ // the shell resolver routes a python3 shebang to the spawnable interpreter.
+ const r={...registry,isShellWrapper:()=>false};
+ assert.deepEqual(await resolveShellExecutable(fs,r,'/home/user/envpy','/home/user',env),{path:'/home/user/envpy',command:'/bin/python3',args:['/home/user/envpy']});
+ // env PROG resolves PROG on PATH and keeps PROG's own leading arguments.
+ assert.deepEqual(await envInvocation(fs,registry,['python3','/home/user/abspy'],'/home/user',env),{command:'/bin/python3',args:['/home/user/abspy'],env});
 });
 
 test('registered PATH executable wins for every name, generated wrappers fall back',async()=>{

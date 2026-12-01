@@ -37,9 +37,28 @@ export const executablePath = async (
 	return null;
 };
 
-// Resolve only supported node interpreter scripts. Other files retain the
-// shell's original dispatch path (including shell scripts and builtins).
-export const nodeScript = async (
+// Interpreters a shebang may name, keyed by the basename it is written with and
+// mapped to the registered guest binary that runs it. node is Dusk's js-exec
+// engine, python3/python are Dusk's Pyodide loader (src/dom/pythonStream.ts
+// replaces its python.* IPC), and sh is the patched dsh. All four are spawnable
+// binaries, so a shebang script runs by spawning the mapped binary with the
+// script path as its first operand, the way execve does on Linux.
+const SHEBANG_INTERPRETERS: Record<string, string> = {
+	node: '/bin/node',
+	python3: '/bin/python3',
+	python: '/bin/python',
+	sh: '/bin/sh',
+};
+
+const basename = (token: string): string => (token.includes('/') ? token.slice(token.lastIndexOf('/') + 1) : token);
+
+// Resolve a supported shebang script to the interpreter invocation that runs
+// it. Reads the first line, and for `#!INTERP [ARG]` (node, python3, python,
+// sh, or `/usr/bin/env PROG`) returns the spawnable interpreter plus the
+// optional single shebang argument, the script path, then the caller's args.
+// Any other file (an unsupported interpreter, no shebang, a registered binary)
+// returns null, so the shell keeps its original dispatch for it.
+export const shebangScript = async (
 	fs: FSBackend, registry: BinaryRegistry, path: string, args: string[], cwd: string, env: Record<string, string>
 ): Promise<GuestExec | null> => {
 	if (registry.hasBinary(path)) return null;
@@ -53,10 +72,29 @@ export const nodeScript = async (
 	} finally {
 		await fs.closeHandle(opened.handle);
 	}
-	if (!/^#![ \t]*\/usr\/bin\/env[ \t]+node[ \t]*$/.test(header) && !/^#![ \t]*\/bin\/node[ \t]*$/.test(header)) return null;
-	const command = header.includes('/usr/bin/env') ? await executablePath(fs, registry, 'node', cwd, env) : '/bin/node';
-	if (!command) throw errno('ENOENT', 'node');
-	return { command, args: [path, ...args], env };
+	if (!header.startsWith('#!')) return null;
+	// Linux splits the shebang into the interpreter path and at most one
+	// argument (the rest of the line, unsplit). env then splits that argument
+	// into the program it runs and that program's own leading arguments.
+	const rest = header.slice(2).replace(/^[ \t]+/, '');
+	if (!rest) return null;
+	const space = rest.search(/[ \t]/);
+	const interpreter = space < 0 ? rest : rest.slice(0, space);
+	const argument = space < 0 ? '' : rest.slice(space + 1).trim();
+	if (basename(interpreter) === 'env') {
+		if (!argument) return null;
+		const tokens = argument.split(/[ \t]+/);
+		if (tokens[0] === '-S') tokens.shift();
+		const program = tokens.shift();
+		if (!program) return null;
+		const command = await executablePath(fs, registry, program, cwd, env);
+		if (!command) throw errno('ENOENT', program);
+		return { command, args: [...tokens, path, ...args], env };
+	}
+	const command = SHEBANG_INTERPRETERS[basename(interpreter)] ??
+		(registry.hasBinary(interpreter) ? interpreter : await executablePath(fs, registry, basename(interpreter), cwd, env));
+	if (!command) return null;
+	return { command, args: [...(argument ? [argument] : []), path, ...args], env };
 };
 
 export const envInvocation = async (
@@ -83,7 +121,7 @@ export const envInvocation = async (
 	const command = await executablePath(fs, registry, args[i], cwd, env);
 	if (!command) throw errno('ENOENT', args[i]);
 	const tail = args.slice(i + 1);
-	return await nodeScript(fs, registry, command, tail, cwd, env) ?? { command, args: tail, env };
+	return await shebangScript(fs, registry, command, tail, cwd, env) ?? { command, args: tail, env };
 };
 
 // Shell adapters implement the unmodified Dusk stock commands in-process. All
@@ -94,7 +132,7 @@ export const resolveShellExecutable = async (
 ): Promise<{path: string; command: string; args: string[]} | null> => {
 	const path = await executablePath(fs, registry, name, cwd, env);
 	if (!path) return null;
-	const script = await nodeScript(fs, registry, path, [], cwd, env);
+	const script = await shebangScript(fs, registry, path, [], cwd, env);
 	if (script) return {path, command: script.command, args: script.args};
 	if (registry.hasBinary(path) && !registry.isShellWrapper(path)) return {path, command: path, args: []};
 	return null;

@@ -14,7 +14,7 @@ import { defaultUserlandFiles, extendPublishedUserlandResolver, nativeCoreutilsD
 import { installJobControl, type JobControl } from './jobControl';
 import { installPythonStreaming } from './pythonStream';
 import { assetUrl } from './types';
-import { DEFAULT_EXEC_PATH, envInvocation, executablePath, nodeScript, resolveShellExecutable } from './guestExec';
+import { DEFAULT_EXEC_PATH, envInvocation, executablePath, resolveShellExecutable, shebangScript } from './guestExec';
 // build variant constants (astro.config.mjs, src/dom/variant.ts)
 declare const __VIBEOS_NATIVE__: boolean | undefined;
 declare const __VIBEOS_EMBED__: boolean | undefined;
@@ -1079,7 +1079,7 @@ const bootstrap = async (): Promise<VibeKernel> => {
 		let actualArgs = isSsh ? normalizeSshArgs(safeArgs) : safeArgs;
 		if(!curl&&!isSsh&&!manager.hasBinary(target)) {
 			const path=await executablePath(fs,manager,target,merged.cwd!,merged.env!);
-			const resolved=path && await nodeScript(fs,manager,path,actualArgs,merged.cwd!,merged.env!);
+			const resolved=path && await shebangScript(fs,manager,path,actualArgs,merged.cwd!,merged.env!);
 			if(resolved){target=resolved.command;actualArgs=resolved.args;}
 			else if(path)target=path;
 		}
