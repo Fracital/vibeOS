@@ -827,13 +827,16 @@ const runChromium = async (origin) => {
 							base: new URL('.', frame.src).pathname,
 							processes: session.processes().map(proc => proc.name),
 							tops: JSON.parse(display ? await display.toplevels() : daemon.UTF8ToString(daemon._broadway_wasm_toplevels_json())),
+							// the JS xfdesktop port's desktop surface (default on); the
+							// wasm xfdesktop is the Broadway DESKTOP toplevel instead
+							jsDesktop: (() => { const e = document.querySelector('.vgtk-xfdesktop-monitor'); if (!e || !e.getClientRects().length) return null; const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 ? { width: r.width, height: r.height, js: true } : null; })(),
 						};
 					}catch{}
 				}
 				return null;
 			})()`, 'native XFCE shell takeover', 120000);
 			const panels = shell.tops.filter(top => top.type_hint === 6 && top.visible);
-			const desktop = shell.tops.find(top => top.type_hint === 7 && top.visible);
+			const desktop = shell.tops.find(top => top.type_hint === 7 && top.visible) ?? shell.jsDesktop;
 			const panelCount = shell.processes.filter(name => name === 'xfce4-panel').length;
 			const desktopCount = shell.processes.filter(name => name === 'xfdesktop').length;
 			const live = [...workerUrls.values()].filter(entry => entry.alive && entry.url.startsWith(new URL(shell.base, origin).href));

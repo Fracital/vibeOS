@@ -309,6 +309,7 @@ const shellState = () => tab.eval(`({
 	state: window.vibeosNativeShell?.state() ?? 'missing',
 	windows: window.vibeosNativeShell?.windows() ?? [],
 })`);
+const jsDesktopSurface = () => tab.eval(`(() => { const e = document.querySelector('.vgtk-xfdesktop-monitor'); if (!e || !e.getClientRects().length) return null; const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 ? { x: r.x, y: r.y, width: r.width, height: r.height, js: true } : null; })()`);
 const nativeToplevels = () => tab.eval(`(async () => {
 	for(const frame of document.querySelectorAll('iframe')){
 		try {
@@ -516,7 +517,10 @@ const runNativeSuite = async () => {
 		const tops = await nativeToplevels();
 		const panels = tops.filter((top) => top.type_hint === DOCK && top.visible);
 		const settled = panels.length === 2 && panels.every((panel) => panel.x >= 0 && panel.y >= 0 && panel.x + panel.width <= width && panel.y + panel.height <= height);
-		const desktop = tops.find((top) => top.type_hint === DESKTOP && top.visible);
+		// The wasm xfdesktop is a Broadway DESKTOP toplevel; the JS port
+		// (default on, ?native-xfdesktop=0 restores the wasm one) draws the
+		// same desktop as a page surface in the vibeOS document.
+		const desktop = tops.find((top) => top.type_hint === DESKTOP && top.visible) ?? await jsDesktopSurface();
 		return names.has('xfce4-panel') && names.has('xfdesktop') && settled && desktop ? {shell, list, tops, desktop} : null;
 	}, (value) => value != null, T(180000));
 	assert.equal(processes.shell.version, 1, 'window.vibeosNativeShell version');
