@@ -48,13 +48,14 @@ appfinder-gdbus.c). "wasm" is the unpatched program in the default session
 
 ### Not equivalent
 
-| Feature | wasm | JS | Closes in |
-|---|---|---|---|
-| Preferences outliving a closed main window | dialog stays and reattaches | closes with the window | port: a view that outlives the window |
-| List view row tooltips | tooltip column | none | shared vgtk GtkTreeView tooltip-column (Task Manager flip owns it) |
+None at source level as of 2026-12-01. The rows below closed then:
 
-The remaining differences are release blockers; the source-boundary translations
-above do not establish real-session equivalence.
+| Feature | Upstream | JS |
+|---|---|---|
+| Preferences outliving a closed main window | preferences_show (one dialog per process, no transient parent; keep_open on the attached window) | port.ts keyed view 'preferences' (NativePortHost.openKeyedView, carried from terminal-dsh 1a4806eb), createPreferencesView, worker keep-open; ends with the process (gtk_main_quit paths) |
+| List view row tooltips | gtk_tree_view_set_tooltip_column (COLUMN_TOOLTIP) | GtkTreeView tooltip-column, row title from the markup text (tooltipMarkupText) |
+
+Real-session equivalence is the differential in the gate status below.
 
 ## appfinder-actions.c
 
@@ -218,14 +219,14 @@ above do not establish real-session equivalence.
 | `xfce_appfinder_preferences_action_changed` | DONE | /actions repopulates; sscanf-style /actions/action-N/{pattern,name} match |
 | `xfce_appfinder_preferences_action_populate` | DONE | /actions order, selected ID restored, cursor cleared |
 | `xfce_appfinder_preferences_selection_changed` | DONE | bindings dropped and rebound, fields sensitive when an ID is selected |
-| `xfce_appfinder_preferences_show` | NOT DONE | the dialog closes with the main window view; in C it outlives it while the service runs and reattaches to the next window (preferences_show :695-701), which needs keyed-view API 1a4806eb (terminal-dsh; unlanded, must preserve dynamic closePolicy); caller preflight in DEPENDENCY_PREFLIGHT.md |
+| `xfce_appfinder_preferences_show` | DONE | 2026-12-01: keyed toplevel view per process, presented on later calls, outlives the main window while the service runs. Earlier note: | the dialog closes with the main window view; in C it outlives it while the service runs and reattaches to the next window (preferences_show :695-701), which needs keyed-view API 1a4806eb (terminal-dsh; unlanded, must preserve dynamic closePolicy); caller preflight in DEPENDENCY_PREFLIGHT.md |
 
 ## appfinder-window.c
 
 | Upstream function | Status | Translation or remaining work |
 | --- | --- | --- |
 | `xfce_appfinder_window_class_init` | DONE | unmap, key_press_event and window_state_event counterparts below |
-| `xfce_appfinder_window_init` | NOT DONE | widget tree, mnemonics, completion wiring, drag source and set_padding implemented; list view tooltip column requires canonical GtkTreeView tooltip-column atop unlanded Task Manager row API 20337e45; caller preflight in DEPENDENCY_PREFLIGHT.md |
+| `xfce_appfinder_window_init` | DONE | 2026-12-01: list view tooltip-column 4 on GtkTreeView. Earlier note: | widget tree, mnemonics, completion wiring, drag source and set_padding implemented; list view tooltip column requires canonical GtkTreeView tooltip-column atop unlanded Task Manager row API 20337e45; caller preflight in DEPENDENCY_PREFLIGHT.md |
 | `xfce_appfinder_window_finalize` | DONE | AppfinderView.dispose clears the completion timer, menu, dialogs, window and stores; worker teardown unchanged |
 | `xfce_appfinder_window_focus_out` | DONE | /close-on-focus-lost read live; held off while preferences, the popup menu or a confirm/error dialog is up (keep_open and GTK modal grabs) |
 | `xfce_appfinder_window_unmap` | DONE | port beforeClose sends width and height whatever the window state, collapsed windows store last_window_height (or the value read at init), and /last/pane-position is written at every unmap |
@@ -308,7 +309,7 @@ above do not establish real-session equivalence.
 
 ## Gate status
 
-Audit rows (including header/resource rows): 208 source-boundary DONE, 2 NOT DONE.
+Audit rows (including header/resource rows): 210 source-boundary DONE, 0 NOT DONE (2026-12-01).
 
 2026-11-29 rebase onto 2f70b119: 76 appfinder unit tests and 5 GuestGarcon
 unit tests pass; desktop TypeScript check passes. Chromium 2x close poll
@@ -337,3 +338,11 @@ tests and DOM tsc; the earlier candidate is not a final-build regate.
 The F1/F2 sequence was stopped before completion on that superseded
 candidate; do not count partial runs as passes. The two shared API rows
 remain blocked; full release gates still pending.
+
+2026-12-01 (Claude stream): rebased onto 20306465; appfinder added to
+defaultNativePorts. Preferences dialog and list view tooltips closed (rows
+above). 79/79 appfinder units, nativePorts 39/39, vgtk 292 pass 0 fail
+2 skipped, DOM tsc clean. The differential now also compares the launched
+process tree and two keyboard navigation sequences (collapsed Down, Ctrl+1,
+Ctrl+plus, Ctrl+2; Down, Left, Down, Down, Right, Return). Matrix results
+are in .parity/appfinder-release/m2.
