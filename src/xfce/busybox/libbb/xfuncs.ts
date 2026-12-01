@@ -132,7 +132,8 @@ function atoi(s: string): number {
 		neg = true;
 		i++;
 	} else if (s[i] === '+') i++;
-	while (s.charCodeAt(i) - 48 >>> 0 < 10) n = (10 * n - (s.charCodeAt(i++) - 48)) | 0;
+	// i < s.length: past the end charCodeAt () is NaN, and NaN >>> 0 is 0
+	while (i < s.length && s.charCodeAt(i) - 48 >>> 0 < 10) n = (10 * n - (s.charCodeAt(i++) - 48)) | 0;
 	return neg ? n : -n | 0;
 }
 
