@@ -226,3 +226,16 @@ test('gtk_notebook_drag_motion accepts the source notebook too: a drop on its pa
 	assert.equal(nb.pageNum(moving),2);
 	nb.destroy();
 });
+
+test('gtk_notebook_real_switch_page moves focus held on the old page to the new page',()=>{
+	const nb=new GtkNotebook({visible:true});
+	const a=new GtkButton({label:'a',visible:true}),b=new GtkButton({label:'b',visible:true});
+	nb.appendPage(a,new GtkLabel({label:'A',visible:true}));nb.appendPage(b,new GtkLabel({label:'B',visible:true}));
+	document.body.append(nb.element);
+	const focusA=a.element.querySelector('button')??a.element;
+	focusA.focus();
+	nb.setCurrentPage(1);
+	const active=document.activeElement;
+	assert.ok(active&&b.element.contains(active),'focus is on the new page');
+	nb.dispose();nb.element.remove();
+});

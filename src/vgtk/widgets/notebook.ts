@@ -112,6 +112,7 @@ export class GtkNotebook extends GtkContainer {
 		this.tabStrip=document.createElement('div');this.tabStrip.className='g-tabs';this.tabStrip.style.display='flex';this.tabs.append(this.tabStrip);
 		this.tabs.style.flex='0 0 auto'; this.tabs.setAttribute('role','tablist');
 		this.pages = document.createElement('div'); this.pages.className = 'g-stack';
+		this.pages.addEventListener('focusin',event=>this.trackPageFocus(event));
 		// gtk_notebook_measure_stack includes visible, unmapped pages.
 		this.pages.style.display = 'grid';
 		this.pages.style.gridTemplateAreas = '"page"';
@@ -159,10 +160,30 @@ export class GtkNotebook extends GtkContainer {
 		this.emit('switch-page',child,this.pageNum(child));
 	}
 	// gtk_notebook_real_switch_page
+	// GtkNotebookPage.last_focus_child, kept from focus-in inside each page
+	private readonly lastFocus=new WeakMap<GtkWidget,HTMLElement>();
+	private trackPageFocus(event:FocusEvent):void{
+		const node=event.target as HTMLElement|null;
+		if(!node||typeof node.focus!=='function')return;
+		const page=this.children.find(c=>c.element.contains(node));
+		if(page)this.lastFocus.set(page,node);
+	}
 	private realSwitchPage(child:GtkWidget):void{
 		if(this.selected===child||!this.visible(child)||this.pageNum(child)<0)return;
+		// gtk_notebook_real_switch_page: focus on the previous page moves to
+		// the new page's last focus child, else its first focusable widget,
+		// else the notebook. A hidden page otherwise drops DOM focus on the
+		// body and keys go nowhere (xfce4-terminal Tabs > Previous Tab).
+		const focus=this.element.ownerDocument.activeElement;
+		const hadFocus=!!this.selected&&!!focus&&this.selected.element.contains(focus);
 		this.selected=child;
 		this.syncPage();this.update();this.updateArrows();
+		if(!hadFocus)return;
+		const last=this.lastFocus.get(child);
+		const focusable=(e:HTMLElement)=>/^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(e.tagName)?!e.hasAttribute('disabled'):(e.getAttribute('tabindex')??'-1')!=='-1';
+		const target=last?.isConnected&&child.element.contains(last)?last
+			:[child.element,...child.element.querySelectorAll<HTMLElement>('*')].find(focusable);
+		(target??this.element).focus({preventScroll:true});
 	}
 	private makeTab(child:GtkWidget,label:GtkWidget):NotebookTab{
 		const tab=document.createElement('div');tab.className='g-tab';tab.setAttribute('role','tab');tab.tabIndex=-1;
