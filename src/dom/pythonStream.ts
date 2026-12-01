@@ -410,6 +410,11 @@ export const installPythonStreaming = (manager: ProcessManager): void => {
 			// Block the worker read until bytes arrive or the terminal closes, so a
 			// tty read never reports a transient empty buffer as end of input.
 			const attempt = (): void => {
+				// A pending SIGINT must break the blocking read so the interpreter
+				// resumes and raises KeyboardInterrupt from the interrupt buffer,
+				// the way a real tty read returns EINTR; otherwise Ctrl+C at an idle
+				// or continuation prompt would wait for the next keystroke.
+				if (interrupt && Atomics.load(interrupt, 0) === 2) return send({ value: [] });
 				if (input.length) { const chunk = input.slice(0, max); input = input.slice(chunk.length); return send({ value: chunk }); }
 				if (closed) return send({ value: null });
 				if (!wait) return send({ value: [] });

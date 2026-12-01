@@ -248,53 +248,66 @@ export const installJobControl = (manager: ProcessManager, fs: FSBackend, vfs: G
 			);
 			return;
 		}
+		let caughtByChild = false;
 		if (job) {
 			const child = internals.processes.get(job.pid);
-			for (const record of child ? [child, ...descendants(child.pid)] : []) deliverOne(record, signal);
+			for (const record of child ? [child, ...descendants(child.pid)] : [])
+				if (deliverOne(record, signal) && record.pid === job.pid) caughtByChild = true;
 		}
+		// A foreground child that installed its own SIGINT handler (an interactive
+		// REPL such as /bin/python3) catches the interrupt and keeps running, so
+		// the shell must not stop waiting on it or clear its own prompt, as bash
+		// does not abandon a job that handles the signal.
+		if (caughtByChild) return;
 		const waiter = waiting.get(shell.pid);
 		if (waiter && signal === 'SIGINT') waiter(128 + SIGNALS.SIGINT);
 		queueShell(shell, signal);
 	};
-	const deliverOne = (record: Record_, signal: string): void => {
+	// Returns true when the process caught the signal with its own disposition,
+	// so a caller that must not disturb a self-handling foreground job can tell.
+	const deliverOne = (record: Record_, signal: string): boolean => {
 		const other = foreign.get(record.pid);
 		if (other) {
 			other(signal);
-			return;
+			return false;
 		}
-		if (signal === 'SIGKILL') return terminate(record, signal);
-		if (signal === 'SIGSTOP') return stop(record);
+		if (signal === 'SIGKILL') { terminate(record, signal); return false; }
+		if (signal === 'SIGSTOP') { stop(record); return false; }
 		if (signal === 'SIGCONT') {
 			resume(record);
 			if (!dispatchProcessSignal(manager, record.pid, SIGNALS[signal]) && !isShell(record)) dispatch(record, signal);
-			return;
+			return false;
 		}
 		if (stopped.has(record.pid)) {
 			const pending = pendingWhileStopped.get(record.pid) ?? [];
 			pending.push(signal);
 			pendingWhileStopped.set(record.pid, pending);
-			return;
+			return false;
 		}
-		if (dispatchProcessSignal(manager,record.pid,SIGNALS[signal])) return;
-		if (interactive.has(record.pid) && (signal === 'SIGINT' || signal === 'SIGQUIT' || signal === 'SIGTSTP'))
-			return routeTerminal(record, signal);
+		if (dispatchProcessSignal(manager,record.pid,SIGNALS[signal])) return true;
+		if (interactive.has(record.pid) && (signal === 'SIGINT' || signal === 'SIGQUIT' || signal === 'SIGTSTP')) {
+			routeTerminal(record, signal);
+			return false;
+		}
 		if (stopSignals.has(signal)) {
-			if (listening.get(record.pid)?.has(signal)) return dispatch(record, signal);
-			return stop(record);
+			if (listening.get(record.pid)?.has(signal)) dispatch(record, signal);
+			else stop(record);
+			return false;
 		}
 		if (isShell(record)) {
 			// Interactive shells ignore SIGTERM, like bash.
-			if (interactive.has(record.pid) && signal === 'SIGTERM') return;
+			if (interactive.has(record.pid) && signal === 'SIGTERM') return false;
 			// bash passes a hangup on to its jobs, woken first if stopped
 			if (interactive.has(record.pid) && signal === 'SIGHUP') hangupJobs(record.pid);
-			if (ignoredByDefault.has(signal)) return;
+			if (ignoredByDefault.has(signal)) return false;
 			queueShell(record, signal);
 			setTimeout(() => {
 				if (alive(record)) terminate(record, signal);
 			}, GRACE_MS);
-			return;
+			return false;
 		}
 		dispatch(record, signal);
+		return false;
 	};
 	const hangupJobs = (shell: number): void => {
 		const list = [...(jobs.get(shell) ?? [])];
