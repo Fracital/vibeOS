@@ -16,13 +16,17 @@ export interface FFNetIOResult {
 }
 
 // common/impl/netif.c ffNetifGetDefaultRouteV4 over netif_linux.c: a
-// NETLINK_ROUTE socket dump (socket, bind, getsockname, sendto, recvfrom),
-// none of which the Guest has. Reached only when /sys/class/net opens.
-function ffNetifGetDefaultRouteV4(): { ifName: string } {
+// NETLINK_ROUTE socket dump. The cached result keeps its zeroed ifName ("")
+// when the netlink socket () fails, as it does in the session; the dump
+// itself (bind, getsockname, sendto, recvfrom) has no Guest call.
+function ffNetifGetDefaultRouteV4(ff: FF): { ifName: string } {
+	if (!ff.guest.netlinkSocket()) return { ifName: '' };
 	throw Error('PENDING Guest gap: socket (AF_NETLINK, NETLINK_ROUTE) in ffNetifGetDefaultRouteImplV4');
 }
 
 async function getData(ff: FF, buffer: FFstrbuf, ifName: string, isDefaultRoute: boolean, base: string, result: FFNetIOResult[]): Promise<void> {
+	// openat (basefd, "", O_DIRECTORY) fails with ENOENT: no default route
+	if (ifName.length === 0) return;
 	const dir = base + '/' + ifName;
 	const st = await ff.guest.stat(dir);
 	if (st === null || !S_ISDIR(st.mode)) return;
@@ -48,7 +52,7 @@ export async function ffNetIOGetIoCounters(ff: FF, result: FFNetIOResult[], opti
 	const entries = await ffOpenDir(ff, base);
 	if (!entries) return 'opendir("/sys/class/net") == nullptr';
 	const buffer = new FFstrbuf();
-	const defaultRouteIfName = ffNetifGetDefaultRouteV4().ifName;
+	const defaultRouteIfName = ffNetifGetDefaultRouteV4(ff).ifName;
 	if (options.defaultRouteOnly) {
 		if (options.namePrefix.length && strncmp(defaultRouteIfName, options.namePrefix.chars, options.namePrefix.length) !== 0) return null;
 		await getData(ff, buffer, defaultRouteIfName, true, base, result);
