@@ -939,7 +939,7 @@ var TTY = {
 };
 
 // randomFill: busybox.js lines 1880-1883
-var initRandomFill = () => view => (view.set(crypto.getRandomValues(new Uint8Array(view.byteLength))), 
+var initRandomFill = () => view => (view.set(crypto.getRandomValues(new Uint8Array(view.byteLength))),
 0);
 
 var randomFill = view => (randomFill = initRandomFill())(view);

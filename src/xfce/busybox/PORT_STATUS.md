@@ -410,4 +410,3 @@ tail -f after its first poll (coreutils/tail.ts:231, :250, :261), the
 write-error path of yes (coreutils/yes.ts:20), cp -u with a newer source
 (libbb/copy_file.ts:164), hard-linked files in du (the kernels refuse
 link () with EMLINK).
-

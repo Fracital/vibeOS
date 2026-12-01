@@ -25,6 +25,8 @@ let body = parts.map(([n, a, b]) => `// ${n}: busybox.js lines ${a}-${b}\n` + sl
 body = body.replace(/\(growMemViews\(\), HEAP8\)\.buffer/g, 'null');
 body = body.replace(/\(growMemViews\(\), HEAP8\)/g, 'null');
 body = body.replace(/\(growMemViews\(\), HEAPU8\)/g, 'null');
+// git diff --check rejects the glue's trailing blanks; they are not code
+body = body.replace(/[ \t]+$/gm, '');
 writeFileSync(out, `// Emscripten runtime file system (MIT; Copyright 2010 The Emscripten Authors),
 // as the busybox.wasm glue contains it: extracted from
 // native-a7fa4c5d session-www/busybox.js (sha256 ${sha})
