@@ -524,7 +524,7 @@ test('CLI without a real page display receives undefined view and preserves its 
 test('only declared boolean opt-ins of enabled ports cross the session boundary',()=>{
 	const registry=new NativePortRegistry([
 		descriptor('taskmanager',()=>{},{optInKeys:['taskmanager-identify']}),
-		descriptor('mousepad',()=>{},{optInKeys:['mousepad-feature']}),
+		descriptor('terminal',()=>{},{optInKeys:['terminal-feature']}),
 	]);
 	const page=new URLSearchParams('taskmanager-identify=1&terminal-feature=1&taskmanager-other=1');
 	const enabled=new URLSearchParams('wm=1&native-taskmanager=1&native-terminal=0');
