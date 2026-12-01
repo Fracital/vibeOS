@@ -65,7 +65,11 @@ async function poll(label, fn, accept = Boolean, timeout = 90000) {
 	throw Error('Timed out ' + label + ': ' + JSON.stringify(last));
 }
 
-const cdpKeys = { Escape: [27, 'Escape'], Enter: [13, 'Enter'], F2: [113, 'F2'], F3: [114, 'F3'] };
+const cdpKeys = { Escape: [27, 'Escape'], Enter: [13, 'Enter'], F2: [113, 'F2'], F3: [114, 'F3'], Down: [40, 'ArrowDown'], Up: [38, 'ArrowUp'], Left: [37, 'ArrowLeft'], Right: [39, 'ArrowRight'] };
+// Ctrl chords for the window keys (Ctrl+1/2 view, Ctrl+plus icon size):
+// CDP key, code and virtual key code, and the WebDriver BiDi value.
+const chordKeys = { '1': ['1', 'Digit1', 49, '1'], '2': ['2', 'Digit2', 50, '2'], plus: ['+', 'NumpadAdd', 107, '\uE025'] };
+const bidiKeys = { Escape: '\uE00C', F2: '\uE032', F3: '\uE033', Enter: '\uE007', Down: '\uE015', Up: '\uE013', Left: '\uE012', Right: '\uE014' };
 async function browser() {
 	const profile = await mkdtemp(join(out, engine + '-'));
 	const port = engine === 'Firefox' ? await privatePort() : 0;
@@ -99,6 +103,13 @@ async function browser() {
 				await key('keyUp', { key: keyName, code: keyName, windowsVirtualKeyCode: code, modifiers: alt ? 1 : 0 });
 				if (alt) await key('keyUp', { key: 'Alt', code: 'AltLeft', windowsVirtualKeyCode: 18 });
 			};
+			page.ctrl = async name => {
+				const [keyName, code, vk] = chordKeys[name];
+				await key('rawKeyDown', { key: 'Control', code: 'ControlLeft', windowsVirtualKeyCode: 17, modifiers: 2 });
+				await key('rawKeyDown', { key: keyName, code, windowsVirtualKeyCode: vk, modifiers: 2 });
+				await key('keyUp', { key: keyName, code, windowsVirtualKeyCode: vk, modifiers: 2 });
+				await key('keyUp', { key: 'Control', code: 'ControlLeft', windowsVirtualKeyCode: 17 });
+			};
 			page.type = async text => {
 				for (const ch of text) {
 					const upper = ch.toUpperCase();
@@ -131,7 +142,7 @@ async function browser() {
 		const { contexts } = await send('browsingContext.getTree');
 		const context = contexts[0].context;
 		await send('browsingContext.setViewport', { context, viewport: { width: 1280, height: 800 }, devicePixelRatio: dpr });
-		const keys = { Escape: '', F2: '', F3: '', Enter: '' };
+		const keys = bidiKeys;
 		const act = actions => send('input.performActions', { context, actions: [{ type: 'key', id: 'keyboard', actions }] }).then(() => send('input.releaseActions', { context }));
 		page = {
 			async eval(expression) {
@@ -142,6 +153,10 @@ async function browser() {
 			async goto(url) { await send('browsingContext.navigate', { context, url, wait: 'interactive' }); },
 			async key(name, alt = false) {
 				await act([...(alt ? [{ type: 'keyDown', value: '' }] : []), { type: 'keyDown', value: keys[name] }, { type: 'keyUp', value: keys[name] }, ...(alt ? [{ type: 'keyUp', value: '' }] : [])]);
+			},
+			async ctrl(name) {
+				const value = chordKeys[name][3];
+				await act([{ type: 'keyDown', value: '\uE009' }, { type: 'keyDown', value }, { type: 'keyUp', value }, { type: 'keyUp', value: '\uE009' }]);
 			},
 			async type(text) {
 				for (const ch of text) { await act([{ type: 'keyDown', value: ch }, { type: 'keyUp', value: ch }]); await pause(150); }
@@ -217,6 +232,10 @@ async function scenario(mode) {
 			try { await poll(label + ' closes', () => page.eval(findWindow), v => v === null, expectClose ? closeTimeout : 3000); closed = true; } catch {}
 			await pause(1500);
 			const step = { label, text, closed, closeElapsedMs: Date.now() - enterAt, sleeps: (await sleeps()).filter(p => !before.has(p.pid) && p.name === (p.argv[0] === 'sh' ? 'sh' : 'sleep')).map(p => ({ pid: p.pid, argv: p.argv })) };
+			// The process tree around each launch: xfce_spawn with
+			// child_process TRUE makes the command a direct child of
+			// xfce4-appfinder, and sh's own children follow from its script.
+			step.tree = await page.eval(`(()=>{const s=${session};const all=s.processes();const pids=${JSON.stringify(step.sleeps.map(p => p.pid))};return pids.map(pid=>{const p=all.find(e=>e.pid===pid);const parent=all.find(e=>e.pid===p?.ppid);return {parent:parent?parent.name:null,children:all.filter(e=>e.ppid===pid).map(e=>e.argv)};});})()`);
 			if (!closed) {
 				step.windowAtDeadline = await page.eval(findWindow);
 				step.inputAtDeadline = await page.eval(`(()=>{const w=[...document.querySelectorAll('.vo-window')].find(w=>w.querySelector('.vo-window-title')?.textContent==='Application Finder');const input=w?.querySelector('[data-native-port="appfinder"] input');return input?{value:input.value,focused:document.activeElement===input}:null;})()`);
@@ -253,6 +272,41 @@ async function scenario(mode) {
 		await poll('expanded closes', () => page.eval(findWindow), v => v === null, 15000);
 		await pause(3000);
 		result.desktopLaunch = await page.eval(`(()=>{const s=${session};return s.processes().filter(p=>/about/.test(p.name)).map(p=>({name:p.name,argv:p.argv}));})()`);
+		// Keyboard navigation (entry_key_press_event, treeview_key_press_event,
+		// key_press_event): Down in the collapsed window expands it, Ctrl+1,
+		// Ctrl+plus and Ctrl+2 write /icon-view and the icon size, Escape
+		// closes it. Then Down into the list, Left to the categories, two
+		// Downs to Commands History, Right back and Return launches the row
+		// under the cursor.
+		const keys = async (label, open, sequence, expectClose) => {
+			const before = new Set((await sleeps()).map(p => p.pid));
+			await page.key(open, true);
+			await poll(label + ' window', () => page.eval(findWindow), v => v && v.active, 30000);
+			await pause(2500);
+			const step = { label, heights: [] };
+			for (const k of sequence) {
+				if (k.startsWith('ctrl+')) await page.ctrl(k.slice(5)); else await page.key(k);
+				await pause(900);
+				const w = await page.eval(findWindow);
+				step.heights.push(w ? (w.height > 200 ? 'expanded' : 'collapsed') : 'closed');
+			}
+			let closed = false;
+			try { await poll(label + ' closes', () => page.eval(findWindow), v => v === null, expectClose ? closeTimeout : 3000); closed = true; } catch {}
+			await pause(1500);
+			step.closed = closed;
+			step.sleeps = (await sleeps()).filter(p => !before.has(p.pid) && p.name === (p.argv[0] === 'sh' ? 'sh' : 'sleep')).map(p => ({ pid: p.pid, argv: p.argv }));
+			if (!closed) {
+				await page.key('Escape');
+				await poll(label + ' escape', () => page.eval(findWindow), v => v === null, 15000);
+			}
+			step.xfconf = (await q(['-c', 'xfce4-appfinder', '-l', '-v'])).stdout.split('\n').filter(line => !/^\/last\/window-(width|height)\s/.test(line)).join('\n');
+			console.log(mode, JSON.stringify(step));
+			return step;
+		};
+		result.navigation = [
+			await keys('collapsed Down expands, view keys', 'F2', ['Down', 'ctrl+1', 'ctrl+plus', 'ctrl+2', 'Escape'], true),
+			await keys('category keys launch a history row', 'F3', ['Down', 'Left', 'Down', 'Down', 'Right', 'Enter'], true),
+		];
 		const history = await page.eval(sh('cat "$HOME/.cache/xfce4/appfinder/history"'));
 		assert.equal(history.code, 0, 'history file readable: ' + history.stderr);
 		result.history = history.stdout;
@@ -262,7 +316,7 @@ async function scenario(mode) {
 		result.frecency = frecency.stdout.replace(/:(\d+):\d+$/gm, ':$1:<time>');
 		result.xfconf = (await q(['-c', 'xfce4-appfinder', '-l', '-v'])).stdout;
 		result.finalProcesses = await sleeps();
-		await page.eval(`(()=>{const s=${session};for(const p of s.processes())if(p.name==='sleep'||(p.name==='sh'&&p.argv.includes('sleep 600; :')))s.kill(p.pid,9);return true;})()`);
+		await page.eval(`(()=>{const s=${session};for(const p of s.processes())if(p.name==='sleep'||(p.name==='sh'&&p.argv.some(a=>/sleep 600; :/.test(a))))s.kill(p.pid,9);return true;})()`);
 	} catch (error) {
 		result.error = String(error.stack ?? error);
 		console.error(mode, error);
@@ -281,8 +335,10 @@ assert.ok(results.every(r => !r.error), 'scenario failed');
 if (results.length === 2) {
 	const [wasm, native] = results;
 	const view = r => ({
-		steps: r.steps.map(s => ({ label: s.label, closed: s.closed, argv: s.sleeps.map(p => p.argv), environ: s.environ })),
-		desktop: r.desktopLaunch.map(p => p.argv), history: r.history, frecency: r.frecency,
+		steps: r.steps.map(s => ({ label: s.label, closed: s.closed, argv: s.sleeps.map(p => p.argv), tree: s.tree, environ: s.environ })),
+		desktop: r.desktopLaunch.map(p => p.argv),
+		navigation: r.navigation.map(n => ({ label: n.label, heights: n.heights, closed: n.closed, argv: n.sleeps.map(p => p.argv), xfconf: n.xfconf })),
+		history: r.history, frecency: r.frecency,
 		xfconf: r.xfconf.split('\n').filter(line => !/^\/last\/window-(width|height)\s/.test(line)).join('\n'),
 	});
 	const diffs = [];
