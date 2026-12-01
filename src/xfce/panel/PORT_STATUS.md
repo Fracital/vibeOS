@@ -2183,7 +2183,7 @@ Inventory: 1948 functions: 1646 translated, 197 excluded, 105 open.
 - [x] `Page::view_popup_menu_event` -> page.ts:Page.viewPopupMenuEvent (Menu key and Shift+F10)
 - [x] `Page::create_context_menu` -> page.ts:Page.createContextMenu, whiskermenu.view.ts:WhiskerMenuController.popupMenu
 - [x] `Page::extend_context_menu` -> page.ts:Page.extendContextMenu
-- [ ] `Page::add_selected_to_desktop` open: copy with mode 0755 done (whiskermenu.ts:WhiskerMenuPlugin.addToDesktop); xfce_g_file_set_trusted needs GIO metadata the platform fs lacks
+- [x] `Page::add_selected_to_desktop` -> whiskermenu.ts:WhiskerMenuPlugin.addToDesktop (copy with mode 0755). xfce_g_file_set_trusted returns FALSE without touching the file when xfce_g_file_metadata_is_supported is false (libxfce4util-4.21.0 xfce-gio-extensions.c:167), which it is in the wasm image: no gvfs GIO module is installed, so the wasm plugin's call is a no-op too, and page.cpp:580 ignores the result
 - [x] `Page::add_selected_to_panel` -> whiskermenu.ts:WhiskerMenuPlugin.addToPanel (AddNewItem on org.xfce.Panel)
 - [x] `Page::edit_selected` -> page.ts:Page.editSelected, whiskermenu.ts event 'edit' (xfce-desktop-item-edit)
 
