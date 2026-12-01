@@ -21,29 +21,30 @@ function fixture(ports, search,env) {
 
 test('defaults, all switch, per-port override, missing build and collisions', () => {
 	// .handoff/js-ports-default-on.md: only ports that met the function bar.
-	const defaults = ['xfdesktop', 'notifyd', 'session', 'about', 'xfconf-query', 'notifyd-config', 'busybox'];
+	const defaults = ['panel', 'xfdesktop', 'notifyd', 'taskmanager', 'appfinder', 'session', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'xfconf-query', 'notifyd-config', 'thunar', 'terminal', 'mousepad', 'fastfetch', 'busybox', 'screenshooter'];
 	assert.deepEqual(enabledNativePorts(''), defaults);
-	assert.deepEqual(enabledNativePorts('?native-about=0'), ['xfdesktop', 'notifyd', 'session', 'xfconf-query', 'notifyd-config', 'busybox']);
-	assert.deepEqual(enabledNativePorts('?native-session=0'), ['xfdesktop', 'notifyd', 'about', 'xfconf-query', 'notifyd-config', 'busybox']);
-	assert.deepEqual(enabledNativePorts('?native-notifyd=0&native-notifyd-config=0'), ['xfdesktop', 'session', 'about', 'xfconf-query', 'busybox']);
+	assert.deepEqual(enabledNativePorts('?native-about=0'), defaults.filter(id => id !== 'about'));
+	assert.deepEqual(enabledNativePorts('?native-session=0'), defaults.filter(id => id !== 'session'));
+	assert.deepEqual(enabledNativePorts('?native-notifyd=0&native-notifyd-config=0'), defaults.filter(id => id !== 'notifyd' && id !== 'notifyd-config'));
 	assert.deepEqual(enabledNativePorts('?native-xfdesktop=0'), defaults.filter(id => id !== 'xfdesktop'));
 	assert.deepEqual(enabledNativePorts('?native-all=0'), []);
 	assert.deepEqual(enabledNativePorts('?native-all=0&native-about=1'), ['about']);
 	assert.deepEqual(enabledNativePorts('?native-all=0&native-session=1'), ['session']);
 	assert.deepEqual(enabledNativePorts('?native-all=0&native-notifyd=1'), ['notifyd']);
-	assert.deepEqual(enabledNativePorts('?native-panel=1&native-notifyd=0'), ['panel', 'xfdesktop', 'session', 'about', 'xfconf-query', 'notifyd-config', 'busybox']);
+	assert.deepEqual(enabledNativePorts('?native-panel=1&native-notifyd=0'), defaults.filter(id => id !== 'notifyd'));
 	// A default-on port missing from the build is skipped, not an error.
 	assert.deepEqual(new NativePortRegistry([]).select(''), []);
 	assert.throws(() => new NativePortRegistry([]).select('?native-about=1'), /not built/);
 	assert.throws(() => new NativePortRegistry([]).select('?native-notifyd=1'), /not built/);
 	assert.deepEqual(enabledNativePorts('?native-all=1&native-panel=0'),enabledNativePorts('?native-all=1').filter(id=>id!=='panel'));
-	assert.deepEqual(enabledNativePorts('?native-settings=1&native-xfwm4-settings=1'), ['xfdesktop','notifyd','session','settings','xfwm4-settings','about','xfconf-query','notifyd-config','busybox']);
+	assert.deepEqual(enabledNativePorts('?native-settings=1&native-xfwm4-settings=1'), defaults);
 	const registry = new NativePortRegistry([descriptor('panel', () => {}, { replaces: ['/usr/bin/xfce4-panel'] })]);
 	assert.equal(registry.program('xfce4-panel'), 'panel');
 	assert.deepEqual(registry.metadata('?native-panel=1'), [{ id: 'panel', replaces: ['/usr/bin/xfce4-panel'], busNames: [], startup: 'boot' }]);
 	assert.throws(() => registry.select('?native-all=1'), /not built/);
-	// a default port this build lacks is skipped; asking for it is an error
-	assert.deepEqual(registry.select(''), []);
+	// every port is on by default; a default port this build lacks (session
+	// here) is skipped, and asking for it is an error
+	assert.deepEqual(registry.select('').map(port => port.id), ['panel']);
 	assert.throws(() => registry.select('?native-session=1'), /not built/);
 	assert.throws(() => new NativePortRegistry([descriptor('panel'), descriptor('session', () => {}, { replaces: ['panel'] })]), /Duplicate/);
 });
@@ -308,7 +309,7 @@ test('CLI predicates preserve ordinary GUI launch and disabled or nonmatching wa
 	],'?native-xfwm4-settings=1&native-fastfetch=1');
 	assert.equal(registry.route('?native-xfwm4-settings=1',['/usr/bin/xfwm4-settings','--version']),'cli');
 	assert.equal(registry.route('?native-xfwm4-settings=1',['xfwm4-settings']),'gui');
-	assert.equal(registry.route('', ['xfwm4-settings','--version']),'wasm');
+	assert.equal(registry.route('?native-xfwm4-settings=0', ['xfwm4-settings','--version']),'wasm');
 	assert.equal(registry.route('?native-fastfetch=1',['fastfetch']),'wasm');
 	assert.equal(await runtime.launch(['fastfetch']),false);
 	await runtime.launch(['xfwm4-settings']);assert.equal(launched,1);
@@ -526,15 +527,15 @@ test('only declared boolean opt-ins of enabled ports cross the session boundary'
 		descriptor('terminal',()=>{},{optInKeys:['terminal-feature']}),
 	]);
 	const page=new URLSearchParams('taskmanager-identify=1&terminal-feature=1&taskmanager-other=1');
-	const enabled=new URLSearchParams('wm=1&native-taskmanager=1');
+	const enabled=new URLSearchParams('wm=1&native-taskmanager=1&native-terminal=0');
 	registry.forwardOptIns(page,enabled);
-	assert.equal(enabled.toString(),'wm=1&native-taskmanager=1&taskmanager-identify=1');
-	const disabled=new URLSearchParams('wm=1&native-taskmanager=0');
+	assert.equal(enabled.toString(),'wm=1&native-taskmanager=1&native-terminal=0&taskmanager-identify=1');
+	const disabled=new URLSearchParams('wm=1&native-taskmanager=0&native-terminal=0');
 	registry.forwardOptIns(page,disabled);
-	assert.equal(disabled.toString(),'wm=1&native-taskmanager=0');
-	const zero=new URLSearchParams('wm=1&native-taskmanager=1');
+	assert.equal(disabled.toString(),'wm=1&native-taskmanager=0&native-terminal=0');
+	const zero=new URLSearchParams('wm=1&native-taskmanager=1&native-terminal=0');
 	registry.forwardOptIns(new URLSearchParams('taskmanager-identify=0'),zero);
-	assert.equal(zero.toString(),'wm=1&native-taskmanager=1');
+	assert.equal(zero.toString(),'wm=1&native-taskmanager=1&native-terminal=0');
 	assert.throws(()=>new NativePortRegistry([descriptor('taskmanager',()=>{},{optInKeys:['native-all']})]),/opt-in/);
 	assert.throws(()=>new NativePortRegistry([descriptor('taskmanager',()=>{},{optInKeys:['taskmanager-identify','taskmanager-identify']})]),/opt-in/);
 });

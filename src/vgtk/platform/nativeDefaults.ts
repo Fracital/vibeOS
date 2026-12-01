@@ -2,7 +2,11 @@
 // (.handoff/js-ports-default-on.md). Kept free of imports so the default
 // desktop path can read it without loading the native port runtime.
 // native-<id>=0 turns one port off, native-all=0 turns every port off.
-export const defaultNativePorts: readonly string[] = ['about', 'xfconf-query', 'session', 'busybox', 'notifyd', 'notifyd-config', 'xfdesktop'];
+// vida, 2026-12-01: every XFCE program runs as its JS port by default, and
+// differences from the wasm build are fixed forward rather than hidden behind
+// flags ("we should NOT be loading WASM native apps if we are working on JS
+// equivalents"). native-<id>=0 still selects the wasm program.
+export const defaultNativePorts: readonly string[] = ['panel', 'xfdesktop', 'notifyd', 'taskmanager', 'appfinder', 'session', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'xfconf-query', 'notifyd-config', 'thunar', 'terminal', 'mousepad', 'fastfetch', 'busybox', 'screenshooter'];
 
 // CLI programs a JS port provides that the session build does not package
 // as wasm (the xfce4-screenshooter reference is dialog only: Broadway has no
@@ -37,7 +41,7 @@ export function defaultNativePortSelected(params: URLSearchParams): boolean {
 // xfconf-query run as kernel processes and shipped with these features on
 // (e16f3585); the session port does not need them, nor does busybox, a
 // program image of the session kernel.
-export const kernelFeatureDefaultPorts: readonly string[] = ['about', 'xfconf-query'];
+export const kernelFeatureDefaultPorts: readonly string[] = ['about', 'xfconf-query', 'taskmanager', 'terminal'];
 
 export function kernelFeatureDefaultSelected(params: URLSearchParams): boolean {
 	return kernelFeatureDefaultPorts.some(id => nativePortSelected(params, id));
