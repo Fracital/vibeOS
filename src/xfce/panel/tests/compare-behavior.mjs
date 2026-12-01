@@ -12,7 +12,8 @@
 // keeps the panel geometry. A point that lands on something else in the
 // wasm panel shows up as a difference, which is how geometry bugs surface.
 //
-// QUERY_BROWSER=Chromium|Firefox, QUERY_DIST=<built dist> (default dist),
+// QUERY_BROWSER=Chromium|Firefox, QUERY_DIST=<built dist> (default dist) or
+// QUERY_SITE=<origin> to drive a served site instead,
 // QUERY_OUT=<dir> (default .parity/panel-behavior), QUERY_ONLY=<case,...>.
 // Firefox runs headed: VIBEOS_FIREFOX_HEADED=1 under xvfb-run -a.
 // PANEL_DIFF_PROBE=1 boots each mode once and dumps the DOM, toplevels,
@@ -50,7 +51,7 @@ const server = createServer(async (req, res) => {
 	} catch { res.statusCode = 404; res.end('not found'); }
 });
 await new Promise(r => server.listen(0, '127.0.0.1', r));
-const site = 'http://127.0.0.1:' + server.address().port;
+const site = (process.env.QUERY_SITE ?? 'http://127.0.0.1:' + server.address().port).replace(/\/$/, '');
 async function freePort() {
 	const s = createTCP(); await new Promise(r => s.listen(0, '127.0.0.1', r));
 	const p = s.address().port; await new Promise(r => s.close(r));
@@ -62,14 +63,15 @@ const S = 'document.querySelector("iframe.vo-native-session-frame")?.contentWind
 const F = 'document.querySelector("iframe.vo-native-session-frame")?.contentWindow';
 const ev = async (body) => page.eval(`(async()=>{const s=${S};${body}})()`);
 const sleep = ms => pause(ms);
-const KEYS = {Escape: 27, Enter: 13, Down: 40, ArrowDown: 40, Up: 38, Right: 39, Left: 37, Tab: 9, F10: 121};
+const KEYS = {Escape: 27, Enter: 13, ArrowDown: 40, ArrowUp: 38, ArrowRight: 39, ArrowLeft: 37, Tab: 9, F10: 121};
+const ARROWS = {Down: 'ArrowDown', Up: 'ArrowUp', Right: 'ArrowRight', Left: 'ArrowLeft'};
 async function key(k, mods = 0) {
+	const name = ARROWS[k] ?? k;
 	if (browser === 'Chromium') {
-		const name = k === 'Down' ? 'ArrowDown' : k;
 		const code = name.length === 1 ? 'Key' + name.toUpperCase() : name;
 		const vk = KEYS[name] ?? name.toUpperCase().charCodeAt(0);
 		for (const type of ['rawKeyDown', 'keyUp']) await page.send('Input.dispatchKeyEvent', {type, key: name, code, modifiers: mods, windowsVirtualKeyCode: vk});
-	} else await host.key(k === 'Down' ? 'ArrowDown' : k, mods);
+	} else await host.key(name, mods);
 	await sleep(400);
 }
 async function move(x, y) {
