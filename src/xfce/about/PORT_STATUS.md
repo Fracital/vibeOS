@@ -101,4 +101,11 @@ About window client area, measured, not a parity claim:
 | Firefox 1x | 71497 | 48066 | 70594 |
 | Firefox 2x | 248758 | 165598 | 240572 |
 
-Behavior differential: 69/69 in Chromium and Firefox (2026-11-28 logs).
+Behavior differential on the same candidate (`tests/compare-behavior.mjs`):
+Firefox 69/69; Chromium 68/69, twice. The open case is `help mnemonics`
+(Alt+H, Alt+A, then Alt+C in the help dialog). In Chromium the JS port
+cancels the dialog and writes `auto-online=false`, which is what
+libxfce4ui 4.21.9 does for `_Cancel` (xfce-dialogs.c:118-127). The wasm
+reference keeps the dialog open with `auto-online=true` in both browsers,
+and so does the JS port in Firefox. Which input path drops the Alt+C is not
+known yet.

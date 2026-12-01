@@ -57,4 +57,30 @@ covers the same functions without a session.
 
 ## Results
 
-Filled from the release runs below.
+Release candidate 494e5316 on master 59e0d6f3, 2026-12-01, 105 cases:
+
+| Cell | Wasm reference | Result |
+|---|---|---|
+| Firefox, page kernel | same browser | 105/105 |
+| Firefox, Worker kernel | same browser | 105/105 |
+| Chromium, page kernel | Firefox wasm, page kernel | 105/105 |
+| Chromium, Worker kernel | Firefox wasm, Worker kernel | 105/105 |
+
+The first run on this candidate found five real differences, fixed in
+8fc0f762: int16 and uint16 sets now store 0 after the GLib-GObject CRITICAL
+as upstream does; the float warning; slashless names; and the silent list
+under a missing prefix.
+
+Comparison rules: GLib log lines are compared with the pid and the wall
+clock time masked; `-l` runs 6 s after the last change, past xfconfd's
+5 s channel file write.
+
+Wasm reference defects, not port differences:
+
+- Chromium: the wasm xfconf-query blocks the page main thread partway
+  through the suite (past a 90 s CDP evaluate), page and Worker kernel. The
+  case where it stops moves when one is skipped. Chromium's JS port is
+  therefore compared against the Firefox wasm output for the same kernel.
+- Firefox, Worker kernel: two of three runs lost one `/tree/*` create on
+  the wasm side (`/tree/b`, then `/tree/a`) while the JS side kept both;
+  the third run matched 105/105.
