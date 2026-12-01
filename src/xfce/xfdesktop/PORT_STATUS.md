@@ -15,8 +15,8 @@ functions whose broader behavior is implemented but is not yet line-by-line.
 The inventory is deliberately conservative; neither an isolated fixture nor
 a C arithmetic oracle is evidence of full session parity.
 
-- Done: 929
-- Not done (in scope): 8
+- Done: 932
+- Not done (in scope): 5
 - Not done (excluded by build/plan): 118
 
 ## Resume checkpoint (2026-11-30)
@@ -53,6 +53,35 @@ input `native-fe55d565`. Local implementation checkpoints:
 Eight in-scope function entries remain open below. Exact icon rasterization,
 state compositing, and browser behavioral/visual gates remain open; inventory
 completion is not a parity claim. No default flip, push, master merge or deploy.
+
+## Evening resume checkpoint (2026-11-30 / 2026-12-01 UTC)
+
+- `346fa1be`: icon surfaces use shared pixbuf scaling and Cairo/Pixman state
+  operators. Host Cairo oracle: 64/64 pixels exact (eight state combinations).
+  Protected production build at this commit passed source, dist, manifest and
+  protected checks, eight immutable addresses.
+- `3647b39d`: differential records actual CLI status and waits for visible
+  dialogs rather than assuming fixed timing.
+- `ddedc0e1`: worker tooltip query/reply and stale reply rejection.
+- `f4dc1f45`: GKeyFile raw byte storage and validation, including comment and
+  duplicate-group order; 39 host GLib cases plus byte and comment lookups.
+- Arrange command now awaits confirmation/cancel before returning its exit
+  status, with dialog cancellation bookkeeping and GTK mnemonic properties.
+  This is an independently identified issue, not a proven fix for the
+  browser registration timeout.
+- Latest full unit suite: 458 pass, 0 fail, 1 optional wallpaper oracle skip.
+  Evidence `.parity/xfdesktop-resume-1130-evening-unit6.log`.
+- Chromium DPR 1 differential on `346fa1be`: boot YAML matches byte-for-byte,
+  xfconf/files/processes 6/6, raw bus 4/6, YAML 1/6. CLI version/reload return
+  0 in both. Native Arrange returns 1, `Failed to register: Timeout was reached`;
+  only DescribeAll request captured, no response and no CommandLine. Folder
+  remains row 3 vs upstream row 2. Changed full-screen pixels (1280x800):
+  3518 / 8314 / 8316 / 9693 / 14521 / 42849 for boot / folder / version /
+  reload / size / arrange; not parity, and reload/size counts increased.
+  Evidence `.parity/xfdesktop-resume-1130-evening-C1/`.
+- Later source changes are unit-tested, not yet rebuilt in protected production
+  or rerun in the browser. Five in-scope function entries remain open; no
+  default-on authorization or master land. Shared bus transport not edited.
 
 ## Default-off production monitor initialization regression (2026-11-27)
 
@@ -568,7 +597,7 @@ No switch may suppress the wasm program before the real gates pass.
 
 | Line | Upstream function | Status | Translation |
 | ---: | --- | --- | --- |
-| 64 | `windowlist_populate` | not done | windowlist.ts: WindowListMenu.populate (submenu wrap, setting_bindings with xfw-window-list-menu defaults, non-boolean values ignored as xfconf_g_property_bind, buildWindowListMenu, minimized/shaded icon fade through shared pixops at scale_factor); worker cache calls the translated populate; non-PNG window icons are not faded (remaining gap) |
+| 64 | `windowlist_populate` | not done | WindowListMenu.populate: submenu, settings and minimized/shaded fade through shared pixops; browser decoder now supports non-PNG inputs where available, but non-PNG fade not verified in real window list; unsupported formats retain fallback |
 | 113 | `windowlist_show_setting_changed` | done | windowlist.ts: WindowListMenu.showSettingChanged |
 | 118 | `windowlist_init` | done | windowlist.ts: WindowListMenu.init |
 | 129 | `windowlist_cleanup` | done | windowlist.ts: WindowListMenu.cleanup |
@@ -1097,7 +1126,7 @@ No switch may suppress the wasm program before the real gates pass.
 | 108 | `xfdesktop_file_utils_is_desktop_file` | done | file-utils.ts: isDesktopFile |
 | 122 | `xfdesktop_file_utils_file_is_executable` | done | guest MIME alias and subclass graph; 1876 GLib comparisons on frozen guest data, zero mismatches |
 | 153 | `xfdesktop_file_utils_format_time_for_display` | done | file-utils.ts: formatTimeForDisplay (C.UTF-8 guest) |
-| 204 | `xfdesktop_file_utils_query_key_file` | not done | queryKeyFile: 22 host GLib 2.84.4 load/Name cases match; malformed UTF-8 keys are skipped (raw file retained), complete GLib 2.86.0 byte-key and comment semantics not proven |
+| 204 | `xfdesktop_file_utils_query_key_file` | done | queryKeyFile: byte-key group and value storage, GLib encoding/locale validation and comment ordering; host GLib oracle covers 39 load/Name cases, raw lookups and duplicate-group comments; UTF-8 Map projection for callers; pinned WASM GLib not independently rerun |
 | 242 | `xfdesktop_file_utils_get_display_name` | not done (out of scope) | getDisplayName done for representable names; non-UTF-8 GFileInfo display names cannot exist in the guest string file system (coordinator-accepted exclusion) |
 | 302 | `xfdesktop_file_utils_next_new_file_name` | done | file-utils.ts: nextNewFileName |
 | 334 | `xfdesktop_file_utils_file_icon_list_to_file_list` | done | file-utils.ts: fileIconListToFileList |
@@ -1336,11 +1365,11 @@ No switch may suppress the wasm program before the real gates pass.
 | 1894 | `xfdesktop_icon_view_focus_in` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
 | 1908 | `xfdesktop_icon_view_focus_out` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
 | 1927 | `xfdesktop_icon_view_maybe_begin_drag` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
-| 1968 | `xfdesktop_icon_view_show_tooltip` | not done | xfdesktop-icon-view.ts: query-icon-tooltip worker handlers cannot answer synchronously; tooltip-column fallback done |
+| 1968 | `xfdesktop_icon_view_show_tooltip` | done | icon-view-remote.ts and proxy: asynchronous query-icon-tooltip reply, timeout fallback to model columns, stale pointer replies rejected; unit regression; GTK popup placement parity unverified |
 | 2049 | `xfdesktop_icon_view_xfconf_tooltip_icon_size_changed` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
 | 2058 | `xfdesktop_icon_view_motion_notify` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
 | 2178 | `xfdesktop_icon_view_leave_notify` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
-| 2198 | `xfdesktop_icon_view_get_surface_for_item` | not done | xfdesktop-icon-view.ts: GdkPixbuf load and scale_down are size-only via backend.loadIcon; DOM draws the URL, no exact pixel scaling |
+| 2198 | `xfdesktop_icon_view_get_surface_for_item` | not done | icon-raster.ts and view: decode, physical-size shared pixops scaling, lucent alpha, PNG surface cache wired; exact thumbnail two-stage scaling, symbolic icons, non-PNG decoder and browser composite parity still open |
 | 2309 | `xfdesktop_icon_view_drag_begin` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
 | 2331 | `free_dragged_icons` | done | JS lifetime (list held on context.objects) |
 | 2336 | `xfdesktop_icon_view_drag_data_get` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
@@ -1364,7 +1393,7 @@ No switch may suppress the wasm program before the real gates pass.
 | 3006 | `xfdesktop_icon_view_set_cell_properties` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
 | 3037 | `xfdesktop_icon_view_unset_cell_properties` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
 | 3048 | `xfdesktop_icon_view_update_item_extents` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
-| 3100 | `update_icon_surface_for_state` | not done | xfdesktop-icon-view.ts: effects recorded per flag; DOM approximates multiply/atop/color-dodge with CSS masks |
+| 3100 | `update_icon_surface_for_state` | done | icon-raster.ts: shared Pixman multiply/atop/color-dodge operators on premultiplied icon surface; 64/64 host Cairo pixels match all eight flag combinations; DOM PNG path wired; theme color projection, browser alpha round trip and fallback CSS remain visual differences |
 | 3175 | `xfdesktop_icon_view_draw_item_cell` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
 | 3232 | `xfdesktop_icon_view_draw_item` | done | xfdesktop-icon-view.ts (widget); proxy forwards or mirrors it |
 | 3299 | `xfdesktop_icon_view_draw` | done | draw() returns IconViewDrawList; XfdesktopIconViewDom.paint renders it |
