@@ -14,6 +14,12 @@ const variant = process.env.VIBEOS_VARIANT || 'full';
 if(variant !== 'full' && variant !== 'lite')throw new Error(`VIBEOS_VARIANT must be full or lite, got ${variant}`);
 const nativeEnabled = variant === 'full';
 const pixopsModule = /\/src\/vgtk\/theme\/(?:pixbufPaint|pixops)\.ts$/;
+// The TypeScript text stack (Pango, HarfBuzz, FreeType, fontconfig, FriBidi,
+// Cairo and the rasterizers over them) is a closed import graph. Under estrogen's
+// bytecode VM it blocked the page for up to 10.7 s when About opened at 2x
+// (2026-12-01, against 43 ms for the wasm text module), so it takes the
+// literal pool like the pixbuf modules.
+const textModule = /\/src\/vgtk\/theme\/(?:(?:pango|harfbuzz|freetype|fontconfig|fribidi|cairo)\/[^/]+|textRasterizer|textRasterizerTs|cairoRasterizerTs|fontDescription|textBackend)\.ts$/;
 
 // only the two self-contained pixbuf modules may take the literal-pool path.
 // the final protected asset still gets its content hash in protect-build.
@@ -25,6 +31,19 @@ const pixopsChunk = {
 		if(!chunk || chunk.type !== 'chunk' || chunk.imports.length || chunk.dynamicImports.length ||
 			(Object.keys(chunk.modules).length !== 2 || Object.keys(chunk.modules).some(id => !pixopsModule.test(id)))){
 			throw Error('Unexpected module or dependency in vgtk-pixops chunk');
+		}
+		// The text chunk may import only rolldown's runtime helpers, which
+		// import nothing: an import back into the desktop chunk would make the
+		// chunk graph cyclic, and final-byte hashes need it acyclic.
+		const text = bundle['_astro/vgtk-text.js'];
+		const runtimeOnly = imports => imports.every(name => {
+			const dep = bundle[name];
+			return /^_astro\/rolldown-runtime\.[^/]+\.js$/.test(name) && dep?.type === 'chunk' && !dep.imports.length && !dep.dynamicImports.length;
+		});
+		if(!text || text.type !== 'chunk' || !runtimeOnly(text.imports) || text.dynamicImports.length ||
+			!Object.keys(text.modules).length || Object.keys(text.modules).some(id => !textModule.test(id))){
+			const foreign = text ? Object.keys(text.modules).filter(id => !textModule.test(id)) : [];
+			throw Error(`Unexpected module or dependency in vgtk-text chunk: imports ${JSON.stringify(text?.imports)}, dynamic ${JSON.stringify(text?.dynamicImports)}, foreign modules ${JSON.stringify(foreign)}`);
 		}
 	},
 };
@@ -79,10 +98,11 @@ export default defineConfig({
 							codeSplitting: {
 								groups: [
 									{name: 'vgtk-pixops', test: pixopsModule, priority: 1},
-									{name: 'desktop', test: id => !pixopsModule.test(id)},
+									{name: 'vgtk-text', test: textModule, priority: 1},
+									{name: 'desktop', test: id => !pixopsModule.test(id) && !textModule.test(id)},
 								],
 							},
-							chunkFileNames: chunk => chunk.name === 'vgtk-pixops' ? '_astro/vgtk-pixops.js' : '_astro/[name].[hash].js',
+							chunkFileNames: chunk => chunk.name === 'vgtk-pixops' || chunk.name === 'vgtk-text' ? `_astro/${chunk.name}.js` : '_astro/[name].[hash].js',
 						},
 					},
 				},

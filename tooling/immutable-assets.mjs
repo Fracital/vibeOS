@@ -27,7 +27,8 @@ export const treeHash = (root) => {
 // pre-protection hash. All emitted files, including CSS and wasm, are named
 // by the full digest of the exact bytes that will be served.
 export const finalName = (name, bytes) => {
-	if(name === 'vgtk-pixops.js')return 'vgtk-pixops.' + sha256(bytes) + '.js';
+	// The fixed-name literal-pool chunks (astro.config.mjs) carry no Vite hash.
+	if(name === 'vgtk-pixops.js' || name === 'vgtk-text.js')return name.slice(0, -3) + '.' + sha256(bytes) + '.js';
 	const parts = /^(.*)[.-][A-Za-z0-9_-]{8}(\.[^.]+)$/.exec(name);
 	if(!parts)throw Error('Unexpected Vite asset name: ' + name);
 	return parts[1] + '.' + sha256(bytes) + parts[2];

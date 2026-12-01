@@ -84,15 +84,16 @@ export const vmInventory = async (dir, exempt, verbatim = []) => {
 	const failures = [];
 	const exemptSet = new Set(exempt);
 	const scripts = new Set(files.filter((path) => jsExtension.test(path)));
-	// The sole fixed-name Astro input is content-addressed after protection.
-	// Admit exactly one output, whose URL must match its actual final bytes.
-	const pixopsInput = '_astro/vgtk-pixops.js';
-	if(exemptSet.has(pixopsInput)){
-		const candidates = [...scripts].filter(path => /^_astro\/vgtk-pixops\.[0-9a-f]{64}\.js$/.test(path));
-		if(candidates.length === 1 && !scripts.has(pixopsInput)){
+	// The fixed-name Astro inputs are content-addressed after protection.
+	// Admit exactly one output for each, whose URL must match its final bytes.
+	for(const stem of ['vgtk-pixops', 'vgtk-text']){
+		const input = `_astro/${stem}.js`;
+		if(!exemptSet.has(input))continue;
+		const candidates = [...scripts].filter(path => new RegExp(`^_astro/${stem}\\.[0-9a-f]{64}\\.js$`).test(path));
+		if(candidates.length === 1 && !scripts.has(input)){
 			const path = candidates[0];
-			if(path === '_astro/vgtk-pixops.' + sha256(await readFile(join(dir, path))) + '.js'){
-				exemptSet.delete(pixopsInput);
+			if(path === `_astro/${stem}.` + sha256(await readFile(join(dir, path))) + '.js'){
+				exemptSet.delete(input);
 				exemptSet.add(path);
 			}
 		}

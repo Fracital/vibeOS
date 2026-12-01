@@ -46,6 +46,7 @@ inline_vm = true
 # is listed here.
 no_vm_globs = [
 	'_astro/vgtk-pixops.js',
+	'_astro/vgtk-text.js',
 	'native/session/broadway-display-page.js',
 	'native/session/broadway-display-worker.js',
 	'native/session/broadway-socket.js',
