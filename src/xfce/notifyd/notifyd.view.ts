@@ -81,6 +81,19 @@ class Bubble {
 	private lastSlide = 0;
 	private positionX: number | undefined;
 	private positionedWidth = 0;
+	// The size last sent to the worker, whose placement answers it.
+	private measured: { width: number; height: number } | undefined;
+	// xfce_notify_daemon_notify allocates the window at its preferred size
+	// before notify_show_windows maps it, so a GTK popup never shows at an
+	// interim size. Here the first layout can still grow (an icon decoding,
+	// a theme stylesheet or web font arriving), so the bubble stays hidden
+	// until its rectangle is stable and placed for that size.
+	private mapped = false;
+	private mapping = 0;
+	private remeasures = 0;
+	// the size the worker placed the bubble for (its last position message)
+	private placed: { width: number; height: number } | undefined;
+	private disposed = false;
 	// motion_notify cancels expiry on every pointer motion. An update restarts
 	// the timer, so the next motion after a new version must be sent again.
 	private motionSent = false;
@@ -158,11 +171,62 @@ class Bubble {
 
 	private measure(): void {
 		const rect = this.root.element.getBoundingClientRect();
-		if (rect.width > 0 && rect.height > 0) this.context.send('measure', {
-			id: this.data.id, monitorId: this.data.monitorId, version: this.data.version,
-			width: Math.ceil(rect.width), height: Math.ceil(rect.height),
-			ltr: getComputedStyle(this.root.element).direction !== 'rtl',
+		if (rect.width > 0 && rect.height > 0) {
+			this.measured = { width: Math.ceil(rect.width), height: Math.ceil(rect.height) };
+			this.context.send('measure', {
+				id: this.data.id, monitorId: this.data.monitorId, version: this.data.version,
+				...this.measured, ltr: getComputedStyle(this.root.element).direction !== 'rtl',
+			});
+		}
+	}
+
+	// Resolves once every image in the bubble has loaded or failed, or after
+	// LIMIT ms: a missing icon must not keep the popup hidden.
+	private imagesReady(limit = 1000): Promise<void> {
+		const pending = [...this.root.element.querySelectorAll('img')].filter(img => img.getAttribute('src') && !img.complete);
+		if (!pending.length) return Promise.resolve();
+		return new Promise(resolve => {
+			const timer = setTimeout(resolve, limit);
+			let left = pending.length;
+			const done = () => { if (--left === 0) { clearTimeout(timer); resolve(); } };
+			for (const img of pending) {
+				img.addEventListener('load', done, { once: true });
+				img.addEventListener('error', done, { once: true });
+			}
 		});
+	}
+
+	private frame(): Promise<void> {
+		const view = this.root.element.ownerDocument.defaultView;
+		return new Promise(resolve => view?.requestAnimationFrame ? view.requestAnimationFrame(() => resolve()) : setTimeout(resolve, 16));
+	}
+
+	// Maps the bubble at the position the worker gave, when that position
+	// was computed for the bubble's current, settled size. A size that moved
+	// since the last measure is measured again, and the worker's new position
+	// maps it.
+	private async mapWhenSettled(): Promise<void> {
+		const token = ++this.mapping;
+		await this.imagesReady();
+		const fonts = this.root.element.ownerDocument.fonts;
+		if (fonts && fonts.status !== 'loaded') await Promise.race([fonts.ready, new Promise(resolve => setTimeout(resolve, 1000))]);
+		await this.frame();
+		await this.frame();
+		if (token !== this.mapping || this.disposed || this.mapped) return;
+		const rect = this.root.element.getBoundingClientRect();
+		const width = Math.ceil(rect.width), height = Math.ceil(rect.height);
+		const stale = (size: { width: number; height: number } | undefined) => !size || size.width !== width || size.height !== height;
+		// Up to five rounds: a placement the worker clamps to a small work
+		// area never equals the measured size, and must still map.
+		if ((stale(this.measured) || stale(this.placed)) && this.remeasures < 5) {
+			this.remeasures++;
+			if (stale(this.measured)) this.measure();
+			// the worker's answer maps it; if none comes, look again
+			setTimeout(() => { if (!this.mapped && !this.disposed) void this.mapWhenSettled(); }, 100);
+			return;
+		}
+		this.mapped = true;
+		this.root.element.style.visibility = 'visible';
 	}
 
 	// xfce_notify_window_set_actions
@@ -224,13 +288,15 @@ class Bubble {
 		this.measure();
 	}
 
-	position(x: number, y: number, width?: number): void {
+	position(x: number, y: number, width?: number, height?: number): void {
+		// a position without a size was placed for the last measure
+		this.placed = width !== undefined && height !== undefined ? { width, height } : this.measured;
 		this.positionX = x;
 		this.positionedWidth = width ?? this.root.element.offsetWidth;
 		this.root.element.style.left = x + 'px';
 		this.root.element.style.top = y + 'px';
-		this.root.element.style.visibility = 'visible';
 		this.applySlide();
+		if (!this.mapped) void this.mapWhenSettled();
 	}
 
 	opacity(value: number): void {
@@ -261,6 +327,7 @@ class Bubble {
 	}
 
 	dispose(): void {
+		this.disposed = true;
 		this.observer.disconnect();
 		this.unmount();
 		this.root.destroy();
@@ -328,7 +395,7 @@ export function createViewWithWidgets(context: ViewContext, widgets: NotifyWidge
 				if (previous) previous.bubble.update(snapshot);
 				else bubbles.set(key, { id: data.id, monitorId: data.monitorId, bubble: new Bubble(context, widgets, snapshot, theme) });
 			} else if (message.type === 'position' && typeof data.x === 'number' && typeof data.y === 'number') {
-				bubbles.get(key)?.bubble.position(data.x, data.y, typeof data.width === 'number' ? data.width : undefined);
+				bubbles.get(key)?.bubble.position(data.x, data.y, typeof data.width === 'number' ? data.width : undefined, typeof data.height === 'number' ? data.height : undefined);
 			} else {
 				for (const [key, entry] of bubbles) {
 					if (entry.id !== data.id || (data.monitorId !== undefined && entry.monitorId !== data.monitorId)) continue;

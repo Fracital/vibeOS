@@ -50,8 +50,12 @@ try {
 		minWidth: 150, opacity: 0.9, slide: 0, location: 2,
 	};
 	send('bubble', base);
+	assert(getComputedStyle(layer.querySelector('.xfce-notifyd-bubble')).visibility === 'hidden', 'not mapped before its allocation is placed');
 	await frame();
 	const bubble = layer.querySelector('.xfce-notifyd-bubble');
+	// the bubble maps once its images are in and its size is placed, not on
+	// its first frame (xfce_notify_daemon_notify allocates before mapping)
+	for (let i = 0; i < 100 && getComputedStyle(bubble).visibility !== 'visible'; i++) await frame();
 	const summary = bubble.querySelector('.notifyd-summary');
 	const body = bubble.querySelector('.notifyd-body');
 	assert(mounts.size === 1 && !!bubble, 'popup mounted');
