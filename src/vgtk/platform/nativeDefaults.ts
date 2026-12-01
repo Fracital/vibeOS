@@ -41,7 +41,7 @@ export function defaultNativePortSelected(params: URLSearchParams): boolean {
 // xfconf-query run as kernel processes and shipped with these features on
 // (e16f3585); the session port does not need them, nor does busybox, a
 // program image of the session kernel.
-export const kernelFeatureDefaultPorts: readonly string[] = ['about', 'xfconf-query', 'taskmanager', 'terminal'];
+export const kernelFeatureDefaultPorts: readonly string[] = ['about', 'xfconf-query', 'taskmanager', 'terminal', 'panel'];
 
 export function kernelFeatureDefaultSelected(params: URLSearchParams): boolean {
 	return kernelFeatureDefaultPorts.some(id => nativePortSelected(params, id));

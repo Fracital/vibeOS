@@ -3,7 +3,7 @@
 //   [VIBEOS_PANEL_SCALE=1|2] [VIBEOS_PANEL_OUT=dir] node src/xfce/panel/smoke-native-panel.mjs
 //   [--firefox] [--mode=on|off]
 // --mode=on loads the page with native-panel=1 and expects the JS panel;
-// --mode=off loads it without the flag and expects the wasm panel only.
+// --mode=off loads it with native-panel=0 and expects the wasm panel only.
 // run through the browser slot; headed Firefox needs a private Xvfb.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
@@ -125,7 +125,8 @@ const result = {key, mode, engine, scale, checks: []};
 const pass = (name, detail) => { result.checks.push({name, detail}); console.log(`PASS ${name}: ${JSON.stringify(detail)}`); };
 try {
 	const url = new URL(base);
-	if(mode === 'on')url.searchParams.set('native-panel', '1');
+	// the JS panel is on by default; the wasm cells turn it off explicitly
+	url.searchParams.set('native-panel', mode === 'on' ? '1' : '0');
 	const started = Date.now();
 	await page.goto(url.href);
 	await poll('desktop boot', () => page.eval("document.querySelector('#vibeos-root')?.dataset.booted"), v => v === 'true', 180000);

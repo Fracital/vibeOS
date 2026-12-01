@@ -830,12 +830,14 @@ const runChromium = async (origin) => {
 							// the JS xfdesktop port's desktop surface (default on); the
 							// wasm xfdesktop is the Broadway DESKTOP toplevel instead
 							jsDesktop: (() => { const e = document.querySelector('.vgtk-xfdesktop-monitor'); if (!e || !e.getClientRects().length) return null; const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 ? { width: r.width, height: r.height, js: true } : null; })(),
+							// the JS xfce4-panel (native-panel, default on) docks are WM dock mounts
+							jsDocks: [...document.querySelectorAll('[data-wm-kind="dock"] [data-vgtk-shell-painted="panel"]')].filter(node => node.getClientRects().length).map(node => {const r = node.getBoundingClientRect(); return {type_hint: 6, visible: true, js: true, x: r.x, y: r.y, width: r.width, height: r.height};}),
 						};
 					}catch{}
 				}
 				return null;
 			})()`, 'native XFCE shell takeover', 120000);
-			const panels = shell.tops.filter(top => top.type_hint === 6 && top.visible);
+			const panels = [...shell.tops, ...shell.jsDocks].filter(top => top.type_hint === 6 && top.visible);
 			const desktop = shell.tops.find(top => top.type_hint === 7 && top.visible) ?? shell.jsDesktop;
 			const panelCount = shell.processes.filter(name => name === 'xfce4-panel').length;
 			const desktopCount = shell.processes.filter(name => name === 'xfdesktop').length;

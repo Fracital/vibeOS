@@ -12,11 +12,12 @@ const defaults=module('../src/vgtk/platform/nativeDefaults.ts');
 const {nativeKernelFeaturesWanted:wanted}=await import(module('../src/dom/nativeKernelFeatures.ts',s=>s.replace("'../vgtk/platform/nativeDefaults'",JSON.stringify(defaults))));
 
 test('native kernel features follow selected ports and honor explicit disable',()=>{
-	// about, xfconf-query, taskmanager and terminal need the kernel features and
+	// about, xfconf-query, taskmanager, terminal and panel need the kernel features and
 	// are on by default (.handoff/js-ports-default-on.md).
 	assert.equal(wanted(''),true);
 	assert.equal(wanted('?native-all=0'),false);
-	assert.equal(wanted('?native-about=0&native-xfconf-query=0&native-taskmanager=0&native-terminal=0'),false);
+	assert.equal(wanted('?native-about=0&native-xfconf-query=0&native-taskmanager=0&native-terminal=0&native-panel=0'),false);
+	assert.equal(wanted('?native-about=0&native-xfconf-query=0&native-taskmanager=0&native-terminal=0'),true);
 	assert.equal(wanted('?native-about=0&native-xfconf-query=0'),true);
 	assert.equal(wanted('?native-about=0'),true);
 	assert.equal(wanted('?kernel=c&native-taskmanager=0&native-all=0'),false);

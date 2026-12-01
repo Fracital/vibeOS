@@ -310,7 +310,7 @@ const shellState = () => tab.eval(`({
 	windows: window.vibeosNativeShell?.windows() ?? [],
 })`);
 const jsDesktopSurface = () => tab.eval(`(() => { const e = document.querySelector('.vgtk-xfdesktop-monitor'); if (!e || !e.getClientRects().length) return null; const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 ? { x: r.x, y: r.y, width: r.width, height: r.height, js: true } : null; })()`);
-const nativeToplevels = () => tab.eval(`(async () => {
+const broadwayToplevels = () => tab.eval(`(async () => {
 	for(const frame of document.querySelectorAll('iframe')){
 		try {
 			const daemon = frame.contentWindow.vibeosDaemon;
@@ -321,6 +321,34 @@ const nativeToplevels = () => tab.eval(`(async () => {
 	}
 	return '[]';
 })()`).then((text) => JSON.parse(text));
+// The JS xfce4-panel (default on, native-panel) paints vgtk DOM, not Broadway
+// surfaces: its docks are WM dock mounts, its menus vgtk menu surfaces and
+// its popup windows (the clock calendar) WM popup mounts. They are listed
+// here in the Broadway toplevel shape, so every check reads one list. A dock
+// carries STATE_STRUTS when the HTML workarea reserves the edge it touches.
+const jsPanelToplevels = () => tab.eval(`(() => {
+	const visible = node => node.isConnected && node.getClientRects().length > 0 && getComputedStyle(node).display !== 'none' && getComputedStyle(node).visibility !== 'hidden';
+	const box = node => { const r = node.getBoundingClientRect(); return {x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height)}; };
+	const style = getComputedStyle(document.querySelector('#vibeos-root'));
+	const inset = edge => parseFloat(style.getPropertyValue('--vo-workarea-' + edge)) || 0;
+	const out = [];
+	[...document.querySelectorAll('[data-wm-kind="dock"] [data-vgtk-shell-painted="panel"]')].filter(visible).forEach((node, i) => {
+		const b = box(node), horizontal = b.width >= b.height;
+		const reserves = horizontal ? (b.y <= 0 && inset('top') > 0 && inset('top') <= b.y + b.height) || (b.y + b.height >= innerHeight && inset('bottom') > 0) :
+			(b.x <= 0 && inset('left') > 0) || (b.x + b.width >= innerWidth && inset('right') > 0);
+		out.push({id: 'js-dock-' + i, js: true, temp: false, visible: true, type_hint: ${DOCK}, state: reserves ? ${1 << 9} : 0, ...b});
+	});
+	[...document.querySelectorAll('.vgtk-menu-surface')].filter(visible).forEach((node, i) => {
+		const menu = node.querySelector('.g-menu') ?? node;
+		out.push({id: 'js-menu-' + i, js: true, temp: true, visible: true, type_hint: 2, state: 0, ...box(menu)});
+	});
+	[...document.querySelectorAll('[data-wm-kind="popup"]')].forEach(holder => {
+		const node = [...holder.children].find(visible);
+		if(node)out.push({id: 'js-popup-' + holder.dataset.wmMount, js: true, temp: false, visible: true, type_hint: 0, state: ${1 << 7}, ...box(node)});
+	});
+	return out;
+})()`);
+const nativeToplevels = async () => [...await broadwayToplevels(), ...await jsPanelToplevels()];
 const nativeLog = () => tab.eval(`(() => {
 	for(const frame of document.querySelectorAll('iframe')){
 		try {if(frame.contentWindow.vibeosSession)return frame.contentWindow.vibeosGtkLog ?? [];}catch{}
@@ -410,6 +438,20 @@ const tasklistPoint = async (index) => {
 // worker message and painted its tasklist. Read the real top panel canvas,
 // at the center of the second button, to wait for that paint before clicking.
 const tasklistPaint = () => tab.eval(`(() => {
+	// the JS panel: the tasklist buttons' labels and icons under the same strip
+	const dock = [...document.querySelectorAll('[data-wm-kind="dock"] [data-vgtk-shell-painted="panel"]')].find(node => {
+		const rect = node.getBoundingClientRect();
+		return rect.y < 1 && rect.width > 500 && rect.height > 12;
+	});
+	if(dock){
+		const parts = [...dock.querySelectorAll('*')].filter(node => {
+			const r = node.getBoundingClientRect();
+			return r.width > 0 && r.x < 480 && r.x + r.width > 330 && !node.children.length;
+		}).map(node => node.textContent + '|' + (node.getAttribute('src') ?? getComputedStyle(node).backgroundImage));
+		let hash = 2166136261;
+		for(const char of parts.join('\\n'))hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
+		return hash >>> 0;
+	}
 	const canvas = [...document.querySelectorAll('canvas[data-gtk-shell="panel"]')].find(node => {
 		const rect = node.getBoundingClientRect();
 		return rect.y < 1 && rect.width > 500 && rect.height > 12;
