@@ -5,14 +5,17 @@ import type { GtkEntry } from '../../vgtk/widgets/entry';
 import type { GtkLabel } from '../../vgtk/widgets/label';
 
 let relationId=0;
-export function labelSetA11yRelation(label:GtkLabel,widget:GtkEntry):void{
+// thunar_gtk_label_set_a11y_relation: the widget's focusable node (an entry
+// or spin input, a combo button) is labelled by the label
+export function labelSetA11yRelation(label:GtkLabel,widget:{element:HTMLElement;input?:HTMLElement}):void{
+	const target=widget.input??widget.element.querySelector<HTMLElement>('input,button,select,textarea')??widget.element;
 	const node=label.element;
 	if(!node.id){
 		do{node.id='thunar-label-'+(++relationId)}while(node.ownerDocument.getElementById(node.id)!==null&&node.ownerDocument.getElementById(node.id)!==node);
 	}
-	const ids=new Set((widget.input.getAttribute('aria-labelledby')??'').split(/\s+/).filter(Boolean));
+	const ids=new Set((target.getAttribute('aria-labelledby')??'').split(/\s+/).filter(Boolean));
 	ids.add(node.id);
-	widget.input.setAttribute('aria-labelledby',[...ids].join(' '));
+	target.setAttribute('aria-labelledby',[...ids].join(' '));
 }
 
 // thunar_gtk_editable_can_cut/copy/paste: selection and editable state only.

@@ -38,7 +38,10 @@ export function pangoMarkup(markup: string, document: Document, activateLink?: (
 		const href = node.localName === 'a' ? node.getAttribute('href') : null;
 		let link = false;
 		if (href && activateLink) {
-			try { link = ['http:', 'https:', 'mailto:', 'ftp:'].includes(new URL(href).protocol); } catch {}
+			// GtkLabel makes a link of any URI (Thunar's "volman-config:"); the
+			// click is handled by activate-link and never navigates, but script
+			// and data schemes stay plain text in the DOM
+			try { link = !['javascript:', 'data:', 'vbscript:'].includes(new URL(href).protocol); } catch {}
 		}
 		const span = document.createElement(link ? 'a' : 'span');
 		if (link && href) {
