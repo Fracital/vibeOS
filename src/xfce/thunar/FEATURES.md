@@ -37,26 +37,28 @@ are `hidden`, `not built` or `not upstream`.
 
 ## Summary
 
-Incremental audit through 2026-12-01 (preferences dialog rows added 2026-12-01). GApplication, D-Bus and selected window actions updated against the implementation and tests. Other historical rows still need review.
+Incremental audit through 2026-12-01. GApplication, D-Bus, selected window actions, the preferences dialog and the file
+properties dialog updated against the implementation and tests. Other historical rows still need
+review.
 
-319 rows. 285 are reachable in the wasm build (built, built fails or no service); 34 are `n/a`
-(19 hidden, 12 not built, 3 not upstream). Grouped xfconf rows in section 8 count once each.
+319 rows. 286 are reachable in the wasm build (built, built fails or no service); 33 are `n/a`
+(18 hidden, 12 not built, 3 not upstream). Grouped xfconf rows in section 8 count once each.
 
 | Section | done | partial | missing | n/a | rows |
 | --- | --- | --- | --- | --- | --- |
 | 1. Command line, launchers, lifecycle | 9 | 3 | 3 | 2 | 17 |
-| 2. D-Bus | 6 | 6 | 16 | 1 | 29 |
-| 3. Window menus, accelerators, context menus | 12 | 26 | 49 | 9 | 96 |
+| 2. D-Bus | 6 | 17 | 5 | 1 | 29 |
+| 3. Window menus, accelerators, context menus | 13 | 26 | 48 | 9 | 96 |
 | 4. Toolbar, location bar, side pane, statusbar, tabs, split, search | 10 | 5 | 17 | 2 | 34 |
 | 5. Views | 10 | 9 | 6 | 5 | 30 |
-| 6. Dialogs | 10 | 6 | 44 | 12 | 72 |
-| 7. File operations | 3 | 6 | 9 | 1 | 19 |
+| 6. Dialogs | 13 | 12 | 36 | 11 | 72 |
+| 7. File operations | 3 | 7 | 8 | 1 | 19 |
 | 8. Configuration and files | 4 | 1 | 15 | 2 | 22 |
-| Total | 64 | 62 | 159 | 34 | 319 |
+| Total | 68 | 80 | 138 | 33 | 319 |
 
-Of the 285 reachable rows, 64 (22%) are done. In section 6 the JS has the preferences dialog,
-the Select by Pattern, Error, Create and Rename dialogs and a 3-button conflict dialog;
-properties, chooser, progress, bulk renamer, custom actions and the editors have no code.
+Of the 286 reachable rows, 68 (24%) are done and 80 partial. In section 6 the JS has the preferences dialog,
+the file properties dialog without the thunar-apr pages, the Select by Pattern, Error, Create and Rename dialogs
+and a 3-button conflict dialog; chooser, progress, bulk renamer, custom actions and the editors have no code.
 
 Largest missing groups, in the order a user who opens Thunar from the vibeOS desktop hits them:
 
@@ -153,29 +155,29 @@ exist.
 | FileManager.DisplayApplicationChooserDialog(uri, open, preselect_default_checkbox, display, startup_id) | xml:49; thunar-dbus-service.c:464 | built | missing | signature only (thunar-dbus-service.ts:16); called by src/xfce/xfdesktop/file-utils.ts:650 |
 | FileManager.DisplayFolder(uri, display, startup_id) | xml:67; thunar-dbus-service.c:500 | built | done | Actual D-Bus handler opens a window; error and display cases tested |
 | FileManager.DisplayFolderAndSelect(uri, filename, display, startup_id) | xml:93; thunar-dbus-service.c:536 | built | done | D-Bus handler opens parent and selects child; invalid arguments and selection tested |
-| FileManager.DisplayFileProperties(uri, display, startup_id) | xml:110; thunar-dbus-service.c:594 | built | missing | signature only (:28); called by file-utils.ts:642 |
+| FileManager.DisplayFileProperties(uri, display, startup_id) | xml:110; thunar-dbus-service.c:594 | built | partial | thunar-application.ts:478-482 asks the topmost window (thunar-window.ts:393-405), which shows the dialog without the Highlight tab and answers at once; tests/dbus-handlers.test.mjs. Upstream maps a standalone dialog the application holds; here it is transient for the window and a daemon without windows answers "A Thunar dialog without a Thunar window" |
 | FileManager.Launch(uri, display, startup_id) | xml:126; thunar-dbus-service.c:639 | built | partial | Folder and executable launch tested; default app association bridge and insecure launcher dialog pending |
 | FileManager.Execute(working_directory, uri, files, display, startup_id) | xml:145; thunar-dbus-service.c:672 | built | partial | Local desktop entry and executable dispatch tested; insecure launcher dialog missing |
 | FileManager.DisplayPreferencesDialog(display, startup_id) | xml:162; thunar-dbus-service.c:730 | built | partial | thunar-application.ts:481 runs the dialog through the topmost window (app-preferences-dialog, thunar-preferences-dialog.ts:564) and replies once it is sent, as upstream replies after gtk_widget_show; dbus-handlers.test.mjs. Without a Thunar window (daemon) it fails with "A Thunar dialog without a Thunar window" where upstream opens a standalone dialog |
-| FileManager.CopyTo(working_directory, source_filenames, target_filenames, display, startup_id) | xml:181; thunar-dbus-service.c:1303 | built | missing | signature only (:44); called by file-utils.ts:660 |
-| FileManager.CopyInto | xml:203; thunar-dbus-service.c:1333 | built | missing | signature only (:48) |
-| FileManager.MoveInto | xml:225; thunar-dbus-service.c:1364 | built | missing | signature only (:52); called by file-utils.ts:660 |
-| FileManager.LinkInto | xml:247; thunar-dbus-service.c:1395 | built | missing | signature only (:56); called by file-utils.ts:660 |
-| FileManager.UnlinkFiles (confirm, then delete) | xml:268; thunar-dbus-service.c:1425 | built | missing | signature only (:60); called by file-utils.ts:604 |
+| FileManager.CopyTo(working_directory, source_filenames, target_filenames, display, startup_id) | xml:181; thunar-dbus-service.c:1303 | built | partial | Job queued and the call returns at once (thunar_application_launch); explicit-target copy in thunar-transfer-job.ts copyTo; tests/trash-copy-to.test.cjs, dbus-handlers.test.mjs. No progress dialog; a job error goes to stderr (no standalone error dialog) |
+| FileManager.CopyInto | xml:203; thunar-dbus-service.c:1333 | built | partial | Job queued, returns at once; collect_and_launch targets and descendant drop; no progress dialog, job errors to stderr |
+| FileManager.MoveInto | xml:225; thunar-dbus-service.c:1364 | built | partial | Job queued, returns at once; no progress dialog, job errors to stderr |
+| FileManager.LinkInto | xml:247; thunar-dbus-service.c:1395 | built | partial | Job queued, returns at once; no progress dialog, job errors to stderr |
+| FileManager.UnlinkFiles (confirm, then delete) | xml:268; thunar-dbus-service.c:1425 | built | partial | Upstream Attention confirmation (transient for the topmost window) then the unlink job, children before folders; with no Thunar window it reports NOT_SUPPORTED; no progress dialog |
 | FileManager.LaunchFiles | xml:289; thunar-dbus-service.c:983 | built | partial | Handler validates and processes names; application association and launch dialogs pending |
-| FileManager.RenameFile (rename dialog) | xml:305; thunar-dbus-service.c:1036 | built | missing | signature only (:68); called by file-utils.ts:598 |
-| FileManager.CreateFile(parent_directory, content_type, display, startup_id) | xml:322; thunar-dbus-service.c:1073 | built | missing | signature only (:72) |
+| FileManager.RenameFile (rename dialog) | xml:305; thunar-dbus-service.c:1036 | built | partial | Window rename dialog for any file, reply after the dialog closes; the .desktop launcher question and the no-window case are missing |
+| FileManager.CreateFile(parent_directory, content_type, display, startup_id) | xml:322; thunar-dbus-service.c:1073 | built | partial | Window create dialog (Create New Folder / Create New File), reply after the dialog closes; no-window case missing |
 | FileManager.CreateFileFromTemplate | xml:339; thunar-dbus-service.c:1115 | built | missing | signature only (:76) |
 | Trash.DisplayTrash (opens `trash:///`) | xml:369; thunar-dbus-service.c:772 | built, fails (no GVfs) | missing | signature only (:87); called by file-utils.ts:615 |
-| Trash.EmptyTrash | xml:385; thunar-dbus-service.c:811 | built, fails (no GVfs) | missing | signature only (:91); called by file-utils.ts:620 |
-| Trash.MoveToTrash(filenames, display, startup_id) (GLib local trash) | xml:404; thunar-dbus-service.c:845 | built | missing | signature only (:95); called by file-utils.ts:610 |
+| Trash.EmptyTrash | xml:385; thunar-dbus-service.c:811 | built, fails (no GVfs) | partial | Empty Trash confirmation as upstream; the confirmed job fails like the wasm build (no trash backend) but reports to stderr instead of an error dialog |
+| Trash.MoveToTrash(filenames, display, startup_id) (GLib local trash) | xml:404; thunar-dbus-service.c:845 | built | partial | GLib 2.84 home trash (info/NAME.trashinfo then rename, get_unique_filename); tests/trash-copy-to.test.cjs. Files outside the home folder fail NOT_SUPPORTED; job errors to stderr |
 | Trash.QueryTrash() -> full | xml:418; thunar-dbus-service.c:912 | built | missing | signature only (:99); called by src/xfce/xfdesktop/file-icons/xfdesktop-special-file-icon.ts:15 |
 | Trash.TrashChanged signal (trash folder monitor) | xml:430; thunar-dbus-service.c:393-462 | hidden (the trash folder cannot be monitored without GVfs) | n/a | emitter exists (thunar-dbus-service.ts:260-262) |
 | Thunar.BulkRename(working_directory, filenames, standalone, display, startup_id) | xml:472; thunar-dbus-service.c:937 | built | missing | signature only (:110); xfdesktop reports it unsupported (file-utils.ts:466, 593) |
 | Thunar.Terminate() | xml:485; thunar-dbus-service.c:1514 | built | done | Handler invokes GApplication quit |
 | FileManager1.ShowFolders(URIs, StartupId) | thunar-dbus-freedesktop-interfaces.xml:23; thunar-dbus-service.c:1532 | built | done | Handler skips invalid paths, opens valid folders; dbus-handlers.test.mjs |
 | FileManager1.ShowItems | thunar-dbus-freedesktop-interfaces.xml:27; thunar-dbus-service.c:1573 | built | done | Handler opens and selects items, reports first error; dbus-handlers.test.mjs |
-| FileManager1.ShowItemProperties | thunar-dbus-freedesktop-interfaces.xml:31; thunar-dbus-service.c:1631 | built | missing | signature only (:133) |
+| FileManager1.ShowItemProperties | thunar-dbus-freedesktop-interfaces.xml:31; thunar-dbus-service.c:1631 | built | partial | as DisplayFileProperties, with the files that load (thunar-dbus-service.ts:631-639); tests/dbus-handlers.test.mjs |
 | GApplication on `/org/xfce/Thunar`: org.gtk.Application (Activate, Open, CommandLine), org.gtk.Actions (no actions), org.freedesktop.Application | thunar-application.c:315-320, 355, 736-749 (GLib gapplicationimpl-dbus) | built | partial | Remote command line and service activation tested; full standard interface differential pending |
 
 ## 3. Window menus and accelerators
@@ -206,7 +208,7 @@ editable.
 | Create Document submenu: Empty File and every file in the Templates folder (nested folders, `misc-max-number-of-templates`) | thunar-action-manager.c:346, 2804-3104 | built | partial | only "Create Document: Empty File" (thunar-window.view.ts:34; thunar-window.ts:336-358); no templates submenu |
 | Empty Trash (inside the trash) | thunar-action-manager.c:343, 2737 | hidden (no trash scheme) | n/a | |
 | Custom actions section | thunar-action-manager.c:2413 | built | missing | no uca code |
-| Properties... (Alt+Return) | thunar-action-manager.c:339, 2302 | built | missing | item disabled (thunar-window.view.ts:34) |
+| Properties... (Alt+Return) | thunar-action-manager.c:339, 2302 | built | done | menu item and accelerator (thunar-window.view.ts:35, 331); the selection or the current folder, with the Highlight tab (thunar-window.ts:384-392) |
 | Detach Tab (sensitive with more than one tab) | thunar-window.c:670, 3996 | built | missing | not listed |
 | Close All Windows (Ctrl+Shift+W) | thunar-window.c:673, 4085 | built | missing | not listed |
 | Close Tab (Ctrl+W) | thunar-window.c:671, 4106 | built | done | thunar-window.view.ts:34, 316; thunar-window.ts:228-232 |
@@ -408,19 +410,19 @@ editable.
 
 | Feature | Upstream | wasm | JS | Evidence |
 | --- | --- | --- | --- | --- |
-| General: icon button (change the icon of a launcher; folder icons need GVfs metadata), Name entry that renames | thunar-properties-dialog.c:355-420, 1130-1280 | built | missing | no properties code |
-| General: Kind, Open With (default application button), Link Target, Location, Volume | thunar-properties-dialog.c:443-560 | built | missing | no code found |
+| General: icon button (change the icon of a launcher; folder icons need GVfs metadata), Name entry that renames | thunar-properties-dialog.c:355-420, 1130-1280 | built | partial | name entry with XfceFilenameInput checks, rename on activate and focus out, entry reset and error dialog (thunar-properties-dialog.ts:706; thunar-properties-dialog.view.ts:336-370; tests/properties-dialog.test.mjs). The icon button opens nothing: XfceIconChooserDialog is not ported |
+| General: Kind, Open With (default application button), Link Target, Location, Volume | thunar-properties-dialog.c:443-560 | built | partial | kind, link target, location and the hidden volume row (thunar-properties-dialog.ts:395-466); Open With store from the association service (:547-604). The vgtk GtkComboBox shows names only (no icons, italics or insensitive rows), setting the default needs a `setAsDefaultForType` the service lacks, Other Application... needs thunar-chooser-dialog.c |
 | General: Original Path and Deleted (trash items) | thunar-properties-dialog.c:496, 624 | hidden (no trash scheme) | n/a | |
-| General: Created, Modified, Accessed | thunar-properties-dialog.c:573-620 | built | missing | no code found |
-| General: Size, Size on Disk, Content (live deep count), Filesystem, Capacity, Usage bar | thunar-properties-dialog.c:654-800; thunar-size-label.c; thunar-deep-count-job.c | built | missing | no code found |
-| Several files: Names, mixed values, Link Targets | thunar-properties-dialog.c:420, 1686, 1780 | built | missing | no code found |
-| Emblems tab | thunar-properties-dialog.c:809; thunar-emblem-chooser.c | hidden (emblems are stored as GVfs metadata) | n/a | |
-| Highlight tab, replaced here by the "Missing dependencies" notice | thunar-properties-dialog.c:824-870 | built (notice shown) | missing | no code found |
-| Permissions tab: owner, group, access for owner, group and others, run as program, untrusted warning, folder permission fix, apply recursively question | thunar-properties-dialog.c:961; thunar-permissions-chooser.c:230-1310 | built | missing | no code found |
+| General: Created, Modified, Accessed | thunar-properties-dialog.c:573-620 | built | done | thunar_file_get_date_string with `misc-date-style`, reloaded on its change (thunar-properties-dialog.ts:395-466); tests/properties-dialog.test.mjs |
+| General: Size, Size on Disk, Content (live deep count), Filesystem, Capacity, Usage bar | thunar-properties-dialog.c:654-800; thunar-size-label.c; thunar-deep-count-job.c | built | partial | deep count, status texts, cancel, statfs capacity and usage (thunar-properties-dialog.ts:57-150, 657-705, 445-465); tests/properties-dialog.test.mjs. Size on Disk reads "unknown" because the guest FileInfo has no allocated size; the spinner is a still image (no GtkSpinner in vgtk); one count feeds the three labels |
+| Several files: Names, mixed values, Link Targets | thunar-properties-dialog.c:420, 1686, 1780 | built | done | thunar-properties-dialog.ts:467-529; tests/properties-dialog.test.mjs |
+| Emblems tab | thunar-properties-dialog.c:809; thunar-emblem-chooser.c | built (toggles change only the in-memory file info) | partial | theme Emblems context, counts, four-emblem warning, in-memory info (thunar-properties-dialog.ts:156-190, 605-656); tests/properties-dialog.test.mjs. vgtk lacks GtkFlowBox (a 5-column grid) and the toggle inconsistent state |
+| Highlight tab, replaced here by the "Missing dependencies" notice | thunar-properties-dialog.c:824-870 | built (notice shown) | done | thunar-properties-dialog.view.ts:261-318, window action only |
+| Permissions tab: owner, group, access for owner, group and others, run as program, untrusted warning, folder permission fix, apply recursively question | thunar-properties-dialog.c:961; thunar-permissions-chooser.c:230-1310 | built | partial | thunar-permissions-chooser.ts:390-570; thunar-permissions-chooser.view.ts; tests/properties-dialog.test.mjs. The platform FileSystem has no chmod or chown, so every change ends in the skip question with "Operation not supported"; the effective uid comes from the passwd entry of USER or HOME |
 | Launcher or Link tab for `.desktop` files: Description, Command, Working Directory, URL, Comment, startup notification, run in terminal, allow run, trusted | plugins/thunar-apr/thunar-apr-desktop-page.c:254-546 | built | missing | no code found |
 | Image tab: image type and size | plugins/thunar-apr/thunar-apr-image-page.c:117-160 | built | missing | no code found |
 | Image tab: EXIF fields (Date Taken, Camera, Exposure and others) | plugins/thunar-apr/thunar-apr-image-page.c:24-59 | not built (-Dgexiv2=disabled) | n/a | |
-| Window title "%s - Properties", Help and Close | thunar-properties-dialog.c:344-345, 1378-1380 | built | missing | no code found |
+| Window title "%s - Properties", Help and Close | thunar-properties-dialog.c:344-345, 1378-1380 | built | partial | title, Help (xfce_dialog_show_help), Close, Ctrl+W, F5 and Ctrl+R (thunar-properties-dialog.ts:35, 726; thunar-properties-dialog.view.ts:315-332). A transient's WM title is taken once at map, so a rename does not retitle it |
 
 ### Application chooser and file dialogs
 
@@ -516,7 +518,7 @@ editable.
 | Delete permanently | thunar-io-jobs.c:721; thunar-application.c:2794 | built | missing | no code found |
 | Restore from trash | thunar-io-jobs.c:1090; thunar-application.c:3063 | hidden (no trash scheme) | n/a | |
 | Empty Trash | thunar-application.c:2987 | built, fails (no GVfs) | missing | no code found |
-| Change permissions and group, recursively (`misc-recursive-permissions`) | thunar-io-jobs.c:1227, 1378 | built | missing | no code found |
+| Change permissions and group, recursively (`misc-recursive-permissions`) | thunar-io-jobs.c:1227, 1378 | built | partial | _thunar_io_jobs_chmod, _chown and _tij_collect_nofollow (thunar-permissions-chooser.ts:230-330); used through an optional `chmod`/`chown` the guest FileSystem service does not provide yet |
 | Undo and Redo of copy, move, rename, link, create and trash (`misc-undo-redo-history-size`) | thunar-job-operation.c; thunar-job-operation-history.c:207-600 | built | missing | no code found |
 | Clipboard: copy and cut shared with other applications, paste | thunar-clipboard-manager.c | built | partial | thunar-clipboard-manager.ts:13-38 over the session `fileClipboard` service; no cut file dimming |
 | Mount, Unmount, Eject of volumes | thunar-action-manager.c:365-367, 3225-3357; thunar-device.c | built (GIO unix volume monitor; no removable devices in the guest, not verified at runtime) | missing | mount callbacks are optional parameters (thunar-browser.ts:7-45), no provider |
