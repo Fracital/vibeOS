@@ -116,6 +116,27 @@ and `--arrange` then opened its dialog but its CLI status did not return
 within 60 s. That build predates `e221544a` (text stack outside
 estrogen's VM), which may be the cause; rerun pending.
 
+## Claude stream checkpoint, afternoon (2026-12-01)
+
+- Cause of the reload and arrange stalls: `native/session/native-port-worker.mjs`
+  (every JS port) ran inside estrogen's bytecode VM. Moved to no_vm_globs
+  (standalone commit `7fdf8a9ba`, train 2). Chromium, same differential:
+  `xfdesktop --reload` backdrop refresh 93 s before, 2.1 s after; no
+  xfconf-query `cli.start` timeouts; icons kept; reload D-Bus equal to wasm;
+  `--arrange` registers and opens its dialog.
+- XfwMonitor now notifies logical-geometry, physical-geometry, scale,
+  is-primary and workarea on change (`xfw-screen.ts`). Once the worker was
+  fast it started before the panel reserved its strut, and the icon grid
+  stayed under the panel (folder in row 3, double click missed it).
+- The parentless Arrange Icons dialog is placed by the window manager
+  (`window-position` none), not centered by the transient host.
+- Harness: Chromium Enter carries its text (a focused JS button needs the
+  char event); hex `_TIME` startup ids are normalized.
+- Prepare on `8aafc23b` at `7fdf8a9ba`: protect, protected, leaks, Lane A
+  shell 18/18 and session 12/12 in Chromium and Firefox, production full 29
+  and lite 28. GTK WM matrix 15/15 in Chromium and Firefox on the
+  `20306465` candidate.
+
 ## Default-off production monitor initialization regression (2026-11-27)
 
 Production report on `3e9b0827`: plain URL, Chromium 1024x768 DPR 1,
