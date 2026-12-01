@@ -20,21 +20,22 @@ Written 2026-11-27 from the sources at these revisions:
 
 ## Summary
 
-Incremental audit through 2026-12-01. GApplication, file formats and selected editor actions updated against tests. 2026-12-01 added the search rows (find bar, Find and Replace, search keys) and the preferences dialog, the statusbar and the View bar toggles; their views are typechecked and unit tested on the process side, browser behavior is checked by src/xfce/mousepad/tests/differential-browser.mjs. Other historical rows still need review. Counts below are recounted from the rows.
+Incremental audit through 2026-12-01. GApplication, file formats and selected editor actions updated against tests. 2026-12-01 added the search rows (find bar, Find and Replace, search keys) and the preferences dialog, the statusbar and the View bar toggles; their views are typechecked and unit tested on the process side, browser behavior is checked by src/xfce/mousepad/tests/differential-browser.mjs. 2026-12-01 also added the encoding rows: g_convert over the musl iconv of the wasm build, the encoding dialog and the BOM confirmation. Other historical rows still need review. Counts below are recounted from the rows.
 
-307 rows. 11 are `n/a` (not built or not reachable in the wasm build) and are
-not counted. Of the 296 counted rows: 41 `done`, 112 `partial`, 143 `missing`.
-Without the 72 GSettings key rows of group 7: 224 feature rows, 28 `done`,
-108 `partial`, 89 `missing`.
+308 rows. 11 are `n/a` (not built or not reachable in the wasm build) and are
+not counted. Of the 297 counted rows: 42 `done`, 114 `partial`, 141 `missing`.
+Without the 72 GSettings key rows of group 7: 226 counted feature rows, 29
+`done`, 110 `partial`, 87 `missing`. (The 2026-12-01 recount after the
+encoding rows also found group 1 at 3 `missing` rows, not 2.)
 
 | Group | done | partial | missing | n/a |
 | --- | ---: | ---: | ---: | ---: |
-| 1. Command line and GApplication | 9 | 10 | 2 | 2 |
+| 1. Command line and GApplication | 9 | 10 | 3 | 2 |
 | 2. Windows and tabs | 7 | 10 | 15 | 3 |
 | 3. Menus and accelerators | 3 | 29 | 31 | 0 |
-| 4. Dialogs (including 33 preferences rows) | 0 | 43 | 8 | 0 |
+| 4. Dialogs (including 33 preferences rows) | 0 | 45 | 6 | 0 |
 | 5. Editing and the text view | 1 | 8 | 19 | 1 |
-| 6. Files | 8 | 7 | 10 | 1 |
+| 6. Files | 9 | 7 | 9 | 1 |
 | 7. Settings | 13 | 4 | 54 | 1 |
 | 8. Plugins | 0 | 1 | 4 | 3 |
 
@@ -47,7 +48,7 @@ paths.
 Largest missing groups, in priority order for a user, with the upstream C
 that each one needs translated (line counts from `wc -l`):
 
-1. File formats and safe saving. The file core detects CR LF, CR, BOM and supported encodings, but the remaining codecs and encoding dialog are missing. Save As, Save All, save-on-close, reload and per-document format controls now work; full chooser filters, live monitoring and complete codec coverage remain. Needs `mousepad-file.c` (1620),
+1. File formats and safe saving. The file core detects CR LF, CR, BOM and converts exactly the charsets the wasm build's musl iconv does; the encoding dialog and the BOM confirmation run on open and reload. Save As, Save All, save-on-close, reload and per-document format controls now work; full chooser filters, live monitoring and complete codec coverage remain. Needs `mousepad-file.c` (1620),
    `mousepad-encoding.c` (340), `mousepad-encoding-dialog.c` (705), the
    save, open and encoding parts of `mousepad-dialogs.c` (lines 372 to 599 and
    1018 to 1281 of 1319) and of `mousepad-window.c` (2009 to 2306, 3187 to
@@ -141,7 +142,7 @@ buffer and its undo manager are reachable from the UI.
 
 | Feature | Upstream | Wasm | JS | JS evidence |
 | --- | --- | --- | --- | --- |
-| `-e`, `--encoding[=ENCODING]`: open files in ENCODING, empty value opens the encoding dialog | mousepad-application.c:156, :420 | yes | partial | CLI encoding table and loader are wired; the empty-value encoding dialog and several CJK codecs remain missing |
+| `-e`, `--encoding[=ENCODING]`: open files in ENCODING, empty value opens the encoding dialog | mousepad-application.c:156, :420 | yes | partial | `--encoding` with no value (last argument, or before one starting with `-`) runs the encoding dialog on the primary while the remote's command line waits; `--encoding=` passes "" and prints "Invalid encoding '': ignored" as upstream does (G_OPTION_FLAG_OPTIONAL_ARG); mousepad-gapplication.test.mjs. Partial because the dialog view is not browser-checked (group 4) |
 | `--list-encodings`: print the charset of every encoding and exit | mousepad-application.c:161, :475 | yes | done | mousepad.worker.ts uses the upstream encoding enum table; CLI test verifies order and output |
 | `-l`, `--line=LINE`: cursor line, negative counts from the end | mousepad-application.c:165, :1053 | yes | partial | Local/remote cursor offsets tested; Firefox DPR2 caret passes; offscreen scrolling and full differential pending |
 | `-c`, `--column=COLUMN`: cursor column, negative counts from the end | mousepad-application.c:170, :1065 | yes | partial | Signed visual columns and Unicode scalars tested; Firefox DPR2 caret and Go To pass; full differential pending |
@@ -151,7 +152,7 @@ buffer and its undo manager are reachable from the UI.
 | `-q`, `--quit`: quit the running primary instance, error when there is none | mousepad-application.c:183, :483-503 | yes | partial | Remote quit and missing-primary error; modified documents support Save/Discard/Cancel, session restore pending |
 | `-v`, `--version`: print name, version, copyright, bug address | mousepad-application.c:187, :464-473 | yes | done | Local output without registration; source and browser tests |
 | `--help`, `--help-all`, `--help-gtk` and the GTK options (GOption built-ins) | mousepad-application.c:414 | yes | partial | Local help without session bus tested; complete GTK option parity pending |
-| FILES: paths and URIs, relative to the caller's working directory | mousepad-application.c:191, :1071-1095 | yes | partial | Caller cwd and named file opens, supported encodings, CR and BOM handled; remaining codecs and encoding dialog pending |
+| FILES: paths and URIs, relative to the caller's working directory | mousepad-application.c:191, :1071-1095 | yes | partial | Caller cwd and named file opens, the wasm build's codec set (musl iconv), CR and BOM handled; an invalid file runs the encoding dialog (mousepad-encoding-dialog.ts mousepadWindowOpenFile); recent-history encoding and cursor pending |
 | A missing file named on the command line opens as a new document with that name | mousepad-file.c:926 | yes | done | loadDocumentFile with mustExist false; CLI regression verifies named modified document, saving, and chooser rejection |
 | Unique instance `org.xfce.mousepad` on the session bus | main.c:42-44, mousepad-private.h:43 | yes (dbus-wasm session bus) | done | Primary session-bus ownership and remote routing tested |
 | Remote command line: a second `mousepad` forwards options and files to the primary (`G_APPLICATION_HANDLES_COMMAND_LINE`) | main.c:44, mousepad-application.c:987-1110 | yes | done | Remote arguments reach the running primary and exit; source and browser tests |
@@ -291,8 +292,8 @@ accelerator labels, and an item is sensitive only when it has a command
 | Save Changes: Don't Save, Cancel, Save (Save As for read-only documents), one per modified document | mousepad-dialogs.c:372-444, mousepad-window.c:2356 | yes | partial | Save/Discard/Cancel per modified document, including read-only and unnamed Save As; exact dialog visual parity pending |
 | Reload confirmation (Save As, Reload, Cancel) | mousepad-dialogs.c:520-562 | yes | partial | Save As/Revert/Cancel implemented, failed reload preserves text intentionally; exact dialog parity pending |
 | Externally Modified: reload from disk, or continue saving over the change | mousepad-dialogs.c:445-519, mousepad-window.c:3187-3245, :4613 | yes | partial | Save conflict dialog supports cancel, Save As, and overwrite; proactive file monitor and reload notification pending |
-| Encoding dialog for a file that is not valid in the chosen encoding (UTF-8, system, ISO-8859-15, other; preview while testing) | mousepad-encoding-dialog.c:642, :112-232, :318-502, mousepad-window.c:2146, :2215 | yes | missing | mousepad-file.ts:10 throws instead |
-| Confirm encoding when a BOM disagrees with the chosen encoding | mousepad-dialogs.c:563-599 | yes | missing | no code found |
+| Encoding dialog for a file that is not valid in the chosen encoding (UTF-8, system, ISO-8859-15, other; preview while testing) | mousepad-encoding-dialog.c:642, :112-232, :318-502, mousepad-window.c:2146, :2215 | yes | partial | Title, Default/System/History/Other radios, the tested store and partial fallback store, subtitle, activation order, progress and its Cancel, preview read with make_valid and the error label: mousepad-encoding-dialog.ts (worker) and mousepad-encoding-dialog.view.ts; open, retry, Cancel (no tab, empty window destroyed) and the waiting remote tested in mousepad-gapplication.test.mjs. Differences: no recent history, so the History radio never shows; vgtk GtkComboBox has no wrap-width grid; each preview is a worker round trip during which OK is insensitive; the view is typechecked, not browser-checked |
+| Confirm encoding when a BOM disagrees with the chosen encoding | mousepad-dialogs.c:563-599 | yes | partial | mousepad_dialogs_confirm_encoding as a vgtk GtkMessageDialog (yes-no) on the active window, wired into every mousepad_file_open that reads a BOM (open and reload); Yes and No tested in mousepad-gapplication.test.mjs. vgtk's yes-no buttons are "No"/"Yes" without the "_No"/"_Yes" mnemonics; not browser-checked |
 | Go to: line and column spin buttons | mousepad-dialogs.c:173-330 | yes | partial | GtkSpinButton signed ranges follow the current line; Firefox DPR2 functional smoke passes; exact dialog rendering pending |
 | Other tab size | mousepad-dialogs.c:131-172 | yes | missing | no code found |
 | Clear recent history confirmation | mousepad-dialogs.c:331-371 | yes | partial | mousepad-prefs-dialog.view.ts clearRecent (title, texts, Cancel and Clea_r), asked by the recent spin at 0 (tested in mousepad-prefs.test.mjs); the Clear button has no edit-clear image; transient for the Mousepad window, not the prefs dialog; there is no recent history to wipe |
@@ -473,11 +474,11 @@ language, color scheme) are rows in group 3 and are not repeated here.
 | Feature | Upstream | Wasm | JS | JS evidence |
 | --- | --- | --- | --- | --- |
 | Load UTF-8 text | mousepad-file.c:879-1133 | yes | done | mousepad-file.ts:9 strict decode |
-| Load in other encodings (`default-encoding`, `--encoding`, open dialog combo) | mousepad-encoding.c:30-109, mousepad-file.c:980-1030 | yes | partial | CLI and configured encoding reach the translated loader; open dialog combo and several CJK codecs remain missing |
-| Invalid bytes: encoding dialog, or load the valid part | mousepad-file.c:1005-1027, mousepad-window.c:2146 | yes | missing | mousepad-file.ts:9-10 rejects the file |
+| Load in other encodings (`default-encoding`, `--encoding`, open dialog combo) | mousepad-encoding.c:30-109, mousepad-file.c:980-1030 | yes | partial | g_convert (glib/gconvert.c 2.86) over a translation of musl iconv.c, the libc iconv mousepad.wasm links (mousepad-iconv.ts): EUC-JP, SHIFT_JIS, ISO-2022-JP both ways, GB18030, GB2312, GBK, BIG5, BIG5-HKSCS, EUC-KR decode only, and the 19 table charsets musl lacks fail as iconv_open EINVAL does; differential against musl built for the host in mousepad-encoding.test.mjs and mousepad-file.test.mjs. Open dialog combo still missing |
+| Invalid bytes: encoding dialog, or load the valid part | mousepad-file.c:1005-1027, mousepad-window.c:2146 | yes | partial | ERROR_CONVERTING_FAILED and ERROR_ENCODING_NOT_VALID run the encoding dialog and retry with make_valid (mousepad-encoding-dialog.ts mousepadWindowOpenFile); dialog differences in group 4 |
 | BOM detection on load (UTF-8, UTF-16, UTF-32) | mousepad-encoding.c:205-272, mousepad-file.c:950-978 | yes | done | UTF-8/16/32 BOM detection covered by mousepad-file.test.mjs differential |
 | Write BOM on save | mousepad-encoding.c:273, mousepad-file.c:732-767, :1195 | yes | done | Per-document BOM and encoding passed to save core; byte regression covers BOM toggle |
-| Save in the document encoding | mousepad-file.c:1195-1319 | yes | partial | Per-document format and Save As encoding selection wired; remaining codecs unsupported |
+| Save in the document encoding | mousepad-file.c:1195-1319 | yes | done | Per-document format and Save As encoding; conversion is the wasm build's musl iconv, so decode-only CJK charsets fail with NO_CONVERSION and unrepresentable characters with "Unrepresentable character in conversion input"; mousepad-file.test.mjs save differential |
 | Line ending detection (LF, CR, CR LF) | mousepad-file.c:1027-1050 | yes | done | LF/CR/CRLF detection and decoding covered by differential |
 | Line ending conversion on save | mousepad-file.c:1200-1232 | yes | done | Per-document LF/CR/CRLF propagated to save core; exact byte tests |
 | Final newline only when `add-last-end-of-line` is on (default off) | mousepad-file.c:1235-1265 | yes | done | Setting and save bytes covered by file and GApplication tests |
