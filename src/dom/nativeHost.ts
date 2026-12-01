@@ -413,7 +413,13 @@ const startBridge = async (proc: NativeProc, init: NativeInit): Promise<void> =>
 		if (!bridge.nativeEnded) nativeKernel?.hostExit(proc, code & 0xff,0,accounting);
 	};
 
-	if (terminal?.id != null && init.foreground) {
+	// A shell a terminal emulator starts on its own PTY (the JS
+	// xfce4-terminal through the session pty.spawn; no shell bridge is its
+	// parent) takes the PTY path below, as the wasm xfce4-terminal's shell
+	// does: the same Dusk line discipline, echo and bracketed paste bytes.
+	// The foreground handoff is for commands a shell starts.
+	const terminalShell = init.foreground && ['dsh', 'sh', 'jsh'].includes(name) && ![...bridges.values()].some(b => b.proc.pid === proc.ppid);
+	if (terminal?.id != null && init.foreground && !terminalShell) {
 		const registry=manager as unknown as {resolveAlias(command:string,args:string[]):{cmd:string};streamingHostBinaries:Map<string,unknown>};
 		if(registry.streamingHostBinaries.has(registry.resolveAlias(command,args).cmd)){
 			const signals=new Set<(signal:number)=>void>();
