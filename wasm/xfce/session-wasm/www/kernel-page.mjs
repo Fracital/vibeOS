@@ -280,7 +280,7 @@ export async function startKernelWorker(options, {
 	};
 	worker.onerror=error=>{error.preventDefault?.();fail(new Error(error.message || 'kernel Worker error'));};
 	worker.postMessage({type:'init',config:{
-		programs,rootfs,workerUrl,pthreadUrl,host:!!host,shell:true,systemBusFds:!!fdBroker,
+		programs,programImages:options.programImages||null,rootfs,workerUrl,pthreadUrl,host:!!host,shell:true,systemBusFds:!!fdBroker,
 		fs:{genBuffer:fs.genBuffer,slotBuffer:fs.slotBuffer,mounts:fs.mounts(),quota:fs.quota},
 		system:{bootTime:system.bootTime,uname:system.uname,kernelCounters:system.kernelCounters===true}
 	}});

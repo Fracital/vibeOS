@@ -685,6 +685,25 @@ async function main() {
 	const portIds = ['panel','xfdesktop','notifyd','taskmanager','appfinder','xfconfd','session','settings','xfwm4-settings','xfdesktop-settings','about','xfconf-query','notifyd-config','thunar','terminal','mousepad','fastfetch','busybox','screenshooter'];
 	if(!nativePorts && portIds.some(id=>(query.get('native-'+id) ?? query.get('native-all')) === '1'))
 		throw new Error('Native port host unavailable in this session');
+	// The JS BusyBox (src/xfce/busybox) runs the applets whose corpus matches
+	// busybox.wasm byte for byte; busybox.wasm keeps sh, vi and every other
+	// applet. A default-on image that fails to load leaves busybox.wasm for
+	// every applet; an explicit native-busybox=1 fails loudly instead.
+	let programImages = null;
+	if(nativePortMetadata.some(port=>port.id === 'busybox')) {
+		try {
+			const response = await fetch('busybox-js.json');
+			if(!response.ok)throw new Error(`busybox-js.json: HTTP ${response.status}`);
+			const { applets } = await response.json();
+			if(!Array.isArray(applets) || applets.some(name=>typeof name !== 'string'))throw new Error('busybox-js.json has no applet list');
+			programs['busybox-js'] = { script: 'busybox-js.js', factory: 'create_busybox_js', display: false, runtime: 'js' };
+			programImages = { busybox: { program: 'busybox-js', applets } };
+			log(`vibeos-session: the JS BusyBox runs ${applets.length} applets, busybox.wasm the rest`);
+		} catch (err) {
+			if((query.get('native-busybox') ?? query.get('native-all')) === '1')throw err;
+			log(`vibeos-session: FAIL JS BusyBox image: ${err && err.message ? err.message : err}; busybox.wasm runs every applet`);
+		}
+	}
 	await startBus(nativePortMetadata);
 	// The kernel owns the sole registry and providers. Do not create a
 	// second registry or advertise a system address before it is wired.
@@ -704,6 +723,7 @@ async function main() {
 		systemBusFds: !!services.systemBus,
 		display,
 		programs,
+		programImages,
 		fs: files,
 		rootfs: { buffer: rootfs.buffer, index: rootfs.index },
 		resolve: path=>rootResolver(path),

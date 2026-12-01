@@ -66,7 +66,11 @@ importScripts(url);
 for (const data of queue.splice(0)) if (handler) handler({ data });
 `;
 
-export async function startKernel(root, { home = '/home/user', programs: override = null, extra = {}, clock = null, skel = [] } = {}) {
+// kernelDir: load proc-kernel.mjs and kernel-fs.mjs from this directory
+// (the worktree's wasm/xfce/session-wasm/www) instead of ROOT, to test a
+// kernel change against the artifact's programs. programImages: as the
+// ProcKernel option of that name.
+export async function startKernel(root, { home = '/home/user', programs: override = null, extra = {}, clock = null, skel = [], kernelDir = root, programImages = null } = {}) {
 	const workers = new Set();
 	const workerFactory = (url, options = {}) => {
 		const w = new Worker(shim, { eval: true, workerData: { root, base, url: new URL(url, base).href, name: options.name || '', extra, clock } });
@@ -80,8 +84,8 @@ export async function startKernel(root, { home = '/home/user', programs: overrid
 	// the ref-aefc3ef kernel predates the workerFactory option and calls new Worker ()
 	globalThis.Worker = function (url, options) { return workerFactory(url, options); };
 	globalThis.fetch = async (u) => new Response(readFileSync(join(root, new URL(u, base).pathname)), { headers: { 'content-type': 'application/wasm' } });
-	const { ProcKernel } = await import(pathToFileURL(join(root, 'proc-kernel.mjs')).href);
-	const { KernelFs } = await import(pathToFileURL(join(root, 'kernel-fs.mjs')).href);
+	const { ProcKernel } = await import(pathToFileURL(join(kernelDir, 'proc-kernel.mjs')).href);
+	const { KernelFs } = await import(pathToFileURL(join(kernelDir, 'kernel-fs.mjs')).href);
 	const index = JSON.parse(readFileSync(join(root, 'rootfs.json')));
 	const data = readFileSync(join(root, 'rootfs.data'));
 	const buffer = new SharedArrayBuffer(data.byteLength);
@@ -97,7 +101,8 @@ export async function startKernel(root, { home = '/home/user', programs: overrid
 	await files.start({ skel });
 	const kernel = new ProcKernel({
 		programs, rootfs: { index, buffer }, fs: files, resolve, log: (s) => logs.push(s),
-		workerUrl: base + 'proc-worker.js', pthreadUrl: base + 'pthread-port.js', workerFactory
+		workerUrl: base + 'proc-worker.js', pthreadUrl: base + 'pthread-port.js', workerFactory,
+		...(programImages ? { programImages } : {})
 	});
 	// one invocation with separate stdin, stdout and stderr pipes; INPUT is
 	// written to stdin and then closed. Returns raw bytes and the encoded

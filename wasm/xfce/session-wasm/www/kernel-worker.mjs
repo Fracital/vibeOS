@@ -63,7 +63,7 @@ export function createKernelWorkerRuntime(send, config) {
 		}
 	}
 	const kernel = new WorkerKernel({
-		programs: config.programs, rootfs: config.rootfs, resolve, fs: files,
+		programs: config.programs, programImages: config.programImages, rootfs: config.rootfs, resolve, fs: files,
 		log: text=>emit('log',{text}), allocPid: ()=>rpc.sync('allocPid'),
 		workerUrl: config.workerUrl, pthreadUrl: config.pthreadUrl,
 		workerFactory: broker.create,

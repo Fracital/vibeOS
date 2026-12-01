@@ -1123,6 +1123,31 @@ const stage = (spec) => {
 			if(textNames.every(name=>existsSync(join(textDir,name))&&statSync(join(textDir,name)).size>0)){
 				for(const name of textNames)portFiles.push({path:name,from:join(textDir,name),role:'guest Pango Cairo text rasterizer',builtBy:'src/vgtk/theme/buildTextRasterizer.sh',source:'src/vgtk/theme/textRasterizer.c'});
 			}
+			// The JS BusyBox image: a classic script proc-worker.js imports as it
+			// imports busybox.js, and the applets the kernel routes to it
+			// (src/xfce/busybox/certified.ts). Stage both or neither: an applet
+			// list without its image would send those applets nowhere.
+			if(existsSync(join(root, 'src/xfce/busybox/busybox.ts'))) {
+				const busyboxOutput = join(root, '.parity/vgtk-stage/busybox-js');
+				const busyboxBundle = `
+					import {build} from 'vite';
+					import {writeFileSync} from 'node:fs';
+					import {join} from 'node:path';
+					await build({configFile:false,publicDir:false,logLevel:'error',build:{
+						outDir:process.argv[1],emptyOutDir:true,copyPublicDir:false,target:'es2022',
+						lib:{entry:'src/xfce/busybox/busybox.ts',formats:['iife'],name:'vibeosBusyboxJs',fileName:()=> 'busybox-js.js'},
+						sourcemap:false,minify:false,
+					}});
+					const {certifiedApplets} = await import(join(process.cwd(), 'src/xfce/busybox/certified.ts'));
+					writeFileSync(join(process.argv[1], 'busybox-js.json'), JSON.stringify({applets:[...certifiedApplets]}) + '\\n');
+				`;
+				execFileSync(process.execPath, ['--input-type=module', '-e', busyboxBundle, busyboxOutput], {cwd:root,stdio:'inherit'});
+				for(const name of ['busybox-js.js', 'busybox-js.json']) {
+					const from = join(busyboxOutput, name);
+					if(!existsSync(from) || statSync(from).size === 0)throw Error('JS BusyBox bundle missing '+name);
+					portFiles.push({path:name,from,role:name.endsWith('.js') ? 'JS BusyBox 1.37.0 program image (native-busybox)' : 'applets the kernel runs with the JS BusyBox image',builtBy:self,source:'src/xfce/busybox/busybox.ts'});
+				}
+			}
 			const collect = directory => {
 				if(!existsSync(directory))return;
 				for(const name of readdirSync(directory).sort()) {

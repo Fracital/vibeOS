@@ -243,8 +243,12 @@ export class ProcKernel {
 	// workerFactory: the page's worker broker when this kernel itself runs
 	// in a Worker. shellApi: the page's native-shell service, looked up on
 	// demand so the desktop need not have installed it during construction.
-	constructor({ programs, log, dbusRouter = null, systemBusFds=false, dbusFdBroker=null, display = null, workerUrl = 'proc-worker.js', fs = null, rootfs = null, resolve = null, host = null, allocPid = null, pthreadUrl = null, system = {}, workerFactory = (url, options)=>new Worker(url, options), shellApi = ()=>globalThis.window?.parent?.vibeosNativeShell }) {
+	// programImages: { program: { program, applets } }, a JS image that runs
+	// the listed applets of a multicall program in place of its wasm build
+	// (src/xfce/busybox/port.ts); every other applet stays the wasm program.
+	constructor({ programs, log, dbusRouter = null, systemBusFds=false, dbusFdBroker=null, display = null, workerUrl = 'proc-worker.js', fs = null, rootfs = null, resolve = null, host = null, allocPid = null, pthreadUrl = null, system = {}, workerFactory = (url, options)=>new Worker(url, options), shellApi = ()=>globalThis.window?.parent?.vibeosNativeShell, programImages = null }) {
 		this.programs = programs;
+		this.programImages = programImages || {};
 		this.log = log;
 		this.rootfs = rootfs;
 		this.kernelCounters=system.kernelCounters===true;
@@ -427,6 +431,22 @@ export class ProcKernel {
 		return null;
 	}
 
+	// The JS image of a multicall program, when it owns the applet ARGS run:
+	// argv[0]'s name (a login shell's leading '-' dropped, as appletlib.c
+	// does), or for the program's own name the applet in argv[1]. The
+	// dispatcher's own forms (no applet, --list, --help) go to the image only
+	// when it lists the program itself.
+	programImageFor(programKey, args) {
+		const image = this.programImages[programKey];
+		const entry = image && this.programs[image.program];
+		if(!entry || entry.host || entry.display)return null;
+		const base = (value)=>String(value).slice(String(value).lastIndexOf('/') + 1);
+		let applet = base(args[0] ?? '');
+		if(applet.startsWith('-'))applet = applet.slice(1);
+		if(applet === programKey && args.length > 1 && !String(args[1]).startsWith('-'))applet = base(args[1]);
+		return image.applets.includes(applet) ? entry : null;
+	}
+
 	// Only declared, enabled CLI names participate in routing. The full
 	// argv predicate is evaluated by the port registry, not by the kernel.
 	setCliHost(host) {
@@ -452,7 +472,7 @@ export class ProcKernel {
 		}
 		const programKey = found.program;
 		const commandPath = found.path;
-		const program = this.programs[programKey];
+		let program = this.programs[programKey];
 		// a host program is named by its command, not by the descriptor
 		const name = program.host ? commandPath.slice(commandPath.lastIndexOf('/') + 1) || programKey : programKey;
 		const originalArgs = argv && argv.length ? argv.map(String) : [name];
@@ -460,6 +480,9 @@ export class ProcKernel {
 		let cli = false;
 		try { cli = this.cliNames.has(args[0].split('/').pop()) && this.cliHost.route(args) === 'cli'; }
 		catch(error) { this.log('kernel: FAIL CLI route '+error.message);return -E.EIO; }
+		// the process keeps the program's name and /proc identity; only the
+		// image its worker loads changes
+		if(!cli && !program.host)program = this.programImageFor(programKey, args) || program;
 		const runtime = cli ? 'js' : program.host ? (program.runtimes?.[name] || 'js') : (program.runtime || 'wasm');
 		const parent = ppid ? this.procs.get(ppid) : this.page;
 		if(!parent || parent.exited)return -E.ESRCH;
