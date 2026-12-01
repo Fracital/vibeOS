@@ -816,10 +816,12 @@ const runNativeSuite = async () => {
 	// resolution" turned off draws at 1 again.
 	const surfaceSizes = () => tab.eval(`(() => {
 		const read = (canvas) => canvas && {css: [parseFloat(canvas.style.width), parseFloat(canvas.style.height)], backing: [canvas.width, canvas.height]};
-		return {
-			mousepad: read(document.querySelector('.vo-window[data-gtk-program="mousepad"] canvas.vo-gtk-surface')),
-			panel: read(document.querySelector('canvas.vo-gtk-surface[data-gtk-shell="panel"]')),
-		};
+		const sizes = {mousepad: read(document.querySelector('.vo-window[data-gtk-program="mousepad"] canvas.vo-gtk-surface'))};
+		// the JS xfce4-panel is DOM and follows devicePixelRatio itself; only
+		// the wasm panel has a GDK surface whose backing scale is checked
+		if(!document.querySelector('[data-wm-kind="dock"] [data-vgtk-shell-painted="panel"]'))
+			sizes.panel = read(document.querySelector('canvas.vo-gtk-surface[data-gtk-shell="panel"]'));
+		return sizes;
 	})()`);
 	const atScale = (scale) => (sizes) => Object.values(sizes).every((size) => size && size.css[0] > 0
 		&& size.backing[0] === size.css[0] * scale && size.backing[1] === size.css[1] * scale);
@@ -859,7 +861,7 @@ const runNativeSuite = async () => {
 	await tab.eval(`${settingsWindow}?.querySelector('.vo-window-close')?.click()`);
 	await setRatio(1);
 	await poll('Mousepad and the panel to draw at scale 1 at ratio 1', surfaceSizes, atScale(1), T(20000));
-	pass(`at devicePixelRatio 2 Mousepad's ${doubled.mousepad.css.join('x')} and the panel's ${doubled.panel.css.join('x')} surfaces drew ${doubled.mousepad.backing.join('x')} and ${doubled.panel.backing.join('x')} pixels; Render at screen resolution off drew them at scale 1, on again at 2, and ratio 1 at 1; screenshots ${dpr2Shot}, ${offShot}`);
+	pass(`at devicePixelRatio 2 Mousepad's ${doubled.mousepad.css.join('x')} ${doubled.panel ? `and the panel's ${doubled.panel.css.join('x')} surfaces drew ${doubled.mousepad.backing.join('x')} and ${doubled.panel.backing.join('x')}` : `surface (the panel is the DOM JS panel) drew ${doubled.mousepad.backing.join('x')}`} pixels; Render at screen resolution off drew them at scale 1, on again at 2, and ratio 1 at 1; screenshots ${dpr2Shot}, ${offShot}`);
 
 	const log = await nativeLog();
 	await writeFile(join(shots, 'session-log.txt'), log.join('\n') + '\n');
