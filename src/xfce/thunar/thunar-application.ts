@@ -408,10 +408,8 @@ export class ThunarApplication implements ThunarDBusApplication {
 			const absolute=filename.startsWith('/')||/^[A-Za-z][A-Za-z0-9+.-]*:/.test(filename);
 			files.push(await this.fileGet(this.commandlineArg(absolute?filename:workingDirectory.replace(/\/+$/,'')+'/'+filename,this.platform.cwd)));
 		}
-		// thunar_show_renamer_dialog: upstream maps the dialog as its own
-		// toplevel held by the application; the port builds it in the
-		// topmost Thunar window's view, so there must be one
-		if(!this.hasWindows())throw notPorted('The bulk rename dialog without a Thunar window (thunar_show_renamer_dialog)');
+		// thunar_show_renamer_dialog: built by the topmost Thunar window, or
+		// by the hidden dialog host when the application has none
 		await this.platform.windowRequest(parent,'app-bulk-rename',{directory:currentDirectory.uri,uris:files.map(file=>file.uri),standalone});
 	}
 

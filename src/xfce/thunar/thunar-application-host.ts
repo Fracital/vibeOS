@@ -134,6 +134,55 @@ export async function runThunar(io:NativeCliInvocation,services:PlatformServices
 			if(record){bound.delete(record);await windows.remove(record);}
 		}
 	};
+	// A dialog upstream maps as its own toplevel when the application has no
+	// window (thunar_util_find_associated_window returns NULL: a --daemon
+	// primary answering D-Bus). The port mounts dialogs through a window's
+	// worker and view, so a daemon gets one hidden worker and view (an
+	// unmapped dock surface, not a GtkApplication window: it holds nothing
+	// and get_windows does not list it) whose dialogs map as toplevels.
+	interface DialogTarget {send(type:string,payload?:CloneValue):void;worker:WorkerProgram;closed:boolean}
+	let dialogHost:Promise<DialogTarget>|undefined;
+	const answer=(id:number|undefined,response:number)=>{
+		const pending=id===undefined?undefined:dialogs.get(id);
+		if(pending){dialogs.delete(id!);pending(response);}
+	};
+	const openDialogHost=async():Promise<DialogTarget>=>{
+		if(!view?.openWindow)throw notPorted('A Thunar dialog without a display');
+		let native:NativeCliWindow|undefined;
+		const early:[string,CloneValue|undefined][]=[];
+		const target:DialogTarget={closed:false,worker:undefined as unknown as WorkerProgram,send(type,payload){if(native)native.send(type,payload);else early.push([type,payload]);}};
+		const context:WorkerContext={id:'thunar:'+io.pid+':dialogs',services,send:(type,payload)=>{
+			if(target.closed)return;
+			if(type==='app-request-done'){answer((payload as {token?:number}|undefined)?.token,0);return;}
+			// the hidden surface has no tabs to close and no title to set
+			if(type==='close-window')return;
+			target.send(type,payload);
+		}};
+		target.worker=await createWorker(context,undefined,async uri=>{await app.openWindow(await app.fileGet(uri),null,null,true);});
+		try{
+			native=await view.openWindow({kind:'dock',title:'Thunar',iconName:'org.xfce.thunar'},(message:ProgramMessage)=>{
+				if(message.type==='app-message-dialog-response'){const reply=message.payload as {id?:number;response?:number}|undefined;answer(reply?.id,typeof reply?.response==='number'?reply.response:-4);return;}
+				return target.worker.receive(message);
+			},()=>{});
+			for(const [type,payload] of early.splice(0))native.send(type,payload);
+		}catch(error){target.closed=true;await target.worker.dispose?.();throw error;}
+		return target;
+	};
+	const closeDialogHost=async()=>{
+		const pending=dialogHost;dialogHost=undefined;
+		const target=await pending?.catch(()=>undefined);
+		if(!target||target.closed)return;
+		target.closed=true;
+		// the invocation's end unmaps the surface
+		await target.worker.dispose?.();
+	};
+	// the topmost Thunar window, or the hidden dialog host
+	const dialogTarget=async():Promise<DialogTarget>=>{
+		const record=windows.activeWindow,handle=record&&bound.get(record);
+		if(record&&handle&&!handle.closed&&handle.worker){const worker=handle.worker;return {send:(type,payload)=>record.window.send(type,payload),worker,get closed(){return handle.closed;}};}
+		dialogHost??=openDialogHost();
+		try{return await dialogHost;}catch(error){dialogHost=undefined;throw error;}
+	};
 	const policy=async():Promise<ExecutePolicy>=>{
 		await types.load();
 		return {
@@ -330,8 +379,7 @@ export async function runThunar(io:NativeCliInvocation,services:PlatformServices
 		async showError(parent,error,title){
 			if(error instanceof GioError&&error.code==='FAILED_HANDLED')return;
 			const message=error instanceof Error?error.message:String(error);
-			const record=windows.activeWindow,handle=record&&bound.get(record);
-			if(record&&handle&&!handle.closed){
+			if(view?.openWindow){
 				await platform.messageDialog(parent,{title:'Error',messageType:'error',text:title+'.',...(error!==undefined&&error!==null?{secondaryText:message+'.'}:{}),buttons:[['_Close',-7]],defaultResponse:-7});
 				return;
 			}
@@ -340,25 +388,23 @@ export async function runThunar(io:NativeCliInvocation,services:PlatformServices
 		// gtk_dialog_run on a GtkMessageDialog transient for the topmost
 		// Thunar window; a window that goes away answers GTK_RESPONSE_DELETE_EVENT
 		async messageDialog(_parent,spec){
-			const record=windows.activeWindow,handle=record&&bound.get(record);
-			if(!record||!handle||handle.closed)throw notPorted('A Thunar dialog without a Thunar window');
+			const target=await dialogTarget();
 			const id=++dialogId;
 			return await new Promise<number>(resolve=>{
 				dialogs.set(id,resolve);
-				record.window.send('app-message-dialog',{id,spec} as unknown as CloneValue);
-				const watch=setInterval(()=>{if(handle.closed&&dialogs.get(id)===resolve){dialogs.delete(id);clearInterval(watch);resolve(-4);}else if(!dialogs.has(id))clearInterval(watch);},500);
+				target.send('app-message-dialog',{id,spec} as unknown as CloneValue);
+				const watch=setInterval(()=>{if(target.closed&&dialogs.get(id)===resolve){dialogs.delete(id);clearInterval(watch);resolve(-4);}else if(!dialogs.has(id))clearInterval(watch);},500);
 			});
 		},
 		// a window dialog run for the application (RenameFile, CreateFile):
 		// resolves once the dialog is answered or its window goes away
 		async windowRequest(_parent,type,payload){
-			const record=windows.activeWindow,handle=record&&bound.get(record);
-			if(!record||!handle||handle.closed||!handle.worker)throw notPorted('A Thunar dialog without a Thunar window');
+			const target=await dialogTarget();
 			const token=++dialogId;
 			await new Promise<void>(resolve=>{
 				dialogs.set(token,()=>resolve());
-				void handle.worker!.receive({type,payload:{...payload,token} as unknown as CloneValue});
-				const watch=setInterval(()=>{if(handle.closed&&dialogs.has(token)){dialogs.delete(token);clearInterval(watch);resolve();}else if(!dialogs.has(token))clearInterval(watch);},500);
+				void target.worker.receive({type,payload:{...payload,token} as unknown as CloneValue});
+				const watch=setInterval(()=>{if(target.closed&&dialogs.has(token)){dialogs.delete(token);clearInterval(watch);resolve();}else if(!dialogs.has(token))clearInterval(watch);},500);
 			});
 		},
 		launchFile,
@@ -375,6 +421,7 @@ export async function runThunar(io:NativeCliInvocation,services:PlatformServices
 	finally{
 		io.signal.removeEventListener('abort',stop);
 		for(const window of [...bound.values()])await destroy(window).catch(()=>{});
+		await closeDialogHost().catch(()=>{});
 		// a remote never ran shutdown: finalize drops the exported skeletons
 		app.dbusService?.dispose();app.dbusService=null;
 		files.dispose();

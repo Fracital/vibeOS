@@ -264,14 +264,20 @@ test('GOption errors and help name the program Thunar; main still returns 0', as
 	}finally{s.close();}
 });
 
-test('-B without a Thunar window reports the standalone dialog as not ported', async()=>{
+test('-B without a Thunar window runs the standalone dialog in the hidden dialog host', async()=>{
 	const s=session();
 	try{
-		const view=viewHost();
-		const bulk=thunar(s,['thunar','-B','file'],{view,cwd:'/tmp'});
+		const view=viewHost(),worker=workers();
+		const bulk=thunar(s,['thunar','-B','file'],{view,worker,cwd:'/tmp'});
+		// the hidden host's worker gets the request; answer it as the dialog would
+		await until(()=>worker.list[0]?.received.some(m=>m.type==='app-bulk-rename'),'the bulk rename request');
+		const request=worker.list[0].received.find(m=>m.type==='app-bulk-rename');
+		worker.list[0].context.send('app-request-done',{token:request.payload.token});
 		assert.deepEqual(await bulk.done,{code:0});
-		assert.equal(bulk.out.stderr,'Thunar: Failed to open bulk rename: The bulk rename dialog without a Thunar window (thunar_show_renamer_dialog) is not ported to vibeOS\n');
-		assert.equal(view.windows.length,0);
+		assert.equal(bulk.out.stderr,'');
+		assert.deepEqual({...request.payload,token:0},{token:0,directory:'file:///tmp',uris:['file:///tmp/file'],standalone:true});
+		// an unmapped dock surface, not a Thunar window
+		assert.deepEqual(view.windows.map(w=>w.options.kind),['dock']);
 		const missing=thunar(s,['thunar','-B','gone'],{cwd:'/tmp'});
 		await missing.done;
 		assert.equal(missing.out.stderr,'Thunar: Failed to open bulk rename: Error when getting information for file \u201c/tmp/gone\u201d: No such file or directory\n');

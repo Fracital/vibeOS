@@ -72,6 +72,8 @@ const sessionActionModules=import.meta.glob('../../xfce/session/session-actions.
 
 interface View {
 	program?:ViewProgram;
+	// the kernel process that owns the view, for a view with no WM window
+	pid?:number;
 	root:HTMLElement;
 	themeScope:string;
 	window?:DesktopWindow;
@@ -250,7 +252,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			if(view.window)win.setTransientFor(view.window);
 			// _NET_WM_PID: a GTK dialog belongs to its process like the wasm
 			// program's dialogs do, so pid-keyed WM and taskmanager lookups see it
-			const ownerPid=view.window?.element.dataset.gtkPid;if(ownerPid)win.element.dataset.gtkPid=ownerPid;
+			const ownerPid=view.window?.element.dataset.gtkPid??(view.pid!==undefined?String(view.pid):undefined);if(ownerPid)win.element.dataset.gtkPid=ownerPid;
 			const display=getWmHost()?.display;
 			const active=display?.activeMonitor();
 			const desktopParent=!view.window&&display?desktopParentAllocation(
@@ -336,7 +338,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		const wm=getWmHost();
 		if(!wm)throw Error('Native WM host is unavailable');
 		const root=document.createElement('div');root.className='g-window background';applyThemeScope(root,themeScope);root.dataset.nativePort=portId;
-		const view:View={root,themeScope,closing:false,approved:false};views.set(id,view);
+		const view:View={root,themeScope,closing:false,approved:false,pid:cliPid??processIds.get(id)};views.set(id,view);
 		try{
 			if(!options.kind||options.kind==='window'){
 				const api=getDesktop();if(!api)throw Error('Native toplevel requires the desktop API');

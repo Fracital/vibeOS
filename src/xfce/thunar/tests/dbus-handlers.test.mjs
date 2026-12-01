@@ -93,8 +93,8 @@ function workers(){
 					if(message.type==='window-init'){worker.tab++;context.send('tabs',{pages:[{id:worker.tab}],activeId:worker.tab});await setTitle?.('Thunar window');}
 					if(message.type==='new-tab'){worker.tab++;context.send('tabs',{pages:[],activeId:worker.tab});}
 					// the window shows the properties dialog and answers at once
-					if(message.type==='app-properties')context.send('app-request-done',{token:message.payload.token});
-					if(message.type==='app-bulk-rename')context.send('app-request-done',{token:message.payload.token});
+					// every application dialog the window runs answers at once
+					if(message.type.startsWith('app-')&&typeof message.payload?.token==='number')context.send('app-request-done',{token:message.payload.token});
 				},
 				dispose(){worker.disposed=true;},
 			};
@@ -223,22 +223,22 @@ test('org.xfce.FileManager window, launch and execute handlers', async()=>{
 	}finally{await d.stop();}
 });
 
-test('handlers validate first; jobs reply at once, window dialogs need a window, unported dialogs name the missing piece', async()=>{
+test('handlers validate first; jobs reply at once, a daemon runs dialogs in its hidden dialog host', async()=>{
 	const d=await daemon();
 	try{
 		const {fm,trash,call}=d;
-		const noWindow=notPorted('A Thunar dialog without a Thunar window');
+		// a daemon without windows runs each dialog in its hidden dialog host
 		await assert.rejects(fm('DisplayApplicationChooserDialog','sbbss','/none',true,false,'',''),missingFile('/none'));
 		await assert.rejects(fm('DisplayApplicationChooserDialog','sbbss','/tmp/file',true,false,'nowhere',''),badDisplay);
 		// the chooser is shown by the topmost window; a daemon has none
-		await assert.rejects(fm('DisplayApplicationChooserDialog','sbbss','/tmp/file',true,false,'',''),noWindow);
+		assert.deepEqual(await fm('DisplayApplicationChooserDialog','sbbss','/tmp/file',true,false,'',''),[]);
 		await assert.rejects(fm('DisplayFileProperties','sss','/none','',''),missingFile('/none'));
 		await assert.rejects(fm('DisplayFileProperties','sss','/tmp/file','nowhere',''),badDisplay);
 		// the properties dialog is shown by the topmost window; a daemon has none
-		await assert.rejects(fm('DisplayFileProperties','sss','/tmp/file','',''),noWindow);
+		assert.deepEqual(await fm('DisplayFileProperties','sss','/tmp/file','',''),[]);
 		await assert.rejects(fm('DisplayPreferencesDialog','ss','nowhere',''),badDisplay);
 		// the dialog is built by the topmost window; a daemon has none
-		await assert.rejects(fm('DisplayPreferencesDialog','ss','',''),noWindow);
+		assert.deepEqual(await fm('DisplayPreferencesDialog','ss','',''),[]);
 
 		// the transfer jobs are queued and the call returns at once, as
 		// thunar_application_launch does; a job error goes to the error dialog
@@ -256,13 +256,13 @@ test('handlers validate first; jobs reply at once, window dialogs need a window,
 		await assert.rejects(fm('UnlinkFiles','sasss','',['/tmp/file'],'nowhere',''),badDisplay);
 		await assert.rejects(fm('UnlinkFiles','sasss','/tmp',['nope'],'',''),missingFile('/tmp/nope'));
 		// the confirmation is transient for the topmost window; a daemon has none
-		await assert.rejects(fm('UnlinkFiles','sasss','/tmp',['file'],'',''),noWindow);
+		assert.deepEqual(await fm('UnlinkFiles','sasss','/tmp',['file'],'',''),[]);
 
 		await assert.rejects(fm('RenameFile','sss','/none','',''),missingFile('/none'));
-		await assert.rejects(fm('RenameFile','sss','/tmp/file','',''),noWindow);
+		assert.deepEqual(await fm('RenameFile','sss','/tmp/file','',''),[]);
 		const create=notPorted('The create file dialog without a Thunar window (thunar_dialogs_show_create)');
 		await assert.rejects(fm('CreateFile','ssss','/none','','',''),missingFile('/none'));
-		await assert.rejects(fm('CreateFile','ssss','/tmp','','',''),noWindow);
+		assert.deepEqual(await fm('CreateFile','ssss','/tmp','','',''),[]);
 		await assert.rejects(fm('CreateFileFromTemplate','ssss','/tmp','/none','',''),missingFile('/none'));
 		await assert.rejects(fm('CreateFileFromTemplate','ssss','/tmp','/tmp/file','nowhere',''),badDisplay);
 		await assert.rejects(fm('CreateFileFromTemplate','ssss','/tmp','/tmp/file','',''),create);
@@ -272,7 +272,7 @@ test('handlers validate first; jobs reply at once, window dialogs need a window,
 		await assert.rejects(trash('DisplayTrash','ss','',''),noTrash);
 		await assert.rejects(trash('QueryTrash','',),noTrash);
 		await assert.rejects(trash('EmptyTrash','ss','nowhere',''),badDisplay);
-		await assert.rejects(trash('EmptyTrash','ss','',''),noWindow);
+		assert.deepEqual(await trash('EmptyTrash','ss','',''),[]);
 		await assert.rejects(trash('MoveToTrash','asss',['/tmp/file'],'nowhere',''),badDisplay);
 		await assert.rejects(trash('MoveToTrash','asss',['/none'],'',''),missingFile('/none'));
 		// an empty list fails thunar_application_trash_files's precondition only
@@ -282,8 +282,10 @@ test('handlers validate first; jobs reply at once, window dialogs need a window,
 		await assert.rejects(call('org.xfce.Thunar','BulkRename','sasbss',['/tmp',['file'],true,'nowhere','']),badDisplay);
 		await assert.rejects(call('org.xfce.Thunar','BulkRename','sasbss',['/tmp',['gone'],true,'','']),missingFile('/tmp/gone'));
 		// the dialog is built in the topmost window; a daemon has none
-		await assert.rejects(call('org.xfce.Thunar','BulkRename','sasbss',['',['file:///tmp/file'],false,'','']),notPorted('The bulk rename dialog without a Thunar window (thunar_show_renamer_dialog)'));
-		assert.equal(d.run.worker.list.length,0);
+		assert.deepEqual(await call('org.xfce.Thunar','BulkRename','sasbss',['',['file:///tmp/file'],false,'','']),[]);
+		// one hidden dialog host for every dialog, and no Thunar window
+		assert.equal(d.run.worker.list.length,1);
+		assert.deepEqual(d.run.view.windows.map(w=>w.options.kind),['dock']);
 	}finally{await d.stop();}
 });
 
