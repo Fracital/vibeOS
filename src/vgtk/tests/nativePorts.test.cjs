@@ -796,3 +796,29 @@ test('a non-unique argv gets its own instance beside the singleton', async () =>
 	assert.deepEqual(runtime.instances('taskmanager').sort(), [first.instanceId, third.instanceId].sort());
 	await runtime.dispose();
 });
+
+test('keyed views follow the handle closePolicy: keep-running survives the last view, dispose stops once the keyed view is gone', async () => {
+	let host, policy = 'keep-running', disposed = 0;
+	const { runtime } = fixture([descriptor('appfinder', async h => {
+		host = h; await h.openView({ title: 'Application Finder' });
+		return {
+			get closePolicy() { return policy; },
+			async beforeClose() { if (policy === 'dispose') await h.closeKeyedView('preferences'); },
+			dispose() { disposed++; },
+		};
+	}, { startup: 'on-demand', replaces: ['xfce4-appfinder'] })], '?native-appfinder=1');
+	await runtime.launch(['xfce4-appfinder']);
+	await host.openKeyedView('preferences', { title: 'Application Finder' });
+	const geometry = { width: 600, height: 400, maximized: false, fullscreen: false };
+	await runtime.viewClosed('appfinder', geometry);
+	assert.equal(runtime.ready('appfinder'), true);
+	await runtime.viewClosed('appfinder#preferences');
+	assert.equal(runtime.ready('appfinder'), true, 'a kept-running service outlives its last keyed view');
+	await host.openView({ title: 'Application Finder' });
+	await host.openKeyedView('preferences', { title: 'Application Finder' });
+	policy = 'dispose';
+	await runtime.viewClosed('appfinder', geometry);
+	assert.equal(runtime.ready('appfinder'), false);
+	assert.equal(disposed, 1);
+	await runtime.dispose();
+});
