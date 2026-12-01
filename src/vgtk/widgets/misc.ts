@@ -10,6 +10,7 @@ import { GtkImage } from './image';
 import {paintPangoText,clearPangoText} from '../theme/paintText';
 import {paintPixbuf,clearPixbuf} from '../theme/pixbufPaint';
 import { GtkMenu, GtkMenuItem, type MenuAnchor } from './menu';
+import { GtkEntry } from './entry';
 
 export class GtkComboBoxText extends GtkWidget {
 	readonly select: HTMLSelectElement;
@@ -18,8 +19,12 @@ export class GtkComboBoxText extends GtkWidget {
 	private readonly arrow:HTMLElement;
 	private readonly cellResize:ResizeObserver;
 	private popup?:GtkMenu;
+	// gtk_combo_box_text_new_with_entry: the GtkEntry child of a has-entry combo
+	private readonly entry?:GtkEntry;
+	private entryBlocked=false;
+	private quiet=false;
 	constructor(properties: WidgetProperties = {}) {
-		super({active: -1, 'active-id': undefined, ...properties}, 'combobox');
+		super({active: -1, 'active-id': undefined, 'has-entry': false, ...properties}, 'combobox');
 		this.select = document.createElement('select');this.select.hidden=true;
 		this.button=document.createElement('button');this.button.type='button';this.button.className='g-button combo';
 		this.button.setAttribute('aria-haspopup','menu');this.button.setAttribute('aria-expanded','false');
@@ -35,7 +40,74 @@ export class GtkComboBoxText extends GtkWidget {
 		this.listen('change', () => this.setProperty('active', this.select.selectedIndex),this.select);
 		this.listen('click',()=>this.openPopup(),this.button);
 		this.listen('keydown',event=>{const e=event as KeyboardEvent;if(e.key!=='ArrowDown'&&e.key!=='ArrowUp')return;e.preventDefault();const direction=e.key==='ArrowDown'?1:-1;for(let i=this.select.selectedIndex+direction;i>=0&&i<this.select.options.length;i+=direction)if(!this.select.options[i].disabled){this.setProperty('active',i);break;}},this.button);
+		if(this.getProperty('has-entry')){
+			// gtkcombobox.c: the entry is a linked sibling of the arrow button,
+			// which then holds no cell view
+			const entry=new GtkEntry({visible:true});this.entry=entry;
+			entry.addCssClass('combo');entry.element.style.flex='1 1 auto';
+			this.cell.style.display='none';
+			box.prepend(entry.element);
+			// gtk_combo_box_entry_contents_changed
+			entry.connect('changed',()=>{
+				if(this.entryBlocked)return;
+				if(this.getProperty<number>('active')===-1)this.emit('changed');
+				else this.setProperty('active',-1);
+			});
+			// gtk_combo_box_class_init key bindings reached from the entry:
+			// Alt+Down pops up, Up/Down/Page Up/Page Down move the active row
+			this.listen('keydown',event=>{
+				const e=event as KeyboardEvent;
+				if(e.ctrlKey||e.metaKey||e.shiftKey)return;
+				if(e.altKey){if(e.key==='ArrowDown'){e.preventDefault();this.openPopup();}return;}
+				const scroll=({ArrowUp:'step-up',ArrowDown:'step-down',PageUp:'page-up',PageDown:'page-down'} as Record<string,string>)[e.key];
+				if(!scroll)return;
+				e.preventDefault();this.moveActive(scroll);
+			},entry.input);
+		}
 		this.sync();
+	}
+	// gtk_combo_box_real_move_active over a flat list
+	private moveActive(scroll:string):void{
+		const n=this.select.options.length;
+		if(!n)return;
+		const active=this.getProperty<number>('active');
+		let next:number;
+		if(scroll==='step-up'&&active>=0)next=active-1;
+		else if(scroll==='step-down'&&active>=0)next=active+1;
+		else if(scroll==='step-up'||scroll==='page-down')next=n-1;
+		else next=0;
+		if(next<0||next>=n||next===active)return;
+		this.setProperty('active',next);
+	}
+	getChild():GtkEntry|undefined{return this.entry;}
+	// gtk_combo_box_text_insert: a row before position, -1 appends
+	insert(position:number,id:string|null,text:string):void{
+		const option=document.createElement('option');
+		option.value=id??text;option.textContent=text;
+		const before=position<0?null:this.select.options[position]??null;
+		const active=this.getProperty<number>('active');
+		this.select.insertBefore(option,before);
+		const index=option.index;
+		// the active row keeps its row reference, not its index
+		if(active>=0&&index<=active)this.silentActive(active+1);
+		else this.select.selectedIndex=active;
+		this.sync();
+	}
+	prepend(text:string):void{this.insert(0,null,text);}
+	// gtk_combo_box_text_remove
+	remove(position:number):void{
+		const option=this.select.options[position];
+		if(!option||position<0)return;
+		const active=this.getProperty<number>('active');
+		option.remove();
+		if(position===active)this.setProperty('active',-1);
+		else if(position<active)this.silentActive(active-1);
+		else this.select.selectedIndex=active;
+		this.sync();
+	}
+	private silentActive(index:number):void{
+		this.quiet=true;
+		try{this.setProperty('active',index);}finally{this.quiet=false;}
 	}
 	private sync():void{
 		for(const label of this.cell.children){this.cellResize.unobserve(label);clearPangoText(label as HTMLElement);}
@@ -77,21 +149,29 @@ export class GtkComboBoxText extends GtkWidget {
 	}
 	appendText(text: string): void { this.append(text, text); }
 	removeAll(): void { this.select.replaceChildren(); this.setProperty('active', -1);this.sync(); }
-	getActiveText(): string | undefined { return this.select.selectedOptions[0]?.textContent ?? undefined; }
+	// gtk_combo_box_text_get_active_text: the entry text of a has-entry combo
+	getActiveText(): string | undefined { return this.entry?this.entry.getText():this.select.selectedOptions[0]?.textContent ?? undefined; }
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);
 		if (name === 'active') {
 			this.select.selectedIndex = Number(value);
 			const id = this.select.selectedOptions[0]?.value;
 			if (this.getProperty('active-id') !== id) super.setProperty('active-id', id);
+			if(this.quiet)return;
+			// gtk_combo_box_entry_active_changed, with the contents handler blocked
+			const text=this.select.selectedOptions[0]?.textContent;
+			if(this.entry&&Number(value)>=0&&text!=null){
+				this.entryBlocked=true;
+				try{this.entry.setText(text);}finally{this.entryBlocked=false;}
+			}
 			this.sync();this.emit('changed');
 		} else if (name === 'active-id') {
 			const index = [...this.select.options].findIndex(option => option.value === value);
 			if (index !== this.getProperty('active')) this.setProperty('active', index);
-		}else if(name==='sensitive')this.sync();
+		}else if(name==='sensitive'){this.entry?.setSensitive(Boolean(value));this.sync();}
 	}
-	override grabFocus():void{this.button.focus({preventScroll:true});}
-	override destroy():void{this.cellResize.disconnect();clearPixbuf(this.arrow);for(const label of this.cell.children)clearPangoText(label as HTMLElement);this.popup?.popdown();this.popup?.destroy();super.destroy();}
+	override grabFocus():void{if(this.entry)this.entry.grabFocus();else this.button.focus({preventScroll:true});}
+	override destroy():void{this.entry?.destroy();this.cellResize.disconnect();clearPixbuf(this.arrow);for(const label of this.cell.children)clearPangoText(label as HTMLElement);this.popup?.popdown();this.popup?.destroy();super.destroy();}
 }
 export class GtkFrame extends GtkBin {
 	private readonly labelElement: HTMLElement;
