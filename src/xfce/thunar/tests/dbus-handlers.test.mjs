@@ -230,11 +230,12 @@ test('handlers validate first; jobs reply at once, window dialogs need a window,
 		await assert.rejects(fm('DisplayFileProperties','sss','/none','',''),missingFile('/none'));
 		await assert.rejects(fm('DisplayFileProperties','sss','/tmp/file','',''),properties);
 		await assert.rejects(fm('DisplayPreferencesDialog','ss','nowhere',''),badDisplay);
-		await assert.rejects(fm('DisplayPreferencesDialog','ss','',''),notPorted('The preferences dialog (thunar-preferences-dialog.c)'));
+		// the dialog is built by the topmost window; a daemon has none
+		const noWindow=notPorted('A Thunar dialog without a Thunar window');
+		await assert.rejects(fm('DisplayPreferencesDialog','ss','',''),noWindow);
 
 		// the transfer jobs are queued and the call returns at once, as
 		// thunar_application_launch does; a job error goes to the error dialog
-		const noWindow=notPorted('A Thunar dialog without a Thunar window');
 		await assert.rejects(fm('CopyTo','sasasss','',[],[],'',''),{name:INVAL,message:'At least one source filename must be specified'});
 		await assert.rejects(fm('CopyTo','sasasss','',['a'],[],'',''),{name:INVAL,message:'The number of source and target filenames must be the same'});
 		await assert.rejects(fm('CopyTo','sasasss','',['a'],['b'],'nowhere',''),badDisplay);
@@ -318,6 +319,39 @@ test('misc-open-new-window-as-tab adds a tab to the topmost window unless forced
 		const forced=thunar(s,['thunar','-w','/'],{view:viewHost()});
 		assert.deepEqual(await forced.done,{code:0});
 		await until(()=>view.windows.length===2,'the forced window');
+		for(const window of [...view.windows])await window.userClose();
+		assert.deepEqual(await done,{code:0});
+	}finally{s.close();}
+});
+
+test('DisplayPreferencesDialog runs in the topmost window and replies once it is shown', async()=>{
+	const s=session();
+	const call=invocation(['thunar','/tmp']),view=viewHost(),list=[];
+	// a window worker that shows the dialog a little later, as the real one
+	// does after building the spec, then answers the application request
+	const create=async(context)=>{
+		const worker={received:[],async receive(message){
+			worker.received.push(message);
+			if(message.type==='window-init')context.send('tabs',{pages:[{id:1}],activeId:1});
+			if(message.type==='app-preferences-dialog')setTimeout(()=>{worker.shown=true;context.send('preferences-dialog',{id:1});context.send('app-request-done',{token:message.payload.token});},30);
+		},dispose(){}};
+		list.push(worker);return worker;
+	};
+	const done=runThunar(call.io,services(guestFs()),view.host,s.process(),{createWorker:create});
+	try{
+		await until(()=>list[0]?.received.length,'the window');
+		const client=await s.client();
+		const fm=(...values)=>client.call({destination:'org.xfce.FileManager',path:'/org/xfce/FileManager',interface:'org.xfce.FileManager',member:'DisplayPreferencesDialog',signature:'ss',values});
+		await assert.rejects(fm('nowhere',''),{name:'org.gtk.GDBus.UnmappedGError.Quark._g_2dfile_2derror_2dquark.Code24'});
+		assert.deepEqual(await fm('','id_1'),[]);
+		assert.equal(list[0].shown,true);
+		const request=list[0].received.find(m=>m.type==='app-preferences-dialog');
+		assert.equal(typeof request.payload.token,'number');
+		// the view got the dialog through the window's own channel
+		assert.ok(view.windows[0].sent.some(([type])=>type==='preferences-dialog'));
+		// a second call makes a second dialog: upstream keeps no single instance
+		assert.deepEqual(await fm('',''),[]);
+		assert.equal(list[0].received.filter(m=>m.type==='app-preferences-dialog').length,2);
 		for(const window of [...view.windows])await window.userClose();
 		assert.deepEqual(await done,{code:0});
 	}finally{s.close();}

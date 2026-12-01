@@ -16,6 +16,7 @@ import { activateLocation } from './thunar-location-entry';
 import { ThunarLocationButtonsModel, type LocationButtonRow } from './thunar-location-buttons';
 import type { ConflictResponse } from './thunar-transfer-job';
 import { ThunarWindowTabs, tabTitle, type TabTitle, type TabBehavior } from './thunar-window-tabs';
+import { ThunarPreferencesDialogs, processAccelMap } from './thunar-preferences-dialog';
 import type { CloneValue, WorkerContext, WorkerProgram, ProgramMessage } from '../../vgtk/shell';
 import type { IconSurfaceSpec } from '../../vgtk/platform/types';
 export interface NewWindowState {history:HistoryLists;firstVisible:string|null}
@@ -151,6 +152,8 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 		context.send('file-actions',{create:!!services.fs.createExclusive&&writable&&!job,folder:!!transferFS.mkdirExclusive&&writable&&!job,rename,copy,cut:copy&&!!transferFS.renameNoReplace,paste:writable&&canPaste&&!job,pasteLink:writable&&canPasteAsLink&&!job});
 	};
 	const stopClipboard=clipboard?.subscribe(()=>void publishActions());
+	// thunar_window_action_preferences and the D-Bus DisplayPreferencesDialog
+	const preferencesDialogs=new ThunarPreferencesDialogs({preferences:prefs,send:(type,payload)=>{if(!disposed)context.send(type,payload)},launcher:services.launcher,fs:services.fs,env:services.env,accelMap:processAccelMap(services),appDone});
 	const startJob=(directory:string,operation:(signal:AbortSignal,completed:(path:string)=>void)=>Promise<unknown>)=>{
 		if(job||disposed)return;
 		const origin=view,controller=new AbortController(),created:string[]=[];
@@ -477,10 +480,10 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 						context.send('focus-current-view');return;
 					}
 					case 'open-root':await view.navigate(localLocation('/').uri);return;
-					default:await session.receive(message);
+					default:if(!await preferencesDialogs.receive(message))await session.receive(message);
 				}
 			}catch(error){context.send('error',error instanceof Error?error.message:String(error))}
 		},
-		dispose(){disposed=true;generation++;job?.abort();conflict?.resolve('cancel');conflict=undefined;createRequest=undefined;patternRequest=undefined;openFoldersRequest=undefined;clearRenameRequest();stopClipboard?.();stopIcons();stopScale();shortcuts.dispose();pathButtons.clear();for(const id of [...prefSignals,...tabPrefSignals])prefs.disconnect(id);tabs.dispose();resources.dispose()},
+		dispose(){disposed=true;generation++;preferencesDialogs.dispose();job?.abort();conflict?.resolve('cancel');conflict=undefined;createRequest=undefined;patternRequest=undefined;openFoldersRequest=undefined;clearRenameRequest();stopClipboard?.();stopIcons();stopScale();shortcuts.dispose();pathButtons.clear();for(const id of [...prefSignals,...tabPrefSignals])prefs.disconnect(id);tabs.dispose();resources.dispose()},
 	};
 }
