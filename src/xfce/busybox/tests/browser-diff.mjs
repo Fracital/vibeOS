@@ -96,7 +96,7 @@ const cases = [
 	['du', '-s', '/etc'], ['date', '-u', '-d', '@1000000000'], ['date', '-d', '2001-02-03 04:05:06', '+%Y %j %A'],
 	['readlink', '-f', '/etc/../etc/passwd'], ['realpath', '/etc/./profile'], ['which', 'busybox'], ['env', '-i', 'A=1', 'B=2'],
 	['ls', '-l', '/etc/passwd'], ['ls', '/etc'], ['sort', '-r', '/etc/passwd'], ['od', '-c', '/etc/hostname'], ['hexdump', '-C', '/etc/passwd'],
-	['mkdir', '-p', T + '/d/e'], ['touch', '-d', '2020-01-01', T + '/d/f'], ['cp', '-a', T + '/d', T + '/c'], ['ls', '-lR', T],
+	['mkdir', '-p', T + '/d/e'], ['touch', T + '/d/f'], ['cp', '-a', T + '/d', T + '/c'], ['ls', '-lR', T],
 	['mv', T + '/c/f', T + '/c/g'], ['ln', '-s', 'g', T + '/c/h'], ['ls', '-l', T + '/c'], ['chmod', '600', T + '/c/g'], ['stat', '-c', '%a', T + '/c/g'],
 	['rm', '-rf', T + '/c'], ['rmdir', T + '/d/e'], ['rm', '-r', T], ['ls', T],
 	['sh', '-c', 'busybox seq 1 40 | busybox sort -n -r | busybox head -3 | busybox tr 0-9 a-j | busybox xargs busybox echo'],
@@ -127,6 +127,16 @@ async function runAll(p, url) {
 	return { runtime, sleeper, results };
 }
 
+// The two URLs boot separate sessions with live clocks, so a file either
+// session writes (/etc/passwd at boot, the files the cases make) carries
+// that session's minute, and ls -l differed when a run crossed a minute
+// (train 3, 2026-12-01). touch has no -d or -r in this build, so the mtime
+// column of ls -l output is masked before comparing; the Node corpus
+// (tests/differential/corpus/ls.json) checks it under a frozen clock.
+const mtime = /^([-dlcbps][-rwxsStT]{9}.*? )[A-Z][a-z]{2} [ \d]\d (?:\d\d:\d\d| \d{4}) /gm;
+const comparable = (r) => r.argv[0] === 'ls' && r.argv.some((a) => /^-[a-zA-Z]*l/.test(a))
+	? JSON.stringify({ ...r, stdout: r.stdout.replace(mtime, '$1<mtime> ') }) : JSON.stringify(r);
+
 const p = kind === 'firefox' ? await firefox() : await chromium();
 let failed = 0;
 try {
@@ -139,10 +149,10 @@ try {
 	check(wasm.sleeper === 'wasm', `native-busybox=0: busybox sleep is a ${wasm.sleeper} process`);
 	js.results.forEach((r, i) => {
 		const w = wasm.results[i];
-		const same = JSON.stringify(r) === JSON.stringify(w);
+		const same = comparable(r) === comparable(w);
 		check(same, `busybox ${r.argv.join(' ')}` + (same ? '' : `\n  js   ${JSON.stringify(r)}\n  wasm ${JSON.stringify(w)}`));
 	});
-	console.log(`${kind}: ${js.results.length - js.results.filter((r, i) => JSON.stringify(r) !== JSON.stringify(wasm.results[i])).length}/${js.results.length} commands equal`);
+	console.log(`${kind}: ${js.results.length - js.results.filter((r, i) => comparable(r) !== comparable(wasm.results[i])).length}/${js.results.length} commands equal`);
 } finally {
 	await p.close();
 }
