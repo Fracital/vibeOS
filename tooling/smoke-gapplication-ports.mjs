@@ -221,11 +221,15 @@ try {
 		await poll('Save As directory ready',()=>page.eval(`(() => {const w=[...document.querySelectorAll('.vo-window')].find(e=>e.querySelector('.vo-window-title')?.textContent==='Save As');return [...w?.querySelectorAll('button')??[]].some(b=>b.textContent.trim()==='Save'&&!b.disabled);})()`),T(20000));
 		assert.ok(await clickButton('Save As','Save'));
 	};
+	// The window title follows the worker; the page's notebook follows a
+	// later state message. Paste only once the visible editor is the new,
+	// empty Untitled document, or the keys land in the previous tab.
+	const untitledFocused=()=>poll('the new Untitled editor',()=>page.eval(`(() => {const w=[...document.querySelectorAll('.vo-window[data-app-id="native-mousepad"]')].find(e=>/Untitled \\d+ - Mousepad$/.test(e.querySelector('.vo-window-title')?.textContent??''));const e=[...w?.querySelectorAll('.g-text[contenteditable]')??[]].find(e=>e.getBoundingClientRect().width>0&&getComputedStyle(e).visibility==='visible'&&!e.closest('[inert]'));if(!e||e.textContent!=='')return false;e.focus();return document.activeElement===e;})()`),T(15000));
 	const readGuest=path=>page.eval(inSession(`return Array.from(await s.fs('read',${JSON.stringify(path)}));`));
 	const expected=Array.from(new TextEncoder().encode(beforeEdit));
 	await focusEditor();await page.ctrlKey('n');
 	await poll('untitled tab',async()=> (await windows('mousepad')).some(w=>/Untitled \d+ - Mousepad$/.test(w.title)),T(15000));
-	await focusEditor();await page.ctrlKey('v');
+	await untitledFocused();await page.ctrlKey('v');
 	await poll('untitled modified',async()=> (await windows('mousepad')).some(w=>/^\*Untitled \d+ - Mousepad$/.test(w.title)),T(15000));
 	await page.ctrlKey('s');await nameFile('gapp-save-as.txt');
 	await poll('Save As title',async()=> (await windows('mousepad')).some(w=>w.title==='/home/user/gapp-save-as.txt - Mousepad'),T(20000));
@@ -239,7 +243,7 @@ try {
 	await poll('original tab restored',async()=> (await windows('mousepad')).some(w=>w.title==='/home/user/gapp-a.txt - Mousepad'),T(15000));
 	await focusEditor();await page.ctrlKey('n');
 	await poll('second untitled',async()=> (await windows('mousepad')).some(w=>/Untitled \d+ - Mousepad$/.test(w.title)),T(15000));
-	await focusEditor();await page.ctrlKey('v');
+	await untitledFocused();await page.ctrlKey('v');
 	await poll('second untitled modified',async()=> (await windows('mousepad')).some(w=>/^\*Untitled \d+ - Mousepad$/.test(w.title)),T(15000));
 	await page.ctrlKey('w');
 	await poll('Save Changes dialog',()=>hasDialog('Save Changes'),T(15000));
