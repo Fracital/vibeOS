@@ -1,6 +1,7 @@
 import { guestNetworkSnapshot } from './guestNetworkCounters';
 import { shellExitStatus } from './waitStatus';
 import { nativeKernelFeaturesWanted } from './nativeKernelFeatures';
+import { jsOnlyProgramsSelected } from '../vgtk/platform/nativeDefaults';
 import {launchPreferredApplication} from './nativeLaunchRouting';
 import { bindBlockLease, blockSnapshot, installSessionBlockRegistry, sessionSystemBusContext, type BlockDevice, type SessionBlockRegistry, type SessionSystemBusProviders } from './nativeBlock';
 import { cancelPythonProcess } from './pythonStream';
@@ -915,6 +916,8 @@ export const installNativeCommands = (kernel: VibeKernel): Promise<void> => {
 				return result-20;
 			});
 		});
+		// a selected port's JS-only program is a command like the packaged ones
+		for (const name of jsOnlyProgramsSelected(new URLSearchParams(location.search))) if (!Object.hasOwn(table, name)) table[name] = {};
 		for (const name of Object.keys(table)) {
 			if (notCommands.has(name) || !/^[a-z0-9][a-z0-9._+-]*$/i.test(name)) continue;
 			manager.registerStreamingHostBinary(name, nativeCommand(kernel, name));
@@ -1032,7 +1035,13 @@ export const installNativeHost = (): void => {
 		commands: () => (vibe ? hostCommandNames(vibe) : []),
 		appTree: async () => {
 			const vfs=vibe?.vfs as (VibeKernel['vfs'] & {nativeAppTree?():Promise<NativeAppTree>})|undefined;
-			return await vfs?.nativeAppTree?.();
+			const tree=await vfs?.nativeAppTree?.();
+			// the /usr/bin descriptor of a selected port's JS-only program, as
+			// the session build writes one for each wasm program
+			const names=jsOnlyProgramsSelected(new URLSearchParams(location.search));
+			if(!names.length)return tree;
+			const encoder=new TextEncoder();
+			return {dirs:tree?.dirs??[],links:tree?.links??[],files:[...(tree?.files??[]),...names.map(name=>({path:'/usr/bin/'+name,mode:0o100755,bytes:encoder.encode('#!vibeos-wasm '+name+'\n')}))]};
 		},
 		commandRuntimes: () => vibe ? Object.fromEntries(hostCommandNames(vibe).map(name => [
 			name, runtimeManager(vibe!.manager).runtimeForBinary('/bin/' + name)

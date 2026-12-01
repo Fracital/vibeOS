@@ -7,6 +7,7 @@ import {nativeDataDirs} from '../../dom/appRegistry';
 import type { DesktopAPI, DesktopWindow } from '../../dom/types';
 import type { NativePortDescriptor, NativePortId, NativePortMetadata, NativeViewOpenOptions, NativeCloseGeometry, GtkWindowPosition } from './nativePorts';
 import type { SessionPortHost, SessionBridge } from './sessionContract';
+import {jsOnlyProgramsSelected} from './nativeDefaults';
 import type { ViewProgram, ProgramMessage, CloneValue } from '../shell';
 import { createGuestAuthorityFs, type GuestAuthorityFs } from './authorityFs';
 import { NativeRpc, RpcTransfer } from './rpc';
@@ -592,6 +593,12 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		metadata,
 		async initialize(value){
 			if(bridge)throw Error('Native shell already initialized');bridge=value;
+			// a selected port's CLI program the session build does not package
+			// joins the kernel's program table, so the kernel spawns it and
+			// routes it to the port (jsOnlyNativePrograms)
+			const table=(value.kernel as {programs?:Record<string,unknown>}).programs;
+			for(const name of jsOnlyProgramsSelected(new URLSearchParams(search)))
+				if(table&&!Object.hasOwn(table,name))table[name]={script:null,factory:null,display:false};
 			const load=Object.values(sessionActionModules)[0];
 			if(load){actionsModule=await load();actions=actionsModule.virtualSessionActions();}
 			else if(descriptors.has('session'))throw Error('Native session page action adapter is missing');

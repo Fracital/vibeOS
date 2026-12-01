@@ -4,6 +4,19 @@
 // native-<id>=0 turns one port off, native-all=0 turns every port off.
 export const defaultNativePorts: readonly string[] = ['about', 'xfconf-query'];
 
+// CLI programs a JS port provides that the session build does not package
+// as wasm (the xfce4-screenshooter reference is dialog only: Broadway has no
+// capture backend). While the port is selected the session kernel's program
+// table gets the name (sessionPage.ts) and the root image its
+// "#!vibeos-wasm NAME" descriptor in /usr/bin (src/dom/nativeHost.ts), so
+// the kernel routes every launch to the port; otherwise the name does not
+// exist, as on the wasm default.
+export const jsOnlyNativePrograms: Readonly<Record<string, readonly string[]>> = {screenshooter: ['xfce4-screenshooter']};
+
+export function jsOnlyProgramsSelected(params: URLSearchParams): string[] {
+	return Object.entries(jsOnlyNativePrograms).filter(([id]) => nativePortSelected(params, id)).flatMap(([, names]) => [...names]);
+}
+
 export function nativePortSelected(params: URLSearchParams, id: string): boolean {
 	return (params.get('native-' + id) ?? params.get('native-all') ?? (defaultNativePorts.includes(id) ? '1' : null)) === '1';
 }
