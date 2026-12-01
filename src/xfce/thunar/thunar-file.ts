@@ -347,6 +347,15 @@ export class ThunarFile extends GObject implements NavigatorFile {
 		if(this.isMountpoint()&&this.info.mountIconName)names.unshift(this.info.mountIconName);
 		return names;
 	}
+	// thunar_g_file_set_metadata_setting and _clear_metadata_setting on
+	// file->info: the in-memory "metadata::emblems" changes even when GVfs
+	// cannot store it, and lasts until the next reload replaces the info
+	setInfoEmblems(names:readonly string[]|null):void{
+		if(!this.info)return;
+		if(names!==null){this.info={...this.info,emblems:[...names]};return}
+		if(this.info.emblems===undefined)return;
+		const next={...this.info};delete next.emblems;this.info=next;
+	}
 	isDesktop(path:string):boolean {return this.path===localLocation(path).path}
 	setIsThumbnail(value:boolean):void {this.isThumbnail=value}
 	getThumbState(size:ThumbnailSize):ThumbnailState {return this.thumbnailEntries.get(size)?.state??'unknown'}

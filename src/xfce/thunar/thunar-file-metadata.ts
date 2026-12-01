@@ -125,7 +125,8 @@ export class ThunarFileMetadata {
 		const mime=this.globs.find(g=>g.pattern.test(file.getBasename()))?.mime??'application/octet-stream';
 		file.setContentType(mime);return mime;
 	}
-	private description(mime:string):Promise<string> {
+	// g_content_type_get_description
+	description(mime:string):Promise<string> {
 		let result=this.descriptions.get(mime);
 		if(!result){
 			result=(async()=>{
