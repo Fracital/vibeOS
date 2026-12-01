@@ -3,15 +3,19 @@
 // (c) 2008 Jannis Pohlmann, Olivier Fourdan. GPL-2.0-or-later.
 // Behavior and Application Shortcuts. XKB layout UI is not yet wired:
 // browser host must provide real capabilities; no fabricated hardware effects.
-import { GtkBox, GtkButton, GtkCheckButton, GtkDialog, GtkEntry, GtkFrame, GtkGrid, GtkLabel, GtkListStore, GtkMessageDialog, GtkNotebook, GtkScale, GtkScrolledWindow, GtkTreeView, GtkTreeViewColumn, captureShortcut, type ViewContext, type ViewProgram } from '../../../vgtk';
+import { GtkBox, GtkButton, GtkCheckButton, GtkDialog, GtkEntry, GtkFrame, GtkGrid, GtkLabel, GtkListStore, GtkMessageDialog, GtkNotebook, GtkScale, GtkScrolledWindow, GtkTreeView, GtkTreeViewColumn, type ViewContext, type ViewProgram } from '../../../vgtk';
+import { acceleratorGetLabel } from '../../../vgtk/widgets/gtkAccelerator';
+import { XfceShortcutDialog } from '../../libxfce4ui/xfce-shortcut-dialog.view';
+import { xfceMessageDialogNew, runXfceMessageDialog } from '../../libxfce4ui/xfce-dialogs.view';
+import { GTK_RESPONSE_OK, type XfceMessageDialogSpec } from '../../libxfce4ui/xfce-dialogs';
+import { xfceShortcutConflictDialog, GTK_RESPONSE_ACCEPT } from '../../libxfce4ui/xfce-shortcuts';
 import type { GuestFileEntry } from '../../../vgtk/platform';
 import { bindings, type Binding } from './xfce-keyboard-settings';
 import { CommandDialog, type CommandResult } from './command-dialog';
 import type { Shortcut } from './xfce-shortcuts-provider';
 
-function shortcutLabel(shortcut:string):string{
-	return shortcut.replace(/<Primary>|<Control>|<Ctrl>/gi,'Ctrl+').replace(/<Shift>/gi,'Shift+').replace(/<Alt>/gi,'Alt+').replace(/<Super>/gi,'Super+').replace(/<Meta>/gi,'Meta+').replace(/<Hyper>/gi,'Hyper+');
-}
+// gtk_accelerator_get_label, as the shortcut column and the dialogs show it
+const shortcutLabel=acceleratorGetLabel;
 type CheckResult={request:number;valid:boolean;conflict?:{provider:string;command:string}};
 export function createKeyboardView(context:ViewContext):ViewProgram{
 	const dialog=new GtkDialog({title:'Keyboard',visible:true,decorated:false});
@@ -85,46 +89,51 @@ export function createKeyboardView(context:ViewContext):ViewProgram{
 		const child=new GtkMessageDialog({modal:true,text,'secondary-text':secondary,buttons,visible:true});let release=()=>{};
 		child.connect('response',(_,r)=>{release();done?.(r===-8);});release=mount(child);
 	}
-	let commandDialog:CommandDialog|undefined,releaseCapture:(()=>void)|undefined;
+	let commandDialog:CommandDialog|undefined,captureDialog:XfceShortcutDialog|undefined;
 	let nextRequest=0;
 	const pending=new Map<number,(r:CheckResult)=>void>();
 	function checkShortcut(shortcut:string):Promise<CheckResult>{
 		const request=++nextRequest;
 		return new Promise(resolve=>{pending.set(request,resolve);context.send('check-shortcut',{request,shortcut});});
 	}
-	function capture(action:CommandResult,old?:string,after?:()=>void){
-		if(!context.keyboardGrab){message('Keyboard shortcut capture is unavailable.','The desktop keyboard-grab service is not connected.','close');after?.();return;}
-		const child=new GtkDialog({title:'Shortcut',modal:true,visible:true,'keep-above':true});
-		const content=child.getContentArea();content.add(new GtkLabel({label:'Press the keys you want to use for the shortcut.',visible:true,wrap:true}));
-		content.add(new GtkLabel({label:action.command,visible:true,wrap:true}));const preview=new GtkLabel({label:'',visible:true});content.add(preview);
-		child.addButton('Cancel',-6);const release=mount(child);
-		let confirmed=false,closed=false;
-		function finish(){if(closed)return;closed=true;releaseCapture?.();releaseCapture=undefined;release();after?.();}
-		child.connect('response',finish);
+	// xfce_message_dialog run transient to the capture dialog; it destroys the
+	// dialog itself, so the mount is released on destroy
+	function runConflictDialog(spec:XfceMessageDialogSpec,parent:GtkDialog):Promise<number>{
+		const {dialog:child}=xfceMessageDialogNew(spec,{parent});
+		return runXfceMessageDialog(child,widget=>{const release=mount(widget);widget.connect('destroy',()=>release());});
+	}
+	// xfce-keyboard-settings.c xfce_keyboard_settings_add_button_clicked and
+	// _edit_shortcut: xfce_shortcut_dialog_new ("commands", command, command)
+	// with xfce_keyboard_settings_validate_shortcut on "validate-shortcut"
+	async function capture(action:CommandResult,old?:string,after?:()=>void){
+		let confirmed=false;
+		const shortcutDialog=new XfceShortcutDialog('commands',action.command,action.command,{
+			label:acceleratorGetLabel,
+			async validate(key){
+				confirmed=false;
+				const result=await checkShortcut(key);
+				if(!result.valid)return false;
+				if(!result.conflict)return true;
+				const response=await xfceShortcutConflictDialog(spec=>runConflictDialog(spec,shortcutDialog.dialog),
+					{owner:'commands',other:result.conflict.provider,shortcut:key,ownerAction:action.command,otherAction:result.conflict.command,ignoreSameProvider:false,label:acceleratorGetLabel});
+				confirmed=response===GTK_RESPONSE_ACCEPT;
+				return confirmed;
+			},
+		});
+		captureDialog=shortcutDialog;
 		try{
-			releaseCapture=captureShortcut(child,context.keyboardGrab,{
-				preview:key=>preview.setText(key?shortcutLabel(key):''),
-				async validate(key){
-					const result=await checkShortcut(key);
-					if(closed||!result.valid)return false;
-					confirmed=false;
-					if(!result.conflict)return true;
-					// The capture grab intercepts keystrokes, so the confirmation
-					// dialog must be resolved by pointer until the grab is released.
-					return new Promise(resolve=>message('The shortcut is already being used.',result.conflict!.command+' already uses '+shortcutLabel(key)+'. Use the new action instead?','yes-no',yes=>{confirmed=yes;resolve(yes);}));
-				},
-				accept(key){context.send('save-shortcut',{old,shortcut:key,...action,confirmed});finish();},
-				cancel:finish,
-				validationError:error=>message('Failed to validate shortcut',String(error),'close')
-			});
-		}catch(error){finish();message('Failed to grab keyboard',String(error),'close');}
+			const grab=context.keyboardGrab;
+			const response=await shortcutDialog.run(grab,widget=>mount(widget));
+			const shortcut=shortcutDialog.getShortcut();
+			if(response===GTK_RESPONSE_OK&&shortcut)context.send('save-shortcut',{old,shortcut,...action,confirmed});
+		}finally{captureDialog=undefined;after?.();}
 	}
 	function editOne(row?:Shortcut,both=true,initial='',after?:()=>void){
 		commandDialog?.dispose();
 		commandDialog=new CommandDialog(context,row?shortcutLabel(row.shortcut):undefined,row?.command??initial,row?.snotify??false,result=>{
 			commandDialog=undefined;
 			if(!result){after?.();return;}
-			if(both)capture(result,row?.shortcut,after);
+			if(both)void capture(result,row?.shortcut,after);
 			else if(row){context.send('edit-command',{shortcut:row.shortcut,...result});after?.();}
 		});
 	}
@@ -132,7 +141,7 @@ export function createKeyboardView(context:ViewContext):ViewProgram{
 	edit.connect('clicked',()=>{const queue=selected();const next=()=>{const row=queue.shift();if(row)editOne(row,true,'',next);};next();});
 	remove.connect('clicked',()=>context.send('delete-shortcuts',selected().map(r=>r.shortcut)));
 	reset.connect('clicked',()=>message('Reset all shortcuts to their default values?','This will remove all custom application shortcuts.','yes-no',yes=>{if(yes)context.send('reset-shortcuts',true);}));
-	tree.connect('row-activated',(_,path,column)=>{const iter=model.getIter(path);const row=iter&&rows.find(r=>r.shortcut===model.get(iter,1));if(!row)return;if(column===shortcutColumn)capture(row,row.shortcut);else editOne(row,false);});
+	tree.connect('row-activated',(_,path,column)=>{const iter=model.getIter(path);const row=iter&&rows.find(r=>r.shortcut===model.get(iter,1));if(!row)return;if(column===shortcutColumn)void capture(row,row.shortcut);else editOne(row,false);});
 	context.root.append(dialog.element);dialog.show();context.send('ready');
 	return {
 		receive({type,payload}){
@@ -143,6 +152,6 @@ export function createKeyboardView(context:ViewContext):ViewProgram{
 			else if(type==='show-shortcuts'){notebook.setCurrentPage(1);const {command}=payload as {command?:string};if(command!==undefined)editOne(undefined,true,command);}
 			else if(type==='error')message('Keyboard',String(payload),'close');
 		},
-		dispose(){releaseCapture?.();for(const [request,resolve] of pending)resolve({request,valid:false});pending.clear();commandDialog?.dispose();for(const release of [...children.values()])release();dialog.destroy();model.dispose();}
+		dispose(){captureDialog?.dialog.response(-6);for(const [request,resolve] of pending)resolve({request,valid:false});pending.clear();commandDialog?.dispose();for(const release of [...children.values()])release();dialog.destroy();model.dispose();}
 	};
 }
