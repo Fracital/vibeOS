@@ -404,7 +404,7 @@ Checks: tests/certified.test.mjs (every certified applet has a main and
 corpus cases; under the worktree kernel and native-current's programs,
 cat, busybox cat, /bin/busybox /bin/cat, -cat and a child of sh -c run as
 js, sh itself and busybox expr ':' run as wasm). tests/browser-diff.mjs
-runs 54 busybox commands on the production page as served and with
+runs 64 busybox commands on the production page as served and with
 native-busybox=0 and compares code, signal, stdout and stderr.
 
 Not equivalent yet (left on busybox.wasm): sh and hush (stage 1a and 1b:

@@ -100,6 +100,9 @@ const cases = [
 	['mv', T + '/c/f', T + '/c/g'], ['ln', '-s', 'g', T + '/c/h'], ['ls', '-l', T + '/c'], ['chmod', '600', T + '/c/g'], ['stat', '-c', '%a', T + '/c/g'],
 	['rm', '-rf', T + '/c'], ['rmdir', T + '/d/e'], ['rm', '-r', T], ['ls', T],
 	['sh', '-c', 'busybox seq 1 40 | busybox sort -n -r | busybox head -3 | busybox tr 0-9 a-j | busybox xargs busybox echo'],
+	['grep', '-n', 'root', '/etc/passwd'], ['grep', '-c', '-E', '^[a-z]+:', '/etc/passwd'], ['egrep', '-o', '[0-9]+', '/etc/passwd'],
+	['fgrep', '-v', 'x', '/etc/hostname'], ['sed', '-n', 's/:.*//p', '/etc/passwd'], ['sed', '-E', 's/([a-z]+):x:([0-9]+).*/\\2 \\1/', '/etc/passwd'],
+	['expr', 'root:x:0', ':', '\\([a-z]*\\)'], ['expr', 'length', 'abcdef'], ['find', '/etc', '-maxdepth', '1', '-name', 'p*'], ['vi', '--help'],
 	['nosuchapplet'], ['cat', '/nonexistent'], ['sleep', 'x'], ['cp'], ['--list'],
 ];
 
