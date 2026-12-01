@@ -21,6 +21,22 @@ const pixopsModule = /\/src\/vgtk\/theme\/(?:pixbufPaint|pixops)\.ts$/;
 // literal pool like the pixbuf modules.
 const textModule = /\/src\/vgtk\/theme\/(?:(?:pango|harfbuzz|freetype|fontconfig|fribidi|cairo)\/[^/]+|textRasterizer|textRasterizerTs|cairoRasterizerTs|fontDescription|textBackend)\.ts$/;
 
+// Per-port chunk boundary. src/vgtk/platform/registry.ts loads these with
+// import.meta.glob('../../xfce/**/port.ts'), so each is a dynamic entry point.
+// Without an explicit group they fall into the catch-all desktop group below,
+// which brings every port's dependency chain (fastfetch logo data alone is
+// 574 KB of source; thunar's Unicode tables are 107 KB) into the main module
+// the page loads at boot. A port's own tree matches its directory under
+// src/xfce/, which keeps shared helpers (src/vgtk/*, src/userland/*) in the
+// desktop chunk where every port reaches them.
+// screenshooter is kept in the desktop chunk: its port statically imports
+// several src/dom/ modules (clipboardPage, clipboardStore, wmHost,
+// xfwmBehavior, screenshotSnapshot) that rolldown leaves in the main chunk
+// instead of duplicating, which makes the port chunk import back into main
+// and breaks the acyclic chunk-graph invariant that tooling/immutable-assets
+// dependencyOrder relies on for stable final-byte hashes.
+const portModule = /\/src\/xfce\/(?!screenshooter\/|fastfetch\/(?:tests|tools)\/|.+\/tests\/|.+\/tools\/)[^/]+\//;
+
 // only the two self-contained pixbuf modules may take the literal-pool path.
 // the final protected asset still gets its content hash in protect-build.
 const pixopsChunk = {
@@ -154,7 +170,16 @@ export default defineConfig({
 								groups: [
 									{name: 'vgtk-pixops', test: pixopsModule, priority: 1},
 									{name: 'vgtk-text', test: textModule, priority: 1},
-									{name: 'desktop', test: id => !pixopsModule.test(id) && !textModule.test(id)},
+									// one per-port chunk, matched by its src/xfce/<port>/ directory
+									{
+										name: id => {
+											const m = /\/src\/xfce\/([^/]+)\//.exec(id);
+											return m ? `xfce-${m[1]}` : 'xfce';
+										},
+										test: portModule,
+										priority: 1,
+									},
+									{name: 'desktop', test: id => !pixopsModule.test(id) && !textModule.test(id) && !portModule.test(id)},
 								],
 							},
 							chunkFileNames: chunk => chunk.name === 'vgtk-pixops' || chunk.name === 'vgtk-text' ? `_astro/${chunk.name}.js` : '_astro/[name].[hash].js',
