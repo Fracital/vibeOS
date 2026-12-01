@@ -39,3 +39,20 @@ test('reposition places an open menu again against its anchor; a closed menu is 
 	pointerMenu.popdown();
 	cleanup();
 });
+
+test('Home and End select the first and last selectable item (move-scroll START and END)',()=>{
+	const menu=new GtkMenu();
+	const items=['one','two','three'].map(label=>new GtkMenuItem({visible:true,label}));
+	for(const item of items)menu.append(item);
+	menu.popupAtWidget(anchorButton(10,10),'south-west','north-west');
+	const key=k=>menu.element.dispatchEvent(new KeyboardEvent('keydown',{key:k,bubbles:true}));
+	const selected=()=>items.findIndex(item=>item.element.hasAttribute('data-vgtk-menu-selected'));
+	key('End');
+	assert.equal(selected(),2);
+	key('Home');
+	assert.equal(selected(),0);
+	key('ArrowDown');
+	assert.equal(selected(),1,'ArrowDown after Home is the second item');
+	menu.popdown();
+	cleanup();
+});

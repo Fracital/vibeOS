@@ -116,6 +116,14 @@ export class GtkMenu extends GtkContainer {
 		const items = this.items();
 		const index = this.selected?items.indexOf(this.selected):-1;
 		if (event.key === 'Escape' || event.key === 'ArrowLeft' && this.owner) { this.popdown(); event.preventDefault(); event.stopPropagation(); }
+		// gtkmenu.c binds Home and End (and their keypad keys) to move-scroll
+		// GTK_SCROLL_START and GTK_SCROLL_END: gtk_menu_real_move_scroll
+		// selects the first or last selectable item
+		else if ((event.key === 'Home' || event.key === 'End') && !event.ctrlKey && !event.altKey && !event.metaKey) {
+			const target = event.key === 'Home' ? items[0] : items[items.length - 1];
+			if (target) this.selectItem(target);
+			event.preventDefault(); event.stopPropagation();
+		}
 		else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
 			const next = index < 0 ? (event.key==='ArrowDown'?0:items.length-1) : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
 			if(items[next])this.selectItem(items[next]); event.preventDefault(); event.stopPropagation();
