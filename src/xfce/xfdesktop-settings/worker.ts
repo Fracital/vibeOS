@@ -276,6 +276,7 @@ export class XfdesktopSettingsWorker {
 		this.background = new BackgroundSettings(this.bindings, services, {pid: this.proc.pid, title: 'Desktop'}, snapshot => this.send('background', snapshot), error => this.internal_error(error),
 			(primary, secondary) => void this.xfceDialogs.runPort({parent: true, title: null, icon: 'dialog-error', primary, secondary,
 				buttons: [{stock_id: 'window-close-symbolic', label: 'Close', response: GTK_RESPONSE_CLOSE}]}));
+		if (this.proc.debug) this.background.xf_debug = (line, func, message) => this.proc.stdout(xf_debug_text('../src/xfdesktop-37729c47/settings/xfdesktop-background-settings.c', line, func, message));
 		await this.background.xfdesktop_background_settings_init();
 		await xfdesktop_menu_settings_init(this.bindings);
 		await xfdesktop_icon_settings_init(this.bindings, this.iconTimer, error => this.internal_error(error));

@@ -11,6 +11,7 @@ import type { MonitorInfo } from '../../vgtk/display';
 import type { SettingsBindings } from './bindings';
 
 export const DEFAULT_BACKDROP = '/usr/share/backgrounds/xfce/xfce-verticals.png';
+
 export const SINGLE_WORKSPACE_MODE = '/backdrop/single-workspace-mode';
 export const SINGLE_WORKSPACE_NUMBER = '/backdrop/single-workspace-number';
 export enum ImageStyle { None, Centered, Tiled, Stretched, Scaled, Zoomed, SpanningScreens }
@@ -21,6 +22,9 @@ export interface BackgroundTarget {
 	monitor: number;
 	workspace: number;
 	monitor_name: string | null;
+	// XF_DEBUG in xfdesktop-background-settings.c, set when -e/--enable-debug
+	// called xfdesktop_debug_set (TRUE); line numbers are the wasm build's
+	xf_debug?: (line: number, func: string, message: string) => void;
 }
 export interface XfdesktopBackgroundSettings extends BackgroundTarget {
 	settings: SettingsBindings;
@@ -102,13 +106,17 @@ export function xfdesktop_settings_update_iconview_frame_name(
 
 export function xfdesktop_settings_generate_per_workspace_binding_string(background_settings: BackgroundTarget, property: string): string {
 	const {screen, monitor, workspace, monitor_name} = background_settings;
-	const buf = '/backdrop/screen' + screen + '/monitor' + (monitor_name ?? monitor) + '/workspace' + workspace + '/' + property;
+	const raw = '/backdrop/screen' + screen + '/monitor' + (monitor_name ?? monitor) + '/workspace' + workspace + '/' + property;
 	// xfdesktop_remove_whitspaces removes spaces and tabs, not all Unicode whitespace.
-	return monitor_name === null ? buf : buf.replace(/[ \t]/g, '');
+	const buf = monitor_name === null ? raw : raw.replace(/[ \t]/g, '');
+	background_settings.xf_debug?.(822, 'xfdesktop_settings_generate_per_workspace_binding_string', 'name ' + buf);
+	return buf;
 }
 
 export function xfdesktop_settings_generate_old_binding_string(background_settings: BackgroundTarget, property: string): string {
-	return '/backdrop/screen' + background_settings.screen + '/monitor' + background_settings.monitor + '/' + property;
+	const buf = '/backdrop/screen' + background_settings.screen + '/monitor' + background_settings.monitor + '/' + property;
+	background_settings.xf_debug?.(836, 'xfdesktop_settings_generate_old_binding_string', 'name ' + buf);
+	return buf;
 }
 
 export async function xfdesktop_settings_get_backdrop_image(background_settings: BackgroundTarget, channel: XfconfChannel): Promise<string> {
@@ -132,7 +140,10 @@ export async function cb_image_selection_changed(background_settings: XfdesktopB
 	const target: BackgroundTarget = {...background_settings};
 	const current_filename = await xfdesktop_settings_get_backdrop_image(target, settings.channel);
 	if (current_filename !== filename) {
+		if (target.monitor_name === null) target.xf_debug?.(900, 'cb_image_selection_changed', 'got ' + filename + ', applying to screen ' + target.screen + ' monitor ' + target.monitor + ' workspace ' + target.workspace);
+		else target.xf_debug?.(903, 'cb_image_selection_changed', 'got ' + filename + ', applying to screen ' + target.screen + ' monitor ' + target.monitor_name + ' workspace ' + target.workspace);
 		const buf = xfdesktop_settings_generate_per_workspace_binding_string(target, 'last-image');
+		target.xf_debug?.(910, 'cb_image_selection_changed', 'Saving to ' + buf + '/' + filename);
 		await settings.channel.setProperty(buf, filename, 's');
 	}
 }
@@ -325,6 +336,7 @@ function formatSize(size: number): string {
 }
 const collator = new Intl.Collator(undefined,{numeric:true,sensitivity:'variant'});
 export class BackgroundSettings implements XfdesktopBackgroundSettings {
+	xf_debug?:(line:number,func:string,message:string)=>void;
 	screen=0;
 	monitor=0;
 	workspace=-1;
@@ -337,6 +349,8 @@ export class BackgroundSettings implements XfdesktopBackgroundSettings {
 	private preview_model: WallpaperRow[]=[];
 	private preview_queue: WallpaperRow[]=[];
 	private leases: {release:()=>void}[]=[];
+	// color1_btn_id || color2_btn_id in cb_update_background_tab
+	private workspace_bound=false;
 	private generation=0;
 	private stopped=false;
 	private subscriptions: Unsubscribe[]=[];
@@ -438,6 +452,7 @@ export class BackgroundSettings implements XfdesktopBackgroundSettings {
 		await this.cb_enumerator_file_ready(entries,folder,last_image,generation);
 	}
 	stop_image_loading():void{
+		this.xf_debug?.(987,'stop_image_loading','xfdesktop_settings_stop_image_loading');
 		this.generation++;this.preview_queue=[];
 		for(const lease of this.leases)this.xfdesktop_settings_free_pdata(lease.release);
 		this.leases=[];
@@ -445,7 +460,7 @@ export class BackgroundSettings implements XfdesktopBackgroundSettings {
 	async update_icon_view_model(folder:string):Promise<void>{
 		if(folder===this.selected_folder){
 			const current=dirname(await xfdesktop_settings_get_backdrop_image(this,this.settings.channel));
-			if(current===folder)return;
+			if(current===folder){this.xf_debug?.(1037,'update_icon_view_model',"folder didn't change");return;}
 			folder=current;
 		}
 		this.stop_image_loading();
@@ -460,7 +475,9 @@ export class BackgroundSettings implements XfdesktopBackgroundSettings {
 		this.selected_items=[filename];await cb_image_selection_changed(this);this.send();
 	}
 	async xfdesktop_settings_update_iconview_folder():Promise<void>{
-		await this.update_icon_view_model(dirname(await xfdesktop_settings_get_backdrop_image(this,this.settings.channel)));
+		const current_folder=await xfdesktop_settings_get_backdrop_image(this,this.settings.channel);
+		this.xf_debug?.(1161,'xfdesktop_settings_update_iconview_folder','current_folder '+current_folder+', dirname '+dirname(current_folder));
+		await this.update_icon_view_model(dirname(current_folder));
 	}
 	async last_image_changed():Promise<void>{
 		const filename=await xfdesktop_settings_get_backdrop_image(this,this.settings.channel);
@@ -481,6 +498,7 @@ export class BackgroundSettings implements XfdesktopBackgroundSettings {
 		if(this.xfw_window!==undefined)return;
 		const window=this.services.windows.list().find(w=>this.is_our_window(w));
 		if(!window)return;
+		this.xf_debug?.(1751,'cb_window_opened','Found our window');
 		this.xfw_window=window.id;
 		await this.cb_update_background_tab();
 	}
@@ -497,6 +515,9 @@ export class BackgroundSettings implements XfdesktopBackgroundSettings {
 		});
 		const changed=this.workspace!==workspace||this.monitor_name!==name||this.monitor!==nextMonitor;
 		if(changed){
+			// the bindings exist once a previous tab update made them
+			if(this.workspace_bound)this.xf_debug?.(1592,'cb_update_background_tab','removing old bindings');
+			this.workspace_bound=true;
 			await xfdesktop_settings_background_tab_change_bindings(this,true);
 			this.workspace=workspace;this.monitor=nextMonitor;this.monitor_name=name;
 			this.styles=show_only_supported_settings(this,monitors.length);
@@ -507,8 +528,11 @@ export class BackgroundSettings implements XfdesktopBackgroundSettings {
 		if(current){const frame=xfdesktop_settings_update_iconview_frame_name(this,current,monitors.length,workspaces.length,this.settings.get('chk_apply_to_all')===true);this.label=frame.label;this.infobar=frame.infobar;}
 		this.send();
 	}
-	cb_workspace_changed():Promise<void>{return this.schedule(()=>this.xfw_window===undefined?this.cb_window_opened():this.cb_update_background_tab());}
-	cb_monitor_changed():Promise<void>{return this.cb_workspace_changed();}
+	cb_workspace_changed():Promise<void>{
+		this.xf_debug?.(1634,'cb_workspace_changed','active_workspace now '+this.services.windows.getWorkspace());
+		return this.schedule(()=>this.xfw_window===undefined?this.cb_window_opened():this.cb_update_background_tab());
+	}
+	cb_monitor_changed():Promise<void>{return this.schedule(()=>this.xfw_window===undefined?this.cb_window_opened():this.cb_update_background_tab());}
 	async apply_to_all(active:boolean):Promise<void>{
 		this.settings.setView('chk_apply_to_all','active',active);
 		await cb_xfdesktop_chk_apply_to_all(this,active,async()=>this.services.windows.getWorkspace(),()=>this.cb_update_background_tab(),()=>{});
