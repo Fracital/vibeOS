@@ -183,3 +183,27 @@ pages, while passive scroll uses exhausted and duplicate model requests are
 collapsed. Relative timestamp difference follows upstream gint narrowing.
 Config browser fixture 46/46 each C1/C2/F1/F2. Evidence
 .parity/notifyd-2026-11-30-evening-config.log. No shared vGTK edits or release.
+
+## 2026-12-01 default-on flip (Claude notifyd stream)
+
+Rebased on master 20306465. notifyd and notifyd-config join
+defaultNativePorts in src/vgtk/platform/nativeDefaults.ts (24f60546);
+native-notifyd=0, native-notifyd-config=0 and native-all=0 keep the wasm
+programs. The port needs no kernel feature of its own.
+
+Behavior differential (tests/differential.mjs) now also covers notify-send
+(plain, -p, -r, -e, -t, -h int and string hints, bad hint, bad urgency, no
+summary, bad option, -w, -A), expiry with and without
+/expire-timeout-allow-override, /notify-location placement (screen region),
+/notification-display-fields, typed /min-width, denied critical in DnD,
+excluded-from-log, /log-level and /log-level-apps, and the settings dialog
+driven by the same clicks in both arms, gated on the xfce4-notifyd channel
+as xfconfd holds it (D-Bus type and value).
+
+Port bug found by it and fixed: the daemon took a setting of any xfconf
+type (an int /min-width 420 widened popups; upstream uses only a uint and
+otherwise the default 150). Settings and the setting migrations now compare
+the variant's D-Bus signature (d1b2a728, a918977e). Chromium DPR1 run on
+candidate 5e93410b: 122/125, the three remaining rows harness races fixed
+in be43190d (Quit reply racing the wasm process exit, info bar reflow
+under the dialog clicks, 1 s popup expiry against DnD close).
