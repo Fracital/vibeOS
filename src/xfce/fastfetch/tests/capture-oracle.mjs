@@ -12,6 +12,10 @@ const www = join(privateDir, 'www');
 const fixture = new URL('./oracle-page.mjs', import.meta.url);
 const browser = process.env.FASTFETCH_BROWSER ?? 'Chromium';
 const batch = process.env.FASTFETCH_BATCH ?? 'positive';
+// FASTFETCH_CASES: a JSON file {batches:{name:[case...]},files:{path:text}}
+// whose batches the page runs like its own (each case: id, args, tty, env).
+const casesFile = process.env.FASTFETCH_CASES;
+const timeoutMs = Number(process.env.FASTFETCH_TIMEOUT_MS ?? 180000);
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.wasm': 'application/wasm' };
 let complete;
 const result = new Promise(resolve => { complete = resolve; });
@@ -30,7 +34,13 @@ const server = createServer(async (req, res) => {
 		res.setHeader('Cache-Control', 'no-store');
 		if (path === '/') {
 			res.setHeader('Content-Type', 'text/html');
-			res.end((await readFile(join(www, 'index.html'), 'utf8')).replace('</body>', '<script type="module" src="/oracle-page.mjs"></script></body>'));
+			res.end((await readFile(join(www, 'index.html'), 'utf8')).replace('</body>', '<script src="/oracle-cases.js"></script><script type="module" src="/oracle-page.mjs"></script></body>'));
+			return;
+		}
+		if (path === '/oracle-cases.js') {
+			const spec = casesFile ? JSON.parse(await readFile(casesFile, 'utf8')) : {};
+			res.setHeader('Content-Type', 'text/javascript');
+			res.end('globalThis.ffOracleBatches=' + JSON.stringify(spec.batches ?? {}) + ';globalThis.ffOracleFiles=' + JSON.stringify(spec.files ?? {}) + ';');
 			return;
 		}
 		if (path === '/oracle-page.mjs') {
@@ -69,7 +79,7 @@ try {
 	const failure = new Promise((_, reject) => {
 		child.once('error', reject);
 		child.once('exit', code => reject(Error('browser exited: ' + code)));
-		timer = setTimeout(() => reject(Error('oracle timed out')), 180000);
+		timer = setTimeout(() => reject(Error('oracle timed out')), timeoutMs);
 	});
 	const data = await Promise.race([result, failure]);
 	await writeFile(join(privateDir, browser + '-'+batch+'.json'), JSON.stringify(data, null, 2));

@@ -1,34 +1,77 @@
-// fastfetch 2.71.0 src/detection/users/users_linux.c.
-// Patched detectByUtmp is a no-op. Systemd fallback reads guest files.
-import { property, type Guest } from '../../guest';
-export interface User {name:string;hostName:string;sessionName:string;clientIp:string;loginTime:number}
-async function detectUserBySystemd(guest: Guest,path:string,users:User[]){
-	const data=await guest.readText(path);
-	if(!data||property(data,'STATE','=')!=='active')return false;
-	const user={name:property(data,'NAME','='),hostName:'',sessionName:'',clientIp:'',loginTime:Math.floor(Number(property(data,'REALTIME','='))/1000)};
+// fastfetch 2.71.0 src/detection/users/users.h and users_linux.c with the
+// vibeOS patch: Emscripten's libc has no utmp database, so detectByUtmp
+// returns nullptr with no users and the systemd state files are read.
+import type { FF } from '../../common/ff';
+import { FFstrbuf, ffStrbufAppendS, ffStrbufAppendUInt, ffStrbufClear, ffStrbufEqualS, ffStrbufInitMove, ffStrbufLines, ffStrbufSetStatic, ffStrbufSubstrBefore, ffStrbufToUInt, ffStrbufTrimLeft, ffStrbufTrimRight } from '../../common/FFstrbuf';
+import { ffParsePropFileValues } from '../../common/impl/properties';
+import { DT_REG } from '../../common/impl/io_unix';
+import type { FFUsersOptions } from '../../modules/users/users';
+
+export interface FFUserResult { name: FFstrbuf; hostName: FFstrbuf; clientIp: FFstrbuf; sessionName: FFstrbuf; loginTime: number }
+
+// ffStrbufSubstrBefore (&loginTime, loginTime.length - 3): the uint32_t index wraps below 3
+const dropMicros = (sb: FFstrbuf): void => { ffStrbufSubstrBefore(sb, (sb.length - 3) >>> 0); };
+
+async function detectUserBySystemd(ff: FF, pathUsers: FFstrbuf, users: FFUserResult[]): Promise<boolean> {
+	const state = new FFstrbuf(), userName = new FFstrbuf(), loginTime = new FFstrbuf(), sessions = new FFstrbuf();
+	if (!(await ffParsePropFileValues(ff, pathUsers.chars, [
+		{ start: 'NAME=', buffer: userName }, { start: 'STATE=', buffer: state }, { start: 'REALTIME=', buffer: loginTime }, { start: 'ONLINE_SESSIONS=', buffer: sessions },
+	])) || !ffStrbufEqualS(state, 'active')) return false;
+	const user: FFUserResult = { name: new FFstrbuf(), hostName: new FFstrbuf(), sessionName: new FFstrbuf(), clientIp: new FFstrbuf(), loginTime: 0 };
 	users.push(user);
-	for(const token of property(data,'ONLINE_SESSIONS','=').split(' ').filter(Boolean)){
-		const data=await guest.readText('/run/systemd/sessions/'+token);
-		if(!data)continue;
-		const service=property(data,'SERVICE','=');
-		if(service==='systemd-user')continue;
-		user.hostName=property(data,'REMOTE_HOST','=').replace(/^\[|\]$/g,'')||'localhost';
-		user.sessionName=property(data,'TTY','=')||service;
-		const loginTime=property(data,'REALTIME','=');
-		if(loginTime)user.loginTime=Math.floor(Number(loginTime)/1000);
-		break;
+	ffStrbufInitMove(user.name, userName);
+	dropMicros(loginTime);
+	user.loginTime = Number(ffStrbufToUInt(loginTime, 0));
+	const pathSessions = new FFstrbuf('/run/systemd/sessions/');
+	const pathSessionsBaseLen = pathSessions.length;
+	const tty = new FFstrbuf(), remoteHost = new FFstrbuf(), service = new FFstrbuf();
+	for (const token of ffStrbufLines(sessions, ' ')) {
+		ffStrbufSubstrBefore(pathSessions, pathSessionsBaseLen);
+		ffStrbufAppendS(pathSessions, token);
+		ffStrbufClear(remoteHost);
+		ffStrbufClear(service);
+		ffStrbufClear(tty);
+		ffStrbufClear(loginTime);
+		if (await ffParsePropFileValues(ff, pathSessions.chars, [
+			{ start: 'REMOTE_HOST=', buffer: remoteHost }, { start: 'TTY=', buffer: tty }, { start: 'SERVICE=', buffer: service }, { start: 'REALTIME=', buffer: loginTime },
+		]) && !ffStrbufEqualS(service, 'systemd-user')) {
+			if (remoteHost.length) {
+				ffStrbufTrimRight(remoteHost, ']');
+				ffStrbufTrimLeft(remoteHost, '[');
+				ffStrbufInitMove(user.hostName, remoteHost);
+			} else ffStrbufSetStatic(user.hostName, 'localhost');
+			ffStrbufInitMove(user.sessionName, tty.length ? tty : service);
+			if (loginTime.length) {
+				dropMicros(loginTime);
+				user.loginTime = Number(ffStrbufToUInt(loginTime, 0));
+			}
+			break;
+		}
 	}
 	return true;
 }
-async function detectBySystemd(guest: Guest,myselfOnly:boolean,users:User[]){
-	const path='/run/systemd/users/';
-	if(myselfOnly)await detectUserBySystemd(guest,path+guest.identity.uid,users);
-	else for(const entry of await guest.readDir(path)??[])await detectUserBySystemd(guest,path+entry,users);
+
+async function detectBySystemd(ff: FF, options: FFUsersOptions, users: FFUserResult[]): Promise<string | null> {
+	const pathUsers = new FFstrbuf('/run/systemd/users/');
+	if (options.myselfOnly) {
+		ffStrbufAppendUInt(pathUsers, ff.instance.state.platform.uid);
+		await detectUserBySystemd(ff, pathUsers, users);
+	} else {
+		const pathUsersBaseLen = pathUsers.length;
+		const entries = await ff.guest.readDir(pathUsers.chars);
+		if (!entries) return 'opendir("/run/systemd/users/") failed';
+		for (const entry of entries) {
+			if (entry.type !== DT_REG) continue;
+			ffStrbufAppendS(pathUsers, entry.name);
+			await detectUserBySystemd(ff, pathUsers, users);
+			ffStrbufSubstrBefore(pathUsers, pathUsersBaseLen);
+		}
+	}
+	return null;
 }
-function detectByUtmp(){/* Emscripten libc has no utmp database. */}
-export async function ffDetectUsers(guest: Guest,myselfOnly=false){
-	const users:User[]=[];
-	detectByUtmp();
-	if(!users.length)await detectBySystemd(guest,myselfOnly,users);
-	return users;
+
+export async function ffDetectUsers(ff: FF, options: FFUsersOptions, users: FFUserResult[]): Promise<string | null> {
+	// detectByUtmp: the patch returns nullptr before setutxent ()
+	if (users.length === 0) await detectBySystemd(ff, options, users);
+	return null;
 }

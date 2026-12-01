@@ -1,99 +1,178 @@
-// vibeOS native CLI adapter. The fastfetch 2.71.0 implementation is in
-// fastfetch.ts and the upstream-shaped modules beneath it. Kernel owns
-// PID, parent, descriptors, process lifetime and child execution.
+// vibeOS native CLI descriptor for the fastfetch 2.71.0 port (fastfetch.ts and
+// the upstream-shaped files beneath it). The session kernel owns the process:
+// its PID, parent, descriptors and wait status (NativeCliInvocation, wire v1).
+// This file answers the libc calls of a fastfetch.wasm process of the session
+// (Guest) from that process's scope: the session file view of its PID,
+// PlatformServices.system for uname () and statvfs (), the launcher's
+// capture for posix_spawnp, the session's xfconfd for libxfconf.
 import type { NativePortDescriptor, PlatformServices, NativeCliInvocation, NativeCliResult } from '../../vgtk/platform';
-import type { Guest, GuestStatvfs } from './guest';
+import type { Guest, GuestStat, GuestStatvfs } from './guest';
 import { ffRun } from './fastfetch';
+import { binaryToBytes, bytesToBinary } from './common/libc';
 
-// FS.statfsNode's placeholders (Emscripten src/lib/libfs.js) for a node the
-// session kernel has no figure for: fastfetch.wasm prints these. files and
-// ffree are FS.nextInode of that wasm process, which no other process can
-// know, so they stay 0 here.
-const EMSCRIPTEN_STATFS:GuestStatvfs={bsize:4096,frsize:4096,blocks:1000000,bfree:500000,bavail:500000,files:0,ffree:0,flags:2};
-const decoder=new TextDecoder();
-const encoder=new TextEncoder();
-// A missing file is an open () that fails, not a failed process. The home
-// and /tmp of the vibeOS kernel (Dusk) throw a plain Error whose message
-// starts with the errno name and carries no code.
-function unavailable(error:unknown):boolean {
-	if(typeof error!=='object'||error===null)return false;
-	const e=error as {code?:string;errno?:number;message?:unknown};
-	return e.code==='ENOENT'||e.code==='ENOTDIR'||e.errno===44||e.errno===54||(typeof e.message==='string'&&/^(ENOENT|ENOTDIR)\b/.test(e.message));
+const SIGINT = 2, SIGQUIT = 3, SIGPIPE = 13, SIGTERM = 15;
+// file names reach the services as UTF-8 text; the port holds them as bytes
+const nameOut = (s: string): string => new TextDecoder().decode(binaryToBytes(s));
+const nameIn = (s: string): string => bytesToBinary(new TextEncoder().encode(s));
+
+function errnoOf(error: unknown): string {
+	const e = error as { code?: string; errno?: number } | null;
+	if (e && typeof e.code === 'string' && /^E[A-Z]+$/.test(e.code)) return e.code;
+	// the vibeOS kernel's home and /tmp (Dusk) throw a plain Error whose
+	// message starts with the errno name
+	const named = /^(E[A-Z]+)\b/.exec(String((error as { message?: unknown } | null)?.message ?? ''));
+	if (named) return named[1];
+	const byNumber: Record<number, string> = { 44: 'ENOENT', 54: 'ENOTDIR', 2: 'EACCES', 63: 'EPERM', 31: 'EISDIR', 20: 'EEXIST' };
+	return (e && typeof e.errno === 'number' && byNumber[e.errno]) || 'EIO';
 }
-async function optional<T>(work:()=>Promise<T>):Promise<T|undefined> {
-	try{return await work();}catch(error){if(unavailable(error))return undefined;throw error;}
+function absolute(cwd: string, path: string): string {
+	const parts = (path.startsWith('/') ? path : cwd + '/' + path).split('/');
+	const out: string[] = [];
+	for (const p of parts) { if (p === '..') out.pop(); else if (p && p !== '.') out.push(p); }
+	return '/' + out.join('/');
 }
-const trailingSlash=(path:string)=>path.endsWith('/')?path:path+'/';
-function absolutePath(cwd:string,path:string):string {
-	const parts=(path.startsWith('/')?path:cwd+'/'+path).split('/');
-	const normalized:string[]=[];
-	for(const part of parts){if(part==='..')normalized.pop();else if(part&&part!=='.')normalized.push(part);}
-	return '/'+normalized.join('/');
-}
-export async function guestForInvocation(io:NativeCliInvocation,services:PlatformServices):Promise<Guest> {
-	// PlatformServices.system exists only in the scope of a kernel process
-	const system=services.system;
-	if(!system)throw Error('fastfetch: the session kernel system service is not installed for this process');
-	if(!services.fs.readlink)throw Error('fastfetch: PID-bound guest readlink service is not installed');
-	const fs=services.fs;
-	const path=(value:string)=>absolutePath(io.cwd,value);
-	const readText=(value:string)=>optional(async()=>decoder.decode(await fs.readFile(path(value))));
-	const readLink=(value:string)=>optional(()=>fs.readlink!(path(value)));
-	const [status,passwd,stat,exePath]=await Promise.all([
-		readText('/proc/'+io.pid+'/status'),readText('/etc/passwd'),
-		readText('/proc/'+io.pid+'/stat'),readLink('/proc/'+io.pid+'/exe'),
-	]);
-	const match=/^\d+ \(([\s\S]*)\) \S+ (\d+) /.exec(stat??'');
-	if(!match)throw Error('fastfetch: actual invocation is absent from procfs');
-	if(!exePath)throw Error('fastfetch: actual invocation exe is absent from procfs');
-	// getuid () of a session program (vibeos-user.c); the kernel states it
-	// in /proc/PID/status
-	const uid=/^Uid:\s+(\d+)/m.exec(status??'');
-	if(!uid)throw Error('fastfetch: actual invocation has no Uid in procfs');
-	const pw=passwd?.split('\n').map(line=>line.split(':')).find(line=>line.length>=7&&Number(line[2])===Number(uid[1]));
-	if(!pw)throw Error('fastfetch: actual guest UID has no passwd entry');
-	const pageSize=system.pageSize;
-	if(!Number.isSafeInteger(pageSize)||pageSize<=0)throw Error('fastfetch: invalid guest page size');
-	const size=io.terminalSize(1);
+// FS.statfsNode's placeholders for a node on no kernel mount (Emscripten
+// src/lib/libfs.js); files and ffree are FS.nextInode of the wasm process,
+// which no other process can know: the port reports 0 there.
+const EMSCRIPTEN_STATFS: GuestStatvfs = { bsize: 4096, frsize: 4096, blocks: 1000000, bfree: 500000, bavail: 500000, files: 0, ffree: 0, fsid: 42, flags: 2, namelen: 255 };
+
+export async function guestForInvocation(io: NativeCliInvocation, services: PlatformServices): Promise<Guest> {
+	const system = services.system;
+	if (!system) throw Error('fastfetch: the session kernel system service is not installed for this process');
+	const fs = services.fs;
+	const cwd = io.cwd;
+	let lastErrno = 'EIO';
+	const path = (p: string) => absolute(cwd, nameOut(p));
+	const toStat = (info: Awaited<ReturnType<typeof fs.stat>>): GuestStat => ({
+		mode: info.mode ?? (info.directory ? 0o040755 : 0o100644), size: info.size, ino: info.inode ?? 0, dev: 0, nlink: info.nlink ?? 1,
+		uid: info.uid ?? 0, gid: info.gid ?? 0, mtimeMs: info.mtime ?? 0, ctimeMs: info.ctime ?? 0, atimeMs: info.atime ?? 0, blocks: Math.ceil(info.size / 512), rdev: 0,
+	});
+	const attempt = async <T>(work: () => Promise<T>): Promise<T | null> => {
+		try { return await work(); } catch (error) { lastErrno = errnoOf(error); return null; }
+	};
+	// getuid (): vibeos-user.c answers 1000; the kernel states it in /proc/PID/status
+	const status = await attempt(async () => new TextDecoder().decode(await fs.readFile('/proc/' + io.pid + '/status')));
+	const uidMatch = /^Uid:\s+(\d+)/m.exec(status ?? '');
+	const uid = uidMatch ? Number(uidMatch[1]) : 1000;
 	return {
-		env:io.env,
-		identity:{uid:Number(uid[1]),userName:pw[0],fullUserName:pw[4],homeDir:trailingSlash(pw[5]),userShell:pw[6],exePath,pid:io.pid,ppid:Number(match[2]),cwd:trailingSlash(io.cwd)},
-		isTTY:io.isatty(1),cols:size?.columns??0,pageSize,
-		uname:()=>system.uname(),readText,readLink,
-		readDir:value=>optional(()=>fs.readDir(path(value))),
-		statvfs:async value=>{
-			const answer=await optional(()=>system.statvfs(path(value)));
-			if(answer===undefined)return undefined;
-			return answer??{...EMSCRIPTEN_STATFS};
+		argv0: io.argv[0] ?? 'fastfetch',
+		env: Object.fromEntries(Object.entries(io.env).map(([k, v]) => [nameIn(k), nameIn(v)])),
+		pid: io.pid,
+		// a descriptor without the wire's ppid is an orphan to getppid (): 0, as
+		// the oracle captures record for processes the page spawned directly
+		ppid: io.ppid ?? 0,
+		// fastfetch.wasm runs in a Worker of the same browser and asks
+		// navigator.hardwareConcurrency (emscripten_num_logical_cores)
+		nprocs: () => globalThis.navigator?.hardwareConcurrency ?? 1,
+		// the session kernel's socket () has no AF_NETLINK family: the wasm
+		// program reports getifaddrs () and if_nameindex () failing
+		netlinkSocket: () => false,
+		// Emscripten's TCP sockets in the session reach no network: connect ()
+		// and send () succeed and recv () returns 0, which fastfetch.wasm
+		// reports as "Empty server response received" (PublicIp, Weather)
+		tcpExchange: async () => '',
+		uid,
+		pageSize: system.pageSize,
+		cwd: () => nameIn(cwd),
+		uname: async () => {
+			const u = await attempt(() => system.uname());
+			return u && { sysname: nameIn(u.sysname), nodename: nameIn(u.nodename), release: nameIn(u.release), version: nameIn(u.version), machine: nameIn(u.machine) };
 		},
-		async xfconf(channel,property){
-			const value=await services.xfconf.channel(channel).getProperty(property);
-			return typeof value==='string'||typeof value==='number'||typeof value==='boolean'?value:undefined;
+		isatty: fd => io.isatty(fd),
+		winsize: async fd => {
+			const size = io.terminalSize(fd);
+			return size ? { rows: size.rows, cols: size.columns, xpixel: 0, ypixel: 0 } : null;
 		},
-		// posix_spawnp () and waitpid () of the wasm program: a child of this
-		// process through the kernel, its exit status from the wait status
-		async run(argv){
-			const result=await services.launcher.spawnCapture([...argv],{cwd:io.cwd,env:{...io.env},signal:io.signal});
-			return {code:(result.status>>8)&255,stdout:decoder.decode(result.stdout),stderr:decoder.decode(result.stderr)};
+		readFile: async p => { const b = await attempt(() => fs.readFile(path(p))); return b === null ? null : bytesToBinary(b); },
+		stat: async p => { const s = await attempt(() => fs.stat(path(p))); return s && toStat(s); },
+		lstat: async p => { const s = await attempt(() => (fs.lstat ? fs.lstat(path(p)) : fs.stat(path(p)))); return s && toStat(s); },
+		readlink: async p => { if (!fs.readlink) return null; const t = await attempt(() => fs.readlink!(path(p))); return t === null ? null : nameIn(t); },
+		readDir: async p => {
+			const names = await attempt(() => fs.readDir(path(p)));
+			return names && names.filter(n => n !== '.' && n !== '..').map(n => ({ name: nameIn(n), type: 0 }));
 		},
-		// Emscripten CLOCK_REALTIME uses Date.now; the libc default local
-		// timezone is the browser's offset. An explicit TZ override will
-		// need a guest libc timezone provider when implemented.
-		now:()=>Date.now(),timezoneOffset:epoch=>-new Date(epoch).getTimezoneOffset(),
+		statvfs: async p => { const s = await attempt(() => system.statvfs(path(p))); return s ?? { ...EMSCRIPTEN_STATFS }; },
+		access: async p => (await attempt(() => (fs.lstat ? fs.stat(path(p)) : fs.stat(path(p))))) !== null,
+		writeFile: async (p, data) => (await attempt(async () => { await fs.writeFile(path(p), binaryToBytes(data)); return true; })) === true,
+		mkdir: async p => (await attempt(async () => { await fs.mkdir(path(p)); return true; })) === true,
+		unlink: async p => (await attempt(async () => { await fs.unlink(path(p)); return true; })) === true,
+		lastErrno: () => lastErrno,
+		spawnCapture: async (argv, options) => {
+			const abort = new AbortController();
+			const timer = options.timeoutMs >= 0 ? setTimeout(() => abort.abort(), options.timeoutMs) : undefined;
+			try {
+				const env = Object.fromEntries(Object.entries(options.env).map(([k, v]) => [nameOut(k), nameOut(v)]));
+				const r = await services.launcher.spawnCapture(argv.map(nameOut), { cwd, env, signal: abort.signal });
+				const out = options.capture === 'stdout' ? r.stdout : options.capture === 'stderr' ? r.stderr : new Uint8Array([...r.stdout, ...r.stderr]);
+				return { output: bytesToBinary(out), status: r.status };
+			} catch (error) {
+				if (abort.signal.aborted) return 'timeout';
+				return errnoOf(error) === 'ENOENT' ? 'ENOENT' : 'spawn';
+			} finally { if (timer) clearTimeout(timer); }
+		},
+		readStdin: async () => {
+			let s = '';
+			for await (const chunk of io.stdin) s += bytesToBinary(chunk);
+			return s;
+		},
+		// open ("/dev/tty") fails for a session process (no /dev/tty node in its
+		// device mount); the oracle runs show no terminal query bytes
+		openTerminal: async () => 'open',
+		readTerminal: async () => null,
+		writeTerminal: async () => {},
+		realtimeMs: () => Date.now(),
+		monotonicMs: () => performance.now(),
+		localOffsetMinutes: ms => -new Date(ms).getTimezoneOffset(),
+		tzName: ms => new Intl.DateTimeFormat('en-US', { timeZoneName: 'short' }).formatToParts(new Date(ms)).find(p => p.type === 'timeZoneName')?.value ?? 'UTC',
+		sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
+		xfconf: async (channel, property) => {
+			const ch = services.xfconf.channel(channel) as { getPropertyVariant?(p: string): Promise<{ signature: string; value: unknown } | undefined>; getProperty(p: string): Promise<unknown> };
+			const v = ch.getPropertyVariant ? await attempt(() => ch.getPropertyVariant!(property)) : null;
+			if (!v) return null;
+			if (v.signature === 's') return { type: 'string', value: nameIn(String(v.value)) };
+			if (v.signature === 'b') return { type: 'bool', value: Boolean(v.value) };
+			if (v.signature === 'u') return { type: 'uint', value: Number(v.value) };
+			if (v.signature === 'i') return { type: 'int', value: Number(v.value) };
+			return null;
+		},
+		xfconfProperties: async (channel, prefix) => {
+			const ch = services.xfconf.channel(channel) as { getPropertiesVariants?(base: string): Promise<Record<string, { signature: string; value: unknown }>> };
+			const all = ch.getPropertiesVariants ? await attempt(() => ch.getPropertiesVariants!(prefix)) : null;
+			if (!all) return null;
+			const map = (v: { signature: string; value: unknown }) => v.signature === 's' ? { type: 'string' as const, value: nameIn(String(v.value)) } : v.signature === 'b' ? { type: 'bool' as const, value: Boolean(v.value) } : { type: v.signature === 'u' ? 'uint' as const : 'int' as const, value: Number(v.value) };
+			return Object.entries(all).map(([k, v]) => [nameIn(k), map(v)]);
+		},
 	};
 }
-export async function runFastfetchCli(io:NativeCliInvocation,services:PlatformServices):Promise<NativeCliResult> {
+
+export async function runFastfetchCli(io: NativeCliInvocation, services: PlatformServices): Promise<NativeCliResult> {
 	io.signal.throwIfAborted();
-	const guest=await guestForInvocation(io,services);
-	const result=await ffRun(io.argv.slice(1),guest);
-	io.signal.throwIfAborted();
-	if(result.stdout)await io.stdout(encoder.encode(result.stdout));
-	if(result.stderr)await io.stderr(encoder.encode(result.stderr));
-	return {code:result.code};
+	const guest = await guestForInvocation(io, services);
+	// write (2) in the order the process issued its writes; a failed write is
+	// SIGPIPE (default disposition) for the process
+	let writes: Promise<void> = Promise.resolve();
+	let broken = false;
+	const emit = (fd: 1 | 2, data: string) => {
+		writes = writes.then(async () => {
+			if (broken) return;
+			try { await (fd === 1 ? io.stdout : io.stderr)(binaryToBytes(data)); } catch { broken = true; }
+		});
+	};
+	let signalled: ((signal: number) => void) | undefined;
+	const interrupt = new Promise<number>(resolve => { signalled = resolve; });
+	const off = io.onSignal(n => { if (n === SIGINT || n === SIGTERM || n === SIGQUIT) signalled!(n); });
+	try {
+		const r = await ffRun(io.argv.slice(1), guest, chunk => emit(chunk.fd, chunk.data), interrupt);
+		await writes;
+		if (r.code < 0) return { signal: -r.code };
+		if (broken) return { signal: SIGPIPE };
+		return { code: r.code };
+	} finally { off(); }
 }
-export const port:NativePortDescriptor={
-	id:'fastfetch',replaces:['fastfetch'],busNames:[],startup:'on-demand',
-	cli:{names:['fastfetch'],run:runFastfetchCli},
-	start(){throw Error('fastfetch requires a kernel CLI invocation');},
+
+export const port: NativePortDescriptor = {
+	id: 'fastfetch', replaces: ['fastfetch'], busNames: [], startup: 'on-demand',
+	cli: { names: ['fastfetch'], run: runFastfetchCli },
+	start() { throw Error('fastfetch requires a kernel CLI invocation'); },
 };
 export default port;

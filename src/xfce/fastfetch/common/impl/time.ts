@@ -1,27 +1,51 @@
-// fastfetch 2.71.0 src/common/impl/time.c, ffTimeToFullStr only.
-// Other time functions are not needed by the first set of modules.
-export function ffTimeToFullStr(epoch: number, offset: number): string {
-	const date = new Date(epoch + offset * 60_000);
-	const hours = String(Math.floor(Math.abs(offset) / 60)).padStart(2, '0');
-	const mins = String(Math.abs(offset) % 60).padStart(2, '0');
-	return date.toISOString().slice(0, -1) + (offset < 0 ? '-' : '+') + hours + mins;
+// fastfetch 2.71.0 src/common/time.h and src/common/impl/time.c.
+import type { FF } from '../ff';
+import { clockMonotonic, clockRealtime, localtime, mktime, strftime } from '../libcTime';
+import { sprintf } from '../libc';
+
+// CLOCK_MONOTONIC in ms
+export function ffTimeGetTick(ff: FF): number {
+	const t = clockMonotonic(ff);
+	return t.sec * 1000 + t.nsec / 1000000;
 }
-export function ffTimeToShortStr(epoch:number,offset:number):string {
- return epoch===0?'':new Date(epoch+offset*60000).toISOString().slice(0,19).replace('T',' ');
+// CLOCK_REALTIME in whole ms (libc truncation of the i64 nanoseconds)
+export function ffTimeGetNow(ff: FF): number {
+	const t = clockRealtime(ff);
+	return t.sec * 1000 + Math.floor(t.nsec / 1000000);
 }
-export function ffTimeGetAge(birth:number,now:number,offset:(epoch:number)=>number){
- if(!birth||now<birth)return {years:0,daysOfYear:0,yearsFraction:0};
- const b=new Date(Math.floor(birth/1000)*1000+offset(birth)*60000),n=new Date(Math.floor(now/1000)*1000+offset(now)*60000);
- const day=(d:Date)=>Math.floor((Date.UTC(d.getUTCFullYear(),d.getUTCMonth(),d.getUTCDate())-Date.UTC(d.getUTCFullYear(),0,1))/86400000);
- let years=n.getUTCFullYear()-b.getUTCFullYear();if(day(n)<day(b))years--;
- b.setUTCFullYear(b.getUTCFullYear()+years);const start=b.getTime()-offset(b.getTime())*60000;
- const diff=Math.floor((now-start)/1000)>>>0;b.setUTCFullYear(b.getUTCFullYear()+1);
- return {years,daysOfYear:Math.floor(diff/86400),yearsFraction:years+diff/((b.getTime()-offset(b.getTime())*60000-start)/1000)};
+export async function ffTimeSleep(ff: FF, msec: number): Promise<boolean> {
+	ff.fflush();
+	await ff.guest.sleep(msec);
+	return true;
 }
-// Emscripten clock_time_get(CLOCK_REALTIME) multiplies the JS timestamp
-// by 1e6 as a binary64 before rounding and storing an i64 nanosecond value.
-// libc then truncates nanoseconds to milliseconds. Preserve that conversion,
-// including the occasional lost millisecond, before ffTimeGetNow arithmetic.
-export function ffTimeGetNow(rawMilliseconds:number):number {
- return Number(BigInt(Math.round(rawMilliseconds*1e6))/1000000n);
+export function ffTimeToFullStr(ff: FF, msec: number): string {
+	if (msec === 0) return '';
+	const tm = localtime(ff, Math.floor(msec / 1000));
+	return strftime('%FT%T', tm) + sprintf('.%03u', msec % 1000) + strftime('%z', tm);
+}
+export function ffTimeToShortStr(ff: FF, msec: number): string {
+	if (msec === 0) return '';
+	return strftime('%F %T', localtime(ff, Math.floor(msec / 1000)));
+}
+export function ffTimeToTimeStr(ff: FF, msec: number): string {
+	if (msec === 0) return '';
+	return strftime('%T', localtime(ff, Math.floor(msec / 1000))) + sprintf('.%03u', msec % 1000);
+}
+export interface FFTimeGetAgeResult { years: number; daysOfYear: number; yearsFraction: number }
+export function ffTimeGetAge(ff: FF, birthMs: number, nowMs: number): FFTimeGetAgeResult {
+	const result = { years: 0, daysOfYear: 0, yearsFraction: 0 };
+	if (birthMs === 0 || nowMs < birthMs) return result;
+	let birthS = Math.floor(birthMs / 1000);
+	const birthTm = localtime(ff, birthS);
+	const nowS = Math.floor(nowMs / 1000);
+	const nowTm = localtime(ff, nowS);
+	result.years = (nowTm.tm_year - birthTm.tm_year) >>> 0;
+	if (nowTm.tm_yday < birthTm.tm_yday) result.years = (result.years - 1) >>> 0;
+	birthTm.tm_year += result.years | 0;
+	birthS = mktime(ff, birthTm);
+	const diffS = (nowS - birthS) >>> 0;
+	result.daysOfYear = Math.floor(diffS / (24 * 60 * 60));
+	birthTm.tm_year += 1;
+	result.yearsFraction = diffS / (mktime(ff, birthTm) - birthS) + result.years;
+	return result;
 }

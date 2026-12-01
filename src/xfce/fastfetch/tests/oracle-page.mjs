@@ -75,13 +75,25 @@ const moduleConfig=[
  {type:'uptime',format:'{days}|{hours}|{minutes}|{seconds}|{milliseconds}|{boot-time}|{years}|{days-of-year}|{years-fraction}|{formatted}'}
 ];
 extraFiles['/home/user/ff-oracle-modules.jsonc']=JSON.stringify({logo:{type:'none'},modules:moduleConfig});
+Object.assign(extraFiles,globalThis.ffOracleFiles??{});
 const moduleCases=[
  {id:'module-formats',args:['-c','/home/user/ff-oracle-modules.jsonc'],tty:false,gpu:true,terminalParent:true},
  {id:'module-formats-tty',args:['-c','/home/user/ff-oracle-modules.jsonc'],tty:true,gpu:true,terminalParent:true},
 ];
+// The expanded set as first captured (before the clock import probe),
+// captured again so that every bootTime has its imported clock sample.
+const expandedIds=['default-pipe','default-tty','logo-none','pipe-flag','json','config','version','structure','print-structure','subset','extra-modules','errors','no-logo-pipe','pipe-false','no-color'];
+// Every module the wasm build registers, alone, as text with errors shown
+// and as JSON: what each detector reaches in the session.
+const moduleNames=['Battery','BIOS','Bluetooth','BluetoothRadio','Board','Bootmgr','Break','Brightness','Btrfs','Camera','Chassis','Codec','Colors','CPU','CPUCache','CPUUsage','Cursor','Custom','DateTime','DE','Display','Disk','DiskIO','DNS','Editor','Font','Gamepad','GPU','Host','Icons','InitSystem','Kernel','Keyboard','LM','Loadavg','Locale','LocalIp','Logo','Media','Memory','Monitor','Mouse','NetIO','OpenCL','OpenGL','OS','Packages','PhysicalDisk','PhysicalMemory','Player','PowerAdapter','Processes','PublicIp','Separator','Shell','Sound','Swap','Terminal','TerminalFont','TerminalSize','TerminalTheme','Title','Top','Theme','TPM','Uptime','Users','Version','Vulkan','Wallpaper','Weather','WM','Wifi','WMTheme','Zpool'];
+const surveyCases=moduleNames.flatMap(name=>[
+ {id:'text-'+name,args:['-s',name,'--show-errors','--logo','none'],tty:true,gpu:true},
+ {id:'json-'+name,args:['-s',name,'-j'],tty:false,gpu:true},
+]);
+const extraBatches=globalThis.ffOracleBatches??{};
 const batch=new URLSearchParams(location.search).get('batch');
-const flagsBatch=batch==='flags'||batch==='modules';
-const cases=batch==='modules'?moduleCases:flagsBatch?flagCases:defaultCases;
+const flagsBatch=batch==='flags'||batch==='modules'||batch in extraBatches;
+const cases=batch==='modules'?moduleCases:batch==='expanded'?defaultCases.filter(c=>expandedIds.includes(c.id)):batch==='survey'?surveyCases:batch in extraBatches?extraBatches[batch]:flagsBatch?flagCases:defaultCases;
 
 const results = [];
 const clock = new BroadcastChannel('fastfetch-clock-oracle');

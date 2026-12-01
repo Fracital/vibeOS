@@ -1,29 +1,69 @@
-// fastfetch 2.71.0 src/detection/memory/memory_linux.c
-// ffDetectMemory. ZFS ARC path is not shipped by vibeOS; retained when present.
-import type { Detection, Guest } from '../../guest';
-export interface Memory { bytesTotal: number; bytesUsed: number }
-export async function ffDetectMemory(guest: Guest): Promise<Detection<Memory>> {
-	const buf = await guest.readText('/proc/meminfo');
-	if (buf === undefined) return { error: 'ffReadFileData("/proc/meminfo", ARRAY_SIZE(buf)-1, buf)' };
-	const value = (key: string) => {
-		const offset = buf.indexOf(key + ':');
-		return offset === -1 ? undefined : Number.parseInt(buf.slice(offset + key.length + 1), 10) || 0;
+// fastfetch 2.71.0 src/detection/memory/memory.h and memory_linux.c.
+// uint64_t arithmetic is BigInt, wrapped to 64 bits where C wraps.
+import type { FF } from '../../common/ff';
+import { ffReadFileData } from '../../common/impl/io_unix';
+import { strtoull } from '../../common/libc';
+
+export interface FFMemoryResult { bytesUsed: bigint; bytesTotal: bigint }
+
+export const PROC_FILE_BUFFSIZ = 32 * 1024;
+const u64 = (v: bigint): bigint => BigInt.asUintN(64, v);
+
+export async function ffDetectMemory(ff: FF, ram: FFMemoryResult): Promise<string | null> {
+	let buf = await ffReadFileData(ff, '/proc/meminfo', PROC_FILE_BUFFSIZ - 1);
+	if (buf === null) return 'ffReadFileData("/proc/meminfo", ARRAY_SIZE(buf)-1, buf)';
+
+	let memTotal = 0n, memAvailable = 0n, shmem = 0n, memFree = 0n, buffers = 0n, cached = 0n, sReclaimable = 0n;
+	// memmem over the bytes read, then strtoull from the end of the label
+	const field = (label: string): bigint | null => {
+		const token = buf!.indexOf(label);
+		return token < 0 ? null : strtoull(buf!, token + label.length, 10)[0];
 	};
-	const memTotal = value('MemTotal');
-	if (memTotal === undefined) return { error: 'MemTotal not found in /proc/meminfo' };
-	let memAvailable = value('MemAvailable') ?? 0;
-	if (memAvailable === 0 || memAvailable >= memTotal) {
-		const memFree = value('MemFree') ?? 0, buffers = value('Buffers') ?? 0, cached = value('Cached') ?? 0;
-		const shmem = value('Shmem') ?? 0, sReclaimable = value('SReclaimable') ?? 0;
-		memAvailable = memFree + buffers + cached + sReclaimable - shmem;
+	let v: bigint | null;
+	if ((v = field('MemTotal:')) !== null) memTotal = v;
+	else return 'MemTotal not found in /proc/meminfo';
+	if ((v = field('MemAvailable:')) !== null) memAvailable = v;
+
+	if (memAvailable === 0n || memAvailable >= memTotal) {
+		if ((v = field('MemFree:')) !== null) memFree = v;
+		if ((v = field('Buffers:')) !== null) buffers = v;
+		if ((v = field('Cached:')) !== null) cached = v;
+		if ((v = field('Shmem:')) !== null) shmem = v;
+		if ((v = field('SReclaimable:')) !== null) sReclaimable = v;
+		memAvailable = u64(memFree + buffers + cached + sReclaimable - shmem);
 	}
-	const ram = { bytesTotal: memTotal * 1024, bytesUsed: (memTotal - memAvailable) * 1024 };
-	const arc = await guest.readText('/proc/spl/kstat/zfs/arcstats');
-	if (arc) {
-		const lines = arc.split('\n').slice(2);
-		const read = (name: string) => Number(lines.find(line => line.startsWith(name + ' '))?.trim().split(/\s+/)[2] ?? 0);
-		const arcSize = read('size'), arcMin = read('c_min');
-		if (arcSize > arcMin && ram.bytesUsed > arcSize - arcMin) ram.bytesUsed -= arcSize - arcMin;
+
+	ram.bytesTotal = u64(memTotal * 1024n);
+	ram.bytesUsed = u64((memTotal - memAvailable) * 1024n);
+
+	let arcSize = 0n;
+	buf = await ffReadFileData(ff, '/proc/spl/kstat/zfs/arcstats', PROC_FILE_BUFFSIZ - 1);
+	if (buf !== null && buf.length > 0) {
+		const nl = buf.indexOf('\n');
+		if (nl >= 0) {
+			const p = nl + 1;
+			const pData = buf.indexOf('data\n', p);
+			if (pData >= 0) {
+				const dataOffset = pData - p;
+				const q = p + dataOffset + 'data\n'.length;
+				let token = buf.indexOf('\nsize ', q);
+				if (token >= 0) {
+					// the value column starts DATAOFFSET bytes into the line, as the header's "data" does
+					arcSize = strtoull(buf, token + 1 + dataOffset, 10)[0];
+					if (arcSize > 0n) {
+						let arcMin = 0n;
+						token = buf.indexOf('\nc_min ', q);
+						if (token >= 0) {
+							arcMin = strtoull(buf, token + 1 + dataOffset, 10)[0];
+							if (arcSize > arcMin) {
+								arcSize -= arcMin;
+								if (ram.bytesUsed > arcSize) ram.bytesUsed -= arcSize;
+							}
+						}
+					}
+				}
+			}
+		}
 	}
-	return ram;
+	return null;
 }
