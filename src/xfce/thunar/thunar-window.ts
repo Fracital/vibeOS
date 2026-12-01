@@ -7,7 +7,7 @@ import { ThunarShortcutsModel } from './thunar-shortcuts-model';
 import { localLocation, GioError, type ThunarFile } from './thunar-file';
 import { createFiles, childPath, makeDirectories, renameFile, type ExclusiveTreeOperations } from './thunar-io-jobs';
 import { nextNewFileNameRaw } from './thunar-util';
-import {associationSource,fileListGetApplications,type AppInfo} from './thunar-file-applications';
+import {associationSource,fileListGetApplications,getDefaultHandler,type AppInfo} from './thunar-file-applications';
 import { updateUserSpecialDir } from './thunar-special-dirs';
 import { ThunarClipboardManager } from './thunar-clipboard-manager';
 import { ThunarPathEntry, pathEntryText } from './thunar-path-entry';
@@ -20,6 +20,7 @@ import { ThunarPreferencesDialogs, processAccelMap } from './thunar-preferences-
 import type { CloneValue, WorkerContext, WorkerProgram, ProgramMessage } from '../../vgtk/shell';
 import type { IconSurfaceSpec } from '../../vgtk/platform/types';
 import { ThunarPropertiesDialogs, propertiesDialogServices } from './thunar-properties-dialog';
+import { ThunarChooserDialogs, chooserDialogServices } from './thunar-chooser-dialog';
 export interface NewWindowState {history:HistoryLists;firstVisible:string|null}
 export interface WindowTabsState {pages:{id:number;title:TabTitle}[];activeId:number|null;showTabs:boolean}
 export interface WindowSettings {
@@ -180,7 +181,19 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 		});
 	};
 
-	const propertiesDialogs=new ThunarPropertiesDialogs(propertiesDialogServices(context,resources),(type,payload)=>{if(!disposed)context.send(type,payload)});
+	// thunar_show_chooser_dialog for the Open With entries, the D-Bus method
+	// and the properties dialog's "Other Application..."
+	const chooserDialogs=new ThunarChooserDialogs(chooserDialogServices(context,resources),(type,payload)=>{if(!disposed)context.send(type,payload)});
+	// thunar_action_manager_open_files: a file without a default handler
+	// shows the chooser with the default check button set, and stops
+	resources.chooserForFile=async file=>{
+		const service=(services as {appInfo?:unknown}).appInfo;
+		if(!service||disposed)return false;
+		if(await getDefaultHandler(file,associationSource(service as never),{contentType:f=>metadata.contentType(f),contentTypeEquals:(a,b)=>metadata.contentTypeEquals(a,b)})!==null)return false;
+		await chooserDialogs.open(file,true,true,true);
+		return true;
+	};
+	const propertiesDialogs=new ThunarPropertiesDialogs({...propertiesDialogServices(context,resources),chooserDialog:file=>chooserDialogs.run(file)},(type,payload)=>{if(!disposed)context.send(type,payload)});
 	const shortcuts=new ThunarShortcutsModel(services.fs,files,metadata,services.icons,prefs,services.env,scale,rows=>context.send('shortcuts',rows as unknown as CloneValue));
 	const publish=async()=>{
 		const id=++generation,smallIcons=prefs.getProperty<boolean>('misc-small-toolbar-icons');
@@ -230,6 +243,7 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 			try{
 				if(message.type!=='window-init'&&!tabs.getActiveView())return;
 				if(await propertiesDialogs.receive(message))return;
+				if(await chooserDialogs.receive(message))return;
 				switch(message.type){
 					case 'window-init':
 						if(started)return;
@@ -315,7 +329,28 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 						const selected=current.model.getFiles().filter(f=>uris.includes(f.uri));
 						const apps=service&&selected.length&&selected.every(f=>!f.isDirectory())?await fileListGetApplications(selected,associationSource(service),{contentType:f=>metadata.contentType(f),contentTypeEquals:(a,b)=>metadata.contentTypeEquals(a,b)}):[];
 						if(disposed||activeId()!==tab||current.getSelectedFiles().join('\0')!==uris.join('\0'))return;
-						openWithRequest={id,tab,uris,apps};context.send('open-with-applications',{id,apps:apps.map(app=>({id:app.id,label:app.displayName}))} as unknown as CloneValue);return;
+						// single: thunar_action_manager_build_application_submenu adds
+						// "Open With Other Application..." and "Set Default Application..."
+						openWithRequest={id,tab,uris,apps};context.send('open-with-applications',{id,apps:apps.map(app=>({id:app.id,label:app.displayName})),single:uris.length===1} as unknown as CloneValue);return;
+					}
+					case 'open-with-other':case 'set-default-app':{
+						// thunar_action_manager_action_open_with_other and _set_default_app:
+						// one file, a modal dialog transient for the window
+						const uris=view.getSelectedFiles();
+						const file=uris.length===1?view.model.getFiles().find(f=>f.uri===uris[0]):undefined;
+						if(file)await chooserDialogs.open(file,true,message.type==='set-default-app',true);
+						return;
+					}
+					case 'app-chooser-dialog':{
+						// thunar_dbus_service_display_app_chooser_dialog and thunar_file_launch:
+						// a dialog on the screen, not modal; the caller continues once it is shown
+						const data=message.payload as {token?:number;uri?:string;open?:boolean;preselect?:boolean;modal?:boolean}|undefined;
+						if(typeof data?.token!=='number')return;
+						try{
+							const file=typeof data.uri==='string'?await files.getForUri(data.uri):undefined;
+							if(file&&!disposed)await chooserDialogs.open(file,data.open===true,data.preselect===true,data.modal===true);
+						}finally{appDone(data.token)}
+						return;
 					}
 					case 'open-with-app':{
 						const data=message.payload as {id:number;appId:string},request=openWithRequest;openWithRequest=undefined;
@@ -509,6 +544,6 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 				}
 			}catch(error){context.send('error',error instanceof Error?error.message:String(error))}
 		},
-		dispose(){disposed=true;generation++;preferencesDialogs.dispose();propertiesDialogs.dispose();job?.abort();conflict?.resolve('cancel');conflict=undefined;createRequest=undefined;patternRequest=undefined;openFoldersRequest=undefined;clearRenameRequest();stopClipboard?.();stopIcons();stopScale();shortcuts.dispose();pathButtons.clear();for(const id of [...prefSignals,...tabPrefSignals])prefs.disconnect(id);tabs.dispose();resources.dispose()},
+		dispose(){disposed=true;generation++;preferencesDialogs.dispose();propertiesDialogs.dispose();chooserDialogs.dispose();job?.abort();conflict?.resolve('cancel');conflict=undefined;createRequest=undefined;patternRequest=undefined;openFoldersRequest=undefined;clearRenameRequest();stopClipboard?.();stopIcons();stopScale();shortcuts.dispose();pathButtons.clear();for(const id of [...prefSignals,...tabPrefSignals])prefs.disconnect(id);tabs.dispose();resources.dispose()},
 	};
 }

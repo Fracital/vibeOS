@@ -223,9 +223,12 @@ export async function runThunar(io:NativeCliInvocation,services:PlatformServices
 		}
 		const handler=await getDefaultHandler(file,associationSource(appInfo as never),{contentType:f=>metadata.contentType(f),contentTypeEquals:(a,b)=>types.equals(a,b)});
 		// no application is defined for this type, or it is a file manager,
-		// possibly ourselves: upstream shows the chooser dialog
-		if(handler===null||handler.id==='xfce-file-manager.desktop'||handler.id==='thunar.desktop'||handler.name==='xfce-file-manager')
-			throw notPorted('The application chooser dialog (thunar-chooser-dialog.c)');
+		// possibly ourselves: thunar_show_chooser_dialog (parent, file, TRUE,
+		// FALSE), modal only for a widget parent; launching returns once it is shown
+		if(handler===null||handler.id==='xfce-file-manager.desktop'||handler.id==='thunar.desktop'||handler.name==='xfce-file-manager'){
+			await platform.windowRequest(parent,'app-chooser-dialog',{uri:file.uri,open:true,preselect:false,modal:(parent as {kind?:string}|null)?.kind==='window'});
+			return;
+		}
 		if(!await appInfo.launchAppInfo(handler,[file.uri]))throw new GioError('FAILED','Failed to launch '+handler.displayName);
 	};
 

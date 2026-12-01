@@ -240,6 +240,9 @@ export interface PropertiesDialogServices {
 	env:Readonly<Record<string,string>>;
 	scale():number;
 	appInfo?:AppInfoLauncher;
+	// thunar_chooser_button_chooser_dialog: runs the modal chooser dialog
+	// ("open" FALSE) for the file and resolves with its response
+	chooserDialog?(file:ThunarFile):Promise<number>;
 	// xsettings /Net/IconThemeName and the GtkIconTheme search path
 	iconTheme():Promise<string>;
 	iconRoots:readonly string[];
@@ -581,9 +584,11 @@ export class ThunarPropertiesDialog {
 		if(!file||!row||row.name===null)return;
 		const app=this.chooserApps[index];
 		if(!app){
-			// "Other Application...": thunar-chooser-dialog.c is not ported, so
-			// the button resets as when that dialog is cancelled
-			if(row.sensitive)console.warn('Thunar: The application chooser dialog (thunar-chooser-dialog.c) is not ported to vibeOS');
+			// "Other Application...": thunar_chooser_button_chooser_dialog; an
+			// accepted dialog emits "changed" on the file, which updates the
+			// button, any other response resets it
+			if(row.sensitive&&this.services.chooserDialog&&await this.services.chooserDialog(file)===-3)return;
+			if(this.disposed)return;
 			await this.chooserFileChanged(file);this.publish();
 			return;
 		}

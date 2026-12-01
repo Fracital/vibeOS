@@ -12,7 +12,7 @@ import { GtkBin } from '../../vgtk/widgets/container';
 import { GtkButton } from '../../vgtk/widgets/button';
 import { GtkImage } from '../../vgtk/widgets/image';
 import { GtkLabel } from '../../vgtk/widgets/label';
-import { GtkMenu, GtkMenuItem, GtkCheckMenuItem } from '../../vgtk/widgets/menu';
+import { GtkMenu, GtkMenuItem, GtkCheckMenuItem, GtkSeparatorMenuItem } from '../../vgtk/widgets/menu';
 import { GtkPaned } from '../../vgtk/widgets/paned';
 import { GtkScrolledWindow } from '../../vgtk/widgets/scrolledWindow';
 import { GtkTreeView, GtkTreeViewColumn, type TreeCellRenderer } from '../../vgtk/widgets/treeView';
@@ -30,6 +30,7 @@ import { ThunarLocationButtonsView } from './thunar-location-buttons.view';
 import type { PathEntryResult } from './thunar-path-entry';
 import { createPreferencesDialogHost } from './thunar-preferences-dialog.view';
 import { ThunarPropertiesDialogsView } from './thunar-properties-dialog.view';
+import { ThunarChooserDialogsView } from './thunar-chooser-dialog.view';
 import { showCreateFileDialog, showCopyConflictDialog, showSelectPatternDialog, showErrorDialog, showRenameFileDialog, showOpenFoldersDialog, showAppMessageDialog, type AppMessageDialogSpec } from './thunar-dialogs.view';
 type MenuAction=[label:string,action?:string];
 const menus:Record<string,MenuAction[]>={
@@ -349,11 +350,12 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 		if(action){run(action);return true}
 	});
 	const propertiesDialogs=new ThunarPropertiesDialogsView(context);
+	const chooserDialogs=new ThunarChooserDialogsView(context);
 	root.showAll();context.send('window-init');
 	return {
 		receive(message:ProgramMessage){
 			if(disposed||preferencesDialogs.receive(message))return;
-			if(propertiesDialogs.receive(message))return;
+			if(propertiesDialogs.receive(message)||chooserDialogs.receive(message))return;
 			switch(message.type){
 				case 'tabs':applyTabs(message.payload as unknown as WindowTabsState);break;
 				case 'tab-state':{
@@ -384,10 +386,18 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 					break;
 				}
 				case 'open-with-applications':{
-					const data=message.payload as unknown as {id:number;apps:{id:string;label:string}[]},pending=associationMenu;
+					const data=message.payload as unknown as {id:number;apps:{id:string;label:string}[];single?:boolean},pending=associationMenu;
 					if(pending?.id!==data.id||popup!==pending.parent)break;
 					for(const app of data.apps){const item=new GtkMenuItem({label:app.label});item.connect('activate',()=>context.send('open-with-app',{id:data.id,appId:app.id}));pending.menu.append(item)}
-					pending.item.setSensitive(data.apps.length>0);break;
+					// thunar_action_manager_build_application_submenu for one file
+					if(data.single){
+						const other=new GtkMenuItem({label:'Ope_n With Other Application...','use-underline':true,'tooltip-text':'Choose another application with which to open the selected file'});
+						other.connect('activate',()=>context.send('open-with-other'));
+						const preferred=new GtkMenuItem({label:'Set Defa_ult Application...','use-underline':true,'tooltip-text':'Choose an application which should be used by default to open the selected file'});
+						preferred.connect('activate',()=>context.send('set-default-app'));
+						pending.menu.append(new GtkSeparatorMenuItem());pending.menu.append(other);pending.menu.append(new GtkSeparatorMenuItem());pending.menu.append(preferred);
+					}
+					pending.item.setSensitive(data.apps.length>0||data.single===true);break;
 				}
 				case 'file-actions':fileActions=message.payload as unknown as typeof fileActions;updateMenuSensitivity();break;
 				case 'select-pattern-dialog':{
@@ -423,6 +433,6 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 				case 'error':setStatus(String(message.payload));break;
 			}
 		},
-		dispose(){disposed=true;cancelHistoryMenu();closeDialog?.();preferencesDialogs.dispose();propertiesDialogs.dispose();popup?.destroy();pathEntry.dispose();locationButtons.dispose();for(const id of [...pages.keys()])disposePage(id);store.dispose();root.destroy();removeApplicationCss()},
+		dispose(){disposed=true;cancelHistoryMenu();closeDialog?.();preferencesDialogs.dispose();propertiesDialogs.dispose();chooserDialogs.dispose();popup?.destroy();pathEntry.dispose();locationButtons.dispose();for(const id of [...pages.keys()])disposePage(id);store.dispose();root.destroy();removeApplicationCss()},
 	};
 }

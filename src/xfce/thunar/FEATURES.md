@@ -37,8 +37,8 @@ are `hidden`, `not built` or `not upstream`.
 
 ## Summary
 
-Incremental audit through 2026-12-01. GApplication, D-Bus, selected window actions, the preferences dialog and the file
-properties dialog updated against the implementation and tests. Other historical rows still need
+Incremental audit through 2026-12-01. GApplication, D-Bus, selected window actions, the preferences dialog, the file
+properties dialog and the application chooser updated against the implementation and tests. Other historical rows still need
 review.
 
 319 rows. 286 are reachable in the wasm build (built, built fails or no service); 33 are `n/a`
@@ -47,18 +47,19 @@ review.
 | Section | done | partial | missing | n/a | rows |
 | --- | --- | --- | --- | --- | --- |
 | 1. Command line, launchers, lifecycle | 9 | 3 | 3 | 2 | 17 |
-| 2. D-Bus | 6 | 17 | 5 | 1 | 29 |
-| 3. Window menus, accelerators, context menus | 13 | 26 | 48 | 9 | 96 |
+| 2. D-Bus | 6 | 18 | 4 | 1 | 29 |
+| 3. Window menus, accelerators, context menus | 13 | 28 | 46 | 9 | 96 |
 | 4. Toolbar, location bar, side pane, statusbar, tabs, split, search | 10 | 5 | 17 | 2 | 34 |
 | 5. Views | 10 | 9 | 6 | 5 | 30 |
-| 6. Dialogs | 13 | 12 | 36 | 11 | 72 |
+| 6. Dialogs | 13 | 14 | 34 | 11 | 72 |
 | 7. File operations | 3 | 7 | 8 | 1 | 19 |
 | 8. Configuration and files | 4 | 1 | 15 | 2 | 22 |
-| Total | 68 | 80 | 138 | 33 | 319 |
+| Total | 68 | 85 | 133 | 33 | 319 |
 
-Of the 286 reachable rows, 68 (24%) are done and 80 partial. In section 6 the JS has the preferences dialog,
-the file properties dialog without the thunar-apr pages, the Select by Pattern, Error, Create and Rename dialogs
-and a 3-button conflict dialog; chooser, progress, bulk renamer, custom actions and the editors have no code.
+Of the 286 reachable rows, 68 (24%) are done and 85 partial. In section 6 the JS has the preferences dialog,
+the file properties dialog without the thunar-apr pages, the application chooser (Open With and Set Default
+Application, without an association service that can write), the Select by Pattern, Error, Create and Rename
+dialogs and a 3-button conflict dialog; progress, bulk renamer, custom actions and the editors have no code.
 
 Largest missing groups, in the order a user who opens Thunar from the vibeOS desktop hits them:
 
@@ -152,11 +153,11 @@ exist.
 | --- | --- | --- | --- | --- |
 | Bus names org.xfce.FileManager, org.freedesktop.FileManager1, org.xfce.Thunar | thunar-application.c:403-422, 1474 | built | done | GApplication service requests all three names; owner acquisition and release tested |
 | Introspection, Peer and Properties on both object paths | gdbus generated skeletons | built | partial | Dispatcher and actual D-Bus introspection tested; complete GDBus surface differential pending |
-| FileManager.DisplayApplicationChooserDialog(uri, open, preselect_default_checkbox, display, startup_id) | xml:49; thunar-dbus-service.c:464 | built | missing | signature only (thunar-dbus-service.ts:16); called by src/xfce/xfdesktop/file-utils.ts:650 |
+| FileManager.DisplayApplicationChooserDialog(uri, open, preselect_default_checkbox, display, startup_id) | xml:49; thunar-dbus-service.c:464 | built | partial | thunar-application.ts:478-482 asks the topmost window (app-chooser-dialog, thunar-window.ts:344-355), which shows a non-modal chooser and answers once it is shown, as upstream replies after gtk_widget_show; tests/dbus-handlers.test.mjs. Without a Thunar window (daemon) it fails with "A Thunar dialog without a Thunar window" where upstream opens a standalone dialog; the dialog's limits are in the section 6 chooser rows |
 | FileManager.DisplayFolder(uri, display, startup_id) | xml:67; thunar-dbus-service.c:500 | built | done | Actual D-Bus handler opens a window; error and display cases tested |
 | FileManager.DisplayFolderAndSelect(uri, filename, display, startup_id) | xml:93; thunar-dbus-service.c:536 | built | done | D-Bus handler opens parent and selects child; invalid arguments and selection tested |
 | FileManager.DisplayFileProperties(uri, display, startup_id) | xml:110; thunar-dbus-service.c:594 | built | partial | thunar-application.ts:478-482 asks the topmost window (thunar-window.ts:393-405), which shows the dialog without the Highlight tab and answers at once; tests/dbus-handlers.test.mjs. Upstream maps a standalone dialog the application holds; here it is transient for the window and a daemon without windows answers "A Thunar dialog without a Thunar window" |
-| FileManager.Launch(uri, display, startup_id) | xml:126; thunar-dbus-service.c:639 | built | partial | Folder and executable launch tested; default app association bridge and insecure launcher dialog pending |
+| FileManager.Launch(uri, display, startup_id) | xml:126; thunar-dbus-service.c:639 | built | partial | Folder and executable launch tested; with an association service a file without a handler (or with a file manager handler) shows the chooser through the topmost window (thunar-application-host.ts:224-230; dbus-handlers.test.mjs); the session has no association service, so files go to the launcher's default handler; insecure launcher dialog pending |
 | FileManager.Execute(working_directory, uri, files, display, startup_id) | xml:145; thunar-dbus-service.c:672 | built | partial | Local desktop entry and executable dispatch tested; insecure launcher dialog missing |
 | FileManager.DisplayPreferencesDialog(display, startup_id) | xml:162; thunar-dbus-service.c:730 | built | partial | thunar-application.ts:481 runs the dialog through the topmost window (app-preferences-dialog, thunar-preferences-dialog.ts:564) and replies once it is sent, as upstream replies after gtk_widget_show; dbus-handlers.test.mjs. Without a Thunar window (daemon) it fails with "A Thunar dialog without a Thunar window" where upstream opens a standalone dialog |
 | FileManager.CopyTo(working_directory, source_filenames, target_filenames, display, startup_id) | xml:181; thunar-dbus-service.c:1303 | built | partial | Job queued and the call returns at once (thunar_application_launch); explicit-target copy in thunar-transfer-job.ts copyTo; tests/trash-copy-to.test.cjs, dbus-handlers.test.mjs. No progress dialog; a job error goes to stderr (no standalone error dialog) |
@@ -197,9 +198,9 @@ editable.
 | Open (Ctrl+O), labelled `Open With "app"` for files and "Open With Default Applications" for several files | thunar-action-manager.c:325, 3412-3480 | built | partial | thunar-window.view.ts:34 and thunar-window.ts:254-256 open the selection; no Ctrl+O, no application label, the item is always listed |
 | Open in New Tab (Ctrl+Shift+P) | thunar-action-manager.c:328, 1487 | built | partial | Selected directories opened with follow-preference tab behavior; source tests pass; browser and menu parity pending |
 | Open in New Window (Ctrl+Shift+O) | thunar-action-manager.c:329, 1503 | built | partial | Selected directories open in the same primary; confirmation, cancellation and stale replies tested; final browser validation pending |
-| Open With submenu (every application for the type) | thunar-action-manager.c:3358, 3496-3510 | built | partial | thunar-window.view.ts:212-214, 373-377 and thunar-window.ts:257-270 list and launch apps; no icons, folders excluded (thunar-window.ts:260), no "Open With Other Application..." entry in it |
-| Open With Other Application... | thunar-action-manager.c:331, 1562 | built | missing | no chooser dialog |
-| Set Default Application... | thunar-action-manager.c:332, 1582 | built | missing | no code found |
+| Open With submenu (every application for the type) | thunar-action-manager.c:3358, 3496-3510 | built | partial | thunar-window.view.ts:212-214, 373-377 and thunar-window.ts:257-270 list and launch apps; for one selected file the submenu ends with a separator, "Open With Other Application...", a separator and "Set Default Application..." (thunar-window.view.ts:388-401, thunar-window.ts:332-334). No icons, folders excluded (thunar-window.ts:260), the default application stays in the submenu instead of an `Open With "app"` item, and with no application the two entries stay in the submenu instead of the File menu |
+| Open With Other Application... | thunar-action-manager.c:331, 1562 | built | partial | thunar-window.view.ts:393-394 and thunar-window.ts:336-343 open the modal chooser (open TRUE) for the one selected file; tests/chooser-dialog.test.mjs. Only in the Open With submenu (see that row); the dialog's limits are in the section 6 chooser rows |
+| Set Default Application... | thunar-action-manager.c:332, 1582 | built | partial | thunar-window.view.ts:395-396 and thunar-window.ts:336-343 open the chooser with preselect_default_checkbox; tests/chooser-dialog.test.mjs. Same placement and dialog limits as Open With Other Application... |
 | Execute (executables and launchers) | thunar-action-manager.c:326, 3436-3441 | built | missing | no code found |
 | Edit Launcher (single `.desktop` file) | thunar-action-manager.c:327, 3209 | built | missing | no code found |
 | Open Item Location (search results) | thunar-action-manager.c:330, 1528 | built | missing | no search |
@@ -370,7 +371,7 @@ editable.
 | Ctrl+scroll zooms (`misc-ctrl-scroll-wheel-to-zoom`), horizontal wheel navigates (`misc-horizontal-wheel-navigates`) | thunar-standard-view.c:3333-3440 | built | missing | no code found |
 | Per-folder view type, zoom and sort (`misc-directory-specific-settings`) | thunar-file.c:4930-4990 | hidden (no GVfs metadata) | n/a | thunar-window.ts:35-38 reads the setting |
 | Single click activation and hover selection delay (`misc-single-click`, `misc-single-click-timeout`) | thunar-standard-view.c; thunar-preferences-dialog.c:961-1050 | built | partial | thunar-details-view.view.ts:127; thunar-abstract-icon-view.view.ts:80; no hover selection delay |
-| Activate folders and files (double click or Return), launch with the default application | thunar-standard-view.c; thunar-action-manager.c:886-1100 | built | partial | thunar-standard-view.ts:313-317, 460; no executable or script prompt, no `.desktop` launch rules |
+| Activate folders and files (double click or Return), launch with the default application | thunar-standard-view.c; thunar-action-manager.c:886-1100 | built | partial | thunar-standard-view.ts:313-317, 460; with an association service a file without a default handler opens the chooser with the default check button set (thunar-window.ts:186-195, thunar-standard-view.ts:471; tests/chooser-dialog.test.mjs), but the rest of a multi-file activation still launches where upstream stops; no executable or script prompt (an executable without a handler gets the chooser), no `.desktop` launch rules |
 | Selection: click, Ctrl, Shift, rubber band in icon views | thunar-abstract-icon-view.c; XfceIconView | built | partial | multiple selection (thunar-details-view.view.ts:41; thunar-abstract-icon-view.view.ts:39); rubber band and cursor APIs need vgtk (thunar-abstract-icon-view.view.ts:3-5) |
 | Selection and scroll position restored on Back, Forward and Parent | thunar-standard-view.c:1802-1900, 2513 | built | done | thunar-standard-view.ts:192-240 |
 | Type-ahead search in a view (GTK interactive search on the Name column) | thunar-details-view.c:879; thunar-abstract-icon-view.c:410 | built | missing | no code found here or in src/vgtk |
@@ -411,7 +412,7 @@ editable.
 | Feature | Upstream | wasm | JS | Evidence |
 | --- | --- | --- | --- | --- |
 | General: icon button (change the icon of a launcher; folder icons need GVfs metadata), Name entry that renames | thunar-properties-dialog.c:355-420, 1130-1280 | built | partial | name entry with XfceFilenameInput checks, rename on activate and focus out, entry reset and error dialog (thunar-properties-dialog.ts:706; thunar-properties-dialog.view.ts:336-370; tests/properties-dialog.test.mjs). The icon button opens nothing: XfceIconChooserDialog is not ported |
-| General: Kind, Open With (default application button), Link Target, Location, Volume | thunar-properties-dialog.c:443-560 | built | partial | kind, link target, location and the hidden volume row (thunar-properties-dialog.ts:395-466); Open With store from the association service (:547-604). The vgtk GtkComboBox shows names only (no icons, italics or insensitive rows), setting the default needs a `setAsDefaultForType` the service lacks, Other Application... needs thunar-chooser-dialog.c |
+| General: Kind, Open With (default application button), Link Target, Location, Volume | thunar-properties-dialog.c:443-560 | built | partial | kind, link target, location and the hidden volume row (thunar-properties-dialog.ts:395-466); Open With store from the association service (:547-604). The vgtk GtkComboBox shows names only (no icons, italics or insensitive rows), setting the default needs a `setAsDefaultForType` the service lacks; Other Application... runs the chooser dialog (open FALSE) and resets the button unless it is accepted (thunar-properties-dialog.ts:581-595, thunar-window.ts:196; tests/properties-dialog.test.mjs), but the popup of a type without a default does not open it (thunar_chooser_button_popup) |
 | General: Original Path and Deleted (trash items) | thunar-properties-dialog.c:496, 624 | hidden (no trash scheme) | n/a | |
 | General: Created, Modified, Accessed | thunar-properties-dialog.c:573-620 | built | done | thunar_file_get_date_string with `misc-date-style`, reloaded on its change (thunar-properties-dialog.ts:395-466); tests/properties-dialog.test.mjs |
 | General: Size, Size on Disk, Content (live deep count), Filesystem, Capacity, Usage bar | thunar-properties-dialog.c:654-800; thunar-size-label.c; thunar-deep-count-job.c | built | partial | deep count, status texts, cancel, statfs capacity and usage (thunar-properties-dialog.ts:57-150, 657-705, 445-465); tests/properties-dialog.test.mjs. Size on Disk reads "unknown" because the guest FileInfo has no allocated size; the spinner is a still image (no GtkSpinner in vgtk); one count feeds the three labels |
@@ -428,8 +429,8 @@ editable.
 
 | Feature | Upstream | wasm | JS | Evidence |
 | --- | --- | --- | --- | --- |
-| Open With dialog: application tree, custom command with Browse, use as default, Remove Launcher, Forget Association | thunar-chooser-dialog.c:205-950 | built | missing | no code found |
-| Set Default Application dialog | thunar-chooser-dialog.c:1389 | built | missing | no code found |
+| Open With dialog: application tree, custom command with Browse, use as default, Remove Launcher, Forget Association | thunar-chooser-dialog.c:205-950 | built | partial | thunar-chooser-model.ts:120-181 (Default, Recommended and Other categories, "None available"), thunar-chooser-dialog.ts:99-370 (header, response, Remove Launcher, Forget Association, Browse, every error dialog), thunar-chooser-dialog.view.ts:44-270 (tree with selection function, row activation, context menu, custom command expander, Browse GtkFileChooserDialog with the 6 filters); tests/chooser-dialog.test.mjs. The GAppInfo writes go through optional methods of the association service (thunar-chooser-model.ts:13-31) that no session provides, so the vibeOS session shows empty categories and setting a default fails with GIO's "Setting default applications not supported yet"; Browse cannot preselect the file and its Executable Files filter matches patterns only (listing has no content types); the expander label has no mnemonic; thunar_file_add_to_recent is not ported |
+| Set Default Application dialog | thunar-chooser-dialog.c:1389 | built | partial | title "Set Default Application" with the check button set (thunar-chooser-dialog.ts:118-130); same limits as the Open With dialog row |
 | Create New Folder and Create New File dialogs (name entry, extension not preselected, invalid name warnings) | thunar-dialogs.c:75-210; thunar-application.c:2247-2313 | built | partial | thunar-dialogs.view.ts:17-42; XfceFilenameInput warning text missing (thunar-dialogs.view.ts:3-4) |
 | Create Document from template dialog | thunar-application.c:2314-2384 | built | missing | no templates |
 | Rename dialog | thunar-dialogs.c:213-400 | built | partial | thunar-dialogs.view.ts:95-117; XfceFilenameInput warnings missing |
@@ -524,7 +525,7 @@ editable.
 | Mount, Unmount, Eject of volumes | thunar-action-manager.c:365-367, 3225-3357; thunar-device.c | built (GIO unix volume monitor; no removable devices in the guest, not verified at runtime) | missing | mount callbacks are optional parameters (thunar-browser.ts:7-45), no provider |
 | Remote and network locations (smb, sftp, ftp, `network:///`) | thunar-browser.c; thunar-location-entry.c | built, fails (no GVfs) | missing | no upstream error path |
 | Recently used files registration on open | thunar-file.c:3384 | built | missing | no code found |
-| Default application association (set default, add, forget) | thunar-chooser-dialog.c:447-520, 866; thunar-chooser-model.c:416; thunar-chooser-button.c:313 | built | missing | read only lookup (thunar-file-applications.ts:12-65) |
+| Default application association (set default, add, forget) | thunar-chooser-dialog.c:447-520, 866; thunar-chooser-model.c:416; thunar-chooser-button.c:313 | built | missing | read only lookup (thunar-file-applications.ts:12-65). The chooser calls set_as_default_for_type, set_as_last_used_for_type, remove_supports_type, can_delete and delete through optional service methods (thunar-chooser-model.ts:13-66) that no PlatformServices provider implements, so every write fails with GIO's NOT_SUPPORTED text |
 
 ## 8. Configuration read and written
 

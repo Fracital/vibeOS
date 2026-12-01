@@ -417,6 +417,9 @@ export interface StandardViewResources {
 	readonly metadata:ThunarFileMetadata;
 	readonly home:string;
 	readonly scale:()=>number;
+	// set by the window: shows the application chooser for a file without a
+	// default handler (thunar_action_manager_open_files) and says whether it did
+	chooserForFile?:(file:ThunarFile)=>Promise<boolean>;
 	dispose():void;
 }
 export interface StandardViewSession extends WorkerProgram {
@@ -465,7 +468,7 @@ export async function createStandardViewSession(context:WorkerContext,shared?:St
 	const send=(type:string,payload?:CloneValue)=>{if(!disposed)context.send(type,payload)};
 	const error=(error:unknown)=>send('error',error instanceof Error?error.message:String(error));
 	const statfs=services.fs.statfs;
-	const view=new ThunarStandardView({files,folders,preferences,metadata,home,scale,launch:async uri=>{if(services.appInfo){const file=await files.getForUri(uri);await launchDefaultHandler(file,services.appInfo,{contentType:async f=>f.getContentType(),contentTypeEquals:(a,b)=>metadata.contentTypeEquals(a,b)})}else await services.launcher.openUri(uri)},error,freeSpace:statfs?async path=>{const value=(await statfs.call(services.fs,path)).freeBytes;return value===null?undefined:value}:undefined});
+	const view=new ThunarStandardView({files,folders,preferences,metadata,home,scale,launch:async uri=>{if(services.appInfo){const file=await files.getForUri(uri);if(await resources.chooserForFile?.(file))return;await launchDefaultHandler(file,services.appInfo,{contentType:async f=>f.getContentType(),contentTypeEquals:(a,b)=>metadata.contentTypeEquals(a,b)})}else await services.launcher.openUri(uri)},error,freeSpace:statfs?async path=>{const value=(await statfs.call(services.fs,path)).freeBytes;return value===null?undefined:value}:undefined});
 	view.connect('state-changed',(_sender,state:StandardViewState)=>send('state',state as unknown as CloneValue));
 	const stopScale=services.display.subscribe(()=>view.requestMetadata());
 	const stopIcons=services.icons.subscribe(()=>view.requestMetadata());

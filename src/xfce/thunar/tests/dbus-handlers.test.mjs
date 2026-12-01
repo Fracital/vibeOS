@@ -226,11 +226,11 @@ test('handlers validate first; jobs reply at once, window dialogs need a window,
 	const d=await daemon();
 	try{
 		const {fm,trash,call}=d;
-		const chooser=notPorted('The application chooser dialog (thunar-chooser-dialog.c)');
+		const noWindow=notPorted('A Thunar dialog without a Thunar window');
 		await assert.rejects(fm('DisplayApplicationChooserDialog','sbbss','/none',true,false,'',''),missingFile('/none'));
 		await assert.rejects(fm('DisplayApplicationChooserDialog','sbbss','/tmp/file',true,false,'nowhere',''),badDisplay);
-		await assert.rejects(fm('DisplayApplicationChooserDialog','sbbss','/tmp/file',true,false,'',''),chooser);
-		const noWindow=notPorted('A Thunar dialog without a Thunar window');
+		// the chooser is shown by the topmost window; a daemon has none
+		await assert.rejects(fm('DisplayApplicationChooserDialog','sbbss','/tmp/file',true,false,'',''),noWindow);
 		await assert.rejects(fm('DisplayFileProperties','sss','/none','',''),missingFile('/none'));
 		await assert.rejects(fm('DisplayFileProperties','sss','/tmp/file','nowhere',''),badDisplay);
 		// the properties dialog is shown by the topmost window; a daemon has none
@@ -332,6 +332,67 @@ test('misc-open-new-window-as-tab adds a tab to the topmost window unless forced
 		const forced=thunar(s,['thunar','-w','/'],{view:viewHost()});
 		assert.deepEqual(await forced.done,{code:0});
 		await until(()=>view.windows.length===2,'the forced window');
+		for(const window of [...view.windows])await window.userClose();
+		assert.deepEqual(await done,{code:0});
+	}finally{s.close();}
+});
+
+test('DisplayApplicationChooserDialog runs in the topmost window, not modal, and replies once it is shown', async()=>{
+	const s=session();
+	const call=invocation(['thunar','/tmp']),view=viewHost(),list=[];
+	// a window worker that shows the chooser a little later, then answers
+	const create=async(context)=>{
+		const worker={received:[],async receive(message){
+			worker.received.push(message);
+			if(message.type==='window-init')context.send('tabs',{pages:[{id:1}],activeId:1});
+			if(message.type==='app-chooser-dialog')setTimeout(()=>{worker.shown=true;context.send('chooser-open',{id:1});context.send('app-request-done',{token:message.payload.token});},30);
+		},dispose(){}};
+		list.push(worker);return worker;
+	};
+	const done=runThunar(call.io,services(guestFs()),view.host,s.process(),{createWorker:create});
+	try{
+		await until(()=>list[0]?.received.length,'the window');
+		const client=await s.client();
+		const fm=(...values)=>client.call({destination:'org.xfce.FileManager',path:'/org/xfce/FileManager',interface:'org.xfce.FileManager',member:'DisplayApplicationChooserDialog',signature:'sbbss',values});
+		await assert.rejects(fm('/tmp/file',true,false,'nowhere',''),{name:'org.gtk.GDBus.UnmappedGError.Quark._g_2dfile_2derror_2dquark.Code24'});
+		assert.deepEqual(await fm('/tmp/file',true,true,'',''),[]);
+		assert.equal(list[0].shown,true);
+		const request=list[0].received.find(m=>m.type==='app-chooser-dialog');
+		assert.equal(typeof request.payload.token,'number');
+		// thunar_show_chooser_dialog with a GdkScreen parent: open and
+		// preselect_default_checkbox pass through, the dialog is not modal
+		assert.deepEqual({...request.payload,token:0},{uri:'file:///tmp/file',open:true,preselect:true,modal:false,token:0});
+		assert.ok(view.windows[0].sent.some(([type])=>type==='chooser-open'));
+		assert.deepEqual(await fm('file:///tmp/file',false,false,'',''),[]);
+		const second=list[0].received.filter(m=>m.type==='app-chooser-dialog')[1];
+		assert.deepEqual([second.payload.open,second.payload.preselect],[false,false]);
+		for(const window of [...view.windows])await window.userClose();
+		assert.deepEqual(await done,{code:0});
+	}finally{s.close();}
+});
+
+test('thunar_file_launch shows the chooser for a file without a default handler', async()=>{
+	const s=session();
+	const call=invocation(['thunar','/tmp']),view=viewHost(),list=[],launched=[];
+	const create=async(context)=>{
+		const worker={received:[],async receive(message){
+			worker.received.push(message);
+			if(message.type==='window-init')context.send('tabs',{pages:[{id:1}],activeId:1});
+			if(message.type==='app-chooser-dialog')context.send('app-request-done',{token:message.payload.token});
+		},dispose(){}};
+		list.push(worker);return worker;
+	};
+	// an association service that knows no handler for anything
+	const svc={...services(guestFs({'/home/user/notes.txt':{directory:false,mimeType:'text/plain'}}),launched),
+		appInfo:{async defaultForType(){return null;},async allForType(){return [];},async queryDefaultHandler(){return null;},async launchAppInfo(){launched.push(['app']);return true;}}};
+	const done=runThunar(call.io,svc,view.host,s.process(),{createWorker:create});
+	try{
+		await until(()=>list[0]?.received.length,'the window');
+		const client=await s.client();
+		assert.deepEqual(await client.call({destination:'org.xfce.FileManager',path:'/org/xfce/FileManager',interface:'org.xfce.FileManager',member:'Launch',signature:'sss',values:['/home/user/notes.txt','','']}),[]);
+		const request=list[0].received.find(m=>m.type==='app-chooser-dialog');
+		assert.deepEqual({...request.payload,token:0},{uri:'file:///home/user/notes.txt',open:true,preselect:false,modal:false,token:0});
+		assert.deepEqual(launched,[]);
 		for(const window of [...view.windows])await window.userClose();
 		assert.deepEqual(await done,{code:0});
 	}finally{s.close();}

@@ -79,7 +79,7 @@ function channel(values={}){
 	};
 }
 // a dialog with its worker services; asks are answered by answer(kind)
-async function dialog(fs,paths,{prefs={},answer=()=>-6,highlight=true}={}){
+async function dialog(fs,paths,{prefs={},answer=()=>-6,highlight=true,extra={}}={}){
 	const files=new ThunarFileCache(fs);
 	const icons={async lookup(name,size){return {url:'icon:'+name+':'+size,path:'/'+name,size,scale:1,symbolic:false};},setTheme(){},subscribe(){return ()=>{};}};
 	const env={HOME:'/home/user',USER:'user',XDG_DATA_DIRS:'/usr/share'};
@@ -91,6 +91,7 @@ async function dialog(fs,paths,{prefs={},answer=()=>-6,highlight=true}={}){
 		launcher:{async spawn(){return 1;},async openUri(){}},
 		iconTheme:async()=>'Test',iconRoots:['/usr/share/icons'],
 		userDatabase:async()=>C.parseUserDatabase(new TextDecoder().decode(await fs.readFile('/etc/passwd')),new TextDecoder().decode(await fs.readFile('/etc/group'))),
+		...extra,
 	};
 	let d;
 	d=new P.ThunarPropertiesDialog(services,highlight,(type,payload)=>{
@@ -140,6 +141,21 @@ test('a single regular file: kind, sizes, dates, location and no filesystem rows
 	assert.deepEqual([s.fsSeparator,s.filesystem.visible,s.capacity.visible,s.freespace.visible],[false,false,false,false]);
 	assert.equal(s.permissionsVisible,true);
 	assert.equal(s.highlight,true);assert.equal(s.metadataSupported,false);
+	d.dispose();
+});
+
+test('"Other Application..." runs the chooser dialog; any response but accept resets the button',async()=>{
+	const fs=guestFs();
+	fs.file('/home/user/notes.txt','hello');
+	const runs=[];
+	const {d,last}=await dialog(fs,['/home/user/notes.txt'],{extra:{chooserDialog:async file=>{runs.push(file.uri);return -6;}}});
+	const states=()=>last();
+	await d.receive({type:'open-with',index:2});
+	assert.deepEqual(runs,['file:///home/user/notes.txt']);
+	assert.equal(states().openWith.active,0);
+	// the insensitive "No application selected" row runs nothing
+	await d.receive({type:'open-with',index:0});
+	assert.equal(runs.length,1);
 	d.dispose();
 });
 

@@ -223,7 +223,7 @@ export interface ThunarApplicationPlatform {
 	// gtk_dialog_run on a modal GtkMessageDialog: the response id
 	messageDialog(parent:ThunarParent,spec:AppMessageDialogSpec):Promise<number>;
 	// run a dialog of the topmost window's worker until it is answered
-	windowRequest(parent:ThunarParent,type:'app-rename-file'|'app-create-file'|'app-preferences-dialog'|'app-properties',payload:Record<string,string|boolean|string[]>):Promise<void>;
+	windowRequest(parent:ThunarParent,type:'app-rename-file'|'app-create-file'|'app-preferences-dialog'|'app-properties'|'app-chooser-dialog',payload:Record<string,string|boolean|string[]>):Promise<void>;
 }
 
 // the GError an operation returns when its dialog or job is not ported
@@ -475,7 +475,12 @@ export class ThunarApplication implements ThunarDBusApplication {
 	fileExecute(file:ThunarFile,workingDirectory:string|null,screen:ThunarScreen,inTerminal:boolean,files:readonly string[],startupId:string|null):Promise<void>{
 		return this.platform.executeFile(this,file,workingDirectory,screen,inTerminal,files,startupId);
 	}
-	async showChooserDialog():Promise<void>{throw notPorted('The application chooser dialog (thunar-chooser-dialog.c)');}
+	// thunar_dbus_service_display_app_chooser_dialog: thunar_show_chooser_dialog
+	// on the screen (not modal, gtk_widget_show), then the reply; the dialog is
+	// built by the topmost window, which answers once it is shown
+	async showChooserDialog(screen:ThunarScreen,file:ThunarFile,open:boolean,preselectDefaultCheckbox:boolean,_startupId:string|null):Promise<void>{
+		await this.platform.windowRequest(screen,'app-chooser-dialog',{uri:file.uri,open,preselect:preselectDefaultCheckbox,modal:false});
+	}
 	// thunar_dbus_service_display_file_properties and _show_item_properties:
 	// a dialog without the Highlight tab, shown by the topmost window, which
 	// answers once the dialog is up (it is not run modally)
