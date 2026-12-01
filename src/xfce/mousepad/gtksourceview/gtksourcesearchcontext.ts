@@ -3,12 +3,15 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 // Partial translation: settings and public search/replace APIs, found tags,
 // non-overlapping occurrence scan, cancellable async navigation.
+// Literal searches use the ported gtk_text_iter_forward_search (gtktextsearch.ts,
+// GLib case folding); regex searches use the GRegex translation (gregex.ts)
+// over the whole visible text, which is what the chunked PCRE2 partial
+// matching of regex_search_scan_segment converges to.
 // Single-line literal searches use mark-backed dirty regions, line batches
 // and high-priority visible-range scans. Multiline/hidden/regex use the
-// conservative full-subject scanner. Pending:
-// GRegex/PCRE partial matches and complete replacement syntax, Unicode
-// casefold, GType dispatch, weak GObject refs and scheme priority handling.
-// JS RegExp is a provisional subset, not GLib regex parity.
+// full-subject scanner. Not translated: GType dispatch, weak GObject refs,
+// scheme priority handling, and the partial-scan timing of the async
+// navigation (the port finishes the scan before answering, see FEATURES.md).
 import {GObject} from '../../../vgtk/object';
 import {GtkTextIter, GtkTextTag} from '../../../vgtk/widgets/textBuffer';
 import {GtkSourceBuffer} from './gtksourcebuffer';
@@ -16,12 +19,25 @@ import {GtkSourceSearchSettings} from './gtksourcesearchsettings';
 import {startsExtraNaturalWord,endsExtraNaturalWord} from './gtksourceiter';
 import {SourceTextIter} from './textIterAdapter';
 import {GtkSourceRegion} from './gtksourceregion';
+import {GRegex,GRegexError,gRegexCheckReplacement,gRegexExpandReplacement,type GMatchInfo} from './gregex';
+import {GtkTextSearch} from './gtktextsearch';
 import type {GtkTextMark} from '../../../vgtk/widgets/textBuffer';
 
-interface Occurrence {start:number;end:number;captures?:RegExpExecArray}
+interface Occurrence {start:number;end:number;captures?:GMatchInfo}
 export interface SearchResult {found:boolean;hasWrappedAround:boolean;matchStart?:GtkTextIter;matchEnd?:GtkTextIter}
-interface ScanState {subject:string;offsets:number[];regex:RegExp;literal:boolean}
-const escapeRegex=(s:string)=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+// one scan over a subject: the visible text of [base, end) of the buffer
+interface ScanState {
+	subject:string;
+	// buffer offset of each UTF-16 unit, plus the end offset
+	offsets:number[];
+	// visible characters and their buffer offsets, for the literal search
+	chars:string[];
+	charOffsets:number[];
+	end:number;
+	literal:GtkTextSearch|null;
+	// next search position: a character index (literal) or UTF-16 index (regex)
+	pos:number;
+}
 const SCAN_BATCH=128;
 const SCAN_BATCH_SIZE=100; // upstream line batch
 
@@ -32,7 +48,7 @@ export class GtkSourceSearchContext extends GObject {
 	private settingsHandler:number;
 	private foundTag:GtkTextTag;
 	private appliedStyle:Record<string,unknown>={};
-	private regex:RegExp|null=null;
+	private regex:GRegex|null=null;
 	private regexError:Error|null=null;
 	private occurrences:Occurrence[]=[];
 	private scan:ScanState|null=null;
@@ -41,12 +57,16 @@ export class GtkSourceSearchContext extends GObject {
 	private literalRegions=false;
 	private editRange:{start:GtkTextMark;end:GtkTextMark;oldEnd:number;oldCount:number}|null=null;
 	private idleScan:ReturnType<typeof setTimeout>|undefined;
+	// an update with nothing to scan still completes in an idle, as the
+	// empty scan_region of update() does
+	private completionPending=false;
 	private generation=0;
 	private taskGeneration=0;
 	private replacingAll=false;
+	private handlersBlocked=false;
 
 	constructor(buffer:GtkSourceBuffer,settings:GtkSourceSearchSettings|null=null) {
-		super({highlight:true,'match-style':null,'occurrences-count':0});
+		super({highlight:true,'match-style':null});
 		this.buffer=buffer;
 		this.settings=settings??new GtkSourceSearchSettings();
 		this.foundTag=buffer.createTag(null);
@@ -68,6 +88,7 @@ export class GtkSourceSearchContext extends GObject {
 	private clearSearch():void {
 		if (this.idleScan!==undefined) clearTimeout(this.idleScan);
 		this.idleScan=undefined;
+		this.completionPending=false;
 		this.scan=null;
 		this.scanRegion?.dispose();this.scanRegion=null;
 		this.highPriorityRegion?.dispose();this.highPriorityRegion=null;
@@ -80,42 +101,46 @@ export class GtkSourceSearchContext extends GObject {
 	}
 	// Use source scalar offsets rather than UTF-16 positions. Invisible text is
 	// omitted from the subject as in GTK_TEXT_SEARCH_VISIBLE_ONLY.
-	private makeSubject(start=0,end=this.buffer!.getCharCount()):{subject:string;offsets:number[]} {
+	private makeSubject(start=0,end=this.buffer!.getCharCount()):ScanState {
 		const b=this.buffer!;
 		let subject='';
-		const offsets:number[]=[];
+		const offsets:number[]=[],chars:string[]=[],charOffsets:number[]=[];
 		for (let i=start;i<end;i++) {
 			const iter=b.getIterAtOffset(i);
 			if (iter.getTags().some(tag=>tag.getProperty('invisible')===true)) continue;
 			const ch=iter.getChar();
 			for (let j=0;j<ch.length;j++) offsets.push(i);
+			chars.push(ch);charOffsets.push(i);
 			subject+=ch;
 		}
-		offsets.push(end);
-		return {subject,offsets};
+		offsets.push(end);charOffsets.push(end);
+		const text=this.settings.getSearchText();
+		const literal=text!==null&&!this.settings.getRegexEnabled()?new GtkTextSearch(chars,text,!this.settings.getCaseSensitive()):null;
+		return {subject,offsets,chars,charOffsets,end,literal,pos:0};
 	}
+	// basic_forward_search over a scan subject, continuing after the
+	// previous occurrence as scan_subregion does
 	private basicForwardSearch(scan:ScanState):Occurrence|undefined {
 		const b=this.buffer;
 		if (!b) return undefined;
-		let match:RegExpExecArray|null;
-		while ((match=scan.regex.exec(scan.subject))!==null) {
-			if (match[0]==='') {
-				// G_REGEX_MATCH_NOTEMPTY; advance one Unicode scalar.
-				const cp=scan.subject.codePointAt(match.index);
-				if (cp===undefined) return undefined;
-				scan.regex.lastIndex=match.index+(cp>0xffff?2:1);
-				continue;
+		if (scan.literal) {
+			for (;;) {
+				const match=scan.literal.forward(scan.pos);
+				if (!match) return undefined;
+				scan.pos=match[1];
+				const start=scan.charOffsets[match[0]];
+				const end=match[1]>match[0]?scan.charOffsets[match[1]-1]+1:start;
+				if (this.settings.getAtWordBoundaries()&&
+					(!startsExtraNaturalWord(new SourceTextIter(b.getIterAtOffset(start)),false)||
+					!endsExtraNaturalWord(new SourceTextIter(b.getIterAtOffset(end)),false))) continue;
+				return {start,end};
 			}
-			const start=scan.offsets[match.index];
-			const last=scan.offsets[match.index+match[0].length-1];
-			const end=last+1;
-			if (scan.literal&&this.settings.getAtWordBoundaries()) {
-				if (!startsExtraNaturalWord(new SourceTextIter(b.getIterAtOffset(start)),false)||
-					!endsExtraNaturalWord(new SourceTextIter(b.getIterAtOffset(end)),false)) continue;
-			}
-			return {start,end,captures:scan.literal?undefined:match};
 		}
-		return undefined;
+		if (!this.regex||this.regexError) return undefined;
+		const match=this.regex.match(scan.subject,scan.pos);
+		if (!match) return undefined;
+		scan.pos=match.end;
+		return {start:scan.offsets[match.start],end:scan.offsets[match.end-1]+1,captures:match};
 	}
 	private smartForwardSearch(offset:number):Occurrence|undefined {
 		this.finishScan();
@@ -133,7 +158,6 @@ export class GtkSourceSearchContext extends GObject {
 		if(!this.buffer||start.equal(end))return;
 		this.scanRegion??=new GtkSourceRegion(this.buffer);
 		this.scanRegion.addSubregion(start,end);
-		this.setProperty('occurrences-count',-1);
 	}
 	private getFirstSubregion(region:GtkSourceRegion|null):[GtkTextIter,GtkTextIter]|null{
 		if(!region)return null;
@@ -149,9 +173,9 @@ export class GtkSourceSearchContext extends GObject {
 	}
 	private scanSubregion(start:GtkTextIter,end:GtkTextIter):void{
 		const b=this.buffer!;
-		if(start.compare(end)>=0||!this.regex)return;
+		if(start.compare(end)>=0||this.settings.getSearchText()===null)return;
 		this.removeOccurrencesInRange(start,end);
-		const scan={...this.makeSubject(start.getOffset(),end.getOffset()),regex:new RegExp(this.regex.source,this.regex.flags),literal:true};
+		const scan=this.makeSubject(start.getOffset(),end.getOffset());
 		for(let occurrence=this.basicForwardSearch(scan);occurrence;occurrence=this.basicForwardSearch(scan)){
 			this.occurrences.push(occurrence);
 			b.applyTag(this.foundTag,b.getIterAtOffset(occurrence.start),b.getIterAtOffset(occurrence.end));
@@ -173,10 +197,12 @@ export class GtkSourceSearchContext extends GObject {
 		const limit=b.getIterAtLine(start.getLine()+SCAN_BATCH_SIZE);
 		this.scanSubregion(start,limit.compare(end)<0?limit:end);
 	}
+	// idle_scan_normal_search: notify::occurrences-count once the scan region
+	// is empty, and only then
 	private completeRegionScan():void{
 		if(!this.scanRegion||!this.scanRegion.isEmpty())return;
 		this.scanRegion.dispose();this.scanRegion=null;
-		this.setProperty('occurrences-count',this.occurrences.length);
+		this.notify('occurrences-count');
 	}
 	private clearEditRange():void{
 		if(this.editRange&&this.buffer){
@@ -190,6 +216,7 @@ export class GtkSourceSearchContext extends GObject {
 			b.getText()===b.getText(b.getStartIter(),b.getEndIter(),false);
 	}
 	private beforeEdit(start:GtkTextIter,end:GtkTextIter):void{
+		if(this.handlersBlocked)return;
 		this.clearTask();
 		if(!this.literalRegions||this.replacingAll||!this.buffer)return;
 		const b=this.buffer;
@@ -202,7 +229,7 @@ export class GtkSourceSearchContext extends GObject {
 		this.removeOccurrencesInRange(lo,hi);
 	}
 	private afterEdit():void{
-		if(this.replacingAll||!this.buffer)return;
+		if(this.handlersBlocked||this.replacingAll||!this.buffer)return;
 		const b=this.buffer,edit=this.editRange;
 		if(!this.literalRegions||!edit||!this.canScanLiteralRegions()){this.update();return;}
 		const delta=b.getCharCount()-edit.oldCount;
@@ -211,9 +238,8 @@ export class GtkSourceSearchContext extends GObject {
 		this.clearEditRange();
 		this.highPriorityRegion?.dispose();this.highPriorityRegion=null;
 		this.addSubregionToScan(start,end);
-		this.completeRegionScan();
-		if(!this.hasPending())this.setProperty('occurrences-count',this.occurrences.length);
-		this.installIdleScan();
+		if(this.scanRegion?.isEmpty())this.completeRegionScan();
+		else this.installIdleScan();
 	}
 	private idleScanNormalSearch():void {
 		if(!this.buffer)return;
@@ -228,7 +254,7 @@ export class GtkSourceSearchContext extends GObject {
 			const occurrence=this.basicForwardSearch(this.scan);
 			if (!occurrence) {
 				this.scan=null;
-				this.setProperty('occurrences-count',this.occurrences.length);
+				this.notify('occurrences-count');
 				return;
 			}
 			this.occurrences.push(occurrence);
@@ -236,11 +262,16 @@ export class GtkSourceSearchContext extends GObject {
 		}
 	}
 	private installIdleScan():void {
-		if (this.idleScan!==undefined||!this.hasPending()) return;
+		if (this.idleScan!==undefined||!(this.hasPending()||this.completionPending)) return;
 		const generation=this.generation;
 		this.idleScan=setTimeout(()=>{
 			this.idleScan=undefined;
 			if (generation!==this.generation) return;
+			if (this.completionPending&&!this.hasPending()) {
+				this.completionPending=false;
+				this.notify('occurrences-count');
+				return;
+			}
 			this.idleScanNormalSearch();
 			this.installIdleScan();
 		},0);
@@ -249,16 +280,21 @@ export class GtkSourceSearchContext extends GObject {
 		if (this.idleScan!==undefined) clearTimeout(this.idleScan);
 		this.idleScan=undefined;
 		while (this.hasPending()) this.idleScanNormalSearch();
+		if (this.completionPending) {
+			this.completionPending=false;
+			this.notify('occurrences-count');
+		}
 	}
+	// update_regex: \b around the pattern for at-word-boundaries, G_REGEX_CASELESS
+	// unless case-sensitive, always G_REGEX_MULTILINE and G_REGEX_MATCH_NOTEMPTY
 	private updateRegex():void {
 		const previous=this.regexError;
 		this.regex=null;
 		this.regexError=null;
 		const text=this.settings.getSearchText();
-		if (text!==null) {
-			let pattern=this.settings.getRegexEnabled()?text:escapeRegex(text);
-			if (this.settings.getRegexEnabled()&&this.settings.getAtWordBoundaries()) pattern='\\b'+pattern+'\\b';
-			try { this.regex=new RegExp(pattern,'gmu'+(this.settings.getCaseSensitive()?'':'i')); }
+		if (text!==null&&this.settings.getRegexEnabled()) {
+			const pattern=this.settings.getAtWordBoundaries()?'\\b'+text+'\\b':text;
+			try { this.regex=new GRegex(pattern,{caseless:!this.settings.getCaseSensitive(),multiline:true}); }
 			catch (error) { this.regexError=error instanceof Error?error:Error(String(error)); }
 		}
 		if (previous!==this.regexError) this.notify('regex-error');
@@ -267,14 +303,16 @@ export class GtkSourceSearchContext extends GObject {
 		if (!this.buffer||this.replacingAll) return;
 		this.clearSearch();
 		this.updateRegex();
-		if (!this.regex||this.buffer.getCharCount()===0) {
-			this.setProperty('occurrences-count',0);
+		const text=this.settings.getSearchText();
+		if (text===null||this.regexError||this.buffer.getCharCount()===0) {
+			this.completionPending=true;
+			this.buffer.emit('search-start',this);
+			this.installIdleScan();
 			return;
 		}
 		this.literalRegions=this.canScanLiteralRegions();
 		if(this.literalRegions)this.addSubregionToScan(...this.buffer.getBounds());
-		else this.scan={...this.makeSubject(),regex:this.regex,literal:!this.settings.getRegexEnabled()};
-		this.setProperty('occurrences-count',-1);
+		else this.scan=this.makeSubject();
 		this.buffer.emit('search-start',this);
 		this.installIdleScan();
 	}
@@ -291,6 +329,10 @@ export class GtkSourceSearchContext extends GObject {
 		];
 		this.syncFoundTag();
 	}
+	// g_signal_handlers_block_matched on the buffer's insert-text and
+	// delete-range handlers of this context, as mousepad-document.c does
+	// while no search widget is visible: the occurrences go stale
+	setBufferHandlersBlocked(blocked:boolean):void{this.handlersBlocked=blocked;}
 	private detachBuffer():void {
 		const buffer=this.buffer;
 		if (!buffer) return;
@@ -299,7 +341,6 @@ export class GtkSourceSearchContext extends GObject {
 		buffer.getTagTable().remove(this.foundTag);
 		this.bufferHandlers=[];
 		this.buffer=null;
-		this.setProperty('occurrences-count',0);
 	}
 	override dispose():void {
 		this.detachBuffer();
@@ -354,27 +395,30 @@ export class GtkSourceSearchContext extends GObject {
 		return this.result(occurrence,wrapped);
 	}
 	backwardAsync(iter:GtkTextIter,signal?:AbortSignal):Promise<SearchResult> { return this.searchAsync(iter,false,signal); }
-	private regexReplace(occurrence:Occurrence,replace:string):string {
-		const captures=occurrence.captures;
-		if (!captures) return replace;
-		// GLib's common numeric/named backreferences and escapes. Remaining
-		// case conversion/control escapes are explicitly unsupported.
-		return replace.replace(/\\(g<([^>]+)>|[0-9]+|[nrt\\]|.)/g,(_whole:string,escape:string,name:string|undefined)=>{
-			if (name!==undefined) return /^\d+$/.test(name)?captures[Number(name)]??'':captures.groups?.[name]??'';
-			if (/^\d+$/.test(escape)) return captures[Number(escape)]??'';
-			switch(escape) {
-				case 'n':return '\n';case 'r':return '\r';case 't':return '\t';case '\\':return '\\';
-				default:throw Error('Unsupported GLib regex replacement escape: '+escape);
-			}
-		});
+	// regex_replace: match again, anchored at the occurrence start in the
+	// current text, so lookarounds and backreferences see the buffer as it is
+	private regexReplacement(start:number,end:number,replace:string):string|null {
+		if (!this.regex||this.regexError) return null;
+		const subject=this.makeSubject();
+		const at=subject.offsets.indexOf(start);
+		if (at<0) return null;
+		const match=this.regex.matchAt(subject.subject,at);
+		if (!match||subject.offsets[match.end-1]+1!==end) return null;
+		return gRegexExpandReplacement(replace,match);
 	}
+	// gtk_source_search_context_replace. A malformed replacement is the
+	// GError of g_regex_replace: nothing is replaced and FALSE returned.
 	replace(matchStart:GtkTextIter,matchEnd:GtkTextIter,replace:string,replaceLength=-1):boolean {
 		const buffer=this.buffer;
 		if (!buffer) return false;
 		const occurrence=this.smartForwardSearch(matchStart.getOffset());
 		if (!occurrence||occurrence.start!==matchStart.getOffset()||occurrence.end!==matchEnd.getOffset()) return false;
+		let replacement=replace;
+		if (this.settings.getRegexEnabled()) {
+			try { const expanded=this.regexReplacement(occurrence.start,occurrence.end,replace); if (expanded===null) return false; replacement=expanded; }
+			catch (error) { if (error instanceof GRegexError) return false; throw error; }
+		}
 		const start=buffer.getIterAtOffset(occurrence.start),end=buffer.getIterAtOffset(occurrence.end);
-		const replacement=this.settings.getRegexEnabled()?this.regexReplace(occurrence,replace):replace;
 		const startMark=buffer.createMark(null,start,true);
 		buffer.beginUserAction();
 		try {
@@ -388,11 +432,21 @@ export class GtkSourceSearchContext extends GObject {
 		}
 		return true;
 	}
+	// gtk_source_search_context_replace_all. The occurrences come from a
+	// complete scan before the first replacement, so a regex match next to an
+	// earlier replacement sees the text before it (upstream scans the
+	// not yet scanned part on the replaced text).
 	replaceAll(replace:string,replaceLength=-1):number {
 		const buffer=this.buffer;
 		if (!buffer) return 0;
+		let hasReferences=false;
+		if (this.settings.getRegexEnabled()) {
+			if (!this.regex||this.regexError) return 0;
+			try { hasReferences=gRegexCheckReplacement(replace).hasReferences; }
+			catch (error) { if (error instanceof GRegexError) return 0; throw error; }
+		}
 		this.finishScan();
-		const occurrences=this.occurrences.map(o=>({occurrence:o,replacement:this.settings.getRegexEnabled()?this.regexReplace(o,replace):replace}));
+		const occurrences=this.occurrences.slice();
 		const highlight=buffer.getHighlightMatchingBrackets();
 		let offsetDelta=0,count=0;
 		this.replacingAll=true;
@@ -400,10 +454,11 @@ export class GtkSourceSearchContext extends GObject {
 		buffer.saveAndClearSelection();
 		buffer.beginUserAction();
 		try {
-			for (const {occurrence,replacement} of occurrences) {
+			for (const occurrence of occurrences) {
+				const replacement=hasReferences&&occurrence.captures?gRegexExpandReplacement(replace,occurrence.captures):replace;
 				const start=buffer.getIterAtOffset(occurrence.start+offsetDelta),end=buffer.getIterAtOffset(occurrence.end+offsetDelta);
 				buffer.delete(start,end);
-				buffer.insert(end,replacement,this.settings.getRegexEnabled()?-1:replaceLength);
+				buffer.insert(end,replacement,hasReferences?-1:replaceLength);
 				offsetDelta=end.getOffset()-occurrence.end;
 				count++;
 			}
@@ -420,7 +475,8 @@ export class GtkSourceSearchContext extends GObject {
 	// lines. Regex/multiline/hidden text must retain ordered scan semantics.
 	updateHighlight(start:GtkTextIter,end:GtkTextIter,synchronous:boolean):void{
 		const b=this.buffer;
-		if(!b||!this.hasPending())return;
+		if(!b)return;
+		if(!this.hasPending()){if(synchronous&&this.completionPending)this.finishScan();return;}
 		if(!this.literalRegions){if(synchronous)this.finishScan();else this.installIdleScan();return;}
 		const lo=b.getIterAtLine(start.getLine()),hi=b.getIterAtLine(end.getLine()+1);
 		const part=this.scanRegion?.intersectSubregion(lo,hi);
