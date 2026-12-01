@@ -186,6 +186,21 @@ async function runArm(browser, arm, shared, transcript) {
 	const popup = async (label, timeout = 8000) => {
 		try { return await poll(label, () => step('newSurfaces'), r => r.length > 0, timeout); } catch { return []; }
 	};
+	// a popup to be clicked: its rectangle read until two reads 250 ms apart
+	// agree, so a click lands where a user would see the control. In headed
+	// Firefox at DPR 2 the action bubble was still laying out when its
+	// buttons were measured, and the "No" click dismissed the body instead.
+	const settledPopup = async label => {
+		let last = (await popup(label))[0];
+		for (let i = 0; last && i < 20; i++) {
+			await pause(250);
+			const next = (await step('newSurfaces'))[0];
+			if (!next) break;
+			if (['x', 'y', 'width', 'height'].every(k => Math.abs(next[k] - last[k]) < 0.5)) return next;
+			last = next;
+		}
+		return last;
+	};
 	const shot = async label => writeFile(join(out, browser.engine + '-' + shared.dpr + '-' + arm + '-' + label + '.png'), await page.screenshot());
 
 	// the default kernel mode, as the live site runs; NOTIFYD_EXTRA_QUERY adds
@@ -235,7 +250,7 @@ async function runArm(browser, arm, shared, transcript) {
 	await settle('expiry', 6000);
 	await step('markSurfaces');
 	await notify('Notify hover 2500', ['diff-app', 0, '', 'Hover', 'held', [], {}, 2500]);
-	const hover = (await popup('hover popup'))[0];
+	const hover = await settledPopup('hover popup');
 	rec('hover popup', !!hover);
 	if (hover) {
 		// several motion events, as a real pointer gives: upstream pauses the
@@ -249,18 +264,18 @@ async function runArm(browser, arm, shared, transcript) {
 	// clicks: default action, dismiss, action button
 	await step('markSurfaces');
 	const def = await notify('Notify default action', ['diff-app', 0, '', 'Default', 'click body', ['default', 'Open'], {}, 0]);
-	const defPopup = (await popup('default popup'))[0];
+	const defPopup = await settledPopup('default popup');
 	rec('default popup', !!defPopup);
 	if (defPopup) { await page.click(defPopup.x + defPopup.width / 2, defPopup.y + defPopup.height / 2); }
 	await settle('default click', 2000);
 	await step('markSurfaces');
 	await notify('Notify dismiss', ['diff-app', 0, '', 'Dismiss', 'click me', [], {}, 0]);
-	const dis = (await popup('dismiss popup'))[0];
+	const dis = await settledPopup('dismiss popup');
 	if (dis) await page.click(dis.x + dis.width / 2, dis.y + dis.height / 2);
 	await settle('dismiss click', 2000);
 	await step('markSurfaces');
 	const act = await notify('Notify actions', ['diff-app', 0, '', 'Actions', 'press No', ['yes', 'Yes', 'no', 'No'], {}, 0]);
-	const actPopup = (await popup('actions popup'))[0];
+	const actPopup = await settledPopup('actions popup');
 	if (arm === 'native') shared.buttons = await step('bubbleButtons', 'Actions');
 	const no = shared.buttons?.find(b => b.text === 'No');
 	rec('action buttons', shared.buttons?.map(b => b.text) ?? null);
