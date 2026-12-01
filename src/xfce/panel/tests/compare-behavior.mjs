@@ -283,14 +283,15 @@ async function suite(native) {
 		await waitWindow('About the Xfce Desktop Environment');
 		return observe(native, base);
 	});
-	await run('applications menu settings manager', async base => {
-		const p = await pluginPoint(native, 'applicationsmenu-1');
-		await click(p.x, p.y, 'left', 1500);
-		const item = await menuPoint(native, 'apps-settings', 'Settings Manager');
-		await click(item.x, item.y, 'left', 1500);
-		await sleep(2500);
-		return observe(native, base);
-	});
+	for (const [name, label] of [['apps-terminal', 'Terminal Emulator'], ['apps-files', 'File Manager'], ['apps-run', 'Run Program...']])
+		await run('applications menu ' + label, async base => {
+			const p = await pluginPoint(native, 'applicationsmenu-1');
+			await click(p.x, p.y, 'left', 1500);
+			const item = await menuPoint(native, name, label);
+			await click(item.x, item.y, 'left', 1500);
+			await sleep(2500);
+			return observe(native, base);
+		});
 	await run('applications menu keyboard', async base => {
 		const p = await pluginPoint(native, 'applicationsmenu-1');
 		await click(p.x, p.y, 'left', 1500);
