@@ -8,10 +8,11 @@ const fsNode = require('node:fs');
 const built = path.resolve(__dirname, '../../../.parity/xfdesktop-settings-tests');
 const base = built + '/xfce/xfdesktop-settings/';
 const {XfdesktopKeyboardShortcuts, sections} = require(base + 'xfdesktop-keyboard-shortcuts.js');
-const editor = require(base + 'xfce-shortcuts-editor.js');
+const editor = require(base + 'xfdesktop-keyboard-shortcuts-settings.js');
 const {xfdesktop_keyboard_shortcut_settings_init} = require(base + 'xfdesktop-keyboard-shortcuts-settings.js');
-const {gtk_accelerator_parse, gtk_accelerator_name} = require(base + 'gtk/gtkaccelgroup.js');
-const {gdk_keyval_from_name, gdk_keyval_name, gdk_keyval_to_lower} = require(base + 'gdk/gdkkeys.js');
+// the canonical GTK 3.24 accelerator and keysym code in vgtk
+const {gtkAcceleratorParse: gtk_accelerator_parse, gtkAcceleratorName: gtk_accelerator_name} = require(built + '/vgtk/widgets/gtkAccelerator.js');
+const {gdkKeyvalFromName: gdk_keyval_from_name, gdkKeyvalName: gdk_keyval_name, gdkKeyvalToLower: gdk_keyval_to_lower} = require(built + '/vgtk/widgets/gdkKeysyms.js');
 const fixture = name => fsNode.readFileSync(path.join(__dirname, 'fixtures', 'accels-' + name + '.scm'), 'latin1');
 const HOME_FILE = '/home/user/.config/xfce4/desktop/accels.scm';
 const LOADED = '; xfdesktop-settings GtkAccelMap rc-file\n; comment\n(gtk_accel_path "<Actions>/XfceDesktop/reload" "<Primary>F8")\n; (gtk_accel_path "<Actions>/XfceDesktop/reload-1" "F5")\n(gtk_accel_path "<Actions>/Foo/bar" "")\n(gtk_accel_path "<Actions>/Foo/baz" "<Alt>x")\n(gtk_accel_path "<Actions>/XfdesktopIconView/activate" "")\n(gtk_accel_path "<Actions>/Foo/oct\\101" "<Shift><Control>q")\n';
@@ -139,29 +140,40 @@ test('an external change reloads into the map without resetting other entries an
 	await model.xfdesktop_keyboard_shortcuts_shutdown();
 });
 
-test('editor checks, edits, clears and resets the accel map like xfce-shortcuts-editor.c', async () => {
+// The libxfce4ui editor (src/xfce/libxfce4ui/xfce-shortcuts-editor.ts, tested
+// in its own suite) runs in the view on this accel map through the worker's
+// accel-foreach and accel-change messages.
+const change = (model, path, accel) => {
+	const {key, mods} = gtk_accelerator_parse(accel);
+	return model.accel_map.gtk_accel_map_change_entry(path, key, mods, true);
+};
+const holder = (model, accel) => {
+	const {key, mods} = gtk_accelerator_parse(accel);
+	let found = null;
+	model.accel_map.gtk_accel_map_foreach_unfiltered((path, k, m) => { if (found === null && k === key && m === mods) found = path; });
+	return found;
+};
+
+test('the accel map answers the editor: conflicts, edits, clears and resets', async () => {
 	const fs = guest();
 	const model = await settingsProcess(fs);
 	xfdesktop_keyboard_shortcut_settings_init(model);
 	await tick(20);
 	fs.writes.length = 0;
 	const reload = '<Actions>/XfceDesktop/reload';
-	assert.deepEqual(editor.xfce_shortcuts_editor_validate_shortcut(model, reload, 'F5'), {kind: 'in-use', command: 'reload-1'});
-	assert.deepEqual(editor.xfce_shortcuts_editor_validate_shortcut(model, reload, ''), {kind: 'rejected'});
-	assert.deepEqual(editor.xfce_shortcuts_editor_validate_shortcut(model, reload, '<Foo>x'), {kind: 'rejected'});
+	assert.equal(holder(model, 'F5'), '<Actions>/XfceDesktop/reload-1');
 	// The current shortcut again: gtk_accel_map_change_entry returns FALSE.
-	assert.deepEqual(editor.xfce_shortcuts_editor_validate_shortcut(model, reload, '<Control>r'), {kind: 'rejected'});
-	assert.deepEqual(editor.xfce_shortcuts_editor_validate_shortcut(model, reload, '<Shift><Control>F8'), {kind: 'accepted', accelerator: '<Primary><Shift>F8'});
+	assert.equal(change(model, reload, '<Control>r'), false);
+	assert.equal(change(model, reload, '<Shift><Control>F8'), true);
+	assert.equal(editor.xfce_shortcuts_editor_lookup(model, reload), '<Primary><Shift>F8');
 	await tick(20);
 	assert.equal(fs.writes.length, 1);
 	assert.match(fs.writes[0][1], /^\(gtk_accel_path "<Actions>\/XfceDesktop\/reload" "<Primary><Shift>F8"\)$/m);
-	assert.deepEqual(editor.xfce_shortcuts_editor_shortcut_clear_clicked(model, reload), {kind: 'changed', accelerator: ''});
-	assert.deepEqual(editor.xfce_shortcuts_editor_shortcut_clear_clicked(model, reload), {kind: 'unchanged'});
-	assert.deepEqual(editor.xfce_shortcuts_editor_shortcut_reset_clicked(model, reload), {kind: 'changed', accelerator: '<Primary>r'});
-	// Escape is unselect-all's default; resetting an action whose default is
-	// taken warns and changes nothing.
-	editor.xfce_shortcuts_editor_validate_shortcut(model, '<Actions>/XfceDesktop/next-background', 'Escape');
-	assert.deepEqual(editor.xfce_shortcuts_editor_validate_shortcut(model, '<Actions>/XfdesktopIconView/arrange-icons', 'Escape'), {kind: 'in-use', command: 'unselect-all'});
+	assert.equal(model.accel_map.gtk_accel_map_change_entry(reload, 0, 0, true), true);
+	assert.equal(model.accel_map.gtk_accel_map_change_entry(reload, 0, 0, true), false);
+	assert.equal(change(model, reload, '<Primary>r'), true);
+	// Escape is unselect-all's default, so a reset to it is a conflict.
+	assert.equal(holder(model, 'Escape'), '<Actions>/XfdesktopIconView/unselect-all');
 	await tick(1100);
 	await model.xfdesktop_keyboard_shortcuts_shutdown();
 	assert.equal(sections.flatMap(s => s.entries).length, 46);
@@ -171,8 +183,8 @@ test('edits after registration produce the oracle file', async () => {
 	const fs = guest();
 	const model = await settingsProcess(fs);
 	xfdesktop_keyboard_shortcut_settings_init(model);
-	editor.xfce_shortcuts_editor_validate_shortcut(model, '<Actions>/XfceDesktop/next-background', '<Primary><Alt>n');
-	editor.xfce_shortcuts_editor_validate_shortcut(model, '<Actions>/XfdesktopFileIconManager/rename', '<Shift>F2');
+	change(model, '<Actions>/XfceDesktop/next-background', '<Primary><Alt>n');
+	change(model, '<Actions>/XfdesktopFileIconManager/rename', '<Shift>F2');
 	assert.equal(model.accel_map_text(), fixture('edited'));
 	for (const name of ['crlf', 'garbage']) {
 		const input = name === 'crlf'

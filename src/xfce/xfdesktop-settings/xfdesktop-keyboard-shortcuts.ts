@@ -63,7 +63,7 @@ export const sections: ShortcutSection[] = [
 
 import type { FileSystem, Unsubscribe } from '../../vgtk/platform';
 import { GtkAccelMap } from './gtk/gtkaccelmap';
-import { gtk_accelerator_name, gtk_accelerator_parse } from './gtk/gtkaccelgroup';
+import { gtkAcceleratorName as gtk_accelerator_name, gtkAcceleratorParse as gtk_accelerator_parse } from '../../vgtk/widgets/gtkAccelerator';
 import { g_strescape, latin1ToBytes, utf8ToLatin1 } from './glib/gstrfuncs';
 
 const ACCEL_MAP_REL_DIR = 'xfce4/desktop/';

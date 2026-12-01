@@ -110,9 +110,10 @@ test('xfconf unavailable: the Desktop Settings error dialog with a Quit button',
 	assert.equal(error, 'Could not connect: No such file or directory');
 	const done = worker.xfconf_unavailable_dialog(error);
 	await tick();
-	assert.deepEqual(sent.at(-1), {type: 'message-dialog', payload: {parent: false, title: 'Desktop Settings', icon: 'dialog-error', primary: 'Unable to contact settings server', secondary: error,
-		buttons: [{stock_id: 'application-exit', label: 'Quit', response: -3, iconUrl: 'icon:application-exit@16'}], id: 1, iconUrl: 'icon:dialog-error@48'}});
-	worker.receive({type: 'dialog-response', payload: {id: 1, response: -3}});
+	assert.deepEqual(sent.at(-1), {type: 'xfce-dialog', payload: {id: 1, toplevel: true, icons: {'dialog-error@48': 'icon:dialog-error@48', 'application-exit@16': 'icon:application-exit@16'},
+		spec: {title: 'Desktop Settings', icon: 'dialog-error', primary: 'Unable to contact settings server', secondary: error,
+			buttons: [{type: 'mixed', label: 'Quit', response: -3, icon: 'application-exit'}], modal: true}}});
+	worker.receive({type: 'xfce-dialog-response', payload: {id: 1, response: -3}});
 	assert.equal(await done, -3);
 });
 
@@ -128,22 +129,22 @@ test('placement direction: the confirm dialog runs, xfdesktop --arrange is spawn
 	writes.length = 0;
 	worker.receive({type: 'setting', payload: {widget: 'combo_orientation', property: 'active', value: 3}});
 	await tick(10);
-	const dialog = sent.filter(m => m.type === 'message-dialog').at(-1).payload;
-	assert.deepEqual([dialog.title, dialog.icon, dialog.primary, dialog.secondary, dialog.buttons.map(b => [b.label, b.response, b.stock_id])],
-		[null, 'dialog-question', 'Would you like to arrange all existing\nicons according to the selected orientation?', null, [['Cancel', -9, undefined], ['Arrange icons', -8, 'view-sort-ascending']]]);
+	const dialog = sent.filter(m => m.type === 'xfce-dialog').at(-1).payload;
+	assert.deepEqual([dialog.toplevel, dialog.spec.title, dialog.spec.icon, dialog.spec.primary, dialog.spec.secondary, dialog.spec.buttons.map(b => [b.label, b.response, b.icon])],
+		[false, undefined, 'dialog-question', 'Would you like to arrange all existing\nicons according to the selected orientation?', undefined, [['Cancel', -9, undefined], ['Arrange icons', -8, 'view-sort-ascending']]]);
 	assert.deepEqual(writes, []);
-	worker.receive({type: 'dialog-response', payload: {id: dialog.id, response: -8}});
+	worker.receive({type: 'xfce-dialog-response', payload: {id: dialog.id, response: -8}});
 	await tick(10);
 	assert.deepEqual(svc.spawned, [['xfdesktop', '--arrange']]);
 	assert.deepEqual(writes, [['/desktop-icons/gravity', {signature: 'i', value: 3}]]);
 	// An xfconf change that moves the combo pops the dialog too, and
 	// writes nothing back.
-	const count = sent.filter(m => m.type === 'message-dialog').length;
+	const count = sent.filter(m => m.type === 'xfce-dialog').length;
 	emit('/desktop-icons/gravity', 5);
 	await tick(10);
-	const external = sent.filter(m => m.type === 'message-dialog');
+	const external = sent.filter(m => m.type === 'xfce-dialog');
 	assert.equal(external.length, count + 1);
-	worker.receive({type: 'dialog-response', payload: {id: external.at(-1).payload.id, response: -9}});
+	worker.receive({type: 'xfce-dialog-response', payload: {id: external.at(-1).payload.id, response: -9}});
 	await tick(10);
 	assert.deepEqual(writes.length, 1);
 	assert.deepEqual(svc.spawned.length, 1);

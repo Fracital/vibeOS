@@ -10,7 +10,7 @@ import {GtkLabel} from '../../vgtk/widgets/label';
 import {separateUlinePattern} from '../../vgtk/widgets/mnemonic';
 import {GtkButton} from '../../vgtk/widgets/button';
 import {GtkImage} from '../../vgtk/widgets/image';
-import type {GtkDialog} from '../../vgtk/widgets/window';
+import type {GtkDialog,GtkWindow} from '../../vgtk/widgets/window';
 import type {GtkWidget} from '../../vgtk/widgets/widget';
 import type {DesktopKeyboardGrab} from '../../vgtk/widgets/inputGrab';
 import {gtkAcceleratorParse,gtkAcceleratorName,gtkAcceleratorGetLabel,acceleratorGetLabel} from '../../vgtk/widgets/gtkAccelerator';
@@ -28,20 +28,30 @@ export interface XfceShortcutsEntry {
 	hasCallback?:boolean;
 }
 export interface XfceShortcutsEditorSection {sectionName:string|null;entries:readonly XfceShortcutsEntry[]}
-// the GtkAccelMap calls the editor makes
+// the GtkAccelMap calls the editor makes. A program whose accel map lives
+// in its worker (xfdesktop-settings) answers foreachUnfiltered and
+// changeEntry asynchronously; the editor awaits them inside the
+// validate-shortcut handler, which the capture dialog already awaits.
 export interface XfceShortcutsAccelMap {
 	// gtk_accel_map_lookup_entry: undefined when the path has no entry
 	lookupEntry(path:string):{key:number;mods:number}|undefined;
 	// gtk_accel_map_foreach_unfiltered
-	foreachUnfiltered(func:(path:string,key:number,mods:number,changed:boolean)=>void):void;
+	foreachUnfiltered(func:(path:string,key:number,mods:number,changed:boolean)=>void):void|Promise<void>;
 	// gtk_accel_map_change_entry
-	changeEntry(path:string,key:number,mods:number,replace:boolean):boolean;
+	changeEntry(path:string,key:number,mods:number,replace:boolean):boolean|Promise<boolean>;
 }
 export interface XfceShortcutsEditorHost {
 	// gtk_dialog_run of a transient dialog (ViewContext.mountTransient)
 	mountTransient?(dialog:GtkDialog):()=>void;
 	// gdk_seat_grab of the keyboard (ViewContext.keyboardGrab)
 	keyboardGrab?:DesktopKeyboardGrab;
+	// themed icon name to image URL, for a view that cannot look icons up
+	// itself (the worker resolves them)
+	iconSource?:(name:string,size:number)=>string|undefined;
+	// g_warning from libxfce4kbd-private, for the host to print
+	warning?:(domain:string,text:string)=>void;
+	// gtk_widget_get_toplevel (editor), the warning dialogs' parent
+	toplevel?:GtkWindow;
 }
 
 // gtk_accel_map for entries no accel group is connected to: an unknown path
@@ -68,7 +78,7 @@ export function simpleAccelMap(entries:Iterable<{path:string;accel:string}>,chan
 // The editor uses the same libxfce4ui warning dialog as other ports.
 export function xfceDialogShowWarning(host:XfceShortcutsEditorHost,secondary:string|null,primary:string):Promise<number>{
 	if(!host.mountTransient)return Promise.reject(Error('xfce shortcuts editor: no transient dialog host'));
-	const {dialog}=xfceMessageDialogNew(warningDialogSpec(primary,secondary??undefined));
+	const {dialog}=xfceMessageDialogNew(warningDialogSpec(primary,secondary??undefined),{parent:host.toplevel,iconSource:host.iconSource});
 	return runXfceMessageDialog(dialog,host.mountTransient);
 }
 
@@ -128,10 +138,10 @@ export class XfceShortcutsEditor extends GtkBox {
 				const shortcutButton=new GtkButton({label:key.key>0?gtkAcceleratorGetLabel(key.key,key.mods):'...','tooltip-text':'The current shortcut. Click to edit...',visible:true});
 				box2.packStart(shortcutButton,true,true,0);
 				shortcutButton.connect('clicked',()=>void this.shortcutClicked(shortcutButton,entry,arrayIdx,displayedLabel));
-				const clearButton=iconButton('edit-clear','Clear the shortcut');
+				const clearButton=iconButton('edit-clear','Clear the shortcut',this.host.iconSource);
 				box2.packEnd(clearButton,false,true,0);
 				clearButton.connect('clicked',()=>this.shortcutClearClicked(shortcutButton,entry));
-				const resetButton=iconButton('edit-undo','Restore the default shortcut');
+				const resetButton=iconButton('edit-undo','Restore the default shortcut',this.host.iconSource);
 				box.packEnd(resetButton,false,false,0);
 				resetButton.connect('clicked',()=>void this.shortcutResetClicked(resetButton,shortcutButton,entry,arrayIdx));
 				row++;
@@ -152,9 +162,9 @@ export class XfceShortcutsEditor extends GtkBox {
 		return paths;
 	}
 	// xfce_shortcuts_editor_shortcut_check over gtk_accel_map_foreach_unfiltered
-	private shortcutInUse(key:number,mods:number,currentPath:string,sectionIndex:number):ShortcutInfo{
+	private async shortcutInUse(key:number,mods:number,currentPath:string,sectionIndex:number):Promise<ShortcutInfo>{
 		const info:ShortcutInfo={inUse:false,mods,key,currentPath,otherPath:null,pathsWithOverlapAllowed:this.buildPathsWithOverlapAllowedSet(sectionIndex)};
-		this.accelMap.foreachUnfiltered((path,k,m)=>{
+		await this.accelMap.foreachUnfiltered((path,k,m)=>{
 			if(info.inUse)return;
 			info.inUse=info.mods===m&&info.key===k&&info.currentPath!==path&&!(info.pathsWithOverlapAllowed?.has(path)??false);
 			if(info.inUse)info.otherPath=path;
@@ -173,45 +183,57 @@ export class XfceShortcutsEditor extends GtkBox {
 		if(!shortcut.length)return false;
 		const {key,mods}=gtkAcceleratorParse(shortcut);
 		if(key===0)return false;
-		const info=this.shortcutInUse(key,mods,entry.accelPath!,sectionIndex);
+		const info=await this.shortcutInUse(key,mods,entry.accelPath!,sectionIndex);
 		if(info.inUse){await this.showInUse(info.otherPath!).catch(()=>undefined);return false;}
-		return this.accelMap.changeEntry(entry.accelPath!,key,mods,true);
+		return await this.accelMap.changeEntry(entry.accelPath!,key,mods,true);
 	}
 	// xfce_shortcuts_editor_shortcut_clicked
 	private async shortcutClicked(widget:GtkButton,entry:XfceShortcutsEntry,sectionIndex:number,displayedLabel:string):Promise<void>{
 		const dialog=new XfceShortcutDialog('',displayedLabel,'',{
 			label:acceleratorGetLabel,
+			iconSource:this.host.iconSource,
+			warning:this.host.warning,
 			validate:shortcut=>this.validateShortcut(shortcut,entry,sectionIndex),
 		});
-		this.lastDialog=dialog;
+		this.lastDialog=dialog;this.openDialog=dialog;
 		try{
 			if(!this.host.mountTransient)throw Error('xfce shortcuts editor: no transient dialog host');
-			const response=await dialog.run(this.host.keyboardGrab,this.host.mountTransient);
+			const response=await dialog.run(this.host.keyboardGrab,this.host.mountTransient,this.host.toplevel);
 			if(response===GTK_RESPONSE_OK){
 				const {key,mods}=gtkAcceleratorParse(dialog.getShortcut()??'');
 				widget.setProperty('label',gtkAcceleratorGetLabel(key,mods));
 			}
 		}catch(error){console.warn('xfce shortcuts editor:',error);}
+		finally{if(this.openDialog===dialog)this.openDialog=undefined;}
 	}
+	// gtk_dialog_response (CANCEL) for an open capture, as when the editor's
+	// toplevel is destroyed under a running xfce_shortcut_dialog_run
+	cancelCapture():void{this.openDialog?.dialog.response(-6);}
+	private openDialog?:XfceShortcutDialog;
 	// the dialog of the last click, for the page's test and focus code
 	lastDialog?:XfceShortcutDialog;
 	// xfce_shortcuts_editor_shortcut_clear_clicked
+	// a synchronous accel map relabels at once, as the C does
 	private shortcutClearClicked(shortcutButton:GtkButton,entry:XfceShortcutsEntry):void{
-		if(this.accelMap.changeEntry(entry.accelPath!,0,0,true))shortcutButton.setProperty('label','...');
+		const cleared=(changed:boolean)=>{if(changed)shortcutButton.setProperty('label','...');};
+		const result=this.accelMap.changeEntry(entry.accelPath!,0,0,true);
+		if(typeof result==='boolean')cleared(result);
+		else void result.then(cleared,error=>console.warn('xfce shortcuts editor:',error));
 	}
 	// xfce_shortcuts_editor_shortcut_reset_clicked
 	private async shortcutResetClicked(_widget:GtkWidget,shortcutButton:GtkButton,entry:XfceShortcutsEntry,sectionIndex:number):Promise<void>{
 		const {key,mods}=gtkAcceleratorParse(entry.defaultAccelerator);
-		const info=this.shortcutInUse(key,mods,entry.accelPath!,sectionIndex);
+		const info=await this.shortcutInUse(key,mods,entry.accelPath!,sectionIndex);
 		// an empty default accelerator is always available
 		if(entry.defaultAccelerator!==''&&info.inUse)await this.showInUse(info.otherPath!).catch(error=>console.warn('xfce shortcuts editor:',error));
-		else if(this.accelMap.changeEntry(entry.accelPath!,key,mods,true))shortcutButton.setProperty('label',key>0?gtkAcceleratorGetLabel(key,mods):'...');
+		else if(await this.accelMap.changeEntry(entry.accelPath!,key,mods,true))shortcutButton.setProperty('label',key>0?gtkAcceleratorGetLabel(key,mods):'...');
 	}
 }
 // gtk_button_new_from_icon_name (icon, GTK_ICON_SIZE_BUTTON) with a tooltip
-function iconButton(iconName:string,tooltip:string):GtkButton{
+function iconButton(iconName:string,tooltip:string,iconSource?:(name:string,size:number)=>string|undefined):GtkButton{
 	const button=new GtkButton({'tooltip-text':tooltip,visible:true});
-	button.setImage(new GtkImage({'icon-name':iconName,'icon-size':'button',visible:true}));
+	const src=iconSource?.(iconName,16);
+	button.setImage(new GtkImage({'icon-name':iconName,'icon-size':'button',visible:true,...(src?{src}:{})}));
 	return button;
 }
 

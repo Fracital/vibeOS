@@ -7,9 +7,9 @@ import { GtkBox,GtkButton,GtkCheckButton,GtkComboBoxText,GtkSpinButton,GtkAdjust
 import type { GuestFileEntry, XfconfValue } from '../../vgtk/platform';
 import type { BackgroundSnapshot } from './xfdesktop-background-settings';
 import type { SpecialIconRow } from './xfdesktop-file-icon-settings';
-import type { MessageDialogSpec } from './worker';
-import { ShortcutsEditorView,type EditorSection } from './xfce-shortcuts-editor.view';
-import { xfce_message_dialog_new } from './xfce-dialogs.view';
+import { XfceShortcutsEditor, type XfceShortcutsAccelMap } from '../libxfce4ui/xfce-shortcuts-editor';
+import { gtkAcceleratorParse } from '../../vgtk/widgets/gtkAccelerator';
+import type { ShortcutEntry } from './xfdesktop-keyboard-shortcuts';
 import { xfceMessageDialogNew, runXfceMessageDialog } from '../libxfce4ui/xfce-dialogs.view';
 import type { XfceMessageDialogSpec } from '../libxfce4ui/xfce-dialogs';
 
@@ -89,45 +89,26 @@ export function createView(ctx:ViewContext):ViewProgram{
 	const icons:Record<string,string>={};
 	const images:[GtkImage,string][]=[];
 	const icon=(name:string,size=16)=>{const image=new GtkImage({...visible,'icon-name':name,'pixel-size':size,src:icons[name]??''});images.push([image,name]);return image;};
-	// Message dialogs: transient for the settings dialog, or (no parent) the
-	// process's only window.
-	const dialogs=new Map<number,{dialog:GtkDialog;release:()=>void}>();
-	const showDialog=(spec:MessageDialogSpec)=>{
-		const dialog=xfce_message_dialog_new(spec);
-		let release:()=>void;
-		if(spec.parent&&ctx.mountTransient)release=ctx.mountTransient(dialog);
-		else{
-			root.setVisible(false);
-			Object.assign(dialog.element.style,{width:'100%',height:'100%',boxSizing:'border-box'});
-			ctx.root.append(dialog.element);dialog.showAll();
-			release=()=>dialog.element.remove();
-		}
-		let answered=false;
-		dialog.connect('response',(_d,response:number)=>{
-			if(answered)return;answered=true;
-			dialogs.delete(spec.id);release();dialog.destroy();
-			ctx.send('dialog-response',{id:spec.id,response});
-		});
-		dialogs.set(spec.id,{dialog,release});
-	};
 	// The shared xfce_message_dialog_new dialogs the worker sends through the
 	// xfce-dialog bridge (the Read the manual question and the help error).
 	// xfceMessageDialogNew renders the "Always go directly" check; each toggle
 	// and the final response go back to the worker.
 	const xfceDialogs=new Set<GtkDialog>();
-	const mountXfce=(dialog:GtkDialog):(()=>void)=>{
-		if(ctx.mountTransient)return ctx.mountTransient(dialog);
+	// toplevel: xfce_message_dialog with a NULL parent, the process's only
+	// window ("Unable to contact settings server" before the dialog exists)
+	const mountXfce=(dialog:GtkDialog,toplevel=false):(()=>void)=>{
+		if(!toplevel&&ctx.mountTransient)return ctx.mountTransient(dialog);
 		root.setVisible(false);
 		Object.assign(dialog.element.style,{width:'100%',height:'100%',boxSizing:'border-box'});
 		ctx.root.append(dialog.element);dialog.showAll();
 		let done=false;
 		return ()=>{if(done)return;done=true;dialog.element.remove();root.setVisible(true);};
 	};
-	const showXfceDialog=(req:{id:number;spec:XfceMessageDialogSpec;icons:Record<string,string>})=>{
+	const showXfceDialog=(req:{id:number;spec:XfceMessageDialogSpec;icons:Record<string,string>;toplevel?:boolean})=>{
 		const iconSource=(name:string,size:number)=>req.icons[name+'@'+size];
 		const {dialog}=xfceMessageDialogNew(req.spec,{iconSource,toggled:active=>ctx.send('xfce-dialog-toggled',{id:req.id,active})});
 		xfceDialogs.add(dialog);
-		void runXfceMessageDialog(dialog,w=>{const release=mountXfce(w);w.connect('destroy',()=>{xfceDialogs.delete(w);release();});})
+		void runXfceMessageDialog(dialog,w=>{const release=mountXfce(w,req.toplevel===true);w.connect('destroy',()=>{xfceDialogs.delete(w);release();});})
 			.then(response=>ctx.send('xfce-dialog-response',{id:req.id,response}));
 	};
 	// Background page, in appearance-frame Glade order.
@@ -232,8 +213,52 @@ export function createView(ctx:ViewContext):ViewProgram{
 	treeView.appendColumn(column);
 	const treeScroll=new GtkScrolledWindow({...visible,'margin-start':12,'margin-top':6,'shadow-type':'etched-in',vexpand:true});treeScroll.add(treeView);
 	const treeFrame=frame('Default Icons',treeScroll);Object.assign(treeFrame.element.style,{display:'flex',flexDirection:'column'});treeScroll.element.style.flex='1 1 0';fileContent.packStart(treeFrame,true,true);files.packStart(fileContent,true,true);notebook.appendPage(files,tab('_File/Launcher Icons'));
-	const shortcuts=new ShortcutsEditorView(ctx);
-	const keyboard=page(12);keyboard.packStart(shortcuts.root,true,true);keyboard.element.style.minHeight='0';notebook.appendPage(keyboard,tab('_Keyboard Shortcuts'));
+	// xfdesktop_keyboard_shortcut_settings_init: the libxfce4ui editor over
+	// the worker's GtkAccelMap. Lookups come from the snapshot the worker
+	// sends when the editor is built; gtk_accel_map_foreach_unfiltered and
+	// gtk_accel_map_change_entry are round trips to the worker, which saves
+	// accels.scm on the change.
+	const keyboard=page(12);keyboard.element.style.minHeight='0';
+	let shortcuts:XfceShortcutsEditor|undefined;
+	let accelRequest=0;
+	const accelPending=new Map<number,(value:unknown)=>void>();
+	const accelCall=<T,>(type:string,payload:Record<string,unknown>)=>new Promise<T>(resolve=>{
+		const id=++accelRequest;accelPending.set(id,value=>resolve(value as T));ctx.send(type,{...payload,id} as never);
+	});
+	// gtk_dialog_run of a transient dialog: the shared WM frame, or an inert
+	// overlay in the settings window until that adapter is present
+	const mountEditorDialog=(dialog:GtkDialog):(()=>void)=>{
+		let release:()=>void;
+		if(ctx.mountTransient)release=ctx.mountTransient(dialog);
+		else{
+			const previous=ctx.root.ownerDocument.activeElement as HTMLElement|null;
+			const children=[...ctx.root.children] as HTMLElement[];
+			const inert=children.map(child=>child.inert);
+			for(const child of children)child.inert=true;
+			ctx.root.append(dialog.element);
+			release=()=>{dialog.element.remove();children.forEach((child,i)=>{child.inert=inert[i];});if(previous?.isConnected)previous.focus({preventScroll:true});};
+		}
+		let done=false;
+		return ()=>{if(!done){done=true;release();}};
+	};
+	const createShortcutsEditor=(sections:{name:string;entries:(ShortcutEntry&{accelerator:string})[]}[],editorIcons:Record<string,string>)=>{
+		// the editor is built once; later accel map changes from accels.scm
+		// do not relabel its buttons
+		if(shortcuts)return;
+		const current=new Map(sections.flatMap(section=>section.entries.map(entry=>[entry.path,entry.accelerator] as const)));
+		const accelMap:XfceShortcutsAccelMap={
+			lookupEntry:path=>{const accel=current.get(path);return accel===undefined?undefined:accel?gtkAcceleratorParse(accel):{key:0,mods:0};},
+			foreachUnfiltered:async func=>{for(const [path,key,mods,changed] of await accelCall<[string,number,number,boolean][]>('accel-foreach',{}))func(path,key,mods,changed);},
+			changeEntry:(path,key,mods,replace)=>accelCall<boolean>('accel-change',{path,key,mods,replace}),
+		};
+		shortcuts=new XfceShortcutsEditor(sections.map(section=>({sectionName:section.name,entries:section.entries.map(entry=>({accelPath:entry.path,menuItemLabelText:entry.label??'',defaultAccelerator:entry.defaultAccelerator,hasCallback:true}))})),accelMap,{
+			mountTransient:mountEditorDialog,keyboardGrab:ctx.keyboardGrab,
+			iconSource:name=>editorIcons[name],
+			warning:(domain,text)=>ctx.send('warn',{domain,message:text}),
+		});
+		Object.assign(shortcuts.element.style,{minHeight:'0',minWidth:'0'});
+		keyboard.packStart(shortcuts,true,true);
+	};notebook.appendPage(keyboard,tab('_Keyboard Shortcuts'));
 	// The action area: _Help (secondary, response -11) and _Close (-3).
 	const actions=box('horizontal',6,margins(2));
 	const help=new GtkButton({label:'_Help','use-underline':true,...visible,image:icon('help-browser')});help.connect('clicked',()=>ctx.send('response',GTK_RESPONSE_HELP));
@@ -242,7 +267,7 @@ export function createView(ctx:ViewContext):ViewProgram{
 	// GtkDialog's Escape binding and XfceTitledDialog's Ctrl+w and Ctrl+W
 	// run "close", which sends the dialog a delete event.
 	const keydown=(event:KeyboardEvent)=>{
-		if(event.defaultPrevented||dialogs.size||xfceDialogs.size||chooser)return;
+		if(event.defaultPrevented||xfceDialogs.size||chooser)return;
 		const escape=event.key==='Escape'&&!event.ctrlKey&&!event.altKey&&!event.shiftKey&&!event.metaKey;
 		const ctrlW=(event.key==='w'||event.key==='W')&&event.ctrlKey&&!event.altKey&&!event.metaKey;
 		if(escape||ctrlW){event.preventDefault();ctx.requestClose();}
@@ -290,19 +315,16 @@ export function createView(ctx:ViewContext):ViewProgram{
 						tree.clear();for(const row of message.payload as unknown as SpecialIconRow[]){const iter=tree.append([row.iconUrl??'',row.name,row.enabled,row.sensitive]);for(const child of row.children)tree.append([child.iconUrl??'',child.name,child.enabled,child.sensitive],iter);}
 						treeView.expandAll();break;
 					}
-					case 'shortcuts':{const {sections,icons:editorIcons}=message.payload as unknown as {sections:EditorSection[];icons:Record<string,string>};shortcuts.xfce_shortcuts_editor_create_contents(sections,editorIcons);break;}
-					case 'shortcut-result':{const {path,conflict,rejected}=message.payload as {path:string;conflict?:string;rejected?:boolean};shortcuts.result(path,conflict,rejected===true);break;}
-					case 'shortcut-label':{const {path,accelerator}=message.payload as {path:string;accelerator:string};shortcuts.setLabel(path,accelerator);break;}
-					case 'message-dialog':showDialog(message.payload as unknown as MessageDialogSpec);break;
-					case 'xfce-dialog':showXfceDialog(message.payload as unknown as {id:number;spec:XfceMessageDialogSpec;icons:Record<string,string>});break;
+					case 'shortcuts':{const {sections,icons:editorIcons}=message.payload as unknown as {sections:{name:string;entries:(ShortcutEntry&{accelerator:string})[]}[];icons:Record<string,string>};createShortcutsEditor(sections,editorIcons);break;}
+					case 'accel-reply':{const {id,value}=message.payload as {id:number;value:unknown};accelPending.get(id)?.(value);accelPending.delete(id);break;}
+					case 'xfce-dialog':showXfceDialog(message.payload as unknown as {id:number;spec:XfceMessageDialogSpec;icons:Record<string,string>;toplevel?:boolean});break;
 				}
 			}finally{applying=false;}
 		},
 		dispose(){
 			observer.disconnect();ctx.root.removeEventListener('keydown',keydown);
-			for(const {dialog,release} of dialogs.values()){release();dialog.destroy();}dialogs.clear();
 			for(const dialog of xfceDialogs)dialog.destroy();xfceDialogs.clear();
-			releaseChooser?.();chooser?.destroy();shortcuts.dispose();root.destroy();
+			releaseChooser?.();chooser?.destroy();shortcuts?.cancelCapture();for(const resolve of accelPending.values())resolve(false);accelPending.clear();root.destroy();
 		},
 	};
 }

@@ -113,3 +113,28 @@ test('source-derived editor renders only actionable rows and clears and resets s
 	assert.equal(current.getProperty('label'),'Ctrl+O');
 	assert.deepEqual(map.lookupEntry(entries[0].accelPath),{key:0x6f,mods:4});
 });
+
+test('source-derived editor awaits an accel map that answers asynchronously (a worker-side GtkAccelMap)',async()=>{
+	const inner=editor.simpleAccelMap(entries.map(e=>({path:e.accelPath,accel:e.defaultAccelerator})));
+	const calls=[];
+	const later=value=>new Promise(resolve=>setImmediate(()=>resolve(value)));
+	const map={
+		lookupEntry:path=>inner.lookupEntry(path),
+		foreachUnfiltered:async func=>{calls.push('foreach');await later();inner.foreachUnfiltered(func);},
+		changeEntry:async(...args)=>{calls.push('change');return later(inner.changeEntry(...args));},
+	};
+	const icons=[];
+	const view=new editor.XfceShortcutsEditor([{sectionName:'Main',entries}],map,{iconSource:(name,size)=>{icons.push([name,size]);return 'url:'+name;}});
+	assert.deepEqual(icons.slice(0,2),[['edit-clear',16],['edit-undo',16]]);
+	assert.equal(descendants(view,GtkImage)[0].getProperty('src'),'url:edit-clear');
+	const buttons=descendants(view,GtkButton);
+	const current=buttons.find(b=>b.getProperty('tooltip-text')==='The current shortcut. Click to edit...');
+	buttons.find(b=>b.getProperty('tooltip-text')==='Clear the shortcut').click();
+	assert.equal(current.getProperty('label'),'Ctrl+O');
+	await new Promise(resolve=>setTimeout(resolve,5));
+	assert.equal(current.getProperty('label'),'...');
+	buttons.find(b=>b.getProperty('tooltip-text')==='Restore the default shortcut').click();
+	await new Promise(resolve=>setTimeout(resolve,5));
+	assert.equal(current.getProperty('label'),'Ctrl+O');
+	assert.deepEqual(calls,['change','foreach','change']);
+});

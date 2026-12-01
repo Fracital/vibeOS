@@ -9,7 +9,7 @@
 import { GHashTable, g_str_hash } from '../glib/ghash';
 import { GScanner, G_TOKEN_NONE, G_TOKEN_STRING, G_TOKEN_SYMBOL } from '../glib/gscanner';
 import { latin1ToBytes } from '../glib/gstrfuncs';
-import { gtk_accelerator_get_default_mod_mask, gtk_accelerator_parse } from './gtkaccelgroup';
+import { GTK_DEFAULT_ACCEL_MOD_MASK, gtkAcceleratorParse as gtk_accelerator_parse } from '../../../vgtk/widgets/gtkAccelerator';
 
 interface AccelEntry {
 	accel_path: string;
@@ -66,7 +66,7 @@ export class GtkAccelMap {
 	gtk_accel_map_add_entry(accel_path: string, accel_key: number, accel_mods: number): void {
 		if (!GtkAccelMap._gtk_accel_path_is_valid(accel_path)) return;
 		if (!accel_key) accel_mods = 0;
-		else accel_mods = (accel_mods & gtk_accelerator_get_default_mod_mask()) >>> 0;
+		else accel_mods = (accel_mods & GTK_DEFAULT_ACCEL_MOD_MASK) >>> 0;
 		const entry = this.accel_path_lookup(accel_path);
 		if (entry) {
 			if (!entry.std_accel_key && !entry.std_accel_mods && (accel_key || accel_mods)) {

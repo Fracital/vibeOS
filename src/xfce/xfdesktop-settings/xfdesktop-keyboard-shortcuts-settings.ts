@@ -2,9 +2,17 @@
 // Copyright (c) 2024 Brian Tarricone. SPDX-License-Identifier: GPL-2.0-or-later.
 // The four getters register their entries in the accel map, then the
 // editor is built from the map as it is at that moment. The view builds
-// the GTK widgets in xfce-shortcuts-editor.view.ts.
+// the libxfce4ui XfceShortcutsEditor from these sections.
 import type { XfdesktopKeyboardShortcuts } from './xfdesktop-keyboard-shortcuts';
-import { xfce_shortcuts_editor_lookup } from './xfce-shortcuts-editor';
+import { gtkAcceleratorName } from '../../vgtk/widgets/gtkAccelerator';
+import { latin1ToUtf8, utf8ToLatin1 } from './glib/gstrfuncs';
+
+// xfce_shortcuts_editor_create_contents: gtk_accel_map_lookup_entry of each
+// path when the editor is built, as an accelerator name ('' for none)
+export function xfce_shortcuts_editor_lookup(model: XfdesktopKeyboardShortcuts, path: string): string {
+	const key = model.accel_map.gtk_accel_map_lookup_entry(utf8ToLatin1(path));
+	return key && key.accel_key ? latin1ToUtf8(gtkAcceleratorName(key.accel_key, key.accel_mods)) : '';
+}
 
 // xfdesktop_keyboard_shortcut_settings_init
 export function xfdesktop_keyboard_shortcut_settings_init(model: XfdesktopKeyboardShortcuts) {

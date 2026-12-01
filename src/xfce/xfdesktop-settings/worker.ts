@@ -12,9 +12,9 @@ import { xfdesktop_icon_settings_init, cb_xfdesktop_spin_icon_size_changed, cb_x
 import { xfdesktop_file_icon_settings_init, cb_special_icon_toggled, type SpecialIconRow } from './xfdesktop-file-icon-settings';
 import { XfdesktopKeyboardShortcuts } from './xfdesktop-keyboard-shortcuts';
 import { xfdesktop_keyboard_shortcut_settings_init } from './xfdesktop-keyboard-shortcuts-settings';
-import { xfce_shortcuts_editor_validate_shortcut, xfce_shortcuts_editor_shortcut_clear_clicked, xfce_shortcuts_editor_shortcut_reset_clicked, type ShortcutEditResult } from './xfce-shortcuts-editor';
 import { xfdesktop_settings_response, GTK_RESPONSE_HELP } from './main';
 import { showHelpWithVersion, type HelpHost, type XfceMessageDialogSpec } from '../libxfce4ui/xfce-dialogs';
+import { latin1ToUtf8, utf8ToLatin1 } from './glib/gstrfuncs';
 
 export interface SettingsProcess {
 	services: PlatformServices;
@@ -39,14 +39,14 @@ const VERSION_SHORT = '4.21';
 
 // One xfce_message_dialog_new_valist button: XFCE_BUTTON_TYPE_MIXED with an
 // icon, or a stock (label only) button.
-export interface MessageDialogButton { stock_id?: string; label: string; response: number; iconUrl?: string }
+// The xfce_message_dialog calls of this program: a stock_id button is
+// xfce_gtk_button_new_mixed (icon and mnemonic label).
+export interface MessageDialogButton { stock_id?: string; label: string; response: number }
 export interface MessageDialogSpec {
-	id: number;
 	// NULL parent: the dialog is the process's only window.
 	parent: boolean;
 	title: string | null;
 	icon: string;
-	iconUrl?: string;
 	primary: string;
 	secondary: string | null;
 	buttons: MessageDialogButton[];
@@ -80,47 +80,27 @@ function specIcons(spec: XfceMessageDialogSpec): {name: string; size: number}[] 
 	return list;
 }
 
-// gtk_dialog_run on xfce_message_dialog windows: the worker waits for the
-// view's response. Messages keep flowing while a dialog is up, as the
-// nested main loop dispatches them.
-class DialogHost {
-	private next = 1;
-	private readonly pending = new Map<number, (response: number) => void>();
-	constructor(private readonly proc: SettingsProcess) {}
-	async run(spec: Omit<MessageDialogSpec, 'id'>): Promise<number> {
-		const id = this.next++;
-		const icons = this.proc.services.icons;
-		const url = async (name: string, size: number) => { try { return (await icons.lookup(name, size))?.url; } catch { return undefined; } };
-		// GTK_ICON_SIZE_DIALOG is 48 px, GTK_ICON_SIZE_BUTTON 16 px.
-		const iconUrl = await url(spec.icon, 48);
-		const buttons = await Promise.all(spec.buttons.map(async b => ({...b, ...(b.stock_id ? {iconUrl: await url(b.stock_id, 16)} : {})})));
-		const response = new Promise<number>(resolve => this.pending.set(id, resolve));
-		this.proc.send('message-dialog', {...spec, id, iconUrl, buttons} as unknown as CloneValue);
-		return response;
-	}
-	response(id: number, response: number): void {
-		const resolve = this.pending.get(id);
-		this.pending.delete(id);
-		resolve?.(response);
-	}
-	dispose(): void {
-		for (const resolve of this.pending.values()) resolve(GTK_RESPONSE_DELETE_EVENT);
-		this.pending.clear();
-	}
-}
-
 // The 'xfce-dialog' round trip for the shared xfce_message_dialog_new dialogs
 // (the Read the manual question with its check button, and the help error),
-// built in the view by xfce-dialogs.view.ts. Separate from DialogHost, which
-// carries the port's own MessageDialogSpec dialogs; the shared spec renders
-// the check button and the YES/NO buttons the help flow needs. The view
-// answers with 'xfce-dialog-toggled' per check toggle and one
-// 'xfce-dialog-response'.
+// built in the view by libxfce4ui xfce-dialogs.view.ts, and this program's
+// own xfce_message_dialog calls (runPort). The view answers with
+// 'xfce-dialog-toggled' per check toggle and one 'xfce-dialog-response'.
 class XfceDialogBridge {
 	private next = 1;
 	private readonly pending = new Map<number, {resolve: (response: number) => void; toggled?: (active: boolean) => void}>();
 	constructor(private readonly proc: SettingsProcess) {}
-	async run(spec: XfceMessageDialogSpec, toggled?: (active: boolean) => void): Promise<number> {
+	// xfce_message_dialog (parent, title, icon_stock_id, primary, secondary, ...):
+	// gtk_dialog_run, modal
+	runPort(spec: MessageDialogSpec): Promise<number> {
+		return this.run({
+			...(spec.title !== null ? {title: spec.title} : {}),
+			icon: spec.icon, primary: spec.primary,
+			...(spec.secondary !== null ? {secondary: spec.secondary} : {}),
+			buttons: spec.buttons.map(b => ({type: 'mixed' as const, label: b.label, response: b.response, ...(b.stock_id ? {icon: b.stock_id} : {})})),
+			modal: true,
+		}, undefined, !spec.parent);
+	}
+	async run(spec: XfceMessageDialogSpec, toggled?: (active: boolean) => void, toplevel = false): Promise<number> {
 		const lookup = this.proc.services.icons;
 		const icons: Record<string, string> = {};
 		for (const {name, size} of specIcons(spec)) {
@@ -130,7 +110,7 @@ class XfceDialogBridge {
 		const id = this.next++;
 		return new Promise(resolve => {
 			this.pending.set(id, {resolve, toggled});
-			this.proc.send('xfce-dialog', {id, spec, icons} as unknown as CloneValue);
+			this.proc.send('xfce-dialog', {id, spec, icons, toplevel} as unknown as CloneValue);
 		});
 	}
 	toggled(id: number, active: boolean): void { this.pending.get(id)?.toggled?.(active); }
@@ -151,7 +131,6 @@ export class XfdesktopSettingsWorker {
 	private accelerators?: XfdesktopKeyboardShortcuts;
 	private tree: SpecialIconRow[] = [];
 	private readonly iconTimer: IconSizeTimer = {value: 48};
-	private readonly dialogs: DialogHost;
 	private readonly xfceDialogs: XfceDialogBridge;
 	private readonly helpHost: HelpHost;
 	private window_size?: {width: number; height: number};
@@ -163,7 +142,6 @@ export class XfdesktopSettingsWorker {
 
 	constructor(private readonly proc: SettingsProcess) {
 		this.channel = proc.services.xfconf.channel('xfce4-desktop');
-		this.dialogs = new DialogHost(proc);
 		this.xfceDialogs = new XfceDialogBridge(proc);
 		this.helpHost = this.make_help_host();
 		this.bindings = new SettingsBindings(this.channel, (widget, property, value) => this.setting(widget, property, value),
@@ -233,12 +211,12 @@ export class XfdesktopSettingsWorker {
 	private readonly arrange_dialog: ArrangeIconsDialog = {
 		// xfce_dialog_confirm
 		xfce_dialog_confirm: async (stock_id, confirm_label, secondary_text, primary_text) => {
-			const response = await this.dialogs.run({parent: true, title: null, icon: 'dialog-question', primary: primary_text, secondary: secondary_text,
+			const response = await this.xfceDialogs.runPort({parent: true, title: null, icon: 'dialog-question', primary: primary_text, secondary: secondary_text,
 				buttons: [{label: 'Cancel', response: GTK_RESPONSE_NO}, {stock_id, label: confirm_label, response: GTK_RESPONSE_YES}]});
 			return response === GTK_RESPONSE_YES;
 		},
 		xfce_message_dialog: (title, icon_stock_id, primary_text, secondary_text, buttons) =>
-			this.dialogs.run({parent: true, title, icon: icon_stock_id, primary: primary_text, secondary: secondary_text, buttons}),
+			this.xfceDialogs.runPort({parent: true, title, icon: icon_stock_id, primary: primary_text, secondary: secondary_text, buttons}),
 	};
 
 	// combo_orientation "changed", then (for a user change) notify::active,
@@ -262,10 +240,10 @@ export class XfdesktopSettingsWorker {
 
 	// main.c 129-134
 	async xfconf_unavailable_dialog(message: string): Promise<number> {
-		return this.dialogs.run({parent: false, title: 'Desktop Settings', icon: 'dialog-error', primary: 'Unable to contact settings server', secondary: message,
+		return this.xfceDialogs.runPort({parent: false, title: 'Desktop Settings', icon: 'dialog-error', primary: 'Unable to contact settings server', secondary: message,
 			buttons: [{stock_id: 'application-exit', label: 'Quit', response: GTK_RESPONSE_ACCEPT}]});
 	}
-	dispose_dialogs(): void { this.dialogs.dispose(); this.xfceDialogs.dispose(); }
+	dispose_dialogs(): void { this.xfceDialogs.dispose(); }
 
 	// main.c 148-158: xfdesktop_keyboard_shortcuts_init, main's own
 	// accel_map_changed handler, then xfdesktop_debug_set.
@@ -296,7 +274,7 @@ export class XfdesktopSettingsWorker {
 		}
 		this.send('icons', icons);
 		this.background = new BackgroundSettings(this.bindings, services, {pid: this.proc.pid, title: 'Desktop'}, snapshot => this.send('background', snapshot), error => this.internal_error(error),
-			(primary, secondary) => void this.dialogs.run({parent: true, title: null, icon: 'dialog-error', primary, secondary,
+			(primary, secondary) => void this.xfceDialogs.runPort({parent: true, title: null, icon: 'dialog-error', primary, secondary,
 				buttons: [{stock_id: 'window-close-symbolic', label: 'Close', response: GTK_RESPONSE_CLOSE}]}));
 		await this.background.xfdesktop_background_settings_init();
 		await xfdesktop_menu_settings_init(this.bindings);
@@ -307,12 +285,6 @@ export class XfdesktopSettingsWorker {
 		this.send('shortcuts', {sections: xfdesktop_keyboard_shortcut_settings_init(this.accelerators!), icons});
 	}
 
-	private shortcut_result(path: string, result: ShortcutEditResult): void {
-		if (result.kind === 'in-use') this.send('shortcut-result', {path, conflict: result.command});
-		else if (result.kind === 'rejected') this.send('shortcut-result', {path, rejected: true});
-		else if (result.kind === 'accepted') this.send('shortcut-result', {path});
-		if (result.kind === 'accepted' || result.kind === 'changed') this.send('shortcut-label', {path, accelerator: result.accelerator});
-	}
 
 	// gdk_window_get_state for the dialog's toplevel: the WM's state of
 	// this process's window titled "Desktop".
@@ -349,7 +321,7 @@ export class XfdesktopSettingsWorker {
 		if (this.dead) return;
 		// Dialog answers and toggles bypass the queue so they arrive while a
 		// dialog's run awaits them, as gtk_dialog_run's nested main loop does.
-		if (message.type === 'dialog-response' || message.type === 'configure' || message.type === 'xfce-dialog-toggled' || message.type === 'xfce-dialog-response') {
+		if (message.type === 'configure' || message.type === 'xfce-dialog-toggled' || message.type === 'xfce-dialog-response') {
 			void this.dispatch(message).catch(error => this.internal_error(error));
 			return;
 		}
@@ -359,11 +331,6 @@ export class XfdesktopSettingsWorker {
 	private async dispatch(message: ProgramMessage): Promise<void> {
 		const {services} = this.proc;
 		switch (message.type) {
-			case 'dialog-response': {
-				const {id, response} = message.payload as {id: number; response: number};
-				this.dialogs.response(id, response);
-				break;
-			}
 			case 'xfce-dialog-toggled': {
 				const {id, active} = message.payload as {id: number; active: boolean};
 				this.xfceDialogs.toggled(id, active);
@@ -410,13 +377,21 @@ export class XfdesktopSettingsWorker {
 			case 'image': await this.background?.select(String(message.payload)); break;
 			case 'folder-apply': await this.background?.cb_folder_apply_clicked(); break;
 			case 'special-toggle': await cb_special_icon_toggled(this.channel, this.tree, message.payload as number[]); this.send('special-icons', this.tree); break;
-			case 'shortcut-edit': {
-				const {path, shortcut} = message.payload as {path: string; shortcut: string};
-				this.shortcut_result(path, xfce_shortcuts_editor_validate_shortcut(this.accelerators!, path, shortcut));
+			// The libxfce4ui editor in the view runs on this process's
+			// GtkAccelMap: gtk_accel_map_foreach_unfiltered and
+			// gtk_accel_map_change_entry (accel_map_changed then saves accels.scm).
+			case 'accel-foreach': {
+				const {id} = message.payload as {id: number};
+				const rows: [string, number, number, boolean][] = [];
+				this.accelerators!.accel_map.gtk_accel_map_foreach_unfiltered((path, key, mods, changed) => rows.push([latin1ToUtf8(path), key, mods, changed]));
+				this.send('accel-reply', {id, value: rows});
 				break;
 			}
-			case 'shortcut-clear': { const path = String(message.payload); this.shortcut_result(path, xfce_shortcuts_editor_shortcut_clear_clicked(this.accelerators!, path)); break; }
-			case 'shortcut-reset': { const path = String(message.payload); this.shortcut_result(path, xfce_shortcuts_editor_shortcut_reset_clicked(this.accelerators!, path)); break; }
+			case 'accel-change': {
+				const {id, path, key, mods, replace} = message.payload as {id: number; path: string; key: number; mods: number; replace: boolean};
+				this.send('accel-reply', {id, value: this.accelerators!.accel_map.gtk_accel_map_change_entry(utf8ToLatin1(path), key, mods, replace)});
+				break;
+			}
 		}
 	}
 
@@ -424,7 +399,6 @@ export class XfdesktopSettingsWorker {
 	async shutdown(): Promise<void> {
 		if (this.dead) return;
 		this.dead = true;
-		this.dialogs.dispose();
 		this.xfceDialogs.dispose();
 		if (this.iconTimer.timer !== undefined) clearTimeout(this.iconTimer.timer);
 		await this.queue;
