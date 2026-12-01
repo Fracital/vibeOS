@@ -368,7 +368,19 @@ const painted = (d) => d.corners?.every((alpha) => alpha === 255);
 const isMenu = (o) => o.visible && !o.shell && o.height > 100;
 // broadwayd's toplevel registry: the native panels (type hint 6, dock)
 // and xfdesktop (7) next to the programs' windows
-const nativeToplevels = async () => JSON.parse(await tab.eval(`(() => { const f = ${sessionFrame}.contentWindow; return f.vibeosDisplay ? f.vibeosDisplay.toplevels() : f.vibeosDaemon.UTF8ToString(f.vibeosDaemon._broadway_wasm_toplevels_json()); })()`));
+// The JS xfce4-panel (native-panel, default on) is vgtk DOM in WM dock
+// mounts, listed here as dock toplevels; a dock reserves its edge
+// (STATE_STRUTS) when the HTML workarea holds that inset.
+const jsPanelDocks = () => tab.eval(`(() => {
+	const style = getComputedStyle(document.querySelector('#vibeos-root'));
+	const top = parseFloat(style.getPropertyValue('--vo-workarea-top')) || 0;
+	return [...document.querySelectorAll('[data-wm-kind="dock"] [data-vgtk-shell-painted="panel"]')].filter(n => n.getClientRects().length).map((n, i) => {
+		const r = n.getBoundingClientRect();
+		const reserves = r.y <= 0 && r.width >= r.height && top > 0 && top <= r.y + r.height;
+		return {id: 'js-dock-' + i, js: true, type_hint: 6, visible: true, listed: false, temp: false, state: reserves ? ${1 << 9} : 0, x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height)};
+	});
+})()`);
+const nativeToplevels = async () => [...JSON.parse(await tab.eval(`(() => { const f = ${sessionFrame}.contentWindow; return f.vibeosDisplay ? f.vibeosDisplay.toplevels() : f.vibeosDaemon.UTF8ToString(f.vibeosDaemon._broadway_wasm_toplevels_json()); })()`)), ...await jsPanelDocks()];
 // the height the native top panel reserves when its "Reserve space on
 // borders" is on (STATE_STRUTS, 1 << 9): maximized windows start below it
 const topStrut = async () => (await nativeToplevels())
