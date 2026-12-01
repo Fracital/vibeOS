@@ -4,8 +4,7 @@
 // Copyright (C) 2003-2005 Vladimir Oleynik <dzo@simtreas.ru>.
 // EXPR_MATH_SUPPORT_64 is off: arith_t is long, 32 bits on wasm32, and
 // STRTOL is strtol. Integer arithmetic wraps at 32 bits as the wasm build
-// does. The ':' and match operators need regcomp/regexec (musl TRE in
-// runtime/regex.ts, not ported yet).
+// does. The ':' and match operators run musl's TRE (runtime/regex.ts).
 import { _exit } from '../runtime/libc.ts';
 import { strtol } from '../runtime/strtol.ts';
 import { strcmp } from '../runtime/string.ts';

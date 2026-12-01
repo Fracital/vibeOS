@@ -1,7 +1,6 @@
 // BusyBox 1.37.0, libbb/xregcomp.c (GPL-2.0-or-later).
 // Copyright (C) many different people.
-// All of it ported, over runtime/regex.ts (musl TRE, not ported yet: its
-// entry points fail loudly).
+// All of it ported, over runtime/regex.ts (musl TRE).
 import { regcomp, regerror, type Regex } from '../runtime/regex.ts';
 import { bb_error_msg_and_die } from './verror_msg.ts';
 
