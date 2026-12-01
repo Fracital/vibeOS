@@ -80,8 +80,15 @@ class Protocol {
 		this.socket = socket;
 		this.next = 0;
 		this.pending = new Map();
+		this.events = [];
 		socket.addEventListener('message', event => {
 			const msg = JSON.parse(event.data), pending = this.pending.get(msg.id);
+			if (msg.id === undefined && msg.method) {
+				// Console, log and exception events, kept so a step that stalls
+				// can be read afterwards (the port's worker reports there).
+				if (/^(Runtime\.(consoleAPICalled|exceptionThrown)|Log\.entryAdded|log\.entryAdded)$/.test(msg.method)) this.events.push({ at: Date.now(), method: msg.method, params: msg.params });
+				return;
+			}
 			if (!pending) return;
 			clearTimeout(pending.timer);
 			this.pending.delete(msg.id);
@@ -120,6 +127,7 @@ async function openBrowser(profile, url) {
 		protocol = await Protocol.open(pages.find(page => page.type === 'page').webSocketDebuggerUrl);
 		await protocol.call('Page.enable');
 		await protocol.call('Runtime.enable');
+		await protocol.call('Log.enable');
 		await protocol.call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: scale, mobile: false });
 		const mouse = async (type, x, y, button = 'none', clickCount = 0) => protocol.call('Input.dispatchMouseEvent', { type, x, y, button, clickCount });
 		return {
@@ -165,6 +173,7 @@ async function openBrowser(profile, url) {
 	const endpoint = await poll(() => output.match(/WebDriver BiDi listening on (ws:\/\/[^\s]+)/)?.[1], 'Firefox private BiDi', 15000);
 	protocol = await Protocol.open(endpoint + '/session');
 	await protocol.call('session.new', { capabilities: { alwaysMatch: { acceptInsecureCerts: true } } });
+	await protocol.call('session.subscribe', { events: ['log.entryAdded'] });
 	const { contexts } = await protocol.call('browsingContext.getTree', { maxDepth: 0 });
 	const context = contexts[0].context;
 	await protocol.call('browsingContext.setViewport', { context, viewport: { width, height }, devicePixelRatio: scale });
@@ -262,7 +271,12 @@ async function record(page, home) {
 			fields: Object.fromEntries([...(m.fields instanceof Map ? m.fields : Object.entries(m.fields ?? {}))].map(([k, v]) => [k, label(v?.value ?? v)])),
 			body: m.buffer ? hex(m.buffer).slice((m.bodyOffset ?? 0) * 2) : null,
 		}, (k, v) => typeof v === 'bigint' ? String(v) : v));
-		return JSON.stringify({ yaml, xfconf, desktop, processes, messages, self: self ?? null, roles: [...roles.values()] });
+		// Visible top-level windows by title: dialogs xfdesktop opens.
+		const windows = [...document.querySelectorAll('.vo-window')].filter(e => e.getClientRects().length).map(e => e.querySelector('.vo-window-title')?.textContent ?? '').sort();
+		// The JS port's desktop icons, by label, as a liveness check of its
+		// icon view; the wasm desktop is a canvas and has none to list.
+		const portIcons = [...document.querySelectorAll('.vgtk-xfdesktop-monitor .xfdesktop-cell[data-icon-key]')].filter(e => e.getClientRects().length).map(e => e.dataset.iconKey).sort();
+		return JSON.stringify({ yaml, xfconf, desktop, processes, messages, windows, portIcons, self: self ?? null, roles: [...roles.values()] });
 	})()`).then(JSON.parse);
 }
 
@@ -333,6 +347,7 @@ async function run(mode) {
 		}, 3000);
 		return { mode, monitor, home, steps };
 	} finally {
+		await writeFile(join(out, `${browser}-${scale}x-${mode}-console.json`), JSON.stringify(page.protocol?.events ?? [], null, 1) + '\n').catch(() => {});
 		page.protocol?.close();
 		if (page.child && page.child.exitCode === null) {
 			const exited = new Promise(done => page.child.once('exit', done));
@@ -370,7 +385,7 @@ try {
 		report.steps.push({
 			name: a.name,
 			actionResult: { wasm: a.actionResult, native: b.actionResult },
-			yaml: compare('yaml'), xfconf: compare('xfconf'), desktop: compare('desktop'),
+			yaml: compare('yaml'), xfconf: compare('xfconf'), desktop: compare('desktop'), windows: compare('windows'),
 			processes: compare('processes', list => [...list].filter(name => name !== 'xfdesktop').sort()),
 			dbus: compare('messages', normalizeMessages),
 		});

@@ -461,8 +461,18 @@ test('command lines, menus, reload and the reload accelerator follow the applica
 		const draws = () => session.messages.filter(message => message.type === 'desktop-backdrop').length;
 		await waitFor(() => draws() > 0 || null, 'first backdrop');
 		const loads = draws();
+		const models = () => session.messages.filter(m => m.type === ICON_VIEW_MESSAGE && m.payload.kind === 'set-model');
+		const modelsBefore = models().length;
 		await program.launch(['xfdesktop', '--reload']);
 		await waitFor(() => draws() > loads || null, 'reload');
+		// xfdesktop_file_icon_manager_reload detaches the model from each
+		// icon view; model_ready attaches it again once enumeration is done.
+		// The port lost every desktop icon here (browser differential,
+		// 2026-11-30).
+		await waitFor(() => models().slice(modelsBefore).some(m => m.payload.rows !== null) || null, 'model attached again after reload');
+		const reattached = models().slice(modelsBefore);
+		assert.equal(reattached[0].payload.rows, null);
+		assert.ok(reattached.at(-1).payload.rows.length >= 3, JSON.stringify(reattached.map(m => m.payload.rows?.length ?? null)));
 		// F5 is <Actions>/XfceDesktop/reload-1 on the desktop window's accel group.
 		const before = draws();
 		await program.receive({ type: 'desktop-event', payload: { id: 'viewport', event: { type: 'key-press', key: 'F5', state: 0 } } });
