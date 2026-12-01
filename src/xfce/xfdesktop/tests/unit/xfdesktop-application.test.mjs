@@ -17,7 +17,7 @@ const flush = async (count = 5) => { for (let i = 0; i < count; i++) await new P
 
 async function waitFor(predicate, what) {
 	for (let i = 0; i < 200; i++) {
-		const value = predicate();
+		const value = await predicate();
 		if (value) return value;
 		await new Promise(resolve => setTimeout(resolve, 5));
 	}
@@ -252,6 +252,37 @@ test('--arrange asks with the Arrange Icons dialog, sorts on ACCEPT and remember
 		await waitFor(() => link.sortCount() === sorts + 2, 'menu sort');
 		await link.pump();
 		assert.equal(session.messages.filter(message => message.type === 'desktop-dialog').length, dialogs);
+	} finally { await program.dispose(); link.dispose(); }
+});
+
+test('the differential sequence: menu folder, reload, icon size, then --arrange still shows icons and asks', async () => {
+	const session = fakeSession();
+	const program = await createWorker(session.context);
+	const link = connectIconView(session, program);
+	try {
+		await program.getApplication().whenIconViewManagerReady();
+		await program.getApplication().getFileIconManagerHandle().settled();
+		await link.pump();
+		const labels = () => Object.keys(link.slots()).sort();
+		const before = labels();
+		assert.ok(before.length >= 6, JSON.stringify(before));
+
+		assert.equal(await program.launch(['xfdesktop', '--reload']), 0);
+		await waitFor(async () => { await link.pump(); return labels().length === before.length || null; }, 'icons back after reload');
+		await program.getApplication().getFileIconManagerHandle().settled();
+		await link.pump();
+		assert.deepEqual(labels(), before);
+
+		await session.channel.setProperty('/desktop-icons/icon-size', 64);
+		await flush();
+		await link.pump();
+		assert.deepEqual(labels(), before);
+
+		const command = program.launch(['xfdesktop', '--arrange']);
+		const request = await waitFor(() => last(session.messages, 'desktop-dialog'), 'arrange dialog after reload');
+		assert.equal(request.kind, 'arrange-icons');
+		await program.receive({ type: 'desktop-dialog-response', payload: { serial: request.serial, response: -3 } });
+		assert.equal(await command, 0);
 	} finally { await program.dispose(); link.dispose(); }
 });
 
