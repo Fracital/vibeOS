@@ -244,7 +244,7 @@ export function paletteSplit(palette:string|null):(GdkRGBA|undefined)[]|undefine
 // terminal_preferences_dialog_palette_changed: the string for 16 buttons
 export function paletteJoin(colors:readonly GdkRGBA[]):string{return colors.map(gdkRgbaToString).join(';');}
 
-// mnemonic labels: vgtk labels have no use-underline, drop the markers
+// the label text without its mnemonic markers
 export const mnemonic=(text:string)=>text.replace(/_(_|.)/g,'$1');
 
 // ---- libxfce4util XfceRc (simple, read-only) ----
@@ -607,8 +607,9 @@ export class TerminalPreferencesDialog extends GtkDialog {
 		// grab a reference on the preferences
 		this.preferences=host.preferences;
 		const u=G_BINDING_BIDIRECTIONAL|G_BINDING_SYNC_CREATE;
-		const label=(text:string)=>new GtkLabel({label:mnemonic(text),xalign:0,visible:true});
-		const check=(text:string,tooltip?:string)=>new GtkCheckButton({label:mnemonic(text),visible:true,...(tooltip?{'tooltip-text':tooltip}:{})});
+		// gtk_label_new_with_mnemonic and gtk_check_button_new_with_mnemonic
+		const label=(text:string)=>new GtkLabel({label:text,'use-underline':true,xalign:0,visible:true});
+		const check=(text:string,tooltip?:string)=>new GtkCheckButton({label:text,'use-underline':true,visible:true,...(tooltip?{'tooltip-text':tooltip}:{})});
 		const combo=(items:string[])=>{const c=new GtkComboBoxText({visible:true});for(const t of items)c.appendText(t);return c;};
 		const scale=(min:number,max:number,step:number)=>new GtkScale({min,max,step,digits:rangeDigits(step),'value-pos':'right',hexpand:true,visible:true});
 		const spin=(min:number,max:number,step:number)=>new GtkSpinButton({lower:min,upper:max,step,digits:rangeDigits(step),halign:'start',visible:true});
@@ -623,10 +624,10 @@ export class TerminalPreferencesDialog extends GtkDialog {
 		};
 
 		// add the "Close" button
-		const close=this.addButton(mnemonic('_Close'),GTK_RESPONSE_CLOSE);
+		const close=this.addButton('_Close',GTK_RESPONSE_CLOSE);
 		close.setImage(new GtkImage({'icon-name':'window-close','icon-size':'button',visible:true}));
 		// add the "Help" button
-		const help=this.addButton(mnemonic('_Help'),GTK_RESPONSE_HELP);
+		const help=this.addButton('_Help',GTK_RESPONSE_HELP);
 		help.setImage(new GtkImage({'icon-name':'help-browser','icon-size':'button',visible:true}));
 		this.connect('response',(_d:unknown,response:unknown)=>this.onResponse(Number(response)));
 
@@ -798,7 +799,7 @@ export class TerminalPreferencesDialog extends GtkDialog {
 			if(marks)for(const v of [0,25,50,75,100])s.addMark(v,'bottom');
 			this.bind(property,s,'value',G_BINDING_BIDIRECTIONAL|G_BINDING_SYNC_CREATE,undefined,transformDoubleToUint);
 			grid.attach(s,1,row,1,1);
-			grid.attach(new GtkLabel({label:mnemonic(right),halign:'start',visible:true}),2,row,1,1);
+			grid.attach(new GtkLabel({label:right,'use-underline':true,halign:'start',visible:true}),2,row,1,1);
 			row++;
 		};
 		positionRow('Left','Right','dropdown-position',true);
