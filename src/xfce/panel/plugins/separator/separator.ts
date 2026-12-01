@@ -73,6 +73,11 @@ export class SeparatorPlugin {
 		const bound: [string, 'b' | 'u'][] = [['style', 'u'], ['expand', 'b'], ['size', 'u']];
 		for (const [key, type] of bound) {
 			const stored = properties[key];
+			// XfcePanelPlugin notifies its own "size" when the panel gives the
+			// plugin its size (xfce_panel_plugin_provider_set_size), and the
+			// binding reads the separator's "size", which shadows it: an
+			// unset separator size is written as DEFAULT_SIZE at load
+			if (key === 'size' && typeof stored !== 'number') { writes.push({ key, value: this.size, type }); continue; }
 			if (type === 'b' ? typeof stored !== 'boolean' : typeof stored !== 'number') continue;
 			this.setProperty(key, stored);
 			const value = this.getProperty(key)!;

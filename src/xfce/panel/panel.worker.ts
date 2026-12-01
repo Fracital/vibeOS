@@ -173,7 +173,7 @@ export class PanelWorker implements WorkerProgram {
 		const clocks = new Map<number, ClockPlugin>();
 		const windowMenus = new Map<number, WindowMenuPlugin>();
 		const docklikes = new Map<number, DocklikePlugin>();
-		const propertyWrites: [string, boolean | number, 'b' | 'u'][] = [];
+		const propertyWrites: [string, boolean | number | string, 'b' | 'u' | 's'][] = [];
 		const data: Record<number, PanelPluginData> = {};
 		const scale = this.ctx.services.display.monitors().find(monitor => monitor.primary)?.scale ?? 1;
 		for (const panel of config.panels) {
@@ -260,6 +260,9 @@ export class PanelWorker implements WorkerProgram {
 				} else if (plugin.name === 'directorymenu') {
 					const directory=new DirectoryMenuPlugin(this.ctx.services,plugin.properties,scale,metrics.getIconSize(),(primary,secondary)=>this.ctx.send('plugin-error',{primary,secondary}));
 					directories.set(plugin.id,directory);data[plugin.id]={name:'directorymenu',state:await directory.snapshot()};
+					// directory_menu_plugin_construct: with no stored base-directory the
+					// plugin sets g_get_home_dir (), which its binding writes to xfconf
+					if(plugin.properties['base-directory']===undefined)propertyWrites.push(['/plugins/plugin-'+plugin.id+'/base-directory',String(directory.getProperty('base-directory')),'s']);
 				} else if (plugin.name === 'whiskermenu') {
 					const whiskerMetrics={size:metrics.getSize(),nrows:metrics.nrows,iconSize:metrics.getIconSize(),mode:metrics.mode};
 					let whisker=this.whiskers.get(plugin.id);

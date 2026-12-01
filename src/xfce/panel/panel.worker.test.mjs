@@ -63,7 +63,8 @@ test('worker reads actual xfconf shape, prepares cached menu and forwards WM and
 	await worker.receive({ type: 'plugin-event', payload: { id: 3, event: 'toggled', value: true } });
 	assert.equal(messages.at(-1).payload.data.active, true);
 	await worker.receive({ type: 'position', payload: { id: 1, value: 'p=10;x=50;y=60' } });
-	assert.deepEqual(writes, [['/panels/panel-1/position', 'p=10;x=50;y=60', 's']]);
+	// the separator's unset size is written at load (xfce_panel_plugin_provider_set_size)
+	assert.deepEqual(writes, [['/plugins/plugin-2/size', 8, 'u'], ['/panels/panel-1/position', 'p=10;x=50;y=60', 's']]);
 	worker.dispose();
 	assert.equal(listeners.size, 0);
 });
@@ -91,7 +92,7 @@ test('plugin property changes preserve xfconf types and reject unknown keys and 
 	await change(2,'show-tooltip',false);
 	await change(2,'show-on-hover',1);
 	await change(2,'../../panels',true);
-	assert.deepEqual(writes,[['/plugins/plugin-1/style',3,'u'],['/plugins/plugin-1/expand',true,'b'],['/plugins/plugin-2/show-tooltip',false,'b']]);
+	assert.deepEqual(writes,[['/plugins/plugin-1/size',8,'u'],['/plugins/plugin-1/style',3,'u'],['/plugins/plugin-1/expand',true,'b'],['/plugins/plugin-2/show-tooltip',false,'b']]);
 	worker.dispose();
 });
 

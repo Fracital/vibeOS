@@ -8,7 +8,8 @@ test('separator construct binds stored properties and rewrites the 4.8 wrap styl
 	assert.equal(separator.style, SeparatorStyle.Separator);
 	assert.equal(separator.expand, true);
 	assert.equal(separator.size, 12);
-	assert.deepEqual(new SeparatorPlugin().construct({ style: 'x', size: true }), []);
+	// an unset size is written as the default, as the shadowed notify::size does
+	assert.deepEqual(new SeparatorPlugin().construct({ style: 'x', size: true }), [{ key: 'size', value: 8, type: 'u' }]);
 	const fresh = new SeparatorPlugin();
 	assert.deepEqual([fresh.getProperty('style'), fresh.getProperty('expand'), fresh.getProperty('size')], [1, false, 8]);
 });
