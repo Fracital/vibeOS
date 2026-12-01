@@ -101,11 +101,20 @@ async function side(query) {
 		});
 		await step('remote crlf.txt', () => d.run(['mousepad', ROOT + '/crlf.txt']));
 		await step('remote x.txt again selects tab', () => d.run(['mousepad', ROOT + '/x.txt']));
-		await step('remote --opening-mode=window latin1.txt', () => d.run(['mousepad', '--opening-mode=window', ROOT + '/latin1.txt']));
-		await step('remote --encoding=ISO-8859-1 bom.txt', () => d.run(['mousepad', '--encoding=ISO-8859-1', ROOT + '/bom.txt']));
+		// a remote waits while the primary runs a dialog (the encoding dialog for
+		// a file that is not valid UTF-8): record that, then close the dialog
+		const runOrWait = async (argv) => {
+			const result = d.run(argv).catch((error) => ({ harnessError: String(error.message || error) }));
+			const settled = await Promise.race([result, pause(d.T(8000)).then(() => 'waiting')]);
+			return settled === 'waiting' ? { waitingForDialog: true } : settled;
+		};
+		await step('remote --opening-mode=window latin1.txt', () => runOrWait(['mousepad', '--opening-mode=window', ROOT + '/latin1.txt']));
+		await step('escape after latin1.txt', escapeTop);
+		await step('remote --encoding=ISO-8859-1 bom.txt', () => runOrWait(['mousepad', '--encoding=ISO-8859-1', ROOT + '/bom.txt']));
+		await step('escape after bom.txt', escapeTop);
 		await step('remote new file name', () => d.run(['mousepad', ROOT + '/new.txt']));
 		await step('remote --line --column', () => d.run(['mousepad', '--line=2', '--column=3', ROOT + '/x.txt']));
-		await step('remote --preferences', () => d.run(['mousepad', '--preferences']));
+		await step('remote --preferences', () => runOrWait(['mousepad', '--preferences']));
 		await step('escape after --preferences', escapeTop);
 
 		await step('dbus org.gtk.Actions.List', () => d.dbus({ ...APP, interface: 'org.gtk.Actions', member: 'List', signature: '', values: [] }));
