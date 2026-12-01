@@ -143,7 +143,12 @@ const install = async function (files) {
 // every live wasm process, the wasm program's own included (accepted by vida
 // on 2026-12-01, PORT_STATUS.md); "clock", Uptime, bootTime and the Disk age
 // format arguments (days to milliseconds since creation) read the clock at a
-// different moment; "pid", each run is its own process. A pair is a
+// different moment, and so does DateTime; "pid", each run is its own
+// process; "self", the invoking process: fastfetch.wasm has its own pthreads
+// and a /proc/PID/statm, so Processes counts its threads and Top lists it,
+// while the port's process has one thread and no statm; "sampling", Top's
+// CPU percentages are rates over each run's own sampling window, and the
+// list is ordered by them. A pair is a
 // residual only when masking exactly those fields makes it byte-identical;
 // it never counts as a match.
 function namedResiduals(wasm, js) {
@@ -151,11 +156,34 @@ function namedResiduals(wasm, js) {
 	const masks = {
 		// JSON result objects first, then a text line from its key to its end
 		memory: t => t.replace(/("type": "Memory",\s*"result": \{)([^}]*)\}/g, (_, a, b) => a + b.replace(/\d+/g, '#') + '}').split('\n').map(l => /"type": "Memory"/.test(l) ? l : l.replace(/Memory.*$/, 'Memory#')).join('\n'),
-		clock: t => t.replace(/"uptime": \d+/g, '"uptime": #').replace(/"bootTime": "[^"]*"/g, '"bootTime": #').split('\n').map(l => /"type": "Uptime"/.test(l) ? l : l.replace(/Uptime.*$/, 'Uptime#').replace(/(Disk.*\|)\d+\|\d+\|\d+\|\d+\|\d+(\|\/)/, '$1#|#|#|#|#$2')).join('\n'),
+		clock: t => t.replace(/("type": "DateTime",\s*"result": )"[^"]*"/g, '$1#').replace(/Date & Time.*$/gm, 'Date & Time#').replace(/"uptime": \d+/g, '"uptime": #').replace(/"bootTime": "[^"]*"/g, '"bootTime": #').split('\n').map(l => /"type": "Uptime"/.test(l) ? l : l.replace(/Uptime.*$/, 'Uptime#').replace(/(Disk.*\|)\d+\|\d+\|\d+\|\d+\|\d+(\|\/)/, '$1#|#|#|#|#$2')).join('\n'),
+	};
+	// Top without the invoking process, renumbered; Processes without its threads
+	const selfMask = pid => t => {
+		let n = 0;
+		t = t.split('\n').filter(l => !new RegExp('Top Processes.*\\(' + pid + '\\)').test(l)).map(l => l.replace(/(Top Processes )\d+/, (_, key) => key + (++n))).join('\n');
+		t = t.replace(/\{\s*"name": "[^"]*",\s*"pid": (\d+),[^}]*\},?\s*/g, (m, p) => Number(p) === pid ? '' : m).replace(/,(\s*\])/g, '$1');
+		return t.replace(/(Processes.*\()\d+( threads\))/g, '$1#$2').replace(/("type": "Processes",\s*"result": \{[^}]*"threads": )\d+/g, '$1#');
 	};
 	const pidMask = pid => t => t.replace(new RegExp('(?<![\\d.])' + pid + '(?![\\d.])', 'g'), 'PID');
-	let a = pidMask(wasm.pid)(wasm.stdout), b = pidMask(js.pid)(js.stdout);
-	const used = a !== wasm.stdout || b !== js.stdout ? ['pid'] : [];
+	const used = [];
+	let a = selfMask(wasm.pid)(wasm.stdout), b = selfMask(js.pid)(js.stdout);
+	if ((a !== wasm.stdout || b !== js.stdout) && wasm.stdout !== js.stdout) used.push('self');
+	const pa = pidMask(wasm.pid)(a), pb = pidMask(js.pid)(b);
+	if ((pa !== a || pb !== b) && a !== b) used.push('pid');
+	a = pa; b = pb;
+	// Top as a set of processes with their memory and I/O, without the CPU
+	// rates and the order the rates gave
+	const sampling = t => {
+		const lines = t.split('\n'), top = lines.filter(l => /Top Processes \d+/.test(l)).map(l => l.replace(/^\x1b\[m\x1b\[\?7l/, '').replace(/Top Processes \d+/, 'Top Processes').replace(/CPU (\x1b\[[0-9;]*m)?[\d.]+%/, 'CPU #')).sort();
+		if (top.length) t = [...lines.filter(l => !/Top Processes \d+/.test(l)), ...top].join('\n');
+		return t.replace(/("type": "Top",\s*"result": \[)([\s\S]*?)(\n    \])/g, (_, head, body, tail) => head + (body.match(/\{[^}]*\}/g) ?? []).map(e => e.replace(/"cpuPercent": [\d.e+-]+/, '"cpuPercent": #')).sort().join(',') + tail);
+	};
+	{
+		const sa = sampling(a), sb = sampling(b);
+		if ((sa !== a || sb !== b) && a !== b) used.push('sampling');
+		a = sa; b = sb;
+	}
 	for (const [name, mask] of Object.entries(masks)) {
 		const ma = mask(a), mb = mask(b);
 		if (ma !== a || mb !== b) { if (a !== b) used.push(name); a = ma; b = mb; }
