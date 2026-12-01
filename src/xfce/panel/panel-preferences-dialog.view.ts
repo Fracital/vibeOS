@@ -377,7 +377,10 @@ export class PreferencesGlade implements PreferencesBuilder {
 		const revealer = set('icon-size-revealer', new GtkRevealer({ visible: true }));
 		const revealBox = new GtkBox({ orientation: 'horizontal', spacing: 12, visible: true });
 		revealBox.packStart(label('Fixed icon _size (pixels):'), true, true);
-		revealBox.packStart(set('icon-size-spinbutton', new GtkSpinButton({ lower: 0, upper: 100, step: 1, numeric: true, visible: true })), false, true);
+		// the glade "icon-size" GtkAdjustment (upper 100), which the panel's
+		// icon-size property binds and the spin button shows
+		const iconSize = set('icon-size', new GtkAdjustment({ lower: 0, upper: 100, value: 0, 'step-increment': 1, 'page-increment': 10 }));
+		revealBox.packStart(set('icon-size-spinbutton', new GtkSpinButton({ adjustment: iconSize, numeric: true, visible: true })), false, true);
 		revealer.add(revealBox);
 		icons.attach(revealer, 0, 2, 2, 1);
 		vbox7.packStart(icons, false, true);

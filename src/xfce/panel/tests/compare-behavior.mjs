@@ -81,12 +81,17 @@ async function move(x, y) {
 async function click(x, y, button = 'left', wait = 700) {
 	const b = {left: 0, middle: 1, right: 2}[button];
 	if (browser === 'Chromium') {
+		// a widget sees the pointer enter before the press, and the press
+		// before the release, as with a person's click (smoke-xfce-shell.mjs)
 		await page.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x, y});
+		await sleep(60);
 		await page.send('Input.dispatchMouseEvent', {type: 'mousePressed', x, y, button, buttons: [1, 4, 2][b], clickCount: 1});
+		await sleep(70);
 		await page.send('Input.dispatchMouseEvent', {type: 'mouseReleased', x, y, button, buttons: 0, clickCount: 1});
 	} else {
 		await host.move(x, y);
-		await host.pointer([{type: 'pointerDown', button: b}, {type: 'pointerUp', button: b}]);
+		await sleep(60);
+		await host.pointer([{type: 'pointerDown', button: b}, {type: 'pause', duration: 70}, {type: 'pointerUp', button: b}]);
 	}
 	await sleep(wait);
 }
