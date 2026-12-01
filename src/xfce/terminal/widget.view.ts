@@ -466,9 +466,20 @@ export class VteTerminalWidget extends GtkDrawingArea implements GtkScrollable {
 		canvas.addEventListener('focus',()=>{this.keyboard.focus(true);this.cursorBlinkState=true;this.drawing?.queueDraw();this.emit('focus-in-event');},{signal});
 		canvas.addEventListener('blur',()=>{this.keyboard.focus(false);this.emit('focus-out-event');},{signal});
 		canvas.addEventListener('contextmenu',e=>e.preventDefault(),{signal});
+		// gdkevents.c _gdk_event_button_generate: a press of the same button
+		// within gtk-double-click-time ms and gtk-double-click-distance px of
+		// the last one is GDK_2BUTTON_PRESS, then GDK_3BUTTON_PRESS. A
+		// PointerEvent's detail is 0 on pointerdown, so double and triple
+		// click never selected a word or a line before.
+		let last:{button:number;time:number;x:number;y:number;count:number}|undefined;
 		canvas.addEventListener('pointerdown',e=>{
 			if(e.button>2)return;
-			const button=(e.button+1) as 1|2|3,count=Math.max(1,Math.min(3,e.detail)) as 1|2|3;
+			const settings=GtkSettings.getDefault();
+			const time=Number(settings.getProperty('gtk-double-click-time')??400),distance=Number(settings.getProperty('gtk-double-click-distance')??5);
+			const near=last&&last.button===e.button&&e.timeStamp-last.time<=time&&Math.abs(e.clientX-last.x)<=distance&&Math.abs(e.clientY-last.y)<=distance;
+			const clicks=near&&last!.count<3?last!.count+1:1;
+			last={button:e.button,time:e.timeStamp,x:e.clientX,y:e.clientY,count:clicks};
+			const button=(e.button+1) as 1|2|3,count=clicks as 1|2|3;
 			this.pointer={clientX:e.clientX,clientY:e.clientY};
 			const result=this.buttonPressEvent({...point(e),button,count});
 			if(result.handled){e.preventDefault();if(result.capture)canvas.setPointerCapture(e.pointerId);}
