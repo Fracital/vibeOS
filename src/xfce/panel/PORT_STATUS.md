@@ -2014,7 +2014,7 @@ Inventory: 1948 functions: 1646 translated, 197 excluded, 105 open.
 
 ## plugins/xfce4-whiskermenu-plugin-2.10.1/panel-plugin/command-edit.cpp
 
-- [ ] `CommandEdit::CommandEdit` open: toggle and entry translated (settings-dialog.view.ts:CommandEdit); the browse button needs the panel's guest file chooser routed to this plugin, so it stays insensitive
+- [x] `CommandEdit::CommandEdit` -> plugins/whiskermenu/settings-dialog.view.ts:CommandEdit (toggle, entry, and the browse button: "Select Command" through panel.view.ts:runFileChooser in BINDIR or the command's folder; the vgtk listing preselects no row)
 
 ## plugins/xfce4-whiskermenu-plugin-2.10.1/panel-plugin/command.cpp
 

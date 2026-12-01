@@ -206,23 +206,31 @@ export function createView(context: ViewContext): ViewProgram {
 		}
 	}
 	const propertyDialogs = new Map<number, {widget:PluginPropertiesView|ClockDialogView|SnDialogView; unmount:()=>void}>();
-	const fileDialogs=new Map<number,{widget:GtkFileChooserDialog;key:string;unmount:()=>void}>();
+	const fileDialogs=new Map<number,{widget:GtkFileChooserDialog;unmount:()=>void}>();
 	function openFileChooser(plugin:ConfiguredPlugin,key:string,initial:string,folder:boolean) {
+		runFileChooser(plugin.id,folder?'Select a Directory':'Select a Menu File',folder,folder?initial:initial.slice(0,initial.lastIndexOf('/'))||'/',null,
+			value=>context.send('plugin-property',{id:plugin.id,key,value}));
+	}
+	// a plugin's guest GtkFileChooserDialog: the worker lists each folder
+	// (plugin-file-list), and an accepted filename goes to done
+	function runFileChooser(id:number,title:string,folder:boolean,startFolder:string,filename:string|null,done:(filename:string)=>void) {
 		if(!mountTransient)return;
-		fileDialogs.get(plugin.id)?.widget.destroy();
-		const widget=new GtkFileChooserDialog({title:folder?'Select a Directory':'Select a Menu File',action:folder?'select-folder':'open',visible:true});
+		fileDialogs.get(id)?.widget.destroy();
+		const widget=new GtkFileChooserDialog({title,action:folder?'select-folder':'open',visible:true});
 		const unmount=mountTransient(widget);
-		fileDialogs.set(plugin.id,{widget,key,unmount});
-		widget.connect('destroy',()=>{fileDialogs.delete(plugin.id);unmount();});
-		widget.connect('folder-requested',(_,path,generation)=>context.send('plugin-file-list',{id:plugin.id,path,generation,folder}));
+		fileDialogs.set(id,{widget,unmount});
+		widget.connect('destroy',()=>{fileDialogs.delete(id);unmount();});
+		widget.connect('folder-requested',(_,path,generation)=>context.send('plugin-file-list',{id,path,generation,folder}));
 		widget.connect('response',(_,response)=>{
 			if(response===-3){
 				const value=widget.getFilename();
-				if(value)context.send('plugin-property',{id:plugin.id,key,value});
+				if(value)done(value);
 			}
 			widget.destroy();
 		});
-		widget.requestFolder(folder?initial:initial.slice(0,initial.lastIndexOf('/'))||'/');
+		// gtk_file_chooser_set_filename opens the file's folder; the vgtk
+		// listing has no preselected row
+		widget.requestFolder(filename?filename.slice(0,filename.lastIndexOf('/'))||'/':startFolder);
 		widget.present();
 	}
 
@@ -237,7 +245,8 @@ export function createView(context: ViewContext): ViewProgram {
 		(id,dialog)=>panelUtilsBuilderConnectAutohide(dialogLocks.plugin(id),dialog));
 	const launcherViews=new Map<number,{widget:LauncherView;panel:PanelWindowView}>();
 	// Whisker Menu windows and settings dialogs outlive each render
-	const whiskers=new WhiskerMenuViews({display,presentDialog:dialog=>presentTransient(dialog),mountDialog:dialog=>mountTransient?.(dialog)??(()=>{}),pointer:()=>pointer,themeScope:context.themeScope},
+	const whiskers=new WhiskerMenuViews({display,presentDialog:dialog=>presentTransient(dialog),
+		chooseFile:(id,title,folder,filename,done)=>runFileChooser(id,title,false,folder,filename,done),mountDialog:dialog=>mountTransient?.(dialog)??(()=>{}),pointer:()=>pointer,themeScope:context.themeScope},
 		(id,event,value)=>context.send('plugin-event',{id,event,value}));
 	function openProperties(plugin: ConfiguredPlugin) {
 		if(plugin.name==='launcher'){launcherDialogs.open(plugin);return;}

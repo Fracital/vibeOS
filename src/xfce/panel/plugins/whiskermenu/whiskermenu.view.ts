@@ -27,6 +27,7 @@ const COPYRIGHT_YEAR='2026';
 export interface WhiskerViewHost {
 	readonly display:DisplayHost;
 	presentDialog(dialog:GtkDialog):void;
+	chooseFile?(id:number,title:string,folder:string,filename:string|null,done:(filename:string)=>void):void;
 	// ViewContext.mountTransient, for the about dialog that hides between uses
 	mountDialog?(dialog:GtkDialog):()=>void;
 	pointer():{clientX:number;clientY:number}|undefined;
@@ -232,7 +233,9 @@ export class WhiskerMenuController {
 	// Plugin::configure
 	configure():void{
 		if(this.dialog){this.dialog.present();return;}
-		const dialog=new SettingsDialog({state:()=>this.state,send:(event,value)=>this.send(event,value),presentDialog:d=>this.host.presentDialog(d)});
+		const chooseFile=this.host.chooseFile;
+		const dialog=new SettingsDialog({state:()=>this.state,send:(event,value)=>this.send(event,value),presentDialog:d=>this.host.presentDialog(d),
+			chooseFile:chooseFile&&((title,folder,filename,done)=>chooseFile(this.id,title,folder,filename,done))});
 		this.dialog=dialog;
 		dialog.connect('destroy',()=>{this.dialog=null;});
 		this.host.presentDialog(dialog);

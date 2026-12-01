@@ -20,6 +20,9 @@ export interface SettingsDialogHost {
 	state():WhiskerState;
 	send(event:string,value?:unknown):void;
 	presentDialog(dialog:GtkDialog):void;
+	// the panel's guest GtkFileChooserDialog (open action) starting in
+	// folder with filename selected; done gets the accepted filename
+	chooseFile?(title:string,folder:string,filename:string|null,done:(filename:string)=>void):void;
 }
 
 // make_aligned_frame: a bold label over content indented 12 pixels
@@ -433,15 +436,23 @@ export class CommandEdit extends GtkBox {
 		const entry=new GtkEntry({visible:true,text:command,sensitive:shown});
 		this.packStart(entry,true,true);
 		entry.connect('changed',()=>host.send('command-set',{index,command:entry.getText()}));
-		// add browse button; the guest file chooser is not routed to this
-		// plugin, so it stays insensitive
-		const browse=new GtkButton({visible:true,'tooltip-text':'Browse the file system to choose a custom command.',sensitive:false});
+		// add browse button
+		const browse=new GtkButton({visible:true,'tooltip-text':'Browse the file system to choose a custom command.',sensitive:shown&&host.chooseFile!==undefined});
 		browse.add(new GtkImage({visible:true,'icon-name':'document-open','pixel-size':16}));
 		this.packStart(browse,false,false);
 		toggle.connect('toggled',()=>{
 			const active=toggle.getActive();
 			host.send('command-shown',{index,shown:active});
 			entry.setSensitive(active);
+			browse.setSensitive(active&&host.chooseFile!==undefined);
+		});
+		// "Select Command" in BINDIR with the current command selected. A
+		// relative command is looked up as g_find_program_in_path would on
+		// vibeOS, where every program is in /usr/bin (BINDIR).
+		browse.connect('clicked',()=>{
+			const current=entry.getText();
+			const filename=current?(current.startsWith('/')?current:'/usr/bin/'+current):null;
+			host.chooseFile?.('Select Command','/usr/bin',filename,chosen=>entry.setText(chosen));
 		});
 	}
 }
