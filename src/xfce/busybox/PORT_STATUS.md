@@ -193,7 +193,7 @@ upstream does for an unknown applet.
 | du | DU, FEATURE_HUMAN_READABLE | checked (du corpus) |
 | env | ENV | checked (env corpus) |
 | expr | EXPR | ported, not certified: ":" and match need runtime/regex.ts (expr corpus covers the rest) |
-| find | FIND, FEATURE_FIND_PRINT0, FEATURE_FIND_TYPE, FEATURE_FIND_PATH, FEATURE_FIND_NOT, FEATURE_FIND_MAXDEPTH | not ported |
+| find | FIND, FEATURE_FIND_PRINT0, FEATURE_FIND_TYPE, FEATURE_FIND_PATH, FEATURE_FIND_NOT, FEATURE_FIND_MAXDEPTH | checked (find corpus; the built .config enables only these find features) |
 | grep, egrep, fgrep | GREP, EGREP, FGREP, FEATURE_GREP_CONTEXT | not ported |
 | head | HEAD, FEATURE_FANCY_HEAD | ported; differential head-uniq |
 | hexdump | HEXDUMP | checked (hexdump corpus) |
@@ -283,6 +283,7 @@ runs (tests/differential/ref/CORPUS.ARTIFACT.json). No output is normalized.
 | hexdump | 121 | 121/121 equal | 121/121 equal |
 | od | 86 | 86/86 equal | 86/86 equal |
 | xargs | 78 | 78/78 equal | 78/78 equal |
+| find | 282 | 282/282 equal | 282/282 equal |
 
 2026-11-28 resume: printenv references recorded twice per artifact under the
 real kernel, then compared with the JS image. Before implementation only
@@ -366,7 +367,7 @@ production activation remain unverified. More configured applets remain.
 ## 2026-12-01: default on, applet by applet
 
 The session kernel runs the applets of certified.ts with the JS image and
-everything else (sh and hush, vi, grep, sed, find, expr) with busybox.wasm.
+everything else (sh and hush, vi, grep, sed, expr) with busybox.wasm.
 The process keeps the program name busybox; /proc/PID/status reports
 VibeosRuntime js or wasm.
 
@@ -405,7 +406,7 @@ native-busybox=0 and compares code, signal, stdout and stderr.
 
 Not equivalent yet (left on busybox.wasm): sh and hush (stage 1a and 1b:
 parser, expansion, execution, job control), vi, grep/egrep/fgrep, sed,
-find, expr (':' and match need runtime/regex.ts). Not covered by a corpus:
+expr (':' and match need runtime/regex.ts). Not covered by a corpus:
 tail -f after its first poll (coreutils/tail.ts:231, :250, :261), the
 write-error path of yes (coreutils/yes.ts:20), cp -u with a newer source
 (libbb/copy_file.ts:164), hard-linked files in du (the kernels refuse

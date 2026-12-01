@@ -9,7 +9,7 @@
 export const certifiedApplets: readonly string[] = [
 	'busybox',
 	'[', '[[', 'basename', 'cat', 'chmod', 'clear', 'cp', 'cut', 'date', 'dirname', 'du', 'echo',
-	'env', 'false', 'head', 'hexdump', 'id', 'ln', 'ls', 'md5sum', 'mkdir', 'mv', 'od', 'printenv',
+	'env', 'false', 'find', 'head', 'hexdump', 'id', 'ln', 'ls', 'md5sum', 'mkdir', 'mv', 'od', 'printenv',
 	'printf', 'pwd', 'readlink', 'realpath', 'reset', 'rm', 'rmdir', 'seq', 'sha256sum', 'sleep',
 	'sort', 'stat', 'stty', 'tail', 'tee', 'test', 'touch', 'tr', 'true', 'tty', 'uname', 'uniq',
 	'wc', 'which', 'whoami', 'xargs', 'yes',
