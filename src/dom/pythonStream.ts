@@ -31,7 +31,7 @@ interface Run {
 }
 type ToWorker =
 	| { type: 'init'; loader: string; interrupt?: Int32Array }
-	| { type: 'run'; id: number; code: string; argv: string[]; stdin: string; scriptPath?: string; tty?: boolean[] }
+	| { type: 'run'; id: number; code: string; argv: string[]; stdin: string; scriptPath?: string; cwd?: string; tty?: boolean[] }
 	| { type: 'call'; id: number; op: 'version' | 'writeFile' | 'readFile'; path?: string; data?: unknown };
 type FromWorker =
 	| { type: 'tty'; id:number; fd:number; op:'read'|'write'|'ioctl'; request?:number; size:number; shared:SharedArrayBuffer }
@@ -128,7 +128,7 @@ const workerMain = (): void => {
 			// Use the interpreter's real descriptor stream for a tty; retain
 			// the old StringIO only for captured, noninteractive input.
 			python.runPython(
-				`\nimport sys, io\nsys.argv = ${JSON.stringify(m.argv)}\nsys.stdin = ${m.tty?.[0]?'sys.__stdin__':'io.StringIO('+JSON.stringify(m.stdin)+')'}\n${m.scriptPath ? `__file__ = ${JSON.stringify(m.scriptPath)}` : ''}\n`
+				`\nimport sys, io\nsys.argv = ${JSON.stringify(m.argv)}\nsys.stdin = ${m.tty?.[0]?'sys.__stdin__':'io.StringIO('+JSON.stringify(m.stdin)+')'}\n${m.cwd ? `import os as _os\ntry:\n _os.makedirs(${JSON.stringify(m.cwd)}, exist_ok=True); _os.chdir(${JSON.stringify(m.cwd)})\nexcept Exception: pass\n` : ''}${m.scriptPath ? `__file__ = ${JSON.stringify(m.scriptPath)}` : ''}\n`
 			);
 			await python.runPythonAsync(m.code);
 		} catch (error) {
@@ -330,6 +330,7 @@ export const installPythonStreaming = (manager: ProcessManager): void => {
 						run.releaseSignal=registerProcessSignal(manager,run.pid,2,()=>{Atomics.store(interrupt,0,2);});
 					}
 					const scriptPath = message['scriptPath'];
+					const cwd = message['cwd'];
 					w.postMessage({
 						type: 'run',
 						id,
@@ -338,6 +339,7 @@ export const installPythonStreaming = (manager: ProcessManager): void => {
 						stdin: String(message['stdin'] ?? ''),
 						...(tty?{tty}:{}),
 						...(typeof scriptPath === 'string' ? { scriptPath } : {}),
+						...(typeof cwd === 'string' ? { cwd } : {}),
 					} satisfies ToWorker);
 				},
 				(error: unknown) => {
@@ -381,17 +383,74 @@ export const installPythonStreaming = (manager: ProcessManager): void => {
 		});
 	};
 
+	// TIOCGWINSZ: the only terminal ioctl Python asks of a tty here (os
+	// .get_terminal_size). The dsh pty is 80x24 by default; the struct winsize
+	// is ws_row, ws_col, ws_xpixel, ws_ypixel as little-endian u16.
+	const TIOCGWINSZ = 0x5413;
+	const addPagePtyFuncs = (table: IpcTable): void => {
+		const writeOut = table['proc.write'];
+		// dsh delivers a foreground job's stdin only while that job's own worker
+		// reads it, but the REPL's /bin/python3 is blocked waiting on its run.
+		// So /bin/python3 pumps its stdin to vibe.pty.feed, and the worker's tty
+		// read drains this buffer. Terminal output goes straight back out through
+		// the process's own stdout.
+		let input: number[] = [];
+		let closed = false;
+		// The worker asks which of fds 0, 1 and 2 are a tty before it wires the
+		// interactive stdio; for a REPL over the terminal all three are.
+		table['tty.isatty'] = (message, send) => send({ value: [0, 1, 2].includes(Number(message['fd'])) });
+		table['vibe.pty.feed'] = (message, send) => {
+			if (message['eof']) closed = true;
+			else { const data = message['data']; if (Array.isArray(data)) for (const byte of data as number[]) input.push(byte & 255); }
+			send({ value: input.length });
+		};
+		table['vibe.pty.read'] = (message, send) => {
+			const wait = message['wait'] !== false;
+			const max = Number(message['max'] ?? 65536);
+			// Block the worker read until bytes arrive or the terminal closes, so a
+			// tty read never reports a transient empty buffer as end of input.
+			const attempt = (): void => {
+				if (input.length) { const chunk = input.slice(0, max); input = input.slice(chunk.length); return send({ value: chunk }); }
+				if (closed) return send({ value: null });
+				if (!wait) return send({ value: [] });
+				setTimeout(attempt, 10);
+			};
+			attempt();
+		};
+		table['vibe.pty.write'] = (message, send) => {
+			const data = (message['data'] as number[] | undefined) ?? [];
+			writeOut({ data }, (reply) => send(reply.error !== undefined ? { error: reply.error } : { value: data.length }));
+		};
+		table['vibe.pty.ioctl'] = (message, send) => {
+			if (Number(message['request']) !== TIOCGWINSZ) return send({ value: [] });
+			const winsize = new Uint8Array(8);
+			const view = new DataView(winsize.buffer);
+			view.setUint16(0, 24, true);
+			view.setUint16(2, 80, true);
+			send({ value: Array.from(winsize) });
+		};
+	};
 	// Dusk adds the python.* calls (its netFuncs) after buildFuncs, so they
 	// are replaced where the process's whole table goes to its engine.
 	const internals = manager as unknown as { engineFactory(pid: number, funcs: IpcTable): Promise<unknown> };
 	const originalEngineFactory = internals.engineFactory.bind(manager);
 	internals.engineFactory = (pid, table) => {
 		if (table['python.exec']) addPythonCalls(pid, table);
+		// A page /bin/python3 process runs its interpreter in the shared worker,
+		// so the interactive REPL and input() must read and write the live
+		// terminal. Give every page process the vibe.pty.* calls the worker uses
+		// for a tty, backed by the process's own stdin and stdout, which dsh
+		// routes to the terminal while it is the foreground job. A run uses the
+		// tty only when it asks (message.tty === true), so this is inert for
+		// everything but the REPL. A native-session process already carries its
+		// own vibe.pty.* (nativeHost.ts, which wraps this hook), so skip it to
+		// leave those bound to the native pty.
+		if (!table['vibe.pty.read'] && table['proc.readStdin'] && table['proc.write']) addPagePtyFuncs(table);
 		return originalEngineFactory(pid, table);
 	};
 	const addPythonCalls = (pid: number, table: IpcTable): void => {
 		table['python.exec'] = (message, send) => {
-			const run: Run = { pid, ...(table['vibe.pty.read']?{tty:table}:{}), stdout: [], stderr: [], killed: false };
+			const run: Run = { pid, ...(message['tty'] === true && table['vibe.pty.read']?{tty:table}:{}), stdout: [], stderr: [], killed: false };
 			void inTurn(() => execute(run, message)).then(() => {
 				const result = run.result!;
 				send({ value: { stdout: decoder.decode(new Uint8Array(result.stdout)), stderr: decoder.decode(new Uint8Array(result.stderr)), exitCode: result.exitCode } });
@@ -400,7 +459,7 @@ export const installPythonStreaming = (manager: ProcessManager): void => {
 		for (const op of ['version', 'writeFile', 'readFile'] as const) table['python.' + op] = ((message, send) => callWorker(op, message, send)) satisfies IpcFunc;
 		table['vibe.py.start'] = (message, send) => {
 			const token = ++nextId;
-			const run: Run = { pid, ...(table['vibe.pty.read']?{tty:table}:{}), stdout: [], stderr: [], killed: false };
+			const run: Run = { pid, ...(message['tty'] === true && table['vibe.pty.read']?{tty:table}:{}), stdout: [], stderr: [], killed: false };
 			runs.set(token, run);
 			void inTurn(() => execute(run, message));
 			send({ value: token });

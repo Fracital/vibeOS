@@ -237,7 +237,7 @@ P.realpath=async function(p){return vibeIpc("vibe.fs.realpath",{path:resolvePath
 P.readdirWithFileTypes=async function(p){return vibeIpc("vibe.fs.readdirTypes",{path:p})};P.ensureParent=function(){}})();
 globalThis.__vibeLs={line(s){let m=s.rawMode??s.mode??(s.isDirectory?16877:33188),t=s.isSymbolicLink?"l":(m&61440)===16384?"d":(m&61440)===8192?"c":"-",r="",b="rwxrwxrwx";for(let i=0;i<9;i++)r+=m&256>>i?b[i]:"-";m&512&&(r=r.slice(0,8)+(m&1?"t":"T"));let o=u=>u===0?"root":u===1000||u===void 0?"user":String(u);return t+r+" "+(s.nlink??1)+" "+o(s.uid)+" "+o(s.gid)},async arrow(ctx,s,p){if(!s.isSymbolicLink)return"";try{return" -> "+await ctx.fs.readlink(p)}catch{return""}}};
 globalThis.__vibeSignal=()=>{let ctl=new AbortController,signal=ctl.signal,last=0,fresh=!0,timer=null,listeners=0,check=()=>{let now=Date.now();if(signal.aborted||now-last<20)return;last=now;let q=[];try{q=vibeIpc("vibe.signal.poll")||[]}catch{}for(let s of q){if(fresh&&(s==="SIGINT"||s==="SIGQUIT"))continue;globalThis.__vibeInterrupted=s;ctl.abort();break}},loop=()=>vibeTrusted(()=>{timer=null;check();!signal.aborted&&listeners>0&&(timer=_setTimeout(loop,50))});check();fresh=!1;return{get aborted(){return check(),signal.aborted},get reason(){return signal.reason},addEventListener(t,f,o){signal.addEventListener(t,f,o);listeners++;timer===null&&typeof _setTimeout=="function"&&vibeTrusted(()=>{timer=_setTimeout(loop,50)})},removeEventListener(t,f,o){signal.removeEventListener(t,f,o);listeners=Math.max(0,listeners-1);listeners===0&&timer!==null&&(vibeTrusted(()=>_clearTimeout(timer)),timer=null)},throwIfAborted(){check(),signal.throwIfAborted()},poll(){return last=0,check(),signal.aborted},dispose(){timer!==null&&vibeTrusted(()=>_clearTimeout(timer));timer=null}}};
-globalThis.__vibeHostCommand=(name,ctx,pathOverride)=>{let target;try{let env={};for(let[k,v]of ctx.state.env.entries())env[k]=String(v);if(pathOverride!==void 0)env.PATH=pathOverride;target=vibeIpc("vibe.commands.resolve",{name,cwd:ctx.state.cwd,env});if(!target)return null}catch{return null}return{name,path:target.path,trusted:!0,vibeRegistered:!0,async execute(argv,ctx){try{let env={};for(let[k,v]of ctx.env.entries())env[k]=String(v);let stdin=String(ctx.stdin??""),options={cwd:ctx.cwd,env};stdin.length>0&&(options.stdin=Array.from(stdin,c=>c.charCodeAt(0)&255));ctx.vibeTerminal&&(options.vibeTty=!0,ctx.vibeTtyOut&&(options.vibeTtyOut=!0));ctx.vibeForeground&&!options.vibeTtyOut&&(options.vibeForeground=!0);if(ctx.vibeOut&&!options.vibeTtyOut)return await globalThis.__vibeOut.child(target.command,[...target.args,...argv],options,ctx);let r=vibeIpc("process.spawnSync",{command:target.command,args:[...target.args,...argv],options});r.status>128&&ctx.signal?.poll?.();return{stdout:vibeLatin(r.stdout),stderr:vibeLatin(r.stderr),exitCode:r.status}}catch(e){return{stdout:"",stderr:name+": "+(e&&e.message||e)+"\n",exitCode:127}}}}};
+globalThis.__vibeHostCommand=(name,ctx,pathOverride)=>{let target;try{let env={};for(let[k,v]of ctx.state.env.entries())env[k]=String(v);if(pathOverride!==void 0)env.PATH=pathOverride;target=vibeIpc("vibe.commands.resolve",{name,cwd:ctx.state.cwd,env});if(!target)return null}catch{return null}return{name,path:target.path,trusted:!0,vibeRegistered:!0,async execute(argv,ctx){try{let env={};for(let[k,v]of ctx.env.entries())env[k]=String(v);let stdin=String(ctx.stdin??""),options={cwd:ctx.cwd,env};stdin.length>0&&(options.stdin=Array.from(stdin,c=>c.charCodeAt(0)&255));ctx.vibeTerminal&&(options.vibeTty=!0,ctx.vibeTtyOut&&(options.vibeTtyOut=!0));ctx.vibeForeground&&!options.vibeTtyOut&&(options.vibeForeground=!0);let cmd=target.command;cmd==="/bin/node"&&ctx.vibeTerminal&&argv.length===0&&(cmd="/bin/vibe-repl");if(ctx.vibeOut&&!options.vibeTtyOut)return await globalThis.__vibeOut.child(cmd,[...target.args,...argv],options,ctx);let r=vibeIpc("process.spawnSync",{command:cmd,args:[...target.args,...argv],options});r.status>128&&ctx.signal?.poll?.();return{stdout:vibeLatin(r.stdout),stderr:vibeLatin(r.stderr),exitCode:r.status}}catch(e){return{stdout:"",stderr:name+": "+(e&&e.message||e)+"\n",exitCode:127}}}}};
 globalThis.__vibeBackground=(ctx,node)=>{let text=typeof node.sourceText=="string"?node.sourceText.replace(/\s*&\s*$/,""):typeof serializeStatement=="function"?serializeStatement({...node,background:!1}):"",env={};for(let[k,v]of ctx.state.env.entries())env[k]=String(v);try{let r=vibeIpc("vibe.jobs.spawn",{script:text,cwd:ctx.state.cwd,env});ctx.state.lastBackgroundPid=r.pid;ctx.state.lastExitCode=0;ctx.state.env.set("?","0");return{stdout:"",stderr:r.interactive?"["+r.id+"] "+r.pid+"\n":"",exitCode:0}}catch(e){return{stdout:"",stderr:"dsh: "+(e&&e.message||e)+"\n",exitCode:1}}};
 globalThis.__vibeWait=args=>{try{let r=vibeIpc("vibe.jobs.wait",{specs:args.filter(a=>!/^-/.test(a))});return{stdout:vibeLatin(r.stdout),stderr:vibeLatin(r.stderr),exitCode:r.status}}catch(e){return{stdout:"",stderr:"dsh: wait: "+(e&&e.message||e)+"\n",exitCode:1}}};
 globalThis.__vibeAfterExec=(r,sig,bash)=>{sig&&sig.dispose&&sig.dispose();let s=globalThis.__vibeInterrupted;if(!s)return bash&&bash.state&&(bash.state.lastExitCode=r.exitCode),r;globalThis.__vibeInterrupted=void 0;let n={SIGHUP:1,SIGINT:2,SIGQUIT:3,SIGUSR1:10,SIGUSR2:12,SIGPIPE:13,SIGALRM:14,SIGTERM:15}[s]||15;if(s!=="SIGINT"&&s!=="SIGQUIT"){let p=globalThis.process;r.stdout&&p?.stdout.write(r.stdout);r.stderr&&p?.stderr.write(r.stderr);p?.exit?.(128+n)}bash&&bash.state&&(bash.state.lastExitCode=128+n);return{...r,exitCode:128+n}};
@@ -1057,6 +1057,119 @@ const bootstrap = async (): Promise<VibeKernel> => {
 			globalThis.process?.stderr.write(String(error) + "\n");
 			globalThis.process?.exit(1);
 		});
+	`
+	);
+	// CPython through the shared Pyodide worker (src/dom/pythonStream.ts
+	// replaces python.*). Replaces Dusk's loadPython binary so a script or -c
+	// receives stdin and runs in the process cwd, and the no-argument REPL is
+	// CPython's own code.InteractiveConsole over the live terminal: it echoes
+	// expression values, reads input(), raises KeyboardInterrupt on Ctrl+C and
+	// leaves on Ctrl+D. The interactive run asks for a tty (tty:true), which
+	// pythonStream grants only to a /bin/python3 process; -c and scripts take
+	// their captured stdin. dsh gives bare `python3` the terminal through the
+	// vibeTtyOut path, the same as a nested sh.
+	for (const pythonPath of ['/bin/python3', '/usr/bin/python3']) manager.registerBinary(
+		pythonPath,
+		String.raw`
+		"use strict";
+		(() => {
+			const LF = String.fromCharCode(10);
+			const call = (f, args = {}) => {
+				const ipc = globalThis.ipc;
+				if (!ipc) throw new Error("ipc unavailable");
+				const r = ipc.send({ f, ...args });
+				if (r.error) throw new Error(r.error);
+				return r.value;
+			};
+			const readStdinAll = () => {
+				const ipc = globalThis.ipc;
+				if (!ipc) return "";
+				let s = "";
+				for (let i = 0; i < 1e5; i++) {
+					const v = ipc.send({ f: "proc.readStdin" }).value;
+					if (v == null || !Array.isArray(v) || v.length === 0) break;
+					for (let j = 0; j < v.length; j++) s += String.fromCharCode(v[j]);
+				}
+				return s;
+			};
+			const cwdOf = (proc) => {
+				try { if (typeof proc.cwd === "function") { const c = proc.cwd(); if (c) return c; } } catch {}
+				return (proc.env && proc.env.PWD) || "/home/user";
+			};
+			// The interactive console banner and loop are CPython's own, so the
+			// prompts, expression echo, tracebacks, KeyboardInterrupt text and
+			// EOF behaviour match a real python3 session.
+			const REPL_SOURCE = [
+				"import sys, code",
+				"_help = 'Type ' + chr(34) + 'help' + chr(34) + ', ' + chr(34) + 'copyright' + chr(34) + ', ' + chr(34) + 'credits' + chr(34) + ' or ' + chr(34) + 'license' + chr(34) + ' for more information.'",
+				"_banner = 'Python ' + sys.version + ' on ' + sys.platform + chr(10) + _help",
+				"code.InteractiveConsole(locals={'__name__': '__main__', '__doc__': None}, filename='<stdin>').interact(banner=_banner, exitmsg='')",
+			].join(LF);
+			const main = async () => {
+				const proc = globalThis.process;
+				if (!proc) return 1;
+				const argv = proc.argv.slice(1);
+				let inlineCode = null, scriptPath = null, readFromStdin = false, scriptArgs = [], showVersion = false, showHelp = false;
+				for (let i = 0; i < argv.length; i++) {
+					const a = argv[i];
+					if (a === "-c" && i + 1 < argv.length) { inlineCode = argv[i + 1]; for (let j = i + 2; j < argv.length; j++) scriptArgs.push(argv[j]); break; }
+					if (a === "--version" || a === "-V") { showVersion = true; break; }
+					if (a === "--help" || a === "-h") { showHelp = true; break; }
+					if (a === "-") { readFromStdin = true; for (let j = i + 1; j < argv.length; j++) scriptArgs.push(argv[j]); break; }
+					if (a.startsWith("-") && a.length > 1) { proc.stderr.write("python3: unrecognized option: " + a + LF); proc.exit && proc.exit(2); return 2; }
+					scriptPath = a; for (let j = i + 1; j < argv.length; j++) scriptArgs.push(argv[j]); break;
+				}
+				if (showHelp) { proc.stdout.write("python3 [-c CODE | SCRIPT | -] [args...]" + LF); proc.exit && proc.exit(0); return 0; }
+				if (showVersion) {
+					try { proc.stdout.write("Python " + call("python.version").version + LF); proc.exit && proc.exit(0); return 0; }
+					catch (e) { proc.stderr.write("python3: " + (e && e.message || e) + LF); proc.exit && proc.exit(1); return 1; }
+				}
+				const cwd = cwdOf(proc);
+				const finish = (r) => { if (r.stdout) proc.stdout.write(r.stdout); if (r.stderr) proc.stderr.write(r.stderr); const c = r.exitCode == null ? 0 : r.exitCode; proc.exit && proc.exit(c); return c; };
+				if (inlineCode === null && scriptPath === null && !readFromStdin) {
+					const piped = readStdinAll();
+					if (piped.length > 0) {
+						try { return finish(call("python.exec", { code: piped, argv: ["python3", ...scriptArgs], stdin: "", cwd })); }
+						catch (e) { proc.stderr.write("python3: " + (e && e.message || e) + LF); proc.exit && proc.exit(1); return 1; }
+					}
+					// Interactive REPL over the live terminal. dsh delivers this
+					// foreground job's keystrokes only while this process reads its
+					// own stdin, so pump stdin into the run (vibe.pty.feed) and let
+					// the interpreter read it back through the tty.
+					try {
+						const ipc = globalThis.ipc;
+						const token = call("vibe.py.start", { code: REPL_SOURCE, argv: ["python3"], tty: true, cwd });
+						let ended = false;
+						for (;;) {
+							const v = ipc.send({ f: "proc.readStdin" }).value;
+							let fed = false;
+							if (v === null) { if (!ended) { call("vibe.pty.feed", { eof: true }); ended = true; } }
+							else if (Array.isArray(v) && v.length) { call("vibe.pty.feed", { data: v }); fed = true; }
+							const r = call("vibe.py.wait", { token, wait: fed ? 0 : 40 });
+							if (r) { const c = r.exitCode == null ? 0 : r.exitCode; proc.exit && proc.exit(c); return c; }
+						}
+					} catch (e) { proc.stderr.write("python3: " + (e && e.message || e) + LF); proc.exit && proc.exit(1); return 1; }
+				}
+				let code, displayName = "<string>";
+				const stdin = readStdinAll();
+				if (inlineCode !== null) { code = inlineCode; displayName = "<-c>"; }
+				else if (readFromStdin) { code = stdin; displayName = "<stdin>"; }
+				else {
+					const fs = globalThis.__fs;
+					if (!fs) { proc.stderr.write("python3: __fs unavailable" + LF); proc.exit && proc.exit(1); return 1; }
+					try { code = fs.readFile(scriptPath); }
+					catch (e) { proc.stderr.write("python3: can't open file '" + scriptPath + "': " + (e && e.message || e) + LF); proc.exit && proc.exit(2); return 2; }
+					displayName = scriptPath;
+				}
+				const forwardedStdin = readFromStdin ? "" : stdin;
+				try { return finish(call("python.exec", { code, argv: [displayName, ...scriptArgs], stdin: forwardedStdin, scriptPath: scriptPath == null ? void 0 : scriptPath, cwd })); }
+				catch (e) { proc.stderr.write("python3: " + (e && e.message || e) + LF); proc.exit && proc.exit(1); return 1; }
+			};
+			const record = globalThis.__process ??= {};
+			record._exitReserved = true;
+			record.__mainPromise = main();
+			record.__mainPromise.catch(error => { globalThis.process?.stderr.write(String(error) + LF); globalThis.process?.exit(1); });
+		})();
 	`
 	);
 	const spawn: VibeKernel['spawn'] = async (command, args = [], options = {}) => {
