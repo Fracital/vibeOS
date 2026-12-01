@@ -776,3 +776,26 @@ export function getgrouplist(user: string, gid: number, groups: number[], ngroup
 }
 
 export { fflush, bytesOf, strOf, FS };
+
+// musl src/temp/__randname.c and mkostemps.c (MIT), for mkstemp (): the
+// six trailing X of TEMPLATE.s become letters from the realtime clock and
+// the thread id, retried up to 100 times while open () fails with EEXIST.
+export function mkstemp(template: { s: string }): number {
+	const l = template.s.length;
+	if (l < 6 || template.s.slice(l - 6) !== 'XXXXXX') {
+		setErrno(E.EINVAL);
+		return -1;
+	}
+	let retries = 100;
+	let fd;
+	do {
+		const ts = clockGettime(CLOCK_REALTIME);
+		let r = (ts.sec + ts.nsec + Math.imul(getpid(), 65537)) >>> 0;
+		let name = '';
+		for (let i = 0; i < 6; i++, r >>>= 5) name += String.fromCharCode(65 + (r & 15) + (r & 16) * 2);
+		template.s = template.s.slice(0, l - 6) + name;
+		if ((fd = open(template.s, S.O_RDWR | S.O_CREAT | S.O_EXCL, 0o600)) >= 0) return fd;
+	} while (--retries && errno() === E.EEXIST);
+	template.s = template.s.slice(0, l - 6) + 'XXXXXX';
+	return -1;
+}

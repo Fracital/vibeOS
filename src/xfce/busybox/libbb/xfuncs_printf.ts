@@ -191,3 +191,18 @@ export function xmalloc_ttyname(fd: number): string | null {
 	if (ttyname_r(fd, buf, 128 - 1)) return null;
 	return buf.value;
 }
+
+// xmkstemp (): mkstemp () or die; TEMPLATE.s gets the name
+export function xmkstemp(template: { s: string }): number {
+	const fd = L.mkstemp(template);
+	if (fd < 0) bb_perror_msg_and_die("can't create temp file '%s'", template.s);
+	return fd;
+}
+
+import { fdopen } from '../runtime/stdio.ts';
+
+export function xfdopen_for_write(fd: number): FILE {
+	const fp = fdopen(fd, 'w');
+	if (!fp) bb_die_memory_exhausted();
+	return fp;
+}
