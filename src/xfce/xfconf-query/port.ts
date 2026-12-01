@@ -37,7 +37,7 @@ async function run(io: NativeCliInvocation, services: PlatformServices): Promise
 		}).catch(error => { writeError = error; controller.abort(); });
 	};
 	try {
-		const code = await main(io.argv.slice(1), client, { stdout: text => write(1, text), stderr: text => write(2, text), signal: controller.signal });
+		const code = await main(io.argv.slice(1), client, { stdout: text => write(1, text), stderr: text => write(2, text), signal: controller.signal, pid: io.pid });
 		await pending;
 		if (delivered) return { signal: delivered };
 		if (writeError) throw writeError;

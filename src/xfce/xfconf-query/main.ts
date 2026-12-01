@@ -24,6 +24,8 @@ export interface QueryIO {
 	stdout(text: string): void;
 	stderr(text: string): void;
 	signal: AbortSignal;
+	// The kernel process id, for GLib log lines.
+	pid?: number;
 }
 export interface QueryOptions {
 	version: boolean; list: boolean; verbose: boolean; create: boolean; reset: boolean;
@@ -63,6 +65,36 @@ export function xfconfQueryPrinterr(io: QueryIO, message: string): number {
 	io.stderr(message + '.\n');
 	return 1;
 }
+// gmessages.c g_log_default_handler with stderr not a terminal: a blank line,
+// then "(prgname:pid): domain-LEVEL **: HH:MM:SS.mmm: message".
+export function gLog(io: QueryIO, domain: string, level: 'WARNING' | 'CRITICAL', message: string): void {
+	const now = new Date();
+	const two = (n: number) => String(n).padStart(2, '0');
+	const time = two(now.getHours()) + ':' + two(now.getMinutes()) + ':' + two(now.getSeconds()) + '.' + String(now.getMilliseconds()).padStart(3, '0');
+	io.stderr('\n(xfconf-query:' + (io.pid ?? 0) + '): ' + domain + '-' + level + ' **: ' + time + ': ' + message + '\n');
+}
+
+// common/xfconf-gvaluefuncs.c xfconf_basic_gvalue_to_gvariant. GDBus
+// converts a 16-bit GVariant type with g_value_get_int or g_value_get_uint,
+// which fail their type assertion on XfconfInt16 and XfconfUInt16 and give 0,
+// so upstream stores 0 for every int16 and uint16 set. gfloat has no GVariant
+// type and is dropped with a warning.
+export function xfconfBasicGvalueToGvariant(gtype: string, value: Variant, io: QueryIO): Variant | undefined {
+	if (gtype === 'int16') {
+		gLog(io, 'GLib-GObject', 'CRITICAL', "g_value_get_int: assertion 'G_VALUE_HOLDS_INT (value)' failed");
+		return { signature: 'n', value: 0 };
+	}
+	if (gtype === 'uint16') {
+		gLog(io, 'GLib-GObject', 'CRITICAL', "g_value_get_uint: assertion 'G_VALUE_HOLDS_UINT (value)' failed");
+		return { signature: 'q', value: 0 };
+	}
+	if (gtype === 'float') {
+		gLog(io, 'xfconf-common', 'WARNING', "Unable to convert GType 'float' to GVariant");
+		return undefined;
+	}
+	return value;
+}
+
 export function xfconfQueryCompareFunc(a: string, b: string): number {
 	const aa = Array.from(a, c => c.codePointAt(0)!);
 	const bb = Array.from(b, c => c.codePointAt(0)!);
@@ -181,7 +213,9 @@ export async function main(argv: readonly string[], client: QueryClient, io: Que
 			// C reset returns void, even when the daemon reports an error.
 			try { await channel.resetProperty(propertyName, recursive); } catch { /* libxfconf logs separately */ }
 		} else if (setValue.length === 0) {
-			const value = await channel.getPropertyVariant(propertyName);
+			// xfconf_channel_get_property returns FALSE on any daemon error, an
+			// invalid property name included.
+			const value = await channel.getPropertyVariant(propertyName).catch(() => undefined);
 			if (!value) return fail(missing);
 			if (toggle) {
 				if (value.signature !== 'b') return fail('--toggle only works with boolean values');
@@ -194,10 +228,10 @@ export async function main(argv: readonly string[], client: QueryClient, io: Que
 				for (const item of arr) if (item) io.stdout((xfconfStringFromGvalue(item) ?? '(unknown)') + '\n');
 			}
 		} else {
-			const propExists = await channel.hasProperty(propertyName);
+			const propExists = await channel.hasProperty(propertyName).catch(() => false);
 			if (!propExists && !create) return fail(missing + '. If a new property should be created, use the --create option');
 			if (!propExists && !type.length) return fail('When creating a new property, the value type must be specified');
-			const value = propExists && !type.length ? await channel.getPropertyVariant(propertyName) : undefined;
+			const value = propExists && !type.length ? await channel.getPropertyVariant(propertyName).catch(() => undefined) : undefined;
 			if (propExists && !type.length && !value) return fail('Failed to get the existing type for the value');
 			if (setValue.length === 1 && !forceArray) {
 				const gtype = type.length ? xfconfGtypeFromString(type[0]) : value && xfconfBasicGvariantToGtype(value);
@@ -205,7 +239,8 @@ export async function main(argv: readonly string[], client: QueryClient, io: Que
 				if (gtype === 'array') return fail('A value type must be specified to change an array into a single value');
 				const converted = xfconfGvalueFromString(gtype, setValue[0]);
 				if (!converted) return fail('Unable to convert "' + setValue[0] + '" to type "' + gTypeName(gtype) + '"');
-				if (!await set(converted)) return fail('Failed to set property');
+				const variant = xfconfBasicGvalueToGvariant(gtype, converted, io);
+				if (!variant || !await set(variant)) return fail('Failed to set property');
 			} else {
 				const arrOld = !type.length && value?.signature === 'av' ? value.value as Variant[] : undefined;
 				const newValues = setValue.length;
@@ -217,8 +252,9 @@ export async function main(argv: readonly string[], client: QueryClient, io: Que
 					if (!gtype || gtype === 'empty') return fail('Unable to determine type of value at index ' + i);
 					const converted = xfconfGvalueFromString(gtype, setValue[i]);
 					if (!converted) return fail('Unable to convert "' + setValue[i] + '" to type "' + gTypeName(gtype) + '"');
-					// GVariant conversion skips unsupported element types.
-					if (converted.signature !== 'av' && converted.signature !== 'float') arrNew.push(converted);
+					// xfconf_gvalue_to_gvariant drops an element it cannot convert.
+					const variant = converted.signature === 'av' ? undefined : xfconfBasicGvalueToGvariant(gtype, converted, io);
+					if (variant) arrNew.push(variant);
 				}
 				if (!await set({ signature: 'av', value: arrNew })) return fail('Failed to set property');
 			}
@@ -226,7 +262,10 @@ export async function main(argv: readonly string[], client: QueryClient, io: Que
 	}
 	if (list) {
 		let contents: Record<string, Variant> | undefined;
-		try { contents = await channel.getPropertiesVariants(propertyName); } catch { /* NULL hash */ }
+		// xfconf_channel_get_properties (4.21.2) returns an empty hash, never
+		// NULL, when the daemon call fails, so a missing prefix prints nothing.
+		try { contents = await channel.getPropertiesVariants(propertyName); } catch { contents = {}; }
+		contents ??= {};
 		if (contents) {
 			const keys = Object.keys(contents);
 			const size = verbose ? keys.reduce((size, key) => xfconfQueryGetPropnameSize(key, size), 0) : 0;
