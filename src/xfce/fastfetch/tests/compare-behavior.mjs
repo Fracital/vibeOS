@@ -124,12 +124,37 @@ const install = async function (files) {
 			const text = a => new TextDecoder().decode(Uint8Array.from(a));
 			// console errors of this run name a port failure that wrote nothing
 			const log = errors.slice(logStart).slice(0, 8);
-			return status == null ? { timeout: true, runtime, stdout: text(out), stderr: text(err), log } : { status, runtime, stdout: text(out), stderr: text(err), log };
+			return status == null ? { timeout: true, pid, runtime, stdout: text(out), stderr: text(err), log } : { status, pid, runtime, stdout: text(out), stderr: text(err), log };
 		},
 		reset() { k.cliNames.add('fastfetch'); },
 	};
 	return true;
 };
+
+// Named residuals, each a property of running two processes and not of the
+// port: "memory", the /proc/meminfo of the session kernel counts the heap of
+// every live wasm process, the wasm program's own included (accepted by vida
+// on 2026-12-01, PORT_STATUS.md); "clock", Uptime, bootTime and the Disk age
+// format arguments (days to milliseconds since creation) read the clock at a
+// different moment; "pid", each run is its own process. A pair is a
+// residual only when masking exactly those fields makes it byte-identical;
+// it never counts as a match.
+function namedResiduals(wasm, js) {
+	if (wasm.status !== js.status || wasm.stderr !== js.stderr) return [];
+	const masks = {
+		// JSON result objects first, then a text line from its key to its end
+		memory: t => t.replace(/("type": "Memory",\s*"result": \{)([^}]*)\}/g, (_, a, b) => a + b.replace(/\d+/g, '#') + '}').split('\n').map(l => /"type": "Memory"/.test(l) ? l : l.replace(/Memory.*$/, 'Memory#')).join('\n'),
+		clock: t => t.replace(/"uptime": \d+/g, '"uptime": #').replace(/"bootTime": "[^"]*"/g, '"bootTime": #').split('\n').map(l => /"type": "Uptime"/.test(l) ? l : l.replace(/Uptime.*$/, 'Uptime#').replace(/(Disk.*\|)\d+\|\d+\|\d+\|\d+\|\d+(\|\/)/, '$1#|#|#|#|#$2')).join('\n'),
+	};
+	const pidMask = pid => t => t.replace(new RegExp('(?<![\\d.])' + pid + '(?![\\d.])', 'g'), 'PID');
+	let a = pidMask(wasm.pid)(wasm.stdout), b = pidMask(js.pid)(js.stdout);
+	const used = a !== wasm.stdout || b !== js.stdout ? ['pid'] : [];
+	for (const [name, mask] of Object.entries(masks)) {
+		const ma = mask(a), mb = mask(b);
+		if (ma !== a || mb !== b) { if (a !== b) used.push(name); a = ma; b = mb; }
+	}
+	return a === b ? used : [];
+}
 
 let failed = 0;
 const t0 = Date.now();
@@ -149,23 +174,43 @@ try {
 	assert.ok(state.cli, 'fastfetch is not on the kernel CLI route');
 	await page.eval('(' + install.toString() + ')(' + JSON.stringify(files) + ')');
 	const run = (entry, mode) => page.eval('window.__ff.run(' + JSON.stringify(entry) + ',' + JSON.stringify(mode) + ')');
-	let pass = 0;
+	// After some tens of runs fastfetch.wasm starts exiting 1 at once with no
+	// byte on either stream (a wasm process start failure of the session, not
+	// a fastfetch result: every fastfetch error path writes stderr). A fresh
+	// session page runs it again; the case is repeated there.
+	const wasmDead = r => r.runtime === 'wasm' && r.status === 256 && !r.stdout && !r.stderr;
+	let reboots = 0;
+	const reboot = async () => { reboots++; await boot('?native-fastfetch=1'); await page.eval('(' + install.toString() + ')(' + JSON.stringify(files) + ')'); };
+	const key = r => JSON.stringify([r.status, r.stdout, r.stderr]);
+	let pass = 0, residual = 0;
 	for (const entry of cases) {
 		console.error('case', Date.now() - t0, entry.id);
-		let tries = 0, wasm, js;
+		let tries = 0, wasm, js, rebooted = false;
 		for (;;) {
 			wasm = await run(entry, 'wasm');
+			if (wasmDead(wasm) && !rebooted) { rebooted = true; await reboot(); continue; }
 			js = await run(entry, 'js');
-			if (JSON.stringify([wasm.status, wasm.stdout, wasm.stderr]) === JSON.stringify([js.status, js.stdout, js.stderr]) || tries >= retries) break;
+			if (key(wasm) === key(js) || tries >= retries) break;
 			tries++;
 		}
-		const same = JSON.stringify([wasm.status, wasm.stdout, wasm.stderr]) === JSON.stringify([js.status, js.stdout, js.stderr]);
+		let same = key(wasm) === key(js);
+		let named = same ? [] : namedResiduals(wasm, js);
+		// a session page that ran some hundred processes gets slow enough for
+		// a child's --version to miss the 5 s processing timeout on one side;
+		// a real difference also shows in a fresh page
+		if (!same && !named.length && !rebooted) {
+			await reboot();
+			wasm = await run(entry, 'wasm'); js = await run(entry, 'js');
+			same = key(wasm) === key(js);
+			named = same ? [] : namedResiduals(wasm, js);
+		}
 		const runtimes = wasm.runtime === 'wasm' && js.runtime === 'js';
-		results.push({ ...entry, tries, same, wasm, js });
+		results.push({ ...entry, tries, same, residual: named, wasm, js });
 		if (same && runtimes) { pass++; console.log('PASS', entry.batch, entry.id + (tries ? ' (retry ' + tries + ')' : '')); }
+		else if (runtimes && named.length) { residual++; console.log('RESIDUAL', entry.batch, entry.id, named.join(',')); }
 		else { failed++; console.log('DIFF', entry.batch, entry.id, JSON.stringify({ runtimes: [wasm.runtime, js.runtime], wasm, js })); }
 	}
-	console.log(browser, pass + '/' + cases.length, 'byte/status matches');
+	console.log(browser, pass + '/' + cases.length, 'byte/status matches,', residual, 'named residuals only,', failed, 'differences,', reboots, 'session reboots');
 } catch (error) {
 	console.error(error); failed++;
 } finally {
