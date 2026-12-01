@@ -3,8 +3,8 @@
 Source: patched xfce4-panel e801d6e2, local private extraction. Functions are listed in upstream file order.
 A checked entry means its algorithm is translated, not that RGBA parity has passed. Unchecked includes incomplete translation and platform-specific functions awaiting explicit review.
 
-No real-session pixel pair has passed. The port is registered as native-panel (default off). Translated 2026-11-28 by area; each area's notes, wasm-behavior findings and vgtk needs are in status/<area>.md, its user-visible features in features/<area>.md. EXCLUDED means compiled out of the wasm build (X11, Wayland, layer shell, dbusmenu-disabled backends) or with no counterpart in it, with the evidence on the line. The wrapper/ functions stay open on purpose: external plugins run the unchanged wasm wrapper-2.0 under the JS panel (panel-plugin-external-host.ts).
-Inventory: 1948 functions: 1646 translated, 197 excluded, 105 open.
+No real-session pixel pair has passed. The port is registered as native-panel, on by default since 2026-12-01 (native-panel=0 runs the wasm panel). Translated 2026-11-28 by area; each area's notes, wasm-behavior findings and vgtk needs are in status/<area>.md, its user-visible features in features/<area>.md. EXCLUDED means compiled out of the wasm build (X11, Wayland, layer shell, dbusmenu-disabled backends) or with no counterpart in it, with the evidence on the line. The wrapper/ functions stay open on purpose: external plugins run the unchanged wasm wrapper-2.0 under the JS panel (panel-plugin-external-host.ts).
+Inventory: 1948 functions: 1695 translated, 199 excluded, 54 open (2026-12-01; 47 of the open rows are wrapper/ functions that run as the wasm wrapper-2.0 for external plugins).
 
 ## Integration parity gaps
 
