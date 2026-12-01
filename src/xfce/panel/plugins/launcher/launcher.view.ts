@@ -2,9 +2,9 @@
 // and item menu of launcher_plugin_init, pack_widgets, size_changed,
 // button_update, menu_construct, menu_popup and the pointer and drag handlers.
 // GPL-2.0-or-later.
-import {GtkBox,GtkButton,GtkToggleButton,GtkImage,GtkLabel,GtkMenu,GtkImageMenuItem,type MenuAnchor} from '../../../../vgtk/index.ts';
+import {GtkBox,GtkButton,GtkToggleButton,GtkImage,GtkLabel,GtkMenu,GtkImageMenuItem,type GtkTooltip,type MenuAnchor} from '../../../../vgtk/index.ts';
 import {LauncherArrow,defaultArrowType,sizeChanged,menuPopupDelay,type LauncherState} from './launcher.ts';
-import {supportedDrop,uriListExtract,dropTargets} from './launcher-exec.ts';
+import {supportedDrop,uriListExtract,dropTargets,itemQueryTooltip,buttonQueryTooltip} from './launcher-exec.ts';
 
 export type ArrowType='up'|'down'|'left'|'right';
 
@@ -63,10 +63,10 @@ export class LauncherView extends GtkBox {
 		this.button=new GtkButton({visible:true,relief:'none',name:'launcher-button'});
 		this.button.addCssClass('panel-convenience-button');
 		this.button.element.style.position='relative';
-		// launcher_plugin_button_query_tooltip: none for an inside arrow or
-		// no item; item_query_tooltip needs a name
-		if(!state.disableTooltips&&state.arrow!==LauncherArrow.Internal&&first?.name)
-			this.button.setProperty('tooltip-text',first.comment?first.name+'\n'+first.comment:first.name);
+		// launcher_plugin_init (launcher.c:372) and the disable-tooltips
+		// property (launcher.c:856)
+		this.button.setHasTooltip(!state.disableTooltips);
+		this.button.connect('query-tooltip',(_w,_x:number,_y:number,_keyboard:boolean,tooltip:GtkTooltip)=>buttonQueryTooltip(tooltip,this.state));
 		if(state.showLabel)this.button.add(new GtkLabel({visible:true,label:first?first.name:'No items',angle:this.mode===1?270:0}));
 		else this.button.add(new GtkImage({visible:true,src:first?first.icon:state.fallbackIcon,'pixel-size':this.iconSize}));
 		// panel_utils_set_atk_info (button, name, comment)
@@ -244,8 +244,12 @@ export class LauncherView extends GtkBox {
 		for(const [n,item] of this.state.items.entries()){
 			// skip the first entry when the arrow is visible
 			if(n===0&&this.state.arrow!==LauncherArrow.Internal)continue;
-			const mi=new GtkImageMenuItem({visible:true,label:item.name||'Unnamed Item',src:item.icon,'pixel-size':this.iconSize,
-				'tooltip-text':this.state.disableTooltips?'':item.comment?item.name+'\n'+item.comment:item.name});
+			const mi=new GtkImageMenuItem({visible:true,label:item.name||'Unnamed Item',src:item.icon,'pixel-size':this.iconSize});
+			// only connect the tooltip signal if tips are enabled
+			if(!this.state.disableTooltips){
+				mi.setHasTooltip(true);
+				mi.connect('query-tooltip',(_w,_x:number,_y:number,_keyboard:boolean,tooltip:GtkTooltip)=>itemQueryTooltip(tooltip,item));
+			}
 			// launcher_plugin_menu_item_activate (launcher.c:1474)
 			mi.connect('activate',()=>{const button=this.lastButton;this.lastButton=1;this.send('menu-activate',JSON.stringify([item.serial,button]));});
 			// GTK_DEST_DEFAULT_ALL: the first drop_targets entry the source offers

@@ -9,16 +9,11 @@ import type { MonitorInfo } from '../../../../vgtk/display.ts';
 import type { PanelProperties } from '../../panel-application.ts';
 import { XfwScreen, desktopAppInfoGet, type XfwDesktopInfo } from './tasklist-xfw.ts';
 import { TasklistWidget, MONITORS_TO_INCLUDE_ALL, MONITORS_TO_INCLUDE_PANEL, type TasklistHost, type TasklistIcon, type TasklistState } from './tasklist-widget.ts';
+import { xfwWindowActionMenuIcons, xfwWindowActionParse, type XfwActionMenuIcons } from '../../xfw/xfw-window-action-menu.ts';
 
-// the icon name lists of xfw-window-action-menu.c; the first one the theme
-// has wins
-const minimizeIconNames = ['window-minimize-symbolic', 'window-minimize', 'xfce-wm-minimize'];
-const maximizeIconNames = ['window-maximize-symbolic', 'window-maximize', 'xfce-wm-maximize'];
-const closeIconNames = ['window-close-symbolic', 'window-close'];
-// GTK_ICON_SIZE_MENU
-const MENU_ICON_SIZE = 16;
-
-export interface TasklistMenuIcons { minimize: string; maximize: string; close: string }
+// the images of the window action menu and the group menu's minimize,
+// maximize and close items
+export type TasklistMenuIcons = XfwActionMenuIcons;
 export interface TasklistPluginState extends TasklistState { menuIcons: TasklistMenuIcons }
 
 export interface TasklistPluginOptions {
@@ -144,19 +139,8 @@ export class TasklistPlugin {
 		this.screen.refreshDesktopInfo();
 	}
 
-	private async lookupFirst(names: string[], size: number): Promise<string> {
-		for (const name of names) {
-			const result = await this.options.services.icons.lookup(name, size, this.options.scale);
-			if (result) return result.url;
-		}
-		return '';
-	}
 	private async loadMenuIcons(): Promise<void> {
-		this.menuIcons = {
-			minimize: await this.lookupFirst(minimizeIconNames, MENU_ICON_SIZE),
-			maximize: await this.lookupFirst(maximizeIconNames, MENU_ICON_SIZE),
-			close: await this.lookupFirst(closeIconNames, MENU_ICON_SIZE),
-		};
+		this.menuIcons = await xfwWindowActionMenuIcons(async (name, size) => (await this.options.services.icons.lookup(name, size, this.options.scale))?.url);
 	}
 
 	// xfw_window_get_icon and xfw_application_get_icon load the GIcon
@@ -247,9 +231,11 @@ export class TasklistPlugin {
 			case 'tasklist-scroll':
 				if (typeof args[0] === 'number') this.tasklist.scrollEvent(args[0], Number(args[1]) || 0, Number(args[2]) || 0);
 				break;
-			case 'tasklist-action':
-				if (child && typeof args[1] === 'string') this.tasklist.windowAction(child, args[1], typeof args[2] === 'number' ? args[2] : undefined);
+			case 'tasklist-action': {
+				const action = xfwWindowActionParse(args[1]);
+				if (child && action) this.tasklist.windowAction(child, action);
 				break;
+			}
 			case 'tasklist-group':
 				if (child && child.type === 1) {
 					if (args[1] === 'minimize-all') this.tasklist.groupButtonMenuMinimizeAll(child);

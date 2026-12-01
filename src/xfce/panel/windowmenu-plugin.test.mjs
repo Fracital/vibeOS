@@ -11,6 +11,8 @@ function services(windows, workspaces = [{ id: 0, name: 'Workspace 1' }], active
 		windows: {
 			list: () => windows, listWorkspaces: () => workspaces, getWorkspace: () => active,
 			activateWorkspace: async id => calls.push(['workspace', id]), activate: async id => calls.push(['activate', id]),
+			...Object.fromEntries(['minimize', 'unminimize', 'maximize', 'unmaximize', 'close'].map(name => [name, async id => calls.push([name, id])])),
+			moveToWorkspace: async (id, ws) => calls.push(['move', id, ws]),
 		},
 		windowState: { get: id => states.get(id) },
 	};
@@ -29,11 +31,31 @@ test('window menu lists active-workspace windows with GTK decorations and markup
 	const states = new Map([['b', { shaded: true, stackingIndex: 0 }], ['a', { stackingIndex: 1 }], ['c', { stackingIndex: 2 }], ['d', { stackingIndex: 3, skipPager: true }], ['e', { stackingIndex: 4 }]]);
 	const windows = [win('a', { active: true }), win('b'), win('c', { minimized: true, urgent: true, title: '' }), win('d'), win('e', { workspace: 1 })];
 	const plugin = new WindowMenuPlugin(services(windows, [{ id: 0, name: '' }, { id: 1, name: '' }], 0, states), {}, icons);
-	assert.deepEqual(plugin.menuNew(), [
+	const items = plugin.menuNew();
+	assert.deepEqual(items.map(({ actions: _actions, ...item }) => item), [
 		{ kind: 'window', window: 'b', label: '=Wb=', tooltip: 'Wb', bold: false, italic: false, icon: 'icon-b', lucency: 100 },
 		{ kind: 'window', window: 'a', label: 'Wa', tooltip: 'Wa', bold: true, italic: true, icon: 'icon-a', lucency: 100 },
 		{ kind: 'window', window: 'c', label: '[?]', tooltip: '?', bold: true, italic: false, icon: 'icon-c', lucency: 50 },
 	]);
+	// what xfw_window_action_menu_new reads: the Broadway state and capabilities, no neighbors
+	assert.deepEqual(items[2].actions, {
+		// minimized and urgent; a minimized window can only unminimize
+		state: 2 | 1024, capabilities: 2, workspace: 0,
+		workspaces: [{ id: 0, name: '' }, { id: 1, name: '' }], neighbors: [false, false, false, false],
+	});
+});
+
+test('window menu action menu items reach the window through the Broadway capabilities', async () => {
+	const s = services([win('a'), win('m', { minimized: true })]);
+	const plugin = new WindowMenuPlugin(s, {}, icons);
+	for (const action of ['minimize', 'maximize', 'move', 'resize', 'above', 'pin', 'close']) plugin.windowAction('a', { action });
+	plugin.windowAction('m', { action: 'maximize' });
+	plugin.windowAction('m', { action: 'minimize' });
+	plugin.windowAction('a', { action: 'workspace', workspace: 0 });
+	plugin.windowAction('gone', { action: 'close' });
+	await new Promise(resolve => setTimeout(resolve, 0));
+	assert.deepEqual(s.calls, [['minimize', 'a'], ['maximize', 'a'], ['close', 'a'], ['unminimize', 'm']]);
+	assert.deepEqual(plugin.snapshot().actionIcons, { minimize: '', maximize: '', close: '' });
 });
 
 test('window menu shows No Windows and urgent windows from other workspaces', () => {

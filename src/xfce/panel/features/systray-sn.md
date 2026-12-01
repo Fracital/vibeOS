@@ -79,11 +79,11 @@ the default JS panel exactly as in wasm.
 | item menu from GetLayout, followed by LayoutUpdated and ItemsPropertiesUpdated | sn-item.c:1032 | sn-dbusmenu.ts:DbusMenuClient | works (HAVE_DBUSMENU) | sn_plugin with HAVE_DBUSMENU: item to button, menu, actions, persistence and removal |
 | AboutToShow before a menu or submenu opens | libdbusmenu-gtk | sn-dbusmenu.ts:DbusMenuClient.aboutToShow | works (HAVE_DBUSMENU) | sn_plugin with HAVE_DBUSMENU: item to button, menu, actions, persistence and removal |
 | Event "clicked" on activation | libdbusmenu-gtk | sn-dbusmenu.ts:DbusMenuClient.event | works (HAVE_DBUSMENU) | sn_plugin with HAVE_DBUSMENU: item to button, menu, actions, persistence and removal |
-| labels with mnemonics, separators, check and radio items, icons, shortcuts, submenus | libdbusmenu-gtk | sn-button.view.ts:SnButtonView.buildMenu | works (HAVE_DBUSMENU) | not unit tested (view) |
+| labels with mnemonics, separators, check and radio items, icons, shortcuts, submenus | libdbusmenu-gtk | sn-button.view.ts:SnButtonView.buildMenu (items with use-underline) | works (HAVE_DBUSMENU) | vgtk menuMnemonicReposition (menu mnemonics); the view is not unit tested |
 | menu on left click for menu-only items or with menu-is-primary, on right click otherwise | sn-button.c:244-275 | sn-button.view.ts:SnButtonView.buttonPress | works (HAVE_DBUSMENU) | not unit tested (view) |
 | Ctrl+right click, or right click with menu-is-primary or without a menu, shows the panel menu | sn-button.c:244-273 | sn-button.view.ts:SnButtonView.buttonPress, panel.view.ts accept | works | not unit tested (view) |
-| open menu repositioned after its size changes | sn-button.c:393-413 | sn-button.view.ts:SnButtonView.menuSizeChanged | works (popup again; vgtk has no reposition) | not unit tested (view) |
-| tooltip "<b>title</b>\nsubtitle" markup | sn-button.c:452-487 | sn-button.view.ts:SnButtonView.queryTooltip | missing markup: plain text title and subtitle | not unit tested (view) |
+| open menu repositioned after its size changes | sn-button.c:393-413 | sn-button.view.ts:SnButtonView.menuSizeChanged, menuSizeChangedIdle | works (GtkMenu.reposition) | vgtk menuMnemonicReposition "reposition places an open menu..."; the view is not unit tested |
+| tooltip "<b>title</b>\nsubtitle" markup | sn-button.c:452-487 | sn-button.view.ts:SnButtonView.buttonQueryTooltip | works | vgtk tooltipQuery; the view is not unit tested |
 
 ## Properties dialog "Status Tray Items" (sn-dialog.glade)
 
@@ -96,9 +96,9 @@ the default JS panel exactly as in wasm.
 | Menu is primary action, Request symbolic icons | sn-dialog.c:546-556 | sn-dialog.view.ts:SnDialogView.check | works (page hidden without HAVE_DBUSMENU) | not unit tested (view) |
 | Status Notifiers / Systray Icons stack switcher | sn-dialog.c:625-638 | sn-dialog.view.ts:SnDialogView.constructor | excluded: hidden on Broadway (no X11) as upstream does | not unit tested (view) |
 | Clear Known Items with the "clear the list of known items?" question | sn-dialog.c:424-445 | sn-dialog.view.ts:SnDialogView.clearClicked, sn-config.ts:SnConfig.itemsClear | works | sn_config known items: prepend, hide new, swap and clear |
-| item name as the row tooltip | sn-dialog.c:570 | none | missing: vgtk tree views have no tooltip column | none |
+| item name as the row tooltip | sn-dialog.c:570,598 | sn-dialog.view.ts:SnDialogView.itemList (setTooltipColumn COLUMN_TIP) | works | vgtk treeViewReorder "tooltip-column sets has-tooltip..." (the dialog view is not unit tested) |
 | Close | sn-dialog.glade:64 | sn-dialog.view.ts:SnDialogView | works | not unit tested (view) |
-| panel autohide blocked while the dialog is open | sn-plugin.c:225-232 | none | missing: the panel view's dialog host does not block autohide for plugin dialogs | none |
+| panel autohide blocked while the dialog is open | sn-plugin.c:225-232 | panel.view.ts:openProperties (systray), panel-utils.view.ts:PanelDialogAutohideLocks | works (block with the dialog, unblock on its destroy) | wave2-popups.test.mjs: panel_utils_builder_new blocks autohide while a plugin dialog is shown, per plugin across re-renders (the lock counter) |
 
 ## Files read
 

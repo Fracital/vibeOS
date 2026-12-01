@@ -5,6 +5,7 @@ import type { CloneValue, ProgramMessage, WorkerContext, WorkerProgram } from '.
 import type { XfconfChannel } from '../../vgtk/platform/index.ts';
 import { loadReal, type PanelConfiguration, type PanelProperties } from './panel-application.ts';
 import { listGuestDirectory } from '../../vgtk/platform/choosers.ts';
+import { handleIconChooserMessage, type IconChooserRequest } from './icon-chooser.ts';
 import {validatePanelProperty} from './panel-preferences-properties.ts';
 import {panelHelpUri} from './panel-preferences-dialog.ts';
 import {loadPanelDialogData} from './panel-item-dialog.ts';
@@ -31,6 +32,7 @@ import type { WhiskerState } from './plugins/whiskermenu/whiskermenu-types.ts';
 import { PanelPluginMetrics } from './vgtk-panel/panel-plugin.ts';
 import { createWorkerExternals, externalEventValue, type ExternalPlugins, type ExternalPluginData } from './panel-plugin-external-host.ts';
 import { PanelCore } from './panel-core.ts';
+import { xfwWindowActionMenuIcons, xfwWindowActionParse } from './xfw/xfw-window-action-menu.ts';
 
 export type PanelPluginData =
 	| { name: 'separator' }
@@ -277,6 +279,7 @@ export class PanelWorker implements WorkerProgram {
 					const menu = new WindowMenuPlugin(this.ctx.services, plugin.properties, {
 						desktop: await lookup('user-desktop', metrics.getIconSize()), missing: await lookup('image-missing', metrics.getIconSize()),
 						add: await lookup('list-add', 16), remove: await lookup('list-remove', 16),
+						actions: await xfwWindowActionMenuIcons(async (name, size) => await lookup(name, size) || undefined),
 					});
 					windowMenus.set(plugin.id, menu);
 					data[plugin.id] = { name: 'windowmenu', state: menu.snapshot() };
@@ -499,6 +502,7 @@ export class PanelWorker implements WorkerProgram {
 		if(this.core&&await this.core.receive(message))return;
 		if(message.type==='panel-background-image'){await this.sendBackgroundImage(message.payload);return;}
 		if(this.externals?.receive(message.type,message.payload))return;
+		if(message.type==='icon-chooser'){await handleIconChooserMessage(this.ctx.services,message.payload as unknown as IconChooserRequest,reply=>this.ctx.send('icon-chooser',reply));return;}
 		const payload = message.payload as { id?: number; event?: string; value?: unknown } | undefined;
 		if (!payload || typeof payload.id !== 'number') return;
 		if (message.type === 'position' && typeof payload.value === 'string') {
@@ -656,6 +660,12 @@ export class PanelWorker implements WorkerProgram {
 			if (payload.event === 'window' && typeof payload.value === 'string') {
 				const [id, button]: unknown[] = JSON.parse(payload.value);
 				if (typeof id === 'string' && typeof button === 'number') await windowMenu.windowItemActivate(id, button);
+			}
+			// an item of the XfwWindowActionMenu the view popped up for a window
+			if (payload.event === 'window-action' && typeof payload.value === 'string') {
+				const [id, item]: unknown[] = JSON.parse(payload.value);
+				const action = xfwWindowActionParse(item);
+				if (typeof id === 'string' && action) windowMenu.windowAction(id, action);
 			}
 		}
 		const show = this.showDesktop.get(payload.id);

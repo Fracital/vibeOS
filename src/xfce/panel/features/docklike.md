@@ -61,7 +61,7 @@ Hotkeys.cpp is not compiled, previews never draw, and the dialog hides the X11-o
 | Window list rows: icon, title (bold active, italic minimized), close button | GroupMenuItem.cpp:41, GroupMenuItem.cpp:137 | group-menu-item.ts, docklike.view.ts:DockMenuItemView | works | P: window events |
 | Window list order: newest first (gtk_box_pack_end) | GroupMenu.cpp:130 | group-menu.ts:GroupMenu.drawOrder | works | P: window events |
 | Window list row click activates, drag over with button 1 activates | GroupMenuItem.cpp:85, GroupMenuItem.cpp:107 | docklike.view.ts:DockMenuItemView | works | none (view) |
-| Window list row right click: window action menu (Minimize, Maximize, Move, Resize, Always on Top, workspaces, Close) | GroupMenuItem.cpp:89 | docklike.view.ts:DockGroupView.windowMenu, docklike.ts:event('window-action') | works (Broadway capabilities) | P: window events |
+| Window list row right click: window action menu (Minimize, Maximize, Move, Resize, Always on Top, workspaces, Close) | GroupMenuItem.cpp:89 | docklike.view.ts:DockGroupView.windowMenu (xfw/xfw-window-action-menu.view.ts:XfwWindowActionMenu), docklike.ts:event('window-action') | works (Broadway capabilities: a minimized window no longer maximizes, as xfw_window_broadway_set_maximized refuses it) | P: window events |
 | Window previews | GroupMenuItem.cpp:174 | group-menu-item.ts:GroupMenuItem.updatePreview | excluded (ENABLE_X11 only) | none |
 | Horizontal window list when showPreviews on a horizontal panel | GroupMenu.cpp:172 | group-menu.ts:menuOrientation | works | M: group menu |
 | Context menu: Pin to Dock / Pinned to Dock (check) | Group.cpp:860 | group.ts:Group.buildContextMenu, Group.pinToggled | works | P: pin and reorder |
@@ -76,7 +76,7 @@ Hotkeys.cpp is not compiled, previews never draw, and the dialog hides the X11-o
 | Icon size from the panel size (<=20, 28, 38, 41, else 0.8) | Dock.cpp:184 | dock.ts:Dock.onPanelResize | works | P: icon size |
 | Button spacing panel size / 10, box orientation follows the panel | Dock.cpp:189, Dock.cpp:210 | dock.ts | works | P: groups, icon size |
 | Panel menu Properties opens the settings dialog | Plugin.cpp:53 | panel.view.ts openProperties, docklike.view.ts:DocklikeView.configure | works | none (view) |
-| Panel menu About | Plugin.cpp:54, Plugin.cpp:97 | panel.view.ts menuShowAbout, docklike.view.ts:DocklikeView.about | works (GtkDialog, no GtkAboutDialog) | none (view) |
+| Panel menu About | Plugin.cpp:54, Plugin.cpp:97 | panel.view.ts menuShowAbout, docklike.view.ts:DocklikeView.about, vgtk-panel/xfce-panel-convenience.view.ts:gtkShowAboutDialog | works (vgtk GtkAboutDialog; the GPL-3.0 license-type line is missing, vgtk ports no GTK_LICENSE_* types) | none (view) |
 | Remote events `settings` and `about` (xfce4-panel --plugin-event=docklike:settings) | Plugin.cpp:117 | panel.worker.ts pluginRemoteEvent, panel.view.ts docklike-dialog | works | none |
 | Dialog: Don't show the window list for a single window | _dialogs.ui:95 | settings-dialog.view.ts | works | none (view) |
 | Dialog: Only show applications on the current workspace | _dialogs.ui:110, SettingsDialog.cpp:101 | settings-dialog.view.ts | excluded (hidden without X11, as in wasm) | none |
@@ -86,8 +86,8 @@ Hotkeys.cpp is not compiled, previews never draw, and the dialog hides the X11-o
 | Dialog: Middle mouse button combo | _dialogs.ui:191 | settings-dialog.view.ts | works | P: click behaviors |
 | Dialog: Active / inactive indicator style, orientation combos | _dialogs.ui:260, _dialogs.ui:291, _dialogs.ui:322 | settings-dialog.view.ts | works | none (view) |
 | Dialog: Get indicator color from theme (desensitizes the color grid) | _dialogs.ui:339 | settings-dialog.view.ts | works | none (view) |
-| Dialog: Active / inactive indicator color buttons | _dialogs.ui:374, _dialogs.ui:398 | settings-dialog.view.ts:DocklikeSettingsDialog.chooseColor | missing (entry dialog instead of GtkColorChooserDialog) | none |
-| Dialog: Force icon size and the size entry (digits only, error class out of 16-128) | _dialogs.ui:416, SettingsDialog.cpp:206 | settings-dialog.view.ts | missing (16-128 preset list; the entry works) | P: icon size |
+| Dialog: Active / inactive indicator color buttons | _dialogs.ui:374, _dialogs.ui:398 | settings-dialog.view.ts:DocklikeSettingsDialog.color, GtkColorButton.openDialog | works (GtkColorChooserDialog with alpha) | vgtk colorChooser.test.cjs |
+| Dialog: Force icon size and the size entry (digits only, error class out of 16-128) | _dialogs.ui:416, SettingsDialog.cpp:206 | settings-dialog.view.ts (has-entry GtkComboBoxText with the 16-128 items) | works | P: icon size; vgtk comboBoxEntry.test.cjs |
 | Dialog: Help opens docs.xfce.org/panel-plugins/xfce4-docklike-plugin/start | SettingsDialog.cpp:57 | docklike.ts:event('help') | works | none |
 | Dialog: Keyboard hotkeys frame | _dialogs.ui:476 | none | excluded (hidden without X11) | none |
 | Super+1..0 and Super alone hotkeys | Hotkeys.cpp:44 | none | excluded (not compiled, X11 only) | none |

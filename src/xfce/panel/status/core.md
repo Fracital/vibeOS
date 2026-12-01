@@ -79,7 +79,7 @@
 ## panel/panel-dialogs.c
 
 - [x] `panel_dialogs_show_about_email_hook` -> panel-dialogs.ts:panelDialogsShowAboutEmailHook
-- [x] `panel_dialogs_show_about` -> panel-dialogs.ts:panelDialogsAboutModel, panel-core.ts:PanelCore.showAbout, panel-dialogs.view.ts:aboutDialog (vgtk has no GtkAboutDialog; the layout is a GtkDialog)
+- [x] `panel_dialogs_show_about` -> panel-dialogs.ts:panelDialogsAboutModel, panel-core.ts:PanelCore.showAbout (logo lookup at 128 px), panel-dialogs.view.ts:aboutDialog (vgtk GtkAboutDialog, modal as gtk_dialog_run makes it; activate-link goes to the worker's email hook, which opens Tic-Tac-Toe for mailto:tictactoe%40xfce.org and hides the dialog)
 - [x] `panel_dialogs_choose_panel_combo_get_id` -> panel-dialogs.ts:panelDialogsChoosePanelComboGetId
 - [x] `panel_dialogs_choose_panel_combo_changed` -> panel-dialogs.ts:panelDialogsChoosePanelComboChanged
 - [x] `panel_dialogs_choose_panel` -> panel-dialogs.ts:panelDialogsChoosePanel, panel-dialogs.view.ts:showCoreDialog choose-panel
@@ -168,9 +168,9 @@
 ## common/panel-utils.c
 
 - [ ] `panel_utils_help_button_clicked` open: belongs to the plugin dialogs built with panel_utils_builder_new (plugin areas)
-- [ ] `panel_utils_block_autohide` open: plugin dialog show handler (plugin areas, xfce_panel_plugin_block_autohide)
-- [ ] `panel_utils_unblock_autohide` open: plugin dialog hide handler (plugin areas)
-- [ ] `panel_utils_builder_new` open: the GtkBuilder resources are plugin dialogs (plugin areas)
+- [x] `panel_utils_block_autohide` -> panel-utils.view.ts:panelUtilsBlockAutohide (xfce_panel_plugin_block_autohide through PanelDialogAutohideLocks, whose per plugin id counter survives the view's re-renders)
+- [x] `panel_utils_unblock_autohide` -> panel-utils.view.ts:panelUtilsUnblockAutohide
+- [ ] `panel_utils_builder_new` partial: its "show" and "hide" autohide handlers are panel-utils.view.ts:panelUtilsBuilderConnectAutohide, connected in panel.view.ts:openProperties for the clock and generic properties dialogs and in LauncherDialogs.open; the GtkBuilder resources, take_window and the close and help buttons belong to each plugin's dialog view
 - [x] `panel_utils_show_help` -> panel-utils.ts:panelUtilsShowHelp and panelHelpRedirectUri (libxfce4ui xfce_dialog_show_help_with_version; the "Always go directly" check button is not shown)
 - [ ] `panel_utils_device_grab` open: seat grab of popup menus (menus area)
 - [ ] `panel_utils_set_atk_info` open: accessible names of plugin widgets (plugin views)

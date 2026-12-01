@@ -49,7 +49,7 @@ export interface XfcePanelPluginConstructProperties {
 }
 
 // One entry of the plugin right-click menu (xfce_panel_plugin_menu_get).
-// Labels keep the GTK mnemonic marker (_); the view strips it.
+// Labels keep the GTK mnemonic marker (_); the view's menu items use it.
 export type PanelPluginMenuEntry =
 	| { kind: 'item'; id: string; label: string; icon?: string; visible: boolean; sensitive: boolean; activate?: () => void; submenu?: PanelPluginMenuEntry[] }
 	| { kind: 'separator' }
@@ -65,7 +65,7 @@ export interface PanelPluginMenuWidget extends GObject {
 	setItemSensitive?(id: string, sensitive: boolean): void;
 	isVisible?(): boolean;
 	detach?(): void;
-	// gtk_menu_reposition; vgtk GtkMenu has none yet
+	// gtk_menu_reposition (vgtk GtkMenu.reposition)
 	reposition?(): void;
 }
 
@@ -78,6 +78,37 @@ export interface PanelPluginMenu {
 }
 
 export type MenuGravity = 'north-west' | 'north-east' | 'south-west' | 'south-east';
+
+// The GtkWindow of xfce_panel_plugin_popup_window as the plugin sees it: the
+// window hints are GObject properties (type-hint, decorated, resizable,
+// skip-taskbar-hint, skip-pager-hint, keep-above, sticky for gtk_window_stick),
+// gtk_window_move is move, and "hide", "button-press-event" and
+// "key-press-event" are its signals. A vgtk GtkWindow is one.
+export interface PanelPluginPopupWindow extends GObject {
+	show(): void;
+	hide(): void;
+	move(x: number, y: number): void;
+}
+
+// GdkEventKey of the popup window key handler: keyval as the DOM key name
+// ('Escape' is GDK_KEY_Escape)
+export interface PanelPluginPopupKeyEvent { key: string }
+
+// The GDK half of xfce_panel_plugin_popup_window, realized by the view
+// (xfce-panel-plugin.view.ts:panelPluginPopupHost).
+export interface PanelPluginPopupHost {
+	// gtk_widget_realize: the window gets its GdkWindow above the others
+	realize(window: PanelPluginPopupWindow): void;
+	// the measurements of xfce_panel_plugin_position_widget for the window at
+	// widget (the plugin for null); undefined while the plugin has no window
+	measure(window: PanelPluginPopupWindow, widget: unknown): PositionWidgetRequest | undefined;
+	// gdk_seat_grab (GDK_SEAT_CAPABILITY_ALL, owner_events TRUE): the
+	// gdk_seat_ungrab, or null when the grab failed
+	seatGrab(window: PanelPluginPopupWindow): (() => void) | null;
+	// gdk_window_get_effective_toplevel (gdk_device_get_window_at_position)
+	// for a button event: the toplevel under the pointer, or null
+	windowAtPosition(event: unknown): unknown;
+}
 
 // GdkEventButton fields the plugin reads. button uses GDK numbering (1-3).
 export interface PanelPluginButtonEvent {
@@ -183,11 +214,18 @@ export class XfcePanelPlugin extends GObject implements XfcePanelPluginProvider 
 	windowGeometry?: () => { x: number; y: number; monitor: Rectangle } | undefined;
 	// gtk_widget_get_settings: gtk-application-prefer-dark-theme
 	gtkSettings?: { setProperty(name: string, value: unknown): void; resetProperty?(name: string): void };
+	// the GDK calls of xfce_panel_plugin_popup_window
+	popupHost?: PanelPluginPopupHost;
 
 	private readonly sizeHandlers = new Map<number, { callback: SignalHandler; after: boolean }>();
 	private readonly menuRegistrations = new Map<PanelPluginMenuWidget, number[]>();
 	private readonly menuReposition = new Map<PanelPluginMenuWidget, ReturnType<typeof setTimeout>>();
 	private idleMove?: ReturnType<typeof setTimeout>;
+	// g_object_set_data (plugin, "window-reposition-window", "-widget", "-id")
+	private windowReposition: { window: PanelPluginPopupWindow; widget: unknown; id: ReturnType<typeof setTimeout> | 0 } | null = null;
+	// the handlers popup_window connects on each window (g_signal_handlers_disconnect_by_func
+	// in popup_window_hide) and g_object_set_data (window, "seat-grabbed")
+	private readonly popupWindows = new Map<PanelPluginPopupWindow, { handlers: number[]; ungrab: (() => void) | null }>();
 
 	// klass->construct: object oriented plugins override this
 	protected construct?(): void;
@@ -1077,6 +1115,119 @@ export class XfcePanelPlugin extends GObject implements XfcePanelPluginProvider 
 		// pop up the menu
 		if (popupAtWidget) menu.popupAtWidget(widget, widgetAnchor, menuAnchor, triggerEvent);
 		else menu.popupAtPointer(triggerEvent);
+	}
+
+	// xfce_panel_plugin_popup_window_key_press_event
+	private popupWindowKeyPressEvent(window: PanelPluginPopupWindow, event: PanelPluginPopupKeyEvent): boolean {
+		if (event.key === 'Escape') {
+			window.hide();
+			return true;
+		}
+
+		return false;
+	}
+
+	// xfce_panel_plugin_popup_window_button_press_event
+	private popupWindowButtonPressEvent(window: PanelPluginPopupWindow, event: unknown): boolean {
+		const gdkwindow = this.popupHost?.windowAtPosition(event) ?? null;
+
+		if (gdkwindow === null || gdkwindow !== window) {
+			window.hide();
+			return true;
+		}
+
+		return false;
+	}
+
+	// xfce_panel_plugin_popup_window_hide_idle and
+	// xfce_panel_plugin_popup_window_has_toplevel_focus are only connected
+	// when gtk_layer_is_supported (), which is FALSE on Broadway
+
+	// xfce_panel_plugin_popup_window_hide
+	private popupWindowHide(window: PanelPluginPopupWindow): void {
+		const popup = this.popupWindows.get(window);
+		if (popup) {
+			for (const id of popup.handlers) window.disconnect(id);
+			popup.handlers.length = 0;
+		}
+
+		const reposition = this.windowReposition;
+		if (reposition !== null && reposition.id !== 0) {
+			clearTimeout(reposition.id);
+			reposition.id = 0;
+		}
+
+		this.blockAutohide(false);
+		if (popup?.ungrab) {
+			popup.ungrab();
+			popup.ungrab = null;
+		}
+		this.popupWindows.delete(window);
+	}
+
+	// xfce_panel_plugin_popup_window_reposition
+	private popupWindowReposition(): boolean {
+		const reposition = this.windowReposition;
+		if (reposition === null) return false;
+		const { window, widget } = reposition;
+
+		const request = this.popupHost?.measure(window, widget ?? null);
+		if (request !== undefined) {
+			const { x, y } = this.positionWidget(request);
+			window.move(x, y);
+		}
+
+		reposition.id = 0;
+
+		return false;
+	}
+
+	// xfce_panel_plugin_popup_window
+	popupWindow(window: PanelPluginPopupWindow, widget: unknown = null): void {
+		if (window.getProperty<boolean>('visible')) return;
+
+		window.setProperty('type-hint', 'utility');
+		window.setProperty('decorated', false);
+		window.setProperty('resizable', false);
+		window.setProperty('skip-taskbar-hint', true);
+		window.setProperty('skip-pager-hint', true);
+		window.setProperty('keep-above', true);
+		// gtk_window_stick
+		window.setProperty('sticky', true);
+
+		// the GdkWindow the hints and the grab apply to
+		this.popupHost?.realize(window);
+
+		const handlers = [
+			window.connect('hide', () => this.popupWindowHide(window)),
+			window.connect('button-press-event', (_window, event: unknown) => this.popupWindowButtonPressEvent(window, event)),
+			window.connect('key-press-event', (_window, event: PanelPluginPopupKeyEvent) => this.popupWindowKeyPressEvent(window, event)),
+		];
+		const popup = { handlers, ungrab: null as (() => void) | null };
+		this.popupWindows.set(window, popup);
+
+		// since we request a panel lock, queue a window repositioning in case the panel is hidden
+		this.blockAutohide(true);
+		this.windowReposition = { window, widget, id: 0 };
+		this.popupWindowReposition();
+		const reposition = this.windowReposition;
+		reposition.id = setTimeout(() => this.popupWindowReposition(), 0);
+
+		window.show();
+
+		// this little hack is required at least on X11: G_USEC_PER_SEC / 10000 / 4
+		// tries; the 10 ms g_usleep between them cannot block a browser thread
+		for (let i = 0; i < 1000000 / 10000 / 4; i++) {
+			popup.ungrab = this.popupHost?.seatGrab(window) ?? null;
+			if (popup.ungrab !== null) break;
+		}
+	}
+
+	// hides the popup windows still shown, as clock_plugin_free_data's
+	// gtk_widget_destroy does before the plugin goes away, so their hide
+	// handlers release the autohide lock while the provider signal still reaches the panel
+	hidePopupWindows(): void {
+		for (const window of [...this.popupWindows.keys()]) window.hide();
 	}
 
 	// xfce_panel_plugin_focus_widget

@@ -37,18 +37,18 @@ panel-item-dialog.test.mjs (I) and panel-tic-tac-toe.test.mjs (T).
 | Display: Automatically increase the length, length-adjust b TRUE | glade:664 | bindingsAdd('length-adjust') | works | P "bindings copy..." |
 | Appearance: Dark mode, /panels/dark-mode b FALSE | glade:769 | bindingsAdd('dark-mode'), panel.worker.ts panel-property | works | P "bindings copy..." |
 | Appearance: Style (None, Solid color, Background image), background-style u 0 | glade:825, panel/panel-preferences-dialog.c:719 | bgStyleChanged | works | P "background style shows..." |
-| Appearance: Color button, background-rgba (array of 4 doubles), alpha when composited | glade:857 | bindingsAdd('background-rgba'), PanelDialogsHost.chooseColor | works (hex entry and alpha spin instead of GtkColorChooserDialog) | P "background style..." |
+| Appearance: Color button, background-rgba (array of 4 doubles), alpha when composited | glade:857 | bindingsAdd('background-rgba'), GtkColorButton.openDialog (GtkColorChooserDialog) | works | P "background style..." |
 | Appearance: Image file chooser, background-image s (URI) | glade:885, panel/panel-preferences-dialog.c:757, 778 | bgImageFileSet, bgImageNotified, PanelDialogsHost.chooseBackground | works | P "background style..." |
 | Appearance: Adjust icon size automatically switch, icon-size u 0 | glade:939, panel/panel-preferences-dialog.c:1095 | iconSizeStateSet | works | P "icon size switch..." |
 | Appearance: Fixed icon size 16-100, revealer | glade:951, 977, panel/panel-preferences-dialog.c:1128 | iconSizeChanged | works | P "icon size switch..." |
 | Appearance: Enter and Leave opacity 0-100, enter-opacity u 100, leave-opacity u 100 | glade:1123, 1150 | bindingsAdd('enter-opacity'/'leave-opacity') | works | P "bindings copy..." |
 | Appearance: "Compositing is currently disabled" info bar | glade:1020, panel/panel-preferences-dialog.c:294 | composited-info GBinding | works (hidden: Broadway is composited) | P "background style..." |
 | Appearance: Configure... runs xfwm4-tweaks-settings when installed | glade:1034, panel/panel-preferences-dialog.c:1147 | compositingClicked, panel.worker.ts spawn | works | P "profiles and compositing buttons..." |
-| Items: list with icon, name, tooltip "Internal name: name-id" | panel/panel-preferences-dialog.c:1317 | itemStoreRebuild, ItemListWidget | works (no row tooltips: vgtk GtkTreeView lacks tooltip-column) | P "item list rebuild..." |
+| Items: list with icon, name, tooltip "Internal name: name-id" | panel/panel-preferences-dialog.c:1317 | itemStoreRebuild, ItemListWidget (tooltip-column XFCE_ITEM_LIST_MODEL_COLUMN_TOOLTIP, name "sensitive" from COLUMN_ACTIVE) | works | P "item list rebuild...", vgtk treeViewReorder "tooltip-column sets has-tooltip..." |
 | Items: launcher shows its first desktop file's Name and Icon | panel/panel-preferences-dialog.c:1244 | readLauncherData | works | P "worker helpers...", I "modules from an earlier data dir..." |
 | Items: external plugins marked "(external)" with PID tooltip | panel/panel-preferences-dialog.c:1356 | itemStoreRebuild | works (no external plugins in the JS panel yet) | P "item list rebuild..." |
 | Items: Move up, Move down | libxfce4ui xfce-item-list-view.c:656, panel/panel-preferences-dialog.c:1423 | XfceItemListView.moveItem, beforeItemMove | works | P "item list rebuild..." |
-| Items: drag to reorder rows | libxfce4ui xfce-item-list-view.c:654 | none | missing (vgtk GtkTreeView has no row reordering) | none |
+| Items: drag to reorder rows | libxfce4ui xfce-item-list-view.c:654, xfce-item-list-model.c:683 | ItemListWidget.recreateButtons (setReorderable from the model flags), ItemListRows (drag interfaces calling XfceItemListStore.move) | works | vgtk treeViewReorder "a model that moves rows itself and returns FALSE..." (ItemListRows itself is a view class, not unit tested) |
 | Items: Add new item opens Add New Items | panel/panel-preferences-dialog.c:1534 | itemAdd | works | P "item list rebuild..." |
 | Items: Remove with confirmation, Delete key | panel/panel-preferences-dialog.c:1470, libxfce4ui xfce-item-list-view.c:896 | itemsRemove, beforeItemRemove, XfceItemListView.keyReleased | works | P "item list rebuild...", P "single item removal..." |
 | Items: Edit (and double click) opens the plugin properties | panel/panel-preferences-dialog.c:1548 | itemProperties, XfceItemListView.rowActivate | works | P "item list rebuild..." |
@@ -66,7 +66,7 @@ panel-item-dialog.test.mjs (I) and panel-tic-tac-toe.test.mjs (T).
 | module list from xfce4/panel/plugins/*.desktop in the data dirs | panel/panel-module-factory.c:195 | readPanelItemModules, moduleDataDirs | works | I "modules from an earlier data dir..." |
 | desktop file rules: [Xfce Panel], X-XFCE-API 2.0, Name, Comment, Icon, X-XFCE-Unique | panel/panel-module.c panel_module_new_from_desktop_file | panelModuleFromDesktopFile | works | I "desktop files load like..." |
 | sort: Launcher, Separator, a separator row, then names | panel/panel-item-dialog.c:600, 642 | populateStore, panelItemDialogCompareFunc | works | I "populate_store..." |
-| row icon (32px), bold name and comment, tooltip "Internal name: %s" | panel/panel-item-dialog.c:278, 618, 774 | PanelItemDialogView, panelItemDialogTextRenderer | works (no tooltips: vgtk) | I "populate_store..." |
+| row icon (32px), bold name and comment, tooltip "Internal name: %s" | panel/panel-item-dialog.c:278, 618, 774 | PanelItemDialogView (tooltip-column COLUMN_TOOLTIP), panelItemDialogTextRenderer | works | I "populate_store...", vgtk treeViewReorder "tooltip-column sets has-tooltip..." |
 | search entry over name, display name and comment | panel/panel-item-dialog.c:221, 728 | visibleFunc, searchTextInModuleString | works (casefold is toLowerCase) | I "populate_store..." |
 | unique plugins in use are insensitive | panel/panel-module.c panel_module_is_usable, panel/panel-item-dialog.c:353 | DesktopItemDialogFactory.isUsable, uniqueChanged | works | I "a unique module in use..." |
 | Add button and row activation add to the active panel | panel/panel-item-dialog.c:331, 492 | response(GTK_RESPONSE_OK), rowActivated | works | I "populate_store..." |
@@ -81,7 +81,7 @@ panel-item-dialog.test.mjs (I) and panel-tic-tac-toe.test.mjs (T).
 | feature | upstream (file:line) | JS (file:symbol) | status | how checked |
 | --- | --- | --- | --- | --- |
 | Shift + right click panel menu "Tic Tac Toe" item | panel/panel-window.c:1427, 4028 | panel.view.ts pluginMenu, PanelDialogsHost.showTicTacToe | works | none |
-| About dialog tictactoe@xfce.org mail link opens the game | panel/panel-dialogs.c:44 | none (panel-dialogs.c is not in this area) | missing | none |
+| About dialog tictactoe@xfce.org mail link opens the game | panel/panel-dialogs.c:44 | panel-dialogs.ts:panelDialogsShowAboutEmailHook, panel-dialogs.view.ts:aboutDialog (GtkAboutDialog credits link), panel.view.ts tic-tac-toe | works | core.test.mjs: the about dialog opens tic-tac-toe for its hidden author address |
 | Level combo (Novice, Intermediate, Experienced, Expert), default Experienced | panel/panel-tic-tac-toe.c:119 | PanelTicTacToeView | works | T "levels..." |
 | New Game button, Close | panel/panel-tic-tac-toe.c:108, 172 | PanelTicTacToe.response | works | T "a game..." |
 | board, computer moves, winner highlight (red X, blue O, grey tie) | panel/panel-tic-tac-toe.c:190-592 | hasWinner, getMove, PanelTicTacToe | works | T "has_winner...", T "a game..." |

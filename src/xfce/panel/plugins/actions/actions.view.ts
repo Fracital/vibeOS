@@ -68,7 +68,8 @@ export class ActionsView extends GtkBox {
 						menu.append(new GtkSeparator({ visible: true }));
 						continue;
 					}
-					const mi = new GtkImageMenuItem({ visible: true, label: mnemonicText(item.mnemonic), src: item.menuIcon, sensitive: item.allowed });
+					// panel_image_menu_item_new_with_mnemonic (actions.c:1237)
+					const mi = new GtkImageMenuItem({ visible: true, label: item.mnemonic, 'use-underline': true, src: item.menuIcon, sensitive: item.allowed });
 					mi.connect('activate', () => activate(item.name));
 					menu.append(mi);
 				}
@@ -124,32 +125,51 @@ export class ActionConfirmationView extends GtkDialog {
 	updateConfirmation(state: ActionConfirmation): void { this.status.setText(state.status); }
 }
 
-// the actions-treeview of actions-dialog.glade: a "Visible" toggle column on
-// COLUMN_VISIBLE and an "Action" markup column on COLUMN_DISPLAY_NAME.
-// Upstream also saves when rows are dragged ("reorderable", row-inserted);
-// vgtk GtkTreeView has no row drag and drop yet.
+// the actions-treeview of actions-dialog.glade: reorderable, a "Visible"
+// toggle column on COLUMN_VISIBLE and an "Action" markup column on
+// COLUMN_DISPLAY_NAME, over the items-store (visible, display name, name,
+// type).
 export class ActionsItemsView extends GtkScrolledWindow {
-	private rows: ActionsStoreRow[] = [];
 	private readonly store = new GtkListStore(['boolean', 'string', 'string', 'number']);
+	// actions_plugin_configure_plugin connects row-inserted only after it
+	// filled the store; a refill here must not save either.
+	private filling = false;
 	constructor(store: (rows: ActionsStoreRow[]) => void) {
 		super({ visible: true, 'hscrollbar-policy': 'never', 'vscrollbar-policy': 'automatic', 'min-content-height': 200, vexpand: true, 'shadow-type': 'etched-in' });
 		const view = new GtkTreeView({ visible: true, model: this.store, 'headers-visible': true, reorderable: true });
 		const visible = new GtkTreeViewColumn({ title: 'Visible', toggleColumn: 0 });
+		// actions_plugin_configure_visible_toggled: flip COLUMN_VISIBLE in
+		// place, then actions_plugin_configure_store
 		visible.connect('toggled', (_: unknown, path: number[]) => {
-			this.rows = actionsConfigureVisibleToggled(this.rows, path[0]);
-			this.fill();
-			store(this.rows);
+			const iter = this.store.getIter(path);
+			if (!iter) return;
+			const rows = actionsConfigureVisibleToggled(this.storeRows(), path[0]);
+			this.store.set(iter, 0, rows[path[0]].visible);
+			store(this.storeRows());
 		});
 		view.appendColumn(visible);
 		view.appendColumn(new GtkTreeViewColumn({ title: 'Action', markupColumn: 1, expand: true }));
+		// "save on dnd changes": a row drag inserts the copy, then deletes
+		// the source; the idle reads the store after both.
+		this.store.connect('row-inserted', () => {
+			if (this.filling) return;
+			// actions_plugin_configure_store_idle
+			setTimeout(() => store(this.storeRows()), 0);
+		});
 		this.add(view);
 	}
 	setItems(items: readonly string[]): void {
-		this.rows = actionsConfigureRows(items);
-		this.fill();
+		this.filling = true;
+		try {
+			this.store.clear();
+			for (const row of actionsConfigureRows(items)) this.store.append([row.visible, row.displayName, row.name, row.type]);
+		} finally { this.filling = false; }
 	}
-	private fill(): void {
-		this.store.clear();
-		for (const row of this.rows) this.store.append([row.visible, row.displayName, row.name, row.type]);
+	// the rows actions_plugin_configure_store walks, in store order
+	private storeRows(): ActionsStoreRow[] {
+		return this.store.getRows().map(iter => ({
+			visible: Boolean(this.store.get(iter, 0)), displayName: String(this.store.get(iter, 1) ?? ''),
+			name: String(this.store.get(iter, 2) ?? ''), type: this.store.get<ActionType>(iter, 3),
+		}));
 	}
 }

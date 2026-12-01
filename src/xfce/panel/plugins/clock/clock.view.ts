@@ -1,19 +1,23 @@
-// xfce4-panel e801d6e2, plugins/clock/clock.c, clock-digital.c and the
-// popup window half of libxfce4panel/xfce-panel-plugin.c.
+// xfce4-panel e801d6e2, plugins/clock/clock.c and clock-digital.c.
 // GPL-2.0-or-later. The clock toggle button, its label and drawing
 // children, the calendar window and the "Time settings" menu item.
-import { GtkToggleButton, GtkBox, GtkLabel, GtkWindow, GtkCalendar, GtkMenuItem } from '../../../../vgtk/index.ts';
+import { GtkToggleButton, GtkBox, GtkLabel, GtkWindow, GtkCalendar, GtkMenuItem, type GtkWidget } from '../../../../vgtk/index.ts';
 import { AnalogView, SegmentedClockView, graphicSize } from './clock-graphic.view.ts';
 import { ClockMode, type ClockState } from './clock.ts';
-import { arrowType, positionWidget, type ClockPopupHost } from './clock-popup.ts';
 
-// the text of a tooltip markup; gtk_tooltip_set_markup shows nothing for
-// markup Pango rejects
-export function tooltipText(markup: string | null): string {
-	if (!markup) return '';
+// xfce_panel_plugin_popup_window of the clock's XfcePanelPlugin
+// (vgtk-panel/xfce-panel-plugin.ts), which places the window, hides it on
+// Escape and outside presses and blocks the panel autohide while it is shown
+export interface ClockPopupHost {
+	popupWindow(window: GtkWindow, widget: GtkWidget | null): void;
+}
+
+// the tooltip markup clock_plugin_tooltip sets; gtk_tooltip_set_markup
+// shows nothing for markup Pango rejects, so that is no tooltip
+export function tooltipMarkup(markup: string | null): string | null {
+	if (!markup) return null;
 	const parsed = new DOMParser().parseFromString('<markup>' + markup + '</markup>', 'application/xml');
-	if (parsed.querySelector('parsererror')) return '';
-	return parsed.documentElement.textContent ?? '';
+	return parsed.querySelector('parsererror') ? null : markup;
 }
 
 export class ClockView extends GtkToggleButton {
@@ -25,7 +29,6 @@ export class ClockView extends GtkToggleButton {
 	private programmatic = false;
 	calendarWindow?: GtkWindow;
 	calendar?: GtkCalendar;
-	private popup?: { unmount: () => void; abort: AbortController };
 	constructor(private readonly angle: number, private readonly changed: () => void,private readonly size=24,private readonly horizontal=true,
 		private readonly send: (event: string, value?: boolean | string | number) => void = () => {}, private readonly host?: ClockPopupHost) {
 		super({ visible: true, relief: 'none', name: 'clock-button' });
@@ -112,7 +115,8 @@ export class ClockView extends GtkToggleButton {
 	// clock_plugin_popup_calendar
 	popupCalendar(): void {
 		if (!this.calendarWindow) {
-			const window = new GtkWindow({ decorated: false, resizable: false, 'keep-above': true, visible: false });
+			// gtk_window_new (GTK_WINDOW_TOPLEVEL); popup_window sets the hints
+			const window = new GtkWindow({ visible: false });
 			this.calendarWindow = window;
 			window.connect('show', () => this.calendarShow());
 			window.connect('hide', () => this.calendarHide());
@@ -121,7 +125,7 @@ export class ClockView extends GtkToggleButton {
 			window.add(this.calendar);
 		}
 		this.setActiveProgrammatic(true);
-		this.popupWindow(this.calendarWindow);
+		this.host?.popupWindow(this.calendarWindow, null);
 	}
 
 	// clock_plugin_set_calendar_options
@@ -132,60 +136,6 @@ export class ClockView extends GtkToggleButton {
 		this.calendar.setProperty('show-day-names', true);
 		this.calendar.setProperty('show-week-numbers', this.state?.calendar.showWeekNumbers ?? true);
 		this.calendar.thawNotify();
-	}
-
-	// xfce_panel_plugin_popup_window: shown at the plugin, hidden by a
-	// press outside it or Escape, with the panel kept from autohiding
-	private popupWindow(window: GtkWindow): void {
-		if (window.getProperty('visible') || !this.host) return;
-		const abort = new AbortController();
-		const unmount = this.host.mount(window.element);
-		this.popup = { unmount, abort };
-		this.host.blockAutohide(true);
-		const doc = this.element.ownerDocument;
-		const hidden = () => {
-			window.disconnect(hideId);
-			abort.abort();
-			unmount();
-			this.popup = undefined;
-			this.host?.blockAutohide(false);
-		};
-		const hideId = window.connect('hide', hidden);
-		doc.addEventListener('pointerdown', event => {
-			if (window.element.contains(event.target as Node | null)) return;
-			// the seat grab consumes this press and its release
-			event.preventDefault();
-			event.stopPropagation();
-			const swallow = (next: Event) => { next.preventDefault(); next.stopPropagation(); };
-			doc.addEventListener('click', swallow, { capture: true, once: true });
-			setTimeout(() => doc.removeEventListener('click', swallow, true), 0);
-			window.hide();
-		}, { capture: true, signal: abort.signal });
-		doc.addEventListener('keydown', event => {
-			if (event.key !== 'Escape') return;
-			event.preventDefault();
-			event.stopPropagation();
-			window.hide();
-		}, { capture: true, signal: abort.signal });
-		window.element.style.position = 'fixed';
-		this.reposition(window);
-		window.show();
-		window.element.tabIndex = -1;
-		window.element.focus({ preventScroll: true });
-		// xfce_panel_plugin_popup_window_reposition again once laid out
-		requestAnimationFrame(() => { if (window.getProperty('visible')) this.reposition(window); });
-	}
-
-	private reposition(window: GtkWindow): void {
-		if (!this.host) return;
-		const rect = this.element.getBoundingClientRect();
-		const alloc = { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
-		const box = window.element.getBoundingClientRect();
-		const monitor = this.host.monitor();
-		const arrow = arrowType(this.host.snapPosition(), this.host.horizontal(), alloc, monitor);
-		const { x, y } = positionWidget(arrow, alloc, { width: box.width, height: box.height }, monitor);
-		window.element.style.left = x + 'px';
-		window.element.style.top = y + 'px';
 	}
 
 	update(state: ClockState): void {
@@ -229,18 +179,15 @@ export class ClockView extends GtkToggleButton {
 				else label.setText(item.text);
 			}
 		});
-		this.setProperty('tooltip-text', tooltipText(state.tooltip));
+		// gtk_widget_set_tooltip_markup on the plugin
+		this.setTooltipMarkup(tooltipMarkup(state.tooltip));
 		this.changed();
 	}
 
-	// clock_plugin_free_data destroys the calendar window
+	// clock_plugin_free_data destroys the calendar window; gtk_widget_destroy
+	// hides a shown toplevel first, which runs popup_window_hide
 	override destroy(): void {
-		if (this.popup) {
-			this.popup.abort.abort();
-			this.popup.unmount();
-			this.popup = undefined;
-			this.host?.blockAutohide(false);
-		}
+		this.calendarWindow?.hide();
 		this.calendarWindow?.destroy();
 		this.calendarWindow = undefined;
 		super.destroy();

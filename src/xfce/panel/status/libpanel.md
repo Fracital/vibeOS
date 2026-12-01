@@ -30,7 +30,7 @@
 - [x] `xfce_panel_pixbuf_from_source_at_size` -> vgtk-panel/xfce-panel-convenience.ts:xfcePanelPixbufFromSourceAtSize
 - [x] `xfce_panel_pixbuf_from_source` -> vgtk-panel/xfce-panel-convenience.ts:xfcePanelPixbufFromSource
 - [x] `xfce_panel_set_image_from_source` -> vgtk-panel/xfce-panel-convenience.ts:xfcePanelPixbufFromSourceAtSizeAndScale (worker) and xfce-panel-convenience.view.ts:xfcePanelSetImageFromSource (view)
-- [ ] `xfce_panel_gtk_show_about_dialog` open: vgtk has no GtkAboutDialog; no internal plugin calls it
+- [x] `xfce_panel_gtk_show_about_dialog` -> vgtk-panel/xfce-panel-convenience.view.ts:xfcePanelGtkShowAboutDialog (vgtk GtkAboutDialog, destroyed on any response; no plugin of e801d6e2 calls it)
 
 ## libxfce4panel/xfce-panel-image.c
 
@@ -100,7 +100,7 @@
 - [x] `xfce_panel_plugin_menu_panel_logout` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.menuPanelLogout
 - [x] `xfce_panel_plugin_menu_panel_about` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.menuPanelAbout
 - [x] `xfce_panel_plugin_menu_panel_help` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.menuPanelHelp
-- [x] `xfce_panel_plugin_menu_get` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.menuGet, xfce-panel-plugin.view.ts:PanelPluginGtkMenu (menu icons are names only, not resolved URLs)
+- [x] `xfce_panel_plugin_menu_get` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.menuGet, xfce-panel-plugin.view.ts:PanelPluginGtkMenu (items other than the title use use-underline mnemonics; menu icons are names only, not resolved URLs)
 - [x] `xfce_panel_plugin_relative_filename` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.relativeFilename
 - [x] `xfce_panel_plugin_unregister_menu` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.unregisterMenu
 - [x] `xfce_panel_plugin_set_size` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.setSize
@@ -151,15 +151,15 @@
 - [x] `xfce_panel_plugin_arrow_type` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.arrowType (floating origin from windowGeometry; layer-shell margins excluded, unsupported on Broadway)
 - [x] `xfce_panel_plugin_position_widget` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.positionWidget (inputs measured by the view; GtkPlug correction compiled out without ENABLE_X11, layer-shell unsupported on Broadway)
 - [x] `xfce_panel_plugin_position_menu` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.positionMenu
-- [ ] `xfce_panel_plugin_popup_menu_reposition` open: translated in XfcePanelPlugin.popupMenuReposition, but vgtk GtkMenu has no reposition() (gtk_menu_reposition), so it is a no-op
+- [x] `xfce_panel_plugin_popup_menu_reposition` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.popupMenuReposition (PanelPluginGtkMenu inherits GtkMenu.reposition, gtk_menu_reposition)
 - [x] `xfce_panel_plugin_popup_menu` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.popupMenu
-- [ ] `xfce_panel_plugin_popup_window_key_press_event` open: popup_window family needs vgtk GtkWindow popup hints, seat grab and key-press on a mounted popup window
-- [ ] `xfce_panel_plugin_popup_window_button_press_event` open: needs gdk_device_get_window_at_position equivalent (pointer outside the popup)
-- [ ] `xfce_panel_plugin_popup_window_hide_idle` open: part of popup_window, see above
-- [ ] `xfce_panel_plugin_popup_window_has_toplevel_focus` open: layer-shell only (HAVE_GTK_LAYER_SHELL), candidate for EXCLUDED once popup_window lands
-- [ ] `xfce_panel_plugin_popup_window_hide` open: part of popup_window, see above
-- [ ] `xfce_panel_plugin_popup_window_reposition` open: needs GtkWindow move on a vgtk popup window
-- [ ] `xfce_panel_plugin_popup_window` open: needs vgtk/WM popup window type hints (utility, undecorated, keep-above, sticky) and gdk_seat_grab
+- [x] `xfce_panel_plugin_popup_window_key_press_event` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.popupWindowKeyPressEvent
+- [x] `xfce_panel_plugin_popup_window_button_press_event` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.popupWindowButtonPressEvent (gdk_device_get_window_at_position and gdk_window_get_effective_toplevel: xfce-panel-plugin.view.ts:panelPluginPopupHost windowAtPosition)
+- [-] `xfce_panel_plugin_popup_window_hide_idle` EXCLUDED: only queued by popup_window_has_toplevel_focus, see below
+- [-] `xfce_panel_plugin_popup_window_has_toplevel_focus` EXCLUDED: connected only under HAVE_GTK_LAYER_SHELL when gtk_layer_is_supported () (xfce-panel-plugin.c:3086-3088), which is FALSE on Broadway
+- [x] `xfce_panel_plugin_popup_window_hide` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.popupWindowHide (gdk_seat_ungrab is the release panelPluginPopupHost seatGrab returned; the layer-shell handler and window-hide-id are not connected on Broadway)
+- [x] `xfce_panel_plugin_popup_window_reposition` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.popupWindowReposition (gtk_window_move reaches the popup root through the move-request handler of panelPluginPopupHost realize; layer-shell margins compiled out)
+- [x] `xfce_panel_plugin_popup_window` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.popupWindow, xfce-panel-plugin.view.ts:panelPluginPopupHost and attachPanelPlugin popup (the hints are GtkWindow properties, gtk_window_stick is sticky; gdk_seat_grab with owner_events TRUE is a document capture of presses and keys outside the popup and the panel windows; the 10 ms g_usleep between the 25 grab tries cannot block the view thread and is dropped)
 - [x] `xfce_panel_plugin_focus_widget` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.focusWidget
 - [x] `xfce_panel_plugin_block_autohide` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.blockAutohide
 - [x] `xfce_panel_plugin_lookup_rc_file` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.lookupRcFile, xfce-resource.ts:xfceResourceLookup

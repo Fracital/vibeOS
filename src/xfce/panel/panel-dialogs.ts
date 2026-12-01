@@ -40,6 +40,9 @@ export interface AboutDialogModel {
 	version: string;
 	website: string;
 	logoIconName: string;
+	// gtk_about_dialog_set_logo_icon_name's 128 px theme lookup, done in the
+	// worker where the icon theme lives
+	logoIconUrl?: string;
 }
 
 // the properties panel_dialogs_show_about sets on the GtkAboutDialog

@@ -101,7 +101,7 @@ export class PanelCore {
 				this.request<{ ok: boolean; active: number }>({ kind: 'choose-panel', rows }, { changed }).then(result => result ?? { ok: false, active: -1 })),
 			showPreferences: windowId => this.worker.showDialog('preferences', windowId),
 			showItems: windowId => this.worker.showDialog('items', windowId),
-			showAbout: () => this.showAbout(),
+			showAbout: () => { void this.showAbout(); },
 			showHelp: (page, offset) => {
 				void panelUtilsShowHelp({
 					env: services.env ?? {},
@@ -127,7 +127,12 @@ export class PanelCore {
 		};
 	}
 
-	private showAbout(): void {
+	private async showAbout(): Promise<void> {
+		const model = panelDialogsAboutModel();
+		// the logo at GtkAboutDialog's 128 px size (gtk_about_dialog_set_logo_icon_name)
+		try {
+			model.logoIconUrl = (await this.ctx.services.icons.lookup(model.logoIconName, 128))?.url;
+		} catch { /* a missing logo is an empty image */ }
 		let request = 0;
 		const link = (uri: string) => {
 			void panelDialogsShowAboutEmailHook(uri, {
@@ -138,7 +143,7 @@ export class PanelCore {
 			});
 		};
 		request = this.nextRequest;
-		void this.request({ kind: 'about', model: panelDialogsAboutModel() }, { link });
+		void this.request({ kind: 'about', model }, { link });
 	}
 
 	// the JS gap check of the worker's reload: a module the wasm panel runs

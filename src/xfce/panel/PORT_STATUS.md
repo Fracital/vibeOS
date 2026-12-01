@@ -123,7 +123,7 @@ Inventory: 1948 functions: 1646 translated, 197 excluded, 105 open.
 ## panel/panel-dialogs.c
 
 - [x] `panel_dialogs_show_about_email_hook` -> panel-dialogs.ts:panelDialogsShowAboutEmailHook
-- [x] `panel_dialogs_show_about` -> panel-dialogs.ts:panelDialogsAboutModel, panel-core.ts:PanelCore.showAbout, panel-dialogs.view.ts:aboutDialog (vgtk has no GtkAboutDialog; the layout is a GtkDialog)
+- [x] `panel_dialogs_show_about` -> panel-dialogs.ts:panelDialogsAboutModel, panel-core.ts:PanelCore.showAbout (logo lookup at 128 px), panel-dialogs.view.ts:aboutDialog (vgtk GtkAboutDialog, modal as gtk_dialog_run makes it; activate-link goes to the worker's email hook, which opens Tic-Tac-Toe for mailto:tictactoe%40xfce.org and hides the dialog)
 - [x] `panel_dialogs_choose_panel_combo_get_id` -> panel-dialogs.ts:panelDialogsChoosePanelComboGetId
 - [x] `panel_dialogs_choose_panel_combo_changed` -> panel-dialogs.ts:panelDialogsChoosePanelComboChanged
 - [x] `panel_dialogs_choose_panel` -> panel-dialogs.ts:panelDialogsChoosePanel, panel-dialogs.view.ts:showCoreDialog choose-panel
@@ -536,7 +536,7 @@ Inventory: 1948 functions: 1646 translated, 197 excluded, 105 open.
 - [x] `xfce_panel_pixbuf_from_source_at_size` -> vgtk-panel/xfce-panel-convenience.ts:xfcePanelPixbufFromSourceAtSize
 - [x] `xfce_panel_pixbuf_from_source` -> vgtk-panel/xfce-panel-convenience.ts:xfcePanelPixbufFromSource
 - [x] `xfce_panel_set_image_from_source` -> vgtk-panel/xfce-panel-convenience.ts:xfcePanelPixbufFromSourceAtSizeAndScale (worker) and xfce-panel-convenience.view.ts:xfcePanelSetImageFromSource (view)
-- [ ] `xfce_panel_gtk_show_about_dialog` open: vgtk has no GtkAboutDialog; no internal plugin calls it
+- [x] `xfce_panel_gtk_show_about_dialog` -> vgtk-panel/xfce-panel-convenience.view.ts:xfcePanelGtkShowAboutDialog (vgtk GtkAboutDialog, destroyed on any response; no plugin of e801d6e2 calls it)
 
 ## libxfce4panel/xfce-panel-image.c
 
@@ -606,7 +606,7 @@ Inventory: 1948 functions: 1646 translated, 197 excluded, 105 open.
 - [x] `xfce_panel_plugin_menu_panel_logout` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.menuPanelLogout
 - [x] `xfce_panel_plugin_menu_panel_about` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.menuPanelAbout
 - [x] `xfce_panel_plugin_menu_panel_help` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.menuPanelHelp
-- [x] `xfce_panel_plugin_menu_get` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.menuGet, xfce-panel-plugin.view.ts:PanelPluginGtkMenu (menu icons are names only, not resolved URLs)
+- [x] `xfce_panel_plugin_menu_get` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.menuGet, xfce-panel-plugin.view.ts:PanelPluginGtkMenu (items other than the title use use-underline mnemonics; menu icons are names only, not resolved URLs)
 - [x] `xfce_panel_plugin_relative_filename` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.relativeFilename
 - [x] `xfce_panel_plugin_unregister_menu` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.unregisterMenu
 - [x] `xfce_panel_plugin_set_size` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.setSize
@@ -657,15 +657,15 @@ Inventory: 1948 functions: 1646 translated, 197 excluded, 105 open.
 - [x] `xfce_panel_plugin_arrow_type` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.arrowType (floating origin from windowGeometry; layer-shell margins excluded, unsupported on Broadway)
 - [x] `xfce_panel_plugin_position_widget` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.positionWidget (inputs measured by the view; GtkPlug correction compiled out without ENABLE_X11, layer-shell unsupported on Broadway)
 - [x] `xfce_panel_plugin_position_menu` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.positionMenu
-- [ ] `xfce_panel_plugin_popup_menu_reposition` open: translated in XfcePanelPlugin.popupMenuReposition, but vgtk GtkMenu has no reposition() (gtk_menu_reposition), so it is a no-op
+- [x] `xfce_panel_plugin_popup_menu_reposition` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.popupMenuReposition (PanelPluginGtkMenu inherits GtkMenu.reposition, gtk_menu_reposition)
 - [x] `xfce_panel_plugin_popup_menu` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.popupMenu
-- [ ] `xfce_panel_plugin_popup_window_key_press_event` open: popup_window family needs vgtk GtkWindow popup hints, seat grab and key-press on a mounted popup window
-- [ ] `xfce_panel_plugin_popup_window_button_press_event` open: needs gdk_device_get_window_at_position equivalent (pointer outside the popup)
-- [ ] `xfce_panel_plugin_popup_window_hide_idle` open: part of popup_window, see above
-- [ ] `xfce_panel_plugin_popup_window_has_toplevel_focus` open: layer-shell only (HAVE_GTK_LAYER_SHELL), candidate for EXCLUDED once popup_window lands
-- [ ] `xfce_panel_plugin_popup_window_hide` open: part of popup_window, see above
-- [ ] `xfce_panel_plugin_popup_window_reposition` open: needs GtkWindow move on a vgtk popup window
-- [ ] `xfce_panel_plugin_popup_window` open: needs vgtk/WM popup window type hints (utility, undecorated, keep-above, sticky) and gdk_seat_grab
+- [x] `xfce_panel_plugin_popup_window_key_press_event` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.popupWindowKeyPressEvent
+- [x] `xfce_panel_plugin_popup_window_button_press_event` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.popupWindowButtonPressEvent (gdk_device_get_window_at_position and gdk_window_get_effective_toplevel: xfce-panel-plugin.view.ts:panelPluginPopupHost windowAtPosition)
+- [-] `xfce_panel_plugin_popup_window_hide_idle` EXCLUDED: only queued by popup_window_has_toplevel_focus, see below
+- [-] `xfce_panel_plugin_popup_window_has_toplevel_focus` EXCLUDED: connected only under HAVE_GTK_LAYER_SHELL when gtk_layer_is_supported () (xfce-panel-plugin.c:3086-3088), which is FALSE on Broadway
+- [x] `xfce_panel_plugin_popup_window_hide` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.popupWindowHide (gdk_seat_ungrab is the release panelPluginPopupHost seatGrab returned; the layer-shell handler and window-hide-id are not connected on Broadway)
+- [x] `xfce_panel_plugin_popup_window_reposition` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.popupWindowReposition (gtk_window_move reaches the popup root through the move-request handler of panelPluginPopupHost realize; layer-shell margins compiled out)
+- [x] `xfce_panel_plugin_popup_window` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.popupWindow, xfce-panel-plugin.view.ts:panelPluginPopupHost and attachPanelPlugin popup (the hints are GtkWindow properties, gtk_window_stick is sticky; gdk_seat_grab with owner_events TRUE is a document capture of presses and keys outside the popup and the panel windows; the 10 ms g_usleep between the 25 grab tries cannot block the view thread and is dropped)
 - [x] `xfce_panel_plugin_focus_widget` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.focusWidget
 - [x] `xfce_panel_plugin_block_autohide` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.blockAutohide
 - [x] `xfce_panel_plugin_lookup_rc_file` -> vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.lookupRcFile, xfce-resource.ts:xfceResourceLookup
@@ -682,9 +682,9 @@ Inventory: 1948 functions: 1646 translated, 197 excluded, 105 open.
 - [x] `applications_menu_plugin_size_changed` -> plugins/applicationsmenu/applicationsmenu.ts:ApplicationsMenuPlugin.state (icon size), applicationsmenu.view.ts:ApplicationsMenuView.sizeChanged, applicationsMenuOrientation
 - [x] `applications_menu_plugin_mode_changed` -> plugins/applicationsmenu/applicationsmenu.view.ts:ApplicationsMenuView constructor (label angle 270 in vertical mode; the view is rebuilt per mode)
 - [x] `applications_menu_plugin_configure_plugin_file_set` -> plugin-properties.view.ts:PluginPropertiesView.file (custom-menu-file), panel.view.ts:openFileChooser
-- [ ] `applications_menu_plugin_configure_plugin_icon_chooser` open: vgtk has no XfceIconChooserDialog; the dialog edits button-icon in an entry
+- [x] `applications_menu_plugin_configure_plugin_icon_chooser` -> icon-chooser.view.ts:panelIconChooserRun (XfceIconChooserDialog, Cancel and OK/ACCEPT, set_icon, get_icon on ACCEPT), plugin-properties.view.ts:PluginPropertiesView.iconButton (button-icon and the new 48 px image); model, icons and folders from icon-chooser.ts:handleIconChooserMessage
 - [x] `applications_menu_plugin_configure_plugin_edit` -> plugins/applicationsmenu/applicationsmenu.ts:ApplicationsMenuPlugin.configureEdit, shellParseArgv; panel.worker.ts edit-menu event
-- [ ] `applications_menu_plugin_configure_plugin` open: every binding, the Edit Menu button (g_find_program_in_path, sensitive with the default menu) and the custom-box sensitivity are in plugin-properties.view.ts applicationsmenu branch and PluginPropertiesView.setMenuEditor; the icon button waits for the icon chooser
+- [x] `applications_menu_plugin_configure_plugin` -> plugin-properties.view.ts:PluginPropertiesView applicationsmenu branch (every binding, the custom-box sensitivity), PluginPropertiesView.setMenuEditor (Edit Menu: g_find_program_in_path, sensitive with the default menu), PluginPropertiesView.iconButton (icon-button with the 48 px image and the icon chooser)
 - [x] `applications_menu_plugin_remote_event` -> plugins/applicationsmenu/applicationsmenu.ts:applicationsMenuRemoteEvent, panel.worker.ts:PanelWorker.remoteEvent, applicationsmenu.view.ts:ApplicationsMenuView.remotePopup (panel_utils_device_grab has no browser equivalent; the active-button check stays)
 - [x] `applications_menu_plugin_menu_popdown` -> plugins/applicationsmenu/applicationsmenu.view.ts:ApplicationsMenuView.menuPopdown
 - [x] `applications_menu_plugin_set_garcon_menu` -> plugins/applicationsmenu/applicationsmenu.ts:ApplicationsMenuPlugin.setGarconMenu (garcon reload is panel.worker.ts garcon.subscribe)
@@ -941,7 +941,7 @@ Inventory: 1948 functions: 1646 translated, 197 excluded, 105 open.
 ## plugins/systray/sn-button.c
 
 - [x] `sn_button_class_init` -> sn-button.view.ts:SnButtonView (press, release, scroll and unrealize handlers)
-- [x] `sn_button_init` -> sn-button.view.ts:SnButtonView.constructor (#sn-button padding and border 0; the X11 Xfwm4 smooth scroll exception is ENABLE_X11 only, sn-button.c:122)
+- [x] `sn_button_init` -> sn-button.view.ts:SnButtonView.constructor (has-tooltip and query-tooltip; tooltip-changed is gtk_widget_trigger_tooltip_query in update; #sn-button padding and border 0; the X11 Xfwm4 smooth scroll exception is ENABLE_X11 only, sn-button.c:122)
 - [x] `sn_button_get_item` -> sn-button.ts:SnButtonModel.getItem, sn-button.view.ts:SnButtonView.getItem
 - [x] `sn_button_get_name` -> sn-button.ts:SnButtonModel.getName, sn-button.view.ts:SnButtonView.getName
 - [x] `sn_button_new` -> sn-button.ts:SnButtonModel.constructor, sn-button.view.ts:SnButtonView.constructor
@@ -951,10 +951,10 @@ Inventory: 1948 functions: 1646 translated, 197 excluded, 105 open.
 - [x] `sn_button_button_release` -> sn-button.view.ts:SnButtonView.buttonRelease (Activate and SecondaryActivate as worker intents)
 - [x] `sn_button_scroll_event` -> sn-button.view.ts:SnButtonView.scrollEvent, snScrollSteps, snScrollDelta (browser wheel units normalized to GDK smooth deltas)
 - [x] `sn_button_unrealize` -> sn-button.view.ts:SnButtonView.setVisible
-- [x] `sn_button_menu_size_changed_idle` -> sn-button.view.ts:SnButtonView.menuSizeChanged (gtk_menu_reposition as a new popupAtWidget)
-- [x] `sn_button_menu_size_changed` -> sn-button.view.ts:SnButtonView.menuSizeChanged
+- [x] `sn_button_menu_size_changed_idle` -> sn-button.view.ts:SnButtonView.menuSizeChangedIdle (GtkMenu.reposition)
+- [x] `sn_button_menu_size_changed` -> sn-button.view.ts:SnButtonView.menuSizeChanged (the idle as a zero timeout; vgtk has no size-allocate signal, menuChanged calls it for an open menu)
 - [x] `sn_button_menu_changed` -> sn-button.ts:SnButtonModel.menuChanged, sn-button.view.ts:SnButtonView.menuChanged
-- [x] `sn_button_query_tooltip` -> sn-button.view.ts:SnButtonView.queryTooltip (markup reduced to text: vgtk tooltips are plain)
+- [x] `sn_button_query_tooltip` -> sn-button.view.ts:SnButtonView.buttonQueryTooltip
 
 ## plugins/systray/sn-config.c
 
@@ -1060,7 +1060,7 @@ Inventory: 1948 functions: 1646 translated, 197 excluded, 105 open.
 - [x] `sn_plugin_free` -> sn-plugin.ts:SnPlugin.free, sn-plugin.view.ts:SnPluginView.destroy
 - [x] `sn_plugin_size_changed` -> sn-plugin.ts:SnPlugin.sizeChanged, sn-plugin.view.ts:SnPluginView.constructor
 - [x] `sn_plugin_mode_changed` -> sn-plugin.ts:SnPlugin.modeChanged, sn-plugin.view.ts:SnPluginView.constructor
-- [x] `sn_plugin_unblock_autohide` -> panel.view.ts openProperties (the transient dialog host; autohide is not blocked while it is open, see the report)
+- [x] `sn_plugin_unblock_autohide` -> panel.view.ts:openProperties (the SnDialog's destroy handler; sn_plugin_configure_plugin's xfce_panel_plugin_block_autohide is the block made with the dialog, both through panel-utils.view.ts:PanelDialogAutohideLocks)
 - [x] `sn_plugin_configure_plugin` -> panel.view.ts openProperties 'systray' branch, sn-dialog.view.ts:SnDialogView
 - [x] `sn_plugin_item_added` -> sn-plugin.ts:SnPlugin.itemAdded, sn-plugin.view.ts:SnPluginView.update (HAVE_DBUSMENU path)
 - [x] `sn_plugin_legacy_item_added` -> sn-plugin.ts:SnPlugin.legacyItemAdded (no XEmbed caller on Broadway)
@@ -1294,7 +1294,7 @@ Inventory: 1948 functions: 1646 translated, 197 excluded, 105 open.
 - [x] `clock_plugin_configure_plugin_mode_changed` -> clock-dialog.view.ts:ClockDialogView.configurePluginModeChanged, clock.ts:modeActive
 - [x] `clock_plugin_digital_layout_changed` -> clock-dialog.view.ts:ClockDialogView.digitalLayoutChanged
 - [x] `clock_plugin_configure_plugin_chooser_changed` -> clock-dialog.view.ts:ClockDialogView.configurePluginChooserChanged
-- [x] `clock_plugin_configure_plugin_chooser_separator` -> clock-dialog.view.ts:ClockDialogView.configurePluginChooserFill (an insensitive empty row; vgtk GtkComboBoxText has no row separator func)
+- [x] `clock_plugin_configure_plugin_chooser_separator` -> clock-dialog.view.ts:ClockDialogView.configurePluginChooserFill (GtkComboBoxText.setRowSeparatorFunc on the row with id "separator", the COLUMN_SEPARATOR row)
 - [x] `clock_plugin_validate_format_specifier` -> clock-dialog.view.ts:ClockDialogView.validateFormatSpecifier
 - [x] `clock_plugin_validate_entry_text` -> clock-dialog.view.ts:ClockDialogView.validateEntryText
 - [x] `clock_plugin_validate_timezone` -> clock.ts:ClockPlugin.validateTimezone (guest file test), clock-dialog.view.ts:ClockDialogView.validateTimezone (error class)
@@ -1310,8 +1310,8 @@ Inventory: 1948 functions: 1646 translated, 197 excluded, 105 open.
 - [x] `clock_plugin_set_mode` -> clock.ts:ClockPlugin.setMode
 - [x] `clock_plugin_calendar_hide` -> clock.view.ts:ClockView.calendarHide
 - [x] `clock_plugin_calendar_show` -> clock.view.ts:ClockView.calendarShow (date from ClockState.calendar, in the clock's zone)
-- [x] `clock_plugin_popup_calendar` -> clock.view.ts:ClockView.popupCalendar, popupWindow (xfce_panel_plugin_popup_window: outside press and Escape hide it, autohide blocked; placement in clock-popup.ts)
-- [x] `clock_plugin_tooltip` -> clock.ts:ClockPlugin.tooltip, clock.view.ts:tooltipText (vgtk has no tooltip markup; the markup's text is the title)
+- [x] `clock_plugin_popup_calendar` -> clock.view.ts:ClockView.popupCalendar (gtk_window_new, then the clock XfcePanelPlugin's popupWindow, vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.popupWindow, through ClockPopupHost)
+- [x] `clock_plugin_tooltip` -> clock.ts:ClockPlugin.tooltip, clock.view.ts:ClockView.update (gtk_widget_set_tooltip_markup; tooltipMarkup drops markup Pango rejects)
 - [x] `clock_plugin_set_calendar_options` -> clock.view.ts:ClockView.setCalendarOptions
 
 ## plugins/actions/actions.c
@@ -1327,11 +1327,11 @@ Inventory: 1948 functions: 1646 translated, 197 excluded, 105 open.
 - [x] `actions_plugin_free_data` -> plugins/actions/actions.ts:ActionsPlugin.dispose, actions.view.ts:ActionsView.destroy
 - [x] `actions_plugin_size_changed` -> plugins/actions/actions.view.ts:ActionsView constructor (size / nrows request, icon pixel size)
 - [x] `actions_plugin_configure_store` -> plugins/actions/actions-entries.ts:actionsConfigureStore, actions.ts:ActionsPlugin.configureStore
-- [ ] `actions_plugin_configure_store_idle` open: runs on items-store "row-inserted" after a row drag; vgtk GtkTreeView has no row drag and drop
+- [x] `actions_plugin_configure_store_idle` -> plugins/actions/actions.view.ts:ActionsItemsView constructor (items-store "row-inserted" schedules the store read in a 0 ms timeout, after the drag's row-deleted)
 - [x] `actions_plugin_configure_visible_toggled` -> plugins/actions/actions-entries.ts:actionsConfigureVisibleToggled, actions.view.ts:ActionsItemsView toggled handler
 - [x] `actions_plugin_lookup_entry` -> plugins/actions/actions-entries.ts:actionsPluginLookupEntry
 - [x] `actions_plugin_combo_title_changed_cb` -> plugin-properties.view.ts actions branch dependency (custom title row sensitive for Custom)
-- [ ] `actions_plugin_configure_plugin` open: combo-mode, revealer-title, combo-title, entry-cust-title, confirmation-dialog and the items store are in plugin-properties.view.ts actions branch and actions.view.ts:ActionsItemsView; the reorderable tree waits for vgtk row drag and drop
+- [x] `actions_plugin_configure_plugin` -> plugin-properties.view.ts actions branch (combo-mode, revealer-title, combo-title, entry-cust-title, confirmation-dialog), plugins/actions/actions.view.ts:ActionsItemsView (reorderable items-treeview, store fill, row-inserted connected after the fill)
 - [x] `actions_plugin_mode_changed` -> panel.view.ts actions case (ActionsView rebuilt with the panel mode)
 - [x] `actions_plugin_nrows_changed` -> panel.view.ts actions case (ActionsView rebuilt with nrows)
 - [x] `actions_plugin_action_confirmation_time` -> plugins/actions/actions.ts:ActionsPlugin.confirm tick
@@ -1341,7 +1341,7 @@ Inventory: 1948 functions: 1646 translated, 197 excluded, 105 open.
 - [x] `actions_plugin_actions_allowed` -> plugins/actions/actions.ts:ActionsPlugin.actionsAllowed
 - [x] `actions_plugin_action_activate` -> plugins/actions/actions.ts:ActionsPlugin.actionActivate
 - [x] `actions_plugin_action_button` -> plugins/actions/actions.ts:ActionsPlugin.actionItem, actions.view.ts:ActionsView button branch
-- [x] `actions_plugin_action_menu_item` -> plugins/actions/actions.ts:ActionsPlugin.actionItem, actions.view.ts:ActionsView menu items (mnemonic shown without its '_' marker, see mnemonicText)
+- [x] `actions_plugin_action_menu_item` -> plugins/actions/actions.ts:ActionsPlugin.actionItem, actions.view.ts:ActionsView menu items (panel_image_menu_item_new_with_mnemonic as a GtkImageMenuItem with use-underline)
 - [x] `actions_plugin_pack_idle` -> plugins/actions/actions.ts:ActionsPlugin.pack and title, actions.view.ts:ActionsView constructor
 - [x] `actions_plugin_pack_idle_destoyed` -> plugins/actions/actions.ts:ActionsPlugin.pack queue
 - [x] `actions_plugin_pack` -> plugins/actions/actions.ts:ActionsPlugin.pack
@@ -1393,7 +1393,7 @@ Inventory: 1948 functions: 1646 translated, 197 excluded, 105 open.
 - [x] `launcher_dialog_item_changed_foreach` -> plugins/launcher/launcher-dialog.view.ts:LauncherDialogView.refresh
 - [x] `launcher_dialog_item_changed` -> plugins/launcher/launcher-dialog.view.ts:LauncherDialogView.refresh
 - [x] `launcher_dialog_item_list_changed` -> plugins/launcher/launcher-dialog.view.ts:LauncherDialogView.itemListChanged
-- [x] `launcher_dialog_items_set_item` -> plugins/launcher/launcher.ts:LauncherPlugin.snapshot, launcher-dialog.view.ts:itemRow (COL_TOOLTIP is stored; vgtk GtkTreeView has no tooltip column to show it)
+- [x] `launcher_dialog_items_set_item` -> plugins/launcher/launcher.ts:LauncherPlugin.snapshot, launcher-dialog.view.ts:itemRow (COL_TOOLTIP is store column 3, the tree's tooltip-column)
 - [-] `launcher_dialog_items_unload` EXCLUDED: only disconnects "changed" handlers and drops references (launcher-dialog.c:793); rows hold plain data
 - [x] `launcher_dialog_items_load` -> plugins/launcher/launcher-dialog.view.ts:LauncherDialogView.itemsLoad
 - [x] `launcher_dialog_item_edit` -> plugins/launcher/launcher-dialog.view.ts:LauncherDialogView.activate (edit-item)
@@ -1429,7 +1429,7 @@ Inventory: 1948 functions: 1646 translated, 197 excluded, 105 open.
 - [x] `launcher_plugin_screen_position_changed` -> plugins/launcher/launcher.view.ts:arrowTypeFromAnchors
 - [x] `launcher_plugin_default_arrow_type` -> plugins/launcher/launcher.ts:defaultArrowType
 - [x] `launcher_plugin_pack_widgets` -> plugins/launcher/launcher.view.ts:LauncherView.build
-- [ ] `launcher_plugin_tooltip_icon` open: the dialog icons are done (snapshot dialogIcon); tooltip icons need a vgtk tooltip that shows a GIcon
+- [x] `launcher_plugin_tooltip_icon` -> plugins/launcher/launcher.ts:LauncherPlugin.icon (snapshot dialogIcon, the 32px GTK_ICON_SIZE_DND lookup; launcher-exec.ts:itemQueryTooltip passes it to GtkTooltip.setIconFromGicon)
 - [x] `launcher_plugin_menu_deactivate` -> plugins/launcher/launcher.view.ts:LauncherView.menuConstruct (deactivate), setPopupState
 - [x] `launcher_plugin_menu_item_activate` -> plugins/launcher/launcher.view.ts:LauncherView.menuConstruct (activate), launcher.ts:LauncherPlugin.menuItemActivate
 - [x] `launcher_plugin_menu_item_drag_data_received` -> plugins/launcher/launcher.view.ts:LauncherView.menuConstruct (drop), launcher.ts:LauncherPlugin.drop
@@ -1443,7 +1443,7 @@ Inventory: 1948 functions: 1646 translated, 197 excluded, 105 open.
 - [x] `launcher_plugin_button_state_changed` -> plugins/launcher/launcher.view.ts:LauncherView.build (notify::sensitive sync)
 - [x] `launcher_plugin_button_press_event` -> plugins/launcher/launcher.view.ts:LauncherView.connectButton
 - [x] `launcher_plugin_button_release_event` -> plugins/launcher/launcher.view.ts:LauncherView.connectButton, launcher.ts:LauncherPlugin.buttonRelease
-- [ ] `launcher_plugin_button_query_tooltip` open: the conditions are translated (LauncherView.build), but the tooltip is plain "name\ncomment" title text; bold markup and the icon need vgtk rich tooltips
+- [x] `launcher_plugin_button_query_tooltip` -> plugins/launcher/launcher-exec.ts:buttonQueryTooltip (connected with has-tooltip in launcher.view.ts:LauncherView.build)
 - [x] `launcher_plugin_button_drag_data_received` -> plugins/launcher/launcher.view.ts:LauncherView.connectButton (drop), launcher.ts:LauncherPlugin.drop
 - [x] `launcher_plugin_supported_drop` -> plugins/launcher/launcher-exec.ts:supportedDrop
 - [x] `launcher_plugin_button_drag_motion` -> plugins/launcher/launcher.view.ts:LauncherView.connectButton (dragover)
@@ -1457,7 +1457,7 @@ Inventory: 1948 functions: 1646 translated, 197 excluded, 105 open.
 - [x] `launcher_plugin_arrow_drag_leave` -> plugins/launcher/launcher.view.ts:LauncherView.arrowDragLeave
 - [-] `launcher_plugin_tooltip_icon_invalidate` EXCLUDED: drops the cached tooltip GIcon (launcher.c:2386); no tooltip icon cache exists, each snapshot looks icons up again
 - [-] `launcher_plugin_icon_invalidate` EXCLUDED: drops the cached cairo surface (launcher.c:2394); icons are URLs from each snapshot
-- [ ] `launcher_plugin_item_query_tooltip` open: name and comment as plain title text on menu items; markup and icon need vgtk rich tooltips
+- [x] `launcher_plugin_item_query_tooltip` -> plugins/launcher/launcher-exec.ts:itemQueryTooltip (menu items connect it in launcher.view.ts:LauncherView.menuConstruct)
 - [x] `launcher_plugin_item_exec_on_screen` -> plugins/launcher/launcher.ts:LauncherPlugin.itemExecOnScreen, spawn (StartupNotify unused: Broadway libxfce4ui has -Dstartup-notification=disabled)
 - [x] `launcher_plugin_item_exec` -> plugins/launcher/launcher.ts:LauncherPlugin.itemExec, launcher-exec.ts:execBatches
 - [x] `launcher_plugin_item_exec_from_clipboard` -> plugins/launcher/launcher.ts:LauncherPlugin.itemExecFromClipboard (upstream reads the text and runs nothing)
@@ -1480,8 +1480,8 @@ Inventory: 1948 functions: 1646 translated, 197 excluded, 105 open.
 - [x] `directory_menu_plugin_free_data` -> plugins/directorymenu/directorymenu.ts:DirectoryMenuPlugin.dispose
 - [x] `directory_menu_plugin_size_changed` -> panel.view.ts:squarePlugin, directorymenu.view.ts:DirectoryMenuView image pixel size
 - [x] `directory_menu_plugin_configure_plugin_file_set` -> plugin-properties.view.ts:PluginPropertiesView.file (base-directory), panel.view.ts:openFileChooser
-- [ ] `directory_menu_plugin_configure_plugin_icon_chooser` open: vgtk has no XfceIconChooserDialog; the dialog edits icon-name in an entry
-- [ ] `directory_menu_plugin_configure_plugin` open: all bindings are in plugin-properties.view.ts directorymenu branch; the icon button waits for the icon chooser
+- [x] `directory_menu_plugin_configure_plugin_icon_chooser` -> icon-chooser.view.ts:panelIconChooserRun, plugin-properties.view.ts:PluginPropertiesView.iconButton (icon-name and the new 48 px image)
+- [x] `directory_menu_plugin_configure_plugin` -> plugin-properties.view.ts:PluginPropertiesView directorymenu branch (all bindings; icon-button with the xfce_panel_set_image_from_source image at DIALOG_ICON_SIZE, PluginPropertiesView.iconButton)
 - [x] `directory_menu_plugin_remote_event` -> plugins/directorymenu/directorymenu.ts:directoryMenuRemoteEvent, panel.worker.ts:PanelWorker.remoteEvent, directorymenu.view.ts:DirectoryMenuView.remotePopup (panel_utils_device_grab has no browser equivalent)
 - [x] `directory_menu_plugin_deactivate` -> plugins/directorymenu/directorymenu.view.ts:DirectoryMenuView root menu deactivate handler
 - [x] `directory_menu_plugin_menu_sort` -> plugins/directorymenu/directorymenu.ts:sortDirectoryEntries
@@ -1509,9 +1509,9 @@ Inventory: 1948 functions: 1646 translated, 197 excluded, 105 open.
 ## common/panel-utils.c
 
 - [ ] `panel_utils_help_button_clicked` open: belongs to the plugin dialogs built with panel_utils_builder_new (plugin areas)
-- [ ] `panel_utils_block_autohide` open: plugin dialog show handler (plugin areas, xfce_panel_plugin_block_autohide)
-- [ ] `panel_utils_unblock_autohide` open: plugin dialog hide handler (plugin areas)
-- [ ] `panel_utils_builder_new` open: the GtkBuilder resources are plugin dialogs (plugin areas)
+- [x] `panel_utils_block_autohide` -> panel-utils.view.ts:panelUtilsBlockAutohide (xfce_panel_plugin_block_autohide through PanelDialogAutohideLocks, whose per plugin id counter survives the view's re-renders)
+- [x] `panel_utils_unblock_autohide` -> panel-utils.view.ts:panelUtilsUnblockAutohide
+- [ ] `panel_utils_builder_new` partial: its "show" and "hide" autohide handlers are panel-utils.view.ts:panelUtilsBuilderConnectAutohide, connected in panel.view.ts:openProperties for the clock and generic properties dialogs and in LauncherDialogs.open; the GtkBuilder resources, take_window and the close and help buttons belong to each plugin's dialog view
 - [x] `panel_utils_show_help` -> panel-utils.ts:panelUtilsShowHelp and panelHelpRedirectUri (libxfce4ui xfce_dialog_show_help_with_version; the "Always go directly" check button is not shown)
 - [ ] `panel_utils_device_grab` open: seat grab of popup menus (menus area)
 - [ ] `panel_utils_set_atk_info` open: accessible names of plugin widgets (plugin views)
@@ -1679,7 +1679,7 @@ Inventory: 1948 functions: 1646 translated, 197 excluded, 105 open.
 ## plugins/xfce4-docklike-plugin-0.5.1/src/Plugin.cpp
 
 - [x] `Plugin::init` -> plugins/docklike/docklike.ts:DocklikePlugin.init, DocklikePlugin.setPanel (size-changed, orientation-changed), panel.view.ts (configure-plugin, about), panel.worker.ts pluginRemoteEvent (remote-event), DocklikePlugin.dispose (free-data)
-- [x] `Plugin::aboutDialog` -> plugins/docklike/docklike.view.ts:DocklikeView.about (the gtk_show_about_dialog fields in a GtkDialog; vgtk has no GtkAboutDialog)
+- [x] `Plugin::aboutDialog` -> plugins/docklike/docklike.view.ts:DocklikeView.about (gtk_show_about_dialog (nullptr) as vgtk-panel/xfce-panel-convenience.view.ts:gtkShowAboutDialog, one dialog per wrapper process; license-type GTK_LICENSE_GPL_3_0 is not shown, vgtk GtkAboutDialog ports no GTK_LICENSE_* types)
 - [x] `Plugin::remoteEvent` -> panel.worker.ts:PanelWorker.pluginRemoteEvent, panel.view.ts docklike-dialog
 - [x] `construct` -> panel.worker.ts:PanelWorker.load (docklike branch)
 
@@ -1695,7 +1695,7 @@ Inventory: 1948 functions: 1646 translated, 197 excluded, 105 open.
 
 ## plugins/xfce4-docklike-plugin-0.5.1/src/SettingsDialog.cpp
 
-- [ ] `SettingsDialog::popup` -> plugins/docklike/settings-dialog.view.ts:DocklikeSettingsDialog, docklike.view.ts:DocklikeView.configure, docklike.ts:DocklikePlugin.setSetting; open: e_iconSize has no 16-128 preset list (vgtk GtkComboBoxText has no has-entry) and the color buttons open an entry dialog (no GtkColorChooserDialog). The X11-hidden controls (c_onlyDisplayVisible, c_showPreviews, hotkeysFrame) are hidden as in the wasm build
+- [x] `SettingsDialog::popup` -> plugins/docklike/settings-dialog.view.ts:DocklikeSettingsDialog, docklike.view.ts:DocklikeView.configure, docklike.ts:DocklikePlugin.setSetting; e_iconSize is a has-entry GtkComboBoxText with the 16-128 items, the use_alpha color buttons open the GtkColorChooserDialog (GtkColorButton.openDialog). The X11-hidden controls (c_onlyDisplayVisible, c_showPreviews, hotkeysFrame) are hidden as in the wasm build
 - [-] `SettingsDialog::updateKeyComboActiveWarning` EXCLUDED: compiled only with ENABLE_X11 (SettingsDialog.cpp:270)
 
 ## plugins/xfce4-docklike-plugin-0.5.1/src/State.ipp
@@ -1755,12 +1755,12 @@ Inventory: 1948 functions: 1646 translated, 197 excluded, 105 open.
 
 - [x] `dialog (XfceTitledDialog), b_help, b_close` -> plugins/docklike/settings-dialog.view.ts:DocklikeSettingsDialog
 - [x] `Behavior frame: c_noListForSingleWindow, c_onlyDisplayVisible, c_onlyDisplayScreen, c_showPreviews, c_showWindowCount, co_middleButtonBehavior` -> plugins/docklike/settings-dialog.view.ts:DocklikeSettingsDialog
-- [ ] `Appearance frame: co_indicatorStyle, co_inactiveIndicatorStyle, co_indicatorOrientation, c_indicatorColorFromTheme, g_customIndicatorColors, cp_indicatorColor, cp_inactiveColor, c_forceIconSize, e_iconSize` -> plugins/docklike/settings-dialog.view.ts:DocklikeSettingsDialog; open: e_iconSize presets and the color chooser dialog (see SettingsDialog::popup)
+- [x] `Appearance frame: co_indicatorStyle, co_inactiveIndicatorStyle, co_indicatorOrientation, c_indicatorColorFromTheme, g_customIndicatorColors, cp_indicatorColor, cp_inactiveColor, c_forceIconSize, e_iconSize` -> plugins/docklike/settings-dialog.view.ts:DocklikeSettingsDialog (e_iconSize has-entry presets, color chooser dialog; see SettingsDialog::popup)
 - [-] `hotkeysFrame: c_keyComboActive, c_keyComboActiveWarning, c_keyAloneActive, c_keyAloneActiveWarning` EXCLUDED: hidden without ENABLE_X11 (SettingsDialog.cpp:266)
 
 ## libxfce4windowing-4.20.7/libxfce4windowingui/xfw-window-action-menu.c (as Docklike uses it)
 
-- [x] `xfw_window_action_menu_new` -> plugins/docklike/docklike.view.ts:DockGroupView.windowMenu (Broadway capabilities: Minimize, Maximize, Close active; Move, Resize, Always on Top and the workspace radios insensitive; workspace move items hidden)
+- [x] `xfw_window_action_menu_new` -> plugins/docklike/docklike.view.ts:DockGroupView.windowMenu, the shared xfw/xfw-window-action-menu.view.ts:XfwWindowActionMenu (every function of the file is in status/wave2-popups.md); the items act through docklike.ts:DocklikePlugin.event window-action on the Broadway window
 
 ## wrapper/main.c
 
@@ -1888,11 +1888,11 @@ Inventory: 1948 functions: 1646 translated, 197 excluded, 105 open.
 - [x] `window_menu_plugin_workspace_remove` -> plugins/windowmenu/windowmenu.ts:WindowMenuPlugin.workspaceRemove
 - [x] `window_menu_plugin_menu_workspace_item_active` -> plugins/windowmenu/windowmenu.ts:WindowMenuPlugin.workspaceItemActive
 - [x] `window_menu_plugin_menu_workspace_item_new` -> plugins/windowmenu/windowmenu.ts:WindowMenuPlugin.workspaceItem, plugins/windowmenu/windowmenu.view.ts:WindowMenuView.menuNew
-- [ ] `window_menu_plugin_menu_actions_deactivate` open: needs XfwWindowActionMenu, which vgtk lacks
-- [ ] `window_menu_plugin_menu_window_item_activate` partial: buttons 1 and 2 in plugins/windowmenu/windowmenu.ts:WindowMenuPlugin.windowItemActivate; button 3 (window action menu) needs XfwWindowActionMenu
+- [x] `window_menu_plugin_menu_actions_deactivate` -> plugins/windowmenu/windowmenu.view.ts:WindowMenuView.actionMenu (deactivate handler: destroy later, gtk_menu_shell_cancel of the window list)
+- [x] `window_menu_plugin_menu_window_item_activate` -> plugins/windowmenu/windowmenu.ts:WindowMenuPlugin.windowItemActivate (buttons 1 and 2), windowmenu.view.ts:WindowMenuView.actionMenu (button 3: xfw/xfw-window-action-menu.view.ts:XfwWindowActionMenu from the item's cached data, popped up at the pointer with the autohide lock of xfce_panel_plugin_popup_menu; its items reach WindowMenuPlugin.windowAction)
 - [x] `window_menu_plugin_menu_window_item_new` -> plugins/windowmenu/windowmenu.ts:WindowMenuPlugin.windowItem, plugins/windowmenu/windowmenu.view.ts:WindowMenuView.menuNew
 - [x] `window_menu_plugin_menu_deactivate` -> plugins/windowmenu/windowmenu.view.ts:WindowMenuView.popup (deactivate handler)
-- [ ] `window_menu_plugin_menu_key_press_event` partial: Return and space with Shift or Control in plugins/windowmenu/windowmenu.view.ts:WindowMenuView.menuNew; the Menu key (fake button 3) needs the action menu
+- [x] `window_menu_plugin_menu_key_press_event` -> plugins/windowmenu/windowmenu.view.ts:WindowMenuView.menuNew (Return and space with Shift or Control through the item's activate, Control as button 3; the Menu key deactivates the list and pops up the action menu of the focused item)
 - [x] `window_menu_plugin_menu_new` -> plugins/windowmenu/windowmenu.ts:WindowMenuPlugin.menuNew
 - [x] `window_menu_plugin_menu` -> plugins/windowmenu/windowmenu.view.ts:WindowMenuView.menuToggled and popup
 
@@ -1915,7 +1915,7 @@ Inventory: 1948 functions: 1646 translated, 197 excluded, 105 open.
 - [x] `Plugin::icon_changed` -> whiskermenu.ts:WhiskerMenuPlugin.iconChanged (themed or file icon URL at the size_changed pixel size)
 - [x] `Plugin::mode_changed` -> whiskermenu.view.ts:WhiskerMenuController.reloadButton (label angle 270 when vertical)
 - [x] `Plugin::remote_event` -> whiskermenu.ts:WhiskerMenuPlugin.remoteEvent (name and G_VALUE_HOLDS_INT), whiskermenu.view.ts:WhiskerMenuController.remoteEvent (hide time, toggle), window-model.ts:remoteEventIgnored
-- [x] `Plugin::show_about` -> whiskermenu.view.ts:WhiskerMenuController.showAbout (a message dialog; vgtk has no GtkAboutDialog)
+- [x] `Plugin::show_about` -> whiskermenu.view.ts:WhiskerMenuController.showAbout (gtk_show_about_dialog (nullptr) as vgtk-panel/xfce-panel-convenience.view.ts:gtkShowAboutDialog with the panel process's one dialog; the logo is an icon name only, no worker lookup)
 - [x] `Plugin::size_changed` -> window-model.ts:buttonLayout, whiskermenu.view.ts:WhiskerMenuController.reloadButton
 - [x] `Plugin::update_size` -> whiskermenu.view.ts:WhiskerMenuController.reloadButton
 - [x] `Plugin::show_menu` -> whiskermenu.view.ts:WhiskerMenuController.showMenu; the opacity window rebuild is not needed, the page composites the background alpha
@@ -2001,7 +2001,7 @@ Inventory: 1948 functions: 1646 translated, 197 excluded, 105 open.
 - [x] `make_aligned_frame` -> settings-dialog.view.ts:makeAlignedFrame
 - [x] `SettingsDialog::SettingsDialog` -> settings-dialog.view.ts:SettingsDialog.constructor (5 tabs: General, Appearance, Behavior, Commands, Search Actions)
 - [x] `SettingsDialog::~SettingsDialog` -> settings-dialog.view.ts:SettingsDialog (widgets destroyed with the dialog)
-- [ ] `SettingsDialog::choose_icon` open: an icon name entry dialog; vgtk has no XfceIconChooserDialog (settings-dialog.view.ts:SettingsDialog.chooseIcon)
+- [x] `SettingsDialog::choose_icon` -> settings-dialog.view.ts:SettingsDialog.chooseIcon (xfce_icon_chooser_dialog_new "Select an Icon" through icon-chooser.view.ts:panelIconChooserRun; on ACCEPT the image icon name and Plugin::set_button_icon_name)
 - [x] `SettingsDialog::get_selected_action` -> settings-dialog.view.ts:SettingsDialog.selectedAction
 - [x] `SettingsDialog::add_action` -> settings-dialog.view.ts:SettingsDialog.addAction
 - [x] `SettingsDialog::remove_action` -> settings-dialog.view.ts:SettingsDialog.removeAction (xfce_dialog_confirm as a GtkMessageDialog)
@@ -2197,8 +2197,8 @@ Inventory: 1948 functions: 1646 translated, 197 excluded, 105 open.
 
 - [x] `LauncherIconView::LauncherIconView` -> launcher-view.view.ts:LauncherIconView.constructor
 - [x] `LauncherIconView::~LauncherIconView` -> launcher-view.view.ts:LauncherViewBase.destroy
-- [ ] `LauncherIconView::get_cursor` open: vgtk GtkIconView has no get_cursor; the selected path stands in
-- [x] `LauncherIconView::get_path_at_pos` -> launcher-view.view.ts:LauncherIconView.getPathAtPos (hit test of the item nodes; vgtk has no gtk_icon_view_get_path_at_pos)
+- [x] `LauncherIconView::get_cursor` -> launcher-view.view.ts:LauncherIconView.getCursor (GtkIconView.getCursor)
+- [x] `LauncherIconView::get_path_at_pos` -> launcher-view.view.ts:LauncherIconView.getPathAtPos (GtkIconView.getPathAtPos)
 - [x] `LauncherIconView::get_selected_path` -> launcher-view.view.ts:LauncherViewBase.getSelectedPath
 - [x] `LauncherIconView::is_path_selected` -> launcher-view.view.ts:LauncherViewBase.isPathSelected
 - [x] `LauncherIconView::activate_path` -> launcher-view.view.ts:LauncherIconView.activatePath
@@ -2222,9 +2222,9 @@ Inventory: 1948 functions: 1646 translated, 197 excluded, 105 open.
 ## plugins/xfce4-whiskermenu-plugin-2.10.1/panel-plugin/launcher-tree-view.cpp
 
 - [x] `is_separator` -> launcher-view.view.ts:LauncherTreeView.constructor (setRowSeparatorFunc)
-- [ ] `LauncherTreeView::LauncherTreeView` open: view, column and hover selection translated; the expand-on-activate of a category row needs GtkTreeView expand_row/collapse_row/row_expanded, which vgtk does not expose (the expander arrow works)
+- [x] `LauncherTreeView::LauncherTreeView` -> launcher-view.view.ts:LauncherTreeView.constructor (row-activated on a category row: rowExpanded, collapseRow or expandRow)
 - [x] `LauncherTreeView::~LauncherTreeView` -> launcher-view.view.ts:LauncherViewBase.destroy
-- [ ] `LauncherTreeView::get_cursor` open: vgtk GtkTreeView has no get_cursor; the selected path stands in
+- [x] `LauncherTreeView::get_cursor` -> launcher-view.view.ts:LauncherTreeView.getCursor (GtkTreeView.getCursor)
 - [x] `LauncherTreeView::get_path_at_pos` -> launcher-view.view.ts:LauncherTreeView.getPathAtPos
 - [x] `LauncherTreeView::get_selected_path` -> launcher-view.view.ts:LauncherViewBase.getSelectedPath
 - [x] `LauncherTreeView::is_path_selected` -> launcher-view.view.ts:LauncherViewBase.isPathSelected
@@ -2234,8 +2234,8 @@ Inventory: 1948 functions: 1646 translated, 197 excluded, 105 open.
 - [x] `LauncherTreeView::set_cursor` -> launcher-view.view.ts:LauncherTreeView.setCursor (vgtk setCursor also selects; every caller selects or clears right after)
 - [x] `LauncherTreeView::set_fixed_height_mode` -> launcher-view.view.ts:LauncherTreeView.setFixedHeightMode
 - [x] `LauncherTreeView::set_selection_mode` -> launcher-view.view.ts:LauncherViewBase.setSelectionMode
-- [x] `LauncherTreeView::hide_tooltips` -> launcher-view.view.ts:LauncherViewBase.hideTooltips
-- [x] `LauncherTreeView::show_tooltips` -> launcher-view.view.ts:LauncherViewBase.showTooltips/updateTooltip (vgtk GtkTreeView has no tooltip-column)
+- [x] `LauncherTreeView::hide_tooltips` -> launcher-view.view.ts:LauncherTreeView.hideTooltips (setTooltipColumn -1)
+- [x] `LauncherTreeView::show_tooltips` -> launcher-view.view.ts:LauncherTreeView.showTooltips (setTooltipColumn COLUMN_TOOLTIP)
 - [x] `LauncherTreeView::clear_selection` -> launcher-view.view.ts:LauncherViewBase.clearSelection
 - [x] `LauncherTreeView::collapse_all` -> launcher-view.view.ts:LauncherTreeView.collapseAll
 - [x] `LauncherTreeView::set_model` -> launcher-view.view.ts:LauncherViewBase.setModel
@@ -2288,7 +2288,7 @@ Inventory: 1948 functions: 1646 translated, 197 excluded, 105 open.
 ## plugins/xfce4-whiskermenu-plugin-2.10.1/panel-plugin/image-menu-item.h
 
 - [x] `whiskermenu_image_menu_item_new` -> whiskermenu.view.ts:WhiskerMenuController.popupMenu (GtkImageMenuItem)
-- [x] `whiskermenu_image_menu_item_new_with_mnemonic` -> panel.view.ts plugin menu item of menuEditorItem (mnemonic marker dropped)
+- [x] `whiskermenu_image_menu_item_new_with_mnemonic` -> panel.view.ts plugin menu item of menuEditorItem (GtkMenuItem with use-underline)
 
 ## plugins/xfce4-whiskermenu-plugin-2.10.1/panel-plugin/slot.h
 

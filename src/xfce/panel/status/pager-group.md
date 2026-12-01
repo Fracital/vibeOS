@@ -119,10 +119,10 @@ Area pager-group, 2026-11-28. Paths are relative to src/xfce/panel. WINDOWING_IS
 - [x] `window_menu_plugin_workspace_remove` -> plugins/windowmenu/windowmenu.ts:WindowMenuPlugin.workspaceRemove
 - [x] `window_menu_plugin_menu_workspace_item_active` -> plugins/windowmenu/windowmenu.ts:WindowMenuPlugin.workspaceItemActive
 - [x] `window_menu_plugin_menu_workspace_item_new` -> plugins/windowmenu/windowmenu.ts:WindowMenuPlugin.workspaceItem, plugins/windowmenu/windowmenu.view.ts:WindowMenuView.menuNew
-- [ ] `window_menu_plugin_menu_actions_deactivate` open: needs XfwWindowActionMenu, which vgtk lacks
-- [ ] `window_menu_plugin_menu_window_item_activate` partial: buttons 1 and 2 in plugins/windowmenu/windowmenu.ts:WindowMenuPlugin.windowItemActivate; button 3 (window action menu) needs XfwWindowActionMenu
+- [x] `window_menu_plugin_menu_actions_deactivate` -> plugins/windowmenu/windowmenu.view.ts:WindowMenuView.actionMenu (deactivate handler: destroy later, gtk_menu_shell_cancel of the window list)
+- [x] `window_menu_plugin_menu_window_item_activate` -> plugins/windowmenu/windowmenu.ts:WindowMenuPlugin.windowItemActivate (buttons 1 and 2), windowmenu.view.ts:WindowMenuView.actionMenu (button 3: xfw/xfw-window-action-menu.view.ts:XfwWindowActionMenu from the item's cached data, popped up at the pointer with the autohide lock of xfce_panel_plugin_popup_menu; its items reach WindowMenuPlugin.windowAction)
 - [x] `window_menu_plugin_menu_window_item_new` -> plugins/windowmenu/windowmenu.ts:WindowMenuPlugin.windowItem, plugins/windowmenu/windowmenu.view.ts:WindowMenuView.menuNew
 - [x] `window_menu_plugin_menu_deactivate` -> plugins/windowmenu/windowmenu.view.ts:WindowMenuView.popup (deactivate handler)
-- [ ] `window_menu_plugin_menu_key_press_event` partial: Return and space with Shift or Control in plugins/windowmenu/windowmenu.view.ts:WindowMenuView.menuNew; the Menu key (fake button 3) needs the action menu
+- [x] `window_menu_plugin_menu_key_press_event` -> plugins/windowmenu/windowmenu.view.ts:WindowMenuView.menuNew (Return and space with Shift or Control through the item's activate, Control as button 3; the Menu key deactivates the list and pops up the action menu of the focused item)
 - [x] `window_menu_plugin_menu_new` -> plugins/windowmenu/windowmenu.ts:WindowMenuPlugin.menuNew
 - [x] `window_menu_plugin_menu` -> plugins/windowmenu/windowmenu.view.ts:WindowMenuView.menuToggled and popup

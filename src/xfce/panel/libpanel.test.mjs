@@ -284,6 +284,73 @@ test('arrow type, popup anchors and position_widget clamping', () => {
 	assert.deepEqual(menu.popups, [['widget', 'button', 'south-west', 'north-west'], ['widget', 'button', 'north-west', 'north-east'], ['pointer', undefined]]);
 });
 
+// a GtkWindow as xfce_panel_plugin_popup_window uses it
+class FakeWindow {
+	constructor() { this.handlers = new Map(); this.next = 1; this.props = { visible: false }; this.moves = []; }
+	connect(name, cb) { const id = this.next++; this.handlers.set(id, { name, cb }); return id; }
+	disconnect(id) { this.handlers.delete(id); }
+	emit(name, ...args) { let r; for (const h of [...this.handlers.values()]) if (h.name === name) r = h.cb(this, ...args); return r; }
+	getProperty(name) { return this.props[name]; }
+	setProperty(name, value) { this.props[name] = value; }
+	show() { if (!this.props.visible) { this.props.visible = true; this.emit('show'); } }
+	hide() { if (this.props.visible) { this.props.visible = false; this.emit('hide'); } }
+	move(x, y) { this.moves.push([x, y]); }
+}
+
+test('popup_window: hints, position at the plugin, grab, Escape and outside press hide it, autohide blocked while shown', async () => {
+	const { p, signals } = plugin();
+	p.setScreenPosition(XfceScreenPosition.S);
+	const monitor = { x: 0, y: 0, width: 1000, height: 800 };
+	const calls = [];
+	let grabs = 0;
+	p.popupHost = {
+		realize: window => calls.push(['realize', window]),
+		measure: (_window, widget) => (calls.push(['measure', widget]), { requisition: { width: 220, height: 180 }, toplevel: { x: 0, y: 774 }, allocation: { x: 900, y: 0, width: 80, height: 26 }, monitor }),
+		// the first two tries fail, as an X11 grab can right after mapping
+		seatGrab: () => ++grabs < 3 ? null : () => calls.push(['ungrab']),
+		windowAtPosition: event => event.over,
+	};
+	const window = new FakeWindow();
+	p.popupWindow(window, null);
+	assert.deepEqual(['type-hint', 'decorated', 'resizable', 'skip-taskbar-hint', 'skip-pager-hint', 'keep-above', 'sticky'].map(k => window.props[k]),
+		['utility', false, false, true, true, true, true]);
+	assert.equal(window.props.visible, true);
+	assert.equal(grabs, 3);
+	assert.deepEqual(window.moves, [[780, 594]]);
+	assert.deepEqual(signals, [Sig.LockPanel]);
+	// the idle reposition runs once more
+	await new Promise(resolve => setTimeout(resolve, 0));
+	assert.deepEqual(window.moves, [[780, 594], [780, 594]]);
+	// a second popup of a shown window is ignored
+	p.popupWindow(window, null);
+	assert.equal(calls.filter(c => c[0] === 'realize').length, 1);
+
+	assert.equal(window.emit('key-press-event', { key: 'a' }), false);
+	assert.equal(window.emit('button-press-event', { over: window }), false);
+	assert.equal(window.props.visible, true);
+	assert.equal(window.emit('button-press-event', { over: null }), true);
+	assert.equal(window.props.visible, false);
+	assert.deepEqual(signals, [Sig.LockPanel, Sig.UnlockPanel]);
+	assert.deepEqual(calls.at(-1), ['ungrab']);
+	// hide disconnected the handlers
+	assert.equal(window.handlers.size, 0);
+
+	p.popupWindow(window, 'attach');
+	assert.deepEqual(calls.filter(c => c[0] === 'measure').at(-1), ['measure', 'attach']);
+	assert.equal(window.emit('key-press-event', { key: 'Escape' }), true);
+	assert.equal(window.props.visible, false);
+	// a press on another toplevel of the process hides it too
+	p.popupWindow(window, null);
+	assert.equal(window.emit('button-press-event', { over: {} }), true);
+	assert.equal(window.props.visible, false);
+	// free-data with the window up releases the lock before the plugin goes
+	p.popupWindow(window, null);
+	p.hidePopupWindows();
+	assert.equal(window.props.visible, false);
+	assert.deepEqual(signals.slice(-2), [Sig.LockPanel, Sig.UnlockPanel]);
+	assert.equal(signals.filter(s => s === Sig.LockPanel).length, signals.filter(s => s === Sig.UnlockPanel).length);
+});
+
 test('dispatchProviderSignal maps the panel-application cases onto callbacks', () => {
 	const { p } = plugin();
 	const calls = [];

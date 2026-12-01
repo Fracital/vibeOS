@@ -16,6 +16,8 @@ import { XfcePanelPluginProviderSignal } from './vgtk-panel/provider.ts';
 import { ChildOption } from './panel-itembar.ts';
 import { PanelPluginMetrics } from './vgtk-panel/panel-plugin.ts';
 import { attachPanelPlugin } from './vgtk-panel/xfce-panel-plugin.view.ts';
+import type { XfcePanelPlugin } from './vgtk-panel/xfce-panel-plugin.ts';
+import { PanelDialogAutohideLocks, panelUtilsBuilderConnectAutohide } from './panel-utils.view.ts';
 import { SeparatorPlugin } from './plugins/separator/separator.ts';
 import { SeparatorView } from './plugins/separator/separator.view.ts';
 import { ShowDesktopView } from './plugins/showdesktop/showdesktop.view.ts';
@@ -39,6 +41,7 @@ import type { ClockMessage } from './plugins/clock/clock.ts';
 import { ApplicationsMenuView } from './plugins/applicationsmenu/applicationsmenu.view.ts';
 import { ExternalPluginsView, externalChildOption } from './panel-plugin-external.view.ts';
 import { createCoreDialogs } from './panel-dialogs.view.ts';
+import { setIconChooserTransport, receiveIconChooserMessage } from './icon-chooser.view.ts';
 
 // the worker's 'active-window' payload, xfw_screen_get_active_window ()
 interface ActiveWindowInfo { id: string; x: number; y: number; width: number; height: number; maximized: boolean }
@@ -224,12 +227,17 @@ export function createView(context: ViewContext): ViewProgram {
 	}
 
 	const mountTransient = (context as ViewContext & {mountTransient?:(dialog:GtkDialog)=>()=>void}).mountTransient;
+	// XfceIconChooserDialog requests of the plugin dialogs (icon-chooser.ts)
+	setIconChooserTransport(request=>context.send('icon-chooser',request as unknown as CloneValue));
 	// slots of the plugins that run in wrapper-2.0 (panel-plugin-external.view.ts)
 	const externals=new ExternalPluginsView(context,display,mountTransient);
-	const launcherDialogs=new LauncherDialogs((type,payload)=>context.send(type,payload as unknown as CloneValue),mountTransient);
+	// the autohide locks of the plugin dialogs, per plugin id across re-renders
+	const dialogLocks=new PanelDialogAutohideLocks((id,signal)=>context.send('provider-signal',{id,signal}));
+	const launcherDialogs=new LauncherDialogs((type,payload)=>context.send(type,payload as unknown as CloneValue),mountTransient,
+		(id,dialog)=>panelUtilsBuilderConnectAutohide(dialogLocks.plugin(id),dialog));
 	const launcherViews=new Map<number,{widget:LauncherView;panel:PanelWindowView}>();
 	// Whisker Menu windows and settings dialogs outlive each render
-	const whiskers=new WhiskerMenuViews({display,presentDialog:dialog=>presentTransient(dialog),pointer:()=>pointer,themeScope:context.themeScope},
+	const whiskers=new WhiskerMenuViews({display,presentDialog:dialog=>presentTransient(dialog),mountDialog:dialog=>mountTransient?.(dialog)??(()=>{}),pointer:()=>pointer,themeScope:context.themeScope},
 		(id,event,value)=>context.send('plugin-event',{id,event,value}));
 	function openProperties(plugin: ConfiguredPlugin) {
 		if(plugin.name==='launcher'){launcherDialogs.open(plugin);return;}
@@ -248,6 +256,9 @@ export function createView(context: ViewContext): ViewProgram {
 			const unmount=mountTransient(widget);
 			propertyDialogs.set(plugin.id,{widget,unmount});
 			widget.connect('destroy',()=>{propertyDialogs.delete(plugin.id);unmount();});
+			// xfce_panel_plugin_block_autohide when the dialog is made and
+			// sn_plugin_unblock_autohide on its finalize
+			const lock=dialogLocks.plugin(plugin.id);lock.blockAutohide(true);widget.connect('destroy',()=>lock.blockAutohide(false));
 			widget.present();return;
 		}
 		if(plugin.name==='clock'){
@@ -257,15 +268,18 @@ export function createView(context: ViewContext): ViewProgram {
 			const unmount=mountTransient(widget);
 			propertyDialogs.set(plugin.id,{widget,unmount});
 			widget.connect('destroy',()=>{propertyDialogs.delete(plugin.id);unmount();});
+			panelUtilsBuilderConnectAutohide(dialogLocks.plugin(plugin.id),widget);
 			widget.present();return;
 		}
 		const widget=new PluginPropertiesView(plugin,(key,value)=>context.send('plugin-property',{id:plugin.id,key,value}),
-			()=>context.send('plugin-help',{id:plugin.id}),(key,initial,folder)=>openFileChooser(plugin,key,initial,folder));
+			()=>context.send('plugin-help',{id:plugin.id}),(key,initial,folder)=>openFileChooser(plugin,key,initial,folder),presentTransient);
 		const menuData=current?.data[plugin.id];
 		if(menuData?.name==='applicationsmenu')widget.setMenuEditor(menuData.state.editorFound,()=>context.send('plugin-event',{id:plugin.id,event:'edit-menu'}));
 		const unmount=mountTransient(widget);
 		propertyDialogs.set(plugin.id,{widget,unmount});
 		widget.connect('destroy',()=>{propertyDialogs.delete(plugin.id);unmount();});
+		// panel_utils_builder_new: the dialog blocks autohide while shown
+		panelUtilsBuilderConnectAutohide(dialogLocks.plugin(plugin.id),widget);
 		widget.present();
 	}
 	// panel-preferences-dialog.c, panel-item-dialog.c and panel-tic-tac-toe.c;
@@ -347,6 +361,8 @@ export function createView(context: ViewContext): ViewProgram {
 				const data = snapshot.data[plugin.id];
 				if (!data) throw Error('Missing data for native plugin ' + plugin.id);
 				const send = (event: string, value?: boolean | string | number) => context.send('plugin-event', { id: plugin.id, event, value });
+				// the plugin's XfcePanelPlugin, attached below once its widget is in the itembar
+				let xfcePlugin: XfcePanelPlugin | undefined;
 				if (data.name === 'separator') {
 					const separator = new SeparatorPlugin();
 					separator.expand = plugin.properties.expand === true;
@@ -410,6 +426,7 @@ export function createView(context: ViewContext): ViewProgram {
 						monitor: () => monitor,
 						menuShown: active => active ? view.freezeAutohide() : view.thawAutohide(),
 						presentDialog: presentTransient,
+						mountDialog: dialog => mountTransient?.(dialog) ?? (() => {}),
 						requestFolder: (path, generation) => context.send('plugin-file-list', { id: plugin.id, path, generation, folder: false }),
 					});
 					view.itembar.insert(plugin.id, widget, ChildOption.None);
@@ -420,8 +437,7 @@ export function createView(context: ViewContext): ViewProgram {
 					const angle = model.mode === 1 && plugin.properties['rotate-vertically'] !== false ? 270 : 0;
 					let mounted = false;
 					const widget = new ClockView(angle, () => { if (mounted) view.relayout(); },metrics.getSize(),model.horizontal,send,{
-						mount:element=>display!.mountPopup('clock-calendar-'+plugin.id,element,monitor.id),monitor:()=>monitor,
-						snapPosition:()=>model.snapPosition,horizontal:()=>model.horizontal,blockAutohide:block=>block?view.freezeAutohide():view.thawAutohide()});
+						popupWindow:(window,attach)=>xfcePlugin?.popupWindow(window,attach)});
 					widget.update(data.state);
 					view.itembar.insert(plugin.id, widget, ChildOption.None);
 					mounted = true;
@@ -438,7 +454,7 @@ export function createView(context: ViewContext): ViewProgram {
 					});
 					// Whisker Menu inserts its Edit Applications command
 					const editor=data.name==='whiskermenu'?whiskers.get(plugin.id)?.menuEditorItem():undefined;
-					if(editor){const item=new GtkMenuItem({label:editor.label,visible:editor.visible,sensitive:editor.sensitive});item.connect('activate',editor.activate);menuItems.push(item);}
+					if(editor){const item=new GtkMenuItem({label:editor.label,'use-underline':true,visible:editor.visible,sensitive:editor.sensitive});item.connect('activate',editor.activate);menuItems.push(item);}
 					const attached=attachPanelPlugin({
 						name,uniqueId:plugin.id,displayName:pluginTitles[name]??name,widget:pluginWidget,themeScope:context.themeScope,
 						// every internal plugin calls xfce_panel_plugin_menu_show_configure;
@@ -450,6 +466,10 @@ export function createView(context: ViewContext): ViewProgram {
 						accept:event=>!((name==='tasklist'||name==='systray')&&event.defaultPrevented&&!event.ctrlKey),
 						confirm:request=>new Promise(resolve=>dialogsHost.confirm(request.stockId,request.confirmLabel,request.secondaryText,request.primaryText,resolve)),
 						configure:()=>openProperties(plugin),
+						// xfce_panel_plugin_popup_window: popup root on the panel's monitor,
+						// the panel windows take their own presses (owner_events)
+						popup:{mount:(id,element)=>display!.mountPopup(id,element,monitor.id),toplevel:()=>view.element,monitor:()=>monitor,
+							ownerEvents:target=>[...panels.values()].some(panel=>panel.element.contains(target))},
 						// panel_application_plugin_provider_signal cases with a hook here
 						// panel_application_plugin_provider_signal runs in panel-core.ts; the
 						// view keeps its itembar child options in step for expand, shrink and small
@@ -464,6 +484,7 @@ export function createView(context: ViewContext): ViewProgram {
 					if(name==='docklike'){attached.plugin.menuShowAbout();attached.plugin.connect('about',()=>docklikes.get(plugin.id)?.widget.about());}
 					// Plugin::Plugin: xfce_panel_plugin_menu_show_about and "about"
 					if(name==='whiskermenu'){attached.plugin.menuShowAbout();attached.plugin.connect('about',()=>whiskers.get(plugin.id)?.showAbout());}
+					xfcePlugin=attached.plugin;
 					pluginProviders.push(attached);
 				}
 			}
@@ -530,6 +551,7 @@ export function createView(context: ViewContext): ViewProgram {
 				const {path,generation,entries}=message.payload as unknown as {path:string;generation:number;entries:import('../../vgtk/platform/choosers.ts').GuestFileEntry[]};
 				dialogsHost.fileList(path,entries,generation);
 			}
+			if(message.type==='icon-chooser')receiveIconChooserMessage(message.payload);
 			if(message.type==='plugin-file-list'){
 				const {id,path,generation,entries}=message.payload as unknown as {id:number;path:string;generation:number;entries:import('../../vgtk/platform/choosers.ts').GuestFileEntry[]};
 				fileDialogs.get(id)?.widget.setDirectory(path,entries,generation);

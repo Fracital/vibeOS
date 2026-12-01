@@ -9,9 +9,9 @@
 - [x] `applications_menu_plugin_size_changed` -> plugins/applicationsmenu/applicationsmenu.ts:ApplicationsMenuPlugin.state (icon size), applicationsmenu.view.ts:ApplicationsMenuView.sizeChanged, applicationsMenuOrientation
 - [x] `applications_menu_plugin_mode_changed` -> plugins/applicationsmenu/applicationsmenu.view.ts:ApplicationsMenuView constructor (label angle 270 in vertical mode; the view is rebuilt per mode)
 - [x] `applications_menu_plugin_configure_plugin_file_set` -> plugin-properties.view.ts:PluginPropertiesView.file (custom-menu-file), panel.view.ts:openFileChooser
-- [ ] `applications_menu_plugin_configure_plugin_icon_chooser` open: vgtk has no XfceIconChooserDialog; the dialog edits button-icon in an entry
+- [x] `applications_menu_plugin_configure_plugin_icon_chooser` -> icon-chooser.view.ts:panelIconChooserRun (XfceIconChooserDialog, Cancel and OK/ACCEPT, set_icon, get_icon on ACCEPT), plugin-properties.view.ts:PluginPropertiesView.iconButton (button-icon and the new 48 px image); model, icons and folders from icon-chooser.ts:handleIconChooserMessage
 - [x] `applications_menu_plugin_configure_plugin_edit` -> plugins/applicationsmenu/applicationsmenu.ts:ApplicationsMenuPlugin.configureEdit, shellParseArgv; panel.worker.ts edit-menu event
-- [ ] `applications_menu_plugin_configure_plugin` open: every binding, the Edit Menu button (g_find_program_in_path, sensitive with the default menu) and the custom-box sensitivity are in plugin-properties.view.ts applicationsmenu branch and PluginPropertiesView.setMenuEditor; the icon button waits for the icon chooser
+- [x] `applications_menu_plugin_configure_plugin` -> plugin-properties.view.ts:PluginPropertiesView applicationsmenu branch (every binding, the custom-box sensitivity), PluginPropertiesView.setMenuEditor (Edit Menu: g_find_program_in_path, sensitive with the default menu), PluginPropertiesView.iconButton (icon-button with the 48 px image and the icon chooser)
 - [x] `applications_menu_plugin_remote_event` -> plugins/applicationsmenu/applicationsmenu.ts:applicationsMenuRemoteEvent, panel.worker.ts:PanelWorker.remoteEvent, applicationsmenu.view.ts:ApplicationsMenuView.remotePopup (panel_utils_device_grab has no browser equivalent; the active-button check stays)
 - [x] `applications_menu_plugin_menu_popdown` -> plugins/applicationsmenu/applicationsmenu.view.ts:ApplicationsMenuView.menuPopdown
 - [x] `applications_menu_plugin_set_garcon_menu` -> plugins/applicationsmenu/applicationsmenu.ts:ApplicationsMenuPlugin.setGarconMenu (garcon reload is panel.worker.ts garcon.subscribe)
@@ -31,11 +31,11 @@
 - [x] `actions_plugin_free_data` -> plugins/actions/actions.ts:ActionsPlugin.dispose, actions.view.ts:ActionsView.destroy
 - [x] `actions_plugin_size_changed` -> plugins/actions/actions.view.ts:ActionsView constructor (size / nrows request, icon pixel size)
 - [x] `actions_plugin_configure_store` -> plugins/actions/actions-entries.ts:actionsConfigureStore, actions.ts:ActionsPlugin.configureStore
-- [ ] `actions_plugin_configure_store_idle` open: runs on items-store "row-inserted" after a row drag; vgtk GtkTreeView has no row drag and drop
+- [x] `actions_plugin_configure_store_idle` -> plugins/actions/actions.view.ts:ActionsItemsView constructor (items-store "row-inserted" schedules the store read in a 0 ms timeout, after the drag's row-deleted)
 - [x] `actions_plugin_configure_visible_toggled` -> plugins/actions/actions-entries.ts:actionsConfigureVisibleToggled, actions.view.ts:ActionsItemsView toggled handler
 - [x] `actions_plugin_lookup_entry` -> plugins/actions/actions-entries.ts:actionsPluginLookupEntry
 - [x] `actions_plugin_combo_title_changed_cb` -> plugin-properties.view.ts actions branch dependency (custom title row sensitive for Custom)
-- [ ] `actions_plugin_configure_plugin` open: combo-mode, revealer-title, combo-title, entry-cust-title, confirmation-dialog and the items store are in plugin-properties.view.ts actions branch and actions.view.ts:ActionsItemsView; the reorderable tree waits for vgtk row drag and drop
+- [x] `actions_plugin_configure_plugin` -> plugin-properties.view.ts actions branch (combo-mode, revealer-title, combo-title, entry-cust-title, confirmation-dialog), plugins/actions/actions.view.ts:ActionsItemsView (reorderable items-treeview, store fill, row-inserted connected after the fill)
 - [x] `actions_plugin_mode_changed` -> panel.view.ts actions case (ActionsView rebuilt with the panel mode)
 - [x] `actions_plugin_nrows_changed` -> panel.view.ts actions case (ActionsView rebuilt with nrows)
 - [x] `actions_plugin_action_confirmation_time` -> plugins/actions/actions.ts:ActionsPlugin.confirm tick
@@ -45,7 +45,7 @@
 - [x] `actions_plugin_actions_allowed` -> plugins/actions/actions.ts:ActionsPlugin.actionsAllowed
 - [x] `actions_plugin_action_activate` -> plugins/actions/actions.ts:ActionsPlugin.actionActivate
 - [x] `actions_plugin_action_button` -> plugins/actions/actions.ts:ActionsPlugin.actionItem, actions.view.ts:ActionsView button branch
-- [x] `actions_plugin_action_menu_item` -> plugins/actions/actions.ts:ActionsPlugin.actionItem, actions.view.ts:ActionsView menu items (mnemonic shown without its '_' marker, see mnemonicText)
+- [x] `actions_plugin_action_menu_item` -> plugins/actions/actions.ts:ActionsPlugin.actionItem, actions.view.ts:ActionsView menu items (panel_image_menu_item_new_with_mnemonic as a GtkImageMenuItem with use-underline)
 - [x] `actions_plugin_pack_idle` -> plugins/actions/actions.ts:ActionsPlugin.pack and title, actions.view.ts:ActionsView constructor
 - [x] `actions_plugin_pack_idle_destoyed` -> plugins/actions/actions.ts:ActionsPlugin.pack queue
 - [x] `actions_plugin_pack` -> plugins/actions/actions.ts:ActionsPlugin.pack
@@ -63,8 +63,8 @@
 - [x] `directory_menu_plugin_free_data` -> plugins/directorymenu/directorymenu.ts:DirectoryMenuPlugin.dispose
 - [x] `directory_menu_plugin_size_changed` -> panel.view.ts:squarePlugin, directorymenu.view.ts:DirectoryMenuView image pixel size
 - [x] `directory_menu_plugin_configure_plugin_file_set` -> plugin-properties.view.ts:PluginPropertiesView.file (base-directory), panel.view.ts:openFileChooser
-- [ ] `directory_menu_plugin_configure_plugin_icon_chooser` open: vgtk has no XfceIconChooserDialog; the dialog edits icon-name in an entry
-- [ ] `directory_menu_plugin_configure_plugin` open: all bindings are in plugin-properties.view.ts directorymenu branch; the icon button waits for the icon chooser
+- [x] `directory_menu_plugin_configure_plugin_icon_chooser` -> icon-chooser.view.ts:panelIconChooserRun, plugin-properties.view.ts:PluginPropertiesView.iconButton (icon-name and the new 48 px image)
+- [x] `directory_menu_plugin_configure_plugin` -> plugin-properties.view.ts:PluginPropertiesView directorymenu branch (all bindings; icon-button with the xfce_panel_set_image_from_source image at DIALOG_ICON_SIZE, PluginPropertiesView.iconButton)
 - [x] `directory_menu_plugin_remote_event` -> plugins/directorymenu/directorymenu.ts:directoryMenuRemoteEvent, panel.worker.ts:PanelWorker.remoteEvent, directorymenu.view.ts:DirectoryMenuView.remotePopup (panel_utils_device_grab has no browser equivalent)
 - [x] `directory_menu_plugin_deactivate` -> plugins/directorymenu/directorymenu.view.ts:DirectoryMenuView root menu deactivate handler
 - [x] `directory_menu_plugin_menu_sort` -> plugins/directorymenu/directorymenu.ts:sortDirectoryEntries

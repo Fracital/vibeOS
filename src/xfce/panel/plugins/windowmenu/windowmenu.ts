@@ -8,6 +8,10 @@
 import type { WindowInfo, WindowList, WindowState, WindowStateProvider, WorkspaceGroups, WorkspaceInfo } from '../../../../vgtk/platform/index.ts';
 import type { PanelProperties } from '../../panel-application.ts';
 import { broadwayWorkspaceNames } from '../pager/pager.ts';
+import {
+	xfwBroadwayWindow, xfwDummyWorkspaces, xfwWindowActionMenuActivate, xfwWindowActionMenuData,
+	type XfwActionMenuIcons, type XfwWindowAction, type XfwWindowActionMenuData,
+} from '../../xfw/xfw-window-action-menu.ts';
 
 export enum WindowMenuButtonStyle { Icon, Arrow, Text }
 
@@ -22,7 +26,8 @@ export const DEFAULT_ELLIPSIZE_MODE = 'middle';
 export type WindowMenuItem =
 	| { kind: 'separator' }
 	| { kind: 'workspace'; workspace: number; label: string; bold: boolean }
-	| { kind: 'window'; window: string; label: string; tooltip: string; bold: boolean; italic: boolean; icon?: string; lucency: number }
+	// actions: what xfw_window_action_menu_new (window) reads, for button 3
+	| { kind: 'window'; window: string; label: string; tooltip: string; bold: boolean; italic: boolean; icon?: string; lucency: number; actions: XfwWindowActionMenuData }
 	| { kind: 'item'; label: string; sensitive: boolean; action?: 'workspace-add' | 'workspace-remove'; icon?: string };
 
 export interface WindowMenuState {
@@ -34,6 +39,8 @@ export interface WindowMenuState {
 	// xfce_arrow_button_set_blinking state requested by the urgency counter
 	blinking: boolean;
 	items: WindowMenuItem[];
+	// the XfwWindowActionMenu images
+	actionIcons: XfwActionMenuIcons;
 }
 
 export interface WindowMenuIcons {
@@ -41,10 +48,12 @@ export interface WindowMenuIcons {
 	missing: string;
 	add: string;
 	remove: string;
+	actions?: XfwActionMenuIcons;
 }
 
 type Services = {
-	windows: Pick<WindowList, 'list' | 'listWorkspaces' | 'getWorkspace' | 'activateWorkspace' | 'activate'>;
+	windows: Pick<WindowList, 'list' | 'listWorkspaces' | 'getWorkspace' | 'activateWorkspace' | 'activate'
+		| 'minimize' | 'unminimize' | 'maximize' | 'unmaximize' | 'moveToWorkspace' | 'close'>;
 	windowState?: Pick<WindowStateProvider, 'get'>;
 	workspaceGroups?: Pick<WorkspaceGroups, 'listGroups' | 'createWorkspace' | 'removeWorkspace'>;
 };
@@ -153,7 +162,8 @@ export class WindowMenuPlugin {
 
 	snapshot(): WindowMenuState {
 		const active = this.activeWindow();
-		return { style: this.buttonStyle, ...active, blinking: this.urgentWindows > 0, items: this.menuNew() };
+		return { style: this.buttonStyle, ...active, blinking: this.urgentWindows > 0, items: this.menuNew(),
+			actionIcons: this.icons.actions ?? { minimize: '', maximize: '', close: '' } };
 	}
 
 	// the first group holds the active workspace and the workspace list;
@@ -180,7 +190,13 @@ export class WindowMenuPlugin {
 			bold: window.active || window.urgent, italic: window.active,
 			icon: this.minimizedIconLucency > 0 ? window.icon : undefined,
 			lucency: window.minimized && this.minimizedIconLucency < 100 ? this.minimizedIconLucency : 100,
+			actions: xfwWindowActionMenuData(this.xfwWindow(window), xfwDummyWorkspaces(this.services.windows)),
 		};
+	}
+
+	// the XfwWindow of the Broadway backend for a listed window
+	private xfwWindow(window: WindowInfo) {
+		return xfwBroadwayWindow(this.services.windows, window, this.services.windowState);
 	}
 
 	// window_menu_plugin_menu_new
@@ -243,9 +259,16 @@ export class WindowMenuPlugin {
 		return menu;
 	}
 
+	// an activated item of the XfwWindowActionMenu of a window
+	windowAction(id: string, action: XfwWindowAction): void {
+		const window = this.services.windows.list().find(window => window.id === id);
+		if (window) xfwWindowActionMenuActivate(this.xfwWindow(window), xfwDummyWorkspaces(this.services.windows), action);
+	}
+
 	// window_menu_plugin_menu_window_item_activate and the fake button of
-	// window_menu_plugin_menu_key_press_event. Button 3 opens the
-	// XfwWindowActionMenu, which has no vgtk equivalent yet.
+	// window_menu_plugin_menu_key_press_event. Button 3 pops up the
+	// XfwWindowActionMenu from the item's cached data in the view
+	// (windowmenu.view.ts:WindowMenuView.actionMenu) and comes back here as windowAction.
 	async windowItemActivate(id: string, button: number): Promise<boolean> {
 		const window = this.services.windows.list().find(window => window.id === id);
 		if (!window) return false;

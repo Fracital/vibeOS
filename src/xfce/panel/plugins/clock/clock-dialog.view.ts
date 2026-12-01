@@ -46,8 +46,6 @@ export interface ClockDialogHooks {
 	present?(dialog: GtkDialog): void;
 }
 
-const strip = (label: string) => label.replace(/_/g, '');
-
 // gtk_widget_show and gtk_widget_hide that survive the dialog's show_all
 function showWidget(widget: GtkWidget, visible: boolean): void {
 	widget.setProperty('no-show-all', !visible);
@@ -217,8 +215,10 @@ export class ClockDialogView extends GtkDialog {
 		return grid;
 	}
 
+	// the clock-dialog.glade labels with use-underline; a label without an
+	// underscore has no mnemonic, so the flag does not change it
 	private label(text: string, bold = false): GtkLabel {
-		return new GtkLabel({ label: bold ? '<b>' + strip(text) + '</b>' : strip(text), 'use-markup': bold, xalign: 0, visible: true });
+		return new GtkLabel({ label: bold ? '<b>' + text + '</b>' : text, 'use-markup': bold, 'use-underline': true, xalign: 0, visible: true });
 	}
 
 	private entry(id: string, tooltip: string): GtkEntry {
@@ -236,7 +236,10 @@ export class ClockDialogView extends GtkDialog {
 	}
 
 	private check(name: string, label: string): GtkCheckButton {
-		const widget = new GtkCheckButton({ label: strip(label), visible: true });
+		const widget = new GtkCheckButton({ label, visible: true });
+		// gtk_button_set_use_underline: use-underline on the button's label
+		const child = widget.getChild();
+		if (child instanceof GtkLabel) child.setUseUnderline(true);
 		this.objects.set(name, widget);
 		this.bindings.set(name, { get: () => widget.getActive(), set: value => widget.setActive(Boolean(value)) });
 		widget.connect('toggled', () => this.userChanged(name));
@@ -400,6 +403,9 @@ export class ClockDialogView extends GtkDialog {
 	// clock_plugin_configure_plugin_chooser_fill. Each row keeps its format;
 	// the separator row and "Custom Format" have none.
 	private configurePluginChooserFill(combo: GtkComboBoxText, entry: GtkEntry, formats: readonly string[]): void {
+		// clock_plugin_configure_plugin_chooser_separator reads COLUMN_SEPARATOR,
+		// which is TRUE only for the row with id "separator"
+		combo.setRowSeparatorFunc((box, index) => box.getRowId(index) === 'separator');
 		const rows: (string | null)[] = [];
 		const activeFormat = entry.getText();
 		let hasActive = false;
@@ -418,10 +424,7 @@ export class ClockDialogView extends GtkDialog {
 			}
 		}
 
-		// gtk_combo_box_set_row_separator_func: an insensitive empty row
 		combo.append('separator', '');
-		const separator = combo.select.options[combo.select.options.length - 1];
-		if (separator) separator.disabled = true;
 		rows.push(null);
 
 		combo.append('custom', 'Custom Format');

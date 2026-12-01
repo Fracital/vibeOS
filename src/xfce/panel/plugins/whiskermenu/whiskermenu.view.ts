@@ -15,10 +15,20 @@ import {PLUGIN_WEBSITE,WindowPosition} from './whiskermenu.ts';
 import type {WhiskerMessage,WhiskerState} from './whiskermenu-types.ts';
 import {WhiskerWindow,activateCommand,type WindowHost} from './window.view.ts';
 import {buttonLayout,clampPosition,remoteEventIgnored} from './window-model.ts';
+import {gtkShowAboutDialog,panelProcess} from '../../vgtk-panel/xfce-panel-convenience.view.ts';
+import {XFCE_LICENSE_GPL} from '../../panel-dialogs.ts';
+
+// meson.build and xfce-revision.h of the wasm build: PACKAGE_NAME,
+// VERSION_FULL (VERSION, REVISION "UNKNOWN" adds nothing) and COPYRIGHT_YEAR
+const PACKAGE_NAME='xfce4-whiskermenu-plugin';
+const VERSION_FULL='2.10.1';
+const COPYRIGHT_YEAR='2026';
 
 export interface WhiskerViewHost {
 	readonly display:DisplayHost;
 	presentDialog(dialog:GtkDialog):void;
+	// ViewContext.mountTransient, for the about dialog that hides between uses
+	mountDialog?(dialog:GtkDialog):()=>void;
 	pointer():{clientX:number;clientY:number}|undefined;
 	readonly themeScope?:string;
 }
@@ -227,19 +237,26 @@ export class WhiskerMenuController {
 		dialog.connect('destroy',()=>{this.dialog=null;});
 		this.host.presentDialog(dialog);
 	}
-	// Plugin::show_about (gtk_show_about_dialog)
+	// Plugin::show_about: gtk_show_about_dialog (nullptr, ...) in the panel
+	// process, where the wasm build links Whisker Menu
 	showAbout():void{
-		const dialog=new GtkMessageDialog({visible:true,'message-type':'info',buttons:'close',title:'About Whisker Menu',
-			text:'xfce4-whiskermenu-plugin 2.10.1',
-			'secondary-text':'Alternate application launcher for Xfce\n\nCopyright © 2013-2026 Graeme Gott\nGraeme Gott <graeme@gottcode.org>\n\nGNU General Public License, version 2 or later\n'+PLUGIN_WEBSITE});
-		dialog.getMessageArea().packStart(new GtkImage({visible:true,'icon-name':'org.xfce.panel.whiskermenu','pixel-size':64}),false,false);
-		dialog.connect('response',()=>dialog.destroy());
-		this.host.presentDialog(dialog);
+		gtkShowAboutDialog(panelProcess,{
+			authors:['Graeme Gott <graeme@gottcode.org>'],
+			comments:'Alternate application launcher for Xfce',
+			copyright:'Copyright © 2013-'+COPYRIGHT_YEAR+' Graeme Gott',
+			license:XFCE_LICENSE_GPL,
+			'logo-icon-name':'org.xfce.panel.whiskermenu',
+			'program-name':PACKAGE_NAME,
+			'translator-credits':'translator-credits',
+			version:VERSION_FULL,
+			website:PLUGIN_WEBSITE,
+		},{mount:dialog=>this.host.mountDialog?.(dialog)});
 	}
 	// xfce_panel_plugin_menu_insert_item: the Edit Applications command
+	// Command::get_menu_item is gtk_menu_item_new_with_mnemonic: label keeps the marker
 	menuEditorItem():{label:string;icon:string;visible:boolean;sensitive:boolean;activate:()=>void}{
 		const command=this.state.commands[Commands.CommandMenuEditor];
-		return {label:command.text.replace(/_(.)/g,'$1'),icon:command.menuIcon,visible:command.shown,sensitive:command.valid,
+		return {label:command.text,icon:command.menuIcon,visible:command.shown,sensitive:command.valid,
 			activate:()=>activateCommand(this.windowHost,Commands.CommandMenuEditor)};
 	}
 	destroy():void{

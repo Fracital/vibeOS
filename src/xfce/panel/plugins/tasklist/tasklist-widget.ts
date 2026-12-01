@@ -8,6 +8,7 @@
 // WINDOWING_IS_X11 () is FALSE and the wireframe code is compiled out.
 import { XfwScreen, XfwWindow, XfwApplication, XfwWindowState, XfwWindowCapabilities, type SignalHandler } from './tasklist-xfw.ts';
 import type { PanelProperties } from '../../panel-application.ts';
+import { xfwWindowActionMenuActivate, type XfwActionMenuWorkspaces, type XfwWindowAction } from '../../xfw/xfw-window-action-menu.ts';
 
 const WINDOWING_IS_X11 = false;
 
@@ -1204,25 +1205,17 @@ export class TasklistWidget {
 		return this.windows.find(child => child.key === key);
 	}
 
-	// the menu entries: xfw_window_action_menu_new's actions on Broadway
-	windowAction(child: TasklistChild, action: string, workspace?: number): void {
+	// an item of the window's XfwWindowActionMenu (xfw/xfw-window-action-menu.ts)
+	windowAction(child: TasklistChild, action: XfwWindowAction): void {
 		const window = child.window;
 		if (!window) return;
-		switch (action) {
-			case 'minimize': window.setMinimized((window.getState() & XfwWindowState.Minimized) === 0); break;
-			case 'maximize': window.setMaximized((window.getState() & XfwWindowState.Maximized) === 0); break;
-			case 'move': window.startMove(); break;
-			case 'resize': window.startResize(); break;
-			case 'above': window.setAbove((window.getState() & XfwWindowState.Above) === 0); break;
-			case 'pin': window.setPinned((window.getState() & XfwWindowState.Pinned) === 0); break;
-			case 'workspace':
-				if (typeof workspace === 'number') {
-					window.setPinned(false);
-					window.moveToWorkspace(workspace);
-				}
-				break;
-			case 'close': window.close(); break;
-		}
+		xfwWindowActionMenuActivate(window, this.actionMenuWorkspaces(), action);
+	}
+
+	// the workspace manager of the window's screen: Broadway's dummy
+	// workspaces have no neighbors
+	actionMenuWorkspaces(): XfwActionMenuWorkspaces {
+		return { listWorkspaces: () => this.xfwScreen.getWorkspaces(), getNeighbor: () => null };
 	}
 
 	snapshot(): TasklistState {

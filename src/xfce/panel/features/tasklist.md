@@ -70,17 +70,17 @@ Area tasklist, 2026-11-28. Upstream paths are under xfce4-panel e801d6e2; JS pat
 
 | feature | upstream (file:line) | JS (file:symbol) | status | how checked |
 | --- | --- | --- | --- | --- |
-| Minimize / Unminimize | xfw-window-action-menu.c:205, 522 | plugins/tasklist/tasklist-menu.ts:actionMenuItems, tasklist-widget.ts:TasklistWidget.windowAction | works | window actions use the Broadway capabilities |
-| Maximize / Unmaximize (insensitive while minimized) | xfw-window-action-menu.c:212, 527 | plugins/tasklist/tasklist-menu.ts:actionMenuItems | works | window actions use the Broadway capabilities |
-| Move, Resize (insensitive: Broadway never sets CAN_MOVE or CAN_RESIZE) | xfw-window-action-menu.c:219, xfw-window-broadway.c:358 | plugins/tasklist/tasklist-menu.ts:actionMenuItems | works | window actions use the Broadway capabilities |
-| Always on Top (insensitive: no stacking layers) | xfw-window-action-menu.c:232, xfw-window-broadway.c:470 | plugins/tasklist/tasklist-menu.ts:actionMenuItems | works | window actions use the Broadway capabilities |
-| Always on Visible Workspace / Only on This Workspace (insensitive: no CAN_CHANGE_WORKSPACE) | xfw-window-action-menu.c:237 | plugins/tasklist/tasklist-menu.ts:actionMenuItems | works | window actions use the Broadway capabilities |
-| Move to Workspace Left/Right/Up/Down (hidden: the dummy workspace has no neighbors) | xfw-window-action-menu.c:247, 554 | plugins/tasklist/tasklist-menu.ts:actionMenuItems | works | window actions use the Broadway capabilities |
-| Move to Another Workspace submenu (hidden without CAN_CHANGE_WORKSPACE) | xfw-window-action-menu.c:283, 434 | plugins/tasklist/tasklist-menu.ts:actionMenuItems/workspaceItemLabel | works | window actions use the Broadway capabilities |
-| Close | xfw-window-action-menu.c:292 | plugins/tasklist/tasklist-menu.ts:actionMenuItems | works | window actions use the Broadway capabilities |
+| Minimize / Unminimize | xfw-window-action-menu.c:205, 522 | xfw/xfw-window-action-menu.view.ts:XfwWindowActionMenu, xfw-window-action-menu.ts:xfwWindowActionMenuUpdate, tasklist-widget.ts:TasklistWidget.windowAction | works | window actions use the Broadway capabilities |
+| Maximize / Unmaximize (insensitive while minimized) | xfw-window-action-menu.c:212, 527 | xfw/xfw-window-action-menu.ts:xfwWindowActionMenuUpdate | works | window actions use the Broadway capabilities |
+| Move, Resize (insensitive: Broadway never sets CAN_MOVE or CAN_RESIZE) | xfw-window-action-menu.c:219, xfw-window-broadway.c:358 | xfw/xfw-window-action-menu.ts:xfwWindowActionMenuUpdate | works | window actions use the Broadway capabilities |
+| Always on Top (insensitive: no stacking layers) | xfw-window-action-menu.c:232, xfw-window-broadway.c:470 | xfw/xfw-window-action-menu.ts:xfwWindowActionMenuUpdate | works | window actions use the Broadway capabilities |
+| Always on Visible Workspace / Only on This Workspace (insensitive: no CAN_CHANGE_WORKSPACE) | xfw-window-action-menu.c:237 | xfw/xfw-window-action-menu.ts:xfwWindowActionMenuUpdate | works | window actions use the Broadway capabilities |
+| Move to Workspace Left/Right/Up/Down (hidden: the dummy workspace has no neighbors) | xfw-window-action-menu.c:247, 554 | xfw/xfw-window-action-menu.ts:xfwWindowActionMenuUpdate, TasklistWidget.actionMenuWorkspaces | works | window actions use the Broadway capabilities |
+| Move to Another Workspace submenu (hidden without CAN_CHANGE_WORKSPACE) | xfw-window-action-menu.c:283, 434 | xfw/xfw-window-action-menu.ts:xfwWindowActionMenuMoveSubmenu, workspaceItemLabel | works | window actions use the Broadway capabilities |
+| Close | xfw-window-action-menu.c:292 | xfw/xfw-window-action-menu.ts:xfwWindowActionMenuActivate | works | window actions use the Broadway capabilities |
 | Launch New Instance (/proc/PID/exe of the window's process) | plugins/tasklist/tasklist-widget.c:3188, 3234 | plugins/tasklist/tasklist.ts:TasklistPlugin.instancePath, tasklist.view.ts:TasklistView.addLaunchNewInstanceItem | works | middle click closes, minimizes or starts a new instance |
 | error dialog "Unable to start new instance of '%s'" | plugins/tasklist/tasklist-widget.c:3224 | plugins/tasklist/tasklist-widget.ts:TasklistWidget.buttonStartNewInstanceClicked, plugin-error message | works | middle click closes, minimizes or starts a new instance |
-| mnemonics in menu labels | xfw-window-action-menu.c:427 | plugins/tasklist/tasklist-menu.ts:stripMnemonic | missing (vgtk menu labels have no mnemonics) | window actions use the Broadway capabilities |
+| mnemonics in menu labels | xfw-window-action-menu.c:427 | xfw/xfw-window-action-menu.ts:stripMnemonic | missing (labels are stripped; the vgtk use-underline menu item property was still being added when this was written) | window actions use the Broadway capabilities |
 
 ## Properties dialog (common/resources/tasklist-dialog.glade)
 

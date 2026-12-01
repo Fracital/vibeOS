@@ -4,15 +4,12 @@
 // The wasm build compiles without ENABLE_X11 (-Dx11=disabled), so popup ()
 // hides c_onlyDisplayVisible, c_showPreviews and hotkeysFrame, and
 // updateKeyComboActiveWarning is not compiled. The XfceTitledDialog is a
-// GtkDialog: libxfce4ui 4.21 draws no subtitle for this dialog. vgtk has no
-// GtkComboBoxText has-entry, so e_iconSize is its GtkEntry without the
-// 16-128 preset list, and no GtkColorChooserDialog, so the color buttons
-// open a small entry dialog that takes any gdk_rgba_parse text.
-import { GtkBox, GtkCheckButton, GtkColorButton, GtkComboBoxText, GtkDialog, GtkEntry, GtkFrame, GtkGrid, GtkLabel } from '../../../../vgtk/index.ts';
+// GtkDialog: libxfce4ui 4.21 draws no subtitle for this dialog.
+import { GtkBox, GtkCheckButton, GtkColorButton, GtkComboBoxText, GtkDialog, GtkFrame, GtkGrid, GtkLabel } from '../../../../vgtk/index.ts';
 import type { DockSettingName, DockSettingsState } from './docklike.ts';
 import { numericOnly } from './helpers.ts';
 import { minIconSize, maxIconSize } from './settings.ts';
-import { rgbaParse, rgbaToString, type GdkRGBA } from './rgba.ts';
+import { rgbaToString, type GdkRGBA } from './rgba.ts';
 
 export class DocklikeSettingsDialog extends GtkDialog {
 	private updating = false;
@@ -20,7 +17,7 @@ export class DocklikeSettingsDialog extends GtkDialog {
 	private readonly combos = new Map<DockSettingName, GtkComboBoxText>();
 	private readonly colors = new Map<DockSettingName, GtkColorButton>();
 	private readonly customIndicatorColors: GtkGrid;
-	private readonly iconSize: GtkEntry;
+	private readonly iconSize: GtkComboBoxText;
 
 	constructor(settings: DockSettingsState, private readonly set: (name: DockSettingName, value: boolean | number | string) => void,
 		help: () => void, private readonly presentChild: (dialog: GtkDialog) => void) {
@@ -64,18 +61,22 @@ export class DocklikeSettingsDialog extends GtkDialog {
 		});
 		appearance.attach(this.customIndicatorColors, 0, 4, 2, 1);
 
-		this.iconSize = new GtkEntry({ visible: true, text: String(settings.iconSize) });
+		// e_iconSize: a GtkComboBoxText with has_entry and the 16-128 items
+		this.iconSize = new GtkComboBoxText({ visible: true, 'has-entry': true });
+		for (const size of ['16', '24', '32', '48', '64', '96', '128']) this.iconSize.appendText(size);
+		const iconSizeEntry = this.iconSize.getChild()!;
+		iconSizeEntry.setText(String(settings.iconSize));
 		this.iconSize.setSensitive(settings.forceIconSize);
 		this.iconSize.connect('changed', () => {
 			if (this.updating) return;
-			const svalue = numericOnly(this.iconSize.getText());
+			const svalue = numericOnly(iconSizeEntry.getText());
 			const value = Number('0' + svalue);
 			this.set('iconSize', value);
-			if (this.iconSize.getText() !== svalue) this.iconSize.setText(svalue);
+			iconSizeEntry.setText(svalue);
 			if (value < minIconSize || value > maxIconSize)
-				this.iconSize.addCssClass('error');
+				iconSizeEntry.addCssClass('error');
 			else
-				this.iconSize.removeCssClass('error');
+				iconSizeEntry.removeCssClass('error');
 		});
 		this.check(appearance, 5, 'forceIconSize', 'Force icon size:', settings, active => this.iconSize.setSensitive(active));
 		appearance.attach(this.iconSize, 1, 5, 1, 1);
@@ -134,28 +135,15 @@ export class DocklikeSettingsDialog extends GtkDialog {
 	}
 
 	private color(name: DockSettingName, rgba: GdkRGBA): GtkColorButton {
-		const button = new GtkColorButton({ visible: true, rgba, 'use-alpha': false });
+		// cp_indicatorColor and cp_inactiveColor have use_alpha True
+		const button = new GtkColorButton({ visible: true, rgba, 'use-alpha': true });
 		button.connect('color-set', () => {
 			if (!this.updating) this.set(name, rgbaToString(button.getRgba()));
 		});
-		button.connect('choose-color', () => this.chooseColor(button));
+		// gtk_color_button_clicked: the GtkColorChooserDialog as a transient
+		button.connect('choose-color', () => button.openDialog(dialog => this.presentChild(dialog)));
 		this.colors.set(name, button);
 		return button;
-	}
-
-	// the GtkColorChooserDialog of gtk_color_button_clicked
-	private chooseColor(button: GtkColorButton): void {
-		const dialog = new GtkDialog({ title: 'Pick a Color', modal: true, visible: true });
-		const entry = new GtkEntry({ visible: true, text: rgbaToString(button.getRgba()) });
-		dialog.getContentArea().packStart(entry, false, true);
-		dialog.addButton('Cancel', -6);
-		dialog.addButton('Select', -5);
-		dialog.connect('response', (_: unknown, response: number) => {
-			const color = response === -5 ? rgbaParse(entry.getText()) : null;
-			if (color) button.chooseRgba({ ...color, alpha: 1 });
-			dialog.destroy();
-		});
-		this.presentChild(dialog);
 	}
 
 	// the dialog only reads the settings in popup (); later changes from

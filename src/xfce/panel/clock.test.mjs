@@ -7,7 +7,6 @@ import {
 import { ClockPlugin, ClockMode, shellParseArgv, findProgramInPath, modeActive, tzMatch, clockProperties } from './plugins/clock/clock.ts';
 import { DigitalLayout, pangoMarkupValid } from './plugins/clock/clock-digital.ts';
 import { ClockSleepMonitor, ClockSleepDBusMonitor, ClockSleepHostMonitor, clockSleepMonitorCreate } from './plugins/clock/clock-sleep-monitor.ts';
-import { arrowType, positionWidget } from './plugins/clock/clock-popup.ts';
 import { analogAngles } from './plugins/clock/clock-analog.ts';
 import { binaryRects, BinaryMode, binaryWidthForHeight } from './plugins/clock/clock-binary.ts';
 import { lcdGlyphs, lcdRatio, lcdWidthForHeight, lcdHeightForWidth } from './plugins/clock/clock-lcd.ts';
@@ -404,20 +403,6 @@ test('g_shell_parse_argv and Pango markup acceptance', () => {
 	assert.ok(!pangoMarkupValid('<b>20'));
 	assert.ok(!pangoMarkupValid('a & b'));
 	assert.ok(!pangoMarkupValid('<blink>x</blink>'));
-});
-
-test('calendar popup position follows xfce_panel_plugin_arrow_type', () => {
-	const monitor = { x: 0, y: 0, width: 1000, height: 800 };
-	// SnapPosition: None 0, E 1, NE 2, EC 3, SE 4, W 5, NW 6, WC 7, SW 8, NC 9, SC 10, N 11, S 12
-	assert.equal(arrowType(12, true, { x: 0, y: 780 }, monitor), 'up');
-	assert.equal(arrowType(11, true, { x: 0, y: 0 }, monitor), 'down');
-	assert.equal(arrowType(5, false, { x: 0, y: 0 }, monitor), 'right');
-	assert.equal(arrowType(1, false, { x: 970, y: 0 }, monitor), 'left');
-	assert.equal(arrowType(5, true, { x: 0, y: 700 }, monitor), 'up');
-	assert.equal(arrowType(0, false, { x: 900, y: 0 }, monitor), 'left');
-	assert.deepEqual(positionWidget('up', { x: 900, y: 774, width: 80, height: 26 }, { width: 220, height: 180 }, monitor), { x: 780, y: 594 });
-	assert.deepEqual(positionWidget('down', { x: 10, y: 0, width: 80, height: 26 }, { width: 220, height: 180 }, monitor), { x: 10, y: 26 });
-	assert.deepEqual(positionWidget('right', { x: 0, y: 700, width: 48, height: 40 }, { width: 220, height: 180 }, monitor), { x: 48, y: 620 });
 });
 
 test('graphic clock modes use upstream angles, bit geometry, sizes and LCD digit sequence', () => {

@@ -64,7 +64,7 @@ is true; sn-watcher.test.mjs covers both values. WINDOWING_IS_X11 is
 ## plugins/systray/sn-button.c
 
 - [x] `sn_button_class_init` -> sn-button.view.ts:SnButtonView (press, release, scroll and unrealize handlers)
-- [x] `sn_button_init` -> sn-button.view.ts:SnButtonView.constructor (#sn-button padding and border 0; the X11 Xfwm4 smooth scroll exception is ENABLE_X11 only, sn-button.c:122)
+- [x] `sn_button_init` -> sn-button.view.ts:SnButtonView.constructor (has-tooltip and query-tooltip; tooltip-changed is gtk_widget_trigger_tooltip_query in update; #sn-button padding and border 0; the X11 Xfwm4 smooth scroll exception is ENABLE_X11 only, sn-button.c:122)
 - [x] `sn_button_get_item` -> sn-button.ts:SnButtonModel.getItem, sn-button.view.ts:SnButtonView.getItem
 - [x] `sn_button_get_name` -> sn-button.ts:SnButtonModel.getName, sn-button.view.ts:SnButtonView.getName
 - [x] `sn_button_new` -> sn-button.ts:SnButtonModel.constructor, sn-button.view.ts:SnButtonView.constructor
@@ -74,10 +74,10 @@ is true; sn-watcher.test.mjs covers both values. WINDOWING_IS_X11 is
 - [x] `sn_button_button_release` -> sn-button.view.ts:SnButtonView.buttonRelease (Activate and SecondaryActivate as worker intents)
 - [x] `sn_button_scroll_event` -> sn-button.view.ts:SnButtonView.scrollEvent, snScrollSteps, snScrollDelta (browser wheel units normalized to GDK smooth deltas)
 - [x] `sn_button_unrealize` -> sn-button.view.ts:SnButtonView.setVisible
-- [x] `sn_button_menu_size_changed_idle` -> sn-button.view.ts:SnButtonView.menuSizeChanged (gtk_menu_reposition as a new popupAtWidget)
-- [x] `sn_button_menu_size_changed` -> sn-button.view.ts:SnButtonView.menuSizeChanged
+- [x] `sn_button_menu_size_changed_idle` -> sn-button.view.ts:SnButtonView.menuSizeChangedIdle (GtkMenu.reposition)
+- [x] `sn_button_menu_size_changed` -> sn-button.view.ts:SnButtonView.menuSizeChanged (the idle as a zero timeout; vgtk has no size-allocate signal, menuChanged calls it for an open menu)
 - [x] `sn_button_menu_changed` -> sn-button.ts:SnButtonModel.menuChanged, sn-button.view.ts:SnButtonView.menuChanged
-- [x] `sn_button_query_tooltip` -> sn-button.view.ts:SnButtonView.queryTooltip (markup reduced to text: vgtk tooltips are plain)
+- [x] `sn_button_query_tooltip` -> sn-button.view.ts:SnButtonView.buttonQueryTooltip
 
 ## plugins/systray/sn-config.c
 
@@ -183,7 +183,7 @@ is true; sn-watcher.test.mjs covers both values. WINDOWING_IS_X11 is
 - [x] `sn_plugin_free` -> sn-plugin.ts:SnPlugin.free, sn-plugin.view.ts:SnPluginView.destroy
 - [x] `sn_plugin_size_changed` -> sn-plugin.ts:SnPlugin.sizeChanged, sn-plugin.view.ts:SnPluginView.constructor
 - [x] `sn_plugin_mode_changed` -> sn-plugin.ts:SnPlugin.modeChanged, sn-plugin.view.ts:SnPluginView.constructor
-- [x] `sn_plugin_unblock_autohide` -> panel.view.ts openProperties (the transient dialog host; autohide is not blocked while it is open, see the report)
+- [x] `sn_plugin_unblock_autohide` -> panel.view.ts:openProperties (the SnDialog's destroy handler; sn_plugin_configure_plugin's xfce_panel_plugin_block_autohide is the block made with the dialog, both through panel-utils.view.ts:PanelDialogAutohideLocks)
 - [x] `sn_plugin_configure_plugin` -> panel.view.ts openProperties 'systray' branch, sn-dialog.view.ts:SnDialogView
 - [x] `sn_plugin_item_added` -> sn-plugin.ts:SnPlugin.itemAdded, sn-plugin.view.ts:SnPluginView.update (HAVE_DBUSMENU path)
 - [x] `sn_plugin_legacy_item_added` -> sn-plugin.ts:SnPlugin.legacyItemAdded (no XEmbed caller on Broadway)

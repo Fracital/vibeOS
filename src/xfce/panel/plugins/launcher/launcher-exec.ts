@@ -4,6 +4,8 @@
 // (xfce-miscutils.c:498), GLib g_shell_quote and g_shell_parse_argv
 // (gshell.c), g_uri_list_extract_uris and g_markup_escape_text.
 // GPL-2.0-or-later (launcher.c), LGPL-2.0-or-later (libxfce4util, GLib).
+// Also the text of the launcher.c query-tooltip handlers.
+import {LauncherArrow,type LauncherItemState,type LauncherState} from './launcher.ts';
 
 // g_markup_escape_text: the five XML specials
 export function markupEscape(text:string):string{
@@ -13,6 +15,32 @@ export function markupEscape(text:string):string{
 // g_markup_printf_escaped ("<b>%s</b>\n%s") and ("<b>%s</b>")
 export function itemMarkup(name:string,comment:string):string{
 	return comment?'<b>'+markupEscape(name)+'</b>\n'+markupEscape(comment):'<b>'+markupEscape(name)+'</b>';
+}
+
+// the GtkTooltip calls of the query-tooltip handlers (vgtk GtkTooltip)
+export interface LauncherTooltip {
+	setMarkup(markup:string):void;
+	setText(text:string):void;
+	setIconFromGicon(url:string|null,size:'dnd'):void;
+}
+// launcher_plugin_item_query_tooltip (launcher.c:2402): the bold name and
+// the comment, or the name alone, with the item icon at GTK_ICON_SIZE_DND.
+// launcher_plugin_tooltip_icon's GIcon is the snapshot's 32px dialogIcon
+// lookup (a file URL for an absolute name, else the themed icon).
+export function itemQueryTooltip(tooltip:LauncherTooltip,item:LauncherItemState):boolean{
+	// require atleast an item name
+	if(!item.name)return false;
+	if(item.comment)tooltip.setMarkup(itemMarkup(item.name,item.comment));
+	else tooltip.setText(item.name);
+	tooltip.setIconFromGicon(item.dialogIcon||null,'dnd');
+	return true;
+}
+// launcher_plugin_button_query_tooltip (launcher.c:2012)
+export function buttonQueryTooltip(tooltip:LauncherTooltip,state:Pick<LauncherState,'items'|'disableTooltips'|'arrow'>):boolean{
+	if(state.disableTooltips)return false;
+	// check if we show tooltips
+	if(state.arrow===LauncherArrow.Internal||!state.items.length)return false;
+	return itemQueryTooltip(tooltip,state.items[0]);
 }
 
 // g_shell_quote, which xfce_g_string_append_quoted appends

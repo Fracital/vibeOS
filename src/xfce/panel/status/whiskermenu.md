@@ -26,7 +26,7 @@ src/xfce/panel/plugins/whiskermenu/. Settings live in xfconf below
 - [x] `Plugin::icon_changed` -> whiskermenu.ts:WhiskerMenuPlugin.iconChanged (themed or file icon URL at the size_changed pixel size)
 - [x] `Plugin::mode_changed` -> whiskermenu.view.ts:WhiskerMenuController.reloadButton (label angle 270 when vertical)
 - [x] `Plugin::remote_event` -> whiskermenu.ts:WhiskerMenuPlugin.remoteEvent (name and G_VALUE_HOLDS_INT), whiskermenu.view.ts:WhiskerMenuController.remoteEvent (hide time, toggle), window-model.ts:remoteEventIgnored
-- [x] `Plugin::show_about` -> whiskermenu.view.ts:WhiskerMenuController.showAbout (a message dialog; vgtk has no GtkAboutDialog)
+- [x] `Plugin::show_about` -> whiskermenu.view.ts:WhiskerMenuController.showAbout (gtk_show_about_dialog (nullptr) as vgtk-panel/xfce-panel-convenience.view.ts:gtkShowAboutDialog with the panel process's one dialog; the logo is an icon name only, no worker lookup)
 - [x] `Plugin::size_changed` -> window-model.ts:buttonLayout, whiskermenu.view.ts:WhiskerMenuController.reloadButton
 - [x] `Plugin::update_size` -> whiskermenu.view.ts:WhiskerMenuController.reloadButton
 - [x] `Plugin::show_menu` -> whiskermenu.view.ts:WhiskerMenuController.showMenu; the opacity window rebuild is not needed, the page composites the background alpha
@@ -112,7 +112,7 @@ src/xfce/panel/plugins/whiskermenu/. Settings live in xfconf below
 - [x] `make_aligned_frame` -> settings-dialog.view.ts:makeAlignedFrame
 - [x] `SettingsDialog::SettingsDialog` -> settings-dialog.view.ts:SettingsDialog.constructor (5 tabs: General, Appearance, Behavior, Commands, Search Actions)
 - [x] `SettingsDialog::~SettingsDialog` -> settings-dialog.view.ts:SettingsDialog (widgets destroyed with the dialog)
-- [ ] `SettingsDialog::choose_icon` open: an icon name entry dialog; vgtk has no XfceIconChooserDialog (settings-dialog.view.ts:SettingsDialog.chooseIcon)
+- [x] `SettingsDialog::choose_icon` -> settings-dialog.view.ts:SettingsDialog.chooseIcon (xfce_icon_chooser_dialog_new "Select an Icon" through icon-chooser.view.ts:panelIconChooserRun; on ACCEPT the image icon name and Plugin::set_button_icon_name)
 - [x] `SettingsDialog::get_selected_action` -> settings-dialog.view.ts:SettingsDialog.selectedAction
 - [x] `SettingsDialog::add_action` -> settings-dialog.view.ts:SettingsDialog.addAction
 - [x] `SettingsDialog::remove_action` -> settings-dialog.view.ts:SettingsDialog.removeAction (xfce_dialog_confirm as a GtkMessageDialog)
@@ -308,8 +308,8 @@ src/xfce/panel/plugins/whiskermenu/. Settings live in xfconf below
 
 - [x] `LauncherIconView::LauncherIconView` -> launcher-view.view.ts:LauncherIconView.constructor
 - [x] `LauncherIconView::~LauncherIconView` -> launcher-view.view.ts:LauncherViewBase.destroy
-- [ ] `LauncherIconView::get_cursor` open: vgtk GtkIconView has no get_cursor; the selected path stands in
-- [x] `LauncherIconView::get_path_at_pos` -> launcher-view.view.ts:LauncherIconView.getPathAtPos (hit test of the item nodes; vgtk has no gtk_icon_view_get_path_at_pos)
+- [x] `LauncherIconView::get_cursor` -> launcher-view.view.ts:LauncherIconView.getCursor (GtkIconView.getCursor)
+- [x] `LauncherIconView::get_path_at_pos` -> launcher-view.view.ts:LauncherIconView.getPathAtPos (GtkIconView.getPathAtPos)
 - [x] `LauncherIconView::get_selected_path` -> launcher-view.view.ts:LauncherViewBase.getSelectedPath
 - [x] `LauncherIconView::is_path_selected` -> launcher-view.view.ts:LauncherViewBase.isPathSelected
 - [x] `LauncherIconView::activate_path` -> launcher-view.view.ts:LauncherIconView.activatePath
@@ -333,9 +333,9 @@ src/xfce/panel/plugins/whiskermenu/. Settings live in xfconf below
 ## panel-plugin/launcher-tree-view.cpp
 
 - [x] `is_separator` -> launcher-view.view.ts:LauncherTreeView.constructor (setRowSeparatorFunc)
-- [ ] `LauncherTreeView::LauncherTreeView` open: view, column and hover selection translated; the expand-on-activate of a category row needs GtkTreeView expand_row/collapse_row/row_expanded, which vgtk does not expose (the expander arrow works)
+- [x] `LauncherTreeView::LauncherTreeView` -> launcher-view.view.ts:LauncherTreeView.constructor (row-activated on a category row: rowExpanded, collapseRow or expandRow)
 - [x] `LauncherTreeView::~LauncherTreeView` -> launcher-view.view.ts:LauncherViewBase.destroy
-- [ ] `LauncherTreeView::get_cursor` open: vgtk GtkTreeView has no get_cursor; the selected path stands in
+- [x] `LauncherTreeView::get_cursor` -> launcher-view.view.ts:LauncherTreeView.getCursor (GtkTreeView.getCursor)
 - [x] `LauncherTreeView::get_path_at_pos` -> launcher-view.view.ts:LauncherTreeView.getPathAtPos
 - [x] `LauncherTreeView::get_selected_path` -> launcher-view.view.ts:LauncherViewBase.getSelectedPath
 - [x] `LauncherTreeView::is_path_selected` -> launcher-view.view.ts:LauncherViewBase.isPathSelected
@@ -345,8 +345,8 @@ src/xfce/panel/plugins/whiskermenu/. Settings live in xfconf below
 - [x] `LauncherTreeView::set_cursor` -> launcher-view.view.ts:LauncherTreeView.setCursor (vgtk setCursor also selects; every caller selects or clears right after)
 - [x] `LauncherTreeView::set_fixed_height_mode` -> launcher-view.view.ts:LauncherTreeView.setFixedHeightMode
 - [x] `LauncherTreeView::set_selection_mode` -> launcher-view.view.ts:LauncherViewBase.setSelectionMode
-- [x] `LauncherTreeView::hide_tooltips` -> launcher-view.view.ts:LauncherViewBase.hideTooltips
-- [x] `LauncherTreeView::show_tooltips` -> launcher-view.view.ts:LauncherViewBase.showTooltips/updateTooltip (vgtk GtkTreeView has no tooltip-column)
+- [x] `LauncherTreeView::hide_tooltips` -> launcher-view.view.ts:LauncherTreeView.hideTooltips (setTooltipColumn -1)
+- [x] `LauncherTreeView::show_tooltips` -> launcher-view.view.ts:LauncherTreeView.showTooltips (setTooltipColumn COLUMN_TOOLTIP)
 - [x] `LauncherTreeView::clear_selection` -> launcher-view.view.ts:LauncherViewBase.clearSelection
 - [x] `LauncherTreeView::collapse_all` -> launcher-view.view.ts:LauncherTreeView.collapseAll
 - [x] `LauncherTreeView::set_model` -> launcher-view.view.ts:LauncherViewBase.setModel
@@ -399,7 +399,7 @@ src/xfce/panel/plugins/whiskermenu/. Settings live in xfconf below
 ## panel-plugin/image-menu-item.h
 
 - [x] `whiskermenu_image_menu_item_new` -> whiskermenu.view.ts:WhiskerMenuController.popupMenu (GtkImageMenuItem)
-- [x] `whiskermenu_image_menu_item_new_with_mnemonic` -> panel.view.ts plugin menu item of menuEditorItem (mnemonic marker dropped)
+- [x] `whiskermenu_image_menu_item_new_with_mnemonic` -> panel.view.ts plugin menu item of menuEditorItem (GtkMenuItem with use-underline)
 
 ## panel-plugin/slot.h
 

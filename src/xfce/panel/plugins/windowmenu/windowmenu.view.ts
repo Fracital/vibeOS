@@ -3,6 +3,9 @@
 // relief-none GtkToggleButton; its arrow is a glyph, as in launcher.view.ts.
 import { GtkToggleButton, GtkImage, GtkLabel, GtkMenu, GtkMenuItem, GtkImageMenuItem, GtkSeparator, type MenuAnchor } from '../../../../vgtk/index.ts';
 import { WindowMenuButtonStyle, DEFAULT_MAX_WIDTH_CHARS, type WindowMenuItem, type WindowMenuState } from './windowmenu.ts';
+import { XfwWindowActionMenu } from '../../xfw/xfw-window-action-menu.view.ts';
+
+type WindowItem = Extract<WindowMenuItem, { kind: 'window' }>;
 
 // xfce-arrow-button.c MAX_BLINKING_COUNT and the 500 ms timeout
 const MAX_BLINKING_COUNT = 16;
@@ -32,6 +35,8 @@ export class WindowMenuView extends GtkToggleButton {
 	private blinkingRequested = false;
 	// modifiers of the key that activated a menu item
 	private keyModifiers = { shift: false, ctrl: false };
+	// the pointer over the window list, for an action menu opened by a key
+	private menuPointer?: { clientX: number; clientY: number };
 
 	constructor(state: WindowMenuState, private readonly options: WindowMenuViewOptions, private readonly send: (event: string, value?: string | number) => void) {
 		super({ visible: true, relief: 'none', name: 'windowmenu-button' });
@@ -147,15 +152,44 @@ export class WindowMenuView extends GtkToggleButton {
 		menu.popupAtWidget(this, this.options.widgetAnchor, this.options.menuAnchor);
 	}
 
+	// window_menu_plugin_menu_window_item_activate, button 3: the
+	// XfwWindowActionMenu of the item's window
+	private actionMenu(item: WindowItem, parent: GtkMenu, event: { clientX: number; clientY: number } | undefined): void {
+		const menu = new XfwWindowActionMenu(item.actions, this.state.actionIcons,
+			action => this.send('window-action', JSON.stringify([item.window, action])));
+		// window_menu_plugin_menu_actions_deactivate: panel_utils_destroy_later
+		// and gtk_menu_shell_cancel of the window list; xfce_panel_plugin_unregister_menu
+		menu.connect('deactivate', () => {
+			queueMicrotask(() => menu.destroy());
+			parent.popdown();
+			this.options.blockAutohide(false);
+		});
+		// xfce_panel_plugin_popup_menu (plugin, menu, NULL, event): the
+		// registered menu blocks autohide and pops up at the pointer
+		this.options.blockAutohide(true);
+		menu.popupAtPointer(event ?? this.menuPointer ?? { clientX: 0, clientY: 0 });
+	}
+
 	// window_menu_plugin_menu_new, from the worker's item list
 	private menuNew(items: WindowMenuItem[]): GtkMenu {
 		const menu = new GtkMenu();
+		const windowItems = new Map<HTMLElement, WindowItem>();
 		// window_menu_plugin_menu_key_press_event: Shift turns the fake
-		// button 1 into 2, Control into 3
+		// button 1 into 2, Control into 3; the Menu key is button 3 on the
+		// active item, after the menu deactivates
 		menu.element.addEventListener('keydown', (event) => {
 			this.keyModifiers = { shift: event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey, ctrl: event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey };
+			if (event.key !== 'ContextMenu') return;
+			event.preventDefault();
+			event.stopPropagation();
+			const active = menu.element.ownerDocument.activeElement;
+			const item = active instanceof HTMLElement ? windowItems.get(active) : undefined;
+			const rect = active instanceof HTMLElement ? active.getBoundingClientRect() : undefined;
+			menu.popdown();
+			if (item) this.actionMenu(item, menu, rect ? { clientX: rect.left, clientY: rect.bottom } : undefined);
 		}, { capture: true });
 		menu.element.addEventListener('pointerdown', () => { this.keyModifiers = { shift: false, ctrl: false }; }, { capture: true });
+		menu.element.addEventListener('pointermove', event => { this.menuPointer = { clientX: event.clientX, clientY: event.clientY }; });
 		for (const item of items) {
 			if (item.kind === 'separator') { menu.append(new GtkSeparator({ visible: true })); continue; }
 			if (item.kind === 'workspace') {
@@ -184,18 +218,28 @@ export class WindowMenuView extends GtkToggleButton {
 			if (item.bold && item.italic) label?.setMarkup('<b><i>' + text + '</i></b>');
 			else if (item.bold) label?.setMarkup('<b>' + text + '</b>');
 			// a primary click and Return or space reach activate; the
-			// middle button only sends button-release-event
+			// middle and secondary buttons only send button-release-event
 			mi.connect('activate', () => {
 				const button = this.keyModifiers.shift ? 2 : this.keyModifiers.ctrl ? 3 : 1;
 				this.keyModifiers = { shift: false, ctrl: false };
-				this.send('window', JSON.stringify([item.window, button]));
+				// Control+Return: the action menu pops up once the list is down
+				if (button === 3) queueMicrotask(() => this.actionMenu(item, menu, this.menuPointer));
+				else this.send('window', JSON.stringify([item.window, button]));
 			});
 			mi.connect('button-release-event', (_, event: PointerEvent) => {
+				// button 3 keeps the window list up under the action menu
+				if (event.button === 2) {
+					this.actionMenu(item, menu, event);
+					return true;
+				}
 				if (event.button !== 1) return false;
 				this.send('window', JSON.stringify([item.window, 2]));
 				menu.popdown();
 				return true;
 			});
+			// the secondary press belongs to the item, not the browser's context menu
+			mi.connect('popup-menu', () => true);
+			windowItems.set(mi.element, item);
 			menu.append(mi);
 		}
 		return menu;

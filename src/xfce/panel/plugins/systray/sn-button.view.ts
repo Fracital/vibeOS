@@ -1,7 +1,7 @@
 // xfce4-panel e801d6e2, plugins/systray/sn-button.c, widget half.
 // Copyright (c) 2017 Viktor Odintsev <ninetls@xfce.org>. GPL-2.0-or-later.
 // Input decisions run here; D-Bus calls are sent to the worker as intents.
-import { GtkButton, GtkCheckMenuItem, GtkImageMenuItem, GtkMenu, GtkMenuItem, GtkRadioMenuItem, GtkSeparator, type GtkWidget } from '../../../../vgtk/index.ts';
+import { GtkButton, GtkCheckMenuItem, GtkImageMenuItem, GtkMenu, GtkMenuItem, GtkRadioMenuItem, GtkSeparator, markupEscapeText, type GtkTooltip, type GtkWidget } from '../../../../vgtk/index.ts';
 import type { SnButtonState } from './sn-button.ts';
 import type { SnConfig } from './sn-config.ts';
 import type { SnMenuNode } from './sn-dbusmenu.ts';
@@ -14,15 +14,6 @@ export interface SnButtonHost {
 	// the menu at the widget
 	popupMenu(menu: GtkMenu, widget: GtkWidget): void;
 	themeScope?: string;
-}
-
-// libdbusmenu-gtk shows labels with use-underline
-function mnemonicLabel(label: string): string {
-	return label.replace(/__|_/g, match => match === '__' ? '_' : '');
-}
-
-function escapeMarkupToText(markup: string): string {
-	return markup.replace(/<[^>]*>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, '\'').replace(/&amp;/g, '&');
 }
 
 // gdk smooth scroll deltas count about one per wheel notch; browsers
@@ -44,6 +35,7 @@ export class SnButtonView extends GtkButton {
 	private menuDeactivateHandler = 0;
 	private menuKey = '';
 	private contextHandled = false;
+	private menuSizeAllocateIdle = false;
 
 	// sn_button_init and sn_button_new
 	constructor(state: SnButtonState, private readonly config: SnConfig, private readonly host: SnButtonHost) {
@@ -56,7 +48,8 @@ export class SnButtonView extends GtkButton {
 		this.box = new SnIconBoxView(config);
 		this.add(this.box);
 		this.box.iconChanged(state.icon);
-		this.queryTooltip();
+		this.setHasTooltip(true);
+		this.connect('query-tooltip', (_: unknown, _x: number, _y: number, _keyboard: boolean, tooltip: GtkTooltip) => this.buttonQueryTooltip(tooltip));
 		this.menuChanged();
 		this.connect('button-press-event', (_: unknown, event: PointerEvent) => this.buttonPress(event));
 		this.connect('button-release-event', (_: unknown, event: PointerEvent) => this.buttonRelease(event));
@@ -77,7 +70,7 @@ export class SnButtonView extends GtkButton {
 		this.state = state;
 		this.box.iconChanged(state.icon);
 		// tooltip-changed: gtk_widget_trigger_tooltip_query
-		if (tooltip) this.queryTooltip();
+		if (tooltip) this.triggerTooltipQuery();
 		if (menu) this.menuChanged();
 	}
 
@@ -141,10 +134,18 @@ export class SnButtonView extends GtkButton {
 		super.setVisible(visible);
 	}
 
-	// sn_button_menu_size_changed and its idle: gtk_menu_reposition. vgtk
-	// has no reposition, so the open menu is placed again at the button.
+	// sn_button_menu_size_changed: defer gtk_menu_reposition to an idle,
+	// since it may not work in the size event handler
 	private menuSizeChanged(): void {
-		if (this.menu !== null && this.menu.getProperty('visible')) this.host.popupMenu(this.menu, this);
+		if (this.menuSizeAllocateIdle) return;
+		this.menuSizeAllocateIdle = true;
+		setTimeout(() => this.menuSizeChangedIdle(), 0);
+	}
+
+	// sn_button_menu_size_changed_idle
+	private menuSizeChangedIdle(): void {
+		this.menuSizeAllocateIdle = false;
+		this.menu?.reposition();
 	}
 
 	private buildMenu(menu: GtkMenu, nodes: readonly SnMenuNode[]): void {
@@ -155,7 +156,8 @@ export class SnButtonView extends GtkButton {
 				group = undefined;
 				continue;
 			}
-			const properties = {label: mnemonicLabel(node.label), visible: node.visible, sensitive: node.enabled, accelerator: node.shortcut};
+			// libdbusmenu-gtk shows labels with use-underline
+			const properties = {label: node.label, 'use-underline': true, visible: node.visible, sensitive: node.enabled, accelerator: node.shortcut};
 			let item: GtkMenuItem;
 			if (node.toggleType === 'checkmark') {
 				item = new GtkCheckMenuItem({...properties, active: node.toggleState === 1});
@@ -214,13 +216,13 @@ export class SnButtonView extends GtkButton {
 		}
 	}
 
-	// sn_button_query_tooltip: the subtitle is markup under a bold title.
-	// vgtk tooltips are plain text, so the markup is reduced to its text.
-	private queryTooltip(): void {
+	// sn_button_query_tooltip: the subtitle is markup under a bold title
+	private buttonQueryTooltip(tooltip: GtkTooltip): boolean {
 		const title = this.state.tooltipTitle, subtitle = this.state.tooltipSubtitle;
-		let text = '';
-		if (title !== null) text = subtitle !== null ? title + '\n' + escapeMarkupToText(subtitle) : title;
-		this.setProperty('tooltip-text', text);
+		if (title === null) return false;
+		if (subtitle !== null) tooltip.setMarkup('<b>' + markupEscapeText(title) + '</b>\n' + subtitle);
+		else tooltip.setText(title);
+		return true;
 	}
 
 	override destroy(): void {

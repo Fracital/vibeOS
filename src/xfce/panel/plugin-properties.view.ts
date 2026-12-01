@@ -6,6 +6,7 @@ import { propertySpec, type PropertyValue } from './plugin-properties.ts';
 import { GtkRevealer, GtkButton } from '../../vgtk/index.ts';
 import { ActionsItemsView } from './plugins/actions/actions.view.ts';
 import { actionsPluginDefaultArray } from './plugins/actions/actions-entries.ts';
+import { panelIconChooserRun, panelImageFromSource, DIALOG_ICON_SIZE } from './icon-chooser.view.ts';
 
 export const pluginTitles: Record<string, string> = {
 	applicationsmenu: 'Applications Menu', tasklist: 'Window Buttons', separator: 'Separator',
@@ -30,7 +31,7 @@ export class PluginPropertiesView extends GtkDialog {
 		this.editMenuButton?.setProperty('no-show-all',!found);
 		this.editMenuButton?.setVisible(found);
 	}
-	constructor(readonly plugin: ConfiguredPlugin, private readonly changed: (key: string, value: PropertyValue) => void, help: () => void, private readonly chooseFile?:(key:string,initial:string,folder:boolean)=>void) {
+	constructor(readonly plugin: ConfiguredPlugin, private readonly changed: (key: string, value: PropertyValue) => void, help: () => void, private readonly chooseFile?:(key:string,initial:string,folder:boolean)=>void, private readonly presentChild?:(dialog:GtkDialog)=>void) {
 		super({title: pluginTitles[plugin.name ?? ''] ?? plugin.name, resizable: false, visible: true});
 		this.boundProperties = plugin.properties;
 		const content = this.getContentArea();
@@ -86,7 +87,7 @@ export class PluginPropertiesView extends GtkDialog {
 		} else if(plugin.name==='directorymenu'){
 			const appearance=this.frame('Appearance');
 			this.file(appearance,'Base Directory:','base-directory',true);
-			this.entry(appearance,'Icon:','icon-name');
+			this.iconButton(appearance,'Icon:','icon-name');
 			const menu=this.frame('Menu');
 			this.check(menu,'Show "Open Folder"','open-folder');
 			this.check(menu,'Show "Open in Terminal"','open-in-terminal');
@@ -100,7 +101,7 @@ export class PluginPropertiesView extends GtkDialog {
 			this.entry(filtering,'File Pattern:','file-pattern');
 		} else if(plugin.name==='applicationsmenu'){
 			const appearance=this.frame('Appearance');
-			this.entry(appearance,'Icon:','button-icon');
+			this.iconButton(appearance,'Icon:','button-icon');
 			this.entry(appearance,'Button title:','button-title');
 			this.check(appearance,'Show button title','show-button-title');
 			this.check(appearance,'Show button on one line','small');
@@ -203,6 +204,21 @@ export class PluginPropertiesView extends GtkDialog {
 		this.bindings.set(key,{set:value => widget.setValue(Number(value))});
 		widget.connect('value-changed', () => this.change(key,widget.getValueAsInt()));
 		return widget;
+	}
+	// the "icon-button" of applicationsmenu-dialog.glade and
+	// directorymenu-dialog.glade: a GtkImage at DIALOG_ICON_SIZE from
+	// xfce_panel_set_image_from_source; clicked runs the plugin's
+	// *_configure_plugin_icon_chooser, which replaces the image on ACCEPT
+	private iconButton(box:GtkBox,label:string,key:string):GtkButton{
+		const button=new GtkButton({visible:true});this.row(box,label,button);
+		let icon:string|undefined;
+		const show=(source:string)=>{icon=source;const old=button.getChild();if(old)button.remove(old);button.add(panelImageFromSource(source,DIALOG_ICON_SIZE));};
+		this.bindings.set(key,{set:v=>{if(String(v)!==icon)show(String(v));}});
+		button.connect('clicked',()=>{
+			if(!this.presentChild)return;
+			panelIconChooserRun(icon??'',this.presentChild,chosen=>{this.change(key,chosen);show(chosen);},Boolean(this.getProperty('modal')));
+		});
+		return button;
 	}
 	private entry(box:GtkBox,label:string,key:string):GtkEntry{
 		const widget=new GtkEntry({visible:true});this.row(box,label,widget);

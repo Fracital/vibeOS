@@ -42,12 +42,12 @@ mode.
 | "Failed to execute clock command" error dialog | plugins/clock/clock.c:508 | plugins/clock/clock.ts:ClockPlugin.spawnCommandLine, panel.view.ts plugin-error | works | a click runs the command line in the guest and reports failures |
 | right press opens the plugin menu | plugins/clock/clock.c:519 | panel.view.ts:pluginMenu (contextmenu) | works | none (view) |
 | calendar: heading, day names, week numbers, today's date selected in the clock's zone | plugins/clock/clock.c:1360, 1421 | plugins/clock/clock.view.ts:ClockView.calendarShow, setCalendarOptions | works | none (view; vgtk GtkCalendar) |
-| calendar window placed next to the plugin on the panel's side | libxfce4panel/xfce-panel-plugin.c:2613 | plugins/clock/clock-popup.ts:arrowType, positionWidget | works | calendar popup position follows xfce_panel_plugin_arrow_type |
-| calendar hides on a press outside it or Escape, button untoggles | libxfce4panel/xfce-panel-plugin.c:2892, 2908; plugins/clock/clock.c:1349 | plugins/clock/clock.view.ts:ClockView.popupWindow | works | none (view; browser smoke pending) |
-| panel autohide blocked while the calendar shows | libxfce4panel/xfce-panel-plugin.c:3100 | plugins/clock/clock.view.ts:ClockView.popupWindow | works | none (view) |
+| calendar window placed next to the plugin on the panel's side | libxfce4panel/xfce-panel-plugin.c:2613, 2987 | vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.popupWindowReposition, positionWidget | works | libpanel.test.mjs: popup_window: hints, position at the plugin, grab, Escape and outside press hide it, autohide blocked while shown |
+| calendar hides on a press outside it or Escape, button untoggles | libxfce4panel/xfce-panel-plugin.c:2892, 2908; plugins/clock/clock.c:1349 | vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.popupWindowKeyPressEvent, popupWindowButtonPressEvent; clock.view.ts:ClockView.calendarHide | works (a press on the panel itself reaches the panel, as the owner_events grab delivers it; browser smoke pending) | libpanel.test.mjs: popup_window: hints, position at the plugin, grab, Escape and outside press hide it, autohide blocked while shown |
+| panel autohide blocked while the calendar shows | libxfce4panel/xfce-panel-plugin.c:3100 | vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.popupWindow, popupWindowHide | works | libpanel.test.mjs: popup_window: hints, position at the plugin, grab, Escape and outside press hide it, autohide blocked while shown |
 | calendar hides when a command is set | plugins/clock/clock.c:408 | plugins/clock/clock.view.ts:ClockView.update | works | none (view) |
 | tooltip with tooltip-format, refreshed while hovered | plugins/clock/clock.c:454, 1401 | plugins/clock/clock.ts:ClockPlugin.enterNotifyEvent, tooltip | works | the tooltip runs only while the pointer is over the clock |
-| tooltip markup (bold and so on) | plugins/clock/clock.c:1408 | plugins/clock/clock.view.ts:tooltipText | missing | vgtk has no tooltip markup; the text without markup is shown |
+| tooltip markup (bold and so on) | plugins/clock/clock.c:1408 | plugins/clock/clock.view.ts:ClockView.update, tooltipMarkup | works | vgtk tooltipQuery (markup rendering); the clock view is not unit tested |
 | menu item "Time settings", insensitive with a tooltip when the tool is not on PATH | plugins/clock/clock.c:326, 1042 | plugins/clock/clock.view.ts:ClockView.menuItems, clock.ts:configureConfigToolChanged | works | Time settings follows the configuration tool on the guest PATH |
 | "Time settings" runs time-config-tool, error "Failed to execute command" | plugins/clock/clock.c:1070 | plugins/clock/clock.ts:ClockPlugin.configureRunConfigTool | works | Time settings follows the configuration tool on the guest PATH |
 | menu item "Properties" | plugins/clock/clock.c:547 | panel.view.ts:pluginMenu | works | none (view) |
@@ -80,7 +80,7 @@ mode.
 | Fuzziness scale 0 to 2 | common/resources/clock-dialog.glade:43, 569 | plugins/clock/clock-dialog.view.ts:ClockDialogView (GtkScale) | works | none (view) |
 | Help button opens docs.xfce.org/xfce/xfce4-panel/clock | common/resources/clock-dialog.glade:119 | panel.worker.ts plugin-help | works | none |
 | secondary help icons with tooltips on entries | common/resources/clock-dialog.glade:170 | plugins/clock/clock-dialog.view.ts:entry | works | none (view) |
-| mnemonics (Time_zone, Co_mmand, ...) | common/resources/clock-dialog.glade:183 | plugins/clock/clock-dialog.view.ts:strip | missing | labels drop the mnemonic marker; vgtk labels have no mnemonic support |
+| mnemonics (Time_zone, Co_mmand, ...) | common/resources/clock-dialog.glade:183 | plugins/clock/clock-dialog.view.ts:label, check (use-underline) | works | vgtk mnemonicUnderline; the labels have no mnemonic-widget in the glade, so as in GTK their Alt key finds no target; the check buttons toggle |
 
 ## Files read
 

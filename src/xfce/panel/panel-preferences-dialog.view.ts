@@ -11,14 +11,14 @@ import {
 	GObject, GtkDialog, GtkBox, GtkButton, GtkCheckButton, GtkComboBoxText, GtkGrid, GtkLabel, GtkNotebook, GtkScale,
 	GtkSpinButton, GtkSwitch, GtkListStore, GtkTreeView, GtkTreeViewColumn, GtkFileChooserButton, GtkFileChooserDialog,
 	GtkColorButton, GtkRevealer, GtkInfoBar, GtkImage, GtkSeparator, GtkScrolledWindow, GtkMenu, GtkMenuItem, GtkAdjustment,
-	GtkMessageDialog, GtkEntry, type GdkRGBA, type GtkWidget, type MonitorInfo,
+	GtkMessageDialog, GtkEntry, type GdkRGBA, type GtkWidget, type MonitorInfo, type TreePath, type TreeRowDragData,
 } from '../../vgtk/index.ts';
 import type { ConfiguredPanel, PanelConfiguration, PanelConfigValue } from './panel-application.ts';
 import {
 	PanelPreferencesDialog, XfceItemListView, panelPreferencesDialogShow, panelPreferencesDialogShowFromId,
 	panelPreferencesDialogSingleton, panelPreferencesDialogVisible, XFCE_ITEM_LIST_MODEL_COLUMN_ICON,
-	XFCE_ITEM_LIST_MODEL_COLUMN_NAME, XFCE_ITEM_LIST_MODEL_COLUMN_TOOLTIP, RESPONSE_CLOSE, RESPONSE_HELP,
-	type ItemListAction, type ItemListSelection, type PreferencesApplication, type PreferencesBuilder,
+	XFCE_ITEM_LIST_MODEL_COLUMN_NAME, XFCE_ITEM_LIST_MODEL_COLUMN_TOOLTIP, XFCE_ITEM_LIST_MODEL_COLUMN_ACTIVE, RESPONSE_CLOSE, RESPONSE_HELP,
+	type XfceItemListStore, type ItemListAction, type ItemListSelection, type PreferencesApplication, type PreferencesBuilder,
 	type PreferencesIcon, type PreferencesItem, type PreferencesWindow, type PrefsDialogWindow, type PrefsObject,
 } from './panel-preferences-dialog.ts';
 import {
@@ -96,12 +96,43 @@ class UriChooserButton extends GtkFileChooserButton {
 	}
 }
 
+// The GtkTreeDragSource and GtkTreeDragDest of xfce-item-list-model.c over
+// the rows the tree view shows: a drop moves the item in the
+// XfceItemListStore (xfce_item_list_model_move) and reports no inserted
+// row, so the view never deletes the source.
+class ItemListRows extends GtkListStore {
+	constructor(private readonly items: () => XfceItemListStore | undefined) { super(['string', 'string', 'string', 'boolean']); }
+	override rowDraggable(_path: TreePath): boolean { return true; }
+	override dragDataDelete(_path: TreePath): boolean { return false; }
+	// xfce_item_list_model_get_dnd_indexes
+	private dndIndexes(dest: TreePath, data: TreeRowDragData): { source: number; dest: number } | undefined {
+		if (data.path.length !== 1) return;
+		const source = data.path[0];
+		// a drop between items can come as a depth 2 path
+		if (dest.length !== 1 && dest.length !== 2) return;
+		let index = dest[0];
+		// GTK assumes the source row has been removed
+		if (index > source) index--;
+		const n = this.items()?.getNItems() ?? 0;
+		return index >= 0 && index < n && source >= 0 && source < n ? { source, dest: index } : undefined;
+	}
+	override dragDataReceived(dest: TreePath, data: TreeRowDragData): boolean {
+		const indexes = this.dndIndexes(dest, data);
+		if (indexes) this.items()?.move(indexes.source, indexes.dest);
+		return false;
+	}
+	override rowDropPossible(dest: TreePath, data: TreeRowDragData): boolean {
+		return this.dndIndexes(dest, data) !== undefined;
+	}
+}
+
 // the view of the item list, translated from xfce-item-list-view.c init
 // and recreate_buttons; actions come from XfceItemListView
 export class ItemListWidget extends GtkBox implements ItemListSelection {
 	readonly view: XfceItemListView;
 	readonly treeView: GtkTreeView;
-	private readonly rows = new GtkListStore(['string', 'string', 'string']);
+	// icon url, name markup, tooltip, XFCE_ITEM_LIST_MODEL_COLUMN_ACTIVE
+	private readonly rows = new ItemListRows(() => this.view.getModel());
 	private readonly vbox: GtkBox;
 	private buttonsVbox?: GtkBox;
 	private buttonsHbox?: GtkBox;
@@ -115,9 +146,11 @@ export class ItemListWidget extends GtkBox implements ItemListSelection {
 		const scrwin = new GtkScrolledWindow({ 'hscrollbar-policy': 'automatic', 'vscrollbar-policy': 'automatic', 'shadow-type': 'in', hexpand: true, vexpand: true, visible: true });
 		this.vbox.packStart(scrwin, true, true);
 		this.treeView = new GtkTreeView({ model: this.rows, 'headers-visible': false, 'selection-mode': 'multiple', visible: true });
+		this.treeView.setTooltipColumn(2);
 		// XFCE_ITEM_LIST_VIEW_COLUMN_ICON with "stock-size" GTK_ICON_SIZE_LARGE_TOOLBAR (24px)
 		this.treeView.appendColumn(new GtkTreeViewColumn({ title: '', textColumn: -1, iconColumn: 0, iconSize: 24 }));
-		this.treeView.appendColumn(new GtkTreeViewColumn({ title: 'Name', textColumn: -1, markupColumn: 1, expand: true, ellipsize: 'end' }));
+		// XFCE_ITEM_LIST_VIEW_COLUMN_NAME: "markup" NAME, "sensitive" ACTIVE
+		this.treeView.appendColumn(new GtkTreeViewColumn({ title: 'Name', textColumn: -1, markupColumn: 1, sensitiveColumn: 3, expand: true, ellipsize: 'end' }));
 		scrwin.add(this.treeView);
 		this.view = new XfceItemListView(this);
 		this.treeView.connect('selection-changed', () => this.view.selectionChanged());
@@ -128,15 +161,16 @@ export class ItemListWidget extends GtkBox implements ItemListSelection {
 		this.view.connect('actions-changed', () => this.syncActions());
 		this.view.connect('model-changed', () => this.syncRows());
 	}
-	// GtkTreeView over the XfceItemListStore: icon, markup and tooltip
+	// GtkTreeView over the XfceItemListStore: icon, markup, tooltip, active
 	private syncRows(): void {
 		const model = this.view.getModel();
 		const selected = this.getSelectedRows();
 		this.rows.clear();
 		for (let i = 0; i < (model?.getNItems() ?? 0); i++) {
 			const icon = model!.getItemValue(i, XFCE_ITEM_LIST_MODEL_COLUMN_ICON) as PreferencesIcon | null;
+			const tooltip = model!.getItemValue(i, XFCE_ITEM_LIST_MODEL_COLUMN_TOOLTIP);
 			this.rows.append([icon ? this.iconUrl(icon) : '', String(model!.getItemValue(i, XFCE_ITEM_LIST_MODEL_COLUMN_NAME) ?? ''),
-				String(model!.getItemValue(i, XFCE_ITEM_LIST_MODEL_COLUMN_TOOLTIP) ?? '')]);
+				tooltip == null ? null : String(tooltip), model!.test(i, XFCE_ITEM_LIST_MODEL_COLUMN_ACTIVE)]);
 		}
 		for (const index of selected) if (index < this.rows.getRows().length) this.treeView.selectPath([index]);
 	}
@@ -181,6 +215,9 @@ export class ItemListWidget extends GtkBox implements ItemListSelection {
 		this.buttonsHbox?.destroy();
 		this.buttonsVbox = this.buttonsHbox = undefined;
 		this.buttons = [];
+		// xfce_item_list_view_read_model_flags: XFCE_ITEM_LIST_MODEL_REORDERABLE
+		// sets gtk_tree_view_set_reorderable as well as the move buttons
+		this.treeView.setReorderable(this.view.reorderable);
 		for (const action of this.view.menu) this.addButton(action);
 		this.syncActions();
 	}
@@ -675,7 +712,8 @@ export class PanelDialogsHost {
 			const background = glade.getObject<UriChooserButton>('background-image')!;
 			background.connect('choose-file', () => this.chooseBackground(background));
 			const color = glade.getObject<GtkColorButton>('background-rgba')!;
-			color.connect('choose-color', (_sender, rgba: GdkRGBA, useAlpha: boolean) => this.chooseColor(color, rgba, useAlpha));
+			// gtk_color_button_clicked: the GtkColorChooserDialog as a transient
+			color.connect('choose-color', () => color.openDialog(dialog => this.present(dialog)));
 			return glade;
 		});
 		if (!existing && this.glade) this.present(this.glade.dialog);
@@ -739,32 +777,6 @@ export class PanelDialogsHost {
 	}
 	fileList(path: string, entries: import('../../vgtk/platform/choosers.ts').GuestFileEntry[], generation: number): void {
 		this.backgroundDialog?.setDirectory(path, entries, generation);
-	}
-	// GtkColorChooserDialog stand-in: vgtk has no color chooser yet, so a
-	// hex entry and an alpha spin button pick the GdkRGBA
-	private chooseColor(button: GtkColorButton, rgba: GdkRGBA, useAlpha: boolean): void {
-		const dialog = new GtkDialog({ title: String(button.getProperty('title') ?? 'Pick a Color'), modal: true, visible: true });
-		const hex = (v: number) => Math.round(v * 255).toString(16).padStart(2, '0');
-		const entry = new GtkEntry({ text: '#' + hex(rgba.red) + hex(rgba.green) + hex(rgba.blue), visible: true });
-		const alpha = new GtkSpinButton({ lower: 0, upper: 100, step: 1, value: Math.round(rgba.alpha * 100), numeric: true, visible: useAlpha, sensitive: useAlpha });
-		const row = new GtkBox({ orientation: 'horizontal', spacing: 6, 'border-width': 6, visible: true });
-		row.packStart(entry, true, true);
-		row.packStart(alpha, false, true);
-		dialog.getContentArea().packStart(row, false, true);
-		dialog.addButton('Cancel', -6);
-		dialog.addButton('Select', -5);
-		dialog.setDefaultResponse(-5);
-		dialog.connect('response', (_sender, response: number) => {
-			const match = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(entry.getText().trim());
-			if (response === -5 && match) {
-				button.chooseRgba({
-					red: parseInt(match[1], 16) / 255, green: parseInt(match[2], 16) / 255, blue: parseInt(match[3], 16) / 255,
-					alpha: useAlpha ? alpha.getValue() / 100 : 1,
-				});
-			}
-			dialog.destroy();
-		});
-		this.present(dialog);
 	}
 	dispose(): void {
 		for (const dialog of [...this.dialogs]) dialog.destroy();

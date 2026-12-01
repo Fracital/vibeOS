@@ -30,8 +30,12 @@ const menuEntries:MenuEntry[]=[
 	{action:'new-link',label:'Add a new hyperlink',tooltip:'Add a new hyperlink',icon:'applications-internet-symbolic',movement:false},
 ];
 
-const store=()=>new GtkListStore(['string','string','string']);
+// markup, icon, uid, tooltip (the parsed file name: COL_TOOLTIP of the add
+// store, XFCE_ITEM_LIST_MODEL_COLUMN_TOOLTIP of the item list)
+const store=()=>new GtkListStore(['string','string','string','string']);
 const columns=(view:GtkTreeView)=>{
+	// add-treeview "tooltip-column" 3 and xfce_item_list_view_init
+	view.setTooltipColumn(3);
 	const column=new GtkTreeViewColumn({title:'',expand:true,spacing:2});
 	// "stock-size" GTK_ICON_SIZE_DND
 	column.packStart({kind:'pixbuf',iconColumn:1,size:32} as TreeCellRenderer);
@@ -146,7 +150,7 @@ export class LauncherDialogView extends GtkDialog {
 	private storeRows():void{
 		const selected=this.tree.getSelectedPaths().map(path=>path[0]);
 		this.model.clear();
-		for(const row of this.rows)this.model.append([row.markup,row.icon,row.uid]);
+		for(const row of this.rows)this.model.append([row.markup,row.icon,row.uid,row.tooltip]);
 		for(const index of selected)if(index<this.rows.length)this.tree.selectPath([index]);
 		this.updateActions();
 	}
@@ -416,7 +420,7 @@ export class LauncherAddDialog extends GtkDialog {
 		const search=this.entry.getText();
 		this.shown=this.all.filter(row=>addVisible(search,row.markup));
 		this.model.clear();
-		for(const row of this.shown)this.model.append([row.markup,row.icon,row.uid]);
+		for(const row of this.shown)this.model.append([row.markup,row.icon,row.uid,row.tooltip]);
 		this.addWidget.setSensitive(false);
 	}
 }
@@ -435,7 +439,8 @@ export function showErrorDialog(mount:Mount,primary:string,secondary:string):voi
 export class LauncherDialogs {
 	private readonly dialogs=new Map<number,LauncherDialogView>();
 	private readonly states=new Map<number,LauncherState>();
-	constructor(private readonly send:Send,private readonly mount:Mount|undefined){}
+	// built: the rest of panel_utils_builder_new for a new dialog (its autohide handlers)
+	constructor(private readonly send:Send,private readonly mount:Mount|undefined,private readonly built?:(id:number,dialog:LauncherDialogView)=>void){}
 	open(plugin:ConfiguredPlugin):void{
 		const existing=this.dialogs.get(plugin.id);
 		if(existing){existing.present();return;}
@@ -445,6 +450,7 @@ export class LauncherDialogs {
 		const release=this.mount(dialog);
 		this.dialogs.set(plugin.id,dialog);
 		dialog.connect('destroy',()=>{this.dialogs.delete(plugin.id);release();});
+		this.built?.(plugin.id,dialog);
 		this.send('plugin-event',{id:plugin.id,event:'dialog-icons',value:''});
 		dialog.present();
 	}

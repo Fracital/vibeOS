@@ -19,7 +19,7 @@
 - [x] `launcher_dialog_item_changed_foreach` -> plugins/launcher/launcher-dialog.view.ts:LauncherDialogView.refresh
 - [x] `launcher_dialog_item_changed` -> plugins/launcher/launcher-dialog.view.ts:LauncherDialogView.refresh
 - [x] `launcher_dialog_item_list_changed` -> plugins/launcher/launcher-dialog.view.ts:LauncherDialogView.itemListChanged
-- [x] `launcher_dialog_items_set_item` -> plugins/launcher/launcher.ts:LauncherPlugin.snapshot, launcher-dialog.view.ts:itemRow (COL_TOOLTIP is stored; vgtk GtkTreeView has no tooltip column to show it)
+- [x] `launcher_dialog_items_set_item` -> plugins/launcher/launcher.ts:LauncherPlugin.snapshot, launcher-dialog.view.ts:itemRow (COL_TOOLTIP is store column 3, the tree's tooltip-column)
 - [-] `launcher_dialog_items_unload` EXCLUDED: only disconnects "changed" handlers and drops references (launcher-dialog.c:793); rows hold plain data
 - [x] `launcher_dialog_items_load` -> plugins/launcher/launcher-dialog.view.ts:LauncherDialogView.itemsLoad
 - [x] `launcher_dialog_item_edit` -> plugins/launcher/launcher-dialog.view.ts:LauncherDialogView.activate (edit-item)
@@ -55,7 +55,7 @@
 - [x] `launcher_plugin_screen_position_changed` -> plugins/launcher/launcher.view.ts:arrowTypeFromAnchors
 - [x] `launcher_plugin_default_arrow_type` -> plugins/launcher/launcher.ts:defaultArrowType
 - [x] `launcher_plugin_pack_widgets` -> plugins/launcher/launcher.view.ts:LauncherView.build
-- [ ] `launcher_plugin_tooltip_icon` open: the dialog icons are done (snapshot dialogIcon); tooltip icons need a vgtk tooltip that shows a GIcon
+- [x] `launcher_plugin_tooltip_icon` -> plugins/launcher/launcher.ts:LauncherPlugin.icon (snapshot dialogIcon, the 32px GTK_ICON_SIZE_DND lookup; launcher-exec.ts:itemQueryTooltip passes it to GtkTooltip.setIconFromGicon)
 - [x] `launcher_plugin_menu_deactivate` -> plugins/launcher/launcher.view.ts:LauncherView.menuConstruct (deactivate), setPopupState
 - [x] `launcher_plugin_menu_item_activate` -> plugins/launcher/launcher.view.ts:LauncherView.menuConstruct (activate), launcher.ts:LauncherPlugin.menuItemActivate
 - [x] `launcher_plugin_menu_item_drag_data_received` -> plugins/launcher/launcher.view.ts:LauncherView.menuConstruct (drop), launcher.ts:LauncherPlugin.drop
@@ -69,7 +69,7 @@
 - [x] `launcher_plugin_button_state_changed` -> plugins/launcher/launcher.view.ts:LauncherView.build (notify::sensitive sync)
 - [x] `launcher_plugin_button_press_event` -> plugins/launcher/launcher.view.ts:LauncherView.connectButton
 - [x] `launcher_plugin_button_release_event` -> plugins/launcher/launcher.view.ts:LauncherView.connectButton, launcher.ts:LauncherPlugin.buttonRelease
-- [ ] `launcher_plugin_button_query_tooltip` open: the conditions are translated (LauncherView.build), but the tooltip is plain "name\ncomment" title text; bold markup and the icon need vgtk rich tooltips
+- [x] `launcher_plugin_button_query_tooltip` -> plugins/launcher/launcher-exec.ts:buttonQueryTooltip (connected with has-tooltip in launcher.view.ts:LauncherView.build)
 - [x] `launcher_plugin_button_drag_data_received` -> plugins/launcher/launcher.view.ts:LauncherView.connectButton (drop), launcher.ts:LauncherPlugin.drop
 - [x] `launcher_plugin_supported_drop` -> plugins/launcher/launcher-exec.ts:supportedDrop
 - [x] `launcher_plugin_button_drag_motion` -> plugins/launcher/launcher.view.ts:LauncherView.connectButton (dragover)
@@ -83,7 +83,7 @@
 - [x] `launcher_plugin_arrow_drag_leave` -> plugins/launcher/launcher.view.ts:LauncherView.arrowDragLeave
 - [-] `launcher_plugin_tooltip_icon_invalidate` EXCLUDED: drops the cached tooltip GIcon (launcher.c:2386); no tooltip icon cache exists, each snapshot looks icons up again
 - [-] `launcher_plugin_icon_invalidate` EXCLUDED: drops the cached cairo surface (launcher.c:2394); icons are URLs from each snapshot
-- [ ] `launcher_plugin_item_query_tooltip` open: name and comment as plain title text on menu items; markup and icon need vgtk rich tooltips
+- [x] `launcher_plugin_item_query_tooltip` -> plugins/launcher/launcher-exec.ts:itemQueryTooltip (menu items connect it in launcher.view.ts:LauncherView.menuConstruct)
 - [x] `launcher_plugin_item_exec_on_screen` -> plugins/launcher/launcher.ts:LauncherPlugin.itemExecOnScreen, spawn (StartupNotify unused: Broadway libxfce4ui has -Dstartup-notification=disabled)
 - [x] `launcher_plugin_item_exec` -> plugins/launcher/launcher.ts:LauncherPlugin.itemExec, launcher-exec.ts:execBatches
 - [x] `launcher_plugin_item_exec_from_clipboard` -> plugins/launcher/launcher.ts:LauncherPlugin.itemExecFromClipboard (upstream reads the text and runs nothing)

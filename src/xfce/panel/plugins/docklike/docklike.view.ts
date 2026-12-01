@@ -7,7 +7,7 @@
 // GtkOverlay is not in vgtk: the window_count label is placed over the
 // image by absolute positioning, with pointer events passed through as
 // gtk_overlay_set_overlay_pass_through does.
-import { GtkBox, GtkButton, GtkCheckMenuItem, GtkDialog, GtkFileChooserDialog, GtkGrid, GtkImage, GtkLabel, GtkMenu, GtkMenuItem, GtkRadioMenuItem, GtkSeparator, GtkWindow } from '../../../../vgtk/index.ts';
+import { GtkBox, GtkButton, GtkCheckMenuItem, GtkDialog, GtkFileChooserDialog, GtkGrid, GtkImage, GtkLabel, GtkMenu, GtkMenuItem, GtkSeparator, GtkWindow } from '../../../../vgtk/index.ts';
 import type { MonitorInfo } from '../../../../vgtk/display.ts';
 import type { GuestFileEntry } from '../../../../vgtk/platform/choosers.ts';
 import type { DockGroupState, DockMenuItemState, DockSettingName, DockState } from './docklike.ts';
@@ -16,6 +16,8 @@ import { arrowType, menuOrientation, menuThreshold, pointerDistance, positionWid
 import { Idle, Timeout } from './helpers.ts';
 import { rgbaParse, rgbaToCss } from './rgba.ts';
 import { DocklikeSettingsDialog } from './settings-dialog.view.ts';
+import { XfwWindowActionMenu } from '../../xfw/xfw-window-action-menu.view.ts';
+import { gtkShowAboutDialog } from '../../vgtk-panel/xfce-panel-convenience.view.ts';
 
 export interface DocklikeHost {
 	send(event: string, args: unknown[]): void;
@@ -25,9 +27,15 @@ export interface DocklikeHost {
 	// xfce_panel_plugin_register_menu: the panel stays shown while a menu is up
 	menuShown(active: boolean): void;
 	presentDialog(dialog: GtkDialog): void;
+	// ViewContext.mountTransient, for the about dialog that hides between uses
+	mountDialog?(dialog: GtkDialog): () => void;
 	// the Select Launcher chooser's folder listing (plugin-file-list)
 	requestFolder(path: string, generation: number): void;
 }
+
+// the wrapper-2.0 process of each Docklike plugin, by unique id, which
+// owns its gtk_show_about_dialog
+const wrapperProcesses = new Map<number, object>();
 
 const escapeMarkup = (text: string) => text.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', '\'': '&#39;' }[c]!));
 
@@ -470,32 +478,11 @@ class DockGroupView {
 		this.menu.hide();
 	}
 
-	// xfw_window_action_menu_new on Broadway: only the minimize, maximize
-	// and close capabilities exist (window_capabilities_from_state), so Move,
-	// Resize, Always on Top and the workspace radio items are insensitive and
-	// the workspace move items are hidden (one dummy workspace)
+	// GroupMenuItem's button-press-event, GDK_BUTTON_SECONDARY:
+	// xfw_window_action_menu_new (xfw/xfw-window-action-menu.view.ts),
+	// xfce_panel_plugin_register_menu and gtk_menu_popup_at_pointer
 	windowMenu(item: DockMenuItemState, event: PointerEvent): void {
-		const menu = new GtkMenu({});
-		const send = (action: string) => () => this.host.send('window-action', [item.windowId, action]);
-		const minimize = new GtkMenuItem({ visible: true, label: item.minimized ? 'Unminimize' : 'Minimize' });
-		minimize.connect('activate', send('minimize'));
-		menu.append(minimize);
-		const maximize = new GtkMenuItem({ visible: true, label: item.maximized ? 'Unmaximize' : 'Maximize', sensitive: item.maximized || !item.minimized });
-		maximize.connect('activate', send('maximize'));
-		menu.append(maximize);
-		menu.append(new GtkMenuItem({ visible: true, label: 'Move', sensitive: false }));
-		menu.append(new GtkMenuItem({ visible: true, label: 'Resize', sensitive: false }));
-		menu.append(new GtkSeparator({ visible: true }));
-		menu.append(new GtkCheckMenuItem({ visible: true, label: 'Always on Top', active: false, sensitive: false }));
-		const pin = new GtkRadioMenuItem({ visible: true, label: 'Always on Visible Workspace', sensitive: false });
-		menu.append(pin);
-		const unpin = new GtkRadioMenuItem({ visible: true, label: 'Only on This Workspace', group: pin, sensitive: false });
-		menu.append(unpin);
-		(item.pinned ? pin : unpin).setActive(true);
-		menu.append(new GtkSeparator({ visible: true }));
-		const close = new GtkMenuItem({ visible: true, label: 'Close' });
-		close.connect('activate', send('close'));
-		menu.append(close);
+		const menu = new XfwWindowActionMenu(item.actions, this.dock.state.actionIcons, action => this.host.send('window-action', [item.windowId, action]));
 		this.host.menuShown(true);
 		menu.connect('deactivate', () => {
 			this.host.menuShown(false);
@@ -667,21 +654,21 @@ export class DocklikeView extends GtkBox {
 		this.host.presentDialog(dialog);
 	}
 
-	// Plugin::aboutDialog: gtk_show_about_dialog's fields in a GtkDialog,
-	// since vgtk has no GtkAboutDialog
+	// Plugin::aboutDialog: gtk_show_about_dialog (nullptr, ...) in the
+	// plugin's own wrapper-2.0 process. license-type GTK_LICENSE_GPL_3_0 has
+	// no vgtk counterpart (GtkAboutDialog ports no GTK_LICENSE_* types), so
+	// the dialog shows no license line.
 	about(): void {
-		const dialog = new GtkDialog({ title: 'About xfce4-docklike-plugin', visible: true, 'icon-name': 'preferences-system' });
-		const content = dialog.getContentArea();
-		content.setProperty('spacing', 6);
-		content.element.style.padding = '12px';
-		content.packStart(new GtkImage({ visible: true, 'icon-name': 'preferences-system', 'pixel-size': 64 }), false, false);
-		for (const markup of ['<b>xfce4-docklike-plugin 0.5.1</b>', 'Copyright © 2003-2026 The Xfce development team',
-			'Nicolas Szabo &lt;nszabo@vivaldi.net&gt;\nDavid Keogh &lt;davidtkeogh@gmail.com&gt;',
-			'GNU General Public License, version 3 or later'])
-			content.packStart(new GtkLabel({ visible: true, label: markup, 'use-markup': true, wrap: true }), false, false);
-		dialog.addButton('Close', -7);
-		dialog.connect('response', () => dialog.destroy());
-		this.host.presentDialog(dialog);
+		let process = wrapperProcesses.get(this.uniqueId);
+		if (!process) wrapperProcesses.set(this.uniqueId, process = {});
+		gtkShowAboutDialog(process, {
+			'program-name': 'xfce4-docklike-plugin',
+			'logo-icon-name': 'preferences-system',
+			version: '0.5.1',
+			copyright: 'Copyright © 2003-2026 The Xfce development team',
+			authors: ['Nicolas Szabo <nszabo@vivaldi.net>', 'David Keogh <davidtkeogh@gmail.com>'],
+			'translator-credits': 'translator-credits',
+		}, { mount: dialog => this.host.mountDialog?.(dialog) });
 	}
 
 	override destroy(): void {

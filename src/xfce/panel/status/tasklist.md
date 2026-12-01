@@ -1,6 +1,6 @@
 # Tasklist status (Window Buttons)
 
-Area tasklist, 2026-11-28. Paths are relative to src/xfce/panel. The wasm panel is built without ENABLE_X11 (meson finds no gdk-x11-3.0), so WINDOWING_IS_X11 () is FALSE (common/panel-private.h:27) and every `#ifdef ENABLE_X11` block is compiled out. libxfce4windowing 4.20.7 runs its Broadway backend; plugins/tasklist/tasklist-xfw.ts mirrors it over the vibeOS WindowList. The worker owns the model (plugins/tasklist/tasklist-widget.ts:TasklistWidget, tasklist.ts:TasklistPlugin); the view (tasklist.view.ts:TasklistView) owns buttons, menus and allocation, with the maths in tasklist-layout.ts and the action menu items in tasklist-menu.ts.
+Area tasklist, 2026-11-28. Paths are relative to src/xfce/panel. The wasm panel is built without ENABLE_X11 (meson finds no gdk-x11-3.0), so WINDOWING_IS_X11 () is FALSE (common/panel-private.h:27) and every `#ifdef ENABLE_X11` block is compiled out. libxfce4windowing 4.20.7 runs its Broadway backend; plugins/tasklist/tasklist-xfw.ts mirrors it over the vibeOS WindowList. The worker owns the model (plugins/tasklist/tasklist-widget.ts:TasklistWidget, tasklist.ts:TasklistPlugin); the view (tasklist.view.ts:TasklistView) owns buttons, menus and allocation, with the maths in tasklist-layout.ts; the window action menu is the shared xfw/xfw-window-action-menu.ts and .view.ts (see status/wave2-popups.md).
 
 ## plugins/tasklist/tasklist-widget.c
 

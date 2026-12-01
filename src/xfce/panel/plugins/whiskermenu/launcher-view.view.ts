@@ -95,8 +95,10 @@ abstract class LauncherViewBase implements LauncherViewLike {
 			this.selectPath(path);
 		}
 	}
-	// gtk_tree_view_set_tooltip_column / gtk_icon_view_set_tooltip_column
+	// gtk_icon_view_set_tooltip_column (the tree view uses its own
+	// tooltip-column); the vgtk icon view titles carry escaped markup
 	private updateTooltip(event:MouseEvent):void{
+		if(!this.iconView)return;
 		const pos=this.position(event);
 		const path=this.tooltips?this.getPathAtPos(pos.x,pos.y):null;
 		const iter=path?this.model?.getIter(path):undefined;
@@ -147,11 +149,22 @@ export class LauncherTreeView extends LauncherViewBase {
 		this.widget.setRowSeparatorFunc((model,iter)=>!model.get(iter,Column.COLUMN_TEXT));
 		this.createColumn(iconSize);
 		this.widget.setProperty('selection-mode','single');
+		// the view starts with tooltips shown (LauncherViewBase.tooltips)
+		this.widget.setTooltipColumn(Column.COLUMN_TOOLTIP);
+		// Expand on click: a category row (no launcher element) toggles
+		this.widget.connect('row-activated',(_:unknown,path:TreePath)=>{
+			const tree=this.widget,iter=this.model?.getIter(path);
+			if(!iter||this.model!.get(iter,Column.COLUMN_LAUNCHER)!=null)return;
+			if(tree.rowExpanded(path))tree.collapseRow(path);
+			else tree.expandRow(path,false);
+		});
 		this.widget.connect('row-activated',(_:unknown,path:TreePath)=>this.handlers?.activated(path));
 		this.init();
 	}
-	getCursor():TreePath|null{return this.getSelectedPath();}
+	getCursor():TreePath|null{return this.widget.getCursor()?.path??null;}
 	getPathAtPos(x:number,y:number):TreePath|null{return this.widget.getPathAtPos(x,y)??null;}
+	override hideTooltips():void{super.hideTooltips();this.widget.setTooltipColumn(-1);}
+	override showTooltips():void{super.showTooltips();this.widget.setTooltipColumn(Column.COLUMN_TOOLTIP);}
 	activatePath(path:TreePath):void{this.widget.rowActivated(path,this.column);}
 	scrollToPath(path:TreePath):void{this.widget.scrollToCell(path,undefined,true,0.5,0.5);}
 	setCursor(path:TreePath):void{this.widget.setCursor(path);}
@@ -193,18 +206,9 @@ export class LauncherIconView extends LauncherViewBase {
 		this.reloadIconSizeFor(iconSize,iconSizeSetting);
 		this.init();
 	}
-	// GtkIconView has no get_cursor here; the cursor follows the selection
-	getCursor():TreePath|null{return this.getSelectedPath();}
-	// gtk_icon_view_get_path_at_pos: the items are the view's children in row order
-	getPathAtPos(x:number,y:number):TreePath|null{
-		const rect=this.element.getBoundingClientRect();
-		const items=[...this.element.children];
-		for(const [i,item] of items.entries()){
-			const box=item.getBoundingClientRect();
-			if(rect.left+x>=box.left&&rect.left+x<box.right&&rect.top+y>=box.top&&rect.top+y<box.bottom)return [i];
-		}
-		return null;
-	}
+	getCursor():TreePath|null{return this.widget.getCursor()??null;}
+	// x and y are relative to the view's box, its bin window
+	getPathAtPos(x:number,y:number):TreePath|null{return this.widget.getPathAtPos(x,y)??null;}
 	activatePath(path:TreePath):void{this.widget.emit('item-activated',path);}
 	scrollToPath(path:TreePath):void{this.widget.scrollToPath(path,true,0.5,0.5);}
 	setCursor(path:TreePath):void{this.widget.setCursor(path);}

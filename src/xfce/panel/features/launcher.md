@@ -25,7 +25,7 @@ launcher-exec.test.mjs (E).
 | plugin arguments become the initial items (xfce4-panel --add=launcher FILE...) | launcher.c:1047 | panel-mutations.ts:addItem | works | none in this area |
 | button icon of the first item, fallback org.xfce.panel.launcher, absolute icon files | launcher.c:1782 | launcher.ts:LauncherPlugin.snapshot, launcher.view.ts:LauncherView.build | works | L "items_load keeps config files..." |
 | show-label: item name or "No items", rotated 270 in vertical mode | launcher.c:1808 | launcher.view.ts:LauncherView.build | works | not unit tested (view) |
-| button tooltip: bold name and comment with the item icon | launcher.c:2012, launcher.c:2402 | launcher.view.ts:LauncherView.build | missing: plain "name\ncomment" title text, no markup or icon | not unit tested (view) |
+| button tooltip: bold name and comment with the item icon | launcher.c:2012, launcher.c:2402 | launcher-exec.ts:buttonQueryTooltip, itemQueryTooltip; launcher.view.ts:LauncherView.build | works | wave2-tooltips "launcher_plugin_button_query_tooltip..."; vgtk tooltipQuery |
 | click (button 1 release inside the button) launches the first item | launcher.c:1971 | launcher.view.ts:LauncherView.connectButton, launcher.ts:LauncherPlugin.buttonRelease | works | L "a failed spawn shows..." |
 | middle click: clipboard text read, nothing run | launcher.c:2544 | launcher.ts:LauncherPlugin.itemExecFromClipboard | works | L "move-first reorders..." |
 | Exec field codes %f %F %u %U %i %c %k %%, Terminal=true prefix xfce-open or exo-open | xfce-miscutils.c:498 | launcher-exec.ts:expandFieldCodes, launcher.ts:LauncherPlugin.terminalOpener | works | E "xfce_expand_desktop_entry_field_codes" |
@@ -39,7 +39,7 @@ launcher-exec.test.mjs (E).
 | press and hold (225 ms) opens the menu | launcher.c:1955 | launcher.view.ts:LauncherView.connectButton | works | not unit tested (view) |
 | menu order reversed when the menu opens upward; "Unnamed Item" label | launcher.c:1614, launcher.c:1643 | launcher.view.ts:LauncherView.menuConstruct | works | not unit tested (view) |
 | menu item click launches; move-first moves it to the button (memory only) | launcher.c:1474 | launcher.ts:LauncherPlugin.menuItemActivate | works | L "move-first reorders..." |
-| menu item tooltips unless disable-tooltips | launcher.c:1631 | launcher.view.ts:LauncherView.menuConstruct | missing: plain text, no markup or icon | not unit tested (view) |
+| menu item tooltips unless disable-tooltips | launcher.c:1631 | launcher.view.ts:LauncherView.menuConstruct, launcher-exec.ts:itemQueryTooltip | works | wave2-tooltips "launcher_plugin_item_query_tooltip..." |
 | drop files or URIs on the button runs the first item with them, one run per URI without %F/%U | launcher.c:2034, launcher.c:2505 | launcher.view.ts:LauncherView.connectButton, launcher.ts:LauncherPlugin.drop | works | L "item_exec expands field codes..." |
 | drop targets text/uri-list, STRING, UTF8_STRING, text/plain; Control blocks the drop | launcher.c:266, launcher.c:2071 | launcher-exec.ts:supportedDrop, uriListExtract | works (browsers offer only text/uri-list and text/plain) | E "launcher_plugin_uri_list_extract and supported_drop" |
 | drag over the arrow opens the menu, drop on a menu item runs that item | launcher.c:2277, launcher.c:1523 | launcher.view.ts:LauncherView.arrowDragMotion, menuConstruct | works | not unit tested (view) |
@@ -48,7 +48,7 @@ launcher-exec.test.mjs (E).
 | D-Bus remote event "disable-tooltips" (boolean) | launcher.c:1188 | panel.worker.ts:remoteEvent | works | none in this area |
 | right-click "Properties" opens the Launcher dialog, one per plugin | launcher.c:1025, panel-utils.c:83 | panel.view.ts:openProperties, launcher-dialog.view.ts:LauncherDialogs.open | works | not unit tested (view) |
 | dialog General tab: item list with icon and name markup | launcher-dialog.c:728, glade:298 | launcher-dialog.view.ts:LauncherDialogView | works | not unit tested (view) |
-| dialog item list path tooltip | launcher-dialog.c:757 | launcher-dialog.view.ts:itemRow | missing: vgtk tree has no tooltip column | none |
+| dialog item list path tooltip | launcher-dialog.c:757 | launcher-dialog.view.ts:itemRow, columns (setTooltipColumn 3, item list and add dialog) | works | vgtk treeViewReorder "tooltip-column sets has-tooltip..." (the dialog view is not unit tested) |
 | dialog Move up / Move down (saves after each move) | xfce-item-list-view.c:736, launcher-dialog.c:1004 | launcher-dialog.view.ts:LauncherDialogView.activate, moveRow | works | not unit tested (view) |
 | dialog Add new item: Add New Items dialog, search, multi-select, Add, double click, Return | launcher-dialog.c:342, glade:64 | launcher-dialog.view.ts:LauncherAddDialog, launcher-dialog.ts:addVisible | works | E "add dialog search matches..." |
 | dialog Remove with "Are you sure..." confirmation, Delete key | launcher-dialog.c:902, xfce-item-list-view.c:896 | launcher-dialog.view.ts:LauncherDialogView.removeItems, launcher-dialog.ts:removeQuestion | works | E "add dialog search matches..., remove question" |
@@ -60,4 +60,4 @@ launcher-exec.test.mjs (E).
 | Advanced arrow position and move-first insensitive with fewer than 2 items | launcher-dialog.c:708 | launcher-dialog.view.ts:LauncherDialogView.itemListChanged | works | not unit tested (view) |
 | dialog Help opens the launcher documentation | panel-utils.c:109 | launcher-dialog.view.ts:LauncherDialogView response, panel.worker.ts plugin-help | works | none in this area |
 | dialog reloads on items-changed, updates rows on item reload, not on its own save | launcher-dialog.c:811, launcher-dialog.c:450 | launcher-dialog.view.ts:LauncherDialogView.refresh, launcher.ts:LauncherPlugin.setItemsFromDialog | works | L "the dialog saves URIs..." |
-| dialog blocks panel autohide while shown | panel-utils.c:99 | none | missing | none |
+| dialog blocks panel autohide while shown | panel-utils.c:99 | panel-utils.view.ts:panelUtilsBuilderConnectAutohide, launcher-dialog.view.ts:LauncherDialogs.open (built hook from panel.view.ts) | works | wave2-popups.test.mjs: panel_utils_builder_new blocks autohide while a plugin dialog is shown, per plugin across re-renders |

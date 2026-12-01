@@ -2,15 +2,17 @@
 // view half: the plugin box with its handle, the XfceTasklist container
 // (requisition, allocation, overflow arrow, scroll), the window and group
 // buttons with their events, drag and drop, the proxy, group and overflow
-// menus, the group window count and the action menu that
-// libxfce4windowingui's xfw-window-action-menu.c builds. GPL-2.0-or-later.
-import { GtkCheckMenuItem, GtkContainer, GtkDrawingArea, GtkToggleButton, GtkBox, GtkImage, GtkImageMenuItem, GtkLabel, GtkMenu, GtkMenuItem, GtkRadioMenuItem, GtkSeparator, dragDestSet, dragSourceSet, type GtkWidget, type MenuAnchor, type WidgetProperties } from '../../../../vgtk/index.ts';
+// menus and the group window count. The window action menu is
+// xfw/xfw-window-action-menu.view.ts. GPL-2.0-or-later.
+import { GtkContainer, GtkDrawingArea, GtkToggleButton, GtkBox, GtkImage, GtkImageMenuItem, GtkLabel, GtkMenu, GtkMenuItem, GtkSeparator, dragDestSet, dragSourceSet, type GtkWidget, type MenuAnchor, type WidgetProperties } from '../../../../vgtk/index.ts';
 import { ChildType, MiddleClick, type TasklistButtonState } from './tasklist-widget.ts';
 import type { TasklistPluginState } from './tasklist.ts';
 import { XfwWindowState as State } from './tasklist-xfw.ts';
 import { tasklistHandleLength, tasklistHandleRects } from './tasklist-handle.ts';
 import { ARROW_BUTTON_SIZE, preferredLength, sizeAllocate, type Allocation, type TasklistLayoutChild, type TasklistLayoutParams } from './tasklist-layout.ts';
-import { actionMenuItems, proxyMenuItemMarkup, stripMnemonic, type ActionMenuItem } from './tasklist-menu.ts';
+import { proxyMenuItemMarkup, stripMnemonic } from './tasklist-menu.ts';
+import { XfwWindowActionMenu } from '../../xfw/xfw-window-action-menu.view.ts';
+import type { XfwWindowActionMenuData } from '../../xfw/xfw-window-action-menu.ts';
 
 // source_targets of tasklist-widget.c
 export const WINDOW_TARGET = 'application/x-wnck-window-id';
@@ -129,7 +131,9 @@ export class TasklistView extends GtkContainer {
 	// xfce_panel_plugin_popup_menu: at the widget, autohide blocked until
 	// the menu is gone; panel_utils_destroy_later on deactivate
 	private newMenu(deactivate: () => void): GtkMenu {
-		const menu = new GtkMenu();
+		return this.trackMenu(new GtkMenu(), deactivate);
+	}
+	private trackMenu<T extends GtkMenu>(menu: T, deactivate: () => void): T {
 		this.menus.add(menu);
 		menu.connect('deactivate', () => {
 			this.menus.delete(menu);
@@ -413,41 +417,17 @@ export class TasklistView extends GtkContainer {
 		return menu;
 	}
 
-	// xfw_window_action_menu_new over actionMenuItems (tasklist-menu.ts):
-	// gtk_widget_show_all, then the hidden items hide
+	// xfw_window_action_menu_new (xfw/xfw-window-action-menu.view.ts); the
+	// Broadway dummy workspaces have no neighbors
 	private actionMenu(child: ChildWidget, parent: GtkMenu | null): GtkMenu {
-		const menu = parent ? new GtkMenu() : this.newMenu(() => {});
 		const state = child.state;
-		this.fillActionMenu(menu, child, actionMenuItems(state.state, state.capabilities, this.state!.workspaces, state.workspace));
+		const data: XfwWindowActionMenuData = {
+			state: state.state, capabilities: state.capabilities, workspace: state.workspace,
+			workspaces: this.state!.workspaces, neighbors: [false, false, false, false],
+		};
+		const menu = new XfwWindowActionMenu(data, this.state!.menuIcons, action => this.send('tasklist-action', child.key, action));
+		if (!parent) this.trackMenu(menu, () => {});
 		return menu;
-	}
-	private fillActionMenu(menu: GtkMenu, child: ChildWidget, items: ActionMenuItem[]): void {
-		const icons = this.state!.menuIcons;
-		let radio: GtkRadioMenuItem | undefined;
-		for (const entry of items) {
-			const label = stripMnemonic(entry.label);
-			let item: GtkWidget;
-			if (entry.kind === 'separator') item = new GtkSeparator({ visible: true });
-			else if (entry.kind === 'image') item = new GtkImageMenuItem({ visible: true, label, src: entry.icon ? icons[entry.icon] : '', 'pixel-size': 16 });
-			else if (entry.kind === 'check') item = new GtkCheckMenuItem({ visible: true, label, active: entry.active === true });
-			else if (entry.kind === 'radio') {
-				const created: GtkRadioMenuItem = new GtkRadioMenuItem({ visible: true, label, ...(radio ? { group: radio } : {}) });
-				radio ??= created;
-				item = created;
-			} else item = new GtkMenuItem({ visible: true, label });
-			if (entry.kind === 'radio' && entry.active) (item as GtkRadioMenuItem).setActive(true);
-			if (entry.kind === 'submenu' && entry.submenu) {
-				const submenu = new GtkMenu();
-				this.fillActionMenu(submenu, child, entry.submenu);
-				(item as GtkMenuItem).setSubmenu(submenu);
-			}
-			item.setSensitive(entry.sensitive);
-			item.setProperty('no-show-all', !entry.visible);
-			item.setVisible(entry.visible);
-			if (entry.action && item instanceof GtkMenuItem)
-				item.connect('activate', () => this.send('tasklist-action', child.key, entry.action, entry.workspace));
-			menu.append(item);
-		}
 	}
 
 	// xfce_tasklist_group_button_button_draw: the window count circle

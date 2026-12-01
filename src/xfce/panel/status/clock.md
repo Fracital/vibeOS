@@ -133,7 +133,7 @@ dialog. The five widgets share the GObject half in clock-widget.ts:ClockWidget
 - [x] `clock_plugin_configure_plugin_mode_changed` -> clock-dialog.view.ts:ClockDialogView.configurePluginModeChanged, clock.ts:modeActive
 - [x] `clock_plugin_digital_layout_changed` -> clock-dialog.view.ts:ClockDialogView.digitalLayoutChanged
 - [x] `clock_plugin_configure_plugin_chooser_changed` -> clock-dialog.view.ts:ClockDialogView.configurePluginChooserChanged
-- [x] `clock_plugin_configure_plugin_chooser_separator` -> clock-dialog.view.ts:ClockDialogView.configurePluginChooserFill (an insensitive empty row; vgtk GtkComboBoxText has no row separator func)
+- [x] `clock_plugin_configure_plugin_chooser_separator` -> clock-dialog.view.ts:ClockDialogView.configurePluginChooserFill (GtkComboBoxText.setRowSeparatorFunc on the row with id "separator", the COLUMN_SEPARATOR row)
 - [x] `clock_plugin_validate_format_specifier` -> clock-dialog.view.ts:ClockDialogView.validateFormatSpecifier
 - [x] `clock_plugin_validate_entry_text` -> clock-dialog.view.ts:ClockDialogView.validateEntryText
 - [x] `clock_plugin_validate_timezone` -> clock.ts:ClockPlugin.validateTimezone (guest file test), clock-dialog.view.ts:ClockDialogView.validateTimezone (error class)
@@ -149,6 +149,6 @@ dialog. The five widgets share the GObject half in clock-widget.ts:ClockWidget
 - [x] `clock_plugin_set_mode` -> clock.ts:ClockPlugin.setMode
 - [x] `clock_plugin_calendar_hide` -> clock.view.ts:ClockView.calendarHide
 - [x] `clock_plugin_calendar_show` -> clock.view.ts:ClockView.calendarShow (date from ClockState.calendar, in the clock's zone)
-- [x] `clock_plugin_popup_calendar` -> clock.view.ts:ClockView.popupCalendar, popupWindow (xfce_panel_plugin_popup_window: outside press and Escape hide it, autohide blocked; placement in clock-popup.ts)
-- [x] `clock_plugin_tooltip` -> clock.ts:ClockPlugin.tooltip, clock.view.ts:tooltipText (vgtk has no tooltip markup; the markup's text is the title)
+- [x] `clock_plugin_popup_calendar` -> clock.view.ts:ClockView.popupCalendar (gtk_window_new, then the clock XfcePanelPlugin's popupWindow, vgtk-panel/xfce-panel-plugin.ts:XfcePanelPlugin.popupWindow, through ClockPopupHost)
+- [x] `clock_plugin_tooltip` -> clock.ts:ClockPlugin.tooltip, clock.view.ts:ClockView.update (gtk_widget_set_tooltip_markup; tooltipMarkup drops markup Pango rejects)
 - [x] `clock_plugin_set_calendar_options` -> clock.view.ts:ClockView.setCalendarOptions

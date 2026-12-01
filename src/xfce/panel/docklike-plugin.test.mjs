@@ -224,9 +224,13 @@ test('docklike window events: open, activate, minimize label, skip-tasklist and 
 	// window-closed comes before the active window is cleared: the group stays active
 	assert.equal(group.active, true);
 	await p.event('close-window', ['a']);
-	await p.event('window-action', ['a', 'minimize']);
+	await p.event('window-action', ['a', { action: 'minimize' }]);
+	// a minimized window has no CAN_MAXIMIZE on Broadway (window_capabilities_from_state)
+	await p.event('window-action', ['a', { action: 'maximize' }]);
 	await p.event('window-action', ['a', 'maximize']);
-	assert.deepEqual(env.calls.splice(0), [['close', 'a'], ['unminimize', 'a'], ['maximize', 'a']]);
+	assert.deepEqual(env.calls.splice(0), [['close', 'a'], ['unminimize', 'a']]);
+	assert.deepEqual(last().groups.find(g => g.classId === 'Mousepad').items[0].actions,
+		{ state: 2, capabilities: 2, workspace: 0, workspaces: env.services.windows.listWorkspaces(), neighbors: [false, false, false, false] });
 });
 
 test('docklike only-display-visible and only-display-screen filters', async () => {

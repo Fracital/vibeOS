@@ -19,6 +19,12 @@ import { GDK_BUTTON_MIDDLE, GDK_BUTTON_PRIMARY, type ContextMenuEntry, type Grou
 import { loadThemeFile } from './theme.ts';
 import type { MenuItemLabelStyle } from './group-menu-item.ts';
 import { rgbaParse, type GdkRGBA } from './rgba.ts';
+import type { WindowInfo } from '../../../../vgtk/platform/index.ts';
+import {
+	XFW_ACTION_MENU_ICON_SIZE, closeIconNames, maximizeIconNames, minimizeIconNames, xfwBroadwayWindow, xfwDummyWorkspaces,
+	xfwWindowActionMenuActivate, xfwWindowActionMenuData, xfwWindowActionParse,
+	type XfwActionMenuIcons, type XfwActionMenuWindow, type XfwWindowActionMenuData,
+} from '../../xfw/xfw-window-action-menu.ts';
 
 export const HELP_WEBSITE = 'https://docs.xfce.org/panel-plugins/xfce4-docklike-plugin/start';
 
@@ -43,10 +49,8 @@ export interface DockMenuItemState {
 	labelStyle: MenuItemLabelStyle;
 	iconUrl: string;
 	activeMenuItem: boolean;
-	// the window state the xfw_window_action_menu_new items read
-	minimized: boolean;
-	maximized: boolean;
-	pinned: boolean;
+	// what xfw_window_action_menu_new (window) reads
+	actions: XfwWindowActionMenuData;
 }
 
 export interface DockGroupState {
@@ -97,6 +101,8 @@ export interface DockState {
 	// Theme::load's file part, null for DEFAULT_THEME
 	themeFile: string | null;
 	launcherFolder: string;
+	// the XfwWindowActionMenu images
+	actionIcons: XfwActionMenuIcons;
 }
 
 export type DocklikeServices = Pick<PlatformServices, 'fs' | 'garcon' | 'launcher' | 'windows' | 'icons' | 'env' | 'display'>;
@@ -227,6 +233,17 @@ export class DocklikePlugin implements DocklikeContext {
 		return '';
 	}
 
+	// the libxfce4windowing Broadway window xfw_window_action_menu_new acts on
+	private actionWindow(info: WindowInfo): XfwActionMenuWindow {
+		return xfwBroadwayWindow(this.services.windows, info);
+	}
+
+	// update_menu_item_image: the first icon of each list the theme has
+	private actionIcons(): XfwActionMenuIcons {
+		const first = (names: readonly string[]) => names.map(name => this.iconUrl(name, XFW_ACTION_MENU_ICON_SIZE)).find(url => url) ?? '';
+		return { minimize: first(minimizeIconNames), maximize: first(maximizeIconNames), close: first(closeIconNames) };
+	}
+
 	snapshot(): DockState {
 		const s = this.settings;
 		const groups = this.dock.mBox.map((group): DockGroupState => ({
@@ -250,9 +267,7 @@ export class DocklikePlugin implements DocklikeContext {
 					labelStyle: item.labelStyle,
 					iconUrl: item.iconUrl ?? (item.iconName ? this.iconUrl(item.iconName, 16) : ''),
 					activeMenuItem: item.activeMenuItem,
-					minimized: info.minimized,
-					maximized: info.maximized,
-					pinned: info.sticky,
+					actions: xfwWindowActionMenuData(this.actionWindow(info), xfwDummyWorkspaces(this.services.windows)),
 				};
 			}),
 		}));
@@ -284,6 +299,7 @@ export class DocklikePlugin implements DocklikeContext {
 			},
 			themeFile: this.themeFile,
 			launcherFolder: this.launcherFolder,
+			actionIcons: this.actionIcons(),
 		};
 	}
 
@@ -363,14 +379,12 @@ export class DocklikePlugin implements DocklikeContext {
 				if (groupWindow) this.xfw.close(groupWindow, 0);
 				return;
 			}
-			// xfw_window_action_menu_new: toggle_minimize_state, toggle_maximize_state, close_window
+			// an item of the window's XfwWindowActionMenu (xfw/xfw-window-action-menu.ts)
 			case 'window-action': {
 				const groupWindow = this.groupWindow(args[0]);
-				if (!groupWindow) return;
-				const window = groupWindow.mXfwWindow;
-				if (args[1] === 'minimize') this.xfw.setMinimized(window, !window.info.minimized);
-				else if (args[1] === 'maximize') this.xfw.setMaximized(window, !window.info.maximized);
-				else if (args[1] === 'close') this.xfw.close(groupWindow, now);
+				const action = xfwWindowActionParse(args[1]);
+				if (!groupWindow || !action) return;
+				xfwWindowActionMenuActivate(this.actionWindow(groupWindow.mXfwWindow.info), xfwDummyWorkspaces(this.services.windows), action);
 				return;
 			}
 			case 'setting':

@@ -31,7 +31,7 @@ actions.test.mjs (AC).
 | Super key and Alt+F1 popup | xfce4-settings shortcuts | src/dom/desktop.ts runs xfce4-popup-applicationsmenu | works | outside the panel |
 | dialog: check buttons, title entry, menu file radios, custom-box sensitivity | applicationsmenu.c:648-713 | plugin-properties.view.ts applicationsmenu branch | works | none (view) |
 | dialog: Edit Menu button, hidden unless menu-editor is in PATH (wasm: hidden, no menulibre) | applicationsmenu.c:676 | plugin-properties.view.ts:setMenuEditor, applicationsmenu.ts:configureEdit | works | AM Edit Menu |
-| dialog: icon chooser (XfceIconChooserDialog) | applicationsmenu.c:577 | entry for button-icon | missing | none |
+| dialog: icon chooser (XfceIconChooserDialog) | applicationsmenu.c:577 | plugin-properties.view.ts:PluginPropertiesView.iconButton, icon-chooser.view.ts:panelIconChooserRun | works | vgtk iconChooser.test.cjs; wave2-choosers.test.mjs (worker half) |
 
 ## Directory Menu
 
@@ -55,7 +55,7 @@ actions.test.mjs (AC).
 | remote event popup (bool true: at pointer) | directorymenu.c:598 | directorymenu.ts:directoryMenuRemoteEvent, directorymenu.view.ts:remotePopup | works | DM sort modes |
 | xfce4-popup-directorymenu [-p] | xfce4-popup-directorymenu.sh | none: the wasm build installs no such program (build-xfce-panel-wasm.sh builds only the applicationsmenu and whiskermenu popups) | excluded | none |
 | dialog: base directory chooser, checks, sort combo, pattern entry | directorymenu.c:513 | plugin-properties.view.ts directorymenu branch | works | none (view) |
-| dialog: icon chooser | directorymenu.c:477 | entry for icon-name | missing | none |
+| dialog: icon chooser | directorymenu.c:477 | plugin-properties.view.ts:PluginPropertiesView.iconButton, icon-chooser.view.ts:panelIconChooserRun | works | vgtk iconChooser.test.cjs; wave2-choosers.test.mjs (worker half) |
 
 ## Action Buttons
 
@@ -77,7 +77,7 @@ actions.test.mjs (AC).
 | "Failed to run action" error dialog | actions.c:1163 | actions.ts:actionActivate, panel.view.ts plugin-error | works | AC failures |
 | dialog: appearance combo, title revealer, title combo, custom title sensitivity, confirmation check | actions.c:692-718 | plugin-properties.view.ts actions branch | works | none (view) |
 | dialog: items list with Visible toggles | actions.c:720-788 | actions.view.ts:ActionsItemsView, actions-entries.ts:actionsConfigureRows | works | AC configure store |
-| dialog: reorder items by dragging rows | actions-dialog.glade:296, actions.c:791 | none: vgtk GtkTreeView has no row drag and drop | missing | none |
+| dialog: reorder items by dragging rows | actions-dialog.glade:296, actions.c:791 | actions.view.ts:ActionsItemsView (GtkTreeView reorderable) | works | vgtk treeViewReorder "a list store row move is row-inserted and row-changed..." (the dialog view is not unit tested) |
 
 ## XEmbed system tray
 

@@ -2,8 +2,8 @@
 // command-edit.cpp.
 // Copyright (C) 2013-2025 Graeme Gott <graeme@gottcode.org>. GPL-2.0-or-later.
 // Each control writes through the worker, which stores the xfconf property
-// as the wm_settings assignment does. The icon chooser is an icon name
-// entry: vgtk has no XfceIconChooserDialog.
+// as the wm_settings assignment does.
+import {panelIconChooserRun} from '../../icon-chooser.view.ts';
 import {
 	GtkBox,GtkButton,GtkCheckButton,GtkComboBoxText,GtkDialog,GtkEntry,GtkFrame,GtkGrid,GtkImage,GtkLabel,GtkListStore,
 	GtkMessageDialog,GtkNotebook,GtkRadioButton,GtkScale,GtkScrolledWindow,GtkSpinButton,GtkTreeView,GtkTreeViewColumn,type GtkWidget,
@@ -88,23 +88,14 @@ export class SettingsDialog extends GtkDialog {
 	}
 	// choose_icon
 	private chooseIcon():void{
-		const chooser=new GtkDialog({title:'Select an Icon',visible:true,modal:true});
-		const entry=new GtkEntry({visible:true,text:this.s.buttonIconName});
-		chooser.getContentArea().packStart(entry,true,true);
-		chooser.addButton('Cancel',-6);
-		chooser.addButton('OK',-3);
-		chooser.setDefaultResponse(-3);
-		entry.connect('activate',()=>chooser.response(-3));
-		chooser.connect('response',(_:unknown,response:number)=>{
-			const icon=entry.getText();
-			if(response===-3&&icon){
-				this.iconImage.setProperty('icon-name',icon);
-				this.s.buttonIconName=icon;
-				this.host.send('button-icon',icon);
-			}
-			chooser.destroy();
-		});
-		this.host.presentDialog(chooser);
+		// xfce_icon_chooser_dialog_new with m_window as parent, Cancel and OK
+		// (ACCEPT, the default); gtk_dialog_run, then the icon on ACCEPT
+		panelIconChooserRun(this.s.buttonIconName,dialog=>this.host.presentDialog(dialog),icon=>{
+			// gtk_image_set_from_icon_name (GTK_ICON_SIZE_DIALOG), Plugin::set_button_icon_name
+			this.iconImage.setProperty('icon-name',icon);
+			this.s.buttonIconName=icon;
+			this.host.send('button-icon',icon);
+		},Boolean(this.getProperty('modal')),'Select an Icon');
 	}
 	private selectedAction():number{
 		const path=this.actionsView.getSelectedPaths()[0];
@@ -203,8 +194,9 @@ export class SettingsDialog extends GtkDialog {
 		// add item and category icon size selectors
 		const sizes=iconSizeGetStrings();
 		const sizeCombo=(label:string,row:number,value:number,changed:(size:number)=>void,marginBottom=0)=>{
-			page.attach(new GtkLabel({visible:true,label:mnemonic(label),halign:'start','margin-bottom':marginBottom}),0,row);
 			const combo=new GtkComboBoxText({visible:true,halign:'start',hexpand:false,'margin-bottom':marginBottom});
+			// gtk_label_new_with_mnemonic and gtk_label_set_mnemonic_widget
+			page.attach(new GtkLabel({visible:true,label,'use-underline':true,'mnemonic-widget':combo,halign:'start','margin-bottom':marginBottom}),0,row);
 			for(const size of sizes)combo.appendText(size);
 			combo.setProperty('active',value+1);
 			page.attach(combo,1,row);
@@ -219,8 +211,8 @@ export class SettingsDialog extends GtkDialog {
 		},12);
 		// add options to change menu width and height
 		const spin=(label:string,row:number,key:'menuWidth'|'menuHeight')=>{
-			page.attach(new GtkLabel({visible:true,label:mnemonic(label),halign:'start'}),0,row);
 			const button=new GtkSpinButton({visible:true,lower:10,upper:32767,step:1,value:this.s[key],halign:'start',hexpand:false});
+			page.attach(new GtkLabel({visible:true,label,'use-underline':true,'mnemonic-widget':button,halign:'start'}),0,row);
 			page.attach(button,1,row);
 			button.connect('value-changed',()=>this.set(key,button.getValueAsInt()));
 		};
@@ -378,8 +370,8 @@ export class SettingsDialog extends GtkDialog {
 		const details=new GtkGrid({visible:true,'column-spacing':12,'row-spacing':6});
 		page.attach(makeAlignedFrame('Details',details),0,1,2,1);
 		const field=(label:string,row:number,changed:(index:number,text:string)=>void)=>{
-			details.attach(new GtkLabel({visible:true,label:mnemonic(label),halign:'start'}),0,row);
 			const entry=new GtkEntry({visible:true,hexpand:true});
+			details.attach(new GtkLabel({visible:true,label,'use-underline':true,'mnemonic-widget':entry,halign:'start'}),0,row);
 			details.attach(entry,1,row);
 			entry.connect('changed',()=>{
 				const index=this.selectedAction();

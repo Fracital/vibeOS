@@ -140,7 +140,7 @@
 ## plugins/xfce4-docklike-plugin-0.5.1/src/Plugin.cpp
 
 - [x] `Plugin::init` -> plugins/docklike/docklike.ts:DocklikePlugin.init, DocklikePlugin.setPanel (size-changed, orientation-changed), panel.view.ts (configure-plugin, about), panel.worker.ts pluginRemoteEvent (remote-event), DocklikePlugin.dispose (free-data)
-- [x] `Plugin::aboutDialog` -> plugins/docklike/docklike.view.ts:DocklikeView.about (the gtk_show_about_dialog fields in a GtkDialog; vgtk has no GtkAboutDialog)
+- [x] `Plugin::aboutDialog` -> plugins/docklike/docklike.view.ts:DocklikeView.about (gtk_show_about_dialog (nullptr) as vgtk-panel/xfce-panel-convenience.view.ts:gtkShowAboutDialog, one dialog per wrapper process; license-type GTK_LICENSE_GPL_3_0 is not shown, vgtk GtkAboutDialog ports no GTK_LICENSE_* types)
 - [x] `Plugin::remoteEvent` -> panel.worker.ts:PanelWorker.pluginRemoteEvent, panel.view.ts docklike-dialog
 - [x] `construct` -> panel.worker.ts:PanelWorker.load (docklike branch)
 
@@ -156,7 +156,7 @@
 
 ## plugins/xfce4-docklike-plugin-0.5.1/src/SettingsDialog.cpp
 
-- [ ] `SettingsDialog::popup` -> plugins/docklike/settings-dialog.view.ts:DocklikeSettingsDialog, docklike.view.ts:DocklikeView.configure, docklike.ts:DocklikePlugin.setSetting; open: e_iconSize has no 16-128 preset list (vgtk GtkComboBoxText has no has-entry) and the color buttons open an entry dialog (no GtkColorChooserDialog). The X11-hidden controls (c_onlyDisplayVisible, c_showPreviews, hotkeysFrame) are hidden as in the wasm build
+- [x] `SettingsDialog::popup` -> plugins/docklike/settings-dialog.view.ts:DocklikeSettingsDialog, docklike.view.ts:DocklikeView.configure, docklike.ts:DocklikePlugin.setSetting; e_iconSize is a has-entry GtkComboBoxText with the 16-128 items, the use_alpha color buttons open the GtkColorChooserDialog (GtkColorButton.openDialog). The X11-hidden controls (c_onlyDisplayVisible, c_showPreviews, hotkeysFrame) are hidden as in the wasm build
 - [-] `SettingsDialog::updateKeyComboActiveWarning` EXCLUDED: compiled only with ENABLE_X11 (SettingsDialog.cpp:270)
 
 ## plugins/xfce4-docklike-plugin-0.5.1/src/State.ipp
@@ -216,9 +216,9 @@
 
 - [x] `dialog (XfceTitledDialog), b_help, b_close` -> plugins/docklike/settings-dialog.view.ts:DocklikeSettingsDialog
 - [x] `Behavior frame: c_noListForSingleWindow, c_onlyDisplayVisible, c_onlyDisplayScreen, c_showPreviews, c_showWindowCount, co_middleButtonBehavior` -> plugins/docklike/settings-dialog.view.ts:DocklikeSettingsDialog
-- [ ] `Appearance frame: co_indicatorStyle, co_inactiveIndicatorStyle, co_indicatorOrientation, c_indicatorColorFromTheme, g_customIndicatorColors, cp_indicatorColor, cp_inactiveColor, c_forceIconSize, e_iconSize` -> plugins/docklike/settings-dialog.view.ts:DocklikeSettingsDialog; open: e_iconSize presets and the color chooser dialog (see SettingsDialog::popup)
+- [x] `Appearance frame: co_indicatorStyle, co_inactiveIndicatorStyle, co_indicatorOrientation, c_indicatorColorFromTheme, g_customIndicatorColors, cp_indicatorColor, cp_inactiveColor, c_forceIconSize, e_iconSize` -> plugins/docklike/settings-dialog.view.ts:DocklikeSettingsDialog (e_iconSize has-entry presets, color chooser dialog; see SettingsDialog::popup)
 - [-] `hotkeysFrame: c_keyComboActive, c_keyComboActiveWarning, c_keyAloneActive, c_keyAloneActiveWarning` EXCLUDED: hidden without ENABLE_X11 (SettingsDialog.cpp:266)
 
 ## libxfce4windowing-4.20.7/libxfce4windowingui/xfw-window-action-menu.c (as Docklike uses it)
 
-- [x] `xfw_window_action_menu_new` -> plugins/docklike/docklike.view.ts:DockGroupView.windowMenu (Broadway capabilities: Minimize, Maximize, Close active; Move, Resize, Always on Top and the workspace radios insensitive; workspace move items hidden)
+- [x] `xfw_window_action_menu_new` -> plugins/docklike/docklike.view.ts:DockGroupView.windowMenu, the shared xfw/xfw-window-action-menu.view.ts:XfwWindowActionMenu (every function of the file is in status/wave2-popups.md); the items act through docklike.ts:DocklikePlugin.event window-action on the Broadway window

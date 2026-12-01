@@ -173,8 +173,7 @@ export class SnDialogView extends GtkDialog {
 		hbox.packStart(buttons, false, true);
 		const list: ItemList = {type, store, treeview, up, down, rows: []};
 		this.lists.push(list);
-		// gtk_tree_view_set_tooltip_column (COLUMN_TIP): vgtk tree views have
-		// no tooltip column; the row title carries the name as its tooltip
+		treeview.setTooltipColumn(COLUMN_TIP);
 		treeview.connect('selection-changed', () => this.selectionChanged(list));
 		this.selectionChanged(list);
 		hidden.connect('toggled', (_: unknown, path: number[]) => this.hiddenToggled(list, path));

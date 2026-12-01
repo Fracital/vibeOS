@@ -1,11 +1,11 @@
 // xfce4-panel e801d6e2, panel/panel-dialogs.c and the dialogs of
 // panel/panel-application.c and panel/main.c, view side. libxfce4ui's
 // xfce_dialog_confirm, xfce_dialog_show_error and xfce_message_dialog_new
-// become GtkMessageDialog; GtkAboutDialog is built from a GtkDialog since vgtk
-// has no about dialog. The worker sends 'core-dialog' and waits for the
-// 'core-dialog-response' with the same request id.
+// become GtkMessageDialog, the about dialog is vgtk GtkAboutDialog. The
+// worker sends 'core-dialog' and waits for the 'core-dialog-response' with
+// the same request id.
 import type { ProgramMessage } from '../../vgtk/index.ts';
-import { GtkBox, GtkButton, GtkComboBoxText, GtkDialog, GtkLabel, GtkMessageDialog, GtkTextView } from '../../vgtk/index.ts';
+import { GtkAboutDialog, GtkBox, GtkComboBoxText, GtkDialog, GtkLabel, GtkMessageDialog } from '../../vgtk/index.ts';
 import type { AboutDialogModel, ChoosePanelRow } from './panel-dialogs.ts';
 
 // gtk/gtkdialog.h
@@ -33,36 +33,27 @@ function messageDialog(type: string, primary: string, secondary: string | null, 
 	return new GtkMessageDialog({ title, 'message-type': type, buttons: 'none', text: primary, 'secondary-text': secondary ?? '', visible: true });
 }
 
-// panel_about_dialog: the GtkAboutDialog fields panel_dialogs_show_about sets
+// panel_dialogs_show_about: gtk_about_dialog_new with the properties it
+// sets, the email hook on "activate-link" and gtk_dialog_run, which makes it
+// modal; the credits page links each author's address as the escaped mailto:
+// uri the hook compares (mailto:tictactoe%40xfce.org)
 function aboutDialog(model: AboutDialogModel, link: (uri: string) => void): GtkDialog {
-	const dialog = new GtkDialog({ title: 'About ' + model.programName, visible: true, resizable: false });
-	const box = new GtkBox({ orientation: 'vertical', spacing: 8, visible: true, 'border-width': 12 });
-	const name = new GtkLabel({ visible: true });
-	name.setMarkup('<span size="xx-large" weight="bold">' + model.programName + ' ' + model.version + '</span>');
-	box.packStart(name, false, false);
-	box.packStart(new GtkLabel({ label: model.comments, visible: true, wrap: true, justify: 'center' }), false, false);
-	const website = new GtkButton({ label: 'Website', visible: true, relief: 'none' });
-	website.connect('clicked', () => link(model.website));
-	box.packStart(website, false, false);
-	box.packStart(new GtkLabel({ label: model.copyright, visible: true }), false, false);
-	const details = new GtkTextView({ visible: false, editable: false });
-	box.packStart(details, true, true);
-	// the credits page: GtkAboutDialog links each author's address as an
-	// escaped mailto: uri, which the activate-link hook sees
-	const credits = new GtkBox({ orientation: 'vertical', visible: false });
-	credits.packStart(new GtkLabel({ label: 'Created by', visible: true }), false, false);
-	for (const author of model.authors) {
-		const match = /^(.*) <(.*)>$/.exec(author);
-		const button = new GtkButton({ label: match ? match[1] : author, visible: true, relief: 'none' });
-		if (match) button.connect('clicked', () => link('mailto:' + encodeURIComponent(match[2])));
-		credits.packStart(button, false, false);
-	}
-	box.packStart(credits, false, false);
-	dialog.getContentArea().packStart(box, true, true);
-	dialog.addButton('Credits', 1).connect('clicked', () => { details.setProperty('visible', false); credits.setProperty('visible', true); });
-	dialog.addButton('License', 2).connect('clicked', () => { credits.setProperty('visible', false); details.getBuffer().setText(model.license); details.setProperty('visible', true); });
-	dialog.addButton('Close', GTK_RESPONSE_CLOSE);
-	dialog.connect('response', (_, response) => { if (response === GTK_RESPONSE_CLOSE || response === -4) dialog.destroy(); });
+	const dialog = new GtkAboutDialog({
+		authors: model.authors, comments: model.comments, copyright: model.copyright, license: model.license,
+		'program-name': model.programName, 'translator-credits': model.translatorCredits, version: model.version,
+		website: model.website, 'logo-icon-name': model.logoIconName, 'logo-icon-url': model.logoIconUrl ?? null,
+		modal: true, visible: true,
+	});
+	// panel_dialogs_show_about_email_hook runs in the worker, which shows its
+	// own error for a uri it cannot open
+	dialog.connect('activate-link', (_dialog, uri: string) => {
+		link(uri);
+		return true;
+	});
+	// gtk_dialog_run returns on a response, or when the hook hides the dialog
+	// for Tic-Tac-Toe; gtk_widget_destroy follows either way
+	dialog.connect('response', () => dialog.destroy());
+	dialog.connect('hide', () => dialog.destroy());
 	return dialog;
 }
 
@@ -74,7 +65,8 @@ export function createCoreDialogs(context: CoreDialogContext): { receive(message
 		receive(message) {
 			if (message.type === 'core-dialog-close') {
 				const { request } = message.payload as unknown as { request: number };
-				open.get(request)?.setProperty('visible', false);
+				// gtk_widget_hide, which also ends a gtk_dialog_run
+				open.get(request)?.hide();
 				return true;
 			}
 			if (message.type !== 'core-dialog') return false;

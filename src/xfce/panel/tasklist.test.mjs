@@ -4,7 +4,8 @@ import { tasklistHandleLength, tasklistHandleRects } from './plugins/tasklist/ta
 import { TasklistWidget, ChildType, SortOrder, MAX_BLINKING_COUNT, strcasecmp } from './plugins/tasklist/tasklist-widget.ts';
 import { XfwScreen, XfwWindowState, XfwWindowCapabilities, windowCapabilitiesFromState, desktopAppInfoGet } from './plugins/tasklist/tasklist-xfw.ts';
 import { preferredLength, sizeLayout, sizeAllocate, OFFSCREEN } from './plugins/tasklist/tasklist-layout.ts';
-import { actionMenuItems, workspaceItemLabel, stripMnemonic, proxyMenuItemMarkup } from './plugins/tasklist/tasklist-menu.ts';
+import { stripMnemonic, proxyMenuItemMarkup } from './plugins/tasklist/tasklist-menu.ts';
+import { workspaceItemLabel, xfwWindowActionMenuData, xfwWindowActionMenuMoveSubmenu, xfwWindowActionMenuUpdate } from './xfw/xfw-window-action-menu.ts';
 
 const windowInfo = (id, extra = {}) => ({
 	id, title: id, appId: id, workspace: 0, minimized: false,
@@ -264,18 +265,21 @@ test('group menu actions act on the visible group windows', async () => {
 test('window actions use the Broadway capabilities', async () => {
 	const { tasklist, wm, screen } = setup([windowInfo('a', { minimized: true })]);
 	const child = tasklist.getChild('w:a');
-	for (const action of ['minimize', 'maximize', 'move', 'resize', 'above', 'pin', 'close']) tasklist.windowAction(child, action);
-	tasklist.windowAction(child, 'workspace', 1);
+	for (const action of ['minimize', 'maximize', 'move', 'resize', 'above', 'pin', 'close']) tasklist.windowAction(child, { action });
+	tasklist.windowAction(child, { action: 'workspace', workspace: 1 });
+	tasklist.windowAction(child, { action: 'workspace', direction: 2 });
 	await screen.idle();
 	// a minimized window cannot maximize; move, resize, layers and workspaces are unsupported
 	assert.deepEqual(wm.calls, [['unminimize', 'a'], ['close', 'a']]);
-	const items = actionMenuItems(child.window.getState(), child.window.getCapabilities(), wm.listWorkspaces(), 0);
-	assert.deepEqual(items.filter(i => i.visible).map(i => [stripMnemonic(i.label), i.sensitive]), [
-		['Unminimize', true], ['Maximize', false], ['Move', false], ['Resize', false], ['', true], ['Always on Top', false],
-		['Always on Visible Workspace', false], ['Only on This Workspace', false], ['', true], ['Close', true],
-	]);
-	const all = actionMenuItems(0, 0x7fff, wm.listWorkspaces(), 0).find(i => i.kind === 'submenu');
-	assert.deepEqual(all.submenu.map(i => [i.label, i.sensitive]), [['Workspace _1', false], ['Workspace _2', true]]);
+	const items = xfwWindowActionMenuUpdate(xfwWindowActionMenuData(child.window, tasklist.actionMenuWorkspaces()));
+	assert.deepEqual(items, {
+		min: { label: 'Unmi_nimize', sensitive: true }, max: { label: 'Ma_ximize', sensitive: false },
+		move: { sensitive: false }, resize: { sensitive: false }, above: { active: false, sensitive: false },
+		pinned: false, pin: { sensitive: false }, unpin: { sensitive: false },
+		moveLeft: false, moveRight: false, moveUp: false, moveDown: false, moveWorkspace: null,
+	});
+	const all = xfwWindowActionMenuMoveSubmenu({ state: 0, capabilities: 0x7fff, workspace: 0, workspaces: wm.listWorkspaces(), neighbors: [false, false, false, false] });
+	assert.deepEqual(all.map(i => [i.label, i.sensitive]), [['Workspace _1', false], ['Workspace _2', true]]);
 	assert.equal(workspaceItemLabel(null, 0), 'Workspace _1');
 	assert.equal(workspaceItemLabel('Mail', 1), 'Mail (_2)');
 	assert.equal(workspaceItemLabel('a_b', 11), 'a_b');
