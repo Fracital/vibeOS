@@ -22,4 +22,3 @@ export async function ffDetectUptime(ff: FF, result: FFUptimeResult): Promise<st
 	// CLOCK_BOOTTIME (7) fails with EINVAL there
 	return 'clock_gettime(CLOCK_BOOTTIME) failed';
 }
-

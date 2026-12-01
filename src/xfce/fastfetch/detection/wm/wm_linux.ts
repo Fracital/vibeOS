@@ -147,5 +147,3 @@ export async function ffDetectWMVersion(ff: FF, wmName: FFstrbuf | null, result:
 	if (ffStrbufEqualS(wmName, 'Openbox')) return getByPathAndVersion(ff, result, 'openbox', '--version', '0.0.0'.length, firstLineLastWord);
 	return 'Unsupported WM';
 }
-
-

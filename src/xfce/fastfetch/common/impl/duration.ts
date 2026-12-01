@@ -51,4 +51,3 @@ export function ffDurationAppendNum(ff: FF, totalSeconds: number, result: FFstrb
 		else ffStrbufAppendS(result, minutes === 1 ? 'min' : 'mins');
 	}
 }
-

@@ -242,4 +242,3 @@ export async function ffDetectTerminalFont(ff: FF, result: FFTerminalFontResult)
 	if (result.error.length === 0 && result.font.pretty.length === 0) ffStrbufAppendF(result.error, 'Unknown terminal: %s', terminal.processName.chars);
 	return result.error.length === 0;
 }
-

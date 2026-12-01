@@ -24,4 +24,3 @@ export function ffSizeAppendNum(ff: FF, bytes: bigint | number, result: FFstrbuf
 		default: appendNum(ff, result, bytes, 1024, ['B']); break;
 	}
 }
-

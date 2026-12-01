@@ -319,5 +319,3 @@ export async function ffDetectTerminalFontPlatform(ff: FF, terminal: FFTerminalR
 	else return false;
 	return true;
 }
-
-
