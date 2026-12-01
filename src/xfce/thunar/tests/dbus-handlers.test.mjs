@@ -235,7 +235,6 @@ test('handlers validate first; jobs reply at once, window dialogs need a window,
 		await assert.rejects(fm('DisplayFileProperties','sss','/tmp/file','',''),noWindow);
 		await assert.rejects(fm('DisplayPreferencesDialog','ss','nowhere',''),badDisplay);
 		// the dialog is built by the topmost window; a daemon has none
-		const noWindow=notPorted('A Thunar dialog without a Thunar window');
 		await assert.rejects(fm('DisplayPreferencesDialog','ss','',''),noWindow);
 
 		// the transfer jobs are queued and the call returns at once, as
