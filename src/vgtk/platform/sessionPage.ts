@@ -248,6 +248,9 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				render(window){window.content.append(frame);},
 			});
 			if(view.window)win.setTransientFor(view.window);
+			// _NET_WM_PID: a GTK dialog belongs to its process like the wasm
+			// program's dialogs do, so pid-keyed WM and taskmanager lookups see it
+			const ownerPid=view.window?.element.dataset.gtkPid;if(ownerPid)win.element.dataset.gtkPid=ownerPid;
 			const display=getWmHost()?.display;
 			const active=display?.activeMonitor();
 			const desktopParent=!view.window&&display?desktopParentAllocation(
