@@ -355,7 +355,7 @@ async function query_can_write(fs: MousepadFileSystem, file: MousepadGFile, erro
 }
 
 // gio/gfile.c g_file_load_contents over gio/glocalfile.c g_local_file_read
-async function g_file_load_contents(fs: MousepadFileSystem, file: MousepadGFile, error: GErrorRef | null): Promise<{ contents: Uint8Array; etag: string | null } | null> {
+export async function g_file_load_contents(fs: MousepadFileSystem, file: MousepadGFile, error: GErrorRef | null): Promise<{ contents: Uint8Array; etag: string | null } | null> {
 	const path = file.path;
 	if (path == null) {
 		g_set_error(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED, 'Operation not supported');
@@ -1695,9 +1695,9 @@ function errorFromGError(gerror: GError): Error {
 
 // mousepad_window_open_file: the chooser requires an existing file, while
 // application_open permits a named empty document for a missing file.
-export async function loadDocumentFile(fs: MousepadFileSystem, path: string, settings?: MousepadFileSettings, options: { mustExist?: boolean; encoding?: number; userSetEncoding?: boolean } = {}): Promise<MousepadLoadedDocument> {
+export async function loadDocumentFile(fs: MousepadFileSystem, path: string, settings?: MousepadFileSettings, options: { mustExist?: boolean; encoding?: number; userSetEncoding?: boolean; confirmEncoding?: MousepadFileEnv['confirmEncoding'] } = {}): Promise<MousepadLoadedDocument> {
 	const buffer = new MousepadStringBuffer();
-	const file = mousepad_file_new(buffer, { fs, settings });
+	const file = mousepad_file_new(buffer, { fs, settings, confirmEncoding: options.confirmEncoding });
 	try {
 		await mousepad_file_set_location(file, MousepadGFile.newForPath(path), MOUSEPAD_LOCATION_REVERT);
 		if (options.encoding !== undefined) mousepad_file_set_encoding(file, options.encoding);

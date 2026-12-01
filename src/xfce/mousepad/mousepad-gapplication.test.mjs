@@ -441,3 +441,164 @@ test('read-only documents offer Save As on close rather than overwrite',async()=
 		assert.equal(h.files.get(doc.path),'alpha\n');assert.equal(h.files.get('/home/user/writable.txt'),'edited');
 	}finally{h.close();}
 });
+
+// the view half of mousepad-encoding-dialog.c for the tests: the reads the
+// radio buttons and combo box would ask for, and the response
+const encodingDialog={
+	shown:w=>last(w,'encoding-dialog'),
+	tested:w=>last(w,'encoding-dialog-tested'),
+	async read(w,encoding){
+		const request=last(w,'encoding-dialog').request,serial=(w.readSerial=(w.readSerial??0)+1);
+		const before=w.sent.filter(([t])=>t==='encoding-dialog-preview').length;
+		await w.receive({type:'encoding-dialog-read',payload:{request,serial,encoding}});
+		await until(()=>w.sent.filter(([t])=>t==='encoding-dialog-preview').length>before,'preview');
+		return last(w,'encoding-dialog-preview');
+	},
+	respond:(w,response)=>w.receive({type:'encoding-dialog-response',payload:{request:last(w,'encoding-dialog').request,response}}),
+};
+const MOUSEPAD_RESPONSE_CANCEL=0,MOUSEPAD_RESPONSE_OK=8;
+
+test('a latin1 file in UTF-8 runs the encoding dialog, the remote waits, ISO-8859-1 loads it',async()=>{
+	const h=harness();
+	const enc=await import('./mousepad-encoding.ts');
+	try{
+		h.files.set('/home/user/latin1.txt',Uint8Array.of(99,97,102,233,10));
+		const primary=h.launch(['mousepad','a.txt']);
+		await until(()=>last(primary.windows[0]??{sent:[]},'state')?.documents.length,'primary window');
+		const w=primary.windows[0];
+		const remote=h.launch(['mousepad','latin1.txt']);
+		let finished=false;remote.done.then(()=>{finished=true;});
+		await until(()=>encodingDialog.shown(w),'encoding dialog');
+		assert.equal(encodingDialog.shown(w).title,'The document is not UTF-8 valid.');
+		assert.equal(encodingDialog.shown(w).system,false);
+		await until(()=>encodingDialog.tested(w),'encodings tested');
+		const tested=encodingDialog.tested(w);
+		assert.equal(tested.defaultLabel,'Default (UTF-8, partial)');
+		assert.equal(tested.subtitle,'Other valid encodings were found, please choose below.');
+		assert.equal(tested.activate,'other');
+		assert.equal(tested.otherLabel,undefined);
+		const charsets=tested.rows.map(([label])=>label);
+		assert.ok(charsets.includes('ISO-8859-1')&&charsets.includes('WINDOWS-1252')&&!charsets.includes('SHIFT_JIS'));
+		// what musl cannot open is never proposed
+		assert.ok(!charsets.includes('IBM850')&&!charsets.includes('UTF-7'));
+		assert.ok(w.sent.filter(([t])=>t==='encoding-dialog-progress').length>40);
+		// the remote's command line has not returned while the dialog runs
+		await tick(30);
+		assert.equal(finished,false);
+		assert.equal(last(w,'state').documents.length,1);
+		// the preview for an encoding that fails, then the chosen one
+		const failed=await encodingDialog.read(w,enc.MOUSEPAD_ENCODING_UTF_7);
+		assert.deepEqual([failed.ok,failed.text,failed.error],[false,'','<b>Conversion from character set \u201cUTF-7\u201d to \u201cUTF-8\u201d is not supported.</b>']);
+		const preview=await encodingDialog.read(w,enc.MOUSEPAD_ENCODING_ISO_8859_1);
+		assert.deepEqual([preview.ok,preview.text,preview.error],[true,'café\n',null]);
+		await encodingDialog.respond(w,MOUSEPAD_RESPONSE_OK);
+		assert.deepEqual(await remote.done,{code:0});
+		assert.ok(w.sent.some(([t,p])=>t==='encoding-dialog-close'&&p.request===encodingDialog.shown(w).request));
+		const doc=last(w,'state').documents.at(-1);
+		assert.equal(doc.path,'/home/user/latin1.txt');
+		assert.equal(doc.text,'café\n');
+		assert.equal(doc.format.encoding,enc.MOUSEPAD_ENCODING_ISO_8859_1);
+		for(const window of primary.windows)await window.onClose();
+		assert.deepEqual(await primary.done,{code:0});
+	}finally{h.close();}
+});
+
+test('Cancel in the encoding dialog opens no tab, and a window left empty goes away',async()=>{
+	const h=harness();
+	try{
+		h.files.set('/home/user/latin1.txt',Uint8Array.of(0xe9));
+		const primary=h.launch(['mousepad','a.txt']);
+		await until(()=>last(primary.windows[0]??{sent:[]},'state')?.documents.length,'primary window');
+		// tab mode: the active window keeps its tabs
+		const first=h.launch(['mousepad','latin1.txt']);
+		const w=primary.windows[0];
+		await until(()=>encodingDialog.shown(w),'encoding dialog');
+		await encodingDialog.respond(w,MOUSEPAD_RESPONSE_CANCEL);
+		assert.deepEqual(await first.done,{code:0});
+		assert.deepEqual(last(w,'state').documents.map(d=>d.path),['/home/user/a.txt']);
+		// window mode: the new window has no document and is destroyed
+		const second=h.launch(['mousepad','--opening-mode=window','latin1.txt']);
+		await until(()=>primary.windows[1]&&encodingDialog.shown(primary.windows[1]),'second dialog');
+		const w2=primary.windows[1];
+		// closing the dialog (Escape, the WM) is not OK either
+		await w2.receive({type:'encoding-dialog-response',payload:{request:encodingDialog.shown(w2).request,response:-4}});
+		assert.deepEqual(await second.done,{code:0});
+		assert.equal(w2.closed,true);
+		assert.equal(w.closed,false);
+		await w.onClose();
+		assert.deepEqual(await primary.done,{code:0});
+	}finally{h.close();}
+});
+
+test('--encoding without a value runs the dialog, --encoding= is an invalid encoding',async()=>{
+	const h=harness();
+	const enc=await import('./mousepad-encoding.ts');
+	try{
+		h.files.set('/home/user/sjis.txt',Uint8Array.of(0x82,0xa0,0x0a));h.files.set('/home/user/other.txt','other\n');
+		const primary=h.launch(['mousepad','a.txt']);
+		await until(()=>last(primary.windows[0]??{sent:[]},'state')?.documents.length,'primary window');
+		const w=primary.windows[0];
+		// G_OPTION_FLAG_OPTIONAL_ARG: the last argument, or one before a dash, has no value
+		const remote=h.launch(['mousepad','b.txt','--encoding']);
+		await until(()=>encodingDialog.shown(w),'encoding dialog');
+		// the document's file starts in the default encoding, so even valid
+		// UTF-8 is "not valid" here, as upstream says
+		assert.equal(encodingDialog.shown(w).title,'The document is not UTF-8 valid.');
+		await until(()=>encodingDialog.tested(w),'encodings tested');
+		assert.equal(encodingDialog.tested(w).defaultLabel,'Default (UTF-8)');
+		assert.equal(encodingDialog.tested(w).activate,'default-toggled');
+		await encodingDialog.read(w,enc.MOUSEPAD_ENCODING_UTF_8);
+		await encodingDialog.respond(w,MOUSEPAD_RESPONSE_OK);
+		assert.deepEqual(await remote.done,{code:0});
+		assert.equal(last(w,'state').documents.at(-1).text,'beta\n');
+		// a SHIFT_JIS file through the dialog
+		const sjis=h.launch(['mousepad','--encoding','--','sjis.txt']);
+		await until(()=>w.sent.filter(([t])=>t==='encoding-dialog').length===2,'second dialog');
+		await until(()=>w.sent.filter(([t])=>t==='encoding-dialog-tested').length===2,'second test');
+		assert.ok(encodingDialog.tested(w).rows.some(([label])=>label==='SHIFT_JIS'));
+		const preview=await encodingDialog.read(w,enc.MOUSEPAD_ENCODING_SHIFT_JIS);
+		assert.equal(preview.text,'あ\n');
+		await encodingDialog.respond(w,MOUSEPAD_RESPONSE_OK);
+		assert.deepEqual(await sjis.done,{code:0});
+		const doc=last(w,'state').documents.at(-1);
+		assert.deepEqual([doc.text,doc.format.encoding],['あ\n',enc.MOUSEPAD_ENCODING_SHIFT_JIS]);
+		// "--encoding=" passes the empty string: mousepad_encoding_find fails
+		const empty=h.launch(['mousepad','--encoding=','other.txt']);
+		assert.deepEqual(await empty.done,{code:0});
+		assert.equal(empty.out.stderr,"Invalid encoding '': ignored\n");
+		assert.equal(w.sent.filter(([t])=>t==='encoding-dialog').length,2);
+		for(const window of primary.windows)await window.onClose();
+		assert.deepEqual(await primary.done,{code:0});
+	}finally{h.close();}
+});
+
+test('a BOM that disagrees with the chosen encoding asks mousepad_dialogs_confirm_encoding',async()=>{
+	const h=harness();
+	const enc=await import('./mousepad-encoding.ts');
+	try{
+		h.files.set('/home/user/bom.txt',Uint8Array.of(0xef,0xbb,0xbf,0x61,0x0a));
+		const primary=h.launch(['mousepad','a.txt']);
+		await until(()=>last(primary.windows[0]??{sent:[]},'state')?.documents.length,'primary window');
+		const w=primary.windows[0];
+		const confirm=async(answer)=>{
+			const asked=w.sent.filter(([t])=>t==='encoding-confirm').length;
+			const remote=h.launch(['mousepad','--encoding=ISO-8859-1','bom.txt']);
+			await until(()=>w.sent.filter(([t])=>t==='encoding-confirm').length>asked,'confirm');
+			const question=last(w,'encoding-confirm');
+			assert.deepEqual([question.charset,question.userCharset],['UTF-8','ISO-8859-1']);
+			await w.receive({type:'encoding-dialog-response',payload:{request:question.request,response:answer}});
+			assert.deepEqual(await remote.done,{code:0});
+			const doc=last(w,'state').documents.find(d=>d.path==='/home/user/bom.txt');
+			await w.receive({type:'close-tab',payload:{id:doc.id}});
+			return doc;
+		};
+		// Yes keeps ISO-8859-1 and reads the BOM bytes as text
+		const yes=await confirm(-8);
+		assert.deepEqual([yes.text,yes.format.encoding,yes.format.write_bom],['ï»¿a\n',enc.MOUSEPAD_ENCODING_ISO_8859_1,false]);
+		// No (or closing it) uses the BOM's encoding
+		const no=await confirm(-9);
+		assert.deepEqual([no.text,no.format.encoding,no.format.write_bom],['a\n',enc.MOUSEPAD_ENCODING_UTF_8,true]);
+		for(const window of primary.windows)await window.onClose();
+		assert.deepEqual(await primary.done,{code:0});
+	}finally{h.close();}
+});

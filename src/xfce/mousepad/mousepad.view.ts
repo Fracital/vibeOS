@@ -1,7 +1,8 @@
 // Mousepad 0.7.0 e9b6bebf, mousepad-window.c, mousepad-document.c.
 // Partial view adapter: menu bar, notebook, text view, open/close dialogs.
-// GtkMenuBar, title updates, exact text layout, settings, encoding and
-// remaining actions pending. No browser textarea or private GTK renderer.
+// GtkMenuBar, title updates, exact text layout, settings and the
+// remaining actions pending (the encoding dialog is
+// mousepad-encoding-dialog.view.ts). No browser textarea or private GTK renderer.
 import {GtkWindow} from '../../vgtk/widgets/window';
 import {GtkBox} from '../../vgtk/widgets/box';
 import {GtkMenu,GtkMenuItem,GtkCheckMenuItem,GtkRadioMenuItem} from '../../vgtk/widgets/menu';
@@ -13,7 +14,8 @@ import {GtkFileChooserDialog} from '../../vgtk/widgets/chooser';
 import {GtkSpinButton} from '../../vgtk/widgets/spinButton';
 import {mousepadCursorOffset,mousepadCursorPosition,mousepadLineColumns} from './mousepad-cursor';
 import {GtkTextView} from '../../vgtk/widgets/textView';
-import type {ViewContext,ViewProgram,ProgramMessage} from '../../vgtk/shell';
+import type {ViewContext,ViewProgram,ProgramMessage,CloneValue} from '../../vgtk/shell';
+import {MousepadEncodingDialogView} from './mousepad-encoding-dialog.view';
 import type {GuestFileEntry} from '../../vgtk/platform/choosers';
 import {changeCase,duplicate,deleteLine,clipboardEdit} from './mousepad-edit';
 import {GtkSourceBuffer} from './gtksourceview/gtksourcebuffer';
@@ -54,6 +56,8 @@ export function createView(ctx:ViewContext):ViewProgram{
 	const bars=new MousepadWindowBarsView(ctx,{box,menubar:bar,current,tabWidth:()=>tabWidth});
 	function closeDialog(){const old=dialog;dialog=undefined;chooser=undefined;saveChooser=undefined;unmount?.();unmount=undefined;old?.destroy();}
 	function showDialog(d:GtkDialog){closeDialog();dialog=d;unmount=ctx.mountTransient?.(d);if(!unmount)throw Error('Mousepad dialog requires transient host');}
+	// the encoding dialog and questions of mousepad-encoding-dialog.ts
+	const encodingDialogs=new MousepadEncodingDialogView({send:(type,payload)=>ctx.send(type,payload as CloneValue),show:showDialog,close:d=>{if(dialog===d)closeDialog();else d.destroy();}});
 	function question(data:{request:number;basename:string;path?:string},title:string,text:string,secondary:string,buttons:[string,string][],defaultChoice:string){
 		const d=new GtkMessageDialog({title,modal:true,'message-type':'question',text,'secondary-text':secondary,visible:true});
 		const choices=new Map<number,string>();
@@ -252,6 +256,7 @@ export function createView(ctx:ViewContext):ViewProgram{
 		receive(message:ProgramMessage){
 			if(dead)return;
 			if(bars.receive(message))return;
+			if(encodingDialogs.receive(message))return;
 			if(message.type==='state'){
 				const state=message.payload as unknown as {documents:DocumentState[];active:number|null;home:string;tabWidth?:number;alwaysShowTabs?:boolean;cycleTabs?:boolean};
 				sync=true;

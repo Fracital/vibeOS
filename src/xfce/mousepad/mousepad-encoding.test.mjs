@@ -315,8 +315,8 @@ test('unsupported and decode-only charsets fail like iconv_open EINVAL',{skip},(
 	for(const cs of [...noConversion,'x-unknown'])cases.push(['UTF-8',cs,Uint8Array.of(0x41)],[cs,'UTF-8',Uint8Array.of(0x41)]);
 	for(const cs of decodeOnly)cases.push([cs,'UTF-8',Uint8Array.of(0x41)]);
 	assert.equal(differential(cases),noConversion.length*2+2+decodeOnly.length);
-	assert.equal(convert('GBK','UTF-8',Uint8Array.of(0x41)),'ERR g_convert_error 0 Conversion from character set “UTF-8” to “GBK” is not supported');
-	assert.equal(convert('UTF-8','UTF-7',Uint8Array.of(0x41)),'ERR g_convert_error 0 Conversion from character set “UTF-7” to “UTF-8” is not supported');
+	assert.equal(convert('GBK','UTF-8',Uint8Array.of(0x41)),'ERR g_convert_error 0 Conversion from character set \u201cUTF-8\u201d to \u201cGBK\u201d is not supported');
+	assert.equal(convert('UTF-8','UTF-7',Uint8Array.of(0x41)),'ERR g_convert_error 0 Conversion from character set \u201cUTF-7\u201d to \u201cUTF-8\u201d is not supported');
 });
 
 test('single-byte decoders: every byte of every charset',{skip},()=>{

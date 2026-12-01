@@ -17,7 +17,8 @@ import type {MousepadDocument} from './mousepad-document';
 import type {MousepadWindow} from './mousepad-window';
 import {loadDocumentFile,saveDocumentFile,documentFileVersion,sameFileVersion,defaultFileFormat,G_IO_ERROR_WRONG_ETAG,G_IO_ERROR_PERMISSION_DENIED,G_IO_ERROR_READ_ONLY,type MousepadFileSettings} from './mousepad-file';
 import {mousepadCursorOffset} from './mousepad-cursor';
-import {mousepad_encoding_find,mousepad_encoding_get_default,mousepad_encoding_get_charset,MOUSEPAD_N_ENCODINGS,MOUSEPAD_ENCODING_NONE,MOUSEPAD_ENCODING_UTF_8,MOUSEPAD_ENCODING_UTF_7,MOUSEPAD_ENCODING_UTF_16LE,MOUSEPAD_ENCODING_UTF_16BE,MOUSEPAD_ENCODING_UTF_32LE,MOUSEPAD_ENCODING_UTF_32BE} from './mousepad-encoding';
+import {MousepadEncodingDialogs,mousepadWindowOpenFile,ENCODING_DIALOG_MESSAGES,type EncodingDialogEnv} from './mousepad-encoding-dialog';
+import {mousepad_encoding_get_system,mousepad_encoding_find,mousepad_encoding_get_default,mousepad_encoding_get_charset,MOUSEPAD_N_ENCODINGS,MOUSEPAD_ENCODING_UTF_8,MOUSEPAD_ENCODING_UTF_7,MOUSEPAD_ENCODING_UTF_16LE,MOUSEPAD_ENCODING_UTF_16BE,MOUSEPAD_ENCODING_UTF_32LE,MOUSEPAD_ENCODING_UTF_32BE} from './mousepad-encoding';
 import {MOUSEPAD_SETTING,mousepadSettingsInit,mousepadSettingsFinalize,mousepadSettingGetBoolean,mousepadSettingGetUint,mousepadSettingGetString,mousepadSettingGetEnum,mousepadSettingConnect,mousepadSettingDisconnect,mousepadSettingGetStrv,mousepadSettingSetBoolean,mousepadSettingSetUint,mousepadSettingSetStrv,mousepadSettingReset} from './mousepad-settings';
 import {MousepadSearchSettingsHost} from './mousepad-search-settings';
 import {MousepadPrefsController} from './mousepad-prefs-dialog';
@@ -64,6 +65,11 @@ export async function runMousepad(io:NativeCliInvocation,services:PlatformServic
 	let gapp!:GApplication,requestSerial=0,lastSaveFolder=home,searchSettings:MousepadSearchSettingsHost|undefined;
 	let prefs:MousepadPrefsController|undefined,bars:MousepadWindowBars|undefined;
 	const createDocument=()=>{const d=app.createDocument();d.format=defaultFileFormat(fileSettings);return d;};
+	// mousepad-encoding-dialog.c and mousepad_dialogs_confirm_encoding, whose
+	// parent is gtk_application_get_active_window
+	const encodingEnv:EncodingDialogEnv={fs,settings:fileSettings,defaultEncoding:()=>encodings.getDefault(),systemEncoding:()=>mousepad_encoding_get_system()};
+	const encodingDialogs=new MousepadEncodingDialogs(encodingEnv);
+	const confirmEncoding=(charset:string,userCharset:string|null)=>encodingDialogs.confirmEncoding(app.activeWindow&&bound.get(app.activeWindow)?.native,charset,userCharset);
 	const state=(entry:Bound)=>entry.native.send('state',{documents:entry.window.documents.map(d=>({...d.snapshot()})),active:entry.window.active,home,tabWidth:mousepadSettingGetUint(MOUSEPAD_SETTING.TAB_WIDTH),alwaysShowTabs:mousepadSettingGetBoolean(MOUSEPAD_SETTING.ALWAYS_SHOW_TABS),cycleTabs:mousepadSettingGetBoolean(MOUSEPAD_SETTING.CYCLE_TABS)} as unknown as CloneValue);
 	const retitle=(entry:Bound)=>void entry.native.setTitle(entry.window.getTitle()).catch(()=>{});
 	const refresh=(entry:Bound)=>{if(bound.get(entry.window)===entry){state(entry);retitle(entry);}};
@@ -72,7 +78,7 @@ export async function runMousepad(io:NativeCliInvocation,services:PlatformServic
 		const entry=bound.get(window);
 		window.destroy();
 		if(!entry)return;
-		bound.delete(window);entry.pending?.resolve({choice:'cancel'});entry.pending=undefined;
+		bound.delete(window);entry.pending?.resolve({choice:'cancel'});entry.pending=undefined;encodingDialogs.closeAll(entry.native);
 		bars?.detach(entry.native);await prefs?.windowClosed(entry.native);
 		try{await entry.native.close();}finally{gapp.release();}
 	};
@@ -190,7 +196,7 @@ export async function runMousepad(io:NativeCliInvocation,services:PlatformServic
 			if(reply.choice!=='reload')return false;
 		}
 		const previousRevision=doc.revision;
-		const loaded=await loadDocumentFile(fs,doc.path,fileSettings,{mustExist:true,encoding:doc.format.encoding,userSetEncoding:true});
+		const loaded=await loadDocumentFile(fs,doc.path,fileSettings,{mustExist:true,encoding:doc.format.encoding,userSetEncoding:true,confirmEncoding});
 		if(!live(entry,doc)||doc.revision!==previousRevision)return false;
 		doc.text=loaded.text;doc.modified=loaded.modified;doc.format=loaded.format;doc.version=loaded.version;doc.readOnly=loaded.readOnly;
 		doc.revision++;doc.cursorOffset=mousepadCursorOffset(doc.text,line,column,mousepadSettingGetUint(MOUSEPAD_SETTING.TAB_WIDTH));
@@ -201,6 +207,7 @@ export async function runMousepad(io:NativeCliInvocation,services:PlatformServic
 		const entry=get();if(!entry)return;
 		const win=entry.window;
 		try{
+			if(encodingDialogs.receive(message))return;
 			if(await prefs?.receive(entry.native,message))return;
 			const p=(message.payload??{}) as {group?:string;name?:string;id?:number;path?:string;text?:string;modified?:boolean;revision?:number;generation?:number;index?:number;request?:number;choice?:string;encoding?:number;lineEnding?:number;writeBom?:boolean;line?:number;column?:number};
 			const doc=win.documents.find(d=>d.id===p.id);
@@ -264,31 +271,40 @@ export async function runMousepad(io:NativeCliInvocation,services:PlatformServic
 				return entry?await closeDocument(entry,document):false;
 			});
 			try{
-				const native=await view!.openWindow!({...viewOptions,title:window.getTitle()},receive(()=>entry),async()=>{if(entry)await closeWindow(entry);},['dialog-answer','directory','search-setting','search-history',...PREFS_VIEW_MESSAGES]);
+				const native=await view!.openWindow!({...viewOptions,title:window.getTitle()},receive(()=>entry),async()=>{if(entry)await closeWindow(entry);},['dialog-answer','directory','search-setting','search-history',...PREFS_VIEW_MESSAGES,...ENCODING_DIALOG_MESSAGES]);
 				entry={window,native,busy:false};
 				bound.set(window,entry);gapp.hold();bars?.attach(native);
 				if(searchSettings)native.send('search-settings',searchSettings.snapshot() as unknown as CloneValue);
 			}catch(error){window.destroy();throw error;}
 			return window;
 		},
+		// mousepad_window_open_files: the encoding dialog runs on this window,
+		// and the count is the tabs gained, -1 for a window left without any
 		async openFiles(window,files:readonly OpenRequest[]){
-			let opened=0;
+			const tabsIn=window.documents.length;
 			for(const file of files){
 				const existing=window.documents.find(d=>d.path===file.path);
-				if(existing){window.select(existing.id);opened++;continue;}
+				if(existing){window.select(existing.id);continue;}
+				const entry=bound.get(window);if(!entry)break;
 				try{
 					const path=guestPath(file.path.startsWith('/')?file.path:io.cwd+'/'+file.path);
-					if(file.encoding===MOUSEPAD_ENCODING_NONE)throw Error('Mousepad: the encoding dialog is not available in this build');
-					const loaded=await loadDocumentFile(fs,path,fileSettings,{mustExist:file.mustExist??false,encoding:file.encoding,userSetEncoding:file.userSetEncoding});
+					const opened=await mousepadWindowOpenFile(encodingDialogs,encodingEnv,entry.native,confirmEncoding,{path,encoding:file.encoding,userSetEncoding:file.userSetEncoding,mustExist:file.mustExist??false});
+					if(opened.kind==='cancelled')continue;
+					if(opened.kind==='failed')throw Error(opened.error?.message??'Failed to open the document');
+					// the window may be gone, e.g. by app.quit during the dialog
+					if(bound.get(window)!==entry)break;
+					const loaded=opened.document;
 					const document=app.createDocument(path,loaded.text);
 					document.modified=loaded.modified;document.format=loaded.format;document.version=loaded.version;document.readOnly=loaded.readOnly;
 					if(file.userSetCursor)document.cursorOffset=mousepadCursorOffset(loaded.text,file.line,file.column,mousepadSettingGetUint(MOUSEPAD_SETTING.TAB_WIDTH));
-					window.addDocument(document);opened++;
+					window.addDocument(document);
 				}
-				catch(error){const entry=bound.get(window);entry?.native.send('error',String(error));if(!opened)opened=-1;}
+				catch(error){bound.get(window)?.native.send('error',String(error));}
 			}
-			const entry=bound.get(window);if(entry)refresh(entry);
-			return opened;
+			const entry=bound.get(window);if(!entry)return -1;
+			refresh(entry);
+			const tabsOut=window.documents.length;
+			return tabsOut>0?tabsOut-tabsIn:-1;
 		},
 		async newDocument(window){window.addDocument(createDocument());const entry=bound.get(window);if(entry)refresh(entry);},
 		async present(window){app.focusWindow(window);const entry=bound.get(window);if(entry){refresh(entry);entry.native.send('present');}},
