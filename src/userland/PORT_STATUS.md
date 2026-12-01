@@ -865,3 +865,43 @@ setuid or authentication), chown and chgrp to another user (no second
 uid), gcc and make (no native toolchain in the guest), tmux (needs a
 PTY multiplexer the session does not offer), ping and traceroute (no ICMP
 or raw sockets from a page; the Wisp relay carries TCP and UDP only).
+
+## findutils 4.10.0: find and xargs (2026-12-01)
+
+Source: https://ftp.gnu.org/gnu/findutils/findutils-4.10.0.tar.xz
+SHA256: 1387e0b67ff247d2abde998f90dfbf70c1491391a59ddfecb8ae698789f0a4f5
+Reused read-only .claude/upstream-src/findutils-4.10.0. Devbox GNU
+version 4.10.0 (/usr/bin/find, /usr/bin/xargs).
+
+find and xargs replace the Dusk 1.0.1 shell built-ins of the same name,
+which returned their whole output only when they finished and did not
+implement GNU options (find --version: "unknown predicate"). Translated
+in src/userland/findutils/: find/parser.c, pred.c, tree.c, util.c,
+print.c, exec.c, fstype.c, ftsfind.c; xargs/xargs.c; lib/buildcmd.c,
+listfile.c, regextype.c, printquoted.c, qmark.c, safe-atoi.c; gnulib
+fts.c, fnmatch_loop.c, modechange.c, quotearg.c, human.c, filemode.c,
+nstrftime.c, parse-datetime.y, regcomp.c (as a translator to JS
+matchers); glibc vfprintf and strftime for the formats find builds.
+
+Byte comparisons against GNU in the C locale (node --test
+src/userland/findutils/): find 817 cases (every predicate, action,
+option, -printf directive, time format, operator error, -D output and
+exit status; 14 cases that delete or write files run on fresh fixture
+copies), xargs 219, regex 8268, parse_datetime 4919, printf/strftime/
+human/filemode/-ls 149629.
+
+Output streams: the guest System coalesces stdout for at most 15 ms
+(findutils.command.ts), so find prints while it walks.
+
+Not equivalent:
+- Only the C locale: no UTF-8 quoting (curly quotes, multibyte
+  printable checks) when LANG names UTF-8.
+- The guest readdir has no d_type or d_ino, so every entry is stat'ed
+  (GNU skips the stat for most entries); the results are the same.
+- fts: no batched reads past 100000 entries and no inode sort of
+  directories over 10000 entries (order of huge directories only).
+- -exec and xargs children read EOF on stdin instead of sharing the
+  descriptor; -ok children get EOF where GNU leaves fd 0 closed (EBADF).
+- -context and %Z: SELinux is never enabled (as on devbox).
+- regex: four glibc misses with back references to copied groups
+  (findutils/regex.ts treeMatch comment) match in the port.
