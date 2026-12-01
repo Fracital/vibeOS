@@ -39,7 +39,7 @@ export const optionEntries:readonly MousepadOptionEntry[]=[
 	{longName:'',shortName:'',arg:'filename-array',argDescription:'[FILES...]'},
 ];
 
-export interface OpenRequest {path:string;encoding:number;userSetEncoding:boolean;userSetCursor:boolean;line:number;column:number}
+export interface OpenRequest {path:string;encoding:number;userSetEncoding:boolean;userSetCursor:boolean;line:number;column:number;mustExist?:boolean}
 // The window and file side the application drives: mousepad-window.c and
 // the view host. Each returns what its C counterpart returns.
 export interface MousepadWindowHost {

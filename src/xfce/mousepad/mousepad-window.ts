@@ -28,6 +28,19 @@ export class MousepadWindow{
 	}
 	getActive():MousepadDocument|undefined{return this.documents.find(d=>d.id===this.active);}
 	select(id:number):void{if(this.documents.some(d=>d.id===id))this.active=id;}
+	// gtk_notebook page order, used by insertion, close and tab actions.
+	reorder(id:number,index:number):void{
+		const from=this.documents.findIndex(d=>d.id===id);
+		if(from<0||!Number.isInteger(index)||index<0||index>=this.documents.length||from===index)return;
+		this.documents.splice(index,0,this.documents.splice(from,1)[0]);
+	}
+	goToTab(index:number):void{if(Number.isInteger(index)&&index>=0&&index<this.documents.length)this.active=this.documents[index].id;}
+	stepTab(direction:-1|1,cycle:boolean):void{
+		const current=this.documents.findIndex(d=>d.id===this.active),count=this.documents.length;
+		if(current<0||count<2)return;
+		const next=current+direction;
+		this.goToTab(cycle?(next+count)%count:next);
+	}
 	getTitle():string{
 		const doc=this.getActive();
 		return doc?(doc.modified?'*':'')+(doc.path??doc.getBasename())+' - Mousepad':'Mousepad';

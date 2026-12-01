@@ -86,8 +86,8 @@ function workers(){
 	const list=[];
 	return {
 		list,
-		async create(context,setTitle){
-			const worker={context,received:[],disposed:false,tab:0,
+		async create(context,setTitle,openNewWindow){
+			const worker={context,openNewWindow,received:[],disposed:false,tab:0,
 				async receive(message){
 					worker.received.push(message);
 					if(message.type==='window-init'){worker.tab++;context.send('tabs',{pages:[{id:worker.tab}],activeId:worker.tab});await setTitle?.('Thunar window');}
@@ -176,6 +176,15 @@ test('a second Thunar opens its window in the primary and exits 0', async()=>{
 		assert.equal(missing.out.stderr,'Thunar: Failed to open "nothing": Error when getting information for file \u201c/tmp/nothing\u201d: No such file or directory\n');
 		assert.equal(primary.out.stderr,'Thunar: Failed to open "nothing": Error when getting information for file \u201c/tmp/nothing\u201d: No such file or directory\n');
 		assert.equal(view.windows.length,3);
+
+		// File > New Window uses the primary application, not a new process.
+		const inherited={history:{back:[{uri:'file:///',displayName:'/'}],forward:[]},firstVisible:'file:///home/user/a'};
+		await worker.list[0].openNewWindow('file:///home/user',inherited);
+		await until(()=>worker.list[3]?.received.length,'the new window action');
+		assert.deepEqual(worker.list[3].received[0],{type:'window-init',payload:'file:///home/user'});
+		assert.equal(view.windows.length,4);
+		await until(()=>worker.list[3].received.length>=2,'inherited window state');
+		assert.deepEqual(worker.list[3].received[1],{type:'inherit-new-window',payload:{directory:'file:///home/user',state:inherited}});
 
 		// closing every window ends the primary and releases its names
 		for(const window of [...view.windows])await window.userClose();

@@ -34,19 +34,22 @@ async function until(predicate,label){
 function harness(){
 	const router=new DBusWasmRouter(),daemon=new GDBusDaemon();
 	router.registerBus('session',port=>daemon.accept(port));
-	const files=new Map([['/home/user/a.txt','alpha\n'],['/home/user/b.txt','beta\n']]),mtimes=new Map();
+	const files=new Map([['/home/user/a.txt','alpha\n'],['/home/user/b.txt','beta\n']]),mtimes=new Map(),rawWrites=new Map(),readOnly=new Set();
 	let clock=1000;
+	const bytesFor=path=>{const value=files.get(path);return value instanceof Uint8Array?value:new TextEncoder().encode(value);};
+	const write=(path,bytes)=>{rawWrites.set(path,Uint8Array.from(bytes));files.set(path,new TextDecoder().decode(bytes));mtimes.set(path,++clock);};
 	const fs={
-		async readFile(path){if(!files.has(path))throw Object.assign(Error('No such file or directory: '+path),{code:'ENOENT'});return new TextEncoder().encode(files.get(path));},
-		async writeFileAtomic(path,bytes){files.set(path,new TextDecoder().decode(bytes));mtimes.set(path,++clock);},
-		async writeFile(path,bytes){files.set(path,new TextDecoder().decode(bytes));mtimes.set(path,++clock);},
+		async readDir(path){const prefix=path.replace(/\/$/,'')+'/';return [...new Set([...files.keys()].filter(p=>p.startsWith(prefix)).map(p=>p.slice(prefix.length).split('/')[0]))];},
+		async create(path,options){if(files.has(path))throw Object.assign(Error('EEXIST'),{code:'EEXIST'});write(path,options.bytes??new Uint8Array());},		async readFile(path){if(!files.has(path))throw Object.assign(Error('No such file or directory: '+path),{code:'ENOENT'});return bytesFor(path);},
+		async writeFileAtomic(path,bytes){write(path,bytes);},
+		async writeFile(path,bytes){write(path,bytes);},
 		async stat(path){
-			if(files.has(path))return {size:new TextEncoder().encode(files.get(path)).length,mtime:mtimes.get(path)??0,directory:false,mode:0o100644,uid:1000,gid:1000,kind:'regular'};
+			if(files.has(path))return {size:bytesFor(path).length,mtime:mtimes.get(path)??0,directory:false,mode:readOnly.has(path)?0o100444:0o100644,uid:1000,gid:1000,kind:'regular'};
 			if(path==='/home/user'||path==='/home'||path==='/')return {size:0,mtime:0,directory:true,mode:0o40755,uid:1000,gid:1000,kind:'directory'};
 			throw Object.assign(Error('ENOENT: no such file or directory, stat '+path),{code:'ENOENT'});
 		},
-		async unlink(path){files.delete(path);},
-		async rename(from,to){files.set(to,files.get(from));files.delete(from);},
+		async unlink(path){if(!files.has(path))throw Object.assign(Error('ENOENT'),{code:'ENOENT'});files.delete(path);rawWrites.delete(path);mtimes.delete(path);},
+		async rename(from,to){files.set(to,files.get(from));if(rawWrites.has(from))rawWrites.set(to,rawWrites.get(from));mtimes.set(to,++clock);files.delete(from);rawWrites.delete(from);mtimes.delete(from);},
 		watch(){return()=>{};},
 	};
 	const windows=[];let nextPid=100;
@@ -67,9 +70,10 @@ function harness(){
 		const done=runMousepad(io,{fs,env:io.env},view,process);
 		return {pid,done,out,windows:mine,kill:()=>controller.abort(Error('SIGTERM'))};
 	};
-	return {launch,windows,files,close:()=>{for(const p of peers)try{p.close();}catch{}}};
+	return {launch,windows,files,rawWrites,readOnly,replaceExternally:(path,text)=>{files.set(path,text);rawWrites.delete(path);mtimes.set(path,++clock);},close:()=>{for(const p of peers)try{p.close();}catch{}}};
 }
 const last=(w,type)=>w.sent.filter(([t])=>t===type).at(-1)?.[1];
+const answer=(w,type,choice,extra={})=>w.receive({type:'dialog-answer',payload:{request:last(w,type).request,choice,...extra}});
 
 test('first mousepad is primary; later ones open tabs or windows in it and exit with its status',async()=>{
 	const h=harness();
@@ -122,12 +126,12 @@ test('a modified document asks its own window, and cancel keeps the primary aliv
 		assert.equal(w.title,'*/home/user/a.txt - Mousepad');
 		const closing=w.onClose();
 		await until(()=>w.sent.some(([t])=>t==='confirm-close'),'confirm-close');
-		await w.receive({type:'close-answer',payload:{discard:false}});
+		await answer(w,'confirm-close','cancel');
 		await closing;
 		assert.equal(w.closed,false);
 		const asked=w.sent.filter(([t])=>t==='confirm-close').length;
 		const again=w.onClose();await until(()=>w.sent.filter(([t])=>t==='confirm-close').length>asked,'second confirm-close');
-		await w.receive({type:'close-answer',payload:{discard:true}});
+		await answer(w,'confirm-close','discard');
 		await again;
 		assert.equal(w.closed,true);
 		assert.deepEqual(await primary.done,{code:0});
@@ -172,5 +176,268 @@ test('the opening-mode and add-last-end-of-line settings come from settings.conf
 		assert.equal(h.files.get('/home/user/c.txt'),'no newline\n');
 		for(const window of [...primary.windows])await window.onClose();
 		assert.deepEqual(await primary.done,{code:0});
+	}finally{h.close();}
+});
+
+test('local and remote CLI file opens carry encoding, visual cursor and missing-file semantics',async()=>{
+	const h=harness();
+	try{
+		h.files.set('/home/user/cursor.txt','first\n\t😀x\nlast');
+		const primary=h.launch(['mousepad','--line=2','--column=3','cursor.txt']);
+		await until(()=>last(primary.windows[0]??{sent:[]},'state')?.documents.length,'primary window');
+		const w=primary.windows[0];
+		assert.equal(last(w,'state').documents[0].cursorOffset,6);
+		const remote=h.launch(['mousepad','--line=-2','--column=-3','--encoding=UTF-8','--opening-mode=window','cursor.txt']);
+		assert.deepEqual(await remote.done,{code:0});
+		assert.equal(last(primary.windows[1],'state').documents[0].cursorOffset,7);
+		const listed=h.launch(['mousepad','--list-encodings']);
+		assert.deepEqual(await listed.done,{code:0});
+		const {MOUSEPAD_N_ENCODINGS,mousepad_encoding_get_charset}=await import('./mousepad-encoding.ts');
+		assert.equal(listed.out.stdout,Array.from({length:MOUSEPAD_N_ENCODINGS-1},(_,i)=>mousepad_encoding_get_charset(i+1)).join('\n')+'\n');
+		h.files.set('/home/user/latin1.txt',Uint8Array.of(99,97,102,233));
+		const encoded=h.launch(['mousepad','--encoding=ISO-8859-1','latin1.txt']);
+		assert.deepEqual(await encoded.done,{code:0});
+		assert.equal(last(primary.windows[1],'state').documents.at(-1).text,'café');
+		const missing=h.launch(['mousepad','missing.txt']);
+		assert.deepEqual(await missing.done,{code:0});
+		const target=primary.windows[1],doc=last(target,'state').documents.at(-1);
+		assert.equal(doc.path,'/home/user/missing.txt');
+		assert.equal(doc.text,'');
+		assert.equal(doc.modified,true);
+		assert.equal(h.files.has(doc.path),false);
+		await target.receive({type:'save',payload:{id:doc.id}});
+		assert.equal(h.files.get(doc.path),'');
+		await target.receive({type:'open',payload:{path:'/home/user/chooser-missing.txt'}});
+		assert.match(last(target,'error'),/No such file or directory/);
+		assert.equal(last(target,'state').documents.some(d=>d.path.endsWith('chooser-missing.txt')),false);
+		for(const window of primary.windows)await window.onClose();
+		assert.deepEqual(await primary.done,{code:0});
+	}finally{h.close();}
+});
+
+test('mousepad cursor positions count scalar characters and tabs in both directions',async()=>{
+	const {mousepadCursorOffset}=await import('./mousepad-cursor.ts');
+	const text='x\n\t😀ab\n';
+	assert.equal(mousepadCursorOffset(text,1,2,4),2);
+	assert.equal(mousepadCursorOffset(text,1,4,4),3);
+	assert.equal(mousepadCursorOffset(text,1,-5,4),3);
+	assert.equal(mousepadCursorOffset(text,1,-1,4),6);
+	assert.equal(mousepadCursorOffset(text,-1,0,4),7);
+	assert.equal(mousepadCursorOffset(text,99,2,4),7);
+	assert.equal(mousepadCursorOffset('abc\ndef',99,1,4),5);
+	assert.equal(mousepadCursorOffset(text,-99,99,4),1);
+});
+
+test('Go To dialog coordinates use the upstream visual column and signed line ranges',async()=>{
+	const {mousepadCursorPosition,mousepadLineColumns,mousepadCursorOffset}=await import('./mousepad-cursor.ts');
+	const text='a\n\t😀x\n';
+	assert.deepEqual(mousepadCursorPosition(text,4,4),{line:2,column:5,lines:3});
+	assert.equal(mousepadLineColumns(text,1,4),6);
+	assert.equal(mousepadLineColumns(text,-2,4),6);
+	assert.equal(mousepadLineColumns(text,-1,4),0);
+	assert.equal(mousepadCursorOffset(text,-2,-1,4),5);
+	assert.equal(mousepadCursorOffset(text,-2,-7,4),2);
+	assert.equal(mousepadCursorOffset(text,1,3,4),2);
+	assert.equal(mousepadCursorOffset(text,1,-4,4),3);
+});
+
+test('Mousepad text edit actions preserve scalar ranges and grouped undo',async()=>{
+	const {GtkSourceBuffer}=await import('./gtksourceview/gtksourcebuffer.ts');
+	const {changeCase,duplicate,deleteLine}=await import('./mousepad-edit.ts');
+	const b=new GtkSourceBuffer();
+	try{
+		b.beginNotUndoableAction();b.setText('aß\nxyz');b.endNotUndoableAction();b.setModified(false);
+		b.selectRange(b.getIterAtOffset(2),b.getStartIter());
+		changeCase(b,'upper');assert.equal(b.getText(),'ASS\nxyz');b.undo();assert.equal(b.getText(),'aß\nxyz');
+		b.placeCursor(b.getIterAtOffset(1));changeCase(b,'upper');assert.equal(b.getText(),'aSS\nxyz');b.undo();
+		b.placeCursor(b.getIterAtOffset(1));duplicate(b);assert.equal(b.getText(),'aß\naß\nxyz');b.undo();assert.equal(b.getText(),'aß\nxyz');
+		b.placeCursor(b.getEndIter());duplicate(b);assert.equal(b.getText(),'aß\nxyz\nxyz');b.undo();
+		b.placeCursor(b.getIterAtOffset(1));deleteLine(b);assert.equal(b.getText(),'\nxyz');b.undo();
+		b.placeCursor(b.getIterAtOffset(2));deleteLine(b);assert.equal(b.getText(),'');b.undo();assert.equal(b.getText(),'aß\nxyz');
+	}finally{b.dispose();}
+});
+
+test('clipboard actions use the shared broker and ignore stale asynchronous edits',async()=>{
+	const {GtkSourceBuffer}=await import('./gtksourceview/gtksourcebuffer.ts');
+	const {clipboardEdit}=await import('./mousepad-edit.ts');
+	const b=new GtkSourceBuffer({text:'alpha😀'});let clipboardText='',pending;
+	const clipboard={async writeText(selection,text){assert.equal(selection,'clipboard');clipboardText=text;},async readText(selection){assert.equal(selection,'clipboard');return clipboardText;}};
+	try{
+		b.selectRange(b.getEndIter(),b.getIterAtOffset(5));
+		await clipboardEdit(b,clipboard,'copy',()=>true);assert.equal(clipboardText,'😀');assert.equal(b.getText(),'alpha😀');
+		await clipboardEdit(b,clipboard,'cut',()=>true);assert.equal(b.getText(),'alpha');
+		await clipboardEdit(b,clipboard,'paste',()=>true);assert.equal(b.getText(),'alpha😀');
+		const delayed={...clipboard,readText:()=>new Promise(resolve=>{pending=resolve;})};
+		const paste=clipboardEdit(b,delayed,'paste',()=>true);
+		b.placeCursor(b.getStartIter());pending('stale');await paste;
+		assert.equal(b.getText(),'alpha😀');
+		await clipboardEdit(b,clipboard,'paste',()=>false);assert.equal(b.getText(),'alpha😀');
+	}finally{b.dispose();}
+});
+
+test('tab order and navigation follow the primary and cycle-tabs setting',async()=>{
+	const h=harness();
+	try{
+		h.files.set('/home/user/.config/Mousepad/settings.conf',"[org/xfce/mousepad/preferences/window]\nalways-show-tabs=true\ncycle-tabs=true\n");
+		const primary=h.launch(['mousepad','a.txt','b.txt']);
+		await until(()=>last(primary.windows[0]??{sent:[]},'state')?.documents.length===2,'initial tabs');
+		const w=primary.windows[0],state=()=>last(w,'state');
+		const [a,b]=state().documents.map(d=>d.id);
+		assert.equal(state().alwaysShowTabs,true);
+		assert.equal(state().cycleTabs,true);
+		await w.receive({type:'next-tab'});assert.equal(state().active,a);
+		await w.receive({type:'previous-tab'});assert.equal(state().active,b);
+		await w.receive({type:'go-to-tab',payload:{index:0}});assert.equal(state().active,a);
+		await w.receive({type:'new'});const c=state().active;
+		assert.deepEqual(state().documents.map(d=>d.id),[a,c,b]);
+		await w.receive({type:'reorder-tab',payload:{id:b,index:0}});
+		assert.deepEqual(state().documents.map(d=>d.id),[b,a,c]);
+		assert.equal(state().active,c);
+		await w.receive({type:'go-to-tab',payload:{index:9}});assert.equal(state().active,c);
+		await w.receive({type:'next-tab'});assert.equal(state().active,b);
+		await w.receive({type:'reorder-tab',payload:{id:c,index:-1}});assert.deepEqual(state().documents.map(d=>d.id),[b,a,c]);
+		await w.onClose();assert.deepEqual(await primary.done,{code:0});
+	}finally{h.close();}
+});
+
+test('Save As cancel, overwrite confirmation, exact encoded bytes and stale replies',async()=>{
+	const h=harness();
+	try{
+		const primary=h.launch(['mousepad']);
+		await until(()=>last(primary.windows[0]??{sent:[]},'state')?.documents.length,'untitled');
+		const w=primary.windows[0],doc=last(w,'state').documents[0];
+		const {MOUSEPAD_ENCODING_UTF_8,MOUSEPAD_ENCODING_ISO_8859_1}=await import('./mousepad-encoding.ts');
+		await w.receive({type:'edit',payload:{id:doc.id,text:'café\nsecond',modified:true,revision:1}});
+		const first=w.receive({type:'save',payload:{id:doc.id}});
+		await until(()=>last(w,'save-as-dialog'),'Save As');
+		const stale=last(w,'save-as-dialog').request;
+		await answer(w,'save-as-dialog','cancel');await first;
+		assert.equal(w.title,'*Untitled 1 - Mousepad');
+		const second=w.receive({type:'save-as',payload:{id:doc.id}});
+		await until(()=>last(w,'save-as-dialog').request!==stale,'second Save As');
+		await w.receive({type:'dialog-answer',payload:{request:stale,choice:'save',path:'/home/user/stale',encoding:MOUSEPAD_ENCODING_UTF_8}});
+		assert.equal(h.files.has('/home/user/stale'),false);
+		await answer(w,'save-as-dialog','save',{path:'/home/user/a.txt',encoding:MOUSEPAD_ENCODING_ISO_8859_1});
+		await until(()=>last(w,'replace-dialog'),'overwrite question');
+		assert.equal(h.files.get('/home/user/a.txt'),'alpha\n');
+		await answer(w,'replace-dialog','cancel');await second;
+		assert.equal(h.files.get('/home/user/a.txt'),'alpha\n');
+		assert.equal(w.title,'*Untitled 1 - Mousepad');
+		await w.receive({type:'file-format',payload:{id:doc.id,revision:2,text:'café\nsecond',lineEnding:2}});
+		const third=w.receive({type:'save',payload:{id:doc.id}});
+		await until(()=>last(w,'save-as-dialog').request!==stale&&last(w,'save-as-dialog').request>last(w,'replace-dialog').request,'third Save As');
+		await answer(w,'save-as-dialog','save',{path:'/home/user/new.txt',encoding:MOUSEPAD_ENCODING_ISO_8859_1});await third;
+		assert.deepEqual([...h.rawWrites.get('/home/user/new.txt')],[99,97,102,233,13,10,115,101,99,111,110,100]);
+		assert.equal(w.title,'/home/user/new.txt - Mousepad');
+		assert.equal(last(w,'saved').document.format.encoding,MOUSEPAD_ENCODING_ISO_8859_1);
+		await w.receive({type:'file-format',payload:{id:doc.id,revision:3,text:'café\nsecond',writeBom:true}});
+		await w.receive({type:'save',payload:{id:doc.id}});
+		assert.deepEqual([...h.rawWrites.get('/home/user/new.txt')],[239,187,191,99,97,102,195,169,13,10,115,101,99,111,110,100]);
+		assert.equal(last(w,'saved').document.format.encoding,MOUSEPAD_ENCODING_UTF_8);
+		await w.onClose();assert.deepEqual(await primary.done,{code:0});
+	}finally{h.close();}
+});
+
+test('independent document formats, external modifications and Save on close',async()=>{
+	const h=harness();
+	try{
+		const primary=h.launch(['mousepad','a.txt']);
+		await until(()=>last(primary.windows[0]??{sent:[]},'state')?.documents.length,'first');
+		assert.deepEqual(await h.launch(['mousepad','--opening-mode=window','a.txt']).done,{code:0});
+		const [a,b]=primary.windows,[ad,bd]=[a,b].map(w=>last(w,'state').documents[0]);
+		await a.receive({type:'file-format',payload:{id:ad.id,revision:1,text:'first\nline',lineEnding:2}});
+		await a.receive({type:'save',payload:{id:ad.id}});
+		assert.deepEqual([...h.rawWrites.get('/home/user/a.txt')],[...new TextEncoder().encode('first\r\nline')]);
+		await b.receive({type:'edit',payload:{id:bd.id,revision:1,text:'other\nline',modified:true}});
+		const closing=b.onClose();
+		await until(()=>last(b,'confirm-close'),'save on close');await answer(b,'confirm-close','save');
+		await until(()=>last(b,'external-change-dialog'),'external change');
+		assert.equal(h.files.get('/home/user/a.txt'),'first\r\nline');
+		await answer(b,'external-change-dialog','replace');await closing;
+		assert.equal(b.closed,true);
+		assert.equal(h.files.get('/home/user/a.txt'),'other\nline');
+		// A named document doesn't lose its location when a Save As fails.
+		await a.receive({type:'edit',payload:{id:ad.id,revision:2,text:'😀',modified:true}});
+		const failed=a.receive({type:'save-as',payload:{id:ad.id}});
+		await until(()=>last(a,'save-as-dialog'),'unrepresentable Save As');
+		await answer(a,'save-as-dialog','save',{path:'/home/user/no.txt',encoding:2});
+		await failed;assert.ok(last(a,'error'));assert.equal(h.files.has('/home/user/no.txt'),false);
+		assert.equal(a.title,'*/home/user/a.txt - Mousepad');
+		const close=a.onClose();await until(()=>last(a,'confirm-close'),'discard');await answer(a,'confirm-close','discard');await close;
+		assert.deepEqual(await primary.done,{code:0});
+	}finally{h.close();}
+});
+
+test('Save All saves named docs first, then prompts for untitled in reverse order',async()=>{
+	const h=harness();
+	try{
+		const primary=h.launch(['mousepad','a.txt','b.txt']);
+		await until(()=>last(primary.windows[0]??{sent:[]},'state')?.documents.length===2,'named docs');
+		const w=primary.windows[0],state=()=>last(w,'state'),[a,b]=state().documents;
+		await w.receive({type:'edit',payload:{id:a.id,revision:1,text:'edited A',modified:true}});
+		await w.receive({type:'edit',payload:{id:b.id,revision:1,text:'edited B',modified:true}});
+		await w.receive({type:'new'});const c=state().active;
+		await w.receive({type:'edit',payload:{id:c,revision:1,text:'untitled C',modified:true}});
+		await w.receive({type:'new'});const d=state().active;
+		await w.receive({type:'edit',payload:{id:d,revision:1,text:'untitled D',modified:true}});
+		await w.receive({type:'select',payload:{id:a.id}});
+		const saving=w.receive({type:'save-all'});
+		await until(()=>last(w,'save-as-dialog'),'first queued save');
+		assert.equal(h.files.get(a.path),'edited A');assert.equal(h.files.get(b.path),'edited B');
+		assert.equal(last(w,'save-as-dialog').id,d);
+		await answer(w,'save-as-dialog','save',{path:'/home/user/d.txt',encoding:18});
+		await until(()=>last(w,'save-as-dialog').id===c,'second queued save');
+		await answer(w,'save-as-dialog','save',{path:'/home/user/c.txt',encoding:18});await saving;
+		assert.equal(state().active,a.id);assert.equal(h.files.get('/home/user/c.txt'),'untitled C');assert.equal(h.files.get('/home/user/d.txt'),'untitled D');
+		assert.ok(state().documents.every(doc=>!doc.modified));
+		await w.onClose();assert.deepEqual(await primary.done,{code:0});
+	}finally{h.close();}
+});
+
+test('Reload preserves visual cursor, protects unsaved changes, and reports load errors',async()=>{
+	const h=harness();
+	try{
+		h.files.set('/home/user/a.txt','first\n\told\nlast');
+		const primary=h.launch(['mousepad','a.txt']);
+		await until(()=>last(primary.windows[0]??{sent:[]},'state')?.documents.length,'initial doc');
+		const w=primary.windows[0],doc=last(w,'state').documents[0];
+		h.replaceExternally(doc.path,'new\n\tnew\nlast');
+		await w.receive({type:'reload',payload:{id:doc.id,line:1,column:9}});
+		const reloaded=()=>last(w,'reloaded').document;
+		assert.equal(reloaded().text,'new\n\tnew\nlast');
+		assert.equal(reloaded().cursorOffset,6);assert.equal(reloaded().modified,false);
+		await w.receive({type:'edit',payload:{id:doc.id,revision:2,text:'unsaved',modified:true}});
+		const first=w.receive({type:'reload',payload:{id:doc.id,line:0,column:0}});
+		await until(()=>last(w,'reload-dialog'),'reload prompt');
+		const old=last(w,'reload-dialog').request;
+		await answer(w,'reload-dialog','cancel');await first;
+		assert.equal(w.title,'*/home/user/a.txt - Mousepad');
+		const second=w.receive({type:'reload',payload:{id:doc.id,line:0,column:1}});
+		await until(()=>last(w,'reload-dialog').request!==old,'revert prompt');
+		await answer(w,'reload-dialog','reload');await second;
+		assert.equal(reloaded().text,'new\n\tnew\nlast');assert.equal(reloaded().cursorOffset,1);assert.equal(w.title,'/home/user/a.txt - Mousepad');
+		h.files.delete(doc.path);
+		await w.receive({type:'reload',payload:{id:doc.id,line:0,column:0}});
+		assert.match(last(w,'error'),/No such file or directory/);
+		const close=w.onClose();await until(()=>last(w,'confirm-close'),'deleted file close prompt');await answer(w,'confirm-close','discard');await close;
+		assert.deepEqual(await primary.done,{code:0});
+	}finally{h.close();}
+});
+
+test('read-only documents offer Save As on close rather than overwrite',async()=>{
+	const h=harness();
+	try{
+		h.readOnly.add('/home/user/a.txt');
+		const primary=h.launch(['mousepad','a.txt']);
+		await until(()=>last(primary.windows[0]??{sent:[]},'state')?.documents.length,'read-only document');
+		const w=primary.windows[0],doc=last(w,'state').documents[0];assert.equal(doc.readOnly,true);
+		await w.receive({type:'edit',payload:{id:doc.id,revision:1,text:'edited',modified:true}});
+		const close=w.onClose();await until(()=>last(w,'confirm-close'),'read-only close');
+		assert.equal(last(w,'confirm-close').readOnly,true);
+		await answer(w,'confirm-close','save-as');
+		await until(()=>last(w,'save-as-dialog'),'read-only save as');
+		await answer(w,'save-as-dialog','save',{path:'/home/user/writable.txt',encoding:18});
+		await close;assert.deepEqual(await primary.done,{code:0});
+		assert.equal(h.files.get(doc.path),'alpha\n');assert.equal(h.files.get('/home/user/writable.txt'),'edited');
 	}finally{h.close();}
 });

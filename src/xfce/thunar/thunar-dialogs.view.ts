@@ -115,3 +115,16 @@ export function showRenameFileDialog(context:ViewContext,name:string,iconUrl:str
 	catch(error){close(undefined);throw error}
 	return()=>close(undefined);
 }
+
+// thunar_action_manager_open_windows: ask once before mapping multiple windows.
+export function showOpenFoldersDialog(context:ViewContext,count:number,respond:(accepted:boolean)=>void):()=>void{
+	if(!context.mountTransient){respond(false);return()=>{}}
+	const dialog=new GtkMessageDialog({title:'Open folders',modal:true,'message-type':'question',text:'Are you sure you want to open all folders?','secondary-text':'This will open '+count+' separate file manager windows.'});
+	dialog.addButton('_Cancel',-6);dialog.addButton('Open '+count+' New Windows',-8);dialog.setDefaultResponse(-8);
+	let closed=false,release:()=>void=()=>{};
+	const close=(accepted:boolean)=>{if(closed)return;closed=true;release();dialog.destroy();respond(accepted)};
+	dialog.connect('response',(_sender,id:number)=>close(id===-8));
+	try{release=context.mountTransient(dialog);dialog.present()}
+	catch(error){close(false);throw error}
+	return()=>close(false);
+}

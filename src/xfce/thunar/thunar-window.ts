@@ -11,13 +11,14 @@ import {associationSource,fileListGetApplications,type AppInfo} from './thunar-f
 import { updateUserSpecialDir } from './thunar-special-dirs';
 import { ThunarClipboardManager } from './thunar-clipboard-manager';
 import { ThunarPathEntry, pathEntryText } from './thunar-path-entry';
-import { isHistoryMenuRequest } from './thunar-history';
+import { isHistoryMenuRequest,type HistoryLists } from './thunar-history';
 import { activateLocation } from './thunar-location-entry';
 import { ThunarLocationButtonsModel, type LocationButtonRow } from './thunar-location-buttons';
 import type { ConflictResponse } from './thunar-transfer-job';
 import { ThunarWindowTabs, tabTitle, type TabTitle, type TabBehavior } from './thunar-window-tabs';
 import type { CloneValue, WorkerContext, WorkerProgram, ProgramMessage } from '../../vgtk/shell';
 import type { IconSurfaceSpec } from '../../vgtk/platform/types';
+export interface NewWindowState {history:HistoryLists;firstVisible:string|null}
 export interface WindowTabsState {pages:{id:number;title:TabTitle}[];activeId:number|null;showTabs:boolean}
 export interface WindowSettings {
 	menubar:boolean;statusbar:boolean;showHidden:boolean;separator:number;
@@ -45,7 +46,7 @@ export function windowTitle(state:Pick<StandardViewState,'directory'|'displayNam
 	const name=full?state.fullParsedPath:state.displayName;
 	return without?name:`${name} - Thunar`;
 }
-export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(title:string)=>void|Promise<void>):Promise<WorkerProgram>{
+export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(title:string)=>void|Promise<void>,openNewWindow?:(uri:string,state?:NewWindowState)=>Promise<void>):Promise<WorkerProgram>{
 	const resources=await createStandardViewResources(context);
 	const {preferences:prefs,files,metadata,home,scale}=resources;
 	type TabSession={session:StandardViewSession;snapshot:()=>StandardViewState;getCurrentDirectory:StandardViewSession['view']['getCurrentDirectory'];dispose:()=>void};
@@ -131,6 +132,7 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 	let renameRequest:{id:number;directory:string;file:ThunarFile;uri:string;destroySignal:number}|undefined;
 	const clearRenameRequest=()=>{const current=renameRequest;renameRequest=undefined;if(current)current.file.disconnect(current.destroySignal);return current};
 	let openWithRequest:{id:number;tab:number|null;uris:string[];apps:AppInfo[]}|undefined;
+	let openFoldersRequest:{id:number;uris:string[]}|undefined;
 	let requestId=0,createRequest:{id:number;directory:string;folder:boolean}|undefined;
 	let actionGeneration=0;
 	const publishActions=async()=>{
@@ -200,6 +202,21 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 	tabPrefSignals.push(prefs.connect('notify::misc-window-title-style',()=>{const active=tabs.getActiveView();if(active)updateTitle(active.snapshot())}));
 	const stopIcons=services.icons.subscribe(()=>{void publish();void shortcuts.reload()});
 	const stopScale=services.display.subscribe(()=>{void publish();void shortcuts.reload()});
+	// thunar_action_manager_open_selected_folders: folders only, in the
+	// order of the selection, with the preference respected for new tabs.
+	const selectedFolders=()=>{
+		const uris=view.getSelectedFiles();
+		return uris.length&&uris.every(uri=>view.model.getFiles().some(file=>file.uri===uri&&file.isDirectory()))?[...uris]:[];
+	};
+	const openFolders=async(uris:readonly string[],asTabs:boolean)=>{
+		for(const uri of uris){
+			if(disposed)return;
+			const folder=await files.getForUri(uri);
+			if(!folder.isDirectory())continue;
+			if(asTabs)await addTab(uri,'follow-preference');
+			else if(openNewWindow)await openNewWindow(uri);
+		}
+	};
 	let started=false;
 	return {
 		async receive(message:ProgramMessage){
@@ -215,6 +232,19 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 						}
 						await addTab(typeof message.payload==='string'&&message.payload?message.payload:home,'switch');
 						await publish();await publishActions();return;
+					case 'new-window':{
+						const directory=view?.getCurrentDirectory();
+						if(directory?.isDirectory()&&openNewWindow)await openNewWindow(directory.uri,{history:view.history.snapshotLists(),firstVisible:view.getFirstVisibleFile()});
+						return;
+					}
+					case 'inherit-new-window':{
+						// Only the primary host sends this after the new view has been initialized.
+						const data=message.payload as unknown as {directory:string;state:NewWindowState};
+						if(view.getCurrentDirectory()?.uri!==data.directory)return;
+						view.history.restoreLists(data.state.history);
+						if(data.state.firstVisible)view.scrollToFile(data.state.firstVisible,false,true,0.1,0.1);
+						return;
+					}
 					case 'new-tab':{
 						const directory=view?.getCurrentDirectory();
 						if(directory?.isDirectory())await addTab(directory.uri,'switch');
@@ -249,6 +279,24 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 					case 'history-menu':case 'history-activate':{
 						const request=message.type==='history-menu'?message.payload:(message.payload as {request?:unknown}|undefined)?.request;
 						if(isHistoryMenuRequest(request)&&request.tab===activeId()&&request.directory===view.getCurrentDirectory()?.uri)await session.receive(message);
+						return;
+					}
+					case 'open-in-new-tabs':{
+						await openFolders(selectedFolders(),true);return;
+					}
+					case 'open-in-new-windows':{
+						const uris=selectedFolders();
+						if(uris.length>1){
+							const id=++requestId;openFoldersRequest={id,uris};
+							context.send('open-folders-dialog',{id,count:uris.length});
+						}else await openFolders(uris,false);
+						return;
+					}
+					case 'open-folders-response':{
+						const reply=message.payload as {id?:number;accepted?:boolean}|undefined;
+						if(!openFoldersRequest||reply?.id!==openFoldersRequest.id)return;
+						const request=openFoldersRequest;openFoldersRequest=undefined;
+						if(reply.accepted===true)await openFolders(request.uris,false);
 						return;
 					}
 					case 'open-selected':{
@@ -402,6 +450,6 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 				}
 			}catch(error){context.send('error',error instanceof Error?error.message:String(error))}
 		},
-		dispose(){disposed=true;generation++;job?.abort();conflict?.resolve('cancel');conflict=undefined;createRequest=undefined;patternRequest=undefined;clearRenameRequest();stopClipboard?.();stopIcons();stopScale();shortcuts.dispose();pathButtons.clear();for(const id of [...prefSignals,...tabPrefSignals])prefs.disconnect(id);tabs.dispose();resources.dispose()},
+		dispose(){disposed=true;generation++;job?.abort();conflict?.resolve('cancel');conflict=undefined;createRequest=undefined;patternRequest=undefined;openFoldersRequest=undefined;clearRenameRequest();stopClipboard?.();stopIcons();stopScale();shortcuts.dispose();pathButtons.clear();for(const id of [...prefSignals,...tabPrefSignals])prefs.disconnect(id);tabs.dispose();resources.dispose()},
 	};
 }

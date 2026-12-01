@@ -20,23 +20,25 @@ Written 2026-11-27 from the sources at these revisions:
 
 ## Summary
 
-307 rows. 11 are `n/a` (not built or not reachable in the wasm build) and are
-not counted. Of the 296 counted rows: 15 `done`, 28 `partial`, 253 `missing`.
-Without the 71 GSettings key rows of group 7: 225 feature rows, 15 `done`,
-28 `partial`, 182 `missing`.
+Incremental audit through 2026-11-30. GApplication, file formats and selected editor actions updated against tests; other historical rows still need review.
+
+308 rows. 11 are `n/a` (not built or not reachable in the wasm build) and are
+not counted. Of the 297 counted rows: 30 `done`, 55 `partial`, 212 `missing`.
+Without the 71 GSettings key rows of group 7: 226 feature rows, 28 `done`,
+55 `partial`, 143 `missing`.
 
 | Group | done | partial | missing | n/a |
 | --- | ---: | ---: | ---: | ---: |
-| 1. Command line and GApplication | 2 | 4 | 15 | 2 |
-| 2. Windows and tabs | 6 | 5 | 21 | 3 |
-| 3. Menus and accelerators | 3 | 11 | 49 | 0 |
-| 4. Dialogs (including 33 preferences rows) | 0 | 3 | 48 | 0 |
+| 1. Command line and GApplication | 9 | 9 | 4 | 2 |
+| 2. Windows and tabs | 7 | 8 | 17 | 3 |
+| 3. Menus and accelerators | 3 | 21 | 39 | 0 |
+| 4. Dialogs (including 33 preferences rows) | 0 | 7 | 44 | 0 |
 | 5. Editing and the text view | 1 | 4 | 23 | 1 |
-| 6. Files | 3 | 1 | 21 | 1 |
-| 7. Settings | 0 | 0 | 71 | 1 |
+| 6. Files | 8 | 6 | 11 | 1 |
+| 7. Settings | 2 | 0 | 69 | 1 |
 | 8. Plugins | 0 | 0 | 5 | 3 |
 
-The `done` rows: `--disable-server`, activation with an empty document, new
+Original `done` rows: `--disable-server`, activation with an empty document, new
 tab, tab reordering, scrollable tabs, last tab closes the window, `Untitled N`
 names, reopening an open file selects its tab, File > New, Edit > Undo,
 Edit > Select All, the undo history, UTF-8 loading, atomic save, relative
@@ -45,9 +47,7 @@ paths.
 Largest missing groups, in priority order for a user, with the upstream C
 that each one needs translated (line counts from `wc -l`):
 
-1. File formats and safe saving. A CR LF, CR, BOM or non-UTF-8 file does not
-   open at all (`mousepad-file.ts:10`), and without Save As an Untitled
-   document cannot be saved. Needs `mousepad-file.c` (1620),
+1. File formats and safe saving. The file core detects CR LF, CR, BOM and supported encodings, but the remaining codecs and encoding dialog are missing. Save As, Save All, save-on-close, reload and per-document format controls now work; full chooser filters, live monitoring and complete codec coverage remain. Needs `mousepad-file.c` (1620),
    `mousepad-encoding.c` (340), `mousepad-encoding-dialog.c` (705), the
    save, open and encoding parts of `mousepad-dialogs.c` (lines 372 to 599 and
    1018 to 1281 of 1319) and of `mousepad-window.c` (2009 to 2306, 3187 to
@@ -126,7 +126,7 @@ between windows: `gdk/broadway/gdkdnd-broadway.c:110` returns
 GSettings schemas are Mousepad's and GTK's only (build script lines 236 to
 238); the shortcuts plugin has no schema and gspell is not built.
 
-What the JS port has on 2026-11-27: one window per process (`port.ts:7`,
+Historical baseline (2026-11-27), superseded by updated rows below: one window per process (`port.ts:7`,
 `instancePolicy:'per-launch'`, `busNames:[]`), a menu bar whose items are
 insensitive unless they name a command (`mousepad.view.ts:19-26`, `:76`), a
 notebook of vgtk `GtkTextView`s on ported `GtkSourceBuffer`s
@@ -141,21 +141,21 @@ buffer and its undo manager are reachable from the UI.
 
 | Feature | Upstream | Wasm | JS | JS evidence |
 | --- | --- | --- | --- | --- |
-| `-e`, `--encoding[=ENCODING]`: open files in ENCODING, empty value opens the encoding dialog | mousepad-application.c:156, :420 | yes | missing | mousepad.worker.ts:25 rejects every argument that starts with `-` |
-| `--list-encodings`: print the charset of every encoding and exit | mousepad-application.c:161, :475 | yes | missing | mousepad.worker.ts:25 |
-| `-l`, `--line=LINE`: cursor line, negative counts from the end | mousepad-application.c:165, :1053 | yes | missing | mousepad.worker.ts:25 |
-| `-c`, `--column=COLUMN`: cursor column, negative counts from the end | mousepad-application.c:170, :1065 | yes | missing | mousepad.worker.ts:25 |
-| `-o`, `--opening-mode=tab\|window\|mixed`, an invalid value warns and uses the setting | mousepad-application.c:409, :1032-1050 | yes | missing | mousepad.worker.ts:25 |
+| `-e`, `--encoding[=ENCODING]`: open files in ENCODING, empty value opens the encoding dialog | mousepad-application.c:156, :420 | yes | partial | CLI encoding table and loader are wired; the empty-value encoding dialog and several CJK codecs remain missing |
+| `--list-encodings`: print the charset of every encoding and exit | mousepad-application.c:161, :475 | yes | done | mousepad.worker.ts uses the upstream encoding enum table; CLI test verifies order and output |
+| `-l`, `--line=LINE`: cursor line, negative counts from the end | mousepad-application.c:165, :1053 | yes | partial | Local/remote cursor offsets tested; Firefox DPR2 caret passes; offscreen scrolling and full differential pending |
+| `-c`, `--column=COLUMN`: cursor column, negative counts from the end | mousepad-application.c:170, :1065 | yes | partial | Signed visual columns and Unicode scalars tested; Firefox DPR2 caret and Go To pass; full differential pending |
+| `-o`, `--opening-mode=tab\|window\|mixed`, an invalid value warns and uses the setting | mousepad-application.c:409, :1032-1050 | yes | done | GApplication tab/window/mixed dispatch and settings fallback; mousepad-gapplication.test.mjs |
 | `--preferences`: open the preferences dialog alone, held until closed | mousepad-application.c:175, :1003-1015, :1599 | yes | missing | mousepad.worker.ts:25 |
-| `--disable-server`: run as a non-unique instance | mousepad-application.c:179, :507 | yes | done | mousepad.worker.ts:24 accepts it; every launch is already non-unique (port.ts:7) |
-| `-q`, `--quit`: quit the running primary instance, error when there is none | mousepad-application.c:183, :483-503 | yes | missing | mousepad.worker.ts:25; no primary instance exists (port.ts:7) |
-| `-v`, `--version`: print name, version, copyright, bug address | mousepad-application.c:187, :464-473 | yes | missing | mousepad.worker.ts:25 |
-| `--help`, `--help-all`, `--help-gtk` and the GTK options (GOption built-ins) | mousepad-application.c:414 | yes | missing | mousepad.worker.ts:25 |
-| FILES: paths and URIs, relative to the caller's working directory | mousepad-application.c:191, :1071-1095 | yes | partial | mousepad.worker.ts:23-27 opens paths and `file://` URIs, resolved against PWD (:17); a non-UTF-8, CR or BOM file aborts the launch (mousepad-file.ts:10, mousepad.worker.ts:31) |
-| A missing file named on the command line opens as a new document with that name | mousepad-file.c:926 | yes | missing | mousepad.worker.ts:20 lets the read error abort the launch |
-| Unique instance `org.xfce.mousepad` on the session bus | main.c:42-44, mousepad-private.h:43 | yes (dbus-wasm session bus) | missing | port.ts:7 `busNames:[]`, `instancePolicy:'per-launch'` |
-| Remote command line: a second `mousepad` forwards options and files to the primary (`G_APPLICATION_HANDLES_COMMAND_LINE`) | main.c:44, mousepad-application.c:987-1110 | yes | missing | no code found |
-| `G_APPLICATION_HANDLES_OPEN`: files open in the last active window (tab mode) or in new windows (window, mixed) | main.c:44, mousepad-application.c:1113-1200 | yes | missing | no code found |
+| `--disable-server`: run as a non-unique instance | mousepad-application.c:179, :507 | yes | done | Independent non-unique primaries tested alongside normal unique instance |
+| `-q`, `--quit`: quit the running primary instance, error when there is none | mousepad-application.c:183, :483-503 | yes | partial | Remote quit and missing-primary error; modified documents support Save/Discard/Cancel, session restore pending |
+| `-v`, `--version`: print name, version, copyright, bug address | mousepad-application.c:187, :464-473 | yes | done | Local output without registration; source and browser tests |
+| `--help`, `--help-all`, `--help-gtk` and the GTK options (GOption built-ins) | mousepad-application.c:414 | yes | partial | Local help without session bus tested; complete GTK option parity pending |
+| FILES: paths and URIs, relative to the caller's working directory | mousepad-application.c:191, :1071-1095 | yes | partial | Caller cwd and named file opens, supported encodings, CR and BOM handled; remaining codecs and encoding dialog pending |
+| A missing file named on the command line opens as a new document with that name | mousepad-file.c:926 | yes | done | loadDocumentFile with mustExist false; CLI regression verifies named modified document, saving, and chooser rejection |
+| Unique instance `org.xfce.mousepad` on the session bus | main.c:42-44, mousepad-private.h:43 | yes (dbus-wasm session bus) | done | Primary session-bus ownership and remote routing tested |
+| Remote command line: a second `mousepad` forwards options and files to the primary (`G_APPLICATION_HANDLES_COMMAND_LINE`) | main.c:44, mousepad-application.c:987-1110 | yes | done | Remote arguments reach the running primary and exit; source and browser tests |
+| `G_APPLICATION_HANDLES_OPEN`: files open in the last active window (tab mode) or in new windows (window, mixed) | main.c:44, mousepad-application.c:1113-1200 | yes | done | GApplication open handles tab, window and mixed modes; source tests |
 | Activate without files: new window with one empty document | mousepad-application.c:1131 | yes | done | mousepad.worker.ts:28 |
 | Session restore at startup (primary instance only) | mousepad-application.c:1019-1025, mousepad-history.c:561 | yes | missing | `saveSession` is a no-op default (mousepad-application.ts:12) |
 | SIGHUP, SIGINT, SIGTERM save the session and quit | mousepad-history.c:405-450, :377 | yes (with the quit patch) | partial | mousepad.worker.ts:67-73 runs `actionQuit` on process exit; no session is written |
@@ -170,11 +170,11 @@ buffer and its undo manager are reachable from the UI.
 
 | Feature | Upstream | Wasm | JS | JS evidence |
 | --- | --- | --- | --- | --- |
-| New window (Ctrl+Shift+N) | mousepad-window.c:4394, mousepad-application.c:1320 | yes | missing | insensitive item, mousepad.view.ts:20, :76 |
+| New window (Ctrl+Shift+N) | mousepad-window.c:4394, mousepad-application.c:1320 | yes | partial | Primary maps a separate window; geometry and full view parity pending |
 | New tab (Ctrl+N), inserted after the active tab | mousepad-window.c:4376, :2307 | yes | done | mousepad.view.ts:69, :113; mousepad.worker.ts:41; mousepad-window.ts:24-28 |
 | Detach tab into a new window (Ctrl+D) | mousepad-window.c:4970, mousepad-application.c:1281 | yes | missing | no code found |
 | Drag a tab to another Mousepad window (notebook group "Mousepad", detachable tabs) | mousepad-window.c:1197, :2330, :3103 | not reachable (Broadway drag and drop) | n/a | |
-| Reorder tabs by dragging | mousepad-window.c:2329 | yes | done | mousepad.view.ts:104; src/vgtk/widgets/misc.ts:387 |
+| Reorder tabs by dragging | mousepad-window.c:2329 | yes | done | GtkNotebook page-reordered updates primary document order; worker regression covers reorder and subsequent insertion |
 | Scrollable tab row | mousepad-window.c:1188-1220 | yes | done | mousepad.view.ts:36 |
 | Tab close button, its icon changes when the document is modified | mousepad-document.c:601-606, mousepad-close-button.c:136 | yes | missing | label only, mousepad.view.ts:95 |
 | Modified marker on the tab | mousepad-close-button.c:136 | yes | partial | mousepad.view.ts:101 prefixes `*` to the label; upstream keeps the label and swaps the close icon |
@@ -183,22 +183,22 @@ buffer and its undo manager are reachable from the UI.
 | Middle click on a tab closes it | mousepad-window.c:3023-3050 | yes | missing | no code found |
 | Right click on a tab opens the tab menu | mousepad-window.c:3046 | yes | missing | no code found |
 | Double click on the empty tab bar opens a new document | mousepad-window.c:3060-3076 | yes | missing | no code found |
-| Tabs hidden while one document is open (`always-show-tabs`) | mousepad-window.c:2703 | yes | partial | mousepad.view.ts:125 hardcodes `pages.size>1`; the setting is not read |
+| Tabs hidden while one document is open (`always-show-tabs`) | mousepad-window.c:2703 | yes | done | always-show-tabs is read and tracked; notebook visibility derives from the setting and document count |
 | Tabs expand to fill the row (`expand-tabs`) | mousepad-document.c:560-573 | yes | missing | no code found |
-| Close tab (Ctrl+W) with the save changes prompt | mousepad-window.c:4988, :2356-2450 | yes | partial | mousepad.view.ts:45-53, :64; no Save button (group 4) |
+| Close tab (Ctrl+W) with the save changes prompt | mousepad-window.c:4988, :2356-2450 | yes | partial | Per-document Save/Discard/Cancel including unnamed and read-only Save As; session restore and exact dialog parity pending |
 | Closing the last tab closes the window | mousepad-window.c:2905-2950 | yes | done | mousepad-window.ts:40; mousepad.worker.ts:49 |
-| Window manager close asks about unsaved documents | mousepad-window.c:1465 | yes | partial | mousepad.worker.ts:59-66 asks through `confirm-close`; same two-button prompt |
+| Window manager close asks about unsaved documents | mousepad-window.c:1465 | yes | partial | Multi-window close retains view on cancel, modal reply bypasses awaiting action; runtime regression and save flow tested |
 | Window title: `*` when modified, full path with `~` (`path-in-title`) or basename, ` [Read Only]`, ` [Viewer Mode]`, ` - Mousepad` (`app-name-in-title`) | mousepad-window.c:2464-2509, mousepad-document.c:476-484 | yes | partial | mousepad-window.ts:31-34 builds `*` + full path without `~` + ` - Mousepad`, no read-only or viewer tag; set once at mousepad.worker.ts:29 and never updated (mousepad.view.ts:3, :28) |
 | `Untitled N` names for new documents | mousepad-document.c:625-643 | yes | done | mousepad-document.ts:8; mousepad-application.ts:17 |
 | Opening a file that is already open selects its tab | mousepad-window.c:2009-2093 | yes | done | mousepad.worker.ts:18-19 |
-| Opening mode (tab, window, mixed) for the open dialog and remote opens | mousepad-application.c:756, :1113 | yes | missing | no code found |
+| Opening mode (tab, window, mixed) for the open dialog and remote opens | mousepad-application.c:756, :1113 | yes | partial | Remote opens honor setting and CLI override; Open dialog still uses current window |
 | Remember window size, position and maximized state | mousepad-window.c:820-870, :1356-1416 | yes | missing | fixed 640x480 at mousepad.worker.ts:29 (the `state.window` defaults) |
 | Fullscreen (F11) with per-bar fullscreen visibility | mousepad-window.c:5945, :2643-2700 | yes | missing | insensitive item, mousepad.view.ts:23 |
 | Hide the menu bar (Ctrl+M); Alt or F10 shows it until focus leaves | mousepad-window.c:5869-5944, :2538-2640 | yes | missing | menu bar always packed, mousepad.view.ts:34-35 |
 | Toolbar with style and icon size | mousepad-window.c:981-1032, :803-819 | yes | missing | insensitive item, mousepad.view.ts:23 |
 | Statusbar | mousepad-window.c:1234-1272 | yes | missing | insensitive item, mousepad.view.ts:23 |
-| Previous tab, next tab (Ctrl+Page_Up, Ctrl+Page_Down), wrapping with `cycle-tabs` | mousepad-window.c:6113, :6133, :2760 | yes | missing | no code found |
-| Go to tab 1 to 9 (Alt+1 to Alt+9) | mousepad-window.c:6153, mousepad-application.c:676-684 | yes | missing | no code found |
+| Previous tab, next tab (Ctrl+Page_Up, Ctrl+Page_Down), wrapping with `cycle-tabs` | mousepad-window.c:6113, :6133, :2760 | yes | partial | Document menu and Ctrl+PageUp/Down, cycle setting; worker and Chromium DPR2 browser checks pass; full differential pending |
+| Go to tab 1 to 9 (Alt+1 to Alt+9) | mousepad-window.c:6153, mousepad-application.c:676-684 | yes | partial | Alt+1..9 switches the corresponding primary document; dynamic radio menu entries remain missing |
 | Font size zoom: Ctrl+scroll, Ctrl+plus, Ctrl+minus, Ctrl+0 | mousepad-window.c:1480-1500, :5764-5841 | yes | missing | no code found |
 | Escape hides the find bar | mousepad-window.c:1526-1550 | yes | missing | no code found |
 | Menu item tooltips shown in the statusbar | mousepad-window.c:1552-1620 | yes | missing | no code found |
@@ -222,14 +222,14 @@ accelerator labels, and an item is sensitive only when it has a command
 | Menu sensitivity and check or radio state follow the actions | mousepad-window.c:2733-2819, :3416, :3435 | yes | missing | fixed at creation, mousepad.view.ts:76 |
 | Menu icons (`old-style-menu`) | mousepad-window.c:1291, :1632-1657 | yes | missing | no code found |
 | File > New (Ctrl+N) | menus-common.ui:33, mousepad-window.c:573 | yes | done | mousepad.view.ts:20, :69, :113 |
-| File > New Window (Ctrl+Shift+N) | menus.ui:27, mousepad-window.c:574 | yes | missing | mousepad.view.ts:20 |
+| File > New Window (Ctrl+Shift+N) | menus.ui:27, mousepad-window.c:574 | yes | partial | Menu and accelerator invoke primary window creation; full visual parity pending |
 | File > New From Template submenu (files under `~/Templates`) | menus.ui:31, mousepad-window.c:575-576, :3457-3663, :4407 | yes | missing | mousepad.view.ts:20 |
 | File > Open... (Ctrl+O) | menus-common.ui:42, mousepad-window.c:578, :4497 | yes | partial | mousepad.view.ts:54-59, :63; dialog differences in group 4 |
 | File > Open Recent submenu and Clear History | menus.ui:42-52, mousepad-window.c:579-581, :3980, :4540, :4564 | yes | missing | mousepad.view.ts:20 |
-| File > Save (Ctrl+S) | menus-common.ui:51, mousepad-window.c:583, :4587-4679 | yes | partial | mousepad.worker.ts:43-44 saves only documents with a path, so Save on Untitled does nothing (upstream opens Save As); no read-only or external change checks |
-| File > Save As... (Ctrl+Shift+S) | menus-common.ui:60, mousepad-window.c:584, :4680 | yes | missing | mousepad.view.ts:20 |
-| File > Save All | menus.ui:68, mousepad-window.c:585, :4761 | yes | missing | mousepad.view.ts:20 |
-| File > Reload (F5) | menus-common.ui:69, mousepad-window.c:586, :4867 | yes | missing | mousepad.view.ts:20 |
+| File > Save (Ctrl+S) | menus-common.ui:51, mousepad-window.c:583, :4587-4679 | yes | partial | Named and unnamed Save, per-document format, changed-on-disk and read-only fallback; full GTK parity pending |
+| File > Save As... (Ctrl+Shift+S) | menus-common.ui:60, mousepad-window.c:584, :4680 | yes | partial | Guest folder navigation, name, encoding, overwrite confirmation and cancellation; filters and exact chooser layout pending |
+| File > Save All | menus.ui:68, mousepad-window.c:585, :4761 | yes | partial | Named saves followed by queued unnamed/read-only/conflict documents; source regression covers ordering, complete GTK parity pending |
+| File > Reload (F5) | menus-common.ui:69, mousepad-window.c:586, :4867 | yes | partial | Reload preserves cursor and clears undo; modified prompt, read failure retains existing text; exact parity pending |
 | File > Print... (Ctrl+P) | menus.ui:79, mousepad-window.c:588, :4938 | yes (print to file) | missing | mousepad.view.ts:20 |
 | File > Detach Tab (Ctrl+D) | menus-common.ui:79, mousepad-window.c:590 | yes | missing | not in the JS menu table |
 | File > Close Tab (Ctrl+W) | menus-common.ui:87, mousepad-window.c:592 | yes | partial | mousepad.view.ts:20, :64, :113; prompt in group 4 |
@@ -237,21 +237,21 @@ accelerator labels, and an item is sensitive only when it has a command
 | File > Quit (Ctrl+Q) | menus.ui:102, mousepad-application.c:214, :1653 | yes | partial | mousepad.view.ts:20, :113; mousepad.worker.ts:50-53; prompt in group 4 |
 | Edit > Undo (Ctrl+Z) | menus-common.ui:98, mousepad-window.c:596, :5063 | yes | done | mousepad.view.ts:21, :65, :113; gtksourceview/gtksourcebuffer.ts:53-54 |
 | Edit > Redo (Ctrl+Y; GtkSourceView also binds Ctrl+Shift+Z) | menus-common.ui:107, mousepad-window.c:597, gsv/gtksourceview.c:973 | yes | partial | mousepad.view.ts:66, :113 map Ctrl+Shift+Z only; Ctrl+Y does nothing |
-| Edit > Cut (Ctrl+X) | menus-common.ui:116, mousepad-window.c:599, :5095 | yes | partial | menu item insensitive (mousepad.view.ts:21); the key reaches the browser and the edit is read back (src/vgtk/widgets/textView.ts:216) |
-| Edit > Copy (Ctrl+C) | menus-common.ui:125, mousepad-window.c:600, :5114 | yes | partial | menu item insensitive (mousepad.view.ts:21); browser copy only |
-| Edit > Paste (Ctrl+V) | menus-common.ui:134, mousepad-window.c:601, :5133 | yes | partial | menu item insensitive (mousepad.view.ts:21); paste event handled at src/vgtk/widgets/textView.ts:52 |
+| Edit > Cut (Ctrl+X) | menus-common.ui:116, mousepad-window.c:599, :5095 | yes | partial | Shared clipboard broker and selection sensitivity; Firefox DPR2 Cut/Paste and Save pass; clipboard history pending |
+| Edit > Copy (Ctrl+C) | menus-common.ui:125, mousepad-window.c:600, :5114 | yes | partial | Shared clipboard broker and selection sensitivity tested; clipboard history pending |
+| Edit > Paste (Ctrl+V) | menus-common.ui:134, mousepad-window.c:601, :5133 | yes | partial | Shared clipboard broker, revision guard and grouped undo; Firefox DPR2 passes; clipboard history pending |
 | Edit > Paste Special > Paste from History | menus-common.ui:238, mousepad-window.c:603, :5170, mousepad-history.c:1246, :1327 | yes | missing | not in the JS menu table |
 | Edit > Paste Special > Paste as Column | menus-common.ui:243, mousepad-window.c:604, :5203, mousepad-view.c:1022 | yes | missing | not in the JS menu table |
-| Edit > Delete Selection (Delete) | menus-common.ui:249, mousepad-window.c:605, :5219 | yes | partial | no menu item; the Delete key deletes the selection (src/vgtk/widgets/textView.ts:206-214) |
-| Edit > Delete Line (Ctrl+Shift+Delete) | menus-common.ui:255, mousepad-window.c:606, :5235 | yes | missing | not in the JS menu table |
+| Edit > Delete Selection (Delete) | menus-common.ui:249, mousepad-window.c:605, :5219 | yes | partial | Menu and keyboard delete selection; complete text-view differential pending |
+| Edit > Delete Line (Ctrl+Shift+Delete) | menus-common.ui:255, mousepad-window.c:606, :5235 | yes | partial | GTK paragraph deletion and grouped undo tested; browser differential pending |
 | Edit > Select All (Ctrl+A) | menus-common.ui:143, mousepad-window.c:608, :5251 | yes | done | mousepad.view.ts:21, :67, :113 |
-| Edit > Convert > To Lowercase, To Uppercase, To Title Case, To Opposite Case (Ctrl+Alt+U) | menus-common.ui:267-284, mousepad-window.c:611-614, :5267-5330 | yes | missing | not in the JS menu table; `changeCase` is ported but unused (gtksourceview/gtksourcebuffer.ts:335) |
+| Edit > Convert > To Lowercase, To Uppercase, To Title Case, To Opposite Case (Ctrl+Alt+U) | menus-common.ui:267-284, mousepad-window.c:611-614, :5267-5330 | yes | partial | Case-conversion submenu and Ctrl+Alt+U use GtkSourceBuffer; scalar ranges and undo tested; full differential pending |
 | Edit > Convert > Tabs to Spaces, Leading Spaces to Tabs | menus-common.ui:289-296, mousepad-window.c:616-617, mousepad-view.c:1118 | yes | missing | not in the JS menu table |
 | Edit > Convert > Strip Trailing Spaces | menus-common.ui:301, mousepad-window.c:619, mousepad-view.c:1292 | yes | missing | not in the JS menu table |
 | Edit > Convert > Transpose (Ctrl+T) | menus-common.ui:308, mousepad-window.c:621, mousepad-view.c:929 | yes | missing | not in the JS menu table |
 | Edit > Move > One Line Up, One Line Down (Alt+Up, Alt+Down) | menus-common.ui:318-325, mousepad-window.c:623-624, mousepad-view.c:635-655 | yes | missing | not in the JS menu table |
 | Edit > Move > One Word Left, One Word Right (Alt+Left, Alt+Right) | menus-common.ui:328-335, mousepad-window.c:625-626, mousepad-view.c:656-706 | yes | missing | not in the JS menu table |
-| Edit > Duplicate Line / Selection | menus-common.ui:339, mousepad-window.c:627, mousepad-view.c:1362 | yes | missing | not in the JS menu table |
+| Edit > Duplicate Line / Selection | menus-common.ui:339, mousepad-window.c:627, mousepad-view.c:1362 | yes | partial | Plain text line/selection duplication and undo tested; rich tag copying not ported |
 | Edit > Increase Indent (Ctrl+I), Decrease Indent (Ctrl+U) | menus-common.ui:344-352, mousepad-window.c:628-629, gsv/gtksourceview.c:3271, :3425 | yes | missing | not in the JS menu table |
 | Edit > Preferences... | menus.ui:130, mousepad-application.c:1625 | yes | missing | insensitive item, mousepad.view.ts:21 |
 | Edit > Shortcuts... (shortcuts plugin enabled) | plugins/shortcuts-plugin/shortcuts-plugin.c:614-650 | yes | missing | no plugin code found |
@@ -260,7 +260,7 @@ accelerator labels, and an item is sensitive only when it has a command
 | Search > Find and Replace... (Ctrl+R) | menus-common.ui:163, mousepad-window.c:635, :5681 | yes | missing | mousepad.view.ts:22 |
 | Search > Incremental Search (check) | menus.ui:163-165, mousepad-application.c:259 | yes | missing | not in the JS menu table |
 | Search > Highlight All (check) | menus.ui:168-170, mousepad-application.c:260 | yes | missing | not in the JS menu table |
-| Search > Go to... (Ctrl+L) | menus-common.ui:172, mousepad-window.c:637, :5730 | yes | missing | mousepad.view.ts:22 |
+| Search > Go to... (Ctrl+L) | menus-common.ui:172, mousepad-window.c:637, :5730 | yes | partial | Go To menu and shortcut; signed visual columns and actual Firefox DPR2 caret pass; dialog RGBA parity pending |
 | View > Select Font... | menus.ui:187, mousepad-window.c:640, :5751 | yes | missing | insensitive item, mousepad.view.ts:23 |
 | View > Color Scheme submenu (None and the installed schemes) | menus.ui:194-205, mousepad-application.c:1552-1598 | yes | missing | mousepad.view.ts:23 |
 | View > Line Numbers (check) | menus.ui:209-211 | yes | missing | mousepad.view.ts:23 |
@@ -271,8 +271,8 @@ accelerator labels, and an item is sensitive only when it has a command
 | Document > Tab Size submenu: 2, 3, 4, 8, Other... | menus.ui:254-286, mousepad-window.c:650, :5993, :3664 | yes | missing | mousepad.view.ts:24 |
 | Document > Tab Size > Insert Spaces (check) | menus.ui:289-293 | yes | missing | not in the JS menu table |
 | Document > Filetype submenu (Plain Text and languages by section) | menus.ui:299-310, mousepad-application.c:1494-1551, mousepad-window.c:6025 | yes | missing | mousepad.view.ts:24 |
-| Document > Line Ending: Unix (LF), Mac (CR), DOS / Windows (CR LF) | menus.ui:313-332, mousepad-window.c:655, :5967 | yes | missing | mousepad.view.ts:24 |
-| Document > Write Unicode BOM (check) | menus.ui:338-340, mousepad-window.c:657, :6050 | yes | missing | not in the JS menu table |
+| Document > Line Ending: Unix (LF), Mac (CR), DOS / Windows (CR LF) | menus.ui:313-332, mousepad-window.c:655, :5967 | yes | partial | Radio menu changes current document format and marks modified; exact output verified, menu visual parity pending |
+| Document > Write Unicode BOM (check) | menus.ui:338-340, mousepad-window.c:657, :6050 | yes | partial | Check menu marks modified; incompatible encoding changes to UTF-8; exact byte tests, menu visual parity pending |
 | Document > Viewer Mode (check) | menus.ui:343-345, mousepad-window.c:658, :6079 | yes | missing | not in the JS menu table |
 | Document > Previous Tab, Next Tab | menus.ui:350-358 | yes | missing | not in the JS menu table |
 | Document > list of open tabs (radio) | menus.ui:362, mousepad-window.c:648, :3876-3960 | yes | missing | not in the JS menu table |
@@ -287,13 +287,13 @@ accelerator labels, and an item is sensitive only when it has a command
 | Feature | Upstream | Wasm | JS | JS evidence |
 | --- | --- | --- | --- | --- |
 | Open File: multiple selection, local files, "Text Files" and "All Files" filters, encoding combo | mousepad-dialogs.c:1215-1281, :1118, :1018 | yes | partial | mousepad.view.ts:54-59 single file, no filters, no encoding combo |
-| Save As: overwrite confirmation, current name and folder, last save location, filters, encoding combo | mousepad-dialogs.c:1139-1214 | yes | missing | no code found |
-| Save Changes: Don't Save, Cancel, Save (Save As for read-only documents), one per modified document | mousepad-dialogs.c:372-444, mousepad-window.c:2356 | yes | partial | mousepad.view.ts:45-53 "Save changes?" with Cancel and Discard, one prompt for all documents on quit |
-| Reload confirmation (Save As, Reload, Cancel) | mousepad-dialogs.c:520-562 | yes | missing | no code found |
-| Externally Modified: reload from disk, or continue saving over the change | mousepad-dialogs.c:445-519, mousepad-window.c:3187-3245, :4613 | yes | missing | no code found |
+| Save As: overwrite confirmation, current name and folder, last save location, filters, encoding combo | mousepad-dialogs.c:1139-1214 | yes | partial | Name, current/last folder, encoding, overwrite confirmation; file filters and exact GTK chooser layout pending |
+| Save Changes: Don't Save, Cancel, Save (Save As for read-only documents), one per modified document | mousepad-dialogs.c:372-444, mousepad-window.c:2356 | yes | partial | Save/Discard/Cancel per modified document, including read-only and unnamed Save As; exact dialog visual parity pending |
+| Reload confirmation (Save As, Reload, Cancel) | mousepad-dialogs.c:520-562 | yes | partial | Save As/Revert/Cancel implemented, failed reload preserves text intentionally; exact dialog parity pending |
+| Externally Modified: reload from disk, or continue saving over the change | mousepad-dialogs.c:445-519, mousepad-window.c:3187-3245, :4613 | yes | partial | Save conflict dialog supports cancel, Save As, and overwrite; proactive file monitor and reload notification pending |
 | Encoding dialog for a file that is not valid in the chosen encoding (UTF-8, system, ISO-8859-15, other; preview while testing) | mousepad-encoding-dialog.c:642, :112-232, :318-502, mousepad-window.c:2146, :2215 | yes | missing | mousepad-file.ts:10 throws instead |
 | Confirm encoding when a BOM disagrees with the chosen encoding | mousepad-dialogs.c:563-599 | yes | missing | no code found |
-| Go to: line and column spin buttons | mousepad-dialogs.c:173-330 | yes | missing | no code found |
+| Go to: line and column spin buttons | mousepad-dialogs.c:173-330 | yes | partial | GtkSpinButton signed ranges follow the current line; Firefox DPR2 functional smoke passes; exact dialog rendering pending |
 | Other tab size | mousepad-dialogs.c:131-172 | yes | missing | no code found |
 | Clear recent history confirmation | mousepad-dialogs.c:331-371 | yes | missing | no code found |
 | Session restore question after a crash | mousepad-dialogs.c:600-673 | yes | missing | no code found |
@@ -389,21 +389,21 @@ language, color scheme) are rows in group 3 and are not repeated here.
 | Feature | Upstream | Wasm | JS | JS evidence |
 | --- | --- | --- | --- | --- |
 | Load UTF-8 text | mousepad-file.c:879-1133 | yes | done | mousepad-file.ts:9 strict decode |
-| Load in other encodings (`default-encoding`, `--encoding`, open dialog combo) | mousepad-encoding.c:30-109, mousepad-file.c:980-1030 | yes | missing | mousepad-file.ts:9 UTF-8 only |
+| Load in other encodings (`default-encoding`, `--encoding`, open dialog combo) | mousepad-encoding.c:30-109, mousepad-file.c:980-1030 | yes | partial | CLI and configured encoding reach the translated loader; open dialog combo and several CJK codecs remain missing |
 | Invalid bytes: encoding dialog, or load the valid part | mousepad-file.c:1005-1027, mousepad-window.c:2146 | yes | missing | mousepad-file.ts:9-10 rejects the file |
-| BOM detection on load (UTF-8, UTF-16, UTF-32) | mousepad-encoding.c:205-272, mousepad-file.c:950-978 | yes | missing | mousepad-file.ts:10 rejects a file that starts with a BOM |
-| Write BOM on save | mousepad-encoding.c:273, mousepad-file.c:732-767, :1195 | yes | missing | no code found |
-| Save in the document encoding | mousepad-file.c:1195-1319 | yes | missing | mousepad-file.ts:14 UTF-8 only |
-| Line ending detection (LF, CR, CR LF) | mousepad-file.c:1027-1050 | yes | missing | mousepad-file.ts:10 rejects any CR |
-| Line ending conversion on save | mousepad-file.c:1200-1232 | yes | missing | mousepad-file.ts:14 LF only |
-| Final newline only when `add-last-end-of-line` is on (default off) | mousepad-file.c:1235-1265 | yes | partial | mousepad-file.ts:14 always appends a newline to non-empty text |
-| Atomic save through `g_file_replace` | mousepad-file.c:1146-1194 | yes | done | mousepad-file.ts:14 `writeFileAtomic` |
-| Backup copy with `~` suffix (`make-backup`) | mousepad-file.c:1338 | yes | missing | no code found |
-| Save refused when the file changed on disk since loading (etag), then Externally Modified | mousepad-file.c:1146, :1336, mousepad-window.c:4613 | yes | missing | no code found |
+| BOM detection on load (UTF-8, UTF-16, UTF-32) | mousepad-encoding.c:205-272, mousepad-file.c:950-978 | yes | done | UTF-8/16/32 BOM detection covered by mousepad-file.test.mjs differential |
+| Write BOM on save | mousepad-encoding.c:273, mousepad-file.c:732-767, :1195 | yes | done | Per-document BOM and encoding passed to save core; byte regression covers BOM toggle |
+| Save in the document encoding | mousepad-file.c:1195-1319 | yes | partial | Per-document format and Save As encoding selection wired; remaining codecs unsupported |
+| Line ending detection (LF, CR, CR LF) | mousepad-file.c:1027-1050 | yes | done | LF/CR/CRLF detection and decoding covered by differential |
+| Line ending conversion on save | mousepad-file.c:1200-1232 | yes | done | Per-document LF/CR/CRLF propagated to save core; exact byte tests |
+| Final newline only when `add-last-end-of-line` is on (default off) | mousepad-file.c:1235-1265 | yes | done | Setting and save bytes covered by file and GApplication tests |
+| Atomic save through `g_file_replace` | mousepad-file.c:1146-1194 | yes | done | Existing translated GIO replacement used; new-file path uses exclusive create when available |
+| Backup copy with `~` suffix (`make-backup`) | mousepad-file.c:1338 | yes | partial | File core supports backup and worker reads setting; full UI and external conflict handling pending |
+| Save refused when the file changed on disk since loading (etag), then Externally Modified | mousepad-file.c:1146, :1336, mousepad-window.c:4613 | yes | partial | Per-document version checked at save and overwrite prompts; guest mtime resolution limits detection, no strong CAS |
 | File monitoring (`monitor-changes`): GPollFileMonitor every 5 s in wasm, own saves ignored for `monitor-disabling-timer` (7000 ms vendor override) | mousepad-file.c:355-532, build script line 248 | yes | missing | no code found |
 | Automatic reload of unmodified documents (`auto-reload`) | mousepad-window.c:3187-3245 | yes | missing | no code found |
-| Deleted file detection | mousepad-file.c:340-354 | yes | missing | no code found |
-| Read-only detection (`access::can-write`), title tag, dimmed tab, Save goes to Save As | mousepad-file.c:638-665, mousepad-window.c:3268, :4640 | yes | missing | no code found |
+| Deleted file detection | mousepad-file.c:340-354 | yes | partial | Missing named file detected during close; proactive monitor pending |
+| Read-only detection (`access::can-write`), title tag, dimmed tab, Save goes to Save As | mousepad-file.c:638-665, mousepad-window.c:3268, :4640 | yes | partial | Read-only flag and Save As fallback/close prompt; title and dimmed tab still missing |
 | Location and symlink changes update tab, title and monitor | mousepad-file.c:533-597, mousepad-window.c:3246 | yes | missing | no code found |
 | Recent files through GtkRecentManager (`~/.local/share/recently-used.xbel`), limited by `recent-menu-items` | mousepad-history.c:126-211, :319 | yes | missing | no code found |
 | Recent entries restore language, encoding and cursor on reopen | mousepad-history.c:212-318 | yes | missing | no code found |
@@ -472,9 +472,9 @@ names the places where the JS port hardcodes a value.
 | preferences.view.color-scheme (s, 'none') | gschema:282, mousepad-view.c:314 | yes | missing | no scheme applied |
 | preferences.window.toolbar-style (enum icons, text, both, both-horiz; 'icons') | gschema:318, mousepad-window.c:810 | yes | missing | no code found |
 | preferences.window.toolbar-icon-size (enum menu to dialog; 'small-toolbar') | gschema:326, mousepad-window.c:811 | yes | missing | no code found |
-| preferences.window.always-show-tabs (b, false) | gschema:333, mousepad-window.c:2710 | yes | missing | false behavior hardcoded, mousepad.view.ts:125 |
+| preferences.window.always-show-tabs (b, false) | gschema:333, mousepad-window.c:2710 | yes | done | Worker publishes live preference; notebook uses it when selecting tab strip visibility |
 | preferences.window.expand-tabs (b, true) | gschema:341, mousepad-document.c:564 | yes | missing | no code found |
-| preferences.window.cycle-tabs (b, false) | gschema:348, mousepad-window.c:2760 | yes | missing | no code found |
+| preferences.window.cycle-tabs (b, false) | gschema:348, mousepad-window.c:2760 | yes | done | Worker tab navigation honors the setting; true wrapping source regression and default false browser check |
 | preferences.window.opening-mode (enum tab, window, mixed; 'tab') | gschema:356, mousepad-application.c:758 | yes | missing | no code found |
 | preferences.window.default-tab-sizes (s, '2,3,4,8') | gschema:364; no reader in the 0.7.0 sources | yes (stored only) | missing | no code found |
 | preferences.window.path-in-title (b, true) | gschema:372, mousepad-window.c:2476 | yes | missing | full path hardcoded, mousepad-window.ts:33 |

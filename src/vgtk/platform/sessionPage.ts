@@ -265,7 +265,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		const win=view.window;
 		let geometry:NativeCloseGeometry|undefined;
 		if(win&&view.geometry)geometry={...view.geometry,maximized:win.isMaximized(),fullscreen:win.element.classList.contains('vo-xfwm-fullscreen')};
-		void rpc.call('view.closed',[id,geometry]).then(()=>disposeView(id),error=>{view.closing=false;console.error('Native view close failed',id,error);});
+		void rpc.call<boolean>('view.closed',[id,geometry],[],/^cli:[0-9]+:[0-9]+$/.test(id)?null:undefined).then(approved=>{if(views.get(id)!==view)return;if(approved)disposeView(id);else view.closing=false;},error=>{view.closing=false;console.error('Native view close failed',id,error);});
 	}
 	const themeStyles=new Map<string,HTMLStyleElement>(),themeGenerations=new Map<string,number>();
 	let guestTextFs:GuestTextRead|undefined,textService:GuestPageText|undefined,textLoad:Promise<GuestPageText|undefined>|undefined;
@@ -403,7 +403,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				keyboardGrab:typeof keyboardGrab.grabKeyboard==='function'?{grabKeyboard:()=>keyboardGrab.grabKeyboard!()}:undefined,
 				mountTransient:dialog=>mountTransient(view,dialog,portId),
 				requestClose:()=>requestClose(id),
-				send(type:string,payload?:CloneValue){if(views.get(id)===view)void rpc.call('view.receive',[id,{type,payload}]).catch(console.error);},
+				send(type:string,payload?:CloneValue,waitForUser=false){if(views.get(id)===view)void rpc.call('view.receive',[id,{type,payload}],[],waitForUser?null:undefined).catch(console.error);},
 			});
 			applyThemeScope(root,themeScope);
 			initialRequisition(view);

@@ -75,6 +75,7 @@ export class ThunarStandardView extends GObject implements ThunarNavigator {
 	private filesToSelect:string[]|null=null;
 	// thunar_standard_view_scroll_position_save: GFile directory -> first visible GFile.
 	private readonly scrollToFiles=new Map<string,string>();
+	private visibleAnchor?:{directory:string;uri:string;viewType:ThunarViewType};
 	private scrollSerial=0;
 	private scrollRequest?:ViewScrollRequest;
 	private cursorRequest?:ViewCursorRequest;
@@ -165,7 +166,7 @@ export class ThunarStandardView extends GObject implements ThunarNavigator {
 		this.scrollRequest=undefined;this.cursorRequest=undefined;this.deferredScroll=undefined;
 		this.historyReadyGeneration=-1;this.previousHistoryFile=null;this.restoreAfterLoad=true;
 		this.disconnectDirectory();
-		this.selectedFiles=[];
+		this.selectedFiles=[];this.visibleAnchor=undefined;
 		this.currentDirectory=directory;this.freeBytes=undefined;this.refreshFreeSpace();
 		if(!directory){this.setLoading(false);this.notify('current-directory');this.publish();return}
 		this.directoryRetention=this.services.files.retain(directory);
@@ -204,7 +205,14 @@ export class ThunarStandardView extends GObject implements ThunarNavigator {
 	// A visible range report comes from the actual active tree/icon widget.
 	recordVisibleRange(directory:string,firstUri:string,viewType:ThunarViewType):void{
 		if(this.viewDisposed||directory!==this.currentDirectory?.uri||viewType!==this.viewType)return;
-		if(this.model.getFiles().some(file=>file.uri===firstUri))this.scrollToFiles.set(directory,firstUri);
+		if(this.model.getFiles().some(file=>file.uri===firstUri)){
+			this.scrollToFiles.set(directory,firstUri);
+			this.visibleAnchor={directory,uri:firstUri,viewType};
+		}
+	}
+	getFirstVisibleFile():string|null{
+		const a=this.visibleAnchor;
+		return a&&a.directory===this.currentDirectory?.uri&&a.viewType===this.viewType&&this.model.getFiles().some(file=>file.uri===a.uri)?a.uri:null;
 	}
 	private requestScroll(uri:string,useAlign:boolean,rowAlign:number,colAlign:number):void{
 		this.scrollRequest={serial:++this.scrollSerial,uri,useAlign,rowAlign,colAlign};

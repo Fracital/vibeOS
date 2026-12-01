@@ -631,4 +631,42 @@ test('CLI view close hands the WM geometry to the command and drops a malformed 
 	assert.deepEqual(await two,{code:0});
 	assert.deepEqual(seen,[{width:640,height:530,maximized:false,fullscreen:false},undefined]);
 	await runtime.dispose();
+
+test('multi-window CLI modal replies bypass an awaiting action and WM-close cancel retains the view',{timeout:10000},async()=>{
+	const ready=deferred(),done=deferred(),sent=[],mounted=new Set(),order=[];
+	let answer,window;
+	const {runtime,adapter}=fixture([descriptor('taskmanager',()=>assert.fail('GUI registration'),{
+		startup:'on-demand',view:()=>{},cli:{names:['taskmanager'],async run(_io,_services,view){
+			const ask=async type=>{answer=deferred();window.send(type);return answer.promise;};
+			window=await view.openWindow({title:'multi'},async m=>{
+				if(m.type==='answer'){answer.resolve(m.payload);return;}
+				if(m.type==='directory'){order.push('directory');return;}
+				if(m.type==='save'){order.push('save-start');await ask('save-prompt');order.push('save-end');return;}
+				order.push(m.type);
+			},async()=>{if(await ask('close-prompt')){await window.close();done.resolve();}},['answer','directory']);
+			ready.resolve();await done.promise;return {code:0};
+		}}
+	})],'?native-taskmanager=1');
+	adapter.openView=async id=>{mounted.add(id);};adapter.closeView=async id=>{mounted.delete(id);};
+	adapter.send=(id,message)=>sent.push([id,message.type]);
+	const running=runtime.runCli(cliIo(45));
+	try{
+		await ready.promise;const id=window.id;
+		const waitFor=async(type,n=1)=>{for(let i=0;i<100;i++){if(sent.filter(([,t])=>t===type).length>=n)return;await new Promise(r=>setTimeout(r,5));}assert.fail('missing '+type);};
+		const saving=runtime.receive(id,{type:'save'});await waitFor('save-prompt');
+		const normal=runtime.receive(id,{type:'normal'});
+		await runtime.receive(id,{type:'directory'});
+		assert.deepEqual(order,['save-start','directory']);
+		await runtime.receive(id,{type:'answer',payload:true});await saving;await normal;
+		assert.deepEqual(order,['save-start','directory','save-end','normal']);
+		const edit=runtime.receive(id,{type:'edit'});
+		const cancel=runtime.viewClosed(id);await edit;await waitFor('close-prompt');
+		await runtime.receive(id,{type:'answer',payload:false});
+		assert.equal(await cancel,false);assert.ok(mounted.has(id));assert.equal(order.at(-1),'edit');
+		await runtime.receive(id,{type:'after-cancel'});assert.equal(order.at(-1),'after-cancel');
+		const close=runtime.viewClosed(id);await waitFor('close-prompt',2);
+		await runtime.receive(id,{type:'directory'});
+		await runtime.receive(id,{type:'answer',payload:true});
+		assert.equal(await close,true);assert.deepEqual(await running,{code:0});assert.equal(mounted.size,0);
+	}finally{await runtime.dispose();}
 });

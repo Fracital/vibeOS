@@ -36,7 +36,9 @@ export interface NativeCliViewHost {
 	close():Promise<void>;
 	// A GtkApplication process maps any number of toplevels for its own
 	// PID. Each closes on its own; the invocation's end closes the rest.
-	openWindow?(options:NativeViewOptions,receive:(message:ProgramMessage)=>void|Promise<void>,onClose:(geometry?:NativeCloseGeometry)=>void|Promise<void>):Promise<NativeCliWindow>;
+	// A declared modal reply/directory message may enter while its action
+	// awaits the answer, including during a WM close request.
+	openWindow?(options:NativeViewOptions,receive:(message:ProgramMessage)=>void|Promise<void>,onClose:(geometry?:NativeCloseGeometry)=>void|Promise<void>,modalMessages?:readonly string[]):Promise<NativeCliWindow>;
 }
 export interface NativeCliWindow {
 	readonly id:string;

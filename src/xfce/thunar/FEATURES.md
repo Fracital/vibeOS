@@ -37,22 +37,24 @@ are `hidden`, `not built` or `not upstream`.
 
 ## Summary
 
+Incremental audit through 2026-11-30. GApplication, D-Bus and selected window actions updated against the implementation and tests. Other historical rows still need review.
+
 319 rows. 285 are reachable in the wasm build (built, built fails or no service); 34 are `n/a`
 (19 hidden, 12 not built, 3 not upstream). Grouped xfconf rows in section 8 count once each.
 
 | Section | done | partial | missing | n/a | rows |
 | --- | --- | --- | --- | --- | --- |
-| 1. Command line, launchers, lifecycle | 1 | 4 | 10 | 2 | 17 |
-| 2. D-Bus | 0 | 1 | 27 | 1 | 29 |
-| 3. Window menus, accelerators, context menus | 11 | 23 | 53 | 9 | 96 |
+| 1. Command line, launchers, lifecycle | 8 | 3 | 4 | 2 | 17 |
+| 2. D-Bus | 6 | 5 | 17 | 1 | 29 |
+| 3. Window menus, accelerators, context menus | 11 | 26 | 50 | 9 | 96 |
 | 4. Toolbar, location bar, side pane, statusbar, tabs, split, search | 10 | 5 | 17 | 2 | 34 |
 | 5. Views | 10 | 9 | 6 | 5 | 30 |
 | 6. Dialogs | 2 | 3 | 55 | 12 | 72 |
 | 7. File operations | 3 | 6 | 9 | 1 | 19 |
 | 8. Configuration and files | 4 | 1 | 15 | 2 | 22 |
-| Total | 41 | 52 | 192 | 34 | 319 |
+| Total | 54 | 58 | 173 | 34 | 319 |
 
-Of the 285 reachable rows, 41 (14%) are done. In section 6 the JS has only the Select by
+Of the 285 reachable rows, 54 (19%) are done. In section 6 the JS has only the Select by
 Pattern, Error, Create and Rename dialogs and a 3-button conflict dialog; preferences,
 properties, chooser, progress, bulk renamer, custom actions and the editors have no code.
 
@@ -61,8 +63,7 @@ Largest missing groups, in the order a user who opens Thunar from the vibeOS des
 1. D-Bus service and application lifecycle. The vibeOS xfdesktop port opens folders through
    `org.freedesktop.FileManager1.ShowFolders` and runs launch, execute, rename, delete, trash,
    properties, Open With and drag and drop through `org.xfce.FileManager` and `org.xfce.Trash`
-   (`src/xfce/xfdesktop/file-utils.ts:344-347, 582-660`). The JS port owns no bus name
-   (`port.ts:7`) and has no method handlers, and its command line parser is never called.
+   (`src/xfce/xfdesktop/file-utils.ts:344-347, 582-660`). The GApplication primary owns the bus names and dispatches the methods; remaining dialog and job handlers validate requests but report the unported operation.
    Needs: thunar-dbus-service.c (1721 lines), the rest of thunar-application.c (3209).
 2. Context menus for files, folders, empty area, tabs, side pane, location buttons, statusbar and
    toolbar. No right click opens anything. Needs: thunar-action-manager.c (3701), thunar-menu.c
@@ -117,18 +118,18 @@ Largest missing groups, in the order a user who opens Thunar from the vibeOS des
 
 | Feature | Upstream | wasm | JS | Evidence |
 | --- | --- | --- | --- | --- |
-| `-B`, `--bulk-rename`: open the bulk rename dialog for the given files | thunar-application.c:92, 626-635, 1792 | built | missing | parsed by `parseApplicationOptions` (thunar-application.ts:13-41); `commandLine` (thunar-application.ts:94) has no caller; no bulk renamer code |
-| `-w`, `--window`: force a new window (there is no `-n` or `--new-window`) | thunar-application.c:93, 598, 1665-1790 | built | partial | parsed only (thunar-application.ts:15); every launch already opens a new window (port.ts:7 `instancePolicy:'per-launch'`), so the option only differs when `misc-open-new-window-as-tab` is on, which the JS ignores |
-| `--daemon`: keep a primary instance without windows | thunar-application.c:94, 611-616, 1526-1541 | built | missing | parsed only; port.ts:7 `startup:'on-demand'`, no hold |
-| `-q`, `--quit`: quit the running instance | thunar-application.c:96, 604-609 | built | missing | parsed only; there is no running instance to reach |
-| `-V`, `--version`: print version and exit | thunar-application.c:97, 558-575 | built | missing | parsed only; `ApplicationHost.printVersion` has no implementation |
+| `-B`, `--bulk-rename`: open the bulk rename dialog for the given files | thunar-application.c:92, 626-635, 1792 | built | missing | GApplication accepts and validates the request, but the bulk renamer is not ported |
+| `-w`, `--window`: force a new window (there is no `-n` or `--new-window`) | thunar-application.c:93, 598, 1665-1790 | built | done | GApplication forces a new window even with misc-open-new-window-as-tab; dbus-handlers.test.mjs |
+| `--daemon`: keep a primary instance without windows | thunar-application.c:94, 611-616, 1526-1541 | built | done | Primary hold without windows and remote quit tested in application-gapp.test.mjs |
+| `-q`, `--quit`: quit the running instance | thunar-application.c:96, 604-609 | built | done | Remote quit releases the primary and bus names; application-gapp.test.mjs and browser smoke |
+| `-V`, `--version`: print version and exit | thunar-application.c:97, 558-575 | built | done | Exact local output without registering; application-gapp.test.mjs |
 | `--sm-client-id` (hidden) | thunar-application.c:95, 462 | not built (session management disabled, build-thunar-wasm.sh:176) | n/a | parsed and ignored (thunar-application.ts:22-27) |
-| `--gapplication-service` (GLib option used by the 3 D-Bus `.service` files) | org.xfce.Thunar.service.in:3, org.xfce.FileManager.service.in:3, org.xfce.Thunar.FileManager1.service.in:3 | built | missing | no bus activation; port.ts:7 `busNames:[]` |
-| Positional URLs and files: folders open, a file opens its parent and is selected, relative names resolve against the caller's cwd, an error dialog names the bad argument | thunar-application.c:601, 638-642, 1886-1987, 2035-2126 | built | partial | port.ts:11 forwards only the first non-option argument; a file argument fails in `applyCurrentDirectory` (thunar-standard-view.ts:161) and opens nothing; `processFilenames` (thunar-application.ts:57-93) has the upstream logic but is unused |
-| No argument opens the caller's cwd | thunar-application.c:591, 638 | built | partial | opens `$HOME` (thunar-window.ts:216), not the cwd |
+| `--gapplication-service` (GLib option used by the 3 D-Bus `.service` files) | org.xfce.Thunar.service.in:3, org.xfce.FileManager.service.in:3, org.xfce.Thunar.FileManager1.service.in:3 | built | done | D-Bus activation of the primary is tested in application-gapp.test.mjs |
+| Positional URLs and files: folders open, a file opens its parent and is selected, relative names resolve against the caller's cwd, an error dialog names the bad argument | thunar-application.c:601, 638-642, 1886-1987, 2035-2126 | built | partial | GApplication resolves caller cwd, opens folders and selects files in parent; bad arguments report to stderr instead of a standalone error dialog |
+| No argument opens the caller's cwd | thunar-application.c:591, 638 | built | done | processFilenames defaults to dot relative to the command line cwd |
 | Restore tabs of both split panes on the first window (`last-restore-tabs`, `last-tabs-left/right`, `last-focused-tab-left/right`) | thunar-application.c:644-717 | built | missing | specs only (thunar-preferences.ts:25-29); `ThunarWindowTabs.getDirectories` (thunar-window-tabs.ts:70) is never saved |
-| Single instance: a second `thunar` call is forwarded to the primary over GApplication | thunar-application.c:355, 580-731 | built | missing | port.ts:7 `per-launch` |
-| `misc-open-new-window-as-tab`, `misc-open-new-windows-in-split-view`, `misc-always-enable-split-view` on window creation | thunar-application.c:1689, 1746, 1753 | built | missing | no consumer in JS |
+| Single instance: a second `thunar` call is forwarded to the primary over GApplication | thunar-application.c:355, 580-731 | built | done | Remote GApplication dispatch and primary-owned windows verified in application-gapp.test.mjs and browser smoke |
+| `misc-open-new-window-as-tab`, `misc-open-new-windows-in-split-view`, `misc-always-enable-split-view` on window creation | thunar-application.c:1689, 1746, 1753 | built | partial | Tab preference and forced new window tested; split view preferences still missing |
 | thunar.desktop actions: Home, Computer (`computer:///`), Trash (`trash:///`) | thunar.desktop.in:13-25 | Home built; Computer and Trash built, fails | partial | Home works through argv; Computer and Trash show no upstream error dialog (thunar-application.c:2082-2086) |
 | thunar-bulk-rename.desktop (`thunar --bulk-rename %F`) | thunar-bulk-rename.desktop.in:6 | built | missing | no bulk renamer |
 | thunar-settings.desktop (runs the `thunar-settings` script, which calls DisplayPreferencesDialog) | thunar/thunar-settings, thunar/thunar-settings.desktop.in:6 | built, fails (desktop file staged at build-thunar-wasm.sh:254, script not staged, :298) | missing | no preferences dialog, no D-Bus |
@@ -142,27 +143,26 @@ Largest missing groups, in the order a user who opens Thunar from the vibeOS des
 `org.freedesktop.FileManager1` on `/org/freedesktop/FileManager1`
 (thunar-dbus-freedesktop-interfaces.xml). The JS keeps every signature in `interfaces`
 (thunar-dbus-service.ts:11-140) and a dispatcher in `exportOnConnection`
-(thunar-dbus-service.ts:177-270) that refuses to start without handlers (:189). No handler exists
-and nothing calls `exportOnConnection`. Callers in the vibeOS xfdesktop port are named where they
+(thunar-dbus-service.ts:177-270) that refuses to start without handlers (:189). The GApplication primary now exports the dispatcher; unported dialog and job operations return errors rather than reporting success. Callers in the vibeOS xfdesktop port are named where they
 exist.
 
 | Feature | Upstream | wasm | JS | Evidence |
 | --- | --- | --- | --- | --- |
-| Bus names org.xfce.FileManager, org.freedesktop.FileManager1, org.xfce.Thunar | thunar-application.c:403-422, 1474 | built | missing | `busNames` (thunar-dbus-service.ts:144) unused; port.ts:7 `busNames:[]` |
-| Introspection, Peer and Properties on both object paths | gdbus generated skeletons | built | partial | the dispatcher answers them (thunar-dbus-service.ts:209-227) but is never exported |
+| Bus names org.xfce.FileManager, org.freedesktop.FileManager1, org.xfce.Thunar | thunar-application.c:403-422, 1474 | built | done | GApplication service requests all three names; owner acquisition and release tested |
+| Introspection, Peer and Properties on both object paths | gdbus generated skeletons | built | partial | Dispatcher and actual D-Bus introspection tested; complete GDBus surface differential pending |
 | FileManager.DisplayApplicationChooserDialog(uri, open, preselect_default_checkbox, display, startup_id) | xml:49; thunar-dbus-service.c:464 | built | missing | signature only (thunar-dbus-service.ts:16); called by src/xfce/xfdesktop/file-utils.ts:650 |
-| FileManager.DisplayFolder(uri, display, startup_id) | xml:67; thunar-dbus-service.c:500 | built | missing | signature only (:20) |
-| FileManager.DisplayFolderAndSelect(uri, filename, display, startup_id) | xml:93; thunar-dbus-service.c:536 | built | missing | signature only (:24) |
+| FileManager.DisplayFolder(uri, display, startup_id) | xml:67; thunar-dbus-service.c:500 | built | done | Actual D-Bus handler opens a window; error and display cases tested |
+| FileManager.DisplayFolderAndSelect(uri, filename, display, startup_id) | xml:93; thunar-dbus-service.c:536 | built | done | D-Bus handler opens parent and selects child; invalid arguments and selection tested |
 | FileManager.DisplayFileProperties(uri, display, startup_id) | xml:110; thunar-dbus-service.c:594 | built | missing | signature only (:28); called by file-utils.ts:642 |
-| FileManager.Launch(uri, display, startup_id) | xml:126; thunar-dbus-service.c:639 | built | missing | signature only (:32) |
-| FileManager.Execute(working_directory, uri, files, display, startup_id) | xml:145; thunar-dbus-service.c:672 | built | missing | signature only (:36); called by file-utils.ts:632 |
+| FileManager.Launch(uri, display, startup_id) | xml:126; thunar-dbus-service.c:639 | built | partial | Folder and executable launch tested; default app association bridge and insecure launcher dialog pending |
+| FileManager.Execute(working_directory, uri, files, display, startup_id) | xml:145; thunar-dbus-service.c:672 | built | partial | Local desktop entry and executable dispatch tested; insecure launcher dialog missing |
 | FileManager.DisplayPreferencesDialog(display, startup_id) | xml:162; thunar-dbus-service.c:730 | built | missing | signature only (:40) |
 | FileManager.CopyTo(working_directory, source_filenames, target_filenames, display, startup_id) | xml:181; thunar-dbus-service.c:1303 | built | missing | signature only (:44); called by file-utils.ts:660 |
 | FileManager.CopyInto | xml:203; thunar-dbus-service.c:1333 | built | missing | signature only (:48) |
 | FileManager.MoveInto | xml:225; thunar-dbus-service.c:1364 | built | missing | signature only (:52); called by file-utils.ts:660 |
 | FileManager.LinkInto | xml:247; thunar-dbus-service.c:1395 | built | missing | signature only (:56); called by file-utils.ts:660 |
 | FileManager.UnlinkFiles (confirm, then delete) | xml:268; thunar-dbus-service.c:1425 | built | missing | signature only (:60); called by file-utils.ts:604 |
-| FileManager.LaunchFiles | xml:289; thunar-dbus-service.c:983 | built | missing | signature only (:64); called by file-utils.ts:625 |
+| FileManager.LaunchFiles | xml:289; thunar-dbus-service.c:983 | built | partial | Handler validates and processes names; application association and launch dialogs pending |
 | FileManager.RenameFile (rename dialog) | xml:305; thunar-dbus-service.c:1036 | built | missing | signature only (:68); called by file-utils.ts:598 |
 | FileManager.CreateFile(parent_directory, content_type, display, startup_id) | xml:322; thunar-dbus-service.c:1073 | built | missing | signature only (:72) |
 | FileManager.CreateFileFromTemplate | xml:339; thunar-dbus-service.c:1115 | built | missing | signature only (:76) |
@@ -172,11 +172,11 @@ exist.
 | Trash.QueryTrash() -> full | xml:418; thunar-dbus-service.c:912 | built | missing | signature only (:99); called by src/xfce/xfdesktop/file-icons/xfdesktop-special-file-icon.ts:15 |
 | Trash.TrashChanged signal (trash folder monitor) | xml:430; thunar-dbus-service.c:393-462 | hidden (the trash folder cannot be monitored without GVfs) | n/a | emitter exists (thunar-dbus-service.ts:260-262) |
 | Thunar.BulkRename(working_directory, filenames, standalone, display, startup_id) | xml:472; thunar-dbus-service.c:937 | built | missing | signature only (:110); xfdesktop reports it unsupported (file-utils.ts:466, 593) |
-| Thunar.Terminate() | xml:485; thunar-dbus-service.c:1514 | built | missing | signature only (:114) |
-| FileManager1.ShowFolders(URIs, StartupId) | thunar-dbus-freedesktop-interfaces.xml:23; thunar-dbus-service.c:1532 | built | missing | signature only (:125); called by file-utils.ts:582 |
-| FileManager1.ShowItems | thunar-dbus-freedesktop-interfaces.xml:27; thunar-dbus-service.c:1573 | built | missing | signature only (:129) |
+| Thunar.Terminate() | xml:485; thunar-dbus-service.c:1514 | built | done | Handler invokes GApplication quit |
+| FileManager1.ShowFolders(URIs, StartupId) | thunar-dbus-freedesktop-interfaces.xml:23; thunar-dbus-service.c:1532 | built | done | Handler skips invalid paths, opens valid folders; dbus-handlers.test.mjs |
+| FileManager1.ShowItems | thunar-dbus-freedesktop-interfaces.xml:27; thunar-dbus-service.c:1573 | built | done | Handler opens and selects items, reports first error; dbus-handlers.test.mjs |
 | FileManager1.ShowItemProperties | thunar-dbus-freedesktop-interfaces.xml:31; thunar-dbus-service.c:1631 | built | missing | signature only (:133) |
-| GApplication on `/org/xfce/Thunar`: org.gtk.Application (Activate, Open, CommandLine), org.gtk.Actions (no actions), org.freedesktop.Application | thunar-application.c:315-320, 355, 736-749 (GLib gapplicationimpl-dbus) | built | missing | no code found |
+| GApplication on `/org/xfce/Thunar`: org.gtk.Application (Activate, Open, CommandLine), org.gtk.Actions (no actions), org.freedesktop.Application | thunar-application.c:315-320, 355, 736-749 (GLib gapplicationimpl-dbus) | built | partial | Remote command line and service activation tested; full standard interface differential pending |
 
 ## 3. Window menus and accelerators
 
@@ -191,10 +191,10 @@ editable.
 | Feature | Upstream | wasm | JS | Evidence |
 | --- | --- | --- | --- | --- |
 | New Tab (Ctrl+T) | thunar-window.c:668, 3937 | built | done | thunar-window.view.ts:34, 315; thunar-window.ts:218-222 |
-| New Window (Ctrl+N) | thunar-window.c:669, 3950 | built | missing | item disabled (thunar-window.view.ts:34, no action) |
+| New Window (Ctrl+N) | thunar-window.c:669, 3950 | built | partial | Primary-owned window inherits history and visible anchor; source tests and Firefox DPR2 window mapping pass; exact visual scroll parity pending |
 | Open (Ctrl+O), labelled `Open With "app"` for files and "Open With Default Applications" for several files | thunar-action-manager.c:325, 3412-3480 | built | partial | thunar-window.view.ts:34 and thunar-window.ts:254-256 open the selection; no Ctrl+O, no application label, the item is always listed |
-| Open in New Tab (Ctrl+Shift+P) | thunar-action-manager.c:328, 1487 | built | missing | no code found |
-| Open in New Window (Ctrl+Shift+O) | thunar-action-manager.c:329, 1503 | built | missing | no code found |
+| Open in New Tab (Ctrl+Shift+P) | thunar-action-manager.c:328, 1487 | built | partial | Selected directories opened with follow-preference tab behavior; source tests pass; browser and menu parity pending |
+| Open in New Window (Ctrl+Shift+O) | thunar-action-manager.c:329, 1503 | built | partial | Selected directories open in the same primary; confirmation, cancellation and stale replies tested; final browser validation pending |
 | Open With submenu (every application for the type) | thunar-action-manager.c:3358, 3496-3510 | built | partial | thunar-window.view.ts:212-214, 373-377 and thunar-window.ts:257-270 list and launch apps; no icons, folders excluded (thunar-window.ts:260), no "Open With Other Application..." entry in it |
 | Open With Other Application... | thunar-action-manager.c:331, 1562 | built | missing | no chooser dialog |
 | Set Default Application... | thunar-action-manager.c:332, 1582 | built | missing | no code found |
@@ -316,7 +316,7 @@ editable.
 
 | Feature | Upstream | wasm | JS | Evidence |
 | --- | --- | --- | --- | --- |
-| Toolbar items: Menu, Back, Forward, Parent, Home, New Tab, New Window, Split View, Show Hidden, Undo, Redo, Zoom Out, Zoom In, Normal Size, Icon, List and Compact radio buttons, View Switcher, Location Bar, Reload, Search | thunar-window.c:7111-7206 | built | partial | thunar-window.view.ts:41-48, 230-282; New Window, Split View, Undo, Redo, Search and View Switcher are inert, view buttons are not radio items, Show Hidden is not a toggle |
+| Toolbar items: Menu, Back, Forward, Parent, Home, New Tab, New Window, Split View, Show Hidden, Undo, Redo, Zoom Out, Zoom In, Normal Size, Icon, List and Compact radio buttons, View Switcher, Location Bar, Reload, Search | thunar-window.c:7111-7206 | built | partial | thunar-window.view.ts:41-48, 230-282; Split View, Undo, Redo, Search and View Switcher are inert, view buttons are not radio items, Show Hidden is not a toggle |
 | Toolbar order and visibility from `last-toolbar-items` | thunar-window.c:7111-7206 | built | done | thunar-window.ts:195; thunar-window.view.ts:260-269 |
 | Custom actions as toolbar items | thunar-window.c:7327 | built | missing | no uca code |
 | View Switcher (menu button with the three views) | thunar-window.c:6980-7040 | built | missing | item inert (thunar-window.view.ts:47) |

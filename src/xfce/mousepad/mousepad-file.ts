@@ -1661,28 +1661,58 @@ export class MousepadStringBuffer {
 
 // What mousepad.worker.ts loaded, per path, so a save writes the file back in
 // its encoding, line ending and bom instead of UTF-8 LF
-const loadedFormats = new Map<string, { encoding: number; line_ending: number; write_bom: boolean }>();
+export interface MousepadFileFormat {encoding:number;line_ending:number;write_bom:boolean}
+export interface MousepadFileVersion {etag:string|null;exists:boolean}
+export interface MousepadLoadedDocument {text:string;modified:boolean;format:MousepadFileFormat;version:MousepadFileVersion;readOnly:boolean}
+const loadedFormats = new Map<string, MousepadFileFormat>();
+export function defaultFileFormat(settings:MousepadFileSettings=mousepadFileDefaultSettings):MousepadFileFormat{
+	return {encoding:mousepad_encoding_get_default(settings.getString('default-encoding')),line_ending:MOUSEPAD_EOL_UNIX,write_bom:false};
+}
+export async function documentFileVersion(fs:MousepadFileSystem,path:string):Promise<MousepadFileVersion>{
+	try{
+		const info=await fs.stat(path);
+		if(info.directory)throw Object.assign(Error('Target is a directory: '+path),{code:'EISDIR'});
+		return {etag:create_etag(info),exists:true};
+	}catch(error){
+		if(errnoOf(error)!=='ENOENT')throw error;
+		// A dangling link is still an existing directory entry.
+		if(fs.lstat){
+			try{await fs.lstat(path);return {etag:null,exists:true};}
+			catch(cause){if(errnoOf(cause)!=='ENOENT')throw cause;}
+		}
+		return {etag:null,exists:false};
+	}
+}
+export function sameFileVersion(a:MousepadFileVersion,b:MousepadFileVersion):boolean{
+	return a.exists===b.exists&&a.etag===b.etag;
+}
+const formatOf=(file:MousepadFile):MousepadFileFormat=>({encoding:file.encoding,line_ending:file.line_ending,write_bom:file.write_bom});
+
 
 function errorFromGError(gerror: GError): Error {
 	return Object.assign(Error(gerror.message), { gioDomain: gerror.domain, gioCode: gerror.code });
 }
 
-// mousepad_file_open with must_exist, no bom override and no make_valid, as
-// the window opens a file; an invalid file fails instead of opening the
-// encoding dialog, which is not translated
-export async function loadFile(fs: MousepadFileSystem, path: string, settings?: MousepadFileSettings): Promise<string> {
+// mousepad_window_open_file: the chooser requires an existing file, while
+// application_open permits a named empty document for a missing file.
+export async function loadDocumentFile(fs: MousepadFileSystem, path: string, settings?: MousepadFileSettings, options: { mustExist?: boolean; encoding?: number; userSetEncoding?: boolean } = {}): Promise<MousepadLoadedDocument> {
 	const buffer = new MousepadStringBuffer();
 	const file = mousepad_file_new(buffer, { fs, settings });
 	try {
 		await mousepad_file_set_location(file, MousepadGFile.newForPath(path), MOUSEPAD_LOCATION_REVERT);
+		if (options.encoding !== undefined) mousepad_file_set_encoding(file, options.encoding);
 		const error: GErrorRef = { value: null };
-		const result = await mousepad_file_open(file, 0, 0, true, false, false, error);
+		const result = await mousepad_file_open(file, 0, 0, options.mustExist ?? true, false, options.userSetEncoding ?? false, error);
 		if (result !== 0) throw errorFromGError(error.value ?? { domain: G_IO_ERROR, code: G_IO_ERROR_FAILED, message: 'Failed to open the document' });
-		loadedFormats.set(path, { encoding: file.encoding, line_ending: file.line_ending, write_bom: file.write_bom });
-		return buffer.text;
+		const format=formatOf(file);
+		return {text:buffer.text,modified:buffer.getModified(),format,version:{etag:file.etag,exists:file.etag!==null||!buffer.getModified()},readOnly:file.readonly};
 	} finally {
 		mousepad_file_finalize(file);
 	}
+}
+
+export async function loadFile(fs: MousepadFileSystem, path: string, settings?: MousepadFileSettings): Promise<string> {
+	const loaded=await loadDocumentFile(fs,path,settings);loadedFormats.set(path,loaded.format);return loaded.text;
 }
 
 // mousepad_file_save, forced: the externally modified dialog that answers
@@ -1705,4 +1735,31 @@ export async function saveFile(fs: MousepadFileSystem, path: string, text: strin
 	} finally {
 		mousepad_file_finalize(file);
 	}
+}
+
+// mousepad_window_action_save / save_as: the version and format belong to the
+// document, not the pathname (two independent editors may open one file).
+export async function saveDocumentFile(fs:MousepadFileSystem,path:string,text:string,format:MousepadFileFormat,expected:MousepadFileVersion,settings?:MousepadFileSettings):Promise<{format:MousepadFileFormat;version:MousepadFileVersion;text:string}>{
+	const conflict=()=>errorFromGError({domain:G_IO_ERROR,code:G_IO_ERROR_WRONG_ETAG,message:'The file was externally modified'});
+	const actual=await documentFileVersion(fs,path);
+	if(!sameFileVersion(expected,actual))throw conflict();
+	const buffer=new MousepadStringBuffer();buffer.text=text;
+	const file=mousepad_file_new(buffer,{fs,settings});
+	try{
+		file.location=MousepadGFile.newForPath(path);
+		file.encoding=format.encoding;file.line_ending=format.line_ending;file.write_bom=format.write_bom;file.etag=expected.etag;
+		const error:GErrorRef={value:null};
+		if(!expected.exists&&fs.create){
+			// GIO's O_CREAT|O_EXCL path: never replace a file created while
+			// the chooser was open. Use the exact same byte preparation.
+			const prepared=mousepad_file_prepare_save_contents(file,error);
+			if(!prepared)throw errorFromGError(error.value!);
+			try{await fs.create(path,{exclusive:true,bytes:prepared.contents});}
+			catch(cause){if(errnoOf(cause)==='EEXIST')throw conflict();throw cause;}
+			file.etag=(await documentFileVersion(fs,path)).etag;
+			if(prepared.eol)buffer.insert(buffer.getEndIter(),prepared.eol);
+		}else if(!await mousepad_file_save(file,false,error))throw errorFromGError(error.value!);
+		// The file layer may append a final EOL; editor text uses normalized LF.
+		return {format:formatOf(file),version:{etag:file.etag,exists:true},text:buffer.text===text?text:text+'\n'};
+	}finally{mousepad_file_finalize(file);}
 }

@@ -230,7 +230,7 @@ export interface NativePortAdapter {
 }
 interface CliView {
 	receive(message:ProgramMessage):Promise<void>;
-	userClose(geometry?:NativeCloseGeometry):Promise<void>;
+	userClose(geometry?:NativeCloseGeometry):Promise<boolean>;
 	shutdown():Promise<void>;
 }
 interface ActivePort {
@@ -434,7 +434,7 @@ export class NativePortRuntime {
 			return closing;
 		};
 		// one toplevel of a multi-window process, routed by its own view id
-		const openWindow=async(options:NativeViewOptions,handler:(message:ProgramMessage)=>void|Promise<void>,closed:(geometry?:NativeCloseGeometry)=>void|Promise<void>):Promise<NativeCliWindow>=>{
+		const openWindow=async(options:NativeViewOptions,handler:(message:ProgramMessage)=>void|Promise<void>,closed:(geometry?:NativeCloseGeometry)=>void|Promise<void>,modalMessages:readonly string[]=[]):Promise<NativeCliWindow>=>{
 			if(stopped||this.disposed||io.signal.aborted)throw Error('Native CLI view is stopped');
 			const id=instanceId+':'+nextWindow++;
 			let live=true,windowClosing=false,queue=Promise.resolve(),shut:Promise<void>|undefined;
@@ -445,13 +445,23 @@ export class NativePortRuntime {
 				return shut;
 			};
 			const view:CliView={
-				receive:message=>{const next=queue.catch(()=>{}).then(async()=>{if(live&&!windowClosing)await handler(message);});queue=next;return next;},
+				receive:message=>{
+					if(!live)return Promise.resolve();
+					// GtkDialog runs a nested main loop. Only explicitly declared
+					// modal messages bypass this window's ordinary event queue.
+					if(modalMessages.includes(message.type))return Promise.resolve().then(async()=>{if(live)await handler(message);});
+					if(windowClosing)return Promise.resolve();
+					const next=queue.catch(()=>{}).then(async()=>{if(live)await handler(message);});queue=next;return next;
+				},
 				async userClose(geometry){
-					if(!live||windowClosing)return;
+					if(!live)return true;
+					if(windowClosing)return false;
 					windowClosing=true;
-					// GtkWindow::delete-event: the application decides; a
-					// handler that keeps the window re-arms the close request
-					try{await closed(geometry);}finally{windowClosing=false;}
+					// Finish edits already queued before closing. The application
+					// may cancel (or wait for a nested dialog reply); explicit
+					// NativeCliWindow.close is the only approval to unmap.
+					try{await queue.catch(()=>{});if(live)await closed(geometry);return !live;}
+					finally{windowClosing=false;}
 				},
 				shutdown,
 			};
@@ -472,9 +482,11 @@ export class NativePortRuntime {
 				messages=next;return next;
 			},
 			async userClose(geometry){
-				if(stopped||userClosing)return;
+				if(stopped)return true;
+				if(userClosing)return false;
 				userClosing=true;
 				try{await onClose?.(geometry);}finally{await close();}
+				return true;
 			},
 			shutdown(){interrupt(Error('Native port runtime is disposed'));return close();},
 		};
@@ -595,12 +607,13 @@ export class NativePortRuntime {
 		entry.invalidate();
 		try { await entry.handle.dispose(); } finally { try { await this.adapter.closeView(id); } finally { try{if(entry.pid!==undefined&&!alreadyExited)await this.adapter.unregisterProcess?.(id,entry.pid,code,signal);}finally{entry.releaseServices?.();this.emitExit(id);} } }
 	}
-	async viewClosed(id: string, geometry?: NativeCloseGeometry): Promise<void> {
+	async viewClosed(id: string, geometry?: NativeCloseGeometry): Promise<boolean> {
 		// A CLI view saves its window size from the same WM geometry a GUI
 		// handle gets in beforeClose; a malformed one is dropped, not fatal,
-		// because the close itself must still end the process.
-		const cli=this.cliViews.get(id);if(cli){await cli.userClose(validCloseGeometry(geometry)?{...geometry}:undefined);return;}
-		const modal=this.bootModals.get(id);if(modal){await modal.cancel();return;}
+		// because the close itself must still end the process. The result is
+		// the close approval: a GtkApplication window may cancel it.
+		const cli=this.cliViews.get(id);if(cli)return cli.userClose(validCloseGeometry(geometry)?{...geometry}:undefined);
+		const modal=this.bootModals.get(id);if(modal){await modal.cancel();return true;}
 		await this.serial(id, async () => {
 			const entry = this.handles.get(id);
 			if (!entry) return;
@@ -610,6 +623,7 @@ export class NativePortRuntime {
 			}
 			if (entry.port.startup === 'on-demand' && entry.port.closePolicy !== 'keep-running') await this.stop(id);
 		});
+		return true;
 	}
 	async dispose(): Promise<void> {
 		if (this.disposed) return;

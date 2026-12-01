@@ -28,10 +28,10 @@ import { ThunarDetailsView } from './thunar-details-view.view';
 import { ThunarPathEntryView } from './thunar-path-entry.view';
 import { ThunarLocationButtonsView } from './thunar-location-buttons.view';
 import type { PathEntryResult } from './thunar-path-entry';
-import { showCreateFileDialog, showCopyConflictDialog, showSelectPatternDialog, showErrorDialog, showRenameFileDialog } from './thunar-dialogs.view';
+import { showCreateFileDialog, showCopyConflictDialog, showSelectPatternDialog, showErrorDialog, showRenameFileDialog, showOpenFoldersDialog } from './thunar-dialogs.view';
 type MenuAction=[label:string,action?:string];
 const menus:Record<string,MenuAction[]>={
-	File:[['New Tab','new-tab'],['New Window'],['Create Folder...','request-create-folder'],['Create Document: Empty File','request-create-file'],['Open','open-selected'],['Open With','open-with-menu'],['Properties...'],['Close Tab','close-tab'],['Close Window','close']],
+	File:[['New Tab','new-tab'],['New Window','new-window'],['Create Folder...','request-create-folder'],['Create Document: Empty File','request-create-file'],['Open','open-selected'],['Open in New Tab','open-in-new-tabs'],['Open in New Window','open-in-new-windows'],['Open With','open-with-menu'],['Properties...'],['Close Tab','close-tab'],['Close Window','close']],
 	Edit:[['Undo'],['Redo'],['Cut','cut-files'],['Copy','copy-files'],['Paste','paste-files'],['Paste as Link','paste-link'],['Rename...','request-rename'],['Select All','select-all'],['Unselect All','select-none'],['Select by Pattern...','request-select-pattern'],['Invert Selection','invert-selection'],['Preferences...']],
 	View:[['Show Hidden Files','toggle-show-hidden'],['Show Menubar','toggle-menubar'],['Show Statusbar','toggle-statusbar'],['Pathbar Style','location-style-buttons'],['Toolbar Style','location-style-entry'],['Reload','reload'],['Icon View','view-as-icons'],['Detailed List','view-as-detailed-list'],['Compact List','view-as-compact-list'],['Zoom In','zoom-in'],['Zoom Out','zoom-out'],['Normal Size','zoom-reset']],
 	Go:[['Previous Tab','previous-tab'],['Next Tab','next-tab'],['Back','back'],['Forward','forward'],['Open Parent','up'],['Home','home'],['File System','open-root'],['Open Location...','location']],
@@ -41,7 +41,7 @@ const menus:Record<string,MenuAction[]>={
 const actions:Record<string,[string,string?]> = {
 	back:['Back','back'],forward:['Forward','forward'],'open-parent':['Open Parent','up'],'open-home':['Home','home'],
 	search:['Search'],reload:['Reload','reload'],'show-hidden':['Show Hidden Files','toggle-show-hidden'],
-	'new-tab':['New Tab','new-tab'],'new-window':['New Window'],'toggle-split-view':['Split View'],
+	'new-tab':['New Tab','new-tab'],'new-window':['New Window','new-window'],'toggle-split-view':['Split View'],
 	undo:['Undo'],redo:['Redo'],'zoom-out':['Zoom Out','zoom-out'],'zoom-in':['Zoom In','zoom-in'],'zoom-reset':['Normal Size','zoom-reset'],
 	'view-as-icons':['Icon View','view-as-icons'],'view-as-detailed-list':['Detailed List','view-as-detailed-list'],'view-as-compact-list':['Compact List','view-as-compact-list'],
 	'view-switcher':['View as'],menu:['Menu'],
@@ -190,7 +190,8 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	}
 	let path='';
 	let fileActions={create:false,folder:false,rename:false,copy:false,cut:false,paste:false,pasteLink:false},closeDialog:(()=>void)|undefined;
-	const actionSensitive=(action:string)=>action==='open-selected'||action==='open-with-menu'?!!state?.selected.length:action==='request-create-file'?fileActions.create&&!!context.mountTransient:action==='request-create-folder'?fileActions.folder&&!!context.mountTransient:action==='request-rename'?fileActions.rename&&!!context.mountTransient:action==='copy-files'?fileActions.copy:action==='cut-files'?fileActions.cut:action==='paste-files'?fileActions.paste:action==='paste-link'?fileActions.pasteLink:action==='request-select-pattern'?!!context.mountTransient:true;
+	const foldersSelected=()=>!!state?.selected.length&&state.selected.every(uri=>state?.rows.some(row=>row.uri===uri&&row.directory));
+	const actionSensitive=(action:string)=>action==='open-in-new-tabs'||action==='open-in-new-windows'?foldersSelected():action==='open-selected'||action==='open-with-menu'?!!state?.selected.length:action==='request-create-file'?fileActions.create&&!!context.mountTransient:action==='request-create-folder'?fileActions.folder&&!!context.mountTransient:action==='request-rename'?fileActions.rename&&!!context.mountTransient:action==='copy-files'?fileActions.copy:action==='cut-files'?fileActions.cut:action==='paste-files'?fileActions.paste:action==='paste-link'?fileActions.pasteLink:action==='request-select-pattern'?!!context.mountTransient:true;
 
 	const updateMenuSensitivity=()=>{if(menuActions?.menu!==popup)return;for(const [item,action] of menuActions?.items??[])item.setSensitive(actionSensitive(action));};
 	const run=(action:string)=>{
@@ -207,6 +208,7 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	function openMenu(parent:GtkWidget,entries:MenuAction[]):void{
 		cancelHistoryMenu();popup?.popdown();const menu=new GtkMenu();popup=menu;const items=new Map<GtkMenuItem,string>();menuActions={menu,items};
 		for(const [label,action] of entries){
+			if((action==='open-in-new-tabs'||action==='open-in-new-windows')&&!foldersSelected())continue;
 			const checked=action==='toggle-show-hidden'?settings?.showHidden:action==='toggle-menubar'?settings?.menubar:action==='toggle-statusbar'?settings?.statusbar:action==='location-style-buttons'?settings?.locationStyle==='ThunarLocationButtons':action==='location-style-entry'?settings?.locationStyle==='ThunarLocationEntry':undefined;
 			const item=checked===undefined?new GtkMenuItem({label,sensitive:!!action&&actionSensitive(action)}):new GtkCheckMenuItem({label,active:checked});
 			if(action==='open-with-menu'){
@@ -312,6 +314,10 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 		else if(event.altKey&&event.key==='ArrowRight')action='forward';
 		else if(event.altKey&&event.key==='ArrowUp')action='up';
 		else if(event.altKey&&event.key==='Home')action='home';
+		else if(event.ctrlKey&&!event.shiftKey&&event.key.toLowerCase()==='n')action='new-window';
+		else if(event.ctrlKey&&event.shiftKey&&event.key.toLowerCase()==='p'&&event.target!==location.input)action='open-in-new-tabs';
+		else if(event.ctrlKey&&event.shiftKey&&event.key.toLowerCase()==='o'&&event.target!==location.input)action='open-in-new-windows';
+		else if(event.ctrlKey&&!event.shiftKey&&event.key.toLowerCase()==='o'&&event.target!==location.input)action='open-selected';
 		else if(event.ctrlKey&&event.key.toLowerCase()==='t')action='new-tab';
 		else if(event.ctrlKey&&event.key.toLowerCase()==='w')action='close-tab';
 		else if(event.ctrlKey&&(event.key==='PageDown'||event.key==='Tab'&&!event.shiftKey))action='next-tab';
@@ -380,6 +386,10 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 				case 'select-pattern-dialog':{
 					const data=message.payload as unknown as {id:number;iconUrl:string};
 					closeDialog?.();closeDialog=showSelectPatternDialog(context,data.iconUrl,result=>{closeDialog=undefined;if(!disposed)context.send('select-pattern-response',{id:data.id,...result})});break;
+				}
+				case 'open-folders-dialog':{
+					const data=message.payload as unknown as {id:number;count:number};
+					closeDialog?.();closeDialog=showOpenFoldersDialog(context,data.count,accepted=>{closeDialog=undefined;if(!disposed)context.send('open-folders-response',{id:data.id,accepted})});break;
 				}
 				case 'rename-dialog':{
 					const data=message.payload as unknown as {id:number;name:string;directory:boolean;iconUrl:string};

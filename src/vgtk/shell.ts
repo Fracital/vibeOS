@@ -18,6 +18,8 @@ interface Context {
 }
 export interface WorkerContext extends Context { services: PlatformServices }
 export interface ViewContext extends Context {
+	// Interactive GTK actions may wait arbitrarily long for a modal reply.
+	send(type:string,payload?:CloneValue,waitForUser?:boolean):void;
 	root: HTMLElement;
 	/** Scope of the owning GTK process, for explicitly detached surfaces. */
 	themeScope?:string;

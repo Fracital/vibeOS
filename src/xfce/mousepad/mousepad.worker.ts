@@ -13,8 +13,11 @@ import {mousepadOptionParser,type MousepadEncodings} from './mousepad-options';
 import {GSimpleActionGroup} from '../../vgtk/platform/gaction';
 import {processEnvironment} from '../../vgtk/platform/gapplicationHost';
 import {MousepadApplication,MOUSEPAD_ID,mousepadApplicationClass,type MousepadWindowHost,type OpenRequest} from './mousepad-application';
+import type {MousepadDocument} from './mousepad-document';
 import type {MousepadWindow} from './mousepad-window';
-import {loadFile,saveFile,type MousepadFileSettings} from './mousepad-file';
+import {loadDocumentFile,saveDocumentFile,documentFileVersion,sameFileVersion,defaultFileFormat,G_IO_ERROR_WRONG_ETAG,G_IO_ERROR_PERMISSION_DENIED,G_IO_ERROR_READ_ONLY,type MousepadFileSettings} from './mousepad-file';
+import {mousepadCursorOffset} from './mousepad-cursor';
+import {mousepad_encoding_find,mousepad_encoding_get_default,mousepad_encoding_get_charset,MOUSEPAD_N_ENCODINGS,MOUSEPAD_ENCODING_NONE,MOUSEPAD_ENCODING_UTF_8,MOUSEPAD_ENCODING_UTF_7,MOUSEPAD_ENCODING_UTF_16LE,MOUSEPAD_ENCODING_UTF_16BE,MOUSEPAD_ENCODING_UTF_32LE,MOUSEPAD_ENCODING_UTF_32BE} from './mousepad-encoding';
 import {MOUSEPAD_SETTING,mousepadSettingsInit,mousepadSettingsFinalize,mousepadSettingGetBoolean,mousepadSettingGetUint,mousepadSettingGetString,mousepadSettingGetEnum,mousepadSettingConnect,mousepadSettingDisconnect} from './mousepad-settings';
 
 // mousepad_settings_init and _finalize run once per process in C; the
@@ -33,66 +36,204 @@ const fileSettings:MousepadFileSettings={
 	getString:key=>mousepadSettingGetString('preferences.file.'+key)??'',
 };
 
+const defaultEncodings:MousepadEncodings={
+	getDefault:()=>mousepad_encoding_get_default(fileSettings.getString('default-encoding')),
+	find:mousepad_encoding_find,
+	list:()=>Array.from({length:MOUSEPAD_N_ENCODINGS-1},(_,i)=>mousepad_encoding_get_charset(i+1)!),
+};
 const viewOptions={desktopId:'org.xfce.mousepad.desktop',iconName:MOUSEPAD_ID,width:640,height:480};
 
 // one WM toplevel bound to one MousepadWindow
-interface Bound {window:MousepadWindow;native:NativeCliWindow;discard:boolean;pendingClose?:(discard:boolean)=>void}
+interface DialogAnswer {choice?:string;path?:string;encoding?:number}
+interface Bound {window:MousepadWindow;native:NativeCliWindow;busy:boolean;pending?:{request:number;resolve:(answer:DialogAnswer)=>void}}
+const bomEncodings=new Set([MOUSEPAD_ENCODING_UTF_7,MOUSEPAD_ENCODING_UTF_8,MOUSEPAD_ENCODING_UTF_16LE,MOUSEPAD_ENCODING_UTF_16BE,MOUSEPAD_ENCODING_UTF_32LE,MOUSEPAD_ENCODING_UTF_32BE]);
+const validEncoding=(value:unknown):value is number=>typeof value==='number'&&Number.isInteger(value)&&value>0&&value<MOUSEPAD_N_ENCODINGS;
 
-export async function runMousepad(io:NativeCliInvocation,services:PlatformServices,view?:NativeCliViewHost,process?:NativeCliProcess,encodings?:MousepadEncodings):Promise<NativeCliResult>{
+
+export async function runMousepad(io:NativeCliInvocation,services:PlatformServices,view?:NativeCliViewHost,process?:NativeCliProcess,encodings:MousepadEncodings=defaultEncodings):Promise<NativeCliResult>{
 	const fs=services.fs,home=io.env.HOME??'/';
 	const app=new MousepadApplication();
 	const bound=new Map<MousepadWindow,Bound>();
 	const environment=await processEnvironment(io,process);
 	const actions=new GSimpleActionGroup();
-	let gapp!:GApplication;
-	const state=(entry:Bound)=>entry.native.send('state',{documents:entry.window.documents.map(d=>({...d.snapshot()})),active:entry.window.active,home} as unknown as CloneValue);
+	let gapp!:GApplication,requestSerial=0,lastSaveFolder=home;
+	const createDocument=()=>{const d=app.createDocument();d.format=defaultFileFormat(fileSettings);return d;};
+	const state=(entry:Bound)=>entry.native.send('state',{documents:entry.window.documents.map(d=>({...d.snapshot()})),active:entry.window.active,home,tabWidth:mousepadSettingGetUint(MOUSEPAD_SETTING.TAB_WIDTH),alwaysShowTabs:mousepadSettingGetBoolean(MOUSEPAD_SETTING.ALWAYS_SHOW_TABS),cycleTabs:mousepadSettingGetBoolean(MOUSEPAD_SETTING.CYCLE_TABS)} as unknown as CloneValue);
 	const retitle=(entry:Bound)=>void entry.native.setTitle(entry.window.getTitle()).catch(()=>{});
 	const refresh=(entry:Bound)=>{if(bound.get(entry.window)===entry){state(entry);retitle(entry);}};
-	const load=async(path:string)=>loadFile(fs,guestPath(path.startsWith('/')?path:io.cwd+'/'+path),fileSettings);
 	// gtk_widget_destroy on a MousepadWindow: unmap and drop the app hold
 	const destroy=async(window:MousepadWindow)=>{
 		const entry=bound.get(window);
 		window.destroy();
 		if(!entry)return;
-		bound.delete(window);
+		bound.delete(window);entry.pending?.resolve({choice:'cancel'});entry.pending=undefined;
 		try{await entry.native.close();}finally{gapp.release();}
 	};
-	// mousepad-window.c close-window: every document, then the window
-	const closeWindow=async(entry:Bound):Promise<boolean>=>{
+	// Dialog replies are independently routed even while an action is waiting.
+	// Request IDs bind a reply to exactly one prompt in exactly one window.
+	const live=(entry:Bound,doc:MousepadDocument)=>bound.get(entry.window)===entry&&entry.window.documents.includes(doc);
+	const ask=(entry:Bound,doc:MousepadDocument,type:string,extra:Record<string,CloneValue>={})=>new Promise<DialogAnswer>(resolve=>{
+		if(!live(entry,doc)){resolve({choice:'cancel'});return;}
+		entry.pending?.resolve({choice:'cancel'});
+		const request=++requestSerial;
+		entry.pending={request,resolve};
+		entry.native.send(type,{request,id:doc.id,basename:doc.getBasename(),...extra} as CloneValue);
+	});
+	const save=async(entry:Bound,doc:MousepadDocument,as=false):Promise<boolean>=>{
+		if(!live(entry,doc))return false;
+		let path=doc.path,format={...doc.format},version=doc.version;
+		let choose=as||!path,savingAs=choose;
+		for(;;){
+			if(choose){
+				savingAs=true;
+				const reply=await ask(entry,doc,'save-as-dialog',{path:doc.path,folder:doc.path?doc.path.slice(0,doc.path.lastIndexOf('/'))||'/':lastSaveFolder,encoding:doc.format.encoding});
+				if(!live(entry,doc)||reply.choice!=='save'||!reply.path||!validEncoding(reply.encoding))return false;
+				path=guestPath(reply.path);format={...doc.format,encoding:reply.encoding};
+				if(format.write_bom&&!bomEncodings.has(format.encoding))format.write_bom=false;
+				version=await documentFileVersion(fs,path);
+				if(version.exists){
+					const answer=await ask(entry,doc,'replace-dialog',{path});
+					if(!live(entry,doc)||answer.choice!=='replace')return false;
+				}
+			}
+			if(!path||!live(entry,doc))return false;
+			// Snapshot after the prompt; edits arriving during the actual I/O
+			// must remain modified, and a stale Save As must not rename a closed tab.
+			const revision=doc.revision,originalFormat=doc.format;
+			try{
+				const result=await saveDocumentFile(fs,path,doc.text,format,version,fileSettings);
+				if(!live(entry,doc))return false;
+				doc.path=path;doc.version=result.version;doc.readOnly=false;
+				if(doc.format===originalFormat)doc.format=result.format;
+				if(doc.revision===revision){doc.text=result.text;doc.modified=false;}
+				// Save As changes location even if a newer text edit is unsaved.
+				entry.native.send('saved',{id:doc.id,revision,document:doc.snapshot()} as unknown as CloneValue);
+				if(savingAs)lastSaveFolder=path.slice(0,path.lastIndexOf('/'))||'/';
+				retitle(entry);
+				return doc.revision===revision;
+			}catch(error){
+				const code=(error as {gioCode?:number}).gioCode;
+				if(code===G_IO_ERROR_WRONG_ETAG){
+					const currentVersion=await documentFileVersion(fs,path);
+					const answer=await ask(entry,doc,'external-change-dialog',{path});
+					if(!live(entry,doc))return false;
+					if(answer.choice==='save-as'){choose=true;continue;}
+					if(answer.choice!=='replace')return false;
+					version=currentVersion;choose=false;continue;
+				}
+				if(code===G_IO_ERROR_PERMISSION_DENIED||code===G_IO_ERROR_READ_ONLY){
+					const answer=await ask(entry,doc,'readonly-save-dialog',{path});
+					if(!live(entry,doc)||answer.choice!=='save-as')return false;
+					choose=true;continue;
+				}
+				throw error;
+			}
+		}
+	};
+	const closeDocument=async(entry:Bound,doc:MousepadDocument):Promise<boolean>=>{
+		if(!doc.modified){if(!doc.path|| (await documentFileVersion(fs,doc.path)).exists)return true;doc.modified=true;}
+		entry.window.select(doc.id);refresh(entry);
+		const answer=await ask(entry,doc,'confirm-close',{readOnly:doc.readOnly});
+		if(!live(entry,doc))return false;
+		if(answer.choice==='discard')return true;
+		return (answer.choice==='save'||answer.choice==='save-as')&&await save(entry,doc,answer.choice==='save-as');
+	};
+	const runAction=async(entry:Bound,action:()=>Promise<boolean>):Promise<boolean>=>{
+		if(entry.busy)return false;
+		entry.busy=true;
+		try{return await action();}
+		catch(error){if(bound.get(entry.window)===entry)entry.native.send('error',String(error));return false;}
+		finally{entry.busy=false;}
+	};
+	// mousepad-window.c close-window: every document, then the window.
+	const closeWindow=async(entry:Bound):Promise<boolean>=>runAction(entry,async()=>{
 		const close=entry.window.lookupCloseAction();
 		if(!close)return true;
 		await close.activate();
-		if(!close.getState())return false;
+		if(!close.getState()){refresh(entry);return false;}
 		await destroy(entry.window);
 		return true;
-	};
-	// a modified document asks its own window; the view answers with discard or cancel
-	const askDiscard=(entry:Bound)=>new Promise<boolean>(resolve=>{
-		entry.pendingClose?.(false);
-		entry.pendingClose=discard=>{entry.pendingClose=undefined;resolve(discard);};
-		entry.native.send('confirm-close');
 	});
+	// mousepad-window.c save-all: fast path named documents first; queue
+	// untitled/conflicting documents in reverse notebook order, restoring
+	// the original tab only after all saves succeed.
+	const saveAll=async(entry:Bound):Promise<boolean>=>{
+		const original=entry.window.active,queued:MousepadDocument[]=[];
+		for(const doc of [...entry.window.documents]){
+			if(!doc.modified)continue;
+			if(!doc.path||doc.readOnly||!sameFileVersion(doc.version,await documentFileVersion(fs,doc.path))){queued.unshift(doc);continue;}
+			if(!await save(entry,doc)){entry.window.select(doc.id);refresh(entry);return false;}
+		}
+		for(const doc of queued){
+			if(!live(entry,doc))continue;
+			entry.window.select(doc.id);refresh(entry);
+			if(!await save(entry,doc,doc.readOnly))return false;
+		}
+		if(original!==null)entry.window.select(original);
+		refresh(entry);return true;
+	};
+	// Reload keeps the cursor's logical line and visual column. Load into
+	// a temporary buffer first, so an I/O/encoding error does not erase edits.
+	const reload=async(entry:Bound,doc:MousepadDocument,line:number,column:number):Promise<boolean>=>{
+		if(!live(entry,doc)||!doc.path)return false;
+		if(doc.modified){
+			const reply=await ask(entry,doc,'reload-dialog');
+			if(!live(entry,doc))return false;
+			if(reply.choice==='save-as')return save(entry,doc,true);
+			if(reply.choice!=='reload')return false;
+		}
+		const previousRevision=doc.revision;
+		const loaded=await loadDocumentFile(fs,doc.path,fileSettings,{mustExist:true,encoding:doc.format.encoding,userSetEncoding:true});
+		if(!live(entry,doc)||doc.revision!==previousRevision)return false;
+		doc.text=loaded.text;doc.modified=loaded.modified;doc.format=loaded.format;doc.version=loaded.version;doc.readOnly=loaded.readOnly;
+		doc.revision++;doc.cursorOffset=mousepadCursorOffset(doc.text,line,column,mousepadSettingGetUint(MOUSEPAD_SETTING.TAB_WIDTH));
+		entry.native.send('reloaded',{previousRevision,document:doc.snapshot()} as unknown as CloneValue);
+		retitle(entry);return true;
+	};
 	const receive=(get:()=>Bound|undefined)=>async(message:ProgramMessage)=>{
 		const entry=get();if(!entry)return;
 		const win=entry.window;
 		try{
-			const p=(message.payload??{}) as {id?:number;path?:string;text?:string;modified?:boolean;revision?:number;generation?:number;discard?:boolean};
+			const p=(message.payload??{}) as {id?:number;path?:string;text?:string;modified?:boolean;revision?:number;generation?:number;index?:number;request?:number;choice?:string;encoding?:number;lineEnding?:number;writeBom?:boolean;line?:number;column?:number};
 			const doc=win.documents.find(d=>d.id===p.id);
 			switch(message.type){
 				case 'focus':app.focusWindow(win);return;
 				case 'edit':if(doc&&typeof p.text==='string'&&typeof p.modified==='boolean'&&typeof p.revision==='number'&&p.revision>=doc.revision){const was=doc.modified;doc.text=p.text;doc.modified=p.modified;doc.revision=p.revision;if(was!==doc.modified)retitle(entry);}return;
 				case 'select':if(doc)win.select(doc.id);retitle(entry);return;
-				case 'new':win.addDocument(app.createDocument());break;
+				case 'reorder-tab':if(doc&&typeof p.index==='number')win.reorder(doc.id,p.index);break;
+				case 'previous-tab':case 'next-tab':win.stepTab(message.type==='previous-tab'?-1:1,mousepadSettingGetBoolean(MOUSEPAD_SETTING.CYCLE_TABS));break;
+				case 'go-to-tab':if(typeof p.index==='number')win.goToTab(p.index);break;
+				case 'new':win.addDocument(createDocument());break;
 				case 'new-window':{const next=await host.createWindow();await host.newDocument(next);await host.present(next);return;}
-				case 'open':if(p.path)await host.openFiles(win,[{path:p.path,encoding:app.encoding,userSetEncoding:false,userSetCursor:false,line:0,column:0}]);break;
-				case 'save':
-					if(doc&&doc.path){const revision=doc.revision;await saveFile(fs,doc.path,doc.text,fileSettings);if(doc.revision===revision){doc.modified=false;entry.native.send('saved',{id:doc.id,revision});retitle(entry);}}return;
+				case 'open':if(p.path)await host.openFiles(win,[{path:p.path,encoding:encodings.getDefault(),userSetEncoding:false,userSetCursor:false,line:0,column:0,mustExist:true}]);break;
+				case 'save':case 'save-as':
+					if(doc)await runAction(entry,()=>save(entry,doc,message.type==='save-as'));return;
+				case 'save-all':await runAction(entry,()=>saveAll(entry));return;
+				case 'reload':if(doc)await runAction(entry,()=>reload(entry,doc,Math.max(0,Math.trunc(p.line??0)),Math.max(0,Math.trunc(p.column??0))));return;
+				case 'file-format':{
+					if(!doc||typeof p.revision!=='number'||p.revision<doc.revision||typeof p.text!=='string')return;
+					const format={...doc.format};
+					if(p.lineEnding===0||p.lineEnding===1||p.lineEnding===2)format.line_ending=p.lineEnding;
+					if(typeof p.writeBom==='boolean'&&p.writeBom!==format.write_bom){format.write_bom=p.writeBom;if(!bomEncodings.has(format.encoding))format.encoding=MOUSEPAD_ENCODING_UTF_8;}
+					doc.format=format;doc.revision=p.revision;doc.text=p.text;doc.modified=true;refresh(entry);return;
+				}
 				case 'directory':
-					if(p.path)entry.native.send('directory',{path:p.path,generation:p.generation,entries:(await listGuestDirectory(fs,p.path)).map(e=>({name:e.name,path:e.path,directory:e.directory,size:e.size,mtime:e.mtime}))} as unknown as CloneValue);return;
-				case 'close-answer':entry.pendingClose?.(!!p.discard);return;
+					if(p.path){
+						const identity={path:p.path,...(p.request===undefined?{}:{request:p.request}),generation:p.generation};
+						try{entry.native.send('directory',{...identity,entries:(await listGuestDirectory(fs,p.path)).map(e=>({name:e.name,path:e.path,directory:e.directory,size:e.size,mtime:e.mtime}))} as unknown as CloneValue);}
+						catch(error){if(p.request===undefined)throw error;entry.native.send('directory',{...identity,entries:[],error:String(error)} as unknown as CloneValue);}
+					}return;
+				case 'dialog-answer':{
+					const pending=entry.pending;
+					if(pending&&pending.request===p.request){entry.pending=undefined;pending.resolve(p);}
+					return;
+				}
 				case 'close-tab':
-					if(doc){entry.discard=!!p.discard;try{await win.removeDocument(doc);}finally{entry.discard=false;}}
-					if(!win.documents.length){await destroy(win);return;}break;
+					await runAction(entry,async()=>{
+						if(doc&&!await win.removeDocument(doc))return false;
+						if(!win.documents.length){await destroy(win);return true;}
+						refresh(entry);return true;
+					});return;
 				case 'close-window':await closeWindow(entry);return;
 				case 'quit':await actions.activateAction('quit',null);return;
 				default:return;
@@ -104,12 +245,11 @@ export async function runMousepad(io:NativeCliInvocation,services:PlatformServic
 		async createWindow(){
 			let entry:Bound|undefined;
 			const window=app.createWindow(async document=>{
-				if(!document.modified||entry?.discard)return true;
-				return entry?await askDiscard(entry):false;
+				return entry?await closeDocument(entry,document):false;
 			});
 			try{
-				const native=await view!.openWindow!({...viewOptions,title:window.getTitle()},receive(()=>entry),async()=>{if(entry)await closeWindow(entry);});
-				entry={window,native,discard:false};
+				const native=await view!.openWindow!({...viewOptions,title:window.getTitle()},receive(()=>entry),async()=>{if(entry)await closeWindow(entry);},['dialog-answer','directory']);
+				entry={window,native,busy:false};
 				bound.set(window,entry);gapp.hold();
 			}catch(error){window.destroy();throw error;}
 			return window;
@@ -119,13 +259,21 @@ export async function runMousepad(io:NativeCliInvocation,services:PlatformServic
 			for(const file of files){
 				const existing=window.documents.find(d=>d.path===file.path);
 				if(existing){window.select(existing.id);opened++;continue;}
-				try{window.addDocument(app.createDocument(file.path,await load(file.path)));opened++;}
+				try{
+					const path=guestPath(file.path.startsWith('/')?file.path:io.cwd+'/'+file.path);
+					if(file.encoding===MOUSEPAD_ENCODING_NONE)throw Error('Mousepad: the encoding dialog is not available in this build');
+					const loaded=await loadDocumentFile(fs,path,fileSettings,{mustExist:file.mustExist??false,encoding:file.encoding,userSetEncoding:file.userSetEncoding});
+					const document=app.createDocument(path,loaded.text);
+					document.modified=loaded.modified;document.format=loaded.format;document.version=loaded.version;document.readOnly=loaded.readOnly;
+					if(file.userSetCursor)document.cursorOffset=mousepadCursorOffset(loaded.text,file.line,file.column,mousepadSettingGetUint(MOUSEPAD_SETTING.TAB_WIDTH));
+					window.addDocument(document);opened++;
+				}
 				catch(error){const entry=bound.get(window);entry?.native.send('error',String(error));if(!opened)opened=-1;}
 			}
 			const entry=bound.get(window);if(entry)refresh(entry);
 			return opened;
 		},
-		async newDocument(window){window.addDocument(app.createDocument());const entry=bound.get(window);if(entry)refresh(entry);},
+		async newDocument(window){window.addDocument(createDocument());const entry=bound.get(window);if(entry)refresh(entry);},
 		async present(window){app.focusWindow(window);const entry=bound.get(window);if(entry){refresh(entry);entry.native.send('present');}},
 		destroy,
 		listEncodings:encodings&&(()=>encodings.list()),
@@ -142,10 +290,14 @@ export async function runMousepad(io:NativeCliInvocation,services:PlatformServic
 		await needsDisplay?.(g);
 	};
 	await settingsAcquire(fs,io.env);
+	app.encoding=encodings.getDefault();
 	// keep the opening mode in sync for the open dialog
 	const syncMode=()=>{app.settingOpeningMode=mousepadSettingGetEnum(MOUSEPAD_SETTING.OPENING_MODE) as typeof app.settingOpeningMode;};
 	syncMode();
 	mousepadSettingConnect(MOUSEPAD_SETTING.OPENING_MODE,syncMode);
+	const syncViewSettings=()=>{for(const entry of bound.values())state(entry);};
+	const viewSettings=[MOUSEPAD_SETTING.TAB_WIDTH,MOUSEPAD_SETTING.ALWAYS_SHOW_TABS,MOUSEPAD_SETTING.CYCLE_TABS];
+	for(const key of viewSettings)mousepadSettingConnect(key,syncViewSettings);
 	const stop=()=>gapp.quit();
 	io.signal.addEventListener('abort',stop,{once:true});
 	try{
@@ -155,6 +307,7 @@ export async function runMousepad(io:NativeCliInvocation,services:PlatformServic
 		io.signal.removeEventListener('abort',stop);
 		for(const window of [...bound.keys()])await destroy(window).catch(()=>{});
 		mousepadSettingDisconnect(MOUSEPAD_SETTING.OPENING_MODE,syncMode);
+		for(const key of viewSettings)mousepadSettingDisconnect(key,syncViewSettings);
 		await settingsRelease();
 	}
 }

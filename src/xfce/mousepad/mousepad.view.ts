@@ -4,24 +4,28 @@
 // remaining actions pending. No browser textarea or private GTK renderer.
 import {GtkWindow} from '../../vgtk/widgets/window';
 import {GtkBox} from '../../vgtk/widgets/box';
-import {GtkMenu,GtkMenuItem} from '../../vgtk/widgets/menu';
+import {GtkMenu,GtkMenuItem,GtkCheckMenuItem,GtkRadioMenuItem} from '../../vgtk/widgets/menu';
 import {GtkNotebook} from '../../vgtk/widgets/misc';
 import {GtkScrolledWindow} from '../../vgtk/widgets/scrolledWindow';
 import {GtkLabel} from '../../vgtk/widgets/label';
-import {GtkDialog} from '../../vgtk/widgets/window';
+import {GtkDialog,GtkMessageDialog} from '../../vgtk/widgets/window';
 import {GtkFileChooserDialog} from '../../vgtk/widgets/chooser';
+import {GtkSpinButton} from '../../vgtk/widgets/spinButton';
+import {mousepadCursorOffset,mousepadCursorPosition,mousepadLineColumns} from './mousepad-cursor';
 import {GtkTextView} from '../../vgtk/widgets/textView';
 import type {ViewContext,ViewProgram,ProgramMessage} from '../../vgtk/shell';
 import type {GuestFileEntry} from '../../vgtk/platform/choosers';
+import {changeCase,duplicate,deleteLine,clipboardEdit} from './mousepad-edit';
 import {GtkSourceBuffer} from './gtksourceview/gtksourcebuffer';
+import {MousepadSaveDialog,type SaveDialogRequest} from './mousepad-save-dialog.view';
 import type {DocumentState} from './mousepad-document';
-interface Page {state:DocumentState;buffer:GtkSourceBuffer;view:GtkTextView;document:GtkScrolledWindow;label:GtkLabel;revision:number}
+interface Page {state:DocumentState;buffer:GtkSourceBuffer;view:GtkTextView;document:GtkScrolledWindow;label:GtkLabel;revision:number;initialCursor?:number}
 const menus:Record<string,[string,string?][]>={
-	File:[['New','new'],['New Window','new-window'],['New From Template'],['Open...','open'],['Open Recent'],['Save','save'],['Save As...'],['Save All'],['Reload'],['Print...'],['Close Tab','close-tab'],['Close Window','close-window'],['Quit','quit']],
-	Edit:[['Undo','undo'],['Redo','redo'],['Cut'],['Copy'],['Paste'],['Select All','select-all'],['Preferences']],
-	Search:[['Find...'],['Find Next'],['Find Previous'],['Replace...'],['Go to...']],
+	File:[['New','new'],['New Window','new-window'],['New From Template'],['Open...','open'],['Open Recent'],['Save','save'],['Save As...','save-as'],['Save All','save-all'],['Reload','reload'],['Print...'],['Close Tab','close-tab'],['Close Window','close-window'],['Quit','quit']],
+	Edit:[['Undo','undo'],['Redo','redo'],['Cut','cut'],['Copy','copy'],['Paste','paste'],['Delete Selection','delete-selection'],['Delete Line','delete-line'],['Select All','select-all'],['Convert','convert-menu'],['Duplicate Line / Selection','duplicate'],['Preferences']],
+	Search:[['Find...'],['Find Next'],['Find Previous'],['Replace...'],['Go to...','go-to']],
 	View:[['Font'],['Color Scheme'],['Line Numbers'],['Menubar'],['Toolbar'],['Statusbar'],['Fullscreen']],
-	Document:[['Word Wrap','wrap'],['Auto Indent'],['Tab Size'],['Filetype'],['Line Ending']],
+	Document:[['Word Wrap','wrap'],['Auto Indent'],['Tab Size'],['Filetype'],['Line Ending','line-ending-menu'],['Write Unicode BOM','write-bom'],['Previous Tab','previous-tab'],['Next Tab','next-tab']],
 	Help:[['Contents'],['About']],
 };
 export function createView(ctx:ViewContext):ViewProgram{
@@ -37,23 +41,34 @@ export function createView(ctx:ViewContext):ViewProgram{
 	// mousepad_window_create_notebook: PADDING=2 on the vertical box.
 	box.packStart(notebook,true,true,2);
 	const pages=new Map<number,Page>(),popups:GtkMenu[]=[];
-	let active:number|null=null,home='/',sync=false,dead=false;
-	let chooser:GtkFileChooserDialog|undefined,dialog:GtkDialog|undefined,unmount:(()=>void)|undefined;
+	let active:number|null=null,home='/',tabWidth=8,cycleTabs=false,sync=false,dead=false;
+	let chooser:GtkFileChooserDialog|undefined,saveChooser:MousepadSaveDialog|undefined,dialog:GtkDialog|undefined,unmount:(()=>void)|undefined;
 	const current=()=>active===null?undefined:pages.get(active);
-	function closeDialog(){const old=dialog;dialog=undefined;chooser=undefined;unmount?.();unmount=undefined;old?.destroy();}
+	function closeDialog(){const old=dialog;dialog=undefined;chooser=undefined;saveChooser=undefined;unmount?.();unmount=undefined;old?.destroy();}
 	function showDialog(d:GtkDialog){closeDialog();dialog=d;unmount=ctx.mountTransient?.(d);if(!unmount)throw Error('Mousepad dialog requires transient host');}
-	function ask(answer:(discard:boolean)=>void){
-		const d=new GtkDialog({title:'Save changes?',modal:true,visible:true});
-		d.getContentArea().packStart(new GtkLabel({label:'The document has unsaved changes.',visible:true}));
-		d.addButton('Cancel',-6);d.addButton('Discard',-2);
+	function question(data:{request:number;basename:string;path?:string},title:string,text:string,secondary:string,buttons:[string,string][],defaultChoice:string){
+		const d=new GtkMessageDialog({title,modal:true,'message-type':'question',text,'secondary-text':secondary,visible:true});
+		const choices=new Map<number,string>();
+		for(const [i,[label,choice]] of buttons.entries()){const id=i+1;choices.set(id,choice);d.addButton(label,id);if(choice===defaultChoice)d.setDefaultResponse(id);}
 		let answered=false;
-		d.connect('response',(_d,id:number)=>{if(answered)return;answered=true;closeDialog();answer(id===-2);});
-		showDialog(d);
+		d.connect('response',(_d,id:number)=>{if(answered)return;answered=true;closeDialog();ctx.send('dialog-answer',{request:data.request,choice:choices.get(id)??'cancel'});});
+		showDialog(d);d.present();
 	}
-	function confirm(action:'close-tab'){
-		const p=current();
-		if(!p?.buffer.getModified()){ctx.send(action,{id:p?.state.id});return;}
-		ask(discard=>{if(discard)ctx.send(action,{id:p.state.id,discard:true});});
+	function saveAs(data:SaveDialogRequest){
+		const d=new MousepadSaveDialog(data,(path,generation)=>ctx.send('directory',{request:data.request,path,generation}),answer=>{
+			closeDialog();ctx.send('dialog-answer',{request:data.request,...answer});
+		});
+		showDialog(d);saveChooser=d;d.present();d.start();
+	}
+	function fileFormat(p:Page,change:{lineEnding?:number;writeBom?:boolean}){
+		if(change.lineEnding===p.state.format.line_ending||change.writeBom===p.state.format.write_bom)return;
+		// An unbuffered file-format change is not a text undo action. Clear
+		// the undo history, as mousepad_file_set_modified_unbuffered does.
+		sync=true;
+		try{p.buffer.beginNotUndoableAction();p.buffer.setModified(true);p.buffer.endNotUndoableAction();}
+		finally{sync=false;}
+		p.revision++;p.label.setText('*'+p.state.basename);
+		ctx.send('file-format',{id:p.state.id,revision:p.revision,text:p.buffer.getText(),...change});
 	}
 	function openDialog(){
 		const d=new GtkFileChooserDialog({title:'Open File',action:'open',visible:true});
@@ -61,34 +76,113 @@ export function createView(ctx:ViewContext):ViewProgram{
 		d.connect('response',(_d,response:number)=>{const path=d.getFilename();closeDialog();if(response===-3&&path)ctx.send('open',{path});});
 		showDialog(d);chooser=d;d.requestFolder(home);
 	}
+	// mousepad_dialogs_go_to: signed line/column spin buttons, visual tab
+	// columns, and a column range that follows the selected line.
+	function goTo(p:Page){
+		const buffer=p.buffer,text=buffer.getText(),position=mousepadCursorPosition(text,buffer.getInsert().offset,tabWidth);
+		const d=new GtkDialog({title:'Go To',modal:true,resizable:false,visible:true});
+		const content=new GtkBox({orientation:'vertical',spacing:6,'margin-start':6,'margin-end':6,'margin-top':6,'margin-bottom':6,visible:true});
+		const line=new GtkSpinButton({lower:-position.lines,upper:position.lines,step:1,'snap-to-ticks':true,'width-chars':8,visible:true});
+		const column=new GtkSpinButton({lower:0,upper:0,step:1,'snap-to-ticks':true,'width-chars':8,visible:true});
+		const row=(label:string,spin:GtkSpinButton)=>{
+			const h=new GtkBox({orientation:'horizontal',spacing:12,visible:true});
+			const l=new GtkLabel({label,'use-underline':true,xalign:0,visible:true});
+			l.setMnemonicWidget(spin);h.packStart(l,true,true);h.packStart(spin,false,false);content.packStart(h,true,true);
+		};
+		row('_Line number:',line);row('C_olumn number:',column);
+		d.getContentArea().packStart(content,true,true);
+		const updateRange=()=>{
+			const n=line.getValueAsInt(),cols=mousepadLineColumns(buffer.getText(),n>0?n-1:n,tabWidth);
+			column.setProperty('lower',-(cols+1));column.setProperty('upper',cols);
+		};
+		line.connect('value-changed',updateRange);
+		line.setValue(position.line);updateRange();column.setValue(position.column);
+		d.addButton('Cancel',-6);d.addButton('Jump to',1);d.setDefaultResponse(1);
+		d.connect('response',(_d,id:number)=>{
+			if(id===1){line.update();column.update();const n=line.getValueAsInt();buffer.placeCursor(buffer.getIterAtOffset(mousepadCursorOffset(buffer.getText(),n>0?n-1:n,column.getValueAsInt(),tabWidth)));}
+			closeDialog();
+			if(dead||current()!==p)return;
+			p.view.grabFocus();if(id===1)p.view.scrollToIter(buffer.getIterAtMark(buffer.getInsert()));
+		});
+		showDialog(d);d.present();line.grabFocus();line.input.select();
+	}
 	function action(name:string){
 		const p=current();
 		switch(name){
 			case 'open':openDialog();break;
-			case 'close-tab':confirm(name);break;
-			case 'quit':case 'close-window':case 'new-window':ctx.send(name);break;
+			case 'cut':case 'copy':case 'paste':
+				if(p&&ctx.clipboard)void clipboardEdit(p.buffer,ctx.clipboard,name,()=>!dead&&current()===p).catch(error=>{
+					if(!dead){const d=new GtkDialog({title:'Mousepad',modal:true,visible:true});d.getContentArea().packStart(new GtkLabel({label:String(error),visible:true}));d.addButton('Close',-7);d.connect('response',()=>closeDialog());showDialog(d);}
+				});
+				break;
+			case 'delete-selection':p?.buffer.deleteSelection(true,true);break;
+			case 'delete-line':if(p)deleteLine(p.buffer);break;
+			case 'duplicate':if(p)duplicate(p.buffer);break;
+			case 'lower':case 'upper':case 'title':case 'toggle':if(p)changeCase(p.buffer,name);break;
+			case 'go-to':if(p)goTo(p);break;
+			case 'close-tab':case 'save':case 'save-as':ctx.send(name,{id:p?.state.id},true);break;
+			case 'quit':case 'close-window':ctx.send(name,undefined,true);break;
+			case 'new-window':case 'previous-tab':case 'next-tab':ctx.send(name);break;
 			case 'undo':p?.buffer.undo();break;
 			case 'redo':p?.buffer.redo();break;
 			case 'select-all':if(p)p.buffer.selectRange(p.buffer.getEndIter(),p.buffer.getStartIter());break;
 			case 'wrap':if(p)p.view.setProperty('wrap-mode',p.view.getProperty('wrap-mode')==='none'?'word':'none');break;
-			case 'new':case 'save':ctx.send(name,{id:p?.state.id});break;
+			case 'new':ctx.send(name);break;
+			case 'save-all':ctx.send(name,undefined,true);break;
+			case 'reload':if(p?.state.path){const {line,column}=mousepadCursorPosition(p.buffer.getText(),p.buffer.getInsert().offset,tabWidth);ctx.send(name,{id:p.state.id,line:line-1,column},true);}break;
+			case 'write-bom':if(p)fileFormat(p,{writeBom:!p.state.format.write_bom});break;
 		}
 	}
 	for(const [label,items] of Object.entries(menus)){
 		const heading=new GtkMenuItem({label,visible:true});
 		const menu=new GtkMenu({visible:false});popups.push(menu);
+		const dynamic=new Map<GtkMenuItem,string>(),lineEndings:GtkRadioMenuItem[]=[];
 		for(const [text,command] of items){
-			const item=new GtkMenuItem({label:text,visible:true,sensitive:!!command});
-			if(command)item.connect('activate',()=>action(command));menu.append(item);
+			const item=command==='write-bom'?new GtkCheckMenuItem({label:text,visible:true}):new GtkMenuItem({label:text,visible:true,sensitive:!!command});
+			if(command==='convert-menu'){
+				const submenu=new GtkMenu({visible:false});
+				for(const [label,kind] of [['To Lowercase','lower'],['To Uppercase','upper'],['To Title Case','title'],['To Opposite Case','toggle']]){
+					const child=new GtkMenuItem({label,visible:true});child.connect('activate',()=>action(kind));submenu.append(child);
+				}
+				item.setSubmenu(submenu);
+			}else if(command==='line-ending-menu'){
+				const submenu=new GtkMenu({visible:false});
+				for(const [i,label] of ['Unix (LF)','Mac (CR)','DOS / Windows (CR LF)'].entries()){
+					const child=new GtkRadioMenuItem({label,visible:true,...(lineEndings.length?{group:lineEndings[0]}:{})});
+					child.connect('activate',()=>{const p=current();if(p)fileFormat(p,{lineEnding:i});});lineEndings.push(child);submenu.append(child);
+				}
+				item.setSubmenu(submenu);
+			}else if(command){item.connect('activate',()=>action(command));dynamic.set(item,command);}
+			menu.append(item);
 		}
-		heading.connect('activate',()=>{for(const other of popups)if(other!==menu)other.popdown();menu.popupAtWidget(heading);});
+		heading.connect('activate',()=>{
+			for(const other of popups)if(other!==menu)other.popdown();
+			const p=current();
+			if(p)lineEndings[p.state.format.line_ending]?.setActive(true);
+			for(const [item,command] of dynamic){
+				if(command==='write-bom'){(item as GtkCheckMenuItem).setActive(!!p?.state.format.write_bom);item.setSensitive(!!p);}
+				else if(command==='save')item.setSensitive(!!p&&(!p.state.path||p.buffer.getModified()));
+				else if(command==='save-as')item.setSensitive(!!p);
+				else if(command==='reload')item.setSensitive(!!p?.state.path);
+				else if(command==='save-all')item.setSensitive([...pages.values()].some(page=>page.buffer.getModified()));
+				else if(command==='cut'||command==='copy')item.setSensitive(!!ctx.clipboard&&!!p?.buffer.getHasSelection());
+				else if(command==='paste')item.setSensitive(!!ctx.clipboard&&!!p);
+				else if(command==='delete-selection')item.setSensitive(!!p?.buffer.getHasSelection());
+				else if(command==='undo')item.setSensitive(!!p?.buffer.canUndo());
+				else if(command==='redo')item.setSensitive(!!p?.buffer.canRedo());
+				else if(command==='previous-tab')item.setSensitive((cycleTabs&&pages.size>1)||notebook.getCurrentPage()>0);
+				else if(command==='next-tab')item.setSensitive((cycleTabs&&pages.size>1)||notebook.getCurrentPage()<pages.size-1);
+			}
+			menu.popupAtWidget(heading);
+		});
 		bar.packStart(heading,false,false);
 	}
 	function addPage(state:DocumentState){
 		const buffer=new GtkSourceBuffer();
 		buffer.beginNotUndoableAction();buffer.setText(state.text);buffer.endNotUndoableAction();buffer.setModified(state.modified);
-		buffer.placeCursor(buffer.getStartIter());
+		buffer.placeCursor(buffer.getIterAtOffset(state.cursorOffset??0));
 		const view=new GtkTextView({buffer,visible:true,monospace:true,'wrap-mode':'none','left-margin':2,'right-margin':2});
+		view.textElement.style.tabSize=String(tabWidth);
 		// mousepad_document_init: the document is itself a GtkScrolledWindow.
 		const document=new GtkScrolledWindow({visible:true,'shadow-type':'etched-in','hscrollbar-policy':'automatic','vscrollbar-policy':'automatic'});
 		// GtkTextView currently owns its DOM scrolling; allocate its viewport
@@ -97,8 +191,8 @@ export function createView(ctx:ViewContext):ViewProgram{
 		Object.assign(document.element.style,{display:'flex',flexDirection:'column'});
 		Object.assign(view.element.style,{flex:'1 1 auto',minHeight:'0',minWidth:'0'});
 		document.add(view);
-		const label=new GtkLabel({label:state.basename,visible:true});
-		const p:Page={state,buffer,view,document,label,revision:state.revision};pages.set(state.id,p);
+		const label=new GtkLabel({label:(state.modified?'*':'')+state.basename,visible:true});
+		const p:Page={state,buffer,view,document,label,revision:state.revision,initialCursor:state.cursorOffset};pages.set(state.id,p);
 		const edit=()=>{
 			if(sync||dead)return;
 			p.revision++;
@@ -113,34 +207,95 @@ export function createView(ctx:ViewContext):ViewProgram{
 		notebook.removePage(notebook.pageNum(p.document));p.document.destroy();p.buffer.dispose();pages.delete(id);
 	}
 	notebook.connect('switch-page',(_n,document:GtkScrolledWindow)=>{if(sync)return;for(const [id,p] of pages)if(p.document===document){active=id;ctx.send('select',{id});break;}});
+	notebook.connect('page-reordered',(_n,document:GtkScrolledWindow,index:number)=>{
+		if(sync)return;for(const [id,p] of pages)if(p.document===document){ctx.send('reorder-tab',{id,index});break;}
+	});
 	window.element.addEventListener('focusin',()=>{if(!dead)ctx.send('focus');});
 	window.element.addEventListener('keydown',event=>{
+		if(event.key==='F5'&&!event.ctrlKey&&!event.shiftKey&&!event.altKey&&!event.metaKey){event.preventDefault();action('reload');return;}
+		if(event.altKey&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&/^[1-9]$/.test(event.key)){
+			event.preventDefault();ctx.send('go-to-tab',{index:Number(event.key)-1});return;
+		}
 		if(!event.ctrlKey&&!event.metaKey)return;
+		if(!event.altKey&&!event.shiftKey&&(event.key==='PageUp'||event.key==='PageDown')){
+			event.preventDefault();action(event.key==='PageUp'?'previous-tab':'next-tab');return;
+		}
 		// mousepad_application_set_accels: Ctrl+Y is redo, Ctrl+Shift+N and W are
 		// window actions; Ctrl+Shift+Z is GtkSourceView's own redo binding
-		const key=event.key.toLowerCase(),name=event.shiftKey?({n:'new-window',w:'close-window',z:'redo'} as Record<string,string>)[key]:({z:'undo',y:'redo',n:'new',o:'open',s:'save',w:'close-tab',q:'quit',a:'select-all'} as Record<string,string>)[key];
+		const key=event.key.toLowerCase();
+		if(event.altKey&&key==='u'){event.preventDefault();action('toggle');return;}
+		if(event.altKey)return;
+		if(event.shiftKey&&key==='delete'){event.preventDefault();action('delete-line');return;}
+		if(!event.shiftKey&&ctx.clipboard&&['x','c','v'].includes(key)){event.preventDefault();action(({x:'cut',c:'copy',v:'paste'} as Record<string,string>)[key]);return;}
+		const name=event.shiftKey?({n:'new-window',w:'close-window',z:'redo',s:'save-as'} as Record<string,string>)[key]:({z:'undo',y:'redo',n:'new',o:'open',s:'save',w:'close-tab',q:'quit',a:'select-all',l:'go-to'} as Record<string,string>)[key];
 		if(name){event.preventDefault();action(name);}
 	});
 	return {
 		receive(message:ProgramMessage){
 			if(dead)return;
 			if(message.type==='state'){
-				const state=message.payload as unknown as {documents:DocumentState[];active:number|null;home:string};
+				const state=message.payload as unknown as {documents:DocumentState[];active:number|null;home:string;tabWidth?:number;alwaysShowTabs?:boolean;cycleTabs?:boolean};
 				sync=true;
 				try{
+					tabWidth=state.tabWidth??8;cycleTabs=state.cycleTabs??false;
 					for(const id of pages.keys())if(!state.documents.some(d=>d.id===id))removePage(id);
-					for(const doc of state.documents){if(!pages.has(doc.id))addPage(doc);else pages.get(doc.id)!.state=doc;}
-					active=state.active;home=state.home;notebook.setProperty('show-tabs',pages.size>1);
-					const p=current();if(p){notebook.setCurrentPage(notebook.pageNum(p.document));p.view.grabFocus();}
+					for(const doc of state.documents){if(!pages.has(doc.id))addPage(doc);else {const p=pages.get(doc.id)!;if(doc.revision>=p.state.revision)p.state=doc;if(doc.revision===p.revision&&doc.modified!==p.buffer.getModified())p.buffer.setModified(doc.modified);p.view.textElement.style.tabSize=String(tabWidth);p.label.setText((p.buffer.getModified()?'*':'')+p.state.basename);}}
+					// Insertion after the current tab and drag reorder must agree
+					// with the primary's ordered document array.
+					for(const [index,doc] of state.documents.entries()){
+						const child=pages.get(doc.id)!.document;
+						if(notebook.pageNum(child)!==index)notebook.reorderChild(child,index);
+					}
+					active=state.active;home=state.home;notebook.setProperty('show-tabs',!!state.alwaysShowTabs||pages.size>1);
+					const p=current();if(p){notebook.setCurrentPage(notebook.pageNum(p.document));if(!dialog)p.view.grabFocus();
+						if(p.initialCursor!==undefined){const offset=p.initialCursor;p.initialCursor=undefined;p.view.scrollToIter(p.buffer.getIterAtOffset(offset));}
+					}
 				}finally{sync=false;}
 			}else if(message.type==='saved'){
-				const data=message.payload as {id:number;revision:number};const p=pages.get(data.id);
-				if(p&&p.revision===data.revision){sync=true;try{p.buffer.setModified(false);p.label.setText(p.state.basename);}finally{sync=false;}}
+				const data=message.payload as unknown as {id:number;revision:number;document:DocumentState};const p=pages.get(data.id);
+				if(p){
+					p.state=data.document;
+					if(p.revision===data.revision){sync=true;try{
+						if(data.document.text===p.buffer.getText()+'\n')p.buffer.insert(p.buffer.getEndIter(),'\n');
+						p.buffer.setModified(false);
+					}finally{sync=false;}}
+					p.label.setText((p.buffer.getModified()?'*':'')+p.state.basename);
+				}
+			}else if(message.type==='reloaded'){
+				const data=message.payload as unknown as {previousRevision:number;document:DocumentState},doc=data.document,p=pages.get(doc.id);
+				if(p&&p.revision===data.previousRevision){
+					sync=true;try{
+						p.state=doc;p.revision=doc.revision;
+						p.buffer.beginNotUndoableAction();
+						try{p.buffer.setText(doc.text);p.buffer.setModified(doc.modified);}
+						finally{p.buffer.endNotUndoableAction();}
+						p.buffer.placeCursor(p.buffer.getIterAtOffset(doc.cursorOffset??0));
+						p.label.setText((doc.modified?'*':'')+doc.basename);
+						if(current()===p){p.view.grabFocus();p.view.scrollToIter(p.buffer.getIterAtMark(p.buffer.getInsert()));}
+					}finally{sync=false;}
+				}
 			}else if(message.type==='directory'){
-				const data=message.payload as unknown as {path:string;entries:GuestFileEntry[];generation:number};
-				chooser?.setDirectory(data.path,data.entries,data.generation);
-			}else if(message.type==='confirm-close')ask(discard=>ctx.send('close-answer',{discard}));
-			else if(message.type==='present'){current()?.view.grabFocus();ctx.send('focus');}
+				const data=message.payload as unknown as {path:string;entries:GuestFileEntry[];generation:number;request?:number;error?:string};
+				if(data.request!==undefined){if(saveChooser?.request.request===data.request)saveChooser.setDirectory(data.path,data.generation,data.entries,data.error);}
+				else chooser?.setDirectory(data.path,data.entries,data.generation);
+			}else if(message.type==='save-as-dialog')saveAs(message.payload as unknown as SaveDialogRequest);
+			else if(message.type==='confirm-close'){
+				const data=message.payload as unknown as {request:number;basename:string;readOnly?:boolean};
+				question(data,'Save Changes','Do you want to save the changes before closing?',data.readOnly?"If you don't save this read-only document as another file, all the changes will be lost.":"If you don't save the document, all the changes will be lost.",[['_Cancel','cancel'],["_Don't Save",'discard'],data.readOnly?['Save _As...','save-as']:['_Save','save']],data.readOnly?'save-as':'save');
+			}else if(message.type==='reload-dialog'){
+				const data=message.payload as unknown as {request:number;basename:string};
+				question(data,'Save Changes','Do you want to save your changes before reloading?','If you revert the file, all unsaved changes will be lost.',[['_Cancel','cancel'],['Save _As...','save-as'],['Re_vert','reload']],'cancel');
+			}else if(message.type==='replace-dialog'){
+				const data=message.payload as unknown as {request:number;basename:string;path:string};
+				question(data,'Confirm Replace','A file named "'+data.path.split('/').at(-1)+'" already exists. Do you want to replace it?','Replacing it will overwrite its contents.',[['_Cancel','cancel'],['_Replace','replace']],'cancel');
+			}else if(message.type==='external-change-dialog'){
+				const data=message.payload as unknown as {request:number;basename:string;path:string};
+				question(data,'Externally Modified','The document has been modified externally.','Do you want to overwrite the changes or save it as another file?',[['_Cancel','cancel'],['Save _As...','save-as'],['_Save','replace']],'cancel');
+			}else if(message.type==='readonly-save-dialog'){
+				const data=message.payload as unknown as {request:number;basename:string;path:string};
+				question(data,'Save Changes','The document is read-only, do you want to save it as another file?','',[['_Cancel','cancel'],['Save _As...','save-as']],'save-as');
+			}
+			else if(message.type==='present'){if(!dialog)current()?.view.grabFocus();ctx.send('focus');}
 			else if(message.type==='error'){
 				const d=new GtkDialog({title:'Mousepad',modal:true,visible:true});
 				d.getContentArea().packStart(new GtkLabel({label:String(message.payload),visible:true}));d.addButton('Close',-7);d.connect('response',()=>closeDialog());showDialog(d);

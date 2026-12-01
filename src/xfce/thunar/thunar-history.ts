@@ -10,6 +10,7 @@ import { GObject } from '../../vgtk/object';
 import { changeDirectory, type NavigatorFile, type ThunarNavigator } from './thunar-navigator';
 
 export interface HistoryFile { readonly uri: string; readonly displayName: string }
+export interface HistoryLists {back:HistoryFile[];forward:HistoryFile[]}
 export interface HistoryMenuEntry { id: number; uri: string; displayName: string; parseName: string; iconName: string; iconUrl?: string }
 export interface HistoryMenuRequest { requestId:number; tab:number; directory:string; type:'back'|'forward' }
 export function isHistoryMenuRequest(value:unknown):value is HistoryMenuRequest{
@@ -202,6 +203,17 @@ export class ThunarHistory extends GObject implements ThunarNavigator {
 		this.currentDirectory=source.currentDirectory;
 		this.backList=[...source.backList];
 		this.forwardList=[...source.forwardList];
+		this.emit('history-changed',this);
+	}
+	// A different window owns a different file cache. Copy the GFile lists,
+	// not the origin's live ThunarFile or signal connections.
+	snapshotLists():HistoryLists{
+		return {back:this.backList.map(file=>({...file})),forward:this.forwardList.map(file=>({...file}))};
+	}
+	restoreLists(lists:HistoryLists):void{
+		if(this.historyDisposed)return;
+		this.backList=lists.back.map(file=>({...file}));
+		this.forwardList=lists.forward.map(file=>({...file}));
 		this.emit('history-changed',this);
 	}
 	copy(): ThunarHistory {
