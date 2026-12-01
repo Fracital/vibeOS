@@ -81,6 +81,8 @@ export interface AppDependencies {
 	spawnAsync?(argv:string[]):Promise<void>;
 	// GtkFontChooser's pango_context_list_families on the guest fonts
 	listFonts?():Promise<FontFamily[]>;
+	// gtk_icon_theme_lookup_icon on the guest icon theme
+	lookupIcon?(name:string,size:number,scale:number):Promise<{url:string;symbolic:boolean}|undefined>;
 	// process values a window view cannot read: g_get_host_name,
 	// setlocale (LC_MESSAGES, NULL) and xsettings /Gtk/MonospaceFontName
 	windowProcess?():Promise<{hostName:string;locale:string|null;systemMonospaceFont:string|null}>;
@@ -666,6 +668,15 @@ export class TerminalApp {
 					if(!this.deps.spawnAsync)throw Error('Failed to execute child process "xdg-open" (No such file or directory)');
 					// g_shell_quote and g_shell_parse_argv give back the directory as one argument
 					await this.deps.spawnAsync(['xdg-open',s.directory]);
+				});
+				return;
+			}
+			case 'icon-lookup':{
+				const s=p as ViewToWorker['icon-lookup'];
+				await this.reply(windowId,s.request,async()=>{
+					const lookup=this.deps.lookupIcon;if(!lookup)return [];
+					const found=await Promise.all(s.names.map(async name=>{const icon=await lookup(name,s.size,s.scale).catch(()=>undefined);return icon?[name,icon.url,icon.symbolic]:null;}));
+					return found.filter(Boolean) as CloneValue;
 				});
 				return;
 			}

@@ -450,7 +450,11 @@ export class TerminalScreen extends GtkOverlay {
 		const win=this.adaptWindow(window);
 		if(win===this.toplevel)return;
 		this.toplevel=win;
-		this.updateFont();this.updateColors();this.updateScrollingBar();
+		// terminal_screen_init runs update_scrolling_bar before the screen
+		// is realized, so it never resizes the window; a new tab must not
+		// force its own default grid onto a mapped window (an 80x24 tab
+		// made the window 817 px wide, a column wider than the wasm one)
+		this.updateFont();this.updateColors();this.updateScrollingBar(false);
 	}
 	getToplevel():TerminalScreenWindow|null{return this.toplevel;}
 
@@ -1026,7 +1030,7 @@ export class TerminalScreen extends GtkOverlay {
 	searchFindNext():void{this.terminal.searchFindNext();}
 	searchFindPrevious():void{this.terminal.searchFindPrevious();}
 	// terminal_screen_update_scrolling_bar
-	updateScrollingBar():void{
+	updateScrollingBar(resize=true):void{
 		const scrollbar=this.num('scrolling-bar'),overlay=this.bool('overlay-scrolling');
 		const win=this.toplevel;
 		let grid={columns:0,rows:0};
@@ -1046,7 +1050,7 @@ export class TerminalScreen extends GtkOverlay {
 			swin.setProperty('vscrollbar-policy','always');
 		}
 		swin.setProperty('overlay-scrolling',overlay);
-		if(win&&grid.columns>0&&grid.rows>0)this.forceResizeWindow(win,grid.columns,grid.rows);
+		if(resize&&win&&grid.columns>0&&grid.rows>0)this.forceResizeWindow(win,grid.columns,grid.rows);
 	}
 	// terminal_screen_update_font
 	updateFont():void{

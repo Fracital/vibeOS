@@ -8,8 +8,7 @@
 // DragEvents, so GTK_NOTEBOOK_TAB destinations made with dragDestSet see
 // the drop as they would a native one.
 // Skipped: the popup menu (gtk_notebook_popup_enable, menu labels), focus
-// chain handling (gtk_notebook_focus, focus_tabs_move), tab-expand and
-// tab-fill packing, show-border's frame class, RTL tab reversal
+// chain handling (gtk_notebook_focus, focus_tabs_move), show-border's frame class, RTL tab reversal
 // (update_node_ordering), the secondary steppers (theme style properties
 // default to FALSE), the reorder animation drag window (tabs move in
 // place instead), scroll_notebook_timer while reordering over the arrows.
@@ -441,6 +440,18 @@ export class GtkNotebook extends GtkContainer {
 		record.detachable=Boolean(detachable);record.element.toggleAttribute('data-detachable',record.detachable);
 	}
 	getTabDetachable(child:GtkWidget):boolean{return this.record(child)?.detachable??false;}
+	// the tab-expand and tab-fill child properties: an expanding tab takes an
+	// equal share of the strip's spare space (gtk_notebook_pages_allocate),
+	// and a filling one gives all of it to its label instead of centring it
+	setTabExpand(child:GtkWidget,expand:boolean):void{
+		const record=this.record(child);if(!record)return;
+		record.element.style.flexGrow=expand?'1':'';
+	}
+	setTabFill(child:GtkWidget,fill:boolean):void{
+		const record=this.record(child);if(!record)return;
+		Object.assign(record.element.style,{display:'flex',justifyContent:fill?'':'center'});
+		record.label.element.style.flexGrow=fill?'1':'';
+	}
 	setGroupName(name:string|null|undefined):void{this.setProperty('group-name',name??undefined);}
 	getGroupName():string|undefined{return this.getProperty<string|undefined>('group-name')||undefined;}
 	setTabPos(pos:NotebookTabPos):void{this.setProperty('tab-pos',pos);}

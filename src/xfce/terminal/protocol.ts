@@ -197,6 +197,10 @@ export interface ViewToWorker {
 	// the guest FontFamily[] (vgtk platform/choosers.ts, services.fonts.list)
 	// plus the four pango alias families pangofc-fontmap.c ensure_families adds
 	'list-fonts':{request:number};
+	// gtk_icon_theme_lookup_icon for the GtkImage icon names of the window
+	// and its dialogs: the reply value is [name, url, symbolic][] (the guest
+	// icon theme, services.icons); a name the theme lacks is left out
+	'icon-lookup':{names:string[];size:number;scale:number;request:number};
 }
 
 export type WorkerMessage<K extends keyof WorkerToView=keyof WorkerToView>={type:K;payload:WorkerToView[K]};

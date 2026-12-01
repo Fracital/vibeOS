@@ -232,6 +232,7 @@ export async function startTerminal(host:NativePortHost,ctx:NativePortContext):P
 		// g_spawn_command_line_async: this process's directory and environ
 		spawnAsync:async argv=>{await services.launcher.spawn(argv,{cwd,env:{...env}});},
 		listFonts:services.fonts?async()=>pangoFcFamilies(await services.fonts!.list()):undefined,
+		lookupIcon:async(name,size,scale)=>{const icon=await services.icons.lookup(name,size,scale);return icon?{url:icon.url,symbolic:Boolean(icon.symbolic)}:undefined;},
 		windowProcess,
 	});
 	// the last keyed view closing ends the process (gtk_main_quit in

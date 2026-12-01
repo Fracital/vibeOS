@@ -442,7 +442,12 @@ export class VteTerminalWidget extends GtkDrawingArea implements GtkScrollable {
 		this.queueResize();this.drawing.queueDraw();
 		this.emit('char-size-changed',m.cellWidth,m.cellHeight);
 	}
-	private ptySize(size:PtySize):void{this.emit('size-allocate');this.emit('pty-size',size);}
+	// vte.cc Terminal::set_size from widget_size_allocate ends in
+	// gtk_widget_queue_resize_no_redraw: the scrolled window and the
+	// notebook pages above re-read the new grid requisition, or a later
+	// force_resize_window measures the old grid (a second tab opened the
+	// window one column wider than the wasm one)
+	private ptySize(size:PtySize):void{this.emit('size-allocate');this.emit('pty-size',size);this.queueResize();}
 	private installEvents():void{
 		const canvas=this.canvas,signal=this.listeners.signal;
 		const point=(event:MouseEvent):WidgetPoint=>{

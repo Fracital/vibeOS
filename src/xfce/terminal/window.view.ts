@@ -137,8 +137,53 @@ export class TerminalViewShared {
 			},
 		});
 	}
-	addView(ctx:ViewContext):void{this.views.add(ctx);}
-	removeView(ctx:ViewContext):void{this.views.delete(ctx);}
+	// GtkImage icon names of every window and dialog of this process:
+	// gtk_icon_theme_lookup_icon runs in the worker (the guest icon theme),
+	// so an image the view builds by icon name gets its file from there.
+	// Without it the toolbar, the tab close buttons and the dialog buttons
+	// and icons the wasm terminal shows were empty.
+	private readonly iconUrls=new Map<string,{url:string;symbolic:boolean}|null>();
+	private iconObserver?:MutationObserver;
+	private iconScan=0;
+	private watchIcons(ctx:ViewContext):void{
+		if(this.iconObserver)return;
+		this.iconObserver=new MutationObserver(()=>{if(!this.iconScan)this.iconScan=requestAnimationFrame(()=>{this.iconScan=0;void this.fillIcons();});});
+		this.iconObserver.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['data-icon-name']});
+		void this.fillIcons(ctx);
+	}
+	private iconImages():HTMLImageElement[]{
+		const scope=[...this.views][0]?.themeScope;
+		return [...document.querySelectorAll<HTMLImageElement>('img.g-image[data-icon-name]:not([src])')].filter(img=>img.dataset.iconName&&(
+			[...this.windows.values()].some(w=>w.gtkWindow.element.contains(img))||(scope!==undefined&&img.closest('.'+scope)!==null)));
+	}
+	private async fillIcons(viewCtx?:ViewContext):Promise<void>{
+		const scale=Math.min(2,Math.max(1,Math.round(globalThis.devicePixelRatio||1)));
+		const images=this.iconImages(),bySize=new Map<number,Set<string>>();
+		const key=(name:string,size:number)=>name+'@'+size+'x'+scale;
+		const size=(img:HTMLImageElement)=>parseInt(img.style.width)||16;
+		for(const img of images){
+			const name=img.dataset.iconName!,s=size(img);
+			if(this.iconUrls.has(key(name,s)))continue;
+			let names=bySize.get(s);if(!names)bySize.set(s,names=new Set());names.add(name);
+		}
+		const ctx=viewCtx??this.viewFor();
+		if(ctx)await Promise.all([...bySize].map(async([s,names])=>{
+			for(const name of names)this.iconUrls.set(key(name,s),null);
+			try{
+				const found=(await this.request(ctx,'icon-lookup',{names:[...names],size:s,scale})) as unknown as [string,string,boolean][];
+				for(const [name,url,symbolic] of found)this.iconUrls.set(key(name,s),{url,symbolic});
+			}catch{for(const name of names)this.iconUrls.delete(key(name,s));}
+		}));
+		for(const img of this.iconImages()){
+			const icon=this.iconUrls.get(key(img.dataset.iconName!,size(img)));
+			if(icon)img.src=icon.url;
+		}
+	}
+	addView(ctx:ViewContext):void{this.views.add(ctx);this.watchIcons(ctx);}
+	removeView(ctx:ViewContext):void{
+		this.views.delete(ctx);
+		if(!this.views.size){this.iconObserver?.disconnect();this.iconObserver=undefined;if(this.iconScan)cancelAnimationFrame(this.iconScan);this.iconScan=0;}
+	}
 	get viewCount():number{return this.views.size;}
 	// the view of the window that holds the screen, else the focused
 	// window, else any live view
@@ -209,7 +254,7 @@ export class TerminalViewShared {
 		for(const e of widgetActionEntries)if(e.accelPath)entries[e.accelPath]=e.defaultAccelerator;
 		ctx.send('accel-defaults',{entries} satisfies ViewToWorker['accel-defaults']);
 	}
-	request<K extends 'list-directory'|'save-contents'|'read-file'|'help-auto-online'|'query-info'|'make-directory'|'list-fonts'|'open-folder'>(ctx:ViewContext,type:K,payload:Omit<ViewToWorker[K],'request'>):Promise<CloneValue>{
+	request<K extends 'list-directory'|'save-contents'|'read-file'|'help-auto-online'|'query-info'|'make-directory'|'list-fonts'|'open-folder'|'icon-lookup'>(ctx:ViewContext,type:K,payload:Omit<ViewToWorker[K],'request'>):Promise<CloneValue>{
 		const request=++this.nextRequest;
 		return new Promise((resolve,reject)=>{
 			this.replies.set(request,{resolve,reject});
@@ -1065,6 +1110,8 @@ export class TerminalWindow implements TerminalScreenWindow {
 		const label=screen.getTabLabel();
 		const position=this.bool('misc-new-tab-adjacent')?newTabPosition(true,this.active?this.notebook.pageNum(this.active):-1):-1;
 		const page=this.notebook.insertPage(screen,label,position);
+		this.notebook.setTabExpand(screen,true);
+		this.notebook.setTabFill(screen,true);
 		// allow tab sorting and dnd
 		this.notebook.setTabReorderable(screen,true);
 		this.notebook.setTabDetachable(screen,true);
