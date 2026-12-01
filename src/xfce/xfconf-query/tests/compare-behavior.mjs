@@ -127,7 +127,10 @@ const install = function (chan) {
 		const buffers = {1: [], 2: []};
 		const {pid} = s.spawn(['xfconf-query', ...args], {pipe(fd, bytes) { buffers[fd].push(...bytes); }});
 		const text = fd => new TextDecoder().decode(Uint8Array.from(buffers[fd]));
-		const exited = Promise.race([s.kernel.exited(pid), sleep(90000).then(() => null)]).then(status => status == null ? {timeout: true, stdout: text(1), stderr: text(2)} : {code: (status >> 8) & 255, signal: status & 127, stdout: text(1), stderr: text(2)});
+		// 60 s, under the 90 s CDP evaluate, so a hung process is recorded as
+		// {timeout} for its case instead of ending the whole cell (the wasm
+		// reference hangs on "-p noslash -n" in Chromium, 2026-12-01).
+		const exited = Promise.race([s.kernel.exited(pid), sleep(60000).then(() => null)]).then(status => status == null ? {timeout: true, stdout: text(1), stderr: text(2)} : {code: (status >> 8) & 255, signal: status & 127, stdout: text(1), stderr: text(2)});
 		return {pid, exited, text};
 	};
 	const runtimes = new Set();
@@ -157,10 +160,18 @@ const install = function (chan) {
 };
 async function suite() {
 	await page.eval('(' + install.toString() + ')(' + JSON.stringify(chan) + ')');
-	const run = args => page.eval('window.__query.run(' + JSON.stringify(args) + ')');
+	// Progress on stderr: a case that hangs past the 90 s CDP evaluate names
+	// itself instead of ending the run with a bare timeout.
+	const run = args => { console.error('case', Date.now() - t0, JSON.stringify(args)); return page.eval('window.__query.run(' + JSON.stringify(args) + ')'); };
 	const out = {};
 	await run(['-c', chan, '-p', '/', '-r', '-R']);
-	for (const [name, args] of cases) out[name] = await run(args);
+	for (const [name, args] of cases) {
+		// xfconfd writes a channel file WRITE_TIMEOUT (5 s) after its first
+		// change, and ListChannels reads only those files. Wait it out on both
+		// sides so -l does not depend on how fast the earlier cases ran.
+		if (name === 'channels') await pause(6000);
+		out[name] = await run(args);
+	}
 	for (const [name, args, signal] of [['monitor verbose prefix', ['-c', chan, '-m', '-v', '-p', '/mon'], 2], ['monitor plain', ['-c', chan, '-m'], 15], ['monitor verbose hup', ['-c', chan, '-m', '-v'], 1]])
 		out[name] = await page.eval('window.__query.monitor(' + JSON.stringify(args) + ',' + signal + ')');
 	await run(['-c', chan, '-p', '/', '-r', '-R']);
@@ -168,6 +179,7 @@ async function suite() {
 }
 
 let failed = 0;
+const t0 = Date.now();
 try {
 	const port = await freePort();
 	if (browser === 'Chromium') {
@@ -178,18 +190,23 @@ try {
 		page = {eval: host.evaluate};
 	}
 	const k = kernel === 'worker' ? 'kernel=worker' : '';
+	console.error('boot wasm', Date.now() - t0);
 	const refState = await boot('?native-xfconf-query=0' + (k ? '&' + k : ''));
 	assert.ok(!refState.ports.includes('xfconf-query'));
 	assert.equal(refState.worker, kernel === 'worker');
 	const expected = await suite();
 	assert.deepEqual(expected.runtimes, ['wasm']);
+	console.error('boot js', Date.now() - t0);
 	const candState = await boot(k ? '?' + k : '');
 	assert.ok(candState.ports.includes('xfconf-query'));
 	const actual = await suite();
 	assert.deepEqual(actual.runtimes, ['js']);
 	writeFileSync(join(outDir, 'xfconf-query-behavior-' + browser + '-' + kernel + '.json'), JSON.stringify({browser, kernel, refState, candState, expected, actual}, null, 2));
 	for (const [name, value] of Object.entries(expected.out)) {
-		if (JSON.stringify(value) === JSON.stringify(actual.out[name])) console.log('PASS', name);
+		// GLib log lines carry the process id and the wall clock time; both are
+		// per run, so only they are masked. Every other byte is compared.
+		const norm = v => JSON.stringify(v).replace(/\(xfconf-query:\d+\)/g, '(xfconf-query:PID)').replace(/ \*\*: \d\d:\d\d:\d\d\.\d{3}: /g, ' **: TIME: ');
+		if (norm(value) === norm(actual.out[name])) console.log('PASS', name);
 		else { failed++; console.log('DIFF', name, JSON.stringify({wasm: value, js: actual.out[name]})); }
 	}
 	const total = Object.keys(expected.out).length;
