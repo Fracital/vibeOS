@@ -363,6 +363,11 @@ export class TerminalWindow implements TerminalScreenWindow {
 		if(open.font)this.font=open.font;
 		this.zoom=open.zoom;
 		ctx.root.style.overflow='hidden';
+		// unmapped until window-show (gtk_widget_show at the end of
+		// terminal_app_open_window): the session takes the WM client size
+		// and placement from the first visible toplevel, which must already
+		// carry force_resize_window's default size
+		if(!open.dropDown)element.hidden=true;
 		ctx.root.append(element);
 		Object.assign(element.style,{width:'100%',height:'100%',minWidth:'0',minHeight:'0'});
 		Object.assign(this.vbox.element.style,{width:'100%',height:'100%',minWidth:'0',minHeight:'0'});
@@ -534,7 +539,13 @@ export class TerminalWindow implements TerminalScreenWindow {
 		return Boolean(this.gtkWindow.element.closest('.vo-maximized'));
 	}
 	isRealized():boolean{return this.gtkWindow.element.isConnected;}
-	isMapped():boolean{return this.gtkWindow.element.isConnected&&this.gtkWindow.element.getClientRects().length>0;}
+	// gtk_widget_get_mapped: TRUE from the gtk_widget_show that ends
+	// terminal_app_open_window. The WM shows the client element as soon as
+	// the view mounts, so its client rects say nothing about GTK's map, and
+	// the first force_resize_window must take the unmapped (pre-map) path
+	// or the window opens at the WM's provisional size, one column short.
+	private shown=false;
+	isMapped():boolean{return this.shown&&this.gtkWindow.element.isConnected;}
 
 	// terminal_window_update_slim_tabs: one provider for the screen (document)
 	private updateSlimTabs():void{
@@ -1305,6 +1316,7 @@ export class TerminalWindow implements TerminalScreenWindow {
 	}
 	// window-show: the end of terminal_app_open_window
 	windowShow(p:WorkerToView['window-show']):void{
+		this.gtkWindow.element.hidden=false;
 		this.setGridSize(p.columns,p.rows);
 		this.active?.forceResizeWindow(this,p.columns,p.rows);
 		if(p.x!==null||p.y!==null){
@@ -1318,6 +1330,7 @@ export class TerminalWindow implements TerminalScreenWindow {
 			this.gtkWindow.move(x,y);
 		}
 		if(p.present)this.present();
+		this.shown=true;
 		this.mapEvent();
 	}
 	// window-adopt-screen: terminal_app_new_window_with_terminal; the same

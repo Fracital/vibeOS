@@ -880,6 +880,10 @@ export class TerminalScreen extends GtkOverlay {
 	// PORT_STATUS.md matched captures); afterwards from live allocations.
 	forceResizeWindow(window:object,columns:number,rows:number):void{
 		const win=this.adaptWindow(window),grid=this.terminal.grid;if(!win||!grid)return;
+		// before window-show the toplevel is not laid out, so there is no
+		// requisition to measure; the set_default_size of these early calls
+		// is overwritten by the one window-show makes before the map anyway
+		if(!win.isMapped()&&win.window.element.hidden)return;
 		if(win.isMapped()){
 			this.setWindowGeometryHints(win);
 			const request=terminalScreenForceResizeWindow(grid.metrics,grid.styleBorder,columns,rows,this.getSize(),
