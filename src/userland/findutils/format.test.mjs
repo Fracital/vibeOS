@@ -341,7 +341,8 @@ test('nstrftime matches coreutils date', () => {
 const FIND_ENV = { LC_ALL: 'C', TZ: 'UTC', PATH: '/usr/bin:/bin' };
 
 async function lsLike(paths, opts) {
-	const { sys, result } = nodeSystem({ cwd: opts.cwd ?? '/' });
+	// The System's localtime follows its own TZ, as glibc's does.
+	const { sys, result } = nodeSystem({ cwd: opts.cwd ?? '/', env: { ...FIND_ENV, TZ: process.env.TZ } });
 	const out = new Stream(sys.stdout, 'full');
 	const state = createListState();
 	for (const p of paths) {
