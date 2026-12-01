@@ -66,7 +66,9 @@ export class AppfinderPreferencesView {
 	private opened = false;
 	private disposed = false;
 
-	constructor(private readonly context: ViewContext, private readonly onClose: () => void) {
+	// toplevel: the dialog is the root of its own view (no transient parent),
+	// as xfce_appfinder_preferences_show creates it.
+	constructor(private readonly context: ViewContext, private readonly onClose: () => void, private readonly toplevel = false) {
 		const content = this.dialog.getContentArea();
 		content.setProperty('spacing', 2);
 		content.packStart(this.notebook, true, true);
@@ -350,8 +352,10 @@ export class AppfinderPreferencesView {
 		// xfce_appfinder_preferences_show: the main window's keep_open is in
 		// effect before the dialog takes focus, so present after the owner
 		// has recorded this view.
-		if (this.context.mountTransient) this.context.mountTransient(this.dialog);
+		if (this.context.mountTransient && !this.toplevel) this.context.mountTransient(this.dialog);
 		else this.context.root.append(this.dialog.element);
+		// The worker looks up the button icons in the process's icon theme.
+		this.requestIcons([...new Set(this.images.values())]);
 		this.dialog.present();
 	}
 

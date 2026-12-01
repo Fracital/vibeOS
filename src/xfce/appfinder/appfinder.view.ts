@@ -68,6 +68,26 @@ export function createView(context: ViewContext): ViewProgram {
 	return new AppfinderView(context);
 }
 
+// The preferences dialog's own toplevel view (port.ts openKeyedView).
+export function createPreferencesView(context: ViewContext): ViewProgram {
+	let preferences: AppfinderPreferencesView | undefined;
+	let closed = false;
+	return {
+		receive(message) {
+			if (closed || message.type !== 'preferences') return;
+			preferences ??= new AppfinderPreferencesView(context, () => {
+				closed = true;
+				context.send('preferences-close');
+			}, true);
+			preferences.update(message.payload as unknown as PreferencesState);
+		},
+		dispose() {
+			closed = true;
+			preferences?.dispose();
+		},
+	};
+}
+
 class AppfinderView implements ViewProgram {
 	private readonly window = new GtkWindow({ title: 'Application Finder', visible: false });
 	private readonly vbox = box('vertical', 6);
@@ -93,7 +113,7 @@ class AppfinderView implements ViewProgram {
 	private expanded?: boolean;
 	private sync = false;
 	private menu?: GtkMenu;
-	private preferences?: AppfinderPreferencesView;
+	private keepOpen = false;
 	private confirmation?: GtkDialog;
 	private icons = new Map<string, string>();
 	private rowIters = new Map<string, TreeIter>();
@@ -198,7 +218,7 @@ class AppfinderView implements ViewProgram {
 		this.window.connect('closed', () => this.close());
 		// xfce_appfinder_window_focus_out; keep_open blocks it while preferences are shown
 		this.window.connect('focus-out-event', (_, event: FocusEvent) => {
-			if (this.settings['/close-on-focus-lost'] && !this.preferences && !this.menu && !this.confirmation &&
+			if (this.settings['/close-on-focus-lost'] && !this.keepOpen && !this.menu && !this.confirmation &&
 				!this.window.element.contains(event.relatedTarget as Node | null)) this.close();
 		});
 		this.context.root.append(this.window.element);
@@ -756,7 +776,6 @@ class AppfinderView implements ViewProgram {
 		}
 		this.launchImage.setFromFile(this.icons.get('chrome:' + iconNames.execute) ?? '');
 		this.preferencesImage.setFromFile(this.icons.get('chrome:' + iconNames.preferences) ?? '');
-		this.preferences?.updateIcons(this.icons);
 	}
 
 	receive(message: ProgramMessage): void {
@@ -782,16 +801,9 @@ class AppfinderView implements ViewProgram {
 				break;
 			}
 			case 'close': this.context.requestClose(); break;
-			case 'preferences':
-				if (!this.preferences) this.preferences = new AppfinderPreferencesView(this.context, () => {
-					this.preferences = undefined;
-					this.context.send('preferences-close');
-					this.entry.grabFocus();
-				});
-				this.preferences.update(message.payload as unknown as PreferencesState);
-				this.preferences.updateIcons(this.icons);
-				break;
-			case 'action-added': this.preferences?.selectAction((message.payload as { id: number }).id); break;
+			// xfce_appfinder_window_keep_open: set while this window is the
+			// preferences dialog's attached appfinder.
+			case 'keep-open': this.keepOpen = (message.payload as { value: boolean }).value; break;
 			case 'desktop-confirm': this.confirmDesktop(message.payload as unknown as DesktopConfirm); break;
 			case 'desktop-error': {
 				// xfce_dialog_show_error
@@ -823,7 +835,6 @@ class AppfinderView implements ViewProgram {
 	dispose(): void {
 		this.dead = true;
 		this.context.root.ownerDocument.removeEventListener('vgtk:theme-changed', this.scopedThemeChanged);
-		this.preferences?.dispose();
 		this.menu?.destroy();
 		this.confirmation?.destroy();
 		this.window.destroy();

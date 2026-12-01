@@ -257,6 +257,64 @@ test('descriptor registers service and mounts collapsed xfrun4 before sending st
 	assert.equal(events.at(-1), 'release:org.xfce.Appfinder');
 });
 
+test('preferences are their own keyed toplevel that outlives the main window while the service runs', async () => {
+	const f = await fixture();
+	f.worker.dispose();
+	const events = [];
+	f.services.bus = { exportObject: () => () => {}, async requestName() {}, async releaseName() {} };
+	const host = {
+		async openView(options) { events.push(['open', options.title]); },
+		async closeView() { events.push(['close']); },
+		async openKeyedView(key, options) { events.push(['open-keyed', key, options.title]); return 'w2'; },
+		async closeKeyedView(key) { events.push(['close-keyed', key]); },
+	};
+	// preferencesSend runs on the worker's own preferences queue
+	const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+	const handle = await port.start(host, {
+		id:'appfinder', instanceId:'appfinder', portId:'appfinder', search:'',
+		argv:['xfce4-appfinder'], services:f.services,
+		send(type,payload) { events.push(['main', type, payload]); },
+		sendView(key,type,payload) { events.push(['view', key, type, payload]); },
+	});
+	await handle.receive({ type: 'preferences' }); await settle();
+	assert.deepEqual(events.filter(e => e[0] === 'open-keyed'), [['open-keyed', 'preferences', 'Application Finder']]);
+	const opened = events.find(e => e[0] === 'view' && e[2] === 'preferences');
+	assert.equal(opened[3].kind, 'open');
+	assert.ok(Object.keys(opened[3].properties).length > 0);
+	assert.ok(!events.some(e => e[0] === 'main' && e[1] === 'preferences'), 'nothing for the dialog reaches the main view');
+	assert.deepEqual(events.filter(e => e[0] === 'main' && e[1] === 'keep-open').map(e => e[2].value), [true]);
+	// main window closes with the service kept running: the dialog stays
+	await handle.beforeClose({ width: 600, height: 430, maximized: false, fullscreen: false });
+	assert.equal(handle.closePolicy, 'keep-running');
+	assert.ok(!events.some(e => e[0] === 'close-keyed'));
+	// a setting from the dialog still reaches xfconf
+	await handle.receiveView('preferences', { type: 'setting', payload: { path: '/always-center', value: true } });
+	assert.equal(f.channel.values.get('/always-center'), true);
+	// the next window presents the same dialog (no new snapshot)
+	await handle.launch(['xfce4-appfinder']);
+	await handle.receive({ type: 'preferences' }); await settle();
+	const opens = events.filter(e => e[0] === 'view' && e[2] === 'preferences' && e[3].kind === 'open');
+	assert.equal(opens.length, 2);
+	assert.deepEqual(opens[1][3].properties, {});
+	// the dialog's Close ends its view and releases keep_open
+	await handle.receiveView('preferences', { type: 'preferences-close' });
+	assert.deepEqual(events.filter(e => e[0] === 'close-keyed'), [['close-keyed', 'preferences']]);
+	assert.deepEqual(events.filter(e => e[0] === 'main' && e[1] === 'keep-open').map(e => e[2].value), [true, true, false]);
+	// a WM close of a reopened dialog tells the worker too
+	await handle.receive({ type: 'preferences' }); await settle();
+	await handle.keyedViewClosed('preferences');
+	await handle.receive({ type: 'preferences' }); await settle();
+	const third = events.filter(e => e[0] === 'view' && e[2] === 'preferences' && e[3].kind === 'open').at(-1);
+	assert.ok(Object.keys(third[3].properties).length > 0, 'a fresh dialog gets a fresh snapshot');
+	// /enable-service off: the last window quits and takes the dialog with it
+	await f.channel.setProperty('/enable-service', false);
+	await new Promise(resolve => setTimeout(resolve, 0));
+	await handle.beforeClose({ width: 600, height: 430, maximized: false, fullscreen: false });
+	assert.equal(handle.closePolicy, 'dispose');
+	assert.equal(events.filter(e => e[0] === 'close-keyed').length, 2);
+	await handle.dispose();
+});
+
 test('hide updates only the Desktop Entry group', () => {
 	assert.equal(hideDesktopEntry('[Desktop Entry]\nName=App\nHidden=false\n[Desktop Action Foo]\nName=Foo\nHidden=false\n'),
 		'[Desktop Entry]\nName=App\nHidden=true\n[Desktop Action Foo]\nName=Foo\nHidden=false\n');

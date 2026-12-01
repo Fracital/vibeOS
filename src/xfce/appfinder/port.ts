@@ -8,12 +8,14 @@ import type { NativePortDescriptor, NativePortHost, NativePortContext } from '..
 import type { NativeCliDescriptor } from '../../vgtk/platform/cli';
 import type { CloneValue, ProgramMessage } from '../../vgtk';
 import { createWorker } from './appfinder.worker';
-import { createView } from './appfinder.view';
+import { createView, createPreferencesView } from './appfinder.view';
 import { parseLaunch } from './appfinder-options';
 import { renderAppfinderCli } from './appfinder-cli';
 export { parseLaunch } from './appfinder-options';
 
 const service = 'org.xfce.Appfinder';
+// The keyed view (NativePortHost.openKeyedView) of the preferences dialog.
+const preferencesKey = 'preferences';
 const objectPath = '/org/xfce/Appfinder';
 const methods = {
 	OpenWindow: { inSignature: 'bs', outSignature: '' },
@@ -46,6 +48,12 @@ async function start(host: NativePortHost, context: NativePortContext) {
 	let windowOpen = false;
 	let expanded = true;
 	let stateWatch: (() => void) | undefined;
+	let preferencesOpen = false;
+	const closePreferences = async () => {
+		if (!preferencesOpen) return;
+		preferencesOpen = false;
+		await host.closeKeyedView?.(preferencesKey);
+	};
 	const windowClosed = () => {
 		if (windowOpen) openWindows--;
 		windowOpen = false;
@@ -102,6 +110,19 @@ async function start(host: NativePortHost, context: NativePortContext) {
 				windowClosed();
 				await host.closeView();
 				return;
+			} else if (type === 'preferences') {
+				// xfce_appfinder_preferences_show: the dialog is its own
+				// toplevel of this process (no transient parent), created once
+				// and presented on later calls; it outlives the window that
+				// opened it while the process runs.
+				const kind = (payload as { kind?: string } | undefined)?.kind;
+				if (kind === 'open') {
+					if (!host.openKeyedView) throw Error('Appfinder preferences need keyed native views');
+					await host.openKeyedView(preferencesKey, { title: 'Application Finder', width: 385, height: 425 });
+					preferencesOpen = true;
+				}
+				if (preferencesOpen) context.sendView?.(preferencesKey, type, payload);
+				return;
 			}
 			context.send(type, payload);
 		});
@@ -137,10 +158,28 @@ async function start(host: NativePortHost, context: NativePortContext) {
 		return next;
 	};
 	const openWindow = (expanded: boolean, toggle = false) => receive({ type: 'open', payload: { expanded, toggle } });
+	// gtk_main_quit (--quit, Quit, the last window of a process that does not
+	// keep running) destroys the preferences dialog with every window.
+	const quitPreferences = async () => {
+		if (!preferencesOpen) return;
+		await receive({ type: 'preferences-close' });
+		await closePreferences();
+	};
+	const receiveView = async (key: string, message: ProgramMessage) => {
+		if (key !== preferencesKey) return;
+		await receive(message);
+		// The dialog's own close (Close, Escape) ends its view.
+		if (message.type === 'preferences-close') await closePreferences();
+	};
+	const keyedViewClosed = async (key: string) => {
+		if (key !== preferencesKey || !preferencesOpen) return;
+		preferencesOpen = false;
+		await receive({ type: 'preferences-close' });
+	};
 	const launch = async (argv: readonly string[]) => {
 		const options = parseLaunch(argv);
 		if (options.version || options.help) throw Error('Appfinder CLI output requires a kernel invocation');
-		if (options.quit) await receive({ type: 'close' });
+		if (options.quit) { await receive({ type: 'close' }); await quitPreferences(); }
 		else if (!options.daemon) await openWindow(options.expanded, options.toggle);
 	};
 	async function dispose() {
@@ -161,13 +200,14 @@ async function start(host: NativePortHost, context: NativePortContext) {
 		if (!serviceOwner) {
 			await launch(context.argv);
 			return {
-				receive, launch,
+				receive, launch, receiveView, keyedViewClosed,
 				// gtk_main_quit when the last window of a non-service process goes
 				closePolicy: 'dispose' as const,
 				async beforeClose(geometry: { width: number; height: number; maximized: boolean; fullscreen: boolean }) {
 					await receive({ type: 'configure', payload: { width: geometry.width, height: geometry.height, unmap: true } });
 					await receive({ type: 'view-closed' });
 					windowClosed();
+					await quitPreferences();
 				},
 				dispose,
 			};
@@ -180,6 +220,7 @@ async function start(host: NativePortHost, context: NativePortContext) {
 				// destroys every window.
 				console.error('xfce4-appfinder: Forced to quit.');
 				await receive({ type: 'close' });
+				await quitPreferences();
 				return [];
 			},
 		}, { methods, introspectionXml });
@@ -193,6 +234,8 @@ async function start(host: NativePortHost, context: NativePortContext) {
 	return {
 		receive,
 		launch,
+		receiveView,
+		keyedViewClosed,
 		// appfinder_window_destroyed: the service quits after its last window
 		// when the user turned /enable-service off.
 		get closePolicy() { return enableService ? 'keep-running' as const : 'dispose' as const; },
@@ -202,6 +245,9 @@ async function start(host: NativePortHost, context: NativePortContext) {
 			await receive({ type: 'configure', payload: { width: geometry.width, height: geometry.height, unmap: true } });
 			await receive({ type: 'view-closed' });
 			windowClosed();
+			// With the service kept running the dialog stays open and the
+			// next window's Preferences button presents it again.
+			if (!enableService) await quitPreferences();
 		},
 		dispose,
 	};
@@ -248,7 +294,7 @@ export const port: NativePortDescriptor = {
 	busNames: [service],
 	startup: 'on-demand',
 	closePolicy: 'keep-running',
-	view: createView,
+	view: context => context.id.endsWith('#' + preferencesKey) ? createPreferencesView(context) : createView(context),
 	cli,
 	// --disable-server never uses or becomes the service, and with
 	// /single-window off (or /enable-service off) another window opens

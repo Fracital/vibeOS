@@ -392,6 +392,9 @@ export async function createWorker(context: WorkerContext): Promise<WorkerProgra
 							// xfce_appfinder_window_preferences preloads the actions so
 							// the defaults exist; a second click presents the dialog.
 							await actions.init();
+							// preferences->appfinder: the window that asks becomes the
+							// attached one and keeps open until the dialog goes.
+							if (open) context.send('keep-open', { value: true });
 							if (!preferencesOpen) {
 								preferencesOpen = true;
 								preferencesSend(async () => ({ kind: 'open', properties: await preferences.snapshot() }));
@@ -415,6 +418,9 @@ export async function createWorker(context: WorkerContext): Promise<WorkerProgra
 							return;
 						}
 						case 'preferences-close':
+							// xfce_appfinder_preferences_response: keep_open (FALSE)
+							// on the attached window, if it still exists.
+							if (preferencesOpen && open) context.send('keep-open', { value: false });
 							preferencesOpen = false;
 							return;
 						case 'action-add': {
