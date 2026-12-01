@@ -7,6 +7,8 @@
 //
 // usage: node src/xfce/xfdesktop/tests/differential.mjs <dist> <out-dir>
 // XFDESKTOP_BROWSER=chromium|firefox, XFDESKTOP_SCALE=1|2.
+// XFDESKTOP_ONLY=wasm|native runs one side alone, for diagnosing a step;
+// it writes that side's runs file and no comparison report.
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createReadStream } from 'node:fs';
@@ -353,6 +355,12 @@ function normalizeMessages(messages) {
 }
 
 try {
+	if (process.env.XFDESKTOP_ONLY) {
+		const only = await run(process.env.XFDESKTOP_ONLY);
+		await writeFile(join(out, `${browser}-${scale}x-${only.mode}-run.json`), JSON.stringify(only, null, 2) + '\n');
+		for (const step of only.steps) console.log(step.name, JSON.stringify(step.actionResult));
+		process.exit(0);
+	}
 	const wasm = await run('wasm');
 	const native = await run('native');
 	const report = { browser, scale, dist, monitor: { wasm: wasm.monitor, native: native.monitor }, steps: [] };

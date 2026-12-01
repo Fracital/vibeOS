@@ -105,7 +105,10 @@ function desktopEntries() {
 	]);
 }
 
-test('enumeration adds special icons then files, follows per-file monitor events and retires thumbnails', async () => {
+// The guest has no tumbler on the session bus, so, as in the wasm build,
+// GetSupported fails, no file is thumbnailed and images keep their themed
+// MIME icon; the platform thumbnail service is never asked.
+test('enumeration adds special icons then files, follows per-file monitor events and retires icons', async () => {
 	const entries = desktopEntries();
 	const { fs, fire, watching } = guest(entries);
 	const { services: platform, thumbReleases } = services(fs);
@@ -119,7 +122,7 @@ test('enumeration adds special icons then files, follows per-file monitor events
 	assert.deepEqual(model.getIcons(true).map(icon => icon.label), ['File System', 'Home', 'Trash', 'folder', 'picture.png']);
 	assert.equal(model.getIcon('trash:///').iconName, 'user-trash-full');
 	assert.equal(model.getIcon('trash:///').tooltip, 'Trash contains 1 item');
-	assert.equal(model.getIcon('/home/dev/Desktop/picture.png').url, 'thumb:/home/dev/Desktop/picture.png');
+	assert.equal(model.getIcon('/home/dev/Desktop/picture.png').url, 'icon:image-png');
 	assert.equal(changed, 1);
 
 	entries.delete('/home/dev/Desktop/picture.png');
@@ -131,17 +134,18 @@ test('enumeration adds special icons then files, follows per-file monitor events
 	assert.equal(changed, 2);
 	assert.deepEqual(removed, ['/home/dev/Desktop/picture.png']);
 	assert.equal(model.getIcon('/home/dev/Desktop/picture.png'), undefined);
-	assert.equal(model.getIcon('/home/dev/Desktop/new.png').url, 'thumb:/home/dev/Desktop/new.png');
+	assert.equal(model.getIcon('/home/dev/Desktop/new.png').url, 'icon:image-png');
 	assert.deepEqual(model.keys().slice(-2), ['/home/dev/Desktop/folder', '/home/dev/Desktop/new.png']);
 	const retired = model.takeRetired();
-	assert.deepEqual(retired.map(icon => [icon.id, icon.url]), [['/home/dev/Desktop/picture.png', 'thumb:/home/dev/Desktop/picture.png']]);
+	// Only leased images (thumbnails) retire; a themed icon has no lease.
+	assert.deepEqual(retired.map(icon => [icon.id, icon.url]), []);
 	retired.forEach(icon => icon.release());
-	assert.deepEqual(thumbReleases, ['/home/dev/Desktop/picture.png']);
+	assert.deepEqual(thumbReleases, []);
 
 	assert.ok(watching() > 0);
 	model.dispose();
 	assert.equal(watching(), 0);
-	assert.deepEqual(thumbReleases, ['/home/dev/Desktop/picture.png', '/home/dev/Desktop/new.png']);
+	assert.deepEqual(thumbReleases, []);
 });
 
 test('a rename keeps the icon position and a changed desktop entry relabels its row', async () => {
@@ -190,7 +194,7 @@ test('columns, canonical GFile lookup and folders-first priorities', async () =>
 	assert.equal(model.getIconForFile('trash:///'), model.getIcon('trash:///'));
 	assert.equal(model.getIconIter(icon), path);
 	assert.equal(model.getIconForFile('/home/dev/Desktop/missing'), undefined);
-	assert.deepEqual(model.getValue(path, 0), { kind: 'emblemed', icon: { kind: 'url', url: 'thumb:' + path, path }, emblems: [] });
+	assert.deepEqual(model.getValue(path, 0), { kind: 'emblemed', icon: { kind: 'themed', names: ['image-png', 'image-x-generic', 'document'] }, emblems: [] });
 	assert.equal(model.getValue(path, 1), 1);
 	assert.equal(model.getValue(path, 2), 'f\u00f6 o.png');
 	assert.equal(model.getValue(path, 3), -1);
@@ -203,8 +207,8 @@ test('columns, canonical GFile lookup and folders-first priorities', async () =>
 	model.sortFoldersBeforeFiles = false;
 	assert.equal(model.getValue(path, 5), 2);
 	assert.deepEqual(model.row(path), {
-		key: path, image: 'thumb:' + path, imageOpacity: 1, label: 'f\u00f6 o.png', row: -1, col: -1, sortPriority: 2,
-		tooltipImage: 'thumb:' + path, tooltipText: icon.tooltip, sensitive: true,
+		key: path, image: 'icon:image-png', imageOpacity: 1, label: 'f\u00f6 o.png', row: -1, col: -1, sortPriority: 2,
+		tooltipImage: 'icon:image-png', tooltipText: icon.tooltip, sensitive: true,
 	});
 	entries.delete(path);
 	await model.reload();
@@ -238,7 +242,7 @@ test('a failed enumeration leaves only the special icons, as upstream reload doe
 	assert.equal(ready, 1);
 	assert.deepEqual(removed, []);
 	model.takeRetired().forEach(icon => icon.release());
-	assert.deepEqual(thumbReleases, ['/home/dev/Desktop/picture.png']);
+	assert.deepEqual(thumbReleases, []);
 	fail = false;
 	entries.delete('/home/dev/Desktop/folder');
 	await model.reload();

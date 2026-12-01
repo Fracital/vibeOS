@@ -103,14 +103,16 @@ export class XfdesktopThumbnailer extends GObject {
 				this.proxy.connect('Ready', args => void this.thumbnailReadyDbus(Number(args[0]), (args[1] as string[]) ?? []));
 
 				try {
+					// The codegen proxy checks the reply type: a reply that is
+					// not (asas) fails the call and leaves the out arguments NULL.
 					const [, mimeTypes] = await this.proxy.call('GetSupported', '', []);
-					this.supportedMimetypes = mimeTypes as string[];
+					if (Array.isArray(mimeTypes)) this.supportedMimetypes = mimeTypes as string[];
 				} catch {
 					// the out arguments stay NULL
 				}
 				try {
 					const [flavors] = await this.proxy.call('GetFlavors', '', []);
-					supportedFlavors = flavors as string[];
+					supportedFlavors = Array.isArray(flavors) ? flavors as string[] : null;
 				} catch {
 					supportedFlavors = null;
 				}

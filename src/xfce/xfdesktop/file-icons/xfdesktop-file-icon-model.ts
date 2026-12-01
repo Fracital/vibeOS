@@ -16,7 +16,8 @@ import { XfdesktopIconViewModelColumn } from '../xfdesktop-icon-view-handle.ts';
 import { XfdesktopIconViewModel } from '../xfdesktop-icon-view-model.ts';
 import type { XfwMonitorRef, XfdesktopThumbnailFile } from '../xfdesktop-icon.ts';
 import { XfdesktopFileIcon, type DesktopFileIcon, type XfdesktopFileIconContext, type XfdesktopFileIconUtils } from './xfdesktop-file-icon.ts';
-import { XfdesktopRegularFileIcon, thumbnailerIsSupported, xfdesktopRegularFileIconNew } from './xfdesktop-regular-file-icon.ts';
+import { XfdesktopRegularFileIcon, xfdesktopRegularFileIconNew } from './xfdesktop-regular-file-icon.ts';
+import { XfdesktopThumbnailer } from '../common/xfdesktop-thumbnailer.ts';
 import { XfdesktopSpecialFileIcon, XfdesktopSpecialFileIconType, xfdesktopSpecialFileIconNew } from './xfdesktop-special-file-icon.ts';
 import {
 	G_IO_ERROR, G_IO_ERROR_CANCELLED, G_IO_ERROR_NOT_FOUND, GCancellable, contextMimeHierarchy, contextMimeReset,
@@ -114,58 +115,51 @@ function errorMessage(error: unknown): string {
 }
 
 /**
- * XfdesktopThumbnailer as the model uses it: queue, dequeue and delete by
- * path, answered with "thumbnail-ready" (source path, thumbnail). The
- * platform thumbnail service returns a leased URL instead of a cache path.
+ * XfdesktopThumbnailer as the model holds it: the translated tumbler client
+ * (common/xfdesktop-thumbnailer.ts) on the session bus. Its D-Bus calls are
+ * awaited, so each one is tracked; "thumbnail-ready" carries the cache path
+ * of the thumbnail tumbler wrote, which the icon loads as a guest file.
+ * Without a tumbler on the bus (the vibeOS guest has none) GetSupported
+ * fails and no file is supported, as in the wasm build; a dequeue still
+ * restarts the request timer and sends an empty Queue, as upstream does.
  */
 export class XfdesktopModelThumbnailer extends GObject {
-	private readonly queued = new Map<string, number>();
-	private next = 1;
+	private readonly thumbnailer: XfdesktopThumbnailer;
 
 	constructor(private readonly context: XfdesktopFileIconContext) {
 		super();
+		const services = context.services;
+		this.thumbnailer = XfdesktopThumbnailer.new({ bus: services.bus ?? null, fs: services.fs, env: services.env ?? {} });
+		this.thumbnailer.connect('thumbnail-ready', (_thumbnailer, srcfile: string, thumbnailFile: string) => {
+			const file: XfdesktopThumbnailFile = { path: thumbnailFile };
+			this.emit('thumbnail-ready', srcfile, file);
+		});
+	}
+
+	private track(work: Promise<unknown>): void {
+		const settled = work.catch(error => console.warn(error));
+		this.context.track?.(settled);
 	}
 
 	// xfdesktop-thumbnailer.c xfdesktop_thumbnailer_queue_thumbnail
-	queueThumbnail(path: string, info: GFileInfo | null): boolean {
-		if (!info || !thumbnailerIsSupported(info)) return false;
-		const token = this.next++;
-		this.queued.set(path, token);
-		const services = this.context.services;
-		const work = (async () => {
-			let thumbnail;
-			try {
-				thumbnail = await services.thumbnails.lookup(path, this.context.size, this.context.scale);
-			} catch {
-				thumbnail = undefined;
-			}
-			if (!thumbnail) {
-				if (this.queued.get(path) === token) this.queued.delete(path);
-				return;
-			}
-			const file: XfdesktopThumbnailFile = { path, url: thumbnail.url, release: () => services.thumbnails.release(thumbnail.releaseId) };
-			if (this.queued.get(path) !== token) {
-				file.release!();
-				return;
-			}
-			this.queued.delete(path);
-			this.emit('thumbnail-ready', path, file);
-		})();
-		this.context.track?.(work);
+	queueThumbnail(path: string, _info: GFileInfo | null): boolean {
+		this.track(this.thumbnailer.queueThumbnail(path));
 		return true;
 	}
 
 	// xfdesktop-thumbnailer.c xfdesktop_thumbnailer_dequeue_thumbnail
 	dequeueThumbnail(path: string | null): void {
-		if (path !== null) this.queued.delete(path);
+		if (path !== null) this.track(this.thumbnailer.dequeueThumbnail(path));
 	}
 
 	// xfdesktop-thumbnailer.c xfdesktop_thumbnailer_delete_thumbnail
-	// The platform service owns its cache and has no delete call.
-	deleteThumbnail(_path: string | null): void {}
+	deleteThumbnail(path: string | null): void {
+		if (path !== null) this.track(this.thumbnailer.deleteThumbnail(path));
+	}
 
+	// xfdesktop-file-icon-model.c finalize: g_object_unref(fmodel->thumbnailer)
 	override dispose(): void {
-		this.queued.clear();
+		this.thumbnailer.unref();
 		super.dispose();
 	}
 }
