@@ -259,8 +259,14 @@ export class XfdesktopThumbnailer extends GObject {
 		for (const data of [...this.queue]) await this.dequeueForeach(data);
 	}
 
-	// g_timeout_add_full (G_PRIORITY_LOW, 300, ...)
+	// g_timeout_add_full (G_PRIORITY_LOW, 300, ...). Upstream removes the
+	// old source at the start of every queue and dequeue call and adds one
+	// at the end, all synchronously, so one timer is ever pending. Here a
+	// Dequeue call is awaited in between, so calls interleave; clearing the
+	// pending timer again keeps it to one Queue per burst (a reload sent one
+	// Queue per desktop icon).
 	private startRequestTimer(): void {
+		if (this.requestTimerId !== 0) clearTimeout(this.requestTimerId);
 		const id: ReturnType<typeof setTimeout> = setTimeout(() => void this.queueRequestTimer(id), 300);
 		this.requestTimerId = id;
 	}
@@ -284,7 +290,7 @@ export class XfdesktopThumbnailer extends GObject {
 				return (end < 0 ? list : list.slice(0, end)) as string[];
 			};
 			try {
-				const [handle] = await this.proxy.call('Queue', 'asassu', [cut(uris), cut(mimetypes), thumbnailFlavor, 'default', 0]);
+				const [handle] = await this.proxy.call('Queue', 'asasssu', [cut(uris), cut(mimetypes), thumbnailFlavor, 'default', 0]);
 				this.handle = Number(handle);
 			} catch (error) {
 				console.warn('DBUS-call failed: ' + gdbusErrorMessage(error));

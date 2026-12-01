@@ -90,7 +90,7 @@ test('with tumbler the queue goes out after 300 ms and Ready emits thumbnail-rea
 	await thumbnailer.dequeueThumbnail('/home/xfce/Desktop/b.png');
 	await wait(350);
 	const queue = bus.calls.filter(call => call[1] === 'Queue');
-	assert.deepEqual(queue, [['org.freedesktop.thumbnails.Thumbnailer1', 'Queue', 'asassu', [
+	assert.deepEqual(queue, [['org.freedesktop.thumbnails.Thumbnailer1', 'Queue', 'asasssu', [
 		['file:///home/xfce/Desktop/b.png', 'file:///home/xfce/Desktop/a.png'], ['image/png', 'image/png'], 'normal', 'default', 0,
 	]]]);
 	bus.signal('Ready', [7, ['file:///home/xfce/Desktop/b.png', 'file:///home/xfce/Desktop/a.png']]);
@@ -98,5 +98,28 @@ test('with tumbler the queue goes out after 300 ms and Ready emits thumbnail-rea
 	// a.png has no thumbnail file, so only b.png is announced
 	assert.deepEqual(ready, [['/home/xfce/Desktop/b.png', cached]]);
 	bus.signal('Finished', [7]);
+	thumbnailer.unref();
+});
+
+// xfdesktop_file_icon_model_reload dequeues every icon in one go; upstream
+// keeps one timer through the burst and sends one Queue. The port's
+// dequeues interleave on awaits and once sent one Queue per icon.
+test('a burst of dequeues sends one Queue with the upstream signature', async () => {
+	resetXfdesktopThumbnailerStatics();
+	const bus = new FakeBus(async method => {
+		switch (method) {
+			case 'GetSupported': return [['file'], ['image/png']];
+			case 'GetFlavors': return [['normal']];
+			case 'Queue': return [0];
+		}
+		return [];
+	});
+	const thumbnailer = XfdesktopThumbnailer.new({ bus, fs, env });
+	await thumbnailer.ready;
+	await Promise.all(['/a', '/b', '/c', '/d', '/e'].map(file => thumbnailer.dequeueThumbnail(file)));
+	await wait(350);
+	const queue = bus.calls.filter(call => call[1] === 'Queue');
+	assert.equal(queue.length, 1);
+	assert.equal(queue[0][2], 'asasssu');
 	thumbnailer.unref();
 });
