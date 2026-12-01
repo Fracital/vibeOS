@@ -1,0 +1,4 @@
+# GTK accel oracle scripts and outputs: a trailing tab or space is an empty
+# accelerator field the C oracle wrote, so git diff --check must not flag it.
+gtk-accel-*.script -whitespace
+gtk-accel-*.expected -whitespace
