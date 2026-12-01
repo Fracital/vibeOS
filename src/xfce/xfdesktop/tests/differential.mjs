@@ -114,7 +114,15 @@ class Protocol {
 }
 
 // Keys as CDP and BiDi spell them.
-const keyInfo = { Enter: { code: 'Enter', keyCode: 13, bidi: '' }, F2: { code: 'F2', keyCode: 113, bidi: '' }, Delete: { code: 'Delete', keyCode: 46, bidi: '' }, Escape: { code: 'Escape', keyCode: 27, bidi: '' } };
+// Enter carries its text: a focused <button> (a JS dialog's OK) activates on
+// the char event a real Enter produces, which rawKeyDown alone does not. The
+// BiDi values are WebDriver's key codepoints.
+const keyInfo = {
+	Enter: { code: 'Enter', keyCode: 13, text: '\r', bidi: '\uE007' },
+	F2: { code: 'F2', keyCode: 113, bidi: '\uE032' },
+	Delete: { code: 'Delete', keyCode: 46, bidi: '\uE017' },
+	Escape: { code: 'Escape', keyCode: 27, bidi: '\uE00C' },
+};
 
 async function openBrowser(profile, url) {
 	let child, protocol, output = '';
@@ -155,7 +163,9 @@ async function openBrowser(profile, url) {
 			},
 			key: async name => {
 				const info = keyInfo[name];
-				await protocol.call('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: name, code: info.code, windowsVirtualKeyCode: info.keyCode });
+				await protocol.call('Input.dispatchKeyEvent', info.text
+					? { type: 'keyDown', key: name, code: info.code, windowsVirtualKeyCode: info.keyCode, text: info.text, unmodifiedText: info.text }
+					: { type: 'rawKeyDown', key: name, code: info.code, windowsVirtualKeyCode: info.keyCode });
 				await protocol.call('Input.dispatchKeyEvent', { type: 'keyUp', key: name, code: info.code, windowsVirtualKeyCode: info.keyCode });
 			},
 			type: async text => {
