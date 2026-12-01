@@ -11,6 +11,12 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 registerHooks({
 	resolve(spec,ctx,next){
+		// a TypeScript import written with the .js extension the bundler maps
+		// (src/vgtk/theme/pango/markup.ts) is the .ts file next to it
+		if((spec.startsWith('.')||spec.startsWith('/'))&&ctx.parentURL?.startsWith('file:')&&spec.endsWith('.js')){
+			const base=path.resolve(path.dirname(fileURLToPath(ctx.parentURL)),spec);
+			if(!existsSync(base)&&existsSync(base.slice(0,-3)+'.ts'))return next(pathToFileURL(base.slice(0,-3)+'.ts').href,ctx);
+		}
 		if((spec.startsWith('.')||spec.startsWith('/'))&&ctx.parentURL?.startsWith('file:')&&!/\.[cm]?[jt]s$/.test(spec)){
 			const base=path.resolve(path.dirname(fileURLToPath(ctx.parentURL)),spec);
 			for(const c of [base+'.ts',base+'/index.ts'])if(existsSync(c))return next(pathToFileURL(c).href,ctx);
