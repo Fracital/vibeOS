@@ -97,7 +97,9 @@ const registration=nativeHostSource.slice(nativeHostSource.lastIndexOf('\n',regi
 const installActualLauncher=new Function('setForegroundLauncher','terminalPort','runningNativeSession','kernel',
  'nativeCommands','nativeCommandPrograms','nativeKernelFeaturesWanted','KERNEL_HOME','nativeEnv','shellExitStatus',
  ts.transpileModule(registration,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText);
-const {nativeKernelFeaturesWanted}=await import(compile('nativeKernelFeatures'));
+// a data: module cannot resolve relative imports: inline the defaults list
+const defaults=url(ts.transpileModule(readFileSync(new URL('../src/vgtk/platform/nativeDefaults.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText);
+const {nativeKernelFeaturesWanted}=await import(compile('nativeKernelFeatures',{'../vgtk/platform/nativeDefaults':defaults}));
 const tick=()=>new Promise(r=>setImmediate(r));
 test('default published native commands use actual foreground registration; opt-in host route stays available',async()=>{
  const manager={getProcessRecord:pid=>pid===10?{}:undefined,resolveAlias:(command)=>({cmd:command.split('/').pop()}),
@@ -111,7 +113,9 @@ test('default published native commands use actual foreground registration; opt-
  installActualLauncher(fn=>launcher=fn,pid=>pid===10?port:undefined,()=>session,{manager,userlandNames:new Set()},native,programs,
   ()=>nativeKernelFeaturesWanted(search),'/home/user',(env,cwd)=>({...env,PWD:cwd}),shellExitStatus);
  const start=()=>{};
- for(const query of ['', '?native-terminal=0', '?native-terminal=1&native-kernel=0']){
+ // about, xfconf-query and terminal are on by default, so the URL without
+ // kernel features turns them off
+ for(const query of ['?native-all=0', '?native-all=0&native-terminal=0', '?native-terminal=1&native-kernel=0']){
   search=query;
   for(const [command,executable] of [['btop','btop'],['/bin/btop','btop'],['/usr/bin/btop','btop'],['/bin/stty','busybox'],['/bin/busybox','busybox']]){
    assert.equal(await launcher(10,command,['arg'],{cwd:'/tmp',env:{TERM:'xterm'}},start),1);
@@ -202,7 +206,7 @@ test('default URL routes typed published userland launchers to the terminal PTY'
  const session={programKind:()=>undefined,pty:{spawn:async()=>({pid:30,signal:async()=>{}})}};
  installActualLauncher(fn=>launcher=fn,pid=>pid===10?port:undefined,()=>session,{manager,userlandNames:userland},new Set(['btop']),new Map(),
   ()=>nativeKernelFeaturesWanted(search),'/home/user',(env,cwd)=>({...env,PWD:cwd}),shellExitStatus);
- for(const query of ['', '?native-terminal=0', '?native-coreutils=1&native-kernel=0']){
+ for(const query of ['?native-all=0', '?native-all=0&native-terminal=0', '?native-coreutils=1&native-kernel=0']){
   search=query;
   for(const command of ['/usr/bin/script','/bin/script','/usr/bin/stty','/bin/stty']){
    assert.equal(await launcher(10,command,['-q'],{cwd:'/tmp',env:{TERM:'xterm'}},()=>{}),0,query+' '+command);
@@ -216,7 +220,7 @@ test('default URL routes typed published userland launchers to the terminal PTY'
   assert.equal(launcher(11,'/usr/bin/script',[],{},()=>{}),undefined,query);
  }
  // without the published launcher file the name is not a userland command
- binaries.splice(binaries.indexOf('/usr/bin/script'),1);search='';
+ binaries.splice(binaries.indexOf('/usr/bin/script'),1);search='?native-all=0';
  assert.equal(launcher(10,'/usr/bin/script',[],{},()=>{}),undefined);
 });
 
