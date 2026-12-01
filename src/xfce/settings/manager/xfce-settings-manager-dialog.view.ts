@@ -120,7 +120,21 @@ export function createView(context: ViewContext): ViewProgram {
 	});
 
 	// C 651-776: entry_changed and entry_key_press.
-	filterEntry.connect('changed', () => context.send('filter', filterEntry.getText()));
+	// gtksearchentry.c gtk_search_entry_init: the edit-find-symbolic primary
+	// icon; gtk_search_entry_changed shows the activatable
+	// edit-clear-symbolic secondary icon while there is text, and its
+	// icon-release (gtk_search_entry_icon_release) clears the text. vgtk's
+	// GtkSearchEntry draws no icons, so the manager gives its own entry them.
+	filterEntry.setIconFromIconName('primary', 'edit-find-symbolic');
+	filterEntry.setIconActivatable('primary', false);
+	const searchClearIcon = () => {
+		const hasText = filterEntry.getText() !== '';
+		filterEntry.setIconFromIconName('secondary', hasText ? 'edit-clear-symbolic' : '');
+		filterEntry.setIconActivatable('secondary', hasText);
+		filterEntry.setIconSensitive('secondary', hasText);
+	};
+	filterEntry.connect('icon-release', (_sender, position) => { if (position === 'secondary') filterEntry.setText(''); });
+	filterEntry.connect('changed', () => { searchClearIcon(); context.send('filter', filterEntry.getText()); });
 	filterEntry.connect('key-press-event', (_sender, value) => {
 		const event = value as KeyboardEvent;
 		if (event.key === 'Escape') {
