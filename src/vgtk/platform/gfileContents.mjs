@@ -5,7 +5,7 @@
 const OP={MKNOD:4,UNLINK:7,RENAME:9,OPEN:11,CLOSE:12,WRITE:14,HSETATTR:17,FSYNC:21};
 const encoder=new TextEncoder(),decoder=new TextDecoder();
 const letters='ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
-const errnoOf=error=>typeof error?.errno==='number'?Math.abs(error.errno):({ENOENT:44,EEXIST:20,EACCES:2,EPERM:63,ENOTDIR:54,EISDIR:31,ENOSPC:51,EROFS:69,ENAMETOOLONG:37,ELOOP:32,EXDEV:75})[error?.code??/^E[A-Z0-9]+\b/.exec(error?.message??'')?.[0]]??29;
+const errnoOf=error=>typeof error?.errno==='number'?Math.abs(error.errno):({E2BIG:1,EACCES:2,EAGAIN:6,EBADF:8,EBUSY:10,EDQUOT:19,EEXIST:20,EFBIG:22,EINTR:27,EINVAL:28,EIO:29,EISDIR:31,ELOOP:32,EMFILE:33,ENAMETOOLONG:37,ENFILE:41,ENOENT:44,ENOMEM:48,ENOSPC:51,ENOSYS:52,ENOTDIR:54,ENOTEMPTY:55,ENOTSUP:58,EOPNOTSUPP:58,ENOTTY:59,EPERM:63,EROFS:69,EXDEV:75})[error?.code??/^E[A-Z0-9]+\b/.exec(error?.message??'')?.[0]]??29;
 const kernelError=errno=>Object.assign(Error('guest filesystem errno '+errno),{errno});
 const byteArray=value=>ArrayBuffer.isView(value)&&Object.prototype.toString.call(value)==='[object Uint8Array]';
 const mutableFilesystem=new Set(['opfs','tmpfs','idb-home']);
@@ -64,7 +64,7 @@ export async function setGFileContents(files,path,bytes,pid,home){
 			if(result.value<=0||result.value>bytes.length-at)throw kernelError(29);
 			at+=result.value;
 		}
-		if(sync){phase='sync';await request(OP.FSYNC,{},handle);}
+		if(sync){phase='sync';await retry(OP.FSYNC,{},handle);}
 		phase='close';
 		const h=handle;handle=undefined;
 		await close(h);
@@ -75,7 +75,7 @@ export async function setGFileContents(files,path,bytes,pid,home){
 		// deliberately ignores open/fsync/close errors for that directory.
 		if(sync){
 			let directory;
-			try{directory=(await request(OP.OPEN,{ino:dir},0,0)).value;await request(OP.FSYNC,{},directory);}
+			try{directory=(await request(OP.OPEN,{ino:dir},0,0)).value;await retry(OP.FSYNC,{},directory);}
 			catch{}finally{if(directory!==undefined)await close(directory).catch(()=>{});}
 		}
 		return null;

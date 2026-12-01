@@ -63,6 +63,7 @@ test('GLib contents translates each phase and bare close error from the descript
 	const path='/home/user/.cache/xfce4/appfinder/history',temp=path+'.ABC123';
 	for(const [phase,errno,message] of [
 		['create',2,'Failed to create file “'+temp+'”: Permission denied'],
+		['create',48,'Failed to create file “'+temp+'”: Out of memory'],
 		['chmod',2,'Failed to set permissions of “'+temp+'”: Permission denied'],
 		['write',51,'Failed to write file “'+temp+'”: write() failed: No space left on device'],
 		['sync',29,'Failed to write file “'+temp+'”: fsync() failed: I/O error'],

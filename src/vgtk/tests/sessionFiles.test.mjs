@@ -98,3 +98,29 @@ test('GFile contents retries exclusive name collisions and partial/interrupted w
 	assert.equal(kernel.page('text','/home/user/'+collision),'other writer');
 	assert.equal(kernel.handles.size,0);
 });
+
+test('GFile contents retries interrupted fsync and does not retry interrupted close',async()=>{
+	const {KernelFs,OP}=await import('../../../wasm/xfce/session-wasm/www/kernel-fs.mjs');
+	const kernel=new KernelFs({home:'/home/user'});await kernel.start();
+	const files=createSessionFiles({index:{links:[]}},kernel,{},'/home/user');
+	const path='/home/user/history',original=kernel.request.bind(kernel),syncs=new Map(),closes=new Map();
+	kernel.page('write',path,'old');
+	kernel.request=(pid,op,a,b,payload)=>{
+		if(op===OP.FSYNC){
+			syncs.set(a,(syncs.get(a)??0)+1);
+			if(syncs.get(a)===1)return {value:-27};
+		}
+		if(op===OP.CLOSE){
+			closes.set(a,(closes.get(a)??0)+1);
+			original(pid,op,a,b,payload);
+			return {value:-27};
+		}
+		return original(pid,op,a,b,payload);
+	};
+	assert.equal(await files('g-file-contents',path,Uint8Array.of(1,2),321),null);
+	assert.deepEqual(kernel.page('read',path),Uint8Array.of(1,2));
+	assert.deepEqual([...syncs.values()],[2,2]);
+	assert.deepEqual([...closes.values()],[1,1]);
+	assert.deepEqual(kernel.page('list','/home/user'),['history']);
+	assert.equal(kernel.handles.size,0);
+});
