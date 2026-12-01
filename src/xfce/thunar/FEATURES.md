@@ -38,7 +38,7 @@ are `hidden`, `not built` or `not upstream`.
 ## Summary
 
 Incremental audit through 2026-12-01. GApplication, D-Bus, selected window actions, the preferences dialog, the file
-properties dialog and the application chooser updated against the implementation and tests. Other historical rows still need
+properties dialog, the application chooser and the bulk renamer updated against the implementation and tests. Other historical rows still need
 review.
 
 319 rows. 286 are reachable in the wasm build (built, built fails or no service); 33 are `n/a`
@@ -46,20 +46,20 @@ review.
 
 | Section | done | partial | missing | n/a | rows |
 | --- | --- | --- | --- | --- | --- |
-| 1. Command line, launchers, lifecycle | 9 | 3 | 3 | 2 | 17 |
-| 2. D-Bus | 6 | 18 | 4 | 1 | 29 |
+| 1. Command line, launchers, lifecycle | 9 | 5 | 1 | 2 | 17 |
+| 2. D-Bus | 6 | 19 | 3 | 1 | 29 |
 | 3. Window menus, accelerators, context menus | 13 | 28 | 46 | 9 | 96 |
 | 4. Toolbar, location bar, side pane, statusbar, tabs, split, search | 10 | 5 | 17 | 2 | 34 |
 | 5. Views | 10 | 9 | 6 | 5 | 30 |
-| 6. Dialogs | 13 | 14 | 34 | 11 | 72 |
+| 6. Dialogs | 20 | 17 | 24 | 11 | 72 |
 | 7. File operations | 3 | 7 | 8 | 1 | 19 |
-| 8. Configuration and files | 4 | 1 | 15 | 2 | 22 |
-| Total | 68 | 85 | 133 | 33 | 319 |
+| 8. Configuration and files | 5 | 2 | 13 | 2 | 22 |
+| Total | 76 | 92 | 118 | 33 | 319 |
 
-Of the 286 reachable rows, 68 (24%) are done and 85 partial. In section 6 the JS has the preferences dialog,
+Of the 286 reachable rows, 76 (27%) are done and 92 partial. In section 6 the JS has the preferences dialog,
 the file properties dialog without the thunar-apr pages, the application chooser (Open With and Set Default
-Application, without an association service that can write), the Select by Pattern, Error, Create and Rename
-dialogs and a 3-button conflict dialog; progress, bulk renamer, custom actions and the editors have no code.
+Application, without an association service that can write), the bulk renamer, the Select by Pattern, Error,
+Create and Rename dialogs and a 3-button conflict dialog; progress, custom actions and the editors have no code.
 
 Largest missing groups, in the order a user who opens Thunar from the vibeOS desktop hits them:
 
@@ -100,10 +100,10 @@ Largest missing groups, in the order a user who opens Thunar from the vibeOS des
    `thunar_io_jobs_search_directory` in thunar-io-jobs.c.
 8. Preferences dialog: ported; the Shortcuts tab needs Thunar's accel map (accels.scm load,
    save and key dispatch, thunar-application.c:840-891).
-9. Bulk renamer and its 6 built renamers. Needs: thunar-renamer-dialog.c (1982),
-   thunar-renamer-model.c (1538), thunar-renamer-pair.c (201), thunar-renamer-progress.c (493),
-   plugins/thunar-sbr (4143 in 9 files), thunarx-renamer.c (744), thunarx-renamer-provider.c
-   (118).
+9. Bulk renamer: ported with its 6 built renamers (thunar-renamer-*.ts, thunar-sbr-*.ts,
+   thunarx-renamer.ts). Missing: drag and drop into the file list (vgtk tree view), the
+   standalone dialog without a Thunar window, and the open and send to sections of its
+   context menu (thunar-action-manager.c).
 10. Custom actions (menu entries, toolbar items, Configure custom actions dialog and editor).
     Needs: thunar-uca-provider.c (106), thunar-uca-plugin.c (109), thunar-uca-chooser.c (254),
     thunar-uca-editor.c (894) with thunar-uca-editor.ui, thunar-uca/thunar-uca-model.c (1616),
@@ -121,7 +121,7 @@ Largest missing groups, in the order a user who opens Thunar from the vibeOS des
 
 | Feature | Upstream | wasm | JS | Evidence |
 | --- | --- | --- | --- | --- |
-| `-B`, `--bulk-rename`: open the bulk rename dialog for the given files | thunar-application.c:92, 626-635, 1792 | built | missing | GApplication accepts and validates the request, but the bulk renamer is not ported |
+| `-B`, `--bulk-rename`: open the bulk rename dialog for the given files | thunar-application.c:92, 626-635, 1792 | built | partial | thunar-application.ts:402-416 resolves the files and runs the standalone dialog in the topmost window (app-bulk-rename, thunar-window.ts:436); application-gapp.test.mjs; without any Thunar window it fails NOT_SUPPORTED ("The bulk rename dialog without a Thunar window", thunar-application.ts:414) where upstream maps the dialog as its own toplevel |
 | `-w`, `--window`: force a new window (there is no `-n` or `--new-window`) | thunar-application.c:93, 598, 1665-1790 | built | done | GApplication forces a new window even with misc-open-new-window-as-tab; dbus-handlers.test.mjs |
 | `--daemon`: keep a primary instance without windows | thunar-application.c:94, 611-616, 1526-1541 | built | done | Primary hold without windows and remote quit tested in application-gapp.test.mjs |
 | `-q`, `--quit`: quit the running instance | thunar-application.c:96, 604-609 | built | done | Remote quit releases the primary and bus names; application-gapp.test.mjs and browser smoke |
@@ -134,7 +134,7 @@ Largest missing groups, in the order a user who opens Thunar from the vibeOS des
 | Single instance: a second `thunar` call is forwarded to the primary over GApplication | thunar-application.c:355, 580-731 | built | done | Remote GApplication dispatch and primary-owned windows verified in application-gapp.test.mjs and browser smoke |
 | `misc-open-new-window-as-tab`, `misc-open-new-windows-in-split-view`, `misc-always-enable-split-view` on window creation | thunar-application.c:1689, 1746, 1753 | built | partial | Tab preference and forced new window tested; split view preferences still missing |
 | thunar.desktop actions: Home, Computer (`computer:///`), Trash (`trash:///`) | thunar.desktop.in:13-25 | Home built; Computer and Trash built, fails | partial | Home works through argv; Computer and Trash show no upstream error dialog (thunar-application.c:2082-2086) |
-| thunar-bulk-rename.desktop (`thunar --bulk-rename %F`) | thunar-bulk-rename.desktop.in:6 | built | missing | no bulk renamer |
+| thunar-bulk-rename.desktop (`thunar --bulk-rename %F`) | thunar-bulk-rename.desktop.in:6 | built | partial | goes through `-B` (row above): works while a Thunar window is open, otherwise NOT_SUPPORTED |
 | thunar-settings.desktop (runs the `thunar-settings` script, which calls DisplayPreferencesDialog) | thunar/thunar-settings, thunar/thunar-settings.desktop.in:6 | built, fails (desktop file staged at build-thunar-wasm.sh:254, script not staged, :298) | done | the script is missing from the session in both builds, so the launch fails the same way; the DisplayPreferencesDialog it would call is ported (row in section 2) |
 | Root account warning bar | thunar-window.c:1097 | hidden (the guest user is not root) | n/a | |
 | Application CSS (location buttons, sidebar, standard view, split pane, drop highlight) | thunar-application.c:754-781 | built | done | thunar-application-css.ts:17 |
@@ -174,7 +174,7 @@ exist.
 | Trash.MoveToTrash(filenames, display, startup_id) (GLib local trash) | xml:404; thunar-dbus-service.c:845 | built | partial | GLib 2.84 home trash (info/NAME.trashinfo then rename, get_unique_filename); tests/trash-copy-to.test.cjs. Files outside the home folder fail NOT_SUPPORTED; job errors to stderr |
 | Trash.QueryTrash() -> full | xml:418; thunar-dbus-service.c:912 | built | missing | signature only (:99); called by src/xfce/xfdesktop/file-icons/xfdesktop-special-file-icon.ts:15 |
 | Trash.TrashChanged signal (trash folder monitor) | xml:430; thunar-dbus-service.c:393-462 | hidden (the trash folder cannot be monitored without GVfs) | n/a | emitter exists (thunar-dbus-service.ts:260-262) |
-| Thunar.BulkRename(working_directory, filenames, standalone, display, startup_id) | xml:472; thunar-dbus-service.c:937 | built | missing | signature only (:110); xfdesktop reports it unsupported (file-utils.ts:466, 593) |
+| Thunar.BulkRename(working_directory, filenames, standalone, display, startup_id) | xml:472; thunar-dbus-service.c:937 | built | partial | thunar-application.ts:402-416; the topmost window shows the dialog and the call returns once it is shown (thunar-window.ts:436-449); standalone flag and cwd default tested in dbus-handlers.test.mjs; without any Thunar window it fails NOT_SUPPORTED ("The bulk rename dialog without a Thunar window", thunar-application.ts:414) where upstream maps the dialog as its own toplevel |
 | Thunar.Terminate() | xml:485; thunar-dbus-service.c:1514 | built | done | Handler invokes GApplication quit |
 | FileManager1.ShowFolders(URIs, StartupId) | thunar-dbus-freedesktop-interfaces.xml:23; thunar-dbus-service.c:1532 | built | done | Handler skips invalid paths, opens valid folders; dbus-handlers.test.mjs |
 | FileManager1.ShowItems | thunar-dbus-freedesktop-interfaces.xml:27; thunar-dbus-service.c:1573 | built | done | Handler opens and selects items, reports first error; dbus-handlers.test.mjs |
@@ -233,7 +233,7 @@ editable.
 | Unselect all Files (Escape) | thunar-standard-view.c:504 | built | partial | thunar-window.view.ts:35; labelled "Unselect All", no Escape binding |
 | Duplicate | thunar-action-manager.c:341, 2369 | built | missing | no code found |
 | Make Link | thunar-action-manager.c:340, 2336 | built | missing | no code found |
-| Rename... (F2); several files open the bulk renamer | thunar-action-manager.c:342, 2578 | built | partial | thunar-window.ts:303-335; thunar-dialogs.view.ts:95-117; one file only, no launcher rename choice (thunar-application.c:2195-2200) |
+| Rename... (F2); several files open the bulk renamer | thunar-action-manager.c:342, 1747-1759, 2578 | built | partial | thunar-window.ts:303-335; thunar-dialogs.view.ts:95-117; several selected files open the bulk renamer (thunar-window.ts:464-471) and the menu item reads "Bulk Rename..." (thunar-window.view.ts:218); no launcher rename choice (thunar-application.c:2195-2200) |
 | Restore, Restore and Show (trash) | thunar-action-manager.c:348-349, 2613-2654 | hidden (no trash scheme) | n/a | |
 | Remove from Recent | thunar-action-manager.c:344, 2711 | hidden (no recent scheme) | n/a | |
 | Configure custom actions... (uca preferences provider) | thunar-uca-provider.c:101 | built | missing | no uca code |
@@ -458,19 +458,19 @@ editable.
 
 | Feature | Upstream | wasm | JS | Evidence |
 | --- | --- | --- | --- | --- |
-| Rename Multiple Files dialog: file list (Name, New Name), live preview, Name only, Suffix only, Name and Suffix, Rename Files, Close, Help | thunar-renamer-dialog.c:408-700, 1841 | built | missing | no code found |
-| Add Files (file chooser with Audio, Image and Video filters), remove, Clear, About, list context menu | thunar-renamer-dialog.c:229-232, 1105-1131 | built | missing | no code found |
-| Drop files into the list, reorder rows | thunar-renamer-dialog.c (drop targets) | built | missing | no code found |
-| Rename progress and conflict handling | thunar-renamer-progress.c | built | missing | no code found |
-| Last renamer and its settings in `Thunar/renamerrc`; dialog size in `last-renamer-dialog-*` | thunar-renamer-dialog.c:547, 1036 | built | missing | no code found |
-| Insert Date / Time renamer (Current, Date Accessed, Date Modified; format; position) | plugins/thunar-sbr/thunar-sbr-date-renamer.c:197-592 | built | missing | no code found |
+| Rename Multiple Files dialog: file list (Name, New Name), live preview, Name only, Extension only, Name and Extension, Rename, Close, Help | thunar-renamer-dialog.c:408-700, 808-877, 970-1010, 1841 | built | partial | thunar-renamer-dialog.ts (init, response, help), thunar-renamer-dialog.view.ts:250-395, thunar-renamer-model.ts; tests/renamer.test.mjs. Always a transient of a Thunar window; conflict colour through Pango markup; no column resizing, rubber banding or type-ahead search in the vgtk tree view |
+| Add Files (file chooser with Audio, Image and Video filters), remove, Clear, About, list context menu | thunar-renamer-dialog.c:229-232, 891-966, 1093-1272, 1307-1358 | built | partial | thunar-renamer-dialog.view.ts:413-500, thunar-renamer-dialog.ts:362-392. The vgtk chooser selects one file per run (upstream: several); audio and video filters are MIME globs; the context menu lacks the open and send to sections (no ThunarActionManager); About is a GtkDialog stand-in |
+| Drop files into the list, reorder rows | thunar-renamer-dialog.c:638-643, 1363-1621 | built | missing | thunar_renamer_model_reorder is ported and tested (thunar-renamer-model.ts:280), but the vgtk tree view has no row drag or URI drop, so nothing calls it |
+| Rename progress and conflict handling | thunar-renamer-progress.c; thunar-renamer-model.c:741-975 | built | done | thunar-renamer-progress.ts (three runs, skip, revert and cancel dialogs), thunar-renamer-model.ts:137-205; tests/renamer.test.mjs |
+| Last renamer and its settings in `Thunar/renamerrc`; dialog size in `last-renamer-dialog-*` | thunar-renamer-dialog.c:547, 1036, 1948 | built | partial | renamerrc load and save (thunar-renamer-dialog.ts:160-197, 301-319; tests/renamer.test.mjs); the size is saved one second after a user resize, measured on the vgtk window box (decorations included), and a saved maximized state is not restored |
+| Insert Date / Time renamer (Current, Date Accessed, Date Modified; format; position) | plugins/thunar-sbr/thunar-sbr-date-renamer.c:197-592 | built | done | thunar-sbr-date-renamer.ts with musl strftime (C locale) and emscripten localtime; tests/renamer.test.mjs |
 | Date renamer "Date Picture Taken" | plugins/thunar-sbr/thunar-sbr-enum-types.c:136-137 | not built (-Dgexiv2=disabled) | n/a | |
-| Insert / Overwrite renamer | plugins/thunar-sbr/thunar-sbr-insert-renamer.c:178-387 | built | missing | no code found |
-| Numbering renamer (1 to 00001 and a, b, c formats; start; text format) | plugins/thunar-sbr/thunar-sbr-number-renamer.c:187-523 | built | missing | no code found |
-| Remove Characters renamer (from and to position, front or back) | plugins/thunar-sbr/thunar-sbr-remove-renamer.c:175-419 | built | missing | no code found |
-| Search & Replace renamer (plain text, case sensitive) | plugins/thunar-sbr/thunar-sbr-replace-renamer.c:212-595 | built | missing | no code found |
+| Insert / Overwrite renamer | plugins/thunar-sbr/thunar-sbr-insert-renamer.c:178-387 | built | done | thunar-sbr-insert-renamer.ts; tests/renamer.test.mjs |
+| Numbering renamer (1 to 00001 and a, b, c formats; start; text format) | plugins/thunar-sbr/thunar-sbr-number-renamer.c:187-523 | built | done | thunar-sbr-number-renamer.ts (strtoul starts, letters, text modes, start entry error style); tests/renamer.test.mjs |
+| Remove Characters renamer (from and to position, front or back) | plugins/thunar-sbr/thunar-sbr-remove-renamer.c:175-419 | built | done | thunar-sbr-remove-renamer.ts (guint offsets, spinner error style); tests/renamer.test.mjs |
+| Search & Replace renamer (plain text, case sensitive) | plugins/thunar-sbr/thunar-sbr-replace-renamer.c:212-595 | built | done | thunar-sbr-replace-renamer.ts (tsrr_replace; the regexp check button is insensitive as in the wasm build); tests/renamer.test.mjs |
 | Search & Replace "Regular Expression" option | plugins/thunar-sbr/thunar-sbr-replace-renamer.c:28-97, 234 | not built (-Dpcre2=disabled) | n/a | |
-| Uppercase / Lowercase renamer (lowercase, UPPERCASE, Title Case, first character uppercase) | plugins/thunar-sbr/thunar-sbr-case-renamer.c:115-265 | built | missing | no code found |
+| Uppercase / Lowercase renamer (lowercase, UPPERCASE, Title Case, first character uppercase) | plugins/thunar-sbr/thunar-sbr-case-renamer.c:115-265 | built | done | thunar-sbr-case-renamer.ts (GLib real_toupper and real_tolower); tests/renamer.test.mjs |
 
 ### Custom actions (thunar-uca)
 
@@ -546,7 +546,7 @@ other JS reader or writer.
 | Unused, toolbar and menus: `last-toolbar-visible-buttons`, `last-toolbar-item-order` (legacy), `last-context-menu-items`, `misc-show-delete-action`, `misc-show-about-templates`, `misc-max-number-of-templates` | thunar-preferences.c:519-544, 979-1003, 1424, 1627 | built | missing | spec only |
 | Unused, views: `misc-single-click-timeout`, `misc-horizontal-wheel-navigates`, `misc-ctrl-scroll-wheel-to-zoom`, `misc-expandable-folders`, `misc-resolve-links`, `misc-image-size-in-statusbar`, `misc-file-drag-mode`, `misc-support-overlay-scrolling`, `misc-thumbnail-mode`, `misc-thumbnail-draw-frames`, `misc-thumbnail-max-file-size` | thunar-preferences.c:872, 886, 966, 1019, 1069-1108, 1437, 1485, 1513, 1525 | built | missing | spec only |
 | Unused, file operations: `misc-exec-shell-scripts-by-default`, `misc-recursive-permissions`, `misc-recursive-search`, `misc-parallel-copy-mode`, `misc-transfer-use-partial`, `misc-transfer-verify-file`, `misc-undo-redo-history-size`, `misc-confirm-move-to-trash`, `misc-volume-management` | thunar-preferences.c:739, 792, 924-953, 1121-1172, 1398, 1411 | built | missing | spec only |
-| Unused, renamer: `last-renamer-dialog-width`, `last-renamer-dialog-height`, `last-renamer-dialog-maximized` | thunar-preferences.c:672-709 | built | missing | spec only |
+| Renamer dialog size: `last-renamer-dialog-width`, `last-renamer-dialog-height`, `last-renamer-dialog-maximized` | thunar-preferences.c:672-709 | built | partial | read for the default size and written after a resize (thunar-renamer-dialog.ts:394-407); the maximized state is written but not restored |
 | Unused, GVfs metadata dependent: `misc-highlighting-enabled`, `misc-display-launcher-name-as-filename` | thunar-preferences.c:1385, 1449 | hidden | n/a | |
 
 ### Files
@@ -557,7 +557,7 @@ other JS reader or writer.
 | GTK bookmarks written (add, rename, remove, reorder) | thunar-shortcuts-model.c:1540-1570 | built | missing | no code found |
 | `Thunar/accels.scm` read and written | thunar-application.c:78, 840-926 | built | missing | no code found |
 | `Thunar/uca.xml` read (XDG config dirs) and written | thunar-uca/thunar-uca-model.c:248, 1307 | built | missing | no code found |
-| `Thunar/renamerrc` read and written | thunar-renamer-dialog.c:547, 1036 | built | missing | no code found |
+| `Thunar/renamerrc` read and written | thunar-renamer-dialog.c:547, 1036 | built | done | XfceRcConfig with set_group, get_entries and delete_group (src/xfce/libxfce4ui/xfce-rc.ts); thunar-renamer-dialog.ts:160-197, 301-319; tests/renamer.test.mjs |
 | `Thunar/sendto/*.desktop` read and watched | thunar-sendto-model.c:135, 281 | built (none staged) | missing | no code found |
 | `user-dirs.dirs` read; `xdg-user-dirs-update` run on a special folder rename | thunar-gio-extensions.c:2201 | built | done | thunar-file-metadata.ts:17-31, 148-152; thunar-special-dirs.ts:6 |
 | `mimeapps.list` default and added associations (through GIO) | thunar-chooser-dialog.c:490-520 | built | missing | read only through the appfinder service (thunar-file-applications.ts:1-3) |
