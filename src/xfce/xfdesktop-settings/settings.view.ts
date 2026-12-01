@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later.
 // The widgets of both glade files with their object IDs. Mnemonics are
 // shown without the underscore until S1's use-underline support lands.
-import { GtkBox,GtkButton,GtkCheckButton,GtkComboBoxText,GtkSpinButton,GtkAdjustment,GtkFrame,GtkGrid,GtkLabel,GtkNotebook,GtkScrolledWindow,GtkIconView,GtkListStore,GtkTreeStore,GtkTreeView,GtkTreeViewColumn,GtkCellRendererToggle,GtkInfoBar,GtkImage,GtkFileChooserButton,GtkFileChooserDialog,GtkColorButton,type GdkRGBA,type GtkDialog,type GtkWidget,type WidgetProperties,type ViewContext,type ProgramMessage,type ViewProgram } from '../../vgtk';
+import { GtkBox,GtkButton,GtkCheckButton,GtkComboBoxText,GtkSpinButton,GtkAdjustment,GtkFrame,GtkGrid,GtkLabel,GtkNotebook,GtkScrolledWindow,GtkIconView,GtkListStore,GtkTreeStore,GtkTreeView,GtkTreeViewColumn,GtkCellRendererToggle,GtkInfoBar,GtkImage,GtkFileChooserButton,GtkFileChooserDialog,GtkColorButton,GtkColorChooserDialog,type GdkRGBA,type GtkDialog,type GtkWidget,type WidgetProperties,type ViewContext,type ProgramMessage,type ViewProgram } from '../../vgtk';
 import type { GuestFileEntry, XfconfValue } from '../../vgtk/platform';
 import type { BackgroundSnapshot } from './xfdesktop-background-settings';
 import type { SpecialIconRow } from './xfdesktop-file-icon-settings';
@@ -25,9 +25,6 @@ const rgbaOf=(value:XfconfValue):GdkRGBA|undefined=>{
 	return {red,green,blue,alpha};
 };
 
-// gtk_color_button_clicked opens a GtkColorChooserDialog; vgtk has no such
-// dialog yet (see the port report), so the button reports the request only.
-function gtk_color_button_clicked_pending_vgtk(_button:GtkColorButton):void{}
 
 export function createView(ctx:ViewContext):ViewProgram{
 	const widgets=new Map<string,GtkWidget>();let applying=false;
@@ -64,9 +61,37 @@ export function createView(ctx:ViewContext):ViewProgram{
 	};
 	// GtkColorButton: use-alpha and title from the glade file; "color-set"
 	// is the user's choice, which the binding writes as four doubles.
+	const colorDialogs=new Map<GtkColorButton,{dialog:GtkColorChooserDialog;release?:()=>void}>();
+	// gtkcolorbutton.c gtk_color_button_clicked and ensure_dialog: one
+	// GtkColorChooserDialog per button, titled with the button's title,
+	// transient for the settings window, kept and re-presented on the editor
+	// page off with the button's color; OK sets the color and emits color-set,
+	// Cancel and the window close only hide it (dialog_response).
+	const colorButtonClicked=(button:GtkColorButton)=>{
+		let entry=colorDialogs.get(button);
+		if(!entry){
+			const dialog=new GtkColorChooserDialog({title:button.getProperty('title') as string});
+			const current={dialog} as {dialog:GtkColorChooserDialog;release?:()=>void};
+			const hide=()=>{dialog.hide();current.release?.();current.release=undefined;};
+			dialog.connect('response',(_d,response:number)=>{
+				if(response===-5){hide();button.chooseRgba(dialog.getRgba());}
+				else hide();
+			});
+			colorDialogs.set(button,entry=current);
+		}
+		const {dialog}=entry;
+		dialog.setUseAlpha(button.getUseAlpha());
+		dialog.setShowEditor(false);
+		dialog.setRgba(button.getRgba());
+		if(!entry.release){
+			if(ctx.mountTransient)entry.release=ctx.mountTransient(dialog);
+			else{ctx.root.append(dialog.element);entry.release=()=>dialog.element.remove();}
+		}
+		dialog.present();
+	};
 	const color=(id:string,useAlpha:boolean,title:string,rgba:GdkRGBA,props:WidgetProperties={})=>{
 		const w=register(id,new GtkColorButton({...visible,'use-alpha':useAlpha,title,rgba,...props}));
-		w.connect('choose-color',()=>gtk_color_button_clicked_pending_vgtk(w));
+		w.connect('choose-color',()=>colorButtonClicked(w));
 		w.connect('color-set',()=>{if(applying)return;const c=w.getRgba();ctx.send('setting',{widget:id,property:'rgba',value:[c.red,c.green,c.blue,c.alpha]});});
 		return w;
 	};
@@ -324,7 +349,7 @@ export function createView(ctx:ViewContext):ViewProgram{
 		dispose(){
 			observer.disconnect();ctx.root.removeEventListener('keydown',keydown);
 			for(const dialog of xfceDialogs)dialog.destroy();xfceDialogs.clear();
-			releaseChooser?.();chooser?.destroy();shortcuts?.cancelCapture();for(const resolve of accelPending.values())resolve(false);accelPending.clear();root.destroy();
+			releaseChooser?.();chooser?.destroy();for(const {dialog,release} of colorDialogs.values()){release?.();dialog.destroy();}colorDialogs.clear();shortcuts?.cancelCapture();for(const resolve of accelPending.values())resolve(false);accelPending.clear();root.destroy();
 		},
 	};
 }
