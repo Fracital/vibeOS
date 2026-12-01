@@ -14,3 +14,17 @@ export function* find_executable(filename:string,path:string):Generator<string>{
 		if(file_is_executable(p))yield p;
 	}
 }
+
+import { execvp } from '../runtime/execvp.ts';
+import { errno } from '../runtime/libc.ts';
+import { ENOENT } from '../runtime/errno.ts';
+import { G } from './default_error_retval.ts';
+import { bb_perror_msg_and_die } from './perror_msg.ts';
+
+// FEATURE_PREFER_APPLETS is off: BB_EXECVP is execvp ()
+export function BB_EXECVP_or_die(argv: string[]): never {
+	execvp(argv[0], argv);
+	// SUSv3-mandated exit codes
+	G.xfunc_error_retval = errno() === ENOENT ? 127 : 126;
+	return bb_perror_msg_and_die("can't execute '%s'", argv[0]);
+}

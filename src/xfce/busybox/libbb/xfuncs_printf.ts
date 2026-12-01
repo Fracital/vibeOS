@@ -182,3 +182,12 @@ export function bb_xioctl(fd: number, request: number, argp: Uint8Array | number
 	if (ret < 0) bb_perror_msg_and_die('ioctl %#x failed', request);
 	return ret;
 }
+
+import { ttyname_r } from '../runtime/ttyname.ts';
+
+// xmalloc_ttyname (): ttyname_r () into a 128 byte buffer, NUL excluded
+export function xmalloc_ttyname(fd: number): string | null {
+	const buf = { value: '' };
+	if (ttyname_r(fd, buf, 128 - 1)) return null;
+	return buf.value;
+}

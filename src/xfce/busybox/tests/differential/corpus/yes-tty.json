@@ -1,0 +1,26 @@
+{
+ "description": "yes help and usage (its endless output cannot be bounded by the harness: stdout is a pipe the page drains forever, and a pty case would end on a timeout with a racy byte count), tty on pipes and on a kernel pty, extra arguments and help",
+ "cases": [
+  {"argv":["busybox","yes","--help"]},
+  {"argv":["busybox","--help","yes"]},
+  {"argv":["yes","--help"],"path":"/usr/bin/yes"},
+  {"argv":["busybox","yes","--help","x"]},
+  {"argv":["yes","--help"],"path":"/usr/bin/yes","tty":{}},
+  {"argv":["busybox","tty"]},
+  {"argv":["busybox","tty"],"input":"abc\n"},
+  {"argv":["busybox","tty","-s"]},
+  {"argv":["busybox","tty","a","b"]},
+  {"argv":["busybox","tty","--"]},
+  {"argv":["busybox","tty","--help"]},
+  {"argv":["busybox","tty","--help","x"]},
+  {"argv":["busybox","--help","tty"]},
+  {"argv":["tty"],"path":"/usr/bin/tty"},
+  {"argv":["tty","-s"],"path":"/usr/bin/tty"},
+  {"argv":["busybox","tty"],"tty":{}},
+  {"argv":["busybox","tty","-s"],"tty":{}},
+  {"argv":["tty"],"path":"/usr/bin/tty","tty":{}},
+  {"argv":["busybox","tty"],"env":[]},
+  {"argv":["busybox","tty"],"tty":{},"env":[]},
+  {"argv":["busybox","tty","--help"],"tty":{}}
+ ]
+}

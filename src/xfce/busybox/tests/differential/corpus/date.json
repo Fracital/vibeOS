@@ -1,0 +1,1455 @@
+{
+ "description": "date: default, -u, -R, -I[SPEC], every musl strftime conversion with flags, widths and modifiers, unknown and trailing %, truncation at 1024 bytes, -d forms of parse_datestr (@N, hh:mm[:ss], dates, digit strings, range errors), -D with the glue strptime, -s and implicit set (EPERM), -r FILE, usage",
+ "skel": {
+  "dirs": [
+   "d"
+  ],
+  "files": {
+   "file": "f"
+  }
+ },
+ "cases": [
+  {
+   "argv": [
+    "busybox",
+    "date"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-u"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "--utc"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-R"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "--rfc-2822"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "--rfc-822"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-I"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-Idate"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-Ihours"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-Iminutes"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-Iseconds"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-Ins"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-Isec"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-Ih"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-Im"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-In"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-Ibad"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-I",
+    "-R"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-R",
+    "-I"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-Id"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-I",
+    "hours"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-I",
+    "+%Y"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-R",
+    "+%Y"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "+%a|%A|%b|%B|%c|%C|%d|%D|%e|%F|%g|%G|%h|%H|%I|%j|%m|%M|%n|%p|%r|%R|%s|%S|%t|%T|%u|%U|%V|%w|%W|%x|%X|%y|%Y|%z|%Z|%%"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "@0",
+    "+%a|%A|%b|%B|%c|%C|%d|%D|%e|%F|%g|%G|%h|%H|%I|%j|%m|%M|%n|%p|%r|%R|%s|%S|%t|%T|%u|%U|%V|%w|%W|%x|%X|%y|%Y|%z|%Z|%%"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "2024-12-30 23:59:58",
+    "+%a|%A|%b|%B|%c|%C|%d|%D|%e|%F|%g|%G|%h|%H|%I|%j|%m|%M|%n|%p|%r|%R|%s|%S|%t|%T|%u|%U|%V|%w|%W|%x|%X|%y|%Y|%z|%Z|%%"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "2021-01-03",
+    "+%a|%A|%b|%B|%c|%C|%d|%D|%e|%F|%g|%G|%h|%H|%I|%j|%m|%M|%n|%p|%r|%R|%s|%S|%t|%T|%u|%U|%V|%w|%W|%x|%X|%y|%Y|%z|%Z|%%"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "2020-12-31 12",
+    "+%a|%A|%b|%B|%c|%C|%d|%D|%e|%F|%g|%G|%h|%H|%I|%j|%m|%M|%n|%p|%r|%R|%s|%S|%t|%T|%u|%U|%V|%w|%W|%x|%X|%y|%Y|%z|%Z|%%"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "+%-d|%_d|%0e|%_H|%-j|%_j|%-m|%-y|%_y|%-I|%_M|%-S|%-s|%_s|%-u|%_w"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "+%10Y|%+10Y|%4C|%+5C|%6G|%+6G|%12F|%+12F|%1Y|%+3Y|%3C|%010Y|%_10Y|%-10Y"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "+%Ec|%EY|%Oy|%OH|%Ex|%EX"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "+%k"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "+a%kb"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "+%l"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "+%P"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "+%q%Y"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "+x%"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "+%"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "+"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "+%%%"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "+%5"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "+%-"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "+%E"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "+%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "+%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y%Y"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "+%Y",
+    "-d",
+    "@1767323045"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "@-1"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "@abc"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "@"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "@12x"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "@12 "
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "@99999999999999"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "@8640000000000"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "@8640000000001"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "@-8640000000000"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "@9223372036854775807"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "@99999999999999999999"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "@+5"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "@-"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "@ 5"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "10:30"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "10:30:45"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "1:2:3"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "10:61"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "25:00"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "12.25-10:30"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "12.25-10:30:07"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "2020.02.29-23:59:59"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "2020-02-29 23:59"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "2020-02-29 23:59:60"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "2021-02-29 10:00"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "2020-03-08"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "2020-03-08 07"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "1969-12-31 23:59:59"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "1969-12-31 23:59:58"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "1970-01-01 00:00:00"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "0050-01-01"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "0099-12-31 10"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "0100-01-01"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "99999-01-01"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "300000-01-01"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "2020-13-01"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "2020-00-00"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "1230"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "30"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "30.45"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "251230"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "12251230"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "2012251230"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "8012251230"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "4912251230"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "7712251230"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "202012251230"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "202012251230.59"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "20180923"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "1230.61"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "1230.60"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "12345"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "abc"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    ""
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "10:30x"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "2020-01-01x"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "2020-1-1"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "-5"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "12.5-1:2"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "10:30:"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    ":"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "1.2.3-4:5"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "1230."
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "1230.5x"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "99.99"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "2460"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "0000"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "12.31-24:00"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-D",
+    "%Y%m%d",
+    "-d",
+    "20200102"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-D",
+    "%d/%m/%Y %H",
+    "-d",
+    "02/03/2021 14"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-D",
+    "%s",
+    "-d",
+    "s"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-D",
+    "%b %d %Y",
+    "-d",
+    "march 5 2022"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-D",
+    "%B %e, %Y",
+    "-d",
+    "DECEMBER 25, 1999"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-D",
+    "%j %Y",
+    "-d",
+    "060 2020"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-D",
+    "%y",
+    "-d",
+    "68"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-D",
+    "%y",
+    "-d",
+    "69"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-D",
+    "%C%y",
+    "-d",
+    "1912"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-D",
+    "%z %H",
+    "-d",
+    "+0530 10",
+    "-R"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-D",
+    "%z %H",
+    "-d",
+    "-08 10",
+    "-Ihours"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-D",
+    "%z",
+    "-d",
+    "Z",
+    "-Iminutes"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-D",
+    "%Y",
+    "-d",
+    "nope"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-D",
+    "%Y",
+    "-d",
+    "0050"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-D",
+    "%Y",
+    "-d",
+    "1965"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-D",
+    "%I:%M %p",
+    "-d",
+    "03:15 pm"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-D",
+    "%I %p",
+    "-d",
+    "12 am"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-D",
+    "%a %U %Y",
+    "-d",
+    "Mon 10 2021"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-D",
+    "%a %W %Y",
+    "-d",
+    "sunday 01 2023"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-D",
+    "%T",
+    "-d",
+    "23:59:60"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-D",
+    "%D",
+    "-d",
+    "12/31/99"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-D",
+    "%R",
+    "-d",
+    "7:5"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-D",
+    "%H",
+    "-d",
+    "7 trailing"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-D",
+    "%m",
+    "-d",
+    "13"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-D",
+    "x%%y",
+    "-d",
+    "x%y"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-D",
+    "%c",
+    "-d",
+    "Fri Jan 02 03:04:05 2026"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-D",
+    "%Y",
+    "-d",
+    "2020",
+    "+%s %Z %z"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-D",
+    "%Y"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-D",
+    "%Y",
+    "10:00"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-s",
+    "10:00"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "10:00"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "--set=10:00",
+    "+%T"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-s",
+    "bad"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-s"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-s",
+    "10:00",
+    "-d",
+    "11:00"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d",
+    "10:00",
+    "-s",
+    "11:00"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "a",
+    "b"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "+%Y",
+    "extra"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "+%Y",
+    "10:00"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "10:00",
+    "+%Y"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-r",
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-r",
+    "file",
+    "-I"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-r",
+    "missing"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-r",
+    "file",
+    "-d",
+    "@0"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "--reference=d",
+    "+%s"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-r",
+    "/"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "--date=@86400"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d@3600",
+    "-u",
+    "+%c"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date"
+   ],
+   "env": [
+    "HOME=/home/user",
+    "PATH=/usr/bin:/bin",
+    "TZ=EST5EDT"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-u"
+   ],
+   "env": [
+    "HOME=/home/user",
+    "PATH=/usr/bin:/bin",
+    "TZ=EST5EDT"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "--help"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-x"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "--bogus"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "--",
+    "+%Y"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-",
+    "+%Y"
+   ]
+  },
+  {
+   "path": "/bin/date",
+   "argv": [
+    "date"
+   ]
+  },
+  {
+   "path": "/bin/date",
+   "argv": [
+    "date",
+    "-d",
+    "@0",
+    "+%F %T"
+   ]
+  },
+  {
+   "path": "/bin/date",
+   "argv": [
+    "date",
+    "-q"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "+fé中 %Y"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "date",
+    "-D",
+    "é%Y",
+    "-d",
+    "é2020",
+    "+%Y"
+   ]
+  }
+ ]
+}

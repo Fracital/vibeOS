@@ -1,0 +1,522 @@
+{
+ "description": "touch: creation, -c and --no-create, -h on symlinks, ignored -f -a -m, errors, guest file effects",
+ "skel": {
+  "dirs": [
+   "d",
+   "ro"
+  ],
+  "files": {
+   "file": "keep me",
+   "d/inner": "inner"
+  }
+ },
+ "cases": [
+  {
+   "argv": [
+    "busybox",
+    "touch"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "new"
+   ],
+   "inspectFiles": [
+    "new"
+   ],
+   "inspectModes": [
+    "new"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "file"
+   ],
+   "inspectFiles": [
+    "file"
+   ],
+   "inspectModes": [
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "-c",
+    "missing"
+   ],
+   "inspectModes": [
+    "missing"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "--no-create",
+    "missing"
+   ],
+   "inspectModes": [
+    "missing"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "--no-c",
+    "missing"
+   ],
+   "inspectModes": [
+    "missing"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "-c",
+    "file",
+    "missing",
+    "d"
+   ],
+   "inspectFiles": [
+    "file"
+   ],
+   "inspectModes": [
+    "missing"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ln",
+    "-s",
+    "target",
+    "dangling"
+   ],
+   "inspectModes": [
+    "dangling"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "-h",
+    "dangling"
+   ],
+   "inspectModes": [
+    "dangling",
+    "target"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "--no-dereference",
+    "dangling"
+   ],
+   "inspectModes": [
+    "dangling",
+    "target"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "-ch",
+    "dangling"
+   ],
+   "inspectModes": [
+    "target"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "-c",
+    "dangling"
+   ],
+   "inspectModes": [
+    "target"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "dangling"
+   ],
+   "inspectFiles": [
+    "target"
+   ],
+   "inspectModes": [
+    "dangling",
+    "target"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "-h",
+    "nolink"
+   ],
+   "inspectModes": [
+    "nolink"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "d/"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "d/inner",
+    "d/new2"
+   ],
+   "inspectFiles": [
+    "d/inner",
+    "d/new2"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "nodir/file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "file/sub"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    ""
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "a1",
+    "nodir/x",
+    "a2"
+   ],
+   "inspectModes": [
+    "a1",
+    "a2"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "-f",
+    "-a",
+    "-m",
+    "fam"
+   ],
+   "inspectModes": [
+    "fam"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "-famc",
+    "fam2"
+   ],
+   "inspectModes": [
+    "fam2"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "-x",
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "-r",
+    "file",
+    "x"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "-d",
+    "2020-01-01",
+    "x"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "-t",
+    "202001010000",
+    "x"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "--date=now",
+    "x"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "--bogus"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "--no-create=1",
+    "x"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "--no",
+    "x"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "--help"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "-c"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "--",
+    "-dash"
+   ],
+   "inspectModes": [
+    "-dash"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "perm",
+    "-c"
+   ],
+   "inspectModes": [
+    "perm"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "555",
+    "ro"
+   ],
+   "inspectModes": [
+    "ro"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "ro/x"
+   ],
+   "inspectModes": [
+    "ro/x"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "000",
+    "file"
+   ],
+   "inspectModes": [
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "-c",
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "umask"
+   ],
+   "env": [
+    "HOME=/home/user",
+    "PATH=/usr/bin:/bin"
+   ],
+   "inspectModes": [
+    "umask"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "/dev/null"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "/proc/self/status"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "/"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "/etc/passwd"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "/newroot"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "/tmp/t1"
+   ],
+   "inspectModes": [
+    "/tmp/t1"
+   ]
+  },
+  {
+   "path": "/bin/touch",
+   "argv": [
+    "touch",
+    "direct"
+   ],
+   "inspectModes": [
+    "direct"
+   ]
+  },
+  {
+   "path": "/bin/touch",
+   "argv": [
+    "touch"
+   ]
+  },
+  {
+   "path": "/bin/touch",
+   "argv": [
+    "touch",
+    "--help"
+   ]
+  },
+  {
+   "path": "/bin/touch",
+   "argv": [
+    "touch",
+    "-z"
+   ]
+  },
+  {
+   "path": "/bin/touch",
+   "argv": [
+    "touch",
+    "sub"
+   ],
+   "cwd": "/home/user/d",
+   "inspectModes": [
+    "d/sub"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "fé中"
+   ],
+   "inspectModes": [
+    "fé中"
+   ]
+  }
+ ]
+}

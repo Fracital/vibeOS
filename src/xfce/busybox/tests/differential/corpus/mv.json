@@ -1,0 +1,1065 @@
+{
+ "description": "mv: rename, into directories, -f -i -n prompts and overrides, -T -t, symlinks, cross-device copies, errors, guest file effects",
+ "skel": {
+  "dirs": [
+   "d",
+   "d2",
+   "tree",
+   "tree/sub",
+   "full",
+   "full/x"
+  ],
+  "files": {
+   "a": "alpha\n",
+   "b": "bravo\n",
+   "c": "charlie\n",
+   "e": "echo\n",
+   "g": "golf\n",
+   "h": "hotel\n",
+   "k": "kilo\n",
+   "tree/f": "f\n",
+   "tree/sub/g": "g\n",
+   "full/x/y": "y\n"
+  }
+ },
+ "cases": [
+  {
+   "argv": [
+    "busybox",
+    "mv"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "a",
+    "a1"
+   ],
+   "inspectFiles": [
+    "a",
+    "a1"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "a1",
+    "b"
+   ],
+   "inspectFiles": [
+    "a1",
+    "b"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "-n",
+    "c",
+    "b"
+   ],
+   "inspectFiles": [
+    "c",
+    "b"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "-i",
+    "c",
+    "b"
+   ],
+   "input": "n\n",
+   "inspectFiles": [
+    "c",
+    "b"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "-i",
+    "c",
+    "b"
+   ],
+   "input": "y\n",
+   "inspectFiles": [
+    "c",
+    "b"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "-i",
+    "b",
+    "e"
+   ],
+   "inspectFiles": [
+    "b",
+    "e"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "-in",
+    "e",
+    "g"
+   ],
+   "input": "y\n",
+   "inspectFiles": [
+    "e",
+    "g"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "-ni",
+    "e",
+    "g"
+   ],
+   "input": "n\n",
+   "inspectFiles": [
+    "e",
+    "g"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "-if",
+    "e",
+    "g"
+   ],
+   "input": "n\n",
+   "inspectFiles": [
+    "e",
+    "g"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "--interactive",
+    "g",
+    "h"
+   ],
+   "input": "n\n",
+   "inspectFiles": [
+    "g",
+    "h"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "--no-clobber",
+    "g",
+    "h"
+   ],
+   "inspectFiles": [
+    "g",
+    "h"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "--force",
+    "g",
+    "h"
+   ],
+   "inspectFiles": [
+    "g",
+    "h"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "h",
+    "d"
+   ],
+   "inspectFiles": [
+    "h",
+    "d/h"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "d/h",
+    "k",
+    "d2/"
+   ],
+   "inspectFiles": [
+    "d2/h",
+    "d2/k"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "d2/h",
+    "d2/k",
+    "missing",
+    "d"
+   ],
+   "inspectFiles": [
+    "d/h",
+    "d/k"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "d/h",
+    "d/k",
+    "nowhere"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "d/h",
+    "d/k",
+    "d/h"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "missing",
+    "x"
+   ],
+   "inspectModes": [
+    "x"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "d/h",
+    "nodir/x"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "d/h",
+    "d/k/x"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "d/h",
+    "d/h"
+   ],
+   "inspectFiles": [
+    "d/h"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "tree",
+    "tree2"
+   ],
+   "inspectFiles": [
+    "tree2/f",
+    "tree2/sub/g"
+   ],
+   "inspectModes": [
+    "tree"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "tree2/",
+    "d"
+   ],
+   "inspectFiles": [
+    "d/tree2/f"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "d/tree2",
+    "d/tree2/sub"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "d",
+    "d/h"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "-T",
+    "d/h",
+    "d2"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "-T",
+    "d/h",
+    "d/k",
+    "d2"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "-T",
+    "d2",
+    "emptyd"
+   ],
+   "inspectModes": [
+    "d2",
+    "emptyd"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "-T",
+    "emptyd",
+    "full"
+   ],
+   "inspectModes": [
+    "emptyd",
+    "full/x"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mkdir",
+    "empty2"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "-T",
+    "empty2",
+    "d/tree2"
+   ],
+   "inspectModes": [
+    "empty2"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "-tT",
+    "d",
+    "x"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "-Tt",
+    "d",
+    "x"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "-t",
+    "full",
+    "d/h",
+    "d/k"
+   ],
+   "inspectFiles": [
+    "full/h",
+    "full/k"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "--target-directory=d",
+    "full/h"
+   ],
+   "inspectFiles": [
+    "d/h"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "-t",
+    "missingdir",
+    "d/h"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "-t"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "-t",
+    "d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ln",
+    "-s",
+    "d/h",
+    "lnk"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "lnk",
+    "lnk2"
+   ],
+   "inspectModes": [
+    "lnk",
+    "lnk2"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "readlink",
+    "lnk2"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "lnk2",
+    "d"
+   ],
+   "inspectModes": [
+    "d/lnk2"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ln",
+    "-s",
+    "d",
+    "dlink"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "full/k",
+    "dlink"
+   ],
+   "inspectFiles": [
+    "d/k"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "dlink",
+    "dlink2"
+   ],
+   "inspectModes": [
+    "dlink2",
+    "d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "-v",
+    "d/k",
+    "vk"
+   ],
+   "inspectFiles": [
+    "vk"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "vk",
+    "/tmp/vk"
+   ],
+   "inspectFiles": [
+    "vk",
+    "/tmp/vk"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "/tmp/vk",
+    "vk2"
+   ],
+   "inspectFiles": [
+    "/tmp/vk",
+    "vk2"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "full",
+    "/tmp/full"
+   ],
+   "inspectFiles": [
+    "/tmp/full/x/y"
+   ],
+   "inspectModes": [
+    "full"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "vk2",
+    "/dev/shm/vk"
+   ],
+   "inspectModes": [
+    "vk2"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "/dev/shm/vk",
+    "vk2"
+   ],
+   "inspectFiles": [
+    "vk2"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "/tmp/zz",
+    "/tmp/zz2"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mkdir",
+    "-p",
+    "zzdir/zz",
+    "/tmp/yy",
+    "yydir"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "yydir/yy"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "/tmp/zz",
+    "zzdir"
+   ],
+   "inspectModes": [
+    "/tmp/zz",
+    "zzdir/zz"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "/tmp/yy",
+    "yydir"
+   ],
+   "inspectModes": [
+    "/tmp/yy",
+    "yydir/yy"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "/tmp/zz2",
+    "yydir/yy"
+   ],
+   "inspectModes": [
+    "/tmp/zz2",
+    "yydir/yy"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "/proc/self/stat",
+    "zzdir/zz"
+   ],
+   "inspectModes": [
+    "zzdir/zz"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "/proc/self/stat",
+    "pstat"
+   ],
+   "inspectModes": [
+    "pstat"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "/proc/self/status",
+    "st"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "/etc/hostname",
+    "hn"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "",
+    "x"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "555",
+    "d"
+   ],
+   "inspectModes": [
+    "d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "d/h",
+    "outside"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "vk2",
+    "d/new"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "755",
+    "d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "444",
+    "d/h"
+   ],
+   "inspectModes": [
+    "d/h"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "vk2",
+    "d/h"
+   ],
+   "inspectFiles": [
+    "vk2",
+    "d/h"
+   ],
+   "inspectModes": [
+    "d/h"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "-x",
+    "a",
+    "b"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "--verbose",
+    "a",
+    "b"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "--bogus"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "--help"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "--",
+    "d/h",
+    "-dash"
+   ],
+   "inspectFiles": [
+    "-dash"
+   ]
+  },
+  {
+   "path": "/bin/mv",
+   "argv": [
+    "mv",
+    "--",
+    "-dash",
+    "direct"
+   ],
+   "inspectFiles": [
+    "direct"
+   ]
+  },
+  {
+   "path": "/bin/mv",
+   "argv": [
+    "mv"
+   ]
+  },
+  {
+   "path": "/bin/mv",
+   "argv": [
+    "mv",
+    "-q"
+   ]
+  },
+  {
+   "path": "/bin/mv",
+   "argv": [
+    "mv",
+    "../direct",
+    "here"
+   ],
+   "cwd": "/home/user/d",
+   "inspectFiles": [
+    "d/here",
+    "direct"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "d/here",
+    "d/tree2/sub/g",
+    "d/tree2"
+   ],
+   "inspectFiles": [
+    "d/tree2/here",
+    "d/tree2/g"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "ro1",
+    "ro2",
+    "ro3"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "444",
+    "ro2",
+    "ro3"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "ro1",
+    "ro2"
+   ],
+   "tty": {
+    "steps": [
+     {
+      "until": "? "
+     },
+     {
+      "write": "n\n"
+     }
+    ]
+   },
+   "inspectModes": [
+    "ro1",
+    "ro2"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "ro1",
+    "ro3"
+   ],
+   "tty": {
+    "steps": [
+     {
+      "until": "? "
+     },
+     {
+      "write": "y\n"
+     }
+    ]
+   }
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "-f",
+    "ro3",
+    "ro2"
+   ],
+   "tty": {
+    "steps": []
+   }
+  },
+  {
+   "argv": [
+    "busybox",
+    "mkdir",
+    "-p",
+    "/tmp/xd/inner",
+    "xd2/inner2"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "/tmp/xf",
+    "/tmp/xd/inner/file",
+    "xf2"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "/tmp/xf",
+    "xd2"
+   ],
+   "inspectModes": [
+    "/tmp/xf",
+    "xd2/xf"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mkdir",
+    "xd2/xd"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "/tmp/xd",
+    "xd2"
+   ],
+   "inspectModes": [
+    "/tmp/xd",
+    "xd2/xd/inner/file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "xf2",
+    "/tmp/xd2"
+   ],
+   "inspectModes": [
+    "xf2",
+    "/tmp/xd2"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mkdir",
+    "/tmp/dd"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "-T",
+    "xd2/xf",
+    "/tmp/dd"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "-T",
+    "xd2",
+    "/tmp/xd2"
+   ],
+   "inspectModes": [
+    "xd2",
+    "/tmp/xd2"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "-n",
+    "a",
+    "b",
+    "c",
+    "d"
+   ],
+   "inspectFiles": [
+    "c"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "nope1",
+    "nope2",
+    "d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "fé中",
+    "x"
+   ]
+  }
+ ]
+}

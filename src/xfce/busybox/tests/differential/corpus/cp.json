@@ -1,0 +1,1613 @@
+{
+ "description": "cp: plain, overwrite, -n -i -f prompts, recursion, -a -p -d -L -H -P, -s -l links, -T -t, -u, symlinks, binary and large data, errors, guest file effects",
+ "skel": {
+  "dirs": [
+   "src",
+   "src/sub",
+   "dst",
+   "emptyd"
+  ],
+  "files": {
+   "a": "alpha\n",
+   "b": "bravo\n",
+   "big": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\n",
+   "src/f1": "one\n",
+   "src/sub/f2": "two\n",
+   "src/.hidden": "h\n"
+  }
+ },
+ "cases": [
+  {
+   "argv": [
+    "busybox",
+    "cp"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "a",
+    "c"
+   ],
+   "inspectFiles": [
+    "c"
+   ],
+   "inspectModes": [
+    "c"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "b",
+    "c"
+   ],
+   "inspectFiles": [
+    "c"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-n",
+    "a",
+    "c"
+   ],
+   "inspectFiles": [
+    "c"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-i",
+    "a",
+    "c"
+   ],
+   "input": "n\n",
+   "inspectFiles": [
+    "c"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-i",
+    "a",
+    "c"
+   ],
+   "input": " yes\n",
+   "inspectFiles": [
+    "c"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-i",
+    "b",
+    "c"
+   ],
+   "inspectFiles": [
+    "c"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-in",
+    "b",
+    "c"
+   ],
+   "input": "y\n",
+   "inspectFiles": [
+    "c"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-ni",
+    "b",
+    "c"
+   ],
+   "input": "y\n",
+   "inspectFiles": [
+    "c"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-f",
+    "b",
+    "c"
+   ],
+   "inspectFiles": [
+    "c"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-fi",
+    "a",
+    "c"
+   ],
+   "input": "y\n",
+   "inspectFiles": [
+    "c"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "a",
+    "dst"
+   ],
+   "inspectFiles": [
+    "dst/a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "a",
+    "b",
+    "dst/"
+   ],
+   "inspectFiles": [
+    "dst/a",
+    "dst/b"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "a",
+    "b",
+    "c"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "a",
+    "b",
+    "nowhere"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "src",
+    "dst2"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-r",
+    "src",
+    "dst2"
+   ],
+   "inspectFiles": [
+    "dst2/f1",
+    "dst2/sub/f2",
+    "dst2/.hidden"
+   ],
+   "inspectModes": [
+    "dst2",
+    "dst2/sub"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-R",
+    "src",
+    "dst2"
+   ],
+   "inspectFiles": [
+    "dst2/src/f1",
+    "dst2/src/sub/f2"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-r",
+    "src///",
+    "emptyd"
+   ],
+   "inspectFiles": [
+    "emptyd/src/f1"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-r",
+    "src",
+    "c"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-r",
+    "src",
+    "src/sub/inner"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "a",
+    "a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "a",
+    "./a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "missing",
+    "x"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "a",
+    "nodir/x"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "a",
+    "c/x"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "",
+    "x"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-s",
+    "a",
+    "slink"
+   ],
+   "inspectModes": [
+    "slink"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "readlink",
+    "slink"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-s",
+    "missing",
+    "slink2"
+   ],
+   "inspectModes": [
+    "slink2"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-s",
+    "b",
+    "slink"
+   ],
+   "inspectModes": [
+    "slink"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "readlink",
+    "slink"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-l",
+    "a",
+    "hlink"
+   ],
+   "inspectModes": [
+    "hlink"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-sl",
+    "a",
+    "x"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-ls",
+    "a",
+    "x"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "slink",
+    "deref"
+   ],
+   "inspectFiles": [
+    "deref"
+   ],
+   "inspectModes": [
+    "deref"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-d",
+    "slink",
+    "kept"
+   ],
+   "inspectModes": [
+    "kept"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "readlink",
+    "kept"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-P",
+    "slink",
+    "kept2"
+   ],
+   "inspectModes": [
+    "kept2"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-d",
+    "slink",
+    "c"
+   ],
+   "inspectModes": [
+    "c"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "readlink",
+    "c"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ln",
+    "-s",
+    "../a",
+    "src/link"
+   ],
+   "inspectModes": [
+    "src/link"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-r",
+    "src",
+    "rcopy"
+   ],
+   "inspectModes": [
+    "rcopy/link",
+    "rcopy/f1"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-rL",
+    "src",
+    "lcopy"
+   ],
+   "inspectFiles": [
+    "lcopy/link"
+   ],
+   "inspectModes": [
+    "lcopy/link"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-rH",
+    "slink",
+    "hcopy"
+   ],
+   "inspectFiles": [
+    "hcopy"
+   ],
+   "inspectModes": [
+    "hcopy"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-r",
+    "slink",
+    "rlink"
+   ],
+   "inspectModes": [
+    "rlink"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "slink2",
+    "dangle"
+   ],
+   "inspectModes": [
+    "dangle"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-d",
+    "slink2",
+    "dangle2"
+   ],
+   "inspectModes": [
+    "dangle2"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-T",
+    "a",
+    "dst"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-T",
+    "a",
+    "b",
+    "dst"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-T",
+    "src",
+    "tdir"
+   ],
+   "inspectModes": [
+    "tdir"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-rT",
+    "src",
+    "tdir"
+   ],
+   "inspectFiles": [
+    "tdir/f1"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-t",
+    "emptyd",
+    "a",
+    "b"
+   ],
+   "inspectFiles": [
+    "emptyd/a",
+    "emptyd/b"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-temptyd",
+    "big"
+   ],
+   "inspectFiles": [
+    "emptyd/big"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-t"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-t",
+    "emptyd"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-t",
+    "missingdir",
+    "a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-u",
+    "a",
+    "c"
+   ],
+   "inspectModes": [
+    "c"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-u",
+    "a",
+    "unew"
+   ],
+   "inspectFiles": [
+    "unew"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-v",
+    "a",
+    "vcopy"
+   ],
+   "inspectFiles": [
+    "vcopy"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "tee",
+    "bin"
+   ],
+   "input": [
+    11,
+    48,
+    85,
+    122,
+    159,
+    196,
+    233,
+    14,
+    51,
+    88,
+    125,
+    162,
+    199,
+    236,
+    17,
+    54,
+    91,
+    128,
+    165,
+    202,
+    239,
+    20,
+    57,
+    94,
+    131,
+    168,
+    205,
+    242,
+    23,
+    60,
+    97,
+    134,
+    171,
+    208,
+    245,
+    26,
+    63,
+    100,
+    137,
+    174,
+    211,
+    248,
+    29,
+    66,
+    103,
+    140,
+    177,
+    214,
+    251,
+    32,
+    69,
+    106,
+    143,
+    180,
+    217,
+    254,
+    35,
+    72,
+    109,
+    146,
+    183,
+    220,
+    1,
+    38,
+    75,
+    112,
+    149,
+    186,
+    223,
+    4,
+    41,
+    78,
+    115,
+    152,
+    189,
+    226,
+    7,
+    44,
+    81,
+    118,
+    155,
+    192,
+    229,
+    10,
+    47,
+    84,
+    121,
+    158,
+    195,
+    232,
+    13,
+    50,
+    87,
+    124,
+    161,
+    198,
+    235,
+    16,
+    53,
+    90,
+    127,
+    164,
+    201,
+    238,
+    19,
+    56,
+    93,
+    130,
+    167,
+    204,
+    241,
+    22,
+    59,
+    96,
+    133,
+    170,
+    207,
+    244,
+    25,
+    62,
+    99,
+    136,
+    173,
+    210,
+    247,
+    28,
+    65,
+    102,
+    139,
+    176,
+    213,
+    250,
+    31,
+    68,
+    105,
+    142,
+    179,
+    216,
+    253,
+    34,
+    71,
+    108,
+    145,
+    182,
+    219,
+    0,
+    37,
+    74,
+    111,
+    148,
+    185,
+    222,
+    3,
+    40,
+    77,
+    114,
+    151,
+    188,
+    225,
+    6,
+    43,
+    80,
+    117,
+    154,
+    191,
+    228,
+    9,
+    46,
+    83,
+    120,
+    157,
+    194,
+    231,
+    12,
+    49,
+    86,
+    123,
+    160,
+    197,
+    234,
+    15,
+    52,
+    89,
+    126,
+    163,
+    200,
+    237,
+    18,
+    55,
+    92,
+    129,
+    166,
+    203,
+    240,
+    21,
+    58,
+    95,
+    132,
+    169,
+    206,
+    243,
+    24,
+    61,
+    98,
+    135,
+    172,
+    209,
+    246,
+    27,
+    64,
+    101,
+    138,
+    175,
+    212,
+    249,
+    30,
+    67,
+    104,
+    141,
+    178,
+    215,
+    252,
+    33,
+    70,
+    107,
+    144,
+    181,
+    218,
+    255,
+    36,
+    73,
+    110,
+    147,
+    184,
+    221,
+    2,
+    39,
+    76,
+    113,
+    150,
+    187,
+    224,
+    5,
+    42,
+    79,
+    116,
+    153,
+    190,
+    227,
+    8,
+    45,
+    82,
+    119,
+    156,
+    193,
+    230,
+    11,
+    48,
+    85,
+    122,
+    159,
+    196,
+    233,
+    14,
+    51,
+    88,
+    125,
+    162,
+    199,
+    236,
+    17,
+    54,
+    91,
+    128,
+    165,
+    202,
+    239,
+    20,
+    57,
+    94,
+    131,
+    168,
+    205,
+    242,
+    23,
+    60,
+    97,
+    134,
+    171,
+    208,
+    245,
+    26,
+    63,
+    100,
+    137,
+    174,
+    211,
+    248,
+    29,
+    66
+   ],
+   "inspectFiles": [
+    "bin"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "bin",
+    "bin2"
+   ],
+   "inspectFiles": [
+    "bin2"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "big",
+    "big2"
+   ],
+   "inspectFiles": [
+    "big2"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "640",
+    "a"
+   ],
+   "inspectModes": [
+    "a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "a",
+    "mode1"
+   ],
+   "inspectModes": [
+    "mode1"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-p",
+    "a",
+    "mode2"
+   ],
+   "inspectModes": [
+    "mode2"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "4755",
+    "b"
+   ],
+   "inspectModes": [
+    "b"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-a",
+    "b",
+    "mode3"
+   ],
+   "inspectModes": [
+    "mode3"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "b",
+    "mode4"
+   ],
+   "inspectModes": [
+    "mode4"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "700",
+    "src/sub"
+   ],
+   "inspectModes": [
+    "src/sub"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-a",
+    "src",
+    "acopy"
+   ],
+   "inspectModes": [
+    "acopy",
+    "acopy/sub",
+    "acopy/link"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "000",
+    "b"
+   ],
+   "inspectModes": [
+    "b"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "b",
+    "noread"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "555",
+    "emptyd"
+   ],
+   "inspectModes": [
+    "emptyd"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "a",
+    "emptyd/new"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "a",
+    "emptyd/a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "/dev/null",
+    "devnull"
+   ],
+   "inspectFiles": [
+    "devnull"
+   ],
+   "inspectModes": [
+    "devnull"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-r",
+    "/dev/null",
+    "devnode"
+   ],
+   "inspectModes": [
+    "devnode"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "/etc/passwd",
+    "passwd"
+   ],
+   "inspectModes": [
+    "passwd"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "/proc/self/status",
+    "/proc/x"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-Z",
+    "a",
+    "x"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "--recursive",
+    "a",
+    "x"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "--help"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "--",
+    "a",
+    "-dash"
+   ],
+   "inspectFiles": [
+    "-dash"
+   ]
+  },
+  {
+   "path": "/bin/cp",
+   "argv": [
+    "cp",
+    "a",
+    "direct"
+   ],
+   "inspectFiles": [
+    "direct"
+   ]
+  },
+  {
+   "path": "/bin/cp",
+   "argv": [
+    "cp"
+   ]
+  },
+  {
+   "path": "/bin/cp",
+   "argv": [
+    "cp",
+    "-x"
+   ]
+  },
+  {
+   "path": "/bin/cp",
+   "argv": [
+    "cp",
+    "../a",
+    "here"
+   ],
+   "cwd": "/home/user/dst",
+   "inspectFiles": [
+    "dst/here"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "a",
+    "/tmp/ta"
+   ],
+   "inspectFiles": [
+    "/tmp/ta"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-i",
+    "a",
+    "c"
+   ],
+   "input": "",
+   "inspectFiles": [
+    "c"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "a",
+    "missing",
+    "big",
+    "dst"
+   ],
+   "inspectFiles": [
+    "dst/a",
+    "dst/big"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-r",
+    "src",
+    "dst"
+   ],
+   "inspectFiles": [
+    "dst/src/f1",
+    "dst/src/sub/f2"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-rf",
+    "src",
+    "dst"
+   ],
+   "inspectFiles": [
+    "dst/src/f1"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-rn",
+    "src",
+    "dst"
+   ],
+   "inspectFiles": [
+    "dst/src/f1"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "src/sub",
+    "dst"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-r",
+    "src/sub/",
+    "dst/"
+   ],
+   "inspectFiles": [
+    "dst/sub/f2"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-a",
+    "slink",
+    "aslink"
+   ],
+   "inspectModes": [
+    "aslink"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "readlink",
+    "aslink"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-H",
+    "slink",
+    "hslink"
+   ],
+   "inspectFiles": [
+    "hslink"
+   ],
+   "inspectModes": [
+    "hslink"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-L",
+    "slink2",
+    "ldangle"
+   ],
+   "inspectModes": [
+    "ldangle"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-s",
+    "a",
+    "dst"
+   ],
+   "inspectModes": [
+    "dst/a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-l",
+    "big",
+    "dst/"
+   ],
+   "inspectFiles": [
+    "dst/big"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-n",
+    "a",
+    "slink"
+   ],
+   "inspectModes": [
+    "slink"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "a",
+    "slink"
+   ],
+   "inspectFiles": [
+    "a",
+    "slink"
+   ],
+   "inspectModes": [
+    "slink"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-dR",
+    "src/link",
+    "lk2"
+   ],
+   "inspectModes": [
+    "lk2"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-rP",
+    "src/link",
+    "lk3"
+   ],
+   "inspectModes": [
+    "lk3"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-rT",
+    "src",
+    "dst"
+   ],
+   "inspectFiles": [
+    "dst/f1"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-t",
+    "a",
+    "b"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-t",
+    "dst",
+    "-T",
+    "a"
+   ],
+   "inspectFiles": [
+    "dst/a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "dst",
+    "a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-r",
+    "dst",
+    "a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-r",
+    "src",
+    "src"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-r",
+    ".",
+    "dotcopy"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "a",
+    ""
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-pv",
+    "a",
+    "pv"
+   ],
+   "inspectModes": [
+    "pv"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "--",
+    "-dash",
+    "dash2"
+   ],
+   "inspectFiles": [
+    "dash2"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "a",
+    "dst",
+    "-r"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-x"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "fé中",
+    "x"
+   ]
+  }
+ ]
+}

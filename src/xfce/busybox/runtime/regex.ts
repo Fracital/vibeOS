@@ -37,3 +37,10 @@ export function regexec(re: Regex, s: string, nmatch: number, pmatch: Regmatch[]
 export function regfree(re: Regex): void {
 	void re;
 }
+
+// regerror (): the message text of ERRCODE (not ported with the rest of TRE)
+export function regerror(errcode: number, re: Regex | null): string {
+	void errcode;
+	void re;
+	return missing();
+}

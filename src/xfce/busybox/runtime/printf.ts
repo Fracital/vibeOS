@@ -613,3 +613,22 @@ export const snprintf = (n: number, fmt: string, ...args: Arg[]): { s: string; l
 export function sprintf(fmt: string, ...args: Arg[]): string {
 	return vasprintf(fmt, args) ?? '';
 }
+
+import { write as fdWrite } from './libc.ts';
+
+// musl src/stdio/vdprintf.c and dprintf.c (BusyBox's fdprintf): the text
+// goes straight to FD, no stdio buffer; -1 when formatting or a write
+// fails (__stdio_write sets F_ERR and stops)
+export function vdprintf(fd: number, fmt: string, args: Arg[]): number {
+	const s = vasprintf(fmt, args);
+	if (s == null) return -1;
+	let b = latin(s);
+	while (b.length) {
+		const n = fdWrite(fd, b);
+		if (n < 0) return -1;
+		b = b.subarray(n);
+	}
+	return s.length;
+}
+
+export const dprintf = (fd: number, fmt: string, ...args: Arg[]): number => vdprintf(fd, fmt, args);

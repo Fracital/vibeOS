@@ -1,0 +1,673 @@
+{
+ "description": "stat: default and terse layouts, -L, file types (regular, empty, directory, symlink, devices, fifo-less kernel), owners, modes, times under the frozen clock (also the times touch, cp, cp -p and mv leave), errors",
+ "skel": {
+  "dirs": [
+   "d",
+   "d/sub"
+  ],
+  "files": {
+   "file": "twelve bytes",
+   "empty": "",
+   "big": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+  }
+ },
+ "cases": [
+  {
+   "argv": [
+    "busybox",
+    "stat"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "empty"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "big"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "-t",
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "-t",
+    "d",
+    "empty"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ln",
+    "-s",
+    "file",
+    "lnk"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "lnk"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "-L",
+    "lnk"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "-t",
+    "lnk"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "-tL",
+    "lnk"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ln",
+    "-s",
+    "nowhere",
+    "dangling"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "dangling"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "-L",
+    "dangling"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "missing"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "file",
+    "missing",
+    "d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "-t",
+    "missing",
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "file/x"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    ""
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "4751",
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "2640",
+    "empty"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "-t",
+    "empty"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "1777",
+    "d/sub"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "d/sub"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "0",
+    "big"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "big"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "/"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "/dev/null"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "-t",
+    "/dev/null"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "/dev/tty"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "/dev/zero",
+    "/dev/urandom"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "/dev/pts"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "/proc/self"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "-L",
+    "/proc/self"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "/proc/self/cmdline"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "/etc/passwd"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "-t",
+    "/etc/passwd",
+    "/bin/busybox"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "/bin/busybox"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "/tmp"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "/home"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "."
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    ".."
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "-c",
+    "%n",
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "-f",
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "--terse",
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "-x"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "--help"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "--",
+    "-t"
+   ]
+  },
+  {
+   "path": "/bin/stat",
+   "argv": [
+    "stat",
+    "file"
+   ]
+  },
+  {
+   "path": "/bin/stat",
+   "argv": [
+    "stat"
+   ]
+  },
+  {
+   "path": "/bin/stat",
+   "argv": [
+    "stat",
+    "-tLt",
+    "file"
+   ]
+  },
+  {
+   "path": "/bin/stat",
+   "argv": [
+    "stat",
+    "../file",
+    "sub"
+   ],
+   "cwd": "/home/user/d"
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "fé"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "fé"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "file"
+   ],
+   "env": [
+    "HOME=/home/user",
+    "PATH=/usr/bin:/bin",
+    "TZ=EST5EDT"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "-c",
+    "empty",
+    "newt"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "-t",
+    "empty",
+    "newt"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "touch",
+    "-h",
+    "lnk"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "lnk",
+    "file"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "file",
+    "cpplain"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "cpplain"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-p",
+    "file",
+    "cpp"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "cpp"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-a",
+    "d",
+    "dcopy"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "dcopy",
+    "dcopy/sub"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-r",
+    "d",
+    "/tmp/dcopy"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "-t",
+    "/tmp/dcopy/sub"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "cpp",
+    "/tmp/cpp"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "/tmp/cpp"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "/tmp/cpp",
+    "back"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "back"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "mv",
+    "/tmp/dcopy",
+    "dback"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "dback/sub"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "cp",
+    "-s",
+    "file",
+    "sl"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "-L",
+    "sl"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "/proc/self/cmdline",
+    "/proc/self/fd/0",
+    "/proc/self/fd/1"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "/proc",
+    "/dev",
+    "/dev/random",
+    "/dev/full"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "-t",
+    "/proc/self/fd/2",
+    "/dev/tty"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "/proc/self/fd/0"
+   ],
+   "tty": {
+    "steps": []
+   }
+  },
+  {
+   "argv": [
+    "busybox",
+    "stat",
+    "-x",
+    "--",
+    "file"
+   ]
+  }
+ ]
+}

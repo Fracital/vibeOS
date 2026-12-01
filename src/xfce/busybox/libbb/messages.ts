@@ -23,3 +23,5 @@ export const bb_PATH_root_path = 'PATH=/sbin:/usr/sbin:/bin:/usr/bin';
 export const bb_default_root_path = bb_PATH_root_path.slice(5);
 export const bb_default_path = bb_PATH_root_path.slice(21);
 export const const_int_0 = 0;
+export const bb_msg_read_error = 'read error';
+export const bb_msg_write_error = 'write error';
