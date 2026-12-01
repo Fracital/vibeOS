@@ -83,6 +83,7 @@ class Protocol {
 		this.events = [];
 		socket.addEventListener('message', event => {
 			const msg = JSON.parse(event.data), pending = this.pending.get(msg.id);
+			if (msg.method === 'Target.attachedToTarget') (this.targets ??= []).push(msg.params);
 			if (msg.id === undefined && msg.method) {
 				// Console, log and exception events, kept so a step that stalls
 				// can be read afterwards (the port's worker reports there).
@@ -101,12 +102,12 @@ class Protocol {
 		await new Promise((ok, fail) => { ws.addEventListener('open', ok, { once: true }); ws.addEventListener('error', fail, { once: true }); });
 		return new Protocol(ws);
 	}
-	call(method, params = {}) {
+	call(method, params = {}, sessionId = undefined) {
 		const id = ++this.next;
 		return new Promise((resolve, reject) => {
 			const timer = setTimeout(() => { this.pending.delete(id); reject(Error('Protocol timeout ' + method)); }, 60000);
 			this.pending.set(id, { resolve, reject, timer });
-			this.socket.send(JSON.stringify({ id, method, params }));
+			this.socket.send(JSON.stringify(sessionId ? { id, method, params, sessionId } : { id, method, params }));
 		});
 	}
 	close() { this.socket.close(); }
@@ -310,11 +311,35 @@ async function run(mode) {
 		console.log(mode, 'bus recorder', monitor);
 		const home = await page.eval(`${session}.vibeosSession.run(['sh', '-c', 'printf %s "$HOME"']).then(r => r.stdout)`);
 		await pause(3000);
+		// XFDESKTOP_PROFILE=<step> (Chromium only) CPU-profiles every
+		// worker and the page across that step and its settle time, written
+		// as <browser>-<mode>-<step>-<n>.cpuprofile.
+		const profileStep = process.env.XFDESKTOP_PROFILE;
+		const profiled = [];
+		const profileStart = async () => {
+			await page.protocol.call('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
+			await pause(500);
+			const sessions = [undefined, ...(page.protocol.targets ?? []).filter(t => /worker/.test(t.targetInfo.type)).map(t => t.sessionId)];
+			for (const id of sessions) {
+				try { await page.protocol.call('Profiler.enable', {}, id); await page.protocol.call('Profiler.setSamplingInterval', { interval: 1000 }, id); await page.protocol.call('Profiler.start', {}, id); profiled.push(id); }
+				catch (error) { console.error('profile start', id, error.message); }
+			}
+		};
+		const profileStop = async name => {
+			for (const [n, id] of profiled.entries()) {
+				try { const { profile } = await page.protocol.call('Profiler.stop', {}, id); await writeFile(join(out, `${browser}-${mode}-${name}-${n}.cpuprofile`), JSON.stringify(profile)); }
+				catch (error) { console.error('profile stop', id, error.message); }
+			}
+			profiled.length = 0;
+		};
 		const step = async (name, action, settle = 2500) => {
+			const profiling = browser === 'chromium' && profileStep === name;
+			if (profiling) { await profileStart(); settle = Math.max(settle, 100000); }
 			let actionResult;
 			try { if (action) actionResult = await action(); }
 			catch (error) { actionResult = { error: error.message }; console.error(mode, name, error.message); }
 			await pause(settle);
+			if (profiling) await profileStop(name);
 			console.log(mode, 'record', name);
 			const state = await record(page, home);
 			await writeFile(join(out, `${browser}-${scale}x-${mode}-${steps.length}-${name}.png`), Buffer.from(await page.shot(), 'base64'));

@@ -771,6 +771,15 @@ const openCommand = (kernel: VibeKernel, name: string) => async ({ args, cwd }: 
 		else rest.push(arg);
 	}
 	const absolute = (path: string): string => (path.startsWith('/') ? path : (cwd === '/' ? '' : cwd) + '/' + path);
+	// g_file_new_for_commandline_arg: a file: URI names its own path and
+	// another URI stays as it is; only a plain path is relative to the
+	// working directory. xfdesktop and the directory menu pass file: URIs to
+	// --launch FileManager, and Thunar got /home/user/file:///home/user/...
+	const commandlineArg = (arg: string): string => {
+		if (/^file:\/\//i.test(arg)) return decodeURIComponent(arg.replace(/^file:\/\/(localhost)?/i, '')) || '/';
+		if (/^[a-z][a-z0-9+.-]*:/i.test(arg)) return arg;
+		return absolute(arg);
+	};
 	const run = async (argv: string[]): Promise<string | null> => {
 		try {
 			const session = await startNativeSession();
@@ -791,7 +800,7 @@ const openCommand = (kernel: VibeKernel, name: string) => async ({ args, cwd }: 
 		const type = launch.toLowerCase();
 		let error: string | null;
 		if (type === 'terminalemulator') error = await run(['xfce4-terminal', '--working-directory', absolute(directory)]);
-		else if (type === 'filemanager') error = await run(['thunar', ...(rest.length ? rest.map(absolute) : [absolute(directory)])]);
+		else if (type === 'filemanager') error = await run(['thunar', ...(rest.length ? rest.map(commandlineArg) : [absolute(directory)])]);
 		else if (type === 'webbrowser') error = await web(rest[0] ?? 'about:blank');
 		else error = name + ': no preferred application for "' + launch + '"\n';
 		if (error) errors.push(error);
