@@ -5,7 +5,7 @@
 // pairing, content-type job, thumbnail batching, remote enumerators and exact
 // GFileMonitor scheduling. JS Promise generation replaces cancellable GJob.
 import { GObject } from '../../vgtk/object';
-import { ThunarFile, ThunarFileCache, GioError, localLocation, type FileMonitorEvent, type ThunarFileSystem } from './thunar-file';
+import { ThunarFile, ThunarFileCache, GioError, localLocation, type ThunarFileSystem } from './thunar-file';
 import type { FileSystem } from '../../vgtk/platform/types';
 
 export type FolderFileSystem = ThunarFileSystem & Pick<FileSystem, 'readDir'>;
@@ -108,12 +108,12 @@ export class ThunarFolder extends GObject {
 		if (!this.suppressDirectoryChange) this.requestMonitorReload();
 	}
 	private folderDestroyed(): void { if (!this.inDestruction) this.dispose(); }
-	private monitor(_event: FileMonitorEvent): void { this.requestMonitorReload(); }
+	private monitor(): void { this.requestMonitorReload(); }
 	private resetMonitor(): void {
 		// No gap between repeated reloads: keep the existing watch for the same
 		// directory while the worker scans. Reconnect on replacement.
 		if (this.stopMonitor || this.correspondingFile.path === null) return;
-		if (this.fs.watchFile) this.stopMonitor = this.fs.watchFile(this.correspondingFile.path, event => this.monitor(event));
+		if (this.fs.watchFile) this.stopMonitor = this.fs.watchFile(this.correspondingFile.path, () => this.monitor());
 		else if (this.fs.watch) this.stopMonitor = this.fs.watch(this.correspondingFile.path, () => this.requestMonitorReload());
 	}
 	private requestMonitorReload(): void {

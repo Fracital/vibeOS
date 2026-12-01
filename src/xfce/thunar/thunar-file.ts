@@ -6,7 +6,7 @@
 // directory-specific persistence, and exact guest GIO/monitor semantics.
 // GIO query/monitor calls go through the guest FS; no host or browser file store.
 import { GObject } from '../../vgtk/object';
-import type { FileInfo, FileSystem } from '../../vgtk/platform/types';
+import type { FileInfo, FileSystem, FileMonitorEvent as PlatformFileMonitorEvent } from '../../vgtk/platform/types';
 import type { NavigatorFile } from './thunar-navigator';
 import { normalizeUnicode, casefoldUnicode } from './thunar-unicode';
 import { formatSize, humanizeFileTime } from './thunar-util';
@@ -38,7 +38,8 @@ export interface ThunarFileSystem {
 	readDir?: FileSystem['readDir'];
 	renameNoReplace?(from: string, to: string): Promise<void>;
 	watch?: FileSystem['watch'];
-	watchFile?(path: string, callback: (event: FileMonitorEvent) => void): () => void;
+	// GFileMonitor on one path (src/vgtk/platform/types.ts FileSystem.watchFile)
+	watchFile?(path: string, callback: (event: PlatformFileMonitorEvent) => void): () => void;
 }
 export type ThumbnailSize = 'normal' | 'large' | 'x-large' | 'xx-large';
 export type ThumbnailState = 'unknown' | 'none' | 'ready' | 'loading';
@@ -663,8 +664,11 @@ export class ThunarFileCache {
 		this.watches.set(file, watch);
 		if (file.path === null || this.watches.size > 10000) return;
 		if (this.fs.watchFile) {
-			watch.stop = this.fs.watchFile(file.path, event => {
-				if (watch.active) void this.monitor(file,event).catch(() => {});
+			const path = file.path;
+			watch.stop = this.fs.watchFile(path, event => {
+				// the guest monitor polls stat: one 'changed' stands for the
+				// CHANGED and ATTRIBUTE_CHANGED pair a local GFileMonitor sends
+				if (watch.active) void this.monitor(file,{path,type:event==='changed'?'attribute-changed':event}).catch(() => {});
 			});
 		} else if (this.fs.watch) {
 			// Coarse vgtk fallback cannot distinguish child events or move events.

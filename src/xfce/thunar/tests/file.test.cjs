@@ -88,12 +88,11 @@ test('watch reference count, child events, reconnect and deletion',async()=>{
 	const file=await cache.getForUri('/a');let changed=0,destroyed=0;
 	file.connect('changed',()=>changed++);file.connect('destroy',()=>destroyed++);
 	cache.watch(file);cache.watch(file);assert.equal(watches.size,1);
-	watches.get('/a')({path:'/a/child',type:'deleted'});assert.equal(destroyed,0);
 	cache.unwatch(file);assert.equal(watches.size,1);
 	cache.replaceFile(file,fileLocation('/b'));assert.deepEqual(stopped,['/a']);assert.equal(cache.cacheLookup(fileLocation('/b')),file);
-	size=9;watches.get('/b')({path:'/b',type:'attribute-changed'});await new Promise(r=>setImmediate(r));
+	size=9;watches.get('/b')('changed');await new Promise(r=>setImmediate(r));
 	assert.equal(file.getSize(),9);assert.equal(changed,1);
-	watches.get('/b')({path:'/b',type:'deleted'});assert.equal(destroyed,1);assert.equal(watches.size,0);
+	watches.get('/b')('deleted');assert.equal(destroyed,1);assert.equal(watches.size,0);
 	assert.equal(cache.cacheLookup(fileLocation('/b')),null);
 	file.dispose();cache.dispose();
 });

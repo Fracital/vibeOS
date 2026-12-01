@@ -17,6 +17,11 @@ registerHooks({resolve(specifier,context,next){
 		const url=new URL(specifier+'.ts',context.parentURL);
 		if(existsSync(url))return {url:url.href,shortCircuit:true};
 	}
+	// TypeScript sources that name a sibling module by its emitted .js name
+	if(/^\.\.?\/.*\.js$/.test(specifier)&&context.parentURL?.endsWith('.ts')){
+		const url=new URL(specifier.replace(/\.js$/,'.ts'),context.parentURL);
+		if(!existsSync(new URL(specifier,context.parentURL))&&existsSync(url))return {url:url.href,shortCircuit:true};
+	}
 	return next(specifier,context);
 }});
 const enc=await import('./mousepad-encoding.ts');
