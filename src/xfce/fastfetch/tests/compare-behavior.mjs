@@ -60,13 +60,16 @@ async function freePort() {
 
 let host, page;
 const S = 'document.querySelector("iframe.vo-native-session-frame")?.contentWindow?.vibeosSession';
-async function boot(query) {
+async function boot(query, fresh = false) {
 	const url = site + '/' + query;
+	// a reboot gets a new tab in Chromium: the renderer of a page that ran
+	// some hundred processes failed to start the next session within 120 s
+	if (fresh && browser === 'Chromium') { await page.close(); page = await openPage(host.endpoint, { width: 1280, height: 900 }); }
 	await (browser === 'Chromium' ? page.goto(url) : host.send('browsingContext.navigate', { context: host.context, url, wait: 'none' }));
 	const start = Date.now();
 	for (;;) {
 		try { if (await page.eval(`(async()=>{const s=${S};if(!s)return false;await s.ready;return true;})()`)) break; } catch {}
-		if (Date.now() - start > 120000) throw Error('session did not start for ' + query);
+		if (Date.now() - start > 240000) throw Error('session did not start for ' + query);
 		await pause(250);
 	}
 	// the boot splash takes clicks until it fades; a slow read counts as covered
@@ -75,7 +78,10 @@ async function boot(query) {
 		if (Date.now() > until) throw Error('boot splash did not clear for ' + query);
 		await pause(250);
 	}
-	await pause(3000);
+	// xfconfd writes a changed channel file 5 s after the change (its
+	// WRITE_TIMEOUT); settle past it, so the first case's Disk used does not
+	// grow between the wasm run and the port's
+	await pause(8000);
 	return page.eval(`(()=>{const s=${S};return {ports:(s.services.nativePorts??[]).map(p=>p.id),worker:!!s.kernel.spawnPage,cli:!!s.kernel.cliNames?.has('fastfetch')};})()`);
 }
 
@@ -180,7 +186,11 @@ try {
 	// session page runs it again; the case is repeated there.
 	const wasmDead = r => r.runtime === 'wasm' && r.status === 256 && !r.stdout && !r.stderr;
 	let reboots = 0;
-	const reboot = async () => { reboots++; await boot('?native-fastfetch=1'); await page.eval('(' + install.toString() + ')(' + JSON.stringify(files) + ')'); };
+	const reboot = async () => {
+		reboots++;
+		try { await boot('?native-fastfetch=1', true); } catch { await boot('?native-fastfetch=1', true); }
+		await page.eval('(' + install.toString() + ')(' + JSON.stringify(files) + ')');
+	};
 	const key = r => JSON.stringify([r.status, r.stdout, r.stderr]);
 	let pass = 0, residual = 0;
 	for (const entry of cases) {
