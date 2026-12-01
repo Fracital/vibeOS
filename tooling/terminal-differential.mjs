@@ -14,7 +14,7 @@
 // every step matches.
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
-import {createReadStream,statSync,existsSync,writeFileSync,mkdirSync} from 'node:fs';
+import {createReadStream,statSync,existsSync,writeFileSync,mkdirSync,readFileSync} from 'node:fs';
 import {resolve,extname} from 'node:path';
 import {once} from 'node:events';
 import {launchBrowser,openPage,pause} from './cdp-browser.mjs';
@@ -289,7 +289,8 @@ async function runMode(mode){
 
 // what must be equal in each step; per-run values are normalised
 const normalise=(value,mode)=>JSON.parse(JSON.stringify(value??null).replaceAll('contents-'+mode+'-','contents-MODE-').replace(/\b\d\d:\d\d(:\d\d)?\b/g,'HH:MM'));
-const pick=s=>{const {name,windows,...rest}=s;return {...rest,windows:Array.isArray(windows)?windows.map(({active,...w})=>w):windows};};
+// heap and browserEvents are diagnostics of the run, not terminal behavior
+const pick=s=>{const {name,windows,heap,browserEvents,...rest}=s;return {...rest,windows:Array.isArray(windows)?windows.map(({active,...w})=>w):windows};};
 function compare(a,b){
 	const steps=[],names=[...new Set([...a.steps.map(s=>s.name),...b.steps.map(s=>s.name)])];
 	for(const name of names){
@@ -307,7 +308,9 @@ function compare(a,b){
 
 try{
 	const runs={};
-	for(const mode of ['wasm','js'])if(!only||only===mode)runs[mode]=await runMode(mode);
+	// --compare-only: compare the wasm.json and js.json already in --out
+	if(process.argv.includes('--compare-only'))for(const mode of ['wasm','js'])runs[mode]=JSON.parse(readFileSync(out+'/'+mode+'.json','utf8'));
+	else for(const mode of ['wasm','js'])if(!only||only===mode)runs[mode]=await runMode(mode);
 	if(runs.wasm&&runs.js){
 		const steps=compare(runs.wasm,runs.js),matched=steps.filter(s=>s.match).length;
 		writeFileSync(out+'/compare.json',JSON.stringify({engine,matched,total:steps.length,steps},null,2));
