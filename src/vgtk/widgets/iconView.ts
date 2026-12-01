@@ -141,7 +141,9 @@ export class GtkIconView extends GtkWidget {
 			this.cellNodes.set(iter,{item,label,focus,image:iconNode,text,markup:markupColumn>=0});
 			if(markupColumn<0)paintPangoText(label,this.textOptions());
 			const tooltip=this.getProperty<number>('tooltip-column');
-			if(tooltip>=0)item.title=String(model.get(iter,tooltip)??'');
+			// tooltip-column holds Pango markup (gtk_tooltip_set_markup); the
+			// browser title tooltip shows its text without the tags
+			if(tooltip>=0)item.title=pangoMarkup(String(model.get(iter,tooltip)??''),item.ownerDocument).textContent??'';
 			item.onfocus=()=>{if(item.matches(':focus-visible')){this.cursor=iter;this.drawKeyFocus=true;this.updateCursorFocus();}};
 			item.onkeydown = event => { if (event.key === 'Enter') this.emit('item-activated', model.getPath(iter)); };
 			this.nodes.set(iter, item);
