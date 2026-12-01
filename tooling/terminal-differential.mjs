@@ -89,7 +89,19 @@ const frame='document.querySelector("iframe.vo-native-session-frame")?.contentWi
 async function runMode(mode){
 	const tab=await openBrowser(mode),record={mode,engine,steps:[]};
 	const session=body=>tab.eval(`(async()=>{const w=${frame},s=w?.vibeosSession;if(!s)return null;${body}})()`);
-	const wait=async(fn,label,ms=20000)=>{let last;const until=Date.now()+ms*slow;while(Date.now()<until){try{last=await fn();if(last)return last;}catch(e){last=String(e);}await pause(100);}throw Error(label+': '+JSON.stringify(last)?.slice(0,1500));};
+	// one slow CDP read under load is tolerated: a read that timed out past
+	// the deadline gets one more try before the step fails
+	const wait=async(fn,label,ms=20000)=>{
+		let last,retried=false;const until=Date.now()+ms*slow;
+		for(;;){
+			try{last=await fn();if(last)return last;}catch(e){last=String(e);}
+			if(Date.now()>=until){
+				if(!retried&&/timed out/.test(String(last))){retried=true;continue;}
+				throw Error(label+': '+JSON.stringify(last)?.slice(0,1500));
+			}
+			await pause(100);
+		}
+	};
 	const ptys=async()=>(await session('return [...s.kernel.ptys.values()].map(p=>({index:p.index,winsize:p.winsize,transcript:s.kernel.transcriptText(p.transcript)}));'))??[];
 	const windows=()=>tab.eval(`[...document.querySelectorAll(".vo-window")].filter(e=>!e.hidden&&e.getClientRects().length).map(e=>{const r=e.getBoundingClientRect();return {app:e.dataset.appId,title:e.querySelector(".vo-window-title")?.textContent??"",active:e.classList.contains("vo-active"),x:Math.round(r.x),y:Math.round(r.y),w:Math.round(r.width),h:Math.round(r.height)};})`);
 	const terminals=async()=>(await windows()).filter(w=>w.app==='native-terminal');
