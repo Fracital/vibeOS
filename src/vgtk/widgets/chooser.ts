@@ -22,7 +22,7 @@ import { GtkGrid } from './grid';
 import { GtkImage } from './image';
 import { GtkComboBoxText, GtkPopover } from './misc';
 import { GtkSpinButton } from './spinButton';
-import type { WidgetProperties } from './widget';
+import type { GtkWidget, WidgetProperties } from './widget';
 
 // GtkFileFilterFlags
 export const GTK_FILE_FILTER_FILENAME=1,GTK_FILE_FILTER_URI=2,GTK_FILE_FILTER_DISPLAY_NAME=4,GTK_FILE_FILTER_MIME_TYPE=8;
@@ -221,6 +221,8 @@ export class GtkFileChooserDialog extends GtkDialog {
 	private nameCheckGeneration=0;
 	private lastFocus:'list'|'entry'|undefined;
 	private frozenFilterSignal=false;
+	private extraBox?:GtkBox;
+	private previewBox?:GtkBox;
 	constructor(properties:WidgetProperties={},host:FileChooserHost={}){
 		super({title:'Select a File',action:'open',modal:true,'do-overwrite-confirmation':false,'create-folders':true,filter:null,...properties});
 		this.host=host;
@@ -280,6 +282,35 @@ export class GtkFileChooserDialog extends GtkDialog {
 		this.saveWidgets?.destroy();
 		this.saveWidgets=undefined;this.locationEntry=undefined;
 	}
+	// gtk_file_chooser_set_extra_widget: below the file list, above the
+	// buttons. Built on first use so a chooser without one keeps its layout.
+	setExtraWidget(widget:GtkWidget):void{
+		if(!this.extraBox){
+			this.extraBox=new GtkBox({orientation:'horizontal',visible:true});
+			this.getContentArea().packStart(this.extraBox,false,true);
+		}
+		this.extraBox.getChildren().forEach(c=>this.extraBox!.remove(c));
+		this.extraBox.packStart(widget,true,true);
+	}
+	// gtk_file_chooser_set_preview_widget: right of the file list, shown
+	// while preview-widget-active; update-preview fires on each selection
+	setPreviewWidget(widget:GtkWidget):void{
+		if(!this.previewBox){
+			const area=this.getContentArea(),index=area.getChildren().indexOf(this.listing);
+			const body=new GtkBox({orientation:'horizontal',spacing:6,visible:true});
+			area.remove(this.listing);
+			body.packStart(this.listing,true,true);
+			this.previewBox=new GtkBox({orientation:'vertical',visible:false,'no-show-all':true});
+			body.packEnd(this.previewBox,false,false);
+			area.packStart(body,true,true);
+			if(index>=0)area.reorderChild(body,index);
+		}
+		this.previewBox.getChildren().forEach(c=>this.previewBox!.remove(c));
+		this.previewBox.packStart(widget,false,false);
+	}
+	setPreviewWidgetActive(active:boolean):void{this.previewBox?.setVisible(Boolean(active));}
+	// gtk_file_chooser_get_preview_filename: the file under the cursor
+	getPreviewFilename():string|undefined{return this.selected&&!this.selected.directory?this.selected.path:undefined;}
 	getLocationEntry():GtkEntry|undefined{return this.locationEntry;}
 	getNewFolderButton():GtkButton|undefined{return this.newFolderButton;}
 	getFilterCombo():GtkComboBoxText|undefined{return this.filterCombo;}
@@ -348,6 +379,7 @@ export class GtkFileChooserDialog extends GtkDialog {
 				// entry, a folder's does not
 				if(save&&!entry.directory)this.locationEntry?.setText(entry.name);
 				this.emit('selection-changed');
+				if(this.previewBox)this.emit('update-preview');
 			});
 			row.element.addEventListener('dblclick',()=>{
 				this.lastFocus='list';

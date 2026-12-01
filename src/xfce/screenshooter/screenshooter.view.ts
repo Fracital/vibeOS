@@ -222,17 +222,17 @@ export function createView(context: ViewContext): ViewProgram {
 	}
 	// screenshooter_save_screenshot: the GtkFileChooserDialog in save mode
 	async function saveDialog(options: SaveDialogOptions): Promise<string | null> {
-		const chooser = new GtkFileChooserDialog({title: options.title, action: 'save', modal: true, 'icon-name': 'org.xfce.screenshooter', 'do-overwrite-confirmation': true, 'local-only': false});
+		// the chooser maps its own overwrite question and error dialogs
+		const chooser = new GtkFileChooserDialog({title: options.title, action: 'save', modal: true, 'icon-name': 'org.xfce.screenshooter', 'do-overwrite-confirmation': true, 'local-only': false}, {mount: dialog => mount(dialog)});
 		chooser.connect('folder-requested', (_sender, path: string, generation: number) => {
 			folders.set(generation, chooser);
 			context.send('list-folder', {path, generation});
 		});
-		chooser.connect('confirm-overwrite', (_sender, confirm: GtkDialog) => { mount(confirm); });
 		const combo = new GtkComboBoxText({visible: true});
 		for (const format of options.formats) combo.append(format.id, format.name);
 		combo.setProperty('active-id', options.extension);
 		// cb_combo_file_extension_changed
-		combo.connect('changed', () => { const id = combo.getProperty<string | undefined>('active-id'); if (id) chooser.setCurrentName(cbComboFileExtensionChanged(chooser.getCurrentName(), id)); });
+		combo.connect('changed', () => { const id = combo.getProperty<string | undefined>('active-id'); if (id) chooser.setCurrentName(cbComboFileExtensionChanged(chooser.getCurrentName() ?? '', id)); });
 		chooser.setExtraWidget(combo);
 		if (options.preview) {
 			// exo_gtk_file_chooser_add_thumbnail_preview: 128x128 of the selected file
