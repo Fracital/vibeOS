@@ -154,23 +154,31 @@ export async function startKernel(root, { home = '/home/user', programs: overrid
 		let ended = false;
 		const exited = kernel.exited(pid).then((s) => { ended = true; return s; });
 		const text = () => Buffer.from(out).toString('latin1');
-		const deadline = Date.now() + timeout;
+		// performance.now (): Date.now () is frozen when the corpus freezes the clock
+		const deadline = performance.now() + timeout;
+		// output length at the last write or resize: { until, since: 'write' }
+		// waits for output the program produced after it, so an interactive
+		// program has handled one keystroke before the next arrives (vi skips
+		// its screen update while input is pending)
+		let written = 0;
 		for (const step of tty.steps || []) {
 			if (step.write != null) {
 				const bytes = typeof step.write === 'string' ? Buffer.from(step.write, 'latin1') : Uint8Array.from(step.write);
+				written = out.length;
 				kernel.pageWrite(master, bytes);
 			} else if (step.until != null) {
-				const from = step.from ?? 0;
-				while (!text().slice(from).includes(step.until) && !ended && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
+				const from = step.since === 'write' ? written : step.from ?? 0;
+				while (!text().slice(from).includes(step.until) && !ended && performance.now() < deadline) await new Promise((r) => setTimeout(r, 10));
 			} else if (step.sleep != null) {
 				await new Promise((r) => setTimeout(r, step.sleep));
 			} else if (step.resize) {
 				const b = new Uint8Array(Uint16Array.from([step.resize[0], step.resize[1], 0, 0]).buffer);
+				written = out.length;
 				kernel.pageIoctl(master, 0x5414, 0, b);
 			}
 		}
 		let timer;
-		const status = await Promise.race([exited, new Promise((r) => { timer = setTimeout(() => r('timeout'), Math.max(0, deadline - Date.now())); })]);
+		const status = await Promise.race([exited, new Promise((r) => { timer = setTimeout(() => r('timeout'), Math.max(0, deadline - performance.now())); })]);
 		clearTimeout(timer);
 		// what the last write left in the line discipline reaches the master first
 		await new Promise((r) => setTimeout(r, 50));

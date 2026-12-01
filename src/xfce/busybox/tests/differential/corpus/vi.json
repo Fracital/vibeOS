@@ -1,0 +1,10805 @@
+{
+	"description": "vi (editors/vi.c) on a pseudo-terminal of the kernel: opening new and existing files, insert/append/open, motions, deletes and changes, yank and put with named registers, undo, dot repeat, marks, searches, colon commands, :set options, readonly mode, resize redraws, the cursor position report, stdin that is not a tty, and options; each keystroke chunk waits for the output it causes",
+	"skel": {
+		"dirs": [
+			"dir"
+		],
+		"files": {
+			"f1.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f2.txt": "",
+			"f3.txt": "no newline at end",
+			"f4.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f5.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f6.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f7.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f8.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f9.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f10.txt": "one\n",
+			"f11.txt": "two\n",
+			"f12.txt": "one\n",
+			"f13.txt": "two\n",
+			"f14.txt": "one\n",
+			"f15.txt": "two\n",
+			"f16.txt": "one\n",
+			"f17.txt": "two\n",
+			"f18.txt": "one\n",
+			"f19.txt": "two\n",
+			"f20.txt": "three\n",
+			"f21.txt": "one\n",
+			"f22.txt": "one\n",
+			"f23.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f24.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f25.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f26.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f27.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f28.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f29.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f30.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f31.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f32.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f33.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f34.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f35.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f36.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f37.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f38.txt": "",
+			"f39.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f40.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f41.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f42.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f43.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f44.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f45.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f46.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f47.txt": "ab\n",
+			"f48.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f49.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f50.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f51.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f52.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f53.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f54.txt": "line 1 of the long file\nline 2 of the long file\nline 3 of the long file\nline 4 of the long file\nline 5 of the long file\nline 6 of the long file\nline 7 of the long file\nline 8 of the long file\nline 9 of the long file\nline 10 of the long file\nline 11 of the long file\nline 12 of the long file\nline 13 of the long file\nline 14 of the long file\nline 15 of the long file\nline 16 of the long file\nline 17 of the long file\nline 18 of the long file\nline 19 of the long file\nline 20 of the long file\nline 21 of the long file\nline 22 of the long file\nline 23 of the long file\nline 24 of the long file\nline 25 of the long file\nline 26 of the long file\nline 27 of the long file\nline 28 of the long file\nline 29 of the long file\nline 30 of the long file\nline 31 of the long file\nline 32 of the long file\nline 33 of the long file\nline 34 of the long file\nline 35 of the long file\nline 36 of the long file\nline 37 of the long file\nline 38 of the long file\nline 39 of the long file\nline 40 of the long file\n",
+			"f55.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f56.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f57.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f58.txt": "line 1 of the long file\nline 2 of the long file\nline 3 of the long file\nline 4 of the long file\nline 5 of the long file\nline 6 of the long file\nline 7 of the long file\nline 8 of the long file\nline 9 of the long file\nline 10 of the long file\nline 11 of the long file\nline 12 of the long file\nline 13 of the long file\nline 14 of the long file\nline 15 of the long file\nline 16 of the long file\nline 17 of the long file\nline 18 of the long file\nline 19 of the long file\nline 20 of the long file\nline 21 of the long file\nline 22 of the long file\nline 23 of the long file\nline 24 of the long file\nline 25 of the long file\nline 26 of the long file\nline 27 of the long file\nline 28 of the long file\nline 29 of the long file\nline 30 of the long file\nline 31 of the long file\nline 32 of the long file\nline 33 of the long file\nline 34 of the long file\nline 35 of the long file\nline 36 of the long file\nline 37 of the long file\nline 38 of the long file\nline 39 of the long file\nline 40 of the long file\n",
+			"f59.txt": "line 1 of the long file\nline 2 of the long file\nline 3 of the long file\nline 4 of the long file\nline 5 of the long file\nline 6 of the long file\nline 7 of the long file\nline 8 of the long file\nline 9 of the long file\nline 10 of the long file\nline 11 of the long file\nline 12 of the long file\nline 13 of the long file\nline 14 of the long file\nline 15 of the long file\nline 16 of the long file\nline 17 of the long file\nline 18 of the long file\nline 19 of the long file\nline 20 of the long file\nline 21 of the long file\nline 22 of the long file\nline 23 of the long file\nline 24 of the long file\nline 25 of the long file\nline 26 of the long file\nline 27 of the long file\nline 28 of the long file\nline 29 of the long file\nline 30 of the long file\nline 31 of the long file\nline 32 of the long file\nline 33 of the long file\nline 34 of the long file\nline 35 of the long file\nline 36 of the long file\nline 37 of the long file\nline 38 of the long file\nline 39 of the long file\nline 40 of the long file\n",
+			"f60.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f61.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f62.txt": "short\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx middle yyyyyyyyyyyyyyyyyyyyyyyyyyyyyy far end of a very wide line\n\t\tdeep\ttabs\there\nlast\n",
+			"f63.txt": "tab\there\nctl\u0001\u0002 x\nhighéÿ bytes\n",
+			"f64.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f65.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f66.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f67.txt": "",
+			"f68.txt": "line 1 of the long file\nline 2 of the long file\nline 3 of the long file\nline 4 of the long file\nline 5 of the long file\nline 6 of the long file\nline 7 of the long file\nline 8 of the long file\nline 9 of the long file\nline 10 of the long file\nline 11 of the long file\nline 12 of the long file\nline 13 of the long file\nline 14 of the long file\nline 15 of the long file\nline 16 of the long file\nline 17 of the long file\nline 18 of the long file\nline 19 of the long file\nline 20 of the long file\nline 21 of the long file\nline 22 of the long file\nline 23 of the long file\nline 24 of the long file\nline 25 of the long file\nline 26 of the long file\nline 27 of the long file\nline 28 of the long file\nline 29 of the long file\nline 30 of the long file\nline 31 of the long file\nline 32 of the long file\nline 33 of the long file\nline 34 of the long file\nline 35 of the long file\nline 36 of the long file\nline 37 of the long file\nline 38 of the long file\nline 39 of the long file\nline 40 of the long file\n",
+			"f69.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f70.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f71.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f72.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f73.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f74.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f75.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f76.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f77.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f78.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f79.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f80.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f81.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f82.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f83.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f84.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f85.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f86.txt": "line 1 of the long file\nline 2 of the long file\nline 3 of the long file\nline 4 of the long file\nline 5 of the long file\nline 6 of the long file\nline 7 of the long file\nline 8 of the long file\nline 9 of the long file\nline 10 of the long file\nline 11 of the long file\nline 12 of the long file\nline 13 of the long file\nline 14 of the long file\nline 15 of the long file\nline 16 of the long file\nline 17 of the long file\nline 18 of the long file\nline 19 of the long file\nline 20 of the long file\nline 21 of the long file\nline 22 of the long file\nline 23 of the long file\nline 24 of the long file\nline 25 of the long file\nline 26 of the long file\nline 27 of the long file\nline 28 of the long file\nline 29 of the long file\nline 30 of the long file\nline 31 of the long file\nline 32 of the long file\nline 33 of the long file\nline 34 of the long file\nline 35 of the long file\nline 36 of the long file\nline 37 of the long file\nline 38 of the long file\nline 39 of the long file\nline 40 of the long file\n",
+			"f87.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f88.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f89.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f90.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f91.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f92.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f93.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f94.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f95.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f96.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f97.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f98.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f99.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f100.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f101.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f102.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f103.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f104.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f105.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f106.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f107.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f108.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f109.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f110.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f111.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f112.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f113.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f114.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f115.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f116.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f117.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f118.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f119.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f120.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f121.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f122.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f123.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f124.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f125.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f126.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f127.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f128.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f129.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f130.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f131.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f132.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f133.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f134.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f135.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f136.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f137.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f138.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f139.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f140.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f141.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f142.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f143.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f144.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f145.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f146.txt": "second file\n",
+			"f147.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f148.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f149.txt": "inserted one\ninserted two\n",
+			"f150.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f151.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f152.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f153.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f154.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f155.txt": "tab\there\nctl\u0001 x\nhighé bytes\n",
+			"f156.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f157.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f158.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f159.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f160.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f161.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f162.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f163.txt": "read in\n",
+			"f164.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f165.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f166.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f167.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f168.txt": "line 1 of the long file\nline 2 of the long file\nline 3 of the long file\nline 4 of the long file\nline 5 of the long file\nline 6 of the long file\nline 7 of the long file\nline 8 of the long file\nline 9 of the long file\nline 10 of the long file\nline 11 of the long file\nline 12 of the long file\nline 13 of the long file\nline 14 of the long file\nline 15 of the long file\nline 16 of the long file\nline 17 of the long file\nline 18 of the long file\nline 19 of the long file\nline 20 of the long file\nline 21 of the long file\nline 22 of the long file\nline 23 of the long file\nline 24 of the long file\nline 25 of the long file\nline 26 of the long file\nline 27 of the long file\nline 28 of the long file\nline 29 of the long file\nline 30 of the long file\nline 31 of the long file\nline 32 of the long file\nline 33 of the long file\nline 34 of the long file\nline 35 of the long file\nline 36 of the long file\nline 37 of the long file\nline 38 of the long file\nline 39 of the long file\nline 40 of the long file\n",
+			"f169.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f170.txt": "line 1 of the long file\nline 2 of the long file\nline 3 of the long file\nline 4 of the long file\nline 5 of the long file\nline 6 of the long file\nline 7 of the long file\nline 8 of the long file\nline 9 of the long file\nline 10 of the long file\nline 11 of the long file\nline 12 of the long file\nline 13 of the long file\nline 14 of the long file\nline 15 of the long file\nline 16 of the long file\nline 17 of the long file\nline 18 of the long file\nline 19 of the long file\nline 20 of the long file\nline 21 of the long file\nline 22 of the long file\nline 23 of the long file\nline 24 of the long file\nline 25 of the long file\nline 26 of the long file\nline 27 of the long file\nline 28 of the long file\nline 29 of the long file\nline 30 of the long file\nline 31 of the long file\nline 32 of the long file\nline 33 of the long file\nline 34 of the long file\nline 35 of the long file\nline 36 of the long file\nline 37 of the long file\nline 38 of the long file\nline 39 of the long file\nline 40 of the long file\n",
+			"f171.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f172.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f173.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f174.txt": "line 1 of the long file\nline 2 of the long file\nline 3 of the long file\nline 4 of the long file\nline 5 of the long file\nline 6 of the long file\nline 7 of the long file\nline 8 of the long file\nline 9 of the long file\nline 10 of the long file\nline 11 of the long file\nline 12 of the long file\nline 13 of the long file\nline 14 of the long file\nline 15 of the long file\nline 16 of the long file\nline 17 of the long file\nline 18 of the long file\nline 19 of the long file\nline 20 of the long file\nline 21 of the long file\nline 22 of the long file\nline 23 of the long file\nline 24 of the long file\nline 25 of the long file\nline 26 of the long file\nline 27 of the long file\nline 28 of the long file\nline 29 of the long file\nline 30 of the long file\nline 31 of the long file\nline 32 of the long file\nline 33 of the long file\nline 34 of the long file\nline 35 of the long file\nline 36 of the long file\nline 37 of the long file\nline 38 of the long file\nline 39 of the long file\nline 40 of the long file\n",
+			"f175.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f176.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n",
+			"f177.txt": "first line here\n  second, line: with punct!\nthird (paren [bracket {brace}]) end\n\ttabbed line\nfifth line foo\n\nseventh word another word\neighth_line foo.bar(baz)\nninth\ntenth and last foo\n"
+		}
+	},
+	"cases": [
+		{
+			"argv": [
+				"vi",
+				"f1.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":q\r"
+					}
+				]
+			},
+			"name": "existing file, :q"
+		},
+		{
+			"argv": [
+				"vi",
+				"new1.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "ihello world"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"new1.txt"
+			],
+			"name": "new file, insert, :wq"
+		},
+		{
+			"argv": [
+				"vi"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":q\r"
+					}
+				]
+			},
+			"name": "no file, :q"
+		},
+		{
+			"argv": [
+				"vi"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "iabc"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "no file, insert then :q refused, :q!"
+		},
+		{
+			"argv": [
+				"vi"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "iabc"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":w\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "no file, :w has no filename"
+		},
+		{
+			"argv": [
+				"vi"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "iabc"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":w named1.txt\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"named1.txt"
+			],
+			"name": "no file, :w name"
+		},
+		{
+			"argv": [
+				"vi",
+				"f2.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "ix"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f2.txt"
+			],
+			"name": "empty existing file"
+		},
+		{
+			"argv": [
+				"vi",
+				"f3.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "A!"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f3.txt"
+			],
+			"name": "file without final newline"
+		},
+		{
+			"argv": [
+				"vi",
+				"f4.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "ZZ"
+					}
+				]
+			},
+			"name": "ZZ unmodified"
+		},
+		{
+			"argv": [
+				"vi",
+				"f5.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "x"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "ZZ"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f5.txt"
+			],
+			"name": "ZZ modified"
+		},
+		{
+			"argv": [
+				"vi",
+				"f6.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "dd"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "ZQ"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f6.txt"
+			],
+			"name": "ZQ modified"
+		},
+		{
+			"argv": [
+				"vi",
+				"f7.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "Zx"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q\r"
+					}
+				]
+			},
+			"name": "Z then other key"
+		},
+		{
+			"argv": [
+				"vi",
+				"f8.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "x"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":x\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f8.txt"
+			],
+			"name": ":x modified"
+		},
+		{
+			"argv": [
+				"vi",
+				"f9.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":x\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f9.txt"
+			],
+			"name": ":x unmodified"
+		},
+		{
+			"argv": [
+				"vi",
+				"f10.txt",
+				"f11.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":q\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":n\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q\r"
+					}
+				]
+			},
+			"name": "two files, :q refused, :n, :q"
+		},
+		{
+			"argv": [
+				"vi",
+				"f12.txt",
+				"f13.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "x"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":w\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":n\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "x"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f12.txt",
+				"f13.txt"
+			],
+			"name": "two files, :wq refused, :w, :n, :wq"
+		},
+		{
+			"argv": [
+				"vi",
+				"f14.txt",
+				"f15.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":n\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":prev\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":n\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q\r"
+					}
+				]
+			},
+			"name": "two files, :n then :prev then :q!"
+		},
+		{
+			"argv": [
+				"vi",
+				"f16.txt",
+				"f17.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":n\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":rewind\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":n\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q\r"
+					}
+				]
+			},
+			"name": "two files, :rewind"
+		},
+		{
+			"argv": [
+				"vi",
+				"f18.txt",
+				"f19.txt",
+				"f20.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "ZZ"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "x"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "ZZ"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f18.txt"
+			],
+			"name": "three files, ZZ stays"
+		},
+		{
+			"argv": [
+				"vi",
+				"f21.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":n\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q\r"
+					}
+				]
+			},
+			"name": ":n with no more files"
+		},
+		{
+			"argv": [
+				"vi",
+				"f22.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":prev\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q\r"
+					}
+				]
+			},
+			"name": ":prev on first file"
+		},
+		{
+			"argv": [
+				"vi",
+				"-c",
+				":3",
+				"f23.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":q\r"
+					}
+				]
+			},
+			"name": "-c initial command"
+		},
+		{
+			"argv": [
+				"vi",
+				"-c",
+				"5",
+				"-c",
+				"s/fifth/FIFTH/",
+				"f24.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f24.txt"
+			],
+			"name": "-c two initial commands"
+		},
+		{
+			"argv": [
+				"vi",
+				"f25.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "4G"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q\r"
+					}
+				]
+			},
+			"env": [
+				"HOME=/home/user",
+				"PATH=/usr/bin:/bin",
+				"LANG=C.UTF-8",
+				"TERM=xterm-256color",
+				"USER=user",
+				"LOGNAME=user",
+				"EXINIT=set ts=4\nset ai"
+			],
+			"name": "EXINIT sets options"
+		},
+		{
+			"argv": [
+				"vi",
+				"dir"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":q\r"
+					}
+				]
+			},
+			"name": "directory argument"
+		},
+		{
+			"argv": [
+				"vi",
+				"-R",
+				"f26.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "x"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":w\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f26.txt"
+			],
+			"name": "-R readonly, :w refused"
+		},
+		{
+			"argv": [
+				"vi",
+				"-R",
+				"f27.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "x"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "ZZ"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f27.txt"
+			],
+			"name": "-R readonly, ZZ refused"
+		},
+		{
+			"argv": [
+				"vi",
+				"-R",
+				"f28.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "x"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":w!\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f28.txt"
+			],
+			"name": "-R readonly, :w! forces"
+		},
+		{
+			"argv": [
+				"vi",
+				"-R",
+				"f29.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "x"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":w ro-other.txt\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f29.txt",
+				"ro-other.txt"
+			],
+			"name": "-R readonly, :w other name"
+		},
+		{
+			"argv": [
+				"vi",
+				"f30.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "jwiNEW "
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f30.txt"
+			],
+			"name": "i insert"
+		},
+		{
+			"argv": [
+				"vi",
+				"f31.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "jwaNEW"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f31.txt"
+			],
+			"name": "a append"
+		},
+		{
+			"argv": [
+				"vi",
+				"f32.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "jA END"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f32.txt"
+			],
+			"name": "A append at end"
+		},
+		{
+			"argv": [
+				"vi",
+				"f33.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "jI>> "
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f33.txt"
+			],
+			"name": "I insert before first non-blank"
+		},
+		{
+			"argv": [
+				"vi",
+				"f34.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "jjoopened below"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f34.txt"
+			],
+			"name": "o open below"
+		},
+		{
+			"argv": [
+				"vi",
+				"f35.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "jjOopened above"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f35.txt"
+			],
+			"name": "O open above"
+		},
+		{
+			"argv": [
+				"vi",
+				"f36.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "iab\rcdef\bg"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f36.txt"
+			],
+			"name": "insert with Enter and backspace"
+		},
+		{
+			"argv": [
+				"vi",
+				"f37.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "A \u0016\u0001\u0016\u001b!"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f37.txt"
+			],
+			"name": "insert ctrl-V literal"
+		},
+		{
+			"argv": [
+				"vi",
+				"f38.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "iline a\rline b\rline c\rline d\rline e\rline f\rline g\rline h\rline i\rline j\rline k\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f38.txt"
+			],
+			"name": "insert many lines"
+		},
+		{
+			"argv": [
+				"vi",
+				"f39.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "3iab"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f39.txt"
+			],
+			"name": "insert count 3iab"
+		},
+		{
+			"argv": [
+				"vi",
+				"f40.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":set ai\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "jonext\rmore"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "Oabove"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f40.txt"
+			],
+			"name": "autoindent o and O"
+		},
+		{
+			"argv": [
+				"vi",
+				"f41.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":set ai\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "jjjo\u0004x"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f41.txt"
+			],
+			"name": "autoindent ctrl-D"
+		},
+		{
+			"argv": [
+				"vi",
+				"f42.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":set ai\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "jo"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f42.txt"
+			],
+			"name": "autoindent empty line removed"
+		},
+		{
+			"argv": [
+				"vi",
+				"f43.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":set et\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":set ts=4\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "i\tx\t"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f43.txt"
+			],
+			"name": "expandtab"
+		},
+		{
+			"argv": [
+				"vi",
+				"f44.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "iab\u001b[2~cd"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f44.txt"
+			],
+			"name": "insert key flips to replace"
+		},
+		{
+			"argv": [
+				"vi",
+				"f45.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "iab"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b[B"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "cd"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b[C"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "ef"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f45.txt"
+			],
+			"name": "insert arrow keys"
+		},
+		{
+			"argv": [
+				"vi",
+				"f46.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "jI"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f46.txt"
+			],
+			"name": "insert backspace across line join"
+		},
+		{
+			"argv": [
+				"vi",
+				"f47.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "Azzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "0"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "$"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "insert past screen width"
+		},
+		{
+			"argv": [
+				"vi",
+				"f48.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "l"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "l"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "j"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "j"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "k"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "h"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "3l"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "2j"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "5h"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "9k"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "h j k l and counts"
+		},
+		{
+			"argv": [
+				"vi",
+				"f49.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "\u001b[B"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b[C"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b[C"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b[A"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b[D"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001bOB"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b[F"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b[H"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "arrow keys"
+		},
+		{
+			"argv": [
+				"vi",
+				"f50.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "w"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "w"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "w"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "e"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "e"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "3w"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "2e"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "4b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "w b e"
+		},
+		{
+			"argv": [
+				"vi",
+				"f51.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "jW"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "W"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "E"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "E"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "B"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "2W"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "2B"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "W B E"
+		},
+		{
+			"argv": [
+				"vi",
+				"f52.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "j$"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "0"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "^"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "3$"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "k^"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "0 $ ^"
+		},
+		{
+			"argv": [
+				"vi",
+				"f53.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "G"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "gg"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "3G"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "7gg"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "gx"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "99G"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "G gg nG"
+		},
+		{
+			"argv": [
+				"vi",
+				"f54.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "L"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "M"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "H"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "3H"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "2L"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u0006"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "H"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "L"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "M"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "H M L"
+		},
+		{
+			"argv": [
+				"vi",
+				"f55.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "jff"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ";"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ","
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "tn"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ";"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "Fs"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "Te"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ","
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "2f "
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "fz"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "f t F T ; ,"
+		},
+		{
+			"argv": [
+				"vi",
+				"f56.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "jj%"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "%"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "f[%"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "%"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "f{%"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "k%"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "% brackets"
+		},
+		{
+			"argv": [
+				"vi",
+				"f57.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "}"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "}"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "{"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "{"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "2}"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "{ } paragraphs"
+		},
+		{
+			"argv": [
+				"vi",
+				"f58.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "\u0006"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u0006"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u0002"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u0004"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u0015"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u0005"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u0005"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u0019"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b[6~"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b[5~"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "scroll keys"
+		},
+		{
+			"argv": [
+				"vi",
+				"f59.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "20G"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "z\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "z."
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "z-"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "z commands"
+		},
+		{
+			"argv": [
+				"vi",
+				"f60.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "j10|"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "|"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "3|"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "| column"
+		},
+		{
+			"argv": [
+				"vi",
+				"f61.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "+"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "-"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "2+"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\n"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "+ - Enter"
+		},
+		{
+			"argv": [
+				"vi",
+				"f62.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "j$"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "0"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "40|"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "w"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "j"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "$"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "k"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "$"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "wide line offset"
+		},
+		{
+			"argv": [
+				"vi",
+				"f63.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "j$"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "j$"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "control and 8-bit chars shown"
+		},
+		{
+			"argv": [
+				"vi",
+				"f64.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "3G"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u0007"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\f"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u0012"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "ctrl-G and ctrl-L"
+		},
+		{
+			"argv": [
+				"vi",
+				"f65.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "ESC in command mode"
+		},
+		{
+			"argv": [
+				"vi",
+				"f66.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "S"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "K"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u0001"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "g\u001b[A"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "unknown commands"
+		},
+		{
+			"argv": [
+				"vi",
+				"f67.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "j"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "k"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "w"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "G"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "$"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "x"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "dd"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "p"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "motions on empty file"
+		},
+		{
+			"argv": [
+				"vi",
+				"f68.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "G"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "gg"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "25G"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "k"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u0005"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "long file G and gg"
+		},
+		{
+			"argv": [
+				"vi",
+				"f69.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "x"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "3x"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "jX"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "w2X"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "$x"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "9x"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f69.txt"
+			],
+			"name": "x and X with counts"
+		},
+		{
+			"argv": [
+				"vi",
+				"f70.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "dd"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "j2dd"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "G5dd"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f70.txt"
+			],
+			"name": "dd counts"
+		},
+		{
+			"argv": [
+				"vi",
+				"f71.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "dw"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "jwde"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "w$db"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "jd2w"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f71.txt"
+			],
+			"name": "dw de db"
+		},
+		{
+			"argv": [
+				"vi",
+				"f72.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "wD"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "jwd$"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "jwwd0"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "jwd^"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f72.txt"
+			],
+			"name": "D and d$ d0 d^"
+		},
+		{
+			"argv": [
+				"vi",
+				"f73.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "wwCnew end"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f73.txt"
+			],
+			"name": "C change to end"
+		},
+		{
+			"argv": [
+				"vi",
+				"f74.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "cwFIRST"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "jwwcexx"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "jwwcbyy"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f74.txt"
+			],
+			"name": "cw ce cb"
+		},
+		{
+			"argv": [
+				"vi",
+				"f75.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "jccchanged line"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "jS"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f75.txt"
+			],
+			"name": "cc and S"
+		},
+		{
+			"argv": [
+				"vi",
+				"f76.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":set ai\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "jccnew"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f76.txt"
+			],
+			"name": "cc with autoindent"
+		},
+		{
+			"argv": [
+				"vi",
+				"f77.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "rX"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "w3rY"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "jr\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "$9rZ"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f77.txt"
+			],
+			"name": "r replace char"
+		},
+		{
+			"argv": [
+				"vi",
+				"f78.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "Rabc"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "jwRlong replacement past end"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "jRxyz"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f78.txt"
+			],
+			"name": "R replace mode"
+		},
+		{
+			"argv": [
+				"vi",
+				"f79.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "J"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "J"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "j3J"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "GJ"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f79.txt"
+			],
+			"name": "J join"
+		},
+		{
+			"argv": [
+				"vi",
+				"f80.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "~"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "~"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "5~"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "j20~"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f80.txt"
+			],
+			"name": "~ case flip"
+		},
+		{
+			"argv": [
+				"vi",
+				"f81.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "sX"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "w3sYY"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f81.txt"
+			],
+			"name": "s substitute char"
+		},
+		{
+			"argv": [
+				"vi",
+				"f82.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "jdj"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "jdk"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "Gkdgg"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f82.txt"
+			],
+			"name": "dj dk dG dgg"
+		},
+		{
+			"argv": [
+				"vi",
+				"f83.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "df "
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "jdtl"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "$dFn"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "jdT "
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "jf(d%"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f83.txt"
+			],
+			"name": "df dt dF dT d%"
+		},
+		{
+			"argv": [
+				"vi",
+				"f84.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "d}"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "Gd{"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f84.txt"
+			],
+			"name": "d} d{"
+		},
+		{
+			"argv": [
+				"vi",
+				"f85.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "dl"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "3d "
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "wdh"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f85.txt"
+			],
+			"name": "dl d space dh"
+		},
+		{
+			"argv": [
+				"vi",
+				"f86.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "5GdL"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "dH"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "dM"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f86.txt"
+			],
+			"name": "dH dL dM"
+		},
+		{
+			"argv": [
+				"vi",
+				"f87.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "d/foo\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "jd?line\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f87.txt"
+			],
+			"name": "d with search"
+		},
+		{
+			"argv": [
+				"vi",
+				"f88.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "cz"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "dz"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "d\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f88.txt"
+			],
+			"name": "c then motion error"
+		},
+		{
+			"argv": [
+				"vi",
+				"f89.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ">>"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "j3>>"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "<<"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "jj<<"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":set ts=4\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "G>>"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f89.txt"
+			],
+			"name": "< and > shifts"
+		},
+		{
+			"argv": [
+				"vi",
+				"f90.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "\u001b[3~"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b[3~"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "$\u001b[3~"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f90.txt"
+			],
+			"name": "delete key"
+		},
+		{
+			"argv": [
+				"vi",
+				"f91.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "dG"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "ifresh"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f91.txt"
+			],
+			"name": "delete everything"
+		},
+		{
+			"argv": [
+				"vi",
+				"f92.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "5jx"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "X"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "k$x"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f92.txt"
+			],
+			"name": "x on empty line and line end"
+		},
+		{
+			"argv": [
+				"vi",
+				"f93.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "yy"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "p"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "jP"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "G"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "p"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f93.txt"
+			],
+			"name": "yy p P"
+		},
+		{
+			"argv": [
+				"vi",
+				"f94.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "yw"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "P"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "j3p"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f94.txt"
+			],
+			"name": "yw P and p with count"
+		},
+		{
+			"argv": [
+				"vi",
+				"f95.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "\"ayy"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "j\"byw"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "G\"ap"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "gg\"bP"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\"Ap"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f95.txt"
+			],
+			"name": "named registers"
+		},
+		{
+			"argv": [
+				"vi",
+				"f96.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "\"cdd"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "j\"cp"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\"zp"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f96.txt"
+			],
+			"name": "named register delete"
+		},
+		{
+			"argv": [
+				"vi",
+				"f97.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "Y"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "Gp"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "gg3yy"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "Gp"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f97.txt"
+			],
+			"name": "Y and 3yy"
+		},
+		{
+			"argv": [
+				"vi",
+				"f98.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "wy$"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "$p"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "jwy0"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "P"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "yj"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "Gp"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f98.txt"
+			],
+			"name": "y$ y0 yj"
+		},
+		{
+			"argv": [
+				"vi",
+				"f99.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":2,3y\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "Gp"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":y\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "P"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f99.txt"
+			],
+			"name": ":y and p"
+		},
+		{
+			"argv": [
+				"vi",
+				"f100.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "Gyy"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "p"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\"qp"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f100.txt"
+			],
+			"name": "put after last line, empty register"
+		},
+		{
+			"argv": [
+				"vi",
+				"f101.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "dd"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "p"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "jddkP"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f101.txt"
+			],
+			"name": "dd then p moves line"
+		},
+		{
+			"argv": [
+				"vi",
+				"f102.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "xp"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "jxp"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f102.txt"
+			],
+			"name": "xp swap"
+		},
+		{
+			"argv": [
+				"vi",
+				"f103.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "x"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "u"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "dd"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "u"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "u"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f103.txt"
+			],
+			"name": "u after x and dd"
+		},
+		{
+			"argv": [
+				"vi",
+				"f104.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "ihello"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "u"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "Aworld"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "u"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f104.txt"
+			],
+			"name": "u after insert"
+		},
+		{
+			"argv": [
+				"vi",
+				"f105.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "onew line"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "J"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "u"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "u"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f105.txt"
+			],
+			"name": "u after o and J"
+		},
+		{
+			"argv": [
+				"vi",
+				"f106.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":s/line/LINE/g\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "u"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "yyp"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "u"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f106.txt"
+			],
+			"name": "u after :s and p"
+		},
+		{
+			"argv": [
+				"vi",
+				"f107.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "Rxyz"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "u"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "5~"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "u"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f107.txt"
+			],
+			"name": "u after R and ~"
+		},
+		{
+			"argv": [
+				"vi",
+				"f108.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "u"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "x"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "u"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "u"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f108.txt"
+			],
+			"name": "u past oldest"
+		},
+		{
+			"argv": [
+				"vi",
+				"f109.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "jxxx"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "U"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "iab"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "U"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f109.txt"
+			],
+			"name": "U restores line"
+		},
+		{
+			"argv": [
+				"vi",
+				"f110.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "cwnew"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "u"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "d2w"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "u"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f110.txt"
+			],
+			"name": "u after cw and dw"
+		},
+		{
+			"argv": [
+				"vi",
+				"f111.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ">>"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "u"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "j<<"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "u"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f111.txt"
+			],
+			"name": "u after < >"
+		},
+		{
+			"argv": [
+				"vi",
+				"f112.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "dw"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "."
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "jx"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "."
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "3."
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f112.txt"
+			],
+			"name": "dot after dw and x"
+		},
+		{
+			"argv": [
+				"vi",
+				"f113.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "iab"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "j."
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "j."
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f113.txt"
+			],
+			"name": "dot after insert"
+		},
+		{
+			"argv": [
+				"vi",
+				"f114.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "A!"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "j."
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "onew"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "."
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f114.txt"
+			],
+			"name": "dot after A and o"
+		},
+		{
+			"argv": [
+				"vi",
+				"f115.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "2dd"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "."
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "u"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f115.txt"
+			],
+			"name": "dot after dd with count"
+		},
+		{
+			"argv": [
+				"vi",
+				"f116.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "cwX"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "w."
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "w."
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f116.txt"
+			],
+			"name": "dot after cw"
+		},
+		{
+			"argv": [
+				"vi",
+				"f117.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "rZ"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "l."
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "j~"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "."
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "."
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f117.txt"
+			],
+			"name": "dot after r and ~"
+		},
+		{
+			"argv": [
+				"vi",
+				"f118.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "yy"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "p"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "."
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "2."
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f118.txt"
+			],
+			"name": "dot after p"
+		},
+		{
+			"argv": [
+				"vi",
+				"f119.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "J"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "."
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "j>>"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "j."
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f119.txt"
+			],
+			"name": "dot after J and >"
+		},
+		{
+			"argv": [
+				"vi",
+				"f120.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "."
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "j"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "."
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f120.txt"
+			],
+			"name": "dot with nothing to repeat"
+		},
+		{
+			"argv": [
+				"vi",
+				"f121.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "3Gma"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "G"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "'a"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "jmb"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "gg"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "'b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "''"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "''"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "'z"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "'\u0001"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "marks and jumps"
+		},
+		{
+			"argv": [
+				"vi",
+				"f122.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "2Gma"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "4Gmb"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":'a,'bd\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":'q,'bd\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f122.txt"
+			],
+			"name": "colon range from marks"
+		},
+		{
+			"argv": [
+				"vi",
+				"f123.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "/foo\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "''"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "''"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "G"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "''"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "previous context after search"
+		},
+		{
+			"argv": [
+				"vi",
+				"f124.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "m1"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "mA"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "'a"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "mark invalid name"
+		},
+		{
+			"argv": [
+				"vi",
+				"f125.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "/foo\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "n"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "n"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "N"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "N"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "N"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "/ n N"
+		},
+		{
+			"argv": [
+				"vi",
+				"f126.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "G?line\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "n"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "N"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "n"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "n"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "n"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "n"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "? n N"
+		},
+		{
+			"argv": [
+				"vi",
+				"f127.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "G/first\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "?tenth\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "search wraps"
+		},
+		{
+			"argv": [
+				"vi",
+				"f128.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "/zzz\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "n"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "search not found"
+		},
+		{
+			"argv": [
+				"vi",
+				"f129.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "/line\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "/\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "?\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "empty pattern reuses last"
+		},
+		{
+			"argv": [
+				"vi",
+				"f130.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "n"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "N"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "n with no previous search"
+		},
+		{
+			"argv": [
+				"vi",
+				"f131.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "/"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "/ab"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "search erased by backspace"
+		},
+		{
+			"argv": [
+				"vi",
+				"f132.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "/line\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "search ESC ends input"
+		},
+		{
+			"argv": [
+				"vi",
+				"f133.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "3/line\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "2n"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "search with count"
+		},
+		{
+			"argv": [
+				"vi",
+				"f134.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":set ic\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "/FOO\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "n"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":set noic\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "/FOO\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "search ignorecase"
+		},
+		{
+			"argv": [
+				"vi",
+				"f135.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "/(baz)\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "/[b\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "search across punctuation"
+		},
+		{
+			"argv": [
+				"vi",
+				"f136.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":3\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":$\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":1\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":.+2\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":$-1\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":+\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":-\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":/foo/\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":?first?\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":99\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":'a\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": ":N line jumps"
+		},
+		{
+			"argv": [
+				"vi",
+				"f137.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":=\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "3G"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":.=\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":$=\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": ":= and :.="
+		},
+		{
+			"argv": [
+				"vi",
+				"f138.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":2d\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":2,3d\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":$d\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":d\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":%d\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f138.txt"
+			],
+			"name": ":d and ranges"
+		},
+		{
+			"argv": [
+				"vi",
+				"f139.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":s/line/LINE/\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":2s/,/;/\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":3,5s/e/E/g\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":%s/foo/BAR/\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":s/zzz/y/\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":s/x\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":s//again/\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f139.txt"
+			],
+			"name": ":s variants"
+		},
+		{
+			"argv": [
+				"vi",
+				"f140.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "/line\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":s//X/\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":4s/tabbed//\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":%s/o/0/g\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f140.txt"
+			],
+			"name": ":s empty replacement and reuse"
+		},
+		{
+			"argv": [
+				"vi",
+				"f141.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":s#first#1st#\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":s,here,THERE,\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f141.txt"
+			],
+			"name": ":s/with other delimiter"
+		},
+		{
+			"argv": [
+				"vi",
+				"f142.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "x"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":w copy1.txt\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":w f142.txt\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":w copy1.txt\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":w! copy1.txt\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f142.txt",
+				"copy1.txt"
+			],
+			"name": ":w to new name and existing"
+		},
+		{
+			"argv": [
+				"vi",
+				"f143.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":2,4w part1.txt\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":w\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f143.txt",
+				"part1.txt"
+			],
+			"name": ":w range"
+		},
+		{
+			"argv": [
+				"vi",
+				"f144.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "x"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":quit\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f144.txt"
+			],
+			"name": ":q with changes refused"
+		},
+		{
+			"argv": [
+				"vi",
+				"f145.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":e other1.txt\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "iabc"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":e f146.txt\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":e!\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":e!  f146.txt\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": ":e other file"
+		},
+		{
+			"argv": [
+				"vi",
+				"f147.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "x"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":e\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":e!\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q\r"
+					}
+				]
+			},
+			"name": ":e with no name and current file"
+		},
+		{
+			"argv": [
+				"vi",
+				"f148.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":r f149.txt\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "G"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":r\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":0r f149.txt\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":r nosuch.txt\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":$r dir\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f148.txt"
+			],
+			"name": ":r file"
+		},
+		{
+			"argv": [
+				"vi",
+				"f150.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":set\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":set ai ic\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":set all\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":set noai noic sm fl et ts=4\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":set\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":set bogus\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":set ts=0\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":set ts\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":set ai=1\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":set notabstop=3\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": ":set all and options"
+		},
+		{
+			"argv": [
+				"vi",
+				"f151.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":set ts=4\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "jjj$"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":set ts=2\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":set ts=32\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": ":set tabstop changes display"
+		},
+		{
+			"argv": [
+				"vi",
+				"f152.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":f\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":file\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":3f\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "x"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":file renamed.txt\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":f\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": ":f and :file"
+		},
+		{
+			"argv": [
+				"vi",
+				"f153.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":version\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":ver\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":frobnicate\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":!ls\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":\"comment\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "::: \r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": ":version and unknown"
+		},
+		{
+			"argv": [
+				"vi",
+				"f154.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":features\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "x\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": ":features hit return"
+		},
+		{
+			"argv": [
+				"vi",
+				"f155.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":list\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":%l\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":2l\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\n"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": ":list"
+		},
+		{
+			"argv": [
+				"vi",
+				"f156.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":20d\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":3,2d\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":0,2d\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":4,99s/a/b/\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":-5\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "invalid ranges"
+		},
+		{
+			"argv": [
+				"vi",
+				"f157.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":abc"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "colon backspace and long input"
+		},
+		{
+			"argv": [
+				"vi",
+				"f158.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":set xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "long status line hit return"
+		},
+		{
+			"argv": [
+				"vi",
+				"f159.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":%y\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "Gp"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f159.txt"
+			],
+			"name": ":yank and :put via p"
+		},
+		{
+			"argv": [
+				"vi",
+				"f160.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":2;+1d\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":/foo/,/last/s/foo/F/\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f160.txt"
+			],
+			"name": ":; addresses"
+		},
+		{
+			"argv": [
+				"vi",
+				"f161.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "x"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":w! dir\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":w nodir/x.txt\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":w dir\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": ":w errors"
+		},
+		{
+			"argv": [
+				"vi",
+				"f162.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "Rab\u001b[2~cd"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "jR\u001b[2~\u001b[2~xy"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f162.txt"
+			],
+			"name": "R then Insert key"
+		},
+		{
+			"argv": [
+				"vi",
+				"f164.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":r f163.txt\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "u"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "3J"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "u"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "u"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f164.txt"
+			],
+			"name": "u after :r and join chain"
+		},
+		{
+			"argv": [
+				"vi",
+				"f165.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "Golast"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "dd"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "dd"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "P"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f165.txt"
+			],
+			"name": "o at end of file and dd of last line"
+		},
+		{
+			"argv": [
+				"vi",
+				"f166.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":set sm\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "A (x)"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 700
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "A]"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 700
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f166.txt"
+			],
+			"name": "showmatch"
+		},
+		{
+			"argv": [
+				"vi",
+				"f167.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": ":set fl\r"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "k"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 700
+					},
+					{
+						"write": "j"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q!\r"
+					}
+				]
+			},
+			"name": "flash on error"
+		},
+		{
+			"argv": [
+				"vi",
+				"f168.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "10G"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"resize": [
+							8,
+							30
+						]
+					},
+					{
+						"sleep": 400
+					},
+					{
+						"write": "j"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"resize": [
+							6,
+							20
+						]
+					},
+					{
+						"sleep": 400
+					},
+					{
+						"write": "G"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q\r"
+					}
+				]
+			},
+			"name": "resize while editing"
+		},
+		{
+			"argv": [
+				"vi",
+				"f169.txt"
+			],
+			"tty": {
+				"rows": 10,
+				"cols": 40,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "Aabc"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"resize": [
+							12,
+							30
+						]
+					},
+					{
+						"sleep": 400
+					},
+					{
+						"write": "def"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "\u001b"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":wq\r"
+					}
+				]
+			},
+			"inspectFiles": [
+				"f169.txt"
+			],
+			"name": "resize in insert mode"
+		},
+		{
+			"argv": [
+				"vi",
+				"f170.txt"
+			],
+			"tty": {
+				"rows": 50,
+				"cols": 132,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "G"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "gg"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q\r"
+					}
+				]
+			},
+			"name": "large screen"
+		},
+		{
+			"argv": [
+				"vi",
+				"f171.txt"
+			],
+			"tty": {
+				"rows": 4,
+				"cols": 12,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "G"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "j"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "gg"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": "$"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q\r"
+					}
+				]
+			},
+			"name": "tiny screen"
+		},
+		{
+			"argv": [
+				"vi",
+				"f172.txt"
+			],
+			"tty": {
+				"rows": 0,
+				"cols": 0,
+				"steps": [
+					{
+						"until": "[6n"
+					},
+					{
+						"sleep": 20
+					},
+					{
+						"write": "\u001b[12;50R"
+					},
+					{
+						"until": "%"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "G"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q\r"
+					}
+				]
+			},
+			"name": "no window size: cursor position report"
+		},
+		{
+			"argv": [
+				"vi",
+				"f173.txt"
+			],
+			"tty": {
+				"rows": 0,
+				"cols": 0,
+				"steps": [
+					{
+						"until": "%"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "G"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q\r"
+					}
+				]
+			},
+			"name": "no window size, no report"
+		},
+		{
+			"argv": [
+				"vi",
+				"f174.txt"
+			],
+			"env": [
+				"HOME=/home/user",
+				"PATH=/usr/bin:/bin",
+				"LANG=C.UTF-8",
+				"TERM=xterm-256color",
+				"USER=user",
+				"LOGNAME=user",
+				"LINES=8",
+				"COLUMNS=30"
+			],
+			"tty": {
+				"rows": 20,
+				"cols": 70,
+				"steps": [
+					{
+						"until": "\u001b"
+					},
+					{
+						"sleep": 150
+					},
+					{
+						"write": "G"
+					},
+					{
+						"until": "\u001b",
+						"since": "write"
+					},
+					{
+						"sleep": 70
+					},
+					{
+						"write": ":q\r"
+					}
+				]
+			},
+			"name": "LINES and COLUMNS override"
+		},
+		{
+			"argv": [
+				"vi",
+				"f175.txt"
+			],
+			"input": ":q\r:q\r",
+			"name": "stdin not a tty"
+		},
+		{
+			"argv": [
+				"vi",
+				"f176.txt"
+			],
+			"input": "x",
+			"name": "stdin not a tty, EOF"
+		},
+		{
+			"argv": [
+				"vi",
+				"f177.txt"
+			],
+			"input": "Q\u001b[1;1RddZZ",
+			"inspectFiles": [
+				"f177.txt"
+			],
+			"name": "stdin not a tty, edit and write"
+		},
+		{
+			"argv": [
+				"vi",
+				"-h"
+			],
+			"name": "-h"
+		},
+		{
+			"argv": [
+				"vi",
+				"-H"
+			],
+			"name": "-H"
+		},
+		{
+			"argv": [
+				"vi",
+				"-x"
+			],
+			"name": "unknown option"
+		},
+		{
+			"argv": [
+				"vi",
+				"-c"
+			],
+			"name": "-c without argument"
+		},
+		{
+			"argv": [
+				"busybox",
+				"vi",
+				"--help"
+			],
+			"name": "--help via busybox"
+		}
+	]
+}

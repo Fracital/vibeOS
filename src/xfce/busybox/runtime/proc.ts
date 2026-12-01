@@ -165,6 +165,29 @@ function runSignal(sig: number): void {
 	notifyChange();
 }
 
+// A handler that makes a syscall (vi's SIGWINCH handler redraws the
+// screen) waits for the kernel's reply in this inbox, so pump () must run
+// again inside it; with pumping still set that wait never ended. A signal
+// that arrives during a handler waits for it to return, as on
+// vibeos-proc.c's signal thread, which runs one handler at a time.
+let inHandler = false;
+const heldSignals: number[] = [];
+function runSignalPumping(sig: number): void {
+	if (inHandler) {
+		heldSignals.push(sig);
+		return;
+	}
+	inHandler = true;
+	pumping = false;
+	try {
+		runSignal(sig);
+		while (heldSignals.length) runSignal(heldSignals.shift()!);
+	} finally {
+		inHandler = false;
+		pumping = true;
+	}
+}
+
 // vibeos_proc_catching_signals (): the signal thread. Handlers run in
 // pump () here; nothing to start.
 export function vibeosProcCatchingSignals(): void {}
@@ -211,7 +234,9 @@ export function pump(): void {
 					hooks.fdClose(a | 0);
 					break;
 				case FRAME_SIGNAL:
-					runSignal(a | 0);
+					runSignalPumping(a | 0);
+					// the handler's own pumps may have moved the tail
+					tail = Atomics.load(header, 2) >>> 0;
 					break;
 				case FRAME_CHILD:
 					childExited(a | 0, b | 0);
