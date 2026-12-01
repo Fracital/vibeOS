@@ -226,11 +226,15 @@ async function scenario(mode) {
 			console.log(mode, JSON.stringify(step));
 			return step;
 		};
-		await run('argv quoting', 'F2', 'sleep 300 "a b" c');
-		const env = await run('environment', 'F2', 'FOO=bar sleep 301');
+		const quoting = 'sh -c "sleep 600; :" 300 "a b" c';
+		const quoted = await run('argv quoting', 'F2', quoting);
+		assert.ok(quoted.closed, 'quoted command closes');
+		assert.deepEqual(quoted.sleeps.map(p => p.argv), [['sh', '-c', 'sleep 600; :', '300', 'a b', 'c']], 'actual quoted argv');
+		// Guest procfs has no environ entry. Read a file written by the
+		// launched process itself, without expanding $FOO in appfinder.
+		const env = await run('environment', 'F2', 'FOO=bar sh -c "printenv FOO > /tmp/appfinder-env; sleep 600; :" 301');
 		assert.ok(env.sleeps[0]?.pid, 'environment launch PID');
-		env.environ = (await page.eval(sh('tr "\\000" "\\n" < /proc/' + env.sleeps[0].pid + '/environ | grep ^FOO='))).stdout.trim();
-		assert.equal(env.environ, 'FOO=bar', 'actual launched process environment');
+		env.environ = await poll('launched environment output', () => page.eval(`(async()=>{const s=${session};return String(await s.fs('text','/tmp/appfinder-env')).trim();})()`), value => value === 'bar', 15000);
 		await run('variables', 'F2', 'sh -c "sleep 600; :" 302 $HOME ~/x');
 		await run('regex action', 'F2', 'z 303 abc');
 		await run('prefix action', 'F2', 'q 304');
@@ -249,7 +253,7 @@ async function scenario(mode) {
 		const history = await page.eval(sh('cat "$HOME/.cache/xfce4/appfinder/history"'));
 		assert.equal(history.code, 0, 'history file readable: ' + history.stderr);
 		result.history = history.stdout;
-		assert.ok(result.history.includes('sleep 300 "a b" c'), 'history contains launched command');
+		assert.ok(result.history.includes(quoting), 'history contains launched command');
 		const frecency = await page.eval(sh('cat "$HOME/.cache/xfce4/appfinder/frecency"'));
 		assert.equal(frecency.code, 0, 'frecency file readable: ' + frecency.stderr);
 		result.frecency = frecency.stdout.replace(/:(\d+):\d+$/gm, ':$1:<time>');

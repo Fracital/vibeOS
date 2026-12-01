@@ -218,14 +218,14 @@ above do not establish real-session equivalence.
 | `xfce_appfinder_preferences_action_changed` | DONE | /actions repopulates; sscanf-style /actions/action-N/{pattern,name} match |
 | `xfce_appfinder_preferences_action_populate` | DONE | /actions order, selected ID restored, cursor cleared |
 | `xfce_appfinder_preferences_selection_changed` | DONE | bindings dropped and rebound, fields sensitive when an ID is selected |
-| `xfce_appfinder_preferences_show` | NOT DONE | the dialog closes with the main window view; in C it outlives it while the service runs and reattaches to the next window (preferences_show :695-701), which needs a view that outlives the port window |
+| `xfce_appfinder_preferences_show` | NOT DONE | the dialog closes with the main window view; in C it outlives it while the service runs and reattaches to the next window (preferences_show :695-701), which needs keyed-view API 1a4806eb (terminal-dsh; unlanded, must preserve dynamic closePolicy); caller preflight in DEPENDENCY_PREFLIGHT.md |
 
 ## appfinder-window.c
 
 | Upstream function | Status | Translation or remaining work |
 | --- | --- | --- |
 | `xfce_appfinder_window_class_init` | DONE | unmap, key_press_event and window_state_event counterparts below |
-| `xfce_appfinder_window_init` | NOT DONE | widget tree, mnemonics, completion wiring, drag source and set_padding implemented; list view tooltip column requires canonical GtkTreeView tooltip-column owned by Task Manager |
+| `xfce_appfinder_window_init` | NOT DONE | widget tree, mnemonics, completion wiring, drag source and set_padding implemented; list view tooltip column requires canonical GtkTreeView tooltip-column atop unlanded Task Manager row API 20337e45; caller preflight in DEPENDENCY_PREFLIGHT.md |
 | `xfce_appfinder_window_finalize` | DONE | AppfinderView.dispose clears the completion timer, menu, dialogs, window and stores; worker teardown unchanged |
 | `xfce_appfinder_window_focus_out` | DONE | /close-on-focus-lost read live; held off while preferences, the popup menu or a confirm/error dialog is up (keep_open and GTK modal grabs) |
 | `xfce_appfinder_window_unmap` | DONE | port beforeClose sends width and height whatever the window state, collapsed windows store last_window_height (or the value read at init), and /last/pane-position is written at every unmap |
@@ -315,8 +315,10 @@ unit tests pass; desktop TypeScript check passes. Chromium 2x close poll
 now allows 45 seconds; the live differential and all flip gates still need
 a fresh run. No release or master landing.
 Exact appfinder/xfrun4 real-session initial pairs: 0/8 client and 0/8 frame, actual shortcuts at both DPRs in both engines. Latest matrix and successive real comparisons in PARITY.md.
-Live boot integration: real opt-in hooks work, production default remains wasm.
+Live boot integration: real opt-in hooks work. This branch selects appfinder by default; live master has not flipped it.
 
 2026-11-30: 78/78 appfinder units; 11/11 GuestFS and standalone FS tests; DOM TypeScript passes. Fullscreen refusal and GIO file-monitor semantics are implemented; atomic-write error coverage extended, with remaining open-descriptor semantics explicitly named. No real-session gate yet.
 
-2026-11-30 continuation: the GFile contents transaction supersedes the earlier pathname-only chmod/sync page operations with the existing VKFILES descriptor ABI. Standalone real-kernel and RPC error tests pass 10/10; fresh appfinder 78/78 and GuestGarcon 5/5; protected full build passes, native candidate 33b868726add49b2. Browser differential now verifies the actual launched PID environment and readable history/frecency files. Production browser validation pending.
+2026-11-30 continuation: the GFile contents transaction supersedes the earlier pathname-only chmod/sync page operations with the existing VKFILES descriptor ABI. Standalone real-kernel and RPC error tests pass 10/10; fresh appfinder 78/78 and GuestGarcon 5/5; protected full build passes, native candidate 33b868726add49b2. Browser differential now verifies real quoted argv and a launched process writing printenv output (guest procfs has no environ entry), plus readable history/frecency files. Chromium 2x real differential: 0 differences (7 command scenarios, actual argv and FOO=bar output, expanded launch, four history records byte-exact, normalized frecency and xfconf, exact error diagnostics). Both full and lite protected builds pass. Other matrix cells and the release gates remain pending.
+
+Additional WM client/window picker regressions: 5/5 passed (real fullscreen state and unfullscreen RPC). Corrected C2 evidence: .parity/appfinder-regate-20261130/c2-probes/Chromium-2x{,-diff}.json. The earlier run with /proc/<pid>/environ was invalid because guest procfs does not implement that entry; it was replaced by a real printenv child output probe, not waived.
