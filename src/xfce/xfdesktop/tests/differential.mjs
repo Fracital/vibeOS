@@ -413,7 +413,10 @@ function normalizeMessages(messages) {
 		.replace(/:1\.\d+/g, ':1.N')
 		.replace(/"serial":\d+/g, '"serial":N')
 		.replace(/"5":\d+/g, '"5":N')
-		.replace(/_TIME\d+/g, '_TIMEN'));
+		.replace(/_TIME\d+/g, '_TIMEN')
+		// Bodies are hex: a startup id "_TIME<event time>" (ShowFolders,
+		// Launch) and its string length vary with the event time.
+		.replace(/[0-9a-f]{8}5f54494d45(?:3[0-9])+00/g, 'LEN_TIMEN00'));
 }
 
 try {
