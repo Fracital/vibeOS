@@ -316,6 +316,11 @@ class AppfinderView implements ViewProgram {
 	private entryChanged(): void {
 		const text = this.entry.getText();
 		if (!this.expanded) {
+			// entry_changed_idle runs in the GTK process before the next key
+			// event, so Return right after typing finds La_unch sensitive. The
+			// worker's state comes back later; waiting for it dropped a fast
+			// Return (the Chromium 1x differential, 2026-11-30).
+			this.buttonLaunch.setSensitive(text.length > 0);
 			this.entry.setIconFromIconName('primary', '');
 			this.entry.setIconTooltipText('primary', '');
 		}
@@ -734,7 +739,9 @@ class AppfinderView implements ViewProgram {
 					this.view.setCursor(this.itemModel.getPath(selected));
 				}
 			}
-			this.buttonLaunch.setSensitive(state.canLaunch);
+			// A collapsed state may answer an older entry text; the entry's
+			// own text decides, as in entry_changed_idle.
+			this.buttonLaunch.setSensitive(state.expanded ? state.canLaunch : this.entry.getText().length > 0);
 			// appfinder-window.c constructs the first GtkImage from a physical
 			// GdkPixbuf; update_image later installs a device-scaled surface.
 			const size = state.imageSize ?? 32;
