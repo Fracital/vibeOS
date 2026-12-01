@@ -1,4 +1,5 @@
 import { nativeKernelFeaturesWanted } from './nativeKernelFeatures';
+import { nativePortSelected } from '../vgtk/platform/nativeDefaults';
 import { resolveWindowApplication, type WindowApplicationIdentity } from './windowIdentity';
 import { openAppManager, registerApplications } from './apps';
 import { applicationEntries, entryIcon, installApplicationRegistry, menuAppEntries, onApplicationsChanged, openVibeosApp, registerProgram, runCommand, setIconImage, vibeosAppsApi, windowDesktopId } from './appRegistry';
@@ -1566,8 +1567,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		if(nativeShellActive || !nativeShellPreparing)return;
 		const surfaces = [...shellSurfaces.values()];
 		const paintedNative = (port: 'panel'|'xfdesktop'): boolean => {
-			const search = new URLSearchParams(window.location.search);
-			if((search.get('native-' + port) ?? search.get('native-all')) !== '1')return false;
+			// The default-on list counts as well as the URL: with xfdesktop on
+			// by default its JS desktop painted but never counted, and a plain
+			// URL stayed on the HTML fallback shell.
+			if(!nativePortSelected(new URLSearchParams(window.location.search), port))return false;
 			const kind = port === 'panel' ? 'dock' : 'desktop';
 			return [...root.querySelectorAll<HTMLElement>('[data-wm-kind="' + kind + '"] [data-vgtk-shell-painted="' + port + '"]')]
 				.some(element => element.isConnected && element.getBoundingClientRect().width > 0 && element.getBoundingClientRect().height > 0);
