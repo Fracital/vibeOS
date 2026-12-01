@@ -12,10 +12,13 @@ import { ffRun } from './fastfetch';
 const EMSCRIPTEN_STATFS:GuestStatvfs={bsize:4096,frsize:4096,blocks:1000000,bfree:500000,bavail:500000,files:0,ffree:0,flags:2};
 const decoder=new TextDecoder();
 const encoder=new TextEncoder();
+// A missing file is an open () that fails, not a failed process. The home
+// and /tmp of the vibeOS kernel (Dusk) throw a plain Error whose message
+// starts with the errno name and carries no code.
 function unavailable(error:unknown):boolean {
 	if(typeof error!=='object'||error===null)return false;
-	const e=error as {code?:string;errno?:number};
-	return e.code==='ENOENT'||e.code==='ENOTDIR'||e.errno===44||e.errno===54;
+	const e=error as {code?:string;errno?:number;message?:unknown};
+	return e.code==='ENOENT'||e.code==='ENOTDIR'||e.errno===44||e.errno===54||(typeof e.message==='string'&&/^(ENOENT|ENOTDIR)\b/.test(e.message));
 }
 async function optional<T>(work:()=>Promise<T>):Promise<T|undefined> {
 	try{return await work();}catch(error){if(unavailable(error))return undefined;throw error;}
