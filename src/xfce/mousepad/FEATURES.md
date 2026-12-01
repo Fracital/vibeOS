@@ -20,23 +20,23 @@ Written 2026-11-27 from the sources at these revisions:
 
 ## Summary
 
-Incremental audit through 2026-11-30. GApplication, file formats and selected editor actions updated against tests; other historical rows still need review. Search rows (find bar, Find and Replace, search keys) updated 2026-12-01 against mousepad-search.test.mjs; the remaining search differences are listed under "Search engine differences" in group 4.
+Incremental audit through 2026-12-01. GApplication, file formats and selected editor actions updated against tests. 2026-12-01 added the search rows (find bar, Find and Replace, search keys) and the preferences dialog, the statusbar and the View bar toggles; their views are typechecked and unit tested on the process side, browser behavior is checked by src/xfce/mousepad/tests/differential-browser.mjs. Other historical rows still need review. Counts below are recounted from the rows.
 
-308 rows. 11 are `n/a` (not built or not reachable in the wasm build) and are
-not counted. Of the 297 counted rows: 41 `done`, 65 `partial`, 191 `missing`.
-Without the 71 GSettings key rows of group 7: 226 feature rows, 28 `done`,
-64 `partial`, 134 `missing`.
+307 rows. 11 are `n/a` (not built or not reachable in the wasm build) and are
+not counted. Of the 296 counted rows: 41 `done`, 112 `partial`, 143 `missing`.
+Without the 72 GSettings key rows of group 7: 224 feature rows, 28 `done`,
+108 `partial`, 89 `missing`.
 
 | Group | done | partial | missing | n/a |
 | --- | ---: | ---: | ---: | ---: |
-| 1. Command line and GApplication | 9 | 9 | 4 | 2 |
-| 2. Windows and tabs | 7 | 9 | 16 | 3 |
-| 3. Menus and accelerators | 3 | 26 | 34 | 0 |
-| 4. Dialogs (including 33 preferences rows) | 0 | 9 | 42 | 0 |
-| 5. Editing and the text view | 1 | 4 | 23 | 1 |
+| 1. Command line and GApplication | 9 | 10 | 2 | 2 |
+| 2. Windows and tabs | 7 | 10 | 15 | 3 |
+| 3. Menus and accelerators | 3 | 29 | 31 | 0 |
+| 4. Dialogs (including 33 preferences rows) | 0 | 43 | 8 | 0 |
+| 5. Editing and the text view | 1 | 8 | 19 | 1 |
 | 6. Files | 8 | 7 | 10 | 1 |
-| 7. Settings | 13 | 1 | 57 | 1 |
-| 8. Plugins | 0 | 0 | 5 | 3 |
+| 7. Settings | 13 | 4 | 54 | 1 |
+| 8. Plugins | 0 | 1 | 4 | 3 |
 
 Original `done` rows: `--disable-server`, activation with an empty document, new
 tab, tab reordering, scrollable tabs, last tab closes the window, `Untitled N`
@@ -146,7 +146,7 @@ buffer and its undo manager are reachable from the UI.
 | `-l`, `--line=LINE`: cursor line, negative counts from the end | mousepad-application.c:165, :1053 | yes | partial | Local/remote cursor offsets tested; Firefox DPR2 caret passes; offscreen scrolling and full differential pending |
 | `-c`, `--column=COLUMN`: cursor column, negative counts from the end | mousepad-application.c:170, :1065 | yes | partial | Signed visual columns and Unicode scalars tested; Firefox DPR2 caret and Go To pass; full differential pending |
 | `-o`, `--opening-mode=tab\|window\|mixed`, an invalid value warns and uses the setting | mousepad-application.c:409, :1032-1050 | yes | done | GApplication tab/window/mixed dispatch and settings fallback; mousepad-gapplication.test.mjs |
-| `--preferences`: open the preferences dialog alone, held until closed | mousepad-application.c:175, :1003-1015, :1599 | yes | missing | mousepad.worker.ts:25 |
+| `--preferences`: open the preferences dialog alone, held until closed | mousepad-application.c:175, :1003-1015, :1599 | yes | partial | mousepad-application.ts:285-293 activates app.preferences and holds; the dialog maps alone on a dock view (mousepad.worker.ts openStandalone, kind dock); hold, response release and remote presentation tested in mousepad-prefs.test.mjs; dialog view not browser-checked |
 | `--disable-server`: run as a non-unique instance | mousepad-application.c:179, :507 | yes | done | Independent non-unique primaries tested alongside normal unique instance |
 | `-q`, `--quit`: quit the running primary instance, error when there is none | mousepad-application.c:183, :483-503 | yes | partial | Remote quit and missing-primary error; modified documents support Save/Discard/Cancel, session restore pending |
 | `-v`, `--version`: print name, version, copyright, bug address | mousepad-application.c:187, :464-473 | yes | done | Local output without registration; source and browser tests |
@@ -159,7 +159,7 @@ buffer and its undo manager are reachable from the UI.
 | Activate without files: new window with one empty document | mousepad-application.c:1131 | yes | done | mousepad.worker.ts:28 |
 | Session restore at startup (primary instance only) | mousepad-application.c:1019-1025, mousepad-history.c:561 | yes | missing | `saveSession` is a no-op default (mousepad-application.ts:12) |
 | SIGHUP, SIGINT, SIGTERM save the session and quit | mousepad-history.c:405-450, :377 | yes (with the quit patch) | partial | mousepad.worker.ts:67-73 runs `actionQuit` on process exit; no session is written |
-| Desktop entry `org.xfce.mousepad.desktop` (`Exec=mousepad %U`, text/plain, Preferences action) | org.xfce.mousepad.desktop.in | yes (build script line 260; src/dom/nativeApplications.ts:26) | partial | identity passed at mousepad.worker.ts:29; the Preferences action runs `--preferences`, rejected at :25 |
+| Desktop entry `org.xfce.mousepad.desktop` (`Exec=mousepad %U`, text/plain, Preferences action) | org.xfce.mousepad.desktop.in | yes (build script line 260; src/dom/nativeApplications.ts:26) | partial | identity passed in mousepad.worker.ts viewOptions; the Preferences action runs `--preferences`, which now opens the dialog (mousepad-prefs.test.mjs) |
 | Settings desktop entry `org.xfce.mousepad-settings.desktop` | org.xfce.mousepad-settings.desktop.in | not built (build script line 260 installs only the main entry) | n/a | |
 | Default font from `org.gnome.desktop.interface monospace-font-name` | mousepad-application.c:903-915 | not reachable (schema not installed) | n/a | |
 | Plugin loading from `/usr/lib/mousepad/plugins` | mousepad-application.c:785-886 | yes (mousepad-dlfcn.c) | missing | no plugin code found |
@@ -196,7 +196,7 @@ buffer and its undo manager are reachable from the UI.
 | Fullscreen (F11) with per-bar fullscreen visibility | mousepad-window.c:5945, :2643-2700 | yes | missing | insensitive item, mousepad.view.ts:23 |
 | Hide the menu bar (Ctrl+M); Alt or F10 shows it until focus leaves | mousepad-window.c:5869-5944, :2538-2640 | yes | missing | menu bar always packed, mousepad.view.ts:34-35 |
 | Toolbar with style and icon size | mousepad-window.c:981-1032, :803-819 | yes | missing | insensitive item, mousepad.view.ts:23 |
-| Statusbar | mousepad-window.c:1234-1272 | yes | missing | insensitive item, mousepad.view.ts:23 |
+| Statusbar | mousepad-window.c:1234-1272 | yes | partial | mousepad-statusbar.view.ts, packed at the end of the window box and shown by statusbar-visible (mousepad-window-bars.view.ts:91-98); no GtkEventBox in vgtk (labels take the presses); not browser-checked |
 | Previous tab, next tab (Ctrl+Page_Up, Ctrl+Page_Down), wrapping with `cycle-tabs` | mousepad-window.c:6113, :6133, :2760 | yes | partial | Document menu and Ctrl+PageUp/Down, cycle setting; worker and Chromium DPR2 browser checks pass; full differential pending |
 | Go to tab 1 to 9 (Alt+1 to Alt+9) | mousepad-window.c:6153, mousepad-application.c:676-684 | yes | partial | Alt+1..9 switches the corresponding primary document; dynamic radio menu entries remain missing |
 | Font size zoom: Ctrl+scroll, Ctrl+plus, Ctrl+minus, Ctrl+0 | mousepad-window.c:1480-1500, :5764-5841 | yes | missing | no code found |
@@ -253,7 +253,7 @@ accelerator labels, and an item is sensitive only when it has a command
 | Edit > Move > One Word Left, One Word Right (Alt+Left, Alt+Right) | menus-common.ui:328-335, mousepad-window.c:625-626, mousepad-view.c:656-706 | yes | missing | not in the JS menu table |
 | Edit > Duplicate Line / Selection | menus-common.ui:339, mousepad-window.c:627, mousepad-view.c:1362 | yes | partial | Plain text line/selection duplication and undo tested; rich tag copying not ported |
 | Edit > Increase Indent (Ctrl+I), Decrease Indent (Ctrl+U) | menus-common.ui:344-352, mousepad-window.c:628-629, gsv/gtksourceview.c:3271, :3425 | yes | missing | not in the JS menu table |
-| Edit > Preferences... | menus.ui:130, mousepad-application.c:1625 | yes | missing | insensitive item, mousepad.view.ts:21 |
+| Edit > Preferences... | menus.ui:130, mousepad-application.c:1625 | yes | partial | app.preferences through gaction (mousepad-window-bars.view.ts:21-27), one dialog per application, transient for the active window, tested in mousepad-prefs.test.mjs; not browser-checked |
 | Edit > Shortcuts... (shortcuts plugin enabled) | plugins/shortcuts-plugin/shortcuts-plugin.c:614-650 | yes | missing | no plugin code found |
 | Search > Find (Ctrl+F) | menus-common.ui:154, mousepad-window.c:632, :5555 | yes | partial | mousepad.view.ts:28, :243, mousepad-window-search.view.ts:140 (selection text, regex-escaped with enable-regex, as mousepad_util_get_selection; no selection leaves the entry as it was); not yet run in a browser |
 | Search > Find Next (Ctrl+G), Find Previous (Ctrl+Shift+G) | menus.ui:147-154, mousepad-window.c:633-634, :5611, :5628 | yes | partial | mousepad.view.ts:243, mousepad-window-search.view.ts:187; act only once the bar exists, as upstream; not yet run in a browser |
@@ -263,8 +263,8 @@ accelerator labels, and an item is sensitive only when it has a command
 | Search > Go to... (Ctrl+L) | menus-common.ui:172, mousepad-window.c:637, :5730 | yes | partial | Go To menu and shortcut; signed visual columns and actual Firefox DPR2 caret pass; dialog RGBA parity pending |
 | View > Select Font... | menus.ui:187, mousepad-window.c:640, :5751 | yes | missing | insensitive item, mousepad.view.ts:23 |
 | View > Color Scheme submenu (None and the installed schemes) | menus.ui:194-205, mousepad-application.c:1552-1598 | yes | missing | mousepad.view.ts:23 |
-| View > Line Numbers (check) | menus.ui:209-211 | yes | missing | mousepad.view.ts:23 |
-| View > Menubar (Ctrl+M), Toolbar, Statusbar (checks) | menus.ui:216-228, mousepad-window.c:641-643, :5842 | yes | missing | mousepad.view.ts:23 |
+| View > Line Numbers (check) | menus.ui:209-211 | yes | partial | check item writes show-line-numbers through app.preferences.view.show-line-numbers (tested in mousepad-prefs.test.mjs); no visible gutter: src/vgtk/widgets/textView.ts:40 has an empty gutter and no GtkSourceGutterRendererLines port |
+| View > Menubar (Ctrl+M), Toolbar, Statusbar (checks) | menus.ui:216-228, mousepad-window.c:641-643, :5842 | yes | partial | win actions toggle the settings (mousepad-window-bars.ts activate, tested in mousepad-prefs.test.mjs); Ctrl+M in mousepad.view.ts keydown; the menubar and statusbar hide and show; there is no toolbar, so Toolbar only writes its setting; no Alt reveal of a hidden menubar (mousepad_window_menubar_key_event); not browser-checked |
 | View > Fullscreen (F11) | menus-common.ui:183, mousepad-window.c:645 | yes | missing | mousepad.view.ts:23 |
 | Document > Word Wrap (check) | menus.ui:245-247 | yes | partial | mousepad.view.ts:24, :68 flips the current tab only; no check state, other tabs unchanged, not saved |
 | Document > Auto Indent (check) | menus.ui:250-252 | yes | missing | mousepad.view.ts:24 |
@@ -295,7 +295,7 @@ accelerator labels, and an item is sensitive only when it has a command
 | Confirm encoding when a BOM disagrees with the chosen encoding | mousepad-dialogs.c:563-599 | yes | missing | no code found |
 | Go to: line and column spin buttons | mousepad-dialogs.c:173-330 | yes | partial | GtkSpinButton signed ranges follow the current line; Firefox DPR2 functional smoke passes; exact dialog rendering pending |
 | Other tab size | mousepad-dialogs.c:131-172 | yes | missing | no code found |
-| Clear recent history confirmation | mousepad-dialogs.c:331-371 | yes | missing | no code found |
+| Clear recent history confirmation | mousepad-dialogs.c:331-371 | yes | partial | mousepad-prefs-dialog.view.ts clearRecent (title, texts, Cancel and Clea_r), asked by the recent spin at 0 (tested in mousepad-prefs.test.mjs); the Clear button has no edit-clear image; transient for the Mousepad window, not the prefs dialog; there is no recent history to wipe |
 | Session restore question after a crash | mousepad-dialogs.c:600-673 | yes | missing | no code found |
 | Font chooser | mousepad-dialogs.c:1282-1319 | yes | missing | no code found |
 | About: version, comments, GPL-2.0 license, website, logo | mousepad-dialogs.c:56-83 | yes | missing | no code found |
@@ -306,45 +306,49 @@ accelerator labels, and an item is sensitive only when it has a command
 | Print: GTK print dialog with Mousepad's tab (page headers, line numbers and interval, text wrapping, syntax colors, header, body and line number fonts), settings in `$XDG_CONFIG_HOME/Mousepad/mousepadrc` | mousepad-print.c:553-708, :139, :322, :739-772, gsv/gtksourceprintcompositor.c | yes (print to file only) | missing | no code found |
 
 Preferences dialog (`resources/ui/mousepad-prefs-dialog.ui`,
-`mousepad-prefs-dialog.c:613-712`). None of it exists in the JS port: the
-Edit > Preferences item is insensitive (`mousepad.view.ts:21`) and there is no
-settings code.
+`mousepad-prefs-dialog.c:613-712`). Ported 2026-12-01: the settings logic in
+`mousepad-prefs-dialog.ts` (bindings and handlers over property objects, the
+single-dialog controller), the widgets in `mousepad-prefs-dialog.view.ts`, the
+.ui data in `mousepad-prefs-dialog-ui.ts`, the app setting actions in
+`mousepad-application.ts`. The process side is tested in
+`mousepad-prefs.test.mjs`; no row is `done` because the view was not run in a
+browser.
 
 | Feature | Upstream | Wasm | JS | JS evidence |
 | --- | --- | --- | --- | --- |
-| Dialog shell: notebook with View, Editor, Window, File, Plugins tabs | mousepad-prefs-dialog.ui:218, mousepad-prefs-dialog.c:613 | yes | missing | no code found |
-| View: Show line numbers | mousepad-prefs-dialog.ui:244 | yes | missing | no code found |
-| View: Display whitespace | mousepad-prefs-dialog.ui:258 | yes | missing | no code found |
-| View: Display line endings | mousepad-prefs-dialog.ui:272 | yes | missing | no code found |
-| View: Long line margin at column (check and spin) | mousepad-prefs-dialog.ui:289-330, mousepad-prefs-dialog.c:675 | yes | missing | no code found |
-| View: Highlight current line | mousepad-prefs-dialog.ui:341 | yes | missing | no code found |
-| View: Highlight matching brackets | mousepad-prefs-dialog.ui:355 | yes | missing | no code found |
-| View: Wrap long lines | mousepad-prefs-dialog.ui:369 | yes | missing | no code found |
-| View: Use system monospace font, font button | mousepad-prefs-dialog.ui:413-430, mousepad-prefs-dialog.c:660 | yes | missing | no code found |
-| View: Color scheme combo | mousepad-prefs-dialog.ui:467, mousepad-prefs-dialog.c:377-484 | yes | missing | no code found |
-| Editor: Tab width spin | mousepad-prefs-dialog.ui:537-570, mousepad-prefs-dialog.c:678 | yes | missing | no code found |
-| Editor: Tab mode combo (tabs or spaces) | mousepad-prefs-dialog.ui:548, :572, mousepad-prefs-dialog.c:485-522 | yes | missing | no code found |
-| Editor: Enable automatic indentation | mousepad-prefs-dialog.ui:590 | yes | missing | no code found |
-| Editor: Tab indents the selection, Shift+Tab unindents | mousepad-prefs-dialog.ui:634 | yes | missing | no code found |
-| Editor: Backspace deletes indent spaces as tabs | mousepad-prefs-dialog.ui:651-656 | yes | missing | no code found |
-| Editor: Home/End smart behavior combo | mousepad-prefs-dialog.ui:671-690, mousepad-prefs-dialog.c:682 | yes | missing | no code found |
-| Window: Client-side decorations (restart required) | mousepad-prefs-dialog.ui:763 | yes | missing | no code found |
-| Window: Show full filename in title bar | mousepad-prefs-dialog.ui:777 | yes | missing | no code found |
-| Window: Show application name in title bar | mousepad-prefs-dialog.ui:791 | yes | missing | no code found |
-| Window: Remember window size, position, state | mousepad-prefs-dialog.ui:805-836 | yes | missing | no code found |
-| Window: Show toolbar, Style combo, Icon Size combo | mousepad-prefs-dialog.ui:877-940, mousepad-prefs-dialog.c:685-688 | yes | missing | no code found |
-| Window: Always show tabs even with one file | mousepad-prefs-dialog.ui:982 | yes | missing | no code found |
-| Window: Expand tabs to fill available space | mousepad-prefs-dialog.ui:996 | yes | missing | no code found |
-| Window: Cycled notebook tab switching | mousepad-prefs-dialog.ui:1010 | yes | missing | no code found |
-| Window: Open files in (tab, window, mixed) | mousepad-prefs-dialog.ui:1030-1060, mousepad-prefs-dialog.c:691 | yes | missing | no code found |
-| File: Ensure new line at file end | mousepad-prefs-dialog.ui:1124 | yes | missing | no code found |
-| File: Make a copy with '~' suffix | mousepad-prefs-dialog.ui:1138 | yes | missing | no code found |
-| File: Session restore combo | mousepad-prefs-dialog.ui:1188-1220, mousepad-prefs-dialog.c:694 | yes | missing | no code found |
-| File: Recent file menu length | mousepad-prefs-dialog.ui:1233-1255, mousepad-prefs-dialog.c:593-612 | yes | missing | no code found |
-| File: Search history size | mousepad-prefs-dialog.ui:1260-1285, mousepad-prefs-dialog.c:671 | yes | missing | no code found |
-| File: File monitoring, Automatic reloading | mousepad-prefs-dialog.ui:1327-1360 | yes | missing | no code found |
-| File: Default encoding combo | mousepad-prefs-dialog.ui:1378-1410, mousepad-prefs-dialog.c:523-592 | yes | missing | no code found |
-| Plugins: one check per plugin by category, with tooltip, accel label and a settings button (popover) | mousepad-prefs-dialog.ui:1446, mousepad-prefs-dialog.c:276-376, :137-264 | yes | missing | no code found |
+| Dialog shell: notebook with View, Editor, Window, File, Plugins tabs | mousepad-prefs-dialog.ui:218, mousepad-prefs-dialog.c:613 | yes | partial | title "Mousepad Preferences", icon preferences-desktop, notebook with the five tabs from the .ui (mousepad-prefs-dialog.view.ts build), one dialog per application (mousepad-prefs-dialog.ts MousepadPrefsController). Upstream 0.7.0 has no Help or Close button, so neither does this; closing is the window close button or Escape. not browser-checked |
+| View: Show line numbers | mousepad-prefs-dialog.ui:244 | yes | partial | check bound to its app action (mousepad-prefs-dialog.view.ts:142-171), action and setting tested in mousepad-prefs.test.mjs; no gutter renders it |
+| View: Display whitespace | mousepad-prefs-dialog.ui:258 | yes | partial | check bound to its app action (mousepad-prefs-dialog.view.ts:142-171), action and setting tested in mousepad-prefs.test.mjs; no space drawer renders it |
+| View: Display line endings | mousepad-prefs-dialog.ui:272 | yes | partial | check bound to its app action (mousepad-prefs-dialog.view.ts:142-171), action and setting tested in mousepad-prefs.test.mjs; no space drawer renders it |
+| View: Long line margin at column (check and spin) | mousepad-prefs-dialog.ui:289-330, mousepad-prefs-dialog.c:675 | yes | partial | check, and the spin (adjustment 0-9999, key range 1-1000 with the out-of-range warning) in a box whose sensitivity follows the check; tested in mousepad-prefs.test.mjs; no right margin renders; not browser-checked |
+| View: Highlight current line | mousepad-prefs-dialog.ui:341 | yes | partial | check bound to its app action (mousepad-prefs-dialog.view.ts:142-171), action and setting tested in mousepad-prefs.test.mjs; the text view does not apply it |
+| View: Highlight matching brackets | mousepad-prefs-dialog.ui:355 | yes | partial | check bound to its app action (mousepad-prefs-dialog.view.ts:142-171), action and setting tested in mousepad-prefs.test.mjs; the text view does not apply it |
+| View: Wrap long lines | mousepad-prefs-dialog.ui:369 | yes | partial | check bound to its app action (mousepad-prefs-dialog.view.ts:142-171), action and setting tested in mousepad-prefs.test.mjs; the text view does not apply it |
+| View: Use system monospace font, font button | mousepad-prefs-dialog.ui:413-430, mousepad-prefs-dialog.c:660 | yes | partial | check plus GtkFontButton bound to font-name (G_SETTINGS_BIND_DEFAULT and NO_SENSITIVITY), insensitive while the check is on; the vgtk GtkFontChooserDialog is simpler (no preview, no preselection) and the font string is not normalized through Pango; tested in mousepad-prefs.test.mjs; not browser-checked |
+| View: Color scheme combo | mousepad-prefs-dialog.ui:467, mousepad-prefs-dialog.c:377-484 | yes | partial | "None" plus the GtkSourceStyleSchemeManager ids from the guest data dirs, both directions and the blocked flag tested in mousepad-prefs.test.mjs; schemes are not applied to the text view; not browser-checked |
+| Editor: Tab width spin | mousepad-prefs-dialog.ui:537-570, mousepad-prefs-dialog.c:678 | yes | partial | G_SETTINGS_BIND_DEFAULT on tab-width, tested in mousepad-prefs.test.mjs; the view uses tab-width for tab stops and the statusbar column; not browser-checked |
+| Editor: Tab mode combo (tabs or spaces) | mousepad-prefs-dialog.ui:548, :572, mousepad-prefs-dialog.c:485-522 | yes | partial | combo row 0 tabs, 1 spaces, both directions tested in mousepad-prefs.test.mjs; insert-spaces has no effect in the text view; not browser-checked |
+| Editor: Enable automatic indentation | mousepad-prefs-dialog.ui:590 | yes | partial | check bound to its app action (mousepad-prefs-dialog.view.ts:173-192), action and setting tested in mousepad-prefs.test.mjs; the text view does not apply it |
+| Editor: Tab indents the selection, Shift+Tab unindents | mousepad-prefs-dialog.ui:634 | yes | partial | check bound to its app action (mousepad-prefs-dialog.view.ts:173-192), action and setting tested in mousepad-prefs.test.mjs; the text view does not apply it |
+| Editor: Backspace deletes indent spaces as tabs | mousepad-prefs-dialog.ui:651-656 | yes | partial | check bound to its app action (mousepad-prefs-dialog.view.ts:173-192), action and setting tested in mousepad-prefs.test.mjs; the text view does not apply it |
+| Editor: Home/End smart behavior combo | mousepad-prefs-dialog.ui:671-690, mousepad-prefs-dialog.c:682 | yes | partial | active-id binding on smart-home-end, tested in mousepad-prefs.test.mjs; the text view does not apply it; not browser-checked |
+| Window: Client-side decorations (restart required) | mousepad-prefs-dialog.ui:763 | yes | partial | check bound to its app action (mousepad-prefs-dialog.view.ts:194-224), action and setting tested in mousepad-prefs.test.mjs; no CSD in the port |
+| Window: Show full filename in title bar | mousepad-prefs-dialog.ui:777 | yes | partial | check bound to its app action (mousepad-prefs-dialog.view.ts:194-224), action and setting tested in mousepad-prefs.test.mjs; the title does not follow it yet |
+| Window: Show application name in title bar | mousepad-prefs-dialog.ui:791 | yes | partial | check bound to its app action (mousepad-prefs-dialog.view.ts:194-224), action and setting tested in mousepad-prefs.test.mjs; the title does not follow it yet |
+| Window: Remember window size, position, state | mousepad-prefs-dialog.ui:805-836 | yes | partial | check bound to its app action (mousepad-prefs-dialog.view.ts:194-224), action and setting tested in mousepad-prefs.test.mjs; geometry is not saved |
+| Window: Show toolbar, Style combo, Icon Size combo | mousepad-prefs-dialog.ui:877-940, mousepad-prefs-dialog.c:685-688 | yes | partial | check plus the two active-id combos, sensitive while the check is on, tested in mousepad-prefs.test.mjs; no toolbar in the view; not browser-checked |
+| Window: Always show tabs even with one file | mousepad-prefs-dialog.ui:982 | yes | partial | check bound to its app action (mousepad-prefs-dialog.view.ts:194-224), action and setting tested in mousepad-prefs.test.mjs; the notebook follows it |
+| Window: Expand tabs to fill available space | mousepad-prefs-dialog.ui:996 | yes | partial | check bound to its app action (mousepad-prefs-dialog.view.ts:194-224), action and setting tested in mousepad-prefs.test.mjs; the tabs do not follow it |
+| Window: Cycled notebook tab switching | mousepad-prefs-dialog.ui:1010 | yes | partial | check bound to its app action (mousepad-prefs-dialog.view.ts:194-224), action and setting tested in mousepad-prefs.test.mjs; tab navigation follows it |
+| Window: Open files in (tab, window, mixed) | mousepad-prefs-dialog.ui:1030-1060, mousepad-prefs-dialog.c:691 | yes | partial | active-id binding on opening-mode, tested in mousepad-prefs.test.mjs, which the application reads; not browser-checked |
+| File: Ensure new line at file end | mousepad-prefs-dialog.ui:1124 | yes | partial | check bound to its app action (mousepad-prefs-dialog.view.ts:226-254), action and setting tested in mousepad-prefs.test.mjs; saving follows it |
+| File: Make a copy with '~' suffix | mousepad-prefs-dialog.ui:1138 | yes | partial | check bound to its app action (mousepad-prefs-dialog.view.ts:226-254), action and setting tested in mousepad-prefs.test.mjs; no backup is made |
+| File: Session restore combo | mousepad-prefs-dialog.ui:1188-1220, mousepad-prefs-dialog.c:694 | yes | partial | active-id binding with the tooltip, tested in mousepad-prefs.test.mjs; no session restore; not browser-checked |
+| File: Recent file menu length | mousepad-prefs-dialog.ui:1233-1255, mousepad-prefs-dialog.c:593-612 | yes | partial | G_SETTINGS_BIND_GET plus the value-changed handler and the clear history question at 0, tested in mousepad-prefs.test.mjs; no recent menu; not browser-checked |
+| File: Search history size | mousepad-prefs-dialog.ui:1260-1285, mousepad-prefs-dialog.c:671 | yes | partial | G_SETTINGS_BIND_DEFAULT on state.search.history-size, tested in mousepad-prefs.test.mjs; no search history; not browser-checked |
+| File: File monitoring, Automatic reloading | mousepad-prefs-dialog.ui:1327-1360 | yes | partial | two checks, Automatic reloading sensitive while File monitoring is on; tested in mousepad-prefs.test.mjs; no file monitor; not browser-checked |
+| File: Default encoding combo | mousepad-prefs-dialog.ui:1378-1410, mousepad-prefs-dialog.c:523-592 | yes | partial | one row per encoding, both directions and an unknown charset (no row) tested in mousepad-prefs.test.mjs; vgtk GtkComboBox has no wrap-width grid, so the 62 rows are one list; not browser-checked |
+| Plugins: one check per plugin by category, with tooltip, accel label and a settings button (popover) | mousepad-prefs-dialog.ui:1446, mousepad-prefs-dialog.c:276-376, :137-264 | yes | partial | filled on the first switch to the tab: frame "Application", the "Shortcuts Editor" check with accel label and tooltip on app.mousepad-plugin-shortcuts; the prefs button stays hidden because no plugin loads, so there is no shortcuts editor popover; not browser-checked |
 
 ### Search engine differences
 
@@ -458,10 +462,10 @@ language, color scheme) are rows in group 3 and are not repeated here.
 | Syntax coloring by language definition (off with the default `none` scheme) | mousepad-view.c:223-254, gsv/gtksourcecontextengine.c, gsv/gtksourcelanguage-parser-2.c | yes | missing | no context engine ported |
 | Color schemes applied to text, current line, margin, brackets, search matches | mousepad-view.c:1536, gsv/gtksourcestylescheme.c | yes | missing | gtksourceview/gtksourcestyleschememanager.ts parses schemes; nothing applies them |
 | Font (`font-name` or the system monospace font) | mousepad-view.c:255-279, :1426 | yes | partial | mousepad.view.ts:86 `monospace:true` uses the CSS `--vgtk-monospace` family (src/vgtk/widgets/textView.ts:92), not the setting |
-| Statusbar: filetype label, click opens the Filetype menu | mousepad-statusbar.c:118-127, :196, :267 | yes | missing | no code found |
-| Statusbar: encoding label | mousepad-statusbar.c:137, :253 | yes | missing | no code found |
-| Statusbar: Line, Column and Selection length | mousepad-statusbar.c:147, :230-252 | yes | missing | no code found |
-| Statusbar: OVR, a click toggles overwrite | mousepad-statusbar.c:157-166, :174 | yes | missing | no code found |
+| Statusbar: filetype label, click opens the Filetype menu | mousepad-statusbar.c:118-127, :196, :267 | yes | partial | "Filetype: None" label with tooltip (mousepad-statusbar.view.ts); always None (no language detection) and the click opens nothing (no Filetype menu in mousepad.view.ts) |
+| Statusbar: encoding label | mousepad-statusbar.c:137, :253 | yes | partial | charset of the document encoding, MOUSEPAD_ENCODING_NONE shown as the default encoding (mousepad-window-bars.view.ts refresh); not browser-checked |
+| Statusbar: Line, Column and Selection length | mousepad-statusbar.c:147, :230-252 | yes | partial | "Line: N Column: M" and " Selection: S" text of mousepad_statusbar_set_cursor_position, column from mousepadCursorPosition with tab width (mousepad-window-bars.view.ts refresh), updated on insert mark moves, edits, tab switches and tab-width changes; not browser-checked |
+| Statusbar: OVR, a click toggles overwrite | mousepad-statusbar.c:157-166, :174 | yes | partial | "OVR" label, insensitive while overwrite is off (mousepad-statusbar.view.ts setOverwrite); a click emits enable-overwrite but GtkTextView has no overwrite mode, so it stays off |
 | Ctrl+Space completion | gsv/gtksourceview.c:981 | not reachable (Mousepad adds no completion provider) | n/a | |
 
 ## 6. Files
@@ -542,7 +546,7 @@ names the places where the JS port hardcodes a value.
 | preferences.view.insert-spaces (b, false) | gschema:207, mousepad-view.c:304 | yes | missing | no code found |
 | preferences.view.right-margin-position (u, 80) | gschema:215, mousepad-view.c:312 | yes | missing | no code found |
 | preferences.view.show-line-marks (b, false) | gschema:224, mousepad-view.c:309 | yes | missing | no code found |
-| preferences.view.show-line-numbers (b, false) | gschema:229, mousepad-view.c:310 | yes | missing | no code found |
+| preferences.view.show-line-numbers (b, false) | gschema:229, mousepad-view.c:310 | yes | missing | written by View > Line Numbers and the dialog; no gutter renderer |
 | preferences.view.show-right-margin (b, false) | gschema:237, mousepad-view.c:311 | yes | missing | no code found |
 | preferences.view.smart-backspace (b, false) | gschema:245, mousepad-view.c:305 | yes | missing | no code found |
 | preferences.view.smart-home-end (enum disabled, before, after, always; 'disabled') | gschema:253, mousepad-view.c:306 | yes | missing | no code found |
@@ -563,15 +567,15 @@ names the places where the JS port hardcodes a value.
 | preferences.window.remember-size (b, true) | gschema:398, mousepad-window.c:824, :1362 | yes | missing | no code found |
 | preferences.window.remember-position (b, false) | gschema:405, mousepad-window.c:825 | yes | missing | no code found |
 | preferences.window.remember-state (b, true) | gschema:416, mousepad-window.c:826 | yes | missing | no code found |
-| preferences.window.menubar-visible (b, true) | gschema:426, mousepad-window.c:1100 | yes | missing | always shown, mousepad.view.ts:34-35 |
-| preferences.window.toolbar-visible (b, false) | gschema:433, mousepad-window.c:1121 | yes | missing | no code found |
-| preferences.window.statusbar-visible (b, false) | gschema:440, mousepad-window.c:1262 | yes | missing | no code found |
+| preferences.window.menubar-visible (b, true) | gschema:426, mousepad-window.c:1100 | yes | partial | hides the menu bar box (mousepad-window-bars.view.ts receive); View > Menubar and Ctrl+M toggle it; no fullscreen variant, no Alt reveal |
+| preferences.window.toolbar-visible (b, false) | gschema:433, mousepad-window.c:1121 | yes | missing | written by View > Toolbar and the Show toolbar check; no toolbar in the view |
+| preferences.window.statusbar-visible (b, false) | gschema:440, mousepad-window.c:1262 | yes | partial | shows the statusbar (mousepad-window-bars.view.ts receive); View > Statusbar toggles it; no fullscreen variant |
 | preferences.window.menubar-visible-in-fullscreen (enum auto, no, yes; 'auto') | gschema:447, mousepad-window.c:2653 | yes | missing | no code found |
 | preferences.window.toolbar-visible-in-fullscreen (enum; 'auto') | gschema:456, mousepad-window.c:2659 | yes | missing | no code found |
 | preferences.window.statusbar-visible-in-fullscreen (enum; 'auto') | gschema:465, mousepad-window.c:2665 | yes | missing | no code found |
 | preferences.window.old-style-menu (b, true) | gschema:474, mousepad-window.c:1291 | yes | missing | no code found |
 | preferences.window.client-side-decorations (b, false) | gschema:482, mousepad-util.c:469 | yes | missing | no code found |
-| state.application.enabled-plugins (as, []) | gschema:494, mousepad-application.c:832, :1726 | yes | missing | no code found |
+| state.application.enabled-plugins (as, []) | gschema:494, mousepad-application.c:832, :1726 | yes | partial | written and followed by the mousepad-plugin-shortcuts action (mousepad-application.ts mousepadApplicationAddPluginActions, tested in mousepad-prefs.test.mjs); no plugin is loaded |
 | state.application.session (as, []) | gschema:501, mousepad-history.c:445, :552 | yes | missing | no code found |
 | state.search.direction (u, 1) | gschema:516, mousepad-replace-dialog.c:357 | yes | done | mousepad-replace-dialog.view.ts:87, :157; worker sync mousepad.worker.ts:241-242, :299-303 |
 | state.search.wrap-around (b, true) | gschema:525, mousepad-document.c:268 | yes | done | mousepad-search.ts:68, :168, mousepad-replace-dialog.view.ts:91; worker sync mousepad.worker.ts:241-242, :299-303 |
@@ -603,7 +607,7 @@ script line 282). It stays off until enabled in Preferences > Plugins
 
 | Feature | Upstream | Wasm | JS | JS evidence |
 | --- | --- | --- | --- | --- |
-| Plugin framework: directory scan, one stateful app action per plugin, enable and disable at run time, plugin setting boxes | mousepad-application.c:785-886, :1713-1834, mousepad-plugin-provider.c, mousepad-plugin.c | yes | missing | no plugin code found |
+| Plugin framework: directory scan, one stateful app action per plugin, enable and disable at run time, plugin setting boxes | mousepad-application.c:785-886, :1713-1834, mousepad-plugin-provider.c, mousepad-plugin.c | yes | partial | one stateful app action per provider of a static table (the wasm build has only the shortcuts plugin), synced with enabled-plugins; no module scan, no plugin instance, no setting boxes |
 | Shortcuts plugin: Edit > Shortcuts... item while enabled | plugins/shortcuts-plugin/shortcuts-plugin.c:614-650, :698-720 | yes | missing | no code found |
 | Shortcuts plugin: "Mousepad Shortcuts" dialog | plugins/shortcuts-plugin/shortcuts-plugin.c:574-613 | yes | missing | no code found |
 | Shortcuts plugin: editor in the Plugins tab popover, sections Menubar, Preferences Dialog, Miscellaneous (libxfce4kbd-private XfceShortcutsEditor) | plugins/shortcuts-plugin/shortcuts-plugin.c:232-560 | yes | missing | no XfceShortcutsEditor port found under src/ |
