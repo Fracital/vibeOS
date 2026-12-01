@@ -88,8 +88,21 @@ export async function guestForInvocation(io: NativeCliInvocation, services: Plat
 		lstat: async p => { const s = await attempt(() => (fs.lstat ? fs.lstat(path(p)) : fs.stat(path(p)))); return s && toStat(s); },
 		readlink: async p => { if (!fs.readlink) return null; const t = await attempt(() => fs.readlink!(path(p))); return t === null ? null : nameIn(t); },
 		readDir: async p => {
-			const names = await attempt(() => fs.readDir(path(p)));
-			return names && names.filter(n => n !== '.' && n !== '..').map(n => ({ name: nameIn(n), type: 0 }));
+			const dir = path(p);
+			const names = await attempt(() => fs.readDir(dir));
+			if (!names) return null;
+			const entries = names.filter(n => n !== '.' && n !== '..');
+			// A wasm program's root image is Emscripten MEMFS built by
+			// proc-worker.js: every directory of the image is made first, then
+			// its files and links, and readdir keeps that insertion order. The
+			// kernel mounts (home, /tmp, /proc, /sys, /dev) list in their own order.
+			const mounted = ['/home', '/tmp', '/proc', '/sys', '/dev'].some(m => dir === m || dir.startsWith(m + '/'));
+			if (mounted) return entries.map(n => ({ name: nameIn(n), type: 0 }));
+			const isDir = await Promise.all(entries.map(async n => {
+				const st = await (fs.lstat ? fs.lstat(dir.replace(/\/$/, '') + '/' + n) : fs.stat(dir.replace(/\/$/, '') + '/' + n)).catch(() => null);
+				return !!st && (st.mode !== undefined ? (st.mode & 0o170000) === 0o040000 : !!st.directory);
+			}));
+			return [...entries.filter((_, i) => isDir[i]), ...entries.filter((_, i) => !isDir[i])].map(n => ({ name: nameIn(n), type: 0 }));
 		},
 		statvfs: async p => { const s = await attempt(() => system.statvfs(path(p))); return s ?? { ...EMSCRIPTEN_STATFS }; },
 		access: async p => (await attempt(() => (fs.lstat ? fs.stat(path(p)) : fs.stat(path(p))))) !== null,

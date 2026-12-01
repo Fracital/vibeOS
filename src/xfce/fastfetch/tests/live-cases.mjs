@@ -107,6 +107,9 @@ export function liveCases(helpPath) {
 	push('config-missing', ['-c']); push('config-twice', ['-c', 'none', '-c', 'none', '-s', 'OS']); push('config-none', ['-c', 'none', '-s', 'OS']); push('config-empty', ['-c', '', '-s', 'OS']);
 	push('config-notfound', ['-c', 'nosuch']); push('config-preset', ['-c', 'examples/2', '-s', 'OS']);
 	for (const p of ['all', 'archey', 'ci', 'neofetch', 'paleofetch', 'screenfetch']) push('preset-' + p, ['-c', p]);
+	// probe of the wasm reference: a negative --processing-timeout is poll (-1),
+	// a large one a long finite poll, around the same child (xfce4-session --version)
+	push('de-timeout-neg', ['--processing-timeout', '-1', '-s', 'DE', '--logo', 'none']); push('de-timeout-long', ['--processing-timeout', '100000', '-s', 'DE', '--logo', 'none']);
 	for (const o of opts.filter(o => o.arg && !o.pseudo)) {
 		const t = o.arg.type;
 		if (['help', 'config', 'gen-config', 'watch', 'dynamic-interval', 'format', 'structure', 'structure-disabled'].includes(o.long)) continue;

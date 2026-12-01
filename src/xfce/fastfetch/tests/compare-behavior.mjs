@@ -155,8 +155,9 @@ function namedResiduals(wasm, js) {
 	if (wasm.status !== js.status || wasm.stderr !== js.stderr) return [];
 	const masks = {
 		// JSON result objects first, then a text line from its key to its end
-		memory: t => t.replace(/("type": "Memory",\s*"result": \{)([^}]*)\}/g, (_, a, b) => a + b.replace(/\d+/g, '#') + '}').split('\n').map(l => /"type": "Memory"/.test(l) ? l : l.replace(/Memory.*$/, 'Memory#')).join('\n'),
-		clock: t => t.replace(/("type": "DateTime",\s*"result": )"[^"]*"/g, '$1#').replace(/Date & Time.*$/gm, 'Date & Time#').replace(/"uptime": \d+/g, '"uptime": #').replace(/"bootTime": "[^"]*"/g, '"bootTime": #').split('\n').map(l => /"type": "Uptime"/.test(l) ? l : l.replace(/Uptime.*$/, 'Uptime#').replace(/(Disk.*\|)\d+\|\d+\|\d+\|\d+\|\d+(\|\/)/, '$1#|#|#|#|#$2')).join('\n'),
+		memory: t => t.replace(/("type": "Memory",\s*"result": \{)([^}]*)\}/g, (_, a, b) => a + b.replace(/\d+/g, '#') + '}').split('\n').map(l => /"type": "Memory"/.test(l) ? l : l.replace(/(Memory|RAM|\uefc5).*$/, '$1#')).join('\n'),
+		// --stat prints each module's run time in ms at the line end
+		clock: t => t.replace(/\x1b\[6D[\d.]+ms/g, '\x1b[6D#ms').replace(/("type": "DateTime",\s*"result": )"[^"]*"/g, '$1#').replace(/Date & Time.*$/gm, 'Date & Time#').replace(/"uptime": \d+/g, '"uptime": #').replace(/"bootTime": "[^"]*"/g, '"bootTime": #').split('\n').map(l => /"type": "Uptime"/.test(l) ? l : l.replace(/Uptime.*$/, 'Uptime#').replace(/(Disk.*\|)\d+\|\d+\|\d+\|\d+\|\d+(\|\/)/, '$1#|#|#|#|#$2')).join('\n'),
 	};
 	// Top without the invoking process, renumbered; Processes without its threads
 	const selfMask = pid => t => {
