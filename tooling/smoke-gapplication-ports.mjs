@@ -317,8 +317,13 @@ try {
 	console.log(`PASS ${page.engine}: mousepad[${primary}] primary, remote tab and window, --version, --quit`);
 
 	// Thunar
-	const thunar = await page.eval(inSession(`return s.spawn(['Thunar', '/home/user/gapp-folders']).pid;`));
-	await poll('the Thunar window', async () => (await windows('thunar')).find((w) => w.pid === thunar), T(60000));
+	// The JS session's failsafe session starts `Thunar --daemon`, which is
+	// then the primary: this launch forwards its command line and exits, and
+	// the window belongs to the primary, as with the wasm Thunar.
+	const thunarLaunch = await page.eval(inSession(`return s.spawn(['Thunar', '/home/user/gapp-folders']).pid;`));
+	assert.ok(Number.isInteger(thunarLaunch), 'spawn returned a pid: ' + JSON.stringify(thunarLaunch));
+	const first = await poll('the Thunar window', async () => (await windows('thunar')).find((w) => w.title === 'gapp-folders - Thunar'), T(60000));
+	const thunar = first.pid;
 	await page.eval(`(() => {const w=document.querySelector('.vo-window[data-app-id="native-thunar"]');const focus=w.querySelector('[tabindex="0"]');focus?.focus();return true;})()`);
 	await page.ctrlKey('n');
 	await poll('Ctrl+N maps another primary-owned Thunar window',async()=>{const list=await windows('thunar');return list.length===2&&list.every(w=>w.pid===thunar);},T(30000));
