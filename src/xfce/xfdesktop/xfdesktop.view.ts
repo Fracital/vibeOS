@@ -357,7 +357,11 @@ export class XfdesktopView implements ViewProgram {
 		if (request.kind === 'monitor-chooser') return this.runMonitorChooser(request);
 		this.dialogs.add(request.serial);
 		const spec = ARRANGE_ICONS_DIALOG;
-		const dialog = new GtkDialog({ title: spec.title, resizable: spec.resizable, 'icon-name': spec.windowIconName });
+		// gtk_dialog_new_with_buttons (..., NULL parent): gtk_dialog_init's
+		// GTK_WIN_POS_CENTER_ON_PARENT has no parent to center on, so the
+		// window manager places it (xfwm: top left of the workarea). The
+		// transient host would otherwise center it on the desktop.
+		const dialog = new GtkDialog({ title: spec.title, resizable: spec.resizable, 'icon-name': spec.windowIconName, 'window-position': 'none' });
 		const buttons = new Map(spec.buttons.map(button => [button.response, dialog.addButton(button.label, button.response)]));
 
 		const hbox = new GtkBox({ orientation: 'horizontal', spacing: spec.spacing, visible: true });
