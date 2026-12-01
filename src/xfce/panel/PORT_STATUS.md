@@ -2302,4 +2302,3 @@ Inventory: 1948 functions: 1646 translated, 197 excluded, 105 open.
 
 - [x] `listInstances` -> popup-whiskermenu.ts:listInstances
 - [x] `main` -> popup-whiskermenu.ts:popupWhiskermenuMain (the session still runs the wasm program; this translation is not wired as a CLI replacement)
-

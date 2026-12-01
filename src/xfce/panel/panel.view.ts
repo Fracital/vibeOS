@@ -222,7 +222,7 @@ export function createView(context: ViewContext): ViewProgram {
 		widget.requestFolder(folder?initial:initial.slice(0,initial.lastIndexOf('/'))||'/');
 		widget.present();
 	}
-	
+
 	const mountTransient = (context as ViewContext & {mountTransient?:(dialog:GtkDialog)=>()=>void}).mountTransient;
 	// slots of the plugins that run in wrapper-2.0 (panel-plugin-external.view.ts)
 	const externals=new ExternalPluginsView(context,display,mountTransient);
