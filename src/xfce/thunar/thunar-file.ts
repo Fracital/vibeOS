@@ -6,7 +6,9 @@
 // directory-specific persistence, and exact guest GIO/monitor semantics.
 // GIO query/monitor calls go through the guest FS; no host or browser file store.
 import { GObject } from '../../vgtk/object';
-import type { FileInfo, FileSystem, FileMonitorEvent as PlatformFileMonitorEvent } from '../../vgtk/platform/types';
+import type { FileInfo, FileSystem } from '../../vgtk/platform/types';
+// the per-path events a guest file monitor reports (GFileMonitorEvent subset)
+type PlatformFileMonitorEvent = 'created' | 'deleted' | 'changed' | 'changes-done-hint';
 import type { NavigatorFile } from './thunar-navigator';
 import { normalizeUnicode, casefoldUnicode } from './thunar-unicode';
 import { formatSize, humanizeFileTime } from './thunar-util';
