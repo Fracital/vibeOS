@@ -135,3 +135,30 @@ test('Alt-only delays underlines and Alt release or blur hides them',async()=>{
  assert.equal(bar.getMnemonicsVisible(),false);
  close(bar);
 });
+test('Alt+letter in the toplevel GtkWindow selects the menubar item and pops up its submenu',()=>{
+ const {GtkWindow}=require(vgtk+'widgets/window.js');
+ const {bar,menus}=build();
+ const win=new GtkWindow({visible:true});
+ bar.element.remove();win.add(bar);document.body.append(win.element);
+ // the shim lays nothing out: give the mapped labels a client rect
+ for(const label of require(vgtk+'widgets/mnemonic.js').mnemonicLabelsIn(win.element))label.element.getClientRects=()=>[{width:1,height:1}];
+ const e=key(menus.File.item.element,'f',{code:'KeyF',altKey:true});
+ assert.equal(e.defaultPrevented,true);
+ assert.equal(bar.getSelectedItem(),menus.File.item);
+ assert.equal(bar.getKeyboardMode(),true);
+ assert.equal(menus.File.menu.getProperty('visible'),true);
+ bar.deactivate();win.element.remove();
+});
+test('gtk_menu_shell_select_first skips insensitive items and GtkMenu prepend/insert keep g_list order',()=>{
+ const {bar,menus}=build();
+ menus.File.item.setProperty('sensitive',false);
+ bar.selectFirst(true);
+ assert.equal(bar.getSelectedItem(),menus.Edit.item);
+ bar.deactivate();close(bar);
+ const menu=new GtkMenu({visible:false});
+ const a=new GtkMenuItem({label:'A',visible:true}),b=new GtkMenuItem({label:'B',visible:true}),c=new GtkMenuItem({label:'C',visible:true});
+ menu.append(a);menu.prepend(c);menu.insert(b,1);
+ assert.deepEqual(menu.getChildren(),[c,b,a]);
+ assert.deepEqual([...menu.element.children],[c.element,b.element,a.element]);
+ menu.dispose();
+});

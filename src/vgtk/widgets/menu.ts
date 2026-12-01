@@ -58,6 +58,16 @@ export class GtkMenu extends GtkContainer {
 		this.listen('keydown', event => this.key(event as KeyboardEvent));
 	}
 	append(child: GtkWidget): void { this.add(child); }
+	// gtk_menu_shell_prepend / gtk_menu_shell_insert: g_list_insert order, a
+	// negative or too large position appends
+	prepend(child: GtkWidget): void { this.insert(child, 0); }
+	insert(child: GtkWidget, position: number): void {
+		this.add(child);
+		const index = Math.trunc(position);
+		if (index < 0 || index >= this.children.length - 1) return;
+		this.children.pop(); this.children.splice(index, 0, child);
+		this.element.insertBefore(child.element, this.children[index + 1].element);
+	}
 	private items(): GtkMenuItem[] { return this.children.filter((child): child is GtkMenuItem => child instanceof GtkMenuItem && child.isSelectable()); }
 	// GtkMenuShell owns a single active item. DOM focus stays on the
 	// shell until an actual pointer or keyboard selection, not on item 0
@@ -423,6 +433,13 @@ export class GtkMenuItem extends GtkBin {
 	// opens a submenu from the keyboard or activates the item.
 	mnemonicActivate(groupCycling:boolean):boolean{
 		const parent=this.parent;
+		// a GtkMenuBar parent (menuBar.ts imports this file): keyboard mode,
+		// then select-item or activate-item, both of which select the item
+		// and pop up its submenu in a menu bar
+		const bar=parent as unknown as {setKeyboardMode?:(value:boolean)=>void;selectItem?:(item:GtkMenuItem)=>void}|undefined;
+		if(parent&&!(parent instanceof GtkMenu)&&typeof bar?.selectItem==='function'&&typeof bar.setKeyboardMode==='function'){
+			bar.setKeyboardMode(true);bar.selectItem(this);return true;
+		}
 		if(parent instanceof GtkMenu)parent.setKeyboardMode(true);
 		if(groupCycling&&parent instanceof GtkMenu&&parent.getProperty('visible'))parent.selectItem(this);
 		else if(this.submenu)this.openSubmenu(true);

@@ -47,7 +47,10 @@ import {GtkTreeStore,type TreeIter} from '../../vgtk/widgets/treeStore';
 import {GtkInfoBar} from '../../vgtk/widgets/extra';
 import type {GtkWidget} from '../../vgtk/widgets/widget';
 import type {FontFamily,GuestFileEntry} from '../../vgtk/platform/choosers';
-import {xfceShortcutsEditorNew,type XfceShortcutsAccelMap,type XfceShortcutsPlainEntry} from '../../vgtk/widgets/xfceShortcutsEditor';
+import {XfceShortcutsEditor,type XfceShortcutsAccelMap} from '../libxfce4ui/xfce-shortcuts-editor';
+
+// the plain section form the window builds from its action entries
+export interface XfceShortcutsPlainEntry {path:string|null;label:string;defaultAccel:string;currentAccel?:string;hasCallback?:boolean}
 import {gtkAcceleratorName,gtkAcceleratorParse} from '../../vgtk/widgets/gtkAccelerator';
 import type {DesktopKeyboardGrab} from '../../vgtk/widgets/inputGrab';
 import {preferenceSchema} from './preferences-data.ts';
@@ -1119,7 +1122,7 @@ export class TerminalPreferencesDialog extends GtkDialog {
 		// the terminal GtkAccelMap and ViewContext.keyboardGrab
 		const shortcuts=host.shortcuts;
 		if(shortcuts){
-			const editor=xfceShortcutsEditorNew(shortcuts.sections,{accelMap:shortcuts.accelMap,host:{mountTransient:host.mountTransient,keyboardGrab:shortcuts.keyboardGrab}});
+			const editor=new XfceShortcutsEditor(shortcuts.sections.map(s=>({sectionName:s.name,entries:s.entries.map(e=>({accelPath:e.path,menuItemLabelText:e.label,defaultAccelerator:e.defaultAccel,hasCallback:e.hasCallback??true}))})),shortcuts.accelMap,{mountTransient:host.mountTransient,keyboardGrab:shortcuts.keyboardGrab});
 			editor.show();frame.add(editor);
 		}
 	}

@@ -5,6 +5,7 @@ import { GtkWidget } from './widget';
 import type { WidgetProperties } from './widget';
 import {GtkSettings} from './settings';
 import {measurePangoText,paintPangoText,clearPangoText} from '../theme/paintText';
+import {pangoMarkup} from './label';
 
 type Axis='width'|'height';
 type Size={width:number;height:number};
@@ -23,7 +24,9 @@ function allocate(node:HTMLElement,rect:Rect){
 	set(node,'width',Math.max(0,rect.width-w.leading-w.trailing)+'px');
 	set(node,'height',Math.max(0,rect.height-h.leading-h.trailing)+'px');
 }
-export function scaleRangeAllocation(available:Size,minimum:Size,value:Size,position:string,vertical:boolean):Rect{
+// marks is the marks gadget size gtk_scale_get_range_border adds before
+// (top/left) and after (bottom/right) the range on the cross axis
+export function scaleRangeAllocation(available:Size,minimum:Size,value:Size,position:string,vertical:boolean,marks={before:0,after:0}):Rect{
 	// gtk_range_allocate + clamp_dimensions: the range grows along its
 	// axis; extra cross-axis space is divided into integer borders.
 	const axis=(space:number,size:number,leading:number,trailing:number,cross:boolean)=>{
@@ -37,8 +40,8 @@ export function scaleRangeAllocation(available:Size,minimum:Size,value:Size,posi
 		if(shortage>0)leading-=Math.trunc(shortage/2);
 		return {offset:leading,size};
 	};
-	const x=axis(available.width,minimum.width,position==='left'?value.width:0,position==='right'?value.width:0,vertical);
-	const y=axis(available.height,minimum.height,position==='top'?value.height:0,position==='bottom'?value.height:0,!vertical);
+	const x=axis(available.width,minimum.width,(position==='left'?value.width:0)+(vertical?marks.before:0),(position==='right'?value.width:0)+(vertical?marks.after:0),vertical);
+	const y=axis(available.height,minimum.height,(position==='top'?value.height:0)+(vertical?0:marks.before),(position==='bottom'?value.height:0)+(vertical?0:marks.after),!vertical);
 	return {x:x.offset,y:y.offset,width:x.size,height:y.size};
 }
 
@@ -75,6 +78,50 @@ export function scaleFineTuneFactor(trough:number,span:number):number{
 	return zoom===1?.25:zoom;
 }
 
+// GtkRange MARK_SNAP_LENGTH and the mark test of update_slider_position:
+// within 3 pixels of a mark's value the drag sticks to marks closer than
+// 12 pixels
+export const MARK_SNAP_LENGTH=12;
+export function scaleSnapToMarks(newValue:number,nextValue:number,current:number,marks:readonly number[]):number{
+	const delta=Math.abs(nextValue-newValue);
+	for(const mark of marks)if(Math.abs(current-mark)<3*delta&&Math.abs(newValue-mark)<MARK_SNAP_LENGTH*delta)return mark;
+	return newValue;
+}
+// gtkrange.c apply_marks: a step or page never jumps over a mark
+export function scaleApplyMarks(oldValue:number,newValue:number,marks:readonly number[]):number{
+	for(const mark of marks)if(oldValue<mark&&mark<newValue||oldValue>mark&&mark>newValue)return mark;
+	return newValue;
+}
+// gtk_scale_allocate_marks along the scale axis: each mark centred on its
+// stop position, kept 4px (min_sep) clear of the previous mark on the same
+// side and of the next one, and never before 0. Positions are relative to
+// the widget allocation; sizes are the marks' preferred sizes.
+export function scaleMarkPositions(marks:readonly {stop:number;size:number;position:'top'|'bottom'}[],length:number):number[]{
+	const minSep=4;let before=0,after=0;
+	return marks.map((m,i)=>{
+		const next=marks.slice(i+1).find(n=>n.position===m.position);
+		const maxPos=(next?next.stop:length)-minSep;
+		let x=m.stop-Math.trunc(m.size/2);
+		const minPos=m.position==='top'?before:after;
+		if(x<minPos)x=minPos;
+		if(x+m.size>maxPos)x=maxPos-m.size;
+		if(x<0)x=0;
+		if(m.position==='top')before=x+m.size+minSep;else after=x+m.size+minSep;
+		return x;
+	});
+}
+// gtk_css_gadget_get_preferred_size for a custom gadget: MAX (min-size,
+// content) plus margin, border and padding (margins may be negative)
+function gadgetSize(node:HTMLElement,axis:Axis,content:number):number{
+	const s=getComputedStyle(node),[a,b]=axis==='width'?['left','right']:['top','bottom'];
+	const extra=px(s,'margin-'+a)+px(s,'border-'+a+'-width')+px(s,'padding-'+a)+px(s,'margin-'+b)+px(s,'border-'+b+'-width')+px(s,'padding-'+b);
+	return Math.ceil(Math.max(px(s,'min-'+axis),content)+extra);
+}
+// margin + border + padding before the content, and on both sides
+function gadgetPad(node:HTMLElement,axis:Axis):number{const s=getComputedStyle(node),a=axis==='width'?'left':'top';return px(s,'margin-'+a)+px(s,'border-'+a+'-width')+px(s,'padding-'+a);}
+function gadgetExtra(node:HTMLElement,axis:Axis):number{const s=getComputedStyle(node),b=axis==='width'?'right':'bottom';return gadgetPad(node,axis)+px(s,'margin-'+b)+px(s,'border-'+b+'-width')+px(s,'padding-'+b);}
+interface ScaleMark {value:number;position:'top'|'bottom';markup:string|null;node:HTMLElement;indicator:HTMLElement;line:HTMLElement;label?:HTMLElement;stop:number}
+
 export class GtkScale extends GtkWidget {
 	readonly input: HTMLInputElement;
 	readonly contents:HTMLElement;
@@ -94,6 +141,9 @@ export class GtkScale extends GtkWidget {
 	private pageDirection=0;
 	private autoScroll?:{mode:AutoMode;originCross:number;distance:number};
 	private autoFrame?:number;
+	private marks:ScaleMark[]=[];
+	private topMarks?:HTMLElement;
+	private bottomMarks?:HTMLElement;
 	private readonly themeChanged=()=>this.layout();
 	constructor(properties: WidgetProperties = {}) {
 		super({ orientation: 'horizontal', min: 0, max: 100, step: 1, value: 0, 'draw-value': true, 'value-pos':'top', digits:1, ...properties }, 'scale');
@@ -155,7 +205,7 @@ export class GtkScale extends GtkWidget {
 	private increment(page:boolean):number{
 		return page?(this.getProperty<number|undefined>('page-increment')??10*this.getProperty<number>('step')):this.getProperty<number>('step');
 	}
-	private page():void{this.changeValue(this.getValue()+this.pageDirection*this.increment(true));}
+	private page():void{const old=this.getValue();this.changeValue(scaleApplyMarks(old,old+this.pageDirection*this.increment(true),this.marks.map(m=>m.value)));}
 	private crossCoordinate(e:PointerEvent):number{return this.vertical?e.clientX:e.clientY;}
 	private startAutoscroll(mode:AutoMode,originCross:number):void{
 		this.stopAutoscroll();
@@ -260,7 +310,8 @@ export class GtkScale extends GtkWidget {
 		const t=this.trough.getBoundingClientRect(),style=getComputedStyle(this.trough);
 		const trough=this.vertical?t.height+px(style,'margin-top')+px(style,'margin-bottom'):t.width+px(style,'margin-left')+px(style,'margin-right');
 		const zoom=d.zoom?scaleFineTuneFactor(trough,this.getProperty<number>('max')-this.getProperty<number>('min')):1;
-		this.changeValue(this.coordValue(d.sliderStart+zoom*(coord-d.start)));
+		const c=d.sliderStart+zoom*(coord-d.start);
+		this.changeValue(scaleSnapToMarks(this.coordValue(c),this.coordValue(c+1),this.getValue(),this.marks.map(m=>m.value)));
 	}
 	private release():void{
 		const id=this.pointerId;this.pointerId=undefined;this.grabListeners?.abort();this.grabListeners=undefined;this.drag=undefined;this.cancelLongPress();this.stopAutoscroll();this.element.classList.remove('dragging');if(this.element.classList.contains('fine-tune'))this.setZoom(false);
@@ -282,13 +333,13 @@ export class GtkScale extends GtkWidget {
 			case 'End':this.changeValue(this.getProperty<number>('max'));break;
 			case 'ArrowLeft':case 'ArrowUp':delta=-this.increment(e.ctrlKey);break;
 			case 'ArrowRight':case 'ArrowDown':delta=this.increment(e.ctrlKey);break;
-			case '+':this.changeValue(this.getValue()+this.increment(e.ctrlKey));break;
-			case '-':this.changeValue(this.getValue()-this.increment(e.ctrlKey));break;
+			case '+':delta=this.inverted?-this.increment(e.ctrlKey):this.increment(e.ctrlKey);break;
+			case '-':delta=this.inverted?this.increment(e.ctrlKey):-this.increment(e.ctrlKey);break;
 			case 'PageUp':delta=-this.increment(true);break;
 			case 'PageDown':delta=this.increment(true);break;
 			default:return;
 		}
-		if(delta!==undefined)this.changeValue(this.getValue()+(this.inverted?-delta:delta));
+		if(delta!==undefined){const old=this.getValue();this.changeValue(scaleApplyMarks(old,old+(this.inverted?-delta:delta),this.marks.map(m=>m.value)));}
 		e.preventDefault();
 	}
 
@@ -322,11 +373,17 @@ export class GtkScale extends GtkWidget {
 		const troughSize={width:Math.max(tw.minimum,Math.max(sw.minimum,hw.minimum)+tw.leading+tw.trailing),height:Math.max(th.minimum,Math.max(sh.minimum,hh.minimum)+th.leading+th.trailing)};
 		const trackSize={width:Math.max(cw.minimum,troughSize.width+cw.leading+cw.trailing),height:Math.max(ch.minimum,troughSize.height+ch.leading+ch.trailing)};
 		const style=getComputedStyle(this.element),left=px(style,'padding-left'),right=px(style,'padding-right'),top=px(style,'padding-top'),bottom=px(style,'padding-bottom');
-		const reqWidth=Math.max(trackSize.width+(side?value.width:0),value.width-left-right);
-		const reqHeight=Math.max(trackSize.height+(side?0:value.height),value.height-top-bottom);
+		const marks=this.measureMarks(vertical);
+		const border=(n:number)=>n>0?n:0;
+		let reqWidth=Math.max(trackSize.width+(side?value.width:0),value.width-left-right);
+		let reqHeight=Math.max(trackSize.height+(side?0:value.height),value.height-top-bottom);
+		// gtk_scale_get_range_border adds the marks on the cross axis;
+		// gtk_scale_get_preferred_width/height take the widest along it
+		if(vertical){reqWidth+=border(marks.before.cross)+border(marks.after.cross);reqHeight=Math.max(reqHeight,marks.before.along,marks.after.along);}
+		else{reqHeight+=border(marks.before.cross)+border(marks.after.cross);reqWidth=Math.max(reqWidth,marks.before.along,marks.after.along);}
 		set(this.sizer,'width',Math.max(0,reqWidth)+'px');set(this.sizer,'height',Math.max(0,reqHeight)+'px');
 		const r=this.element.getBoundingClientRect(),width=Math.round(r.width-px(style,'border-left-width')-px(style,'border-right-width')),height=Math.round(r.height-px(style,'border-top-width')-px(style,'border-bottom-width'));
-		const track=scaleRangeAllocation({width:Math.max(0,width-left-right),height:Math.max(0,height-top-bottom)},trackSize,value,pos,vertical);
+		const track=scaleRangeAllocation({width:Math.max(0,width-left-right),height:Math.max(0,height-top-bottom)},trackSize,value,pos,vertical,{before:border(marks.before.cross),after:border(marks.after.cross)});
 		track.x+=left;track.y+=top;allocate(this.contents,track);
 		const trackW=Math.max(0,track.width-cw.leading-cw.trailing),trackH=Math.max(0,track.height-ch.leading-ch.trailing);
 		allocate(this.trough,{x:0,y:0,width:trackW,height:trackH});
@@ -352,7 +409,116 @@ export class GtkScale extends GtkWidget {
 		let vx=pos==='left'?0:pos==='right'?width-value.width:vertical?Math.floor((width-value.width)/2):centerX-Math.floor(value.width/2);
 		let vy=pos==='top'?0:pos==='bottom'?height-value.height:vertical?centerY-Math.floor(value.height/2):Math.floor((height-value.height)/2);
 		allocate(this.valueLabel,{x:clamp(vx,width-value.width),y:clamp(vy,height-value.height),...value});
+		// gtk_range_calc_marks: the slider centre for each mark value
+		for(const mark of this.marks){
+			let r=max>min?Math.max(0,Math.min(1,(mark.value-min)/(max-min))):0;
+			if(!vertical&&style.direction==='rtl')r=1-r;
+			mark.stop=vertical?track.y+th.leading+Math.floor(innerH*r)-Math.floor(sliderH/2)+Math.floor(sliderH/2):track.x+tw.leading+Math.floor(innerW*r)-Math.floor(sliderW/2)+Math.floor(sliderW/2);
+		}
+		this.allocateMarks(track,marks,vertical,vertical?height:width);
 	}
+	// gtk_scale_measure_mark_label, gtk_scale_measure_mark and
+	// gtk_scale_measure_marks: along is the scale orientation, cross the other
+	private markLabelSize(mark:ScaleMark):Size{
+		if(!mark.label)return {width:0,height:0};
+		const pango=measurePangoText(mark.markup??'',{markup:true,singleParagraph:false,width:-1},mark.label)?.logical;
+		if(pango)return {width:pango.width,height:pango.height};
+		const r=mark.label.getBoundingClientRect();return {width:Math.ceil(r.width),height:Math.ceil(r.height)};
+	}
+	private markSize(mark:ScaleMark,axis:Axis):number{
+		const label=mark.label?gadgetSize(mark.label,axis,this.markLabelSize(mark)[axis]):0;
+		return gadgetSize(mark.node,axis,gadgetSize(mark.indicator,axis,0)+label);
+	}
+	private measureMarks(vertical:boolean){
+		const along:Axis=vertical?'height':'width',cross:Axis=vertical?'width':'height';
+		const side=(node:HTMLElement|undefined,position:'top'|'bottom')=>{
+			if(!node)return {along:0,cross:0};
+			const marks=this.marks.filter(m=>m.position===position);
+			return {along:gadgetSize(node,along,marks.reduce((n,m)=>n+this.markSize(m,along),0)),cross:gadgetSize(node,cross,Math.max(0,...marks.map(m=>this.markSize(m,cross))))};
+		};
+		return {before:side(this.topMarks,'top'),after:side(this.bottomMarks,'bottom')};
+	}
+	// gtk_scale_size_allocate (marks part), gtk_scale_allocate_marks and
+	// gtk_scale_allocate_mark; the indicator line is gtk_render_line through
+	// the middle of the indicator box (1px, square caps)
+	private allocateMarks(track:Rect,marks:ReturnType<GtkScale['measureMarks']>,vertical:boolean,length:number):void{
+		const along:Axis=vertical?'height':'width';
+		for(const [node,position,size] of [[this.topMarks,'top',marks.before],[this.bottomMarks,'bottom',marks.after]] as const){
+			if(!node)continue;
+			const rect=vertical?{x:position==='top'?track.x-size.cross:track.x+track.width,y:track.y,width:size.cross,height:track.height}
+				:{x:track.x,y:position==='top'?track.y-size.cross:track.y+track.height,width:track.width,height:size.cross};
+			allocate(node,rect);
+			const ns=getComputedStyle(node);
+			// mark allocations are widget coordinates; the mark nodes are
+			// placed in the marks node's padding box
+			const ox=rect.x+px(ns,'margin-left')+px(ns,'border-left-width'),oy=rect.y+px(ns,'margin-top')+px(ns,'border-top-width');
+			const content={x:rect.x+gadgetPad(node,'width'),y:rect.y+gadgetPad(node,'height'),width:Math.max(0,rect.width-gadgetExtra(node,'width')),height:Math.max(0,rect.height-gadgetExtra(node,'height'))};
+			const list=this.marks.filter(m=>m.position===position);
+			const sizes=list.map(m=>this.markSize(m,along));
+			const starts=scaleMarkPositions(list.map((m,i)=>({stop:m.stop,size:sizes[i],position})),length);
+			list.forEach((m,i)=>{
+				const markRect=vertical?{x:content.x,y:starts[i],width:content.width,height:sizes[i]}:{x:starts[i],y:content.y,width:sizes[i],height:content.height};
+				allocate(m.node,{...markRect,x:markRect.x-ox,y:markRect.y-oy});
+				const ms=getComputedStyle(m.node),mx=markRect.x+px(ms,'margin-left')+px(ms,'border-left-width'),my=markRect.y+px(ms,'margin-top')+px(ms,'border-top-width');
+				const iw=gadgetSize(m.indicator,'width',0),ih=gadgetSize(m.indicator,'height',0);
+				const ind=vertical?{x:position==='top'?markRect.x+markRect.width-iw:markRect.x,y:m.stop-Math.trunc(ih/2),width:iw,height:ih}
+					:{x:m.stop-Math.trunc(iw/2),y:position==='top'?markRect.y+markRect.height-ih:markRect.y,width:iw,height:ih};
+				allocate(m.indicator,{...ind,x:ind.x-mx,y:ind.y-my});
+				const iBox={width:Math.max(0,iw-gadgetExtra(m.indicator,'width')),height:Math.max(0,ih-gadgetExtra(m.indicator,'height'))};
+				Object.assign(m.line.style,vertical?{left:'0px',top:Math.trunc(iBox.height/2)+'px',width:iBox.width+1+'px',height:'1px'}
+					:{left:Math.trunc(iBox.width/2)+'px',top:'0px',width:'1px',height:iBox.height+1+'px'});
+				if(m.label){
+					const lr={...markRect};
+					if(vertical){lr.width=markRect.width-iw;if(position==='bottom')lr.x=ind.x+iw;}
+					else{lr.height=markRect.height-ih;if(position==='bottom')lr.y=ind.y+ih;}
+					allocate(m.label,{...lr,x:lr.x-mx,y:lr.y-my});
+				}
+			});
+		}
+	}
+	// gtk_scale_add_mark: GTK_POS_LEFT and GTK_POS_TOP draw before the
+	// scale, anything else after; the marks stay sorted by value
+	addMark(value:number,position:'left'|'right'|'top'|'bottom',markup:string|null=null):void{
+		const side=position==='left'||position==='top'?'top':'bottom';
+		const doc=this.element.ownerDocument;
+		const gadget=(name:string)=>{const node=doc.createElement('div');node.className='g-'+name;Object.assign(node.style,{position:'absolute',boxSizing:'content-box',pointerEvents:'none'});return node;};
+		let marksNode=side==='top'?this.topMarks:this.bottomMarks;
+		if(!marksNode){
+			marksNode=gadget('marks');marksNode.classList.add(side);
+			if(side==='top'){this.topMarks=marksNode;this.contents.before(marksNode);}
+			else{this.bottomMarks=marksNode;this.contents.after(marksNode);}
+		}
+		const node=gadget('mark'),indicator=gadget('indicator'),line=doc.createElement('div');
+		Object.assign(line.style,{position:'absolute',backgroundColor:'currentColor',pointerEvents:'none'});
+		indicator.append(line);
+		const mark:ScaleMark={value,position:side,markup,node,indicator,line,stop:0};
+		if(markup){
+			const label=gadget('label');label.style.whiteSpace='pre';
+			label.append(pangoMarkup(markup,doc));
+			mark.label=label;
+			// the label node goes before the indicator for marks above
+			if(side==='top')node.append(label,indicator);else node.append(indicator,label);
+			paintPangoText(label,{markup:true,markupText:markup,xalign:0,yalign:0});
+		}else node.append(indicator);
+		let index=this.marks.findIndex(m=>m.value>value);
+		if(index<0)index=this.marks.length;
+		this.marks.splice(index,0,mark);
+		const next=this.marks.slice(index+1).find(m=>m.position===side);
+		if(next)next.node.before(node);else marksNode.append(node);
+		this.element.classList.toggle('marks-before',!!this.topMarks);
+		this.element.classList.toggle('marks-after',!!this.bottomMarks);
+		this.layout();this.queueResize();
+	}
+	// gtk_scale_clear_marks
+	clearMarks():void{
+		for(const m of this.marks)if(m.label)clearPangoText(m.label);
+		this.marks=[];
+		this.topMarks?.remove();this.bottomMarks?.remove();
+		this.topMarks=this.bottomMarks=undefined;
+		this.element.classList.remove('marks-before','marks-after');
+		this.layout();this.queueResize();
+	}
+	getMarks():{value:number;position:'top'|'bottom';markup:string|null}[]{return this.marks.map(({value,position,markup})=>({value,position,markup}));}
 	private update(): void {
 		this.input.min = String(this.getProperty('min'));
 		this.input.max = String(this.getProperty('max'));
@@ -383,7 +549,7 @@ export class GtkScale extends GtkWidget {
 	override getPreferredWidth(){this.layout();return super.getPreferredWidth();}
 	override getPreferredHeight(){this.layout();return super.getPreferredHeight();}
 	override grabFocus():void{this.input.focus({preventScroll:true});}
-	override dispose():void{this.release();this.observer.disconnect();this.element.ownerDocument.removeEventListener('vgtk:theme-changed',this.themeChanged);clearPangoText(this.valueLabel);super.dispose();}
+	override dispose():void{for(const m of this.marks)if(m.label)clearPangoText(m.label);this.release();this.observer.disconnect();this.element.ownerDocument.removeEventListener('vgtk:theme-changed',this.themeChanged);clearPangoText(this.valueLabel);super.dispose();}
 	setValuePos(position:'left'|'right'|'top'|'bottom'):void{this.setProperty('value-pos',position);}
 	refreshValue():void{this.update();}
 	setValue(value: number): void { this.setProperty('value', value); }

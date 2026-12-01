@@ -32,7 +32,6 @@ import {GtkWindow,GtkDialog} from '../../vgtk/widgets/window';
 import {GtkBox} from '../../vgtk/widgets/box';
 import {GtkMenu,GtkMenuItem,GtkImageMenuItem,GtkCheckMenuItem,GtkRadioMenuItem,GtkSeparatorMenuItem} from '../../vgtk/widgets/menu';
 import {GtkMenuBar} from '../../vgtk/widgets/menuBar';
-import {gtkWindowInstallMnemonics} from '../../vgtk/widgets/label';
 import {GtkSettings} from '../../vgtk/widgets/settings';
 import {gtkColorChooserDialogNew,gdkRgbaToString} from '../../vgtk/widgets/colorChooser';
 import {GtkToolbar,GtkToolButton,GtkToolItem,GtkPopover} from '../../vgtk/widgets/misc';
@@ -338,9 +337,11 @@ export class TerminalWindow implements TerminalScreenWindow {
 		const element=this.gtkWindow.element;
 		element.addEventListener('keydown',e=>this.keyPressEvent(e),{capture:true,signal});
 		element.addEventListener('keyup',()=>this.unsetUrgentBell(),{signal});
-		// the menubar items are this window's mnemonic labels (one Alt
-		// dispatch per document, label.ts)
-		gtkWindowInstallMnemonics(element.ownerDocument);
+		// the menubar items are this window's mnemonic labels: Alt shows
+		// their underlines through the bar's window key adapter
+		element.addEventListener('keydown',e=>this.menubar.windowKeyEvent(e),{capture:true,signal});
+		element.addEventListener('keyup',e=>this.menubar.windowKeyEvent(e),{capture:true,signal});
+		element.addEventListener('focusout',e=>{if(!element.contains(e.relatedTarget as Node|null))this.menubar.windowKeyEvent({type:'focusout',key:''});},{signal});
 		element.addEventListener('focusin',e=>{if(!element.contains(e.relatedTarget as Node|null))this.focusInEvent();},{signal});
 		element.addEventListener('focusout',e=>{
 			if(element.contains(e.relatedTarget as Node|null))return;

@@ -132,6 +132,12 @@ export class GtkMenuBar extends GtkContainer {
 		}
 		return false;
 	}
+	// gtk_menu_shell_select_first: the first selectable item, or with
+	// search_sensitive FALSE the first visible one even if insensitive
+	selectFirst(searchSensitive:boolean):void{
+		const item=this.children.find((child):child is GtkMenuItem=>child instanceof GtkMenuItem&&(searchSensitive?child.isSelectable():Boolean(child.getProperty('visible'))));
+		if(item&&item.isSelectable())this.selectItem(item);
+	}
 	windowActivateMenubar(event:MenuBarKeyEvent):boolean{
 		const accel=String(GtkSettings.getDefault().getProperty('gtk-menu-bar-accel')??'F10');
 		const parsed=parseMenuBarAccel(accel);

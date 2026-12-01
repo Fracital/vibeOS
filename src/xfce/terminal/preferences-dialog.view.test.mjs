@@ -17,7 +17,7 @@ const {GtkScale}=await import('../../vgtk/widgets/scale.ts');
 const {GtkEntry}=await import('../../vgtk/widgets/entry.ts');
 const {GtkColorButton}=await import('../../vgtk/widgets/colorButton.ts');
 const {GtkFontButton}=await import('../../vgtk/widgets/fontButton.ts');
-const {XfceShortcutsEditor}=await import('../../vgtk/widgets/xfceShortcutsEditor.ts');
+const {XfceShortcutsEditor}=await import('../libxfce4ui/xfce-shortcuts-editor.ts');
 const {gtkAcceleratorParse}=await import('../../vgtk/widgets/gtkAccelerator.ts');
 const w=await import('./window.ts');
 
