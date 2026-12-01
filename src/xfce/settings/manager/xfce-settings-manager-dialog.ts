@@ -356,6 +356,10 @@ export class XfceSettingsManagerDialog {
 			const store: Row[] = [];
 			for (const element of menu.children) {
 				if (element.kind !== 'menu') continue;
+				// dialog.c:1239-1241: a submenu whose .directory garcon could
+				// not resolve is skipped (directory undefined: a Garcon that
+				// does not report it, assumed resolved)
+				if (element.directory === false) continue;
 				const items: DesktopEntry[] = [];
 				await this.menuCollect(element, items);
 				if (!items.length) continue;

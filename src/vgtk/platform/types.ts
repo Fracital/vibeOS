@@ -81,7 +81,9 @@ export interface DesktopEntry {
 	categories: string[]; keywords: string[]; hidden?: boolean; noDisplay?: boolean;
 	onlyShowIn?: string[]; notShowIn?: string[]; startupNotify?: boolean; actions?: DesktopAction[];
 }
-export interface MenuTree { id: string; name: string; icon?: string; children: MenuNode[] }
+// directory: false when the menu names no .directory file or none of the
+// desktop-directories dirs has it (garcon_menu_get_directory returns NULL)
+export interface MenuTree { id: string; name: string; icon?: string; directory?: boolean; children: MenuNode[] }
 export type MenuNode = ({ kind: 'menu' } & MenuTree) | { kind: 'item'; entry: DesktopEntry } | { kind: 'separator' };
 export interface Garcon {
 	load(menuPath?: string): Promise<MenuTree>;

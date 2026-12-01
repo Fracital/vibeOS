@@ -86,9 +86,9 @@ export class GuestGarcon implements Garcon{
 		for(const root of this.configDirs){try{return xml(await this.text(root+'/menus/xfce-applications.menu'));}catch{}}
 		throw Error('Guest Xfce applications menu not found');
 	}
-	private async directory(name:string):Promise<{name?:string;icon?:string;hidden?:boolean}>{
+	private async directory(name:string):Promise<{name?:string;icon?:string;hidden?:boolean;found?:boolean}>{
 		for(const root of this.dirs){
-			try{const g=ini(await this.text(root+'/desktop-directories/'+name)).get('Desktop Entry');if(g)return {name:localized(g,'Name',this.locale),icon:g.get('Icon'),hidden:boolean(g.get('Hidden'))};}catch{}
+			try{const g=ini(await this.text(root+'/desktop-directories/'+name)).get('Desktop Entry');if(g)return {name:localized(g,'Name',this.locale),icon:g.get('Icon'),hidden:boolean(g.get('Hidden')),found:true};}catch{}
 		}
 		return {};
 	}
@@ -125,7 +125,7 @@ export class GuestGarcon implements Garcon{
 				else if(n.name==='Merge')appendMerge(n.attrs.type??'all');
 			}}else{appendMerge('menus');appendMerge('files');}
 			const cleaned=children.filter((n,i)=>n.kind!=='separator'||i>0&&children[i-1].kind!=='separator'&&children.slice(i+1).some(m=>m.kind!=='separator'));
-			return {id:parent+'/'+id,name:info.name??id,icon:info.icon,children:info.hidden?[]:cleaned};
+			return {id:parent+'/'+id,name:info.name??id,icon:info.icon,directory:info.found===true,children:info.hidden?[]:cleaned};
 		};
 		return build(xmlRoot,'');
 	}
