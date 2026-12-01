@@ -610,4 +610,3 @@ export class ThunarRenamerDialogsView {
 		this.dialogs.clear();
 	}
 }
-

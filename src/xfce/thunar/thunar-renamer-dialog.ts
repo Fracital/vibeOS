@@ -518,4 +518,3 @@ export class ThunarRenamerDialogs {
 		this.dialogs.clear();
 	}
 }
-
