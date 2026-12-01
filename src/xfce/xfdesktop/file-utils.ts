@@ -950,8 +950,11 @@ export async function resolveThemedIcon(icons: { lookup(name: string, size: numb
 }
 
 export interface XfdesktopFileUtilsOptions {
-	// chdir(2) succeeds only for an existing directory
-	fs?: { stat(path: string): Promise<{ directory: boolean }> };
+	// chdir(2) succeeds only for an existing directory; g_find_program_in_path
+	// and helpers.rc for xfce_execute_preferred_application
+	fs?: { stat(path: string): Promise<{ directory: boolean; executable?: boolean }>; readFile?(path: string): Promise<Uint8Array> };
+	// the process environment (PATH, HOME, XDG_CONFIG_HOME)
+	env?: Readonly<Record<string, string>>;
 	// getcwd(3) of the xfdesktop process; undefined makes getcwd fail
 	workingDirectory?: string;
 	// xfce_message_dialog for the per-URI failures of
@@ -1069,13 +1072,69 @@ export class XfdesktopFileUtils {
 	// xfdesktop-file-utils.c xfdesktop_file_utils_open_folders_fallback.
 	// Without an options.reportError sink the first failure is thrown, so a
 	// caller that awaits gets one dialog.
+	// glib gutils.c g_find_program_in_path, over the guest file system
+	private async findProgramInPath(program: string): Promise<string | null> {
+		const fs = this.options.fs;
+		if (!fs) return null;
+		if (program.includes('/')) {
+			try { const info = await fs.stat(program); return !info.directory && info.executable !== false ? program : null; } catch { return null; }
+		}
+		for (const dir of (this.options.env?.PATH ?? '/bin:/usr/bin:.').split(':')) {
+			const path = (dir || '.').replace(/\/$/, '') + '/' + program;
+			try {
+				const info = await fs.stat(path);
+				if (!info.directory && info.executable !== false) return path;
+			} catch { /* absent */ }
+		}
+		return null;
+	}
+
+	// libxfce4ui xfce-execute.c find_fallback_application_from_rc_file
+	private async findFallbackApplicationFromRcFile(category: string): Promise<string | null> {
+		const env = this.options.env ?? {};
+		const cfg = (env.XDG_CONFIG_HOME || (env.HOME || '/') .replace(/\/$/, '') + '/.config') + '/xfce4/helpers.rc';
+		let contents: string;
+		try { contents = new TextDecoder().decode(await this.options.fs!.readFile!(cfg)); } catch { return null; }
+		// g_key_file over "[Default]\n" + contents, the first group's key
+		let group = 'Default';
+		for (const raw of ('[Default]\n' + contents).split('\n')) {
+			const line = raw.trim();
+			const header = /^\[(.*)\]$/.exec(line);
+			if (header) { group = header[1]; continue; }
+			const eq = line.indexOf('=');
+			if (group === 'Default' && eq > 0 && line.slice(0, eq).trim() === category) return this.findProgramInPath(line.slice(eq + 1).trim());
+		}
+		return null;
+	}
+
+	// libxfce4ui xfce-execute.c xfce_execute_preferred_application (category,
+	// parameter, working_directory NULL, envp NULL). The xdg-mime query
+	// fallback (find_fallback_application_from_xdg_mime) is not translated:
+	// the guest always has xfce4-mime-helper.
+	private async executePreferredApplication(category: string, parameter: string | null): Promise<void> {
+		const argv: string[] = [];
+		const helper = this.options.fs ? await this.findProgramInPath('xfce4-mime-helper') : '/usr/bin/xfce4-mime-helper';
+		if (helper !== null) {
+			argv.push(helper, '--launch', category);
+		} else {
+			const path = this.options.fs?.readFile ? await this.findFallbackApplicationFromRcFile(category) : null;
+			if (path === null) throw Object.assign(Error('Could not find fallback ' + category + ' application'), { domain: 'g-exec-error-quark', code: 0 });
+			argv.push(path);
+		}
+		if (parameter !== null) argv.push(parameter);
+		await this.launcher.spawn(argv);
+	}
+
 	private async openFoldersFallback(uris: string[], reportErrors: boolean): Promise<boolean> {
 		let succeeded = true;
 		let firstError: unknown;
 		for (const uri of uris) {
 			try {
-				// xfce_execute_preferred_application ("FileManager", uri, NULL, NULL)
-				await this.launcher.spawn(['xfce-open', '--launch', 'FileManager', uri]);
+				// xfce_execute_preferred_application ("FileManager", uri, NULL, NULL):
+				// the wasm build spawns /usr/bin/xfce4-mime-helper --launch
+				// FileManager <uri>, which starts Thunar; xfce-open went to the
+				// page's own launcher instead.
+				await this.executePreferredApplication('FileManager', uri);
 			} catch (error) {
 				if (reportErrors) {
 					if (this.options.reportError) this.options.reportError(this.reportOpenFoldersError(error));

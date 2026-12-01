@@ -248,7 +248,7 @@ test('file manager calls match upstream XML and fall back only for open folders'
 	await utils.init(); calls.length = 0;
 	await utils.openFolders(['/Desktop'], 42);
 	assert.deepEqual(calls[0], ['org.freedesktop.FileManager1', '/org/freedesktop/FileManager1', 'org.freedesktop.FileManager1', 'ShowFolders', 'ass', [['file:///Desktop'], '_TIME42']]);
-	assert.deepEqual(opens, [['xfce-open', '--launch', 'FileManager', 'file:///Desktop']]);
+	assert.deepEqual(opens, [['/usr/bin/xfce4-mime-helper', '--launch', 'FileManager', 'file:///Desktop']]);
 	await utils.renameFile('/Desktop/a', 42);
 	await utils.unlinkFiles(['/Desktop/a'], 42);
 	await utils.trashFiles(['/Desktop/a'], 42);
@@ -311,7 +311,7 @@ test('file-manager absent proxy branches preserve operation-specific errors and 
 	assert.equal(calls.at(-1)[3], 'ShowItemProperties');
 	utils.cleanup();
 	await utils.openFolders(['/Desktop/a'], 1);
-	assert.deepEqual(opens, [['xfce-open', '--launch', 'FileManager', 'file:///Desktop/a']]);
+	assert.deepEqual(opens, [['/usr/bin/xfce4-mime-helper', '--launch', 'FileManager', 'file:///Desktop/a']]);
 	await assert.rejects(utils.showPropertiesDialog(['/Desktop/a'], 1), e => e.title === 'File Properties Error');
 });
 

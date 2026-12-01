@@ -116,7 +116,8 @@ export class XfdesktopWorker implements LegacyIconBackend {
 	) {
 		this.services = context.services;
 		this.fileUtils = new XfdesktopFileUtils(this.services.bus, this.services.launcher, 'Broadway',
-			(monitorId, busy) => this.context.send('desktop-file-cursor', message({ monitorId, busy })));
+			(monitorId, busy) => this.context.send('desktop-file-cursor', message({ monitorId, busy })),
+			{ fs: this.services.fs, env: this.services.env });
 	}
 
 	reportError = (error: unknown): void => {

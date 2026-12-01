@@ -189,7 +189,7 @@ test('absent proxies report the operation-specific xfce_message_dialog text', as
 	await expect(utils.transferFiles('copy', ['/a'], ['/t/a'], 1), 'Transfer Error', 'The file transfer could not be performed');
 	assert.deepEqual(bus.calls.filter(call => call[0] !== 'org.freedesktop.DBus'), []);
 	await utils.openFolders(['/Desktop', '/Other'], 5);
-	assert.deepEqual(opens, [['xfce-open', '--launch', 'FileManager', 'file:///Desktop'], ['xfce-open', '--launch', 'FileManager', 'file:///Other']]);
+	assert.deepEqual(opens, [['/usr/bin/xfce4-mime-helper', '--launch', 'FileManager', 'file:///Desktop'], ['/usr/bin/xfce4-mime-helper', '--launch', 'FileManager', 'file:///Other']]);
 });
 
 test('async errors: local timeouts are silent, every other error is the generic dialog', async () => {
@@ -211,7 +211,7 @@ test('async errors: local timeouts are silent, every other error is the generic 
 	// show_folders_finished: fallback first; the original error only if it fails
 	failure = Error('ShowFolders failed');
 	const spawned = [];
-	const fallback = new XfdesktopFileUtils(bus, { spawn: async argv => { spawned.push(argv); throw Error('no xfce-open'); } }, '');
+	const fallback = new XfdesktopFileUtils(bus, { spawn: async argv => { spawned.push(argv); throw Error('no xfce4-mime-helper'); } }, '');
 	await fallback.init();
 	await assert.rejects(fallback.openFolders(['/d'], 1), e => e.title === 'Launch Error' && e.primary === 'The folder could not be opened' && e.secondary === 'ShowFolders failed');
 	assert.equal(spawned.length, 1);
