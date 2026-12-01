@@ -239,4 +239,3 @@ export async function runSettingsProgram(io: NativeCliInvocation, services: Plat
 		await view.close();
 	}
 }
-

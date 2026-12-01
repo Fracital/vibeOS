@@ -7,8 +7,8 @@
 // XfceTitledDialog is a GtkDialog
 // here: vgtk has no titled dialog.
 //
-// Replaces src/xfce/xfwm4-settings/shortcut-dialog.ts DialogPresenter.capture
-// and the capture dialog of src/xfce/xfdesktop-settings/xfce-shortcuts-editor.view.ts.
+// Used by the xfwm4-settings, xfce4-keyboard-settings and xfdesktop-settings
+// ports (the last through XfceShortcutsEditor).
 
 import { GtkBox, GtkDialog, GtkImage, GtkLabel, captureShortcut, type GtkWindow } from '../../vgtk/index';
 import type { DesktopKeyboardGrab } from '../../vgtk/widgets/inputGrab';

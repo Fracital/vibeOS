@@ -243,4 +243,3 @@ test('real folder enumeration filters by bytes and changes the actual workspace 
 	await state.xfdesktop_background_settings_destroy();
 	assert.deepEqual(errors,[]);
 });
-
