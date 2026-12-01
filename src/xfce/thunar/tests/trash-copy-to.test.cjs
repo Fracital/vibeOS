@@ -14,7 +14,9 @@ async function fixture(){
 		async createExclusive(p,bytes,mode){kernel.page('create',p,{exclusive:true,bytes,mode})},
 		async copyNoReplace(a,b,mode){kernel.page('copy',a,{destination:b,overwrite:false,mode})},
 		async mkdir(p,recursive){if(recursive){let cur='';for(const part of p.split('/').filter(Boolean)){cur+='/'+part;try{kernel.page('mkdir',cur)}catch{}}}else kernel.page('mkdir',p)},
-		async rename(a,b){kernel.page('rename',a,b)},async unlink(p){kernel.page('unlink',p)},
+		async rename(a,b){kernel.page('rename',a,b)},
+		// the session page's unlink removes a file or an empty folder (nativeFs.ts layout.rm)
+		async unlink(p){kernel.page(kernel.page('lstat',p).type==='dir'?'rmdir':'unlink',p)},
 	};
 	return {kernel,fs};
 }
@@ -43,4 +45,17 @@ test('copy to explicit targets, a duplicate name for a self copy, a count mismat
 	assert.deepEqual(await copyTo(fs,['/home/user/d/a.txt'],['/home/user/d/a.txt']),['/home/user/d/a (copy 1).txt']);
 	await assert.rejects(copyTo(fs,['/home/user/d/a.txt'],['/home/user/d/b.txt']),{code:'EXISTS'});
 	await assert.rejects(copyTo(fs,['/home/user/d/a.txt'],[]),{code:'INVALID_ARGUMENT'});
+});
+test('unlink deletes a tree children first and leaves siblings',async()=>{
+	const {fs}=await fixture();
+	const {unlinkFiles}=require('../thunar-io-jobs.ts');
+	await fs.mkdir('/home/user/d/tree/inner',true);
+	await fs.createExclusive('/home/user/d/tree/inner/x',new TextEncoder().encode('x'));
+	await fs.createExclusive('/home/user/d/tree/y',new TextEncoder().encode('y'));
+	await fs.createExclusive('/home/user/d/keep',new TextEncoder().encode('k'));
+	const removed=[];const spy={...fs,async unlink(p){removed.push(p);return fs.unlink(p)}};
+	await unlinkFiles(spy,['file:///home/user/d/tree']);
+	assert.deepEqual(removed,['/home/user/d/tree/inner/x','/home/user/d/tree/inner','/home/user/d/tree/y','/home/user/d/tree']);
+	assert.deepEqual((await fs.readDir('/home/user/d')).filter(n=>n!=='.'&&n!=='..'),['keep']);
+	await assert.rejects(unlinkFiles(fs,['/home/user/d/none']),{code:'NOT_FOUND'});
 });

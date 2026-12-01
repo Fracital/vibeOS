@@ -139,6 +139,9 @@ export async function runThunar(io:NativeCliInvocation,services:PlatformServices
 	const metadata=new ThunarFileMetadata(services.fs,services.icons,services.env);
 	const types=new ContentTypes(services,metadata);
 	const bound=new Map<GtkWindowRecord,HostWindow>();
+	// gtk_dialog_run replies, by request id
+	const dialogs=new Map<number,(response:number)=>void>();
+	let dialogId=0;
 	let windows!:GtkApplicationWindows;
 	let app!:ThunarApplication;
 	const encoder=new TextEncoder();
@@ -308,6 +311,12 @@ export async function runThunar(io:NativeCliInvocation,services:PlatformServices
 				const record=await windows.open({title:'Thunar',iconName:'org.xfce.thunar',width:640,height:480},(message:ProgramMessage)=>{
 					// thunar_window_set_current_directory once the view is mapped
 					if(message.type==='window-init'&&uri)return handle.worker?.receive({...message,payload:uri});
+					if(message.type==='app-message-dialog-response'){
+						const reply=message.payload as {id?:number;response?:number}|undefined;
+						const pending=reply?.id===undefined?undefined:dialogs.get(reply.id);
+						if(pending){dialogs.delete(reply!.id!);pending(typeof reply!.response==='number'?reply!.response:-4);}
+						return;
+					}
 					return handle.worker?.receive(message);
 				},()=>destroy(handle));
 				handle.record=record;native=record.window;context.id=native.id;
@@ -331,6 +340,18 @@ export async function runThunar(io:NativeCliInvocation,services:PlatformServices
 		// the port, so the dialog text goes to the primary's stderr
 		async showError(_parent,error,title){
 			await io.stderr(encoder.encode('Thunar: '+title+': '+(error instanceof Error?error.message:String(error))+'\n'));
+		},
+		// gtk_dialog_run on a GtkMessageDialog transient for the topmost
+		// Thunar window; a window that goes away answers GTK_RESPONSE_DELETE_EVENT
+		async messageDialog(_parent,spec){
+			const record=windows.activeWindow,handle=record&&bound.get(record);
+			if(!record||!handle||handle.closed)throw notPorted('A Thunar dialog without a Thunar window');
+			const id=++dialogId;
+			return await new Promise<number>(resolve=>{
+				dialogs.set(id,resolve);
+				record.window.send('app-message-dialog',{id,spec} as unknown as CloneValue);
+				const watch=setInterval(()=>{if(handle.closed&&dialogs.get(id)===resolve){dialogs.delete(id);clearInterval(watch);resolve(-4);}else if(!dialogs.has(id))clearInterval(watch);},500);
+			});
 		},
 		launchFile,
 		executeFile:(_app,file,workingDirectory,parent,inTerminal,fileList,startupId)=>executeFile(file,workingDirectory,parent,inTerminal,fileList,startupId),

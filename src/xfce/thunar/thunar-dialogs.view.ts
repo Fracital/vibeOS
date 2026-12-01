@@ -128,3 +128,19 @@ export function showOpenFoldersDialog(context:ViewContext,count:number,respond:(
 	catch(error){close(false);throw error}
 	return()=>close(false);
 }
+
+// A GtkMessageDialog the application runs with gtk_dialog_run, transient for
+// the topmost Thunar window (thunar_util_find_associated_window).
+export interface AppMessageDialogSpec {title:string;messageType:string;text:string;secondaryText?:string;buttons:[label:string,response:number][];defaultResponse?:number}
+export function showAppMessageDialog(context:ViewContext,spec:AppMessageDialogSpec,respond:(response:number)=>void):()=>void{
+	if(!context.mountTransient){respond(-4);return()=>{}}
+	const dialog=new GtkMessageDialog({title:spec.title,modal:true,'message-type':spec.messageType,text:spec.text,...(spec.secondaryText?{'secondary-text':spec.secondaryText}:{})});
+	for(const [label,response] of spec.buttons)dialog.addButton(label,response);
+	if(spec.defaultResponse!==undefined)dialog.setDefaultResponse(spec.defaultResponse);
+	let closed=false,release:()=>void=()=>{};
+	const close=(response:number)=>{if(closed)return;closed=true;release();dialog.destroy();respond(response)};
+	dialog.connect('response',(_sender,id:number)=>close(id));
+	try{release=context.mountTransient(dialog);dialog.present()}
+	catch(error){close(-4);throw error}
+	return()=>close(-4);
+}

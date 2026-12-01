@@ -28,7 +28,7 @@ import { ThunarDetailsView } from './thunar-details-view.view';
 import { ThunarPathEntryView } from './thunar-path-entry.view';
 import { ThunarLocationButtonsView } from './thunar-location-buttons.view';
 import type { PathEntryResult } from './thunar-path-entry';
-import { showCreateFileDialog, showCopyConflictDialog, showSelectPatternDialog, showErrorDialog, showRenameFileDialog, showOpenFoldersDialog } from './thunar-dialogs.view';
+import { showCreateFileDialog, showCopyConflictDialog, showSelectPatternDialog, showErrorDialog, showRenameFileDialog, showOpenFoldersDialog, showAppMessageDialog, type AppMessageDialogSpec } from './thunar-dialogs.view';
 type MenuAction=[label:string,action?:string];
 const menus:Record<string,MenuAction[]>={
 	File:[['New Tab','new-tab'],['New Window','new-window'],['Create Folder...','request-create-folder'],['Create Document: Empty File','request-create-file'],['Open','open-selected'],['Open in New Tab','open-in-new-tabs'],['Open in New Window','open-in-new-windows'],['Open With','open-with-menu'],['Properties...'],['Close Tab','close-tab'],['Close Window','close']],
@@ -386,6 +386,11 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 				case 'select-pattern-dialog':{
 					const data=message.payload as unknown as {id:number;iconUrl:string};
 					closeDialog?.();closeDialog=showSelectPatternDialog(context,data.iconUrl,result=>{closeDialog=undefined;if(!disposed)context.send('select-pattern-response',{id:data.id,...result})});break;
+				}
+				case 'app-message-dialog':{
+					// application-modal: it does not replace this window's own dialog
+					const data=message.payload as unknown as {id:number;spec:AppMessageDialogSpec};
+					showAppMessageDialog(context,data.spec,response=>{if(!disposed)context.send('app-message-dialog-response',{id:data.id,response})});break;
 				}
 				case 'open-folders-dialog':{
 					const data=message.payload as unknown as {id:number;count:number};

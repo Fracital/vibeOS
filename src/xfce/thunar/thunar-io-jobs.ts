@@ -117,3 +117,24 @@ export async function trashFile(fs:TrashFileSystem,path:string,home:string,dataH
 		return target;
 	}
 }
+
+export type UnlinkFileSystem=Pick<FileSystem,'lstat'|'readDir'|'unlink'>;
+// _thunar_io_jobs_unlink: collect each tree without following symlinks
+// (_tij_collect_nofollow), then delete children before their folder.
+export async function unlinkFiles(fs:UnlinkFileSystem,paths:readonly string[],signal?:AbortSignal):Promise<void>{
+	if(!fs.lstat)throw new GioError('NOT_SUPPORTED','Deleting files is not supported');
+	const order:string[]=[];
+	const collect=async(path:string)=>{
+		if(signal?.aborted)throw new GioError('CANCELLED','Operation was cancelled');
+		let info;
+		try{info=await fs.lstat!(path)}catch(error){throw queryError(error,path)}
+		if(info.directory&&!(info.symlink===true||info.kind==='symbolic-link'))
+			for(const name of await fs.readDir(path))if(name!=='.'&&name!=='..')await collect(childPath(path,name));
+		order.push(path);
+	};
+	for(const path of paths)await collect(localLocation(path).path);
+	for(const path of order){
+		if(signal?.aborted)throw new GioError('CANCELLED','Operation was cancelled');
+		try{await fs.unlink(path)}catch(error){throw queryError(error,path)}
+	}
+}

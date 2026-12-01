@@ -14,7 +14,8 @@
 // operations below need are named in the GError each one returns.
 import { ThunarFileCache, GioError, fileLocation, localLocation, type ThunarFile } from './thunar-file';
 import { copyTo, copyInto, moveInto, linkInto, type TransferFileSystem } from './thunar-transfer-job';
-import { trashFile, type TrashFileSystem } from './thunar-io-jobs';
+import { trashFile, unlinkFiles, type TrashFileSystem } from './thunar-io-jobs';
+import type { AppMessageDialogSpec } from './thunar-dialogs.view';
 import { pokeFile, type BrowserMountOperations } from './thunar-browser';
 import { ThunarDBusService, type ThunarDBusApplication, type ThunarDBusWindow, type ThunarScreen } from './thunar-dbus-service';
 import type { ThunarPreferences } from './thunar-preferences';
@@ -217,6 +218,8 @@ export interface ThunarApplicationPlatform {
 	executeFile(app:ThunarApplication,file:ThunarFile,workingDirectory:string|null,parent:ThunarParent,inTerminal:boolean,files:readonly string[],startupId:string|null):Promise<void>;
 	// whether g_chdir into path would succeed
 	isDirectory(path:string):Promise<boolean>;
+	// gtk_dialog_run on a modal GtkMessageDialog: the response id
+	messageDialog(parent:ThunarParent,spec:AppMessageDialogSpec):Promise<number>;
 }
 
 // the GError an operation returns when its dialog or job is not ported
@@ -517,9 +520,34 @@ export class ThunarApplication implements ThunarDBusApplication {
 		this.launchJob(screen,'Creating symbolic links in "'+displayName(target)+'"...',()=>linkInto(this.platform.fs,list,target));
 	}
 	// thunar_application_unlink_files: confirmation dialog, then the unlink job
-	async unlinkFiles(_screen:ThunarScreen,files:readonly ThunarFile[]):Promise<void>{
+	async unlinkFiles(screen:ThunarScreen,files:readonly ThunarFile[]):Promise<void>{
 		if(!files.length)return;
-		throw notPorted('The delete confirmation dialog and unlink job (thunar_io_jobs_unlink_files)');
+		// thunar_application_drop_descendant_files_from_list
+		const paths=this.collectTargets(files.map(file=>file.uri));
+		if(!await this.confirmFileRemoval(screen,files.filter(file=>paths.includes(localLocation(file.uri).path)),true))return;
+		this.launchJob(screen,'Deleting files...',()=>unlinkFiles(this.platform.fs,paths));
+	}
+	// _thunar_application_confirm_file_removal
+	private async confirmFileRemoval(parent:ThunarParent,files:readonly ThunarFile[],willUnlink:boolean):Promise<boolean>{
+		let message:string;
+		if(files.length===1){
+			const basename=files[0].getBasename(),display=files[0].getDisplayName?.()??basename;
+			const match=basename===display;
+			message=willUnlink
+				?(match?'Are you sure that you want to\npermanently delete "'+display+'"?':'Are you sure that you want to\npermanently delete "'+display+'" ('+basename+')?')
+				:(match?'Are you sure that you want to\nmove "'+display+'" to trash ?':'Are you sure that you want to\nmove "'+display+'" ('+basename+') to trash ?');
+		}else{
+			const n=files.length;
+			message=willUnlink
+				?(n===1?'Are you sure that you want to permanently\ndelete the selected file?':'Are you sure that you want to permanently\ndelete the '+n+' selected files?')
+				:(n===1?'Are you sure that you want to\nmove the selected file to trash?':'Are you sure that you want to\nmove the '+n+' selected files to trash?');
+		}
+		const response=await this.platform.messageDialog(parent,{
+			title:'Attention',messageType:'question',text:message,
+			...(willUnlink?{secondaryText:'If you delete a file, it is permanently lost.'}:{}),
+			buttons:[['_Cancel',-6],[willUnlink?'_Delete':'Move to Trash',-8]],defaultResponse:-8,
+		});
+		return response===-8;
 	}
 	// thunar_application_trash_files: an empty list fails its precondition
 	// and does nothing; _thunar_io_jobs_trash runs g_file_trash per file

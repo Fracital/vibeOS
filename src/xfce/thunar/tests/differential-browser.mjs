@@ -80,6 +80,14 @@ async function side(query) {
 			await pause(400);
 			return true;
 		};
+		const returnTop = async () => {
+			const top = (await windows()).at(-1);
+			if (!top) return null;
+			await page.click(top.x + top.w / 2, top.y + 12);
+			await pause(300);
+			await page.key('Return');
+			return top.title;
+		};
 		const escapeTop = async () => {
 			const list = await windows();
 			const top = list.at(-1);
@@ -93,12 +101,13 @@ async function side(query) {
 		// Fixture: the same bytes on both sides, created before Thunar starts.
 		await page.eval(inSession(`
 			const enc = (t) => new TextEncoder().encode(t);
-			for (const dir of ['${ROOT}', '${ROOT}/sub', '${ROOT}/dest', '${ROOT}/empty']) await s.fs('mkdir', dir).catch(() => {});
+			for (const dir of ['${ROOT}', '${ROOT}/sub', '${ROOT}/dest', '${ROOT}/empty', '${ROOT}/deldir']) await s.fs('mkdir', dir).catch(() => {});
 			await s.fs('write', '${ROOT}/a.txt', enc('alpha\\n'));
 			await s.fs('write', '${ROOT}/b.txt', enc('beta\\n'));
 			await s.fs('write', '${ROOT}/c.txt', enc('gamma\\n'));
 			await s.fs('write', '${ROOT}/trash-me.txt', enc('trash\\n'));
 			await s.fs('write', '${ROOT}/delete-me.txt', enc('delete\\n'));
+			await s.fs('write', '${ROOT}/deldir/f.txt', enc('f\\n'));
 			await s.fs('write', '${ROOT}/rename-me.txt', enc('rename\\n'));
 			await s.fs('write', '${ROOT}/sub/d.txt', enc('delta\\n'));
 			await s.fs('write', '${ROOT}/run.sh', enc('#!/bin/sh\\necho ran > ${ROOT}/ran.txt\\n'));
@@ -141,8 +150,14 @@ async function side(query) {
 		await step('dbus CopyTo length mismatch', () => d.dbus({ ...FM, member: 'CopyTo', signature: 'sasasss', values: [ROOT, ['a.txt', 'b.txt'], ['x.txt'], '', ''] }));
 		await step('dbus MoveToTrash', () => d.dbus({ ...TR, member: 'MoveToTrash', signature: 'ass', values: [[ROOT + '/trash-me.txt'], '', ''] }));
 		await step('dbus QueryTrash full', () => d.dbus({ ...TR, member: 'QueryTrash', signature: '', values: [] }));
-		await step('dbus UnlinkFiles', () => d.dbus({ ...FM, member: 'UnlinkFiles', signature: 'sass', values: [ROOT, ['delete-me.txt'], '', ''] }));
+		await step('dbus UnlinkFiles cancel', () => d.dbus({ ...FM, member: 'UnlinkFiles', signature: 'sass', values: [ROOT, ['delete-me.txt'], '', ''] }));
 		await step('escape after UnlinkFiles', escapeTop);
+		await step('dbus UnlinkFiles two', async () => {
+			const reply = d.dbus({ ...FM, member: 'UnlinkFiles', signature: 'sass', values: [ROOT, ['delete-me.txt', 'deldir'], '', ''] });
+			await pause(d.T(4000));
+			await returnTop();
+			return reply;
+		});
 		await step('dbus RenameFile', () => d.dbus({ ...FM, member: 'RenameFile', signature: 'sss', values: [uri(ROOT + '/rename-me.txt'), '', ''] }));
 		await step('escape after RenameFile', escapeTop);
 		await step('dbus CreateFile folder', () => d.dbus({ ...FM, member: 'CreateFile', signature: 'ssss', values: [uri(ROOT), 'inode/directory', '', ''] }));
