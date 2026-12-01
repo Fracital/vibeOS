@@ -212,7 +212,7 @@ class AppfinderView implements ViewProgram {
 		const singleClick = this.settings['/single-click-execute'];
 		const view = iconView
 			? new GtkIconView({ model: this.itemModel, 'pixbuf-column': 2, 'text-column': 1, 'tooltip-column': 4, 'selection-mode': 'single', 'row-spacing': 0, 'single-click-activate': singleClick, visible: true })
-			: new GtkTreeView({ model: this.itemModel, 'headers-visible': false, 'selection-mode': 'single', 'activate-on-single-click': singleClick, visible: true });
+			: new GtkTreeView({ model: this.itemModel, 'headers-visible': false, 'selection-mode': 'single', 'activate-on-single-click': singleClick, 'tooltip-column': 4, visible: true });
 		if (view instanceof GtkTreeView) {
 			view.appendColumn(new GtkTreeViewColumn({ textColumn: 1, iconColumn: 2, markupColumn: 3, spacing: 2, expand: true }));
 			view.connect('key-press-event', (_, event: KeyboardEvent) => this.treeviewKeyPressEvent(event));

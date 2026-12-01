@@ -2,6 +2,7 @@
 // XfceIconView cell requisition and integer allocation; stable model iterators.
 import {scrollViewport,viewportRect,scrollDelta,validAlign} from './viewScroll';
 import { pangoMarkup } from './label';
+import { parseMarkup } from '../theme/pango/markup';
 import {iconCellTextOptions,measurePangoText,paintPangoText,clearPangoText} from '../theme/paintText';
 import {paintPixbuf,clearPixbuf} from '../theme/pixbufPaint';
 import {layoutIcons,type CellRequest,type IconLayout,type IconAllocation} from './iconLayout';
@@ -143,7 +144,7 @@ export class GtkIconView extends GtkWidget {
 			const tooltip=this.getProperty<number>('tooltip-column');
 			// tooltip-column holds Pango markup (gtk_tooltip_set_markup); the
 			// browser title tooltip shows its text without the tags
-			if(tooltip>=0)item.title=pangoMarkup(String(model.get(iter,tooltip)??''),item.ownerDocument).textContent??'';
+			if(tooltip>=0)item.title=tooltipMarkupText(String(model.get(iter,tooltip)??''));
 			item.onfocus=()=>{if(item.matches(':focus-visible')){this.cursor=iter;this.drawKeyFocus=true;this.updateCursorFocus();}};
 			item.onkeydown = event => { if (event.key === 'Enter') this.emit('item-activated', model.getPath(iter)); };
 			this.nodes.set(iter, item);
@@ -446,4 +447,10 @@ export class GtkIconView extends GtkWidget {
 		for (const id of this.signals) this.model?.disconnect(id);
 		super.dispose();
 	}
+}
+
+// The text a tooltip shows for tooltip-column markup; markup Pango rejects
+// leaves the tooltip label empty.
+export function tooltipMarkupText(markup: string): string {
+	try { return parseMarkup(markup).text; } catch { return ''; }
 }
