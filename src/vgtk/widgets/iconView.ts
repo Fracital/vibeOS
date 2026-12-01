@@ -274,6 +274,20 @@ export class GtkIconView extends GtkWidget {
 		const pixbuf=this.cellNodes.get(hit.iter)?.image!==undefined;
 		return {path:this.model!.getPath(hit.iter),cell:pixbuf&&hit.cell===0?'pixbuf':'text'};
 	}
+	// gtk_icon_view_get_cursor (the path; vgtk has no cell objects)
+	getCursor():TreePath|undefined{
+		return this.cursor&&this.model?.has(this.cursor)?this.model.getPath(this.cursor):undefined;
+	}
+	// gtk_icon_view_get_item_row and _get_item_column: -1 for a path with
+	// no item or before the first allocation
+	getItemRow(path:TreePath):number{return this.itemAllocation(path)?.row??-1;}
+	getItemColumn(path:TreePath):number{return this.itemAllocation(path)?.col??-1;}
+	private itemAllocation(path:TreePath):IconAllocation|undefined{
+		const iter=this.model?.getIter(path);
+		if(!iter)return undefined;
+		const index=[...this.cellNodes.keys()].indexOf(iter);
+		return index<0?undefined:this.allocations()?.[index];
+	}
 	private hasFocus():boolean{return this.element.contains(this.element.ownerDocument.activeElement);}
 	private unselectAllInternal():boolean{
 		if(this.getProperty('selection-mode')==='none'||!this.selected.size)return false;
