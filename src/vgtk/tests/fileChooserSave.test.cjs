@@ -40,7 +40,7 @@ function saveDialog(properties={},host={}){
 const rows=dialog=>dialog.element.querySelectorAll('button').filter(b=>!b.closest('.dialog-action-area')&&!b.classList.contains('combo')&&b.textContent&&b.textContent!=='Up').map(b=>b.textContent);
 const messageText=d=>d.element.querySelectorAll('span.g-label').map(s=>s.textContent).filter(Boolean);
 
-test('save_widgets_create: a Name entry with a _Name: mnemonic above the listing, Save is always sensitive',()=>{
+test('save_widgets_create: a Name entry with a _Name: mnemonic above the listing, Save follows the name',()=>{
 	const {dialog}=saveDialog();
 	const entry=dialog.getLocationEntry();
 	assert.ok(entry,'GTK_FILE_CHOOSER_ACTION_SAVE has the location entry');
@@ -51,9 +51,16 @@ test('save_widgets_create: a Name entry with a _Name: mnemonic above the listing
 	assert.equal(label.getMnemonicWidget(),entry);
 	assert.equal(label.getMnemonicKeyval(),0x6e);
 	const accept=dialog.getActionArea().getChildren().map(b=>[b.element.textContent,b.getProperty('sensitive')]);
-	assert.deepEqual(accept,[['Cancel',true],['Save',true]]);
+	// the wasm GTK 3.24 save dialog maps with Save insensitive while Name
+	// is empty (gtk_file_chooser_get_uris has nothing) and sensitive once
+	// it has text
+	assert.deepEqual(accept,[['Cancel',true],['Save',false]]);
 	dialog.requestFolder('/home/u');
+	assert.equal(dialog.getActionArea().getChildren()[1].getProperty('sensitive'),false);
+	entry.setText('x.txt');
 	assert.equal(dialog.getActionArea().getChildren()[1].getProperty('sensitive'),true);
+	entry.setText('');
+	assert.equal(dialog.getActionArea().getChildren()[1].getProperty('sensitive'),false);
 	assert.deepEqual(rows(dialog),['notes.txt','sub','pic.png','anim.gif']);
 	dialog.destroy();
 });

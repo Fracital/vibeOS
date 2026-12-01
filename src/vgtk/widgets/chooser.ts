@@ -23,6 +23,7 @@ import { GtkImage } from './image';
 import { GtkComboBoxText, GtkPopover } from './misc';
 import { GtkSpinButton } from './spinButton';
 import type { GtkWidget, WidgetProperties } from './widget';
+import { GtkSettings } from './settings';
 
 // GtkFileFilterFlags
 export const GTK_FILE_FILTER_FILENAME=1,GTK_FILE_FILTER_URI=2,GTK_FILE_FILTER_DISPLAY_NAME=4,GTK_FILE_FILTER_MIME_TYPE=8;
@@ -195,6 +196,13 @@ const basename=(path:string)=>path==='/'?'/':path.split('/').filter(Boolean).pop
 const dirname=(path:string)=>guestPath(path+'/..');
 const errorText=(error:unknown)=>error instanceof Error?error.message:String(error);
 
+// the CSS font-size of gtk-font-name in pixels: points at 96 dpi, or an
+// absolute "px" size as pango_font_description_from_string reads it
+export function fileChooserFontPixels(font:string):number{
+	const m=/(\d+(?:\.\d+)?)(px)?\s*$/.exec(font);
+	const size=m?Number(m[1]):10;
+	return m?.[2]?size:size*96/72;
+}
 export class GtkFileChooserDialog extends GtkDialog {
 	private readonly pathLabel:GtkLabel;
 	private readonly listing:GtkBox;
@@ -246,11 +254,27 @@ export class GtkFileChooserDialog extends GtkDialog {
 		area.packStart(this.listing,true,true);
 		this.addButton('Cancel',GTK_RESPONSE_CANCEL);
 		this.accept=this.addButton(this.isSave()?'Save':'Open',GTK_RESPONSE_ACCEPT);
-		this.accept.setSensitive(this.isSave());
+		this.accept.setSensitive(false);
 		this.setDefaultResponse(GTK_RESPONSE_ACCEPT);
 		this.updateAppearance();
+		// file_chooser_widget_default_size_changed: with no saved
+		// window-size, find_good_size_from_style gives NUM_CHARS 60 by
+		// NUM_LINES 45 times the font size in pixels (gint truncation)
+		const px=fileChooserFontPixels(String(GtkSettings.getDefault().getProperty('gtk-font-name')??''));
+		this.setDefaultSize(Math.trunc(px*60),Math.trunc(px*45));
 	}
 	private isSave():boolean{return this.getProperty('action')==='save';}
+	// file_chooser_widget_selection_changed in save mode: the name entry or
+	// a selected row gives gtk_file_chooser_get_uris a file
+	private updateSaveSensitivity():void{
+		if(this.isSave())this.accept?.setSensitive(Boolean(this.locationEntry?.getText())||Boolean(this.selected));
+	}
+	// gtkfilechooserdialog.c map: gtk_file_chooser_widget_initial_focus
+	// focuses the location entry in save mode
+	override present():void{
+		super.present();
+		if(this.isSave())this.locationEntry?.grabFocus();
+	}
 	// update_appearance: save widgets and the create folder button
 	private updateAppearance():void{
 		if(this.isSave())this.saveWidgetsCreate();
@@ -258,7 +282,7 @@ export class GtkFileChooserDialog extends GtkDialog {
 		const visible=Boolean(this.getProperty('create-folders'))&&this.getProperty('action')!=='open';
 		this.newFolderButton?.setVisible(visible);
 		this.accept.setLabel(this.isSave()?'Save':'Open');
-		if(this.isSave())this.accept.setSensitive(true);
+		if(this.isSave())this.updateSaveSensitivity();
 	}
 	protected override propertyChanged(name:string,value:unknown):void{
 		super.propertyChanged(name,value);
@@ -273,6 +297,9 @@ export class GtkFileChooserDialog extends GtkDialog {
 		label.setMnemonicWidget(entry);
 		table.attach(label,0,0,1,1);table.attach(entry,1,0,1,1);
 		entry.input.addEventListener('focusin',()=>{this.lastFocus='entry';});
+		// location_entry_changed_cb: selection-changed, and the dialog sets
+		// the accept button sensitive while gtk_file_chooser_get_uris has one
+		entry.connect('changed',()=>{this.updateSaveSensitivity();this.emit('selection-changed');});
 		this.saveWidgets=table;this.locationEntry=entry;
 		const area=this.getContentArea();
 		area.packStart(table,false,false);
@@ -343,7 +370,8 @@ export class GtkFileChooserDialog extends GtkDialog {
 	private changeFolder(path:string,clearEntry:boolean):number{
 		this.folder=guestPath(path);this.selected=undefined;this.pathLabel.setText(this.folder);
 		this.entries=[];this.listed=false;
-		this.accept.setSensitive(this.isSave());this.listing.getChildren().forEach(c=>c.destroy());
+		if(this.isSave())this.updateSaveSensitivity();else this.accept.setSensitive(false);
+		this.listing.getChildren().forEach(c=>c.destroy());
 		if(clearEntry)this.locationEntry?.setText('');
 		const generation=++this.generation;
 		this.emit('folder-requested',this.folder,generation);
@@ -366,7 +394,7 @@ export class GtkFileChooserDialog extends GtkDialog {
 	private renderListing():void{
 		this.listing.getChildren().forEach(c=>c.destroy());this.selected=undefined;
 		const foldersOnly=this.getProperty('action')==='select-folder',save=this.isSave();
-		this.accept.setSensitive(foldersOnly||save);
+		if(save)this.updateSaveSensitivity();else this.accept.setSensitive(foldersOnly);
 		const filter=this.filterList.current;
 		for(const entry of this.entries){
 			if(foldersOnly&&!entry.directory)continue;
