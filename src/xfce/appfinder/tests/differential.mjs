@@ -284,14 +284,19 @@ async function scenario(mode) {
 			await poll(label + ' window', () => page.eval(findWindow), v => v && v.active, 30000);
 			await pause(2500);
 			const step = { label, heights: [] };
+			let lastKeyAt = 0;
 			for (const k of sequence) {
 				if (k.startsWith('ctrl+')) await page.ctrl(k.slice(5)); else await page.key(k);
+				lastKeyAt = Date.now();
 				await pause(900);
 				const w = await page.eval(findWindow);
 				step.heights.push(w ? (w.height > 200 ? 'expanded' : 'collapsed') : 'closed');
 			}
 			let closed = false;
 			try { await poll(label + ' closes', () => page.eval(findWindow), v => v === null, expectClose ? closeTimeout : 3000); closed = true; } catch {}
+			// From the last key to the poll that saw the window gone; timing
+			// only, not part of the compared view.
+			step.closeElapsedMs = Date.now() - lastKeyAt;
 			await pause(1500);
 			step.closed = closed;
 			step.sleeps = (await sleeps()).filter(p => !before.has(p.pid) && p.name === (p.argv[0] === 'sh' ? 'sh' : 'sleep')).map(p => ({ pid: p.pid, argv: p.argv }));
