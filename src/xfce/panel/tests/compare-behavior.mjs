@@ -164,12 +164,13 @@ let targets = {};
 const center = r => ({x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2)});
 
 async function mark() {
+	const listing = await xfconf();
 	await ev('globalThis.__panelEvents=s.kernel.events.length;return 1');
-	return {xfconf: await xfconf()};
+	return {xfconf: listing};
 }
 // What one case left behind, against its mark
 async function observe(native, base, extra = {}) {
-	const spawns = await ev(`return s.kernel.events.slice(globalThis.__panelEvents).filter(e=>e.kind==='spawn').map(e=>[e.name,e.argv])`);
+	const spawns = await ev(`return s.kernel.events.slice(globalThis.__panelEvents).filter(e=>e.kind==='spawn'&&JSON.stringify(e.argv)!=='["xfconf-query","-c","xfce4-panel","-lv"]').map(e=>[e.name,e.argv])`);
 	return {spawns, windows: await windows(), popups: await popups(native), xfconf: xfconfDiff(base.xfconf, await xfconf()), ...extra};
 }
 // Back to the desktop: close menus, kill what a case started, close windows
@@ -247,7 +248,7 @@ async function suite(native) {
 	await run('applications menu', async base => {
 		const p = await pluginPoint(native, 'applicationsmenu-1');
 		await click(p.x, p.y, 'left', 1500);
-		const open = await observe(native, base, native ? {labels: undefined} : {});
+		const open = await observe(native, base);
 		if (native) targets.appsLabels = await menuLabels();
 		await key('Escape');
 		return {open, closed: await popups(native)};

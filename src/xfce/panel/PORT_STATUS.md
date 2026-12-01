@@ -13,7 +13,7 @@ Inventory: 1948 functions: 1646 translated, 197 excluded, 105 open.
 ## panel/main.c
 
 - [x] `panel_callback_handler` -> panel-cli.ts:parsePanelOptions (the set closure: MAX (0, atoi (value)), 0 without a value)
-- [ ] `panel_signal_handler` open: SIGUSR1 restart and SIGINT/SIGQUIT/SIGTERM/SIGABRT quit need a signal disposition seam for the boot port; NativeBootProcess (vgtk/platform/nativePorts.ts) is given to the session port only
+- [ ] `panel_signal_handler` open: a page-managed process cannot catch a signal. proc-kernel.mjs setPageProcessSignalDisposition (wasm/xfce/session-wasm/www/proc-kernel.mjs:633) takes only default or ignore, and a terminating signal reaps it (proc-kernel.mjs:1093), so SIGTERM or SIGINT ends the JS panel with that signal where the wasm panel's handler runs gtk_main_quit and exits 0, and SIGUSR1 kills it where the wasm panel restarts. Needs a catch disposition in the session kernel, which ships in native-current session-www
 - [ ] `panel_sm_client_replaced` open: the JS panel has no XfceSessionClient (XSMP over ICE); whether the wasm panel's client connects on Broadway is not established
 - [ ] `panel_sm_client_quit` open: same as panel_sm_client_replaced
 - [-] `panel_debug_notify_proxy` EXCLUDED: it runs external plugins under gdb or valgrind found in PATH (main.c:168), and the JS panel starts no wrapper process
