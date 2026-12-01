@@ -21,7 +21,8 @@ const windowingIsX11 = false;
 // gtk style property defaults (windowmenu.c:31-37)
 export const DEFAULT_MINIMIZED_ICON_LUCENCY = 50;
 export const DEFAULT_MAX_WIDTH_CHARS = 24;
-export const DEFAULT_ELLIPSIZE_MODE = 'middle';
+export type WindowMenuEllipsize = 'none' | 'start' | 'middle' | 'end';
+export const DEFAULT_ELLIPSIZE_MODE: WindowMenuEllipsize = 'middle';
 
 export type WindowMenuItem =
 	| { kind: 'separator' }
@@ -32,6 +33,9 @@ export type WindowMenuItem =
 
 export interface WindowMenuState {
 	style: WindowMenuButtonStyle;
+	// the label style properties of window_menu_plugin_style_updated
+	ellipsizeMode: WindowMenuEllipsize;
+	maxWidthChars: number;
 	// button image: the active window icon, or the user-desktop icon
 	icon: string;
 	iconName: string;
@@ -70,6 +74,18 @@ export class WindowMenuPlugin {
 	urgentWindows = 0;
 	minimizedIconLucency = DEFAULT_MINIMIZED_ICON_LUCENCY;
 	maxWidthChars = DEFAULT_MAX_WIDTH_CHARS;
+	ellipsizeMode: WindowMenuEllipsize = DEFAULT_ELLIPSIZE_MODE;
+
+	// window_menu_plugin_style_updated: the style properties the theme set
+	// (undefined keeps the class default), clamped as upstream does, which
+	// clamps max-width-chars to the lucency range 0 to 100 as well
+	styleUpdated(style: { minimizedIconLucency?: number; ellipsizeMode?: string; maxWidthChars?: number }): void {
+		const clamp = (value: number) => Math.min(100, Math.max(0, Math.trunc(value)));
+		this.minimizedIconLucency = clamp(style.minimizedIconLucency ?? DEFAULT_MINIMIZED_ICON_LUCENCY);
+		const mode = style.ellipsizeMode;
+		this.ellipsizeMode = mode === 'none' || mode === 'start' || mode === 'middle' || mode === 'end' ? mode : DEFAULT_ELLIPSIZE_MODE;
+		this.maxWidthChars = clamp(style.maxWidthChars ?? DEFAULT_MAX_WIDTH_CHARS);
+	}
 
 	constructor(private readonly services: Services, properties: PanelProperties, private readonly icons: WindowMenuIcons = { desktop: '', missing: '', add: '', remove: '' }) {
 		this.construct(properties);
@@ -163,6 +179,7 @@ export class WindowMenuPlugin {
 	snapshot(): WindowMenuState {
 		const active = this.activeWindow();
 		return { style: this.buttonStyle, ...active, blinking: this.urgentWindows > 0, items: this.menuNew(),
+			ellipsizeMode: this.ellipsizeMode, maxWidthChars: this.maxWidthChars,
 			actionIcons: this.icons.actions ?? { minimize: '', maximize: '', close: '' } };
 	}
 

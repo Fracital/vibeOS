@@ -1866,7 +1866,7 @@ Inventory: 1948 functions: 1646 translated, 197 excluded, 105 open.
 - [x] `window_menu_plugin_init` -> plugins/windowmenu/windowmenu.ts:WindowMenuPlugin fields, plugins/windowmenu/windowmenu.view.ts:WindowMenuView.constructor
 - [x] `window_menu_plugin_get_property` -> plugins/windowmenu/windowmenu.ts:WindowMenuPlugin.getProperty
 - [x] `window_menu_plugin_set_property` -> plugins/windowmenu/windowmenu.ts:WindowMenuPlugin.setProperty, plugins/windowmenu/windowmenu.view.ts:WindowMenuView.buildChild
-- [ ] `window_menu_plugin_style_updated` open: vgtk has no widget style property lookup, so the theme cannot override minimized-icon-lucency, ellipsize-mode and max-width-chars; the defaults 50, middle and 24 are used
+- [x] `window_menu_plugin_style_updated` -> windowmenu.ts:WindowMenuPlugin.styleUpdated (CLAMP of lucency and, as upstream, max-width-chars to 0 to 100), windowmenu.view.ts:WindowMenuView.styleUpdated (on realize and vgtk:theme-changed, reading the --vgtk-windowmenu-* properties vgtk/theme/engine.ts compiles from -WindowMenuPlugin-* style properties). No shipped theme sets them, so the defaults 50, middle and 24 apply in both builds
 - [x] `workspace_group_created` -> plugins/windowmenu/windowmenu.ts:WindowMenuPlugin.groupWorkspaces (first group)
 - [x] `workspace_group_destroyed` -> plugins/windowmenu/windowmenu.ts:WindowMenuPlugin.groupWorkspaces (first remaining group)
 - [x] `window_menu_plugin_screen_changed` -> plugins/windowmenu/windowmenu.ts:WindowMenuPlugin.construct, panel.worker.ts:PanelWorker.start (windows.subscribe)

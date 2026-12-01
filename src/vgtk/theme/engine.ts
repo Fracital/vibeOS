@@ -274,6 +274,10 @@ export class ThemeEngine {
 					else if(key==='-GtkToolButton-icon-spacing'&&/^\d+$/.test(value)){key='--vgtk-toolbutton-icon-spacing';value+='px';}
 					else if(key==='-GtkToolbar-button-relief'&&['none','normal','half'].includes(value)){key='--vgtk-toolbar-button-relief';}
 					else if(key==='-GtkWidget-cursor-aspect-ratio')key='--vgtk-cursor-aspect-ratio';
+					// the xfce4-panel window menu's style properties, read back by
+					// window_menu_plugin_style_updated (gtk_widget_style_get)
+					else if(/^-WindowMenuPlugin-(?:minimized-icon-lucency|max-width-chars)$/.test(key)&&/^-?\d+$/.test(value))key='--vgtk-windowmenu-'+key.slice(18);
+					else if(key==='-WindowMenuPlugin-ellipsize-mode'&&/^(?:PANGO_ELLIPSIZE_)?(?:none|start|middle|end|NONE|START|MIDDLE|END)$/.test(value)){key='--vgtk-windowmenu-ellipsize-mode';value=value.replace(/^PANGO_ELLIPSIZE_/,'').toLowerCase();}
 					else if(key==='-gtk-outline-radius')key='outline-radius';
 					else{unsupported.add(key);continue;}
 				}

@@ -658,6 +658,10 @@ export class PanelWorker implements WorkerProgram {
 		if (windowMenu) {
 			if (payload.event === 'workspace' && typeof payload.value === 'number') await windowMenu.workspaceItemActive(payload.value);
 			if (payload.event === 'workspace-add') await windowMenu.workspaceAdd();
+			if (payload.event === 'style-updated' && typeof payload.value === 'string') {
+				windowMenu.styleUpdated(JSON.parse(payload.value));
+				this.sendPlugin(payload.id, { name: 'windowmenu', state: windowMenu.snapshot() });
+			}
 			if (payload.event === 'workspace-remove') await windowMenu.workspaceRemove();
 			if (payload.event === 'window' && typeof payload.value === 'string') {
 				const [id, button]: unknown[] = JSON.parse(payload.value);

@@ -2,7 +2,7 @@
 // libxfce4panel/xfce-arrow-button.c (blinking). The XfceArrowButton is a
 // relief-none GtkToggleButton; its arrow is a glyph, as in launcher.view.ts.
 import { GtkToggleButton, GtkImage, GtkLabel, GtkMenu, GtkMenuItem, GtkImageMenuItem, GtkSeparator, type MenuAnchor } from '../../../../vgtk/index.ts';
-import { WindowMenuButtonStyle, DEFAULT_MAX_WIDTH_CHARS, type WindowMenuItem, type WindowMenuState } from './windowmenu.ts';
+import { WindowMenuButtonStyle, type WindowMenuItem, type WindowMenuState } from './windowmenu.ts';
 import { XfwWindowActionMenu } from '../../xfw/xfw-window-action-menu.view.ts';
 
 type WindowItem = Extract<WindowMenuItem, { kind: 'window' }>;
@@ -45,7 +45,28 @@ export class WindowMenuView extends GtkToggleButton {
 		this.buildChild();
 		this.setBlinking(state.blinking);
 		this.connect('toggled', () => this.menuToggled());
+		// window_menu_plugin_style_updated runs on realize and on every theme change
+		const document = this.element.ownerDocument;
+		document.addEventListener('vgtk:theme-changed', this.styleUpdated);
+		queueMicrotask(this.styleUpdated);
 	}
+
+	// gtk_widget_style_get of the three style properties, through the CSS
+	// custom properties the theme engine compiles them to
+	private lastStyle = '';
+	private readonly styleUpdated = (): void => {
+		if (!this.element.isConnected) return;
+		const css = getComputedStyle(this.element);
+		const read = (name: string) => css.getPropertyValue('--vgtk-windowmenu-' + name).trim() || undefined;
+		const number = (value: string | undefined) => value === undefined ? undefined : Number(value);
+		const style = JSON.stringify({ minimizedIconLucency: number(read('minimized-icon-lucency')), ellipsizeMode: read('ellipsize-mode'), maxWidthChars: number(read('max-width-chars')) });
+		if (style === this.lastStyle) return;
+		const first = this.lastStyle === '';
+		this.lastStyle = style;
+		// the class defaults need no round trip
+		if (first && style === '{}') return;
+		this.send('style-updated', style);
+	};
 
 	// window_menu_plugin_set_property PROP_STYLE and
 	// window_menu_plugin_screen_position_changed (arrow only for ARROW)
@@ -196,8 +217,8 @@ export class WindowMenuView extends GtkToggleButton {
 				const mi = new GtkMenuItem({ visible: true, label: item.label });
 				const label = mi.getChild() as GtkLabel | undefined;
 				label?.setProperty('xalign', 0.5);
-				label?.setProperty('ellipsize', 'middle');
-				label?.setProperty('max-width-chars', DEFAULT_MAX_WIDTH_CHARS);
+				label?.setProperty('ellipsize', this.state.ellipsizeMode);
+				label?.setProperty('max-width-chars', this.state.maxWidthChars);
 				label?.setMarkup(item.bold ? '<b>' + escapeMarkup(item.label) + '</b>' : '<i>' + escapeMarkup(item.label) + '</i>');
 				mi.connect('activate', () => this.send('workspace', item.workspace));
 				menu.append(mi);
@@ -212,8 +233,8 @@ export class WindowMenuView extends GtkToggleButton {
 			const mi = new GtkImageMenuItem({ visible: true, label: item.label, src: item.icon, 'tooltip-text': item.tooltip, 'pixel-size': 16 });
 			mi.getImage()?.element.style.setProperty('opacity', String(item.lucency / 100));
 			const label = mi.getChild() as GtkLabel | undefined;
-			label?.setProperty('ellipsize', 'middle');
-			label?.setProperty('max-width-chars', DEFAULT_MAX_WIDTH_CHARS);
+			label?.setProperty('ellipsize', this.state.ellipsizeMode);
+			label?.setProperty('max-width-chars', this.state.maxWidthChars);
 			const text = escapeMarkup(item.label);
 			if (item.bold && item.italic) label?.setMarkup('<b><i>' + text + '</i></b>');
 			else if (item.bold) label?.setMarkup('<b>' + text + '</b>');
@@ -246,6 +267,7 @@ export class WindowMenuView extends GtkToggleButton {
 	}
 
 	override destroy(): void {
+		this.element.ownerDocument.removeEventListener('vgtk:theme-changed', this.styleUpdated);
 		this.menu?.popdown();
 		this.menu?.destroy();
 		if (this.blinkTimer !== undefined) this.blinkDestroyed();

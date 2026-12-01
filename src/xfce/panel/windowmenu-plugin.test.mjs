@@ -102,3 +102,14 @@ test('window menu item buttons: 1 switches workspace then activates, 2 activates
 	await plugin.workspaceItemActive(5);
 	assert.deepEqual(s.calls, [['workspace', 1], ['activate', 'a'], ['activate', 'a'], ['workspace', 1]]);
 });
+
+test('window menu style properties clamp as window_menu_plugin_style_updated does', () => {
+	const plugin = new WindowMenuPlugin(services([win(1, { minimized: true })]), {}, icons);
+	assert.deepEqual([plugin.minimizedIconLucency, plugin.ellipsizeMode, plugin.maxWidthChars], [50, 'middle', 24]);
+	plugin.styleUpdated({ minimizedIconLucency: 140, ellipsizeMode: 'end', maxWidthChars: 300 });
+	// max-width-chars is clamped to the lucency range, as upstream does
+	assert.deepEqual([plugin.minimizedIconLucency, plugin.ellipsizeMode, plugin.maxWidthChars], [100, 'end', 100]);
+	assert.equal(plugin.snapshot().ellipsizeMode, 'end');
+	plugin.styleUpdated({ minimizedIconLucency: 20, ellipsizeMode: 'bogus' });
+	assert.deepEqual([plugin.minimizedIconLucency, plugin.ellipsizeMode, plugin.maxWidthChars], [20, 'middle', 24]);
+});
