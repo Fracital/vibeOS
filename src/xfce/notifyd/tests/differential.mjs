@@ -38,7 +38,10 @@ const server = createServer(async (req, res) => {
 		res.end(await readFile(file));
 	} catch (error) { res.statusCode = 404; res.end(String(error)); }
 });
-await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+// NOTIFYD_PORT_BASE: HTTP on the base, the browser's debug port on base+1,
+// inside a stream's assigned range; unset picks free ports
+const portBase = Number(process.env.NOTIFYD_PORT_BASE || 0);
+await new Promise(resolve => server.listen(portBase, '127.0.0.1', resolve));
 const origin = 'http://127.0.0.1:' + server.address().port + '/';
 
 const FDO = { destination: 'org.freedesktop.Notifications', path: '/org/freedesktop/Notifications', interface: 'org.freedesktop.Notifications' };
@@ -87,6 +90,18 @@ const steps = {
 			const r = e.getBoundingClientRect();
 			return { kind: e.classList.contains('xfce-notifyd-bubble') ? 'bubble' : 'surface', x: r.x, y: r.y, width: r.width, height: r.height, text: e.classList.contains('xfce-notifyd-bubble') ? e.textContent.trim() : null };
 		}).filter(r => r.width > 30 && r.height > 20 && r.x >= 0 && r.y >= 0 && r.x + r.width <= innerWidth + 1 && r.y + r.height <= innerHeight + 1);
+	},
+	// screen region of a popup: thirds across, halves down. Placement is
+	// behavior (/notify-location); exact pixels are parity territory
+	region(_, r) {
+		const col = r.x + r.width / 2 < innerWidth / 3 ? 'left' : r.x + r.width / 2 > innerWidth * 2 / 3 ? 'right' : 'center';
+		return (r.y + r.height / 2 < innerHeight / 2 ? 'top' : 'bottom') + '-' + col;
+	},
+	// notify-send runs to its end; a hung client is a result, not a stuck run
+	async runFor(w, [argv, ms]) {
+		const timeout = new Promise(resolve => setTimeout(() => resolve({ timeout: true }), ms));
+		const r = await Promise.race([w.__nd.s.run(argv), timeout]);
+		return r.timeout ? r : { code: r.code, signal: r.signal, stdout: r.stdout.trim(), stderr: r.stderr.trim() };
 	},
 	bubbleButtons(_, summary) {
 		const bubble = [...document.querySelectorAll('.xfce-notifyd-bubble')].find(e => e.textContent.includes(summary));
@@ -284,6 +299,131 @@ async function runArm(browser, arm, shared, transcript) {
 	await settle('misc', 4000);
 	rec('known applications', await step('xfconf', ['-c', 'xfce4-notifyd', '-p', '/applications/known_applications']));
 
+	// settings that change what the daemon does, each seen through its
+	// signals, popups and later the history log
+	const closedBy = (sigs, named) => Object.fromEntries(Object.entries(named).map(([name, n]) => [name, sigs.filter(x => x.member === 'NotificationClosed' && x.values[0] === n.values?.[0]).map(x => x.values[1])]));
+	const closeAll = async list => { for (const n of list) await step('call', { ...FDO, member: 'CloseNotification', signature: 'u', values: [n.values?.[0] ?? 0] }); };
+	rec('expire settings', [await xfset('/expire-timeout-enabled', 'bool', 'true'), await xfset('/expire-timeout', 'int', '2'), await xfset('/expire-timeout-allow-override', 'bool', 'false')]);
+	await pause(500);
+	const expNamed = {
+		def: await notify('Notify expire -1, default 2 s', ['diff-app', 0, '', 'Exp default', 'minus one', [], {}, -1]),
+		never: await notify('Notify expire 0, no override', ['diff-app', 0, '', 'Exp zero', 'zero', [], {}, 0]),
+		long: await notify('Notify expire 20000, no override', ['diff-app', 0, '', 'Exp long', 'long', [], {}, 20000]),
+	};
+	rec('closed within 5 s, override off', closedBy(await settle('expire override off', 5000), expNamed));
+	await closeAll(Object.values(expNamed));
+	await settle('expire override off cleanup', 1000);
+	rec('override on', await xfset('/expire-timeout-allow-override', 'bool', 'true'));
+	await pause(500);
+	const ovNamed = {
+		def: await notify('Notify expire -1, override on', ['diff-app', 0, '', 'Ov default', 'minus one', [], {}, -1]),
+		never: await notify('Notify expire 0, override on', ['diff-app', 0, '', 'Ov zero', 'zero', [], {}, 0]),
+		short: await notify('Notify expire 1000, override on', ['diff-app', 0, '', 'Ov short', 'one second', [], {}, 1000]),
+	};
+	rec('closed within 5 s, override on', closedBy(await settle('expire override on', 5000), ovNamed));
+	await closeAll(Object.values(ovNamed));
+	rec('expire restore', [await xfset('/expire-timeout-enabled', 'bool', 'false'), await xfset('/expire-timeout', 'int', '10')]);
+	await settle('expire restore', 1000);
+
+	// placement
+	for (const where of ['bottom-right', 'top-center', 'bottom-left', 'top-left']) {
+		await xfset('/notify-location', 'string', where);
+		await pause(500);
+		await step('markSurfaces');
+		const n = await notify('Notify at ' + where, ['diff-app', 0, '', 'Placed ' + where, 'where', [], {}, 0]);
+		const shown = await popup('placed ' + where);
+		rec('popup region ' + where, shown.length ? await step('region', shown[0]) : null);
+		ev('popup geometry ' + where, shown);
+		await closeAll([n]);
+		await settle('placement ' + where, 1000);
+	}
+
+	// display fields and minimum width change what the popup holds
+	// no icon, so the height is the text's; measured once the popup has
+	// settled (the first frame of a popup can still be growing)
+	const sized = async label => {
+		await step('markSurfaces');
+		const n = await notify('Notify ' + label, ['diff-app', 0, '', 'Sized ' + label, 'A body line that only the full display shows', [], {}, 0]);
+		await popup(label);
+		await pause(1500);
+		const shown = (await step('newSurfaces'))[0] ?? null;
+		ev('popup geometry ' + label, shown);
+		await closeAll([n]);
+		await settle(label, 1000);
+		return shown;
+	};
+	const full = await sized('fields full');
+	await xfset('/notification-display-fields', 'string', 'icon-summary');
+	await pause(500);
+	const iconSummary = await sized('fields icon-summary');
+	rec('icon-summary popup is shorter than full', !!(full && iconSummary && iconSummary.height < full.height));
+	await xfset('/notification-display-fields', 'string', 'full');
+	// /min-width is a uint upstream: an int value is the 150 default
+	rec('min width int', [await xfset('/min-width-enabled', 'bool', 'true'), await xfset('/min-width', 'int', '420')]);
+	await pause(500);
+	const intWide = await sized('min width int 420');
+	rec('int min width popup is under 420 wide', !!(intWide && intWide.width < 419));
+	rec('min width uint', [await step('xfconf', ['-c', 'xfce4-notifyd', '-p', '/min-width', '-r']), await xfset('/min-width', 'uint', '420')]);
+	await pause(500);
+	const wide = await sized('min width uint 420');
+	rec('uint min width popup is at least 420 wide', !!(wide && wide.width >= 419));
+	await xfset('/min-width-enabled', 'bool', 'false');
+	await settle('fields restore', 500);
+
+	// application lists: critical denied in DnD, log exclusion, log level
+	rec('deny critical', await step('xfconf', ['-c', 'xfce4-notifyd', '-p', '/applications/denied-critical-notifications', '-n', '-t', 'string', '-s', 'denied-app', '--force-array']));
+	await xfset('/do-not-disturb', 'bool', 'true');
+	await pause(500);
+	await step('markSurfaces');
+	const denied = await notify('Notify critical denied in dnd', ['denied-app', 0, '', 'Denied critical', 'not shown', [], { urgency: v('y', 2) }, 0]);
+	rec('denied critical popup', (await popup('denied critical', 2500)).length);
+	await xfset('/do-not-disturb', 'bool', 'false');
+	await closeAll([denied]);
+	rec('exclude from log', await step('xfconf', ['-c', 'xfce4-notifyd', '-p', '/applications/excluded-from-log', '-n', '-t', 'string', '-s', 'excluded-app', '--force-array']));
+	await pause(500);
+	await notify('Notify excluded app', ['excluded-app', 0, '', 'Excluded', 'not logged', [], {}, 1000]);
+	rec('log level apps only-blocked', await xfset('/log-level-apps', 'string', 'only-blocked'));
+	await pause(500);
+	await notify('Notify unblocked, only-blocked', ['diff-app', 0, '', 'Unblocked', 'not logged', [], {}, 1000]);
+	await notify('Notify muted, only-blocked', ['muted-app', 0, '', 'Muted logged', 'logged', [], {}, 1000]);
+	rec('log level apps except-blocked', await xfset('/log-level-apps', 'string', 'except-blocked'));
+	await pause(500);
+	await notify('Notify muted, except-blocked', ['muted-app', 0, '', 'Muted dropped', 'not logged', [], {}, 1000]);
+	await xfset('/log-level-apps', 'string', 'all');
+	rec('log level not-fully-shown', await xfset('/log-level', 'string', 'not-fully-shown'));
+	await pause(500);
+	await notify('Notify shown, not-fully-shown', ['diff-app', 0, '', 'Shown fully', 'not logged', [], {}, 1000]);
+	await xfset('/do-not-disturb', 'bool', 'true');
+	await pause(500);
+	await notify('Notify hidden by dnd, not-fully-shown', ['diff-app', 0, '', 'Hidden by DnD', 'logged', [], {}, 1000]);
+	await xfset('/do-not-disturb', 'bool', 'false');
+	await xfset('/log-level', 'string', 'always');
+	await settle('log levels', 4000);
+
+	// libnotify's notify-send is the same wasm client in both arms; its
+	// output and exit status show what the server answered
+	const ns = (label, argv, ms = 20000) => step('runFor', [['notify-send', ...argv], ms]).then(r => rec('notify-send ' + label, r));
+	await step('markSurfaces');
+	const plain = await ns('plain', ['-p', 'NS plain', 'plain body']);
+	rec('notify-send plain popup', (await popup('notify-send plain')).length > 0);
+	const printed = await ns('print id', ['-p', '-u', 'critical', '-a', 'ns-app', '-i', 'dialog-warning', '-c', 'im.received', 'NS printed', 'printed id']);
+	await ns('replace printed', ['-p', '-r', printed.stdout || '0', 'NS replaced', 'replaced body']);
+	await ns('transient', ['-e', '-t', '1000', 'NS transient', 'not logged']);
+	const gaugeNs = await ns('gauge hint', ['-p', '-h', 'int:value:55', 'NS gauge', '']);
+	await ns('desktop-entry hint', ['-h', 'string:desktop-entry:org.example.ns', '-t', '1000', 'NS hint', 'hinted']);
+	await ns('bad hint', ['-h', 'int:value:nope', 'NS bad hint', 'x']);
+	await ns('bad urgency', ['-u', 'bogus', 'NS bad urgency', 'x']);
+	await ns('no summary', []);
+	await ns('bad option', ['--no-such-option']);
+	await ns('wait expires', ['-w', '-t', '1500', 'NS wait', 'waits for close']);
+	await ns('action expires', ['-A', 'yes=Yes', '-t', '1500', 'NS action', 'expires unanswered']);
+	await settle('notify-send', 3000);
+	// nothing stays open into the settings dialog, whose native-arm evidence
+	// clicks toggle do-not-disturb (which would close open popups)
+	rec('Close printed', await step('call', { ...FDO, member: 'CloseNotification', signature: 'u', values: [Number(printed.stdout) || 0] }));
+	for (const r of [plain, gaugeNs]) await step('call', { ...FDO, member: 'CloseNotification', signature: 'u', values: [Number(r.stdout) || 0] });
+	await settle('notify-send cleanup', 1500);
+
 	// history log over D-Bus
 	const list = await step('call', { ...LOG, member: 'List', signature: 'sub', values: ['', 100, false] });
 	rec('Log List', list);
@@ -456,7 +596,7 @@ try {
 			const arms = {};
 			// native first: it records the DOM coordinates the wasm arm reuses
 			for (const arm of ['native', 'wasm']) {
-				const browser = await launch(await freePort(), dpr, out);
+				const browser = await launch(portBase ? portBase + 1 : await freePort(), dpr, out);
 				const transcript = [];
 				try { await runArm(browser, arm, shared, transcript); arms[arm] = normalize(transcript); }
 				catch (error) {

@@ -31,6 +31,22 @@ export interface SettingsChannel {
 	prefetch(base?: string): Promise<void>;
 	connect(signal: 'property-changed', callback: (channel: unknown, path: string, value: unknown) => void): number;
 	disconnect(id: number): void;
+	// The vgtk channel also hands out the D-Bus variant, so its xfconf type
+	// is kept: upstream takes a setting only when the GValue type matches
+	// (xfconf_channel_get_uint and the property-changed GValue). A channel
+	// without these (the unit test fakes) gives untyped values.
+	getPropertyVariant?(path: string): Promise<SettingsVariant | undefined>;
+	connect(signal: 'property-changed-variant', callback: (channel: unknown, path: string, value: SettingsVariant | undefined) => void): number;
+}
+
+export interface SettingsVariant { signature: string; value: unknown }
+
+// the value a GValue made from this variant holds: arrays of variants
+// (xfconf string lists) become arrays of their values
+export function settingsVariantValue(variant: SettingsVariant | undefined): unknown {
+	if (!variant) return undefined;
+	if (variant.signature === 'av' && Array.isArray(variant.value)) return variant.value.map((item: SettingsVariant) => item?.value);
+	return variant.value;
 }
 
 export function enumValueFromNick(values: readonly string[], nick: unknown, fallback: number): number {

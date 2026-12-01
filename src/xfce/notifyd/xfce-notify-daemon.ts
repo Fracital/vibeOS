@@ -9,7 +9,7 @@ import {
 	CloseReason, Urgency, deniedCriticalNotificationsProp, displayFields,
 	enumValueFromNick, excludedFromLogApplicationsProp, knownApplicationsProp,
 	logLevelApps, logLevels, migrateSettings, mutedApplicationsProp, positions, showOn,
-	type SettingsChannel,
+	settingsVariantValue, type SettingsChannel,
 } from './xfce-notify-common.ts';
 import { XfceNotification, type NotificationProperties } from './xfce-notification.ts';
 import { XfceNotifyWindow, type Clock } from './xfce-notify-window.ts';
@@ -160,10 +160,22 @@ const settings: Setting[] = [
 	['/compat/use-override-redirect-windows', 'windowsUseOverrideRedirect', false],
 ];
 
-function settingValue(setting: Setting, value: unknown): number | boolean {
-	const [, key, fallback, enums] = setting;
-	if (enums) return enumValueFromNick(enums, value, Number(fallback));
-	const result = typeof value === typeof fallback ? value as number | boolean : fallback;
+// D-Bus signature of each setting's GType in daemon.c's table; an enum is
+// read as its string nick, every other setting is a gboolean
+const settingSignatures: Readonly<Record<string, string>> = {
+	'/min-width': 'u', '/expire-timeout': 'i', '/initial-opacity': 'd', '/log-max-size': 'u',
+};
+
+// SIGNATURE is the xfconf value's D-Bus type when the channel gives it, and
+// then a value of another type means the default, as upstream (an int
+// /min-width falls back to 150). Without it, the JS type stands in.
+function settingValue(setting: Setting, value: unknown, signature?: string): number | boolean {
+	const [path, key, fallback, enums] = setting;
+	if (enums) return enumValueFromNick(enums, signature === undefined || signature === 's' ? value : undefined, Number(fallback));
+	const typed = signature === undefined
+		? typeof value === typeof fallback
+		: signature === (settingSignatures[path] ?? 'b') && typeof value === typeof fallback;
+	const result = typed ? value as number | boolean : fallback;
 	return key === 'expireTimeout' && result !== -1 ? Number(result) * 1000 : result;
 }
 
@@ -579,7 +591,7 @@ export class XfceNotifyDaemon {
 		return ['Xfce Notify Daemon', 'Xfce', '0.9.7', '1.2'];
 	}
 
-	settingsChanged(path: string, value: unknown): void {
+	settingsChanged(path: string, value: unknown, signature?: string): void {
 		if (path === '/theme') this.options.events.theme(typeof value === 'string' ? value : 'Default');
 		else if (path === deniedCriticalNotificationsProp || path === excludedFromLogApplicationsProp) {
 			const table = path === deniedCriticalNotificationsProp ? this.deniedCriticalNotifications : this.excludedFromLog;
@@ -591,7 +603,7 @@ export class XfceNotifyDaemon {
 			// the next Notify reads the current channel value.
 		} else {
 			const setting = settings.find((s) => s[0] === path);
-			if (setting) Object.assign(this.config, { [setting[1]]: settingValue(setting, value) });
+			if (setting) Object.assign(this.config, { [setting[1]]: settingValue(setting, value, value === undefined ? undefined : signature) });
 			if (path === '/do-not-disturb' && this.config.doNotDisturb) {
 				// g_tree_foreach walks the descending-ID tree and prepends, so
 				// NotificationClosed goes out in ascending ID order.
@@ -621,7 +633,12 @@ export class XfceNotifyDaemon {
 		for (const path of [deniedCriticalNotificationsProp, excludedFromLogApplicationsProp, mutedApplicationsProp, knownApplicationsProp]) {
 			this.settingsChanged(path, await channel.getProperty(path));
 		}
-		for (const [path] of settings) this.settingsChanged(path, await channel.getProperty(path));
+		const typed = typeof channel.getPropertyVariant === 'function';
+		for (const [path] of settings) {
+			if (!typed) { this.settingsChanged(path, await channel.getProperty(path)); continue; }
+			const variant = await channel.getPropertyVariant!(path);
+			this.settingsChanged(path, settingsVariantValue(variant), variant?.signature);
+		}
 		// The upstream xfconf reset is a void, best-effort cleanup. In a
 		// fresh profile the recursive property may not exist at all.
 		try {
@@ -631,7 +648,9 @@ export class XfceNotifyDaemon {
 				(!('name' in error && error.name === 'org.xfce.Xfconf.Error.PropertyNotFound') &&
 				 !('dbusName' in error && error.dbusName === 'org.xfce.Xfconf.Error.PropertyNotFound'))) throw error;
 		}
-		this.settingsHandler = channel.connect('property-changed', (_, path, value) => this.settingsChanged(path, value));
+		this.settingsHandler = typed
+			? channel.connect('property-changed-variant', (_, path, variant) => this.settingsChanged(path, settingsVariantValue(variant), variant?.signature))
+			: channel.connect('property-changed', (_, path, value) => this.settingsChanged(path, value));
 	}
 
 	dispose(): void {

@@ -891,3 +891,48 @@ test('unresolved replacement keeps prior icon URL and pixbuf metadata together',
 	assert.equal(last(id).iconPixmapSize, undefined);
 	await f.worker.dispose();
 });
+
+test('typed xfconf settings: a value of another GType means the default, as upstream', async () => {
+	// xfconf_channel_get_uint and the property-changed GValue take a value
+	// only of the setting's own type: an int /min-width is the 150 default
+	const settings = new Map([
+		['/min-width-enabled', { signature: 'b', value: true }],
+		['/min-width', { signature: 'i', value: 420 }],
+		['/expire-timeout', { signature: 'u', value: 3 }],
+		['/notify-location', { signature: 's', value: 'bottom-right' }],
+	]);
+	let changed;
+	const channel = {
+		hasProperty: async key => settings.has(key),
+		getProperty: async (key, fallback) => settings.get(key)?.value ?? fallback,
+		getPropertyVariant: async key => settings.get(key),
+		setProperty: async (key, value, signature) => { settings.set(key, { signature, value }); },
+		resetProperty: async key => { settings.delete(key); },
+		prefetch: async () => {},
+		connect: (signal, callback) => { assert.equal(signal, 'property-changed-variant'); changed = callback; return 1; },
+		disconnect: () => { changed = undefined; },
+	};
+	const noop = () => {};
+	const daemon = new XfceNotifyDaemon({ settings: channel, clock: new FakeClock(), events: { show: noop, update: noop, remove: noop, opacity: noop, slide: noop, closed: noop, actionInvoked: noop, theme: noop } });
+	await daemon.loadConfig();
+	assert.equal(daemon.config.minWidthEnabled, true);
+	assert.equal(daemon.config.minWidth, 150);
+	assert.equal(daemon.config.expireTimeout, 10000);
+	assert.equal(daemon.config.notifyLocation, 3);
+	const change = (path, signature, value) => { const v = { signature, value }; settings.set(path, v); changed(channel, path, v); };
+	change('/min-width', 'u', 420);
+	assert.equal(daemon.config.minWidth, 420);
+	change('/min-width', 'i', 500);
+	assert.equal(daemon.config.minWidth, 150);
+	change('/expire-timeout', 'i', 2);
+	assert.equal(daemon.config.expireTimeout, 2000);
+	change('/initial-opacity', 'i', 1);
+	assert.equal(daemon.config.initialOpacity, 0.9);
+	change('/do-not-disturb', 'i', 1);
+	assert.equal(daemon.config.doNotDisturb, false);
+	change('/notify-location', 'u', 1);
+	assert.equal(daemon.config.notifyLocation, 2);
+	changed(channel, '/min-width', undefined);
+	assert.equal(daemon.config.minWidth, 150);
+	daemon.dispose();
+});
