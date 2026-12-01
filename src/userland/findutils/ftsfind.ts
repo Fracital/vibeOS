@@ -198,6 +198,8 @@ async function find(f: Find, arg: Bytes): Promise<boolean> {
 	let level = -2147483648;
 	let ent: FTSENT | null;
 	while ((ent = await p.fts_read()) !== null) {
+		// Killed, or the reader of our output went away (SIGPIPE in C).
+		if (f.sys.aborted()) throw new Exit(1);
 		// Changing level: run any outstanding -execdir ... {} +.
 		if (state.execdirs_outstanding && ent.fts_level !== level) await complete_pending_execdirs(f);
 		level = ent.fts_level;
