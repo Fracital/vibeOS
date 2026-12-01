@@ -129,7 +129,7 @@ export class GtkComboBoxText extends GtkWidget {
 		this.syncSeparators();
 		for(const label of this.cell.children){this.cellResize.unobserve(label);clearPangoText(label as HTMLElement);}
 		this.cell.replaceChildren();
-		for(const option of this.select.options){const label=document.createElement('span');label.className='g-label';label.textContent=option.text;Object.assign(label.style,{gridArea:'1 / 1',whiteSpace:'nowrap',visibility:option.selected?'visible':'hidden',boxSizing:'content-box',padding:'2px',position:'relative'});this.cell.append(label);
+		for(const option of this.select.options){const label=document.createElement('span');label.className='g-label';label.textContent=option.text;Object.assign(label.style,{gridArea:'1 / 1',whiteSpace:'nowrap',visibility:option.selected?'':'hidden',boxSizing:'content-box',padding:'2px',position:'relative'});this.cell.append(label);
 			// GtkCellView fits the largest row's GtkCellRendererText requisition.
 			// Renderer xpad/ypad=2 on each side, no box spacing in gtkcombobox.ui.
 			paintPangoText(label,{singleParagraph:true,naturalWidth:true,naturalHeight:true,xalign:0,yalign:0.5});this.cellResize.observe(label);}

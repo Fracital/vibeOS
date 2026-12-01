@@ -151,10 +151,18 @@ export class TerminalViewShared {
 		this.iconObserver.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['data-icon-name']});
 		void this.fillIcons(ctx);
 	}
+	// the process's theme scope class (vgtk-process-N) marks its windows and
+	// its transient dialogs alike
 	private iconImages():HTMLImageElement[]{
-		const scope=[...this.views][0]?.themeScope;
-		return [...document.querySelectorAll<HTMLImageElement>('img.g-image[data-icon-name]:not([src])')].filter(img=>img.dataset.iconName&&(
-			[...this.windows.values()].some(w=>w.gtkWindow.element.contains(img))||(scope!==undefined&&img.closest('.'+scope)!==null)));
+		const scopes=new Set<string>();
+		for(const ctx of this.views)if(ctx.themeScope)scopes.add(ctx.themeScope);
+		for(const w of this.windows.values()){
+			const scoped=w.gtkWindow.element.closest('[class*="vgtk-process-"]');
+			const name=scoped&&[...scoped.classList].find(c=>c.startsWith('vgtk-process-'));
+			if(name)scopes.add(name);
+		}
+		return [...document.querySelectorAll<HTMLImageElement>('img.g-image[data-icon-name]')].filter(img=>img.dataset.iconName&&!img.getAttribute('src')&&(
+			[...this.windows.values()].some(w=>w.gtkWindow.element.contains(img))||[...scopes].some(scope=>img.closest('.'+scope)!==null)));
 	}
 	private async fillIcons(viewCtx?:ViewContext):Promise<void>{
 		const scale=Math.min(2,Math.max(1,Math.round(globalThis.devicePixelRatio||1)));

@@ -211,7 +211,7 @@ export class GtkComboBox extends GtkWidget {
 		if(this.model)for(const iter of foreachRow(this.model)){
 			if(this.isSeparator(iter))continue;
 			const label=doc.createElement('span');label.className='g-label';label.textContent=this.rowText(iter);
-			Object.assign(label.style,{gridArea:'1 / 1',whiteSpace:'nowrap',visibility:iter===active?'visible':'hidden',boxSizing:'content-box',padding:'2px',position:'relative'});
+			Object.assign(label.style,{gridArea:'1 / 1',whiteSpace:'nowrap',visibility:iter===active?'':'hidden',boxSizing:'content-box',padding:'2px',position:'relative'});
 			this.cell.append(label);
 			paintPangoText(label,{singleParagraph:true,naturalWidth:true,naturalHeight:true,xalign:0,yalign:0.5});this.cellResize.observe(label);
 		}
