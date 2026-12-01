@@ -20,22 +20,22 @@ Written 2026-11-27 from the sources at these revisions:
 
 ## Summary
 
-Incremental audit through 2026-11-30. GApplication, file formats and selected editor actions updated against tests; other historical rows still need review.
+Incremental audit through 2026-11-30. GApplication, file formats and selected editor actions updated against tests; other historical rows still need review. Search rows (find bar, Find and Replace, search keys) updated 2026-12-01 against mousepad-search.test.mjs; the remaining search differences are listed under "Search engine differences" in group 4.
 
 308 rows. 11 are `n/a` (not built or not reachable in the wasm build) and are
-not counted. Of the 297 counted rows: 30 `done`, 55 `partial`, 212 `missing`.
+not counted. Of the 297 counted rows: 41 `done`, 65 `partial`, 191 `missing`.
 Without the 71 GSettings key rows of group 7: 226 feature rows, 28 `done`,
-55 `partial`, 143 `missing`.
+64 `partial`, 134 `missing`.
 
 | Group | done | partial | missing | n/a |
 | --- | ---: | ---: | ---: | ---: |
 | 1. Command line and GApplication | 9 | 9 | 4 | 2 |
-| 2. Windows and tabs | 7 | 8 | 17 | 3 |
-| 3. Menus and accelerators | 3 | 21 | 39 | 0 |
-| 4. Dialogs (including 33 preferences rows) | 0 | 7 | 44 | 0 |
+| 2. Windows and tabs | 7 | 9 | 16 | 3 |
+| 3. Menus and accelerators | 3 | 26 | 34 | 0 |
+| 4. Dialogs (including 33 preferences rows) | 0 | 9 | 42 | 0 |
 | 5. Editing and the text view | 1 | 4 | 23 | 1 |
-| 6. Files | 8 | 6 | 11 | 1 |
-| 7. Settings | 2 | 0 | 69 | 1 |
+| 6. Files | 8 | 7 | 10 | 1 |
+| 7. Settings | 13 | 1 | 57 | 1 |
 | 8. Plugins | 0 | 0 | 5 | 3 |
 
 Original `done` rows: `--disable-server`, activation with an empty document, new
@@ -200,7 +200,7 @@ buffer and its undo manager are reachable from the UI.
 | Previous tab, next tab (Ctrl+Page_Up, Ctrl+Page_Down), wrapping with `cycle-tabs` | mousepad-window.c:6113, :6133, :2760 | yes | partial | Document menu and Ctrl+PageUp/Down, cycle setting; worker and Chromium DPR2 browser checks pass; full differential pending |
 | Go to tab 1 to 9 (Alt+1 to Alt+9) | mousepad-window.c:6153, mousepad-application.c:676-684 | yes | partial | Alt+1..9 switches the corresponding primary document; dynamic radio menu entries remain missing |
 | Font size zoom: Ctrl+scroll, Ctrl+plus, Ctrl+minus, Ctrl+0 | mousepad-window.c:1480-1500, :5764-5841 | yes | missing | no code found |
-| Escape hides the find bar | mousepad-window.c:1526-1550 | yes | missing | no code found |
+| Escape hides the find bar | mousepad-window.c:1526-1550 | yes | partial | capture keydown before any widget, mousepad-window-search.view.ts:52; not yet run in a browser |
 | Menu item tooltips shown in the statusbar | mousepad-window.c:1552-1620 | yes | missing | no code found |
 | Client-side decorations (`client-side-decorations`, restart required) | mousepad-util.c:469 | yes | missing | no code found |
 | Root account warning bar | mousepad-window.c:1146-1186 | not reachable (uid 1000) | n/a | |
@@ -255,11 +255,11 @@ accelerator labels, and an item is sensitive only when it has a command
 | Edit > Increase Indent (Ctrl+I), Decrease Indent (Ctrl+U) | menus-common.ui:344-352, mousepad-window.c:628-629, gsv/gtksourceview.c:3271, :3425 | yes | missing | not in the JS menu table |
 | Edit > Preferences... | menus.ui:130, mousepad-application.c:1625 | yes | missing | insensitive item, mousepad.view.ts:21 |
 | Edit > Shortcuts... (shortcuts plugin enabled) | plugins/shortcuts-plugin/shortcuts-plugin.c:614-650 | yes | missing | no plugin code found |
-| Search > Find (Ctrl+F) | menus-common.ui:154, mousepad-window.c:632, :5555 | yes | missing | insensitive item, mousepad.view.ts:22 |
-| Search > Find Next (Ctrl+G), Find Previous (Ctrl+Shift+G) | menus.ui:147-154, mousepad-window.c:633-634, :5611, :5628 | yes | missing | mousepad.view.ts:22 |
-| Search > Find and Replace... (Ctrl+R) | menus-common.ui:163, mousepad-window.c:635, :5681 | yes | missing | mousepad.view.ts:22 |
-| Search > Incremental Search (check) | menus.ui:163-165, mousepad-application.c:259 | yes | missing | not in the JS menu table |
-| Search > Highlight All (check) | menus.ui:168-170, mousepad-application.c:260 | yes | missing | not in the JS menu table |
+| Search > Find (Ctrl+F) | menus-common.ui:154, mousepad-window.c:632, :5555 | yes | partial | mousepad.view.ts:28, :243, mousepad-window-search.view.ts:140 (selection text, regex-escaped with enable-regex, as mousepad_util_get_selection; no selection leaves the entry as it was); not yet run in a browser |
+| Search > Find Next (Ctrl+G), Find Previous (Ctrl+Shift+G) | menus.ui:147-154, mousepad-window.c:633-634, :5611, :5628 | yes | partial | mousepad.view.ts:243, mousepad-window-search.view.ts:187; act only once the bar exists, as upstream; not yet run in a browser |
+| Search > Find and Replace... (Ctrl+R) | menus-common.ui:163, mousepad-window.c:635, :5681 | yes | partial | mousepad.view.ts:243, mousepad-window-search.view.ts:167; not yet run in a browser |
+| Search > Incremental Search (check) | menus.ui:163-165, mousepad-application.c:259 | yes | partial | check item bound to state.search.incremental, mousepad.view.ts:170, mousepad-window-search.view.ts:187; the menu has no section separators; not yet run in a browser |
+| Search > Highlight All (check) | menus.ui:168-170, mousepad-application.c:260 | yes | partial | check item, mousepad-window-search.view.ts:187; matches use the classic scheme search-match background (mousepad-search.ts:37) whatever the color scheme; not yet run in a browser |
 | Search > Go to... (Ctrl+L) | menus-common.ui:172, mousepad-window.c:637, :5730 | yes | partial | Go To menu and shortcut; signed visual columns and actual Firefox DPR2 caret pass; dialog RGBA parity pending |
 | View > Select Font... | menus.ui:187, mousepad-window.c:640, :5751 | yes | missing | insensitive item, mousepad.view.ts:23 |
 | View > Color Scheme submenu (None and the installed schemes) | menus.ui:194-205, mousepad-application.c:1552-1598 | yes | missing | mousepad.view.ts:23 |
@@ -301,8 +301,8 @@ accelerator labels, and an item is sensitive only when it has a command
 | About: version, comments, GPL-2.0 license, website, logo | mousepad-dialogs.c:56-83 | yes | missing | no code found |
 | Error dialog with title and GIO message (open, save, reload, print, permission denied) | mousepad-dialogs.c:84-111, mousepad-window.c:2229, :4668, :4924, :4959 | yes | partial | mousepad.view.ts:136-139 dialog titled "Mousepad" with the raw error string |
 | Help browser error | mousepad-dialogs.c:123-126 | yes | missing | no code found |
-| Find bar: entry with history, previous and next, Match case, Match whole word, Regular expression, hide button, occurrence label, overflow menu | mousepad-search-bar.c:221-370, :398-482, :561-594 | yes | missing | `gtksourceview/gtksourcesearchcontext.ts` is ported but not imported by mousepad.view.ts |
-| Find and Replace dialog: search and replace entries with history, direction Up or Down, Wrap around, Match case, Match whole word, Regular expression, Replace all in Selection, Document or All Documents, Find, Replace, Close, occurrence hint | mousepad-replace-dialog.c:246-431, :458-627 | yes | missing | no code found |
+| Find bar: entry with history, previous and next, Match case, Match whole word, Regular expression, hide button, occurrence label, overflow menu | mousepad-search-bar.c:221-370, :398-482, :561-594 | yes | partial | mousepad-search-bar.view.ts:34-161, history combo via the new has-entry GtkComboBoxText (src/vgtk/widgets/misc.ts); no overflow menu proxies and no spinner; engine tested in mousepad-search.test.mjs; not yet run in a browser |
+| Find and Replace dialog: search and replace entries with history, direction Up or Down, Wrap around, Match case, Match whole word, Regular expression, Replace all in Selection, Document or All Documents, Find, Replace, Close, occurrence hint | mousepad-replace-dialog.c:246-431, :458-627 | yes | partial | mousepad-replace-dialog.view.ts:32-213, title "Find and Replace", response logic :154; no spinner, no fake-label pre-sizing, size group emulated with min-width; not yet run in a browser |
 | Print: GTK print dialog with Mousepad's tab (page headers, line numbers and interval, text wrapping, syntax colors, header, body and line number fonts), settings in `$XDG_CONFIG_HOME/Mousepad/mousepadrc` | mousepad-print.c:553-708, :139, :322, :739-772, gsv/gtksourceprintcompositor.c | yes (print to file only) | missing | no code found |
 
 Preferences dialog (`resources/ui/mousepad-prefs-dialog.ui`,
@@ -345,6 +345,86 @@ settings code.
 | File: File monitoring, Automatic reloading | mousepad-prefs-dialog.ui:1327-1360 | yes | missing | no code found |
 | File: Default encoding combo | mousepad-prefs-dialog.ui:1378-1410, mousepad-prefs-dialog.c:523-592 | yes | missing | no code found |
 | Plugins: one check per plugin by category, with tooltip, accel label and a settings button (popover) | mousepad-prefs-dialog.ui:1446, mousepad-prefs-dialog.c:276-376, :137-264 | yes | missing | no code found |
+
+### Search engine differences
+
+The find bar, Find and Replace and the document search (`mousepad-search.ts`)
+run on `gtksourceview/gtksourcesearchcontext.ts`. Literal searches use the
+ported `gtk_text_iter_forward_search` (`gtksourceview/gtktextsearch.ts`) with
+GLib's `g_utf8_casefold` table (`gtksourceview/gunicode.ts`); regex searches
+translate the GRegex pattern (PCRE2 10.44 with UTF, UCP, NEWLINE_ANY,
+MULTILINE and MATCH_NOTEMPTY) to an ECMAScript `v`-flag RegExp
+(`gtksourceview/gregex.ts`); replacements use a translation of GLib's
+`expand_escape` and `interpolate_replacement` (`\0`-`\9`, `\g<n>`,
+`\g<name>`, `\t \n \v \r \f \a \b \\`, `\xhh`, `\x{h}`, octal, `\l \u \L \U
+\E`). Known differences, checked against `mousepad-search.test.mjs` and the
+upstream-derived `gtksourceview/gtksourcesearchcontext.test.mjs`:
+
+- Not translated, reported as a regex error (0 matches, red entry) where
+  PCRE2 matches: recursion and subroutine calls `(?R)`, `(?1)`, `(?&name)`,
+  `\g<n>` in a pattern (gregex.ts:285, :388), conditionals `(?(`, branch
+  reset `(?|` (gregex.ts:285), backtracking verbs other than a leading
+  `(*UTF)`, `(*UCP)`, `(*ANY)` (gregex.ts:242), `\G` and `\K`
+  (gregex.ts:398, :400), POSIX collating elements `[.x.]` `[=x=]`
+  (gregex.ts:437), Bidi_Class and other properties ECMAScript lacks
+  (gregex.ts:69).
+- A backreference to a group that did not participate matches the empty
+  string in ECMAScript and fails in PCRE2 (gregex.ts:484), for example
+  `(a)?b\1` matches "b".
+- `\X` is approximated as `\r\n`, a non-mark with its marks, or a run of
+  marks (gregex.ts:363), not the full extended grapheme cluster rules.
+- With Match case off, `\p{Lu}`, `\p{Ll}` and `[:upper:]` `[:lower:]` also
+  match the other case under the ECMAScript `i` flag; PCRE2 matches the
+  property only (gregex.ts:52, :69).
+- `[\d-z]`-style ranges from a class shorthand are an error in PCRE2 and a
+  literal `-` here (gregex.ts:426).
+- `\A`, `\z`, `\Z` and `^` `$` after `(?-m)` anchor at the buffer ends.
+  Upstream they anchor at the ends of the subject that
+  `regex_search_scan_segment` happens to pass, which depends on chunking
+  (gregex.ts:149, :359).
+- MATCH_NOTEMPTY: when ECMAScript finds an empty match, a pattern with `|`
+  or a lazy quantifier is retried at the same start with a lookahead capture
+  of the rest of the text (gregex.ts:65, :526), which costs time linear in
+  the text after that position for each empty match.
+- Compile error messages are GLib-style but not GLib's text; Mousepad does
+  not display them.
+- Character properties, case mappings and NFD come from the JS engine's
+  Unicode tables, not PCRE2 10.44 / GLib 16.0.0 (gunicode.ts:7-9).
+- The literal search does not skip U+FFFC object characters
+  (`skip_nontext` of `forward_chars_with_skipping`, gtktextsearch.ts:72);
+  Mousepad buffers hold no child anchors or pixbufs.
+- `forward_async` and `backward_async` finish the whole scan before
+  answering (gtksourcesearchcontext.ts:376), so "N of M" always has its
+  position. Upstream scans only up to the match, and
+  `gtk_source_search_context_get_occurrence_position` can return -1 when
+  the text before the match is not scanned yet.
+- `replace_all` takes the occurrences of a complete scan made before the
+  first replacement, and regex captures from that text
+  (gtksourcesearchcontext.ts:439). Upstream scans the parts not scanned yet
+  after the earlier replacements, so a lookbehind, `\b` or `^` right next to
+  a replaced match can see different text.
+- After an edit, a regex search rescans the whole buffer
+  (gtksourcesearchcontext.ts:234) instead of the edited lines; the
+  occurrences are the same, the highlight is recomputed.
+- Matches are highlighted with the classic scheme's search-match background
+  #FFFF00 (mousepad-search.ts:37) whatever the color scheme, since the port
+  applies no style scheme yet.
+- No spinner in the find bar or the dialog (vgtk has no GtkSpinner), no
+  overflow menu proxies in the find bar, and the replace dialog is not
+  pre-sized with the fake "99999 of 99999 matches" label; its label size
+  group is emulated with a min-width (mousepad-replace-dialog.view.ts:127).
+- The combo box arrow of the find bar is hidden through the DOM
+  (mousepad-search-bar.view.ts:55), not `gtk_container_forall`.
+- The multi-document results of `mousepad_window_search_completed` are C
+  statics shared by all windows of a process; here they are per window
+  (mousepad-window-search.view.ts:43, mousepad-search.ts:257).
+- Clipboard and Select All accelerators are skipped whenever the text view
+  is not focused (mousepad.view.ts:240-241); upstream also enables them while
+  the text view context menu is empty.
+- Search > Find copies the selection only, as `mousepad_util_get_selection`;
+  there is no word-under-cursor fallback upstream either.
+- None of the search UI has been run in a browser yet (no build was made
+  for this change).
 
 ## 5. Editing and the text view
 
@@ -410,7 +490,7 @@ language, color scheme) are rows in group 3 and are not repeated here.
 | New from template: a copy of a file under `~/Templates` as an Untitled document | mousepad-window.c:4407-4496, mousepad-file.c:1100-1110 | yes | missing | no code found |
 | Autosave every `autosave-timer` seconds to `~/.local/share/Mousepad/` and crash recovery | mousepad-file.c:1393-1572, mousepad-history.c:786-985 | yes | missing | no code found |
 | Session save of windows, tabs, cursors and unsaved documents (`session-restore`) | mousepad-history.c:486-785 | yes | missing | no code found |
-| Search and replace history (`history-size`, `search-history`, `replace-history`) | mousepad-history.c:986-1237 | yes | missing | no code found |
+| Search and replace history (`history-size`, `search-history`, `replace-history`) | mousepad-history.c:986-1237 | yes | partial | mousepad-history-search.ts:28, worker mousepad-search-settings.ts:125-180, view mirror :103; tested in mousepad-search.test.mjs; the history is per process (C: per process too) but each window view keeps a mirror |
 | Paste history | mousepad-history.c:1238-1358 | yes | missing | no code found |
 | Relative paths resolved against the caller's working directory | mousepad-application.c:1080 | yes | done | mousepad.worker.ts:17 |
 | Save as root through polkit (pkexec policy) | meson.build:212-230 (top level) | not built (`-Dpolkit=disabled`) | n/a | |
@@ -493,18 +573,18 @@ names the places where the JS port hardcodes a value.
 | preferences.window.client-side-decorations (b, false) | gschema:482, mousepad-util.c:469 | yes | missing | no code found |
 | state.application.enabled-plugins (as, []) | gschema:494, mousepad-application.c:832, :1726 | yes | missing | no code found |
 | state.application.session (as, []) | gschema:501, mousepad-history.c:445, :552 | yes | missing | no code found |
-| state.search.direction (u, 1) | gschema:516, mousepad-replace-dialog.c:357 | yes | missing | no code found |
-| state.search.wrap-around (b, true) | gschema:525, mousepad-document.c:268 | yes | missing | no code found |
-| state.search.match-case (b, false) | gschema:532, mousepad-document.c:270, mousepad-search-bar.c:287 | yes | missing | no code found |
-| state.search.enable-regex (b, false) | gschema:540, mousepad-search-bar.c:315, mousepad-document.c:1052 | yes | missing | no code found |
-| state.search.match-whole-word (b, false) | gschema:548, mousepad-document.c:272 | yes | missing | no code found |
-| state.search.replace-all (b, false) | gschema:557, mousepad-replace-dialog.c:414 | yes | missing | no code found |
-| state.search.replace-all-location (u, 1) | gschema:565, mousepad-replace-dialog.c:416 | yes | missing | no code found |
-| state.search.highlight-all (b, false) | gschema:575, mousepad-document.c:1050 | yes | missing | no code found |
-| state.search.incremental (b, false) | gschema:582, mousepad-search-bar.c:518 | yes | missing | no code found |
-| state.search.history-size (u, 20) | gschema:591, mousepad-history.c:1037 | yes | missing | no code found |
-| state.search.search-history (as, []) | gschema:600, mousepad-history.c:1041 | yes | missing | no code found |
-| state.search.replace-history (as, []) | gschema:608, mousepad-history.c:1043 | yes | missing | no code found |
+| state.search.direction (u, 1) | gschema:516, mousepad-replace-dialog.c:357 | yes | done | mousepad-replace-dialog.view.ts:87, :157; worker sync mousepad.worker.ts:241-242, :299-303 |
+| state.search.wrap-around (b, true) | gschema:525, mousepad-document.c:268 | yes | done | mousepad-search.ts:68, :168, mousepad-replace-dialog.view.ts:91; worker sync mousepad.worker.ts:241-242, :299-303 |
+| state.search.match-case (b, false) | gschema:532, mousepad-document.c:270, mousepad-search-bar.c:287 | yes | done | mousepad-search.ts:69, mousepad-search-bar.view.ts:76; worker sync mousepad.worker.ts:241-242, :299-303 |
+| state.search.enable-regex (b, false) | gschema:540, mousepad-search-bar.c:315, mousepad-document.c:1052 | yes | done | mousepad-search.ts:223, mousepad-search-bar.view.ts:76; worker sync mousepad.worker.ts:241-242, :299-303 |
+| state.search.match-whole-word (b, false) | gschema:548, mousepad-document.c:272 | yes | done | mousepad-search.ts:70; worker sync mousepad.worker.ts:241-242, :299-303 |
+| state.search.replace-all (b, false) | gschema:557, mousepad-replace-dialog.c:414 | yes | done | mousepad-replace-dialog.view.ts:106, :159; worker sync mousepad.worker.ts:241-242, :299-303 |
+| state.search.replace-all-location (u, 1) | gschema:565, mousepad-replace-dialog.c:416 | yes | done | mousepad-replace-dialog.view.ts:107, :160; worker sync mousepad.worker.ts:241-242, :299-303 |
+| state.search.highlight-all (b, false) | gschema:575, mousepad-document.c:1050 | yes | partial | mousepad-search.ts:195-224, :222 (bound while a search widget is visible, regex scan workaround); fixed classic search-match color |
+| state.search.incremental (b, false) | gschema:582, mousepad-search-bar.c:518 | yes | done | mousepad-search-bar.view.ts:133, mousepad-replace-dialog.view.ts:170; worker sync mousepad.worker.ts:241-242, :299-303 |
+| state.search.history-size (u, 20) | gschema:591, mousepad-history.c:1037 | yes | done | mousepad-search-settings.ts:136; worker sync mousepad.worker.ts:241-242, :299-303 |
+| state.search.search-history (as, []) | gschema:600, mousepad-history.c:1041 | yes | done | mousepad-search-settings.ts:168; worker sync mousepad.worker.ts:241-242, :299-303 |
+| state.search.replace-history (as, []) | gschema:608, mousepad-history.c:1043 | yes | done | mousepad-search-settings.ts:168; worker sync mousepad.worker.ts:241-242, :299-303 |
 | state.window.height (u, 480) | gschema:619, mousepad-window.c:834, :1386 | yes | missing | 480 hardcoded, mousepad.worker.ts:29 |
 | state.window.width (u, 640) | gschema:624, mousepad-window.c:833, :1385 | yes | missing | 640 hardcoded, mousepad.worker.ts:29 |
 | state.window.top (u, 0) | gschema:629, mousepad-window.c:845 | yes | missing | no code found |
