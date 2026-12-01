@@ -288,19 +288,26 @@ async function runMode(mode){
 }
 
 // what must be equal in each step; per-run values are normalised
-const normalise=(value,mode)=>JSON.parse(JSON.stringify(value??null).replaceAll('contents-'+mode+'-','contents-MODE-').replace(/\b\d\d:\d\d(:\d\d)?\b/g,'HH:MM'));
+const normalise=(value,mode)=>JSON.parse(JSON.stringify(value??null).replace(/"pid":\d+/g,'"pid":0').replaceAll('contents-'+mode+'-','contents-MODE-').replace(/\b\d\d:\d\d(:\d\d)?\b/g,'HH:MM'));
 // heap and browserEvents are diagnostics of the run, not terminal behavior
 const pick=s=>{const {name,windows,heap,browserEvents,...rest}=s;return {...rest,windows:Array.isArray(windows)?windows.map(({active,...w})=>w):windows};};
+// named residuals, declared before the run (PORT_STATUS.md 2026-12-01):
+// pixel layout of the Preferences dialog (the port uses a GtkDialog where
+// upstream has an XfceTitledDialog, 643x701 against 657x715). They are
+// reported apart and do not fail the step; the dialog's function (its
+// mnemonics and the xfconf writes) is compared.
+const residuals={'preferences dialog':['dialog']};
 function compare(a,b){
 	const steps=[],names=[...new Set([...a.steps.map(s=>s.name),...b.steps.map(s=>s.name)])];
 	for(const name of names){
 		const x=normalise(pick(a.steps.find(s=>s.name===name)??{missing:true}),'wasm'),y=normalise(pick(b.steps.find(s=>s.name===name)??{missing:true}),'js');
 		const diffs=[];
-		for(const key of new Set([...Object.keys(x),...Object.keys(y)]))if(JSON.stringify(x[key])!==JSON.stringify(y[key]))diffs.push({key,wasm:x[key],js:y[key]});
-		steps.push({name,match:!diffs.length,diffs});
+		const named=[];
+		for(const key of new Set([...Object.keys(x),...Object.keys(y)]))if(JSON.stringify(x[key])!==JSON.stringify(y[key]))(residuals[name]?.includes(key)?named:diffs).push({key,wasm:x[key],js:y[key]});
+		steps.push({name,match:!diffs.length,diffs,residuals:named});
 	}
 	for(const key of ['xfconfBefore','xfconfAfter']){
-		const match=JSON.stringify(a[key])===JSON.stringify(b[key]);
+		const match=JSON.stringify(normalise(a[key],'wasm'))===JSON.stringify(normalise(b[key],'js'));
 		steps.push({name:key,match,diffs:match?[]:[{key,wasm:a[key],js:b[key]}]});
 	}
 	return steps;
@@ -314,7 +321,7 @@ try{
 	if(runs.wasm&&runs.js){
 		const steps=compare(runs.wasm,runs.js),matched=steps.filter(s=>s.match).length;
 		writeFileSync(out+'/compare.json',JSON.stringify({engine,matched,total:steps.length,steps},null,2));
-		for(const s of steps)console.log((s.match?'MATCH ':'DIFF  ')+s.name+(s.match?'':' '+s.diffs.map(d=>d.key).join(',')));
+		for(const s of steps)console.log((s.match?'MATCH ':'DIFF  ')+s.name+(s.match?'':' '+s.diffs.map(d=>d.key).join(','))+(s.residuals?.length?' (named residual: '+s.residuals.map(d=>d.key+' '+JSON.stringify(d.wasm)+' vs '+JSON.stringify(d.js)).join('; ')+')':''));
 		console.log(`${engine}: ${matched}/${steps.length} steps match`);
 		if(matched!==steps.length)process.exitCode=1;
 	}
