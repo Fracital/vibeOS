@@ -35,9 +35,27 @@ export function createIceAuthGuestServices(server: GuestAuthorityFs, pid: number
 	const stat = async (path: string): Promise<Attr> => await server.page('stat',path) as Attr;
 	const create = async (path: string, options: {exclusive: boolean; mode: number}) => {
 		const slash = path.lastIndexOf('/');
-		const parent = await stat(path.slice(0,slash) || '/');
+		const parent = await stat(path.slice(0,slash) || '/') as Attr & {filesystemId?: string};
 		if (!Number.isInteger(parent.ino)) throw Error('Guest filesystem inode is unavailable');
 		const name = path.slice(slash+1);
+		// The C kernel serves only its mounts (/home/user, /tmp); a rootfs
+		// directory such as /usr/share has a page-side layout inode that the
+		// kernel's MKNOD does not know, which failed every lock there with
+		// "error in locking authority file" while the wasm iceauth, whose
+		// rootfs calls reach the same layout, creates the file. Rootfs files
+		// are created through that layout. The existence check and the write
+		// are two calls, so another guest's create can land between them;
+		// that window is the one difference from O_EXCL.
+		if (parent.filesystemId === 'rootfs') {
+			let exists = true;
+			try { await stat(path); } catch (error) {
+				if ((error as {code?: string})?.code !== 'ENOENT' && !String(error).includes('ENOENT')) throw error;
+				exists = false;
+			}
+			if (exists && options.exclusive) throw requestError(-20);
+			if (!exists) await server.page('write',path,new Uint8Array());
+			return;
+		}
 		const reply = await server.request(pid,MKNOD,0,0,requestBytes({dir:parent.ino,name,mode:S_IFREG | options.mode}));
 		if (reply.value < 0) {
 			if (reply.value === -20 && !options.exclusive) {
