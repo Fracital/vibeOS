@@ -67,7 +67,7 @@ async function capture(native,tab){
  return crop;
 }
 async function clickTab(native,name,b){
- if(native){const pos=await page.eval(`(()=>{const el=[...document.querySelectorAll('[data-native-port="about"] button')].find(el=>el.textContent.trim()===${JSON.stringify(name)});if(!el)return null;const r=el.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);if(!pos)throw Error('missing native tab '+name);await page.click(pos.x,pos.y);}
+ if(native){const pos=await page.eval(`(()=>{const el=[...document.querySelectorAll('[data-native-port="about"] [role="tab"]')].find(el=>el.textContent.trim()===${JSON.stringify(name)});if(!el)return null;const r=el.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);if(!pos)throw Error('missing native tab '+name);await page.click(pos.x,pos.y);}
  else await page.click(b.x+{About:48,Credits:122,Copyright:208}[name],b.y+25);
  await page.move(b.x+b.width-24,b.y+25);
 }
