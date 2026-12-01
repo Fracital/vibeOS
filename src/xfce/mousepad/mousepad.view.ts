@@ -19,11 +19,13 @@ import {changeCase,duplicate,deleteLine,clipboardEdit} from './mousepad-edit';
 import {GtkSourceBuffer} from './gtksourceview/gtksourcebuffer';
 import {MousepadSaveDialog,type SaveDialogRequest} from './mousepad-save-dialog.view';
 import type {DocumentState} from './mousepad-document';
+import {MousepadWindowSearch} from './mousepad-window-search.view';
+import type {SearchSettingsSnapshot} from './mousepad-search-settings';
 interface Page {state:DocumentState;buffer:GtkSourceBuffer;view:GtkTextView;document:GtkScrolledWindow;label:GtkLabel;revision:number;initialCursor?:number}
 const menus:Record<string,[string,string?][]>={
 	File:[['New','new'],['New Window','new-window'],['New From Template'],['Open...','open'],['Open Recent'],['Save','save'],['Save As...','save-as'],['Save All','save-all'],['Reload','reload'],['Print...'],['Close Tab','close-tab'],['Close Window','close-window'],['Quit','quit']],
 	Edit:[['Undo','undo'],['Redo','redo'],['Cut','cut'],['Copy','copy'],['Paste','paste'],['Delete Selection','delete-selection'],['Delete Line','delete-line'],['Select All','select-all'],['Convert','convert-menu'],['Duplicate Line / Selection','duplicate'],['Preferences']],
-	Search:[['Find...'],['Find Next'],['Find Previous'],['Replace...'],['Go to...','go-to']],
+	Search:[['Find','find'],['Find Next','find-next'],['Find Previous','find-previous'],['Find and Replace...','find-and-replace'],['Incremental Search','search-incremental'],['Highlight All','search-highlight-all'],['Go to...','go-to']],
 	View:[['Font'],['Color Scheme'],['Line Numbers'],['Menubar'],['Toolbar'],['Statusbar'],['Fullscreen']],
 	Document:[['Word Wrap','wrap'],['Auto Indent'],['Tab Size'],['Filetype'],['Line Ending','line-ending-menu'],['Write Unicode BOM','write-bom'],['Previous Tab','previous-tab'],['Next Tab','next-tab']],
 	Help:[['Contents'],['About']],
@@ -44,6 +46,9 @@ export function createView(ctx:ViewContext):ViewProgram{
 	let active:number|null=null,home='/',tabWidth=8,cycleTabs=false,sync=false,dead=false;
 	let chooser:GtkFileChooserDialog|undefined,saveChooser:MousepadSaveDialog|undefined,dialog:GtkDialog|undefined,unmount:(()=>void)|undefined;
 	const current=()=>active===null?undefined:pages.get(active);
+	// mousepad-window.c find and replace: search bar, replace dialog, document search contexts
+	const search=new MousepadWindowSearch({ctx,box,windowElement:window.element,active:current,
+		pages:()=>[...pages.values()].sort((a,b)=>notebook.pageNum(a.document)-notebook.pageNum(b.document))});
 	function closeDialog(){const old=dialog;dialog=undefined;chooser=undefined;saveChooser=undefined;unmount?.();unmount=undefined;old?.destroy();}
 	function showDialog(d:GtkDialog){closeDialog();dialog=d;unmount=ctx.mountTransient?.(d);if(!unmount)throw Error('Mousepad dialog requires transient host');}
 	function question(data:{request:number;basename:string;path?:string},title:string,text:string,secondary:string,buttons:[string,string][],defaultChoice:string){
@@ -131,6 +136,7 @@ export function createView(ctx:ViewContext):ViewProgram{
 			case 'save-all':ctx.send(name,undefined,true);break;
 			case 'reload':if(p?.state.path){const {line,column}=mousepadCursorPosition(p.buffer.getText(),p.buffer.getInsert().offset,tabWidth);ctx.send(name,{id:p.state.id,line:line-1,column},true);}break;
 			case 'write-bom':if(p)fileFormat(p,{writeBom:!p.state.format.write_bom});break;
+			default:search.action(name);
 		}
 	}
 	for(const [label,items] of Object.entries(menus)){
@@ -138,7 +144,7 @@ export function createView(ctx:ViewContext):ViewProgram{
 		const menu=new GtkMenu({visible:false});popups.push(menu);
 		const dynamic=new Map<GtkMenuItem,string>(),lineEndings:GtkRadioMenuItem[]=[];
 		for(const [text,command] of items){
-			const item=command==='write-bom'?new GtkCheckMenuItem({label:text,visible:true}):new GtkMenuItem({label:text,visible:true,sensitive:!!command});
+			const item=command==='write-bom'||search.toggleState(command??'')!==undefined?new GtkCheckMenuItem({label:text,visible:true}):new GtkMenuItem({label:text,visible:true,sensitive:!!command});
 			if(command==='convert-menu'){
 				const submenu=new GtkMenu({visible:false});
 				for(const [label,kind] of [['To Lowercase','lower'],['To Uppercase','upper'],['To Title Case','title'],['To Opposite Case','toggle']]){
@@ -161,6 +167,7 @@ export function createView(ctx:ViewContext):ViewProgram{
 			if(p)lineEndings[p.state.format.line_ending]?.setActive(true);
 			for(const [item,command] of dynamic){
 				if(command==='write-bom'){(item as GtkCheckMenuItem).setActive(!!p?.state.format.write_bom);item.setSensitive(!!p);}
+				else if(search.toggleState(command)!==undefined)(item as GtkCheckMenuItem).setActive(search.toggleState(command)!);
 				else if(command==='save')item.setSensitive(!!p&&(!p.state.path||p.buffer.getModified()));
 				else if(command==='save-as')item.setSensitive(!!p);
 				else if(command==='reload')item.setSensitive(!!p?.state.path);
@@ -201,12 +208,14 @@ export function createView(ctx:ViewContext):ViewProgram{
 		};
 		buffer.connect('changed',edit,{after:true});buffer.connect('modified-changed',edit);
 		notebook.appendPage(document,label);notebook.setTabReorderable(document,true);
+		search.attach(p);
 	}
 	function removePage(id:number){
 		const p=pages.get(id);if(!p)return;
+		search.detach(p);
 		notebook.removePage(notebook.pageNum(p.document));p.document.destroy();p.buffer.dispose();pages.delete(id);
 	}
-	notebook.connect('switch-page',(_n,document:GtkScrolledWindow)=>{if(sync)return;for(const [id,p] of pages)if(p.document===document){active=id;ctx.send('select',{id});break;}});
+	notebook.connect('switch-page',(_n,document:GtkScrolledWindow)=>{if(sync)return;for(const [id,p] of pages)if(p.document===document){active=id;ctx.send('select',{id});search.pageChanged();break;}});
 	notebook.connect('page-reordered',(_n,document:GtkScrolledWindow,index:number)=>{
 		if(sync)return;for(const [id,p] of pages)if(p.document===document){ctx.send('reorder-tab',{id,index});break;}
 	});
@@ -226,8 +235,12 @@ export function createView(ctx:ViewContext):ViewProgram{
 		if(event.altKey&&key==='u'){event.preventDefault();action('toggle');return;}
 		if(event.altKey)return;
 		if(event.shiftKey&&key==='delete'){event.preventDefault();action('delete-line');return;}
+		// mousepad_window_enable_edit_actions: clipboard and select-all actions
+		// act only in a focused text view, so a search entry keeps its keys
+		const textFocus=!!current()?.view.element.contains(event.target as Node);
+		if(!textFocus&&!event.shiftKey&&['x','c','v','a'].includes(key))return;
 		if(!event.shiftKey&&ctx.clipboard&&['x','c','v'].includes(key)){event.preventDefault();action(({x:'cut',c:'copy',v:'paste'} as Record<string,string>)[key]);return;}
-		const name=event.shiftKey?({n:'new-window',w:'close-window',z:'redo',s:'save-as'} as Record<string,string>)[key]:({z:'undo',y:'redo',n:'new',o:'open',s:'save',w:'close-tab',q:'quit',a:'select-all',l:'go-to'} as Record<string,string>)[key];
+		const name=event.shiftKey?({n:'new-window',w:'close-window',z:'redo',s:'save-as',g:'find-previous'} as Record<string,string>)[key]:({z:'undo',y:'redo',n:'new',o:'open',s:'save',w:'close-tab',q:'quit',a:'select-all',l:'go-to',f:'find',g:'find-next',r:'find-and-replace'} as Record<string,string>)[key];
 		if(name){event.preventDefault();action(name);}
 	});
 	return {
@@ -247,11 +260,13 @@ export function createView(ctx:ViewContext):ViewProgram{
 						if(notebook.pageNum(child)!==index)notebook.reorderChild(child,index);
 					}
 					active=state.active;home=state.home;notebook.setProperty('show-tabs',!!state.alwaysShowTabs||pages.size>1);
-					const p=current();if(p){notebook.setCurrentPage(notebook.pageNum(p.document));if(!dialog)p.view.grabFocus();
+					const p=current();if(p){notebook.setCurrentPage(notebook.pageNum(p.document));if(!dialog&&!search.hasDialog())p.view.grabFocus();
 						if(p.initialCursor!==undefined){const offset=p.initialCursor;p.initialCursor=undefined;p.view.scrollToIter(p.buffer.getIterAtOffset(offset));}
 					}
 				}finally{sync=false;}
-			}else if(message.type==='saved'){
+				search.pageChanged();
+			}else if(message.type==='search-settings')search.receiveSettings(message.payload as unknown as SearchSettingsSnapshot);
+			else if(message.type==='saved'){
 				const data=message.payload as unknown as {id:number;revision:number;document:DocumentState};const p=pages.get(data.id);
 				if(p){
 					p.state=data.document;
@@ -301,6 +316,6 @@ export function createView(ctx:ViewContext):ViewProgram{
 				d.getContentArea().packStart(new GtkLabel({label:String(message.payload),visible:true}));d.addButton('Close',-7);d.connect('response',()=>closeDialog());showDialog(d);
 			}
 		},
-		dispose(){dead=true;closeDialog();for(const menu of popups)menu.destroy();for(const id of pages.keys())removePage(id);window.destroy();},
+		dispose(){dead=true;closeDialog();search.dispose();for(const menu of popups)menu.destroy();for(const id of pages.keys())removePage(id);window.destroy();},
 	};
 }

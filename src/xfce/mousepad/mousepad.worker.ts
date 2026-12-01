@@ -18,7 +18,8 @@ import type {MousepadWindow} from './mousepad-window';
 import {loadDocumentFile,saveDocumentFile,documentFileVersion,sameFileVersion,defaultFileFormat,G_IO_ERROR_WRONG_ETAG,G_IO_ERROR_PERMISSION_DENIED,G_IO_ERROR_READ_ONLY,type MousepadFileSettings} from './mousepad-file';
 import {mousepadCursorOffset} from './mousepad-cursor';
 import {mousepad_encoding_find,mousepad_encoding_get_default,mousepad_encoding_get_charset,MOUSEPAD_N_ENCODINGS,MOUSEPAD_ENCODING_NONE,MOUSEPAD_ENCODING_UTF_8,MOUSEPAD_ENCODING_UTF_7,MOUSEPAD_ENCODING_UTF_16LE,MOUSEPAD_ENCODING_UTF_16BE,MOUSEPAD_ENCODING_UTF_32LE,MOUSEPAD_ENCODING_UTF_32BE} from './mousepad-encoding';
-import {MOUSEPAD_SETTING,mousepadSettingsInit,mousepadSettingsFinalize,mousepadSettingGetBoolean,mousepadSettingGetUint,mousepadSettingGetString,mousepadSettingGetEnum,mousepadSettingConnect,mousepadSettingDisconnect} from './mousepad-settings';
+import {MOUSEPAD_SETTING,mousepadSettingsInit,mousepadSettingsFinalize,mousepadSettingGetBoolean,mousepadSettingGetUint,mousepadSettingGetString,mousepadSettingGetEnum,mousepadSettingConnect,mousepadSettingDisconnect,mousepadSettingGetStrv,mousepadSettingSetBoolean,mousepadSettingSetUint,mousepadSettingSetStrv,mousepadSettingReset} from './mousepad-settings';
+import {MousepadSearchSettingsHost} from './mousepad-search-settings';
 
 // mousepad_settings_init and _finalize run once per process in C; the
 // processes of this worker share one store over the same settings.conf,
@@ -56,7 +57,7 @@ export async function runMousepad(io:NativeCliInvocation,services:PlatformServic
 	const bound=new Map<MousepadWindow,Bound>();
 	const environment=await processEnvironment(io,process);
 	const actions=new GSimpleActionGroup();
-	let gapp!:GApplication,requestSerial=0,lastSaveFolder=home;
+	let gapp!:GApplication,requestSerial=0,lastSaveFolder=home,searchSettings:MousepadSearchSettingsHost|undefined;
 	const createDocument=()=>{const d=app.createDocument();d.format=defaultFileFormat(fileSettings);return d;};
 	const state=(entry:Bound)=>entry.native.send('state',{documents:entry.window.documents.map(d=>({...d.snapshot()})),active:entry.window.active,home,tabWidth:mousepadSettingGetUint(MOUSEPAD_SETTING.TAB_WIDTH),alwaysShowTabs:mousepadSettingGetBoolean(MOUSEPAD_SETTING.ALWAYS_SHOW_TABS),cycleTabs:mousepadSettingGetBoolean(MOUSEPAD_SETTING.CYCLE_TABS)} as unknown as CloneValue);
 	const retitle=(entry:Bound)=>void entry.native.setTitle(entry.window.getTitle()).catch(()=>{});
@@ -236,6 +237,9 @@ export async function runMousepad(io:NativeCliInvocation,services:PlatformServic
 					});return;
 				case 'close-window':await closeWindow(entry);return;
 				case 'quit':await actions.activateAction('quit',null);return;
+				// the search widgets' GSettings writes and history insertions
+				case 'search-setting':{const q=message.payload as {key?:unknown;value?:unknown}|undefined;searchSettings?.set(q?.key,q?.value);return;}
+				case 'search-history':searchSettings?.insert(message.payload);return;
 				default:return;
 			}
 			refresh(entry);
@@ -248,9 +252,10 @@ export async function runMousepad(io:NativeCliInvocation,services:PlatformServic
 				return entry?await closeDocument(entry,document):false;
 			});
 			try{
-				const native=await view!.openWindow!({...viewOptions,title:window.getTitle()},receive(()=>entry),async()=>{if(entry)await closeWindow(entry);},['dialog-answer','directory']);
+				const native=await view!.openWindow!({...viewOptions,title:window.getTitle()},receive(()=>entry),async()=>{if(entry)await closeWindow(entry);},['dialog-answer','directory','search-setting','search-history']);
 				entry={window,native,busy:false};
 				bound.set(window,entry);gapp.hold();
+				if(searchSettings)native.send('search-settings',searchSettings.snapshot() as unknown as CloneValue);
 			}catch(error){window.destroy();throw error;}
 			return window;
 		},
@@ -290,6 +295,12 @@ export async function runMousepad(io:NativeCliInvocation,services:PlatformServic
 		await needsDisplay?.(g);
 	};
 	await settingsAcquire(fs,io.env);
+	// mousepad_history_search_init, and the state.search keys every window's search widgets bind
+	searchSettings=new MousepadSearchSettingsHost({
+		getBoolean:mousepadSettingGetBoolean,getUint:mousepadSettingGetUint,getStrv:mousepadSettingGetStrv,
+		setBoolean:mousepadSettingSetBoolean,setUint:mousepadSettingSetUint,setStrv:mousepadSettingSetStrv,reset:mousepadSettingReset,
+		connect:(key,callback)=>{const f=()=>callback();mousepadSettingConnect(key,f);return ()=>mousepadSettingDisconnect(key,f);},
+	},()=>{const snapshot=searchSettings?.snapshot() as unknown as CloneValue;for(const entry of bound.values())entry.native.send('search-settings',snapshot);});
 	app.encoding=encodings.getDefault();
 	// keep the opening mode in sync for the open dialog
 	const syncMode=()=>{app.settingOpeningMode=mousepadSettingGetEnum(MOUSEPAD_SETTING.OPENING_MODE) as typeof app.settingOpeningMode;};
@@ -308,6 +319,7 @@ export async function runMousepad(io:NativeCliInvocation,services:PlatformServic
 		for(const window of [...bound.keys()])await destroy(window).catch(()=>{});
 		mousepadSettingDisconnect(MOUSEPAD_SETTING.OPENING_MODE,syncMode);
 		for(const key of viewSettings)mousepadSettingDisconnect(key,syncViewSettings);
+		searchSettings?.dispose();
 		await settingsRelease();
 	}
 }
