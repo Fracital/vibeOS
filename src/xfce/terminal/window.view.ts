@@ -689,6 +689,11 @@ export class TerminalWindow implements TerminalScreenWindow {
 		this.notebookShowTabs();
 		this.notebookPageSwitched(this.notebook.getNthPage(this.notebook.getCurrentPage()) as TerminalScreen|undefined);
 		if(this.tabsMenu)this.updateTabsMenu(this.tabsMenu);
+		// the GtkWindow focus widget was in the removed page: GTK moves focus
+		// to the page the notebook switched to, the browser to the body
+		// (Firefox, Ctrl+Shift+W), and keys after closing a tab were lost
+		const focus=document.activeElement;
+		if((!focus||focus===document.body||child.element.contains(focus))&&this.gtkWindow.element.closest('.vo-window')?.classList.contains('vo-active'))this.active?.focus();
 	}
 
 	// terminal_window_notebook_event_in_allocation over the tab labels
