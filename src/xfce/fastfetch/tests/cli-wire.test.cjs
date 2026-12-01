@@ -68,9 +68,10 @@ async function invoke(spec, services, { signalAfterFirstWrite } = {}) {
 	try { return await result; } finally { dispose?.(); port1.close(); }
 }
 
-test('fastfetch switch routes only the explicit CLI, default stays wasm', () => {
+test('fastfetch routes the CLI by default and native-fastfetch=0 keeps the wasm program', () => {
 	const registry = new NativePortRegistry([port]);
-	assert.equal(registry.route('', ['fastfetch']), 'wasm');
+	assert.equal(registry.route('', ['fastfetch']), 'cli');
+	assert.equal(registry.route('?native-fastfetch=0', ['fastfetch']), 'wasm');
 	assert.equal(registry.route('?native-fastfetch=1', ['/usr/bin/fastfetch', '-j']), 'cli');
 	assert.equal(registry.route('?native-fastfetch=1', ['xfce4-terminal']), 'wasm');
 	assert.deepEqual(registry.metadata('?native-fastfetch=1')[0].cliNames, ['fastfetch']);

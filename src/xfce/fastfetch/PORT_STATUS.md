@@ -16,8 +16,8 @@ kernel's process scope (PlatformServices.system, the PID-bound file view,
 the launcher's kernel capture, xfconf) answers every libc call the wasm
 program makes, through the Guest interface in guest.ts.
 
-Switch: native-fastfetch=1 (off by default until the live differential
-matches in Chromium and Firefox).
+Default on since 2026-12-01 (src/vgtk/platform/nativeDefaults.ts);
+native-fastfetch=0 runs fastfetch.wasm again.
 
 ## Guest answers that are facts of the session libc, not of a file
 
@@ -78,4 +78,8 @@ flock /home/dev/.cache/vibeos-coord/heavy.lock /home/dev/.cache/vibeos-coord/slo
   allocation of every live wasm process (kernel-proc.mjs meminfoText), so
   fastfetch.wasm counts its own 2 GiB limit and 64 MiB heap and the JS
   port, which is no wasm process, does not. The port prints what the
-  kernel answers it.
+  kernel answers it. Accepted by vida on 2026-12-01 as a named, deferred
+  parity residual for the default-on flip (function over pixels): the
+  Memory line and every Memory format argument read real kernel memory.
+  Closing it needs a session-www kernel change that counts a JS CLI
+  process like the wasm program it replaces.

@@ -905,3 +905,19 @@ Not equivalent:
 - -context and %Z: SELinux is never enabled (as on devbox).
 - regex: four glibc misses with back references to copied groups
   (findutils/regex.ts treeMatch comment) match in the port.
+
+## fastfetch 2.71.0 on by default (2026-12-01)
+
+The JS fastfetch (src/xfce/fastfetch, a line by line translation of all 76
+modules) replaces fastfetch.wasm by default; native-fastfetch=0 runs the wasm
+program again. Live differential: src/xfce/fastfetch/tests/compare-behavior.mjs
+over the cases of live-cases.mjs, wasm and JS back to back in one session
+page, both browsers.
+
+Accepted difference (vida, 2026-12-01, function over pixels): the Memory
+line and the Memory format arguments. The session kernel's /proc/meminfo
+(kernel-proc.mjs meminfoText) sums the heap limit and allocation of every live
+wasm process, so fastfetch.wasm counts its own 2 GiB limit and 64 MiB heap
+("896 MiB / 10 GiB") and the JS port, which is no wasm process, does not
+("832 MiB / 8 GiB"). The port prints the kernel's real answer. Closing it
+needs a session-www kernel change, deferred with the pixel parity work.
