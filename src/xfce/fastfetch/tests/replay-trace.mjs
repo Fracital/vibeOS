@@ -3,11 +3,11 @@
 // Rootfs data is read from the same session artifact. Xfconf and DE version
 // inputs are obtained by independently running their guest commands.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 const require=createRequire(import.meta.url);
 const {ffRun}=require('../../../../.parity/fastfetch-js/fastfetch.js');
-const base='.parity/fastfetch-oracle/';
+const base=(process.env.FASTFETCH_ORACLE_DIR??'.parity/fastfetch-oracle')+'/';
 const index=JSON.parse(readFileSync(base+'www/rootfs.json','utf8'));
 const root=readFileSync(base+'www/rootfs.data');
 const rootText=path=>{
@@ -18,6 +18,7 @@ const [userName,,uid,,fullUserName,home,userShell]=rootText('/etc/passwd').split
 let count=0, total=0, clockOnly=0;
 for(const browser of ['Chromium','Firefox']){
 	const path=base+browser+(process.env.FASTFETCH_TRACE_SUFFIX??'-positive')+'.json';
+	if(!existsSync(path)){console.error('SKIP',path);continue;}
 	const trace=JSON.parse(readFileSync(path,'utf8'));
 	for(const c of trace.results){
 		total++;
@@ -34,7 +35,9 @@ for(const browser of ['Chromium','Firefox']){
 			run:async argv=>argv.join(' ')==='xfce4-session --version'?trace.version:argv[0].endsWith('xfce4-terminal')&&argv[1]==='--version'?trace.terminalVersion:{code:127,stdout:'',stderr:''},
 			now:()=>{if(!input.clock?.[clockIndex])throw Error('missing WASM clock sample '+clockIndex);return input.clock[clockIndex++].ms;},timezoneOffset:()=>trace.offset,
 		};
-		const r=await ffRun(c.args,guest);
+		let r;
+		try{r=await ffRun(c.args,guest);}
+		catch(error){r={stdout:'',stderr:'THROW '+(error?.stack??error),code:-1};}
 		const expected=Buffer.from(c.stdout).toString();
 		try{
 			assert.equal(clockIndex,input.clock?.length??0);
