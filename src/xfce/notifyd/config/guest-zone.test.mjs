@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { guestZoneInfoAt, loadGuestZone, parseGuestZone } from './guest-zone.ts';
+import { guestZoneInfoAt, guestLocalToUnix, loadGuestZone, parseGuestZone } from './guest-zone.ts';
 import { formatTimestamp } from './timestamp.ts';
 
 const archive = JSON.parse(readFileSync(new URL('../../../../wasm/xfce/vibeos-session-wasm/tzdata/zoneinfo.json', import.meta.url)));
@@ -44,4 +44,15 @@ test('guest TZDIR, absolute/colon paths, and unloaded named-zone fallback', asyn
 	assert.deepEqual(await loadGuestZone(fs, { TZ: 'America/New_York' }), { timezone: 'UTC', zone: null });
 	assert.deepEqual(await loadGuestZone(fs, { TZ: '+05:30:45' }), { timezone: '+05:30:45', zone: null });
 	assert.throws(() => parseGuestZone(new Uint8Array(44)), /Invalid guest TZif/);
+});
+
+test('standalone POSIX month rules and fixed names do not require zone files', async () => {
+	const fs = { readFile: async () => { throw Error('ENOENT'); } };
+	const { zone } = await loadGuestZone(fs, { TZ: 'EST5EDT,M3.2.0,M11.1.0' });
+	assert.equal(guestZoneInfoAt(zone, seconds(2026, 7)).abbreviation, 'EDT');
+	assert.equal(guestZoneInfoAt(zone, seconds(2026, 1)).offset, -18000);
+	assert.equal(guestLocalToUnix(zone, Date.UTC(2026, 2, 8, 2, 30) / 1000), Date.UTC(2026, 2, 8, 7) / 1000);
+	assert.equal(guestLocalToUnix(zone, Date.UTC(2026, 10, 1, 1, 30) / 1000), Date.UTC(2026, 10, 1, 6, 30) / 1000);
+	const fixed = await loadGuestZone(fs, { TZ: 'EST5' });
+	assert.deepEqual(guestZoneInfoAt(fixed.zone, seconds(2026, 7)), { offset: -18000, abbreviation: 'EST', dst: false });
 });

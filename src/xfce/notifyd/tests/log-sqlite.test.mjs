@@ -5,11 +5,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readdir, readFile, writeFile, rename, stat, rm, unlink, access, chmod } from 'node:fs/promises';
 import { resolve, join, dirname } from 'node:path';
+import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { SqliteLogStorage } from '../sqlite-log.ts';
 import { XfceNotifyLog } from '../xfce-notify-log.ts';
 import createSqlite from '../../../../.parity/notifyd-sqlite/notifyd-sqlite.mjs';
 
+const archive = JSON.parse(readFileSync(new URL('../../../../wasm/xfce/vibeos-session-wasm/tzdata/zoneinfo.json', import.meta.url)));
+const zoneBytes = name => Buffer.from(archive.files[archive.zones[name]], 'base64');
 const directory = '/home/user/.cache/xfce4/notifyd';
 const file = directory + '/log.sqlite';
 const schema = `CREATE TABLE notifications (id TEXT PRIMARY KEY NOT NULL,timestamp INTEGER NOT NULL,tz_identifier TEXT NOT NULL,app_id TEXT,app_name TEXT,icon_id TEXT,summary TEXT,body TEXT,actions BLOB,expire_timeout INTEGER,is_read INTEGER NOT NULL DEFAULT FALSE) STRICT;
@@ -111,7 +114,7 @@ rows=[("a",100,"UTC","A",None,0,5000),("b",200,"+02:00",None,"Name",1,4294967301
 ("d",300,"Europe/Paris","",None,4294967296,0),("e",400,"",None,None,0,0),("far",253402300800000000,"UTC","A",None,0,0)]
 for r in rows: c.execute("INSERT INTO notifications (id,timestamp,tz_identifier,app_id,app_name,is_read,expire_timeout) VALUES(?,?,?,?,?,?,?)",r)
 c.commit()`);
-	await g.put('/usr/share/zoneinfo/Europe/Paris', Buffer.from('TZif2 fake zone body'));
+	await g.put('/usr/share/zoneinfo/Europe/Paris', zoneBytes('Europe/Paris'));
 	const s = g.storage();
 	const ids = (list) => list.map((e) => e.id);
 	const all = await s.read(null, false, 10);
@@ -151,7 +154,7 @@ c.commit()`);
 
 test('local zone for new rows is TZ only when the guest can load it', async (t) => {
 	const g = await guest(t);
-	await g.put('/usr/share/zoneinfo/Europe/Paris', Buffer.from('TZif2 fake zone body'));
+	await g.put('/usr/share/zoneinfo/Europe/Paris', zoneBytes('Europe/Paris'));
 	const paris = g.storage({ TZ: 'Europe/Paris' });
 	await paris.readEntries();
 	assert.equal(paris.timezone, 'Europe/Paris');
@@ -265,4 +268,16 @@ test('read-only existing history rejects writes before signals without replacing
 			assert.deepEqual(await readFile(g.path(file)), before);
 		} finally { await chmod(g.path(target), target === file ? 0o644 : 0o755); }
 	}
+});
+
+test('legacy migration uses guest TZif gap and overlap resolution, not host Intl', async (t) => {
+	const g = await guest(t);
+	await g.put('/usr/share/zoneinfo/America/New_York', zoneBytes('America/New_York'));
+	await g.put(directory + '/log', '[2026-03-08T02:30:15.123456]\nsummary=gap\n[2026-11-01T01:30:00]\nsummary=overlap\n[2026-11-01T01:30:00-04:00]\nsummary=explicit\n');
+	const rows = await g.storage({ TZ: 'America/New_York' }).readEntries();
+	assert.deepEqual(rows.map(r => [r.summary, r.timestamp, r.timezone]), [
+		['overlap', BigInt(Date.parse('2026-11-01T06:30:00Z')) * 1000n, 'America/New_York'],
+		['explicit', BigInt(Date.parse('2026-11-01T05:30:00Z')) * 1000n, '-04:00'],
+		['gap', BigInt(Date.parse('2026-03-08T07:00:00Z')) * 1000n + 123456n, 'America/New_York'],
+	]);
 });

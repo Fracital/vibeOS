@@ -9,7 +9,8 @@
 import type { FileInfo, FileSystem } from '../../vgtk/platform/types.ts';
 import { legacyKeyfileEntries, type LogConnection, type LogStorage, type LogOperation } from './xfce-notify-log.ts';
 import type { StoredLogEntry } from './xfce-notify-log-types.ts';
-import { guestLocalTimeZone, timeZoneLoadable, timestampInRange, userCacheDir } from './xfce-notify-log-util.ts';
+import { loadGuestZone, loadZoneIdentifier, guestLocalToUnix, type GuestZone } from './config/guest-zone.ts';
+import { timestampInRange, userCacheDir } from './xfce-notify-log-util.ts';
 import type { NotificationAction } from './xfce-notify-types.ts';
 
 type SqlValue = string | bigint | Uint8Array | null;
@@ -268,6 +269,7 @@ export class SqliteLogStorage implements LogStorage {
 	private dirty = false;
 	private writing: Promise<void> | null = null;
 	private localTimeZone: string;
+	private localZone: GuestZone | null = null;
 	private readonly loadable = new Map<string, Promise<boolean>>();
 	constructor(fs: FileSystem, mod: SqliteModule, env: Readonly<Record<string, string>>) {
 		this.fs = fs;
@@ -348,7 +350,9 @@ export class SqliteLogStorage implements LogStorage {
 	// xfce_notify_log_initable_real_init: create the schema in the file, then
 	// migrate_old_keyfile.
 	private async initialize(): Promise<LogConnection> {
-		this.localTimeZone = await guestLocalTimeZone(this.fs, this.env);
+		const { timezone, zone } = await loadGuestZone(this.fs, this.env);
+		this.localTimeZone = timezone;
+		this.localZone = zone;
 		let { db, existed, readOnly } = await this.load();
 		try {
 			if (readOnly) {
@@ -402,7 +406,8 @@ export class SqliteLogStorage implements LogStorage {
 		let migrated = false;
 		let entries: ReturnType<typeof legacyKeyfileEntries> = null;
 		try {
-			entries = legacyKeyfileEntries(await this.fs.readFile(migrating), this.localTimeZone);
+			const zone = this.localZone;
+			entries = legacyKeyfileEntries(await this.fs.readFile(migrating), this.localTimeZone, zone ? local => guestLocalToUnix(zone, local) : undefined);
 		} catch { /* reported below like a keyfile parse error */ }
 		if (!entries) console.warn('notifyd: Unable to read old log keyfile');
 		else if (!entries.length) {
@@ -455,7 +460,7 @@ export class SqliteLogStorage implements LogStorage {
 			if (stored !== null) {
 				let pending = this.loadable.get(stored);
 				if (!pending) {
-					pending = stored === this.localTimeZone ? Promise.resolve(true) : timeZoneLoadable(this.fs, this.env, stored);
+					pending = stored === this.localTimeZone ? Promise.resolve(true) : loadZoneIdentifier(this.fs, this.env, stored).then(zone => zone !== null);
 					this.loadable.set(stored, pending);
 				}
 				ok = await pending;

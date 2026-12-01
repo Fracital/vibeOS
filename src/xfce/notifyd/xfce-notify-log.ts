@@ -305,7 +305,7 @@ export interface LegacyLogEntry {
 
 // migrate_old_keyfile and parse_keyfile_actions; null when the keyfile does
 // not load. Migrated entries are always written as read.
-export function legacyKeyfileEntries(bytes: Uint8Array, localTimeZone: string): LegacyLogEntry[] | null {
+export function legacyKeyfileEntries(bytes: Uint8Array, localTimeZone: string, resolveLocal?: (local: number) => number): LegacyLogEntry[] | null {
 	const keyfile = KeyFile.load(bytes);
 	if (!keyfile) return null;
 	return keyfile.groups.map((group) => {
@@ -317,7 +317,7 @@ export function legacyKeyfileEntries(bytes: Uint8Array, localTimeZone: string): 
 			actions.push({ id, label });
 		}
 		return {
-			timestamp: dateTimeFromIso8601(group, localTimeZone),
+			timestamp: dateTimeFromIso8601(group, localTimeZone, resolveLocal),
 			appId: keyfile.getString(group, 'app_name'),
 			iconId: keyfile.getString(group, 'app_icon'),
 			summary: keyfile.getString(group, 'summary'),

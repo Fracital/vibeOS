@@ -164,9 +164,18 @@ abbreviation, DST triples match. Explicit transitions are used until the
 first generated footer transition after the last TZif record. GLib's
 zero-DST-offset parsing quirk and 2999 generation cutoff are preserved.
 Evidence .parity/notifyd-date-oracle/all-zones.tsv. This is sampled coverage,
-not every possible instant. Custom POSIX rule-only identifiers, unusual
-invalid files and out-of-range GDateTime fallback are not claimed exact.
-The legacy log migration still uses its separate timezone adapter.
+not every possible instant. POSIX Julian-day rule identifiers, unusual invalid files and out-of-range
+GDateTime fallback are not claimed exact.
+
+Follow-up: both log migration and stored-zone validation now consume the
+same guest TZif parser. GLib local-time interval adjustment clamps skipped
+clock times and resolves repeated times using DST status. Standalone POSIX
+month/week/weekday rules and fixed names are accepted without a zone file.
+Pinned GLib WASM local-date differential 72/72 across New York, Dublin,
+Lord Howe, Apia and two POSIX identifiers, including explicit offsets,
+ordinal/week dates and fractional seconds. Evidence:
+.parity/notifyd-date-oracle/local-differential.log. The 23,920 UTC sample
+comparisons remain exact after materializing footer transitions.
 
 History pagination retains last_entry_id through RowAdded/RowDeleted/
 Truncated/Cleared. Explicit bottom wheel gestures can retry short or empty

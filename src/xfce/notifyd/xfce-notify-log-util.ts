@@ -552,32 +552,7 @@ function parseZoneTime(text: string): number | null {
 	return null;
 }
 
-// g_time_zone_new_identifier succeeds for constant offsets and for TZif
-// files under TZDIR (default /usr/share/zoneinfo) or at an absolute path.
-// POSIX TZ rule strings such as EST5EDT,M3.2.0,M11.1.0 are not parsed.
-export async function timeZoneLoadable(fs: FileSystem, env: Readonly<Record<string, string>>, identifier: string): Promise<boolean> {
-	if (constantOffset(identifier) !== null) return true;
-	const name = identifier.startsWith(':') ? identifier.slice(1) : identifier;
-	if (!name) return false;
-	const path = name.startsWith('/') ? name : (env.TZDIR ?? '/usr/share/zoneinfo') + '/' + name;
-	try {
-		const bytes = await fs.readFile(path);
-		return bytes.length >= 4 && decoder.decode(bytes.subarray(0, 4)) === 'TZif';
-	} catch {
-		return false;
-	}
-}
-
-// g_time_zone_new_local: TZ when it loads, else UTC. The session sets TZ only
-// when it packs that zone into the guest, and the default rootfs has no
-// /etc/localtime, so an unset TZ is UTC in the wasm build.
-export async function guestLocalTimeZone(fs: FileSystem, env: Readonly<Record<string, string>>): Promise<string> {
-	const tz = env.TZ;
-	return tz != null && await timeZoneLoadable(fs, env, tz) ? tz : 'UTC';
-}
-
-// Seconds east of UTC at a UTC instant. Named zones use the browser's IANA
-// data, which is what the session packs into the guest.
+// Fallback for standalone callers without guest TZif data.
 export function zoneOffsetAt(identifier: string, unixSeconds: number): number {
 	const fixed = constantOffset(identifier);
 	if (fixed !== null) return fixed;
@@ -628,27 +603,27 @@ export interface GuestDateTime {
 }
 
 // gdatetime.c g_date_time_new, including its seconds-to-microseconds rounding.
-function dateTimeNew(tz: string, year: number, month: number, day: number, hour: number, minute: number, seconds: number, extraDays = 0): GuestDateTime | null {
+function dateTimeNew(tz: string, year: number, month: number, day: number, hour: number, minute: number, seconds: number, extraDays = 0, resolveLocal?: (local: number) => number): GuestDateTime | null {
 	if (year < 1 || year > 9999 || month < 1 || month > 12 ||
 		day < 1 || day > monthDays[month - 1] + (month === 2 && leap(year) ? 1 : 0) ||
 		hour < 0 || hour > 23 || minute < 0 || minute > 59 || Number.isNaN(seconds) || seconds < 0 || seconds >= 60) return null;
 	const local = civilToUnix(year, month, day) + 3600 * hour + 60 * minute + Math.trunc(seconds);
 	let usec = Math.trunc(seconds * 1e6);
 	if ((usec + 1) * 1e-6 <= seconds) ++usec;
-	const unix = localToUnix(tz, local) + 86400 * extraDays;
+	const unix = (resolveLocal ? resolveLocal(local) : localToUnix(tz, local)) + 86400 * extraDays;
 	return { unixMicros: BigInt(unix) * 1000000n + BigInt(usec % 1000000), timezone: tz };
 }
 
-function dateTimeOrdinal(tz: string, year: number, ordinal: number, hour: number, minute: number, seconds: number): GuestDateTime | null {
+function dateTimeOrdinal(tz: string, year: number, ordinal: number, hour: number, minute: number, seconds: number, resolveLocal?: (local: number) => number): GuestDateTime | null {
 	if (ordinal < 1 || ordinal > (leap(year) ? 366 : 365)) return null;
 	// upstream adds the days after building January 1st, keeping its offset.
-	return dateTimeNew(tz, year, 1, 1, hour, minute, seconds, ordinal - 1);
+	return dateTimeNew(tz, year, 1, 1, hour, minute, seconds, ordinal - 1, resolveLocal);
 }
 
-function dateTimeWeek(tz: string, year: number, week: number, weekDay: number, hour: number, minute: number, seconds: number): GuestDateTime | null {
+function dateTimeWeek(tz: string, year: number, week: number, weekDay: number, hour: number, minute: number, seconds: number, resolveLocal?: (local: number) => number): GuestDateTime | null {
 	const p = (year * 365 + Math.trunc(year / 4) - Math.trunc(year / 100) + Math.trunc(year / 400)) % 7;
 	if (week < 1 || week > (p === 4 ? 53 : 52) || weekDay < 1 || weekDay > 7) return null;
-	if (!dateTimeNew(tz, year, 1, 4, 0, 0, 0)) return null;
+	if (!dateTimeNew(tz, year, 1, 4, 0, 0, 0, 0, resolveLocal)) return null;
 	const jan4WeekDay = (ymdToDays(year, 1, 4) - 1) % 7 + 1;
 	let ordinal = week * 7 + weekDay - (jan4WeekDay + 3);
 	if (ordinal < 0) {
@@ -658,7 +633,7 @@ function dateTimeWeek(tz: string, year: number, week: number, weekDay: number, h
 		ordinal -= leap(year) ? 366 : 365;
 		++year;
 	}
-	return dateTimeOrdinal(tz, year, ordinal, hour, minute, seconds);
+	return dateTimeOrdinal(tz, year, ordinal, hour, minute, seconds, resolveLocal);
 }
 
 function iso8601Int(text: string, start: number, length: number): number | null {
@@ -704,7 +679,7 @@ function iso8601TimeZone(text: string): { identifier: string; cut: number } | nu
 }
 
 // gdatetime.c g_date_time_new_from_iso8601: <date><T|t|space><time>[<tz>].
-export function dateTimeFromIso8601(input: string, defaultTimeZone: string): GuestDateTime | null {
+export function dateTimeFromIso8601(input: string, defaultTimeZone: string, defaultLocalResolver?: (local: number) => number): GuestDateTime | null {
 	const nul = input.indexOf('\0');
 	const text = nul >= 0 ? input.slice(0, nul) : input;
 	const separator = text.search(/[Tt ]/);
@@ -724,33 +699,34 @@ export function dateTimeFromIso8601(input: string, defaultTimeZone: string): Gue
 	} else return null;
 	if (hour === null || minute === null || seconds === null) return null;
 	const tz = zone?.identifier ?? defaultTimeZone;
+	const resolveLocal = zone ? undefined : defaultLocalResolver;
 	const date = text.slice(0, separator);
 	const int = (start: number, length: number) => iso8601Int(date, start, length);
 	const all = (...values: (number | null)[]) => values.every((v) => v !== null) ? values as number[] : null;
 	let fields: number[] | null;
 	if (date.length === 10 && date[4] === '-' && date[7] === '-') {
 		fields = all(int(0, 4), int(5, 2), int(8, 2));
-		return fields && dateTimeNew(tz, fields[0], fields[1], fields[2], hour, minute, seconds);
+		return fields && dateTimeNew(tz, fields[0], fields[1], fields[2], hour, minute, seconds, 0, resolveLocal);
 	}
 	if (date.length === 8 && date[4] === '-') {
 		fields = all(int(0, 4), int(5, 3));
-		return fields && dateTimeOrdinal(tz, fields[0], fields[1], hour, minute, seconds);
+		return fields && dateTimeOrdinal(tz, fields[0], fields[1], hour, minute, seconds, resolveLocal);
 	}
 	if (date.length === 10 && date[4] === '-' && date[5] === 'W' && date[8] === '-') {
 		fields = all(int(0, 4), int(6, 2), int(9, 1));
-		return fields && dateTimeWeek(tz, fields[0], fields[1], fields[2], hour, minute, seconds);
+		return fields && dateTimeWeek(tz, fields[0], fields[1], fields[2], hour, minute, seconds, resolveLocal);
 	}
 	if (date.length === 8 && date[4] === 'W') {
 		fields = all(int(0, 4), int(5, 2), int(7, 1));
-		return fields && dateTimeWeek(tz, fields[0], fields[1], fields[2], hour, minute, seconds);
+		return fields && dateTimeWeek(tz, fields[0], fields[1], fields[2], hour, minute, seconds, resolveLocal);
 	}
 	if (date.length === 8) {
 		fields = all(int(0, 4), int(4, 2), int(6, 2));
-		return fields && dateTimeNew(tz, fields[0], fields[1], fields[2], hour, minute, seconds);
+		return fields && dateTimeNew(tz, fields[0], fields[1], fields[2], hour, minute, seconds, 0, resolveLocal);
 	}
 	if (date.length === 7) {
 		fields = all(int(0, 4), int(4, 3));
-		return fields && dateTimeOrdinal(tz, fields[0], fields[1], hour, minute, seconds);
+		return fields && dateTimeOrdinal(tz, fields[0], fields[1], hour, minute, seconds, resolveLocal);
 	}
 	return null;
 }
