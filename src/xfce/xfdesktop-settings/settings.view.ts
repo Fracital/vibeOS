@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later.
 // The widgets of both glade files with their object IDs. Mnemonics are
 // shown without the underscore until S1's use-underline support lands.
-import { GtkBox,GtkButton,GtkCheckButton,GtkComboBoxText,GtkSpinButton,GtkAdjustment,GtkFrame,GtkGrid,GtkLabel,GtkNotebook,GtkScrolledWindow,GtkIconView,GtkListStore,GtkTreeStore,GtkTreeView,GtkTreeViewColumn,GtkCellRendererToggle,GtkInfoBar,GtkImage,GtkFileChooserButton,GtkFileChooserDialog,GtkColorButton,GtkColorChooserDialog,type GdkRGBA,type GtkDialog,type GtkWidget,type WidgetProperties,type ViewContext,type ProgramMessage,type ViewProgram } from '../../vgtk';
+import { GtkBox,GtkButton,GtkCheckButton,GtkComboBoxText,GtkSpinButton,GtkAdjustment,GtkFrame,GtkGrid,GtkLabel,GtkNotebook,GtkScrolledWindow,GtkIconView,GtkListStore,GtkTreeStore,GtkTreeView,GtkTreeViewColumn,GtkCellRendererToggle,GtkInfoBar,GtkImage,GtkFileChooserButton,GtkFileChooserDialog,GtkFileFilter,GtkColorButton,GtkColorChooserDialog,type GdkRGBA,type GtkDialog,type GtkWidget,type WidgetProperties,type ViewContext,type ProgramMessage,type ViewProgram } from '../../vgtk';
 import type { GuestFileEntry, XfconfValue } from '../../vgtk/platform';
 import type { BackgroundSnapshot } from './xfdesktop-background-settings';
 import type { SpecialIconRow } from './xfdesktop-file-icon-settings';
@@ -153,6 +153,12 @@ export function createView(ctx:ViewContext):ViewProgram{
 		if(chooser||!ctx.mountTransient)return;
 		const d=new GtkFileChooserDialog({title:'Select a Directory',action:'select-folder',...visible,'default-width':600,'default-height':400});
 		chooser=d;releaseChooser=ctx.mountTransient(d);
+		// xfdesktop-background-settings.c:2089-2095 and
+		// xfdesktop-mime-type.c: the "Image files" filter, GdkPixbuf
+		// formats plus the directory types, the chooser's only filter
+		const filter=new GtkFileFilter();filter.setName('Image files');filter.addPixbufFormats();
+		for(const type of ['inode/directory','application/x-directory','text/directory'])filter.addMimeType(type);
+		d.addFilter(filter);
 		d.connect('folder-requested',(_w,path:string,generation:number)=>ctx.send('folder-list',{path,generation}));
 		d.connect('response',(_w,id:number)=>{
 			if(id===-3&&d.getFilename())ctx.send('folder',d.getFilename());
