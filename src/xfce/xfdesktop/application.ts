@@ -7,6 +7,7 @@
 // stdout of the remote invocation is the CLI transport's.
 import type { Bus, BusHandler, Unsubscribe, Variant } from '../../vgtk/platform/index.ts';
 import { handleOption, parseRemoteOptions } from './options.ts';
+import { GStrHashTable } from './ghash-table.ts';
 
 /**
  * The running application as the export reaches it: a command line from
@@ -24,6 +25,12 @@ const actions = [
 	['reload', ''], ['next', ''], ['quit', ''], ['menu', 'b'], ['arrange', ''], ['debug', 'b'],
 ] as const;
 const actionArgs = new Map<string, string>(actions);
+// GSimpleActionGroup keeps its actions in a g_str_hash GHashTable, and
+// List and DescribeAll walk it in bucket order (quit, arrange, menu, debug,
+// next, reload), not in registration order; remote callers see that order.
+const actionTable = new GStrHashTable<string>();
+for (const [name, type] of actions) actionTable.set(name, type);
+const actionOrder = [...actionTable.keys()];
 const actionDescription = (name: string): [boolean, string, Variant[]] => [true, actionArgs.get(name) ?? '', []];
 
 function dictValue(dict: unknown, key: string): unknown {
@@ -60,14 +67,14 @@ export async function registerApplication(bus: Bus, app: XfdesktopCommandLineTar
 	) => registrations.push(bus.exportObject(APPLICATION_PATH, interfaceName, handlers, { methods }));
 	try {
 		exportInterface('org.gtk.Actions', {
-			List: () => [actions.map(([name]) => name)],
+			List: () => [[...actionOrder]],
 			Describe: ([name]) => {
 				if (!actionArgs.has(String(name))) throw Error('Unknown xfdesktop action: ' + name);
 				return [actionDescription(String(name))];
 			},
 			// The wire writer encodes a{..} from [key, value] pairs; a plain
 			// object made every remote CLI fail before it sent CommandLine.
-			DescribeAll: () => [actions.map(([name]) => [name, actionDescription(name)])],
+			DescribeAll: () => [actionOrder.map(name => [name, actionDescription(name)])],
 			Activate: async ([name, parameters]) => { await activate(String(name), Array.isArray(parameters) ? parameters : []); return []; },
 			SetState: () => { throw Error('xfdesktop actions have no state'); },
 		}, {

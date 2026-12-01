@@ -37,7 +37,7 @@ test('every exported GApplication reply encodes with its declared out signature'
 		}
 	}
 	const all = marshal('a{s(bgav)}', await exported.get('org.gtk.Actions').handlers.DescribeAll([]))[0];
-	assert.deepEqual(all.map(([name]) => name), ['reload', 'next', 'quit', 'menu', 'arrange', 'debug']);
+	assert.deepEqual(all.map(([name]) => name), ['quit', 'arrange', 'menu', 'debug', 'next', 'reload']);
 	assert.deepEqual(all.find(([name]) => name === 'menu')[1], [true, 'b', []]);
 	assert.deepEqual(marshal('i', await exported.get('org.gtk.Application').handlers.CommandLine(calls['org.gtk.Application'].CommandLine)), [0]);
 	assert.deepEqual(launched.at(-1), ['xfdesktop', '--reload']);
