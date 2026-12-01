@@ -156,6 +156,20 @@ export function xfceAboutCopyright(buffer: GtkTextBuffer): void {
 }
 
 type LicensePresenter = (buffer: GtkTextBuffer) => void;
+
+// When a transient dialog closes, the WM gives the keyboard back to its
+// parent window and GTK to the widget that had the focus there; the wasm
+// About is focused again after its help or License dialog closes. Without
+// this the page body keeps the focus and About's keys (Alt+C, Escape) stop
+// reaching it until the next click.
+function keepFocus(dialog: HTMLElement): () => void {
+	// Duck-typed: the view's elements can belong to another realm's document,
+	// where instanceof HTMLElement is false.
+	const previous = dialog.ownerDocument.activeElement as HTMLElement | null;
+	return () => {
+		if (previous && typeof previous.focus === 'function' && previous.isConnected && !dialog.contains(previous)) previous.focus();
+	};
+}
 function xfceAboutLicense(present: LicensePresenter, buffer: GtkTextBuffer): void {
 	present(buffer);
 }
@@ -232,10 +246,13 @@ export function createView(context: ViewContext): ViewProgram {
 	licenseDialog.getContentArea().packStart(scroll(licenseText), true, true);
 	licenseDialog.addButton('Close', 0);
 	let closeTransient: (() => void) | undefined;
+	let restoreLicenseFocus: (() => void) | undefined;
 	const closeLicense = () => {
 		licenseDialog.hide();
 		closeTransient?.();
 		closeTransient = undefined;
+		restoreLicenseFocus?.();
+		restoreLicenseFocus = undefined;
 	};
 	licenseDialog.connect('response', closeLicense);
 	licenseDialog.connect('delete-event', () => { closeLicense(); return true; });
@@ -247,6 +264,7 @@ export function createView(context: ViewContext): ViewProgram {
 	const presentLicense: LicensePresenter = buffer => {
 		if (!context.mountTransient) throw Error('About License requires a transient WM host');
 		licenseText.setBuffer(buffer);
+		restoreLicenseFocus ??= keepFocus(licenseDialog.element);
 		closeTransient ??= context.mountTransient(licenseDialog);
 		licenseDialog.present();
 	};
@@ -267,6 +285,7 @@ export function createView(context: ViewContext): ViewProgram {
 	const showHelp = () => {
 		if (helpDialog || !context.mountTransient) return;
 		const dialog = new GtkDialog({ title: 'Read the manual', modal: true, visible: true });
+		const restoreFocus = keepFocus(dialog.element);
 		helpDialog = dialog;
 		const content = new GtkBox({ orientation: 'horizontal', spacing: 12, visible: true, ...padding(12) });
 		content.packStart(icon('dialog-question', 48), false, false);
@@ -294,6 +313,7 @@ export function createView(context: ViewContext): ViewProgram {
 			closeHelp = undefined;
 			helpDialog = undefined;
 			dialog.destroy();
+			restoreFocus();
 		});
 		closeHelp = context.mountTransient(dialog);
 		dialog.present();
