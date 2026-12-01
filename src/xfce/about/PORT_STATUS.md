@@ -89,4 +89,16 @@ differential's cases.
 
 ## Results
 
-Filled from the release runs below.
+Release candidate 494e5316 on master 59e0d6f3, 2026-12-01, against the
+frozen wasm reference `.parity/ref-aefc3ef`,
+`src/xfce/about/tests/compare-real-session.mjs`. Differing pixels in the
+About window client area, measured, not a parity claim:
+
+| Cell | About | Credits | Copyright |
+|---|---|---|---|
+| Chromium 1x | 72008 | 48243 | 70692 |
+| Chromium 2x | 249258 | 164934 | 239494 |
+| Firefox 1x | 71497 | 48066 | 70594 |
+| Firefox 2x | 248758 | 165598 | 240572 |
+
+Behavior differential: 69/69 in Chromium and Firefox (2026-11-28 logs).

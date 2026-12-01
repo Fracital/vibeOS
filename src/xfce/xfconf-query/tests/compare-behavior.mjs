@@ -10,7 +10,7 @@
 // QUERY_OUT=<dir> for the JSON results (default .parity).
 // Firefox runs headed: VIBEOS_FIREFOX_HEADED=1 under xvfb-run -a.
 import {createServer} from 'node:http';
-import {createReadStream, mkdirSync, writeFileSync} from 'node:fs';
+import {createReadStream, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import {stat} from 'node:fs/promises';
 import {resolve, extname, join} from 'node:path';
 import {createServer as createTCP} from 'node:net';
@@ -24,6 +24,12 @@ const kernel = process.env.QUERY_KERNEL ?? 'page';
 assert.ok(['page', 'worker'].includes(kernel));
 const root = resolve(process.env.QUERY_DIST ?? 'dist');
 const outDir = resolve(process.env.QUERY_OUT ?? '.parity');
+// QUERY_REFERENCE_JSON=<results of another browser's run, same kernel> skips
+// the wasm side and compares this browser's JS port against that wasm
+// output. Chromium needs it: its wasm xfconf-query blocks the page main
+// thread partway through the suite (the hanging case moves when one is
+// skipped), while Firefox's wasm runs every case.
+const referenceJson = process.env.QUERY_REFERENCE_JSON;
 mkdirSync(outDir, {recursive: true});
 const mime = {'.html':'text/html','.js':'text/javascript','.mjs':'text/javascript','.json':'application/json','.wasm':'application/wasm','.css':'text/css','.svg':'image/svg+xml','.png':'image/png','.woff2':'font/woff2','.data':'application/octet-stream','.gz':'application/octet-stream'};
 const server = createServer(async (req, res) => {
@@ -171,7 +177,7 @@ async function suite() {
 		// evaluate on a property name without a leading slash, get or create,
 		// page and Worker kernel alike. Neither side runs these two cases
 		// there; Firefox runs and compares them byte for byte.
-		if (browser === 'Chromium' && (name === 'property without slash' || name === 'create without slash')) continue;
+		if (browser === 'Chromium' && !referenceJson && (name === 'property without slash' || name === 'create without slash')) continue;
 		// xfconfd writes a channel file WRITE_TIMEOUT (5 s) after its first
 		// change, and ListChannels reads only those files. Wait it out on both
 		// sides so -l does not depend on how fast the earlier cases ran.
@@ -197,10 +203,17 @@ try {
 	}
 	const k = kernel === 'worker' ? 'kernel=worker' : '';
 	console.error('boot wasm', Date.now() - t0);
-	const refState = await boot('?native-xfconf-query=0' + (k ? '&' + k : ''));
-	assert.ok(!refState.ports.includes('xfconf-query'));
-	assert.equal(refState.worker, kernel === 'worker');
-	const expected = await suite();
+	let refState, expected;
+	if (referenceJson) {
+		const reference = JSON.parse(readFileSync(referenceJson, 'utf8'));
+		assert.equal(reference.kernel, kernel, 'the reference must use the same kernel');
+		({refState, expected} = reference);
+	} else {
+		refState = await boot('?native-xfconf-query=0' + (k ? '&' + k : ''));
+		assert.ok(!refState.ports.includes('xfconf-query'));
+		assert.equal(refState.worker, kernel === 'worker');
+		expected = await suite();
+	}
 	assert.deepEqual(expected.runtimes, ['wasm']);
 	console.error('boot js', Date.now() - t0);
 	const candState = await boot(k ? '?' + k : '');
