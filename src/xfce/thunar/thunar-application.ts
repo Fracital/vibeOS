@@ -223,7 +223,7 @@ export interface ThunarApplicationPlatform {
 	// gtk_dialog_run on a modal GtkMessageDialog: the response id
 	messageDialog(parent:ThunarParent,spec:AppMessageDialogSpec):Promise<number>;
 	// run a dialog of the topmost window's worker until it is answered
-	windowRequest(parent:ThunarParent,type:'app-rename-file'|'app-create-file'|'app-preferences-dialog'|'app-properties'|'app-chooser-dialog',payload:Record<string,string|boolean|string[]>):Promise<void>;
+	windowRequest(parent:ThunarParent,type:'app-rename-file'|'app-create-file'|'app-preferences-dialog'|'app-properties'|'app-chooser-dialog'|'app-bulk-rename',payload:Record<string,string|boolean|string[]>):Promise<void>;
 }
 
 // the GError an operation returns when its dialog or job is not ported
@@ -399,16 +399,20 @@ export class ThunarApplication implements ThunarDBusApplication {
 	}
 
 	// thunar_application_bulk_rename
-	async bulkRename(workingDirectory:string,filenames:readonly string[],_standalone:boolean,_parent:ThunarParent,_startupId:string|null):Promise<void>{
+	async bulkRename(workingDirectory:string,filenames:readonly string[],standalone:boolean,parent:ThunarParent,_startupId:string|null):Promise<void>{
 		// determine the file for the working directory
-		await this.fileGet(this.commandlineArg(workingDirectory,this.platform.cwd));
+		const currentDirectory=await this.fileGet(this.commandlineArg(workingDirectory,this.platform.cwd));
 		// try to process all filenames and convert them to the appropriate file objects
+		const files:ThunarFile[]=[];
 		for(const filename of filenames){
 			const absolute=filename.startsWith('/')||/^[A-Za-z][A-Za-z0-9+.-]*:/.test(filename);
-			await this.fileGet(this.commandlineArg(absolute?filename:workingDirectory.replace(/\/+$/,'')+'/'+filename,this.platform.cwd));
+			files.push(await this.fileGet(this.commandlineArg(absolute?filename:workingDirectory.replace(/\/+$/,'')+'/'+filename,this.platform.cwd)));
 		}
-		// thunar_show_renamer_dialog
-		throw notPorted('The bulk rename dialog (thunar-renamer-dialog.c)');
+		// thunar_show_renamer_dialog: upstream maps the dialog as its own
+		// toplevel held by the application; the port builds it in the
+		// topmost Thunar window's view, so there must be one
+		if(!this.hasWindows())throw notPorted('The bulk rename dialog without a Thunar window (thunar_show_renamer_dialog)');
+		await this.platform.windowRequest(parent,'app-bulk-rename',{directory:currentDirectory.uri,uris:files.map(file=>file.uri),standalone});
 	}
 
 	private host(parent:ThunarParent):ApplicationHost{

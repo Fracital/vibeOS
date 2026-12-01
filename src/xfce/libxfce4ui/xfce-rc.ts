@@ -236,6 +236,28 @@ export class XfceRcSimple {
 		return folded === 'true' || folded === 'on' || folded === 'yes';
 	}
 
+	// xfce-rc-simple.c _xfce_rc_simple_set_group: an unknown group is added
+	setGroup(name: string | null): void {
+		this.group = this.addGroup(name ?? nullGroup);
+	}
+
+	// xfce-rc-simple.c _xfce_rc_simple_get_entries: the keys of a group, or
+	// undefined when the file has no such group
+	getEntries(name: string | null): string[] | undefined {
+		return this.groups.find(group => group.name === (name ?? nullGroup))?.entries.map(entry => entry.key);
+	}
+
+	// xfce-rc-simple.c _xfce_rc_simple_delete_group: the current and the
+	// default group are only cleared, any other group is unlinked
+	deleteGroup(name: string | null): void {
+		const index = this.groups.findIndex(group => group.name === (name ?? nullGroup));
+		if (index < 0) return;
+		const group = this.groups[index];
+		if (this.group === group || group.name === nullGroup) group.entries = [];
+		else this.groups.splice(index, 1);
+		this.dirty = true;
+	}
+
 	// xfce-rc-simple.c _xfce_rc_simple_write_entry, into the current group,
 	// which after a parse is the file's last [section]
 	writeEntry(key: string, value: string): void {
@@ -342,6 +364,29 @@ export class XfceRcConfig {
 			if (value !== undefined) return value;
 		}
 		return undefined;
+	}
+
+	// xfce-rc-config.c _xfce_rc_config_set_group: on every file
+	setGroup(name: string | null): void {
+		for (const simple of this.rclist) simple.setGroup(name);
+	}
+
+	// xfce-rc-config.c _xfce_rc_config_get_entries: the user file's keys, then
+	// the system files' keys it does not have
+	getEntries(name: string | null): string[] | undefined {
+		let result: string[] | undefined;
+		for (const simple of this.rclist) {
+			const entries = simple.getEntries(name);
+			if (entries === undefined) continue;
+			if (result === undefined) result = entries;
+			else for (const entry of entries) if (!result.includes(entry)) result.push(entry);
+		}
+		return result;
+	}
+
+	// xfce-rc-config.c _xfce_rc_config_delete_group: the user file only
+	deleteGroup(name: string | null, _global: boolean): void {
+		this.save.deleteGroup(name);
 	}
 
 	// xfce-rc.c xfce_rc_read_bool_entry (g_ascii_strcasecmp)

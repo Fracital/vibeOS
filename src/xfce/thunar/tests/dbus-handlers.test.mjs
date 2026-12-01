@@ -94,6 +94,7 @@ function workers(){
 					if(message.type==='new-tab'){worker.tab++;context.send('tabs',{pages:[],activeId:worker.tab});}
 					// the window shows the properties dialog and answers at once
 					if(message.type==='app-properties')context.send('app-request-done',{token:message.payload.token});
+					if(message.type==='app-bulk-rename')context.send('app-request-done',{token:message.payload.token});
 				},
 				dispose(){worker.disposed=true;},
 			};
@@ -280,7 +281,8 @@ test('handlers validate first; jobs reply at once, window dialogs need a window,
 
 		await assert.rejects(call('org.xfce.Thunar','BulkRename','sasbss',['/tmp',['file'],true,'nowhere','']),badDisplay);
 		await assert.rejects(call('org.xfce.Thunar','BulkRename','sasbss',['/tmp',['gone'],true,'','']),missingFile('/tmp/gone'));
-		await assert.rejects(call('org.xfce.Thunar','BulkRename','sasbss',['',['file:///tmp/file'],false,'','']),notPorted('The bulk rename dialog (thunar-renamer-dialog.c)'));
+		// the dialog is built in the topmost window; a daemon has none
+		await assert.rejects(call('org.xfce.Thunar','BulkRename','sasbss',['',['file:///tmp/file'],false,'','']),notPorted('The bulk rename dialog without a Thunar window (thunar_show_renamer_dialog)'));
 		assert.equal(d.run.worker.list.length,0);
 	}finally{await d.stop();}
 });
@@ -309,6 +311,17 @@ test('org.freedesktop.FileManager1 handlers', async()=>{
 		await d.fm('DisplayFileProperties','sss','/tmp','','');
 		const second=run.worker.list.flatMap(w=>w.received).filter(m=>m.type==='app-properties');
 		assert.deepEqual(second[1].payload.uris,['file:///tmp']);
+		// BulkRename: an empty working directory is the process cwd; the
+		// standalone flag goes to the dialog
+		const thunarCall=(...values)=>d.call('org.xfce.Thunar','BulkRename','sasbss',values);
+		assert.deepEqual(await thunarCall('',['/tmp/file'],false,'',''),[]);
+		assert.deepEqual(await thunarCall('/tmp',['file'],true,'',''),[]);
+		await assert.rejects(thunarCall('/tmp',['gone'],true,'',''),missingFile('/tmp/gone'));
+		const bulk=run.worker.list.flatMap(w=>w.received).filter(m=>m.type==='app-bulk-rename').map(m=>({...m.payload,token:0}));
+		assert.deepEqual(bulk,[
+			{token:0,directory:'file:///home/user',uris:['file:///tmp/file'],standalone:false},
+			{token:0,directory:'file:///tmp',uris:['file:///tmp/file'],standalone:true},
+		]);
 	}finally{await d.stop();}
 });
 

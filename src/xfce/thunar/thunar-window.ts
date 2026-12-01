@@ -7,7 +7,7 @@ import { ThunarShortcutsModel } from './thunar-shortcuts-model';
 import { localLocation, GioError, type ThunarFile } from './thunar-file';
 import { createFiles, childPath, makeDirectories, renameFile, type ExclusiveTreeOperations } from './thunar-io-jobs';
 import { nextNewFileNameRaw } from './thunar-util';
-import {associationSource,fileListGetApplications,getDefaultHandler,type AppInfo} from './thunar-file-applications';
+import {associationSource,fileListGetApplications,getDefaultHandler,launchDefaultHandler,type AppInfo} from './thunar-file-applications';
 import { updateUserSpecialDir } from './thunar-special-dirs';
 import { ThunarClipboardManager } from './thunar-clipboard-manager';
 import { ThunarPathEntry, pathEntryText } from './thunar-path-entry';
@@ -21,6 +21,8 @@ import type { CloneValue, WorkerContext, WorkerProgram, ProgramMessage } from '.
 import type { IconSurfaceSpec } from '../../vgtk/platform/types';
 import { ThunarPropertiesDialogs, propertiesDialogServices } from './thunar-properties-dialog';
 import { ThunarChooserDialogs, chooserDialogServices } from './thunar-chooser-dialog';
+import { ThunarRenamerDialogs, renamerFileRename } from './thunar-renamer-dialog';
+import { listGuestDirectory } from '../../vgtk/platform/choosers';
 export interface NewWindowState {history:HistoryLists;firstVisible:string|null}
 export interface WindowTabsState {pages:{id:number;title:TabTitle}[];activeId:number|null;showTabs:boolean}
 export interface WindowSettings {
@@ -150,7 +152,9 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 		if(disposed||id!==actionGeneration)return;
 		const selected=view.getSelectedFiles();
 		const copy=!!clipboard&&selected.length>0&&!job;
-		const rename=!!transferFS.renameNoReplace&&writable&&!job&&selected.length===1&&view.model.getFiles().some(file=>file.uri===selected[0]&&file.path!==null&&file.getInfo()?.canRename!==false);
+		// THUNAR_ACTION_MANAGER_ACTION_RENAME: one file opens the rename
+		// dialog, several the bulk renamer
+		const rename=!!transferFS.renameNoReplace&&writable&&!job&&(selected.length>1||selected.length===1&&view.model.getFiles().some(file=>file.uri===selected[0]&&file.path!==null&&file.getInfo()?.canRename!==false));
 		context.send('file-actions',{create:!!services.fs.createExclusive&&writable&&!job,folder:!!transferFS.mkdirExclusive&&writable&&!job,rename,copy,cut:copy&&!!transferFS.renameNoReplace,paste:writable&&canPaste&&!job,pasteLink:writable&&canPasteAsLink&&!job});
 	};
 	const stopClipboard=clipboard?.subscribe(()=>void publishActions());
@@ -194,6 +198,41 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 		return true;
 	};
 	const propertiesDialogs=new ThunarPropertiesDialogs({...propertiesDialogServices(context,resources),chooserDialog:file=>chooserDialogs.run(file)},(type,payload)=>{if(!disposed)context.send(type,payload)});
+	// thunar_show_renamer_dialog: Edit > Rename with several files and the
+	// application's BulkRename through this window
+	const renamerDialogs=new ThunarRenamerDialogs({
+		files,preferences:prefs,icons:services.icons,scale,env:services.env,
+		rc:{
+			async readFile(path){try{return new TextDecoder().decode(await services.fs.readFile(path))}catch{return undefined}},
+			async writeFileAtomic(path,text){await services.fs.writeFileAtomic(path,new TextEncoder().encode(text))},
+			async mkdir(path){await services.fs.mkdir(path,true)},
+		},
+		fileIcon:file=>metadata.icon(file,16,scale()),
+		rename:(file,name)=>{
+			const xdgName=file.isDirectory()?metadata.getXdgName(file):undefined;
+			return renamerFileRename(files,file,name,xdgName?async(_oldPath,newPath)=>{
+				await updateUserSpecialDir(services.launcher,xdgName,newPath,async()=>{desktop=(await metadata.reloadSpecialDirs()).get('DESKTOP')??null;pathButtons.setDesktop(desktop)},message=>console.warn(message));
+			}:undefined);
+		},
+		listFolder:path=>listGuestDirectory(services.fs,path),
+		properties:async list=>{await propertiesDialogs.open(list,true)},
+		// thunar_action_manager_activate_selected_files with
+		// THUNAR_ACTION_MANAGER_OPEN_AS_NEW_WINDOW: folders in new windows,
+		// files with their default application
+		activate:async list=>{
+			const appInfo=(services as {appInfo?:Parameters<typeof launchDefaultHandler>[1]}).appInfo;
+			for(const file of list){
+				if(file.isDirectory()){if(openNewWindow)await openNewWindow(file.uri);continue}
+				if(appInfo)await launchDefaultHandler(file,appInfo,{contentType:async f=>f.getContentType(),contentTypeEquals:(a,b)=>metadata.contentTypeEquals(a,b)});
+				else await services.launcher.openUri(file.uri);
+			}
+		},
+		help:{
+			async isExecutable(path){try{const info=await services.fs.stat(path);return !info.directory&&(info.executable??((info.mode??0)&0o111)!==0)}catch{return false}},
+			async spawn(argv,childEnv){await services.launcher.spawn(argv,{env:childEnv})},
+			showUri:uri=>services.launcher.openUri(uri),
+		},
+	},(type,payload)=>{if(!disposed)context.send(type,payload)});
 	const shortcuts=new ThunarShortcutsModel(services.fs,files,metadata,services.icons,prefs,services.env,scale,rows=>context.send('shortcuts',rows as unknown as CloneValue));
 	const publish=async()=>{
 		const id=++generation,smallIcons=prefs.getProperty<boolean>('misc-small-toolbar-icons');
@@ -244,6 +283,7 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 				if(message.type!=='window-init'&&!tabs.getActiveView())return;
 				if(await propertiesDialogs.receive(message))return;
 				if(await chooserDialogs.receive(message))return;
+				if(await renamerDialogs.receive(message))return;
 				switch(message.type){
 					case 'window-init':
 						if(started)return;
@@ -428,6 +468,19 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 						if(list.length)await propertiesDialogs.open(list,true);
 						return;
 					}
+					case 'app-bulk-rename':{
+						// thunar_application_bulk_rename: the dialog is shown, not run,
+						// so the request ends once it is up
+						const data=message.payload as {token?:number;directory?:unknown;uris?:unknown;standalone?:unknown}|undefined;
+						if(typeof data?.token!=='number')return;
+						try{
+							const directory=typeof data.directory==='string'?await files.getForUri(data.directory):null;
+							const uris=Array.isArray(data.uris)?data.uris.filter((uri):uri is string=>typeof uri==='string'):[];
+							const list=await Promise.all(uris.map(uri=>files.getForUri(uri)));
+							if(!disposed)await renamerDialogs.open(directory,list,data.standalone===true);
+						}finally{appDone(data.token)}
+						return;
+					}
 					case 'app-properties':{
 						// thunar_dbus_service_display_file_properties and
 						// _show_item_properties do not run the dialog: the call
@@ -443,6 +496,13 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 					}
 					case 'request-rename':{
 						const dir=view.getCurrentDirectory(),selected=view.getSelectedFiles();
+						// thunar_action_manager_action_rename: several files go to
+						// thunar_show_renamer_dialog (not standalone)
+						if(selected.length>1&&dir?.isWritable()){
+							const chosen=selected.map(uri=>view.model.getFiles().find(file=>file.uri===uri)).filter((file):file is ThunarFile=>file!==undefined);
+							if(chosen.length)await renamerDialogs.open(dir,chosen,false);
+							return;
+						}
 						if(job||!transferFS.renameNoReplace||!dir?.path||!dir.isWritable()||selected.length!==1)return;
 						const file=view.model.getFiles().find(item=>item.uri===selected[0]);
 						if(!file?.path||file.getInfo()?.canRename===false)return;
@@ -544,6 +604,6 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 				}
 			}catch(error){context.send('error',error instanceof Error?error.message:String(error))}
 		},
-		dispose(){disposed=true;generation++;preferencesDialogs.dispose();propertiesDialogs.dispose();chooserDialogs.dispose();job?.abort();conflict?.resolve('cancel');conflict=undefined;createRequest=undefined;patternRequest=undefined;openFoldersRequest=undefined;clearRenameRequest();stopClipboard?.();stopIcons();stopScale();shortcuts.dispose();pathButtons.clear();for(const id of [...prefSignals,...tabPrefSignals])prefs.disconnect(id);tabs.dispose();resources.dispose()},
+		dispose(){disposed=true;generation++;preferencesDialogs.dispose();propertiesDialogs.dispose();chooserDialogs.dispose();renamerDialogs.dispose();job?.abort();conflict?.resolve('cancel');conflict=undefined;createRequest=undefined;patternRequest=undefined;openFoldersRequest=undefined;clearRenameRequest();stopClipboard?.();stopIcons();stopScale();shortcuts.dispose();pathButtons.clear();for(const id of [...prefSignals,...tabPrefSignals])prefs.disconnect(id);tabs.dispose();resources.dispose()},
 	};
 }

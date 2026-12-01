@@ -31,6 +31,7 @@ import type { PathEntryResult } from './thunar-path-entry';
 import { createPreferencesDialogHost } from './thunar-preferences-dialog.view';
 import { ThunarPropertiesDialogsView } from './thunar-properties-dialog.view';
 import { ThunarChooserDialogsView } from './thunar-chooser-dialog.view';
+import { ThunarRenamerDialogsView } from './thunar-renamer-dialog.view';
 import { showCreateFileDialog, showCopyConflictDialog, showSelectPatternDialog, showErrorDialog, showRenameFileDialog, showOpenFoldersDialog, showAppMessageDialog, type AppMessageDialogSpec } from './thunar-dialogs.view';
 type MenuAction=[label:string,action?:string];
 const menus:Record<string,MenuAction[]>={
@@ -214,7 +215,9 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 		for(const [label,action] of entries){
 			if((action==='open-in-new-tabs'||action==='open-in-new-windows')&&!foldersSelected())continue;
 			const checked=action==='toggle-show-hidden'?settings?.showHidden:action==='toggle-menubar'?settings?.menubar:action==='toggle-statusbar'?settings?.statusbar:action==='location-style-buttons'?settings?.locationStyle==='ThunarLocationButtons':action==='location-style-entry'?settings?.locationStyle==='ThunarLocationEntry':undefined;
-			const item=checked===undefined?new GtkMenuItem({label,sensitive:!!action&&actionSensitive(action)}):new GtkCheckMenuItem({label,active:checked});
+			// THUNAR_ACTION_MANAGER_ACTION_RENAME is "Bulk _Rename..." for several files
+			const text=action==='request-rename'&&(state?.selected.length??0)>1?'Bulk Rename...':label;
+			const item=checked===undefined?new GtkMenuItem({label:text,sensitive:!!action&&actionSensitive(action)}):new GtkCheckMenuItem({label:text,active:checked});
 			if(action==='open-with-menu'){
 				const submenu=new GtkMenu(),id=++associationSerial;item.setSubmenu(submenu);item.setSensitive(false);
 				associationMenu={id,item,menu:submenu,parent:menu};if(state?.selected.length)context.send('request-open-with',id);
@@ -351,11 +354,13 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	});
 	const propertiesDialogs=new ThunarPropertiesDialogsView(context);
 	const chooserDialogs=new ThunarChooserDialogsView(context);
+	const renamerDialogs=new ThunarRenamerDialogsView(context);
 	root.showAll();context.send('window-init');
 	return {
 		receive(message:ProgramMessage){
 			if(disposed||preferencesDialogs.receive(message))return;
 			if(propertiesDialogs.receive(message)||chooserDialogs.receive(message))return;
+			if(renamerDialogs.receive(message))return;
 			switch(message.type){
 				case 'tabs':applyTabs(message.payload as unknown as WindowTabsState);break;
 				case 'tab-state':{
@@ -433,6 +438,6 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 				case 'error':setStatus(String(message.payload));break;
 			}
 		},
-		dispose(){disposed=true;cancelHistoryMenu();closeDialog?.();preferencesDialogs.dispose();propertiesDialogs.dispose();chooserDialogs.dispose();popup?.destroy();pathEntry.dispose();locationButtons.dispose();for(const id of [...pages.keys()])disposePage(id);store.dispose();root.destroy();removeApplicationCss()},
+		dispose(){disposed=true;cancelHistoryMenu();closeDialog?.();preferencesDialogs.dispose();propertiesDialogs.dispose();chooserDialogs.dispose();renamerDialogs.dispose();popup?.destroy();pathEntry.dispose();locationButtons.dispose();for(const id of [...pages.keys()])disposePage(id);store.dispose();root.destroy();removeApplicationCss()},
 	};
 }

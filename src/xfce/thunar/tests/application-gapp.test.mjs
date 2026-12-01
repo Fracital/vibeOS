@@ -264,17 +264,38 @@ test('GOption errors and help name the program Thunar; main still returns 0', as
 	}finally{s.close();}
 });
 
-test('-B reports the missing bulk rename dialog with the upstream message path', async()=>{
+test('-B without a Thunar window reports the standalone dialog as not ported', async()=>{
 	const s=session();
 	try{
 		const view=viewHost();
 		const bulk=thunar(s,['thunar','-B','file'],{view,cwd:'/tmp'});
 		assert.deepEqual(await bulk.done,{code:0});
-		assert.equal(bulk.out.stderr,'Thunar: Failed to open bulk rename: The bulk rename dialog (thunar-renamer-dialog.c) is not ported to vibeOS\n');
+		assert.equal(bulk.out.stderr,'Thunar: Failed to open bulk rename: The bulk rename dialog without a Thunar window (thunar_show_renamer_dialog) is not ported to vibeOS\n');
 		assert.equal(view.windows.length,0);
 		const missing=thunar(s,['thunar','-B','gone'],{cwd:'/tmp'});
 		await missing.done;
 		assert.equal(missing.out.stderr,'Thunar: Failed to open bulk rename: Error when getting information for file \u201c/tmp/gone\u201d: No such file or directory\n');
+	}finally{s.close();}
+});
+
+test('-B on a running Thunar opens the standalone dialog in the topmost window', async()=>{
+	const s=session();
+	try{
+		const view=viewHost(),worker=workers();
+		const primary=thunar(s,['Thunar','/home/user'],{view,worker});
+		await until(()=>worker.list[0]?.received.length,'the first window');
+		// the window shows the dialog and answers the request at once
+		const receive=worker.list[0].receive;
+		worker.list[0].receive=async message=>{await receive(message);if(message.type==='app-bulk-rename')worker.list[0].context.send('app-request-done',{token:message.payload.token});};
+		const bulk=thunar(s,['thunar','-B','file','/home/user'],{view:viewHost(),cwd:'/tmp'});
+		assert.deepEqual(await bulk.done,{code:0});
+		assert.equal(bulk.out.stderr,'');
+		const request=worker.list[0].received.find(m=>m.type==='app-bulk-rename');
+		assert.equal(typeof request.payload.token,'number');
+		assert.deepEqual({...request.payload,token:0},{token:0,directory:'file:///tmp',uris:['file:///tmp/file','file:///home/user'],standalone:true});
+		assert.equal(view.windows.length,1);
+		for(const window of [...view.windows])await window.userClose();
+		assert.deepEqual(await primary.done,{code:0});
 	}finally{s.close();}
 });
 
