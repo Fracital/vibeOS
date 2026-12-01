@@ -91,3 +91,5 @@ flock /home/dev/.cache/vibeos-coord/heavy.lock /home/dev/.cache/vibeos-coord/slo
   Top orders its list by them; Uptime, DateTime and --stat timings read the
   clock at another moment. The live differential names these residuals
   (memory, self, sampling, clock, pid) and never counts them as matches.
+  vida accepted "self" and "sampling" for the default-on flip on
+  2026-12-01, as she accepted Memory.

@@ -925,4 +925,4 @@ Of the same kind: Processes counts fastfetch.wasm's own pthreads and Top
 lists fastfetch.wasm itself (it has a /proc/PID/statm), which the port's
 single-threaded process does not; the differential reports these as the
 "self" residual, with Top's CPU rates as "sampling" and the clock reads as
-"clock".
+"clock". vida accepted "self" and "sampling" on 2026-12-01 as well.
