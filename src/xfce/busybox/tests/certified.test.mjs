@@ -1,7 +1,7 @@
 // The applets certified.ts sends to the JS image: each has a ported main and
 // cases in a differential corpus, and the session kernel's programImages
 // routing (wasm/xfce/session-wasm/www/proc-kernel.mjs) runs exactly those
-// applets with the JS image and every other applet, sh included, with
+// applets with the JS image and every other applet (sh and hush) with
 // busybox.wasm, under the worktree's kernel and native-current's programs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -72,10 +72,6 @@ test('the kernel runs certified applets with the JS image and the rest with busy
 			assert.match(text(r.stdout), /^Name:\tbusybox\n/, `${argv.join(' ')} keeps the program name`);
 			assert.equal(runtimeOf(r.stdout), want, argv.join(' '));
 		}
-		// expr is ported but not certified: its ':' needs the regex the JS
-		// image lacks, and busybox.wasm answers it
-		const expr = await run(['busybox', 'expr', 'abc', ':', 'a.']);
-		assert.deepEqual([expr.status, text(expr.stdout), text(expr.stderr)], [0, '2\n', '']);
 	} finally {
 		await k.stop();
 	}

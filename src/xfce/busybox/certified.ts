@@ -4,13 +4,12 @@
 // byte (stdout, stderr, wait status, files) under both oracle kernels;
 // tests/certified.test.mjs checks each entry has a ported main and a corpus.
 // 'busybox' is the dispatcher's own forms (no applet, --list, --help).
-// Left out though ported: expr, whose ':' and match operators need the
-// musl TRE regex (runtime/regex.ts is not ported).
+// Not listed: sh and hush, not ported yet.
 export const certifiedApplets: readonly string[] = [
 	'busybox',
 	'[', '[[', 'basename', 'cat', 'chmod', 'clear', 'cp', 'cut', 'date', 'dirname', 'du', 'echo',
-	'env', 'false', 'find', 'head', 'hexdump', 'id', 'ln', 'ls', 'md5sum', 'mkdir', 'mv', 'od', 'printenv',
-	'printf', 'pwd', 'readlink', 'realpath', 'reset', 'rm', 'rmdir', 'seq', 'sha256sum', 'sleep',
-	'sort', 'stat', 'stty', 'tail', 'tee', 'test', 'touch', 'tr', 'true', 'tty', 'uname', 'uniq',
-	'wc', 'which', 'whoami', 'xargs', 'yes',
+	'egrep', 'env', 'expr', 'false', 'fgrep', 'find', 'grep', 'head', 'hexdump', 'id', 'ln', 'ls',
+	'md5sum', 'mkdir', 'mv', 'od', 'printenv', 'printf', 'pwd', 'readlink', 'realpath', 'reset', 'rm',
+	'rmdir', 'sed', 'seq', 'sha256sum', 'sleep', 'sort', 'stat', 'stty', 'tail', 'tee', 'test',
+	'touch', 'tr', 'true', 'tty', 'uname', 'uniq', 'vi', 'wc', 'which', 'whoami', 'xargs', 'yes',
 ];

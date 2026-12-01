@@ -192,9 +192,9 @@ upstream does for an unknown applet.
 | dirname | DIRNAME | ported; differential path |
 | du | DU, FEATURE_HUMAN_READABLE | checked (du corpus) |
 | env | ENV | checked (env corpus) |
-| expr | EXPR | ported, not certified: ":" and match need runtime/regex.ts (expr corpus covers the rest) |
+| expr | EXPR | checked (expr corpus, ":" and match on runtime/regex.ts) |
 | find | FIND, FEATURE_FIND_PRINT0, FEATURE_FIND_TYPE, FEATURE_FIND_PATH, FEATURE_FIND_NOT, FEATURE_FIND_MAXDEPTH | checked (find corpus; the built .config enables only these find features) |
-| grep, egrep, fgrep | GREP, EGREP, FGREP, FEATURE_GREP_CONTEXT | not ported |
+| grep, egrep, fgrep | GREP, EGREP, FGREP, FEATURE_GREP_CONTEXT | checked (grep corpus) |
 | head | HEAD, FEATURE_FANCY_HEAD | ported; differential head-uniq |
 | hexdump | HEXDUMP | checked (hexdump corpus) |
 | id | ID | ported; differential id-tee |
@@ -212,7 +212,7 @@ upstream does for an unknown applet.
 | reset | RESET | ported; differential system-path |
 | rm | RM | ported; differential links-rm |
 | rmdir | RMDIR | ported; differential dirs-which |
-| sed | SED | not ported |
+| sed | SED | checked (sed corpus) |
 | seq | SEQ | checked (seq corpus) |
 | sha256sum | SHA256SUM | checked (sha256sum corpus) |
 | sleep | SLEEP, FEATURE_FANCY_SLEEP | ported; differential sleep |
@@ -230,7 +230,7 @@ upstream does for an unknown applet.
 | whoami | WHOAMI | ported; differential wc-whoami |
 | xargs | XARGS | checked (xargs corpus) |
 | yes | YES | checked (yes-tty corpus for --help; output by a SIGPIPE probe) |
-| vi | VI, FEATURE_VI_COLON, FEATURE_VI_YANKMARK, FEATURE_VI_SEARCH, FEATURE_VI_USE_SIGNALS, FEATURE_VI_DOT_CMD, FEATURE_VI_READONLY, FEATURE_VI_SETOPTS, FEATURE_VI_SET, FEATURE_VI_WIN_RESIZE, FEATURE_VI_ASK_TERMINAL, FEATURE_VI_UNDO | not ported |
+| vi | VI, FEATURE_VI_COLON, FEATURE_VI_YANKMARK, FEATURE_VI_SEARCH, FEATURE_VI_USE_SIGNALS, FEATURE_VI_DOT_CMD, FEATURE_VI_READONLY, FEATURE_VI_SETOPTS, FEATURE_VI_SET, FEATURE_VI_WIN_RESIZE, FEATURE_VI_ASK_TERMINAL, FEATURE_VI_UNDO | checked (vi corpus on a kernel pty; Ctrl-C and window growth left out) |
 
 Build-wide features already carried by the runtime layer: NOMMU (vfork and
 the vfork-return path in runtime/kfd.ts), LFS and 64-bit math types,
@@ -269,7 +269,7 @@ runs (tests/differential/ref/CORPUS.ARTIFACT.json). No output is normalized.
 | printf | 71 | 71/71 equal | 71/71 equal |
 | cut | 91 | 91/91 equal | 91/91 equal |
 | tail (includes a 1 MB file for the seek-back path; follow mode only to its first poll) | 97 | 97/97 equal | 97/97 equal |
-| expr (every operator except ':' and match) | 104 | 104/104 equal | 104/104 equal |
+| expr (':' and match on the TRE port) | 247 | 247/247 equal | 247/247 equal |
 | touch | 53 | 53/53 equal | 53/53 equal |
 | cp | 120 | 120/120 equal | 120/120 equal |
 | mv | 97 | 97/97 equal | 97/97 equal |
@@ -284,6 +284,9 @@ runs (tests/differential/ref/CORPUS.ARTIFACT.json). No output is normalized.
 | od | 86 | 86/86 equal | 86/86 equal |
 | xargs | 78 | 78/78 equal | 78/78 equal |
 | find | 282 | 282/282 equal | 282/282 equal |
+| grep (grep, egrep, fgrep) | 356 | 356/356 equal | 356/356 equal |
+| sed (includes 320 random BRE and ERE patterns through s///g) | 345 | 345/345 equal | 345/345 equal |
+| vi (kernel pty) | 179 | 179/179 equal | 179/179 equal |
 
 2026-11-28 resume: printenv references recorded twice per artifact under the
 real kernel, then compared with the JS image. Before implementation only
@@ -367,7 +370,7 @@ production activation remain unverified. More configured applets remain.
 ## 2026-12-01: default on, applet by applet
 
 The session kernel runs the applets of certified.ts with the JS image and
-everything else (sh and hush, vi, grep, sed, expr) with busybox.wasm.
+everything else (sh and hush) with busybox.wasm.
 The process keeps the program name busybox; /proc/PID/status reports
 VibeosRuntime js or wasm.
 
@@ -405,9 +408,15 @@ runs 54 busybox commands on the production page as served and with
 native-busybox=0 and compares code, signal, stdout and stderr.
 
 Not equivalent yet (left on busybox.wasm): sh and hush (stage 1a and 1b:
-parser, expansion, execution, job control), vi, grep/egrep/fgrep, sed,
-expr (':' and match need runtime/regex.ts). Not covered by a corpus:
-tail -f after its first poll (coreutils/tail.ts:231, :250, :261), the
+parser, expansion, execution, job control). Known differences in certified
+applets: a regex of 60000 or more characters overflows the JS stack in the
+recursive TNFA compile (runtime/regex.ts:1647) where busybox.wasm exits 1,
+and regex allocation failure has no REG_ESPACE path (runtime/regex.ts:2107,
+:1757, :1902); vi after Ctrl-C restarts its command loop as vi.c intends
+while busybox.wasm on native-current hangs (editors/vi.ts:1893). Not
+covered by a corpus: vi's Ctrl-Z and $HOME/.exrc (editors/vi.ts:1876,
+:2820), tail -f
+after its first poll (coreutils/tail.ts:231, :250, :261), the
 write-error path of yes (coreutils/yes.ts:20), cp -u with a newer source
 (libbb/copy_file.ts:164), hard-linked files in du (the kernels refuse
 link () with EMLINK).
