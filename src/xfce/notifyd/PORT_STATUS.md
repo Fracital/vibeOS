@@ -187,7 +187,7 @@ Config browser fixture 46/46 each C1/C2/F1/F2. Evidence
 ## 2026-12-01 default-on flip (Claude notifyd stream)
 
 Rebased on master 20306465. notifyd and notifyd-config join
-defaultNativePorts in src/vgtk/platform/nativeDefaults.ts (24f60546);
+defaultNativePorts in src/vgtk/platform/nativeDefaults.ts;
 native-notifyd=0, native-notifyd-config=0 and native-all=0 keep the wasm
 programs. The port needs no kernel feature of its own.
 
@@ -203,7 +203,7 @@ as xfconfd holds it (D-Bus type and value).
 Port bug found by it and fixed: the daemon took a setting of any xfconf
 type (an int /min-width 420 widened popups; upstream uses only a uint and
 otherwise the default 150). Settings and the setting migrations now compare
-the variant's D-Bus signature (d1b2a728, a918977e). Chromium DPR1 run on
-candidate 5e93410b: 122/125, the three remaining rows harness races fixed
-in be43190d (Quit reply racing the wasm process exit, info bar reflow
+the variant's D-Bus signature. Chromium DPR1 run on an earlier build of
+this branch: 122/125; the three remaining rows were harness races, fixed
+in the harness (Quit reply racing the wasm process exit, info bar reflow
 under the dialog clicks, 1 s popup expiry against DnD close).
