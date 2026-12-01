@@ -32,7 +32,6 @@ import {GtkWindow,GtkDialog} from '../../vgtk/widgets/window';
 import {GtkBox} from '../../vgtk/widgets/box';
 import {GtkMenu,GtkMenuItem,GtkImageMenuItem,GtkCheckMenuItem,GtkRadioMenuItem,GtkSeparatorMenuItem} from '../../vgtk/widgets/menu';
 import {GtkMenuBar} from '../../vgtk/widgets/menuBar';
-import {GtkSettings} from '../../vgtk/widgets/settings';
 import {gtkColorChooserDialogNew,gdkRgbaToString} from '../../vgtk/widgets/colorChooser';
 import {GtkToolbar,GtkToolButton,GtkToolItem,GtkPopover} from '../../vgtk/widgets/misc';
 import {GtkNotebook,notebookTabDragPage,notebookTabDragSource,type NotebookTabPos} from '../../vgtk/widgets/notebook';
@@ -49,7 +48,7 @@ import {dragDestSet,type LocalDrop} from '../../vgtk/widgets/drag';
 import type {WindowId,ScreenId,WindowOpen,ScreenOpen,WorkerToView,ViewToWorker,TabRestore} from './protocol.ts';
 import {
 	actionEntries,getActionEntry,AccelMap,accelMapAddEntries,matchingEntries,tabAccelPath,
-	acceleratorLabel,acceleratorName,accelMatches,mnemonicModifier,eventModifiers,MOD1_MASK,
+	acceleratorLabel,acceleratorName,accelMatches,mnemonicModifier,eventModifiers,
 	ClosedTabs,closedTabAttr,confirmClose,confirmResponse,CONFIRMED_CLOSE_TAB,CONFIRMED_CLOSE_WINDOW,type ConfirmResult,
 	canGoLeft,canGoRight,switchTabTarget,moveTabTarget,showTabs,newTabPosition,workingDirectory,visibilityValue,
 	dropPosition,notebookScroll,scrollDirection,scrollZoom,zoomIn,zoomOut,zoomReset,ZOOM_LEVEL_DEFAULT,VISIBILITY_DEFAULT,
@@ -543,13 +542,10 @@ export class TerminalWindow implements TerminalScreenWindow {
 		const style=document.createElement('style');style.dataset.xfce4TerminalSlimTabs='';style.textContent=CSS_SLIM_TABS;
 		document.head.append(style);
 	}
-	// terminal_window_update_mnemonic_modifier
-	// gtk_window_set_mnemonic_modifier (all modifiers) disables mnemonics;
-	// vgtk dispatches Alt only, so gtk-enable-mnemonics does it, and that
-	// GtkSettings value is shared by the whole page
+	// terminal_window_update_mnemonic_modifier: per window, so other native
+	// apps on the page keep their mnemonics
 	private updateMnemonicModifier():void{
-		const enable=mnemonicModifier(this.bool('shortcuts-no-mnemonics'))===MOD1_MASK;
-		if(GtkSettings.getDefault().getProperty('gtk-enable-mnemonics')!==enable)GtkSettings.getDefault().setProperty('gtk-enable-mnemonics',enable);
+		this.gtkWindow.setMnemonicModifier(mnemonicModifier(this.bool('shortcuts-no-mnemonics')));
 	}
 
 	// terminal_window_notebook_page_switched
