@@ -78,6 +78,15 @@ const steps = {
 		try { return (await w.__nd.c.busCall('NameHasOwner', 's', [name]))[0]; } catch (error) { return String(error); }
 	},
 	events(w) { return w.__nd.events.splice(0); },
+	// the channel as xfconfd holds it: each property's D-Bus type and value
+	async xfconfTyped(w) {
+		const plain = x => typeof x === 'bigint' ? String(x) : Array.isArray(x) ? x.map(plain) : x && typeof x === 'object' ? Object.fromEntries(Object.entries(x).map(([k, y]) => [k, plain(y)])) : x;
+		try {
+			const [all] = await w.__nd.c.call({ destination: 'org.xfce.Xfconf', path: '/org/xfce/Xfconf', interface: 'org.xfce.Xfconf', member: 'GetAllProperties', signature: 'ss', values: ['xfce4-notifyd', '/'] });
+			const entries = Array.isArray(all) ? all : Object.entries(all);
+			return plain(entries).sort((a, b) => a[0] < b[0] ? -1 : 1);
+		} catch (error) { return { error: error.name, message: String(error.message) }; }
+	},
 	async xfconf(w, args) { const r = await w.__nd.s.xfconfQuery(args); return { code: r.code, stdout: r.stdout.trim(), stderr: r.stderr.trim() }; },
 	async run(w, argv) { const r = await w.__nd.s.run(argv); return { code: r.code, stdout: r.stdout, stderr: r.stderr.trim() }; },
 	// popups and toplevels: native bubbles are DOM, wasm popups are Broadway surfaces
@@ -492,39 +501,43 @@ async function settingsDialog(browser, arm, shared, step, rec, shot) {
 	try { client = await poll('settings window', () => step('configWindow'), r => r && r.width > 100 && r.height > 100, 60000); }
 	catch { rec('config window', null); return; }
 	rec('config window size', { width: client.width, height: client.height });
-	// The dialog is a GUI: its control-to-xfconf wiring is covered by the unit
-	// tests (config.worker.test.mjs, model.test.mjs). The wasm dialog is a
-	// Broadway canvas that cannot be hit-tested, so driving each arm's own
-	// controls is not an equivalence test. Here we only confirm the dialog
-	// launches at the same size in both arms; the native arm then exercises
-	// its controls as recorded evidence, outside the pass/fail transcript.
-	if (arm !== 'native') return;
+	rec('xfconf typed before dialog', await step('xfconfTyped'));
+	// The same clicks on both dialogs: the native arm finds each control in
+	// its DOM and records where it sits in the client; the wasm dialog is a
+	// Broadway canvas of the same size, clicked at those offsets. What the
+	// clicks write to xfconf, with each value's type, is the gated result.
 	await page.click(client.x + client.width / 2, client.y - 14);
 	await pause(1000);
-	const selectors = {
-		'tab general': ['#stack_switcher button', 'General'], 'tab appearance': ['#stack_switcher button', 'Appearance'],
-		'tab log': ['#stack_switcher button', 'Log'], dnd: ['#do_not_disturb'], preview: ['#preview_button'], 'log switch': ['#log_switch'],
-	};
-	const points = await step('configPoints', Object.entries(selectors).map(([key, sel]) => [key, ...sel]));
-	const press = async (key, wait = 1000) => { const p = points[key]; if (p) { await page.click(p.x, p.y); await pause(wait); } };
-	const evidence = {};
-	await press('tab general');
-	await press('dnd');
-	evidence.dndAfterToggle = (await step('xfconf', ['-c', 'xfce4-notifyd', '-p', '/do-not-disturb'])).stdout;
-	await press('dnd');
-	await press('tab appearance');
-	await step('markSurfaces');
-	// re-read each control point on the showing page
-	Object.assign(points, await step('configPoints', [['preview', ...selectors.preview]]));
-	await press('preview', 1500);
-	evidence.previewPopup = (await step('newSurfaces')).length > 0;
-	await shot('settings-preview');
-	await press('tab log');
-	Object.assign(points, await step('configPoints', [['log switch', ...selectors['log switch']]]));
-	await press('log switch');
-	evidence.logSwitch = (await step('xfconf', ['-c', 'xfce4-notifyd', '-p', '/notification-log'])).stdout;
-	await shot('settings-log');
-	shared.settingsEvidence = evidence;
+	const plan = [
+		['General', '#do_not_disturb'], ['General', '#do_not_disturb'], ['General', '#gauge_ignores_dnd'],
+		['General', '#expire_timeout_enabled'], ['General', '#expire_timeout_allow_override'], ['General', '#expire_timeout_sbtn .g-button.up'],
+		['Appearance', '#do_fadeout'], ['Appearance', '#do_slideout'], ['Appearance', '#show_text_with_gauge'],
+		['Appearance', '#min_width_enabled'], ['Appearance', '#min_width .g-button.up'],
+		['Log', '#log_switch'], ['Log', '#log_max_size_enabled'],
+	];
+	if (arm === 'native') {
+		shared.dialogClicks = [];
+		for (const [tab, selector] of plan) {
+			const t = (await step('configPoints', [['t', '#stack_switcher button', tab]])).t;
+			if (!t) { shared.dialogClicks.push(null); continue; }
+			await page.click(t.x, t.y);
+			await pause(800);
+			const c = (await step('configPoints', [['c', selector]])).c;
+			if (c) { await page.click(c.x, c.y); await pause(800); }
+			shared.dialogClicks.push({ tab: [t.x - client.x, t.y - client.y], control: c && [c.x - client.x, c.y - client.y] });
+		}
+	} else {
+		for (const click of shared.dialogClicks ?? []) {
+			if (!click) continue;
+			await page.click(client.x + click.tab[0], client.y + click.tab[1]);
+			await pause(800);
+			if (click.control) { await page.click(client.x + click.control[0], client.y + click.control[1]); await pause(800); }
+		}
+	}
+	await pause(1000);
+	rec('dialog controls found', (shared.dialogClicks ?? []).map((c, i) => plan[i][1] + ':' + !!c?.control));
+	rec('xfconf typed after dialog clicks', await step('xfconfTyped'));
+	await shot('settings-after-clicks');
 }
 
 // schema and rows with ids and times reduced to order, through python's own
