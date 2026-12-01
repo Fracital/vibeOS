@@ -52,7 +52,13 @@ const ALT=1,CTRL=2,SHIFT=8;
 
 async function openBrowser(name){
 	if(engine==='chromium'){
-		const chrome=await launchBrowser(cdpPort,'terminal-differential-'+name),tab=await openPage(chrome.endpoint,{width:1280,height:850});
+		const events=[];
+		const chrome=await launchBrowser(cdpPort,'terminal-differential-'+name),tab=await openPage(chrome.endpoint,{width:1280,height:850,
+			// a renderer crash or a modal dialog stalls every later CDP call;
+			// record it so a step failure names the cause
+			onEvent:m=>{if(/targetCrashed|javascriptDialogOpening|Target.detachedFromTarget/.test(m.method))events.push({at:new Date().toISOString(),method:m.method,params:m.params});}});
+		tab.events=events;
+		await tab.send('Inspector.enable');
 		await tab.send('Emulation.setDeviceMetricsOverride',{width:1280,height:850,deviceScaleFactor:1,mobile:false});
 		tab.key=async(name,mods=0)=>{
 			let vk,code,text;
@@ -103,6 +109,9 @@ async function runMode(mode){
 		}
 	};
 	const ptys=async()=>(await session('return [...s.kernel.ptys.values()].map(p=>({index:p.index,winsize:p.winsize,transcript:s.kernel.transcriptText(p.transcript)}));'))??[];
+	// the PTY indexes alone: decoding every transcript of a just hung-up PTY
+	// held the page's main thread past the 90 s CDP timeout
+	const ptyIndexes=async()=>(await session('return [...s.kernel.ptys.values()].map(p=>p.index);'))??[];
 	const windows=()=>tab.eval(`[...document.querySelectorAll(".vo-window")].filter(e=>!e.hidden&&e.getClientRects().length).map(e=>{const r=e.getBoundingClientRect();return {app:e.dataset.appId,title:e.querySelector(".vo-window-title")?.textContent??"",active:e.classList.contains("vo-active"),x:Math.round(r.x),y:Math.round(r.y),w:Math.round(r.width),h:Math.round(r.height)};})`);
 	const terminals=async()=>(await windows()).filter(w=>w.app==='native-terminal');
 	const type=async s=>{for(const c of s){await tab.key(c,shifted(c)?SHIFT:0);await pause(20);}};
@@ -116,8 +125,17 @@ async function runMode(mode){
 	const run=async line=>{await mark();await type(line);await tab.key('Enter');return prompt(line);};
 	const step=async(name,fn)=>{
 		const entry={name};record.steps.push(entry);
-		try{Object.assign(entry,await fn());}catch(e){entry.error=String(e).slice(0,2000);entry.at=await since().catch(()=>null);}
+		try{Object.assign(entry,await fn());}catch(e){
+			entry.error=String(e).slice(0,2000);
+			// a CDP call that timed out means the page no longer answers (a
+			// crashed or hung renderer): end this mode, every later step would
+			// only time out too
+			if(/CDP .*timed out/.test(entry.error)){entry.browserEvents=tab.events?.splice(0);console.log(mode,name,'ABORT',JSON.stringify(entry.browserEvents)?.slice(0,800));throw e;}
+			entry.at=await since().catch(()=>null);
+		}
 		entry.windows=await windows().catch(e=>String(e));
+		if(!tab.ff)entry.heap=await tab.eval('performance.memory?Math.round(performance.memory.usedJSHeapSize/1048576):null').catch(e=>String(e));
+		if(tab.events?.length)entry.browserEvents=tab.events.splice(0);
 		console.log(mode,name,entry.error?'ERROR '+entry.error.slice(0,200):'ok');
 		return entry;
 	};
@@ -156,7 +174,24 @@ async function runMode(mode){
 			assert.equal(registered,mode==='js','the JS mode must run the registered port and the wasm mode must not');
 			return {winsize:p.winsize,output:p.transcript.output,input:p.transcript.input};
 		});
+		const openTab=()=>step('open tab',async()=>{
+			const known=new Set((await ptys()).map(p=>p.index));
+			await tab.key('T',CTRL|SHIFT);
+			const p=await wait(async()=>(await ptys()).find(q=>!known.has(q.index)&&/\$ $/.test(q.transcript.output)),'tab prompt',20000);
+			const first=pty;pty=p.index;const r=await run('echo second tab');
+			// Ctrl+PageUp: which PTY the next line reaches
+			await tab.key('PageUp',CTRL);await pause(600);
+			const before=new Map((await ptys()).map(q=>[q.index,q.transcript.input.length]));
+			await type('echo which tab');await tab.key('Enter');await pause(1500);
+			const after=await ptys(),switched=after.filter(q=>q.transcript.input.length>(before.get(q.index)??0)).map(q=>q.index===first?'first':q.index===p.index?'second':'other');
+			await tab.key('PageDown',CTRL);await pause(600);pty=p.index;await mark();
+			await tab.key('W',CTRL|SHIFT);
+			await wait(async()=>!(await ptyIndexes()).includes(p.index),'tab closed',15000);
+			pty=first;
+			return {second:r,switched,winsize:p.winsize,tabs:await terminals()};
+		});
 		await step('echo',()=>run('echo hello world'));
+		if(process.env.TAB_EARLY)await openTab();
 		await step('history up',async()=>{await mark();await tab.key('ArrowUp');await pause(200);await tab.key('Enter');return prompt('history');});
 		await step('line editing',async()=>{await mark();await type('echo abx');await tab.key('Backspace');await type('c');await tab.key('ArrowLeft');await tab.key('ArrowRight');await tab.key('Home');await tab.key('End');await tab.key('Enter');return prompt('editing');});
 		await step('ctrl-c',async()=>{await mark();await type('sleep 100');await tab.key('Enter');await pause(800);await tab.key('c',CTRL);return prompt('ctrl-c',10000);});
@@ -192,22 +227,7 @@ async function runMode(mode){
 			await refocus();
 			return {word,unsafeDialog:dialog&&{title:dialog.title,w:dialog.w,h:dialog.h},after:await since()};
 		});
-		await step('open tab',async()=>{
-			const known=new Set((await ptys()).map(p=>p.index));
-			await tab.key('T',CTRL|SHIFT);
-			const p=await wait(async()=>(await ptys()).find(q=>!known.has(q.index)&&/\$ $/.test(q.transcript.output)),'tab prompt',20000);
-			const first=pty;pty=p.index;const r=await run('echo second tab');
-			// Ctrl+PageUp: which PTY the next line reaches
-			await tab.key('PageUp',CTRL);await pause(600);
-			const before=new Map((await ptys()).map(q=>[q.index,q.transcript.input.length]));
-			await type('echo which tab');await tab.key('Enter');await pause(1500);
-			const after=await ptys(),switched=after.filter(q=>q.transcript.input.length>(before.get(q.index)??0)).map(q=>q.index===first?'first':q.index===p.index?'second':'other');
-			await tab.key('PageDown',CTRL);await pause(600);pty=p.index;await mark();
-			await tab.key('W',CTRL|SHIFT);
-			await wait(async()=>!(await ptys()).some(q=>q.index===p.index),'tab closed',15000);
-			pty=first;
-			return {second:r,switched,winsize:p.winsize,tabs:await terminals()};
-		});
+		if(!process.env.TAB_EARLY)await openTab();
 		// View > Zoom Out (<control>minus) and Normal Size (<control>0).
 		// Zoom In (<control>plus) is left out: under Broadway the wasm GTK
 		// accel match does not consume Shift for '+', so Ctrl+Shift+= never
