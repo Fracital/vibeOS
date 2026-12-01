@@ -1,0 +1,2604 @@
+{
+ "description": "find (findutils/find.c with FEATURE_FIND_PRINT0, TYPE, PATH, NOT and MAXDEPTH): default and multiple paths, trailing slashes, -name and -iname patterns (classes, escapes, UTF-8 bytes, top-level slash rules), -path and -ipath, every -type, -mindepth and -maxdepth limits and number errors, -print and -print0, !, -a, -o and empty groups, -H, -L, -P and -follow with directory, file, dangling and looping links, unreadable and unsearchable directories, missing paths, -- and -, unrecognized and disabled primaries, missing arguments and usage",
+ "skel": {
+  "dirs": [
+   "d",
+   "d/a",
+   "d/a/b",
+   "d/a/b/c",
+   "d/a/b/c/e",
+   "d/a/b/c/e/f",
+   "d/a/b/c/e/f/g",
+   "d/Up",
+   "d/sp ace",
+   "empty",
+   "nr",
+   "nx",
+   "lp"
+  ],
+  "files": {
+   "top.txt": "top\n",
+   "-dash": "dash\n",
+   "d/x.txt": "x\n",
+   "d/X.TXT": "X\n",
+   "d/.hidden": "h\n",
+   "d/a/y.TXT": "y\n",
+   "d/a/.h2": "h2\n",
+   "d/a/b/z.c": "int z;\n",
+   "d/a/b/c/deep.c": "int deep;\n",
+   "d/a/b/c/e/f/g/h.h": "h\n",
+   "d/Up/README": "readme\n",
+   "d/sp ace/in side.txt": "s\n",
+   "d/[br].txt": "br\n",
+   "d/b.txt": "b\n",
+   "d/star*.txt": "star\n",
+   "d/q?.txt": "q\n",
+   "d/back\\slash": "bs\n",
+   "d/été.txt": "utf8\n",
+   "d/é": "e\n",
+   "d/nl\nname": "nl\n",
+   "nr/f": "f\n",
+   "nx/g": "g\n",
+   "lp/only": "o\n"
+  }
+ },
+ "cases": [
+  {
+   "argv": [
+    "busybox",
+    "ln",
+    "-s",
+    "a",
+    "d/link_a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ln",
+    "-s",
+    "x.txt",
+    "d/link_x"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ln",
+    "-s",
+    "nowhere",
+    "d/dang"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ln",
+    "-s",
+    "d",
+    "dl"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ln",
+    "-s",
+    "top.txt",
+    "tl"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ln",
+    "-s",
+    "missing",
+    "tdang"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "ln",
+    "-s",
+    ".",
+    "lp/self"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "."
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d/"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d//"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "./d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d/."
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d/a/.."
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "top.txt"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "top.txt"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "top.txt/"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "missing"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d/a",
+    "missing",
+    "top.txt"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "missing",
+    "-name",
+    "x"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    ""
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "empty"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "-dash"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "./-dash"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "--",
+    "-dash"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "..",
+    "-maxdepth",
+    "1"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "/",
+    "-maxdepth",
+    "1"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "/etc"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "/dev",
+    "-maxdepth",
+    "1"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "/bin",
+    "-maxdepth",
+    "1",
+    "-name",
+    "c*"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "/usr",
+    "-maxdepth",
+    "2",
+    "-type",
+    "d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "."
+   ],
+   "cwd": "/home/user/d"
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "..",
+    "-maxdepth",
+    "1"
+   ],
+   "cwd": "/home/user/d/a"
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "-name",
+    "*.c"
+   ],
+   "cwd": "/home/user/d"
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "*.c"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "*.C"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-iname",
+    "*.C"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-iname",
+    "*.txt"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "*.txt"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    ".*"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "*"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "?"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "??"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "[a-c]"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "[!a-c]"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "[^a-z]*"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "[[:upper:]]*"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "[[:digit:]]*"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "[br].txt"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "[[]br].txt"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "\\[br\\].txt"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "star\\*.txt"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "star*"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "q\\?.txt"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "back\\\\slash"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "*\\"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "["
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "[a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    ""
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "é*"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-iname",
+    "É*"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "*.TXT"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-iname",
+    "x.TXT"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "in side.txt"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "*side*"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "nl*"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d/",
+    "-name",
+    "d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d//",
+    "-name",
+    "d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "./d/",
+    "-name",
+    "d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d/a/",
+    "-name",
+    "a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d/a//",
+    "-name",
+    "a*"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "top.txt/",
+    "-name",
+    "top.txt"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "/",
+    "-maxdepth",
+    "0",
+    "-name",
+    "/"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "//",
+    "-maxdepth",
+    "0",
+    "-name",
+    "/"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "/",
+    "-maxdepth",
+    "0",
+    "-name",
+    "//"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "//",
+    "-maxdepth",
+    "0",
+    "-name",
+    "//"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "///",
+    "-maxdepth",
+    "0",
+    "-name",
+    "/"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    ".",
+    "-maxdepth",
+    "0",
+    "-name",
+    "."
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d/.",
+    "-maxdepth",
+    "0",
+    "-name",
+    "."
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    ".",
+    "-maxdepth",
+    "1",
+    "-name",
+    "*l"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "*.c",
+    "-name",
+    "z*"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-path",
+    "d/a/*"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-path",
+    "*/b/*"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-path",
+    "d/a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-path",
+    "d/a/"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-path",
+    "d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d/",
+    "-path",
+    "d/"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-path",
+    "*.TXT"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-ipath",
+    "D/A/*"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-ipath",
+    "*.txt"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-path",
+    "d/?.txt"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-path",
+    "d/*/*/*"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "-path",
+    "./d*"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "-path",
+    "./d/[a-b]*"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-path",
+    ""
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-path",
+    "d/a\\/b"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-type",
+    "f"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-type",
+    "d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-type",
+    "l"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-type",
+    "b"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-type",
+    "c"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-type",
+    "p"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-type",
+    "s"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "/dev",
+    "-maxdepth",
+    "1",
+    "-type",
+    "c"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "/dev",
+    "-maxdepth",
+    "1",
+    "-type",
+    "d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "/dev",
+    "-maxdepth",
+    "1",
+    "-type",
+    "l"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "/",
+    "-maxdepth",
+    "1",
+    "-type",
+    "l"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-type",
+    "x"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-type",
+    "ff"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-type",
+    ""
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-type",
+    "fd"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-type",
+    "F"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-type"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-maxdepth",
+    "0"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-maxdepth",
+    "1"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-maxdepth",
+    "2"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-maxdepth",
+    "3",
+    "-type",
+    "f"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-mindepth",
+    "1",
+    "-maxdepth",
+    "1"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-mindepth",
+    "2"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-mindepth",
+    "3"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-mindepth",
+    "2",
+    "-maxdepth",
+    "3"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-mindepth",
+    "4",
+    "-maxdepth",
+    "2"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-mindepth",
+    "99"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-mindepth",
+    "0"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-maxdepth",
+    "0",
+    "-mindepth",
+    "0"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-maxdepth",
+    "1",
+    "-maxdepth",
+    "3"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "*.c",
+    "-maxdepth",
+    "3"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "top.txt",
+    "-maxdepth",
+    "0"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "top.txt",
+    "-mindepth",
+    "1"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-maxdepth",
+    "-1"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-maxdepth",
+    "abc"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-maxdepth",
+    ""
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-maxdepth",
+    "2147483647"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-maxdepth",
+    "2147483648"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-maxdepth",
+    "+1"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-maxdepth",
+    " 1"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-maxdepth",
+    "1x"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-maxdepth",
+    "0x10"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-mindepth",
+    "07"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-maxdepth"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-mindepth"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-print"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-print0"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-print",
+    "-print"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-print0",
+    "-print"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "*.c",
+    "-print0"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "nl*",
+    "-print"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "nl*",
+    "-print0"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "*.c",
+    "-print",
+    "-o",
+    "-print0"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-maxdepth",
+    "1",
+    "-print",
+    "-name",
+    "*.txt",
+    "-print0"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "missing",
+    "d/x.txt",
+    "-print0"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "!",
+    "-name",
+    "*.c"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "!",
+    "!",
+    "-name",
+    "*.c"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "!",
+    "!",
+    "!",
+    "-name",
+    "*.c"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "!",
+    "-type",
+    "d",
+    "-name",
+    "*.txt"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-type",
+    "f",
+    "!",
+    "-name",
+    "*.txt"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "!",
+    "-type",
+    "d",
+    "!",
+    "-type",
+    "f"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "!"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "*.c",
+    "!"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "!",
+    "-print"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "!",
+    "-print0"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-type",
+    "f",
+    "-a",
+    "-name",
+    "*.c"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-a",
+    "-name",
+    "*.c"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-a"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "*.c",
+    "-o",
+    "-name",
+    "*.txt"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "*.c",
+    "-o",
+    "-name",
+    "*.txt",
+    "-o",
+    "-type",
+    "l"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "*.c",
+    "-print",
+    "-o",
+    "-name",
+    "*.txt"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "*.c",
+    "-o",
+    "-name",
+    "*.txt",
+    "-print"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-type",
+    "d",
+    "-name",
+    "a",
+    "-o",
+    "-type",
+    "f",
+    "-name",
+    "*.c",
+    "-print"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-o",
+    "-print"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-o"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "x*",
+    "-o"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-o",
+    "-o",
+    "-name",
+    "*.c"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "*.c",
+    "-o",
+    "!",
+    "-type",
+    "d",
+    "-print0"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "!",
+    "-o",
+    "-name",
+    "*.c"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "!",
+    "-name",
+    "*.c"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "!",
+    "-type",
+    "d"
+   ],
+   "cwd": "/home/user/d/a"
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-maxdepth",
+    "1",
+    "-o",
+    "-name",
+    "*.txt"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-maxdepth",
+    "1",
+    "-type",
+    "l"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "dl"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "dl/"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "-H",
+    "dl"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "-H",
+    "dl",
+    "-type",
+    "l"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "-L",
+    "dl"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "-P",
+    "dl"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "-L",
+    "d",
+    "-type",
+    "l"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "-L",
+    "d",
+    "-type",
+    "d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "-L",
+    "d",
+    "-name",
+    "link*"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "-H",
+    "d",
+    "-type",
+    "l"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-follow",
+    "-type",
+    "l"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "dl",
+    "-follow"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-type",
+    "l",
+    "-follow"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "-L",
+    "tl",
+    "tdang"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "-H",
+    "tl",
+    "tdang"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "tl",
+    "tdang"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "tdang",
+    "-type",
+    "l"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "-L",
+    "tdang",
+    "-type",
+    "l"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "-H",
+    "tdang",
+    "-type",
+    "f"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "-L",
+    "lp"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "-L",
+    "lp",
+    "-maxdepth",
+    "3"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "lp",
+    "-follow",
+    "-maxdepth",
+    "2",
+    "-type",
+    "d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "-HL",
+    "dl"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "-LH",
+    "dl",
+    "-maxdepth",
+    "1"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "-LP",
+    "dl"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "-PL",
+    "dl"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "-H",
+    "-L",
+    "dl",
+    "-maxdepth",
+    "0"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "-L",
+    "--",
+    "dl"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "-L",
+    "-type",
+    "l",
+    "d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "-H"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "-L"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "-Hx",
+    "d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "-HLX"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "--"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "--",
+    "d",
+    "-maxdepth",
+    "0"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "--",
+    "-name",
+    "*.c"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "-"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "-",
+    "d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "---"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "000",
+    "nr"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "111",
+    "nx"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "nr"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "nx"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "nr/f"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "nx/g"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    ".",
+    "-maxdepth",
+    "1",
+    "-name",
+    "n*"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    ".",
+    "-name",
+    "f"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "755",
+    "nr"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "chmod",
+    "755",
+    "nx"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "nr",
+    "nx"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-and"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-or"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-not"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-prune"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-delete"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-depth"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-xdev"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-quit"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-empty"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-executable"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "("
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    ")"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    ","
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-ls"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-printf"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-bogus"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-print00"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-NAME"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "--name"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-exec",
+    "echo"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-ok",
+    "echo"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-size",
+    "1"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-mtime",
+    "1"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-newer",
+    "top.txt"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-perm",
+    "644"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-user",
+    "user"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-group",
+    "user"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-regex",
+    ".*"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-wholename",
+    "d/*"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-inum",
+    "1"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-links",
+    "1"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-samefile",
+    "top.txt"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-mmin",
+    "1"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-context",
+    "x"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-exec",
+    "echo",
+    "{}",
+    ";"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "*.c",
+    "-bogus"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-bogus",
+    "-name"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-iname"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-path"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-ipath"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "d",
+    "-name",
+    "*.c",
+    "-type"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "missing",
+    "-bogus"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "--help"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "-h"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "find",
+    "--help",
+    "d"
+   ]
+  },
+  {
+   "argv": [
+    "busybox",
+    "--help",
+    "find"
+   ]
+  },
+  {
+   "path": "/bin/find",
+   "argv": [
+    "find",
+    "d",
+    "-name",
+    "*.c"
+   ]
+  },
+  {
+   "path": "/bin/find",
+   "argv": [
+    "find",
+    "-bogus"
+   ]
+  },
+  {
+   "path": "/bin/find",
+   "argv": [
+    "find"
+   ],
+   "cwd": "/home/user/d/a/b"
+  }
+ ]
+}
