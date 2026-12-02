@@ -618,17 +618,22 @@ export class ProcKernel {
 
 	// Page/JS service instances have actual kernel PIDs and wait status.
 	// Their controller owns the implementation, not a second process table.
-	registerPageProcess({argv, runtime = 'js', fixedPid = 0, path = null, desktopId = undefined}, callbacks = {}) {
+	registerPageProcess({argv, runtime = 'js', fixedPid = 0, path = null, desktopId = undefined, ppid = 0}, callbacks = {}) {
 		if(!Array.isArray(argv) || !argv.length || !argv[0] || !['js','wasm'].includes(runtime))
 			throw new Error('invalid page process');
 		const pid = fixedPid || this.newPid();
 		if(this.procs.has(pid))throw new Error('page process PID already used');
 		if(fixedPid){this.lastPid=pid;this.spawnCount=(this.spawnCount??0)+1;}
 		const name = String(argv[0]).split('/').pop();
-		const proc = this.newProc({pid, ppid:0, pgid:pid, sid:pid, name, argv:argv.map(String),
+		// A page process another one started (xfce_spawn with child_process
+		// TRUE: xfce4-appfinder launching a JS port) reports that process as
+		// its parent; a parent that is not a live process leaves it at 0.
+		const parent = this.procs.get(ppid);
+		if(!Number.isInteger(ppid) || !parent || parent.exited || ppid === pid)ppid = 0;
+		const proc = this.newProc({pid, ppid, pgid:pid, sid:pid, name, argv:argv.map(String),
 			path:path || null, program:path || argv[0], desktopId, runtime, started:Date.now(), pageManaged:true, pageCallbacks:callbacks, stdoutFd:-1, stderrFd:-1, pageLines:new Map()});
 		this.procs.set(pid, proc);
-		this.event('spawn', {pid,ppid:0,pgid:pid,sid:pid,name,argv:proc.argv,runtime});
+		this.event('spawn', {pid,ppid,pgid:pid,sid:pid,name,argv:proc.argv,runtime});
 		return pid;
 	}
 

@@ -822,3 +822,14 @@ test('keyed views follow the handle closePolicy: keep-running survives the last 
 	assert.equal(disposed, 1);
 	await runtime.dispose();
 });
+
+test('a launch from a guest process registers a new instance with that parent; a running singleton keeps its own', async () => {
+	const registered = [];
+	const { runtime, adapter } = fixture([descriptor('about', () => ({ launch() {}, dispose() {} }), { startup: 'on-demand', replaces: ['xfce4-about'] })], '?native-about=1');
+	adapter.registerProcess = async (id, argv, parentPid) => { registered.push([id, [...argv], parentPid]); return 50 + registered.length; };
+	adapter.unregisterProcess = async () => {};
+	assert.deepEqual(await runtime.launchInstance(['xfce4-about'], undefined, 31), { instanceId: 'about', pid: 51 });
+	await runtime.launchInstance(['xfce4-about'], undefined, 40);
+	assert.deepEqual(registered, [['about', ['xfce4-about'], 31]]);
+	await runtime.dispose();
+});

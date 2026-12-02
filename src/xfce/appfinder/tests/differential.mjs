@@ -273,7 +273,10 @@ async function scenario(mode) {
 		await page.key('Enter');
 		await poll('expanded closes', () => page.eval(findWindow), v => v === null, 15000);
 		await pause(3000);
-		result.desktopLaunch = await page.eval(`(()=>{const s=${session};return s.processes().filter(p=>/about/.test(p.name)).map(p=>({name:p.name,argv:p.argv}));})()`);
+		// xfce_appfinder_model_execute uses xfce_spawn with child_process
+		// TRUE, so the launched program (the JS xfce4-about port, or the wasm
+		// one) reports xfce4-appfinder as its parent.
+		result.desktopLaunch = await page.eval(`(()=>{const s=${session};const all=s.processes();return all.filter(p=>/about/.test(p.name)).map(p=>({name:p.name,argv:p.argv,parent:all.find(q=>q.pid===p.ppid)?.name??null}));})()`);
 		// Keyboard navigation (entry_key_press_event, treeview_key_press_event,
 		// key_press_event): Down in the collapsed window expands it, Ctrl+1,
 		// Ctrl+plus and Ctrl+2 write /icon-view and the icon size, Escape
@@ -364,7 +367,7 @@ if (results.length === 2) {
 	const [wasm, native] = results;
 	const view = r => ({
 		steps: r.steps.map(s => ({ label: s.label, closed: s.closed, argv: s.sleeps.map(p => p.argv), tree: s.tree, environ: s.environ })),
-		desktop: r.desktopLaunch.map(p => p.argv),
+		desktop: r.desktopLaunch.map(p => ({ argv: p.argv, parent: p.parent })),
 		navigation: r.navigation.map(n => ({ label: n.label, heights: n.heights, closed: n.closed, argv: n.sleeps.map(p => p.argv), xfconf: n.xfconf })),
 		history: r.history, frecency: r.frecency,
 		xfconf: r.xfconf.split('\n').filter(line => !/^\/last\/window-(width|height)\s/.test(line)).join('\n'),

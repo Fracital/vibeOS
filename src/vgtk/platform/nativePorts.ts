@@ -247,7 +247,8 @@ export interface NativePortAdapter {
 	setTitle?(instanceId:string,title:string):Promise<void>;
 	closeView(instanceId: string): Promise<void>;
 	send(instanceId: string, message: ProgramMessage): void;
-	registerProcess?(instanceId:string,argv:readonly string[]):Promise<number>;
+	/** parentPid: the guest process that launched this instance, if any. */
+	registerProcess?(instanceId:string,argv:readonly string[],parentPid?:number):Promise<number>;
 	bootProcess?(instanceId:string,pid:number):NativeBootProcess;
 	scopeProcessServices?(pid:number,services:PlatformServices,env:Readonly<Record<string,string>>):{services:PlatformServices;dispose():void};
 	unregisterProcess?(instanceId:string,pid:number,code:number,signal:number):Promise<void>;
@@ -307,7 +308,7 @@ export class NativePortRuntime {
 	private instanceKey(port:NativePortDescriptor,argv:readonly string[]):string{
 		return port.instancePolicy==='per-launch'||port.nonUnique?.(argv)?port.id+':'+this.nextInstance++:port.id;
 	}
-	private async start(port: NativePortDescriptor, argv: readonly string[], instanceId = String(port.id), environment?:Readonly<Record<string,string>>): Promise<number|undefined> {
+	private async start(port: NativePortDescriptor, argv: readonly string[], instanceId = String(port.id), environment?:Readonly<Record<string,string>>,parentPid?:number): Promise<number|undefined> {
 		if (this.disposed) throw Error('Native port runtime is disposed');
 		const existing = this.handles.get(instanceId);
 		if (existing) {
@@ -398,7 +399,7 @@ export class NativePortRuntime {
 		let scope:ReturnType<NonNullable<NativePortAdapter["scopeProcessServices"]>>|undefined;
 		try {
 			if(this.adapter.registerProcess){
-				pid=await this.adapter.registerProcess(instanceId,argv);
+				pid=await this.adapter.registerProcess(instanceId,argv,parentPid);
 				if(!Number.isSafeInteger(pid)||pid<=0)throw Error('Invalid native process identity');
 			}
 			if(pid!==undefined)scope=this.adapter.scopeProcessServices?.(pid,this.services,env);
@@ -602,13 +603,15 @@ export class NativePortRuntime {
 			}
 		}
 	}
-	async launchInstance(argv:readonly string[],environment?:Readonly<Record<string,string>>):Promise<{instanceId:string;pid?:number}|undefined>{
+	// parentPid: the launching guest process, the parent a new instance
+	// reports (a running singleton keeps its own).
+	async launchInstance(argv:readonly string[],environment?:Readonly<Record<string,string>>,parentPid?:number):Promise<{instanceId:string;pid?:number}|undefined>{
 		const id=this.registry.program(argv[0]??''),port=id&&this.selected.get(id);
 		if(!port||this.registry.route(this.search,argv)==='wasm')return undefined;
 		if(this.registry.route(this.search,argv)==='cli')throw Error('Native CLI requires kernel invocation: '+argv[0]);
 		const instanceId=this.instanceKey(port,argv);
 		return this.serial(instanceId,async()=>{
-			const pid=await this.start(port,argv,instanceId,environment);
+			const pid=await this.start(port,argv,instanceId,environment,parentPid);
 			return {instanceId,pid};
 		});
 	}

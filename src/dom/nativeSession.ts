@@ -198,7 +198,7 @@ export interface VibeosSessionApi {
 	readProc(op: string, path: string, caller?: number): unknown;
 	programKind(argv0: string): 'native' | 'host' | null;
 	processes(): SessionProcess[];
-	registerPageProcess(spec: { argv: string[]; runtime: 'js' | 'wasm'; path?: string }, callbacks?: {
+	registerPageProcess(spec: { argv: string[]; runtime: 'js' | 'wasm'; path?: string; ppid?: number }, callbacks?: {
 		onSignal?(signal: number): void;
 		onExit?(code: number, signal: number): void;
 	}): Promise<number>;

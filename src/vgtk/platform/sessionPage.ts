@@ -484,19 +484,22 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	rpc.on('cli.error',(pid:number,message:string)=>console.error('Native CLI '+pid+': '+message));
 	cleanups.push(()=>cliPids.clear());
 	type ProcessKernel={
-		registerPageProcess?(spec:{argv:string[];runtime:'js';path:string},handlers:{onExit:(code:number,signal:number)=>void}):Promise<number>;
+		registerPageProcess?(spec:{argv:string[];runtime:'js';path:string;ppid?:number},handlers:{onExit:(code:number,signal:number)=>void}):Promise<number>;
 		unregisterPageProcess?(pid:number,code:number,signal:number):Promise<boolean>;
 		killAcknowledged?(pid:number,signal:number):Promise<number>;
 		pickWindow?(pid:number,signal?:AbortSignal):Promise<number>;
 		writePageProcess?(pid:number,fd:number,bytes:Uint8Array):Promise<number>|number;
 		setPageProcessSignalDisposition?(pid:number,signal:number,disposition:string):Promise<number>|number;
 	};
-	rpc.handle('process.register',async(id:string,argv:string[])=>{
+	rpc.handle('process.register',async(id:string,argv:string[],parentPid?:number)=>{
 		if(processIds.has(id))throw Error('Duplicate native process instance: '+id);
 		const kernel=requireBridge().kernel as ProcessKernel;
 		if(!kernel.registerPageProcess||!kernel.unregisterPageProcess)throw Error('Native process registration requires the 0e kernel');
 		let earlyExit:{code:number;signal:number}|undefined,registeredPid:number|undefined;
-		const pid=await kernel.registerPageProcess({argv:[...argv],runtime:'js',path:argv[0].startsWith('/')?argv[0]:'/usr/bin/'+basename(argv[0])},{
+		// parentPid: the guest process that launched this one (the kernel
+		// keeps 0 for a PID that is not live)
+		const ppid=Number.isSafeInteger(parentPid)&&parentPid!>0?parentPid:undefined;
+		const pid=await kernel.registerPageProcess({argv:[...argv],runtime:'js',path:argv[0].startsWith('/')?argv[0]:'/usr/bin/'+basename(argv[0]),...(ppid!==undefined?{ppid}:{})},{
 			onExit:(code,signal)=>{
 				if(registeredPid===undefined){earlyExit={code,signal};return;}
 				if(processIds.get(id)===registeredPid){logoutGrabs.release(id);processIds.delete(id);picking.release(registeredPid);captures.release(registeredPid);void ptys.release(registeredPid).catch(console.error);rpc.emit('process.exited',[id,registeredPid,code,signal]);}

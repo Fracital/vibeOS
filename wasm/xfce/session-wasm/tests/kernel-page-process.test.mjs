@@ -46,3 +46,18 @@ test('boot stdout accepts a parent-realm Uint8Array subview but not non-byte vie
 	assert.deepEqual(log.filter(line=>line.startsWith('xfce4-session[')),['xfce4-session['+pid+']: é']);
 	kernel.unregisterPageProcess(pid);
 });
+
+test('a page process registered by another reports it as parent; a dead or unknown parent is 0',()=>{
+	const kernel=new ProcKernel({programs:{},log:()=>{}});
+	const events=[];kernel.subscribe(event=>events.push(event));
+	const appfinder=kernel.registerPageProcess({argv:['xfce4-appfinder']});
+	const about=kernel.registerPageProcess({argv:['xfce4-about'],ppid:appfinder});
+	assert.equal(kernel.procs.get(about).ppid,appfinder);
+	assert.deepEqual(events.filter(e=>e.kind==='spawn'&&e.pid===about).map(e=>e.ppid),[appfinder]);
+	// a parent that is not a live process is not reported
+	assert.equal(kernel.procs.get(kernel.registerPageProcess({argv:['orphan'],ppid:99999})).ppid,0);
+	kernel.unregisterPageProcess(appfinder,0,0);
+	assert.equal(kernel.procs.get(kernel.registerPageProcess({argv:['late'],ppid:appfinder})).ppid,0);
+	assert.equal(kernel.procs.get(kernel.registerPageProcess({argv:['self'],ppid:'7'})).ppid,0);
+	kernel.unregisterPageProcess(about,0,0);
+});

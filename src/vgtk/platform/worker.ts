@@ -102,7 +102,7 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 		// A PID-returning guest launch requires the kernel registration seam.
 		// Do not return an invented PID for a worker-owned view.
 		if(registry?.route(search,argv)==='gui'){
-			const result=await requireRuntime().launchInstance(argv,options?.env);
+			const result=await requireRuntime().launchInstance(argv,options?.env,options?.ppid);
 			if(result?.pid===undefined)throw Error('Native controller did not register a PID');
 			return result.pid;
 		}
@@ -171,7 +171,7 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 	};
 	runtime=new NativePortRuntime(registry,search,{
 		services,desktopEnvironment,panelDataDirs,cliDisplayAvailable,connectDBus,readDBusBody:readBody,
-		registerProcess:async(id,argv)=>{const pid=await rpc.call<number>('process.register',[id,argv]);processInstances.set(pid,id);return pid;},
+		registerProcess:async(id,argv,parentPid)=>{const pid=await rpc.call<number>('process.register',[id,argv,parentPid]);processInstances.set(pid,id);return pid;},
 		bootProcess:(id,pid)=>({
 			pid,
 			stdout:bytes=>rpc.call<void>('process.boot.write',[id,pid,1,bytes]),
