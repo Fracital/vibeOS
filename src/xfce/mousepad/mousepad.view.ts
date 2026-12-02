@@ -118,15 +118,20 @@ export function createView(ctx:ViewContext):ViewProgram{
 		});
 		showDialog(d);d.present();line.grabFocus();line.input.select();
 	}
+	let clipboardQueue:Promise<void>=Promise.resolve();
 	function action(name:string){
 		if(bars.action(name))return;
 		const p=current();
 		switch(name){
 			case 'open':openDialog();break;
 			case 'cut':case 'copy':case 'paste':
-				if(p&&ctx.clipboard)void clipboardEdit(p.buffer,ctx.clipboard,name,()=>!dead&&current()===p).catch(error=>{
+				// GTK sets the clipboard owner synchronously on Ctrl+C, so a
+				// Ctrl+V right after it pastes the new text; the guest
+				// clipboard is asynchronous, so each request waits for the
+				// previous one instead of reading the old contents
+				if(p&&ctx.clipboard){const clipboard=ctx.clipboard,operation=name;clipboardQueue=clipboardQueue.then(()=>dead?undefined:clipboardEdit(p.buffer,clipboard,operation,()=>!dead&&current()===p)).catch(error=>{
 					if(!dead){const d=new GtkDialog({title:'Mousepad',modal:true,visible:true});d.getContentArea().packStart(new GtkLabel({label:String(error),visible:true}));d.addButton('Close',-7);d.connect('response',()=>closeDialog());showDialog(d);}
-				});
+				});}
 				break;
 			case 'delete-selection':p?.buffer.deleteSelection(true,true);break;
 			case 'delete-line':if(p)deleteLine(p.buffer);break;
