@@ -785,14 +785,33 @@ const runNativeSuite = async () => {
 	pass(`panel struts reserve ${JSON.stringify(strutArea)}; enable-struts false on panel-1 gave ${JSON.stringify(released.area)} and true restored it; screenshot ${releasedShot}`);
 
 	// A window that draws its own title bar (Thunar with misc-use-csd) is a
-	// chrome window: no vibeOS titlebar, while GTK's header bar still moves
-	// it through the WM and it stays in the tasklist.
+	// chrome window: no vibeOS titlebar, while its header bar still moves it
+	// through the WM and it stays in the tasklist. Since train 6 Thunar is
+	// the JS port by default, whose window is a vgtk frame with a
+	// GtkHeaderBar (src/vgtk/widgets/headerBar.ts); a wasm Thunar is a
+	// Broadway surface that publishes STATE_CLIENT_DECORATED instead.
+	const csdFrames = () => tab.eval(`[...document.querySelectorAll('.vo-window')].filter(node => !node.hidden && (node.dataset.gtkProgram === 'thunar' || (node.dataset.appId === 'native-thunar' && !node.dataset.gtkSurface))).map(node => {
+		const rect = node.getBoundingClientRect(), header = node.querySelector('.g-headerbar.titlebar'), close = node.querySelector('[data-vgtk-titlebutton="close"]');
+		const box = (element) => { if(!element)return null; const r = element.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round); };
+		return {
+			id: node.dataset.windowId, surface: node.dataset.gtkSurface ? Number(node.dataset.gtkSurface) : null, title: node.querySelector('.vo-window-title')?.textContent ?? '',
+			chrome: node.classList.contains('vo-window-chrome'), csd: node.classList.contains('vo-gtk-csd'),
+			titlebar: getComputedStyle(node.querySelector('.vo-titlebar')).display !== 'none',
+			rect: [rect.x, rect.y, rect.width, rect.height].map(Math.round), header: box(header), close: box(close),
+		};
+	})`);
 	assert.equal((await sessionCall(`(session) => session.xfconfQuery(['-c', 'thunar', '-p', '/misc-use-csd', '-n', '-t', 'bool', '-s', 'true'])`))?.code, 0, 'xfconf-query sets thunar misc-use-csd');
+	const beforeCsd = new Set((await csdFrames()).map((frame) => frame.id));
 	await sessionCall(`(session) => session.spawn(['thunar']).pid`);
-	const thunar = await poll('Thunar with client-side decorations', async () => (await gtkFrames()).find((frame) => frame.program === 'thunar') ?? null, (value) => value != null, T(120000));
+	const thunar = await poll('Thunar with client-side decorations', async () => (await csdFrames()).find((frame) => !beforeCsd.has(frame.id) && frame.csd) ?? null, (value) => value != null, T(120000));
 	assert.ok(thunar.chrome && thunar.csd && !thunar.titlebar, `the CSD Thunar is a chrome window with no vibeOS titlebar: ${JSON.stringify(thunar)}`);
-	const thunarTop = (await nativeToplevels()).find((top) => top.id === thunar.surface);
-	assert.ok(thunarTop && (thunarTop.state & (1 << 8)) !== 0 && (thunarTop.state & 16) === 0, `Thunar publishes STATE_CLIENT_DECORATED and stays in the tasklist: ${JSON.stringify(thunarTop)}`);
+	if(thunar.surface !== null){
+		const thunarTop = (await nativeToplevels()).find((top) => top.id === thunar.surface);
+		assert.ok(thunarTop && (thunarTop.state & (1 << 8)) !== 0 && (thunarTop.state & 16) === 0, `Thunar publishes STATE_CLIENT_DECORATED and stays in the tasklist: ${JSON.stringify(thunarTop)}`);
+	}else{
+		assert.ok(thunar.header && thunar.close, `the JS Thunar draws a GtkHeaderBar with a close button: ${JSON.stringify(thunar)}`);
+		assert.ok((await shellState()).windows.some((win) => win.id === thunar.id), 'the CSD JS Thunar stays in the native shell window list (the tasklist)');
+	}
 	await pause(T(3000));
 	const csdShot = await tab.shot('09d-csd-thunar.png');
 	// The header bar's empty middle, away from its window buttons. Smart
@@ -807,11 +826,12 @@ const runNativeSuite = async () => {
 		thunar.rect[0] + thunar.rect[2] + dx <= width - area.right &&
 		thunar.rect[1] + thunar.rect[3] + dy <= height - area.bottom, 'CSD drag must stay inside workarea');
 	await drag(thunar.rect[0] + thunar.rect[2] - 122, thunar.rect[1] + 22, dx, dy);
-	const moved = await poll('the header bar drag to move Thunar', async () => (await gtkFrames()).find((frame) => frame.surface === thunar.surface), (value) => value?.rect[0] === thunar.rect[0] + dx && value?.rect[1] === thunar.rect[1] + dy, T(10000));
-	await tab.click(moved.rect[0] + moved.rect[2] - 23, moved.rect[1] + 22);
-	await poll('the header bar close button to close Thunar', gtkFrames, (list) => !list.some((frame) => frame.surface === thunar.surface), T(15000));
+	const moved = await poll('the header bar drag to move Thunar', async () => (await csdFrames()).find((frame) => frame.id === thunar.id), (value) => value?.rect[0] === thunar.rect[0] + dx && value?.rect[1] === thunar.rect[1] + dy, T(10000));
+	if(moved.close)await tab.click(moved.close[0] + moved.close[2] / 2, moved.close[1] + moved.close[3] / 2);
+	else await tab.click(moved.rect[0] + moved.rect[2] - 23, moved.rect[1] + 22);
+	await poll('the header bar close button to close Thunar', csdFrames, (list) => !list.some((frame) => frame.id === thunar.id), T(15000));
 	assert.equal((await sessionCall(`(session) => session.xfconfQuery(['-c', 'thunar', '-p', '/misc-use-csd', '-s', 'false'])`))?.code, 0, 'xfconf-query resets thunar misc-use-csd');
-	pass(`Thunar with client-side decorations got one title bar (its own), moved ${JSON.stringify(thunar.rect.slice(0, 2))} to ${JSON.stringify(moved.rect.slice(0, 2))} by a header bar drag and closed from its own button; screenshot ${csdShot}`);
+	pass(`${thunar.surface === null ? 'JS' : 'wasm'} Thunar with client-side decorations got one title bar (its own), moved ${JSON.stringify(thunar.rect.slice(0, 2))} to ${JSON.stringify(moved.rect.slice(0, 2))} by a header bar drag and closed from its own button; screenshot ${csdShot}`);
 
 	// At devicePixelRatio 2, GDK draws each surface at twice its logical size
 	// (the screen scale in broadway-toplevel-protocol.h) and the canvas keeps
