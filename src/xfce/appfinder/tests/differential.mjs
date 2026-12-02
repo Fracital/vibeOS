@@ -191,7 +191,11 @@ async function scenario(mode) {
 		await page.goto(base + '?native-appfinder=' + (mode === 'wasm' ? '0' : '1'));
 		await poll('desktop boot', () => page.eval('document.querySelector("#vibeos-root")?.dataset.booted'), v => v === 'true');
 		await page.eval('document.querySelector(".vo-welcome .vo-welcome-button.vo-welcome-primary")?.click()');
-		await poll('session ready', () => page.eval(`(async()=>{const s=${session};if(!s)return false;await s.ready;return !!window.vibeosGtkWm?.sessions().length;})()`));
+		// Only the wasm run starts a GTK display session. Since train 6 every
+		// GTK program defaults to its JS port, so the JS run has no
+		// vibeosGtkWm session and waiting for one timed out in all four cells
+		// (2026-12-02).
+		await poll('session ready', () => page.eval(`(async()=>{const s=${session};if(!s)return 'no session frame';await s.ready;if(${mode === 'wasm'}&&!window.vibeosGtkWm?.sessions().length)return 'no GTK WM session';return true;})()`), v => v === true);
 		await poll('loader removed', () => page.eval('!document.getElementById("vo-loader")'));
 		if (headed) await page.focusContent();
 		await pause(1500);
