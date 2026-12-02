@@ -63,6 +63,9 @@ export interface NativeViewOptions extends NativeWindowHints {
 	resizable?: boolean;
 	transientFor?: string;
 	kind?: 'window' | 'dock' | 'desktop' | 'popup';
+	/** gtk_window_set_titlebar with a GtkHeaderBar: the frame draws no
+	 * titlebar and the view's header bar moves, maximizes and closes it. */
+	clientDecorated?: boolean;
 }
 /** Runtime supplies the registered process's argv[0], not the view caller. */
 export interface NativeViewOpenOptions extends NativeViewOptions { program?: string; settingsEnvironment?:Readonly<Record<string,string>> }

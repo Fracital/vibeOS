@@ -29,6 +29,8 @@ export interface ViewContext extends Context {
 	// Real WM child frame. A persistent parent remains mounted on child close.
 	mountTransient?(dialog: GtkDialog): () => void;
 	requestClose(): void;
+	/** The frame opened with NativeViewOptions.clientDecorated. */
+	clientDecorated?: boolean;
 }
 export interface WorkerProgram {
 	receive(message: ProgramMessage): void | Promise<void>;

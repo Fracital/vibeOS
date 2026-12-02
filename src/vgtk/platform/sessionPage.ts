@@ -20,6 +20,7 @@ import {validateCliInit,type NativeCliInit} from './cliWire';
 import {getWindowStateProvider} from './windowState';
 import type { WmSnapshot } from './wmClient';
 import type { GtkDialog } from '../widgets/window';
+import type {ClientTitlebarDetail,HeaderBarToplevelState,HeaderBarWindowActionDetail} from '../widgets/headerBar';
 import {windowGeometryRequest,validateGeometryHints,type GtkWindowGeometryHints} from '../widgets/windowGeometry';
 import {floorCenteredPopup} from './popupPlacement';
 import { measureNaturalClient,measureInitialClient } from '../widgets/requisition';
@@ -164,7 +165,31 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		const provider=win as DesktopWindow&{setGeometryHints?(hints?:GtkWindowGeometryHints):void};
 		provider.setGeometryHints?.(hints===undefined?undefined:validateGeometryHints(hints));
 	}
-	function bindClientRequests(win:DesktopWindow,root:HTMLElement,initialPending:()=>boolean=()=>false):void{
+	function bindClientRequests(win:DesktopWindow,root:HTMLElement,initialPending:()=>boolean=()=>false,frameState:Partial<HeaderBarToplevelState>={}):void{
+		// GtkHeaderBar's window buttons and title gestures: the vibeOS frame
+		// is the GdkWindow that iconifies, maximizes, closes and moves.
+		// close goes through beforeClose like the frame's own close button.
+		root.addEventListener('vgtk:window-action',event=>{
+			const action=(event as CustomEvent<HeaderBarWindowActionDetail>).detail?.action;
+			if(action==='minimize')win.minimize();
+			else if(action==='toggle-maximize')win.toggleMaximize();
+			else if(action==='close')win.close();
+			else return;
+			event.preventDefault();
+		});
+		root.addEventListener('vgtk:client-titlebar',event=>{
+			const detail=(event as CustomEvent<ClientTitlebarDetail>).detail;
+			if(!detail||!(detail.handle instanceof HTMLElement)||!root.contains(detail.handle))return;
+			const unbind=win.bindDrag(detail.handle);
+			let maximized=win.isMaximized();
+			detail.state({...frameState,maximized});
+			const observer=new MutationObserver(()=>{
+				if(win.isMaximized()===maximized)return;
+				maximized=win.isMaximized();detail.state({maximized});
+			});
+			observer.observe(win.element,{attributes:true,attributeFilter:['class']});
+			detail.release=()=>{observer.disconnect();unbind();};
+		});
 		root.addEventListener('vgtk:geometry-hints-request',event=>{
 			if(!(event.target instanceof HTMLElement)||event.target.parentElement!==root)return;
 			const request=windowGeometryRequest(event.target);
@@ -258,7 +283,8 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			const desktopParent=!view.window&&display?desktopParentAllocation(
 				view.root,view.desktopParents,display.monitors(),active,
 			):undefined;
-			resizeClient(win,width,height,true,takeWindowMove(dialog.element)??mapPosition(dialog.getProperty<GtkWindowPosition>('window-position'),width,height,view.window,desktopParent));bindClientRequests(win,frame);
+			resizeClient(win,width,height,true,takeWindowMove(dialog.element)??mapPosition(dialog.getProperty<GtkWindowPosition>('window-position'),width,height,view.window,desktopParent));
+			bindClientRequests(win,frame,undefined,{modal:Boolean(dialog.getProperty('modal')),transient:true,resizable:Boolean(dialog.getProperty('resizable'))});
 			win.setModal(Boolean(dialog.getProperty('modal')));
 			win.focus();
 		}catch(error){release();throw error;}
@@ -357,8 +383,11 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				// time. GTK's icon-theme lookup can await guest Xfconf and image
 				// bytes; never hold the WM open RPC hostage to that optional work.
 				const identity={program:options.program,desktopId:options.desktopId};
+				// a GtkHeaderBar titlebar (gtk_window_set_titlebar): the frame
+				// keeps resize edges, stacking, focus and the taskbar entry
+				const clientDecorated=options.clientDecorated===true;
 				const win=api.openWindow({
-					title:options.title??portId,appId:'native-'+portId,width:options.width,height:options.height,
+					title:options.title??portId,appId:'native-'+portId,width:options.width,height:options.height,chrome:clientDecorated,
 					...identity,
 					...nativeWindowHints(options),
 					resizable:options.resizable,
@@ -371,6 +400,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 					render(win){win.content.append(root);},
 				});
 				view.window=win;
+				if(clientDecorated)win.element.classList.add('vo-gtk-csd');
 				if(options.program&&window.vibeosNativeShell?.resolveWindowIdentity){
 					const resolve=window.vibeosNativeShell.resolveWindowIdentity.bind(window.vibeosNativeShell);
 					void Promise.resolve().then(()=>resolve({program:options.program!,desktopId:options.desktopId,iconName:options.iconName})).then(resolved=>{
@@ -385,7 +415,8 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				if(!win.element.dataset.windowId)throw Error('Native frame has no WM identity');
 				Object.assign(root.style,{width:'100%',height:'100%',overflow:'auto'});
 				createClientPaintProducer.groupNativeClientSurface(root);
-				resizeClient(win,options.width,options.height);bindClientRequests(win,root,()=>!!view.initialRequisition);
+				resizeClient(win,options.width,options.height);
+				bindClientRequests(win,root,()=>!!view.initialRequisition,{modal:options.modal===true,transient:options.transientFor!==undefined,resizable:options.resizable!==false});
 				normalGeometry(view);
 				view.observer=new ResizeObserver(()=>normalGeometry(view));view.observer.observe(win.content);
 				if(options.transientFor){const parent=views.get(options.transientFor)?.window;if(!parent)throw Error('Unknown native transient parent');win.setTransientFor(parent);view.initialRequisition.parent=parent;}
@@ -422,6 +453,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			if(clip)(view.children??=new Set()).add(()=>clip.dispose());
 			if(view.window&&new URLSearchParams(search).get('native-client-paint')==='1'){const release=attachOptInClientPaint(view.window,root);if(release)(view.children??=new Set()).add(release);}
 			view.program=factory({id,root,themeScope,display:portDisplay(wm.display,portId,view),clipboard:clip?.clipboard,
+				...(view.window&&options.clientDecorated===true?{clientDecorated:true}:{}),
 				keyboardGrab:typeof keyboardGrab.grabKeyboard==='function'?{grabKeyboard:()=>keyboardGrab.grabKeyboard!()}:undefined,
 				mountTransient:dialog=>mountTransient(view,dialog,portId),
 				requestClose:()=>requestClose(id),
