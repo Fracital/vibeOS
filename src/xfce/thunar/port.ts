@@ -18,7 +18,7 @@ export const port:NativePortDescriptor={
 	async start(host,context){
 		const worker=await createThunarWindowWorker(context,host.setTitle?title=>host.setTitle!(title):undefined);
 		const initial=context.argv.slice(1).find(arg=>!arg.startsWith('-'));
-		try{await host.openView({title:'Thunar',width:640,height:480})}
+		try{await host.openView({title:'Thunar',width:640,height:480,...(worker.clientDecorated?{clientDecorated:true}:{})})}
 		catch(error){worker.dispose?.();throw error}
 		return {
 			receive:message=>worker.receive(message.type==='window-init'&&initial?{...message,payload:initial}:message),

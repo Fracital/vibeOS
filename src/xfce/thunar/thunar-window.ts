@@ -16,6 +16,7 @@ import { activateLocation } from './thunar-location-entry';
 import { ThunarLocationButtonsModel, type LocationButtonRow } from './thunar-location-buttons';
 import type { ConflictResponse } from './thunar-transfer-job';
 import { ThunarWindowTabs, tabTitle, type TabTitle, type TabBehavior } from './thunar-window-tabs';
+import { csdWindowIcons } from './thunar-window-csd';
 import { ThunarPreferencesDialogs, processAccelMap } from './thunar-preferences-dialog';
 import type { CloneValue, WorkerContext, WorkerProgram, ProgramMessage } from '../../vgtk/shell';
 import type { IconSurfaceSpec } from '../../vgtk/platform/types';
@@ -29,6 +30,9 @@ import type { ThunarColumn } from './thunar-enum-types';
 import { notebookTabMenu, toolbarMenu, statusbarMenu, statusBarInfoToggleBit, notPortedActions, TWP_SET_WALLPAPER, type MenuItem, type MenuNode, type ShortcutGroup } from './thunar-menu';
 import { buildStandardViewMenu, buildLocationButtonMenu, buildShortcutMenu, shortcutsVisibilityMenu, resolveMenuIcons, menuNodeAt, type ContextMenuServices, type ContextMenuTarget } from './thunar-context-menus';
 export interface NewWindowState {history:HistoryLists;firstVisible:string|null}
+/** clientDecorated: misc-use-csd as thunar_window_init read it; the host
+ * maps the window with a GtkHeaderBar titlebar when it is set. */
+export interface ThunarWindowProgram extends WorkerProgram {readonly clientDecorated?:boolean}
 export interface WindowTabsState {pages:{id:number;title:TabTitle}[];activeId:number|null;showTabs:boolean}
 export interface WindowSettings {
 	menubar:boolean;statusbar:boolean;showHidden:boolean;separator:number;
@@ -56,9 +60,11 @@ export function windowTitle(state:Pick<StandardViewState,'directory'|'displayNam
 	const name=full?state.fullParsedPath:state.displayName;
 	return without?name:`${name} - Thunar`;
 }
-export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(title:string)=>void|Promise<void>,openNewWindow?:(uri:string,state?:NewWindowState)=>Promise<void>):Promise<WorkerProgram>{
+export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(title:string)=>void|Promise<void>,openNewWindow?:(uri:string,state?:NewWindowState)=>Promise<void>):Promise<ThunarWindowProgram>{
 	const resources=await createStandardViewResources(context);
 	const {preferences:prefs,files,metadata,home,scale}=resources;
+	// thunar_window_init reads misc-use-csd once: only new windows follow it
+	const clientDecorated=prefs.getProperty<boolean>('misc-use-csd')===true;
 	type TabSession={session:StandardViewSession;snapshot:()=>StandardViewState;getCurrentDirectory:StandardViewSession['view']['getCurrentDirectory'];dispose:()=>void};
 	let session:StandardViewSession,view:StandardViewSession['view'];
 	let sessionSerial=0;
@@ -253,6 +259,9 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 			icons[action]=result?.url??'';
 			if(natural&&result){if(result.surface)toolbarIconSurfaces[action]=result.surface;toolbarIconSymbolic[action]=result.symbolic}
 		}));
+		if(clientDecorated)await Promise.all(Object.entries(csdWindowIcons).map(async([key,name])=>{
+			icons[key]=(await services.icons.lookup(name,16,scale(),{symbolic:true}).catch(()=>undefined))?.url??'';
+		}));
 		const directory=view?.getCurrentDirectory()??null,locationIcon=directory?await metadata.icon(directory,16,scale()).catch(()=>undefined):undefined;
 		const locationStyle=prefs.getProperty<string>('last-location-bar');
 		if(disposed||id!==generation)return;
@@ -407,7 +416,8 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 		}
 	};
 	let started=false;
-	const program:WorkerProgram={
+	const program:ThunarWindowProgram={
+		clientDecorated,
 		async receive(message:ProgramMessage){
 			try{
 				if(message.type!=='window-init'&&!tabs.getActiveView())return;

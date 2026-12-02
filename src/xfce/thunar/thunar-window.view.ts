@@ -14,6 +14,8 @@ import { GtkImage } from '../../vgtk/widgets/image';
 import { GtkLabel } from '../../vgtk/widgets/label';
 import { GtkMenu, GtkMenuItem, GtkCheckMenuItem, GtkSeparatorMenuItem } from '../../vgtk/widgets/menu';
 import { GtkPaned } from '../../vgtk/widgets/paned';
+import { GtkHeaderBar, type HeaderBarToplevelState } from '../../vgtk/widgets/headerBar';
+import { thunarWindowCsdPlacement, type ThunarCsdWidget } from './thunar-window-csd';
 import { GtkScrolledWindow } from '../../vgtk/widgets/scrolledWindow';
 import { GtkTreeView, GtkTreeViewColumn, type TreeCellRenderer } from '../../vgtk/widgets/treeView';
 import { GtkListStore } from '../../vgtk/widgets/treeStore';
@@ -170,8 +172,14 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 		if(selected.scrolledWindow!==p.widget){p.page.remove(p.widget);p.widget=selected.scrolledWindow;p.page.pack1(p.widget,true,true);p.widget.showAll()}
 		selected.applyState(next);
 	}
-	root.packStart(menubar);root.packStart(toolbar);root.packStart(pane,true,true);
-	context.root.append(root.element);
+	// thunar-window.c:1218-1232: misc-use-csd when the window was created
+	// gives it a GtkHeaderBar titlebar with the window buttons
+	const headerBar=context.clientDecorated?new GtkHeaderBar({'show-close-button':true,visible:true}):undefined;
+	if(headerBar){
+		root.element.classList.add('csd');root.packStart(headerBar);
+		headerBar.connect('toplevel-state',(_sender,state:HeaderBarToplevelState)=>root.element.classList.toggle('maximized',state.maximized));
+	}else{root.packStart(menubar);root.packStart(toolbar);}
+	root.packStart(pane,true,true);
 	const pathEntry=new ThunarPathEntryView((type,payload)=>context.send(type,payload),()=>endTemporaryEntry());
 	const location=pathEntry.entry;
 	// ThunarLocationBar derives from GtkBin, not GtkBox (thunar-location-bar.c).
@@ -188,6 +196,24 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	function requestEntry():void{temporaryEntry=settings?.locationStyle!=='ThunarLocationEntry';installLocation();pathEntry.acceptFocus()}
 	function endTemporaryEntry():void{if(temporaryEntry){temporaryEntry=false;installLocation()}}
 	location.connect('focus-out-event',()=>endTemporaryEntry());
+	let csdMenubar:boolean|undefined;
+	// thunar_window_csd_update
+	function csdUpdate(menubarVisible:boolean):void{
+		if(!headerBar||csdMenubar===menubarVisible)return;
+		csdMenubar=menubarVisible;
+		const placement=thunarWindowCsdPlacement(menubarVisible);
+		const widget=(name:ThunarCsdWidget):GtkWidget=>name==='menubar'?menubar:toolbar;
+		const inHeaderBar=widget(placement.inHeaderBar),below=widget(placement.belowHeaderBar);
+		if(inHeaderBar.parent===root)root.remove(inHeaderBar);
+		headerBar.setCustomTitle(null);
+		locationBar.setProperty('margin-start',placement.locationBarMargin);locationBar.setProperty('margin-end',placement.locationBarMargin);
+		headerBar.setCustomTitle(inHeaderBar);
+		if(below.parent!==root){root.packStart(below);root.reorderChild(below,1);}
+	}
+	// the menubar starts visible, as before the first window-settings
+	csdUpdate(true);
+	context.root.append(root.element);
+	headerBar?.bindToplevelFrame();
 	const toolButtons=new Map<string,{button:GtkToolButton;image:GtkImage}>();
 	let settings:WindowSettings|undefined,state:StandardViewState|undefined,shortcutRows:Shortcut[]=[];
 	let store=new GtkListStore(),applying=false,disposed=false,popup:GtkMenu|undefined,toolbarSpec='';
@@ -335,7 +361,8 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	function applySettings(next:WindowSettings):void{
 		settings=next;applying=true;
 		try{
-			menubar.setVisible(next.menubar);status.setVisible(next.statusbar);pane.setProperty('position',next.separator);
+			menubar.setVisible(next.menubar);csdUpdate(next.menubar);status.setVisible(next.statusbar);
+			headerBar?.setWindowIcons({minimize:next.icons['window-minimize'],maximize:next.icons['window-maximize'],restore:next.icons['window-restore'],close:next.icons['window-close']});pane.setProperty('position',next.separator);
 			toolbar.setIconSize(next.smallIcons?'small-toolbar':'large-toolbar');
 			if(shortcutIcon.size!==next.shortcutIconSize){shortcutIcon.size=next.shortcutIconSize;col.queueResize()}
 			if(toolbarSpec!==next.toolbar+'|'+next.menubar){

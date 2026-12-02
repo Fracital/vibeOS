@@ -37,7 +37,7 @@ are `hidden`, `not built` or `not upstream`.
 
 ## Summary
 
-Incremental audit through 2026-12-01. GApplication, D-Bus, selected window actions, the preferences dialog, the file
+Incremental audit through 2026-12-02. GApplication, D-Bus, selected window actions, the preferences dialog, the file
 properties dialog, the application chooser, the bulk renamer and the context menus (thunar-menu.ts, tests/menu.test.mjs) updated against
 the implementation and tests. Other historical rows still need review.
 
@@ -49,14 +49,14 @@ the implementation and tests. Other historical rows still need review.
 | 1. Command line, launchers, lifecycle | 9 | 5 | 1 | 2 | 17 |
 | 2. D-Bus | 6 | 19 | 3 | 1 | 29 |
 | 3. Window menus, accelerators, context menus | 14 | 37 | 36 | 9 | 96 |
-| 4. Toolbar, location bar, side pane, statusbar, tabs, split, search | 10 | 5 | 17 | 2 | 34 |
+| 4. Toolbar, location bar, side pane, statusbar, tabs, split, search | 10 | 6 | 16 | 2 | 34 |
 | 5. Views | 10 | 9 | 6 | 5 | 30 |
 | 6. Dialogs | 20 | 20 | 21 | 11 | 72 |
 | 7. File operations | 3 | 9 | 6 | 1 | 19 |
 | 8. Configuration and files | 5 | 3 | 12 | 2 | 22 |
-| Total | 77 | 107 | 102 | 33 | 319 |
+| Total | 77 | 108 | 101 | 33 | 319 |
 
-Of the 286 reachable rows, 77 (27%) are done and 107 partial. In section 6 the JS has the preferences dialog,
+Of the 286 reachable rows, 77 (27%) are done and 108 partial. In section 6 the JS has the preferences dialog,
 the file properties dialog without the thunar-apr pages, the application chooser (Open With and Set Default
 Application, without an association service that can write), the bulk renamer, the Select by Pattern, Error,
 Create and Rename dialogs and a 3-button conflict dialog; progress, custom actions and the editors have no code.
@@ -350,7 +350,7 @@ editable.
 | Window title styles (`misc-window-title-style`) | thunar-window.c:5531 | built | done | thunar-window.ts:41-47, 69-78 |
 | Window icon from the current folder (`misc-change-window-icon`) | thunar-window.c:3488 | built | missing | no code found |
 | Window size and maximized state remembered (`misc-remember-geometry`, `last-window-width`, `last-window-height`, `last-window-maximized`) | thunar-window.c:5751-5800; thunar-util.c:1153 | built | missing | fixed 640x480 (port.ts:12) |
-| Client-side decorations (`misc-use-csd`) | thunar-window.c:2080 | built | missing | no code found |
+| Client-side decorations (`misc-use-csd`): read once when the window is created; GtkHeaderBar titlebar with the `gtk-decoration-layout` window buttons; the visible menubar, else the location toolbar, is its custom title and the other goes below; location bar margins 15 in the header bar; drag moves, double click toggles maximize | thunar-window.c:1010, 1218-1232, 2080-2125, 4521; gtkheaderbar.c:271-517; gtkwindow.c:1469-1572 | built | partial | thunar-window.ts:67, 262, 420; thunar-application-host.ts:359; port.ts:21; thunar-window-csd.ts; thunar-window.view.ts:177-216, 364-365; src/vgtk/widgets/headerBar.ts; src/vgtk/platform/sessionPage.ts:168-192, 377-387; tests/window-csd.test.mjs; src/vgtk/tests/headerBar.test.mjs. Missing: the right-click window menu (`gtk-titlebar-right-click`, gtk_window_do_popup) |
 | Menubar visibility saved in `last-menubar-visible` | thunar-window.c:4509 | built | done | thunar-window.ts:195, 380; thunar-window.view.ts:257 |
 | Split view: two notebooks, focus indication, inactive pane colour, vertical option, separator position, close-pane confirmation | thunar-window.c:3183-3320, 3381, 4239-4317; thunar-dialogs.c:1239 | built | missing | no code found |
 | Search: recursive per `misc-recursive-search`, Location column, live results, Catfish button | thunar-window.c:1273, 3822-3936, 5398-5455; thunar-io-jobs.c:1795; thunar-tree-view-model.c:3416-3555 | built (Catfish is not staged, so its button fails) | missing | no code found |
@@ -543,7 +543,7 @@ other JS reader or writer.
 | Spec, xfconf read and write and notification for all 100 properties | thunar-preferences.c:238-1627 | built | done | thunar-preferences.ts:20-121, 130-240 |
 | Legacy `Thunar/thunarrc` migration | thunar-preferences.c:1834 | built | done | thunar-preferences.ts:242-259; thunar-standard-view.ts:433 |
 | Read by the JS (38): `default-view`, `hidden-bookmarks`, `smart-sort`, `last-compact-view-zoom-level`, `last-details-view-column-order`, `last-details-view-column-widths`, `last-details-view-fixed-columns`, `last-details-view-visible-columns`, `last-details-view-zoom-level`, `last-icon-view-zoom-level`, `last-location-bar`, `last-menubar-visible`, `last-separator-position`, `last-show-hidden`, `misc-directory-specific-settings`, `last-sort-column`, `last-sort-order`, `last-statusbar-visible`, `last-view`, `last-toolbar-items`, `misc-always-show-tabs`, `misc-case-sensitive`, `misc-date-style`, `misc-date-custom-style`, `misc-folders-first`, `misc-hidden-last`, `misc-folder-item-count`, `misc-full-path-in-tab-title`, `misc-window-title-style`, `misc-single-click`, `misc-small-toolbar-icons`, `misc-text-beside-icons`, `misc-file-size-binary`, `misc-status-bar-active-info`, `shortcuts-icon-size`, `misc-switch-to-new-tab`, `misc-compact-view-max-chars`, `misc-symbolic-icons-in-toolbar` | thunar-preferences.c:238-1461 | built | done | thunar-window.ts, thunar-standard-view.ts, thunar-tree-view-model.ts, thunar-column-model.ts, thunar-shortcuts-model.ts |
-| Unused, tabs and windows: `last-restore-tabs`, `last-tabs-left`, `last-tabs-right`, `last-focused-tab-left`, `last-focused-tab-right`, `last-window-width`, `last-window-height`, `last-window-maximized`, `misc-remember-geometry`, `misc-confirm-close-multiple-tabs`, `misc-middle-click-in-tab`, `misc-open-new-window-as-tab`, `misc-tab-close-middle-click`, `misc-change-window-icon`, `misc-use-csd` | thunar-preferences.c:298-348, 633-659, 898-923, 954, 1044, 1134, 1187, 1497 | built | missing | spec only |
+| Unused, tabs and windows: `last-restore-tabs`, `last-tabs-left`, `last-tabs-right`, `last-focused-tab-left`, `last-focused-tab-right`, `last-window-width`, `last-window-height`, `last-window-maximized`, `misc-remember-geometry`, `misc-confirm-close-multiple-tabs`, `misc-middle-click-in-tab`, `misc-open-new-window-as-tab`, `misc-tab-close-middle-click`, `misc-change-window-icon` | thunar-preferences.c:298-348, 633-659, 898-923, 954, 1044, 1134, 1187 | built | missing | spec only |
 | Unused, split view and side pane: `last-splitview-separator-position`, `misc-vertical-split-pane`, `misc-open-new-windows-in-split-view`, `misc-always-enable-split-view`, `last-side-pane`, `last-image-preview-visible`, `misc-image-preview-mode`, `hidden-devices`, `shortcuts-icon-emblems`, `shortcuts-disk-space-usage-bar`, `shortcuts-disk-space-usage-warning-percent`, `shortcuts-disk-space-usage-error-percent`, `tree-icon-emblems`, `tree-icon-size`, `misc-tree-lines-in-tree-sidepane`, `misc-symbolic-icons-in-sidepane` | thunar-preferences.c:265, 491, 557, 607, 1173, 1214-1305, 1332-1359, 1473 | built | missing | spec only |
 | Unused, toolbar and menus: `last-toolbar-visible-buttons`, `last-toolbar-item-order` (legacy), `last-context-menu-items`, `misc-show-delete-action`, `misc-show-about-templates`, `misc-max-number-of-templates` | thunar-preferences.c:519-544, 979-1003, 1424, 1627 | built | partial | the context menus read `last-context-menu-items`, `misc-show-delete-action` and `misc-max-number-of-templates` (thunar-context-menus.ts); the other three remain spec only |
 | Unused, views: `misc-single-click-timeout`, `misc-horizontal-wheel-navigates`, `misc-ctrl-scroll-wheel-to-zoom`, `misc-expandable-folders`, `misc-resolve-links`, `misc-image-size-in-statusbar`, `misc-file-drag-mode`, `misc-support-overlay-scrolling`, `misc-thumbnail-mode`, `misc-thumbnail-draw-frames`, `misc-thumbnail-max-file-size` | thunar-preferences.c:872, 886, 966, 1019, 1069-1108, 1437, 1485, 1513, 1525 | built | missing | spec only |

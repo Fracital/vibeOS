@@ -33,10 +33,10 @@ import {ThunarFileMetadata} from './thunar-file-metadata';
 import {ThunarContentTypes} from './thunar-content-types';
 import {ThunarPreferences,readLegacyConfiguration} from './thunar-preferences';
 import {associationSource,getDefaultHandler,type AppInfo} from './thunar-file-applications';
-import {createThunarWindowWorker,type NewWindowState} from './thunar-window';
+import {createThunarWindowWorker,type NewWindowState,type ThunarWindowProgram} from './thunar-window';
 import {ThunarApplication,THUNAR_APPLICATION_ID,notPorted,thunarApplicationClass,thunarOptionParser,type ThunarApplicationPlatform,type ThunarParent,type ThunarWindowHandle} from './thunar-application';
 
-export type ThunarWorkerFactory=(context:WorkerContext,setTitle?:(title:string)=>void|Promise<void>,openNewWindow?:(uri:string,state?:NewWindowState)=>Promise<void>)=>Promise<WorkerProgram>;
+export type ThunarWorkerFactory=(context:WorkerContext,setTitle?:(title:string)=>void|Promise<void>,openNewWindow?:(uri:string,state?:NewWindowState)=>Promise<void>)=>Promise<ThunarWindowProgram>;
 export interface ThunarRunOptions {createWorker?:ThunarWorkerFactory}
 
 // the GAppInfo association service the window's Open With also probes for
@@ -49,7 +49,7 @@ interface AppInfoLauncher {
 
 interface HostWindow extends ThunarWindowHandle {
 	record:GtkWindowRecord|undefined;
-	worker:WorkerProgram|undefined;
+	worker:ThunarWindowProgram|undefined;
 	activeTab:number|null;
 	pendingSelect:((tab:number)=>void)[];
 	closed:boolean;
@@ -356,7 +356,7 @@ export async function runThunar(io:NativeCliInvocation,services:PlatformServices
 				if(target.activeTab!==null)inherit();else target.pendingSelect.push(inherit);
 			});
 			try{
-				const record=await windows.open({title:'Thunar',iconName:'org.xfce.thunar',width:640,height:480},(message:ProgramMessage)=>{
+				const record=await windows.open({title:'Thunar',iconName:'org.xfce.thunar',width:640,height:480,...(handle.worker.clientDecorated?{clientDecorated:true}:{})},(message:ProgramMessage)=>{
 					// thunar_window_set_current_directory once the view is mapped
 					if(message.type==='window-init'&&uri)return handle.worker?.receive({...message,payload:uri});
 					if(message.type==='app-message-dialog-response'){
