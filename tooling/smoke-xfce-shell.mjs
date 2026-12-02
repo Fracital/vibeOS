@@ -548,8 +548,17 @@ const runNativeSuite = async () => {
 	pass(`native takeover in ${Date.now() - started} ms: ${manager}one xfce4-panel and one xfdesktop; two native panels and a ${processes.desktop.width}x${processes.desktop.height} desktop; legacy panel, wallpaper and icons hidden; "${offered[0].title}" appears once with its title and icon, native panel workarea ${JSON.stringify(nativeArea)} and HTML demo bounds unchanged; screenshot ${await tab.shot('02-native-takeover.png')}`);
 
 	// Super is global even with an HTML window active, and opens the native menu.
-	await tab.key('Meta', 4);
-	await poll('Super to open the native Applications Menu', nativeToplevels, (list) => visibleMenu(list) != null, T(10000));
+	// Under load (devbox at load 40+ on 2026-12-01) headed Firefox can still
+	// have document.hasFocus() false when this step starts, and a Meta key sent
+	// then never reaches the page's keyup handler: the first press was lost
+	// and a press 10 s later opened the menu. Wait for content focus first,
+	// and press once more if the menu does not appear.
+	await tab.until('document.hasFocus()', 'Firefox content focus before Super', T(15000)).catch(() => {});
+	let superMenu = null;
+	for (let attempt = 1; attempt <= 2 && !superMenu; attempt++) {
+		await tab.key('Meta', 4);
+		superMenu = await poll('Super to open the native Applications Menu', nativeToplevels, (list) => visibleMenu(list) != null, T(attempt === 1 ? 5000 : 10000)).catch((error) => { if (attempt === 2) throw error; return null; });
+	}
 	assert.equal((await legacyState()).menu, false, 'Super does not open the hidden legacy menu');
 	const superShot = await tab.shot('03-super-native-menu.png');
 	await closeNativeMenu();
