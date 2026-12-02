@@ -270,7 +270,18 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		const win=view.window;
 		let geometry:NativeCloseGeometry|undefined;
 		if(win&&view.geometry)geometry={...view.geometry,maximized:win.isMaximized(),fullscreen:win.element.classList.contains('vo-xfwm-fullscreen')};
-		void rpc.call<boolean>('view.closed',[id,geometry],[],/^cli:[0-9]+:[0-9]+$/.test(id)?null:undefined).then(approved=>{if(views.get(id)!==view)return;if(approved)disposeView(id);else view.closing=false;},error=>{view.closing=false;console.error('Native view close failed',id,error);});
+		// A GtkApplication window (cli:<pid>:<n>) may refuse the close and ask
+		// the user first, so it stays shown until the worker answers.
+		const negotiable=/^cli:[0-9]+:[0-9]+$/.test(id);
+		// Any other toplevel's close always ends in disposal:
+		// gtk_widget_destroy unmaps it at once and the worker's close (unmap
+		// geometry, the port's queue) finishes after. Waiting for it with the
+		// frame shown kept appfinder visible 1.1 to 4.6 s after Return or
+		// Escape (wasm under 0.5 s). A failed close shows it again.
+		const hidden=!negotiable&&!!win&&!win.element.hidden;
+		if(hidden){win.element.hidden=true;win.element.inert=true;}
+		const reshow=()=>{if(hidden&&views.get(id)===view){win.element.hidden=false;win.element.inert=false;}};
+		void rpc.call<boolean>('view.closed',[id,geometry],[],negotiable?null:undefined).then(approved=>{if(views.get(id)!==view)return;if(approved)disposeView(id);else{view.closing=false;reshow();}},error=>{view.closing=false;reshow();console.error('Native view close failed',id,error);});
 	}
 	const themeStyles=new Map<string,HTMLStyleElement>(),themeGenerations=new Map<string,number>();
 	let guestTextFs:GuestTextRead|undefined,textService:GuestPageText|undefined,textLoad:Promise<GuestPageText|undefined>|undefined;
