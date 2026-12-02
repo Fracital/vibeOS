@@ -117,3 +117,109 @@ test('child exit before registration removes failed startup and continues priori
   assert.equal(manager.state,ManagerState.Idle);
  }finally{startup.dispose();manager.dispose();}
 });
+
+// A native client (port) launched by the session: ready() ends its startup,
+// exit() is its process ending, and stops counts lifecycle.stop calls.
+function nativeClient() {
+	const client = { stops: 0, offs: 0, listeners: new Set() };
+	let ready;
+	client.launch = { kind: 'native', ready: new Promise(resolve => { ready = resolve; }), lifecycle: {
+		onExit: callback => { client.listeners.add(callback); return () => { client.offs++; client.listeners.delete(callback); }; },
+		stop: async () => { client.stops++; },
+	} };
+	client.ready = () => ready();
+	client.exit = () => { for (const callback of [...client.listeners]) callback(); };
+	return client;
+}
+
+// the panel first (priority 10), then a guest client that registers at once
+function nativeStartup(panel) {
+	const calls = [];
+	const manager = new XfsmManager({ pid: 1, clientRegistered: client => startup.registered(client.properties) });
+	const startup = new XfsmStartup(manager, { env: {}, processes: { list: async () => [] },
+		launcher: { spawn: async () => assert.fail('the clients are native or launched below') } },
+	async argv => {
+		calls.push(argv[0]);
+		if (argv[0] === 'xfce4-panel') return panel.launch;
+		const client = manager.newClient({ send() {}, close() {} });
+		manager.registerClient(client, 'host', argv[0]);
+		return { kind: 'guest', pid: 123 };
+	});
+	const properties = [];
+	for (const [id, priority] of [['xfce4-panel', 10], ['Thunar', 20]]) {
+		const p = new XfsmProperties(id, 'host');
+		p.setStrv('RestartCommand', [id]);
+		p.setUchar('_GSM_Priority', priority);
+		manager.pendingProperties.push(p);
+		properties.push(p);
+	}
+	return { calls, manager, startup, panelProperties: properties[0] };
+}
+
+const turns = async (n = 10) => { for (let i = 0; i < n; i++) await new Promise(resolve => setImmediate(resolve)); };
+
+// xfsm_startup_timeout only stops waiting (xfsm_startup_handle_failed_startup);
+// stopping the client killed the JS panel on cold boots slower than 8 s
+// (kernel: xfce4-panel[4] exited with status 0, legacy shell, 2026-12-02)
+test('a native client that misses STARTUP_TIMEOUT keeps running and startup continues', async t => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const panel = nativeClient();
+	const { calls, manager, startup, panelProperties } = nativeStartup(panel);
+	try {
+		const completion = startup.restore();
+		await turns();
+		assert.deepEqual(calls, ['xfce4-panel']);
+		t.mock.timers.tick(8000);
+		await completion;
+		assert.deepEqual(calls, ['xfce4-panel', 'Thunar']);
+		assert.equal(manager.state, ManagerState.Idle);
+		assert.equal(panel.stops, 0);
+		assert.equal(panel.offs, 0);
+		assert.ok(startup.nativeClients.has(panelProperties));
+		assert.deepEqual(manager.startingProperties, []);
+		// the late ready of the still-running panel changes nothing
+		panel.ready();
+		await turns();
+		assert.equal(panel.stops, 0);
+		assert.ok(startup.nativeClients.has(panelProperties));
+		// the session still ends it at logout
+		await startup.stopNativeClients();
+		assert.equal(panel.stops, 1);
+	} finally { startup.dispose(); manager.dispose(); }
+});
+
+test('a native client that exits after STARTUP_TIMEOUT is dropped, not stopped or restarted', async t => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const panel = nativeClient();
+	const { calls, manager, startup, panelProperties } = nativeStartup(panel);
+	try {
+		const completion = startup.restore();
+		await turns();
+		t.mock.timers.tick(8000);
+		await completion;
+		panel.exit();
+		await turns();
+		assert.equal(startup.nativeClients.has(panelProperties), false);
+		assert.equal(panel.stops, 0);
+		assert.deepEqual(calls, ['xfce4-panel', 'Thunar']);
+		await startup.stopNativeClients();
+		assert.equal(panel.stops, 0);
+	} finally { startup.dispose(); manager.dispose(); }
+});
+
+test('a native client that exits while starting is dropped without a stop and startup continues', async t => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const panel = nativeClient();
+	const { calls, manager, startup, panelProperties } = nativeStartup(panel);
+	try {
+		const completion = startup.restore();
+		await turns();
+		panel.exit();
+		await completion;
+		assert.deepEqual(calls, ['xfce4-panel', 'Thunar']);
+		assert.equal(manager.state, ManagerState.Idle);
+		assert.equal(startup.nativeClients.has(panelProperties), false);
+		assert.equal(panel.listeners.size, 0);
+		assert.equal(panel.stops, 0);
+	} finally { startup.dispose(); manager.dispose(); }
+});
