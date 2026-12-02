@@ -8,7 +8,7 @@
 // fail closed.
 import { createHash } from 'node:crypto';
 
-export const BACKEND_PATCH_REVISION = 'dusk-injected-persistent-backend-v7-native-descriptors';
+export const BACKEND_PATCH_REVISION = 'dusk-injected-persistent-backend-v8-host-binary-spawn';
 const expectedSha256 = '20da7079d741ed990b736e0bc4fa5451b6e2af5aeced596a1788008d548020be';
 const original =
 	'  const persistent = ((options == null ? void 0 : options.fs) ?? "tfs") === "memory" ? createMemoryBackend() : await createTfsBackend();';
@@ -91,6 +91,45 @@ export const patchDuskBackend = (source) => {
 		'        tty: options._vibeForeground?.tty,\n        stdin: options._vibeForeground?.stdin ?? stdin,\n        stdout: (chunk) => trackHostWrite(options._vibeForeground ? options._vibeForeground.stdout(chunk) : writeStdout(chunk)),\n        stderr: (chunk) => trackHostWrite(options._vibeForeground ? options._vibeForeground.stderr(chunk) : writeStderr(chunk))');
 
 	replace('      "proc.readStdin": (_m, send) => {\n        const chunk = stdinBuffer.shift();', '      "proc.readStdin": (_m, send) => {\n        if (_m.max === 0) return send({ value: [] });\n        const chunk = stdinBuffer.shift();', 2);
+
+	// Only spawnSync ran a plain host binary (dpm, npm, npx, pnpm, dpx). The
+	// async spawn that dsh uses for a foreground command (vibe.child.start)
+	// fell through to the worker path, which evaluated the synthetic /bin
+	// placeholder "#!/bin/sh" with new Function: `npm i` failed with
+	// "'#' not followed by identifier" in Firefox and "Invalid or
+	// unexpected token" in Chromium. spawn now runs it as spawnSync does
+	// and streams its result. stdin is the bytes the caller passed, as in
+	// spawnSync; a terminal stream would never end.
+	replace('  registerStreamingHostBinary(name, binary) {',
+		'  hostBinaryStream(cmd, stdinBytes) {\n' +
+		'    const hostBinary = this.hostBinaries.get(cmd);\n' +
+		'    if (!hostBinary) return void 0;\n' +
+		'    return (context) => ({\n' +
+		'      exit: (async () => {\n' +
+		'        const call = { args: context.args, cwd: context.cwd, env: context.env };\n' +
+		'        if (stdinBytes) call.stdin = stdinBytes;\n' +
+		'        const result = await hostBinary(call);\n' +
+		'        const toBytes = (data) => data instanceof Uint8Array ? data : new TextEncoder().encode(data ?? "");\n' +
+		'        const out = toBytes(result.stdout), err = toBytes(result.stderr);\n' +
+		'        if (out.length) await context.stdout(out);\n' +
+		'        if (err.length) await context.stderr(err);\n' +
+		'        return result.status ?? 0;\n' +
+		'      })(),\n' +
+		'      kill: () => {}\n' +
+		'    });\n' +
+		'  }\n' +
+		'  registerStreamingHostBinary(name, binary) {');
+	replace('    const streamingHostBinary = this.streamingHostBinaries.get(cmd);\n',
+		'    const streamingHostBinary = this.streamingHostBinaries.get(cmd) ?? this.hostBinaryStream(cmd, stdinBytes);\n');
+	// Node strips a leading BOM and then a hashbang line before it compiles
+	// a file. The entry body kept a BOM, and a guest file run through the
+	// new Function fallback kept its hashbang, which only parses at byte 0
+	// of a script. Strip both, keeping the line so line numbers hold.
+	replace('      body = `(new Function(__fs.readFile(${JSON.stringify(cmd)})))();`;\n    }\n    if (body.startsWith("#!")) body = body.slice(body.indexOf("\\n") + 1);',
+		'      body = `(new Function(__fs.readFile(${JSON.stringify(cmd)}).replace(/^\\\\uFEFF?(?:#![^\\\\n]*)?/, "")))();`;\n    }\n    if (body.charCodeAt(0) === 65279) body = body.slice(1);\n    if (body.startsWith("#!")) body = body.slice(body.indexOf("\\n") + 1);');
+	// new Worker(file) from worker_threads loads its file the same way.
+	replace('              body = `(new Function(__fs.readFile(${JSON.stringify(filename)})))();`;',
+		'              body = `(new Function(__fs.readFile(${JSON.stringify(filename)}).replace(/^\\\\uFEFF?(?:#![^\\\\n]*)?/, "")))();`;');
 
 	if (patched.length > 25 * 1024 * 1024 || patched === source)
 		throw Error('Patched Dusk bundle failed safety checks.');

@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 import { Script, runInNewContext } from 'node:vm';
 
-export const PATCH_REVISION = 'node-path-posix-join-v2+posix-metadata-signals-stdin-v4';
+export const PATCH_REVISION = 'node-path-posix-join-v2+posix-metadata-signals-stdin-v4+bom-hashbang-v1';
 export const WORLD_CHUNK = 'world-BkznAZzk.js';
 const expectedSha256 = '9c6d6301de57a651397d32fb1364e58a60150b8e5482475eb7fa3e23d4450aed';
 const oldJoin = String.raw`join=(...paths)=>paths.filter(Boolean).map((p,i)=>i===0?p.replace(/\\/+$/,""):p.replace(/^\\/+|\\/+$/g,"")).join("/")`;
@@ -82,6 +82,19 @@ const metadataPatches = [
 	[
 		'if(super.on(event,listener),event==="SIGCHLD")try{__call3("process.signal.listen"',
 		'if(super.on(event,listener),typeof event=="string"&&event.startsWith("SIG"))try{__call3("process.signal.listen"',
+	],
+	// Node strips a leading BOM before the hashbang check; require() of a
+	// BOM+hashbang file wrapped the hashbang into a function body, where it
+	// does not parse ("#" not followed by identifier in Firefox).
+	[
+		'if(source.startsWith("#!")){let newline=source.indexOf(',
+		'if(source.charCodeAt(0)===65279&&(source=source.slice(1)),source.startsWith("#!")){let newline=source.indexOf(',
+	],
+	// An ES module evaluates as the script Babel printed, with any hashbang
+	// it kept: comment it out so it never depends on landing at byte 0.
+	[
+		'let source=call4("module.readSource",{path:id,mode:"import"});',
+		'let source=call4("module.readSource",{path:id,mode:"import"});source.charCodeAt(0)===65279&&(source=source.slice(1)),source.startsWith("#!")&&(source="//"+source.slice(2));',
 	],
 ];
 
