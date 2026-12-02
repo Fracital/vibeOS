@@ -34,7 +34,12 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const origin = process.env.VIBEOS_TEST_URL ?? 'http://127.0.0.1:4321/';
+const testUrl = process.env.VIBEOS_TEST_URL ?? 'http://127.0.0.1:4321/';
+// This matrix tests gtkWm, vibeOS as the window manager of Broadway GTK
+// toplevels, with upstream Thunar and Mousepad as its GTK clients. Since
+// train 6 their JS ports are on by default and map vgtk windows, not
+// Broadway surfaces, so the page opts back into the wasm programs.
+const origin = testUrl + (testUrl.includes('?') ? '&' : '?') + 'native-thunar=0&native-mousepad=0';
 const port = process.env.VIBEOS_WM_CDP_PORT ?? '9441';
 const chromium = process.env.VIBEOS_CHROMIUM ?? join(homedir(), '.cache/ms-playwright/chromium-1255/chrome-linux64/chrome');
 const cdpUrl = `http://127.0.0.1:${port}`;

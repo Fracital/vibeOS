@@ -734,7 +734,10 @@ const runNativeSuite = async () => {
 		const procs = await nativeProcesses();
 		const proc = procs?.find((p) => p.name === 'mousepad');
 		const dom = await tab.eval(`(() => {
-			const node = document.querySelector('.vo-window[data-gtk-program="mousepad"]');
+			// gtkWm marks a Broadway toplevel data-gtk-program; the JS port
+			// (on by default since train 6) maps a vgtk window, which the
+			// desktop marks data-window-program and data-gtk-pid
+			const node = document.querySelector('.vo-window[data-gtk-program="mousepad"], .vo-window[data-window-program="mousepad"][data-gtk-pid]');
 			if(!node)return null;
 			return {id: node.dataset.windowId, appId: node.dataset.appId, title: node.querySelector('.vo-window-title')?.textContent ?? '', icon: node.querySelector('.vo-title-icon')?.src ?? ''};
 		})()`);
@@ -816,7 +819,12 @@ const runNativeSuite = async () => {
 	// resolution" turned off draws at 1 again.
 	const surfaceSizes = () => tab.eval(`(() => {
 		const read = (canvas) => canvas && {css: [parseFloat(canvas.style.width), parseFloat(canvas.style.height)], backing: [canvas.width, canvas.height]};
-		const sizes = {mousepad: read(document.querySelector('.vo-window[data-gtk-program="mousepad"] canvas.vo-gtk-surface'))};
+		// the JS Mousepad (on by default since train 6) is DOM and follows
+		// devicePixelRatio itself, like the JS panel below; only a wasm
+		// Mousepad has a GDK surface whose backing scale is checked
+		const sizes = {};
+		if(!document.querySelector('.vo-window[data-window-program="mousepad"][data-gtk-pid]:not([data-gtk-surface])'))
+			sizes.mousepad = read(document.querySelector('.vo-window[data-gtk-program="mousepad"] canvas.vo-gtk-surface'));
 		// the JS xfce4-panel is DOM and follows devicePixelRatio itself; only
 		// the wasm panel has a GDK surface whose backing scale is checked
 		if(!document.querySelector('[data-wm-kind="dock"] [data-vgtk-shell-painted="panel"]'))
