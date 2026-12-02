@@ -116,7 +116,13 @@ export function getVirtualSessionActions(): SessionActions {
 }
 
 export function installNativeSessionDispatch(dispatch: NativeSessionDispatch): () => void {
-	if (nativeDispatch) throw Error('Native session dispatch is already installed');
+	// A native session page that starts again (after a failed start, or a
+	// second page in the same tab) can attach before the previous page's
+	// cleanup has run. Throwing here aborted the new session on the live site
+	// (2026-12-02: "Native session dispatch is already installed"); the newest
+	// session page owns the dispatch, and the stale page's disposer below
+	// becomes a no-op.
+	if (nativeDispatch) console.warn('vibeOS: replacing a stale native session dispatch');
 	nativeDispatch = dispatch;
 	return () => { if (nativeDispatch === dispatch) nativeDispatch = undefined; };
 }
