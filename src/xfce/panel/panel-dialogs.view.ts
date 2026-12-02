@@ -61,6 +61,9 @@ function aboutDialog(model: AboutDialogModel, link: (uri: string) => void): GtkD
 // returns false for other messages
 export function createCoreDialogs(context: CoreDialogContext): { receive(message: ProgramMessage): boolean; dispose(): void } {
 	const open = new Map<number, GtkDialog>();
+	// set while the view itself goes away: its dialogs close unanswered, and
+	// the worker shows them again on the next view instead of reading a "no"
+	const state = { disposing: false };
 	return {
 		receive(message) {
 			if (message.type === 'core-dialog-close') {
@@ -71,22 +74,25 @@ export function createCoreDialogs(context: CoreDialogContext): { receive(message
 			}
 			if (message.type !== 'core-dialog') return false;
 			const request = message.payload as unknown as CoreDialogRequest;
-			const dialog = showCoreDialog(request, context);
+			// a dialog still open for this request (shown again) stays
+			if (open.has(request.request)) return true;
+			const dialog = showCoreDialog(request, context, state);
 			open.set(request.request, dialog);
 			dialog.connect('destroy', () => open.delete(request.request));
 			return true;
 		},
 		dispose() {
+			state.disposing = true;
 			for (const dialog of [...open.values()]) dialog.destroy();
 			open.clear();
 		},
 	};
 }
 
-function showCoreDialog(request: CoreDialogRequest, context: CoreDialogContext): GtkDialog {
+function showCoreDialog(request: CoreDialogRequest, context: CoreDialogContext, state: { disposing: boolean } = { disposing: false }): GtkDialog {
 	let answered = false;
 	const reply = (result: unknown) => {
-		if (answered) return;
+		if (answered || state.disposing) return;
 		answered = true;
 		context.send('core-dialog-response', { request: request.request, result });
 	};

@@ -38,8 +38,14 @@ export class PanelCore {
 	readonly application: PanelApplication;
 	readonly dbus: PanelDBusTarget;
 	private nextRequest = 1;
-	private readonly pending = new Map<number, { resolve(value: unknown): void; changed?(active: number): void; link?(uri: string): void }>();
+	private readonly pending = new Map<number, { dialog: CloneValue; resolve(value: unknown): void; changed?(active: number): void; link?(uri: string): void }>();
 	private loaded = false;
+	// panel_application_load as it runs: a reload of the configuration waits
+	// for it, since syncWindows inserting the plugins load_real has not reached
+	// yet made a unique plugin (Applications Menu, Clock) unusable for
+	// load_real, whose failure dialog then ended the panel (all-JS train,
+	// one boot in six, 2026-12-01)
+	private loading?: Promise<void>;
 	private disposed = false;
 	// the plugins whose module the JS panel cannot run, set by checkLoad
 	private failedIds = new Set<number>();
@@ -85,8 +91,9 @@ export class PanelCore {
 		const request = this.nextRequest++;
 		return new Promise<T>(resolve => {
 			if (this.disposed) { resolve(undefined as T); return; }
-			this.pending.set(request, { resolve: value => resolve(value as T), ...extra });
-			this.ctx.send('core-dialog', { ...dialog, request } as unknown as CloneValue);
+			const payload = { ...dialog, request } as unknown as CloneValue;
+			this.pending.set(request, { dialog: payload, resolve: value => resolve(value as T), ...extra });
+			this.ctx.send('core-dialog', payload);
 		});
 	}
 
@@ -170,15 +177,18 @@ export class PanelCore {
 
 	// after each worker reload
 	async sync(config: PanelConfiguration): Promise<void> {
-		if (this.loaded) await this.application.syncWindows(config);
+		if (!this.loading) return;
+		await this.loading;
+		await this.application.syncWindows(config);
 	}
 
 	// panel_dbus_name_acquired: panel_application_load once the view is up,
 	// so its plugin loading failure dialogs can show
-	private async loadApplication(): Promise<void> {
-		if (this.loaded) return;
+	private loadApplication(): Promise<void> {
+		if (this.loading) return this.loading;
 		this.loaded = true;
-		await this.application.load(false);
+		this.loading = this.application.load(false).then(() => {});
+		return this.loading;
 	}
 
 	async saveEverything(): Promise<void> {
@@ -203,6 +213,9 @@ export class PanelCore {
 		const payload = message.payload as Record<string, unknown> | undefined;
 		switch (message.type) {
 			case 'ready':
+				// gtk_dialog_run keeps its dialog until it is answered: a view that
+				// went away (and took its dialogs with it) shows them again
+				for (const entry of this.pending.values()) this.ctx.send('core-dialog', entry.dialog);
 				void this.loadApplication().catch(error => this.error(error));
 				return false;
 			case 'core-dialog-response': {
