@@ -798,6 +798,20 @@ const runNativeSuite = async () => {
 			chrome: node.classList.contains('vo-window-chrome'), csd: node.classList.contains('vo-gtk-csd'),
 			titlebar: getComputedStyle(node.querySelector('.vo-titlebar')).display !== 'none',
 			rect: [rect.x, rect.y, rect.width, rect.height].map(Math.round), header: box(header), close: box(close),
+			// A point of the header bar no child takes the press from: the JS
+			// header bar centers the menubar and packs minimize, maximize and
+			// close at the end, so a fixed offset can land on a button. The
+			// selector is headerBarPressClaimed's (src/vgtk/widgets/headerBar.ts).
+			grip: (() => {
+				if(!header)return null;
+				const r = header.getBoundingClientRect(), y = Math.round(r.y + r.height / 2);
+				const claiming = 'button,a[href],input,select,textarea,[contenteditable="true"],[contenteditable=""],[role="tab"],[role="menuitem"],.g-menuitem,.g-entry,.g-spinbutton,.g-scale,.g-switch,[data-no-window-drag]';
+				for(let x = Math.round(r.x + 12); x < r.right - 12; x += 4){
+					const hit = document.elementFromPoint(x, y);
+					if(hit && header.contains(hit) && !hit.closest(claiming))return [x, y];
+				}
+				return null;
+			})(),
 		};
 	})`);
 	assert.equal((await sessionCall(`(session) => session.xfconfQuery(['-c', 'thunar', '-p', '/misc-use-csd', '-n', '-t', 'bool', '-s', 'true'])`))?.code, 0, 'xfconf-query sets thunar misc-use-csd');
@@ -825,7 +839,9 @@ const runNativeSuite = async () => {
 	assert.ok(thunar.rect[0] + dx >= area.left && thunar.rect[1] + dy >= area.top &&
 		thunar.rect[0] + thunar.rect[2] + dx <= width - area.right &&
 		thunar.rect[1] + thunar.rect[3] + dy <= height - area.bottom, 'CSD drag must stay inside workarea');
-	await drag(thunar.rect[0] + thunar.rect[2] - 122, thunar.rect[1] + 22, dx, dy);
+	if(thunar.header)assert.ok(thunar.grip, `the JS header bar has an empty spot to drag: ${JSON.stringify(thunar)}`);
+	const [gripX, gripY] = thunar.grip ?? [thunar.rect[0] + thunar.rect[2] - 122, thunar.rect[1] + 22];
+	await drag(gripX, gripY, dx, dy);
 	const moved = await poll('the header bar drag to move Thunar', async () => (await csdFrames()).find((frame) => frame.id === thunar.id), (value) => value?.rect[0] === thunar.rect[0] + dx && value?.rect[1] === thunar.rect[1] + dy, T(10000));
 	if(moved.close)await tab.click(moved.close[0] + moved.close[2] / 2, moved.close[1] + moved.close[3] / 2);
 	else await tab.click(moved.rect[0] + moved.rect[2] - 23, moved.rect[1] + 22);
