@@ -133,13 +133,16 @@ const preloadHints = {
 				// Boot-critical native fetches, placeholder /native/session/ URLs
 				// that tooling/version-native.mjs rewrites to the versioned
 				// /native/v/<hash>/ ones after it stamps the deployment.
-				hints.push('<link rel="preload" as="fetch" crossorigin="anonymous" href="/native/session/rootfs.json">');
 				hints.push('<link rel="preload" as="fetch" crossorigin="anonymous" href="/native/session/programs.json">');
-				// 10 MB rootfs archive: fetched by src/dom/nativeApplications.ts
-				// on boot and reused by the session iframe. fetchpriority="low"
-				// so it does not steal from the main module; measured trade is
-				// recorded next to this file (fast-boot 2026-12-01).
-				hints.push('<link rel="preload" as="fetch" crossorigin="anonymous" fetchpriority="low" href="/native/session/rootfs.data.gz">');
+				// apps-catalog.json: the packed .desktop files and icons
+				// (tooling/stage-native.mjs buildAppsCatalog) that
+				// src/dom/nativeApplications.ts installs at cold boot. One fetch
+				// in the 400 KB range replaces the previous 1.2 MB rootfs.json
+				// plus 10.1 MB gzipped rootfs.data.gz pair; the rootfs is only
+				// loaded later from the session iframe once a wasm process asks
+				// to start (openNativeSessionApp), so it is not a cold-boot
+				// hint on train-6 defaults.
+				hints.push('<link rel="preload" as="fetch" crossorigin="anonymous" href="/native/session/apps-catalog.json">');
 				// gtk-shell.wasm is no longer preloaded. On train-6 defaults the
 				// session's earlyModules skips it when every GTK wasm program is
 				// replaced by a JS port (wasm/xfce/vibeos-session-wasm/www/vibeos-session.mjs);
