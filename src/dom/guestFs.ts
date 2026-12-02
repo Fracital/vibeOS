@@ -187,6 +187,39 @@ const inodeNumber = (path: string): number => {
 };
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
+const retries = 8;
+const backoff = (attempt: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, attempt));
+const named = (error: unknown, name: string): boolean => error instanceof DOMException && error.name === name;
+// OPFS commits a createWritable on close() by swapping a temporary file over
+// the target. During that swap, and widening under load, a concurrent reader
+// in another realm (a reloading tab whose pagehide flush the browser never
+// awaited and whose Web Lock was released when its realm was torn down) sees
+// a file that exists before and after the write fail transiently:
+//   - getFile()'s snapshot read (text/arrayBuffer) throws InvalidStateError
+//     (the captured size/mtime no longer match disk) or NotReadableError
+//     (the bytes are gone mid-swap);
+//   - name resolution (getFileHandle) or getFile() throws NotFoundError while
+//     the swap has the entry momentarily unresolvable.
+// The handle keeps pointing at the live path, so re-fetch and read again a few
+// times before giving up. Callers resolve the handle; a NotFoundError at that
+// resolution step is handled by the caller (readText, readBytesUnlocked),
+// which re-resolves only when the path is expected to exist, so a genuinely
+// missing file still errors.
+const snapshotRace = (error: unknown): boolean =>
+	named(error, 'InvalidStateError') || named(error, 'NotReadableError') || named(error, 'NotFoundError');
+const readSnapshot = async <T>(handle: FileSystemFileHandle, read: (file: File) => Promise<T>): Promise<T> => {
+	let lastError: unknown;
+	for (let attempt = 0; attempt < retries; attempt++) {
+		try {
+			return await read(await handle.getFile());
+		} catch (error) {
+			if (!snapshotRace(error)) throw error;
+			lastError = error;
+			await backoff(attempt);
+		}
+	}
+	throw lastError;
+};
 // The DOM library in this TypeScript configuration omits async iteration of
 // directory handles, which Chromium implements.
 type IterableDirectory = { entries(): AsyncIterable<[string, FileSystemHandle]>; keys(): AsyncIterable<string> };
@@ -221,12 +254,28 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 	const shared = <T>(task: () => Promise<T>): Promise<T> => locked('shared', task);
 	const exclusive = <T>(task: () => Promise<T>): Promise<T> => locked('exclusive', task);
 
-	const readText = async (name: string): Promise<string | null> => {
-		try {
-			return await (await (await root.getFileHandle(name)).getFile()).text();
-		} catch (error) {
-			if (error instanceof DOMException && error.name === 'NotFoundError') return null;
-			throw error;
+	// retryMissing is set when the caller knows the file must exist (the journal
+	// of a provisioned store), so a NotFoundError from the createWritable swap
+	// window is retried; left false, a missing file resolves to null at once.
+	const readText = async (name: string, retryMissing = false): Promise<string | null> => {
+		for (let attempt = 0; ; attempt++) {
+			let handle: FileSystemFileHandle;
+			try {
+				handle = await root.getFileHandle(name);
+			} catch (error) {
+				if (!named(error, 'NotFoundError')) throw error;
+				if (!retryMissing || attempt >= retries) return null;
+				await backoff(attempt);
+				continue;
+			}
+			try {
+				return await readSnapshot(handle, (file) => file.text());
+			} catch (error) {
+				// removed between resolving the handle and the read; readSnapshot
+				// already retried a transient swap, so this is a genuine absence
+				if (named(error, 'NotFoundError')) return null;
+				throw error;
+			}
 		}
 	};
 	const writeAtomic = async (
@@ -247,18 +296,44 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 	};
 	// Both files are only written under the exclusive lock. The generation
 	// token is replaced first so that a crash between the two writes makes
-	// other contexts reload, never keep a stale cache.
+	// other contexts reload, never keep a stale cache. publish() commits the
+	// token and the journal as two separate createWritable closes, so another
+	// realm (a reloading tab) can observe a new .gen with the old .json, or the
+	// reverse, in the window between them, and either file momentarily missing
+	// during its swap. The journal carries the same token; refresh() re-reads
+	// the pair while the tokens disagree or a provisioned file is missing. Once
+	// the store is provisioned here, a missing file is a transient swap and is
+	// retried; both files absent counts as a fresh store only before this
+	// context has ever loaded one. After the bound it adopts the journal it did
+	// read (internally consistent, at most one generation behind), the way the
+	// generation-first ordering intends a crash mid-publish to recover, rather
+	// than wiping the cache. A journal from a release before the token was
+	// written has no generation field and is adopted as is.
+	type Journal = { format?: number; used?: number; generation?: string; entries?: Record<string, Inode> };
 	const refresh = async (): Promise<void> => {
-		const token = await readText(generationName);
-		if (token !== null && token === generation) return;
-		const text = await readText(metaName);
+		let token: string | null = null;
+		let parsed: Journal | null = null;
+		for (let attempt = 0; attempt < retries; attempt++) {
+			const provisioned = generation !== null;
+			token = await readText(generationName, provisioned);
+			if (token !== null && token === generation) return;
+			const text = await readText(metaName, provisioned || token !== null);
+			parsed = text === null ? null : (JSON.parse(text) as Journal);
+			if (parsed !== null && (parsed.format !== 1 || typeof parsed.entries !== 'object' || parsed.entries === null))
+				throw fsError('EIO', 'read', '/' + metaName, 'unrecognized inode journal format');
+			const agrees =
+				parsed === null
+					? token === null && !provisioned
+					: typeof parsed.generation !== 'string' || parsed.generation === token;
+			if (agrees) break;
+			// caught between publish()'s two commits, or a file mid-swap; let the
+			// writer finish and re-read the pair
+			await backoff(attempt);
+		}
 		const next = new Map<string, Inode>();
 		usedBytes = 0;
-		if (text !== null) {
-			const parsed = JSON.parse(text) as { format?: number; used?: number; entries?: Record<string, Inode> };
-			if (parsed.format !== 1 || typeof parsed.entries !== 'object' || parsed.entries === null)
-				throw fsError('EIO', 'read', '/' + metaName, 'unrecognized inode journal format');
-			for (const [path, inode] of Object.entries(parsed.entries))
+		if (parsed !== null) {
+			for (const [path, inode] of Object.entries(parsed.entries!))
 				if (inode && typeof inode === 'object') next.set(path, inode);
 			usedBytes = typeof parsed.used === 'number' ? parsed.used : 0;
 		}
@@ -269,7 +344,7 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 		const token = crypto.randomUUID();
 		await writeAtomic(root, generationName, token, '/' + generationName);
 		const entries = Object.fromEntries([...inodes].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
-		await writeAtomic(root, metaName, JSON.stringify({ format: 1, used: usedBytes, entries }), '/' + metaName);
+		await writeAtomic(root, metaName, JSON.stringify({ format: 1, generation: token, used: usedBytes, entries }), '/' + metaName);
 		generation = token;
 	};
 
@@ -466,13 +541,34 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 		if (dirty) await publish();
 	};
 	const readBytesUnlocked = async (path: string, syscall = 'open'): Promise<Uint8Array> => {
-		const entry = await need(path, syscall);
-		if (entry.kind === 'directory') throw fsError('EISDIR', 'read', path);
-		if (isLink(path, entry)) throw fsError('EINVAL', 'read', path, 'path is a symbolic link');
-		try {
-			return new Uint8Array(await (await entry.handle.getFile()).arrayBuffer());
-		} catch (error) {
-			throw translate(error, 'read', path);
+		// A read is a request for the bytes of a path the caller expects to
+		// exist, so a NotFoundError from a concurrent createWritable swap in
+		// another realm is a transient window, not a genuine miss: re-resolve
+		// the path a bounded number of times. After the bound an absent path
+		// still reports ENOENT, so a genuinely missing file errors.
+		for (let attempt = 0; ; attempt++) {
+			const entry = await lookup(path);
+			if (!entry) {
+				if (attempt < retries) {
+					await backoff(attempt);
+					continue;
+				}
+				throw fsError('ENOENT', syscall, path);
+			}
+			if (entry.kind === 'directory') throw fsError('EISDIR', 'read', path);
+			if (isLink(path, entry)) throw fsError('EINVAL', 'read', path, 'path is a symbolic link');
+			try {
+				return new Uint8Array(await readSnapshot(entry.handle, (file) => file.arrayBuffer()));
+			} catch (error) {
+				// readSnapshot already retried a transient swap on the handle; a
+				// NotFoundError that survives it means the entry went away, so
+				// re-resolve while the bound allows, else report the miss
+				if (named(error, 'NotFoundError') && attempt < retries) {
+					await backoff(attempt);
+					continue;
+				}
+				throw translate(error, 'read', path);
+			}
 		}
 	};
 	const sizeOfTree = async (directory: FileSystemDirectoryHandle, path: string): Promise<number> => {
@@ -489,7 +585,7 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 	const copyTree = async (from: FileSystemDirectoryHandle, to: FileSystemDirectoryHandle): Promise<void> => {
 		for await (const [name, handle] of entriesOf(from)) {
 			if (handle.kind === 'file') {
-				const data = await (await (handle as FileSystemFileHandle).getFile()).arrayBuffer();
+				const data = await readSnapshot(handle as FileSystemFileHandle, (file) => file.arrayBuffer());
 				await writeAtomic(to, name, data, name);
 			} else {
 				await copyTree(
@@ -603,7 +699,7 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 			if (entry.kind === 'file') {
 				// Replacing an existing file overwrites its contents atomically
 				// before the source name disappears.
-				const data = await (await entry.handle.getFile()).arrayBuffer();
+				const data = await readSnapshot(entry.handle, (file) => file.arrayBuffer());
 				kept = await statOf(source, entry);
 				if (existing?.kind === 'file' && quota !== null)
 					usedBytes -= (await existing.handle.getFile()).size;

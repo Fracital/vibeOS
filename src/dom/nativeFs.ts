@@ -1212,28 +1212,77 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void, 
 	// directories of /etc/skel (with their files) and their user-dirs.dirs, once (a stamp
 	// remembers it, so a directory the user removed stays removed)
 	const applySkel = async (skel: NativeSkel): Promise<void> => {
-		if (await layout.exists(skelStamp, DESKTOP_USER)) return;
+		const describe = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+		// A read that races a concurrent journal rewrite (a reloading tab's
+		// unwaited flush) must not abort session start. Skip the skeleton this
+		// boot and let the next start apply it, rather than failing the session.
+		let stamped: boolean;
+		try {
+			stamped = await layout.exists(skelStamp, DESKTOP_USER);
+		} catch (error) {
+			log('native-fs: FAIL skeleton stamp check, skipping skeleton this boot: ' + describe(error));
+			return;
+		}
+		if (stamped) return;
 		const created: string[] = [];
+		let failed = false;
+		// one path that cannot be read or written is logged and left for the
+		// next boot; it never stops the rest of the skeleton or the session
+		const step = async (what: string, run: () => Promise<void>): Promise<boolean> => {
+			try {
+				await run();
+				return true;
+			} catch (error) {
+				failed = true;
+				log('native-fs: FAIL skeleton ' + what + ': ' + describe(error));
+				return false;
+			}
+		};
+		const present = async (what: string, path: string): Promise<boolean> => {
+			try {
+				return await layout.exists(path, DESKTOP_USER);
+			} catch (error) {
+				// treat an unreadable probe as present so the step is skipped and
+				// not recreated over existing data; mark the boot unfinished
+				failed = true;
+				log('native-fs: FAIL skeleton probe ' + what + ': ' + describe(error));
+				return true;
+			}
+		};
 		for (const dir of skel.dirs) {
 			if (!dir || dir.includes('/')) continue;
 			const path = NATIVE_HOME + '/' + dir;
-			if (await layout.exists(path, DESKTOP_USER)) continue;
-			await layout.mkdir(path, { recursive: true }, DESKTOP_USER);
+			if (await present(dir, path)) continue;
+			if (!(await step(dir, () => layout.mkdir(path, { recursive: true }, DESKTOP_USER)))) continue;
 			created.push(dir);
 			// a new XDG directory gets what /etc/skel has in it, as a new home
 			// would; vibeOS's own files around them are left alone
 			for (const [name, bytes] of Object.entries(skel.files)) {
 				if (!name.startsWith(dir + '/') || name.slice(dir.length + 1).includes('/')) continue;
-				await layout.writeFileBytes(NATIVE_HOME + '/' + name, bytes, DESKTOP_USER);
-				created.push(name);
+				if (await step(name, () => layout.writeFileBytes(NATIVE_HOME + '/' + name, bytes, DESKTOP_USER)))
+					created.push(name);
 			}
 		}
 		const userDirs = skel.files['.config/user-dirs.dirs'];
 		const userDirsPath = NATIVE_HOME + '/.config/user-dirs.dirs';
-		if (userDirs && !(await layout.exists(userDirsPath, DESKTOP_USER))) {
-			await layout.mkdir(parentOf(userDirsPath), { recursive: true }, DESKTOP_USER);
-			await layout.writeFileBytes(userDirsPath, userDirs, DESKTOP_USER);
-			created.push('.config/user-dirs.dirs');
+		if (userDirs && !(await present('.config/user-dirs.dirs', userDirsPath))) {
+			if (
+				await step('.config/user-dirs.dirs', async () => {
+					await layout.mkdir(parentOf(userDirsPath), { recursive: true }, DESKTOP_USER);
+					await layout.writeFileBytes(userDirsPath, userDirs, DESKTOP_USER);
+				})
+			)
+				created.push('.config/user-dirs.dirs');
+		}
+		// stamp the home as provisioned only when nothing failed, so a boot that
+		// hit a transient read error applies what is left on the next start
+		if (failed) {
+			log(
+				'native-fs: home directory skeleton partly applied (' +
+					(created.length ? created.join(', ') : 'nothing') +
+					'); not stamped, retrying next start'
+			);
+			return;
 		}
 		await layout.mkdir(parentOf(skelStamp), { recursive: true }, DESKTOP_USER);
 		await layout.writeFile(skelStamp, 'applied ' + new Date().toISOString() + '\n', DESKTOP_USER);

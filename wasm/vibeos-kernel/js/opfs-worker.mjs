@@ -91,7 +91,29 @@ const entryAt = async (path) => {
 // Reads take getFile (), which shares: a read holds only the shared lock,
 // and guestFs.ts may read the same file at the same time. A sync access
 // handle is exclusive, so it is kept for writes, which hold the exclusive lock.
-const readFile = async (handle) => new Uint8Array(await (await handle.getFile()).arrayBuffer());
+// getFile () hands back a snapshot with a captured size and modification time;
+// reading its bytes after another realm (a reloading tab's unwaited flush)
+// rewrote the file throws InvalidStateError or NotReadableError, and a
+// createWritable swap can make the already-resolved handle's getFile () throw
+// NotFoundError transiently. The handle still resolves the live file, so
+// re-fetch the snapshot and read again a few times. Matches src/dom/guestFs.ts
+// readSnapshot ().
+const snapshotRace = (error) =>
+	error instanceof DOMException &&
+	(error.name === 'InvalidStateError' || error.name === 'NotReadableError' || error.name === 'NotFoundError');
+const readFile = async (handle) => {
+	let lastError;
+	for (let attempt = 0; attempt < 8; attempt++) {
+		try {
+			return new Uint8Array(await (await handle.getFile()).arrayBuffer());
+		} catch (error) {
+			if (!snapshotRace(error)) throw error;
+			lastError = error;
+			await new Promise((resolve) => setTimeout(resolve, attempt));
+		}
+	}
+	throw lastError;
+};
 
 const writeFile = async (dir, name, data) => {
 	const handle = await dir.getFileHandle(name, { create: true });
