@@ -380,6 +380,14 @@ const mirrored = [
 	['xsettings', '/Gtk/CursorThemeName', 'string'],
 	['xsettings', '/Gtk/CursorThemeSize', 'int'],
 ] as const;
+// Mirror only when a wasm xfconf-query is still reachable in this boot
+// (the session's earlyModules keep it when native-xfconf-query=0). Every
+// id in defaultNativePorts is a JS port by default on train-6, so the
+// mirror becomes a no-op on the all-JS default.
+const xfconfMirrorNeeded = (): boolean => {
+	const params = new URLSearchParams(location.search);
+	return params.get('native-xfconf-query') === '0' || params.get('native-all') === '0';
+};
 const mirrorXfconf = (session: VibeosSessionApi): (() => void) => {
 	let chain = Promise.resolve();
 	const set = (channel: string, path: string, type: string, value: unknown): void => {
@@ -683,7 +691,18 @@ const ensureSession = (api: DesktopAPI | null, app: NativeSessionApp | null): Pr
 		void afterShellStart().then(() => {
 			if (session.dead || current !== session) return;
 			session.helpers = true;
-			session.unmirror = mirrorXfconf(ready);
+			// mirrorXfconf writes cursor-theme settings into the session's
+			// xfconfd via a wasm xfconf-query spawn, so native wasm programs
+			// see the page's values. On train-6 defaults every program is a
+			// JS port that reads the page's xfconf directly, so there is no
+			// reader in the session to mirror to, and the wasm xfconf-query
+			// binary is dropped from the session's earlyModules anyway
+			// (wasm/xfce/vibeos-session-wasm/www/vibeos-session.mjs). The
+			// spawn would then throw and the catch would swallow it every
+			// time the cursor theme changes; skip the whole mirror instead.
+			// nativeOnlyXfconfQueryAvailable mirrors the same gate as the
+			// session: if any GTK wasm program is reachable, mirror.
+			if (xfconfMirrorNeeded()) session.unmirror = mirrorXfconf(ready);
 			for (const listener of readyListeners) {
 				try {
 					listener(ready);
