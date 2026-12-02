@@ -13,7 +13,7 @@ import { forwardGlobalNativeSelectors } from './nativeSessionSelectors';
 // system, one pid space, dsh as the shell, and a native program typed in dsh
 // starts here too.
 import type { DesktopAPI } from './types';
-import type { SessionPortFactory } from '../vgtk/platform/sessionContract';
+import type { SessionPortFactory, SessionPortHost } from '../vgtk/platform/sessionContract';
 import { BroadwayRootBacking } from './broadwayRootBacking';
 // the bridge to the vibeOS kernel (src/dom/nativeHost.ts), loaded with the
 // first session; a static import would keep both modules in builds whose
@@ -356,6 +356,16 @@ interface RunningSession {
 	stopXsettings: () => void;
 	// the page's xfconf-query processes run (afterShellStart)
 	helpers?: boolean;
+	// page-side handle to the SessionPortHost returned by prepareSessionPorts
+	// (sessionPage.ts). Calling .dispose() runs the cleanups chain that
+	// clears installNativeSessionDispatch's module-level nativeDispatch and
+	// detaches the port worker. The iframe keeps its own reference (through
+	// vibeosSession.disposeNative), but a renderer crash (OPFS failure) can
+	// leave the iframe's window inaccessible, in which case the page-side
+	// handle is the only way to run the cleanups: teardown hits it first,
+	// so the next session's attachSessionActions does not throw "Native
+	// session dispatch is already installed".
+	portHost?: { dispose(): Promise<void> } | null;
 }
 
 let current: RunningSession | null = null;
@@ -563,6 +573,17 @@ const teardown = (session: RunningSession) => {
 	window.clearInterval(session.timer);
 	session.stopXsettings();
 	const child = frameWindow(session.iframe);
+	// Page-side dispose runs independent of the iframe's state. A renderer
+	// crash (OPFS failure, out-of-memory) can leave the child window gone
+	// by the time we get here; without this call the SessionPortHost's
+	// cleanups (and the installNativeSessionDispatch cleanup in particular)
+	// never fire, and the next session's attachSessionActions throws
+	// "Native session dispatch is already installed" (train 5 live bug,
+	// 2026-12-01). The iframe's own dispose call below runs too for the
+	// normal path, and the dispose function is idempotent (dead flag).
+	const host = session.portHost;
+	session.portHost = null;
+	if (host) void host.dispose().catch(console.error);
 	try {
 		if (child) window.vibeosGtkWm?.detach(child);
 		void child?.vibeosSession?.disposeNative?.().catch(console.error);
@@ -655,9 +676,12 @@ const ensureSession = (api: DesktopAPI | null, app: NativeSessionApp | null): Pr
 				(iframe as HTMLIFrameElement & { vibeosNativePortFactory?: SessionPortFactory }).vibeosNativePortFactory =
 					async (search, base) => {
 						const ports=await prepareSessionPorts(search,base,()=>nativeDesktop);
-						if(!ports.metadata.some(port=>port.id==='session'))return ports;
+						if(!ports.metadata.some(port=>port.id==='session')){
+							session.portHost=ports;
+							return ports;
+						}
 						const root=new BroadwayRootBacking();
-						return {
+						const wrapped: SessionPortHost={
 							...ports,
 							initialize(value){
 								return ports.initialize({...value,captureRootWindow(){
@@ -672,6 +696,8 @@ const ensureSession = (api: DesktopAPI | null, app: NativeSessionApp | null): Pr
 							},
 							async dispose(){try{await ports.dispose();}finally{root.dispose();}},
 						};
+						session.portHost=wrapped;
+						return wrapped;
 					};
 			}
 		}
