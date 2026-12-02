@@ -31,6 +31,9 @@ const surfaces = new Map();
 let daemon = null;
 let socket = null;
 let toHeap = null;
+// true once broadwayd runs and broadway.js has connected to it, as for a
+// client spawned on an eager boot
+let accepting = false;
 
 function drainBrowser() {
 	if(socket == null)return;
@@ -200,18 +203,45 @@ function onClientMessage(client, msg) {
 	}
 }
 
+// messages that reach broadwayd itself; on a deferred boot a client
+// spawned before broadwayd and broadway.js are up keeps these, in order,
+// until start () replays them (deliverHeld ())
+const daemonMessages = new Set(['open', 'data', 'exit']);
+
+function deliver(client, msg) {
+	try {
+		onClientMessage(client, msg);
+	} catch (err) {
+		record(`vibeos-host: FAIL client message ${err && err.stack ? err.stack : err}`);
+	}
+}
+
+function deliverHeld() {
+	clients.forEach((client)=>{
+		const held = client.held;
+		client.held = [];
+		held.forEach((msg)=>deliver(client, msg));
+	});
+}
+
 // launches a GTK application module in its own worker. options.worker
 // and options.init choose another worker script and start message (see
 // xfce-client-worker.js); options.onMessage receives other message types.
+// It returns the client synchronously, also on a deferred boot before
+// broadwayd has loaded: proc-kernel.mjs (display.createWorker in
+// vibeos-session.mjs) and kernel-worker-broker.mjs (spawnDisplay) read
+// client.worker at once. An async vibeosSpawn handed them a Promise, so the
+// kernel held no handle on the process's worker, never answered it, and
+// xfce4-terminal never mapped a window (train 6 session smoke, 2026-12-02).
 function spawn(name, args, options = {}) {
-	const client = { name, streams: new Map(), bell: null, onMessage: options.onMessage, worker: new Worker(options.worker || 'gtk-client-worker.js') };
+	const client = { name, streams: new Map(), bell: null, held: [], onMessage: options.onMessage, worker: new Worker(options.worker || 'gtk-client-worker.js') };
 	clients.set(name, client);
 	client.worker.onmessage = (e)=>{
-		try {
-			onClientMessage(client, e.data);
-		} catch (err) {
-			record(`vibeos-host: FAIL client message ${err && err.stack ? err.stack : err}`);
+		if(!accepting && daemonMessages.has(e.data?.type)) {
+			client.held.push(e.data);
+			return;
 		}
+		deliver(client, e.data);
 	};
 	client.worker.onerror = (e)=>record(`vibeos-host: FAIL worker ${name} ${e.message}`);
 	const query = new URLSearchParams(location.search);
@@ -267,6 +297,8 @@ async function start() {
 	window.vibeosClients = clients;
 	record('vibeos-host: broadwayd module ready');
 	await startBroadwayJs(transport);
+	accepting = true;
+	deliverHeld();
 	if(window.vibeosSplitReady)window.vibeosSplitReady();
 	const query = new URLSearchParams(location.search);
 	if(window.vibeosSplitNoApps)return;
@@ -279,30 +311,37 @@ async function start() {
 
 // Boot-eager start when a GTK wasm program is reachable on this boot,
 // deferred start otherwise. Every GTK wasm program is replaced by its JS
-// port on train-6 (src/vgtk/platform/nativeDefaults.ts defaultNativePorts),
-// so broadwayd.wasm (4.3 MB) is dead weight on a default cold load. A later
-// vibeosSpawn call (another process on this page, or a wasm opt-in with
-// native-<id>=0) starts it on demand through ensureDaemon().
+// port by default (src/vgtk/platform/nativeDefaults.ts defaultNativePorts),
+// so broadwayd.wasm (4.3 MB) is dead weight on a default desktop cold load.
+// Eager also when:
+// - the page is not in a frame: a standalone session or demo page has no
+//   JS port host (vibeos-session.mjs gets no vibeosNativePortFactory), so
+//   every GTK program on it is wasm (the session smoke's ?apps=xfce4-terminal);
+// - ?wm=1: src/dom/nativeSession.ts sets it exactly when a wasm GTK program
+//   is reachable, and vibeosGtkWm.attach needs the daemon before any
+//   program starts.
+// A deferred boot starts broadwayd on the first vibeosSpawn through
+// ensureDaemon ().
 const gtkWasmProgramIds = ['panel', 'xfdesktop', 'notifyd', 'taskmanager', 'appfinder', 'session', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'notifyd-config', 'thunar', 'terminal', 'mousepad'];
 const jsPortDefaults = new Set(['panel', 'xfdesktop', 'notifyd', 'taskmanager', 'appfinder', 'session', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'xfconf-query', 'notifyd-config', 'thunar', 'terminal', 'mousepad', 'fastfetch', 'busybox', 'screenshooter']);
 const startQuery = new URLSearchParams(location.search);
 const isJsPortOn = (id)=>(startQuery.get('native-'+id) ?? startQuery.get('native-all') ?? (jsPortDefaults.has(id) ? '1' : null)) === '1';
 const anyGtkWasm = gtkWasmProgramIds.some((id)=>!isJsPortOn(id));
+const eager = window.parent === window || startQuery.get('wm') === '1' || anyGtkWasm;
 let starting = null;
 const ensureDaemon = ()=>(starting ??= start().catch((err)=>{record(`vibeos-host: FAIL start ${err && err.stack ? err.stack : err}`); starting = null; throw err;}));
-if(anyGtkWasm) {
-	void ensureDaemon();
+if(eager) {
+	void ensureDaemon().catch(()=>{});
 } else {
-	// Deferred boot: expose a lazy vibeosSpawn that starts broadwayd on
-	// first call. Until a GTK wasm process asks for it the 4.3 MB
-	// broadwayd.wasm and the ~270 KB broadwayd.js never load. The native
-	// session page sets wm=0 in this configuration (src/dom/nativeSession.ts),
-	// so vibeosGtkWm.attach is also skipped and the deferred daemon never
-	// gets opened unless an explicit native-<id>=0 opts a wasm program in.
-	window.vibeosSpawn = async (name, args, options) => { await ensureDaemon(); return spawn(name, args, options); };
-	window.vibeosSplitFlush = () => {};
+	// vibeosSpawn stays synchronous (see spawn ()); it only starts the
+	// daemon, and the client's display messages wait in client.held
+	window.vibeosSpawn = (name, args, options)=>{
+		void ensureDaemon().catch(()=>{});
+		return spawn(name, args, options);
+	};
+	window.vibeosSplitFlush = ()=>{};
 	window.vibeosClients = clients;
-	if(window.vibeosSplitReady) window.vibeosSplitReady();
+	if(window.vibeosSplitReady)window.vibeosSplitReady();
 	record('vibeos-host: broadwayd deferred (all-JS default; loads on first vibeosSpawn)');
 }
 window.vibeosEnsureDaemon = ensureDaemon;

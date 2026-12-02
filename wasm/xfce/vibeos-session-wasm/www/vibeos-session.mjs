@@ -642,6 +642,9 @@ async function main() {
 	if(wm) {
 		const manager = window.parent !== window ? window.parent.vibeosGtkWm : null;
 		if(manager == null)throw new Error('?wm=1 needs a vibeOS parent page with window.vibeosGtkWm');
+		// attach () opens the manager stream on broadwayd; a deferred
+		// broadway-split.js boot has resolved vibeosSplitStarted without one
+		await window.vibeosEnsureDaemon?.();
 		manager.attach(window);
 		log('vibeos-session: vibeOS is the window manager (?wm=1)');
 	}
