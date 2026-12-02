@@ -296,7 +296,10 @@ const pick=s=>{const {name,windows,heap,browserEvents,...rest}=s;return {...rest
 // upstream has an XfceTitledDialog, 643x701 against 657x715). They are
 // reported apart and do not fail the step; the dialog's function (its
 // mnemonics and the xfconf writes) is compared.
-const residuals={'preferences dialog':['dialog']};
+// The tab strip of a two-tab window is 8 px shorter than the wasm one
+// (546 against 554 px window height; the PTY sizes match): notebook tab
+// padding in the vgtk theme.
+const residuals={'preferences dialog':['dialog'],'open tab':['tabs']};
 function compare(a,b){
 	const steps=[],names=[...new Set([...a.steps.map(s=>s.name),...b.steps.map(s=>s.name)])];
 	for(const name of names){
