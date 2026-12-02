@@ -161,8 +161,22 @@ export interface XfwmEngine {
 	dispose(): void;
 }
 
-const measure = document.createElement('canvas').getContext('2d');
+// The native port worker loads xfwmTheme through main-chunk edges reached
+// by every port.ts (stage-native.mjs bundles src/vgtk/platform/worker.ts with
+// inlineDynamicImports:true, pulling every port and its vgtk statics into
+// the worker). Workers have no document, so a top-level
+// document.createElement('canvas') throws ReferenceError at module load and
+// kills the session worker before loadRegistry's prepare() can reply (the
+// 2026-12-01 train-6 cold-boot bug: state=legacy on every default run).
+// Lazy-initialize the measure context on first use so the worker never
+// touches document at load.
+let measure: CanvasRenderingContext2D | null = null;
+let measureReady = false;
 const textWidth = (text: string, font: string): number => {
+	if (!measureReady) {
+		measureReady = true;
+		if (typeof document !== 'undefined') measure = document.createElement('canvas').getContext('2d');
+	}
 	if (!measure) return text.length * 7;
 	measure.font = font;
 	return Math.ceil(measure.measureText(text).width);
