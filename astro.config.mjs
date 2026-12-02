@@ -140,8 +140,15 @@ const preloadHints = {
 				// so it does not steal from the main module; measured trade is
 				// recorded next to this file (fast-boot 2026-12-01).
 				hints.push('<link rel="preload" as="fetch" crossorigin="anonymous" fetchpriority="low" href="/native/session/rootfs.data.gz">');
-				// gtk-shell.wasm is 5.4 MB, loaded by the iframe at depth 3.
-				hints.push('<link rel="preload" as="fetch" crossorigin="anonymous" fetchpriority="low" href="/native/session/gtk-shell.wasm">');
+				// gtk-shell.wasm is no longer preloaded. On train-6 defaults the
+				// session's earlyModules skips it when every GTK wasm program is
+				// replaced by a JS port (wasm/xfce/vibeos-session-wasm/www/vibeos-session.mjs);
+				// the hint would then fetch 16.8 MB raw / 5.4 MB gzipped that
+				// nothing consumes. An opt-out boot (?native-<id>=0 or
+				// ?native-all=0) brings gtk-shell back through the session's own
+				// fetch, one RTT later; the 2026-12-01 fast-boot measurements
+				// recorded about 300 ms added depth for that path, which only
+				// users who ask for a wasm GTK program pay.
 			}
 			if(!hints.length)return;
 			const html = await readFile(indexPath, 'utf8');

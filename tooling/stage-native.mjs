@@ -1168,7 +1168,21 @@ const stage = (spec) => {
 	const missingScripts = chain.filter((path) => !existsSync(path));
 	if(missingScripts.length)console.log(`stage-native: ${spec.id}: build chain files not found, not listed in the manifest: ${missingScripts.map(display).join(', ')}`);
 	const scripts = chain.filter((path) => existsSync(path)).map((path) => ({ path: display(path), sha256: sha256(path) }));
-	const outputs = [...files.map(([name, role]) => ({ path: name, from: join(www, name), role, builtBy: spec.build[spec.build.length - 1], source: name })), ...portFiles];
+	// Some session-www files are pure JS and ship from the source tree: the
+	// wasm build only copies them (build-vibeos-session-wasm.sh line 856).
+	// Prefer source over the .parity copy so an edit to this file lands in
+	// the next build without rebuilding every session wasm module; the wasm
+	// rebuild would copy the same bytes a second later. Keeps the fast-boot
+	// session's earlyModules switch (train-6) in sync with the source.
+	const sessionWwwSourceNames = new Set(['vibeos-session.mjs', 'guest-timezone.mjs', 'index.html']);
+	const fromPath = (name) => {
+		if(spec.id === 'session' && sessionWwwSourceNames.has(name)){
+			const src = join(root, 'wasm/xfce/vibeos-session-wasm/www', name);
+			if(existsSync(src))return src;
+		}
+		return join(www, name);
+	};
+	const outputs = [...files.map(([name, role]) => ({ path: name, from: fromPath(name), role, builtBy: spec.build[spec.build.length - 1], source: name })), ...portFiles];
 	for(const component of components){
 		component.commit ??= gitCommit(component.git);
 		for(const [from, as] of component.texts){

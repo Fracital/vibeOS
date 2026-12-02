@@ -107,7 +107,22 @@ const log = (text)=>{
 // waited 140 ms (Chromium) to 340 ms (Firefox) for gtk-shell.wasm or
 // xfconfd.wasm after the bus and the home directory were up. Compiling
 // runs off the main thread and overlaps the root file system load.
-const earlyModules = new Map(['xfconfd.wasm', 'gtk-shell.wasm', 'xfconf-query.wasm'].map((file)=>{
+//
+// A wasm module is listed here only when its program is reached as wasm on
+// this boot. xfconfd is unconditional (still the only xfconfd implementation).
+// gtk-shell.wasm is skipped when every GTK wasm program is replaced by a JS
+// port (defaultNativePorts in src/vgtk/platform/nativeDefaults.ts covers all
+// 18 on train-6); xfconf-query.wasm is skipped when the xfconf-query JS port
+// is on (default on train-6, used by the page's mirrorXfconf). The
+// native-<id>=0 or native-all=0 escape hatch brings the wasm back.
+const jsPortDefaults = new Set(['panel', 'xfdesktop', 'notifyd', 'taskmanager', 'appfinder', 'session', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'xfconf-query', 'notifyd-config', 'thunar', 'terminal', 'mousepad', 'fastfetch', 'busybox', 'screenshooter']);
+const isJsPortOn = (id) => (query.get('native-' + id) ?? query.get('native-all') ?? (jsPortDefaults.has(id) ? '1' : null)) === '1';
+const gtkWasmProgramIds = ['panel', 'xfdesktop', 'notifyd', 'taskmanager', 'appfinder', 'session', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'notifyd-config', 'thunar', 'terminal', 'mousepad'];
+const needsGtkShell = gtkWasmProgramIds.some((id) => !isJsPortOn(id));
+const earlyModuleFiles = ['xfconfd.wasm'];
+if (needsGtkShell) earlyModuleFiles.push('gtk-shell.wasm');
+if (!isJsPortOn('xfconf-query')) earlyModuleFiles.push('xfconf-query.wasm');
+const earlyModules = new Map(earlyModuleFiles.map((file)=>{
 	const url = new URL(file, location.href).href;
 	const module = WebAssembly.compileStreaming(fetch(url));
 	module.catch(()=>{});
