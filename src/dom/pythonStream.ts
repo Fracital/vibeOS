@@ -23,6 +23,7 @@ interface Run {
 	pid: number;
 	releaseSignal?: () => void;
 	tty?: IpcTable;
+	proc?: IpcTable;
 	stdout: Uint8Array[];
 	stderr: Uint8Array[];
 	killed: boolean;
@@ -35,6 +36,7 @@ type ToWorker =
 	| { type: 'call'; id: number; op: 'version' | 'writeFile' | 'readFile'; path?: string; data?: unknown };
 type FromWorker =
 	| { type: 'tty'; id:number; fd:number; op:'read'|'write'|'ioctl'; request?:number; size:number; shared:SharedArrayBuffer }
+	| { type: 'fs'; id: number; request: Record<string, unknown>; inLen: number; shared: SharedArrayBuffer }
 	| { type: 'ready' }
 	| { type: 'failed'; error: string }
 	| { type: 'out'; id: number; fd: 1 | 2; bytes: Uint8Array }
@@ -62,6 +64,52 @@ const workerMain = (): void => {
 		pyimport(name: string): { last_exc?: { code: unknown } & PyProxy; stdout: { flush(): void }; stderr: { flush(): void } };
 		runPython(code: string): unknown;
 		runPythonAsync(code: string): Promise<unknown>;
+	}
+	// The slice of Emscripten's filesystem that a mounted backend touches.
+	interface EmNode {
+		id: number;
+		name: string;
+		mode: number;
+		mount: { opts: unknown };
+		node_ops: unknown;
+		stream_ops: unknown;
+		guestPath: string;
+		contents?: Uint8Array;
+		dirty?: boolean;
+	}
+	interface EmStream { node: EmNode; position: number; }
+	interface EmscriptenFS {
+		createNode(parent: EmNode | null, name: string, mode: number, dev: number): EmNode;
+		isFile(mode: number): boolean;
+		isDir(mode: number): boolean;
+		ErrnoError: new (errno: number) => Error;
+		genericErrors: Record<number, Error>;
+	}
+	interface EmscriptenNodeOps {
+		getattr(node: EmNode): unknown;
+		setattr(node: EmNode, attr: { mode?: number; size?: number }): void;
+		lookup(parent: EmNode, name: string): EmNode;
+		mknod(parent: EmNode, name: string, mode: number, dev: number): EmNode;
+		rename(node: EmNode, newParent: EmNode, newName: string): void;
+		unlink(parent: EmNode, name: string): void;
+		rmdir(parent: EmNode, name: string): void;
+		readdir(node: EmNode): string[];
+		symlink(parent: EmNode, name: string, target: string): EmNode;
+		readlink(node: EmNode): string;
+	}
+	interface EmscriptenStreamOps {
+		open(stream: EmStream): void;
+		close(stream: EmStream): void;
+		read(stream: EmStream, buffer: Uint8Array, offset: number, length: number, position: number): number;
+		write(stream: EmStream, buffer: Uint8Array, offset: number, length: number, position: number): number;
+		llseek(stream: EmStream, offset: number, whence: number): number;
+	}
+	interface EmscriptenFileSystem {
+		mount(mount: unknown): EmNode;
+		createNode(parent: EmNode | null, name: string, mode: number, dev: number): EmNode;
+		node_ops: EmscriptenNodeOps;
+		stream_ops: EmscriptenStreamOps;
+		flush(node: EmNode): void;
 	}
 	const scope = globalThis as unknown as {
 		postMessage(message: unknown, transfer?: Transferable[]): void;
@@ -115,6 +163,149 @@ const workerMain = (): void => {
 		if(n<0)throw Error('tty errno '+(-n));
 		if(op!=='write')buffer.set(data.subarray(0,n));
 		return n;
+	};
+	// A synchronous request to the page's guest filesystem, the way ttyCall
+	// reaches the terminal: the page services it against the current run's own
+	// fs IPC (its permissions and cwd), and the worker blocks until it answers.
+	// status 1 is success with len bytes of payload, 2 an errno in len, 3 a
+	// buffer too small for len bytes (retry larger).
+	const fsRaw = (request: Record<string, unknown>, payload?: Uint8Array): Uint8Array => {
+		let cap = Math.max(1 << 16, (payload ? payload.length : 0) + 64);
+		for (;;) {
+			const shared = new SharedArrayBuffer(8 + cap);
+			const ctrl = new Int32Array(shared, 0, 2);
+			const data = new Uint8Array(shared, 8);
+			if (payload && payload.length) data.set(payload);
+			scope.postMessage({ type: 'fs', id: current, request, inLen: payload ? payload.length : 0, shared });
+			while (Atomics.load(ctrl, 0) === 0) Atomics.wait(ctrl, 0, 0);
+			const status = Atomics.load(ctrl, 0);
+			const len = Atomics.load(ctrl, 1);
+			if (status === 3) { cap = len + 64; continue; }
+			if (status === 2) { const error = new Error('errno ' + len) as Error & { errno: number }; error.errno = len; throw error; }
+			return data.slice(0, len);
+		}
+	};
+	const fsJson = (request: Record<string, unknown>, payload?: Uint8Array): unknown => {
+		const bytes = fsRaw(request, payload);
+		return bytes.length ? JSON.parse(new TextDecoder().decode(bytes)) : null;
+	};
+	// Mount the guest filesystem (src/dom/guestVfs.ts) over Pyodide's own
+	// Emscripten FS at the Linux paths, so python3 reads and writes the user's
+	// real files. Pyodide's /lib, /dev and /proc are left as they are.
+	const mountGuestFs = (python: Py): void => {
+		const FS = (python as unknown as { FS: EmscriptenFS & { stat(path: string): unknown; chdir(path: string): void } }).FS;
+		const join = (dir: string, name: string): string => (dir === '/' ? '/' + name : dir + '/' + name);
+		// Emscripten's own ENOENT, read from a real miss, so a lookup that must
+		// report "no such file" lets open(O_CREAT) create and open() raise
+		// FileNotFoundError, whatever the build's errno numbering is.
+		let ENOENT = 44;
+		try { FS.stat('/__vibe_probe_missing__'); } catch (error) { if (typeof (error as { errno?: number }).errno === 'number') ENOENT = (error as { errno: number }).errno; }
+		const errno = (value: unknown): number => (typeof (value as { errno?: number }).errno === 'number' ? (value as { errno: number }).errno : ENOENT);
+		const toEm = (error: unknown): never => { throw new FS.ErrnoError(errno(error)); };
+		const statOf = (path: string): { mode: number; size: number; mtimeMs: number; isSymbolicLink?: boolean } =>
+			fsJson({ op: 'lstat', path }) as { mode: number; size: number; mtimeMs: number; isSymbolicLink?: boolean };
+		let mountRoot = '/';
+		const backend: EmscriptenFileSystem = {
+			mount(mount) { mountRoot = ((mount as { opts: { root: string } }).opts).root; return backend.createNode(null, '/', 0o040777, 0); },
+			createNode(parent, name, mode, dev) {
+				const node = FS.createNode(parent, name, mode, dev);
+				node.node_ops = backend.node_ops;
+				node.stream_ops = backend.stream_ops;
+				node.guestPath = parent ? join(parent.guestPath, name) : mountRoot;
+				return node;
+			},
+			node_ops: {
+				getattr(node) {
+					let stat;
+					try { stat = statOf(node.guestPath); } catch (error) { return toEm(error); }
+					const date = new Date(stat.mtimeMs);
+					return { dev: 1, ino: node.id, mode: stat.mode, nlink: 1, uid: 0, gid: 0, rdev: 0, size: stat.size, atime: date, mtime: date, ctime: date, blksize: 4096, blocks: Math.ceil(stat.size / 4096) };
+				},
+				setattr(node, attr) {
+					try {
+						if (attr.mode !== undefined) fsRaw({ op: 'chmod', path: node.guestPath, mode: attr.mode & 0o7777 });
+						if (attr.size !== undefined) fsRaw({ op: 'truncate', path: node.guestPath, size: attr.size });
+					} catch (error) { toEm(error); }
+				},
+				lookup(parent, name) {
+					let stat;
+					try { stat = statOf(join((parent as EmNode).guestPath, name)); } catch { throw new FS.ErrnoError(ENOENT); }
+					return backend.createNode(parent, name, stat.mode, 0);
+				},
+				mknod(parent, name, mode) {
+					const node = backend.createNode(parent, name, mode, 0);
+					try { if (FS.isDir(mode)) fsRaw({ op: 'mkdir', path: node.guestPath, mode: mode & 0o7777 }); else fsRaw({ op: 'writeFileBytes', path: node.guestPath, len: 0 }, new Uint8Array(0)); }
+					catch (error) { toEm(error); }
+					return node;
+				},
+				rename(node, newParent, newName) {
+					const to = join((newParent as EmNode).guestPath, newName);
+					try { fsRaw({ op: 'rename', from: node.guestPath, to }); } catch (error) { toEm(error); }
+					node.name = newName;
+					node.guestPath = to;
+				},
+				unlink(parent, name) { try { fsRaw({ op: 'rm', path: join((parent as EmNode).guestPath, name) }); } catch (error) { toEm(error); } },
+				rmdir(parent, name) { try { fsRaw({ op: 'rm', path: join((parent as EmNode).guestPath, name), dir: true }); } catch (error) { toEm(error); } },
+				readdir(node) {
+					try { return ['.', '..', ...(fsJson({ op: 'readdir', path: node.guestPath }) as string[])]; }
+					catch (error) { return toEm(error); }
+				},
+				symlink(parent, name, target) {
+					const node = backend.createNode(parent, name, 0o120777, 0);
+					try { fsRaw({ op: 'symlink', path: node.guestPath, target }); } catch (error) { toEm(error); }
+					return node;
+				},
+				readlink(node) { try { return String(fsJson({ op: 'readlink', path: node.guestPath })); } catch (error) { return toEm(error); } },
+			},
+			stream_ops: {
+				open(stream) {
+					if (FS.isFile(stream.node.mode)) {
+						try { stream.node.contents = fsRaw({ op: 'readFileBytes', path: stream.node.guestPath }); }
+						catch { stream.node.contents = new Uint8Array(0); }
+						stream.node.dirty = false;
+					}
+				},
+				close(stream) { backend.flush(stream.node); },
+				read(stream, buffer, offset, length, position) {
+					const contents = stream.node.contents ?? new Uint8Array(0);
+					if (position >= contents.length) return 0;
+					const size = Math.min(length, contents.length - position);
+					buffer.set(contents.subarray(position, position + size), offset);
+					return size;
+				},
+				write(stream, buffer, offset, length, position) {
+					if (length === 0) return 0;
+					const old = stream.node.contents ?? new Uint8Array(0);
+					if (position + length > old.length) { const grown = new Uint8Array(position + length); grown.set(old); stream.node.contents = grown; }
+					stream.node.contents!.set(buffer.subarray(offset, offset + length), position);
+					stream.node.dirty = true;
+					backend.flush(stream.node);
+					return length;
+				},
+				llseek(stream, offset, whence) {
+					let position = offset;
+					if (whence === 1) position += stream.position;
+					else if (whence === 2 && FS.isFile(stream.node.mode)) position += (stream.node.contents ?? new Uint8Array(0)).length;
+					if (position < 0) throw new FS.ErrnoError(28);
+					return position;
+				},
+			},
+			flush(node) {
+				if (!node.dirty) return;
+				node.dirty = false;
+				const contents = node.contents ?? new Uint8Array(0);
+				try { fsRaw({ op: 'writeFileBytes', path: node.guestPath, len: contents.length }, contents); } catch { /* a write to a read-only area is dropped as on a full disk */ }
+			},
+		};
+		for (const point of ['/home', '/tmp', '/etc']) {
+			try {
+				if (!python.FS.analyzePath(point).exists) python.FS.mkdirTree(point);
+				(FS as unknown as { mount(fs: EmscriptenFileSystem, opts: { root: string }, mountpoint: string): void }).mount(backend, { root: point }, point);
+			} catch { /* a mount point Pyodide will not cede stays its own */ }
+		}
+		// Mounting over /home retires Pyodide's default /home/pyodide cwd; leave
+		// the interpreter at the root until a run changes to its process cwd.
+		try { FS.chdir('/'); } catch { /* an older build without chdir keeps its cwd */ }
 	};
 	const run = async (python: Py, m: Extract<ToWorker, { type: 'run' }>): Promise<void> => {
 		current = m.id;
@@ -178,6 +369,7 @@ const workerMain = (): void => {
 					python.setStdout(out(1));
 					python.setStderr(out(2));
 					if (interrupt) python.setInterruptBuffer(interrupt);
+					try { mountGuestFs(python); } catch { /* without a mount python keeps its own sandbox fs */ }
 					py = python;
 					scope.postMessage({ type: 'ready' });
 				} catch (error) {
@@ -212,6 +404,52 @@ const concat = (parts: Uint8Array[]): Uint8Array => {
 };
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+
+// The guest filesystem request a mounted Pyodide process makes (pythonStream's
+// worker) against its own fs IPC, mapped to the errno the Emscripten mount
+// expects. Values are the standard (musl/Linux) numbers Emscripten now uses.
+const FS_ERRNO: Record<string, number> = {
+	EPERM: 1, ENOENT: 2, EIO: 5, EBADF: 9, EACCES: 13, EEXIST: 17, ENOTDIR: 20, EISDIR: 21,
+	EINVAL: 22, ENOSPC: 28, EROFS: 30, ENOSYS: 38, ENOTEMPTY: 39, ELOOP: 40,
+};
+const fsErrorCode = (text: unknown): string => /^(E[A-Z]+)/.exec(String(text))?.[1] ?? 'EIO';
+const callFsFunc = (table: IpcTable, name: string, args: Record<string, unknown>): Promise<unknown> =>
+	new Promise((resolve, reject) => {
+		const func = table[name];
+		if (!func) return reject(Object.assign(Error('ENOSYS: ' + name), { errno: FS_ERRNO.ENOSYS }));
+		func(args, (reply) =>
+			reply.error !== undefined ? reject(Object.assign(Error(reply.error), { errno: FS_ERRNO[fsErrorCode(reply.error)] ?? FS_ERRNO.EIO })) : resolve(reply.value));
+	});
+// Serve one worker filesystem request against the python run's own fs IPC.
+// Returns the response bytes: raw file bytes for a read, a JSON document for
+// stat and readdir, empty for a write. Errors carry an errno for the mount.
+const guestFsRequest = async (table: IpcTable, request: Record<string, unknown>, input: Uint8Array): Promise<Uint8Array> => {
+	const op = String(request['op']);
+	const path = String(request['path'] ?? '');
+	if (op === 'stat' || op === 'lstat') {
+		const stat = (await callFsFunc(table, op === 'stat' ? 'fs.stat' : 'fs.lstat', { path })) as { mode: number; size: number; mtimeMs: number; isSymbolicLink?: boolean };
+		return encoder.encode(JSON.stringify({ mode: stat.mode, size: stat.size, mtimeMs: stat.mtimeMs, isSymbolicLink: !!stat.isSymbolicLink }));
+	}
+	if (op === 'readdir') return encoder.encode(JSON.stringify(await callFsFunc(table, 'fs.readdir', { path })));
+	if (op === 'readFileBytes') return Uint8Array.from((await callFsFunc(table, 'fs.readFileBytes', { path })) as number[]);
+	if (op === 'writeFileBytes') { await callFsFunc(table, 'fs.writeFileBytes', { path, data: Array.from(input) }); return new Uint8Array(0); }
+	if (op === 'mkdir') { await callFsFunc(table, 'fs.mkdir', { path }); return new Uint8Array(0); }
+	if (op === 'rm') { await callFsFunc(table, 'fs.rm', { path, recursive: Boolean(request['dir']) }); return new Uint8Array(0); }
+	if (op === 'rename') { await callFsFunc(table, 'fs.rename', { from: request['from'], to: request['to'] }); return new Uint8Array(0); }
+	if (op === 'symlink') { await callFsFunc(table, 'fs.symlink', { target: request['target'], path }); return new Uint8Array(0); }
+	if (op === 'readlink') return encoder.encode(JSON.stringify(String(await callFsFunc(table, 'fs.readlink', { path }))));
+	if (op === 'chmod') { await callFsFunc(table, 'vibe.fs.chmod', { path, mode: Number(request['mode']) }); return new Uint8Array(0); }
+	if (op === 'truncate') {
+		const size = Number(request['size']) || 0;
+		let current = new Uint8Array(0);
+		try { current = Uint8Array.from((await callFsFunc(table, 'fs.readFileBytes', { path })) as number[]); } catch { /* a new or unreadable file truncates from empty */ }
+		const resized = new Uint8Array(size);
+		resized.set(current.subarray(0, Math.min(size, current.length)));
+		await callFsFunc(table, 'fs.writeFileBytes', { path, data: Array.from(resized) });
+		return new Uint8Array(0);
+	}
+	throw Object.assign(Error('ENOSYS: ' + op), { errno: FS_ERRNO.ENOSYS });
+};
 
 const cancellations=new WeakMap<ProcessManager,(pid:number)=>void>();
 export const cancelPythonProcess=(manager:ProcessManager,pid:number):void=>cancellations.get(manager)?.(pid);
@@ -266,6 +504,18 @@ export const installPythonStreaming = (manager: ProcessManager): void => {
 							data.set(bytes);finish(bytes.length);
 						});
 					}catch{finish(-29);}
+					return;
+				}
+				if (m.type === 'fs') {
+					const ctrl = new Int32Array(m.shared, 0, 2), data = new Uint8Array(m.shared, 8);
+					const done = (status: number, len: number): void => { Atomics.store(ctrl, 1, len); Atomics.store(ctrl, 0, status); Atomics.notify(ctrl, 0); };
+					const run = active?.id === m.id ? active.run : undefined;
+					const table = run?.proc;
+					if (!table || run?.killed) return done(2, FS_ERRNO.EIO);
+					guestFsRequest(table, m.request, data.slice(0, m.inLen)).then(
+						(bytes) => { if (bytes.length > data.length) return done(3, bytes.length); if (bytes.length) data.set(bytes); done(1, bytes.length); },
+						(error: unknown) => done(2, (error as { errno?: number }).errno ?? FS_ERRNO.EIO)
+					);
 					return;
 				}
 				if (m.type === 'ready') return URL.revokeObjectURL(url), (ready = true), resolve(w);
@@ -455,7 +705,7 @@ export const installPythonStreaming = (manager: ProcessManager): void => {
 	};
 	const addPythonCalls = (pid: number, table: IpcTable): void => {
 		table['python.exec'] = (message, send) => {
-			const run: Run = { pid, ...(message['tty'] === true && table['vibe.pty.read']?{tty:table}:{}), stdout: [], stderr: [], killed: false };
+			const run: Run = { pid, proc: table, ...(message['tty'] === true && table['vibe.pty.read']?{tty:table}:{}), stdout: [], stderr: [], killed: false };
 			void inTurn(() => execute(run, message)).then(() => {
 				const result = run.result!;
 				send({ value: { stdout: decoder.decode(new Uint8Array(result.stdout)), stderr: decoder.decode(new Uint8Array(result.stderr)), exitCode: result.exitCode } });
@@ -464,7 +714,7 @@ export const installPythonStreaming = (manager: ProcessManager): void => {
 		for (const op of ['version', 'writeFile', 'readFile'] as const) table['python.' + op] = ((message, send) => callWorker(op, message, send)) satisfies IpcFunc;
 		table['vibe.py.start'] = (message, send) => {
 			const token = ++nextId;
-			const run: Run = { pid, ...(message['tty'] === true && table['vibe.pty.read']?{tty:table}:{}), stdout: [], stderr: [], killed: false };
+			const run: Run = { pid, proc: table, ...(message['tty'] === true && table['vibe.pty.read']?{tty:table}:{}), stdout: [], stderr: [], killed: false };
 			runs.set(token, run);
 			void inTurn(() => execute(run, message));
 			send({ value: token });
