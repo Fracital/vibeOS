@@ -946,6 +946,9 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			toggleMaximize,
 			isMaximized: () => maximized,
 			bindDrag,
+			beginMoveResize: (mode) => moveResize(mode),
+			setKeepAbove: (above) => setAbove(above),
+			isKeepAbove: () => alwaysOnTop,
 			bindTitlebar: handle => bindTitlebar(handle),
 			close,
 			setTitle(value) {

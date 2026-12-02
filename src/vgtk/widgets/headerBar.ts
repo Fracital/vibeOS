@@ -11,6 +11,7 @@ import { GtkImage } from './image';
 import { GtkLabel } from './label';
 import { GtkSeparator } from './separator';
 import { GtkSettings } from './settings';
+import { GtkMenu, GtkMenuItem, GtkCheckMenuItem, GtkSeparatorMenuItem } from './menu';
 import type { GtkWidget, WidgetProperties } from './widget';
 
 // gtksettings.c leaves gtk-decoration-layout to the platform; xfsettingsd
@@ -30,12 +31,14 @@ export interface HeaderBarToplevelState {
 	resizable:boolean;
 	deletable:boolean;
 	maximized:boolean;
+	// gtk_window_set_keep_above, for the window menu's Always on Top
+	keepAbove:boolean;
 	// _gtk_header_bar_update_window_icon found a window icon
 	hasIcon:boolean;
 	// gtk_application_get_app_menu, unless gtk-shell-shows-app-menu
 	hasAppMenu:boolean;
 }
-export const defaultToplevelState:HeaderBarToplevelState={modal:false,transient:false,typeHint:'normal',resizable:true,deletable:true,maximized:false,hasIcon:false,hasAppMenu:false};
+export const defaultToplevelState:HeaderBarToplevelState={modal:false,transient:false,typeHint:'normal',resizable:true,deletable:true,maximized:false,keepAbove:false,hasIcon:false,hasAppMenu:false};
 
 /** _gtk_header_bar_update_window_buttons: the buttons of the start
  * (tokens[0]) and end (tokens[1]) boxes, before text direction. A side
@@ -67,7 +70,24 @@ export function headerBarPressClaimed(target:EventTarget|null,bar:Element):boole
 	return !(target instanceof Element)||!bar.contains(target);
 }
 
-export type HeaderBarWindowAction='minimize'|'toggle-maximize'|'close';
+export type HeaderBarWindowAction='minimize'|'toggle-maximize'|'restore'|'maximize'|'move'|'resize'|'keep-above'|'keep-below-not-above'|'close';
+export type WindowMenuItem={kind:'item'|'check';label:string;sensitive:boolean;active?:boolean;action:HeaderBarWindowAction}|{kind:'separator'};
+/** gtk_window_do_popup_fallback: the items, their sensitivity and the
+ * Always on Top check (a header bar on screen is never iconified). */
+export function windowMenuItems(state:Partial<HeaderBarToplevelState>={}):WindowMenuItem[]{
+	const s={...defaultToplevelState,...state},maximized=s.maximized,normal=s.typeHint==='normal';
+	return [
+		{kind:'item',label:'Restore',sensitive:maximized&&s.resizable&&normal,action:'restore'},
+		{kind:'item',label:'Move',sensitive:!maximized,action:'move'},
+		{kind:'item',label:'Resize',sensitive:s.resizable&&!maximized,action:'resize'},
+		{kind:'item',label:'Minimize',sensitive:normal,action:'minimize'},
+		{kind:'item',label:'Maximize',sensitive:!maximized&&s.resizable&&normal,action:'maximize'},
+		{kind:'separator'},
+		{kind:'check',label:'Always on Top',sensitive:!maximized,active:s.keepAbove,action:s.keepAbove?'keep-below-not-above':'keep-above'},
+		{kind:'separator'},
+		{kind:'item',label:'Close',sensitive:s.deletable,action:'close'},
+	];
+}
 /** Bubbles from the header bar to whatever owns the toplevel frame. */
 export interface HeaderBarWindowActionDetail {action:HeaderBarWindowAction}
 /** Asks the frame to treat handle as the window's titlebar: move drags
@@ -249,6 +269,20 @@ export class GtkHeaderBar extends GtkContainer {
 		this.releaseFrame=detail.release;
 		return detail.release!==undefined;
 	}
+	// gtkwindow.c gtk_window_do_popup_fallback: Broadway has no
+	// show_window_menu, so the wasm GTK pops up its own window menu
+	private popupWindowMenu(event:PointerEvent):void{
+		const menu=new GtkMenu({visible:false});
+		for(const entry of windowMenuItems(this.toplevel)){
+			if(entry.kind==='separator'){menu.append(new GtkSeparatorMenuItem({visible:true}));continue;}
+			const widget=entry.kind==='check'?new GtkCheckMenuItem({label:entry.label,visible:true,active:entry.active,sensitive:entry.sensitive}):new GtkMenuItem({label:entry.label,visible:true,sensitive:entry.sensitive});
+			const action=entry.action;
+			widget.connect('activate',()=>this.requestWindowAction(action));
+			menu.append(widget);
+		}
+		menu.connect('deactivate',()=>setTimeout(()=>menu.destroy(),0));
+		menu.popupAtPointer(event,this,event);
+	}
 	private requestWindowAction(action:HeaderBarWindowAction):boolean{
 		return !this.element.dispatchEvent(new CustomEvent<HeaderBarWindowActionDetail>('vgtk:window-action',{bubbles:true,cancelable:true,detail:{action}}));
 	}
@@ -270,6 +304,12 @@ export class GtkHeaderBar extends GtkContainer {
 			if(count===2&&(settings.getProperty<string>('gtk-titlebar-double-click')??'toggle-maximize').startsWith('toggle-maximize')&&this.toplevel.resizable&&this.toplevel.typeHint==='normal')
 				this.requestWindowAction('toggle-maximize');
 		}else if(event.button!==0)this.lastPress={time:-Infinity,x:0,y:0,count:0};
+		// gtk_window_titlebar_action: gtk-titlebar-right-click (default
+		// "menu") on the title region pops up the window menu
+		if(!claimed&&event.button===2&&(GtkSettings.getDefault().getProperty<string>('gtk-titlebar-right-click')??'menu')==='menu'){
+			event.preventDefault();event.stopPropagation();deny=true;
+			this.popupWindowMenu(event);
+		}
 		const target=event.target;
 		if(deny&&target instanceof Element&&!target.hasAttribute('data-no-window-drag')){
 			target.setAttribute('data-no-window-drag','');

@@ -123,8 +123,8 @@ test('button clicks and title double clicks request window actions',async()=>{
 	assert.equal(await press(title,5000),false);
 	assert.equal(await press(title,5600),false);
 	assert.deepEqual(actions,['toggle-maximize']);
-	// a secondary press resets the count
-	await press(title,7000);await press(title,7050,2);
+	// a middle press resets the count (a right press pops up the window menu)
+	await press(title,7000);await press(title,7050,1);
 	assert.equal(await press(title,7100),false);
 	// no maximize for a window that cannot be resized
 	bar.setToplevelState({resizable:false});
@@ -189,4 +189,14 @@ test('custom title replaces the title label box and its expansion picks the trac
 	bar.remove(start);
 	assert.equal(start.parent,undefined);
 	bar.destroy();
+});
+
+test('the title region window menu follows gtk_window_do_popup_fallback',async()=>{
+	const {windowMenuItems}=await import('../widgets/headerBar.ts');
+	const view=items=>items.map(i=>i.kind==='separator'?'-':(i.sensitive?'':'!')+i.label+(i.kind==='check'?(i.active?'[x]':'[ ]'):''));
+	assert.deepEqual(view(windowMenuItems()),['!Restore','Move','Resize','Minimize','Maximize','-','Always on Top[ ]','-','Close']);
+	assert.deepEqual(view(windowMenuItems({maximized:true})),['Restore','!Move','!Resize','Minimize','!Maximize','-','!Always on Top[ ]','-','Close']);
+	assert.deepEqual(view(windowMenuItems({resizable:false,deletable:false,keepAbove:true})),['!Restore','Move','!Resize','Minimize','!Maximize','-','Always on Top[x]','-','!Close']);
+	assert.deepEqual(view(windowMenuItems({typeHint:'dialog'})),['!Restore','Move','Resize','!Minimize','!Maximize','-','Always on Top[ ]','-','Close']);
+	assert.equal(windowMenuItems({keepAbove:true})[6].action,'keep-below-not-above');
 });

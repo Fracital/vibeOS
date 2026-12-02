@@ -49,12 +49,12 @@ the implementation and tests. Other historical rows still need review.
 | 1. Command line, launchers, lifecycle | 9 | 5 | 1 | 2 | 17 |
 | 2. D-Bus | 6 | 19 | 3 | 1 | 29 |
 | 3. Window menus, accelerators, context menus | 14 | 37 | 36 | 9 | 96 |
-| 4. Toolbar, location bar, side pane, statusbar, tabs, split, search | 10 | 6 | 16 | 2 | 34 |
+| 4. Toolbar, location bar, side pane, statusbar, tabs, split, search | 11 | 5 | 16 | 2 | 34 |
 | 5. Views | 10 | 9 | 6 | 5 | 30 |
 | 6. Dialogs | 20 | 20 | 21 | 11 | 72 |
 | 7. File operations | 3 | 9 | 6 | 1 | 19 |
 | 8. Configuration and files | 5 | 3 | 12 | 2 | 22 |
-| Total | 77 | 108 | 101 | 33 | 319 |
+| Total | 78 | 107 | 101 | 33 | 319 |
 
 Of the 286 reachable rows, 77 (27%) are done and 108 partial. In section 6 the JS has the preferences dialog,
 the file properties dialog without the thunar-apr pages, the application chooser (Open With and Set Default
@@ -350,7 +350,7 @@ editable.
 | Window title styles (`misc-window-title-style`) | thunar-window.c:5531 | built | done | thunar-window.ts:41-47, 69-78 |
 | Window icon from the current folder (`misc-change-window-icon`) | thunar-window.c:3488 | built | missing | no code found |
 | Window size and maximized state remembered (`misc-remember-geometry`, `last-window-width`, `last-window-height`, `last-window-maximized`) | thunar-window.c:5751-5800; thunar-util.c:1153 | built | missing | fixed 640x480 (port.ts:12) |
-| Client-side decorations (`misc-use-csd`): read once when the window is created; GtkHeaderBar titlebar with the `gtk-decoration-layout` window buttons; the visible menubar, else the location toolbar, is its custom title and the other goes below; location bar margins 15 in the header bar; drag moves, double click toggles maximize | thunar-window.c:1010, 1218-1232, 2080-2125, 4521; gtkheaderbar.c:271-517; gtkwindow.c:1469-1572 | built | partial | thunar-window.ts:67, 262, 420; thunar-application-host.ts:359; port.ts:21; thunar-window-csd.ts; thunar-window.view.ts:177-216, 364-365; src/vgtk/widgets/headerBar.ts; src/vgtk/platform/sessionPage.ts:168-192, 377-387; tests/window-csd.test.mjs; src/vgtk/tests/headerBar.test.mjs. Missing: the right-click window menu (`gtk-titlebar-right-click`, gtk_window_do_popup) |
+| Client-side decorations (`misc-use-csd`): read once when the window is created; GtkHeaderBar titlebar with the `gtk-decoration-layout` window buttons; the visible menubar, else the location toolbar, is its custom title and the other goes below; location bar margins 15 in the header bar; drag moves, double click toggles maximize | thunar-window.c:1010, 1218-1232, 2080-2125, 4521; gtkheaderbar.c:271-517; gtkwindow.c:1469-1572 | built | done | thunar-window.ts:67, 262, 420; thunar-application-host.ts:359; port.ts:21; thunar-window-csd.ts; thunar-window.view.ts:177-216, 364-365; src/vgtk/widgets/headerBar.ts (right press: gtk_window_do_popup_fallback window menu, windowMenuItems); src/vgtk/platform/sessionPage.ts:168-200, 377-387; tests/window-csd.test.mjs; src/vgtk/tests/headerBar.test.mjs; shell smoke CSD section. Approximations: the move starts on press (no gtk-double-click-distance threshold), CSS grid stands in for GtkHeaderBar's title allocation, the vibeOS frame draws the shadow |
 | Menubar visibility saved in `last-menubar-visible` | thunar-window.c:4509 | built | done | thunar-window.ts:195, 380; thunar-window.view.ts:257 |
 | Split view: two notebooks, focus indication, inactive pane colour, vertical option, separator position, close-pane confirmation | thunar-window.c:3183-3320, 3381, 4239-4317; thunar-dialogs.c:1239 | built | missing | no code found |
 | Search: recursive per `misc-recursive-search`, Location column, live results, Catfish button | thunar-window.c:1273, 3822-3936, 5398-5455; thunar-io-jobs.c:1795; thunar-tree-view-model.c:3416-3555 | built (Catfish is not staged, so its button fails) | missing | no code found |

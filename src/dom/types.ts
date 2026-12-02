@@ -21,6 +21,11 @@ export interface DesktopWindow {
 	toggleMaximize(): void;
 	isMaximized(): boolean;
 	bindDrag(handle: HTMLElement): () => void;
+	// the window menu's Move and Resize (xfwm4 keyboard move and resize)
+	beginMoveResize(mode: 'move' | 'resize'): void;
+	// the window menu's Always on Top
+	setKeepAbove(above: boolean): void;
+	isKeepAbove(): boolean;
 	// A replacement frame strip uses the same xfwm actions as the titlebar.
 	bindTitlebar(handle: HTMLElement): () => void;
 	close(): void;

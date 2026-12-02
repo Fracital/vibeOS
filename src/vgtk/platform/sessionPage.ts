@@ -169,10 +169,16 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		// GtkHeaderBar's window buttons and title gestures: the vibeOS frame
 		// is the GdkWindow that iconifies, maximizes, closes and moves.
 		// close goes through beforeClose like the frame's own close button.
+		// the client titlebar's state callback, for window menu changes
+		let reportTitlebarState:((state:{keepAbove?:boolean;maximized?:boolean})=>void)|undefined;
 		root.addEventListener('vgtk:window-action',event=>{
 			const action=(event as CustomEvent<HeaderBarWindowActionDetail>).detail?.action;
 			if(action==='minimize')win.minimize();
 			else if(action==='toggle-maximize')win.toggleMaximize();
+			else if(action==='restore'){if(win.isMaximized())win.toggleMaximize();}
+			else if(action==='maximize'){if(!win.isMaximized())win.toggleMaximize();}
+			else if(action==='move'||action==='resize')win.beginMoveResize(action);
+			else if(action==='keep-above'||action==='keep-below-not-above'){win.setKeepAbove(action==='keep-above');reportTitlebarState?.({keepAbove:win.isKeepAbove()});}
 			else if(action==='close')win.close();
 			else return;
 			event.preventDefault();
@@ -182,7 +188,8 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			if(!detail||!(detail.handle instanceof HTMLElement)||!root.contains(detail.handle))return;
 			const unbind=win.bindDrag(detail.handle);
 			let maximized=win.isMaximized();
-			detail.state({...frameState,maximized});
+			detail.state({...frameState,maximized,keepAbove:win.isKeepAbove()});
+			reportTitlebarState=state=>detail.state(state);
 			const observer=new MutationObserver(()=>{
 				if(win.isMaximized()===maximized)return;
 				maximized=win.isMaximized();detail.state({maximized});
