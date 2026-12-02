@@ -105,4 +105,59 @@ for (const [name, text] of Object.entries(files))
 		delete globalThis.__hashbangValue;
 	});
 
+await test('a host binary that throws reports the error on stderr and exits 1', async () => {
+	const Manager = new Function('return class {' + fragment(main, '  hostBinaryStream(cmd, stdinBytes) {', '\n  }\n') + '}')();
+	const pm = new Manager();
+	pm.hostBinaries = new Map([['/bin/npm', async () => { throw Error('Failed to fetch dynamically imported module'); }]]);
+	let err = '';
+	const run = pm.hostBinaryStream('/bin/npm')({ args: [], cwd: '/', env: {}, stdout: async () => {}, stderr: async (b) => (err += new TextDecoder().decode(b)) });
+	assert.equal(await run.exit, 1);
+	assert.equal(err, 'npm: Failed to fetch dynamically imported module\n');
+});
+
+await test('dpm loads from the staged module, not a bare specifier', () => {
+	assert.ok(!main.includes('import("@nightnetwork/dpm")'));
+	assert.ok(main.includes('createDpmWasmCommandLoader(() => import("./dpm/dpm_wasm.js"), dpmWasmUrl);'));
+	const staged = new URL('../public/dusk/', import.meta.url);
+	const stage = readFileSync(new URL('stage-dusk.mjs', import.meta.url), 'utf8');
+	assert.ok(stage.includes("cpSync(join(dpm, 'dist/dpm_wasm.js'), join(target, 'dpm', 'dpm_wasm.js'));"), String(staged));
+});
+
+// The node entry and world fragments with a stand-in process and path module.
+const pathModule = { resolve: (from, p) => (p.startsWith('/') ? p : (from.replace(/\/+$/, '') + '/' + p).replace(/\/\.\//g, '/')) };
+await test('node FILE resolves a relative script from the working directory', () => {
+	const head = fragment(nodeEntry, 'runScript=async path=>{path=', ';');
+	const resolve = new Function('globalThis', 'path', head.slice('runScript=async path=>{'.length) + 'return path');
+	const g = { process: { cwd: () => '/home/user/app' }, require: (name) => (assert.equal(name, 'path'), pathModule) };
+	assert.equal(resolve(g, 'bom.js'), '/home/user/app/bom.js');
+	assert.equal(resolve(g, './bom.js'), '/home/user/app/bom.js');
+	assert.equal(resolve(g, '/tmp/x.js'), '/tmp/x.js');
+});
+
+await test('node FILE gives the script a require from its own directory', () => {
+	const line = fragment(nodeEntry, 'let dir=path.split("/").slice(0,-1).join("/")||"/",req=', ';');
+	const pick = new Function('globalThis', 'path', line + 'return [dir,req]');
+	const g = { require: 'root', __duskRequireFrom: (dir) => 'from:' + dir };
+	assert.deepEqual(pick(g, '/home/user/app/bom.js'), ['/home/user/app', 'from:/home/user/app']);
+});
+
+await test('node -e requires from the working directory', () => {
+	const head = fragment(nodeEntry, 'try{globalThis.__duskRequireFrom&&(globalThis.require=', ';');
+	const g = { process: { cwd: () => '/home/user/app' }, require: 'root', __duskRequireFrom: (dir) => 'from:' + dir };
+	new Function('globalThis', head.slice(4))(g);
+	assert.equal(g.require, 'from:/home/user/app');
+});
+
+await test('a top-level import() resolves from the working directory', () => {
+	const line = fragment(world, 'globalThis.__import__=request2=>loader.import(request2,', '[eval]")');
+	for (const [cwd, parent] of [['/home/user/app', '/home/user/app/[eval]'], ['/home/user/app/', '/home/user/app/[eval]'], ['/', '/[eval]'], [null, '/[eval]']]) {
+		const g = cwd === null ? {} : { process: { cwd: () => cwd } };
+		const loader = { import: (request, from) => [request, from] };
+		new Function('globalThis', 'loader', line)(g, loader);
+		assert.deepEqual(g.__import__('./hb.mjs'), ['./hb.mjs', parent]);
+		// The loader resolves from dirOf2(parent), which is the cwd.
+		assert.equal(parent.split('/').slice(0, -1).join('/') || '/', (cwd ?? '/').replace(/(.)\/+$/, '$1'));
+	}
+});
+
 console.log('HASHBANG_SUMMARY ' + JSON.stringify({ cases, failures: 0 }));

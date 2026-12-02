@@ -14,6 +14,7 @@ import { NODE_ENTRY_CHUNK, NODE_ENTRY_PATCH_REVISION, patchDuskNodeEntry } from 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const lib = join(root, 'node_modules/@nightnetwork/dusk/lib');
 const nova = join(root, 'node_modules/@nightnetwork/nova');
+const dpm = join(root, 'node_modules/@nightnetwork/dpm');
 const ssh = join(root, 'node_modules/@nightnetwork/lunassh');
 const target = join(root, 'public/dusk');
 const pkg = join(root, 'node_modules/@nightnetwork/dusk/package.json');
@@ -66,6 +67,7 @@ if (
 	existsSync(join(target, 'nova/nova_wasm_bg.wasm')) &&
 	existsSync(join(target, 'ssh/lunassh.wasm')) &&
 	existsSync(join(target, 'ssh/dusk.mjs')) &&
+	existsSync(join(target, 'dpm/dpm_wasm.js')) &&
 	Object.entries(counterAssets).every(([name,text])=>existsSync(join(target,name))&&readFileSync(join(target,name),'utf8')===text) &&
 	existsSync(join(target, 'chunks', WORLD_CHUNK)) &&
 	createHash('sha256')
@@ -102,6 +104,12 @@ for (const [packageName, from] of [
 ]) {
 	if (existsSync(from)) cpSync(from, join(target, packageName));
 }
+// duskjs.js imports the dpm command module (npm, npx, pnpm, dpm) from
+// ./dpm/dpm_wasm.js (patch-dusk-backend.mjs); its wasm is lib's dpm_wasm_bg.wasm.
+if (!existsSync(join(dpm, 'dist/dpm_wasm.js'))) throw Error('Install @nightnetwork/dpm for npm.');
+mkdirSync(join(target, 'dpm'), { recursive: true });
+cpSync(join(dpm, 'dist/dpm_wasm.js'), join(target, 'dpm', 'dpm_wasm.js'));
+if (existsSync(join(dpm, 'LICENSE'))) cpSync(join(dpm, 'LICENSE'), join(target, 'dpm', 'LICENSE'));
 if (!existsSync(nova)) throw Error('Install @nightnetwork/nova for Wisp networking.');
 mkdirSync(join(target, 'nova'), { recursive: true });
 for (const name of ['nova_wasm.js', 'nova_wasm_bg.wasm']) cpSync(join(nova, name), join(target, 'nova', name));

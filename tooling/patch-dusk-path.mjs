@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 import { Script, runInNewContext } from 'node:vm';
 
-export const PATCH_REVISION = 'node-path-posix-join-v2+posix-metadata-signals-stdin-v4+bom-hashbang-v1';
+export const PATCH_REVISION = 'node-path-posix-join-v2+posix-metadata-signals-stdin-v4+bom-hashbang-import-cwd-v2';
 export const WORLD_CHUNK = 'world-BkznAZzk.js';
 const expectedSha256 = '9c6d6301de57a651397d32fb1364e58a60150b8e5482475eb7fa3e23d4450aed';
 const oldJoin = String.raw`join=(...paths)=>paths.filter(Boolean).map((p,i)=>i===0?p.replace(/\\/+$/,""):p.replace(/^\\/+|\\/+$/g,"")).join("/")`;
@@ -95,6 +95,12 @@ const metadataPatches = [
 	[
 		'let source=call4("module.readSource",{path:id,mode:"import"});',
 		'let source=call4("module.readSource",{path:id,mode:"import"});source.charCodeAt(0)===65279&&(source=source.slice(1)),source.startsWith("#!")&&(source="//"+source.slice(2));',
+	],
+	// A top-level import() (node -e, the REPL) resolved relative specifiers
+	// from /, where Node resolves them from the working directory.
+	[
+		'globalThis.__import__=request2=>loader.import(request2,"/")',
+		'globalThis.__import__=request2=>loader.import(request2,(globalThis.process&&globalThis.process.cwd?globalThis.process.cwd():"").replace(/[/]+$/,"")+"/[eval]")',
 	],
 ];
 

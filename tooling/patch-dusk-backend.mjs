@@ -8,7 +8,7 @@
 // fail closed.
 import { createHash } from 'node:crypto';
 
-export const BACKEND_PATCH_REVISION = 'dusk-injected-persistent-backend-v8-host-binary-spawn';
+export const BACKEND_PATCH_REVISION = 'dusk-injected-persistent-backend-v9-host-binary-spawn-dpm-module';
 const expectedSha256 = '20da7079d741ed990b736e0bc4fa5451b6e2af5aeced596a1788008d548020be';
 const original =
 	'  const persistent = ((options == null ? void 0 : options.fs) ?? "tfs") === "memory" ? createMemoryBackend() : await createTfsBackend();';
@@ -108,7 +108,13 @@ export const patchDuskBackend = (source) => {
 		'      exit: (async () => {\n' +
 		'        const call = { args: context.args, cwd: context.cwd, env: context.env };\n' +
 		'        if (stdinBytes) call.stdin = stdinBytes;\n' +
-		'        const result = await hostBinary(call);\n' +
+		'        let result;\n' +
+		'        try {\n' +
+		'          result = await hostBinary(call);\n' +
+		'        } catch (error) {\n' +
+		'          await context.stderr(new TextEncoder().encode(cmd.split("/").pop() + ": " + (error && error.message || error) + "\\n"));\n' +
+		'          return 1;\n' +
+		'        }\n' +
 		'        const toBytes = (data) => data instanceof Uint8Array ? data : new TextEncoder().encode(data ?? "");\n' +
 		'        const out = toBytes(result.stdout), err = toBytes(result.stderr);\n' +
 		'        if (out.length) await context.stdout(out);\n' +
@@ -127,6 +133,12 @@ export const patchDuskBackend = (source) => {
 	// of a script. Strip both, keeping the line so line numbers hold.
 	replace('      body = `(new Function(__fs.readFile(${JSON.stringify(cmd)})))();`;\n    }\n    if (body.startsWith("#!")) body = body.slice(body.indexOf("\\n") + 1);',
 		'      body = `(new Function(__fs.readFile(${JSON.stringify(cmd)}).replace(/^\\\\uFEFF?(?:#![^\\\\n]*)?/, "")))();`;\n    }\n    if (body.charCodeAt(0) === 65279) body = body.slice(1);\n    if (body.startsWith("#!")) body = body.slice(body.indexOf("\\n") + 1);');
+	// The dpm command module is a bare specifier, which nothing maps in the
+	// browser (no import map), so every npm, npx, pnpm and dpm run rejected
+	// before dpm started. stage-dusk serves the same package file next to
+	// duskjs.js; its wasm is already dpm_wasm_bg.wasm there.
+	replace('createDpmWasmCommandLoader(() => import("@nightnetwork/dpm"), dpmWasmUrl);',
+		'createDpmWasmCommandLoader(() => import("./dpm/dpm_wasm.js"), dpmWasmUrl);');
 	// new Worker(file) from worker_threads loads its file the same way.
 	replace('              body = `(new Function(__fs.readFile(${JSON.stringify(filename)})))();`;',
 		'              body = `(new Function(__fs.readFile(${JSON.stringify(filename)}).replace(/^\\\\uFEFF?(?:#![^\\\\n]*)?/, "")))();`;');
