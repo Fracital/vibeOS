@@ -1169,15 +1169,22 @@ const stage = (spec) => {
 	if(missingScripts.length)console.log(`stage-native: ${spec.id}: build chain files not found, not listed in the manifest: ${missingScripts.map(display).join(', ')}`);
 	const scripts = chain.filter((path) => existsSync(path)).map((path) => ({ path: display(path), sha256: sha256(path) }));
 	// Some session-www files are pure JS and ship from the source tree: the
-	// wasm build only copies them (build-vibeos-session-wasm.sh line 856).
-	// Prefer source over the .parity copy so an edit to this file lands in
-	// the next build without rebuilding every session wasm module; the wasm
-	// rebuild would copy the same bytes a second later. Keeps the fast-boot
-	// session's earlyModules switch (train-6) in sync with the source.
-	const sessionWwwSourceNames = new Set(['vibeos-session.mjs', 'guest-timezone.mjs', 'index.html']);
+	// wasm build only copies them (build-vibeos-session-wasm.sh line 856 for
+	// vibeos-session.mjs, line 850 for broadway-split.js and friends).
+	// Prefer source over the .parity copy so an edit to these files lands
+	// in the next stage without rebuilding every session wasm module; the
+	// wasm rebuild would copy the same bytes a second later. Keeps the
+	// fast-boot gates (train-6 earlyModules in vibeos-session.mjs, the
+	// broadwayd deferral in broadway-split.js) in sync with the source.
+	const sessionWwwSources = {
+		'vibeos-session.mjs': 'wasm/xfce/vibeos-session-wasm/www',
+		'guest-timezone.mjs': 'wasm/xfce/vibeos-session-wasm/www',
+		'index.html': 'wasm/xfce/vibeos-session-wasm/www',
+		'broadway-split.js': 'wasm/xfce/broadway-wasm/www',
+	};
 	const fromPath = (name) => {
-		if(spec.id === 'session' && sessionWwwSourceNames.has(name)){
-			const src = join(root, 'wasm/xfce/vibeos-session-wasm/www', name);
+		if(spec.id === 'session' && sessionWwwSources[name]){
+			const src = join(root, sessionWwwSources[name], name);
 			if(existsSync(src))return src;
 		}
 		return join(www, name);

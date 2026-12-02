@@ -1,5 +1,5 @@
 import { nativeKernelFeaturesWanted } from './nativeKernelFeatures';
-import { defaultNativePortSelected } from '../vgtk/platform/nativeDefaults';
+import { defaultNativePortSelected, nativePortSelected } from '../vgtk/platform/nativeDefaults';
 import { forwardGlobalNativeSelectors } from './nativeSessionSelectors';
 // The vibeOS native session (docs/VIBEOS_NATIVE_SESSION.md): one hidden
 // frame runs the session runtime (wasm/xfce/vibeos-session-wasm, staged as
@@ -660,8 +660,22 @@ const ensureSession = (api: DesktopAPI | null, app: NativeSessionApp | null): Pr
 		)
 			nativeHost ??= await import('./nativeHost');
 		nativeHost?.installNativeHost();
-		const sessionQuery = new URLSearchParams({ wm: '1' });
+		// wm=1 tells the session page to attach to window.parent.vibeosGtkWm
+		// and start the vibeOS WM path (one xfwm4 kernel process, one
+		// broadwayd daemon on the page via broadway-split.js). On train-6
+		// defaults every GTK program is a JS port (src/vgtk/platform/
+		// nativeDefaults.ts), no wasm GTK client will ever connect to
+		// broadwayd, and the page has no need for the WM attach. Gate wm on
+		// "any wasm GTK program reachable in this boot": the same URL switches
+		// that keep gtk-shell.wasm in the session's earlyModules (train-6
+		// gtk-shell/xfconf-query skip commit d835428ff /
+		// wasm/xfce/vibeos-session-wasm/www/vibeos-session.mjs). With wm=0 the
+		// session skips both the manager attach and the xfwm4 kernel process,
+		// and broadwayd.wasm (4.3 MB) is not loaded on the page.
 		const pageQuery = new URLSearchParams(location.search);
+		const gtkWasmProgramIds = ['panel', 'xfdesktop', 'notifyd', 'taskmanager', 'appfinder', 'session', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'notifyd-config', 'thunar', 'terminal', 'mousepad'];
+		const anyGtkWasm = gtkWasmProgramIds.some(id => !nativePortSelected(pageQuery, id));
+		const sessionQuery = new URLSearchParams(anyGtkWasm ? { wm: '1' } : {});
 		forwardGlobalNativeSelectors(pageQuery,sessionQuery);
 		// Keep the default path independent of the native shell code and worker.
 		if (pageQuery.has('native-all') || [...pageQuery.keys()].some(key => key.startsWith('native-')) || defaultNativePortSelected(pageQuery)) {

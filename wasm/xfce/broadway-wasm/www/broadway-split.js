@@ -277,5 +277,33 @@ async function start() {
 	});
 }
 
-start().catch((err)=>record(`vibeos-host: FAIL start ${err && err.stack ? err.stack : err}`));
+// Boot-eager start when a GTK wasm program is reachable on this boot,
+// deferred start otherwise. Every GTK wasm program is replaced by its JS
+// port on train-6 (src/vgtk/platform/nativeDefaults.ts defaultNativePorts),
+// so broadwayd.wasm (4.3 MB) is dead weight on a default cold load. A later
+// vibeosSpawn call (another process on this page, or a wasm opt-in with
+// native-<id>=0) starts it on demand through ensureDaemon().
+const gtkWasmProgramIds = ['panel', 'xfdesktop', 'notifyd', 'taskmanager', 'appfinder', 'session', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'notifyd-config', 'thunar', 'terminal', 'mousepad'];
+const jsPortDefaults = new Set(['panel', 'xfdesktop', 'notifyd', 'taskmanager', 'appfinder', 'session', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'xfconf-query', 'notifyd-config', 'thunar', 'terminal', 'mousepad', 'fastfetch', 'busybox', 'screenshooter']);
+const startQuery = new URLSearchParams(location.search);
+const isJsPortOn = (id)=>(startQuery.get('native-'+id) ?? startQuery.get('native-all') ?? (jsPortDefaults.has(id) ? '1' : null)) === '1';
+const anyGtkWasm = gtkWasmProgramIds.some((id)=>!isJsPortOn(id));
+let starting = null;
+const ensureDaemon = ()=>(starting ??= start().catch((err)=>{record(`vibeos-host: FAIL start ${err && err.stack ? err.stack : err}`); starting = null; throw err;}));
+if(anyGtkWasm) {
+	void ensureDaemon();
+} else {
+	// Deferred boot: expose a lazy vibeosSpawn that starts broadwayd on
+	// first call. Until a GTK wasm process asks for it the 4.3 MB
+	// broadwayd.wasm and the ~270 KB broadwayd.js never load. The native
+	// session page sets wm=0 in this configuration (src/dom/nativeSession.ts),
+	// so vibeosGtkWm.attach is also skipped and the deferred daemon never
+	// gets opened unless an explicit native-<id>=0 opts a wasm program in.
+	window.vibeosSpawn = async (name, args, options) => { await ensureDaemon(); return spawn(name, args, options); };
+	window.vibeosSplitFlush = () => {};
+	window.vibeosClients = clients;
+	if(window.vibeosSplitReady) window.vibeosSplitReady();
+	record('vibeos-host: broadwayd deferred (all-JS default; loads on first vibeosSpawn)');
+}
+window.vibeosEnsureDaemon = ensureDaemon;
 })();
