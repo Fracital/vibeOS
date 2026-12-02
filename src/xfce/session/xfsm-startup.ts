@@ -121,11 +121,15 @@ export class XfsmStartup {
 					() => finish(false),
 				);
 				await completed;
-				if (!registered) {
-					active = false;
+				// xfsm_startup_timeout -> xfsm_startup_handle_failed_startup: a client
+				// that does not register within STARTUP_TIMEOUT keeps running, the
+				// session only stops waiting for it. Stopping a live one here killed the
+				// native panel whenever a cold boot took over 8 s (status 0 exit, legacy
+				// shell; panel 6-boot gate, boot 4, 2026-12-02). One that already exited
+				// or failed to start has nothing left to stop.
+				if (!registered && !active) {
 					this.nativeClients.delete(properties);
 					off();
-					await launched.lifecycle.stop().catch(() => {});
 				}
 				return registered ? 'registered' : 'client-failed';
 			}
