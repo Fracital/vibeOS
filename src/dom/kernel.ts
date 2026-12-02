@@ -1100,10 +1100,17 @@ const bootstrap = async (): Promise<VibeKernel> => {
 			// prompts, expression echo, tracebacks, KeyboardInterrupt text and
 			// EOF behaviour match a real python3 session.
 			const REPL_SOURCE = [
-				"import sys, code",
+				"import sys, code, linecache",
 				"_help = 'Type ' + chr(34) + 'help' + chr(34) + ', ' + chr(34) + 'copyright' + chr(34) + ', ' + chr(34) + 'credits' + chr(34) + ' or ' + chr(34) + 'license' + chr(34) + ' for more information.'",
 				"_banner = 'Python ' + sys.version + ' on ' + sys.platform + chr(10) + _help",
-				"code.InteractiveConsole(locals={'__name__': '__main__', '__doc__': None}, filename='<stdin>').interact(banner=_banner, exitmsg='')",
+				// Register each entered statement in linecache so a traceback shows
+				// the offending source line and its PEP 657 caret, as CPython's own
+				// interactive interpreter does.
+				"class _Console(code.InteractiveConsole):",
+				"    def runsource(self, source, filename='<stdin>', symbol='single'):",
+				"        linecache.cache[filename] = (len(source), None, source.splitlines(True), filename)",
+				"        return code.InteractiveConsole.runsource(self, source, filename, symbol)",
+				"_Console(locals={'__name__': '__main__', '__doc__': None}, filename='<stdin>').interact(banner=_banner, exitmsg='')",
 			].join(LF);
 			const main = async () => {
 				const proc = globalThis.process;
