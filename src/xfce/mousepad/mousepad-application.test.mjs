@@ -52,9 +52,10 @@ test('quit aborts on cancellation and restores session handler',async()=>{
 	assert.equal(await app.actionQuit(),true);
 	assert.equal(app.windows.length,0);
 });
-test('mousepad execs are kernel CLI processes, default off',()=>{
+test('mousepad execs are kernel CLI processes, on by default since train 6',()=>{
 	const registry=new NativePortRegistry([port]);
-	assert.equal(registry.route('',['mousepad']),'wasm');
+	assert.equal(registry.route('',['mousepad']),'cli');
+	assert.equal(registry.route('?native-mousepad=0',['mousepad']),'wasm');
 	assert.equal(registry.route('?native-mousepad=1',['/usr/bin/mousepad','a.txt']),'cli');
 	assert.deepEqual(registry.metadata('?native-mousepad=1')[0].cliNames,['mousepad']);
 });
