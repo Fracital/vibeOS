@@ -64,6 +64,7 @@ const workerMain = (): void => {
 		pyimport(name: string): { last_exc?: { code: unknown } & PyProxy; stdout: { flush(): void }; stderr: { flush(): void } };
 		runPython(code: string): unknown;
 		runPythonAsync(code: string): Promise<unknown>;
+		loadPackagesFromImports(code: string, options?: { messageCallback?: () => void; errorCallback?: () => void }): Promise<unknown>;
 	}
 	// The slice of Emscripten's filesystem that a mounted backend touches.
 	interface EmNode {
@@ -321,6 +322,27 @@ const workerMain = (): void => {
 			python.runPython(
 				`\nimport sys, io\nsys.argv = ${JSON.stringify(m.argv)}\nsys.stdin = ${m.tty?.[0]?'sys.__stdin__':'io.StringIO('+JSON.stringify(m.stdin)+')'}\n${m.cwd ? `import os as _os\ntry:\n _os.makedirs(${JSON.stringify(m.cwd)}, exist_ok=True); _os.chdir(${JSON.stringify(m.cwd)})\nexcept Exception: pass\n` : ''}${m.scriptPath ? `__file__ = ${JSON.stringify(m.scriptPath)}` : ''}\n`
 			);
+			// The worker's interpreter is shared across runs, so a program that
+			// closes sys.stdout (python3 -m json.tool does `with sys.stdout:`) would
+			// break every later run. Wrap stdout/stderr so close only flushes, as a
+			// real process's streams are not closed from under the next process.
+			// Also set HOME to the guest home (/home/user, not Pyodide's
+			// /home/pyodide) and add pip's persisted user site to the path.
+			python.runPython(
+				"import os as _vos, site as _vsite\n_vos.environ['HOME'] = '/home/user'\n" +
+				"class _VibeStream:\n" +
+				" def __init__(self, f): object.__setattr__(self, '_f', f)\n" +
+				" def __getattr__(self, n): return getattr(object.__getattribute__(self, '_f'), n)\n" +
+				" def __enter__(self): return self\n" +
+				" def __exit__(self, *a): object.__getattribute__(self, '_f').flush(); return False\n" +
+				" def close(self): object.__getattribute__(self, '_f').flush()\n" +
+				"if type(sys.stdout).__name__ != '_VibeStream': sys.stdout = _VibeStream(sys.stdout)\n" +
+				"if type(sys.stderr).__name__ != '_VibeStream': sys.stderr = _VibeStream(sys.stderr)\n" +
+				"try:\n _vsite.addsitedir('/home/user/.local/lib/python' + ('%d.%d' % sys.version_info[:2]) + '/site-packages')\nexcept Exception: pass\n"
+			);
+			// Load any Pyodide package the code imports (micropip, numpy, ...), so
+			// `import micropip` works without an explicit install step.
+			try { await python.loadPackagesFromImports(m.code, { messageCallback: () => {}, errorCallback: () => {} }); } catch { /* offline, or an unknown import raises in Python as usual */ }
 			await python.runPythonAsync(m.code);
 		} catch (error) {
 			if ((error as { type?: unknown }).type === 'SystemExit') [exitCode, stderr] = exitStatus(python);

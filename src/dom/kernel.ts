@@ -42,6 +42,146 @@ export const KERNEL_ENV: Record<string, string> = {
 	DSH_PROMPT: '\u2b22 user@vibeos:',
 };
 
+// pip for python3, on Pyodide's micropip. micropip installs into Pyodide's own
+// site-packages, which a reload discards, so pip copies the newly installed top
+// level entries into the persisted user site under ~/.local (pythonStream.ts
+// adds that directory to sys.path on every run, as `pip install --user` and a
+// Linux user site do). It runs as `pip`, `pip3` and `python3 -m pip`. Output
+// and exit codes follow real pip for install, uninstall, list, freeze and
+// show, as far as micropip allows; a package with no pure-Python or Pyodide
+// wheel fails with micropip's message, the way pip fails when no wheel exists.
+const PIP_SOURCE = [
+	'import sys, os, asyncio, shutil, glob',
+	'def _usersite():',
+	"    p = os.path.expanduser('~/.local/lib/python%d.%d/site-packages' % sys.version_info[:2])",
+	'    os.makedirs(p, exist_ok=True)',
+	'    return p',
+	'def _purelib():',
+	'    import sysconfig',
+	"    return sysconfig.get_path('purelib')",
+	'def _dists():',
+	'    import importlib.metadata as md',
+	'    seen = {}',
+	'    for d in md.distributions():',
+	"        nm = d.metadata['Name']",
+	'        if nm and nm not in seen:',
+	'            seen[nm] = d.version',
+	'    return sorted(seen.items(), key=lambda kv: kv[0].lower())',
+	'async def _amain(argv):',
+	'    site = _usersite()',
+	'    if site not in sys.path:',
+	'        sys.path.insert(0, site)',
+	'    import importlib',
+	'    importlib.invalidate_caches()',
+	'    import io, pyodide_js',
+	"    await pyodide_js.loadPackage('micropip', messageCallback=lambda m: None, errorCallback=lambda m: None)",
+	'    import micropip',
+	"    if not argv or argv[0] in ('-h', '--help', 'help'):",
+	"        sys.stdout.write('Usage: pip <command> [options]' + chr(10) + 'Commands: install, uninstall, list, freeze, show' + chr(10))",
+	'        return 0',
+	'    cmd, rest = argv[0], argv[1:]',
+	"    reqs = [x for x in rest if not x.startswith('-')]",
+	"    if cmd == 'install':",
+	'        if not reqs:',
+	"            sys.stderr.write('ERROR: You must give at least one requirement to install' + chr(10))",
+	'            return 1',
+	'        pl = _purelib()',
+	'        before = set(os.listdir(pl)) if os.path.isdir(pl) else set()',
+	"        sys.stdout.write('Collecting ' + ' '.join(reqs) + chr(10))",
+	'        _hold = sys.stdout',
+	'        sys.stdout = io.StringIO()',
+	'        try:',
+	'            await micropip.install(reqs)',
+	'        except Exception as e:',
+	'            sys.stdout = _hold',
+	"            sys.stderr.write('ERROR: ' + str(e) + chr(10))",
+	'            return 1',
+	'        sys.stdout = _hold',
+	'        after = set(os.listdir(pl)) if os.path.isdir(pl) else set()',
+	'        for entry in sorted(after - before):',
+	'            src = os.path.join(pl, entry)',
+	'            dst = os.path.join(site, entry)',
+	'            try:',
+	'                if os.path.isdir(src):',
+	'                    if os.path.isdir(dst):',
+	'                        shutil.rmtree(dst)',
+	'                    shutil.copytree(src, dst)',
+	'                else:',
+	'                    shutil.copy2(src, dst)',
+	'            except Exception:',
+	'                pass',
+	'        _inst = dict(_dists())',
+	'        _msg = []',
+	'        for _r in reqs:',
+	"            _rn = _r.lower().replace('_', '-')",
+	'            _k = next((k for k in _inst if k.lower() == _rn), _r)',
+	'            _v = _inst.get(_k)',
+	"            _msg.append(_k + '-' + _v if _v else _k)",
+	"        sys.stdout.write('Successfully installed ' + ' '.join(_msg) + chr(10))",
+	'        return 0',
+	"    if cmd == 'uninstall':",
+	'        import importlib.metadata as md',
+	'        installed = dict(_dists())',
+	'        removed = []',
+	'        for name in reqs:',
+	"            key = next((k for k in installed if k.lower() == name.lower().replace('_', '-')), None)",
+	'            if key is None:',
+	"                sys.stderr.write('WARNING: Skipping ' + name + ' as it is not installed.' + chr(10))",
+	'                continue',
+	'            try:',
+	'                dist = md.distribution(key)',
+	'                files = dist.files or []',
+	'            except Exception:',
+	'                files = []',
+	'            for base in (site, _purelib()):',
+	'                for f in files:',
+	'                    try:',
+	'                        os.remove(os.path.join(base, str(f)))',
+	'                    except Exception:',
+	'                        pass',
+	"                for di in glob.glob(os.path.join(base, key.replace('-', '_') + '*.dist-info')):",
+	'                    shutil.rmtree(di, ignore_errors=True)',
+	'            try:',
+	'                micropip.uninstall([key])',
+	'            except Exception:',
+	'                pass',
+	"            removed.append(key + '-' + str(installed[key]))",
+	'        if removed:',
+	"            sys.stdout.write('Successfully uninstalled ' + ' '.join(removed) + chr(10))",
+	'        return 0',
+	"    if cmd in ('list', 'freeze'):",
+	'        rows = _dists()',
+	"        if cmd == 'freeze':",
+	'            for n, v in rows:',
+	"                sys.stdout.write(n + '==' + v + chr(10))",
+	'        else:',
+	"            sys.stdout.write('Package Version' + chr(10) + '------- -------' + chr(10))",
+	'            for n, v in rows:',
+	"                sys.stdout.write(n + ' ' + v + chr(10))",
+	'        return 0',
+	"    if cmd == 'show':",
+	'        import importlib.metadata as md',
+	'        rc = 0',
+	'        for name in reqs:',
+	'            try:',
+	'                d = md.distribution(name)',
+	"                sys.stdout.write('Name: ' + str(d.metadata['Name']) + chr(10) + 'Version: ' + str(d.version) + chr(10) + 'Summary: ' + str(d.metadata.get('Summary') or '') + chr(10))",
+	'            except md.PackageNotFoundError:',
+	"                sys.stderr.write('WARNING: Package(s) not found: ' + name + chr(10))",
+	'                rc = 1',
+	'        return rc',
+	"    sys.stderr.write('ERROR: unknown command ' + chr(34) + cmd + chr(34) + chr(10))",
+	'    return 2',
+	'try:',
+	'    _rc = asyncio.get_event_loop().run_until_complete(_amain(sys.argv[1:]))',
+	'except SystemExit:',
+	'    raise',
+	'except Exception as _e:',
+	"    sys.stderr.write('pip: ' + str(_e) + chr(10))",
+	'    _rc = 1',
+	'sys.exit(_rc)',
+].join('\n');
+
 export type KernelPhase = 'idle' | 'loading' | 'booting' | 'ready' | 'error';
 export interface KernelStatus {
 	phase: KernelPhase;
@@ -1114,17 +1254,20 @@ const bootstrap = async (): Promise<VibeKernel> => {
 				"        return code.InteractiveConsole.runsource(self, source, filename, symbol)",
 				"_Console(locals={'__name__': '__main__', '__doc__': None}, filename='<stdin>').interact(banner=_banner, exitmsg='')",
 			].join(LF);
+			const PIP_DRIVER = ${JSON.stringify(PIP_SOURCE)};
 			const main = async () => {
 				const proc = globalThis.process;
 				if (!proc) return 1;
 				const argv = proc.argv.slice(1);
-				let inlineCode = null, scriptPath = null, readFromStdin = false, scriptArgs = [], showVersion = false, showHelp = false;
+				let inlineCode = null, scriptPath = null, moduleName = null, readFromStdin = false, scriptArgs = [], showVersion = false, showHelp = false;
 				for (let i = 0; i < argv.length; i++) {
 					const a = argv[i];
 					if (a === "-c" && i + 1 < argv.length) { inlineCode = argv[i + 1]; for (let j = i + 2; j < argv.length; j++) scriptArgs.push(argv[j]); break; }
+					if (a === "-m" && i + 1 < argv.length) { moduleName = argv[i + 1]; for (let j = i + 2; j < argv.length; j++) scriptArgs.push(argv[j]); break; }
 					if (a === "--version" || a === "-V") { showVersion = true; break; }
 					if (a === "--help" || a === "-h") { showHelp = true; break; }
 					if (a === "-") { readFromStdin = true; for (let j = i + 1; j < argv.length; j++) scriptArgs.push(argv[j]); break; }
+					if (a === "-u" || a === "-E" || a === "-B" || a === "-s" || a === "-I") continue;
 					if (a.startsWith("-") && a.length > 1) { proc.stderr.write("python3: unrecognized option: " + a + LF); proc.exit && proc.exit(2); return 2; }
 					scriptPath = a; for (let j = i + 1; j < argv.length; j++) scriptArgs.push(argv[j]); break;
 				}
@@ -1135,7 +1278,7 @@ const bootstrap = async (): Promise<VibeKernel> => {
 				}
 				const cwd = cwdOf(proc);
 				const finish = (r) => { if (r.stdout) proc.stdout.write(r.stdout); if (r.stderr) proc.stderr.write(r.stderr); const c = r.exitCode == null ? 0 : r.exitCode; proc.exit && proc.exit(c); return c; };
-				if (inlineCode === null && scriptPath === null && !readFromStdin) {
+				if (inlineCode === null && scriptPath === null && moduleName === null && !readFromStdin) {
 					const piped = readStdinAll();
 					if (piped.length > 0) {
 						try { return finish(call("python.exec", { code: piped, argv: ["python3", ...scriptArgs], stdin: "", cwd })); }
@@ -1161,7 +1304,15 @@ const bootstrap = async (): Promise<VibeKernel> => {
 				}
 				let code, displayName = "<string>";
 				const stdin = readStdinAll();
-				if (inlineCode !== null) { code = inlineCode; displayName = "<-c>"; }
+				if (moduleName !== null) {
+					displayName = moduleName;
+					// pip is driven by micropip, not a module on disk; every other
+					// module runs through runpy, as python3 -m MODULE does.
+					code = moduleName === "pip" || moduleName === "micropip"
+						? PIP_DRIVER
+						: "import runpy\nrunpy.run_module(" + JSON.stringify(moduleName) + ", run_name=" + JSON.stringify("__main__") + ", alter_sys=True)\n";
+				}
+				else if (inlineCode !== null) { code = inlineCode; displayName = "<-c>"; }
 				else if (readFromStdin) { code = stdin; displayName = "<stdin>"; }
 				else {
 					const fs = globalThis.__fs;
@@ -1178,6 +1329,34 @@ const bootstrap = async (): Promise<VibeKernel> => {
 			record._exitReserved = true;
 			record.__mainPromise = main();
 			record.__mainPromise.catch(error => { globalThis.process?.stderr.write(String(error) + LF); globalThis.process?.exit(1); });
+		})();
+	`
+	);
+	// pip and pip3 are `python3 -m pip`: the micropip-backed pip driver above.
+	for (const pipPath of ['/bin/pip', '/bin/pip3', '/usr/bin/pip', '/usr/bin/pip3']) manager.registerBinary(
+		pipPath,
+		String.raw`
+		"use strict";
+		(() => {
+			const proc = globalThis.process;
+			const ipc = globalThis.ipc;
+			if (!proc || !ipc) { proc && proc.exit && proc.exit(1); return; }
+			const args = proc.argv.slice(1);
+			const env = {};
+			try { for (const entry of Object.entries(proc.env || {})) env[entry[0]] = String(entry[1]); } catch {}
+			let cwd = "/home/user";
+			try { if (typeof proc.cwd === "function") { const c = proc.cwd(); if (c) cwd = c; } } catch {}
+			const decode = (b) => { let s = ""; for (const x of (b || [])) s += String.fromCharCode(x & 255); return s; };
+			let r;
+			try { r = ipc.send({ f: "process.spawnSync", command: "/bin/python3", args: ["-m", "pip"].concat(args), options: { cwd, env } }); }
+			catch (e) { proc.stderr.write("pip: " + (e && e.message || e) + "\n"); proc.exit && proc.exit(1); return; }
+			if (r && r.error) { proc.stderr.write("pip: " + r.error + "\n"); proc.exit && proc.exit(1); return; }
+			const v = r && r.value;
+			if (v) {
+				if (v.stdout) proc.stdout.write(decode(v.stdout));
+				if (v.stderr) proc.stderr.write(decode(v.stderr));
+				proc.exit && proc.exit(v.status || 0);
+			} else { proc.exit && proc.exit(0); }
 		})();
 	`
 	);
