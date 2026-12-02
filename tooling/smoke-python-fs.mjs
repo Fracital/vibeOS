@@ -1,69 +1,23 @@
 // Browser regression for python3 running against the guest filesystem: files
 // python3 writes are the user's real files (cat reads them), python3 reads the
 // user's files, os.listdir and os.getcwd follow the cwd, and a shebang script
-// writes a file. Uses a disposable Chromium CDP tab, the same harness as
-// smoke-repl-errors.mjs. It writes only under a scratch dir it removes.
+// writes a file. It imports /src/dom/kernel.ts, so point VIBEOS_TEST_URL at a
+// dev server that serves the source. It starts its own headless Chromium on a
+// private port with a throwaway profile (tooling/cdp-browser.mjs); it never
+// attaches to an existing browser and never touches the estrogen CDP port 9357.
 import assert from 'node:assert/strict';
+import { launchBrowser, openPage } from './cdp-browser.mjs';
 
 const origin = process.env.VIBEOS_TEST_URL ?? 'http://127.0.0.1:4342/';
-const endpoint = 'http://127.0.0.1:' + (process.env.VIBEOS_CDP_PORT ?? '9357');
-let page;
-let socket;
-let nextId = 0;
-const pending = new Map();
-const browserErrors = [];
-const send = (method, params = {}) =>
-	new Promise((resolve, reject) => {
-		const id = ++nextId;
-		const timeout = setTimeout(() => {
-			pending.delete(id);
-			reject(Error('CDP timeout: ' + method));
-		}, 40000);
-		pending.set(id, {
-			resolve: (result) => { clearTimeout(timeout); resolve(result); },
-			reject: (error) => { clearTimeout(timeout); reject(error); },
-		});
-		socket.send(JSON.stringify({ id, method, params }));
-	});
-const evaluate = async (expression) => {
-	const response = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
-	if (response.exceptionDetails)
-		throw Error(response.exceptionDetails.exception?.description ?? response.exceptionDetails.text);
-	return response.result.value;
-};
-const waitFor = async (expression, test, label) => {
-	for (let attempt = 0; attempt < 200; attempt++) {
-		const value = await evaluate(expression);
-		if (test(value)) return value;
-		await new Promise((resolve) => setTimeout(resolve, 100));
-	}
-	throw Error('Timed out waiting for ' + label);
-};
+const port = Number(process.env.VIBEOS_CDP_PORT) || 9412;
+assert.ok(port !== 9357, 'refusing to use the estrogen CDP port 9357');
+
+const browser = await launchBrowser(port, 'python-fs');
 try {
-	const created = await fetch(endpoint + '/json/new?about:blank', { method: 'PUT' });
-	assert.ok(created.ok, 'Could not create disposable CDP browser tab');
-	page = await created.json();
-	socket = new WebSocket(page.webSocketDebuggerUrl);
-	await new Promise((resolve, reject) => {
-		socket.addEventListener('open', resolve, { once: true });
-		socket.addEventListener('error', reject, { once: true });
-	});
-	socket.addEventListener('message', ({ data }) => {
-		const message = JSON.parse(data);
-		if (message.method === 'Runtime.exceptionThrown')
-			browserErrors.push(message.params.exceptionDetails.exception?.description ?? message.params.exceptionDetails.text);
-		if (!message.id) return;
-		const request = pending.get(message.id);
-		if (!request) return;
-		pending.delete(message.id);
-		if (message.error) request.reject(Error(JSON.stringify(message.error)));
-		else request.resolve(message.result);
-	});
-	await send('Page.enable');
-	await send('Runtime.enable');
-	await send('Page.navigate', { url: origin });
-	await waitFor('document.querySelector("#vibeos-root")?.dataset.booted', (v) => v === 'true', 'vibeOS boot');
-	await evaluate(`(async () => {
+	const page = await openPage(browser.endpoint);
+	await page.goto(origin);
+	await page.waitFor('document.querySelector("#vibeos-root")?.dataset.booted', 'vibeOS boot', 180000, (v) => v === 'true');
+	await page.eval(`(async () => {
 		const k = await (await import('/src/dom/kernel.ts')).getKernel();
 		window.__fsk = k;
 		const dir = '/home/user/pyfs-smoke';
@@ -74,7 +28,7 @@ try {
 		window.__fsdir = dir;
 		return true;
 	})()`);
-	const run = (cmd) => evaluate(`(async () => { const r = await window.__fsk.exec(${JSON.stringify(cmd)}, { cwd: window.__fsdir }); return { stdout: r.stdout, stderr: r.stderr, exitCode: r.exitCode }; })()`);
+	const run = (cmd) => page.eval(`(async () => { const r = await window.__fsk.exec(${JSON.stringify(cmd)}, { cwd: window.__fsdir }); return { stdout: r.stdout, stderr: r.stderr, exitCode: r.exitCode }; })()`);
 
 	const failures = [];
 	const expect = async (name, cmd, test) => {
@@ -95,16 +49,15 @@ try {
 		(r) => r.exitCode === 0 && /'guest.txt'/.test(r.stdout) && /'out.txt'/.test(r.stdout));
 	await expect('os.getcwd follows the process cwd',
 		`python3 -c "import os; print(os.getcwd())"`,
-		(r) => r.exitCode === 0 && r.stdout.trim() === (process.env.VIBEOS_FS_SMOKE_DIR ?? '/home/user/pyfs-smoke'));
+		(r) => r.exitCode === 0 && r.stdout.trim() === '/home/user/pyfs-smoke');
 	await expect('a shebang python3 script writes a file',
 		`./mk.py && cat made.txt`,
 		(r) => r.exitCode === 0 && r.stdout === 'by shebang');
 
-	await evaluate(`window.__fsk.exec('rm -rf ' + JSON.stringify(window.__fsdir))`);
-	if (browserErrors.length) failures.push({ case: 'browser exceptions', reason: JSON.stringify(browserErrors) });
+	await page.eval(`window.__fsk.exec('rm -rf ' + JSON.stringify(window.__fsdir))`);
+	if (page.errors.length) failures.push({ case: 'browser exceptions', reason: JSON.stringify(page.errors.slice(0, 5)) });
 	console.log('PYFS_SUMMARY', JSON.stringify({ failures }));
 	assert.deepEqual(failures, [], 'python3 guest filesystem regressions');
 } finally {
-	if (socket?.readyState === WebSocket.OPEN) socket.close();
-	if (page) await fetch(endpoint + '/json/close/' + page.id).catch(() => {});
+	await browser.close();
 }
