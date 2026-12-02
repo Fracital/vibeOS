@@ -822,11 +822,15 @@ const runChromium = async (origin) => {
 						const session = frame.contentWindow.vibeosSession;
 						const daemon = frame.contentWindow.vibeosDaemon;
 						const display = frame.contentWindow.vibeosDisplay;
-						if(!session || (!daemon && !display))return null;
+						// The all-JS boot defers broadwayd until a wasm GTK program
+						// starts (fast-boot, train 6), so a session with JS ports only
+						// has no daemon or display; its panel and desktop are the JS
+						// docks and desktop below.
+						if(!session)return null;
 						return {
 							base: new URL('.', frame.src).pathname,
 							processes: session.processes().map(proc => proc.name),
-							tops: JSON.parse(display ? await display.toplevels() : daemon.UTF8ToString(daemon._broadway_wasm_toplevels_json())),
+							tops: display ? JSON.parse(await display.toplevels()) : daemon ? JSON.parse(daemon.UTF8ToString(daemon._broadway_wasm_toplevels_json())) : [],
 							// the JS xfdesktop port's desktop surface (default on); the
 							// wasm xfdesktop is the Broadway DESKTOP toplevel instead
 							jsDesktop: (() => { const e = document.querySelector('.vgtk-xfdesktop-monitor'); if (!e || !e.getClientRects().length) return null; const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 ? { width: r.width, height: r.height, js: true } : null; })(),
@@ -865,7 +869,11 @@ const runChromium = async (origin) => {
 				const message = fresh.find(node => node.querySelector('.vo-native-gtk-message'));
 				if(message)return {kind: 'message', id: message.dataset.windowId, text: message.querySelector('.vo-native-gtk-message').textContent};
 				const gtk = fresh.find(node => node.dataset.gtkProgram && node.querySelector('.vo-gtk-holder canvas'));
-				return gtk ? {kind: 'session', id: gtk.dataset.windowId, program: gtk.dataset.gtkProgram, pid: Number(gtk.dataset.gtkPid)} : null;
+				if(gtk)return {kind: 'session', id: gtk.dataset.windowId, program: gtk.dataset.gtkProgram, pid: Number(gtk.dataset.gtkPid)};
+				// a JS port (the default since train 6) is a vgtk window: the desktop
+				// marks data-window-program and data-gtk-pid, and it has no GDK canvas
+				const port = fresh.find(node => node.dataset.windowProgram && node.dataset.gtkPid);
+				return port ? {kind: 'port', id: port.dataset.windowId, program: port.dataset.windowProgram, pid: Number(port.dataset.gtkPid)} : null;
 			})()`, `${nativeAppLabel} window`, 180000);
 			const win = `document.querySelector('.vo-window[data-window-id="${opened.id}"]')`;
 			if(opened.kind === 'message')throw Error(opened.text);
@@ -876,8 +884,11 @@ const runChromium = async (origin) => {
 			if(!frame)throw Error(`no ${sessionBase} frame in the frame tree`);
 			const frameContext = () => [...contexts.values()].find((entry) => entry.auxData?.frameId === frame.frame.id && entry.auxData?.isDefault)?.id;
 			const isolated = await tab.until('({isolated: crossOriginIsolated, sab: typeof SharedArrayBuffer === "function"})', 'native frame context', 30000, frameContext);
-			// the session's GTK surface is in the vibeOS window
-			const canvases = `[...document.querySelectorAll(${JSON.stringify(`.vo-window[data-window-id="${opened.id}"] .vo-gtk-holder canvas`)})]`;
+			// the session's GTK surface is in the vibeOS window: a GDK canvas for a
+			// wasm program, the window's own painted client area for a JS port
+			const canvases = opened.kind === 'port'
+				? `[${win}?.querySelector('.vo-window-content')].filter(Boolean)`
+				: `[...document.querySelectorAll(${JSON.stringify(`.vo-window[data-window-id="${opened.id}"] .vo-gtk-holder canvas`)})]`;
 			const surface = await tab.until(`(() => {
 				const all = ${canvases}.filter(e => getComputedStyle(e).display !== 'none').map(e => { const r = e.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; }).filter(([w, h]) => w >= 200 && h >= 100);
 				return all.length ? all : null;
