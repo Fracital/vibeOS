@@ -249,7 +249,9 @@ export class GtkDialog extends GtkWindow {
 			else if (key.key === 'Enter' && !(key.target instanceof HTMLButtonElement) && !(key.target instanceof HTMLTextAreaElement)) {
 				const id = this.getProperty<number>('default-response');
 				if (this.buttons.get(id)?.getProperty('sensitive')) { this.response(id); key.preventDefault(); }
-			} else if (key.key === 'Tab' && this.getProperty('modal')) {
+			} else if (key.key === 'Tab') {
+				// gtk_window_focus wraps the Tab chain inside every toplevel,
+				// modal or not: focus never leaves for another window's nodes
 				const nodes = [...this.element.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex="0"]')]
 					.filter(node => node.getClientRects().length > 0);
 				const index = nodes.indexOf(this.element.ownerDocument.activeElement as HTMLElement);
