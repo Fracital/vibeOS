@@ -10,6 +10,7 @@ import { GtkButton } from './button';
 import { GtkLabel } from './label';
 import { GtkWidget, type WidgetProperties } from './widget';
 import { GtkSettings } from './misc';
+import {decorationLayout,headerBarWindowButtons} from './headerBar';
 import type {GtkWindowPosition} from '../platform/nativePorts';
 import {registerWindowMoveTranslator,recordWindowMove,translateWindowMove,type GtkWindowGravity} from './windowPosition';
 import {measurePangoText} from '../theme/paintText';
@@ -106,17 +107,14 @@ export class GtkWindow extends GtkBin {
 		title.textContent=this.getProperty<string>('title')||'';
 		Object.assign(title.style,{display:'block',whiteSpace:'nowrap',boxSizing:'content-box'});
 		header.append(title);probe.append(decoration,header);
-		const layout=GtkSettings.getDefault().getProperty<string>('gtk-decoration-layout')||'menu:minimize,maximize,close';
-		const sovereign=!this.getProperty('modal')&&!this.getProperty('transient-for');
-		const groups=layout.split(':',2);
 		// gtkheaderbar.c default spacing and window-button eligibility.
 		// Menus require an application menu; no invented app-menu button.
-		for(const [i,group] of groups.entries()){
+		const sides=headerBarWindowButtons(decorationLayout(),{modal:Boolean(this.getProperty('modal')),transient:Boolean(this.getProperty('transient-for')),
+			resizable:Boolean(this.getProperty('resizable')),deletable:this.getProperty('deletable')!==false});
+		for(const [i,group] of [sides.start,sides.end].entries()){
 			const box=doc.createElement('div');box.className='g-box horizontal';
 			Object.assign(box.style,{display:'flex',gap:'6px',alignItems:'center'});
-			for(const name of group.split(',')){
-				if(name!=='close'&&!(sovereign&&(name==='minimize'||name==='maximize'&&this.getProperty('resizable'))))continue;
-				if(name==='close'&&this.getProperty('deletable')===false)continue;
+			for(const name of group){
 				const button=doc.createElement('div');button.className='g-button titlebutton '+name;
 				button.style.boxSizing='content-box';
 				const image=doc.createElement('span');image.className='g-image';Object.assign(image.style,{display:'block',width:'16px',height:'16px'});
