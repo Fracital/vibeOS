@@ -75,7 +75,7 @@ function harness(){
 		const done=runMousepad(io,{fs,env:io.env},view,process);
 		return {pid,done,out,windows:mine,kill:()=>controller.abort(Error('SIGTERM'))};
 	};
-	return {launch,windows,files,rawWrites,readOnly,replaceExternally:(path,text)=>{files.set(path,text);rawWrites.delete(path);mtimes.set(path,++clock);},close:()=>{for(const p of peers)try{p.close();}catch{}}};
+	return {launch,windows,files,rawWrites,readOnly,routerFor:()=>router,replaceExternally:(path,text)=>{files.set(path,text);rawWrites.delete(path);mtimes.set(path,++clock);},close:()=>{for(const p of peers)try{p.close();}catch{}}};
 }
 const last=(w,type)=>w.sent.filter(([t])=>t===type).at(-1)?.[1];
 const answer=(w,type,choice,extra={})=>w.receive({type:'dialog-answer',payload:{request:last(w,type).request,choice,...extra}});
@@ -605,5 +605,24 @@ test('a BOM that disagrees with the chosen encoding asks mousepad_dialogs_confir
 		assert.deepEqual([no.text,no.format.encoding,no.format.write_bom],['a\n',enc.MOUSEPAD_ENCODING_UTF_8,true]);
 		for(const window of primary.windows)await window.onClose();
 		assert.deepEqual(await primary.done,{code:0});
+	}finally{h.close();}
+});
+
+// org.gtk.Actions.List sends g_action_group_list_actions, the GHashTable
+// order of the application's GSimpleActionGroup. Recorded from the wasm
+// Mousepad e9b6bebf by src/xfce/mousepad/tests/differential-browser.mjs
+// (Chromium, 2026-12-01).
+test('org.gtk.Actions.List gives the GHashTable order of the wasm build',async()=>{
+	const h=harness();
+	try{
+		const primary=h.launch(['mousepad','a.txt']);
+		await until(()=>h.windows.length,'the window');
+		const peer=await DBusClient.connect(h.routerFor());
+		try{
+			const [names]=await peer.call({destination:'org.xfce.mousepad',path:'/org/xfce/mousepad',interface:'org.gtk.Actions',member:'List',signature:'',values:[]});
+			assert.deepEqual(names,['preferences.file.auto-reload','preferences.view.insert-spaces','preferences.view.color-scheme','preferences.window.always-show-tabs','preferences.view.show-whitespace.leading','preferences.view.highlight-current-line','preferences.view.show-line-endings','preferences.window.remember-position','preferences.view.word-wrap','preferences.window.client-side-decorations','preferences.view.show-whitespace.trailing','preferences.view.show-right-margin','preferences','preferences.window.expand-tabs','preferences.file.make-backup','preferences.view.show-whitespace','state.search.highlight-all','preferences.file.monitor-changes','preferences.view.show-whitespace.inside','preferences.view.use-default-monospace-font','preferences.window.app-name-in-title','preferences.view.indent-on-tab','preferences.window.path-in-title','preferences.window.cycle-tabs','preferences.view.smart-backspace','preferences.window.toolbar-visible','preferences.view.show-line-numbers','state.search.incremental','preferences.view.match-braces','preferences.view.auto-indent','quit','preferences.file.add-last-end-of-line','preferences.window.remember-size','preferences.window.remember-state','mousepad-plugin-shortcuts']);
+		}finally{peer.close();}
+		assert.deepEqual(await h.launch(['mousepad','--quit']).done,{code:0});
+		await primary.done;
 	}finally{h.close();}
 });

@@ -154,6 +154,15 @@ export class GtkTextView extends GtkWidget {
 			}
 		}
 		if(!fragment.childNodes.length)fragment.append(document.createTextNode(''));
+		// GtkTextBuffer always has a last line after a final paragraph
+		// delimiter: Ctrl+End and a click below the text put the cursor
+		// there. A browser lays out no line after a trailing "\n" in
+		// pre-formatted text, so the cursor stopped before it and typing
+		// went into the previous line. A <br> gives that line a box; it is
+		// not a text node, so offsets (point, domOffset) do not count it.
+		if(this.getProperty('editable')&&(chars.length===0||chars[chars.length-1]==='\n'||chars[chars.length-1]==='\r')){
+			const tail=document.createElement('br');tail.dataset.gtkLastLine='';fragment.append(tail);
+		}
 		this.textElement.replaceChildren(fragment);
 		this.restoreSelection();
 		this.caret.update();
@@ -215,7 +224,10 @@ export class GtkTextView extends GtkWidget {
 	}
 	private readInput():void{
 		if(this.applying||!this.getProperty('editable'))return;
-		const before=Array.from(this.buffer.getText()),after=Array.from(this.textElement.innerText);
+		// innerText reads the last-line <br> as one more "\n"
+		let rendered=this.textElement.innerText;
+		if(this.textElement.lastChild instanceof HTMLBRElement&&'gtkLastLine' in this.textElement.lastChild.dataset&&rendered.endsWith('\n'))rendered=rendered.slice(0,-1);
+		const before=Array.from(this.buffer.getText()),after=Array.from(rendered);
 		let start=0,end=0;
 		while(start<before.length&&start<after.length&&before[start]===after[start])start++;
 		while(end<before.length-start&&end<after.length-start&&before[before.length-1-end]===after[after.length-1-end])end++;

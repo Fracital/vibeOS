@@ -7,6 +7,7 @@
 // wasm/xfce/dbus-wasm/dbus-wire.mjs). g_variant_is_of_type is a string
 // comparison, which is exact for the definite types actions use.
 import type {Unsubscribe} from './types';
+import {GStrHashTable} from './gapplicationOptions';
 
 export interface GVariant {signature:string;value:unknown}
 export type GActionActivate=(action:GSimpleAction,parameter:GVariant|null)=>void|Promise<void>;
@@ -90,11 +91,13 @@ export class GSimpleAction {
 
 export interface GActionEntry {name:string;activate?:GActionActivate;parameterType?:string|null;state?:GVariant|null;changeState?:GActionChangeState}
 
-// gsimpleactiongroup.c and gactionmap.c. Insertion order stands in for the
-// GHashTable iteration order of g_action_group_list_actions, which GLib
-// leaves undefined; remote callers must treat the list as a set.
+// gsimpleactiongroup.c and gactionmap.c. The actions live in a GHashTable
+// (simple->priv->table), and g_action_group_list_actions returns its
+// iteration order, which org.gtk.Actions.List sends over D-Bus: the table
+// mirrors every insert and remove so the order is GLib's.
 export class GSimpleActionGroup implements GActionGroup {
 	private readonly actions=new Map<string,{action:GSimpleAction;release:()=>void}>();
+	private readonly table=new GStrHashTable<true>();
 	private readonly listeners=new Set<GActionGroupListener>();
 	connect(listener:GActionGroupListener):Unsubscribe{this.listeners.add(listener);return()=>{this.listeners.delete(listener);};}
 	private emit(callback:(listener:GActionGroupListener)=>void):void{for(const listener of [...this.listeners])callback(listener);}
@@ -110,6 +113,7 @@ export class GSimpleActionGroup implements GActionGroup {
 		};
 		action.notify.add(listener);
 		this.actions.set(action.name,{action,release:()=>{action.notify.delete(listener);}});
+		this.table.insert(action.name,true);
 		this.emit(l=>l.actionAdded?.(action.name));
 	}
 	// g_action_map_add_action_entries
@@ -124,10 +128,10 @@ export class GSimpleActionGroup implements GActionGroup {
 	removeAction(name:string):void{
 		const entry=this.actions.get(name);if(!entry)return;
 		this.emit(l=>l.actionRemoved?.(name));
-		entry.release();this.actions.delete(name);
+		entry.release();this.actions.delete(name);this.table.remove(name);
 	}
 	hasAction(name:string):boolean{return this.actions.has(name);}
-	listActions():string[]{return [...this.actions.keys()];}
+	listActions():string[]{return this.table.entries().map(([name])=>name);}
 	queryAction(name:string):GActionQuery|undefined{
 		const action=this.actions.get(name)?.action;if(!action)return;
 		return {enabled:action.enabled,parameterType:action.parameterType,stateType:action.stateType,stateHint:action.stateHint,state:action.state};
