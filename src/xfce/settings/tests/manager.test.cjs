@@ -435,7 +435,11 @@ test('the port routes every xfce4-settings-manager argv to its kernel CLI proces
 	const registry = new NativePortRegistry([port]);
 	assert.equal(registry.route('?native-settings=1', ['xfce4-settings-manager']), 'cli');
 	assert.equal(registry.route('?native-settings=1', ['/usr/bin/xfce4-settings-manager', '-d', 'x']), 'cli');
-	assert.equal(registry.route('', ['xfce4-settings-manager']), 'wasm');
+	// the JS port is on by default (nativeDefaults.ts); native-settings=0
+	// and native-all=0 select the wasm program
+	assert.equal(registry.route('', ['xfce4-settings-manager']), 'cli');
+	assert.equal(registry.route('?native-settings=0', ['xfce4-settings-manager']), 'wasm');
+	assert.equal(registry.route('?native-all=0', ['xfce4-settings-manager']), 'wasm');
 	assert.throws(() => port.start(), /kernel CLI invocation/);
 	const f = fixture();
 	const stdout = [];
