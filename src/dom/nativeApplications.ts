@@ -149,10 +149,49 @@ const identityFor = (argv0: string, entry: DesktopEntry | null): NativeSessionAp
 	);
 };
 
+// The build packs the .desktop files and their icons into apps-catalog.json
+// (tooling/stage-native.mjs buildAppsCatalog): a few hundred KB against the
+// 10 MB compressed rootfs the install () used to pull from. The catalog
+// stays optional so a dev build that only staged rootfs.json / rootfs.data
+// still loads the menu; a full staged build, release train included, ships
+// both and the catalog wins on cold boot.
+interface AppsCatalog {
+	version: number;
+	files: Array<{ path: string; text: string }>;
+	programs: string[];
+	icons: Array<{ name: string; variants: Array<{ size: number; data: string }> }>;
+}
+const fromBase64 = (value: string): Uint8Array => {
+	const binary = atob(value);
+	const bytes = new Uint8Array(binary.length);
+	for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+	return bytes;
+};
+
 let started: Promise<void> | null = null;
 const install = async (api: DesktopAPI): Promise<void> => {
 	performance.mark('vibeos:apps-install');
 	const base = assetUrl(nativeSessionBase);
+	let catalog: AppsCatalog | null = null;
+	try {
+		const response = await fetch(base + 'apps-catalog.json', { credentials: 'omit' });
+		if (response.ok && (response.headers.get('content-type') ?? '').includes('json')) {
+			const parsed = (await response.json()) as AppsCatalog;
+			if (parsed.version === 1 && Array.isArray(parsed.files) && Array.isArray(parsed.programs) && Array.isArray(parsed.icons)) catalog = parsed;
+		}
+	} catch {
+		// a dev / lite build with no catalog falls through to rootfs.data
+	}
+	if (catalog) {
+		performance.mark('vibeos:apps-index');
+		const programs = catalog.programs.slice();
+		const files: Array<{ path: string; text: string }> = catalog.files.map(({ path, text }) => ({
+			path: systemApplicationsDir + path.slice('/usr/share/applications'.length),
+			text,
+		}));
+		await finishInstall(api, files, programs, catalog, null, null);
+		return;
+	}
 	let index: RootfsIndex;
 	try {
 		const response = await fetch(base + 'rootfs.json', { credentials: 'omit' });
@@ -181,6 +220,20 @@ const install = async (api: DesktopAPI): Promise<void> => {
 				text: decoder.decode(bytes.subarray(from - start, to - start)),
 			});
 	}
+	await finishInstall(api, files, programs, null, paths, base);
+};
+
+// Shared tail for the catalog path and the rootfs path: register the files
+// and resolve the icons. With a catalog the icons come inline as base64; the
+// fallback still reads icon byte ranges from rootfs.data.
+const finishInstall = async (
+	api: DesktopAPI,
+	files: Array<{ path: string; text: string }>,
+	programs: string[],
+	catalog: AppsCatalog | null,
+	paths: ReadonlyMap<string, RootfsFile> | null,
+	rootfsBase: string | null,
+): Promise<void> => {
 	if (!files.some((file) => file.path.endsWith('/org.xfce.mousepad.desktop')))
 		files.push({ path: systemApplicationsDir + '/org.xfce.mousepad.desktop', text: mousepadDesktop });
 	// gtk-client is the demo window. It is not a menu program.
@@ -206,23 +259,40 @@ const install = async (api: DesktopAPI): Promise<void> => {
 		const entry = desktopEntryFromText('icon', file.path, file.text, 'C');
 		if (entry?.icon && !entry.icon.includes('/')) names.add(entry.icon);
 	}
-	await Promise.all(
-		[...names].map(async (name) => {
-			const found = iconFiles(paths, name);
-			if (!found.length) return;
+	if (catalog) {
+		const byName = new Map(catalog.icons.map((entry) => [entry.name, entry.variants]));
+		for (const name of names) {
+			const variants = byName.get(name);
+			if (!variants?.length) continue;
 			try {
-				const urls = await Promise.all(
-					found.map(async ([file, size]) => {
-						const bytes = await readRange(base + 'rootfs.data', file[2], file[3]);
-						return [URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'image/png' })), size] as const;
-					})
-				);
+				const urls = variants.map((variant) => [
+					URL.createObjectURL(new Blob([fromBase64(variant.data) as BlobPart], { type: 'image/png' })),
+					variant.size,
+				] as const);
 				provideIcon(name, urls[0][0], urls.slice(1));
 			} catch {
 				// the Tango counterpart stays
 			}
-		})
-	);
+		}
+	} else if (paths && rootfsBase) {
+		await Promise.all(
+			[...names].map(async (name) => {
+				const found = iconFiles(paths, name);
+				if (!found.length) return;
+				try {
+					const urls = await Promise.all(
+						found.map(async ([file, size]) => {
+							const bytes = await readRange(rootfsBase + 'rootfs.data', file[2], file[3]);
+							return [URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'image/png' })), size] as const;
+						})
+					);
+					provideIcon(name, urls[0][0], urls.slice(1));
+				} catch {
+					// the Tango counterpart stays
+				}
+			})
+		);
+	}
 	wholeFiles.clear();
 	performance.mark('vibeos:apps-icons');
 	// the panel has no file monitor, so Garcon only sees files already written.

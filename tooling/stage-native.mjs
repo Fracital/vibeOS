@@ -899,6 +899,72 @@ const licenseSource = (path) => {
 	return tree === -1 ? parts.slice(2).join('/') : parts.slice(tree).join('/');
 };
 const sha256 = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
+
+// Packs the .desktop files under /usr/share/applications and the icons they
+// name out of the session's rootfs.data, so that src/dom/nativeApplications.ts
+// can populate the applications menu without fetching the 10 MB rootfs at
+// cold boot. Icon theme preference follows the same order install () used:
+// hicolor apps, then hicolor top-level, then each Tango context. The /bin
+// program list is copied straight from rootfs.json's file index so the
+// applications registry still knows which Exec= names map to real guest
+// binaries.
+const buildAppsCatalog = (www) => {
+	const index = JSON.parse(readFileSync(join(www, 'rootfs.json'), 'utf8'));
+	const data = readFileSync(join(www, 'rootfs.data'));
+	const desktopRe = /^\/usr\/share\/applications\/[^/]+\.desktop$/;
+	const programRe = /^\/(?:usr\/)?bin\/[^/]+$/;
+	const decoder = new TextDecoder();
+	const files = [];
+	const iconNames = new Set();
+	for(const [path, , from, to] of index.files) {
+		if(!desktopRe.test(path))continue;
+		const text = decoder.decode(data.subarray(from, to));
+		files.push({ path, text });
+		const match = text.match(/^Icon=([^\n]+)/m);
+		if(match){
+			const icon = match[1].trim();
+			if(icon && !icon.includes('/'))iconNames.add(icon);
+		}
+	}
+	files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+	const programs = [];
+	for(const [path] of index.files){
+		if(!programRe.test(path))continue;
+		programs.push(path.slice(path.lastIndexOf('/') + 1));
+	}
+	programs.sort();
+	const pathMap = new Map(index.files.map((entry) => [entry[0], entry]));
+	const iconThemes = [
+		[['hicolor/16x16/apps', 16], ['hicolor/48x48/apps', 48], ['hicolor/96x96/apps', 96], ['hicolor/128x128/apps', 128]],
+		[['hicolor/16x16', 16]],
+	];
+	for(const context of ['apps', 'actions', 'categories', 'status', 'places', 'devices', 'mimetypes']){
+		iconThemes.push([
+			[`Tango/16x16/${context}`, 16],
+			[`Tango/44x44/${context}`, 44],
+			[`Tango/88x88/${context}`, 88],
+		]);
+	}
+	const icons = [];
+	for(const name of [...iconNames].sort()){
+		let picked = null;
+		for(const theme of iconThemes){
+			if(!pathMap.has(`/usr/share/icons/${theme[0][0]}/${name}.png`))continue;
+			picked = theme;
+			break;
+		}
+		if(!picked)continue;
+		const variants = [];
+		for(const [dir, size] of picked){
+			const entry = pathMap.get(`/usr/share/icons/${dir}/${name}.png`);
+			if(!entry)continue;
+			const bytes = data.subarray(entry[2], entry[3]);
+			variants.push({ size, data: Buffer.from(bytes).toString('base64') });
+		}
+		if(variants.length)icons.push({ name, variants });
+	}
+	return JSON.stringify({ version: 1, files, programs, icons }) + '\n';
+};
 const gitCommit = (dir) => {
 	if(dir == null || !existsSync(join(dir, '.git')))return null;
 	try {
@@ -1205,6 +1271,20 @@ const stage = (spec) => {
 		for(const [name, role] of spec.compressed ?? [])generated.push({ path: name + '.gz', content: gzipSync(readFileSync(join(www, name)), { level: 9 }), role, builtBy: self });
 	} catch (error) {
 		return busy(`${error.code ?? 'error'} compressing ${error.path ? display(error.path) : 'a build file'}`);
+	}
+	// apps-catalog.json: the .desktop files and icons that
+	// src/dom/nativeApplications.ts needs for the menu, packed at stage time
+	// so the page's install() no longer fetches rootfs.json (1.2 MB) and
+	// rootfs.data.gz (10.1 MB) at cold boot. The catalog itself is well
+	// under 500 KB, and its contents match what install () used to decode
+	// from the root image at runtime.
+	if(spec.id === 'session' && existsSync(join(www, 'rootfs.json')) && existsSync(join(www, 'rootfs.data'))) {
+		try {
+			const catalog = buildAppsCatalog(www);
+			generated.push({ path: 'apps-catalog.json', content: catalog, role: 'packed .desktop files and their icons for the applications menu', builtBy: self });
+		} catch (error) {
+			return busy(`${error.code ?? 'error'} building apps-catalog.json: ${error.message}`);
+		}
 	}
 	let built;
 	try {
