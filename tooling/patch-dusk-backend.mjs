@@ -8,7 +8,10 @@
 // fail closed.
 import { createHash } from 'node:crypto';
 
-export const BACKEND_PATCH_REVISION = 'dusk-injected-persistent-backend-v9-host-binary-spawn-dpm-module';
+export const BACKEND_PATCH_REVISION = 'dusk-injected-persistent-backend-v10-host-binary-spawn-dpm-npm-cli';
+// The @nightnetwork/dpm version npm --version reports; stage-dusk refuses an
+// installed dpm of any other version.
+export const DPM_VERSION = '1.0.0';
 const expectedSha256 = '20da7079d741ed990b736e0bc4fa5451b6e2af5aeced596a1788008d548020be';
 const original =
 	'  const persistent = ((options == null ? void 0 : options.fs) ?? "tfs") === "memory" ? createMemoryBackend() : await createTfsBackend();';
@@ -139,6 +142,36 @@ export const patchDuskBackend = (source) => {
 	// duskjs.js; its wasm is already dpm_wasm_bg.wasm there.
 	replace('createDpmWasmCommandLoader(() => import("@nightnetwork/dpm"), dpmWasmUrl);',
 		'createDpmWasmCommandLoader(() => import("./dpm/dpm_wasm.js"), dpmWasmUrl);');
+	// dpm's browser core installs named packages only: `npm i` with no name
+	// failed with "install requires a package name", and `npm --version`
+	// and `npx --version` with "not supported in the browser Rust core".
+	// npm installs a project's dependencies, devDependencies and
+	// optionalDependencies from package.json for a bare install, and reports
+	// "up to date" when there are none; install flags such as -D are dropped
+	// rather than fetched as package names. --version prints the dpm version
+	// (stage-dusk checks it against the installed @nightnetwork/dpm).
+	replace('    this.registerHostBinary("/bin/npm", (context) => runDpm({ ...context, args: ["npm", ...context.args] }));',
+		'    const npmCli = async (context, args) => {\n' +
+		'      const [command, ...rest] = args;\n' +
+		'      if (command === "--version" || command === "-v") return { status: 0, stdout: "' + DPM_VERSION + '\\n", stderr: "" };\n' +
+		'      if (command !== "install" && command !== "i" && command !== "add") return runDpm({ ...context, args: ["npm", ...args] });\n' +
+		'      const names = rest.filter((arg) => !arg.startsWith("-"));\n' +
+		'      if (names.length) return runDpm({ ...context, args: ["npm", "install", ...names] });\n' +
+		'      const file = (context.cwd ?? "/").replace(/\\/+$/, "") + "/package.json";\n' +
+		'      let manifest = {};\n' +
+		'      if (await this.fs.exists(file)) {\n' +
+		'        try { manifest = JSON.parse(await this.fs.readFile(file)); }\n' +
+		'        catch (error) { return { status: 1, stdout: "", stderr: "npm: " + file + ": " + (error && error.message || error) + "\\n" }; }\n' +
+		'      }\n' +
+		'      const specs = [];\n' +
+		'      for (const field of ["dependencies", "optionalDependencies", "devDependencies"])\n' +
+		'        for (const [name, range] of Object.entries(manifest && manifest[field] || {})) specs.push(name + "@" + range);\n' +
+		'      if (!specs.length) return { status: 0, stdout: "up to date, no dependencies to install\\n", stderr: "" };\n' +
+		'      return runDpm({ ...context, args: ["npm", "install", ...specs] });\n' +
+		'    };\n' +
+		'    this.registerHostBinary("/bin/npm", (context) => npmCli(context, context.args));');
+	replace('    this.registerHostBinary("/bin/npx", (context) => runDpm({ ...context, args: ["npm", "exec", ...context.args] }));',
+		'    this.registerHostBinary("/bin/npx", (context) => context.args[0] === "--version" || context.args[0] === "-v" ? npmCli(context, ["--version"]) : runDpm({ ...context, args: ["npm", "exec", ...context.args] }));');
 	// new Worker(file) from worker_threads loads its file the same way.
 	replace('              body = `(new Function(__fs.readFile(${JSON.stringify(filename)})))();`;',
 		'              body = `(new Function(__fs.readFile(${JSON.stringify(filename)}).replace(/^\\\\uFEFF?(?:#![^\\\\n]*)?/, "")))();`;');

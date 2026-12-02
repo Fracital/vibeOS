@@ -123,6 +123,24 @@ await test('dpm loads from the staged module, not a bare specifier', () => {
 	assert.ok(stage.includes("cpSync(join(dpm, 'dist/dpm_wasm.js'), join(target, 'dpm', 'dpm_wasm.js'));"), String(staged));
 });
 
+await test('npm installs package.json dependencies for a bare install and reports its version', async () => {
+	const frag = fragment(main, '    const npmCli = async (context, args) => {', '\n    };\n');
+	const calls = [];
+	const runDpm = async (context) => (calls.push(context.args), { status: 0, stdout: 'dpm ' + context.args.join(' '), stderr: '' });
+	const files = new Map([['/p/package.json', JSON.stringify({ dependencies: { 'left-pad': '^1.3.0' }, devDependencies: { 'is-number': '7.0.0' } })], ['/bad/package.json', '{']]);
+	const fs = { exists: async (p) => files.has(p), readFile: async (p) => files.get(p) };
+	const npmCli = new Function('runDpm', 'return function () {' + frag + 'return npmCli; }')(runDpm).call({ fs });
+	assert.deepEqual(await npmCli({ cwd: '/p' }, ['--version']), { status: 0, stdout: '1.0.0\n', stderr: '' });
+	assert.equal((await npmCli({ cwd: '/empty' }, ['i'])).stdout, 'up to date, no dependencies to install\n');
+	assert.equal((await npmCli({ cwd: '/empty/' }, ['install'])).status, 0);
+	assert.equal((await npmCli({ cwd: '/bad' }, ['i'])).status, 1);
+	await npmCli({ cwd: '/p/' }, ['i']);
+	await npmCli({ cwd: '/p' }, ['install', '-D', 'left-pad']);
+	await npmCli({ cwd: '/p' }, ['exec', 'tsc']);
+	assert.deepEqual(calls, [['npm', 'install', 'left-pad@^1.3.0', 'is-number@7.0.0'], ['npm', 'install', 'left-pad'], ['npm', 'exec', 'tsc']]);
+	assert.ok(main.includes('this.registerHostBinary("/bin/npx", (context) => context.args[0] === "--version" || context.args[0] === "-v" ? npmCli(context, ["--version"])'));
+});
+
 // The node entry and world fragments with a stand-in process and path module.
 const pathModule = { resolve: (from, p) => (p.startsWith('/') ? p : (from.replace(/\/+$/, '') + '/' + p).replace(/\/\.\//g, '/')) };
 await test('node FILE resolves a relative script from the working directory', () => {

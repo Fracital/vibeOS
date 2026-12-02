@@ -6,7 +6,7 @@ import { patchDuskCounters } from './patch-dusk-counters.mjs';
 import { join, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PATCH_REVISION, WORLD_CHUNK, patchDuskPath } from './patch-dusk-path.mjs';
-import { BACKEND_PATCH_REVISION, patchDuskBackend } from './patch-dusk-backend.mjs';
+import { BACKEND_PATCH_REVISION, DPM_VERSION, patchDuskBackend } from './patch-dusk-backend.mjs';
 import { SHELL_PATCH_REVISION, patchDuskShell } from './patch-dusk-shell.mjs';
 import { LOADER_PATCH_REVISION, NATIVE_LOADER, patchDuskLoader } from './patch-dusk-loader.mjs';
 import { NODE_ENTRY_CHUNK, NODE_ENTRY_PATCH_REVISION, patchDuskNodeEntry } from './patch-dusk-node-entry.mjs';
@@ -107,6 +107,7 @@ for (const [packageName, from] of [
 // duskjs.js imports the dpm command module (npm, npx, pnpm, dpm) from
 // ./dpm/dpm_wasm.js (patch-dusk-backend.mjs); its wasm is lib's dpm_wasm_bg.wasm.
 if (!existsSync(join(dpm, 'dist/dpm_wasm.js'))) throw Error('Install @nightnetwork/dpm for npm.');
+if (JSON.parse(readFileSync(join(dpm, 'package.json'), 'utf8')).version !== DPM_VERSION) throw Error('@nightnetwork/dpm is not ' + DPM_VERSION + ', the version npm --version reports; update DPM_VERSION.');
 mkdirSync(join(target, 'dpm'), { recursive: true });
 cpSync(join(dpm, 'dist/dpm_wasm.js'), join(target, 'dpm', 'dpm_wasm.js'));
 if (existsSync(join(dpm, 'LICENSE'))) cpSync(join(dpm, 'LICENSE'), join(target, 'dpm', 'LICENSE'));

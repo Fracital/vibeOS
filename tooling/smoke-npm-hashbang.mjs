@@ -29,9 +29,13 @@ const files = {
 	'hb.mjs': '#!/usr/bin/env node\nconsole.log("esm-ok")\nexport const v = "import-ok"\n',
 	'run.js': '#!/usr/bin/env node\nconsole.log("script-ok")\n',
 	'pkg/package.json': '{"name":"smoke-pkg","version":"1.0.0"}\n',
+	'sub/script.js': 'console.log(require("./helper.js") + " " + process.cwd())\n',
+	'sub/helper.js': 'module.exports = "subdir-script-ok"\n',
 };
-const setup = [`rm -rf ${DIR}`, `mkdir -p ${DIR}/pkg ${DIR}/empty`]
-	.concat(Object.entries(files).map(([name, text]) => `echo ${Buffer.from(text).toString('base64')} | base64 -d > ${DIR}/${name}`))
+const setup = [`rm -rf ${DIR}`, `mkdir -p ${DIR}/pkg ${DIR}/empty ${DIR}/sub`]
+	// node writes the exact bytes: a dsh redirect of binary output re-encodes
+	// bytes above 0x7f (see the redirect case below).
+	.concat(Object.entries(files).map(([name, text]) => `node -e "require('fs').writeFileSync('${DIR}/${name}', Buffer.from('${Buffer.from(text).toString('base64')}', 'base64'))"`))
 	.join(' && ');
 const parseError = /not followed by identifier|Invalid or unexpected token/;
 const cases = [
@@ -44,10 +48,13 @@ const cases = [
 	['node on an ES module with a hashbang', `cd ${DIR} && node hb.mjs`, (r) => r.status === 0 && r.stdout.includes('esm-ok')],
 	['import() of an ES module with a hashbang from node -e', `cd ${DIR} && node -e "import('./hb.mjs').then(m=>console.log(m.v),e=>console.log('import-fail',e.message))"`, (r) => r.status === 0 && r.stdout.includes('import-ok')],
 	['a hashbang script run by path', `cd ${DIR} && chmod +x run.js && ./run.js`, (r) => r.status === 0 && r.stdout.includes('script-ok')],
+	['node script.js from a subdirectory', `cd ${DIR}/sub && node script.js`, (r) => r.status === 0 && r.stdout.includes(`subdir-script-ok ${DIR}/sub`)],
 ];
+// Reported, never failing: a BOM (3 bytes) and "a" through base64 -d into a file.
+const diagnostics = [['base64 -d of a BOM redirected to a file keeps 4 bytes', `echo 77u/YQ== | base64 -d > ${DIR}/bom.bin && wc -c < ${DIR}/bom.bin`, (r) => r.status === 0 && r.stdout.trim() === '4']];
 const networkCases = [
 	['npm i left-pad', `cd ${DIR}/pkg && npm i left-pad && ls node_modules && cat package.json`, (r) => r.status === 0 && r.stdout.includes('left-pad')],
-	['require of the installed left-pad', `cd ${DIR}/pkg && node -e "console.log(require('left-pad')('x',5,'-'))"`, (r) => r.status === 0 && r.stdout.includes('----x')],
+	['require of the installed left-pad', `cd ${DIR}/pkg && node -e "console.log(require('left-pad')('x',3))"`, (r) => r.status === 0 && r.stdout === '  x\n'],
 ];
 
 let evaluate, stop;
@@ -83,7 +90,7 @@ try {
 	}
 	const prepared = await run(setup);
 	if (prepared.status !== 0) throw Error('setup failed: ' + JSON.stringify(prepared));
-	const all = network === '0' ? cases : [...cases, ...networkCases.map((c) => [...c, network !== 'require'])];
+	const all = [...cases, ...diagnostics.map((c) => [...c, true]), ...(network === '0' ? [] : networkCases.map((c) => [...c, network !== 'require']))];
 	for (const [name, cmd, pass, reportOnly] of all) {
 		const r = await run(cmd);
 		const ok = pass(r) && !parseError.test(r.stdout + r.stderr);
