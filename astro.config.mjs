@@ -116,6 +116,19 @@ const preloadHints = {
 			if(entry)hints.push(`<link rel="modulepreload" href="/_astro/${entry}">`);
 			if(rolldown)hints.push(`<link rel="modulepreload" href="/_astro/${rolldown}">`);
 			if(files.includes(vgtkText))hints.push(`<link rel="modulepreload" href="/_astro/${vgtkText}">`);
+			// The default-on port chunks (xfce-about, xfce-xfconf-query,
+			// xfce-session, xfce-busybox, xfce-notifyd, xfce-notifyd-config) are
+			// deliberately NOT modulepreloaded here. On the 2026-12-01 fast-boot-2
+			// split waterfall, busybox / notifyd / xfconf-query loaded at
+			// 1695-1906 ms, but their initiator was the native port worker, not
+			// the main document, so a head hint does not reach the worker's
+			// module graph. about and session already load at ~228 ms with the
+			// first wave from main. Measured sequentially (n=6 each):
+			//   no port hint:          shell-synced median 3447 ms
+			//   modulepreload normal:  3974 ms (-527 ms slower)
+			//   modulepreload low:     4203 ms (-756 ms slower, huge variance)
+			// modulepreload parses-and-compiles up front, which steals main-thread
+			// time from the much bigger main module parse.
 			if(nativeEnabled){
 				// Boot-critical native fetches, placeholder /native/session/ URLs
 				// that tooling/version-native.mjs rewrites to the versioned
