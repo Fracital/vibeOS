@@ -905,7 +905,9 @@ const runNativeSuite = async () => {
 	await tab.eval(`${settingsWindow}?.querySelector('.vo-window-close')?.click()`);
 	await setRatio(1);
 	await poll('Mousepad and the panel to draw at scale 1 at ratio 1', surfaceSizes, atScale(1), T(20000));
-	pass(`at devicePixelRatio 2 Mousepad's ${doubled.mousepad.css.join('x')} ${doubled.panel ? `and the panel's ${doubled.panel.css.join('x')} surfaces drew ${doubled.mousepad.backing.join('x')} and ${doubled.panel.backing.join('x')}` : `surface (the panel is the DOM JS panel) drew ${doubled.mousepad.backing.join('x')}`} pixels; Render at screen resolution off drew them at scale 1, on again at 2, and ratio 1 at 1; screenshots ${dpr2Shot}, ${offShot}`);
+	// the JS Mousepad and the JS panel are DOM and have no GDK surface
+	const drawn = Object.entries(doubled).map(([name, size]) => `${name} ${size.css.join('x')} drew ${size.backing.join('x')}`);
+	pass(`at devicePixelRatio 2 ${drawn.length ? `the GDK surfaces (${drawn.join(', ')} pixels)` : 'no GDK surface was left to check (the JS Mousepad and the JS panel are DOM)'}; Render at screen resolution off drew them at scale 1, on again at 2, and ratio 1 at 1; screenshots ${dpr2Shot}, ${offShot}`);
 
 	const log = await nativeLog();
 	await writeFile(join(shots, 'session-log.txt'), log.join('\n') + '\n');
