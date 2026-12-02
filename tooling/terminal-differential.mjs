@@ -248,7 +248,10 @@ async function runMode(mode){
 		});
 		await step('set title',async()=>{
 			await tab.key('t',ALT);await pause(400);await tab.key('s');await pause(800);
-			await type('custom');await tab.key('Enter');await pause(400);await tab.key('Escape');await pause(600);
+			// Enter activates the entry and the title popover closes (no
+			// Escape: once the popover is gone it would reach the PTY and turn
+			// the next typed letter into a Meta key)
+			await type('custom');await tab.key('Enter');await pause(1000);
 			const title=(await terminals()).find(w=>w.active)?.title;
 			await refocus();
 			return {title};
