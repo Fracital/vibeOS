@@ -43,19 +43,20 @@ const pixopsChunk = {
 	name: 'vibeos-pixops-chunk-boundary',
 	generateBundle(_options, bundle) {
 		if(this.environment.name !== 'client')return;
-		const chunk = bundle['_astro/vgtk-pixops.js'];
-		if(!chunk || chunk.type !== 'chunk' || chunk.imports.length || chunk.dynamicImports.length ||
-			(Object.keys(chunk.modules).length !== 2 || Object.keys(chunk.modules).some(id => !pixopsModule.test(id)))){
-			throw Error('Unexpected module or dependency in vgtk-pixops chunk');
-		}
-		// The text chunk may import only rolldown's runtime helpers, which
-		// import nothing: an import back into the desktop chunk would make the
-		// chunk graph cyclic, and final-byte hashes need it acyclic.
-		const text = bundle['_astro/vgtk-text.js'];
+		// Both literal-pool chunks may import only rolldown's runtime helpers,
+		// which import nothing: an import back into the desktop chunk would make
+		// the chunk graph cyclic, and final-byte hashes need it acyclic. Train 6
+		// (2026-12-02) gave vgtk-pixops its first runtime-helper import.
 		const runtimeOnly = imports => imports.every(name => {
 			const dep = bundle[name];
 			return /^_astro\/rolldown-runtime\.[^/]+\.js$/.test(name) && dep?.type === 'chunk' && !dep.imports.length && !dep.dynamicImports.length;
 		});
+		const chunk = bundle['_astro/vgtk-pixops.js'];
+		if(!chunk || chunk.type !== 'chunk' || !runtimeOnly(chunk.imports) || chunk.dynamicImports.length ||
+			(Object.keys(chunk.modules).length !== 2 || Object.keys(chunk.modules).some(id => !pixopsModule.test(id)))){
+			throw Error(`Unexpected module or dependency in vgtk-pixops chunk: imports ${JSON.stringify(chunk?.imports)}, dynamic ${JSON.stringify(chunk?.dynamicImports)}, modules ${JSON.stringify(chunk ? Object.keys(chunk.modules) : null)}`);
+		}
+		const text = bundle['_astro/vgtk-text.js'];
 		if(!text || text.type !== 'chunk' || !runtimeOnly(text.imports) || text.dynamicImports.length ||
 			!Object.keys(text.modules).length || Object.keys(text.modules).some(id => !textModule.test(id))){
 			const foreign = text ? Object.keys(text.modules).filter(id => !textModule.test(id)) : [];
