@@ -1096,9 +1096,10 @@ const stage = (spec) => {
 		['dbus-js-client.mjs', 'JavaScript D-Bus peer'],
 		['dbus-wire.mjs', 'D-Bus wire codec'],
 		['guest-timezone.mjs', 'opt-in guest system time zone'],
+		['xfconfd-keepalive.mjs', 'keeps the idle wasm xfconfd running until the session bus activates services'],
 		['zoneinfo.json', 'pinned public-domain IANA TZif archive (2026f)'],
 	]) : new Map();
-	const peerPath = name => join(root, name==='guest-timezone.mjs' ? 'wasm/xfce/vibeos-session-wasm/www' : name==='zoneinfo.json' ? 'wasm/xfce/vibeos-session-wasm/tzdata' : 'wasm/xfce/dbus-wasm', name);
+	const peerPath = name => join(root, name==='guest-timezone.mjs' || name==='xfconfd-keepalive.mjs' ? 'wasm/xfce/vibeos-session-wasm/www' : name==='zoneinfo.json' ? 'wasm/xfce/vibeos-session-wasm/tzdata' : 'wasm/xfce/dbus-wasm', name);
 	const runtimePath = name => peerFiles.has(name) ? peerPath(name) : join(www, name);
 	const missingRuntime = [...spec.files.map(([name]) => runtimePath(name)), ...[...peerFiles.keys()].map(peerPath)].filter((path) => !existsSync(path) || statSync(path).size === 0);
 	if(missingRuntime.length)return busy(`missing ${missingRuntime.map(display).join(', ')}`);

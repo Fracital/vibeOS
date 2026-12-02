@@ -820,6 +820,13 @@ async function main() {
 		const xfconfd = startXfconfd();
 		services.xfconfd = xfconfd.pid;
 		await waitForXfconfd(xfconfd);
+		// the session bus cannot restart an idle xfconfd (xfconfd-keepalive.mjs)
+		const { keepXfconfdAlive } = await import('./xfconfd-keepalive.mjs');
+		keepXfconfdAlive({
+			connect: async ()=>(await import('./dbus-js-client.mjs')).DBusClient.connect(router),
+			exited: kernel.exited(xfconfd.pid),
+			onError: (error)=>log(`vibeos-session: xfconfd keepalive: ${error && error.message ? error.message : error}`),
+		});
 	}
 	if(nativePorts)await nativePorts.startService('session');
 	if(!nativePorts || !await nativePorts.startService('notifyd'))
