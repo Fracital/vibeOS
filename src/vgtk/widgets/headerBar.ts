@@ -242,6 +242,8 @@ export class GtkHeaderBar extends GtkContainer {
 	 * frame. Returns whether a frame took it. */
 	bindToplevelFrame():boolean{
 		this.releaseFrame?.();this.releaseFrame=undefined;
+		// GTK_STYLE_CLASS_TITLEBAR
+		this.addCssClass('titlebar');
 		const detail:ClientTitlebarDetail={handle:this.element,state:state=>this.setToplevelState(state)};
 		this.element.dispatchEvent(new CustomEvent<ClientTitlebarDetail>('vgtk:client-titlebar',{bubbles:true,detail}));
 		this.releaseFrame=detail.release;

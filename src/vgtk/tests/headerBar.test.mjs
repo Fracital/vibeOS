@@ -157,6 +157,7 @@ test('bindToplevelFrame hands the bar to the frame and takes its state',()=>{
 	});
 	const states=[];bar.connect('toplevel-state',(_bar,state)=>states.push(state.maximized));
 	assert.equal(bar.bindToplevelFrame(),true);
+	assert.equal(bar.element.classList.contains('titlebar'),true);
 	assert.deepEqual(buttons(bar),['close']);
 	report({maximized:true});
 	assert.deepEqual(states,[false,true]);

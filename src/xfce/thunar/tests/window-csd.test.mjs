@@ -101,6 +101,7 @@ test('the view puts the menubar or the location toolbar in the header bar',async
 		assert.equal(cls(csd.window,'csd'),true);
 		assert.equal(cls(bar,'g-headerbar'),true);
 		assert.equal(csd.frame.bound,1);
+		assert.equal(cls(bar,'titlebar'),true);
 		assert.equal(bar.dataset.vgtkWindowButtons,':minimize,maximize,close');
 		const title=()=>bar.children[1].children[0];
 		const location=()=>bar.children[1].children[0];
