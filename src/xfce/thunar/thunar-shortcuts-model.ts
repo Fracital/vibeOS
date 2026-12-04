@@ -93,5 +93,24 @@ export class ThunarShortcutsModel {
 		if(hidden)list.push(uri);
 		await this.prefs.set('hidden-bookmarks',list);
 	}
+	// Persist a new folder URI to gtk-3.0/bookmarks and refresh the sidebar.
+	async addBookmark(uri:string):Promise<void>{
+		let normalized:string;
+		try{normalized=fileLocation(uri).uri}catch{return}
+		const existing=await this.fs.readFile(this.bookmarkPath).then(data=>new TextDecoder().decode(data)).catch(()=>'');
+		const entries=parseBookmarks(existing);
+		if(entries.some(entry=>entry.uri===normalized)){
+			await this.setHidden(normalized,false);
+			return;
+		}
+		const dir=this.bookmarkPath.slice(0,this.bookmarkPath.lastIndexOf('/'));
+		if(dir)await this.fs.mkdir(dir,true).catch(()=>{});
+		const prefix=existing&&!existing.endsWith('\n')?existing+'\n':existing;
+		const payload=new TextEncoder().encode(prefix+normalized+'\n');
+		if(this.fs.writeFileAtomic)await this.fs.writeFileAtomic(this.bookmarkPath,payload);
+		else await this.fs.writeFile(this.bookmarkPath,payload);
+		await this.setHidden(normalized,false);
+		await this.reload();
+	}
 	dispose():void{this.disposed=true;this.generation++;for(const release of this.fileRetentions)release();this.fileRetentions=[];this.stopWatch?.();for(const id of this.prefSignals)this.prefs.disconnect(id)}
 }

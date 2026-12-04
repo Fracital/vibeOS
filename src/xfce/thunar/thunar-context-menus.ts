@@ -41,6 +41,7 @@ export interface ContextMenuTarget {
 	directory:ThunarFile|null;
 	selected:boolean;
 	applications:AppInfo[];
+	ucaItems?:readonly UcaItem[];
 }
 
 const shellScripts:Record<string,ExecutePolicy['shellScripts']>={THUNAR_EXECUTE_SHELL_SCRIPT_NEVER:'never',THUNAR_EXECUTE_SHELL_SCRIPT_ASK:'ask',THUNAR_EXECUTE_SHELL_SCRIPT_ALWAYS:'always'};
@@ -83,6 +84,20 @@ async function describeFiles(files:readonly ThunarFile[],svc:ContextMenuServices
 	return result;
 }
 
+// Default upstream uca.xml action when no user or system uca.xml is installed.
+const defaultOpenTerminalUca:UcaItem={
+	uniqueId:'open-terminal-here',
+	name:'Open Terminal Here',
+	submenu:'',
+	description:'Example for a custom action',
+	icon:'utilities-terminal',
+	command:'exo-open --working-directory %f --launch TerminalEmulator',
+	patterns:['*'],
+	range:'1-1',
+	types:1,
+	multipleSelection:false,
+};
+
 // thunar_uca_model_load_from_file: xfce_resource_lookup (XFCE_RESOURCE_CONFIG,
 // "Thunar/uca.xml"), the user config dir first
 export async function loadUcaItems(svc:ContextMenuServices):Promise<UcaItem[]>{
@@ -92,7 +107,7 @@ export async function loadUcaItems(svc:ContextMenuServices):Promise<UcaItem[]>{
 		try{text=new TextDecoder().decode(await svc.fs.readFile(dir.replace(/\/$/,'')+'/Thunar/uca.xml'))}catch{continue}
 		return parseUcaXml(text);
 	}
-	return [];
+	return [defaultOpenTerminalUca];
 }
 // thunar_action_manager_create_document_submenu_new: the Templates folder
 // (G_USER_DIRECTORY_TEMPLATES, else ~/Templates) and
@@ -162,7 +177,7 @@ export async function actionManagerState(svc:ContextMenuServices,widget:ActionMa
 		templatesPath:templates.path,templates:templates.templates,templatesLimitReached:templates.limitReached,
 		customActions:await customActions(svc,uca,{filesAreSelected:selected.length>0,filesToProcess,current}),
 	};
-	return {state,target:{files:filesToProcess,directory:current,selected:selected.length>0,applications}};
+	return {state,target:{files:filesToProcess,directory:current,selected:selected.length>0,applications,ucaItems:uca}};
 }
 
 // the view parts of thunar_standard_view_append_menu_items

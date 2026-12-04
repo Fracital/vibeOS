@@ -55,6 +55,42 @@ type TokenKind = 'comment' | 'string' | 'keyword' | 'type' | 'number' | 'tag' | 
 const TAG_PREFIX = 'mousepad-hl-';
 const ALL_KINDS: readonly TokenKind[] = ['comment', 'string', 'keyword', 'type', 'number', 'tag', 'attr', 'heading'];
 
+export type MousepadColorScheme = 'classic' | 'oblivion';
+
+export interface ColorSchemeColors {
+	readonly id: MousepadColorScheme;
+	readonly name: string;
+	readonly background: string;
+	readonly foreground: string;
+	readonly gutterBackground: string;
+	readonly gutterForeground: string;
+	readonly gutterBorder: string;
+	readonly caretColor: string;
+}
+
+export const MOUSEPAD_COLOR_SCHEMES: readonly ColorSchemeColors[] = [
+	{
+		id: 'classic',
+		name: 'Classic',
+		background: '',
+		foreground: '',
+		gutterBackground: '',
+		gutterForeground: '',
+		gutterBorder: '',
+		caretColor: '',
+	},
+	{
+		id: 'oblivion',
+		name: 'Arc Dark / Oblivion',
+		background: '#2b2e37',
+		foreground: '#d3dae3',
+		gutterBackground: '#23262e',
+		gutterForeground: '#7c8594',
+		gutterBorder: '#383c4a',
+		caretColor: '#d3dae3',
+	},
+];
+
 // Classic GtkSourceView / Tango palette (crisp on light editor background).
 const PALETTE: Record<TokenKind, Record<string, unknown>> = {
 	comment: { foreground: '#5c6a72', style: 'italic' },
@@ -65,6 +101,18 @@ const PALETTE: Record<TokenKind, Record<string, unknown>> = {
 	tag: { foreground: '#800000', weight: 600 },
 	attr: { foreground: '#795e26' },
 	heading: { foreground: '#1a5fb4', weight: 700 },
+};
+
+// Arc Dark / Oblivion syntax palette for dark editor backgrounds.
+const DARK_PALETTE: Record<TokenKind, Record<string, unknown>> = {
+	comment: { foreground: '#7c8594', style: 'italic' },
+	string: { foreground: '#e5c07b' },
+	keyword: { foreground: '#81a1c1', weight: 600 },
+	type: { foreground: '#8fbcbb', weight: 600 },
+	number: { foreground: '#b48ead' },
+	tag: { foreground: '#bf616a', weight: 600 },
+	attr: { foreground: '#d08770' },
+	heading: { foreground: '#88c0d0', weight: 700 },
 };
 
 const JS_KEYWORDS = 'async|await|break|case|catch|class|const|continue|debugger|default|delete|do|else|enum|export|extends|false|finally|for|from|function|if|implements|import|in|instanceof|interface|let|new|null|of|package|private|protected|public|readonly|return|static|super|switch|this|throw|true|try|type|typeof|undefined|var|void|while|with|yield';
@@ -173,7 +221,7 @@ function rulesFor(langId: string): Rule[] {
 	}
 }
 
-export function applySyntaxHighlight(buffer: GtkTextBuffer, langId: string | null): void {
+export function applySyntaxHighlight(buffer: GtkTextBuffer, langId: string | null, scheme: MousepadColorScheme = 'classic'): void {
 	const start = buffer.getStartIter();
 	const end = buffer.getEndIter();
 	for (const kind of ALL_KINDS) {
@@ -213,9 +261,18 @@ export function applySyntaxHighlight(buffer: GtkTextBuffer, langId: string | nul
 		}
 	}
 
+	const palette = scheme === 'oblivion' ? DARK_PALETTE : PALETTE;
 	for (const kind of ALL_KINDS) {
 		const name = TAG_PREFIX + kind;
-		if (!buffer.tagTable.lookup(name)) buffer.createTag(name, PALETTE[kind]);
+		const spec = palette[kind];
+		const existing = buffer.tagTable.lookup(name);
+		if (existing) {
+			existing.setProperty('foreground', spec.foreground);
+			existing.setProperty('style', spec.style);
+			existing.setProperty('weight', spec.weight);
+		} else {
+			buffer.createTag(name, spec);
+		}
 	}
 	for (const span of spans) {
 		buffer.applyTagByName(TAG_PREFIX + span.kind, buffer.getIterAtOffset(span.start), buffer.getIterAtOffset(span.end));

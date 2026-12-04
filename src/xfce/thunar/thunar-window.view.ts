@@ -10,9 +10,11 @@ import { GtkNotebook, GtkToolbar, GtkToolButton, GtkToolItem, GtkStatusbar } fro
 import { GtkBox } from '../../vgtk/widgets/box';
 import { GtkBin } from '../../vgtk/widgets/container';
 import { GtkButton } from '../../vgtk/widgets/button';
+import { GtkEntry } from '../../vgtk/widgets/entry';
 import { GtkImage } from '../../vgtk/widgets/image';
 import { GtkLabel } from '../../vgtk/widgets/label';
 import { GtkMenu, GtkMenuItem, GtkCheckMenuItem, GtkSeparatorMenuItem } from '../../vgtk/widgets/menu';
+import { GtkMenuBar } from '../../vgtk/widgets/menuBar';
 import { GtkPaned } from '../../vgtk/widgets/paned';
 import { GtkHeaderBar, type HeaderBarToplevelState } from '../../vgtk/widgets/headerBar';
 import { thunarWindowCsdPlacement, type ThunarCsdWidget } from './thunar-window-csd';
@@ -21,6 +23,7 @@ import { GtkTreeView, GtkTreeViewColumn, type TreeCellRenderer } from '../../vgt
 import { GtkListStore } from '../../vgtk/widgets/treeStore';
 import type { GtkWidget } from '../../vgtk/widgets/widget';
 import type { CloneValue, ViewContext, ViewProgram, ProgramMessage } from '../../vgtk/shell';
+import { columns } from './thunar-enum-types';
 import type { StandardViewState } from './thunar-standard-view';
 import type { WindowSettings, WindowTabsState } from './thunar-window';
 import type { Shortcut } from './thunar-shortcuts-model';
@@ -35,29 +38,29 @@ import { ThunarPropertiesDialogsView } from './thunar-properties-dialog.view';
 import { ThunarChooserDialogsView } from './thunar-chooser-dialog.view';
 import { ThunarRenamerDialogsView } from './thunar-renamer-dialog.view';
 import { showThunarMenu, suppressDomContextMenu, isContextMenuKey, type MenuNodeView, type MenuPointer } from './thunar-menu.view';
-import { showCreateFileDialog, showCopyConflictDialog, showSelectPatternDialog, showErrorDialog, showRenameFileDialog, showOpenFoldersDialog, showAppMessageDialog, type AppMessageDialogSpec } from './thunar-dialogs.view';
-type MenuAction=[label:string,action?:string];
+import { showCreateFileDialog, showCopyConflictDialog, showSelectPatternDialog, showErrorDialog, showRenameFileDialog, showOpenFoldersDialog, showAppMessageDialog, showAboutDialog, type AppMessageDialogSpec } from './thunar-dialogs.view';
+type MenuAction=[label:string,action?:string,accel?:string];
 const menus:Record<string,MenuAction[]>={
-	File:[['New Tab','new-tab'],['New Window','new-window'],['Create Folder...','request-create-folder'],['Create Document: Empty File','request-create-file'],['Open','open-selected'],['Open in New Tab','open-in-new-tabs'],['Open in New Window','open-in-new-windows'],['Open With','open-with-menu'],['Properties...','request-properties'],['Close Tab','close-tab'],['Close Window','close']],
-	Edit:[['Undo'],['Redo'],['Cut','cut-files'],['Copy','copy-files'],['Paste','paste-files'],['Paste as Link','paste-link'],['Rename...','request-rename'],['Select All','select-all'],['Unselect All','select-none'],['Select by Pattern...','request-select-pattern'],['Invert Selection','invert-selection'],['Preferences...','request-preferences']],
-	View:[['Show Hidden Files','toggle-show-hidden'],['Show Menubar','toggle-menubar'],['Show Statusbar','toggle-statusbar'],['Pathbar Style','location-style-buttons'],['Toolbar Style','location-style-entry'],['Reload','reload'],['Icon View','view-as-icons'],['Detailed List','view-as-detailed-list'],['Compact List','view-as-compact-list'],['Zoom In','zoom-in'],['Zoom Out','zoom-out'],['Normal Size','zoom-reset']],
-	Go:[['Previous Tab','previous-tab'],['Next Tab','next-tab'],['Back','back'],['Forward','forward'],['Open Parent','up'],['Home','home'],['File System','open-root'],['Open Location...','location']],
-	Bookmarks:[['Add Bookmark']],
-	Help:[['Contents'],['About']],
+	File:[['New Tab','new-tab','Ctrl+T'],['New Window','new-window','Ctrl+N'],['Create Folder...','request-create-folder','Ctrl+Shift+N'],['Create Document: Empty File','request-create-file'],['Open','open-selected','Ctrl+O'],['Open in New Tab','open-in-new-tabs','Ctrl+Shift+P'],['Open in New Window','open-in-new-windows','Ctrl+Shift+O'],['Open With','open-with-menu'],['Properties...','request-properties','Alt+Return'],['Close Tab','close-tab','Ctrl+W'],['Close Window','close','Ctrl+Q']],
+	Edit:[['Undo'],['Redo'],['Cut','cut-files','Ctrl+X'],['Copy','copy-files','Ctrl+C'],['Paste','paste-files','Ctrl+V'],['Paste as Link','paste-link','Ctrl+Shift+V'],['Rename...','request-rename','F2'],['Select All','select-all','Ctrl+A'],['Unselect All','select-none'],['Select by Pattern...','request-select-pattern','Ctrl+S'],['Invert Selection','invert-selection','Ctrl+Shift+I'],['Preferences...','request-preferences']],
+	View:[['Show Hidden Files','toggle-show-hidden','Ctrl+H'],['Show Menubar','toggle-menubar','Ctrl+M'],['Show Statusbar','toggle-statusbar'],['Pathbar Style','location-style-buttons'],['Toolbar Style','location-style-entry'],['Reload','reload','F5'],['Icon View','view-as-icons','Ctrl+1'],['Detailed List','view-as-detailed-list','Ctrl+2'],['Compact List','view-as-compact-list','Ctrl+3'],['Zoom In','zoom-in','Ctrl++'],['Zoom Out','zoom-out','Ctrl+-'],['Normal Size','zoom-reset','Ctrl+0']],
+	Go:[['Previous Tab','previous-tab','Ctrl+Page Up'],['Next Tab','next-tab','Ctrl+Page Down'],['Back','back','Alt+Left'],['Forward','forward','Alt+Right'],['Open Parent','up','Alt+Up'],['Home','home','Alt+Home'],['File System','open-root'],['Open Location...','location','Ctrl+L'],['Search for Files...','search','Ctrl+F']],
+	Bookmarks:[['Add Bookmark','add-bookmark','Ctrl+D']],
+	Help:[['Contents'],['About','about']],
 };
 const actions:Record<string,[string,string?]> = {
 	back:['Back','back'],forward:['Forward','forward'],'open-parent':['Open Parent','up'],'open-home':['Home','home'],
-	search:['Search'],reload:['Reload','reload'],'show-hidden':['Show Hidden Files','toggle-show-hidden'],
+	search:['Search','search'],reload:['Reload','reload'],'show-hidden':['Show Hidden Files','toggle-show-hidden'],
 	'new-tab':['New Tab','new-tab'],'new-window':['New Window','new-window'],'toggle-split-view':['Split View'],
 	undo:['Undo'],redo:['Redo'],'zoom-out':['Zoom Out','zoom-out'],'zoom-in':['Zoom In','zoom-in'],'zoom-reset':['Normal Size','zoom-reset'],
 	'view-as-icons':['Icon View','view-as-icons'],'view-as-detailed-list':['Detailed List','view-as-detailed-list'],'view-as-compact-list':['Compact List','view-as-compact-list'],
-	'view-switcher':['View as'],menu:['Menu'],
+	'view-switcher':['View as','cycle-view'],menu:['Menu'],
 };
 export function createThunarWindowView(context:ViewContext):ViewProgram{
 	const root=new GtkBox({orientation:'vertical',visible:true,hexpand:true,vexpand:true});
 	const removeApplicationCss=installThunarApplicationCss(root.element.ownerDocument);
 	root.element.classList.add('thunar','g-window');root.element.style.height='100%';root.element.style.minHeight='0';
-	const menubar=new GtkBox({orientation:'horizontal',visible:true});menubar.element.classList.add('g-menubar');
+	const menubar=new GtkMenuBar({visible:true});
 	const toolbar=new GtkToolbar({'toolbar-style':'icons','icon-size':'large-toolbar',hexpand:true,visible:true});
 	const pane=new GtkPaned({orientation:'horizontal',position:170,visible:true,vexpand:true,hexpand:true});
 	const side=new GtkScrolledWindow({visible:true,'hscrollbar-policy':'never','vscrollbar-policy':'automatic'});
@@ -133,6 +136,66 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	const status=new GtkStatusbar({visible:true,'margin-top':0,'margin-bottom':0,hexpand:true});
 	const mainStatus=status.getContextId('Main text');
 	const setStatus=(text:string)=>{status.pop(mainStatus);status.push(mainStatus,text)};
+	const nameColumn=columns.indexOf('THUNAR_COLUMN_NAME');
+	let searchOpen=false,searchQuery='';
+	const searchBar=new GtkBox({orientation:'horizontal',spacing:4,visible:false,'no-show-all':true});
+	searchBar.addCssClass('thunar-search-bar');
+	const searchLabel=new GtkLabel({label:'Filter:',visible:true});
+	const searchEntry=new GtkEntry({hexpand:true,'placeholder-text':'Filter files by name...',visible:true});
+	const searchCount=new GtkLabel({visible:true});
+	searchCount.addCssClass('thunar-search-count');
+	const searchClose=new GtkButton({relief:'none',label:'x','tooltip-text':'Close filter bar (Escape)','focus-on-click':false,visible:true});
+	searchBar.packStart(searchLabel,false,false);
+	searchBar.packStart(searchEntry,true,true);
+	searchBar.packStart(searchCount,false,false);
+	searchBar.packEnd(searchClose,false,false);
+	const focusCurrentView=()=>{
+		const p=activeId===null?undefined:pages.get(activeId);
+		if(p){if(p.state?.viewType==='ThunarIconView')p.icons.iconView.grabFocus();else if(p.state?.viewType==='ThunarCompactView')p.compact.iconView.grabFocus();else p.details.treeView.grabFocus()}
+	};
+	const filterViewState=(next:StandardViewState):StandardViewState=>{
+		if(!searchQuery)return next;
+		const rows=next.rows.filter(row=>(row.values[nameColumn]??'').toLowerCase().includes(searchQuery));
+		const visibleUris=new Set(rows.map(row=>row.uri));
+		return {...next,rows,selected:next.selected.filter(uri=>visibleUris.has(uri))};
+	};
+	const updateSearchCount=(next?:StandardViewState)=>{
+		if(!searchQuery||!next){searchCount.setText('');return}
+		const matched=next.rows.filter(row=>(row.values[nameColumn]??'').toLowerCase().includes(searchQuery)).length;
+		searchCount.setText(`${matched} of ${next.rows.length}`);
+	};
+	const refreshActiveFilter=()=>{
+		const p=activeId===null?undefined:pages.get(activeId);
+		if(p?.state)applyPageState(activeId!,p.state);
+		else updateSearchCount(undefined);
+	};
+	const closeSearch=()=>{
+		if(!searchOpen&&!searchQuery)return;
+		searchOpen=false;searchQuery='';
+		if(searchEntry.getText())searchEntry.setText('');
+		searchCount.setText('');
+		searchBar.hide();
+		refreshActiveFilter();
+		focusCurrentView();
+	};
+	const openSearch=()=>{
+		searchOpen=true;
+		searchBar.show();
+		searchEntry.grabFocus();
+		searchEntry.input.select();
+	};
+	searchEntry.connect('changed',()=>{
+		const next=searchEntry.getText().trim().toLowerCase();
+		if(next===searchQuery)return;
+		searchQuery=next;
+		refreshActiveFilter();
+	});
+	searchEntry.connect('key-press-event',(_sender,event:KeyboardEvent)=>{
+		if(event.key==='Escape'){closeSearch();return true}
+		return false;
+	});
+	searchClose.connect('clicked',closeSearch);
+	content.packStart(searchBar,false,true);
 	content.packStart(notebook,true,true);content.packEnd(status,false,true);pane.pack2(content,true,false);
 	notebook.connect('switch-page',(_sender,child:GtkWidget)=>{
 		if(applyingTabs)return;
@@ -170,7 +233,8 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 		if(id!==activeId)return;
 		const selected=next.viewType==='ThunarIconView'?p.icons:next.viewType==='ThunarCompactView'?p.compact:p.details;
 		if(selected.scrolledWindow!==p.widget){p.page.remove(p.widget);p.widget=selected.scrolledWindow;p.page.pack1(p.widget,true,true);p.widget.showAll()}
-		selected.applyState(next);
+		updateSearchCount(next);
+		selected.applyState(filterViewState(next));
 	}
 	// thunar-window.c:1218-1232: misc-use-csd when the window was created
 	// gives it a GtkHeaderBar titlebar with the window buttons
@@ -294,13 +358,20 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	let path='';
 	let fileActions={create:false,folder:false,rename:false,copy:false,cut:false,paste:false,pasteLink:false},closeDialog:(()=>void)|undefined;
 	const foldersSelected=()=>!!state?.selected.length&&state.selected.every(uri=>state?.rows.some(row=>row.uri===uri&&row.directory));
-	const actionSensitive=(action:string)=>action==='open-in-new-tabs'||action==='open-in-new-windows'?foldersSelected():action==='open-selected'||action==='open-with-menu'?!!state?.selected.length:action==='request-create-file'?fileActions.create&&!!context.mountTransient:action==='request-create-folder'?fileActions.folder&&!!context.mountTransient:action==='request-rename'?fileActions.rename&&!!context.mountTransient:action==='copy-files'?fileActions.copy:action==='cut-files'?fileActions.cut:action==='paste-files'?fileActions.paste:action==='paste-link'?fileActions.pasteLink:action==='request-select-pattern'||action==='request-preferences'||action==='request-properties'?!!context.mountTransient:true;
+	const actionSensitive=(action:string)=>action==='open-in-new-tabs'||action==='open-in-new-windows'?foldersSelected():action==='open-selected'||action==='open-with-menu'?!!state?.selected.length:action==='request-create-file'?fileActions.create&&!!context.mountTransient:action==='request-create-folder'?fileActions.folder&&!!context.mountTransient:action==='request-rename'?fileActions.rename&&!!context.mountTransient:action==='copy-files'?fileActions.copy:action==='cut-files'?fileActions.cut:action==='paste-files'?fileActions.paste:action==='paste-link'?fileActions.pasteLink:action==='request-select-pattern'||action==='request-preferences'||action==='request-properties'||action==='about'?!!context.mountTransient:action==='add-bookmark'?!!state?.directory:true;
 
 	const updateMenuSensitivity=()=>{if(menuActions?.menu!==popup)return;for(const [item,action] of menuActions?.items??[])item.setSensitive(actionSensitive(action));};
 	const run=(action:string)=>{
 		if(!actionSensitive(action))return;
 		if(action==='close')context.requestClose();
 		else if(action==='location'){requestEntry()}
+		else if(action==='search'){if(searchOpen)closeSearch();else openSearch()}
+		else if(action==='search-shortcut'){if(searchOpen&&searchEntry.input===root.element.ownerDocument.activeElement)closeSearch();else openSearch()}
+		else if(action==='cycle-view'){
+			const next=state?.viewType==='ThunarIconView'?'ThunarDetailsView':state?.viewType==='ThunarDetailsView'?'ThunarCompactView':'ThunarIconView';
+			context.send('view-type',next);
+		}
+		else if(action==='about'){closeDialog?.();closeDialog=showAboutDialog(context,settings?.icons['about']??'',()=>{closeDialog=undefined})}
 		else if(action==='location-style-buttons')context.send('location-style','ThunarLocationButtons');
 		else if(action==='location-style-entry')context.send('location-style','ThunarLocationEntry');
 		else if(action==='view-as-icons')context.send('view-type','ThunarIconView');
@@ -308,31 +379,43 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 		else if(action==='view-as-compact-list')context.send('view-type','ThunarCompactView');
 		else context.send(action);
 	};
-	function openMenu(parent:GtkWidget,entries:MenuAction[]):void{
-		cancelHistoryMenu();popup?.popdown();const menu=new GtkMenu();popup=menu;const items=new Map<GtkMenuItem,string>();menuActions={menu,items};
-		for(const [label,action] of entries){
+	function populateMenu(menu:GtkMenu,entries:MenuAction[]):void{
+		for(const child of menu.getChildren()){menu.remove(child);child.destroy()}
+		popup=menu;const items=new Map<GtkMenuItem,string>();menuActions={menu,items};
+		for(const [label,action,accel] of entries){
 			if((action==='open-in-new-tabs'||action==='open-in-new-windows')&&!foldersSelected())continue;
 			const checked=action==='toggle-show-hidden'?settings?.showHidden:action==='toggle-menubar'?settings?.menubar:action==='toggle-statusbar'?settings?.statusbar:action==='location-style-buttons'?settings?.locationStyle==='ThunarLocationButtons':action==='location-style-entry'?settings?.locationStyle==='ThunarLocationEntry':undefined;
 			// THUNAR_ACTION_MANAGER_ACTION_RENAME is "Bulk _Rename..." for several files
 			const text=action==='request-rename'&&(state?.selected.length??0)>1?'Bulk Rename...':label;
-			const item=checked===undefined?new GtkMenuItem({label:text,sensitive:!!action&&actionSensitive(action)}):new GtkCheckMenuItem({label:text,active:checked});
+			const props={label:text,visible:true,...(accel?{accelerator:accel}:{})};
+			const item=checked===undefined?new GtkMenuItem({...props,sensitive:!!action&&actionSensitive(action)}):new GtkCheckMenuItem({...props,active:checked});
 			if(action==='open-with-menu'){
 				const submenu=new GtkMenu(),id=++associationSerial;item.setSubmenu(submenu);item.setSensitive(false);
 				associationMenu={id,item,menu:submenu,parent:menu};if(state?.selected.length)context.send('request-open-with',id);
 			}else if(action){items.set(item,action);item.connect('activate',()=>{
 				// A menu restores its previous focus on popdown. Transfer focus to
-				// the temporary location entry only after that restoration.
-				if(action==='location')queueMicrotask(()=>{if(!disposed)run(action)});
+				// the temporary location entry or search bar only after that restoration.
+				if(action==='location'||action==='search')queueMicrotask(()=>{if(!disposed)run(action)});
 				else run(action);
 			});}
 			menu.append(item);
 		}
+	}
+	function openMenu(parent:GtkWidget,entries:MenuAction[]):void{
+		cancelHistoryMenu();popup?.popdown();const menu=new GtkMenu();
+		populateMenu(menu,entries);
 		menu.connect('deactivate',()=>queueMicrotask(()=>{if(popup===menu)popup=undefined;if(associationMenu?.parent===menu)associationMenu=undefined;if(menuActions?.menu===menu)menuActions=undefined;menu.destroy()}));
 		menu.popupAtWidget(parent);
 	}
+	const menubarMenus:GtkMenu[]=[];
 	for(const [label,entries] of Object.entries(menus)){
-		const item=new GtkMenuItem({label,visible:true});menubar.packStart(item);
-		item.connect('activate',()=>openMenu(item,entries));
+		const heading=new GtkMenuItem({label:'_'+label,'use-underline':true,visible:true});
+		const menu=new GtkMenu({visible:false});
+		menubarMenus.push(menu);
+		menu.connect('show',()=>{cancelHistoryMenu();populateMenu(menu,entries)});
+		menu.connect('deactivate',()=>{if(popup===menu)popup=undefined;if(associationMenu?.parent===menu)associationMenu=undefined;if(menuActions?.menu===menu)menuActions=undefined});
+		heading.setSubmenu(menu);
+		menubar.append(heading);
 	}
 	function makeTool(id:string):GtkToolButton{
 		const old=toolButtons.get(id);if(old)return old.button;
@@ -411,27 +494,39 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 		toolButtons.get('back')?.button.setSensitive(next.canBack);
 		toolButtons.get('forward')?.button.setSensitive(next.canForward);
 		toolButtons.get('open-parent')?.button.setSensitive(next.directory!=='file:///');
+		const switcher=toolButtons.get('view-switcher');
+		if(switcher){
+			const label=next.viewType==='ThunarIconView'?'View as Icons (click to switch)':next.viewType==='ThunarDetailsView'?'View as Detailed List (click to switch)':'View as Compact List (click to switch)';
+			switcher.button.setProperty('tooltip-text',label);
+			const iconKey=next.viewType==='ThunarIconView'?'view-as-icons':next.viewType==='ThunarDetailsView'?'view-as-detailed-list':'view-as-compact-list';
+			if(settings?.icons[iconKey])switcher.image.setProperty('src',settings.icons[iconKey]);
+		}
 	}
 	tree.connect('row-activated',(_sender,indices:number[])=>{if(!applying){const row=shortcutRows[indices[0]];if(row?.uri)context.send('open',row.uri)}});
 	pane.connect('notify::position',()=>{if(!applying)context.send('paned-position',pane.getProperty<number>('position'))});
 	root.connect('key-press-event',(_sender,event:KeyboardEvent)=>{
+		if(menubar.windowActivateMenubar(event)||menubar.windowMnemonicActivate(event))return true;
+		const inInput=event.target===location.input||event.target===searchEntry.input;
 		let action:string|undefined;
 		if(event.altKey&&event.key==='Left'||event.altKey&&event.key==='ArrowLeft')action='back';
 		else if(event.altKey&&event.key==='ArrowRight')action='forward';
 		else if(event.altKey&&event.key==='ArrowUp')action='up';
 		else if(event.altKey&&event.key==='Home')action='home';
 		else if(event.ctrlKey&&!event.shiftKey&&event.key.toLowerCase()==='n')action='new-window';
-		else if(event.ctrlKey&&event.shiftKey&&event.key.toLowerCase()==='p'&&event.target!==location.input)action='open-in-new-tabs';
-		else if(event.ctrlKey&&event.shiftKey&&event.key.toLowerCase()==='o'&&event.target!==location.input)action='open-in-new-windows';
-		else if(event.ctrlKey&&!event.shiftKey&&event.key.toLowerCase()==='o'&&event.target!==location.input)action='open-selected';
+		else if(event.ctrlKey&&event.shiftKey&&event.key.toLowerCase()==='p'&&!inInput)action='open-in-new-tabs';
+		else if(event.ctrlKey&&event.shiftKey&&event.key.toLowerCase()==='o'&&!inInput)action='open-in-new-windows';
+		else if(event.ctrlKey&&!event.shiftKey&&event.key.toLowerCase()==='o'&&!inInput)action='open-selected';
 		else if(event.ctrlKey&&event.key.toLowerCase()==='t')action='new-tab';
 		else if(event.ctrlKey&&event.key.toLowerCase()==='w')action='close-tab';
+		else if(event.ctrlKey&&!event.shiftKey&&event.key.toLowerCase()==='q')action='close';
+		else if(event.ctrlKey&&!event.shiftKey&&event.key.toLowerCase()==='f')action='search-shortcut';
+		else if(event.ctrlKey&&!event.shiftKey&&event.key.toLowerCase()==='d')action='add-bookmark';
 		else if(event.ctrlKey&&(event.key==='PageDown'||event.key==='Tab'&&!event.shiftKey))action='next-tab';
 		else if(event.ctrlKey&&(event.key==='PageUp'||event.key==='Tab'&&event.shiftKey))action='previous-tab';
 		else if(event.ctrlKey&&event.key.toLowerCase()==='l')action='location';
 		else if(event.ctrlKey&&event.key.toLowerCase()==='h')action='toggle-show-hidden';
 		else if(event.ctrlKey&&event.key.toLowerCase()==='m')action='toggle-menubar';
-		else if(event.key==='F2'&&event.target!==location.input)action='request-rename';
+		else if(event.key==='F2'&&!inInput)action='request-rename';
 		// <Alt>Return: thunar-action-manager.c THUNAR_ACTION_MANAGER_ACTION_PROPERTIES
 		else if(event.altKey&&!event.ctrlKey&&event.key==='Enter')action='request-properties';
 		else if(event.key==='F5'||event.ctrlKey&&event.key.toLowerCase()==='r')action='reload';
@@ -442,13 +537,13 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 		else if(event.ctrlKey&&event.key==='-')action='zoom-out';
 		else if(event.ctrlKey&&event.key==='0')action='zoom-reset';
 		else if(event.ctrlKey&&event.shiftKey&&event.key.toLowerCase()==='n')action='request-create-folder';
-		else if(event.ctrlKey&&event.key.toLowerCase()==='x'&&event.target!==location.input)action='cut-files';
-		else if(event.ctrlKey&&event.shiftKey&&event.key.toLowerCase()==='v'&&event.target!==location.input)action='paste-link';
-		else if(event.ctrlKey&&event.key.toLowerCase()==='c'&&event.target!==location.input)action='copy-files';
-		else if(event.ctrlKey&&event.key.toLowerCase()==='v'&&event.target!==location.input)action='paste-files';
-		else if(event.ctrlKey&&event.shiftKey&&event.key.toLowerCase()==='i'&&event.target!==location.input)action='invert-selection';
-		else if(event.ctrlKey&&event.key.toLowerCase()==='s'&&event.target!==location.input)action='request-select-pattern';
-		else if(event.ctrlKey&&event.key.toLowerCase()==='a'&&event.target!==location.input)action='select-all';
+		else if(event.ctrlKey&&event.key.toLowerCase()==='x'&&!inInput)action='cut-files';
+		else if(event.ctrlKey&&event.shiftKey&&event.key.toLowerCase()==='v'&&!inInput)action='paste-link';
+		else if(event.ctrlKey&&event.key.toLowerCase()==='c'&&!inInput)action='copy-files';
+		else if(event.ctrlKey&&event.key.toLowerCase()==='v'&&!inInput)action='paste-files';
+		else if(event.ctrlKey&&event.shiftKey&&event.key.toLowerCase()==='i'&&!inInput)action='invert-selection';
+		else if(event.ctrlKey&&event.key.toLowerCase()==='s'&&!inInput)action='request-select-pattern';
+		else if(event.ctrlKey&&event.key.toLowerCase()==='a'&&!inInput)action='select-all';
 		if(action){run(action);return true}
 	});
 	const propertiesDialogs=new ThunarPropertiesDialogsView(context);
@@ -484,11 +579,7 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 				}
 				case 'path-entry-result':pathEntry.applyResult(message.payload as unknown as PathEntryResult&{id:number;append:boolean;tab:boolean});break;
 				case 'location-reset':path=String(message.payload??'');pathEntry.setDirectory(path);endTemporaryEntry();break;
-				case 'focus-current-view':{
-					const p=activeId===null?undefined:pages.get(activeId);
-					if(p){if(p.state?.viewType==='ThunarIconView')p.icons.iconView.grabFocus();else if(p.state?.viewType==='ThunarCompactView')p.compact.iconView.grabFocus();else p.details.treeView.grabFocus()}
-					break;
-				}
+				case 'focus-current-view':focusCurrentView();break;
 				case 'open-with-applications':{
 					const data=message.payload as unknown as {id:number;apps:{id:string;label:string}[];single?:boolean},pending=associationMenu;
 					if(pending?.id!==data.id||popup!==pending.parent)break;
@@ -547,6 +638,6 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 				case 'error':setStatus(String(message.payload));break;
 			}
 		},
-		dispose(){disposed=true;cancelHistoryMenu();closeDialog?.();preferencesDialogs.dispose();propertiesDialogs.dispose();chooserDialogs.dispose();renamerDialogs.dispose();popup?.destroy();pathEntry.dispose();locationButtons.dispose();for(const id of [...pages.keys()])disposePage(id);store.dispose();root.destroy();removeApplicationCss()},
+		dispose(){disposed=true;cancelHistoryMenu();closeDialog?.();preferencesDialogs.dispose();propertiesDialogs.dispose();chooserDialogs.dispose();renamerDialogs.dispose();for(const menu of menubarMenus)menu.destroy();if(popup&&!menubarMenus.includes(popup))popup.destroy();pathEntry.dispose();locationButtons.dispose();for(const id of [...pages.keys()])disposePage(id);store.dispose();root.destroy();removeApplicationCss()},
 	};
 }

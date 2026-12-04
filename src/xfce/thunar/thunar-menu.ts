@@ -771,7 +771,7 @@ export function standardViewAppendMenuItems(menu:MenuNode[],view:StandardViewMen
 export function standardViewContextMenu(manager:ActionManagerModel,view:StandardViewMenuState,order:ContextMenuOrder,window:MenuWindowState):MenuNode[]{
 	const menu=new ThunarMenuModel(manager,{type:'context-standard-view',order,window});
 	if(manager.state.selectedFiles.length){
-		menu.addSections(menuSection.open|menuSection.sendto|menuSection.cut|menuSection.copyPaste|menuSection.trashDelete|menuSection.emptyTrash|menuSection.rename|menuSection.restore|menuSection.removeFromRecent|menuSection.customActions|menuSection.properties);
+		menu.addSections(menuSection.open|menuSection.sendto|menuSection.cut|menuSection.copyPaste|menuSection.trashDelete|menuSection.emptyTrash|menuSection.duplicate|menuSection.rename|menuSection.restore|menuSection.removeFromRecent|menuSection.customActions|menuSection.properties);
 	}else{
 		// right click on some empty space
 		menu.addSections(menuSection.createNewFiles|menuSection.copyPaste|menuSection.emptyTrash|menuSection.customActions);

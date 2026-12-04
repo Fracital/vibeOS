@@ -5,10 +5,82 @@
 // pairing, content-type job, thumbnail batching, remote enumerators and exact
 // GFileMonitor scheduling. JS Promise generation replaces cancellable GJob.
 import { GObject } from '../../vgtk/object';
-import { ThunarFile, ThunarFileCache, GioError, localLocation, type ThunarFileSystem } from './thunar-file';
+import { ThunarFile, ThunarFileCache, GioError, fileLocation, localLocation, queryError, type ThunarFileInfo, type ThunarFileSystem } from './thunar-file';
 import type { FileSystem } from '../../vgtk/platform/types';
 
-export type FolderFileSystem = ThunarFileSystem & Pick<FileSystem, 'readDir'>;
+export type FolderFileSystem = ThunarFileSystem & Pick<FileSystem, 'readDir'> & {
+	listUri?(uri: string): Promise<string[]>;
+};
+
+// Parse Path and DeletionDate from a freedesktop .trashinfo file.
+function parseTrashInfo(text: string): { originalPath?: string; deletionDate?: string } {
+	let originalPath: string | undefined, deletionDate: string | undefined;
+	for (const line of text.split(/\r?\n/)) {
+		if (line.startsWith('Path=')) {
+			try { originalPath = decodeURIComponent(line.slice(5)); } catch { originalPath = line.slice(5); }
+		} else if (line.startsWith('DeletionDate=')) {
+			deletionDate = line.slice(13).trim() || undefined;
+		}
+	}
+	return { originalPath, deletionDate };
+}
+
+// Back trash:/// URIs with the freedesktop local home trash directory
+// ($XDG_DATA_HOME/Trash/files and info) so DisplayTrash and trash browsing work
+// without a separate GVfs daemon.
+export function withLocalTrashFs<T extends FolderFileSystem>(fs: T, dataHome: string): T {
+	const base = dataHome.replace(/\/+$/, '') + '/Trash';
+	const filesDir = base + '/files';
+	const infoDir = base + '/info';
+	const decodeTrashRel = (uri: string): string => {
+		const raw = uri.slice('trash:///'.length).replace(/\/+$/, '');
+		if (!raw) return '';
+		const parts = raw.split('/').map(part => {
+			let decoded: string;
+			try { decoded = decodeURIComponent(part); } catch { throw new GioError('INVALID_ARGUMENT', 'Invalid trash URI'); }
+			if (!decoded || decoded === '.' || decoded === '..' || decoded.includes('/') || decoded.includes('\0'))
+				throw new GioError('INVALID_ARGUMENT', 'Invalid trash URI');
+			return decoded;
+		});
+		return parts.join('/');
+	};
+	return Object.assign(Object.create(Object.getPrototypeOf(fs)), fs, {
+		async queryUri(uri: string): Promise<ThunarFileInfo> {
+			if (!uri.startsWith('trash:///')) {
+				if (fs.queryUri) return fs.queryUri(uri);
+				throw new GioError('NOT_SUPPORTED', 'Operation not supported');
+			}
+			const rel = decodeTrashRel(uri);
+			if (!rel) {
+				const entries = await fs.readDir(filesDir).catch(() => []);
+				return { directory: true, writable: true, displayName: 'Trash', trashItemCount: entries.length, size: 0, mtime: Date.now() };
+			}
+			const target = filesDir + '/' + rel;
+			let info: ThunarFileInfo;
+			try { info = fs.lstat ? await fs.lstat(target) : await fs.stat(target); }
+			catch (error) { throw queryError(error, uri); }
+			let trashOriginalPath: string | undefined, trashDeletionDate: string | undefined;
+			if (!rel.includes('/') && fs.readFile) {
+				const meta = await fs.readFile(infoDir + '/' + rel + '.trashinfo').then(data => parseTrashInfo(new TextDecoder().decode(data))).catch(() => undefined);
+				trashOriginalPath = meta?.originalPath;
+				trashDeletionDate = meta?.deletionDate;
+			}
+			const basename = rel.slice(rel.lastIndexOf('/') + 1);
+			return { ...info, displayName: basename, trashOriginalPath, trashDeletionDate };
+		},
+		async listUri(uri: string): Promise<string[]> {
+			if (!uri.startsWith('trash:///')) {
+				if (fs.listUri) return fs.listUri(uri);
+				throw new GioError('NOT_SUPPORTED', 'Operation not supported');
+			}
+			const rel = decodeTrashRel(uri);
+			const dir = rel ? filesDir + '/' + rel : filesDir;
+			const names = await fs.readDir(dir).catch(() => []);
+			const prefix = rel ? 'trash:///' + rel.split('/').map(encodeURIComponent).join('/') + '/' : 'trash:///';
+			return names.map(name => prefix + encodeURIComponent(name));
+		},
+	});
+}
 
 export class ThunarFolder extends GObject {
 	private readonly filesMap = new Set<ThunarFile>();
@@ -141,7 +213,25 @@ export class ThunarFolder extends GObject {
 		const scan = (async () => {
 			try {
 				const directory = this.correspondingFile.path;
-				if (directory === null) throw new GioError('NOT_SUPPORTED','Operation not supported');
+				if (directory === null) {
+					if (!this.fs.listUri) throw new GioError('NOT_SUPPORTED','Operation not supported');
+					const uris = await this.fs.listUri(this.correspondingFile.uri);
+					for (let i = 0; i < uris.length; i += 16) {
+						if (generation !== this.generation || this.inDestruction) return;
+						const batch = uris.slice(i, i + 16);
+						const files = await Promise.all(batch.map(async uri => {
+							try { return await this.cache.get(fileLocation(uri)); }
+							catch (error) {
+								if (error instanceof GioError && error.code === 'NOT_FOUND') return null;
+								throw error;
+							}
+						}));
+						if (generation !== this.generation || this.inDestruction) return;
+						this.filesReady(files.filter((file): file is ThunarFile => file !== null));
+					}
+					await this.finished(generation);
+					return;
+				}
 				const names = await this.fs.readDir(directory);
 				// Bound concurrent kernel requests; GIO enumeration is asynchronous.
 				for (let i = 0; i < names.length; i += 16) {

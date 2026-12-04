@@ -116,13 +116,17 @@ export function createAppearanceView(context: ViewContext): ViewProgram {
 		bound.set(path,value=>check.setActive(value === true));
 	}
 	let error:GtkDialog|undefined;
+	let errorRelease:(()=>void)|undefined;
 	function showError(message:string):void {
+		errorRelease?.();
+		errorRelease = undefined;
 		error?.destroy();
 		error = new GtkDialog({title:'Appearance',modal:true,visible:true});
 		error.getContentArea().add(new GtkLabel({label:message,visible:true,wrap:true}));
 		error.addButton('Close',-7);
-		error.connect('response',()=>{error?.destroy();error=undefined;});
-		context.root.append(error.element);
+		error.connect('response',()=>{errorRelease?.();errorRelease=undefined;error?.destroy();error=undefined;});
+		errorRelease = context.mountTransient?.(error);
+		if (!errorRelease) context.root.append(error.element);
 		error.present();
 	}
 	context.root.append(dialog.element);
@@ -140,6 +144,6 @@ export function createAppearanceView(context: ViewContext): ViewProgram {
 				try { bound.get(path)?.(value); } finally { applying = false; }
 			} else if (type === 'error' && typeof payload === 'string') showError(payload);
 		},
-		dispose() {error?.destroy();dialog.destroy();style.model.dispose();icons.model.dispose();},
+		dispose() {errorRelease?.();errorRelease=undefined;error?.destroy();dialog.destroy();style.model.dispose();icons.model.dispose();},
 	};
 }

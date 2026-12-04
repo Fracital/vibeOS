@@ -7,7 +7,9 @@ import {GtkWindow} from '../../vgtk/widgets/window';
 import {GtkBox} from '../../vgtk/widgets/box';
 import {GtkMenu,GtkMenuItem,GtkImageMenuItem,GtkCheckMenuItem,GtkRadioMenuItem,GtkSeparatorMenuItem} from '../../vgtk/widgets/menu';
 import {GtkMenuBar} from '../../vgtk/widgets/menuBar';
-import {GtkNotebook} from '../../vgtk/widgets/misc';
+import {GtkNotebook,GtkToolbar,GtkToolButton,GtkToolItem} from '../../vgtk/widgets/misc';
+import {GtkButton} from '../../vgtk/widgets/button';
+import {GtkImage} from '../../vgtk/widgets/image';
 import {GtkScrolledWindow} from '../../vgtk/widgets/scrolledWindow';
 import {GtkLabel} from '../../vgtk/widgets/label';
 import {GtkDialog,GtkMessageDialog} from '../../vgtk/widgets/window';
@@ -25,15 +27,71 @@ import type {DocumentState} from './mousepad-document';
 import {MousepadWindowSearch} from './mousepad-window-search.view';
 import type {SearchSettingsSnapshot} from './mousepad-search-settings';
 import {MousepadWindowBarsView,MOUSEPAD_BAR_CHECKS} from './mousepad-window-bars.view';
-import {MOUSEPAD_LANGUAGES,applySyntaxHighlight,detectLanguage,languageById} from './mousepad-highlight';
+import {MOUSEPAD_LANGUAGES,MOUSEPAD_COLOR_SCHEMES,applySyntaxHighlight,detectLanguage,languageById,type MousepadColorScheme} from './mousepad-highlight';
 interface Page {state:DocumentState;buffer:GtkSourceBuffer;view:GtkTextView;document:GtkScrolledWindow;label:GtkLabel;revision:number;initialCursor?:number;languageId:string|null;languageName:string|null;userSetLanguage?:boolean;hlTimer?:ReturnType<typeof setTimeout>}
-const menus:Record<string,[string,string?][]>={
-	File:[['New','new'],['New Window','new-window'],['New From Template'],['Open...','open'],['Open Recent'],['Save','save'],['Save As...','save-as'],['Save All','save-all'],['Reload','reload'],['Print...'],['Close Tab','close-tab'],['Close Window','close-window'],['Quit','quit']],
-	Edit:[['Undo','undo'],['Redo','redo'],['Cut','cut'],['Copy','copy'],['Paste','paste'],['Delete Selection','delete-selection'],['Delete Line','delete-line'],['Select All','select-all'],['Convert','convert-menu'],['Duplicate Line / Selection','duplicate'],['Preferences...','preferences']],
-	Search:[['Find','find'],['Find Next','find-next'],['Find Previous','find-previous'],['Find and Replace...','find-and-replace'],['Incremental Search','search-incremental'],['Highlight All','search-highlight-all'],['Go to...','go-to']],
-	View:[['Font'],['Color Scheme'],['Line Numbers','line-numbers'],['Menubar','menubar'],['Toolbar','toolbar'],['Statusbar','statusbar'],['Fullscreen']],
-	Document:[['Word Wrap','wrap'],['Auto Indent'],['Tab Size'],['Filetype','filetype-menu'],['Line Ending','line-ending-menu'],['Write Unicode BOM','write-bom'],['Previous Tab','previous-tab'],['Next Tab','next-tab']],
-	Help:[['Contents'],['About']],
+const TAB_SIZES=[2,4,8] as const;
+const DEFAULT_FONT_SIZE_PX=13;
+const menus:Record<string,[string,string?,string?][]>={
+	File:[
+		['New','new','Ctrl+N'],
+		['New Window','new-window','Ctrl+Shift+N'],
+		['New From Template'],
+		['Open...','open','Ctrl+O'],
+		['Open Recent'],
+		['Save','save','Ctrl+S'],
+		['Save As...','save-as','Ctrl+Shift+S'],
+		['Save All','save-all'],
+		['Reload','reload','F5'],
+		['Print...'],
+		['Close Tab','close-tab','Ctrl+W'],
+		['Close Window','close-window','Ctrl+Shift+W'],
+		['Quit','quit','Ctrl+Q'],
+	],
+	Edit:[
+		['Undo','undo','Ctrl+Z'],
+		['Redo','redo','Ctrl+Y'],
+		['Cut','cut','Ctrl+X'],
+		['Copy','copy','Ctrl+C'],
+		['Paste','paste','Ctrl+V'],
+		['Delete Selection','delete-selection'],
+		['Delete Line','delete-line','Ctrl+Shift+Delete'],
+		['Select All','select-all','Ctrl+A'],
+		['Convert','convert-menu'],
+		['Duplicate Line / Selection','duplicate'],
+		['Preferences...','preferences'],
+	],
+	Search:[
+		['Find','find','Ctrl+F'],
+		['Find Next','find-next','Ctrl+G'],
+		['Find Previous','find-previous','Ctrl+Shift+G'],
+		['Find and Replace...','find-and-replace','Ctrl+R'],
+		['Incremental Search','search-incremental'],
+		['Highlight All','search-highlight-all'],
+		['Go to...','go-to','Ctrl+L'],
+	],
+	View:[
+		['Font','font-menu'],
+		['Color Scheme','color-scheme-menu'],
+		['Line Numbers','line-numbers'],
+		['Menubar','menubar','Ctrl+M'],
+		['Toolbar','toolbar'],
+		['Statusbar','statusbar'],
+		['Fullscreen'],
+	],
+	Document:[
+		['Word Wrap','wrap'],
+		['Auto Indent','auto-indent'],
+		['Tab Size','tab-size-menu'],
+		['Filetype','filetype-menu'],
+		['Line Ending','line-ending-menu'],
+		['Write Unicode BOM','write-bom'],
+		['Previous Tab','previous-tab','Ctrl+PageUp'],
+		['Next Tab','next-tab','Ctrl+PageDown'],
+	],
+	Help:[
+		['Contents'],
+		['About','about'],
+	],
 };
 export function createView(ctx:ViewContext):ViewProgram{
 	const window=new GtkWindow({title:'Mousepad',visible:true});
@@ -44,20 +102,68 @@ export function createView(ctx:ViewContext):ViewProgram{
 	window.add(box);ctx.root.append(window.element);
 	const bar=new GtkMenuBar({visible:true});
 	box.packStart(bar,false,true);
+	const toolbar=new GtkToolbar({orientation:'horizontal','toolbar-style':'icons','icon-size':'small-toolbar',visible:false});
+	toolbar.addCssClass('mousepad-toolbar');
+	Object.assign(toolbar.element.style,{padding:'2px 4px',gap:'2px',borderBottom:'1px solid rgba(0,0,0,0.12)'});
+	box.packStart(toolbar,false,true);
 	const notebook=new GtkNotebook({visible:true,'show-tabs':false,'show-border':false,scrollable:true});
 	// mousepad_window_create_notebook: PADDING=2 on the vertical box.
 	box.packStart(notebook,true,true,2);
 	const pages=new Map<number,Page>(),popups:GtkMenu[]=[];
 	let active:number|null=null,home='/',tabWidth=8,cycleTabs=false,sync=false,dead=false;
+	let colorScheme:MousepadColorScheme='classic',zoomDelta=0,autoIndent=false;
 	let chooser:GtkFileChooserDialog|undefined,saveChooser:MousepadSaveDialog|undefined,dialog:GtkDialog|undefined,unmount:(()=>void)|undefined;
 	const current=()=>active===null?undefined:pages.get(active);
+	const toolbarButtons=new Map<string,GtkToolButton>();
+	const toolbarSpec:(null|[string,string,string,string])[]=[
+		['new','New','document-new','New (Ctrl+N)'],
+		['open','Open','document-open','Open (Ctrl+O)'],
+		['save','Save','document-save','Save (Ctrl+S)'],
+		['save-as','Save As','document-save-as','Save As (Ctrl+Shift+S)'],
+		null,
+		['undo','Undo','edit-undo','Undo (Ctrl+Z)'],
+		['redo','Redo','edit-redo','Redo (Ctrl+Y)'],
+		['cut','Cut','edit-cut','Cut (Ctrl+X)'],
+		['copy','Copy','edit-copy','Copy (Ctrl+C)'],
+		['paste','Paste','edit-paste','Paste (Ctrl+V)'],
+		null,
+		['find','Find','edit-find','Find (Ctrl+F)'],
+		['find-and-replace','Replace','edit-find-replace','Find and Replace (Ctrl+R)'],
+	];
+	for(const entry of toolbarSpec){
+		if(entry===null){
+			const sep=new GtkToolItem({visible:true});
+			const line=document.createElement('div');
+			Object.assign(line.style,{width:'1px',margin:'4px 3px',backgroundColor:'currentColor',opacity:'0.22',alignSelf:'stretch'});
+			sep.element.append(line);
+			toolbar.insert(sep,-1);
+			continue;
+		}
+		const [cmd,label,iconName,tooltip]=entry;
+		const btn=new GtkToolButton(new GtkImage({'icon-name':iconName,'pixel-size':16,visible:true}),label);
+		btn.setProperty('tooltip-text',tooltip);
+		btn.setProperty('visible',true);
+		btn.connect('clicked',()=>{if(btn.getProperty('sensitive'))action(cmd);});
+		toolbar.insert(btn,-1);
+		toolbarButtons.set(cmd,btn);
+	}
+	function updateToolbarSensitivity():void{
+		const p=current();
+		toolbarButtons.get('save')?.setSensitive(!!p&&(!p.state.path||p.buffer.getModified()));
+		toolbarButtons.get('save-as')?.setSensitive(!!p);
+		toolbarButtons.get('undo')?.setSensitive(!!p?.buffer.canUndo());
+		toolbarButtons.get('redo')?.setSensitive(!!p?.buffer.canRedo());
+		toolbarButtons.get('cut')?.setSensitive(!!ctx.clipboard&&!!p?.buffer.getHasSelection());
+		toolbarButtons.get('copy')?.setSensitive(!!ctx.clipboard&&!!p?.buffer.getHasSelection());
+		toolbarButtons.get('paste')?.setSensitive(!!ctx.clipboard&&!!p);
+	}
 	// mousepad-window.c find and replace: search bar, replace dialog, document search contexts
 	const search=new MousepadWindowSearch({ctx,box,windowElement:window.element,active:current,
 		pages:()=>[...pages.values()].sort((a,b)=>notebook.pageNum(a.document)-notebook.pageNum(b.document))});
-	// menubar, statusbar, View toggles and the preferences dialog
-	let filetypePopup:GtkMenu|undefined;
+	// menubar, toolbar, statusbar, View toggles and the preferences dialog
+	let filetypePopup:GtkMenu|undefined,tabPopup:GtkMenu|undefined;
 	const bars=new MousepadWindowBarsView(ctx,{
-		box,menubar:bar,current,tabWidth:()=>tabWidth,
+		box,menubar:bar,toolbar,current,tabWidth:()=>tabWidth,
 		onLineNumbers:show=>{for(const p of pages.values())p.view.setProperty('show-line-numbers',show);},
 		onFiletypeClick:event=>{
 			filetypePopup?.destroy();
@@ -137,6 +243,61 @@ export function createView(ctx:ViewContext):ViewProgram{
 		});
 		showDialog(d);d.present();line.grabFocus();line.input.select();
 	}
+	function aboutDialog(){
+		const d=new GtkDialog({title:'About Mousepad',modal:true,resizable:false,visible:true});
+		const content=new GtkBox({orientation:'vertical',spacing:8,'margin-start':20,'margin-end':20,'margin-top':16,'margin-bottom':12,visible:true});
+		content.element.style.alignItems='center';
+		content.element.style.minWidth='300px';
+		const icon=new GtkImage({'icon-name':'org.xfce.mousepad','pixel-size':48,visible:true});
+		const title=new GtkLabel({label:'Mousepad',visible:true});
+		Object.assign(title.element.style,{fontWeight:'700',fontSize:'1.25em'});
+		const version=new GtkLabel({label:'0.7.0',visible:true});
+		version.addCssClass('dim-label');
+		const desc=new GtkLabel({label:'Simple Text Editor for the Xfce Desktop Environment',visible:true,wrap:true,justify:'center'});
+		const license=new GtkLabel({label:'Copyright (c) Xfce Development Team\nLicensed under the GNU General Public License v2+',visible:true,justify:'center'});
+		license.addCssClass('dim-label');
+		license.element.style.fontSize='0.85em';
+		content.packStart(icon,false,false);
+		content.packStart(title,false,false);
+		content.packStart(version,false,false);
+		content.packStart(desc,false,false);
+		content.packStart(license,false,false);
+		d.getContentArea().packStart(content,true,true);
+		d.addButton('Close',-7);
+		d.setDefaultResponse(-7);
+		d.connect('response',()=>closeDialog());
+		showDialog(d);d.present();
+	}
+	function applyColorSchemeToPage(p:Page):void{
+		const scheme=MOUSEPAD_COLOR_SCHEMES.find(s=>s.id===colorScheme)??MOUSEPAD_COLOR_SCHEMES[0];
+		p.view.element.style.backgroundColor=scheme.background;
+		p.view.textElement.style.backgroundColor=scheme.background;
+		p.view.textElement.style.color=scheme.foreground;
+		p.view.textElement.style.caretColor=scheme.caretColor;
+		p.view.gutter.style.backgroundColor=scheme.gutterBackground;
+		p.view.gutter.style.color=scheme.gutterForeground;
+		p.view.gutter.style.borderRightColor=scheme.gutterBorder;
+		applySyntaxHighlight(p.buffer,p.languageId,colorScheme);
+	}
+	function setColorScheme(scheme:MousepadColorScheme):void{
+		colorScheme=scheme;
+		for(const p of pages.values())applyColorSchemeToPage(p);
+	}
+	function applyFontSizeToPage(p:Page):void{
+		const cssSize=zoomDelta===0?'':`${Math.max(8,Math.min(36,DEFAULT_FONT_SIZE_PX+zoomDelta*2))}px`;
+		p.view.textElement.style.fontSize=cssSize;
+		p.view.gutter.style.fontSize=cssSize;
+	}
+	function adjustZoom(delta:number|'reset'):void{
+		zoomDelta=delta==='reset'?0:Math.max(-3,Math.min(11,zoomDelta+delta));
+		for(const p of pages.values())applyFontSizeToPage(p);
+	}
+	function setTabSize(size:number):void{
+		tabWidth=size;
+		for(const p of pages.values())p.view.textElement.style.tabSize=String(tabWidth);
+		bars.refresh();
+		ctx.send('set-tab-width',{tabWidth:size});
+	}
 	let clipboardQueue:Promise<void>=Promise.resolve();
 	function action(name:string){
 		if(bars.action(name))return;
@@ -168,6 +329,11 @@ export function createView(ctx:ViewContext):ViewProgram{
 			case 'redo':p?.buffer.redo();break;
 			case 'select-all':if(p)p.buffer.selectRange(p.buffer.getEndIter(),p.buffer.getStartIter());break;
 			case 'wrap':if(p)p.view.setProperty('wrap-mode',p.view.getProperty('wrap-mode')==='none'?'word':'none');break;
+			case 'auto-indent':autoIndent=!autoIndent;break;
+			case 'zoom-in':adjustZoom(1);break;
+			case 'zoom-out':adjustZoom(-1);break;
+			case 'zoom-reset':adjustZoom('reset');break;
+			case 'about':aboutDialog();break;
 			case 'new':ctx.send(name);break;
 			case 'save-all':ctx.send(name,undefined,true);break;
 			case 'reload':if(p?.state.path){const {line,column}=mousepadCursorPosition(p.buffer.getText(),p.buffer.getInsert().offset,tabWidth);ctx.send(name,{id:p.state.id,line:line-1,column},true);}break;
@@ -179,12 +345,48 @@ export function createView(ctx:ViewContext):ViewProgram{
 		const heading=new GtkMenuItem({label,visible:true});
 		const menu=new GtkMenu({visible:false});popups.push(menu);
 		const dynamic=new Map<GtkMenuItem,string>(),lineEndings:GtkRadioMenuItem[]=[];
-		for(const [text,command] of items){
-			const item=command==='write-bom'||search.toggleState(command??'')!==undefined||MOUSEPAD_BAR_CHECKS.has(command??'')?new GtkCheckMenuItem({label:text,visible:true}):new GtkMenuItem({label:text,visible:true,sensitive:!!command});
+		const colorSchemeItems=new Map<MousepadColorScheme,GtkRadioMenuItem>();
+		const tabSizeItems=new Map<number,GtkRadioMenuItem>();
+		for(const [text,command,accel] of items){
+			const isCheck=command==='write-bom'||command==='auto-indent'||search.toggleState(command??'')!==undefined||MOUSEPAD_BAR_CHECKS.has(command??'');
+			const itemProps={label:text,visible:true,...(accel?{accelerator:accel}:{})};
+			const item=isCheck?new GtkCheckMenuItem(itemProps):new GtkMenuItem({...itemProps,sensitive:!!command});
 			if(command==='convert-menu'){
 				const submenu=new GtkMenu({visible:false});
 				for(const [label,kind] of [['To Lowercase','lower'],['To Uppercase','upper'],['To Title Case','title'],['To Opposite Case','toggle']]){
 					const child=new GtkMenuItem({label,visible:true});child.connect('activate',()=>action(kind));submenu.append(child);
+				}
+				item.setSubmenu(submenu);
+			}else if(command==='font-menu'){
+				const submenu=new GtkMenu({visible:false});
+				const zoomIn=new GtkMenuItem({label:'Zoom In',accelerator:'Ctrl++',visible:true});
+				zoomIn.connect('activate',()=>action('zoom-in'));
+				const zoomOut=new GtkMenuItem({label:'Zoom Out',accelerator:'Ctrl+-',visible:true});
+				zoomOut.connect('activate',()=>action('zoom-out'));
+				const zoomReset=new GtkMenuItem({label:'Reset Zoom',accelerator:'Ctrl+0',visible:true});
+				zoomReset.connect('activate',()=>action('zoom-reset'));
+				submenu.append(zoomIn);submenu.append(zoomOut);submenu.append(new GtkSeparatorMenuItem({visible:true}));submenu.append(zoomReset);
+				item.setSubmenu(submenu);
+			}else if(command==='color-scheme-menu'){
+				const submenu=new GtkMenu({visible:false});
+				let first:GtkRadioMenuItem|undefined;
+				for(const scheme of MOUSEPAD_COLOR_SCHEMES){
+					const child=new GtkRadioMenuItem({label:scheme.name,visible:true,...(first?{group:first}:{})});
+					if(!first)first=child;
+					child.connect('activate',()=>setColorScheme(scheme.id));
+					colorSchemeItems.set(scheme.id,child);
+					submenu.append(child);
+				}
+				item.setSubmenu(submenu);
+			}else if(command==='tab-size-menu'){
+				const submenu=new GtkMenu({visible:false});
+				let first:GtkRadioMenuItem|undefined;
+				for(const size of TAB_SIZES){
+					const child=new GtkRadioMenuItem({label:String(size),visible:true,...(first?{group:first}:{})});
+					if(!first)first=child;
+					child.connect('activate',()=>setTabSize(size));
+					tabSizeItems.set(size,child);
+					submenu.append(child);
 				}
 				item.setSubmenu(submenu);
 			}else if(command==='filetype-menu'){
@@ -211,8 +413,11 @@ export function createView(ctx:ViewContext):ViewProgram{
 		menu.connect('show',()=>{
 			const p=current();
 			if(p)lineEndings[p.state.format.line_ending]?.setActive(true);
+			colorSchemeItems.get(colorScheme)?.setActive(true);
+			tabSizeItems.get(tabWidth)?.setActive(true);
 			for(const [item,command] of dynamic){
 				if(command==='write-bom'){(item as GtkCheckMenuItem).setActive(!!p?.state.format.write_bom);item.setSensitive(!!p);}
+				else if(command==='auto-indent')(item as GtkCheckMenuItem).setActive(autoIndent);
 				else if(search.toggleState(command)!==undefined)(item as GtkCheckMenuItem).setActive(search.toggleState(command)!);
 				else if(MOUSEPAD_BAR_CHECKS.has(command))(item as GtkCheckMenuItem).setActive(bars.active(command));
 				else if(command==='save')item.setSensitive(!!p&&(!p.state.path||p.buffer.getModified()));
@@ -236,12 +441,12 @@ export function createView(ctx:ViewContext):ViewProgram{
 		p.languageId=lang?.id??null;
 		p.languageName=lang?.name??null;
 		if(userSet)p.userSetLanguage=true;
-		applySyntaxHighlight(p.buffer,p.languageId);
+		applySyntaxHighlight(p.buffer,p.languageId,colorScheme);
 		if(current()===p)bars.refresh();
 	}
 	function scheduleHighlight(p:Page):void{
 		if(p.hlTimer!==undefined)clearTimeout(p.hlTimer);
-		p.hlTimer=setTimeout(()=>{p.hlTimer=undefined;if(!dead&&pages.get(p.state.id)===p)applySyntaxHighlight(p.buffer,p.languageId);},60);
+		p.hlTimer=setTimeout(()=>{p.hlTimer=undefined;if(!dead&&pages.get(p.state.id)===p)applySyntaxHighlight(p.buffer,p.languageId,colorScheme);},60);
 	}
 	function addPage(state:DocumentState){
 		const buffer=new GtkSourceBuffer();
@@ -293,6 +498,30 @@ export function createView(ctx:ViewContext):ViewProgram{
 			menu.append(menubarCheck);
 		});
 		view.textElement.style.tabSize=String(tabWidth);
+		view.textElement.addEventListener('keydown',event=>{
+			if(!autoIndent||event.key!=='Enter'||event.ctrlKey||event.metaKey||event.altKey||event.shiftKey||event.isComposing)return;
+			if(!view.getProperty('editable'))return;
+			const bounds=buffer.getSelectionBounds();
+			const insertOffset=bounds?bounds[0].getOffset():buffer.getInsert().offset;
+			const chars=Array.from(buffer.getText());
+			let lineStart=insertOffset;
+			while(lineStart>0&&chars[lineStart-1]!=='\n'&&chars[lineStart-1]!=='\r')lineStart--;
+			let indent='';
+			for(let i=lineStart;i<insertOffset;i++){
+				if(chars[i]===' '||chars[i]==='\t')indent+=chars[i];
+				else break;
+			}
+			if(!indent)return;
+			event.preventDefault();
+			buffer.beginUserAction();
+			try{
+				if(bounds)buffer.delete(bounds[0],bounds[1]);
+				const iter=buffer.getIterAtMark(buffer.getInsert());
+				buffer.insert(iter,'\n'+indent);
+				buffer.placeCursor(iter);
+			}finally{buffer.endUserAction();}
+			view.scrollToIter(buffer.getIterAtMark(buffer.getInsert()));
+		});
 		// mousepad_document_init: the document is itself a GtkScrolledWindow.
 		const document=new GtkScrolledWindow({visible:true,'shadow-type':'etched-in','hscrollbar-policy':'automatic','vscrollbar-policy':'automatic'});
 		// GtkTextView currently owns its DOM scrolling; allocate its viewport
@@ -301,19 +530,46 @@ export function createView(ctx:ViewContext):ViewProgram{
 		Object.assign(document.element.style,{display:'flex',flexDirection:'column'});
 		Object.assign(view.element.style,{flex:'1 1 auto',minHeight:'0',minWidth:'0'});
 		document.add(view);
+		const tabBox=new GtkBox({orientation:'horizontal',spacing:4,visible:true});
+		tabBox.element.style.alignItems='center';
 		const label=new GtkLabel({label:(state.modified?'*':'')+state.basename,visible:true});
+		const closeBtn=new GtkButton({
+			image:new GtkImage({'icon-name':'window-close-symbolic','pixel-size':12,visible:true}),
+			relief:'none','can-focus':false,'focus-on-click':false,'tooltip-text':'Close Tab',visible:true,
+		});
+		Object.assign(closeBtn.element.style,{padding:'1px 2px',minWidth:'16px',minHeight:'16px',lineHeight:'1'});
+		tabBox.packStart(label,true,true);
+		tabBox.packStart(closeBtn,false,false);
 		const detected=detectLanguage(state.path||state.basename,state.text);
 		const p:Page={state,buffer,view,document,label,revision:state.revision,initialCursor:state.cursorOffset,languageId:detected?.id??null,languageName:detected?.name??null};pages.set(state.id,p);
-		if(p.languageId)applySyntaxHighlight(buffer,p.languageId);
+		closeBtn.connect('clicked',()=>ctx.send('close-tab',{id:p.state.id},true));
+		applyColorSchemeToPage(p);
+		applyFontSizeToPage(p);
 		const edit=()=>{
 			if(sync||dead)return;
 			p.revision++;
 			ctx.send('edit',{id:state.id,text:buffer.getText(),modified:buffer.getModified(),revision:p.revision});
 			label.setText((buffer.getModified()?'*':'')+p.state.basename);
 			if(p.languageId)scheduleHighlight(p);
+			if(current()===p)updateToolbarSensitivity();
 		};
-		buffer.connect('changed',edit,{after:true});buffer.connect('modified-changed',edit);bars.track(buffer);
-		notebook.appendPage(document,label);notebook.setTabReorderable(document,true);
+		buffer.connect('changed',edit,{after:true});buffer.connect('modified-changed',edit);
+		buffer.connect('mark-set',()=>{if(current()===p)updateToolbarSensitivity();});
+		bars.track(buffer);
+		notebook.appendPage(document,tabBox);notebook.setTabReorderable(document,true);
+		const tabNode=tabBox.element.parentElement??tabBox.element;
+		tabNode.addEventListener('contextmenu',event=>{
+			event.preventDefault();event.stopPropagation();
+			tabPopup?.destroy();
+			const menu=new GtkMenu({visible:false});tabPopup=menu;
+			const closeItem=new GtkImageMenuItem({label:'Close Tab','icon-name':'window-close-symbolic',visible:true});
+			closeItem.connect('activate',()=>ctx.send('close-tab',{id:p.state.id},true));
+			menu.append(closeItem);
+			const closeOthers=new GtkMenuItem({label:'Close Other Tabs',visible:true,sensitive:pages.size>1});
+			closeOthers.connect('activate',()=>ctx.send('close-other-tabs',{id:p.state.id},true));
+			menu.append(closeOthers);
+			menu.popupAtPointer(event,tabBox);
+		});
 		search.attach(p);
 	}
 	function removePage(id:number){
@@ -322,7 +578,7 @@ export function createView(ctx:ViewContext):ViewProgram{
 		search.detach(p);
 		notebook.removePage(notebook.pageNum(p.document));p.document.destroy();p.buffer.dispose();pages.delete(id);
 	}
-	notebook.connect('switch-page',(_n,document:GtkScrolledWindow)=>{if(sync)return;for(const [id,p] of pages)if(p.document===document){active=id;bars.refresh();ctx.send('select',{id});search.pageChanged();break;}});
+	notebook.connect('switch-page',(_n,document:GtkScrolledWindow)=>{if(sync)return;for(const [id,p] of pages)if(p.document===document){active=id;bars.refresh();updateToolbarSensitivity();ctx.send('select',{id});search.pageChanged();break;}});
 	notebook.connect('page-reordered',(_n,document:GtkScrolledWindow,index:number)=>{
 		if(sync)return;for(const [id,p] of pages)if(p.document===document){ctx.send('reorder-tab',{id,index});break;}
 	});
@@ -341,6 +597,9 @@ export function createView(ctx:ViewContext):ViewProgram{
 		const key=event.key.toLowerCase();
 		if(event.altKey&&key==='u'){event.preventDefault();action('toggle');return;}
 		if(event.altKey)return;
+		if(event.key==='+'||event.key==='='){event.preventDefault();action('zoom-in');return;}
+		if(event.key==='-'||event.key==='_'){event.preventDefault();action('zoom-out');return;}
+		if(event.key==='0'&&!event.shiftKey){event.preventDefault();action('zoom-reset');return;}
 		if(event.shiftKey&&key==='delete'){event.preventDefault();action('delete-line');return;}
 		// mousepad_window_enable_edit_actions: clipboard and select-all actions
 		// act only in a focused text view, so a search entry keeps its keys
@@ -375,6 +634,7 @@ export function createView(ctx:ViewContext):ViewProgram{
 				}finally{sync=false;}
 				search.pageChanged();
 				bars.refresh();
+				updateToolbarSensitivity();
 			}else if(message.type==='search-settings')search.receiveSettings(message.payload as unknown as SearchSettingsSnapshot);
 			else if(message.type==='saved'){
 				const data=message.payload as unknown as {id:number;revision:number;document:DocumentState};const p=pages.get(data.id);
@@ -387,6 +647,7 @@ export function createView(ctx:ViewContext):ViewProgram{
 					p.label.setText((p.buffer.getModified()?'*':'')+p.state.basename);
 				}
 				bars.refresh();
+				updateToolbarSensitivity();
 			}else if(message.type==='reloaded'){
 				const data=message.payload as unknown as {previousRevision:number;document:DocumentState},doc=data.document,p=pages.get(doc.id);
 				if(p&&p.revision===data.previousRevision){
@@ -400,6 +661,7 @@ export function createView(ctx:ViewContext):ViewProgram{
 						if(current()===p){p.view.grabFocus();p.view.scrollToIter(p.buffer.getIterAtMark(p.buffer.getInsert()));}
 					}finally{sync=false;}
 				}
+				updateToolbarSensitivity();
 			}else if(message.type==='directory'){
 				const data=message.payload as unknown as {path:string;entries:GuestFileEntry[];generation:number;request?:number;error?:string};
 				if(data.request!==undefined){if(saveChooser?.request.request===data.request)saveChooser.setDirectory(data.path,data.generation,data.entries,data.error);}
@@ -427,6 +689,6 @@ export function createView(ctx:ViewContext):ViewProgram{
 				d.getContentArea().packStart(new GtkLabel({label:String(message.payload),visible:true}));d.addButton('Close',-7);d.connect('response',()=>closeDialog());showDialog(d);
 			}
 		},
-		dispose(){dead=true;filetypePopup?.destroy();bars.dispose();closeDialog();search.dispose();for(const menu of popups)menu.destroy();for(const id of pages.keys())removePage(id);window.destroy();},
+		dispose(){dead=true;filetypePopup?.destroy();tabPopup?.destroy();bars.dispose();closeDialog();search.dispose();for(const menu of popups)menu.destroy();for(const id of pages.keys())removePage(id);window.destroy();},
 	};
 }

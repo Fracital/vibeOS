@@ -320,8 +320,6 @@ export class PanelWorker implements WorkerProgram {
 					windowMenus.set(plugin.id, menu);
 					data[plugin.id] = { name: 'windowmenu', state: menu.snapshot() };
 				} else if (plugin.name === 'docklike' && !externalModules.has(plugin.id)) {
-					// in-process only once panel-module-static.ts links 'docklike'; until
-					// then the external host runs it in wrapper-2.0
 					// lives on across reloads; the panel's size, mode, position and
 					// output reach it as the provider's size and position signals
 					let dock = this.docklikes.get(plugin.id);

@@ -355,19 +355,19 @@ function fakeFiles(entries) {
 	};
 }
 
-const docklikeDesktop = '[Xfce Panel]\nType=X-XFCE-PanelPlugin\nEncoding=UTF-8\nName=Docklike Taskbar\nComment=A modern, minimalist taskbar for Xfce\nIcon=view-grid\nX-XFCE-Internal=false\nX-XFCE-Module=docklike\nX-XFCE-API=2.0\n';
+const extDesktop = '[Xfce Panel]\nType=X-XFCE-PanelPlugin\nEncoding=UTF-8\nName=Custom External\nComment=An external panel plugin\nIcon=view-grid\nX-XFCE-Internal=false\nX-XFCE-Module=customext\nX-XFCE-API=2.0\n';
 const files = fakeFiles({
-	'/usr/share/xfce4/panel/plugins/docklike.desktop': docklikeDesktop,
-	'/usr/lib/xfce4/panel/plugins/libdocklike.so': '',
-	'/usr/share/xfce4/panel/plugins/nolib.desktop': docklikeDesktop.replace('X-XFCE-Module=docklike', 'X-XFCE-Module=nolib'),
+	'/usr/share/xfce4/panel/plugins/customext.desktop': extDesktop,
+	'/usr/lib/xfce4/panel/plugins/libcustomext.so': '',
+	'/usr/share/xfce4/panel/plugins/nolib.desktop': extDesktop.replace('X-XFCE-Module=customext', 'X-XFCE-Module=nolib'),
 });
 
 test('external module lookup: an installed library outside the panel runs in the wrapper', async () => {
 	assert.deepEqual(pluginDesktopDirs({ HOME: '/home/u', XDG_DATA_DIRS: '/usr/share' }), ['/home/u/.local/share/xfce4/panel/plugins', '/usr/share/xfce4/panel/plugins']);
 	const env = { HOME: '/home/u', XDG_DATA_DIRS: '/usr/share' };
-	const module = await lookupExternalModule(files, env, 'docklike');
-	assert.equal(module.getFilename(), '/usr/lib/xfce4/panel/plugins/libdocklike.so');
-	assert.equal(module.getDisplayName(), 'Docklike Taskbar');
+	const module = await lookupExternalModule(files, env, 'customext');
+	assert.equal(module.getFilename(), '/usr/lib/xfce4/panel/plugins/libcustomext.so');
+	assert.equal(module.getDisplayName(), 'Custom External');
 	assert.equal(await lookupExternalModule(files, env, 'nolib'), null);
 	assert.equal(await lookupExternalModule(files, env, 'clock'), null);
 	assert.equal(await lookupExternalModule(files, env, '../x'), null);
@@ -389,7 +389,7 @@ test('external plugins host: sync, provider info diff, provider signals and remo
 	const changed = [];
 	const app = { send: (type, payload) => sent.push([type, payload]), changed: (id, data) => changed.push([id, { ...data }]), removePlugin: async (panel, id, name) => removed.push([panel, id, name]) };
 	const externals = new ExternalPlugins(services, seam, app, { scheduler }, files);
-	const config = { darkMode: false, panels: [{ id: 1, properties: { position: 'p=10;x=0;y=0', size: 30 }, plugins: [{ id: 7, name: 'docklike', properties: {} }, { id: 8, name: 'clock', properties: {} }] }] };
+	const config = { darkMode: false, panels: [{ id: 1, properties: { position: 'p=10;x=0;y=0', size: 30 }, plugins: [{ id: 7, name: 'customext', properties: {} }, { id: 8, name: 'clock', properties: {} }] }] };
 	const modules = await externals.resolve(config);
 	assert.deepEqual([...modules.keys()], [7]);
 	externals.sync(config, modules);
@@ -422,7 +422,7 @@ test('external plugins host: sync, provider info diff, provider signals and remo
 	]);
 	assert.equal(externals.data(7).expand, true);
 	// remote events reach the first matching plugin
-	assert.equal(externals.remoteEvent('docklike', 'popup', null), true);
+	assert.equal(externals.remoteEvent('customext', 'popup', null), true);
 	assert.equal(externals.remoteEvent('clock', 'popup', null), undefined);
 	// the restart dialog goes through the view
 	const asked = externals['askRestart'](7, 'p', 's');
@@ -434,7 +434,7 @@ test('external plugins host: sync, provider info diff, provider signals and remo
 	handlers.ProviderSignal([ProviderSignal.RemovePlugin]);
 	await flush();
 	assert.deepEqual(sets(bus).slice(-2), [[[ProviderPropType.ActionRemoved, 'b', false]], [[ProviderPropType.ActionQuit, 'b', false]]]);
-	assert.deepEqual(removed, [[1, 7, 'docklike']]);
+	assert.deepEqual(removed, [[1, 7, 'customext']]);
 	assert.equal(externals.has(7), false);
 	assert.equal(bus.objects.size, 0);
 	externals.dispose();
@@ -445,7 +445,7 @@ test('external plugins host: leaving the configuration unrealizes and finalizes'
 	const bus = fakeBus(), host = fakeHost();
 	const seam = { bus, spawn: host.spawn, waitForExit: pid => host.waitForExit(pid), kill: host.kill };
 	const externals = new ExternalPlugins({ env: {}, bus }, seam, { send() {}, changed() {}, async removePlugin() {} }, { scheduler: fakeScheduler() }, files);
-	const config = { darkMode: false, panels: [{ id: 1, properties: {}, plugins: [{ id: 7, name: 'docklike', properties: {} }] }] };
+	const config = { darkMode: false, panels: [{ id: 1, properties: {}, plugins: [{ id: 7, name: 'customext', properties: {} }] }] };
 	const modules = await externals.resolve(config);
 	externals.sync(config, modules);
 	await flush();

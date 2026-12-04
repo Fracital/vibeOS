@@ -6,7 +6,7 @@ import { createStandardViewResources, createStandardViewSession, isThunarViewTyp
 import { ThunarShortcutsModel } from './thunar-shortcuts-model';
 import { localLocation, GioError, type ThunarFile } from './thunar-file';
 import { createFiles, childPath, makeDirectories, renameFile, type ExclusiveTreeOperations } from './thunar-io-jobs';
-import { nextNewFileNameRaw } from './thunar-util';
+import { nextNewFileNameRaw, filenameExtension } from './thunar-util';
 import {associationSource,fileListGetApplications,getDefaultHandler,launchDefaultHandler,type AppInfo} from './thunar-file-applications';
 import { updateUserSpecialDir } from './thunar-special-dirs';
 import { ThunarClipboardManager } from './thunar-clipboard-manager';
@@ -14,7 +14,7 @@ import { ThunarPathEntry, pathEntryText } from './thunar-path-entry';
 import { isHistoryMenuRequest,type HistoryLists } from './thunar-history';
 import { activateLocation } from './thunar-location-entry';
 import { ThunarLocationButtonsModel, type LocationButtonRow } from './thunar-location-buttons';
-import type { ConflictResponse } from './thunar-transfer-job';
+import { copyTo, type ConflictResponse } from './thunar-transfer-job';
 import { ThunarWindowTabs, tabTitle, type TabTitle, type TabBehavior } from './thunar-window-tabs';
 import { csdWindowIcons } from './thunar-window-csd';
 import { ThunarPreferencesDialogs, processAccelMap } from './thunar-preferences-dialog';
@@ -27,7 +27,7 @@ import { listGuestDirectory } from '../../vgtk/platform/choosers';
 import { ThunarContentTypes } from './thunar-content-types';
 import { columns } from './thunar-enum-types';
 import type { ThunarColumn } from './thunar-enum-types';
-import { notebookTabMenu, toolbarMenu, statusbarMenu, statusBarInfoToggleBit, notPortedActions, TWP_SET_WALLPAPER, type MenuItem, type MenuNode, type ShortcutGroup } from './thunar-menu';
+import { notebookTabMenu, toolbarMenu, statusbarMenu, statusBarInfoToggleBit, notPortedActions, THUNAR_UCA_ACTION_ID_PREFIX, TWP_SET_WALLPAPER, type MenuItem, type MenuNode, type ShortcutGroup } from './thunar-menu';
 import { buildStandardViewMenu, buildLocationButtonMenu, buildShortcutMenu, shortcutsVisibilityMenu, resolveMenuIcons, menuNodeAt, type ContextMenuServices, type ContextMenuTarget } from './thunar-context-menus';
 export interface NewWindowState {history:HistoryLists;firstVisible:string|null}
 /** clientDecorated: misc-use-csd as thunar_window_init read it; the host
@@ -44,6 +44,7 @@ const toolbarIcons:Record<string,string>={
 	search:'system-search',reload:'view-refresh','new-tab':'tab-new','new-window':'window-new',
 	'zoom-out':'zoom-out','zoom-in':'zoom-in','zoom-reset':'zoom-original',
 	'show-hidden':'view-hidden','view-as-icons':'view-grid','view-as-detailed-list':'view-list',
+	'view-as-compact-list':'view-list','view-switcher':'view-grid','about':'org.xfce.thunar',
 };
 // thunar_window_view_type_for_directory: a valid directory metadata
 // value wins only when enabled; otherwise the persisted last view wins.
@@ -411,7 +412,65 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 			// thunar_shortcuts_view_context_menu_visibility_toggled: the item
 			// was active before the toggle, so the row hides
 			case 'shortcut-visibility':if(typeof arg==='string')await shortcuts.setHidden(arg,node.active===true);return;
-			case 'custom-action':missing(arg===TWP_SET_WALLPAPER?'set-wallpaper':'custom-action');return;
+			case 'sendto-shortcuts':
+				for(const file of targetFiles)if(file.isDirectory())await shortcuts.addBookmark(file.uri);
+				return;
+			case 'duplicate':{
+				const directory=target?.directory?.path;
+				if(!directory||!target?.directory?.isWritable()||!targetFiles.length||job)return;
+				const localFiles=targetFiles.filter((file):file is ThunarFile&{path:string}=>file.path!==null);
+				if(!localFiles.length)return;
+				startJob(directory,async(signal,completed)=>{
+					const names=new Set(await services.fs.readDir(directory));
+					const sources:string[]=[],destinations:string[]=[];
+					for(const file of localFiles){
+						const base=file.getBasename();
+						const ext=file.isDirectory()?'':filenameExtension(base);
+						const stem=base.slice(0,base.length-ext.length);
+						let candidate=stem+' (copy)'+ext,count=1;
+						while(names.has(candidate)){count++;candidate=stem+' (copy '+count+')'+ext}
+						names.add(candidate);
+						sources.push(file.path);
+						destinations.push(childPath(directory,candidate));
+					}
+					await copyTo(transferFS,sources,destinations,{signal,ask:askConflict,onCopied:(_source,path)=>completed(path)});
+				});
+				return;
+			}
+			case 'custom-action':{
+				if(arg===TWP_SET_WALLPAPER){
+					const imagePath=targetFiles[0]?.path;
+					if(!imagePath)return;
+					const desktopChannel=services.xfconf.channel('xfce4-desktop');
+					const props=await desktopChannel.getProperties('/backdrop/screen0').catch(()=>({} as Record<string,unknown>));
+					const prefixes=new Set<string>();
+					for(const key of Object.keys(props)){
+						const match=/^(\/backdrop\/screen0\/monitor[^/]+\/workspace\d+)\//.exec(key);
+						if(match)prefixes.add(match[1]);
+					}
+					if(!prefixes.size){
+						prefixes.add('/backdrop/screen0/monitorBroadway-0/workspace0');
+						prefixes.add('/backdrop/screen0/monitor0/workspace0');
+					}
+					for(const prefix of prefixes){
+						await desktopChannel.setProperty(prefix+'/last-image',imagePath,'s');
+						if(props[prefix+'/image-style']===undefined||props[prefix+'/image-style']===0)
+							await desktopChannel.setProperty(prefix+'/image-style',5,'i');
+					}
+					return;
+				}
+				if(typeof arg==='string'&&arg.startsWith(THUNAR_UCA_ACTION_ID_PREFIX)){
+					const ucaId=arg.slice(THUNAR_UCA_ACTION_ID_PREFIX.length);
+					const uca=target?.ucaItems?.find(item=>item.uniqueId===ucaId);
+					const isTerminal=uca?/TerminalEmulator|xfce4-terminal/i.test(uca.command)||/terminal/i.test(uca.name):/terminal/i.test(node.label);
+					if(isTerminal){
+						const folder=targetFiles.length===1&&targetFiles[0].isDirectory()&&targetFiles[0].path?targetFiles[0].path:target?.directory?.path??home;
+						await services.launcher.spawn(['xfce4-terminal','--working-directory',folder],{cwd:folder});
+						return;
+					}
+				}
+				missing('custom-action');return;
+			}
 			default:missing();
 		}
 	};
@@ -757,6 +816,11 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 						context.send('focus-current-view');return;
 					}
 					case 'open-root':await view.navigate(localLocation('/').uri);return;
+					case 'add-bookmark':{
+						const dir=view.getCurrentDirectory();
+						if(dir)await shortcuts.addBookmark(dir.uri);
+						return;
+					}
 					default:if(!await preferencesDialogs.receive(message))await session.receive(message);
 				}
 			}catch(error){context.send('error',error instanceof Error?error.message:String(error))}

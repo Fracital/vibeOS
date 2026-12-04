@@ -1,12 +1,9 @@
 // Mousepad 0.7.0 e9b6bebf, mousepad/mousepad-window.c, view side of the
-// menubar and statusbar visibility, the View menu toggles, the statusbar
-// updates and the preferences dialog of one Mousepad window.
+// menubar, toolbar and statusbar visibility, the View menu toggles, the
+// statusbar updates and the preferences dialog of one Mousepad window.
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// Not shown yet: the toolbar (this view has none; View > Toolbar writes its
-// setting) and the line numbers gutter (GtkTextView has an empty gutter
-// and no GtkSourceGutterRendererLines; View > Line Numbers writes its
-// setting). The views have no fullscreen mode.
+// The views have no fullscreen mode.
 import type {GtkBox} from '../../vgtk/widgets/box';
 import type {GtkWidget} from '../../vgtk/widgets/widget';
 import type {ProgramMessage,ViewContext} from '../../vgtk/shell';
@@ -32,6 +29,7 @@ export const MOUSEPAD_BAR_CHECKS:ReadonlySet<string>=new Set(['line-numbers','me
 export interface MousepadWindowBarsViewOptions {
 	box:GtkBox;
 	menubar:GtkWidget;
+	toolbar?:GtkWidget;
 	current():{buffer:GtkSourceBuffer;state:DocumentState;languageName?:string|null}|undefined;
 	tabWidth():number;
 	onLineNumbers?(show:boolean):void;
@@ -94,6 +92,7 @@ export class MousepadWindowBarsView{
 			this.settings={...this.settings,...(message.payload as unknown as MousepadWindowSettings)};
 			// mousepad_window_update_bar_visibility
 			this.options.menubar.setVisible(this.settings.menubarVisible);
+			this.options.toolbar?.setVisible(this.settings.toolbarVisible);
 			this.statusbar.setVisible(this.settings.statusbarVisible);
 			this.options.onLineNumbers?.(this.settings.showLineNumbers);
 			this.refresh();

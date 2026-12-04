@@ -146,3 +146,28 @@ export function showAppMessageDialog(context:ViewContext,spec:AppMessageDialogSp
 	catch(error){close(-4);throw error}
 	return()=>close(-4);
 }
+
+// thunar_dialogs_show_about: modal GtkDialog presenting Thunar version and license.
+export function showAboutDialog(context:ViewContext,iconUrl:string,finished:()=>void):()=>void{
+	if(!context.mountTransient){finished();return()=>{}}
+	const dialog=new GtkDialog({title:'About Thunar',modal:true,resizable:false,'default-width':360});
+	dialog.addButton('Close',-7);
+	dialog.setDefaultResponse(-7);
+	const body=new GtkBox({orientation:'vertical',spacing:8,'margin-start':20,'margin-end':20,'margin-top':16,'margin-bottom':12});
+	const image=new GtkImage({...(iconUrl?{src:iconUrl}:{'icon-name':'org.xfce.thunar'}),'pixel-size':48,halign:'center'});
+	const title=new GtkLabel({label:'Thunar 4.21.7',halign:'center'});
+	title.element.style.fontWeight='700';
+	title.element.style.fontSize='1.15em';
+	const summary=new GtkLabel({label:'Thunar is a fast and easy to use file manager for the Xfce Desktop Environment.',wrap:true,justify:'center',halign:'center'});
+	const copyright=new GtkLabel({label:'Copyright (c) 2004-2025 The Thunar development team\nLicense: GNU General Public License v2.0 or later',wrap:true,justify:'center',halign:'center'});
+	copyright.element.style.opacity='0.8';
+	copyright.element.style.fontSize='0.9em';
+	body.packStart(image);body.packStart(title);body.packStart(summary);body.packStart(copyright);
+	dialog.getContentArea().packStart(body,true,true);
+	let closed=false,release:()=>void=()=>{};
+	const close=()=>{if(closed)return;closed=true;release();dialog.destroy();finished()};
+	dialog.connect('response',close);
+	try{release=context.mountTransient(dialog);dialog.present()}
+	catch(error){close();throw error}
+	return close;
+}

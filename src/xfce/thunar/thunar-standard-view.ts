@@ -7,7 +7,7 @@
 import { GObject } from '../../vgtk/object';
 import type { CloneValue, ProgramMessage, WorkerContext, WorkerProgram } from '../../vgtk/shell';
 import { ThunarFile, ThunarFileCache, GioError, fileLocation, localLocation } from './thunar-file';
-import { ThunarFolderCache, type ThunarFolder } from './thunar-folder';
+import { ThunarFolderCache, withLocalTrashFs, type ThunarFolder } from './thunar-folder';
 import { ThunarHistory, isHistoryMenuRequest, sameHistoryMenuRequest, type HistoryMenuRequest, type HistoryMenuServices } from './thunar-history';
 import { ThunarTreeViewModel, type FileRow, type FileRowMetadata } from './thunar-tree-view-model';
 import { ThunarColumnModel } from './thunar-column-model';
@@ -443,7 +443,9 @@ export async function createStandardViewResources(context:WorkerContext):Promise
 	try{
 		await preferences.init(()=>readLegacyConfiguration(services.fs,[services.env.XDG_CONFIG_HOME??home+'/.config',...(services.env.XDG_CONFIG_DIRS??'/etc/xdg').split(':')]));
 	}catch(error){preferences.dispose();throw error}
-	const files=new ThunarFileCache(services.fs),folders=new ThunarFolderCache(services.fs,files);
+	const dataHome=services.env.XDG_DATA_HOME||home+'/.local/share';
+	const trashFs=withLocalTrashFs(services.fs,dataHome);
+	const files=new ThunarFileCache(trashFs),folders=new ThunarFolderCache(trashFs,files);
 	const metadata=new ThunarFileMetadata(services.fs,services.icons,services.env);
 	const scale=()=>services.display.monitors().find(m=>m.id===services.display.activeMonitor())?.scale??1;
 	const lifetime:PoolLifetime={services,refs:0,closed:false,finalize:()=>{folders.dispose();files.dispose();preferences.dispose()}};

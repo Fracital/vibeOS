@@ -12,6 +12,8 @@ export const thunarApplicationCss = `
 .thunar .split-view-inactive-pane .view { background-color: var(--vgtk-color-theme_unfocused_bg_color) !important; }
 .thunar .g-headerbar .g-toolbar { background: none !important; }
 .thunar #example { border-radius: 10px !important; }
+.thunar .thunar-search-bar { padding: 4px 6px; border-bottom: 1px solid var(--vgtk-color-borders, rgba(0, 0, 0, 0.15)); }
+.thunar .thunar-search-bar .thunar-search-count { opacity: 0.75; font-size: 0.9em; padding: 0 4px; }
 `;
 
 export function installThunarApplicationCss(document:Document):()=>void{

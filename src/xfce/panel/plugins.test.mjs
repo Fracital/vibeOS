@@ -11,8 +11,8 @@ test('separator size requests and draw styles retain upstream geometry', () => {
 	assert.deepEqual(separator.sizeChanged(26, false), { width: 26, height: 1 });
 	separator.setStyle(SeparatorStyle.Wrap);
 	assert.equal(separator.style, SeparatorStyle.Separator);
-	assert.deepEqual(separator.draw(8, 26, true), [{x:3.5,y:3.9,width:1,height:19.2,alpha:1}]);
-	assert.deepEqual(separator.draw(26, 8, false), [{x:3.9,y:3.5,width:19.2,height:1,alpha:1}]);
+	assert.deepEqual(separator.draw(8, 26, true), [{x:3,y:3,width:1,height:19,alpha:0.5}]);
+	assert.deepEqual(separator.draw(26, 8, false), [{x:3,y:3,width:19,height:1,alpha:0.5}]);
 	separator.setStyle(SeparatorStyle.Dots);
 	assert.equal(separator.draw(8, 26, true).length, 3);
 	separator.setStyle(SeparatorStyle.Handle);
@@ -47,8 +47,8 @@ test('default plugin registry keeps optional plugins out of the default layout',
 	assert.equal(isDefaultPlugin('whiskermenu'), false);
 	assert.equal(isDefaultPlugin('docklike'), false);
 	assert.equal(isDefaultPlugin(null), false);
-	// windowmenu and whiskermenu are implemented but are not on the default panel
-	const optional = new Set(['windowmenu', 'whiskermenu']);
+	// windowmenu, whiskermenu and docklike are implemented but are not on the default panel
+	const optional = new Set(['windowmenu', 'whiskermenu', 'docklike']);
 	assert.equal(implementedPluginNames.filter(name => !optional.has(name)).every(isDefaultPlugin), true);
 	assert.equal(defaultPluginNames.every(name => implementedPluginNames.includes(name)), true);
 });

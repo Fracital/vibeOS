@@ -70,14 +70,14 @@ test('worker reads actual xfconf shape, prepares cached menu and forwards WM and
 	assert.equal(listeners.size, 0);
 });
 
-test('worker refuses incomplete and external configs before emitting a panel snapshot', async () => {
-	for (const name of ['docklike']) {
-		const { context, messages } = servicesFor({
-			'/panels': [1], '/panels/panel-1/plugin-ids': [1], '/plugins/plugin-1': name,
-		});
-		await assert.rejects(createWorker(context), /not implemented/);
-		assert.equal(messages.length, 0);
-	}
+test('worker skips unknown external plugins without emitting a broken plugin snapshot', async () => {
+	const { context, messages } = servicesFor({
+		'/panels': [1], '/panels/panel-1/plugin-ids': [1], '/plugins/plugin-1': 'unknownplugin',
+	});
+	const worker = await createWorker(context);
+	worker.dispose();
+	assert.equal(messages.length, 1);
+	assert.equal(messages[0].payload.data[1], undefined);
 });
 
 test('plugin property changes preserve xfconf types and reject unknown keys and ranges', async () => {

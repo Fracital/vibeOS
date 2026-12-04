@@ -450,4 +450,16 @@ test('the port routes every xfce4-settings-manager argv to its kernel CLI proces
 	};
 	assert.deepEqual(await port.cli.run(io, {...f.services, fs: {...f.services.fs, watch: () => () => {}}}, viewHost()), {code: 0});
 	assert.equal(stdout.join(''), managerVersion);
+	for (const cmd of ['xfce4-appearance-settings', 'xfce4-keyboard-settings', 'xfce4-mouse-settings', 'xfce4-settings-editor']) {
+		assert.equal(registry.route('', [cmd]), 'cli');
+		assert.equal(registry.route('?native-settings=0', [cmd]), 'wasm');
+		const out = [];
+		const subIo = {
+			pid: 8, argv: [cmd, '--version'], cwd: '/', env: {PATH: '/usr/bin'}, stdin: [],
+			async stdout(bytes) { out.push(new TextDecoder().decode(bytes)); }, async stderr() {},
+			isatty: () => false, terminalSize: () => undefined, signal: new AbortController().signal, onSignal: () => () => {},
+		};
+		assert.deepEqual(await port.cli.run(subIo, f.services, viewHost()), {code: 0});
+		assert.match(out.join(''), new RegExp('^' + cmd + ' 4\\.21\\.3'));
+	}
 });

@@ -18,7 +18,7 @@ export function isDefaultPlugin(name: string | null): name is DefaultPluginName 
 	return name !== null && (defaultPluginNames as readonly string[]).includes(name);
 }
 
-export const implementedPluginNames = ['separator', 'showdesktop', 'applicationsmenu', 'clock', 'tasklist', 'pager', 'systray', 'actions', 'launcher', 'directorymenu', 'windowmenu', 'whiskermenu'] as const;
+export const implementedPluginNames = ['separator', 'showdesktop', 'applicationsmenu', 'clock', 'tasklist', 'pager', 'systray', 'actions', 'launcher', 'directorymenu', 'windowmenu', 'whiskermenu', 'docklike'] as const;
 export type ImplementedPluginName = typeof implementedPluginNames[number];
 
 // libxfce4panel-config.h LIBXFCE4PANEL_VERSION_API, meson.build libxfce4panel_version_api

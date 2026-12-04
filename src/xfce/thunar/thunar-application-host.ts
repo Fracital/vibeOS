@@ -29,6 +29,7 @@ import {GtkApplicationWindows,processEnvironment,type GtkWindowRecord} from '../
 import {shellArgv} from '../session/guest-spawn';
 import {parseDesktopFile,stringValue,rawValue,localeValue,booleanValue} from '../../dom/desktopEntry';
 import {ThunarFileCache,GioError,localLocation,type ExecutePolicy,type ThunarFile} from './thunar-file';
+import {withLocalTrashFs} from './thunar-folder';
 import {ThunarFileMetadata} from './thunar-file-metadata';
 import {ThunarContentTypes} from './thunar-content-types';
 import {ThunarPreferences,readLegacyConfiguration} from './thunar-preferences';
@@ -113,7 +114,8 @@ const shellScriptPolicy:Record<string,ExecutePolicy['shellScripts']>={
 export async function runThunar(io:NativeCliInvocation,services:PlatformServices,view?:NativeCliViewHost,process?:NativeCliProcess,options:ThunarRunOptions={}):Promise<NativeCliResult>{
 	const createWorker=options.createWorker??createThunarWindowWorker;
 	const environment=await processEnvironment(io,process);
-	const files=new ThunarFileCache(services.fs);
+	const dataHome=services.env.XDG_DATA_HOME||(services.env.HOME??'/home/user')+'/.local/share';
+	const files=new ThunarFileCache(withLocalTrashFs(services.fs,dataHome));
 	const metadata=new ThunarFileMetadata(services.fs,services.icons,services.env);
 	const types=new ThunarContentTypes(services,metadata);
 	const bound=new Map<GtkWindowRecord,HostWindow>();

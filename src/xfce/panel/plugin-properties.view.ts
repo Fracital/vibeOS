@@ -13,7 +13,7 @@ export const pluginTitles: Record<string, string> = {
 	applicationsmenu: 'Applications Menu', tasklist: 'Window Buttons', separator: 'Separator',
 	pager: 'Workspace Switcher', systray: 'Status Tray Items', clock: 'Clock',
 	actions: 'Action Buttons', showdesktop: 'Show Desktop', launcher: 'Launcher', directorymenu: 'Directory Menu',
-	windowmenu: 'Window Menu', whiskermenu: 'Whisker Menu',
+	windowmenu: 'Window Menu', whiskermenu: 'Whisker Menu', docklike: 'Docklike Taskbar',
 };
 
 export class PluginPropertiesView extends GtkDialog {

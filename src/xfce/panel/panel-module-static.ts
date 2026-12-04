@@ -19,7 +19,7 @@ export const wasmStaticPlugins: Readonly<Record<string, PluginInitKind>> = {
 // modules linked into the JS panel; plugin areas add their module here when its
 // worker model and view exist
 const jsStaticPlugins = new Set<string>([
-	'actions', 'applicationsmenu', 'clock', 'directorymenu', 'launcher', 'pager',
+	'actions', 'applicationsmenu', 'clock', 'directorymenu', 'docklike', 'launcher', 'pager',
 	'separator', 'showdesktop', 'systray', 'tasklist', 'windowmenu', 'whiskermenu',
 ]);
 

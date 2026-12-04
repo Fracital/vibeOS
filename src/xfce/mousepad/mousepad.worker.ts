@@ -209,7 +209,7 @@ export async function runMousepad(io:NativeCliInvocation,services:PlatformServic
 		try{
 			if(encodingDialogs.receive(message))return;
 			if(await prefs?.receive(entry.native,message))return;
-			const p=(message.payload??{}) as {group?:string;name?:string;id?:number;path?:string;text?:string;modified?:boolean;revision?:number;generation?:number;index?:number;request?:number;choice?:string;encoding?:number;lineEnding?:number;writeBom?:boolean;line?:number;column?:number};
+			const p=(message.payload??{}) as {group?:string;name?:string;id?:number;path?:string;text?:string;modified?:boolean;revision?:number;generation?:number;index?:number;request?:number;choice?:string;encoding?:number;lineEnding?:number;writeBom?:boolean;line?:number;column?:number;tabWidth?:number};
 			const doc=win.documents.find(d=>d.id===p.id);
 			switch(message.type){
 				case 'focus':app.focusWindow(win);return;
@@ -254,6 +254,22 @@ export async function runMousepad(io:NativeCliInvocation,services:PlatformServic
 						if(!win.documents.length){await destroy(win);return true;}
 						refresh(entry);return true;
 					});return;
+				case 'close-other-tabs':
+					await runAction(entry,async()=>{
+						const keepId=p.id;
+						for(const other of [...win.documents]){
+							if(other.id===keepId)continue;
+							if(!await win.removeDocument(other)){refresh(entry);return false;}
+						}
+						if(typeof keepId==='number'&&win.documents.some(d=>d.id===keepId))win.select(keepId);
+						refresh(entry);return true;
+					});return;
+				case 'set-tab-width':
+					if(typeof p.tabWidth==='number'&&p.tabWidth>=1&&p.tabWidth<=32){
+						mousepadSettingSetUint(MOUSEPAD_SETTING.TAB_WIDTH,p.tabWidth);
+						for(const b of bound.values())state(b);
+					}
+					return;
 				case 'close-window':await closeWindow(entry);return;
 				case 'quit':await actions.activateAction('quit',null);return;
 				// the search widgets' GSettings writes and history insertions

@@ -120,8 +120,8 @@ test('plugin desktop files load as static internal or wrapper modules on Broadwa
 	assert.equal(clock.getFilename(), '/usr/lib/xfce4/panel/plugins/libclock.so');
 	// X-XFCE-Unique=SCREEN is X11 only: the systray is not unique on Broadway
 	assert.equal(factory.modules.get('systray').isUnique(), false);
-	// docklike's library marker makes it a wrapper (external) module
-	assert.equal(factory.modules.get('docklike').mode, PanelModuleRunMode.External);
+	// docklike is linked into the JS panel (jsStaticPlugins) and runs in-process
+	assert.equal(factory.modules.get('docklike').mode, PanelModuleRunMode.Internal);
 	assert.equal(factory.modules.get('docklike').getApi(), '2.0');
 	// whiskermenu is linked into both panels (PANEL_STATIC_CONSTRUCT in the wasm build)
 	assert.equal(factory.modules.get('whiskermenu').mode, PanelModuleRunMode.Internal);
