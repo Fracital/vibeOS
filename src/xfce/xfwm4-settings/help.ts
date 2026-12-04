@@ -33,7 +33,7 @@ export class DialogBridge {
 		const icons: Record<string, string> = {};
 		for (const {name, size} of specIcons(spec)) {
 			try {
-				const icon = await this.icons.lookup(name, size, 1);
+				const icon = await this.icons.lookup(name, size, 1, { gicon: true });
 				if (icon?.url) icons[iconKey(name, size)] = icon.url;
 			} catch { /* the image stays empty */ }
 		}

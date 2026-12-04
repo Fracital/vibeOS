@@ -675,7 +675,7 @@ export class TerminalApp {
 				const s=p as ViewToWorker['icon-lookup'];
 				await this.reply(windowId,s.request,async()=>{
 					const lookup=this.deps.lookupIcon;if(!lookup)return [];
-					const found=await Promise.all(s.names.map(async name=>{const icon=await lookup(name,s.size,s.scale).catch(()=>undefined);return icon?[name,icon.url,icon.symbolic]:null;}));
+					const found=await Promise.all(s.names.map(async name=>{const icon=await lookup(name,s.size,s.scale,{gicon:true}).catch(()=>undefined);return icon?[name,icon.url,icon.symbolic]:null;}));
 					return found.filter(Boolean) as CloneValue;
 				});
 				return;

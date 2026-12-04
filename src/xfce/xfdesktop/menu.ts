@@ -109,27 +109,26 @@ export async function buildMenuCache(
 	}));
 	const applications = new Map<string, DesktopEntry>();
 	const convert = async (nodes: MenuNode[]): Promise<MenuItem[]> => {
-		const result: MenuItem[] = [];
-		for (const node of nodes) {
+		const entries = await Promise.all(nodes.map(async (node): Promise<MenuItem | null> => {
 			switch (node.kind) {
-				case 'separator': result.push(separator()); break;
+				case 'separator': return separator();
 				case 'menu': {
-					const children = await convert(node.children);
-					const icon = options.showAppIcons && node.icon ? await services.icons.lookup(node.icon, 16, scale) : undefined;
-					if (children.length) result.push(submenu(node.name, children, icon));
-					break;
+					const [children, icon] = await Promise.all([
+						convert(node.children),
+						options.showAppIcons && node.icon ? services.icons.lookup(node.icon, 16, scale) : Promise.resolve(undefined),
+					]);
+					return children.length ? submenu(node.name, children, icon) : null;
 				}
 				case 'item': {
 					const entry = node.entry;
 					const key = entry.id;
 					applications.set(key, entry);
 					const icon = options.showAppIcons && entry.icon ? await services.icons.lookup(entry.icon, 16, scale) : undefined;
-					result.push(item(entry.name, 'application:' + key, icon));
-					break;
+					return item(entry.name, 'application:' + key, icon);
 				}
 			}
-		}
-		return result;
+		}));
+		return entries.filter((entry): entry is MenuItem => entry !== null);
 	};
 	const appItems = options.showApps ? await convert(options.desktopMenu ? await options.desktopMenu.load() : (await services.garcon.load()).children) : [];
 	const templates = new Map<string, string>();

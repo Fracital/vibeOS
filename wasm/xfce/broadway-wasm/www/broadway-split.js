@@ -297,6 +297,17 @@ async function start() {
 	window.vibeosClients = clients;
 	record('vibeos-host: broadwayd module ready');
 	await startBroadwayJs(transport);
+	// a page that attaches the vibeOS window manager only once its first GTK
+	// client arrives (vibeos-session.mjs on an all-JS boot) does it here:
+	// vibeosGtkWm.attach wraps broadwayd and broadway.js, so it must come
+	// before the held client messages create any surface
+	if(window.vibeosSplitBeforeClients) {
+		try {
+			window.vibeosSplitBeforeClients();
+		} catch (err) {
+			record(`vibeos-host: FAIL before clients ${err && err.stack ? err.stack : err}`);
+		}
+	}
 	accepting = true;
 	deliverHeld();
 	if(window.vibeosSplitReady)window.vibeosSplitReady();

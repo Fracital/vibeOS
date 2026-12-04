@@ -235,6 +235,52 @@ test('--daemon keeps the primary alive without windows and --quit ends it', asyn
 	}finally{s.close();}
 });
 
+// thunar-session-client.c with ENABLE_SESSION_MANAGEMENT: the JS
+// xfce4-session's failsafe session starts "Thunar --daemon" and waits for it
+// to register (xfsm-startup.ts); before, it never did and the next priority
+// group (xfdesktop) waited the whole 8 s STARTUP_TIMEOUT on every boot.
+test('--daemon registers with xfce4-session and a user quit discards it', async()=>{
+	const s=session();
+	const {XfsmManager}=await import('../../session/xfsm-manager.ts');
+	const {XfsmDbus}=await import('../../session/xfsm-dbus.ts');
+	let daemon;
+	const manager=new XfsmManager({
+		pid:1,
+		clientRegistered:client=>daemon.clientRegistered(client),
+		finalized:client=>daemon.clientFinalized(client),
+		stateChanged:(client,old,state)=>daemon.clientStateChanged(client,old,state),
+		stateChangedManager:(state,old)=>daemon.managerStateChanged(state,old),
+		propertyChanged:(client,name,deleted)=>daemon.propertyChanged(client,name,deleted),
+		quit:()=>{},
+	});
+	daemon=new XfsmDbus(await s.client(),manager,readBody,{
+		actions:{capabilities:async()=>({}),invoke:async()=>{}},env:()=>({}),
+		logout:async()=>{},shutdown:async()=>{},checkpoint:()=>{},report:error=>{throw error;},
+	});
+	await daemon.start();
+	manager.signalStartupDone();
+	try{
+		const view=viewHost();
+		const primary=thunar(s,['Thunar','--daemon'],{view});
+		await until(()=>manager.runningClients.some(client=>client.properties?.getStrv('RestartCommand')),'Thunar registration');
+		const client=manager.runningClients[0];
+		assert.equal(manager.runningClients.length,1);
+		assert.deepEqual(client.properties.getStrv('RestartCommand'),['Thunar','--daemon','--sm-client-id',client.id]);
+		assert.equal(client.properties.getString('Program'),'Thunar');
+		assert.equal(client.properties.getString('ProcessID'),'100');
+		assert.equal(view.windows.length,0);
+		// --quit is the user quitting: finalize discards the client
+		const quit=thunar(s,['Thunar','-q'],{view:viewHost()});
+		assert.deepEqual(await quit.done,{code:0});
+		assert.deepEqual(await primary.done,{code:0});
+		await until(()=>manager.runningClients.length===0,'Thunar discarded from the session');
+	}finally{
+		manager.dispose();
+		await daemon.dispose();
+		s.close();
+	}
+});
+
 test('--version prints the upstream text locally, without registering', async()=>{
 	const s=session();
 	try{

@@ -8,6 +8,7 @@ function servicesFor(config) {
 	const messages = [];
 	let showing = false;
 	const listeners = new Set();
+	const channelHandlers = [];
 	const context = {
 		id: 'panel-test',
 		send: (type, payload) => messages.push({ type, payload: structuredClone(payload) }),
@@ -18,7 +19,7 @@ function servicesFor(config) {
 				getProperty: async (path, fallback) => path === '/configver' ? 2 : path in config ? config[path] : fallback,
 				hasProperty: async path => path in config,
 				resetProperty: async (...args) => writes.push(['reset', ...args]),
-				connect: () => 1, disconnect: () => {},
+				connect: (signal, handler) => { channelHandlers.push([signal, handler]); return channelHandlers.length; }, disconnect: () => {},
 				setProperty: async (...args) => writes.push(args),
 			}) },
 			icons: { lookup: async (name) => ({ url: 'test:' + name }), subscribe: () => () => {} },
@@ -42,7 +43,7 @@ function servicesFor(config) {
 			},
 		},
 	};
-	return { context, writes, launches, messages, listeners };
+	return { context, writes, launches, messages, listeners, channelHandlers };
 }
 
 test('worker reads actual xfconf shape, prepares cached menu and forwards WM and launch actions', async () => {
@@ -121,4 +122,36 @@ test('tray inserted and removed without restarting panel; no watcher without HAV
 	await new Promise(resolve=>setTimeout(resolve,10));
 	assert.equal(messages.filter(m=>m.type==='snapshot').at(-1).payload.data[2],undefined);
 	await worker.dispose();
+});
+
+test('a bound clock property change reaches the clock alone, without reloading the panel', async () => {
+	const config = {
+		'/panels': [1],
+		'/panels/panel-1/plugin-ids': [1],
+		'/plugins/plugin-1': 'clock',
+		'/plugins/plugin-1/digital-layout': 0,
+	};
+	const { context, messages, channelHandlers } = servicesFor(config);
+	context.services.fs = {
+		readDir: async () => [], stat: async () => { throw Error('ENOENT'); }, lstat: async () => { throw Error('ENOENT'); },
+		readFile: async () => { throw Error('ENOENT'); }, readlink: async () => { throw Error('ENOENT'); },
+	};
+	const worker = await createWorker(context);
+	try {
+		const snapshots = () => messages.filter(m => m.type === 'snapshot').length;
+		const before = snapshots();
+		const changed = channelHandlers.find(([signal]) => signal === 'property-changed')[1];
+		config['/plugins/plugin-1/digital-time-format'] = '23:32';
+		changed({}, '/plugins/plugin-1/digital-time-format', '23:32');
+		await new Promise(resolve => setTimeout(resolve, 20));
+		const state = messages.filter(m => m.type === 'plugin-state' && m.payload.id === 1).at(-1)?.payload.data.state;
+		assert.equal(state?.labels.at(-1).text, '23:32');
+		assert.equal(snapshots(), before, 'no reload snapshot');
+		// a structural change still reloads the panel
+		changed({}, '/panels/panel-1/plugin-ids', [1]);
+		await new Promise(resolve => setTimeout(resolve, 50));
+		assert.equal(snapshots(), before + 1);
+	} finally {
+		await worker.dispose();
+	}
 });

@@ -11,6 +11,10 @@ import {ini} from '../platform/guestIcons';
 export interface LiveThemeSnapshot {css:string; theme:string; font:string; unsupported:string[]; fonts:string[];namedColors:Record<string,string>;textFontOptions?:TextFontOptions;}
 const paths=['/Net/ThemeName','/Gtk/FontName','/Net/IconThemeName','/Xft/DPI','/Xft/Antialias','/Xft/Hinting','/Xft/HintStyle','/Xft/RGBA','/Net/CursorBlink','/Net/CursorBlinkTime','/Gtk/KeynavUseCaret','/Gtk/CursorBlinkTimeout','/Gtk/ButtonImages','/Gtk/PrimaryButtonWarpsSlider','/Net/DndDragThreshold'];
 export const structureCss=`
+.vgtk-theme {user-select:none;-webkit-user-select:none;cursor:default}
+.vgtk-theme input,.vgtk-theme textarea,.vgtk-theme [contenteditable],.vgtk-theme .g-textview {user-select:text;-webkit-user-select:text;cursor:text}
+.vgtk-theme button,.vgtk-theme .g-menuitem,.vgtk-theme .g-label {cursor:default}
+.vgtk-theme .g-tooltip[hidden] {display:none!important}
 .vgtk-theme button,.vgtk-theme input {font:inherit;color:inherit;box-sizing:content-box}
 .vgtk-theme input.g-entry-text {border:0;background:transparent;padding:0;outline:0}
 .vgtk-theme .g-entry input {min-width:0}
@@ -20,7 +24,11 @@ export const structureCss=`
 .vgtk-theme .g-button {font:inherit;text-align:center}
 .vgtk-theme .g-checkbutton {border:0;background:none;text-align:left;align-items:center}
 .vgtk-theme .g-check,.vgtk-theme .g-radio {display:inline-block;position:relative;flex-shrink:0;--vgtk-indicator-mask:none}
-.vgtk-theme .g-check::after,.vgtk-theme .g-radio::after {content:'';position:absolute;inset:0;mask-image:var(--vgtk-indicator-mask);mask-position:center;mask-repeat:no-repeat;mask-size:contain;background-color:currentColor;pointer-events:none}
+/* -gtk-icon-source:none draws no indicator. A lone mask-image:none disables
+ * masking and filled the whole box with currentColor (unchecked menu checks
+ * and radios showed as solid squares); in a layer list none is a transparent
+ * layer, so the empty second layer leaves nothing without an icon. */
+.vgtk-theme .g-check::after,.vgtk-theme .g-radio::after {content:'';position:absolute;inset:0;mask-image:var(--vgtk-indicator-mask),linear-gradient(transparent,transparent);mask-position:center;mask-repeat:no-repeat;mask-size:contain;background-color:currentColor;pointer-events:none}
 .vgtk-theme .g-iconview .g-cell.selected,.vgtk-theme .g-treeview .g-row.selected {background-color:var(--vgtk-color-theme_selected_bg_color,transparent);color:var(--vgtk-color-theme_selected_fg_color,inherit)}
 .vgtk-theme .g-label {justify-content:center}
 /* gtk_window_get_preferred_size ignores the window node's CSS padding.
@@ -32,6 +40,18 @@ export const structureCss=`
 .vgtk-theme .g-dialog[data-vgtk] .dialog-action-area:not(.linked) {gap:var(--vgtk-dialog-button-spacing,6px)!important}
 .vgtk-theme {--vgtk-icon-opacity:1}
 .vgtk-theme img.g-image:not([data-vgtk-symbolic-source]) {opacity:var(--vgtk-icon-opacity)}
+.vgtk-theme .g-calendar {background-color:var(--vgtk-color-theme_base_color,var(--vgtk-color-theme_bg_color,#383c4a));color:var(--vgtk-color-theme_text_color,var(--vgtk-color-theme_fg_color,inherit));border:1px solid var(--vgtk-color-borders,rgba(0,0,0,0.35));padding:6px;box-shadow:0 4px 14px rgba(0,0,0,0.35)}
+.vgtk-theme .g-calendar > .g-header {gap:4px;padding:2px 2px 6px;border-bottom:1px solid var(--vgtk-color-borders,rgba(128,128,128,0.25));margin-bottom:4px}
+.vgtk-theme .g-calendar > .g-header > .g-label {flex:1 1 auto;text-align:center;font-weight:600;padding:0 6px}
+.vgtk-theme .g-calendar > .g-header > .g-button {min-width:22px;min-height:22px;padding:0 4px;background:transparent;border:1px solid transparent;border-radius:3px;cursor:pointer}
+.vgtk-theme .g-calendar > .g-header > .g-button:hover {background-color:var(--vgtk-color-theme_bg_color,rgba(128,128,128,0.2));border-color:var(--vgtk-color-borders,rgba(128,128,128,0.35))}
+.vgtk-theme .g-calendar > .g-grid {gap:2px;align-items:center;justify-items:stretch}
+.vgtk-theme .g-calendar .day-name,.vgtk-theme .g-calendar .week-number {text-align:center;font-size:0.9em;padding:2px 4px;opacity:0.7}
+.vgtk-theme .g-calendar .g-day {background:transparent;border:1px solid transparent;border-radius:3px;padding:3px 5px;min-width:24px;text-align:center;color:inherit;cursor:pointer}
+.vgtk-theme .g-calendar .g-day:hover {background-color:var(--vgtk-color-theme_bg_color,rgba(128,128,128,0.2))}
+.vgtk-theme .g-calendar .g-day.other-month {opacity:0.4}
+.vgtk-theme .g-calendar .g-day.selected {background-color:var(--vgtk-color-theme_selected_bg_color,#5294e2);color:var(--vgtk-color-theme_selected_fg_color,#ffffff);font-weight:600}
+.vgtk-theme .g-calendar .g-day.marked {font-weight:700;text-decoration:underline}
 `;
 /** Read Fontconfig's ordered prefer lists, not host OS font defaults. */
 export function fontAliases(xml:string):Map<string,string[]>{
@@ -115,61 +135,67 @@ export class LiveTheme {
 			this.channel.getProperty<string>(paths[6],''),this.channel.getProperty<string>(paths[7],''),this.channel.getProperty<boolean>(paths[8],true),this.channel.getProperty<number>(paths[9],1200),this.channel.getProperty<boolean>(paths[10],false),this.channel.getProperty<number>(paths[11],10),this.channel.getProperty<boolean>(paths[12],true),this.channel.getProperty<boolean>(paths[13],true),this.channel.getProperty<number>(paths[14],8),
 		]);
 		const theme=themeName??'Adwaita',font=fontName??'Sans 10',dpi=typeof dpiValue==='number'&&dpiValue>0?dpiValue:96;
-		const description=parseFontDescription(font),catalog=await this.fonts.list();
+		const description=parseFontDescription(font);
+		const [catalog,aliasFiles]=await Promise.all([
+			this.fonts.list(),
+			Promise.all(['60-generic.conf','60-latin.conf'].map(file=>this.fs.readFile('/etc/fonts/conf.d/'+file).then(b=>new TextDecoder().decode(b)).catch(()=>''))),
+		]);
 		const aliases=new Map<string,string[]>();
-		for(const file of ['60-generic.conf','60-latin.conf']){
-			try{for(const [key,values] of fontAliases(new TextDecoder().decode(await this.fs.readFile('/etc/fonts/conf.d/'+file))))aliases.set(key,values);}catch{}
-		}
+		for(const xml of aliasFiles)if(xml)for(const [key,values] of fontAliases(xml))aliases.set(key,values);
 		const families=description.families.flatMap(f=>[f,...(aliases.get(f.toLowerCase()==='sans'?'sans-serif':f.toLowerCase())??[])]);
 		const selected=families.map(name=>catalog.find(f=>f.name.toLowerCase()===name.toLowerCase())).find(Boolean);
 		if(!selected)throw Error('No guest font matching '+font);
 		const faces=selected.faces;
 		const face=faces.reduce((a,b)=>Math.abs(b.weight-description.weight)<Math.abs(a.weight-description.weight)?b:a);
-		const metrics=pangoPixelMetrics(readSfntVerticalMetrics(await this.fs.readFile(face.path)),description.size,dpi,description.absolute);
-		const declarations:string[]=[];
-		for(const family of catalog)for(const f of family.faces){
-			// Use actual guest font bytes. Do not advertise host font substitutes.
-			let lease=this.fontUrls.get(f.path);
-			if(!lease){
-				lease=await this.fs.openUrl(f.path);
-				if(this.disposed||generation!==this.generation){this.fs.releaseUrl(lease.releaseId);return;}
-				this.fontUrls.set(f.path,lease);
-			}
-			declarations.push('@font-face{font-family:'+JSON.stringify(family.name)+';src:url('+JSON.stringify(lease.url)+');font-weight:'+f.weight+';font-style:'+(/italic/i.test(f.style)?'italic':/oblique/i.test(f.style)?'oblique':'normal')+'}');
-		}
-		const result=await this.engine.load(theme,this.scope,defaults?.themeOverride?defaults.preferDark:this.preferDark??defaults?.preferDark??false);
-		if(this.disposed||generation!==this.generation)return;
-		this.setIcons(iconName??'Tango');
-		const iconCss:string[]=[];
-		if(this.icons)for(const [direction,names] of [['down',['value-decrease-symbolic','list-remove-symbolic']],['up',['value-increase-symbolic','list-add-symbolic']]] as const){
-			for(const scale of [1,2]){
-				let icon;
-				for(const name of names){icon=await this.icons.lookup(name,16,scale,{theme:iconName??'Tango'});if(icon)break;}
-				if(icon?.symbolic){
-					const rule='.'+this.scope+' .g-spinbutton .'+direction+' .vgtk-spin-symbol{font-size:0;background-color:currentColor;mask:url('+JSON.stringify(icon.url)+') center / 16px 16px no-repeat;}';
-					iconCss.push(scale===1?rule:'@media(min-resolution:2dppx){'+rule+'}');
+		const faceBytesPromise=this.fs.readFile(face.path);
+		const allFaces=this.scope==='vgtk-theme'?catalog.flatMap(family=>family.faces.map(f=>({family,f}))):[];
+		const [faceBytes,fontEntries,result]=await Promise.all([
+			faceBytesPromise,
+			Promise.all(allFaces.map(async({family,f})=>{
+				let lease=this.fontUrls.get(f.path);
+				if(!lease){
+					lease=await this.fs.openUrl(f.path);
+					if(this.disposed||generation!==this.generation){this.fs.releaseUrl(lease.releaseId);return '';}
+					this.fontUrls.set(f.path,lease);
 				}
-			}
-		}
-		if(this.icons)for(const name of ['edit-find-symbolic','edit-clear-symbolic','go-up-symbolic','go-down-symbolic','dialog-error-symbolic','pan-up-symbolic','pan-down-symbolic']){
-			for(const scale of [1,2]){
-				const icon=await this.icons.lookup(name,16,scale,{theme:iconName??'Tango'});
-				if(!icon)continue;
-				const selector='.'+this.scope+' :is(.vgtk-entry-icon,.vgtk-sort-arrow)[data-icon-name='+JSON.stringify(name)+']';
-				const url='url('+JSON.stringify(icon.url)+')';
-				const rule=selector+'{'+(icon.symbolic?'background-color:currentColor;mask-image:'+url+';--vgtk-symbolic-png:'+url:'background-image:'+url+';--vgtk-entry-png:'+url)+';}';
-				iconCss.push(scale===1?rule:'@media(min-resolution:2dppx){'+rule+'}');
-			}
-		}
-		// gtk_css_image_icon_theme: resolve directional submenu arrows from
-		// the guest icon theme, not a CSS triangle or host icon.
-		if(this.icons)for(const [direction,name] of [['ltr','pan-end-symbolic'],['rtl','pan-start-symbolic']] as const){
-			for(const scale of [1,2]){
-				const icon=await this.icons.lookup(name,16,scale,{theme:iconName??'Tango'});
-				if(!icon)continue;
-				const url='url('+JSON.stringify(icon.url)+')',rule='.'+this.scope+' .vgtk-menu-arrow:dir('+direction+'){'+(icon.symbolic?'background-color:currentColor;mask:'+url+' center / 16px 16px no-repeat;--vgtk-symbolic-png:'+url:'background:'+url+' center / 16px 16px no-repeat;--vgtk-entry-png:'+url)+';}';
-				iconCss.push(scale===1?rule:'@media(min-resolution:2dppx){'+rule+'}');
-			}
+				return '@font-face{font-family:'+JSON.stringify(family.name)+';src:url('+JSON.stringify(lease.url)+');font-weight:'+f.weight+';font-style:'+(/italic/i.test(f.style)?'italic':/oblique/i.test(f.style)?'oblique':'normal')+'}';
+			})),
+			this.engine.load(theme,this.scope,defaults?.themeOverride?defaults.preferDark:this.preferDark??defaults?.preferDark??false),
+		]);
+		if(this.disposed||generation!==this.generation)return;
+		const metrics=pangoPixelMetrics(readSfntVerticalMetrics(faceBytes),description.size,dpi,description.absolute);
+		const declarations=fontEntries.filter(Boolean);
+		this.setIcons(iconName??'Tango');
+		const iconThemeOpt={theme:iconName??'Tango'};
+		const iconCss:string[]=[];
+		if(this.icons){
+			const spinPairs=[['down',['value-decrease-symbolic','list-remove-symbolic']],['up',['value-increase-symbolic','list-add-symbolic']]] as const;
+			const entryNames=['edit-find-symbolic','edit-clear-symbolic','go-up-symbolic','go-down-symbolic','dialog-error-symbolic','pan-up-symbolic','pan-down-symbolic'] as const;
+			const arrowPairs=[['ltr','pan-end-symbolic'],['rtl','pan-start-symbolic']] as const;
+			const [spinRules,entryRules,arrowRules]=await Promise.all([
+				Promise.all(spinPairs.flatMap(([direction,names])=>[1,2].map(async scale=>{
+					let icon;
+					for(const name of names){icon=await this.icons!.lookup(name,16,scale,iconThemeOpt);if(icon)break;}
+					if(!icon?.symbolic)return '';
+					const rule='.'+this.scope+' .g-spinbutton .'+direction+' .vgtk-spin-symbol{font-size:0;background-color:currentColor;mask:url('+JSON.stringify(icon.url)+') center / 16px 16px no-repeat;}';
+					return scale===1?rule:'@media(min-resolution:2dppx){'+rule+'}';
+				}))),
+				Promise.all(entryNames.flatMap(name=>[1,2].map(async scale=>{
+					const icon=await this.icons!.lookup(name,16,scale,iconThemeOpt);
+					if(!icon)return '';
+					const selector='.'+this.scope+' :is(.vgtk-entry-icon,.vgtk-sort-arrow)[data-icon-name='+JSON.stringify(name)+']';
+					const url='url('+JSON.stringify(icon.url)+')';
+					const rule=selector+'{'+(icon.symbolic?'background-color:currentColor;mask-image:'+url+';--vgtk-symbolic-png:'+url:'background-image:'+url+';--vgtk-entry-png:'+url)+';}';
+					return scale===1?rule:'@media(min-resolution:2dppx){'+rule+'}';
+				}))),
+				Promise.all(arrowPairs.flatMap(([direction,name])=>[1,2].map(async scale=>{
+					const icon=await this.icons!.lookup(name,16,scale,iconThemeOpt);
+					if(!icon)return '';
+					const url='url('+JSON.stringify(icon.url)+')',rule='.'+this.scope+' .vgtk-menu-arrow:dir('+direction+'){'+(icon.symbolic?'background-color:currentColor;mask:'+url+' center / 16px 16px no-repeat;--vgtk-symbolic-png:'+url:'background:'+url+' center / 16px 16px no-repeat;--vgtk-entry-png:'+url)+';}';
+					return scale===1?rule:'@media(min-resolution:2dppx){'+rule+'}';
+				}))),
+			]);
+			for(const r of [...spinRules,...entryRules,...arrowRules])if(r)iconCss.push(r);
 		}
 		if(this.disposed||generation!==this.generation)return;
 		const css=iconCss.join('\n')+'\n'+declarations.join('\n')+'\n'+structureCss.replaceAll('.vgtk-theme','.'+this.scope)+'\n.'+this.scope+'{--vgtk-button-images:'+(buttonImages?'1':'0')+';--vgtk-primary-button-warps-slider:'+(primaryButtonWarpsSlider===false?'0':'1')+';--vgtk-long-press-time:'+(defaults?.longPressTime??500)+';--vgtk-dnd-drag-threshold:'+(dragThreshold??8)+';--vgtk-keynav-use-caret:'+(keynavUseCaret?'1':'0')+';--vgtk-cursor-blink:'+(cursorBlink===false?'0':'1')+';--vgtk-cursor-blink-time:'+(cursorBlinkTime??1200)+';--vgtk-cursor-blink-timeout:'+(cursorBlinkTimeout??10)+';--vgtk-point-size:'+dpi/72+'px;font-family:'+JSON.stringify(selected.name)+';font-size:'+metrics.px+'px;font-weight:'+description.weight+';font-style:'+description.style+';line-height:'+metrics.height+'px}\n'+result.css;

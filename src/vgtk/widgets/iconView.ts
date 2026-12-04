@@ -178,8 +178,13 @@ export class GtkIconView extends GtkWidget {
 		if(this.dead||!this.element.isConnected)return;
 		const viewport=scrollViewport(this.element);
 		if(viewport!==this.viewport){if(this.viewport)this.scrollObserver.unobserve(this.viewport);this.viewport=viewport;if(viewport)this.scrollObserver.observe(viewport);}
-		const width=viewport?.clientWidth??this.element.parentElement?.clientWidth??0;
-		const height=viewport?.clientHeight??this.element.parentElement?.clientHeight??0;
+		const parent=this.element.parentElement;
+		const parentStyle=parent?getComputedStyle(parent):undefined;
+		const parentPadX=parentStyle?(parseFloat(parentStyle.paddingLeft)||0)+(parseFloat(parentStyle.paddingRight)||0):0;
+		const parentInnerW=parent?Math.max(0,parent.clientWidth-parentPadX):0;
+		const hHidden=viewport?getComputedStyle(viewport).overflowX==='hidden':false;
+		const width=hHidden&&parentInnerW>0?Math.min(viewport!.clientWidth,parentInnerW):(viewport?.clientWidth??parentInnerW);
+		const height=viewport?.clientHeight??parent?.clientHeight??0;
 		if(!width||!this.element.getClientRects().length)return;
 		const options=this.textOptions(),pad=this.number('item-padding'),horizontal=this.getProperty('item-orientation')==='horizontal';
 		const requests=[...this.cellNodes.values()].map(cell=>{
@@ -212,10 +217,15 @@ export class GtkIconView extends GtkWidget {
 		// item padding is represented outside the cell requisition.
 		const focus=parseFloat(getComputedStyle(this.element).getPropertyValue('--vgtk-focus-line-width'));
 		const itemWidth=Number(this.getProperty('item-width'));
-		const layout=layoutIcons(requests,{width,height,itemWidth,columns:Number(this.getProperty('columns')),margin:this.number('margin'),focus:(Number.isFinite(focus)?focus:1)+pad,spacing:this.number('spacing'),rowSpacing:this.number('row-spacing'),columnSpacing:this.number('column-spacing'),horizontal,columnMajor:this.getProperty('layout-mode')==='columns',rtl:getComputedStyle(this.element).direction==='rtl'},this.layout);
+		const columnMajor=this.getProperty('layout-mode')==='columns';
+		const layoutOptions={width,height,itemWidth,columns:Number(this.getProperty('columns')),margin:this.number('margin'),focus:(Number.isFinite(focus)?focus:1)+pad,spacing:this.number('spacing'),rowSpacing:this.number('row-spacing'),columnSpacing:this.number('column-spacing'),horizontal,columnMajor,rtl:getComputedStyle(this.element).direction==='rtl'};
+		const layout=layoutIcons(requests,layoutOptions,this.layout);
 		this.layout=layout;
-		this.element.style.width=viewport?Math.max(width,layout.width)+'px':'';
-		this.element.style.height=Math.max(viewport?height:0,layout.height)+'px';
+		if(!columnMajor)this.element.dataset.vgtkIconviewWidthRequest=String(layoutIcons(requests,{...layoutOptions,width:1}).width);
+		else delete this.element.dataset.vgtkIconviewWidthRequest;
+		const fillViewportHeight=viewport&&(parent===viewport||(parent?.classList.contains('g-viewport')&&parent.children.length===1));
+		this.element.style.width=viewport?(hHidden?(layout.width>width?layout.width+'px':''):Math.max(width,layout.width)+'px'):'';
+		this.element.style.height=Math.max(fillViewportHeight?height:0,layout.height)+'px';
 		for(const [index,cell] of [...this.cellNodes.values()].entries()){
 			const a=layout.items[index],req=requests[index].cells;
 			Object.assign(cell.item.style,{left:a.x-pad+'px',top:a.y-pad+'px',width:a.width+2*pad+'px',height:a.height+2*pad+'px'});

@@ -17,6 +17,7 @@ export class GtkButton extends GtkBin {
 	private readonly imageThemeChanged=()=>this.updateImageVisibility();
 	private readonly integerAlignment:IntegerAlignment;
 	private customBoxDisplay?:string;
+	private allocated=false;
 	constructor(properties: WidgetProperties = {}, node = 'button') {
 		super({ label: '', 'use-underline': false, relief: 'normal', image:undefined, 'image-position':'left', 'always-show-image':false, ...properties }, node, 'button');
 		this.integerAlignment=new IntegerAlignment(this.element);
@@ -130,11 +131,38 @@ export class GtkButton extends GtkBin {
 			this.customBoxDisplay=this.element.style.display;
 			this.element.style.display='inline-grid';
 			this.integerAlignment.set(child.element,child.getProperty('halign')==='center',child.getProperty('valign')==='center');
+			this.setChildAllocated(this.allocated);
 		}else this.integerAlignment.set(child.element,true,true);
 	}
 	override remove(child:GtkWidget):void{
-		if(child===this.getChild()&&this.customBoxDisplay!==undefined){this.element.style.display=this.customBoxDisplay;this.customBoxDisplay=undefined;}
+		if(child===this.getChild()&&this.customBoxDisplay!==undefined){
+			this.element.style.display=this.customBoxDisplay;this.customBoxDisplay=undefined;
+			this.setChildAllocated(false);
+		}
 		this.integerAlignment.remove(child.element);super.remove(child);
+	}
+	// gtk_button_size_allocate gives the child the whole content allocation,
+	// even below the child's minimum: a 26 px panel's clock button gets 22 px
+	// for its two 13 px rows, and a 200 px tasklist button its label width,
+	// which the label then ellipsizes. An auto grid track would instead grow
+	// to the child's min-content and overflow the button. Only an allocated
+	// button does this; measurement clones restore the auto tracks
+	// (prepareRequisitionClone), so the requisition stays the child's.
+	override sizeAllocate(allocation:{x:number;y:number;width:number;height:number}):void{
+		super.sizeAllocate(allocation);
+		this.allocated=true;
+		this.setChildAllocated(this.customBoxDisplay!==undefined);
+	}
+	private setChildAllocated(allocated:boolean):void{
+		const style=this.element.style;
+		if(allocated){
+			if(style.gridTemplateColumns!=='minmax(0px, 1fr)')style.gridTemplateColumns='minmax(0,1fr)';
+			if(style.gridTemplateRows!=='minmax(0px, 1fr)')style.gridTemplateRows='minmax(0,1fr)';
+			this.element.setAttribute('data-vgtk-button-allocated','');
+		}else if(this.element.hasAttribute('data-vgtk-button-allocated')){
+			style.gridTemplateColumns='';style.gridTemplateRows='';
+			this.element.removeAttribute('data-vgtk-button-allocated');
+		}
 	}
 	override dispose():void{this.stopImageWatch();this.integerAlignment.dispose();super.dispose();}
 	protected override propertyChanged(name: string, value: unknown): void {

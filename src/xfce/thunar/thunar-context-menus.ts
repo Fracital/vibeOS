@@ -199,15 +199,17 @@ export async function buildShortcutMenu(svc:ContextMenuServices,file:ThunarFile,
 }
 export {shortcutsVisibilityMenu,type ShortcutVisibilityRow};
 
-// gtk_image_new_from_icon_name, _from_gicon (application icons) and the
-// icon factory's 16px file icons (templates), at the menu size
+// gtk_image_new_from_gicon (application icons) and the icon factory's 16px
+// file icons (templates), at the menu size. A gtk_image_new_from_icon_name
+// item keeps its name: the view's GtkImage resolves it as a GThemedIcon
+// (with the symbolic or regular alternate), which an exact-name lookup here
+// missed for zoom-in, zoom-out and zoom-original.
 export async function resolveMenuIcons(nodes:readonly MenuNode[],svc:ContextMenuServices,apps:readonly AppInfo[]):Promise<MenuNodeView[]>{
 	return Promise.all(nodes.map(async node=>{
 		if(node.kind==='separator')return node;
 		const view:MenuNodeView={...node};
 		const icon=node.icon;
-		if(icon?.kind==='name'&&icon.name)view.iconUrl=(await svc.icons.lookup(icon.name,16,svc.scale()).catch(()=>undefined))?.url??'';
-		else if(icon?.kind==='app'){
+		if(icon?.kind==='app'){
 			const name=apps.find(app=>app.id===icon.appId)?.icon;
 			view.iconUrl=name?(await svc.icons.lookup(name,16,svc.scale()).catch(()=>undefined))?.url??'':'';
 		}else if(icon?.kind==='file'){

@@ -25,6 +25,7 @@ import {IntegerAlignment} from '/compiled/widgets/integerAlignment';
 import {windowGeometryRequest} from '/compiled/widgets/windowGeometry';
 import {floorCenteredPopup} from '/compiled/platform/popupPlacement';
 import {structureCss} from '/compiled/theme/liveTheme';
+import {setIconNameResolver} from '/compiled/widgets/imageSource';
 import {LogoutKeyboardGrabs} from '/compiled/platform/logoutHost';
 import {encodeScaledRootPng,encodePixbufPng} from '/compiled/theme/pixbufPng';
 import {decodePixbufPng} from '/compiled/theme/pixbufPaint';
@@ -327,6 +328,35 @@ try {
 	for(let i=0;i<200&&!fractional.image.dataset.vgtkPixbufPainted;i++)await new Promise(r=>setTimeout(r,10));
 	assert(!!fractional.image.dataset.vgtkPixbufPainted&&Array.from(fractional.image.nextElementSibling.getContext('2d').getImageData(0,0,1,1).data).join(',')==='20,60,100,255','fractional symbolic source still uses theme color instead of raw mask RGB');
 	fractional.destroy();fractionalHost.remove();
+	}
+	{
+	// an ICON_NAME image resolves through the page's icon theme at its pixel size and the device scale
+	const sheet=document.createElement('style');sheet.textContent=structureCss.replaceAll('.vgtk-theme','.icon-name-test');document.head.append(sheet);
+	const png=document.createElement('canvas');png.width=png.height=16*devicePixelRatio;png.getContext('2d').fillRect(0,0,png.width,png.height);
+	const asked=[];let answer;
+	setIconNameResolver(document,(name,size,scale)=>{asked.push([name,size,scale]);return new Promise(resolve=>{answer=resolve;});});
+	const popup=new GtkMenu({'theme-scope':'icon-name-test'});
+	const item=new GtkImageMenuItem({visible:true,label:'Properties','icon-name':'document-properties'});
+	popup.append(item);popup.popupAtPointer({clientX:20,clientY:20});
+	const image=item.getImage().image;
+	assert(asked.length===1&&asked[0].join()==='document-properties,16,'+Math.max(1,Math.round(devicePixelRatio)),'icon name looked up at pixel size and scale: '+JSON.stringify(asked));
+	assert(!image.hasAttribute('src')&&getComputedStyle(image).visibility==='hidden','unresolved icon-name image draws nothing');
+	answer({url:png.toDataURL(),symbolic:true});
+	for(let i=0;i<200&&image.dataset.vgtkForceSize!=='ready';i++)await new Promise(r=>setTimeout(r,10));
+	assert(image.dataset.vgtkForceSize==='ready'&&image.naturalWidth===16*Math.max(1,Math.round(devicePixelRatio))&&getComputedStyle(image).visibility==='visible'&&image.hasAttribute('data-vgtk-symbolic-source'),'resolved icon-name image shows the theme icon at its size with its symbolic flag');
+	assert(item.getImage().getProperty('icon-name')==='document-properties'&&item.getImage().getProperty('src')==='','storage stays ICON_NAME');
+	popup.destroy();sheet.remove();setIconNameResolver(document,undefined);
+	}
+	{
+	// an unchecked menu check (-gtk-icon-source:none) draws no indicator, not a currentColor box
+	const sheet=document.createElement('style');sheet.textContent=structureCss.replaceAll('.vgtk-theme','.indicator-test')+' .indicator-test .g-check{width:14px;height:14px;color:rgb(46,52,54)}';
+	document.head.append(sheet);
+	const popup=new GtkMenu({'theme-scope':'indicator-test'});
+	const off=new GtkCheckMenuItem({visible:true,label:'Off',active:false});
+	popup.append(off);popup.popupAtPointer({clientX:20,clientY:20});
+	const layers=getComputedStyle(off.element.querySelector('.g-check'),'::after').maskImage;
+	assert(/^none,\s*linear-gradient/.test(layers),'unchecked indicator masks with a transparent layer: '+layers);
+	popup.destroy();sheet.remove();
 	}
 
 

@@ -322,6 +322,29 @@ export class ClockPlugin extends GObject {
 		}
 	}
 
+	// xfconf_g_property_bind's channel to object direction: a change of one
+	// bound property reaches only this plugin, as set_property. A property
+	// of another clock mode is only stored, for when that mode binds it.
+	// False for a name the clock does not bind.
+	xfconfChanged(name: string, value: unknown): boolean {
+		const target = Object.hasOwn(pluginSpecs, name) ? this
+			: Object.hasOwn(timeSpecs, name) ? this.time
+			: modeProperties[this.mode].includes(name) ? this.clock
+			: modeProperties.some(names => names.includes(name)) ? null : undefined;
+		if (target === undefined) return false;
+		// a reset property keeps the object's value, as xfconf does
+		if (value === undefined) return true;
+		this.stored[name] = value;
+		if (!target || target.get(name) === value) return true;
+		this.binding = true;
+		try {
+			target.set(name, value);
+		} finally {
+			this.binding = false;
+		}
+		return true;
+	}
+
 	// clock_plugin_leave_notify_event: stop a running tooltip timeout
 	leaveNotifyEvent(): boolean {
 		this.tooltipTimeout?.free();

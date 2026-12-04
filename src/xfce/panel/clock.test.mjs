@@ -269,6 +269,29 @@ test('digital-format from 4.10 migrates to a time only layout and is written bac
 	migrated.dispose();
 });
 
+test('an xfconf change of a bound property reaches the clock as set_property, without a write back', () => {
+	const writes = [];
+	const clock = plugin({ timezone: 'UTC' }, { persist: (key, value) => writes.push([key, value]) });
+	assert.equal(clock.xfconfChanged('digital-time-format', '23:32'), true);
+	assert.equal(clock.xfconfChanged('digital-date-format', '2026-12-02'), true);
+	assert.deepEqual(clock.snapshot().labels.map(label => label.text), ['2026-12-02', '23:32']);
+	assert.equal(clock.xfconfChanged('tooltip-format', '%H'), true);
+	assert.equal(clock.tooltipFormat, '%H');
+	assert.equal(clock.xfconfChanged('timezone', 'UTC'), true);
+	// a property of another mode is kept for that mode; a reset keeps the value
+	assert.equal(clock.xfconfChanged('show-seconds', true), true);
+	assert.equal(clock.xfconfChanged('digital-time-format', undefined), true);
+	assert.deepEqual(clock.snapshot().labels.map(label => label.text), ['2026-12-02', '23:32']);
+	assert.equal(clock.xfconfChanged('not-a-clock-property', 1), false);
+	assert.deepEqual(writes, []);
+	clock.set('mode', ClockMode.Binary);
+	assert.equal(clock.clock.get('show-seconds'), true);
+	// the object to channel direction still writes a change the object makes
+	clock.set('mode', ClockMode.Digital);
+	assert.deepEqual(writes.map(([key]) => key), ['mode', 'mode']);
+	clock.dispose();
+});
+
 test('vertical panels rotate labels only with rotate-vertically', () => {
 	const vertical = plugin({}, { panelMode: 1 });
 	assert.equal(vertical.clock.angle, 270);

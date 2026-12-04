@@ -154,7 +154,7 @@ export class XfceSettingsManagerDialog {
 		if (spec.icon) want.push([spec.icon, DIALOG_ICON_SIZE]);
 		for (const button of spec.buttons) if (button.type === 'mixed' && button.icon) want.push([button.icon, BUTTON_ICON_SIZE]);
 		for (const [name, size] of want) {
-			const icon = await this.services.icons.lookup(name, size).catch(() => undefined);
+			const icon = await this.services.icons.lookup(name, size, 1, { gicon: true }).catch(() => undefined);
 			if (icon) icons[name + '@' + size] = icon.url;
 		}
 		const id = this.nextDialog++;
@@ -214,7 +214,7 @@ export class XfceSettingsManagerDialog {
 	async buttonIcons(): Promise<Record<string, string>> {
 		const icons: Record<string, string> = {};
 		for (const name of BUTTON_ICONS) {
-			const icon = await this.services.icons.lookup(name, BUTTON_ICON_SIZE).catch(() => undefined);
+			const icon = await this.services.icons.lookup(name, BUTTON_ICON_SIZE, 1, { gicon: true }).catch(() => undefined);
 			if (icon) icons[name] = icon.url;
 		}
 		return icons;
@@ -369,7 +369,7 @@ export class XfceSettingsManagerDialog {
 					const filterText = filterNormalize(entry.name + '\n' + (entry.comment ?? '(null)') + '\n' + entry.keywords.join(''));
 					let iconUrl = '';
 					if (entry.icon) {
-						const icon = await this.services.icons.lookup(entry.icon, ICON_WIDTH).catch(() => undefined);
+						const icon = await this.services.icons.lookup(entry.icon, ICON_WIDTH, 1, { gicon: true }).catch(() => undefined);
 						if (icon) iconUrl = icon.url;
 						else if (entry.icon.startsWith('/')) {
 							const file = await this.services.fs.openUrl(entry.icon).catch(() => undefined);

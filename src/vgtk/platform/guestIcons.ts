@@ -95,7 +95,7 @@ export class GuestIconLookup implements IconLookup{
 		if(!this.mtimes.has(path))this.mtimes.set(path,await this.stamp(path));
 	}
 	private clearIndex():void{
-		this.themes.clear();this.directoryEntries.clear();this.fileChecks.clear();this.mtimes.clear();this.leases.clear();
+		this.themes.clear();this.directoryEntries.clear();this.fileChecks.clear();this.mtimes.clear();this.leases.clear();this.pendingLookups.clear();
 		// Retain existing URL leases until dispose; mapped icons may still
 		// use them. New lookups resolve against the fresh index.
 	}
@@ -170,10 +170,19 @@ export class GuestIconLookup implements IconLookup{
 		yield theme;
 		for(const parent of (await this.load(theme)).inherits)yield* this.themeOrder(parent,seen);
 	}
+	private pendingLookups=new Map<string,Promise<IconResult|undefined>>();
 	async lookup(name:string,size:number,scale=1,options:{theme?:string;symbolic?:boolean;color?:string;gicon?:boolean;natural?:boolean}={}):Promise<IconResult|undefined>{
 		await this.ensureCurrent();
 		const theme=options.theme??this.theme,key=JSON.stringify([name,size,scale,theme,options.symbolic,options.color,options.gicon,options.natural]);
 		if(this.leases.has(key))return this.leases.get(key);
+		let pending=this.pendingLookups.get(key);
+		if(!pending){
+			pending=this.resolveLookup(name,size,scale,theme,key,options).catch(err=>{this.pendingLookups.delete(key);throw err;});
+			this.pendingLookups.set(key,pending);
+		}
+		return pending;
+	}
+	private async resolveLookup(name:string,size:number,scale:number,theme:string,key:string,options:{theme?:string;symbolic?:boolean;color?:string;gicon?:boolean;natural?:boolean}):Promise<IconResult|undefined>{
 		let path:string|undefined,surface:IconSurfaceSpec|undefined;
 		if(name.startsWith('/')){try{if(!(await this.fs.stat(name)).directory)path=name;}catch{}}
 		else if(safeName(name)){

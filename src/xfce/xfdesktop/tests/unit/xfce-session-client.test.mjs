@@ -56,13 +56,15 @@ function fakeFs(files) {
 	};
 }
 
+// the process every client of these tests belongs to (getpid)
+const PID = 42;
 function services(bus, extra = {}) {
 	return {
 		bus,
 		env: { HOME: '/home/user', USER: 'user', LANG: 'C', PWD: '/home/user' },
 		fs: fakeFs(new Map([[DESKTOP_FILE, DESKTOP_ENTRY]])),
 		prgname: 'xfdesktop',
-		pid: 42,
+		pid: PID,
 		...extra,
 	};
 }
@@ -153,14 +155,14 @@ function fakeSessionManager(bus, options = {}) {
 }
 
 afterEach(() => {
-	for (let client = XfceSessionClient.get(); client; client = XfceSessionClient.get()) client.dispose();
+	for (let client = XfceSessionClient.get(PID); client; client = XfceSessionClient.get(PID)) client.dispose();
 });
 
 describe('XfceSessionClient on a recording bus', () => {
 	test('connect makes the proxy and registration calls of the C backend, in order', async () => {
 		const bus = new FakeBus();
 		const sm = fakeSessionManager(bus);
-		xfceSessionClientGetOptionGroup(['xfdesktop']);
+		xfceSessionClientGetOptionGroup(['xfdesktop'], PID);
 		const client = new XfceSessionClient(services(bus));
 		await client.setRestartStyle('immediately');
 		await client.setPriority(XfceSessionClientPriority.Desktop);
@@ -231,7 +233,7 @@ describe('XfceSessionClient on a recording bus', () => {
 	test('an SM without RegisterClient2 gets RegisterClient with the app id, then GetID', async () => {
 		const bus = new FakeBus();
 		const sm = fakeSessionManager(bus, { lacksClient2: true, getId: 'resumed-id' });
-		const group = xfceSessionClientGetOptionGroup(['xfdesktop', '--sm-client-id', 'resumed-id']);
+		const group = xfceSessionClientGetOptionGroup(['xfdesktop', '--sm-client-id', 'resumed-id'], PID);
 		assert.deepEqual(group.parse(['xfdesktop', '--sm-client-id', 'resumed-id']), ['xfdesktop']);
 		const client = new XfceSessionClient(services(bus));
 		await client.setDesktopFile(DESKTOP_FILE);
@@ -469,7 +471,7 @@ describe('XfceSessionClient on a recording bus', () => {
 	test('--sm-client-disable makes connect succeed without touching the bus', async () => {
 		const bus = new FakeBus();
 		const argv = ['xfdesktop', '--sm-client-disable'];
-		xfceSessionClientGetOptionGroup(argv).parse(argv);
+		xfceSessionClientGetOptionGroup(argv, PID).parse(argv);
 		const client = new XfceSessionClient(services(bus));
 		assert.deepEqual(await client.connectToSessionManager(), { ok: true });
 		await client.requestShutdown('ask');
@@ -497,12 +499,66 @@ describe('XfceSessionClient on a recording bus', () => {
 		const first = new XfceSessionClient(services(bus));
 		const second = new XfceSessionClient(services(bus));
 		assert.equal(first, second);
-		assert.equal(XfceSessionClient.get(), first);
+		assert.equal(XfceSessionClient.get(PID), first);
 		first.dispose();
-		assert.equal(XfceSessionClient.get(), first);
+		assert.equal(XfceSessionClient.get(PID), first);
 		second.dispose();
-		assert.equal(XfceSessionClient.get(), null);
+		assert.equal(XfceSessionClient.get(PID), null);
 		assert.notEqual(new XfceSessionClient(services(bus)), first);
+	});
+
+	// Every JS port process shares the port worker's one module instance
+	// (src/vgtk/platform/worker.ts), so session_client_singleton and
+	// startup_options are per process there, as they are per address space
+	// in C. Before, Thunar --daemon got xfdesktop's client and ID.
+	test('two processes in one module get their own client, options and ID', async () => {
+		const bus = new FakeBus();
+		const sm = fakeSessionManager(bus);
+		const ids = new Map();
+		bus.methods.set(MANAGER + '.RegisterClient2', ([id]) => {
+			const next = id || 'generated-' + (ids.size + 1);
+			ids.set(next, true);
+			return [next, sm.path + '_' + next, Boolean(id)];
+		});
+		const restart = new Map();
+		bus.methods.set(CLIENT + '.SetSmProperties', ([entries], path) => {
+			for (const [name, value] of entries) if (name === 'RestartCommand') restart.set(path, value.value);
+			return [];
+		});
+		xfceSessionClientGetOptionGroup(['xfdesktop'], 101);
+		xfceSessionClientGetOptionGroup(['Thunar', '--sm-client-id', 'thunar-old', '--daemon'], 102).parse(['Thunar', '--sm-client-id', 'thunar-old', '--daemon']);
+		const desktop = new XfceSessionClient(services(bus, { pid: 101 }));
+		const thunar = new XfceSessionClient(services(bus, { pid: 102, prgname: 'Thunar' }));
+		try {
+			assert.notEqual(desktop, thunar);
+			assert.equal(XfceSessionClient.get(101), desktop);
+			assert.equal(XfceSessionClient.get(102), thunar);
+			assert.equal(XfceSessionClient.get(PID), null);
+			assert.deepEqual(await desktop.connectToSessionManager(), { ok: true });
+			assert.deepEqual(await thunar.connectToSessionManager(), { ok: true });
+			assert.equal(desktop.getClientId(), 'generated-1');
+			assert.equal(thunar.getClientId(), 'thunar-old');
+			assert.deepEqual(restart.get(sm.path + '_generated-1'), ['xfdesktop', '--sm-client-id', 'generated-1']);
+			// command_with_client_id appends the ID to the process's own argv
+			assert.deepEqual(restart.get(sm.path + '_thunar-old'), ['Thunar', '--daemon', '--sm-client-id', 'thunar-old']);
+			// --sm-client-disable in one process leaves the other connected
+			xfceSessionClientGetOptionGroup(['xfdesktop', '--sm-client-disable'], 103).parse(['xfdesktop', '--sm-client-disable']);
+			const disabled = new XfceSessionClient(services(bus, { pid: 103 }));
+			try {
+				const before = bus.calls.length;
+				assert.deepEqual(await disabled.connectToSessionManager(), { ok: true });
+				assert.equal(bus.calls.length, before, 'a disabled client makes no calls');
+				assert.equal(disabled.isConnected(), false);
+			} finally { disabled.dispose(); }
+			// the last unref of one process resets only that process
+			desktop.dispose();
+			assert.equal(XfceSessionClient.get(101), null);
+			assert.equal(XfceSessionClient.get(102), thunar);
+			assert.equal(thunar.isConnected(), true);
+		} finally {
+			XfceSessionClient.get(101)?.dispose();
+			thunar.dispose();
+		}
 	});
 
 	test('set_desktop_file resolves a relative name in XDG_DATA_DIRS and rejects files without a Desktop Entry group', async () => {
@@ -629,7 +685,7 @@ describe('XfceSessionClient against the JS xfce4-session D-Bus handlers', () => 
 	// The client goes first, so its proxies unsubscribe while the bus is open.
 	function cleanup(t, sm, bus) {
 		t.after(async () => {
-			XfceSessionClient.get()?.dispose();
+			XfceSessionClient.get(PID)?.dispose();
 			// lets the proxies' RemoveMatch replies arrive before the peers close
 			await new Promise(resolve => setTimeout(resolve, 20));
 			await sm().stop();
@@ -641,7 +697,7 @@ describe('XfceSessionClient against the JS xfce4-session D-Bus handlers', () => 
 		const bus = await sessionBus();
 		const sm = await startSessionManager(bus);
 		cleanup(t, () => sm, bus);
-		xfceSessionClientGetOptionGroup(['xfdesktop']);
+		xfceSessionClientGetOptionGroup(['xfdesktop'], PID);
 		const client = new XfceSessionClient(services(await bus.nativeBus(), extra));
 		await client.setRestartStyle('immediately');
 		await client.setPriority(XfceSessionClientPriority.Desktop);
@@ -770,7 +826,7 @@ describe('XfceSessionClient against the JS xfce4-session D-Bus handlers', () => 
 	test('with no SM on the bus, connect reports the daemon error', async t => {
 		const bus = await sessionBus();
 		t.after(async () => {
-			XfceSessionClient.get()?.dispose();
+			XfceSessionClient.get(PID)?.dispose();
 			// lets the proxies' RemoveMatch replies arrive before the peers close
 			await new Promise(resolve => setTimeout(resolve, 20));
 			bus.close();

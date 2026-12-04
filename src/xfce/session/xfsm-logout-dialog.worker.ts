@@ -24,8 +24,8 @@ export async function logoutModel(services: WorkerContext['services']): Promise<
 	const capabilities = await services.session.capabilities();
 	const focus = await channel.getProperty('/shutdown/DefaultAction', 'logout') ?? 'logout';
 	const button = async (action: LogoutAction, label: string, icon: string, fallback: string): Promise<LogoutButton> => {
-		const result = await services.icons.lookup(icon, 48) ?? await services.icons.lookup(fallback, 48) ??
-			(action === 'switch-user' ? await services.icons.lookup('system-users-symbolic', 48) : undefined);
+		const result = await services.icons.lookup(icon, 48, 1, { gicon: true }) ?? await services.icons.lookup(fallback, 48, 1, { gicon: true }) ??
+			(action === 'switch-user' ? await services.icons.lookup('system-users-symbolic', 48, 1, { gicon: true }) : undefined);
 		return { action, label, enabled: capabilities[action], src: result?.url };
 	};
 	const rows = [await Promise.all(primary.map(([action, label, icon, fallback]) => button(action, label, icon, fallback)))];

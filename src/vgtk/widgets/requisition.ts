@@ -20,14 +20,22 @@ export function prepareRequisitionClone(clone:HTMLElement,axis:'width'|'height')
 		// A tree's bin window and allocated cells may be wider than its
 		// requisition. Substitute the published GTK column sum only in the
 		// offscreen measurement tree, including ancestor measurements.
-		const selector='[data-vgtk-tree-width-request]';
-		for(const tree of [...(clone.matches(selector)?[clone]:[]),...clone.querySelectorAll<HTMLElement>(selector)]){
-			const width=Number(tree.dataset.vgtkTreeWidthRequest);
-			tree.style.contain='inline-size';
-			tree.style.containIntrinsicWidth=width+'px';
-			tree.style.width='auto';
-			tree.style.minWidth=tree.style.minWidth||'0px';
+		for(const attr of [['data-vgtk-tree-width-request','vgtkTreeWidthRequest'],['data-vgtk-iconview-width-request','vgtkIconviewWidthRequest']] as const){
+			const selector='['+attr[0]+']';
+			for(const node of [...(clone.matches(selector)?[clone]:[]),...clone.querySelectorAll<HTMLElement>(selector)]){
+				const width=Number(node.dataset[attr[1]]);
+				node.style.contain='inline-size';
+				node.style.containIntrinsicWidth=width+'px';
+				node.style.width='auto';
+				node.style.minWidth=node.style.minWidth||'0px';
+			}
 		}
+	}
+	// GtkViewport uses min-width/min-height: 100% at runtime to stretch its child across
+	// empty scroll area; on measurement clones that percentage latches the live container size.
+	for(const vp of [...(clone.matches('.g-viewport[data-vgtk]')?[clone]:[]),...clone.querySelectorAll<HTMLElement>('.g-viewport[data-vgtk]')]){
+		if(axis==='width'&&vp.style.minWidth==='100%')vp.style.minWidth='0px';
+		if(axis==='height'&&vp.style.minHeight==='100%')vp.style.minHeight='0px';
 	}
 	for(const stack of [clone,...clone.querySelectorAll<HTMLElement>('.g-stack[data-vgtk]')]){
 		if(!stack.matches('.g-stack[data-vgtk]'))continue;
@@ -39,6 +47,12 @@ export function prepareRequisitionClone(clone:HTMLElement,axis:'width'|'height')
 		// Unlike a constrained allocation, intrinsic track sizing must honor
 		// the largest child's minimum rather than minmax(0,1fr).
 		stack.style.gridTemplateColumns='1fr';stack.style.gridTemplateRows='1fr';
+	}
+	// An allocated GtkButton hands its child the content allocation
+	// (button.ts setChildAllocated); its requisition is the child's.
+	for(const button of [clone,...clone.querySelectorAll<HTMLElement>('[data-vgtk-button-allocated]')]){
+		if(!button.hasAttribute('data-vgtk-button-allocated'))continue;
+		button.style.gridTemplateColumns='';button.style.gridTemplateRows='';
 	}
 }
 // CSS fr tracks have equal natural sizes, but their min-content size is
@@ -56,6 +70,31 @@ export function measureHomogeneousBoxes(clone:HTMLElement,axis:'width'|'height')
 		const tracks=getComputedStyle(box)[template].split(/\s+/).filter(v=>/^[-.0-9]+px$/.test(v)).map(parseFloat);
 		box.style[auto]='minmax('+Math.ceil(Math.max(0,...tracks))+'px,1fr)';
 	}
+	// CSS Grid treats an explicit min-width/height (such as a theme's 16px button minimum)
+	// as overriding automatic min-content contribution; keep whichever is larger per child.
+	const gridSelector='.g-grid[data-vgtk]';
+	const grids=[...(clone.matches(gridSelector)?[clone]:[]),...clone.querySelectorAll<HTMLElement>(gridSelector)].reverse();
+	const minProp=axis==='width'?'minWidth':'minHeight';
+	for(const grid of grids){
+		if(!grid.getClientRects().length)continue;
+		const items=[...grid.children].filter((c):c is HTMLElement=>c instanceof HTMLElement&&!c.hidden);
+		if(!items.length)continue;
+		const savedAuto=grid.style[auto];
+		grid.style[auto]='min-content';
+		const cssRects=items.map(item=>item.getBoundingClientRect()[axis]);
+		const cssTracks=getComputedStyle(grid)[template].split(/\s+/).filter(v=>/^[-.0-9]+px$/.test(v)).map(parseFloat);
+		const cleared:number[]=[];
+		items.forEach((item,i)=>{if(!item.style[minProp]){item.style[minProp]='auto';cleared.push(i);}});
+		const autoRects=items.map(item=>item.getBoundingClientRect()[axis]);
+		for(const i of cleared){if(autoRects[i]<cssRects[i])items[i].style[minProp]='';}
+		const autoTracks=getComputedStyle(grid)[template].split(/\s+/).filter(v=>/^[-.0-9]+px$/.test(v)).map(parseFloat);
+		if(savedAuto==='1fr'){
+			const maxTrack=Math.ceil(Math.max(0,...cssTracks,...autoTracks));
+			grid.style[auto]='minmax('+maxTrack+'px,1fr)';
+		}else{
+			grid.style[auto]=savedAuto;
+		}
+	}
 }
 // gtk_window_compute_configure_request_size: explicit default/resize
 // size overrides the guessed size on each axis, then minimum constraints
@@ -72,6 +111,7 @@ export function measureNaturalClient(element:HTMLElement,width=-1,height=-1):{wi
 	const clone=element.cloneNode(true) as HTMLElement;
 	const host=element.parentElement;
 	if(!host)throw Error('Natural client measurement requires a themed host');
+	clone.dataset.vgtkMeasureClone='1';
 	for(const node of [clone,...clone.querySelectorAll<HTMLElement>('[id]')])node.removeAttribute('id');
 	clone.hidden=false;clone.removeAttribute('data-vgtk-inactive');
 	prepareRequisitionClone(clone,'width');

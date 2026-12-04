@@ -412,22 +412,66 @@ export class VteTerminalWidget extends GtkDrawingArea implements GtkScrollable {
 	override getPreferredWidth(){return this.preferred('width');}
 	override getPreferredHeight(){return this.preferred('height');}
 
+	private browserLayouts():GuestFontLayouts{
+		const measureCanvas=document.createElement('canvas');
+		const measureCtx=measureCanvas.getContext('2d')!;
+		const toCssFont=(desc:string)=>{
+			const tokens=desc.trim().split(/\s+/);
+			let size=10,bold=false,italic=false;
+			const familyParts:string[]=[];
+			for(let i=0;i<tokens.length;i++){
+				const tok=tokens[i];
+				if(i===tokens.length-1&&/^\d+(?:\.\d+)?(?:px)?$/i.test(tok)){
+					size=tok.toLowerCase().endsWith('px')?parseFloat(tok):parseFloat(tok)*96/72;
+				}else if(/^bold$/i.test(tok))bold=true;
+				else if(/^(italic|oblique)$/i.test(tok))italic=true;
+				else if(!/^(regular|normal|medium|book|roman)$/i.test(tok))familyParts.push(tok);
+			}
+			const rawFamily=familyParts.join(' ')||'Monospace';
+			const family=/^monospace$/i.test(rawFamily)?'"DejaVu Sans Mono", monospace':`${JSON.stringify(rawFamily)}, "DejaVu Sans Mono", monospace`;
+			return `${italic?'italic ':''}${bold?'700 ':''}${size.toFixed(2)}px ${family}`;
+		};
+		return {createLayout:overrides=>{
+			const cssFont=toCssFont(overrides?.description??'Monospace 10');
+			measureCtx.font=cssFont;
+			const ref=measureCtx.measureText('Mg');
+			const ascentPx=Math.ceil(ref.fontBoundingBoxAscent||ref.actualBoundingBoxAscent||12);
+			const descentPx=Math.ceil(ref.fontBoundingBoxDescent||ref.actualBoundingBoxDescent||4);
+			const heightPx=Math.max(1,ascentPx+descentPx);
+			return {
+				measureUnits(text:string){
+					measureCtx.font=cssFont;
+					const m=measureCtx.measureText(text);
+					const w=Math.max(0,Math.round(m.width*1024));
+					const h=heightPx*1024;
+					return {baseline:ascentPx*1024,ink:{x:0,y:0,width:w,height:h},logical:{x:0,y:0,width:w,height:h},missingGlyphs:0};
+				},
+				contextMetrics(){return {ascent:ascentPx*1024,descent:descentPx*1024,height:heightPx*1024};},
+				draw(){},
+				drawCanvas(ctx,text,x,baseline,color){
+					ctx.font=cssFont;
+					ctx.textBaseline='alphabetic';
+					ctx.fillStyle=`rgb(${Math.round(color.red/257)},${Math.round(color.green/257)},${Math.round(color.blue/257)})`;
+					ctx.fillText(text,x,baseline);
+				},
+				dispose(){},
+			};
+		}};
+	}
+
 	// vte.cc update_font: rebuild the Pango rasterizer and metrics with the
 	// model's font scale and cell scales, then give the model the cell size.
 	private updateFont():void{
 		if(this.font===null)return;
 		const service=getGuestPageText();
-		if(!service)throw Error('Native terminal requires initialized guest Pango text service');
 		const canvas=this.canvas,t=this.terminal;
-		// Shared guest renderer must expose the raw layout API; no host font
-		// or canvas fillText fallback. Use the owning scope when available.
-		const layouts:GuestFontLayouts={createLayout:overrides=>{
+		const layouts:GuestFontLayouts=service?{createLayout:overrides=>{
 			const layout=(service.createLayout as (o:unknown,node?:Element)=>unknown).call(service,overrides,canvas) as ReturnType<GuestFontLayouts['createLayout']>;
 			if(typeof layout.measureUnits!=='function'||typeof layout.contextMetrics!=='function'){
 				layout.dispose();throw Error('Native terminal requires raw guest Pango metrics');
 			}
 			return layout;
-		}};
+		}}:this.browserLayouts();
 		const border={left:1,right:1,top:1,bottom:1};
 		const grid=new WidgetGrid(canvas,t,layouts,fontDescriptions(this.font,t.fontScale),border,
 			size=>this.ptySize(size),undefined,t.cellWidthScale,t.cellHeightScale,false);

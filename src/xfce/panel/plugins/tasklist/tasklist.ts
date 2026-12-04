@@ -49,6 +49,7 @@ export class TasklistPlugin {
 	private readonly instancePaths = new Map<number, string | null>();
 	private readonly pendingPaths = new Set<number>();
 	private menuIcons: TasklistMenuIcons = { minimize: '', maximize: '', close: '' };
+	private lastSnapshotJson?: string;
 	private scheduled = false;
 	private disposed = false;
 	private unsubscribeDisplay?: () => void;
@@ -123,6 +124,7 @@ export class TasklistPlugin {
 		// a reload also follows icon theme changes: look every icon up again
 		this.iconSize = iconSize;
 		this.icons.clear();
+		this.lastSnapshotJson = undefined;
 		this.tasklistPluginSizeChanged(size);
 		await this.loadDesktopEntries();
 		await this.loadMenuIcons();
@@ -182,7 +184,12 @@ export class TasklistPlugin {
 		this.scheduled = true;
 		queueMicrotask(() => {
 			this.scheduled = false;
-			if (!this.disposed) this.options.changed(this.snapshot());
+			if (this.disposed) return;
+			const state = this.snapshot();
+			const json = JSON.stringify(state);
+			if (json === this.lastSnapshotJson) return;
+			this.lastSnapshotJson = json;
+			this.options.changed(state);
 		});
 	}
 

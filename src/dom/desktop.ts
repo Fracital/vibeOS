@@ -826,6 +826,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			element.classList.add('vo-xfwm-moving');
 			let previous = elementRect(element);
 			let pendingTile: TileMode | 'maximize' | null = null;
+			let dragArea = workareaRect();
+			let dragOthers = otherWindowRects(element);
+			let dragWidth = element.offsetWidth;
+			let dragHeight = element.offsetHeight;
 			const onMove = (current: PointerEvent) => {
 				if(current.pointerId !== event.pointerId)return;
 				const speed = mouseSettings.speed;
@@ -835,26 +839,31 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				// restore_on_move: a maximized or tiled window gets its size back
 				// under the pointer once it really moves
 				if((maximized || tiled) && Math.hypot(dx, dy) > 4){
-					const ratio = element.offsetWidth ? (startX - element.offsetLeft) / element.offsetWidth : 0.5;
+					const ratio = dragWidth ? (startX - element.offsetLeft) / dragWidth : 0.5;
 					const grabY = startY - element.offsetTop;
 					if(maximized)toggleMaximize();
 					else{
 						const bounds = untile();
 						if(bounds)positionInsideDesktop(element, bounds.width, bounds.height, element.offsetLeft, element.offsetTop, true);
 					}
-					startLeft = x - ratio * element.offsetWidth - dx * speed;
+					dragWidth = element.offsetWidth;
+					dragHeight = element.offsetHeight;
+					dragArea = workareaRect();
+					dragOthers = otherWindowRects(element);
+					startLeft = x - ratio * dragWidth - dx * speed;
 					startTop = y - grabY - dy * speed;
 					if(box)Object.assign(box.style, {width: element.style.width, height: element.style.height});
 				}
 				let nextX = startLeft + dx * speed;
 				let nextY = startTop + dy * speed;
-				const snapped = xfwmSnap({x: nextX, y: nextY, width: element.offsetWidth, height: element.offsetHeight}, previous, workareaRect(), otherWindowRects(element));
+				const snapped = xfwmSnap({x: nextX, y: nextY, width: dragWidth, height: dragHeight}, previous, dragArea, dragOthers);
 				nextX = snapped.x;
 				nextY = snapped.y;
-				positionInsideDesktop(moving, element.offsetWidth, element.offsetHeight, nextX, nextY);
-				previous = elementRect(moving);
+				positionInsideDesktop(moving, dragWidth, dragHeight, nextX, nextY);
+				previous = {x: Math.round(nextX), y: Math.round(nextY), width: dragWidth, height: dragHeight};
 				pendingTile = xfwmMoveTile(x, y);
-				moving.dataset.xfwmTileHint = pendingTile ?? '';
+				const nextHint = pendingTile ?? '';
+				if((moving.dataset.xfwmTileHint ?? '') !== nextHint)moving.dataset.xfwmTileHint = nextHint;
 				edgeWrap({clientX: x}, element);
 			};
 			const stop = () => {
@@ -1398,6 +1407,28 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			console.error(error);
 		}
 		if(!closed){
+			const pending=new Set<HTMLImageElement>();
+			for(const img of element.querySelectorAll('img')){
+				const src=img.getAttribute('src');
+				if(img.dataset.vgtkImagePending==='1'||img.dataset.vgtkForceSize==='pending'||(src&&!img.complete))pending.add(img);
+			}
+			if(pending.size){
+				element.classList.add('vo-window-loading');
+				const revealIfReady=()=>{if(!closed&&element.isConnected&&pending.size===0&&!element.dataset.vgtkRevealLock)element.classList.remove('vo-window-loading');};
+				const waitImg=(img:HTMLImageElement)=>new Promise<void>(resolve=>{
+					if(!img.isConnected||closed){resolve();return;}
+					const finish=()=>{img.removeEventListener('load',finish);img.removeEventListener('error',finish);resolve();};
+					if(!img.complete){img.addEventListener('load',finish,{once:true});img.addEventListener('error',finish,{once:true});}
+					else if(img.naturalWidth>0&&typeof img.decode==='function')void img.decode().then(finish,finish);
+					else finish();
+				});
+				const timer=window.setTimeout(()=>{pending.clear();if(!element.dataset.vgtkRevealLock)element.classList.remove('vo-window-loading');},1000);
+				void Promise.all([...pending].map(waitImg)).then(()=>{
+					window.clearTimeout(timer);
+					pending.clear();
+					revealIfReady();
+				});
+			}
 			windowHandles.set(element, win);
 			restoreWindows.set(element, restoreVisibility);
 			dockHandle = {
@@ -2368,6 +2399,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	// and the other Super chords must not also open the menu
 	let superAlone = false;
 	const desktopKeyDown = (event: KeyboardEvent): void => {
+		if(document.pointerLockElement){superAlone = false;return;}
 		const owner = keyboardGrabOwner();
 		if(owner && owner !== 'cycle'){superAlone = false;return;}
 		cycle.press(event);
@@ -2452,6 +2484,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	// (libxfce4ui's xfce4-keyboard-shortcuts.xml binds this command to
 	// <Alt>F1); Super is vibeOS's binding, as it is for the legacy menu.
 	const desktopKeyUp = (event: KeyboardEvent): void => {
+		if(document.pointerLockElement){superAlone = false;return;}
 		cycle.release(event);
 		const owner = keyboardGrabOwner();
 		if(owner && owner !== 'cycle'){superAlone = false;return;}

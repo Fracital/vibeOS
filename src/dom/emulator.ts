@@ -14,8 +14,8 @@ import type { HostFetch } from './v86files';
 type Disk = { url?: string; image?: string; buffer?: ArrayBuffer; size: number; async?: boolean; fixed_chunk_size?: number; use_parts?: boolean };
 type Profile = {
 	name: string;
-	// the menu a guest is in; 'Games' is the group under the separator of the Systems menu
-	category: 'Systems' | 'Online' | 'Games';
+	// the menu group a guest is in; 'Games' sits under a separator at the bottom of the Systems menu
+	category: 'Systems' | 'Games';
 	streamed?: boolean;
 	fda?: Disk;
 	hda?: Disk;
@@ -93,13 +93,13 @@ const profiles: Record<string, Profile> = {
 	kolibri: { name: 'KolibriOS', category: 'Systems', fda: { image: 'kolibri.img', size: 1474560 } },
 	linux: { name: 'Linux 2.6', category: 'Systems', cdrom: { image: 'linux.iso', size: 5666816 } },
 	linux3: { name: 'Linux 3', category: 'Systems', cdrom: { image: 'linux3.iso', size: 8638464 } },
-	msdos622: { name: 'MS-DOS 6.22', category: 'Online', streamed: true, hda: { url: remote('msdos622/.img'), size: 67108864, async: true, fixed_chunk_size: 262144, use_parts: true } },
-	windows31: { name: 'Windows 3.1', category: 'Online', streamed: true, hda: { url: remote('win31.img'), size: 34463744, async: false } },
+	msdos622: { name: 'MS-DOS 6.22', category: 'Systems', streamed: true, hda: { url: remote('msdos622/.img'), size: 67108864, async: true, fixed_chunk_size: 262144, use_parts: true } },
+	windows31: { name: 'Windows 3.1', category: 'Systems', streamed: true, hda: { url: remote('win31.img'), size: 34463744, async: false } },
 	// opens from a state saved with "Automatically adjust clock for daylight saving changes" off
 	// (streamedState): a cold boot after a changeover stops at a "New clock settings" box
-	windows95: { name: 'Windows 95', category: 'Online', streamed: true, preserve_mac_from_state_image: true, hda: { url: remote('windows95-v3/.img'), size: 471859200, async: true, fixed_chunk_size: 262144, use_parts: true } },
-	windows98: { name: 'Windows 98', category: 'Online', streamed: true, preserve_mac_from_state_image: true, memory_size: 128 * 1024 * 1024, hda: { url: remote('windows98/.img'), size: 314572800, async: true, fixed_chunk_size: 262144, use_parts: true }, initial_state: { url: remote('windows98_state-v2.bin.zst') } },
-	windows2000: { name: 'Windows 2000', category: 'Online', streamed: true, preserve_mac_from_state_image: true, memory_size: 512 * 1024 * 1024, hda: { url: remote('windows2k-v2/.img'), size: 2147483648, async: true, fixed_chunk_size: 262144, use_parts: true }, initial_state: { url: remote('windows2k_state-v4.bin.zst') } },
+	windows95: { name: 'Windows 95', category: 'Systems', streamed: true, preserve_mac_from_state_image: true, hda: { url: remote('windows95-v3/.img'), size: 471859200, async: true, fixed_chunk_size: 262144, use_parts: true } },
+	windows98: { name: 'Windows 98', category: 'Systems', streamed: true, preserve_mac_from_state_image: true, memory_size: 128 * 1024 * 1024, hda: { url: remote('windows98/.img'), size: 314572800, async: true, fixed_chunk_size: 262144, use_parts: true }, initial_state: { url: remote('windows98_state-v2.bin.zst') } },
+	windows2000: { name: 'Windows 2000', category: 'Systems', streamed: true, preserve_mac_from_state_image: true, memory_size: 512 * 1024 * 1024, hda: { url: remote('windows2k-v2/.img'), size: 2147483648, async: true, fixed_chunk_size: 262144, use_parts: true }, initial_state: { url: remote('windows2k_state-v4.bin.zst') } },
 	floppybird: { name: 'Floppy Bird', category: 'Games', fda: { image: 'floppybird.img', size: 1474560 } },
 	tetros: { name: 'TetrOS', category: 'Games', fda: { image: 'tetros.img', size: 512 } },
 	invaders: { name: 'Invaders', category: 'Games', fda: { image: 'invaders.img', size: 512 } },
@@ -495,11 +495,9 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 				{ label: '_View', rows: () => [
 					{ label: '_Keyboard Input', kind: 'check', checked: root.classList.contains('vibe-emulator-keyboard-open'), activate: () => root.classList.toggle('vibe-emulator-keyboard-open') },
 				] },
-				// two menus (vida, 2026-11-30): Systems holds every guest that boots from an image
-				// vibeOS carries, the boot sector and floppy games under a separator, and Online the
-				// ones streamed from i.copy.sh through the relay
+				// Systems holds local and streamed operating systems together, followed by the
+				// boot sector and floppy games under a separator
 				{ label: 'S_ystems', rows: () => [...profileRows('Systems'), 'separator', ...profileRows('Games')] },
-				{ label: '_Online', rows: () => profileRows('Online') },
 			], { label: 'Emulator', onClose: () => enableKeys() });
 			menubar.element.classList.add('vibe-emulator-menubar');
 			const viewport = document.createElement('div');
@@ -526,7 +524,11 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 			const status = document.createElement('span');
 			status.className = 'vibe-emulator-status';
 			status.setAttribute('role', 'status');
-			statusbar.append(status);
+			const lockHint = document.createElement('span');
+			lockHint.className = 'vibe-emulator-hint';
+			lockHint.textContent = 'Cursor locked (Right Alt to release)';
+			lockHint.hidden = true;
+			statusbar.append(status, lockHint);
 			root.append(menubar.element, viewport, keybar, statusbar, stateFile);
 			win.content.appendChild(root);
 
@@ -696,7 +698,12 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 						vm.add_listener('download-error', (event) => { if (generation === sequence) tell(`Failed to download ${event.file_name ?? 'disk'}`); });
 						vm.add_listener('emulator-ready', () => { if (generation === sequence) tell(`${item.name} ready`); });
 						vm.add_listener('emulator-started', () => { if (generation === sequence) tell(`Running ${item.name}`); });
-						vm.add_listener('emulator-stopped', () => { if (generation === sequence) tell(`${item.name} paused`); });
+						vm.add_listener('emulator-stopped', () => {
+							if (generation === sequence) {
+								releasePointerLock();
+								tell(`${item.name} paused`);
+							}
+						});
 					} catch (error) {
 						if (generation === sequence && !closed) tell(`Cannot start ${item.name}: ${String(error instanceof Error ? error.message : error)}`);
 					}
@@ -704,10 +711,76 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 			};
 			active = { window: win, load: loadProfile };
 			const runMachine = () => { if (instance) instance.run(); else loadProfile(current); };
-			const lockCursor = () => { if (instance) { instance.mouse_set_status(true); void instance.lock_mouse(); } };
-			screen.addEventListener('pointerdown', () => { screen.focus(); enableKeys(); });
+			const isPointerLocked = (): boolean => document.pointerLockElement === screen || (document.pointerLockElement === document.body && document.activeElement === screen);
+			const syncPointerLockUi = (): void => {
+				const locked = isPointerLocked();
+				screen.classList.toggle('vibe-emulator-locked', locked);
+				lockHint.hidden = !locked;
+			};
+			const releasePointerLock = (): void => {
+				if (isPointerLocked() && typeof document.exitPointerLock === 'function') document.exitPointerLock();
+				syncPointerLockUi();
+			};
+			const lockCursor = () => {
+				if (!instance) return;
+				screen.focus({ preventScroll: true });
+				enableKeys();
+				instance.mouse_set_status(true);
+				if (isPointerLocked()) {
+					syncPointerLockUi();
+					return;
+				}
+				const target = screen as HTMLElement & {
+					requestPointerLock(options?: { unadjustedMovement?: boolean }): Promise<void> | void;
+				};
+				const tryPlainLock = (): void => {
+					try {
+						const fallback = target.requestPointerLock();
+						if (fallback && typeof fallback.then === 'function') void fallback.then(syncPointerLockUi, () => {});
+						else syncPointerLockUi();
+					} catch {}
+				};
+				try {
+					const lock = target.requestPointerLock({ unadjustedMovement: true });
+					if (lock && typeof lock.then === 'function') void lock.then(syncPointerLockUi, tryPlainLock);
+					else syncPointerLockUi();
+				} catch {
+					tryPlainLock();
+				}
+			};
+			let swallowAltRightUp = false;
+			const onWindowKeyDown = (event: KeyboardEvent): void => {
+				if (event.code !== 'AltRight') return;
+				if (!isPointerLocked() && !swallowAltRightUp) return;
+				swallowAltRightUp = true;
+				event.preventDefault();
+				event.stopPropagation();
+				event.stopImmediatePropagation();
+				releasePointerLock();
+			};
+			const onWindowKeyUp = (event: KeyboardEvent): void => {
+				if (event.code !== 'AltRight' || !swallowAltRightUp) return;
+				swallowAltRightUp = false;
+				event.preventDefault();
+				event.stopPropagation();
+				event.stopImmediatePropagation();
+			};
+			document.addEventListener('pointerlockchange', syncPointerLockUi);
+			window.addEventListener('keydown', onWindowKeyDown, true);
+			window.addEventListener('keyup', onWindowKeyUp, true);
+			screen.addEventListener('pointerdown', () => {
+				screen.focus({ preventScroll: true });
+				enableKeys();
+			});
+			screen.addEventListener('click', () => {
+				if (closed || !instance || !instance.is_running() || isPointerLocked()) return;
+				lockCursor();
+			});
 			screen.addEventListener('focus', enableKeys);
-			screen.addEventListener('blur', () => { if (instance) instance.keyboard_set_status(false); });
+			screen.addEventListener('blur', () => {
+				swallowAltRightUp = false;
+				if (instance) instance.keyboard_set_status(false);
+			});
 			const sendText = async () => {
 				if (!instance || !keyText.value) return;
 				try { await instance.keyboard_send_text(keyText.value); keyText.value = ''; } catch (error) { note(`Keyboard input failed: ${String(error)}`); }
@@ -767,6 +840,11 @@ export function launchEmulator(api: DesktopAPI, profile = 'freedos'): void {
 			loadProfile(initial);
 			return () => {
 				closed = true;
+				swallowAltRightUp = false;
+				releasePointerLock();
+				document.removeEventListener('pointerlockchange', syncPointerLockUi);
+				window.removeEventListener('keydown', onWindowKeyDown, true);
+				window.removeEventListener('keyup', onWindowKeyUp, true);
 				window.clearTimeout(noteTimer);
 				screenObserver.disconnect();
 				barsObserver.disconnect();

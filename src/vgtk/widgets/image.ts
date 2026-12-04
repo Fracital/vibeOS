@@ -1,12 +1,13 @@
 // GTK gtk/gtkimage.c, f90db0289333c52b86b08060d6c5ee49742adb28.
-// Icon lookup is done in the shell Worker; the view receives a resolved URL.
+// Icon lookup is done in the shell Worker; the view receives a resolved URL,
+// or resolves an icon name through the page's resolver (imageSource.ts).
 import { GtkWidget } from './widget';
 import type { WidgetProperties } from './widget';
 import {decodePixbufPng,paintScaledGtkImage,clearPixbuf} from '../theme/pixbufPaint';
 import {forceIconSize,scalePixbuf} from '../theme/pixops';
 import type {IconSurfaceSpec} from '../platform/types';
 import {encodePixbufPng} from '../theme/pixbufPng';
-import {imageSource,isSymbolicImage} from './imageSource';
+import {imageSource,isSymbolicImage,iconNameResolver,iconSizePixels} from './imageSource';
 export class GtkImage extends GtkWidget {
 	readonly image: HTMLImageElement;
 	private source='';
@@ -14,12 +15,18 @@ export class GtkImage extends GtkWidget {
 	private generation=0;
 	private scaleKey='';
 	private scaleMedia?:MediaQueryList;
-	private readonly scaleChanged=()=>{this.watchScale();this.forceSize();};
+	private readonly scaleChanged=()=>{this.watchScale();this.update();this.forceSize();};
 	private intrinsicCssSize?:string;
 	private sourceSize?:{width:number;height:number};
 	private boxCrossFill?:'width'|'height';
 	private boxCrossOwned?:'width'|'height';
 	private readonly allocationObserver:ResizeObserver;
+	// The URL the icon theme gave an ICON_NAME image (see resolveName).
+	private resolved?:{key:string;url:string;symbolic:boolean};
+	private resolving='';
+	// the icon theme may have changed: look the name up again, keeping the
+	// current image until the answer arrives
+	private readonly themeChanged=()=>{if(!this.resolved)return;this.resolved={...this.resolved,key:''};this.resolving='';this.update();};
 	constructor(properties: WidgetProperties = {}) {
 		super({ 'pixel-size': -1, 'force-size':true, ...properties, 'icon-name':typeof properties['icon-name']==='string'?properties['icon-name']:'', src:typeof properties.src==='string'?properties.src:'' }, 'image', 'img');
 		this.image = this.element as HTMLImageElement;
@@ -39,6 +46,7 @@ export class GtkImage extends GtkWidget {
 		});
 		this.allocationObserver=new ResizeObserver(()=>this.place());
 		this.allocationObserver.observe(this.image);
+		this.element.ownerDocument.addEventListener('vgtk:theme-changed',this.themeChanged);
 		this.watchScale();this.update();
 	}
 	// A GTK icon's logical size is independent of its source pixel density.
@@ -57,6 +65,7 @@ export class GtkImage extends GtkWidget {
 	}
 	private symbolicSource():boolean{
 		const explicit=this.getProperty<boolean|undefined>('symbolic');if(explicit!==undefined)return explicit;
+		if(this.resolved&&this.resolved.url===this.source)return this.resolved.symbolic;
 		return isSymbolicImage(imageSource(this.getProperty('icon-name'),this.source),this.element.ownerDocument.baseURI);
 	}
 	// GtkIconHelper's explicit pixel-size is different from its icon-size
@@ -81,8 +90,23 @@ export class GtkImage extends GtkWidget {
 			const response=await fetch(url);if(!response.ok)throw Error('Icon unavailable');
 			const bytes=new Uint8Array(await response.arrayBuffer());
 			const source=await decodePixbufPng(bytes,{allowProfile:true});
-			const factor=surface?(surface.factor??Math.min(1,(surface.limit??Infinity)/Math.max(source.width,source.height))):1;
-			const scaled=surface?scalePixbuf(source,Math.max(1,Math.floor(.5+source.width*factor)),Math.max(1,Math.floor(.5+source.height*factor)),'bilinear'):forceIconSize(source,logical,scale);
+			const factor=surface?(surface.factor??Math.min(1,(surface.limit??Infinity)/Math.max(source.width,source.height))):logical*scale/Math.max(source.width,source.height);
+			const targetW=Math.max(1,Math.floor(.5+source.width*factor)),targetH=Math.max(1,Math.floor(.5+source.height*factor));
+			if(targetW===source.width&&targetH===source.height){
+				if(generation!==this.generation)return;
+				this.sourceSize={width:source.width,height:source.height};
+				this.updateDensity();
+				if(!this.image.complete||!this.image.naturalWidth){
+					try{await this.image.decode();}catch{}
+					for(let frame=0;generation===this.generation&&!(this.image.complete&&this.image.naturalWidth>0)&&frame<120;frame++)
+						await new Promise<void>(resolve=>this.element.ownerDocument.defaultView!.requestAnimationFrame(()=>resolve()));
+				}
+				if(generation!==this.generation)return;
+				if(!this.image.complete||!this.image.naturalWidth)throw Error('Scaled icon request did not settle');
+				this.place();paintScaledGtkImage(this.image,source,symbolic);this.image.dataset.vgtkForceSize='ready';
+				return;
+			}
+			const scaled=surface?scalePixbuf(source,targetW,targetH,'bilinear'):forceIconSize(source,logical,scale);
 			const png=await encodePixbufPng(scaled);
 			if(generation!==this.generation)return;
 			const old=this.scaledUrl;
@@ -150,7 +174,8 @@ export class GtkImage extends GtkWidget {
 	private update(): void {
 		const size = this.getProperty<number>('pixel-size');
 		const storage=imageSource(this.getProperty('icon-name'),this.getProperty('src'));
-		const source=storage.kind==='empty'?'':storage.url;
+		const source=storage.kind==='empty'?'':storage.url||(storage.kind==='icon-name'?this.resolveName(storage.name):'');
+		if(storage.kind!=='icon-name'||storage.url){this.resolving='';delete this.image.dataset.vgtkImagePending;}
 		if(source!==this.source){
 			this.resetScaled();this.source=source;this.sourceSize=undefined;this.image.removeAttribute('srcset');
 			if(source)this.image.src=source;else this.image.removeAttribute('src');
@@ -171,6 +196,30 @@ export class GtkImage extends GtkWidget {
 		this.image.dataset.iconName=storage.kind==='icon-name'?storage.name:'';
 		this.image.toggleAttribute('data-vgtk-symbolic-source',this.symbolicSource());
 	}
+	// ensure_surface_for_icon_name: a GThemedIcon of the name (with its
+	// symbolic or regular alternate) at the pixel size, or else the icon
+	// size, for the window's scale. Returns the URL once the theme answered.
+	private resolveName(name:string):string{
+		const document=this.element.ownerDocument,resolver=iconNameResolver(document);
+		if(!resolver)return '';
+		const pixel=this.getProperty<number>('pixel-size');
+		const size=pixel>0?pixel:iconSizePixels(this.getProperty('icon-size'));
+		const scale=Math.max(1,Math.round(document.defaultView?.devicePixelRatio??1));
+		const key=JSON.stringify([name,size,scale]);
+		if(this.resolved?.key===key)return this.resolved.url;
+		if(this.resolving!==key){
+			this.resolving=key;
+			this.image.dataset.vgtkImagePending='1';
+			void resolver(name,size,scale).then(result=>{
+				if(this.resolving!==key)return;
+				this.resolving='';
+				delete this.image.dataset.vgtkImagePending;
+				this.resolved={key,url:result?.url??'',symbolic:result?.symbolic??false};
+				this.update();
+			},()=>{if(this.resolving===key){this.resolving='';delete this.image.dataset.vgtkImagePending;}});
+		}
+		return this.resolved?.url??'';
+	}
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);
 		if (['icon-name', 'pixel-size', 'src','force-size','symbolic','icon-surface','icon-size'].includes(name)) this.update();
@@ -182,5 +231,5 @@ export class GtkImage extends GtkWidget {
 		this.thawNotify();
 	}
 	setFromFile(url: string): void { this.setProperty('src', url); }
-	override dispose():void{this.resetScaled();this.scaleMedia?.removeEventListener('change',this.scaleChanged);this.allocationObserver.disconnect();super.dispose();}
+	override dispose():void{this.resetScaled();this.resolving='';this.element.ownerDocument.removeEventListener('vgtk:theme-changed',this.themeChanged);this.scaleMedia?.removeEventListener('change',this.scaleChanged);this.allocationObserver.disconnect();super.dispose();}
 }

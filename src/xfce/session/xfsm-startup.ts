@@ -6,6 +6,7 @@ import type { Processes } from '../../vgtk/platform/types';
 import type { XfsmProperties } from './xfsm-properties.ts';
 import { XfsmManager, ManagerState } from './xfsm-manager.ts';
 import type { SessionClientLaunch, SessionClientLauncher, SessionClientLifecycle } from './session-launch-seam.ts';
+import { bootMark } from '../../vgtk/platform/bootTrace.ts';
 
 type StartupServices = { launcher: GuestSyncLauncher; processes: Pick<Processes, 'list'>; env: Readonly<Record<string, string>> };
 const STARTUP_TIMEOUT = 8000;
@@ -58,6 +59,7 @@ export class XfsmStartup {
 	}
 
 	registered(properties: XfsmProperties): void {
+		bootMark('session:registered:' + (properties.getStrv('RestartCommand')?.[0] ?? '?'));
 		const registered = this.pending.get(properties);
 		if (registered) registered(true);
 		else if (this.failsafe && this.manager.state === ManagerState.Startup) {
@@ -220,15 +222,19 @@ export class XfsmStartup {
 			this.unclaimedRegistrations = 0;
 			const group: XfsmProperties[] = [];
 			while (queue[0]?.getUchar('_GSM_Priority', 50) === priority) group.push(queue.shift()!);
+			bootMark('session:group-' + priority);
 			await Promise.all(group.map(async p => {
 				if (!p.canAutorun()) { this.releaseProperties(p); return; }
-				if (await this.startProperties(p) !== 'registered') await this.failedProperties(p);
+				const result = await this.startProperties(p);
+				bootMark('session:group-' + priority + ':' + (p.getStrv('RestartCommand')?.[0] ?? '?') + ':' + result);
+				if (result !== 'registered') await this.failedProperties(p);
 			}));
 		}
 		if (!this.stopped && this.manager.state === ManagerState.Startup) {
 			this.failsafe = false;
 			this.unclaimedRegistrations = 0;
 			await autostart?.();
+			bootMark('session:autostart-done');
 			if (!this.stopped && this.manager.state === ManagerState.Startup) this.manager.signalStartupDone();
 		}
 	}

@@ -6,7 +6,7 @@
 // differences from the wasm build are fixed forward rather than hidden behind
 // flags ("we should NOT be loading WASM native apps if we are working on JS
 // equivalents"). native-<id>=0 still selects the wasm program.
-export const defaultNativePorts: readonly string[] = ['panel', 'xfdesktop', 'notifyd', 'taskmanager', 'appfinder', 'session', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'xfconf-query', 'notifyd-config', 'thunar', 'terminal', 'mousepad', 'fastfetch', 'busybox', 'screenshooter'];
+export const defaultNativePorts: readonly string[] = ['panel', 'xfdesktop', 'notifyd', 'taskmanager', 'appfinder', 'xfconfd', 'session', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'xfconf-query', 'notifyd-config', 'thunar', 'terminal', 'mousepad', 'fastfetch', 'busybox', 'screenshooter'];
 
 // CLI programs a JS port provides that the session build does not package
 // as wasm (the xfce4-screenshooter reference is dialog only: Broadway has no

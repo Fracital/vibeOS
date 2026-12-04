@@ -1,4 +1,4 @@
-import {identityClientFilter} from './pixbufPaint';
+import {canvasPaintEnabled,createFrameDomCache,type FrameDomCache,identityClientFilter,painterMutationRelevant} from './pixbufPaint';
 // GTK gtkroundedbox.c: unit-arc cache, CSS corner radius clamping and
 // _gtk_rounded_box_path. Cairo's fixed paths and pixman remain shared
 // renderer-owned primitives. Browser canvas uploads already composited pixels.
@@ -53,37 +53,56 @@ export function roundedLabelPixels(width:number,height:number,scale:number,corne
  return out;
 }
 export function cssRoundedColor(css:string):Rgba|undefined{const m=/^rgba?\((.*)\)$/.exec(css);if(!m)return;const a=m[1].split(/[,\s/]+/).filter(Boolean).map(Number);if((a.length!==3&&a.length!==4)||a.some(x=>!Number.isFinite(x)))return;return [a[0]/255,a[1]/255,a[2]/255,a[3]??1];}
-export function roundedBackdrop(node:HTMLElement):Rgba|undefined{for(let e=node.parentElement;e;e=e.parentElement){const s=getComputedStyle(e);if(s.backgroundImage!=='none'||s.opacity!=='1'||!identityClientFilter(e,s)||s.mixBlendMode!=='normal')return;const c=cssRoundedColor(s.backgroundColor);if(!c||c[3]===0)continue;if(c[3]===1)return c;return;}}
+export function roundedBackdrop(node:HTMLElement,frame?:FrameDomCache):Rgba|undefined{for(let e=node.parentElement;e;e=e.parentElement){const s=frame?frame.style(e):getComputedStyle(e);if(s.backgroundImage!=='none'||s.opacity!=='1'||!identityClientFilter(e,s)||s.mixBlendMode!=='normal')return;const c=cssRoundedColor(s.backgroundColor);if(!c||c[3]===0)continue;if(c[3]===1)return c;return;}}
 const installed=new WeakSet<Document>();
 // Solid rounded empty labels are GTK CSS gadgets, not browser rounded boxes.
 // Only paint where the complete opaque backdrop is known; other cases keep CSS.
 export function installRoundedLabelPaint(doc:Document):void{
+ if(!canvasPaintEnabled(doc))return;
  if(installed.has(doc))return;installed.add(doc);
  const painted='data-vgtk-rounded-label-painted';
  const style=doc.createElement('style');
  style.textContent='[data-vgtk-rounded-label-painted]{background-color:transparent!important}';
  doc.head.append(style);
  const cache=new WeakMap<HTMLElement,{key:string;canvas:HTMLCanvasElement;position:string}>();
- const resize=new ResizeObserver(()=>schedule());const observed=new WeakSet<HTMLElement>();let pending=false;
- function paint(){pending=false;for(const node of doc.querySelectorAll<HTMLElement>('.g-label[data-vgtk-empty-label],[data-vgtk-rounded-label-painted]')){
-  if(!observed.has(node)){resize.observe(node);observed.add(node);}
-  const old=cache.get(node);
-  // Read the theme's unsuppressed paint. This attribute is not observed
-  // by this painter, and is restored before returning to the browser.
-  node.removeAttribute(painted);
-  const s=getComputedStyle(node),rect=node.getBoundingClientRect(),bg=roundedBackdrop(node),color=cssRoundedColor(s.backgroundColor),scale=doc.defaultView?.devicePixelRatio??1;
-  const corner=(r:string):Radius=>{const [x,y=x]=r.split(' ');const length=(v:string,n:number)=>v.endsWith('%')?parseFloat(v)*n/100:parseFloat(v)||0;return [length(x,rect.width),length(y,rect.height)];};
-  const corners=[s.borderTopLeftRadius,s.borderTopRightRadius,s.borderBottomRightRadius,s.borderBottomLeftRadius].map(corner) as [Radius,Radius,Radius,Radius];
-  const eligible=node.matches('.g-label[data-vgtk-empty-label]')&&rect.width>0&&rect.height>0&&bg&&color&&color[3]===1&&corners.some(r=>r[0]>0&&r[1]>0)&&s.backgroundImage==='none'&&s.boxShadow==='none'&&s.opacity==='1'&&s.transform==='none'&&[s.borderTopWidth,s.borderRightWidth,s.borderBottomWidth,s.borderLeftWidth].every(v=>parseFloat(v)===0);
-  if(!eligible){if(old){clearClientRaster(old.canvas);old.canvas.remove();node.style.position=old.position;cache.delete(node);}continue;}
-  const key=JSON.stringify([rect.width,rect.height,scale,corners,color,bg]);if(old?.key===key){node.setAttribute(painted,'');continue;}
-  const canvas=old?.canvas??doc.createElement('canvas'),position=old?.position??node.style.position;
-  if(s.position==='static')node.style.position='relative';
-  Object.assign(canvas.style,{position:'absolute',inset:'0',width:'100%',height:'100%',pointerEvents:'none'});canvas.setAttribute('aria-hidden','true');canvas.width=Math.round(rect.width*scale);canvas.height=Math.round(rect.height*scale);
-  const pixels=roundedLabelPixels(rect.width,rect.height,scale,corners,color!,bg!);canvas.getContext('2d')!.putImageData(new ImageData(pixels,canvas.width,canvas.height),0,0);
-  if(!old)node.append(canvas);publishClientRgba(canvas,pixels);node.setAttribute(painted,'');cache.set(node,{key,canvas,position});
- }}
+ const resize=new ResizeObserver(()=>schedule());const observed=new WeakSet<HTMLElement>();let observedCount=0,pending=false;
+ let observer:MutationObserver|undefined;
+ function paint(){
+  pending=false;
+  const nodes=[...doc.querySelectorAll<HTMLElement>('.g-label[data-vgtk-empty-label],[data-vgtk-rounded-label-painted]')];
+  if(!nodes.length){observer?.takeRecords();return;}
+  for(const node of nodes){
+   if(!observed.has(node)){resize.observe(node);observed.add(node);observedCount++;}
+   if(node.hasAttribute(painted))node.removeAttribute(painted);
+  }
+  const win=doc.defaultView!;
+  const frame=createFrameDomCache(win),scale=win.devicePixelRatio??1;
+  type WriteOp={node:HTMLElement;old?:{key:string;canvas:HTMLCanvasElement;position:string};clear?:true;key?:string;rect?:DOMRect;corners?:Corners;color?:Rgba;bg?:Rgba;position?:string};
+  const ops:WriteOp[]=[];
+  for(const node of nodes){
+   const old=cache.get(node);
+   const s=frame.style(node),rect=frame.rect(node),bg=roundedBackdrop(node,frame),color=cssRoundedColor(s.backgroundColor);
+   const corner=(r:string):Radius=>{const [x,y=x]=r.split(' ');const length=(v:string,n:number)=>v.endsWith('%')?parseFloat(v)*n/100:parseFloat(v)||0;return [length(x,rect.width),length(y,rect.height)];};
+   const corners=[s.borderTopLeftRadius,s.borderTopRightRadius,s.borderBottomRightRadius,s.borderBottomLeftRadius].map(corner) as [Radius,Radius,Radius,Radius];
+   const eligible=node.matches('.g-label[data-vgtk-empty-label]')&&rect.width>0&&rect.height>0&&bg&&color&&color[3]===1&&corners.some(r=>r[0]>0&&r[1]>0)&&s.backgroundImage==='none'&&s.boxShadow==='none'&&s.opacity==='1'&&s.transform==='none'&&[s.borderTopWidth,s.borderRightWidth,s.borderBottomWidth,s.borderLeftWidth].every(v=>parseFloat(v)===0);
+   if(!eligible){if(old)ops.push({node,old,clear:true});continue;}
+   const key=JSON.stringify([rect.width,rect.height,scale,corners,color,bg]);
+   if(old?.key===key){ops.push({node});continue;}
+   ops.push({node,old,key,rect,corners,color:color!,bg:bg!,position:s.position});
+  }
+  for(const op of ops){
+   if(op.clear&&op.old){clearClientRaster(op.old.canvas);op.old.canvas.remove();op.node.style.position=op.old.position;cache.delete(op.node);continue;}
+   if(!op.key){op.node.setAttribute(painted,'');continue;}
+   const canvas=op.old?.canvas??doc.createElement('canvas'),position=op.old?.position??op.node.style.position;
+   if(op.position==='static')op.node.style.position='relative';
+   Object.assign(canvas.style,{position:'absolute',inset:'0',width:'100%',height:'100%',pointerEvents:'none'});canvas.setAttribute('aria-hidden','true');canvas.width=Math.round(op.rect!.width*scale);canvas.height=Math.round(op.rect!.height*scale);
+   const pixels=roundedLabelPixels(op.rect!.width,op.rect!.height,scale,op.corners!,op.color!,op.bg!);canvas.getContext('2d')!.putImageData(new ImageData(pixels,canvas.width,canvas.height),0,0);
+   if(!op.old)op.node.append(canvas);publishClientRgba(canvas,pixels);op.node.setAttribute(painted,'');cache.set(op.node,{key:op.key,canvas,position});
+  }
+  observer?.takeRecords();
+ }
  function schedule(){if(!pending){pending=true;doc.defaultView?.requestAnimationFrame(paint);}}
- new MutationObserver(schedule).observe(doc.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:['class','style','hidden','data-vgtk-empty-label']});
+ observer=new MutationObserver(records=>{if(painterMutationRelevant(records,doc,()=>observedCount>0))schedule();});
+ observer.observe(doc.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:['class','style','hidden','data-vgtk-empty-label']});
  doc.addEventListener('vgtk:theme-changed',schedule);doc.defaultView?.addEventListener('resize',schedule);schedule();
 }

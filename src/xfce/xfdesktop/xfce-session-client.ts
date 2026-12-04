@@ -159,9 +159,23 @@ interface ConstructProperties {
 	cloneCommand?: readonly string[] | null;
 }
 
-// xfce-session-client.c startup_options and session_client_singleton
-const startupOptions: StartupOptions = { argc: 0, argv: null, clientId: null, smDisable: false };
-let sessionClientSingleton: XfceSessionClient | null = null;
+// xfce-session-client.c startup_options and session_client_singleton are
+// process globals. Every JS port process runs in the one module instance of
+// the port worker (src/vgtk/platform/worker.ts), so they are kept per
+// process (getpid): with one module-level copy, Thunar --daemon and
+// xfdesktop got the same client, and the second process its ID and
+// restart command.
+interface ProcessGlobals { startupOptions: StartupOptions; singleton: XfceSessionClient | null }
+const processGlobals = new Map<number, ProcessGlobals>();
+function processGlobalsFor(pid: number | undefined): ProcessGlobals {
+	const key = pid ?? 0;
+	let globals = processGlobals.get(key);
+	if (!globals) {
+		globals = { startupOptions: { argc: 0, argv: null, clientId: null, smDisable: false }, singleton: null };
+		processGlobals.set(key, globals);
+	}
+	return globals;
+}
 
 // g_dbus_error_get_remote_error
 function dbusErrorName(error: unknown): string | null {
@@ -370,7 +384,7 @@ function commandWithClientId(command: readonly string[], clientId: string | null
 
 // xfce-session-client.c xfce_session_client_parse_argv. ENABLE_X11 is
 // absent, so no --display argument is skipped or added.
-function xfceSessionClientParseArgv(argc: number, argv: readonly string[] | null, cwd: string, wantClientId: boolean): { clientId: string | null; restartCommand: string[] | null; cloneCommand: string[] | null } {
+function xfceSessionClientParseArgv(startupOptions: StartupOptions, argc: number, argv: readonly string[] | null, cwd: string, wantClientId: boolean): { clientId: string | null; restartCommand: string[] | null; cloneCommand: string[] | null } {
 	const result = { clientId: null as string | null, restartCommand: null as string[] | null, cloneCommand: null as string[] | null };
 	if (argc === 0 || argv === null) return result;
 	const args = argv.slice(0, argc);
@@ -410,7 +424,9 @@ function xfceSessionClientParseArgv(argc: number, argv: readonly string[] | null
 
 // xfce-session-client.c xfce_session_client_get_option_group. The group's
 // translation domain has no catalogs in the port.
-export function xfceSessionClientGetOptionGroup(argv: readonly string[] | null): XfceSessionClientOptionGroup {
+// pid: the calling process, which must match XfceSessionClientServices.pid.
+export function xfceSessionClientGetOptionGroup(argv: readonly string[] | null, pid?: number): XfceSessionClientOptionGroup {
+	const startupOptions = processGlobalsFor(pid).startupOptions;
 	startupOptions.argc = argv?.length ?? 0;
 	startupOptions.argv = argv ? [...argv] : null;
 	return {
@@ -463,6 +479,7 @@ export class XfceSessionClient extends GObject {
 	// Fields have no initializers: the constructor may return the singleton
 	// before super(), which TypeScript only allows without them.
 	private services!: XfceSessionClientServices;
+	private globals!: ProcessGlobals;
 	private refCount!: number;
 	private finalized!: boolean;
 	private queue!: Promise<void>;
@@ -500,17 +517,20 @@ export class XfceSessionClient extends GObject {
 	// g_object_new list the other constructors pass.
 	constructor(services: XfceSessionClientServices, properties?: ConstructProperties) {
 		let construct = properties;
+		const globals = processGlobalsFor(services.pid);
+		const startupOptions = globals.startupOptions;
 		if (construct === undefined) {
-			const parsed = xfceSessionClientParseArgv(startupOptions.argc, startupOptions.argv,
+			const parsed = xfceSessionClientParseArgv(startupOptions, startupOptions.argc, startupOptions.argv,
 				services.cwd ?? services.env.PWD ?? '/', false);
 			construct = { clientId: startupOptions.clientId, restartCommand: parsed.restartCommand, cloneCommand: parsed.cloneCommand };
 		}
-		if (sessionClientSingleton !== null) {
-			sessionClientSingleton.refCount++;
-			return sessionClientSingleton;
+		if (globals.singleton !== null) {
+			globals.singleton.refCount++;
+			return globals.singleton;
 		}
 		super();
 		this.services = services;
+		this.globals = globals;
 		this.refCount = 1;
 		this.finalized = false;
 		this.queue = Promise.resolve();
@@ -543,7 +563,7 @@ export class XfceSessionClient extends GObject {
 		this.sentQuitRequested = false;
 		this.shutdownCancelled = false;
 
-		sessionClientSingleton = this;
+		globals.singleton = this;
 
 		// The construct properties (restart-style, priority, client-id) and
 		// then the ones passed. No proxy exists yet, so the setters' vfuncs
@@ -559,7 +579,7 @@ export class XfceSessionClient extends GObject {
 
 	// xfce-session-client.c xfce_session_client_new_with_argv
 	static newWithArgv(services: XfceSessionClientServices, argv: readonly string[], restartStyle: XfceSessionClientRestartStyle, priority: number): XfceSessionClient {
-		const parsed = xfceSessionClientParseArgv(argv.length, argv, services.cwd ?? services.env.PWD ?? '/', true);
+		const parsed = xfceSessionClientParseArgv(processGlobalsFor(services.pid).startupOptions, argv.length, argv, services.cwd ?? services.env.PWD ?? '/', true);
 		return new XfceSessionClient(services, {
 			restartStyle, priority, clientId: parsed.clientId,
 			restartCommand: parsed.restartCommand, cloneCommand: parsed.cloneCommand,
@@ -569,7 +589,7 @@ export class XfceSessionClient extends GObject {
 	// xfce-session-client.c xfce_session_client_new_full
 	static async newFull(services: XfceSessionClientServices, restartStyle: XfceSessionClientRestartStyle, priority: number,
 		resumedClientId: string | null, currentDirectory: string | null, restartCommand: readonly string[] | null, desktopFile: string | null): Promise<XfceSessionClient> {
-		const existing = sessionClientSingleton !== null;
+		const existing = processGlobalsFor(services.pid).singleton !== null;
 		const client = new XfceSessionClient(services, { restartStyle, priority, clientId: resumedClientId, currentDirectory, restartCommand });
 		// the desktop-file property reads the file, which is asynchronous here
 		if (!existing) await client.run(() => client.xfceSessionClientSetDesktopFile(desktopFile));
@@ -577,8 +597,8 @@ export class XfceSessionClient extends GObject {
 	}
 
 	// xfce-session-client.c xfce_session_client_get
-	static get(): XfceSessionClient | null {
-		return sessionClientSingleton;
+	static get(pid?: number): XfceSessionClient | null {
+		return processGlobals.get(pid ?? 0)?.singleton ?? null;
 	}
 
 	// xfce-session-client-dbus.c xfce_session_client_dbus_finalize and
@@ -588,11 +608,10 @@ export class XfceSessionClient extends GObject {
 		this.finalized = true;
 		this.xfceSessionClientDbusDoTeardown();
 
-		sessionClientSingleton = null;
-		startupOptions.argc = 0;
-		startupOptions.argv = null;
-		startupOptions.clientId = null;
-		startupOptions.smDisable = false;
+		// the process's globals end with its last client, as the C
+		// finalize resets them
+		this.globals.singleton = null;
+		if (processGlobals.get(this.services.pid ?? 0) === this.globals) processGlobals.delete(this.services.pid ?? 0);
 
 		if (this.autoReconnectId !== null) clearTimeout(this.autoReconnectId);
 		this.autoReconnectId = null;
@@ -802,7 +821,7 @@ export class XfceSessionClient extends GObject {
 
 	// xfce-session-client.c xfce_session_client_connect
 	private async xfceSessionClientConnect(): Promise<XfceSessionClientConnectResult> {
-		if (startupOptions.smDisable) return { ok: true };
+		if (this.globals.startupOptions.smDisable) return { ok: true };
 		this.disconnectRequested = false;
 		return this.xfceSessionClientDbusConnect();
 	}
@@ -810,7 +829,7 @@ export class XfceSessionClient extends GObject {
 	// xfce-session-client.c xfce_session_client_disconnect and
 	// _xfce_session_client_disconnect_internal
 	private async xfceSessionClientDisconnect(): Promise<void> {
-		if (startupOptions.smDisable) return;
+		if (this.globals.startupOptions.smDisable) return;
 		if (this.autoReconnectId !== null) clearTimeout(this.autoReconnectId);
 		this.autoReconnectId = null;
 		this.disconnectRequested = true;
@@ -819,7 +838,7 @@ export class XfceSessionClient extends GObject {
 
 	// xfce-session-client.c xfce_session_client_discard
 	private async xfceSessionClientDiscard(): Promise<void> {
-		if (startupOptions.smDisable) return;
+		if (this.globals.startupOptions.smDisable) return;
 		await this.xfceSessionClientDbusDiscard();
 	}
 
@@ -900,7 +919,7 @@ export class XfceSessionClient extends GObject {
 
 	// xfce-session-client.c xfce_session_client_request_shutdown
 	private async xfceSessionClientRequestShutdown(shutdownHint: XfceSessionClientShutdownHint): Promise<void> {
-		if (startupOptions.smDisable) return;
+		if (this.globals.startupOptions.smDisable) return;
 		await this.xfceSessionClientDbusRequestShutdown(shutdownHint);
 	}
 

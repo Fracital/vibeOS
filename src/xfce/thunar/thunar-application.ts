@@ -25,6 +25,8 @@ import { gtk_application_add_gtk_option_group } from '../../vgtk/platform/gtkOpt
 import { g_application_add_main_option_entries, g_application_set_option_context_parameter_string, g_application_set_option_context_summary } from '../../vgtk/platform/gapplicationOptions';
 import { G_OPTION_ARG_FILENAME_ARRAY, G_OPTION_ARG_NONE, G_OPTION_ARG_STRING, G_OPTION_FLAG_HIDDEN, G_OPTION_REMAINING, type GOptionBox, type GOptionEntry } from '../../vgtk/platform/goption';
 import type { Bus, Unsubscribe } from '../../vgtk/platform/types';
+import { ThunarSessionClient } from './thunar-session-client';
+import type { XfceSessionClientServices } from '../xfdesktop/xfce-session-client';
 
 export interface ApplicationOptions {
 	bulkRename:boolean;forceNewWindow:boolean;daemon:boolean;quit:boolean;version:boolean;
@@ -203,6 +205,10 @@ export interface ThunarApplicationPlatform {
 	stderr(text:string):void|Promise<void>;
 	// thunar_preferences_get
 	createPreferences():Promise<ThunarPreferences>;
+	// what libxfce4session-client reads from this process (getpid, its
+	// environment and file system) on the session connection BUS; absent
+	// where no session manager can be reached (unit tests)
+	sessionClientServices?(bus:Bus):XfceSessionClientServices;
 	// gtk_application_get_windows: most recently focused first
 	windows():readonly ThunarWindowHandle[];
 	// g_object_new (THUNAR_TYPE_WINDOW), take_window, gtk_widget_show and
@@ -238,6 +244,7 @@ export class ThunarApplication implements ThunarDBusApplication {
 	readonly platform:ThunarApplicationPlatform;
 	preferences:ThunarPreferences|null=null;
 	dbusService:ThunarDBusService|null=null;
+	sessionClient:ThunarSessionClient|null=null;
 	daemon=false;
 	forceNewWindow=false;
 	processFileAction:ProcessAction='select';
@@ -276,8 +283,21 @@ export class ThunarApplication implements ThunarDBusApplication {
 			this.exitStatus=1;
 			throw new GProcessExit(1);
 		}
-		// the session client, accel map and uca plugin are compiled out or
-		// not ported; the application CSS is applied by each window view
+		// connect to the session manager. thunar_session_client_new is
+		// synchronous in C, so registration finishes before startup returns.
+		if(bus&&this.platform.sessionClientServices)
+			this.sessionClient=await ThunarSessionClient.create(this.platform.sessionClientServices(bus),{
+				windowCount:()=>this.platform.windows().length,
+				quit:()=>this.quitApplication(),
+			},this.optionValues.smClientId.value);
+		// the accel map and uca plugin are not ported; the application CSS
+		// is applied by each window view
+	}
+
+	// thunar_application_finalize: disconnect from the session manager
+	async finalize():Promise<void>{
+		const client=this.sessionClient;this.sessionClient=null;
+		await client?.finalize();
 	}
 
 	// thunar_application_shutdown

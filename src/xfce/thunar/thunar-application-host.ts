@@ -289,6 +289,10 @@ export async function runThunar(io:NativeCliInvocation,services:PlatformServices
 		cwd:io.cwd,
 		displayName:view?.openWindow?services.env.VIBEOS_SESSION_DISPLAY_NAME||'Broadway':null,
 		stderr:text=>environment.output.stderr(text),
+		// g_get_prgname is argv[0]'s basename after option parsing; getpid
+		// is the kernel PID of this invocation
+		sessionClientServices:bus=>({bus,env:services.env,fs:services.fs,prgname:io.argv[0]?.slice(io.argv[0].lastIndexOf('/')+1)||'Thunar',pid:io.pid,cwd:io.cwd,
+			reportError:error=>console.error('Thunar session client',error)}),
 		async createPreferences(){
 			let channel:ConstructorParameters<typeof ThunarPreferences>[0]=null;
 			try{channel=services.xfconf.channel('thunar') as unknown as typeof channel;}catch{channel=null;}
@@ -435,6 +439,7 @@ export async function runThunar(io:NativeCliInvocation,services:PlatformServices
 		await closeDialogHost().catch(()=>{});
 		// a remote never ran shutdown: finalize drops the exported skeletons
 		app.dbusService?.dispose();app.dbusService=null;
+		await app.finalize().catch(error=>console.error('Thunar session client',error));
 		files.dispose();
 		// process exit closes the session bus connection
 		(environment.bus as {dispose?():void}|null)?.dispose?.();

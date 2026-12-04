@@ -54,6 +54,7 @@ export class GuestGarcon implements Garcon{
 	private readonly locale:string;
 	private readonly listeners=new Set<()=>void>();
 	private readonly watches:(()=>void)[]=[];
+	private appsCache?:Promise<DesktopEntry[]>;
 	constructor(private readonly fs:FileSystem,private readonly env:Readonly<Record<string,string>>){
 		this.dirs=[env.XDG_DATA_HOME||env.HOME+'/.local/share',...(env.XDG_DATA_DIRS||'/usr/local/share:/usr/share').split(':')];
 		this.configDirs=[env.XDG_CONFIG_HOME||env.HOME+'/.config',...(env.XDG_CONFIG_DIRS||'/etc/xdg').split(':')];
@@ -63,23 +64,37 @@ export class GuestGarcon implements Garcon{
 	private async scan(path:string,prefix:string,entries:Map<string,DesktopEntry>):Promise<void>{
 		let names:string[];
 		try{names=await this.fs.readDir(path);}catch{return;}
-		for(const name of names){
-			if(name.includes('/')||name==='.'||name==='..')continue;
+		const valid=names.filter(name=>!name.includes('/')&&name!=='.'&&name!=='..');
+		const results=await Promise.all(valid.map(async name=>{
 			const file=path+'/'+name;
 			try{
 				const info=await this.fs.stat(file);
-				if(info.directory){await this.scan(file,prefix+name+'-',entries);continue;}
-				if(!name.endsWith('.desktop'))continue;
-				const id=prefix+name;if(entries.has(id))continue;
+				if(info.directory)return {dir:true as const,name,file};
+				if(!name.endsWith('.desktop'))return undefined;
+				const id=prefix+name;
+				if(entries.has(id))return undefined;
 				const entry=parseDesktopEntry(id,file,await this.text(file),this.locale);
-				if(entry)entries.set(id,entry);
-			}catch{/* disappeared or invalid */}
+				return entry?{dir:false as const,id,entry}:undefined;
+			}catch{return undefined;}
+		}));
+		const subdirs:{name:string;file:string}[]=[];
+		for(const r of results){
+			if(!r)continue;
+			if(r.dir)subdirs.push({name:r.name,file:r.file});
+			else if(!entries.has(r.id))entries.set(r.id,r.entry);
 		}
+		for(const sub of subdirs)await this.scan(sub.file,prefix+sub.name+'-',entries);
 	}
 	async listApplications(includeHidden=false):Promise<DesktopEntry[]>{
-		const entries=new Map<string,DesktopEntry>();
-		for(const root of this.dirs)await this.scan(root+'/applications','',entries);
-		return [...entries.values()].filter(e=>includeHidden||!e.hidden);
+		if(!this.appsCache){
+			this.appsCache=(async()=>{
+				const entries=new Map<string,DesktopEntry>();
+				for(const root of this.dirs)await this.scan(root+'/applications','',entries);
+				return [...entries.values()];
+			})().catch(err=>{this.appsCache=undefined;throw err;});
+		}
+		const all=await this.appsCache;
+		return includeHidden?all:all.filter(e=>!e.hidden);
 	}
 	private async readMenu(path?:string):Promise<Xml>{
 		if(path)return xml(await this.text(path));
@@ -87,11 +102,12 @@ export class GuestGarcon implements Garcon{
 		throw Error('Guest Xfce applications menu not found');
 	}
 	private async directory(name:string):Promise<({name?:string;icon?:string}&MenuDirectory)|null>{
-		for(const root of this.dirs){
+		const candidates=await Promise.all(this.dirs.map(async root=>{
 			// garcon_menu_directory_new returns NULL for a file without Name.
 			try{const g=ini(await this.text(root+'/desktop-directories/'+name)).get('Desktop Entry');if(g&&g.has('Name'))return {name:localized(g,'Name',this.locale),icon:g.get('Icon'),hidden:boolean(g.get('Hidden')),noDisplay:boolean(g.get('NoDisplay')),onlyShowIn:g.has('OnlyShowIn')?list(g.get('OnlyShowIn')):undefined,notShowIn:g.has('NotShowIn')?list(g.get('NotShowIn')):undefined};}catch{}
-		}
-		return null;
+			return null;
+		}));
+		return candidates.find(Boolean)??null;
 	}
 	async load(menuPath?:string,options?:{pool?:boolean}):Promise<MenuTree>{
 		const xmlRoot=await this.readMenu(menuPath),desktop=(this.env.XDG_CURRENT_DESKTOP||'XFCE').split(':');
@@ -141,9 +157,9 @@ export class GuestGarcon implements Garcon{
 	subscribe(callback:()=>void):()=>void{
 		if(!this.listeners.size){
 			for(const path of [...this.dirs.flatMap(p=>[p+'/applications',p+'/desktop-directories']),...this.configDirs.map(p=>p+'/menus')])
-				this.watches.push(this.fs.watch(path,()=>{for(const listener of [...this.listeners])listener();}));
+				this.watches.push(this.fs.watch(path,()=>{this.appsCache=undefined;for(const listener of [...this.listeners])listener();}));
 		}
 		this.listeners.add(callback);return()=>{this.listeners.delete(callback);if(!this.listeners.size)for(const stop of this.watches.splice(0))stop();};
 	}
-	dispose():void{for(const stop of this.watches.splice(0))stop();this.listeners.clear();}
+	dispose():void{this.appsCache=undefined;for(const stop of this.watches.splice(0))stop();this.listeners.clear();}
 }

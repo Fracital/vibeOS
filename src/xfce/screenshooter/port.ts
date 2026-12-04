@@ -171,7 +171,7 @@ export async function runScreenshooter(io: Io, services: PlatformServices, view:
 			const custom = await screenshooterCustomActionLoad(channel);
 			const icons: Record<string, string> = {};
 			for (const name of ['dialog-information', 'list-add-symbolic', 'list-remove-symbolic']) {
-				try { const icon = await services.icons.lookup(name, name === 'dialog-information' ? 32 : 16); if (icon) icons[name] = icon.url; } catch { /* missing icon */ }
+				try { const icon = await services.icons.lookup(name, name === 'dialog-information' ? 32 : 16, 1, { gicon: true }); if (icon) icons[name] = icon.url; } catch { /* missing icon */ }
 			}
 			const result = await request<{response: number; data: ReturnType<typeof data>}>('region-dialog', data(sd) as unknown as CloneValue, custom as unknown as CloneValue, icons);
 			Object.assign(sd, result.data);

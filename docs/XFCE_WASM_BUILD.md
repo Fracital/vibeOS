@@ -726,6 +726,64 @@ This establishes a **strict Pango text-layout smoke**, not a complete
 strict ABI audit of every GTK3 or Xfce callback, and does not show a
 browser GUI, upstream XFCE panel or xfce4-session executable.
 
+### November 28, 2026 source-pinned strict GTK3 Adjustment smoke
+
+The canonical upstream GTK 3.24.53 Broadway build now lives at
+`.parity/xfce-gtk3-build/`. Its real static
+`gtk-build/gtk/libgtk-3.a` and `gtk-build/gdk/libgdk-3.a`
+passed the upstream `gtk-adjustment-smoke.c` under Emscripten's
+function-pointer cast compatibility flag. The new independent
+strict ABI check deliberately **omits**
+`-sEMULATE_FUNCTION_POINTER_CASTS`:
+
+```sh
+cd /vibeos
+bash wasm/xfce/probe-gtk3-strict-abi.sh
+```
+
+The first strict link completed, but Node 24 trapped during
+`gtk_adjustment_new()`, at
+`type_class_init_Wm -> g_type_class_get -> g_type_class_ref`
+(`.parity/xfce-gtk3-strict/runtime.log` before the patch).
+The GTK source `gtk/gtkadjustment.c`, SHA-256
+`592ce152877541903e25344e7478a904d0c372ce3de1cbbdf8bb2c952c001a3f`,
+declares `G_DEFINE_TYPE_WITH_PRIVATE (GtkAdjustment, gtk_adjustment,
+G_TYPE_INITIALLY_UNOWNED)`. The upstream GType macro generates a
+one-argument class initializer that it casts to the two-argument
+`GClassInitFunc`, invalid under strict wasm32 indirect calls.
+
+`wasm/xfce/patch-gtk3-strict-adjustment.py` checks that exact source
+hash and macro occurrence before staging a disposable copy.
+`probe-gtk3-strict-abi.sh` takes the original GTK build's recorded
+Emscripten compile command, rebuilds **only** `gtkadjustment.c.o`
+against the already source-verified, signature-correct GType macro
+header from the passing Pango probe, and archives the object as
+`.parity/xfce-gtk3-strict/libgtk-adjustment-strict.a`.
+It links this first, followed by the canonical GTK3/GDK Broadway
+archives, the corrected Pango/GObject/Gio archives, and the existing
+target-only Cairo/ATK/Epoxy dependencies. The canonical libraries and
+the sibling upstream checkout are not modified, and no host ABI
+libraries enter the link.
+
+The fully rerun strict Adjustment smoke **passed** with
+`--profiling-funcs` and no cast emulation:
+
+```text
+PASS pinned upstream GtkAdjustment source, staged untouched for corrected GType macro compilation
+PASS isolated source-pinned GtkAdjustment compiled with two-argument GType callbacks
+PASS upstream GTK 3.24.53 Adjustment value=7.50 changes=1
+PASS strict GTK Adjustment source-pinned wasm32 behavior
+```
+
+The source checks, compile log, strict link log and Node runtime
+output are retained under `.parity/xfce-gtk3-strict/`
+(`gtkadjustment-compile.log`, `link.log`, `runtime.log`).
+This checks one real GTK object with a changed value and signal
+delivery; it does **not** establish strict compatibility for every
+GTK class/interface, Broadway socket/display loop, native XFCE
+panel, or session. The preexisting canonical compatibility smoke
+remains untouched.
+
 The active vibeOS workspace did not authorize tracked source edits
 under the sibling `xfce-demo` project. Build outputs are ignored
 and not reproducibly staged by a committed sibling build script.

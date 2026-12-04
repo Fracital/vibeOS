@@ -182,8 +182,11 @@ export class PanelItembar {
 
 		const expandChildrenFit = expandLenReq === expandLenAvail;
 		if (expandLenAvail < expandLenReq) {
-			if (shrinkLenAvail > 0) shrinkLenReq = expandLenReq - expandLenAvail;
-			expandLenAvail = expandLenReq;
+			const shortage = expandLenReq - expandLenAvail;
+			if (shrinkLenAvail > 0) {
+				shrinkLenReq = Math.min(shrinkLenAvail, shortage);
+				expandLenAvail += shrinkLenReq;
+			}
 		}
 
 		let x = allocation.x;

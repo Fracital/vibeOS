@@ -57,6 +57,21 @@ const nativeHost = (()=>{
 })();
 // the program of a host descriptor (session-wasm/vibeos-session-wasm stage 2)
 const hostProgram = 'vibeos-host';
+// the vibeOS window manager of the parent page (src/dom/gtkWm.ts)
+const wmManager = (()=>{
+	try {
+		return window.parent !== window ? window.parent.vibeosGtkWm ?? null : null;
+	} catch (err) {
+		return null;
+	}
+})();
+// Without ?wm=1 (an all-JS boot: src/dom/nativeSession.ts passes it only
+// when a wasm GTK program is reachable at boot) broadwayd is deferred, and a
+// wasm GTK program started later (a native-<id>=0 opt-out, a program with no
+// JS port) still needs the window manager, or its window never maps: the
+// page attaches it when broadwayd starts for that first client
+// (broadway-split.js vibeosSplitBeforeClients) instead of at boot.
+const lazyWm = !wm && nativeHost != null && wmManager != null;
 
 // the environment of every process the page starts; a process passes its
 // own on to the programs it starts
@@ -81,7 +96,7 @@ const sessionEnv = {
 	GTK_PATH: '/usr/lib/gtk-3.0',
 	// the window manager hook: vibeos-gtk-frame.c leaves the frame of every
 	// window to vibeOS (docs/GTK_WINDOW_MANAGER.md)
-	...(wm ? { VIBEOS_GTK_WM: '1' } : {})
+	...(wm || lazyWm ? { VIBEOS_GTK_WM: '1' } : {})
 };
 // xfce4-settings' GTK module (xfsettingsd-gtk-settings-sync) applies the
 // xsettings channel to GtkSettings and follows its changes, the part of
@@ -94,6 +109,10 @@ const sessionEnv = {
 const settingsSyncModule = 'xfsettingsd-gtk-settings-sync';
 const noSettingsSync = new Set(['gtk-client']);
 
+// boot timing marks, read by tooling/probe-boot-timing.mjs
+const mark = (name)=>{
+	try { performance.mark('session:' + name); } catch {}
+};
 const lines = [];
 const log = (text)=>{
 	lines.push(text);
@@ -115,11 +134,12 @@ const log = (text)=>{
 // 18 on train-6); xfconf-query.wasm is skipped when the xfconf-query JS port
 // is on (default on train-6, used by the page's mirrorXfconf). The
 // native-<id>=0 or native-all=0 escape hatch brings the wasm back.
-const jsPortDefaults = new Set(['panel', 'xfdesktop', 'notifyd', 'taskmanager', 'appfinder', 'session', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'xfconf-query', 'notifyd-config', 'thunar', 'terminal', 'mousepad', 'fastfetch', 'busybox', 'screenshooter']);
+const jsPortDefaults = new Set(['panel', 'xfdesktop', 'notifyd', 'taskmanager', 'appfinder', 'xfconfd', 'session', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'xfconf-query', 'notifyd-config', 'thunar', 'terminal', 'mousepad', 'fastfetch', 'busybox', 'screenshooter']);
 const isJsPortOn = (id) => (query.get('native-' + id) ?? query.get('native-all') ?? (jsPortDefaults.has(id) ? '1' : null)) === '1';
 const gtkWasmProgramIds = ['panel', 'xfdesktop', 'notifyd', 'taskmanager', 'appfinder', 'session', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'notifyd-config', 'thunar', 'terminal', 'mousepad'];
 const needsGtkShell = gtkWasmProgramIds.some((id) => !isJsPortOn(id));
-const earlyModuleFiles = ['xfconfd.wasm'];
+const earlyModuleFiles = [];
+if (!isJsPortOn('xfconfd')) earlyModuleFiles.push('xfconfd.wasm');
 if (needsGtkShell) earlyModuleFiles.push('gtk-shell.wasm');
 if (!isJsPortOn('xfconf-query')) earlyModuleFiles.push('xfconf-query.wasm');
 const earlyModules = new Map(earlyModuleFiles.map((file)=>{
@@ -144,14 +164,15 @@ let nativePorts = null;
 // Both registries are validated before any native name is reserved.
 let nativePortMetadata = [];
 
-// rootfs.data's bytes. Inside vibeOS the page has them already: it read the
-// .desktop files and icons from them (src/dom/nativeApplications.ts) and
-// leaves them as window.vibeosNativeRootfs, so Firefox no longer downloads the
-// file a second time. Otherwise rootfs.data.gz (stage-native.mjs), since the
-// CDN sends rootfs.data uncompressed (13.0 MB against 6.1 MB), and rootfs.data
-// where the .gz or DecompressionStream is missing.
-async function fetchRootfsData() {
-	const url = new URL('rootfs.data', location.href).href;
+// The bytes of NAME (rootfs.data or rootfs-light.data). Inside vibeOS the
+// page may have them already: it read the BusyBox launchers from them
+// (src/dom/nativeApplications.ts) and leaves them as
+// window.vibeosNativeRootfs, so Firefox does not download the file a second
+// time. Otherwise NAME.gz (stage-native.mjs), since the CDN sends a .data
+// file uncompressed (13.0 MB against 6.1 MB for rootfs.data), and NAME where
+// the .gz or DecompressionStream is missing.
+async function fetchRootfsData(name) {
+	const url = new URL(name, location.href).href;
 	try {
 		const share = window.parent !== window ? window.parent.vibeosNativeRootfs : null;
 		if(share && share.url === url){
@@ -160,11 +181,11 @@ async function fetchRootfsData() {
 			return bytes.buffer.byteLength === bytes.byteLength ? bytes.buffer : bytes.slice().buffer;
 		}
 	} catch (err) {
-		console.warn('vibeOS session: the page\'s rootfs.data did not load, fetching it', err);
+		console.warn(`vibeOS session: the page's ${name} did not load, fetching it`, err);
 	}
 	if(typeof DecompressionStream === 'function'){
 		try {
-			const r = await fetch('rootfs.data.gz');
+			const r = await fetch(name + '.gz');
 			if(!r.ok)throw new Error(`HTTP ${r.status}`);
 			const buffer = await r.arrayBuffer();
 			const head = new Uint8Array(buffer, 0, Math.min(2, buffer.byteLength));
@@ -172,27 +193,27 @@ async function fetchRootfsData() {
 			if(head[0] !== 0x1f || head[1] !== 0x8b)return buffer;
 			return await new Response(new Blob([buffer]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
 		} catch (err) {
-			console.warn('vibeOS session: rootfs.data.gz did not load, fetching rootfs.data', err);
+			console.warn(`vibeOS session: ${name}.gz did not load, fetching ${name}`, err);
 		}
 	}
-	const r = await fetch('rootfs.data');
-	if(!r.ok)throw new Error(`rootfs.data: HTTP ${r.status}`);
+	const r = await fetch(name);
+	if(!r.ok)throw new Error(`${name}: HTTP ${r.status}`);
 	return r.arrayBuffer();
 }
 
-// the root file system: rootfs.json indexes rootfs.data, which every
-// process maps read-only (proc-worker.js)
-async function loadRootfs() {
+// the root file system: BASE.json (rootfs or rootfs-light) indexes
+// BASE.data, which every process maps read-only (proc-worker.js)
+async function loadRootfs(base = 'rootfs') {
 	const zones=query.get('guest-local-time')==='1' ? await import('./guest-timezone.mjs') : null;
 	const [index, data, timezone] = await Promise.all([
-		fetch('rootfs.json').then((r)=>{
-			if(!r.ok)throw new Error(`rootfs.json: HTTP ${r.status}`);
+		fetch(base + '.json').then((r)=>{
+			if(!r.ok)throw new Error(`${base}.json: HTTP ${r.status}`);
 			return r.json();
 		}),
-		fetchRootfsData(),
+		fetchRootfsData(base + '.data'),
 		zones ? zones.loadGuestTimeZone() : null
 	]);
-	if(data.byteLength !== index.size)throw new Error(`rootfs.data has ${data.byteLength} bytes, the index ${index.size}`);
+	if(data.byteLength !== index.size)throw new Error(`${base}.data has ${data.byteLength} bytes, the index ${index.size}`);
 	// mtab follows the caller's live procfs, including mounted images.
 	index.files=index.files.filter(([path])=>path!=='/etc/mtab');
 	index.links=index.links.filter(([path])=>path!=='/etc/mtab');
@@ -246,9 +267,11 @@ function findProgram(argv0, env, cwd=home) {
 // BusyBox applet of the same name (sh, ls, cat, ...) gives way to the vibeOS
 // kernel's command, so both kernels have one command of each name. The
 // descriptors all point at the one host descriptor in rootfs.data.
-function publishHostCommands(names) {
+function publishHostCommands(rootfs, names) {
 	const blob = rootfs.byPath.get('/usr/lib/vibeos/host-command');
 	if(blob == null)throw new Error('the root file system has no /usr/lib/vibeos/host-command (rebuild stage 2)');
+	const resolver = rootProgramResolver(rootfs);
+	const resolveProgram = (path)=>resolver(path)?.program ?? null;
 	let added = 0;
 	let replaced = 0;
 	names.forEach((name)=>{
@@ -637,16 +660,122 @@ function systemFacts() {
 	};
 }
 
+// vibeOS's xfwm4 port on the parent page (src/dom/gtkWm.ts) manages this
+// page's windows from here on: a process of the system without a program
+let wmAttached = false;
+function attachWm(reason) {
+	if(wmAttached)return;
+	wmAttached = true;
+	wmManager.attach(window);
+	if(kernel)addWmProcess();
+	log(`vibeos-session: vibeOS is the window manager (${reason})`);
+}
+function addWmProcess() {
+	kernel.procfs.pageProcesses.push({ pid: nativeHost ? nativeHost.allocPid() : kernel.newPid(), name: 'xfwm4', argv: ['xfwm4'], runtime:'js', started:Date.now() });
+}
+if(lazyWm)window.vibeosSplitBeforeClients = ()=>attachWm('first wasm GTK client');
+
+// rootfs-light: { absent, links, fullSize } while the root image is the
+// light one (absent: path => [mode, size] of every file of the full image
+// it left out; links: all of the full image's), null once the full image
+// is in
+let lightRoot = null;
+let fullRootLoad = null;
+// what main () changed in the root image, replayed on the full one
+let hostCommandNames = null;
+let nativeAppTree = null;
+// the kernel's file system under the packed root, and the page facade over both
+let backing = null;
+let rootPage = null;
+
+// null when the root image is the full one, else the promise of the full
+// image (the kernel waits on it before it starts a wasm process). REASON
+// names what needed it, for the log.
+function fullRoot(reason = 'a wasm process') {
+	if(!lightRoot)return null;
+	if(!fullRootLoad)log(`vibeos-session: loading the full root file system for ${reason}`);
+	fullRootLoad ??= loadFullRoot().catch((err)=>{
+		fullRootLoad = null;
+		throw err;
+	});
+	return fullRootLoad;
+}
+
+async function loadFullRoot() {
+	const started = performance.now();
+	let root = mergeNativeAppTree(await loadRootfs(), null);
+	if(hostCommandNames) {
+		publishHostCommands(root, hostCommandNames);
+		root = mergeNativeAppTree(root, nativeAppTree);
+	}
+	rootfs = root;
+	rootResolver = rootProgramResolver(root);
+	if(kernel)kernel.rootfs = { buffer: root.buffer, index: root.index };
+	if(backing)rootPage = rootImagePage(root, backing.page.bind(backing), home);
+	lightRoot = null;
+	log(`vibeos-session: full root file system ${root.index.files.length} files, ${root.buffer.byteLength} bytes (${Math.round(performance.now() - started)} ms)`);
+}
+
+// The page's view of the light image: its files and the absent ones, so a
+// stat, an exists or a listing answers as on the full image. An absent
+// file has no bytes here; the facade loads the full image before any read
+// reaches one (lightRead ()).
+function lightPageImage(root) {
+	const files = [...root.index.files];
+	const present = new Set(files.map(([path])=>path));
+	for(const [path, [mode, size]] of lightRoot.absent)if(!present.has(path))files.push([path, mode, 0, size]);
+	return { buffer: root.buffer, index: { ...root.index, files } };
+}
+
+// The light image's answer to a page call that does not need the full
+// image, or undefined when it does (the bytes of an absent file) or when
+// the root page answers it. Paths in the home directory, /tmp and the
+// kernel's mounts never come from the root image.
+function lightRead(op, requested, data) {
+	const under = (p, b)=>p === b || p.startsWith(b + '/');
+	const clean = (p)=>{
+		const parts = [];
+		for(const part of String(p).split('/')){if(part === '..')parts.pop();else if(part && part !== '.')parts.push(part);}
+		return '/' + parts.join('/');
+	};
+	const outside = (p)=>under(p, home) || under(p, '/tmp') || ['/proc', '/sys', '/dev'].some((m)=>under(p, m));
+	const resolve = (p)=>{
+		for(let hops = 0; hops <= 40; hops++) {
+			const parts = p.split('/').filter(Boolean);
+			let changed = false;
+			for(let i = 0; i < parts.length; i++) {
+				const name = '/' + parts.slice(0, i + 1).join('/');
+				if(outside(name))return p;
+				const link = lightRoot.links.get(name);
+				if(link === undefined)continue;
+				const base = link.startsWith('/') ? link : name.slice(0, name.lastIndexOf('/')) + '/' + link;
+				p = clean(base + '/' + parts.slice(i + 1).join('/'));
+				changed = true;
+				break;
+			}
+			if(!changed)return p;
+		}
+		return p;
+	};
+	if(typeof requested !== 'string' || !requested.startsWith('/'))return { root: true };
+	const p = resolve(clean(requested));
+	if(outside(p))return { root: true };
+	// the size of the whole image, as rootImagePage reports it once loaded
+	if(op === 'statfs')return { value: { type: 'rootfs', filesystemId: 'rootfs', totalBytes: lightRoot.fullSize, usedBytes: lightRoot.fullSize, freeBytes: 0, availableBytes: 0, capacityScope: 'mount' } };
+	if(['read', 'text', 'copy'].includes(op) && lightRoot.absent.has(p) && !rootfs.byPath.has(p))return { load: `${op} ${p}` };
+	return { root: true };
+}
+
 async function main() {
+	mark('main');
 	await window.vibeosSplitStarted;
+	mark('split-started');
 	if(wm) {
-		const manager = window.parent !== window ? window.parent.vibeosGtkWm : null;
-		if(manager == null)throw new Error('?wm=1 needs a vibeOS parent page with window.vibeosGtkWm');
+		if(wmManager == null)throw new Error('?wm=1 needs a vibeOS parent page with window.vibeosGtkWm');
 		// attach () opens the manager stream on broadwayd; a deferred
 		// broadway-split.js boot has resolved vibeosSplitStarted without one
 		await window.vibeosEnsureDaemon?.();
-		manager.attach(window);
-		log('vibeos-session: vibeOS is the window manager (?wm=1)');
+		attachWm('?wm=1');
 	}
 	if(query.get('fresh') === '1') {
 		await new Promise((resolve)=>{
@@ -654,32 +783,59 @@ async function main() {
 			request.onsuccess = request.onerror = request.onblocked = ()=>resolve();
 		});
 	}
-	const [table, root] = await Promise.all([fetch('programs.json').then((r)=>r.json()), loadRootfs()]);
+	let kernelMode = query.get('kernel');
+	if(!kernelMode && window.parent !== window) {
+		try { kernelMode = new URLSearchParams(window.parent.location.search).get('kernel'); } catch {}
+	}
+	// The page kernel boots on rootfs-light (tooling/rootfs-light.mjs) and
+	// loads the full image when a wasm process starts or a page call reads
+	// the bytes of a file it left out (fullRoot (), lightRead ()). The
+	// kernel Worker has no such gate, and ?rootfs=full keeps the old boot.
+	const light = kernelMode !== 'worker' && query.get('rootfs') !== 'full'
+		? loadRootfs('rootfs-light').catch((err)=>{
+			log(`vibeos-session: rootfs-light did not load (${err && err.message ? err.message : err}), loading the full root image`);
+			return null;
+		})
+		: null;
+	const [table, root] = await Promise.all([fetch('programs.json').then((r)=>r.json()), light ? light.then((image)=>image ?? loadRootfs()) : loadRootfs()]);
 	programs = {};
 	Object.entries(table).forEach(([name, p])=>{
 		if(!p.alias)programs[name] = p;
 	});
+	mark('rootfs');
+	lightRoot = root.index.absent ? { absent: new Map(root.index.absent.map(([path, mode, size])=>[path, [mode, size]])), links: new Map(root.index.links), fullSize: root.index.full.size } : null;
 	rootfs = mergeNativeAppTree(root,null);
 	rootResolver=rootProgramResolver(rootfs);
-	log(`vibeos-session: root file system ${rootfs.index.files.length} files, ${rootfs.buffer.byteLength} bytes; ${Object.keys(programs).length} programs`);
+	log(`vibeos-session: root file system${lightRoot ? ' (rootfs-light)' : ''} ${rootfs.index.files.length} files, ${rootfs.buffer.byteLength} bytes; ${Object.keys(programs).length} programs`);
 
 	if(nativeHost) {
 		// the vibeOS kernel's file system; a home directory that has no
 		// XDG directories yet gets those of /etc/skel
 		files = await nativeHost.attachSession({ log, skel: skel(), home, timezone: root.timezone });
 		programs[hostProgram] = { host: true, runtimes: nativeHost.commandRuntimes?.() || {} };
-		publishHostCommands(nativeHost.commands());
-		rootfs=mergeNativeAppTree(rootfs,await nativeHost.appTree?.());
+		hostCommandNames = nativeHost.commands();
+		publishHostCommands(rootfs, hostCommandNames);
+		nativeAppTree = await nativeHost.appTree?.();
+		rootfs=mergeNativeAppTree(rootfs,nativeAppTree);
 		rootResolver=rootProgramResolver(rootfs);
 		log(`vibeos-session: on the vibeOS kernel: ${home} and /tmp are its files, the shell is dsh`);
+		mark('attached');
 	} else {
 		files = new KernelFs({ log, db: dbName, home });
 		await files.start({ skel: skel() });
 	}
 	// A page caller sees the same packed root image as a native process.
 	// Keep the host server's identity/lifetime unchanged; the facade is local.
-	const backing=files;
-	const page=rootImagePage(rootfs,backing.page.bind(backing),home);
+	backing=files;
+	rootPage=rootImagePage(lightRoot ? lightPageImage(rootfs) : rootfs,backing.page.bind(backing),home);
+	const page=async(op,path,data)=>{
+		if(lightRoot) {
+			const light = lightRead(op,path,data);
+			if(light.value)return light.value;
+			if(light.load)await fullRoot(light.load);
+		}
+		return rootPage(op,path,data);
+	};
 	files=new Proxy(backing,{get(target,key){
 		if(key==='page')return page;
 		const value=Reflect.get(target,key,target);
@@ -695,8 +851,10 @@ async function main() {
 	// attaches the factory only for explicit native UI switches.
 	const factory = window.frameElement?.vibeosNativePortFactory;
 	if(factory) {
+		mark('port-factory');
 		nativePorts = await factory(location.search, new URL('.', location.href).href);
 		nativePortMetadata = nativePorts.metadata;
+		mark('port-factory-done');
 	}
 	// A standalone session cannot silently ignore a requested port. Keep
 	// these ids in sync with src/vgtk/platform/nativePorts.ts.
@@ -723,6 +881,7 @@ async function main() {
 		}
 	}
 	await startBus(nativePortMetadata);
+	mark('bus');
 	// The kernel owns the sole registry and providers. Do not create a
 	// second registry or advertise a system address before it is wired.
 	const systemContext = await nativeHost?.systemBusContext?.();
@@ -744,16 +903,13 @@ async function main() {
 		programImages,
 		fs: files,
 		rootfs: { buffer: rootfs.buffer, index: rootfs.index },
+		fullRoot,
 		resolve: path=>rootResolver(path),
 		host: nativeHost ? nativeHost.kernelHost : null,
 		allocPid: nativeHost ? nativeHost.allocPid : null,
 		pthreadUrl: new URL('pthread-port.js', location.href).href,
 		system: systemFacts()
 	};
-	let kernelMode = query.get('kernel');
-	if(!kernelMode && window.parent !== window) {
-		try { kernelMode = new URLSearchParams(window.parent.location.search).get('kernel'); } catch {}
-	}
 	if(kernelMode === 'worker') {
 		kernel = await startKernelWorker(kernelOptions, {
 			spawnDisplay: (name,init,onMessage)=>window.vibeosSpawn(name,[],{worker:'proc-worker.js',init,onMessage}),
@@ -770,10 +926,10 @@ async function main() {
 		kernel.modules.set(url, module);
 		module.catch(()=>kernel.modules.delete(url));
 	}
-	// with ?wm=1 the window manager is vibeOS's xfwm4 port on the parent
-	// page (src/dom/gtkWm.ts): a process of the system without a program
-	if(wm)kernel.procfs.pageProcesses.push({ pid: nativeHost ? nativeHost.allocPid() : kernel.newPid(), name: 'xfwm4', argv: ['xfwm4'], runtime:'js', started:Date.now() });
+	// attached before the kernel existed (?wm=1): its xfwm4 process now
+	if(wmAttached)addWmProcess();
 	if(nativeHost)nativeHost.kernelStarted(kernel);
+	mark('kernel');
 	kernel.subscribe((e)=>{
 		if(e.kind !== 'exit')return;
 		const detail = { pid: e.pid, name: e.name, code: e.code, signal: e.signal };
@@ -818,23 +974,40 @@ async function main() {
 			},
 		});
 		await kernel.setCliHost(nativePorts);
+		mark('ports-initialized');
 	}
-	if(!nativePorts || !await nativePorts.startService('xfconfd')) {
+	let xfconfdPid = 0;
+	if(nativePorts && await nativePorts.startService('xfconfd')) {
+		// The JS port (src/xfce/xfconfd/port.ts) runs the same 300 s
+		// lifecycle timer as the wasm daemon, on a registered page process.
+		xfconfdPid = [...(kernel.procs?.values?.() ?? [])].find((p)=>p.name === 'xfconfd' && p.pageManaged && !p.exited)?.pid ?? 0;
+		if(!xfconfdPid)log('vibeos-session: xfconfd keepalive: no xfconfd page process, the JS daemon may quit when idle');
+	} else {
 		const xfconfd = startXfconfd();
 		services.xfconfd = xfconfd.pid;
 		await waitForXfconfd(xfconfd);
+		xfconfdPid = xfconfd.pid;
+	}
+	if(xfconfdPid) {
 		// the session bus cannot restart an idle xfconfd (xfconfd-keepalive.mjs)
 		const { keepXfconfdAlive } = await import('./xfconfd-keepalive.mjs');
 		keepXfconfdAlive({
 			connect: async ()=>(await import('./dbus-js-client.mjs')).DBusClient.connect(router),
-			exited: kernel.exited(xfconfd.pid),
+			exited: kernel.exited(xfconfdPid),
 			onError: (error)=>log(`vibeos-session: xfconfd keepalive: ${error && error.message ? error.message : error}`),
 		});
 	}
-	if(nativePorts)await nativePorts.startService('session');
-	if(!nativePorts || !await nativePorts.startService('notifyd'))
+	if(nativePorts) {
+		const [, notifydStarted] = await Promise.all([
+			nativePorts.startService('session'),
+			nativePorts.startService('notifyd'),
+		]);
+		if(!notifydStarted) services.notifyd = spawn(['/usr/bin/xfce4-notifyd']).pid;
+		await nativePorts.startBoot();
+	} else {
 		services.notifyd = spawn(['/usr/bin/xfce4-notifyd']).pid;
-	if(nativePorts)await nativePorts.startBoot();
+	}
+	mark('ready');
 	if(nativePorts)services.nativePorts = nativePortMetadata;
 	log(`vibeos-session: ready (xfconfd ${services.xfconfd === undefined ? 'native' : 'pid '+services.xfconfd}, xfce4-notifyd ${services.notifyd === undefined ? 'native' : 'pid '+services.notifyd})`);
 }

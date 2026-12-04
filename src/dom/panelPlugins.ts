@@ -398,9 +398,12 @@ export const createPanelPlugins = (options: PanelPluginsOptions): PanelManager =
 	// AUTOHIDE_BEHAVIOR_INTELLIGENTLY: hide when a visible window overlaps the
 	// panel's unhidden area, measured from layout rather than the transform.
 	const updateOcclusion = (): void => {
-		const windows = [...options.windowsLayer.querySelectorAll<HTMLElement>(':scope > .vo-window:not([hidden])')]
-			.map((element) => element.getBoundingClientRect())
-			.filter((bounds) => bounds.width > 0 && bounds.height > 0);
+		const anyVisible = [...panels.values()].some((element) => !element.hidden);
+		const windows = anyVisible
+			? [...options.windowsLayer.querySelectorAll<HTMLElement>(':scope > .vo-window:not([hidden])')]
+					.map((element) => element.getBoundingClientRect())
+					.filter((bounds) => bounds.width > 0 && bounds.height > 0)
+			: [];
 		for (const [id, element] of panels) {
 			const rect = rects.get(id);
 			const covered =
@@ -413,8 +416,11 @@ export const createPanelPlugins = (options: PanelPluginsOptions): PanelManager =
 						bounds.bottom > rect.y + 1 &&
 						bounds.top < rect.y + rect.height - 1
 				);
-			element.dataset.occluded = String(covered);
-			if (id === panelIds()[0]) options.root.dataset.xfcePanelOccluded = String(covered);
+			const nextOccluded = String(covered);
+			if (element.dataset.occluded !== nextOccluded) element.dataset.occluded = nextOccluded;
+			if (id === panelIds()[0] && options.root.dataset.xfcePanelOccluded !== nextOccluded) {
+				options.root.dataset.xfcePanelOccluded = nextOccluded;
+			}
 		}
 	};
 	// panel_window_snap_edge_gravity() and panel_window_snap_position()

@@ -1152,11 +1152,6 @@ const vmGroups: { label: string; entries: [string, string][] }[] = [
 			['KolibriOS', 'kolibri'],
 			['Linux 2.6', 'linux'],
 			['Linux 3', 'linux3'],
-		],
-	},
-	{
-		label: 'Online',
-		entries: [
 			['MS-DOS 6.22', 'msdos622'],
 			['Windows 3.1', 'windows31'],
 			['Windows 95', 'windows95'],

@@ -70,8 +70,10 @@ const gunzip = async (buffer: ArrayBuffer): Promise<Uint8Array> => {
 // credentials:'omit' matches the head preload's crossorigin="anonymous",
 // so the browser reuses the preloaded bytes instead of downloading again
 // (astro.config.mjs preloadHints, src/pages/index.astro).
+// rootfs.data and rootfs-light.data (tooling/rootfs-light.mjs) both have a .gz
+const rootImageData = (url: string): boolean => url.endsWith('/rootfs.data') || url.endsWith('/rootfs-light.data');
 const fetchWhole = async (url: string): Promise<Uint8Array> => {
-	if (url.endsWith('/rootfs.data') && typeof DecompressionStream === 'function') {
+	if (rootImageData(url) && typeof DecompressionStream === 'function') {
 		try {
 			const response = await fetch(url + '.gz', { credentials: 'omit' });
 			if (!response.ok) throw Error(`HTTP ${response.status}`);
@@ -91,7 +93,7 @@ const readRange = async (url: string, start: number, end: number): Promise<Uint8
 		whole = fetchWhole(url);
 		wholeFiles.set(url, whole);
 		whole.catch(() => wholeFiles.delete(url));
-		if (url.endsWith('/rootfs.data')) window.vibeosNativeRootfs = { url: new URL(url, location.href).href, bytes: whole };
+		if (rootImageData(url)) window.vibeosNativeRootfs = { url: new URL(url, location.href).href, bytes: whole };
 	}
 	const bytes = await whole;
 	if (bytes.length < end) throw Error(`${url}: ${bytes.length} bytes, a read up to ${end}`);
@@ -100,15 +102,23 @@ const readRange = async (url: string, start: number, end: number): Promise<Uint8
 
 // The native host publishes selected packed launchers in Dusk's synthetic
 // /bin. Verify their bytes with the same shared root-image reader as icons.
+// rootfs-light holds every launcher and is the image the session frame
+// boots on, so it takes these bytes instead of fetching them again; a build
+// staged without it reads the full image.
 export const readNativeLaunchers = async (base: string, paths: readonly string[]): Promise<Map<string, string>> => {
-	const response = await fetch(base + 'rootfs.json', { credentials: 'omit' });
-	if (!response.ok) throw Error(`rootfs.json: HTTP ${response.status}`);
+	let image = 'rootfs-light';
+	let response = await fetch(base + image + '.json', { credentials: 'omit' });
+	if (response.status === 404) {
+		image = 'rootfs';
+		response = await fetch(base + image + '.json', { credentials: 'omit' });
+	}
+	if (!response.ok) throw Error(`${image}.json: HTTP ${response.status}`);
 	const index = (await response.json()) as RootfsIndex;
 	const result = new Map<string, string>();
 	for (const path of paths) {
 		const entry = index.files.find(file => file[0] === path);
 		if (!entry || entry[1] !== 0o100755) throw Error('Native launcher missing: ' + path);
-		const text = new TextDecoder().decode(await readRange(base + 'rootfs.data', entry[2], entry[3]));
+		const text = new TextDecoder().decode(await readRange(base + image + '.data', entry[2], entry[3]));
 		if (text !== '#!vibeos-wasm busybox\n') throw Error('Unexpected BusyBox launcher: ' + path);
 		result.set(path, text);
 	}

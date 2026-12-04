@@ -1,4 +1,4 @@
-import {identityClientFilter} from './pixbufPaint';
+import {createFrameDomCache,type FrameDomCache,identityClientFilter,painterEventRelevant,painterMutationRelevant} from './pixbufPaint';
 // GTK button paint adapter. The real control still owns layout, input, focus
 // and accessibility; the canvas contains only its CSS gadget paint.
 import {gtkButtonBoxPixels,gtkButtonCorePixels,type GtkButtonCoreStyle} from './gtkButtonPaint';
@@ -8,8 +8,8 @@ import {gtkBlurExtent,type GtkOutsetShadow} from './gtkOutsetShadow';
 import {publishClientRgba,clearClientRaster} from './clientPaintRaster';
 type Quad<T>=readonly [T,T,T,T];
 function px(v:string):number{return /^-?(?:\d+(?:\.\d*)?|\.\d+)px$/.test(v)?parseFloat(v):NaN;}
-function styleFor(node:HTMLElement):{core:GtkButtonCoreStyle;outset?:GtkOutsetShadow}|undefined{
- const s=getComputedStyle(node),backdrop=roundedBackdrop(node),background=cssRoundedColor(s.backgroundColor);
+function styleFor(node:HTMLElement,frame:FrameDomCache):{core:GtkButtonCoreStyle;outset?:GtkOutsetShadow}|undefined{
+ const s=frame.style(node),backdrop=roundedBackdrop(node,frame),background=cssRoundedColor(s.backgroundColor);
  if(s.visibility!=='visible'||!backdrop||!background||s.opacity!=='1'||s.filter!=='none'||s.transform!=='none'||s.mixBlendMode!=='normal')return;
  const borderWidths=[s.borderTopWidth,s.borderRightWidth,s.borderBottomWidth,s.borderLeftWidth].map(px) as unknown as Quad<number>;
  if(borderWidths.some(v=>!Number.isInteger(v)||v<0)||![s.borderTopStyle,s.borderRightStyle,s.borderBottomStyle,s.borderLeftStyle].every(v=>v==='solid'||v==='none'))return;
@@ -53,17 +53,17 @@ function pad(r:Rect,n:number):Rect{return {left:r.left-n,top:r.top-n,right:r.rig
 // Do not flatten a shadow over a neighboring widget, a non-flat ancestor
 // or a clip boundary. Linked button interiors are still independently
 // paintable; their overlapping exterior shadows remain browser-owned.
-function safeBackdrop(node:HTMLElement,rect:Rect,margin:number):boolean{
+function safeBackdrop(node:HTMLElement,rect:Rect,margin:number,frame:FrameDomCache):boolean{
  const area=pad(rect,margin);
  for(let child=node,parent=node.parentElement;parent;child=parent,parent=parent.parentElement){
-  const s=getComputedStyle(parent),r=parent.getBoundingClientRect();
+  const s=frame.style(parent),r=frame.rect(parent);
   if(s.transform!=='none'||s.clipPath!=='none'||s.opacity!=='1'||!identityClientFilter(parent,s)||s.mixBlendMode!=='normal'||s.backgroundImage!=='none')return false;
   if((s.overflowX!=='visible'||s.overflowY!=='visible')&&!inside(area,r))return false;
   for(const sibling of parent.children){
    if(sibling===child||!sibling.getClientRects().length)continue;
-   const ss=getComputedStyle(sibling);if(ss.visibility!=='visible')continue;
+   const ss=frame.style(sibling as HTMLElement);if(ss.visibility!=='visible')continue;
    // Margin is conservative for a neighboring widget's border and shadow.
-   if(intersect(area,pad(sibling.getBoundingClientRect(),margin?margin:0)))return false;
+   if(intersect(area,pad(frame.rect(sibling as HTMLElement),margin?margin:0)))return false;
   }
   const c=cssRoundedColor(s.backgroundColor);
   if(c&&c[3]===1)return inside(area,r);
@@ -80,27 +80,37 @@ export function installGtkButtonDomPaint(doc:Document):()=>void{
  const clear=(node:HTMLElement)=>{const old=cache.get(node);if(!old)return;clearClientRaster(old.canvas);old.canvas.remove();cache.delete(node);buttonRaster.delete(node);delete node.dataset.vgtkButtonRasterized;node.dispatchEvent(new Event('vgtk:button-raster',{bubbles:true}));};
  const resize=new ResizeObserver(()=>schedule());
  const observed=new Set<HTMLElement>();
+ let observer:MutationObserver|undefined;
  function paint(){
   pending=0;if(disposed)return;
-  const scale=doc.defaultView?.devicePixelRatio??1;
+  const win=doc.defaultView!,scale=win.devicePixelRatio??1;
   const nodes=new Set(doc.querySelectorAll<HTMLElement>('button.g-button[data-vgtk]'));
   for(const node of observed)if(!nodes.has(node)){clear(node);resize.unobserve(node);observed.delete(node);}
+  if(!nodes.size){observer?.takeRecords();return;}
+  const frame=createFrameDomCache(win);
+  type WriteOp={node:HTMLElement;old?:{key:string;canvas:HTMLCanvasElement};clear?:true;key?:string;parsed?:{core:GtkButtonCoreStyle;outset?:GtkOutsetShadow};r?:DOMRect;full?:boolean};
+  const ops:WriteOp[]=[];
   for(const node of nodes){
    if(!observed.has(node)){observed.add(node);resize.observe(node);}
-   if(!node.getClientRects().length){clear(node);continue;}
-   const r=node.getBoundingClientRect(),s=getComputedStyle(node);
-   if(!Number.isInteger(r.width)||!Number.isInteger(r.height)||!Number.isInteger(r.x*scale)||!Number.isInteger(r.y*scale)||!Number.isInteger(scale)||r.width<=2||r.height<=2||!['static','relative'].includes(s.position)||s.clipPath!=='none'||(s.outlineStyle!=='none'&&parseFloat(s.outlineOffset)<0)){clear(node);continue;}
-   const parsed=styleFor(node);if(!parsed){clear(node);continue;}
+   if(!node.getClientRects().length){if(cache.has(node))ops.push({node,clear:true});continue;}
+   const r=frame.rect(node),s=frame.style(node);
+   if(!Number.isInteger(r.width)||!Number.isInteger(r.height)||!Number.isInteger(r.x*scale)||!Number.isInteger(r.y*scale)||!Number.isInteger(scale)||r.width<=2||r.height<=2||!['static','relative'].includes(s.position)||s.clipPath!=='none'||(s.outlineStyle!=='none'&&parseFloat(s.outlineOffset)<0)){if(cache.has(node))ops.push({node,clear:true});continue;}
+   const parsed=styleFor(node,frame);if(!parsed){if(cache.has(node))ops.push({node,clear:true});continue;}
    // Empty relief-less buttons have no CSS gadget to replace.
-   if(!parsed.core.image&&!parsed.core.background[3]&&!parsed.core.borderColors.some((c,i)=>c[3]&&parsed.core.borderWidths[i])&&!parsed.outset&&!parsed.core.inset){clear(node);continue;}
-   if(!safeBackdrop(node,r,0)){clear(node);continue;}
+   if(!parsed.core.image&&!parsed.core.background[3]&&!parsed.core.borderColors.some((c,i)=>c[3]&&parsed.core.borderWidths[i])&&!parsed.outset&&!parsed.core.inset){if(cache.has(node))ops.push({node,clear:true});continue;}
+   if(!safeBackdrop(node,r,0,frame)){if(cache.has(node))ops.push({node,clear:true});continue;}
    let margin=0,full=false;
    if(parsed.outset){
     const o=parsed.outset;
     margin=Math.max(0,Math.ceil(o.spread+gtkBlurExtent(o.radius)+Math.max(Math.abs(o.x),Math.abs(o.y))));
-    full=s.overflowX==='visible'&&s.overflowY==='visible'&&safeBackdrop(node,r,margin)&&s.outlineStyle==='none';
+    full=s.overflowX==='visible'&&s.overflowY==='visible'&&safeBackdrop(node,r,margin,frame)&&s.outlineStyle==='none';
    }
    const key=JSON.stringify([r.width,r.height,scale,parsed,full]);const old=cache.get(node);if(old?.key===key)continue;
+   ops.push({node,old,key,parsed,r,full});
+  }
+  for(const op of ops){
+   if(op.clear){clear(op.node);continue;}
+   const r=op.r!,parsed=op.parsed!,full=!!op.full,old=op.old;
    try{
     let w=r.width*scale,h=r.height*scale,pixels:Uint32Array,offset=0;
     if(full){
@@ -111,16 +121,23 @@ export function installGtkButtonDomPaint(doc:Document):()=>void{
     const [t,,,l]=parsed.core.borderWidths;
     Object.assign(canvas.style,{position:'absolute',left:-(l+offset)+'px',top:-(t+offset)+'px',width:w/scale+'px',height:h/scale+'px',maxWidth:'none',maxHeight:'none',pointerEvents:'none',zIndex:'-1'});
     canvas.width=w;canvas.height=h;canvas.getContext('2d')!.putImageData(new ImageData(rgba,w,h),0,0);
-    buttonRaster.set(node,{width:w,height:h,scale,offset,pixels});
-    if(!old)node.prepend(canvas);publishClientRgba(canvas,rgba);node.dataset.vgtkButtonRasterized=full?'box':'interior';cache.set(node,{canvas,key});
-    node.dispatchEvent(new Event('vgtk:button-raster',{bubbles:true}));
-   }catch{clear(node);}
+    buttonRaster.set(op.node,{width:w,height:h,scale,offset,pixels});
+    if(!old)op.node.prepend(canvas);publishClientRgba(canvas,rgba);op.node.dataset.vgtkButtonRasterized=full?'box':'interior';cache.set(op.node,{canvas,key:op.key!});
+    op.node.dispatchEvent(new Event('vgtk:button-raster',{bubbles:true}));
+   }catch{clear(op.node);}
   }
+  observer?.takeRecords();
  }
  function schedule(){if(!disposed&&!pending)pending=doc.defaultView!.requestAnimationFrame(paint);}
- const observer=new MutationObserver(schedule);observer.observe(doc.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:['class','style','hidden','disabled','aria-disabled','aria-checked','data-vgtk-inactive']});
- const events=['pointerover','pointerout','pointerdown','pointerup','focusin','focusout','transitionend','vgtk:theme-changed'];
- for(const e of events)doc.addEventListener(e,schedule,true);
- doc.defaultView?.addEventListener('resize',schedule);doc.defaultView?.addEventListener('scroll',schedule,true);schedule();
- return ()=>{disposed=true;observer.disconnect();resize.disconnect();if(pending)doc.defaultView?.cancelAnimationFrame(pending);for(const e of events)doc.removeEventListener(e,schedule,true);doc.defaultView?.removeEventListener('resize',schedule);doc.defaultView?.removeEventListener('scroll',schedule,true);for(const node of cache.keys())clear(node);style.remove();};
+ const hasButtons=()=>observed.size>0||doc.querySelector('button.g-button[data-vgtk]')!==null;
+ observer=new MutationObserver(records=>{if(painterMutationRelevant(records,doc,()=>observed.size>0))schedule();});
+ observer.observe(doc.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:['class','style','hidden','disabled','aria-disabled','aria-checked','data-vgtk-inactive']});
+ const onPointerOrFocus=(event:Event)=>{if(painterEventRelevant(event,hasButtons,'button.g-button[data-vgtk], [data-vgtk]'))schedule();};
+ const pointerEvents=['pointerover','pointerout','pointerdown','pointerup','focusin','focusout'];
+ const globalEvents=['transitionend','vgtk:theme-changed'];
+ for(const e of pointerEvents)doc.addEventListener(e,onPointerOrFocus,true);
+ for(const e of globalEvents)doc.addEventListener(e,schedule,true);
+ const onScroll=(event:Event)=>{if(painterEventRelevant(event,hasButtons))schedule();};
+ doc.defaultView?.addEventListener('resize',schedule);doc.defaultView?.addEventListener('scroll',onScroll,true);schedule();
+ return ()=>{disposed=true;observer?.disconnect();resize.disconnect();if(pending)doc.defaultView?.cancelAnimationFrame(pending);for(const e of pointerEvents)doc.removeEventListener(e,onPointerOrFocus,true);for(const e of globalEvents)doc.removeEventListener(e,schedule,true);doc.defaultView?.removeEventListener('resize',schedule);doc.defaultView?.removeEventListener('scroll',onScroll,true);for(const node of cache.keys())clear(node);style.remove();};
 }

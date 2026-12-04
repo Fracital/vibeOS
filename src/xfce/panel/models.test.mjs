@@ -35,6 +35,17 @@ test('itembar shrinks proportional to natural-minus-minimum request', () => {
 	assert.deepEqual(result.children.map(({ rect }) => rect.width), [60, 50, 30]);
 });
 
+test('itembar caps shrink reclaim at shrinkLenAvail and shrinks expand items to fit', () => {
+	const bar = new PanelItembar();
+	bar.children = [
+		child(1, ChildOption.None, 100, 100),
+		child(2, ChildOption.Shrink, 80, 40),
+		child(3, ChildOption.Expand, 300),
+	];
+	const result = bar.sizeAllocate({ x: 0, y: 0, width: 300, height: 48 });
+	assert.deepEqual(result.children.map(({ rect }) => rect.width), [100, 40, 160]);
+});
+
 test('itembar small items pack across rows in both orientations', () => {
 	const bar = new PanelItembar();
 	bar.size = 24;

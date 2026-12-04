@@ -5,6 +5,7 @@ import {gtkOutsetShadowOver,type GtkOutsetShadow} from './gtkOutsetShadow';
 import {gtkButtonCorePixels,type GtkButtonCoreStyle} from './gtkButtonPaint';
 import {cssRoundedColor,type Corners} from './roundedLabelPaint';
 import {splitCssList} from './gtkLinearImage';
+import {canvasPaintEnabled} from './pixbufPaint';
 
 type Rect={x:number;y:number;width:number;height:number};
 export function gtkPopupPixels(width:number,height:number,scale:number,box:Rect,decorationCorners:Corners,menu:GtkButtonCoreStyle,shadows:readonly GtkOutsetShadow[]):Uint8ClampedArray<ArrayBuffer>{
@@ -59,6 +60,7 @@ function plain(s:CSSStyleDeclaration):boolean{
  return s.backgroundImage==='none'&&s.transform==='none'&&s.filter==='none'&&s.mixBlendMode==='normal'&&s.clipPath==='none'&&s.opacity==='1'&&s.outlineStyle==='none'&&[s.borderTopWidth,s.borderRightWidth,s.borderBottomWidth,s.borderLeftWidth].every(v=>px(v)===0);
 }
 export function paintGtkPopup(surface:HTMLElement,decoration:HTMLElement,menu:HTMLElement):void{
+ if(!canvasPaintEnabled(surface.ownerDocument))return;
  const doc=surface.ownerDocument,scale=doc.defaultView?.devicePixelRatio??1,old=paints.get(surface);
  // Re-read CSS without the renderer's paint suppression.
  decoration.removeAttribute(painted);menu.removeAttribute(painted);

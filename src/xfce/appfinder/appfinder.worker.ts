@@ -78,7 +78,7 @@ export async function createWorker(context: WorkerContext): Promise<WorkerProgra
 				}
 				if (modelFallback) candidates.push('applications-other');
 				for (const candidate of [...new Set(candidates)]) {
-					const icon = await services.icons.lookup(candidate, size, scale);
+					const icon = await services.icons.lookup(candidate, size, scale, { gicon: true });
 					if (icon) return icon.url;
 				}
 				return undefined;

@@ -206,6 +206,41 @@ test('startup creates the XDG desktop directory before constructing its translat
 	}
 });
 
+test('a right-click before the first menu cache pops the root menu once the cache exists', async () => {
+	const session = fakeSession();
+	const program = await createWorker(session.context);
+	try {
+		const app = program.getApplication();
+		await app.whenIconViewManagerReady();
+		await app.getFileIconManagerHandle()?.settled();
+		const id = app.getDesktops()[0].id;
+		const popups = () => session.messages.filter(message => message.type === 'desktop-menu-popup');
+		const press = button => program.receive({ type: 'desktop-event', payload: { id, event: { type: 'button-press', button, state: 0, x: 300, y: 200, time: 7 } } });
+		// the desktop paints before the worker has built its first menu cache
+		program.backend.menuCache = undefined;
+		const before = popups().length;
+		await press(3);
+		await flush();
+		assert.equal(popups().length, before, 'no popup without a menu');
+		await program.backend.refreshMenus();
+		const menu = await waitFor(() => popups().length > before ? popups().at(-1).payload : null, 'deferred root menu');
+		assert.equal(menu.items[0].label, 'Create Launcher...');
+		assert.equal(menu.button, 3);
+		assert.equal(popups().length, before + 1);
+
+		// a later press replaces the waiting popup
+		program.backend.menuCache = undefined;
+		const second = popups().length;
+		await press(3);
+		await press(1);
+		await program.backend.refreshMenus();
+		await flush();
+		assert.equal(popups().length, second);
+	} finally {
+		await program.dispose();
+	}
+});
+
 test('--arrange asks with the Arrange Icons dialog, sorts on ACCEPT and remembers Do not ask', async () => {
 	const session = fakeSession();
 	const program = await createWorker(session.context);

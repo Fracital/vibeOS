@@ -308,6 +308,12 @@
 	transition: none;
 }
 
+.vo-window.vo-window-loading {
+	opacity: 0 !important;
+	pointer-events: none !important;
+	transition: none !important;
+}
+
 .vo-window.vo-maximized {
 	border-radius: 0;
 	box-shadow: none;
@@ -698,6 +704,24 @@
 }
 #vibeos-root:where(:not([data-xfwm-upstream-compositor="true"]))[data-xfwm-dock-shadow='false'] .vo-panel {
 	box-shadow: none;
+}
+/* the same for a JS port's panel: the window wmHost.mountDock mounts */
+#vibeos-root:where(:not([data-xfwm-upstream-compositor="true"]))[data-xfwm-dock-shadow='true'] [data-wm-kind='dock'] > * {
+	box-shadow: var(--xfwm-shadow-x) var(--xfwm-shadow-y) 24px var(--xfwm-shadow-spread) rgb(0 0 0 / calc(var(--xfwm-shadow-alpha) * 100%));
+}
+/* popup_opacity and show_popup_shadow for a JS port's GtkMenu: its surface
+   (CSD margin included, as a Broadway temp surface) sits on document.body,
+   so xfwmBehavior.ts mirrors the compositor state on <html> */
+html[data-xfwm-compositing='true'] > body > .vgtk-menu-surface {
+	opacity: var(--xfwm-popup-opacity);
+}
+html > body > .vgtk-menu-surface {
+	background: transparent !important;
+	background-color: transparent !important;
+	box-shadow: none !important;
+}
+html:where(:not([data-xfwm-upstream-compositor="true"]))[data-xfwm-popup-shadow='true'] > body > .vgtk-menu-surface > .g-menu {
+	box-shadow: var(--xfwm-shadow-x) var(--xfwm-shadow-y) 24px var(--xfwm-shadow-spread) rgb(0 0 0 / calc(var(--xfwm-shadow-alpha) * 100%));
 }
 
 /* The compositor keeps shadows separate from the window opacity, just like

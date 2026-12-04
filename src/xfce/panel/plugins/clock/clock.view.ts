@@ -117,6 +117,7 @@ export class ClockView extends GtkToggleButton {
 		if (!this.calendarWindow) {
 			// gtk_window_new (GTK_WINDOW_TOPLEVEL); popup_window sets the hints
 			const window = new GtkWindow({ visible: false });
+			window.addCssClass('background');
 			this.calendarWindow = window;
 			window.connect('show', () => this.calendarShow());
 			window.connect('hide', () => this.calendarHide());

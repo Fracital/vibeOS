@@ -4,6 +4,122 @@
 // alpha rounding operation. No inferred colors or screen pixels are used.
 // The pixops chunk must stay dependency-free. The opted-in client producer
 // installs these callbacks without importing desktop code into that chunk.
+
+const vgtkContainerSelector = '[data-vgtk], .g-menubar, .menubar, .vgtk-menu-surface, [data-native-port]';
+
+// Software canvas painters exist for pixel-by-pixel Broadway parity tests.
+// By default vgtk renders pure native DOM/CSS; pass ?native-canvas-paint=1
+// to opt back into software canvas overlays.
+export function canvasPaintEnabled(doc?: Document | null): boolean {
+	try {
+		const search = doc?.defaultView?.location?.search ?? '';
+		return new URLSearchParams(search).get('native-canvas-paint') === '1';
+	} catch {
+		return false;
+	}
+}
+
+export interface FrameDomCache {
+	style(el: HTMLElement): CSSStyleDeclaration;
+	rect(el: HTMLElement): DOMRect;
+}
+
+export function createFrameDomCache(win: Window): FrameDomCache {
+	const styles = new WeakMap<HTMLElement, CSSStyleDeclaration>();
+	const rects = new WeakMap<HTMLElement, DOMRect>();
+	return {
+		style(el: HTMLElement): CSSStyleDeclaration {
+			let value = styles.get(el);
+			if (!value) {
+				value = win.getComputedStyle(el);
+				styles.set(el, value);
+			}
+			return value;
+		},
+		rect(el: HTMLElement): DOMRect {
+			let value = rects.get(el);
+			if (!value) {
+				value = el.getBoundingClientRect();
+				rects.set(el, value);
+			}
+			return value;
+		},
+	};
+}
+
+function isMeasureClone(node: Node): boolean {
+	return node instanceof Element && node.hasAttribute('data-vgtk-measure-clone');
+}
+
+function elementIsOrHasVgtk(node: Node): boolean {
+	if (!(node instanceof Element)) return false;
+	if (isMeasureClone(node)) return false;
+	if (node.tagName === 'STYLE' || node.tagName === 'LINK') return true;
+	if (node.tagName === 'CANVAS' && node.getAttribute('aria-hidden') === 'true') return false;
+	return node.matches(vgtkContainerSelector) || node.querySelector(vgtkContainerSelector) !== null;
+}
+
+export function painterEventRelevant(
+	event: Event,
+	hasTargets: () => boolean,
+	scopeSelector = vgtkContainerSelector,
+): boolean {
+	if (!hasTargets()) return false;
+	const target = event.target;
+	if (!(target instanceof Element)) return false;
+	if (target.closest(scopeSelector)) return true;
+	const related = (event as PointerEvent | FocusEvent).relatedTarget;
+	return related instanceof Element && related.closest(scopeSelector) !== null;
+}
+
+export function painterMutationRelevant(
+	records: readonly MutationRecord[],
+	doc: Document,
+	hasTargets: () => boolean,
+	options?: { characterData?: boolean },
+): boolean {
+	const dpr = doc.defaultView?.devicePixelRatio ?? 1;
+	const integerDpr = Number.isInteger(dpr);
+	for (const record of records) {
+		if (record.type === 'childList') {
+			for (const node of record.addedNodes) {
+				if (isMeasureClone(node)) continue;
+				if (elementIsOrHasVgtk(node)) return true;
+			}
+			for (const node of record.removedNodes) {
+				if (isMeasureClone(node)) continue;
+				if (hasTargets() || elementIsOrHasVgtk(node)) return true;
+			}
+			continue;
+		}
+		if (record.type === 'characterData') {
+			if (!options?.characterData || !hasTargets()) continue;
+			const parent = record.target.parentElement;
+			if (parent && parent.closest('[data-vgtk-measure-clone]')) continue;
+			if (parent && parent.closest(vgtkContainerSelector)) return true;
+			continue;
+		}
+		const target = record.target;
+		if (!(target instanceof Element)) continue;
+		if (target.closest('[data-vgtk-measure-clone]')) continue;
+		// Integer-pixel translation of a desktop frame during drag does not alter GTK geometry or pixels.
+		if (
+			integerDpr &&
+			record.attributeName === 'style' &&
+			target.classList.contains('vo-window') &&
+			target.classList.contains('vo-xfwm-moving')
+		) {
+			continue;
+		}
+		if (target === doc.documentElement || target === doc.body || target === doc.head) return true;
+		if (!hasTargets()) {
+			if (elementIsOrHasVgtk(target)) return true;
+			continue;
+		}
+		if (target.closest(vgtkContainerSelector) || elementIsOrHasVgtk(target)) return true;
+	}
+	return false;
+}
 let clientRasterPublisher:{publish(canvas:HTMLCanvasElement,rgba:Uint8Array|Uint8ClampedArray):void;clear(canvas:HTMLCanvasElement):void}|undefined;
 export function setPixbufRasterPublisher(publisher:typeof clientRasterPublisher):void{clientRasterPublisher=publisher;}
 export interface Pixbuf {width:number;height:number;data:Uint8Array;hasAlpha?:boolean;}
@@ -100,9 +216,9 @@ function simple(style:CSSStyleDeclaration):boolean{
 }
 // A CSD menu's background has been replaced by a renderer-owned opaque
 // center and translucent corners. Never infer a solid color at the edge.
-export function popupSolidBackground(node:HTMLElement,region:{left:number;top:number;right:number;bottom:number}):string|undefined{
+export function popupSolidBackground(node:HTMLElement,region:{left:number;top:number;right:number;bottom:number},frame?:FrameDomCache):string|undefined{
  const color=node.getAttribute('data-vgtk-popup-solid');if(!color)return;
- const r=node.getBoundingClientRect(),s=getComputedStyle(node);
+ const r=frame?frame.rect(node):node.getBoundingClientRect(),s=frame?frame.style(node):getComputedStyle(node);
  if(region.left<r.left||region.top<r.top||region.right>r.right||region.bottom>r.bottom)return;
  const corners=[s.borderTopLeftRadius,s.borderTopRightRadius,s.borderBottomRightRadius,s.borderBottomLeftRadius];
  for(let i=0;i<4;i++){
@@ -112,15 +228,15 @@ export function popupSolidBackground(node:HTMLElement,region:{left:number;top:nu
  }
  return color;
 }
-function solidBackdrop(element:HTMLElement,region:DOMRect):RGB|undefined{
+function solidBackdrop(element:HTMLElement,region:DOMRect,frame?:FrameDomCache):RGB|undefined{
 	let color:RGB|undefined;
 	for(let node:HTMLElement|null=element;node;node=node.parentElement){
-		const style=getComputedStyle(node);
+		const style=frame?frame.style(node):getComputedStyle(node);
 		// Even an opaque child participates in ancestor opacity/filter.
 		if(style.opacity!=='1'||!identityClientFilter(node,style)||style.mixBlendMode!=='normal'||style.transform!=='none')return;
 		if(color)continue;
 		if(style.backgroundImage!=='none')return;
-		const bg=node.hasAttribute('data-vgtk-popup-solid')?popupSolidBackground(node,region):style.backgroundColor;
+		const bg=node.hasAttribute('data-vgtk-popup-solid')?popupSolidBackground(node,region,frame):style.backgroundColor;
 		const value=bg&&rgb(bg);
 		if(!value)return;if(value.alpha===1)color=value.color;else if(value.alpha!==0)return;
 	}
@@ -144,11 +260,16 @@ class PixbufPainter{
 	private readonly seen=new Set<HTMLElement>();
 	private readonly resize=new ResizeObserver(()=>this.schedule());
 	private readonly cache=new Map<string,Promise<Pixbuf>>();
+	private readonly observer:MutationObserver;
 	constructor(private readonly doc:Document){
-		new MutationObserver(()=>this.schedule()).observe(doc.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:['style','class','src','hidden','aria-selected','aria-disabled','data-icon-name']});
-		for(const event of ['resize','scroll','focusin','focusout','pointerover','pointerout','transitionend','vgtk:theme-changed'])doc.defaultView?.addEventListener(event,()=>this.schedule(),true);
+		this.observer=new MutationObserver(records=>{if(painterMutationRelevant(records,doc,()=>this.seen.size>0))this.schedule();});
+		this.observer.observe(doc.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:['style','class','src','hidden','aria-selected','aria-disabled','data-icon-name']});
+		const hasTargets=()=>this.seen.size>0||doc.querySelector('[data-vgtk-pixbuf]')!==null;
+		const onTargeted=(event:Event)=>{if(painterEventRelevant(event,hasTargets))this.schedule();};
+		for(const event of ['focusin','focusout','pointerover','pointerout','scroll'])doc.defaultView?.addEventListener(event,onTargeted,true);
+		for(const event of ['resize','transitionend','vgtk:theme-changed'])doc.defaultView?.addEventListener(event,()=>this.schedule(),true);
 		doc.addEventListener('vgtk:theme-changed',()=>this.schedule());
-		doc.addEventListener('load',()=>this.schedule(),true);
+		doc.addEventListener('load',onTargeted,true);
 	}
 	schedule():void{if(this.pending)return;this.pending=true;this.doc.defaultView?.requestAnimationFrame(()=>{this.pending=false;this.paint();});}
 	private fetch(url:string,allowProfile=false):Promise<Pixbuf>{
@@ -164,69 +285,77 @@ class PixbufPainter{
 	private paint():void{
 		const connected=new Set(this.doc.querySelectorAll<HTMLElement>('[data-vgtk-pixbuf]'));
 		for(const node of this.seen)if(!connected.has(node)){this.resize.unobserve(node);this.seen.delete(node);}
+		const win=this.doc.defaultView;
+		if(!connected.size||!win){this.observer.takeRecords();return;}
+		const frame=createFrameDomCache(win);
+		const actions:Array<()=>void>=[];
 		for(const node of connected){
 			const e=entries.get(node);if(!e)continue;
 			if(!this.seen.has(node)){this.seen.add(node);this.resize.observe(node);}
-			try{this.paintNode(node,e);}catch{restore(node,e);}
+			try{const op=this.paintNode(node,e,frame);if(op)actions.push(op);}catch{actions.push(()=>restore(node,e));}
 		}
+		for(const op of actions)op();
+		this.observer.takeRecords();
 	}
-	private paintNode(node:HTMLElement,e:Entry):void{
-		const style=getComputedStyle(node),entry=e.kind==='entry-icon';
+	private paintNode(node:HTMLElement,e:Entry,frame:FrameDomCache):(()=>void)|undefined{
+		const style=frame.style(node),entry=e.kind==='entry-icon';
 		const symbolic=e.kind==='mask'||entry&&!!style.getPropertyValue('--vgtk-symbolic-png').trim()&&style.getPropertyValue('--vgtk-symbolic-png').trim()!=='none';
 		const source=entry&&!symbolic?/^url\(["']?(.*?)["']?\)$/.exec(style.getPropertyValue('--vgtk-entry-png').trim())?.[1]:symbolic?/^url\(["']?(.*?)["']?\)$/.exec(style.getPropertyValue('--vgtk-symbolic-png').trim())?.[1]:(node as HTMLImageElement).currentSrc;
-		if(!source||!safeSource(source,this.doc)){restore(node,e);return;}
+		if(!source||!safeSource(source,this.doc))return ()=>restore(node,e);
 		if(e.url!==source){restore(node,e);e.url=source;e.source=undefined;e.loading=false;e.failed=false;}
 		if(!e.source&&!e.loading&&!e.failed){e.loading=true;void this.fetch(source,e.kind==='cell-pixbuf').then(p=>{if(e.url===source){e.source=p;e.loading=false;this.schedule();}},()=>{if(e.url===source){e.failed=true;e.loading=false;}});}
-		const p=e.source,rect=node.getBoundingClientRect(),scale=this.doc.defaultView?.devicePixelRatio??1;
-		const bg=node.parentElement&&solidBackdrop(node.parentElement,rect);
+		const p=e.source,rect=frame.rect(node),scale=this.doc.defaultView?.devicePixelRatio??1;
+		const bg=node.parentElement&&solidBackdrop(node.parentElement,rect,frame);
 		const color=symbolic?rgb(style.color):undefined;
-		if(entry){this.paintEntryIcon(node,e,p,bg??undefined,rect,scale,style,symbolic);return;}
-		if(e.kind==='gtk-image'||e.kind==='cell-pixbuf'){
-			this.paintGtkImage(node,e,p,bg??undefined,rect,scale,style);return;
-		}
+		if(entry)return this.paintEntryIcon(node,e,p,bg??undefined,rect,scale,style,symbolic);
+		if(e.kind==='gtk-image'||e.kind==='cell-pixbuf')return this.paintGtkImage(node,e,p,bg??undefined,rect,scale,style,frame);
 		// Only a one-to-one device-pixel allocation, with no scaling,
 		// padding, border, transforms or complex backdrop, is supported.
 		if(!p||!bg||!simple(style)||!node.getClientRects().length||style.visibility!=='visible'||p.width!==rect.width*scale||p.height!==rect.height*scale||!Number.isInteger(rect.x*scale)||!Number.isInteger(rect.y*scale)||
-			['paddingTop','paddingBottom','paddingLeft','paddingRight','borderTopWidth','borderBottomWidth','borderLeftWidth','borderRightWidth'].some(k=>parseFloat(style[k as keyof CSSStyleDeclaration] as string)>0)||symbolic&&(!color||color.alpha!==1)||!symbolic&&(style.position!=='absolute'||!(node as HTMLImageElement).naturalWidth||rgb(style.backgroundColor)?.alpha!==0)){restore(node,e);return;}
+			['paddingTop','paddingBottom','paddingLeft','paddingRight','borderTopWidth','borderBottomWidth','borderLeftWidth','borderRightWidth'].some(k=>parseFloat(style[k as keyof CSSStyleDeclaration] as string)>0)||symbolic&&(!color||color.alpha!==1)||!symbolic&&(style.position!=='absolute'||!(node as HTMLImageElement).naturalWidth||rgb(style.backgroundColor)?.alpha!==0))return ()=>restore(node,e);
 		const key=JSON.stringify([source,bg,color?.color,rect.width,rect.height,style.left,style.top]);
 		if(e.key===key&&e.canvas?.isConnected)return;
-		const canvas=e.canvas??this.doc.createElement('canvas');e.canvas=canvas;canvas.setAttribute('aria-hidden','true');
-		canvas.width=p.width;canvas.height=p.height;
-		Object.assign(canvas.style,{position:'absolute',display:'block',pointerEvents:'none',width:rect.width+'px',height:rect.height+'px',left:symbolic?'0px':style.left,top:symbolic?'0px':style.top,maxWidth:'none',maxHeight:'none'});
-		const context=canvas.getContext('2d',{alpha:false});if(!context)throw Error('Pixmap canvas unavailable');
-		const pixels=compositePixbuf(p,bg,color?.color);
-		context.putImageData(new ImageData(pixels,p.width,p.height),0,0);
-		if(symbolic){e.maskStyle??={position:node.style.position,maskImage:node.style.maskImage,backgroundColor:node.style.backgroundColor};if(style.position==='static')node.style.position='relative';node.style.maskImage='none';node.style.backgroundColor='transparent';node.append(canvas);}
-		else node.after(canvas);
-		clientRasterPublisher?.publish(canvas,pixels);node.setAttribute('data-vgtk-pixbuf-painted','opaque');e.key=key;
+		return ()=>{
+			const canvas=e.canvas??this.doc.createElement('canvas');e.canvas=canvas;canvas.setAttribute('aria-hidden','true');
+			canvas.width=p.width;canvas.height=p.height;
+			Object.assign(canvas.style,{position:'absolute',display:'block',pointerEvents:'none',width:rect.width+'px',height:rect.height+'px',left:symbolic?'0px':style.left,top:symbolic?'0px':style.top,maxWidth:'none',maxHeight:'none'});
+			const context=canvas.getContext('2d',{alpha:false});if(!context)throw Error('Pixmap canvas unavailable');
+			const pixels=compositePixbuf(p,bg,color?.color);
+			context.putImageData(new ImageData(pixels,p.width,p.height),0,0);
+			if(symbolic){e.maskStyle??={position:node.style.position,maskImage:node.style.maskImage,backgroundColor:node.style.backgroundColor};if(style.position==='static')node.style.position='relative';node.style.maskImage='none';node.style.backgroundColor='transparent';node.append(canvas);}
+			else node.after(canvas);
+			clientRasterPublisher?.publish(canvas,pixels);node.setAttribute('data-vgtk-pixbuf-painted','opaque');e.key=key;
+		};
 	}
 	// GtkEntry icons are CSS image/mask gadgets, not img elements.
 	// Resolve the same guest PNG as the theme, then composite directly
 	// on the opaque entry interior (rather than a browser alpha blend).
-	private paintEntryIcon(node:HTMLElement,e:Entry,p:Pixbuf|undefined,bg:RGB|undefined,rect:DOMRect,scale:number,style:CSSStyleDeclaration,symbolic:boolean):void{
+	private paintEntryIcon(node:HTMLElement,e:Entry,p:Pixbuf|undefined,bg:RGB|undefined,rect:DOMRect,scale:number,style:CSSStyleDeclaration,symbolic:boolean):(()=>void)|undefined{
 		const fg=symbolic?rgb(style.color):undefined;
 		if(!p||!bg||!node.getClientRects().length||style.visibility!=='visible'||style.opacity!=='1'||style.filter!=='none'||style.mixBlendMode!=='normal'||style.transform!=='none'||
 			p.width!==rect.width*scale||p.height!==rect.height*scale||!Number.isInteger(rect.x*scale)||!Number.isInteger(rect.y*scale)||
 			[style.paddingLeft,style.paddingRight,style.paddingTop,style.paddingBottom,style.borderLeftWidth,style.borderRightWidth,style.borderTopWidth,style.borderBottomWidth].some(v=>parseFloat(v)!==0)||symbolic&&(!fg||fg.alpha!==1)){
-			restore(node,e);return;
+			return ()=>restore(node,e);
 		}
 		const key=JSON.stringify([e.url,symbolic,bg,fg?.color,rect.width,rect.height,scale]);
 		if(e.key===key&&e.canvas?.isConnected)return;
-		const canvas=e.canvas??this.doc.createElement('canvas');e.canvas=canvas;canvas.setAttribute('aria-hidden','true');
-		canvas.width=p.width;canvas.height=p.height;
-		Object.assign(canvas.style,{position:'absolute',display:'block',pointerEvents:'none',width:rect.width+'px',height:rect.height+'px',left:'0px',top:'0px',maxWidth:'none',maxHeight:'none',margin:'0',padding:'0',border:'0'});
-		const context=canvas.getContext('2d',{alpha:false});if(!context)throw Error('Entry icon canvas unavailable');
-		const pixels=compositePixbuf(p,bg,fg?.color);
-		context.putImageData(new ImageData(pixels,p.width,p.height),0,0);
-		e.entryPosition??=node.style.position;if(style.position==='static')node.style.position='relative';
-		node.append(canvas);clientRasterPublisher?.publish(canvas,pixels);node.setAttribute('data-vgtk-entry-icon-painted','');e.key=key;
+		return ()=>{
+			const canvas=e.canvas??this.doc.createElement('canvas');e.canvas=canvas;canvas.setAttribute('aria-hidden','true');
+			canvas.width=p.width;canvas.height=p.height;
+			Object.assign(canvas.style,{position:'absolute',display:'block',pointerEvents:'none',width:rect.width+'px',height:rect.height+'px',left:'0px',top:'0px',maxWidth:'none',maxHeight:'none',margin:'0',padding:'0',border:'0'});
+			const context=canvas.getContext('2d',{alpha:false});if(!context)throw Error('Entry icon canvas unavailable');
+			const pixels=compositePixbuf(p,bg,fg?.color);
+			context.putImageData(new ImageData(pixels,p.width,p.height),0,0);
+			e.entryPosition??=node.style.position;if(style.position==='static')node.style.position='relative';
+			node.append(canvas);clientRasterPublisher?.publish(canvas,pixels);node.setAttribute('data-vgtk-entry-icon-painted','');e.key=key;
+		};
 	}
 
 	// GtkImage retains its allocation and semantic image. For an actual
 	// opaque solid backdrop paint the device-size pixbuf with GDK's integer
 	// OVER instead of browser-specific alpha rounding. The sibling canvas
 	// occupies only the intrinsic image rectangle, not the widget allocation.
-	private paintGtkImage(node:HTMLElement,e:Entry,p:Pixbuf|undefined,bg:RGB|undefined,rect:DOMRect,scale:number,style:CSSStyleDeclaration):void{
+	private paintGtkImage(node:HTMLElement,e:Entry,p:Pixbuf|undefined,bg:RGB|undefined,rect:DOMRect,scale:number,style:CSSStyleDeclaration,frame:FrameDomCache):(()=>void)|undefined{
 		const cell=e.kind==='cell-pixbuf';
 		const [x,y]=cell?[0,0]:style.objectPosition.split(' ').map(v=>/^[-.0-9]+px$/.test(v)?parseFloat(v):NaN);
 		const w=p?p.width/scale:0,h=p?p.height/scale:0;
@@ -242,41 +371,49 @@ class PixbufPainter{
 		// a scaled or letterboxed browser image.
 		const contentWidth=rect.width-px(style.borderLeftWidth)-px(style.borderRightWidth)-px(style.paddingLeft)-px(style.paddingRight);
 		const contentHeight=rect.height-px(style.borderTopWidth)-px(style.borderBottomWidth)-px(style.paddingTop)-px(style.paddingBottom);
-		if(cell&&(!p||!nativeCellPixbufSize(p,contentWidth,contentHeight,scale)||!['contain','fill','none'].includes(style.objectFit))){restore(node,e);return;}
+		if(cell&&(!p||!nativeCellPixbufSize(p,contentWidth,contentHeight,scale)||!['contain','fill','none'].includes(style.objectFit)))return ()=>restore(node,e);
 		const integral=Number.isInteger(left*scale)&&Number.isInteger(top*scale);
 		// gtk_icon_info_load_symbolic_for_context resolves the palette
 		// before rendering, even if a fractional browser allocation prevents
 		// an exact opaque OVER. Never display raw palette-weight RGB there.
 		const backing=integral?bg:undefined;
-		if(!p||(!backing&&!palette)||e.symbolic&&!palette||!simple(style)||!cell&&style.objectFit!=='none'||style.visibility!=='visible'||!image.complete||!node.getClientRects().length||!Number.isFinite(x+y)||w>node.clientWidth||h>node.clientHeight||x<0||y<0||x+w>node.clientWidth||y+h>node.clientHeight){restore(node,e);return;}
-		const key=JSON.stringify([e.url,backing,palette,rect.x,rect.y,rect.width,rect.height,scale,x,y]);
+		if(!p||(!backing&&!palette)||e.symbolic&&!palette||!simple(style)||!cell&&style.objectFit!=='none'||style.visibility!=='visible'||!image.complete||!node.getClientRects().length||!Number.isFinite(x+y)||w>node.clientWidth||h>node.clientHeight||x<0||y<0||x+w>node.clientWidth||y+h>node.clientHeight)return ()=>restore(node,e);
+		const parentRect=node.parentElement?frame.rect(node.parentElement):undefined;
+		const relX=parentRect?Math.round((rect.left-parentRect.left)*1000):Math.round(rect.x*1000);
+		const relY=parentRect?Math.round((rect.top-parentRect.top)*1000):Math.round(rect.y*1000);
+		const key=JSON.stringify([e.url,backing,palette,relX,relY,rect.width,rect.height,scale,x,y]);
 		if(e.key===key&&e.canvas?.isConnected&&e.canvas.parentElement===node.parentElement)return;
-		const canvas=e.canvas??this.doc.createElement('canvas');e.canvas=canvas;canvas.setAttribute('aria-hidden','true');
-		if(cell)canvas.dataset.vgtkCellPixbufOverlay='';
-		canvas.width=p.width;canvas.height=p.height;
-		Object.assign(canvas.style,{position:'absolute',display:'block',pointerEvents:'none',width:w+'px',height:h+'px',left:'0px',top:'0px',maxWidth:'none',maxHeight:'none',margin:'0',padding:'0',border:'0',zIndex:'0'});
-		if(canvas.parentElement!==node.parentElement)node.after(canvas);
-		const base=canvas.getBoundingClientRect();
-		canvas.style.left=(left-base.left)+'px';canvas.style.top=(top-base.top)+'px';
-		const colored=palette?colorSymbolicPixbuf(p,palette):p;
-		const context=canvas.getContext('2d',{alpha:true});if(!context){restore(node,e);return;}
-		const pixels=backing?compositePixbuf(colored,backing):new Uint8ClampedArray(colored.data);
-		context.putImageData(new ImageData(pixels,p.width,p.height),0,0);
-		clientRasterPublisher?.publish(canvas,pixels);
-		node.setAttribute('data-vgtk-pixbuf-painted',backing?'opaque':'symbolic');e.key=key;
+		return ()=>{
+			const canvas=e.canvas??this.doc.createElement('canvas');e.canvas=canvas;canvas.setAttribute('aria-hidden','true');
+			if(cell)canvas.dataset.vgtkCellPixbufOverlay='';
+			canvas.width=p.width;canvas.height=p.height;
+			Object.assign(canvas.style,{position:'absolute',display:'block',pointerEvents:'none',width:w+'px',height:h+'px',left:'0px',top:'0px',maxWidth:'none',maxHeight:'none',margin:'0',padding:'0',border:'0',zIndex:'0'});
+			if(canvas.parentElement!==node.parentElement)node.after(canvas);
+			const base=canvas.getBoundingClientRect();
+			canvas.style.left=(left-base.left)+'px';canvas.style.top=(top-base.top)+'px';
+			const colored=palette?colorSymbolicPixbuf(p,palette):p;
+			const context=canvas.getContext('2d',{alpha:true});if(!context){restore(node,e);return;}
+			const pixels=backing?compositePixbuf(colored,backing):new Uint8ClampedArray(colored.data);
+			context.putImageData(new ImageData(pixels,p.width,p.height),0,0);
+			clientRasterPublisher?.publish(canvas,pixels);
+			node.setAttribute('data-vgtk-pixbuf-painted',backing?'opaque':'symbolic');e.key=key;
+		};
 	}
 
 }
 export function nativeCellPixbufSize(pixbuf:Pick<Pixbuf,'width'|'height'>,width:number,height:number,scale:number):boolean{
 	return width>0&&height>0&&scale>0&&pixbuf.width===width*scale&&pixbuf.height===height*scale;
 }
-export function paintPixbuf(node:HTMLElement,kind:'image'|'mask'|'gtk-image'|'entry-icon'|'cell-pixbuf'='image'):void{
+export function paintPixbuf(node:HTMLElement,kind:'image'|'mask'|'gtk-image'|'entry-icon'|'cell-pixbuf'='image',force=false):void{
+	if(!force&&!canvasPaintEnabled(node.ownerDocument))return;
 	if(entries.has(node))return;entries.set(node,{kind});node.setAttribute('data-vgtk-pixbuf','');
 	let painter=painters.get(node.ownerDocument);if(!painter){painter=new PixbufPainter(node.ownerDocument);painters.set(node.ownerDocument,painter);}
 	painter.schedule();
 }
 export function paintScaledGtkImage(node:HTMLImageElement,pixbuf:Pixbuf,symbolic=false):void{
-	clearPixbuf(node);paintPixbuf(node,'gtk-image');
+	clearPixbuf(node);
+	if(!symbolic&&!canvasPaintEnabled(node.ownerDocument))return;
+	paintPixbuf(node,'gtk-image',symbolic);
 	const entry=entries.get(node)!;entry.source=pixbuf;entry.url=node.currentSrc;entry.symbolic=symbolic;
 }
 export function clearPixbuf(node:HTMLElement):void{const e=entries.get(node);if(e)restore(node,e);entries.delete(node);node.removeAttribute('data-vgtk-pixbuf');}

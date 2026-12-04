@@ -358,7 +358,7 @@ try {
 	assert.equal(vm.overflow, 'hidden', 'VM viewport is still scrollable');
 	assert.ok(vm.width[0] <= vm.width[1] + 1 && vm.height[0] <= vm.height[1] + 1, 'VM canvas spills outside available window');
 		const emulatorMenus = await tab.eval('[...document.querySelectorAll(".vibe-emulator-menubar .vo-gtk-menubar-item")].map(item => item.textContent)');
-		assert.deepEqual(emulatorMenus, ['Machine', 'State', 'View', 'Systems', 'Online'], 'The emulator menubar is missing');
+		assert.deepEqual(emulatorMenus, ['Machine', 'State', 'View', 'Systems'], 'The emulator menubar is missing');
 		// a press on the menubar item, a move onto the menu item and a release, as GtkMenuShell takes them
 		const pickEmulatorMenu = (menu, item) => tab.eval(`(() => {
 			const head = [...document.querySelectorAll('.vibe-emulator-menubar .vo-gtk-menubar-item')].find(node => node.textContent === ${JSON.stringify(menu)});

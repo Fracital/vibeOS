@@ -16,9 +16,9 @@ export async function chooseSession(host: Pick<SessionHostExtension,'openBootMod
 	const result = new Promise<ChooserResult>(resolve=>{settle=resolve;});
 	try {
 		const [add,remove,logout] = await Promise.all([
-			services.icons.lookup('list-add-symbolic',16,scale),
-			services.icons.lookup('list-remove-symbolic',16,scale),
-			services.icons.lookup('application-exit',16,scale),
+			services.icons.lookup('list-add-symbolic',16,scale,{gicon:true}),
+			services.icons.lookup('list-remove-symbolic',16,scale,{gicon:true}),
+			services.icons.lookup('application-exit',16,scale,{gicon:true}),
 		]);
 		const render = () => ctx.send('chooser-model',{
 			...chooser.model(),addIcon:add?.url,removeIcon:remove?.url,logoutIcon:logout?.url,

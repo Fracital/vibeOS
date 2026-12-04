@@ -117,13 +117,16 @@ export class PanelModuleFactory {
 	private async loadModulesDir(datadir: string, libdir: string): Promise<void> {
 		const names = await this.files.readDir(datadir);
 		if (names === null) return;
-		for (const name of names) {
-			if (!name.endsWith('.desktop')) continue;
-			const filename = datadir + '/' + name;
-			const internalName = name.slice(0, name.lastIndexOf('.'));
-			if (this.modules.has(internalName)) continue;
-			const module = await PanelModule.newFromDesktopFile(this.files, filename, internalName, libdir, PanelModuleFactory.forceAllRunMode, messageLocale(this.env));
-			if (module === null) continue;
+		const candidates = names
+			.filter(name => name.endsWith('.desktop'))
+			.map(name => ({ filename: datadir + '/' + name, internalName: name.slice(0, name.lastIndexOf('.')) }))
+			.filter(({ internalName }) => !this.modules.has(internalName));
+		const loaded = await Promise.all(candidates.map(async ({ filename, internalName }) => ({
+			internalName,
+			module: await PanelModule.newFromDesktopFile(this.files, filename, internalName, libdir, PanelModuleFactory.forceAllRunMode, messageLocale(this.env)),
+		})));
+		for (const { internalName, module } of loaded) {
+			if (module === null || this.modules.has(internalName)) continue;
 			module.factory = this;
 			this.modules.set(internalName, module);
 			if (!this.hasLauncherModule) this.hasLauncherModule = internalName === LAUNCHER_PLUGIN_NAME;

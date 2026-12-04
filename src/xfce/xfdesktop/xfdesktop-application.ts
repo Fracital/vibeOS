@@ -26,6 +26,7 @@ import { windowlistPopulate, type WindowListMenu } from './windowlist.ts';
 import type { MenuIcon, MenuItem } from './messages.ts';
 import { checkBoolOption, parseLocalOptions } from './options.ts';
 import { XfceSessionClient, XfceSessionClientPriority, type XfceSessionClientOptionGroup } from './xfce-session-client.ts';
+import { bootMark } from '../../vgtk/platform/bootTrace.ts';
 import { XfdesktopBackdropManager } from './backdrop/xfdesktop-backdrop-manager.ts';
 import { GdkScreen, XfceDesktop } from './xfce-desktop.ts';
 import { GDK_CONTROL_MASK, GDK_SHIFT_MASK, type XfceDesktopEvent, type XfceDesktopHandle } from './xfce-desktop-handle.ts';
@@ -197,7 +198,13 @@ export interface XfdesktopApplicationOptions {
 	/** menu.c and windowlist.c state, and the menu items they populate with. */
 	desktopMenu: DesktopMenu;
 	windowListMenu: WindowListMenu;
-	menuItems: { applications(): MenuItem[]; applicationsIcon(): MenuIcon | undefined; windows(): MenuItem[] };
+	menuItems: {
+		applications(): MenuItem[]; applicationsIcon(): MenuIcon | undefined; windows(): MenuItem[];
+		/** The worker's menu cache exists (it is built after the desktop first paints). */
+		ready?(): boolean;
+		/** Runs CALLBACK once the menu cache exists. */
+		whenReady?(callback: () => void): void;
+	};
 	/** g_get_user_special_dir (G_USER_DIRECTORY_DESKTOP). */
 	desktopDirectory: string;
 	/** The existing icon code the manager adapters drive. */
@@ -637,6 +644,7 @@ export class XfdesktopApplication extends GObject implements XfdesktopFileIconMa
 			desktop.connect('popup-menu', () => this.xfceDesktopPopupMenu(desktop)),
 			desktop.connect('delete-event', () => this.xfceDesktopDeleteEvent()),
 		);
+		bootMark('xfdesktop:button-press-connected');
 		this.desktopHandlers.set(desktop, handlers);
 
 		if (this.options.windowing === 'x11') {
@@ -1093,8 +1101,24 @@ export class XfdesktopApplication extends GObject implements XfdesktopFileIconMa
 	private readonly windowlistPopulateFunc: PopulateMenuFunc = (menu, _scaleFactor) =>
 		windowlistPopulate(menu, this.options.menuItems.windows(), this.options.windowListMenu.settings().show);
 
+	// The latest do_menu_popup request (see doMenuPopup).
+	private menuRequest = 0;
+
 	// xfdesktop-application.c do_menu_popup
 	private doMenuPopup(desktop: XfceDesktop, button: number, x: number, y: number, activateTime: number, populateFromIconView: boolean, populateFunc: PopulateMenuFunc): void {
+		// do_menu_popup builds the menu while it pops it up. The port's menu
+		// cache is built in the worker after the desktop first paints, and a
+		// right-click before then found no menu and was dropped: the desktop
+		// ignored right-clicks for 10 to 30 s after it appeared (2026-12-02).
+		// Wait for the cache instead; a newer request replaces this one.
+		const request = ++this.menuRequest;
+		const items = this.options.menuItems;
+		if (items.ready && items.whenReady && !items.ready()) {
+			items.whenReady(() => {
+				if (request === this.menuRequest) this.doMenuPopup(desktop, button, x, y, activateTime, populateFromIconView, populateFunc);
+			});
+			return;
+		}
 		let menu: MenuItem[] | null = null;
 		let menuParent: string | null = null;
 		let activate: ((action: string, time: number) => void) | undefined;
@@ -1198,11 +1222,14 @@ export class XfdesktopApplication extends GObject implements XfdesktopFileIconMa
 
 	// xfdesktop-application.c xfce_desktop_button_press_event
 	private xfceDesktopButtonPressEvent(desktop: XfceDesktop, evt: XfceDesktopEvent): boolean {
+		bootMark('xfdesktop:button-press-event');
 		this.currentEventTime = evt.time ?? 0;
 		const button = evt.button ?? 0;
 		const state = evt.state ?? 0;
 
 		this.updateActiveDesktop(desktop);
+		// any later press replaces a menu popup still waiting for the cache
+		this.menuRequest++;
 
 		if (evt.type === 'button-press') {
 			if (button === 3 || (button === 1 && (state & GDK_SHIFT_MASK))) {

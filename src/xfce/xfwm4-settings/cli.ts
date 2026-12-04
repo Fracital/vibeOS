@@ -182,7 +182,7 @@ export async function runSettingsProgram(io: NativeCliInvocation, services: Plat
 	const icons: Record<string, string> = {};
 	for (const name of chromeIcons) {
 		try {
-			const icon = await services.icons.lookup(name, 16, 1);
+			const icon = await services.icons.lookup(name, 16, 1, { gicon: true });
 			if (icon?.url) icons[name] = icon.url;
 		} catch { /* the button keeps its label only */ }
 	}
@@ -223,7 +223,7 @@ export async function runSettingsProgram(io: NativeCliInvocation, services: Plat
 			const urls: Record<string, string> = {};
 			for (const {name, size} of extra) {
 				try {
-					const icon = await services.icons.lookup(name, size, 1);
+					const icon = await services.icons.lookup(name, size, 1, { gicon: true });
 					if (icon?.url) urls[name] = icon.url;
 				} catch { /* the image stays empty */ }
 			}

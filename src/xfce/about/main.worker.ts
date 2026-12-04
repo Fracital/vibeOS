@@ -206,7 +206,7 @@ export async function createWorker(context: WorkerContext, process: AboutProcess
 		const monitor = display.monitors().find(m => m.id === display.activeMonitor()) ?? display.monitors()[0];
 		const scale = Math.max(1, Math.ceil(monitor?.scale ?? 1));
 		const entries = await Promise.all(names.map(async ([name, size]) => {
-			try { return [name, (await icons.lookup(name, size, scale))?.url ?? '']; }
+			try { return [name, (await icons.lookup(name, size, scale, { gicon: true }))?.url ?? '']; }
 			catch { return [name, '']; }
 		}));
 		if (!disposed && current === generation) context.send('icons', Object.fromEntries(entries));

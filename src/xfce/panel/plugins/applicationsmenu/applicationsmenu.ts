@@ -141,9 +141,9 @@ export class ApplicationsMenuPlugin {
 
 	// applications_menu_plugin_construct: load the menu, default the editor
 	async construct(): Promise<ApplicationsMenuState> {
-		this.nodes = await this.setGarconMenu();
 		if (!this.menuEditor) this.menuEditor = DEFAULT_EDITOR;
-		const state = await this.state();
+		const [nodes, state] = await Promise.all([this.setGarconMenu(), this.state(false)]);
+		state.nodes = nodes;
 		this.isConstructed = true;
 		return state;
 	}
@@ -168,22 +168,26 @@ export class ApplicationsMenuPlugin {
 				return '';
 			}
 		}
-		return (await this.services.icons.lookup(source, size, this.scale))?.url ?? '';
+		return (await this.services.icons.lookup(source, size, this.scale, { gicon: true }))?.url ?? '';
 	}
 
 	// the worker half of applications_menu_plugin_size_changed: the icon
 	// size is the panel icon size times nrows unless "small"
-	private async state(): Promise<ApplicationsMenuState> {
+	private async state(includeNodes = true): Promise<ApplicationsMenuState> {
 		const iconSize = this.small ? this.panelIconSize : this.panelIconSize * this.nrows;
 		// applications_menu_plugin_init labels the button DEFAULT_TITLE until
 		// a bound "button-title" replaces it; an empty title has no tooltip
 		const title = this.buttonTitle ?? DEFAULT_TITLE;
+		const [icon, editorPath] = await Promise.all([
+			this.imageFromSource(this.buttonIcon, iconSize),
+			findProgramInPath(this.menuEditor ?? DEFAULT_EDITOR, this.services),
+		]);
 		return {
 			title, tooltip: title,
 			showButtonTitle: this.showButtonTitle, small: this.small,
-			icon: await this.imageFromSource(this.buttonIcon, iconSize), iconSize,
-			editorFound: (await findProgramInPath(this.menuEditor ?? DEFAULT_EDITOR, this.services)) !== undefined,
-			nodes: this.nodes,
+			icon, iconSize,
+			editorFound: editorPath !== undefined,
+			nodes: includeNodes ? this.nodes : [],
 		};
 	}
 

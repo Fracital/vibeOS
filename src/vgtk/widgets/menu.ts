@@ -169,7 +169,7 @@ export class GtkMenu extends GtkContainer {
 				this.surface=document.createElement('div');
 				this.surface.className='g-window background csd popup vgtk-menu-surface';
 				this.decoration=document.createElement('div');this.decoration.className='g-decoration';
-				Object.assign(this.surface.style,{position:'fixed',display:'flex',flexDirection:'column',zIndex:'10000',pointerEvents:'none',boxSizing:'content-box',margin:'0',border:'0'});
+				Object.assign(this.surface.style,{position:'fixed',display:'flex',flexDirection:'column',zIndex:'10000',pointerEvents:'none',boxSizing:'content-box',margin:'0',border:'0',background:'transparent',backgroundColor:'transparent',boxShadow:'none'});
 				Object.assign(this.decoration.style,{position:'absolute',margin:'0',pointerEvents:'none'});
 				this.surface.append(this.decoration,this.element);
 				Object.assign(this.element.style,{position:'relative',left:'auto',top:'auto',zIndex:'1',pointerEvents:'auto',margin:'0'});
@@ -187,7 +187,23 @@ export class GtkMenu extends GtkContainer {
 		this.popupListeners?.abort();
 		this.popupListeners = new AbortController();
 		document.addEventListener('pointerdown', event => {
-			if (!this.containsPopup(event.target as Node)) this.popdown();
+			if (this.containsPopup(event.target as Node)) return;
+			const anchor = this.anchorWidget?.element;
+			const onAnchor = Boolean(anchor && event.target instanceof Node && anchor.contains(event.target));
+			this.popdown();
+			if (onAnchor && event.button === 0) {
+				event.stopPropagation();
+				event.preventDefault();
+				const swallow = (e: Event) => {
+					if (anchor && e.target instanceof Node && anchor.contains(e.target)) {
+						e.stopPropagation();
+						e.preventDefault();
+					}
+				};
+				document.addEventListener('click', swallow, true);
+				const release = () => setTimeout(() => document.removeEventListener('click', swallow, true), 0);
+				document.addEventListener('pointerup', release, { capture: true, once: true });
+			}
 		}, { capture: true, signal: this.popupListeners.signal });
 		// A menu bar's menus (anchored at a GtkMenuBar item) share the bar's
 		// own key and focus handling, and a GtkPopover does not grab here.

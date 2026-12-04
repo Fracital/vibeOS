@@ -212,12 +212,15 @@ const selector = [
 	'.vo-windows > .vo-window',
 	'.vo-gtk-overlay:not(.vo-gtk-underlay) > .vo-gtk-surface',
 	'.vo-panel',
+	'[data-wm-kind="dock"] > *',
 	'.vo-application-menu',
 	'.vo-panel-popup',
 	'.vo-directory-menu-popup',
 	'.vo-desktop-popup',
 	'.vo-xfwm-tabwin',
 ].join(',');
+
+const outsidePopupSelector = '.vgtk-menu-surface';
 
 // Track only WM surfaces and their geometry, not the contents of windows.
 // A drag repositions its retained image; neither GTK damage nor an HTML
@@ -232,7 +235,7 @@ export const installCompositorShadows = (root: HTMLElement, settings: () => Comp
 		if (!entry) return;
 		const { shadow } = entry;
 		const isFrame = target.classList.contains('vo-window');
-		const dock = target.classList.contains('vo-panel') || target.dataset.gtkShell === 'panel' || target.dataset.gtkCompositor === 'dock';
+		const dock = target.classList.contains('vo-panel') || target.dataset.gtkShell === 'panel' || target.dataset.gtkCompositor === 'dock' || target.parentElement?.dataset.wmKind === 'dock';
 		const popup = target.dataset.gtkTemp != null || target.dataset.gtkCompositor === 'popup' || !isFrame && !dock && !target.classList.contains('vo-gtk-surface');
 		const regular = isFrame || target.dataset.gtkCompositor === 'frame';
 		const allowed = target.dataset.gtkCompositor !== 'none' && (dock ? options.dock : popup ? options.popup : regular && options.frame);
@@ -312,7 +315,7 @@ export const installCompositorShadows = (root: HTMLElement, settings: () => Comp
 		}
 		if (!changed) return;
 		for (const [target, entry] of targets) {
-			if (!root.contains(target) || !target.matches(selector)) remove(target);
+			if (!root.contains(target) ? !isOutsidePopup(target) : !target.matches(selector)) remove(target);
 			else if (entry.shadow.nextElementSibling !== target) {
 				target.before(entry.shadow);
 				queue(target);
@@ -321,6 +324,23 @@ export const installCompositorShadows = (root: HTMLElement, settings: () => Comp
 	});
 	children.observe(root, { childList: true, subtree: true });
 	discover(root);
+	// A JS port's GtkMenu maps its surface on document.body, outside ROOT,
+	// like an override-redirect window; xfwm4 composites it as a popup.
+	const body = root.ownerDocument.body;
+	const isOutsidePopup = (target: HTMLElement): boolean => target.parentElement === body && target.matches(outsidePopupSelector);
+	const popups = new MutationObserver(() => {
+		for (const node of body.children) if (node instanceof HTMLElement && isOutsidePopup(node)) add(node);
+		for (const [target, entry] of [...targets]) {
+			if (root.contains(target)) continue;
+			if (!isOutsidePopup(target)) remove(target);
+			else if (entry.shadow.nextElementSibling !== target) {
+				target.before(entry.shadow);
+				queue(target);
+			}
+		}
+	});
+	popups.observe(body, { childList: true });
+	for (const node of body.children) if (node instanceof HTMLElement && isOutsidePopup(node)) add(node);
 	const refresh = (): void => {
 		options = settings();
 		for (const target of targets.keys()) queue(target);
@@ -332,6 +352,7 @@ export const installCompositorShadows = (root: HTMLElement, settings: () => Comp
 		refresh,
 		dispose: () => {
 			children.disconnect();
+			popups.disconnect();
 			shell.disconnect();
 			sizes.disconnect();
 			window.removeEventListener('resize', refresh);

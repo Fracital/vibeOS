@@ -74,8 +74,8 @@ export async function createWorker(context: WorkerContext & { pid?: number; sear
 				icons.lookup('preferences-system-symbolic', 16, 2, { symbolic: true }),
 				identifyEnabled ? icons.lookup('xc_crosshair-symbolic', 16, 1, { symbolic: true }) : undefined,
 				identifyEnabled ? icons.lookup('xc_crosshair-symbolic', 16, 2, { symbolic: true }) : undefined,
-				icons.lookup('edit-clear', 16, 1),
-				icons.lookup('edit-clear', 16, 2),
+				icons.lookup('edit-clear', 16, 1, { gicon: true }),
+				icons.lookup('edit-clear', 16, 2, { gicon: true }),
 			]);
 			if (!disposed && generation === iconGeneration) {
 				settingsIconUrls = [icon1?.url, icon2?.url];

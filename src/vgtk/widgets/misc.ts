@@ -727,12 +727,14 @@ export class GtkTooltip extends GObject implements TooltipWindowHost {
 			this.window={root,box,image,label};
 		}
 		const root=this.window.root;
+		root.hidden=false;
+		root.style.display='flex';
 		applyThemeScope(root,themeScopeOf(widget.element)??defaultThemeScope);
 		if(!root.isConnected)widget.element.ownerDocument.body.append(root);
 		this.syncWindow();
 		return root;
 	}
-	hideWindow():void{if(this.window)this.window.root.hidden=true;}
+	hideWindow():void{if(this.window){this.window.root.hidden=true;this.window.root.style.display='none';}}
 	override dispose():void{
 		if(this.window){this.window.box.destroy();this.window.root.remove();this.window=undefined;}
 		super.dispose();

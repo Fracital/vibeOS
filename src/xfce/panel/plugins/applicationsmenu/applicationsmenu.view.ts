@@ -28,13 +28,17 @@ export class ApplicationsMenuView extends GtkToggleButton {
 	private readonly box: GtkBox;
 	private readonly image: GtkImage;
 	private readonly label: GtkLabel;
+	private readonly activateMenu: (id: string) => void;
+	private menuPopulated = false;
 	private shown = false;
 
 	constructor(private readonly options: ApplicationsMenuViewOptions, activate: (id: string) => void, private readonly blockAutohide: (block: boolean) => void) {
 		const state = options.state;
 		super({ visible: true, relief: 'none', name: 'applicationmenu-button', 'tooltip-text': state.tooltip });
+		this.activateMenu = activate;
 		this.addCssClass('panel-convenience-button');
-		this.box = new GtkBox({ visible: true, orientation: 'horizontal', spacing: 2 });
+		this.box = new GtkBox({ visible: true, orientation: 'horizontal', spacing: 4 });
+		this.box.element.style.padding = '0 4px';
 		this.add(this.box);
 		this.image = new GtkImage({ visible: true, src: state.icon, 'pixel-size': state.iconSize });
 		this.box.packStart(this.image, !state.showButtonTitle, !state.showButtonTitle);
@@ -42,7 +46,6 @@ export class ApplicationsMenuView extends GtkToggleButton {
 		this.label = new GtkLabel({ visible: state.showButtonTitle, 'no-show-all': !state.showButtonTitle, label: state.title, angle: options.mode === 1 ? 270 : 0 });
 		this.box.packStart(this.label, false, false);
 		this.sizeChanged();
-		this.populate(this.menu, state.nodes, activate);
 		// the toggle state is driven by the menu only, never by a click
 		this.setDefaultHandler('clicked', () => {}, 'first');
 		this.connect('button-press-event', (_, event: PointerEvent) => {
@@ -96,6 +99,10 @@ export class ApplicationsMenuView extends GtkToggleButton {
 	// does neither
 	private popup(atPointer: boolean, pointer?: { clientX: number; clientY: number }): void {
 		if (this.menu.getProperty<boolean>('visible')) return;
+		if (!this.menuPopulated) {
+			this.menuPopulated = true;
+			this.populate(this.menu, this.options.state.nodes, this.activateMenu);
+		}
 		this.shown = !atPointer;
 		if (atPointer && pointer) {
 			this.menu.popupAtPointer(pointer, this);

@@ -84,7 +84,6 @@ export class GtkLabel extends GtkWidget implements MnemonicLabel {
 	constructor(properties: WidgetProperties = {}) {
 		super({ label: '', 'use-markup': false, 'use-underline': false, attributes:null, 'mnemonic-widget': undefined, 'mnemonic-keyval': GDK_KEY_VoidSymbol, wrap: false, ellipsize: 'none', xalign: 0.5, yalign: 0.5, angle: 0, ...properties }, 'label', 'span');
 		this.element.style.display = 'inline-flex';
-		if (this.getProperty<number>('width-request') < 0) this.element.style.minWidth = '0';
 		this.content = document.createElement('span');
 		installRoundedLabelPaint(this.element.ownerDocument);
 		this.element.append(this.content);
@@ -145,16 +144,19 @@ export class GtkLabel extends GtkWidget implements MnemonicLabel {
 		const wrap = this.getProperty<boolean>('wrap');
 		const ellipsize = this.getProperty<string>('ellipsize');
 		this.content.style.whiteSpace = wrap ? 'pre-wrap' : 'pre';
+		this.element.style.overflow = ellipsize === 'none' ? '' : 'hidden';
 		this.content.style.overflow = ellipsize === 'none' ? '' : 'hidden';
 		this.content.style.textOverflow = ellipsize === 'none' ? '' : 'ellipsis';
-		this.content.style.minWidth = '0';
 		const maxChars=this.getProperty<number>('max-width-chars')??-1;
 		const chars=this.getProperty<number>('width-chars')??-1;
-		this.content.style.maxWidth=maxChars>=0?maxChars+'ch':'';
-		this.content.style.minWidth=chars>=0?chars+'ch':'0';
+		const shrinks=wrap||ellipsize!=='none'||maxChars>=0;
+		if(this.getProperty<number>('width-request')<0)this.element.style.minWidth=shrinks?'0':'';
+		this.content.style.maxWidth=maxChars>=0?maxChars+'ch':ellipsize!=='none'?'100%':'';
+		this.content.style.minWidth=chars>=0?chars+'ch':shrinks?'0':'';
 		const justify=this.getProperty<string>('justify')??'left';
 		this.content.style.textAlign=justify==='fill'?'justify':justify;
 		this.content.style.userSelect=this.getProperty('selectable')?'text':'';
+		this.content.style.cursor=this.getProperty('selectable')?'text':'';
 		this.content.style.overflowWrap=wrap?'break-word':'';
 
 		this.content.style.transform = this.getProperty<number>('angle') ? 'rotate(' + -this.getProperty<number>('angle') + 'deg)' : '';

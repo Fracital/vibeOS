@@ -69,10 +69,14 @@ test('a failed call is reported and a failed connect is retried on the next tick
 	} finally { stop(); }
 });
 
-test('the session page keeps the wasm xfconfd it starts alive, and stages the module', () => {
+test('the session page keeps the wasm or JS xfconfd it starts alive, and stages the module', () => {
 	const page = readFileSync(new URL('../../vibeos-session-wasm/www/vibeos-session.mjs', import.meta.url), 'utf8');
-	assert.match(page, /await waitForXfconfd\(xfconfd\);\n\t\t\/\/ [^\n]*\n\t\tconst \{ keepXfconfdAlive \} = await import\('\.\/xfconfd-keepalive\.mjs'\);/);
-	assert.match(page, /exited: kernel\.exited\(xfconfd\.pid\)/);
+	// both daemons run the 300 s lifecycle timer: the wasm one it spawns and
+	// the JS port's page process (src/xfce/xfconfd/port.ts)
+	assert.match(page, /await waitForXfconfd\(xfconfd\);\n\t\txfconfdPid = xfconfd\.pid;/);
+	assert.match(page, /xfconfdPid = \[\.\.\.\(kernel\.procs\?\.values\?\.\(\) \?\? \[\]\)\]\.find\(\(p\)=>p\.name === 'xfconfd' && p\.pageManaged && !p\.exited\)/);
+	assert.match(page, /if\(xfconfdPid\) \{\n\t\t\/\/ [^\n]*\n\t\tconst \{ keepXfconfdAlive \} = await import\('\.\/xfconfd-keepalive\.mjs'\);/);
+	assert.match(page, /exited: kernel\.exited\(xfconfdPid\)/);
 	const stage = readFileSync(new URL('../../../../tooling/stage-native.mjs', import.meta.url), 'utf8');
 	assert.match(stage, /\['xfconfd-keepalive\.mjs', /);
 	const build = readFileSync(new URL('../../vibeos-session-wasm/build-vibeos-session-wasm.sh', import.meta.url), 'utf8');

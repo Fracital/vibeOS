@@ -174,8 +174,16 @@ export function readFontFaces(bytes: Uint8Array, path: string): {family: string;
 }
 export class GuestFontService implements FontService {
 	private catalog?: FontFamily[];
+	private catalogPromise?: Promise<FontFamily[]>;
 	constructor(private readonly fs: FileSystem, private readonly roots: readonly string[]) {}
 	async list(): Promise<FontFamily[]> {
+		if (this.catalog) return structuredClone(this.catalog);
+		if (!this.catalogPromise) {
+			this.catalogPromise = this.scanCatalog().catch(err => { this.catalogPromise = undefined; throw err; });
+		}
+		return structuredClone(await this.catalogPromise);
+	}
+	private async scanCatalog(): Promise<FontFamily[]> {
 		const families = new Map<string,FontFamily>(), visited=new Set<string>();
 		// fontconfig FcDirScanConfig: a directory's entries sorted by strcmp,
 		// fonts first, subdirectories queued after it (FcConfigAddDirList).
@@ -190,21 +198,26 @@ export class GuestFontService implements FontService {
 			let entries: GuestFileEntry[];
 			try { entries=await listGuestDirectory(this.fs,path,{showHidden:true}); } catch { continue; }
 			entries.sort((a,b)=>byteOrder(a.name,b.name));
+			const fontFiles: GuestFileEntry[] = [];
 			for(const entry of entries){
 				if(entry.directory){queue.push({path:entry.path,depth:depth+1});continue;}
-				if(!/\.(ttf|otf|ttc|otc)$/i.test(entry.name))continue;
-				try{
-					for(const {family,face} of readFontFaces(await this.fs.readFile(entry.path),entry.path)){
-						let value=families.get(family);
-						if(!value)families.set(family,value={name:family,faces:[],monospace:face.spacing===FC_MONO||face.spacing===FC_DUAL||face.spacing===FC_CHARCELL});
-						if(!value.faces.some(f=>f.name===face.name))value.faces.push(face);
-					}
-				}catch{ /* invalid/unavailable guest font */ }
+				if(/\.(ttf|otf|ttc|otc)$/i.test(entry.name))fontFiles.push(entry);
+			}
+			const loaded = await Promise.all(fontFiles.map(async entry => {
+				try { return readFontFaces(await this.fs.readFile(entry.path), entry.path); }
+				catch { return []; }
+			}));
+			for (const list of loaded) {
+				for(const {family,face} of list){
+					let value=families.get(family);
+					if(!value)families.set(family,value={name:family,faces:[],monospace:face.spacing===FC_MONO||face.spacing===FC_DUAL||face.spacing===FC_CHARCELL});
+					if(!value.faces.some(f=>f.name===face.name))value.faces.push(face);
+				}
 			}
 		}
 		this.catalog=[...families.values()].sort((a,b)=>a.name.localeCompare(b.name));
 		for(const family of this.catalog)family.faces.sort((a,b)=>a.weight-b.weight||a.style.localeCompare(b.style));
-		return structuredClone(this.catalog);
+		return this.catalog;
 	}
 	async load(name:string):Promise<FileUrl|undefined>{
 		const catalog=this.catalog??await this.list();

@@ -13,6 +13,7 @@ interface Layout {
 	contextMetrics():{ascent:number;descent:number;height:number};
 	draw(target:{pixels:Uint8Array;width:number;height:number;stride:number;scale:number},
 		x:number,y:number,color:{red:number;green:number;blue:number;alpha:number}):void;
+	drawCanvas?(ctx:CanvasRenderingContext2D,text:string,x:number,baseline:number,color:Rgb):void;
 	dispose():void;
 }
 export interface GuestFontLayouts {
@@ -36,6 +37,7 @@ export class FontInfo {
 	// Draw the current layout against the actual pixels, aligning its
 	// Pango baseline to the normal font ascent as DrawingCairo requires.
 	draw(ctx:CanvasRenderingContext2D,text:string,x:number,baseline:number,color:Rgb):void{
+		if(this.layout.drawCanvas){this.layout.drawCanvas(ctx,text,x,baseline,color);return;}
 		const m=this.layout.measureUnits(text,{singleParagraph:true});
 		const y=baseline-m.baseline/1024;
 		const t=ctx.getTransform(),scale=t.a;

@@ -27,6 +27,7 @@ import type { XfceDesktopEvent, XfceDesktopHandle } from './xfce-desktop-handle.
 import type { XfceDesktop } from './xfce-desktop.ts';
 import { XfdesktopApplication, XfdesktopExit, XFDESKTOP_CHANNEL, type DesktopDialogResponse } from './xfdesktop-application.ts';
 import { main } from './main.ts';
+import { bootMark } from '../../vgtk/platform/bootTrace.ts';
 import { XfdesktopIconViewProxy } from './xfdesktop-icon-view-proxy.ts';
 import { ICON_VIEW_MESSAGE, type IconViewToWorker } from './icon-view-messages.ts';
 
@@ -156,12 +157,17 @@ export class XfdesktopWorker implements LegacyIconBackend {
 		this.home = this.services.env.HOME;
 		if (!this.home?.startsWith('/')) throw Error('xfdesktop requires guest HOME');
 		const configHome = this.services.env.XDG_CONFIG_HOME || this.home + '/.config';
-		await this.channel.prefetch('/');
-		this.mime = await ContentTypeHierarchy.load(path => this.services.fs.readFile(path));
+		const [, mime, folder, templatesDir] = await Promise.all([
+			this.channel.prefetch('/'),
+			ContentTypeHierarchy.load(path => this.services.fs.readFile(path)),
+			userDirectory(this.services, this.home, configHome, 'DESKTOP'),
+			userDirectory(this.services, this.home, configHome, 'TEMPLATES'),
+		]);
+		this.mime = mime;
+		this.folder = folder;
+		this.templatesDir = templatesDir;
 		void this.fileUtils.init();
 		this.cleanups.push(() => this.fileUtils.cleanup());
-		this.folder = await userDirectory(this.services, this.home, configHome, 'DESKTOP');
-		this.templatesDir = await userDirectory(this.services, this.home, configHome, 'TEMPLATES');
 		// xfdesktop-file-icon-model.c check_create_desktop_folder: the
 		// translated manager queries this folder during application startup.
 		// The retired legacy ensureFileModel used to create it first.
@@ -200,7 +206,9 @@ export class XfdesktopWorker implements LegacyIconBackend {
 		await this.ensureFileModel();
 		this.ready = true;
 		this.publishIcons();
-		await this.refreshMenus();
+		// Menu building runs on the background queue; doMenuPopup() already
+		// waits on menuItems.whenReady() if the user right-clicks before ready.
+		this.queueMenu();
 	}
 
 	/** menu.c / windowlist.c change callbacks. */
@@ -323,13 +331,22 @@ export class XfdesktopWorker implements LegacyIconBackend {
 		this.menuCache = result.cache;
 		this.menuScale = scale;
 		this.context.send('desktop-menus', message(result.cache));
+		for (const callback of this.menuWaiters.splice(0)) callback();
 	}
+
+	// Menu popups that arrived before the first menu cache (doMenuPopup).
+	private readonly menuWaiters: (() => void)[] = [];
 
 	/** The menu items menu_populate and windowlist_populate add. */
 	menuItems = {
 		applications: (): MenuItem[] => structuredClone(this.menuCache?.applications ?? []),
 		applicationsIcon: () => this.menuCache?.icons.applications,
 		windows: (): MenuItem[] => structuredClone(this.menuCache?.windows ?? []),
+		ready: (): boolean => this.menuCache !== undefined,
+		whenReady: (callback: () => void): void => {
+			if (this.menuCache) callback();
+			else this.menuWaiters.push(callback);
+		},
 	};
 
 	resendMenus(): void {
@@ -647,6 +664,7 @@ export class XfdesktopProgram implements WorkerProgram {
 	private app?: XfdesktopApplication;
 	private debugEnabled = false;
 	private disposed = false;
+	private firstDesktopEvent = false;
 
 	constructor(private readonly context: WorkerContext, private readonly lifecycle?: XfdesktopLifecycle) {
 		const services = context.services;
@@ -659,9 +677,14 @@ export class XfdesktopProgram implements WorkerProgram {
 	}
 
 	async start(argv: readonly string[] = ['xfdesktop']): Promise<void> {
+		bootMark('xfdesktop:prepare');
 		await this.backend.prepare();
+		bootMark('xfdesktop:prepared');
+		// the kernel PID of this process (NativePortContext.pid): getpid for
+		// the session client, whose state is per process in the shared worker
+		const pid = (this.context as WorkerContext & { pid?: number }).pid;
 		const app = new XfdesktopApplication({
-			services: this.context.services, channel: this.channel,
+			services: this.context.services, channel: this.channel, pid,
 			send: (type, payload) => { if (!this.disposed) this.context.send(type, payload); },
 			exit: async status => { await this.lifecycle?.exit(status); },
 			desktopMenu: this.desktopMenu, windowListMenu: this.windowListMenu,
@@ -673,9 +696,11 @@ export class XfdesktopProgram implements WorkerProgram {
 			},
 		});
 		this.app = app;
-		const status = main(app, argv);
+		const status = main(app, argv, pid);
+		bootMark('xfdesktop:main-returned');
 		if (status >= 0) throw new XfdesktopExit(status);
 		await this.backend.start();
+		bootMark('xfdesktop:backend-started');
 	}
 
 	getApplication(): XfdesktopApplication | undefined {
@@ -684,6 +709,10 @@ export class XfdesktopProgram implements WorkerProgram {
 
 	async receive(programMessage: ProgramMessage): Promise<void> {
 		const app = this.app;
+		if (programMessage.type === 'desktop-event' && !this.firstDesktopEvent) {
+			this.firstDesktopEvent = true;
+			bootMark('xfdesktop:first-desktop-event' + (app && !this.disposed ? '' : '-dropped'));
+		}
 		if (!app || this.disposed) return;
 		try {
 			const payload = programMessage.payload as unknown;

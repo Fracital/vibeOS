@@ -70,6 +70,8 @@ export class PanelWorker implements WorkerProgram {
 	// plugins/whiskermenu: lives across reloads, as its settings follow property-changed
 	private readonly whiskers = new Map<number, WhiskerMenuPlugin>();
 	private readonly clocks = new Map<number, ClockPlugin>();
+	// reloads queued or running
+	private loads = 0;
 	private readonly windowMenus = new Map<number, WindowMenuPlugin>();
 	// plugins/docklike: in-process here, wrapper-2.0 in the wasm panel
 	private readonly docklikes = new Map<number, DocklikePlugin>();
@@ -120,15 +122,20 @@ export class PanelWorker implements WorkerProgram {
 		});
 		await this.load();
 		const changed = () => {
+			this.loads++;
 			this.queue = this.queue.then(() => this.load()).catch(error => {
 				if (!this.disposed) this.ctx.send('error', String(error));
-			});
+			}).finally(() => { this.loads--; });
 		};
-		const handler = this.channel.connect('property-changed', changed);
+		const handler = this.channel.connect('property-changed', (_channel: unknown, path: unknown, value: unknown) => {
+			if (typeof path === 'string' && this.pluginPropertyChanged(path, value)) return;
+			changed();
+		});
 		this.subscriptions.push(() => this.channel.disconnect(handler));
 		this.subscriptions.push(this.ctx.services.icons.subscribe(changed));
 		this.subscriptions.push(this.ctx.services.garcon.subscribe(changed));
 
+		const windowMenuJson = new Map<number, string>();
 		this.subscriptions.push(this.ctx.services.windows.subscribe(event => {
 			this.sendActiveWindow();
 			if (event.type === 'showing-desktop-changed')
@@ -137,9 +144,25 @@ export class PanelWorker implements WorkerProgram {
 				for (const [id, plugin] of this.pagers) this.sendPlugin(id, { name: 'pager', state: plugin.snapshot() });
 			for (const [id, plugin] of this.windowMenus) {
 				plugin.windowsChanged();
-				this.sendPlugin(id, { name: 'windowmenu', state: plugin.snapshot() });
+				const state = plugin.snapshot();
+				const serialized = JSON.stringify(state);
+				if (windowMenuJson.get(id) === serialized) continue;
+				windowMenuJson.set(id, serialized);
+				this.sendPlugin(id, { name: 'windowmenu', state });
 			}
 		}));
+	}
+
+	// panel_properties_bind (xfconf_g_property_bind) of a plugin: upstream an
+	// xfconf change of one plugin property sets that property on that plugin
+	// alone. Reloading every plugin instead took over 4 s to show a new
+	// clock format. While a reload is queued it reads the channel itself.
+	private pluginPropertyChanged(path: string, value: unknown): boolean {
+		if (this.loads) return false;
+		const match = /^\/plugins\/plugin-(\d+)\/([^/]+)$/.exec(path);
+		if (!match) return false;
+		const clock = this.clocks.get(Number(match[1]));
+		return clock?.xfconfChanged(match[2], value) ?? false;
 	}
 
 	private async load(): Promise<void> {
@@ -176,18 +199,21 @@ export class PanelWorker implements WorkerProgram {
 		const propertyWrites: [string, boolean | number | string, 'b' | 'u' | 's'][] = [];
 		const data: Record<number, PanelPluginData> = {};
 		const scale = this.ctx.services.display.monitors().find(monitor => monitor.primary)?.scale ?? 1;
-		for (const panel of config.panels) {
+		const writeBatches: [string, boolean | number | string, 'b' | 'u' | 's'][][] = [];
+		await Promise.all(config.panels.map(panel => {
 			const number = (key: string, fallback: number) => typeof panel.properties[key] === 'number' ? Number(panel.properties[key]) : fallback;
 			const metrics = new PanelPluginMetrics(number('size', 48), number('nrows', 1), number('icon-size', 0), number('mode', 0));
-			for (const plugin of panel.plugins) {
+			return Promise.all(panel.plugins.map(async plugin => {
 				if (plugin.name === 'separator') {
 					// panel_properties_bind writes back a value set_property changed
+					const writes: [string, boolean | number | string, 'b' | 'u' | 's'][] = [];
 					for (const write of new SeparatorPlugin().construct(plugin.properties))
-						propertyWrites.push(['/plugins/plugin-' + plugin.id + '/' + write.key, write.value, write.type]);
+						writes.push(['/plugins/plugin-' + plugin.id + '/' + write.key, write.value, write.type]);
+					writeBatches.push(writes);
 					data[plugin.id] = { name: 'separator' };
 				}
 				else if (plugin.name === 'showdesktop') {
-					const icon = (await this.ctx.services.icons.lookup('org.xfce.panel.showdesktop', metrics.getIconSize(), scale))?.url ?? '';
+					const icon = (await this.ctx.services.icons.lookup('org.xfce.panel.showdesktop', metrics.getIconSize(), scale, { gicon: true }))?.url ?? '';
 					const state = new ShowDesktopPlugin(this.ctx.services.windows, () => {
 						this.sendPlugin(plugin.id, { name: 'showdesktop', icon, active: state.active, tooltip: state.updateTooltip() });
 					});
@@ -262,7 +288,7 @@ export class PanelWorker implements WorkerProgram {
 					directories.set(plugin.id,directory);data[plugin.id]={name:'directorymenu',state:await directory.snapshot()};
 					// directory_menu_plugin_construct: with no stored base-directory the
 					// plugin sets g_get_home_dir (), which its binding writes to xfconf
-					if(plugin.properties['base-directory']===undefined)propertyWrites.push(['/plugins/plugin-'+plugin.id+'/base-directory',String(directory.getProperty('base-directory')),'s']);
+					if(plugin.properties['base-directory']===undefined)writeBatches.push([['/plugins/plugin-'+plugin.id+'/base-directory',String(directory.getProperty('base-directory')),'s']]);
 				} else if (plugin.name === 'whiskermenu') {
 					const whiskerMetrics={size:metrics.getSize(),nrows:metrics.nrows,iconSize:metrics.getIconSize(),mode:metrics.mode};
 					let whisker=this.whiskers.get(plugin.id);
@@ -280,11 +306,16 @@ export class PanelWorker implements WorkerProgram {
 					whiskers.set(plugin.id,whisker);data[plugin.id]={name:'whiskermenu',state:await whisker.snapshot()};
 				} else if (plugin.name === 'windowmenu') {
 					// GTK_ICON_SIZE_MENU (16) for the menu items, the panel icon size for the button
-					const lookup = async (name: string, size: number) => (await this.ctx.services.icons.lookup(name, size, scale))?.url ?? '';
+					const lookup = async (name: string, size: number) => (await this.ctx.services.icons.lookup(name, size, scale, { gicon: true }))?.url ?? '';
+					const [desktop, missing, add, remove, actionsIcons] = await Promise.all([
+						lookup('user-desktop', metrics.getIconSize()),
+						lookup('image-missing', metrics.getIconSize()),
+						lookup('list-add', 16),
+						lookup('list-remove', 16),
+						xfwWindowActionMenuIcons(async (name, size) => await lookup(name, size) || undefined),
+					]);
 					const menu = new WindowMenuPlugin(this.ctx.services, plugin.properties, {
-						desktop: await lookup('user-desktop', metrics.getIconSize()), missing: await lookup('image-missing', metrics.getIconSize()),
-						add: await lookup('list-add', 16), remove: await lookup('list-remove', 16),
-						actions: await xfwWindowActionMenuIcons(async (name, size) => await lookup(name, size) || undefined),
+						desktop, missing, add, remove, actions: actionsIcons,
 					});
 					windowMenus.set(plugin.id, menu);
 					data[plugin.id] = { name: 'windowmenu', state: menu.snapshot() };
@@ -317,8 +348,9 @@ export class PanelWorker implements WorkerProgram {
 					clocks.set(plugin.id, clock);
 					data[plugin.id] = { name: 'clock', state: clock.snapshot() };
 				}
-			}
-		}
+			}));
+		}));
+		for (const batch of writeBatches) propertyWrites.push(...batch);
 		if (this.disposed) {
 			for (const plugin of showDesktop.values()) plugin.dispose();
 			for(const [id,launcher] of launchers)if(this.launchers.get(id)!==launcher)launcher.dispose();
@@ -371,14 +403,14 @@ export class PanelWorker implements WorkerProgram {
 		// panel_window_set_locked of panel_application_xfconf_window_bindings;
 		// a transport without lock inspection has no locked properties
 		const locked: Record<number, boolean> = {};
-		for (const panel of config.panels) {
+		await Promise.all(config.panels.map(async panel => {
 			try { locked[panel.id] = await this.channel.isPropertyLocked('/panels/panel-' + panel.id); } catch { locked[panel.id] = false; }
-		}
+		}));
 		this.locked = locked;
 		this.sendSnapshot();
 		await this.core?.sync(config);
 		for (const clock of this.clocks.values()) clock.start();
-		for(const [path,value,type] of propertyWrites)await this.channel.setProperty(path,value,type);
+		await Promise.all(propertyWrites.map(([path, value, type]) => this.channel.setProperty(path, value, type)));
 	}
 
 	panelId(requested: number): number | undefined {

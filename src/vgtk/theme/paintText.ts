@@ -1,4 +1,4 @@
-import {identityClientFilter} from './pixbufPaint';
+import {createFrameDomCache,type FrameDomCache,identityClientFilter,painterEventRelevant,painterMutationRelevant} from './pixbufPaint';
 // GTK text is shaped by the guest Pango context and painted by Cairo.
 // The DOM owns allocation, text semantics, hit testing and input. The
 // canvas below is only the text surface, not a replacement widget tree.
@@ -163,27 +163,30 @@ function imageInterior(style:CSSStyleDeclaration,rect:DOMRect,region:PaintRegion
  }
  return true;
 }
-function solidBackdrop(node:HTMLElement,region:PaintRegion,expanded:boolean):TextColor|undefined{
+function solidBackdrop(node:HTMLElement,region:PaintRegion,expanded:boolean,frame?:FrameDomCache):TextColor|undefined{
 	for(let current:HTMLElement|null=node;current;current=current.parentElement){
-		const style=getComputedStyle(current);
+		const style=frame?frame.style(current):getComputedStyle(current);
 		if(style.mixBlendMode!=='normal'||!identityClientFilter(current,style))return;
   if(style.backgroundImage!=='none'){
    const color=constantLinearBackdrop(style.backgroundImage);
-   return color&&style.opacity==='1'&&(imageInterior(style,current.getBoundingClientRect(),region)||
+   return color&&style.opacity==='1'&&(imageInterior(style,frame?frame.rect(current):current.getBoundingClientRect(),region)||
     gtkButtonSolidRegion(current,region,[color.red,color.green,color.blue,color.alpha]))?color:undefined;
   }
 		if(current.hasAttribute('data-vgtk-popup-solid')){
-   const bg=popupSolidBackground(current,region);return bg?cssColor(bg):undefined;
+   const bg=popupSolidBackground(current,region,frame);return bg?cssColor(bg):undefined;
   }
 		const color=cssColor(style.backgroundColor);
 		if(!color||color.alpha===0)continue;
 		if(color.alpha!==1)return;
 		if(expanded){
-			const rect=current.getBoundingClientRect();
+			const rect=frame?frame.rect(current):current.getBoundingClientRect();
 			if(region.left<rect.left||region.top<rect.top||region.right>rect.right||region.bottom>rect.bottom)return;
 		}
 		return color;
 	}
+}
+function resolvedFontWithStyle(service:GuestPageText,options:PangoPaintOptions,style?:CSSStyleDeclaration,node?:HTMLElement):Partial<TextFontOptions>{
+	return {...(node&&style?fontOptions(service,node,style,options.description):options.description?{description:options.description}:{}),...options.font};
 }
 function fontOptions(service:GuestPageText,node:HTMLElement,style:CSSStyleDeclaration,override?:string,explicitFamily=false):Partial<TextFontOptions>{
 	const defaults=service.fontOptions(node);
@@ -344,6 +347,14 @@ interface Registration{
 	options:PangoPaintOptions;
 	canvas?:HTMLCanvasElement;
 	key?:string;
+	naturalKey?:string;
+	naturalW?:string;
+	naturalH?:string;
+	shapeKey?:string;
+	lastBounds?:{left:number;top:number;width:number;height:number};
+	lastLeft?:number;
+	lastTop?:number;
+	lastExpanded?:boolean;
 	sourceWidth?:string;
 	sourcePosition?:string;
 	sourceHeight?:string;
@@ -356,15 +367,19 @@ class TextPainter{
 	private pending=false;
 	private readonly seen=new Set<HTMLElement>();
 	private readonly resize:ResizeObserver;
+	private readonly observer:MutationObserver;
 	constructor(private readonly doc:Document){
 		this.resize=new ResizeObserver(()=>this.schedule());
 		const shadowStyle=doc.createElement('style');
 		shadowStyle.textContent='[data-vgtk-pango-shadow]{text-shadow:none!important}';
 		doc.head.append(shadowStyle);
-		const observer=new MutationObserver(()=>this.schedule());
-		observer.observe(doc.documentElement,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['class','style','hidden','aria-disabled','aria-selected','data-vgtk-inactive']});
-		for(const event of ['focusin','focusout','pointerover','pointerout','resize'])doc.defaultView?.addEventListener(event,()=>this.schedule(),true);
-  doc.addEventListener('vgtk:button-raster',()=>this.schedule());
+		this.observer=new MutationObserver(records=>{if(painterMutationRelevant(records,doc,()=>this.seen.size>0,{characterData:true}))this.schedule();});
+		this.observer.observe(doc.documentElement,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['class','style','hidden','aria-disabled','aria-selected','data-vgtk-inactive']});
+		const hasTargets=()=>this.seen.size>0||doc.querySelector('[data-vgtk-pango-text]')!==null;
+		const onTargeted=(event:Event)=>{if(painterEventRelevant(event,hasTargets))this.schedule();};
+		for(const event of ['focusin','focusout','pointerover','pointerout'])doc.defaultView?.addEventListener(event,onTargeted,true);
+		doc.defaultView?.addEventListener('resize',()=>this.schedule(),true);
+		doc.addEventListener('vgtk:button-raster',()=>this.schedule());
 	}
 	schedule():void{
 		if(this.pending)return;
@@ -373,100 +388,163 @@ class TextPainter{
 	}
 	private paint():void{
 		const service=getGuestPageText();
-		const connected=new Set(this.doc.querySelectorAll<HTMLElement>('[data-vgtk-pango-text]'));
+		const connectedList=[...this.doc.querySelectorAll<HTMLElement>('[data-vgtk-pango-text]')];
+		const connected=new Set(connectedList);
 		for(const node of this.seen)if(!connected.has(node)){this.resize.unobserve(node);this.seen.delete(node);}
-		if(!service)return;
+		const win=this.doc.defaultView;
+		if(!service||!connectedList.length||!win){this.observer.takeRecords();return;}
 		const layouts=new Map<string,PangoTextLayout>();
+		const hadShadow=new Set<HTMLElement>();
+		const active:Array<{node:HTMLElement;entry:Registration;value:string}>=[];
 		try{
-			for(const node of connected){
+			// Batch 1a: remove shadow suppression on all nodes before any style read.
+			for(const node of connectedList){
 				const entry=entries.get(node);
 				// Measurement clones carry attributes but not registrations.
 				if(!entry)continue;
 				if(!this.seen.has(node)){this.seen.add(node);this.resize.observe(node);}
-				try{this.paintNode(service,layouts,node,entry);}
-				catch(error){
-					// Keep the semantic text usable if the font or surface
-					// cannot be painted. A fallback is not exact parity.
-					restore(node,entry);
-					if(node.dataset.vgtkPangoPaint!=='fallback')node.dataset.vgtkPangoPaint='fallback';
+				if(node.hasAttribute('data-vgtk-pango-shadow')){
+					hadShadow.add(node);
+					node.removeAttribute('data-vgtk-pango-shadow');
+				}
+				active.push({node,entry,value:entry.options.markupText??node.textContent??''});
+			}
+			// Batch 1b: apply natural size overrides before layout reads settle.
+			const styleFrame=createFrameDomCache(win);
+			for(const item of active){
+				const {node,entry,value}=item;
+				if(!value||(!entry.options.naturalWidth&&!entry.options.naturalHeight))continue;
+				try{
+					const options=resolvedFontWithStyle(service,entry.options,styleFrame.style(node),node);
+					const fontKey=JSON.stringify([service.fontOptions(node),options]);
+					const naturalKey=JSON.stringify([value,fontKey,entry.options.naturalWidth,entry.options.naturalHeight]);
+					if(entry.naturalKey===naturalKey&&(!entry.options.naturalWidth||node.style.width===entry.naturalW)&&(!entry.options.naturalHeight||node.style.height===entry.naturalH))continue;
+					let layout=layouts.get(fontKey);
+					if(!layout){layout=service.createLayout(options,node);layouts.set(fontKey,layout);}
+					applyNaturalSize(node,entry,layout,value);
+					entry.naturalKey=naturalKey;entry.naturalW=node.style.width;entry.naturalH=node.style.height;
+				}catch{/* Handled in read/write pass cleanly. */}
+			}
+			// Batch 2: all layout/style/backdrop reads with zero DOM writes.
+			const frame=createFrameDomCache(win);
+			const scale=win.devicePixelRatio??1;
+			type Op=
+				| {kind:'re-shadow';node:HTMLElement}
+				| {kind:'restore';node:HTMLElement;entry:Registration;preserveRequisition?:boolean;fallback?:boolean}
+				| {kind:'paint';node:HTMLElement;entry:Registration;image:ImageData;raw?:Uint8Array;width:number;height:number;left:number;top:number;isStatic:boolean;hasShadow:boolean;solid:boolean;key:string};
+			const ops:Op[]=[];
+			for(const {node,entry,value} of active){
+				try{
+					if(!node.getClientRects().length){
+						if(hadShadow.has(node))ops.push({kind:'re-shadow',node});
+						continue;
+					}
+					if(!value){ops.push({kind:'restore',node,entry});continue;}
+					const style=frame.style(node),shadowValue=style.textShadow;
+					const color=cssColor(style.color);
+					const options=resolvedFontWithStyle(service,entry.options,style,node);
+					const fontKey=JSON.stringify([service.fontOptions(node),options]);
+					const {xalign=0,yalign=0.5}=entry.options;
+					const px=(name:string)=>parseFloat(style.getPropertyValue(name))||0;
+					const horizontal=px('padding-left')+px('padding-right');
+					const vertical=px('padding-top')+px('padding-bottom');
+					const shadows=shadowValue==='none'?[]:!entry.options.markup?parsePangoTextShadows(shadowValue):undefined;
+					if(!color||!shadows||style.transform!=='none'){
+						ops.push({kind:'restore',node,entry,preserveRequisition:true,fallback:true});continue;
+					}
+					// Use the actual allocation. GtkLabel and GtkCellRendererText
+					// both pass a constrained width to Pango when ellipsizing.
+					const width=Math.max(0,Math.floor(node.clientWidth-horizontal));
+					const height=Math.max(0,Math.floor(node.clientHeight-vertical));
+					if(!width||!height){
+						if(hadShadow.has(node))ops.push({kind:'re-shadow',node});
+						continue;
+					}
+					const shapeKey=JSON.stringify([value,fontKey,entry.options,width,height,shadowValue,shadows,xalign,yalign,style.overflowX,style.overflowY,px('padding-left'),px('padding-top')]);
+					const clientRaster=needsClientRaster(node);
+					if(entry.shapeKey===shapeKey&&entry.lastBounds!==undefined&&entry.canvas?.parentElement===node){
+						const bounds=entry.lastBounds,left=entry.lastLeft!,top=entry.lastTop!,expanded=entry.lastExpanded!;
+						const rect=frame.rect(node);
+						const screenLeft=rect.left+px('border-left-width')+left,screenTop=rect.top+px('border-top-width')+top;
+						const background=solidBackdrop(node,{left:screenLeft,top:screenTop,right:screenLeft+bounds.width,bottom:screenTop+bounds.height},expanded,frame);
+						const key=JSON.stringify([shapeKey,scale,color,background,clientRaster]);
+						if(entry.key===key){
+							if(shadowValue!=='none')ops.push({kind:'re-shadow',node});
+							continue;
+						}
+					}
+					let layout=layouts.get(fontKey);
+					if(!layout){layout=service.createLayout(options,node);layouts.set(fontKey,layout);}
+					const metrics=measureLayout(layout,value,entry.options,width);
+					const x=Math.floor(Math.max(0,width-metrics.logical.width)*clamp(options.direction===1?1-xalign:xalign))-metrics.logical.x;
+					const y=Math.floor(Math.max(0,height-metrics.logical.height)*clamp(yalign))-metrics.logical.y;
+					let bounds=entry.options.inkOverhang&&style.overflowX==='visible'&&style.overflowY==='visible'
+						?pangoInkSurface(width,height,x,y,metrics.ink):{left:0,top:0,width,height};
+					if(shadows.length&&metrics.ink.width>0&&metrics.ink.height>0&&style.overflowX==='visible'&&style.overflowY==='visible'){
+						const ink=metrics.ink,l=Math.min(bounds.left,...shadows.map(s=>Math.floor(x+ink.x+s.x))),t=Math.min(bounds.top,...shadows.map(s=>Math.floor(y+ink.y+s.y)));
+						const r=Math.max(bounds.left+bounds.width,...shadows.map(s=>Math.ceil(x+ink.x+ink.width+s.x))),b=Math.max(bounds.top+bounds.height,...shadows.map(s=>Math.ceil(y+ink.y+ink.height+s.y)));
+						bounds={left:l,top:t,width:r-l,height:b-t};
+					}
+					const expanded=bounds.left!==0||bounds.top!==0||bounds.width!==width||bounds.height!==height;
+					const left=px('padding-left')+bounds.left,top=px('padding-top')+bounds.top;
+					entry.shapeKey=shapeKey;entry.lastBounds=bounds;entry.lastLeft=left;entry.lastTop=top;entry.lastExpanded=expanded;
+					const rect=frame.rect(node);
+					const screenLeft=rect.left+px('border-left-width')+left,screenTop=rect.top+px('border-top-width')+top;
+					// Keep opaque Cairo composition only if the expanded ink lies
+					// entirely within the solid backdrop's rectangle.
+					const background=solidBackdrop(node,{left:screenLeft,top:screenTop,right:screenLeft+bounds.width,bottom:screenTop+bounds.height},expanded,frame);
+					const key=JSON.stringify([shapeKey,scale,color,background,clientRaster]);
+					if(entry.key===key&&entry.canvas?.parentElement===node){
+						if(shadowValue!=='none')ops.push({kind:'re-shadow',node});
+						continue;
+					}
+					let raw:Uint8Array|undefined;
+					const image=rasterizePangoText(layout,{width:bounds.width,height:bounds.height,scale,x:x-bounds.left,y:y-bounds.top,color,backdrop:background,shadows},clientRaster?pixels=>{raw=pixels;}:undefined);
+					ops.push({kind:'paint',node,entry,image,raw,width:bounds.width,height:bounds.height,left,top,isStatic:style.position==='static',hasShadow:shadowValue!=='none',solid:!!background,key});
+				}catch(error){
+					ops.push({kind:'restore',node,entry,fallback:true});
 					console.warn('GTK text rasterization failed',error);
 				}
 			}
-		}finally{for(const layout of layouts.values())layout.dispose();}
-	}
-	private paintNode(service:GuestPageText,layouts:Map<string,PangoTextLayout>,node:HTMLElement,entry:Registration):void{
-		if(!node.getClientRects().length)return;
-		const value=entry.options.markupText??node.textContent??'';
-		if(!value){restore(node,entry);return;}
-		const hadShadow=node.hasAttribute('data-vgtk-pango-shadow');
-		if(hadShadow)node.removeAttribute('data-vgtk-pango-shadow');
-		const style=getComputedStyle(node),shadowValue=style.textShadow;
-		if(hadShadow)node.setAttribute('data-vgtk-pango-shadow','');
-		const color=cssColor(style.color);
-		// Registration is for non-selectable text only. The browser may
-		// inherit user-select:text from the desktop window content; that
-		// is not GtkLabel:selectable or a selectable GtkCellRendererText.
-		// Interactive markup and rotated text remain native DOM.
-		const options=resolvedFont(service,entry.options,node);
-		const fontKey=JSON.stringify([service.fontOptions(node),options]);
-		let layout=layouts.get(fontKey);
-		if(!layout){layout=service.createLayout(options,node);layouts.set(fontKey,layout);}
-		const {xalign=0,yalign=0.5}=entry.options;
-		const px=(name:string)=>parseFloat(style.getPropertyValue(name))||0;
-		const horizontal=px('padding-left')+px('padding-right');
-		const vertical=px('padding-top')+px('padding-bottom');
-		applyNaturalSize(node,entry,layout,value);
-		const shadows=shadowValue==='none'?[]:!entry.options.markup?parsePangoTextShadows(shadowValue):undefined;
-		if(!color||!shadows||style.transform!=='none'){
-			restore(node,entry,true);if(node.dataset.vgtkPangoPaint!=='fallback')node.dataset.vgtkPangoPaint='fallback';return;
+			// Batch 3: all DOM writes together with zero intervening reads.
+			for(const op of ops){
+				if(op.kind==='re-shadow'){op.node.setAttribute('data-vgtk-pango-shadow','');continue;}
+				if(op.kind==='restore'){
+					restore(op.node,op.entry,op.preserveRequisition);
+					if(op.fallback&&op.node.dataset.vgtkPangoPaint!=='fallback')op.node.dataset.vgtkPangoPaint='fallback';
+					continue;
+				}
+				try{
+					let canvas=op.entry.canvas;
+					if(!canvas){
+						canvas=this.doc.createElement('canvas');
+						canvas.setAttribute('aria-hidden','true');
+						canvas.style.cssText='position:absolute;pointer-events:none;display:block;max-width:none;max-height:none;';
+						op.entry.canvas=canvas;
+					}
+					if(canvas.parentElement!==op.node)op.node.append(canvas);
+					canvas.width=op.image.width;canvas.height=op.image.height;
+					Object.assign(canvas.style,{width:op.width+'px',height:op.height+'px',left:op.left+'px',top:op.top+'px'});
+					const context=canvas.getContext('2d',{alpha:true});
+					if(!context)throw Error('Cairo text surface canvas unavailable');
+					context.putImageData(op.image,0,0);
+					if(op.raw)publishClientRaster(canvas,op.image.width,op.image.height,op.raw);
+					if(op.isStatic)op.node.style.position='relative';
+					op.node.style.setProperty('-webkit-text-fill-color','transparent');
+					op.node.style.userSelect='none';
+					op.node.toggleAttribute('data-vgtk-pango-shadow',op.hasShadow);
+					op.node.dataset.vgtkPangoPaint=op.solid?'cairo-solid':'cairo-transparent';
+					op.entry.key=op.key;
+				}catch(error){
+					restore(op.node,op.entry);
+					if(op.node.dataset.vgtkPangoPaint!=='fallback')op.node.dataset.vgtkPangoPaint='fallback';
+					console.warn('GTK text rasterization failed',error);
+				}
+			}
+		}finally{
+			for(const layout of layouts.values())layout.dispose();
+			this.observer.takeRecords();
 		}
-		// Use the actual allocation. GtkLabel and GtkCellRendererText
-		// both pass a constrained width to Pango when ellipsizing.
-		const width=Math.max(0,Math.floor(node.clientWidth-horizontal));
-		const height=Math.max(0,Math.floor(node.clientHeight-vertical));
-		if(!width||!height)return;
-		const metrics=measureLayout(layout,value,entry.options,width);
-		const scale=this.doc.defaultView?.devicePixelRatio??1;
-		const x=Math.floor(Math.max(0,width-metrics.logical.width)*clamp(options.direction===1?1-xalign:xalign))-metrics.logical.x;
-		const y=Math.floor(Math.max(0,height-metrics.logical.height)*clamp(yalign))-metrics.logical.y;
-		let bounds=entry.options.inkOverhang&&style.overflowX==='visible'&&style.overflowY==='visible'
-			?pangoInkSurface(width,height,x,y,metrics.ink):{left:0,top:0,width,height};
-		if(shadows.length&&metrics.ink.width>0&&metrics.ink.height>0&&style.overflowX==='visible'&&style.overflowY==='visible'){
-   const ink=metrics.ink,l=Math.min(bounds.left,...shadows.map(s=>Math.floor(x+ink.x+s.x))),t=Math.min(bounds.top,...shadows.map(s=>Math.floor(y+ink.y+s.y)));
-   const r=Math.max(bounds.left+bounds.width,...shadows.map(s=>Math.ceil(x+ink.x+ink.width+s.x))),b=Math.max(bounds.top+bounds.height,...shadows.map(s=>Math.ceil(y+ink.y+ink.height+s.y)));
-   bounds={left:l,top:t,width:r-l,height:b-t};
-  }
-		const expanded=bounds.left!==0||bounds.top!==0||bounds.width!==width||bounds.height!==height;
-		const left=px('padding-left')+bounds.left,top=px('padding-top')+bounds.top;
-		const rect=node.getBoundingClientRect();
-		const screenLeft=rect.left+px('border-left-width')+left,screenTop=rect.top+px('border-top-width')+top;
-		// Keep opaque Cairo composition only if the expanded ink lies
-		// entirely within the solid backdrop's rectangle.
-			const background=solidBackdrop(node,{left:screenLeft,top:screenTop,right:screenLeft+bounds.width,bottom:screenTop+bounds.height},expanded);
-		const key=JSON.stringify([value,fontKey,entry.options,width,height,scale,color,background,shadowValue,shadows,xalign,yalign,bounds,left,top]);
-		if(entry.key===key&&entry.canvas?.parentElement===node)return;
-		let raw:Uint8Array|undefined;
-		const image=rasterizePangoText(layout,{width:bounds.width,height:bounds.height,scale,x:x-bounds.left,y:y-bounds.top,color,backdrop:background,shadows},needsClientRaster(node)?pixels=>{raw=pixels;}:undefined);
-		let canvas=entry.canvas;
-		if(!canvas){
-			canvas=this.doc.createElement('canvas');
-			canvas.setAttribute('aria-hidden','true');
-			canvas.style.cssText='position:absolute;pointer-events:none;display:block;max-width:none;max-height:none;';
-			entry.canvas=canvas;
-		}
-		if(canvas.parentElement!==node)node.append(canvas);
-		canvas.width=image.width;canvas.height=image.height;
-		Object.assign(canvas.style,{width:bounds.width+'px',height:bounds.height+'px',left:left+'px',top:top+'px'});
-		const context=canvas.getContext('2d',{alpha:true});
-		if(!context)throw Error('Cairo text surface canvas unavailable');
-		context.putImageData(image,0,0);
-		if(raw)publishClientRaster(canvas,image.width,image.height,raw);
-		if(style.position==='static')node.style.position='relative';
-		node.style.setProperty('-webkit-text-fill-color','transparent');
-		node.style.userSelect='none';
-		node.toggleAttribute('data-vgtk-pango-shadow',shadowValue!=='none');
-		node.dataset.vgtkPangoPaint=background?'cairo-solid':'cairo-transparent';
-		entry.key=key;
 	}
 }
 function applyNaturalSize(node:HTMLElement,entry:Registration,layout:PangoTextLayout,value:string):void{

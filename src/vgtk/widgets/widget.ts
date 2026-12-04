@@ -29,6 +29,9 @@ function installStructureStyles(document: Document): void {
 		[data-vgtk][hidden], [data-vgtk-inactive], [data-vgtk-pane-collapsed] { display: none !important; }
 		[data-vgtk-paned-child] { min-width:0!important; min-height:0!important; }
 		img[data-vgtk-pixbuf-painted="symbolic"] {clip-path:inset(100%);}
+		/* GtkImage with no image (or an icon name the theme has not answered yet)
+		   draws nothing; a sized img without src draws the browser's empty box. */
+		img.g-image:not([src]) {visibility:hidden;}
 		[data-vgtk-entry-icon-painted] {background-image:none!important;mask-image:none!important;background-color:transparent!important;}
 		.g-entry[data-vgtk-entry-painted] > :is(input.g-entry-text,.vgtk-entry-icon) {position:relative;z-index:1}
 		.g-text[data-vgtk-textview-caret-suppressed] {caret-color:transparent!important}
@@ -558,6 +561,7 @@ export class GtkWidget extends GObject {
 		const clone = this.element.cloneNode(true) as HTMLElement;
 		const root = this.element.parentElement ?? document.body;
 		if (!root) return { minimum: 0, natural: 0 };
+		clone.dataset.vgtkMeasureClone = '1';
 		clone.removeAttribute('id');
 		for (const child of clone.querySelectorAll('[id]')) child.removeAttribute('id');
 		clone.hidden = false;

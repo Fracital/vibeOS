@@ -633,6 +633,7 @@ const ensureSession = (api: DesktopAPI | null, app: NativeSessionApp | null): Pr
 	const controller = new AbortController();
 	session.ready = (async () => {
 		let staged = false;
+		performance.mark('native-session:start');
 		try {
 			await lookUpBase();
 			staged = await readManifest(controller.signal);
@@ -649,6 +650,7 @@ const ensureSession = (api: DesktopAPI | null, app: NativeSessionApp | null): Pr
 			throw new Error(
 				`Native runtime not built. Build the session as described in ${sessionDocs}, then run npm run dev or npm run build again to stage it.`
 			);
+		performance.mark('native-session:manifest');
 		if (!globalThis.crossOriginIsolated) throw new Error(isolationMessage);
 		// the session page looks for the vibeOS kernel in its parent at once
 		// (an inline guard: the lite build must not see this import at all,
@@ -715,6 +717,7 @@ const ensureSession = (api: DesktopAPI | null, app: NativeSessionApp | null): Pr
 					};
 			}
 		}
+		performance.mark('native-session:iframe');
 		iframe.src = `${nativeSessionBase}${sessionEntry}?${sessionQuery}`;
 		document.body.append(iframe);
 		// the page defines window.vibeosSession synchronously in its module
@@ -727,6 +730,7 @@ const ensureSession = (api: DesktopAPI | null, app: NativeSessionApp | null): Pr
 			page = frameWindow(iframe);
 		}
 		const ready = await page.vibeosSession.ready;
+		performance.mark('native-session:ready');
 		readyApi = ready;
 		void afterShellStart().then(() => {
 			if (session.dead || current !== session) return;

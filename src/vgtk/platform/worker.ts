@@ -23,17 +23,23 @@ import {LiveTheme} from '../theme/liveTheme';
 import type {RootScreenshot} from './rootWindow';
 import type { PlatformServices } from './index';
 import type { NotificationEvent, SessionActions, ThumbnailService, SpawnCaptureOptions } from './types';
+import {bootMark,bootMarkSink} from './bootTrace';
 
 const endpoint=self as unknown as ConstructorParameters<typeof NativeRpc>[0];
 const rpc=new NativeRpc(endpoint);
+bootMarkSink((name,at)=>rpc.emit('boot.mark',[name,at]));
+bootMark('worker-evaluated');
 let registry:NativePortRegistry|undefined,search='',runtime:NativePortRuntime|undefined;
 const cleanups:(()=>void|Promise<void>)[]=[];
 let disposed=false;
+// The session's icon theme lookup, for the views' icon-name images (icons.lookup).
+let iconLookup:GuestIconLookup|undefined;
 const invocations=new Map<number,()=>void>();
 function requireRuntime():NativePortRuntime{if(!runtime||disposed)throw Error('Native shell is not initialized');return runtime;}
 rpc.handle('prepare',async(value:string)=>{
 	if(registry)throw Error('Native shell already prepared');
-	search=value;registry=await loadRegistry(search);return registry.metadata(search);
+	bootMark('prepare');
+	search=value;registry=await loadRegistry(search);bootMark('prepare-done');return registry.metadata(search);
 });
 rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapshot,desktopEnvironment:Record<string,string>={},cliDisplayAvailable=false,ptyAvailable=false,panelDataDirs?:string)=>{
 	// Every desktop service (including shared Garcon and icon/font lookup)
@@ -41,10 +47,13 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 	// runCli still uses the actual invocation environment via its scope.
 	const env={...sessionEnv,...desktopEnvironment};
 	if(!registry||runtime||disposed)throw Error('Invalid native shell initialization');
+	bootMark('initialize');
 	const wm=createWmClient(rpc,snapshot);cleanups.push(()=>wm.dispose());
 	const base=globalThis.location.href;
 	// The JS bus owner stages these modules; either the wasm or JS daemon
 	// may be the wire peer. No fake fallback if the modules are missing.
+	const hasViews=registry.select(search).some(port=>port.view);
+	const resourcePromise=hasViews?fetch(new URL('native-gtk.gresource',base)).then(async r=>{if(!r.ok)throw Error('Missing built-in GTK resource archive');return new GResource(new Uint8Array(await r.arrayBuffer()));}):Promise.resolve(undefined);
 	const clientUrl=new URL('dbus-js-client.mjs',base).href,wireUrl=new URL('dbus-wire.mjs',base).href;
 	const [{DBusClient},{readBody}]=await Promise.all([
 		import(/* @vite-ignore */clientUrl) as Promise<{DBusClient:{connect(router:{whenBus():Promise<void>;connect():MessagePort}):Promise<DBusPeer>}}>,
@@ -54,9 +63,11 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 		const port=await rpc.call<MessagePort>('guest.dbus');
 		return DBusClient.connect({whenBus:async()=>{},connect:()=>port});
 	};
+	bootMark('initialize-dbus-modules');
 	const bus=new NativeBus(await connectDBus(),readBody);
 	cleanups.push(()=>bus.dispose());
 	await bus.initialize();
+	bootMark('initialize-bus');
 	const fs=new GuestFileSystem((op,path,data)=>rpc.call('guest.fs',[op,path,data]));
 	cleanups.push(()=>fs.dispose());
 	const xfconf=new XfconfClient(new BusXfconfTransport(bus));
@@ -64,12 +75,11 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 	const garcon=new GuestGarcon(fs,env);cleanups.push(()=>garcon.dispose());
 	const dataDirs=[env.XDG_DATA_HOME||env.HOME+'/.local/share',...(env.XDG_DATA_DIRS||'/usr/share').split(':')];
 	const icons=new GuestIconLookup(fs,[env.HOME+'/.icons',...dataDirs.map(p=>p+'/icons'),'/usr/share/pixmaps']);
-	cleanups.push(()=>icons.dispose());
+	cleanups.push(()=>{if(iconLookup===icons)iconLookup=undefined;icons.dispose();});
+	iconLookup=icons;
 	const fonts=new GuestFontService(fs,[env.HOME+'/.fonts',...dataDirs.map(p=>p+'/fonts')]);
-	const hasViews=registry.select(search).some(port=>port.view);
-	const resource=hasViews?await fetch(new URL('native-gtk.gresource',base)):undefined;
-	if(resource&&!resource.ok)throw Error('Missing built-in GTK resource archive');
-	const themeSource=new GuestThemeSource(fs,resource?new GResource(new Uint8Array(await resource.arrayBuffer())):undefined);cleanups.push(()=>themeSource.dispose());
+	const themeSource=new GuestThemeSource(fs,await resourcePromise);cleanups.push(()=>themeSource.dispose());
+	bootMark('initialize-gresource');
 	const theme=new ThemeEngine(themeSource,guestThemeRoots(env));
 	const liveTheme=new LiveTheme(xfconf.channel('xsettings'),fs,fonts,theme,snapshot=>rpc.call('theme.install',[snapshot]),name=>icons.setTheme(name),icons,(env.LC_ALL||env.LC_CTYPE||env.LANG||'').split('.')[0].replace(/_/g,'-'));
 	cleanups.push(()=>liveTheme.dispose());
@@ -172,13 +182,23 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 	runtime=new NativePortRuntime(registry,search,{
 		services,desktopEnvironment,panelDataDirs,cliDisplayAvailable,connectDBus,readDBusBody:readBody,
 		registerProcess:async(id,argv,parentPid)=>{const pid=await rpc.call<number>('process.register',[id,argv,parentPid]);processInstances.set(pid,id);return pid;},
-		bootProcess:(id,pid)=>({
-			pid,
-			stdout:bytes=>rpc.call<void>('process.boot.write',[id,pid,1,bytes]),
-			stderr:bytes=>rpc.call<void>('process.boot.write',[id,pid,2,bytes]),
-			setSignalDisposition:(signal,disposition)=>rpc.call<void>('process.boot.sigaction',[id,pid,signal,disposition]),
-			exit:code=>rpc.call<void>('process.boot.exit',[id,pid,code]),
-		}),
+		bootProcess:(id,pid)=>{
+			const caught=new Set<number>(),handlers=new Set<(signal:number)=>void>();
+			const off=rpc.on('process.signal',(signalId:string,signalPid:number,signal:number)=>{
+				if(signalId===id&&signalPid===pid&&caught.has(signal))for(const handler of [...handlers])handler(signal);
+			});
+			return {
+				pid,
+				stdout:bytes=>rpc.call<void>('process.boot.write',[id,pid,1,bytes]),
+				stderr:bytes=>rpc.call<void>('process.boot.write',[id,pid,2,bytes]),
+				async setSignalDisposition(signal,disposition){
+					await rpc.call<void>('process.boot.sigaction',[id,pid,signal,disposition]);
+					if(disposition==='catch')caught.add(signal);else caught.delete(signal);
+				},
+				onSignal(handler){handlers.add(handler);return ()=>{handlers.delete(handler);};},
+				exit:code=>{off();return rpc.call<void>('process.boot.exit',[id,pid,code]);},
+			};
+		},
 		scopeProcessServices(pid,shared,processEnv){
 			const fs=new GuestFileSystem((op,path,data)=>rpc.call('guest.fs',[op,path,data,pid]));
 			const pick=processInstances.get(pid)==='taskmanager'&&new URLSearchParams(search).get('taskmanager-identify')==='1'?wm.scopePicking(pid):undefined;
@@ -223,16 +243,22 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 			// keyed windows of one process share its theme scope
 			const owner=nativeViewOwner(id).instanceId;
 			if(options?.preferDark!==undefined)processPreferences.set(owner,options.preferDark);
-			const entry=processTheme(owner,options?.preferDark);
-			await entry.theme.configure({preferDark:options?.preferDark,ignoreXsettings:options?.ignoreXsettings,environment:options?.settingsEnvironment??env});
+			const pref=options?.preferDark??processPreferences.get(owner);
+			let scope='vgtk-theme';
+			if(pref||options?.ignoreXsettings||processThemes.has(owner)){
+				const entry=processTheme(owner,pref);
+				await entry.theme.configure({preferDark:pref,ignoreXsettings:options?.ignoreXsettings,environment:options?.settingsEnvironment??env});
+				scope=entry.scope;
+			}
 			const {settingsEnvironment:_,...viewOptions}=options??{};
-			return rpc.call<string|undefined>('view.open',[id,viewOptions,portId,entry.scope,cliPid]);
+			return rpc.call<string|undefined>('view.open',[id,viewOptions,portId,scope,cliPid]);
 		},
 		setTitle:(id,title)=>rpc.call<void>('view.title',[id,title]),
 		async setPreferDark(id,value){processPreferences.set(id,value);await liveTheme.ensure();await processTheme(id,value).theme.setPreferDark(value);},
 		closeView:async id=>{try{await rpc.call('view.close',[id]);}finally{if(nativeViewOwner(id).key===undefined){if(id.startsWith('cli:'))processPreferences.delete(id);await dropTheme(id);}}},
 		send:(id,message)=>rpc.emit('view.message',[id,message]),
 	});
+	bootMark('initialize-done');
 });
 rpc.handle('cli.start',(init:NativeCliInit,port:MessagePort)=>{
 	const active=requireRuntime();
@@ -245,6 +271,13 @@ rpc.handle('cli.start',(init:NativeCliInit,port:MessagePort)=>{
 rpc.on('process.exited',(id,pid,code,signal)=>requireRuntime().processExited(id,pid,code,signal));
 rpc.handle('startService',(id:NativePortId)=>requireRuntime().startService(id));
 rpc.handle('startBoot',()=>requireRuntime().startBoot());
+// A view's GtkImage with only an icon name (imageSource.ts setIconNameResolver):
+// a GThemedIcon lookup, the name with its symbolic or regular alternate.
+rpc.handle('icons.lookup',async(name:string,size:number,scale:number)=>{
+	if(!iconLookup||disposed)return undefined;
+	const icon=await iconLookup.lookup(name,size,scale,{gicon:true});
+	return icon?{url:icon.url,symbolic:icon.symbolic}:undefined;
+});
 rpc.handle('launch',(argv:string[],environment?:Record<string,string>)=>requireRuntime().launch(argv,environment));
 rpc.handle('view.receive',(id,message)=>requireRuntime().receive(id,message));
 rpc.handle('view.closed',(id,geometry)=>requireRuntime().viewClosed(id,geometry));

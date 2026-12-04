@@ -3,18 +3,22 @@
 // border and the range's real hit target/allocation in the DOM.
 import {cssRoundedColor,roundedBackdrop,roundedLabelPixels,type Corners,type Radius} from './roundedLabelPaint';
 import {publishClientRgba,clearClientRaster} from './clientPaintRaster';
+import {canvasPaintEnabled} from './pixbufPaint';
 
 export class ScrollbarThumbPaint {
  private canvas?:HTMLCanvasElement;
  private key='';
  private frame=0;
- private observer:MutationObserver;
+ private observer?:MutationObserver;
+ private readonly enabled:boolean;
  constructor(private readonly slider:HTMLElement){
+  this.enabled=canvasPaintEnabled(slider.ownerDocument);
+  if(!this.enabled)return;
   this.observer=new MutationObserver(()=>this.schedule());
   this.observer.observe(slider,{attributes:true,attributeFilter:['style','class','hidden']});
   this.schedule();
  }
- schedule():void{if(!this.frame)this.frame=requestAnimationFrame(()=>{this.frame=0;this.paint();});}
+ schedule():void{if(!this.enabled)return;if(!this.frame)this.frame=requestAnimationFrame(()=>{this.frame=0;this.paint();});}
  private clear():void{if(this.canvas){clearClientRaster(this.canvas);this.canvas.remove();}this.canvas=undefined;this.key='';}
  private paint():void{
   const node=this.slider,s=getComputedStyle(node),r=node.getBoundingClientRect(),scale=node.ownerDocument.defaultView?.devicePixelRatio??1;
@@ -37,5 +41,5 @@ export class ScrollbarThumbPaint {
   }
   if(node.getAnimations().some(a=>a.playState==='running'))this.schedule();
  }
- dispose():void{this.observer.disconnect();cancelAnimationFrame(this.frame);this.clear();}
+ dispose():void{this.observer?.disconnect();cancelAnimationFrame(this.frame);this.clear();}
 }

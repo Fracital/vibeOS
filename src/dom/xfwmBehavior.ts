@@ -235,6 +235,9 @@ export const easyClickHeld = (event: MouseEvent | KeyboardEvent): boolean => {
 	return flags.alt === want.alt && flags.ctrl === want.ctrl && flags.shift === want.shift && flags.meta === want.meta;
 };
 
+// The variables desktop.css's popup rules read for the surfaces outside ROOT.
+const popupProperties = ['--xfwm-popup-opacity', '--xfwm-shadow-x', '--xfwm-shadow-y', '--xfwm-shadow-spread', '--xfwm-shadow-alpha'];
+
 // The compositor options, as CSS variables and data attributes on ROOT that
 // desktop.css reads. Without use_compositing xfwm4 draws no shadow and no
 // opacity, so neither does this.
@@ -244,6 +247,13 @@ export const installXfwmEffects = (root: HTMLElement): (() => void) => {
 	const upstream = typeof location !== 'undefined' &&
 		new URLSearchParams(location.search).get('xfwm-upstream-compositor') === '1';
 	root.dataset.xfwmUpstreamCompositor = String(upstream);
+	// A JS port's GtkMenu maps its popup surface on document.body, outside
+	// ROOT, as an override-redirect window sits outside any frame. xfwm4
+	// composites it all the same (popup_opacity, show_popup_shadow), so the
+	// popup state is mirrored on <html>, where desktop.css reaches those
+	// surfaces.
+	const page = root.ownerDocument.documentElement;
+	page.dataset.xfwmUpstreamCompositor = String(upstream);
 	let theme: LoadedXfwmTheme | null = null;
 	let themeGeneration = 0;
 	const shadowOption = (key: 'shadow_opacity' | 'shadow_delta_x' | 'shadow_delta_y' | 'shadow_delta_width' | 'shadow_delta_height'): number => {
@@ -283,6 +293,13 @@ export const installXfwmEffects = (root: HTMLElement): (() => void) => {
 			root.style.setProperty('--xfwm-shadow-spread', Math.round((xfwmOption('/general/shadow_delta_width') + xfwmOption('/general/shadow_delta_height')) / 4) + 'px');
 			root.style.setProperty('--xfwm-shadow-alpha', String(percent('/general/shadow_opacity')));
 		}
+		page.dataset.xfwmCompositing = root.dataset.xfwmCompositing;
+		page.dataset.xfwmPopupShadow = root.dataset.xfwmPopupShadow;
+		for (const name of popupProperties) {
+			const value = root.style.getPropertyValue(name);
+			if (value) page.style.setProperty(name, value);
+			else page.style.removeProperty(name);
+		}
 		shadows?.refresh();
 	};
 	// settings.c:424-431 negates all four deltas after reading the theme.
@@ -303,6 +320,10 @@ export const installXfwmEffects = (root: HTMLElement): (() => void) => {
 		themeGeneration++;
 		off();
 		shadows?.dispose();
+		delete page.dataset.xfwmUpstreamCompositor;
+		delete page.dataset.xfwmCompositing;
+		delete page.dataset.xfwmPopupShadow;
+		for (const name of popupProperties) page.style.removeProperty(name);
 	};
 };
 

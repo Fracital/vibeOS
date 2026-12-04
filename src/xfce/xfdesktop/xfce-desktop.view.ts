@@ -9,6 +9,7 @@ import type { DesktopPlaceMessage, DesktopWindowMessage } from './xfce-desktop.t
 import { GDK_CONTROL_MASK, GDK_SHIFT_MASK, type XfceDesktopEvent } from './xfce-desktop-handle.ts';
 import type { DesktopBackdrop } from './messages.ts';
 import { paintBackdropSurface } from './backdrop/view.ts';
+import { bootMark } from '../../vgtk/platform/bootTrace.ts';
 
 // GdkModifierType Mod1 (Alt) and Super, as gtk-accel.ts uses them.
 const GDK_MOD1_MASK = 1 << 3;
@@ -110,6 +111,7 @@ export class XfceDesktopWindowView {
 		on('contextmenu', event => event.preventDefault());
 		on('mousedown', event => this.buttonEvent(event, 'button-press'));
 		on('mouseup', event => this.buttonEvent(event, 'button-release'));
+		bootMark('xfdesktop:view-button-handler');
 	}
 
 	// GtkWindow property setters from xfce_desktop_constructed.

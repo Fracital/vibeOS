@@ -1,12 +1,8 @@
-import {identityClientFilter} from './pixbufPaint';
-// Cairo solid ARGB32 OVER for an unblurred inset line on a uniform
-// opaque menubar. The theme supplies the source alpha and CSS geometry.
-// Other shadows and nonuniform backdrops keep the original CSS path.
-import {multiplyByte} from './pixbufPaint';
+import {canvasPaintEnabled,createFrameDomCache,type FrameDomCache,identityClientFilter,multiplyByte,painterEventRelevant,painterMutationRelevant} from './pixbufPaint';
 const installed=new WeakSet<Document>();
-function backdrop(node:HTMLElement):number[]|undefined{
+function backdrop(node:HTMLElement,frame:FrameDomCache):number[]|undefined{
 	for(let e:HTMLElement|null=node;e;e=e.parentElement){
-		const css=getComputedStyle(e);
+		const css=frame.style(e);
 		if(css.backgroundImage!=='none'||css.opacity!=='1'||!identityClientFilter(e,css)||css.mixBlendMode!=='normal')return;
 		const m=/^rgba?\((.*)\)$/.exec(css.backgroundColor);
 		if(!m)return;
@@ -16,23 +12,36 @@ function backdrop(node:HTMLElement):number[]|undefined{
 	}
 }
 export function installMenubarPaint(doc:Document):void{
+	if(!canvasPaintEnabled(doc))return;
 	if(installed.has(doc))return;installed.add(doc);
-	let pending=false;
+	let pending=false,hasMenubars=false;
+	let observer:MutationObserver|undefined;
 	const paint=()=>{
 		pending=false;
-		for(const node of doc.querySelectorAll<HTMLElement>('.g-menubar,.menubar')){
-			const css=getComputedStyle(node);
+		const bars=[...doc.querySelectorAll<HTMLElement>('.g-menubar,.menubar')];
+		hasMenubars=bars.length>0;
+		if(!hasMenubars){observer?.takeRecords();return;}
+		const frame=createFrameDomCache(doc.defaultView!);
+		const updates:[HTMLElement,string][]=[];
+		for(const node of bars){
+			const css=frame.style(node);
 			const source=css.getPropertyValue('--vgtk-menubar-shadow-alpha').trim();
-			const alpha=Number(source),bg=source&&Number.isInteger(alpha)&&alpha>=0&&alpha<=255?backdrop(node):undefined;
+			const alpha=Number(source),bg=source&&Number.isInteger(alpha)&&alpha>=0&&alpha<=255?backdrop(node,frame):undefined;
 			const value=bg?'rgb('+bg.map(c=>multiplyByte(c,255-alpha)).join(',')+')':'';
-			if(node.style.getPropertyValue('--vgtk-menubar-shadow-paint')!==value){
-				if(value)node.style.setProperty('--vgtk-menubar-shadow-paint',value);
-				else node.style.removeProperty('--vgtk-menubar-shadow-paint');
-			}
+			if(node.style.getPropertyValue('--vgtk-menubar-shadow-paint')!==value)updates.push([node,value]);
 		}
+		for(const [node,value] of updates){
+			if(value)node.style.setProperty('--vgtk-menubar-shadow-paint',value);
+			else node.style.removeProperty('--vgtk-menubar-shadow-paint');
+		}
+		observer?.takeRecords();
 	};
 	const schedule=()=>{if(!pending){pending=true;doc.defaultView?.requestAnimationFrame(paint);}};
-	new MutationObserver(schedule).observe(doc.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:['class','style','hidden']});
-	for(const event of ['resize','focusin','focusout','pointerover','pointerout'])doc.defaultView?.addEventListener(event,schedule,true);
+	const targets=()=>hasMenubars||doc.querySelector('.g-menubar,.menubar')!==null;
+	observer=new MutationObserver(records=>{if(painterMutationRelevant(records,doc,targets))schedule();});
+	observer.observe(doc.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:['class','style','hidden']});
+	const onEvent=(event:Event)=>{if(painterEventRelevant(event,targets,'.g-menubar,.menubar'))schedule();};
+	for(const event of ['focusin','focusout','pointerover','pointerout'])doc.defaultView?.addEventListener(event,onEvent,true);
+	doc.defaultView?.addEventListener('resize',schedule,true);
 	doc.addEventListener('vgtk:theme-changed',schedule);schedule();
 }

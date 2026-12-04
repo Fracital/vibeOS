@@ -9,9 +9,14 @@ import type {LogoutGrabTarget,NativeWindowHints} from './logoutHost';
 import {nativePortSelected,nativePortExplicit} from './nativeDefaults';
 import {validateCliResult,type NativeCliDescriptor,type NativeCliInvocation,type NativeCliResult,type NativeCliViewHost,type NativeCliWindow,type NativeCliProcess} from './cli';
 import {NativeBus} from './bus';
+import {bootMark} from './bootTrace';
 
 export const nativePortIds = ['panel', 'xfdesktop', 'notifyd', 'taskmanager', 'appfinder', 'xfconfd', 'session', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'xfconf-query', 'notifyd-config', 'thunar', 'terminal', 'mousepad', 'fastfetch', 'busybox', 'screenshooter'] as const;
 export type NativePortId = typeof nativePortIds[number];
+// Boot services whose registered kernel process writes its own stdio,
+// sets signal dispositions and exits: xfce4-session and xfconfd, whose
+// wasm programs exit on their own (logout, idle shutdown, lost bus name).
+export const bootProcessPorts: ReadonlySet<NativePortId> = new Set<NativePortId>(['session', 'xfconfd']);
 
 export function enabledNativePorts(search: string): NativePortId[] {
 	const params = new URLSearchParams(search);
@@ -108,7 +113,9 @@ export interface NativeBootProcess {
 	readonly pid:number;
 	stdout(bytes:Uint8Array):Promise<void>;
 	stderr(bytes:Uint8Array):Promise<void>;
-	setSignalDisposition(signal:number,disposition:'default'|'ignore'):Promise<void>;
+	setSignalDisposition(signal:number,disposition:'default'|'ignore'|'catch'):Promise<void>;
+	/** Handlers run for signals whose disposition is 'catch'. */
+	onSignal(handler:(signal:number)=>void):()=>void;
 	exit(code:number):Promise<void>;
 }
 export interface NativePortContext extends WorkerContext {
@@ -289,6 +296,8 @@ export class NativePortRuntime {
 	private readonly handles = new Map<string, ActivePort>();
 	private readonly cliViews = new Map<string,CliView>();
 	private readonly queues = new Map<string, Promise<unknown>>();
+	// boot marks: the first view message of each instance, when queued and when run
+	private readonly firstReceive = new Set<string>();
 	private nextInstance = 1;
 	private readonly delegatedBoot=new Set<NativePortId>();
 	private readonly exits=new Map<string,Set<()=>void>>();
@@ -401,14 +410,16 @@ export class NativePortRuntime {
 		let pid:number|undefined;
 		let scope:ReturnType<NonNullable<NativePortAdapter["scopeProcessServices"]>>|undefined;
 		try {
+			bootMark('start:'+instanceId);
 			if(this.adapter.registerProcess){
 				pid=await this.adapter.registerProcess(instanceId,argv,parentPid);
 				if(!Number.isSafeInteger(pid)||pid<=0)throw Error('Invalid native process identity');
+				bootMark('registered:'+instanceId);
 			}
 			if(pid!==undefined)scope=this.adapter.scopeProcessServices?.(pid,this.services,env);
 			handle = await port.start(host, {
 				id: instanceId, instanceId, portId: port.id, services: {...(scope?.services??this.services),env}, search: this.search, argv: [...argv],env,pid,
-				process:port.id==='session'&&instanceId==='session'&&pid!==undefined?this.adapter.bootProcess?.(instanceId,pid):undefined,
+				process:bootProcessPorts.has(port.id)&&instanceId===port.id&&pid!==undefined?this.adapter.bootProcess?.(instanceId,pid):undefined,
 				send: (type: string, payload?: CloneValue) => {
 					if (live && !this.disposed) this.adapter.send(instanceId, structuredClone({type, payload}));
 				},
@@ -416,6 +427,7 @@ export class NativePortRuntime {
 					if (live && !this.disposed && keyed.has(key)) this.adapter.send(keyedViewId(instanceId,key), structuredClone({type, payload}));
 				},
 			});
+			bootMark('started:'+instanceId);
 			if (this.disposed) throw Error('Native port runtime is disposed');
 			if (handle.exited) {
 				const code=handle.exited.code;
@@ -452,11 +464,13 @@ export class NativePortRuntime {
 		if (this.disposed) throw Error('Native port runtime is disposed');
 		// Xfconf must own its name before any other component reads settings.
 		const order: NativePortId[] = ['xfconfd', 'notifyd', 'session', 'panel', 'xfdesktop', 'taskmanager', 'appfinder', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'xfconf-query', 'notifyd-config', 'thunar', 'terminal', 'mousepad', 'fastfetch', 'busybox', 'screenshooter'];
+		bootMark('boot');
 		try {
 			for (const id of order) {
 				const port = this.selected.get(id);
 				if (port && port.startup !== 'on-demand' && !this.delegatedBoot.has(id)) await this.startService(id);
 			}
+			bootMark('boot-done');
 		} catch (error) {
 			try { await this.dispose(); } catch (cleanup) { throw new AggregateError([error, cleanup], 'Native port startup and cleanup failed'); }
 			throw error;
@@ -679,7 +693,12 @@ export class NativePortRuntime {
 			const entry=this.handles.get(instanceId);
 			if(entry?.keyed.has(key))await entry.handle.receiveView?.(key,message);
 		});
-		return this.serial(id, async () => { await this.handles.get(id)?.handle.receive?.(message); });
+		const first = !this.firstReceive.has(id);
+		if (first) { this.firstReceive.add(id); bootMark('receive-queued:' + id); }
+		return this.serial(id, async () => {
+			if (first) bootMark('receive-run:' + id + (this.handles.get(id)?.handle.receive ? '' : '-dropped'));
+			await this.handles.get(id)?.handle.receive?.(message);
+		});
 	}
 	private async closeKeyed(instanceId:string,keyed:Set<string>):Promise<void>{
 		const errors:unknown[]=[];

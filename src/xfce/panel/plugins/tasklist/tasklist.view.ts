@@ -178,7 +178,11 @@ export class TasklistView extends GtkContainer {
 		const button = new TasklistButton({ visible: false });
 		button.addCssClass('panel-arrow-button');
 		button.addCssClass('tasklist-button');
+		button.element.style.overflow = 'hidden';
 		const box = new GtkBox({ visible: true, orientation: this.vertical ? 'vertical' : 'horizontal', spacing: 6 });
+		box.element.style.minWidth = '0';
+		box.element.style.maxWidth = '100%';
+		box.element.style.overflow = 'hidden';
 		button.add(box);
 		const icon = new GtkImage({ visible: true });
 		icon.element.style.padding = '3px';

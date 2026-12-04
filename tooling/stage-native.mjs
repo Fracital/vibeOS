@@ -16,6 +16,7 @@ import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildRootfsLight } from './rootfs-light.mjs';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const demo = resolve(process.env.XFCE_DEMO ?? join(root, '..', 'xfce-demo'));
@@ -1231,7 +1232,7 @@ const stage = (spec) => {
 			return `stage-native: ERROR native port worker: ${error.message}`;
 		}
 	}
-	const chain = [...new Set([...spec.scripts, ...[...peerFiles.keys()].map(peerPath), ...(spec.id==='session' ? ['wasm/xfce/vibeos-session-wasm/tzdata/tzdata.zi','wasm/xfce/vibeos-session-wasm/tzdata/generate.py','wasm/xfce/vibeos-session-wasm/tzdata/README.md'] : []), ...portSources, self].map((path) => resolve(root, path)))];
+	const chain = [...new Set([...spec.scripts, ...[...peerFiles.keys()].map(peerPath), ...(spec.id==='session' ? ['wasm/xfce/vibeos-session-wasm/tzdata/tzdata.zi','wasm/xfce/vibeos-session-wasm/tzdata/generate.py','wasm/xfce/vibeos-session-wasm/tzdata/README.md'] : []), ...portSources, ...(spec.id==='session' ? ['tooling/rootfs-light.mjs'] : []), self].map((path) => resolve(root, path)))];
 	const missingScripts = chain.filter((path) => !existsSync(path));
 	if(missingScripts.length)console.log(`stage-native: ${spec.id}: build chain files not found, not listed in the manifest: ${missingScripts.map(display).join(', ')}`);
 	const scripts = chain.filter((path) => existsSync(path)).map((path) => ({ path: display(path), sha256: sha256(path) }));
@@ -1248,6 +1249,12 @@ const stage = (spec) => {
 		'guest-timezone.mjs': 'wasm/xfce/vibeos-session-wasm/www',
 		'index.html': 'wasm/xfce/vibeos-session-wasm/www',
 		'broadway-split.js': 'wasm/xfce/broadway-wasm/www',
+		// Pure-JS kernel files whose source lives under wasm/xfce/session-wasm/www.
+		// The wasm session build copies them verbatim; take the source so edits
+		// land without rebuilding every session wasm module. The train-6 xfconfd
+		// boot process relies on proc-kernel.mjs carrying the 'catch' signal
+		// disposition (b3d6865d9) that the pre-built .parity copy does not have.
+		'proc-kernel.mjs': 'wasm/xfce/session-wasm/www',
 	};
 	const fromPath = (name) => {
 		if(spec.id === 'session' && sessionWwwSources[name]){
@@ -1285,6 +1292,25 @@ const stage = (spec) => {
 			generated.push({ path: 'apps-catalog.json', content: catalog, role: 'packed .desktop files and their icons for the applications menu', builtBy: self });
 		} catch (error) {
 			return busy(`${error.code ?? 'error'} building apps-catalog.json: ${error.message}`);
+		}
+	}
+	// rootfs-light: the fonts, Fontconfig, themes, mime database, /etc, the
+	// 16 to 48 px Tango and hicolor icons and the program descriptors of the
+	// root image (tooling/rootfs-light.mjs), which the session page boots
+	// on; it loads rootfs.data when a wasm process starts or a JS program
+	// reads a file the light image left out. 4.8 MB gzipped against 10.1 MB
+	// for rootfs.data.gz on 2026-12-02.
+	if(spec.id === 'session' && existsSync(join(www, 'rootfs.json')) && existsSync(join(www, 'rootfs.data'))) {
+		try {
+			const light = buildRootfsLight(JSON.parse(readFileSync(join(www, 'rootfs.json'), 'utf8')), readFileSync(join(www, 'rootfs.data')));
+			generated.push(
+				{ path: 'rootfs-light.json', content: JSON.stringify(light.index), role: 'the index of rootfs-light.data, with the path, mode and size of every file of rootfs.data it left out', builtBy: self },
+				{ path: 'rootfs-light.data', content: light.data, role: 'the files of rootfs.data the all-JS boot reads: fonts, /etc, themes, the mime database, the 16 to 48 px Tango and hicolor icons and the program descriptors', builtBy: self },
+				// level 9 and Node's fixed gzip header give the same bytes every run
+				{ path: 'rootfs-light.data.gz', content: gzipSync(light.data, { level: 9 }), role: 'rootfs-light.data, gzip compressed (read with DecompressionStream)', builtBy: self },
+			);
+		} catch (error) {
+			return busy(`${error.code ?? 'error'} building rootfs-light: ${error.message}`);
 		}
 	}
 	let built;

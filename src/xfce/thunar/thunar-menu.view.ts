@@ -30,7 +30,7 @@ function buildMenu(nodes:readonly MenuNodeView[],prefix:number[],options:ThunarM
 		let item:GtkMenuItem;
 		// xfce_gtk_radio_menu_item_new is a GtkCheckMenuItem drawn as radio
 		if(node.kind==='check'||node.kind==='radio')item=new GtkCheckMenuItem({...properties,active:node.active===true},node.kind==='radio'?'menuitemradio':'menuitemcheckbox');
-		else if(node.kind==='image')item=new GtkImageMenuItem({...properties,'pixel-size':16,src:node.iconUrl??''});
+		else if(node.kind==='image')item=new GtkImageMenuItem({...properties,'pixel-size':16,...(node.icon?.kind==='name'?{'icon-name':node.icon.name}:{src:node.iconUrl??''})});
 		else item=new GtkMenuItem(properties);
 		const path=[...prefix,index];
 		if(node.submenu)item.setSubmenu(buildMenu(node.submenu,path,options));

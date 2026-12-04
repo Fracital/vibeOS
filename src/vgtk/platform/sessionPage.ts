@@ -24,6 +24,7 @@ import type {ClientTitlebarDetail,HeaderBarToplevelState,HeaderBarWindowActionDe
 import {windowGeometryRequest,validateGeometryHints,type GtkWindowGeometryHints} from '../widgets/windowGeometry';
 import {floorCenteredPopup} from './popupPlacement';
 import { measureNaturalClient,measureInitialClient } from '../widgets/requisition';
+import { setIconNameResolver } from '../widgets/imageSource';
 import {initialClientPosition,takeWindowMove,mappedMoveBounds,type ClientPosition} from '../widgets/windowPosition';
 import type { DesktopKeyboardGrab } from '../widgets/inputGrab';
 import type { Allocation, DisplayHost } from '../display';
@@ -38,6 +39,7 @@ import {guestStatvfs,guestUname,type GuestSystemKernel} from './guestSystem';
 import {LogoutKeyboardGrabs,captureRootBacking,nativeWindowHints,type LogoutKeyboardProvider,type LogoutGrabTarget} from './logoutHost';
 import {createViewClipboard,type SharedClipboardPage,type SharedClipboardStoreModule} from './textClipboard';
 import {createClientPaintProducer} from '../theme/clientPaintProducer';
+import {bootMark,remark} from './bootTrace';
 type ClientSnapshot=NonNullable<ReturnType<ReturnType<typeof createClientPaintProducer>['snapshot']>>;
 type PaintGroup={width:number;height:number;compose(layers:ClientSnapshot['layers']):void;present(canvas:HTMLCanvasElement,scale:number):void};
 type PaintFrame={width:number;height:number;scale:number};
@@ -73,6 +75,8 @@ const sessionActionModules=import.meta.glob('../../xfce/session/session-actions.
 
 interface View {
 	program?:ViewProgram;
+	// the executable the view was opened for, for its dialogs' WM icons
+	programName?:string;
 	// the kernel process that owns the view, for a view with no WM window
 	pid?:number;
 	root:HTMLElement;
@@ -85,6 +89,7 @@ interface View {
 	observer?:ResizeObserver;
 	children?:Set<()=>void>;
 	desktopParents?:Map<string,HTMLElement>;
+	identityWait?:Promise<unknown>;
 	initialRequisition?:{width?:number;height?:number;position?:GtkWindowPosition;parent?:DesktopWindow};
 }
 const basename=(path:string)=>path.slice(path.lastIndexOf('/')+1);
@@ -92,8 +97,10 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	const registry=await loadRegistry(search);
 	const descriptors=new Map<NativePortId,NativePortDescriptor>(registry.select(search).map(d=>[d.id,d]));
 	const metadata=registry.metadata(search);
+	bootMark('page-registry');
 	const worker=new Worker(new URL('native-port-worker.mjs',base),{type:'module',name:'vibeos-native-shell'});
 	const rpc=new NativeRpc(worker);
+	rpc.on('boot.mark',remark);
 	const views=new Map<string,View>(),cleanups:(()=>void)[]=[];
 	const logoutGrabs=new LogoutKeyboardGrabs();cleanups.push(()=>logoutGrabs.dispose());
 	let bridge:SessionBridge|undefined,dead=false,frame=0,bootReady=false,nextClipboardOwner=1;
@@ -131,6 +138,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				const rect=element.getBoundingClientRect(),style=getComputedStyle(element);
 				if(bootReady&&rect.width>0&&rect.height>0&&style.visibility==='visible'&&style.display!=='none'&&Number(style.opacity)>0){
 					element.dataset.vgtkShellPainted=portId;
+					bootMark('painted:'+portId);
 					window.dispatchEvent(new Event('vibeos:native-shell-painted'));
 				}else entry.frame=requestAnimationFrame(painted);
 			};
@@ -247,6 +255,54 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		const width=win.content.clientWidth,height=win.content.clientHeight;
 		if(width>0&&height>0)view.geometry={width,height};
 	}
+	const erroredImages=new WeakSet<HTMLImageElement>();
+	function windowImagesReady(root:HTMLElement):boolean{
+		for(const img of root.querySelectorAll('img')){
+			if(img.dataset.vgtkImagePending==='1'||img.dataset.vgtkForceSize==='pending')return false;
+			const src=img.getAttribute('src');
+			if(src&&!erroredImages.has(img)&&(!img.complete||img.naturalWidth===0))return false;
+		}
+		return true;
+	}
+	function revealWindowAfterImages(win:DesktopWindow,extraWait?:Promise<unknown>,beforeReveal?:()=>void):void{
+		const el=win.element;
+		el.dataset.vgtkRevealLock='1';
+		el.classList.add('vo-window-loading');
+		let done=false,extraSettled=!extraWait,rafId=0,timerId=0;
+		const cleanups:Array<()=>void>=[];
+		const finish=()=>{
+			if(done)return;done=true;
+			window.clearTimeout(timerId);
+			if(rafId)cancelAnimationFrame(rafId);
+			for(const fn of cleanups)fn();
+			delete el.dataset.vgtkRevealLock;
+			if(!dead&&el.isConnected){
+				beforeReveal?.();
+				el.classList.remove('vo-window-loading');
+			}
+		};
+		const tryFinish=()=>{
+			if(done)return;
+			if(dead||!el.isConnected){finish();return;}
+			if(!extraSettled||!windowImagesReady(el))return;
+			const decoding=[...el.querySelectorAll('img')]
+				.filter(img=>img.getAttribute('src')&&img.complete&&img.naturalWidth>0&&typeof img.decode==='function')
+				.map(img=>img.decode().catch(()=>{}));
+			if(!decoding.length){finish();return;}
+			void Promise.all(decoding).then(()=>{if(!done&&extraSettled&&windowImagesReady(el))finish();else scheduleCheck();});
+		};
+		const scheduleCheck=()=>{if(!done&&!rafId)rafId=requestAnimationFrame(()=>{rafId=0;tryFinish();});};
+		const onImgError=(event:Event)=>{if(event.target instanceof HTMLImageElement)erroredImages.add(event.target);scheduleCheck();};
+		const mo=new MutationObserver(scheduleCheck);
+		mo.observe(el,{subtree:true,childList:true,attributes:true,attributeFilter:['src','data-vgtk-force-size','data-vgtk-image-pending']});
+		cleanups.push(()=>mo.disconnect());
+		el.addEventListener('load',scheduleCheck,true);
+		el.addEventListener('error',onImgError,true);
+		cleanups.push(()=>{el.removeEventListener('load',scheduleCheck,true);el.removeEventListener('error',onImgError,true);});
+		if(extraWait)void extraWait.catch(()=>{}).then(()=>{extraSettled=true;scheduleCheck();});
+		timerId=window.setTimeout(finish,3500);
+		queueMicrotask(tryFinish);
+	}
 	function mountTransient(view:View,dialog:GtkDialog,portId:NativePortId):()=>void{
 		const api=getDesktop();if(!api)throw Error('Native transient requires the desktop API');
 		const children=view.children??=new Set();
@@ -282,6 +338,16 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				render(window){window.content.append(frame);},
 			});
 			if(view.window)win.setTransientFor(view.window);
+			// gtk_window_set_icon_name on a dialog (xfce4-terminal's Preferences
+			// sets org.xfce.terminal) is its frame's icon, as for a toplevel
+			const iconName=dialog.getProperty<string>('icon-name'),resolveIdentity=window.vibeosNativeShell?.resolveWindowIdentity;
+			let identityWait:Promise<unknown>|undefined;
+			if(iconName&&view.programName&&resolveIdentity){
+				const dialogWin=win;
+				identityWait=Promise.resolve().then(()=>resolveIdentity.call(window.vibeosNativeShell,{program:view.programName!,iconName})).then(resolved=>{
+					if(live&&resolved.icon&&dialogWin.element.isConnected)dialogWin.setIcon(resolved.icon);
+				}).catch(error=>console.warn('Native dialog icon lookup failed',error));
+			}
 			// _NET_WM_PID: a GTK dialog belongs to its process like the wasm
 			// program's dialogs do, so pid-keyed WM and taskmanager lookups see it
 			const ownerPid=view.window?.element.dataset.gtkPid??(view.pid!==undefined?String(view.pid):undefined);if(ownerPid)win.element.dataset.gtkPid=ownerPid;
@@ -294,6 +360,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			bindClientRequests(win,frame,undefined,{modal:Boolean(dialog.getProperty('modal')),transient:true,resizable:Boolean(dialog.getProperty('resizable'))});
 			win.setModal(Boolean(dialog.getProperty('modal')));
 			win.focus();
+			revealWindowAfterImages(win,identityWait);
 		}catch(error){release();throw error;}
 		return release;
 	}
@@ -320,6 +387,8 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	let guestTextFs:GuestTextRead|undefined,textService:GuestPageText|undefined,textLoad:Promise<GuestPageText|undefined>|undefined;
 	let releaseText:(()=>void)|undefined;
 	const ensureText=(snapshot:LiveThemeSnapshot)=>{
+		const params=new URLSearchParams(search);
+		if(params.get('native-canvas-paint')!=='1'&&!params.has('native-text-rasterizer'))return Promise.resolve(undefined);
 		if(!snapshot.textFontOptions||!guestTextFs||!bridge)return Promise.resolve(undefined);
 		if(!textLoad){
 			const options=snapshot.textFontOptions,fs=guestTextFs,env=bridge.env;
@@ -346,6 +415,9 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		return textLoad;
 	};
 	cleanups.push(()=>{releaseText?.();textService?.dispose();});
+	// The views' icon-name images resolve through the session's icon theme.
+	setIconNameResolver(document,(name,size,scale)=>rpc.call<{url:string;symbolic:boolean}|undefined>('icons.lookup',[name,size,scale]));
+	cleanups.push(()=>setIconNameResolver(document,undefined));
 	rpc.handle('theme.install',async(snapshot:LiveThemeSnapshot,scope=defaultThemeScope)=>{
 		if(dead)throw Error('Native shell is closed');
 		const generation=(themeGenerations.get(scope)??0)+1;themeGenerations.set(scope,generation);
@@ -371,6 +443,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	cleanups.push(()=>{for(const style of themeStyles.values())style.remove();themeStyles.clear();});
 	rpc.handle('view.open',async(id:string,options:NativeViewOpenOptions={},portId:NativePortId,themeScope=defaultThemeScope,cliPid?:number)=>{
 		if(dead)throw Error('Native shell is closed');
+		bootMark('view-open:'+id);
 		if(cliPid!==undefined){
 			// a GApplication process owns several toplevels: cli:<pid>:<n>
 			if(!cliViewOf(id,cliPid)||cliPids.get(cliPid)!==portId)throw Error('Unknown native CLI view PID');
@@ -382,7 +455,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		const wm=getWmHost();
 		if(!wm)throw Error('Native WM host is unavailable');
 		const root=document.createElement('div');root.className='g-window background';applyThemeScope(root,themeScope);root.dataset.nativePort=portId;
-		const view:View={root,themeScope,closing:false,approved:false,pid:cliPid??processIds.get(id)};views.set(id,view);
+		const view:View={root,themeScope,closing:false,approved:false,pid:cliPid??processIds.get(id),programName:options.program};views.set(id,view);
 		try{
 			if(!options.kind||options.kind==='window'){
 				const api=getDesktop();if(!api)throw Error('Native toplevel requires the desktop API');
@@ -407,15 +480,19 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 					render(win){win.content.append(root);},
 				});
 				view.window=win;
+				win.element.dataset.vgtkRevealLock='1';
+				win.element.classList.add('vo-window-loading');
 				if(clientDecorated)win.element.classList.add('vo-gtk-csd');
+				let identityWait:Promise<unknown>|undefined;
 				if(options.program&&window.vibeosNativeShell?.resolveWindowIdentity){
 					const resolve=window.vibeosNativeShell.resolveWindowIdentity.bind(window.vibeosNativeShell);
-					void Promise.resolve().then(()=>resolve({program:options.program!,desktopId:options.desktopId,iconName:options.iconName})).then(resolved=>{
+					identityWait=Promise.resolve().then(()=>resolve({program:options.program!,desktopId:options.desktopId,iconName:options.iconName})).then(resolved=>{
 						if(dead||views.get(id)!==view||view.window!==win||!win.element.isConnected)return;
 						win.setAppId('native-'+portId,{program:resolved.program,desktopId:resolved.desktopId});
 						if(resolved.icon)win.setIcon(resolved.icon);
 					}).catch(error=>console.warn('Native window identity lookup failed',id,error));
 				}
+				view.identityWait=identityWait;
 				view.initialRequisition={width:options.width,height:options.height,position:options.position};
 				// a keyed window ('<instance>#<key>') belongs to its instance's process
 				const pid=cliPid??processIds.get(id.split('#')[0]);if(pid!==undefined)win.element.dataset.gtkPid=String(pid);
@@ -468,6 +545,8 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			});
 			applyThemeScope(root,themeScope);
 			initialRequisition(view);
+			if(view.window)revealWindowAfterImages(view.window,view.identityWait,()=>{if(views.get(id)===view)initialRequisition(view);});
+			bootMark('view-opened:'+id);
 			return view.window?.element.dataset.windowId;
 		}catch(error){disposeView(id);throw error;}
 	});
@@ -523,7 +602,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	rpc.on('cli.error',(pid:number,message:string)=>console.error('Native CLI '+pid+': '+message));
 	cleanups.push(()=>cliPids.clear());
 	type ProcessKernel={
-		registerPageProcess?(spec:{argv:string[];runtime:'js';path:string;ppid?:number},handlers:{onExit:(code:number,signal:number)=>void}):Promise<number>;
+		registerPageProcess?(spec:{argv:string[];runtime:'js';path:string;ppid?:number},handlers:{onExit:(code:number,signal:number)=>void;onSignal:(signal:number)=>void}):Promise<number>;
 		unregisterPageProcess?(pid:number,code:number,signal:number):Promise<boolean>;
 		killAcknowledged?(pid:number,signal:number):Promise<number>;
 		pickWindow?(pid:number,signal?:AbortSignal):Promise<number>;
@@ -543,6 +622,9 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				if(registeredPid===undefined){earlyExit={code,signal};return;}
 				if(processIds.get(id)===registeredPid){logoutGrabs.release(id);processIds.delete(id);picking.release(registeredPid);captures.release(registeredPid);void ptys.release(registeredPid).catch(console.error);rpc.emit('process.exited',[id,registeredPid,code,signal]);}
 			},
+			// The kernel also reports signals whose default action is to
+			// ignore; the Worker passes on only those the process catches.
+			onSignal:signal=>{if(registeredPid!==undefined&&processIds.get(id)===registeredPid)rpc.emit('process.signal',[id,registeredPid,signal]);},
 		});
 		registeredPid=pid;
 		if(earlyExit)throw Error('Native process exited before registration completed');
@@ -550,8 +632,11 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		processIds.set(id,pid);
 		return pid;
 	});
+	// Keep in step with bootProcessPorts in nativePorts.ts; a value import
+	// of that module would pull the port runtime into the page bundle.
+	const bootProcessIds=new Set<string>(['session','xfconfd']);
 	const sessionBootKernel=(id:string,pid:number)=>{
-		if(dead||id!=='session'||!descriptors.has('session')||processIds.get(id)!==pid)throw Object.assign(Error('Unknown session boot process'),{errno:71});
+		if(dead||!bootProcessIds.has(id)||!descriptors.has(id as NativePortId)||processIds.get(id)!==pid)throw Object.assign(Error('Unknown session boot process'),{errno:71});
 		return requireBridge().kernel as ProcessKernel;
 	};
 	rpc.handle('process.boot.write',async(id:string,pid:number,fd:number,bytes:Uint8Array)=>{
@@ -667,6 +752,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	}
 	try{
 		const selected=await rpc.call<NativePortMetadata[]>('prepare',[search]);
+		bootMark('prepared');
 		if(JSON.stringify(selected)!==JSON.stringify(metadata))throw Error('Native page/worker registry mismatch');
 	}catch(error){rpc.close();worker.terminate();throw error;}
 	return {
@@ -697,10 +783,14 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			}
 			const provider=getWindowStateProvider();
 			if(provider){snapshot.windowStates=provider.list();cleanups.push(provider.subscribe(event=>rpc.emit('wm.state',[event])));}
+			bootMark('initialize');
 			await rpc.call('initialize',[{...value.env},snapshot,{},Boolean(wm&&getDesktop()),!!value.pty,nativeDataDirs]);
+			bootMark('initialized');
 		},
 		async startService(id){
+			bootMark('service:'+id);
 			const started=await rpc.call<boolean>('startService',[id],[],id==='session'?null:60000);
+			bootMark('service-done:'+id);
 			if(id==='session'&&started&&!detachActions){
 				if(!actionsModule)throw Error('Native session page action adapter is missing');
 				detachActions=actionsModule.attachSessionActions(argv=>dispatchSessionAction(
@@ -710,7 +800,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			}
 			return started;
 		},
-		async startBoot(){await rpc.call('startBoot',[],[],null);bootReady=true;},
+		async startBoot(){await rpc.call('startBoot',[],[],null);bootReady=true;bootMark('boot-ready');},
 		launch:(argv,environment)=>rpc.call('launch',[argv,environment]),
 		route:argv=>registry.route(search,argv),
 		async startCli(init,port){

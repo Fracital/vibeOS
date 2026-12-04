@@ -246,11 +246,17 @@ export class ProcKernel {
 	// programImages: { program: { program, applets } }, a JS image that runs
 	// the listed applets of a multicall program in place of its wasm build
 	// (src/xfce/busybox/port.ts); every other applet stays the wasm program.
-	constructor({ programs, log, dbusRouter = null, systemBusFds=false, dbusFdBroker=null, display = null, workerUrl = 'proc-worker.js', fs = null, rootfs = null, resolve = null, host = null, allocPid = null, pthreadUrl = null, system = {}, workerFactory = (url, options)=>new Worker(url, options), shellApi = ()=>globalThis.window?.parent?.vibeosNativeShell, programImages = null }) {
+	// fullRoot (reason) => null once ROOTFS is the full root image, or a promise
+	// that settles when the page has set this.rootfs to it: the session
+	// boots on rootfs-light (vibeos-session.mjs), which lacks the icons and
+	// program data a wasm process reads, so a wasm process starts only after
+	// the full image is in.
+	constructor({ programs, log, dbusRouter = null, systemBusFds=false, dbusFdBroker=null, display = null, workerUrl = 'proc-worker.js', fs = null, rootfs = null, resolve = null, host = null, allocPid = null, pthreadUrl = null, system = {}, workerFactory = (url, options)=>new Worker(url, options), shellApi = ()=>globalThis.window?.parent?.vibeosNativeShell, programImages = null, fullRoot = null }) {
 		this.programs = programs;
 		this.programImages = programImages || {};
 		this.log = log;
 		this.rootfs = rootfs;
+		this.fullRoot = fullRoot;
 		this.kernelCounters=system.kernelCounters===true;
 		this.resolve = resolve;
 		if(fs == null) {
@@ -605,15 +611,39 @@ export class ProcKernel {
 			// the display adapter creates the worker, posts init and hands
 			// every message that is not a Broadway one to onMessage
 			proc.display = true;
-			proc.worker = this.display.createWorker(proc, init, onMessage);
+			this.withFullRoot(proc, image, init, ()=>{ proc.worker = this.display.createWorker(proc, init, onMessage); });
 			return pid;
 		}
-		if(this.launchDbusHelper(proc, init, programKey, onMessage))return pid;
-		proc.worker = this.workerFactory(this.workerUrl);
-		proc.worker.onmessage = (e)=>onMessage(e.data);
-		proc.worker.onerror = (e)=>this.log(`kernel: FAIL worker ${name} ${e.message}`);
-		proc.worker.postMessage(init);
+		if(this.launchDbusHelper(proc, init, programKey, onMessage, image))return pid;
+		this.withFullRoot(proc, image, init, ()=>{
+			proc.worker = this.workerFactory(this.workerUrl);
+			proc.worker.onmessage = (e)=>onMessage(e.data);
+			proc.worker.onerror = (e)=>this.log(`kernel: FAIL worker ${name} ${e.message}`);
+			proc.worker.postMessage(init);
+		});
 		return pid;
+	}
+
+	// START makes the worker of a wasm process once the full root image is
+	// in (fullRoot). Until then the process has no worker: its frames wait
+	// in proc.queue as they do before any worker reports its inbox, and a
+	// signal that ends it, or an execve () that replaces IMAGE, drops START.
+	withFullRoot(proc, image, init, start) {
+		const pending = this.fullRoot?.(`the wasm ${proc.name}`);
+		if(!pending) {
+			init.rootfs = this.rootfs;
+			start();
+			return;
+		}
+		pending.then(()=>{
+			if(proc.exited || proc.workerImage !== image)return;
+			init.rootfs = this.rootfs;
+			start();
+		}, (err)=>{
+			if(proc.exited || proc.workerImage !== image)return;
+			this.log(`kernel: FAIL ${proc.name}: the root file system did not load: ${err && err.message ? err.message : err}`);
+			this.reap(proc, 127, 0);
+		});
 	}
 
 	// Page/JS service instances have actual kernel PIDs and wait status.
@@ -661,8 +691,11 @@ export class ProcKernel {
 	setPageProcessSignalDisposition(pid,signal,disposition) {
 		const proc=this.procs.get(pid);
 		if(!proc?.pageManaged||proc.exited)return -E.ESRCH;
-		const disp=['default','ignore'].indexOf(disposition);
+		const disp=['default','ignore','catch'].indexOf(disposition);
 		if(!Number.isInteger(signal)||signal<1||signal>64||disp<0||([9,19].includes(signal)&&disp!==0))return -E.EINVAL;
+		// a caught signal reaches the controller's handler, as sigaction ()
+		// does for a wasm process (xfconfd quits its main loop on SIGTERM)
+		if(disp===2&&typeof proc.pageCallbacks?.onSignal!=='function')return -E.EINVAL;
 		proc.disp[signal]=disp;return 0;
 	}
 
@@ -821,15 +854,17 @@ export class ProcKernel {
 
 	// These small D-Bus programs do not need their own wasm instance.
 	// Keep the original worker for unported argv or inherited descriptors.
-	launchDbusHelper(proc, init, name, onMessage) {
+	launchDbusHelper(proc, init, name, onMessage, image) {
 		if(!this.dbusRouter?.jsHelpers || init.fds.length ||
 			!['xfce4-popup-applicationsmenu', 'xfce4-popup-whiskermenu', 'notify-send'].includes(name))return false;
 		const wasm = ()=>{
 			if(proc.exited)return;
-			proc.worker = this.workerFactory(this.workerUrl);
-			proc.worker.onmessage = (e)=>onMessage(e.data);
-			proc.worker.onerror = (e)=>this.log(`kernel: FAIL worker ${name} ${e.message}`);
-			proc.worker.postMessage(init);
+			this.withFullRoot(proc, image, init, ()=>{
+				proc.worker = this.workerFactory(this.workerUrl);
+				proc.worker.onmessage = (e)=>onMessage(e.data);
+				proc.worker.onerror = (e)=>this.log(`kernel: FAIL worker ${name} ${e.message}`);
+				proc.worker.postMessage(init);
+			});
 		};
 		import('./dbus-helpers.mjs').then(async({ planHelper, runHelper })=>{
 			if(proc.exited)return;
@@ -1120,6 +1155,7 @@ export class ProcKernel {
 		}
 		if(proc.pageManaged) {
 			if(sig!==SIGKILL&&proc.disp[sig]===1)return 0;
+			if(sig!==SIGKILL&&proc.disp[sig]===2){proc.pageCallbacks.onSignal(sig);return 0;}
 			if(sig === SIGKILL || terminate.has(sig) || core.has(sig))this.reap(proc,0,sig);
 			else proc.pageCallbacks?.onSignal?.(sig);
 			return 0;
