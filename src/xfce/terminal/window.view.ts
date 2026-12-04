@@ -1407,7 +1407,11 @@ export class TerminalWindow implements TerminalScreenWindow {
 		this.setGridSize(p.columns,p.rows);
 		this.active?.forceResizeWindow(this,p.columns,p.rows);
 		const frame=this.ctx.root.closest('.vo-window') as HTMLElement|null;
-		if(frame)frame.style.visibility='';
+		if(frame){
+			requestAnimationFrame(()=>{
+				if(!this.destroyed)frame.style.visibility='';
+			});
+		}
 		if(p.x!==null||p.y!==null){
 			const monitors=this.ctx.display?.monitors()??[];
 			const screenWidth=Math.max(0,...monitors.map(m=>m.x+m.width)),screenHeight=Math.max(0,...monitors.map(m=>m.y+m.height));

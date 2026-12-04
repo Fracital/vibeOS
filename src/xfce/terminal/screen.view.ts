@@ -942,7 +942,7 @@ export class TerminalScreen extends GtkOverlay {
 		canvas.style.minWidth='0';canvas.style.minHeight='0';
 		scrolled.getPreferredWidth();scrolled.getPreferredHeight();
 		w.setGeometryHints(this.hints);
-		w.setDefaultSize(request.width,request.height);
+		w.resize(request.width,request.height);
 		Object.assign(w.element.style,{width:'100%',height:'100%'});
 		w.element.dataset.terminalGeometry=JSON.stringify({minimum,initial,provisional,terminalRequest,measured,hints:this.hints,request,scrollWidth,scrollHeight,menuHeight});
 	}
