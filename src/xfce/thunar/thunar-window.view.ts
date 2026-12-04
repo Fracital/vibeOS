@@ -250,6 +250,9 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	const locationBar=new GtkBin({visible:true,hexpand:true,'margin-start':5,'margin-end':5});
 	locationBar.element.style.display='flex';
 	locationBar.element.style.alignItems='center';
+	locationBar.element.style.flex='1 1 auto';
+	locationBar.element.style.width='100%';
+	locationBar.element.style.minWidth='0';
 	const locationItem=new GtkToolItem({visible:true,expand:true});locationItem.add(locationBar);
 	const locationButtons=new ThunarLocationButtonsView((type,payload)=>context.send(type,payload),requestEntry);
 	let temporaryEntry=false,locationChild:GtkWidget=location;
