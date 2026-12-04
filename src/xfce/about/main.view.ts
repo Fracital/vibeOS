@@ -140,16 +140,16 @@ function buildSystemTab(icon: (name: string, size: number) => GtkImage): GtkScro
 			['GPU', 'WebGL / Software Renderer'],
 		],
 	];
-	const page = new GtkBox({ orientation: 'horizontal', visible: true });
+	const page = new GtkBox({ orientation: 'horizontal', spacing: 18, visible: true });
 	page.addCssClass('xfce4-about-system');
 	const logoWrap = new GtkBox({ orientation: 'vertical', visible: true });
 	logoWrap.addCssClass('xfce4-about-system-logo');
-	logoWrap.packStart(icon('xfce4-logo', 128), false, false);
+	logoWrap.packStart(icon('xfce4-logo', 56), false, false);
 	page.packStart(logoWrap, false, false);
-	const groupsBox = new GtkBox({ orientation: 'vertical', visible: true });
+	const groupsBox = new GtkBox({ orientation: 'vertical', spacing: 12, visible: true });
 	groupsBox.addCssClass('xfce4-about-system-groups');
 	for (const rows of groups) {
-		const grid = new GtkGrid({ visible: true });
+		const grid = new GtkGrid({ visible: true, 'column-spacing': 12, 'row-spacing': 5 });
 		grid.addCssClass('xfce4-about-system-group');
 		rows.forEach(([key, value], rowIndex) => {
 			const keyLabel = new GtkLabel({ label: key, xalign: 1, visible: true });

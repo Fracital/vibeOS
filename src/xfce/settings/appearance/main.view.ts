@@ -65,7 +65,7 @@ const appearanceCss = `
 	border: none !important;
 	box-shadow: none !important;
 	padding: 0 !important;
-	margin: 0 !important;
+	margin: 0 4px !important;
 	min-width: 0 !important;
 	min-height: 0 !important;
 	height: auto !important;
