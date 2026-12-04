@@ -99,8 +99,8 @@ export class SeparatorPlugin {
 				// full theme foreground and strokes a 1px square-capped line
 				// from (x0+0.5,y0+0.5) to (x1+0.5,y1+0.5), SEPARATOR_OFFSET 0.15.
 				marks.push(horizontal
-					? { x: (width - 1) / 2, y: height * 0.15, width: 1, height: height * 0.7 + 1, alpha: 1 }
-					: { x: width * 0.15, y: (height - 1) / 2, width: width * 0.7 + 1, height: 1, alpha: 1 });
+					? { x: Math.trunc((width - 1) / 2), y: Math.trunc(height * 0.15), width: 1, height: Math.trunc(height * 0.7) + 1, alpha: 0.5 }
+					: { x: Math.trunc(width * 0.15), y: Math.trunc((height - 1) / 2), width: Math.trunc(width * 0.7) + 1, height: 1, alpha: 0.5 });
 				break;
 			case SeparatorStyle.Handle: {
 				const x = Math.trunc((width - HANDLE_SIZE) / 2);

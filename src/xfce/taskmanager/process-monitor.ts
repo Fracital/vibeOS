@@ -22,7 +22,7 @@ export class XtmProcessMonitor {
 		this.darkMode = darkMode;
 	}
 
-	draw(createSurface: MonitorSurfaceFactory, width: number, height: number, scale: number): Uint8ClampedArray<ArrayBuffer> | undefined {
+	private ensureHistory(width: number): void {
 		const minimumHistoryLength = Math.floor(Math.fround(width / this.stepSize));
 		if (this.history.length < minimumHistoryLength) {
 			const size = minimumHistoryLength + 1;
@@ -31,6 +31,10 @@ export class XtmProcessMonitor {
 				while (this.historySwap.length < size) this.historySwap.push(0);
 			}
 		}
+	}
+
+	draw(createSurface: MonitorSurfaceFactory, width: number, height: number, scale: number): Uint8ClampedArray<ArrayBuffer> | undefined {
+		this.ensureHistory(width);
 		if (height < 3 || width < 1) return;
 		const cr = createSurface(width, height, scale);
 		try {
@@ -39,6 +43,72 @@ export class XtmProcessMonitor {
 		} finally {
 			cr.dispose();
 		}
+	}
+
+	// Native Canvas2D renderer matching upstream xfce4-taskmanager process-monitor.c
+	// for default pure-DOM sessions where the guest Cairo WASM surface is off.
+	drawCanvas2d(ctx: CanvasRenderingContext2D, width: number, height: number): void {
+		this.ensureHistory(width);
+		if (height < 3 || width < 1) return;
+		const rgba = (color: Color, alpha: number) => {
+			const [r, g, b] = color.map(v => Math.round((this.darkMode ? 1 - v : v) * 255));
+			return `rgba(${r},${g},${b},${alpha})`;
+		};
+		ctx.save();
+		ctx.clearRect(0, 0, width, height);
+		// Background
+		ctx.fillStyle = rgba([0.96, 0.96, 0.96], 1);
+		ctx.fillRect(0, 0, width, height);
+		// Horizontal dashed guide lines at 25%, 50%, 75%
+		ctx.strokeStyle = rgba([0, 0, 0], 0.3);
+		ctx.lineWidth = 1;
+		ctx.setLineDash([1.5, 1.5]);
+		for (let i = 25; i <= 75; i += 25) {
+			const y = Math.floor((i * height) / 100) + 0.5;
+			ctx.beginPath();
+			ctx.moveTo(1.5, y);
+			ctx.lineTo(width - 0.5, y);
+			ctx.stroke();
+		}
+		ctx.setLineDash([]);
+		// Clipped graph series
+		ctx.save();
+		ctx.beginPath();
+		ctx.rect(0.5, 0.5, Math.max(0, width - 1), Math.max(0, height - 1));
+		ctx.clip();
+		const gw = width - 1;
+		const gh = height - 1;
+		const stepSize = this.stepSize;
+		ctx.lineWidth = 1;
+		ctx.lineCap = 'round';
+		ctx.lineJoin = 'round';
+		const drawSeries = (history: number[], color: Color) => {
+			if (history.length <= 1) return;
+			ctx.beginPath();
+			ctx.moveTo(gw + stepSize, gh);
+			ctx.lineTo(gw + stepSize, (1 - Math.min(1, Math.max(0, history[0] ?? 0))) * gh);
+			let lastX = gw + stepSize;
+			for (let i = 0; stepSize * (i - 1) <= gw; i++) {
+				const x = gw - stepSize * i;
+				const v = Math.min(1, Math.max(0, history[i] ?? 0));
+				ctx.lineTo(x, (1 - v) * gh);
+				lastX = x;
+			}
+			ctx.lineTo(lastX, gh);
+			ctx.closePath();
+			ctx.fillStyle = rgba(color, 0.3);
+			ctx.fill();
+			ctx.strokeStyle = rgba(color, 1);
+			ctx.stroke();
+		};
+		drawSeries(this.history, this.type === 0 ? [1, 0.43, 0] : [0.67, 0.09, 0.32]);
+		if (this.type === 1) drawSeries(this.historySwap, [0.33, 0.04, 0.16]);
+		ctx.restore();
+		// Crisp 1px outer border
+		ctx.strokeStyle = rgba([0, 0, 0], 0.85);
+		ctx.lineWidth = 1;
+		ctx.strokeRect(0.5, 0.5, Math.max(0, width - 1), Math.max(0, height - 1));
+		ctx.restore();
 	}
 
 	private cairoSetSourceRgba(cr: CairoImageSurface, color: Color, alpha: number): void {

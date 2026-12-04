@@ -622,6 +622,7 @@ export class GtkDrawingArea extends GtkWidget {
 	constructor(properties: WidgetProperties = {}) {
 		super(properties,'drawingarea','canvas');
 		this.canvas = this.element as HTMLCanvasElement;
+		this.canvas.classList.add('g-widget');
 		this.canvas.style.display = 'block';
 		this.canvas.style.width = '100%'; this.canvas.style.height = '100%';
 		this.observer = new ResizeObserver(() => this.queueDraw());

@@ -25,9 +25,14 @@ function installPanelBaseCss(document: Document): void {
 	if (panelStyles.has(document)) return;
 	const style = document.createElement('style');
 	style.textContent = `
-.xfce4-panel.background[data-vgtk-theme-scope] { border-style: solid; }
+.xfce4-panel.background[data-vgtk-theme-scope] { border-style: solid; border-width: 0; }
+.xfce4-panel.background[data-vgtk-theme-scope] .g-button {
+	box-sizing: border-box;
+}
 .xfce4-panel.background[data-vgtk-theme-scope] .g-button.panel-arrow-button {
 	padding: 0;
+	min-width: 0;
+	min-height: 0;
 }
 /* libxfce4panel/xfce-panel-convenience.c, widget-local application provider. */
 .xfce4-panel.background[data-vgtk-theme-scope] .g-button.panel-convenience-button {
@@ -378,9 +383,8 @@ export class PanelWindowView extends GtkContainer implements PanelWindowHost {
 		// the border widths come from the provider; the getBorders () set is what
 		// the size request reserved
 		const borders = this.model?.getBorders() ?? PanelBorders.None;
-		if (this.base.css?.kind !== 'borders') for (const [name, bit] of [['left', PanelBorders.Left], ['right', PanelBorders.Right], ['top', PanelBorders.Top], ['bottom', PanelBorders.Bottom]] as const)
+		for (const [name, bit] of [['left', PanelBorders.Left], ['right', PanelBorders.Right], ['top', PanelBorders.Top], ['bottom', PanelBorders.Bottom]] as const)
 			this.element.style.setProperty('border-' + name + '-width', borders & bit ? '1px' : '0px');
-		else for (const name of ['left', 'right', 'top', 'bottom']) this.element.style.removeProperty('border-' + name + '-width');
 		this.queueDraw();
 	}
 	getPosition(): { x: number; y: number } { return { ...this.position }; }

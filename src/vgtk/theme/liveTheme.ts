@@ -14,6 +14,12 @@ export const structureCss=`
 .vgtk-theme {user-select:none;-webkit-user-select:none;cursor:default}
 .vgtk-theme input,.vgtk-theme textarea,.vgtk-theme [contenteditable],.vgtk-theme .g-textview {user-select:text;-webkit-user-select:text;cursor:text}
 .vgtk-theme button,.vgtk-theme .g-menuitem,.vgtk-theme .g-label {cursor:default}
+.vgtk-theme .g-menubar {display:flex;flex-direction:row;align-items:stretch;flex-shrink:0}
+.vgtk-theme .g-menubar > .g-menuitem {flex:0 0 auto;white-space:nowrap}
+.vgtk-theme .g-menubar > .g-menuitem > .vgtk-menu-arrow {display:none}
+.vgtk-theme.vgtk-menubar-popup > .g-decoration,.vgtk-theme.vgtk-menubar-popup > .g-menu {border-radius:0}
+.vgtk-theme.vgtk-menubar-popup > .g-menu {padding:0}
+.vgtk-theme .g-menu .g-accelerator {padding-inline-start:16px;opacity:0.65}
 .vgtk-theme .g-tooltip[hidden] {display:none!important}
 .vgtk-theme button,.vgtk-theme input {font:inherit;color:inherit;box-sizing:content-box}
 .vgtk-theme input.g-entry-text {border:0;background:transparent;padding:0;outline:0}

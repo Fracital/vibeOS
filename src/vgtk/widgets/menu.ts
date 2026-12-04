@@ -175,6 +175,7 @@ export class GtkMenu extends GtkContainer {
 				Object.assign(this.element.style,{position:'relative',left:'auto',top:'auto',zIndex:'1',pointerEvents:'auto',margin:'0'});
 			}
 			applyThemeScope(this.surface,scope);
+			this.surface.classList.toggle('vgtk-menubar-popup',this.anchorWidget?.parent?.element.getAttribute('role')==='menubar');
 			this.surface.style.display='flex';
 			if(!this.surface.isConnected)document.body.append(this.surface);
 			clearGtkPopupPaint(this.surface);

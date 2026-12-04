@@ -37,8 +37,8 @@ export class GtkAccelLabel extends GtkLabel{
  getAccelWidth():number{
   const text=this.getProperty<string>('accelerator');if(!text)return 0;
   const metrics=measurePangoText(text,{singleParagraph:true},this.accelNode);
-  if(metrics)return metrics.logical.width+3;
-  return Math.ceil(this.accelNode.getBoundingClientRect().width);
+  if(metrics)return metrics.logical.width+19;
+  return Math.ceil(this.accelNode.getBoundingClientRect().width)+16;
  }
  // GtkMenu reserves a shared accelerator column separately from the label's
  // own natural width. A standalone GtkAccelLabel overlays the accelerator

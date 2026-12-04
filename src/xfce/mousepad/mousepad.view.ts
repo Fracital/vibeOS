@@ -5,7 +5,8 @@
 // mousepad-encoding-dialog.view.ts). No browser textarea or private GTK renderer.
 import {GtkWindow} from '../../vgtk/widgets/window';
 import {GtkBox} from '../../vgtk/widgets/box';
-import {GtkMenu,GtkMenuItem,GtkCheckMenuItem,GtkRadioMenuItem} from '../../vgtk/widgets/menu';
+import {GtkMenu,GtkMenuItem,GtkImageMenuItem,GtkCheckMenuItem,GtkRadioMenuItem,GtkSeparatorMenuItem} from '../../vgtk/widgets/menu';
+import {GtkMenuBar} from '../../vgtk/widgets/menuBar';
 import {GtkNotebook} from '../../vgtk/widgets/misc';
 import {GtkScrolledWindow} from '../../vgtk/widgets/scrolledWindow';
 import {GtkLabel} from '../../vgtk/widgets/label';
@@ -17,7 +18,7 @@ import {GtkTextView} from '../../vgtk/widgets/textView';
 import type {ViewContext,ViewProgram,ProgramMessage,CloneValue} from '../../vgtk/shell';
 import {MousepadEncodingDialogView} from './mousepad-encoding-dialog.view';
 import type {GuestFileEntry} from '../../vgtk/platform/choosers';
-import {changeCase,duplicate,deleteLine,clipboardEdit} from './mousepad-edit';
+import {changeCase,duplicate,deleteLine,clipboardEdit,moveLines,indentLines} from './mousepad-edit';
 import {GtkSourceBuffer} from './gtksourceview/gtksourcebuffer';
 import {MousepadSaveDialog,type SaveDialogRequest} from './mousepad-save-dialog.view';
 import type {DocumentState} from './mousepad-document';
@@ -41,8 +42,8 @@ export function createView(ctx:ViewContext):ViewProgram{
 	const box=new GtkBox({orientation:'vertical',visible:true});
 	Object.assign(box.element.style,{height:'100%',minHeight:'0'});
 	window.add(box);ctx.root.append(window.element);
-	const bar=new GtkBox({orientation:'horizontal',visible:true});
-	bar.element.classList.add('g-menubar');box.packStart(bar,false,true);
+	const bar=new GtkMenuBar({visible:true});
+	box.packStart(bar,false,true);
 	const notebook=new GtkNotebook({visible:true,'show-tabs':false,'show-border':false,scrollable:true});
 	// mousepad_window_create_notebook: PADDING=2 on the vertical box.
 	box.packStart(notebook,true,true,2);
@@ -154,6 +155,10 @@ export function createView(ctx:ViewContext):ViewProgram{
 			case 'delete-selection':p?.buffer.deleteSelection(true,true);break;
 			case 'delete-line':if(p)deleteLine(p.buffer);break;
 			case 'duplicate':if(p)duplicate(p.buffer);break;
+			case 'move-up':if(p)moveLines(p.buffer,-1);break;
+			case 'move-down':if(p)moveLines(p.buffer,1);break;
+			case 'indent-inc':if(p)indentLines(p.buffer,1,tabWidth);break;
+			case 'indent-dec':if(p)indentLines(p.buffer,-1,tabWidth);break;
 			case 'lower':case 'upper':case 'title':case 'toggle':if(p)changeCase(p.buffer,name);break;
 			case 'go-to':if(p)goTo(p);break;
 			case 'close-tab':case 'save':case 'save-as':ctx.send(name,{id:p?.state.id},true);break;
@@ -203,8 +208,7 @@ export function createView(ctx:ViewContext):ViewProgram{
 			}else if(command){item.connect('activate',()=>action(command));dynamic.set(item,command);}
 			menu.append(item);
 		}
-		heading.connect('activate',()=>{
-			for(const other of popups)if(other!==menu)other.popdown();
+		menu.connect('show',()=>{
 			const p=current();
 			if(p)lineEndings[p.state.format.line_ending]?.setActive(true);
 			for(const [item,command] of dynamic){
@@ -223,9 +227,9 @@ export function createView(ctx:ViewContext):ViewProgram{
 				else if(command==='previous-tab')item.setSensitive((cycleTabs&&pages.size>1)||notebook.getCurrentPage()>0);
 				else if(command==='next-tab')item.setSensitive((cycleTabs&&pages.size>1)||notebook.getCurrentPage()<pages.size-1);
 			}
-			menu.popupAtWidget(heading);
 		});
-		bar.packStart(heading,false,false);
+		heading.setSubmenu(menu);
+		bar.append(heading);
 	}
 	function setPageLanguage(p:Page,langId:string|null,userSet=false):void{
 		const lang=languageById(langId);
@@ -244,6 +248,50 @@ export function createView(ctx:ViewContext):ViewProgram{
 		buffer.beginNotUndoableAction();buffer.setText(state.text);buffer.endNotUndoableAction();buffer.setModified(state.modified);
 		buffer.placeCursor(buffer.getIterAtOffset(state.cursorOffset??0));
 		const view=new GtkTextView({buffer,visible:true,monospace:true,'wrap-mode':'none','left-margin':2,'right-margin':2,'show-line-numbers':bars.active('line-numbers')});
+		view.connect('populate-popup',(_v,menu:GtkMenu)=>{
+			for(const child of [...menu.children])menu.remove(child);
+			const hasSel=buffer.getHasSelection();
+			const add=(label:string,icon:string|null,accel:string,sensitive:boolean,fn:()=>void)=>{
+				const item=icon?new GtkImageMenuItem({label,'icon-name':icon,accelerator:accel,visible:true,sensitive}):new GtkMenuItem({label,accelerator:accel,visible:true,sensitive});
+				item.connect('activate',()=>{view.grabFocus();fn();});
+				menu.append(item);
+			};
+			add('Undo','edit-undo','Ctrl+Z',buffer.canUndo(),()=>action('undo'));
+			add('Redo','edit-redo','Ctrl+Y',buffer.canRedo(),()=>action('redo'));
+			menu.append(new GtkSeparatorMenuItem({visible:true}));
+			add('Cut','edit-cut','Ctrl+X',hasSel,()=>action('cut'));
+			add('Copy','edit-copy','Ctrl+C',hasSel,()=>action('copy'));
+			add('Paste','edit-paste','Ctrl+V',true,()=>action('paste'));
+			const pasteSpecial=new GtkMenuItem({label:'Paste Special',visible:true,sensitive:false});
+			pasteSpecial.setSubmenu(new GtkMenu({visible:false}));
+			menu.append(pasteSpecial);
+			add('Delete Selection','edit-delete','Delete',hasSel,()=>action('delete-selection'));
+			add('Delete Line',null,'Shift+Ctrl+Delete',true,()=>action('delete-line'));
+			menu.append(new GtkSeparatorMenuItem({visible:true}));
+			add('Select All','edit-select-all','Ctrl+A',buffer.getCharCount()>0,()=>action('select-all'));
+			menu.append(new GtkSeparatorMenuItem({visible:true}));
+			const convertItem=new GtkMenuItem({label:'Convert',visible:true});
+			const convertSub=new GtkMenu({visible:false});
+			for(const [lbl,kind] of [['To Lowercase','lower'],['To Uppercase','upper'],['To Title Case','title'],['To Opposite Case','toggle']]){
+				const c=new GtkMenuItem({label:lbl,visible:true});c.connect('activate',()=>{view.grabFocus();action(kind);});convertSub.append(c);
+			}
+			convertItem.setSubmenu(convertSub);
+			menu.append(convertItem);
+			const moveItem=new GtkMenuItem({label:'Move',visible:true});
+			const moveSub=new GtkMenu({visible:false});
+			for(const [lbl,cmd] of [['Line Up','move-up'],['Line Down','move-down']]){
+				const c=new GtkMenuItem({label:lbl,visible:true});c.connect('activate',()=>{view.grabFocus();action(cmd);});moveSub.append(c);
+			}
+			moveItem.setSubmenu(moveSub);
+			menu.append(moveItem);
+			add('Duplicate Line / Selection',null,'',true,()=>action('duplicate'));
+			add('Increase Indent','format-indent-more','Ctrl+I',true,()=>action('indent-inc'));
+			add('Decrease Indent','format-indent-less','Ctrl+U',true,()=>action('indent-dec'));
+			menu.append(new GtkSeparatorMenuItem({visible:true}));
+			const menubarCheck=new GtkCheckMenuItem({label:'Menubar',active:bars.active('menubar'),visible:true});
+			menubarCheck.connect('activate',()=>action('menubar'));
+			menu.append(menubarCheck);
+		});
 		view.textElement.style.tabSize=String(tabWidth);
 		// mousepad_document_init: the document is itself a GtkScrolledWindow.
 		const document=new GtkScrolledWindow({visible:true,'shadow-type':'etched-in','hscrollbar-policy':'automatic','vscrollbar-policy':'automatic'});
@@ -299,7 +347,7 @@ export function createView(ctx:ViewContext):ViewProgram{
 		const textFocus=!!current()?.view.element.contains(event.target as Node);
 		if(!textFocus&&!event.shiftKey&&['x','c','v','a'].includes(key))return;
 		if(!event.shiftKey&&ctx.clipboard&&['x','c','v'].includes(key)){event.preventDefault();action(({x:'cut',c:'copy',v:'paste'} as Record<string,string>)[key]);return;}
-		const name=event.shiftKey?({n:'new-window',w:'close-window',z:'redo',s:'save-as',g:'find-previous'} as Record<string,string>)[key]:({z:'undo',y:'redo',n:'new',o:'open',s:'save',w:'close-tab',q:'quit',a:'select-all',l:'go-to',f:'find',g:'find-next',r:'find-and-replace',m:'menubar'} as Record<string,string>)[key];
+		const name=event.shiftKey?({n:'new-window',w:'close-window',z:'redo',s:'save-as',g:'find-previous'} as Record<string,string>)[key]:({z:'undo',y:'redo',n:'new',o:'open',s:'save',w:'close-tab',q:'quit',a:'select-all',l:'go-to',f:'find',g:'find-next',r:'find-and-replace',m:'menubar',i:'indent-inc',u:'indent-dec'} as Record<string,string>)[key];
 		if(name){event.preventDefault();action(name);}
 	});
 	return {

@@ -116,14 +116,18 @@ export function createView(context: ViewContext): ViewProgram {
 		graph.connect('draw', (_widget, cr, width, height) => {
 			monitor.onNotifyThemeName(darkMode(content.element));
 			const context = cr as CanvasRenderingContext2D;
+			const w = Number(width), h = Number(height);
 			const text = getGuestPageText();
-			// The standalone widget smoke has no guest runtime; never use
-			// browser path rasterization as a substitute for Cairo.
-			if (!text) return;
-			const scale = context.canvas.width / Number(width);
-			const rgba = monitor.draw((w, h, dpr) => text.createCairoSurface(w, h, dpr), Number(width), Number(height), scale);
+			if (!text) {
+				monitor.drawCanvas2d(context, w, h);
+				context.canvas.dataset.xtmRasterizer = 'canvas2d';
+				return;
+			}
+			const scale = context.canvas.width / w;
+			const rgba = monitor.draw((sw, sh, dpr) => text.createCairoSurface(sw, sh, dpr), w, h, scale);
 			if (rgba) {
-				context.putImageData(new ImageData(rgba, context.canvas.width, context.canvas.height), 0, 0);
+				const imgW = context.canvas.width, imgH = Math.floor(rgba.length / (imgW * 4));
+				if (imgW > 0 && imgH > 0) context.putImageData(new ImageData(rgba, imgW, imgH), 0, 0);
 				context.canvas.dataset.xtmRasterizer = 'cairo';
 			}
 		});
@@ -213,13 +217,13 @@ export function createView(context: ViewContext): ViewProgram {
 	// height, the paned second child receives zero space (flex-basis: 0).
 	Object.assign(content.element.style, { width: '100%', height: '100%', boxSizing: 'border-box', minHeight: '0', minWidth: '0' });
 	Object.assign(paned.element.style, { flex: '1 1 0px', minHeight: '0', minWidth: '0' });
-	Object.assign(graphRow.element.style, { flex: '1 1 0px', minHeight: '0', minWidth: '0' });
+	Object.assign(graphRow.element.style, { flex: '1 1 0px', minHeight: '0', minWidth: '0', gridTemplateRows: 'minmax(0, 1fr)', overflow: 'hidden' });
 	for (const frame of [cpuFrame, memFrame]) {
 		// GtkFrame with GTK_SHADOW_NONE has no fieldset border or UA padding.
-		Object.assign(frame.element.style, { display: 'flex', padding: '0', margin: '0', border: '0', minWidth: '0', minHeight: '0' });
+		Object.assign(frame.element.style, { position: 'relative', overflow: 'hidden', display: 'block', padding: '0', margin: '0', border: '0', minWidth: '0', minHeight: '0' });
 	}
 	for (const graph of [cpuGraph, memGraph]) {
-		Object.assign(graph.element.style, { flex: '1 1 0px', minWidth: '0', minHeight: '0' });
+		Object.assign(graph.element.style, { position: 'absolute', inset: '0', width: '100%', height: '100%', minWidth: '0', minHeight: '0' });
 	}
 	Object.assign(main.element.style, { minHeight: '0', minWidth: '0' });
 	Object.assign(scroll.element.style, { flex: '1 1 0px', minHeight: '0', minWidth: '0' });

@@ -36,6 +36,57 @@ export function deleteLine(buffer:GtkSourceBuffer):void{
 	if(paragraph.start===end)return;
 	userAction(buffer,()=>buffer.delete(buffer.getIterAtOffset(paragraph.start),buffer.getIterAtOffset(end)));
 }
+export function moveLines(buffer:GtkSourceBuffer,delta:-1|1):void{
+	const lines=buffer.getText().split('\n');
+	const bounds=buffer.getSelectionBounds();
+	const startLine=bounds?bounds[0].getLine():buffer.getIterAtMark(buffer.getInsert()).getLine();
+	const endLine=bounds?bounds[1].getLine():startLine;
+	if(delta===-1&&startLine<=0)return;
+	if(delta===1&&endLine>=lines.length-1)return;
+	if(delta===-1){
+		const moved=lines.splice(startLine-1,1)[0];
+		lines.splice(endLine,0,moved);
+	}else{
+		const moved=lines.splice(endLine+1,1)[0];
+		lines.splice(startLine,0,moved);
+	}
+	userAction(buffer,()=>{
+		buffer.delete(buffer.getStartIter(),buffer.getEndIter());
+		buffer.insert(buffer.getStartIter(),lines.join('\n'));
+		const targetLine=Math.max(0,Math.min(lines.length-1,startLine+delta));
+		let offset=0;
+		for(let i=0;i<targetLine;i++)offset+=Array.from(lines[i]).length+1;
+		buffer.placeCursor(buffer.getIterAtOffset(offset));
+	});
+}
+export function indentLines(buffer:GtkSourceBuffer,delta:1|-1,tabWidth=4):void{
+	const lines=buffer.getText().split('\n');
+	const bounds=buffer.getSelectionBounds();
+	const startLine=bounds?bounds[0].getLine():buffer.getIterAtMark(buffer.getInsert()).getLine();
+	const endLine=bounds?bounds[1].getLine():startLine;
+	const indent='\t';
+	let changed=false;
+	for(let i=startLine;i<=endLine;i++){
+		if(delta===1){
+			lines[i]=indent+lines[i];
+			changed=true;
+		}else if(lines[i].startsWith('\t')){
+			lines[i]=lines[i].slice(1);
+			changed=true;
+		}else if(lines[i].startsWith(' ')){
+			let n=0;while(n<tabWidth&&lines[i][n]===' ')n++;
+			lines[i]=lines[i].slice(n);
+			changed=true;
+		}
+	}
+	if(!changed)return;
+	userAction(buffer,()=>{
+		const cursor=buffer.getIterAtMark(buffer.getInsert()).getOffset();
+		buffer.delete(buffer.getStartIter(),buffer.getEndIter());
+		buffer.insert(buffer.getStartIter(),lines.join('\n'));
+		buffer.placeCursor(buffer.getIterAtOffset(Math.min(buffer.getCharCount(),Math.max(0,cursor+delta))));
+	});
+}
 export async function clipboardEdit(buffer:GtkSourceBuffer,clipboard:ViewClipboard,operation:'cut'|'copy'|'paste',live:()=>boolean):Promise<void>{
 	const revision=buffer.revision,insert=buffer.getInsert().offset,bound=buffer.getSelectionBound().offset;
 	// A delayed clipboard reply must not edit another tab, a closed page or
