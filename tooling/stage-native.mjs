@@ -1150,7 +1150,7 @@ const stage = (spec) => {
 				outDir:process.argv[1],emptyOutDir:true,copyPublicDir:false,target:'es2022',
 				minify:true,
 				lib:{entry:'src/vgtk/platform/worker.ts',formats:['es'],fileName:()=> 'native-port-worker.mjs'},
-				rollupOptions:{output:{chunkFileNames:'w.[hash].mjs',manualChunks(id){if(id.includes('/src/xfce/xfdesktop/'))return 'native-port-worker';}}},sourcemap:false,
+				rollupOptions:{output:{chunkFileNames:'w.[hash].mjs',manualChunks(id){if(['/src/vgtk/','/src/xfce/xfconfd/','/src/xfce/session/','/src/xfce/notifyd/','/src/xfce/panel/','/src/xfce/xfdesktop/'].some(p=>id.includes(p)))return 'native-port-worker';}}},sourcemap:false,
 			}});
 		`;
 		try {
