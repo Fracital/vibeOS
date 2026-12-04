@@ -10,11 +10,27 @@ import {
 	type PanelUtilsXfwScreen,
 } from '../../panel-utils.ts';
 
+export interface PagerWindowRect {
+	id: string;
+	title: string;
+	workspace: number;
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+	active: boolean;
+	sticky: boolean;
+}
+
 export interface PagerState {
 	workspaces: WorkspaceInfo[];
 	active: number;
 	rows: number;
 	numbering: boolean;
+	miniatureView?: boolean;
+	screenWidth?: number;
+	screenHeight?: number;
+	windows?: PagerWindowRect[];
 }
 
 // a pager rows write to another plugin's xfconf base
@@ -39,7 +55,7 @@ export class PagerPlugin {
 	// pager_plugin_init defaults
 	scrolling = true;
 	wrapWorkspaces = false;
-	readonly miniatureView = false;
+	miniatureView = true;
 	rows = 1;
 	numbering = false;
 
@@ -49,17 +65,23 @@ export class PagerPlugin {
 	private readonly screen: PanelUtilsXfwScreen;
 	// the monitor of the plugin's GdkWindow, set by the view once mapped
 	monitorAtWidget: number | undefined;
-	constructor(private readonly windows: Pick<WindowList, 'listWorkspaces' | 'getWorkspace' | 'activateWorkspace'>, properties: PanelProperties, screen?: PanelUtilsXfwScreen) {
+	constructor(
+		private readonly windows: Pick<WindowList, 'listWorkspaces' | 'getWorkspace' | 'activateWorkspace'> &
+			Partial<Pick<WindowList, 'list' | 'moveToWorkspace'>>,
+		properties: PanelProperties,
+		screen?: PanelUtilsXfwScreen,
+		private readonly screenSize?: () => { width: number; height: number }
+	) {
 		this.screen = screen ?? panelUtilsBroadwayScreen(windows, undefined, () => 1, broadwayWorkspaceNames);
 		this.construct(properties);
 	}
 	private monitor(): number { return panelUtilsGetMonitorAtWidget(this.monitorAtWidget); }
 
 	// pager_plugin_construct: panel_properties_bind of five properties.
-	// The Workspace Settings menu item is X11 only (pager.c:762).
 	private construct(properties: PanelProperties): void {
 		if (typeof properties['workspace-scrolling'] === 'boolean') this.scrolling = properties['workspace-scrolling'];
 		if (typeof properties['wrap-workspaces'] === 'boolean') this.wrapWorkspaces = properties['wrap-workspaces'];
+		if (typeof properties['miniature-view'] === 'boolean') this.miniatureView = properties['miniature-view'];
 		const rows = uintRows(properties.rows);
 		if (rows !== undefined) this.rows = rows;
 		if (typeof properties.numbering === 'boolean') this.numbering = properties.numbering;
@@ -83,7 +105,36 @@ export class PagerPlugin {
 	}
 
 	snapshot(): PagerState {
-		return { workspaces: this.workspaces(), active: this.windows.getWorkspace(), rows: this.rows, numbering: this.numbering };
+		const size = this.screenSize?.() ?? { width: 1280, height: 720 };
+		const screenWidth = Math.max(1, size.width || 1280);
+		const screenHeight = Math.max(1, size.height || 720);
+		const rawWindows = this.windows.list?.() ?? [];
+		const windows: PagerWindowRect[] = [];
+		for (const win of rawWindows) {
+			if (win.minimized || win.skipTaskbar) continue;
+			if (win.width <= 0 || win.height <= 0) continue;
+			windows.push({
+				id: win.id,
+				title: win.title,
+				workspace: win.workspace,
+				x: win.x,
+				y: win.y,
+				width: win.width,
+				height: win.height,
+				active: win.active,
+				sticky: win.sticky,
+			});
+		}
+		return {
+			workspaces: this.workspaces(),
+			active: this.windows.getWorkspace(),
+			rows: this.rows,
+			numbering: this.numbering,
+			miniatureView: this.miniatureView,
+			screenWidth,
+			screenHeight,
+			windows,
+		};
 	}
 
 	// pager_plugin_scroll_event, with the smooth deltas already reduced to
@@ -112,6 +163,13 @@ export class PagerPlugin {
 	async workspaceButtonToggled(id: number): Promise<void> {
 		if (id !== this.windows.getWorkspace() && this.windows.listWorkspaces().some(w => w.id === id))
 			await this.windows.activateWorkspace(id);
+	}
+
+	// Move a window from a pager drag onto a target workspace and optional (x, y)
+	async moveWindow(id: string, workspace: number, x?: number, y?: number): Promise<void> {
+		if (!this.windows.moveToWorkspace) return;
+		if (!this.windows.listWorkspaces().some(w => w.id === workspace)) return;
+		await this.windows.moveToWorkspace(id, workspace, x, y);
 	}
 
 	// pager_plugin_configure_n_workspaces_changed: the rows adjustment

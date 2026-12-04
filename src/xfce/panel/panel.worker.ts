@@ -136,12 +136,21 @@ export class PanelWorker implements WorkerProgram {
 		this.subscriptions.push(this.ctx.services.garcon.subscribe(changed));
 
 		const windowMenuJson = new Map<number, string>();
+		const pagerJson = new Map<number, string>();
 		this.subscriptions.push(this.ctx.services.windows.subscribe(event => {
 			this.sendActiveWindow();
 			if (event.type === 'showing-desktop-changed')
 				for (const plugin of this.showDesktop.values()) plugin.showDesktopChanged();
-			if (event.type === 'workspace-changed' || event.type === 'workspaces-changed')
-				for (const [id, plugin] of this.pagers) this.sendPlugin(id, { name: 'pager', state: plugin.snapshot() });
+			if (event.type === 'workspace-changed' || event.type === 'workspaces-changed' ||
+				event.type === 'added' || event.type === 'changed' || event.type === 'removed') {
+				for (const [id, plugin] of this.pagers) {
+					const state = plugin.snapshot();
+					const serialized = JSON.stringify(state);
+					if (pagerJson.get(id) === serialized) continue;
+					pagerJson.set(id, serialized);
+					this.sendPlugin(id, { name: 'pager', state });
+				}
+			}
 			for (const [id, plugin] of this.windowMenus) {
 				plugin.windowsChanged();
 				const state = plugin.snapshot();
@@ -245,7 +254,11 @@ export class PanelWorker implements WorkerProgram {
 				} else if (plugin.name === 'pager') {
 					const services = this.ctx.services;
 					const pager = new PagerPlugin(services.windows, plugin.properties,
-						panelUtilsBroadwayScreen(services.windows, services.workspaceGroups, () => services.display.monitors().length, broadwayWorkspaceNames));
+						panelUtilsBroadwayScreen(services.windows, services.workspaceGroups, () => services.display.monitors().length, broadwayWorkspaceNames),
+						() => {
+							const monitor = services.display.monitors().find(mon => mon.primary) ?? services.display.monitors()[0];
+							return { width: monitor?.width || 1280, height: monitor?.height || 720 };
+						});
 					pagers.set(plugin.id, pager);
 					data[plugin.id] = {name:'pager',state:pager.snapshot()};
 				} else if (plugin.name === 'systray') {
@@ -686,6 +699,16 @@ export class PanelWorker implements WorkerProgram {
 		if (pager && typeof payload.value === 'number') {
 			if (payload.event === 'workspace') await pager.workspaceButtonToggled(payload.value);
 			if (payload.event === 'scroll') await pager.scrollEvent(0,payload.value);
+		} else if (pager && payload.event === 'move-window' && typeof payload.value === 'string') {
+			const move = JSON.parse(payload.value) as { id?: unknown; workspace?: unknown; x?: unknown; y?: unknown };
+			if (typeof move.id === 'string' && typeof move.workspace === 'number') {
+				await pager.moveWindow(
+					move.id,
+					move.workspace,
+					typeof move.x === 'number' ? move.x : undefined,
+					typeof move.y === 'number' ? move.y : undefined
+				);
+			}
 		}
 		const windowMenu = this.windowMenus.get(payload.id);
 		if (windowMenu) {

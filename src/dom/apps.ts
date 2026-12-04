@@ -1197,7 +1197,7 @@ function openVmProfiles(api: DesktopAPI): void {
 // the desktop accepts absolute HTTP(S) icons after validating their origin and protocol.
 function siteIconForMenu(icon: string | undefined, fallback: string): string {
 	if (!icon) return fallback;
-	if (icon.startsWith('/tango/')) return assetUrl(icon);
+	if (icon.startsWith('/tango/') || icon.startsWith('/stomp-bookmarks/icons/')) return assetUrl(icon);
 	try {
 		const value = new URL(icon);
 		if (value.username || value.password) return fallback;
@@ -1507,6 +1507,23 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		categories: ['Settings', 'DesktopSettings', 'X-vibeOS-Settings'],
 		launch: () => openXfceSettings(api, page),
 	});
+	const webApp = (
+		id: string,
+		name: string,
+		url: string,
+		icon: string,
+		categories: readonly string[],
+		comment: string,
+		width = 1050,
+		height = 700
+	): VibeosApp => ({
+		id,
+		name,
+		comment,
+		icon,
+		categories,
+		launch: () => api.openWebApp(name, url, icon, width, height),
+	});
 	const web = (id: string, label: string, url: string, fallback: string, width: number, height: number, categories: string[], defaultTitle = label): VibeosApp => {
 		const info = cachedSiteInfo(url);
 		const icon = siteIconForMenu(info?.icon, fallback);
@@ -1638,6 +1655,16 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		},
 		web('duckduckgo', 'DuckDuckGo', 'https://duckduckgo.com/', webIcon, 800, 600, ['Network', 'WebBrowser'], '[Proxied Webapp] DuckDuckGo'),
 		web('bing', 'Bing', 'https://bing.com/', webIcon, 800, 600, ['Network', 'WebBrowser'], '[Proxied Webapp] Bing'),
+		webApp('vesktop', 'Vesktop', 'https://discord.com/app', '/stomp-bookmarks/icons/discord.png', ['Network', 'Chat'], 'Discord desktop client'),
+		webApp('spotify', 'Spotify', 'https://open.spotify.com/', 'categories/16/applications-multimedia.png', ['AudioVideo', 'Audio'], 'Music and podcasts'),
+		webApp('youtube', 'YouTube', 'https://www.youtube.com/', '/stomp-bookmarks/icons/youtube.svg', ['AudioVideo', 'Video'], 'Videos and music'),
+		webApp('youtube-music', 'YouTube Music', 'https://music.youtube.com/', '/stomp-bookmarks/icons/youtube.svg', ['AudioVideo', 'Audio'], 'Stream music'),
+		webApp('vscode', 'VS Code', 'https://vscode.dev/', 'apps/16/accessories-text-editor.png', ['Development', 'IDE'], 'Visual Studio Code for the Web'),
+		webApp('reddit', 'Reddit', 'https://www.reddit.com/', '/stomp-bookmarks/icons/reddit.png', ['Network'], 'Dive into anything'),
+		webApp('estrogen', 'Estrogen', 'https://estro.help/', '/stomp-bookmarks/icons/estrogen.png', ['Development'], 'Estrogen JS obfuscator'),
+		webApp('krunk', 'Krunk', 'https://krunk.io/', '/stomp-bookmarks/icons/krunker.png', ['Game'], 'Krunker FPS'),
+		webApp('flying-gorilla', 'Flying Gorilla', 'https://pages.eli.gift/fg/', '/stomp-bookmarks/icons/flyinggorilla.png', ['Game'], 'Swing, fling and glide'),
+		webApp('fracital', 'Fracital', 'https://fracit.al/', '/stomp-bookmarks/icons/fracital.svg', ['Network'], 'Fracital'),
 		{
 			id: 'text-editor',
 			name: 'Text Editor',
@@ -1771,9 +1798,35 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 	];
 	// the full build's menu is the native panel's. HTML launchers stay
 	// registered (the failure shell shows them again) but are not menu items,
-	// except the ones no native program replaces: vibeBrowser, and the
-	// Emulator (garcon files its System;Emulator categories under System).
-	const menuApps = new Set(['browser', 'emulator']);
+	// except the ones no native program replaces: vibeBrowser, Emulator,
+	// preinstalled web apps, App Managers, and built-in Games.
+	const menuApps = new Set([
+		'browser',
+		'emulator',
+		'vesktop',
+		'spotify',
+		'youtube',
+		'youtube-music',
+		'vscode',
+		'reddit',
+		'estrogen',
+		'krunk',
+		'flying-gorilla',
+		'fracital',
+		'app-manager',
+		'wasm-app-manager',
+		'game-2048',
+		'game-tetris',
+		'game-breakout',
+		'vm-floppybird',
+		'vm-tetros',
+		'vm-invaders',
+		'vm-pillman',
+		'vm-bootrogue',
+		'vm-dino',
+		'vm-bootchess',
+		'vm-doof',
+	]);
 	if (nativeEnabled) for (const app of apps) if (!menuApps.has(app.id)) app.noDisplay = true;
 	return apps;
 }

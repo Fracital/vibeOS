@@ -69,12 +69,14 @@ export class XfdesktopView implements ViewProgram {
 	private dialog?: GtkDialog;
 	private readonly dialogs = new Set<number>();
 	private themeKey?: string;
+	private lastWheelSwitch = 0;
 	menus?: MenuCache;
 
 	constructor(private readonly context: ViewContext) {
 		this.root.className = 'vgtk-xfdesktop';
 		this.style = installStyles(this.root);
 		this.iconViews = new XfdesktopIconViewHost(this.iconViewOwner());
+		this.attachWorkspaceWheel(this.root);
 		context.root.append(this.root);
 		this.themeObserver = new MutationObserver(() => this.updateTheme());
 		this.themeObserver.observe(document.head, { childList: true });
@@ -121,6 +123,22 @@ export class XfdesktopView implements ViewProgram {
 		}
 	}
 
+	private attachWorkspaceWheel(element: HTMLElement): void {
+		element.addEventListener('wheel', (event: WheelEvent) => {
+			if (this.menu || this.dialog || this.dialogs.size > 0) return;
+			if (event.deltaY === 0 || event.ctrlKey || event.altKey || event.metaKey) return;
+			const target = event.target;
+			if (target instanceof Element && target.closest('.g-menu, .g-dialog, [role="menu"], [role="dialog"]')) return;
+			const now = performance.now();
+			event.stopPropagation();
+			if (now - this.lastWheelSwitch < 120) return;
+			this.lastWheelSwitch = now;
+			window.dispatchEvent(new CustomEvent('vibeos:desktop-workspace-scroll', {
+				detail: { direction: event.deltaY > 0 ? 1 : -1 },
+			}));
+		}, { passive: true });
+	}
+
 	private getMonitor(id: string): XfdesktopMonitorView {
 		let monitor = this.monitors.get(id);
 		if (!monitor) {
@@ -132,6 +150,7 @@ export class XfdesktopView implements ViewProgram {
 				surface.style.pointerEvents = 'none';
 				monitor.element.style.pointerEvents = 'auto';
 				surface.append(monitor.element);
+				this.attachWorkspaceWheel(surface);
 				this.mounts.set(id, this.context.display.mountDesktop(this.context.id + ':' + id, surface, id));
 			} else this.root.append(monitor.element);
 			// The XfceDesktop toplevel's events and placement, on the same element.

@@ -10,7 +10,7 @@ export interface WindowInfo {
 	minimized: boolean; maximized: boolean; fullscreen: boolean; active: boolean; urgent: boolean; skipTaskbar: boolean;
 	sticky: boolean; x: number; y: number; width: number; height: number;
 }
-export interface WorkspaceInfo {id: number; name: string}
+export interface WorkspaceInfo {id: number; name: string; number?: number}
 export type WindowEvent = {type: 'added' | 'changed'; window: WindowInfo} | {type: 'removed'; id: string} |
 	{type: 'workspace-changed'; workspace: number} | {type: 'workspaces-changed'; workspaces: WorkspaceInfo[]} |
 	{type: 'showing-desktop-changed'; showing: boolean};
@@ -35,6 +35,7 @@ interface Options {
 	setShowingDesktop(show: boolean): void;
 	unminimize(win: DesktopWindow): void;
 	unfullscreen(win: DesktopWindow): void;
+	moveWindow?(win: DesktopWindow, workspace: number, x?: number, y?: number): void;
 }
 const zero = (): PanelInsets => ({top: 0, right: 0, bottom: 0, left: 0});
 const monitorId = 'viewport';
@@ -50,9 +51,14 @@ export const createWmHost = (options: Options) => {
 	const listeners = new Set<(event: WindowEvent) => void>();
 	const displayListeners = new Set<(monitors: MonitorInfo[]) => void>();
 	const observed = new Map<HTMLElement, MutationObserver>();
+	const cssPx = (value: string): number => {
+		const parsed = parseFloat(value);
+		return Number.isFinite(parsed) ? parsed : 0;
+	};
 	const list = (): WindowInfo[] => options.listWindows().map(win => {
 		const node = win.element;
 		const pid = Number(node.dataset.processPid || node.dataset.gtkPid);
+		const hiddenLayout = node.hidden || node.classList.contains('vo-workspace-hidden') || node.offsetWidth === 0;
 		return {
 			id: node.dataset.windowId!, title: node.getAttribute('aria-label') ?? '',
 			appId: node.dataset.desktopId || node.dataset.appId || undefined,
@@ -65,10 +71,13 @@ export const createWmHost = (options: Options) => {
 			active: !node.hidden && !node.classList.contains('vo-workspace-hidden') && node.classList.contains('vo-active'),
 			urgent: node.dataset.gtkUrgent === 'true', skipTaskbar: node.dataset.gtkSkipTaskbar === 'true',
 			sticky: node.classList.contains('vo-sticky'),
-			x: node.offsetLeft, y: node.offsetTop, width: node.offsetWidth, height: node.offsetHeight,
+			x: hiddenLayout ? cssPx(node.style.left) : node.offsetLeft,
+			y: hiddenLayout ? cssPx(node.style.top) : node.offsetTop,
+			width: hiddenLayout ? cssPx(node.style.width) : node.offsetWidth,
+			height: hiddenLayout ? cssPx(node.style.height) : node.offsetHeight,
 		};
 	});
-	const listWorkspaces = (): WorkspaceInfo[] => Array.from({length: workspaces.count()}, (_, id) => ({id, name: workspaces.name(id)}));
+	const listWorkspaces = (): WorkspaceInfo[] => Array.from({length: workspaces.count()}, (_, id) => ({id, name: workspaces.name(id), number: id}));
 	const snapshot = (): WindowSnapshot => ({
 		windows: list(), workspaces: listWorkspaces(), workspace: workspaces.active(), showingDesktop: options.getShowingDesktop(),
 	});
@@ -163,7 +172,13 @@ export const createWmHost = (options: Options) => {
 		unmaximize: action(win => {if(win.isMaximized())win.toggleMaximize();}),
 		unfullscreen: action(options.unfullscreen),
 		close: action(win => win.close()),
-		async moveToWorkspace(id: string, workspace: number){validateWorkspace(workspace);workspaces.moveTo(find(id).element,workspace);changed();},
+		async moveToWorkspace(id: string, workspace: number, x?: number, y?: number){
+			validateWorkspace(workspace);
+			const win = find(id);
+			if(options.moveWindow)options.moveWindow(win,workspace,x,y);
+			else workspaces.moveTo(win.element,workspace);
+			changed();
+		},
 		async activateWorkspace(workspace: number){validateWorkspace(workspace);workspaces.activate(workspace);changed();},
 		getWorkspace: workspaces.active, listWorkspaces,
 		getShowingDesktop: options.getShowingDesktop,

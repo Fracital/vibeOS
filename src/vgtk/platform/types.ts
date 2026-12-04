@@ -166,7 +166,7 @@ export interface GuestPty {
 export interface GuestPtyService {
 	spawn(argv:readonly string[],options:GuestPtyOptions,handlers:GuestPtyHandlers):Promise<GuestPty>;
 }
-export interface WorkspaceInfo { id: number; name: string }
+export interface WorkspaceInfo { id: number; name: string; number?: number }
 export interface WorkspaceGroupInfo {
 	readonly id:string;
 	readonly workspaceIds:readonly number[];
@@ -195,7 +195,7 @@ export interface WindowList {
 	unmaximize(id: string): Promise<void>;
 	unfullscreen(id: string): Promise<void>;
 	close(id: string): Promise<void>;
-	moveToWorkspace(id: string, workspace: number): Promise<void>;
+	moveToWorkspace(id: string, workspace: number, x?: number, y?: number): Promise<void>;
 	activateWorkspace(workspace: number): Promise<void>;
 	getWorkspace(): number;
 	listWorkspaces(): WorkspaceInfo[];

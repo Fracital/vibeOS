@@ -5,11 +5,11 @@ import { activeButtons, blockButtonPress, rebuildIdle } from './plugins/pager/pa
 
 const wm = (workspaces, active = workspaces[0].id) => ({ listWorkspaces: () => workspaces, getWorkspace: () => active, activateWorkspace: async () => {} });
 
-test('pager construct binds the five properties; miniature-view stays off on Broadway', () => {
-	const pager = new PagerPlugin(wm([{ id: 0, name: 'A' }]), { 'miniature-view': true, rows: 3, numbering: true, 'workspace-scrolling': false, 'wrap-workspaces': true });
+test('pager construct binds the five properties; miniature-view defaults on', () => {
+	const pager = new PagerPlugin(wm([{ id: 0, name: 'A' }]), { 'miniature-view': false, rows: 3, numbering: true, 'workspace-scrolling': false, 'wrap-workspaces': true });
 	assert.deepEqual(['workspace-scrolling', 'wrap-workspaces', 'miniature-view', 'rows', 'numbering'].map(key => pager.getProperty(key)), [false, true, false, 3, true]);
 	const defaults = new PagerPlugin(wm([{ id: 0, name: 'A' }]), { rows: 0 });
-	assert.deepEqual([defaults.scrolling, defaults.wrapWorkspaces, defaults.rows, defaults.numbering], [true, false, 1, false]);
+	assert.deepEqual([defaults.scrolling, defaults.wrapWorkspaces, defaults.miniatureView, defaults.rows, defaults.numbering], [true, false, true, 1, false]);
 });
 
 test('pager rows wider than the workspace count keep rows (CLAMP (1, rows, n))', () => {

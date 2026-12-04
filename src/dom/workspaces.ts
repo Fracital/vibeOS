@@ -161,8 +161,17 @@ export const createWorkspaces = (windowsLayer: HTMLElement, listWindows: () => D
 		name: (index) => xfconf.getProperty('xfwm4', '/general/workspace_names')[index]?.trim() || 'Workspace ' + (index + 1),
 		workspaceOf,
 		moveTo(element, index) {
-			element.dataset.workspace = String(Math.max(0, Math.min(index, count() - 1)));
-			sync();
+			const target = Math.max(0, Math.min(Math.round(index), count() - 1));
+			switching = true;
+			try {
+				if (target !== active && !element.classList.contains('vo-sticky')) {
+					element.classList.remove('vo-active');
+				}
+				element.dataset.workspace = String(target);
+				sync();
+			} finally {
+				switching = false;
+			}
 			notify();
 		},
 		windows,

@@ -92,7 +92,7 @@ const xfwmIntegerSpecs = {
 	'/general/title_horizontal_offset': [0, -64, 64],
 	'/general/title_vertical_offset_active': [0, -64, 64],
 	'/general/title_vertical_offset_inactive': [0, -64, 64],
-	'/general/workspace_count': [1, 1, 100],
+	'/general/workspace_count': [4, 1, 100],
 	'/general/wrap_resistance': [10, 5, 100],
 } as const satisfies Record<string, readonly [number, number, number]>;
 // the string options with a fixed set of values: the dialogs' combo boxes
@@ -354,6 +354,8 @@ export const xfconfDefaults: Readonly<{[C in XfconfChannel]: Readonly<XfconfSche
 		'/plugins/plugin-3/expand': true,
 		'/plugins/plugin-3/style': 0,
 		'/plugins/plugin-4': 'pager',
+		'/plugins/plugin-4/miniature-view': true,
+		'/plugins/plugin-4/wrap-workspaces': true,
 		'/plugins/plugin-5': 'separator',
 		'/plugins/plugin-5/style': 0,
 		'/plugins/plugin-6': 'systray',
@@ -544,9 +546,8 @@ const panelPluginProperties: Readonly<Partial<Record<PanelPluginTypeName, Readon
 	},
 	pager: {
 		'workspace-scrolling': flag(true),
-		'wrap-workspaces': flag(false),
-		// pager.c: miniature_view = WINDOWING_IS_X11 (), so off as in the browser's native panel
-		'miniature-view': flag(false),
+		'wrap-workspaces': flag(true),
+		'miniature-view': flag(true),
 		rows: spec(1,unsignedRange(1,50)),
 		numbering: flag(false),
 	},

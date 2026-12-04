@@ -2194,6 +2194,24 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		}, getShowingDesktop: () => showingDesktop, setShowingDesktop,
 		unminimize: win => {if(win.element.hidden)restoreWindows.get(win.element)?.();},
 		unfullscreen: win => {if(win.element.classList.contains('vo-xfwm-fullscreen'))xfwmWindowOps.get(win.element)?.toggleFullscreen();},
+		moveWindow: (win, workspace, x, y) => {
+			const node = win.element;
+			if(workspaces.workspaceOf(node) !== workspace){
+				node.classList.remove('vo-active');
+				workspaces.moveTo(node, workspace);
+				const remaining = [...windowsLayer.querySelectorAll<HTMLElement>('.vo-window')]
+					.filter(other => other !== node && onCurrentWorkspace(other));
+				remaining.sort((a, b) => Number(a.style.zIndex) - Number(b.style.zIndex));
+				remaining.at(-1)?.classList.add('vo-active');
+				docklike?.refreshAll();
+			}
+			if(typeof x === 'number' && typeof y === 'number' && Number.isFinite(x) && Number.isFinite(y) &&
+				!win.isMaximized() && !node.classList.contains('vo-xfwm-fullscreen')){
+				const width = node.offsetWidth || parseFloat(node.style.width) || 320;
+				const height = node.offsetHeight || parseFloat(node.style.height) || 240;
+				positionInsideDesktop(node, width, height, Math.round(x), Math.round(y), false);
+			}
+		},
 	});
 	wmHostChanged = wmHost.changed;
 	const activeWindow = (): DesktopWindow | undefined => {
@@ -2330,13 +2348,27 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	};
 	// scroll_workspaces: the mouse wheel on the desktop (the HTML wallpaper
 	// or xfdesktop's window) switches workspaces like workspaceSwitch ()
+	let lastDesktopWheelAt = 0;
+	const scrollDesktopWorkspace = (direction: number): void => {
+		if(!xfwmOption('/general/scroll_workspaces') || direction === 0)return;
+		const now = performance.now();
+		if(now - lastDesktopWheelAt < 120)return;
+		lastDesktopWheelAt = now;
+		switchWorkspace(workspaces, workspaces.active() + (direction > 0 ? 1 : -1));
+	};
+	window.addEventListener('vibeos:desktop-workspace-scroll', (event) => {
+		const detail = (event as CustomEvent<{direction?: number}>).detail;
+		if(detail && typeof detail.direction === 'number')scrollDesktopWorkspace(detail.direction);
+	});
 	root.addEventListener('wheel', (event) => {
 		if(!xfwmOption('/general/scroll_workspaces') || event.deltaY === 0 || easyClickHeld(event))return;
 		const target = event.target;
-		const desktop = target instanceof Element && (target === root || target === windowsLayer || target === wallpaper ||
-			target.closest('canvas[data-gtk-shell="desktop"]') !== null);
+		if(!(target instanceof Element))return;
+		if(target.closest('.g-menu, .g-dialog, [role="menu"], [role="dialog"], .vo-window, .vo-panel, [data-wm-kind="popup"], [data-wm-kind="dock"]'))return;
+		const desktop = target === root || target === windowsLayer || target === wallpaper ||
+			target.closest('canvas[data-gtk-shell="desktop"], .vgtk-xfdesktop') !== null;
 		if(!desktop)return;
-		switchWorkspace(workspaces, workspaces.active() + (event.deltaY > 0 ? 1 : -1));
+		scrollDesktopWorkspace(event.deltaY > 0 ? 1 : -1);
 	}, {passive: true});
 	document.addEventListener('pointermove', (event) => {
 		if(event.buttons === 0)edgeWrap(event, null);

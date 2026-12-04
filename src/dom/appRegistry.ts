@@ -10,7 +10,7 @@
 // 'site-<uuid>', 'wasm-<manifest id>'). `vibeos-open <app-id> [args]` starts
 // it, from the menus, the page API (window.vibeosApps) and the dsh shell.
 import type { AppEntry, DesktopAPI } from './types';
-import { iconUrl } from './types';
+import { assetUrl, iconUrl } from './types';
 import { tangoIcons16 } from './tangoIndex';
 import { tangoLargeIcons } from './tangoLarge';
 import type { DesktopEntry, DesktopValue } from './desktopEntry';
@@ -41,6 +41,7 @@ export const userApplicationsDir = KERNEL_HOME + '/.local/share/applications';
 // native Garcon cannot see the host's read-only /usr/share. This dedicated
 // shared directory carries vibeOS's launchers without taking over user files.
 export const nativeApplicationsDir = KERNEL_HOME + '/.local/share/vibeos/applications';
+export const nativeIconsDir = KERNEL_HOME + '/.local/share/vibeos/icons';
 export const nativeDataDirs = KERNEL_HOME + '/.local/share/vibeos:/usr/local/share:/usr/share';
 // the desktop environment vibeOS is (OnlyShowIn and NotShowIn, XDG_CURRENT_DESKTOP)
 export const currentDesktop = 'XFCE';
@@ -68,6 +69,8 @@ export interface VibeosApp {
 // which the session's Tango theme resolves; the registry remembers the path
 const tangoPath =
 	/^(?:\/tango\/)?((?:actions|apps|categories|devices|emblems|emotes|mimetypes|places|status)\/(?:16|22|24|32)\/([A-Za-z0-9_.+-]+)\.png)$/;
+// local static web app icons served from public/stomp-bookmarks/icons/
+const webIconPath = /^\/stomp-bookmarks\/icons\/([A-Za-z0-9_.-]+\.(?:png|svg))$/;
 const iconPaths = new Map<string, string>();
 // the XFCE icon names the upstream files use, by their Tango counterparts
 const xfceIcons: Readonly<Record<string, string>> = {
@@ -134,6 +137,7 @@ export const iconCandidates = (icon: string): string[] => {
 	if (/^(?:https?:|data:|blob:)/i.test(icon)) return [icon, fallbackIcon];
 	const tango = tangoPath.exec(icon);
 	if (tango) return [tango[1], fallbackIcon];
+	if (webIconPath.test(icon)) return [icon, fallbackIcon];
 	if (icon.startsWith('/')) return [providedIcons.get(icon) ?? fallbackIcon];
 	const known = providedIcons.get(icon) ?? iconPaths.get(icon);
 	if (known) return [known, fallbackIcon];
@@ -807,6 +811,42 @@ const untranslated = (text: string): string => {
 		.join('\n');
 };
 
+// Static web app icons (/stomp-bookmarks/icons/*) live on the host web server,
+// not inside the guest rootfs. Stage them into nativeIconsDir so GuestIconLookup
+// and ApplicationsMenuPlugin can open them directly by absolute guest path.
+const stagedNativeIcons = new Set<string>();
+const stageNativeIcons = async (fs: KernelFs, files: Iterable<ApplicationFile>): Promise<void> => {
+	const needed = new Map<string, string>();
+	for (const file of files) {
+		const entry = desktopEntryFromText('icon', file.path, file.text, 'C');
+		const match = entry?.icon ? webIconPath.exec(entry.icon) : null;
+		if (!match) continue;
+		const guestPath = nativeIconsDir + '/' + match[1];
+		needed.set(guestPath, entry!.icon);
+	}
+	if (!needed.size) return;
+	await fs.mkdir(nativeIconsDir, { recursive: true });
+	await Promise.all(
+		[...needed].map(async ([guestPath, webPath]) => {
+			provideIcon(guestPath, assetUrl(webPath));
+			if (stagedNativeIcons.has(guestPath)) return;
+			try {
+				if (await fs.exists(guestPath)) {
+					stagedNativeIcons.add(guestPath);
+					return;
+				}
+				const response = await fetch(assetUrl(webPath));
+				if (!response.ok) return;
+				const bytes = new Uint8Array(await response.arrayBuffer());
+				await fs.writeFileBytes(guestPath, bytes);
+				stagedNativeIcons.add(guestPath);
+			} catch (error) {
+				console.warn('vibeOS: could not stage native icon ' + webPath, error);
+			}
+		})
+	);
+};
+
 // The session's own themes have every org.xfce.* icon the upstream files name
 // (each program's tree and wasm/xfce/vibeos-session-wasm/icon-data.mjs), so
 // the native menu keeps those names, as on a stock XFCE. Their Tango
@@ -819,6 +859,17 @@ const nativeMirrorText = (file: ApplicationFile): string => {
 	const text = untranslated(file.text);
 	const entry = desktopEntryFromText('icon', file.path, text, 'C');
 	if (!entry?.icon || entry.icon.startsWith('org.xfce.')) return text;
+	const webIcon = webIconPath.exec(entry.icon);
+	if (webIcon) {
+		const guestPath = nativeIconsDir + '/' + webIcon[1];
+		if (stagedNativeIcons.has(guestPath)) return text.replace(/^Icon=.*$/m, 'Icon=' + guestPath);
+		const fallback = entry.categories.includes('Game') ? 'applications-games' : 'applications-internet';
+		return text.replace(/^Icon=.*$/m, 'Icon=' + fallback);
+	}
+	if (/^https?:\/\//i.test(entry.icon)) {
+		const fallback = entry.categories.includes('Game') ? 'applications-games' : 'text-html';
+		return text.replace(/^Icon=.*$/m, 'Icon=' + fallback);
+	}
 	const path = xfceIcons[entry.icon];
 	if (!path) return text;
 	const name = fileName(path).replace(/\.png$/, '');
@@ -828,14 +879,17 @@ const nativeMirrorText = (file: ApplicationFile): string => {
 const syncNativeFolder = async (fs: KernelFs): Promise<void> => {
 	if (!state.nativeRunner) return;
 	await fs.mkdir(nativeApplicationsDir, { recursive: true });
-	const wanted = new Map<string, string>();
+	const mirrored: ApplicationFile[] = [];
 	for (const file of state.system.values()) {
 		// native files include entries that are not in the root image (Mousepad).
 		// Garcon reads this directory. The /usr/share/applications listing can stay the image.
 		if (file.origin !== 'vibeos' && file.origin !== 'xfce' && file.origin !== 'native') continue;
 		if (suppressedSystemFile(file.path)) continue;
-		wanted.set(fileName(file.path), nativeMirrorText(file));
+		mirrored.push(file);
 	}
+	await stageNativeIcons(fs, mirrored);
+	const wanted = new Map<string, string>();
+	for (const file of mirrored) wanted.set(fileName(file.path), nativeMirrorText(file));
 	// panel launchers keep the old desktop ids. Hidden aliases resolve those
 	// files to their native programs without putting twins back in the menus.
 	for (const [appId, nativeId] of Object.entries(nativeTwins)) {
