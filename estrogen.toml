@@ -78,7 +78,6 @@ no_vm_globs = [
 	# (2026-12-01 differential). No apostrophes in these comments: the leak
 	# gate reads every single-quoted string in this array as a path.
 	'native/session/native-port-worker.mjs',
-	'native/session/w.*.mjs',
 	'native/session/notify-send.js',
 	'native/session/proc-kernel.mjs',
 	'native/session/proc-worker.js',
