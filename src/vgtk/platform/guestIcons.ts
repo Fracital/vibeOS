@@ -101,16 +101,17 @@ export class GuestIconLookup implements IconLookup{
 	}
 	// gtk_icon_theme_rescan_if_needed checks root/theme directory mtimes
 	// after five seconds, not individual candidate files on each lookup.
-	private async ensureCurrent():Promise<void>{
-		if(this.rescan)return this.rescan;
+	// Run the periodic check in the background so cached lookups stay instant.
+	private ensureCurrent():void{
+		if(this.rescan)return;
 		const now=Date.now();if(now-this.lastRescan<5000)return;
 		this.lastRescan=now;
 		const snapshot=[...this.mtimes];
+		if(!snapshot.length)return;
 		this.rescan=(async()=>{
 			const stamps=await Promise.all(snapshot.map(async([path,old])=>({path,old,stamp:await this.stamp(path)})));
 			if(stamps.some(x=>x.stamp!==x.old))this.clearIndex();
-		})();
-		try{await this.rescan;}finally{this.rescan=undefined;}
+		})().finally(()=>{this.rescan=undefined;});
 	}
 	private async load(name:string):Promise<Theme>{
 		if(!safeName(name))throw Error('Invalid icon theme');

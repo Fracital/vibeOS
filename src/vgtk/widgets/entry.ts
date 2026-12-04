@@ -8,6 +8,7 @@ import {IntegerAlignment} from './integerAlignment';
 import {EmptyEntryCaret} from './entryCaret';
 import {pangoEntryCharPixels} from '../theme/fontMetrics';
 import { GtkEntryCompletion, eventModifierState, type CompletionEntry } from './entryCompletion';
+import { GtkMenu, GtkImageMenuItem, GtkSeparatorMenuItem } from './menu';
 export { GtkEntryCompletion, modifierMask, eventModifierState, computeCompletionPrefix, type CompletionMatchFunc } from './entryCompletion';
 type IconPosition = 'primary' | 'secondary';
 interface EntryEdit { inserted: boolean; complete: boolean }
@@ -19,6 +20,7 @@ export class GtkEntry extends GtkWidget implements CompletionEntry {
 	private readonly icons: Record<IconPosition, HTMLButtonElement>;
 	private readonly popup: HTMLElement;
 	private completion?: GtkEntryCompletion;
+	private contextMenu?: GtkMenu;
 	// Typing, deleting and gtk_editable_insert_text reach the completion's
 	// changed handler; gtk_entry_set_text blocks it.
 	private edit?: EntryEdit;
@@ -79,6 +81,7 @@ export class GtkEntry extends GtkWidget implements CompletionEntry {
 			this.completion?.keyPress(key);
 			if (key.key === 'Enter') this.activate();
 		}, this.input);
+		this.listen('contextmenu', event => this.showContextMenu(event as MouseEvent), this.input);
 		this.listen('focusout', event => {
 			if (this.element.contains((event as FocusEvent).relatedTarget as Node | null)) return;
 			// accept_completion_callback, then gtk_entry_focus_out
@@ -95,6 +98,47 @@ export class GtkEntry extends GtkWidget implements CompletionEntry {
 			if (row >= 0) this.completion?.popupEnter(row);
 		}, this.popup);
 		this.update();
+	}
+	private showContextMenu(event: MouseEvent): void {
+		event.preventDefault();
+		event.stopPropagation();
+		this.contextMenu?.destroy();
+		const menu = new GtkMenu();
+		this.contextMenu = menu;
+		const editable = Boolean(this.getProperty('editable')) && Boolean(this.getProperty('sensitive'));
+		const start = this.input.selectionStart ?? 0, end = this.input.selectionEnd ?? 0;
+		const hasSelection = end > start;
+		const visible = this.getProperty('visibility') !== false;
+		const addItem = (label: string, icon: string, sensitive: boolean, fn: () => void) => {
+			const item = new GtkImageMenuItem({ label, 'icon-name': icon, visible: true, sensitive });
+			item.connect('activate', () => { this.input.focus({ preventScroll: true }); fn(); });
+			menu.append(item);
+		};
+		const replaceRange = (value: string) => {
+			const s = this.input.selectionStart ?? 0, e = this.input.selectionEnd ?? 0;
+			const next = this.input.value.slice(0, s) + value + this.input.value.slice(e);
+			this.editing({ inserted: value.length > 0, complete: true }, () => this.setText(next));
+			this.input.setSelectionRange(s + value.length, s + value.length);
+		};
+		addItem('Cut', 'edit-cut', editable && hasSelection && visible, () => {
+			const text = this.input.value.slice(start, end);
+			if (text) void navigator.clipboard?.writeText(text).catch(() => {});
+			replaceRange('');
+		});
+		addItem('Copy', 'edit-copy', hasSelection && visible, () => {
+			const text = this.input.value.slice(start, end);
+			if (text) void navigator.clipboard?.writeText(text).catch(() => {});
+		});
+		addItem('Paste', 'edit-paste', editable, () => {
+			void navigator.clipboard?.readText().then(text => { if (text) replaceRange(text); }).catch(() => {});
+		});
+		addItem('Delete', 'edit-delete', editable && hasSelection, () => replaceRange(''));
+		menu.append(new GtkSeparatorMenuItem({ visible: true }));
+		addItem('Select All', 'edit-select-all', this.input.value.length > 0, () => {
+			this.input.select();
+		});
+		this.emit('populate-popup', menu);
+		menu.popupAtPointer(event, this);
 	}
 	private icon(position: IconPosition): HTMLButtonElement {
 		const button = document.createElement('button');

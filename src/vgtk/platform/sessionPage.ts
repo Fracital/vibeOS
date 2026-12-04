@@ -545,7 +545,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			});
 			applyThemeScope(root,themeScope);
 			initialRequisition(view);
-			if(view.window)revealWindowAfterImages(view.window,view.identityWait,()=>{if(views.get(id)===view)initialRequisition(view);});
+			if(view.window)revealWindowAfterImages(view.window,undefined,()=>{if(views.get(id)===view)initialRequisition(view);});
 			bootMark('view-opened:'+id);
 			return view.window?.element.dataset.windowId;
 		}catch(error){disposeView(id);throw error;}

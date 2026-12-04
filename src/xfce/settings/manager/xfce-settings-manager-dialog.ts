@@ -201,8 +201,12 @@ export class XfceSettingsManagerDialog {
 				if (!(await this.services.fs.stat(path)).directory) { this.menuPath = path; break; }
 			} catch { /* resource lookup continues */ }
 		}
-		this.width = await this.getInt('/last/window-width', 640);
-		this.height = await this.getInt('/last/window-height', 500);
+		const [width, height] = await Promise.all([
+			this.getInt('/last/window-width', 640),
+			this.getInt('/last/window-height', 500),
+		]);
+		this.width = width;
+		this.height = height;
 		await this.menuReload();
 		this.subscriptions.push(this.services.garcon.subscribe(() => { void this.menuReload(); }));
 		// GIcon cells follow the icon theme; the worker resolves URLs, so a
@@ -212,11 +216,12 @@ export class XfceSettingsManagerDialog {
 
 	/** Button image URLs for the view (dialog_init gtk_button_set_image). */
 	async buttonIcons(): Promise<Record<string, string>> {
-		const icons: Record<string, string> = {};
-		for (const name of BUTTON_ICONS) {
+		const entries = await Promise.all(BUTTON_ICONS.map(async name => {
 			const icon = await this.services.icons.lookup(name, BUTTON_ICON_SIZE, 1, { gicon: true }).catch(() => undefined);
-			if (icon) icons[name] = icon.url;
-		}
+			return icon ? [name, icon.url] as const : undefined;
+		}));
+		const icons: Record<string, string> = {};
+		for (const entry of entries) if (entry) icons[entry[0]] = entry[1];
 		return icons;
 	}
 
@@ -334,11 +339,10 @@ export class XfceSettingsManagerDialog {
 
 	// C 1151-1178: recursively collect the visible entries within one category.
 	async menuCollect(menu: MenuTree, items: DesktopEntry[]): Promise<void> {
-		for (const node of menu.children) {
-			if (node.kind === 'item') {
-				if (await garconMenuItemGetElementVisible(this.lookup, node.entry)) items.unshift(node.entry);
-			} else if (node.kind === 'menu') await this.menuCollect(node, items);
-		}
+		const itemNodes = menu.children.filter((n): n is Extract<MenuTree['children'][number], { kind: 'item' }> => n.kind === 'item');
+		const vis = await Promise.all(itemNodes.map(n => garconMenuItemGetElementVisible(this.lookup, n.entry)));
+		for (let i = 0; i < itemNodes.length; i++) if (vis[i]) items.unshift(itemNodes[i].entry);
+		for (const node of menu.children) if (node.kind === 'menu') await this.menuCollect(node, items);
 	}
 
 	// C 1182-1188.
@@ -354,29 +358,30 @@ export class XfceSettingsManagerDialog {
 			const menu = await this.services.garcon.load(this.menuPath);
 			const categories: DialogCategory[] = [];
 			const store: Row[] = [];
-			for (const element of menu.children) {
-				if (element.kind !== 'menu') continue;
-				// dialog.c:1239-1241: a submenu whose .directory garcon could
-				// not resolve is skipped (directory null; undefined: a Garcon
-				// that does not report it, assumed resolved)
-				if (element.directory === null) continue;
+			const submenus = menu.children.filter((el): el is Extract<MenuTree['children'][number], { kind: 'menu' }> => el.kind === 'menu' && el.directory !== null);
+			const collected = await Promise.all(submenus.map(async element => {
 				const items: DesktopEntry[] = [];
 				await this.menuCollect(element, items);
-				if (!items.length) continue;
 				items.sort((a, b) => this.menuSort(a, b));
+				return { element, items };
+			}));
+			const iconEntries = collected.flatMap(({ items }) => items);
+			const iconUrls = new Map<DesktopEntry, string>();
+			await Promise.all(iconEntries.map(async entry => {
+				if (!entry.icon) return;
+				const icon = await this.services.icons.lookup(entry.icon, ICON_WIDTH, 1, { gicon: true }).catch(() => undefined);
+				if (icon) { iconUrls.set(entry, icon.url); return; }
+				if (entry.icon.startsWith('/')) {
+					const file = await this.services.fs.openUrl(entry.icon).catch(() => undefined);
+					if (file) { iconUrls.set(entry, file.url); releases.push(file.releaseId); }
+				}
+			}));
+			for (const { element, items } of collected) {
+				if (!items.length) continue;
 				const category: DialogCategory = { id: element.id, name: element.name, items: [] };
 				for (const entry of items) {
 					const filterText = filterNormalize(entry.name + '\n' + (entry.comment ?? '(null)') + '\n' + entry.keywords.join(''));
-					let iconUrl = '';
-					if (entry.icon) {
-						const icon = await this.services.icons.lookup(entry.icon, ICON_WIDTH, 1, { gicon: true }).catch(() => undefined);
-						if (icon) iconUrl = icon.url;
-						else if (entry.icon.startsWith('/')) {
-							const file = await this.services.fs.openUrl(entry.icon).catch(() => undefined);
-							if (file) { iconUrl = file.url; releases.push(file.releaseId); }
-						}
-					}
-					const item: DialogItem = { id: entry.id, name: entry.name, tooltip: entry.comment ?? '', iconUrl, filterText };
+					const item: DialogItem = { id: entry.id, name: entry.name, tooltip: entry.comment ?? '', iconUrl: iconUrls.get(entry) ?? '', filterText };
 					store.push({ item, entry, directory: category.id });
 					category.items.push(item);
 				}

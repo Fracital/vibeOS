@@ -24,13 +24,14 @@ import type {DocumentState} from './mousepad-document';
 import {MousepadWindowSearch} from './mousepad-window-search.view';
 import type {SearchSettingsSnapshot} from './mousepad-search-settings';
 import {MousepadWindowBarsView,MOUSEPAD_BAR_CHECKS} from './mousepad-window-bars.view';
-interface Page {state:DocumentState;buffer:GtkSourceBuffer;view:GtkTextView;document:GtkScrolledWindow;label:GtkLabel;revision:number;initialCursor?:number}
+import {MOUSEPAD_LANGUAGES,applySyntaxHighlight,detectLanguage,languageById} from './mousepad-highlight';
+interface Page {state:DocumentState;buffer:GtkSourceBuffer;view:GtkTextView;document:GtkScrolledWindow;label:GtkLabel;revision:number;initialCursor?:number;languageId:string|null;languageName:string|null;userSetLanguage?:boolean;hlTimer?:ReturnType<typeof setTimeout>}
 const menus:Record<string,[string,string?][]>={
 	File:[['New','new'],['New Window','new-window'],['New From Template'],['Open...','open'],['Open Recent'],['Save','save'],['Save As...','save-as'],['Save All','save-all'],['Reload','reload'],['Print...'],['Close Tab','close-tab'],['Close Window','close-window'],['Quit','quit']],
 	Edit:[['Undo','undo'],['Redo','redo'],['Cut','cut'],['Copy','copy'],['Paste','paste'],['Delete Selection','delete-selection'],['Delete Line','delete-line'],['Select All','select-all'],['Convert','convert-menu'],['Duplicate Line / Selection','duplicate'],['Preferences...','preferences']],
 	Search:[['Find','find'],['Find Next','find-next'],['Find Previous','find-previous'],['Find and Replace...','find-and-replace'],['Incremental Search','search-incremental'],['Highlight All','search-highlight-all'],['Go to...','go-to']],
 	View:[['Font'],['Color Scheme'],['Line Numbers','line-numbers'],['Menubar','menubar'],['Toolbar','toolbar'],['Statusbar','statusbar'],['Fullscreen']],
-	Document:[['Word Wrap','wrap'],['Auto Indent'],['Tab Size'],['Filetype'],['Line Ending','line-ending-menu'],['Write Unicode BOM','write-bom'],['Previous Tab','previous-tab'],['Next Tab','next-tab']],
+	Document:[['Word Wrap','wrap'],['Auto Indent'],['Tab Size'],['Filetype','filetype-menu'],['Line Ending','line-ending-menu'],['Write Unicode BOM','write-bom'],['Previous Tab','previous-tab'],['Next Tab','next-tab']],
 	Help:[['Contents'],['About']],
 };
 export function createView(ctx:ViewContext):ViewProgram{
@@ -53,7 +54,24 @@ export function createView(ctx:ViewContext):ViewProgram{
 	const search=new MousepadWindowSearch({ctx,box,windowElement:window.element,active:current,
 		pages:()=>[...pages.values()].sort((a,b)=>notebook.pageNum(a.document)-notebook.pageNum(b.document))});
 	// menubar, statusbar, View toggles and the preferences dialog
-	const bars=new MousepadWindowBarsView(ctx,{box,menubar:bar,current,tabWidth:()=>tabWidth});
+	let filetypePopup:GtkMenu|undefined;
+	const bars=new MousepadWindowBarsView(ctx,{
+		box,menubar:bar,current,tabWidth:()=>tabWidth,
+		onLineNumbers:show=>{for(const p of pages.values())p.view.setProperty('show-line-numbers',show);},
+		onFiletypeClick:event=>{
+			filetypePopup?.destroy();
+			const menu=new GtkMenu({visible:false});filetypePopup=menu;
+			const noneItem=new GtkMenuItem({label:'None',visible:true});
+			noneItem.connect('activate',()=>{const p=current();if(p)setPageLanguage(p,null,true);});
+			menu.append(noneItem);
+			for(const lang of MOUSEPAD_LANGUAGES){
+				const child=new GtkMenuItem({label:lang.name,visible:true});
+				child.connect('activate',()=>{const p=current();if(p)setPageLanguage(p,lang.id,true);});
+				menu.append(child);
+			}
+			menu.popupAtPointer(event,bars.statusbar.language);
+		},
+	});
 	function closeDialog(){const old=dialog;dialog=undefined;chooser=undefined;saveChooser=undefined;unmount?.();unmount=undefined;old?.destroy();}
 	function showDialog(d:GtkDialog){closeDialog();dialog=d;unmount=ctx.mountTransient?.(d);if(!unmount)throw Error('Mousepad dialog requires transient host');}
 	// the encoding dialog and questions of mousepad-encoding-dialog.ts
@@ -164,6 +182,17 @@ export function createView(ctx:ViewContext):ViewProgram{
 					const child=new GtkMenuItem({label,visible:true});child.connect('activate',()=>action(kind));submenu.append(child);
 				}
 				item.setSubmenu(submenu);
+			}else if(command==='filetype-menu'){
+				const submenu=new GtkMenu({visible:false});
+				const noneItem=new GtkMenuItem({label:'None',visible:true});
+				noneItem.connect('activate',()=>{const p=current();if(p)setPageLanguage(p,null,true);});
+				submenu.append(noneItem);
+				for(const lang of MOUSEPAD_LANGUAGES){
+					const child=new GtkMenuItem({label:lang.name,visible:true});
+					child.connect('activate',()=>{const p=current();if(p)setPageLanguage(p,lang.id,true);});
+					submenu.append(child);
+				}
+				item.setSubmenu(submenu);
 			}else if(command==='line-ending-menu'){
 				const submenu=new GtkMenu({visible:false});
 				for(const [i,label] of ['Unix (LF)','Mac (CR)','DOS / Windows (CR LF)'].entries()){
@@ -198,11 +227,23 @@ export function createView(ctx:ViewContext):ViewProgram{
 		});
 		bar.packStart(heading,false,false);
 	}
+	function setPageLanguage(p:Page,langId:string|null,userSet=false):void{
+		const lang=languageById(langId);
+		p.languageId=lang?.id??null;
+		p.languageName=lang?.name??null;
+		if(userSet)p.userSetLanguage=true;
+		applySyntaxHighlight(p.buffer,p.languageId);
+		if(current()===p)bars.refresh();
+	}
+	function scheduleHighlight(p:Page):void{
+		if(p.hlTimer!==undefined)clearTimeout(p.hlTimer);
+		p.hlTimer=setTimeout(()=>{p.hlTimer=undefined;if(!dead&&pages.get(p.state.id)===p)applySyntaxHighlight(p.buffer,p.languageId);},60);
+	}
 	function addPage(state:DocumentState){
 		const buffer=new GtkSourceBuffer();
 		buffer.beginNotUndoableAction();buffer.setText(state.text);buffer.endNotUndoableAction();buffer.setModified(state.modified);
 		buffer.placeCursor(buffer.getIterAtOffset(state.cursorOffset??0));
-		const view=new GtkTextView({buffer,visible:true,monospace:true,'wrap-mode':'none','left-margin':2,'right-margin':2});
+		const view=new GtkTextView({buffer,visible:true,monospace:true,'wrap-mode':'none','left-margin':2,'right-margin':2,'show-line-numbers':bars.active('line-numbers')});
 		view.textElement.style.tabSize=String(tabWidth);
 		// mousepad_document_init: the document is itself a GtkScrolledWindow.
 		const document=new GtkScrolledWindow({visible:true,'shadow-type':'etched-in','hscrollbar-policy':'automatic','vscrollbar-policy':'automatic'});
@@ -213,12 +254,15 @@ export function createView(ctx:ViewContext):ViewProgram{
 		Object.assign(view.element.style,{flex:'1 1 auto',minHeight:'0',minWidth:'0'});
 		document.add(view);
 		const label=new GtkLabel({label:(state.modified?'*':'')+state.basename,visible:true});
-		const p:Page={state,buffer,view,document,label,revision:state.revision,initialCursor:state.cursorOffset};pages.set(state.id,p);
+		const detected=detectLanguage(state.path||state.basename,state.text);
+		const p:Page={state,buffer,view,document,label,revision:state.revision,initialCursor:state.cursorOffset,languageId:detected?.id??null,languageName:detected?.name??null};pages.set(state.id,p);
+		if(p.languageId)applySyntaxHighlight(buffer,p.languageId);
 		const edit=()=>{
 			if(sync||dead)return;
 			p.revision++;
 			ctx.send('edit',{id:state.id,text:buffer.getText(),modified:buffer.getModified(),revision:p.revision});
 			label.setText((buffer.getModified()?'*':'')+p.state.basename);
+			if(p.languageId)scheduleHighlight(p);
 		};
 		buffer.connect('changed',edit,{after:true});buffer.connect('modified-changed',edit);bars.track(buffer);
 		notebook.appendPage(document,label);notebook.setTabReorderable(document,true);
@@ -226,6 +270,7 @@ export function createView(ctx:ViewContext):ViewProgram{
 	}
 	function removePage(id:number){
 		const p=pages.get(id);if(!p)return;
+		if(p.hlTimer!==undefined)clearTimeout(p.hlTimer);
 		search.detach(p);
 		notebook.removePage(notebook.pageNum(p.document));p.document.destroy();p.buffer.dispose();pages.delete(id);
 	}
@@ -334,6 +379,6 @@ export function createView(ctx:ViewContext):ViewProgram{
 				d.getContentArea().packStart(new GtkLabel({label:String(message.payload),visible:true}));d.addButton('Close',-7);d.connect('response',()=>closeDialog());showDialog(d);
 			}
 		},
-		dispose(){dead=true;bars.dispose();closeDialog();search.dispose();for(const menu of popups)menu.destroy();for(const id of pages.keys())removePage(id);window.destroy();},
+		dispose(){dead=true;filetypePopup?.destroy();bars.dispose();closeDialog();search.dispose();for(const menu of popups)menu.destroy();for(const id of pages.keys())removePage(id);window.destroy();},
 	};
 }

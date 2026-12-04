@@ -109,14 +109,21 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 	if(ptys)cleanups.push(()=>ptys.dispose());
 	const processes=new GuestProcesses(fs,(pid,signal)=>rpc.call('guest.kill',[pid,signal]));
 	const spawn=async(argv:string[],options?:{cwd?:string;env?:Record<string,string>;ppid?:number})=>{
+		// Fast-path xfce-open --launch TerminalEmulator / FileManager directly to
+		// the native JS ports instead of bouncing through a vibeos-host process.
+		let effectiveArgv=argv;
+		if((argv[0]==='xfce-open'||argv[0]==='/usr/bin/xfce-open')&&argv[1]==='--launch'){
+			if(argv[2]==='TerminalEmulator'&&registry?.route(search,['xfce4-terminal']))effectiveArgv=['xfce4-terminal',...argv.slice(3)];
+			else if(argv[2]==='FileManager'&&registry?.route(search,['thunar']))effectiveArgv=['thunar',...argv.slice(3)];
+		}
 		// A PID-returning guest launch requires the kernel registration seam.
 		// Do not return an invented PID for a worker-owned view.
-		if(registry?.route(search,argv)==='gui'){
-			const result=await requireRuntime().launchInstance(argv,options?.env,options?.ppid);
+		if(registry?.route(search,effectiveArgv)==='gui'){
+			const result=await requireRuntime().launchInstance(effectiveArgv,options?.env,options?.ppid);
 			if(result?.pid===undefined)throw Error('Native controller did not register a PID');
 			return result.pid;
 		}
-		return rpc.call<number>('guest.spawn',[argv,options]);
+		return rpc.call<number>('guest.spawn',[effectiveArgv,options]);
 	};
 	const desktopSpawn=(argv:string[],options?:{cwd?:string;env?:Record<string,string>})=>spawn(argv,{...options,env:{...desktopEnvironment,...options?.env}});
 	const capture=(pid:number,processEnv:Readonly<Record<string,string>>)=>(argv:string[],options?:SpawnCaptureOptions)=>{

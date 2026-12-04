@@ -6,6 +6,7 @@ import {GtkTextBuffer,GtkTextIter,textParagraphs,type GtkTextTag} from './textBu
 import {fontDescriptionStyle} from '../theme/fontDescription';
 import type {Allocation} from '../display';
 import {TextViewCaret,type TextViewCursorModel} from './textViewCaret';
+import {GtkMenu,GtkImageMenuItem,GtkSeparatorMenuItem} from './menu';
 
 function tagStyle(tag:GtkTextTag):Partial<CSSStyleDeclaration>{
 	const style:Partial<CSSStyleDeclaration>={};
@@ -32,12 +33,14 @@ export class GtkTextView extends GtkWidget {
 	private dead=false;
 	private plainCursorLayout=true;
 	private readonly caret:TextViewCaret;
+	private contextMenu?:GtkMenu;
 	constructor(properties:WidgetProperties={}){
-		super({editable:true,'cursor-visible':true,'wrap-mode':'none','left-margin':0,'right-margin':0,'top-margin':0,'bottom-margin':0,monospace:false,...properties},'textview');
+		super({editable:true,'cursor-visible':true,'wrap-mode':'none','left-margin':0,'right-margin':0,'top-margin':0,'bottom-margin':0,monospace:false,'show-line-numbers':false,'highlight-current-line':false,...properties},'textview');
 		this.element.style.display='flex';
 		this.element.style.alignItems='stretch';
 		this.element.style.overflow='auto';
 		this.gutter=document.createElement('div');this.gutter.className='g-text-gutter';
+		this.gutter.hidden=!this.getProperty('show-line-numbers');
 		this.textElement=document.createElement('div');this.textElement.className='g-text';
 		this.textElement.tabIndex=0;this.textElement.setAttribute('role','textbox');this.textElement.setAttribute('aria-multiline','true');
 		Object.assign(this.textElement.style,{flex:'1 1 auto',minWidth:'0',outline:'none',userSelect:'text'});
@@ -54,8 +57,54 @@ export class GtkTextView extends GtkWidget {
 			const value=(event as ClipboardEvent).clipboardData?.getData('text/plain');
 			if(value!==undefined){event.preventDefault();this.replaceSelection(value);}
 		},this.textElement);
+		this.listen('contextmenu',event=>this.showContextMenu(event as MouseEvent),this.textElement);
 		this.caret=new TextViewCaret(this.element,this.textElement,()=>this.cursorModel());
 		this.render();
+	}
+	private showContextMenu(event:MouseEvent):void{
+		event.preventDefault();
+		event.stopPropagation();
+		this.readSelection();
+		this.contextMenu?.destroy();
+		const menu=new GtkMenu();
+		this.contextMenu=menu;
+		const editable=Boolean(this.getProperty('editable'));
+		const hasSelection=this.buffer.getHasSelection();
+		const undoable=this.buffer as GtkTextBuffer&{canUndo?:()=>boolean;canRedo?:()=>boolean;undo?:()=>void;redo?:()=>void};
+		const addItem=(label:string,icon:string,sensitive:boolean,fn:()=>void)=>{
+			const item=new GtkImageMenuItem({label,'icon-name':icon,visible:true,sensitive});
+			item.connect('activate',()=>{this.grabFocus();fn();});
+			menu.append(item);
+		};
+		if(typeof undoable.canUndo==='function'&&typeof undoable.undo==='function'){
+			addItem('Undo','edit-undo',editable&&undoable.canUndo(),()=>undoable.undo!());
+			addItem('Redo','edit-redo',editable&&Boolean(undoable.canRedo?.()),()=>undoable.redo?.());
+			menu.append(new GtkSeparatorMenuItem({visible:true}));
+		}
+		const getSelected=():string=>{
+			const b=this.buffer.getSelectionBounds();
+			return b?this.buffer.getText(b[0],b[1]):'';
+		};
+		addItem('Cut','edit-cut',editable&&hasSelection,()=>{
+			const text=getSelected();
+			if(text)void navigator.clipboard?.writeText(text).catch(()=>{});
+			this.replaceSelection('');
+		});
+		addItem('Copy','edit-copy',hasSelection,()=>{
+			const text=getSelected();
+			if(text)void navigator.clipboard?.writeText(text).catch(()=>{});
+		});
+		addItem('Paste','edit-paste',editable,()=>{
+			void navigator.clipboard?.readText().then(text=>{if(text)this.replaceSelection(text);}).catch(()=>{});
+		});
+		addItem('Delete','edit-delete',editable&&hasSelection,()=>this.replaceSelection(''));
+		menu.append(new GtkSeparatorMenuItem({visible:true}));
+		addItem('Select All','edit-select-all',this.buffer.getCharCount()>0,()=>{
+			this.buffer.selectRange(this.buffer.getStartIter(),this.buffer.getEndIter());
+			this.restoreSelection();
+		});
+		this.emit('populate-popup',menu);
+		menu.popupAtPointer(event,this);
 	}
 	private cursorModel():TextViewCursorModel{
 		const text=this.buffer.getText(),insert=this.buffer.getInsert().offset,iter=this.buffer.getIterAtOffset(insert);
@@ -82,6 +131,7 @@ export class GtkTextView extends GtkWidget {
 	protected override propertyChanged(name:string,value:unknown):void{
 		super.propertyChanged(name,value);
 		if(name==='buffer'&&value instanceof GtkTextBuffer)this.setBuffer(value);
+		else if(name==='show-line-numbers'&&this.gutter)this.updateGutter();
 		else if(this.textElement){if(name==='editable'||name==='wrap-mode'||name==='justification'||name==='indent'||name.includes('margin')||name.startsWith('pixels-'))this.render();else {this.updateProperties();this.caret.update();}}
 	}
 	private updateProperties():void{
@@ -164,9 +214,21 @@ export class GtkTextView extends GtkWidget {
 			const tail=document.createElement('br');tail.dataset.gtkLastLine='';fragment.append(tail);
 		}
 		this.textElement.replaceChildren(fragment);
+		this.updateGutter(chars);
 		this.restoreSelection();
 		this.caret.update();
 		this.emit('layout-changed');
+	}
+	private updateGutter(chars?:string[]):void{
+		const show=Boolean(this.getProperty('show-line-numbers'));
+		this.gutter.hidden=!show;
+		if(!show)return;
+		const text=chars?chars.join(''):this.buffer.getText();
+		let lines=1;
+		for(let i=0;i<text.length;i++)if(text.charCodeAt(i)===10)lines++;
+		const nums:string[]=[];
+		for(let i=1;i<=lines;i++)nums.push(String(i));
+		this.gutter.textContent=nums.join('\n');
 	}
 	private domOffset(node:Node,offset:number):number{
 		const range=document.createRange();range.setStart(this.textElement,0);range.setEnd(node,offset);
@@ -251,5 +313,5 @@ export class GtkTextView extends GtkWidget {
 		return false;
 	}
 	override grabFocus():void{this.textElement.focus({preventScroll:true});this.restoreSelection();}
-	override dispose():void{this.dead=true;this.caret.dispose();for(const id of this.handlers)this.buffer.disconnect(id);super.dispose();}
+	override dispose():void{this.dead=true;this.contextMenu?.destroy();this.caret.dispose();for(const id of this.handlers)this.buffer.disconnect(id);super.dispose();}
 }

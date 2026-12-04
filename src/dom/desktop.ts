@@ -2513,6 +2513,11 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		setMenu(false);
 		desktopMenus.showRoot(event.clientX, event.clientY);
 	});
+	// Never expose the browser's default HTML context menu anywhere in vibeOS;
+	// widgets with their own XFCE/GTK context menus handle contextmenu first.
+	document.addEventListener('contextmenu', (event) => {
+		event.preventDefault();
+	});
 	root.addEventListener('auxclick', (event) => {
 		if(event.button !== 1 || !onDesktopBackground(event.target))return;
 		event.preventDefault();

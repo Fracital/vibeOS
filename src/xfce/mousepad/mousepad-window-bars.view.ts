@@ -32,8 +32,10 @@ export const MOUSEPAD_BAR_CHECKS:ReadonlySet<string>=new Set(['line-numbers','me
 export interface MousepadWindowBarsViewOptions {
 	box:GtkBox;
 	menubar:GtkWidget;
-	current():{buffer:GtkSourceBuffer;state:DocumentState}|undefined;
+	current():{buffer:GtkSourceBuffer;state:DocumentState;languageName?:string|null}|undefined;
 	tabWidth():number;
+	onLineNumbers?(show:boolean):void;
+	onFiletypeClick?(event:PointerEvent):void;
 }
 export class MousepadWindowBarsView{
 	readonly statusbar=new MousepadStatusbar();
@@ -47,6 +49,7 @@ export class MousepadWindowBarsView{
 		// mousepad_window_action_statusbar_overwrite sets the document's
 		// overwrite mode; GtkTextView has none, so it stays off
 		this.statusbar.connect('enable-overwrite',()=>this.statusbar.setOverwrite(false));
+		this.statusbar.connect('choose-filetype',(_bar,event:PointerEvent)=>this.options.onFiletypeClick?.(event));
 	}
 	// a View or Edit menu item, or an accelerator, of this module
 	action(command:string):boolean{
@@ -82,8 +85,7 @@ export class MousepadWindowBarsView{
 		this.statusbar.setCursorPosition(line,column,Math.abs(buffer.getSelectionBound().offset-insert));
 		const encoding=page.state.format.encoding;
 		this.statusbar.setEncoding(encoding===MOUSEPAD_ENCODING_NONE?this.settings.defaultEncoding:mousepad_encoding_get_charset(encoding)??'');
-		// no language is ever set on the buffer: there is no language detection
-		this.statusbar.setLanguage(null);
+		this.statusbar.setLanguage(page.languageName??null);
 		this.statusbar.setOverwrite(false);
 	}
 	// window-settings and the prefs-* messages
@@ -93,6 +95,7 @@ export class MousepadWindowBarsView{
 			// mousepad_window_update_bar_visibility
 			this.options.menubar.setVisible(this.settings.menubarVisible);
 			this.statusbar.setVisible(this.settings.statusbarVisible);
+			this.options.onLineNumbers?.(this.settings.showLineNumbers);
 			this.refresh();
 			return true;
 		}
