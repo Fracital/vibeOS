@@ -340,7 +340,7 @@ export class TerminalWindow implements TerminalScreenWindow {
 		if(open.hostName)shared.hostName=open.hostName;
 		if(open.systemMonospaceFont!==undefined)shared.systemMonospaceFont=open.systemMonospaceFont;
 		// terminal_window_init
-		this.gtkWindow=new GtkWindow({title:'',visible:true,decorated:true,role:open.role??''});
+		this.gtkWindow=new GtkWindow({title:'',visible:true,decorated:true,role:open.role??'',...(open.dropDown?{}:{'default-width':658,'default-height':430})});
 		// gtk_drag_dest_set: tabs dropped on the menubar, toolbar and tab strip
 		this.releasers.push(dragDestSet(this.gtkWindow,['GTK_NOTEBOOK_TAB'],drop=>this.notebookDragDataReceived(null,drop)));
 		this.menubar=new GtkMenuBar({visible:true});

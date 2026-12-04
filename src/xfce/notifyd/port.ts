@@ -5,9 +5,11 @@ import { createNotifydBus, readMachineId } from './notifyd-bus.ts';
 import { createNotifydWorker, type NotifydWorkerHandle } from './notifyd.worker.ts';
 import { createView } from './notifyd.view.ts';
 import { getNotifydThemeEngine } from './notifyd-theme.ts';
-import { loadSqlite, SqliteLogStorage, type SqliteFactory } from './sqlite-log.ts';
+import { SqliteLogStorage, type SqliteFactory } from './sqlite-log.ts';
+import { IdbLogStorage } from './idb-log.ts';
+import type { LogStorage } from './xfce-notify-log.ts';
 
-export function createPort(loadEngine: SqliteFactory = loadSqlite): NativePortDescriptor {
+export function createPort(loadEngine?: SqliteFactory): NativePortDescriptor {
 	return {
 		id: 'notifyd' as const,
 		replaces: ['xfce4-notifyd'],
@@ -41,7 +43,9 @@ export function createPort(loadEngine: SqliteFactory = loadSqlite): NativePortDe
 				// will not suppress a wasm service until start resolves.
 				await host.openView({ kind: 'popup' });
 				viewOpened = true;
-				let storage: SqliteLogStorage | undefined = new SqliteLogStorage(ctx.services.fs, await loadEngine(), ctx.services.env);
+				let storage: LogStorage | undefined = loadEngine
+					? new SqliteLogStorage(ctx.services.fs, await loadEngine(), ctx.services.env)
+					: new IdbLogStorage(ctx.services.fs, ctx.services.env);
 				// Upstream runs without a log when the history cannot open: popups keep
 				// working and every Log method answers "Log is unavailable". A bad
 				// database is left as it is, never replaced.

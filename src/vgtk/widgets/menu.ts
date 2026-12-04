@@ -404,7 +404,15 @@ export class GtkMenuItem extends GtkBin {
 		const style=getComputedStyle(node);
 		return Math.ceil(node.getBoundingClientRect().width+(parseFloat(style.marginLeft)||0)+(parseFloat(style.marginRight)||0));
 	}
-	toggleWidth():number{return this.outerWidth(this.toggleNode);}
+	toggleWidth():number{
+		const width=this.outerWidth(this.toggleNode);
+		if(!width||!this.toggleNode)return 0;
+		// Arc zeros margin on menu check/radio indicators; add toggle spacing so labels align with icons and never touch indicators.
+		const marginRight=parseFloat(getComputedStyle(this.toggleNode).marginRight)||0;
+		if(marginRight>0)return width;
+		const spacing=parseFloat(getComputedStyle(this.element).getPropertyValue('--vgtk-menuitem-toggle-spacing'));
+		return width+(Number.isFinite(spacing)?Math.max(0,Math.trunc(spacing)):6);
+	}
 	accelWidth():number{
 		this.accelerator.style.minWidth='';
 		const label=this.getChild();return label instanceof GtkAccelLabel?label.getAccelWidth():this.outerWidth(this.accelerator);
@@ -448,12 +456,8 @@ export class GtkMenuItem extends GtkBin {
 	getSubmenu():GtkMenu|undefined{return this.submenu;}
 	private alignArrow():void{
 		if(!this.arrow)return;
-		const row=getComputedStyle(this.element),arrow=getComputedStyle(this.arrow);
-		const num=(value:string)=>parseFloat(value)||0;
-		const inner=this.element.getBoundingClientRect().height-num(row.paddingTop)-num(row.paddingBottom)-num(row.borderTopWidth)-num(row.borderBottomWidth);
-		const height=this.arrow.getBoundingClientRect().height;
-		const top=Math.max(0,Math.floor((inner-height)/2));
-		this.arrow.style.alignSelf='flex-start';this.arrow.style.marginTop=top+'px';
+		this.arrow.style.alignSelf='center';
+		this.arrow.style.marginTop='0px';
 	}
 	openSubmenu(keyboard=false): void { if (this.submenu && this.parent instanceof GtkMenu) this.parent.openSubmenu(this, this.submenu,keyboard); }
 	// _gtk_menu_item_is_selectable; GtkSeparatorMenuItem overrides it.
@@ -521,26 +525,13 @@ export class GtkImageMenuItem extends GtkMenuItem {
 		}
 		this.queueResize();
 	}
-	// gtk_image_menu_item_size_allocate centers the image in the full
-	// row allocation with integer division, not a fractional flex origin.
 	private alignImage():void{
-		const image=this.image;if(!image||!this.element.getClientRects().length)return;
-		const row=this.element.getBoundingClientRect(),r=image.element.getBoundingClientRect();
-		const css=getComputedStyle(this.element),px=(v:string)=>parseFloat(v)||0;
-		const before=image.getProperty<number>('margin-top'),after=image.getProperty<number>('margin-bottom');
-		const y=Math.max(0,Math.trunc((row.height-r.height-before-after)/2))+before;
-		const top=y-px(css.paddingTop)-px(css.borderTopWidth);
-		image.element.style.alignSelf='flex-start';
-		if(image.element.style.marginTop!==top+'px')image.element.style.marginTop=top+'px';
+		const image=this.image;if(!image)return;
+		image.element.style.alignSelf='center';
+		image.element.style.marginTop='0px';
 	}
 	override allocateColumns(toggle:number,accel:number):void{
 		super.allocateColumns(toggle,accel);this.alignImage();
-	}
-	override toggleWidth():number{
-		const width=super.toggleWidth();
-		if(!width)return 0;
-		const spacing=parseFloat(getComputedStyle(this.element).getPropertyValue('--vgtk-menuitem-toggle-spacing'));
-		return width+(Number.isFinite(spacing)?Math.max(0,Math.trunc(spacing)):5);
 	}
 	override destroy(): void { this.imageResize.disconnect();this.image?.destroy(); super.destroy(); }
 }

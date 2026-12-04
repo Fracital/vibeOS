@@ -686,8 +686,8 @@ const ensureSession = (api: DesktopAPI | null, app: NativeSessionApp | null): Pr
 				if (pageQuery.has(key)) sessionQuery.set(key, pageQuery.get(key)!);
 			}
 			if (enabledNativePorts(sessionQuery.toString()).length) {
-				const {loadRegistry}=await import('../vgtk/platform/registry');
-				(await loadRegistry(sessionQuery.toString())).forwardOptIns(pageQuery,sessionQuery);
+				const {forwardPortOptIns}=await import('../vgtk/platform/registry');
+				forwardPortOptIns(pageQuery,sessionQuery);
 				const { prepareSessionPorts } = await import('../vgtk/platform/sessionPage');
 				(iframe as HTMLIFrameElement & { vibeosNativePortFactory?: SessionPortFactory }).vibeosNativePortFactory =
 					async (search, base) => {
@@ -726,7 +726,7 @@ const ensureSession = (api: DesktopAPI | null, app: NativeSessionApp | null): Pr
 		while (page?.vibeosSession?.ready == null) {
 			if (session.dead || !iframe.isConnected) throw new Error('The native session was closed while it started.');
 			if (Date.now() - started > 120000) throw new Error('The native session page did not load.');
-			await new Promise((resolve) => setTimeout(resolve, 100));
+			await new Promise((resolve) => setTimeout(resolve, 16));
 			page = frameWindow(iframe);
 		}
 		const ready = await page.vibeosSession.ready;

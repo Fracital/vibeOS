@@ -58,6 +58,120 @@ const aboutDefaults:AboutDialogProperties={
 };
 const textNode=3;
 
+const aboutDialogCss=`
+.g-aboutdialog {
+	background-color: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #f5f6f7));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #5c616c));
+	font-family: var(--vgtk-font-family, sans-serif);
+	font-size: 13px;
+	box-sizing: border-box;
+	min-width: 380px;
+	max-width: 480px;
+}
+.g-aboutdialog .g-aboutdialog-body {
+	padding: 16px 20px 12px;
+	gap: 8px;
+	align-items: center;
+	text-align: center;
+}
+.g-aboutdialog img.icon-dropshadow {
+	width: 64px !important;
+	height: 64px !important;
+	object-fit: contain;
+	margin: 4px auto 2px;
+	display: block;
+}
+.g-aboutdialog .g-aboutdialog-name {
+	font-size: 15px;
+	font-weight: 700;
+	line-height: 1.3;
+	text-align: center;
+}
+.g-aboutdialog .g-aboutdialog-main {
+	align-items: center;
+	text-align: center;
+	gap: 8px;
+	padding: 2px 0 4px;
+}
+.g-aboutdialog .g-aboutdialog-version {
+	font-size: 12px;
+	opacity: 0.85;
+	text-align: center;
+}
+.g-aboutdialog .g-aboutdialog-comments {
+	font-size: 12px;
+	line-height: 1.45;
+	text-align: center;
+	max-width: 360px;
+}
+.g-aboutdialog .g-aboutdialog-copyright {
+	font-size: 12px;
+	opacity: 0.78;
+	line-height: 1.4;
+	text-align: center;
+	max-width: 360px;
+}
+.g-aboutdialog .g-aboutdialog-website {
+	font-size: 12px;
+	text-align: center;
+}
+.g-aboutdialog a {
+	color: var(--vgtk-color-link_color, #5294e2);
+	text-decoration: underline;
+	cursor: pointer;
+}
+.g-aboutdialog a:hover {
+	opacity: 0.85;
+}
+.g-aboutdialog .g-stack {
+	width: 100%;
+	min-height: 120px;
+}
+.g-aboutdialog .g-scrolledwindow {
+	border: 1px solid var(--vgtk-color-borders, rgba(0, 0, 0, 0.16));
+	border-radius: 2px;
+	background-color: var(--vgtk-color-theme_base_color, var(--gtk-base, #ffffff));
+	color: var(--vgtk-color-theme_text_color, var(--gtk-text, inherit));
+	max-height: 200px;
+	overflow: auto;
+	text-align: left;
+}
+.g-aboutdialog .g-text {
+	background-color: var(--vgtk-color-theme_base_color, var(--gtk-base, #ffffff));
+	color: var(--vgtk-color-theme_text_color, var(--gtk-text, inherit));
+	padding: 8px 10px;
+	line-height: 1.45;
+}
+.g-aboutdialog .g-grid {
+	padding: 8px 12px;
+	gap: 4px 12px;
+}
+.g-aboutdialog .dialog-action-area {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 10px 20px 12px;
+	border-top: 1px solid var(--vgtk-color-borders, rgba(0, 0, 0, 0.12));
+	box-sizing: border-box;
+}
+.g-aboutdialog .dialog-action-area button {
+	min-height: 28px;
+	min-width: 72px;
+	padding: 4px 12px;
+	box-sizing: border-box;
+}
+`;
+
+function ensureAboutDialogStyle(doc:Document|null):void{
+	const head=doc?.head;
+	if(!head||typeof head.querySelector!=='function')return;
+	if(head.querySelector('style[data-vgtk-about-dialog]'))return;
+	const style=doc.createElement('style');
+	style.setAttribute('data-vgtk-about-dialog','');
+	style.textContent=aboutDialogCss;
+	head.append(style);
+}
+
 // GTK copies strings and string vectors (g_strdup, g_strdupv), so a later
 // change to the caller's array does not reach the dialog.
 function normalize(name:string,value:unknown):unknown{
@@ -172,22 +286,30 @@ export class GtkAboutDialog extends GtkDialog {
 		super({'border-width':5,resizable:false,'default-response':-6,...aboutDefaults,...initial});
 		this.host=host;
 		this.element.classList.add('g-aboutdialog');
+		ensureAboutDialogStyle(this.element.ownerDocument);
 		const useHeaderBar=Boolean(GtkSettings.getDefault().getProperty('gtk-dialogs-use-header'));
 		const content=this.getContentArea();
 		content.setProperty('spacing',2);
 		const box=new GtkBox({visible:true,'border-width':5,orientation:'vertical',spacing:12});
+		box.addCssClass('g-aboutdialog-body');
 		this.logo=new GtkImage({visible:true});
 		this.logo.addCssClass('icon-dropshadow');
 		box.packStart(this.logo,false,false);
 		this.nameLabel=new GtkLabel({visible:true,justify:'center',selectable:true});
+		this.nameLabel.addCssClass('g-aboutdialog-name');
 		box.packStart(this.nameLabel,false,false);
 		this.stack=new GtkStack({visible:true,'width-request':400,'height-request':100,'transition-type':'over-up-down','transition-duration':600});
 		const page=new GtkBox({visible:true,orientation:'vertical',spacing:8});
+		page.addCssClass('g-aboutdialog-main');
 		const label=(extra:WidgetProperties)=>new GtkLabel({justify:'center',selectable:true,'no-show-all':true,...extra});
 		this.versionLabel=label({});
+		this.versionLabel.addCssClass('g-aboutdialog-version');
 		this.commentsLabel=label({wrap:true,'max-width-chars':60});
-		this.websiteLabel=label({justify:'left'});
+		this.commentsLabel.addCssClass('g-aboutdialog-comments');
+		this.websiteLabel=label({justify:'center'});
+		this.websiteLabel.addCssClass('g-aboutdialog-website');
 		this.copyrightLabel=label({wrap:true,'max-width-chars':60});
+		this.copyrightLabel.addCssClass('g-aboutdialog-copyright');
 		this.websiteLabel.connect('activate-link',(_label,uri)=>this.emitActivateLink(String(uri)));
 		for(const child of [this.versionLabel,this.commentsLabel,this.websiteLabel,this.copyrightLabel])page.packStart(child,false,false);
 		this.stack.addTitled(page,'main','About');

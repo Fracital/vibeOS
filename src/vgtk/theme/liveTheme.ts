@@ -14,14 +14,20 @@ export const structureCss=`
 .vgtk-theme {user-select:none;-webkit-user-select:none;cursor:default}
 .vgtk-theme input,.vgtk-theme textarea,.vgtk-theme [contenteditable],.vgtk-theme .g-textview {user-select:text;-webkit-user-select:text;cursor:text}
 .vgtk-theme button,.vgtk-theme .g-menuitem,.vgtk-theme .g-label {cursor:default}
-.vgtk-theme .g-menubar {display:flex;flex-direction:row;align-items:stretch;flex-shrink:0;border-bottom:1px solid var(--vgtk-color-borders,var(--gtk-borders,rgba(0,0,0,0.12)))}
-.vgtk-theme .g-menubar > .g-menuitem {flex:0 0 auto;white-space:nowrap}
+:where(.vgtk-theme .g-menubar) {border:none}
+.vgtk-theme .g-menubar {display:flex;flex-direction:row;align-items:stretch;flex-shrink:0;padding:0;min-height:24px;border-top:none;border-left:none;border-right:none}
+.vgtk-theme .g-menubar > .g-menuitem {display:inline-flex;align-items:center;flex:0 0 auto;white-space:nowrap;padding:4px 8px;margin:0;border:none;border-radius:0;box-shadow:none;line-height:1.2}
+.vgtk-theme .g-menubar > .g-menuitem[data-vgtk-menu-selected],.vgtk-theme .g-menubar > .g-menuitem:hover {border:none;border-radius:0;box-shadow:none}
 .vgtk-theme .g-menubar > .g-menuitem > .vgtk-menu-arrow {display:none}
 .vgtk-theme.vgtk-menu-surface,.vgtk-theme.vgtk-menu-surface > .g-decoration,.vgtk-theme.vgtk-menu-surface > .g-menu,.vgtk-theme .g-menu {border-radius:0}
 :where(.vgtk-theme.vgtk-menu-surface > .g-menu) {border:1px solid var(--vgtk-color-borders,var(--gtk-borders,rgba(0,0,0,0.2)))}
 .vgtk-theme.vgtk-menubar-popup > .g-menu {padding:0}
+.vgtk-theme .g-menu > .g-menuitem {display:flex;align-items:center;min-height:22px;padding:3px 10px 3px 6px;box-sizing:border-box}
+.vgtk-theme .g-menu > .g-menuitem > .g-check,.vgtk-theme .g-menu > .g-menuitem > .g-radio {width:16px;min-width:16px;height:16px;min-height:16px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;align-self:center}
+.vgtk-theme .g-menu > .g-menuitem > .g-image {width:16px;min-width:16px;height:16px;object-fit:contain;flex-shrink:0;align-self:center}
+.vgtk-theme .g-menu > .g-menuitem > .vgtk-menu-arrow {display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;flex-shrink:0;align-self:center}
 .vgtk-theme .g-menu > .g-separator,.vgtk-theme .g-menu > [role="separator"] {min-height:1px;height:1px;margin:3px 0;padding:0;border:0;background-color:var(--vgtk-color-borders,var(--gtk-borders,rgba(128,128,128,0.25)))}
-.vgtk-theme .g-menu .g-accelerator {padding-inline-start:16px;opacity:0.65}
+.vgtk-theme .g-menu .g-accelerator {margin-inline-start:auto;padding-inline-start:20px;opacity:0.65;white-space:nowrap;text-align:end}
 .vgtk-theme .g-tooltip[hidden] {display:none!important}
 .vgtk-theme button,.vgtk-theme input {font:inherit;color:inherit;box-sizing:content-box}
 .vgtk-theme input.g-entry-text,.vgtk-theme input.g-entry-text:focus,.vgtk-theme input.g-entry-text:focus-visible {border:0;background:transparent;padding:0;outline:none;box-shadow:none;border-radius:0}
@@ -31,7 +37,10 @@ export const structureCss=`
 .vgtk-theme .vgtk-sort-arrow {mask-size:16px 16px;mask-position:center;mask-repeat:no-repeat;background-size:16px 16px;background-repeat:no-repeat}
 .vgtk-theme .g-button {font:inherit;text-align:center}
 .vgtk-theme .g-checkbutton {border:0;background:none;text-align:left;align-items:center}
-.vgtk-theme .g-check,.vgtk-theme .g-radio {display:inline-block;position:relative;flex-shrink:0;--vgtk-indicator-mask:none}
+.vgtk-theme .g-check,.vgtk-theme .g-radio {display:inline-flex;align-items:center;justify-content:center;position:relative;flex-shrink:0;background-position:center;background-repeat:no-repeat;background-size:contain;--vgtk-indicator-mask:none}
+:where(.vgtk-theme .g-switch) {min-width:max-content;background-color:transparent;border:0;border-radius:12px;overflow:hidden}
+.vgtk-theme .g-switch {box-sizing:border-box;background-repeat:no-repeat;background-position:center}
+.vgtk-theme .g-notebook > .g-stack > *,.vgtk-theme .g-notebook .g-tab {transition:none}
 /* -gtk-icon-source:none draws no indicator. A lone mask-image:none disables
  * masking and filled the whole box with currentColor (unchecked menu checks
  * and radios showed as solid squares); in a layer list none is a transparent
@@ -48,18 +57,20 @@ export const structureCss=`
 .vgtk-theme .g-dialog[data-vgtk] .dialog-action-area:not(.linked) {gap:var(--vgtk-dialog-button-spacing,6px)!important}
 .vgtk-theme {--vgtk-icon-opacity:1}
 .vgtk-theme img.g-image:not([data-vgtk-symbolic-source]) {opacity:var(--vgtk-icon-opacity)}
-:where(.vgtk-theme .g-calendar) {background-color:var(--vgtk-color-theme_base_color,var(--gtk-base,var(--vgtk-color-theme_bg_color,#ffffff)));color:var(--vgtk-color-theme_text_color,var(--gtk-text,var(--vgtk-color-theme_fg_color,#2e3436)));border:1px solid var(--vgtk-color-borders,var(--gtk-borders,rgba(0,0,0,0.2)));padding:6px;box-shadow:0 2px 8px rgba(0,0,0,0.2)}
+:where(.vgtk-theme .g-calendar) {background-color:var(--vgtk-color-theme_base_color,var(--gtk-base,var(--vgtk-color-theme_bg_color,#ffffff)));color:var(--vgtk-color-theme_text_color,var(--gtk-text,var(--vgtk-color-theme_fg_color,#2e3436)));border:1px solid var(--vgtk-color-borders,var(--gtk-borders,rgba(0,0,0,0.2)));box-shadow:0 2px 6px rgba(0,0,0,0.18)}
+.vgtk-theme .g-calendar[data-vgtk] {padding:4px 6px;border-radius:0}
 .vgtk-theme .g-calendar,.vgtk-theme .g-calendar:focus,.vgtk-theme .g-calendar:focus-visible {outline:none}
-.vgtk-theme .g-calendar > .g-header {gap:4px;padding:2px 2px 6px;border-bottom:1px solid var(--vgtk-color-borders,var(--gtk-borders,rgba(128,128,128,0.25)));margin-bottom:4px}
-.vgtk-theme .g-calendar > .g-header > .g-label {flex:1 1 auto;text-align:center;font-weight:600;padding:0 6px}
-.vgtk-theme .g-calendar > .g-header > .g-button {min-width:22px;min-height:22px;padding:0 4px;background:transparent;border:1px solid transparent;border-radius:3px;cursor:pointer}
-.vgtk-theme .g-calendar > .g-header > .g-button:hover {background-color:var(--vgtk-color-theme_bg_color,var(--gtk-bg,rgba(128,128,128,0.2)));border-color:var(--vgtk-color-borders,var(--gtk-borders,rgba(128,128,128,0.35)))}
-.vgtk-theme .g-calendar > .g-grid {gap:2px;align-items:center;justify-items:stretch}
-.vgtk-theme .g-calendar .day-name,.vgtk-theme .g-calendar .week-number {text-align:center;font-size:0.9em;padding:2px 4px;opacity:0.7}
-.vgtk-theme .g-calendar .g-day {background:transparent;border:1px solid transparent;border-radius:3px;padding:3px 5px;min-width:24px;text-align:center;color:inherit;cursor:pointer}
-.vgtk-theme .g-calendar .g-day:hover {background-color:var(--vgtk-color-theme_bg_color,var(--gtk-bg,rgba(128,128,128,0.2)))}
+.vgtk-theme .g-calendar > .g-header {gap:2px;height:22px;padding:0 2px 3px;margin:0;border:none}
+.vgtk-theme .g-calendar > .g-header > .g-label {flex:0 1 auto;text-align:center;font-size:12px;font-weight:400;line-height:18px;padding:0 2px}
+.vgtk-theme .g-calendar > .g-header > .g-button {min-width:16px;min-height:18px;padding:0 4px;font-size:12px;line-height:18px;background:transparent;border:none;border-radius:0;box-shadow:none;cursor:pointer}
+.vgtk-theme .g-calendar > .g-header > .g-button:hover {background-color:var(--vgtk-color-theme_bg_color,var(--gtk-bg,rgba(128,128,128,0.18)))}
+.vgtk-theme .g-calendar > .g-grid {gap:1px 2px;align-items:center;justify-items:stretch}
+.vgtk-theme .g-calendar .day-name {text-align:center;font-size:11px;line-height:16px;padding:1px 3px;opacity:0.75}
+.vgtk-theme .g-calendar .week-number {text-align:center;font-size:11px;line-height:18px;padding:1px 4px;opacity:0.65}
+.vgtk-theme .g-calendar .g-day {background:transparent;border:none;border-radius:0;padding:1px 4px;min-width:24px;height:20px;font-size:12px;line-height:18px;box-sizing:border-box;text-align:center;color:inherit;cursor:pointer}
+.vgtk-theme .g-calendar .g-day:hover {background-color:var(--vgtk-color-theme_bg_color,var(--gtk-bg,rgba(128,128,128,0.18)))}
 .vgtk-theme .g-calendar .g-day.other-month {opacity:0.4}
-.vgtk-theme .g-calendar .g-day.selected {background-color:var(--vgtk-color-theme_selected_bg_color,var(--gtk-selected-bg,#5294e2));color:var(--vgtk-color-theme_selected_fg_color,var(--gtk-selected-fg,#ffffff));font-weight:600}
+.vgtk-theme .g-calendar .g-day.selected {background-color:var(--vgtk-color-theme_selected_bg_color,var(--gtk-selected-bg,#5294e2));color:var(--vgtk-color-theme_selected_fg_color,var(--gtk-selected-fg,#ffffff));font-weight:400;border-radius:0}
 .vgtk-theme .g-calendar .g-day.marked {font-weight:700;text-decoration:underline}
 .vgtk-theme .g-text-gutter {flex:0 0 auto;min-width:2.6em;padding:0 6px 0 8px;text-align:right;font-family:monospace;color:var(--vgtk-color-insensitive_fg_color,rgba(128,128,128,0.75));background-color:var(--vgtk-color-theme_bg_color,rgba(128,128,128,0.08));border-right:1px solid var(--vgtk-color-borders,rgba(128,128,128,0.25));user-select:none;-webkit-user-select:none;cursor:default;white-space:pre;line-height:inherit;box-sizing:border-box}
 .vgtk-theme .g-text-gutter[hidden] {display:none!important}

@@ -67,22 +67,23 @@ const gunzip = async (buffer: ArrayBuffer): Promise<Uint8Array> => {
 	const stream = new Blob([buffer]).stream().pipeThrough(new DecompressionStream('gzip'));
 	return new Uint8Array(await new Response(stream).arrayBuffer());
 };
-// credentials:'omit' matches the head preload's crossorigin="anonymous",
-// so the browser reuses the preloaded bytes instead of downloading again
-// (astro.config.mjs preloadHints, src/pages/index.astro).
+// Default credentials ('same-origin') matches the head preload's
+// crossorigin="anonymous" in Chromium (HTML CORS anonymous maps to Fetch
+// credentials 'same-origin', not 'omit'), so the browser reuses preloaded
+// bytes instead of downloading again (astro.config.mjs preloadHints).
 // rootfs.data and rootfs-light.data (tooling/rootfs-light.mjs) both have a .gz
 const rootImageData = (url: string): boolean => url.endsWith('/rootfs.data') || url.endsWith('/rootfs-light.data');
 const fetchWhole = async (url: string): Promise<Uint8Array> => {
 	if (rootImageData(url) && typeof DecompressionStream === 'function') {
 		try {
-			const response = await fetch(url + '.gz', { credentials: 'omit' });
+			const response = await fetch(url + '.gz');
 			if (!response.ok) throw Error(`HTTP ${response.status}`);
 			return await gunzip(await response.arrayBuffer());
 		} catch (error) {
 			console.warn(`vibeOS: ${url}.gz did not load, fetching ${url}`, error);
 		}
 	}
-	const response = await fetch(url, { credentials: 'omit' });
+	const response = await fetch(url);
 	if (!response.ok) throw Error(`${url}: HTTP ${response.status}`);
 	return new Uint8Array(await response.arrayBuffer());
 };
@@ -101,16 +102,27 @@ const readRange = async (url: string, start: number, end: number): Promise<Uint8
 };
 
 // The native host publishes selected packed launchers in Dusk's synthetic
-// /bin. Verify their bytes with the same shared root-image reader as icons.
-// rootfs-light holds every launcher and is the image the session frame
-// boots on, so it takes these bytes instead of fetching them again; a build
-// staged without it reads the full image.
+// /bin. When apps-catalog.json is staged (the normal full build), verify the
+// launcher names against the shared catalog promise instead of downloading a
+// second copy of rootfs-light.json + rootfs-light.data.gz alongside the
+// session iframe. A dev build without a catalog falls back to rootfs-light.
 export const readNativeLaunchers = async (base: string, paths: readonly string[]): Promise<Map<string, string>> => {
+	const catalog = await loadAppsCatalog(base);
+	if (catalog) {
+		const programs = new Set(catalog.programs);
+		const result = new Map<string, string>();
+		for (const path of paths) {
+			const name = path.slice(path.lastIndexOf('/') + 1);
+			if (!programs.has(name)) throw Error('Native launcher missing: ' + path);
+			result.set(path, '#!vibeos-wasm busybox\n');
+		}
+		return result;
+	}
 	let image = 'rootfs-light';
-	let response = await fetch(base + image + '.json', { credentials: 'omit' });
+	let response = await fetch(base + image + '.json');
 	if (response.status === 404) {
 		image = 'rootfs';
-		response = await fetch(base + image + '.json', { credentials: 'omit' });
+		response = await fetch(base + image + '.json');
 	}
 	if (!response.ok) throw Error(`${image}.json: HTTP ${response.status}`);
 	const index = (await response.json()) as RootfsIndex;
@@ -178,20 +190,32 @@ const fromBase64 = (value: string): Uint8Array => {
 	return bytes;
 };
 
+const catalogPromises = new Map<string, Promise<AppsCatalog | null>>();
+const loadAppsCatalog = (base: string): Promise<AppsCatalog | null> => {
+	let pending = catalogPromises.get(base);
+	if (!pending) {
+		pending = (async () => {
+			try {
+				const response = await fetch(base + 'apps-catalog.json');
+				if (response.ok && (response.headers.get('content-type') ?? '').includes('json')) {
+					const parsed = (await response.json()) as AppsCatalog;
+					if (parsed.version === 1 && Array.isArray(parsed.files) && Array.isArray(parsed.programs) && Array.isArray(parsed.icons)) return parsed;
+				}
+			} catch {
+				// a dev / lite build with no catalog falls through to rootfs.data
+			}
+			return null;
+		})();
+		catalogPromises.set(base, pending);
+	}
+	return pending;
+};
+
 let started: Promise<void> | null = null;
 const install = async (api: DesktopAPI): Promise<void> => {
 	performance.mark('vibeos:apps-install');
 	const base = assetUrl(nativeSessionBase);
-	let catalog: AppsCatalog | null = null;
-	try {
-		const response = await fetch(base + 'apps-catalog.json', { credentials: 'omit' });
-		if (response.ok && (response.headers.get('content-type') ?? '').includes('json')) {
-			const parsed = (await response.json()) as AppsCatalog;
-			if (parsed.version === 1 && Array.isArray(parsed.files) && Array.isArray(parsed.programs) && Array.isArray(parsed.icons)) catalog = parsed;
-		}
-	} catch {
-		// a dev / lite build with no catalog falls through to rootfs.data
-	}
+	const catalog = await loadAppsCatalog(base);
 	if (catalog) {
 		performance.mark('vibeos:apps-index');
 		const programs = catalog.programs.slice();
@@ -204,7 +228,7 @@ const install = async (api: DesktopAPI): Promise<void> => {
 	}
 	let index: RootfsIndex;
 	try {
-		const response = await fetch(base + 'rootfs.json', { credentials: 'omit' });
+		const response = await fetch(base + 'rootfs.json');
 		if (!response.ok) throw Error(`HTTP ${response.status}`);
 		index = (await response.json()) as RootfsIndex;
 	} catch (error) {

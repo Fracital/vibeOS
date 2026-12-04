@@ -41,7 +41,7 @@ export function paintBackdropSurface(element: HTMLElement, surface: CairoImageSu
 	element.style.backgroundColor = 'transparent';
 	element.style.backgroundImage = 'url(' + JSON.stringify(canvas.toDataURL()) + ')';
 	element.style.backgroundRepeat = 'no-repeat';
-	element.style.backgroundSize = '100% 100%';
-	element.style.backgroundPosition = 'left top';
+	element.style.backgroundSize = 'cover';
+	element.style.backgroundPosition = 'center center';
 	element.dataset.backdropRaster = 'surface';
 }

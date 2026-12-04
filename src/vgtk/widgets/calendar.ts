@@ -51,10 +51,10 @@ export class GtkCalendar extends GtkWidget{
 		const change=!this.getProperty('no-month-change');
 		const monthLabel=document.createElement('span');
 		monthLabel.className='g-label';monthLabel.textContent=new Intl.DateTimeFormat(locale,{month:'long',timeZone:'UTC'}).format(utcDate(year,month,1));
-		Object.assign(monthLabel.style,{flex:'0 1 auto',padding:'0 4px'});
+		Object.assign(monthLabel.style,{flex:'0 1 auto',padding:'0 2px'});
 		const yearLabel=document.createElement('span');
 		yearLabel.className='g-label';yearLabel.textContent=String(year);
-		Object.assign(yearLabel.style,{flex:'0 0 auto',padding:'0 4px'});
+		Object.assign(yearLabel.style,{flex:'0 0 auto',padding:'0 2px'});
 		const spacer=document.createElement('span');
 		spacer.style.flex='1 1 auto';
 		if(change){

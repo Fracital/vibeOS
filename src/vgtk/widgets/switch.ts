@@ -9,10 +9,7 @@ export class GtkSwitch extends GtkWidget {
 		super({ active: false, state: properties.active ?? false, ...properties }, 'switch', 'button');
 		(this.element as HTMLButtonElement).type = 'button';
 		this.element.setAttribute('role', 'switch');
-		// gtk_switch_get_content_size: both halves request the maximum
-		// of slider/on/off requisitions. Equal fr tracks have that max-
-		// content size, but CSS min-content otherwise sums unequal minima.
-		if(this.getProperty<number>('width-request')<0)this.element.style.minWidth='max-content';
+		// Do not set inline min-width: max-content so theme CSS min-width (Arc 52px) is preserved.
 		Object.assign(this.element.style,{display:'inline-grid',gridTemplateColumns:'repeat(2,1fr)',gridTemplateRows:'auto',appearance:'none',padding:'0'});
 		for(const [i,name] of ['on','off'].entries()){const icon=document.createElement('span');icon.className='g-image '+name;icon.setAttribute('aria-hidden','true');Object.assign(icon.style,{gridColumn:String(i+1),gridRow:'1',minWidth:'16px',minHeight:'16px',pointerEvents:'none'});this.element.append(icon);}
 		this.slider = document.createElement('span');
@@ -29,7 +26,6 @@ export class GtkSwitch extends GtkWidget {
 	}
 	protected override propertyChanged(name: string, value: unknown): void {
 		super.propertyChanged(name, value);
-		if(name==='width-request'&&Number(value)<0)this.element.style.minWidth='max-content';
 		if (name === 'active') {
 			if (this.emit('state-set', value) !== true) super.setProperty('state', value);
 			this.update();

@@ -205,11 +205,12 @@ export class GtkNotebook extends GtkContainer {
 			else return;
 			if(visible[index]){this.setCurrentPage(this.pageNum(visible[index].child));visible[index].element.focus();event.preventDefault();}
 		});
-		// gtk_notebook_button_press saves the press of a reorderable or
-		// detachable tab to possibly begin a drag
+		// gtk_notebook_button_press switches the active tab immediately on press
+		// and saves the press of a reorderable or detachable tab to begin a drag.
 		tab.addEventListener('pointerdown',event=>{
-			if(event.button!==0||!(record.reorderable||record.detachable)||this.interactive(event,tab))return;
-			this.drag={record,pointer:event.pointerId,startX:event.clientX,startY:event.clientY,startIndex:this.records.indexOf(record),active:false};
+			if(event.button!==0||this.interactive(event,tab))return;
+			this.setCurrentPage(this.pageNum(child));
+			if(record.reorderable||record.detachable)this.drag={record,pointer:event.pointerId,startX:event.clientX,startY:event.clientY,startIndex:this.records.indexOf(record),active:false};
 		});
 		tab.addEventListener('pointermove',event=>this.motionNotify(record,event));
 		const finish=(event:PointerEvent)=>{
@@ -621,6 +622,8 @@ export class GtkNotebook extends GtkContainer {
 			const {child,element:tab}=record,active=this.selected===child;
 			child.element.style.gridArea='page';
 			child.element.style.visibility=active?'':'hidden';
+			child.element.style.pointerEvents=active?'':'none';
+			child.element.style.zIndex=active?'1':'0';
 			child.element.toggleAttribute('inert',!active||!child.getProperty('sensitive'));
 			child.element.setAttribute('aria-hidden',String(!active));
 			tab.hidden=!this.visible(child);

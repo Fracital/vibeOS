@@ -14,7 +14,7 @@ import { NativeRpc, RpcTransfer } from './rpc';
 import {serveGuestPtys} from './ptyRpc';
 import {serveGuestCapture} from './captureRpc';
 import {serveWindowPicking} from './windowPickRpc';
-import { loadRegistry } from './registry';
+import { loadRegistry, prefetchPorts } from './registry';
 import { createSessionFiles } from './sessionFiles.mjs';
 import {validateCliInit,type NativeCliInit} from './cliWire';
 import {getWindowStateProvider} from './windowState';
@@ -450,7 +450,9 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		}else if(id.startsWith('cli:'))throw Error('Native CLI view requires a kernel PID');
 		const existing=views.get(id);
 		if(existing){existing.window?.focus();return existing.window?.element.dataset.windowId;}
-		const descriptor=descriptors.get(portId),factory=descriptor?.view;
+		const rawDescriptor=descriptors.get(portId);
+		const descriptor=rawDescriptor?.load?await rawDescriptor.load():rawDescriptor;
+		const factory=descriptor?.view;
 		if(!factory)throw Error('No native view factory for '+portId);
 		const wm=getWmHost();
 		if(!wm)throw Error('Native WM host is unavailable');
@@ -755,6 +757,20 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		bootMark('prepared');
 		if(JSON.stringify(selected)!==JSON.stringify(metadata))throw Error('Native page/worker registry mismatch');
 	}catch(error){rpc.close();worker.terminate();throw error;}
+	// Right after the desktop is painted and interactive (vibeos:shell-native),
+	// background-prefetch the lazy app chunks on both page and worker so
+	// clicking any common app opens with zero network wait.
+	const postBootPrefetchIds:NativePortId[]=['thunar','mousepad','terminal','taskmanager','settings','about'];
+	let prefetched=false;
+	const runPostBootPrefetch=()=>{
+		if(prefetched||dead)return;
+		prefetched=true;
+		window.removeEventListener('vibeos:shell-native',runPostBootPrefetch);
+		void prefetchPorts(postBootPrefetchIds,search);
+		void rpc.call('prefetch',[postBootPrefetchIds]).catch(()=>{});
+	};
+	window.addEventListener('vibeos:shell-native',runPostBootPrefetch);
+	cleanups.push(()=>window.removeEventListener('vibeos:shell-native',runPostBootPrefetch));
 	return {
 		metadata,
 		async initialize(value){

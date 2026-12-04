@@ -12,8 +12,84 @@ import { bindings, type BindingPath, type ThemeRow } from './main';
 
 const escapeMarkup=(s:string)=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 type ThemeSnapshot = {rows: ThemeRow[]; selected?: string};
+
+const appearanceCss = `
+.xfce4-appearance-list-frame {
+	display: flex;
+	flex-direction: column;
+	gap: 0 !important;
+	min-height: 0;
+}
+.xfce4-appearance-list-scroll {
+	border: 1px solid var(--vgtk-color-borders, #cfd6e6);
+	border-bottom: none;
+	border-radius: 2px 2px 0 0;
+	background-color: var(--vgtk-color-theme_base_color, var(--gtk-base, #ffffff));
+	box-sizing: border-box;
+}
+.xfce4-appearance-inline-toolbar {
+	display: flex;
+	flex-direction: row;
+	align-items: center;
+	width: 100%;
+	padding: 4px 6px;
+	box-sizing: border-box;
+	background-color: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #eceff1));
+	border: 1px solid var(--vgtk-color-borders, #cfd6e6);
+	border-radius: 0 0 2px 2px;
+}
+.xfce4-appearance-inline-toolbar > button {
+	min-height: 26px;
+	min-width: 0;
+	padding: 2px 10px;
+	box-sizing: border-box;
+}
+.xfce4-appearance-sync-row {
+	display: flex;
+	flex-direction: row;
+	align-items: center;
+	gap: 12px;
+	margin-top: 8px;
+}
+.xfce4-appearance-sync-labels {
+	display: inline-flex;
+	flex-direction: row;
+	align-items: baseline;
+	flex: 0 1 auto;
+	gap: 4px;
+}
+.xfce4-appearance-link-button {
+	color: var(--vgtk-color-link_color, #5294e2) !important;
+	text-decoration: underline !important;
+	background: transparent !important;
+	border: none !important;
+	box-shadow: none !important;
+	padding: 0 !important;
+	margin: 0 !important;
+	min-width: 0 !important;
+	min-height: 0 !important;
+	height: auto !important;
+	font: inherit !important;
+	cursor: pointer;
+}
+.xfce4-appearance-link-button:hover {
+	opacity: 0.85;
+}
+`;
+
+function ensureAppearanceStyle(doc: Document | null): void {
+	const head = doc?.head;
+	if (!head || typeof head.querySelector !== 'function') return;
+	if (head.querySelector('style[data-xfce4-appearance-css]')) return;
+	const style = doc.createElement('style');
+	style.setAttribute('data-xfce4-appearance-css', '');
+	style.textContent = appearanceCss;
+	head.append(style);
+}
+
 export function createAppearanceView(context: ViewContext): ViewProgram {
 	const dialog = new GtkDialog({title:'Appearance', visible:true, decorated:false});
+	ensureAppearanceStyle(dialog.element.ownerDocument);
 	dialog.element.style.width = '100%';
 	dialog.element.style.height = '100%';
 	const content = dialog.getContentArea();
@@ -39,20 +115,26 @@ export function createAppearanceView(context: ViewContext): ViewProgram {
 		const tree = new GtkTreeView({model,visible:true,'headers-visible':false,'tooltip-column':2});
 		const column = new GtkTreeViewColumn({markupColumn:1,expand:true});
 		tree.appendColumn(column);
+		const frame = new GtkBox({orientation:'vertical',spacing:0,visible:true});
+		frame.addCssClass('xfce4-appearance-list-frame');
 		const scroll = new GtkScrolledWindow({visible:true,'hscrollbar-policy':'never','vscrollbar-policy':'automatic'});
+		scroll.addCssClass('xfce4-appearance-list-scroll');
 		scroll.add(tree);
-		container.packStart(scroll,true,true);
+		frame.packStart(scroll,true,true);
 		let updating=false;
 		tree.connect('selection-changed',()=>{
 			if(updating)return;
 			const path=tree.getSelectedPaths()[0];const iter=path&&model.getIter(path);
 			if(iter)context.send(kind==='ui'?'select-ui-theme':'select-icon-theme',model.get<string>(iter,0));
 		});
-		const buttons = new GtkBox({orientation:'horizontal',visible:true,halign:'start'});
+		const buttons = new GtkBox({orientation:'horizontal',visible:true});
+		buttons.addCssClass('inline-toolbar');
+		buttons.addCssClass('xfce4-appearance-inline-toolbar');
 		const add = new GtkButton({label:'Add',visible:true});
 		add.connect('clicked',()=>context.send('install-theme',kind));
-		buttons.packStart(add);
-		container.packStart(buttons,false,true);
+		buttons.packStart(add,false,false);
+		frame.packStart(buttons,false,true);
+		container.packStart(frame,true,true);
 		return {
 			model,
 			update(snapshot:ThemeSnapshot) {
@@ -72,18 +154,23 @@ export function createAppearanceView(context: ViewContext): ViewProgram {
 	// Use a local GtkButton action (never browser navigation) until that API lands.
 	const stylePage = page('Style');
 	const style = themeList(stylePage,'ui');
-	const syncRow = new GtkBox({orientation:'horizontal',visible:false,'margin-top':12});
-	const labelBox = new GtkBox({orientation:'horizontal',visible:true});
-	labelBox.packStart(new GtkLabel({label:'Set matching ',visible:true}));
+	const syncRow = new GtkBox({orientation:'horizontal',visible:false,'margin-top':8});
+	syncRow.addCssClass('xfce4-appearance-sync-row');
+	const labelBox = new GtkBox({orientation:'horizontal',visible:true,halign:'start'});
+	labelBox.addCssClass('xfce4-appearance-sync-labels');
+	labelBox.packStart(new GtkLabel({label:'Set matching',visible:true}),false,false);
 	const link = new GtkButton({label:'Xfwm4 theme',relief:'none',visible:true});
+	link.addCssClass('xfce4-appearance-link-button');
 	link.element.style.textDecoration = 'underline';
+	link.element.style.color = 'var(--vgtk-color-link_color, #5294e2)';
 	link.connect('clicked',()=>context.send('xfwm4-link'));
-	labelBox.packStart(link);
-	labelBox.packStart(new GtkLabel({label:' if there is one',visible:true}));
-	syncRow.packStart(labelBox,true,true);
+	labelBox.packStart(link,false,false);
+	labelBox.packStart(new GtkLabel({label:'if there is one',visible:true}),false,false);
+	syncRow.packStart(labelBox,false,false);
 	const sync = new GtkSwitch({active:false,visible:true});
+	sync.element.style.marginLeft = 'auto';
 	sync.element.setAttribute('aria-label','Set matching Xfwm4 theme if there is one');
-	syncRow.packStart(sync,false,true);
+	syncRow.packStart(sync,false,false);
 	stylePage.packStart(syncRow,false,true);
 	sync.connect('notify::active',()=>sendBinding('/Xfce/SyncThemes',sync.getActive()));
 	bound.set('/Xfce/SyncThemes',value=>sync.setActive(value === true));

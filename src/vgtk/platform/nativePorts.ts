@@ -165,6 +165,8 @@ export interface NativePortDescriptor {
 	closePolicy?: 'dispose' | 'keep-running';
 	view?: ViewFactory;
 	cli?: NativeCliDescriptor;
+	/** Lazily resolves the real descriptor for on-demand ports loaded after boot. */
+	load?(): Promise<NativePortDescriptor>;
 	start(host: NativePortHost, context: NativePortContext): NativePortHandle | Promise<NativePortHandle>;
 }
 export interface NativePortMetadata {

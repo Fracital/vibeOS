@@ -1177,7 +1177,7 @@ const vmGroups: { label: string; entries: [string, string][] }[] = [
 function openVmProfiles(api: DesktopAPI): void {
 	api.openWindow({
 		title: 'Emulator Profiles',
-		icon: iconUrl('apps/24/bash.png'),
+		icon: iconUrl('devices/24/computer.png'),
 		width: 600,
 		height: 490,
 		render: (win) => {
@@ -1489,7 +1489,7 @@ export function openAppManager(api: DesktopAPI): void {
 // them by their freedesktop.org categories
 export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 	refreshBuiltinMetadata();
-	const emulatorIcon = 'apps/16/bash.png';
+	const emulatorIcon = 'devices/16/computer.png';
 	const gamesIcon = 'categories/16/applications-games.png';
 	const docIcon = 'mimetypes/16/text-x-generic.png';
 	const webIcon = 'mimetypes/16/html.png';

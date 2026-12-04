@@ -66,7 +66,10 @@ export const xfwmPlace = (
 		y: Math.floor(Math.max(area.y, Math.min(y, ymax))),
 	});
 	const center = () => clamp(area.x + (area.width - width) / 2, area.y + (area.height - height) / 2);
-	if (ratio >= 100 || 100 * width * height < ratio * area.width * area.height) {
+	// Match XFWM 4.20 placement.c: center small windows (below placement_ratio)
+	// and center the first window on an empty workspace; only smart-scan when
+	// placing a larger window alongside existing windows.
+	if (ratio >= 100 || others.length === 0 || 100 * width * height < ratio * area.width * area.height) {
 		if (xfwmOption('/general/placement_mode') === 'mouse')
 			return clamp(pointer.x - width / 2, pointer.y - height / 2);
 		return center();
@@ -116,7 +119,10 @@ export const xfwmPlaceFrozen = (width: number, height: number, area: Rect, other
 		x: Math.round(Math.max(area.x, Math.min(x, area.x + area.width - width))),
 		y: Math.round(Math.max(area.y, Math.min(y, area.y + area.height - height))),
 	});
-	if (ratio >= 100 || 100 * width * height < ratio * area.width * area.height) {
+	// Match XFWM 4.20 placement.c: center small windows (below placement_ratio)
+	// and center the first window on an empty workspace; only smart-scan when
+	// placing a larger window alongside existing windows.
+	if (ratio >= 100 || (others.length > 0 && 100 * width * height >= ratio * area.width * area.height)) {
 		let best = { x: area.x, y: area.y };
 		let bestOverlap = Infinity;
 		const xmax = area.x + area.width - width;

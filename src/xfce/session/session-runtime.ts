@@ -373,7 +373,7 @@ export async function startSession(host: NativePortHost, ctx: NativePortContext)
 				ctx.send('error','Failed to run gnome-keyring-daemon: Failed to execute child process \u201cgnome-keyring-daemon\u201d (No such file or directory)');
 			}
 			if(manager.getStartAt())await startAssistiveTechnologies(()=>launchDesktopFilesOnLogin(services,true),message=>ctx.send('error',message));
-			await startup.restore(() => launchDesktopFilesOnLogin(services),manager.getUseFailsafeMode());
+			await startup.restore(() => launchDesktopFilesOnLogin(services),manager.getUseFailsafeMode(),{deferBackground:true});
 			if(!manager.getUseFailsafeMode())await store.restoreActiveWorkspace(sessionName,services.windows);
 		});
 		services.session = actions;

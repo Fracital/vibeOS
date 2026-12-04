@@ -8,21 +8,30 @@
 	flex: none;
 	align-items: stretch;
 	min-width: 0;
+	min-height: 24px;
 	padding: 0;
+	border-top: none;
+	border-left: none;
+	border-right: none;
 	overflow: hidden;
 	background: var(--gtk-bg, #f6f5f4);
 	color: var(--gtk-fg, #2e3436);
 	box-shadow: inset 0 -1px rgb(0 0 0 / 10%);
-	line-height: 17px;
+	line-height: 1.2;
 	white-space: nowrap;
 	cursor: default;
 	user-select: none;
 }
 .vo-gtk-menubar-item {
-	display: flex;
+	display: inline-flex;
 	align-items: center;
 	min-height: 16px;
 	padding: 4px 8px;
+	margin: 0;
+	border: none;
+	border-radius: 0;
+	box-shadow: none;
+	line-height: 1.2;
 }
 /* menubar > menuitem:hover, which GTK sets on the item whose menu is open */
 .vo-gtk-menubar-item.vo-selected {
@@ -53,10 +62,14 @@
 	line-height: 17px;
 }
 .vo-gtk-menu-image {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
 	flex: none;
 	width: 16px;
+	min-width: 16px;
 	height: 16px;
-	margin-right: 6px;
+	margin: 0 6px 0 0;
 }
 /* *:disabled { -gtk-icon-effect: dim }: an insensitive item's image is faded, as Mousepad's
    insensitive Reload is */
@@ -65,17 +78,23 @@
 }
 
 /* Arc: menubar on $header_bg in $header_fg, the open item filled with $selected_bg; menus on
-   $menu_bg with a 1 px $borders frame, 5 px item padding and separators of 2 px margin drawn
-   in the menu color */
+   $menu_bg with a 1 px $borders frame, compact item padding and subtle separators */
 html[data-gtk-palette] .vo-gtk-menubar {
 	background: var(--gtk-header-bg);
 	color: var(--gtk-header-fg);
-	border-bottom: 1px solid var(--gtk-borders);
+	border: none;
+	box-shadow: inset 0 -1px rgb(0 0 0 / 12%);
+}
+html[data-gtk-palette] .vo-gtk-menubar-item {
+	border: none;
+	border-radius: 0;
 	box-shadow: none;
+	margin: 0;
 }
 html[data-gtk-palette] .vo-gtk-menubar-item.vo-selected {
 	background: var(--gtk-selected-bg);
 	color: var(--gtk-selected-fg);
+	border: none;
 	box-shadow: none;
 }
 html[data-gtk-palette] .vo-gtk-menubar-menu {
@@ -83,7 +102,11 @@ html[data-gtk-palette] .vo-gtk-menubar-menu {
 	box-shadow: none;
 }
 html[data-gtk-palette] .vo-gtk-menubar-menu .vo-gtk-menuitem {
-	padding: 5px;
+	display: flex;
+	align-items: center;
+	min-height: 22px;
+	padding: 3px 10px 3px 6px;
+	box-sizing: border-box;
 }
 html[data-gtk-palette] .vo-gtk-menubar-menu .vo-gtk-menu-separator {
 	height: 1px;
@@ -91,5 +114,17 @@ html[data-gtk-palette] .vo-gtk-menubar-menu .vo-gtk-menu-separator {
 	background: var(--gtk-borders);
 }
 html[data-gtk-palette] .vo-gtk-menubar-menu .vo-gtk-toggle {
-	margin: 0 6px 0 2px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex-shrink: 0;
+	width: 16px;
+	min-width: 16px;
+	height: 16px;
+	margin: 0 6px 0 0;
+	box-sizing: border-box;
+}
+html[data-gtk-palette] .vo-gtk-menubar-menu .vo-gtk-menu-accel {
+	margin-left: auto;
+	padding-left: 20px;
 }

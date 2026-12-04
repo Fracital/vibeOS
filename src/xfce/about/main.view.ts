@@ -12,6 +12,163 @@ import { docsUrl, docsUrlSlug, xfceAboutInfo } from './main.worker';
 
 const margin = 20;
 const padding = (size: number) => ({ 'margin-top': size, 'margin-bottom': size, 'margin-start': size, 'margin-end': size });
+
+const xfce4AboutCss = `
+.xfce4-about {
+	background-color: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #f5f6f7));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #5c616c));
+	font-size: 13px;
+	box-sizing: border-box;
+}
+.xfce4-about .g-notebook > .g-tabs {
+	gap: 0;
+	border-bottom: 1px solid var(--vgtk-color-borders, #cfd6e6);
+}
+.xfce4-about .g-notebook > .g-tabs > .g-tab {
+	padding: 6px 12px;
+	border: 1px solid transparent;
+	border-bottom: none;
+	border-radius: 2px 2px 0 0;
+	color: var(--vgtk-color-insensitive_fg_color, #8b8f99);
+	background: transparent;
+}
+.xfce4-about .g-notebook > .g-tabs > .g-tab[aria-selected="true"],
+.xfce4-about .g-notebook > .g-tabs > .g-tab.active {
+	background-color: var(--vgtk-color-theme_base_color, var(--gtk-base, #ffffff));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #5c616c));
+	border-color: var(--vgtk-color-borders, #cfd6e6);
+	margin-bottom: -1px;
+	padding-bottom: 7px;
+}
+.xfce4-about .g-notebook > .g-pages {
+	background-color: var(--vgtk-color-theme_base_color, var(--gtk-base, #ffffff));
+	border: 1px solid var(--vgtk-color-borders, #cfd6e6);
+	border-top: none;
+	border-radius: 0 0 2px 2px;
+}
+.xfce4-about .xfce4-about-system {
+	display: flex;
+	flex-direction: row;
+	align-items: flex-start;
+	gap: 24px;
+	padding: 20px 24px;
+	background-color: var(--vgtk-color-theme_base_color, var(--gtk-base, #ffffff));
+	box-sizing: border-box;
+}
+.xfce4-about .xfce4-about-system-logo {
+	flex: 0 0 56px;
+	display: flex;
+	justify-content: center;
+	align-items: flex-start;
+	padding-top: 2px;
+}
+.xfce4-about .xfce4-about-system-logo img {
+	width: 56px !important;
+	height: 56px !important;
+	object-fit: contain;
+	display: block;
+}
+.xfce4-about .xfce4-about-system-groups {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	flex: 1 1 auto;
+	min-width: 0;
+}
+.xfce4-about .xfce4-about-system-group {
+	display: grid;
+	grid-template-columns: 124px minmax(0, 1fr);
+	column-gap: 12px;
+	row-gap: 5px;
+	align-items: baseline;
+}
+.xfce4-about .xfce4-about-system-key {
+	color: var(--vgtk-color-insensitive_fg_color, #8b8f99);
+	text-align: right;
+	font-size: 12.5px;
+	white-space: nowrap;
+}
+.xfce4-about .xfce4-about-system-val {
+	color: var(--vgtk-color-theme_text_color, var(--vgtk-color-theme_fg_color, #5c616c));
+	text-align: left;
+	font-size: 12.5px;
+	word-break: break-word;
+}
+.xfce4-about .xfce4-about-actions {
+	padding: 4px 6px 6px;
+	align-items: center;
+	box-sizing: border-box;
+}
+.xfce4-about .xfce4-about-actions button {
+	min-height: 28px;
+	min-width: 72px;
+	padding: 4px 12px;
+	box-sizing: border-box;
+}
+`;
+
+function ensureAboutStyle(doc: Document | null): void {
+	const head = doc?.head;
+	if (!head || typeof head.querySelector !== 'function') return;
+	if (head.querySelector('style[data-xfce4-about-css]')) return;
+	const style = doc.createElement('style');
+	style.setAttribute('data-xfce4-about-css', '');
+	style.textContent = xfce4AboutCss;
+	head.append(style);
+}
+
+function buildSystemTab(icon: (name: string, size: number) => GtkImage): GtkScrolledWindow {
+	const nav = typeof navigator !== 'undefined' ? navigator : undefined;
+	const cores = nav && typeof nav.hardwareConcurrency === 'number' && nav.hardwareConcurrency > 0 ? nav.hardwareConcurrency : 0;
+	const memGb = nav && typeof (nav as { deviceMemory?: number }).deviceMemory === 'number' ? (nav as { deviceMemory?: number }).deviceMemory : undefined;
+	const groups: readonly (readonly [string, string][])[] = [
+		[
+			['Device', 'vibeOS'],
+			['OS Name', 'vibeOS (Xfce Desktop)'],
+			['OS Type', '64-bit'],
+			['Distributor', 'vibeOS'],
+		],
+		[
+			['Xfce Version', '4.20'],
+			['GTK Version', '3.24'],
+			['Kernel Version', 'vibeOS WebAssembly'],
+			['Windowing System', 'X11'],
+		],
+		[
+			['CPU', cores ? `WebAssembly Virtual CPU x ${cores}` : 'WebAssembly Virtual CPU'],
+			['Memory', memGb ? `${memGb.toFixed(1)} GiB` : 'Browser Managed'],
+			['GPU', 'WebGL / Software Renderer'],
+		],
+	];
+	const page = new GtkBox({ orientation: 'horizontal', visible: true });
+	page.addCssClass('xfce4-about-system');
+	const logoWrap = new GtkBox({ orientation: 'vertical', visible: true });
+	logoWrap.addCssClass('xfce4-about-system-logo');
+	logoWrap.packStart(icon('xfce4-logo', 128), false, false);
+	page.packStart(logoWrap, false, false);
+	const groupsBox = new GtkBox({ orientation: 'vertical', visible: true });
+	groupsBox.addCssClass('xfce4-about-system-groups');
+	for (const rows of groups) {
+		const grid = new GtkGrid({ visible: true });
+		grid.addCssClass('xfce4-about-system-group');
+		rows.forEach(([key, value], rowIndex) => {
+			const keyLabel = new GtkLabel({ label: key, xalign: 1, visible: true });
+			keyLabel.addCssClass('xfce4-about-system-key');
+			const valLabel = new GtkLabel({ label: value, xalign: 0, selectable: true, wrap: true, visible: true });
+			valLabel.addCssClass('xfce4-about-system-val');
+			grid.attach(keyLabel, 0, rowIndex, 1, 1);
+			grid.attach(valLabel, 1, rowIndex, 1, 1);
+		});
+		groupsBox.packStart(grid, false, false);
+	}
+	page.packStart(groupsBox, true, true);
+	const viewport = new GtkViewport({ visible: true });
+	viewport.add(page);
+	const scrolled = scroll(viewport);
+	scrolled.setProperty('shadow-type', 'none');
+	scrolled.setProperty('hscrollbar-policy', 'never');
+	return scrolled;
+}
 const escapeMarkup = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/'/g, '&apos;').replace(/"/g, '&quot;');
 const textLabel = (label: string, props: Record<string, unknown> = {}) => new GtkLabel({ label, wrap: true, xalign: 0, yalign: 0, visible: true, ...props });
 // GTK mnemonics (use_underline) fire on Alt+letter in the focused window.
@@ -205,12 +362,14 @@ export function createView(context: ViewContext): ViewProgram {
 		return view;
 	};
 	const main = new GtkBox({ orientation: 'vertical', spacing: 2, visible: true, vexpand: true, hexpand: true });
+	main.addCssClass('xfce4-about');
+	ensureAboutStyle(main.element.ownerDocument);
 	Object.assign(main.element.style, { height: '100%', padding: '2px', boxSizing: 'border-box', overflow: 'hidden' });
 	const notebook = new GtkNotebook({ visible: true, vexpand: true, hexpand: true, ...padding(6) });
 	notebook.element.style.minHeight = '0';
 	notebook.element.style.overflow = 'hidden';
 	main.packStart(notebook, true, true);
-	// main.c removes System page when HAVE_GLIBTOP is false.
+	notebook.appendPage(buildSystemTab(icon), 'System');
 	const about = new GtkBox({ orientation: 'vertical', spacing: 12, visible: true, ...padding(18) });
 	about.packStart(icon('xfce4-logo', 128), false, false, 12);
 	about.packStart(textLabel(aboutDialog.intro));
@@ -319,21 +478,13 @@ export function createView(context: ViewContext): ViewProgram {
 		dialog.present();
 	};
 	const actions = new GtkBox({ orientation: 'horizontal', spacing: 6, visible: true });
-	for (const [title, name, click] of [['Help', 'help-browser', () => xfceAboutHelp(context)], ['Close', 'window-close-symbolic', () => context.requestClose()]] as const) {
-		const button = new GtkButton({ visible: true });
-		const content = new GtkBox({ orientation: 'horizontal', spacing: 2, visible: true });
-		content.element.style.justifyContent = 'center';
-		content.packStart(icon(name, 16), false, false);
-		const label = textLabel(title);
-		label.element.style.paddingInline = '0';
-		content.packStart(label, false, false);
-		button.add(content);
+	actions.addCssClass('xfce4-about-actions');
+	for (const [title, click] of [['Help', () => xfceAboutHelp(context)], ['Close', () => context.requestClose()]] as const) {
+		const button = new GtkButton({ label: title, visible: true });
 		button.addCssClass('text-button');
-		button.addCssClass('image-button');
-		// GtkButtonBox's default minimum child width is 85 logical pixels.
 		button.element.style.boxSizing = 'border-box';
-		button.element.style.minWidth = '85px';
-		button.element.style.width = '85px';
+		button.element.style.minWidth = '72px';
+		button.element.style.minHeight = '28px';
 		button.connect('clicked', click);
 		if (title === 'Help') actions.packStart(button, false, false);
 		else actions.packEnd(button, false, false);

@@ -4,7 +4,7 @@ import {startCliWire,type NativeCliInit} from './cliWire';
 import { NativeRpc } from './rpc';
 import {guestPtyClient} from './ptyRpc';
 import {guestCaptureClient} from './captureRpc';
-import { loadRegistry } from './registry';
+import { loadRegistry, prefetchPorts } from './registry';
 import { NativePortRuntime, nativeViewOwner, type DBusPeer, type DBusMessage, type NativePortRegistry, type NativePortId } from './nativePorts';
 import { NativeBus } from './bus';
 import { GuestStatusIcons } from './statusIcons';
@@ -278,6 +278,7 @@ rpc.handle('cli.start',(init:NativeCliInit,port:MessagePort)=>{
 rpc.on('process.exited',(id,pid,code,signal)=>requireRuntime().processExited(id,pid,code,signal));
 rpc.handle('startService',(id:NativePortId)=>requireRuntime().startService(id));
 rpc.handle('startBoot',()=>requireRuntime().startBoot());
+rpc.handle('prefetch',(ids:NativePortId[])=>prefetchPorts(ids,search));
 // A view's GtkImage with only an icon name (imageSource.ts setIconNameResolver):
 // a GThemedIcon lookup, the name with its symbolic or regular alternate.
 rpc.handle('icons.lookup',async(name:string,size:number,scale:number)=>{

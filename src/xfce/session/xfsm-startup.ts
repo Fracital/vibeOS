@@ -213,29 +213,73 @@ export class XfsmStartup {
 			this.releaseProperties(properties);
 		}
 	}
-	async restore(autostart?: () => Promise<unknown>, failsafe = false): Promise<void> {
+	private isBackgroundDaemon(properties: XfsmProperties): boolean {
+		const cmd = properties.getStrv('RestartCommand');
+		if (!cmd?.length) return false;
+		const base = cmd[0].slice(cmd[0].lastIndexOf('/') + 1).toLowerCase();
+		return base === 'thunar' && cmd.includes('--daemon');
+	}
+	async restore(autostart?: () => Promise<unknown>, failsafe = false, options?: { deferBackground?: boolean }): Promise<void> {
 		this.failsafe = failsafe;
 		const queue = this.manager.pendingProperties;
 		queue.sort((a, b) => a.compare(b));
-		while (!this.stopped && queue.length) {
-			const priority = queue[0].getUchar('_GSM_Priority', 50);
-			this.unclaimedRegistrations = 0;
-			const group: XfsmProperties[] = [];
-			while (queue[0]?.getUchar('_GSM_Priority', 50) === priority) group.push(queue.shift()!);
-			bootMark('session:group-' + priority);
-			await Promise.all(group.map(async p => {
-				if (!p.canAutorun()) { this.releaseProperties(p); return; }
-				const result = await this.startProperties(p);
-				bootMark('session:group-' + priority + ':' + (p.getStrv('RestartCommand')?.[0] ?? '?') + ':' + result);
-				if (result !== 'registered') await this.failedProperties(p);
-			}));
+		const deferBackground = options?.deferBackground === true;
+		const deferred: XfsmProperties[] = [];
+		if (deferBackground) {
+			for (let i = queue.length - 1; i >= 0; i--) {
+				if (this.isBackgroundDaemon(queue[i])) deferred.unshift(...queue.splice(i, 1));
+			}
+			if (!this.stopped && queue.length) {
+				const critical = queue.splice(0);
+				this.unclaimedRegistrations = 0;
+				bootMark('session:group-critical');
+				await Promise.all(critical.map(async p => {
+					if (!p.canAutorun()) { this.releaseProperties(p); return; }
+					const result = await this.startProperties(p);
+					bootMark('session:group-' + p.getUchar('_GSM_Priority', 50) + ':' + (p.getStrv('RestartCommand')?.[0] ?? '?') + ':' + result);
+					if (result !== 'registered') await this.failedProperties(p);
+				}));
+			}
+		} else {
+			while (!this.stopped && queue.length) {
+				const priority = queue[0].getUchar('_GSM_Priority', 50);
+				this.unclaimedRegistrations = 0;
+				const group: XfsmProperties[] = [];
+				while (queue[0]?.getUchar('_GSM_Priority', 50) === priority) group.push(queue.shift()!);
+				bootMark('session:group-' + priority);
+				await Promise.all(group.map(async p => {
+					if (!p.canAutorun()) { this.releaseProperties(p); return; }
+					const result = await this.startProperties(p);
+					bootMark('session:group-' + priority + ':' + (p.getStrv('RestartCommand')?.[0] ?? '?') + ':' + result);
+					if (result !== 'registered') await this.failedProperties(p);
+				}));
+			}
 		}
 		if (!this.stopped && this.manager.state === ManagerState.Startup) {
 			this.failsafe = false;
 			this.unclaimedRegistrations = 0;
-			await autostart?.();
-			bootMark('session:autostart-done');
-			if (!this.stopped && this.manager.state === ManagerState.Startup) this.manager.signalStartupDone();
+			if (deferBackground) {
+				bootMark('session:autostart-done');
+				this.manager.signalStartupDone();
+				const bgTimer = setTimeout(() => {
+					this.timers.delete(bgTimer);
+					if (this.stopped) return;
+					void Promise.all([
+						...deferred.map(async p => {
+							if (this.stopped) return;
+							if (!p.canAutorun()) { this.releaseProperties(p); return; }
+							const result = await this.startProperties(p);
+							if (result !== 'registered') await this.failedProperties(p);
+						}),
+						Promise.resolve().then(() => autostart?.()),
+					]).catch(() => {});
+				}, 0);
+				this.timers.add(bgTimer);
+			} else {
+				await autostart?.();
+				bootMark('session:autostart-done');
+				if (!this.stopped && this.manager.state === ManagerState.Startup) this.manager.signalStartupDone();
+			}
 		}
 	}
 	async stopNativeClients(): Promise<void> {

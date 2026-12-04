@@ -4,7 +4,7 @@
 // GtkBuilder bindings are explicit vgtk widgets. X11-only toggles are omitted.
 
 import type { Settings, SettingKey } from './settings.ts';
-import { GtkDialog, GtkBox, GtkNotebook, GtkLabel, GtkFrame, GtkCheckButton, GtkComboBoxText } from '../../vgtk/index';
+import { GtkAboutDialog, GtkDialog, GtkBox, GtkNotebook, GtkLabel, GtkFrame, GtkCheckButton, GtkComboBoxText } from '../../vgtk/index';
 
 import {refreshRates,interfaceOptions,columnOptions,settingsActions,aboutInfo,refreshRateId,refreshRateValue} from './settings-ui.ts';
 export {refreshRates} from './settings-ui.ts';
@@ -14,7 +14,8 @@ export class XtmSettingsDialog {
 	private toggles = new Map<SettingKey, GtkCheckButton>();
 	private refreshRate: GtkComboBoxText;
 	private updating = false;
-	private aboutDialog?:GtkDialog;
+	private aboutDialog?: GtkAboutDialog;
+	private aboutUnmount?: () => void;
 
 	constructor(
 		root: HTMLElement,
@@ -79,18 +80,38 @@ export class XtmSettingsDialog {
 		this.dialog.present();
 	}
 
+	private closeAboutDialog(): void {
+		const dialog = this.aboutDialog;
+		this.aboutDialog = undefined;
+		this.aboutUnmount?.();
+		this.aboutUnmount = undefined;
+		dialog?.destroy();
+	}
+
 	private showAboutDialog(root: HTMLElement): void {
-		if(this.aboutDialog){this.aboutDialog.present();return;}
-		const dialog = new GtkDialog({ title: 'About Task Manager', modal: true });
-		this.aboutDialog=dialog;
-		dialog.getContentArea().packStart(new GtkLabel({
-			label: [aboutInfo.name+' '+aboutInfo.version,aboutInfo.comments,aboutInfo.copyright,aboutInfo.license,aboutInfo.authors.join('\n'),aboutInfo.website].join('\n'),
-			wrap: true,
-		}), true, true, 0);
-		dialog.addButton('Close', 0);
-		dialog.connect('response', () => {this.aboutDialog=undefined;dialog.destroy();});
-		if (this.mountTransient) this.mountTransient(dialog);
+		if (this.aboutDialog) { this.aboutDialog.present(); return; }
+		const dialog = new GtkAboutDialog({
+			'program-name': aboutInfo.name,
+			version: aboutInfo.version,
+			copyright: aboutInfo.copyright,
+			comments: aboutInfo.comments,
+			license: aboutInfo.license,
+			'wrap-license': true,
+			website: aboutInfo.website,
+			authors: aboutInfo.authors,
+			'translator-credits': aboutInfo.translatorCredits,
+			'logo-icon-name': aboutInfo.logo,
+			modal: true,
+			'transient-for': this.dialog,
+		}, {
+			mount: this.mountTransient ? (d) => this.mountTransient!(d) : undefined,
+		});
+		this.aboutDialog = dialog;
+		dialog.connect('response', () => this.closeAboutDialog());
+		dialog.connect('delete-event', () => { this.closeAboutDialog(); return true; });
+		if (this.mountTransient) this.aboutUnmount = this.mountTransient(dialog);
 		else root.append(dialog.element);
+		dialog.showAll();
 		dialog.present();
 	}
 
@@ -104,5 +125,5 @@ export class XtmSettingsDialog {
 		}
 	}
 
-	dispose(): void { this.aboutDialog?.destroy();this.aboutDialog=undefined;this.dialog.destroy(); }
+	dispose(): void { this.closeAboutDialog(); this.dialog.destroy(); }
 }

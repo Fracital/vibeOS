@@ -486,8 +486,9 @@ export class GtkNotebook extends GtkContainer {
 			if(visible[index]){this.setCurrentPage(this.pageNum(visible[index].child));visible[index].element.focus();event.preventDefault();}
 		});
 		tab.addEventListener('pointerdown',event=>{
-			if(event.button!==0||!record.reorderable||this.interactive(event,tab))return;
-			this.drag={record,pointer:event.pointerId,startX:event.clientX,startY:event.clientY,active:false};
+			if(event.button!==0||this.interactive(event,tab))return;
+			this.setCurrentPage(this.pageNum(child));
+			if(record.reorderable)this.drag={record,pointer:event.pointerId,startX:event.clientX,startY:event.clientY,active:false};
 		});
 		tab.addEventListener('pointermove',event=>{
 			const drag=this.drag;
@@ -578,6 +579,8 @@ export class GtkNotebook extends GtkContainer {
 			const {child,element:tab}=record,active=this.selected===child;
 			child.element.style.gridArea='page';
 			child.element.style.visibility=active?'':'hidden';
+			child.element.style.pointerEvents=active?'':'none';
+			child.element.style.zIndex=active?'1':'0';
 			child.element.toggleAttribute('inert',!active||!child.getProperty('sensitive'));
 			child.element.setAttribute('aria-hidden',String(!active));
 			tab.hidden=!this.visible(child);

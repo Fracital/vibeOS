@@ -54,7 +54,7 @@ const pixopsChunk = {
 		const text = bundle['_astro/vgtk-text.js'];
 		const runtimeOnly = imports => imports.every(name => {
 			const dep = bundle[name];
-			return /^_astro\/rolldown-runtime\.[^/]+\.js$/.test(name) && dep?.type === 'chunk' && !dep.imports.length && !dep.dynamicImports.length;
+			return /^_astro\/(?:rolldown-runtime|r)\.[^/]+\.js$/.test(name) && dep?.type === 'chunk' && !dep.imports.length && !dep.dynamicImports.length;
 		});
 		if(!text || text.type !== 'chunk' || !runtimeOnly(text.imports) || text.dynamicImports.length ||
 			!Object.keys(text.modules).length || Object.keys(text.modules).some(id => !textModule.test(id))){
@@ -109,8 +109,8 @@ const preloadHints = {
 				return;
 			}
 			const find = (prefix, ext) => files.find(name => name.startsWith(prefix) && name.endsWith(ext));
-			const entry = find('index.astro_astro_type_script_index_0_lang', '.js');
-			const rolldown = find('rolldown-runtime', '.js');
+			const entry = find('e.', '.js') ?? find('index.astro_astro_type_script_index_0_lang', '.js');
+			const rolldown = find('r.', '.js') ?? find('rolldown-runtime', '.js');
 			const vgtkText = 'vgtk-text.js';
 			const hints = [];
 			if(entry)hints.push(`<link rel="modulepreload" href="/_astro/${entry}">`);
@@ -205,7 +205,9 @@ export default defineConfig({
 									{name: 'desktop', test: id => !pixopsModule.test(id) && !textModule.test(id) && !portModule.test(id)},
 								],
 							},
-							chunkFileNames: chunk => chunk.name === 'vgtk-pixops' || chunk.name === 'vgtk-text' ? `_astro/${chunk.name}.js` : '_astro/[name].[hash].js',
+							entryFileNames: '_astro/e.[hash].js',
+							chunkFileNames: chunk => chunk.name === 'vgtk-pixops' || chunk.name === 'vgtk-text' ? `_astro/${chunk.name}.js` : chunk.name === 'rolldown-runtime' ? '_astro/r.[hash].js' : '_astro/c.[hash].js',
+							assetFileNames: asset => asset.names?.some(n => n.startsWith('vibeos-kfs.')) ? '_astro/[name].[hash][extname]' : '_astro/a.[hash][extname]',
 						},
 					},
 				},
