@@ -761,9 +761,13 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		if(JSON.stringify(selected)!==JSON.stringify(metadata))throw Error('Native page/worker registry mismatch');
 	}catch(error){rpc.close();worker.terminate();throw error;}
 	// Right after the desktop is painted and interactive (vibeos:shell-native),
-	// background-prefetch the lazy app chunks on both page and worker so
-	// clicking any common app opens with zero network wait.
-	const postBootPrefetchIds:NativePortId[]=['thunar','mousepad','terminal','taskmanager','settings','about'];
+	// background-prefetch every lazy app chunk on both page and worker so
+	// opening any app or settings dialog hits memory/cache with zero network wait.
+	const postBootPrefetchIds:NativePortId[]=[
+		'thunar','mousepad','terminal','taskmanager','settings','about',
+		'appfinder','xfwm4-settings','xfdesktop-settings','notifyd-config',
+		'screenshooter','fastfetch','xfconf-query','busybox',
+	];
 	let prefetched=false;
 	const runPostBootPrefetch=()=>{
 		if(prefetched||dead)return;
