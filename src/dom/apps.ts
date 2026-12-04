@@ -38,7 +38,7 @@ import { openAppFinder } from './appFinder';
 // dynamic import would still emit the native chunk into dist-lite)
 import { installNativeApplications } from './nativeApplications';
 import { runningNativeSession } from './nativeSession';
-import { launchElectronApp } from '../electron/index';
+import { launchAsarApp } from '../electron/index';
 
 const wallpaperImages = [
 	{ label: 'Default', path: '/tango/wallpapers/a.png' },
@@ -1198,7 +1198,8 @@ function openVmProfiles(api: DesktopAPI): void {
 // the desktop accepts absolute HTTP(S) icons after validating their origin and protocol.
 function siteIconForMenu(icon: string | undefined, fallback: string): string {
 	if (!icon) return fallback;
-	if (icon.startsWith('/tango/') || icon.startsWith('/stomp-bookmarks/icons/')) return assetUrl(icon);
+	if (icon.startsWith('/tango/') || icon.startsWith('/stomp-bookmarks/icons/') || icon.startsWith('/electron-apps/'))
+		return assetUrl(icon);
 	try {
 		const value = new URL(icon);
 		if (value.username || value.password) return fallback;
@@ -1508,23 +1509,6 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		categories: ['Settings', 'DesktopSettings', 'X-vibeOS-Settings'],
 		launch: () => openXfceSettings(api, page),
 	});
-	const webApp = (
-		id: string,
-		name: string,
-		url: string,
-		icon: string,
-		categories: readonly string[],
-		comment: string,
-		width = 1050,
-		height = 700
-	): VibeosApp => ({
-		id,
-		name,
-		comment,
-		icon,
-		categories,
-		launch: () => api.openWebApp(name, url, icon, width, height),
-	});
 	const web = (id: string, label: string, url: string, fallback: string, width: number, height: number, categories: string[], defaultTitle = label): VibeosApp => {
 		const info = cachedSiteInfo(url);
 		const icon = siteIconForMenu(info?.icon, fallback);
@@ -1659,34 +1643,20 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		{
 			id: 'vesktop',
 			name: 'Vesktop',
-			comment: 'Discord desktop client',
-			icon: '/stomp-bookmarks/icons/vesktop.svg',
+			genericName: 'Discord Client',
+			comment: 'Vencord Vesktop v1.7.2 (Electron app.asar)',
+			icon: '/electron-apps/vesktop/icon.png',
 			categories: ['Network', 'Chat'],
-			launch: () => launchElectronApp(api, 'vesktop'),
+			launch: () =>
+				void launchAsarApp(api, assetUrl('/electron-apps/vesktop/app.asar'), {
+					appId: 'vesktop',
+					name: 'Vesktop',
+					icon: assetUrl('/electron-apps/vesktop/icon.png'),
+					fallbackUrl: 'https://discord.com/app',
+					width: 1080,
+					height: 720,
+				}),
 		},
-		{
-			id: 'spotify',
-			name: 'Spotify',
-			comment: 'Music and podcasts',
-			icon: '/stomp-bookmarks/icons/spotify.svg',
-			categories: ['AudioVideo', 'Audio'],
-			launch: () => launchElectronApp(api, 'spotify'),
-		},
-		webApp('youtube', 'YouTube', 'https://www.youtube.com/', '/stomp-bookmarks/icons/youtube.svg', ['AudioVideo', 'Video'], 'Videos and music'),
-		webApp('youtube-music', 'YouTube Music', 'https://music.youtube.com/', '/stomp-bookmarks/icons/youtube-music.svg', ['AudioVideo', 'Audio'], 'Stream music'),
-		{
-			id: 'vscode',
-			name: 'Visual Studio Code',
-			comment: 'Code Editing. Redefined.',
-			icon: '/stomp-bookmarks/icons/vscode.svg',
-			categories: ['Development', 'IDE'],
-			launch: () => launchElectronApp(api, 'vscode'),
-		},
-		webApp('reddit', 'Reddit', 'https://www.reddit.com/', '/stomp-bookmarks/icons/reddit.png', ['Network'], 'Dive into anything'),
-		webApp('estrogen', 'Estrogen', 'https://estro.help/', '/stomp-bookmarks/icons/estrogen.png', ['Development'], 'Estrogen JS obfuscator'),
-		webApp('krunk', 'Krunk', 'https://krunk.io/', '/stomp-bookmarks/icons/krunker.png', ['Game'], 'Krunker FPS'),
-		webApp('flying-gorilla', 'Flying Gorilla', 'https://pages.eli.gift/fg/', '/stomp-bookmarks/icons/flyinggorilla.png', ['Game'], 'Swing, fling and glide'),
-		webApp('fracital', 'Fracital', 'https://fracit.al/', '/stomp-bookmarks/icons/fracital.svg', ['Network'], 'Fracital'),
 		{
 			id: 'text-editor',
 			name: 'Text Editor',
@@ -1820,21 +1790,12 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 	];
 	// the full build's menu is the native panel's. HTML launchers stay
 	// registered (the failure shell shows them again) but are not menu items,
-	// except the ones no native program replaces: vibeBrowser, Emulator,
-	// preinstalled web/Electron apps, and built-in Games.
+	// except the ones no native program replaces: vibeBrowser, Vesktop,
+	// Emulator, and built-in Games.
 	const menuApps = new Set([
 		'browser',
-		'emulator',
 		'vesktop',
-		'spotify',
-		'youtube',
-		'youtube-music',
-		'vscode',
-		'reddit',
-		'estrogen',
-		'krunk',
-		'flying-gorilla',
-		'fracital',
+		'emulator',
 		'game-2048',
 		'game-tetris',
 		'game-breakout',

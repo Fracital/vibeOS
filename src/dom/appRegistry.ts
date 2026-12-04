@@ -35,7 +35,6 @@ import {
 	xfceDirectoryFiles,
 } from './xdgMenu';
 import { getKernel, KERNEL_HOME } from './kernel';
-import { seedElectronApps } from '../electron/index';
 
 export const systemApplicationsDir = '/usr/share/applications';
 export const userApplicationsDir = KERNEL_HOME + '/.local/share/applications';
@@ -70,8 +69,8 @@ export interface VibeosApp {
 // which the session's Tango theme resolves; the registry remembers the path
 const tangoPath =
 	/^(?:\/tango\/)?((?:actions|apps|categories|devices|emblems|emotes|mimetypes|places|status)\/(?:16|22|24|32)\/([A-Za-z0-9_.+-]+)\.png)$/;
-// local static web app icons served from public/stomp-bookmarks/icons/
-const webIconPath = /^\/stomp-bookmarks\/icons\/([A-Za-z0-9_.-]+\.(?:png|svg))$/;
+// local static app icons served from public/stomp-bookmarks/icons/ or public/electron-apps/
+const webIconPath = /^\/(?:stomp-bookmarks\/icons|electron-apps)\/([A-Za-z0-9._/-]+\.(?:png|svg))$/;
 const iconPaths = new Map<string, string>();
 // the XFCE icon names the upstream files use, by their Tango counterparts
 const xfceIcons: Readonly<Record<string, string>> = {
@@ -812,16 +811,16 @@ const untranslated = (text: string): string => {
 		.join('\n');
 };
 
-// Static web app icons (/stomp-bookmarks/icons/*) live on the host web server,
-// not inside the guest rootfs. Stage them into nativeIconsDir so GuestIconLookup
-// and ApplicationsMenuPlugin can open them directly by absolute guest path.
+// Static app icons (/stomp-bookmarks/icons/* and /electron-apps/*) live on the host
+// web server, not inside the guest rootfs. Stage them into nativeIconsDir so
+// GuestIconLookup and ApplicationsMenuPlugin can open them directly by absolute guest path.
 const stagedNativeIcons = new Set<string>();
 const stageNativeIcons = async (fs: KernelFs, files: Iterable<ApplicationFile>): Promise<void> => {
 	const needed = new Map<string, string>();
 	for (const file of files) {
 		const entry = desktopEntryFromText('icon', file.path, file.text, 'C');
 		const match = entry?.icon ? webIconPath.exec(entry.icon) : null;
-		if (!match) continue;
+		if (!match || match[1].includes('..')) continue;
 		const guestPath = nativeIconsDir + '/' + match[1];
 		needed.set(guestPath, entry!.icon);
 	}
@@ -839,6 +838,8 @@ const stageNativeIcons = async (fs: KernelFs, files: Iterable<ApplicationFile>):
 				const response = await fetch(assetUrl(webPath));
 				if (!response.ok) return;
 				const bytes = new Uint8Array(await response.arrayBuffer());
+				const slash = guestPath.lastIndexOf('/');
+				if (slash > 0) await fs.mkdir(guestPath.slice(0, slash), { recursive: true });
 				await fs.writeFileBytes(guestPath, bytes);
 				stagedNativeIcons.add(guestPath);
 			} catch (error) {
@@ -909,23 +910,12 @@ const syncNativeFolder = async (fs: KernelFs): Promise<void> => {
 	await Promise.all(stale.map((name) => fs.rm(nativeApplicationsDir + '/' + name)));
 };
 
-const cliAppLaunchers: ReadonlyArray<readonly [command: string, appId: string]> = [
-	['vesktop', 'vesktop'],
-	['spotify', 'spotify'],
-	['code', 'vscode'],
-	['youtube', 'youtube'],
-	['youtube-music', 'youtube-music'],
-	['reddit', 'reddit'],
-	['estrogen', 'estrogen'],
-	['krunk', 'krunk'],
-	['flying-gorilla', 'flying-gorilla'],
-	['fracital', 'fracital'],
-];
-const cliLauncherDirs = ['/usr/local/bin', KERNEL_HOME + '/.local/bin', '/usr/bin'] as const;
-let cliAndElectronSeeded = false;
+const cliAppLaunchers: ReadonlyArray<readonly [command: string, appId: string]> = [['vesktop', 'vesktop']];
+const cliLauncherDirs = ['/usr/local/bin', KERNEL_HOME + '/.local/bin'] as const;
+let cliLaunchersSeeded = false;
 
-const syncCliAndElectron = async (fs: KernelFs): Promise<void> => {
-	if (cliAndElectronSeeded) return;
+const syncCliLaunchers = async (fs: KernelFs): Promise<void> => {
+	if (cliLaunchersSeeded) return;
 	const vfs = await getKernel()
 		.then((kernel) => kernel.vfs)
 		.catch(() => null);
@@ -946,16 +936,7 @@ const syncCliAndElectron = async (fs: KernelFs): Promise<void> => {
 			}
 		})
 	);
-	try {
-		await seedElectronApps(async (path: string, content: string) => {
-			const slash = path.lastIndexOf('/');
-			if (slash > 0) await fs.mkdir(path.slice(0, slash), { recursive: true });
-			await writeIfChanged(fs, path, content);
-		});
-		cliAndElectronSeeded = true;
-	} catch (error) {
-		console.warn('vibeOS: could not seed Electron app files', error);
-	}
+	cliLaunchersSeeded = true;
 };
 
 // writes the system folder (vibeOS's files, the XFCE helpers, the native
@@ -1005,7 +986,7 @@ export const syncSystemFolder = (): Promise<void> => {
 							(!state.system.has(path) || suppressedSystemFile(path))
 					);
 				await Promise.all(stale.map((path) => fs.rm(path)));
-				await Promise.all([syncNativeFolder(fs), syncCliAndElectron(fs), migrateUserFiles(fs)]);
+				await Promise.all([syncNativeFolder(fs), syncCliLaunchers(fs), migrateUserFiles(fs)]);
 				await rescan(fs, written);
 			} catch (error) {
 				console.warn('vibeOS: could not write the applications folder', error);

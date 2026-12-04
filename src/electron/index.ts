@@ -1,22 +1,47 @@
-// Public barrel for the vibeOS Electron-compatible application runtime.
+// Public barrel for the vibeOS Electron ASAR archive reader and runtime.
+export {
+	parseAsar,
+	type AsarArchive,
+	type AsarFileIntegrity,
+	type AsarHeaderNode,
+	type AsarStat,
+} from './asar';
+export {
+	bootAsarBytes,
+	launchAsarApp,
+	type AsarPackageManifest,
+	type BootedAsarSession,
+	type LaunchAsarAppOptions,
+} from './loader';
+export {
+	createNodeShims,
+	BufferShim,
+	EventEmitterShim,
+	type FsShim,
+	type NodeProcessShim,
+	type NodeShimRegistry,
+	type NodeShimsOptions,
+} from './nodeShims';
 export {
 	createElectronRuntime,
-	launchElectronApp,
-	seedElectronApps,
 	type ElectronApp,
-	type ElectronAppId,
 	type ElectronAppPathName,
 	type ElectronAppRuntime,
 	type ElectronClipboard,
+	type ElectronCommandLine,
+	type ElectronDisplay,
+	type ElectronNativeImage,
 	type ElectronNativeTheme,
 	type ElectronRuntimeMeta,
 	type ElectronShell,
 } from './runtime';
 export {
 	BrowserWindow,
+	type BrowserWindowBounds,
 	type BrowserWindowEvent,
 	type BrowserWindowOptions,
 	type BrowserWindowRenderFn,
+	type ElectronSessionLike,
 	type WebContents,
 	type WebPreferences,
 } from './browserWindow';
@@ -36,4 +61,3 @@ export {
 	type IpcRendererEvent,
 	type IpcRendererListener,
 } from './ipc';
-export { launchVSCode } from './vscodeApp';
