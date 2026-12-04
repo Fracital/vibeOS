@@ -57,7 +57,7 @@ export class GtkRevealer extends GtkBin{
 		// Transition endpoint behavior only. Exact GTK animation curves and
 		// intermediate allocations are not implemented.
 		if(reveal)child.element.removeAttribute('data-vgtk-inactive');
-		if(animate&&duration>0&&this.getProperty('transition-type')!=='none')this.timer=setTimeout(finish,duration);else finish();
+		if(reveal&&animate&&duration>0&&this.getProperty('transition-type')!=='none')this.timer=setTimeout(finish,duration);else finish();
 	}
 	override dispose():void{clearTimeout(this.timer);super.dispose();}
 }

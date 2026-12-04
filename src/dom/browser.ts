@@ -6,7 +6,18 @@ import {floatBrowserWindow, registerBrowserGroup} from './browserDock';
 import type {BrowserDockGroup, DockTab} from './browserDock';
 import type { BrowserHost, DesktopAPI, DesktopWindow, HostTab, StompControllerInstance, StompFrame } from './types';
 import { assetUrl, iconUrl } from './types';
-import { inspectSite, installSite, installedSites, setDirectFetch } from './catalog';
+import {
+	inspectSite,
+	installSite,
+	installedSites,
+	normalizedSiteUrl,
+	setDirectFetch,
+	setProxyFetch,
+	siteAppId,
+	uninstallSite,
+} from './catalog';
+import type { InstalledSite } from './catalog';
+import { openVibeosApp } from './appRegistry';
 import { defaultStompBookmarks, loadBrowserBookmarks, saveBrowserBookmarks } from './bookmarks';
 import type { BrowserBookmark } from './bookmarks';
 
@@ -104,12 +115,12 @@ function placeFrame(panel: HTMLElement, frame: HTMLIFrameElement): boolean {
 }
 
 // what may cover a window's panel: other windows, and the desktop's and the window's own menus
-const windowMenus = '.vibe-browser-menu, .vibe-browser-tab-menu';
+const windowMenus = '.vibe-browser-menu, .vibe-browser-tab-menu, .vibe-browser-install-popover';
 const overlayCovers = [
 	...[
 		'.vo-window', '.vo-application-menu', '.vo-context-menu', '.vo-desktop-popup', '.vo-panel-popup',
 		'.vo-desktop-icon-menu', '.vo-desktop-icon-dialog', '.vo-directory-menu-popup', '.vo-session-overlay',
-		'.vibe-browser-menu', '.vibe-browser-tab-menu',
+		'.vibe-browser-menu', '.vibe-browser-tab-menu', '.vibe-browser-install-popover',
 	].map((selector) => `#vibeos-root ${selector}`),
 	// (the taskbar's popup and the window menu are the page body's)
 	'body > .vo-docklike-popup', 'body > .vo-window-popup',
@@ -220,6 +231,7 @@ import type { StompFetchInit } from './stompFetch';
 export function stompFetch(url: string, init: StompFetchInit = {}): Promise<Response> {
 	return transportFetch(async () => (await getController()).transport, url, init);
 }
+setProxyFetch((url, init) => stompFetch(url, init));
 
 // External webview windows share the same Stomp controller and transport as vibeBrowser.
 // A direct remote iframe would bypass the proxy and often fail to render at all.
@@ -341,11 +353,62 @@ function siteIcon(value: unknown, pageUrl: string): string {
 		if (value.startsWith(assetUrl('/tango/')) || value.startsWith(assetUrl('/stomp-bookmarks/icons/'))) return value;
 		if (value.startsWith('/tango/') || value.startsWith('/stomp-bookmarks/icons/')) return assetUrl(value);
 		if (/^(?:apps|actions|status|mimetypes)\//.test(value)) return iconUrl(value);
-		if (/^data:image\/(?:png|jpeg|gif|webp);base64,/i.test(value)) return value;
+		if (/^data:image\/(?:png|jpeg|jpg|gif|webp|svg\+xml|x-icon|vnd\.microsoft\.icon)(?:;charset=[^;,]+)?(?:;base64)?,/i.test(value)) return value;
 		const parsed = new URL(value, pageUrl);
 		return /^https?:$/.test(parsed.protocol) ? parsed.href : browserFallbackIcon();
 	} catch {
 		return browserFallbackIcon();
+	}
+}
+
+function createOmniboxSvg(paths: readonly string[]): SVGSVGElement {
+	const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+	svg.setAttribute('viewBox', '0 0 16 16');
+	svg.setAttribute('width', '15');
+	svg.setAttribute('height', '15');
+	svg.setAttribute('aria-hidden', 'true');
+	for (const d of paths) {
+		const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+		path.setAttribute('d', d);
+		svg.append(path);
+	}
+	return svg;
+}
+
+// Monitor with a downward install arrow (Chrome omnibox install icon).
+const createInstallAppIcon = (): SVGSVGElement => createOmniboxSvg([
+	'M12.5 2.5h1a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h2',
+	'M5.5 13.5h5',
+	'M8 11.5v2',
+	'M8 2v5.5',
+	'M5.75 5.5L8 7.75 10.25 5.5',
+]);
+
+// App window with an open-in-window arrow (shown when site is already installed).
+const createOpenAppIcon = (): SVGSVGElement => createOmniboxSvg([
+	'M13.5 9v3.5a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1H7',
+	'M9.5 2.5h4v4',
+	'M13.5 2.5L7.5 8.5',
+]);
+
+function findInstalledForUrl(current: string | null): InstalledSite | null {
+	if (!current || !/^https?:\/\//i.test(current)) return null;
+	let normalized: string;
+	try {
+		normalized = normalizedSiteUrl(current);
+	} catch {
+		return null;
+	}
+	const sites = installedSites();
+	const exactPwa = sites.find((item) => item.kind === 'pwa' && (item.url === normalized || item.startUrl === normalized));
+	if (exactPwa) return exactPwa;
+	const exactAny = sites.find((item) => item.url === normalized || item.startUrl === normalized);
+	if (exactAny) return exactAny;
+	try {
+		const origin = new URL(normalized).origin;
+		return sites.find((item) => item.kind === 'pwa' && new URL(item.startUrl || item.url).origin === origin) ?? null;
+	} catch {
+		return null;
 	}
 }
 
@@ -427,6 +490,8 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 			const back = browserButton('Back', 'actions/16/go-previous.png');
 			const forward = browserButton('Forward', 'actions/16/go-next.png');
 			const reload = browserButton('Reload', 'actions/16/view-refresh.png');
+			const omnibox = document.createElement('div');
+			omnibox.className = 'vibe-browser-omnibox';
 			const address = document.createElement('input');
 			address.type = 'text';
 			address.className = 'vibe-browser-address';
@@ -434,12 +499,68 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 			address.spellcheck = false;
 			address.placeholder = 'Search or enter an address';
 			address.setAttribute('aria-label', 'Address or search');
+			const installAppBtn = document.createElement('button');
+			installAppBtn.type = 'button';
+			installAppBtn.className = 'vibe-browser-install-btn';
+			installAppBtn.hidden = true;
+			installAppBtn.setAttribute('aria-haspopup', 'dialog');
+			installAppBtn.setAttribute('aria-expanded', 'false');
+			installAppBtn.append(createInstallAppIcon());
 			const star = document.createElement('button');
 			star.type = 'button';
 			star.className = 'vibe-browser-star';
 			star.textContent = '☆';
 			star.title = 'Bookmark this page';
 			star.setAttribute('aria-label', 'Bookmark this page');
+			const installPopover = document.createElement('div');
+			installPopover.className = 'vibe-browser-install-popover';
+			installPopover.setAttribute('role', 'dialog');
+			installPopover.setAttribute('aria-label', 'Install app');
+			installPopover.hidden = true;
+			const installTitle = document.createElement('div');
+			installTitle.className = 'vibe-browser-install-title';
+			installTitle.textContent = 'Install app?';
+			const installBody = document.createElement('div');
+			installBody.className = 'vibe-browser-install-body';
+			const installIcon = document.createElement('img');
+			installIcon.className = 'vibe-browser-install-icon';
+			installIcon.width = 36;
+			installIcon.height = 36;
+			installIcon.alt = '';
+			installIcon.draggable = false;
+			installIcon.onerror = () => {
+				installIcon.onerror = null;
+				installIcon.src = browserFallbackIcon();
+			};
+			const installFields = document.createElement('div');
+			installFields.className = 'vibe-browser-install-fields';
+			const installName = document.createElement('input');
+			installName.type = 'text';
+			installName.className = 'vibe-browser-install-name';
+			installName.maxLength = 120;
+			installName.placeholder = 'App name';
+			installName.setAttribute('aria-label', 'App name');
+			const installUrl = document.createElement('div');
+			installUrl.className = 'vibe-browser-install-url';
+			installFields.append(installName, installUrl);
+			installBody.append(installIcon, installFields);
+			const installError = document.createElement('div');
+			installError.className = 'vibe-browser-install-error';
+			installError.setAttribute('role', 'alert');
+			installError.hidden = true;
+			const installActions = document.createElement('div');
+			installActions.className = 'vibe-browser-install-actions';
+			const installCancel = document.createElement('button');
+			installCancel.type = 'button';
+			installCancel.className = 'vibe-browser-install-cancel';
+			installCancel.textContent = 'Cancel';
+			const installConfirm = document.createElement('button');
+			installConfirm.type = 'button';
+			installConfirm.className = 'vibe-browser-install-confirm';
+			installConfirm.textContent = 'Install';
+			installActions.append(installCancel, installConfirm);
+			installPopover.append(installTitle, installBody, installError, installActions);
+			omnibox.append(address, installAppBtn, star, installPopover);
 			const menuWrap = document.createElement('div');
 			menuWrap.className = 'vibe-browser-menu-wrap';
 			const menuToggle = document.createElement('button');
@@ -466,19 +587,30 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 			external.type = 'button';
 			external.textContent = 'Open in browser';
 			external.setAttribute('role', 'menuitem');
+			const installedSection = document.createElement('div');
+			installedSection.className = 'vibe-browser-installed-section';
+			const installedHeading = document.createElement('div');
+			installedHeading.className = 'vibe-browser-menu-heading';
+			installedHeading.textContent = 'Installed Apps';
+			const installedList = document.createElement('div');
+			installedList.className = 'vibe-browser-installed-list';
+			installedList.setAttribute('role', 'group');
+			installedList.setAttribute('aria-label', 'Installed Apps');
+			installedSection.append(installedHeading, installedList);
 			const menuStatus = document.createElement('div');
 			menuStatus.className = 'vibe-browser-menu-status';
 			menuStatus.setAttribute('role', 'status');
 			menuStatus.hidden = true;
-			menu.append(installStomp, installPwa, external, menuStatus);
+			menu.append(installStomp, installPwa, external, installedSection, menuStatus);
 			// an embedded desktop's browser has the host's menu, the same one its own view shows;
 			// Open in browser is the window's, on the tab strip's context menu
 			if(browserHost){
 				installStomp.hidden = true;
 				installPwa.hidden = true;
+				installedSection.hidden = true;
 			}
 			menuWrap.append(menuToggle, menu);
-			toolbar.append(back, forward, reload, address, star, menuWrap);
+			toolbar.append(back, forward, reload, omnibox, menuWrap);
 
 			const bookmarksBar = document.createElement('div');
 			bookmarksBar.className = 'vibe-browser-bookmarks';
@@ -544,6 +676,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 			const dismissTabMenu = () => {
 				tabMenu.hidden = true;
 				dismissBookmarkMenu();
+				dismissInstallPopover();
 			};
 			let draggedBookmark: string | null = null;
 			const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -600,10 +733,85 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				else button.addEventListener('click', action);
 				return button;
 			};
+			const launchSiteWindow = (site: InstalledSite): void => {
+				if (!openVibeosApp(siteAppId(site))) {
+					const target = site.startUrl || site.url;
+					api.openWebApp(site.title, target, siteIcon(site.icon, target), 850, 600);
+				}
+			};
+			let installPopoverUrl: string | null = null;
+			let installPopoverRequest = 0;
+			const dismissInstallPopover = (restoreFocus = false) => {
+				if (installPopover.hidden) return;
+				installPopover.hidden = true;
+				installPopoverUrl = null;
+				installPopoverRequest++;
+				installError.hidden = true;
+				installError.textContent = '';
+				installConfirm.disabled = false;
+				installConfirm.textContent = 'Install';
+				installAppBtn.setAttribute('aria-expanded', 'false');
+				if (restoreFocus && !installAppBtn.hidden) installAppBtn.focus();
+			};
+			const renderInstalledMenu = () => {
+				if (browserHost) return;
+				const entries = installedSites();
+				installedList.replaceChildren();
+				if (!entries.length) {
+					const empty = document.createElement('div');
+					empty.className = 'vibe-browser-installed-empty';
+					empty.textContent = 'No apps installed';
+					installedList.append(empty);
+					return;
+				}
+				for (const entry of entries) {
+					const row = document.createElement('div');
+					row.className = 'vibe-browser-installed-row';
+					const openBtn = document.createElement('button');
+					openBtn.type = 'button';
+					openBtn.className = 'vibe-browser-installed-open';
+					openBtn.setAttribute('role', 'menuitem');
+					openBtn.title = entry.url;
+					const icon = document.createElement('img');
+					icon.width = 16;
+					icon.height = 16;
+					icon.alt = '';
+					icon.draggable = false;
+					icon.src = siteIcon(entry.icon, entry.startUrl || entry.url);
+					icon.onerror = () => {
+						icon.onerror = null;
+						icon.src = browserFallbackIcon();
+					};
+					const label = document.createElement('span');
+					label.className = 'vibe-browser-installed-name';
+					label.textContent = entry.title;
+					openBtn.append(icon, label);
+					openBtn.addEventListener('click', () => {
+						updateMenu(false);
+						launchSiteWindow(entry);
+					});
+					const removeBtn = document.createElement('button');
+					removeBtn.type = 'button';
+					removeBtn.className = 'vibe-browser-installed-remove';
+					removeBtn.textContent = '×';
+					removeBtn.title = `Uninstall ${entry.title}`;
+					removeBtn.setAttribute('aria-label', `Uninstall ${entry.title}`);
+					removeBtn.addEventListener('click', (event) => {
+						event.stopPropagation();
+						uninstallSite(entry.id);
+						renderInstalledMenu();
+						updateActive();
+					});
+					row.append(openBtn, removeBtn);
+					installedList.append(row);
+				}
+			};
 			const updateMenu = (open: boolean) => {
+				if (open) dismissInstallPopover();
 				menu.hidden = !open;
 				menuToggle.setAttribute('aria-expanded', String(open));
 				if (open) {
+					renderInstalledMenu();
 					menuStatus.hidden = true;
 					menuStatus.textContent = '';
 				}
@@ -798,6 +1006,45 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				installStomp.disabled = !current;
 				installPwa.disabled = !current;
 				external.disabled = !current;
+				const httpSite = !browserHost && !!current && /^https?:\/\//i.test(current) && active.errorPage.hidden;
+				if (!httpSite) {
+					installAppBtn.hidden = true;
+					installAppBtn.classList.remove('is-installed');
+					delete installAppBtn.dataset.installedId;
+					installPwa.textContent = 'Install PWA';
+					dismissInstallPopover();
+				} else {
+					const installed = findInstalledForUrl(current);
+					installAppBtn.hidden = false;
+					if (installed) {
+						if (installAppBtn.dataset.installedId !== installed.id) {
+							installAppBtn.replaceChildren(createOpenAppIcon());
+							installAppBtn.dataset.installedId = installed.id;
+						}
+						installAppBtn.classList.add('is-installed');
+						const label = `Open ${installed.title} app`;
+						installAppBtn.title = label;
+						installAppBtn.setAttribute('aria-label', label);
+						installAppBtn.setAttribute('aria-haspopup', 'false');
+						installPwa.textContent = label;
+						dismissInstallPopover();
+					} else {
+						if (installAppBtn.dataset.installedId) {
+							installAppBtn.replaceChildren(createInstallAppIcon());
+							delete installAppBtn.dataset.installedId;
+						}
+						installAppBtn.classList.remove('is-installed');
+						let fallbackTitle = active.title;
+						if (!fallbackTitle || fallbackTitle === 'New Tab') {
+							try { fallbackTitle = new URL(current).hostname.replace(/^www\./i, ''); } catch { fallbackTitle = current; }
+						}
+						const label = `Install ${fallbackTitle} as app`;
+						installAppBtn.title = label;
+						installAppBtn.setAttribute('aria-label', label);
+						installAppBtn.setAttribute('aria-haspopup', 'dialog');
+						installPwa.textContent = 'Install PWA';
+					}
+				}
 				win.setTitle(active.title === 'New Tab' ? 'New Tab - vibeBrowser' : active.title + ' - vibeBrowser');
 			};
 			const updateTab = (tab: BrowserTab) => {
@@ -1474,7 +1721,8 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					event.stopPropagation();
 				};
 				if(key === 'escape' && !ctrl && !event.altKey){
-						if(!bookmarkMenu.hidden){handled();dismissBookmarkMenu();bookmarkOverflow.focus();}
+						if(!installPopover.hidden){handled();dismissInstallPopover(true);}
+						else if(!bookmarkMenu.hidden){handled();dismissBookmarkMenu();bookmarkOverflow.focus();}
 						else if(!tabMenu.hidden){handled();dismissTabMenu();}
 						else if(!menu.hidden){handled();updateMenu(false);}
 					return;
@@ -1566,6 +1814,76 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					else console.warn('Navigation failed:', error);
 				}
 			};
+			const openInstallPopover = () => {
+				const tab = active;
+				const current = activeUrl();
+				if (!tab || !current || !/^https?:\/\//i.test(current) || browserHost) return;
+				dismissTabMenu();
+				updateMenu(false);
+				installPopoverUrl = current;
+				const request = ++installPopoverRequest;
+				let defaultTitle = tab.title;
+				if (!defaultTitle || defaultTitle === 'New Tab') {
+					try { defaultTitle = new URL(current).hostname.replace(/^www\./i, ''); } catch { defaultTitle = current; }
+				}
+				installIcon.onerror = () => {
+					installIcon.onerror = null;
+					installIcon.src = browserFallbackIcon();
+				};
+				installIcon.src = siteIcon(tab.favicon, current);
+				installName.value = defaultTitle;
+				installUrl.textContent = current;
+				installUrl.title = current;
+				installError.hidden = true;
+				installError.textContent = '';
+				installConfirm.disabled = false;
+				installConfirm.textContent = 'Install';
+				installPopover.hidden = false;
+				installAppBtn.setAttribute('aria-expanded', 'true');
+				installName.focus();
+				installName.select();
+				const doc = tabDocument(tab);
+				void inspectSite(current, doc).then((info) => {
+					if (closed || installPopover.hidden || request !== installPopoverRequest || installPopoverUrl !== current) return;
+					const resolved = siteIcon(info.icon, current);
+					if (resolved && resolved !== browserFallbackIcon()) {
+						installIcon.onerror = () => {
+							installIcon.onerror = null;
+							installIcon.src = browserFallbackIcon();
+						};
+						installIcon.src = resolved;
+					}
+				}).catch(() => { /* keep tab favicon preview */ });
+			};
+			const confirmInstall = async () => {
+				const tab = active;
+				const current = installPopoverUrl || activeUrl();
+				if (!tab || !current || installConfirm.disabled) return;
+				const customTitle = installName.value.trim();
+				const doc = tabDocument(tab);
+				installConfirm.disabled = true;
+				installConfirm.textContent = 'Installing...';
+				installError.hidden = true;
+				installError.textContent = '';
+				try {
+					await installSite(current, 'pwa', doc, customTitle ? { title: customTitle } : undefined);
+					if (!closed) {
+						dismissInstallPopover();
+						for (const other of tabs) {
+							if (!other.url && !other.closed) void renderHome(other);
+						}
+						renderInstalledMenu();
+						updateActive();
+					}
+				} catch (error) {
+					if (!closed) {
+						installError.textContent = 'Install failed: ' + String(error instanceof Error ? error.message : error);
+						installError.hidden = false;
+						installConfirm.disabled = false;
+						installConfirm.textContent = 'Install';
+					}
+				}
+			};
 			const install = async (kind: 'stomp' | 'pwa') => {
 				const tab = active;
 				const current = activeUrl();
@@ -1581,6 +1899,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					else await installSite(current, kind, doc);
 					if (!closed) {
 						menuStatus.textContent = 'Installed successfully';
+						renderInstalledMenu();
 						for (const other of tabs) {
 							if (!other.url && !other.closed) void renderHome(other);
 						}
@@ -1593,7 +1912,33 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 			};
 			toolbar.addEventListener('submit', (event) => {
 				event.preventDefault();
+				if (!installPopover.hidden) return;
 				navigateCurrent();
+			});
+			installAppBtn.addEventListener('click', () => {
+				const current = activeUrl();
+				if (!current) return;
+				const installed = findInstalledForUrl(current);
+				if (installed) {
+					dismissInstallPopover();
+					launchSiteWindow(installed);
+					return;
+				}
+				if (installPopover.hidden) openInstallPopover();
+				else dismissInstallPopover();
+			});
+			installCancel.addEventListener('click', () => dismissInstallPopover(true));
+			installConfirm.addEventListener('click', () => void confirmInstall());
+			installName.addEventListener('keydown', (event) => {
+				if (event.key === 'Enter') {
+					event.preventDefault();
+					event.stopPropagation();
+					void confirmInstall();
+				} else if (event.key === 'Escape') {
+					event.preventDefault();
+					event.stopPropagation();
+					dismissInstallPopover(true);
+				}
 			});
 			back.addEventListener('click', () => void command('back'));
 			forward.addEventListener('click', () => void command('forward'));
@@ -1624,16 +1969,25 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				});
 			}
 			installStomp.addEventListener('click', () => void install('stomp'));
-			installPwa.addEventListener('click', () => void install('pwa'));
+			installPwa.addEventListener('click', () => {
+				const current = activeUrl();
+				if (!current) return;
+				const installed = findInstalledForUrl(current);
+				updateMenu(false);
+				if (installed) launchSiteWindow(installed);
+				else openInstallPopover();
+			});
 			external.addEventListener('click', () => {
 				const current = activeUrl();
 				if (current) window.open(current, '_blank', 'noopener,noreferrer');
 				updateMenu(false);
 			});
 			const outside = (event: PointerEvent) => {
-				if(!bookmarkMenu.hidden && !bookmarkMenu.contains(event.target as Node) && !bookmarkOverflow.contains(event.target as Node))dismissBookmarkMenu();
-				if(!tabMenu.hidden && !tabMenu.contains(event.target as Node))dismissTabMenu();
-				if (!menuWrap.contains(event.target as Node)) updateMenu(false);
+				const target = event.target as Node;
+				if(!installPopover.hidden && !installPopover.contains(target) && !installAppBtn.contains(target))dismissInstallPopover();
+				if(!bookmarkMenu.hidden && !bookmarkMenu.contains(target) && !bookmarkOverflow.contains(target))dismissBookmarkMenu();
+				if(!tabMenu.hidden && !tabMenu.contains(target))dismissTabMenu();
+				if (!menuWrap.contains(target)) updateMenu(false);
 			};
 			const syncBookmarks = () => {
 				bookmarks = loadBrowserBookmarks();
@@ -1642,6 +1996,8 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				for(const tab of tabs)if(!tab.url && !tab.closed)void renderHome(tab);
 			};
 			const refreshInstalled = () => {
+				updateActive();
+				if (!menu.hidden) renderInstalledMenu();
 				for (const tab of tabs) {
 					if (!tab.url && !tab.closed) void renderHome(tab);
 				}

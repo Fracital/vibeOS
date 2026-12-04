@@ -38,6 +38,7 @@ import { openAppFinder } from './appFinder';
 // dynamic import would still emit the native chunk into dist-lite)
 import { installNativeApplications } from './nativeApplications';
 import { runningNativeSession } from './nativeSession';
+import { launchElectronApp } from '../electron/index';
 
 const wallpaperImages = [
 	{ label: 'Default', path: '/tango/wallpapers/a.png' },
@@ -1655,11 +1656,32 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		},
 		web('duckduckgo', 'DuckDuckGo', 'https://duckduckgo.com/', webIcon, 800, 600, ['Network', 'WebBrowser'], '[Proxied Webapp] DuckDuckGo'),
 		web('bing', 'Bing', 'https://bing.com/', webIcon, 800, 600, ['Network', 'WebBrowser'], '[Proxied Webapp] Bing'),
-		webApp('vesktop', 'Vesktop', 'https://discord.com/app', '/stomp-bookmarks/icons/discord.png', ['Network', 'Chat'], 'Discord desktop client'),
-		webApp('spotify', 'Spotify', 'https://open.spotify.com/', 'categories/16/applications-multimedia.png', ['AudioVideo', 'Audio'], 'Music and podcasts'),
+		{
+			id: 'vesktop',
+			name: 'Vesktop',
+			comment: 'Discord desktop client',
+			icon: '/stomp-bookmarks/icons/vesktop.svg',
+			categories: ['Network', 'Chat'],
+			launch: () => launchElectronApp(api, 'vesktop'),
+		},
+		{
+			id: 'spotify',
+			name: 'Spotify',
+			comment: 'Music and podcasts',
+			icon: '/stomp-bookmarks/icons/spotify.svg',
+			categories: ['AudioVideo', 'Audio'],
+			launch: () => launchElectronApp(api, 'spotify'),
+		},
 		webApp('youtube', 'YouTube', 'https://www.youtube.com/', '/stomp-bookmarks/icons/youtube.svg', ['AudioVideo', 'Video'], 'Videos and music'),
-		webApp('youtube-music', 'YouTube Music', 'https://music.youtube.com/', '/stomp-bookmarks/icons/youtube.svg', ['AudioVideo', 'Audio'], 'Stream music'),
-		webApp('vscode', 'VS Code', 'https://vscode.dev/', 'apps/16/accessories-text-editor.png', ['Development', 'IDE'], 'Visual Studio Code for the Web'),
+		webApp('youtube-music', 'YouTube Music', 'https://music.youtube.com/', '/stomp-bookmarks/icons/youtube-music.svg', ['AudioVideo', 'Audio'], 'Stream music'),
+		{
+			id: 'vscode',
+			name: 'Visual Studio Code',
+			comment: 'Code Editing. Redefined.',
+			icon: '/stomp-bookmarks/icons/vscode.svg',
+			categories: ['Development', 'IDE'],
+			launch: () => launchElectronApp(api, 'vscode'),
+		},
 		webApp('reddit', 'Reddit', 'https://www.reddit.com/', '/stomp-bookmarks/icons/reddit.png', ['Network'], 'Dive into anything'),
 		webApp('estrogen', 'Estrogen', 'https://estro.help/', '/stomp-bookmarks/icons/estrogen.png', ['Development'], 'Estrogen JS obfuscator'),
 		webApp('krunk', 'Krunk', 'https://krunk.io/', '/stomp-bookmarks/icons/krunker.png', ['Game'], 'Krunker FPS'),
@@ -1799,7 +1821,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 	// the full build's menu is the native panel's. HTML launchers stay
 	// registered (the failure shell shows them again) but are not menu items,
 	// except the ones no native program replaces: vibeBrowser, Emulator,
-	// preinstalled web apps, App Managers, and built-in Games.
+	// preinstalled web/Electron apps, and built-in Games.
 	const menuApps = new Set([
 		'browser',
 		'emulator',
@@ -1813,8 +1835,6 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		'krunk',
 		'flying-gorilla',
 		'fracital',
-		'app-manager',
-		'wasm-app-manager',
 		'game-2048',
 		'game-tetris',
 		'game-breakout',

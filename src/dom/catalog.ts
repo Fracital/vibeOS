@@ -3,7 +3,15 @@
 // installed into the vibeOS application launcher, not the host operating system.
 
 import { assetUrl } from './types';
-import { installUserApplication, removeUserApplication, vibeosDesktopId, vibeosDesktopText } from './appRegistry';
+import {
+	installUserApplication,
+	nativeIconsDir,
+	provideIcon,
+	removeUserApplication,
+	vibeosDesktopId,
+	vibeosDesktopText,
+} from './appRegistry';
+import { getKernel, KERNEL_HOME } from './kernel';
 
 // a host that embeds the desktop shows sites through its proxy only: a request of the host's
 // own page to another site would bypass it, so metadata then comes from the documents alone
@@ -12,6 +20,10 @@ export const setDirectFetch = (enabled: boolean): void => { directFetch = enable
 const mayFetch = (url: string): boolean => {
 	try { return directFetch || new URL(url, location.href).origin === location.origin; } catch { return false; }
 };
+
+type ProxyFetcher = (url: string, init?: { signal?: AbortSignal }) => Promise<Response>;
+let proxyFetch: ProxyFetcher | null = null;
+export const setProxyFetch = (fetcher: ProxyFetcher | null): void => { proxyFetch = fetcher; };
 
 export interface SiteInfo {
 	url: string;
@@ -26,6 +38,12 @@ export interface InstalledSite extends SiteInfo {
 	id: string;
 	kind: 'stomp' | 'pwa';
 	installedAt: number;
+	desktopIcon?: string;
+	binPath?: string;
+}
+
+export interface InstallSiteOptions {
+	title?: string;
 }
 
 const siteCacheKey = 'vibeos.sites.v1';
@@ -86,6 +104,59 @@ const safeResource = (value: unknown, base: string, sameOrigin = false): string 
 	} catch { return undefined; }
 };
 
+const safeDataImage = (value: unknown): string | undefined => {
+	if(typeof value !== 'string')return undefined;
+	const trimmed = value.trim();
+	if(!trimmed || trimmed.length > 131_072 || /[\x00-\x1f\x7f]/.test(trimmed))return undefined;
+	return /^data:image\/(?:png|jpeg|jpg|gif|webp|svg\+xml|x-icon|vnd\.microsoft\.icon)(?:;charset=[^;,]+)?(?:;base64)?,/i.test(trimmed) ? trimmed : undefined;
+};
+
+const safeIconResource = (value: unknown, base: string): string | undefined =>
+	safeDataImage(value) ?? safeResource(value, base);
+
+const safeStoredIcon = (value: unknown, base: string): string | undefined => {
+	if(typeof value !== 'string' || !value.trim())return undefined;
+	if(value === tangoFallback())return value;
+	if(value.startsWith('/tango/') || value.startsWith('/stomp-bookmarks/icons/'))return value;
+	return safeIconResource(value, base);
+};
+
+const safeDesktopIconPath = (value: unknown): string | undefined => {
+	if(typeof value !== 'string')return undefined;
+	if(!value.startsWith(nativeIconsDir + '/') || value.includes('..'))return undefined;
+	return /^[A-Za-z0-9_./-]+$/.test(value) ? value : undefined;
+};
+
+const safeBinPath = (value: unknown): string | undefined => {
+	if(typeof value !== 'string' || value.includes('..'))return undefined;
+	if(!value.startsWith('/usr/local/bin/') && !value.startsWith(KERNEL_HOME + '/.local/bin/'))return undefined;
+	return /^[A-Za-z0-9_./-]+$/.test(value) ? value : undefined;
+};
+
+const iconFormatScore = (src: string, type: string): number => {
+	const hint = (type + ' ' + src.split(/[?#]/)[0]).toLowerCase();
+	if(hint.includes('svg'))return 40;
+	if(hint.includes('png'))return 30;
+	if(hint.includes('webp'))return 15;
+	if(hint.includes('jpeg') || hint.includes('jpg'))return 10;
+	return 0;
+};
+
+const rankIconCandidate = (src: string, sizes: string, type: string): number => {
+	const format = iconFormatScore(src, type);
+	const lowerSizes = sizes.toLowerCase();
+	if(lowerSizes.includes('any') || format === 40)return 120 + format;
+	let best = 0;
+	for(const match of lowerSizes.matchAll(/(\d+)x(\d+)/g)){
+		const dim = Math.min(Number(match[1]), Number(match[2]));
+		let score = dim;
+		if(dim >= 48 && dim <= 192)score = 100 - Math.abs(dim - 128) / 2;
+		else if(dim > 192)score = 50 - Math.min(40, (dim - 192) / 16);
+		if(score > best)best = score;
+	}
+	return best + format;
+};
+
 const textContent = (doc: Document, ...selectors: string[]): string => {
 	for(const selector of selectors) {
 		const element = doc.querySelector(selector);
@@ -103,15 +174,22 @@ const linkValue = (doc: Document, rel: string, base: string): string | undefined
 		return tokens.includes(rel) || (rel === 'apple-touch-icon' &&
 			tokens.some(token => token.startsWith('apple-touch-icon-')));
 	});
-	const preferred = rel === 'icon' ? matches.sort((a, b) => {
-		const size = (link: HTMLLinkElement) => Number(/\d+/.exec(link.sizes?.value || '')?.[0] ?? 0);
-		return size(b) - size(a);
-	}) : matches;
-	for(const node of preferred) {
-		const href = safeResource(node.getAttribute('href'), base, rel === 'manifest');
-		if(href)return href;
+	if(rel === 'manifest'){
+		for(const node of matches) {
+			const href = safeResource(node.getAttribute('href'), base, true);
+			if(href)return href;
+		}
+		return undefined;
 	}
-	return undefined;
+	const ranked = matches.map((node) => {
+		const href = safeIconResource(node.getAttribute('href'), base);
+		if(!href)return null;
+		const sizes = node.getAttribute('sizes') || node.sizes?.value || '';
+		const type = node.getAttribute('type') || '';
+		return {href, rank: rankIconCandidate(href, sizes, type)};
+	}).filter((item): item is {href: string; rank: number} => item !== null)
+		.sort((a, b) => b.rank - a.rank);
+	return ranked[0]?.href;
 };
 
 const pageInfo = (url: string, doc: Document): SiteInfo => {
@@ -120,7 +198,8 @@ const pageInfo = (url: string, doc: Document): SiteInfo => {
 	const title = textContent(doc, 'meta[property="og:title"]', 'meta[name="twitter:title"]', 'title') || originName;
 	const description = textContent(doc, 'meta[property="og:description"]', 'meta[name="description"]', 'meta[name="twitter:description"]');
 	const icon = linkValue(doc, 'apple-touch-icon', url) || linkValue(doc, 'icon', url) ||
-		safeResource(doc.querySelector('meta[property="og:image"]')?.getAttribute('content'), url) ||
+		safeIconResource(doc.querySelector('meta[property="og:image"]')?.getAttribute('content'), url) ||
+		safeResource('/favicon.ico', parsed.origin) ||
 		tangoFallback();
 	const manifestUrl = linkValue(doc, 'manifest', url);
 	return {url, title: trim(title, 120), description: trim(description, 280), icon, ...(manifestUrl ? {manifestUrl} : {})};
@@ -142,7 +221,7 @@ const cleanSiteInfo = (input: SiteInfo): SiteInfo | null => {
 			url,
 			title: trim(input.title, 120) || host,
 			description: trim(input.description, 280),
-			icon: input.icon === tangoFallback() ? tangoFallback() : safeResource(input.icon, url) ?? tangoFallback(),
+			icon: safeStoredIcon(input.icon, url) ?? tangoFallback(),
 			...(manifestUrl ? {manifestUrl} : {}),
 			...(startUrl ? {startUrl} : {}),
 		};
@@ -191,13 +270,27 @@ const dispatchAppsChanged = (): void => {
 	}
 };
 
+const fetchResource = async (url: string, timeoutMs = 4000): Promise<Response | null> => {
+	if(mayFetch(url)){
+		try {
+			const response = await fetch(url, {signal: AbortSignal.timeout(timeoutMs), credentials: 'omit', redirect: 'follow'});
+			if(response.ok)return response;
+		} catch { /* fall back to proxy fetch if available */ }
+	}
+	if(proxyFetch){
+		try {
+			const response = await proxyFetch(url, {signal: AbortSignal.timeout(timeoutMs + 500)});
+			if(response.ok)return response;
+		} catch { /* remote resource unavailable */ }
+	}
+	return null;
+};
+
 const inspectManifest = async (site: SiteInfo): Promise<SiteInfo> => {
 	if(!site.manifestUrl)return site;
 	try {
-		const signal = AbortSignal.timeout(4000);
-		if(!mayFetch(site.manifestUrl))return site;
-		const response = await fetch(site.manifestUrl, {signal, credentials: 'omit', redirect: 'follow'});
-		if(!response.ok || Number(response.headers.get('content-length') || 0) > 256_000)return site;
+		const response = await fetchResource(site.manifestUrl, 4000);
+		if(!response || Number(response.headers.get('content-length') || 0) > 256_000)return site;
 		const source = await response.text();
 		if(source.length > 256_000)return site;
 		const json: unknown = JSON.parse(source);
@@ -209,17 +302,18 @@ const inspectManifest = async (site: SiteInfo): Promise<SiteInfo> => {
 		const title = trim(manifest.name, 120) || trim(manifest.short_name, 120) || site.title;
 		const description = trim(manifest.description, 280) || site.description;
 		let icon = site.icon;
-		if(icon === tangoFallback() && Array.isArray(manifest.icons)){
+		if(Array.isArray(manifest.icons)){
 			const icons = manifest.icons.filter((item): item is Record<string, unknown> =>
 				item !== null && typeof item === 'object' && !Array.isArray(item));
-			const ranked = icons.map(item => {
-				const value = safeResource(item.src, site.manifestUrl!);
-				const size = typeof item.sizes === 'string' ? item.sizes : '';
-				const widest = [...size.matchAll(/(\d+)x(\d+)/g)]
-					.reduce((max, match) => Math.max(max, Math.min(Number(match[1]), Number(match[2]))), 0);
-				return {value, rank: -Math.abs(widest - 192)};
-			}).filter(item => !!item.value).sort((a, b) => b.rank - a.rank);
-			icon = ranked[0]?.value ?? icon;
+			const ranked = icons.map((item) => {
+				const value = safeIconResource(item.src, site.manifestUrl!);
+				if(!value)return null;
+				const sizes = typeof item.sizes === 'string' ? item.sizes : '';
+				const type = typeof item.type === 'string' ? item.type : '';
+				return {value, rank: rankIconCandidate(value, sizes, type)};
+			}).filter((item): item is {value: string; rank: number} => item !== null)
+				.sort((a, b) => b.rank - a.rank);
+			if(ranked[0]?.value)icon = ranked[0].value;
 		}
 		return {...site, title, description, icon, ...(startUrl ? {startUrl} : {})};
 	} catch { return site; }
@@ -241,8 +335,9 @@ export async function inspectSite(value: string, doc?: Document | null): Promise
 			}
 		} catch { /* Most remote sites do not expose CORS metadata; the STomp frame can. */ }
 	}
+	const fallbackFavicon = safeResource('/favicon.ico', new URL(url).origin) ?? tangoFallback();
 	let site = page ? pageInfo(url, page) : previous?.site ?? {
-		url, title: new URL(url).hostname.replace(/^www\./, ''), description: '', icon: tangoFallback(),
+		url, title: new URL(url).hostname.replace(/^www\./, ''), description: '', icon: fallbackFavicon,
 	};
 	site = await inspectManifest(site);
 	const cleaned = cleanSiteInfo(site);
@@ -272,8 +367,170 @@ export const installedSites = (): InstalledSite[] => {
 		if(seen.has(key) || usedIds.has(value.id))return [];
 		seen.add(key);
 		usedIds.add(value.id);
-		return [{...site, id: value.id, kind: value.kind, installedAt: value.installedAt}];
+		const desktopIcon = safeDesktopIconPath(value.desktopIcon);
+		const binPath = safeBinPath(value.binPath);
+		if(desktopIcon)provideIcon(desktopIcon, site.icon);
+		return [{
+			...site,
+			id: value.id,
+			kind: value.kind,
+			installedAt: value.installedAt,
+			...(desktopIcon ? {desktopIcon} : {}),
+			...(binPath ? {binPath} : {}),
+		}];
 	}).slice(0, maxApps);
+};
+
+export const siteSlug = (site: Pick<SiteInfo, 'title' | 'url'>): string => {
+	const fromTitle = site.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+	if(fromTitle)return fromTitle;
+	try {
+		const host = new URL(site.url).hostname.replace(/^www\./i, '').toLowerCase()
+			.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+		if(host)return host;
+	} catch { /* fallback below */ }
+	return 'web-app';
+};
+
+const makeSiteId = (slug: string, existing: readonly InstalledSite[]): string => {
+	const used = new Set(existing.map((entry) => entry.id));
+	const base = slug.slice(0, 40) || 'web-app';
+	if(base.length >= 8 && /^[a-z0-9-]{8,60}$/.test(base) && !used.has(base))return base;
+	const suffix = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ?
+		crypto.randomUUID().slice(0, 8) : Date.now().toString(36).slice(-6) + Math.random().toString(36).slice(2, 4));
+	const candidate = `${base}-${suffix}`.slice(0, 60);
+	return !used.has(candidate) && candidate.length >= 8 ? candidate : `${base}-app-${suffix}`.slice(0, 60);
+};
+
+const iconExtension = (mime: string, source: string, bytes: Uint8Array): string => {
+	const lowerMime = mime.toLowerCase();
+	if(lowerMime.includes('svg'))return '.svg';
+	if(lowerMime.includes('png'))return '.png';
+	if(lowerMime.includes('webp'))return '.webp';
+	if(lowerMime.includes('jpeg') || lowerMime.includes('jpg'))return '.jpg';
+	if(lowerMime.includes('gif'))return '.gif';
+	if(lowerMime.includes('icon'))return '.ico';
+	if(bytes.length >= 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47)return '.png';
+	if(bytes.length >= 4 && bytes[0] === 0x00 && bytes[1] === 0x00 && bytes[2] === 0x01 && bytes[3] === 0x00)return '.ico';
+	if(bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff)return '.jpg';
+	const path = source.split(/[?#]/)[0].toLowerCase();
+	if(path.endsWith('.svg'))return '.svg';
+	if(path.endsWith('.webp'))return '.webp';
+	if(path.endsWith('.jpg') || path.endsWith('.jpeg'))return '.jpg';
+	if(path.endsWith('.gif'))return '.gif';
+	if(path.endsWith('.ico'))return '.ico';
+	return '.png';
+};
+
+const decodeDataImage = (uri: string): {bytes: Uint8Array; mime: string} | null => {
+	const match = /^data:(image\/[a-z0-9.+-]+)(?:;charset=[^;,]+)?(;base64)?,(.*)$/i.exec(uri);
+	if(!match)return null;
+	const mime = match[1].toLowerCase();
+	const isBase64 = Boolean(match[2]);
+	const payload = match[3];
+	try {
+		if(isBase64){
+			const binary = atob(payload);
+			const bytes = new Uint8Array(binary.length);
+			for(let i = 0; i < binary.length; i++)bytes[i] = binary.charCodeAt(i);
+			return {bytes, mime};
+		}
+		return {bytes: new TextEncoder().encode(decodeURIComponent(payload)), mime};
+	} catch {
+		return null;
+	}
+};
+
+const bytesToDataUrl = (bytes: Uint8Array, mime: string): string | null => {
+	if(bytes.length === 0 || bytes.length > 96_000)return null;
+	let binary = '';
+	const chunk = 0x8000;
+	for(let i = 0; i < bytes.length; i += chunk){
+		binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+	}
+	try {
+		return `data:${mime};base64,${btoa(binary)}`;
+	} catch {
+		return null;
+	}
+};
+
+const stageSiteIcon = async (appId: string, iconSource: string): Promise<{desktopIcon?: string; previewIcon?: string}> => {
+	if(!iconSource || iconSource === tangoFallback())return {};
+	let bytes: Uint8Array | null = null;
+	let mime = '';
+	if(iconSource.startsWith('data:image/')){
+		const decoded = decodeDataImage(iconSource);
+		if(!decoded || !decoded.bytes.length || decoded.bytes.length > 512_000)return {};
+		bytes = decoded.bytes;
+		mime = decoded.mime;
+	} else if(/^https?:\/\//i.test(iconSource)){
+		const response = await fetchResource(iconSource, 4000);
+		if(!response)return {};
+		const contentType = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+		const looksImage = !contentType || contentType.startsWith('image/') ||
+			/\.(?:png|svg|ico|webp|jpe?g|gif)(?:[?#]|$)/i.test(iconSource);
+		if(!looksImage || Number(response.headers.get('content-length') || 0) > 512_000)return {};
+		const data = new Uint8Array(await response.arrayBuffer());
+		if(!data.length || data.length > 512_000)return {};
+		bytes = data;
+		mime = contentType.startsWith('image/') ? contentType : '';
+	} else {
+		return {};
+	}
+	const ext = iconExtension(mime, iconSource, bytes);
+	const resolvedMime = mime || (ext === '.svg' ? 'image/svg+xml' : ext === '.ico' ? 'image/x-icon' : ext === '.jpg' ? 'image/jpeg' : `image/${ext.slice(1)}`);
+	const previewIcon = iconSource.startsWith('data:image/') ? iconSource : (bytesToDataUrl(bytes, resolvedMime) ?? iconSource);
+	try {
+		const kernel = await getKernel();
+		await kernel.fs.mkdir(nativeIconsDir, {recursive: true});
+		const fileBase = vibeosDesktopId(appId).replace(/\.desktop$/, '');
+		const guestPath = `${nativeIconsDir}/${fileBase}${ext}`;
+		await kernel.fs.writeFileBytes(guestPath, bytes);
+		provideIcon(guestPath, previewIcon);
+		return {desktopIcon: guestPath, previewIcon};
+	} catch {
+		return {previewIcon};
+	}
+};
+
+const writeSiteCliLauncher = async (site: InstalledSite): Promise<string | undefined> => {
+	const slug = siteSlug(site);
+	const appId = siteAppId(site);
+	const script = `#!/bin/sh\nexec vibeos-open ${appId} "$@"\n`;
+	const dirs = ['/usr/local/bin', KERNEL_HOME + '/.local/bin'];
+	try {
+		const kernel = await getKernel();
+		for(const dir of dirs){
+			try {
+				await kernel.fs.mkdir(dir, {recursive: true});
+				const binPath = `${dir}/${slug}`;
+				await kernel.fs.writeFile(binPath, script);
+				await kernel.vfs.chmod(binPath, 0o755);
+				return binPath;
+			} catch {
+				// Try next writable bin directory.
+			}
+		}
+	} catch {
+		// Kernel filesystem may not be booted yet.
+	}
+	return undefined;
+};
+
+const removeSiteArtifacts = async (site: InstalledSite): Promise<void> => {
+	if(!site.desktopIcon && !site.binPath)return;
+	try {
+		const kernel = await getKernel();
+		if(site.desktopIcon && await kernel.fs.exists(site.desktopIcon)){
+			await kernel.fs.rm(site.desktopIcon);
+		}
+		if(site.binPath && await kernel.fs.exists(site.binPath)){
+			await kernel.fs.rm(site.binPath);
+		}
+	} catch {
+		// Ignore cleanup failures if files are already removed or kernel is absent.
+	}
 };
 
 // the application id and desktop file of an installed site in the user's
@@ -290,13 +547,14 @@ export const siteAppId = (site: InstalledSite): string => {
 };
 export const siteDesktopFile = (site: InstalledSite): {name: string; text: string} => {
 	const id = siteAppId(site);
+	if(site.desktopIcon)provideIcon(site.desktopIcon, site.icon);
 	return {
 		name: vibeosDesktopId(id),
 		text: vibeosDesktopText({
 			id,
 			name: site.title,
 			comment: site.description || site.url,
-			icon: site.icon || 'mimetypes/16/html.png',
+			icon: site.desktopIcon || site.icon || 'mimetypes/16/html.png',
 			categories: ['Network', site.kind === 'pwa' ? 'X-vibeOS-PWA' : 'X-vibeOS-STomp'],
 		}),
 	};
@@ -306,16 +564,29 @@ const writeSiteDesktopFile = (site: InstalledSite): void => {
 	void installUserApplication(file.name, file.text).catch((error: unknown) => console.warn('vibeOS: could not write ' + file.name, error));
 };
 
-export async function installSite(value: string, kind: 'stomp' | 'pwa', doc?: Document | null): Promise<InstalledSite> {
+export async function installSite(
+	value: string,
+	kind: 'stomp' | 'pwa',
+	doc?: Document | null,
+	options?: InstallSiteOptions,
+): Promise<InstalledSite> {
 	if(kind !== 'stomp' && kind !== 'pwa')throw new Error('Unknown web application type');
 	const url = normalizedSiteUrl(value);
-	const site = await inspectSite(value, doc);
+	const inspected = await inspectSite(value, doc);
+	const customTitle = options?.title ? trim(options.title, 120) : '';
+	const site: SiteInfo = customTitle ? {...inspected, title: customTitle} : inspected;
 	const previous = installedSites();
 	const current = previous.find(entry => entry.kind === kind && entry.url === url);
 	if(!current && previous.length >= maxApps)throw new Error('Installed app limit reached');
-	const id = current?.id ?? (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ?
-		crypto.randomUUID() : 'app-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2));
-	const app: InstalledSite = {...site, id, kind, installedAt: current?.installedAt ?? Date.now()};
+	const slug = siteSlug(site);
+	const id = current?.id ?? makeSiteId(slug, previous);
+	let app: InstalledSite = {...site, id, kind, installedAt: current?.installedAt ?? Date.now()};
+	if(kind === 'pwa'){
+		const staged = await stageSiteIcon(siteAppId(app), app.icon);
+		if(staged.desktopIcon)app = {...app, desktopIcon: staged.desktopIcon};
+		const binPath = await writeSiteCliLauncher(app);
+		if(binPath)app = {...app, binPath};
+	}
 	store(installsKey, [...previous.filter((entry) => entry.id !== id), app].slice(-maxApps));
 	writeSiteDesktopFile(app);
 	dispatchAppsChanged();
@@ -330,6 +601,7 @@ export const uninstallSite = (id: string): void => {
 	for(const site of current)if(site.id === id){
 		const name = siteDesktopFile(site).name;
 		void removeUserApplication(name).catch((error: unknown) => console.warn('vibeOS: could not remove ' + name, error));
+		void removeSiteArtifacts(site);
 	}
 	dispatchAppsChanged();
 };

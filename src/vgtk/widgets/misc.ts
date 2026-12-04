@@ -579,6 +579,7 @@ export class GtkNotebook extends GtkContainer {
 			const {child,element:tab}=record,active=this.selected===child;
 			child.element.style.gridArea='page';
 			child.element.style.visibility=active?'':'hidden';
+			child.element.style.opacity=active?'':'0';
 			child.element.style.pointerEvents=active?'':'none';
 			child.element.style.zIndex=active?'1':'0';
 			child.element.toggleAttribute('inert',!active||!child.getProperty('sensitive'));

@@ -16,8 +16,11 @@ export class GtkStack extends GtkContainer {
 		// requisition clone includes their visible contents.
 		Object.assign(this.element.style,{display:'grid',gridTemplateColumns:'minmax(0,1fr)',gridTemplateRows:'minmax(0,1fr)'});
 		for (const [name, child] of this.names) {
+			const active = name === visible;
 			child.element.style.gridArea = '1 / 1';
-			child.element.toggleAttribute('data-vgtk-inactive', name !== visible);
+			child.element.toggleAttribute('data-vgtk-inactive', !active);
+			child.element.style.opacity = active ? '' : '0';
+			child.element.style.pointerEvents = active ? '' : 'none';
 		}
 	}
 	protected override propertyChanged(name: string, value: unknown): void {

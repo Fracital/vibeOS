@@ -35,6 +35,7 @@ import {
 	xfceDirectoryFiles,
 } from './xdgMenu';
 import { getKernel, KERNEL_HOME } from './kernel';
+import { seedElectronApps } from '../electron/index';
 
 export const systemApplicationsDir = '/usr/share/applications';
 export const userApplicationsDir = KERNEL_HOME + '/.local/share/applications';
@@ -908,6 +909,55 @@ const syncNativeFolder = async (fs: KernelFs): Promise<void> => {
 	await Promise.all(stale.map((name) => fs.rm(nativeApplicationsDir + '/' + name)));
 };
 
+const cliAppLaunchers: ReadonlyArray<readonly [command: string, appId: string]> = [
+	['vesktop', 'vesktop'],
+	['spotify', 'spotify'],
+	['code', 'vscode'],
+	['youtube', 'youtube'],
+	['youtube-music', 'youtube-music'],
+	['reddit', 'reddit'],
+	['estrogen', 'estrogen'],
+	['krunk', 'krunk'],
+	['flying-gorilla', 'flying-gorilla'],
+	['fracital', 'fracital'],
+];
+const cliLauncherDirs = ['/usr/local/bin', KERNEL_HOME + '/.local/bin', '/usr/bin'] as const;
+let cliAndElectronSeeded = false;
+
+const syncCliAndElectron = async (fs: KernelFs): Promise<void> => {
+	if (cliAndElectronSeeded) return;
+	const vfs = await getKernel()
+		.then((kernel) => kernel.vfs)
+		.catch(() => null);
+	await Promise.all(
+		cliLauncherDirs.map(async (dir) => {
+			try {
+				await fs.mkdir(dir, { recursive: true });
+				await Promise.all(
+					cliAppLaunchers.map(async ([command, appId]) => {
+						const path = dir + '/' + command;
+						const script = `#!/bin/sh\nexec vibeos-open ${appId} "$@"\n`;
+						await writeIfChanged(fs, path, script);
+						if (vfs) await vfs.chmod(path, 0o755);
+					})
+				);
+			} catch {
+				// skip read-only or unavailable PATH directories
+			}
+		})
+	);
+	try {
+		await seedElectronApps(async (path: string, content: string) => {
+			const slash = path.lastIndexOf('/');
+			if (slash > 0) await fs.mkdir(path.slice(0, slash), { recursive: true });
+			await writeIfChanged(fs, path, content);
+		});
+		cliAndElectronSeeded = true;
+	} catch (error) {
+		console.warn('vibeOS: could not seed Electron app files', error);
+	}
+};
+
 // writes the system folder (vibeOS's files, the XFCE helpers, the native
 // session's files, garcon's menu and .directory files) and reads both
 // folders back; later changes on disk (a file a user writes or deletes)
@@ -955,7 +1005,7 @@ export const syncSystemFolder = (): Promise<void> => {
 							(!state.system.has(path) || suppressedSystemFile(path))
 					);
 				await Promise.all(stale.map((path) => fs.rm(path)));
-				await Promise.all([syncNativeFolder(fs), migrateUserFiles(fs)]);
+				await Promise.all([syncNativeFolder(fs), syncCliAndElectron(fs), migrateUserFiles(fs)]);
 				await rescan(fs, written);
 			} catch (error) {
 				console.warn('vibeOS: could not write the applications folder', error);
