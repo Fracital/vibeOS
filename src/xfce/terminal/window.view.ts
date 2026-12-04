@@ -420,7 +420,11 @@ export class TerminalWindow implements TerminalScreenWindow {
 		// terminal_app_open_window): the session takes the WM client size
 		// and placement from the first visible toplevel, which must already
 		// carry force_resize_window's default size
-		if(!open.dropDown)element.hidden=true;
+		if(!open.dropDown){
+			element.hidden=true;
+			const frame=ctx.root.closest('.vo-window') as HTMLElement|null;
+			if(frame)frame.style.visibility='hidden';
+		}
 		ctx.root.append(element);
 		Object.assign(element.style,{width:'100%',height:'100%',minWidth:'0',minHeight:'0'});
 		Object.assign(this.vbox.element.style,{width:'100%',height:'100%',minWidth:'0',minHeight:'0'});
@@ -1402,6 +1406,8 @@ export class TerminalWindow implements TerminalScreenWindow {
 		this.watchFrameActive();
 		this.setGridSize(p.columns,p.rows);
 		this.active?.forceResizeWindow(this,p.columns,p.rows);
+		const frame=this.ctx.root.closest('.vo-window') as HTMLElement|null;
+		if(frame)frame.style.visibility='';
 		if(p.x!==null||p.y!==null){
 			const monitors=this.ctx.display?.monitors()??[];
 			const screenWidth=Math.max(0,...monitors.map(m=>m.x+m.width)),screenHeight=Math.max(0,...monitors.map(m=>m.y+m.height));

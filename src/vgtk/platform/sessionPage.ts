@@ -153,6 +153,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	function disposeView(id:string):void{
 		logoutGrabs.release(id);
 		const view=views.get(id);if(!view)return;views.delete(id);
+		if(view.window){view.window.element.hidden=true;view.window.element.inert=true;}
 		view.approved=true;view.observer?.disconnect();
 		for(const close of [...(view.children??[])])close();
 		try{view.program?.dispose?.();}finally{view.unmount?.();view.window?.close();view.root.remove();}
@@ -370,9 +371,11 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		const win=view.window;
 		let geometry:NativeCloseGeometry|undefined;
 		if(win&&view.geometry)geometry={...view.geometry,maximized:win.isMaximized(),fullscreen:win.element.classList.contains('vo-xfwm-fullscreen')};
-		// A GtkApplication window (cli:<pid>:<n>) may refuse the close and ask
-		// the user first, so it stays shown until the worker answers.
-		const negotiable=/^cli:[0-9]+:[0-9]+$/.test(id);
+		// Only apps with close-confirmation prompts (mousepad, terminal) need the
+		// frame to stay visible while the worker answers; every other toplevel
+		// hides immediately so the user never sees half-dismantled widgets.
+		const port=view.root.dataset.nativePort;
+		const negotiable=/^cli:[0-9]+:[0-9]+$/.test(id)&&(port==='mousepad'||port==='terminal');
 		// Any other toplevel's close always ends in disposal:
 		// gtk_widget_destroy unmaps it at once and the worker's close (unmap
 		// geometry, the port's queue) finishes after. Waiting for it with the

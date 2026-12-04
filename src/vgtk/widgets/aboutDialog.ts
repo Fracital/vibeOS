@@ -69,29 +69,41 @@ const aboutDialogCss=`
 	max-width: 480px;
 }
 .g-aboutdialog .g-aboutdialog-body {
-	padding: 16px 20px 12px;
-	gap: 8px;
-	align-items: center;
-	text-align: center;
+	padding: 16px 20px 12px !important;
+	gap: 8px !important;
+	align-items: center !important;
+	text-align: center !important;
 }
+.g-aboutdialog .icon-dropshadow {
+	width: 64px !important;
+	height: 64px !important;
+	align-self: center !important;
+	margin: 4px auto 2px !important;
+	display: flex !important;
+	align-items: center !important;
+	justify-content: center !important;
+}
+.g-aboutdialog .icon-dropshadow img,
 .g-aboutdialog img.icon-dropshadow {
 	width: 64px !important;
 	height: 64px !important;
-	object-fit: contain;
-	margin: 4px auto 2px;
-	display: block;
+	object-fit: contain !important;
+	margin: 0 auto !important;
+	display: block !important;
 }
 .g-aboutdialog .g-aboutdialog-name {
 	font-size: 15px;
 	font-weight: 700;
 	line-height: 1.3;
 	text-align: center;
+	align-self: center !important;
 }
 .g-aboutdialog .g-aboutdialog-main {
-	align-items: center;
-	text-align: center;
-	gap: 8px;
-	padding: 2px 0 4px;
+	align-items: center !important;
+	text-align: center !important;
+	gap: 8px !important;
+	padding: 2px 0 4px !important;
+	width: 100% !important;
 }
 .g-aboutdialog .g-aboutdialog-version {
 	font-size: 12px;
@@ -292,16 +304,16 @@ export class GtkAboutDialog extends GtkDialog {
 		content.setProperty('spacing',2);
 		const box=new GtkBox({visible:true,'border-width':5,orientation:'vertical',spacing:12});
 		box.addCssClass('g-aboutdialog-body');
-		this.logo=new GtkImage({visible:true});
+		this.logo=new GtkImage({visible:true,halign:'center'});
 		this.logo.addCssClass('icon-dropshadow');
 		box.packStart(this.logo,false,false);
-		this.nameLabel=new GtkLabel({visible:true,justify:'center',selectable:true});
+		this.nameLabel=new GtkLabel({visible:true,halign:'center',justify:'center',selectable:true});
 		this.nameLabel.addCssClass('g-aboutdialog-name');
 		box.packStart(this.nameLabel,false,false);
 		this.stack=new GtkStack({visible:true,'width-request':400,'height-request':100,'transition-type':'over-up-down','transition-duration':600});
 		const page=new GtkBox({visible:true,orientation:'vertical',spacing:8});
 		page.addCssClass('g-aboutdialog-main');
-		const label=(extra:WidgetProperties)=>new GtkLabel({justify:'center',selectable:true,'no-show-all':true,...extra});
+		const label=(extra:WidgetProperties)=>new GtkLabel({halign:'center',justify:'center',selectable:true,'no-show-all':true,...extra});
 		this.versionLabel=label({});
 		this.versionLabel.addCssClass('g-aboutdialog-version');
 		this.commentsLabel=label({wrap:true,'max-width-chars':60});
