@@ -70,6 +70,7 @@
 html[data-gtk-palette] .vo-gtk-menubar {
 	background: var(--gtk-header-bg);
 	color: var(--gtk-header-fg);
+	border-bottom: 1px solid var(--gtk-borders);
 	box-shadow: none;
 }
 html[data-gtk-palette] .vo-gtk-menubar-item.vo-selected {
@@ -85,8 +86,9 @@ html[data-gtk-palette] .vo-gtk-menubar-menu .vo-gtk-menuitem {
 	padding: 5px;
 }
 html[data-gtk-palette] .vo-gtk-menubar-menu .vo-gtk-menu-separator {
-	margin: 2px 0;
-	background: var(--gtk-menu-bg);
+	height: 1px;
+	margin: 3px 0;
+	background: var(--gtk-borders);
 }
 html[data-gtk-palette] .vo-gtk-menubar-menu .vo-gtk-toggle {
 	margin: 0 6px 0 2px;

@@ -56,6 +56,7 @@ export class ActionsView extends GtkBox {
 		}
 		const button = new GtkToggleButton({ visible: true, name: 'actions-button', relief: 'none' });
 		button.addCssClass('panel-arrow-button');
+		button.addCssClass('panel-actions-button');
 		button.add(new GtkLabel({ visible: true, label: state.title, angle: mode === 1 ? 270 : 0, ellipsize: mode === 2 ? 'end' : 'none' }));
 		this.add(button);
 		// actions_plugin_menu: "toggled" pops up only when becoming active

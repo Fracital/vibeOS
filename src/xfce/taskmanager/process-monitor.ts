@@ -56,11 +56,11 @@ export class XtmProcessMonitor {
 		};
 		ctx.save();
 		ctx.clearRect(0, 0, width, height);
-		// Background
-		ctx.fillStyle = rgba([0.96, 0.96, 0.96], 1);
+		// Background matching Arc / Arc-Dark graph surface
+		ctx.fillStyle = this.darkMode ? '#1e2128' : '#f5f6f7';
 		ctx.fillRect(0, 0, width, height);
-		// Horizontal dashed guide lines at 25%, 50%, 75%
-		ctx.strokeStyle = rgba([0, 0, 0], 0.3);
+		// Horizontal dotted guide lines at 25%, 50%, 75%
+		ctx.strokeStyle = this.darkMode ? 'rgba(255,255,255,0.22)' : 'rgba(0,0,0,0.22)';
 		ctx.lineWidth = 1;
 		ctx.setLineDash([1.5, 1.5]);
 		for (let i = 25; i <= 75; i += 25) {
@@ -104,8 +104,8 @@ export class XtmProcessMonitor {
 		drawSeries(this.history, this.type === 0 ? [1, 0.43, 0] : [0.67, 0.09, 0.32]);
 		if (this.type === 1) drawSeries(this.historySwap, [0.33, 0.04, 0.16]);
 		ctx.restore();
-		// Crisp 1px outer border
-		ctx.strokeStyle = rgba([0, 0, 0], 0.85);
+		// Subtle 1px outer frame border matching Arc / Arc-Dark
+		ctx.strokeStyle = this.darkMode ? '#525763' : '#cfd6e6';
 		ctx.lineWidth = 1;
 		ctx.strokeRect(0.5, 0.5, Math.max(0, width - 1), Math.max(0, height - 1));
 		ctx.restore();
@@ -157,13 +157,14 @@ export class XtmProcessMonitor {
 
 	private paint(cr: CairoImageSurface, createSurface: MonitorSurfaceFactory, width: number, height: number): void {
 		cr.rectangle(0, 0, width, height);
-		this.cairoSetSourceRgb(cr, [0.96, 0.96, 0.96]);
+		if (this.darkMode) cr.setSourceRgba(0x1e / 255, 0x21 / 255, 0x28 / 255, 1);
+		else cr.setSourceRgba(0xf5 / 255, 0xf6 / 255, 0xf7 / 255, 1);
 		cr.fillPreserve();
-		this.cairoSetSourceRgb(cr, [0, 0, 0]);
-		cr.setLineWidth(0.75);
+		this.cairoSetSourceRgba(cr, [0, 0, 0], 0.22);
+		cr.setLineWidth(1);
 		cr.stroke();
 
-		this.cairoSetSourceRgba(cr, [0, 0, 0], 0.3);
+		this.cairoSetSourceRgba(cr, [0, 0, 0], 0.22);
 		cr.setLineWidth(1);
 		cr.setDash([1.5]);
 		for (let i = 25; i <= 75; i += 25) {

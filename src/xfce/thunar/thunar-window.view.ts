@@ -61,7 +61,7 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	const removeApplicationCss=installThunarApplicationCss(root.element.ownerDocument);
 	root.element.classList.add('thunar','g-window');root.element.style.height='100%';root.element.style.minHeight='0';
 	const menubar=new GtkMenuBar({visible:true});
-	const toolbar=new GtkToolbar({'toolbar-style':'icons','icon-size':'large-toolbar',hexpand:true,visible:true});
+	const toolbar=new GtkToolbar({'toolbar-style':'icons','icon-size':'small-toolbar',hexpand:true,visible:true});
 	const pane=new GtkPaned({orientation:'horizontal',position:170,visible:true,vexpand:true,hexpand:true});
 	const side=new GtkScrolledWindow({visible:true,'hscrollbar-policy':'never','vscrollbar-policy':'automatic'});
 	side.setShadowType('in');
@@ -420,7 +420,7 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	function makeTool(id:string):GtkToolButton{
 		const old=toolButtons.get(id);if(old)return old.button;
 		const [label,action]=actions[id]??[id];
-		const image=new GtkImage({visible:true,'icon-size':24});
+		const image=new GtkImage({visible:true,'icon-size':16,'pixel-size':16});
 		const button=new GtkToolButton({visible:true,label,'tooltip-text':label,sensitive:!!action||id==='menu'});button.setIconWidget(image);
 		button.connect('clicked',()=>{if(action)run(action);else if(id==='menu')openMenu(button,Object.values(menus).flat())});
 		if(id==='back'||id==='forward'){
@@ -446,7 +446,7 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 		try{
 			menubar.setVisible(next.menubar);csdUpdate(next.menubar);status.setVisible(next.statusbar);
 			headerBar?.setWindowIcons({minimize:next.icons['window-minimize'],maximize:next.icons['window-maximize'],restore:next.icons['window-restore'],close:next.icons['window-close']});pane.setProperty('position',next.separator);
-			toolbar.setIconSize(next.smallIcons?'small-toolbar':'large-toolbar');
+			toolbar.setIconSize('small-toolbar');
 			if(shortcutIcon.size!==next.shortcutIconSize){shortcutIcon.size=next.shortcutIconSize;col.queueResize()}
 			if(toolbarSpec!==next.toolbar+'|'+next.menubar){
 				toolbarSpec=next.toolbar+'|'+next.menubar;
@@ -459,7 +459,8 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 				if(!next.menubar&&!toolbar.getChildren().includes(makeTool('menu')))toolbar.insert(makeTool('menu'),-1);
 			}
 			for(const [id,{button,image}] of toolButtons){
-				image.setProperty('icon-size',next.smallIcons?16:24);
+				image.setProperty('icon-size',16);
+				image.setProperty('pixel-size',16);
 				image.setProperty('icon-surface',next.toolbarIconSurfaces[id]);
 				image.setProperty('symbolic',next.toolbarIconSymbolic[id]);
 				image.setProperty('src',next.icons[id]??'');

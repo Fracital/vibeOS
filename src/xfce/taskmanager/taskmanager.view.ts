@@ -72,6 +72,11 @@ export function createView(context: ViewContext): ViewProgram {
 	};
 	const content = new GtkBox({ orientation: 'vertical', vexpand: true, hexpand: true });
 	content.addCssClass('xtm-process-window');
+	const style = document.createElement('style');
+	style.textContent = '.xtm-process-window > .g-toolbar { padding: 4px 6px; }'
+		+ ' .xtm-process-window > .g-toolbar .g-entry > button { padding: 0 4px; min-width: 18px; min-height: 18px; }'
+		+ ' .xtm-process-window > .g-toolbar .g-entry > button img { width: 16px; height: 16px; max-width: 16px; max-height: 16px; object-fit: contain; }';
+	content.element.append(style);
 	const toolbar = new GtkToolbar({ orientation: 'horizontal', 'toolbar-style': 'both-horiz', 'icon-size': 'small-toolbar' });
 	const settingsButton = new GtkToolButton({ 'tooltip-text': 'Settings' });
 	const settingsIcon = new GtkImage({ 'icon-name': 'preferences-system-symbolic', 'pixel-size': 16 });
@@ -257,7 +262,9 @@ export function createView(context: ViewContext): ViewProgram {
 	filter.setIconFromIconName('primary', 'edit-find-symbolic');
 	filter.setIconActivatable('primary', false);
 	filter.setIconSensitive('primary', false);
-	filter.setIconFromIconName('secondary', 'edit-clear');
+	filter.setIconFromIconName('secondary', 'edit-clear-symbolic');
+	filter.setIconActivatable('secondary', false);
+	filter.setIconSensitive('secondary', false);
 	filter.connect('icon-press', (_entry, position) => { if (position === 'secondary' && filter.getText()) { filter.setText(''); filter.grabFocus(); } });
 	filter.grabFocus();
 

@@ -37,8 +37,8 @@ export class ApplicationsMenuView extends GtkToggleButton {
 		super({ visible: true, relief: 'none', name: 'applicationmenu-button', 'tooltip-text': state.tooltip });
 		this.activateMenu = activate;
 		this.addCssClass('panel-convenience-button');
+		this.addCssClass('panel-applicationsmenu-button');
 		this.box = new GtkBox({ visible: true, orientation: 'horizontal', spacing: 4 });
-		this.box.element.style.padding = '0 4px';
 		this.add(this.box);
 		this.image = new GtkImage({ visible: true, src: state.icon, 'pixel-size': state.iconSize });
 		this.box.packStart(this.image, !state.showButtonTitle, !state.showButtonTitle);

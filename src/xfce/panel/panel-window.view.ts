@@ -40,6 +40,48 @@ function installPanelBaseCss(document: Document): void {
 	min-width: 16px;
 	min-height: 16px;
 }
+/* Class-based horizontal padding so GtkWidget.measure() requisition clones
+   (which strip id attributes) measure the exact rendered button width. */
+.xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button.panel-applicationsmenu-button,
+.xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button.panel-clock-button,
+.xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button.panel-actions-button {
+	padding: 0 6px;
+	border-radius: 0;
+}
+.xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button#applicationmenu-button > .g-box > .g-label,
+.xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button#applicationmenu-button > .g-box > .g-image,
+.xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button#clock-button > .g-label,
+.xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button#clock-button > .g-image,
+.xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button#actions-button > .g-label,
+.xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button#actions-button > .g-image {
+	padding-left: 0;
+	padding-right: 0;
+}
+/* Keep workspace pager buttons subtle inside dark panels instead of solid accent blue. */
+.xfce4-panel.panel.background[data-vgtk-theme-scope] .pager .g-button {
+	padding: 0 6px;
+	border-radius: 0;
+}
+.xfce4-panel.panel.background[data-vgtk-theme-scope] .pager .g-button.checked {
+	background-color: rgba(0, 0, 0, 0.28);
+	color: #d8dde4;
+	box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+.xfce4-panel.panel.background[data-vgtk-theme-scope] .pager .g-button.checked:hover {
+	background-color: rgba(0, 0, 0, 0.35);
+	color: #ffffff;
+}
+/* Flat XFCE tasklist buttons with clean bottom indicator instead of rounded pill chrome. */
+.xfce4-panel.panel.background[data-vgtk-theme-scope] .tasklist > .g-button.tasklist-button {
+	border-radius: 0;
+	padding: 0 4px;
+	box-shadow: none;
+}
+.xfce4-panel.panel.background[data-vgtk-theme-scope] .tasklist > .g-button.tasklist-button.checked {
+	border-radius: 0;
+	background-color: rgba(0, 0, 0, 0.25);
+	box-shadow: inset 0 -2px var(--vgtk-color-theme_selected_bg_color, #5294e2);
+}
 .xfce4-panel.background[data-vgtk-theme-scope].marching-ants-dashed { border: 1px dashed #ff0000 !important; }
 .xfce4-panel.background[data-vgtk-theme-scope].marching-ants-dotted { border: 1px dotted #ff0000 !important; }
 `;

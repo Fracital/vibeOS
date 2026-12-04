@@ -254,7 +254,7 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 			// thunar_window_create_toolbar_item_from_action uses GTK_ICON_SIZE_LARGE_TOOLBAR,
 			// not a forced pixel size. Tab and pathbar gadgets retain their own requests.
 			const natural=action!=='close-tab'&&!action.startsWith('path-');
-			const size=action==='close-tab'?16:smallIcons?16:24;
+			const size=action==='close-tab'||smallIcons||symbolic?16:24;
 			const result=await services.icons.lookup(action==='close-tab'?name:symbolic?name+'-symbolic':name,size,scale(),{symbolic:action==='close-tab'||symbolic,...(natural?{natural:true}:{})}).catch(()=>undefined)
 				??await services.icons.lookup(name,size,scale(),natural?{natural:true}:undefined).catch(()=>undefined);
 			icons[action]=result?.url??'';

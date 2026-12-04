@@ -569,18 +569,6 @@
 	cursor: var(--vo-cursor-nwse, nwse-resize);
 }
 
-.vo-resize-bottom-right::after {
-	content: '';
-	position: absolute;
-	width: 11px;
-	height: 11px;
-	right: 5px;
-	bottom: 5px;
-	background: repeating-linear-gradient(135deg, transparent 0, transparent 3px, #8a8a8a 3px, #8a8a8a 4px);
-	opacity: 0.75;
-	pointer-events: none;
-}
-
 .vo-web-app {
 	display: flex;
 	flex-direction: column;

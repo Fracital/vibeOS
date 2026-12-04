@@ -11,6 +11,9 @@ export const thunarApplicationCss = `
 .thunar .standard-view.drop-active { border-width: 2px !important; }
 .thunar .split-view-inactive-pane .view { background-color: var(--vgtk-color-theme_unfocused_bg_color) !important; }
 .thunar .g-headerbar .g-toolbar { background: none !important; }
+.thunar .g-toolbar { padding: 2px 4px !important; min-height: 30px !important; }
+.thunar .g-toolbar .g-toolbutton > button { min-width: 26px !important; min-height: 26px !important; padding: 3px 5px !important; }
+.thunar .g-toolbar .g-toolbutton > button img { width: 16px !important; height: 16px !important; max-width: 16px !important; max-height: 16px !important; }
 .thunar #example { border-radius: 10px !important; }
 .thunar .thunar-search-bar { padding: 4px 6px; border-bottom: 1px solid var(--vgtk-color-borders, rgba(0, 0, 0, 0.15)); }
 .thunar .thunar-search-bar .thunar-search-count { opacity: 0.75; font-size: 0.9em; padding: 0 4px; }

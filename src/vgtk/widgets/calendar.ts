@@ -48,11 +48,24 @@ export class GtkCalendar extends GtkWidget{
 		const {year,month,day}=this.getDate(),locale=this.getProperty<string>('locale'),weekStart=this.getProperty<number>('week-start'),weeks=this.getProperty<boolean>('show-week-numbers');
 		const header=document.createElement('div');header.className='g-header';
 		Object.assign(header.style,{display:'flex',justifyContent:'space-between',alignItems:'center'});
-		const change=!this.getProperty('no-month-change'),title=document.createElement('span');
-		title.className='g-label';title.textContent=new Intl.DateTimeFormat(locale,{month:'long',year:'numeric',timeZone:'UTC'}).format(utcDate(year,month,1));
-		if(change)header.append(this.button('\u00ab','g-button',()=>this.move(-12)),this.button('\u2039','g-button',()=>this.move(-1)));
-		header.append(title);
-		if(change)header.append(this.button('\u203a','g-button',()=>this.move(1)),this.button('\u00bb','g-button',()=>this.move(12)));
+		const change=!this.getProperty('no-month-change');
+		const monthLabel=document.createElement('span');
+		monthLabel.className='g-label';monthLabel.textContent=new Intl.DateTimeFormat(locale,{month:'long',timeZone:'UTC'}).format(utcDate(year,month,1));
+		Object.assign(monthLabel.style,{flex:'0 1 auto',padding:'0 4px'});
+		const yearLabel=document.createElement('span');
+		yearLabel.className='g-label';yearLabel.textContent=String(year);
+		Object.assign(yearLabel.style,{flex:'0 0 auto',padding:'0 4px'});
+		const spacer=document.createElement('span');
+		spacer.style.flex='1 1 auto';
+		if(change){
+			const prevMonth=this.button('\u2039','g-button',()=>this.move(-1));prevMonth.setAttribute('aria-label','Previous month');
+			const nextMonth=this.button('\u203a','g-button',()=>this.move(1));nextMonth.setAttribute('aria-label','Next month');
+			const prevYear=this.button('\u2039','g-button',()=>this.move(-12));prevYear.setAttribute('aria-label','Previous year');
+			const nextYear=this.button('\u203a','g-button',()=>this.move(12));nextYear.setAttribute('aria-label','Next year');
+			header.append(prevMonth,monthLabel,nextMonth,spacer,prevYear,yearLabel,nextYear);
+		}else{
+			header.append(monthLabel,spacer,yearLabel);
+		}
 		header.hidden=!this.getProperty('show-heading');
 		const grid=document.createElement('div');grid.className='g-grid';
 		Object.assign(grid.style,{display:'grid',gridTemplateColumns:'repeat('+(weeks?8:7)+',1fr)'});
@@ -60,8 +73,13 @@ export class GtkCalendar extends GtkWidget{
 			if(weeks)grid.append(document.createElement('span'));
 			for(let i=0;i<7;i++){const label=document.createElement('span');label.className='day-name';label.textContent=new Intl.DateTimeFormat(locale,{weekday:'short',timeZone:'UTC'}).format(utcDate(2024,0,7+(weekStart+i)%7));grid.append(label);}
 		}
-		for(const [index,date] of calendarGrid(year,month,weekStart).entries()){
-			if(weeks&&index%7===0){const n=document.createElement('span');n.className='week-number';n.textContent=String(isoWeek(date));grid.append(n);}
+		const days=calendarGrid(year,month,weekStart);
+		for(const [index,date] of days.entries()){
+			if(weeks&&index%7===0){
+				// ISO-8601 weeks start on Monday, so a Sunday-start row's first cell
+				// belongs to the previous week. Use the middle day of the row instead.
+				const n=document.createElement('span');n.className='week-number';n.textContent=String(isoWeek(days[index+3]));grid.append(n);
+			}
 			const cell=this.button(String(date.day),'g-day day',()=>{
 				if(!date.current){if(!change)return;this.selectMonth(date.month,date.year);}
 				this.selectDay(date.day);

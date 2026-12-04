@@ -348,7 +348,8 @@ export class ThemeEngine {
 				// but the renderer paints only the cursor text aligned area.
 				// Never attach these outline parameters to its entire viewport
 				// or the DOM item tab stop. Keep rule specificity and cascade.
-					const ordinary=selectors.map(selector=>selector+gate+':where(:not(.g-treeview,.g-iconview,.g-iconview > .g-cell))');
+					const isUniversal=rule.selector.trim()==='*';
+					const ordinary=selectors.map(selector=>selector+gate+(isUniversal?':where(:not(.g-treeview,.g-iconview,.g-iconview > .g-cell,.g-entry,input.g-entry-text,.g-calendar))':':where(:not(.g-treeview,.g-iconview,.g-iconview > .g-cell))'));
 				output.push(ordinary.join(',')+'{'+focus.join(';')+'}');
 				const cellGate=':where(.g-iconview[data-vgtk-icon-keyfocus]:focus-within:not(.backdrop,.backdrop *)) > :where(.g-cell[data-vgtk-icon-cursor]) > :where([data-vgtk-icon-focus])';
 				const cellSelectors=selectors.filter(selector=>!selector.includes('::')).map(selector=>selector+cellGate);

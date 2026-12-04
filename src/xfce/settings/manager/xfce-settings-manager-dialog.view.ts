@@ -55,6 +55,7 @@ function addTitledButton(dialog: GtkDialog, text: string, response: number): Gtk
 export function createView(context: ViewContext): ViewProgram {
 	// C 180-286: xfce_settings_manager_dialog_init.
 	const dialog = new GtkDialog({ title: 'Settings', visible: true, decorated: false });
+	dialog.addCssClass('xfce-settings-manager-dialog');
 	dialog.element.style.width = '100%';
 	dialog.element.style.height = '100%';
 	dialog.element.style.display = 'flex';
@@ -97,7 +98,10 @@ export function createView(context: ViewContext): ViewProgram {
 	categoryViewport.addCssClass('xfceiconview');
 	const css = document.createElement('style');
 	css.textContent = '.xfceiconview.view .g-cell:hover { box-shadow: inset 0 -1px 1px currentColor; border-left: 1px solid transparent; border-right: 1px solid transparent; }'
-		+ ' .xfceiconview.view .g-iconview .g-cell { cursor: pointer; }';
+		+ ' .xfceiconview.view .g-iconview .g-cell { cursor: pointer; }'
+		+ ' .xfceiconview.view .g-iconview .g-cell > span { display: flex; align-items: center; justify-content: flex-start; }'
+		+ ' .xfce-settings-manager-dialog .dialog-action-area { padding: 2px 6px 6px 6px; gap: 6px; }'
+		+ ' .xfce-settings-manager-dialog .dialog-action-area > button { min-height: 28px; min-width: 72px; padding: 4px 12px; }';
 	dialog.element.append(css);
 
 	// C 357-400: response. Every response but NONE and HELP saves the size
@@ -262,7 +266,7 @@ export function createView(context: ViewContext): ViewProgram {
 			model, visible: true, 'item-orientation': 'horizontal', margin: 0, 'single-click-activate': true,
 			'item-width': TEXT_WIDTH + ICON_WIDTH, 'text-column': COLUMN_NAME, 'pixbuf-column': COLUMN_GICON,
 			'pixbuf-size': ICON_WIDTH, 'text-wrap-width': TEXT_WIDTH, 'text-wrap-mode': 'word',
-			'tooltip-column': COLUMN_TOOLTIP, 'row-spacing': 6, 'column-spacing': 6,
+			'tooltip-column': COLUMN_TOOLTIP, spacing: 6, 'row-spacing': 6, 'column-spacing': 6,
 		});
 		box.add(iconview);
 		const category: CategoryView = { id: data.id, box, iconview, model, items: data.items, rows: new Map() };

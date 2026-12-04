@@ -3,7 +3,7 @@
 // frameCreateTitlePixmap and frameDrawWin, and src/client.c clientGetButtonPixmap. The vendored
 // Arc themes live in themes/arc/ (GPL-3.0, see themes/arc/SOURCE). The vibeOS themes
 // (Default, Dark, Light) stay CSS themes in desktop.css and xfceLayout.css.
-import { xfconf, xfwmThemeNames, validButtonLayout } from './xfconf';
+import { xfconf, xfconfDefaults, xfwmThemeNames, validButtonLayout } from './xfconf';
 import type { XfwmThemeName } from './xfconf';
 import { parseFontName } from './gtkTheme';
 import { assetUrl } from './types';
@@ -210,13 +210,19 @@ export const createXfwmEngine = (root: HTMLElement, layer: HTMLElement): XfwmEng
 	const alignment = (): string => {
 		const fixed = theme?.rc.get('title_alignment')?.toLowerCase();
 		if (fixed === 'left' || fixed === 'right' || fixed === 'center') return fixed;
-		return xfconf.getProperty('xfwm4', '/general/title_alignment');
+		const configured = xfconf.getProperty('xfwm4', '/general/title_alignment');
+		if (theme && configured === xfconfDefaults.xfwm4['/general/title_alignment']) return 'center';
+		return configured;
 	};
 	const titleFont = () => {
-		const font = parseFontName(xfconf.getProperty('xfwm4', '/general/title_font'));
+		const raw = xfconf.getProperty('xfwm4', '/general/title_font');
+		const isPixmapDefault = Boolean(theme && raw === xfconfDefaults.xfwm4['/general/title_font']);
+		const font = parseFontName(isPixmapDefault ? 'Sans Bold 9' : raw);
 		const dpi = xfconf.getProperty('xsettings', '/Xft/DPI');
-		// vibeOS draws the Default 10 pt title at 14px; keep that ratio for all themes.
-		const px = Math.round(font.size * 1.4 * ((dpi > 0 ? dpi : 96) / 96) * 10) / 10;
+		// vibeOS draws the Default 10 pt title at 14px; pixmap themes (Arc) use standard Pango pt-to-px.
+		const px = isPixmapDefault
+			? Math.round(font.size * ((dpi > 0 ? dpi : 96) / 72) * 10) / 10
+			: Math.round(font.size * 1.4 * ((dpi > 0 ? dpi : 96) / 96) * 10) / 10;
 		return { ...font, px, css: `${font.italic ? 'italic ' : ''}${font.weight} ${px}px ${font.cssFamily}` };
 	};
 
@@ -481,13 +487,24 @@ export const createXfwmEngine = (root: HTMLElement, layer: HTMLElement): XfwmEng
 			part.style.width = Math.max(0, geometry[i][1]) + 'px';
 		});
 		if (title) {
-			const start = cornerLeft + x3 + hoffset;
-			Object.assign(title.style, {
-				left: start + 'px',
-				width: Math.max(0, cornerLeft + x4 - start) + 'px',
-				right: 'auto',
-				textAlign: 'left',
-			});
+			const align = alignment();
+			if (rcBool(theme, 'full_width_title', true) && align === 'center' && logical < w3 - 2 * horizontal) {
+				const start = cornerLeft + x3 + horizontal;
+				Object.assign(title.style, {
+					left: start + 'px',
+					width: Math.max(0, cornerLeft + x4 - start - horizontal) + 'px',
+					right: 'auto',
+					textAlign: 'center',
+				});
+			} else {
+				const start = cornerLeft + x3 + hoffset;
+				Object.assign(title.style, {
+					left: start + 'px',
+					width: Math.max(0, cornerLeft + x4 - start) + 'px',
+					right: 'auto',
+					textAlign: 'left',
+				});
+			}
 		}
 		const menu = buttons.get('menu');
 		if (menu) {
