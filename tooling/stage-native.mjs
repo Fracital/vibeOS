@@ -1148,8 +1148,9 @@ const stage = (spec) => {
 			import {build} from 'vite';
 			await build({configFile:false,publicDir:false,logLevel:'error',build:{
 				outDir:process.argv[1],emptyOutDir:true,copyPublicDir:false,target:'es2022',
+				minify:true,
 				lib:{entry:'src/vgtk/platform/worker.ts',formats:['es'],fileName:()=> 'native-port-worker.mjs'},
-				rollupOptions:{output:{inlineDynamicImports:true}},sourcemap:false,
+				rollupOptions:{output:{chunkFileNames:'w.[hash].mjs'}},sourcemap:false,
 			}});
 		`;
 		try {

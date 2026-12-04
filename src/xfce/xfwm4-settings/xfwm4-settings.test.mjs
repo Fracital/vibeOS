@@ -298,3 +298,14 @@ test('tree view sorting is stable and sort_changed keeps equal neighbours', () =
 	const moved = [{n: 'b', l: ''}, {n: 'c', l: 'Super+D'}, {n: 'a', l: 'Alt+F4'}, {n: 'd', l: 'Ctrl+F1'}];
 	assert.equal(sortChangedPosition(moved, 1, label, 'ascending'), 3);
 });
+
+test('startup theme selection does not publish fallback button_layout before binding start', async () => {
+	const channel = new Channel({'/general/theme': 'Arc', '/general/button_layout': 'O|SHMC'});
+	const {model, published} = create(channel, new Channel({'/providers': ['xfwm4'], '/xfwm4/custom/override': true}),
+		themeFiles({'/usr/share/themes': {Default: '', Arc: ''}}));
+	await model.constructed();
+	assert.equal(published.settings.length, 1);
+	assert.equal(published.settings[0].button_layout, 'O|SHMC');
+	assert.equal(published.settings[0].theme, 'Arc');
+	model.dispose();
+});

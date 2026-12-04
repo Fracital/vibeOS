@@ -24,7 +24,12 @@ export class WorkspaceSettingsView extends DialogView {
 		const nameColumn = new GtkTreeViewColumn({title: 'Workspace Name', textColumn: 1, expand: true, editable: true});
 		tree.appendColumn(nameColumn);
 		nameColumn.connect('edited', (_column, path, name) => this.context.send('rename', {index: (path as number[])[0], name: String(name)}));
-		const scroll = new GtkScrolledWindow();
+		const scroll = new GtkScrolledWindow({'shadow-type': 'in', vexpand: true, 'height-request': 140});
+		scroll.element.style.minHeight = '140px';
+		scroll.element.style.flex = '1 1 auto';
+		scroll.element.style.boxSizing = 'border-box';
+		scroll.element.style.border = '1px solid var(--vgtk-color-borders, #cfd6e6)';
+		scroll.element.style.backgroundColor = 'var(--vgtk-color-theme_base_color, #ffffff)';
 		scroll.add(tree);
 		general.packStart(frame('Names', scroll), true, true);
 		this.names = names;

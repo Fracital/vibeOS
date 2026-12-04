@@ -152,7 +152,7 @@ export class SettingsBindings {
 				if (this.options.notifyStart) await this.changed?.(binding.key, next, true);
 			}
 			this.started = true;
-			if (!this.disposed) this.publish(this.snapshot());
+			if (this.started && !this.disposed) this.publish(this.snapshot());
 		} catch (error) {
 			this.dispose();
 			throw error;
@@ -213,7 +213,7 @@ export class SettingsBindings {
 		this.values[key] = object as string | boolean | number;
 		await toggled?.();
 		await this.write(binding, object as string | boolean | number);
-		if (!this.disposed) this.publish(this.snapshot());
+		if (this.started && !this.disposed) this.publish(this.snapshot());
 	}
 
 	// A handler changing another widget (gtk_toggle_button_set_active):

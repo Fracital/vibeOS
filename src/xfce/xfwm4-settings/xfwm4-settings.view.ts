@@ -62,17 +62,31 @@ export class XfwmSettingsView extends DialogView {
 
 		// Style tab
 		const style = this.page('_Style', false);
-		this.themeTree.appendColumn(new GtkTreeViewColumn({title: 'Theme', textColumn: 0}));
-		const themeScroll = new GtkScrolledWindow({'width-request':200});
+		this.themeTree.appendColumn(new GtkTreeViewColumn({title: 'Theme', textColumn: 0, expand: true}));
+		const themeScroll = new GtkScrolledWindow({
+			'shadow-type': 'in',
+			'width-request': 180,
+			'height-request': 260,
+			vexpand: true,
+		});
+		themeScroll.element.style.minWidth = '180px';
+		themeScroll.element.style.minHeight = '260px';
+		themeScroll.element.style.flex = '1 1 auto';
+		themeScroll.element.style.boxSizing = 'border-box';
+		themeScroll.element.style.border = '1px solid var(--vgtk-color-borders, #cfd6e6)';
+		themeScroll.element.style.backgroundColor = 'var(--vgtk-color-theme_base_color, #ffffff)';
 		themeScroll.add(this.themeTree);
-		style.setProperty('spacing',12);
-		style.packStart(frame('The_me', themeScroll));
-		const styleOptions = box();
-		const font = this.font = new GtkFontButton();
+		style.setProperty('spacing', 12);
+		style.packStart(frame('The_me', themeScroll), false, true);
+		const styleOptions = box(true, 18);
+		const fontBox = box();
+		const font = this.font = new GtkFontButton({hexpand: true});
+		font.element.style.width = '100%';
 		font.connect('choose-font', () => this.context.send('font-list'));
 		font.connect('font-set', () => this.set('title_font', font.getFontName()));
 		this.updateWith(values => font.setFontName(String(values.title_font)));
-		styleOptions.packStart(frame('Title fon_t', font));
+		fontBox.packStart(font, false, true);
+		styleOptions.packStart(frame('Title fon_t', fontBox));
 		const alignment = this.alignmentBox = box();
 		const titlebar = this.titlebar = new TitlebarLayout(value => this.set('button_layout', value));
 		// xfwm_settings_title_button_alignment_changed follows the combo row.
@@ -105,14 +119,18 @@ export class XfwmSettingsView extends DialogView {
 		// Keyboard tab
 		const keyboard = this.page('_Keyboard');
 		keyboard.packStart(label('Define shortcuts to perform _window manager actions:'));
-		const actionColumn = new GtkTreeViewColumn({title: 'Action', textColumn: nameColumn, sortable: true, sortColumnId: nameColumn});
+		const actionColumn = new GtkTreeViewColumn({title: 'Action', textColumn: nameColumn, sortable: true, sortColumnId: nameColumn, expand: true});
 		const labelTreeColumn = new GtkTreeViewColumn({title: 'Shortcut', textColumn: labelColumn, sortable: true, sortColumnId: labelColumn});
 		this.sortColumns = [actionColumn, labelTreeColumn];
 		for (const column of this.sortColumns) {
 			column.connect('clicked', () => this.columnSort(column.getProperty<number>('sortColumnId')));
 			this.shortcutTree.appendColumn(column);
 		}
-		const shortcuts = new GtkScrolledWindow();
+		const shortcuts = new GtkScrolledWindow({'shadow-type': 'in', vexpand: true, 'height-request': 220});
+		shortcuts.element.style.minHeight = '220px';
+		shortcuts.element.style.boxSizing = 'border-box';
+		shortcuts.element.style.border = '1px solid var(--vgtk-color-borders, #cfd6e6)';
+		shortcuts.element.style.backgroundColor = 'var(--vgtk-color-theme_base_color, #ffffff)';
 		shortcuts.add(this.shortcutTree);
 		const list = box(true, 6);
 		list.packStart(shortcuts, true, true);
@@ -139,6 +157,7 @@ export class XfwmSettingsView extends DialogView {
 
 		// Focus tab
 		const focus = this.page('_Focus');
+		focus.setProperty('spacing', 18);
 		const focusModel = box();
 		const focusRadios = box(false, 12);
 		focusRadios.setProperty('homogeneous',true);
@@ -162,15 +181,16 @@ export class XfwmSettingsView extends DialogView {
 
 		// Advanced tab
 		const advanced = this.page('Ad_vanced');
+		advanced.setProperty('spacing', 18);
 		const snap = box();
-		const snapChecks = box(false, 0);
+		const snapChecks = box(false, 12);
 		this.check(snapChecks, 'snap_to_border', 'To screen _borders', false, true);
 		this.check(snapChecks, 'snap_to_windows', 'To other _windows', false, true);
 		snap.packStart(snapChecks);
 		this.scale(snap, 'snap_width', 'Dis_tance:', 5, 100, 'Small', 'Wide');
 		advanced.packStart(frame('Windows snapping', snap));
 		const wrap = box();
-		const wrapChecks = box(false, 0);
+		const wrapChecks = box(false, 12);
 		this.check(wrapChecks, 'wrap_workspaces', 'With the mouse _pointer', false, true);
 		this.check(wrapChecks, 'wrap_windows', 'With a _dragged window', false, true);
 		wrap.packStart(wrapChecks);
@@ -179,7 +199,7 @@ export class XfwmSettingsView extends DialogView {
 		const wrapChildren = wrap.getChildren();
 		wrapChildren[wrapChildren.length - 2]?.setProperty('selectable', true);
 		advanced.packStart(frame('Wrap workspaces when reaching the screen edge', wrap));
-		const hide = box(false, 0);
+		const hide = box(false, 12);
 		this.check(hide, 'box_move', 'When _moving', false, true);
 		this.check(hide, 'box_resize', 'When _resizing', false, true);
 		advanced.packStart(frame('Hide content of windows', hide));

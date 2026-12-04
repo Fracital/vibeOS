@@ -26,22 +26,52 @@ const rgbaOf=(value:XfconfValue):GdkRGBA|undefined=>{
 };
 
 
+const xfdesktopSettingsCss = `
+.vgtk-theme .xfdesktop-settings-wallpaper-scroll,
+.xfdesktop-settings-wallpaper-scroll {
+	min-height: 220px;
+	width: 100%;
+	box-sizing: border-box !important;
+	border: 1px solid var(--vgtk-color-borders, #cfd6e6);
+	border-radius: 2px;
+	background-color: var(--vgtk-color-theme_base_color, var(--gtk-base, #ffffff));
+}
+.vgtk-theme .xfdesktop-settings-tree-scroll,
+.xfdesktop-settings-tree-scroll {
+	min-height: 110px;
+	width: 100%;
+	box-sizing: border-box !important;
+	border: 1px solid var(--vgtk-color-borders, #cfd6e6);
+	border-radius: 2px;
+	background-color: var(--vgtk-color-theme_base_color, var(--gtk-base, #ffffff));
+}
+`;
+
+function ensureXfdesktopSettingsStyle(doc: Document | null): void {
+	const head = doc?.head;
+	if (!head || typeof head.querySelector !== 'function') return;
+	if (head.querySelector('style[data-xfdesktop-settings-css]')) return;
+	const style = doc.createElement('style');
+	style.setAttribute('data-xfdesktop-settings-css', '');
+	style.textContent = xfdesktopSettingsCss;
+	head.append(style);
+}
+
 export function createView(ctx:ViewContext):ViewProgram{
 	const widgets=new Map<string,GtkWidget>();let applying=false;
 	const register=<T extends GtkWidget>(id:string,w:T):T=>{widgets.set(id,w);w.setProperty('name',id);return w;};
 	const root=new GtkBox({orientation:'vertical',spacing:2,...visible});
-	Object.assign(root.element.style,{height:'100%',minWidth:'0',minHeight:'0',boxSizing:'border-box',overflow:'hidden'});ctx.root.append(root.element);
+	ensureXfdesktopSettingsStyle(root.element.ownerDocument);
+	Object.assign(root.element.style,{width:'100%',height:'100%',minWidth:'0',minHeight:'0',boxSizing:'border-box',overflow:'hidden'});ctx.root.append(root.element);
 	const notebook=new GtkNotebook({...visible,...margins(6),hexpand:true,vexpand:true});
 	root.packStart(notebook,true,true);
-	// The notebook's content is constrained to the dialog rather than taking
-	// the entire shortcut grid's natural height.
-	Object.assign(notebook.element.style,{display:'flex',flexDirection:'column',minHeight:'0',minWidth:'0'});
-	// The GTK notebook allocates its page stack below the tab strip. Its
-	// scrolled children must not dictate the dialog's minimum content size.
+	// Keep flex-basis auto so natural height measurement includes tab pages,
+	// while min-height 0 and overflow hidden prevent bleeding over actions.
+	Object.assign(notebook.element.style,{display:'flex',flexDirection:'column',flex:'1 1 auto',minHeight:'0',minWidth:'0',overflow:'hidden'});
 	const stack=notebook.element.querySelector<HTMLElement>(':scope > .g-stack')!;
-	Object.assign(stack.style,{flex:'1 1 0',minHeight:'0',minWidth:'0',gridTemplateRows:'minmax(0,1fr)',gridTemplateColumns:'minmax(0,1fr)'});
+	Object.assign(stack.style,{flex:'1 1 auto',minHeight:'0',minWidth:'0',gridTemplateRows:'minmax(0,1fr)',gridTemplateColumns:'minmax(0,1fr)'});
 	const box=(orientation:'horizontal'|'vertical',spacing=0,props:WidgetProperties={})=>new GtkBox({orientation,spacing,...visible,...props});
-	const page=(spacing:number)=>{const p=box('vertical',spacing,margins(12));Object.assign(p.element.style,{minHeight:'0',minWidth:'0'});return p;};
+	const page=(spacing:number)=>{const p=box('vertical',spacing,margins(12));Object.assign(p.element.style,{minHeight:'0',minWidth:'0',boxSizing:'border-box',overflowY:'auto'});return p;};
 	const tip=(text?:string):WidgetProperties=>text?{'tooltip-text':text}:{};
 	const check=(id:string,label:string,active=false,props:WidgetProperties={})=>{
 		const w=register(id,new GtkCheckButton({label,'use-underline':true,active,...visible,...props}));
@@ -144,9 +174,11 @@ export function createView(ctx:ViewContext):ViewProgram{
 	const wallpapers=new GtkListStore();
 	const iconview=register('iconview_imagelist',new GtkIconView({...visible,model:wallpapers,'text-column':-1,'pixbuf-column':0,'tooltip-column':2,'selection-mode':'browse','column-spacing':1,'row-spacing':1,'item-padding':10,margin:2}));
 	const scroll=new GtkScrolledWindow({...visible,hexpand:true,vexpand:true,'shadow-type':'etched-in'});
-	scroll.add(iconview);background.packStart(scroll,true,true);scroll.element.style.minHeight='0';
+	scroll.addCssClass('xfdesktop-settings-wallpaper-scroll');
+	scroll.add(iconview);background.packStart(scroll,true,true);Object.assign(scroll.element.style,{flex:'1 1 220px',minHeight:'220px'});
 	iconview.connect('selection-changed',()=>{if(applying)return;const path=iconview.getSelectedPaths()[0];const iter=path&&wallpapers.getIter(path);if(iter)ctx.send('image',String(wallpapers.get(iter,1)));});
 	const grid=new GtkGrid({...visible,'row-spacing':6,'column-spacing':12});
+	Object.assign(grid.element.style,{alignItems:'center',width:'100%'});
 	const folder=register('btn_folder',new GtkFileChooserButton({...visible,action:'select-folder',title:'Select a Directory','tooltip-text':'Choose the folder to select wallpapers from.',hexpand:true}));
 	let chooser:GtkFileChooserDialog|undefined;let releaseChooser:(()=>void)|undefined;
 	folder.connect('choose-file',()=>{
@@ -177,6 +209,7 @@ export function createView(ctx:ViewContext):ViewProgram{
 	grid.attach(color('color2_btn',false,'Select Second Color',black,tip('Specifies the "right" or "bottom" color of the gradient.')),3,1);
 	grid.attach(check('chk_apply_to_all','Apply to all _workspaces',true),6,1);background.packStart(grid);
 	const cycle=box('horizontal',12);
+	cycle.element.style.alignItems='center';
 	cycle.packStart(check('chk_cycle_backdrop','Change the _background ',false,tip('Automatically select a different background from the current directory.')));
 	cycle.packStart(combo('combo_cycle_backdrop_period',['in seconds:','in minutes:','in hours:','at start up','every hour','every day','chronologically'],1,tip('Specify how often the background will change.')));
 	cycle.packStart(spin('spin_backdrop_time',1,65535,1,10,10,tip('Amount of time before a different background is selected.')));
@@ -199,8 +232,9 @@ export function createView(ctx:ViewContext):ViewProgram{
 	addChecks(winOptions,[['chk_show_winlist_sticky_once','Show s_ticky windows only in active workspace'],['chk_show_urgent_windows_section','Show a section listing all _urgent windows on other workspaces'],['chk_show_add_remove_workspaces','Show a_dd and remove workspace options in list',true]]);
 	winMenu.packStart(winOptions);menus.packStart(frame('Window List Menu',winMenu));notebook.appendPage(menus,tab('_Menus'));
 	// Desktop icons.
-	const icons_page=page(8);const typeRow=box('horizontal',6);const comboIcons=combo('combo_icons',['None','Minimized application icons','File/launcher icons'],2);typeRow.packStart(mlabel('Icon _type:',comboIcons));typeRow.packStart(comboIcons);icons_page.packStart(typeRow);
+	const icons_page=page(8);const typeRow=box('horizontal',6);typeRow.element.style.alignItems='center';const comboIcons=combo('combo_icons',['None','Minimized application icons','File/launcher icons'],2);typeRow.packStart(mlabel('Icon _type:',comboIcons));typeRow.packStart(comboIcons);icons_page.packStart(typeRow);
 	const appearance=new GtkGrid({...visible,'margin-start':12,'margin-top':6,'row-spacing':6,'column-spacing':12});
+	appearance.element.style.alignItems='center';
 	const iconSizeSpin=spin('spin_icon_size',16,192,2,48,10);appearance.attach(mlabel('Icon _size:',iconSizeSpin),0,0);appearance.attach(iconSizeSpin,1,0);
 	appearance.attach(check('chk_custom_font_size','Fo_nt size:'),0,1);appearance.attach(spin('spin_font_size',2,144,1,12,10),1,1);
 	appearance.attach(check('chk_custom_font_color','Font co_lor:'),0,2);
@@ -211,7 +245,7 @@ export function createView(ctx:ViewContext):ViewProgram{
 	appearance.attach(check('chk_show_tooltips','Show icon toolt_ips. Size:',true),0,4);appearance.attach(spin('spin_tooltip_size',0,256,4,64,8,tip('Size of the tooltip preview image.')),1,4);
 	icons_page.packStart(frame('Appearance',appearance,'box_icons_appearance_settings'));
 	const behavior=box('vertical',6,{'margin-start':12,'margin-top':6});
-	const orient=box('horizontal',6);const orientCombo=combo('combo_orientation',['Top Left Vertical','Top Left Horizontal','Top Right Vertical','Top Right Horizontal','Bottom Left Vertical','Bottom Left Horizontal','Bottom Right Vertical','Bottom Right Horizontal']);orient.packStart(mlabel('Placement _direction:',orientCombo));orient.packStart(orientCombo);behavior.packStart(orient);
+	const orient=box('horizontal',6);orient.element.style.alignItems='center';const orientCombo=combo('combo_orientation',['Top Left Vertical','Top Left Horizontal','Top Right Vertical','Top Right Horizontal','Bottom Left Vertical','Bottom Left Horizontal','Bottom Right Vertical','Bottom Right Horizontal']);orient.packStart(mlabel('Placement _direction:',orientCombo));orient.packStart(orientCombo);behavior.packStart(orient);
 	addChecks(behavior,[['primary','Show icons only on _primary display'],['chk_single_click','Single click to _activate items'],['chk_single_click_underline','_Underline text on hover',false,12],['chk_confirm_icon_sorting','Show confirmation dialog before arran_ging icons',true]]);
 	icons_page.packStart(frame('Behavior',behavior,'box_icons_behavior_settings'));notebook.appendPage(icons_page,tab('Desktop _Icons'));
 	// File/Launcher icons.
@@ -242,8 +276,8 @@ export function createView(ctx:ViewContext):ViewProgram{
 	const column=new GtkTreeViewColumn({textColumn:1,iconColumn:0,iconSize:16,spacing:6,expand:true,toggleColumn:2,toggleSensitiveColumn:3,toggleRenderer:toggle});
 	column.connect('toggled',(_c,path:number[])=>ctx.send('special-toggle',[...path]));
 	treeView.appendColumn(column);
-	const treeScroll=new GtkScrolledWindow({...visible,'margin-start':12,'margin-top':6,'shadow-type':'etched-in',vexpand:true});treeScroll.add(treeView);
-	const treeFrame=frame('Default Icons',treeScroll);Object.assign(treeFrame.element.style,{display:'flex',flexDirection:'column'});treeScroll.element.style.flex='1 1 0';fileContent.packStart(treeFrame,true,true);files.packStart(fileContent,true,true);notebook.appendPage(files,tab('_File/Launcher Icons'));
+	const treeScroll=new GtkScrolledWindow({...visible,'margin-start':12,'margin-top':6,'shadow-type':'etched-in',vexpand:true});treeScroll.addCssClass('xfdesktop-settings-tree-scroll');treeScroll.add(treeView);
+	const treeFrame=frame('Default Icons',treeScroll);Object.assign(treeFrame.element.style,{display:'flex',flexDirection:'column'});Object.assign(treeScroll.element.style,{flex:'1 1 auto',minHeight:'110px'});fileContent.packStart(treeFrame,true,true);files.packStart(fileContent,true,true);notebook.appendPage(files,tab('_File/Launcher Icons'));
 	// xfdesktop_keyboard_shortcut_settings_init: the libxfce4ui editor over
 	// the worker's GtkAccelMap. Lookups come from the snapshot the worker
 	// sends when the editor is built; gtk_accel_map_foreach_unfiltered and
@@ -287,14 +321,15 @@ export function createView(ctx:ViewContext):ViewProgram{
 			iconSource:name=>editorIcons[name],
 			warning:(domain,text)=>ctx.send('warn',{domain,message:text}),
 		});
-		Object.assign(shortcuts.element.style,{minHeight:'0',minWidth:'0'});
+		Object.assign(shortcuts.element.style,{flex:'1 1 auto',minHeight:'0',minWidth:'0'});
 		keyboard.packStart(shortcuts,true,true);
 	};notebook.appendPage(keyboard,tab('_Keyboard Shortcuts'));
 	// The action area: _Help (secondary, response -11) and _Close (-3).
-	const actions=box('horizontal',6,margins(2));
+	const actions=box('horizontal',6,{'margin-top':0,'margin-bottom':6,'margin-start':6,'margin-end':6});
+	Object.assign(actions.element.style,{flexShrink:'0',alignItems:'center'});
 	const help=new GtkButton({label:'_Help','use-underline':true,...visible,image:icon('help-browser')});help.connect('clicked',()=>ctx.send('response',GTK_RESPONSE_HELP));
 	const close=new GtkButton({label:'_Close','use-underline':true,...visible,image:icon('window-close-symbolic')});close.connect('clicked',()=>ctx.send('response',GTK_RESPONSE_ACCEPT));
-	actions.packStart(help);actions.packEnd(close);root.packEnd(actions);
+	actions.packStart(help,false,false);actions.packEnd(close,false,false);root.packEnd(actions,false,true);
 	// GtkDialog's Escape binding and XfceTitledDialog's Ctrl+w and Ctrl+W
 	// run "close", which sends the dialog a delete event.
 	const keydown=(event:KeyboardEvent)=>{

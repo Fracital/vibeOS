@@ -33,7 +33,7 @@
 // page attaches to window.parent.vibeosGtkWm before any program starts,
 // and every program gets VIBEOS_GTK_WM=1.
 // ?fresh=1 deletes the stored home directory first.
-// ?bus=js opts into the experimental JavaScript bus; the WASM bus is the default.
+// ?bus=wasm opts into the WASM bus; the JavaScript bus (GDBusDaemon) is the default.
 // ?bus=page runs the WASM bus on this page instead of in its own Worker
 // (the fallback when that Worker cannot start).
 import { DBusWasmRouter, startBusWorker, startProcess } from './dbus-wasm-host.mjs';
@@ -542,7 +542,7 @@ async function waitForXfconfd({ pid, ready }) {
 async function startBus(metadata) {
 	const onLine = (who, stream, text)=>log(`[${who}${stream === 'stderr' ? ' stderr' : ''}] ${text}`);
 	if(query.get('bus') !== 'page') {
-		const implementation = query.get('bus') === 'js' ? 'js' : 'wasm';
+		const implementation = query.get('bus') === 'wasm' ? 'wasm' : 'js';
 		let activatable = [], dropOnNativeOwner = [];
 		if (implementation === 'js') {
 			const { loadServices, nativeActivationPolicy } = await import('./dbus-activation.mjs');

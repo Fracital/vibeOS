@@ -14,50 +14,63 @@ const escapeMarkup=(s:string)=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;').repl
 type ThemeSnapshot = {rows: ThemeRow[]; selected?: string};
 
 const appearanceCss = `
+.vgtk-theme .xfce4-appearance-list-frame,
 .xfce4-appearance-list-frame {
 	display: flex;
 	flex-direction: column;
+	width: 100%;
+	box-sizing: border-box !important;
 	gap: 0 !important;
 	min-height: 0;
 }
+.vgtk-theme .xfce4-appearance-list-scroll,
 .xfce4-appearance-list-scroll {
+	width: 100%;
+	margin: 0 !important;
 	border: 1px solid var(--vgtk-color-borders, #cfd6e6);
 	border-bottom: none;
 	border-radius: 2px 2px 0 0;
 	background-color: var(--vgtk-color-theme_base_color, var(--gtk-base, #ffffff));
-	box-sizing: border-box;
+	box-sizing: border-box !important;
 }
+.vgtk-theme .xfce4-appearance-inline-toolbar,
 .xfce4-appearance-inline-toolbar {
 	display: flex;
 	flex-direction: row;
 	align-items: center;
 	width: 100%;
+	margin: 0 !important;
 	padding: 4px 6px;
-	box-sizing: border-box;
+	box-sizing: border-box !important;
 	background-color: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #eceff1));
 	border: 1px solid var(--vgtk-color-borders, #cfd6e6);
 	border-radius: 0 0 2px 2px;
 }
+.vgtk-theme .xfce4-appearance-inline-toolbar > button,
 .xfce4-appearance-inline-toolbar > button {
 	min-height: 26px;
 	min-width: 0;
 	padding: 2px 10px;
-	box-sizing: border-box;
+	box-sizing: border-box !important;
 }
+.vgtk-theme .xfce4-appearance-sync-row,
 .xfce4-appearance-sync-row {
 	display: flex;
 	flex-direction: row;
 	align-items: center;
+	justify-content: space-between;
+	width: 100%;
 	gap: 12px;
-	margin-top: 8px;
+	box-sizing: border-box !important;
 }
+.vgtk-theme .xfce4-appearance-sync-labels,
 .xfce4-appearance-sync-labels {
 	display: inline-flex;
 	flex-direction: row;
 	align-items: baseline;
 	flex: 0 1 auto;
-	gap: 4px;
 }
+.vgtk-theme .xfce4-appearance-link-button,
 .xfce4-appearance-link-button {
 	color: var(--vgtk-color-link_color, #5294e2) !important;
 	text-decoration: underline !important;
@@ -65,13 +78,14 @@ const appearanceCss = `
 	border: none !important;
 	box-shadow: none !important;
 	padding: 0 !important;
-	margin: 0 4px !important;
+	margin: 0 !important;
 	min-width: 0 !important;
 	min-height: 0 !important;
 	height: auto !important;
 	font: inherit !important;
 	cursor: pointer;
 }
+.vgtk-theme .xfce4-appearance-link-button:hover,
 .xfce4-appearance-link-button:hover {
 	opacity: 0.85;
 }
@@ -154,9 +168,9 @@ export function createAppearanceView(context: ViewContext): ViewProgram {
 	// Use a local GtkButton action (never browser navigation) until that API lands.
 	const stylePage = page('Style');
 	const style = themeList(stylePage,'ui');
-	const syncRow = new GtkBox({orientation:'horizontal',visible:false,'margin-top':8});
+	const syncRow = new GtkBox({orientation:'horizontal',visible:false,hexpand:true,'margin-top':8});
 	syncRow.addCssClass('xfce4-appearance-sync-row');
-	const labelBox = new GtkBox({orientation:'horizontal',visible:true,halign:'start'});
+	const labelBox = new GtkBox({orientation:'horizontal',spacing:4,visible:true,halign:'start',valign:'center'});
 	labelBox.addCssClass('xfce4-appearance-sync-labels');
 	labelBox.packStart(new GtkLabel({label:'Set matching',visible:true}),false,false);
 	const link = new GtkButton({label:'Xfwm4 theme',relief:'none',visible:true});
@@ -167,21 +181,22 @@ export function createAppearanceView(context: ViewContext): ViewProgram {
 	labelBox.packStart(link,false,false);
 	labelBox.packStart(new GtkLabel({label:'if there is one',visible:true}),false,false);
 	syncRow.packStart(labelBox,false,false);
-	const sync = new GtkSwitch({active:false,visible:true});
-	sync.element.style.marginLeft = 'auto';
+	const sync = new GtkSwitch({active:false,visible:true,valign:'center'});
 	sync.element.setAttribute('aria-label','Set matching Xfwm4 theme if there is one');
-	syncRow.packStart(sync,false,false);
+	syncRow.packEnd(sync,false,false);
 	stylePage.packStart(syncRow,false,true);
 	sync.connect('notify::active',()=>sendBinding('/Xfce/SyncThemes',sync.getActive()));
 	bound.set('/Xfce/SyncThemes',value=>sync.setActive(value === true));
 
 	const icons = themeList(page('Icons'),'icon');
 	const fonts = page('Fonts');
-	for (const [path,label,title] of [
+	for (const [index, [path,label,title]] of ([
 		['/Gtk/FontName','Default Font','Select a default font'],
 		['/Gtk/MonospaceFontName','Default Monospace Font','Select a default monospace font'],
-	] as const) {
-		fonts.packStart(new GtkLabel({label,visible:true,xalign:0}),false,true);
+	] as const).entries()) {
+		const heading = new GtkLabel({label,visible:true,xalign:0,'margin-top':index > 0 ? 6 : 0});
+		heading.element.style.fontWeight = 'bold';
+		fonts.packStart(heading,false,true);
 		const button = new GtkFontButton({title,visible:true,'margin-start':12});
 		button.connect('choose-font',()=>context.send('choose-font',{path,current:button.getFontName()}));
 		button.connect('font-set',()=>sendBinding(path,button.getFontName()));
@@ -190,14 +205,16 @@ export function createAppearanceView(context: ViewContext): ViewProgram {
 	}
 
 	const settings = page('Settings');
-	settings.packStart(new GtkLabel({label:'Menus and Buttons',visible:true,xalign:0}),false,true);
+	const settingsHeading = new GtkLabel({label:'Menus and Buttons',visible:true,xalign:0});
+	settingsHeading.element.style.fontWeight = 'bold';
+	settings.packStart(settingsHeading,false,true);
 	for (const [path,label] of [
 		['/Gtk/ButtonImages','Show images on buttons'],
 		['/Gtk/MenuImages','Show images in menus'],
 		['/Gtk/CanChangeAccels','Enable editable accelerators'],
 		['/Gtk/DialogsUseHeader','Enable header bars in dialogs'],
 	] as const) {
-		const check = new GtkCheckButton({label,visible:true,'margin-start':12});
+		const check = new GtkCheckButton({label,visible:true,halign:'start','margin-start':12});
 		check.connect('toggled',()=>sendBinding(path,check.getActive()));
 		settings.packStart(check,false,true);
 		bound.set(path,value=>check.setActive(value === true));

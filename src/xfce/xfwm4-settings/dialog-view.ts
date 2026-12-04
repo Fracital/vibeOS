@@ -27,6 +27,10 @@ export const frame = (title: string, child: GtkWidget): GtkFrame => {
 	const widget = new GtkFrame({'shadow-type': 'none'});
 	const text = title.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 	widget.setLabelWidget(new GtkLabel({label: '<b>' + text + '</b>', 'use-markup': true, 'use-underline': true, xalign: 0}));
+	widget.element.style.display = 'flex';
+	widget.element.style.flexDirection = 'column';
+	child.setProperty('margin-start', 12);
+	child.setProperty('margin-top', 6);
 	widget.add(child);
 	return widget;
 };
@@ -46,10 +50,15 @@ export class DialogView {
 	constructor(context: ViewContext) {
 		this.context = context;
 		this.root.packStart(this.notebook, true, true);
-		const actions = box(false);
+		const actions = box(false, 6);
+		actions.setProperty('margin-start', 6);
+		actions.setProperty('margin-end', 6);
+		actions.setProperty('margin-bottom', 6);
 		// xfwm4-dialog.glade _Help and _Close (use_underline), Alt+H and Alt+C.
 		const help = new GtkButton({label: '_Help', 'use-underline': true});
 		const close = new GtkButton({label: '_Close', 'use-underline': true});
+		help.element.style.minWidth = '80px';
+		close.element.style.minWidth = '80px';
 		help.connect('clicked', () => this.context.send('help'));
 		close.connect('clicked', () => this.response(0));
 		actions.packStart(help);
@@ -157,6 +166,7 @@ export class DialogView {
 		const caption = label(text);
 		parent.packStart(caption);
 		const row = box(false, 12);
+		row.element.style.alignItems = 'center';
 		row.setProperty('margin-start', 12);
 		row.packStart(label('<i>' + low + '</i>', true));
 		const widget = new GtkScale({min, max, step: 1, 'draw-value': false, name: key, hexpand: true});
