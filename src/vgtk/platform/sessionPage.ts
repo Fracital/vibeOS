@@ -330,8 +330,10 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			frame.remove();
 			Object.assign(frame.style,{position:'',visibility:'',left:'',top:'',width:'100%',height:'100%'});
 			Object.assign(dialog.element.style,{width:'100%',height:'100%',boxSizing:'border-box'});
+			const parentIcon=view.window?.element.querySelector<HTMLImageElement>(':scope > .vo-titlebar > .vo-title-icon')?.getAttribute('src')||undefined;
 			win=api.openWindow({
 				title:String(dialog.getProperty('title')),appId:'native-'+portId,
+				icon:parentIcon,
 				width:width>0?width:undefined,height:height>0?height:undefined,
 				resizable:Boolean(dialog.getProperty('resizable')),
 				...nativeWindowHints({geometryHints:windowGeometryRequest(dialog.element)?.hints}),
@@ -339,9 +341,8 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				render(window){window.content.append(frame);},
 			});
 			if(view.window)win.setTransientFor(view.window);
-			// gtk_window_set_icon_name on a dialog (xfce4-terminal's Preferences
-			// sets org.xfce.terminal) is its frame's icon, as for a toplevel
-			const iconName=dialog.getProperty<string>('icon-name'),resolveIdentity=window.vibeosNativeShell?.resolveWindowIdentity;
+			// gtk_window_set_icon_name (or GtkAboutDialog's logo-icon-name) is its frame's icon.
+			const iconName=dialog.getProperty<string>('icon-name')||dialog.getProperty<string>('logo-icon-name'),resolveIdentity=window.vibeosNativeShell?.resolveWindowIdentity;
 			let identityWait:Promise<unknown>|undefined;
 			if(iconName&&view.programName&&resolveIdentity){
 				const dialogWin=win;

@@ -73,10 +73,9 @@ async function boot() {
 	const workbench = await import(APP_BASE + '/out/vs/workbench/workbench.web.main.internal.js');
 	const { create, URI } = workbench;
 
-	const extensionNames = await loadExtensionList();
-	const additionalBuiltinExtensions = extensionNames.map((name) =>
-		URI.parse(APP_BASE + '/extensions/' + name)
-	);
+	// VS Code discovers the built-in extensions under webEndpointUrlTemplate/extensions/
+	// automatically; only pass vibeos-fs in additionalBuiltinExtensions to avoid 32 duplicate warnings.
+	const additionalBuiltinExtensions = [URI.parse(APP_BASE + '/extensions/vibeos-fs')];
 
 	const folderUri = URI.from({ scheme: 'vibeos', authority: '', path: folderPath });
 

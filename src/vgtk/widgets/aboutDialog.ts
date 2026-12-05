@@ -69,24 +69,24 @@ const aboutDialogCss=`
 	max-width: 480px;
 }
 .g-aboutdialog .g-aboutdialog-body {
-	padding: 16px 20px 12px !important;
+	padding: 20px 24px 12px !important;
 	gap: 8px !important;
 	align-items: center !important;
 	text-align: center !important;
 }
 .g-aboutdialog .icon-dropshadow {
-	width: 64px !important;
-	height: 64px !important;
+	width: 128px !important;
+	height: 128px !important;
 	align-self: center !important;
-	margin: 4px auto 2px !important;
+	margin: 4px auto 6px !important;
 	display: flex !important;
 	align-items: center !important;
 	justify-content: center !important;
 }
 .g-aboutdialog .icon-dropshadow img,
 .g-aboutdialog img.icon-dropshadow {
-	width: 64px !important;
-	height: 64px !important;
+	width: 128px !important;
+	height: 128px !important;
 	object-fit: contain !important;
 	margin: 0 auto !important;
 	display: block !important;
@@ -158,19 +158,24 @@ const aboutDialogCss=`
 	padding: 8px 12px;
 	gap: 4px 12px;
 }
+.vgtk-theme .g-aboutdialog[data-vgtk] .dialog-action-area,
 .g-aboutdialog .dialog-action-area {
-	display: flex;
-	align-items: center;
-	gap: 6px;
-	padding: 10px 20px 12px;
-	border-top: 1px solid var(--vgtk-color-borders, rgba(0, 0, 0, 0.12));
-	box-sizing: border-box;
+	display: flex !important;
+	align-items: center !important;
+	gap: 6px !important;
+	padding: 8px 12px 12px 12px !important;
+	border-top: none !important;
+	width: 100% !important;
+	box-sizing: border-box !important;
 }
+.vgtk-theme .g-aboutdialog[data-vgtk] .dialog-action-area button,
 .g-aboutdialog .dialog-action-area button {
-	min-height: 28px;
-	min-width: 72px;
-	padding: 4px 12px;
-	box-sizing: border-box;
+	min-height: 28px !important;
+	min-width: 72px !important;
+	padding: 4px 14px !important;
+	margin: 0 !important;
+	box-sizing: border-box !important;
+	flex: 0 0 auto !important;
 }
 `;
 

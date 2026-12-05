@@ -496,6 +496,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		stickButton.title = 'Always on visible workspace';
 		stickButton.setAttribute('aria-label', 'Always on visible workspace');
 		stickButton.setAttribute('aria-pressed', 'false');
+		if(spec.resizable === false){
+			maxButton.hidden = true;
+			maxButton.dataset.xfwmHidden = 'true';
+		}
 		// The browser's integrated tab strip keeps exactly its minimize, maximize and close controls.
 		if(spec.chrome)controls.append(minButton, maxButton, closeButton);
 		else controls.append(stickButton, shadeButton, minButton, maxButton, closeButton);
@@ -1034,6 +1038,14 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 					return;
 				}
 				transientParents.set(element, parent.element);
+				// Match xfwm4: transient non-resizable dialogs (About, MessageDialog)
+				// do not show Minimize or Maximize buttons on their titlebar.
+				if(spec.resizable === false){
+					minButton.hidden = true;
+					minButton.dataset.xfwmHidden = 'true';
+					maxButton.hidden = true;
+					maxButton.dataset.xfwmHidden = 'true';
+				}
 				if(Number(element.style.zIndex) <= Number(parent.element.style.zIndex)){
 					topWindow++;
 					element.style.zIndex = String(stackBase(element) + topWindow);
