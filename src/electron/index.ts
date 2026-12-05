@@ -72,10 +72,6 @@ export {
 	type WebPreferences,
 } from './browserWindow';
 export {
-	launchVSCode,
-	type LaunchVSCodeOptions,
-} from './vscodeLauncher';
-export {
 	contextBridge,
 	createIpcBus,
 	ipcMain,

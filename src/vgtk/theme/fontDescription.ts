@@ -34,7 +34,18 @@ export function parseFontDescription(value:string):PangoFontDescription{
 	result.families=rest.replace(/,$/,'').split(',').map(s=>s.trim()).filter(Boolean);
 	return result;
 }
+function cssFontFamilyToken(family:string):string{
+	const lower=family.trim().toLowerCase();
+	if(lower==='sans'||lower==='sans-serif')return 'var(--vgtk-font-family, "Open Sans", sans-serif)';
+	if(lower==='monospace'||lower==='mono')return 'var(--vgtk-monospace, "Inconsolata", monospace)';
+	if(lower==='serif')return 'serif';
+	return JSON.stringify(family);
+}
 export function fontDescriptionStyle(value:string):Partial<CSSStyleDeclaration>{
 	const d=parseFontDescription(value);
-	return {fontFamily:d.families.map(f=>JSON.stringify(f)).join(','),fontSize:d.absolute?d.size+'px':'calc('+d.size+' * var(--vgtk-point-size, 1.3333333333333333px))',fontWeight:String(d.weight),fontStyle:d.style,fontStretch:d.stretch,lineHeight:'normal'};
+	const mapped=d.families.map(cssFontFamilyToken);
+	const fontFamily=mapped.length>0
+		?(mapped.some(f=>f.includes('sans-serif')||f.includes('monospace')||f==='serif')?mapped.join(','):mapped.join(',')+', var(--vgtk-font-family, "Open Sans", sans-serif)')
+		:'var(--vgtk-font-family, "Open Sans", sans-serif)';
+	return {fontFamily,fontSize:d.absolute?d.size+'px':'calc('+d.size+' * var(--vgtk-point-size, 1.3333333333333333px))',fontWeight:String(d.weight),fontStyle:d.style,fontStretch:d.stretch,lineHeight:'normal'};
 }

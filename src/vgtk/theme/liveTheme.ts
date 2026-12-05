@@ -29,7 +29,7 @@ export const structureCss=`
 .vgtk-theme .g-menu > .g-separator,.vgtk-theme .g-menu > [role="separator"] {min-height:1px;height:1px;margin:3px 0;padding:0;border:0;background-color:var(--vgtk-color-borders,var(--gtk-borders,rgba(128,128,128,0.25)))}
 .vgtk-theme .g-menu .g-accelerator {margin-inline-start:auto;padding-inline-start:20px;opacity:0.65;white-space:nowrap;text-align:end}
 .vgtk-theme .g-tooltip[hidden] {display:none!important}
-.vgtk-theme button,.vgtk-theme input {font:inherit;color:inherit;box-sizing:content-box}
+.vgtk-theme button,.vgtk-theme input,.vgtk-theme select,.vgtk-theme textarea {font:inherit;color:inherit;box-sizing:content-box}
 .vgtk-theme input.g-entry-text,.vgtk-theme input.g-entry-text:focus,.vgtk-theme input.g-entry-text:focus-visible {border:0;background:transparent;padding:0;outline:none;box-shadow:none;border-radius:0}
 .vgtk-theme .g-entry input {min-width:0}
 .vgtk-theme .vgtk-entry-icon {padding:0;border:0;margin:0;min-height:0;min-width:0;background:transparent;box-shadow:none;background-size:16px 16px;background-repeat:no-repeat;background-position:center;mask-size:16px 16px;mask-repeat:no-repeat;mask-position:center}
@@ -221,7 +221,8 @@ export class LiveTheme {
 			for(const r of [...spinRules,...entryRules,...arrowRules])if(r)iconCss.push(r);
 		}
 		if(this.disposed||generation!==this.generation)return;
-		const css=iconCss.join('\n')+'\n'+declarations.join('\n')+'\n'+structureCss.replaceAll('.vgtk-theme','.'+this.scope)+'\n.'+this.scope+'{--vgtk-button-images:'+(buttonImages?'1':'0')+';--vgtk-primary-button-warps-slider:'+(primaryButtonWarpsSlider===false?'0':'1')+';--vgtk-long-press-time:'+(defaults?.longPressTime??500)+';--vgtk-dnd-drag-threshold:'+(dragThreshold??8)+';--vgtk-keynav-use-caret:'+(keynavUseCaret?'1':'0')+';--vgtk-cursor-blink:'+(cursorBlink===false?'0':'1')+';--vgtk-cursor-blink-time:'+(cursorBlinkTime??1200)+';--vgtk-cursor-blink-timeout:'+(cursorBlinkTimeout??10)+';--vgtk-point-size:'+dpi/72+'px;font-family:'+JSON.stringify(selected.name)+';font-size:'+metrics.px+'px;font-weight:'+description.weight+';font-style:'+description.style+';line-height:'+metrics.height+'px}\n'+result.css;
+		const fontFamilyCss=/^sans(?:-serif)?$/i.test(selected.name)?'"Open Sans",sans-serif':JSON.stringify(selected.name)+',"Open Sans",sans-serif';
+		const css=iconCss.join('\n')+'\n'+declarations.join('\n')+'\n'+structureCss.replaceAll('.vgtk-theme','.'+this.scope)+'\n.'+this.scope+'{--vgtk-button-images:'+(buttonImages?'1':'0')+';--vgtk-primary-button-warps-slider:'+(primaryButtonWarpsSlider===false?'0':'1')+';--vgtk-long-press-time:'+(defaults?.longPressTime??500)+';--vgtk-dnd-drag-threshold:'+(dragThreshold??8)+';--vgtk-keynav-use-caret:'+(keynavUseCaret?'1':'0')+';--vgtk-cursor-blink:'+(cursorBlink===false?'0':'1')+';--vgtk-cursor-blink-time:'+(cursorBlinkTime??1200)+';--vgtk-cursor-blink-timeout:'+(cursorBlinkTimeout??10)+';--vgtk-point-size:'+dpi/72+'px;--vgtk-font-family:'+fontFamilyCss+';--vgtk-monospace:"Inconsolata",monospace;font-family:var(--vgtk-font-family);font-size:'+metrics.px+'px;font-weight:'+description.weight+';font-style:'+description.style+';line-height:'+metrics.height+'px}\n'+result.css;
 		await this.install({css,theme,font,unsupported:[...description.unsupported,...result.unsupported],fonts:[metrics.px+'px '+JSON.stringify(selected.name)],namedColors:result.namedColors,textFontOptions:gtkTextFontOptions(font,dpi,this.language,antialias??-1,hinting??-1,hintStyle,rgba)});
 	}
 	dispose():void{

@@ -20,7 +20,7 @@ export class GtkCalendar extends GtkWidget{
 		const now=new Date();
 		super({year:now.getFullYear(),month:now.getMonth(),day:now.getDate(),'show-heading':true,'show-day-names':true,'no-month-change':false,'show-week-numbers':false,locale:'en-US','week-start':0,...properties},'calendar');
 		this.element.tabIndex=0;
-		this.element.style.fontFamily='var(--vgtk-font-family, var(--vo-ui-font, "Noto Sans", sans-serif))';
+		this.element.style.fontFamily='var(--vgtk-font-family, var(--vo-ui-font, "Open Sans", sans-serif))';
 		this.element.style.fontSize='12px';
 		this.render();
 	}

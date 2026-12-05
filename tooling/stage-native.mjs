@@ -1116,7 +1116,16 @@ const stage = (spec) => {
 			return `stage-native: ERROR ${spec.label}: stale process device ABI in ${stale.join(', ')}. Relink with bash wasm/xfce/vibeos-session-wasm/build-vibeos-session-wasm.sh --stage=3 before staging.`;
 		}
 	}
-	const components = spec.components.map((id) => ({ id, ...componentTable[id], ...spec.overrides?.[id] }));
+	const fallbackLicenses = join(root, '.parity/xfce-demo-licenses');
+	const components = spec.components.map((id) => {
+		const base = { id, ...componentTable[id], ...spec.overrides?.[id] };
+		const texts = base.texts.map(([from, name]) => {
+			if (existsSync(from)) return [from, name];
+			const cached = join(fallbackLicenses, id, name);
+			return existsSync(cached) ? [cached, name] : [from, name];
+		});
+		return { ...base, texts };
+	});
 	const missingLicense = components.flatMap((e) => e.texts.map(([from]) => from)).filter((path) => !existsSync(path));
 	if(missingLicense.length)return skip(`license text not found: ${missingLicense.map(display).join(', ')}`);
 	// optional files are staged when the build has them (layouts in transition)

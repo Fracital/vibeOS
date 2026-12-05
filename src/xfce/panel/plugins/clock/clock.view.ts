@@ -180,6 +180,7 @@ export class ClockView extends GtkToggleButton {
 			// laying out the text. Direct CSS writes do not reach the
 			// GtkLabel rasterizer's Pango description or its requisition.
 			label.setProperty('font-description',item.font??'');
+			label.element.style.fontVariantNumeric='tabular-nums';
 			if (item.text !== null) {
 				if (item.markup) label.setMarkup(item.text);
 				else label.setText(item.text);
