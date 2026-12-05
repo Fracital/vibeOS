@@ -45,6 +45,23 @@ async function loadExtensionList() {
 
 async function boot() {
 	const host = getHostBridge();
+	// Route cross-origin https:// requests (extension gallery, etc.) through vibeOS Wisp
+	// so VS Code does not hit browser CORS blocks.
+	if (host && typeof host.wispFetch === 'function') {
+		const origFetch = window.fetch.bind(window);
+		window.fetch = (input, init) => {
+			try {
+				const raw = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+				const parsed = new URL(raw, location.href);
+				if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && parsed.origin !== location.origin) {
+					return host.wispFetch(raw, init);
+				}
+			} catch {
+				// Fall through to native fetch.
+			}
+			return origFetch(input, init);
+		};
+	}
 	const folderPath = normalizeFolderPath(host && host.folder ? host.folder : '/home/user');
 	const initialFile = host && typeof host.file === 'string' && host.file ? normalizeFolderPath(host.file) : null;
 
@@ -129,13 +146,6 @@ async function boot() {
 					uri: URI.from({ scheme: 'vibeos', authority: '', path: initialFile }),
 				},
 			],
-		};
-	}
-
-	if (host && typeof host.openExternal === 'function') {
-		workbenchOptions.windowIndicator = {
-			label: 'vibeOS',
-			tooltip: 'Connected to vibeOS kernel filesystem',
 		};
 	}
 

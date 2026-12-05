@@ -6,6 +6,7 @@ import * as fsPromises from '../dom/fsPromises';
 import { openShellTerminal } from '../dom/terminal';
 import { assetUrl, type DesktopAPI, type DesktopWindow } from '../dom/types';
 import { parseAsar } from './asar';
+import { wispFetch } from './wispNet';
 
 const VSCODE_CACHE_NAME = 'vibeos-vscode-1.149.0';
 const VSCODE_APP_PREFIX = '/electron-apps/vscode/app/';
@@ -35,6 +36,7 @@ interface VscodeHostBridge {
 	fs: typeof fsPromises;
 	openTerminal: (cwd?: string) => void;
 	openExternal: (url: string) => void;
+	wispFetch: (input: string, init?: RequestInit) => Promise<Response>;
 	openFolder: (folder: string, reuse?: boolean) => void;
 	minimize: () => void;
 	toggleMaximize: () => boolean;
@@ -489,6 +491,7 @@ export async function launchVSCode(
 				fs: fsPromises,
 				openTerminal: (cwd?: string) => openTerminalAt(api, cwd ?? folder),
 				openExternal: (url: string) => api.openBrowser(url),
+				wispFetch: (input: string, init?: RequestInit) => wispFetch(input, init),
 				openFolder: (nextFolder: string, reuse?: boolean) => {
 					if (reuse) {
 						const entry = hosts.get(sessionId);

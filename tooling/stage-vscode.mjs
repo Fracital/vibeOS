@@ -547,7 +547,9 @@ function main() {
 	const sha256 = createHash('sha256').update(gzipBuffer).digest('hex');
 
 	writeFileSync(outAsarGz, gzipBuffer);
-	copyFileSync(join(srcDir, 'code-192.png'), outIcon);
+	if (!existsSync(outIcon)) {
+		copyFileSync(join(srcDir, 'code-192.png'), outIcon);
+	}
 	copyFileSync(join(srcDir, 'LICENSE'), outLicense);
 
 	const sourceText = [

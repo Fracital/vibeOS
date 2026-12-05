@@ -54,8 +54,18 @@
 			background-size: 16px 16px;
 		}
 		.monaco-workbench .part.titlebar .menubar .menubar-menu-button {
+			display: inline-flex !important;
+			align-items: center !important;
+			justify-content: center !important;
+			height: 100%;
 			background-image: none;
 			color: var(--vscode-titleBar-activeForeground, #cccccc);
+		}
+		.monaco-workbench .part.titlebar .menubar .menubar-menu-button .menubar-menu-title,
+		.monaco-workbench .part.titlebar .menubar .menubar-menu-button .codicon {
+			display: inline-flex;
+			align-items: center;
+			line-height: 1;
 		}
 	</style>
 </head>
