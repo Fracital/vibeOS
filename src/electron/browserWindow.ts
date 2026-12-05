@@ -1,8 +1,15 @@
 // Electron-compatible BrowserWindow and WebContents backed by vibeOS DesktopAPI.
 import type { DesktopAPI, DesktopWindow } from '../dom/types';
 import type { AsarArchive } from './asar';
-import { emitDefaultIpcToRenderer, type IpcBus } from './ipc';
-import { EventEmitterShim } from './nodeShims';
+import {
+	emitDefaultIpcToRenderer,
+	ipcRenderer as defaultIpcRenderer,
+	type IpcBus,
+	type IpcRendererListener,
+} from './ipc';
+import { BufferShim, EventEmitterShim } from './nodeShims';
+
+export type ElectronProtocolResolver = (url: string) => Promise<{ bytes: Uint8Array; mimeType: string } | null>;
 
 export interface WebPreferences {
 	preload?: string;
@@ -73,6 +80,10 @@ export interface BrowserWindowOptions {
 	appPath?: string;
 	defaultIcon?: string;
 	session?: ElectronSessionLike;
+	protocolResolver?: ElectronProtocolResolver | null;
+	sendSync?: (channel: string, ...args: unknown[]) => unknown;
+	clipboard?: unknown;
+	shell?: unknown;
 }
 
 export type BrowserWindowEvent =
@@ -199,10 +210,70 @@ function dirnamePosix(p: string): string {
 	return idx <= 0 ? '' : norm.slice(0, idx);
 }
 
+function guessMimeType(pathOrUrl: string): string {
+	const clean = pathOrUrl.split('?')[0].split('#')[0].toLowerCase();
+	if (clean.endsWith('.webp')) return 'image/webp';
+	if (clean.endsWith('.png')) return 'image/png';
+	if (clean.endsWith('.ico')) return 'image/x-icon';
+	if (clean.endsWith('.svg')) return 'image/svg+xml';
+	if (clean.endsWith('.jpg') || clean.endsWith('.jpeg')) return 'image/jpeg';
+	if (clean.endsWith('.gif')) return 'image/gif';
+	if (clean.endsWith('.css')) return 'text/css';
+	if (clean.endsWith('.js') || clean.endsWith('.mjs') || clean.endsWith('.cjs')) return 'application/javascript';
+	if (clean.endsWith('.html') || clean.endsWith('.htm')) return 'text/html';
+	if (clean.endsWith('.json')) return 'application/json';
+	if (clean.endsWith('.woff2')) return 'font/woff2';
+	if (clean.endsWith('.woff')) return 'font/woff';
+	if (clean.endsWith('.ttf')) return 'font/ttf';
+	return 'application/octet-stream';
+}
+
+function resolveFallbackCustomSchemeInAsar(
+	rawUrl: string,
+	asar: AsarArchive
+): { bytes: Uint8Array; mimeType: string } | null {
+	let parsed: URL;
+	try {
+		parsed = new URL(rawUrl);
+	} catch {
+		return null;
+	}
+	const host = parsed.hostname.replace(/^\/+|\/+$/g, '');
+	const pathname = decodeURIComponent(parsed.pathname).replace(/^\/+/, '');
+	const candidates: string[] = [];
+
+	if (host && pathname) {
+		candidates.push(`${host}/${pathname}`);
+		candidates.push(`static/${host}/${pathname}`);
+	}
+	if (pathname) {
+		candidates.push(`static/${pathname}`);
+		candidates.push(pathname);
+	}
+	if (host === 'assets' && pathname) {
+		candidates.push(`static/${pathname}.webp`);
+		candidates.push(`static/${pathname}.png`);
+		candidates.push(`static/${pathname}.ico`);
+		candidates.push(`static/${pathname}.svg`);
+		candidates.push(`static/tray/${pathname}.png`);
+	}
+
+	for (const cand of candidates) {
+		const norm = normalizePosixPath(cand).replace(/^\/+/, '');
+		if (norm && asar.exists(norm) && asar.stat(norm).isFile()) {
+			return {
+				bytes: asar.readFile(norm),
+				mimeType: guessMimeType(norm),
+			};
+		}
+	}
+	return null;
+}
+
 function inlineAsarHtmlAssets(html: string, relHtmlPath: string, asar: AsarArchive): string {
 	const baseDir = dirnamePosix(relHtmlPath);
 	const resolveRel = (href: string): string | null => {
-		if (!href || /^(https?:|data:|blob:|javascript:|#)/i.test(href)) return null;
+		if (!href || /^(https?:|data:|blob:|javascript:|#|[a-z][a-z0-9+.-]*:)/i.test(href)) return null;
 		const clean = href.split('?')[0].split('#')[0];
 		const joined = clean.startsWith('/') ? clean.slice(1) : baseDir ? `${baseDir}/${clean}` : clean;
 		return normalizePosixPath(joined).replace(/^\/+/, '');
@@ -234,14 +305,72 @@ function inlineAsarHtmlAssets(html: string, relHtmlPath: string, asar: AsarArchi
 	return out;
 }
 
+const STANDARD_URL_SCHEMES = new Set(['http', 'https', 'data', 'blob', 'javascript', 'mailto', 'about', 'file']);
+
+export async function resolveAsarHtmlAssets(
+	html: string,
+	relHtmlPath: string,
+	asar: AsarArchive,
+	protocolResolver?: ElectronProtocolResolver | null
+): Promise<string> {
+	let out = inlineAsarHtmlAssets(html, relHtmlPath, asar);
+
+	const attrPattern = /\b(src|href)=(["'])([a-z][a-z0-9+.-]*:\/\/[^"']+)\2/gi;
+	const matches: Array<{ full: string; attr: string; quote: string; url: string }> = [];
+	let m: RegExpExecArray | null;
+	while ((m = attrPattern.exec(out)) !== null) {
+		const scheme = m[3].slice(0, m[3].indexOf(':')).toLowerCase();
+		if (STANDARD_URL_SCHEMES.has(scheme)) continue;
+		matches.push({ full: m[0], attr: m[1], quote: m[2], url: m[3] });
+	}
+	if (matches.length === 0) return out;
+
+	const replacements = new Map<string, string>();
+	for (const entry of matches) {
+		if (replacements.has(entry.url)) continue;
+		let resolved: { bytes: Uint8Array; mimeType: string } | null = null;
+		if (protocolResolver) {
+			try {
+				resolved = await protocolResolver(entry.url);
+			} catch {
+				resolved = null;
+			}
+		}
+		if (!resolved) {
+			resolved = resolveFallbackCustomSchemeInAsar(entry.url, asar);
+		}
+		if (resolved) {
+			const b64 = BufferShim.from(resolved.bytes).toString('base64');
+			replacements.set(entry.url, `data:${resolved.mimeType};base64,${b64}`);
+		}
+	}
+
+	if (replacements.size === 0) return out;
+	out = out.replace(attrPattern, (full, attr: string, quote: string, url: string) => {
+		const dataUrl = replacements.get(url);
+		return dataUrl ? `${attr}=${quote}${dataUrl}${quote}` : full;
+	});
+
+	return out;
+}
+
 export class BrowserWindow extends EventEmitterShim {
 	public readonly id: number;
 	private api: DesktopAPI | null;
 	private ipcBus: IpcBus | null;
 	private asar: AsarArchive | null;
 	private appPath: string | null;
+	private protocolResolver: ElectronProtocolResolver | null;
+	private sendSyncFn: ((channel: string, ...args: unknown[]) => unknown) | null;
+	private clipboardRef: unknown;
+	private shellRef: unknown;
 	private desktopWindow: DesktopWindow | null = null;
+	private desktopWindowKind: 'view' | 'webapp' | null = null;
+	private currentViewCleanup: (() => void) | null = null;
+	private replacingWindow = false;
 	private currentIframe: HTMLIFrameElement | null = null;
+	private preloadToken: string | null = null;
+	private preloadRendererCleanups: Array<() => void> = [];
 	private title: string;
 	private bounds: BrowserWindowBounds;
 	private minWidth: number | undefined;
@@ -304,6 +433,10 @@ export class BrowserWindow extends EventEmitterShim {
 		this.ipcBus = options.ipcBus ?? null;
 		this.asar = options.asar ?? null;
 		this.appPath = options.appPath ? normalizePosixPath(options.appPath).replace(/\/+$/, '') : null;
+		this.protocolResolver = options.protocolResolver ?? null;
+		this.sendSyncFn = options.sendSync ?? null;
+		this.clipboardRef = options.clipboard ?? null;
+		this.shellRef = options.shell ?? null;
 		this.title = options.title ?? 'Electron';
 		this.bounds = {
 			x: options.x ?? 80,
@@ -440,15 +573,333 @@ export class BrowserWindow extends EventEmitterShim {
 		this.destroyed = true;
 		this.visible = false;
 		this.focused = false;
+		this.cleanupPreloadHook();
 		this.disconnectObserver?.();
 		this.disconnectObserver = null;
+		this.currentViewCleanup = null;
 		this.desktopWindow = null;
+		this.desktopWindowKind = null;
 		this.currentIframe = null;
 		activeWindows.delete(this);
 		this.webContents.emit('destroyed');
 		this.emit('closed');
 		this.removeAllListeners();
 		this.webContents.removeAllListeners();
+	}
+
+	private resolvePreloadAsarPath(preloadSpec: string): string | null {
+		if (!this.asar || !preloadSpec) return null;
+		const norm = normalizePosixPath(preloadSpec);
+		const candidates: string[] = [];
+		if (this.appPath && norm.startsWith(`${this.appPath}/`)) {
+			candidates.push(norm.slice(this.appPath.length + 1));
+		}
+		candidates.push(norm.replace(/^\/+/, ''));
+		for (const base of candidates) {
+			if (!base) continue;
+			for (const probe of [base, `${base}.js`, `${base}.cjs`, `${base}/index.js`]) {
+				if (this.asar.exists(probe) && this.asar.stat(probe).isFile()) {
+					return probe;
+				}
+			}
+		}
+		return null;
+	}
+
+	private cleanupPreloadHook(): void {
+		if (this.preloadToken && typeof window !== 'undefined') {
+			const registry = (window as unknown as { __vibeosElectronPreloads?: Record<string, unknown> })
+				.__vibeosElectronPreloads;
+			if (registry) {
+				delete registry[this.preloadToken];
+			}
+		}
+		this.preloadToken = null;
+		for (const cleanup of this.preloadRendererCleanups) {
+			try {
+				cleanup();
+			} catch {
+				// Ignore listener cleanup errors during teardown.
+			}
+		}
+		this.preloadRendererCleanups = [];
+	}
+
+	private runPreloadInFrame(preloadRel: string, iframeWin: Window): void {
+		const asar = this.asar;
+		if (!asar || this.destroyed) return;
+
+		const busRenderer = this.ipcBus ? this.ipcBus.ipcRenderer : defaultIpcRenderer;
+		const channelCleanups = new Map<string, Set<IpcRendererListener>>();
+		const trackListener = (channel: string, listener: IpcRendererListener): void => {
+			let set = channelCleanups.get(channel);
+			if (!set) {
+				set = new Set();
+				channelCleanups.set(channel, set);
+			}
+			set.add(listener);
+			this.preloadRendererCleanups.push(() => {
+				busRenderer.removeListener(channel, listener);
+				set?.delete(listener);
+			});
+		};
+
+		const frameIpcRenderer = {
+			invoke: <T = unknown>(channel: string, ...args: unknown[]): Promise<T> =>
+				busRenderer.invoke<T>(channel, ...args),
+			send: (channel: string, ...args: unknown[]): void => {
+				busRenderer.send(channel, ...args);
+			},
+			sendSync: (channel: string, ...args: unknown[]): unknown => {
+				if (this.sendSyncFn) {
+					return this.sendSyncFn(channel, ...args);
+				}
+				return undefined;
+			},
+			on: (channel: string, listener: IpcRendererListener) => {
+				busRenderer.on(channel, listener);
+				trackListener(channel, listener);
+				return frameIpcRenderer;
+			},
+			once: (channel: string, listener: IpcRendererListener) => {
+				const wrapped: IpcRendererListener = (event, ...args) => {
+					busRenderer.removeListener(channel, wrapped);
+					channelCleanups.get(channel)?.delete(wrapped);
+					listener(event, ...args);
+				};
+				busRenderer.on(channel, wrapped);
+				trackListener(channel, wrapped);
+				return frameIpcRenderer;
+			},
+			removeListener: (channel: string, listener: IpcRendererListener) => {
+				busRenderer.removeListener(channel, listener);
+				channelCleanups.get(channel)?.delete(listener);
+				return frameIpcRenderer;
+			},
+			off: (channel: string, listener: IpcRendererListener) => {
+				busRenderer.removeListener(channel, listener);
+				channelCleanups.get(channel)?.delete(listener);
+				return frameIpcRenderer;
+			},
+			removeAllListeners: (channel?: string) => {
+				if (channel) {
+					const set = channelCleanups.get(channel);
+					if (set) {
+						for (const listener of [...set]) {
+							busRenderer.removeListener(channel, listener);
+						}
+						set.clear();
+					}
+				} else {
+					for (const [ch, set] of channelCleanups) {
+						for (const listener of [...set]) {
+							busRenderer.removeListener(ch, listener);
+						}
+						set.clear();
+					}
+				}
+				return frameIpcRenderer;
+			},
+		};
+
+		const frameContextBridge = {
+			exposeInMainWorld: (apiKey: string, apiObj: unknown): void => {
+				if (!apiKey || typeof apiKey !== 'string') {
+					throw new TypeError('contextBridge.exposeInMainWorld requires a non-empty string key');
+				}
+				(iframeWin as unknown as Record<string, unknown>)[apiKey] = apiObj;
+			},
+		};
+
+		const frameWebFrame = {
+			setZoomFactor: (factor: number): void => {
+				this.webContents.setZoomFactor(factor);
+			},
+			getZoomFactor: (): number => this.webContents.getZoomFactor(),
+			setVisualZoomLevelLimits: (min: number, max: number): Promise<void> =>
+				this.webContents.setVisualZoomLevelLimits(min, max),
+			insertCSS: (css: string): Promise<string> => this.webContents.insertCSS(css),
+			executeJavaScript: (code: string, userGesture?: boolean): Promise<unknown> =>
+				this.webContents.executeJavaScript(code, userGesture),
+		};
+
+		const electronRendererModule = {
+			ipcRenderer: frameIpcRenderer,
+			contextBridge: frameContextBridge,
+			webFrame: frameWebFrame,
+			clipboard: this.clipboardRef ?? {
+				readText: () => '',
+				writeText: () => undefined,
+				readHTML: () => '',
+				writeHTML: () => undefined,
+				clear: () => undefined,
+			},
+			shell: this.shellRef ?? {
+				openExternal: async () => undefined,
+				openPath: async () => '',
+				showItemInFolder: () => undefined,
+				trashItem: async () => undefined,
+				beep: () => undefined,
+			},
+		};
+
+		// Provide query string from currentUrl when running in a srcdoc frame whose location.search is empty.
+		let preloadLocation: Location | Record<string, unknown> = iframeWin.location;
+		try {
+			if (!iframeWin.location.search && this.currentUrl) {
+				const parsedUrl = new URL(this.currentUrl);
+				if (parsedUrl.search) {
+					preloadLocation = {
+						href: this.currentUrl,
+						protocol: parsedUrl.protocol,
+						host: parsedUrl.host,
+						hostname: parsedUrl.hostname,
+						pathname: parsedUrl.pathname,
+						search: parsedUrl.search,
+						hash: parsedUrl.hash,
+						origin: parsedUrl.origin,
+						toString: () => this.currentUrl,
+					};
+				}
+			}
+		} catch {
+			preloadLocation = iframeWin.location;
+		}
+
+		const appRoot = this.appPath ?? '/opt/electron-app/resources/app.asar';
+		const preloadCache: Record<string, { exports: unknown; id: string; filename: string; loaded: boolean }> = {};
+
+		const resolveRelative = (baseDirRel: string, request: string): string | null => {
+			let candidate = request.replace(/\\/g, '/');
+			if (candidate.startsWith(`${appRoot}/`)) {
+				candidate = candidate.slice(appRoot.length + 1);
+			} else if (candidate.startsWith('./') || candidate.startsWith('../') || candidate === '.' || candidate === '..') {
+				candidate = baseDirRel ? `${baseDirRel}/${candidate}` : candidate;
+			} else if (candidate.startsWith('/')) {
+				candidate = candidate.slice(1);
+			} else {
+				return null;
+			}
+			const norm = normalizePosixPath(candidate).replace(/^\/+/, '');
+			for (const probe of [norm, `${norm}.js`, `${norm}.cjs`, `${norm}.json`, `${norm}/index.js`]) {
+				if (asar.exists(probe) && asar.stat(probe).isFile()) return probe;
+			}
+			return null;
+		};
+
+		const loadPreloadModule = (rel: string): unknown => {
+			const normRel = normalizePosixPath(rel).replace(/^\/+/, '');
+			if (Object.prototype.hasOwnProperty.call(preloadCache, normRel)) {
+				return preloadCache[normRel].exports;
+			}
+			const fullFilename = `${appRoot}/${normRel}`;
+			const fullDirname = dirnamePosix(fullFilename) || '/';
+			const relDir = dirnamePosix(normRel);
+			const modRecord = {
+				id: fullFilename,
+				filename: fullFilename,
+				exports: {} as Record<string, unknown>,
+				loaded: false,
+			};
+			preloadCache[normRel] = modRecord;
+
+			if (normRel.endsWith('.json')) {
+				modRecord.exports = JSON.parse(asar.readText(normRel)) as Record<string, unknown>;
+				modRecord.loaded = true;
+				return modRecord.exports;
+			}
+
+			const source = asar.readText(normRel);
+			const localRequire = (request: string): unknown => {
+				if (request === 'electron' || request === 'electron/renderer' || request === 'electron/common') {
+					return electronRendererModule;
+				}
+				const target = resolveRelative(relDir, request);
+				if (target) return loadPreloadModule(target);
+				console.warn(`[electron/preload] Stubbing unresolved module '${request}' requested by '${normRel}'`);
+				return {};
+			};
+
+			const fn = new Function(
+				'exports',
+				'require',
+				'module',
+				'__filename',
+				'__dirname',
+				'window',
+				'self',
+				'document',
+				'location',
+				'globalThis',
+				`${source}\n//# sourceURL=${fullFilename}`
+			);
+			fn(
+				modRecord.exports,
+				localRequire,
+				modRecord,
+				fullFilename,
+				fullDirname,
+				iframeWin,
+				iframeWin,
+				iframeWin.document,
+				preloadLocation,
+				iframeWin
+			);
+			modRecord.loaded = true;
+			return modRecord.exports;
+		};
+
+		try {
+			loadPreloadModule(preloadRel);
+		} catch (err) {
+			console.error(`[electron/preload] Failed to execute preload '${preloadRel}':`, err);
+		}
+	}
+
+	private prepareHtmlWithPreload(html: string): string {
+		this.cleanupPreloadHook();
+		const preloadRel = this.webPreferences.preload
+			? this.resolvePreloadAsarPath(this.webPreferences.preload)
+			: null;
+		if (!preloadRel || !this.asar || typeof window === 'undefined') {
+			return html;
+		}
+
+		const hostWin = window as unknown as {
+			__vibeosElectronPreloads?: Record<string, (iframeWin: Window) => void>;
+		};
+		if (!hostWin.__vibeosElectronPreloads) {
+			hostWin.__vibeosElectronPreloads = {};
+		}
+		const token = `vibeos_preload_${this.id}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+		this.preloadToken = token;
+		hostWin.__vibeosElectronPreloads[token] = (iframeWin: Window) => {
+			this.runPreloadInFrame(preloadRel, iframeWin);
+		};
+
+		const hookScript = `<script>(function(){try{var p=window.parent&&window.parent.__vibeosElectronPreloads;if(p&&typeof p[${JSON.stringify(token)}]==="function"){p[${JSON.stringify(token)}](window);}}catch(e){console.error("[vibeos/electron-preload]",e);}})();</script>`;
+		if (/<head(?:\s[^>]*)?>/i.test(html)) {
+			return html.replace(/<head(?:\s[^>]*)?>/i, (m) => `${m}${hookScript}`);
+		}
+		if (/<html(?:\s[^>]*)?>/i.test(html)) {
+			return html.replace(/<html(?:\s[^>]*)?>/i, (m) => `${m}${hookScript}`);
+		}
+		return `${hookScript}${html}`;
+	}
+
+	private closeWindowForReplacement(): void {
+		if (!this.desktopWindow) return;
+		this.disconnectObserver?.();
+		this.disconnectObserver = null;
+		this.replacingWindow = true;
+		try {
+			this.desktopWindow.close();
+		} finally {
+			this.replacingWindow = false;
+			this.desktopWindow = null;
+			this.desktopWindowKind = null;
+			this.currentViewCleanup = null;
+		}
 	}
 
 	private watchExternalWindow(win: DesktopWindow): void {
@@ -458,7 +909,7 @@ export class BrowserWindow extends EventEmitterShim {
 		const parent = root.parentNode;
 		if (!parent || typeof MutationObserver === 'undefined') return;
 		const observer = new MutationObserver(() => {
-			if (!root.isConnected) {
+			if (!root.isConnected && !this.replacingWindow) {
 				this.handleClosed();
 			}
 		});
@@ -481,16 +932,13 @@ export class BrowserWindow extends EventEmitterShim {
 		this.currentUrl = url;
 		this.webContents.emit('did-start-loading');
 
-		if (this.desktopWindow) {
-			this.disconnectObserver?.();
-			this.disconnectObserver = null;
-			this.desktopWindow.close();
-			this.desktopWindow = null;
-		}
-
 		if (/^https?:\/\//i.test(url)) {
+			if (this.desktopWindow) {
+				this.closeWindowForReplacement();
+			}
 			const win = api.openWebApp(this.title, url, this.icon, this.bounds.width, this.bounds.height);
 			this.desktopWindow = win;
+			this.desktopWindowKind = 'webapp';
 			this.visible = true;
 			this.focused = true;
 			this.applyWindowStyle(win);
@@ -509,15 +957,24 @@ export class BrowserWindow extends EventEmitterShim {
 		}
 
 		// Custom Electron protocol schemes (e.g. vesktop://static/views/first-launch.html)
-		// resolve directly against files inside the mounted ASAR archive.
+		// resolve against files inside the mounted ASAR archive or registered protocol handlers.
 		const customProtoMatch = url.match(/^[a-z][a-z0-9+.-]*:\/\/(.+)$/i);
 		if (customProtoMatch && this.asar) {
 			const relPath = decodeURIComponent(customProtoMatch[1].split('?')[0].split('#')[0]).replace(/^\/+/, '');
 			if (this.asar.exists(relPath)) {
 				const rawHtml = this.asar.readText(relPath);
-				const inlined = inlineAsarHtmlAssets(rawHtml, relPath, this.asar);
+				const inlined = await resolveAsarHtmlAssets(rawHtml, relPath, this.asar, this.protocolResolver);
 				await this.loadHTML(inlined);
 				return;
+			}
+			if (this.protocolResolver) {
+				const resolved = await this.protocolResolver(url);
+				if (resolved) {
+					const rawHtml = new TextDecoder('utf-8').decode(resolved.bytes);
+					const inlined = await resolveAsarHtmlAssets(rawHtml, relPath, this.asar, this.protocolResolver);
+					await this.loadHTML(inlined);
+					return;
+				}
 			}
 		}
 
@@ -552,7 +1009,7 @@ export class BrowserWindow extends EventEmitterShim {
 			}
 			if (this.asar.exists(rel)) {
 				const rawHtml = this.asar.readText(rel);
-				const inlined = inlineAsarHtmlAssets(rawHtml, rel, this.asar);
+				const inlined = await resolveAsarHtmlAssets(rawHtml, rel, this.asar, this.protocolResolver);
 				await this.loadHTML(inlined);
 				return;
 			}
@@ -568,10 +1025,11 @@ export class BrowserWindow extends EventEmitterShim {
 		if (titleMatch?.[1]?.trim()) {
 			this.setTitle(titleMatch[1].trim());
 		}
+		const preparedHtml = this.prepareHtmlWithPreload(html);
 		this.webContents.emit('did-start-loading');
 		this.mountView((container) => {
 			const frame = document.createElement('iframe');
-			frame.srcdoc = html;
+			frame.srcdoc = preparedHtml;
 			frame.title = this.title;
 			frame.style.width = '100%';
 			frame.style.height = '100%';
@@ -616,14 +1074,29 @@ export class BrowserWindow extends EventEmitterShim {
 		}
 		const api = this.requireApi();
 
-		if (this.desktopWindow) {
-			this.disconnectObserver?.();
-			this.disconnectObserver = null;
-			this.desktopWindow.close();
-			this.desktopWindow = null;
+		// Reuse existing view DesktopWindow in place to avoid close/reopen flicker.
+		if (this.desktopWindow && this.desktopWindowKind === 'view') {
+			try {
+				this.currentViewCleanup?.();
+			} catch {
+				// Ignore cleanup errors from previous view.
+			}
+			this.currentViewCleanup = null;
+			this.desktopWindow.setTitle(this.title);
+			if (this.backgroundColor) {
+				this.desktopWindow.content.style.backgroundColor = this.backgroundColor;
+			}
+			this.desktopWindow.content.style.overflow = 'hidden';
+			const nextCleanup = renderFn(this.desktopWindow.content, this.desktopWindow);
+			this.currentViewCleanup = typeof nextCleanup === 'function' ? nextCleanup : null;
+			this.emit('ready-to-show');
+			return this.desktopWindow;
 		}
 
-		let userCleanup: void | (() => void);
+		if (this.desktopWindow) {
+			this.closeWindowForReplacement();
+		}
+
 		const win = api.openWindow({
 			title: this.title,
 			appId: this.appId,
@@ -635,25 +1108,31 @@ export class BrowserWindow extends EventEmitterShim {
 			resizable: this.resizable,
 			render: (desktopWin) => {
 				this.desktopWindow = desktopWin;
+				this.desktopWindowKind = 'view';
 				this.visible = true;
 				this.focused = true;
 				if (this.backgroundColor) {
 					desktopWin.content.style.backgroundColor = this.backgroundColor;
 				}
 				desktopWin.content.style.overflow = 'hidden';
-				userCleanup = renderFn(desktopWin.content, desktopWin);
+				const cleanup = renderFn(desktopWin.content, desktopWin);
+				this.currentViewCleanup = typeof cleanup === 'function' ? cleanup : null;
 				this.emit('ready-to-show');
 				return () => {
 					try {
-						if (typeof userCleanup === 'function') userCleanup();
+						this.currentViewCleanup?.();
 					} finally {
-						this.handleClosed();
+						this.currentViewCleanup = null;
+						if (!this.replacingWindow) {
+							this.handleClosed();
+						}
 					}
 				};
 			},
 		});
 
 		this.desktopWindow = win;
+		this.desktopWindowKind = 'view';
 		return win;
 	}
 

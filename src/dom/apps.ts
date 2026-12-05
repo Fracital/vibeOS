@@ -33,12 +33,10 @@ import './catalog.css';
 import type { InstalledSite } from './catalog';
 import type { VibeosApp } from './appRegistry';
 import { addApplicationResolver, refreshUserApplications, setUserApplicationSeed, setVibeosApplications } from './appRegistry';
-import { openAppFinder } from './appFinder';
 // a static import that the lite build tree-shakes with the call below (a
 // dynamic import would still emit the native chunk into dist-lite)
 import { installNativeApplications } from './nativeApplications';
 import { runningNativeSession } from './nativeSession';
-import { launchAsarApp } from '../electron/index';
 
 const wallpaperImages = [
 	{ label: 'Default', path: '/tango/wallpapers/a.png' },
@@ -1647,15 +1645,35 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			comment: 'Vencord Vesktop v1.7.2 (Electron app.asar)',
 			icon: '/electron-apps/vesktop/icon.png',
 			categories: ['Network', 'Chat'],
-			launch: () =>
-				void launchAsarApp(api, assetUrl('/electron-apps/vesktop/app.asar'), {
-					appId: 'vesktop',
-					name: 'Vesktop',
-					icon: assetUrl('/electron-apps/vesktop/icon.png'),
-					fallbackUrl: 'https://discord.com/app',
-					width: 1080,
-					height: 720,
-				}),
+			launch: () => {
+				void import('../electron/index').then(({ launchAsarApp }) =>
+					launchAsarApp(api, assetUrl('/electron-apps/vesktop/app.asar'), {
+						appId: 'vesktop',
+						name: 'Vesktop',
+						icon: assetUrl('/electron-apps/vesktop/icon.png'),
+						fallbackUrl: 'https://discord.com/app',
+						width: 1080,
+						height: 720,
+					})
+				);
+			},
+		},
+		{
+			id: 'vscode',
+			name: 'Visual Studio Code',
+			genericName: 'Code Editor',
+			comment: 'Visual Studio Code 1.149.0 (real upstream web workbench)',
+			icon: '/electron-apps/vscode/icon.png',
+			categories: ['Development', 'IDE', 'TextEditor'],
+			launch: (args) => {
+				const target = args[0]?.trim();
+				void import('../electron/vscodeLauncher').then(({ launchVSCode }) =>
+					launchVSCode(api, {
+						icon: assetUrl('/electron-apps/vscode/icon.png'),
+						...(target ? { folder: target } : {}),
+					})
+				);
+			},
 		},
 		{
 			id: 'text-editor',
@@ -1707,7 +1725,9 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			comment: 'Find and launch applications installed on your system',
 			icon: 'actions/16/system-search.png',
 			categories: ['Utility', 'Core'],
-			launch: () => openAppFinder(api),
+			launch: () => {
+				void import('./appFinder').then(({ openAppFinder }) => openAppFinder(api));
+			},
 		},
 		{
 			id: 'app-manager',
@@ -1791,10 +1811,11 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 	// the full build's menu is the native panel's. HTML launchers stay
 	// registered (the failure shell shows them again) but are not menu items,
 	// except the ones no native program replaces: vibeBrowser, Vesktop,
-	// Emulator, and built-in Games.
+	// Visual Studio Code, Emulator, and built-in Games.
 	const menuApps = new Set([
 		'browser',
 		'vesktop',
+		'vscode',
 		'emulator',
 		'game-2048',
 		'game-tetris',

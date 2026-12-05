@@ -1,0 +1,9 @@
+Visual Studio Code Web Workbench (unmodified upstream build)
+Version: 1.149.0
+Commit: fd90a6deb021003d28f232fd2199a70348aa3d28
+Upstream URL: https://vscode.download.prss.microsoft.com/dbazure/download/stable/fd90a6deb021003d28f232fd2199a70348aa3d28/vscode-web.tar.gz
+bundle.asar.gz SHA-256: 6334cc3cbb0c604cc9f1c1532b9c82c4c9140a9af1e5edd6c1570b41ea8676f5
+bundle.asar.gz size: 9688422 bytes
+Uncompressed ASAR size: 37996040 bytes
+Staged files: 346
+Staged extensions (33): theme-defaults, theme-modern-icons, theme-seti, javascript, typescript-basics, html, css, json, markdown-basics, python, shellscript, rust, go, yaml, xml, diff, docker, ini, sql, java, lua, php, ruby, scss, less, bat, powershell, make, log, emmet, configuration-editing, merge-conflict, vibeos-fs

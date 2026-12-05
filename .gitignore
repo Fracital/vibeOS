@@ -8,3 +8,5 @@ public/dusk/
 public/native/
 .worktrees/
 .parity/
+public/electron-apps/vscode/bundle.asar.gz
+public/electron-apps/vscode/.stamp

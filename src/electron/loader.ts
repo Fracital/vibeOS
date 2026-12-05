@@ -77,7 +77,14 @@ export function bootAsarBytes(
 	bytes: Uint8Array,
 	options: LaunchAsarAppOptions
 ): BootedAsarSession {
-	const asar = parseAsar(bytes);
+	return bootAsarArchive(api, parseAsar(bytes), options);
+}
+
+export function bootAsarArchive(
+	api: DesktopAPI,
+	asar: AsarArchive,
+	options: LaunchAsarAppOptions
+): BootedAsarSession {
 	const manifest: AsarPackageManifest = asar.exists('package.json')
 		? (JSON.parse(asar.readText('package.json')) as AsarPackageManifest)
 		: {};
@@ -225,6 +232,48 @@ export function bootAsarBytes(
 	};
 }
 
+const ASAR_CACHE_NAME = 'vibeos-electron-asar-v1';
+const asarMemoryCache = new Map<string, AsarArchive>();
+
+async function loadCachedAsar(resolvedUrl: string): Promise<AsarArchive> {
+	const memHit = asarMemoryCache.get(resolvedUrl);
+	if (memHit) {
+		return memHit;
+	}
+
+	if (typeof caches !== 'undefined') {
+		try {
+			const cache = await caches.open(ASAR_CACHE_NAME);
+			const cached = await cache.match(resolvedUrl);
+			if (cached && cached.ok) {
+				const bytes = new Uint8Array(await cached.arrayBuffer());
+				const archive = parseAsar(bytes);
+				asarMemoryCache.set(resolvedUrl, archive);
+				return archive;
+			}
+		} catch {
+			// CacheStorage may be unavailable in opaque origins or restricted contexts.
+		}
+	}
+
+	const response = await fetch(resolvedUrl);
+	if (!response.ok) {
+		throw new Error(`Failed to fetch ASAR archive '${resolvedUrl}': HTTP ${response.status}`);
+	}
+	if (typeof caches !== 'undefined') {
+		try {
+			const cache = await caches.open(ASAR_CACHE_NAME);
+			await cache.put(resolvedUrl, response.clone());
+		} catch {
+			// Ignore CacheStorage quota or security errors.
+		}
+	}
+	const bytes = new Uint8Array(await response.arrayBuffer());
+	const archive = parseAsar(bytes);
+	asarMemoryCache.set(resolvedUrl, archive);
+	return archive;
+}
+
 export async function launchAsarApp(
 	api: DesktopAPI,
 	asarUrl: string,
@@ -234,12 +283,8 @@ export async function launchAsarApp(
 	let booted: BootedAsarSession | null = null;
 
 	try {
-		const response = await fetch(resolvedUrl);
-		if (!response.ok) {
-			throw new Error(`Failed to fetch ASAR archive '${resolvedUrl}': HTTP ${response.status}`);
-		}
-		const bytes = new Uint8Array(await response.arrayBuffer());
-		booted = bootAsarBytes(api, bytes, options);
+		const archive = await loadCachedAsar(resolvedUrl);
+		booted = bootAsarArchive(api, archive, options);
 	} catch (err) {
 		console.warn(`[electron/loader] Failed to load ASAR '${resolvedUrl}':`, err);
 	}

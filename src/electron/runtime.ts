@@ -4,9 +4,18 @@ import type { AsarArchive } from './asar';
 import {
 	BrowserWindow,
 	type BrowserWindowOptions,
+	type ElectronProtocolResolver,
 	type ElectronSessionLike,
 } from './browserWindow';
-import { contextBridge, createIpcBus, type ContextBridge, type IpcMain, type IpcRenderer } from './ipc';
+import {
+	contextBridge,
+	createIpcBus,
+	type ContextBridge,
+	type IpcMain,
+	type IpcMainEvent,
+	type IpcMainListener,
+	type IpcRenderer,
+} from './ipc';
 import { BufferShim, EventEmitterShim } from './nodeShims';
 
 export type ElectronAppPathName =
@@ -240,6 +249,7 @@ export interface ElectronAppRuntime {
 	}) & { isSupported(): boolean };
 	readonly _ownedWindows: Set<BrowserWindow>;
 	_triggerReady(): void;
+	_resolveProtocolUrl: ElectronProtocolResolver;
 }
 
 let clipboardFallback = '';
@@ -262,7 +272,25 @@ function makeNativeImage(bytes: Uint8Array | null, mime = 'image/png'): Electron
 	return img;
 }
 
-function createSession(): ElectronSessionLike {
+function guessAsarMimeType(pathOrUrl: string): string {
+	const clean = pathOrUrl.split('?')[0].split('#')[0].toLowerCase();
+	if (clean.endsWith('.webp')) return 'image/webp';
+	if (clean.endsWith('.png')) return 'image/png';
+	if (clean.endsWith('.ico')) return 'image/x-icon';
+	if (clean.endsWith('.svg')) return 'image/svg+xml';
+	if (clean.endsWith('.jpg') || clean.endsWith('.jpeg')) return 'image/jpeg';
+	if (clean.endsWith('.gif')) return 'image/gif';
+	if (clean.endsWith('.css')) return 'text/css';
+	if (clean.endsWith('.js') || clean.endsWith('.mjs') || clean.endsWith('.cjs')) return 'application/javascript';
+	if (clean.endsWith('.html') || clean.endsWith('.htm')) return 'text/html';
+	if (clean.endsWith('.json')) return 'application/json';
+	if (clean.endsWith('.woff2')) return 'font/woff2';
+	if (clean.endsWith('.woff')) return 'font/woff';
+	if (clean.endsWith('.ttf')) return 'font/ttf';
+	return 'application/octet-stream';
+}
+
+function createSession(protocolBridge?: ElectronSessionLike['protocol']): ElectronSessionLike {
 	let userAgent =
 		typeof navigator !== 'undefined' && navigator.userAgent
 			? navigator.userAgent
@@ -287,7 +315,7 @@ function createSession(): ElectronSessionLike {
 			set: async () => undefined,
 			remove: async () => undefined,
 		},
-		protocol: {
+		protocol: protocolBridge ?? {
 			handle: () => undefined,
 			registerFileProtocol: () => undefined,
 			registerStringProtocol: () => undefined,
@@ -310,14 +338,190 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 	const ipcBus = createIpcBus();
 	const ownedWindows = new Set<BrowserWindow>();
 
-	const defaultSession = createSession();
+	const syncMainListeners = new Map<string, Set<IpcMainListener>>();
+	const wrappedIpcMain: IpcMain = {
+		handle: (channel, listener) => ipcBus.ipcMain.handle(channel, listener),
+		removeHandler: (channel) => ipcBus.ipcMain.removeHandler(channel),
+		on: (channel, listener) => {
+			let set = syncMainListeners.get(channel);
+			if (!set) {
+				set = new Set();
+				syncMainListeners.set(channel, set);
+			}
+			set.add(listener);
+			ipcBus.ipcMain.on(channel, listener);
+			return wrappedIpcMain;
+		},
+		once: (channel, listener) => {
+			const wrapper: IpcMainListener = (event, ...args) => {
+				wrappedIpcMain.off(channel, wrapper);
+				listener(event, ...args);
+			};
+			return wrappedIpcMain.on(channel, wrapper);
+		},
+		off: (channel, listener) => {
+			const set = syncMainListeners.get(channel);
+			if (set) {
+				set.delete(listener);
+				if (set.size === 0) syncMainListeners.delete(channel);
+			}
+			ipcBus.ipcMain.off(channel, listener);
+			return wrappedIpcMain;
+		},
+		removeListener: (channel, listener) => wrappedIpcMain.off(channel, listener),
+	};
+
+	const sendSync = (channel: string, ...args: unknown[]): unknown => {
+		const set = syncMainListeners.get(channel);
+		if (!set || set.size === 0) return undefined;
+		const event: IpcMainEvent = {
+			sender: {
+				send: (replyChannel: string, ...replyArgs: unknown[]) => {
+					ipcBus.emitToRenderer(replyChannel, ...replyArgs);
+				},
+			},
+			reply: (replyChannel: string, ...replyArgs: unknown[]) => {
+				ipcBus.emitToRenderer(replyChannel, ...replyArgs);
+			},
+			returnValue: undefined,
+		};
+		for (const listener of [...set]) {
+			listener(event, ...args);
+		}
+		return event.returnValue;
+	};
+
+	const protocolHandlers = new Map<
+		string,
+		{ kind: 'handle' | 'file' | 'string' | 'buffer' | 'http'; handler: unknown }
+	>();
+	const protocolMod = {
+		handle: (scheme: string, handler: unknown) => {
+			protocolHandlers.set(scheme.toLowerCase(), { kind: 'handle', handler });
+		},
+		unhandle: (scheme: string) => {
+			protocolHandlers.delete(scheme.toLowerCase());
+		},
+		isProtocolHandled: (scheme: string) => protocolHandlers.has(scheme.toLowerCase()),
+		registerSchemesAsPrivileged: () => undefined,
+		registerFileProtocol: (scheme: string, handler: unknown) => {
+			protocolHandlers.set(scheme.toLowerCase(), { kind: 'file', handler });
+			return true;
+		},
+		registerStringProtocol: (scheme: string, handler: unknown) => {
+			protocolHandlers.set(scheme.toLowerCase(), { kind: 'string', handler });
+			return true;
+		},
+		registerHttpProtocol: (scheme: string, handler: unknown) => {
+			protocolHandlers.set(scheme.toLowerCase(), { kind: 'http', handler });
+			return true;
+		},
+		registerBufferProtocol: (scheme: string, handler: unknown) => {
+			protocolHandlers.set(scheme.toLowerCase(), { kind: 'buffer', handler });
+			return true;
+		},
+		interceptFileProtocol: () => true,
+	};
+
+	const readAsarByAbsOrRel = (filePath: string): { bytes: Uint8Array; mimeType: string } | null => {
+		if (!meta.asar) return null;
+		const norm = filePath.replace(/\\/g, '/');
+		const rel = norm.startsWith(`${appPath}/`) ? norm.slice(appPath.length + 1) : norm.replace(/^\/+/, '');
+		if (!rel || !meta.asar.exists(rel) || !meta.asar.stat(rel).isFile()) return null;
+		return {
+			bytes: meta.asar.readFile(rel),
+			mimeType: guessAsarMimeType(rel),
+		};
+	};
+
+	const resolveProtocolUrl: ElectronProtocolResolver = async (url: string) => {
+		const schemeMatch = url.match(/^([a-z][a-z0-9+.-]*):\/\//i);
+		if (!schemeMatch) return null;
+		const entry = protocolHandlers.get(schemeMatch[1].toLowerCase());
+		if (!entry || typeof entry.handler !== 'function') return null;
+
+		try {
+			if (entry.kind === 'handle') {
+				const req = {
+					url,
+					method: 'GET',
+					headers: typeof Headers !== 'undefined' ? new Headers() : {},
+				};
+				const res = await (entry.handler as (request: unknown) => unknown)(req);
+				if (res && typeof res === 'object' && 'arrayBuffer' in res) {
+					const response = res as Response;
+					if (!response.ok) return null;
+					const buf = new Uint8Array(await response.arrayBuffer());
+					const mimeType = response.headers?.get('content-type') || guessAsarMimeType(url);
+					return { bytes: buf, mimeType };
+				}
+				return null;
+			}
+
+			if (entry.kind === 'file') {
+				const result = await new Promise<unknown>((resolve) => {
+					(entry.handler as (req: unknown, cb: (r: unknown) => void) => void)({ url, method: 'GET' }, resolve);
+				});
+				const filePath =
+					typeof result === 'string'
+						? result
+						: result && typeof result === 'object' && 'path' in result
+							? String((result as { path: unknown }).path)
+							: '';
+				return filePath ? readAsarByAbsOrRel(filePath) : null;
+			}
+
+			if (entry.kind === 'string' || entry.kind === 'buffer') {
+				const result = await new Promise<unknown>((resolve) => {
+					(entry.handler as (req: unknown, cb: (r: unknown) => void) => void)({ url, method: 'GET' }, resolve);
+				});
+				if (typeof result === 'string') {
+					return {
+						bytes: new TextEncoder().encode(result),
+						mimeType: guessAsarMimeType(url),
+					};
+				}
+				if (result instanceof Uint8Array) {
+					return { bytes: result, mimeType: guessAsarMimeType(url) };
+				}
+				if (result && typeof result === 'object' && 'data' in result) {
+					const rec = result as { data: unknown; mimeType?: string };
+					const bytes =
+						typeof rec.data === 'string'
+							? new TextEncoder().encode(rec.data)
+							: rec.data instanceof Uint8Array
+								? rec.data
+								: null;
+					if (bytes) {
+						return { bytes, mimeType: rec.mimeType || guessAsarMimeType(url) };
+					}
+				}
+			}
+		} catch (err) {
+			console.warn(`[electron/protocol] Handler for '${url}' failed:`, err);
+		}
+		return null;
+	};
+
+	const sessionProtocolBridge: ElectronSessionLike['protocol'] = {
+		handle: (scheme, handler) => protocolMod.handle(scheme, handler),
+		registerFileProtocol: (scheme, handler) => {
+			protocolMod.registerFileProtocol(scheme, handler);
+		},
+		registerStringProtocol: (scheme, handler) => {
+			protocolMod.registerStringProtocol(scheme, handler);
+		},
+		unhandle: (scheme) => protocolMod.unhandle(scheme),
+	};
+
+	const defaultSession = createSession(sessionProtocolBridge);
 	const partitionSessions = new Map<string, ElectronSessionLike>();
 	const sessionMod = {
 		defaultSession,
 		fromPartition(partition: string): ElectronSessionLike {
 			let s = partitionSessions.get(partition);
 			if (!s) {
-				s = createSession();
+				s = createSession(sessionProtocolBridge);
 				partitionSessions.set(partition, s);
 			}
 			return s;
@@ -473,6 +677,10 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 				appPath: options.appPath ?? appPath,
 				defaultIcon: options.defaultIcon ?? meta.icon,
 				session: options.session ?? defaultSession,
+				protocolResolver: options.protocolResolver ?? resolveProtocolUrl,
+				sendSync: options.sendSync ?? sendSync,
+				clipboard: options.clipboard ?? clipboard,
+				shell: options.shell ?? shell,
 			});
 			ownedWindows.add(this);
 			this.on('closed', () => {
@@ -483,35 +691,6 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 			});
 		}
 	}
-
-	const handledProtocols = new Set<string>();
-	const protocolMod = {
-		handle: (scheme: string, _handler: unknown) => {
-			handledProtocols.add(scheme);
-		},
-		unhandle: (scheme: string) => {
-			handledProtocols.delete(scheme);
-		},
-		isProtocolHandled: (scheme: string) => handledProtocols.has(scheme),
-		registerSchemesAsPrivileged: () => undefined,
-		registerFileProtocol: (scheme: string) => {
-			handledProtocols.add(scheme);
-			return true;
-		},
-		registerStringProtocol: (scheme: string) => {
-			handledProtocols.add(scheme);
-			return true;
-		},
-		registerHttpProtocol: (scheme: string) => {
-			handledProtocols.add(scheme);
-			return true;
-		},
-		registerBufferProtocol: (scheme: string) => {
-			handledProtocols.add(scheme);
-			return true;
-		},
-		interceptFileProtocol: () => true,
-	};
 
 	let applicationMenu: unknown = null;
 	class MenuItemShim {
@@ -695,7 +874,33 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 	};
 
 	const netMod = {
-		fetch: (...args: Parameters<typeof fetch>) => globalThis.fetch(...args),
+		fetch: async (...args: Parameters<typeof fetch>): Promise<Response> => {
+			const input = args[0];
+			const urlStr =
+				typeof input === 'string'
+					? input
+					: input instanceof URL
+						? input.href
+						: input && typeof input === 'object' && 'url' in input
+							? String(input.url)
+							: '';
+			if (urlStr.startsWith('file://')) {
+				try {
+					const filePath = decodeURIComponent(new URL(urlStr).pathname);
+					const hit = readAsarByAbsOrRel(filePath);
+					if (hit) {
+						return new Response(new Uint8Array(hit.bytes), {
+							status: 200,
+							headers: { 'Content-Type': hit.mimeType },
+						});
+					}
+				} catch {
+					// Fall through to 404 response.
+				}
+				return new Response(null, { status: 404 });
+			}
+			return globalThis.fetch(...args);
+		},
 		request: (_options: string | Record<string, unknown>) => {
 			const req = new EventEmitterShim() as EventEmitterShim & {
 				setHeader(name: string, value: string): void;
@@ -794,7 +999,7 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 	return {
 		app,
 		BrowserWindow: RuntimeBrowserWindow,
-		ipcMain: ipcBus.ipcMain,
+		ipcMain: wrappedIpcMain,
 		ipcRenderer: ipcBus.ipcRenderer,
 		contextBridge,
 		session: sessionMod,
@@ -818,5 +1023,6 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 		Notification: NotificationShim,
 		_ownedWindows: ownedWindows,
 		_triggerReady: triggerReady,
+		_resolveProtocolUrl: resolveProtocolUrl,
 	};
 }
