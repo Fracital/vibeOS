@@ -6,12 +6,16 @@ import { assetUrl } from '../dom/types';
 export const WISP_ENDPOINT = 'wss://holywisp.fracit.al/';
 export const LIBCURL_WASM_PATH = '/scripts/net/libcurl.wasm';
 
+declare const libcurl: LibcurlGlobal | undefined;
+
 export interface LibcurlGlobal {
 	load_wasm(url: string): Promise<void> | void;
 	set_websocket(url: string): void;
 	fetch(input: string | URL | Request, init?: RequestInit): Promise<Response>;
 	readonly ready?: boolean;
 	readonly websocket_url?: string;
+	readonly events?: EventTarget;
+	onload?: () => void;
 }
 
 let readyPromise: Promise<LibcurlGlobal> | null = null;
@@ -19,7 +23,11 @@ let readyEndpoint: string | null = null;
 
 function getLibcurl(): LibcurlGlobal | undefined {
 	const g = globalThis as unknown as { libcurl?: LibcurlGlobal };
-	return g.libcurl;
+	if (g.libcurl) return g.libcurl;
+	// /scripts/net/libcurl.js declares top-level `const libcurl = ...`, which is
+	// a global lexical binding rather than a property on globalThis/window.
+	if (typeof libcurl !== 'undefined') return libcurl;
+	return undefined;
 }
 
 function isHttpUrl(urlStr: string): boolean {
@@ -142,7 +150,19 @@ export function ensureWispTransport(wispUrl = WISP_ENDPOINT): Promise<LibcurlGlo
 			} catch {
 				wasmUrl = LIBCURL_WASM_PATH;
 			}
+			const loadDone = new Promise<void>((resolve) => {
+				if (libcurl.ready) {
+					resolve();
+					return;
+				}
+				const onLoad = () => resolve();
+				libcurl.events?.addEventListener('load', onLoad, { once: true });
+				setTimeout(resolve, 4000);
+			});
 			await libcurl.load_wasm(wasmUrl);
+			if (!libcurl.ready) {
+				await loadDone;
+			}
 		}
 		if (libcurl.websocket_url !== wispUrl) {
 			libcurl.set_websocket(wispUrl);

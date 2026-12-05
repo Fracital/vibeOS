@@ -22,6 +22,9 @@ export interface WebPreferences {
 	devTools?: boolean;
 	backgroundThrottling?: boolean;
 	webviewTag?: boolean;
+	additionalArguments?: string[];
+	enableWebSQL?: boolean;
+	v8CacheOptions?: string;
 }
 
 export interface ElectronSessionLike {
@@ -128,6 +131,7 @@ export interface WebContents extends EventEmitterShim {
 	loadURL(url: string, options?: unknown): Promise<void>;
 	loadFile(filePath: string, options?: unknown): Promise<void>;
 	send(channel: string, ...args: unknown[]): void;
+	postMessage(channel: string, message: unknown, transfer?: unknown[]): void;
 	executeJavaScript(code: string, userGesture?: boolean): Promise<unknown>;
 	insertCSS(css: string): Promise<string>;
 	setWindowOpenHandler(handler: (details: { url: string }) => { action: 'allow' | 'deny' }): void;
@@ -150,6 +154,13 @@ export interface WebContents extends EventEmitterShim {
 	stop(): void;
 	focus(): void;
 	getOSProcessId(): number;
+	getProcessId(): number;
+	isOffscreen(): boolean;
+	isLoading(): boolean;
+	isCrashed(): boolean;
+	setBackgroundThrottling(allowed: boolean): void;
+	setZoomLevel(level: number): void;
+	getZoomLevel(): number;
 }
 
 let defaultDesktopAPI: DesktopAPI | null = null;
@@ -243,7 +254,8 @@ function guessMimeType(pathOrUrl: string): string {
 
 function resolveFallbackCustomSchemeInAsar(
 	rawUrl: string,
-	asar: AsarArchive
+	asar: AsarArchive,
+	appPath?: string | null
 ): { bytes: Uint8Array; mimeType: string } | null {
 	let parsed: URL;
 	try {
@@ -251,9 +263,24 @@ function resolveFallbackCustomSchemeInAsar(
 	} catch {
 		return null;
 	}
+	const scheme = parsed.protocol.replace(/:$/, '').toLowerCase();
 	const host = parsed.hostname.replace(/^\/+|\/+$/g, '');
-	const pathname = decodeURIComponent(parsed.pathname).replace(/^\/+/, '');
+	const decodedPath = decodeURIComponent(parsed.pathname);
+	const pathname = decodedPath.replace(/^\/+/, '');
 	const candidates: string[] = [];
+
+	if (scheme === 'vscode-file') {
+		if (appPath && decodedPath.startsWith(`${appPath}/`)) {
+			candidates.push(decodedPath.slice(appPath.length + 1));
+		}
+		if (pathname) {
+			candidates.push(pathname);
+			const outIdx = pathname.indexOf('out/');
+			if (outIdx !== -1) {
+				candidates.push(pathname.slice(outIdx));
+			}
+		}
+	}
 
 	if (host && pathname) {
 		candidates.push(`${host}/${pathname}`);
@@ -384,6 +411,8 @@ export class BrowserWindow extends EventEmitterShim {
 	private currentIframe: HTMLIFrameElement | null = null;
 	private preloadToken: string | null = null;
 	private preloadRendererCleanups: Array<() => void> = [];
+	private frameIpcListeners = new Map<string, Set<IpcRendererListener>>();
+	private frameIpcSenderRef: unknown = null;
 	private title: string;
 	private bounds: BrowserWindowBounds;
 	private minWidth: number | undefined;
@@ -419,6 +448,7 @@ export class BrowserWindow extends EventEmitterShim {
 	private userAgent: string;
 	private disconnectObserver: (() => void) | null = null;
 	private currentDragCleanup: (() => void) | null = null;
+	private currentContextMenuCleanup: (() => void) | null = null;
 	private windowOpenHandler: ((details: { url: string }) => { action: 'allow' | 'deny' }) | null = null;
 
 	public readonly webPreferences: WebPreferences;
@@ -540,6 +570,27 @@ export class BrowserWindow extends EventEmitterShim {
 					emitDefaultIpcToRenderer(channel, ...args);
 				}
 			},
+			postMessage: (channel: string, message: unknown, transfer?: unknown[]): void => {
+				if (self.destroyed) return;
+				const ports = Array.isArray(transfer) ? transfer : [];
+				wcEmitter.emit(channel, message, ports);
+				const localSet = self.frameIpcListeners.get(channel);
+				if (localSet && localSet.size > 0) {
+					const event = {
+						sender: (self.frameIpcSenderRef ?? (self.ipcBus ? self.ipcBus.ipcRenderer : defaultIpcRenderer)) as never,
+						ports,
+					};
+					for (const listener of [...localSet]) {
+						(listener as (ev: unknown, ...a: unknown[]) => void)(event, message);
+					}
+					return;
+				}
+				if (self.ipcBus) {
+					self.ipcBus.emitToRenderer(channel, message, ports);
+				} else {
+					emitDefaultIpcToRenderer(channel, message, ports);
+				}
+			},
 			executeJavaScript: async (code: string): Promise<unknown> => {
 				if (self.destroyed) return undefined;
 				try {
@@ -600,6 +651,13 @@ export class BrowserWindow extends EventEmitterShim {
 				self.focus();
 			},
 			getOSProcessId: (): number => 1000 + self.id,
+			getProcessId: (): number => 1000 + self.id,
+			isOffscreen: (): boolean => false,
+			isLoading: (): boolean => false,
+			isCrashed: (): boolean => false,
+			setBackgroundThrottling: (): void => undefined,
+			setZoomLevel: (): void => undefined,
+			getZoomLevel: (): number => 0,
 		}) as WebContents;
 
 		this.webContents = wc;
@@ -627,6 +685,8 @@ export class BrowserWindow extends EventEmitterShim {
 		this.cleanupPreloadHook();
 		this.currentDragCleanup?.();
 		this.currentDragCleanup = null;
+		this.currentContextMenuCleanup?.();
+		this.currentContextMenuCleanup = null;
 		this.disconnectObserver?.();
 		this.disconnectObserver = null;
 		this.currentViewCleanup = null;
@@ -676,6 +736,8 @@ export class BrowserWindow extends EventEmitterShim {
 			}
 		}
 		this.preloadRendererCleanups = [];
+		this.frameIpcListeners.clear();
+		this.frameIpcSenderRef = null;
 	}
 
 	private runPreloadInFrame(preloadRel: string, iframeWin: Window): void {
@@ -691,9 +753,16 @@ export class BrowserWindow extends EventEmitterShim {
 				channelCleanups.set(channel, set);
 			}
 			set.add(listener);
+			let frameSet = this.frameIpcListeners.get(channel);
+			if (!frameSet) {
+				frameSet = new Set();
+				this.frameIpcListeners.set(channel, frameSet);
+			}
+			frameSet.add(listener);
 			this.preloadRendererCleanups.push(() => {
 				busRenderer.removeListener(channel, listener);
 				set?.delete(listener);
+				frameSet?.delete(listener);
 			});
 		};
 
@@ -702,6 +771,9 @@ export class BrowserWindow extends EventEmitterShim {
 				busRenderer.invoke<T>(channel, ...args),
 			send: (channel: string, ...args: unknown[]): void => {
 				busRenderer.send(channel, ...args);
+			},
+			postMessage: (channel: string, message: unknown, _transfer?: unknown[]): void => {
+				busRenderer.send(channel, message);
 			},
 			sendSync: (channel: string, ...args: unknown[]): unknown => {
 				if (this.sendSyncFn) {
@@ -718,6 +790,7 @@ export class BrowserWindow extends EventEmitterShim {
 				const wrapped: IpcRendererListener = (event, ...args) => {
 					busRenderer.removeListener(channel, wrapped);
 					channelCleanups.get(channel)?.delete(wrapped);
+					this.frameIpcListeners.get(channel)?.delete(wrapped);
 					listener(event, ...args);
 				};
 				busRenderer.on(channel, wrapped);
@@ -727,11 +800,13 @@ export class BrowserWindow extends EventEmitterShim {
 			removeListener: (channel: string, listener: IpcRendererListener) => {
 				busRenderer.removeListener(channel, listener);
 				channelCleanups.get(channel)?.delete(listener);
+				this.frameIpcListeners.get(channel)?.delete(listener);
 				return frameIpcRenderer;
 			},
 			off: (channel: string, listener: IpcRendererListener) => {
 				busRenderer.removeListener(channel, listener);
 				channelCleanups.get(channel)?.delete(listener);
+				this.frameIpcListeners.get(channel)?.delete(listener);
 				return frameIpcRenderer;
 			},
 			removeAllListeners: (channel?: string) => {
@@ -743,6 +818,7 @@ export class BrowserWindow extends EventEmitterShim {
 						}
 						set.clear();
 					}
+					this.frameIpcListeners.delete(channel);
 				} else {
 					for (const [ch, set] of channelCleanups) {
 						for (const listener of [...set]) {
@@ -750,10 +826,12 @@ export class BrowserWindow extends EventEmitterShim {
 						}
 						set.clear();
 					}
+					this.frameIpcListeners.clear();
 				}
 				return frameIpcRenderer;
 			},
 		};
+		this.frameIpcSenderRef = frameIpcRenderer;
 
 		const frameContextBridge = {
 			exposeInMainWorld: (apiKey: string, apiObj: unknown): void => {
@@ -873,12 +951,54 @@ export class BrowserWindow extends EventEmitterShim {
 				return {};
 			};
 
+			const preloadProcEmitter = new EventEmitterShim();
+			const preloadProcess = {
+				platform: 'linux',
+				arch: 'x64',
+				version: 'v22.12.0',
+				versions: {
+					node: '22.12.0',
+					electron: '34.0.0',
+					chrome: '132.0.0.0',
+					v8: '13.2.0',
+				},
+				type: 'renderer',
+				sandboxed: Boolean(this.webPreferences.sandbox),
+				contextIsolated: Boolean(this.webPreferences.contextIsolation),
+				argv: ['electron', ...(this.webPreferences.additionalArguments ?? [])],
+				env: {},
+				pid: 1000 + this.id,
+				execPath: '/opt/electron-app/electron',
+				resourcesPath: this.appPath ? dirnamePosix(this.appPath) : '/opt/electron-app/resources',
+				cwd: () => '/',
+				nextTick: (cb: (...a: unknown[]) => void, ...a: unknown[]) => queueMicrotask(() => cb(...a)),
+				on: (ev: string, fn: (...a: unknown[]) => void) => {
+					preloadProcEmitter.on(ev, fn);
+					return preloadProcess;
+				},
+				once: (ev: string, fn: (...a: unknown[]) => void) => {
+					preloadProcEmitter.once(ev, fn);
+					return preloadProcess;
+				},
+				off: (ev: string, fn: (...a: unknown[]) => void) => {
+					preloadProcEmitter.off(ev, fn);
+					return preloadProcess;
+				},
+				removeListener: (ev: string, fn: (...a: unknown[]) => void) => {
+					preloadProcEmitter.removeListener(ev, fn);
+					return preloadProcess;
+				},
+				emit: (ev: string, ...a: unknown[]) => preloadProcEmitter.emit(ev, ...a),
+			};
+
 			const fn = new Function(
 				'exports',
 				'require',
 				'module',
 				'__filename',
 				'__dirname',
+				'process',
+				'Buffer',
 				'window',
 				'self',
 				'document',
@@ -892,6 +1012,8 @@ export class BrowserWindow extends EventEmitterShim {
 				modRecord,
 				fullFilename,
 				fullDirname,
+				preloadProcess,
+				BufferShim,
 				iframeWin,
 				iframeWin,
 				iframeWin.document,
@@ -1067,21 +1189,24 @@ export class BrowserWindow extends EventEmitterShim {
 				const win = this.desktopWindow;
 				win.focus();
 
-				let startScreenX = event.screenX;
-				let startScreenY = event.screenY;
+				const frameRect = frame.getBoundingClientRect();
+				let startHostX = frameRect.left + event.clientX;
+				let startHostY = frameRect.top + event.clientY;
 				let startLeft = win.element.offsetLeft;
 				let startTop = win.element.offsetTop;
 				let startWidth = win.element.offsetWidth;
 				let startHeight = win.element.offsetHeight;
 				let dragging = false;
 
+				frame.style.pointerEvents = 'none';
+
 				const onMouseMove = (moveEvent: MouseEvent): void => {
 					if (this.destroyed || !this.desktopWindow) {
 						stopDrag();
 						return;
 					}
-					const dx = moveEvent.screenX - startScreenX;
-					const dy = moveEvent.screenY - startScreenY;
+					const dx = moveEvent.clientX - startHostX;
+					const dy = moveEvent.clientY - startHostY;
 					if (!dragging) {
 						if (Math.abs(dx) < 3 && Math.abs(dy) < 3) return;
 						dragging = true;
@@ -1092,13 +1217,12 @@ export class BrowserWindow extends EventEmitterShim {
 							startTop = win.element.offsetTop;
 							startWidth = win.element.offsetWidth;
 							startHeight = win.element.offsetHeight;
-							startScreenX = moveEvent.screenX;
-							startScreenY = moveEvent.screenY;
+							startHostX = moveEvent.clientX;
+							startHostY = moveEvent.clientY;
 						}
-						frame.style.pointerEvents = 'none';
 					}
-					const nextX = startLeft + (moveEvent.screenX - startScreenX);
-					const nextY = startTop + (moveEvent.screenY - startScreenY);
+					const nextX = startLeft + (moveEvent.clientX - startHostX);
+					const nextY = startTop + (moveEvent.clientY - startHostY);
 					this.bounds.x = nextX;
 					this.bounds.y = nextY;
 					win.setBounds(nextX, nextY, startWidth, startHeight);
@@ -1107,8 +1231,6 @@ export class BrowserWindow extends EventEmitterShim {
 
 				const stopDrag = (): void => {
 					frame.style.pointerEvents = '';
-					cw?.removeEventListener('mousemove', onMouseMove);
-					cw?.removeEventListener('mouseup', stopDrag);
 					window.removeEventListener('mousemove', onMouseMove);
 					window.removeEventListener('mouseup', stopDrag);
 					window.removeEventListener('blur', stopDrag);
@@ -1116,8 +1238,6 @@ export class BrowserWindow extends EventEmitterShim {
 				};
 
 				stopActiveDrag = stopDrag;
-				cw?.addEventListener('mousemove', onMouseMove);
-				cw?.addEventListener('mouseup', stopDrag);
 				window.addEventListener('mousemove', onMouseMove);
 				window.addEventListener('mouseup', stopDrag);
 				window.addEventListener('blur', stopDrag);
@@ -1154,7 +1274,274 @@ export class BrowserWindow extends EventEmitterShim {
 		}
 
 		this.currentDragCleanup = () => {
-			frame.removeEventListener('load', attachToDocument);
+			frame.removeEventListener?.('load', attachToDocument);
+			activeCleanup?.();
+			activeCleanup = null;
+		};
+	}
+
+	private showFallbackEditContextMenu(
+		x: number,
+		y: number,
+		cw: Window & typeof globalThis,
+		doc: Document,
+		isEditable: boolean,
+		selectionText: string
+	): void {
+		if (typeof document === 'undefined' || !document.body) return;
+		const existing = document.querySelector('.vo-electron-fallback-ctxmenu');
+		existing?.remove();
+
+		const menu = document.createElement('div');
+		menu.className = 'vo-electron-fallback-ctxmenu vo-electron-menu';
+		menu.setAttribute('role', 'menu');
+		menu.style.position = 'fixed';
+		menu.style.zIndex = '99999';
+		menu.style.minWidth = '148px';
+		menu.style.padding = '4px 0';
+		menu.style.borderRadius = '4px';
+		menu.style.fontFamily = 'var(--vo-font-sans, "Noto Sans", sans-serif)';
+		menu.style.fontSize = '12px';
+		menu.style.background = 'var(--vo-menu-bg, #2b2d30)';
+		menu.style.color = 'var(--vo-menu-fg, #e8eaed)';
+		menu.style.border = '1px solid rgba(255,255,255,0.14)';
+		menu.style.boxShadow = '0 4px 16px rgba(0,0,0,0.38)';
+		menu.style.userSelect = 'none';
+
+		const close = () => {
+			menu.remove();
+			window.removeEventListener('mousedown', onOutside, true);
+			window.removeEventListener('keydown', onKey, true);
+		};
+		const onOutside = (ev: MouseEvent) => {
+			if (!menu.contains(ev.target as Node)) close();
+		};
+		const onKey = (ev: KeyboardEvent) => {
+			if (ev.key === 'Escape') close();
+		};
+
+		const items: Array<{ label: string; enabled: boolean; action: () => void }> = [];
+		if (isEditable) {
+			items.push({
+				label: 'Cut',
+				enabled: Boolean(selectionText),
+				action: () => {
+					try {
+						doc.execCommand('cut');
+					} catch {
+						// Ignore execCommand failures.
+					}
+				},
+			});
+		}
+		items.push({
+			label: 'Copy',
+			enabled: Boolean(selectionText),
+			action: () => {
+				try {
+					if (selectionText && navigator.clipboard?.writeText) {
+						void navigator.clipboard.writeText(selectionText);
+					} else {
+						doc.execCommand('copy');
+					}
+				} catch {
+					// Ignore clipboard errors.
+				}
+			},
+		});
+		if (isEditable) {
+			items.push({
+				label: 'Paste',
+				enabled: true,
+				action: () => {
+					try {
+						if (navigator.clipboard?.readText) {
+							void navigator.clipboard.readText().then((txt) => {
+								if (txt) doc.execCommand('insertText', false, txt);
+							});
+						} else {
+							doc.execCommand('paste');
+						}
+					} catch {
+						// Ignore paste errors.
+					}
+				},
+			});
+		}
+		items.push({
+			label: 'Select All',
+			enabled: true,
+			action: () => {
+				try {
+					cw.focus();
+					doc.execCommand('selectAll');
+				} catch {
+					// Ignore selectAll errors.
+				}
+			},
+		});
+
+		for (const item of items) {
+			const btn = document.createElement('button');
+			btn.type = 'button';
+			btn.setAttribute('role', 'menuitem');
+			btn.textContent = item.label;
+			btn.disabled = !item.enabled;
+			btn.style.display = 'block';
+			btn.style.width = '100%';
+			btn.style.padding = '5px 12px';
+			btn.style.border = 'none';
+			btn.style.background = 'transparent';
+			btn.style.color = 'inherit';
+			btn.style.font = 'inherit';
+			btn.style.textAlign = 'left';
+			btn.style.cursor = item.enabled ? 'pointer' : 'default';
+			btn.style.opacity = item.enabled ? '1' : '0.45';
+			if (item.enabled) {
+				btn.addEventListener('mouseenter', () => {
+					btn.style.background = 'rgba(82, 148, 226, 0.28)';
+				});
+				btn.addEventListener('mouseleave', () => {
+					btn.style.background = 'transparent';
+				});
+				btn.addEventListener('click', () => {
+					close();
+					item.action();
+				});
+			}
+			menu.appendChild(btn);
+		}
+
+		document.body.appendChild(menu);
+		const vw = window.innerWidth || 1024;
+		const vh = window.innerHeight || 768;
+		const rect = menu.getBoundingClientRect();
+		const left = Math.max(4, Math.min(x, vw - (rect.width || 160) - 4));
+		const top = Math.max(4, Math.min(y, vh - (rect.height || 120) - 4));
+		menu.style.left = `${Math.round(left)}px`;
+		menu.style.top = `${Math.round(top)}px`;
+
+		window.setTimeout(() => {
+			window.addEventListener('mousedown', onOutside, true);
+			window.addEventListener('keydown', onKey, true);
+		}, 0);
+	}
+
+	private bindContextMenuInFrame(frame: HTMLIFrameElement): void {
+		this.currentContextMenuCleanup?.();
+		this.currentContextMenuCleanup = null;
+
+		let activeCleanup: (() => void) | null = null;
+
+		const attachToDocument = (): void => {
+			activeCleanup?.();
+			activeCleanup = null;
+			let doc: Document | null = null;
+			let cw: (Window & typeof globalThis) | null = null;
+			try {
+				doc = frame.contentDocument;
+				cw = frame.contentWindow as (Window & typeof globalThis) | null;
+			} catch {
+				return;
+			}
+			if (!doc || !cw) return;
+
+			const onContextMenu = (event: MouseEvent): void => {
+				event.preventDefault();
+				if (this.destroyed) return;
+
+				const frameRect = frame.getBoundingClientRect();
+				const x = Math.round(frameRect.left + event.clientX);
+				const y = Math.round(frameRect.top + event.clientY);
+
+				const targetEl =
+					event.target instanceof cw!.Element
+						? event.target
+						: event.target instanceof cw!.Node
+							? (event.target as Node).parentElement
+							: null;
+
+				const anchor = targetEl?.closest('a[href]') as HTMLAnchorElement | null;
+				const linkURL = anchor?.href || '';
+
+				let srcURL = '';
+				let mediaType: 'none' | 'image' | 'audio' | 'video' | 'canvas' = 'none';
+				if (targetEl) {
+					const tag = targetEl.tagName.toLowerCase();
+					if (tag === 'img') {
+						mediaType = 'image';
+						srcURL = (targetEl as HTMLImageElement).src || '';
+					} else if (tag === 'video') {
+						mediaType = 'video';
+						srcURL = (targetEl as HTMLVideoElement).currentSrc || (targetEl as HTMLVideoElement).src || '';
+					} else if (tag === 'audio') {
+						mediaType = 'audio';
+						srcURL = (targetEl as HTMLAudioElement).currentSrc || (targetEl as HTMLAudioElement).src || '';
+					} else if (tag === 'canvas') {
+						mediaType = 'canvas';
+					}
+				}
+
+				const tagLower = targetEl?.tagName.toLowerCase() ?? '';
+				const isEditable = Boolean(
+					targetEl &&
+						(tagLower === 'textarea' ||
+							(tagLower === 'input' &&
+								!['button', 'submit', 'reset', 'checkbox', 'radio', 'file', 'image'].includes(
+									((targetEl as HTMLInputElement).type || 'text').toLowerCase()
+								)) ||
+							(targetEl as HTMLElement).isContentEditable)
+				);
+
+				const selectionText = cw?.getSelection?.()?.toString() ?? '';
+				const hasSelection = selectionText.length > 0;
+
+				const params = {
+					x,
+					y,
+					linkURL,
+					srcURL,
+					pageURL: this.currentUrl,
+					selectionText,
+					isEditable,
+					mediaType,
+					editFlags: {
+						canCut: isEditable && hasSelection,
+						canCopy: hasSelection,
+						canPaste: isEditable,
+						canSelectAll: true,
+						canUndo: isEditable,
+						canRedo: isEditable,
+					},
+				};
+
+				const handled = this.webContents.emit('context-menu', { preventDefault() {} }, params);
+				if (!handled && (isEditable || hasSelection)) {
+					this.showFallbackEditContextMenu(x, y, cw!, doc!, isEditable, selectionText);
+				}
+			};
+
+			doc.addEventListener('contextmenu', onContextMenu);
+			activeCleanup = () => {
+				try {
+					doc?.removeEventListener('contextmenu', onContextMenu);
+				} catch {
+					// Ignore teardown errors if the iframe navigated away.
+				}
+			};
+		};
+
+		frame.addEventListener('load', attachToDocument);
+		try {
+			if (frame.contentDocument?.readyState === 'complete') {
+				attachToDocument();
+			}
+		} catch {
+			// Cross-origin frame.
+		}
+
+		this.currentContextMenuCleanup = () => {
+			frame.removeEventListener?.('load', attachToDocument);
 			activeCleanup?.();
 			activeCleanup = null;
 		};
@@ -1190,11 +1577,12 @@ export class BrowserWindow extends EventEmitterShim {
 			return;
 		}
 
-		// Custom Electron protocol schemes (e.g. vesktop://static/views/first-launch.html)
+		// Custom Electron protocol schemes (e.g. vesktop://static/views/first-launch.html,
+		// vscode-file://vscode-app/out/vs/code/electron-browser/workbench/workbench.html)
 		// resolve against files inside the mounted ASAR archive or registered protocol handlers.
-		const customProtoMatch = url.match(/^[a-z][a-z0-9+.-]*:\/\/(.+)$/i);
+		const customProtoMatch = url.match(/^([a-z][a-z0-9+.-]*):\/\/(.+)$/i);
 		if (customProtoMatch && this.asar) {
-			const relPath = decodeURIComponent(customProtoMatch[1].split('?')[0].split('#')[0]).replace(/^\/+/, '');
+			const relPath = decodeURIComponent(customProtoMatch[2].split('?')[0].split('#')[0]).replace(/^\/+/, '');
 			if (this.asar.exists(relPath)) {
 				const rawHtml = this.asar.readText(relPath);
 				const inlined = await resolveAsarHtmlAssets(rawHtml, relPath, this.asar, this.protocolResolver);
@@ -1209,6 +1597,13 @@ export class BrowserWindow extends EventEmitterShim {
 					await this.loadHTML(inlined);
 					return;
 				}
+			}
+			const fallbackResolved = resolveFallbackCustomSchemeInAsar(url, this.asar, this.appPath);
+			if (fallbackResolved) {
+				const rawHtml = new TextDecoder('utf-8').decode(fallbackResolved.bytes);
+				const inlined = await resolveAsarHtmlAssets(rawHtml, relPath, this.asar, this.protocolResolver);
+				await this.loadHTML(inlined);
+				return;
 			}
 		}
 
@@ -1229,6 +1624,7 @@ export class BrowserWindow extends EventEmitterShim {
 			this.currentIframe = frame;
 			container.replaceChildren(frame);
 			this.bindFramelessDragInFrame(frame);
+			this.bindContextMenuInFrame(frame);
 		});
 		this.webContents.emit('dom-ready');
 		this.webContents.emit('did-finish-load');
@@ -1304,6 +1700,7 @@ export class BrowserWindow extends EventEmitterShim {
 			this.currentIframe = frame;
 			container.replaceChildren(frame);
 			this.bindFramelessDragInFrame(frame);
+			this.bindContextMenuInFrame(frame);
 		});
 		this.webContents.emit('dom-ready');
 		this.webContents.emit('did-finish-load');
@@ -1516,6 +1913,14 @@ export class BrowserWindow extends EventEmitterShim {
 		return this.fullScreen;
 	}
 
+	public isSimpleFullScreen(): boolean {
+		return this.fullScreen;
+	}
+
+	public setSimpleFullScreen(flag: boolean): void {
+		this.setFullScreen(flag);
+	}
+
 	public setFullScreen(flag: boolean): void {
 		const next = Boolean(flag);
 		if (this.fullScreen === next) return;
@@ -1714,6 +2119,14 @@ export class BrowserWindow extends EventEmitterShim {
 	}
 
 	public setOverlayIcon(_overlay: unknown, _description?: string): void {}
+
+	public setTitleBarOverlay(_options: Record<string, unknown>): void {}
+
+	public getNativeWindowHandle(): BufferShim {
+		const buf = BufferShim.alloc(8);
+		buf.writeUInt32LE(this.id, 0);
+		return buf;
+	}
 
 	public close(): void {
 		if (this.destroyed || !this.closable) return;

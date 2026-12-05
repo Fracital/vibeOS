@@ -7,12 +7,25 @@ export {
 	type AsarStat,
 } from './asar';
 export {
+	bootAsarArchive,
 	bootAsarBytes,
 	launchAsarApp,
+	transformEsmToCjs,
 	type AsarPackageManifest,
 	type BootedAsarSession,
 	type LaunchAsarAppOptions,
 } from './loader';
+export {
+	createNativeModuleShims,
+	getPtyBackend,
+	registerPtyBackend,
+	type IPty,
+	type IPtyDisposable,
+	type IPtyExitEvent,
+	type IPtySpawnOptions,
+	type NativeModuleShimsOptions,
+	type PtyBackendSpawner,
+} from './nativeModuleShims';
 export {
 	createNodeShims,
 	BufferShim,

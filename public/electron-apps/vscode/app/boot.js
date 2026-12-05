@@ -256,7 +256,7 @@ function installElectronTitlebar(host) {
 				if (event.button !== 0) return;
 				if (!isDraggableTitlebarTarget(event.target)) return;
 				if (typeof host.startDrag === 'function') {
-					host.startDrag(event.screenX, event.screenY);
+					host.startDrag(event.clientX, event.clientY);
 				}
 			});
 			titlebar.addEventListener('dblclick', (event) => {

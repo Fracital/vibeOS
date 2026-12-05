@@ -80,6 +80,7 @@ export interface ElectronApp extends EventEmitterShim {
 	getPreferredSystemLanguages(): string[];
 	getAppMetrics(): unknown[];
 	getGPUInfo(infoType: string): Promise<Record<string, unknown>>;
+	getGPUFeatureStatus(): Record<string, string>;
 	getLoginItemSettings(options?: unknown): { openAtLogin: boolean; openAsHidden: boolean };
 	setLoginItemSettings(settings: Record<string, unknown>): void;
 	requestSingleInstanceLock(additionalData?: unknown): boolean;
@@ -92,6 +93,12 @@ export interface ElectronApp extends EventEmitterShim {
 	setBadgeCount(count: number): boolean;
 	getBadgeCount(): number;
 	disableHardwareAcceleration(): void;
+	enableSandbox(): void;
+	setAppLogsPath(path?: string): void;
+	configureHostResolver(options: Record<string, unknown>): Promise<void>;
+	isUnityRunning(): boolean;
+	isAccessibilitySupportEnabled(): boolean;
+	setAccessibilitySupportEnabled(enabled: boolean): void;
 	whenReady(): Promise<void>;
 	isReady(): boolean;
 	quit(): void;
@@ -384,6 +391,12 @@ export interface ElectronAppRuntime {
 		insertCSS(css: string): string;
 		executeJavaScript(code: string): Promise<unknown>;
 	};
+	webContents: {
+		getAllWebContents(): WebContents[];
+		getFocusedWebContents(): WebContents | null;
+		fromId(id: number): WebContents | undefined;
+		fromDevToolsTargetId(targetId: string): WebContents | undefined;
+	};
 	webUtils: {
 		getPathForFile(file: { name?: string; path?: string }): string;
 	};
@@ -603,8 +616,9 @@ function findPanelTrayContainer(): HTMLElement | null {
 	}
 
 	const panelRight =
+		(document.querySelector('.xfce4-panel .g-box.horizontal') as HTMLElement | null) ||
+		(document.querySelector('.xfce4-panel') as HTMLElement | null) ||
 		(document.querySelector('.vo-panel-right') as HTMLElement | null) ||
-		(document.querySelector('.xfce4-panel .g-box:last-child') as HTMLElement | null) ||
 		(document.querySelector('.vo-panel') as HTMLElement | null);
 
 	if (!panelRight) return null;
@@ -619,10 +633,16 @@ function findPanelTrayContainer(): HTMLElement | null {
 	container.style.padding = '0 4px';
 	container.style.height = '100%';
 	container.style.flexShrink = '0';
+	container.style.position = 'relative';
+	container.style.zIndex = '2';
 
-	const clock = panelRight.querySelector('.vo-clock, time, .vo-panel-clock');
-	if (clock && clock.parentNode === panelRight) {
-		panelRight.insertBefore(container, clock);
+	const clock = panelRight.querySelector('.panel-clock-button, .vo-clock, time, .vo-panel-clock');
+	let insertBeforeNode: Node | null = clock;
+	while (insertBeforeNode && insertBeforeNode.parentNode && insertBeforeNode.parentNode !== panelRight) {
+		insertBeforeNode = insertBeforeNode.parentNode;
+	}
+	if (insertBeforeNode && insertBeforeNode.parentNode === panelRight) {
+		panelRight.insertBefore(container, insertBeforeNode);
 	} else {
 		panelRight.appendChild(container);
 	}
@@ -1000,6 +1020,12 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 			auxAttributes: { glRenderer: 'vibeOS WebGL' },
 			gpuDevice: [{ active: true, vendorId: 0, deviceId: 0 }],
 		}),
+		getGPUFeatureStatus: () => ({
+			'2d_canvas': 'enabled',
+			gpu_compositing: 'enabled',
+			webgl: 'enabled',
+			webgl2: 'enabled',
+		}),
 		getLoginItemSettings: () => ({ ...loginItemSettings }),
 		setLoginItemSettings: (settings: Record<string, unknown>) => {
 			if (typeof settings?.openAtLogin === 'boolean') loginItemSettings.openAtLogin = settings.openAtLogin;
@@ -1026,6 +1052,14 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 		},
 		getBadgeCount: () => badgeCount,
 		disableHardwareAcceleration: () => undefined,
+		enableSandbox: () => undefined,
+		setAppLogsPath: (customPath?: string) => {
+			if (customPath) pathOverrides.set('logs', customPath);
+		},
+		configureHostResolver: async () => undefined,
+		isUnityRunning: () => false,
+		isAccessibilitySupportEnabled: () => false,
+		setAccessibilitySupportEnabled: () => undefined,
 		whenReady: () => readyPromise,
 		isReady: () => ready,
 		quit: (): void => {
@@ -1073,6 +1107,16 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 		}
 		return app;
 	}) as typeof app.on;
+
+	const origAppOnce = app.once.bind(app);
+	app.once = ((event: string | symbol, listener: (...args: unknown[]) => void) => {
+		if (event === 'ready' && ready) {
+			queueMicrotask(() => listener({}, {}));
+			return app;
+		}
+		origAppOnce(event, listener);
+		return app;
+	}) as typeof app.once;
 
 	const triggerReady = (): void => {
 		if (ready) return;
@@ -2101,11 +2145,12 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 		public _peer: MessagePortMainShim | null = null;
 		private _closed = false;
 
-		public postMessage(message: unknown, _transfer?: unknown[]): void {
+		public postMessage(message: unknown, transfer?: unknown[]): void {
 			if (this._closed || !this._peer || this._peer._closed) return;
 			const target = this._peer;
+			const ports = Array.isArray(transfer) ? transfer : [];
 			queueMicrotask(() => {
-				target.emit('message', { data: message, ports: [] });
+				target.emit('message', { data: message, ports });
 			});
 		}
 		public start(): void {}
@@ -2155,6 +2200,24 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 		setVisualZoomLevelLimits: async () => undefined,
 		insertCSS: () => 'css-key-1',
 		executeJavaScript: async () => undefined,
+	};
+
+	const webContentsMod = {
+		getAllWebContents: (): WebContents[] => [...ownedWindows].map((w) => w.webContents),
+		getFocusedWebContents: (): WebContents | null => {
+			for (const w of ownedWindows) {
+				if (w.isFocused() && !w.isDestroyed()) return w.webContents;
+			}
+			const first = ownedWindows.values().next().value as BrowserWindow | undefined;
+			return first && !first.isDestroyed() ? first.webContents : null;
+		},
+		fromId: (id: number): WebContents | undefined => {
+			for (const w of ownedWindows) {
+				if (w.webContents.id === id) return w.webContents;
+			}
+			return undefined;
+		},
+		fromDevToolsTargetId: (_targetId: string): WebContents | undefined => undefined,
 	};
 
 	const webUtilsMod = {
@@ -2222,6 +2285,7 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 		MessageChannelMain: MessageChannelMainShim,
 		utilityProcess: utilityProcessMod,
 		webFrame: webFrameMod,
+		webContents: webContentsMod,
 		webUtils: webUtilsMod,
 		contentTracing: contentTracingMod,
 		crashReporter: crashReporterMod,

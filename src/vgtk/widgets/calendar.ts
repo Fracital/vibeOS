@@ -19,10 +19,13 @@ export class GtkCalendar extends GtkWidget{
 	constructor(properties:WidgetProperties={}){
 		const now=new Date();
 		super({year:now.getFullYear(),month:now.getMonth(),day:now.getDate(),'show-heading':true,'show-day-names':true,'no-month-change':false,'show-week-numbers':false,locale:'en-US','week-start':0,...properties},'calendar');
-		this.element.tabIndex=0;this.render();
+		this.element.tabIndex=0;
+		this.element.style.fontFamily='var(--vgtk-font-family, var(--vo-ui-font, "Noto Sans", sans-serif))';
+		this.element.style.fontSize='12px';
+		this.render();
 	}
 	private button(label:string,css:string,click:()=>void):HTMLButtonElement{
-		const b=document.createElement('button');b.type='button';b.className=css;b.textContent=label;b.onclick=click;return b;
+		const b=document.createElement('button');b.type='button';b.className=css;b.textContent=label;b.style.fontFamily='inherit';b.style.fontSize='inherit';b.onclick=click;return b;
 	}
 	getDate():{year:number;month:number;day:number}{return {year:this.getProperty('year'),month:this.getProperty('month'),day:this.getProperty('day')};}
 	selectMonth(month:number,year:number):void{

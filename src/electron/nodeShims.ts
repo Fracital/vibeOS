@@ -1,5 +1,6 @@
 // Node.js built-in module shims for executing bundled Electron main.js archives in the browser.
 import type { AsarArchive } from './asar';
+import { createNativeModuleShims } from './nativeModuleShims';
 import { wispFetch } from './wispNet';
 
 export interface NodeShimsOptions {
@@ -8,6 +9,8 @@ export interface NodeShimsOptions {
 	asar: AsarArchive;
 	env?: Record<string, string>;
 	argv?: string[];
+	openExternal?: (url: string) => Promise<void> | void;
+	requireResolver?: (id: string, fromPath?: string) => unknown;
 }
 
 export interface NodeProcessShim {
@@ -554,6 +557,20 @@ export interface FsShim {
 	rm(p: string | URL, optOrCb: unknown, cb?: unknown): void;
 	copyFile(src: string | URL, dest: string | URL, cb: (err: Error | null) => void): void;
 	rename(oldPath: string | URL, newPath: string | URL, cb: (err: Error | null) => void): void;
+	openSync(p: string | URL, flags?: string | number, mode?: number): number;
+	closeSync(fd: number): void;
+	readSync(fd: number, buffer: Uint8Array, offset: number, length: number, position: number | null): number;
+	writeSync(fd: number, buffer: Uint8Array | string, offset?: number, length?: number, position?: number | null): number;
+	fstatSync(fd: number): OverlayStat;
+	fsyncSync(fd: number): void;
+	fdatasyncSync(fd: number): void;
+	open(p: string | URL, flagsOrCb: unknown, modeOrCb?: unknown, cb?: unknown): void;
+	close(fd: number, cb?: (err: Error | null) => void): void;
+	read(fd: number, buffer: Uint8Array, offset: number, length: number, position: number | null, cb?: (err: Error | null, bytesRead?: number, buffer?: Uint8Array) => void): void;
+	write(fd: number, buffer: Uint8Array | string, offsetOrPosOrCb?: unknown, lengthOrEncOrCb?: unknown, posOrCb?: unknown, cb?: unknown): void;
+	fstat(fd: number, cb: (err: Error | null, stat?: OverlayStat) => void): void;
+	fsync(fd: number, cb?: (err: Error | null) => void): void;
+	fdatasync(fd: number, cb?: (err: Error | null) => void): void;
 	constants: Record<string, number>;
 	promises: Record<string, unknown>;
 }
@@ -811,7 +828,14 @@ function createFsModule(options: NodeShimsOptions, cwd: () => string): FsShim {
 		}
 	};
 
-	const toPath = (p: string | URL): string => {
+	let nextFd = 10;
+	const openFds = new Map<number, { path: string; position: number; flags: string }>();
+
+	const toPath = (p: string | URL | number): string => {
+		if (typeof p === 'number') {
+			const fdEntry = openFds.get(p);
+			if (fdEntry) return fdEntry.path;
+		}
 		let s: string;
 		if (p instanceof URL) {
 			s = decodeURIComponent(p.pathname);
@@ -1053,7 +1077,114 @@ function createFsModule(options: NodeShimsOptions, cwd: () => string): FsShim {
 	};
 	const realpath = Object.assign(realpathBase, { native: realpathBase });
 
+	const openFdSync = (p: string | URL, flags: string | number = 'r'): number => {
+		const target = toPath(p);
+		const flagStr = typeof flags === 'string' ? flags : 'w';
+		const isWrite = flagStr.includes('w') || flagStr.includes('a') || flagStr.includes('+');
+		if (flagStr.includes('x') && existsSync(target)) {
+			throw new FsErrnoError('EEXIST', 'file already exists', target);
+		}
+		if (!isWrite && !existsSync(target)) {
+			throw new FsErrnoError('ENOENT', 'no such file or directory', target);
+		}
+		if (flagStr.includes('w')) {
+			writeFileSync(target, new Uint8Array(0));
+		} else if (isWrite && !existsSync(target)) {
+			writeFileSync(target, new Uint8Array(0));
+		}
+		const fd = nextFd++;
+		let pos = 0;
+		if (flagStr.includes('a') && existsSync(target)) {
+			try {
+				pos = statSync(target).size;
+			} catch {
+				pos = 0;
+			}
+		}
+		openFds.set(fd, { path: target, position: pos, flags: flagStr });
+		return fd;
+	};
+
+	const closeFdSync = (fd: number): void => {
+		openFds.delete(fd);
+	};
+
+	const readFdSync = (
+		fd: number,
+		buffer: Uint8Array,
+		offset: number,
+		length: number,
+		position: number | null
+	): number => {
+		const entry = openFds.get(fd);
+		if (!entry) throw new FsErrnoError('EBADF', 'bad file descriptor', String(fd));
+		const data = readFileSync(entry.path) as BufferShim;
+		const pos = position !== null && position !== undefined ? position : entry.position;
+		const avail = Math.max(0, data.byteLength - pos);
+		const toRead = Math.min(length, avail, buffer.byteLength - offset);
+		if (toRead > 0) {
+			buffer.set(data.subarray(pos, pos + toRead), offset);
+		}
+		if (position === null || position === undefined) {
+			entry.position = pos + toRead;
+		}
+		return toRead;
+	};
+
+	const writeFdSync = (
+		fd: number,
+		buffer: Uint8Array | string,
+		offset = 0,
+		length?: number,
+		position?: number | null
+	): number => {
+		const entry = openFds.get(fd);
+		if (!entry) throw new FsErrnoError('EBADF', 'bad file descriptor', String(fd));
+		const srcBytes = typeof buffer === 'string' ? textEncoder.encode(buffer) : buffer;
+		const slice =
+			typeof buffer === 'string'
+				? srcBytes
+				: srcBytes.subarray(offset, length !== undefined ? offset + length : srcBytes.byteLength);
+		const existing = existsSync(entry.path) ? (readFileSync(entry.path) as BufferShim) : new Uint8Array(0);
+		const pos = position !== null && position !== undefined ? position : entry.position;
+		const outLen = Math.max(existing.byteLength, pos + slice.byteLength);
+		const out = new Uint8Array(outLen);
+		out.set(existing, 0);
+		out.set(slice, pos);
+		writeFileSync(entry.path, out);
+		if (position === null || position === undefined) {
+			entry.position = pos + slice.byteLength;
+		}
+		return slice.byteLength;
+	};
+
+	const fstatFdSync = (fd: number): OverlayStat => {
+		const entry = openFds.get(fd);
+		if (!entry) throw new FsErrnoError('EBADF', 'bad file descriptor', String(fd));
+		return statSync(entry.path);
+	};
+
 	const promises: Record<string, unknown> = {
+		open: async (p: string | URL, flags?: string | number) => {
+			const fd = openFdSync(p, flags);
+			return {
+				fd,
+				read: async (buf: Uint8Array, off = 0, len = buf.byteLength, pos: number | null = null) => ({
+					bytesRead: readFdSync(fd, buf, off, len, pos),
+					buffer: buf,
+				}),
+				write: async (buf: Uint8Array | string, off?: number, len?: number, pos?: number | null) => ({
+					bytesWritten: writeFdSync(fd, buf, off, len, pos),
+					buffer: buf,
+				}),
+				stat: async () => fstatFdSync(fd),
+				sync: async () => undefined,
+				datasync: async () => undefined,
+				close: async () => {
+					closeFdSync(fd);
+				},
+			};
+		},
 		readFile: async (p: string | URL, opt?: string | { encoding?: string | null }) => readFileSync(p, opt),
 		writeFile: async (p: string | URL, data: string | Uint8Array) => {
 			writeFileSync(p, data);
@@ -1271,6 +1402,91 @@ function createFsModule(options: NodeShimsOptions, cwd: () => string): FsShim {
 					cb(err as Error);
 				}
 			});
+		},
+		openSync: (p, flags = 'r') => openFdSync(p, flags),
+		closeSync: (fd) => closeFdSync(fd),
+		readSync: (fd, buffer, offset, length, position) => readFdSync(fd, buffer, offset, length, position),
+		writeSync: (fd, buffer, offset, length, position) => writeFdSync(fd, buffer, offset, length, position),
+		fstatSync: (fd) => fstatFdSync(fd),
+		fsyncSync: (_fd) => undefined,
+		fdatasyncSync: (_fd) => undefined,
+		open: (p, flagsOrCb, modeOrCb, cb) => {
+			const done = (
+				typeof flagsOrCb === 'function' ? flagsOrCb : typeof modeOrCb === 'function' ? modeOrCb : cb
+			) as ((err: Error | null, fd?: number) => void) | undefined;
+			const flags = typeof flagsOrCb === 'function' ? 'r' : (flagsOrCb as string | number);
+			queueMicrotask(() => {
+				try {
+					done?.(null, openFdSync(p, flags));
+				} catch (err) {
+					done?.(err as Error);
+				}
+			});
+		},
+		close: (fd, cb) => {
+			queueMicrotask(() => {
+				try {
+					closeFdSync(fd);
+					cb?.(null);
+				} catch (err) {
+					cb?.(err as Error);
+				}
+			});
+		},
+		read: (fd, buffer, offset, length, position, cb) => {
+			queueMicrotask(() => {
+				try {
+					const bytesRead = readFdSync(fd, buffer, offset, length, position);
+					cb?.(null, bytesRead, buffer);
+				} catch (err) {
+					cb?.(err as Error);
+				}
+			});
+		},
+		write: (fd, buffer, offsetOrPosOrCb, lengthOrEncOrCb, posOrCb, cb) => {
+			let done: ((err: Error | null, written?: number, buf?: unknown) => void) | undefined;
+			let offset: number | undefined;
+			let length: number | undefined;
+			let position: number | null | undefined;
+			if (typeof offsetOrPosOrCb === 'function') {
+				done = offsetOrPosOrCb as typeof done;
+			} else if (typeof lengthOrEncOrCb === 'function') {
+				if (typeof buffer === 'string') position = typeof offsetOrPosOrCb === 'number' ? offsetOrPosOrCb : null;
+				else offset = typeof offsetOrPosOrCb === 'number' ? offsetOrPosOrCb : 0;
+				done = lengthOrEncOrCb as typeof done;
+			} else if (typeof posOrCb === 'function') {
+				offset = typeof offsetOrPosOrCb === 'number' ? offsetOrPosOrCb : 0;
+				length = typeof lengthOrEncOrCb === 'number' ? lengthOrEncOrCb : undefined;
+				done = posOrCb as typeof done;
+			} else {
+				offset = typeof offsetOrPosOrCb === 'number' ? offsetOrPosOrCb : 0;
+				length = typeof lengthOrEncOrCb === 'number' ? lengthOrEncOrCb : undefined;
+				position = typeof posOrCb === 'number' ? posOrCb : null;
+				done = cb as typeof done;
+			}
+			queueMicrotask(() => {
+				try {
+					const written = writeFdSync(fd, buffer, offset, length, position);
+					done?.(null, written, buffer);
+				} catch (err) {
+					done?.(err as Error);
+				}
+			});
+		},
+		fstat: (fd, cb) => {
+			queueMicrotask(() => {
+				try {
+					cb(null, fstatFdSync(fd));
+				} catch (err) {
+					cb(err as Error);
+				}
+			});
+		},
+		fsync: (_fd, cb) => {
+			queueMicrotask(() => cb?.(null));
+		},
+		fdatasync: (_fd, cb) => {
+			queueMicrotask(() => cb?.(null));
 		},
 		constants: { F_OK: 0, R_OK: 4, W_OK: 2, X_OK: 1 },
 		promises,
@@ -1512,6 +1728,8 @@ export function createNodeShims(options: NodeShimsOptions): NodeShimRegistry {
 		],
 		totalmem: () => 4 * 1024 * 1024 * 1024,
 		freemem: () => 2 * 1024 * 1024 * 1024,
+		loadavg: () => [0, 0, 0],
+		uptime: () => Math.floor((typeof performance !== 'undefined' ? performance.now() : 0) / 1000),
 		endianness: () => 'LE',
 		EOL: '\n',
 		userInfo: () => ({
@@ -1521,7 +1739,18 @@ export function createNodeShims(options: NodeShimsOptions): NodeShimRegistry {
 			homedir: '/home/user',
 			shell: '/bin/sh',
 		}),
-		networkInterfaces: () => ({}),
+		networkInterfaces: () => ({
+			eth0: [
+				{
+					address: '10.0.2.15',
+					netmask: '255.255.255.0',
+					family: 'IPv4',
+					mac: '02:42:ac:11:00:02',
+					internal: false,
+					cidr: '10.0.2.15/24',
+				},
+			],
+		}),
 		constants: { signals: { SIGINT: 2, SIGTERM: 15, SIGKILL: 9 } },
 	};
 
@@ -2228,8 +2457,197 @@ export function createNodeShims(options: NodeShimsOptions): NodeShimRegistry {
 
 	const utf8ValidateStub = (_buf: Uint8Array): boolean => true;
 
+	class StringDecoderShim {
+		private readonly encoding: string;
+		private readonly decoder: TextDecoder;
+
+		public constructor(encoding = 'utf8') {
+			this.encoding = encoding.toLowerCase();
+			this.decoder = new TextDecoder(
+				this.encoding === 'utf16le' || this.encoding === 'ucs2' || this.encoding === 'ucs-2'
+					? 'utf-16le'
+					: 'utf-8'
+			);
+		}
+
+		public write(buf: Uint8Array | string): string {
+			if (typeof buf === 'string') return buf;
+			if (this.encoding === 'base64' || this.encoding === 'hex' || this.encoding === 'latin1' || this.encoding === 'binary' || this.encoding === 'ascii') {
+				return BufferShim.from(buf).toString(this.encoding);
+			}
+			return this.decoder.decode(buf, { stream: true });
+		}
+
+		public end(buf?: Uint8Array | string): string {
+			const tail = buf ? this.write(buf) : '';
+			if (this.encoding === 'base64' || this.encoding === 'hex' || this.encoding === 'latin1' || this.encoding === 'binary' || this.encoding === 'ascii') {
+				return tail;
+			}
+			return tail + this.decoder.decode();
+		}
+	}
+
+	const stringDecoderMod = {
+		StringDecoder: StringDecoderShim,
+	};
+
+	const v8Mod = {
+		cachedDataVersionTag: () => 0x00000001,
+		getHeapStatistics: () => ({
+			total_heap_size: 64 * 1024 * 1024,
+			total_heap_size_executable: 4 * 1024 * 1024,
+			total_physical_size: 64 * 1024 * 1024,
+			total_available_size: 2 * 1024 * 1024 * 1024,
+			used_heap_size: 32 * 1024 * 1024,
+			heap_size_limit: 4 * 1024 * 1024 * 1024,
+			malloced_memory: 0,
+			peak_malloced_memory: 0,
+			does_zap_garbage: 0,
+			number_of_native_contexts: 1,
+			number_of_detached_contexts: 0,
+			external_memory: 0,
+		}),
+		getHeapSpaceStatistics: () => [] as unknown[],
+		serialize: (value: unknown) => BufferShim.from(JSON.stringify(value ?? null), 'utf8'),
+		deserialize: (buf: Uint8Array) => {
+			try {
+				return JSON.parse(BufferShim.from(buf).toString('utf8'));
+			} catch {
+				return undefined;
+			}
+		},
+		setFlagsFromString: () => undefined,
+		writeHeapSnapshot: () => '',
+	};
+
+	const perfObj =
+		typeof globalThis.performance !== 'undefined'
+			? globalThis.performance
+			: {
+					now: () => Date.now(),
+					timeOrigin: Date.now(),
+					mark: () => undefined,
+					measure: () => undefined,
+					clearMarks: () => undefined,
+					clearMeasures: () => undefined,
+					getEntries: () => [],
+					getEntriesByName: () => [],
+					getEntriesByType: () => [],
+				};
+
+	const perfHooksMod = {
+		performance: perfObj,
+		PerformanceObserver:
+			typeof globalThis.PerformanceObserver !== 'undefined'
+				? globalThis.PerformanceObserver
+				: class PerformanceObserverShim {
+						public observe(): void {}
+						public disconnect(): void {}
+						public takeRecords(): unknown[] {
+							return [];
+						}
+					},
+		monitorEventLoopDelay: () => ({
+			enable: () => undefined,
+			disable: () => undefined,
+			reset: () => undefined,
+			min: 0,
+			max: 0,
+			mean: 0,
+			stddev: 0,
+			percentiles: new Map<number, number>(),
+			percentile: () => 0,
+		}),
+		constants: {
+			NODE_PERFORMANCE_GC_MAJOR: 1,
+			NODE_PERFORMANCE_GC_MINOR: 2,
+			NODE_PERFORMANCE_GC_INCREMENTAL: 4,
+			NODE_PERFORMANCE_GC_WEAKCB: 8,
+		},
+	};
+
+	const nativeShims = createNativeModuleShims({
+		appId: options.appId,
+		openExternal: options.openExternal,
+	});
+
+	let compileCacheDir: string | undefined = undefined;
+	const moduleMod: Record<string, unknown> = {
+		constants: {
+			compileCacheStatus: {
+				FAILED: 0,
+				ENABLED: 1,
+				ALREADY_ENABLED: 2,
+				DISABLED: 3,
+			},
+		},
+		enableCompileCache: (cacheDir?: string) => {
+			compileCacheDir = cacheDir ?? `/home/user/.cache/${options.appId}/compile-cache`;
+			return { status: 1, directory: compileCacheDir };
+		},
+		flushCompileCache: () => undefined,
+		getCompileCacheDir: () => compileCacheDir,
+		registerHooks: (hooks: unknown) => {
+			if (hooks && typeof hooks === 'object' && typeof (hooks as { resolve?: unknown }).resolve === 'function') {
+				try {
+					(
+						hooks as {
+							resolve: (
+								spec: string,
+								ctx: { conditions: string[]; importAttributes: Record<string, string>; parentURL?: string },
+								next: (s: string, c: unknown) => { url: string; shortCircuit: boolean }
+							) => unknown;
+						}
+					).resolve(
+						'.',
+						{ conditions: ['node', 'require', 'node-addons'], importAttributes: {} },
+						(s) => ({ url: s, shortCircuit: true })
+					);
+				} catch {
+					// Ignore probe hook failures.
+				}
+			}
+			return {
+				deregister: () => undefined,
+			};
+		},
+		register: () => undefined,
+		createRequire: (filename: string | URL) => {
+			let fromPath = filename instanceof URL ? decodeURIComponent(filename.pathname) : String(filename);
+			if (fromPath.startsWith('file://')) {
+				try {
+					fromPath = decodeURIComponent(new URL(fromPath).pathname);
+				} catch {
+					// Keep raw path if URL parsing fails.
+				}
+			}
+			const reqFn = (id: string): unknown => {
+				if (options.requireResolver) {
+					return options.requireResolver(id, fromPath);
+				}
+				const builtin = resolveBuiltin(id);
+				if (builtin !== undefined) return builtin;
+				return {};
+			};
+			return Object.assign(reqFn, {
+				resolve: (id: string) => id,
+				cache: {} as Record<string, unknown>,
+			});
+		},
+		builtinModules: [] as string[],
+		isBuiltin: (id: string) => {
+			const clean = id.startsWith('node:') ? id.slice(5) : id;
+			return Object.prototype.hasOwnProperty.call(modules, clean);
+		},
+		_resolveFilename: (request: string) => request,
+		_nodeModulePaths: () => [] as string[],
+	};
+	moduleMod.Module = moduleMod;
+
 	const modules: Record<string, unknown> = {
+		...nativeShims,
 		fs: fsMod,
+		'original-fs': fsMod,
 		'fs/promises': fsMod.promises,
 		path: pathMod,
 		os: osMod,
@@ -2240,6 +2658,10 @@ export function createNodeShims(options: NodeShimsOptions): NodeShimRegistry {
 		crypto: cryptoMod,
 		stream: streamMod,
 		'stream/promises': streamPromisesMod,
+		string_decoder: stringDecoderMod,
+		v8: v8Mod,
+		perf_hooks: perfHooksMod,
+		module: moduleMod,
 		http: httpMod,
 		https: httpsMod,
 		net: netMod,
@@ -2255,13 +2677,14 @@ export function createNodeShims(options: NodeShimsOptions): NodeShimRegistry {
 		'utf-8-validate': utf8ValidateStub,
 		process: processShim,
 	};
+	moduleMod.builtinModules = Object.keys(modules);
 
 	const resolveBuiltin = (id: string): unknown | undefined => {
 		const clean = id.startsWith('node:') ? id.slice(5) : id;
 		if (Object.prototype.hasOwnProperty.call(modules, clean)) {
 			return modules[clean];
 		}
-		if (clean.endsWith('.node') || clean === '@vencord/venmic' || clean === 'uiohook-napi') {
+		if (clean.endsWith('.node')) {
 			return {};
 		}
 		return undefined;

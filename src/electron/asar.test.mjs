@@ -468,6 +468,179 @@ const view = new booted.runtime.View();
 view.setBounds({ x: 0, y: 0, width: 400, height: 300 });
 assert.equal(view.getBounds().width, 400);
 
+// 12. Systemwide native module shims + Node ESM/module/v8/perf_hooks/string_decoder shims
+const { registerPtyBackend } = await import('./nativeModuleShims.ts');
+const { transformEsmToCjs } = await import('./loader.ts');
+
+// node-pty default + custom hookable backend
+const nodePty = booted.shims.resolveBuiltin('node-pty');
+assert.ok(nodePty && typeof nodePty.spawn === 'function', 'node-pty shim must resolve systemwide');
+const pty = nodePty.spawn('/bin/sh', [], { cols: 100, rows: 30 });
+assert.equal(pty.cols, 100);
+assert.equal(pty.rows, 30);
+let ptyEcho = '';
+const ptyDisp = pty.onData((d) => {
+	ptyEcho += d;
+});
+pty.write('ls -la\n');
+assert.equal(ptyEcho, 'ls -la\n');
+pty.resize(120, 40);
+assert.equal(pty.cols, 120);
+assert.equal(pty.rows, 40);
+ptyDisp.dispose();
+pty.kill();
+
+let customBackendCalled = false;
+registerPtyBackend((file, _args, opts) => {
+	customBackendCalled = true;
+	return {
+		pid: 9999,
+		cols: opts.cols ?? 80,
+		rows: opts.rows ?? 24,
+		process: file,
+		handleFlowControl: false,
+		onData: () => ({ dispose() {} }),
+		onExit: () => ({ dispose() {} }),
+		write() {},
+		resize() {},
+		clear() {},
+		kill() {},
+		pause() {},
+		resume() {},
+		on() { return this; },
+		removeListener() { return this; },
+	};
+});
+try {
+	const hookedPty = nodePty.spawn('/bin/bash', [], { cols: 90, rows: 25 });
+	assert.equal(customBackendCalled, true, 'node-pty must delegate to registered PTY backend');
+	assert.equal(hookedPty.pid, 9999);
+} finally {
+	registerPtyBackend(null);
+}
+
+// @vscode/sqlite3 CRUD on ItemTable + PRAGMA
+const vscodeSqlite = booted.shims.resolveBuiltin('@vscode/sqlite3');
+assert.ok(vscodeSqlite && typeof vscodeSqlite.Database === 'function');
+const sqliteResult = await new Promise((resolve, reject) => {
+	const db = new vscodeSqlite.Database(':memory:', vscodeSqlite.OPEN_READWRITE | vscodeSqlite.OPEN_CREATE, (err) => {
+		if (err) return reject(err);
+		db.exec('CREATE TABLE IF NOT EXISTS ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)', (e1) => {
+			if (e1) return reject(e1);
+			db.run('INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?, ?)', ['theme', 'dark-plus'], (e2) => {
+				if (e2) return reject(e2);
+				db.run('INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?, ?)', ['fontSize', '14'], (e3) => {
+					if (e3) return reject(e3);
+					db.all('SELECT key, value FROM ItemTable ORDER BY key ASC', (e4, rows) => {
+						if (e4) return reject(e4);
+						db.get('SELECT value FROM ItemTable WHERE key = ?', ['theme'], (e5, one) => {
+							if (e5) return reject(e5);
+							db.run('DELETE FROM ItemTable WHERE key = ?', ['fontSize'], (e6) => {
+								if (e6) return reject(e6);
+								db.all('SELECT key FROM ItemTable', (e7, afterDel) => {
+									if (e7) return reject(e7);
+									db.close(() => resolve({ rows, one, afterDel }));
+								});
+							});
+						});
+					});
+				});
+			});
+		});
+	});
+});
+assert.equal(sqliteResult.rows.length, 2);
+assert.equal(sqliteResult.one.value, 'dark-plus');
+assert.equal(sqliteResult.afterDel.length, 1);
+
+// better-sqlite3 synchronous CRUD
+const BetterSqlite3 = booted.shims.resolveBuiltin('better-sqlite3');
+const bdb = new BetterSqlite3(':memory:');
+bdb.exec('CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT)');
+bdb.prepare('INSERT OR REPLACE INTO ItemTable (key, value) VALUES (?, ?)').run('k1', 'v1');
+assert.equal(bdb.prepare('SELECT value FROM ItemTable WHERE key = ?').get('k1').value, 'v1');
+assert.equal(bdb.pragma('journal_mode', { simple: true }), 'wal');
+bdb.close();
+
+// @vscode/spdlog, @parcel/watcher, chokidar, native-keymap, @vscode/deviceid, keytar, electron-store, vsda, ripgrep
+const spdlog = booted.shims.resolveBuiltin('@vscode/spdlog');
+const logger = await spdlog.createAsyncRotatingLogger('test', '/tmp/test.log', 1024, 2);
+logger.info('hello');
+logger.flush();
+
+const watcher = booted.shims.resolveBuiltin('@parcel/watcher');
+const sub = await watcher.subscribe('/tmp', () => {});
+await sub.unsubscribe();
+
+const keymap = booted.shims.resolveBuiltin('native-keymap');
+assert.equal(keymap.getCurrentKeyboardLayout().id, 'us');
+assert.equal(keymap.getKeyMap().KeyA.value, 'a');
+
+const deviceIdMod = booted.shims.resolveBuiltin('@vscode/deviceid');
+const devId1 = await deviceIdMod.getDeviceId();
+const devId2 = await deviceIdMod.getDeviceId();
+assert.ok(devId1.length > 10);
+assert.equal(devId1, devId2, 'getDeviceId must return stable UUID');
+
+const keytar = booted.shims.resolveBuiltin('keytar');
+await keytar.setPassword('vscode.github', 'user1', 'secret-tok');
+assert.equal(await keytar.getPassword('vscode.github', 'user1'), 'secret-tok');
+assert.equal((await keytar.findCredentials('vscode.github')).length, 1);
+assert.equal(await keytar.deletePassword('vscode.github', 'user1'), true);
+assert.equal(await keytar.getPassword('vscode.github', 'user1'), null);
+
+const ElectronStore = booted.shims.resolveBuiltin('electron-store');
+const store = new ElectronStore({ name: 'test-store', defaults: { a: 1 } });
+store.set('nested.val', 'ok');
+assert.equal(store.get('nested.val'), 'ok');
+assert.equal(store.get('a'), 1);
+
+const vsda = booted.shims.resolveBuiltin('vsda');
+assert.equal(new vsda.validator().validate('x'), 'ok');
+assert.equal(booted.shims.resolveBuiltin('@vscode/ripgrep-universal').rgPath, '/usr/bin/rg');
+assert.equal(booted.shims.resolveBuiltin('native-is-elevated')(), false);
+
+// node:module, node:v8, node:perf_hooks, string_decoder, original-fs
+const nodeModule = booted.shims.resolveBuiltin('node:module');
+assert.equal(typeof nodeModule.createRequire, 'function');
+assert.equal(typeof nodeModule.enableCompileCache, 'function');
+const createdReq = nodeModule.createRequire('file:///opt/vesktop/resources/app.asar/dist/js/main.js');
+assert.ok(createdReq('node:v8').getHeapStatistics().heap_size_limit > 0);
+assert.equal(typeof booted.shims.resolveBuiltin('node:perf_hooks').performance.now, 'function');
+const { StringDecoder } = booted.shims.resolveBuiltin('string_decoder');
+const sd = new StringDecoder('utf8');
+assert.equal(sd.write(new TextEncoder().encode('hello')) + sd.end(), 'hello');
+assert.strictEqual(booted.shims.resolveBuiltin('original-fs'), booted.shims.fs);
+
+// transformEsmToCjs checks
+const transformed = transformEsmToCjs(
+	'import*as fs from"fs";import{app as a}from"electron";const d=import.meta.dirname;async function go(){return await import("./mainImpl.js");}'
+);
+assert.ok(transformed.includes('var fs=__esm_require("fs")'));
+assert.ok(transformed.includes('var{app:a}=__esm_require("electron")'));
+assert.ok(transformed.includes('__import_meta.dirname'));
+assert.ok(transformed.includes('__dynamic_import("./mainImpl.js")'));
+
+// BrowserWindow additionalArguments + webContents.postMessage MessagePort forwarding
+const portWin = new booted.runtime.BrowserWindow({
+	title: 'Port & Args Test',
+	webPreferences: {
+		preload: '/opt/vesktop/resources/app.asar/dist/js/splashPreload.js',
+		additionalArguments: ['--vscode-window-config=vscode:test-123'],
+	},
+});
+assert.deepEqual(portWin.webPreferences.additionalArguments, ['--vscode-window-config=vscode:test-123']);
+const portMc = new booted.runtime.MessageChannelMain();
+let gotPortEvent = null;
+booted.runtime.ipcRenderer.on('vscode:port-channel', (_ev, msg, ports) => {
+	gotPortEvent = { msg, ports };
+});
+portWin.webContents.postMessage('vscode:port-channel', { hello: 'port' }, [portMc.port2]);
+assert.ok(gotPortEvent && gotPortEvent.msg.hello === 'port' && gotPortEvent.ports.length === 1);
+portMc.port1.close();
+portMc.port2.close();
+portWin.destroy();
+
 console.log(
-	`PASS: parsed & booted vesktop@${pkg.version} app.asar (${allFiles.length} files, main.js=${mainStat.size} bytes, tray.png=${png.byteLength} bytes ${traySize.width}x${traySize.height}, splash.webp=${protoSplash.bytes.byteLength} bytes, wispCalls=${curlCalls.length})`
+	`PASS: parsed & booted vesktop@${pkg.version} app.asar (${allFiles.length} files, main.js=${mainStat.size} bytes, tray.png=${png.byteLength} bytes ${traySize.width}x${traySize.height}, splash.webp=${protoSplash.bytes.byteLength} bytes, wispCalls=${curlCalls.length}) + systemwide native shims & ESM checks`
 );

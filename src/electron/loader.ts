@@ -1,4 +1,4 @@
-// Real Electron ASAR CommonJS main.js / preload.js loader for vibeOS.
+// Real Electron ASAR CommonJS & ESM main.js / preload.js loader for vibeOS.
 import { assetUrl, type DesktopAPI } from '../dom/types';
 import { parseAsar, type AsarArchive } from './asar';
 import { BrowserWindow } from './browserWindow';
@@ -13,6 +13,8 @@ export interface LaunchAsarAppOptions {
 	fallbackUrl?: string;
 	width?: number;
 	height?: number;
+	argv?: string[];
+	env?: Record<string, string>;
 }
 
 export interface AsarPackageManifest {
@@ -20,6 +22,7 @@ export interface AsarPackageManifest {
 	productName?: string;
 	version?: string;
 	main?: string;
+	type?: 'module' | 'commonjs' | string;
 }
 
 export interface BootedAsarSession {
@@ -53,6 +56,13 @@ function dirnamePosix(p: string): string {
 
 function resolveAsarEntry(asar: AsarArchive, baseDirRel: string, request: string, appPath: string): string | null {
 	let candidate = request.replace(/\\/g, '/');
+	if (candidate.startsWith('file://')) {
+		try {
+			candidate = decodeURIComponent(new URL(candidate).pathname);
+		} catch {
+			return null;
+		}
+	}
 	if (candidate.startsWith(`${appPath}/`)) {
 		candidate = candidate.slice(appPath.length + 1);
 	} else if (candidate.startsWith('./') || candidate.startsWith('../') || candidate === '.' || candidate === '..') {
@@ -64,13 +74,585 @@ function resolveAsarEntry(asar: AsarArchive, baseDirRel: string, request: string
 	}
 
 	const norm = normalizePosix(candidate).replace(/^\/+/, '');
-	const probes = [norm, `${norm}.js`, `${norm}.cjs`, `${norm}.json`, `${norm}/index.js`, `${norm}/index.cjs`];
+	const probes = [
+		norm,
+		`${norm}.js`,
+		`${norm}.mjs`,
+		`${norm}.cjs`,
+		`${norm}.json`,
+		`${norm}/index.js`,
+		`${norm}/index.mjs`,
+		`${norm}/index.cjs`,
+	];
 	for (const probe of probes) {
 		if (asar.exists(probe) && asar.stat(probe).isFile()) {
 			return probe;
 		}
 	}
 	return null;
+}
+
+const REGEX_PRECEDING_KEYWORDS = new Set([
+	'return',
+	'case',
+	'throw',
+	'typeof',
+	'void',
+	'delete',
+	'in',
+	'instanceof',
+	'new',
+	'of',
+	'yield',
+	'await',
+	'else',
+	'do',
+	'export',
+	'default',
+]);
+
+function isIdentStart(ch: string): boolean {
+	const c = ch.charCodeAt(0);
+	return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36;
+}
+
+function isIdentPart(ch: string): boolean {
+	const c = ch.charCodeAt(0);
+	return isIdentStart(ch) || (c >= 48 && c <= 57);
+}
+
+function parseNamedBindings(raw: string): string {
+	const items = raw
+		.split(',')
+		.map((s) => s.trim())
+		.filter(Boolean);
+	return items
+		.map((item) => {
+			const asMatch = item.match(/^([\w$]+)\s+as\s+([\w$]+)$/);
+			if (asMatch) {
+				return `${asMatch[1]}:${asMatch[2]}`;
+			}
+			return item;
+		})
+		.join(',');
+}
+
+/**
+ * Transforms ES module syntax (static import/export, dynamic import(), import.meta)
+ * into sandbox-executable CommonJS using __esm_require, __esm_default, __dynamic_import,
+ * and __import_meta helpers. Single-pass lexical scan safe for minified bundles.
+ */
+export function transformEsmToCjs(source: string): string {
+	const len = source.length;
+	const out: string[] = [];
+	let i = 0;
+	let braceDepth = 0;
+	let lastTokenKind: 'value' | 'punct' | 'keyword' = 'punct';
+	let lastPunct = '';
+	let tempCounter = 0;
+
+	const skipWsAndComments = (pos: number): number => {
+		while (pos < len) {
+			const c = source[pos];
+			if (c === ' ' || c === '\t' || c === '\r' || c === '\n') {
+				pos++;
+			} else if (c === '/' && source[pos + 1] === '/') {
+				pos += 2;
+				while (pos < len && source[pos] !== '\n') pos++;
+			} else if (c === '/' && source[pos + 1] === '*') {
+				pos += 2;
+				while (pos < len && !(source[pos] === '*' && source[pos + 1] === '/')) pos++;
+				pos = Math.min(len, pos + 2);
+			} else {
+				break;
+			}
+		}
+		return pos;
+	};
+
+	const readStringLiteral = (pos: number): { value: string; raw: string; end: number } | null => {
+		const q = source[pos];
+		if (q !== '"' && q !== "'") return null;
+		let p = pos + 1;
+		while (p < len) {
+			const ch = source[p];
+			if (ch === '\\') {
+				p += 2;
+			} else if (ch === q) {
+				const raw = source.slice(pos, p + 1);
+				return { value: source.slice(pos + 1, p), raw, end: p + 1 };
+			} else {
+				p++;
+			}
+		}
+		return null;
+	};
+
+	const readIdent = (pos: number): { name: string; end: number } | null => {
+		if (pos >= len || !isIdentStart(source[pos])) return null;
+		let p = pos + 1;
+		while (p < len && isIdentPart(source[p])) p++;
+		return { name: source.slice(pos, p), end: p };
+	};
+
+	const canStartRegex = (): boolean => {
+		if (lastTokenKind === 'keyword') return true;
+		if (lastTokenKind === 'punct') {
+			return lastPunct !== ')' && lastPunct !== ']' && lastPunct !== '++' && lastPunct !== '--';
+		}
+		return false;
+	};
+
+	// Track template literal brace nesting so `${...}` returns to template scanning.
+	const templateBraceStack: number[] = [];
+
+	while (i < len) {
+		const ch = source[i];
+
+		// Line comment
+		if (ch === '/' && source[i + 1] === '/') {
+			const start = i;
+			i += 2;
+			while (i < len && source[i] !== '\n') i++;
+			out.push(source.slice(start, i));
+			continue;
+		}
+
+		// Block comment
+		if (ch === '/' && source[i + 1] === '*') {
+			const start = i;
+			i += 2;
+			while (i < len && !(source[i] === '*' && source[i + 1] === '/')) i++;
+			i = Math.min(len, i + 2);
+			out.push(source.slice(start, i));
+			continue;
+		}
+
+		// Single or double quoted string
+		if (ch === '"' || ch === "'") {
+			const start = i;
+			i++;
+			while (i < len) {
+				if (source[i] === '\\') i += 2;
+				else if (source[i] === ch) {
+					i++;
+					break;
+				} else i++;
+			}
+			out.push(source.slice(start, i));
+			lastTokenKind = 'value';
+			continue;
+		}
+
+		// Template literal
+		if (ch === '`') {
+			const start = i;
+			i++;
+			while (i < len) {
+				if (source[i] === '\\') {
+					i += 2;
+				} else if (source[i] === '$' && source[i + 1] === '{') {
+					i += 2;
+					out.push(source.slice(start, i));
+					templateBraceStack.push(braceDepth);
+					braceDepth++;
+					lastTokenKind = 'punct';
+					lastPunct = '{';
+					break;
+				} else if (source[i] === '`') {
+					i++;
+					out.push(source.slice(start, i));
+					lastTokenKind = 'value';
+					break;
+				} else {
+					i++;
+				}
+			}
+			continue;
+		}
+
+		// Closing a template expression `${...}`
+		if (ch === '}' && templateBraceStack.length > 0 && braceDepth - 1 === templateBraceStack[templateBraceStack.length - 1]) {
+			templateBraceStack.pop();
+			braceDepth--;
+			const start = i;
+			i++;
+			while (i < len) {
+				if (source[i] === '\\') {
+					i += 2;
+				} else if (source[i] === '$' && source[i + 1] === '{') {
+					i += 2;
+					out.push(source.slice(start, i));
+					templateBraceStack.push(braceDepth);
+					braceDepth++;
+					lastTokenKind = 'punct';
+					lastPunct = '{';
+					break;
+				} else if (source[i] === '`') {
+					i++;
+					out.push(source.slice(start, i));
+					lastTokenKind = 'value';
+					break;
+				} else {
+					i++;
+				}
+			}
+			continue;
+		}
+
+		// Regex literal
+		if (ch === '/' && canStartRegex()) {
+			const start = i;
+			i++;
+			let inClass = false;
+			while (i < len) {
+				const rc = source[i];
+				if (rc === '\\') {
+					i += 2;
+				} else if (rc === '[') {
+					inClass = true;
+					i++;
+				} else if (rc === ']') {
+					inClass = false;
+					i++;
+				} else if (rc === '/' && !inClass) {
+					i++;
+					while (i < len && isIdentPart(source[i])) i++;
+					break;
+				} else if (rc === '\n') {
+					break;
+				} else {
+					i++;
+				}
+			}
+			out.push(source.slice(start, i));
+			lastTokenKind = 'value';
+			continue;
+		}
+
+		// Identifiers & keywords
+		if (isIdentStart(ch)) {
+			const start = i;
+			i++;
+			while (i < len && isIdentPart(source[i])) i++;
+			const word = source.slice(start, i);
+
+			const isPropertyAccess = lastTokenKind === 'punct' && lastPunct === '.';
+
+			if (!isPropertyAccess && word === 'import') {
+				const nextPos = skipWsAndComments(i);
+				// import.meta
+				if (source[nextPos] === '.') {
+					const metaPos = skipWsAndComments(nextPos + 1);
+					const metaId = readIdent(metaPos);
+					if (metaId && metaId.name === 'meta') {
+						out.push('__import_meta');
+						i = metaId.end;
+						lastTokenKind = 'value';
+						continue;
+					}
+				}
+				// Dynamic import(...)
+				if (source[nextPos] === '(') {
+					out.push('__dynamic_import');
+					i = nextPos;
+					lastTokenKind = 'value';
+					continue;
+				}
+				// Static import statement (only at top-level brace depth 0)
+				if (braceDepth === 0) {
+					let p = nextPos;
+					// Case 1: import "spec"
+					const bareStr = readStringLiteral(p);
+					if (bareStr) {
+						out.push(`__esm_require(${bareStr.raw})`);
+						i = bareStr.end;
+						lastTokenKind = 'value';
+						continue;
+					}
+					// Case 2: import * as ns from "spec"
+					if (source[p] === '*') {
+						p = skipWsAndComments(p + 1);
+						const asId = readIdent(p);
+						if (asId && asId.name === 'as') {
+							p = skipWsAndComments(asId.end);
+							const nsId = readIdent(p);
+							if (nsId) {
+								p = skipWsAndComments(nsId.end);
+								const fromId = readIdent(p);
+								if (fromId && fromId.name === 'from') {
+									p = skipWsAndComments(fromId.end);
+									const spec = readStringLiteral(p);
+									if (spec) {
+										out.push(`var ${nsId.name}=__esm_require(${spec.raw})`);
+										i = spec.end;
+										lastTokenKind = 'value';
+										continue;
+									}
+								}
+							}
+						}
+					}
+					// Case 3: import { a, b as c } from "spec"
+					if (source[p] === '{') {
+						const closeIdx = source.indexOf('}', p + 1);
+						if (closeIdx !== -1) {
+							const bindings = parseNamedBindings(source.slice(p + 1, closeIdx));
+							let q = skipWsAndComments(closeIdx + 1);
+							const fromId = readIdent(q);
+							if (fromId && fromId.name === 'from') {
+								q = skipWsAndComments(fromId.end);
+								const spec = readStringLiteral(q);
+								if (spec) {
+									out.push(`var{${bindings}}=__esm_require(${spec.raw})`);
+									i = spec.end;
+									lastTokenKind = 'value';
+									continue;
+								}
+							}
+						}
+					}
+					// Case 4: import def [ , { ... } | , * as ns ] from "spec"
+					const defId = readIdent(p);
+					if (defId) {
+						p = skipWsAndComments(defId.end);
+						if (source[p] === ',') {
+							p = skipWsAndComments(p + 1);
+							if (source[p] === '*') {
+								p = skipWsAndComments(p + 1);
+								const asId = readIdent(p);
+								if (asId && asId.name === 'as') {
+									p = skipWsAndComments(asId.end);
+									const nsId = readIdent(p);
+									if (nsId) {
+										p = skipWsAndComments(nsId.end);
+										const fromId = readIdent(p);
+										if (fromId && fromId.name === 'from') {
+											p = skipWsAndComments(fromId.end);
+											const spec = readStringLiteral(p);
+											if (spec) {
+												out.push(`var ${nsId.name}=__esm_require(${spec.raw}),${defId.name}=__esm_default(${nsId.name})`);
+												i = spec.end;
+												lastTokenKind = 'value';
+												continue;
+											}
+										}
+									}
+								}
+							} else if (source[p] === '{') {
+								const closeIdx = source.indexOf('}', p + 1);
+								if (closeIdx !== -1) {
+									const bindings = parseNamedBindings(source.slice(p + 1, closeIdx));
+									let q = skipWsAndComments(closeIdx + 1);
+									const fromId = readIdent(q);
+									if (fromId && fromId.name === 'from') {
+										q = skipWsAndComments(fromId.end);
+										const spec = readStringLiteral(q);
+										if (spec) {
+											const tmp = `__esm_m${++tempCounter}`;
+											out.push(`var ${tmp}=__esm_require(${spec.raw}),${defId.name}=__esm_default(${tmp}),{${bindings}}=${tmp}`);
+											i = spec.end;
+											lastTokenKind = 'value';
+											continue;
+										}
+									}
+								}
+							}
+						} else {
+							const fromId = readIdent(p);
+							if (fromId && fromId.name === 'from') {
+								p = skipWsAndComments(fromId.end);
+								const spec = readStringLiteral(p);
+								if (spec) {
+									out.push(`var ${defId.name}=__esm_default(__esm_require(${spec.raw}))`);
+									i = spec.end;
+									lastTokenKind = 'value';
+									continue;
+								}
+							}
+						}
+					}
+				}
+			}
+
+			// Static export statement at top-level brace depth 0
+			if (!isPropertyAccess && word === 'export' && braceDepth === 0) {
+				let p = skipWsAndComments(i);
+				// export default ...
+				const nextId = readIdent(p);
+				if (nextId && nextId.name === 'default') {
+					out.push('exports.default=');
+					i = nextId.end;
+					lastTokenKind = 'punct';
+					lastPunct = '=';
+					continue;
+				}
+				// export * [as ns] from "spec"
+				if (source[p] === '*') {
+					p = skipWsAndComments(p + 1);
+					const maybeAs = readIdent(p);
+					if (maybeAs && maybeAs.name === 'as') {
+						p = skipWsAndComments(maybeAs.end);
+						const nsId = readIdent(p);
+						if (nsId) {
+							p = skipWsAndComments(nsId.end);
+							const fromId = readIdent(p);
+							if (fromId && fromId.name === 'from') {
+								p = skipWsAndComments(fromId.end);
+								const spec = readStringLiteral(p);
+								if (spec) {
+									out.push(`exports.${nsId.name}=__esm_require(${spec.raw})`);
+									i = spec.end;
+									lastTokenKind = 'value';
+									continue;
+								}
+							}
+						}
+					} else if (maybeAs && maybeAs.name === 'from') {
+						p = skipWsAndComments(maybeAs.end);
+						const spec = readStringLiteral(p);
+						if (spec) {
+							out.push(`Object.assign(exports,__esm_require(${spec.raw}))`);
+							i = spec.end;
+							lastTokenKind = 'value';
+							continue;
+						}
+					}
+				}
+				// export { a, b as c } [from "spec"]
+				if (source[p] === '{') {
+					const closeIdx = source.indexOf('}', p + 1);
+					if (closeIdx !== -1) {
+						const rawList = source.slice(p + 1, closeIdx);
+						let q = skipWsAndComments(closeIdx + 1);
+						const fromId = readIdent(q);
+						const items = rawList
+							.split(',')
+							.map((s) => s.trim())
+							.filter(Boolean);
+						if (fromId && fromId.name === 'from') {
+							q = skipWsAndComments(fromId.end);
+							const spec = readStringLiteral(q);
+							if (spec) {
+								const tmp = `__esm_e${++tempCounter}`;
+								const assigns = items.map((item) => {
+									const asMatch = item.match(/^([\w$]+)\s+as\s+([\w$]+)$/);
+									if (asMatch) return `exports.${asMatch[2]}=${tmp}.${asMatch[1]}`;
+									return `exports.${item}=${tmp}.${item}`;
+								});
+								out.push(`var ${tmp}=__esm_require(${spec.raw});${assigns.join(';')}`);
+								i = spec.end;
+								lastTokenKind = 'value';
+								continue;
+							}
+						} else {
+							const assigns = items.map((item) => {
+								const asMatch = item.match(/^([\w$]+)\s+as\s+([\w$]+)$/);
+								if (asMatch) return `exports.${asMatch[2]}=${asMatch[1]}`;
+								return `exports.${item}=${item}`;
+							});
+							out.push(assigns.join(';'));
+							i = closeIdx + 1;
+							lastTokenKind = 'value';
+							continue;
+						}
+					}
+				}
+				// export [async] function/class/const/let/var name
+				if (nextId && (nextId.name === 'const' || nextId.name === 'let' || nextId.name === 'var' || nextId.name === 'function' || nextId.name === 'class' || nextId.name === 'async')) {
+					let declPos = nextId.end;
+					let declKind = nextId.name;
+					if (declKind === 'async') {
+						declPos = skipWsAndComments(declPos);
+						const fnId = readIdent(declPos);
+						if (fnId && fnId.name === 'function') {
+							declPos = fnId.end;
+						}
+					}
+					declPos = skipWsAndComments(declPos);
+					if (source[declPos] === '*') declPos = skipWsAndComments(declPos + 1);
+					const sym = readIdent(declPos);
+					if (sym && (declKind === 'function' || declKind === 'class' || declKind === 'async')) {
+						// Strip `export` keyword and attach to exports via deferred assignment at end of file.
+						out.push(`;exports.${sym.name}=`);
+						// Actually for `export function foo(){}` / `export class Foo{}`, keep declaration and expose it.
+						out.pop();
+						out.push(source.slice(p, sym.end));
+						// Emit an alias on module end via a small inline hook is tricky for hoisting;
+						// instead keep the declaration and bind at module exit.
+						out.pop();
+						out.push(`;Object.defineProperty(exports,${JSON.stringify(sym.name)},{enumerable:true,get:function(){return ${sym.name}}});`);
+						i = p;
+						lastTokenKind = 'punct';
+						lastPunct = ';';
+						continue;
+					} else if (sym) {
+						out.push(`;Object.defineProperty(exports,${JSON.stringify(sym.name)},{enumerable:true,get:function(){return ${sym.name}}});`);
+						i = p;
+						lastTokenKind = 'punct';
+						lastPunct = ';';
+						continue;
+					}
+				}
+			}
+
+			out.push(word);
+			lastTokenKind = REGEX_PRECEDING_KEYWORDS.has(word) ? 'keyword' : 'value';
+			continue;
+		}
+
+		// Numbers
+		if (ch >= '0' && ch <= '9') {
+			const start = i;
+			i++;
+			while (i < len && (isIdentPart(source[i]) || source[i] === '.')) i++;
+			out.push(source.slice(start, i));
+			lastTokenKind = 'value';
+			continue;
+		}
+
+		// Whitespace
+		if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+			out.push(ch);
+			i++;
+			continue;
+		}
+
+		// Braces
+		if (ch === '{') {
+			braceDepth++;
+			out.push(ch);
+			lastTokenKind = 'punct';
+			lastPunct = '{';
+			i++;
+			continue;
+		}
+		if (ch === '}') {
+			braceDepth = Math.max(0, braceDepth - 1);
+			out.push(ch);
+			lastTokenKind = 'punct';
+			lastPunct = '}';
+			i++;
+			continue;
+		}
+
+		// Two-char ++ / -- for regex disambiguation
+		if ((ch === '+' && source[i + 1] === '+') || (ch === '-' && source[i + 1] === '-')) {
+			const pair = ch + ch;
+			out.push(pair);
+			lastTokenKind = 'punct';
+			lastPunct = pair;
+			i += 2;
+			continue;
+		}
+
+		out.push(ch);
+		lastTokenKind = 'punct';
+		lastPunct = ch;
+		i++;
+	}
+
+	return out.join('');
 }
 
 export function bootAsarBytes(
@@ -93,12 +675,24 @@ export function bootAsarArchive(
 	const appPath = `/opt/${options.appId}/resources/app.asar`;
 	const resolvedName = options.name || manifest.productName || manifest.name || options.appId;
 	const resolvedVersion = manifest.version ?? '1.0.0';
+	const isPackageEsm = manifest.type === 'module';
 
 	BrowserWindow.setDesktopAPI(api);
+
+	let runtimeRef: ElectronAppRuntime | null = null;
+	let requireBridge: ((id: string, fromPath?: string) => unknown) | null = null;
+
 	const shims = createNodeShims({
 		appId: options.appId,
 		appPath,
 		asar,
+		argv: options.argv,
+		env: options.env,
+		openExternal: (url: string) => runtimeRef?.shell.openExternal(url),
+		requireResolver: (id: string, fromPath?: string) => {
+			if (requireBridge) return requireBridge(id, fromPath);
+			return shims.resolveBuiltin(id) ?? {};
+		},
 	});
 	const runtime = createElectronRuntime(api, {
 		appId: options.appId,
@@ -110,13 +704,20 @@ export function bootAsarArchive(
 		fs: shims.fs,
 		deferReady: true,
 	});
+	runtimeRef = runtime;
 
 	const electronModule = {
 		...runtime,
 		default: runtime,
 	};
 
-	const moduleCache: Record<string, { exports: unknown; id: string; filename: string; loaded: boolean }> = {};
+	const moduleCache: Record<
+		string,
+		{ exports: unknown; id: string; filename: string; loaded: boolean; readyPromise?: Promise<unknown> }
+	> = {};
+	const AsyncFunctionCtor = Object.getPrototypeOf(async function () {}).constructor as new (
+		...args: string[]
+	) => (...args: unknown[]) => Promise<unknown>;
 
 	const setImmediateShim = (cb: (...args: unknown[]) => void, ...args: unknown[]): number =>
 		globalThis.setTimeout(() => cb(...args), 0) as unknown as number;
@@ -172,6 +773,57 @@ export function bootAsarArchive(
 		return wispFetch(input, init);
 	};
 
+	const esmDefault = (mod: unknown): unknown => {
+		if (mod && typeof mod === 'object' && 'default' in (mod as Record<string, unknown>)) {
+			return (mod as Record<string, unknown>).default;
+		}
+		return mod;
+	};
+
+	const wrapEsmNamespace = (mod: unknown): Record<string, unknown> => {
+		if (mod && typeof mod === 'object') {
+			const rec = mod as Record<string, unknown>;
+			if ('default' in rec) return rec;
+			return { ...rec, default: mod };
+		}
+		return { default: mod };
+	};
+
+	const resolveFromDir = (relDir: string, request: string, normRel: string): unknown => {
+		if (
+			request === 'electron' ||
+			request === 'electron/main' ||
+			request === 'electron/common' ||
+			request === 'electron/renderer'
+		) {
+			return electronModule;
+		}
+		const builtin = shims.resolveBuiltin(request);
+		if (builtin !== undefined) {
+			return builtin;
+		}
+		const resolvedRel = resolveAsarEntry(asar, relDir === '.' ? '' : relDir, request, appPath);
+		if (resolvedRel) {
+			return loadModule(resolvedRel);
+		}
+		// Also try loading JSON/JS from the virtual overlay FS if it exists outside the ASAR.
+		if (request.startsWith('/') || request.startsWith('file://')) {
+			try {
+				const fsPath = request.startsWith('file://') ? decodeURIComponent(new URL(request).pathname) : request;
+				if (shims.fs.existsSync(fsPath) && shims.fs.statSync(fsPath).isFile()) {
+					if (fsPath.endsWith('.json')) {
+						return JSON.parse(String(shims.fs.readFileSync(fsPath, 'utf8')));
+					}
+				}
+			} catch {
+				// Fall through to stub.
+			}
+		}
+		// Graceful empty stub for optional/native modules not bundled in the ASAR.
+		console.warn(`[electron/loader] Stubbing unresolved module '${request}' requested by '${normRel}'`);
+		return {};
+	};
+
 	const loadModule = (relPath: string): unknown => {
 		const normRel = normalizePosix(relPath).replace(/^\/+/, '');
 		if (Object.prototype.hasOwnProperty.call(moduleCache, normRel)) {
@@ -181,7 +833,13 @@ export function bootAsarArchive(
 		const fullFilename = `${appPath}/${normRel}`;
 		const fullDirname = dirnamePosix(fullFilename);
 		const relDir = dirnamePosix(normRel);
-		const modRecord = {
+		const modRecord: {
+			id: string;
+			filename: string;
+			exports: Record<string, unknown>;
+			loaded: boolean;
+			readyPromise?: Promise<unknown>;
+		} = {
 			id: fullFilename,
 			filename: fullFilename,
 			exports: {} as Record<string, unknown>,
@@ -195,29 +853,14 @@ export function bootAsarArchive(
 			return modRecord.exports;
 		}
 
-		const source = asar.readText(normRel);
+		const rawSource = asar.readText(normRel);
+		const isEsm =
+			normRel.endsWith('.mjs') ||
+			(!normRel.endsWith('.cjs') && isPackageEsm);
+		const source = isEsm ? transformEsmToCjs(rawSource) : rawSource;
+
 		const localRequire = Object.assign(
-			(request: string): unknown => {
-				if (
-					request === 'electron' ||
-					request === 'electron/main' ||
-					request === 'electron/common' ||
-					request === 'electron/renderer'
-				) {
-					return electronModule;
-				}
-				const builtin = shims.resolveBuiltin(request);
-				if (builtin !== undefined) {
-					return builtin;
-				}
-				const resolvedRel = resolveAsarEntry(asar, relDir === '.' ? '' : relDir, request, appPath);
-				if (resolvedRel) {
-					return loadModule(resolvedRel);
-				}
-				// Graceful empty stub for optional/native modules not bundled in the ASAR.
-				console.warn(`[electron/loader] Stubbing unresolved module '${request}' requested by '${normRel}'`);
-				return {};
-			},
+			(request: string): unknown => resolveFromDir(relDir, request, normRel),
 			{
 				resolve: (request: string): string => {
 					const resolvedRel = resolveAsarEntry(asar, relDir === '.' ? '' : relDir, request, appPath);
@@ -227,36 +870,126 @@ export function bootAsarArchive(
 			}
 		);
 
-		const wrapper = new Function(
-			'exports',
-			'require',
-			'module',
-			'__filename',
-			'__dirname',
-			'process',
-			'Buffer',
-			'global',
-			'setImmediate',
-			'clearImmediate',
-			'fetch',
-			`${source}\n//# sourceURL=${fullFilename}`
-		);
+		const importMeta = {
+			url: `file://${encodeURI(fullFilename)}`,
+			dirname: fullDirname,
+			filename: fullFilename,
+			resolve: (specifier: string): string => {
+				const resolvedRel = resolveAsarEntry(asar, relDir === '.' ? '' : relDir, specifier, appPath);
+				return resolvedRel ? `file://${encodeURI(`${appPath}/${resolvedRel}`)}` : specifier;
+			},
+		};
 
-		wrapper(
-			modRecord.exports,
-			localRequire,
-			modRecord,
-			fullFilename,
-			fullDirname,
-			shims.process,
-			shims.Buffer,
-			globalThis,
-			setImmediateShim,
-			clearImmediateShim,
-			sandboxFetch
-		);
+		const dynamicImport = async (specifier: string): Promise<Record<string, unknown>> => {
+			const loaded = resolveFromDir(relDir, String(specifier), normRel);
+			const resolvedRel = resolveAsarEntry(asar, relDir === '.' ? '' : relDir, String(specifier), appPath);
+			if (resolvedRel && moduleCache[resolvedRel]?.readyPromise) {
+				await moduleCache[resolvedRel].readyPromise;
+				return wrapEsmNamespace(moduleCache[resolvedRel].exports);
+			}
+			return wrapEsmNamespace(loaded);
+		};
+
+		if (isEsm) {
+			const paramNames = [
+				'exports',
+				'require',
+				'module',
+				'__filename',
+				'__dirname',
+				'process',
+				'Buffer',
+				'global',
+				'setImmediate',
+				'clearImmediate',
+				'fetch',
+				'__esm_require',
+				'__esm_default',
+				'__dynamic_import',
+				'__import_meta',
+			];
+			const body = `${source}\n//# sourceURL=${fullFilename}`;
+			const args = [
+				modRecord.exports,
+				localRequire,
+				modRecord,
+				fullFilename,
+				fullDirname,
+				shims.process,
+				shims.Buffer,
+				globalThis,
+				setImmediateShim,
+				clearImmediateShim,
+				sandboxFetch,
+				localRequire,
+				esmDefault,
+				dynamicImport,
+				importMeta,
+			];
+
+			let wrapper: (...a: unknown[]) => unknown;
+			let isTopLevelAwait = false;
+			try {
+				wrapper = new Function(...paramNames, body) as (...a: unknown[]) => unknown;
+			} catch (err) {
+				if (err instanceof SyntaxError && /await/i.test(err.message)) {
+					wrapper = new AsyncFunctionCtor(...paramNames, body);
+					isTopLevelAwait = true;
+				} else {
+					throw err;
+				}
+			}
+
+			if (isTopLevelAwait) {
+				modRecord.readyPromise = (wrapper(...args) as Promise<unknown>).then(() => {
+					modRecord.loaded = true;
+					return modRecord.exports;
+				});
+				return modRecord.exports;
+			}
+			wrapper(...args);
+		} else {
+			const wrapper = new Function(
+				'exports',
+				'require',
+				'module',
+				'__filename',
+				'__dirname',
+				'process',
+				'Buffer',
+				'global',
+				'setImmediate',
+				'clearImmediate',
+				'fetch',
+				`${source}\n//# sourceURL=${fullFilename}`
+			);
+
+			wrapper(
+				modRecord.exports,
+				localRequire,
+				modRecord,
+				fullFilename,
+				fullDirname,
+				shims.process,
+				shims.Buffer,
+				globalThis,
+				setImmediateShim,
+				clearImmediateShim,
+				sandboxFetch
+			);
+		}
 		modRecord.loaded = true;
 		return modRecord.exports;
+	};
+
+	requireBridge = (id: string, fromPath?: string): unknown => {
+		let fromRelDir = '';
+		if (fromPath) {
+			const norm = normalizePosix(fromPath);
+			const rel = norm.startsWith(`${appPath}/`) ? norm.slice(appPath.length + 1) : norm.replace(/^\/+/, '');
+			fromRelDir = dirnamePosix(rel);
+		}
+		return resolveFromDir(fromRelDir, id, fromPath ?? '<createRequire>');
 	};
 
 	const mainEntry = (manifest.main ?? 'index.js').replace(/^\.\//, '');
@@ -265,7 +998,7 @@ export function bootAsarArchive(
 
 	try {
 		console.info(
-			`[electron/loader] Booting ${resolvedName} v${resolvedVersion} (${mainEntry}) from ${appPath}`
+			`[electron/loader] Booting ${resolvedName} v${resolvedVersion} (${mainEntry}${isPackageEsm ? ', ESM' : ', CJS'}) from ${appPath}`
 		);
 		mainExports = loadModule(mainEntry);
 		runtime._triggerReady();

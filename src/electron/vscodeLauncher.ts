@@ -391,34 +391,30 @@ export async function launchVSCode(
 		}
 	};
 
-	const startDrag = (screenX: number, screenY: number): void => {
+	const startDrag = (frameClientX: number, frameClientY: number): void => {
 		const win = desktopWindowRef;
 		if (!win || closed) return;
 		stopActiveDrag?.();
 		win.focus();
 
-		let startScreenX = screenX;
-		let startScreenY = screenY;
+		const frameRect = iframe.getBoundingClientRect();
+		let startHostX = frameRect.left + frameClientX;
+		let startHostY = frameRect.top + frameClientY;
 		let startLeft = win.element.offsetLeft;
 		let startTop = win.element.offsetTop;
 		let startWidth = win.element.offsetWidth;
 		let startHeight = win.element.offsetHeight;
 		let dragging = false;
 
-		let cw: Window | null = null;
-		try {
-			cw = iframe.contentWindow;
-		} catch {
-			cw = null;
-		}
+		iframe.style.pointerEvents = 'none';
 
 		const onMouseMove = (moveEvent: MouseEvent): void => {
 			if (closed || !desktopWindowRef) {
 				stopDrag();
 				return;
 			}
-			const dx = moveEvent.screenX - startScreenX;
-			const dy = moveEvent.screenY - startScreenY;
+			const dx = moveEvent.clientX - startHostX;
+			const dy = moveEvent.clientY - startHostY;
 			if (!dragging) {
 				if (Math.abs(dx) < 3 && Math.abs(dy) < 3) return;
 				dragging = true;
@@ -428,24 +424,17 @@ export async function launchVSCode(
 					startTop = win.element.offsetTop;
 					startWidth = win.element.offsetWidth;
 					startHeight = win.element.offsetHeight;
-					startScreenX = moveEvent.screenX;
-					startScreenY = moveEvent.screenY;
+					startHostX = moveEvent.clientX;
+					startHostY = moveEvent.clientY;
 				}
-				iframe.style.pointerEvents = 'none';
 			}
-			const nextX = startLeft + (moveEvent.screenX - startScreenX);
-			const nextY = startTop + (moveEvent.screenY - startScreenY);
+			const nextX = startLeft + (moveEvent.clientX - startHostX);
+			const nextY = startTop + (moveEvent.clientY - startHostY);
 			win.setBounds(nextX, nextY, startWidth, startHeight);
 		};
 
 		const stopDrag = (): void => {
 			iframe.style.pointerEvents = '';
-			try {
-				cw?.removeEventListener('mousemove', onMouseMove);
-				cw?.removeEventListener('mouseup', stopDrag);
-			} catch {
-				// Ignore if frame navigated away.
-			}
 			window.removeEventListener('mousemove', onMouseMove);
 			window.removeEventListener('mouseup', stopDrag);
 			window.removeEventListener('blur', stopDrag);
@@ -453,12 +442,6 @@ export async function launchVSCode(
 		};
 
 		stopActiveDrag = stopDrag;
-		try {
-			cw?.addEventListener('mousemove', onMouseMove);
-			cw?.addEventListener('mouseup', stopDrag);
-		} catch {
-			// Ignore if frame is unavailable.
-		}
 		window.addEventListener('mousemove', onMouseMove);
 		window.addEventListener('mouseup', stopDrag);
 		window.addEventListener('blur', stopDrag);
