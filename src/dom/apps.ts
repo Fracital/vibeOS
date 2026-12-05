@@ -1662,7 +1662,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			id: 'vscode',
 			name: 'Visual Studio Code',
 			genericName: 'Code Editor',
-			comment: 'Visual Studio Code 1.149.0 (real upstream web workbench)',
+			comment: 'Visual Studio Code 1.149.0 (real upstream desktop)',
 			icon: '/electron-apps/vscode/icon.png',
 			categories: ['Development', 'IDE', 'TextEditor'],
 			launch: (args) => {

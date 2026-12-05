@@ -203,7 +203,7 @@ function hexToBytes(hex: string): Uint8Array {
 
 export class BufferShim extends Uint8Array {
 	public static isBuffer(obj: unknown): obj is BufferShim {
-		return obj instanceof BufferShim || obj instanceof Uint8Array;
+		return obj instanceof BufferShim;
 	}
 
 	public static override from(

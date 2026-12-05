@@ -48,6 +48,8 @@ export interface IpcBus {
 	ipcMain: IpcMain;
 	ipcRenderer: IpcRenderer;
 	emitToRenderer(channel: string, ...args: unknown[]): void;
+	sendFromSender(sender: unknown, channel: string, ...args: unknown[]): void;
+	invokeFromSender<T = unknown>(sender: unknown, channel: string, ...args: unknown[]): Promise<T>;
 }
 
 export function createIpcBus(): IpcBus {
@@ -106,27 +108,45 @@ export function createIpcBus(): IpcBus {
 		},
 	};
 
+	const invokeFromSender = async <T = unknown>(
+		sender: unknown,
+		channel: string,
+		...args: unknown[]
+	): Promise<T> => {
+		const handler = handlers.get(channel);
+		if (!handler) {
+			throw new Error(`No handler registered for IPC channel '${channel}'`);
+		}
+		const resolvedSender = (sender ?? senderRef) as IpcMainInvokeEvent['sender'];
+		const event: IpcMainInvokeEvent = { sender: resolvedSender };
+		return (await handler(event, ...args)) as T;
+	};
+
+	const sendFromSender = (sender: unknown, channel: string, ...args: unknown[]): void => {
+		const set = mainListeners.get(channel);
+		if (!set || set.size === 0) return;
+		const resolvedSender = (sender ?? senderRef) as IpcMainEvent['sender'];
+		const event: IpcMainEvent = {
+			sender: resolvedSender,
+			reply: (replyChannel: string, ...replyArgs: unknown[]) => {
+				if (typeof resolvedSender.send === 'function') {
+					resolvedSender.send(replyChannel, ...replyArgs);
+				} else {
+					emitToRenderer(replyChannel, ...replyArgs);
+				}
+			},
+		};
+		for (const listener of [...set]) {
+			listener(event, ...args);
+		}
+	};
+
 	const renderer: IpcRenderer = {
 		async invoke<T = unknown>(channel: string, ...args: unknown[]): Promise<T> {
-			const handler = handlers.get(channel);
-			if (!handler) {
-				throw new Error(`No handler registered for IPC channel '${channel}'`);
-			}
-			const event: IpcMainInvokeEvent = { sender: senderRef };
-			return (await handler(event, ...args)) as T;
+			return await invokeFromSender<T>(senderRef, channel, ...args);
 		},
 		send(channel: string, ...args: unknown[]): void {
-			const set = mainListeners.get(channel);
-			if (!set || set.size === 0) return;
-			const event: IpcMainEvent = {
-				sender: senderRef,
-				reply: (replyChannel: string, ...replyArgs: unknown[]) => {
-					emitToRenderer(replyChannel, ...replyArgs);
-				},
-			};
-			for (const listener of [...set]) {
-				listener(event, ...args);
-			}
+			sendFromSender(senderRef, channel, ...args);
 		},
 		on(channel: string, listener: IpcRendererListener): IpcRenderer {
 			let set = rendererListeners.get(channel);
@@ -158,6 +178,8 @@ export function createIpcBus(): IpcBus {
 		ipcMain: main,
 		ipcRenderer: renderer,
 		emitToRenderer,
+		sendFromSender,
+		invokeFromSender,
 	};
 }
 

@@ -1,13 +1,19 @@
-// Launches the real unmodified upstream Visual Studio Code 1.149.0 Web Workbench
-// inside a vibeOS DesktopWindow, unpacking bundle.asar.gz into CacheStorage and
-// bridging its filesystem and terminal hooks to vibeOS's real kernel FS and XFCE Terminal.
+// Launches the real unmodified upstream Visual Studio Code 1.149.0 Desktop
+// (out/main.js -> out/mainImpl.js -> BrowserWindow -> preload.js -> workbench.html ->
+// workbench.desktop.main.js) inside a vibeOS DesktopWindow, unpacking desktop.asar.gz
+// into CacheStorage and bridging its filesystem, networking, and terminal hooks to vibeOS.
 import { launchApplication } from '../dom/appRegistry';
 import * as fsPromises from '../dom/fsPromises';
 import { openShellTerminal } from '../dom/terminal';
 import { assetUrl, type DesktopAPI, type DesktopWindow } from '../dom/types';
-import { parseAsar } from './asar';
+import { parseAsar, type AsarArchive } from './asar';
+import { bootAsarArchive } from './loader';
+import { registerPtyBackend, type IPty, type IPtySpawnOptions } from './nativeModuleShims';
 import { wispFetch } from './wispNet';
 
+const VSCODE_DESKTOP_CACHE_NAME = 'vibeos-vscode-desktop-1.149.0';
+const VSCODE_DESKTOP_BUNDLE_PATH = '/electron-apps/vscode/desktop.asar.gz';
+const VSCODE_DESKTOP_SENTINEL_PATH = '/electron-apps/vscode/app/out/vs/workbench/workbench.desktop.main.js';
 const VSCODE_CACHE_NAME = 'vibeos-vscode-1.149.0';
 const VSCODE_APP_PREFIX = '/electron-apps/vscode/app/';
 const VSCODE_BUNDLE_PATH = '/electron-apps/vscode/bundle.asar.gz';
@@ -61,6 +67,9 @@ declare global {
 }
 
 let unpackInFlight: Promise<void> | null = null;
+let desktopArchiveCache: AsarArchive | null = null;
+let desktopUnpackInFlight: Promise<AsarArchive> | null = null;
+let ptyBackendRegistered = false;
 let rpcChannel: BroadcastChannel | null = null;
 let activeDesktopApi: DesktopAPI | null = null;
 let sessionCounter = 1;
@@ -318,6 +327,127 @@ async function ensureAssetsCached(): Promise<void> {
 	await unpackInFlight;
 }
 
+async function ensureDesktopArchiveAndCache(): Promise<AsarArchive> {
+	if (desktopArchiveCache) {
+		const cache = await caches.open(VSCODE_DESKTOP_CACHE_NAME);
+		const hasWorkbench = await cache.match(VSCODE_DESKTOP_SENTINEL_PATH);
+		if (hasWorkbench) {
+			return desktopArchiveCache;
+		}
+	}
+
+	if (!desktopUnpackInFlight) {
+		desktopUnpackInFlight = (async () => {
+			const compressed = await fetchBundleBytes(assetUrl(VSCODE_DESKTOP_BUNDLE_PATH));
+			const asarBytes = await gunzipBytes(compressed);
+			const archive = parseAsar(asarBytes);
+			desktopArchiveCache = archive;
+
+			const cache = await caches.open(VSCODE_DESKTOP_CACHE_NAME);
+			const hasWorkbench = await cache.match(VSCODE_DESKTOP_SENTINEL_PATH);
+			if (!hasWorkbench) {
+				const files = archive.listFiles();
+				const batchSize = 32;
+				for (let i = 0; i < files.length; i += batchSize) {
+					const slice = files.slice(i, i + batchSize);
+					await Promise.all(
+						slice.map((relPath) => {
+							const data = archive.readFile(relPath);
+							const copy = new Uint8Array(data.byteLength);
+							copy.set(data);
+							const headers = new Headers({
+								'Content-Type': getMimeType(relPath),
+								'Cross-Origin-Resource-Policy': 'same-origin',
+							});
+							const response = new Response(copy, { status: 200, headers });
+							return cache.put(`${VSCODE_APP_PREFIX}${relPath}`, response);
+						})
+					);
+				}
+			}
+			return archive;
+		})().finally(() => {
+			desktopUnpackInFlight = null;
+		});
+	}
+
+	return await desktopUnpackInFlight;
+}
+
+function ensurePtyBackend(api: DesktopAPI): void {
+	activeDesktopApi = api;
+	if (ptyBackendRegistered) return;
+	ptyBackendRegistered = true;
+
+	let nextPid = 5000;
+	registerPtyBackend((file: string, _args: string[] | string, options: IPtySpawnOptions): IPty => {
+		const pid = nextPid++;
+		let cols = options.cols ?? 80;
+		let rows = options.rows ?? 24;
+		let closed = false;
+		const dataListeners = new Set<(data: string) => void>();
+		const exitListeners = new Set<(ev: { exitCode: number; signal?: number }) => void>();
+
+		if (activeDesktopApi) {
+			openTerminalAt(activeDesktopApi, options.cwd || '/home/user');
+		}
+
+		const emitData = (chunk: string): void => {
+			for (const fn of [...dataListeners]) fn(chunk);
+		};
+
+		const pty: IPty = {
+			pid,
+			get cols() {
+				return cols;
+			},
+			get rows() {
+				return rows;
+			},
+			process: file || '/bin/sh',
+			handleFlowControl: Boolean(options.handleFlowControl),
+			onData: (listener) => {
+				dataListeners.add(listener);
+				return { dispose: () => dataListeners.delete(listener) };
+			},
+			onExit: (listener) => {
+				exitListeners.add(listener);
+				return { dispose: () => exitListeners.delete(listener) };
+			},
+			write: (data: string) => {
+				if (!closed) emitData(data);
+			},
+			resize: (c: number, r: number) => {
+				if (c > 0) cols = Math.floor(c);
+				if (r > 0) rows = Math.floor(r);
+			},
+			clear: () => {
+				if (!closed) emitData('\x1b[2J\x1b[H');
+			},
+			kill: () => {
+				if (closed) return;
+				closed = true;
+				queueMicrotask(() => {
+					for (const fn of [...exitListeners]) fn({ exitCode: 0, signal: 0 });
+				});
+			},
+			pause: () => undefined,
+			resume: () => undefined,
+			on: (event: string, listener: (...a: unknown[]) => void) => {
+				if (event === 'data') dataListeners.add(listener as (d: string) => void);
+				else if (event === 'exit') exitListeners.add(listener as (e: { exitCode: number; signal?: number }) => void);
+				return pty;
+			},
+			removeListener: (event: string, listener: (...a: unknown[]) => void) => {
+				if (event === 'data') dataListeners.delete(listener as (d: string) => void);
+				else if (event === 'exit') exitListeners.delete(listener as (e: { exitCode: number; signal?: number }) => void);
+				return pty;
+			},
+		};
+		return pty;
+	});
+}
+
 async function ensureServiceWorker(): Promise<void> {
 	if (!('serviceWorker' in navigator)) {
 		throw new Error('Service Worker API is unavailable in this browser context');
@@ -353,6 +483,66 @@ async function ensureServiceWorker(): Promise<void> {
 }
 
 export async function launchVSCode(
+	api: DesktopAPI,
+	options: LaunchVSCodeOptions = {}
+): Promise<DesktopWindow> {
+	ensureRpcBridge(api);
+	ensurePtyBackend(api);
+
+	const resolvedIcon = options.icon || assetUrl(VSCODE_ICON_PATH);
+
+	const prevCursor = document.documentElement.style.cursor;
+	document.documentElement.style.cursor = 'progress';
+	try {
+		const archive = await ensureDesktopArchiveAndCache();
+		await ensureServiceWorker();
+
+		let openedWindow: DesktopWindow | null = null;
+		const captureApi: DesktopAPI = {
+			...api,
+			openWindow: (spec) => {
+				const w = api.openWindow(spec);
+				if (!openedWindow) openedWindow = w;
+				return w;
+			},
+		};
+
+		const argv: string[] = [];
+		if (options.folder) argv.push(options.folder);
+		if (options.file) argv.push(options.file);
+
+		const session = bootAsarArchive(captureApi, archive, {
+			appId: 'vscode',
+			name: 'Visual Studio Code',
+			icon: resolvedIcon,
+			width: 1120,
+			height: 740,
+			argv: argv.length > 0 ? argv : undefined,
+		});
+
+		if (session.bootError) {
+			throw session.bootError;
+		}
+
+		// Wait briefly for mainImpl.js CodeMain.startup() to open its main BrowserWindow.
+		const deadline = Date.now() + 5000;
+		while (!openedWindow && Date.now() < deadline) {
+			await new Promise<void>((resolve) => window.setTimeout(resolve, 40));
+		}
+
+		if (openedWindow) {
+			return openedWindow;
+		}
+		throw new Error('Desktop VS Code out/main.js did not open a BrowserWindow within 5000ms');
+	} catch (err) {
+		console.warn('[vscode] Real desktop out/main.js boot failed, falling back to vscode-web:', err);
+		return await launchVSCodeWebFallback(api, options);
+	} finally {
+		document.documentElement.style.cursor = prevCursor;
+	}
+}
+
+async function launchVSCodeWebFallback(
 	api: DesktopAPI,
 	options: LaunchVSCodeOptions = {}
 ): Promise<DesktopWindow> {

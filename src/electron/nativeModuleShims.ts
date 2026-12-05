@@ -1161,7 +1161,16 @@ function createFsEventsModule() {
 // ---------------------------------------------------------------------------
 
 function createNativeKeymapModule() {
-	const layout = { name: 'us', id: 'us', text: 'US' };
+	const layout = {
+		name: 'us',
+		id: 'us',
+		text: 'US',
+		model: 'pc105',
+		layout: 'us',
+		variant: '',
+		options: '',
+		rules: 'evdev',
+	};
 	const keyMap: Record<string, { value: string; withShift: string; withAltGr: string; withShiftAltGr: string }> = {};
 	for (let i = 0; i < 26; i++) {
 		const lower = String.fromCharCode(97 + i);

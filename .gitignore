@@ -9,4 +9,6 @@ public/native/
 .worktrees/
 .parity/
 public/electron-apps/vscode/bundle.asar.gz
+public/electron-apps/vscode/desktop.asar.gz
 public/electron-apps/vscode/.stamp
+public/electron-apps/vscode/.desktop-stamp

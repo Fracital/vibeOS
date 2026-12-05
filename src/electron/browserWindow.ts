@@ -8,6 +8,7 @@ import {
 	type IpcRendererListener,
 } from './ipc';
 import { BufferShim, EventEmitterShim } from './nodeShims';
+import { wispFetch } from './wispNet';
 
 export type ElectronProtocolResolver = (url: string) => Promise<{ bytes: Uint8Array; mimeType: string } | null>;
 
@@ -97,6 +98,7 @@ export interface BrowserWindowOptions {
 	defaultIcon?: string;
 	session?: ElectronSessionLike;
 	protocolResolver?: ElectronProtocolResolver | null;
+	resolveSchemeToIframeUrl?: (url: string) => string | null;
 	sendSync?: (channel: string, ...args: unknown[]) => unknown;
 	clipboard?: unknown;
 	shell?: unknown;
@@ -394,6 +396,31 @@ export async function resolveAsarHtmlAssets(
 	return out;
 }
 
+function toHostIpcArg(arg: unknown): unknown {
+	if (arg && typeof arg === 'object' && ArrayBuffer.isView(arg)) {
+		if (arg instanceof Uint8Array && arg.constructor === Uint8Array) return arg;
+		const src = new Uint8Array(arg.buffer, arg.byteOffset, arg.byteLength);
+		const copy = new Uint8Array(src.byteLength);
+		copy.set(src);
+		return copy;
+	}
+	return arg;
+}
+
+function toFrameIpcArg(arg: unknown, frameWin: Window | null): unknown {
+	if (!frameWin) return arg;
+	if (arg && typeof arg === 'object' && ArrayBuffer.isView(arg)) {
+		const FrameU8 = (frameWin as unknown as { Uint8Array?: typeof Uint8Array }).Uint8Array;
+		if (FrameU8) {
+			const src = new Uint8Array(arg.buffer, arg.byteOffset, arg.byteLength);
+			const copy = new FrameU8(src.byteLength);
+			copy.set(src);
+			return copy;
+		}
+	}
+	return arg;
+}
+
 export class BrowserWindow extends EventEmitterShim {
 	public readonly id: number;
 	private api: DesktopAPI | null;
@@ -401,6 +428,7 @@ export class BrowserWindow extends EventEmitterShim {
 	private asar: AsarArchive | null;
 	private appPath: string | null;
 	private protocolResolver: ElectronProtocolResolver | null;
+	private resolveSchemeToIframeUrlFn: ((url: string) => string | null) | null;
 	private sendSyncFn: ((channel: string, ...args: unknown[]) => unknown) | null;
 	private clipboardRef: unknown;
 	private shellRef: unknown;
@@ -413,6 +441,7 @@ export class BrowserWindow extends EventEmitterShim {
 	private preloadRendererCleanups: Array<() => void> = [];
 	private frameIpcListeners = new Map<string, Set<IpcRendererListener>>();
 	private frameIpcSenderRef: unknown = null;
+	private frameWinRef: Window | null = null;
 	private title: string;
 	private bounds: BrowserWindowBounds;
 	private minWidth: number | undefined;
@@ -444,6 +473,7 @@ export class BrowserWindow extends EventEmitterShim {
 	private currentUrl = '';
 	private destroyed = false;
 	private zoomFactor = 1;
+	private zoomLevel = 0;
 	private audioMutedState = false;
 	private userAgent: string;
 	private disconnectObserver: (() => void) | null = null;
@@ -491,6 +521,7 @@ export class BrowserWindow extends EventEmitterShim {
 		this.asar = options.asar ?? null;
 		this.appPath = options.appPath ? normalizePosixPath(options.appPath).replace(/\/+$/, '') : null;
 		this.protocolResolver = options.protocolResolver ?? null;
+		this.resolveSchemeToIframeUrlFn = options.resolveSchemeToIframeUrl ?? null;
 		this.sendSyncFn = options.sendSync ?? null;
 		this.clipboardRef = options.clipboard ?? null;
 		this.shellRef = options.shell ?? null;
@@ -564,6 +595,34 @@ export class BrowserWindow extends EventEmitterShim {
 			send: (channel: string, ...args: unknown[]): void => {
 				if (self.destroyed) return;
 				wcEmitter.emit(channel, ...args);
+				const deliverToFrame = (): boolean => {
+					const localSet = self.frameIpcListeners.get(channel);
+					if (localSet && localSet.size > 0) {
+						const frameArgs = args.map((a) => toFrameIpcArg(a, self.frameWinRef));
+						const event = {
+							sender: (self.frameIpcSenderRef ?? (self.ipcBus ? self.ipcBus.ipcRenderer : defaultIpcRenderer)) as never,
+						};
+						for (const listener of [...localSet]) {
+							listener(event, ...frameArgs);
+						}
+						return true;
+					}
+					return false;
+				};
+				if (deliverToFrame()) return;
+				if (self.frameWinRef) {
+					// Defer once in case the renderer registers ipcRenderer.on(channel) right after send().
+					queueMicrotask(() => {
+						if (self.destroyed) return;
+						if (deliverToFrame()) return;
+						if (self.ipcBus) {
+							self.ipcBus.emitToRenderer(channel, ...args);
+						} else {
+							emitDefaultIpcToRenderer(channel, ...args);
+						}
+					});
+					return;
+				}
 				if (self.ipcBus) {
 					self.ipcBus.emitToRenderer(channel, ...args);
 				} else {
@@ -572,13 +631,52 @@ export class BrowserWindow extends EventEmitterShim {
 			},
 			postMessage: (channel: string, message: unknown, transfer?: unknown[]): void => {
 				if (self.destroyed) return;
-				const ports = Array.isArray(transfer) ? transfer : [];
-				wcEmitter.emit(channel, message, ports);
+				const rawPorts = Array.isArray(transfer) ? transfer : [];
+				const bridgedPorts = rawPorts.map((port) => {
+					if (typeof MessageChannel === 'undefined' || !port || typeof port !== 'object') {
+						return port;
+					}
+					if (typeof MessagePort !== 'undefined' && port instanceof MessagePort) {
+						return port;
+					}
+					const mainPort = port as {
+						on?: (ev: string, fn: (e: { data: unknown }) => void) => void;
+						postMessage?: (data: unknown) => void;
+						close?: () => void;
+					};
+					if (typeof mainPort.on === 'function' && typeof mainPort.postMessage === 'function') {
+						const mc = new MessageChannel();
+						mainPort.on('message', (ev: { data: unknown }) => {
+							try {
+								mc.port1.postMessage(ev.data);
+							} catch {
+								// Ignore closed port errors.
+							}
+						});
+						mainPort.on('close', () => {
+							try {
+								mc.port1.close();
+							} catch {
+								// Ignore close errors.
+							}
+						});
+						mc.port1.onmessage = (ev: MessageEvent) => {
+							try {
+								mainPort.postMessage?.(ev.data);
+							} catch {
+								// Ignore peer post errors.
+							}
+						};
+						return mc.port2;
+					}
+					return port;
+				});
+				wcEmitter.emit(channel, message, bridgedPorts);
 				const localSet = self.frameIpcListeners.get(channel);
 				if (localSet && localSet.size > 0) {
 					const event = {
 						sender: (self.frameIpcSenderRef ?? (self.ipcBus ? self.ipcBus.ipcRenderer : defaultIpcRenderer)) as never,
-						ports,
+						ports: bridgedPorts,
 					};
 					for (const listener of [...localSet]) {
 						(listener as (ev: unknown, ...a: unknown[]) => void)(event, message);
@@ -586,9 +684,9 @@ export class BrowserWindow extends EventEmitterShim {
 					return;
 				}
 				if (self.ipcBus) {
-					self.ipcBus.emitToRenderer(channel, message, ports);
+					self.ipcBus.emitToRenderer(channel, message, bridgedPorts);
 				} else {
-					emitDefaultIpcToRenderer(channel, message, ports);
+					emitDefaultIpcToRenderer(channel, message, bridgedPorts);
 				}
 			},
 			executeJavaScript: async (code: string): Promise<unknown> => {
@@ -656,8 +754,10 @@ export class BrowserWindow extends EventEmitterShim {
 			isLoading: (): boolean => false,
 			isCrashed: (): boolean => false,
 			setBackgroundThrottling: (): void => undefined,
-			setZoomLevel: (): void => undefined,
-			getZoomLevel: (): number => 0,
+			setZoomLevel: (level: number): void => {
+				self.zoomLevel = level;
+			},
+			getZoomLevel: (): number => self.zoomLevel,
 		}) as WebContents;
 
 		this.webContents = wc;
@@ -738,11 +838,13 @@ export class BrowserWindow extends EventEmitterShim {
 		this.preloadRendererCleanups = [];
 		this.frameIpcListeners.clear();
 		this.frameIpcSenderRef = null;
+		this.frameWinRef = null;
 	}
 
 	private runPreloadInFrame(preloadRel: string, iframeWin: Window): void {
 		const asar = this.asar;
 		if (!asar || this.destroyed) return;
+		this.frameWinRef = iframeWin;
 
 		const busRenderer = this.ipcBus ? this.ipcBus.ipcRenderer : defaultIpcRenderer;
 		const channelCleanups = new Map<string, Set<IpcRendererListener>>();
@@ -767,13 +869,28 @@ export class BrowserWindow extends EventEmitterShim {
 		};
 
 		const frameIpcRenderer = {
-			invoke: <T = unknown>(channel: string, ...args: unknown[]): Promise<T> =>
-				busRenderer.invoke<T>(channel, ...args),
+			invoke: async <T = unknown>(channel: string, ...args: unknown[]): Promise<T> => {
+				const hostArgs = args.map(toHostIpcArg);
+				const res = this.ipcBus
+					? await this.ipcBus.invokeFromSender<T>(this.webContents, channel, ...hostArgs)
+					: await busRenderer.invoke<T>(channel, ...hostArgs);
+				return toFrameIpcArg(res, iframeWin) as T;
+			},
 			send: (channel: string, ...args: unknown[]): void => {
-				busRenderer.send(channel, ...args);
+				const hostArgs = args.map(toHostIpcArg);
+				if (this.ipcBus) {
+					this.ipcBus.sendFromSender(this.webContents, channel, ...hostArgs);
+				} else {
+					busRenderer.send(channel, ...hostArgs);
+				}
 			},
 			postMessage: (channel: string, message: unknown, _transfer?: unknown[]): void => {
-				busRenderer.send(channel, message);
+				const hostMsg = toHostIpcArg(message);
+				if (this.ipcBus) {
+					this.ipcBus.sendFromSender(this.webContents, channel, hostMsg);
+				} else {
+					busRenderer.send(channel, hostMsg);
+				}
 			},
 			sendSync: (channel: string, ...args: unknown[]): unknown => {
 				if (this.sendSyncFn) {
@@ -847,6 +964,10 @@ export class BrowserWindow extends EventEmitterShim {
 				this.webContents.setZoomFactor(factor);
 			},
 			getZoomFactor: (): number => this.webContents.getZoomFactor(),
+			setZoomLevel: (level: number): void => {
+				this.webContents.setZoomLevel(level);
+			},
+			getZoomLevel: (): number => this.webContents.getZoomLevel(),
 			setVisualZoomLevelLimits: (min: number, max: number): Promise<void> =>
 				this.webContents.setVisualZoomLevelLimits(min, max),
 			insertCSS: (css: string): Promise<string> => this.webContents.insertCSS(css),
@@ -854,10 +975,16 @@ export class BrowserWindow extends EventEmitterShim {
 				this.webContents.executeJavaScript(code, userGesture),
 		};
 
+		const frameWebUtils = {
+			getPathForFile: (file: { name?: string; path?: string } | null | undefined): string =>
+				file?.path || file?.name || '',
+		};
+
 		const electronRendererModule = {
 			ipcRenderer: frameIpcRenderer,
 			contextBridge: frameContextBridge,
 			webFrame: frameWebFrame,
+			webUtils: frameWebUtils,
 			clipboard: this.clipboardRef ?? {
 				readText: () => '',
 				writeText: () => undefined,
@@ -971,6 +1098,11 @@ export class BrowserWindow extends EventEmitterShim {
 				execPath: '/opt/electron-app/electron',
 				resourcesPath: this.appPath ? dirnamePosix(this.appPath) : '/opt/electron-app/resources',
 				cwd: () => '/',
+				getProcessMemoryInfo: async () => ({
+					residentSet: 65536,
+					private: 32768,
+					shared: 16384,
+				}),
 				nextTick: (cb: (...a: unknown[]) => void, ...a: unknown[]) => queueMicrotask(() => cb(...a)),
 				on: (ev: string, fn: (...a: unknown[]) => void) => {
 					preloadProcEmitter.on(ev, fn);
@@ -1024,6 +1156,60 @@ export class BrowserWindow extends EventEmitterShim {
 			return modRecord.exports;
 		};
 
+		// Normalize vscode-file:// URLs and route cross-origin fetches through wispFetch.
+		try {
+			const origin = iframeWin.location?.origin || '';
+			const rewriteVscodeUrl = (raw: string): string => {
+				if (!raw.startsWith('vscode-file://')) return raw;
+				const mapped = this.resolveSameOriginIframeUrl(raw);
+				if (!mapped) return raw;
+				return origin && mapped.startsWith('/') ? `${origin}${mapped}` : mapped;
+			};
+
+			let fileRootVal: unknown = undefined;
+			Object.defineProperty(iframeWin, '_VSCODE_FILE_ROOT', {
+				configurable: true,
+				enumerable: true,
+				get() {
+					return fileRootVal;
+				},
+				set(val: unknown) {
+					fileRootVal = typeof val === 'string' && val.startsWith('vscode-file://') ? rewriteVscodeUrl(val) : val;
+				},
+			});
+
+			const nativeFetch = iframeWin.fetch?.bind(iframeWin);
+			if (nativeFetch) {
+				iframeWin.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+					const rawUrl =
+						typeof input === 'string'
+							? input
+							: input instanceof URL
+								? input.href
+								: input && typeof input === 'object' && 'url' in input
+									? String(input.url)
+									: '';
+					if (rawUrl.startsWith('vscode-file://')) {
+						const mapped = rewriteVscodeUrl(rawUrl);
+						return nativeFetch(mapped, init);
+					}
+					if (/^https?:\/\//i.test(rawUrl)) {
+						try {
+							const parsed = new URL(rawUrl);
+							if (origin && parsed.origin !== origin) {
+								return wispFetch(rawUrl, init);
+							}
+						} catch {
+							// Fall through to nativeFetch.
+						}
+					}
+					return nativeFetch(input, init);
+				}) as typeof iframeWin.fetch;
+			}
+		} catch {
+			// Ignore frame globals wrapping errors.
+		}
+
 		try {
 			loadPreloadModule(preloadRel);
 		} catch (err) {
@@ -1031,13 +1217,48 @@ export class BrowserWindow extends EventEmitterShim {
 		}
 	}
 
-	private prepareHtmlWithPreload(html: string): string {
+	private resolveSameOriginIframeUrl(rawUrl: string): string | null {
+		if (this.resolveSchemeToIframeUrlFn) {
+			const custom = this.resolveSchemeToIframeUrlFn(rawUrl);
+			if (custom) return custom;
+		}
+		if (!rawUrl.startsWith('vscode-file://')) return null;
+		let parsed: URL;
+		try {
+			parsed = new URL(rawUrl);
+		} catch {
+			return null;
+		}
+		const decodedPath = decodeURIComponent(parsed.pathname);
+		let rel = '';
+		if (this.appPath && decodedPath.startsWith(`${this.appPath}/`)) {
+			rel = decodedPath.slice(this.appPath.length + 1);
+		} else {
+			const asarMarker = '/app.asar/';
+			const idx = decodedPath.indexOf(asarMarker);
+			if (idx !== -1) {
+				rel = decodedPath.slice(idx + asarMarker.length);
+			} else {
+				const outIdx = decodedPath.indexOf('/out/');
+				if (outIdx !== -1) {
+					rel = decodedPath.slice(outIdx + 1);
+				} else {
+					rel = decodedPath.replace(/^\/+/, '');
+				}
+			}
+		}
+		if (!rel) return null;
+		const suffix = `${parsed.search || ''}${parsed.hash || ''}`;
+		return `/electron-apps/vscode/app/${rel}${suffix}`;
+	}
+
+	private registerPreloadToken(): string | null {
 		this.cleanupPreloadHook();
 		const preloadRel = this.webPreferences.preload
 			? this.resolvePreloadAsarPath(this.webPreferences.preload)
 			: null;
 		if (!preloadRel || !this.asar || typeof window === 'undefined') {
-			return html;
+			return null;
 		}
 
 		const hostWin = window as unknown as {
@@ -1051,6 +1272,14 @@ export class BrowserWindow extends EventEmitterShim {
 		hostWin.__vibeosElectronPreloads[token] = (iframeWin: Window) => {
 			this.runPreloadInFrame(preloadRel, iframeWin);
 		};
+		return token;
+	}
+
+	private prepareHtmlWithPreload(html: string): string {
+		const token = this.registerPreloadToken();
+		if (!token) {
+			return html;
+		}
 
 		const hookScript = `<script>(function(){try{var p=window.parent&&window.parent.__vibeosElectronPreloads;if(p&&typeof p[${JSON.stringify(token)}]==="function"){p[${JSON.stringify(token)}](window);}}catch(e){console.error("[vibeos/electron-preload]",e);}})();</script>`;
 		if (/<head(?:\s[^>]*)?>/i.test(html)) {
@@ -1574,6 +1803,47 @@ export class BrowserWindow extends EventEmitterShim {
 		if (url.startsWith('file://')) {
 			const filePath = decodeURIComponent(new URL(url).pathname);
 			await this.loadFile(filePath);
+			return;
+		}
+
+		// Map schemes backed by a same-origin Service Worker (such as vscode-file://)
+		// to a real same-origin iframe URL with synchronous preload injection via ?vibeosPreload=<token>.
+		const sameOriginIframeUrl = this.resolveSameOriginIframeUrl(url);
+		if (sameOriginIframeUrl) {
+			const token = this.registerPreloadToken();
+			let frameUrl = sameOriginIframeUrl;
+			if (token) {
+				const hashIdx = frameUrl.indexOf('#');
+				const basePart = hashIdx === -1 ? frameUrl : frameUrl.slice(0, hashIdx);
+				const hashPart = hashIdx === -1 ? '' : frameUrl.slice(hashIdx);
+				const sep = basePart.includes('?') ? '&' : '?';
+				frameUrl = `${basePart}${sep}vibeosPreload=${encodeURIComponent(token)}${hashPart}`;
+			}
+			this.mountView((container) => {
+				const frame = document.createElement('iframe');
+				frame.src = frameUrl;
+				frame.title = this.title;
+				frame.setAttribute?.('allow', 'clipboard-read; clipboard-write');
+				frame.style.width = '100%';
+				frame.style.height = '100%';
+				frame.style.border = '0';
+				frame.style.display = 'block';
+				if (this.transparent) {
+					frame.style.backgroundColor = 'transparent';
+					frame.setAttribute?.('allowtransparency', 'true');
+				} else if (this.backgroundColor) {
+					frame.style.backgroundColor = this.backgroundColor;
+				}
+				frame.addEventListener?.('load', () => {
+					this.webContents.emit('dom-ready');
+					this.webContents.emit('did-finish-load');
+					this.webContents.emit('did-stop-loading');
+				});
+				this.currentIframe = frame;
+				container.replaceChildren(frame);
+				this.bindFramelessDragInFrame(frame);
+				this.bindContextMenuInFrame(frame);
+			});
 			return;
 		}
 
