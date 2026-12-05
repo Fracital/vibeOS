@@ -123,7 +123,7 @@ export class DocklikePlugin implements DocklikeContext {
 	private outputName: string | null = null;
 	private themeFile: string | null = null;
 	private launcherFolder = '/';
-	private readonly icons = new Map<string, string>();
+	private readonly icons = new Map<string, { url: string; symbolic: boolean }>();
 	private readonly pendingIcons = new Set<string>();
 	private queued = false;
 	private initialized = false;
@@ -217,20 +217,27 @@ export class DocklikePlugin implements DocklikeContext {
 		});
 	}
 
-	private iconUrl(name: string, size: number): string {
-		if (size <= 0) return '';
+	private iconInfo(name: string, size: number): { url: string; symbolic: boolean } {
+		if (size <= 0) return { url: '', symbolic: false };
 		const key = name + '@' + size;
-		const url = this.icons.get(key);
-		if (url !== undefined) return url;
+		const cached = this.icons.get(key);
+		if (cached !== undefined) return cached;
 		if (!this.pendingIcons.has(key)) {
 			this.pendingIcons.add(key);
-			this.services.icons.lookup(name, size, this.scale).then(result => this.icons.set(key, result?.url ?? ''), () => this.icons.set(key, ''))
+			this.services.icons.lookup(name, size, this.scale).then(
+				result => this.icons.set(key, { url: result?.url ?? '', symbolic: Boolean(result?.symbolic) }),
+				() => this.icons.set(key, { url: '', symbolic: false }),
+			)
 				.finally(() => {
 					this.pendingIcons.delete(key);
 					this.changed();
 				});
 		}
-		return '';
+		return { url: '', symbolic: false };
+	}
+
+	private iconUrl(name: string, size: number): string {
+		return this.iconInfo(name, size).url;
 	}
 
 	// the libxfce4windowing Broadway window xfw_window_action_menu_new acts on
@@ -240,8 +247,16 @@ export class DocklikePlugin implements DocklikeContext {
 
 	// update_menu_item_image: the first icon of each list the theme has
 	private actionIcons(): XfwActionMenuIcons {
-		const first = (names: readonly string[]) => names.map(name => this.iconUrl(name, XFW_ACTION_MENU_ICON_SIZE)).find(url => url) ?? '';
-		return { minimize: first(minimizeIconNames), maximize: first(maximizeIconNames), close: first(closeIconNames) };
+		const first = (names: readonly string[]) => names.map(name => this.iconInfo(name, XFW_ACTION_MENU_ICON_SIZE)).find(info => info.url) ?? { url: '', symbolic: false };
+		const min = first(minimizeIconNames);
+		const max = first(maximizeIconNames);
+		const close = first(closeIconNames);
+		return {
+			minimize: min.url,
+			maximize: max.url,
+			close: close.url,
+			symbolic: { minimize: min.symbolic, maximize: max.symbolic, close: close.symbolic },
+		};
 	}
 
 	snapshot(): DockState {

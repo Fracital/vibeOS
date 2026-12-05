@@ -1,5 +1,5 @@
 // Electron-compatible BrowserWindow and WebContents backed by vibeOS DesktopAPI.
-import type { DesktopAPI, DesktopWindow } from '../dom/types';
+import type { DesktopAPI, DesktopWindow, WindowSpec } from '../dom/types';
 import type { AsarArchive } from './asar';
 import {
 	emitDefaultIpcToRenderer,
@@ -63,14 +63,27 @@ export interface BrowserWindowOptions {
 	height?: number;
 	x?: number;
 	y?: number;
+	center?: boolean;
 	minWidth?: number;
 	minHeight?: number;
+	maxWidth?: number;
+	maxHeight?: number;
 	icon?: string | { toDataURL?(): string };
 	appId?: string;
+	appName?: string;
 	backgroundColor?: string;
 	resizable?: boolean;
+	minimizable?: boolean;
+	maximizable?: boolean;
+	closable?: boolean;
+	alwaysOnTop?: boolean;
+	fullscreen?: boolean;
+	skipTaskbar?: boolean;
+	opacity?: number;
 	show?: boolean;
 	frame?: boolean;
+	titleBarStyle?: 'default' | 'hidden' | 'hiddenInset' | 'customButtonsOnHover';
+	titleBarOverlay?: boolean | Record<string, unknown>;
 	transparent?: boolean;
 	autoHideMenuBar?: boolean;
 	webPreferences?: WebPreferences;
@@ -375,10 +388,23 @@ export class BrowserWindow extends EventEmitterShim {
 	private bounds: BrowserWindowBounds;
 	private minWidth: number | undefined;
 	private minHeight: number | undefined;
+	private maxWidth: number | undefined;
+	private maxHeight: number | undefined;
 	private icon: string | undefined;
 	private appId: string | undefined;
 	private backgroundColor: string | undefined;
+	private frame: boolean;
+	private titleBarStyle: BrowserWindowOptions['titleBarStyle'];
+	private transparent: boolean;
+	private hasExplicitPosition: boolean;
+	private shouldCenter: boolean;
 	private resizable: boolean;
+	private minimizable: boolean;
+	private maximizable: boolean;
+	private closable: boolean;
+	private skipTaskbar: boolean;
+	private opacity: number;
+	private progressBar = -1;
 	private visible: boolean;
 	private focused = false;
 	private minimized = false;
@@ -392,6 +418,7 @@ export class BrowserWindow extends EventEmitterShim {
 	private audioMutedState = false;
 	private userAgent: string;
 	private disconnectObserver: (() => void) | null = null;
+	private currentDragCleanup: (() => void) | null = null;
 	private windowOpenHandler: ((details: { url: string }) => { action: 'allow' | 'deny' }) | null = null;
 
 	public readonly webPreferences: WebPreferences;
@@ -437,7 +464,15 @@ export class BrowserWindow extends EventEmitterShim {
 		this.sendSyncFn = options.sendSync ?? null;
 		this.clipboardRef = options.clipboard ?? null;
 		this.shellRef = options.shell ?? null;
-		this.title = options.title ?? 'Electron';
+		this.frame = options.frame !== false;
+		this.titleBarStyle = options.titleBarStyle ?? 'default';
+		this.transparent = Boolean(options.transparent);
+		this.hasExplicitPosition = options.x !== undefined || options.y !== undefined;
+		this.shouldCenter = options.center === true || !this.hasExplicitPosition;
+		const derivedAppName =
+			options.appName ??
+			(options.appId ? options.appId.charAt(0).toUpperCase() + options.appId.slice(1) : '');
+		this.title = options.title ?? (this.isFrameless() ? '' : derivedAppName);
 		this.bounds = {
 			x: options.x ?? 80,
 			y: options.y ?? 48,
@@ -446,10 +481,22 @@ export class BrowserWindow extends EventEmitterShim {
 		};
 		this.minWidth = options.minWidth;
 		this.minHeight = options.minHeight;
+		this.maxWidth = options.maxWidth;
+		this.maxHeight = options.maxHeight;
 		this.icon = resolveIconOption(options.icon, options.defaultIcon);
 		this.appId = options.appId;
 		this.backgroundColor = options.backgroundColor;
 		this.resizable = options.resizable ?? true;
+		this.minimizable = options.minimizable ?? true;
+		this.maximizable = options.maximizable ?? true;
+		this.closable = options.closable ?? true;
+		this.alwaysOnTop = Boolean(options.alwaysOnTop);
+		this.fullScreen = Boolean(options.fullscreen);
+		this.skipTaskbar = Boolean(options.skipTaskbar);
+		this.opacity =
+			typeof options.opacity === 'number' && Number.isFinite(options.opacity)
+				? Math.max(0, Math.min(1, options.opacity))
+				: 1;
 		this.visible = options.show !== false;
 		this.autoHideMenuBar = options.autoHideMenuBar ?? false;
 		this.webPreferences = {
@@ -568,12 +615,18 @@ export class BrowserWindow extends EventEmitterShim {
 		return resolved;
 	}
 
+	private isFrameless(): boolean {
+		return !this.frame || this.titleBarStyle === 'hidden' || this.titleBarStyle === 'hiddenInset';
+	}
+
 	private handleClosed(): void {
 		if (this.destroyed) return;
 		this.destroyed = true;
 		this.visible = false;
 		this.focused = false;
 		this.cleanupPreloadHook();
+		this.currentDragCleanup?.();
+		this.currentDragCleanup = null;
 		this.disconnectObserver?.();
 		this.disconnectObserver = null;
 		this.currentViewCleanup = null;
@@ -918,12 +971,193 @@ export class BrowserWindow extends EventEmitterShim {
 	}
 
 	private applyWindowStyle(win: DesktopWindow): void {
-		if (this.backgroundColor) {
+		if (this.transparent) {
+			win.element.style.background = 'transparent';
+			win.element.style.boxShadow = 'none';
+			win.element.style.border = 'none';
+			win.content.style.background = 'transparent';
+		} else if (this.backgroundColor) {
 			win.content.style.backgroundColor = this.backgroundColor;
+			if (this.isFrameless()) {
+				win.element.style.background = this.backgroundColor;
+			}
 		}
 		if (this.appId) {
 			win.setAppId(this.appId);
 		}
+		if (this.skipTaskbar || !this.frame) {
+			win.element.dataset.gtkSkipTaskbar = 'true';
+			win.element.dataset.skipTaskbar = 'true';
+		} else {
+			delete win.element.dataset.gtkSkipTaskbar;
+			delete win.element.dataset.skipTaskbar;
+		}
+		if (this.alwaysOnTop) {
+			win.setKeepAbove(true);
+		}
+		if (this.opacity < 1) {
+			win.element.style.opacity = String(this.opacity);
+		} else {
+			win.element.style.opacity = '';
+		}
+		win.element.classList.toggle('vo-xfwm-fullscreen', this.fullScreen);
+		if (!this.visible) {
+			win.element.style.display = 'none';
+		}
+	}
+
+	private bindFramelessDragInFrame(frame: HTMLIFrameElement): void {
+		this.currentDragCleanup?.();
+		this.currentDragCleanup = null;
+		if (!this.isFrameless()) return;
+
+		let activeCleanup: (() => void) | null = null;
+
+		const attachToDocument = (): void => {
+			activeCleanup?.();
+			activeCleanup = null;
+			let doc: Document | null = null;
+			let cw: (Window & typeof globalThis) | null = null;
+			try {
+				doc = frame.contentDocument;
+				cw = frame.contentWindow as (Window & typeof globalThis) | null;
+			} catch {
+				return;
+			}
+			if (!doc || !cw) return;
+
+			const interactiveSelector =
+				'button, a, input, select, textarea, [contenteditable="true"], [role="button"], [role="menuitem"], [role="tab"]';
+
+			const isDragRegion = (target: EventTarget | null): boolean => {
+				if (!target || !cw) return false;
+				let cur: Element | null =
+					target instanceof cw.Element
+						? target
+						: target instanceof cw.Node
+							? (target as Node).parentElement
+							: null;
+				if (!cur) return false;
+				if (cur.closest(interactiveSelector)) return false;
+
+				while (cur) {
+					const computed = cw.getComputedStyle(cur);
+					const inlineStyle = (cur as HTMLElement).style;
+					const region = (
+						computed.getPropertyValue('-webkit-app-region') ||
+						computed.getPropertyValue('app-region') ||
+						inlineStyle?.getPropertyValue('-webkit-app-region') ||
+						inlineStyle?.getPropertyValue('app-region') ||
+						''
+					)
+						.trim()
+						.toLowerCase();
+					if (region === 'no-drag') return false;
+					if (region === 'drag') return true;
+					cur = cur.parentElement;
+				}
+				return false;
+			};
+
+			let stopActiveDrag: (() => void) | null = null;
+
+			const onMouseDown = (event: MouseEvent): void => {
+				if (event.button !== 0 || this.destroyed || !this.desktopWindow) return;
+				if (!isDragRegion(event.target)) return;
+				const win = this.desktopWindow;
+				win.focus();
+
+				let startScreenX = event.screenX;
+				let startScreenY = event.screenY;
+				let startLeft = win.element.offsetLeft;
+				let startTop = win.element.offsetTop;
+				let startWidth = win.element.offsetWidth;
+				let startHeight = win.element.offsetHeight;
+				let dragging = false;
+
+				const onMouseMove = (moveEvent: MouseEvent): void => {
+					if (this.destroyed || !this.desktopWindow) {
+						stopDrag();
+						return;
+					}
+					const dx = moveEvent.screenX - startScreenX;
+					const dy = moveEvent.screenY - startScreenY;
+					if (!dragging) {
+						if (Math.abs(dx) < 3 && Math.abs(dy) < 3) return;
+						dragging = true;
+						if (win.isMaximized() && this.maximizable && this.resizable) {
+							win.toggleMaximize();
+							this.emit('unmaximize');
+							startLeft = win.element.offsetLeft;
+							startTop = win.element.offsetTop;
+							startWidth = win.element.offsetWidth;
+							startHeight = win.element.offsetHeight;
+							startScreenX = moveEvent.screenX;
+							startScreenY = moveEvent.screenY;
+						}
+						frame.style.pointerEvents = 'none';
+					}
+					const nextX = startLeft + (moveEvent.screenX - startScreenX);
+					const nextY = startTop + (moveEvent.screenY - startScreenY);
+					this.bounds.x = nextX;
+					this.bounds.y = nextY;
+					win.setBounds(nextX, nextY, startWidth, startHeight);
+					this.emit('move');
+				};
+
+				const stopDrag = (): void => {
+					frame.style.pointerEvents = '';
+					cw?.removeEventListener('mousemove', onMouseMove);
+					cw?.removeEventListener('mouseup', stopDrag);
+					window.removeEventListener('mousemove', onMouseMove);
+					window.removeEventListener('mouseup', stopDrag);
+					window.removeEventListener('blur', stopDrag);
+					stopActiveDrag = null;
+				};
+
+				stopActiveDrag = stopDrag;
+				cw?.addEventListener('mousemove', onMouseMove);
+				cw?.addEventListener('mouseup', stopDrag);
+				window.addEventListener('mousemove', onMouseMove);
+				window.addEventListener('mouseup', stopDrag);
+				window.addEventListener('blur', stopDrag);
+			};
+
+			const onDblClick = (event: MouseEvent): void => {
+				if (this.destroyed || !this.desktopWindow) return;
+				if (!this.maximizable || !this.resizable) return;
+				if (!isDragRegion(event.target)) return;
+				this.desktopWindow.toggleMaximize();
+				this.emit(this.desktopWindow.isMaximized() ? 'maximize' : 'unmaximize');
+			};
+
+			doc.addEventListener('mousedown', onMouseDown);
+			doc.addEventListener('dblclick', onDblClick);
+			activeCleanup = () => {
+				stopActiveDrag?.();
+				try {
+					doc?.removeEventListener('mousedown', onMouseDown);
+					doc?.removeEventListener('dblclick', onDblClick);
+				} catch {
+					// Ignore teardown errors if the iframe navigated away.
+				}
+			};
+		};
+
+		frame.addEventListener('load', attachToDocument);
+		try {
+			if (frame.contentDocument?.readyState === 'complete') {
+				attachToDocument();
+			}
+		} catch {
+			// Cross-origin frame.
+		}
+
+		this.currentDragCleanup = () => {
+			frame.removeEventListener('load', attachToDocument);
+			activeCleanup?.();
+			activeCleanup = null;
+		};
 	}
 
 	public async loadURL(url: string, _options?: unknown): Promise<void> {
@@ -986,11 +1220,15 @@ export class BrowserWindow extends EventEmitterShim {
 			frame.style.height = '100%';
 			frame.style.border = '0';
 			frame.style.display = 'block';
-			if (this.backgroundColor) {
+			if (this.transparent) {
+				frame.style.backgroundColor = 'transparent';
+				frame.setAttribute('allowtransparency', 'true');
+			} else if (this.backgroundColor) {
 				frame.style.backgroundColor = this.backgroundColor;
 			}
 			this.currentIframe = frame;
 			container.replaceChildren(frame);
+			this.bindFramelessDragInFrame(frame);
 		});
 		this.webContents.emit('dom-ready');
 		this.webContents.emit('did-finish-load');
@@ -1035,7 +1273,10 @@ export class BrowserWindow extends EventEmitterShim {
 			frame.style.height = '100%';
 			frame.style.border = '0';
 			frame.style.display = 'block';
-			if (this.backgroundColor) {
+			if (this.transparent) {
+				frame.style.backgroundColor = 'transparent';
+				frame.setAttribute('allowtransparency', 'true');
+			} else if (this.backgroundColor) {
 				frame.style.backgroundColor = this.backgroundColor;
 			}
 			frame.addEventListener?.('load', () => {
@@ -1062,6 +1303,7 @@ export class BrowserWindow extends EventEmitterShim {
 			});
 			this.currentIframe = frame;
 			container.replaceChildren(frame);
+			this.bindFramelessDragInFrame(frame);
 		});
 		this.webContents.emit('dom-ready');
 		this.webContents.emit('did-finish-load');
@@ -1083,10 +1325,8 @@ export class BrowserWindow extends EventEmitterShim {
 			}
 			this.currentViewCleanup = null;
 			this.desktopWindow.setTitle(this.title);
-			if (this.backgroundColor) {
-				this.desktopWindow.content.style.backgroundColor = this.backgroundColor;
-			}
 			this.desktopWindow.content.style.overflow = 'hidden';
+			this.applyWindowStyle(this.desktopWindow);
 			const nextCleanup = renderFn(this.desktopWindow.content, this.desktopWindow);
 			this.currentViewCleanup = typeof nextCleanup === 'function' ? nextCleanup : null;
 			this.emit('ready-to-show');
@@ -1097,7 +1337,9 @@ export class BrowserWindow extends EventEmitterShim {
 			this.closeWindowForReplacement();
 		}
 
-		const win = api.openWindow({
+		const frameless = this.isFrameless();
+		const useCenter = this.shouldCenter || !this.hasExplicitPosition;
+		const windowSpec: WindowSpec & { skipTaskbar?: boolean } = {
 			title: this.title,
 			appId: this.appId,
 			icon: this.icon,
@@ -1106,20 +1348,22 @@ export class BrowserWindow extends EventEmitterShim {
 			minWidth: this.minWidth,
 			minHeight: this.minHeight,
 			resizable: this.resizable,
+			...(frameless ? { chrome: true } : {}),
+			...(useCenter ? { position: 'center' as const } : { x: this.bounds.x, y: this.bounds.y }),
+			...(this.skipTaskbar || !this.frame ? { skipTaskbar: true } : {}),
 			render: (desktopWin) => {
 				this.desktopWindow = desktopWin;
 				this.desktopWindowKind = 'view';
-				this.visible = true;
-				this.focused = true;
-				if (this.backgroundColor) {
-					desktopWin.content.style.backgroundColor = this.backgroundColor;
-				}
+				this.focused = this.visible;
 				desktopWin.content.style.overflow = 'hidden';
+				this.applyWindowStyle(desktopWin);
 				const cleanup = renderFn(desktopWin.content, desktopWin);
 				this.currentViewCleanup = typeof cleanup === 'function' ? cleanup : null;
 				this.emit('ready-to-show');
 				return () => {
 					try {
+						this.currentDragCleanup?.();
+						this.currentDragCleanup = null;
 						this.currentViewCleanup?.();
 					} finally {
 						this.currentViewCleanup = null;
@@ -1129,7 +1373,9 @@ export class BrowserWindow extends EventEmitterShim {
 					}
 				};
 			},
-		});
+		};
+
+		const win = api.openWindow(windowSpec);
 
 		this.desktopWindow = win;
 		this.desktopWindowKind = 'view';
@@ -1221,14 +1467,14 @@ export class BrowserWindow extends EventEmitterShim {
 	}
 
 	public minimize(): void {
-		if (this.destroyed || !this.desktopWindow) return;
+		if (this.destroyed || !this.desktopWindow || !this.minimizable) return;
 		this.minimized = true;
 		this.desktopWindow.minimize();
 		this.emit('minimize');
 	}
 
 	public maximize(): void {
-		if (this.destroyed || !this.desktopWindow) return;
+		if (this.destroyed || !this.desktopWindow || !this.maximizable) return;
 		if (!this.desktopWindow.isMaximized()) {
 			this.desktopWindow.toggleMaximize();
 		}
@@ -1271,11 +1517,32 @@ export class BrowserWindow extends EventEmitterShim {
 	}
 
 	public setFullScreen(flag: boolean): void {
-		this.fullScreen = Boolean(flag);
+		const next = Boolean(flag);
+		if (this.fullScreen === next) return;
+		this.fullScreen = next;
+		if (this.desktopWindow && !this.destroyed) {
+			this.desktopWindow.element.classList.toggle('vo-xfwm-fullscreen', next);
+			if (next && !this.desktopWindow.isMaximized()) {
+				this.desktopWindow.toggleMaximize();
+			} else if (!next && this.desktopWindow.isMaximized()) {
+				this.desktopWindow.toggleMaximize();
+			}
+		}
 		this.emit(this.fullScreen ? 'enter-full-screen' : 'leave-full-screen');
 	}
 
 	public getBounds(): BrowserWindowBounds {
+		if (this.desktopWindow && !this.destroyed) {
+			const el = this.desktopWindow.element;
+			if (el.offsetWidth > 0 && el.offsetHeight > 0) {
+				this.bounds = {
+					x: el.offsetLeft,
+					y: el.offsetTop,
+					width: el.offsetWidth,
+					height: el.offsetHeight,
+				};
+			}
+		}
 		return { ...this.bounds };
 	}
 
@@ -1292,7 +1559,8 @@ export class BrowserWindow extends EventEmitterShim {
 	}
 
 	public getSize(): [number, number] {
-		return [this.bounds.width, this.bounds.height];
+		const b = this.getBounds();
+		return [b.width, b.height];
 	}
 
 	public setSize(width: number, height: number): void {
@@ -1304,31 +1572,97 @@ export class BrowserWindow extends EventEmitterShim {
 	}
 
 	public getPosition(): [number, number] {
-		return [this.bounds.x, this.bounds.y];
+		const b = this.getBounds();
+		return [b.x, b.y];
 	}
 
 	public setPosition(x: number, y: number): void {
 		this.bounds.x = x;
 		this.bounds.y = y;
+		this.hasExplicitPosition = true;
+		this.shouldCenter = false;
 		if (this.desktopWindow && !this.destroyed) {
 			this.desktopWindow.setBounds(this.bounds.x, this.bounds.y, this.bounds.width, this.bounds.height);
 		}
 	}
 
-	public center(): void {}
+	public center(): void {
+		this.shouldCenter = true;
+		if (this.desktopWindow && !this.destroyed && typeof window !== 'undefined') {
+			const el = this.desktopWindow.element;
+			const w = el.offsetWidth || this.bounds.width;
+			const h = el.offsetHeight || this.bounds.height;
+			const x = Math.max(0, Math.round((window.innerWidth - w) / 2));
+			const y = Math.max(0, Math.round((window.innerHeight - h) / 2));
+			this.bounds.x = x;
+			this.bounds.y = y;
+			this.desktopWindow.setBounds(x, y, w, h);
+		}
+	}
 
 	public setMinimumSize(width: number, height: number): void {
 		this.minWidth = width;
 		this.minHeight = height;
 	}
 
-	public setMaximumSize(_width: number, _height: number): void {}
+	public getMinimumSize(): [number, number] {
+		return [this.minWidth ?? 0, this.minHeight ?? 0];
+	}
+
+	public setMaximumSize(width: number, height: number): void {
+		this.maxWidth = width;
+		this.maxHeight = height;
+	}
+
+	public getMaximumSize(): [number, number] {
+		return [this.maxWidth ?? 0, this.maxHeight ?? 0];
+	}
 
 	public setResizable(resizable: boolean): void {
 		this.resizable = Boolean(resizable);
 	}
 
-	public setAlwaysOnTop(flag: boolean): void {
+	public isResizable(): boolean {
+		return this.resizable;
+	}
+
+	public setMinimizable(minimizable: boolean): void {
+		this.minimizable = Boolean(minimizable);
+	}
+
+	public isMinimizable(): boolean {
+		return this.minimizable;
+	}
+
+	public setMaximizable(maximizable: boolean): void {
+		this.maximizable = Boolean(maximizable);
+	}
+
+	public isMaximizable(): boolean {
+		return this.maximizable;
+	}
+
+	public setClosable(closable: boolean): void {
+		this.closable = Boolean(closable);
+	}
+
+	public isClosable(): boolean {
+		return this.closable;
+	}
+
+	public setOpacity(opacity: number): void {
+		const clamped = Number.isFinite(opacity) ? Math.max(0, Math.min(1, opacity)) : 1;
+		this.opacity = clamped;
+		if (this.desktopWindow && !this.destroyed) {
+			this.desktopWindow.element.style.opacity = clamped < 1 ? String(clamped) : '';
+		}
+	}
+
+	public getOpacity(): number {
+		return this.opacity;
+	}
+
+	public setAlwaysOnTop(flag: boolean, _level?: string, _relativeLevel?: number): void {
 		this.alwaysOnTop = Boolean(flag);
 		if (this.desktopWindow && !this.destroyed) {
 			this.desktopWindow.setKeepAbove(this.alwaysOnTop);
@@ -1343,19 +1677,46 @@ export class BrowserWindow extends EventEmitterShim {
 		this.backgroundColor = color;
 		if (this.desktopWindow && !this.destroyed) {
 			this.desktopWindow.content.style.backgroundColor = color;
+			if (this.isFrameless() && !this.transparent) {
+				this.desktopWindow.element.style.background = color;
+			}
 		}
 	}
 
-	public setSkipTaskbar(_skip: boolean): void {}
+	public setSkipTaskbar(skip: boolean): void {
+		this.skipTaskbar = Boolean(skip);
+		if (this.desktopWindow && !this.destroyed) {
+			if (this.skipTaskbar || !this.frame) {
+				this.desktopWindow.element.dataset.gtkSkipTaskbar = 'true';
+				this.desktopWindow.element.dataset.skipTaskbar = 'true';
+			} else {
+				delete this.desktopWindow.element.dataset.gtkSkipTaskbar;
+				delete this.desktopWindow.element.dataset.skipTaskbar;
+			}
+		}
+	}
 
-	public flashFrame(_flag: boolean): void {}
+	public flashFrame(flag: boolean): void {
+		if (this.desktopWindow && !this.destroyed) {
+			this.desktopWindow.element.classList.toggle('vo-window-urgent', Boolean(flag));
+		}
+	}
 
-	public setProgressBar(_progress: number): void {}
+	public setProgressBar(progress: number, _options?: unknown): void {
+		this.progressBar = Number.isFinite(progress) ? progress : -1;
+		if (this.desktopWindow && !this.destroyed) {
+			if (this.progressBar >= 0) {
+				this.desktopWindow.element.dataset.progressBar = String(Math.min(1, this.progressBar));
+			} else {
+				delete this.desktopWindow.element.dataset.progressBar;
+			}
+		}
+	}
 
 	public setOverlayIcon(_overlay: unknown, _description?: string): void {}
 
 	public close(): void {
-		if (this.destroyed) return;
+		if (this.destroyed || !this.closable) return;
 		let prevented = false;
 		this.emit('close', {
 			preventDefault: () => {

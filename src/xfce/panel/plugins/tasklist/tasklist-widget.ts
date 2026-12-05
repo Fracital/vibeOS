@@ -35,7 +35,7 @@ export const BLINK_INTERVAL = 500;
 let uniqueIdCounter = 0;
 const G_MAXUINT = 0xffffffff;
 
-export interface TasklistIcon { url?: string; name?: string; size: number }
+export interface TasklistIcon { url?: string; name?: string; size: number; symbolic?: boolean }
 
 export interface TasklistChild {
 	key: string;

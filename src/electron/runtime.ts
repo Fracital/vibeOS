@@ -6,6 +6,7 @@ import {
 	type BrowserWindowOptions,
 	type ElectronProtocolResolver,
 	type ElectronSessionLike,
+	type WebContents,
 } from './browserWindow';
 import {
 	contextBridge,
@@ -16,7 +17,8 @@ import {
 	type IpcMainListener,
 	type IpcRenderer,
 } from './ipc';
-import { BufferShim, EventEmitterShim } from './nodeShims';
+import { BufferShim, EventEmitterShim, type FsShim } from './nodeShims';
+import { wispFetch } from './wispNet';
 
 export type ElectronAppPathName =
 	| 'home'
@@ -46,12 +48,27 @@ export interface ElectronCommandLine {
 	hasSwitch(name: string): boolean;
 }
 
+export interface ElectronDock {
+	bounce(type?: 'critical' | 'informational'): number;
+	cancelBounce(id: number): void;
+	downloadFinished(filePath: string): void;
+	setBadge(text: string): void;
+	getBadge(): string;
+	hide(): void;
+	show(): Promise<void>;
+	isVisible(): boolean;
+	setMenu(menu: unknown): void;
+	getMenu(): unknown;
+	setIcon(image: unknown): void;
+}
+
 export interface ElectronApp extends EventEmitterShim {
 	name: string;
+	badgeCount: number;
 	readonly version: string;
 	readonly isPackaged: boolean;
 	readonly commandLine: ElectronCommandLine;
-	readonly dock: undefined;
+	readonly dock: ElectronDock;
 	getName(): string;
 	setName(name: string): void;
 	getVersion(): string;
@@ -59,11 +76,15 @@ export interface ElectronApp extends EventEmitterShim {
 	getPath(name: ElectronAppPathName): string;
 	setPath(name: ElectronAppPathName, value: string): void;
 	getLocale(): string;
+	getSystemLocale(): string;
+	getPreferredSystemLanguages(): string[];
 	getAppMetrics(): unknown[];
-	getLoginItemSettings(): { openAtLogin: boolean; openAsHidden: boolean };
-	setLoginItemSettings(settings: unknown): void;
+	getGPUInfo(infoType: string): Promise<Record<string, unknown>>;
+	getLoginItemSettings(options?: unknown): { openAtLogin: boolean; openAsHidden: boolean };
+	setLoginItemSettings(settings: Record<string, unknown>): void;
 	requestSingleInstanceLock(additionalData?: unknown): boolean;
 	releaseSingleInstanceLock(): void;
+	hasSingleInstanceLock(): boolean;
 	setAppUserModelId(id: string): void;
 	setAsDefaultProtocolClient(protocol: string, path?: string, args?: string[]): boolean;
 	isDefaultProtocolClient(protocol: string): boolean;
@@ -77,16 +98,19 @@ export interface ElectronApp extends EventEmitterShim {
 	exit(exitCode?: number): void;
 	relaunch(options?: unknown): void;
 	hide(): void;
+	show(): void;
 	focus(options?: unknown): void;
 }
 
 export interface ElectronNativeImage {
 	isEmpty(): boolean;
 	getSize(): { width: number; height: number };
+	getAspectRatio(): number;
 	toDataURL(): string;
 	toPNG(): BufferShim;
 	toJPEG(quality: number): BufferShim;
 	resize(options: { width?: number; height?: number }): ElectronNativeImage;
+	crop(rect: { x: number; y: number; width: number; height: number }): ElectronNativeImage;
 	setTemplateImage(option: boolean): void;
 	isTemplateImage(): boolean;
 }
@@ -104,6 +128,9 @@ export interface ElectronClipboard {
 	writeText(text: string): void;
 	readHTML(): string;
 	writeHTML(markup: string): void;
+	readImage(): ElectronNativeImage;
+	writeImage(image: ElectronNativeImage): void;
+	availableFormats(): string[];
 	clear(): void;
 }
 
@@ -125,6 +152,51 @@ export interface ElectronDisplay {
 	internal: boolean;
 }
 
+export interface ElectronCookie {
+	name: string;
+	value: string;
+	domain?: string;
+	path?: string;
+	secure?: boolean;
+	httpOnly?: boolean;
+	expirationDate?: number;
+	url?: string;
+}
+
+export interface ElectronSession extends ElectronSessionLike {
+	webRequest: ElectronSessionLike['webRequest'] & {
+		onCompleted(filterOrListener: unknown, listener?: unknown): void;
+		onErrorOccurred(filterOrListener: unknown, listener?: unknown): void;
+		onResponseStarted(filterOrListener: unknown, listener?: unknown): void;
+		onSendHeaders(filterOrListener: unknown, listener?: unknown): void;
+	};
+	cookies: {
+		get(filter?: Record<string, unknown>): Promise<ElectronCookie[]>;
+		set(details: ElectronCookie): Promise<void>;
+		remove(url: string, name: string): Promise<void>;
+		flushStore(): Promise<void>;
+	};
+	clearStorageData(options?: unknown): Promise<void>;
+	clearHostResolverCache(): Promise<void>;
+	clearAuthCache(): Promise<void>;
+	setPreloads(preloads: string[]): void;
+	getPreloads(): string[];
+	setProxy(config: unknown): Promise<void>;
+	setSpellCheckerEnabled(enable: boolean): void;
+	isSpellCheckerEnabled(): boolean;
+}
+
+export interface ElectronNetClientRequest extends EventEmitterShim {
+	chunkedEncoding: boolean;
+	setHeader(name: string, value: string): void;
+	getHeader(name: string): string | undefined;
+	removeHeader(name: string): void;
+	write(chunk: unknown, encoding?: string, cb?: () => void): boolean;
+	end(chunk?: unknown, encoding?: string, cb?: () => void): this;
+	abort(): void;
+	followRedirect(): void;
+}
+
 export interface ElectronRuntimeMeta {
 	appId?: string;
 	name?: string;
@@ -132,18 +204,54 @@ export interface ElectronRuntimeMeta {
 	appPath?: string;
 	icon?: string;
 	asar?: AsarArchive;
+	fs?: FsShim;
 	deferReady?: boolean;
+}
+
+export interface ElectronMenuInstance {
+	items: Record<string, unknown>[];
+	popup(options?: { window?: unknown; x?: number; y?: number; positioningItem?: number; callback?: () => void }): void;
+	closePopup(): void;
+	append(item: Record<string, unknown>): void;
+	insert(pos: number, item: Record<string, unknown>): void;
+	getMenuItemById(id: string): Record<string, unknown> | null;
 }
 
 export interface ElectronAppRuntime {
 	app: ElectronApp;
 	BrowserWindow: typeof BrowserWindow;
+	BaseWindow: typeof BrowserWindow;
+	BrowserView: new (options?: BrowserWindowOptions) => {
+		webContents: WebContents;
+		setBounds(bounds: { x: number; y: number; width: number; height: number }): void;
+		getBounds(): { x: number; y: number; width: number; height: number };
+		setAutoResize(options: Record<string, boolean>): void;
+		setBackgroundColor(color: string): void;
+	};
+	WebContentsView: new (options?: BrowserWindowOptions) => {
+		webContents: WebContents;
+		setBounds(bounds: { x: number; y: number; width: number; height: number }): void;
+		getBounds(): { x: number; y: number; width: number; height: number };
+		addChildView(view: unknown): void;
+		removeChildView(view: unknown): void;
+		setBackgroundColor(color: string): void;
+	};
+	View: new () => {
+		children: unknown[];
+		addChildView(view: unknown, index?: number): void;
+		removeChildView(view: unknown): void;
+		setBounds(bounds: { x: number; y: number; width: number; height: number }): void;
+		getBounds(): { x: number; y: number; width: number; height: number };
+		setBackgroundColor(color: string): void;
+		setVisible(visible: boolean): void;
+		getVisible(): boolean;
+	};
 	ipcMain: IpcMain;
 	ipcRenderer: IpcRenderer;
 	contextBridge: ContextBridge;
 	session: {
-		defaultSession: ElectronSessionLike;
-		fromPartition(partition: string, options?: unknown): ElectronSessionLike;
+		defaultSession: ElectronSession;
+		fromPartition(partition: string, options?: unknown): ElectronSession;
 	};
 	protocol: {
 		handle(scheme: string, handler: unknown): void;
@@ -157,18 +265,19 @@ export interface ElectronAppRuntime {
 		interceptFileProtocol(scheme: string, handler: unknown): boolean;
 	};
 	Menu: {
-		new (): { items: unknown[]; popup(): void; append(item: unknown): void; insert(pos: number, item: unknown): void };
-		buildFromTemplate(template: unknown[]): { items: unknown[]; popup(): void; append(item: unknown): void; insert(pos: number, item: unknown): void };
+		new (): ElectronMenuInstance;
+		buildFromTemplate(template: unknown[]): ElectronMenuInstance;
 		setApplicationMenu(menu: unknown): void;
 		getApplicationMenu(): unknown;
 	};
-	MenuItem: new (options: Record<string, unknown>) => Record<string, unknown>;
+	MenuItem: new (options?: Record<string, unknown>) => Record<string, unknown>;
 	Tray: new (image: unknown) => EventEmitterShim & {
 		setToolTip(tip: string): void;
 		setContextMenu(menu: unknown): void;
 		setImage(image: unknown): void;
 		setTitle(title: string): void;
-		popUpContextMenu(menu?: unknown): void;
+		popUpContextMenu(menu?: unknown, position?: { x: number; y: number }): void;
+		closeContextMenu(): void;
 		getBounds(): { x: number; y: number; width: number; height: number };
 		destroy(): void;
 		isDestroyed(): boolean;
@@ -183,7 +292,7 @@ export interface ElectronAppRuntime {
 	nativeTheme: ElectronNativeTheme;
 	nativeImage: {
 		createEmpty(): ElectronNativeImage;
-		createFromBuffer(buffer: Uint8Array): ElectronNativeImage;
+		createFromBuffer(buffer: Uint8Array, options?: { width?: number; height?: number }): ElectronNativeImage;
 		createFromDataURL(dataUrl: string): ElectronNativeImage;
 		createFromPath(imagePath: string): ElectronNativeImage;
 	};
@@ -200,21 +309,22 @@ export interface ElectronAppRuntime {
 	};
 	net: {
 		fetch: typeof fetch;
-		request(options: string | Record<string, unknown>): EventEmitterShim & {
-			setHeader(name: string, value: string): void;
-			getHeader(name: string): string | undefined;
-			removeHeader(name: string): void;
-			write(chunk: unknown): void;
-			end(chunk?: unknown): void;
-			abort(): void;
-		};
+		request(options: string | Record<string, unknown>): ElectronNetClientRequest;
 		isOnline(): boolean;
+		readonly online: boolean;
+		resolveHost(host: string): Promise<{ endpoints: Array<{ address: string; family: string }> }>;
 	};
 	autoUpdater: EventEmitterShim & {
 		setFeedURL(options: unknown): void;
 		getFeedURL(): string;
 		checkForUpdates(): void;
 		quitAndInstall(): void;
+	};
+	powerMonitor: EventEmitterShim & {
+		getSystemIdleState(idleThreshold: number): 'active' | 'idle' | 'locked' | 'unknown';
+		getSystemIdleTime(): number;
+		isOnBatteryPower(): boolean;
+		getCurrentThermalState(): string;
 	};
 	powerSaveBlocker: {
 		start(type: string): number;
@@ -230,6 +340,12 @@ export interface ElectronAppRuntime {
 		askForMediaAccess(mediaType: string): Promise<boolean>;
 		getAccentColor(): string;
 		isDarkMode(): boolean;
+		getColor(color: string): string;
+		getAnimationSettings(): {
+			shouldRenderRichAnimation: boolean;
+			scrollAnimationsEnabledBySystem: boolean;
+			prefersReducedMotion: boolean;
+		};
 	};
 	globalShortcut: {
 		register(accelerator: string, callback: () => void): boolean;
@@ -242,28 +358,124 @@ export interface ElectronAppRuntime {
 		isEncryptionAvailable(): boolean;
 		encryptString(plainText: string): BufferShim;
 		decryptString(encrypted: Uint8Array): string;
+		getSelectedStorageBackend(): string;
 	};
 	Notification: (new (options?: Record<string, unknown>) => EventEmitterShim & {
 		show(): void;
 		close(): void;
 	}) & { isSupported(): boolean };
+	MessageChannelMain: new () => {
+		port1: EventEmitterShim & { postMessage(message: unknown, transfer?: unknown[]): void; start(): void; close(): void };
+		port2: EventEmitterShim & { postMessage(message: unknown, transfer?: unknown[]): void; start(): void; close(): void };
+	};
+	utilityProcess: {
+		fork(modulePath: string, args?: string[], options?: Record<string, unknown>): EventEmitterShim & {
+			pid: number;
+			postMessage(message: unknown, transfer?: unknown[]): void;
+			kill(): boolean;
+		};
+	};
+	webFrame: {
+		setZoomFactor(factor: number): void;
+		getZoomFactor(): number;
+		setZoomLevel(level: number): void;
+		getZoomLevel(): number;
+		setVisualZoomLevelLimits(min: number, max: number): Promise<void>;
+		insertCSS(css: string): string;
+		executeJavaScript(code: string): Promise<unknown>;
+	};
+	webUtils: {
+		getPathForFile(file: { name?: string; path?: string }): string;
+	};
+	contentTracing: {
+		getCategories(): Promise<string[]>;
+		startRecording(options: unknown): Promise<void>;
+		stopRecording(resultFilePath?: string): Promise<string>;
+		getTraceBufferUsage(): Promise<{ percentage: number; value: number }>;
+	};
+	crashReporter: {
+		start(options: Record<string, unknown>): void;
+		getLastCrashReport(): null;
+		getUploadedReports(): unknown[];
+		getUploadToServer(): boolean;
+		setUploadToServer(uploadToServer: boolean): void;
+		addExtraParameter(key: string, value: string): void;
+		removeExtraParameter(key: string): void;
+		getParameters(): Record<string, string>;
+	};
 	readonly _ownedWindows: Set<BrowserWindow>;
 	_triggerReady(): void;
 	_resolveProtocolUrl: ElectronProtocolResolver;
 }
 
 let clipboardFallback = '';
+let clipboardHtmlFallback = '';
+let clipboardImageFallback: ElectronNativeImage | null = null;
+let activePopupEl: HTMLElement | null = null;
+let activePopupCleanup: (() => void) | null = null;
 
-function makeNativeImage(bytes: Uint8Array | null, mime = 'image/png'): ElectronNativeImage {
+function closeActivePopupMenu(): void {
+	if (activePopupCleanup) {
+		const cleanup = activePopupCleanup;
+		activePopupCleanup = null;
+		cleanup();
+	}
+	if (activePopupEl) {
+		activePopupEl.remove();
+		activePopupEl = null;
+	}
+}
+
+function parsePngDimensions(bytes: Uint8Array): { width: number; height: number } | null {
+	if (
+		bytes.byteLength >= 24 &&
+		bytes[0] === 0x89 &&
+		bytes[1] === 0x50 &&
+		bytes[2] === 0x4e &&
+		bytes[3] === 0x47 &&
+		bytes[12] === 0x49 &&
+		bytes[13] === 0x48 &&
+		bytes[14] === 0x44 &&
+		bytes[15] === 0x52
+	) {
+		const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+		const width = view.getUint32(16, false);
+		const height = view.getUint32(20, false);
+		if (width > 0 && height > 0) {
+			return { width, height };
+		}
+	}
+	return null;
+}
+
+function makeNativeImage(
+	bytes: Uint8Array | null,
+	mime = 'image/png',
+	explicitSize?: { width?: number; height?: number }
+): ElectronNativeImage {
 	const buf = bytes ? BufferShim.from(bytes) : BufferShim.alloc(0);
+	const pngDims = buf.byteLength > 0 ? parsePngDimensions(buf) : null;
+	const width = explicitSize?.width ?? pngDims?.width ?? (buf.byteLength > 0 ? 64 : 0);
+	const height = explicitSize?.height ?? pngDims?.height ?? (buf.byteLength > 0 ? 64 : 0);
 	let template = false;
+
 	const img: ElectronNativeImage = {
 		isEmpty: () => buf.byteLength === 0,
-		getSize: () => (buf.byteLength > 0 ? { width: 64, height: 64 } : { width: 0, height: 0 }),
+		getSize: () => ({ width, height }),
+		getAspectRatio: () => (height > 0 ? width / height : 1),
 		toDataURL: () => (buf.byteLength > 0 ? `data:${mime};base64,${buf.toString('base64')}` : 'data:,'),
 		toPNG: () => buf,
 		toJPEG: () => buf,
-		resize: () => img,
+		resize: (options: { width?: number; height?: number }) =>
+			makeNativeImage(buf.byteLength > 0 ? buf : null, mime, {
+				width: options.width ?? width,
+				height: options.height ?? height,
+			}),
+		crop: (rect: { x: number; y: number; width: number; height: number }) =>
+			makeNativeImage(buf.byteLength > 0 ? buf : null, mime, {
+				width: rect.width,
+				height: rect.height,
+			}),
 		setTemplateImage: (option: boolean) => {
 			template = Boolean(option);
 		},
@@ -290,30 +502,72 @@ function guessAsarMimeType(pathOrUrl: string): string {
 	return 'application/octet-stream';
 }
 
-function createSession(protocolBridge?: ElectronSessionLike['protocol']): ElectronSessionLike {
+function createSession(protocolBridge?: ElectronSessionLike['protocol']): ElectronSession {
 	let userAgent =
 		typeof navigator !== 'undefined' && navigator.userAgent
 			? navigator.userAgent
 			: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36';
+	let preloads: string[] = [];
+	let spellCheckerEnabled = true;
+	const cookieStore: ElectronCookie[] = [];
+
 	return {
 		webRequest: {
 			onBeforeSendHeaders: () => undefined,
 			onHeadersReceived: () => undefined,
 			onBeforeRequest: () => undefined,
+			onCompleted: () => undefined,
+			onErrorOccurred: () => undefined,
+			onResponseStarted: () => undefined,
+			onSendHeaders: () => undefined,
 		},
 		setPermissionRequestHandler: () => undefined,
 		setPermissionCheckHandler: () => undefined,
 		setDisplayMediaRequestHandler: () => undefined,
 		setSpellCheckerLanguages: () => undefined,
+		setSpellCheckerEnabled: (enable: boolean) => {
+			spellCheckerEnabled = Boolean(enable);
+		},
+		isSpellCheckerEnabled: () => spellCheckerEnabled,
 		setUserAgent: (ua: string) => {
 			userAgent = ua;
 		},
 		getUserAgent: () => userAgent,
+		setPreloads: (list: string[]) => {
+			preloads = Array.isArray(list) ? [...list] : [];
+		},
+		getPreloads: () => [...preloads],
+		setProxy: async () => undefined,
 		clearCache: async () => undefined,
+		clearStorageData: async () => undefined,
+		clearHostResolverCache: async () => undefined,
+		clearAuthCache: async () => undefined,
 		cookies: {
-			get: async () => [],
-			set: async () => undefined,
-			remove: async () => undefined,
+			get: async (filter?: Record<string, unknown>) => {
+				if (!filter) return [...cookieStore];
+				return cookieStore.filter((c) => {
+					if (filter.name && c.name !== filter.name) return false;
+					if (filter.domain && c.domain !== filter.domain) return false;
+					if (filter.path && c.path !== filter.path) return false;
+					if (filter.url && c.url && !String(filter.url).startsWith(c.url)) return false;
+					return true;
+				});
+			},
+			set: async (details: ElectronCookie) => {
+				const idx = cookieStore.findIndex(
+					(c) => c.name === details.name && c.domain === details.domain && c.path === details.path
+				);
+				if (idx !== -1) cookieStore[idx] = { ...details };
+				else cookieStore.push({ ...details });
+			},
+			remove: async (url: string, name: string) => {
+				for (let i = cookieStore.length - 1; i >= 0; i--) {
+					if (cookieStore[i].name === name && (!cookieStore[i].url || cookieStore[i].url === url)) {
+						cookieStore.splice(i, 1);
+					}
+				}
+			},
+			flushStore: async () => undefined,
 		},
 		protocol: protocolBridge ?? {
 			handle: () => undefined,
@@ -324,8 +578,68 @@ function createSession(protocolBridge?: ElectronSessionLike['protocol']): Electr
 	};
 }
 
+function isDarkGtkTheme(): boolean {
+	try {
+		if (typeof document !== 'undefined' && document.documentElement?.dataset?.gtkTheme) {
+			const theme = document.documentElement.dataset.gtkTheme.toLowerCase();
+			if (theme.includes('light')) return false;
+			if (theme.includes('dark') || theme.includes('greybird-dark') || theme.includes('adwaita-dark')) return true;
+		}
+		if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+			return window.matchMedia('(prefers-color-scheme: dark)').matches;
+		}
+	} catch {
+		// Fall back to dark mode.
+	}
+	return true;
+}
+
+function findPanelTrayContainer(): HTMLElement | null {
+	if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return null;
+
+	const existing = document.querySelector('.vo-electron-tray') as HTMLElement | null;
+	if (existing && existing.isConnected) {
+		return existing;
+	}
+
+	const panelRight =
+		(document.querySelector('.vo-panel-right') as HTMLElement | null) ||
+		(document.querySelector('.xfce4-panel .g-box:last-child') as HTMLElement | null) ||
+		(document.querySelector('.vo-panel') as HTMLElement | null);
+
+	if (!panelRight) return null;
+
+	const container = document.createElement('div');
+	container.className = 'vo-electron-tray';
+	container.setAttribute('role', 'group');
+	container.setAttribute('aria-label', 'Application tray icons');
+	container.style.display = 'inline-flex';
+	container.style.alignItems = 'center';
+	container.style.gap = '2px';
+	container.style.padding = '0 4px';
+	container.style.height = '100%';
+	container.style.flexShrink = '0';
+
+	const clock = panelRight.querySelector('.vo-clock, time, .vo-panel-clock');
+	if (clock && clock.parentNode === panelRight) {
+		panelRight.insertBefore(container, clock);
+	} else {
+		panelRight.appendChild(container);
+	}
+	return container;
+}
+
+const DEFAULT_TRAY_ICON_DATA_URL =
+	'data:image/svg+xml;utf8,' +
+	encodeURIComponent(
+		'<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">' +
+			'<rect x="2" y="2" width="12" height="12" rx="3" fill="#5294e2"/>' +
+			'<circle cx="8" cy="8" r="3" fill="#ffffff"/>' +
+			'</svg>'
+	);
+
 export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta = {}): ElectronAppRuntime {
-	let appName = meta.name ?? 'vibeOS Electron App';
+	let appName = meta.name || meta.appId || 'vibeOS App';
 	const appVersion = meta.version ?? '1.0.0';
 	const appSlug =
 		meta.appId ??
@@ -337,6 +651,7 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 	const appPath = (meta.appPath ?? `/opt/${appSlug}/resources/app.asar`).replace(/\/+$/, '');
 	const ipcBus = createIpcBus();
 	const ownedWindows = new Set<BrowserWindow>();
+	const ownedTrays = new Set<{ destroy(): void }>();
 
 	const syncMainListeners = new Map<string, Set<IpcMainListener>>();
 	const wrappedIpcMain: IpcMain = {
@@ -424,14 +739,26 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 	};
 
 	const readAsarByAbsOrRel = (filePath: string): { bytes: Uint8Array; mimeType: string } | null => {
-		if (!meta.asar) return null;
 		const norm = filePath.replace(/\\/g, '/');
-		const rel = norm.startsWith(`${appPath}/`) ? norm.slice(appPath.length + 1) : norm.replace(/^\/+/, '');
-		if (!rel || !meta.asar.exists(rel) || !meta.asar.stat(rel).isFile()) return null;
-		return {
-			bytes: meta.asar.readFile(rel),
-			mimeType: guessAsarMimeType(rel),
-		};
+		if (meta.asar) {
+			const rel = norm.startsWith(`${appPath}/`) ? norm.slice(appPath.length + 1) : norm.replace(/^\/+/, '');
+			if (rel && meta.asar.exists(rel) && meta.asar.stat(rel).isFile()) {
+				return {
+					bytes: meta.asar.readFile(rel),
+					mimeType: guessAsarMimeType(rel),
+				};
+			}
+		}
+		if (meta.fs && meta.fs.existsSync(filePath)) {
+			try {
+				const data = meta.fs.readFileSync(filePath);
+				const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : new Uint8Array(data);
+				return { bytes, mimeType: guessAsarMimeType(filePath) };
+			} catch {
+				// Ignore unreadable files.
+			}
+		}
+		return null;
 	};
 
 	const resolveProtocolUrl: ElectronProtocolResolver = async (url: string) => {
@@ -515,10 +842,10 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 	};
 
 	const defaultSession = createSession(sessionProtocolBridge);
-	const partitionSessions = new Map<string, ElectronSessionLike>();
+	const partitionSessions = new Map<string, ElectronSession>();
 	const sessionMod = {
 		defaultSession,
-		fromPartition(partition: string): ElectronSessionLike {
+		fromPartition(partition: string): ElectronSession {
 			let s = partitionSessions.get(partition);
 			if (!s) {
 				s = createSession(sessionProtocolBridge);
@@ -530,7 +857,13 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 
 	const pathOverrides = new Map<string, string>();
 	const switches = new Map<string, string>();
+	const defaultProtocols = new Set<string>();
+	let singleInstanceLockHeld = false;
+	let loginItemSettings = { openAtLogin: false, openAsHidden: false };
 	let badgeCount = 0;
+	let dockBadge = '';
+	let dockMenu: unknown = null;
+	let dockVisible = true;
 	let ready = !meta.deferReady;
 	let resolveReady!: () => void;
 	const readyPromise = new Promise<void>((resolve) => {
@@ -540,6 +873,36 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 		resolveReady();
 	}
 
+	const dockStub: ElectronDock = {
+		bounce: () => 0,
+		cancelBounce: () => undefined,
+		downloadFinished: () => undefined,
+		setBadge: (text: string) => {
+			dockBadge = text;
+		},
+		getBadge: () => dockBadge,
+		hide: () => {
+			dockVisible = false;
+		},
+		show: async () => {
+			dockVisible = true;
+		},
+		isVisible: () => dockVisible,
+		setMenu: (menu: unknown) => {
+			dockMenu = menu;
+		},
+		getMenu: () => dockMenu,
+		setIcon: () => undefined,
+	};
+
+	const cleanupAppResources = (): void => {
+		closeActivePopupMenu();
+		for (const tray of [...ownedTrays]) {
+			tray.destroy();
+		}
+		ownedTrays.clear();
+	};
+
 	const appEmitter = new EventEmitterShim();
 	const app: ElectronApp = Object.assign(appEmitter, {
 		get name(): string {
@@ -548,9 +911,15 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 		set name(val: string) {
 			appName = val;
 		},
+		get badgeCount(): number {
+			return badgeCount;
+		},
+		set badgeCount(val: number) {
+			badgeCount = Math.max(0, Number(val) || 0);
+		},
 		version: appVersion,
 		isPackaged: true,
-		dock: undefined,
+		dock: dockStub,
 		commandLine: {
 			appendSwitch(name: string, value = ''): void {
 				switches.set(name, value);
@@ -613,17 +982,46 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 			pathOverrides.set(name, value);
 		},
 		getLocale: () => (typeof navigator !== 'undefined' && navigator.language ? navigator.language : 'en-US'),
-		getAppMetrics: () => [],
-		getLoginItemSettings: () => ({ openAtLogin: false, openAsHidden: false }),
-		setLoginItemSettings: () => undefined,
-		requestSingleInstanceLock: () => true,
-		releaseSingleInstanceLock: () => undefined,
+		getSystemLocale: () => (typeof navigator !== 'undefined' && navigator.language ? navigator.language : 'en-US'),
+		getPreferredSystemLanguages: () =>
+			typeof navigator !== 'undefined' && Array.isArray(navigator.languages) && navigator.languages.length > 0
+				? [...navigator.languages]
+				: ['en-US'],
+		getAppMetrics: () => [
+			{
+				pid: 1000,
+				type: 'Browser',
+				creationTime: Date.now(),
+				cpu: { percentCPUUsage: 0, idleWakeupsPerSecond: 0 },
+				memory: { workingSetSize: 65536, peakWorkingSetSize: 65536 },
+			},
+		],
+		getGPUInfo: async (_infoType: string) => ({
+			auxAttributes: { glRenderer: 'vibeOS WebGL' },
+			gpuDevice: [{ active: true, vendorId: 0, deviceId: 0 }],
+		}),
+		getLoginItemSettings: () => ({ ...loginItemSettings }),
+		setLoginItemSettings: (settings: Record<string, unknown>) => {
+			if (typeof settings?.openAtLogin === 'boolean') loginItemSettings.openAtLogin = settings.openAtLogin;
+			if (typeof settings?.openAsHidden === 'boolean') loginItemSettings.openAsHidden = settings.openAsHidden;
+		},
+		requestSingleInstanceLock: () => {
+			singleInstanceLockHeld = true;
+			return true;
+		},
+		releaseSingleInstanceLock: () => {
+			singleInstanceLockHeld = false;
+		},
+		hasSingleInstanceLock: () => singleInstanceLockHeld,
 		setAppUserModelId: () => undefined,
-		setAsDefaultProtocolClient: () => true,
-		isDefaultProtocolClient: () => false,
-		removeAsDefaultProtocolClient: () => true,
+		setAsDefaultProtocolClient: (protocol: string) => {
+			defaultProtocols.add(protocol.toLowerCase());
+			return true;
+		},
+		isDefaultProtocolClient: (protocol: string) => defaultProtocols.has(protocol.toLowerCase()),
+		removeAsDefaultProtocolClient: (protocol: string) => defaultProtocols.delete(protocol.toLowerCase()),
 		setBadgeCount: (count: number) => {
-			badgeCount = count;
+			badgeCount = Math.max(0, Number(count) || 0);
 			return true;
 		},
 		getBadgeCount: () => badgeCount,
@@ -633,6 +1031,7 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 		quit: (): void => {
 			appEmitter.emit('before-quit', { preventDefault: () => undefined });
 			appEmitter.emit('will-quit', { preventDefault: () => undefined });
+			cleanupAppResources();
 			for (const win of [...ownedWindows]) {
 				win.close();
 			}
@@ -640,14 +1039,30 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 			appEmitter.emit('quit', {}, 0);
 		},
 		exit: (): void => {
+			cleanupAppResources();
 			for (const win of [...ownedWindows]) {
 				win.destroy();
 			}
 			ownedWindows.clear();
 		},
 		relaunch: () => undefined,
-		hide: () => undefined,
-		focus: () => undefined,
+		hide: () => {
+			for (const win of ownedWindows) {
+				win.minimize();
+			}
+		},
+		show: () => {
+			for (const win of ownedWindows) {
+				win.show();
+			}
+		},
+		focus: () => {
+			const first = ownedWindows.values().next().value as BrowserWindow | undefined;
+			if (first && !first.isDestroyed()) {
+				first.show();
+				first.focus();
+			}
+		},
 	});
 
 	const origAppOn = app.on.bind(app);
@@ -664,6 +1079,87 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 		ready = true;
 		resolveReady();
 		appEmitter.emit('ready', {}, {});
+	};
+
+	const nativeImageMod = {
+		createEmpty: () => makeNativeImage(null),
+		createFromBuffer: (buffer: Uint8Array, options?: { width?: number; height?: number }) =>
+			makeNativeImage(buffer, 'image/png', options),
+		createFromDataURL: (dataUrl: string) => {
+			const idx = dataUrl.indexOf(',');
+			if (idx === -1) return makeNativeImage(null);
+			const header = dataUrl.slice(0, idx);
+			const mimeMatch = header.match(/^data:([^;]+)/i);
+			const mime = mimeMatch ? mimeMatch[1] : 'image/png';
+			const b64 = dataUrl.slice(idx + 1);
+			if (header.includes(';base64')) {
+				return makeNativeImage(BufferShim.from(b64, 'base64'), mime);
+			}
+			return makeNativeImage(BufferShim.from(decodeURIComponent(b64), 'utf8'), mime);
+		},
+		createFromPath: (imagePath: string) => {
+			const hit = readAsarByAbsOrRel(imagePath);
+			if (hit) {
+				return makeNativeImage(hit.bytes, hit.mimeType);
+			}
+			return makeNativeImage(null);
+		},
+	};
+
+	const shell: ElectronShell = {
+		async openExternal(url: string): Promise<void> {
+			if (typeof api.openBrowser === 'function') {
+				api.openBrowser(url);
+			} else if (typeof api.openWebApp === 'function') {
+				api.openWebApp(url, url);
+			}
+		},
+		async openPath(): Promise<string> {
+			return '';
+		},
+		showItemInFolder(): void {},
+		async trashItem(): Promise<void> {},
+		beep(): void {},
+	};
+
+	const clipboard: ElectronClipboard = {
+		readText(): string {
+			return clipboardFallback;
+		},
+		writeText(text: string): void {
+			clipboardFallback = text;
+			try {
+				if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+					void navigator.clipboard.writeText(text);
+				}
+			} catch {
+				// Ignore clipboard permission denials.
+			}
+		},
+		readHTML(): string {
+			return clipboardHtmlFallback;
+		},
+		writeHTML(markup: string): void {
+			clipboardHtmlFallback = markup;
+		},
+		readImage(): ElectronNativeImage {
+			return clipboardImageFallback ?? nativeImageMod.createEmpty();
+		},
+		writeImage(image: ElectronNativeImage): void {
+			clipboardImageFallback = image;
+		},
+		availableFormats(): string[] {
+			const formats: string[] = [];
+			if (clipboardFallback) formats.push('text/plain');
+			if (clipboardHtmlFallback) formats.push('text/html');
+			if (clipboardImageFallback && !clipboardImageFallback.isEmpty()) formats.push('image/png');
+			return formats;
+		},
+		clear(): void {
+			clipboardFallback = '';
+			clipboardHtmlFallback = '';
+			clipboardImageFallback = null;
+		},
 	};
 
 	class RuntimeBrowserWindow extends BrowserWindow {
@@ -692,27 +1188,290 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 		}
 	}
 
+	class ViewShim {
+		public children: unknown[] = [];
+		private _bounds = { x: 0, y: 0, width: 0, height: 0 };
+		private _visible = true;
+		private _bg = '';
+
+		public addChildView(view: unknown, index?: number): void {
+			if (typeof index === 'number') this.children.splice(index, 0, view);
+			else this.children.push(view);
+		}
+		public removeChildView(view: unknown): void {
+			const idx = this.children.indexOf(view);
+			if (idx !== -1) this.children.splice(idx, 1);
+		}
+		public setBounds(bounds: { x: number; y: number; width: number; height: number }): void {
+			this._bounds = { ...bounds };
+		}
+		public getBounds(): { x: number; y: number; width: number; height: number } {
+			return { ...this._bounds };
+		}
+		public setBackgroundColor(color: string): void {
+			this._bg = color;
+		}
+		public getBackgroundColor(): string {
+			return this._bg;
+		}
+		public setVisible(visible: boolean): void {
+			this._visible = Boolean(visible);
+		}
+		public getVisible(): boolean {
+			return this._visible;
+		}
+	}
+
+	class BrowserViewShim extends ViewShim {
+		public readonly webContents: WebContents;
+		public constructor(options: BrowserWindowOptions = {}) {
+			super();
+			const backing = new RuntimeBrowserWindow({ ...options, show: false });
+			this.webContents = backing.webContents;
+		}
+		public setAutoResize(_options: Record<string, boolean>): void {}
+	}
+
+	class WebContentsViewShim extends BrowserViewShim {}
+
 	let applicationMenu: unknown = null;
 	class MenuItemShim {
 		[key: string]: unknown;
 		public constructor(options: Record<string, unknown> = {}) {
+			this.enabled = true;
+			this.visible = true;
+			this.checked = false;
+			this.type = options.type ?? (options.submenu ? 'submenu' : 'normal');
 			Object.assign(this, options);
+			if (Array.isArray(options.submenu)) {
+				this.submenu = MenuShim.buildFromTemplate(options.submenu);
+			}
 		}
 	}
 
-	class MenuShim {
-		public items: unknown[] = [];
-		public popup(): void {}
-		public append(item: unknown): void {
+	function renderPopupMenuDom(
+		menu: MenuShim,
+		options?: { window?: unknown; x?: number; y?: number; callback?: () => void }
+	): void {
+		if (typeof document === 'undefined' || !document.body || typeof document.createElement !== 'function') {
+			return;
+		}
+		closeActivePopupMenu();
+
+		const dark = isDarkGtkTheme();
+		const popup = document.createElement('div');
+		popup.className = 'vo-electron-menu';
+		popup.setAttribute('role', 'menu');
+		popup.style.position = 'fixed';
+		popup.style.zIndex = '99999';
+		popup.style.minWidth = '168px';
+		popup.style.maxWidth = '280px';
+		popup.style.padding = '4px 0';
+		popup.style.borderRadius = '4px';
+		popup.style.fontFamily = 'var(--vo-font-sans, "Noto Sans", sans-serif)';
+		popup.style.fontSize = '12px';
+		popup.style.lineHeight = '1.35';
+		popup.style.background = dark ? 'var(--vo-menu-bg, #2b2d30)' : 'var(--vo-menu-bg, #f7f7f7)';
+		popup.style.color = dark ? 'var(--vo-menu-fg, #e8eaed)' : 'var(--vo-menu-fg, #222222)';
+		popup.style.border = dark ? '1px solid rgba(255,255,255,0.14)' : '1px solid rgba(0,0,0,0.16)';
+		popup.style.boxShadow = '0 4px 16px rgba(0,0,0,0.38)';
+		popup.style.userSelect = 'none';
+
+		const hoverBg = dark ? 'rgba(82, 148, 226, 0.28)' : 'rgba(82, 148, 226, 0.18)';
+		const sepColor = dark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.12)';
+
+		const populate = (container: HTMLElement, items: Record<string, unknown>[]): void => {
+			for (const item of items) {
+				if (item.visible === false) continue;
+				if (item.type === 'separator') {
+					const hr = document.createElement('div');
+					hr.setAttribute('role', 'separator');
+					hr.style.height = '1px';
+					hr.style.margin = '4px 8px';
+					hr.style.background = sepColor;
+					container.appendChild(hr);
+					continue;
+				}
+
+				const row = document.createElement('button');
+				row.type = 'button';
+				row.setAttribute('role', 'menuitem');
+				const enabled = item.enabled !== false;
+				row.disabled = !enabled;
+				row.style.display = 'flex';
+				row.style.alignItems = 'center';
+				row.style.justifyContent = 'space-between';
+				row.style.gap = '10px';
+				row.style.width = '100%';
+				row.style.padding = '5px 12px';
+				row.style.border = 'none';
+				row.style.background = 'transparent';
+				row.style.color = 'inherit';
+				row.style.font = 'inherit';
+				row.style.textAlign = 'left';
+				row.style.cursor = enabled ? 'pointer' : 'default';
+				row.style.opacity = enabled ? '1' : '0.45';
+
+				const left = document.createElement('span');
+				left.style.display = 'inline-flex';
+				left.style.alignItems = 'center';
+				left.style.gap = '6px';
+
+				if (item.type === 'checkbox' || item.type === 'radio') {
+					const mark = document.createElement('span');
+					mark.style.display = 'inline-block';
+					mark.style.width = '12px';
+					mark.textContent = item.checked ? (item.type === 'radio' ? '*' : 'v') : '';
+					left.appendChild(mark);
+				}
+
+				const label = document.createElement('span');
+				label.textContent = String(item.label ?? item.role ?? '');
+				left.appendChild(label);
+				row.appendChild(left);
+
+				if (item.submenu) {
+					const arrow = document.createElement('span');
+					arrow.textContent = '>';
+					arrow.style.opacity = '0.7';
+					row.appendChild(arrow);
+				} else if (typeof item.accelerator === 'string' && item.accelerator) {
+					const acc = document.createElement('span');
+					acc.textContent = item.accelerator;
+					acc.style.opacity = '0.55';
+					acc.style.fontSize = '11px';
+					row.appendChild(acc);
+				}
+
+				if (enabled) {
+					row.addEventListener('mouseenter', () => {
+						row.style.background = hoverBg;
+					});
+					row.addEventListener('mouseleave', () => {
+						row.style.background = 'transparent';
+					});
+					row.addEventListener('click', (ev) => {
+						ev.stopPropagation();
+						if (item.type === 'checkbox') {
+							item.checked = !item.checked;
+						} else if (item.type === 'radio') {
+							item.checked = true;
+						}
+						const sub = item.submenu as MenuShim | undefined;
+						if (sub && Array.isArray(sub.items)) {
+							const rect = row.getBoundingClientRect();
+							renderPopupMenuDom(sub, {
+								window: options?.window,
+								x: Math.round(rect.right),
+								y: Math.round(rect.top),
+								callback: options?.callback,
+							});
+							return;
+						}
+						closeActivePopupMenu();
+						if (typeof item.click === 'function') {
+							try {
+								(item.click as (menuItem: unknown, browserWindow: unknown, event: unknown) => void)(
+									item,
+									options?.window ?? ownedWindows.values().next().value,
+									ev
+								);
+							} catch (err) {
+								console.warn('[electron/menu] MenuItem click handler threw:', err);
+							}
+						} else if (item.role === 'quit') {
+							app.quit();
+						}
+						options?.callback?.();
+					});
+				}
+				container.appendChild(row);
+			}
+		};
+
+		populate(popup, menu.items);
+		document.body.appendChild(popup);
+
+		const vw = typeof window !== 'undefined' ? window.innerWidth || 1280 : 1280;
+		const vh = typeof window !== 'undefined' ? window.innerHeight || 720 : 720;
+		const rect = popup.getBoundingClientRect();
+		const rawX = typeof options?.x === 'number' ? options.x : lastCursorPoint.x;
+		const rawY = typeof options?.y === 'number' ? options.y : lastCursorPoint.y;
+		const x = Math.max(4, Math.min(rawX, vw - (rect.width || 180) - 4));
+		const y = Math.max(4, Math.min(rawY, vh - (rect.height || 120) - 4));
+		popup.style.left = `${x}px`;
+		popup.style.top = `${y}px`;
+
+		const onOutside = (ev: Event): void => {
+			if (!popup.contains(ev.target as Node | null)) {
+				closeActivePopupMenu();
+				options?.callback?.();
+			}
+		};
+		const onKey = (ev: KeyboardEvent): void => {
+			if (ev.key === 'Escape') {
+				closeActivePopupMenu();
+				options?.callback?.();
+			}
+		};
+		const onBlur = (): void => {
+			closeActivePopupMenu();
+			options?.callback?.();
+		};
+
+		document.addEventListener('pointerdown', onOutside, true);
+		document.addEventListener('keydown', onKey, true);
+		if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+			window.addEventListener('blur', onBlur);
+		}
+
+		activePopupEl = popup;
+		activePopupCleanup = () => {
+			document.removeEventListener('pointerdown', onOutside, true);
+			document.removeEventListener('keydown', onKey, true);
+			if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+				window.removeEventListener('blur', onBlur);
+			}
+		};
+	}
+
+	class MenuShim implements ElectronMenuInstance {
+		public items: Record<string, unknown>[] = [];
+		public popup(options?: {
+			window?: unknown;
+			x?: number;
+			y?: number;
+			positioningItem?: number;
+			callback?: () => void;
+		}): void {
+			renderPopupMenuDom(this, options);
+		}
+		public closePopup(): void {
+			closeActivePopupMenu();
+		}
+		public append(item: Record<string, unknown>): void {
 			this.items.push(item);
 		}
-		public insert(pos: number, item: unknown): void {
+		public insert(pos: number, item: Record<string, unknown>): void {
 			this.items.splice(pos, 0, item);
+		}
+		public getMenuItemById(id: string): Record<string, unknown> | null {
+			for (const item of this.items) {
+				if (item.id === id) return item;
+				const sub = item.submenu as MenuShim | undefined;
+				if (sub && typeof sub.getMenuItemById === 'function') {
+					const found = sub.getMenuItemById(id);
+					if (found) return found;
+				}
+			}
+			return null;
 		}
 		public static buildFromTemplate(template: unknown[] = []): MenuShim {
 			const menu = new MenuShim();
 			menu.items = template.map((entry) =>
-				entry && typeof entry === 'object' ? new MenuItemShim(entry as Record<string, unknown>) : entry
+				entry && typeof entry === 'object'
+					? new MenuItemShim(entry as Record<string, unknown>)
+					: new MenuItemShim({ label: String(entry) })
 			);
 			return menu;
 		}
@@ -726,24 +1485,192 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 
 	class TrayShim extends EventEmitterShim {
 		private destroyed = false;
-		public constructor(_image: unknown) {
+		private tooltip = appName;
+		private contextMenu: MenuShim | null = null;
+		private buttonEl: HTMLButtonElement | null = null;
+		private imgEl: HTMLImageElement | null = null;
+
+		public constructor(image: unknown) {
 			super();
+			ownedTrays.add(this);
+			this._mountDom(image);
 		}
-		public setToolTip(_tip: string): void {}
-		public setContextMenu(_menu: unknown): void {}
-		public setImage(_image: unknown): void {}
-		public setTitle(_title: string): void {}
-		public popUpContextMenu(_menu?: unknown): void {}
+
+		private _resolveImageUrl(image: unknown): string {
+			if (typeof image === 'string') {
+				if (image.startsWith('data:') || image.startsWith('http://') || image.startsWith('https://') || image.startsWith('/')) {
+					return image;
+				}
+				const loaded = nativeImageMod.createFromPath(image);
+				if (!loaded.isEmpty()) return loaded.toDataURL();
+			} else if (image && typeof image === 'object' && 'toDataURL' in image) {
+				const imgObj = image as ElectronNativeImage;
+				if (typeof imgObj.isEmpty === 'function' ? !imgObj.isEmpty() : true) {
+					const url = imgObj.toDataURL();
+					if (url && url !== 'data:,') return url;
+				}
+			}
+			return meta.icon || DEFAULT_TRAY_ICON_DATA_URL;
+		}
+
+		private _mountDom(image: unknown): void {
+			const container = findPanelTrayContainer();
+			if (!container || typeof document === 'undefined' || typeof document.createElement !== 'function') {
+				return;
+			}
+			const btn = document.createElement('button');
+			btn.type = 'button';
+			btn.className = 'vo-electron-tray-item';
+			btn.title = this.tooltip;
+			btn.setAttribute('aria-label', this.tooltip);
+			btn.dataset.appId = appSlug;
+			btn.style.display = 'inline-flex';
+			btn.style.alignItems = 'center';
+			btn.style.justifyContent = 'center';
+			btn.style.width = '22px';
+			btn.style.height = '22px';
+			btn.style.padding = '3px';
+			btn.style.border = 'none';
+			btn.style.borderRadius = '3px';
+			btn.style.background = 'transparent';
+			btn.style.cursor = 'pointer';
+			btn.style.flexShrink = '0';
+
+			const img = document.createElement('img');
+			img.width = 16;
+			img.height = 16;
+			img.alt = '';
+			img.draggable = false;
+			img.style.width = '16px';
+			img.style.height = '16px';
+			img.style.objectFit = 'contain';
+			img.style.display = 'block';
+			img.src = this._resolveImageUrl(image);
+			btn.appendChild(img);
+
+			btn.addEventListener('mouseenter', () => {
+				btn.style.background = 'rgba(255, 255, 255, 0.14)';
+			});
+			btn.addEventListener('mouseleave', () => {
+				btn.style.background = 'transparent';
+			});
+			btn.addEventListener('click', (ev) => {
+				ev.stopPropagation();
+				const bounds = this.getBounds();
+				const hadListener = this.emit('click', ev, bounds);
+				if (!hadListener) {
+					const first = ownedWindows.values().next().value as BrowserWindow | undefined;
+					if (first && !first.isDestroyed()) {
+						first.show();
+						first.focus();
+					} else if (this.contextMenu) {
+						this.popUpContextMenu();
+					}
+				}
+			});
+			btn.addEventListener('dblclick', (ev) => {
+				ev.stopPropagation();
+				this.emit('double-click', ev, this.getBounds());
+			});
+			btn.addEventListener('contextmenu', (ev) => {
+				ev.preventDefault();
+				ev.stopPropagation();
+				const bounds = this.getBounds();
+				this.emit('right-click', ev, bounds);
+				this.popUpContextMenu();
+			});
+
+			container.appendChild(btn);
+			this.buttonEl = btn;
+			this.imgEl = img;
+		}
+
+		public setToolTip(tip: string): void {
+			this.tooltip = tip;
+			if (this.buttonEl) {
+				this.buttonEl.title = tip;
+				this.buttonEl.setAttribute('aria-label', tip);
+			}
+		}
+
+		public setContextMenu(menu: unknown): void {
+			this.contextMenu = menu instanceof MenuShim ? menu : null;
+		}
+
+		public setImage(image: unknown): void {
+			if (this.imgEl) {
+				this.imgEl.src = this._resolveImageUrl(image);
+			}
+		}
+
+		public setTitle(title: string): void {
+			if (this.buttonEl && title) {
+				this.buttonEl.title = title;
+			}
+		}
+
+		public popUpContextMenu(menu?: unknown, position?: { x: number; y: number }): void {
+			const target = menu instanceof MenuShim ? menu : this.contextMenu;
+			if (!target) return;
+			let x = position?.x;
+			let y = position?.y;
+			if (x === undefined || y === undefined) {
+				const bounds = this.getBounds();
+				const vh = typeof window !== 'undefined' ? window.innerHeight || 720 : 720;
+				x = bounds.x;
+				y = bounds.y > vh / 2 ? Math.max(4, bounds.y - 160) : bounds.y + bounds.height + 2;
+			}
+			target.popup({ x, y });
+		}
+
+		public closeContextMenu(): void {
+			closeActivePopupMenu();
+		}
+
 		public getBounds(): { x: number; y: number; width: number; height: number } {
+			if (this.buttonEl && typeof this.buttonEl.getBoundingClientRect === 'function') {
+				const r = this.buttonEl.getBoundingClientRect();
+				return {
+					x: Math.round(r.left),
+					y: Math.round(r.top),
+					width: Math.round(r.width) || 22,
+					height: Math.round(r.height) || 22,
+				};
+			}
 			return { x: 0, y: 0, width: 22, height: 22 };
 		}
+
 		public destroy(): void {
+			if (this.destroyed) return;
 			this.destroyed = true;
+			ownedTrays.delete(this);
+			if (this.buttonEl) {
+				const parent = this.buttonEl.parentElement;
+				this.buttonEl.remove();
+				this.buttonEl = null;
+				this.imgEl = null;
+				if (parent && parent.classList.contains('vo-electron-tray') && parent.childElementCount === 0) {
+					parent.remove();
+				}
+			}
 			this.removeAllListeners();
 		}
+
 		public isDestroyed(): boolean {
 			return this.destroyed;
 		}
+	}
+
+	const lastCursorPoint = { x: 0, y: 0 };
+	if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+		window.addEventListener(
+			'pointermove',
+			(ev) => {
+				lastCursorPoint.x = Math.round(ev.clientX);
+				lastCursorPoint.y = Math.round(ev.clientY);
+			},
+			{ passive: true }
+		);
 	}
 
 	const getDisplay = (): ElectronDisplay => {
@@ -763,25 +1690,42 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 	};
 
 	const screenEmitter = new EventEmitterShim();
+	if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+		window.addEventListener('resize', () => {
+			screenEmitter.emit('display-metrics-changed', {}, getDisplay(), ['bounds', 'workArea']);
+		});
+	}
 	const screenMod = Object.assign(screenEmitter, {
 		getPrimaryDisplay: getDisplay,
 		getAllDisplays: () => [getDisplay()],
 		getDisplayMatching: () => getDisplay(),
 		getDisplayNearestPoint: () => getDisplay(),
-		getCursorScreenPoint: () => ({ x: 0, y: 0 }),
+		getCursorScreenPoint: () => ({ ...lastCursorPoint }),
 	});
 
-	let themeSource: 'system' | 'light' | 'dark' = 'dark';
+	let themeSource: 'system' | 'light' | 'dark' = 'system';
 	const themeEmitter = new EventEmitterShim();
+	if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined' && document.documentElement) {
+		try {
+			const observer = new MutationObserver(() => {
+				if (themeSource === 'system') {
+					themeEmitter.emit('updated');
+				}
+			});
+			observer.observe(document.documentElement, {
+				attributes: true,
+				attributeFilter: ['data-gtk-theme'],
+			});
+		} catch {
+			// Ignore observer failures in mock DOM environments.
+		}
+	}
+
 	const nativeTheme: ElectronNativeTheme = Object.assign(themeEmitter, {
 		get shouldUseDarkColors(): boolean {
 			if (themeSource === 'dark') return true;
 			if (themeSource === 'light') return false;
-			try {
-				return window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? true;
-			} catch {
-				return true;
-			}
+			return isDarkGtkTheme();
 		},
 		shouldUseHighContrastColors: false,
 		shouldUseInvertedColorScheme: false,
@@ -794,76 +1738,18 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 		},
 	});
 
-	const nativeImageMod = {
-		createEmpty: () => makeNativeImage(null),
-		createFromBuffer: (buffer: Uint8Array) => makeNativeImage(buffer),
-		createFromDataURL: (dataUrl: string) => {
-			const idx = dataUrl.indexOf(',');
-			if (idx === -1) return makeNativeImage(null);
-			const b64 = dataUrl.slice(idx + 1);
-			return makeNativeImage(BufferShim.from(b64, 'base64'));
-		},
-		createFromPath: (imagePath: string) => {
-			if (meta.asar) {
-				const norm = imagePath.replace(/\\/g, '/');
-				const rel = norm.startsWith(`${appPath}/`) ? norm.slice(appPath.length + 1) : norm.replace(/^\/+/, '');
-				if (meta.asar.exists(rel)) {
-					try {
-						const mime = rel.endsWith('.ico')
-							? 'image/x-icon'
-							: rel.endsWith('.svg')
-								? 'image/svg+xml'
-								: rel.endsWith('.webp')
-									? 'image/webp'
-									: 'image/png';
-						return makeNativeImage(meta.asar.readFile(rel), mime);
-					} catch {
-						return makeNativeImage(null);
-					}
-				}
-			}
-			return makeNativeImage(null);
-		},
-	};
-
-	const shell: ElectronShell = {
-		async openExternal(url: string): Promise<void> {
-			api.openBrowser(url);
-		},
-		async openPath(): Promise<string> {
-			return '';
-		},
-		showItemInFolder(): void {},
-		async trashItem(): Promise<void> {},
-		beep(): void {},
-	};
-
-	const clipboard: ElectronClipboard = {
-		readText(): string {
-			return clipboardFallback;
-		},
-		writeText(text: string): void {
-			clipboardFallback = text;
-			try {
-				if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-					void navigator.clipboard.writeText(text);
-				}
-			} catch {
-				// Ignore clipboard permission denials.
-			}
-		},
-		readHTML(): string {
-			return '';
-		},
-		writeHTML(): void {},
-		clear(): void {
-			clipboardFallback = '';
-		},
-	};
-
 	const dialogMod = {
-		showMessageBox: async () => ({ response: 0, checkboxChecked: false }),
-		showMessageBoxSync: () => 0,
+		showMessageBox: async (winOrOpts: unknown, opts?: unknown) => {
+			const cfg = (opts ?? winOrOpts ?? {}) as { defaultId?: number; title?: string; message?: string };
+			if (cfg.title || cfg.message) {
+				console.info(`[electron/dialog] ${cfg.title ?? appName}: ${cfg.message ?? ''}`);
+			}
+			return { response: typeof cfg.defaultId === 'number' ? cfg.defaultId : 0, checkboxChecked: false };
+		},
+		showMessageBoxSync: (winOrOpts: unknown, opts?: unknown) => {
+			const cfg = (opts ?? winOrOpts ?? {}) as { defaultId?: number };
+			return typeof cfg.defaultId === 'number' ? cfg.defaultId : 0;
+		},
 		showOpenDialog: async () => ({ canceled: true, filePaths: [] as string[] }),
 		showOpenDialogSync: () => undefined,
 		showSaveDialog: async () => ({ canceled: true, filePath: undefined }),
@@ -873,9 +1759,38 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 		},
 	};
 
+	const parseNetRequestOptions = (
+		options: string | Record<string, unknown>
+	): { url: string; method: string; headers: Record<string, string>; redirect: RequestRedirect } => {
+		if (typeof options === 'string') {
+			return { url: options, method: 'GET', headers: {}, redirect: 'follow' };
+		}
+		let url = typeof options.url === 'string' ? options.url : '';
+		if (!url) {
+			const proto = typeof options.protocol === 'string' ? options.protocol : 'https:';
+			const rawHost =
+				(typeof options.hostname === 'string' && options.hostname) ||
+				(typeof options.host === 'string' && options.host) ||
+				'localhost';
+			const port = options.port !== undefined && options.port !== null && !rawHost.includes(':') ? `:${options.port}` : '';
+			const reqPath = typeof options.path === 'string' ? options.path : '/';
+			const normPath = reqPath.startsWith('/') ? reqPath : `/${reqPath}`;
+			url = `${proto}//${rawHost}${port}${normPath}`;
+		}
+		const method = typeof options.method === 'string' ? options.method.toUpperCase() : 'GET';
+		const headers: Record<string, string> = {};
+		if (options.headers && typeof options.headers === 'object') {
+			for (const [k, v] of Object.entries(options.headers as Record<string, unknown>)) {
+				if (v !== undefined) headers[k] = Array.isArray(v) ? v.map(String).join(', ') : String(v);
+			}
+		}
+		const redirect: RequestRedirect =
+			options.redirect === 'manual' || options.redirect === 'error' ? options.redirect : 'follow';
+		return { url, method, headers, redirect };
+	};
+
 	const netMod = {
-		fetch: async (...args: Parameters<typeof fetch>): Promise<Response> => {
-			const input = args[0];
+		fetch: async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
 			const urlStr =
 				typeof input === 'string'
 					? input
@@ -899,40 +1814,189 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 				}
 				return new Response(null, { status: 404 });
 			}
-			return globalThis.fetch(...args);
+			const schemeMatch = urlStr.match(/^([a-z][a-z0-9+.-]*):\/\//i);
+			if (schemeMatch) {
+				const scheme = schemeMatch[1].toLowerCase();
+				if (scheme !== 'http' && scheme !== 'https' && protocolMod.isProtocolHandled(scheme)) {
+					const hit = await resolveProtocolUrl(urlStr);
+					if (hit) {
+						return new Response(new Uint8Array(hit.bytes), {
+							status: 200,
+							headers: { 'Content-Type': hit.mimeType },
+						});
+					}
+					return new Response(null, { status: 404 });
+				}
+			}
+			return wispFetch(input, init);
 		},
-		request: (_options: string | Record<string, unknown>) => {
-			const req = new EventEmitterShim() as EventEmitterShim & {
-				setHeader(name: string, value: string): void;
-				getHeader(name: string): string | undefined;
-				removeHeader(name: string): void;
-				write(chunk: unknown): void;
-				end(chunk?: unknown): void;
-				abort(): void;
+		request: (options: string | Record<string, unknown>): ElectronNetClientRequest => {
+			const parsed = parseNetRequestOptions(options);
+			const headers = new Map<string, { name: string; value: string }>();
+			for (const [k, v] of Object.entries(parsed.headers)) {
+				headers.set(k.toLowerCase(), { name: k, value: v });
+			}
+			const chunks: Uint8Array[] = [];
+			const abortController = new AbortController();
+			let aborted = false;
+			let ended = false;
+
+			const req = new EventEmitterShim() as ElectronNetClientRequest;
+			req.chunkedEncoding = false;
+			req.setHeader = (name: string, value: string) => {
+				headers.set(name.toLowerCase(), { name, value: String(value) });
 			};
-			const headers = new Map<string, string>();
-			req.setHeader = (name, value) => headers.set(name.toLowerCase(), value);
-			req.getHeader = (name) => headers.get(name.toLowerCase());
-			req.removeHeader = (name) => {
+			req.getHeader = (name: string) => headers.get(name.toLowerCase())?.value;
+			req.removeHeader = (name: string) => {
 				headers.delete(name.toLowerCase());
 			};
-			req.write = () => undefined;
-			req.end = () => {
-				queueMicrotask(() => req.emit('error', new Error('Electron net.request disabled in browser sandbox')));
+			req.followRedirect = () => undefined;
+			req.write = (chunk: unknown, encoding?: string, cb?: () => void) => {
+				if (chunk !== undefined && chunk !== null && typeof chunk !== 'function') {
+					if (chunk instanceof Uint8Array) {
+						chunks.push(chunk);
+					} else if (typeof chunk === 'string') {
+						chunks.push(BufferShim.from(chunk, encoding ?? 'utf8'));
+					} else if (ArrayBuffer.isView(chunk)) {
+						chunks.push(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+					}
+				}
+				const done = typeof encoding === 'function' ? (encoding as unknown as () => void) : cb;
+				if (done) queueMicrotask(done);
+				return true;
 			};
 			req.abort = () => {
+				if (aborted) return;
+				aborted = true;
+				abortController.abort();
 				req.emit('abort');
+				req.emit('close');
+			};
+			req.end = (chunk?: unknown, encoding?: string, cb?: () => void) => {
+				if (ended) return req;
+				ended = true;
+				if (chunk !== undefined && typeof chunk !== 'function') {
+					req.write(chunk, encoding);
+				}
+				const done =
+					typeof chunk === 'function'
+						? (chunk as () => void)
+						: typeof encoding === 'function'
+							? (encoding as unknown as () => void)
+							: cb;
+				req.emit('finish');
+				if (done) queueMicrotask(done);
+
+				void (async () => {
+					try {
+						const reqHeaders: Record<string, string> = {};
+						for (const entry of headers.values()) {
+							reqHeaders[entry.name] = entry.value;
+						}
+						const init: RequestInit = {
+							method: parsed.method,
+							headers: reqHeaders,
+							redirect: parsed.redirect,
+							signal: abortController.signal,
+						};
+						if (chunks.length > 0 && parsed.method !== 'GET' && parsed.method !== 'HEAD') {
+							init.body = BufferShim.concat(chunks);
+						}
+
+						const res = await netMod.fetch(parsed.url, init);
+						const resHeaders: Record<string, string | string[]> = {};
+						const rawHeaders: string[] = [];
+						res.headers.forEach((value, key) => {
+							const lower = key.toLowerCase();
+							const existing = resHeaders[lower];
+							if (existing === undefined) resHeaders[lower] = value;
+							else if (Array.isArray(existing)) existing.push(value);
+							else resHeaders[lower] = [existing, value];
+							rawHeaders.push(key, value);
+						});
+
+						const incoming = Object.assign(new EventEmitterShim(), {
+							statusCode: res.status,
+							statusMessage: res.statusText || '',
+							headers: resHeaders,
+							rawHeaders,
+							httpVersion: '1.1',
+							httpVersionMajor: 1,
+							httpVersionMinor: 1,
+							resume() {
+								return incoming;
+							},
+							pause() {
+								return incoming;
+							},
+							pipe<T extends { write(chunk: unknown): unknown; end(): unknown }>(dest: T): T {
+								incoming.on('data', (c) => dest.write(c));
+								incoming.on('end', () => dest.end());
+								return dest;
+							},
+						});
+
+						req.emit('response', incoming);
+
+						if (res.body && typeof res.body.getReader === 'function') {
+							const reader = res.body.getReader();
+							while (true) {
+								const { done: streamDone, value } = await reader.read();
+								if (streamDone) break;
+								if (value && value.byteLength > 0) {
+									incoming.emit('data', BufferShim.from(value));
+								}
+							}
+						} else {
+							const ab = await res.arrayBuffer();
+							if (ab.byteLength > 0) {
+								incoming.emit('data', BufferShim.from(new Uint8Array(ab)));
+							}
+						}
+						incoming.emit('end');
+						incoming.emit('close');
+						req.emit('close');
+					} catch (err) {
+						if (!aborted) {
+							req.emit('error', err instanceof Error ? err : new Error(String(err)));
+						}
+						req.emit('close');
+					}
+				})();
+				return req;
 			};
 			return req;
 		},
 		isOnline: () => (typeof navigator !== 'undefined' ? navigator.onLine : true),
+		get online(): boolean {
+			return typeof navigator !== 'undefined' ? navigator.onLine : true;
+		},
+		resolveHost: async (_host: string) => ({ endpoints: [] }),
 	};
 
+	let feedUrl = '';
 	const autoUpdater = Object.assign(new EventEmitterShim(), {
-		setFeedURL: () => undefined,
-		getFeedURL: () => '',
-		checkForUpdates: () => undefined,
+		setFeedURL: (options: unknown) => {
+			if (typeof options === 'string') feedUrl = options;
+			else if (options && typeof options === 'object' && 'url' in options) {
+				feedUrl = String((options as { url: unknown }).url);
+			}
+		},
+		getFeedURL: () => feedUrl,
+		checkForUpdates: () => {
+			queueMicrotask(() => {
+				autoUpdater.emit('checking-for-update');
+				autoUpdater.emit('update-not-available', { version: appVersion });
+			});
+		},
 		quitAndInstall: () => undefined,
+	});
+
+	const powerMonitor = Object.assign(new EventEmitterShim(), {
+		getSystemIdleState: (_idleThreshold: number): 'active' | 'idle' | 'locked' | 'unknown' => 'active',
+		getSystemIdleTime: () => 0,
+		isOnBatteryPower: () => false,
+		getCurrentThermalState: () => 'nominal',
 	});
 
 	let nextBlockerId = 1;
@@ -958,7 +2022,13 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 		getMediaAccessStatus: () => 'granted',
 		askForMediaAccess: async () => true,
 		getAccentColor: () => '5294e2ff',
-		isDarkMode: () => true,
+		isDarkMode: () => nativeTheme.shouldUseDarkColors,
+		getColor: () => '#5294e2',
+		getAnimationSettings: () => ({
+			shouldRenderRichAnimation: true,
+			scrollAnimationsEnabledBySystem: true,
+			prefersReducedMotion: false,
+		}),
 	});
 
 	const shortcuts = new Set<string>();
@@ -983,22 +2053,149 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 		isEncryptionAvailable: () => false,
 		encryptString: (plainText: string) => BufferShim.from(plainText, 'utf8'),
 		decryptString: (encrypted: Uint8Array) => BufferShim.from(encrypted).toString('utf8'),
+		getSelectedStorageBackend: () => 'basic_text',
 	};
 
 	class NotificationShim extends EventEmitterShim {
+		private readonly opts: Record<string, unknown>;
+		private nativeNotif: globalThis.Notification | null = null;
+
 		public static isSupported(): boolean {
-			return false;
+			return typeof globalThis.Notification !== 'undefined';
 		}
-		public constructor(_options?: Record<string, unknown>) {
+
+		public constructor(options: Record<string, unknown> = {}) {
 			super();
+			this.opts = options;
 		}
-		public show(): void {}
-		public close(): void {}
+
+		public show(): void {
+			try {
+				if (typeof globalThis.Notification !== 'undefined' && globalThis.Notification.permission === 'granted') {
+					const title = String(this.opts.title ?? appName);
+					const body = typeof this.opts.body === 'string' ? this.opts.body : undefined;
+					this.nativeNotif = new globalThis.Notification(title, { body });
+					this.nativeNotif.onclick = () => this.emit('click');
+					this.nativeNotif.onclose = () => this.emit('close');
+				}
+			} catch {
+				// Ignore Notification API errors in restricted contexts.
+			}
+			this.emit('show');
+		}
+
+		public close(): void {
+			if (this.nativeNotif) {
+				try {
+					this.nativeNotif.close();
+				} catch {
+					// Ignore close failures.
+				}
+				this.nativeNotif = null;
+			}
+			this.emit('close');
+		}
 	}
+
+	class MessagePortMainShim extends EventEmitterShim {
+		public _peer: MessagePortMainShim | null = null;
+		private _closed = false;
+
+		public postMessage(message: unknown, _transfer?: unknown[]): void {
+			if (this._closed || !this._peer || this._peer._closed) return;
+			const target = this._peer;
+			queueMicrotask(() => {
+				target.emit('message', { data: message, ports: [] });
+			});
+		}
+		public start(): void {}
+		public close(): void {
+			if (this._closed) return;
+			this._closed = true;
+			this.emit('close');
+		}
+	}
+
+	class MessageChannelMainShim {
+		public readonly port1 = new MessagePortMainShim();
+		public readonly port2 = new MessagePortMainShim();
+		public constructor() {
+			this.port1._peer = this.port2;
+			this.port2._peer = this.port1;
+		}
+	}
+
+	let nextUtilityPid = 2000;
+	const utilityProcessMod = {
+		fork: (_modulePath: string, _args?: string[], _options?: Record<string, unknown>) => {
+			const proc = Object.assign(new EventEmitterShim(), {
+				pid: nextUtilityPid++,
+				postMessage: () => undefined,
+				kill: () => {
+					queueMicrotask(() => proc.emit('exit', 0));
+					return true;
+				},
+			});
+			queueMicrotask(() => proc.emit('spawn'));
+			return proc;
+		},
+	};
+
+	let zoomFactor = 1;
+	let zoomLevel = 0;
+	const webFrameMod = {
+		setZoomFactor: (factor: number) => {
+			zoomFactor = factor;
+		},
+		getZoomFactor: () => zoomFactor,
+		setZoomLevel: (level: number) => {
+			zoomLevel = level;
+		},
+		getZoomLevel: () => zoomLevel,
+		setVisualZoomLevelLimits: async () => undefined,
+		insertCSS: () => 'css-key-1',
+		executeJavaScript: async () => undefined,
+	};
+
+	const webUtilsMod = {
+		getPathForFile: (file: { name?: string; path?: string }) => file?.path || file?.name || '',
+	};
+
+	const contentTracingMod = {
+		getCategories: async () => [] as string[],
+		startRecording: async () => undefined,
+		stopRecording: async (resultFilePath?: string) => resultFilePath || '/tmp/trace.json',
+		getTraceBufferUsage: async () => ({ percentage: 0, value: 0 }),
+	};
+
+	let crashUpload = false;
+	const crashParams: Record<string, string> = {};
+	const crashReporterMod = {
+		start: (options: Record<string, unknown>) => {
+			if (typeof options?.uploadToServer === 'boolean') crashUpload = options.uploadToServer;
+		},
+		getLastCrashReport: () => null,
+		getUploadedReports: () => [] as unknown[],
+		getUploadToServer: () => crashUpload,
+		setUploadToServer: (upload: boolean) => {
+			crashUpload = Boolean(upload);
+		},
+		addExtraParameter: (key: string, value: string) => {
+			crashParams[key] = value;
+		},
+		removeExtraParameter: (key: string) => {
+			delete crashParams[key];
+		},
+		getParameters: () => ({ ...crashParams }),
+	};
 
 	return {
 		app,
 		BrowserWindow: RuntimeBrowserWindow,
+		BaseWindow: RuntimeBrowserWindow,
+		BrowserView: BrowserViewShim,
+		WebContentsView: WebContentsViewShim,
+		View: ViewShim,
 		ipcMain: wrappedIpcMain,
 		ipcRenderer: ipcBus.ipcRenderer,
 		contextBridge,
@@ -1015,12 +2212,19 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 		dialog: dialogMod,
 		net: netMod,
 		autoUpdater,
+		powerMonitor,
 		powerSaveBlocker,
 		desktopCapturer,
 		systemPreferences,
 		globalShortcut,
 		safeStorage,
 		Notification: NotificationShim,
+		MessageChannelMain: MessageChannelMainShim,
+		utilityProcess: utilityProcessMod,
+		webFrame: webFrameMod,
+		webUtils: webUtilsMod,
+		contentTracing: contentTracingMod,
+		crashReporter: crashReporterMod,
 		_ownedWindows: ownedWindows,
 		_triggerReady: triggerReady,
 		_resolveProtocolUrl: resolveProtocolUrl,

@@ -44,7 +44,7 @@ export class TasklistPlugin {
 	readonly tasklist: TasklistWidget;
 	private desktop = new Map<string, XfwDesktopInfo | undefined>();
 	private entries: Parameters<typeof desktopAppInfoGet>[0] = [];
-	private readonly icons = new Map<string, string>();
+	private readonly icons = new Map<string, { url: string; symbolic: boolean }>();
 	private readonly pendingIcons = new Set<string>();
 	private readonly instancePaths = new Map<number, string | null>();
 	private readonly pendingPaths = new Set<number>();
@@ -142,7 +142,7 @@ export class TasklistPlugin {
 	}
 
 	private async loadMenuIcons(): Promise<void> {
-		this.menuIcons = await xfwWindowActionMenuIcons(async (name, size) => (await this.options.services.icons.lookup(name, size, this.options.scale))?.url);
+		this.menuIcons = await xfwWindowActionMenuIcons(async (name, size) => await this.options.services.icons.lookup(name, size, this.options.scale));
 	}
 
 	// xfw_window_get_icon and xfw_application_get_icon load the GIcon
@@ -150,13 +150,13 @@ export class TasklistPlugin {
 	private resolveIcon(icon: TasklistIcon | null): TasklistIcon | null {
 		if (!icon || icon.url !== undefined || icon.name === undefined) return icon;
 		const key = icon.name + '@' + icon.size;
-		const url = this.icons.get(key);
-		if (url !== undefined) return { url, size: icon.size };
+		const cached = this.icons.get(key);
+		if (cached !== undefined) return { url: cached.url, size: icon.size, symbolic: cached.symbolic };
 		if (!this.pendingIcons.has(key)) {
 			this.pendingIcons.add(key);
 			void this.options.services.icons.lookup(icon.name, icon.size, this.options.scale).then(result => {
-				this.icons.set(key, result?.url ?? '');
-			}, () => this.icons.set(key, '')).finally(() => {
+				this.icons.set(key, { url: result?.url ?? '', symbolic: Boolean(result?.symbolic) });
+			}, () => this.icons.set(key, { url: '', symbolic: false })).finally(() => {
 				this.pendingIcons.delete(key);
 				this.queueChanged();
 			});

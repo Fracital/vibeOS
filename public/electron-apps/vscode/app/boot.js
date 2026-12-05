@@ -100,6 +100,8 @@ async function boot() {
 			'telemetry.telemetryLevel': 'off',
 			'security.workspace.trust.enabled': false,
 			'workbench.startupEditor': 'none',
+			'window.titleBarStyle': 'custom',
+			'window.menuBarVisibility': 'classic',
 		},
 		workspaceProvider: {
 			workspace: { folderUri },
@@ -139,10 +141,140 @@ async function boot() {
 	}
 
 	create(document.body, workbenchOptions);
+	installElectronTitlebar(host);
+}
 
-	if (host && typeof host.onReady === 'function') {
-		host.onReady();
-	}
+function installElectronTitlebar(host) {
+	if (!host) return;
+	let readyNotified = false;
+	const notifyReady = () => {
+		if (readyNotified) return;
+		readyNotified = true;
+		if (typeof host.onReady === 'function') {
+			requestAnimationFrame(() => host.onReady());
+		}
+	};
+
+	const interactiveTitlebarSelector = [
+		'button',
+		'a',
+		'input',
+		'select',
+		'textarea',
+		'.window-controls-container',
+		'.menubar',
+		'.menubar-menu-button',
+		'.command-center',
+		'.command-center-center',
+		'.action-item',
+		'.action-label',
+		'.monaco-action-bar',
+		'[role="button"]',
+		'[role="menuitem"]',
+		'[role="tab"]',
+		'[role="combobox"]',
+	].join(', ');
+
+	const isDraggableTitlebarTarget = (target) => {
+		if (!(target instanceof Element)) return false;
+		return !target.closest(interactiveTitlebarSelector);
+	};
+
+	let maxBtn = null;
+	const syncMaximizeIcon = () => {
+		if (!maxBtn || typeof host.isMaximized !== 'function') return;
+		const maximized = Boolean(host.isMaximized());
+		maxBtn.classList.toggle('codicon-chrome-restore', maximized);
+		maxBtn.classList.toggle('codicon-chrome-maximize', !maximized);
+		const label = maximized ? 'Restore' : 'Maximize';
+		maxBtn.title = label;
+		maxBtn.setAttribute('aria-label', label);
+	};
+
+	const attachControls = () => {
+		const workbenchEl = document.querySelector('.monaco-workbench');
+		const titlebar = workbenchEl && workbenchEl.querySelector('.part.titlebar');
+		if (!titlebar) return false;
+
+		let controls = titlebar.querySelector('.titlebar-right .window-controls-container');
+		if (!controls) {
+			const right = titlebar.querySelector('.titlebar-right') || titlebar.querySelector('.titlebar-container') || titlebar;
+			controls = document.createElement('div');
+			controls.className = 'window-controls-container';
+			right.appendChild(controls);
+		}
+
+		if (controls.dataset.vibeosControls !== 'true') {
+			controls.dataset.vibeosControls = 'true';
+			controls.replaceChildren();
+
+			const makeButton = (className, label, onClick) => {
+				const btn = document.createElement('button');
+				btn.type = 'button';
+				btn.className = 'window-icon ' + className;
+				btn.title = label;
+				btn.setAttribute('aria-label', label);
+				btn.addEventListener('mousedown', (e) => e.stopPropagation());
+				btn.addEventListener('click', (e) => {
+					e.stopPropagation();
+					onClick();
+				});
+				return btn;
+			};
+
+			const minBtn = makeButton('window-minimize codicon codicon-chrome-minimize', 'Minimize', () => {
+				if (typeof host.minimize === 'function') host.minimize();
+			});
+
+			maxBtn = makeButton('window-max-restore codicon codicon-chrome-maximize', 'Maximize', () => {
+				if (typeof host.toggleMaximize === 'function') {
+					host.toggleMaximize();
+					syncMaximizeIcon();
+				}
+			});
+			syncMaximizeIcon();
+
+			const closeBtn = makeButton('window-close codicon codicon-chrome-close', 'Close', () => {
+				if (typeof host.close === 'function') host.close();
+			});
+
+			controls.append(minBtn, maxBtn, closeBtn);
+		}
+
+		if (titlebar.dataset.vibeosDrag !== 'true') {
+			titlebar.dataset.vibeosDrag = 'true';
+			titlebar.addEventListener('mousedown', (event) => {
+				if (event.button !== 0) return;
+				if (!isDraggableTitlebarTarget(event.target)) return;
+				if (typeof host.startDrag === 'function') {
+					host.startDrag(event.screenX, event.screenY);
+				}
+			});
+			titlebar.addEventListener('dblclick', (event) => {
+				if (!isDraggableTitlebarTarget(event.target)) return;
+				if (typeof host.toggleMaximize === 'function') {
+					host.toggleMaximize();
+					syncMaximizeIcon();
+				}
+			});
+		}
+
+		notifyReady();
+		return true;
+	};
+
+	if (attachControls()) return;
+
+	const observer = new MutationObserver(() => {
+		if (attachControls()) {
+			// Keep observing lightly only until titlebar controls are mounted;
+			// VS Code may re-render titlebar-right once on initial layout.
+		}
+	});
+	observer.observe(document.body, { childList: true, subtree: true });
+
+	window.addEventListener('resize', syncMaximizeIcon);
+	window.setTimeout(notifyReady, 1500);
 }
 
 boot().catch((err) => {
@@ -152,4 +284,8 @@ boot().catch((err) => {
 		'color:#f48771;background:#1e1e1e;padding:20px;margin:0;font:13px/1.5 monospace;white-space:pre-wrap;';
 	box.textContent = 'Failed to start Visual Studio Code:\n' + (err && err.stack ? err.stack : String(err));
 	document.body.appendChild(box);
+	const host = getHostBridge();
+	if (host && typeof host.onReady === 'function') {
+		host.onReady();
+	}
 });

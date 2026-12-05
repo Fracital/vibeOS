@@ -325,7 +325,7 @@ export class PanelWorker implements WorkerProgram {
 						lookup('image-missing', metrics.getIconSize()),
 						lookup('list-add', 16),
 						lookup('list-remove', 16),
-						xfwWindowActionMenuIcons(async (name, size) => await lookup(name, size) || undefined),
+						xfwWindowActionMenuIcons(async (name, size) => await this.ctx.services.icons.lookup(name, size, scale, { gicon: true })),
 					]);
 					const menu = new WindowMenuPlugin(this.ctx.services, plugin.properties, {
 						desktop, missing, add, remove, actions: actionsIcons,

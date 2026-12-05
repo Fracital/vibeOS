@@ -14,8 +14,8 @@ export const DEFAULT_EDITOR = 'menulibre';
 
 export type ApplicationsMenuNode =
 	| { kind: 'separator' }
-	| { kind: 'menu'; name: string; icon: string; children: ApplicationsMenuNode[] }
-	| { kind: 'item'; id: string; label: string; icon: string; tooltip: string };
+	| { kind: 'menu'; name: string; icon: string; symbolic?: boolean; children: ApplicationsMenuNode[] }
+	| { kind: 'item'; id: string; label: string; icon: string; symbolic?: boolean; tooltip: string };
 
 // what applications_menu_plugin_size_changed and the label need
 export interface ApplicationsMenuState {
@@ -158,17 +158,22 @@ export class ApplicationsMenuPlugin {
 
 	// xfce_panel_set_image_from_source: an absolute path is a file, anything
 	// else an icon name
-	private async imageFromSource(source: string, size: number): Promise<string> {
+	private async imageFromSourceInfo(source: string, size: number): Promise<{ url: string; symbolic: boolean }> {
 		if (source.startsWith('/')) {
 			try {
 				const file = await this.services.fs.openUrl(source);
 				this.urls.push(file.releaseId);
-				return file.url;
+				return { url: file.url, symbolic: false };
 			} catch {
-				return '';
+				return { url: '', symbolic: false };
 			}
 		}
-		return (await this.services.icons.lookup(source, size, this.scale, { gicon: true }))?.url ?? '';
+		const found = await this.services.icons.lookup(source, size, this.scale, { gicon: true });
+		return { url: found?.url ?? '', symbolic: Boolean(found?.symbolic) };
+	}
+
+	private async imageFromSource(source: string, size: number): Promise<string> {
+		return (await this.imageFromSourceInfo(source, size)).url;
 	}
 
 	// the worker half of applications_menu_plugin_size_changed: the icon
@@ -201,16 +206,20 @@ export class ApplicationsMenuPlugin {
 		}
 		tree ??= await this.services.garcon.load();
 		const entries = new Map<string, DesktopEntry>();
-		const lookup = async (name?: string) => this.showMenuIcons && name ? this.imageFromSource(name, DEFAULT_ICON_SIZE) : '';
+		const lookup = async (name?: string) => this.showMenuIcons && name ? this.imageFromSourceInfo(name, DEFAULT_ICON_SIZE) : { url: '', symbolic: false };
 		const convert = async (node: MenuNode): Promise<ApplicationsMenuNode> => {
 			switch (node.kind) {
 				case 'separator': return { kind: 'separator' };
-				case 'menu': return { kind: 'menu', name: node.name, icon: await lookup(node.icon), children: await Promise.all(node.children.map(convert)) };
+				case 'menu': {
+					const icon = await lookup(node.icon);
+					return { kind: 'menu', name: node.name, icon: icon.url, ...(icon.symbolic ? { symbolic: true } : {}), children: await Promise.all(node.children.map(convert)) };
+				}
 				case 'item': {
 					const entry = node.entry;
 					entries.set(entry.id, entry);
 					const label = this.showGenericNames && entry.genericName ? entry.genericName : entry.name;
-					return { kind: 'item', id: entry.id, label, icon: await lookup(entry.icon), tooltip: this.showTooltips ? entry.comment ?? '' : '' };
+					const icon = await lookup(entry.icon);
+					return { kind: 'item', id: entry.id, label, icon: icon.url, ...(icon.symbolic ? { symbolic: true } : {}), tooltip: this.showTooltips ? entry.comment ?? '' : '' };
 				}
 			}
 		};

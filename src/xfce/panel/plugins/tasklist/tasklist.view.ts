@@ -254,6 +254,7 @@ export class TasklistView extends GtkContainer {
 		label.element.style.opacity = state.labelHidden ? '0.75' : '';
 		icon.setVisible(tasklist.minimizedIconLucency > 0);
 		const url = state.icon?.url ?? '';
+		if (icon.getProperty('symbolic') !== state.icon?.symbolic) icon.setProperty('symbolic', state.icon?.symbolic);
 		if (icon.getProperty('src') !== url) icon.setProperty('src', url);
 		if (state.icon && icon.getProperty('pixel-size') !== state.icon.size) icon.setProperty('pixel-size', state.icon.size);
 		icon.element.classList.toggle('minimized', state.iconMinimized);

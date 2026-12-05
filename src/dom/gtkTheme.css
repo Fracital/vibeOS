@@ -59,12 +59,14 @@ html[data-gtk-palette][data-gtk-panel-system='true'] #vibeos-root .vo-panel {
 	color: var(--gtk-panel-fg);
 }
 html[data-gtk-palette] #vibeos-root .vo-panel :is(.vo-applications, .vo-clock) {
+	background: transparent;
 	color: var(--gtk-panel-fg);
 }
 html[data-gtk-palette] #vibeos-root .vo-applications:hover,
 html[data-gtk-palette] #vibeos-root .vo-applications.vo-open {
 	background: var(--gtk-selected-bg);
 	color: var(--gtk-selected-fg);
+	box-shadow: none;
 }
 
 /* Menus: $_menu_bg, $borders_color, and selected colors on hover (_common.scss "menu"). */
@@ -86,9 +88,13 @@ html[data-gtk-palette]
 	border-color: var(--gtk-borders);
 	border-radius: 0;
 }
+html[data-gtk-palette] :is(.vo-application-menu, .vo-submenu) {
+	border: 1px solid var(--gtk-borders);
+}
 html[data-gtk-palette] .vo-menu-item {
 	background: var(--gtk-menu-bg);
 	color: var(--gtk-fg);
+	border-color: transparent;
 }
 html[data-gtk-palette]
 	:is(

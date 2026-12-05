@@ -1059,9 +1059,8 @@ class GtkWmRuntime {
 			desktopId: identity.desktopId,
 			program: identity.program,
 			icon: entry?.icon || identity.icon,
-			// provisional bounds until the holder gives us the actual frame extents
-			x: this.origin().x + surface.x,
-			y: this.origin().y + surface.y,
+			// GDK leaves unpositioned toplevels at (0, 0); omit x/y so xfwm placement centers them.
+			...(surface.x > 0 || surface.y > 0 ? { x: this.origin().x + surface.x, y: this.origin().y + surface.y } : {}),
 			width: surface.width,
 			height: Math.max(0, surface.height - 20),
 			minWidth: 120,

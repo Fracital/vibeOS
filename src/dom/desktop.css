@@ -153,6 +153,7 @@
 .vo-applications img {
 	width: 15px;
 	height: 15px;
+	object-fit: contain;
 	flex: 0 0 15px;
 }
 
@@ -250,6 +251,8 @@
 .vo-menu-item img {
 	width: 16px;
 	height: 16px;
+	max-width: 16px;
+	max-height: 16px;
 	object-fit: contain;
 	flex: none;
 }
@@ -716,6 +719,14 @@ html > body > .vgtk-menu-surface {
 	background: transparent !important;
 	background-color: transparent !important;
 	box-shadow: none !important;
+}
+:where(html > body > .vgtk-menu-surface > .g-menu) {
+	background-color: var(--vgtk-color-theme_base_color, var(--gtk-menu-bg, #2f343f));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
+}
+.vgtk-menu-surface .g-menu > .g-menuitem > .g-image {
+	max-width: 16px;
+	max-height: 16px;
 }
 html:where(:not([data-xfwm-upstream-compositor="true"]))[data-xfwm-popup-shadow='true'] > body > .vgtk-menu-surface > .g-menu {
 	box-shadow: var(--xfwm-shadow-x) var(--xfwm-shadow-y) 24px var(--xfwm-shadow-spread) rgb(0 0 0 / calc(var(--xfwm-shadow-alpha) * 100%));

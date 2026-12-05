@@ -1,5 +1,6 @@
 // Node.js built-in module shims for executing bundled Electron main.js archives in the browser.
 import type { AsarArchive } from './asar';
+import { wispFetch } from './wispNet';
 
 export interface NodeShimsOptions {
 	appId: string;
@@ -1751,44 +1752,301 @@ export function createNodeShims(options: NodeShimsOptions): NodeShimRegistry {
 		DEFAULT_MIN_VERSION: 'TLSv1.2',
 	};
 
+	class IncomingMessageShim extends ReadableShim {
+		public statusCode = 200;
+		public statusMessage = 'OK';
+		public headers: Record<string, string | string[]> = {};
+		public rawHeaders: string[] = [];
+		public httpVersion = '1.1';
+		public complete = false;
+		public url = '';
+		public method = '';
+	}
+
 	class ClientRequestShim extends WritableShim {
-		public setHeader(): void {}
-		public getHeader(): undefined {
-			return undefined;
+		private readonly _url: string;
+		private readonly _method: string;
+		private readonly _headers = new Map<string, { name: string; value: string | string[] }>();
+		private readonly _chunks: Uint8Array[] = [];
+		private readonly _abortController = new AbortController();
+		private _timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+		private _ended = false;
+		public aborted = false;
+
+		public constructor(url: string, method: string, initialHeaders?: Record<string, unknown>, timeoutMs?: number) {
+			super();
+			this._url = url;
+			this._method = method.toUpperCase();
+			if (initialHeaders) {
+				for (const [k, v] of Object.entries(initialHeaders)) {
+					if (v !== undefined) {
+						this.setHeader(k, Array.isArray(v) ? v.map(String) : String(v));
+					}
+				}
+			}
+			if (typeof timeoutMs === 'number' && timeoutMs > 0) {
+				this.setTimeout(timeoutMs);
+			}
 		}
-		public removeHeader(): void {}
-		public setTimeout(): this {
+
+		public setHeader(name: string, value: string | number | string[]): void {
+			const val = Array.isArray(value) ? value.map(String) : String(value);
+			this._headers.set(name.toLowerCase(), { name, value: val });
+		}
+
+		public getHeader(name: string): string | string[] | undefined {
+			return this._headers.get(name.toLowerCase())?.value;
+		}
+
+		public getHeaders(): Record<string, string | string[]> {
+			const out: Record<string, string | string[]> = {};
+			for (const [k, entry] of this._headers.entries()) {
+				out[k] = entry.value;
+			}
+			return out;
+		}
+
+		public hasHeader(name: string): boolean {
+			return this._headers.has(name.toLowerCase());
+		}
+
+		public removeHeader(name: string): void {
+			this._headers.delete(name.toLowerCase());
+		}
+
+		public setTimeout(ms: number, cb?: () => void): this {
+			if (cb) this.once('timeout', cb);
+			if (this._timeoutHandle !== null) {
+				clearTimeout(this._timeoutHandle);
+				this._timeoutHandle = null;
+			}
+			if (ms > 0) {
+				this._timeoutHandle = setTimeout(() => {
+					this.emit('timeout');
+					this.abort();
+				}, ms);
+			}
 			return this;
 		}
+
+		public override write(chunk: unknown, encodingOrCb?: unknown, cb?: () => void): boolean {
+			if (chunk !== undefined && chunk !== null && typeof chunk !== 'function') {
+				if (chunk instanceof Uint8Array) {
+					this._chunks.push(chunk);
+				} else if (typeof chunk === 'string') {
+					const enc = typeof encodingOrCb === 'string' ? encodingOrCb : 'utf8';
+					this._chunks.push(BufferShim.from(chunk, enc));
+				} else if (ArrayBuffer.isView(chunk)) {
+					this._chunks.push(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+				}
+			}
+			const done = typeof encodingOrCb === 'function' ? (encodingOrCb as () => void) : cb;
+			if (done) queueMicrotask(done);
+			return true;
+		}
+
+		public override end(chunk?: unknown, encodingOrCb?: unknown, cb?: () => void): this {
+			if (this._ended) return this;
+			this._ended = true;
+			if (chunk !== undefined && typeof chunk !== 'function') {
+				this.write(chunk, encodingOrCb);
+			}
+			const done =
+				typeof chunk === 'function'
+					? (chunk as () => void)
+					: typeof encodingOrCb === 'function'
+						? (encodingOrCb as () => void)
+						: cb;
+			this.emit('finish');
+			if (done) queueMicrotask(done);
+
+			void this._dispatch();
+			return this;
+		}
+
+		private async _dispatch(): Promise<void> {
+			try {
+				const headers: Record<string, string> = {};
+				for (const entry of this._headers.values()) {
+					headers[entry.name] = Array.isArray(entry.value) ? entry.value.join(', ') : entry.value;
+				}
+				const init: RequestInit = {
+					method: this._method,
+					headers,
+					signal: this._abortController.signal,
+				};
+				if (this._chunks.length > 0 && this._method !== 'GET' && this._method !== 'HEAD') {
+					init.body = BufferShim.concat(this._chunks);
+				}
+				const response = await wispFetch(this._url, init);
+				if (this._timeoutHandle !== null) {
+					clearTimeout(this._timeoutHandle);
+					this._timeoutHandle = null;
+				}
+
+				const incoming = new IncomingMessageShim();
+				incoming.statusCode = response.status;
+				incoming.statusMessage = response.statusText || '';
+				incoming.url = response.url || this._url;
+				incoming.method = this._method;
+				response.headers.forEach((value, key) => {
+					const lower = key.toLowerCase();
+					const existing = incoming.headers[lower];
+					if (existing === undefined) {
+						incoming.headers[lower] = value;
+					} else if (Array.isArray(existing)) {
+						existing.push(value);
+					} else {
+						incoming.headers[lower] = [existing, value];
+					}
+					incoming.rawHeaders.push(key, value);
+				});
+
+				this.emit('response', incoming);
+
+				if (response.body && typeof response.body.getReader === 'function') {
+					const reader = response.body.getReader();
+					while (true) {
+						const { done, value } = await reader.read();
+						if (done) break;
+						if (value && value.byteLength > 0) {
+							incoming.emit('data', BufferShim.from(value));
+						}
+					}
+				} else {
+					const ab = await response.arrayBuffer();
+					if (ab.byteLength > 0) {
+						incoming.emit('data', BufferShim.from(new Uint8Array(ab)));
+					}
+				}
+				incoming.complete = true;
+				incoming.emit('end');
+				incoming.emit('close');
+				this.emit('close');
+			} catch (err) {
+				if (this._timeoutHandle !== null) {
+					clearTimeout(this._timeoutHandle);
+					this._timeoutHandle = null;
+				}
+				if (!this.aborted) {
+					this.emit('error', err instanceof Error ? err : new Error(String(err)));
+				}
+				this.emit('close');
+			}
+		}
+
 		public abort(): void {
+			if (this.aborted) return;
+			this.aborted = true;
+			if (this._timeoutHandle !== null) {
+				clearTimeout(this._timeoutHandle);
+				this._timeoutHandle = null;
+			}
+			this._abortController.abort();
+			this.emit('abort');
 			this.destroy();
 		}
 	}
 
-	const makeHttpRequest = (_urlOrOpts: unknown, _optsOrCb?: unknown, _cb?: unknown): ClientRequestShim => {
-		const req = new ClientRequestShim();
-		queueMicrotask(() => {
-			req.emit('error', new Error('Direct node http/https request disabled in browser sandbox'));
-		});
-		return req;
+	const parseHttpRequestArgs = (
+		defaultProtocol: 'http:' | 'https:',
+		urlOrOpts: unknown,
+		optsOrCb?: unknown,
+		cb?: unknown
+	): {
+		url: string;
+		method: string;
+		headers?: Record<string, unknown>;
+		timeout?: number;
+		callback?: (res: IncomingMessageShim) => void;
+	} => {
+		let opts: Record<string, unknown> = {};
+		let url = '';
+		let callback: ((res: IncomingMessageShim) => void) | undefined;
+
+		if (typeof urlOrOpts === 'string' || urlOrOpts instanceof URL) {
+			url = urlOrOpts instanceof URL ? urlOrOpts.href : urlOrOpts;
+			if (typeof optsOrCb === 'function') {
+				callback = optsOrCb as (res: IncomingMessageShim) => void;
+			} else if (optsOrCb && typeof optsOrCb === 'object') {
+				opts = optsOrCb as Record<string, unknown>;
+				if (typeof cb === 'function') callback = cb as (res: IncomingMessageShim) => void;
+			}
+		} else if (urlOrOpts && typeof urlOrOpts === 'object') {
+			opts = urlOrOpts as Record<string, unknown>;
+			if (typeof optsOrCb === 'function') {
+				callback = optsOrCb as (res: IncomingMessageShim) => void;
+			} else if (typeof cb === 'function') {
+				callback = cb as (res: IncomingMessageShim) => void;
+			}
+		}
+
+		if (!url) {
+			if (typeof opts.href === 'string') {
+				url = opts.href;
+			} else {
+				const proto = typeof opts.protocol === 'string' ? opts.protocol : defaultProtocol;
+				const rawHost =
+					(typeof opts.hostname === 'string' && opts.hostname) ||
+					(typeof opts.host === 'string' && opts.host) ||
+					'localhost';
+				const port = opts.port !== undefined && opts.port !== null && !rawHost.includes(':') ? `:${opts.port}` : '';
+				const reqPath = typeof opts.path === 'string' ? opts.path : '/';
+				const normalizedPath = reqPath.startsWith('/') ? reqPath : `/${reqPath}`;
+				url = `${proto}//${rawHost}${port}${normalizedPath}`;
+			}
+		}
+
+		const method = typeof opts.method === 'string' ? opts.method : 'GET';
+		const headers =
+			opts.headers && typeof opts.headers === 'object' ? (opts.headers as Record<string, unknown>) : undefined;
+		const timeout = typeof opts.timeout === 'number' ? opts.timeout : undefined;
+		return { url, method, headers, timeout, callback };
 	};
 
-	const httpMod = {
-		Agent: class Agent {},
-		globalAgent: {},
-		STATUS_CODES: { 200: 'OK', 404: 'Not Found', 500: 'Internal Server Error' },
-		METHODS: ['GET', 'POST', 'PUT', 'DELETE', 'HEAD', 'OPTIONS', 'PATCH'],
-		IncomingMessage: ReadableShim,
-		ClientRequest: ClientRequestShim,
-		Server: StubServer,
-		createServer: () => new StubServer(),
-		request: makeHttpRequest,
-		get: (a: unknown, b?: unknown, c?: unknown) => {
-			const req = makeHttpRequest(a, b, c);
-			req.end();
+	const createHttpModule = (defaultProtocol: 'http:' | 'https:') => {
+		const request = (urlOrOpts: unknown, optsOrCb?: unknown, cb?: unknown): ClientRequestShim => {
+			const parsed = parseHttpRequestArgs(defaultProtocol, urlOrOpts, optsOrCb, cb);
+			const req = new ClientRequestShim(parsed.url, parsed.method, parsed.headers, parsed.timeout);
+			if (parsed.callback) {
+				req.on('response', (res) => parsed.callback?.(res as IncomingMessageShim));
+			}
 			return req;
-		},
+		};
+		return {
+			Agent: class Agent {},
+			globalAgent: {},
+			STATUS_CODES: {
+				200: 'OK',
+				201: 'Created',
+				204: 'No Content',
+				301: 'Moved Permanently',
+				302: 'Found',
+				304: 'Not Modified',
+				400: 'Bad Request',
+				401: 'Unauthorized',
+				403: 'Forbidden',
+				404: 'Not Found',
+				500: 'Internal Server Error',
+				502: 'Bad Gateway',
+				503: 'Service Unavailable',
+			},
+			METHODS: ['GET', 'POST', 'PUT', 'DELETE', 'HEAD', 'OPTIONS', 'PATCH'],
+			IncomingMessage: IncomingMessageShim,
+			ClientRequest: ClientRequestShim,
+			Server: StubServer,
+			createServer: () => new StubServer(),
+			request,
+			get: (a: unknown, b?: unknown, c?: unknown) => {
+				const req = request(a, b, c);
+				req.end();
+				return req;
+			},
+		};
 	};
+
+	const httpMod = createHttpModule('http:');
+	const httpsMod = createHttpModule('https:');
 
 	const childProcessMod = {
 		spawn: () => {
@@ -1983,7 +2241,7 @@ export function createNodeShims(options: NodeShimsOptions): NodeShimRegistry {
 		stream: streamMod,
 		'stream/promises': streamPromisesMod,
 		http: httpMod,
-		https: httpMod,
+		https: httpsMod,
 		net: netMod,
 		tls: tlsMod,
 		child_process: childProcessMod,

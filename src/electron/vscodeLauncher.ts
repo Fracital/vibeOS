@@ -36,6 +36,12 @@ interface VscodeHostBridge {
 	openTerminal: (cwd?: string) => void;
 	openExternal: (url: string) => void;
 	openFolder: (folder: string, reuse?: boolean) => void;
+	minimize: () => void;
+	toggleMaximize: () => boolean;
+	isMaximized: () => boolean;
+	close: () => void;
+	focus: () => void;
+	startDrag: (screenX: number, screenY: number) => void;
 	onReady: () => void;
 }
 
@@ -259,74 +265,28 @@ async function gunzipBytes(compressed: Uint8Array): Promise<Uint8Array> {
 	return new Uint8Array(buffer);
 }
 
-async function fetchWithProgress(
-	url: string,
-	onProgress: (ratio: number, status: string) => void
-): Promise<Uint8Array> {
+async function fetchBundleBytes(url: string): Promise<Uint8Array> {
 	const response = await fetch(url);
 	if (!response.ok) {
 		throw new Error(`Failed to fetch VS Code bundle (${response.status} ${response.statusText})`);
 	}
-
-	const contentLengthHeader = response.headers.get('content-length');
-	const totalBytes = contentLengthHeader ? Number(contentLengthHeader) : 0;
-	if (!response.body) {
-		const buf = new Uint8Array(await response.arrayBuffer());
-		onProgress(0.45, 'Downloaded VS Code bundle');
-		return buf;
-	}
-
-	const reader = response.body.getReader();
-	const chunks: Uint8Array[] = [];
-	let received = 0;
-
-	while (true) {
-		const { done, value } = await reader.read();
-		if (done) break;
-		if (value) {
-			chunks.push(value);
-			received += value.byteLength;
-			if (totalBytes > 0) {
-				const dlRatio = Math.min(1, received / totalBytes);
-				const mb = (received / (1024 * 1024)).toFixed(1);
-				const totalMb = (totalBytes / (1024 * 1024)).toFixed(1);
-				onProgress(dlRatio * 0.45, `Downloading VS Code (${mb} / ${totalMb} MiB)...`);
-			} else {
-				const mb = (received / (1024 * 1024)).toFixed(1);
-				onProgress(0.25, `Downloading VS Code (${mb} MiB)...`);
-			}
-		}
-	}
-
-	const merged = new Uint8Array(received);
-	let offset = 0;
-	for (const chunk of chunks) {
-		merged.set(chunk, offset);
-		offset += chunk.byteLength;
-	}
-	return merged;
+	return new Uint8Array(await response.arrayBuffer());
 }
 
-async function ensureAssetsCached(onProgress: (ratio: number, status: string) => void): Promise<void> {
+async function ensureAssetsCached(): Promise<void> {
 	const cache = await caches.open(VSCODE_CACHE_NAME);
 	const [hasWorkbench, hasManifest] = await Promise.all([
 		cache.match(VSCODE_SENTINEL_PATH),
 		cache.match(VSCODE_MANIFEST_PATH),
 	]);
 	if (hasWorkbench && hasManifest) {
-		onProgress(0.9, 'VS Code cache ready');
 		return;
 	}
 
 	if (!unpackInFlight) {
 		unpackInFlight = (async () => {
-			onProgress(0.05, 'Downloading VS Code 1.149.0...');
-			const compressed = await fetchWithProgress(assetUrl(VSCODE_BUNDLE_PATH), onProgress);
-
-			onProgress(0.5, 'Decompressing ASAR archive...');
+			const compressed = await fetchBundleBytes(assetUrl(VSCODE_BUNDLE_PATH));
 			const asarBytes = await gunzipBytes(compressed);
-
-			onProgress(0.6, 'Parsing ASAR archive...');
 			const archive = parseAsar(asarBytes);
 			const files = archive.listFiles();
 
@@ -347,9 +307,6 @@ async function ensureAssetsCached(onProgress: (ratio: number, status: string) =>
 						return cache.put(`${VSCODE_APP_PREFIX}${relPath}`, response);
 					})
 				);
-				const doneCount = Math.min(files.length, i + slice.length);
-				const ratio = 0.62 + (doneCount / Math.max(1, files.length)) * 0.28;
-				onProgress(ratio, `Unpacking VS Code (${doneCount}/${files.length} files)...`);
 			}
 		})().finally(() => {
 			unpackInFlight = null;
@@ -393,70 +350,6 @@ async function ensureServiceWorker(): Promise<void> {
 	});
 }
 
-function buildLoadingView(iconSrc: string): {
-	overlay: HTMLDivElement;
-	setProgress: (ratio: number, status: string) => void;
-	setError: (message: string) => void;
-} {
-	const overlay = document.createElement('div');
-	overlay.style.cssText = [
-		'position:absolute',
-		'inset:0',
-		'z-index:2',
-		'display:flex',
-		'flex-direction:column',
-		'align-items:center',
-		'justify-content:center',
-		'gap:14px',
-		'background:#1e1e1e',
-		'color:#d4d4d4',
-		'font-family:system-ui,-apple-system,"Segoe UI",sans-serif',
-		'padding:24px',
-		'box-sizing:border-box',
-	].join(';');
-
-	const img = document.createElement('img');
-	img.src = iconSrc;
-	img.alt = 'Visual Studio Code';
-	img.width = 64;
-	img.height = 64;
-	img.style.cssText = 'width:64px;height:64px;object-fit:contain;';
-
-	const title = document.createElement('div');
-	title.textContent = 'Visual Studio Code';
-	title.style.cssText = 'font-size:16px;font-weight:600;color:#ffffff;';
-
-	const barWrap = document.createElement('div');
-	barWrap.style.cssText =
-		'width:260px;max-width:80%;height:5px;border-radius:999px;background:#323233;overflow:hidden;';
-
-	const barFill = document.createElement('div');
-	barFill.style.cssText =
-		'width:4%;height:100%;background:#007acc;transition:width 140ms ease;';
-	barWrap.appendChild(barFill);
-
-	const statusEl = document.createElement('div');
-	statusEl.textContent = 'Preparing Visual Studio Code...';
-	statusEl.style.cssText = 'font-size:12px;color:#9da5b4;text-align:center;max-width:420px;';
-
-	overlay.append(img, title, barWrap, statusEl);
-
-	return {
-		overlay,
-		setProgress(ratio: number, status: string) {
-			const pct = Math.max(4, Math.min(100, Math.round(ratio * 100)));
-			barFill.style.width = `${pct}%`;
-			statusEl.textContent = status;
-		},
-		setError(message: string) {
-			barFill.style.background = '#f14c4c';
-			barFill.style.width = '100%';
-			statusEl.style.color = '#f48771';
-			statusEl.textContent = message;
-		},
-	};
-}
-
 export async function launchVSCode(
 	api: DesktopAPI,
 	options: LaunchVSCodeOptions = {}
@@ -467,8 +360,107 @@ export async function launchVSCode(
 	const sessionId = `vscode-${Date.now().toString(36)}-${sessionCounter++}`;
 	const hosts = (window.__vibeosVscodeHosts ??= new Map<string, VscodeHostBridge>());
 
-	let containerEl: HTMLDivElement | null = null;
+	const prevCursor = document.documentElement.style.cursor;
+	document.documentElement.style.cursor = 'progress';
+	try {
+		await ensureAssetsCached();
+		await ensureServiceWorker();
+	} finally {
+		document.documentElement.style.cursor = prevCursor;
+	}
+
+	const folder = options.folder || '/home/user';
+	const iframe = document.createElement('iframe');
+	iframe.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;border:0;background:#1e1e1e;';
+	iframe.setAttribute('allow', 'clipboard-read; clipboard-write');
+
 	let closed = false;
+	let revealed = false;
+	let revealTimer = 0;
+	let stopActiveDrag: (() => void) | null = null;
+	let desktopWindowRef: DesktopWindow | null = null;
+
+	const revealWindow = (): void => {
+		if (revealed || closed) return;
+		revealed = true;
+		window.clearTimeout(revealTimer);
+		if (desktopWindowRef) {
+			desktopWindowRef.element.style.opacity = '';
+		}
+	};
+
+	const startDrag = (screenX: number, screenY: number): void => {
+		const win = desktopWindowRef;
+		if (!win || closed) return;
+		stopActiveDrag?.();
+		win.focus();
+
+		let startScreenX = screenX;
+		let startScreenY = screenY;
+		let startLeft = win.element.offsetLeft;
+		let startTop = win.element.offsetTop;
+		let startWidth = win.element.offsetWidth;
+		let startHeight = win.element.offsetHeight;
+		let dragging = false;
+
+		let cw: Window | null = null;
+		try {
+			cw = iframe.contentWindow;
+		} catch {
+			cw = null;
+		}
+
+		const onMouseMove = (moveEvent: MouseEvent): void => {
+			if (closed || !desktopWindowRef) {
+				stopDrag();
+				return;
+			}
+			const dx = moveEvent.screenX - startScreenX;
+			const dy = moveEvent.screenY - startScreenY;
+			if (!dragging) {
+				if (Math.abs(dx) < 3 && Math.abs(dy) < 3) return;
+				dragging = true;
+				if (win.isMaximized()) {
+					win.toggleMaximize();
+					startLeft = win.element.offsetLeft;
+					startTop = win.element.offsetTop;
+					startWidth = win.element.offsetWidth;
+					startHeight = win.element.offsetHeight;
+					startScreenX = moveEvent.screenX;
+					startScreenY = moveEvent.screenY;
+				}
+				iframe.style.pointerEvents = 'none';
+			}
+			const nextX = startLeft + (moveEvent.screenX - startScreenX);
+			const nextY = startTop + (moveEvent.screenY - startScreenY);
+			win.setBounds(nextX, nextY, startWidth, startHeight);
+		};
+
+		const stopDrag = (): void => {
+			iframe.style.pointerEvents = '';
+			try {
+				cw?.removeEventListener('mousemove', onMouseMove);
+				cw?.removeEventListener('mouseup', stopDrag);
+			} catch {
+				// Ignore if frame navigated away.
+			}
+			window.removeEventListener('mousemove', onMouseMove);
+			window.removeEventListener('mouseup', stopDrag);
+			window.removeEventListener('blur', stopDrag);
+			stopActiveDrag = null;
+		};
+
+		stopActiveDrag = stopDrag;
+		try {
+			cw?.addEventListener('mousemove', onMouseMove);
+			cw?.addEventListener('mouseup', stopDrag);
+		} catch {
+			// Ignore if frame is unavailable.
+		}
+		window.addEventListener('mousemove', onMouseMove);
+		window.addEventListener('mouseup', stopDrag);
+		window.addEventListener('blur', stopDrag);
+	};
 
 	const win = api.openWindow({
 		title: 'Visual Studio Code',
@@ -479,72 +471,61 @@ export async function launchVSCode(
 		minWidth: 540,
 		minHeight: 380,
 		position: 'center',
+		resizable: true,
+		chrome: true,
 		render: (desktopWin) => {
+			desktopWindowRef = desktopWin;
+			// Keep invisible until the VS Code workbench mounts so there is no blank flash.
+			desktopWin.element.style.opacity = '0';
+			desktopWin.element.style.background = '#1e1e1e';
+
 			const wrap = document.createElement('div');
 			wrap.style.cssText = 'position:relative;width:100%;height:100%;background:#1e1e1e;overflow:hidden;';
 			desktopWin.content.appendChild(wrap);
-			containerEl = wrap;
+
+			hosts.set(sessionId, {
+				folder,
+				file: options.file,
+				fs: fsPromises,
+				openTerminal: (cwd?: string) => openTerminalAt(api, cwd ?? folder),
+				openExternal: (url: string) => api.openBrowser(url),
+				openFolder: (nextFolder: string, reuse?: boolean) => {
+					if (reuse) {
+						const entry = hosts.get(sessionId);
+						if (entry) entry.folder = nextFolder;
+						iframe.src = `${VSCODE_INDEX_PATH}?session=${encodeURIComponent(sessionId)}&t=${Date.now()}`;
+					} else {
+						void launchVSCode(api, { folder: nextFolder, icon: resolvedIcon });
+					}
+				},
+				minimize: () => desktopWin.minimize(),
+				toggleMaximize: () => {
+					desktopWin.toggleMaximize();
+					return desktopWin.isMaximized();
+				},
+				isMaximized: () => desktopWin.isMaximized(),
+				close: () => desktopWin.close(),
+				focus: () => desktopWin.focus(),
+				startDrag,
+				onReady: () => {
+					revealWindow();
+				},
+			});
+
+			iframe.src = `${VSCODE_INDEX_PATH}?session=${encodeURIComponent(sessionId)}`;
+			wrap.appendChild(iframe);
+
+			// Safety fallback in case the workbench errors before calling onReady.
+			revealTimer = window.setTimeout(revealWindow, 5000);
+
 			return () => {
 				closed = true;
+				window.clearTimeout(revealTimer);
+				stopActiveDrag?.();
 				hosts.delete(sessionId);
 			};
 		},
 	});
-
-	if (!containerEl) {
-		return win;
-	}
-
-	const hostContainer: HTMLDivElement = containerEl;
-	const loader = buildLoadingView(resolvedIcon);
-	hostContainer.appendChild(loader.overlay);
-
-	try {
-		await ensureAssetsCached((ratio, status) => {
-			if (!closed) loader.setProgress(ratio, status);
-		});
-
-		if (closed) return win;
-		loader.setProgress(0.93, 'Activating VS Code Service Worker...');
-		await ensureServiceWorker();
-
-		if (closed) return win;
-		loader.setProgress(0.98, 'Starting Visual Studio Code...');
-
-		const folder = options.folder || '/home/user';
-		const iframe = document.createElement('iframe');
-		iframe.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;border:0;background:#1e1e1e;';
-		iframe.setAttribute('allow', 'clipboard-read; clipboard-write');
-
-		hosts.set(sessionId, {
-			folder,
-			file: options.file,
-			fs: fsPromises,
-			openTerminal: (cwd?: string) => openTerminalAt(api, cwd ?? folder),
-			openExternal: (url: string) => api.openBrowser(url),
-			openFolder: (nextFolder: string, reuse?: boolean) => {
-				if (reuse) {
-					const entry = hosts.get(sessionId);
-					if (entry) entry.folder = nextFolder;
-					iframe.src = `${VSCODE_INDEX_PATH}?session=${encodeURIComponent(sessionId)}&t=${Date.now()}`;
-				} else {
-					void launchVSCode(api, { folder: nextFolder, icon: resolvedIcon });
-				}
-			},
-			onReady: () => {
-				loader.overlay.remove();
-			},
-		});
-
-		iframe.src = `${VSCODE_INDEX_PATH}?session=${encodeURIComponent(sessionId)}`;
-		hostContainer.appendChild(iframe);
-	} catch (err) {
-		const msg = err instanceof Error ? err.message : String(err);
-		console.error('[vibeos-vscode] launch failed:', err);
-		if (!closed) {
-			loader.setError(`Failed to start Visual Studio Code: ${msg}`);
-		}
-	}
 
 	return win;
 }

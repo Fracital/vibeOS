@@ -119,31 +119,41 @@ export const xfwmPlaceFrozen = (width: number, height: number, area: Rect, other
 		x: Math.round(Math.max(area.x, Math.min(x, area.x + area.width - width))),
 		y: Math.round(Math.max(area.y, Math.min(y, area.y + area.height - height))),
 	});
-	// Match XFWM 4.20 placement.c: center small windows (below placement_ratio)
-	// and center the first window on an empty workspace; only smart-scan when
-	// placing a larger window alongside existing windows.
-	if (ratio >= 100 || (others.length > 0 && 100 * width * height >= ratio * area.width * area.height)) {
-		let best = { x: area.x, y: area.y };
-		let bestOverlap = Infinity;
-		const xmax = area.x + area.width - width;
-		const ymax = area.y + area.height - height;
-		scan: for (let y = area.y; y <= Math.max(area.y, ymax); y += 8) {
-			for (let x = area.x; x <= Math.max(area.x, xmax); x += 8) {
-				const candidate = { x, y, width, height };
-				let total = 0;
-				for (const other of others) total += overlap(candidate, other);
-				if (total < bestOverlap) {
-					bestOverlap = total;
-					best = { x, y };
-					if (total === 0) break scan;
-				}
+	// Center windows by default (with a slight cascade offset when another window
+	// already sits at the exact center) so windows never pile up in the top-left corner.
+	const cx = area.x + (area.width - width) / 2;
+	const cy = area.y + (area.height - height) / 2;
+	if (ratio >= 100 || others.length === 0 || 100 * width * height < ratio * area.width * area.height) {
+		if (xfwmOption('/general/placement_mode') === 'mouse')
+			return clamp(pointer.x - width / 2, pointer.y - height / 2);
+		let offset = 0;
+		for (let i = 0; i < 8; i++) {
+			const pos = clamp(cx + offset, cy + offset);
+			const collides = others.some(o => Math.abs(o.x - pos.x) < 16 && Math.abs(o.y - pos.y) < 16);
+			if (!collides) return pos;
+			offset += 28;
+		}
+		return clamp(cx, cy);
+	}
+	if (width >= area.width && height >= area.height) return clamp(cx, cy);
+	// Smart-scan for large windows alongside existing windows, preferring center-ish open space.
+	let best = clamp(cx, cy);
+	let bestOverlap = Infinity;
+	const xmax = area.x + area.width - width;
+	const ymax = area.y + area.height - height;
+	scan: for (let y = area.y; y <= Math.max(area.y, ymax); y += 8) {
+		for (let x = area.x; x <= Math.max(area.x, xmax); x += 8) {
+			const candidate = { x, y, width, height };
+			let total = 0;
+			for (const other of others) total += overlap(candidate, other);
+			if (total < bestOverlap) {
+				bestOverlap = total;
+				best = { x, y };
+				if (total === 0) break scan;
 			}
 		}
-		return clamp(best.x, best.y);
 	}
-	if (xfwmOption('/general/placement_mode') === 'mouse')
-		return clamp(pointer.x - width / 2, pointer.y - height / 2);
-	return clamp(area.x + (area.width - width) / 2, area.y + (area.height - height) / 2);
+	return clamp(best.x, best.y);
 };
 
 // clientSnapPosition () (moveresize.c) with snap_to_border and

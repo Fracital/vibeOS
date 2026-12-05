@@ -81,7 +81,9 @@ export class ApplicationsMenuView extends GtkToggleButton {
 				continue;
 			}
 			const label = node.kind === 'menu' ? node.name : node.label;
-			const item = node.icon ? new GtkImageMenuItem({ visible: true, label, src: node.icon }) : new GtkMenuItem({ visible: true, label });
+			const item = node.icon
+				? new GtkImageMenuItem({ visible: true, label, src: node.icon, ...(node.symbolic ? { symbolic: true } : {}) })
+				: new GtkMenuItem({ visible: true, label });
 			if (node.kind === 'menu') {
 				const child = new GtkMenu();
 				this.populate(child, node.children, activate);

@@ -53,18 +53,36 @@ export const closeIconNames = ['window-close-symbolic', 'window-close-symbolic.s
 export const XFW_ACTION_MENU_ICON_SIZE = 16;
 
 // the loaded images of the three image menu items (update_menu_item_image)
-export interface XfwActionMenuIcons { minimize: string; maximize: string; close: string }
+export interface XfwActionMenuIcons {
+	minimize: string;
+	maximize: string;
+	close: string;
+	symbolic?: { minimize: boolean; maximize: boolean; close: boolean };
+}
+
+export type XfwActionIconLookupResult = string | { url: string; symbolic?: boolean } | undefined;
 
 // update_menu_item_image's icon lookups, done where the icon theme lives
-export async function xfwWindowActionMenuIcons(lookup: (name: string, size: number) => Promise<string | undefined>): Promise<XfwActionMenuIcons> {
-	const first = async (names: readonly string[]) => {
+export async function xfwWindowActionMenuIcons(lookup: (name: string, size: number) => Promise<XfwActionIconLookupResult>): Promise<XfwActionMenuIcons> {
+	let hasSymbolicMeta = false;
+	const first = async (names: readonly string[]): Promise<{ url: string; symbolic: boolean }> => {
 		for (const name of names) {
-			const url = await lookup(name, XFW_ACTION_MENU_ICON_SIZE);
-			if (url) return url;
+			const res = await lookup(name, XFW_ACTION_MENU_ICON_SIZE);
+			if (!res) continue;
+			if (typeof res === 'string') return { url: res, symbolic: false };
+			hasSymbolicMeta = true;
+			if (res.url) return { url: res.url, symbolic: Boolean(res.symbolic) };
 		}
-		return '';
+		return { url: '', symbolic: false };
 	};
-	return { minimize: await first(minimizeIconNames), maximize: await first(maximizeIconNames), close: await first(closeIconNames) };
+	const [min, max, close] = await Promise.all([first(minimizeIconNames), first(maximizeIconNames), first(closeIconNames)]);
+	if (!hasSymbolicMeta) return { minimize: min.url, maximize: max.url, close: close.url };
+	return {
+		minimize: min.url,
+		maximize: max.url,
+		close: close.url,
+		symbolic: { minimize: min.symbolic, maximize: max.symbolic, close: close.symbolic },
+	};
 }
 
 // what the menu reads from its window and the workspace manager, as data

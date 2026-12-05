@@ -4,6 +4,7 @@ import { parseAsar, type AsarArchive } from './asar';
 import { BrowserWindow } from './browserWindow';
 import { createNodeShims, type NodeShimRegistry } from './nodeShims';
 import { createElectronRuntime, type ElectronAppRuntime } from './runtime';
+import { wispFetch } from './wispNet';
 
 export interface LaunchAsarAppOptions {
 	appId: string;
@@ -94,6 +95,11 @@ export function bootAsarArchive(
 	const resolvedVersion = manifest.version ?? '1.0.0';
 
 	BrowserWindow.setDesktopAPI(api);
+	const shims = createNodeShims({
+		appId: options.appId,
+		appPath,
+		asar,
+	});
 	const runtime = createElectronRuntime(api, {
 		appId: options.appId,
 		name: resolvedName,
@@ -101,12 +107,8 @@ export function bootAsarArchive(
 		appPath,
 		icon: options.icon,
 		asar,
+		fs: shims.fs,
 		deferReady: true,
-	});
-	const shims = createNodeShims({
-		appId: options.appId,
-		appPath,
-		asar,
 	});
 
 	const electronModule = {
@@ -120,6 +122,54 @@ export function bootAsarArchive(
 		globalThis.setTimeout(() => cb(...args), 0) as unknown as number;
 	const clearImmediateShim = (id: number): void => {
 		globalThis.clearTimeout(id);
+	};
+
+	const sandboxFetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+		const urlStr =
+			typeof input === 'string'
+				? input
+				: input instanceof URL
+					? input.href
+					: input && typeof input === 'object' && 'url' in input
+						? String(input.url)
+						: '';
+
+		if (urlStr.startsWith('file://')) {
+			try {
+				const filePath = decodeURIComponent(new URL(urlStr).pathname);
+				const norm = filePath.replace(/\\/g, '/');
+				const rel = norm.startsWith(`${appPath}/`) ? norm.slice(appPath.length + 1) : norm.replace(/^\/+/, '');
+				if (rel && asar.exists(rel) && asar.stat(rel).isFile()) {
+					const bytes = asar.readFile(rel);
+					return new Response(new Uint8Array(bytes), { status: 200 });
+				}
+				if (shims.fs.existsSync(filePath)) {
+					const data = shims.fs.readFileSync(filePath);
+					const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : new Uint8Array(data);
+					return new Response(bytes, { status: 200 });
+				}
+			} catch {
+				// Fall through to 404 response.
+			}
+			return new Response(null, { status: 404 });
+		}
+
+		const schemeMatch = urlStr.match(/^([a-z][a-z0-9+.-]*):\/\//i);
+		if (schemeMatch) {
+			const scheme = schemeMatch[1].toLowerCase();
+			if (scheme !== 'http' && scheme !== 'https' && runtime.protocol.isProtocolHandled(scheme)) {
+				const hit = await runtime._resolveProtocolUrl(urlStr);
+				if (hit) {
+					return new Response(new Uint8Array(hit.bytes), {
+						status: 200,
+						headers: { 'Content-Type': hit.mimeType },
+					});
+				}
+				return new Response(null, { status: 404 });
+			}
+		}
+
+		return wispFetch(input, init);
 	};
 
 	const loadModule = (relPath: string): unknown => {
@@ -188,6 +238,7 @@ export function bootAsarArchive(
 			'global',
 			'setImmediate',
 			'clearImmediate',
+			'fetch',
 			`${source}\n//# sourceURL=${fullFilename}`
 		);
 
@@ -201,7 +252,8 @@ export function bootAsarArchive(
 			shims.Buffer,
 			globalThis,
 			setImmediateShim,
-			clearImmediateShim
+			clearImmediateShim,
+			sandboxFetch
 		);
 		modRecord.loaded = true;
 		return modRecord.exports;

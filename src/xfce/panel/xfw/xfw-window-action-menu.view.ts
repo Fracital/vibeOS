@@ -41,8 +41,8 @@ export class XfwWindowActionMenu extends GtkMenu {
 			return item;
 		};
 
-		this.minItem = connect(this.createImageMenuItem('', icons.minimize), { action: 'minimize' }) as GtkImageMenuItem;
-		this.maxItem = connect(this.createImageMenuItem('', icons.maximize), { action: 'maximize' }) as GtkImageMenuItem;
+		this.minItem = connect(this.createImageMenuItem('', icons.minimize, icons.symbolic?.minimize), { action: 'minimize' }) as GtkImageMenuItem;
+		this.maxItem = connect(this.createImageMenuItem('', icons.maximize, icons.symbolic?.maximize), { action: 'maximize' }) as GtkImageMenuItem;
 		this.moveItem = connect(new GtkMenuItem({ visible: true, label: stripMnemonic('_Move') }), { action: 'move' });
 		this.resizeItem = connect(new GtkMenuItem({ visible: true, label: stripMnemonic('_Resize') }), { action: 'resize' });
 		this.append(new GtkSeparator({ visible: true }));
@@ -58,7 +58,7 @@ export class XfwWindowActionMenu extends GtkMenu {
 		this.moveWsSubmenu = new GtkMenu(properties);
 		this.moveWsItem.setSubmenu(this.moveWsSubmenu);
 		this.append(new GtkSeparator({ visible: true }));
-		this.closeItem = connect(this.createImageMenuItem(stripMnemonic('_Close'), icons.close), { action: 'close' }) as GtkImageMenuItem;
+		this.closeItem = connect(this.createImageMenuItem(stripMnemonic('_Close'), icons.close, icons.symbolic?.close), { action: 'close' }) as GtkImageMenuItem;
 
 		// gtk_widget_show_all and gtk_widget_hide: the items are built shown,
 		// the menu itself stays hidden until it pops up
@@ -67,8 +67,8 @@ export class XfwWindowActionMenu extends GtkMenu {
 
 	// create_image_menu_item: gtk_image_menu_item_new_with_mnemonic and
 	// update_menu_item_image at GTK_ICON_SIZE_MENU
-	private createImageMenuItem(label: string, icon: string): GtkImageMenuItem {
-		return new GtkImageMenuItem({ visible: true, label, src: icon, 'pixel-size': 16 });
+	private createImageMenuItem(label: string, icon: string, symbolic?: boolean): GtkImageMenuItem {
+		return new GtkImageMenuItem({ visible: true, label, src: icon, 'pixel-size': 16, ...(symbolic !== undefined ? { symbolic } : {}) });
 	}
 
 	// window_state_changed, window_capabilities_changed and

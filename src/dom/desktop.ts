@@ -439,7 +439,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	// current workspace other than SELF
 	const otherWindowRects = (self: HTMLElement | null): Rect[] =>
 		[...windowsLayer.querySelectorAll<HTMLElement>(':scope > .vo-window')]
-			.filter(node => node !== self && onCurrentWorkspace(node) && !node.classList.contains('vo-xfwm-fullscreen'))
+			.filter(node => node !== self && !node.hidden && !node.classList.contains('vo-window-closing') && onCurrentWorkspace(node) && !node.classList.contains('vo-xfwm-fullscreen'))
 			.map(elementRect);
 	const openWindow = (spec: WindowSpec): DesktopWindow => {
 		const outerWidth = Math.max(spec.geometryHints ? 1 : spec.minWidth ?? 220, spec.width ?? 500);

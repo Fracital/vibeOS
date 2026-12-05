@@ -122,7 +122,13 @@ const makeMockDesktopWindow = () => {
 		replaceChildren() {},
 	};
 	return {
-		element: { style: {}, isConnected: true, parentNode: null },
+		element: {
+			style: {},
+			dataset: {},
+			classList: { toggle() {}, add() {}, remove() {}, contains: () => false },
+			isConnected: true,
+			parentNode: null,
+		},
 		content,
 		setTitle() {},
 		setIcon() {},
@@ -265,6 +271,203 @@ for (const win of [...booted.runtime._ownedWindows]) {
 	win.destroy();
 }
 
+// 10. Wisp/libcurl transport (wispFetch), net.fetch, net.request, http/https shims
+const { wispFetch, resetWispTransport, WISP_ENDPOINT, LIBCURL_WASM_PATH } = await import('./wispNet.ts');
+
+const curlCalls = [];
+let loadedWasmUrl = null;
+let configuredWispUrl = null;
+const mockLibcurl = {
+	ready: false,
+	websocket_url: '',
+	async load_wasm(url) {
+		loadedWasmUrl = url;
+		this.ready = true;
+	},
+	set_websocket(url) {
+		configuredWispUrl = url;
+		this.websocket_url = url;
+	},
+	async fetch(url, init = {}) {
+		curlCalls.push({ url, init });
+		const method = (init.method || 'GET').toUpperCase();
+		if (method === 'HEAD') {
+			return new Response(null, {
+				status: 200,
+				statusText: 'OK',
+				headers: { 'x-via': 'wisp-head' },
+			});
+		}
+		if (method === 'POST') {
+			const bodyBytes = init.body instanceof Uint8Array ? init.body : new TextEncoder().encode(String(init.body || ''));
+			return new Response(bodyBytes, {
+				status: 201,
+				statusText: 'Created',
+				headers: { 'content-type': 'application/octet-stream', 'x-via': 'wisp-post' },
+			});
+		}
+		return new Response(JSON.stringify({ ok: true, url }), {
+			status: 200,
+			statusText: 'OK',
+			headers: { 'content-type': 'application/json', 'x-via': 'wisp-get' },
+		});
+	},
+};
+
+const prevLibcurl = globalThis.libcurl;
+globalThis.libcurl = mockLibcurl;
+resetWispTransport();
+
+try {
+	const ghRes = await wispFetch('https://github.com/Vendicated/Vencord/releases/latest');
+	assert.equal(loadedWasmUrl, LIBCURL_WASM_PATH, 'ensureWispTransport must load libcurl.wasm');
+	assert.equal(configuredWispUrl, WISP_ENDPOINT, 'ensureWispTransport must set wss://holywisp.fracit.al/');
+	assert.equal(ghRes.status, 200);
+	assert.equal(ghRes.headers.get('x-via'), 'wisp-get');
+	const ghJson = await ghRes.json();
+	assert.equal(ghJson.ok, true);
+
+	// HEAD request must succeed with null body
+	const headRes = await wispFetch('https://api.github.com/repos/Vendicated/Vencord', { method: 'HEAD' });
+	assert.equal(headRes.status, 200);
+	assert.equal(headRes.headers.get('x-via'), 'wisp-head');
+
+	// POST request with binary body
+	const payload = new Uint8Array([1, 2, 3, 4]);
+	const postRes = await wispFetch('https://discord.com/api/v9/test', {
+		method: 'POST',
+		headers: { 'X-Test': '1' },
+		body: payload,
+	});
+	assert.equal(postRes.status, 201);
+	const echoed = new Uint8Array(await postRes.arrayBuffer());
+	assert.deepEqual([...echoed], [1, 2, 3, 4]);
+
+	// AbortSignal rejection
+	const ac = new AbortController();
+	ac.abort();
+	await assert.rejects(() => wispFetch('https://github.com/aborted', { signal: ac.signal }), /aborted/i);
+
+	// Electron net.fetch: file:// resolves ASAR, https:// routes through Wisp
+	const asarPkgRes = await booted.runtime.net.fetch('file:///opt/vesktop/resources/app.asar/package.json');
+	assert.equal(asarPkgRes.status, 200);
+	const asarPkgJson = await asarPkgRes.json();
+	assert.equal(asarPkgJson.name, 'vesktop');
+
+	const netGhRes = await booted.runtime.net.fetch('https://github.com/Vendicated/Vencord');
+	assert.equal(netGhRes.status, 200);
+	assert.equal(netGhRes.headers.get('x-via'), 'wisp-get');
+
+	// Electron net.request: full ClientRequest EventEmitter over Wisp
+	const netReqResult = await new Promise((resolve, reject) => {
+		const req = booted.runtime.net.request({
+			method: 'POST',
+			url: 'https://api.github.com/echo',
+		});
+		req.setHeader('Content-Type', 'text/plain');
+		assert.equal(req.getHeader('content-type'), 'text/plain');
+		req.on('error', reject);
+		req.on('response', (res) => {
+			const chunks = [];
+			res.on('data', (c) => chunks.push(c));
+			res.on('end', () => {
+				resolve({
+					statusCode: res.statusCode,
+					via: res.headers['x-via'],
+					body: Buffer.concat(chunks).toString('utf8'),
+				});
+			});
+		});
+		req.write('hello-wisp');
+		req.end();
+	});
+	assert.equal(netReqResult.statusCode, 201);
+	assert.equal(netReqResult.via, 'wisp-post');
+	assert.equal(netReqResult.body, 'hello-wisp');
+
+	// Node shims https.get over Wisp
+	const httpsMod = booted.shims.resolveBuiltin('https');
+	const httpsResult = await new Promise((resolve, reject) => {
+		const req = httpsMod.get('https://api.github.com/repos/Vencord/Vesktop', (res) => {
+			const chunks = [];
+			res.on('data', (c) => chunks.push(c));
+			res.on('end', () => {
+				resolve({
+					statusCode: res.statusCode,
+					body: JSON.parse(Buffer.concat(chunks).toString('utf8')),
+				});
+			});
+		});
+		req.on('error', reject);
+	});
+	assert.equal(httpsResult.statusCode, 200);
+	assert.equal(httpsResult.body.ok, true);
+} finally {
+	globalThis.libcurl = prevLibcurl;
+	resetWispTransport();
+}
+
+// 11. Expanded Electron API coverage checks
+assert.equal(booted.runtime.app.getName(), 'Vesktop');
+assert.equal(booted.runtime.app.requestSingleInstanceLock(), true);
+assert.equal(booted.runtime.app.hasSingleInstanceLock(), true);
+booted.runtime.app.releaseSingleInstanceLock();
+assert.equal(booted.runtime.app.hasSingleInstanceLock(), false);
+assert.ok(Array.isArray(booted.runtime.app.getPreferredSystemLanguages()));
+assert.ok(booted.runtime.app.dock && typeof booted.runtime.app.dock.setBadge === 'function');
+const gpuInfo = await booted.runtime.app.getGPUInfo('basic');
+assert.ok(gpuInfo && typeof gpuInfo === 'object');
+
+// Session cookies + preloads
+await booted.runtime.session.defaultSession.cookies.set({
+	url: 'https://discord.com',
+	name: 'token',
+	value: 'abc',
+});
+const gotCookies = await booted.runtime.session.defaultSession.cookies.get({ name: 'token' });
+assert.equal(gotCookies.length, 1);
+assert.equal(gotCookies[0].value, 'abc');
+booted.runtime.session.defaultSession.setPreloads(['/opt/vesktop/preload.js']);
+assert.deepEqual(booted.runtime.session.defaultSession.getPreloads(), ['/opt/vesktop/preload.js']);
+
+// nativeImage PNG IHDR size parsing from real Vesktop static/tray.png
+const trayImg = booted.runtime.nativeImage.createFromPath('/opt/vesktop/resources/app.asar/static/tray.png');
+assert.equal(trayImg.isEmpty(), false);
+const traySize = trayImg.getSize();
+assert.ok(traySize.width > 0 && traySize.height > 0, `expected real PNG dimensions, got ${JSON.stringify(traySize)}`);
+
+// MessageChannelMain
+const mc = new booted.runtime.MessageChannelMain();
+const mcMsg = await new Promise((resolve) => {
+	mc.port2.on('message', (ev) => resolve(ev.data));
+	mc.port1.postMessage({ hello: 'electron' });
+});
+assert.deepEqual(mcMsg, { hello: 'electron' });
+mc.port1.close();
+mc.port2.close();
+
+// Tray, Menu, powerMonitor, crashReporter, webFrame, webUtils, contentTracing, View, BaseWindow
+const menu = booted.runtime.Menu.buildFromTemplate([
+	{ id: 'open', label: 'Open Vesktop' },
+	{ type: 'separator' },
+	{ label: 'Sub', submenu: [{ id: 'sub1', label: 'Nested' }] },
+]);
+assert.ok(menu.getMenuItemById('sub1'), 'Menu.getMenuItemById must search submenus');
+const tray = new booted.runtime.Tray(trayImg);
+tray.setToolTip('Vesktop');
+tray.setContextMenu(menu);
+assert.equal(tray.isDestroyed(), false);
+tray.destroy();
+assert.equal(tray.isDestroyed(), true);
+
+assert.equal(booted.runtime.powerMonitor.getSystemIdleState(60), 'active');
+assert.equal(booted.runtime.webUtils.getPathForFile({ path: '/tmp/a.txt' }), '/tmp/a.txt');
+booted.runtime.crashReporter.addExtraParameter('app', 'vesktop');
+assert.equal(booted.runtime.crashReporter.getParameters().app, 'vesktop');
+const view = new booted.runtime.View();
+view.setBounds({ x: 0, y: 0, width: 400, height: 300 });
+assert.equal(view.getBounds().width, 400);
+
 console.log(
-	`PASS: parsed & booted vesktop@${pkg.version} app.asar (${allFiles.length} files, main.js=${mainStat.size} bytes, tray.png=${png.byteLength} bytes, splash.webp=${protoSplash.bytes.byteLength} bytes)`
+	`PASS: parsed & booted vesktop@${pkg.version} app.asar (${allFiles.length} files, main.js=${mainStat.size} bytes, tray.png=${png.byteLength} bytes ${traySize.width}x${traySize.height}, splash.webp=${protoSplash.bytes.byteLength} bytes, wispCalls=${curlCalls.length})`
 );

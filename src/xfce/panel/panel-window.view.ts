@@ -48,6 +48,19 @@ function installPanelBaseCss(document: Document): void {
 	padding: 0 6px;
 	border-radius: 0;
 }
+.xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button.panel-applicationsmenu-button:hover,
+.xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button.panel-clock-button:hover,
+.xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button.panel-actions-button:hover {
+	background-color: rgba(0, 0, 0, 0.17);
+	background-image: none;
+}
+.xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button.panel-applicationsmenu-button.checked,
+.xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button.panel-clock-button.checked,
+.xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button.panel-actions-button.checked {
+	background-color: var(--vgtk-color-theme_selected_bg_color, #5294e2);
+	background-image: none;
+	color: var(--vgtk-color-theme_selected_fg_color, #ffffff);
+}
 .xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button#applicationmenu-button > .g-box > .g-label,
 .xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button#applicationmenu-button > .g-box > .g-image,
 .xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button#clock-button > .g-label,

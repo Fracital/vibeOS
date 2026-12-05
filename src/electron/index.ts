@@ -29,12 +29,25 @@ export {
 	type ElectronAppRuntime,
 	type ElectronClipboard,
 	type ElectronCommandLine,
+	type ElectronCookie,
 	type ElectronDisplay,
+	type ElectronDock,
+	type ElectronMenuInstance,
 	type ElectronNativeImage,
 	type ElectronNativeTheme,
+	type ElectronNetClientRequest,
 	type ElectronRuntimeMeta,
+	type ElectronSession,
 	type ElectronShell,
 } from './runtime';
+export {
+	ensureWispTransport,
+	resetWispTransport,
+	wispFetch,
+	LIBCURL_WASM_PATH,
+	WISP_ENDPOINT,
+	type LibcurlGlobal,
+} from './wispNet';
 export {
 	BrowserWindow,
 	type BrowserWindowBounds,
