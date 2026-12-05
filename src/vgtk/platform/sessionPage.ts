@@ -153,7 +153,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	function disposeView(id:string):void{
 		logoutGrabs.release(id);
 		const view=views.get(id);if(!view)return;views.delete(id);
-		if(view.window){view.window.element.hidden=true;view.window.element.inert=true;}
+		if(view.window){view.window.element.classList.add('vo-window-closing');view.window.element.hidden=true;view.window.element.inert=true;}
 		view.approved=true;view.observer?.disconnect();
 		for(const close of [...(view.children??[])])close();
 		try{view.program?.dispose?.();}finally{view.unmount?.();view.window?.close();view.root.remove();}
@@ -382,8 +382,8 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		// frame shown kept appfinder visible 1.1 to 4.6 s after Return or
 		// Escape (wasm under 0.5 s). A failed close shows it again.
 		const hidden=!negotiable&&!!win&&!win.element.hidden;
-		if(hidden){win.element.hidden=true;win.element.inert=true;}
-		const reshow=()=>{if(hidden&&views.get(id)===view){win.element.hidden=false;win.element.inert=false;}};
+		if(hidden){win.element.classList.add('vo-window-closing');win.element.hidden=true;win.element.inert=true;}
+		const reshow=()=>{if(hidden&&views.get(id)===view){win.element.classList.remove('vo-window-closing');win.element.hidden=false;win.element.inert=false;}};
 		void rpc.call<boolean>('view.closed',[id,geometry],[],negotiable?null:undefined).then(approved=>{if(views.get(id)!==view)return;if(approved)disposeView(id);else{view.closing=false;reshow();}},error=>{view.closing=false;reshow();console.error('Native view close failed',id,error);});
 	}
 	const themeStyles=new Map<string,HTMLStyleElement>(),themeGenerations=new Map<string,number>();

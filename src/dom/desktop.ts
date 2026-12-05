@@ -689,6 +689,9 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		const close = (force = false) => {
 			if(closed || (!force && spec.beforeClose && spec.beforeClose() === false))return;
 			closed = true;
+			// Hide the entire frame synchronously before teardown removes backgrounds or surfaces
+			// so window titlebar buttons never flash without a frame behind them.
+			element.classList.add('vo-window-closing');
 			clientPaint?.dispose();
 			releaseProcess();
 			try { onDestroy?.(); } finally {

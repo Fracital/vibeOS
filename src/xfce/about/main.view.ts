@@ -15,95 +15,127 @@ const padding = (size: number) => ({ 'margin-top': size, 'margin-bottom': size, 
 
 const xfce4AboutCss = `
 .xfce4-about {
-	background-color: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #f5f6f7));
-	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #5c616c));
+	background-color: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #383c4a));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
 	font-size: 13px;
 	box-sizing: border-box;
 }
-.xfce4-about .g-notebook > .g-tabs {
-	gap: 0;
-	border-bottom: 1px solid var(--vgtk-color-borders, #cfd6e6);
+.xfce4-about .g-notebook {
+	background: transparent;
+	border: none;
 }
-.xfce4-about .g-notebook > .g-tabs > .g-tab {
-	padding: 6px 12px;
+.xfce4-about .g-notebook > .g-header {
+	background: transparent;
+	border: none;
+	border-bottom: 1px solid var(--vgtk-color-borders, #2b2e39);
+	padding: 0;
+}
+.xfce4-about .g-notebook > .g-header > .g-tabs {
+	gap: 1px;
+	margin: 0;
+	padding: 0;
+	border: none;
+	background: transparent;
+}
+.xfce4-about .g-notebook > .g-header > .g-tabs > .g-tab {
+	padding: 5px 12px;
+	margin: 0;
 	border: 1px solid transparent;
 	border-bottom: none;
 	border-radius: 2px 2px 0 0;
-	color: var(--vgtk-color-insensitive_fg_color, #8b8f99);
+	color: var(--vgtk-color-insensitive_fg_color, #8b92a1);
 	background: transparent;
+	box-shadow: none !important;
+	font-weight: 400;
 }
-.xfce4-about .g-notebook > .g-tabs > .g-tab[aria-selected="true"],
-.xfce4-about .g-notebook > .g-tabs > .g-tab.active {
-	background-color: var(--vgtk-color-theme_base_color, var(--gtk-base, #ffffff));
-	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #5c616c));
-	border-color: var(--vgtk-color-borders, #cfd6e6);
+.xfce4-about .g-notebook > .g-header > .g-tabs > .g-tab:hover {
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
+}
+.xfce4-about .g-notebook > .g-header > .g-tabs > .g-tab.checked,
+.xfce4-about .g-notebook > .g-header > .g-tabs > .g-tab[aria-selected="true"] {
+	background-color: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #383c4a));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
+	border: 1px solid var(--vgtk-color-borders, #2b2e39);
+	border-bottom: 1px solid var(--vgtk-color-theme_bg_color, var(--gtk-bg, #383c4a));
 	margin-bottom: -1px;
-	padding-bottom: 7px;
+	box-shadow: none !important;
 }
-.xfce4-about .g-notebook > .g-pages {
-	background-color: var(--vgtk-color-theme_base_color, var(--gtk-base, #ffffff));
-	border: 1px solid var(--vgtk-color-borders, #cfd6e6);
+.xfce4-about .g-notebook > .g-stack {
+	background-color: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #383c4a));
+	border: 1px solid var(--vgtk-color-borders, #2b2e39);
 	border-top: none;
 	border-radius: 0 0 2px 2px;
 }
 .xfce4-about .xfce4-about-system {
-	display: flex;
-	flex-direction: row;
-	align-items: flex-start;
+	display: flex !important;
+	flex-direction: row !important;
+	align-items: flex-start !important;
 	gap: 24px;
-	padding: 20px 24px;
-	background-color: var(--vgtk-color-theme_base_color, var(--gtk-base, #ffffff));
+	padding: 20px 24px 24px 18px;
+	background-color: transparent;
 	box-sizing: border-box;
 }
 .xfce4-about .xfce4-about-system-logo {
-	flex: 0 0 56px;
-	display: flex;
+	flex: 0 0 128px !important;
+	width: 128px !important;
+	display: flex !important;
 	justify-content: center;
-	align-items: flex-start;
+	align-items: flex-start !important;
+	align-self: flex-start !important;
 	padding-top: 2px;
 }
 .xfce4-about .xfce4-about-system-logo img {
-	width: 56px !important;
-	height: 56px !important;
+	width: 128px !important;
+	height: 128px !important;
 	object-fit: contain;
 	display: block;
 }
 .xfce4-about .xfce4-about-system-groups {
-	display: flex;
-	flex-direction: column;
-	gap: 12px;
+	display: flex !important;
+	flex-direction: column !important;
+	gap: 18px;
 	flex: 1 1 auto;
 	min-width: 0;
+	align-self: flex-start !important;
 }
 .xfce4-about .xfce4-about-system-group {
-	display: grid;
-	grid-template-columns: 124px minmax(0, 1fr);
+	display: grid !important;
+	grid-template-columns: 118px minmax(0, 1fr);
 	column-gap: 12px;
-	row-gap: 5px;
+	row-gap: 6px;
 	align-items: baseline;
 }
 .xfce4-about .xfce4-about-system-key {
-	color: var(--vgtk-color-insensitive_fg_color, #8b8f99);
+	color: var(--vgtk-color-insensitive_fg_color, #8b92a1);
 	text-align: right;
-	font-size: 12.5px;
+	font-size: 13px;
 	white-space: nowrap;
 }
 .xfce4-about .xfce4-about-system-val {
-	color: var(--vgtk-color-theme_text_color, var(--vgtk-color-theme_fg_color, #5c616c));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
 	text-align: left;
-	font-size: 12.5px;
+	font-size: 13px;
 	word-break: break-word;
 }
 .xfce4-about .xfce4-about-actions {
-	padding: 4px 6px 6px;
+	padding: 6px 6px 6px;
 	align-items: center;
 	box-sizing: border-box;
 }
 .xfce4-about .xfce4-about-actions button {
 	min-height: 28px;
-	min-width: 72px;
+	min-width: 78px;
 	padding: 4px 12px;
 	box-sizing: border-box;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+}
+.xfce4-about .xfce4-about-actions button img {
+	width: 16px !important;
+	height: 16px !important;
+	flex: 0 0 16px;
 }
 `;
 
@@ -140,13 +172,15 @@ function buildSystemTab(icon: (name: string, size: number) => GtkImage): GtkScro
 			['GPU', 'WebGL / Software Renderer'],
 		],
 	];
-	const page = new GtkBox({ orientation: 'horizontal', spacing: 18, visible: true });
+	const page = new GtkBox({ orientation: 'horizontal', spacing: 24, visible: true });
 	page.addCssClass('xfce4-about-system');
-	const logoWrap = new GtkBox({ orientation: 'vertical', visible: true });
+	const logoWrap = new GtkBox({ orientation: 'vertical', visible: true, valign: 'start' });
 	logoWrap.addCssClass('xfce4-about-system-logo');
-	logoWrap.packStart(icon('xfce4-logo', 56), false, false);
+	const logoImg = icon('xfce4-logo', 128);
+	logoImg.setProperty('valign', 'start');
+	logoWrap.packStart(logoImg, false, false);
 	page.packStart(logoWrap, false, false);
-	const groupsBox = new GtkBox({ orientation: 'vertical', spacing: 12, visible: true });
+	const groupsBox = new GtkBox({ orientation: 'vertical', spacing: 18, visible: true, valign: 'start' });
 	groupsBox.addCssClass('xfce4-about-system-groups');
 	for (const rows of groups) {
 		const grid = new GtkGrid({ visible: true, 'column-spacing': 12, 'row-spacing': 5 });
@@ -479,11 +513,23 @@ export function createView(context: ViewContext): ViewProgram {
 	};
 	const actions = new GtkBox({ orientation: 'horizontal', spacing: 6, visible: true });
 	actions.addCssClass('xfce4-about-actions');
-	for (const [title, click] of [['Help', () => xfceAboutHelp(context)], ['Close', () => context.requestClose()]] as const) {
-		const button = new GtkButton({ label: title, visible: true });
+	for (const [title, iconName, click] of [
+		['Help', 'help-browser', () => xfceAboutHelp(context)],
+		['Close', null, () => context.requestClose()],
+	] as const) {
+		const button = new GtkButton({ visible: true });
+		if (iconName) {
+			const box = new GtkBox({ orientation: 'horizontal', spacing: 6, visible: true, halign: 'center', valign: 'center' });
+			box.packStart(icon(iconName, 16), false, false);
+			box.packStart(new GtkLabel({ label: title, visible: true }), false, false);
+			button.add(box);
+			button.addCssClass('image-button');
+		} else {
+			button.setLabel(title);
+		}
 		button.addCssClass('text-button');
 		button.element.style.boxSizing = 'border-box';
-		button.element.style.minWidth = '72px';
+		button.element.style.minWidth = '78px';
 		button.element.style.minHeight = '28px';
 		button.connect('clicked', click);
 		if (title === 'Help') actions.packStart(button, false, false);

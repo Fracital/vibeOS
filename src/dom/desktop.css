@@ -304,8 +304,17 @@
    one loses its scroll position and its focus */
 .vo-window[hidden] {
 	visibility: hidden;
+	opacity: 0;
 	pointer-events: none;
 	transition: none;
+}
+
+.vo-window.vo-window-closing {
+	display: none !important;
+	visibility: hidden !important;
+	opacity: 0 !important;
+	pointer-events: none !important;
+	transition: none !important;
 }
 
 .vo-window.vo-window-loading {
