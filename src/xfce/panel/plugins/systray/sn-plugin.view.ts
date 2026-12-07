@@ -27,6 +27,8 @@ export class SnPluginView extends GtkContainer {
 	readonly config: SnConfig;
 	readonly snBox: SnBoxView;
 	readonly button: GtkToggleButton;
+	private readonly externalHost: HTMLDivElement;
+	private readonly onExternalChanged: () => void;
 	private readonly buttons = new Map<number, SnButtonView>();
 	private readonly host: SnButtonHost;
 	private hasHiddenSystrayItems = false;
@@ -58,6 +60,26 @@ export class SnPluginView extends GtkContainer {
 		// Add statusnotifier box
 		this.snBox = new SnBoxView(this.config, () => this.snboxHasHiddenCb());
 		this.add(this.snBox);
+		// Host container for Electron / in-process StatusNotifier tray items (e.g. Vesktop)
+		this.externalHost = this.element.ownerDocument.createElement('div');
+		this.externalHost.className = 'vo-xfce-systray-external';
+		this.externalHost.setAttribute('data-xfce-systray', 'true');
+		this.externalHost.setAttribute('role', 'group');
+		this.externalHost.setAttribute('aria-label', 'Status tray items');
+		this.externalHost.style.position = 'absolute';
+		this.externalHost.style.display = 'inline-flex';
+		this.externalHost.style.alignItems = 'center';
+		this.externalHost.style.justifyContent = 'center';
+		this.externalHost.style.gap = '2px';
+		this.externalHost.style.padding = '0 2px';
+		this.externalHost.style.boxSizing = 'border-box';
+		this.element.appendChild(this.externalHost);
+		this.onExternalChanged = () => {
+			queueMicrotask(() => this.changed());
+		};
+		if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+			window.addEventListener('vibeos:systray-changed', this.onExternalChanged);
+		}
 		// Systray arrow button
 		this.button = new GtkToggleButton({visible: false, relief: 'none', label: arrowGlyphs.right});
 		this.button.addCssClass('panel-arrow-button');
@@ -124,10 +146,17 @@ export class SnPluginView extends GtkContainer {
 		return boxSpacing + (this.horizontal ? this.button.getPreferredWidth().natural : this.button.getPreferredHeight().natural);
 	}
 
+	private externalLength(): number {
+		const count = this.externalHost.childElementCount;
+		if (count <= 0) return 0;
+		return count * 24 + 4;
+	}
+
 	override getPreferredWidth(): {minimum: number; natural: number} {
 		const box = this.snBox.getPreferredWidth();
 		if (this.horizontal) {
-			const length = box.natural + this.arrowLength();
+			const ext = this.externalLength();
+			const length = box.natural + ext + this.arrowLength();
 			return {minimum: length, natural: length};
 		}
 		return box;
@@ -136,7 +165,8 @@ export class SnPluginView extends GtkContainer {
 	override getPreferredHeight(): {minimum: number; natural: number} {
 		const box = this.snBox.getPreferredHeight();
 		if (!this.horizontal) {
-			const length = box.natural + this.arrowLength();
+			const ext = this.externalLength();
+			const length = box.natural + ext + this.arrowLength();
 			return {minimum: length, natural: length};
 		}
 		return box;
@@ -146,18 +176,39 @@ export class SnPluginView extends GtkContainer {
 	override sizeAllocate(rect: {x: number; y: number; width: number; height: number}): void {
 		super.sizeAllocate(rect);
 		const arrow = this.arrowLength();
+		const ext = this.externalLength();
 		const along = this.horizontal ? rect.width : rect.height;
-		const boxLength = Math.max(0, along - arrow);
+		const boxLength = Math.max(0, along - arrow - ext);
 		if (this.horizontal) this.snBox.sizeAllocate({x: 0, y: 0, width: boxLength, height: rect.height});
 		else this.snBox.sizeAllocate({x: 0, y: 0, width: rect.width, height: boxLength});
+		if (ext > 0) {
+			this.externalHost.style.display = 'inline-flex';
+			this.externalHost.style.flexDirection = this.horizontal ? 'row' : 'column';
+			if (this.horizontal) {
+				this.externalHost.style.left = `${boxLength}px`;
+				this.externalHost.style.top = '0px';
+				this.externalHost.style.width = `${ext}px`;
+				this.externalHost.style.height = `${rect.height}px`;
+			} else {
+				this.externalHost.style.left = '0px';
+				this.externalHost.style.top = `${boxLength}px`;
+				this.externalHost.style.width = `${rect.width}px`;
+				this.externalHost.style.height = `${ext}px`;
+			}
+		} else {
+			this.externalHost.style.display = 'none';
+		}
 		if (arrow) {
 			const length = arrow - boxSpacing;
-			if (this.horizontal) this.button.sizeAllocate({x: boxLength + boxSpacing, y: 0, width: length, height: rect.height});
-			else this.button.sizeAllocate({x: 0, y: boxLength + boxSpacing, width: rect.width, height: length});
+			if (this.horizontal) this.button.sizeAllocate({x: boxLength + ext + boxSpacing, y: 0, width: length, height: rect.height});
+			else this.button.sizeAllocate({x: 0, y: boxLength + ext + boxSpacing, width: rect.width, height: length});
 		}
 	}
 
 	override destroy(): void {
+		if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+			window.removeEventListener('vibeos:systray-changed', this.onExternalChanged);
+		}
 		for (const button of this.buttons.values()) button.destroy();
 		this.buttons.clear();
 		super.destroy();

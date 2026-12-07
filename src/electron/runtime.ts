@@ -621,8 +621,20 @@ function isDarkGtkTheme(): boolean {
 	return true;
 }
 
+function notifySystrayChanged(): void {
+	if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent !== 'undefined') {
+		window.dispatchEvent(new CustomEvent('vibeos:systray-changed'));
+	}
+}
+
 function findPanelTrayContainer(): HTMLElement | null {
 	if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return null;
+
+	// Prefer the real XFCE Panel Status Tray plugin (SnPluginView) right next to the clock.
+	const xfceSystray = document.querySelector('[data-xfce-systray="true"]') as HTMLElement | null;
+	if (xfceSystray && xfceSystray.isConnected) {
+		return xfceSystray;
+	}
 
 	const existing = document.querySelector('.vo-electron-tray') as HTMLElement | null;
 	if (existing && existing.isConnected) {
@@ -630,8 +642,6 @@ function findPanelTrayContainer(): HTMLElement | null {
 	}
 
 	const panelRight =
-		(document.querySelector('.xfce4-panel .g-box.horizontal') as HTMLElement | null) ||
-		(document.querySelector('.xfce4-panel') as HTMLElement | null) ||
 		(document.querySelector('.vo-panel-right') as HTMLElement | null) ||
 		(document.querySelector('.vo-panel') as HTMLElement | null);
 
@@ -1694,7 +1704,7 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 
 		private _resolveImageUrl(image: unknown): string {
 			if (typeof image === 'string') {
-				if (image.startsWith('data:') || image.startsWith('http://') || image.startsWith('https://') || image.startsWith('/')) {
+				if (/^(?:data:|http:\/\/|https:\/\/|blob:|\/tango\/|\/electron-apps\/|\/stomp-bookmarks\/|\/themes\/)/i.test(image)) {
 					return image;
 				}
 				const loaded = nativeImageMod.createFromPath(image);
@@ -1779,6 +1789,7 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 			container.appendChild(btn);
 			this.buttonEl = btn;
 			this.imgEl = img;
+			notifySystrayChanged();
 		}
 
 		public setToolTip(tip: string): void {
@@ -1848,6 +1859,7 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 				if (parent && parent.classList.contains('vo-electron-tray') && parent.childElementCount === 0) {
 					parent.remove();
 				}
+				notifySystrayChanged();
 			}
 			this.removeAllListeners();
 		}
