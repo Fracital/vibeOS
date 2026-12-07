@@ -1317,104 +1317,150 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 
 	function renderPopupMenuDom(
 		menu: MenuShim,
-		options?: { window?: unknown; x?: number; y?: number; callback?: () => void }
+		options?: { window?: unknown; x?: number; y?: number; callback?: () => void; _isViewportCoords?: boolean }
 	): void {
 		if (typeof document === 'undefined' || !document.body || typeof document.createElement !== 'function') {
 			return;
 		}
 		closeActivePopupMenu();
+		// Also close any other Electron or fallback context menus currently mounted.
+		for (const stale of document.querySelectorAll('.vo-electron-menu, .vo-electron-fallback-ctxmenu, [data-vo-electron-menu]')) {
+			stale.remove();
+		}
 
-		const dark = isDarkGtkTheme();
+		// Use the real GTK3 popup surface + .g-menu DOM structure so the live XFCE
+		// GTK3 theme (Arc-Dark / Adwaita / etc.) paints it identically to native menus.
+		const surface = document.createElement('div');
+		surface.className = 'vgtk-theme g-window background csd popup vgtk-menu-surface vo-electron-menu';
+		surface.setAttribute('data-vgtk', '');
+		surface.setAttribute('data-vo-electron-menu', 'true');
+		surface.style.position = 'fixed';
+		surface.style.display = 'flex';
+		surface.style.flexDirection = 'column';
+		surface.style.zIndex = '99999';
+		surface.style.pointerEvents = 'none';
+		surface.style.boxSizing = 'content-box';
+		surface.style.margin = '0';
+		surface.style.border = '0';
+		surface.style.background = 'transparent';
+		surface.style.boxShadow = 'none';
+
+		const decoration = document.createElement('div');
+		decoration.className = 'g-decoration';
+		decoration.style.position = 'absolute';
+		decoration.style.inset = '0';
+		decoration.style.margin = '0';
+		decoration.style.pointerEvents = 'none';
+
 		const popup = document.createElement('div');
-		popup.className = 'vo-electron-menu';
+		popup.className = 'g-menu';
 		popup.setAttribute('role', 'menu');
-		popup.style.position = 'fixed';
-		popup.style.zIndex = '99999';
-		popup.style.minWidth = '168px';
-		popup.style.maxWidth = '280px';
-		popup.style.padding = '4px 0';
-		popup.style.borderRadius = '4px';
-		popup.style.fontFamily = 'var(--vo-font-sans, "Noto Sans", sans-serif)';
-		popup.style.fontSize = '12px';
-		popup.style.lineHeight = '1.35';
-		popup.style.background = dark ? 'var(--vo-menu-bg, #2b2d30)' : 'var(--vo-menu-bg, #f7f7f7)';
-		popup.style.color = dark ? 'var(--vo-menu-fg, #e8eaed)' : 'var(--vo-menu-fg, #222222)';
-		popup.style.border = dark ? '1px solid rgba(255,255,255,0.14)' : '1px solid rgba(0,0,0,0.16)';
-		popup.style.boxShadow = '0 4px 16px rgba(0,0,0,0.38)';
-		popup.style.userSelect = 'none';
+		popup.setAttribute('data-vgtk', '');
+		popup.tabIndex = -1;
+		popup.style.position = 'relative';
+		popup.style.display = 'flex';
+		popup.style.flexDirection = 'column';
+		popup.style.zIndex = '1';
+		popup.style.pointerEvents = 'auto';
+		popup.style.margin = '0';
+		popup.style.minWidth = '160px';
+		popup.style.maxWidth = '320px';
+		popup.style.outline = 'none';
+		popup.style.boxShadow = '0 2px 8px rgba(0, 0, 0, 0.32)';
 
-		const hoverBg = dark ? 'rgba(82, 148, 226, 0.28)' : 'rgba(82, 148, 226, 0.18)';
-		const sepColor = dark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.12)';
+		surface.appendChild(decoration);
+		surface.appendChild(popup);
+
+		const hasToggleColumn = menu.items.some(
+			(it) => it.visible !== false && (it.type === 'checkbox' || it.type === 'radio')
+		);
+		const selectableRows: HTMLElement[] = [];
+		let selectedIdx = -1;
+
+		const selectRow = (idx: number): void => {
+			if (selectedIdx >= 0 && selectableRows[selectedIdx]) {
+				selectableRows[selectedIdx].removeAttribute('data-vgtk-menu-selected');
+			}
+			selectedIdx = idx;
+			if (selectedIdx >= 0 && selectableRows[selectedIdx]) {
+				selectableRows[selectedIdx].setAttribute('data-vgtk-menu-selected', '');
+			}
+		};
 
 		const populate = (container: HTMLElement, items: Record<string, unknown>[]): void => {
 			for (const item of items) {
 				if (item.visible === false) continue;
 				if (item.type === 'separator') {
 					const hr = document.createElement('div');
+					hr.className = 'g-separator g-separatormenuitem';
 					hr.setAttribute('role', 'separator');
-					hr.style.height = '1px';
-					hr.style.margin = '4px 8px';
-					hr.style.background = sepColor;
+					hr.setAttribute('data-vgtk', '');
 					container.appendChild(hr);
 					continue;
 				}
 
-				const row = document.createElement('button');
-				row.type = 'button';
+				const row = document.createElement('div');
+				row.className = 'g-menuitem';
 				row.setAttribute('role', 'menuitem');
+				row.setAttribute('data-vgtk', '');
+				row.tabIndex = -1;
 				const enabled = item.enabled !== false;
-				row.disabled = !enabled;
-				row.style.display = 'flex';
-				row.style.alignItems = 'center';
-				row.style.justifyContent = 'space-between';
-				row.style.gap = '10px';
-				row.style.width = '100%';
-				row.style.padding = '5px 12px';
-				row.style.border = 'none';
-				row.style.background = 'transparent';
-				row.style.color = 'inherit';
-				row.style.font = 'inherit';
-				row.style.textAlign = 'left';
-				row.style.cursor = enabled ? 'pointer' : 'default';
-				row.style.opacity = enabled ? '1' : '0.45';
+				if (!enabled) {
+					row.setAttribute('aria-disabled', 'true');
+				}
+				row.style.outline = 'none';
 
-				const left = document.createElement('span');
-				left.style.display = 'inline-flex';
-				left.style.alignItems = 'center';
-				left.style.gap = '6px';
-
-				if (item.type === 'checkbox' || item.type === 'radio') {
-					const mark = document.createElement('span');
-					mark.style.display = 'inline-block';
-					mark.style.width = '12px';
-					mark.textContent = item.checked ? (item.type === 'radio' ? '*' : 'v') : '';
-					left.appendChild(mark);
+				if (hasToggleColumn) {
+					const indicator = document.createElement('span');
+					if (item.type === 'checkbox' || item.type === 'radio') {
+						indicator.className = item.type === 'radio' ? 'g-radio' : 'g-check';
+						indicator.setAttribute('data-vgtk', '');
+						if (item.checked) {
+							indicator.classList.add('checked');
+							indicator.setAttribute('aria-checked', 'true');
+						}
+						indicator.style.marginInlineEnd = '6px';
+					} else {
+						indicator.style.display = 'inline-block';
+						indicator.style.width = '16px';
+						indicator.style.minWidth = '16px';
+						indicator.style.marginInlineEnd = '6px';
+						indicator.style.flexShrink = '0';
+					}
+					row.appendChild(indicator);
 				}
 
 				const label = document.createElement('span');
-				label.textContent = String(item.label ?? item.role ?? '');
-				left.appendChild(label);
-				row.appendChild(left);
+				label.className = 'g-label';
+				label.setAttribute('data-vgtk', '');
+				label.style.flex = '1 1 auto';
+				label.style.textAlign = 'left';
+				label.style.whiteSpace = 'nowrap';
+				label.textContent = String(item.label ?? item.role ?? '').replace(/&([^&])/g, '$1');
+				row.appendChild(label);
 
 				if (item.submenu) {
 					const arrow = document.createElement('span');
-					arrow.textContent = '>';
-					arrow.style.opacity = '0.7';
+					arrow.className = 'g-arrow right vgtk-menu-arrow';
+					arrow.setAttribute('data-vgtk', '');
+					arrow.style.marginInlineStart = '12px';
+					arrow.textContent = '\u25B8';
 					row.appendChild(arrow);
 				} else if (typeof item.accelerator === 'string' && item.accelerator) {
 					const acc = document.createElement('span');
-					acc.textContent = item.accelerator;
-					acc.style.opacity = '0.55';
-					acc.style.fontSize = '11px';
+					acc.className = 'g-accelerator';
+					acc.textContent = item.accelerator.replace(/CommandOrControl/gi, 'Ctrl');
 					row.appendChild(acc);
 				}
 
 				if (enabled) {
-					row.addEventListener('mouseenter', () => {
-						row.style.background = hoverBg;
+					const rowIndex = selectableRows.length;
+					selectableRows.push(row);
+					row.addEventListener('pointerenter', () => {
+						selectRow(rowIndex);
 					});
-					row.addEventListener('mouseleave', () => {
-						row.style.background = 'transparent';
+					row.addEventListener('pointerleave', () => {
+						if (selectedIdx === rowIndex) selectRow(-1);
 					});
 					row.addEventListener('click', (ev) => {
 						ev.stopPropagation();
@@ -1431,6 +1477,7 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 								x: Math.round(rect.right),
 								y: Math.round(rect.top),
 								callback: options?.callback,
+								_isViewportCoords: true,
 							});
 							return;
 						}
@@ -1456,48 +1503,131 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 		};
 
 		populate(popup, menu.items);
-		document.body.appendChild(popup);
+		document.body.appendChild(surface);
 
+		// Convert content-relative (x, y) to top-level viewport coordinates when
+		// popup({ window, x, y }) is called by an Electron app (VS Code, Vesktop, etc.).
+		let rawX: number;
+		let rawY: number;
+		const sharedCursor = (globalThis as unknown as { __voLastCursorPoint?: { x: number; y: number } }).__voLastCursorPoint;
+		const fallbackCursor = sharedCursor ?? lastCursorPoint;
+		if (typeof options?.x === 'number' && typeof options?.y === 'number') {
+			if (options._isViewportCoords) {
+				rawX = options.x;
+				rawY = options.y;
+			} else {
+				const winObj = (options.window ?? ownedWindows.values().next().value) as
+					| { getContentFrame?: () => HTMLIFrameElement | null; getBounds?: () => { x: number; y: number } }
+					| undefined;
+				const frame = winObj?.getContentFrame?.();
+				if (frame) {
+					const frameRect = frame.getBoundingClientRect();
+					rawX = Math.round(frameRect.left + options.x);
+					rawY = Math.round(frameRect.top + options.y);
+				} else {
+					rawX = options.x;
+					rawY = options.y;
+				}
+			}
+		} else {
+			rawX = fallbackCursor.x;
+			rawY = fallbackCursor.y;
+		}
+
+		// Position and flip like GTK3 gtk_menu_popup_at_pointer.
 		const vw = typeof window !== 'undefined' ? window.innerWidth || 1280 : 1280;
 		const vh = typeof window !== 'undefined' ? window.innerHeight || 720 : 720;
 		const rect = popup.getBoundingClientRect();
-		const rawX = typeof options?.x === 'number' ? options.x : lastCursorPoint.x;
-		const rawY = typeof options?.y === 'number' ? options.y : lastCursorPoint.y;
-		const x = Math.max(4, Math.min(rawX, vw - (rect.width || 180) - 4));
-		const y = Math.max(4, Math.min(rawY, vh - (rect.height || 120) - 4));
-		popup.style.left = `${x}px`;
-		popup.style.top = `${y}px`;
+		const menuW = rect.width || 180;
+		const menuH = rect.height || 120;
+		let left = rawX;
+		if (left + menuW > vw - 4) {
+			left = rawX - menuW;
+		}
+		left = Math.max(4, Math.min(left, vw - menuW - 4));
+		let top = rawY;
+		if (top + menuH > vh - 4) {
+			top = rawY - menuH;
+		}
+		top = Math.max(4, Math.min(top, vh - menuH - 4));
+		surface.style.left = `${Math.round(left)}px`;
+		surface.style.top = `${Math.round(top)}px`;
 
+		const dismiss = (): void => {
+			closeActivePopupMenu();
+			options?.callback?.();
+		};
 		const onOutside = (ev: Event): void => {
-			if (!popup.contains(ev.target as Node | null)) {
-				closeActivePopupMenu();
-				options?.callback?.();
+			if (!surface.contains(ev.target as Node | null)) {
+				dismiss();
 			}
 		};
 		const onKey = (ev: KeyboardEvent): void => {
 			if (ev.key === 'Escape') {
-				closeActivePopupMenu();
-				options?.callback?.();
+				ev.preventDefault();
+				ev.stopPropagation();
+				dismiss();
+			} else if (ev.key === 'ArrowDown' && selectableRows.length > 0) {
+				ev.preventDefault();
+				selectRow((selectedIdx + 1) % selectableRows.length);
+			} else if (ev.key === 'ArrowUp' && selectableRows.length > 0) {
+				ev.preventDefault();
+				selectRow(selectedIdx <= 0 ? selectableRows.length - 1 : selectedIdx - 1);
+			} else if ((ev.key === 'Enter' || ev.key === ' ') && selectedIdx >= 0 && selectableRows[selectedIdx]) {
+				ev.preventDefault();
+				selectableRows[selectedIdx].click();
 			}
 		};
 		const onBlur = (): void => {
-			closeActivePopupMenu();
-			options?.callback?.();
+			dismiss();
+		};
+		const onResize = (): void => {
+			dismiss();
 		};
 
-		document.addEventListener('pointerdown', onOutside, true);
-		document.addEventListener('keydown', onKey, true);
-		if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-			window.addEventListener('blur', onBlur);
+		const frameCleanups: Array<() => void> = [];
+		const attachFrameDismiss = (doc: Document): void => {
+			const onFrameDown = (): void => dismiss();
+			const onFrameKey = (ev: KeyboardEvent): void => {
+				if (ev.key === 'Escape') dismiss();
+			};
+			doc.addEventListener('pointerdown', onFrameDown, true);
+			doc.addEventListener('mousedown', onFrameDown, true);
+			doc.addEventListener('keydown', onFrameKey, true);
+			frameCleanups.push(() => {
+				try {
+					doc.removeEventListener('pointerdown', onFrameDown, true);
+					doc.removeEventListener('mousedown', onFrameDown, true);
+					doc.removeEventListener('keydown', onFrameKey, true);
+				} catch {
+					// Frame may have navigated or detached.
+				}
+			});
+		};
+		for (const iframe of document.querySelectorAll('iframe')) {
+			try {
+				if (iframe.contentDocument) attachFrameDismiss(iframe.contentDocument);
+			} catch {
+				// Cross-origin iframe; window blur handles click-back dismissal.
+			}
 		}
 
-		activePopupEl = popup;
+		window.addEventListener('pointerdown', onOutside, true);
+		window.addEventListener('mousedown', onOutside, true);
+		window.addEventListener('contextmenu', onOutside, true);
+		window.addEventListener('keydown', onKey, true);
+		window.addEventListener('blur', onBlur);
+		window.addEventListener('resize', onResize);
+
+		activePopupEl = surface;
 		activePopupCleanup = () => {
-			document.removeEventListener('pointerdown', onOutside, true);
-			document.removeEventListener('keydown', onKey, true);
-			if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
-				window.removeEventListener('blur', onBlur);
-			}
+			window.removeEventListener('pointerdown', onOutside, true);
+			window.removeEventListener('mousedown', onOutside, true);
+			window.removeEventListener('contextmenu', onOutside, true);
+			window.removeEventListener('keydown', onKey, true);
+			window.removeEventListener('blur', onBlur);
+			window.removeEventListener('resize', onResize);
+			for (const fn of frameCleanups) fn();
 		};
 	}
 

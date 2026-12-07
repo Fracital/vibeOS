@@ -857,7 +857,8 @@ const createTerminalWindow = (
 		}
 		hideMenu();
 		openMenu = name;
-		const menu = dom('div', 'vo-terminal-menu-popup');
+		const menu = dom('div', 'vo-terminal-menu-popup vgtk-theme');
+		window.dispatchEvent(new CustomEvent('vibeos:dismiss-context-menus', { detail: { source: menu } }));
 		menu.dataset.menu = name;
 		menu.setAttribute('role', 'menu');
 		for (const entry of entries(name)) {
@@ -899,7 +900,8 @@ const createTerminalWindow = (
 			// xfce selects the clicked notebook page before opening its tab menu.
 			if (view && activeId !== view.session.id) focusTab(view.session.id);
 		hideMenu();
-		const menu = dom('div', 'vo-terminal-menu-popup vo-terminal-context-menu');
+		const menu = dom('div', 'vo-terminal-menu-popup vo-terminal-context-menu vgtk-theme');
+		window.dispatchEvent(new CustomEvent('vibeos:dismiss-context-menus', { detail: { source: menu } }));
 		menu.setAttribute('role', 'menu');
 			const action = (name: MenuName, text: string): MenuOption => {
 				const found = entries(name).find((item) => item.text === text);
@@ -966,10 +968,14 @@ const createTerminalWindow = (
 		}
 		terminalRoot.append(menu);
 		const bounds = terminalRoot.getBoundingClientRect();
-			menu.style.maxHeight = Math.max(100, bounds.height - 8) + 'px';
+		menu.style.maxHeight = Math.max(100, bounds.height - 8) + 'px';
 		const size = menu.getBoundingClientRect();
-		menu.style.left = Math.max(0, Math.min(event.clientX - bounds.left, bounds.width - size.width)) + 'px';
-		menu.style.top = Math.max(0, Math.min(event.clientY - bounds.top, bounds.height - size.height)) + 'px';
+		const relX = event.clientX - bounds.left;
+		const relY = event.clientY - bounds.top;
+		const left = relX + size.width > bounds.width - 4 ? relX - size.width : relX;
+		const top = relY + size.height > bounds.height - 4 ? relY - size.height : relY;
+		menu.style.left = Math.round(Math.max(4, Math.min(left, Math.max(4, bounds.width - size.width - 4)))) + 'px';
+		menu.style.top = Math.round(Math.max(4, Math.min(top, Math.max(4, bounds.height - size.height - 4)))) + 'px';
 		popup = menu;
 	};
 	const drawTabs = (): void => {
@@ -1175,9 +1181,20 @@ const createTerminalWindow = (
 			event.stopPropagation();
 		}
 	};
-	const dismissMenu = (event: PointerEvent): void => {
+	const dismissMenu = (event: Event): void => {
 		if (popup && event.target instanceof Node && !popup.contains(event.target) && !menubar.contains(event.target))
 			hideMenu();
+	};
+	const dismissOnEscape = (event: KeyboardEvent): void => {
+		if (popup && event.key === 'Escape') {
+			event.preventDefault();
+			event.stopPropagation();
+			hideMenu();
+		}
+	};
+	const onGlobalDismiss = (event: Event): void => {
+		const source = (event as CustomEvent<{ source?: unknown }>).detail?.source;
+		if (popup && source !== popup) hideMenu();
 	};
 	const win = api.openWindow({
 		title,
@@ -1263,7 +1280,13 @@ const createTerminalWindow = (
 			window.content.classList.add('vo-terminal-window-content');
 			persist();
 			terminalRoot.addEventListener('keydown', keydown, true);
-			terminalRoot.addEventListener('pointerdown', dismissMenu, true);
+			document.addEventListener('pointerdown', dismissMenu, true);
+			document.addEventListener('mousedown', dismissMenu, true);
+			document.addEventListener('contextmenu', dismissMenu, true);
+			globalThis.addEventListener('keydown', dismissOnEscape, true);
+			globalThis.addEventListener('blur', hideMenu);
+			globalThis.addEventListener('resize', hideMenu);
+			globalThis.addEventListener('vibeos:dismiss-context-menus', onGlobalDismiss);
 			if (transferred) addView(transferred);
 			else newTab(preferred);
 			return () => {
@@ -1275,7 +1298,13 @@ const createTerminalWindow = (
 				}
 				order.length = 0;
 				terminalRoot.removeEventListener('keydown', keydown, true);
-				terminalRoot.removeEventListener('pointerdown', dismissMenu, true);
+				document.removeEventListener('pointerdown', dismissMenu, true);
+				document.removeEventListener('mousedown', dismissMenu, true);
+				document.removeEventListener('contextmenu', dismissMenu, true);
+				globalThis.removeEventListener('keydown', dismissOnEscape, true);
+				globalThis.removeEventListener('blur', hideMenu);
+				globalThis.removeEventListener('resize', hideMenu);
+				globalThis.removeEventListener('vibeos:dismiss-context-menus', onGlobalDismiss);
 				void Promise.allSettled([...pending]);
 			};
 		},

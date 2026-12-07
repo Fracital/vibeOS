@@ -1946,6 +1946,115 @@ export function createNodeShims(options: NodeShimsOptions): NodeShimRegistry {
 		webcrypto: globalThis.crypto,
 	};
 
+	const isWebReadableStream = (val: unknown): val is ReadableStream<Uint8Array> =>
+		Boolean(val && typeof val === 'object' && typeof (val as ReadableStream).getReader === 'function');
+
+	const runStreamPipeline = (rawArgs: unknown[]): Promise<void> => {
+		let items: unknown[];
+		if (rawArgs.length >= 1 && Array.isArray(rawArgs[0])) {
+			items = [...rawArgs[0]];
+		} else {
+			items = [...rawArgs];
+			// Strip optional trailing options object ({ signal, end }) if it is not a stream.
+			const last = items[items.length - 1];
+			if (
+				items.length > 2 &&
+				last &&
+				typeof last === 'object' &&
+				typeof (last as { write?: unknown }).write !== 'function' &&
+				typeof (last as { pipe?: unknown }).pipe !== 'function' &&
+				typeof (last as { on?: unknown }).on !== 'function'
+			) {
+				items.pop();
+			}
+		}
+		if (items.length < 2) {
+			return Promise.resolve();
+		}
+
+		// Normalize Web ReadableStream or plain iterable/async-iterable sources into ReadableShim.
+		const first = items[0];
+		if (isWebReadableStream(first)) {
+			items[0] = ReadableShim.fromWeb(first);
+		} else if (
+			first &&
+			typeof first === 'object' &&
+			typeof (first as { pipe?: unknown }).pipe !== 'function' &&
+			(Symbol.asyncIterator in first || Symbol.iterator in first)
+		) {
+			items[0] = ReadableShim.from(first as Iterable<unknown> | AsyncIterable<unknown>);
+		}
+
+		return new Promise<void>((resolve, reject) => {
+			let settled = false;
+			const finishOk = () => {
+				if (settled) return;
+				settled = true;
+				resolve();
+			};
+			const fail = (err: unknown) => {
+				if (settled) return;
+				settled = true;
+				for (const item of items) {
+					const destroyable = item as { destroy?: () => void };
+					if (destroyable && typeof destroyable.destroy === 'function') {
+						try {
+							destroyable.destroy();
+						} catch {
+							// Ignore cleanup errors.
+						}
+					}
+				}
+				reject(err instanceof Error ? err : new Error(String(err)));
+			};
+
+			for (const item of items) {
+				const emitter = item as { on?: (ev: string, fn: (err: unknown) => void) => void };
+				if (emitter && typeof emitter.on === 'function') {
+					emitter.on('error', fail);
+				}
+			}
+
+			const lastStream = items[items.length - 1] as {
+				once?: (ev: string, fn: () => void) => void;
+				on?: (ev: string, fn: () => void) => void;
+			};
+			if (lastStream && typeof lastStream.once === 'function') {
+				lastStream.once('finish', finishOk);
+				lastStream.once('close', finishOk);
+				lastStream.once('end', finishOk);
+			} else if (lastStream && typeof lastStream.on === 'function') {
+				lastStream.on('finish', finishOk);
+				lastStream.on('close', finishOk);
+				lastStream.on('end', finishOk);
+			} else {
+				finishOk();
+				return;
+			}
+
+			try {
+				for (let i = 0; i < items.length - 1; i++) {
+					const src = items[i] as {
+						pipe?: (dest: unknown) => unknown;
+						on?: (ev: string, fn: (chunk?: unknown) => void) => void;
+					};
+					const dest = items[i + 1] as {
+						write?: (chunk: unknown) => boolean;
+						end?: () => void;
+					};
+					if (src && typeof src.pipe === 'function') {
+						src.pipe(dest);
+					} else if (src && typeof src.on === 'function' && dest && typeof dest.write === 'function') {
+						src.on('data', (chunk) => dest.write!(chunk));
+						src.on('end', () => dest.end?.());
+					}
+				}
+			} catch (err) {
+				fail(err);
+			}
+		});
+	};
+
 	const streamMod = Object.assign(StreamShim, {
 		Stream: StreamShim,
 		Readable: ReadableShim,
@@ -1954,18 +2063,41 @@ export function createNodeShims(options: NodeShimsOptions): NodeShimRegistry {
 		Transform: TransformShim,
 		PassThrough: TransformShim,
 		pipeline: (...args: unknown[]) => {
-			const cb = typeof args[args.length - 1] === 'function' ? (args[args.length - 1] as (err?: Error) => void) : null;
-			if (cb) queueMicrotask(() => cb());
-			return args[0];
+			const cb = typeof args[args.length - 1] === 'function' ? (args.pop() as (err?: Error | null) => void) : null;
+			void runStreamPipeline(args).then(
+				() => cb?.(null),
+				(err) => cb?.(err instanceof Error ? err : new Error(String(err)))
+			);
+			return args[args.length - 1];
 		},
-		finished: (_stream: unknown, cb: (err?: Error) => void) => {
-			queueMicrotask(() => cb());
+		finished: (stream: unknown, cb: (err?: Error | null) => void) => {
+			const emitter = stream as { once?: (ev: string, fn: (err?: unknown) => void) => void };
+			if (emitter && typeof emitter.once === 'function') {
+				let done = false;
+				const finish = (err?: unknown) => {
+					if (done) return;
+					done = true;
+					cb?.(err ? (err instanceof Error ? err : new Error(String(err))) : null);
+				};
+				emitter.once('finish', () => finish());
+				emitter.once('end', () => finish());
+				emitter.once('close', () => finish());
+				emitter.once('error', (err) => finish(err));
+			} else {
+				queueMicrotask(() => cb?.(null));
+			}
 		},
 	});
 
 	const streamPromisesMod = {
-		pipeline: async () => undefined,
-		finished: async () => undefined,
+		pipeline: (...args: unknown[]) => runStreamPipeline(args),
+		finished: (stream: unknown) =>
+			new Promise<void>((resolve, reject) => {
+				streamMod.finished(stream, (err) => {
+					if (err) reject(err);
+					else resolve();
+				});
+			}),
 	};
 
 	class StubSocket extends DuplexShim {
@@ -2829,6 +2961,14 @@ export function createNodeShims(options: NodeShimsOptions): NodeShimRegistry {
 			return modules[clean];
 		}
 		if (clean.endsWith('.node')) {
+			const baseName = clean.slice(clean.lastIndexOf('/') + 1);
+			if (Object.prototype.hasOwnProperty.call(modules, baseName)) {
+				return modules[baseName];
+			}
+			const stem = baseName.replace(/\.node$/i, '').replace(/-(x64|arm64|ia32|linux|darwin|win32)$/i, '');
+			if (Object.prototype.hasOwnProperty.call(modules, stem)) {
+				return modules[stem];
+			}
 			return {};
 		}
 		return undefined;

@@ -576,9 +576,10 @@ function openTextEditor(api: DesktopAPI): void {
 					}
 					renderStats();
 				};
-				const menu = element('div', 'vo-app-editor-context');
+				const menu = element('div', 'vo-app-editor-context vgtk-theme');
 				menu.setAttribute('role', 'menu');
 				menu.setAttribute('aria-label', 'Text Editor context menu');
+				window.dispatchEvent(new CustomEvent('vibeos:dismiss-context-menus', { detail: { source: menu } }));
 				const actions: { name: string; disabled: boolean; run: () => void | Promise<void> }[] = [
 					{ name: 'Undo', disabled: !document.queryCommandEnabled('undo'), run: () => { text.focus(); document.execCommand('undo'); renderStats(); } },
 					{ name: 'Redo', disabled: !document.queryCommandEnabled('redo'), run: () => { text.focus(); document.execCommand('redo'); renderStats(); } },
@@ -608,16 +609,38 @@ function openTextEditor(api: DesktopAPI): void {
 				const size = menu.getBoundingClientRect();
 				const anchorX = event instanceof MouseEvent ? event.clientX : text.getBoundingClientRect().left + 16;
 				const anchorY = event instanceof MouseEvent ? event.clientY : text.getBoundingClientRect().top + 16;
-				menu.style.left = Math.max(0, Math.min(bounds.width - size.width, anchorX - bounds.left)) + 'px';
-				menu.style.top = Math.max(0, Math.min(bounds.height - size.height, anchorY - bounds.top)) + 'px';
+				const relX = anchorX - bounds.left;
+				const relY = anchorY - bounds.top;
+				const left = relX + size.width > bounds.width - 4 ? relX - size.width : relX;
+				const top = relY + size.height > bounds.height - 4 ? relY - size.height : relY;
+				menu.style.left = Math.round(Math.max(4, Math.min(left, Math.max(4, bounds.width - size.width - 4)))) + 'px';
+				menu.style.top = Math.round(Math.max(4, Math.min(top, Math.max(4, bounds.height - size.height - 4)))) + 'px';
 				if (event instanceof KeyboardEvent) menu.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
 				const pasteItem = menu.querySelector<HTMLButtonElement>('[data-action="Paste"]');
 				if (pasteItem) pasteItem.disabled = !navigator.clipboard && !clipboardStore.current('CLIPBOARD');
 			};
-			const onContextOutside = (event: PointerEvent): void => {
+			const onContextOutside = (event: Event): void => {
 				if (contextMenu && event.target instanceof Node && !contextMenu.contains(event.target)) dismissContextMenu();
 			};
+			const onContextEscape = (event: KeyboardEvent): void => {
+				if (contextMenu && event.key === 'Escape') {
+					event.preventDefault();
+					event.stopPropagation();
+					dismissContextMenu();
+					text.focus({ preventScroll: true });
+				}
+			};
+			const onGlobalContextDismiss = (event: Event): void => {
+				const source = (event as CustomEvent<{ source?: unknown }>).detail?.source;
+				if (contextMenu && source !== contextMenu) dismissContextMenu();
+			};
 			document.addEventListener('pointerdown', onContextOutside, true);
+			document.addEventListener('mousedown', onContextOutside, true);
+			document.addEventListener('contextmenu', onContextOutside, true);
+			window.addEventListener('keydown', onContextEscape, true);
+			window.addEventListener('blur', dismissContextMenu);
+			window.addEventListener('resize', dismissContextMenu);
+			window.addEventListener('vibeos:dismiss-context-menus', onGlobalContextDismiss);
 			text.addEventListener('pointerdown', (event) => {
 				if (event.button !== 2) return;
 				rightClickSelection = { from: text.selectionStart, to: text.selectionEnd };
@@ -848,6 +871,12 @@ function openTextEditor(api: DesktopAPI): void {
 			return () => {
 				dismissContextMenu();
 				document.removeEventListener('pointerdown', onContextOutside, true);
+				document.removeEventListener('mousedown', onContextOutside, true);
+				document.removeEventListener('contextmenu', onContextOutside, true);
+				window.removeEventListener('keydown', onContextEscape, true);
+				window.removeEventListener('blur', dismissContextMenu);
+				window.removeEventListener('resize', dismissContextMenu);
+				window.removeEventListener('vibeos:dismiss-context-menus', onGlobalContextDismiss);
 			};
 		},
 	});

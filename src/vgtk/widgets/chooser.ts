@@ -196,6 +196,210 @@ const basename=(path:string)=>path==='/'?'/':path.split('/').filter(Boolean).pop
 const dirname=(path:string)=>guestPath(path+'/..');
 const errorText=(error:unknown)=>error instanceof Error?error.message:String(error);
 
+const fileChooserCss=`
+.g-filechooser {
+	display: flex !important;
+	flex-direction: column !important;
+	width: 100%;
+	height: 100%;
+	min-height: 0;
+	box-sizing: border-box;
+	background-color: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #383c4a));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
+}
+.g-filechooser > .dialog-vbox {
+	flex: 1 1 auto !important;
+	min-height: 0 !important;
+	padding: 0 !important;
+	gap: 0 !important;
+}
+.g-filechooser .g-filechooser-toolbar {
+	display: flex !important;
+	align-items: center !important;
+	gap: 6px !important;
+	padding: 6px 8px !important;
+	border-bottom: 1px solid var(--vgtk-color-borders, var(--gtk-borders, rgba(0, 0, 0, 0.22))) !important;
+	background-color: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #383c4a)) !important;
+	flex: 0 0 auto !important;
+}
+.g-filechooser .g-filechooser-pathbar {
+	display: flex !important;
+	align-items: center !important;
+	flex: 1 1 auto !important;
+	min-width: 0 !important;
+	overflow-x: auto !important;
+	gap: 2px !important;
+}
+.g-filechooser .g-filechooser-crumb {
+	min-height: 24px !important;
+	padding: 2px 8px !important;
+	font-size: 12px !important;
+	flex: 0 0 auto !important;
+}
+.g-filechooser .g-filechooser-crumb.current {
+	font-weight: 600 !important;
+}
+.g-filechooser .g-filechooser-paned {
+	display: flex !important;
+	flex-direction: row !important;
+	flex: 1 1 auto !important;
+	min-height: 0 !important;
+	width: 100% !important;
+	border-bottom: 1px solid var(--vgtk-color-borders, var(--gtk-borders, rgba(0, 0, 0, 0.22))) !important;
+}
+.g-filechooser .g-filechooser-sidebar {
+	display: flex !important;
+	flex-direction: column !important;
+	width: 168px !important;
+	flex: 0 0 168px !important;
+	min-height: 0 !important;
+	overflow-y: auto !important;
+	overflow-x: hidden !important;
+	padding: 4px 0 !important;
+	box-sizing: border-box !important;
+	border-right: 1px solid var(--vgtk-color-borders, var(--gtk-borders, rgba(0, 0, 0, 0.22))) !important;
+	background-color: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #353945)) !important;
+}
+.g-filechooser .g-filechooser-place {
+	display: flex !important;
+	align-items: center !important;
+	justify-content: flex-start !important;
+	gap: 8px !important;
+	width: 100% !important;
+	box-sizing: border-box !important;
+	min-height: 28px !important;
+	padding: 3px 10px !important;
+	margin: 0 !important;
+	border: 0 !important;
+	border-radius: 0 !important;
+	background: transparent !important;
+	background-image: none !important;
+	box-shadow: none !important;
+	text-align: left !important;
+	font-size: 12px !important;
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3)) !important;
+}
+.g-filechooser .g-filechooser-place:hover {
+	background-color: rgba(128, 128, 128, 0.14) !important;
+}
+.g-filechooser .g-filechooser-place.active {
+	background-color: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2)) !important;
+	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, #ffffff)) !important;
+}
+.g-filechooser .g-filechooser-right {
+	display: flex !important;
+	flex-direction: column !important;
+	flex: 1 1 auto !important;
+	min-width: 0 !important;
+	min-height: 0 !important;
+	background-color: var(--vgtk-color-theme_base_color, var(--gtk-base, #404552)) !important;
+}
+.g-filechooser .g-filechooser-header {
+	display: flex !important;
+	align-items: center !important;
+	justify-content: space-between !important;
+	padding: 4px 10px !important;
+	font-size: 11px !important;
+	font-weight: 600 !important;
+	opacity: 0.78;
+	border-bottom: 1px solid var(--vgtk-color-borders, var(--gtk-borders, rgba(0, 0, 0, 0.22))) !important;
+	background-color: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #383c4a)) !important;
+	flex: 0 0 auto !important;
+}
+.g-filechooser .g-filechooser-list {
+	display: flex !important;
+	flex-direction: column !important;
+	flex: 1 1 auto !important;
+	min-height: 0 !important;
+	overflow-y: auto !important;
+	overflow-x: hidden !important;
+	padding: 2px 0 !important;
+	gap: 0 !important;
+	box-sizing: border-box !important;
+	background-color: var(--vgtk-color-theme_base_color, var(--gtk-base, #404552)) !important;
+}
+.g-filechooser .g-filechooser-row {
+	display: flex !important;
+	align-items: center !important;
+	justify-content: flex-start !important;
+	gap: 8px !important;
+	width: 100% !important;
+	box-sizing: border-box !important;
+	min-height: 26px !important;
+	padding: 2px 10px !important;
+	margin: 0 !important;
+	border: 0 !important;
+	border-radius: 0 !important;
+	background: transparent !important;
+	background-image: none !important;
+	box-shadow: none !important;
+	text-align: left !important;
+	font-size: 12.5px !important;
+	font-weight: 400 !important;
+	color: var(--vgtk-color-theme_text_color, var(--gtk-text, #d3dae3)) !important;
+	flex: 0 0 auto !important;
+}
+.g-filechooser .g-filechooser-row:hover {
+	background-color: rgba(128, 128, 128, 0.14) !important;
+}
+.g-filechooser .g-filechooser-row[aria-selected="true"],
+.g-filechooser .g-filechooser-row.suggested-action {
+	background-color: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2)) !important;
+	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, #ffffff)) !important;
+}
+.g-filechooser .g-filechooser-row-icon {
+	width: 16px;
+	height: 16px;
+	flex: 0 0 16px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	opacity: 0.9;
+}
+.g-filechooser .g-filechooser-row-name {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	text-align: left;
+}
+.g-filechooser .g-filechooser-row-kind {
+	flex: 0 0 auto;
+	font-size: 11px;
+	opacity: 0.65;
+	margin-left: 8px;
+}
+.g-filechooser .dialog-action-area {
+	padding: 8px 10px !important;
+	gap: 6px !important;
+	flex: 0 0 auto !important;
+}
+`;
+
+function ensureFileChooserStyle(doc:Document|null):void{
+	const head=doc?.head;
+	if(!head||typeof head.querySelector!=='function')return;
+	if(head.querySelector('style[data-vgtk-file-chooser]'))return;
+	const style=doc.createElement('style');
+	style.setAttribute('data-vgtk-file-chooser','');
+	style.textContent=fileChooserCss;
+	head.append(style);
+}
+
+const FOLDER_GLYPH='\u{1F4C1}';
+const FILE_GLYPH='\u{1F4C4}';
+const PLACES_ENTRIES:readonly {label:string;path:string;glyph:string}[]=[
+	{label:'Home',path:'/home/user',glyph:'\u{1F3E0}'},
+	{label:'Desktop',path:'/home/user/Desktop',glyph:'\u{1F5A5}'},
+	{label:'Documents',path:'/home/user/Documents',glyph:FOLDER_GLYPH},
+	{label:'Downloads',path:'/home/user/Downloads',glyph:FOLDER_GLYPH},
+	{label:'Music',path:'/home/user/Music',glyph:FOLDER_GLYPH},
+	{label:'Pictures',path:'/home/user/Pictures',glyph:FOLDER_GLYPH},
+	{label:'Videos',path:'/home/user/Videos',glyph:FOLDER_GLYPH},
+	{label:'File System',path:'/',glyph:'\u{1F4BD}'},
+];
+
 // the CSS font-size of gtk-font-name in pixels: points at 96 dpi, or an
 // absolute "px" size as pango_font_description_from_string reads it
 export function fileChooserFontPixels(font:string):number{
@@ -205,7 +409,12 @@ export function fileChooserFontPixels(font:string):number{
 }
 export class GtkFileChooserDialog extends GtkDialog {
 	private readonly pathLabel:GtkLabel;
+	private readonly pathBar:GtkBox;
+	private readonly sidebar:GtkBox;
+	private readonly placeButtons:Array<{path:string;button:GtkButton}>=[];
+	private readonly paned:GtkBox;
 	private readonly listing:GtkBox;
+	private readonly cancel:GtkButton;
 	private readonly accept:GtkButton;
 	private readonly host:FileChooserHost;
 	private readonly filterList=new FilterList();
@@ -219,6 +428,9 @@ export class GtkFileChooserDialog extends GtkDialog {
 	private newFolderCreate?:GtkButton;
 	private newFolderError?:GtkLabel;
 	private selected?:GuestFileEntry;
+	private selectedEntries:GuestFileEntry[]=[];
+	private lastSelectedIndex=-1;
+	private rowButtons:Array<{entry:GuestFileEntry;button:GtkButton}>=[];
 	private entries:readonly GuestFileEntry[]=[];
 	private listed=false;
 	private folder='/';
@@ -232,15 +444,21 @@ export class GtkFileChooserDialog extends GtkDialog {
 	private extraBox?:GtkBox;
 	private previewBox?:GtkBox;
 	constructor(properties:WidgetProperties={},host:FileChooserHost={}){
-		super({title:'Select a File',action:'open',modal:true,'do-overwrite-confirmation':false,'create-folders':true,filter:null,...properties});
+		super({title:'Select a File',action:'open',modal:true,'select-multiple':false,'do-overwrite-confirmation':false,'create-folders':true,'accept-label':null,'cancel-label':null,filter:null,...properties});
 		this.host=host;
 		this.element.classList.add('g-filechooser');
+		ensureFileChooserStyle(this.element.ownerDocument);
 		const area=this.getContentArea();
 		const toolbar=new GtkBox({orientation:'horizontal',spacing:6,visible:true});
+		toolbar.addCssClass('g-filechooser-toolbar');
 		const up=new GtkButton({label:'Up',visible:true});
-		this.pathLabel=new GtkLabel({label:'/',visible:true,xalign:0});
+		this.pathBar=new GtkBox({orientation:'horizontal',spacing:2,visible:true});
+		this.pathBar.addCssClass('g-filechooser-pathbar');
+		this.pathLabel=new GtkLabel({label:'/',visible:false,'no-show-all':true,xalign:0});
 		up.connect('clicked',()=>this.requestFolder(guestPath(this.folder+'/..')));
-		toolbar.packStart(up,false,false);toolbar.packStart(this.pathLabel,true,true);
+		toolbar.packStart(up,false,false);
+		toolbar.packStart(this.pathBar,true,true);
+		toolbar.packStart(this.pathLabel,false,false);
 		// browse_new_folder_button: a GtkMenuButton with folder-new-symbolic,
 		// only built when the host can make directories
 		if(host.makeDirectory){
@@ -250,10 +468,49 @@ export class GtkFileChooserDialog extends GtkDialog {
 			toolbar.packEnd(this.newFolderButton,false,false);
 		}
 		area.packStart(toolbar,false,true);
+
+		// GTK 3.24 GtkFileChooserWidget paned body: Places sidebar on the left,
+		// TreeView-style file list on the right.
+		this.paned=new GtkBox({orientation:'horizontal',spacing:0,visible:true});
+		this.paned.addCssClass('g-filechooser-paned');
+		this.sidebar=new GtkBox({orientation:'vertical',spacing:0,visible:true});
+		this.sidebar.addCssClass('g-filechooser-sidebar');
+		for(const place of PLACES_ENTRIES){
+			const btn=new GtkButton({visible:true});
+			btn.addCssClass('g-filechooser-place');
+			const doc=btn.element.ownerDocument;
+			const iconSpan=doc.createElement('span');
+			iconSpan.className='g-filechooser-row-icon';
+			iconSpan.textContent=place.glyph;
+			const labelSpan=doc.createElement('span');
+			labelSpan.className='g-filechooser-row-name';
+			labelSpan.textContent=place.label;
+			btn.element.replaceChildren(iconSpan,labelSpan);
+			btn.connect('clicked',()=>this.requestFolder(place.path));
+			this.placeButtons.push({path:place.path,button:btn});
+			this.sidebar.packStart(btn,false,true);
+		}
+		const rightPane=new GtkBox({orientation:'vertical',spacing:0,visible:true});
+		rightPane.addCssClass('g-filechooser-right');
+		const header=new GtkBox({orientation:'horizontal',spacing:0,visible:true});
+		header.addCssClass('g-filechooser-header');
+		const nameHead=new GtkLabel({label:'Name',xalign:0,visible:true});
+		const kindHead=new GtkLabel({label:'Type',xalign:1,visible:true});
+		header.packStart(nameHead,true,true);
+		header.packEnd(kindHead,false,false);
 		this.listing=new GtkBox({orientation:'vertical',visible:true});
-		area.packStart(this.listing,true,true);
-		this.addButton('Cancel',GTK_RESPONSE_CANCEL);
-		this.accept=this.addButton(this.isSave()?'Save':'Open',GTK_RESPONSE_ACCEPT);
+		this.listing.addCssClass('g-filechooser-list');
+		this.listing.element.style.overflowY='auto';
+		this.listing.element.style.minHeight='0';
+		rightPane.packStart(header,false,true);
+		rightPane.packStart(this.listing,true,true);
+		this.paned.packStart(this.sidebar,false,false);
+		this.paned.packStart(rightPane,true,true);
+		area.packStart(this.paned,true,true);
+		const cancelLabel=this.getProperty<string|null>('cancel-label')||'Cancel';
+		const acceptLabel=this.getProperty<string|null>('accept-label')||(this.isSave()?'Save':'Open');
+		this.cancel=this.addButton(cancelLabel,GTK_RESPONSE_CANCEL);
+		this.accept=this.addButton(acceptLabel,GTK_RESPONSE_ACCEPT);
 		this.accept.setSensitive(false);
 		this.setDefaultResponse(GTK_RESPONSE_ACCEPT);
 		this.updateAppearance();
@@ -281,13 +538,18 @@ export class GtkFileChooserDialog extends GtkDialog {
 		else this.saveWidgetsDestroy();
 		const visible=Boolean(this.getProperty('create-folders'))&&this.getProperty('action')!=='open';
 		this.newFolderButton?.setVisible(visible);
-		this.accept.setLabel(this.isSave()?'Save':'Open');
+		const customAccept=this.getProperty<string|null>('accept-label');
+		this.accept.setLabel(customAccept||(this.isSave()?'Save':'Open'));
+		const customCancel=this.getProperty<string|null>('cancel-label');
+		this.cancel?.setLabel(customCancel||'Cancel');
 		if(this.isSave())this.updateSaveSensitivity();
 	}
 	protected override propertyChanged(name:string,value:unknown):void{
 		super.propertyChanged(name,value);
-		if((name==='action'||name==='create-folders')&&this.accept)this.updateAppearance();
+		if((name==='action'||name==='create-folders'||name==='accept-label'||name==='cancel-label')&&this.accept)this.updateAppearance();
 	}
+	setSelectMultiple(value:boolean):void{this.setProperty('select-multiple',Boolean(value));}
+	getSelectMultiple():boolean{return Boolean(this.getProperty('select-multiple'));}
 	// save_widgets_create
 	private saveWidgetsCreate():void{
 		if(this.saveWidgets)return;
@@ -323,14 +585,8 @@ export class GtkFileChooserDialog extends GtkDialog {
 	// while preview-widget-active; update-preview fires on each selection
 	setPreviewWidget(widget:GtkWidget):void{
 		if(!this.previewBox){
-			const area=this.getContentArea(),index=area.getChildren().indexOf(this.listing);
-			const body=new GtkBox({orientation:'horizontal',spacing:6,visible:true});
-			area.remove(this.listing);
-			body.packStart(this.listing,true,true);
 			this.previewBox=new GtkBox({orientation:'vertical',visible:false,'no-show-all':true});
-			body.packEnd(this.previewBox,false,false);
-			area.packStart(body,true,true);
-			if(index>=0)area.reorderChild(body,index);
+			this.paned.packEnd(this.previewBox,false,false);
 		}
 		this.previewBox.getChildren().forEach(c=>this.previewBox!.remove(c));
 		this.previewBox.packStart(widget,false,false);
@@ -368,10 +624,10 @@ export class GtkFileChooserDialog extends GtkDialog {
 	// gtk_file_chooser_widget_update_current_folder; clear_entry empties
 	// the name entry when the folder came from it
 	private changeFolder(path:string,clearEntry:boolean):number{
-		this.folder=guestPath(path);this.selected=undefined;this.pathLabel.setText(this.folder);
+		this.folder=guestPath(path);this.selected=undefined;this.selectedEntries=[];this.lastSelectedIndex=-1;this.pathLabel.setText(this.folder);
 		this.entries=[];this.listed=false;
 		if(this.isSave())this.updateSaveSensitivity();else this.accept.setSensitive(false);
-		this.listing.getChildren().forEach(c=>c.destroy());
+		this.listing.getChildren().forEach(c=>c.destroy());this.rowButtons=[];
 		if(clearEntry)this.locationEntry?.setText('');
 		const generation=++this.generation;
 		this.emit('folder-requested',this.folder,generation);
@@ -391,18 +647,85 @@ export class GtkFileChooserDialog extends GtkDialog {
 		if(probe&&guestPath(path)===probe.path){this.probes.delete(generation);probe.reject(Error(message));return;}
 		if(guestPath(path)===this.folder&&generation===this.generation)this.errorMessage('The folder contents could not be displayed',message);
 	}
+	private updateRowSelectionStyles():void{
+		const set=new Set(this.selectedEntries);
+		for(const {entry,button} of this.rowButtons){
+			const active=set.has(entry);
+			button.element.classList.toggle('suggested-action',active);
+			button.element.setAttribute('aria-selected',active?'true':'false');
+		}
+	}
+	private refreshPathBarAndPlaces():void{
+		const current=guestPath(this.folder);
+		for(const item of this.placeButtons){
+			item.button.element.classList.toggle('active',guestPath(item.path)===current);
+		}
+		this.pathBar.getChildren().forEach(c=>c.destroy());
+		const parts=current.split('/').filter(Boolean);
+		const segments:Array<{label:string;path:string}>=[{label:'/',path:'/'}];
+		let acc='';
+		for(const part of parts){
+			acc+='/'+part;
+			segments.push({label:part,path:acc});
+		}
+		segments.forEach((seg,idx)=>{
+			const crumb=new GtkButton({label:seg.label,visible:true});
+			crumb.addCssClass('g-filechooser-crumb');
+			if(idx===segments.length-1)crumb.addCssClass('current');
+			crumb.connect('clicked',()=>this.requestFolder(seg.path));
+			this.pathBar.packStart(crumb,false,false);
+		});
+	}
 	private renderListing():void{
-		this.listing.getChildren().forEach(c=>c.destroy());this.selected=undefined;
+		this.refreshPathBarAndPlaces();
+		this.listing.getChildren().forEach(c=>c.destroy());this.rowButtons=[];this.selected=undefined;this.selectedEntries=[];this.lastSelectedIndex=-1;
 		const foldersOnly=this.getProperty('action')==='select-folder',save=this.isSave();
 		if(save)this.updateSaveSensitivity();else this.accept.setSensitive(foldersOnly);
 		const filter=this.filterList.current;
-		for(const entry of this.entries){
-			if(foldersOnly&&!entry.directory)continue;
-			if(!fileFilterAccepts(filter,entry))continue;
+		const shown=this.entries.filter(entry=>{
+			if(foldersOnly&&!entry.directory)return false;
+			return fileFilterAccepts(filter,entry);
+		});
+		shown.forEach((entry,index)=>{
 			const row=new GtkButton({label:entry.name,visible:true});
+			row.addCssClass('g-filechooser-row');
+			const doc=row.element.ownerDocument;
+			const iconSpan=doc.createElement('span');
+			iconSpan.className='g-filechooser-row-icon';
+			iconSpan.textContent=entry.directory?FOLDER_GLYPH:FILE_GLYPH;
+			const nameSpan=doc.createElement('span');
+			nameSpan.className='g-filechooser-row-name';
+			nameSpan.textContent=entry.name;
+			const kindSpan=doc.createElement('span');
+			kindSpan.className='g-filechooser-row-kind';
+			kindSpan.textContent=entry.directory?'Folder':'File';
+			row.element.replaceChildren(iconSpan,nameSpan,kindSpan);
+			let lastClickModifiers={ctrl:false,shift:false};
+			row.element.addEventListener('click',ev=>{lastClickModifiers={ctrl:ev.ctrlKey||ev.metaKey,shift:ev.shiftKey};},true);
 			row.connect('clicked',()=>{
-				this.selected=entry;this.lastFocus='list';
-				if(!save)this.accept.setSensitive(foldersOnly?entry.directory:!entry.directory);
+				const multiple=this.getSelectMultiple()&&!save;
+				if(multiple&&lastClickModifiers.ctrl){
+					const idx=this.selectedEntries.indexOf(entry);
+					if(idx>=0)this.selectedEntries.splice(idx,1);
+					else this.selectedEntries.push(entry);
+					this.lastSelectedIndex=index;
+				}else if(multiple&&lastClickModifiers.shift&&this.lastSelectedIndex>=0){
+					const start=Math.min(this.lastSelectedIndex,index);
+					const end=Math.max(this.lastSelectedIndex,index);
+					const next=new Set(this.selectedEntries);
+					for(let i=start;i<=end;i++)next.add(shown[i]);
+					this.selectedEntries=[...next];
+				}else{
+					this.selectedEntries=[entry];
+					this.lastSelectedIndex=index;
+				}
+				this.selected=this.selectedEntries[this.selectedEntries.length-1];
+				this.lastFocus='list';
+				this.updateRowSelectionStyles();
+				if(!save){
+					if(foldersOnly)this.accept.setSensitive(true);
+					else this.accept.setSensitive(this.selectedEntries.some(e=>!e.directory));
+				}
 				// update_chooser_entry: a file's name goes into the save
 				// entry, a folder's does not
 				if(save&&!entry.directory)this.locationEntry?.setText(entry.name);
@@ -412,10 +735,11 @@ export class GtkFileChooserDialog extends GtkDialog {
 			row.element.addEventListener('dblclick',()=>{
 				this.lastFocus='list';
 				if(entry.directory)this.requestFolder(entry.path);
-				else if(!foldersOnly){this.selected=entry;if(save)this.locationEntry?.setText(entry.name);this.response(GTK_RESPONSE_ACCEPT);}
+				else if(!foldersOnly){this.selected=entry;this.selectedEntries=[entry];this.updateRowSelectionStyles();if(save)this.locationEntry?.setText(entry.name);this.response(GTK_RESPONSE_ACCEPT);}
 			});
+			this.rowButtons.push({entry,button:row});
 			this.listing.packStart(row,false,true);
-		}
+		});
 	}
 	getCurrentFolder():string{return this.folder;}
 	getFilename():string|undefined{
@@ -427,6 +751,17 @@ export class GtkFileChooserDialog extends GtkDialog {
 			return this.checkSaveEntry().file;
 		}
 		return this.selected&&!this.selected.directory?this.selected.path:undefined;
+	}
+	getFilenames():string[]{
+		if(this.getSelectMultiple()&&!this.isSave()){
+			if(this.getProperty('action')==='select-folder'){
+				const dirs=this.selectedEntries.filter(e=>e.directory).map(e=>e.path);
+				return dirs.length?dirs:[this.folder];
+			}
+			return this.selectedEntries.filter(e=>!e.directory).map(e=>e.path);
+		}
+		const single=this.getFilename();
+		return single?[single]:[];
 	}
 	getUri():string|undefined{const path=this.getFilename();return path?'file://'+path.split('/').map(encodeURIComponent).join('/'):undefined;}
 	// check_save_entry: the entry's folder is the current folder unless the

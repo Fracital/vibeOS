@@ -69,71 +69,153 @@ html[data-gtk-palette] #vibeos-root .vo-applications.vo-open {
 	box-shadow: none;
 }
 
-/* Menus: $_menu_bg, $borders_color, and selected colors on hover (_common.scss "menu"). */
-html[data-gtk-palette]
-	:is(
-		.vo-application-menu,
-		.vo-submenu,
-		.vo-desktop-popup,
-		.vo-panel-popup,
-		.vo-directory-menu-popup,
-		.vo-docklike-popup,
-		.vo-desktop-icon-menu,
-		.vo-terminal-menu-popup,
-		.vo-app-editor-menu-items,
-		.vibe-browser-tab-menu
-	) {
-	background: var(--gtk-menu-bg);
-	color: var(--gtk-fg);
-	border-color: var(--gtk-borders);
+/* Unified GTK3 / XFCE Arc-Dark GtkMenu styling across all DOM context menus and popups.
+   Reads live --vgtk-color-* tokens first, then --gtk-* palette tokens, falling back to Arc-Dark. */
+:is(
+	.vo-context-menu,
+	.vo-application-menu,
+	.vo-submenu,
+	.vo-desktop-popup,
+	.vo-panel-popup,
+	.vo-window-popup.vo-gtk-menu,
+	.vo-directory-menu-popup,
+	.vo-docklike-popup,
+	.vo-desktop-icon-menu,
+	.vo-terminal-menu-popup,
+	.vo-terminal-context-menu,
+	.vo-app-editor-context,
+	.vo-app-editor-menu-items,
+	.vibe-browser-tab-menu,
+	.vibe-browser-menu
+) {
+	padding: 4px 0;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
 	border-radius: 0;
+	background: var(--vgtk-color-menu_bg, var(--vgtk-color-theme_bg_color, var(--gtk-menu-bg, #383c4a)));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
+	box-shadow: 0 2px 6px rgb(0 0 0 / 32%);
+	font-family: var(--vgtk-font-family, 'Open Sans', sans-serif);
+	font-size: 13px;
+	line-height: 1.3;
+	cursor: default;
+	user-select: none;
+	outline: none;
 }
-html[data-gtk-palette] :is(.vo-application-menu, .vo-submenu) {
-	border: 1px solid var(--gtk-borders);
+:is(
+	.vo-context-menu-item,
+	.vo-menu-item,
+	.vo-desktop-popup-item,
+	.vo-panel-popup-item,
+	.vo-window-popup .vo-gtk-menuitem,
+	.vo-directory-menu-entry,
+	.vo-docklike-window-item,
+	.vo-docklike-menu-action,
+	.vo-desktop-icon-menu button,
+	.vo-terminal-menu-item,
+	.vo-app-editor-context-item,
+	.vo-app-editor-action,
+	.vibe-browser-tab-menu button,
+	.vibe-browser-menu button
+) {
+	display: flex;
+	align-items: center;
+	min-height: 24px;
+	padding: 4px 10px;
+	border: 0;
+	border-radius: 0;
+	background: transparent;
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
+	font-family: inherit;
+	font-size: inherit;
+	line-height: 1.3;
+	text-align: left;
+	white-space: nowrap;
+	cursor: default;
+	box-shadow: none;
 }
-html[data-gtk-palette] .vo-menu-item {
-	background: var(--gtk-menu-bg);
-	color: var(--gtk-fg);
+:is(
+	.vo-context-menu-item,
+	.vo-menu-item,
+	.vo-desktop-popup-item,
+	.vo-panel-popup-item,
+	.vo-window-popup .vo-gtk-menuitem,
+	.vo-directory-menu-entry,
+	.vo-docklike-window-item,
+	.vo-docklike-menu-action,
+	.vo-desktop-icon-menu button,
+	.vo-terminal-menu-item,
+	.vo-app-editor-context-item,
+	.vo-app-editor-action,
+	.vibe-browser-tab-menu button,
+	.vibe-browser-menu button
+):is(:hover, :focus-visible, .vo-selected):not(:disabled):not([aria-disabled='true']),
+.vo-panel-popup-item[aria-expanded='true'] {
+	background: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2));
+	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, #ffffff));
 	border-color: transparent;
+	outline: none;
 }
-html[data-gtk-palette]
-	:is(
-		.vo-menu-item,
-		.vo-desktop-popup-item,
-		.vo-panel-popup-item,
-		.vo-directory-menu-entry,
-		.vo-docklike-window-item,
-		.vo-docklike-menu-action,
-		.vo-desktop-icon-menu button,
-		.vo-terminal-menu-item,
-		.vibe-browser-tab-menu button
-	) {
-	color: var(--gtk-fg);
+:is(
+	.vo-context-menu-item,
+	.vo-desktop-popup-item,
+	.vo-panel-popup-item,
+	.vo-window-popup .vo-gtk-menuitem,
+	.vo-directory-menu-entry,
+	.vo-docklike-menu-action,
+	.vo-desktop-icon-menu button,
+	.vo-terminal-menu-item,
+	.vo-app-editor-context-item,
+	.vo-app-editor-action,
+	.vibe-browser-tab-menu button,
+	.vibe-browser-menu button
+):is(:disabled, [aria-disabled='true']) {
+	background: transparent;
+	color: var(--vgtk-color-insensitive_fg_color, var(--gtk-insensitive-fg, rgb(211 218 227 / 45%)));
+	opacity: 1;
+	cursor: default;
 }
-html[data-gtk-palette]
-	:is(
-		.vo-menu-item,
-		.vo-desktop-popup-item,
-		.vo-panel-popup-item,
-		.vo-directory-menu-entry,
-		.vo-docklike-window-item,
-		.vo-docklike-menu-action,
-		.vo-desktop-icon-menu button,
-		.vo-terminal-menu-item,
-		.vibe-browser-tab-menu button
-	):is(:hover, :focus-visible) {
-	background: var(--gtk-selected-bg);
-	color: var(--gtk-selected-fg);
+.vo-panel-popup-item.vo-panel-popup-header,
+.vo-panel-popup-item.vo-panel-popup-header:hover {
+	background: transparent;
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
+	font-weight: 700;
+	opacity: 1;
 }
-html[data-gtk-palette]
-	:is(
-		.vo-desktop-popup-separator,
-		.vo-panel-popup-separator,
-		.vo-directory-menu-separator,
-		.vo-terminal-menu-divider,
-		.vibe-browser-tab-menu-separator
-	) {
-	background: var(--gtk-borders);
+:is(
+	.vo-context-menu-separator,
+	.vo-desktop-popup-separator,
+	.vo-panel-popup-separator,
+	.vo-window-popup .vo-gtk-menu-separator,
+	.vo-directory-menu-separator,
+	.vo-terminal-menu-divider,
+	.vo-app-editor-context-divider,
+	.vibe-browser-tab-menu-separator
+) {
+	height: 1px;
+	min-height: 1px;
+	margin: 3px 0;
+	padding: 0;
+	border: 0;
+	background: var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
+}
+.vibe-browser-installed-section {
+	border-top-color: var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
+}
+.vibe-browser-menu-heading {
+	color: var(--vgtk-color-insensitive_fg_color, var(--gtk-insensitive-fg, rgb(211 218 227 / 55%)));
+}
+:is(.vo-terminal-menu-shortcut, .vo-context-menu-shortcut) {
+	margin-left: auto;
+	padding-left: 20px;
+	color: var(--vgtk-color-insensitive_fg_color, var(--gtk-insensitive-fg, rgb(211 218 227 / 65%)));
+	font-size: 11px;
+	white-space: nowrap;
+	text-align: end;
+}
+:is(.vo-terminal-menu-item, .vo-context-menu-item):is(:hover, :focus-visible):not(:disabled)
+	:is(.vo-terminal-menu-shortcut, .vo-context-menu-shortcut) {
+	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, #ffffff));
+	opacity: 0.9;
 }
 
 /* Window content: $bg_color with $fg_color text, views use $base_color. */

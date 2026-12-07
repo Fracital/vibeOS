@@ -1578,6 +1578,10 @@ export class BrowserWindow extends EventEmitterShim {
 		};
 	}
 
+	public getContentFrame(): HTMLIFrameElement | null {
+		return this.currentIframe;
+	}
+
 	private showFallbackEditContextMenu(
 		x: number,
 		y: number,
@@ -1587,41 +1591,102 @@ export class BrowserWindow extends EventEmitterShim {
 		selectionText: string
 	): void {
 		if (typeof document === 'undefined' || !document.body) return;
-		const existing = document.querySelector('.vo-electron-fallback-ctxmenu');
-		existing?.remove();
+		for (const existing of document.querySelectorAll('.vo-electron-fallback-ctxmenu, .vo-electron-menu, [data-vo-electron-menu]')) {
+			existing.remove();
+		}
+
+		// Real GTK3 popup surface + .g-menu DOM so the active XFCE GTK3 theme paints it natively.
+		const surface = document.createElement('div');
+		surface.className = 'vgtk-theme g-window background csd popup vgtk-menu-surface vo-electron-fallback-ctxmenu vo-electron-menu';
+		surface.setAttribute('data-vgtk', '');
+		surface.setAttribute('data-vo-electron-menu', 'true');
+		surface.style.position = 'fixed';
+		surface.style.display = 'flex';
+		surface.style.flexDirection = 'column';
+		surface.style.zIndex = '99999';
+		surface.style.pointerEvents = 'none';
+		surface.style.boxSizing = 'content-box';
+		surface.style.margin = '0';
+		surface.style.border = '0';
+		surface.style.background = 'transparent';
+		surface.style.boxShadow = 'none';
+
+		const decoration = document.createElement('div');
+		decoration.className = 'g-decoration';
+		decoration.style.position = 'absolute';
+		decoration.style.inset = '0';
+		decoration.style.margin = '0';
+		decoration.style.pointerEvents = 'none';
 
 		const menu = document.createElement('div');
-		menu.className = 'vo-electron-fallback-ctxmenu vo-electron-menu';
+		menu.className = 'g-menu';
 		menu.setAttribute('role', 'menu');
-		menu.style.position = 'fixed';
-		menu.style.zIndex = '99999';
-		menu.style.minWidth = '148px';
-		menu.style.padding = '4px 0';
-		menu.style.borderRadius = '4px';
-		menu.style.fontFamily = 'var(--vo-font-sans, "Noto Sans", sans-serif)';
-		menu.style.fontSize = '12px';
-		menu.style.background = 'var(--vo-menu-bg, #2b2d30)';
-		menu.style.color = 'var(--vo-menu-fg, #e8eaed)';
-		menu.style.border = '1px solid rgba(255,255,255,0.14)';
-		menu.style.boxShadow = '0 4px 16px rgba(0,0,0,0.38)';
-		menu.style.userSelect = 'none';
+		menu.setAttribute('data-vgtk', '');
+		menu.tabIndex = -1;
+		menu.style.position = 'relative';
+		menu.style.display = 'flex';
+		menu.style.flexDirection = 'column';
+		menu.style.zIndex = '1';
+		menu.style.pointerEvents = 'auto';
+		menu.style.margin = '0';
+		menu.style.minWidth = '156px';
+		menu.style.outline = 'none';
+		menu.style.boxShadow = '0 2px 8px rgba(0, 0, 0, 0.32)';
 
-		const close = () => {
-			menu.remove();
-			window.removeEventListener('mousedown', onOutside, true);
-			window.removeEventListener('keydown', onKey, true);
+		surface.appendChild(decoration);
+		surface.appendChild(menu);
+
+		const selectableRows: HTMLElement[] = [];
+		let selectedIdx = -1;
+		const selectRow = (idx: number): void => {
+			if (selectedIdx >= 0 && selectableRows[selectedIdx]) {
+				selectableRows[selectedIdx].removeAttribute('data-vgtk-menu-selected');
+			}
+			selectedIdx = idx;
+			if (selectedIdx >= 0 && selectableRows[selectedIdx]) {
+				selectableRows[selectedIdx].setAttribute('data-vgtk-menu-selected', '');
+			}
 		};
-		const onOutside = (ev: MouseEvent) => {
-			if (!menu.contains(ev.target as Node)) close();
+
+		const frameCleanups: Array<() => void> = [];
+		let closed = false;
+		const close = () => {
+			if (closed) return;
+			closed = true;
+			surface.remove();
+			window.removeEventListener('pointerdown', onOutside, true);
+			window.removeEventListener('mousedown', onOutside, true);
+			window.removeEventListener('contextmenu', onOutside, true);
+			window.removeEventListener('keydown', onKey, true);
+			window.removeEventListener('blur', close);
+			window.removeEventListener('resize', close);
+			for (const fn of frameCleanups) fn();
+		};
+		const onOutside = (ev: Event) => {
+			if (!surface.contains(ev.target as Node | null)) close();
 		};
 		const onKey = (ev: KeyboardEvent) => {
-			if (ev.key === 'Escape') close();
+			if (ev.key === 'Escape') {
+				ev.preventDefault();
+				ev.stopPropagation();
+				close();
+			} else if (ev.key === 'ArrowDown' && selectableRows.length > 0) {
+				ev.preventDefault();
+				selectRow((selectedIdx + 1) % selectableRows.length);
+			} else if (ev.key === 'ArrowUp' && selectableRows.length > 0) {
+				ev.preventDefault();
+				selectRow(selectedIdx <= 0 ? selectableRows.length - 1 : selectedIdx - 1);
+			} else if ((ev.key === 'Enter' || ev.key === ' ') && selectedIdx >= 0 && selectableRows[selectedIdx]) {
+				ev.preventDefault();
+				selectableRows[selectedIdx].click();
+			}
 		};
 
-		const items: Array<{ label: string; enabled: boolean; action: () => void }> = [];
+		const items: Array<{ label: string; accelerator: string; enabled: boolean; action: () => void }> = [];
 		if (isEditable) {
 			items.push({
 				label: 'Cut',
+				accelerator: 'Ctrl+X',
 				enabled: Boolean(selectionText),
 				action: () => {
 					try {
@@ -1634,6 +1699,7 @@ export class BrowserWindow extends EventEmitterShim {
 		}
 		items.push({
 			label: 'Copy',
+			accelerator: 'Ctrl+C',
 			enabled: Boolean(selectionText),
 			action: () => {
 				try {
@@ -1650,6 +1716,7 @@ export class BrowserWindow extends EventEmitterShim {
 		if (isEditable) {
 			items.push({
 				label: 'Paste',
+				accelerator: 'Ctrl+V',
 				enabled: true,
 				action: () => {
 					try {
@@ -1668,6 +1735,7 @@ export class BrowserWindow extends EventEmitterShim {
 		}
 		items.push({
 			label: 'Select All',
+			accelerator: 'Ctrl+A',
 			enabled: true,
 			action: () => {
 				try {
@@ -1680,48 +1748,99 @@ export class BrowserWindow extends EventEmitterShim {
 		});
 
 		for (const item of items) {
-			const btn = document.createElement('button');
-			btn.type = 'button';
-			btn.setAttribute('role', 'menuitem');
-			btn.textContent = item.label;
-			btn.disabled = !item.enabled;
-			btn.style.display = 'block';
-			btn.style.width = '100%';
-			btn.style.padding = '5px 12px';
-			btn.style.border = 'none';
-			btn.style.background = 'transparent';
-			btn.style.color = 'inherit';
-			btn.style.font = 'inherit';
-			btn.style.textAlign = 'left';
-			btn.style.cursor = item.enabled ? 'pointer' : 'default';
-			btn.style.opacity = item.enabled ? '1' : '0.45';
+			const row = document.createElement('div');
+			row.className = 'g-menuitem';
+			row.setAttribute('role', 'menuitem');
+			row.setAttribute('data-vgtk', '');
+			row.tabIndex = -1;
+			row.style.outline = 'none';
+			if (!item.enabled) {
+				row.setAttribute('aria-disabled', 'true');
+			}
+
+			const labelEl = document.createElement('span');
+			labelEl.className = 'g-label';
+			labelEl.setAttribute('data-vgtk', '');
+			labelEl.style.flex = '1 1 auto';
+			labelEl.style.textAlign = 'left';
+			labelEl.style.whiteSpace = 'nowrap';
+			labelEl.textContent = item.label;
+			row.appendChild(labelEl);
+
+			if (item.accelerator) {
+				const accelEl = document.createElement('span');
+				accelEl.className = 'g-accelerator';
+				accelEl.textContent = item.accelerator;
+				row.appendChild(accelEl);
+			}
+
 			if (item.enabled) {
-				btn.addEventListener('mouseenter', () => {
-					btn.style.background = 'rgba(82, 148, 226, 0.28)';
+				const rowIndex = selectableRows.length;
+				selectableRows.push(row);
+				row.addEventListener('pointerenter', () => {
+					selectRow(rowIndex);
 				});
-				btn.addEventListener('mouseleave', () => {
-					btn.style.background = 'transparent';
+				row.addEventListener('pointerleave', () => {
+					if (selectedIdx === rowIndex) selectRow(-1);
 				});
-				btn.addEventListener('click', () => {
+				row.addEventListener('click', (ev) => {
+					ev.stopPropagation();
 					close();
 					item.action();
 				});
 			}
-			menu.appendChild(btn);
+			menu.appendChild(row);
 		}
 
-		document.body.appendChild(menu);
+		document.body.appendChild(surface);
 		const vw = window.innerWidth || 1024;
 		const vh = window.innerHeight || 768;
 		const rect = menu.getBoundingClientRect();
-		const left = Math.max(4, Math.min(x, vw - (rect.width || 160) - 4));
-		const top = Math.max(4, Math.min(y, vh - (rect.height || 120) - 4));
-		menu.style.left = `${Math.round(left)}px`;
-		menu.style.top = `${Math.round(top)}px`;
+		const menuW = rect.width || 160;
+		const menuH = rect.height || 120;
+		let left = x;
+		if (left + menuW > vw - 4) left = x - menuW;
+		left = Math.max(4, Math.min(left, vw - menuW - 4));
+		let top = y;
+		if (top + menuH > vh - 4) top = y - menuH;
+		top = Math.max(4, Math.min(top, vh - menuH - 4));
+		surface.style.left = `${Math.round(left)}px`;
+		surface.style.top = `${Math.round(top)}px`;
+
+		const attachFrameDismiss = (fdoc: Document): void => {
+			const onFrameDown = () => close();
+			const onFrameKey = (ev: KeyboardEvent) => {
+				if (ev.key === 'Escape') close();
+			};
+			fdoc.addEventListener('pointerdown', onFrameDown, true);
+			fdoc.addEventListener('mousedown', onFrameDown, true);
+			fdoc.addEventListener('keydown', onFrameKey, true);
+			frameCleanups.push(() => {
+				try {
+					fdoc.removeEventListener('pointerdown', onFrameDown, true);
+					fdoc.removeEventListener('mousedown', onFrameDown, true);
+					fdoc.removeEventListener('keydown', onFrameKey, true);
+				} catch {
+					// Frame may have navigated or detached.
+				}
+			});
+		};
+		for (const iframe of document.querySelectorAll('iframe')) {
+			try {
+				if (iframe.contentDocument) attachFrameDismiss(iframe.contentDocument);
+			} catch {
+				// Cross-origin iframe; window blur handles click-back dismissal.
+			}
+		}
 
 		window.setTimeout(() => {
+			if (closed) return;
+			window.addEventListener('pointerdown', onOutside, true);
 			window.addEventListener('mousedown', onOutside, true);
+			window.addEventListener('contextmenu', onOutside, true);
 			window.addEventListener('keydown', onKey, true);
+			window.addEventListener('blur', close);
+			window.addEventListener('resize', close);
 		}, 0);
 	}
 
@@ -1744,13 +1863,27 @@ export class BrowserWindow extends EventEmitterShim {
 			}
 			if (!doc || !cw) return;
 
+			const updateSharedCursor = (ev: MouseEvent): void => {
+				const frameRect = frame.getBoundingClientRect();
+				(globalThis as unknown as { __voLastCursorPoint?: { x: number; y: number } }).__voLastCursorPoint = {
+					x: Math.round(frameRect.left + ev.clientX),
+					y: Math.round(frameRect.top + ev.clientY),
+				};
+			};
+
 			const onContextMenu = (event: MouseEvent): void => {
 				event.preventDefault();
 				if (this.destroyed) return;
 
 				const frameRect = frame.getBoundingClientRect();
-				const x = Math.round(frameRect.left + event.clientX);
-				const y = Math.round(frameRect.top + event.clientY);
+				const viewportX = Math.round(frameRect.left + event.clientX);
+				const viewportY = Math.round(frameRect.top + event.clientY);
+				(globalThis as unknown as { __voLastCursorPoint?: { x: number; y: number } }).__voLastCursorPoint = {
+					x: viewportX,
+					y: viewportY,
+				};
+				const x = Math.round(event.clientX);
+				const y = Math.round(event.clientY);
 
 				const targetEl =
 					event.target instanceof cw!.Element
@@ -1813,15 +1946,32 @@ export class BrowserWindow extends EventEmitterShim {
 					},
 				};
 
-				const handled = this.webContents.emit('context-menu', { preventDefault() {} }, params);
-				if (!handled && (isEditable || hasSelection)) {
-					this.showFallbackEditContextMenu(x, y, cw!, doc!, isEditable, selectionText);
+				let menuPrevented = false;
+				this.webContents.emit(
+					'context-menu',
+					{
+						preventDefault() {
+							menuPrevented = true;
+						},
+					},
+					params
+				);
+				const popupOpened = Boolean(
+					typeof document !== 'undefined' &&
+						document.querySelector('[data-vo-electron-menu], .vo-electron-menu')
+				);
+				if (!menuPrevented && !popupOpened && (isEditable || hasSelection)) {
+					this.showFallbackEditContextMenu(viewportX, viewportY, cw!, doc!, isEditable, selectionText);
 				}
 			};
 
+			doc.addEventListener('pointermove', updateSharedCursor, { passive: true });
+			doc.addEventListener('mousedown', updateSharedCursor, { passive: true });
 			doc.addEventListener('contextmenu', onContextMenu);
 			activeCleanup = () => {
 				try {
+					doc?.removeEventListener('pointermove', updateSharedCursor);
+					doc?.removeEventListener('mousedown', updateSharedCursor);
 					doc?.removeEventListener('contextmenu', onContextMenu);
 				} catch {
 					// Ignore teardown errors if the iframe navigated away.
@@ -1858,6 +2008,12 @@ export class BrowserWindow extends EventEmitterShim {
 			const win = api.openWebApp(this.title, url, this.icon, this.bounds.width, this.bounds.height);
 			this.desktopWindow = win;
 			this.desktopWindowKind = 'webapp';
+			const webAppFrame = win.content?.querySelector?.('iframe') as HTMLIFrameElement | null;
+			if (webAppFrame) {
+				this.currentIframe = webAppFrame;
+				this.bindFramelessDragInFrame(webAppFrame);
+				this.bindContextMenuInFrame(webAppFrame);
+			}
 			this.visible = true;
 			this.focused = true;
 			this.applyWindowStyle(win);

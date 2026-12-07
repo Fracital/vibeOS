@@ -821,6 +821,14 @@ export function bootAsarArchive(
 		if (builtin !== undefined) {
 			return builtin;
 		}
+		if (request.endsWith('.node')) {
+			const baseName = request.slice(request.lastIndexOf('/') + 1);
+			const byBase = shims.resolveBuiltin(baseName);
+			if (byBase !== undefined) return byBase;
+			const stripped = baseName.replace(/\.node$/i, '').replace(/-(x64|arm64|ia32|linux|darwin|win32)$/i, '');
+			const byStem = shims.resolveBuiltin(stripped);
+			if (byStem !== undefined) return byStem;
+		}
 		const resolvedRel = resolveAsarEntry(asar, relDir === '.' ? '' : relDir, request, appPath);
 		if (resolvedRel) {
 			return loadModule(resolvedRel);
@@ -829,18 +837,104 @@ export function bootAsarArchive(
 		if (request.startsWith('/') || request.startsWith('file://')) {
 			try {
 				const fsPath = request.startsWith('file://') ? decodeURIComponent(new URL(request).pathname) : request;
-				if (shims.fs.existsSync(fsPath) && shims.fs.statSync(fsPath).isFile()) {
-					if (fsPath.endsWith('.json')) {
-						return JSON.parse(String(shims.fs.readFileSync(fsPath, 'utf8')));
+				const candidates = [fsPath, `${fsPath}.js`, `${fsPath}.cjs`, `${fsPath}.json`, `${fsPath}/index.js`];
+				const resolvedFsPath = candidates.find((p) => {
+					try {
+						return shims.fs.existsSync(p) && shims.fs.statSync(p).isFile();
+					} catch {
+						return false;
+					}
+				});
+				if (resolvedFsPath) {
+					if (resolvedFsPath.endsWith('.json')) {
+						return JSON.parse(String(shims.fs.readFileSync(resolvedFsPath, 'utf8')));
+					}
+					if (resolvedFsPath.endsWith('.js') || resolvedFsPath.endsWith('.cjs') || resolvedFsPath.endsWith('.mjs')) {
+						return loadExternalJsModule(resolvedFsPath);
 					}
 				}
-			} catch {
-				// Fall through to stub.
+			} catch (err) {
+				console.warn(`[electron/loader] Failed loading external module '${request}':`, err);
+				throw err;
 			}
 		}
 		// Graceful empty stub for optional/native modules not bundled in the ASAR.
 		console.warn(`[electron/loader] Stubbing unresolved module '${request}' requested by '${normRel}'`);
 		return {};
+	};
+
+	const loadExternalJsModule = (fsPath: string): unknown => {
+		const cacheKey = `fs:${fsPath}`;
+		if (Object.prototype.hasOwnProperty.call(moduleCache, cacheKey)) {
+			return moduleCache[cacheKey].exports;
+		}
+		const fullDirname = dirnamePosix(fsPath);
+		const modRecord: {
+			id: string;
+			filename: string;
+			exports: Record<string, unknown>;
+			loaded: boolean;
+		} = {
+			id: fsPath,
+			filename: fsPath,
+			exports: {} as Record<string, unknown>,
+			loaded: false,
+		};
+		moduleCache[cacheKey] = modRecord;
+
+		const rawSource = String(shims.fs.readFileSync(fsPath, 'utf8'));
+		const source = fsPath.endsWith('.mjs') ? transformEsmToCjs(rawSource) : rawSource;
+
+		const extRequire = Object.assign(
+			(req: string): unknown => {
+				if (req.startsWith('./') || req.startsWith('../')) {
+					const absReq = normalizePosix(`${fullDirname}/${req}`);
+					return resolveFromDir('.', absReq, fsPath);
+				}
+				return resolveFromDir('.', req, fsPath);
+			},
+			{
+				resolve: (req: string): string => {
+					if (req.startsWith('./') || req.startsWith('../')) {
+						return normalizePosix(`${fullDirname}/${req}`);
+					}
+					return req;
+				},
+				cache: moduleCache,
+			}
+		);
+
+		const wrapper = new Function(
+			'exports',
+			'require',
+			'module',
+			'__filename',
+			'__dirname',
+			'process',
+			'Buffer',
+			'global',
+			'globalThis',
+			'setImmediate',
+			'clearImmediate',
+			'fetch',
+			`${source}\n//# sourceURL=${fsPath}`
+		);
+		wrapper(
+			modRecord.exports,
+			extRequire,
+			modRecord,
+			fsPath,
+			fullDirname,
+			shims.process,
+			shims.Buffer,
+			sandboxGlobal,
+			sandboxGlobal,
+			setImmediateShim,
+			clearImmediateShim,
+			sandboxFetch
+		);
+		modRecord.loaded = true;
+		return modRecord.exports;
 	};
 
 	const loadModule = (relPath: string): unknown => {

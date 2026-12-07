@@ -117,16 +117,16 @@ const popup = (rows: Row[], options: PopupOptions): void => {
 		const { width, height } = element.getBoundingClientRect();
 		// GTK flips a menu that would leave the monitor to the other side of the anchor, then
 		// keeps it on the monitor.
-		let left = x + width > innerWidth ? flipX - width : x;
-		let top = y + height > innerHeight ? y - height : y;
-		left = Math.max(0, Math.min(left, innerWidth - width));
-		top = Math.max(0, Math.min(top, innerHeight - height));
+		let left = x + width > innerWidth - 4 ? flipX - width : x;
+		let top = y + height > innerHeight - 4 ? y - height : y;
+		left = Math.max(4, Math.min(left, Math.max(4, innerWidth - width - 4)));
+		top = Math.max(4, Math.min(top, Math.max(4, innerHeight - height - 4)));
 		element.style.left = `${Math.round(left)}px`;
 		element.style.top = `${Math.round(top)}px`;
 	};
 	const build = (entries: Row[], depth: number): Level => {
 		const element = document.createElement('div');
-		element.className = 'vo-window-popup vo-gtk-menu';
+		element.className = 'vo-window-popup vo-gtk-menu vgtk-theme';
 		element.classList.toggle('vo-mnemonics', mnemonics);
 		element.setAttribute('role', 'menu');
 		element.setAttribute('aria-label', depth === 0 ? 'Window menu' : 'Workspaces');
@@ -289,8 +289,12 @@ const popup = (rows: Row[], options: PopupOptions): void => {
 			select(depth, matches[(index + 1) % matches.length]);
 		}
 	};
-	const outside = (event: PointerEvent): void => {
+	const outside = (event: Event): void => {
 		if (!contains(event.target)) dismiss();
+	};
+	const onGlobalDismiss = (event: Event): void => {
+		const source = (event as CustomEvent<{ source?: unknown }>).detail?.source;
+		if (source !== levels[0]?.element) dismiss();
 	};
 	const dismiss = (): void => {
 		if (current?.dismiss !== dismiss) return;
@@ -299,19 +303,26 @@ const popup = (rows: Row[], options: PopupOptions): void => {
 		for (const level of levels.splice(0)) level.element.remove();
 		window.removeEventListener('keydown', keydown, true);
 		document.removeEventListener('pointerdown', outside, true);
+		document.removeEventListener('mousedown', outside, true);
+		document.removeEventListener('contextmenu', outside, true);
 		window.removeEventListener('blur', dismiss);
 		window.removeEventListener('resize', dismiss);
+		window.removeEventListener('vibeos:dismiss-context-menus', onGlobalDismiss);
 	};
 	current = { window: options.window, dismiss };
 	const first = build(rows, 0);
 	levels.push(first);
+	window.dispatchEvent(new CustomEvent('vibeos:dismiss-context-menus', { detail: { source: first.element } }));
 	place(first.element, options.x, options.y, options.x);
 	first.element.focus({ preventScroll: true });
 	if (options.keyboard) step(0, 1, true);
 	window.addEventListener('keydown', keydown, true);
 	document.addEventListener('pointerdown', outside, true);
+	document.addEventListener('mousedown', outside, true);
+	document.addEventListener('contextmenu', outside, true);
 	window.addEventListener('blur', dismiss);
 	window.addEventListener('resize', dismiss);
+	window.addEventListener('vibeos:dismiss-context-menus', onGlobalDismiss);
 };
 
 export interface WindowContextMenu {

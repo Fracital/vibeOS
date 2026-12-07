@@ -1,5 +1,5 @@
 // XDG Desktop Portal (org.freedesktop.portal.Desktop) D-Bus service,
-// themed vgtk/DOM file and message dialogs backed by the guest VFS,
+// GTK3 GtkFileChooserDialog / GtkMessageDialog portal dialogs backed by the guest VFS,
 // and browser file-picker interception hooks for top-level and iframe windows.
 import type { DesktopAPI, DesktopWindow } from '../../dom/types';
 import type * as GuestFsModule from '../../dom/fsPromises';
@@ -11,13 +11,18 @@ import {
 	filePathToUri,
 	guestPath,
 	guessMimeTypeFromName,
-	matchFileChooserFilter,
 	parseAcceptAttribute,
 	uriToFilePath,
 	type FileChooserFilter,
+	type GuestFileEntry,
 	type PortalFileChooserOptions,
 	type PortalFileChooserResult,
 } from './choosers';
+import { GtkFileChooserDialog, GtkFileFilter } from '../widgets/chooser';
+import { GtkDialog, GtkMessageDialog } from '../widgets/window';
+import { GtkCheckButton } from '../widgets/checkButton';
+import { measureNaturalClient } from '../widgets/requisition';
+import { applyThemeScope, defaultThemeScope } from '../theme/scope';
 
 export const PORTAL_BUS_NAME = 'org.freedesktop.portal.Desktop';
 export const PORTAL_OBJECT_PATH = '/org/freedesktop/portal/desktop';
@@ -421,6 +426,19 @@ export async function startXdgDesktopPortal(options: XdgDesktopPortalOptions): P
 		const acceptLabel = typeof opts.get('accept_label') === 'string' ? String(opts.get('accept_label')) : undefined;
 		const multiple = Boolean(opts.get('multiple'));
 		const filters = parsePortalFilters(opts.get('filters'));
+		const rawCurrentFilter = opts.get('current_filter');
+		if (rawCurrentFilter) {
+			const parsedCurrent = parsePortalFilters([rawCurrentFilter])[0];
+			if (parsedCurrent) {
+				const existingIdx = filters.findIndex(f => f.name === parsedCurrent.name);
+				if (existingIdx > 0) {
+					filters.splice(existingIdx, 1);
+					filters.unshift(parsedCurrent);
+				} else if (existingIdx < 0) {
+					filters.unshift(parsedCurrent);
+				}
+			}
+		}
 
 		const chooserOptions: PortalFileChooserOptions = {
 			mode: effectiveMode,
@@ -698,324 +716,14 @@ export async function startXdgDesktopPortal(options: XdgDesktopPortalOptions): P
 }
 
 // ============================================================================
-// Page-side portal host, themed vgtk/DOM dialogs & guest VFS helpers
+// Page-side portal host, GTK3 GtkFileChooserDialog / GtkMessageDialog & guest VFS helpers
 // ============================================================================
+
+const GTK_RESPONSE_ACCEPT = -3;
 
 let registeredDesktopApi: DesktopAPI | null = null;
 let pagePortalChannel: BroadcastChannel | null = null;
 const activeChannelChoosers = new Map<string, AbortController>();
-
-function ensurePortalStyles(): void {
-	if (typeof document === 'undefined') return;
-	if (document.getElementById('vibeos-xdg-portal-styles')) return;
-	const style = document.createElement('style');
-	style.id = 'vibeos-xdg-portal-styles';
-	style.textContent = `
-.vo-portal-backdrop {
-	position: fixed;
-	inset: 0;
-	z-index: 2147483640;
-	background: rgba(0, 0, 0, 0.45);
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	font-family: var(--vo-font, "Inter", "Cantarell", "DejaVu Sans", sans-serif);
-}
-.vo-portal-shell {
-	display: flex;
-	flex-direction: column;
-	width: 100%;
-	height: 100%;
-	min-height: 0;
-	background: var(--theme_bg_color, #2b2b2b);
-	color: var(--theme_fg_color, #ececec);
-	font-family: var(--vo-font, "Inter", "Cantarell", "DejaVu Sans", sans-serif);
-	font-size: 13px;
-	user-select: none;
-	box-sizing: border-box;
-}
-.vo-portal-shell.vo-portal-light {
-	background: var(--theme_bg_color, #f2f2f2);
-	color: var(--theme_fg_color, #222222);
-}
-.vo-portal-modal-frame {
-	width: min(760px, calc(100vw - 32px));
-	height: min(520px, calc(100vh - 48px));
-	border-radius: 6px;
-	overflow: hidden;
-	border: 1px solid rgba(255, 255, 255, 0.14);
-	box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
-	display: flex;
-	flex-direction: column;
-}
-.vo-portal-light .vo-portal-modal-frame,
-.vo-portal-modal-frame.vo-portal-light {
-	border-color: rgba(0, 0, 0, 0.2);
-}
-.vo-portal-modal-titlebar {
-	height: 32px;
-	padding: 0 12px;
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	background: rgba(0, 0, 0, 0.22);
-	border-bottom: 1px solid rgba(128, 128, 128, 0.22);
-	font-weight: 600;
-	font-size: 13px;
-	flex-shrink: 0;
-}
-.vo-portal-toolbar {
-	display: flex;
-	align-items: center;
-	gap: 6px;
-	padding: 8px 10px;
-	border-bottom: 1px solid rgba(128, 128, 128, 0.22);
-	flex-shrink: 0;
-}
-.vo-portal-btn {
-	padding: 4px 10px;
-	border-radius: 4px;
-	border: 1px solid rgba(128, 128, 128, 0.35);
-	background: rgba(128, 128, 128, 0.14);
-	color: inherit;
-	font: inherit;
-	cursor: pointer;
-	white-space: nowrap;
-}
-.vo-portal-btn:hover:not(:disabled) {
-	background: rgba(128, 128, 128, 0.26);
-}
-.vo-portal-btn:disabled {
-	opacity: 0.45;
-	cursor: default;
-}
-.vo-portal-btn.primary {
-	background: var(--theme_selected_bg_color, #3584e4);
-	border-color: var(--theme_selected_bg_color, #3584e4);
-	color: var(--theme_selected_fg_color, #ffffff);
-	font-weight: 500;
-}
-.vo-portal-btn.primary:hover:not(:disabled) {
-	filter: brightness(1.08);
-}
-.vo-portal-input {
-	flex: 1;
-	min-width: 0;
-	padding: 4px 8px;
-	border-radius: 4px;
-	border: 1px solid rgba(128, 128, 128, 0.35);
-	background: var(--theme_base_color, rgba(0, 0, 0, 0.22));
-	color: inherit;
-	font: inherit;
-	outline: none;
-}
-.vo-portal-light .vo-portal-input {
-	background: var(--theme_base_color, #ffffff);
-}
-.vo-portal-input:focus {
-	border-color: var(--theme_selected_bg_color, #3584e4);
-}
-.vo-portal-body {
-	flex: 1;
-	min-height: 0;
-	display: flex;
-	overflow: hidden;
-}
-.vo-portal-places {
-	width: 156px;
-	flex-shrink: 0;
-	border-right: 1px solid rgba(128, 128, 128, 0.22);
-	padding: 6px;
-	display: flex;
-	flex-direction: column;
-	gap: 2px;
-	overflow-y: auto;
-	background: rgba(0, 0, 0, 0.08);
-}
-.vo-portal-place-btn {
-	display: flex;
-	align-items: center;
-	gap: 6px;
-	width: 100%;
-	text-align: left;
-	padding: 5px 8px;
-	border: none;
-	border-radius: 4px;
-	background: transparent;
-	color: inherit;
-	font: inherit;
-	cursor: pointer;
-}
-.vo-portal-place-btn:hover {
-	background: rgba(128, 128, 128, 0.18);
-}
-.vo-portal-place-btn.active {
-	background: var(--theme_selected_bg_color, #3584e4);
-	color: var(--theme_selected_fg_color, #ffffff);
-}
-.vo-portal-list-wrap {
-	flex: 1;
-	min-width: 0;
-	display: flex;
-	flex-direction: column;
-	overflow: hidden;
-}
-.vo-portal-list-header {
-	display: grid;
-	grid-template-columns: 1fr 84px 128px;
-	padding: 5px 10px;
-	font-size: 11px;
-	opacity: 0.72;
-	border-bottom: 1px solid rgba(128, 128, 128, 0.18);
-	flex-shrink: 0;
-}
-.vo-portal-list {
-	flex: 1;
-	min-height: 0;
-	overflow-y: auto;
-	background: var(--theme_base_color, rgba(0, 0, 0, 0.12));
-}
-.vo-portal-light .vo-portal-list {
-	background: var(--theme_base_color, #ffffff);
-}
-.vo-portal-row {
-	display: grid;
-	grid-template-columns: 1fr 84px 128px;
-	align-items: center;
-	padding: 5px 10px;
-	cursor: pointer;
-	border-bottom: 1px solid rgba(128, 128, 128, 0.08);
-}
-.vo-portal-row:hover {
-	background: rgba(128, 128, 128, 0.14);
-}
-.vo-portal-row.selected {
-	background: var(--theme_selected_bg_color, #3584e4);
-	color: var(--theme_selected_fg_color, #ffffff);
-}
-.vo-portal-row-name {
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-	padding-right: 8px;
-}
-.vo-portal-row-meta {
-	font-size: 12px;
-	opacity: 0.8;
-	text-align: right;
-}
-.vo-portal-empty {
-	padding: 28px 16px;
-	text-align: center;
-	opacity: 0.65;
-}
-.vo-portal-save-bar {
-	display: flex;
-	align-items: center;
-	gap: 8px;
-	padding: 8px 10px;
-	border-top: 1px solid rgba(128, 128, 128, 0.22);
-	flex-shrink: 0;
-}
-.vo-portal-footer {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	gap: 8px;
-	padding: 8px 10px;
-	border-top: 1px solid rgba(128, 128, 128, 0.22);
-	flex-shrink: 0;
-}
-.vo-portal-footer-left,
-.vo-portal-footer-right {
-	display: flex;
-	align-items: center;
-	gap: 8px;
-}
-.vo-portal-select {
-	padding: 4px 8px;
-	border-radius: 4px;
-	border: 1px solid rgba(128, 128, 128, 0.35);
-	background: var(--theme_base_color, rgba(0, 0, 0, 0.22));
-	color: inherit;
-	font: inherit;
-}
-.vo-portal-light .vo-portal-select {
-	background: var(--theme_base_color, #ffffff);
-}
-.vo-portal-status {
-	padding: 4px 10px;
-	font-size: 12px;
-	color: #f66151;
-	flex-shrink: 0;
-}
-.vo-portal-msg-frame {
-	width: min(460px, calc(100vw - 32px));
-	border-radius: 6px;
-	overflow: hidden;
-	border: 1px solid rgba(255, 255, 255, 0.14);
-	box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
-	display: flex;
-	flex-direction: column;
-}
-.vo-portal-msg-body {
-	padding: 18px 18px 14px;
-	display: flex;
-	gap: 14px;
-	align-items: flex-start;
-}
-.vo-portal-msg-badge {
-	width: 34px;
-	height: 34px;
-	border-radius: 50%;
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	font-weight: 700;
-	font-size: 18px;
-	flex-shrink: 0;
-	background: #3584e4;
-	color: #ffffff;
-}
-.vo-portal-msg-badge.error { background: #e01b24; }
-.vo-portal-msg-badge.warning { background: #e5a50a; color: #1a1a1a; }
-.vo-portal-msg-badge.question { background: #3584e4; }
-.vo-portal-msg-text {
-	flex: 1;
-	min-width: 0;
-}
-.vo-portal-msg-primary {
-	font-weight: 600;
-	font-size: 14px;
-	line-height: 1.4;
-	white-space: pre-wrap;
-	word-break: break-word;
-}
-.vo-portal-msg-detail {
-	margin-top: 6px;
-	font-size: 12.5px;
-	opacity: 0.84;
-	line-height: 1.45;
-	white-space: pre-wrap;
-	word-break: break-word;
-}
-.vo-portal-msg-checkbox {
-	margin-top: 12px;
-	display: flex;
-	align-items: center;
-	gap: 6px;
-	font-size: 12.5px;
-	cursor: pointer;
-}
-.vo-portal-msg-actions {
-	display: flex;
-	justify-content: flex-end;
-	gap: 8px;
-	padding: 10px 14px 14px;
-}
-`;
-	document.head.appendChild(style);
-}
 
 function ensurePortalChannelListener(): void {
 	if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') return;
@@ -1063,34 +771,6 @@ export function registerPortalDesktopApi(api: DesktopAPI): void {
 	ensurePortalChannelListener();
 }
 
-function formatByteSize(bytes: number): string {
-	if (!Number.isFinite(bytes) || bytes < 0) return '';
-	if (bytes < 1024) return `${bytes} B`;
-	if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-	if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-	return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
-}
-
-function formatModifiedTime(ms: number | null | undefined): string {
-	if (!ms || !Number.isFinite(ms)) return '';
-	try {
-		const d = new Date(ms);
-		const pad = (n: number) => String(n).padStart(2, '0');
-		return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-	} catch {
-		return '';
-	}
-}
-
-interface PageFsEntry {
-	name: string;
-	path: string;
-	directory: boolean;
-	size: number;
-	mtimeMs: number | null;
-	mimeType?: string;
-}
-
 let registeredGuestFsModule: typeof GuestFsModule | null = null;
 
 export function registerPortalGuestFs(mod: typeof GuestFsModule): void {
@@ -1104,6 +784,137 @@ async function loadGuestFsModule(): Promise<typeof GuestFsModule> {
 	return registeredGuestFsModule;
 }
 
+function mountPortalGtkDialog(dialog: GtkDialog, appId: string): () => void {
+	const api = registeredDesktopApi;
+	const frame = document.createElement('div');
+	frame.className = 'g-window background';
+	applyThemeScope(frame, defaultThemeScope);
+	frame.append(dialog.element);
+
+	let live = true;
+	let win: DesktopWindow | null = null;
+	let fallbackOverlay: HTMLElement | null = null;
+
+	const release = () => {
+		if (!live) return;
+		live = false;
+		dialog.disconnect(destroyId);
+		if (win) {
+			const w = win;
+			win = null;
+			w.close();
+		}
+		if (fallbackOverlay) {
+			fallbackOverlay.remove();
+			fallbackOverlay = null;
+		}
+		frame.remove();
+	};
+	const destroyId = dialog.connect('destroy', release);
+
+	// Measure natural GTK requisition in the active vgtk-theme context before mapping,
+	// matching sessionPage.ts mountTransient.
+	dialog.showAll();
+	Object.assign(frame.style, { position: 'absolute', visibility: 'hidden', left: '-100000px', top: '0' });
+	document.body.append(frame);
+	dialog.getActionArea().requisition();
+	const { width, height } = measureNaturalClient(
+		dialog.element,
+		Number(dialog.getProperty('default-width')),
+		Number(dialog.getProperty('default-height'))
+	);
+	frame.remove();
+	Object.assign(frame.style, { position: '', visibility: '', left: '', top: '', width: '100%', height: '100%' });
+	Object.assign(dialog.element.style, { width: '100%', height: '100%', boxSizing: 'border-box' });
+
+	if (api) {
+		win = api.openWindow({
+			title: String(dialog.getProperty('title') ?? ''),
+			appId,
+			width: width > 0 ? width : undefined,
+			height: height > 0 ? height : undefined,
+			position: 'center',
+			resizable: Boolean(dialog.getProperty('resizable')),
+			beforeClose() {
+				if (!live) return true;
+				dialog.close();
+				return false;
+			},
+			render(window) {
+				window.content.append(frame);
+			},
+		});
+		const outer = win.element.getBoundingClientRect();
+		const client = win.content.getBoundingClientRect();
+		if (width > 0 && height > 0 && outer.width > 0 && client.width > 0) {
+			win.setSize(
+				Math.ceil(width + outer.width - client.width),
+				Math.ceil(height + outer.height - client.height)
+			);
+		}
+		win.setModal(Boolean(dialog.getProperty('modal')));
+		win.focus();
+	} else {
+		fallbackOverlay = document.createElement('div');
+		Object.assign(fallbackOverlay.style, {
+			position: 'fixed',
+			inset: '0',
+			zIndex: '2147483640',
+			display: 'flex',
+			alignItems: 'center',
+			justifyContent: 'center',
+		});
+		Object.assign(frame.style, {
+			width: width > 0 ? width + 'px' : 'auto',
+			height: height > 0 ? height + 'px' : 'auto',
+			maxWidth: 'calc(100vw - 32px)',
+			maxHeight: 'calc(100vh - 48px)',
+		});
+		fallbackOverlay.append(frame);
+		document.body.append(fallbackOverlay);
+	}
+
+	dialog.present();
+	return release;
+}
+
+function buildGtkFileFilter(filter: FileChooserFilter): GtkFileFilter {
+	const gf = new GtkFileFilter();
+	gf.setName(filter.name || 'Files');
+	let added = false;
+	if (filter.extensions) {
+		for (const rawExt of filter.extensions) {
+			const ext = rawExt.replace(/^\*?\./, '');
+			if (!ext || ext === '*') {
+				gf.addPattern('*');
+				added = true;
+			} else {
+				const lower = ext.toLowerCase();
+				const upper = ext.toUpperCase();
+				gf.addPattern('*.' + lower);
+				if (upper !== lower) gf.addPattern('*.' + upper);
+				added = true;
+			}
+		}
+	}
+	if (filter.patterns) {
+		for (const pattern of filter.patterns) {
+			if (!pattern) continue;
+			gf.addPattern(pattern);
+			added = true;
+		}
+	}
+	if (filter.mimeTypes) {
+		for (const mime of filter.mimeTypes) {
+			if (!mime) continue;
+			gf.addMimeType(mime);
+			added = true;
+		}
+	}
+	if (!added) gf.addPattern('*');
+	return gf;
+}
+
 export async function showPortalFileChooser(
 	rawOptions: Partial<PortalFileChooserOptions> = {},
 	signal?: AbortSignal
@@ -1111,20 +922,29 @@ export async function showPortalFileChooser(
 	if (typeof document === 'undefined' || signal?.aborted) {
 		return { canceled: true, filePaths: [] };
 	}
-	ensurePortalStyles();
 	ensurePortalChannelListener();
 
 	const mode: PortalFileChooserOptions['mode'] = rawOptions.mode ?? 'open';
-	const isSave = mode === 'save' || mode === 'save-files';
-	const isFolder = mode === 'select-folder';
-	const multiple = Boolean(rawOptions.multiple) && !isSave;
+	const action: 'open' | 'save' | 'select-folder' =
+		mode === 'save' ? 'save' : mode === 'select-folder' || mode === 'save-files' ? 'select-folder' : 'open';
+	const multiple = Boolean(rawOptions.multiple) && action !== 'save';
 	const title =
 		rawOptions.title ||
-		(isSave ? 'Save File' : isFolder ? 'Select Folder' : multiple ? 'Open Files' : 'Open File');
+		(action === 'save'
+			? 'Save File'
+			: mode === 'save-files'
+				? 'Save Files'
+				: action === 'select-folder'
+					? 'Select Folder'
+					: multiple
+						? 'Open Files'
+						: 'Open File');
 	const acceptLabel =
-		rawOptions.acceptLabel || (isSave ? 'Save' : isFolder ? 'Select Folder' : 'Open');
-	const cancelLabel = rawOptions.cancelLabel || 'Cancel';
-	const allowMkdir = rawOptions.createDirectory ?? (isSave || isFolder);
+		rawOptions.acceptLabel ||
+		(action === 'save' || mode === 'save-files' ? '_Save' : action === 'select-folder' ? '_Select' : '_Open');
+	const cancelLabel = rawOptions.cancelLabel || '_Cancel';
+	const allowMkdir = rawOptions.createDirectory ?? (action === 'save' || action === 'select-folder');
+	const showHidden = Boolean(rawOptions.showHidden);
 	const filters: FileChooserFilter[] = rawOptions.filters ? [...rawOptions.filters] : [];
 
 	const guestFs = await loadGuestFsModule();
@@ -1139,33 +959,65 @@ export async function showPortalFileChooser(
 			// Fall back to /home/user.
 		}
 	}
-
-	let showHidden = Boolean(rawOptions.showHidden);
-	let activeFilter: FileChooserFilter | null = filters[0] ?? null;
-	let entries: PageFsEntry[] = [];
-	const selectedPaths = new Set<string>();
-	let lastSelectedIndex = -1;
-	let loadGeneration = 0;
+	try {
+		const st = await guestFs.stat(currentDir);
+		if (!st.isDirectory()) currentDir = '/';
+	} catch {
+		currentDir = '/';
+	}
 
 	return new Promise<PortalFileChooserResult>(resolve => {
 		let settled = false;
-		let desktopWin: DesktopWindow | null = null;
-		let backdrop: HTMLElement | null = null;
+		let releaseDialog: (() => void) | null = null;
+
+		const dialog = new GtkFileChooserDialog(
+			{
+				title,
+				action,
+				modal: true,
+				'select-multiple': multiple,
+				'do-overwrite-confirmation': action === 'save',
+				'create-folders': allowMkdir,
+				'accept-label': acceptLabel,
+				'cancel-label': cancelLabel,
+			},
+			{
+				mount: childDialog => mountPortalGtkDialog(childDialog, 'xdg-desktop-portal-dialog'),
+				queryInfo: async (targetPath: string): Promise<GuestFileEntry | null> => {
+					try {
+						const normalized = guestPath(targetPath);
+						const st = await guestFs.stat(normalized);
+						const name = normalized === '/' ? '/' : (normalized.split('/').filter(Boolean).pop() ?? '/');
+						const directory = st.isDirectory();
+						return {
+							name,
+							path: normalized,
+							directory,
+							size: st.size ?? 0,
+							mtime: st.mtimeMs ?? null,
+							hidden: name.startsWith('.'),
+							mimeType: directory ? 'inode/directory' : guessMimeTypeFromName(name),
+						};
+					} catch {
+						return null;
+					}
+				},
+				makeDirectory: allowMkdir
+					? async (targetPath: string) => {
+							await guestFs.mkdir(guestPath(targetPath), { recursive: true });
+						}
+					: undefined,
+			}
+		);
 
 		const finish = (result: PortalFileChooserResult) => {
 			if (settled) return;
 			settled = true;
 			signal?.removeEventListener('abort', onAbort);
-			document.removeEventListener('keydown', onKeyDown, true);
-			if (desktopWin) {
-				const win = desktopWin;
-				desktopWin = null;
-				win.close();
-			}
-			if (backdrop) {
-				backdrop.remove();
-				backdrop = null;
-			}
+			const release = releaseDialog;
+			releaseDialog = null;
+			release?.();
+			dialog.destroy();
 			resolve(result);
 		};
 
@@ -1178,421 +1030,82 @@ export async function showPortalFileChooser(
 			signal.addEventListener('abort', onAbort, { once: true });
 		}
 
-		const isDark = detectPageDarkTheme();
-		const shell = document.createElement('div');
-		shell.className = `vo-portal-shell${isDark ? '' : ' vo-portal-light'}`;
-
-		// Toolbar
-		const toolbar = document.createElement('div');
-		toolbar.className = 'vo-portal-toolbar';
-
-		const upBtn = document.createElement('button');
-		upBtn.type = 'button';
-		upBtn.className = 'vo-portal-btn';
-		upBtn.textContent = 'Up';
-		upBtn.title = 'Parent folder';
-
-		const pathInput = document.createElement('input');
-		pathInput.type = 'text';
-		pathInput.className = 'vo-portal-input';
-		pathInput.value = currentDir;
-		pathInput.setAttribute('aria-label', 'Location');
-
-		const newFolderBtn = document.createElement('button');
-		newFolderBtn.type = 'button';
-		newFolderBtn.className = 'vo-portal-btn';
-		newFolderBtn.textContent = '+ Folder';
-		newFolderBtn.style.display = allowMkdir ? '' : 'none';
-
-		toolbar.append(upBtn, pathInput, newFolderBtn);
-		shell.appendChild(toolbar);
-
-		// Main body (places + file list)
-		const body = document.createElement('div');
-		body.className = 'vo-portal-body';
-
-		const placesEl = document.createElement('div');
-		placesEl.className = 'vo-portal-places';
-		const places = [
-			{ label: 'Home', path: DEFAULT_HOME },
-			{ label: 'Workspace', path: `${DEFAULT_HOME}/workspace` },
-			{ label: 'Desktop', path: `${DEFAULT_HOME}/Desktop` },
-			{ label: 'Documents', path: `${DEFAULT_HOME}/Documents` },
-			{ label: 'Downloads', path: `${DEFAULT_HOME}/Downloads` },
-			{ label: 'Root (/)', path: '/' },
-		];
-		const placeButtons: Array<{ path: string; el: HTMLButtonElement }> = [];
-		for (const place of places) {
-			const btn = document.createElement('button');
-			btn.type = 'button';
-			btn.className = 'vo-portal-place-btn';
-			btn.textContent = place.label;
-			btn.addEventListener('click', () => void navigate(place.path));
-			placesEl.appendChild(btn);
-			placeButtons.push({ path: place.path, el: btn });
-		}
-
-		const listWrap = document.createElement('div');
-		listWrap.className = 'vo-portal-list-wrap';
-
-		const listHeader = document.createElement('div');
-		listHeader.className = 'vo-portal-list-header';
-		listHeader.innerHTML = '<span>Name</span><span style="text-align:right">Size</span><span style="text-align:right">Modified</span>';
-
-		const listEl = document.createElement('div');
-		listEl.className = 'vo-portal-list';
-		listEl.setAttribute('role', 'listbox');
-
-		listWrap.append(listHeader, listEl);
-		body.append(placesEl, listWrap);
-		shell.appendChild(body);
-
-		// Save name bar
-		let nameInput: HTMLInputElement | null = null;
-		if (isSave) {
-			const saveBar = document.createElement('div');
-			saveBar.className = 'vo-portal-save-bar';
-			const nameLabel = document.createElement('label');
-			nameLabel.textContent = 'Name:';
-			nameInput = document.createElement('input');
-			nameInput.type = 'text';
-			nameInput.className = 'vo-portal-input';
-			nameInput.value = rawOptions.currentName ?? '';
-			nameInput.placeholder = 'Enter file name';
-			nameInput.addEventListener('input', () => updateAcceptState());
-			saveBar.append(nameLabel, nameInput);
-			shell.appendChild(saveBar);
-		}
-
-		const statusEl = document.createElement('div');
-		statusEl.className = 'vo-portal-status';
-		statusEl.style.display = 'none';
-		shell.appendChild(statusEl);
-
-		// Footer
-		const footer = document.createElement('div');
-		footer.className = 'vo-portal-footer';
-
-		const footerLeft = document.createElement('div');
-		footerLeft.className = 'vo-portal-footer-left';
-
-		const hiddenLabel = document.createElement('label');
-		hiddenLabel.style.display = 'inline-flex';
-		hiddenLabel.style.alignItems = 'center';
-		hiddenLabel.style.gap = '5px';
-		hiddenLabel.style.cursor = 'pointer';
-		const hiddenCheck = document.createElement('input');
-		hiddenCheck.type = 'checkbox';
-		hiddenCheck.checked = showHidden;
-		hiddenCheck.addEventListener('change', () => {
-			showHidden = hiddenCheck.checked;
-			void navigate(currentDir);
-		});
-		hiddenLabel.append(hiddenCheck, document.createTextNode('Hidden'));
-		footerLeft.appendChild(hiddenLabel);
-
-		if (filters.length > 0 && !isFolder) {
-			const select = document.createElement('select');
-			select.className = 'vo-portal-select';
-			filters.forEach((f, idx) => {
-				const opt = document.createElement('option');
-				opt.value = String(idx);
-				opt.textContent = f.name;
-				select.appendChild(opt);
-			});
+		if (filters.length > 0 && action !== 'select-folder') {
+			for (const f of filters) {
+				dialog.addFilter(buildGtkFileFilter(f));
+			}
 			const hasAll = filters.some(
 				f => f.extensions?.includes('*') || f.patterns?.includes('*') || f.mimeTypes?.includes('*/*')
 			);
 			if (!hasAll) {
-				const allOpt = document.createElement('option');
-				allOpt.value = '-1';
-				allOpt.textContent = 'All Files';
-				select.appendChild(allOpt);
+				const allFilter = new GtkFileFilter();
+				allFilter.setName('All Files');
+				allFilter.addPattern('*');
+				dialog.addFilter(allFilter);
 			}
-			select.addEventListener('change', () => {
-				const idx = Number(select.value);
-				activeFilter = idx >= 0 ? (filters[idx] ?? null) : null;
-				renderEntries();
-			});
-			footerLeft.appendChild(select);
 		}
 
-		const footerRight = document.createElement('div');
-		footerRight.className = 'vo-portal-footer-right';
-
-		const cancelBtn = document.createElement('button');
-		cancelBtn.type = 'button';
-		cancelBtn.className = 'vo-portal-btn';
-		cancelBtn.textContent = cancelLabel;
-		cancelBtn.addEventListener('click', () => finish({ canceled: true, filePaths: [] }));
-
-		const acceptBtn = document.createElement('button');
-		acceptBtn.type = 'button';
-		acceptBtn.className = 'vo-portal-btn primary';
-		acceptBtn.textContent = acceptLabel;
-
-		footerRight.append(cancelBtn, acceptBtn);
-		footer.append(footerLeft, footerRight);
-		shell.appendChild(footer);
-
-		const setStatus = (msg: string) => {
-			statusEl.textContent = msg;
-			statusEl.style.display = msg ? '' : 'none';
-		};
-
-		const updateAcceptState = () => {
-			if (isFolder) {
-				acceptBtn.disabled = false;
-			} else if (isSave) {
-				acceptBtn.disabled = !(nameInput?.value.trim());
-			} else {
-				const hasFile = [...selectedPaths].some(p => {
-					const found = entries.find(e => e.path === p);
-					return found && !found.directory;
-				});
-				acceptBtn.disabled = !hasFile;
-			}
-		};
-
-		const visibleEntries = (): PageFsEntry[] =>
-			entries.filter(e => {
-				if (isFolder && !e.directory) return false;
-				return matchFileChooserFilter(e, activeFilter);
-			});
-
-		const renderEntries = () => {
-			listEl.innerHTML = '';
-			const shown = visibleEntries();
-			if (shown.length === 0) {
-				const empty = document.createElement('div');
-				empty.className = 'vo-portal-empty';
-				empty.textContent = isFolder ? 'No subfolders' : 'Folder is empty';
-				listEl.appendChild(empty);
-				updateAcceptState();
-				return;
-			}
-			shown.forEach((entry, index) => {
-				const row = document.createElement('div');
-				row.className = `vo-portal-row${selectedPaths.has(entry.path) ? ' selected' : ''}`;
-				row.setAttribute('role', 'option');
-				row.setAttribute('aria-selected', selectedPaths.has(entry.path) ? 'true' : 'false');
-
-				const nameCol = document.createElement('div');
-				nameCol.className = 'vo-portal-row-name';
-				nameCol.textContent = (entry.directory ? '[Dir] ' : '') + entry.name;
-
-				const sizeCol = document.createElement('div');
-				sizeCol.className = 'vo-portal-row-meta';
-				sizeCol.textContent = entry.directory ? '--' : formatByteSize(entry.size);
-
-				const mtimeCol = document.createElement('div');
-				mtimeCol.className = 'vo-portal-row-meta';
-				mtimeCol.textContent = formatModifiedTime(entry.mtimeMs);
-
-				row.append(nameCol, sizeCol, mtimeCol);
-
-				row.addEventListener('click', ev => {
-					setStatus('');
-					if (multiple && (ev.ctrlKey || ev.metaKey)) {
-						if (selectedPaths.has(entry.path)) selectedPaths.delete(entry.path);
-						else selectedPaths.add(entry.path);
-						lastSelectedIndex = index;
-					} else if (multiple && ev.shiftKey && lastSelectedIndex >= 0) {
-						const start = Math.min(lastSelectedIndex, index);
-						const end = Math.max(lastSelectedIndex, index);
-						for (let i = start; i <= end; i++) {
-							selectedPaths.add(shown[i].path);
+		dialog.connect('folder-requested', (_d, rawPath: string, generation: number) => {
+			void (async () => {
+				try {
+					const dirPath = guestPath(rawPath);
+					const names = (await guestFs.readdir(dirPath)) as string[];
+					const entries: GuestFileEntry[] = [];
+					for (const name of names) {
+						if (!name || name === '.' || name === '..' || name.includes('/')) continue;
+						if (!showHidden && name.startsWith('.')) continue;
+						const childPath = guestPath(`${dirPath}/${name}`);
+						try {
+							const st = await guestFs.stat(childPath);
+							const directory = st.isDirectory();
+							entries.push({
+								name,
+								path: childPath,
+								directory,
+								size: st.size ?? 0,
+								mtime: st.mtimeMs ?? null,
+								hidden: name.startsWith('.'),
+								mimeType: directory ? 'inode/directory' : guessMimeTypeFromName(name),
+							});
+						} catch {
+							// Skip disappearing or unreadable entries.
 						}
-					} else {
-						selectedPaths.clear();
-						selectedPaths.add(entry.path);
-						lastSelectedIndex = index;
 					}
-					if (isSave && !entry.directory && nameInput) {
-						nameInput.value = entry.name;
-					}
-					renderEntries();
-				});
-
-				row.addEventListener('dblclick', () => {
-					if (entry.directory) {
-						void navigate(entry.path);
-					} else if (!isFolder) {
-						if (isSave && nameInput) nameInput.value = entry.name;
-						selectedPaths.clear();
-						selectedPaths.add(entry.path);
-						confirmSelection();
-					}
-				});
-
-				listEl.appendChild(row);
-			});
-			updateAcceptState();
-		};
-
-		const navigate = async (targetPath: string) => {
-			const gen = ++loadGeneration;
-			setStatus('');
-			let normalized: string;
-			try {
-				normalized = guestPath(targetPath);
-			} catch {
-				setStatus(`Invalid path: ${targetPath}`);
-				return;
-			}
-			try {
-				const names = (await guestFs.readdir(normalized)) as string[];
-				if (gen !== loadGeneration || settled) return;
-				const list: PageFsEntry[] = [];
-				for (const name of names) {
-					if (!name || name === '.' || name === '..') continue;
-					if (!showHidden && name.startsWith('.')) continue;
-					const childPath = guestPath(`${normalized}/${name}`);
-					try {
-						const st = await guestFs.stat(childPath);
-						list.push({
-							name,
-							path: childPath,
-							directory: st.isDirectory(),
-							size: st.size ?? 0,
-							mtimeMs: st.mtimeMs ?? null,
-							mimeType: st.isDirectory() ? 'inode/directory' : guessMimeTypeFromName(name),
-						});
-					} catch {
-						// Skip disappearing or unreadable entries.
-					}
-				}
-				if (gen !== loadGeneration || settled) return;
-				list.sort((a, b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name));
-				currentDir = normalized;
-				pathInput.value = currentDir;
-				entries = list;
-				selectedPaths.clear();
-				lastSelectedIndex = -1;
-				for (const p of placeButtons) {
-					p.el.classList.toggle('active', p.path === currentDir);
-				}
-				renderEntries();
-			} catch (error) {
-				if (gen !== loadGeneration || settled) return;
-				setStatus(error instanceof Error ? error.message : String(error));
-			}
-		};
-
-		const confirmSelection = () => {
-			if (isFolder) {
-				const selectedDirs = [...selectedPaths].filter(p => entries.find(e => e.path === p)?.directory);
-				if (selectedDirs.length > 0) {
-					finish({ canceled: false, filePaths: multiple ? selectedDirs : [selectedDirs[0]] });
-				} else {
-					finish({ canceled: false, filePaths: [currentDir] });
-				}
-				return;
-			}
-			if (isSave) {
-				const rawName = (nameInput?.value ?? '').trim();
-				if (!rawName) return;
-				const fullPath = rawName.startsWith('/') ? guestPath(rawName) : guestPath(`${currentDir}/${rawName}`);
-				finish({ canceled: false, filePaths: [fullPath] });
-				return;
-			}
-			const chosenFiles = [...selectedPaths].filter(p => {
-				const found = entries.find(e => e.path === p);
-				return found && !found.directory;
-			});
-			if (chosenFiles.length === 0) {
-				const singleDir = [...selectedPaths].find(p => entries.find(e => e.path === p)?.directory);
-				if (singleDir) {
-					void navigate(singleDir);
-				}
-				return;
-			}
-			finish({ canceled: false, filePaths: multiple ? chosenFiles : [chosenFiles[0]] });
-		};
-
-		upBtn.addEventListener('click', () => void navigate(guestPath(`${currentDir}/..`)));
-		pathInput.addEventListener('keydown', ev => {
-			if (ev.key === 'Enter') {
-				ev.preventDefault();
-				void navigate(pathInput.value.trim() || DEFAULT_HOME);
-			}
-		});
-		newFolderBtn.addEventListener('click', () => {
-			const folderName = window.prompt('New folder name:');
-			if (!folderName || !folderName.trim() || folderName.includes('/')) return;
-			const nextDir = guestPath(`${currentDir}/${folderName.trim()}`);
-			void guestFs
-				.mkdir(nextDir, { recursive: true })
-				.then(() => navigate(nextDir))
-				.catch(err => setStatus(err instanceof Error ? err.message : String(err)));
-		});
-		acceptBtn.addEventListener('click', confirmSelection);
-
-		const onKeyDown = (ev: KeyboardEvent) => {
-			if (ev.key === 'Escape') {
-				ev.preventDefault();
-				ev.stopPropagation();
-				finish({ canceled: true, filePaths: [] });
-			} else if (ev.key === 'Enter' && document.activeElement !== pathInput) {
-				if (isSave && document.activeElement === nameInput) {
-					ev.preventDefault();
-					confirmSelection();
-				}
-			}
-		};
-		document.addEventListener('keydown', onKeyDown, true);
-
-		if (registeredDesktopApi) {
-			desktopWin = registeredDesktopApi.openWindow({
-				title,
-				appId: 'xdg-desktop-portal',
-				width: 720,
-				height: 480,
-				minWidth: 480,
-				minHeight: 320,
-				position: 'center',
-				resizable: true,
-				beforeClose: () => {
+					entries.sort((a, b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name));
 					if (!settled) {
-						desktopWin = null;
-						finish({ canceled: true, filePaths: [] });
+						dialog.setDirectory(dirPath, entries, generation);
 					}
-					return true;
-				},
-				render: win => {
-					win.content.style.display = 'flex';
-					win.content.style.flexDirection = 'column';
-					win.content.appendChild(shell);
-				},
-			});
-			desktopWin.setModal(true);
-			desktopWin.focus();
-		} else {
-			backdrop = document.createElement('div');
-			backdrop.className = 'vo-portal-backdrop';
-			const frame = document.createElement('div');
-			frame.className = `vo-portal-modal-frame${isDark ? '' : ' vo-portal-light'}`;
-			const titlebar = document.createElement('div');
-			titlebar.className = 'vo-portal-modal-titlebar';
-			const titleSpan = document.createElement('span');
-			titleSpan.textContent = title;
-			const closeX = document.createElement('button');
-			closeX.type = 'button';
-			closeX.className = 'vo-portal-btn';
-			closeX.textContent = 'X';
-			closeX.addEventListener('click', () => finish({ canceled: true, filePaths: [] }));
-			titlebar.append(titleSpan, closeX);
-			frame.append(titlebar, shell);
-			backdrop.appendChild(frame);
-			document.body.appendChild(backdrop);
-		}
+				} catch (error) {
+					if (!settled) {
+						dialog.setDirectoryError(
+							rawPath,
+							error instanceof Error ? error.message : String(error),
+							generation
+						);
+					}
+				}
+			})();
+		});
 
-		void navigate(currentDir).then(() => {
-			if (isSave && nameInput) {
-				nameInput.focus();
-				nameInput.select();
+		dialog.connect('response', (_d, responseId: number) => {
+			if (Number(responseId) === GTK_RESPONSE_ACCEPT) {
+				const filePaths = dialog.getFilenames();
+				if (filePaths.length > 0) {
+					finish({ canceled: false, filePaths });
+				} else {
+					finish({ canceled: true, filePaths: [] });
+				}
+			} else {
+				finish({ canceled: true, filePaths: [] });
 			}
 		});
+		dialog.connect('destroy', () => finish({ canceled: true, filePaths: [] }));
+
+		dialog.setCurrentFolder(currentDir);
+		if (action === 'save' && rawOptions.currentName) {
+			dialog.setCurrentName(rawOptions.currentName);
+		}
+		releaseDialog = mountPortalGtkDialog(dialog, 'xdg-desktop-portal');
 	});
 }
 
@@ -1611,140 +1124,60 @@ export async function showPortalMessageBox(options: PortalMessageBoxOptions): Pr
 		return { response: defaultId, checkboxChecked: Boolean(options.checkboxChecked) };
 	}
 
-	ensurePortalStyles();
-	const isDark = detectPageDarkTheme();
+	const type = options.type ?? 'info';
+	const gtkMessageType = type === 'none' ? 'other' : type;
+	const title = options.title || (type === 'error' ? 'Error' : 'Message');
 
 	return new Promise<PortalMessageBoxResult>(resolve => {
 		let settled = false;
-		let checkboxEl: HTMLInputElement | null = null;
-		let desktopWin: DesktopWindow | null = null;
-		let backdrop: HTMLElement | null = null;
+		let checkbox: GtkCheckButton | null = null;
+		let releaseDialog: (() => void) | null = null;
+
+		const dialog = new GtkMessageDialog({
+			title,
+			'message-type': gtkMessageType,
+			buttons: 'none',
+			modal: true,
+			text: options.message || '',
+			'secondary-text': options.detail || '',
+		});
+
+		if (options.checkboxLabel) {
+			checkbox = new GtkCheckButton({
+				label: options.checkboxLabel,
+				active: Boolean(options.checkboxChecked),
+				visible: true,
+			});
+			dialog.getMessageArea().packStart(checkbox, false, false);
+		}
+
+		buttons.forEach((label, idx) => {
+			dialog.addButton(label.replace(/&/g, ''), idx);
+		});
+		dialog.setDefaultResponse(defaultId);
 
 		const finish = (response: number) => {
 			if (settled) return;
 			settled = true;
-			document.removeEventListener('keydown', onKeyDown, true);
-			const checked = checkboxEl ? checkboxEl.checked : Boolean(options.checkboxChecked);
-			if (desktopWin) {
-				const win = desktopWin;
-				desktopWin = null;
-				win.close();
-			}
-			if (backdrop) {
-				backdrop.remove();
-				backdrop = null;
-			}
+			const checked = checkbox ? checkbox.getActive() : Boolean(options.checkboxChecked);
+			const release = releaseDialog;
+			releaseDialog = null;
+			release?.();
+			dialog.destroy();
 			resolve({ response, checkboxChecked: checked });
 		};
 
-		const shell = document.createElement('div');
-		shell.className = `vo-portal-shell${isDark ? '' : ' vo-portal-light'}`;
-
-		const body = document.createElement('div');
-		body.className = 'vo-portal-msg-body';
-
-		const type = options.type ?? 'info';
-		if (type !== 'none') {
-			const badge = document.createElement('div');
-			badge.className = `vo-portal-msg-badge ${type}`;
-			badge.textContent = type === 'error' ? '!' : type === 'warning' ? '!' : type === 'question' ? '?' : 'i';
-			body.appendChild(badge);
-		}
-
-		const textWrap = document.createElement('div');
-		textWrap.className = 'vo-portal-msg-text';
-
-		const primary = document.createElement('div');
-		primary.className = 'vo-portal-msg-primary';
-		primary.textContent = options.message || '';
-		textWrap.appendChild(primary);
-
-		if (options.detail) {
-			const detail = document.createElement('div');
-			detail.className = 'vo-portal-msg-detail';
-			detail.textContent = options.detail;
-			textWrap.appendChild(detail);
-		}
-
-		if (options.checkboxLabel) {
-			const label = document.createElement('label');
-			label.className = 'vo-portal-msg-checkbox';
-			checkboxEl = document.createElement('input');
-			checkboxEl.type = 'checkbox';
-			checkboxEl.checked = Boolean(options.checkboxChecked);
-			label.append(checkboxEl, document.createTextNode(options.checkboxLabel));
-			textWrap.appendChild(label);
-		}
-
-		body.appendChild(textWrap);
-		shell.appendChild(body);
-
-		const actions = document.createElement('div');
-		actions.className = 'vo-portal-msg-actions';
-		let defaultBtn: HTMLButtonElement | null = null;
-		buttons.forEach((label, idx) => {
-			const btn = document.createElement('button');
-			btn.type = 'button';
-			btn.className = `vo-portal-btn${idx === defaultId ? ' primary' : ''}`;
-			btn.textContent = label.replace(/&/g, '');
-			btn.addEventListener('click', () => finish(idx));
-			actions.appendChild(btn);
-			if (idx === defaultId) defaultBtn = btn;
-		});
-		shell.appendChild(actions);
-
-		const onKeyDown = (ev: KeyboardEvent) => {
-			if (ev.key === 'Escape') {
-				ev.preventDefault();
-				ev.stopPropagation();
+		dialog.connect('response', (_d, responseId: number) => {
+			const id = Number(responseId);
+			if (id >= 0 && id < buttons.length) {
+				finish(id);
+			} else {
 				finish(cancelId);
-			} else if (ev.key === 'Enter') {
-				ev.preventDefault();
-				ev.stopPropagation();
-				finish(defaultId);
 			}
-		};
-		document.addEventListener('keydown', onKeyDown, true);
+		});
+		dialog.connect('destroy', () => finish(cancelId));
 
-		const title = options.title || (type === 'error' ? 'Error' : 'Message');
-		if (registeredDesktopApi) {
-			desktopWin = registeredDesktopApi.openWindow({
-				title,
-				appId: 'xdg-desktop-portal-dialog',
-				width: 440,
-				height: options.detail ? 220 : 170,
-				minWidth: 340,
-				minHeight: 150,
-				position: 'center',
-				resizable: false,
-				beforeClose: () => {
-					if (!settled) {
-						desktopWin = null;
-						finish(cancelId);
-					}
-					return true;
-				},
-				render: win => {
-					win.content.style.display = 'flex';
-					win.content.style.flexDirection = 'column';
-					win.content.appendChild(shell);
-				},
-			});
-			desktopWin.setModal(true);
-			desktopWin.focus();
-		} else {
-			backdrop = document.createElement('div');
-			backdrop.className = 'vo-portal-backdrop';
-			const frame = document.createElement('div');
-			frame.className = `vo-portal-msg-frame${isDark ? '' : ' vo-portal-light'}`;
-			const titlebar = document.createElement('div');
-			titlebar.className = 'vo-portal-modal-titlebar';
-			titlebar.textContent = title;
-			frame.append(titlebar, shell);
-			backdrop.appendChild(frame);
-			document.body.appendChild(backdrop);
-		}
-		(defaultBtn as HTMLButtonElement | null)?.focus();
+		releaseDialog = mountPortalGtkDialog(dialog, 'xdg-desktop-portal-dialog');
 	});
 }
 

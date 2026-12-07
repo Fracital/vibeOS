@@ -43,16 +43,17 @@ export const createPanelPopup = (root: HTMLElement): PanelPopup => {
 	const dismiss = (): void => closeFrom(0);
 	const contains = (target: EventTarget | null): boolean =>
 		target instanceof Node && menus.some((menu) => menu.contains(target));
-	const place = (menu: HTMLElement, x: number, y: number): void => {
-		const width = menu.offsetWidth;
-		const height = menu.offsetHeight;
-		menu.style.left = Math.max(0, Math.min(x, innerWidth - width - 2)) + 'px';
-		menu.style.top = Math.max(0, Math.min(y, innerHeight - height - 2)) + 'px';
+	const place = (menu: HTMLElement, x: number, y: number, flip = false): void => {
+		const { width, height } = menu.getBoundingClientRect();
+		const left = flip && x + width > innerWidth - 4 ? x - width : x;
+		const top = flip && y + height > innerHeight - 4 ? y - height : y;
+		menu.style.left = Math.round(Math.max(4, Math.min(left, Math.max(4, innerWidth - width - 4)))) + 'px';
+		menu.style.top = Math.round(Math.max(4, Math.min(top, Math.max(4, innerHeight - height - 4)))) + 'px';
 	};
 	const render = (entries: PanelMenuEntry[], level: number): HTMLElement => {
 		closeFrom(level);
 		const menu = document.createElement('nav');
-		menu.className = 'vo-panel-popup' + (level ? ' vo-panel-submenu' : '');
+		menu.className = 'vo-panel-popup vgtk-theme' + (level ? ' vo-panel-submenu' : '');
 		menu.setAttribute('role', 'menu');
 		menu.setAttribute('aria-label', level ? 'Panel submenu' : 'Panel context menu');
 		for (const entry of entries) {
@@ -96,9 +97,14 @@ export const createPanelPopup = (root: HTMLElement): PanelPopup => {
 					child.dataset.owner = entry.label ?? '';
 					item.setAttribute('aria-expanded', 'true');
 					const rect = item.getBoundingClientRect();
+					const childRect = child.getBoundingClientRect();
 					const x =
-						rect.right + child.offsetWidth > innerWidth ? rect.left - child.offsetWidth : rect.right - 2;
-					place(child, x, rect.top - 4);
+						rect.right + childRect.width > innerWidth - 4 ? rect.left - childRect.width : rect.right - 2;
+					const y =
+						rect.top - 4 + childRect.height > innerHeight - 4
+							? rect.bottom - childRect.height + 4
+							: rect.top - 4;
+					place(child, x, y);
 				};
 				item.addEventListener('click', (event) => {
 					event.stopPropagation();
@@ -133,12 +139,18 @@ export const createPanelPopup = (root: HTMLElement): PanelPopup => {
 	};
 	const show = (entries: PanelMenuEntry[], at: { x: number; y: number } | HTMLElement): void => {
 		const menu = render(entries, 0);
-		const point = at instanceof HTMLElement ? anchorPoint(at, menu.offsetWidth, menu.offsetHeight) : at;
-		place(menu, point.x, point.y);
+		window.dispatchEvent(new CustomEvent('vibeos:dismiss-context-menus', { detail: { source: menu } }));
+		const rect = menu.getBoundingClientRect();
+		const point = at instanceof HTMLElement ? anchorPoint(at, rect.width, rect.height) : at;
+		place(menu, point.x, point.y, !(at instanceof HTMLElement));
 		menu.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true });
 	};
-	const pointerdown = (event: PointerEvent): void => {
+	const outside = (event: Event): void => {
 		if (menus.length && !contains(event.target)) dismiss();
+	};
+	const onGlobalDismiss = (event: Event): void => {
+		const source = (event as CustomEvent<{ source?: unknown }>).detail?.source;
+		if (menus.length && source !== menus[0]) dismiss();
 	};
 	const keyboard = (event: KeyboardEvent): void => {
 		if (!menus.length) return;
@@ -163,16 +175,26 @@ export const createPanelPopup = (root: HTMLElement): PanelPopup => {
 			buttons[next]?.focus();
 		}
 	};
-	document.addEventListener('pointerdown', pointerdown, true);
+	document.addEventListener('pointerdown', outside, true);
+	document.addEventListener('mousedown', outside, true);
+	document.addEventListener('contextmenu', outside, true);
 	document.addEventListener('keydown', keyboard, true);
+	window.addEventListener('blur', dismiss);
+	window.addEventListener('resize', dismiss);
+	window.addEventListener('vibeos:dismiss-context-menus', onGlobalDismiss);
 	return {
 		show,
 		dismiss,
 		contains,
 		isOpen: () => menus.length > 0,
 		destroy() {
-			document.removeEventListener('pointerdown', pointerdown, true);
+			document.removeEventListener('pointerdown', outside, true);
+			document.removeEventListener('mousedown', outside, true);
+			document.removeEventListener('contextmenu', outside, true);
 			document.removeEventListener('keydown', keyboard, true);
+			window.removeEventListener('blur', dismiss);
+			window.removeEventListener('resize', dismiss);
+			window.removeEventListener('vibeos:dismiss-context-menus', onGlobalDismiss);
 			dismiss();
 		},
 	};

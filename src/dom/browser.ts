@@ -584,7 +584,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 			menuToggle.setAttribute('aria-haspopup', 'menu');
 			menuToggle.setAttribute('aria-expanded', 'false');
 			const menu = document.createElement('div');
-			menu.className = 'vibe-browser-menu';
+			menu.className = 'vibe-browser-menu vgtk-theme';
 			menu.setAttribute('role', 'menu');
 			menu.hidden = true;
 			const installStomp = document.createElement('button');
@@ -648,7 +648,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 			bookmarkOverflow.append(chevron);
 			bookmarksBar.append(bookmarkItems, bookmarkOverflow);
 			const bookmarkMenu = document.createElement('div');
-			bookmarkMenu.className = 'vibe-browser-tab-menu vibe-browser-bookmark-menu';
+			bookmarkMenu.className = 'vibe-browser-tab-menu vibe-browser-bookmark-menu vgtk-theme';
 			bookmarkMenu.setAttribute('role', 'menu');
 			bookmarkMenu.setAttribute('aria-label', 'Hidden bookmarks');
 			bookmarkMenu.hidden = true;
@@ -656,7 +656,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 			display.className = 'vibe-browser-display';
 			root.append(tabStrip, toolbar, bookmarksBar, display);
 			const tabMenu = document.createElement('div');
-			tabMenu.className = 'vibe-browser-tab-menu';
+			tabMenu.className = 'vibe-browser-tab-menu vgtk-theme';
 			tabMenu.setAttribute('role', 'menu');
 			tabMenu.setAttribute('aria-label', 'Tab options');
 			tabMenu.hidden = true;
@@ -1472,10 +1472,15 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					}, recentlyClosed.length === 0),
 				);
 				tabMenu.hidden = false;
+				window.dispatchEvent(new CustomEvent('vibeos:dismiss-context-menus', { detail: { source: tabMenu } }));
 				const bounds = root.getBoundingClientRect();
 				const menuBounds = tabMenu.getBoundingClientRect();
-				tabMenu.style.left = `${Math.max(0, Math.min(event.clientX - bounds.left, bounds.width - menuBounds.width))}px`;
-				tabMenu.style.top = `${Math.max(0, Math.min(event.clientY - bounds.top, bounds.height - menuBounds.height))}px`;
+				const relX = event.clientX - bounds.left;
+				const relY = event.clientY - bounds.top;
+				const left = relX + menuBounds.width > bounds.width - 4 ? relX - menuBounds.width : relX;
+				const top = relY + menuBounds.height > bounds.height - 4 ? relY - menuBounds.height : relY;
+				tabMenu.style.left = `${Math.round(Math.max(4, Math.min(left, Math.max(4, bounds.width - menuBounds.width - 4))))}px`;
+				tabMenu.style.top = `${Math.round(Math.max(4, Math.min(top, Math.max(4, bounds.height - menuBounds.height - 4))))}px`;
 			};
 			tabList.addEventListener('activeTabChange', (event: Event) => {
 				const element = (event as CustomEvent<{tabEl: HTMLElement}>).detail.tabEl;
@@ -1999,12 +2004,24 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				if (current) window.open(current, '_blank', 'noopener,noreferrer');
 				updateMenu(false);
 			});
-			const outside = (event: PointerEvent) => {
+			const outside = (event: Event) => {
 				const target = event.target as Node;
 				if(!installPopover.hidden && !installPopover.contains(target) && !installAppBtn.contains(target))dismissInstallPopover();
 				if(!bookmarkMenu.hidden && !bookmarkMenu.contains(target) && !bookmarkOverflow.contains(target))dismissBookmarkMenu();
 				if(!tabMenu.hidden && !tabMenu.contains(target))dismissTabMenu();
 				if (!menuWrap.contains(target)) updateMenu(false);
+			};
+			const dismissAllMenus = () => {
+				dismissInstallPopover();
+				dismissBookmarkMenu();
+				dismissTabMenu();
+				updateMenu(false);
+			};
+			const onGlobalDismiss = (event: Event) => {
+				const source = (event as CustomEvent<{ source?: unknown }>).detail?.source;
+				if (!tabMenu.hidden && source !== tabMenu) dismissTabMenu();
+				if (!bookmarkMenu.hidden && source !== bookmarkMenu) dismissBookmarkMenu();
+				if (!menu.hidden && source !== menu) updateMenu(false);
 			};
 			const syncBookmarks = () => {
 				bookmarks = loadBrowserBookmarks();
@@ -2021,6 +2038,11 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 			};
 			document.addEventListener('keydown', onShortcut, true);
 			document.addEventListener('pointerdown', outside, true);
+			document.addEventListener('mousedown', outside, true);
+			document.addEventListener('contextmenu', outside, true);
+			window.addEventListener('blur', dismissAllMenus);
+			window.addEventListener('resize', dismissAllMenus);
+			window.addEventListener('vibeos:dismiss-context-menus', onGlobalDismiss);
 			window.addEventListener('storage', syncBookmarks);
 			window.addEventListener('vibeos:bookmarks-changed', syncBookmarks);
 			window.addEventListener('vibeos:apps-changed', refreshInstalled);
@@ -2148,6 +2170,11 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				browserWindows.delete(registration);
 				document.removeEventListener('keydown', onShortcut, true);
 				document.removeEventListener('pointerdown', outside, true);
+				document.removeEventListener('mousedown', outside, true);
+				document.removeEventListener('contextmenu', outside, true);
+				window.removeEventListener('blur', dismissAllMenus);
+				window.removeEventListener('resize', dismissAllMenus);
+				window.removeEventListener('vibeos:dismiss-context-menus', onGlobalDismiss);
 				window.removeEventListener('storage', syncBookmarks);
 				window.removeEventListener('vibeos:bookmarks-changed', syncBookmarks);
 				window.removeEventListener('vibeos:apps-changed', refreshInstalled);

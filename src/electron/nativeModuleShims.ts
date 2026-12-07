@@ -1719,6 +1719,32 @@ export function createNativeModuleShims(options: NativeModuleShimsOptions = {}):
 		CGMainDisplayID: () => 0,
 	};
 
+	class XDPGlobalShortcuts {
+		on(): this {
+			return this;
+		}
+		off(): this {
+			return this;
+		}
+		register(): void {
+			// No-op in browser sandbox.
+		}
+		unregister(): void {
+			// No-op in browser sandbox.
+		}
+		close(): void {
+			// No-op in browser sandbox.
+		}
+	}
+
+	const libvesktop = {
+		registerHostApp: (_appId?: string) => true,
+		requestBackground: (_autostart?: boolean, _cmd?: unknown) => false,
+		isStatusNotifierHostRegistered: () => true,
+		openGnomeAppSettings: (_appId?: string) => false,
+		XDPGlobalShortcuts,
+	};
+
 	return {
 		'node-pty': { ...nodePty, default: nodePty },
 		'@vscode/sqlite3': sqlite3,
@@ -1756,6 +1782,9 @@ export function createNativeModuleShims(options: NativeModuleShimsOptions = {}):
 		'uiohook-napi': uiohookNapi,
 		venmic: { ...venmic, default: venmic },
 		'@vencord/venmic': { ...venmic, default: venmic },
+		libvesktop: { ...libvesktop, default: libvesktop },
+		'libvesktop-x64.node': { ...libvesktop, default: libvesktop },
+		'libvesktop-arm64.node': { ...libvesktop, default: libvesktop },
 		AppKit: { ...appKit, default: appKit },
 		CoreGraphics: { ...coreGraphics, default: coreGraphics },
 	};
