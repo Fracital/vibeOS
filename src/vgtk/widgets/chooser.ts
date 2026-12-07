@@ -19,6 +19,7 @@ import { GtkLabel } from './label';
 import { GtkBox } from './box';
 import { GtkEntry } from './entry';
 import { GtkGrid } from './grid';
+import { GtkImage } from './image';
 import { GtkComboBoxText, GtkPopover } from './misc';
 import { GtkSpinButton } from './spinButton';
 import type { GtkWidget, WidgetProperties } from './widget';
@@ -701,7 +702,7 @@ export class GtkFileChooserDialog extends GtkDialog {
 			this.newFolderButton=new GtkButton({'tooltip-text':'Create Folder',visible:false,'no-show-all':true});
 			this.newFolderButton.addCssClass('g-filechooser-tool-btn');
 			this.newFolderButton.element.setAttribute('aria-label','Create Folder');
-			this.newFolderButton.element.replaceChildren(createIconImg(doc,TANGO_ACTIONS+'folder-new.png'));
+			this.newFolderButton.add(new GtkImage({src:TANGO_ACTIONS+'folder-new.png','pixel-size':16,visible:true}));
 			this.newFolderButton.connect('clicked',()=>this.newFolderPopoverActive());
 			toolbar.packEnd(this.newFolderButton,false,false);
 		}
