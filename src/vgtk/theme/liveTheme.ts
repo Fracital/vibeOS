@@ -41,7 +41,7 @@ export const structureCss=`
 .vgtk-theme .g-entry {align-items:center}
 .vgtk-theme .vgtk-sort-arrow {mask-size:16px 16px;mask-position:center;mask-repeat:no-repeat;background-size:16px 16px;background-repeat:no-repeat}
 .vgtk-theme .g-button {font:inherit;text-align:center}
-.vgtk-theme .g-checkbutton {border:0;background:none;text-align:left;align-items:center}
+.vgtk-theme .g-checkbutton,.vgtk-theme .g-radiobutton {border:0;background:none;text-align:left;align-items:center;padding:0;box-shadow:none}
 .vgtk-theme .g-check,.vgtk-theme .g-radio {display:inline-flex;align-items:center;justify-content:center;position:relative;flex-shrink:0;background-position:center;background-repeat:no-repeat;background-size:contain;--vgtk-indicator-mask:none}
 :where(.vgtk-theme .g-switch) {min-width:max-content;background-color:transparent;border:0;border-radius:12px;overflow:hidden}
 .vgtk-theme .g-switch {box-sizing:border-box;background-repeat:no-repeat;background-position:center}

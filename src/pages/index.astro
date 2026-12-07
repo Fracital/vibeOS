@@ -33,9 +33,8 @@ import { nativeEnabled } from '../dom/variant';
 		<link rel="modulepreload" href="/dusk/loader.js" />
 		<link rel="modulepreload" href="/dusk/duskjs.js" />
 		<style is:inline>
-			/* Instant first-paint desktop chrome (wallpaper + 26px top panel bar)
-			   so the viewport looks like the XFCE desktop immediately on HTML parse,
-			   before scripts finish booting the interactive and native shells. */
+			/* Clean XFCE desktop backdrop on initial HTML parse (no splash screen,
+			   no duplicate legacy interface) until the real XFCE4 shell paints. */
 			html, body {
 				margin: 0;
 				padding: 0;
@@ -49,9 +48,7 @@ import { nativeEnabled } from '../dom/variant';
 				width: 100%;
 				height: 100%;
 				overflow: hidden;
-				background:
-					linear-gradient(to bottom, #242424 0, #242424 26px, transparent 26px),
-					radial-gradient(ellipse at 50% 62%, #0590bd 0%, #03688a 48%, #023f55 100%);
+				background: radial-gradient(ellipse at 50% 62%, #0590bd 0%, #03688a 48%, #023f55 100%);
 			}
 		</style>
 	</head>

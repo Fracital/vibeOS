@@ -16,6 +16,13 @@ export const pluginTitles: Record<string, string> = {
 	windowmenu: 'Window Menu', whiskermenu: 'Whisker Menu', docklike: 'Docklike Taskbar',
 };
 
+export const pluginIcons: Record<string, string> = {
+	applicationsmenu: 'org.xfce.panel.applicationsmenu', tasklist: 'org.xfce.panel.tasklist', separator: 'org.xfce.panel.separator',
+	pager: 'org.xfce.panel.pager', systray: 'org.xfce.panel.statustray', clock: 'org.xfce.panel.clock',
+	actions: 'org.xfce.panel.actions', showdesktop: 'org.xfce.panel.showdesktop', launcher: 'org.xfce.panel.launcher', directorymenu: 'org.xfce.panel.directorymenu',
+	windowmenu: 'org.xfce.panel.windowmenu', whiskermenu: 'org.xfce.panel.whiskermenu', docklike: 'org.xfce.panel',
+};
+
 export class PluginPropertiesView extends GtkDialog {
 	private updating = false;
 	private readonly bindings = new Map<string, {set(value: PropertyValue): void}>();
@@ -36,7 +43,12 @@ export class PluginPropertiesView extends GtkDialog {
 		this.editMenuButton?.setVisible(found);
 	}
 	constructor(readonly plugin: ConfiguredPlugin, private readonly changed: (key: string, value: PropertyValue) => void, help: () => void, private readonly chooseFile?:(key:string,initial:string,folder:boolean)=>void, private readonly presentChild?:(dialog:GtkDialog)=>void) {
-		super({title: pluginTitles[plugin.name ?? ''] ?? plugin.name, resizable: false, visible: true});
+		super({
+			title: pluginTitles[plugin.name ?? ''] ?? plugin.name,
+			'icon-name': pluginIcons[plugin.name ?? ''] ?? 'org.xfce.panel',
+			resizable: false,
+			visible: true,
+		});
 		this.boundProperties = plugin.properties;
 		const content = this.getContentArea();
 		content.setProperty('spacing', 6);
