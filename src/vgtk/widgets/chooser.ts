@@ -317,7 +317,7 @@ const fileChooserCss=`
 	padding: 4px 0 !important;
 	box-sizing: border-box !important;
 	border-right: 1px solid var(--vgtk-color-borders, var(--gtk-borders, rgba(0, 0, 0, 0.24))) !important;
-	background-color: var(--vgtk-color-sidebar_bg_color, #353945) !important;
+	background-color: var(--vgtk-color-sidebar_bg_color, var(--vgtk-color-theme_bg_color, var(--gtk-bg, #353945))) !important;
 }
 .g-filechooser .g-filechooser-place {
 	display: flex !important;
