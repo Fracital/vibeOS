@@ -7,6 +7,7 @@ import { encode, type CommandIO } from './cli.ts';
 import { createIceAuthGuestServices, type GuestAuthorityFs } from './iceauth-guest.ts';
 import { runIceAuth } from './iceauth.ts';
 import { runLogoutCommand } from './xfce4-session-logout.ts';
+import { runSessionSettingsCommand } from './xfce4-session-settings.ts';
 import { runManagerCommand, managerLogLine } from './xfsm-main.ts';
 import { startupAgents } from './xfsm-startup-agents.ts';
 import { sessionCommandNames } from './session-commands.ts';
@@ -132,6 +133,8 @@ export const sessionCli = {
 					notifyError:view?(message,detail)=>notifyLogoutError(view,services,interrupted.signal,message,detail):services.notifySessionCommandError?
 						(message,detail)=>services.notifySessionCommandError!(invocation.pid,message,detail):undefined,
 				});
+			} else if(command==='xfce4-session-settings'){
+				code=await runSessionSettingsCommand(io,services as PlatformServices,view);
 			} else throw Error('Unknown native session CLI: '+command);
 		} finally {
 			offSignal();

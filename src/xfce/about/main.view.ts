@@ -66,6 +66,35 @@ const xfce4AboutCss = `
 	border-top: none;
 	border-radius: 0 0 2px 2px;
 }
+.xfce4-about .g-scrolledwindow:has(> .g-textview) {
+	background-color: var(--vgtk-color-theme_base_color, var(--gtk-base, #404552));
+}
+.xfce4-about .g-textview,
+.xfce4-about .g-textview > .g-text {
+	background-color: var(--vgtk-color-theme_base_color, var(--gtk-base, #404552));
+}
+.xfce4-about .inline-toolbar {
+	padding: 6px 0;
+	border-top: 1px solid var(--vgtk-color-borders, #2b2e39);
+	width: 100% !important;
+	justify-content: center;
+}
+.xfce4-about-license-dialog > .g-box {
+	padding: 12px 12px 6px 12px !important;
+	gap: 8px;
+	box-sizing: border-box;
+}
+.xfce4-about-license-dialog .g-scrolledwindow {
+	border: 1px solid var(--vgtk-color-borders, #2b2e39);
+	background-color: var(--vgtk-color-theme_base_color, var(--gtk-base, #404552));
+}
+.xfce4-about-license-dialog .g-textview,
+.xfce4-about-license-dialog .g-textview > .g-text {
+	background-color: var(--vgtk-color-theme_base_color, var(--gtk-base, #404552));
+}
+.xfce4-about-license-dialog .dialog-action-area {
+	padding: 4px 0 6px 0 !important;
+}
 .xfce4-about .xfce4-about-system {
 	display: flex !important;
 	flex-direction: row !important;
@@ -422,11 +451,11 @@ export function createView(context: ViewContext): ViewProgram {
 	notebook.appendPage(aboutScroll, 'About');
 	const creditsBuffer = new GtkTextBuffer();
 	xfceAboutCredits(creditsBuffer);
-	notebook.appendPage(scroll(textView(creditsBuffer, padding(12))), 'Credits');
+	notebook.appendPage(scroll(textView(creditsBuffer, { 'top-margin': 12, 'bottom-margin': 12, 'left-margin': 12, 'right-margin': 12 })), 'Credits');
 	const copyright = new GtkBox({ orientation: 'vertical', visible: true });
 	const copyrightBuffer = new GtkTextBuffer();
 	xfceAboutCopyright(copyrightBuffer);
-	copyright.packStart(scroll(textView(copyrightBuffer, padding(6))), true, true);
+	copyright.packStart(scroll(textView(copyrightBuffer, { 'top-margin': 8, 'bottom-margin': 8, 'left-margin': 10, 'right-margin': 10 })), true, true);
 
 	const licenseBuffers = {
 		GPL: new GtkTextBuffer({ text: aboutDialog.licenses.GPL }),
@@ -435,9 +464,20 @@ export function createView(context: ViewContext): ViewProgram {
 	};
 	const licenseDialog = new GtkDialog({ title: aboutDialog.licenseTitle, modal: true, visible: false,
 		'default-width': aboutDialog.licenseWidth, 'default-height': aboutDialog.licenseHeight });
-	const licenseText = textView(licenseBuffers.GPL, { justification: 'center' });
+	licenseDialog.addCssClass('xfce4-about-license-dialog');
+	const licenseText = textView(licenseBuffers.GPL, { justification: 'center', 'top-margin': 10, 'bottom-margin': 10, 'left-margin': 12, 'right-margin': 12 });
 	licenseDialog.getContentArea().packStart(scroll(licenseText), true, true);
-	licenseDialog.addButton('Close', 0);
+	const licenseCloseBtn = new GtkButton({ visible: true });
+	const licenseCloseBox = new GtkBox({ orientation: 'horizontal', spacing: 6, visible: true, halign: 'center', valign: 'center' });
+	licenseCloseBox.packStart(icon('window-close-symbolic', 16), false, false);
+	licenseCloseBox.packStart(new GtkLabel({ label: 'Close', visible: true }), false, false);
+	licenseCloseBtn.add(licenseCloseBox);
+	licenseCloseBtn.addCssClass('image-button');
+	licenseCloseBtn.addCssClass('text-button');
+	licenseCloseBtn.element.style.boxSizing = 'border-box';
+	licenseCloseBtn.element.style.minWidth = '78px';
+	licenseCloseBtn.element.style.minHeight = '28px';
+	licenseDialog.addActionWidget(licenseCloseBtn, 0);
 	let closeTransient: (() => void) | undefined;
 	let restoreLicenseFocus: (() => void) | undefined;
 	const closeLicense = () => {
@@ -515,7 +555,7 @@ export function createView(context: ViewContext): ViewProgram {
 	actions.addCssClass('xfce4-about-actions');
 	for (const [title, iconName, click] of [
 		['Help', 'help-browser', () => xfceAboutHelp(context)],
-		['Close', null, () => context.requestClose()],
+		['Close', 'window-close-symbolic', () => context.requestClose()],
 	] as const) {
 		const button = new GtkButton({ visible: true });
 		if (iconName) {

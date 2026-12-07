@@ -5,7 +5,7 @@ import type { CommandIO } from './cli.ts';
 import { runIceAuth, type IceAuthServices } from './iceauth.ts';
 import { runLogoutCommand, type LogoutCommandServices } from './xfce4-session-logout.ts';
 export type SessionCommandServices = IceAuthServices & LogoutCommandServices;
-export const sessionCommandNames = ['xfce4-session', 'xfce4-session-logout', 'iceauth'] as const;
+export const sessionCommandNames = ['xfce4-session', 'xfce4-session-logout', 'xfce4-session-settings', 'iceauth'] as const;
 export async function runSessionCommand(io: CommandIO, services: SessionCommandServices): Promise<number> {
 	const command = io.argv[0]?.split('/').at(-1);
 	switch (command) {

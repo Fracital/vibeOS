@@ -112,7 +112,10 @@ export class PanelWorker implements WorkerProgram {
 	}
 
 	async start(): Promise<void> {
-		this.core = await PanelCore.create(this.ctx, this.channel, {
+		// Start PanelCore creation (which scans plugin .desktop files) in parallel
+		// with reading panel xfconf properties so initial boot avoids a sequential
+		// waterfall before opening the panel view.
+		const corePromise = PanelCore.create(this.ctx, this.channel, {
 			remoteEvent: (plugin, name, value) => this.pluginRemoteEvent(plugin, name, value),
 			save: async id => { await this.launchers.get(id)?.flushSave(); },
 			// xfce_panel_plugin_provider_removed: launcher_plugin_removed deletes its desktop files
@@ -120,7 +123,8 @@ export class PanelWorker implements WorkerProgram {
 			showDialog: (kind, panelId) => this.showDialog(kind, panelId),
 			quit: restart => this.onQuit?.(restart),
 		});
-		await this.load();
+		const propertiesPromise = this.channel.getProperties('/') as Promise<PanelProperties>;
+		await this.load(propertiesPromise, corePromise);
 		const changed = () => {
 			this.loads++;
 			this.queue = this.queue.then(() => this.load()).catch(error => {
@@ -174,17 +178,21 @@ export class PanelWorker implements WorkerProgram {
 		return clock?.xfconfChanged(match[2], value) ?? false;
 	}
 
-	private async load(): Promise<void> {
+	private async load(initialProperties?: Promise<PanelProperties>, pendingCore?: Promise<PanelCore>): Promise<void> {
 		if (this.disposed) return;
-		const config = loadReal(await this.channel.getProperties('/') as PanelProperties);
+		const config = loadReal(await (initialProperties ?? this.channel.getProperties('/') as Promise<PanelProperties>));
+		const allBuiltin = config.panels.every(panel =>
+			panel.plugins.every(plugin => plugin.name !== null && plugin.id >= 1 && (implementedPluginNames as readonly string[]).includes(plugin.name))
+		);
 		this.externals ??= createWorkerExternals({services:this.ctx.services,channel:this.channel,send:(type,payload)=>this.ctx.send(type,payload),
 			changed:(id,data)=>{this.data[id]=data;this.sendSnapshot();}});
-		const externalModules = await this.externals?.resolve(config) ?? new Map();
+		const externalModules = allBuiltin ? new Map() : (await this.externals?.resolve(config) ?? new Map());
+		if (!allBuiltin && pendingCore && !this.core) this.core = await pendingCore;
 		// panel-core.ts: a plugin upstream cannot load waits for the remove
 		// dialog of panel_application_load_real instead of failing the panel,
 		// and an empty /panels gets the application's empty window
 		if (this.core) config.panels = this.core.checkLoad(config, new Set(externalModules.keys())).panels;
-		else {
+		else if (!allBuiltin) {
 			for (const panel of config.panels) {
 				for (const plugin of panel.plugins) {
 					if (!(implementedPluginNames as readonly (string | null)[]).includes(plugin.name) && !externalModules.has(plugin.id))
@@ -193,6 +201,12 @@ export class PanelWorker implements WorkerProgram {
 			}
 			if (!config.panels.length) throw Error('Native panel has no configured panels; migration is not implemented');
 		}
+		// panel_window_set_locked of panel_application_xfconf_window_bindings;
+		// query in parallel with plugin construction instead of sequentially after.
+		const locked: Record<number, boolean> = {};
+		const lockedPromise = Promise.all(config.panels.map(async panel => {
+			try { locked[panel.id] = await this.channel.isPropertyLocked('/panels/panel-' + panel.id); } catch { locked[panel.id] = false; }
+		}));
 		const showDesktop = new Map<number, ShowDesktopPlugin>();
 		const applicationsMenu = new Map<number, ApplicationsMenuPlugin>();
 		const tasklists = new Map<number, TasklistPlugin>();
@@ -418,15 +432,14 @@ export class PanelWorker implements WorkerProgram {
 		// place, update or drop the plugins that run in wrapper-2.0
 		this.externals?.sync(config,externalModules);
 		for(const id of externalModules.keys()){const external=this.externals?.data(id);if(external)data[id]=external;}
+		if (pendingCore && !this.core) {
+			this.core = await pendingCore;
+			config.panels = this.core.checkLoad(config, new Set(externalModules.keys())).panels;
+		}
+		await lockedPromise;
 		this.data = data;
 		if(this.config.panels.length&&this.config.darkMode!==config.darkMode)await this.applyDarkMode?.(config.darkMode);
 		this.config = config;
-		// panel_window_set_locked of panel_application_xfconf_window_bindings;
-		// a transport without lock inspection has no locked properties
-		const locked: Record<number, boolean> = {};
-		await Promise.all(config.panels.map(async panel => {
-			try { locked[panel.id] = await this.channel.isPropertyLocked('/panels/panel-' + panel.id); } catch { locked[panel.id] = false; }
-		}));
 		this.locked = locked;
 		this.sendSnapshot();
 		await this.core?.sync(config);

@@ -6,6 +6,7 @@ import { GtkBox, GtkButton, GtkDialog, GtkLabel, GtkImage, GtkSeparator } from '
 import type { ViewContext, ViewProgram } from '../../vgtk/shell';
 import type { LogoutAction, LogoutModel } from './xfsm-logout-dialog.worker';
 import { XfsmChooserView, type ChooserViewModel } from './xfsm-chooser.view';
+import { createSessionSettingsView } from './xfce4-session-settings.view';
 
 const CANCEL = -6;
 const OK = -5;
@@ -13,6 +14,7 @@ const DELETE = -4;
 
 export function createView(context: ViewContext): ViewProgram {
 	const chooser = new XfsmChooserView(context);
+	let settingsView: ViewProgram | undefined;
 	let dialog: GtkDialog | undefined;
 	let main: GtkBox | undefined;
 	let cancel: GtkButton | undefined;
@@ -132,6 +134,17 @@ export function createView(context: ViewContext): ViewProgram {
 	context.send('ready');
 	return {
 		receive(message) {
+			if (message.type.startsWith('session-settings-')) {
+				if (!settingsView) {
+					chooser.dispose();
+					destroyLogoutModes();
+					dialog?.destroy();
+					dialog = undefined;
+					settingsView = createSessionSettingsView(context);
+				}
+				settingsView.receive(message);
+				return;
+			}
 			if (message.type === 'cli-error-model') {
 				chooser.dispose();
 				destroyLogoutModes();
@@ -199,6 +212,8 @@ export function createView(context: ViewContext): ViewProgram {
 			}
 		},
 		dispose() {
+			settingsView?.dispose?.();
+			settingsView = undefined;
 			chooser.dispose();
 			destroyLogoutModes();
 			dialog?.destroy();

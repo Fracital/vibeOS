@@ -38,13 +38,15 @@ export type ApplicationsMenuServices = Pick<PlatformServices, 'garcon' | 'icons'
 export async function findProgramInPath(name: string, services: Pick<PlatformServices, 'env' | 'fs'>): Promise<string | undefined> {
 	if (!name) return undefined;
 	const candidates = name.includes('/') ? [name] : (services.env.PATH ?? '/usr/local/bin:/usr/bin:/bin').split(':').map(dir => (dir || '.').replace(/\/$/, '') + '/' + name);
-	for (const path of candidates) {
+	const results = await Promise.all(candidates.map(async path => {
 		try {
 			const info = await services.fs.stat(path);
-			if (!info.directory && info.executable !== false) return path;
-		} catch { /* absent */ }
-	}
-	return undefined;
+			return !info.directory && info.executable !== false ? path : undefined;
+		} catch {
+			return undefined;
+		}
+	}));
+	return results.find(path => path !== undefined);
 }
 
 // g_shell_parse_argv: blanks separate words, single quotes are literal,
@@ -150,17 +152,16 @@ export class ApplicationsMenuPlugin {
 
 	// Fast initial shell construct for boot: resolves only the panel button icon
 	// and title so the panel paints immediately, then populateMenu() fills the
-	// garcon menu tree and 60+ app icons asynchronously in the background.
+	// garcon menu tree, editor availability, and menu icons asynchronously.
 	async constructShell(): Promise<ApplicationsMenuState> {
 		if (!this.menuEditor) this.menuEditor = DEFAULT_EDITOR;
-		const state = await this.state(false);
+		const state = await this.state(false, false);
 		this.isConstructed = true;
 		return state;
 	}
 
 	async populateMenu(): Promise<ApplicationsMenuState> {
-		const nodes = await this.setGarconMenu();
-		const state = await this.state(false);
+		const [nodes, state] = await Promise.all([this.setGarconMenu(), this.state(false, true)]);
 		state.nodes = nodes;
 		return state;
 	}
@@ -195,14 +196,14 @@ export class ApplicationsMenuPlugin {
 
 	// the worker half of applications_menu_plugin_size_changed: the icon
 	// size is the panel icon size times nrows unless "small"
-	private async state(includeNodes = true): Promise<ApplicationsMenuState> {
+	private async state(includeNodes = true, checkEditor = true): Promise<ApplicationsMenuState> {
 		const iconSize = this.small ? this.panelIconSize : this.panelIconSize * this.nrows;
 		// applications_menu_plugin_init labels the button DEFAULT_TITLE until
 		// a bound "button-title" replaces it; an empty title has no tooltip
 		const title = this.buttonTitle ?? DEFAULT_TITLE;
 		const [icon, editorPath] = await Promise.all([
 			this.imageFromSource(this.buttonIcon, iconSize),
-			findProgramInPath(this.menuEditor ?? DEFAULT_EDITOR, this.services),
+			checkEditor ? findProgramInPath(this.menuEditor ?? DEFAULT_EDITOR, this.services) : Promise.resolve(undefined),
 		]);
 		return {
 			title, tooltip: title,
@@ -223,13 +224,22 @@ export class ApplicationsMenuPlugin {
 		}
 		tree ??= await this.services.garcon.load();
 		const entries = new Map<string, DesktopEntry>();
-		const lookup = async (name?: string) => this.showMenuIcons && name ? this.imageFromSourceInfo(name, DEFAULT_ICON_SIZE) : { url: '', symbolic: false };
+		const iconCache = new Map<string, Promise<{ url: string; symbolic: boolean }>>();
+		const lookup = (name?: string) => {
+			if (!this.showMenuIcons || !name) return Promise.resolve({ url: '', symbolic: false });
+			let pending = iconCache.get(name);
+			if (!pending) {
+				pending = this.imageFromSourceInfo(name, DEFAULT_ICON_SIZE);
+				iconCache.set(name, pending);
+			}
+			return pending;
+		};
 		const convert = async (node: MenuNode): Promise<ApplicationsMenuNode> => {
 			switch (node.kind) {
 				case 'separator': return { kind: 'separator' };
 				case 'menu': {
-					const icon = await lookup(node.icon);
-					return { kind: 'menu', name: node.name, icon: icon.url, ...(icon.symbolic ? { symbolic: true } : {}), children: await Promise.all(node.children.map(convert)) };
+					const [icon, children] = await Promise.all([lookup(node.icon), Promise.all(node.children.map(convert))]);
+					return { kind: 'menu', name: node.name, icon: icon.url, ...(icon.symbolic ? { symbolic: true } : {}), children };
 				}
 				case 'item': {
 					const entry = node.entry;

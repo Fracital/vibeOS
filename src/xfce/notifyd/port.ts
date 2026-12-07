@@ -8,14 +8,16 @@ import { getNotifydThemeEngine } from './notifyd-theme.ts';
 import { SqliteLogStorage, type SqliteFactory } from './sqlite-log.ts';
 import { IdbLogStorage } from './idb-log.ts';
 import type { LogStorage } from './xfce-notify-log.ts';
+import { notifySendCli } from './notify-send.ts';
 
 export function createPort(loadEngine?: SqliteFactory): NativePortDescriptor {
 	return {
 		id: 'notifyd' as const,
-		replaces: ['xfce4-notifyd'],
+		replaces: ['xfce4-notifyd', 'notify-send'],
 		busNames: ['org.freedesktop.Notifications', 'org.xfce.Notifyd'],
 		startup: 'boot' as const,
 		view: createView,
+		cli: notifySendCli,
 		async start(host: NativePortHost, ctx: NativePortContext): Promise<NativePortHandle> {
 			if (!getNotifydThemeEngine(ctx.services)) throw Error('Native notifyd requires the vgtk ThemeEngine');
 			const peer = await host.connectDBus();

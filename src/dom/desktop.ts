@@ -1766,6 +1766,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			if(!bootFallback)root.dataset.nativeShell = 'starting';
 			gtkWmLayoutChanged();
 			nativeShellChanged();
+			maybeTakeOver();
 		}else if(state === 'failed' || state === 'ended')legacyShell();
 	});
 	// The boot screen stays until the native panel and desktop paint, however
@@ -2628,21 +2629,31 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	window.setInterval(refreshClock, 15000);
 	const bootNativeShell = async (): Promise<void> => {
 		try {
-			// the session page, its kernel attach, xfconfd and xfce4-notifyd do
-			// not read the applications folder: start them while it is written.
-			// Only the shell's programs wait for it (startNativeShell). A failed
-			// early start is reported by startNativeShell, which tries again.
 			// xfwm4-settings and the other dialogs write the session's xfconfd;
 			// the bridge copies their xfwm4 channel to this window manager
 			void import('./xfwmBridge').then(bridge => bridge.installXfwmBridge()).catch(() => {});
-			void import('./nativeSession').then(nativeSession => nativeSession.startNativeSession(api)).catch(() => {});
-			const nativeApplications = await import('./nativeApplications');
-			await nativeApplications.installNativeApplications(api);
-			performance.mark('vibeos:shell-apps-installed');
-			await vibeosAppsApi.synced();
-			performance.mark('vibeos:shell-synced');
-			const nativeSession = await import('./nativeSession');
-			await nativeSession.startNativeShell(api);
+			const jsPanel = nativePortSelected(new URLSearchParams(window.location.search), 'panel');
+			if(!jsPanel)void import('./nativeSession').then(nativeSession => nativeSession.startNativeSession(api)).catch(() => {});
+			const syncApps = (async () => {
+				const nativeApplications = await import('./nativeApplications');
+				await nativeApplications.installNativeApplications(api);
+				performance.mark('vibeos:shell-apps-installed');
+				await vibeosAppsApi.synced();
+				performance.mark('vibeos:shell-synced');
+			})();
+			if(jsPanel){
+				// The JS panel watches the guest applications folder via GuestGarcon
+				// and reloads ApplicationsMenu once folder-sync finishes, so start
+				// the native shell in parallel instead of blocking on folder-sync.
+				const nativeSession = await import('./nativeSession');
+				await Promise.all([nativeSession.startNativeShell(api), syncApps]);
+			}else{
+				// The wasm panel's Garcon has no file monitor, so it must wait for
+				// the applications folder sync before starting.
+				await syncApps;
+				const nativeSession = await import('./nativeSession');
+				await nativeSession.startNativeShell(api);
+			}
 		} catch(error) {
 			legacyShell();
 			console.warn('vibeOS: native shell startup failed; keeping the legacy shell', error);

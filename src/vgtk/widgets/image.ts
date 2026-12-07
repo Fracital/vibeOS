@@ -8,10 +8,34 @@ import {forceIconSize,scalePixbuf} from '../theme/pixops';
 import type {IconSurfaceSpec} from '../platform/types';
 import {encodePixbufPng} from '../theme/pixbufPng';
 import {imageSource,isSymbolicImage,iconNameResolver,iconSizePixels} from './imageSource';
+interface CachedScaledIcon{url?:string;width:number;height:number;pixbuf:Pixbuf;refs:number;evicted:boolean;}
+const MAX_SCALED_ICON_CACHE=256;
+const scaledIconCache=new Map<string,CachedScaledIcon>();
+const scaledIconInflight=new Map<string,Promise<CachedScaledIcon>>();
+function getCachedScaledIcon(key:string):CachedScaledIcon|undefined{
+	const entry=scaledIconCache.get(key);
+	if(!entry)return undefined;
+	scaledIconCache.delete(key);
+	scaledIconCache.set(key,entry);
+	return entry;
+}
+function setCachedScaledIcon(key:string,entry:CachedScaledIcon):void{
+	if(scaledIconCache.has(key))scaledIconCache.delete(key);
+	while(scaledIconCache.size>=MAX_SCALED_ICON_CACHE){
+		const oldestKey=scaledIconCache.keys().next().value;
+		if(oldestKey===undefined)break;
+		const oldest=scaledIconCache.get(oldestKey)!;
+		scaledIconCache.delete(oldestKey);
+		oldest.evicted=true;
+		if(oldest.refs===0&&oldest.url)URL.revokeObjectURL(oldest.url);
+	}
+	scaledIconCache.set(key,entry);
+}
 export class GtkImage extends GtkWidget {
 	readonly image: HTMLImageElement;
 	private source='';
 	private scaledUrl?:string;
+	private scaledEntry?:CachedScaledIcon;
 	private generation=0;
 	private scaleKey='';
 	private scaleMedia?:MediaQueryList;
@@ -85,10 +109,18 @@ export class GtkImage extends GtkWidget {
 		this.image.style.maskRepeat='no-repeat';
 		this.image.style.maskSize='contain';
 	}
+	private releaseScaledEntry():void{
+		const entry=this.scaledEntry;
+		if(!entry)return;
+		this.scaledEntry=undefined;
+		entry.refs=Math.max(0,entry.refs-1);
+		if(entry.evicted&&entry.refs===0&&entry.url)URL.revokeObjectURL(entry.url);
+	}
 	private resetScaled():void{
 		this.generation++;this.scaleKey='';this.pendingPixbuf=undefined;clearPixbuf(this.image);
 		this.clearSymbolicFallback();
-		if(this.scaledUrl){URL.revokeObjectURL(this.scaledUrl);this.scaledUrl=undefined;}
+		this.releaseScaledEntry();
+		this.scaledUrl=undefined;
 		delete this.image.dataset.vgtkForceSize;
 		this.image.style.objectFit='contain';
 		this.image.style.objectPosition='center';
@@ -111,6 +143,67 @@ export class GtkImage extends GtkWidget {
 	private naturalSurface():IconSurfaceSpec|undefined{
 		return this.getProperty<number>('pixel-size')<0?this.getProperty<IconSurfaceSpec|undefined>('icon-surface'):undefined;
 	}
+	private applyScaledEntry(entry:CachedScaledIcon,generation:number,url:string,symbolic:boolean):Promise<void>|void{
+		if(generation!==this.generation)return;
+		if(!entry.url){
+			if(this.scaledUrl){this.image.removeAttribute('srcset');this.image.src=url;}
+			this.releaseScaledEntry();
+			this.scaledUrl=undefined;
+			this.sourceSize={width:entry.width,height:entry.height};
+			this.updateDensity();
+			if(!this.image.isConnected){
+				this.pendingPixbuf={pixbuf:entry.pixbuf,symbolic};
+				this.image.dataset.vgtkForceSize='ready';
+				return;
+			}
+			if(this.image.complete&&this.image.naturalWidth>0){
+				this.applyReadyPixbuf(entry.pixbuf,symbolic);
+				return;
+			}
+			return (async()=>{
+				try{await this.image.decode();}catch{}
+				for(let frame=0;generation===this.generation&&!(this.image.complete&&this.image.naturalWidth>0)&&frame<120;frame++)
+					await new Promise<void>(resolve=>this.element.ownerDocument.defaultView!.requestAnimationFrame(()=>resolve()));
+				if(generation!==this.generation)return;
+				if(!this.image.complete||!this.image.naturalWidth)throw Error('Scaled icon request did not settle');
+				this.applyReadyPixbuf(entry.pixbuf,symbolic);
+			})();
+		}
+		const prev=this.scaledEntry;
+		if(prev!==entry){entry.refs++;this.scaledEntry=entry;}
+		this.scaledUrl=entry.url;
+		this.sourceSize={width:entry.width,height:entry.height};
+		this.image.removeAttribute('srcset');this.image.src=entry.url;
+		this.updateDensity();
+		if(prev&&prev!==entry){
+			prev.refs=Math.max(0,prev.refs-1);
+			if(prev.evicted&&prev.refs===0&&prev.url)URL.revokeObjectURL(prev.url);
+		}
+		// Submenu items may be built before their popup connects to the DOM.
+		// Defer painting until ResizeObserver/load fires on connection.
+		if(!this.image.isConnected){
+			this.pendingPixbuf={pixbuf:entry.pixbuf,symbolic};
+			this.image.dataset.vgtkForceSize='ready';
+			return;
+		}
+		const expected=entry.url;
+		if(this.image.complete&&this.image.naturalWidth>0&&this.image.currentSrc===expected){
+			this.applyReadyPixbuf(entry.pixbuf,symbolic);
+			return;
+		}
+		// Firefox can reject decode() while srcset's new width candidate
+		// replaces the request, even though that image subsequently loads.
+		// The PNG was already decoded and validated above. Wait for the
+		// actual scaled URL (not the former candidate) before painting.
+		return (async()=>{
+			try{await this.image.decode();}catch{/* responsive request may be superseded */}
+			for(let frame=0;generation===this.generation&&!(this.image.complete&&this.image.naturalWidth>0&&this.image.currentSrc===expected)&&frame<120;frame++)
+				await new Promise<void>(resolve=>this.element.ownerDocument.defaultView!.requestAnimationFrame(()=>resolve()));
+			if(generation!==this.generation)return;
+			if(!this.image.complete||!this.image.naturalWidth||this.image.currentSrc!==expected)throw Error('Scaled icon request did not settle');
+			this.applyReadyPixbuf(entry.pixbuf,symbolic);
+		})();
+	}
 	private forceSize():void{
 		const logical=this.getProperty<number>('pixel-size');
 		const scale=Math.max(1,Math.round(this.element.ownerDocument.defaultView?.devicePixelRatio??1));
@@ -125,67 +218,47 @@ export class GtkImage extends GtkWidget {
 			if(symbolic)this.applySymbolicFallback(url);
 			return;
 		}
-		this.image.dataset.vgtkForceSize='pending';
-		void (async()=>{
-			const response=await fetch(url);if(!response.ok)throw Error('Icon unavailable');
-			const bytes=new Uint8Array(await response.arrayBuffer());
-			const source=await decodePixbufPng(bytes,{allowProfile:true});
-			const factor=surface?(surface.factor??Math.min(1,(surface.limit??Infinity)/Math.max(source.width,source.height))):logical*scale/Math.max(source.width,source.height);
-			const targetW=Math.max(1,Math.floor(.5+source.width*factor)),targetH=Math.max(1,Math.floor(.5+source.height*factor));
-			if(targetW===source.width&&targetH===source.height){
-				if(generation!==this.generation)return;
-				this.sourceSize={width:source.width,height:source.height};
-				this.updateDensity();
-				if(!this.image.isConnected){
-					this.pendingPixbuf={pixbuf:source,symbolic};
-					this.image.dataset.vgtkForceSize='ready';
-					return;
-				}
-				if(!this.image.complete||!this.image.naturalWidth){
-					try{await this.image.decode();}catch{}
-					for(let frame=0;generation===this.generation&&!(this.image.complete&&this.image.naturalWidth>0)&&frame<120;frame++)
-						await new Promise<void>(resolve=>this.element.ownerDocument.defaultView!.requestAnimationFrame(()=>resolve()));
-				}
-				if(generation!==this.generation)return;
-				if(!this.image.complete||!this.image.naturalWidth)throw Error('Scaled icon request did not settle');
-				this.applyReadyPixbuf(source,symbolic);
-				return;
-			}
-			const scaled=surface?scalePixbuf(source,targetW,targetH,'bilinear'):forceIconSize(source,logical,scale);
-			const png=await encodePixbufPng(scaled,{fast:true});
-			if(generation!==this.generation)return;
-			const old=this.scaledUrl;
-			this.scaledUrl=URL.createObjectURL(new Blob([png],{type:'image/png'}));
-			this.sourceSize={width:scaled.width,height:scaled.height};
-			this.image.removeAttribute('srcset');this.image.src=this.scaledUrl;
-			this.updateDensity();
-			if(old)URL.revokeObjectURL(old);
-			// Submenu items may be built before their popup connects to the DOM.
-			// Defer painting until ResizeObserver/load fires on connection.
-			if(!this.image.isConnected){
-				this.pendingPixbuf={pixbuf:scaled,symbolic};
-				this.image.dataset.vgtkForceSize='ready';
-				return;
-			}
-			// Firefox can reject decode() while srcset's new width candidate
-			// replaces the request, even though that image subsequently loads.
-			// The PNG was already decoded and validated above. Wait for the
-			// actual scaled URL (not the former candidate) before painting.
-			const expected=this.scaledUrl;
-			try{await this.image.decode();}catch{/* responsive request may be superseded */}
-			for(let frame=0;generation===this.generation&&!(this.image.complete&&this.image.naturalWidth>0&&this.image.currentSrc===expected)&&frame<120;frame++)
-				await new Promise<void>(resolve=>this.element.ownerDocument.defaultView!.requestAnimationFrame(()=>resolve()));
-			if(generation!==this.generation)return;
-			if(!this.image.complete||!this.image.naturalWidth||this.image.currentSrc!==expected)throw Error('Scaled icon request did not settle');
-			this.applyReadyPixbuf(scaled,symbolic);
-		})().catch(()=>{
+		const onError=()=>{
 			if(generation!==this.generation)return;
 			this.image.dataset.vgtkForceSize='fallback';
 			this.image.removeAttribute('srcset');
 			this.image.removeAttribute('sizes');
 			if(symbolic)this.applySymbolicFallback(url);
 			else{this.image.style.objectFit='contain';this.image.style.objectPosition='center';}
-		});
+		};
+		const cached=getCachedScaledIcon(key);
+		if(cached){
+			const settling=this.applyScaledEntry(cached,generation,url,symbolic);
+			if(settling){
+				this.image.dataset.vgtkForceSize='pending';
+				void settling.catch(onError);
+			}
+			return;
+		}
+		this.image.dataset.vgtkForceSize='pending';
+		let pending=scaledIconInflight.get(key);
+		if(!pending){
+			pending=(async():Promise<CachedScaledIcon>=>{
+				const response=await fetch(url);if(!response.ok)throw Error('Icon unavailable');
+				const bytes=new Uint8Array(await response.arrayBuffer());
+				const source=await decodePixbufPng(bytes,{allowProfile:true});
+				const factor=surface?(surface.factor??Math.min(1,(surface.limit??Infinity)/Math.max(source.width,source.height))):logical*scale/Math.max(source.width,source.height);
+				const targetW=Math.max(1,Math.floor(.5+source.width*factor)),targetH=Math.max(1,Math.floor(.5+source.height*factor));
+				let entry:CachedScaledIcon;
+				if(targetW===source.width&&targetH===source.height){
+					entry={width:source.width,height:source.height,pixbuf:source,refs:0,evicted:false};
+				}else{
+					const scaled=surface?scalePixbuf(source,targetW,targetH,'bilinear'):forceIconSize(source,logical,scale);
+					const png=await encodePixbufPng(scaled,{fast:true});
+					entry={url:URL.createObjectURL(new Blob([png],{type:'image/png'})),width:scaled.width,height:scaled.height,pixbuf:scaled,refs:0,evicted:false};
+				}
+				setCachedScaledIcon(key,entry);
+				return entry;
+			})();
+			scaledIconInflight.set(key,pending);
+			void pending.finally(()=>{if(scaledIconInflight.get(key)===pending)scaledIconInflight.delete(key);});
+		}
+		void pending.then(entry=>this.applyScaledEntry(entry,generation,url,symbolic)).catch(onError);
 	}
 	// GtkBox supplies the cross-axis allocation, whereas pixel-size is
 	// only GtkImage's intrinsic requisition/paint size. Keep explicit

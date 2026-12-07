@@ -7,11 +7,14 @@
 // confirmation need a GTK display the command process lacks, so their text
 // goes to stderr.
 import type { PlatformServices } from '../../vgtk/platform/index.ts';
+import type { NativeCliProcess } from '../../vgtk/platform/cli.ts';
+import type { Bus } from '../../vgtk/platform/types.ts';
 import {
 	panelDBusClientAddNewItem, panelDBusClientDisplayItemsDialog, panelDBusClientDisplayPreferencesDialog,
 	panelDBusClientPluginEvent, panelDBusClientSave, panelDBusClientTerminate,
 } from './panel-dbus-client.ts';
 import { PACKAGE_BUGREPORT, PACKAGE_NAME, VERSION_FULL, XFCE_VERSION_STRING, COPYRIGHT_YEAR } from './panel-dialogs.ts';
+import { popupWhiskermenuMain } from './plugins/whiskermenu/popup-whiskermenu.ts';
 
 export interface PanelOptions {
 	preferences: number;
@@ -170,6 +173,7 @@ const encoder = new TextEncoder();
 const G_LOG_DOMAIN = 'xfce4-panel';
 // error->code == G_DBUS_ERROR_NAME_HAS_NO_OWNER
 const nameHasNoOwner = (error: unknown) => error instanceof Error && error.name === 'org.freedesktop.DBus.Error.NameHasNoOwner';
+const basename = (path: string) => path.substring(path.lastIndexOf('/') + 1);
 
 interface PanelCliInvocation {
 	readonly pid: number;
@@ -178,72 +182,175 @@ interface PanelCliInvocation {
 	stderr(bytes: Uint8Array): Promise<void>;
 }
 
-// main () from the option parse to dbus_return, for a client invocation
-export async function runPanelClient(invocation: PanelCliInvocation, services: Pick<PlatformServices, 'bus'>): Promise<number> {
+// plugins/applicationsmenu/xfce4-popup-applicationsmenu.sh
+async function runPopupApplicationsMenu(invocation: PanelCliInvocation, getBus: () => Promise<Pick<Bus, 'call'>>): Promise<number> {
 	const print = (text: string) => invocation.stdout(encoder.encode(text));
-	let options: PanelOptions;
+	const arg1 = invocation.argv[1];
+	const prog = basename(invocation.argv[0] ?? 'xfce4-popup-applicationsmenu') || 'xfce4-popup-applicationsmenu';
+	if (arg1 === '-h' || arg1 === '--help' || arg1 === '-?') {
+		await print(
+			'Usage:\n' +
+			'  ' + prog + ' [OPTION...]\n\n' +
+			'Options:\n' +
+			'  -p, --pointer   Popup menu at current mouse position\n' +
+			'  -h, --help      Show help options\n' +
+			'  -V, --version   Print version information and exit\n'
+		);
+		return 0;
+	}
+	if (arg1 === '-V' || arg1 === '--version') {
+		await print(panelVersion({
+			preferences: -1, addItems: -1, save: false, add: null, restart: false, quit: false, version: true,
+			disableWmCheck: false, pluginEvent: null, socketId: 0, arguments: [prog], help: null,
+		}));
+		return 0;
+	}
+	const atPointer = arg1 === '-p' || arg1 === '--pointer';
 	try {
-		options = parsePanelOptions(invocation.argv);
+		const succeed = await panelDBusClientPluginEvent(await getBus(), 'applicationsmenu:popup:bool:' + (atPointer ? 'true' : 'false'));
+		return succeed ? 0 : 1;
 	} catch (error) {
-		await print(PACKAGE_NAME + ': ' + (error instanceof Error ? error.message : String(error)) + '.\n');
-		await print('Type "' + G_LOG_DOMAIN + ' --help" for usage.\n');
+		const message = nameHasNoOwner(error)
+			? 'No running instance of ' + G_LOG_DOMAIN + ' was found'
+			: error instanceof Error ? error.message : String(error);
+		await invocation.stderr(encoder.encode(G_LOG_DOMAIN + ': Failed to send D-Bus message: ' + message + '\n'));
 		return 1;
 	}
-	if (options.help !== null) {
-		await print(panelHelp(options.help));
-		return 0;
+}
+
+// panel-plugin/xfce4-popup-whiskermenu.cpp via popupWhiskermenuMain
+async function runPopupWhiskerMenu(
+	invocation: PanelCliInvocation,
+	services: Pick<PlatformServices, 'bus'> & Partial<Pick<PlatformServices, 'xfconf'>>,
+	getBus: () => Promise<Pick<Bus, 'call'>>,
+): Promise<number> {
+	const prog = basename(invocation.argv[0] ?? 'xfce4-popup-whiskermenu') || 'xfce4-popup-whiskermenu';
+	for (let i = 1; i < invocation.argv.length; i++) {
+		const arg = invocation.argv[i];
+		if (arg === '--') break;
+		if (arg === '-h' || arg === '--help' || arg === '-?') {
+			await invocation.stdout(encoder.encode(
+				'Usage:\n' +
+				'  ' + prog + ' [OPTION...]\n\n' +
+				'Help Options:\n' +
+				'  -h, --help         Show help options\n\n' +
+				'Application Options:\n' +
+				'  -p, --pointer      Popup menu at current mouse position\n' +
+				'  -c, --center       Popup menu at center of screen\n' +
+				'  -l, --list         Print available menu instance IDs\n' +
+				'  -i, --instance=ID  Choose which menu to popup by instance ID\n' +
+				'  -V, --version      Print version information\n'
+			));
+			return 0;
+		}
 	}
-	if (options.version) {
-		await print(panelVersion(options));
-		return 0;
-	}
-	let succeed = false;
-	let failure: unknown;
+	let pending = Promise.resolve();
+	const output = {
+		out(text: string) { pending = pending.then(() => invocation.stdout(encoder.encode(text))); },
+		err(text: string) { pending = pending.then(() => invocation.stderr(encoder.encode(text))); },
+	};
+	const channel = services.xfconf
+		? services.xfconf.channel('xfce4-panel')
+		: { getProperty: async <T,>(_path: string, fallback?: T) => fallback as T };
+	const lazyBus: Pick<Bus, 'call'> = {
+		call: async (destination, path, interfaceName, method, signature, args) =>
+			(await getBus()).call(destination, path, interfaceName, method, signature, args),
+	};
+	const code = await popupWhiskermenuMain(invocation.argv, channel, lazyBus, output);
+	await pending;
+	return code;
+}
+
+// main () from the option parse to dbus_return, for a client invocation
+export async function runPanelClient(
+	invocation: PanelCliInvocation,
+	services: Pick<PlatformServices, 'bus'> & Partial<Pick<PlatformServices, 'xfconf'>>,
+	process?: NativeCliProcess,
+): Promise<number> {
+	const prog = basename(invocation.argv[0] ?? '');
+	let ownedBus: (Bus & { dispose(): void }) | undefined;
+	const getBus = async (): Promise<Pick<Bus, 'call'>> => {
+		if (!process) return services.bus;
+		if (!ownedBus) ownedBus = await process.connectBus();
+		return ownedBus;
+	};
 	try {
-		if (options.preferences >= 0) await panelDBusClientDisplayPreferencesDialog(services.bus, options.preferences, options.socketId);
-		else if (options.addItems >= 0) await panelDBusClientDisplayItemsDialog(services.bus, options.addItems);
-		else if (options.save) await panelDBusClientSave(services.bus);
-		else if (options.add !== null) await panelDBusClientAddNewItem(services.bus, options.add, options.arguments);
-		else if (options.restart || options.quit) await panelDBusClientTerminate(services.bus, options.restart);
-		// the panel returns EXIT_FAILURE if the dbus event succeeds, but no
-		// suitable plugin was found on the service side
-		else if (options.pluginEvent !== null) {
-			if (!await panelDBusClientPluginEvent(services.bus, options.pluginEvent)) return 1;
+		if (prog === 'xfce4-popup-applicationsmenu') {
+			return await runPopupApplicationsMenu(invocation, getBus);
 		}
-		succeed = true;
-	} catch (error) {
-		failure = error;
-	}
-	if (failure !== undefined) {
-		let errorMsg: string;
-		if (options.preferences >= 0) errorMsg = 'Failed to show the preferences dialog';
-		else if (options.addItems >= 0) errorMsg = 'Failed to show the add new items dialog';
-		else if (options.save) errorMsg = 'Failed to save the panel configuration';
-		else if (options.add !== null) errorMsg = 'Failed to add a plugin to the panel';
-		else if (options.restart) errorMsg = 'Failed to restart the panel';
-		else if (options.quit) errorMsg = 'Failed to quit the panel';
-		else errorMsg = 'Failed to send D-Bus message';
-		let message = failure instanceof Error ? failure.message : String(failure);
-		if (nameHasNoOwner(failure)) {
-			// upstream asks "Do you want to start the panel?" for --preferences
-			// and --restart; without a display the answer is no
-			message = 'No running instance of ' + G_LOG_DOMAIN + ' was found';
+		if (prog === 'xfce4-popup-whiskermenu') {
+			return await runPopupWhiskerMenu(invocation, services, getBus);
 		}
-		await invocation.stderr(encoder.encode(G_LOG_DOMAIN + ': ' + errorMsg + ': ' + message + '\n'));
+		const print = (text: string) => invocation.stdout(encoder.encode(text));
+		let options: PanelOptions;
+		try {
+			options = parsePanelOptions(invocation.argv);
+		} catch (error) {
+			await print(PACKAGE_NAME + ': ' + (error instanceof Error ? error.message : String(error)) + '.\n');
+			await print('Type "' + G_LOG_DOMAIN + ' --help" for usage.\n');
+			return 1;
+		}
+		if (options.help !== null) {
+			await print(panelHelp(options.help));
+			return 0;
+		}
+		if (options.version) {
+			await print(panelVersion(options));
+			return 0;
+		}
+		let succeed = false;
+		let failure: unknown;
+		try {
+			const bus = await getBus();
+			if (options.preferences >= 0) await panelDBusClientDisplayPreferencesDialog(bus, options.preferences, options.socketId);
+			else if (options.addItems >= 0) await panelDBusClientDisplayItemsDialog(bus, options.addItems);
+			else if (options.save) await panelDBusClientSave(bus);
+			else if (options.add !== null) await panelDBusClientAddNewItem(bus, options.add, options.arguments);
+			else if (options.restart || options.quit) await panelDBusClientTerminate(bus, options.restart);
+			// the panel returns EXIT_FAILURE if the dbus event succeeds, but no
+			// suitable plugin was found on the service side
+			else if (options.pluginEvent !== null) {
+				if (!await panelDBusClientPluginEvent(bus, options.pluginEvent)) return 1;
+			}
+			succeed = true;
+		} catch (error) {
+			failure = error;
+		}
+		if (failure !== undefined) {
+			let errorMsg: string;
+			if (options.preferences >= 0) errorMsg = 'Failed to show the preferences dialog';
+			else if (options.addItems >= 0) errorMsg = 'Failed to show the add new items dialog';
+			else if (options.save) errorMsg = 'Failed to save the panel configuration';
+			else if (options.add !== null) errorMsg = 'Failed to add a plugin to the panel';
+			else if (options.restart) errorMsg = 'Failed to restart the panel';
+			else if (options.quit) errorMsg = 'Failed to quit the panel';
+			else errorMsg = 'Failed to send D-Bus message';
+			let message = failure instanceof Error ? failure.message : String(failure);
+			if (nameHasNoOwner(failure)) {
+				// upstream asks "Do you want to start the panel?" for --preferences
+				// and --restart; without a display the answer is no
+				message = 'No running instance of ' + G_LOG_DOMAIN + ' was found';
+			}
+			await invocation.stderr(encoder.encode(G_LOG_DOMAIN + ': ' + errorMsg + ': ' + message + '\n'));
+		}
+		return succeed ? 0 : 1;
+	} finally {
+		ownedBus?.dispose();
 	}
-	return succeed ? 0 : 1;
 }
 
 // the NativeCliDescriptor of the panel port (src/vgtk/platform/cli.ts)
 export const panelCli = {
-	names: ['xfce4-panel'] as readonly string[],
-	// a plain launch is the panel; a client option, or an argv the option
-	// parser rejects (main () prints the error and exits), is a command
+	names: ['xfce4-panel', 'xfce4-popup-applicationsmenu', 'xfce4-popup-whiskermenu'] as readonly string[],
+	// a plain launch is the panel; a client option, a popup helper, or an argv
+	// the option parser rejects (main () prints the error and exits) is a command
 	matches(argv: readonly string[]): boolean {
+		const prog = basename(argv[0] ?? '');
+		if (prog === 'xfce4-popup-applicationsmenu' || prog === 'xfce4-popup-whiskermenu') return true;
 		try { return isPanelClient(parsePanelOptions(argv)); } catch { return true; }
 	},
-	async run(invocation: PanelCliInvocation, services: PlatformServices): Promise<{ code: number }> {
+	async run(invocation: PanelCliInvocation, services: PlatformServices, _view?: unknown, process?: NativeCliProcess): Promise<{ code: number }> {
 		if (!Number.isSafeInteger(invocation.pid) || invocation.pid <= 0) throw Error('Panel CLI requires kernel PID');
-		return { code: await runPanelClient(invocation, services) };
+		return { code: await runPanelClient(invocation, services, process) };
 	},
 };

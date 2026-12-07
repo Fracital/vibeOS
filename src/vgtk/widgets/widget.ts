@@ -38,8 +38,13 @@ function installStructureStyles(document: Document): void {
 		.g-textview > .vgtk-textview-caret[hidden] {display:none!important}
 		.g-entry > input[data-vgtk-empty-caret] {caret-color:transparent!important}
 		.g-entry > .vgtk-entry-caret[hidden],.g-entry:not(:has(> input:focus)) > .vgtk-entry-caret,.backdrop .g-entry > .vgtk-entry-caret {display:none!important}
-		.g-scrolledwindow:has(> .g-treeview) { display: flex; flex-direction: column; align-items: stretch; }
-		.g-scrolledwindow > .g-treeview { flex: 1 0 auto; align-self: stretch; }
+		.g-scrolledwindow:has(> .g-treeview),
+		.g-scrolledwindow:has(> .g-textview),
+		.g-scrolledwindow:has(> .g-viewport) { display: flex; flex-direction: column; align-items: stretch; }
+		.g-scrolledwindow > .g-treeview,
+		.g-scrolledwindow > .g-textview,
+		.g-scrolledwindow > .g-viewport { flex: 1 0 auto; align-self: stretch; min-height: 100%; box-sizing: border-box; }
+		.g-textview > .g-text { min-height: 100%; box-sizing: border-box; }
 		:where(.g-treeview th) { --vgtk-css-min-height: 0px; }
 			:where(.g-treeview,.g-iconview,.g-iconview > .g-cell) { outline: none; }
 		:where(.g-paned > .g-separator) { min-width: 1px; min-height: 1px; }

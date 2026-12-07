@@ -35,7 +35,9 @@ export const structureCss=`
 .vgtk-theme button,.vgtk-theme input,.vgtk-theme select,.vgtk-theme textarea {font:inherit;color:inherit;box-sizing:content-box}
 .vgtk-theme input.g-entry-text,.vgtk-theme input.g-entry-text:focus,.vgtk-theme input.g-entry-text:focus-visible {border:0;background:transparent;padding:0;outline:none;box-shadow:none;border-radius:0}
 .vgtk-theme .g-entry input {min-width:0}
-.vgtk-theme .vgtk-entry-icon {padding:0;border:0;margin:0;min-height:0;min-width:0;background:transparent;box-shadow:none;background-size:16px 16px;background-repeat:no-repeat;background-position:center;mask-size:16px 16px;mask-repeat:no-repeat;mask-position:center}
+.vgtk-theme .vgtk-entry-icon {padding:0;border:0;margin:0;min-height:0;min-width:0;background:transparent;box-shadow:none;background-size:16px 16px;background-repeat:no-repeat;background-position:center;mask-size:16px 16px;mask-repeat:no-repeat;mask-position:center;flex-shrink:0}
+.vgtk-theme .vgtk-entry-icon.left {margin-right:6px}
+.vgtk-theme .vgtk-entry-icon.right {margin-left:6px}
 .vgtk-theme .g-entry {align-items:center}
 .vgtk-theme .vgtk-sort-arrow {mask-size:16px 16px;mask-position:center;mask-repeat:no-repeat;background-size:16px 16px;background-repeat:no-repeat}
 .vgtk-theme .g-button {font:inherit;text-align:center}
@@ -75,6 +77,8 @@ export const structureCss=`
 .vgtk-theme .g-calendar .g-day.other-month {opacity:0.4}
 .vgtk-theme .g-calendar .g-day.selected {background-color:var(--vgtk-color-theme_selected_bg_color,var(--gtk-selected-bg,#5294e2));color:var(--vgtk-color-theme_selected_fg_color,var(--gtk-selected-fg,#ffffff));font-weight:400;border-radius:0}
 .vgtk-theme .g-calendar .g-day.marked {font-weight:700;text-decoration:underline}
+.vgtk-theme .g-scrolledwindow:has(> .g-textview) {background-color:var(--vgtk-color-theme_base_color,var(--gtk-base,#404552))}
+.vgtk-theme .g-scrolledwindow,.vgtk-theme .g-textview {scrollbar-width:thin;scrollbar-color:rgba(255,255,255,0.28) transparent}
 .vgtk-theme .g-text-gutter {flex:0 0 auto;min-width:2.6em;padding:0 6px 0 8px;text-align:right;font-family:monospace;color:var(--vgtk-color-insensitive_fg_color,rgba(128,128,128,0.75));background-color:var(--vgtk-color-theme_bg_color,rgba(128,128,128,0.08));border-right:1px solid var(--vgtk-color-borders,rgba(128,128,128,0.25));user-select:none;-webkit-user-select:none;cursor:default;white-space:pre;line-height:inherit;box-sizing:border-box}
 .vgtk-theme .g-text-gutter[hidden] {display:none!important}
 .vgtk-theme .g-text-line-current {background-color:rgba(128,128,128,0.12)}

@@ -12,6 +12,7 @@ import { desktopEntryFromText } from './desktopEntry';
 import { entryIcon, provideIcon, setNativeApplications, systemApplicationsDir } from './appRegistry';
 import { nativeSessionApps, nativeSessionBase, openNativeSessionApp } from './nativeSession';
 import type { NativeSessionApp } from './nativeSession';
+import { jsOnlyProgramsSelected } from '../vgtk/platform/nativeDefaults';
 
 type RootfsFile = [path: string, mode: number, start: number, end: number];
 interface RootfsIndex {
@@ -42,6 +43,62 @@ Keywords=Edit;Text;Simple;XFCE;Lightweight;Fast;
 Name=Mousepad Preferences
 Exec=mousepad --preferences
 `;
+
+// JS-only settings dialogs and utilities not packaged in the wasm rootfs.
+// A root file system that ships them wins.
+const keyboardSettingsDesktop = `[Desktop Entry]
+Version=1.0
+Name=Keyboard
+Comment=Edit keyboard settings and application shortcuts
+Exec=xfce4-keyboard-settings
+Icon=org.xfce.settings.keyboard
+Terminal=false
+Type=Application
+Categories=XFCE;GTK;Settings;DesktopSettings;X-XFCE-SettingsDialog;X-XFCE-HardwareSettings;
+StartupNotify=true
+OnlyShowIn=XFCE;
+X-XfcePluggable=true
+X-XfceHelpComponent=xfce4-settings
+X-XfceHelpPage=keyboard
+Keywords=numlock;keyboard;behaviour;behavior;key repeat;typing;cursor;blinking;application;shortcuts;layout;
+`;
+
+const mouseSettingsDesktop = `[Desktop Entry]
+Version=1.0
+Name=Mouse and Touchpad
+Comment=Configure pointer device behavior and appearance
+Exec=xfce4-mouse-settings
+Icon=org.xfce.settings.mouse
+Terminal=false
+Type=Application
+Categories=XFCE;GTK;Settings;DesktopSettings;X-XFCE-SettingsDialog;X-XFCE-HardwareSettings;
+StartupNotify=true
+OnlyShowIn=XFCE;
+X-XfcePluggable=true
+X-XfceHelpComponent=xfce4-settings
+X-XfceHelpPage=mouse
+Keywords=settings;buttons;scroll;direction;pointer;speed;double click;theme;mouse;touchpad;
+`;
+
+const screenshooterDesktop = `[Desktop Entry]
+Version=1.0
+Name=Screenshot
+Comment=Take screenshots of the entire screen, of the active window or of a region
+Exec=xfce4-screenshooter
+Icon=org.xfce.screenshooter
+Terminal=false
+StartupNotify=true
+Type=Application
+Categories=GTK;Utility;
+Keywords=screenshot;capture;image;screen;window;region;
+`;
+
+const fallbackDesktopFiles: ReadonlyArray<readonly [leaf: string, text: string]> = [
+	['org.xfce.mousepad.desktop', mousepadDesktop],
+	['xfce-keyboard-settings.desktop', keyboardSettingsDesktop],
+	['xfce-mouse-settings.desktop', mouseSettingsDesktop],
+	['xfce4-screenshooter.desktop', screenshooterDesktop],
+];
 
 // rootfs.data is staged a second time as rootfs.data.gz (tooling/stage-native.mjs):
 // the CDN sends a file without a compressible Content-Type as it is, 13.0 MB
@@ -268,8 +325,13 @@ const finishInstall = async (
 	paths: ReadonlyMap<string, RootfsFile> | null,
 	rootfsBase: string | null,
 ): Promise<void> => {
-	if (!files.some((file) => file.path.endsWith('/org.xfce.mousepad.desktop')))
-		files.push({ path: systemApplicationsDir + '/org.xfce.mousepad.desktop', text: mousepadDesktop });
+	for (const [leaf, text] of fallbackDesktopFiles) {
+		if (!files.some((file) => file.path.endsWith('/' + leaf)))
+			files.push({ path: systemApplicationsDir + '/' + leaf, text });
+	}
+	for (const name of jsOnlyProgramsSelected(new URLSearchParams(location.search))) {
+		if (!programs.includes(name)) programs.push(name);
+	}
 	// gtk-client is the demo window. It is not a menu program.
 	for (const file of files) {
 		const leaf = file.path.slice(file.path.lastIndexOf('/') + 1);

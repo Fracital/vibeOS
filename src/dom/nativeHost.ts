@@ -39,6 +39,7 @@ import { extendGuestIpc, type IpcTable, type IpcFunc } from './guestVfs';
 import { setForeignProcessSource, type ForeignProcess } from './processTools';
 import { nativeSessionBase, runningNativeSession, startNativeSession, type VibeosSessionApi } from './nativeSession';
 import { assetUrl } from './types';
+import { getVirtualSessionActions } from './sessionActions';
 import { TerminalPtyPort, registerTerminalPort, terminalPort, setForegroundLauncher } from './terminalPty';
 
 // request codes of vibeos-proc.h (proc-kernel.mjs K)
@@ -778,7 +779,7 @@ const openCommand = (kernel: VibeKernel, name: string) => async ({ args, cwd }: 
 		if (arg === '--working-directory') directory = args[++index] ?? directory;
 		else if (arg.startsWith('--working-directory=')) directory = arg.slice('--working-directory='.length);
 		else if (arg === '--launch') launch = args[++index] ?? '';
-		else if (arg === '--help' || arg === '-h') return { stdout: usage, stderr: '', status: 0 };
+		else if ((arg === '--help' || arg === '-h') && launch === null && rest.length === 0) return { stdout: usage, stderr: '', status: 0 };
 		else rest.push(arg);
 	}
 	const absolute = (path: string): string => (path.startsWith('/') ? path : (cwd === '/' ? '' : cwd) + '/' + path);
@@ -810,7 +811,15 @@ const openCommand = (kernel: VibeKernel, name: string) => async ({ args, cwd }: 
 	if (launch !== null) {
 		const type = launch.toLowerCase();
 		let error: string | null;
-		if (type === 'terminalemulator') error = await run(['xfce4-terminal', '--working-directory', absolute(directory)]);
+		if (type === 'terminalemulator') {
+			const argv = ['xfce4-terminal', '--working-directory', absolute(directory)];
+			if (rest.length > 0) {
+				if (rest[0].startsWith('-')) argv.push(...rest);
+				else if (rest.length === 1) argv.push('-e', rest[0]);
+				else argv.push('-x', ...rest);
+			}
+			error = await run(argv);
+		}
 		else if (type === 'filemanager') error = await run(['thunar', ...(rest.length ? rest.map(commandlineArg) : [absolute(directory)])]);
 		else if (type === 'webbrowser') error = await web(rest[0] ?? 'about:blank');
 		else error = name + ': no preferred application for "' + launch + '"\n';
@@ -972,6 +981,16 @@ export const installNativeCommands = (kernel: VibeKernel): Promise<void> => {
 		}
 		for (const name of ['xfce-open', 'exo-open'])
 			if (!manager.hasBinary(name) && !manager.hasBinary('/bin/' + name)) registerStreaming(manager, name, openCommand(kernel, name));
+		if (!manager.hasBinary('xflock4') && !manager.hasBinary('/bin/xflock4')) {
+			registerStreaming(manager, 'xflock4', async () => {
+				try {
+					await getVirtualSessionActions().invoke('lock');
+					return { stdout: '', stderr: '', status: 0 };
+				} catch (error) {
+					return { stdout: '', stderr: 'xflock4: ' + errorText(error) + '\n', status: 1 };
+				}
+			});
+		}
 		setForeignProcessSource({
 			list: (): ForeignProcess[] => {
 				const session = runningNativeSession();

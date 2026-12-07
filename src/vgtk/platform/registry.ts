@@ -128,6 +128,14 @@ const lazyMeta: Partial<Record<NativePortId, LazyPortMeta>> = {
 		hasView: true,
 		cliNames: ['xfce4-screenshooter'],
 	},
+	'desktop-item-edit': {
+		id: 'desktop-item-edit',
+		replaces: ['exo-desktop-item-edit', 'xfce-desktop-item-edit'],
+		busNames: [],
+		instancePolicy: 'per-launch',
+		hasView: true,
+		cliNames: ['exo-desktop-item-edit', 'xfce-desktop-item-edit'],
+	},
 };
 
 const loadersById = new Map<NativePortId, { path: string; load: () => Promise<{ port: NativePortDescriptor }> }>();

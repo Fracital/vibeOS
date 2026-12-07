@@ -6,7 +6,7 @@
 // differences from the wasm build are fixed forward rather than hidden behind
 // flags ("we should NOT be loading WASM native apps if we are working on JS
 // equivalents"). native-<id>=0 still selects the wasm program.
-export const defaultNativePorts: readonly string[] = ['panel', 'xfdesktop', 'notifyd', 'taskmanager', 'appfinder', 'xfconfd', 'session', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'xfconf-query', 'notifyd-config', 'thunar', 'terminal', 'mousepad', 'fastfetch', 'busybox', 'screenshooter'];
+export const defaultNativePorts: readonly string[] = ['panel', 'xfdesktop', 'notifyd', 'taskmanager', 'appfinder', 'xfconfd', 'session', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'xfconf-query', 'notifyd-config', 'thunar', 'terminal', 'mousepad', 'fastfetch', 'busybox', 'screenshooter', 'desktop-item-edit'];
 
 // CLI programs a JS port provides that the session build does not package
 // as wasm (the xfce4-screenshooter reference is dialog only: Broadway has no
@@ -15,7 +15,12 @@ export const defaultNativePorts: readonly string[] = ['panel', 'xfdesktop', 'not
 // "#!vibeos-wasm NAME" descriptor in /usr/bin (src/dom/nativeHost.ts), so
 // the kernel routes every launch to the port; otherwise the name does not
 // exist, as on the wasm default.
-export const jsOnlyNativePrograms: Readonly<Record<string, readonly string[]>> = {screenshooter: ['xfce4-screenshooter']};
+export const jsOnlyNativePrograms: Readonly<Record<string, readonly string[]>> = {
+	screenshooter: ['xfce4-screenshooter'],
+	'desktop-item-edit': ['exo-desktop-item-edit', 'xfce-desktop-item-edit'],
+	session: ['xfce4-session-settings'],
+	settings: ['xfce4-keyboard-settings', 'xfce4-mouse-settings'],
+};
 
 export function jsOnlyProgramsSelected(params: URLSearchParams): string[] {
 	return Object.entries(jsOnlyNativePrograms).filter(([id]) => nativePortSelected(params, id)).flatMap(([, names]) => [...names]);
