@@ -265,7 +265,12 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		}
 		return true;
 	}
-	function revealWindowAfterImages(win:DesktopWindow,extraWait?:Promise<unknown>,beforeReveal?:()=>void):void{
+	function revealWindowAfterImages(
+		win:DesktopWindow,
+		extraWait?:Promise<unknown>,
+		beforeReveal?:()=>void,
+		isReady?:()=>boolean
+	):void{
 		const el=win.element;
 		el.dataset.vgtkRevealLock='1';
 		el.classList.add('vo-window-loading');
@@ -285,17 +290,19 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		const tryFinish=()=>{
 			if(done)return;
 			if(dead||!el.isConnected){finish();return;}
+			beforeReveal?.();
+			if(isReady&&!isReady())return;
 			if(!extraSettled||!windowImagesReady(el))return;
 			const decoding=[...el.querySelectorAll('img')]
 				.filter(img=>img.getAttribute('src')&&img.complete&&img.naturalWidth>0&&typeof img.decode==='function')
 				.map(img=>img.decode().catch(()=>{}));
 			if(!decoding.length){finish();return;}
-			void Promise.all(decoding).then(()=>{if(!done&&extraSettled&&windowImagesReady(el))finish();else scheduleCheck();});
+			void Promise.all(decoding).then(()=>{if(!done&&extraSettled&&(!isReady||isReady())&&windowImagesReady(el))finish();else scheduleCheck();});
 		};
 		const scheduleCheck=()=>{if(!done&&!rafId)rafId=requestAnimationFrame(()=>{rafId=0;tryFinish();});};
 		const onImgError=(event:Event)=>{if(event.target instanceof HTMLImageElement)erroredImages.add(event.target);scheduleCheck();};
 		const mo=new MutationObserver(scheduleCheck);
-		mo.observe(el,{subtree:true,childList:true,attributes:true,attributeFilter:['src','data-vgtk-force-size','data-vgtk-image-pending']});
+		mo.observe(el,{subtree:true,childList:true,attributes:true,attributeFilter:['src','hidden','data-vgtk-force-size','data-vgtk-image-pending']});
 		cleanups.push(()=>mo.disconnect());
 		el.addEventListener('load',scheduleCheck,true);
 		el.addEventListener('error',onImgError,true);
@@ -551,7 +558,12 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			});
 			applyThemeScope(root,themeScope);
 			initialRequisition(view);
-			if(view.window)revealWindowAfterImages(view.window,undefined,()=>{if(views.get(id)===view)initialRequisition(view);});
+			if(view.window)revealWindowAfterImages(
+				view.window,
+				view.identityWait,
+				()=>{if(views.get(id)===view)initialRequisition(view);},
+				()=>views.get(id)!==view||!view.initialRequisition
+			);
 			bootMark('view-opened:'+id);
 			return view.window?.element.dataset.windowId;
 		}catch(error){disposeView(id);throw error;}

@@ -152,7 +152,7 @@ export class GtkImage extends GtkWidget {
 				return;
 			}
 			const scaled=surface?scalePixbuf(source,targetW,targetH,'bilinear'):forceIconSize(source,logical,scale);
-			const png=await encodePixbufPng(scaled);
+			const png=await encodePixbufPng(scaled,{fast:true});
 			if(generation!==this.generation)return;
 			const old=this.scaledUrl;
 			this.scaledUrl=URL.createObjectURL(new Blob([png],{type:'image/png'}));

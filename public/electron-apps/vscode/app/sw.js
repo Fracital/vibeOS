@@ -70,12 +70,15 @@ self.addEventListener('fetch', (event) => {
 			if (cached) {
 				const preloadToken = url.searchParams.get('vibeosPreload');
 				const contentType = cached.headers.get('Content-Type') || '';
-				if (preloadToken && (contentType.includes('text/html') || url.pathname.endsWith('.html'))) {
+				const isHtml = contentType.includes('text/html') || url.pathname.endsWith('.html');
+				if (preloadToken && isHtml) {
 					const rawHtml = await cached.text();
 					const injectedHtml = injectPreloadIntoHtml(rawHtml, preloadToken);
 					const headers = new Headers(cached.headers);
 					headers.set('Content-Type', 'text/html; charset=utf-8');
 					headers.set('Cross-Origin-Resource-Policy', 'same-origin');
+					headers.set('Cross-Origin-Embedder-Policy', 'credentialless');
+					headers.set('Cross-Origin-Opener-Policy', 'same-origin');
 					headers.delete('Content-Length');
 					return new Response(injectedHtml, {
 						status: cached.status,
@@ -83,9 +86,16 @@ self.addEventListener('fetch', (event) => {
 						headers,
 					});
 				}
-				if (!cached.headers.has('Cross-Origin-Resource-Policy')) {
+				if (
+					!cached.headers.has('Cross-Origin-Resource-Policy') ||
+					(isHtml && !cached.headers.has('Cross-Origin-Embedder-Policy'))
+				) {
 					const headers = new Headers(cached.headers);
 					headers.set('Cross-Origin-Resource-Policy', 'same-origin');
+					if (isHtml) {
+						headers.set('Cross-Origin-Embedder-Policy', 'credentialless');
+						headers.set('Cross-Origin-Opener-Policy', 'same-origin');
+					}
 					return new Response(cached.body, {
 						status: cached.status,
 						statusText: cached.statusText,
@@ -102,6 +112,7 @@ self.addEventListener('fetch', (event) => {
 				headers: {
 					'Content-Type': 'text/plain; charset=utf-8',
 					'Cross-Origin-Resource-Policy': 'same-origin',
+					'Cross-Origin-Embedder-Policy': 'credentialless',
 				},
 			});
 		})

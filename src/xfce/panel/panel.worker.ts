@@ -231,9 +231,19 @@ export class PanelWorker implements WorkerProgram {
 					data[plugin.id] = { name: 'showdesktop', icon, active: state.active, tooltip: state.updateTooltip() };
 				} else if (plugin.name === 'applicationsmenu') {
 					const menu = new ApplicationsMenuPlugin(this.ctx.services, plugin.properties, scale, metrics.getIconSize(), metrics.nrows);
-					const state = await menu.construct();
+					const state = await menu.constructShell();
 					applicationsMenu.set(plugin.id, menu);
 					data[plugin.id] = { name: 'applicationsmenu', state };
+					// Populate the full garcon menu tree and app icons right after panel boot
+					// so scanning 60+ menu icons does not delay first paint.
+					setTimeout(() => {
+						if (this.disposed || this.applicationsMenu.get(plugin.id) !== menu) return;
+						void menu.populateMenu().then((fullState) => {
+							if (!this.disposed && this.applicationsMenu.get(plugin.id) === menu) {
+								this.sendPlugin(plugin.id, { name: 'applicationsmenu', state: fullState });
+							}
+						}).catch((error) => console.warn('applicationsmenu: deferred load failed', error));
+					}, 0);
 				} else if (plugin.name === 'tasklist') {
 					// the tasklist lives on across reloads: xfconf changes reach it as set_property
 					let tasklist = this.tasklists.get(plugin.id);

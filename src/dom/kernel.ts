@@ -707,14 +707,45 @@ const shellPatches: Array<[string, string]> = [
 	],
 ];
 const patchShellSource = (source: string, command: string): string => {
-	let patched = source;
+	// Collect all marker positions against the original source in one pass and
+	// splice once, avoiding ~30 full 1 MB string copies per shell binary.
+	const edits: Array<[start: number, end: number, replacement: string]> = [];
 	for (const [marker, replacement] of shellPatches) {
-		const index = patched.indexOf(marker);
-		if (index < 0 || patched.indexOf(marker, index + marker.length) >= 0)
-			throw Error('Dusk shell source changed; refusing to patch ' + command);
-		patched = patched.slice(0, index) + replacement + patched.slice(index + marker.length);
+		const index = source.indexOf(marker);
+		if (index < 0 || source.indexOf(marker, index + marker.length) >= 0) {
+			// Fall back to sequential patching if an earlier replacement introduced a marker.
+			let patched = source;
+			for (const [m, r] of shellPatches) {
+				const i = patched.indexOf(m);
+				if (i < 0 || patched.indexOf(m, i + m.length) >= 0)
+					throw Error('Dusk shell source changed; refusing to patch ' + command);
+				patched = patched.slice(0, i) + r + patched.slice(i + m.length);
+			}
+			return patched;
+		}
+		edits.push([index, index + marker.length, replacement]);
 	}
-	return patched;
+	edits.sort((a, b) => a[0] - b[0]);
+	for (let i = 1; i < edits.length; i++) {
+		if (edits[i][0] < edits[i - 1][1]) {
+			let patched = source;
+			for (const [m, r] of shellPatches) {
+				const idx = patched.indexOf(m);
+				if (idx < 0 || patched.indexOf(m, idx + m.length) >= 0)
+					throw Error('Dusk shell source changed; refusing to patch ' + command);
+				patched = patched.slice(0, idx) + r + patched.slice(idx + m.length);
+			}
+			return patched;
+		}
+	}
+	const parts: string[] = [];
+	let cursor = 0;
+	for (const [start, end, replacement] of edits) {
+		parts.push(source.slice(cursor, start), replacement);
+		cursor = end;
+	}
+	parts.push(source.slice(cursor));
+	return parts.join('');
 };
 
 let booting: Promise<VibeKernel> | undefined;
@@ -922,19 +953,21 @@ const bootstrap = async (): Promise<VibeKernel> => {
 	// processTools.ts, so ^Z stops it, and calls the builtin (sleepCommand)
 	// everywhere else.
 	const dshMarker = 'customCommands:[curlCommand2,python3Command2,pythonCommand,';
+	const dshReplacement =
+		dshMarker +
+		'dpmCommand("git"),dpmCommand("ssh"),dpmCommand("sh"),dpmCommand("ps"),vibeJobCommand("kill"),dpmCommand("pgrep"),dpmCommand("uname"),dpmCommand("id"),dpmCommand("hostname"),dpmCommand("groups"),vibeJobCommand("jobs"),vibeJobCommand("fg"),vibeJobCommand("bg"),vibeJobCommand("umask"),dpmCommand("vibeos-open"),vibeSleepCommand,';
+	const patchedShellCache = new Map<string, string>();
 	for (const command of ['/bin/dsh', '/bin/sh', '/bin/jsh']) {
 		const original = manager.getBinarySource(command);
 		if (!original?.includes(dshMarker) || !original.includes('sleepCommand={name:"sleep",'))
 			throw Error('Dusk shell command ABI changed: ' + command);
-		const source = patchUserlandShellResolver(patchShellSource(original, command), userlandNames);
-		manager.registerBinary(
-			command,
-			source.replace(
-				dshMarker,
-				dshMarker +
-					'dpmCommand("git"),dpmCommand("ssh"),dpmCommand("sh"),dpmCommand("ps"),vibeJobCommand("kill"),dpmCommand("pgrep"),dpmCommand("uname"),dpmCommand("id"),dpmCommand("hostname"),dpmCommand("groups"),vibeJobCommand("jobs"),vibeJobCommand("fg"),vibeJobCommand("bg"),vibeJobCommand("umask"),dpmCommand("vibeos-open"),vibeSleepCommand,'
-			)
-		);
+		let finalSource = patchedShellCache.get(original);
+		if (finalSource === undefined) {
+			const source = patchUserlandShellResolver(patchShellSource(original, command), userlandNames);
+			finalSource = source.replace(dshMarker, dshReplacement);
+			patchedShellCache.set(original, finalSource);
+		}
+		manager.registerBinary(command, finalSource);
 	}
 	// Dusk's stock Node entry treats a temporarily empty PTY read as EOF.
 	// Keep the Node REPL input pump alive until the user exits the REPL.

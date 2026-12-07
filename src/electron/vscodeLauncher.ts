@@ -313,6 +313,7 @@ async function ensureAssetsCached(): Promise<void> {
 						const headers = new Headers({
 							'Content-Type': getMimeType(relPath),
 							'Cross-Origin-Resource-Policy': 'same-origin',
+							'Cross-Origin-Embedder-Policy': 'credentialless',
 						});
 						const response = new Response(copy, { status: 200, headers });
 						return cache.put(`${VSCODE_APP_PREFIX}${relPath}`, response);
@@ -358,6 +359,7 @@ async function ensureDesktopArchiveAndCache(): Promise<AsarArchive> {
 							const headers = new Headers({
 								'Content-Type': getMimeType(relPath),
 								'Cross-Origin-Resource-Policy': 'same-origin',
+								'Cross-Origin-Embedder-Policy': 'credentialless',
 							});
 							const response = new Response(copy, { status: 200, headers });
 							return cache.put(`${VSCODE_APP_PREFIX}${relPath}`, response);
@@ -455,13 +457,16 @@ async function ensureServiceWorker(): Promise<void> {
 
 	const reg = await navigator.serviceWorker.register(VSCODE_SW_PATH, {
 		scope: VSCODE_APP_PREFIX,
+		updateViaCache: 'none',
 	});
+	await reg.update().catch(() => {});
 
-	if (reg.active && reg.active.state === 'activated') {
+	const pendingWorker = reg.installing ?? reg.waiting;
+	if (!pendingWorker && reg.active && reg.active.state === 'activated') {
 		return;
 	}
 
-	const worker = reg.installing ?? reg.waiting ?? reg.active;
+	const worker = pendingWorker ?? reg.active;
 	if (!worker) return;
 
 	await new Promise<void>((resolve, reject) => {

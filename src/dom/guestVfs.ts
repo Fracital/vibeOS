@@ -61,6 +61,8 @@ export interface GuestVfs {
 	umask(pid: number, mask?: number): number;
 	// Job control reports stopped processes through /proc/<pid>/status.
 	processState: (pid: number) => ProcessState;
+	// Batch write UTF-8 files, coalescing persistent OPFS paths into one journal publish.
+	writeTextBatch?(entries: ReadonlyArray<readonly [path: string, text: string]>): Promise<void>;
 }
 
 const HOME = '/home/user';
@@ -674,6 +676,20 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 
 	const vfs: GuestVfs = {
 		processState: () => 'S',
+		writeTextBatch: async (entries) => {
+			if (!entries.length) return;
+			const opfs: Array<readonly [string, string]> = [];
+			const other: Array<readonly [string, string]> = [];
+			for (const [rawPath, text] of entries) {
+				const target = normalizePath(rawPath);
+				if (areaOf(target) === 'persistent') opfs.push([backendPath(target), text]);
+				else other.push([target, text]);
+			}
+			await Promise.all([
+				opfs.length ? persistent.writeTextBatch(opfs) : Promise.resolve(),
+				...other.map(([target, text]) => layout.writeFile(target, text)),
+			]);
+		},
 		statfs: async (path, caller) => {
 			const target=resolve(path,true,caller,'statfs');
 			await statAt(target,caller,'statfs');

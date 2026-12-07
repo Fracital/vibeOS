@@ -56,10 +56,19 @@ export function applyIconState(dest: Uint32Array, width: number, effects: IconSu
 export function surfaceToPixbuf(dest: Uint32Array, width: number, height: number): Pixbuf {
 	const data = new Uint8Array(dest.length * 4);
 	for (let i = 0; i < dest.length; i++) {
-		const word = dest[i], a = word >>> 24;
-		for (const [c, shift] of [[0, 16], [1, 8], [2, 0]])
-			data[i * 4 + c] = a ? Math.min(255, Math.floor((((word >>> shift) & 255) * 255 + Math.floor(a / 2)) / a)) : 0;
-		data[i * 4 + 3] = a;
+		const word = dest[i], a = word >>> 24, o = i * 4;
+		if (a === 255) {
+			data[o] = (word >>> 16) & 255;
+			data[o + 1] = (word >>> 8) & 255;
+			data[o + 2] = word & 255;
+			data[o + 3] = 255;
+		} else if (a !== 0) {
+			const half = a >>> 1;
+			data[o] = Math.min(255, Math.floor((((word >>> 16) & 255) * 255 + half) / a));
+			data[o + 1] = Math.min(255, Math.floor((((word >>> 8) & 255) * 255 + half) / a));
+			data[o + 2] = Math.min(255, Math.floor(((word & 255) * 255 + half) / a));
+			data[o + 3] = a;
+		}
 	}
 	return { width, height, data, hasAlpha: true };
 }
@@ -68,7 +77,7 @@ export async function rasterIconUrl(source: Pixbuf, surface: IconSurface, insens
 	const width = Math.round(surface.width * surface.deviceScale), height = Math.round(surface.height * surface.deviceScale);
 	const pixels = pixbufSurface(source, width, height, surface.opacity);
 	applyIconState(pixels, width, surface.effects, insensitive, active);
-	const png = await encodePixbufPng(surfaceToPixbuf(pixels, width, height));
+	const png = await encodePixbufPng(surfaceToPixbuf(pixels, width, height), { fast: true });
 	let binary = '';
 	for (const byte of png) binary += String.fromCharCode(byte);
 	return 'data:image/png;base64,' + btoa(binary);

@@ -125,3 +125,185 @@ export function saturateAndPixelate(src:Pixbuf,saturation:number,pixelate=false)
  }
  return result;
 }
+// Straight-alpha RGBA extraction from a Cairo image surface (rgb24 or
+// premultiplied argb32) for putImageData. Lives in vgtk-pixops so the
+// million-pixel wallpaper pass runs outside the bytecode VM.
+export function cairoSurfaceToRgba(
+ data:Uint8Array,width:number,height:number,rgb24:boolean,
+ rx:number,ry:number,rw:number,rh:number
+):Uint8ClampedArray<ArrayBuffer>{
+ const w=Math.max(0,rw),h=Math.max(0,rh);
+ const out=new Uint8ClampedArray(w*h*4);
+ const x0=Math.max(0,-rx),y0=Math.max(0,-ry);
+ const x1=Math.min(w,width-rx),y1=Math.min(h,height-ry);
+ if(x0>=x1||y0>=y1)return out;
+ const copyBytes=(x1-x0)*4;
+ if(rgb24){
+  for(let y=y0;y<y1;y++){
+   const srcRow=((ry+y)*width+(rx+x0))*4,dstRow=(y*w+x0)*4;
+   out.set(data.subarray(srcRow,srcRow+copyBytes),dstRow);
+   for(let q=dstRow+3,end=dstRow+copyBytes;q<end;q+=4)out[q]=255;
+  }
+  return out;
+ }
+ for(let y=y0;y<y1;y++){
+  let p=((ry+y)*width+(rx+x0))*4,q=(y*w+x0)*4;
+  const end=q+copyBytes;
+  while(q<end){
+   const a=data[p+3];
+   if(a===255){
+    out[q]=data[p];out[q+1]=data[p+1];out[q+2]=data[p+2];out[q+3]=255;
+   }else if(a!==0){
+    const inv=255/a;
+    out[q]=Math.min(255,Math.round(data[p]*inv));
+    out[q+1]=Math.min(255,Math.round(data[p+1]*inv));
+    out[q+2]=Math.min(255,Math.round(data[p+2]*inv));
+    out[q+3]=a;
+   }
+   p+=4;q+=4;
+  }
+ }
+ return out;
+}
+function paethPredictor(a:number,b:number,c:number):number{
+ const p=a+b-c,pa=Math.abs(p-a),pb=Math.abs(p-b),pc=Math.abs(p-c);
+ return pa<=pb&&pa<=pc?a:pb<=pc?b:c;
+}
+// Adaptive libpng row filtering in vgtk-pixops so PNG encoding does not run
+// byte-by-byte inside the bytecode VM. fast=true uses Sub filtering for UI
+// icon blobs where byte-identical libpng output is not required.
+export function filterPngRows(rgba:Uint8Array,w:number,h:number,fast=false):Uint8Array<ArrayBuffer>{
+ const stride=w*4,raw=new Uint8Array((stride+1)*h);
+ if(fast){
+  for(let y=0;y<h;y++){
+   const base=y*stride,out=y*(stride+1);
+   raw[out]=1;
+   for(let x=0;x<4&&x<stride;x++)raw[out+1+x]=rgba[base+x];
+   for(let x=4;x<stride;x++)raw[out+1+x]=(rgba[base+x]-rgba[base+x-4])&255;
+  }
+  return raw;
+ }
+ const candidate=new Uint8Array(stride);
+ for(let y=0;y<h;y++){
+  const base=y*stride,out=y*(stride+1);let best=Infinity;
+  for(let filter=0;filter<5;filter++){
+   let score=0;
+   for(let x=0;x<stride;x++){
+    const a=x>=4?rgba[base+x-4]:0,b=y?rgba[base+x-stride]:0,c=y&&x>=4?rgba[base+x-stride-4]:0;
+    const v=(rgba[base+x]-(filter===0?0:filter===1?a:filter===2?b:filter===3?(a+b)>>1:paethPredictor(a,b,c)))&255;
+    candidate[x]=v;score+=Math.min(v,256-v);
+   }
+   if(score<best){best=score;raw[out]=filter;raw.set(candidate,out+1);}
+   if(best===0)break;
+  }
+ }
+ return raw;
+}
+export function copyPixbufArea(
+ src:Pixbuf,srcX:number,srcY:number,width:number,height:number,dest:Pixbuf,destX:number,destY:number
+):void{
+ const srcAlpha=src.hasAlpha!==false;
+ const s=src.data,d=dest.data,sw=src.width,dw=dest.width,copyBytes=width*4;
+ if(srcAlpha){
+  for(let y=0;y<height;y++){
+   const so=((srcY+y)*sw+srcX)*4,doff=((destY+y)*dw+destX)*4;
+   d.set(s.subarray(so,so+copyBytes),doff);
+  }
+  return;
+ }
+ for(let y=0;y<height;y++){
+  const so=((srcY+y)*sw+srcX)*4,doff=((destY+y)*dw+destX)*4;
+  d.set(s.subarray(so,so+copyBytes),doff);
+  for(let q=doff+3,end=doff+copyBytes;q<end;q+=4)d[q]=0xff;
+ }
+}
+export function compositePixbufNoScale(
+ src:Pixbuf,dest:Pixbuf,destX:number,destY:number,destWidth:number,destHeight:number,
+ offsetX:number,offsetY:number,nearest:boolean,overallAlpha:number
+):void{
+ const srcAlpha=src.hasAlpha!==false;
+ const destAlpha=dest.hasAlpha!==false;
+ const scalePath=!srcAlpha&&overallAlpha===255;
+ const s=src.data,d=dest.data,sw=src.width,sh=src.height,dw=dest.width;
+ if(scalePath&&destX-offsetX>=0&&destX-offsetX+destWidth<=sw&&destY-offsetY>=0&&destY-offsetY+destHeight<=sh){
+  const copyBytes=destWidth*4;
+  for(let i=0;i<destHeight;i++){
+   const so=((destY+i-offsetY)*sw+(destX-offsetX))*4,doff=((destY+i)*dw+destX)*4;
+   d.set(s.subarray(so,so+copyBytes),doff);
+   if(destAlpha)for(let q=doff+3,end=doff+copyBytes;q<end;q+=4)d[q]=0xff;
+  }
+  return;
+ }
+ const weight=Math.floor(65536*(overallAlpha/255)+0.5);
+ for(let i=0;i<destHeight;i++){
+  const syRaw=destY+i-offsetY,sy=syRaw<0?0:syRaw>=sh?sh-1:syRaw;
+  const sRow=sy*sw,dRow=(destY+i)*dw+destX;
+  for(let j=0;j<destWidth;j++){
+   const sxRaw=destX+j-offsetX,sx=sxRaw<0?0:sxRaw>=sw?sw-1:sxRaw;
+   const p=(sRow+sx)*4,q=(dRow+j)*4;
+   if(scalePath){
+    d[q]=s[p];d[q+1]=s[p+1];d[q+2]=s[p+2];
+    if(destAlpha)d[q+3]=0xff;
+   }else if(nearest){
+    const a0=srcAlpha?Math.trunc(s[p+3]*overallAlpha/0xff):overallAlpha;
+    if(a0===0)continue;
+    if(a0===255){
+     d[q]=s[p];d[q+1]=s[p+1];d[q+2]=s[p+2];
+     if(destAlpha)d[q+3]=0xff;
+    }else if(destAlpha){
+     const w0=0xff*a0,w1=(0xff-a0)*d[q+3],w=w0+w1;
+     d[q]=Math.floor((w0*s[p]+w1*d[q])/w);
+     d[q+1]=Math.floor((w0*s[p+1]+w1*d[q+1])/w);
+     d[q+2]=Math.floor((w0*s[p+2]+w1*d[q+2])/w);
+     d[q+3]=Math.floor(w/0xff);
+    }else{
+     const a1=0xff-a0;
+     let t=a0*s[p]+a1*d[q]+0x80;d[q]=(t+(t>>>8))>>>8;
+     t=a0*s[p+1]+a1*d[q+1]+0x80;d[q+1]=(t+(t>>>8))>>>8;
+     t=a0*s[p+2]+a1*d[q+2]+0x80;d[q+2]=(t+(t>>>8))>>>8;
+    }
+   }else{
+    const a=(srcAlpha?s[p+3]:0xff)*weight;
+    const r=a*s[p],g=a*s[p+1],b=a*s[p+2];
+    if(destAlpha){
+     const w0=a-(a>>>8),w1=((0xff0000-a)>>>8)*d[q+3],w=w0+w1;
+     if(w!==0){
+      d[q]=Math.floor((r-Math.floor(r/256)+w1*d[q])/w);
+      d[q+1]=Math.floor((g-Math.floor(g/256)+w1*d[q+1])/w);
+      d[q+2]=Math.floor((b-Math.floor(b/256)+w1*d[q+2])/w);
+      d[q+3]=Math.floor(w/0xff00);
+     }else{
+      d[q]=0;d[q+1]=0;d[q+2]=0;d[q+3]=0;
+     }
+    }else{
+     const inv=0xff0000-a;
+     d[q]=Math.floor((r+inv*d[q])/0xff0000);
+     d[q+1]=Math.floor((g+inv*d[q+1])/0xff0000);
+     d[q+2]=Math.floor((b+inv*d[q+2])/0xff0000);
+    }
+   }
+  }
+ }
+}
+export function pixbufToCairoPremul(pixbuf:Pixbuf):Uint8ClampedArray<ArrayBuffer>{
+ const alpha=pixbuf.hasAlpha!==false;
+ const out=new Uint8ClampedArray(pixbuf.width*pixbuf.height*4);
+ const p=pixbuf.data;
+ if(!alpha){
+  out.set(p);
+  for(let i=3;i<out.length;i+=4)out[i]=255;
+  return out;
+ }
+ for(let i=0;i<out.length;i+=4){
+  const a=p[i+3];
+  if(a===255){
+   out[i]=p[i];out[i+1]=p[i+1];out[i+2]=p[i+2];out[i+3]=255;
+  }else if(a!==0){
+   let t=p[i]*a+0x80;out[i]=((t>>8)+t)>>8;
+   t=p[i+1]*a+0x80;out[i+1]=((t>>8)+t)>>8;
+   t=p[i+2]*a+0x80;out[i+2]=((t>>8)+t)>>8;
+   out[i+3]=a;
+  }
+ }
+ return out;
+}

@@ -11,7 +11,7 @@
 // indexed PNG. The rasterizeOpaqueBackdrop path for the view stays as is.
 import { ColorStyle, DEFAULT_BACKDROP, GError, G_IO_ERROR, G_IO_ERROR_CANCELLED, G_IO_ERROR_FAILED, ImageStyle, gReturnIfFailWarning, type Rgba } from './types.ts';
 import { XfdesktopBackdropMedia, type CairoImageSurface } from './xfdesktop-backdrop-media.ts';
-import { scalePixbuf } from '../../../vgtk/theme/pixops.ts';
+import { compositePixbufNoScale, copyPixbufArea, pixbufToCairoPremul, scalePixbuf } from '../../../vgtk/theme/pixops.ts';
 import { decodePixbufPng, type Pixbuf } from '../../../vgtk/theme/pixbufPaint.ts';
 import { GObject } from '../../../vgtk/object.ts';
 import type { FileSystem } from '../../../vgtk/platform/index.ts';
@@ -192,22 +192,10 @@ function gdkPixbufApplyEmbeddedOrientation(image: Pixbuf): Pixbuf {
 	return image;
 }
 
-const clampInt = (v: number, lo: number, hi: number) => v < lo ? lo : v > hi ? hi : v;
-
 // gdk_pixbuf_copy_area -> gdk_pixbuf_scale(NEAREST, 1.0): a straight copy
 // that fills the alpha byte when the source has none.
 function gdkPixbufCopyArea(src: Pixbuf, srcX: number, srcY: number, width: number, height: number, dest: Pixbuf, destX: number, destY: number): void {
-	const srcAlpha = src.hasAlpha !== false;
-	for (let y = 0; y < height; y++) {
-		for (let x = 0; x < width; x++) {
-			const s = ((srcY + y) * src.width + srcX + x) * 4;
-			const d = ((destY + y) * dest.width + destX + x) * 4;
-			dest.data[d] = src.data[s];
-			dest.data[d + 1] = src.data[s + 1];
-			dest.data[d + 2] = src.data[s + 2];
-			dest.data[d + 3] = srcAlpha ? src.data[s + 3] : 0xff;
-		}
-	}
+	copyPixbufArea(src, srcX, srcY, width, height, dest, destX, destY);
 }
 
 export type GdkInterpType = 'nearest' | 'bilinear';
@@ -244,67 +232,7 @@ export function gdkPixbufComposite(src: Pixbuf, dest: Pixbuf, destX: number, des
 	offsetY = Math.floor(offsetY + 0.5);
 	if (scaleX === 0 || scaleY === 0) return;
 	if (scaleX !== 1 || scaleY !== 1) throw Error('gdk_pixbuf_composite at scale ' + scaleX + 'x' + scaleY + ' is not translated');
-	const srcAlpha = src.hasAlpha !== false;
-	const destAlpha = dest.hasAlpha !== false;
-	const scalePath = !srcAlpha && overallAlpha === 255;
-	const s = src.data, d = dest.data;
-	for (let i = 0; i < destHeight; i++) {
-		const sy = clampInt(destY + i - offsetY, 0, src.height - 1);
-		for (let j = 0; j < destWidth; j++) {
-			const sx = clampInt(destX + j - offsetX, 0, src.width - 1);
-			const p = (sy * src.width + sx) * 4;
-			const q = ((destY + i) * dest.width + destX + j) * 4;
-			if (scalePath) {
-				d[q] = s[p];
-				d[q + 1] = s[p + 1];
-				d[q + 2] = s[p + 2];
-				if (destAlpha) d[q + 3] = 0xff;
-			} else if (interpType === 'nearest') {
-				const a0 = srcAlpha ? Math.trunc(s[p + 3] * overallAlpha / 0xff) : overallAlpha;
-				if (a0 === 0) continue;
-				if (a0 === 255) {
-					d[q] = s[p];
-					d[q + 1] = s[p + 1];
-					d[q + 2] = s[p + 2];
-					if (destAlpha) d[q + 3] = 0xff;
-				} else if (destAlpha) {
-					const w0 = 0xff * a0;
-					const w1 = (0xff - a0) * d[q + 3];
-					const w = w0 + w1;
-					for (let c = 0; c < 3; c++) d[q + c] = Math.floor((w0 * s[p + c] + w1 * d[q + c]) / w);
-					d[q + 3] = Math.floor(w / 0xff);
-				} else {
-					const a1 = 0xff - a0;
-					for (let c = 0; c < 3; c++) {
-						const tmp = a0 * s[p + c] + a1 * d[q + c] + 0x80;
-						d[q + c] = (tmp + (tmp >>> 8)) >>> 8;
-					}
-				}
-			} else {
-				// one tap of weight 65536 * overall_alpha / 255
-				const weight = Math.floor(65536 * (overallAlpha / 255) + 0.5);
-				const ta = (srcAlpha ? s[p + 3] : 0xff) * weight;
-				const a = ta;
-				const rgb = [ta * s[p], ta * s[p + 1], ta * s[p + 2]];
-				if (destAlpha) {
-					const w0 = a - (a >>> 8);
-					const w1 = ((0xff0000 - a) >>> 8) * d[q + 3];
-					const w = w0 + w1;
-					if (w !== 0) {
-						for (let c = 0; c < 3; c++) d[q + c] = Math.floor((rgb[c] - Math.floor(rgb[c] / 256) + w1 * d[q + c]) / w);
-						d[q + 3] = Math.floor(w / 0xff00);
-					} else {
-						d[q] = 0;
-						d[q + 1] = 0;
-						d[q + 2] = 0;
-						d[q + 3] = 0;
-					}
-				} else {
-					for (let c = 0; c < 3; c++) d[q + c] = Math.floor((rgb[c] + (0xff0000 - a) * d[q + c]) / 0xff0000);
-				}
-			}
-		}
-	}
+	compositePixbufNoScale(src, dest, destX, destY, destWidth, destHeight, offsetX, offsetY, interpType === 'nearest', overallAlpha);
 }
 
 // gdk_cairo_surface_create_from_pixbuf(pixbuf, 1, NULL) and
@@ -312,24 +240,7 @@ export function gdkPixbufComposite(src: Pixbuf, dest: Pixbuf, destX: number, des
 // ARGB32 premultiplied with gdkcairo.c's MULT rounding.
 export function gdkCairoSurfaceCreateFromPixbuf(pixbuf: Pixbuf): CairoImageSurface {
 	const alpha = pixbuf.hasAlpha !== false;
-	const out = new Uint8ClampedArray(pixbuf.width * pixbuf.height * 4);
-	const p = pixbuf.data;
-	for (let i = 0; i < out.length; i += 4) {
-		if (!alpha) {
-			out[i] = p[i];
-			out[i + 1] = p[i + 1];
-			out[i + 2] = p[i + 2];
-			out[i + 3] = 255;
-		} else {
-			const a = p[i + 3];
-			for (let c = 0; c < 3; c++) {
-				const t = p[i + c] * a + 0x80;
-				out[i + c] = ((t >> 8) + t) >> 8;
-			}
-			out[i + 3] = a;
-		}
-	}
-	return { format: alpha ? 'argb32' : 'rgb24', width: pixbuf.width, height: pixbuf.height, data: out };
+	return { format: alpha ? 'argb32' : 'rgb24', width: pixbuf.width, height: pixbuf.height, data: pixbufToCairoPremul(pixbuf) };
 }
 
 // xfdesktop-backdrop-renderer.c image_data_complete
@@ -406,7 +317,8 @@ export function createSolid(color: Rgba, width: number, height: number): Pixbuf 
 	const rgb = shorts.map(s => s >> 8);
 	const pixel = a === 0 ? [0, 0, 0, 0] : [...rgb.map(c => Math.trunc((c * 255 + Math.trunc(a / 2)) / a)), a];
 	const pix = gdkPixbufNew(true, width, height);
-	for (let i = 0; i < pix.data.length; i += 4) pix.data.set(pixel, i);
+	const packed = new Uint32Array(new Uint8Array(pixel).buffer)[0];
+	new Uint32Array(pix.data.buffer, pix.data.byteOffset, width * height).fill(packed);
 	return pix;
 }
 

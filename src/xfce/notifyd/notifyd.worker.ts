@@ -78,6 +78,19 @@ export async function createNotifydWorker(
 	const audio = new Map<number, string>();
 	let nextAudioId = 1;
 	let stopped = false;
+	let initialBoot = true;
+	let deferredTheme: string | undefined;
+	let deferredThemeTimer: ReturnType<typeof setTimeout> | undefined;
+	const flushDeferredTheme = () => {
+		if (deferredThemeTimer !== undefined) {
+			clearTimeout(deferredThemeTimer);
+			deferredThemeTimer = undefined;
+		}
+		if (stopped || deferredTheme === undefined) return;
+		const theme = deferredTheme;
+		deferredTheme = undefined;
+		void themeProvider.change(theme);
+	};
 	let releaseBus: (() => Promise<void>) | undefined;
 	let unsubscribe = () => {};
 	const reportError = (error: unknown) => console.error('notifyd:', error);
@@ -273,6 +286,7 @@ export async function createNotifydWorker(
 		reportError,
 		events: {
 			show(notification, config) {
+				flushDeferredTheme();
 				const entry: Active = { notification, config, popups: new Map(), version: 1, iconResolved: false, actionIcons: [] };
 				active.set(notification.id, entry);
 				for (const monitor of selectMonitors(services.display.monitors(), services.display.activeMonitor(), config.showNotificationsOn)) {
@@ -313,7 +327,13 @@ export async function createNotifydWorker(
 			},
 			closed: (id, reason) => notificationClosed(bus, id, reason),
 			actionInvoked: (id, action) => actionInvoked(bus, id, action),
-			theme: theme => { void themeProvider.change(theme); },
+			theme: theme => {
+				if (initialBoot) {
+					deferredTheme = theme;
+					return;
+				}
+				void themeProvider.change(theme);
+			},
 			sound: (_, sound) => { void playSound(sound); },
 		},
 	});
@@ -322,6 +342,11 @@ export async function createNotifydWorker(
 	function dispose(): Promise<void> {
 		if (disposal) return disposal;
 		stopped = true;
+		if (deferredThemeTimer !== undefined) {
+			clearTimeout(deferredThemeTimer);
+			deferredThemeTimer = undefined;
+		}
+		deferredTheme = undefined;
 		unsubscribe();
 		themeProvider.dispose();
 		for (const token of audio.keys()) { send('sound-stop', { token }); releaseSound(token); }
@@ -335,7 +360,12 @@ export async function createNotifydWorker(
 
 	try {
 		await daemon.loadConfig();
-		await themeProvider.ready();
+		initialBoot = false;
+		// Compile notifyd's theme after the shell settles so it does not starve
+		// xfce4-panel and xfdesktop on the shared boot worker before first paint.
+		if (deferredTheme !== undefined) {
+			deferredThemeTimer = setTimeout(flushDeferredTheme, 1500);
+		}
 		unsubscribe = services.display.subscribe(updateMonitors);
 		releaseBus = await registerNotifyd(bus, daemon, () => {
 			void dispose().catch(reportError).finally(onQuit);

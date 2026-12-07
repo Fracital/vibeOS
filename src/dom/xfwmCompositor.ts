@@ -4,43 +4,66 @@
 const radius = 12;
 export const gaussianSize = (Math.ceil(radius * 3) + 1) & ~1;
 const center = gaussianSize / 2;
-const map = new Float64Array(gaussianSize * gaussianSize);
-let sum = 0;
-for (let y = 0; y < gaussianSize; y++) {
-	for (let x = 0; x < gaussianSize; x++) {
-		const g = (1 / Math.sqrt(2 * Math.PI * radius)) * Math.exp(-((x - center) ** 2 + (y - center) ** 2) / (2 * radius * radius));
-		map[y * gaussianSize + x] = g;
-		sum += g;
-	}
-}
-for (let i = 0; i < map.length; i++) map[i] /= sum;
+const stride = gaussianSize + 1;
+let integral: Float64Array | null = null;
+let topTable: Uint8Array | null = null;
+let cornerTable: Uint8Array | null = null;
+const cornerIndex = (opacity: number, x: number, y: number) => opacity * stride * stride + y * stride + x;
 
 const sumGaussian = (opacity: number, x: number, y: number, width: number, height: number): number => {
-	let v = 0;
 	const fxStart = Math.max(0, center - x);
 	const fxEnd = Math.min(gaussianSize, width + center - x);
 	const fyStart = Math.max(0, center - y);
 	const fyEnd = Math.min(gaussianSize, height + center - y);
-	for (let fy = fyStart; fy < fyEnd; fy++) {
-		for (let fx = fxStart; fx < fxEnd; fx++) v += map[fy * gaussianSize + fx];
-	}
+	if (fxStart >= fxEnd || fyStart >= fyEnd) return 0;
+	const p = integral!;
+	const v =
+		p[fyEnd * stride + fxEnd] -
+		p[fyStart * stride + fxEnd] -
+		p[fyEnd * stride + fxStart] +
+		p[fyStart * stride + fxStart];
 	return Math.trunc(Math.min(1, v) * opacity * 255);
 };
-const stride = gaussianSize + 1;
-const top = new Uint8Array(stride * 26);
-const corner = new Uint8Array(stride * stride * 26);
-const cornerIndex = (opacity: number, x: number, y: number) => opacity * stride * stride + y * stride + x;
-for (let x = 0; x <= gaussianSize; x++) {
-	top[25 * stride + x] = sumGaussian(1, x - center, center, gaussianSize * 2, gaussianSize * 2);
-	for (let o = 0; o < 25; o++) top[o * stride + x] = Math.trunc(top[25 * stride + x] * o / 25);
-	for (let y = 0; y <= x; y++) {
-		const value = sumGaussian(1, x - center, y - center, gaussianSize * 2, gaussianSize * 2);
-		corner[cornerIndex(25, x, y)] = corner[cornerIndex(25, y, x)] = value;
-		for (let o = 0; o < 25; o++) {
-			corner[cornerIndex(o, x, y)] = corner[cornerIndex(o, y, x)] = Math.trunc(value * o / 25);
+
+// Build the Gaussian kernel, 2D prefix sum, and shadow lookup tables lazily on
+// first shadow render rather than synchronously during initial module evaluation.
+const ensureShadowTables = (): { top: Uint8Array; corner: Uint8Array } => {
+	if (topTable && cornerTable) return { top: topTable, corner: cornerTable };
+	const map = new Float64Array(gaussianSize * gaussianSize);
+	let sum = 0;
+	for (let y = 0; y < gaussianSize; y++) {
+		for (let x = 0; x < gaussianSize; x++) {
+			const g = (1 / Math.sqrt(2 * Math.PI * radius)) * Math.exp(-((x - center) ** 2 + (y - center) ** 2) / (2 * radius * radius));
+			map[y * gaussianSize + x] = g;
+			sum += g;
 		}
 	}
-}
+	const pref = new Float64Array(stride * stride);
+	for (let y = 0; y < gaussianSize; y++) {
+		let rowSum = 0;
+		for (let x = 0; x < gaussianSize; x++) {
+			rowSum += map[y * gaussianSize + x] / sum;
+			pref[(y + 1) * stride + (x + 1)] = pref[y * stride + (x + 1)] + rowSum;
+		}
+	}
+	integral = pref;
+	const top = new Uint8Array(stride * 26);
+	const corner = new Uint8Array(stride * stride * 26);
+	for (let x = 0; x <= gaussianSize; x++) {
+		top[25 * stride + x] = sumGaussian(1, x - center, center, gaussianSize * 2, gaussianSize * 2);
+		for (let o = 0; o < 25; o++) top[o * stride + x] = Math.trunc(top[25 * stride + x] * o / 25);
+		for (let y = 0; y <= x; y++) {
+			const value = sumGaussian(1, x - center, y - center, gaussianSize * 2, gaussianSize * 2);
+			corner[cornerIndex(25, x, y)] = corner[cornerIndex(25, y, x)] = value;
+			for (let o = 0; o < 25; o++) {
+				corner[cornerIndex(o, x, y)] = corner[cornerIndex(o, y, x)] = Math.trunc(value * o / 25);
+			}
+		}
+	}
+	topTable = top;
+	cornerTable = corner;
+	return { top, corner };
+};
 
 export interface ShadowDeltas {
 	x: number;
@@ -63,6 +86,7 @@ export const shadowGeometry = (width: number, height: number, delta: ShadowDelta
 });
 
 export const makeShadow = (width: number, height: number, opacity: number, delta: ShadowDeltas): ShadowMask | null => {
+	const { top, corner } = ensureShadowTables();
 	const geometry = shadowGeometry(width, height, delta);
 	const sw = geometry.width;
 	const sh = geometry.height;

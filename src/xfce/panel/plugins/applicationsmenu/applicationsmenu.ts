@@ -148,6 +148,23 @@ export class ApplicationsMenuPlugin {
 		return state;
 	}
 
+	// Fast initial shell construct for boot: resolves only the panel button icon
+	// and title so the panel paints immediately, then populateMenu() fills the
+	// garcon menu tree and 60+ app icons asynchronously in the background.
+	async constructShell(): Promise<ApplicationsMenuState> {
+		if (!this.menuEditor) this.menuEditor = DEFAULT_EDITOR;
+		const state = await this.state(false);
+		this.isConstructed = true;
+		return state;
+	}
+
+	async populateMenu(): Promise<ApplicationsMenuState> {
+		const nodes = await this.setGarconMenu();
+		const state = await this.state(false);
+		state.nodes = nodes;
+		return state;
+	}
+
 	get constructed(): boolean { return this.isConstructed; }
 
 	// applications_menu_plugin_free_data

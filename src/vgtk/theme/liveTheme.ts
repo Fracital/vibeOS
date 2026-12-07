@@ -5,8 +5,11 @@ import type { ThemeEngine } from './engine';
 import {gtkTextFontOptions} from './guestText';
 import type {TextFontOptions} from './textRasterizer';
 import { parseFontDescription } from './fontDescription';
-import { pangoPixelMetrics, readSfntVerticalMetrics } from './fontMetrics';
+import { pangoPixelMetrics, readSfntVerticalMetrics, type SfntVerticalMetrics } from './fontMetrics';
 import {ini} from '../platform/guestIcons';
+
+const sfntMetricsCache=new WeakMap<FileSystem,Map<string,Promise<SfntVerticalMetrics>>>();
+const iconCssCache=new WeakMap<IconLookup,Map<string,Promise<string[]>>>();
 
 export interface LiveThemeSnapshot {css:string; theme:string; font:string; unsupported:string[]; fonts:string[];namedColors:Record<string,string>;textFontOptions?:TextFontOptions;}
 const paths=['/Net/ThemeName','/Gtk/FontName','/Net/IconThemeName','/Xft/DPI','/Xft/Antialias','/Xft/Hinting','/Xft/HintStyle','/Xft/RGBA','/Net/CursorBlink','/Net/CursorBlinkTime','/Gtk/KeynavUseCaret','/Gtk/CursorBlinkTimeout','/Gtk/ButtonImages','/Gtk/PrimaryButtonWarpsSlider','/Net/DndDragThreshold'];
@@ -170,10 +173,16 @@ export class LiveTheme {
 		if(!selected)throw Error('No guest font matching '+font);
 		const faces=selected.faces;
 		const face=faces.reduce((a,b)=>Math.abs(b.weight-description.weight)<Math.abs(a.weight-description.weight)?b:a);
-		const faceBytesPromise=this.fs.readFile(face.path);
+		let sfntByPath=sfntMetricsCache.get(this.fs);
+		if(!sfntByPath){sfntByPath=new Map();sfntMetricsCache.set(this.fs,sfntByPath);}
+		let sfntPromise=sfntByPath.get(face.path);
+		if(!sfntPromise){
+			sfntPromise=this.fs.readFile(face.path).then(readSfntVerticalMetrics).catch(err=>{sfntByPath!.delete(face.path);throw err;});
+			sfntByPath.set(face.path,sfntPromise);
+		}
 		const allFaces=this.scope==='vgtk-theme'?catalog.flatMap(family=>family.faces.map(f=>({family,f}))):[];
-		const [faceBytes,fontEntries,result]=await Promise.all([
-			faceBytesPromise,
+		const [sfntMetrics,fontEntries,result]=await Promise.all([
+			sfntPromise,
 			Promise.all(allFaces.map(async({family,f})=>{
 				let lease=this.fontUrls.get(f.path);
 				if(!lease){
@@ -186,39 +195,48 @@ export class LiveTheme {
 			this.engine.load(theme,this.scope,defaults?.themeOverride?defaults.preferDark:this.preferDark??defaults?.preferDark??false),
 		]);
 		if(this.disposed||generation!==this.generation)return;
-		const metrics=pangoPixelMetrics(readSfntVerticalMetrics(faceBytes),description.size,dpi,description.absolute);
+		const metrics=pangoPixelMetrics(sfntMetrics,description.size,dpi,description.absolute);
 		const declarations=fontEntries.filter(Boolean);
-		this.setIcons(iconName??'Tango');
-		const iconThemeOpt={theme:iconName??'Tango'};
+		const resolvedIconTheme=iconName??'Tango';
+		this.setIcons(resolvedIconTheme);
 		const iconCss:string[]=[];
 		if(this.icons){
-			const spinPairs=[['down',['value-decrease-symbolic','list-remove-symbolic']],['up',['value-increase-symbolic','list-add-symbolic']]] as const;
-			const entryNames=['edit-find-symbolic','edit-clear-symbolic','go-up-symbolic','go-down-symbolic','dialog-error-symbolic','pan-up-symbolic','pan-down-symbolic'] as const;
-			const arrowPairs=[['ltr','pan-end-symbolic'],['rtl','pan-start-symbolic']] as const;
-			const [spinRules,entryRules,arrowRules]=await Promise.all([
-				Promise.all(spinPairs.flatMap(([direction,names])=>[1,2].map(async scale=>{
-					let icon;
-					for(const name of names){icon=await this.icons!.lookup(name,16,scale,iconThemeOpt);if(icon)break;}
-					if(!icon?.symbolic)return '';
-					const rule='.'+this.scope+' .g-spinbutton .'+direction+' .vgtk-spin-symbol{font-size:0;background-color:currentColor;mask:url('+JSON.stringify(icon.url)+') center / 16px 16px no-repeat;}';
-					return scale===1?rule:'@media(min-resolution:2dppx){'+rule+'}';
-				}))),
-				Promise.all(entryNames.flatMap(name=>[1,2].map(async scale=>{
-					const icon=await this.icons!.lookup(name,16,scale,iconThemeOpt);
-					if(!icon)return '';
-					const selector='.'+this.scope+' :is(.vgtk-entry-icon,.vgtk-sort-arrow)[data-icon-name='+JSON.stringify(name)+']';
-					const url='url('+JSON.stringify(icon.url)+')';
-					const rule=selector+'{'+(icon.symbolic?'background-color:currentColor;mask-image:'+url+';--vgtk-symbolic-png:'+url:'background-image:'+url+';--vgtk-entry-png:'+url)+';}';
-					return scale===1?rule:'@media(min-resolution:2dppx){'+rule+'}';
-				}))),
-				Promise.all(arrowPairs.flatMap(([direction,name])=>[1,2].map(async scale=>{
-					const icon=await this.icons!.lookup(name,16,scale,iconThemeOpt);
-					if(!icon)return '';
-					const url='url('+JSON.stringify(icon.url)+')',rule='.'+this.scope+' .vgtk-menu-arrow:dir('+direction+'){'+(icon.symbolic?'background-color:currentColor;mask:'+url+' center / 16px 16px no-repeat;--vgtk-symbolic-png:'+url:'background:'+url+' center / 16px 16px no-repeat;--vgtk-entry-png:'+url)+';}';
-					return scale===1?rule:'@media(min-resolution:2dppx){'+rule+'}';
-				}))),
-			]);
-			for(const r of [...spinRules,...entryRules,...arrowRules])if(r)iconCss.push(r);
+			let iconCache=iconCssCache.get(this.icons);
+			if(!iconCache){iconCache=new Map();iconCssCache.set(this.icons,iconCache);}
+			let baseRulesPromise=iconCache.get(resolvedIconTheme);
+			if(!baseRulesPromise){
+				const iconsRef=this.icons;
+				const iconThemeOpt={theme:resolvedIconTheme};
+				const spinPairs=[['down',['value-decrease-symbolic','list-remove-symbolic']],['up',['value-increase-symbolic','list-add-symbolic']]] as const;
+				const entryNames=['edit-find-symbolic','edit-clear-symbolic','go-up-symbolic','go-down-symbolic','dialog-error-symbolic','pan-up-symbolic','pan-down-symbolic'] as const;
+				const arrowPairs=[['ltr','pan-end-symbolic'],['rtl','pan-start-symbolic']] as const;
+				baseRulesPromise=Promise.all([
+					Promise.all(spinPairs.flatMap(([direction,names])=>[1,2].map(async scale=>{
+						let icon;
+						for(const name of names){icon=await iconsRef.lookup(name,16,scale,iconThemeOpt);if(icon)break;}
+						if(!icon?.symbolic)return '';
+						const rule='.vgtk-theme .g-spinbutton .'+direction+' .vgtk-spin-symbol{font-size:0;background-color:currentColor;mask:url('+JSON.stringify(icon.url)+') center / 16px 16px no-repeat;}';
+						return scale===1?rule:'@media(min-resolution:2dppx){'+rule+'}';
+					}))),
+					Promise.all(entryNames.flatMap(name=>[1,2].map(async scale=>{
+						const icon=await iconsRef.lookup(name,16,scale,iconThemeOpt);
+						if(!icon)return '';
+						const selector='.vgtk-theme :is(.vgtk-entry-icon,.vgtk-sort-arrow)[data-icon-name='+JSON.stringify(name)+']';
+						const url='url('+JSON.stringify(icon.url)+')';
+						const rule=selector+'{'+(icon.symbolic?'background-color:currentColor;mask-image:'+url+';--vgtk-symbolic-png:'+url:'background-image:'+url+';--vgtk-entry-png:'+url)+';}';
+						return scale===1?rule:'@media(min-resolution:2dppx){'+rule+'}';
+					}))),
+					Promise.all(arrowPairs.flatMap(([direction,name])=>[1,2].map(async scale=>{
+						const icon=await iconsRef.lookup(name,16,scale,iconThemeOpt);
+						if(!icon)return '';
+						const url='url('+JSON.stringify(icon.url)+')',rule='.vgtk-theme .vgtk-menu-arrow:dir('+direction+'){'+(icon.symbolic?'background-color:currentColor;mask:'+url+' center / 16px 16px no-repeat;--vgtk-symbolic-png:'+url:'background:'+url+' center / 16px 16px no-repeat;--vgtk-entry-png:'+url)+';}';
+						return scale===1?rule:'@media(min-resolution:2dppx){'+rule+'}';
+					}))),
+				]).then(([a,b,c])=>[...a,...b,...c].filter(Boolean)).catch(err=>{iconCache!.delete(resolvedIconTheme);throw err;});
+				iconCache.set(resolvedIconTheme,baseRulesPromise);
+			}
+			const baseRules=await baseRulesPromise;
+			for(const r of baseRules)iconCss.push(this.scope==='vgtk-theme'?r:r.replaceAll('.vgtk-theme','.'+this.scope));
 		}
 		if(this.disposed||generation!==this.generation)return;
 		const fontFamilyCss=/^sans(?:-serif)?$/i.test(selected.name)?'"Open Sans",sans-serif':JSON.stringify(selected.name)+',"Open Sans",sans-serif';

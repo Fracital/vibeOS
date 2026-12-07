@@ -736,13 +736,16 @@ const writeIfChanged = async (
 	fs: KernelFs,
 	path: string,
 	text: string,
-	written?: Map<string, string>
+	written?: Map<string, string>,
+	existingNames?: ReadonlySet<string>
 ): Promise<void> => {
 	let current = false;
-	try {
-		current = (await fs.readFile(path)) === text;
-	} catch {
-		// missing or unreadable: write it
+	if (!existingNames || existingNames.has(fileName(path))) {
+		try {
+			current = (await fs.readFile(path)) === text;
+		} catch {
+			// missing or unreadable: write it
+		}
 	}
 	if (!current) await fs.writeFile(path, text);
 	written?.set(path, text);
@@ -815,6 +818,8 @@ const untranslated = (text: string): string => {
 // web server, not inside the guest rootfs. Stage them into nativeIconsDir so
 // GuestIconLookup and ApplicationsMenuPlugin can open them directly by absolute guest path.
 const stagedNativeIcons = new Set<string>();
+const nativeIconsVersionKey = 'vibeos.native-icons.version';
+const nativeIconsVersion = '2';
 const stageNativeIcons = async (fs: KernelFs, files: Iterable<ApplicationFile>): Promise<void> => {
 	const needed = new Map<string, string>();
 	for (const file of files) {
@@ -825,13 +830,19 @@ const stageNativeIcons = async (fs: KernelFs, files: Iterable<ApplicationFile>):
 		needed.set(guestPath, entry!.icon);
 	}
 	if (!needed.size) return;
+	let forceRefresh = false;
+	try {
+		forceRefresh = localStorage.getItem(nativeIconsVersionKey) !== nativeIconsVersion;
+	} catch {
+		// storage unavailable
+	}
 	await fs.mkdir(nativeIconsDir, { recursive: true });
 	await Promise.all(
 		[...needed].map(async ([guestPath, webPath]) => {
 			provideIcon(guestPath, assetUrl(webPath));
-			if (stagedNativeIcons.has(guestPath)) return;
+			if (!forceRefresh && stagedNativeIcons.has(guestPath)) return;
 			try {
-				if (await fs.exists(guestPath)) {
+				if (!forceRefresh && (await fs.exists(guestPath))) {
 					stagedNativeIcons.add(guestPath);
 					return;
 				}
@@ -847,6 +858,13 @@ const stageNativeIcons = async (fs: KernelFs, files: Iterable<ApplicationFile>):
 			}
 		})
 	);
+	if (forceRefresh) {
+		try {
+			localStorage.setItem(nativeIconsVersionKey, nativeIconsVersion);
+		} catch {
+			// storage unavailable
+		}
+	}
 };
 
 // The session's own themes have every org.xfce.* icon the upstream files name
@@ -878,7 +896,29 @@ const nativeMirrorText = (file: ApplicationFile): string => {
 	return text.replace(/^Icon=.*$/m, 'Icon=' + name);
 };
 
-const syncNativeFolder = async (fs: KernelFs): Promise<void> => {
+type KernelVfs = Awaited<ReturnType<typeof getKernel>>['vfs'];
+const writeTextBatch = async (
+	fs: KernelFs,
+	vfs: KernelVfs | null,
+	entries: ReadonlyArray<readonly [path: string, text: string]>,
+	written?: Map<string, string>,
+	existingByDir?: ReadonlyMap<string, ReadonlySet<string>>
+): Promise<void> => {
+	if (!entries.length) return;
+	if (vfs?.writeTextBatch) {
+		await vfs.writeTextBatch(entries);
+		if (written) for (const [path, text] of entries) written.set(path, text);
+		return;
+	}
+	await Promise.all(
+		entries.map(([path, text]) => {
+			const dir = path.slice(0, path.lastIndexOf('/')) || '/';
+			return writeIfChanged(fs, path, text, written, existingByDir?.get(dir));
+		})
+	);
+};
+
+const syncNativeFolder = async (fs: KernelFs, vfs: KernelVfs | null): Promise<void> => {
 	if (!state.nativeRunner) return;
 	await fs.mkdir(nativeApplicationsDir, { recursive: true });
 	const mirrored: ApplicationFile[] = [];
@@ -903,10 +943,15 @@ const syncNativeFolder = async (fs: KernelFs): Promise<void> => {
 			.replace('[Desktop Entry]\n', '[Desktop Entry]\nNoDisplay=true\n');
 		wanted.set(vibeosDesktopId(appId), text);
 	}
-	await Promise.all([...wanted].map(([name, text]) => writeIfChanged(fs, nativeApplicationsDir + '/' + name, text)));
-	const stale = (await fs.readdir(nativeApplicationsDir)).filter(
-		(name) => name.endsWith('.desktop') && !wanted.has(name)
+	const existingNative = new Set<string>(await fs.readdir(nativeApplicationsDir).catch(() => []));
+	await writeTextBatch(
+		fs,
+		vfs,
+		[...wanted].map(([name, text]) => [nativeApplicationsDir + '/' + name, text] as const),
+		undefined,
+		new Map([[nativeApplicationsDir, existingNative]])
 	);
+	const stale = [...existingNative].filter((name) => name.endsWith('.desktop') && !wanted.has(name));
 	await Promise.all(stale.map((name) => fs.rm(nativeApplicationsDir + '/' + name)));
 };
 
@@ -966,21 +1011,38 @@ export const syncSystemFolder = (): Promise<void> => {
 						xfceApplicationsMenuPath.slice(0, xfceApplicationsMenuPath.lastIndexOf('/')),
 					].map((dir) => fs.mkdir(dir, { recursive: true }))
 				);
-				// the files are independent: check and write them together, so the
-				// file system's round trips overlap
+				// the files are independent: batch them into a single exclusive OPFS
+				// journal publish when the guest filesystem backend supports it.
+				const vfs = await getKernel()
+					.then((kernel) => kernel.vfs)
+					.catch(() => null);
+				const [existingDirs, existingSystem] = await Promise.all([
+					fs.readdir(desktopDirectoriesPath).then((names) => new Set(names)).catch(() => new Set<string>()),
+					fs.readdir(systemApplicationsDir).then((names) => new Set(names)).catch(() => new Set<string>()),
+				]);
 				const written = new Map<string, string>();
-				await Promise.all([
-					writeIfChanged(fs, xfceApplicationsMenuPath, xfceApplicationsMenu),
-					...Object.entries(xfceDirectoryFiles).map(([name, text]) =>
-						writeIfChanged(fs, desktopDirectoriesPath + '/' + name, text)
+				const systemEntries: Array<readonly [string, string]> = [
+					[xfceApplicationsMenuPath, xfceApplicationsMenu],
+					...Object.entries(xfceDirectoryFiles).map(
+						([name, text]) => [desktopDirectoriesPath + '/' + name, text] as const
 					),
 					...[...state.system.values()]
 						.filter((file) => !suppressedSystemFile(file.path))
-						.map((file) => writeIfChanged(fs, file.path, file.text, written)),
-				]);
+						.map((file) => [file.path, file.text] as const),
+				];
+				await writeTextBatch(
+					fs,
+					vfs,
+					systemEntries,
+					written,
+					new Map([
+						[desktopDirectoriesPath, existingDirs],
+						[systemApplicationsDir, existingSystem],
+					])
+				);
 				// a vibeos-*.desktop file vibeOS wrote earlier and no longer provides,
 				// or whose native twin now takes its place
-				const stale = (await fs.readdir(systemApplicationsDir))
+				const stale = [...existingSystem]
 					.map((name) => systemApplicationsDir + '/' + name)
 					.filter(
 						(path) =>
@@ -989,7 +1051,11 @@ export const syncSystemFolder = (): Promise<void> => {
 							(!state.system.has(path) || suppressedSystemFile(path))
 					);
 				await Promise.all(stale.map((path) => fs.rm(path)));
-				await Promise.all([syncNativeFolder(fs), syncCliLaunchers(fs), migrateUserFiles(fs)]);
+				await syncNativeFolder(fs, vfs);
+				// CLI launchers and legacy user file migration are not needed for first paint.
+				void Promise.all([syncCliLaunchers(fs), migrateUserFiles(fs)]).catch((error) =>
+					console.warn('vibeOS: background app sync warning', error)
+				);
 				await rescan(fs, written);
 			} catch (error) {
 				console.warn('vibeOS: could not write the applications folder', error);

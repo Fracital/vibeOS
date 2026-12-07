@@ -125,12 +125,20 @@ export class GuestIconLookup implements IconLookup{
 				// subdirectory across the search paths in reverse order. The
 				// final list reversal preserves index order and gives the
 				// first search path priority on an otherwise identical tie.
+				// Only probe subdirectories under roots where <root>/<name> actually exists
+				// and contains the top-level subdir segment, avoiding hundreds of useless
+				// cross-worker readdir RPCs for absent icon roots/sizes at boot.
+				const rootTopEntries=new Map<string,Set<string>>();
 				for(const root of this.roots){
-					if(!(await this.contents(root+'/'+name)).has('index.theme'))continue;
-					try{first=ini(new TextDecoder().decode(await this.fs.readFile(root+'/'+name+'/index.theme')));break;}catch{}
+					const top=await this.contents(root+'/'+name);
+					if(top.size>0)rootTopEntries.set(root,top);
+					if(!first&&top.has('index.theme')){
+						try{first=ini(new TextDecoder().decode(await this.fs.readFile(root+'/'+name+'/index.theme')));}catch{}
+					}
 				}
 				const header=first?.get('Icon Theme');
 				const names=[...comma(header?.get('Directories')),...comma(header?.get('ScaledDirectories'))];
+				const activeRoots=[...this.roots].reverse().filter(r=>rootTopEntries.has(r));
 				for(const sub of names){
 					if(sub.startsWith('/')||sub.split('/').some(p=>!safeName(p)))continue;
 					const sec=first?.get(sub);if(!sec)continue;
@@ -140,7 +148,11 @@ export class GuestIconLookup implements IconLookup{
 					const threshold=Number(sec.get('Threshold')??2);
 					const min=kind==='Fixed'?size:kind==='Scalable'?Number(sec.get('MinSize')??size):size-threshold;
 					const max=kind==='Fixed'?size:kind==='Scalable'?Number(sec.get('MaxSize')??size):size+threshold;
-					for(const root of [...this.roots].reverse())directories.push({path:root+'/'+name+'/'+sub,size,scale,minimum:min,maximum:max,kind});
+					const topSeg=sub.split('/')[0];
+					for(const root of activeRoots){
+						if(!rootTopEntries.get(root)!.has(topSeg))continue;
+						directories.push({path:root+'/'+name+'/'+sub,size,scale,minimum:min,maximum:max,kind});
+					}
 				}
 				// Preserve list order for exact tie replacement; directory reads
 				// are coalesced by contents and do not probe each icon suffix.

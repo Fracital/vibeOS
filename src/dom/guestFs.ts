@@ -71,6 +71,8 @@ export interface GuestFsBackend extends FSBackend {
 	): Promise<{ handle: number; size: number; appendOnly: boolean }>;
 	// Atomic O_APPEND write: read and rewrite happen under one exclusive lock.
 	appendFileBytes(path: string, data: Uint8Array): Promise<void>;
+	// Batch write changed UTF-8 files under one exclusive lock and a single journal publish.
+	writeTextBatch(entries: ReadonlyArray<readonly [path: string, text: string]>): Promise<void>;
 	renameNoReplace(from: string, to: string): Promise<void>;
 	chmod(path: string, mode: number): Promise<void>;
 	chown(path: string, uid: number, gid: number): Promise<void>;
@@ -759,6 +761,60 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 			const target = normalizePath(path);
 			await exclusive(() => writeBytesUnlocked(target, data));
 			emit({ type: 'write', path: target });
+		},
+		writeTextBatch: async (entries) => {
+			if (!entries.length) return;
+			const mutated: string[] = [];
+			await exclusive(async () => {
+				const dirCache = new Map<string, FileSystemDirectoryHandle>();
+				let dirty = false;
+				const getParent = async (dirPath: string): Promise<FileSystemDirectoryHandle> => {
+					let handle = dirCache.get(dirPath);
+					if (handle) return handle;
+					const ensured = await ensureParents(dirPath + '/_', 'write');
+					if (ensured.changed) dirty = true;
+					dirCache.set(dirPath, ensured.directory);
+					return ensured.directory;
+				};
+				for (const [rawPath, text] of entries) {
+					const target = normalizePath(rawPath);
+					if (target === '/') throw fsError('EISDIR', 'write', target);
+					guard(target, 'write');
+					const parentPath = parentOf(target);
+					const name = baseOf(target);
+					const dir = await getParent(parentPath);
+					let existingFile: FileSystemFileHandle | null = null;
+					try {
+						existingFile = await dir.getFileHandle(name);
+					} catch (error) {
+						if (!named(error, 'NotFoundError')) throw translate(error, 'write', target);
+					}
+					let previous = 0;
+					if (existingFile) {
+						if (isLink(target, { kind: 'file', handle: existingFile })) {
+							throw fsError('EINVAL', 'write', target, 'refusing to write through a symlink placeholder');
+						}
+						const file = await existingFile.getFile();
+						previous = file.size;
+						if ((await file.text()) === text) continue;
+					}
+					const bytes = encoder.encode(text);
+					checkQuota(bytes.length - previous, target);
+					await writeAtomic(dir, name, bytes, target);
+					if (!existingFile) {
+						dropInodes(target);
+						touchDirectory(parentPath);
+						dirty = true;
+					}
+					if (quota !== null) {
+						usedBytes += bytes.length - previous;
+						dirty = true;
+					}
+					mutated.push(target);
+				}
+				if (dirty) await publish();
+			});
+			for (const path of mutated) emit({ type: 'write', path });
 		},
 		appendFileBytes: async (path, data) => {
 			const target = normalizePath(path);

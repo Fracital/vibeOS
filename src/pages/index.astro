@@ -21,15 +21,6 @@ import { nativeEnabled } from '../dom/variant';
 				<script type="application/json" id="vibeos-native-pointer" set:html='{"base":"/native/session/"}'></script>
 			</Fragment>
 		)}
-		{/* Preload hints: the three vendored transports and the main module
-		    are body scripts the parser reaches last. Head preloads start them
-		    at the HTML's first bytes. tooling/preload-hints.mjs rewrites the
-		    _astro hrefs to their protected content-addressed names, and
-		    tooling/version-native.mjs rewrites the /native/session/ hrefs to
-		    the versioned /native/v/<hash>/ ones. */}
-		<link rel="preload" as="script" href="/scripts/net/libcurl.js" />
-		<link rel="preload" as="script" href="/scripts/stomp/Controller.js" />
-		<link rel="preload" as="script" href="/scripts/v86/libv86.js" />
 		{/* Dusk is the kernel's worker runtime (src/dom/kernel.ts loadDusk):
 		    loader.js is a tiny ES module that imports duskjs.js (1.1 MB). The
 		    page fetched it at ~1151 ms on master, 740 ms into the main thread's
@@ -143,10 +134,11 @@ import { nativeEnabled } from '../dom/variant';
 			)}
 		</div>
 		<noscript>vibeOS needs JavaScript to run the desktop.</noscript>
-		<!-- Keep the original vendored browser transports and x86 emulator available for apps. -->
-		<script is:inline src="/scripts/net/libcurl.js"></script>
-		<script is:inline src="/scripts/stomp/Controller.js"></script>
-		<script is:inline src="/scripts/v86/libv86.js"></script>
+		<!-- Keep the original vendored browser transports and x86 emulator available for apps.
+		     Load async so they never block desktop boot on slower CPUs. -->
+		<script is:inline src="/scripts/net/libcurl.js" async></script>
+		<script is:inline src="/scripts/stomp/Controller.js" async></script>
+		<script is:inline src="/scripts/v86/libv86.js" async></script>
 		<script>
 			import '../dom/page.css';
 			import { bootDesktop } from '../dom/desktop';

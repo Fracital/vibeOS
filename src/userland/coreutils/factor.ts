@@ -3,8 +3,14 @@
 // Arbitrary precision path: division, Miller-Rabin, Lucas proof, Pollard rho.
 import {ancillary,quote,version,type CommandResult} from './common';
 export interface FactorIO {read(n:number):Promise<Uint8Array>;write(s:string):Promise<void>;signal?:AbortSignal}
-const primes:bigint[]=[];
-for(let p=2;p<10000;p++){if(primes.every(q=>q*q>p||BigInt(p)%q!==0n))primes.push(BigInt(p));}
+let cachedPrimes:bigint[]|null=null;
+function getPrimes():bigint[]{
+ if(cachedPrimes)return cachedPrimes;
+ const list:bigint[]=[];
+ for(let p=2;p<10000;p++){if(list.every(q=>q*q>p||BigInt(p)%q!==0n))list.push(BigInt(p));}
+ cachedPrimes=list;
+ return list;
+}
 const gcd=(a:bigint,b:bigint):bigint=>{a=a<0n?-a:a;while(b){const t=a%b;a=b;b=t;}return a;};
 function powm(a:bigint,b:bigint,n:bigint):bigint{
  let r=1n;a%=n;while(b){if(b&1n)r=r*a%n;a=a*a%n;b>>=1n;}return r;
@@ -27,6 +33,7 @@ class Factoring {
  async prime_p(n:bigint):Promise<boolean>{
   const cached=this.proven.get(n);if(cached!==undefined)return cached;
   if(n<2n)return false;
+  const primes=getPrimes();
   for(const p of primes){if(p*p>n)return true;if(n%p===0n)return false;}
   for(const a of [2n,3n,5n,7n,11n,13n,17n])if(!millerrabin(n,a)){this.proven.set(n,false);return false;}
   // The upstream proof factors n-1, then searches for a Lucas witness.
@@ -67,6 +74,7 @@ class Factoring {
  }
  async factor(n:bigint):Promise<bigint[]>{
   const factors:bigint[]=[];if(n<2n)return factors;
+  const primes=getPrimes();
   for(const p of primes){
    while(n%p===0n){factors.push(p);n/=p;}
    if(p*p>n)break;

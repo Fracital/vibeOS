@@ -180,6 +180,7 @@ function expressions(text:string, unsupported:Set<string>):string {
 	return text;
 }
 function themeName(name:string):boolean { return !!name && name!=='.' && name!=='..' && !/[\\/\0]/.test(name); }
+const compiledThemeCache=new WeakMap<ThemeSource,Map<string,Promise<ThemeResult>>>();
 export class ThemeEngine {
 	constructor(private readonly source:ThemeSource,private readonly themesRoot:string|string[]='/usr/share/themes') {}
 	private async find(theme:string,relativePath:string,optional=false):Promise<string|undefined>{
@@ -215,6 +216,18 @@ export class ThemeEngine {
 	}
 	async compile(entry:string,scope='vgtk-theme'):Promise<ThemeResult>{
 		if(!/^[\w-]+$/.test(scope))throw Error('Invalid theme scope');
+		let cache=compiledThemeCache.get(this.source);
+		if(!cache){cache=new Map();compiledThemeCache.set(this.source,cache);}
+		let basePromise=cache.get(entry);
+		if(!basePromise){
+			basePromise=this.compileUncached(entry,'vgtk-theme').catch(error=>{cache!.delete(entry);throw error;});
+			cache.set(entry,basePromise);
+		}
+		const base=await basePromise;
+		if(scope==='vgtk-theme')return base;
+		return {...base,css:base.css.replaceAll('.vgtk-theme','.'+scope)};
+	}
+	private async compileUncached(entry:string,scope='vgtk-theme'):Promise<ThemeResult>{
 		const source=await this.source.forEntry?.(entry)??this.source;
 		const unsupported=new Set<string>(),sources:string[]=[],colors=new Map<string,string>();
 		const collect=async(path:string,stack:string[]):Promise<{rule:Rule;path:string}[]>=>{

@@ -4,6 +4,7 @@
 // region is painted 1:1 in device pixels.
 import type { CairoImageSurface } from './xfdesktop-backdrop-media.ts';
 import type { GdkRectangle } from './xfdesktop-backdrop-manager.ts';
+import { cairoSurfaceToRgba } from '../../../vgtk/theme/pixops.ts';
 
 /**
  * The straight-alpha RGBA of region within a manager surface, for
@@ -11,21 +12,16 @@ import type { GdkRectangle } from './xfdesktop-backdrop-manager.ts';
  * of the region outside the surface stay transparent.
  */
 export function backdropSurfaceImageData(surface: CairoImageSurface, region: GdkRectangle): Uint8ClampedArray<ArrayBuffer> {
-	const w = Math.max(0, region.width), h = Math.max(0, region.height);
-	const out = new Uint8ClampedArray(w * h * 4);
-	for (let y = 0; y < h; y++) {
-		const sy = region.y + y;
-		if (sy < 0 || sy >= surface.height) continue;
-		for (let x = 0; x < w; x++) {
-			const sx = region.x + x;
-			if (sx < 0 || sx >= surface.width) continue;
-			const p = (sy * surface.width + sx) * 4, q = (y * w + x) * 4;
-			const a = surface.format === 'rgb24' ? 255 : surface.data[p + 3];
-			for (let c = 0; c < 3; c++) out[q + c] = a === 255 ? surface.data[p + c] : a === 0 ? 0 : Math.min(255, Math.round(surface.data[p + c] * 255 / a));
-			out[q + 3] = a;
-		}
-	}
-	return out;
+	return cairoSurfaceToRgba(
+		surface.data,
+		surface.width,
+		surface.height,
+		surface.format === 'rgb24',
+		region.x,
+		region.y,
+		region.width,
+		region.height
+	);
 }
 
 // xfce-desktop.c draw_backdrop_media: CAIRO_OPERATOR_SOURCE of the surface
