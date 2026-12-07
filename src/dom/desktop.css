@@ -45,10 +45,10 @@
 	pointer-events: none;
 }
 
-/* booting and starting: the HTML shell exists for a failed native start, but it
-   is not the product, and the page's boot screen (src/pages/index.astro) covers
-   the desktop. native: the real panel and desktop have painted. */
-#vibeos-root:is([data-native-shell='booting'], [data-native-shell='starting'], [data-native-shell='native'])
+/* Show the HTML shell immediately during booting/starting so the desktop is
+   visible and usable at once; hide it as soon as the native XFCE panel and
+   desktop have painted (data-native-shell='native'). */
+#vibeos-root[data-native-shell='native']
 	:is(
 		.vo-panel,
 		.vo-wallpaper,

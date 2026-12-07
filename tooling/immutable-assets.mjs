@@ -28,7 +28,14 @@ export const treeHash = (root) => {
 // by the full digest of the exact bytes that will be served.
 export const finalName = (name, bytes) => {
 	// The fixed-name literal-pool chunks (astro.config.mjs) carry no Vite hash.
-	if(name === 'vgtk-pixops.js' || name === 'vgtk-text.js')return name.slice(0, -3) + '.' + sha256(bytes) + '.js';
+	if(
+		name === 'vgtk-pixops.js' ||
+		name === 'vgtk-text.js' ||
+		name === 'xfce-notifyd.js' ||
+		name === 'xfce-panel.js' ||
+		name === 'xfce-session.js' ||
+		name === 'xfce-xfdesktop.js'
+	)return name.slice(0, -3) + '.' + sha256(bytes) + '.js';
 	const parts = /^(.*)[.-][A-Za-z0-9_-]{8}(\.[^.]+)$/.exec(name);
 	if(!parts)throw Error('Unexpected Vite asset name: ' + name);
 	return parts[1] + '.' + sha256(bytes) + parts[2];

@@ -465,7 +465,8 @@ export class NativePortRuntime {
 	async startBoot(): Promise<void> {
 		if (this.disposed) throw Error('Native port runtime is disposed');
 		// Xfconf must own its name before any other component reads settings.
-		const order: NativePortId[] = ['xfconfd', 'notifyd', 'session', 'panel', 'xfdesktop', 'taskmanager', 'appfinder', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'xfconf-query', 'notifyd-config', 'thunar', 'terminal', 'mousepad', 'fastfetch', 'busybox', 'screenshooter'];
+		// Start session/panel/xfdesktop before notifyd so the desktop paints first.
+		const order: NativePortId[] = ['xfconfd', 'session', 'panel', 'xfdesktop', 'notifyd', 'taskmanager', 'appfinder', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'xfconf-query', 'notifyd-config', 'thunar', 'terminal', 'mousepad', 'fastfetch', 'busybox', 'screenshooter'];
 		bootMark('boot');
 		try {
 			for (const id of order) {

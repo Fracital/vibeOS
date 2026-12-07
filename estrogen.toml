@@ -47,6 +47,10 @@ inline_vm = true
 no_vm_globs = [
 	'_astro/vgtk-pixops.js',
 	'_astro/vgtk-text.js',
+	'_astro/xfce-notifyd.js',
+	'_astro/xfce-panel.js',
+	'_astro/xfce-session.js',
+	'_astro/xfce-xfdesktop.js',
 	'native/session/broadway-display-page.js',
 	'native/session/broadway-display-worker.js',
 	'native/session/broadway-socket.js',

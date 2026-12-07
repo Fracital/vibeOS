@@ -32,107 +32,31 @@ import { nativeEnabled } from '../dom/variant';
 		    page kernel regardless of the native variant. */}
 		<link rel="modulepreload" href="/dusk/loader.js" />
 		<link rel="modulepreload" href="/dusk/duskjs.js" />
-		{nativeEnabled && (
-			<style is:inline>
-				/* The full build's boot screen, from the first paint until the native panel and
-				   desktop have drawn (src/dom/desktop.ts sets data-native-shell). Inline, so it paints
-				   before the desktop's scripts and stylesheets load; Arial, so no web font swaps the
-				   name mid-boot. Only transform and opacity animate, which the compositor runs while the
-				   page's scripts keep the main thread busy. */
-				#vibeos-root .vo-loader {
-					position: absolute;
-					inset: 0;
-					z-index: 4000;
-					display: flex;
-					flex-direction: column;
-					align-items: center;
-					justify-content: center;
-					gap: 22px;
-					background: radial-gradient(ellipse at 50% 62%, #0590bd 0%, #03688a 48%, #023f55 100%);
-					color: #fff;
-					font: bold 34px Arial, Helvetica, sans-serif;
-					letter-spacing: -1.6px;
-					user-select: none;
-					-webkit-user-select: none;
-				}
-				/* the handoff: the native panel and desktop (or, after a failed start, the HTML shell)
-				   are already drawn underneath, and the boot screen fades off them */
-				#vibeos-root:is([data-native-shell='native'], [data-native-shell='legacy']) .vo-loader {
-					opacity: 0;
-					visibility: hidden;
-					transition: opacity 0.35s ease-out, visibility 0s linear 0.35s;
-				}
-				.vo-loader-emblem {
-					display: grid;
-					grid-template-columns: repeat(2, 30px);
-					grid-template-rows: repeat(2, 30px);
-					gap: 5px;
-					transform: skewY(-7deg);
-				}
-				.vo-loader-emblem i {
-					display: block;
-					border: 1px solid rgb(0 0 0 / 24%);
-					box-shadow: inset 3px 3px 0 rgb(255 255 255 / 45%);
-					opacity: 0.55;
-					animation: vo-loader-tile 1.6s ease-in-out infinite both;
-				}
-				/* the welcome window's emblem (src/dom/welcome.css), lit clockwise */
-				.vo-loader-emblem i:nth-child(1) { background: #2e59b9; animation-delay: 0s; }
-				.vo-loader-emblem i:nth-child(2) { background: #ee9727; animation-delay: 0.2s; }
-				.vo-loader-emblem i:nth-child(4) { background: #19a3d8; animation-delay: 0.4s; }
-				.vo-loader-emblem i:nth-child(3) { background: #209a65; animation-delay: 0.6s; }
-				@keyframes vo-loader-tile {
-					0%, 55%, 100% { opacity: 0.55; transform: none; }
-					20% { opacity: 1; transform: translateY(-4px); }
-				}
-				.vo-loader-name {
-					text-shadow: 0 1px 2px rgb(0 0 0 / 35%);
-				}
-				.vo-loader-bar {
-					position: relative;
-					width: 168px;
-					height: 3px;
-					overflow: hidden;
-					border-radius: 2px;
-					background: rgb(255 255 255 / 18%);
-				}
-				.vo-loader-bar span {
-					position: absolute;
-					inset: 0 auto 0 0;
-					width: 40%;
-					border-radius: 2px;
-					background: rgb(255 255 255 / 85%);
-					animation: vo-loader-bar 1.4s ease-in-out infinite;
-				}
-				@keyframes vo-loader-bar {
-					from { transform: translateX(-100%); }
-					to { transform: translateX(250%); }
-				}
-				@media (prefers-reduced-motion: reduce) {
-					.vo-loader-emblem i,
-					.vo-loader-bar span {
-						animation: none;
-					}
-					.vo-loader-emblem i {
-						opacity: 1;
-					}
-					.vo-loader-bar span {
-						transform: translateX(75%);
-					}
-				}
-			</style>
-		)}
+		<style is:inline>
+			/* Instant first-paint desktop chrome (wallpaper + 26px top panel bar)
+			   so the viewport looks like the XFCE desktop immediately on HTML parse,
+			   before scripts finish booting the interactive and native shells. */
+			html, body {
+				margin: 0;
+				padding: 0;
+				width: 100%;
+				height: 100%;
+				overflow: hidden;
+				background: #0077a3;
+			}
+			#vibeos-root {
+				position: relative;
+				width: 100%;
+				height: 100%;
+				overflow: hidden;
+				background:
+					linear-gradient(to bottom, #242424 0, #242424 26px, transparent 26px),
+					radial-gradient(ellipse at 50% 62%, #0590bd 0%, #03688a 48%, #023f55 100%);
+			}
+		</style>
 	</head>
 	<body>
-		<div id="vibeos-root" aria-label="vibeOS desktop">
-			{nativeEnabled && (
-				<div class="vo-loader" id="vo-loader" role="status" aria-label="Starting vibeOS">
-					<div class="vo-loader-emblem" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
-					<div class="vo-loader-name" aria-hidden="true">vibeOS</div>
-					<div class="vo-loader-bar" aria-hidden="true"><span></span></div>
-				</div>
-			)}
-		</div>
+		<div id="vibeos-root" aria-label="vibeOS desktop"></div>
 		<noscript>vibeOS needs JavaScript to run the desktop.</noscript>
 		<!-- Keep the original vendored browser transports and x86 emulator available for apps.
 		     Load async so they never block desktop boot on slower CPUs. -->

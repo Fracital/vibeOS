@@ -206,7 +206,17 @@ export default defineConfig({
 								],
 							},
 							entryFileNames: '_astro/e.[hash].js',
-							chunkFileNames: chunk => chunk.name === 'vgtk-pixops' || chunk.name === 'vgtk-text' ? `_astro/${chunk.name}.js` : chunk.name === 'rolldown-runtime' ? '_astro/r.[hash].js' : '_astro/c.[hash].js',
+							chunkFileNames: chunk =>
+								chunk.name === 'vgtk-pixops' ||
+								chunk.name === 'vgtk-text' ||
+								chunk.name === 'xfce-panel' ||
+								chunk.name === 'xfce-xfdesktop' ||
+								chunk.name === 'xfce-notifyd' ||
+								chunk.name === 'xfce-session'
+									? `_astro/${chunk.name}.js`
+									: chunk.name === 'rolldown-runtime'
+										? '_astro/r.[hash].js'
+										: '_astro/c.[hash].js',
 							assetFileNames: asset => asset.names?.some(n => n.startsWith('vibeos-kfs.')) ? '_astro/[name].[hash][extname]' : '_astro/a.[hash][extname]',
 						},
 					},

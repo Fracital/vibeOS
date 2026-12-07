@@ -86,7 +86,7 @@ export const vmInventory = async (dir, exempt, verbatim = []) => {
 	const scripts = new Set(files.filter((path) => jsExtension.test(path)));
 	// The fixed-name Astro inputs are content-addressed after protection.
 	// Admit exactly one output for each, whose URL must match its final bytes.
-	for(const stem of ['vgtk-pixops', 'vgtk-text']){
+	for(const stem of ['vgtk-pixops', 'vgtk-text', 'xfce-notifyd', 'xfce-panel', 'xfce-session', 'xfce-xfdesktop']){
 		const input = `_astro/${stem}.js`;
 		if(!exemptSet.has(input))continue;
 		const candidates = [...scripts].filter(path => new RegExp(`^_astro/${stem}\\.[0-9a-f]{64}\\.js$`).test(path));
