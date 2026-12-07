@@ -1059,8 +1059,9 @@ class GtkWmRuntime {
 			desktopId: identity.desktopId,
 			program: identity.program,
 			icon: entry?.icon || identity.icon,
-			// GDK leaves unpositioned toplevels at (0, 0); omit x/y so xfwm placement centers them.
-			...(surface.x > 0 || surface.y > 0 ? { x: this.origin().x + surface.x, y: this.origin().y + surface.y } : {}),
+			// GDK leaves unpositioned toplevels at (0, 0) or broadwaydDefault (100, 100);
+			// omit x/y unless explicitly positioned so xfwm placement centers them.
+			...(surface.positioned && (surface.x > 0 || surface.y > 0) ? { x: this.origin().x + surface.x, y: this.origin().y + surface.y } : {}),
 			width: surface.width,
 			height: Math.max(0, surface.height - 20),
 			minWidth: 120,
@@ -1257,22 +1258,23 @@ class GtkWmRuntime {
 		// the Broadway root includes native panels; placement must instead use
 		// the actual WM workarea after struts, in viewport coordinates.
 		const area = this.host.workarea();
+		const workareaRect = {
+			x: area.left,
+			y: area.top,
+			width: Math.max(1, window.innerWidth - area.left - area.right),
+			height: Math.max(1, window.innerHeight - area.top - area.bottom),
+		};
 		const width = entry.surface.width + metrics.extraWidth;
 		const height = entry.surface.height + metrics.extraHeight;
 		const others = [...this.host.windowsLayer.querySelectorAll<HTMLElement>(':scope > .vo-window')]
-			.filter((node) => node !== entry.win.element && !node.hidden && !node.classList.contains('vo-workspace-hidden'))
+			.filter((node) => node !== entry.win.element && !node.hidden && !node.classList.contains('vo-window-closing') && !node.classList.contains('vo-workspace-hidden') && !node.classList.contains('vo-xfwm-fullscreen'))
 			.map((node) => {
 				const rect = node.getBoundingClientRect();
 				return { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
 			});
-		const size = this.screen();
 		const placed = frozenPlacementEnabled()
-			? xfwmPlaceFrozen(width, height, {x: origin.x, y: origin.y, width: size.width, height: size.height}, others)
-			: xfwmPlace(width, height, {
-			x: area.left, y: area.top,
-			width: Math.max(1, window.innerWidth - area.left - area.right),
-			height: Math.max(1, window.innerHeight - area.top - area.bottom),
-		}, others, metrics);
+			? xfwmPlaceFrozen(width, height, workareaRect, others)
+			: xfwmPlace(width, height, workareaRect, others, metrics);
 		return { x: placed.x - origin.x + metrics.left, y: placed.y - origin.y + metrics.top };
 	}
 

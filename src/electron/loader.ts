@@ -773,6 +773,25 @@ export function bootAsarArchive(
 		return wispFetch(input, init);
 	};
 
+	const sandboxGlobal = new Proxy(globalThis as Record<string | symbol, unknown>, {
+		get(target, prop, receiver) {
+			if (prop === 'fetch') return sandboxFetch;
+			if (prop === 'process') return shims.process;
+			if (prop === 'Buffer') return shims.Buffer;
+			if (prop === 'setImmediate') return setImmediateShim;
+			if (prop === 'clearImmediate') return clearImmediateShim;
+			if (prop === 'global' || prop === 'globalThis') return receiver;
+			const value = Reflect.get(target, prop, target);
+			return typeof value === 'function' ? value.bind(target) : value;
+		},
+		has(target, prop) {
+			if (prop === 'fetch' || prop === 'process' || prop === 'Buffer' || prop === 'global' || prop === 'globalThis') {
+				return true;
+			}
+			return Reflect.has(target, prop);
+		},
+	});
+
 	const esmDefault = (mod: unknown): unknown => {
 		if (mod && typeof mod === 'object' && 'default' in (mod as Record<string, unknown>)) {
 			return (mod as Record<string, unknown>).default;
@@ -900,6 +919,7 @@ export function bootAsarArchive(
 				'process',
 				'Buffer',
 				'global',
+				'globalThis',
 				'setImmediate',
 				'clearImmediate',
 				'fetch',
@@ -917,7 +937,8 @@ export function bootAsarArchive(
 				fullDirname,
 				shims.process,
 				shims.Buffer,
-				globalThis,
+				sandboxGlobal,
+				sandboxGlobal,
 				setImmediateShim,
 				clearImmediateShim,
 				sandboxFetch,
@@ -958,6 +979,7 @@ export function bootAsarArchive(
 				'process',
 				'Buffer',
 				'global',
+				'globalThis',
 				'setImmediate',
 				'clearImmediate',
 				'fetch',
@@ -972,7 +994,8 @@ export function bootAsarArchive(
 				fullDirname,
 				shims.process,
 				shims.Buffer,
-				globalThis,
+				sandboxGlobal,
+				sandboxGlobal,
 				setImmediateShim,
 				clearImmediateShim,
 				sandboxFetch

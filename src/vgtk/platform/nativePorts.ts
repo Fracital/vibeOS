@@ -10,6 +10,7 @@ import {nativePortSelected,nativePortExplicit} from './nativeDefaults';
 import {validateCliResult,type NativeCliDescriptor,type NativeCliInvocation,type NativeCliResult,type NativeCliViewHost,type NativeCliWindow,type NativeCliProcess} from './cli';
 import {NativeBus} from './bus';
 import {bootMark} from './bootTrace';
+import {startXdgDesktopPortal,type XdgDesktopPortalHandle} from './xdgPortal';
 
 export const nativePortIds = ['panel', 'xfdesktop', 'notifyd', 'taskmanager', 'appfinder', 'xfconfd', 'session', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'xfconf-query', 'notifyd-config', 'thunar', 'terminal', 'mousepad', 'fastfetch', 'busybox', 'screenshooter', 'desktop-item-edit'] as const;
 export type NativePortId = typeof nativePortIds[number];
@@ -306,6 +307,7 @@ export class NativePortRuntime {
 	private readonly bootModals=new Map<string,{receiver:SessionBootReceiver;close():Promise<void>;cancel():Promise<void>}>();
 	private readonly services: PlatformServices;
 	private directXfconf?: XfconfClient;
+	private xdgPortal?: XdgDesktopPortalHandle;
 	private sessionEnvironment?: NativeSessionEnvironment;
 	private disposed = false;
 	constructor(private readonly registry: NativePortRegistry, private readonly search: string, private readonly adapter: NativePortAdapter) {
@@ -472,6 +474,17 @@ export class NativePortRuntime {
 			for (const id of order) {
 				const port = this.selected.get(id);
 				if (port && port.startup !== 'on-demand' && !this.delegatedBoot.has(id)) await this.startService(id);
+			}
+			if (!this.xdgPortal && typeof this.adapter.connectDBus === 'function' && typeof this.adapter.readDBusBody === 'function') {
+				try {
+					this.xdgPortal = await startXdgDesktopPortal({
+						connectDBus: () => this.adapter.connectDBus(),
+						readDBusBody: message => this.adapter.readDBusBody(message),
+						services: this.services,
+					});
+				} catch (error) {
+					console.warn('XDG Desktop Portal startup failed', error);
+				}
 			}
 			bootMark('boot-done');
 		} catch (error) {
@@ -760,6 +773,11 @@ export class NativePortRuntime {
 		await Promise.allSettled([...this.cliViews.values()].map(view=>view.shutdown()));
 		await Promise.allSettled([...this.queues.values()]);
 		const errors: unknown[] = [];
+		if (this.xdgPortal) {
+			const portal = this.xdgPortal;
+			this.xdgPortal = undefined;
+			try { await portal.dispose(); } catch (error) { errors.push(error); }
+		}
 		for (const id of [...this.handles.keys()].reverse()) {
 			if (id === 'xfconfd') {
 				this.directXfconf?.dispose();

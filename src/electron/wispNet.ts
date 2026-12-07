@@ -26,8 +26,29 @@ function getLibcurl(): LibcurlGlobal | undefined {
 	if (g.libcurl) return g.libcurl;
 	// /scripts/net/libcurl.js declares top-level `const libcurl = ...`, which is
 	// a global lexical binding rather than a property on globalThis/window.
-	if (typeof libcurl !== 'undefined') return libcurl;
+	// Use indirect eval as fallback so obfuscated/VM-wrapped bundles still see it.
+	try {
+		if (typeof libcurl !== 'undefined') return libcurl;
+	} catch {
+		// Ignore ReferenceError in strict/isolated scopes.
+	}
+	try {
+		const indirect = (0, eval)('typeof libcurl !== "undefined" ? libcurl : undefined') as LibcurlGlobal | undefined;
+		if (indirect) {
+			g.libcurl = indirect;
+			return indirect;
+		}
+	} catch {
+		// Indirect eval unavailable (e.g. strict CSP).
+	}
 	return undefined;
+}
+
+type ProxyFetchFn = (url: string, init?: RequestInit) => Promise<Response>;
+let stompProxyFetch: ProxyFetchFn | null = null;
+
+export function setWispProxyFetch(fn: ProxyFetchFn | null): void {
+	stompProxyFetch = fn;
 }
 
 function isHttpUrl(urlStr: string): boolean {
@@ -198,14 +219,8 @@ export async function wispFetch(input: string | URL | Request, init?: RequestIni
 		throw makeAbortError();
 	}
 
-	const libcurl = getLibcurl();
-	if (!libcurl || !isCrossOriginUrl(urlStr)) {
+	if (!isCrossOriginUrl(urlStr)) {
 		return globalThis.fetch(input, init);
-	}
-
-	const readyLibcurl = await ensureWispTransport();
-	if (signal?.aborted) {
-		throw makeAbortError();
 	}
 
 	const method = (init?.method ?? (isRequest ? input.method : 'GET') ?? 'GET').toUpperCase();
@@ -237,6 +252,20 @@ export async function wispFetch(input: string | URL | Request, init?: RequestIni
 		}
 	}
 
-	const raw = await readyLibcurl.fetch(urlStr, curlInit);
-	return normalizeResponse(raw, urlStr, method);
+	const libcurl = getLibcurl();
+	if (libcurl) {
+		const readyLibcurl = await ensureWispTransport();
+		if (signal?.aborted) {
+			throw makeAbortError();
+		}
+		const raw = await readyLibcurl.fetch(urlStr, curlInit);
+		return normalizeResponse(raw, urlStr, method);
+	}
+
+	if (stompProxyFetch) {
+		const raw = await stompProxyFetch(urlStr, curlInit);
+		return normalizeResponse(raw, urlStr, method);
+	}
+
+	return globalThis.fetch(input, init);
 }

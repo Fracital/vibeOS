@@ -36,6 +36,8 @@ import {getKernel} from './kernel';
 import {xfconf, normalizeShortcut} from './xfconf';
 import {createXfwmEngine} from './xfwmTheme';
 import {createXfwmCycle, easyClickHeld, installXfwmEffects, installXfwmZoom, lastUserInput, trackXfwmInput, xfwmMoveTile, xfwmOption, xfwmPlace, xfwmPlaceFrozen, frozenPlacementEnabled, xfwmSnap, xfwmTileRect} from './xfwmBehavior';
+import {installPortalFileInputHooks, registerPortalDesktopApi, registerPortalGuestFs} from '../vgtk/platform/xdgPortal';
+import * as portalGuestFs from './fsPromises';
 import type {Rect, TileMode} from './xfwmBehavior';
 import {xfwmActionFor} from './xfwmShortcuts';
 import {commandShortcutFor, isDefaultCommandChord} from './xfceCommandShortcuts';
@@ -513,13 +515,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		});
 		windowGeometryObserver.observe(element,{attributes:true,attributeFilter:['style','class','hidden']});
 		// Explicit coordinates and centered-dialog hints remain client hints.
-		// The frozen placement uses display-root coordinates; the
-		// real workarea still constrains the resulting frame.
+		// Always place unpositioned windows inside the actual workarea.
 		const placeInitial = (width: number, height: number) => {
 			const frozen = frozenPlacementEnabled();
-			const area = frozen && (nativeShellPreparing || nativeShellActive)
-				? {x: 0, y: 0, width: window.innerWidth, height: window.innerHeight}
-				: workareaRect();
+			const area = workareaRect();
 			const round = frozen ? Math.round : Math.trunc;
 			const placed = spec.position === 'center'
 				? {x: area.x + Math.max(0, round((area.width - width) / 2)), y: area.y + Math.max(0, round((area.height - height) / 2))}
@@ -1021,7 +1020,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 						return {x: position.x - (client.left - frame.left) - layer.left,
 							y: position.y - (client.top - frame.top) - layer.top};
 					})()
-					: options?.initial && (frozenPlacementEnabled() || spec.position === 'center')
+					: options?.initial && spec.x == null && spec.y == null
 						? placeInitial(width, height)
 						: {x: element.offsetLeft, y: element.offsetTop};
 				positionInsideDesktop(element, width, height, at.x, at.y, true);
@@ -1506,7 +1505,14 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 						win.element.title = info.description;
 					}).catch(() => {});
 				};
-				iframe.addEventListener('load', readMetadata);
+				iframe.addEventListener('load', () => {
+					try {
+						if(iframe.contentWindow)installPortalFileInputHooks(iframe.contentWindow);
+					} catch {
+						// Cross-origin frame cannot be hooked directly.
+					}
+					readMetadata();
+				});
 				if(external){
 					const saved = cachedSiteInfo(url);
 					if(saved){
@@ -1560,6 +1566,9 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			},
 		},
 	};
+	registerPortalGuestFs(portalGuestFs);
+	registerPortalDesktopApi(api);
+	installPortalFileInputHooks(window);
 
 	if(!nativeEnabled)root.dataset.nativeShell = 'legacy';
 	const nativeShellListeners = new Set<() => void>();

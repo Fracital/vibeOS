@@ -2,6 +2,8 @@
 // (out/main.js -> out/mainImpl.js -> BrowserWindow -> preload.js -> workbench.html ->
 // workbench.desktop.main.js) inside a vibeOS DesktopWindow, unpacking desktop.asar.gz
 // into CacheStorage and bridging its filesystem, networking, and terminal hooks to vibeOS.
+import { Terminal as XtermTerminal } from '@xterm/xterm';
+import { SearchAddon as XtermSearchAddon } from '@xterm/addon-search';
 import { launchApplication } from '../dom/appRegistry';
 import * as fsPromises from '../dom/fsPromises';
 import { openShellTerminal } from '../dom/terminal';
@@ -63,6 +65,10 @@ interface RpcRequestMessage {
 declare global {
 	interface Window {
 		__vibeosVscodeHosts?: Map<string, VscodeHostBridge>;
+		__vibeosXterm?: {
+			Terminal: typeof XtermTerminal;
+			SearchAddon: typeof XtermSearchAddon;
+		};
 	}
 }
 
@@ -487,12 +493,50 @@ async function ensureServiceWorker(): Promise<void> {
 	});
 }
 
+function ensureDefaultVscodeSettings(): void {
+	if (typeof localStorage === 'undefined') return;
+	const storageKey = 'vibeos:electron-fs:vscode';
+	const settingsPath = '/home/user/.config/Code/User/settings.json';
+	try {
+		const raw = localStorage.getItem(storageKey);
+		const parsed: { dirs?: string[]; files?: Record<string, string> } = raw ? JSON.parse(raw) : {};
+		const dirs = new Set<string>(Array.isArray(parsed.dirs) ? parsed.dirs : []);
+		const files: Record<string, string> =
+			parsed.files && typeof parsed.files === 'object' ? { ...parsed.files } : {};
+
+		const existingB64 = files[settingsPath];
+		if (existingB64 && existingB64.trim().length > 0) {
+			return;
+		}
+
+		for (const dir of [
+			'/home',
+			'/home/user',
+			'/home/user/.config',
+			'/home/user/.config/Code',
+			'/home/user/.config/Code/User',
+		]) {
+			dirs.add(dir);
+		}
+		const defaultSettings = JSON.stringify({ 'window.titleBarStyle': 'native' }, null, 2) + '\n';
+		files[settingsPath] = btoa(defaultSettings);
+		localStorage.setItem(storageKey, JSON.stringify({ dirs: [...dirs], files }));
+	} catch {
+		// Ignore localStorage access or parse errors.
+	}
+}
+
 export async function launchVSCode(
 	api: DesktopAPI,
 	options: LaunchVSCodeOptions = {}
 ): Promise<DesktopWindow> {
 	ensureRpcBridge(api);
 	ensurePtyBackend(api);
+	ensureDefaultVscodeSettings();
+	window.__vibeosXterm = {
+		Terminal: XtermTerminal,
+		SearchAddon: XtermSearchAddon,
+	};
 
 	const resolvedIcon = options.icon || assetUrl(VSCODE_ICON_PATH);
 

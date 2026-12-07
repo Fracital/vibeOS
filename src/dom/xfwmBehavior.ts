@@ -50,111 +50,61 @@ const overlap = (a: Rect, b: Rect): number =>
 	Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)) *
 	Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y));
 
-// xfwm4 4.20 placement.c: clientInitPosition (849-935) selects
-// center/mouse for small windows, smartPlacement (638-818) for larger ones.
-// coordinates here are outer frames; the insets translate the upstream
-// client-coordinate boundary steps to frame coordinates.
-export const xfwmPlace = (
-	width: number, height: number, area: Rect, others: readonly Rect[],
-	insets = { left: 0, top: 0 },
+const placeCenteredCascade = (
+	width: number,
+	height: number,
+	area: Rect,
+	others: readonly Rect[],
+	round: (n: number) => number,
 ): { x: number; y: number } => {
-	const ratio = xfwmOption('/general/placement_ratio');
 	const xmax = Math.max(area.x, area.x + area.width - width);
 	const ymax = Math.max(area.y, area.y + area.height - height);
 	const clamp = (x: number, y: number) => ({
-		x: Math.floor(Math.max(area.x, Math.min(x, xmax))),
-		y: Math.floor(Math.max(area.y, Math.min(y, ymax))),
+		x: round(Math.max(area.x, Math.min(x, xmax))),
+		y: round(Math.max(area.y, Math.min(y, ymax))),
 	});
-	const center = () => clamp(area.x + (area.width - width) / 2, area.y + (area.height - height) / 2);
-	// Match XFWM 4.20 placement.c: center small windows (below placement_ratio)
-	// and center the first window on an empty workspace; only smart-scan when
-	// placing a larger window alongside existing windows.
-	if (ratio >= 100 || others.length === 0 || 100 * width * height < ratio * area.width * area.height) {
-		if (xfwmOption('/general/placement_mode') === 'mouse')
-			return clamp(pointer.x - width / 2, pointer.y - height / 2);
-		return center();
+	if (xfwmOption('/general/placement_mode') === 'mouse') {
+		return clamp(pointer.x - width / 2, pointer.y - height / 2);
 	}
-	if (width >= area.width && height >= area.height) return center();
-
-	// only visible frames intersecting this monitor take part in smart placement
+	const cx = area.x + (area.width - width) / 2;
+	const cy = area.y + (area.height - height) / 2;
+	const centered = clamp(cx, cy);
+	if (width >= area.width && height >= area.height) return centered;
 	const visible = others.filter(other => overlap(area, other) > 0);
-	const advance = (at: number, max: number, axis: 'x' | 'y', span: 'width' | 'height', inset: number): number => {
-		let next = Infinity;
-		for (const other of visible) {
-			const edge = at + inset > other[axis] ? other[axis] + other[span] : other[axis];
-			const target = Math.min(edge, max + inset);
-			if (target > at + inset) next = Math.min(next, target);
-		}
-		return next === Infinity || at >= max ? at + 1 : Math.min(max, next);
-	};
-	let best = { x: area.x, y: area.y };
-	let bestOverlap = Infinity;
-	for (let y = area.y; y <= ymax; y = advance(y, ymax, 'y', 'height', insets.top)) {
-		for (let x = area.x; x <= xmax; x = advance(x, xmax, 'x', 'width', insets.left)) {
-			const candidate = { x, y, width, height };
-			let total = 0;
-			for (const other of visible) total += overlap(candidate, other);
-			if (total < bestOverlap) {
-				bestOverlap = total;
-				best = { x, y };
-				if (total === 0) return clamp(x, y);
-			}
-		}
+	if (visible.length === 0) return centered;
+	const collides = (pos: { x: number; y: number }) =>
+		visible.some(o => Math.abs(o.x - pos.x) < 16 && Math.abs(o.y - pos.y) < 16);
+	const canAvoidTopLeft = centered.x > area.x || centered.y > area.y;
+	const isTopLeft = (pos: { x: number; y: number }) => pos.x <= area.x && pos.y <= area.y;
+	// Center in the workarea first; if another visible window already sits
+	// there, gently cascade down-right and then up-left, never sticking in
+	// the top-left corner unless the window fills the workarea.
+	const step = 28;
+	for (let i = 0; i <= 8; i++) {
+		const pos = clamp(cx + i * step, cy + i * step);
+		if (!collides(pos) && (!canAvoidTopLeft || !isTopLeft(pos))) return pos;
 	}
-	return clamp(best.x, best.y);
+	for (let i = 1; i <= 8; i++) {
+		const pos = clamp(cx - i * step, cy - i * step);
+		if (!collides(pos) && (!canAvoidTopLeft || !isTopLeft(pos))) return pos;
+	}
+	return centered;
 };
+
+// Center unpositioned windows in the workarea with a gentle cascade offset
+// when another visible window already occupies the center, so new windows
+// never stick in the top-left corner. Preserves explicit mouse placement.
+export const xfwmPlace = (
+	width: number, height: number, area: Rect, others: readonly Rect[],
+	_insets = { left: 0, top: 0 },
+): { x: number; y: number } => placeCenteredCascade(width, height, area, others, Math.floor);
 
 // Match the frozen desktop by default; upstream placement is diagnostic.
 export const frozenPlacementEnabled = (): boolean =>
 	typeof location === 'undefined' || new URLSearchParams(location.search).get('xfwm-upstream-placement') !== '1';
 
-// Frozen desktop aefc3ef placement policy (src/dom/xfwmBehavior.ts).
-// It deliberately inverts XFWM 4.20 placement.c:849-935: small frames
-// and ratio >= 100 use its 8px smart scan, larger frames use center/mouse.
-// Use the display area for the preferred location, then let the WM fit
-// the frame into the real workarea. See PORT_STATUS.md for the conflict.
-export const xfwmPlaceFrozen = (width: number, height: number, area: Rect, others: readonly Rect[]): { x: number; y: number } => {
-	const ratio = xfwmOption('/general/placement_ratio');
-	const clamp = (x: number, y: number) => ({
-		x: Math.round(Math.max(area.x, Math.min(x, area.x + area.width - width))),
-		y: Math.round(Math.max(area.y, Math.min(y, area.y + area.height - height))),
-	});
-	// Center windows by default (with a slight cascade offset when another window
-	// already sits at the exact center) so windows never pile up in the top-left corner.
-	const cx = area.x + (area.width - width) / 2;
-	const cy = area.y + (area.height - height) / 2;
-	if (ratio >= 100 || others.length === 0 || 100 * width * height < ratio * area.width * area.height) {
-		if (xfwmOption('/general/placement_mode') === 'mouse')
-			return clamp(pointer.x - width / 2, pointer.y - height / 2);
-		let offset = 0;
-		for (let i = 0; i < 8; i++) {
-			const pos = clamp(cx + offset, cy + offset);
-			const collides = others.some(o => Math.abs(o.x - pos.x) < 16 && Math.abs(o.y - pos.y) < 16);
-			if (!collides) return pos;
-			offset += 28;
-		}
-		return clamp(cx, cy);
-	}
-	if (width >= area.width && height >= area.height) return clamp(cx, cy);
-	// Smart-scan for large windows alongside existing windows, preferring center-ish open space.
-	let best = clamp(cx, cy);
-	let bestOverlap = Infinity;
-	const xmax = area.x + area.width - width;
-	const ymax = area.y + area.height - height;
-	scan: for (let y = area.y; y <= Math.max(area.y, ymax); y += 8) {
-		for (let x = area.x; x <= Math.max(area.x, xmax); x += 8) {
-			const candidate = { x, y, width, height };
-			let total = 0;
-			for (const other of others) total += overlap(candidate, other);
-			if (total < bestOverlap) {
-				bestOverlap = total;
-				best = { x, y };
-				if (total === 0) break scan;
-			}
-		}
-	}
-	return clamp(best.x, best.y);
-};
+export const xfwmPlaceFrozen = (width: number, height: number, area: Rect, others: readonly Rect[]): { x: number; y: number } =>
+	placeCenteredCascade(width, height, area, others, Math.round);
 
 // clientSnapPosition () (moveresize.c) with snap_to_border and
 // snap_to_windows: an edge within snap_width of a work area border, or of

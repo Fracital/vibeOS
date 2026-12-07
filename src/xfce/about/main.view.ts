@@ -477,7 +477,8 @@ export function createView(context: ViewContext): ViewProgram {
 	licenseCloseBtn.element.style.boxSizing = 'border-box';
 	licenseCloseBtn.element.style.minWidth = '78px';
 	licenseCloseBtn.element.style.minHeight = '28px';
-	licenseDialog.addActionWidget(licenseCloseBtn, 0);
+	licenseCloseBtn.connect('clicked', () => licenseDialog.response(0));
+	licenseDialog.getActionArea().packStart(licenseCloseBtn);
 	let closeTransient: (() => void) | undefined;
 	let restoreLicenseFocus: (() => void) | undefined;
 	const closeLicense = () => {

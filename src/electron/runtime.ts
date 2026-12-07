@@ -19,6 +19,16 @@ import {
 } from './ipc';
 import { BufferShim, EventEmitterShim, type FsShim } from './nodeShims';
 import { wispFetch } from './wispNet';
+import type { FileChooserFilter } from '../vgtk/platform/choosers';
+
+type XdgPortalModule = typeof import('../vgtk/platform/xdgPortal');
+let xdgPortalPromise: Promise<XdgPortalModule> | null = null;
+function loadXdgPortal(): Promise<XdgPortalModule> {
+	if (!xdgPortalPromise) {
+		xdgPortalPromise = import('../vgtk/platform/xdgPortal');
+	}
+	return xdgPortalPromise;
+}
 
 export type ElectronAppPathName =
 	| 'home'
@@ -189,6 +199,8 @@ export interface ElectronSession extends ElectronSessionLike {
 	setPreloads(preloads: string[]): void;
 	getPreloads(): string[];
 	setProxy(config: unknown): Promise<void>;
+	resolveProxy(url: string): Promise<string>;
+	resolveProxyURL?(url: string): Promise<string>;
 	setSpellCheckerEnabled(enable: boolean): void;
 	isSpellCheckerEnabled(): boolean;
 }
@@ -551,6 +563,8 @@ function createSession(protocolBridge?: ElectronSessionLike['protocol']): Electr
 		},
 		getPreloads: () => [...preloads],
 		setProxy: async () => undefined,
+		resolveProxy: async (_url: string) => 'DIRECT',
+		resolveProxyURL: async (_url: string) => 'DIRECT',
 		clearCache: async () => undefined,
 		clearStorageData: async () => undefined,
 		clearHostResolverCache: async () => undefined,
@@ -659,6 +673,14 @@ const DEFAULT_TRAY_ICON_DATA_URL =
 	);
 
 export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta = {}): ElectronAppRuntime {
+	if (typeof document !== 'undefined') {
+		void loadXdgPortal().then(portal => {
+			portal.registerPortalDesktopApi(api);
+			if (typeof window !== 'undefined') {
+				portal.installPortalFileInputHooks(window);
+			}
+		}).catch(() => {});
+	}
 	let appName = meta.name || meta.appId || 'vibeOS App';
 	const appVersion = meta.version ?? '1.0.0';
 	const appSlug =
@@ -1782,24 +1804,166 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 		},
 	});
 
+	interface ElectronDialogFilter {
+		name: string;
+		extensions?: string[];
+	}
+	interface ElectronOpenDialogOptions {
+		title?: string;
+		defaultPath?: string;
+		buttonLabel?: string;
+		filters?: ElectronDialogFilter[];
+		properties?: string[];
+	}
+	interface ElectronSaveDialogOptions {
+		title?: string;
+		defaultPath?: string;
+		buttonLabel?: string;
+		filters?: ElectronDialogFilter[];
+		properties?: string[];
+	}
+	interface ElectronMessageBoxOptions {
+		type?: 'none' | 'info' | 'error' | 'question' | 'warning';
+		title?: string;
+		message?: string;
+		detail?: string;
+		buttons?: string[];
+		defaultId?: number;
+		cancelId?: number;
+		checkboxLabel?: string;
+		checkboxChecked?: boolean;
+	}
+
+	const parseDialogOptions = <T extends object>(winOrOpts: unknown, opts?: unknown): T => {
+		if (opts && typeof opts === 'object') return opts as T;
+		if (
+			winOrOpts &&
+			typeof winOrOpts === 'object' &&
+			!('webContents' in (winOrOpts as Record<string, unknown>))
+		) {
+			return winOrOpts as T;
+		}
+		return {} as T;
+	};
+
+	const toPortalFilters = (filters?: ElectronDialogFilter[]): FileChooserFilter[] | undefined => {
+		if (!Array.isArray(filters) || filters.length === 0) return undefined;
+		const mapped = filters
+			.filter(f => f && typeof f === 'object')
+			.map(f => ({
+				name: typeof f.name === 'string' && f.name ? f.name : 'Files',
+				extensions: Array.isArray(f.extensions) ? f.extensions.map(String) : ['*'],
+			}));
+		return mapped.length > 0 ? mapped : undefined;
+	};
+
+	const splitDefaultPath = (
+		defaultPath: string | undefined,
+		preferDirectory: boolean
+	): { currentFolder?: string; currentName?: string } => {
+		if (!defaultPath || typeof defaultPath !== 'string') return {};
+		const clean = defaultPath.replace(/\\/g, '/').trim();
+		if (!clean) return {};
+		if (preferDirectory || clean.endsWith('/')) {
+			return { currentFolder: clean.replace(/\/+$/, '') || '/' };
+		}
+		const slash = clean.lastIndexOf('/');
+		if (slash < 0) return { currentName: clean };
+		const dir = clean.slice(0, slash) || '/';
+		const base = clean.slice(slash + 1);
+		return { currentFolder: dir, currentName: base || undefined };
+	};
+
 	const dialogMod = {
 		showMessageBox: async (winOrOpts: unknown, opts?: unknown) => {
-			const cfg = (opts ?? winOrOpts ?? {}) as { defaultId?: number; title?: string; message?: string };
-			if (cfg.title || cfg.message) {
-				console.info(`[electron/dialog] ${cfg.title ?? appName}: ${cfg.message ?? ''}`);
+			const cfg = parseDialogOptions<ElectronMessageBoxOptions>(winOrOpts, opts);
+			if (typeof document === 'undefined') {
+				if (cfg.title || cfg.message) {
+					console.info(`[electron/dialog] ${cfg.title ?? appName}: ${cfg.message ?? ''}`);
+				}
+				return {
+					response: typeof cfg.defaultId === 'number' ? cfg.defaultId : 0,
+					checkboxChecked: Boolean(cfg.checkboxChecked),
+				};
 			}
-			return { response: typeof cfg.defaultId === 'number' ? cfg.defaultId : 0, checkboxChecked: false };
+			const portal = await loadXdgPortal();
+			portal.registerPortalDesktopApi(api);
+			return portal.showPortalMessageBox({
+				type: cfg.type ?? 'info',
+				title: cfg.title || appName,
+				message: cfg.message ?? '',
+				detail: cfg.detail,
+				buttons: Array.isArray(cfg.buttons) && cfg.buttons.length > 0 ? cfg.buttons : ['OK'],
+				defaultId: cfg.defaultId,
+				cancelId: cfg.cancelId,
+				checkboxLabel: cfg.checkboxLabel,
+				checkboxChecked: cfg.checkboxChecked,
+			});
 		},
 		showMessageBoxSync: (winOrOpts: unknown, opts?: unknown) => {
-			const cfg = (opts ?? winOrOpts ?? {}) as { defaultId?: number };
+			const cfg = parseDialogOptions<ElectronMessageBoxOptions>(winOrOpts, opts);
 			return typeof cfg.defaultId === 'number' ? cfg.defaultId : 0;
 		},
-		showOpenDialog: async () => ({ canceled: true, filePaths: [] as string[] }),
-		showOpenDialogSync: () => undefined,
-		showSaveDialog: async () => ({ canceled: true, filePath: undefined }),
-		showSaveDialogSync: () => undefined,
+		showOpenDialog: async (winOrOpts: unknown, opts?: unknown) => {
+			const cfg = parseDialogOptions<ElectronOpenDialogOptions>(winOrOpts, opts);
+			if (typeof document === 'undefined') {
+				return { canceled: true, filePaths: [] as string[] };
+			}
+			const props = Array.isArray(cfg.properties) ? cfg.properties : [];
+			const isDir = props.includes('openDirectory') && !props.includes('openFile');
+			const { currentFolder } = splitDefaultPath(cfg.defaultPath, true);
+			const portal = await loadXdgPortal();
+			portal.registerPortalDesktopApi(api);
+			return portal.showPortalFileChooser({
+				mode: isDir ? 'select-folder' : 'open',
+				title: cfg.title || (isDir ? 'Open Folder' : 'Open File'),
+				acceptLabel: cfg.buttonLabel,
+				currentFolder,
+				multiple: props.includes('multiSelections'),
+				showHidden: props.includes('showHiddenFiles'),
+				createDirectory: props.includes('createDirectory') || isDir,
+				filters: toPortalFilters(cfg.filters),
+			});
+		},
+		showOpenDialogSync: (_winOrOpts?: unknown, _opts?: unknown) => undefined,
+		showSaveDialog: async (winOrOpts: unknown, opts?: unknown) => {
+			const cfg = parseDialogOptions<ElectronSaveDialogOptions>(winOrOpts, opts);
+			if (typeof document === 'undefined') {
+				return { canceled: true, filePath: undefined };
+			}
+			const props = Array.isArray(cfg.properties) ? cfg.properties : [];
+			const { currentFolder, currentName } = splitDefaultPath(cfg.defaultPath, false);
+			const portal = await loadXdgPortal();
+			portal.registerPortalDesktopApi(api);
+			const result = await portal.showPortalFileChooser({
+				mode: 'save',
+				title: cfg.title || 'Save File',
+				acceptLabel: cfg.buttonLabel,
+				currentFolder,
+				currentName,
+				showHidden: props.includes('showHiddenFiles'),
+				createDirectory: true,
+				filters: toPortalFilters(cfg.filters),
+			});
+			return {
+				canceled: result.canceled || result.filePaths.length === 0,
+				filePath: result.canceled ? undefined : result.filePaths[0],
+			};
+		},
+		showSaveDialogSync: (_winOrOpts?: unknown, _opts?: unknown) => undefined,
 		showErrorBox: (title: string, content: string) => {
 			console.error(`[electron/dialog] ${title}: ${content}`);
+			if (typeof document !== 'undefined') {
+				void loadXdgPortal().then(portal => {
+					portal.registerPortalDesktopApi(api);
+					return portal.showPortalMessageBox({
+						type: 'error',
+						title: title || appName,
+						message: content || '',
+						buttons: ['OK'],
+					});
+				}).catch(() => {});
+			}
 		},
 	};
 

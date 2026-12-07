@@ -35,6 +35,221 @@ export async function listGuestDirectory(fs: FileSystem, path: string, options: 
 	return entries.sort((a,b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name));
 }
 
+export interface FileChooserFilter {
+	name: string;
+	extensions?: readonly string[];
+	patterns?: readonly string[];
+	mimeTypes?: readonly string[];
+}
+
+export interface PortalFileChooserOptions {
+	mode: 'open' | 'save' | 'select-folder' | 'save-files';
+	title?: string;
+	acceptLabel?: string;
+	cancelLabel?: string;
+	currentFolder?: string;
+	currentName?: string;
+	multiple?: boolean;
+	showHidden?: boolean;
+	createDirectory?: boolean;
+	filters?: readonly FileChooserFilter[];
+}
+
+export interface PortalFileChooserResult {
+	canceled: boolean;
+	filePaths: string[];
+}
+
+export function filePathToUri(path: string): string {
+	const normalized = guestPath(path);
+	return 'file://' + normalized.split('/').map(encodeURIComponent).join('/');
+}
+
+export function uriToFilePath(uri: string): string | null {
+	if (!uri.startsWith('file://')) return null;
+	try {
+		const url = new URL(uri);
+		if (url.protocol !== 'file:') return null;
+		return guestPath(decodeURIComponent(url.pathname));
+	} catch {
+		return null;
+	}
+}
+
+function matchGlobPattern(pattern: string, text: string): boolean {
+	if (pattern === '*' || pattern === '*.*') return true;
+	const p = [...pattern.toLowerCase()];
+	const s = [...text.toLowerCase()];
+	const match = (pi: number, si: number): boolean => {
+		while (pi < p.length) {
+			const c = p[pi];
+			if (c === '*') {
+				while (p[pi] === '*') pi++;
+				if (pi === p.length) return true;
+				for (let k = si; k <= s.length; k++) {
+					if (match(pi, k)) return true;
+				}
+				return false;
+			}
+			if (si >= s.length) return false;
+			if (c === '?') {
+				pi++;
+				si++;
+				continue;
+			}
+			if (c === '[') {
+				let i = pi + 1;
+				let negate = false;
+				let matched = false;
+				if (p[i] === '!' || p[i] === '^') {
+					negate = true;
+					i++;
+				}
+				const start = i;
+				for (; i < p.length && (p[i] !== ']' || i === start); i++) {
+					let lo = p[i];
+					if (lo === '\\' && i + 1 < p.length) lo = p[++i];
+					let hi = lo;
+					if (p[i + 1] === '-' && p[i + 2] !== undefined && p[i + 2] !== ']') {
+						hi = p[i + 2] === '\\' ? (p[i + 3] ?? '') : p[i + 2];
+						i += p[i + 2] === '\\' ? 3 : 2;
+					}
+					if (s[si] >= lo && s[si] <= hi) matched = true;
+				}
+				if (i >= p.length || matched === negate) return false;
+				pi = i + 1;
+				si++;
+				continue;
+			}
+			const literal = c === '\\' && pi + 1 < p.length ? p[++pi] : c;
+			if (literal !== s[si]) return false;
+			pi++;
+			si++;
+		}
+		return si === s.length;
+	};
+	return match(0, 0);
+}
+
+function matchMimeType(mime: string, rule: string): boolean {
+	const m = mime.toLowerCase();
+	const r = rule.toLowerCase();
+	if (r === '*/*' || m === r) return true;
+	if (r.endsWith('/*')) return m.startsWith(r.slice(0, -1));
+	return false;
+}
+
+export function guessMimeTypeFromName(name: string): string {
+	const lower = name.toLowerCase();
+	const dot = lower.lastIndexOf('.');
+	const ext = dot >= 0 ? lower.slice(dot + 1) : '';
+	const map: Record<string, string> = {
+		txt: 'text/plain',
+		md: 'text/markdown',
+		html: 'text/html',
+		htm: 'text/html',
+		css: 'text/css',
+		js: 'application/javascript',
+		mjs: 'application/javascript',
+		cjs: 'application/javascript',
+		ts: 'text/typescript',
+		tsx: 'text/typescript',
+		jsx: 'text/javascript',
+		json: 'application/json',
+		xml: 'application/xml',
+		yaml: 'application/x-yaml',
+		yml: 'application/x-yaml',
+		csv: 'text/csv',
+		svg: 'image/svg+xml',
+		png: 'image/png',
+		jpg: 'image/jpeg',
+		jpeg: 'image/jpeg',
+		gif: 'image/gif',
+		webp: 'image/webp',
+		ico: 'image/x-icon',
+		bmp: 'image/bmp',
+		mp3: 'audio/mpeg',
+		wav: 'audio/wav',
+		ogg: 'audio/ogg',
+		flac: 'audio/flac',
+		mp4: 'video/mp4',
+		webm: 'video/webm',
+		mkv: 'video/x-matroska',
+		pdf: 'application/pdf',
+		zip: 'application/zip',
+		gz: 'application/gzip',
+		tar: 'application/x-tar',
+		wasm: 'application/wasm',
+		ttf: 'font/ttf',
+		otf: 'font/otf',
+		woff: 'font/woff',
+		woff2: 'font/woff2',
+		sh: 'application/x-sh',
+		py: 'text/x-python',
+		c: 'text/x-c',
+		h: 'text/x-c',
+		cpp: 'text/x-c++',
+		rs: 'text/x-rust',
+		go: 'text/x-go',
+	};
+	return map[ext] ?? 'application/octet-stream';
+}
+
+export function matchFileChooserFilter(
+	entry: Pick<GuestFileEntry, 'name' | 'directory' | 'mimeType'>,
+	filter: FileChooserFilter | null | undefined
+): boolean {
+	if (!filter || entry.directory) return true;
+	const hasRules =
+		(filter.extensions && filter.extensions.length > 0) ||
+		(filter.patterns && filter.patterns.length > 0) ||
+		(filter.mimeTypes && filter.mimeTypes.length > 0);
+	if (!hasRules) return true;
+
+	const lowerName = entry.name.toLowerCase();
+	if (filter.extensions) {
+		for (const rawExt of filter.extensions) {
+			const ext = rawExt.replace(/^\*?\./, '').toLowerCase();
+			if (ext === '*' || ext === '') return true;
+			if (lowerName.endsWith('.' + ext)) return true;
+		}
+	}
+	if (filter.patterns) {
+		for (const pattern of filter.patterns) {
+			if (matchGlobPattern(pattern, entry.name)) return true;
+		}
+	}
+	if (filter.mimeTypes) {
+		const mime = entry.mimeType || guessMimeTypeFromName(entry.name);
+		for (const rule of filter.mimeTypes) {
+			if (matchMimeType(mime, rule)) return true;
+		}
+	}
+	return false;
+}
+
+export function parseAcceptAttribute(accept: string): FileChooserFilter[] {
+	const tokens = accept
+		.split(',')
+		.map(t => t.trim())
+		.filter(Boolean);
+	if (tokens.length === 0) return [];
+	const extensions: string[] = [];
+	const mimeTypes: string[] = [];
+	for (const token of tokens) {
+		if (token.startsWith('.')) {
+			extensions.push(token.slice(1).toLowerCase());
+		} else if (token.includes('/')) {
+			mimeTypes.push(token.toLowerCase());
+		}
+	}
+	if (extensions.length === 0 && mimeTypes.length === 0) return [];
+	return [
+		{ name: `Accepted (${tokens.join(', ')})`, extensions, mimeTypes },
+		{ name: 'All Files', extensions: ['*'] },
+	];
+}
+
 // FreeType 2.13 ftobjs.c find_unicode_charmap over sfobjs.c
 // sfnt_find_encoding: a UCS-4 subtable (3,10) or (0,4) from the last
 // record backwards, else the last Unicode one (platform 0 or 2, or 3 with

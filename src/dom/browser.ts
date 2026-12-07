@@ -228,10 +228,13 @@ function getController(): Promise<StompControllerInstance> {
 // since the transport worker drops it; tooling/test-stomp-fetch.mjs holds its cases.
 import { transportFetch } from './stompFetch';
 import type { StompFetchInit } from './stompFetch';
+import { setWispProxyFetch } from '../electron/wispNet';
+import { installPortalFileInputHooks } from '../vgtk/platform/xdgPortal';
 export function stompFetch(url: string, init: StompFetchInit = {}): Promise<Response> {
 	return transportFetch(async () => (await getController()).transport, url, init);
 }
 setProxyFetch((url, init) => stompFetch(url, init));
+setWispProxyFetch((url, init) => stompFetch(url, init as StompFetchInit));
 
 // External webview windows share the same Stomp controller and transport as vibeBrowser.
 // A direct remote iframe would bypass the proxy and often fail to render at all.
@@ -248,10 +251,19 @@ export async function mountProxiedWebview(
 	const controller = await getController();
 	if(!isActive())return () => {};
 	const frame = controller.createFrame(iframe);
+	const hookFrame = (): void => {
+		try {
+			if(iframe.contentWindow)installPortalFileInputHooks(iframe.contentWindow);
+		} catch {
+			// Cross-origin frame cannot be hooked directly.
+		}
+	};
+	iframe.addEventListener('load', hookFrame);
 	let detached = false;
 	const detach = (): void => {
 		if(detached)return;
 		detached = true;
+		iframe.removeEventListener('load', hookFrame);
 		const index = controller.frames.indexOf(frame);
 		if(index !== -1)controller.frames.splice(index, 1);
 	};
@@ -1155,6 +1167,11 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				const doc = tabDocument(tab);
 				if (!doc) return;
 				tab.innerDocument = doc;
+				try {
+					if (doc.defaultView) installPortalFileInputHooks(doc.defaultView);
+				} catch {
+					// Ignore restricted view.
+				}
 				doc.addEventListener('keydown', onShortcut, true);
 				doc.addEventListener('pointerdown', onFramePointer, true);
 				doc.addEventListener('click', onFrameLinkGesture, true);

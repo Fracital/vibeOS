@@ -69,6 +69,8 @@ const aboutDialogCss=`
 	max-width: 480px;
 }
 .g-aboutdialog .g-aboutdialog-body {
+	width: 100% !important;
+	box-sizing: border-box !important;
 	padding: 20px 24px 12px !important;
 	gap: 8px !important;
 	align-items: center !important;
@@ -137,9 +139,13 @@ const aboutDialogCss=`
 }
 .g-aboutdialog .g-stack {
 	width: 100%;
+	min-width: 0 !important;
 	min-height: 120px;
+	box-sizing: border-box;
 }
 .g-aboutdialog .g-scrolledwindow {
+	width: 100%;
+	box-sizing: border-box;
 	border: 1px solid var(--vgtk-color-borders, rgba(0, 0, 0, 0.16));
 	border-radius: 2px;
 	background-color: var(--vgtk-color-theme_base_color, var(--gtk-base, #ffffff));
@@ -163,7 +169,7 @@ const aboutDialogCss=`
 	display: flex !important;
 	align-items: center !important;
 	gap: 6px !important;
-	padding: 8px 12px 12px 12px !important;
+	padding: 8px 16px 12px 16px !important;
 	border-top: none !important;
 	width: 100% !important;
 	box-sizing: border-box !important;
@@ -173,7 +179,8 @@ const aboutDialogCss=`
 	min-height: 28px !important;
 	min-width: 72px !important;
 	padding: 4px 14px !important;
-	margin: 0 !important;
+	margin-top: 0 !important;
+	margin-bottom: 0 !important;
 	box-sizing: border-box !important;
 	flex: 0 0 auto !important;
 }

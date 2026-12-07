@@ -453,6 +453,7 @@ export class BrowserWindow extends EventEmitterShim {
 	private backgroundColor: string | undefined;
 	private frame: boolean;
 	private titleBarStyle: BrowserWindowOptions['titleBarStyle'];
+	private titleBarOverlay: boolean;
 	private transparent: boolean;
 	private hasExplicitPosition: boolean;
 	private shouldCenter: boolean;
@@ -527,6 +528,7 @@ export class BrowserWindow extends EventEmitterShim {
 		this.shellRef = options.shell ?? null;
 		this.frame = options.frame !== false;
 		this.titleBarStyle = options.titleBarStyle ?? 'default';
+		this.titleBarOverlay = Boolean(options.titleBarOverlay);
 		this.transparent = Boolean(options.transparent);
 		this.hasExplicitPosition = options.x !== undefined || options.y !== undefined;
 		this.shouldCenter = options.center === true || !this.hasExplicitPosition;
@@ -774,6 +776,10 @@ export class BrowserWindow extends EventEmitterShim {
 	}
 
 	private isFrameless(): boolean {
+		// Apps requesting Electron's Window Controls Overlay (such as VS Code on Linux) expect
+		// Chromium to paint native window controls over the titlebar. Use vibeOS's native XFCE
+		// titlebar instead so drag, resize, and min/max/close buttons work in every browser.
+		if (this.titleBarOverlay) return false;
 		return !this.frame || this.titleBarStyle === 'hidden' || this.titleBarStyle === 'hiddenInset';
 	}
 
@@ -1336,7 +1342,7 @@ export class BrowserWindow extends EventEmitterShim {
 		if (this.appId) {
 			win.setAppId(this.appId);
 		}
-		if (this.skipTaskbar || !this.frame) {
+		if (this.skipTaskbar) {
 			win.element.dataset.gtkSkipTaskbar = 'true';
 			win.element.dataset.skipTaskbar = 'true';
 		} else {
@@ -1380,6 +1386,47 @@ export class BrowserWindow extends EventEmitterShim {
 			const interactiveSelector =
 				'button, a, input, select, textarea, [contenteditable="true"], [role="button"], [role="menuitem"], [role="tab"]';
 
+			// Firefox drops -webkit-app-region from CSSOM, so also parse raw <style> blocks
+			// and inline style attributes to detect drag/no-drag regions in every browser.
+			const collectAppRegionSelectors = (): { drag: string[]; noDrag: string[] } => {
+				const drag: string[] = [];
+				const noDrag: string[] = [];
+				if (!doc) return { drag, noDrag };
+				const styleEls = doc.querySelectorAll('style');
+				const ruleRe = /([^{}]+)\{([^{}]+)\}/g;
+				const regionRe = /(?:^|;)\s*(?:-webkit-)?app-region\s*:\s*(drag|no-drag)\b/i;
+				for (const styleEl of styleEls) {
+					const css = (styleEl.textContent ?? '').replace(/\/\*[\s\S]*?\*\//g, '');
+					ruleRe.lastIndex = 0;
+					let match: RegExpExecArray | null;
+					while ((match = ruleRe.exec(css)) !== null) {
+						const reg = regionRe.exec(match[2]);
+						if (!reg) continue;
+						const mode = reg[1].toLowerCase();
+						for (const rawSel of match[1].split(',')) {
+							const sel = rawSel.trim();
+							if (!sel || sel.startsWith('@')) continue;
+							if (mode === 'no-drag') noDrag.push(sel);
+							else drag.push(sel);
+						}
+					}
+				}
+				return { drag, noDrag };
+			};
+
+			const rawAttrRegionRe = /(?:^|;)\s*(?:-webkit-)?app-region\s*:\s*(drag|no-drag)\b/i;
+
+			const matchesAnySelector = (el: Element, selectors: string[]): boolean => {
+				for (const sel of selectors) {
+					try {
+						if (el.matches(sel)) return true;
+					} catch {
+						// Ignore unsupported pseudo-selectors.
+					}
+				}
+				return false;
+			};
+
 			const isDragRegion = (target: EventTarget | null): boolean => {
 				if (!target || !cw) return false;
 				let cur: Element | null =
@@ -1391,10 +1438,12 @@ export class BrowserWindow extends EventEmitterShim {
 				if (!cur) return false;
 				if (cur.closest(interactiveSelector)) return false;
 
+				const parsedRegions = collectAppRegionSelectors();
+
 				while (cur) {
 					const computed = cw.getComputedStyle(cur);
 					const inlineStyle = (cur as HTMLElement).style;
-					const region = (
+					let region = (
 						computed.getPropertyValue('-webkit-app-region') ||
 						computed.getPropertyValue('app-region') ||
 						inlineStyle?.getPropertyValue('-webkit-app-region') ||
@@ -1403,9 +1452,28 @@ export class BrowserWindow extends EventEmitterShim {
 					)
 						.trim()
 						.toLowerCase();
+					if (!region) {
+						const rawStyle = cur.getAttribute('style');
+						if (rawStyle) {
+							const m = rawAttrRegionRe.exec(rawStyle);
+							if (m) region = m[1].toLowerCase();
+						}
+					}
 					if (region === 'no-drag') return false;
 					if (region === 'drag') return true;
+					if (parsedRegions.noDrag.length > 0 && matchesAnySelector(cur, parsedRegions.noDrag)) {
+						return false;
+					}
+					if (parsedRegions.drag.length > 0 && matchesAnySelector(cur, parsedRegions.drag)) {
+						return true;
+					}
 					cur = cur.parentElement;
+				}
+
+				// Fallback for small non-resizable frameless splash windows (e.g. Vesktop splash)
+				// whose external stylesheet rules may be stripped by non-Chromium browsers.
+				if (!this.resizable && this.bounds.width <= 520 && this.bounds.height <= 520) {
+					return true;
 				}
 				return false;
 			};
@@ -1415,6 +1483,7 @@ export class BrowserWindow extends EventEmitterShim {
 			const onMouseDown = (event: MouseEvent): void => {
 				if (event.button !== 0 || this.destroyed || !this.desktopWindow) return;
 				if (!isDragRegion(event.target)) return;
+				event.preventDefault();
 				const win = this.desktopWindow;
 				win.focus();
 
@@ -1480,12 +1549,12 @@ export class BrowserWindow extends EventEmitterShim {
 				this.emit(this.desktopWindow.isMaximized() ? 'maximize' : 'unmaximize');
 			};
 
-			doc.addEventListener('mousedown', onMouseDown);
+			doc.addEventListener('mousedown', onMouseDown, true);
 			doc.addEventListener('dblclick', onDblClick);
 			activeCleanup = () => {
 				stopActiveDrag?.();
 				try {
-					doc?.removeEventListener('mousedown', onMouseDown);
+					doc?.removeEventListener('mousedown', onMouseDown, true);
 					doc?.removeEventListener('dblclick', onDblClick);
 				} catch {
 					// Ignore teardown errors if the iframe navigated away.
@@ -1835,6 +1904,15 @@ export class BrowserWindow extends EventEmitterShim {
 					frame.style.backgroundColor = this.backgroundColor;
 				}
 				frame.addEventListener?.('load', () => {
+					void import('../vgtk/platform/xdgPortal')
+						.then((portal) => {
+							try {
+								if (frame.contentWindow) portal.installPortalFileInputHooks(frame.contentWindow);
+							} catch {
+								// Ignore cross-origin frames.
+							}
+						})
+						.catch(() => {});
 					this.webContents.emit('dom-ready');
 					this.webContents.emit('did-finish-load');
 					this.webContents.emit('did-stop-loading');
@@ -2017,7 +2095,7 @@ export class BrowserWindow extends EventEmitterShim {
 			resizable: this.resizable,
 			...(frameless ? { chrome: true } : {}),
 			...(useCenter ? { position: 'center' as const } : { x: this.bounds.x, y: this.bounds.y }),
-			...(this.skipTaskbar || !this.frame ? { skipTaskbar: true } : {}),
+			...(this.skipTaskbar ? { skipTaskbar: true } : {}),
 			render: (desktopWin) => {
 				this.desktopWindow = desktopWin;
 				this.desktopWindowKind = 'view';
@@ -2361,7 +2439,7 @@ export class BrowserWindow extends EventEmitterShim {
 	public setSkipTaskbar(skip: boolean): void {
 		this.skipTaskbar = Boolean(skip);
 		if (this.desktopWindow && !this.destroyed) {
-			if (this.skipTaskbar || !this.frame) {
+			if (this.skipTaskbar) {
 				this.desktopWindow.element.dataset.gtkSkipTaskbar = 'true';
 				this.desktopWindow.element.dataset.skipTaskbar = 'true';
 			} else {

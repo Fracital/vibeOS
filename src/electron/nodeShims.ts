@@ -575,13 +575,26 @@ export interface FsShim {
 	promises: Record<string, unknown>;
 }
 
+const ERRNO_CODES: Record<string, number> = {
+	ENOENT: -2,
+	EBADF: -9,
+	EACCES: -13,
+	EEXIST: -17,
+	ENOTDIR: -20,
+	EISDIR: -21,
+	EINVAL: -22,
+	ENOTEMPTY: -39,
+};
+
 class FsErrnoError extends Error {
 	public readonly code: string;
+	public readonly errno: number;
 	public readonly path: string;
 
 	public constructor(code: string, message: string, target: string) {
 		super(`${code}: ${message}, '${target}'`);
 		this.code = code;
+		this.errno = ERRNO_CODES[code] ?? -1;
 		this.path = target;
 	}
 }
@@ -899,9 +912,14 @@ function createFsModule(options: NodeShimsOptions, cwd: () => string): FsShim {
 		let bytes: Uint8Array | null = null;
 		if (files.has(abs)) {
 			bytes = files.get(abs)!;
+		} else if (dirs.has(abs)) {
+			throw new FsErrnoError('EISDIR', 'illegal operation on a directory', abs);
 		} else {
 			const rel = asarRelPath(abs);
 			if (rel !== null && options.asar.exists(rel)) {
+				if (options.asar.stat(rel).isDirectory()) {
+					throw new FsErrnoError('EISDIR', 'illegal operation on a directory', abs);
+				}
 				bytes = options.asar.readFile(rel);
 			}
 		}
@@ -1077,24 +1095,63 @@ function createFsModule(options: NodeShimsOptions, cwd: () => string): FsShim {
 	};
 	const realpath = Object.assign(realpathBase, { native: realpathBase });
 
+	const FS_CONSTANTS: Record<string, number> = {
+		F_OK: 0,
+		R_OK: 4,
+		W_OK: 2,
+		X_OK: 1,
+		O_RDONLY: 0,
+		O_WRONLY: 1,
+		O_RDWR: 2,
+		O_CREAT: 64,
+		O_EXCL: 128,
+		O_TRUNC: 512,
+		O_APPEND: 1024,
+		O_NONBLOCK: 2048,
+		O_SYNC: 1052672,
+		COPYFILE_EXCL: 1,
+	};
+
 	const openFdSync = (p: string | URL, flags: string | number = 'r'): number => {
 		const target = toPath(p);
-		const flagStr = typeof flags === 'string' ? flags : 'w';
-		const isWrite = flagStr.includes('w') || flagStr.includes('a') || flagStr.includes('+');
-		if (flagStr.includes('x') && existsSync(target)) {
+		let isWrite = false;
+		let isCreate = false;
+		let isExclusive = false;
+		let isTrunc = false;
+		let isAppend = false;
+		let flagStr = 'r';
+
+		if (typeof flags === 'number') {
+			const accessMode = flags & 3;
+			isCreate = Boolean(flags & FS_CONSTANTS.O_CREAT);
+			isExclusive = Boolean(flags & FS_CONSTANTS.O_EXCL);
+			isTrunc = Boolean(flags & FS_CONSTANTS.O_TRUNC);
+			isAppend = Boolean(flags & FS_CONSTANTS.O_APPEND);
+			isWrite = accessMode === FS_CONSTANTS.O_WRONLY || accessMode === FS_CONSTANTS.O_RDWR || isCreate || isTrunc || isAppend;
+			flagStr = isAppend ? 'a' : isTrunc ? 'w' : isWrite ? 'r+' : 'r';
+		} else {
+			flagStr = typeof flags === 'string' && flags.length > 0 ? flags : 'r';
+			isWrite = flagStr.includes('w') || flagStr.includes('a') || flagStr.includes('+');
+			isCreate = flagStr.includes('w') || flagStr.includes('a');
+			isExclusive = flagStr.includes('x');
+			isTrunc = flagStr.includes('w');
+			isAppend = flagStr.includes('a');
+		}
+
+		if (isExclusive && isCreate && existsSync(target)) {
 			throw new FsErrnoError('EEXIST', 'file already exists', target);
 		}
-		if (!isWrite && !existsSync(target)) {
+		if (!isCreate && !existsSync(target)) {
 			throw new FsErrnoError('ENOENT', 'no such file or directory', target);
 		}
-		if (flagStr.includes('w')) {
+		if (isTrunc) {
 			writeFileSync(target, new Uint8Array(0));
-		} else if (isWrite && !existsSync(target)) {
+		} else if (isCreate && !existsSync(target)) {
 			writeFileSync(target, new Uint8Array(0));
 		}
 		const fd = nextFd++;
 		let pos = 0;
-		if (flagStr.includes('a') && existsSync(target)) {
+		if (isAppend && existsSync(target)) {
 			try {
 				pos = statSync(target).size;
 			} catch {
@@ -1219,7 +1276,7 @@ function createFsModule(options: NodeShimsOptions, cwd: () => string): FsShim {
 		cp: async (src: string | URL, dest: string | URL) => {
 			if (statSync(src).isFile()) copyFileSync(src, dest);
 		},
-		constants: { F_OK: 0, R_OK: 4, W_OK: 2, X_OK: 1 },
+		constants: FS_CONSTANTS,
 	};
 
 	const fsMod: FsShim = {
@@ -1488,7 +1545,7 @@ function createFsModule(options: NodeShimsOptions, cwd: () => string): FsShim {
 		fdatasync: (_fd, cb) => {
 			queueMicrotask(() => cb?.(null));
 		},
-		constants: { F_OK: 0, R_OK: 4, W_OK: 2, X_OK: 1 },
+		constants: FS_CONSTANTS,
 		promises,
 	};
 
@@ -2277,8 +2334,66 @@ export function createNodeShims(options: NodeShimsOptions): NodeShimRegistry {
 	const httpMod = createHttpModule('http:');
 	const httpsMod = createHttpModule('https:');
 
+	let nextChildPid = 2000;
+
+	const resolveShellEnvProbeOutput = (
+		args: string[],
+		spawnOpts?: { env?: Record<string, string | undefined> }
+	): string | null => {
+		const envMap = spawnOpts?.env;
+		const joinedArgs = args.join(' ');
+		const isEnvProbe =
+			envMap?.VSCODE_RESOLVING_ENVIRONMENT === '1' ||
+			/JSON\.stringify\(process\.env\)|json\.dumps\(dict\(os\.environ\)\)|\/proc\/self\/environ|\bprintenv\b/.test(
+				joinedArgs
+			);
+		if (!isEnvProbe) return null;
+
+		const mergedEnv: Record<string, string> = {};
+		for (const [k, v] of Object.entries(processShim.env)) {
+			if (typeof v === 'string') mergedEnv[k] = v;
+		}
+		if (envMap && typeof envMap === 'object') {
+			for (const [k, v] of Object.entries(envMap)) {
+				if (typeof v === 'string') mergedEnv[k] = v;
+			}
+		}
+
+		const markerMatch =
+			/"([0-9a-f]{6,36})"\s*\+\s*JSON\.stringify\(process\.env\)\s*\+\s*"\1"/i.exec(joinedArgs) ??
+			/''([0-9a-f]{6,36})''\s*\+\s*JSON\.stringify\(process\.env\)\s*\+\s*''\1''/i.exec(joinedArgs) ??
+			/print\("([0-9a-f]{6,36})",\s*json\.dumps/i.exec(joinedArgs) ??
+			/\b([0-9a-f]{12})\b[\s\S]+\1/i.exec(joinedArgs);
+
+		if (markerMatch) {
+			const marker = markerMatch[1];
+			return `${marker}${JSON.stringify(mergedEnv)}${marker}\n`;
+		}
+		if (/\bprintenv\b/.test(joinedArgs)) {
+			return `${Object.entries(mergedEnv)
+				.map(([k, v]) => `${k}=${v}`)
+				.join('\n')}\n`;
+		}
+		if (/\/proc\/self\/environ/.test(joinedArgs)) {
+			return `${Object.entries(mergedEnv)
+				.map(([k, v]) => `${k}=${v}`)
+				.join('\0')}\0`;
+		}
+		return `${JSON.stringify(mergedEnv)}\n`;
+	};
+
 	const childProcessMod = {
-		spawn: () => {
+		spawn: (
+			_command?: string,
+			argsOrOpts?: string[] | { env?: Record<string, string | undefined> },
+			maybeOpts?: { env?: Record<string, string | undefined> }
+		) => {
+			const args = Array.isArray(argsOrOpts) ? argsOrOpts.map(String) : [];
+			const spawnOpts = (Array.isArray(argsOrOpts) ? maybeOpts : argsOrOpts) as
+				| { env?: Record<string, string | undefined> }
+				| undefined;
+			const probeOutput = resolveShellEnvProbeOutput(args, spawnOpts);
+
 			const cp = new EventEmitterShim() as EventEmitterShim & {
 				stdout: ReadableShim;
 				stderr: ReadableShim;
@@ -2290,16 +2405,45 @@ export function createNodeShims(options: NodeShimsOptions): NodeShimRegistry {
 			cp.stdout = new ReadableShim();
 			cp.stderr = new ReadableShim();
 			cp.stdin = new WritableShim();
-			cp.pid = 0;
+			cp.pid = nextChildPid++;
 			cp.kill = () => true;
 			cp.unref = () => undefined;
 			queueMicrotask(() => {
-				cp.emit('close', 1, null);
-				cp.emit('exit', 1, null);
+				if (probeOutput !== null) {
+					cp.stdout.emit('data', BufferShim.from(probeOutput, 'utf8'));
+					cp.stdout.emit('end');
+					cp.stderr.emit('end');
+					cp.emit('exit', 0, null);
+					cp.emit('close', 0, null);
+				} else {
+					cp.stdout.emit('end');
+					cp.stderr.emit('end');
+					cp.emit('close', 1, null);
+					cp.emit('exit', 1, null);
+				}
 			});
 			return cp;
 		},
-		spawnSync: () => ({ status: 1, stdout: BufferShim.alloc(0), stderr: BufferShim.alloc(0), error: undefined }),
+		spawnSync: (
+			_command?: string,
+			argsOrOpts?: string[] | { env?: Record<string, string | undefined> },
+			maybeOpts?: { env?: Record<string, string | undefined> }
+		) => {
+			const args = Array.isArray(argsOrOpts) ? argsOrOpts.map(String) : [];
+			const spawnOpts = (Array.isArray(argsOrOpts) ? maybeOpts : argsOrOpts) as
+				| { env?: Record<string, string | undefined> }
+				| undefined;
+			const probeOutput = resolveShellEnvProbeOutput(args, spawnOpts);
+			if (probeOutput !== null) {
+				return {
+					status: 0,
+					stdout: BufferShim.from(probeOutput, 'utf8'),
+					stderr: BufferShim.alloc(0),
+					error: undefined,
+				};
+			}
+			return { status: 1, stdout: BufferShim.alloc(0), stderr: BufferShim.alloc(0), error: undefined };
+		},
 		exec: (_cmd: string, optOrCb?: unknown, cb?: unknown) => {
 			const done = (typeof optOrCb === 'function' ? optOrCb : cb) as (
 				err: Error | null,

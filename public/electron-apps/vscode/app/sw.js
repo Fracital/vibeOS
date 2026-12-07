@@ -18,6 +18,118 @@ self.addEventListener('activate', (event) => {
 	event.waitUntil(self.clients.claim());
 });
 
+function makeJsResponse(source) {
+	return new Response(source, {
+		status: 200,
+		statusText: 'OK',
+		headers: {
+			'Content-Type': 'application/javascript; charset=utf-8',
+			'Cross-Origin-Resource-Policy': 'same-origin',
+			'Cross-Origin-Embedder-Policy': 'credentialless',
+		},
+	});
+}
+
+function matchSyntheticModule(pathname) {
+	// Stub tas-client (A/B experimentation telemetry) so VS Code does not spam failed module loads.
+	if (/\/node_modules(?:\.asar(?:\.unpacked)?)?\/tas-client\/dist\/tas-client\.min\.js$/i.test(pathname)) {
+		return makeJsResponse(
+			[
+				'export const TargetPopulation = { Team: "team", Internal: "internal", Insiders: "insider", Public: "public" };',
+				'export class ExperimentationService {',
+				'  constructor() {',
+				'    this.initializePromise = Promise.resolve();',
+				'    this.initialFetch = Promise.resolve();',
+				'  }',
+				'  getTreatmentVariable() { return undefined; }',
+				'  async getTreatmentVariableAsync() { return undefined; }',
+				'  async isFlightEnabledAsync() { return false; }',
+				'  async isCachedFlightEnabled() { return false; }',
+				'  dispose() {}',
+				'}',
+				'export default { ExperimentationService, TargetPopulation };',
+			].join('\n')
+		);
+	}
+
+	// Bridge @xterm/xterm AMD load directly to vibeOS's bundled @xterm/xterm Terminal constructor.
+	if (/\/node_modules(?:\.asar(?:\.unpacked)?)?\/@xterm\/xterm\/lib\/xterm\.js$/i.test(pathname)) {
+		return makeJsResponse(
+			[
+				'(function(){',
+				'  function getTerminal(){',
+				'    try {',
+				'      var b = window.parent && window.parent.__vibeosXterm;',
+				'      if (b && b.Terminal) {',
+				'        if (!b.Terminal.strings) b.Terminal.strings = { promptLabel: "Terminal input", tooMuchOutput: "Too much output to announce" };',
+				'        return b.Terminal;',
+				'      }',
+				'    } catch {}',
+				'    class FallbackTerminal {',
+				'      static strings = { promptLabel: "Terminal input", tooMuchOutput: "Too much output to announce" };',
+				'      constructor() { this.cols = 80; this.rows = 24; this.options = {}; }',
+				'      open() {} write() {} writeln() {} resize() {} focus() {} blur() {} clear() {} reset() {} dispose() {}',
+				'      loadAddon() {} onData() { return { dispose(){} }; } onResize() { return { dispose(){} }; }',
+				'      onTitleChange() { return { dispose(){} }; } onBell() { return { dispose(){} }; }',
+				'      attachCustomKeyEventHandler() {}',
+				'    }',
+				'    return FallbackTerminal;',
+				'  }',
+				'  var mod = { Terminal: getTerminal() };',
+				'  if (typeof define === "function" && define.amd) {',
+				'    define(["exports"], function(exports){ exports.Terminal = mod.Terminal; });',
+				'  } else if (typeof module === "object" && module && module.exports) {',
+				'    module.exports = mod;',
+				'  }',
+				'})();',
+			].join('\n')
+		);
+	}
+
+	// Bridge @xterm/addon-search and stub optional @xterm/addon-* modules so terminal init never 404s.
+	const addonMatch = /\/node_modules(?:\.asar(?:\.unpacked)?)?\/@xterm\/addon-([a-z0-9-]+)\/lib\/addon-[a-z0-9-]+\.js$/i.exec(
+		pathname
+	);
+	if (addonMatch) {
+		const addonSlug = addonMatch[1].toLowerCase();
+		const className =
+			addonSlug
+				.split('-')
+				.map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+				.join('') + 'Addon';
+		if (addonSlug === 'search') {
+			return makeJsResponse(
+				[
+					'(function(){',
+					'  var Ctor = null;',
+					'  try { Ctor = window.parent && window.parent.__vibeosXterm && window.parent.__vibeosXterm.SearchAddon; } catch {}',
+					'  if (!Ctor) { Ctor = class SearchAddon { activate(){} dispose(){} findNext(){ return false; } findPrevious(){ return false; } clearDecorations(){} }; }',
+					'  if (typeof define === "function" && define.amd) {',
+					'    define(["exports"], function(exports){ exports.SearchAddon = Ctor; });',
+					'  } else if (typeof module === "object" && module && module.exports) {',
+					'    module.exports = { SearchAddon: Ctor };',
+					'  }',
+					'})();',
+				].join('\n')
+			);
+		}
+		return makeJsResponse(
+			[
+				'(function(){',
+				'  class NoopAddon { activate(){} dispose(){} }',
+				'  if (typeof define === "function" && define.amd) {',
+				'    define(["exports"], function(exports){ exports[' + JSON.stringify(className) + '] = NoopAddon; });',
+				'  } else if (typeof module === "object" && module && module.exports) {',
+				'    module.exports = { [' + JSON.stringify(className) + ']: NoopAddon };',
+				'  }',
+				'})();',
+			].join('\n')
+		);
+	}
+
+	return null;
+}
+
 async function matchFromCaches(pathname) {
 	const desktopCache = await caches.open(DESKTOP_CACHE);
 	let hit = await desktopCache.match(pathname);
@@ -104,6 +216,8 @@ self.addEventListener('fetch', (event) => {
 				}
 				return cached;
 			}
+			const synthetic = matchSyntheticModule(url.pathname);
+			if (synthetic) return synthetic;
 			// Return a real 404 for uncached bundle paths (e.g. optional .nls.json files)
 			// instead of falling through to the SPA index.html fallback.
 			return new Response('Not Found', {
