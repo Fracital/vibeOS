@@ -203,11 +203,25 @@ function createFallbackSession(): ElectronSessionLike {
 	};
 }
 
-function resolveIconOption(icon: string | { toDataURL?(): string } | undefined, fallback?: string): string | undefined {
+function resolveIconOption(
+	icon: string | { toDataURL?(): string } | undefined,
+	fallback?: string,
+	asar?: AsarArchive | null
+): string | undefined {
 	if (!icon) return fallback;
 	if (typeof icon === 'string') {
 		if (/^(https?:\/\/|data:|blob:|\/tango\/|\/stomp-bookmarks\/|\/electron-apps\/)/i.test(icon)) {
 			return icon;
+		}
+		if (asar) {
+			const asarMarker = '.asar/';
+			const idx = icon.indexOf(asarMarker);
+			const rel = idx >= 0 ? icon.slice(idx + asarMarker.length) : icon.replace(/^\/+/, '');
+			if (rel && asar.exists(rel)) {
+				const bytes = asar.readFile(rel);
+				const mime = guessMimeType(rel);
+				return `data:${mime};base64,${BufferShim.from(bytes).toString('base64')}`;
+			}
 		}
 		return fallback;
 	}
@@ -546,7 +560,7 @@ export class BrowserWindow extends EventEmitterShim {
 		this.minHeight = options.minHeight;
 		this.maxWidth = options.maxWidth;
 		this.maxHeight = options.maxHeight;
-		this.icon = resolveIconOption(options.icon, options.defaultIcon);
+		this.icon = resolveIconOption(options.icon, options.defaultIcon, options.asar);
 		this.appId = options.appId;
 		this.backgroundColor = options.backgroundColor;
 		this.resizable = options.resizable ?? true;
@@ -1487,24 +1501,25 @@ export class BrowserWindow extends EventEmitterShim {
 				const win = this.desktopWindow;
 				win.focus();
 
-				const frameRect = frame.getBoundingClientRect();
-				let startHostX = frameRect.left + event.clientX;
-				let startHostY = frameRect.top + event.clientY;
+				let startScreenX = event.screenX;
+				let startScreenY = event.screenY;
 				let startLeft = win.element.offsetLeft;
 				let startTop = win.element.offsetTop;
 				let startWidth = win.element.offsetWidth;
 				let startHeight = win.element.offsetHeight;
 				let dragging = false;
 
-				frame.style.pointerEvents = 'none';
-
 				const onMouseMove = (moveEvent: MouseEvent): void => {
 					if (this.destroyed || !this.desktopWindow) {
 						stopDrag();
 						return;
 					}
-					const dx = moveEvent.clientX - startHostX;
-					const dy = moveEvent.clientY - startHostY;
+					if ((moveEvent.buttons & 1) === 0) {
+						stopDrag();
+						return;
+					}
+					const dx = moveEvent.screenX - startScreenX;
+					const dy = moveEvent.screenY - startScreenY;
 					if (!dragging) {
 						if (Math.abs(dx) < 3 && Math.abs(dy) < 3) return;
 						dragging = true;
@@ -1515,30 +1530,47 @@ export class BrowserWindow extends EventEmitterShim {
 							startTop = win.element.offsetTop;
 							startWidth = win.element.offsetWidth;
 							startHeight = win.element.offsetHeight;
-							startHostX = moveEvent.clientX;
-							startHostY = moveEvent.clientY;
+							startScreenX = moveEvent.screenX;
+							startScreenY = moveEvent.screenY;
 						}
 					}
-					const nextX = startLeft + (moveEvent.clientX - startHostX);
-					const nextY = startTop + (moveEvent.clientY - startHostY);
+					const nextX = startLeft + (moveEvent.screenX - startScreenX);
+					const nextY = startTop + (moveEvent.screenY - startScreenY);
 					this.bounds.x = nextX;
 					this.bounds.y = nextY;
 					win.setBounds(nextX, nextY, startWidth, startHeight);
 					this.emit('move');
 				};
 
+				const onKeyDown = (keyEvent: KeyboardEvent): void => {
+					if (keyEvent.key === 'Escape') stopDrag();
+				};
+
 				const stopDrag = (): void => {
-					frame.style.pointerEvents = '';
-					window.removeEventListener('mousemove', onMouseMove);
-					window.removeEventListener('mouseup', stopDrag);
-					window.removeEventListener('blur', stopDrag);
+					window.removeEventListener('mousemove', onMouseMove, true);
+					window.removeEventListener('mouseup', stopDrag, true);
+					window.removeEventListener('keydown', onKeyDown, true);
+					try {
+						cw?.removeEventListener('mousemove', onMouseMove, true);
+						cw?.removeEventListener('mouseup', stopDrag, true);
+						cw?.removeEventListener('keydown', onKeyDown, true);
+					} catch {
+						// Ignore if iframe navigated away.
+					}
 					stopActiveDrag = null;
 				};
 
 				stopActiveDrag = stopDrag;
-				window.addEventListener('mousemove', onMouseMove);
-				window.addEventListener('mouseup', stopDrag);
-				window.addEventListener('blur', stopDrag);
+				window.addEventListener('mousemove', onMouseMove, true);
+				window.addEventListener('mouseup', stopDrag, true);
+				window.addEventListener('keydown', onKeyDown, true);
+				try {
+					cw?.addEventListener('mousemove', onMouseMove, true);
+					cw?.addEventListener('mouseup', stopDrag, true);
+					cw?.addEventListener('keydown', onKeyDown, true);
+				} catch {
+					// Ignore if iframe is cross-origin.
+				}
 			};
 
 			const onDblClick = (event: MouseEvent): void => {
@@ -2005,7 +2037,13 @@ export class BrowserWindow extends EventEmitterShim {
 			if (this.desktopWindow) {
 				this.closeWindowForReplacement();
 			}
-			const win = api.openWebApp(this.title, url, this.icon, this.bounds.width, this.bounds.height);
+			const fallbackTitle =
+				this.title && this.title.trim() && this.title !== 'Electron'
+					? this.title
+					: this.appId
+						? this.appId.charAt(0).toUpperCase() + this.appId.slice(1)
+						: new URL(url).hostname;
+			const win = api.openWebApp(fallbackTitle, url, this.icon, this.bounds.width, this.bounds.height);
 			this.desktopWindow = win;
 			this.desktopWindowKind = 'webapp';
 			const webAppFrame = win.content?.querySelector?.('iframe') as HTMLIFrameElement | null;
@@ -2295,7 +2333,7 @@ export class BrowserWindow extends EventEmitterShim {
 	}
 
 	public setIcon(icon: string | { toDataURL?(): string }): void {
-		const resolved = resolveIconOption(icon, this.icon);
+		const resolved = resolveIconOption(icon, this.icon, this.asar);
 		this.icon = resolved;
 		if (this.desktopWindow && resolved && !this.destroyed) {
 			this.desktopWindow.setIcon(resolved);

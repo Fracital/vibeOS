@@ -1500,8 +1500,16 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 					if(!doc?.querySelector('title, meta[property="og:title"], link[rel="icon"]'))return;
 					void inspectSite(url, doc).then(info => {
 						if(closed)return;
-						win.setTitle(info.title || title);
-						win.setIcon(info.icon);
+						if(info.title)win.setTitle(info.title);
+						// Only apply scraped site icon when no explicit app icon was supplied,
+						// and verify it loads before replacing the window icon.
+						if(!icon && info.icon){
+							const probe = new Image();
+							probe.onload = () => {
+								if(!closed && probe.naturalWidth > 0)win.setIcon(info.icon);
+							};
+							probe.src = info.icon;
+						}
 						win.element.title = info.description;
 					}).catch(() => {});
 				};
@@ -1516,7 +1524,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				if(external){
 					const saved = cachedSiteInfo(url);
 					if(saved){
-						win.setIcon(saved.icon);
+						if(!icon && saved.icon)win.setIcon(saved.icon);
 						win.element.title = saved.description;
 					}
 					void mountProxiedWebview(iframe, url, () => !closed).then(cleanup => {
