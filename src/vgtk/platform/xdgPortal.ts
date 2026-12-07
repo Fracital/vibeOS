@@ -995,6 +995,7 @@ export async function showPortalFileChooser(
 							directory,
 							size: st.size ?? 0,
 							mtime: st.mtimeMs ?? null,
+							mtimeMs: st.mtimeMs ?? null,
 							hidden: name.startsWith('.'),
 							mimeType: directory ? 'inode/directory' : guessMimeTypeFromName(name),
 						};
@@ -1064,6 +1065,7 @@ export async function showPortalFileChooser(
 								directory,
 								size: st.size ?? 0,
 								mtime: st.mtimeMs ?? null,
+								mtimeMs: st.mtimeMs ?? null,
 								hidden: name.startsWith('.'),
 								mimeType: directory ? 'inode/directory' : guessMimeTypeFromName(name),
 							});

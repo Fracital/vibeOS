@@ -493,10 +493,26 @@ async function ensureServiceWorker(): Promise<void> {
 	});
 }
 
+function isValidJsonText(rawB64: string | undefined): boolean {
+	if (!rawB64 || rawB64.trim().length === 0) return false;
+	try {
+		const text = atob(rawB64).trim();
+		if (!text) return false;
+		// Strip single-line // comments allowed in VS Code argv.json / settings.json.
+		const stripped = text.replace(/^\s*\/\/.*$/gm, '').trim();
+		if (!stripped) return false;
+		JSON.parse(stripped);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 function ensureDefaultVscodeSettings(): void {
 	if (typeof localStorage === 'undefined') return;
 	const storageKey = 'vibeos:electron-fs:vscode';
 	const settingsPath = '/home/user/.config/Code/User/settings.json';
+	const argvPath = '/home/user/.vscode/argv.json';
 	try {
 		const raw = localStorage.getItem(storageKey);
 		const parsed: { dirs?: string[]; files?: Record<string, string> } = raw ? JSON.parse(raw) : {};
@@ -504,23 +520,46 @@ function ensureDefaultVscodeSettings(): void {
 		const files: Record<string, string> =
 			parsed.files && typeof parsed.files === 'object' ? { ...parsed.files } : {};
 
-		const existingB64 = files[settingsPath];
-		if (existingB64 && existingB64.trim().length > 0) {
-			return;
+		let changed = false;
+
+		// Remove any corrupted 0-byte .json files left from earlier builds so VS Code
+		// cleanly sees ENOENT and regenerates them instead of failing JSON.parse.
+		for (const [filePath, b64] of Object.entries(files)) {
+			if (filePath.endsWith('.json') && (!b64 || b64.trim().length === 0)) {
+				delete files[filePath];
+				changed = true;
+			}
 		}
 
 		for (const dir of [
 			'/home',
 			'/home/user',
+			'/home/user/.vscode',
 			'/home/user/.config',
 			'/home/user/.config/Code',
 			'/home/user/.config/Code/User',
 		]) {
-			dirs.add(dir);
+			if (!dirs.has(dir)) {
+				dirs.add(dir);
+				changed = true;
+			}
 		}
-		const defaultSettings = JSON.stringify({ 'window.titleBarStyle': 'native' }, null, 2) + '\n';
-		files[settingsPath] = btoa(defaultSettings);
-		localStorage.setItem(storageKey, JSON.stringify({ dirs: [...dirs], files }));
+
+		if (!isValidJsonText(files[settingsPath])) {
+			const defaultSettings = JSON.stringify({ 'window.titleBarStyle': 'native' }, null, 2) + '\n';
+			files[settingsPath] = btoa(defaultSettings);
+			changed = true;
+		}
+
+		if (!isValidJsonText(files[argvPath])) {
+			const defaultArgv = JSON.stringify({ 'enable-crash-reporter': false }, null, 2) + '\n';
+			files[argvPath] = btoa(defaultArgv);
+			changed = true;
+		}
+
+		if (changed) {
+			localStorage.setItem(storageKey, JSON.stringify({ dirs: [...dirs], files }));
+		}
 	} catch {
 		// Ignore localStorage access or parse errors.
 	}

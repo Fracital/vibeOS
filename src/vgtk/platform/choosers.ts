@@ -10,7 +10,7 @@ export interface FontService {
 	list(): Promise<FontFamily[]>;
 	load(name: string): Promise<FileUrl | undefined>;
 }
-export interface GuestFileEntry extends FileInfo { name: string; path: string }
+export interface GuestFileEntry extends FileInfo { name: string; path: string; mtimeMs?: number | null }
 export function guestPath(path: string): string {
 	if (!path.startsWith('/') || path.includes('\0')) throw Error('Expected absolute guest path');
 	const parts: string[] = [];
