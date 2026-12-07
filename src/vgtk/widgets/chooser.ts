@@ -290,12 +290,37 @@ const fileChooserCss=`
 	background-color: rgba(128, 128, 128, 0.14) !important;
 	z-index: 1;
 }
+.g-filechooser .g-filechooser-crumb.chevron {
+	width: 24px !important;
+	padding: 0 !important;
+	justify-content: center !important;
+	opacity: 0.78;
+}
+.g-filechooser .g-filechooser-crumb.chevron.disabled {
+	opacity: 0.35;
+}
 .g-filechooser .g-filechooser-crumb.current {
-	font-weight: 600 !important;
-	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #ffffff)) !important;
-	background-color: rgba(128, 128, 128, 0.16) !important;
-	box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.22) !important;
+	font-weight: 500 !important;
+	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, #ffffff)) !important;
+	background-color: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2)) !important;
+	border-color: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2)) !important;
+	box-shadow: none !important;
 	z-index: 2;
+}
+.g-filechooser .g-filechooser-sym {
+	width: 15px !important;
+	height: 15px !important;
+	flex: 0 0 15px !important;
+	display: inline-flex !important;
+	align-items: center !important;
+	justify-content: center !important;
+	color: inherit !important;
+	opacity: 0.85;
+	pointer-events: none !important;
+}
+.g-filechooser .g-filechooser-place.active .g-filechooser-sym,
+.g-filechooser .g-filechooser-crumb.current .g-filechooser-sym {
+	opacity: 1;
 }
 .g-filechooser .g-filechooser-paned {
 	display: flex !important;
@@ -392,16 +417,27 @@ const fileChooserCss=`
 	width: 72px !important;
 	box-sizing: border-box !important;
 	padding: 4px 8px !important;
-	text-align: right !important;
+	text-align: left !important;
 	border-right: 1px solid var(--vgtk-color-borders, var(--gtk-borders, rgba(0, 0, 0, 0.18))) !important;
 	white-space: nowrap !important;
 }
-.g-filechooser .g-filechooser-col-modified {
+.g-filechooser .g-filechooser-col-type {
 	flex: 0 0 110px !important;
 	width: 110px !important;
 	box-sizing: border-box !important;
+	padding: 4px 8px !important;
+	text-align: left !important;
+	border-right: 1px solid var(--vgtk-color-borders, var(--gtk-borders, rgba(0, 0, 0, 0.18))) !important;
+	white-space: nowrap !important;
+	overflow: hidden !important;
+	text-overflow: ellipsis !important;
+}
+.g-filechooser .g-filechooser-col-modified {
+	flex: 0 0 84px !important;
+	width: 84px !important;
+	box-sizing: border-box !important;
 	padding: 4px 10px 4px 8px !important;
-	text-align: right !important;
+	text-align: left !important;
 	white-space: nowrap !important;
 }
 .g-filechooser .g-filechooser-list {
@@ -440,6 +476,12 @@ const fileChooserCss=`
 }
 .g-filechooser .g-filechooser-row:hover {
 	background-color: rgba(255, 255, 255, 0.06) !important;
+}
+.g-filechooser .g-filechooser-row.insensitive {
+	opacity: 0.45 !important;
+}
+.g-filechooser .g-filechooser-row.insensitive:hover {
+	background-color: transparent !important;
 }
 .g-filechooser .g-filechooser-row[aria-selected="true"] {
 	background-color: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2)) !important;
@@ -488,7 +530,19 @@ const fileChooserCss=`
 	width: 72px !important;
 	box-sizing: border-box !important;
 	padding: 0 8px !important;
-	text-align: right !important;
+	text-align: left !important;
+	font-size: 11.5px !important;
+	opacity: 0.78;
+	white-space: nowrap !important;
+	overflow: hidden !important;
+	text-overflow: ellipsis !important;
+}
+.g-filechooser .g-filechooser-row-type {
+	flex: 0 0 110px !important;
+	width: 110px !important;
+	box-sizing: border-box !important;
+	padding: 0 8px !important;
+	text-align: left !important;
 	font-size: 11.5px !important;
 	opacity: 0.78;
 	white-space: nowrap !important;
@@ -496,11 +550,11 @@ const fileChooserCss=`
 	text-overflow: ellipsis !important;
 }
 .g-filechooser .g-filechooser-row-modified {
-	flex: 0 0 110px !important;
-	width: 110px !important;
+	flex: 0 0 84px !important;
+	width: 84px !important;
 	box-sizing: border-box !important;
 	padding: 0 10px 0 8px !important;
-	text-align: right !important;
+	text-align: left !important;
 	font-size: 11.5px !important;
 	opacity: 0.78;
 	white-space: nowrap !important;
@@ -508,6 +562,7 @@ const fileChooserCss=`
 	text-overflow: ellipsis !important;
 }
 .g-filechooser .g-filechooser-row[aria-selected="true"] .g-filechooser-row-size,
+.g-filechooser .g-filechooser-row[aria-selected="true"] .g-filechooser-row-type,
 .g-filechooser .g-filechooser-row[aria-selected="true"] .g-filechooser-row-modified {
 	opacity: 0.95;
 }
@@ -548,17 +603,40 @@ const TANGO_DEVICES='/tango/devices/16/';
 const TANGO_ACTIONS='/tango/actions/16/';
 const TANGO_MIME='/tango/mimetypes/16/';
 
-const USER_PLACES:readonly {label:string;path:string;icon:string}[]=[
-	{label:'Home',path:HOME_DIR,icon:TANGO_PLACES+'user-home.png'},
-	{label:'Desktop',path:HOME_DIR+'/Desktop',icon:TANGO_PLACES+'user-desktop.png'},
-	{label:'Documents',path:HOME_DIR+'/Documents',icon:TANGO_PLACES+'folder-documents.png'},
-	{label:'Downloads',path:HOME_DIR+'/Downloads',icon:TANGO_PLACES+'folder-download.png'},
-	{label:'Music',path:HOME_DIR+'/Music',icon:TANGO_PLACES+'folder-music.png'},
-	{label:'Pictures',path:HOME_DIR+'/Pictures',icon:TANGO_PLACES+'folder-pictures.png'},
-	{label:'Videos',path:HOME_DIR+'/Videos',icon:TANGO_PLACES+'folder-videos.png'},
+const SYMBOLIC_SVG:Readonly<Record<string,string>>={
+	recent:'<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.5 1.8" stroke-linecap="round"/></svg>',
+	home:'<svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor"><path d="M8 2L1.5 7.8h1.8V14h3.4v-3.8h2.6V14h3.4V7.8h1.8L8 2z"/></svg>',
+	desktop:'<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="2.5" width="12" height="8.5" rx="1"/><path d="M5.5 13.5h5M8 11v2.5" stroke-linecap="round"/></svg>',
+	documents:'<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3.5 2h6l3 3v9h-9z"/><path d="M9.5 2v3h3"/></svg>',
+	downloads:'<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5v8M5 7.8L8 11l3-3.2M3 13.5h10"/></svg>',
+	music:'<svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor"><path d="M12.5 2.5L6 4v6.7a2 2 0 1 0 1.2 1.8V6.2l4.1-.9v4.4a2 2 0 1 0 1.2 1.8V2.5z"/></svg>',
+	pictures:'<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="2" y="3.5" width="12" height="9.5" rx="1.2"/><circle cx="8" cy="8.2" r="2.2"/><path d="M5.5 3.5l1-1.5h3l1 1.5"/></svg>',
+	videos:'<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="2" y="3" width="12" height="10" rx="1"/><path d="M4.5 3v10M11.5 3v10M2 6h2.5M11.5 6H14M2 10h2.5M11.5 10H14"/></svg>',
+	drive:'<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="2.5" y="2" width="11" height="12" rx="1.2"/><circle cx="8" cy="7" r="2.4"/><path d="M5 11.8h6" stroke-linecap="round"/></svg>',
+	folderNew:'<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M2 4.2A1.2 1.2 0 0 1 3.2 3h3l1.3 1.5h5.3A1.2 1.2 0 0 1 14 5.7v6.6a1.2 1.2 0 0 1-1.2 1.2H3.2A1.2 1.2 0 0 1 2 12.3V4.2z"/><path d="M8 7v4M6 9h4" stroke-linecap="round"/></svg>',
+	chevLeft:'<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5L5.5 8 10 12.5"/></svg>',
+	chevRight:'<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5L10.5 8 6 12.5"/></svg>',
+};
+
+function createSymbolicIcon(doc:Document,name:string):HTMLSpanElement{
+	const span=doc.createElement('span');
+	span.className='g-filechooser-sym';
+	span.innerHTML=SYMBOLIC_SVG[name]??'';
+	return span;
+}
+
+const USER_PLACES:readonly {label:string;path:string;sym:string}[]=[
+	{label:'Recent',path:HOME_DIR,sym:'recent'},
+	{label:'Home',path:HOME_DIR,sym:'home'},
+	{label:'Desktop',path:HOME_DIR+'/Desktop',sym:'desktop'},
+	{label:'Documents',path:HOME_DIR+'/Documents',sym:'documents'},
+	{label:'Downloads',path:HOME_DIR+'/Downloads',sym:'downloads'},
+	{label:'Music',path:HOME_DIR+'/Music',sym:'music'},
+	{label:'Pictures',path:HOME_DIR+'/Pictures',sym:'pictures'},
+	{label:'Videos',path:HOME_DIR+'/Videos',sym:'videos'},
 ];
-const SYSTEM_PLACES:readonly {label:string;path:string;icon:string}[]=[
-	{label:'File System',path:'/',icon:TANGO_DEVICES+'drive-harddisk.png'},
+const SYSTEM_PLACES:readonly {label:string;path:string;sym:string}[]=[
+	{label:'File System',path:'/',sym:'drive'},
 ];
 
 const SPECIAL_FOLDER_ICONS:Readonly<Record<string,string>>={
@@ -613,7 +691,23 @@ function formatFileSize(size:number|undefined):string{
 	return `${(size/(1000*1000*1000)).toFixed(1)} GB`;
 }
 
+function formatFileType(entry:GuestFileEntry):string{
+	if(entry.directory)return '';
+	const mime=(entry.mimeType||guessMimeTypeFromName(entry.name)).toLowerCase();
+	const lower=entry.name.toLowerCase();
+	if(mime==='application/zip'||mime==='application/gzip'||mime==='application/x-tar'||/\.(zip|tar|gz|tgz|bz2|xz|7z|rar)$/.test(lower))return 'Archive';
+	if(mime.startsWith('image/')||lower.endsWith('.svg'))return 'Image';
+	if(mime.startsWith('audio/'))return 'Audio';
+	if(mime.startsWith('video/'))return 'Video';
+	if(mime==='application/pdf'||/\.(pdf|odt|docx?|rtf)$/.test(lower))return 'Document';
+	if(/\.(ods|xlsx?)$/.test(lower))return 'Spreadsheet';
+	if(entry.executable||mime==='application/wasm'||mime==='application/x-executable'||lower.endsWith('.appimage'))return 'Program';
+	if(mime.startsWith('text/')||mime==='application/json'||mime==='application/javascript'||/\.(txt|md|json|js|ts|css|html|xml|sh|py|c|h|rs|go)$/.test(lower))return 'Text';
+	return 'File';
+}
+
 const MONTH_NAMES=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const DAY_NAMES=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
 function formatFileDate(raw:number|null|undefined):string{
 	if(raw===null||raw===undefined||!Number.isFinite(raw)||raw<=0)return '';
 	const ms=raw<1e11?raw*1000:raw;
@@ -623,11 +717,15 @@ function formatFileDate(raw:number|null|undefined):string{
 	const startOfToday=new Date(now.getFullYear(),now.getMonth(),now.getDate()).getTime();
 	const startOfDay=new Date(d.getFullYear(),d.getMonth(),d.getDate()).getTime();
 	const diffDays=Math.round((startOfToday-startOfDay)/86400000);
-	if(diffDays===0)return 'Today';
-	if(diffDays===1)return 'Yesterday';
+	if(diffDays===0){
+		const hh=String(d.getHours()).padStart(2,'0');
+		const mm=String(d.getMinutes()).padStart(2,'0');
+		return `${hh}:${mm}`;
+	}
+	if(diffDays>0&&diffDays<7)return DAY_NAMES[d.getDay()];
 	const month=MONTH_NAMES[d.getMonth()];
-	if(d.getFullYear()===now.getFullYear())return `${month} ${d.getDate()}`;
-	return `${month} ${d.getDate()}, ${d.getFullYear()}`;
+	if(d.getFullYear()===now.getFullYear())return `${d.getDate()} ${month}`;
+	return `${d.getDate()} ${month} ${d.getFullYear()}`;
 }
 
 // the CSS font-size of gtk-font-name in pixels: points at 96 dpi, or an
@@ -639,10 +737,9 @@ export function fileChooserFontPixels(font:string):number{
 }
 export class GtkFileChooserDialog extends GtkDialog {
 	private readonly pathLabel:GtkLabel;
-	private readonly upButton:GtkButton;
 	private readonly pathBar:GtkBox;
 	private readonly sidebar:GtkBox;
-	private readonly placeRows:Array<{path:string;element:HTMLElement}>=[];
+	private readonly placeRows:Array<{label:string;path:string;element:HTMLElement}>=[];
 	private readonly paned:GtkBox;
 	private readonly listing:GtkBox;
 	private readonly cancel:GtkButton;
@@ -683,46 +780,41 @@ export class GtkFileChooserDialog extends GtkDialog {
 		const area=this.getContentArea();
 		const toolbar=new GtkBox({orientation:'horizontal',spacing:6,visible:true});
 		toolbar.addCssClass('g-filechooser-toolbar');
-		this.upButton=new GtkButton({'tooltip-text':'Go Up',visible:true});
-		this.upButton.addCssClass('g-filechooser-tool-btn');
-		this.upButton.element.setAttribute('aria-label','Up');
-		this.upButton.element.replaceChildren(createIconImg(doc,TANGO_ACTIONS+'go-up.png'));
-		this.upButton.connect('clicked',()=>this.requestFolder(guestPath(this.folder+'/..')));
 		this.pathBar=new GtkBox({orientation:'horizontal',spacing:0,visible:true});
 		this.pathBar.addCssClass('g-filechooser-pathbar');
 		this.pathBar.addCssClass('linked');
 		this.pathBar.addCssClass('path-bar');
 		this.pathLabel=new GtkLabel({label:'/',visible:false,'no-show-all':true,xalign:0});
-		toolbar.packStart(this.upButton,false,false);
 		toolbar.packStart(this.pathBar,true,true);
 		toolbar.packStart(this.pathLabel,false,false);
-		// browse_new_folder_button: a GtkMenuButton with folder-new icon,
+		// browse_new_folder_button: a GtkMenuButton with folder-new-symbolic,
 		// only built when the host can make directories
 		if(host.makeDirectory){
 			this.newFolderButton=new GtkButton({'tooltip-text':'Create Folder',visible:false,'no-show-all':true});
 			this.newFolderButton.addCssClass('g-filechooser-tool-btn');
 			this.newFolderButton.element.setAttribute('aria-label','Create Folder');
-			this.newFolderButton.add(new GtkImage({src:TANGO_ACTIONS+'folder-new.png','pixel-size':16,visible:true}));
+			const folderIcon=new GtkImage({src:TANGO_ACTIONS+'folder-new.png','pixel-size':16,visible:false,'no-show-all':true});
+			this.newFolderButton.add(folderIcon);
+			this.newFolderButton.element.append(createSymbolicIcon(doc,'folderNew'));
 			this.newFolderButton.connect('clicked',()=>this.newFolderPopoverActive());
 			toolbar.packEnd(this.newFolderButton,false,false);
 		}
-		area.packStart(toolbar,false,true);
 
-		// GTK 3.24 GtkFileChooserWidget paned body: GtkPlacesSidebar on the left,
-		// GtkTreeView file list (Name, Size, Modified) on the right.
+		// GTK 3.24 GtkFileChooserWidget paned body: full-height GtkPlacesSidebar
+		// on the left; pathbar + GtkTreeView (Name, Size, Type, Modified) on the right.
 		this.paned=new GtkBox({orientation:'horizontal',spacing:0,visible:true});
 		this.paned.addCssClass('g-filechooser-paned');
 		this.sidebar=new GtkBox({orientation:'vertical',spacing:0,visible:true});
 		this.sidebar.addCssClass('g-filechooser-sidebar');
 		this.sidebar.element.setAttribute('role','listbox');
 		this.sidebar.element.setAttribute('aria-label','Places');
-		const appendPlace=(place:{label:string;path:string;icon:string})=>{
+		const appendPlace=(place:{label:string;path:string;sym:string})=>{
 			const item=doc.createElement('div');
 			item.className='g-filechooser-place';
 			item.setAttribute('role','option');
 			item.setAttribute('aria-selected','false');
 			item.tabIndex=0;
-			const icon=createIconImg(doc,place.icon);
+			const icon=createSymbolicIcon(doc,place.sym);
 			const labelSpan=doc.createElement('span');
 			labelSpan.className='g-filechooser-row-name';
 			labelSpan.textContent=place.label;
@@ -733,7 +825,7 @@ export class GtkFileChooserDialog extends GtkDialog {
 				const key=(ev as KeyboardEvent).key;
 				if(key==='Enter'||key===' '){ev.preventDefault();activate();}
 			});
-			this.placeRows.push({path:place.path,element:item});
+			this.placeRows.push({label:place.label,path:place.path,element:item});
 			this.sidebar.element.append(item);
 		};
 		for(const place of USER_PLACES)appendPlace(place);
@@ -745,6 +837,7 @@ export class GtkFileChooserDialog extends GtkDialog {
 
 		const rightPane=new GtkBox({orientation:'vertical',spacing:0,visible:true});
 		rightPane.addCssClass('g-filechooser-right');
+		rightPane.packStart(toolbar,false,true);
 		const header=new GtkBox({orientation:'horizontal',spacing:0,visible:true});
 		header.addCssClass('g-filechooser-header');
 		header.element.setAttribute('role','row');
@@ -756,11 +849,15 @@ export class GtkFileChooserDialog extends GtkDialog {
 		sizeHead.className='g-filechooser-col-size';
 		sizeHead.setAttribute('role','columnheader');
 		sizeHead.textContent='Size';
+		const typeHead=doc.createElement('div');
+		typeHead.className='g-filechooser-col-type';
+		typeHead.setAttribute('role','columnheader');
+		typeHead.textContent='Type';
 		const modHead=doc.createElement('div');
 		modHead.className='g-filechooser-col-modified';
 		modHead.setAttribute('role','columnheader');
-		modHead.textContent='Modified';
-		header.element.append(nameHead,sizeHead,modHead);
+		modHead.textContent='Modified \u25B4';
+		header.element.append(nameHead,sizeHead,typeHead,modHead);
 		this.listing=new GtkBox({orientation:'vertical',visible:true});
 		this.listing.addCssClass('g-filechooser-list');
 		this.listing.element.setAttribute('role','grid');
@@ -925,17 +1022,16 @@ export class GtkFileChooserDialog extends GtkDialog {
 	}
 	private refreshPathBarAndPlaces():void{
 		const current=guestPath(this.folder);
-		this.upButton.setSensitive(current!=='/');
 		for(const item of this.placeRows){
-			const active=guestPath(item.path)===current;
+			const active=item.label!=='Recent'&&guestPath(item.path)===current;
 			item.element.classList.toggle('active',active);
 			item.element.setAttribute('aria-selected',active?'true':'false');
 		}
 		const doc=this.pathBar.element.ownerDocument;
 		this.pathBar.element.replaceChildren();
-		const segments:Array<{label:string;path:string;icon?:string}>=[];
+		const segments:Array<{label:string;path:string;sym?:string}>=[];
 		if(current===HOME_DIR||current.startsWith(HOME_DIR+'/')){
-			segments.push({label:'Home',path:HOME_DIR,icon:TANGO_PLACES+'user-home.png'});
+			segments.push({label:'user',path:HOME_DIR,sym:'home'});
 			const rel=current.slice(HOME_DIR.length).split('/').filter(Boolean);
 			let acc=HOME_DIR;
 			for(const part of rel){
@@ -943,7 +1039,7 @@ export class GtkFileChooserDialog extends GtkDialog {
 				segments.push({label:part,path:acc});
 			}
 		}else{
-			segments.push({label:'/',path:'/',icon:TANGO_DEVICES+'drive-harddisk.png'});
+			segments.push({label:'/',path:'/',sym:'drive'});
 			const parts=current.split('/').filter(Boolean);
 			let acc='';
 			for(const part of parts){
@@ -951,13 +1047,21 @@ export class GtkFileChooserDialog extends GtkDialog {
 				segments.push({label:part,path:acc});
 			}
 		}
+		const prevBtn=doc.createElement('div');
+		prevBtn.className='g-filechooser-crumb chevron'+(current==='/'?' disabled':'');
+		prevBtn.setAttribute('role','button');
+		prevBtn.setAttribute('aria-label','Parent folder');
+		prevBtn.append(createSymbolicIcon(doc,'chevLeft'));
+		if(current!=='/')prevBtn.addEventListener('click',()=>this.requestFolder(guestPath(current+'/..')));
+		this.pathBar.element.append(prevBtn);
+
 		segments.forEach((seg,idx)=>{
 			const crumb=doc.createElement('div');
 			crumb.className='g-filechooser-crumb'+(idx===segments.length-1?' current':'');
 			crumb.setAttribute('role','button');
 			crumb.setAttribute('aria-current',idx===segments.length-1?'location':'false');
 			crumb.tabIndex=0;
-			if(seg.icon)crumb.append(createIconImg(doc,seg.icon));
+			if(seg.sym)crumb.append(createSymbolicIcon(doc,seg.sym));
 			if(seg.label!=='/'||segments.length===1){
 				const text=doc.createElement('span');
 				text.textContent=seg.label==='/'?'File System':seg.label;
@@ -971,6 +1075,13 @@ export class GtkFileChooserDialog extends GtkDialog {
 			});
 			this.pathBar.element.append(crumb);
 		});
+
+		const nextBtn=doc.createElement('div');
+		nextBtn.className='g-filechooser-crumb chevron disabled';
+		nextBtn.setAttribute('role','button');
+		nextBtn.setAttribute('aria-label','Next');
+		nextBtn.append(createSymbolicIcon(doc,'chevRight'));
+		this.pathBar.element.append(nextBtn);
 	}
 	private renderListing():void{
 		this.refreshPathBarAndPlaces();
@@ -978,14 +1089,12 @@ export class GtkFileChooserDialog extends GtkDialog {
 		const foldersOnly=this.getProperty('action')==='select-folder',save=this.isSave();
 		if(save)this.updateSaveSensitivity();else this.accept.setSensitive(foldersOnly);
 		const filter=this.filterList.current;
-		const shown=this.entries.filter(entry=>{
-			if(foldersOnly&&!entry.directory)return false;
-			return fileFilterAccepts(filter,entry);
-		});
+		const shown=this.entries.filter(entry=>fileFilterAccepts(filter,entry));
 		const doc=this.listing.element.ownerDocument;
 		shown.forEach((entry,index)=>{
+			const insensitive=foldersOnly&&!entry.directory;
 			const row=doc.createElement('div');
-			row.className='g-filechooser-row';
+			row.className='g-filechooser-row'+(insensitive?' insensitive':'');
 			row.setAttribute('role','row');
 			row.setAttribute('aria-selected','false');
 
@@ -997,6 +1106,7 @@ export class GtkFileChooserDialog extends GtkDialog {
 			nameBtn.type='button';
 			nameBtn.className='g-filechooser-row-btn';
 			nameBtn.textContent=entry.name;
+			if(insensitive)nameBtn.disabled=true;
 			nameCell.append(icon,nameBtn);
 
 			const sizeCell=doc.createElement('span');
@@ -1004,13 +1114,19 @@ export class GtkFileChooserDialog extends GtkDialog {
 			sizeCell.setAttribute('role','gridcell');
 			sizeCell.textContent=entry.directory?'':formatFileSize(entry.size);
 
+			const typeCell=doc.createElement('span');
+			typeCell.className='g-filechooser-row-type';
+			typeCell.setAttribute('role','gridcell');
+			typeCell.textContent=formatFileType(entry);
+
 			const modCell=doc.createElement('span');
 			modCell.className='g-filechooser-row-modified';
 			modCell.setAttribute('role','gridcell');
 			modCell.textContent=formatFileDate(entry.mtimeMs??entry.mtime);
 
-			row.append(nameCell,sizeCell,modCell);
+			row.append(nameCell,sizeCell,typeCell,modCell);
 			row.addEventListener('click',ev=>{
+				if(insensitive)return;
 				const me=ev as MouseEvent;
 				const ctrl=Boolean(me.ctrlKey||me.metaKey);
 				const shift=Boolean(me.shiftKey);
