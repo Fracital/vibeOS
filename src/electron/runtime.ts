@@ -2033,6 +2033,7 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 			return portal.showPortalMessageBox({
 				type: cfg.type ?? 'info',
 				title: cfg.title || appName,
+				icon: meta.icon,
 				message: cfg.message ?? '',
 				detail: cfg.detail,
 				buttons: Array.isArray(cfg.buttons) && cfg.buttons.length > 0 ? cfg.buttons : ['OK'],
@@ -2101,6 +2102,7 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 					return portal.showPortalMessageBox({
 						type: 'error',
 						title: title || appName,
+						icon: meta.icon,
 						message: content || '',
 						buttons: ['OK'],
 					});

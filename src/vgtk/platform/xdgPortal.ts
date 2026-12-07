@@ -46,6 +46,7 @@ const PORTAL_VERSIONS: Readonly<Record<string, number>> = {
 export interface PortalMessageBoxOptions {
 	type?: 'none' | 'info' | 'error' | 'question' | 'warning';
 	title?: string;
+	icon?: string;
 	message: string;
 	detail?: string;
 	buttons?: readonly string[];
@@ -784,7 +785,7 @@ async function loadGuestFsModule(): Promise<typeof GuestFsModule> {
 	return registeredGuestFsModule;
 }
 
-function mountPortalGtkDialog(dialog: GtkDialog, appId: string): () => void {
+function mountPortalGtkDialog(dialog: GtkDialog, appId: string, icon?: string): () => void {
 	const api = registeredDesktopApi;
 	const frame = document.createElement('div');
 	frame.className = 'g-window background';
@@ -831,6 +832,7 @@ function mountPortalGtkDialog(dialog: GtkDialog, appId: string): () => void {
 		win = api.openWindow({
 			title: String(dialog.getProperty('title') ?? ''),
 			appId,
+			icon: icon || '/tango/places/16/folder.png',
 			width: width > 0 ? width : undefined,
 			height: height > 0 ? height : undefined,
 			position: 'center',
@@ -982,7 +984,7 @@ export async function showPortalFileChooser(
 				'cancel-label': cancelLabel,
 			},
 			{
-				mount: childDialog => mountPortalGtkDialog(childDialog, 'xdg-desktop-portal-dialog'),
+				mount: childDialog => mountPortalGtkDialog(childDialog, 'xdg-desktop-portal-dialog', '/tango/status/16/dialog-warning.png'),
 				queryInfo: async (targetPath: string): Promise<GuestFileEntry | null> => {
 					try {
 						const normalized = guestPath(targetPath);
@@ -1107,7 +1109,7 @@ export async function showPortalFileChooser(
 		if (action === 'save' && rawOptions.currentName) {
 			dialog.setCurrentName(rawOptions.currentName);
 		}
-		releaseDialog = mountPortalGtkDialog(dialog, 'xdg-desktop-portal');
+		releaseDialog = mountPortalGtkDialog(dialog, 'xdg-desktop-portal', '/tango/places/16/folder.png');
 	});
 }
 
@@ -1144,6 +1146,15 @@ export async function showPortalMessageBox(options: PortalMessageBoxOptions): Pr
 			'secondary-text': options.detail || '',
 		});
 
+		const msgAreaEl = dialog.getMessageArea().element;
+		msgAreaEl.style.padding = '20px 24px 16px';
+		msgAreaEl.style.gap = '10px';
+		msgAreaEl.style.boxSizing = 'border-box';
+		const actionAreaEl = dialog.getActionArea().element;
+		actionAreaEl.style.padding = '8px 12px 12px';
+		actionAreaEl.style.gap = '6px';
+		actionAreaEl.style.boxSizing = 'border-box';
+
 		if (options.checkboxLabel) {
 			checkbox = new GtkCheckButton({
 				label: options.checkboxLabel,
@@ -1179,7 +1190,13 @@ export async function showPortalMessageBox(options: PortalMessageBoxOptions): Pr
 		});
 		dialog.connect('destroy', () => finish(cancelId));
 
-		releaseDialog = mountPortalGtkDialog(dialog, 'xdg-desktop-portal-dialog');
+		const fallbackIcon =
+			type === 'error'
+				? '/tango/status/16/dialog-error.png'
+				: type === 'warning'
+					? '/tango/status/16/dialog-warning.png'
+					: '/tango/status/16/dialog-information.png';
+		releaseDialog = mountPortalGtkDialog(dialog, 'xdg-desktop-portal-dialog', options.icon || fallbackIcon);
 	});
 }
 

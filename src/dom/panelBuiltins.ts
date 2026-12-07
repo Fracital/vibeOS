@@ -126,7 +126,7 @@ export const resolveLauncherItem = (
 			item,
 			name: desktop?.name ?? item,
 			comment: desktop?.comment || desktop?.genericName || '',
-			icon: desktop ? entryIcon(desktop.icon) : 'status/16/image-missing.png',
+			icon: desktop ? entryIcon(desktop.icon) : 'categories/16/applications-system.png',
 			launch: () => {
 				if (desktop) void launchEntry(desktop);
 			},
@@ -138,7 +138,7 @@ export const resolveLauncherItem = (
 		item,
 		name: entry?.label ?? item,
 		comment: entry?.description ?? entry?.genericName ?? '',
-		icon: entry?.icon ?? 'status/16/image-missing.png',
+		icon: entry?.icon ?? 'categories/16/applications-system.png',
 		launch: () => entry?.action?.(),
 		missing: !entry,
 	};
@@ -236,7 +236,7 @@ export const createLauncherPlugin = (context: PanelPluginContext): PanelPluginIn
 
 const windowTitle = (win: DesktopWindow): string => win.element.getAttribute('aria-label') ?? 'Window';
 const windowIcon = (win: DesktopWindow): string =>
-	win.element.querySelector<HTMLImageElement>('.vo-title-icon')?.src ?? iconUrl('status/16/image-missing.png');
+	win.element.querySelector<HTMLImageElement>('.vo-title-icon')?.src ?? iconUrl('categories/16/applications-system.png');
 const windowSerial = (win: DesktopWindow): number => Number(win.element.dataset.windowId?.replace(/\D+/g, '')) || 0;
 const windowGroup = (win: DesktopWindow): string => win.element.dataset.appId || windowTitle(win);
 const isMinimized = (win: DesktopWindow): boolean => win.element.hidden;

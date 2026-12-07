@@ -471,7 +471,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		titleIcon.alt = '';
 		const applicationIcon = () => {
 			const entry = extendedIdentity ? application().entry : undefined;
-			return entry?.icon ? entryIcon(entry.icon) : 'status/24/image-missing.png';
+			return entry?.icon ? entryIcon(entry.icon) : 'categories/24/applications-system.png';
 		};
 		titleIcon.src = iconUrl(spec.icon ?? applicationIcon());
 		const title = create('span', 'vo-window-title', spec.title);
