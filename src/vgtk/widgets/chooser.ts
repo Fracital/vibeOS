@@ -270,7 +270,7 @@ const fileChooserCss=`
 	user-select: none !important;
 	white-space: nowrap !important;
 	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3)) !important;
-	background-color: var(--vgtk-color-button_bg_color, #444a58) !important;
+	background-color: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #444a58)) !important;
 	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, rgba(0, 0, 0, 0.28))) !important;
 	border-radius: 0 !important;
 }
@@ -287,13 +287,13 @@ const fileChooserCss=`
 	border-radius: 3px !important;
 }
 .g-filechooser .g-filechooser-crumb:hover {
-	background-color: rgba(255, 255, 255, 0.09) !important;
+	background-color: rgba(128, 128, 128, 0.14) !important;
 	z-index: 1;
 }
 .g-filechooser .g-filechooser-crumb.current {
 	font-weight: 600 !important;
-	color: #ffffff !important;
-	background-color: rgba(0, 0, 0, 0.22) !important;
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #ffffff)) !important;
+	background-color: rgba(128, 128, 128, 0.16) !important;
 	box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.22) !important;
 	z-index: 2;
 }
