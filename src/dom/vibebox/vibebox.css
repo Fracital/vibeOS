@@ -1,0 +1,1093 @@
+/* vibeBox complete stylesheet: Manager, Settings, Wizard, Runtime, BIOS Splash, Boot Menu, and Status Bar LEDs.
+   Uses vibeOS GTK CSS variables so Adwaita Light and Arc/Adwaita Dark themes stay native. */
+
+.vo-window-content:has(.vibebox-runtime),
+.vo-window-content:has(.vibebox-manager),
+.vo-window-content:has(.vibebox-settings),
+.vo-window-content:has(.vibebox-wizard) {
+	overflow: hidden;
+}
+
+/* =========================================================================
+   Shared Containers & Utility Layout
+   ========================================================================= */
+
+.vibebox-manager,
+.vibebox-settings,
+.vibebox-wizard,
+.vibebox-runtime {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	width: 100%;
+	height: 100%;
+	min-width: 0;
+	min-height: 0;
+	background: var(--gtk-bg, #f6f5f4);
+	color: var(--gtk-fg, #2e3436);
+	font-family: var(--gtk-font, 'DejaVu Sans', 'Noto Sans', sans-serif);
+	font-size: 12px;
+	box-sizing: border-box;
+}
+
+.vibebox-manager *,
+.vibebox-settings *,
+.vibebox-wizard *,
+.vibebox-runtime * {
+	box-sizing: border-box;
+}
+
+.vibebox-scroll {
+	flex: 1 1 auto;
+	min-height: 0;
+	min-width: 0;
+	overflow: auto;
+}
+
+.vibebox-muted {
+	opacity: 0.72;
+}
+
+.vibebox-mono {
+	font-family: 'DejaVu Sans Mono', 'Liberation Mono', monospace;
+	font-size: 11px;
+}
+
+/* =========================================================================
+   Manager Window: Tools Bar, VM Chooser, Details, Preview, Snapshots, Tools
+   ========================================================================= */
+
+.vibebox-manager-toolbar {
+	background: var(--gtk-bg, #f6f5f4);
+	border-bottom: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.28));
+	overflow-x: auto;
+}
+
+.vibebox-chooser {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	min-width: 0;
+	min-height: 0;
+	background: var(--gtk-base, #ffffff);
+	overflow: hidden;
+}
+
+.vibebox-tools-bar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 4px;
+	padding: 6px 8px;
+	background: var(--gtk-bg, #f6f5f4);
+	border-bottom: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.28));
+	flex-shrink: 0;
+}
+
+.vibebox-tools-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 3px;
+}
+
+.vibebox-tools-btn {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	padding: 4px 8px;
+	border: 1px solid transparent;
+	border-radius: 3px;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	font-size: 11px;
+	font-weight: 600;
+	cursor: pointer;
+	appearance: none;
+}
+
+.vibebox-tools-btn:hover {
+	background: rgba(128, 128, 128, 0.14);
+	border-color: var(--gtk-borders, rgba(128, 128, 128, 0.28));
+}
+
+.vibebox-tools-btn.vibebox-active {
+	background: var(--gtk-selected-bg, #3584e4);
+	border-color: var(--gtk-selected-bg, #3584e4);
+	color: #ffffff;
+}
+
+.vibebox-vm-list {
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow: auto;
+	padding: 4px 0;
+	user-select: none;
+}
+
+.vibebox-group-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding: 5px 10px;
+	font-size: 11px;
+	font-weight: 700;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	opacity: 0.72;
+	background: rgba(128, 128, 128, 0.08);
+	border-top: 1px solid rgba(128, 128, 128, 0.14);
+	border-bottom: 1px solid rgba(128, 128, 128, 0.14);
+	cursor: pointer;
+}
+
+.vibebox-vm-item {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 7px 10px;
+	border-bottom: 1px solid rgba(128, 128, 128, 0.1);
+	cursor: pointer;
+	transition: background 80ms ease;
+}
+
+.vibebox-vm-item:hover {
+	background: rgba(128, 128, 128, 0.1);
+}
+
+.vibebox-vm-item.vibebox-selected {
+	background: var(--gtk-selected-bg, #3584e4);
+	color: #ffffff;
+}
+
+.vibebox-vm-icon {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 28px;
+	height: 28px;
+	flex-shrink: 0;
+}
+
+.vibebox-vm-meta {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	flex: 1 1 auto;
+	gap: 2px;
+}
+
+.vibebox-vm-name {
+	font-weight: 600;
+	font-size: 12px;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.vibebox-vm-state {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	font-size: 11px;
+	opacity: 0.82;
+}
+
+.vibebox-vm-item.vibebox-selected .vibebox-vm-state {
+	opacity: 0.95;
+}
+
+.vibebox-vm-badge {
+	display: inline-flex;
+	align-items: center;
+	padding: 1px 6px;
+	border-radius: 999px;
+	font-size: 10px;
+	font-weight: 600;
+	background: rgba(128, 128, 128, 0.16);
+}
+
+.vibebox-vm-badge.vibebox-state-running {
+	background: rgba(50, 168, 82, 0.18);
+	color: #1e7a36;
+}
+
+.vibebox-vm-badge.vibebox-state-paused {
+	background: rgba(230, 154, 30, 0.2);
+	color: #a66b0c;
+}
+
+.vibebox-vm-badge.vibebox-state-saved {
+	background: rgba(53, 132, 228, 0.2);
+	color: #1b6acb;
+}
+
+.vibebox-vm-badge.vibebox-state-aborted {
+	background: rgba(217, 56, 56, 0.2);
+	color: #b82828;
+}
+
+/* Details Pane & Collapsible Cards */
+
+.vibebox-details {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	min-width: 0;
+	min-height: 0;
+	background: var(--gtk-bg, #f6f5f4);
+	overflow: auto;
+	padding: 10px 12px;
+	gap: 10px;
+}
+
+.vibebox-details-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	padding-bottom: 8px;
+	border-bottom: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.28));
+}
+
+.vibebox-details-title {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	font-size: 15px;
+	font-weight: 700;
+	min-width: 0;
+}
+
+.vibebox-details-grid {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) 220px;
+	gap: 10px;
+	align-items: start;
+}
+
+.vibebox-details-cards {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	min-width: 0;
+}
+
+.vibebox-card {
+	border: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.3));
+	border-radius: 4px;
+	background: var(--gtk-base, #ffffff);
+	overflow: hidden;
+}
+
+.vibebox-card-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 6px;
+	padding: 6px 10px;
+	background: rgba(128, 128, 128, 0.08);
+	border-bottom: 1px solid rgba(128, 128, 128, 0.16);
+	font-weight: 600;
+	font-size: 12px;
+	cursor: pointer;
+	user-select: none;
+}
+
+.vibebox-card-header:hover {
+	background: rgba(53, 132, 228, 0.1);
+}
+
+.vibebox-card-title {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.vibebox-card-body {
+	padding: 8px 10px;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.vibebox-card.vibebox-collapsed .vibebox-card-body {
+	display: none;
+}
+
+.vibebox-card.vibebox-collapsed .vibebox-card-header {
+	border-bottom: none;
+}
+
+.vibebox-kv-row {
+	display: grid;
+	grid-template-columns: 120px minmax(0, 1fr);
+	gap: 8px;
+	font-size: 11.5px;
+	line-height: 1.4;
+}
+
+.vibebox-kv-key {
+	opacity: 0.72;
+	font-weight: 600;
+	white-space: nowrap;
+}
+
+.vibebox-kv-val {
+	min-width: 0;
+	word-break: break-word;
+}
+
+.vibebox-preview-box {
+	border: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.3));
+	border-radius: 4px;
+	background: var(--gtk-base, #ffffff);
+	overflow: hidden;
+}
+
+.vibebox-preview-frame {
+	position: relative;
+	width: 100%;
+	aspect-ratio: 4 / 3;
+	background: #0a0f18;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	overflow: hidden;
+}
+
+.vibebox-preview-img {
+	width: 100%;
+	height: 100%;
+	object-fit: contain;
+	image-rendering: pixelated;
+	display: block;
+}
+
+.vibebox-preview-empty {
+	color: #8aa0bc;
+	font-size: 11px;
+	text-align: center;
+	padding: 12px;
+}
+
+/* Snapshots, Network Manager, Media Manager, Activity, Welcome */
+
+.vibebox-snapshots,
+.vibebox-network-manager,
+.vibebox-media-manager,
+.vibebox-activity,
+.vibebox-welcome {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding: 10px 12px;
+	height: 100%;
+	min-height: 0;
+	overflow: auto;
+}
+
+.vibebox-snapshot-toolbar,
+.vibebox-pane-toolbar {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 6px;
+	padding-bottom: 6px;
+	border-bottom: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.25));
+}
+
+.vibebox-snapshot-list {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.vibebox-snapshot-item {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 8px 10px;
+	border: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.28));
+	border-radius: 4px;
+	background: var(--gtk-base, #ffffff);
+	cursor: pointer;
+}
+
+.vibebox-snapshot-item.vibebox-selected {
+	border-color: var(--gtk-selected-bg, #3584e4);
+	box-shadow: inset 0 0 0 1px var(--gtk-selected-bg, #3584e4);
+}
+
+.vibebox-snapshot-thumb {
+	width: 64px;
+	height: 48px;
+	border-radius: 2px;
+	background: #0b1019;
+	object-fit: contain;
+	flex-shrink: 0;
+	image-rendering: pixelated;
+}
+
+.vibebox-table-wrap {
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow: auto;
+	border: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.28));
+	border-radius: 4px;
+	background: var(--gtk-base, #ffffff);
+}
+
+/* =========================================================================
+   Settings 10-Category Dialog
+   ========================================================================= */
+
+.vibebox-settings-body {
+	display: flex;
+	flex: 1 1 auto;
+	min-height: 0;
+	min-width: 0;
+	overflow: hidden;
+}
+
+.vibebox-settings-nav {
+	flex: 0 0 168px;
+	display: flex;
+	flex-direction: column;
+	background: var(--gtk-base, #ffffff);
+	border-right: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.28));
+	padding: 6px 4px;
+	gap: 2px;
+	overflow: auto;
+	user-select: none;
+}
+
+.vibebox-settings-nav-item {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 8px;
+	border: 1px solid transparent;
+	border-radius: 3px;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+	appearance: none;
+}
+
+.vibebox-settings-nav-item:hover {
+	background: rgba(128, 128, 128, 0.12);
+}
+
+.vibebox-settings-nav-item.vibebox-active {
+	background: var(--gtk-selected-bg, #3584e4);
+	color: #ffffff;
+}
+
+.vibebox-settings-pages {
+	flex: 1 1 auto;
+	min-width: 0;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	overflow: auto;
+	padding: 12px 14px;
+	gap: 10px;
+}
+
+.vibebox-settings-title {
+	font-size: 14px;
+	font-weight: 700;
+	padding-bottom: 6px;
+	border-bottom: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.25));
+	margin-bottom: 4px;
+}
+
+.vibebox-slider-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.vibebox-slider-row input[type='range'] {
+	flex: 1 1 auto;
+	min-width: 80px;
+}
+
+.vibebox-storage-tree {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.vibebox-storage-slot {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 7px 10px;
+	border: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.28));
+	border-radius: 4px;
+	background: var(--gtk-base, #ffffff);
+}
+
+/* =========================================================================
+   New VM Wizard
+   ========================================================================= */
+
+.vibebox-wizard-banner {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 12px 14px;
+	background: linear-gradient(135deg, #163b69 0%, #245b9e 100%);
+	color: #ffffff;
+	flex-shrink: 0;
+}
+
+.vibebox-wizard-title {
+	font-size: 15px;
+	font-weight: 700;
+}
+
+.vibebox-wizard-sub {
+	font-size: 11.5px;
+	opacity: 0.88;
+	margin-top: 2px;
+}
+
+.vibebox-wizard-body {
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow: auto;
+	padding: 14px;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+.vibebox-wizard-summary {
+	border: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.28));
+	border-radius: 4px;
+	background: var(--gtk-base, #ffffff);
+	padding: 10px 12px;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+/* =========================================================================
+   VM Runtime Window: Viewport, v86 Screen, BIOS Splash & F12 Boot Menu
+   ========================================================================= */
+
+.vibebox-runtime-central {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	flex: 1 1 auto;
+	min-width: 0;
+	min-height: 0;
+	overflow: hidden;
+	background: #000000;
+}
+
+.vibebox-viewport {
+	position: relative;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	flex: 1 1 auto;
+	min-width: 0;
+	min-height: 0;
+	overflow: auto;
+	background: #000000;
+}
+
+.vibebox-viewport.vibebox-scaled {
+	overflow: hidden;
+}
+
+.vibebox-screen {
+	position: relative;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background: #000000;
+	outline: none;
+	line-height: 0;
+	transform-origin: center center;
+	cursor: var(--vo-cursor-default, default);
+}
+
+.vibebox-viewport.vibebox-scaled .vibebox-screen {
+	width: 100%;
+	height: 100%;
+	overflow: hidden;
+}
+
+.vibebox-screen canvas,
+.vibebox-canvas {
+	display: block;
+	image-rendering: pixelated;
+	image-rendering: crisp-edges;
+}
+
+.vibebox-viewport.vibebox-scaled .vibebox-screen canvas {
+	width: 100% !important;
+	height: 100% !important;
+	object-fit: contain;
+}
+
+.vibebox-text-screen {
+	white-space: pre;
+	font: 14px/16px 'DejaVu Sans Mono', 'Liberation Mono', monospace;
+	color: #d8dee9;
+	background: #000000;
+}
+
+/* BIOS Boot Splash Overlay */
+
+.vibebox-splash {
+	position: absolute;
+	inset: 0;
+	z-index: 6;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background: radial-gradient(circle at 50% 35%, #0c1f3a 0%, #050a14 68%, #000000 100%);
+	color: #e6f0ff;
+	opacity: 1;
+	transition: opacity 240ms ease;
+	user-select: none;
+}
+
+.vibebox-splash.vibebox-splash-hidden {
+	opacity: 0;
+	pointer-events: none;
+}
+
+.vibebox-splash[hidden] {
+	display: none;
+}
+
+.vibebox-splash-card {
+	width: min(420px, calc(100% - 32px));
+	padding: 26px 28px 20px;
+	border: 1px solid rgba(77, 163, 255, 0.32);
+	border-radius: 6px;
+	background: rgba(6, 16, 32, 0.88);
+	box-shadow: 0 14px 36px rgba(0, 0, 0, 0.65);
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 16px;
+}
+
+.vibebox-splash-brand {
+	display: flex;
+	align-items: center;
+	gap: 14px;
+}
+
+.vibebox-splash-glyph {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex-shrink: 0;
+}
+
+.vibebox-splash-titles {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.vibebox-splash-wordmark {
+	font-size: 28px;
+	font-weight: 700;
+	letter-spacing: 0.03em;
+	color: #ffffff;
+	line-height: 1.1;
+}
+
+.vibebox-splash-sub {
+	font-size: 11.5px;
+	color: #8bb8eb;
+}
+
+.vibebox-splash-progress {
+	width: 100%;
+	height: 12px;
+	padding: 2px;
+	border: 1px solid rgba(90, 165, 255, 0.45);
+	border-radius: 3px;
+	background: #040b16;
+	overflow: hidden;
+}
+
+.vibebox-splash-bar {
+	height: 100%;
+	border-radius: 1px;
+	background-color: #2c82e8;
+	background-image: repeating-linear-gradient(
+		90deg,
+		#4ea8ff 0px,
+		#4ea8ff 10px,
+		#1e63b8 10px,
+		#1e63b8 14px
+	);
+	background-size: 28px 100%;
+	transition: width 160ms ease;
+	animation: vibebox-splash-slide 900ms linear infinite;
+}
+
+@keyframes vibebox-splash-slide {
+	from {
+		background-position: 0 0;
+	}
+	to {
+		background-position: 28px 0;
+	}
+}
+
+.vibebox-splash-status {
+	width: 100%;
+	text-align: center;
+	font-family: 'DejaVu Sans Mono', 'Liberation Mono', monospace;
+	font-size: 11.5px;
+	color: #b9d7fa;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.vibebox-splash-footer {
+	margin-top: 4px;
+	padding-top: 10px;
+	width: 100%;
+	border-top: 1px solid rgba(77, 163, 255, 0.2);
+	text-align: center;
+	font-family: 'DejaVu Sans Mono', 'Liberation Mono', monospace;
+	font-size: 11px;
+	color: #7ca6d8;
+}
+
+/* Interactive F12 Boot Menu */
+
+.vibebox-bootmenu {
+	width: min(360px, calc(100% - 32px));
+	padding: 18px 20px;
+	border: 2px solid #4da3ff;
+	border-radius: 4px;
+	background: #071429;
+	color: #e6f0ff;
+	font-family: 'DejaVu Sans Mono', 'Liberation Mono', monospace;
+	box-shadow: 0 12px 32px rgba(0, 0, 0, 0.72);
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+.vibebox-bootmenu[hidden] {
+	display: none;
+}
+
+.vibebox-bootmenu-title {
+	font-size: 13px;
+	font-weight: 700;
+	color: #64d2ff;
+	padding-bottom: 6px;
+	border-bottom: 1px solid rgba(77, 163, 255, 0.35);
+}
+
+.vibebox-bootmenu-list {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.vibebox-bootmenu-item {
+	display: flex;
+	align-items: center;
+	width: 100%;
+	padding: 6px 10px;
+	border: 1px solid transparent;
+	border-radius: 2px;
+	background: rgba(77, 163, 255, 0.08);
+	color: #eaf3ff;
+	font: inherit;
+	font-size: 12px;
+	text-align: left;
+	cursor: pointer;
+	appearance: none;
+}
+
+.vibebox-bootmenu-item:hover,
+.vibebox-bootmenu-item:focus {
+	background: #2b7de0;
+	border-color: #7dc0ff;
+	color: #ffffff;
+	outline: none;
+}
+
+.vibebox-bootmenu-hint {
+	font-size: 10.5px;
+	color: #8bb8eb;
+	padding-top: 4px;
+	border-top: 1px solid rgba(77, 163, 255, 0.22);
+}
+
+/* Keyboard Input Bar */
+
+.vibebox-keybar {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 5px 8px;
+	background: var(--gtk-bg, #f6f5f4);
+	border-top: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.3));
+	flex-shrink: 0;
+}
+
+.vibebox-keybar[hidden] {
+	display: none;
+}
+
+.vibebox-keybar-input {
+	flex: 1 1 auto;
+	min-width: 100px;
+}
+
+/* =========================================================================
+   Runtime Status Bar & 10 Live LED Indicators
+   ========================================================================= */
+
+.vibebox-statusbar {
+	height: 26px;
+	padding: 0 6px 0 10px;
+	gap: 6px;
+}
+
+.vibebox-statusbar .vqt-statusbar-right {
+	gap: 2px;
+	overflow-x: auto;
+	scrollbar-width: none;
+}
+
+.vibebox-led {
+	position: relative;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 4px;
+	height: 20px;
+	min-width: 22px;
+	padding: 0 4px;
+	border: 1px solid transparent;
+	border-radius: 3px;
+	background: transparent;
+	color: var(--gtk-fg, #2e3436);
+	font: inherit;
+	font-size: 11px;
+	cursor: default;
+	appearance: none;
+	flex-shrink: 0;
+	transition: background 90ms ease, opacity 120ms ease;
+}
+
+.vibebox-led.vibebox-led-clickable {
+	cursor: pointer;
+}
+
+.vibebox-led.vibebox-led-clickable:hover {
+	background: rgba(128, 128, 128, 0.16);
+	border-color: var(--gtk-borders, rgba(128, 128, 128, 0.3));
+}
+
+.vibebox-led.vibebox-led-inactive {
+	opacity: 0.42;
+}
+
+.vibebox-led-icon {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	line-height: 0;
+}
+
+.vibebox-led-text {
+	font-size: 10.5px;
+	font-weight: 600;
+	padding-left: 1px;
+	white-space: nowrap;
+}
+
+.vibebox-led-dot {
+	position: absolute;
+	right: 2px;
+	bottom: 2px;
+	width: 5px;
+	height: 5px;
+	border-radius: 50%;
+	background: transparent;
+	pointer-events: none;
+	transition: background 60ms ease, box-shadow 60ms ease;
+}
+
+.vibebox-led.vibebox-led-read .vibebox-led-dot {
+	background: #27d95b;
+	box-shadow: 0 0 5px #27d95b, 0 0 2px #0f7a2d;
+}
+
+.vibebox-led.vibebox-led-read .vibebox-led-icon {
+	color: #1fb84b;
+}
+
+.vibebox-led.vibebox-led-write .vibebox-led-dot {
+	background: #ff3b3b;
+	box-shadow: 0 0 5px #ff3b3b, 0 0 2px #9c1414;
+}
+
+.vibebox-led.vibebox-led-write .vibebox-led-icon {
+	color: #e02f2f;
+}
+
+/* =========================================================================
+   In-Window Modal Dialogs (Close VM, Take Snapshot, About vibeBox)
+   ========================================================================= */
+
+.vibebox-modal-backdrop {
+	position: absolute;
+	inset: 0;
+	z-index: 20;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 16px;
+	background: rgba(0, 0, 0, 0.48);
+}
+
+.vibebox-modal {
+	width: min(410px, 100%);
+	max-height: 100%;
+	display: flex;
+	flex-direction: column;
+	border: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.45));
+	border-radius: 5px;
+	background: var(--gtk-bg, #f6f5f4);
+	color: var(--gtk-fg, #2e3436);
+	box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+	overflow: hidden;
+}
+
+.vibebox-modal-header {
+	padding: 9px 12px;
+	font-weight: 700;
+	font-size: 13px;
+	border-bottom: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.28));
+	background: rgba(128, 128, 128, 0.08);
+}
+
+.vibebox-modal-body {
+	padding: 12px 14px;
+	overflow: auto;
+}
+
+.vibebox-modal-lead {
+	margin: 0 0 10px;
+	font-size: 12px;
+}
+
+.vibebox-close-dialog {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.vibebox-radio-row {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	padding: 7px 9px;
+	border: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.24));
+	border-radius: 4px;
+	background: var(--gtk-base, #ffffff);
+	cursor: pointer;
+}
+
+.vibebox-radio-row:hover {
+	border-color: var(--gtk-selected-bg, #3584e4);
+}
+
+.vibebox-radio-row input[type='radio'] {
+	margin-top: 2px;
+}
+
+.vibebox-radio-text {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.vibebox-radio-label {
+	font-weight: 600;
+	font-size: 12px;
+}
+
+.vibebox-radio-desc {
+	font-size: 11px;
+	opacity: 0.76;
+}
+
+.vibebox-about-dialog {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+.vibebox-about-head {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+}
+
+.vibebox-about-title {
+	font-size: 15px;
+	font-weight: 700;
+}
+
+.vibebox-about-sub {
+	font-size: 11.5px;
+	opacity: 0.78;
+}
+
+.vibebox-about-text {
+	margin: 0;
+	line-height: 1.45;
+}
+
+/* =========================================================================
+   Responsive Adjustments for Narrow Viewports
+   ========================================================================= */
+
+@media (max-width: 640px) {
+	.vibebox-details-grid {
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.vibebox-kv-row {
+		grid-template-columns: 96px minmax(0, 1fr);
+	}
+
+	.vibebox-settings-nav {
+		flex: 0 0 128px;
+	}
+
+	.vibebox-led-text {
+		display: none;
+	}
+}

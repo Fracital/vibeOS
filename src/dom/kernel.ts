@@ -11,6 +11,7 @@ import { guardProcEnvironments } from './procSecurity';
 import { createGuestFsBackend, normalizePath } from './guestFs';
 import { extendGuestIpc, installGuestVfs, type GuestVfs } from './guestVfs';
 import { defaultUserlandFiles, extendPublishedUserlandResolver, nativeCoreutilsDisabled, nativeCoreutilsEnabled, patchUserlandShellResolver, publishUserlandFiles } from '../userland/publication';
+import { DEFAULT_LS_COLORS, DSH_CLI_PRELUDE } from '../userland/dshCli';
 import { installJobControl, type JobControl } from './jobControl';
 import { installPythonStreaming } from './pythonStream';
 import { assetUrl } from './types';
@@ -40,6 +41,7 @@ export const KERNEL_ENV: Record<string, string> = {
 	HISTFILE: KERNEL_HOME + '/.dsh_history',
 	HISTSIZE: '1000',
 	DSH_PROMPT: '\u2b22 user@vibeos:',
+	LS_COLORS: DEFAULT_LS_COLORS,
 };
 
 // pip for python3, on Pyodide's micropip. micropip installs into Pyodide's own
@@ -432,7 +434,7 @@ take(ctx,stop){let s="";for(;;){if((ctx.state?ctx.state.signal:ctx.signal)?.abor
 here(ctx,node,stdin,name,args){ctx.state.vibeTtyNow=!!ctx.state.vibeTty&&stdin===""&&ctx.state.groupStdin===""&&!node.redirections.some(r=>r.operator[0]==="<"&&!r.fd);ctx.state.vibeTtyBare=ctx.state.vibeTtyNow&&!node.redirections.length&&!ctx.substitutionDepth&&!ctx.state.vibePipeline;ctx.state.vibeTtyCall=[name,...args]},
 child(){if(this.isChild===void 0)try{this.isChild=!!vibeIpc("vibe.tty.is")}catch{this.isChild=!1}return this.isChild},
 runChild(f){return this.child()?this.run(f):f()},
-ctx(ctx,c,name,registered){ctx.state.vibeTty===!0&&(c.vibeFg=!0);c.vibeOut=globalThis.__vibeOut.on(ctx);if(!ctx.state.vibeTtyNow)return c;ctx.state.vibeTtyNow=!1;if(c.stdin!=="")return c;if(registered||!this.filters.has(name))return c.vibeTerminal=!0,c.vibeForeground=ctx.state.vibeTtyBare,c.vibeTtyOut=ctx.state.vibeTtyBare&&/^(sh|bash|dsh|jsh)$/.test(name)&&(a=>a.length===1&&a[0]===name||a.length===2&&a[0]!==name&&a[1]===name)(ctx.state.vibeTtyCall||[]),c;let v;Object.defineProperty(c,"stdin",{get:()=>v??=this.take(ctx),configurable:!0,enumerable:!0});return c},
+ctx(ctx,c,name,registered){ctx.state.vibeTty===!0&&(c.vibeFg=!0);c.vibeOut=globalThis.__vibeOut.on(ctx);c.vibeStdoutTty=globalThis.__vibeFd.isatty(ctx,1);c.vibeWinCols=()=>{let e=Number(ctx.state.env.get("COLUMNS"));if(Number.isFinite(e)&&e>0)return Math.floor(e);try{let w=vibeIpc("tty.getWinSize",{fd:1});if(Array.isArray(w)&&w[0]>0)return w[0]}catch{}return 80};if(!ctx.state.vibeTtyNow)return c;ctx.state.vibeTtyNow=!1;if(c.stdin!=="")return c;if(registered||!this.filters.has(name))return c.vibeTerminal=!0,c.vibeForeground=ctx.state.vibeTtyBare,c.vibeTtyOut=ctx.state.vibeTtyBare&&/^(sh|bash|dsh|jsh)$/.test(name)&&(a=>a.length===1&&a[0]===name||a.length===2&&a[0]!==name&&a[1]===name)(ctx.state.vibeTtyCall||[]),c;let v;Object.defineProperty(c,"stdin",{get:()=>v??=this.take(ctx),configurable:!0,enumerable:!0});return c},
 read(ctx,prompt,delim){if(!ctx.state.vibeTtyNow)return;ctx.state.vibeTtyNow=!1;prompt&&vibeTrusted(()=>globalThis.process?.stderr?.write(prompt));ctx.state.groupStdin=this.take(ctx,delim)}};
 globalThis.__vibeOut={on:ctx=>!!ctx.state.vibeOut&&!ctx.substitutionDepth,
 write(o,e,bytes){let P=globalThis.process,b=t=>bytes?Uint8Array.from(t,c=>c.charCodeAt(0)&255):t;P&&(o||e)&&vibeTrusted(()=>{o&&P.stdout.write(b(o));e&&P.stderr.write(b(e))})},
@@ -491,7 +493,7 @@ const shellPatches: Array<[string, string]> = [
 
 	[
 		'return this._pathsCache=out,this._pathsCacheAt=now,out}};',
-		'return this._pathsCache=out,this._pathsCacheAt=now,out}};' + shellPrelude,
+		'return this._pathsCache=out,this._pathsCacheAt=now,out}};' + shellPrelude + DSH_CLI_PRELUDE,
 	],
 	[
 		'opts={cwd:dshCwdState,stdin,env:{...proc?.env??{},...positionalEnv,PATH:composeNpmPath(dshCwdState,path2)}},result2=await bash.exec(script,opts),',
@@ -955,7 +957,7 @@ const bootstrap = async (): Promise<VibeKernel> => {
 	const dshMarker = 'customCommands:[curlCommand2,python3Command2,pythonCommand,';
 	const dshReplacement =
 		dshMarker +
-		'dpmCommand("git"),dpmCommand("ssh"),dpmCommand("sh"),dpmCommand("ps"),vibeJobCommand("kill"),dpmCommand("pgrep"),dpmCommand("uname"),dpmCommand("id"),dpmCommand("hostname"),dpmCommand("groups"),vibeJobCommand("jobs"),vibeJobCommand("fg"),vibeJobCommand("bg"),vibeJobCommand("umask"),dpmCommand("vibeos-open"),vibeSleepCommand,';
+		'dpmCommand("git"),dpmCommand("ssh"),dpmCommand("sh"),dpmCommand("ps"),vibeJobCommand("kill"),dpmCommand("pgrep"),dpmCommand("uname"),dpmCommand("id"),dpmCommand("hostname"),dpmCommand("groups"),vibeJobCommand("jobs"),vibeJobCommand("fg"),vibeJobCommand("bg"),vibeJobCommand("umask"),dpmCommand("vibeos-open"),vibeSleepCommand,vibeLsCommand,vibeGrepCommand,vibeEgrepCommand,vibeFgrepCommand,vibeDiffCommand,';
 	const patchedShellCache = new Map<string, string>();
 	for (const command of ['/bin/dsh', '/bin/sh', '/bin/jsh']) {
 		const original = manager.getBinarySource(command);

@@ -739,7 +739,7 @@ html > body > .vgtk-menu-surface {
 	box-shadow: none !important;
 }
 html > body > .vgtk-menu-surface > .g-decoration {
-	border-radius: 4px;
+	border-radius: 0;
 }
 :where(html > body > .vgtk-menu-surface > .g-menu) {
 	background-color: var(--vgtk-color-theme_base_color, var(--gtk-menu-bg, #2f343f));
@@ -747,7 +747,7 @@ html > body > .vgtk-menu-surface > .g-decoration {
 }
 html > body > .vgtk-menu-surface > .g-menu {
 	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, rgba(0, 0, 0, 0.22)));
-	border-radius: 4px;
+	border-radius: 0;
 	overflow: hidden;
 	box-sizing: border-box;
 }

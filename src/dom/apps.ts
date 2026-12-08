@@ -1622,9 +1622,9 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		},
 		{
 			id: 'emulator',
-			name: 'Emulator',
-			genericName: 'PC Emulator',
-			comment: 'Run operating systems in the v86 PC emulator',
+			name: 'vibeBox',
+			genericName: 'Virtual Machine Manager',
+			comment: 'Create and run virtual machines with Wisp networking',
 			icon: emulatorIcon,
 			categories: ['System', 'Emulator'],
 			launch: (args) => api.openEmulator(args[0]),
@@ -1632,7 +1632,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		{
 			id: 'emulator-windows95',
 			name: 'Windows 95',
-			comment: 'Windows 95 in the PC emulator',
+			comment: 'Windows 95 in vibeBox',
 			icon: emulatorIcon,
 			categories: ['System', 'Emulator'],
 			launch: () => api.openEmulator('windows95'),

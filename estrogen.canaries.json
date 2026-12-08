@@ -72,7 +72,8 @@
 		{ "value": "libcurl.wasm", "reason": "libcurl.js transport module path (src/dom/kernel.ts, git.ts, emulator.ts), in served file names and notices" }
 	],
 	"verbatim": [
-		{ "file": "scripts/stomp/rewriterLib.js", "source": "scripts/stomp/rewriterLib.js", "reason": "read back as text and evaluated in pieces by Stomp, so served unmodified (owner decision 2026-11-25, docs/BUILD_VARIANTS.md)" }
+		{ "file": "scripts/stomp/rewriterLib.js", "source": "scripts/stomp/rewriterLib.js", "reason": "read back as text and evaluated in pieces by Stomp, so served unmodified (owner decision 2026-11-25, docs/BUILD_VARIANTS.md)" },
+		{ "file": "electron-apps/vscode/app/sw.js", "source": "public/electron-apps/vscode/app/sw.js", "reason": "VS Code Service Worker registers synchronous top-level fetch handlers in ServiceWorkerGlobalScope" }
 	],
 	"exposures": [
 		{ "files": ["index.html"], "values": ["stomp", "libcurl"], "context": "<(?:script src|link rel=\"?preload\"? as=\"?script\"? href)=\"?/scripts/(?:stomp/Controller|net/libcurl)\\.js\"?>?", "reason": "historic vendor script URLs that src/pages/index.astro loads (AGENTS.md: keep them at their static URLs); also the head preloads for them (astro.config.mjs preloadHints)" },

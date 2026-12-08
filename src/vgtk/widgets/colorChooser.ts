@@ -122,6 +122,22 @@ export class GtkColorSwatch extends GtkWidget {
 	private popover?:GtkPopover;
 	constructor(properties:WidgetProperties={}){
 		super({selectable:true,'has-menu':true,'use-alpha':true,'can-drop':false,...properties},'colorswatch');
+		Object.assign(this.element.style,{
+			display:'inline-flex',
+			alignItems:'center',
+			justifyContent:'center',
+			minWidth:'42px',
+			minHeight:'28px',
+			width:'42px',
+			height:'28px',
+			margin:'1px',
+			border:'1px solid rgba(0,0,0,0.22)',
+			borderRadius:'3px',
+			boxSizing:'border-box',
+			cursor:'pointer',
+			position:'relative',
+			flexShrink:'0',
+		});
 		this.element.tabIndex=0;
 		this.element.setAttribute('role','radio');
 		this.element.setAttribute('aria-checked','false');
@@ -170,6 +186,7 @@ export class GtkColorSwatch extends GtkWidget {
 		if(this.isSelected()===selected)return;
 		this.element.classList.toggle('selected',selected);
 		this.element.setAttribute('aria-checked',String(selected));
+		this.element.style.boxShadow=selected?'inset 0 0 0 2px #ffffff, 0 0 0 1px #000000':'';
 		this.emit('state-flags-changed',!selected);
 	}
 	// gtk_color_swatch_set_rgba

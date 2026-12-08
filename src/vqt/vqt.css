@@ -1,0 +1,369 @@
+/* vqt: Native DOM Qt6 Fusion + GTK-palette widget styles for vibeOS */
+
+.vqt-widget {
+	box-sizing: border-box;
+	font-family: var(--gtk-font, 'DejaVu Sans', 'Noto Sans', sans-serif);
+	font-size: 12px;
+	color: var(--gtk-fg, #2e3436);
+}
+
+.vqt-mainwindow {
+	display: flex;
+	flex-direction: column;
+	width: 100%;
+	height: 100%;
+	background: var(--gtk-bg, #f6f5f4);
+	overflow: hidden;
+}
+
+.vqt-mainwindow-central {
+	flex: 1 1 auto;
+	min-height: 0;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+}
+
+.vqt-toolbar {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	padding: 4px 6px;
+	background: var(--gtk-bg, #f6f5f4);
+	border-bottom: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.28));
+	flex-shrink: 0;
+	user-select: none;
+}
+
+.vqt-toolbar-sep {
+	width: 1px;
+	height: 28px;
+	margin: 0 5px;
+	background: var(--gtk-borders, rgba(128, 128, 128, 0.3));
+	flex-shrink: 0;
+}
+
+.vqt-toolbutton {
+	display: inline-flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 2px;
+	min-width: 52px;
+	padding: 4px 8px;
+	border: 1px solid transparent;
+	border-radius: 3px;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	font-size: 11px;
+	cursor: pointer;
+	appearance: none;
+}
+
+.vqt-toolbutton.vqt-tb-beside {
+	flex-direction: row;
+	min-width: 0;
+	gap: 5px;
+	padding: 4px 8px;
+}
+
+.vqt-toolbutton.vqt-tb-icon-only {
+	min-width: 26px;
+	padding: 3px 5px;
+}
+
+.vqt-toolbutton:hover:not(:disabled) {
+	background: rgba(128, 128, 128, 0.14);
+	border-color: var(--gtk-borders, rgba(128, 128, 128, 0.32));
+}
+
+.vqt-toolbutton:active:not(:disabled),
+.vqt-toolbutton.vqt-checked {
+	background: rgba(53, 132, 228, 0.2);
+	border-color: var(--gtk-selected-bg, #3584e4);
+}
+
+.vqt-toolbutton:disabled {
+	opacity: 0.42;
+	cursor: default;
+}
+
+.vqt-statusbar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	height: 24px;
+	padding: 0 8px;
+	background: var(--gtk-bg, #f6f5f4);
+	border-top: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.28));
+	font-size: 11px;
+	flex-shrink: 0;
+	user-select: none;
+}
+
+.vqt-statusbar-msg {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	opacity: 0.85;
+}
+
+.vqt-statusbar-right {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	flex-shrink: 0;
+}
+
+.vqt-splitter {
+	display: flex;
+	flex: 1 1 auto;
+	min-width: 0;
+	min-height: 0;
+	overflow: hidden;
+}
+
+.vqt-splitter.vqt-vertical {
+	flex-direction: column;
+}
+
+.vqt-splitter-handle {
+	flex: 0 0 5px;
+	background: transparent;
+	border-left: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.28));
+	cursor: col-resize;
+	position: relative;
+}
+
+.vqt-splitter.vqt-vertical > .vqt-splitter-handle {
+	border-left: none;
+	border-top: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.28));
+	cursor: row-resize;
+}
+
+.vqt-splitter-handle:hover {
+	background: rgba(53, 132, 228, 0.22);
+}
+
+.vqt-tabwidget {
+	display: flex;
+	flex-direction: column;
+	flex: 1 1 auto;
+	min-height: 0;
+	min-width: 0;
+}
+
+.vqt-tabbar {
+	display: flex;
+	align-items: flex-end;
+	gap: 2px;
+	padding: 4px 6px 0;
+	border-bottom: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.3));
+	flex-shrink: 0;
+	user-select: none;
+}
+
+.vqt-tab {
+	padding: 5px 12px;
+	border: 1px solid transparent;
+	border-bottom: none;
+	border-radius: 3px 3px 0 0;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	cursor: pointer;
+	opacity: 0.78;
+	white-space: nowrap;
+	flex-shrink: 0;
+	appearance: none;
+}
+
+.vqt-tab:hover {
+	opacity: 1;
+	background: rgba(128, 128, 128, 0.1);
+}
+
+.vqt-tab.vqt-active {
+	opacity: 1;
+	background: var(--gtk-base, #ffffff);
+	border-color: var(--gtk-borders, rgba(128, 128, 128, 0.32));
+	margin-bottom: -1px;
+	padding-bottom: 6px;
+}
+
+.vqt-tab-pages {
+	flex: 1 1 auto;
+	min-height: 0;
+	min-width: 0;
+	overflow: auto;
+	background: var(--gtk-base, #ffffff);
+	padding: 10px;
+}
+
+.vqt-groupbox {
+	border: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.3));
+	border-radius: 4px;
+	padding: 8px 10px 10px;
+	margin: 4px 0;
+}
+
+.vqt-groupbox > legend {
+	padding: 0 6px;
+	font-weight: 600;
+	font-size: 12px;
+}
+
+.vqt-pushbutton {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 5px;
+	min-height: 26px;
+	padding: 3px 12px;
+	border: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.4));
+	border-radius: 3px;
+	background: var(--gtk-button-bg, rgba(128, 128, 128, 0.12));
+	color: inherit;
+	font: inherit;
+	cursor: pointer;
+	appearance: none;
+}
+
+.vqt-pushbutton:hover:not(:disabled) {
+	background: rgba(128, 128, 128, 0.22);
+}
+
+.vqt-pushbutton.vqt-default {
+	background: var(--gtk-selected-bg, #3584e4);
+	border-color: var(--gtk-selected-bg, #3584e4);
+	color: #ffffff;
+}
+
+.vqt-pushbutton:disabled {
+	opacity: 0.45;
+	cursor: default;
+}
+
+.vqt-lineedit,
+.vqt-spinbox,
+.vqt-combobox,
+.vqt-textedit {
+	padding: 4px 7px;
+	border: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.38));
+	border-radius: 3px;
+	background: var(--gtk-base, #ffffff);
+	color: inherit;
+	font: inherit;
+	min-height: 26px;
+	box-sizing: border-box;
+}
+
+.vqt-lineedit:focus,
+.vqt-spinbox:focus,
+.vqt-combobox:focus,
+.vqt-textedit:focus {
+	outline: none;
+	border-color: var(--gtk-selected-bg, #3584e4);
+}
+
+.vqt-checkbox {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	cursor: pointer;
+	user-select: none;
+}
+
+.vqt-listwidget {
+	display: flex;
+	flex-direction: column;
+	background: var(--gtk-base, #ffffff);
+	border: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.28));
+	overflow: auto;
+	user-select: none;
+}
+
+.vqt-list-item {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 10px;
+	cursor: pointer;
+	border-bottom: 1px solid rgba(128, 128, 128, 0.1);
+}
+
+.vqt-list-item:hover {
+	background: rgba(128, 128, 128, 0.1);
+}
+
+.vqt-list-item.vqt-selected {
+	background: var(--gtk-selected-bg, #3584e4);
+	color: #ffffff;
+}
+
+.vqt-table {
+	width: 100%;
+	border-collapse: collapse;
+	background: var(--gtk-base, #ffffff);
+	font-size: 12px;
+}
+
+.vqt-table th,
+.vqt-table td {
+	text-align: left;
+	padding: 5px 8px;
+	border-bottom: 1px solid rgba(128, 128, 128, 0.18);
+	white-space: nowrap;
+}
+
+.vqt-table th {
+	background: var(--gtk-bg, #f6f5f4);
+	font-weight: 600;
+	border-bottom: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.35));
+	position: sticky;
+	top: 0;
+}
+
+.vqt-table tr.vqt-selected td {
+	background: var(--gtk-selected-bg, #3584e4);
+	color: #ffffff;
+}
+
+.vqt-progressbar {
+	width: 100%;
+	height: 16px;
+	border: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.4));
+	border-radius: 3px;
+	background: var(--gtk-base, #ffffff);
+	overflow: hidden;
+	position: relative;
+}
+
+.vqt-progressbar-fill {
+	height: 100%;
+	background: var(--gtk-selected-bg, #3584e4);
+	transition: width 120ms ease;
+}
+
+.vqt-form-grid {
+	display: grid;
+	grid-template-columns: max-content minmax(0, 1fr);
+	gap: 8px 12px;
+	align-items: center;
+}
+
+.vqt-dialog-footer {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 8px;
+	padding: 8px 12px;
+	border-top: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.28));
+	background: var(--gtk-bg, #f6f5f4);
+	flex-shrink: 0;
+}

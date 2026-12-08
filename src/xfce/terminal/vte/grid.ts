@@ -76,7 +76,7 @@ export function prepareGridCanvas(canvas:HTMLCanvasElement,grid:GridAllocation,r
 	if(canvas.width!==w)canvas.width=w;
 	if(canvas.height!==h)canvas.height=h;
 	if(manageCssSize){canvas.style.width=grid.width+'px';canvas.style.height=grid.height+'px';}
-	const ctx=canvas.getContext('2d');
+	const ctx=canvas.getContext('2d',{willReadFrequently:true});
 	if(!ctx)throw Error('VTE canvas context unavailable');
 	ctx.setTransform(ratio,0,0,ratio,grid.border.left*ratio,grid.border.top*ratio);
 	return ctx;

@@ -19,9 +19,17 @@ export class GtkColorButton extends GtkButton {
 			rgba:copyColor((properties.rgba as GdkRGBA|undefined)??{red:0,green:0,blue:0,alpha:1})});
 		this.element.classList.add('color','g-colorbutton');
 		this.swatch=new GtkWidget({visible:true},'colorswatch');
-		// Upstream measures the current font's "Black" layout.
-		this.swatch.element.textContent='Black';
-		this.swatch.element.style.color='transparent';
+		Object.assign(this.swatch.element.style,{
+			display:'inline-block',
+			minWidth:'40px',
+			minHeight:'16px',
+			width:'40px',
+			height:'16px',
+			borderRadius:'2px',
+			border:'1px solid rgba(0,0,0,0.28)',
+			boxSizing:'border-box',
+			verticalAlign:'middle',
+		});
 		this.add(this.swatch);
 		this.connect('clicked',()=>this.emit('choose-color',this.getRgba(),this.getUseAlpha()));
 		this.paint();
