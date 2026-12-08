@@ -675,3 +675,233 @@ export class QFrame extends QWidget {
 		else if (shape > 0) this.element.classList.add('vqt-frame-box');
 	}
 }
+
+type QMenuEntry =
+	| { kind: 'separator' }
+	| { kind: 'action'; action: QAction }
+	| { kind: 'submenu'; menu: QMenu };
+
+export class QMenu extends QWidget {
+	private _title: string;
+	private _iconHtml: string;
+	private readonly entries: QMenuEntry[] = [];
+	private popupEl: HTMLDivElement | null = null;
+	private openSubmenu: QMenu | null = null;
+	private parentMenu: QMenu | null = null;
+	private dismissHandler: ((ev: PointerEvent) => void) | null = null;
+	private keyHandler: ((ev: KeyboardEvent) => void) | null = null;
+	readonly aboutToHide = new QSignal<[]>();
+
+	constructor(title = '', iconHtml = '', parent: QWidget | null = null) {
+		super('div', parent);
+		this._title = title;
+		this._iconHtml = iconHtml;
+		this.element.classList.add('vqt-menu');
+	}
+
+	title(): string { return this._title; }
+	setTitle(title: string): void { this._title = title; }
+
+	iconHtml(): string { return this._iconHtml; }
+	setIconHtml(html: string): void { this._iconHtml = html; }
+
+	clear(): void {
+		this.entries.length = 0;
+	}
+
+	addAction(action: QAction): QAction;
+	addAction(text: string, onTriggered?: () => void, iconHtml?: string): QAction;
+	addAction(actionOrText: QAction | string, onTriggered?: () => void, iconHtml = ''): QAction {
+		const action = typeof actionOrText === 'string' ? new QAction(actionOrText, iconHtml) : actionOrText;
+		if (onTriggered) action.triggered.connect(onTriggered);
+		this.entries.push({ kind: 'action', action });
+		return action;
+	}
+
+	addMenu(menuOrLabel: QMenu | string, iconHtml = ''): QMenu {
+		const sub = typeof menuOrLabel === 'string' ? new QMenu(menuOrLabel, iconHtml) : menuOrLabel;
+		sub.parentMenu = this;
+		this.entries.push({ kind: 'submenu', menu: sub });
+		return sub;
+	}
+
+	addSeparator(): void {
+		this.entries.push({ kind: 'separator' });
+	}
+
+	isPopupOpen(): boolean {
+		return this.popupEl !== null;
+	}
+
+	private closeAllRoots(): void {
+		let root: QMenu = this;
+		while (root.parentMenu) root = root.parentMenu;
+		root.hideMenu();
+	}
+
+	hideMenu(): void {
+		if (this.openSubmenu) {
+			this.openSubmenu.hideMenu();
+			this.openSubmenu = null;
+		}
+		if (this.popupEl) {
+			this.popupEl.remove();
+			this.popupEl = null;
+			this.aboutToHide.emit();
+		}
+		if (this.dismissHandler) {
+			document.removeEventListener('pointerdown', this.dismissHandler, true);
+			this.dismissHandler = null;
+		}
+		if (this.keyHandler) {
+			window.removeEventListener('keydown', this.keyHandler, true);
+			this.keyHandler = null;
+		}
+	}
+
+	private containsNode(node: Node | null): boolean {
+		if (!node) return false;
+		if (this.popupEl?.contains(node)) return true;
+		return this.openSubmenu ? this.openSubmenu.containsNode(node) : false;
+	}
+
+	popup(x: number, y: number, isSubmenu = false, anchorRect?: DOMRect): void {
+		this.hideMenu();
+		const el = document.createElement('div');
+		el.className = 'vqt-menu';
+		el.setAttribute('role', 'menu');
+
+		const hasIconOrCheck = this.entries.some(
+			(e) =>
+				(e.kind === 'action' && (Boolean(e.action.iconSvg()) || e.action.isCheckable())) ||
+				(e.kind === 'submenu' && Boolean(e.menu.iconHtml()))
+		);
+
+		for (const entry of this.entries) {
+			if (entry.kind === 'separator') {
+				const sep = document.createElement('div');
+				sep.className = 'vqt-menu-sep';
+				sep.setAttribute('role', 'separator');
+				el.appendChild(sep);
+				continue;
+			}
+
+			const row = document.createElement('button');
+			row.type = 'button';
+			row.className = 'vqt-menu-item';
+			row.setAttribute('role', 'menuitem');
+
+			if (entry.kind === 'action') {
+				const act = entry.action;
+				row.disabled = !act.isEnabled();
+				if (hasIconOrCheck) {
+					const iconSlot = document.createElement('span');
+					iconSlot.className = 'vqt-menu-icon';
+					if (act.isCheckable()) {
+						iconSlot.classList.add('vqt-menu-check');
+						if (act.isChecked()) iconSlot.textContent = '\u2713';
+					} else if (act.iconSvg()) {
+						iconSlot.innerHTML = act.iconSvg();
+					}
+					row.appendChild(iconSlot);
+				}
+
+				const lbl = document.createElement('span');
+				lbl.className = 'vqt-menu-label';
+				lbl.textContent = act.text();
+				row.appendChild(lbl);
+
+				if (act.shortcut()) {
+					const accel = document.createElement('span');
+					accel.className = 'vqt-menu-accel';
+					accel.textContent = act.shortcut();
+					row.appendChild(accel);
+				}
+
+				row.addEventListener('pointerenter', () => {
+					if (this.openSubmenu) {
+						this.openSubmenu.hideMenu();
+						this.openSubmenu = null;
+					}
+				});
+
+				row.addEventListener('click', (ev) => {
+					ev.stopPropagation();
+					if (!act.isEnabled()) return;
+					this.closeAllRoots();
+					act.trigger();
+				});
+			} else {
+				const sub = entry.menu;
+				row.classList.add('vqt-menu-has-sub');
+				row.setAttribute('aria-haspopup', 'menu');
+
+				if (hasIconOrCheck) {
+					const iconSlot = document.createElement('span');
+					iconSlot.className = 'vqt-menu-icon';
+					if (sub.iconHtml()) iconSlot.innerHTML = sub.iconHtml();
+					row.appendChild(iconSlot);
+				}
+
+				const lbl = document.createElement('span');
+				lbl.className = 'vqt-menu-label';
+				lbl.textContent = sub.title();
+				row.appendChild(lbl);
+
+				const arrow = document.createElement('span');
+				arrow.className = 'vqt-menu-arrow';
+				arrow.textContent = '\u25B8';
+				row.appendChild(arrow);
+
+				const openThisSubmenu = (): void => {
+					if (this.openSubmenu === sub && sub.isPopupOpen()) return;
+					if (this.openSubmenu) {
+						this.openSubmenu.hideMenu();
+						this.openSubmenu = null;
+					}
+					this.openSubmenu = sub;
+					const rect = row.getBoundingClientRect();
+					sub.popup(rect.right - 2, rect.top - 3, true, rect);
+				};
+
+				row.addEventListener('pointerenter', openThisSubmenu);
+				row.addEventListener('click', (ev) => {
+					ev.stopPropagation();
+					openThisSubmenu();
+				});
+			}
+
+			el.appendChild(row);
+		}
+
+		document.body.appendChild(el);
+		const rect = el.getBoundingClientRect();
+		let left = x;
+		if (isSubmenu && anchorRect && left + rect.width > window.innerWidth - 4) {
+			left = Math.max(4, anchorRect.left - rect.width + 2);
+		} else {
+			left = Math.max(4, Math.min(left, window.innerWidth - rect.width - 4));
+		}
+		const top = Math.max(4, Math.min(y, window.innerHeight - rect.height - 4));
+		el.style.left = `${Math.round(left)}px`;
+		el.style.top = `${Math.round(top)}px`;
+		this.popupEl = el;
+
+		if (!isSubmenu) {
+			this.dismissHandler = (ev: PointerEvent) => {
+				if (!this.containsNode(ev.target as Node | null)) {
+					this.hideMenu();
+				}
+			};
+			this.keyHandler = (ev: KeyboardEvent) => {
+				if (ev.key === 'Escape') {
+					ev.preventDefault();
+					ev.stopPropagation();
+					this.hideMenu();
+				}
+			};
+			document.addEventListener('pointerdown', this.dismissHandler, true);
+			window.addEventListener('keydown', this.keyHandler, true);
+		}
+	}
+}

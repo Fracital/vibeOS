@@ -73,7 +73,7 @@ const xfce4AboutCss = `
 .xfce4-about .g-textview > .g-text {
 	background-color: var(--vgtk-color-theme_base_color, var(--gtk-base, #404552));
 }
-.xfce4-about .inline-toolbar {
+.xfce4-about .inline-toolbar:not([hidden]) {
 	display: flex !important;
 	flex-direction: row !important;
 	padding: 6px 0;
@@ -133,7 +133,7 @@ const xfce4AboutCss = `
 	height: 16px !important;
 	flex: 0 0 16px;
 }
-.xfce4-about .xfce4-about-system {
+.xfce4-about .xfce4-about-system:not([hidden]):not([data-vgtk-inactive]) {
 	display: flex !important;
 	flex-direction: row !important;
 	align-items: flex-start !important;
@@ -142,7 +142,7 @@ const xfce4AboutCss = `
 	background-color: transparent;
 	box-sizing: border-box;
 }
-.xfce4-about .xfce4-about-system-logo {
+.xfce4-about .xfce4-about-system-logo:not([hidden]) {
 	flex: 0 0 128px !important;
 	width: 128px !important;
 	display: flex !important;
@@ -157,7 +157,7 @@ const xfce4AboutCss = `
 	object-fit: contain;
 	display: block;
 }
-.xfce4-about .xfce4-about-system-groups {
+.xfce4-about .xfce4-about-system-groups:not([hidden]) {
 	display: flex !important;
 	flex-direction: column !important;
 	gap: 18px;
@@ -165,7 +165,7 @@ const xfce4AboutCss = `
 	min-width: 0;
 	align-self: flex-start !important;
 }
-.xfce4-about .xfce4-about-system-group {
+.xfce4-about .xfce4-about-system-group:not([hidden]) {
 	display: grid !important;
 	grid-template-columns: 118px minmax(0, 1fr);
 	column-gap: 12px;
@@ -230,11 +230,11 @@ function buildSystemTab(icon: (name: string, size: number) => GtkImage): GtkScro
 		[
 			['Xfce Version', '4.20'],
 			['GTK Version', '3.24'],
-			['Kernel Version', 'vibeOS WebAssembly'],
+			['Kernel Version', 'vibeOS 0.1.0'],
 			['Windowing System', 'X11'],
 		],
 		[
-			['CPU', cores ? `WebAssembly Virtual CPU x ${cores}` : 'WebAssembly Virtual CPU'],
+			['CPU', cores ? `Virtual CPU x ${cores}` : 'Virtual CPU'],
 			['Memory', memGb ? `${memGb.toFixed(1)} GiB` : 'Browser Managed'],
 			['GPU', 'WebGL / Software Renderer'],
 		],

@@ -35,7 +35,9 @@ export class WorkspaceSettingsView extends DialogView {
 		this.names = names;
 
 		const margins = this.page('_Margins', true, 6);
-		margins.packStart(label('Margins are areas on the edges of the screen where no window will be placed'));
+		const marginsHint = label('Margins are areas on the edges of the screen where no window will be placed');
+		marginsHint.setProperty('wrap', true);
+		margins.packStart(marginsHint);
 		const grid = new GtkGrid({'row-spacing': 12, 'column-spacing': 12});
 		const spin = (key: string, x: number, y: number) => {
 			const widget = new GtkSpinButton({name: key, lower: 0, upper: 100, step: 1, numeric: true});

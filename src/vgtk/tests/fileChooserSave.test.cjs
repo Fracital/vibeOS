@@ -291,3 +291,107 @@ test('terminal background image filters: All Files, Image Files as the current f
 	assert.equal(plain.getFilterCombo(),undefined,'no filters, no combo in the DOM');
 	dialog.destroy();plain.destroy();
 });
+
+test('GtkFileFilter.toAcceptAttribute translates globs, MIME types, pixbuf formats and wildcards',()=>{
+	const disk=new GtkFileFilter();
+	disk.addPattern('*.iso');disk.addPattern('*.ISO');disk.addPattern('*.img');disk.addPattern('*.vdi');
+	assert.equal(disk.toAcceptAttribute(),'.iso,.img,.vdi');
+	const images=new GtkFileFilter();
+	images.addMimeType('image/*');
+	assert.equal(images.toAcceptAttribute(),'image/*');
+	const pixbuf=new GtkFileFilter();
+	pixbuf.addPixbufFormats();
+	assert.equal(pixbuf.toAcceptAttribute(),'image/png,.png,image/gif,.gif');
+	const all=new GtkFileFilter();
+	all.addPattern('*.txt');all.addPattern('*');
+	assert.equal(all.toAcceptAttribute(),'');
+});
+
+test('Upload button: shown next to Open/Select with writeFile, hidden in save mode, writes/selects and falls back on read-only',async()=>{
+	const files=new Map();
+	const dirs=new Set(['/','/home','/home/user','/home/user/Downloads','/readonly','/tmp']);
+	const listDir=dir=>{
+		const prefix=dir==='/'?'/':dir+'/';
+		const out=[];
+		for(const d of dirs){
+			if(d===dir||!d.startsWith(prefix))continue;
+			const rest=d.slice(prefix.length);
+			if(!rest.includes('/'))out.push(folder(dir,rest));
+		}
+		for(const [p,bytes] of files.entries()){
+			if(!p.startsWith(prefix))continue;
+			const rest=p.slice(prefix.length);
+			if(!rest.includes('/'))out.push(file(dir,rest,{size:bytes.byteLength}));
+		}
+		return out;
+	};
+	const host={
+		makeDirectory:async p=>{dirs.add(p);},
+		writeFile:async(p,data)=>{
+			if(p.startsWith('/readonly/'))throw new Error('EROFS: read-only file system');
+			files.set(p,new Uint8Array(data));
+		},
+	};
+	const save=new GtkFileChooserDialog({action:'save'},host);
+	assert.equal(save.getUploadButton().getProperty('visible'),false,'Upload hidden in save mode');
+	save.destroy();
+
+	const dialog=new GtkFileChooserDialog({action:'open','select-multiple':true},host);
+	assert.equal(dialog.getUploadButton().getProperty('visible'),true,'Upload visible in open mode');
+	assert.deepEqual(
+		dialog.getActionArea().getChildren().map(b=>b.element.textContent),
+		['Cancel','Upload...','Open']
+	);
+	dialog.connect('folder-requested',(_d,path,generation)=>dialog.setDirectory(path,listDir(path),generation));
+	dialog.requestFolder('/home/user');
+
+	const mockFile=(name,text,relPath='')=>({
+		name,
+		webkitRelativePath:relPath,
+		arrayBuffer:async()=>new TextEncoder().encode(text).buffer,
+	});
+	await dialog.uploadFiles([mockFile('hello.txt','hi'),mockFile('data.iso','iso-bytes')]);
+	await flush();
+	assert.equal(files.has('/home/user/hello.txt'),true);
+	assert.equal(files.has('/home/user/data.iso'),true);
+	assert.deepEqual(dialog.getFilenames().sort(),['/home/user/data.iso','/home/user/hello.txt']);
+	assert.equal(dialog.getActionArea().getChildren()[2].getProperty('sensitive'),true);
+
+	// Read-only current directory falls back to /home/user/Downloads
+	dialog.requestFolder('/readonly');
+	await dialog.uploadFiles([mockFile('fallback.txt','ok')]);
+	await flush();
+	assert.equal(files.has('/home/user/Downloads/fallback.txt'),true);
+	assert.equal(dialog.getCurrentFolder(),'/home/user/Downloads');
+	assert.deepEqual(dialog.getFilenames(),['/home/user/Downloads/fallback.txt']);
+	dialog.destroy();
+
+	// Folder mode uploads nested directory structure and selects the uploaded folder
+	const folderDialog=new GtkFileChooserDialog({action:'select-folder'},host);
+	folderDialog.connect('folder-requested',(_d,path,generation)=>folderDialog.setDirectory(path,listDir(path),generation));
+	folderDialog.requestFolder('/home/user');
+	await folderDialog.uploadFiles([mockFile('a.txt','1','myproj/sub/a.txt')]);
+	await flush();
+	assert.equal(dirs.has('/home/user/myproj/sub'),true);
+	assert.equal(files.has('/home/user/myproj/sub/a.txt'),true);
+	folderDialog.destroy();
+
+	// Failing write surfaces inline error status instead of swallowing
+	const failDialog=new GtkFileChooserDialog({action:'open'},{
+		writeFile:async()=>{throw new Error('ENOSPC: no space left');},
+	});
+	failDialog.connect('folder-requested',(_d,path,generation)=>failDialog.setDirectory(path,[],generation));
+	failDialog.requestFolder('/home/user');
+	await failDialog.uploadFiles([mockFile('big.bin','x')]);
+	await flush();
+	const status=failDialog.element.querySelector('.g-filechooser-status');
+	assert.ok(status&&status.classList.contains('error'),'error class set on status bar');
+	assert.match(status.textContent,/ENOSPC/);
+	failDialog.destroy();
+});
+
+test('fileChooserCss inherits theme font without hardcoded px font-size rules',()=>{
+	const style=document.head.querySelector('style[data-vgtk-file-chooser]');
+	assert.ok(style,'chooser style injected');
+	assert.equal(/font-size\s*:\s*\d/.test(style.textContent),false,'no hardcoded px font-size rules');
+});

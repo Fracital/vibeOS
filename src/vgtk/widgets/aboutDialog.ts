@@ -76,7 +76,7 @@ const aboutDialogCss=`
 	align-items: center !important;
 	text-align: center !important;
 }
-.g-aboutdialog .icon-dropshadow {
+.g-aboutdialog .icon-dropshadow:not([hidden]) {
 	width: 128px !important;
 	height: 128px !important;
 	align-self: center !important;
@@ -85,8 +85,8 @@ const aboutDialogCss=`
 	align-items: center !important;
 	justify-content: center !important;
 }
-.g-aboutdialog .icon-dropshadow img,
-.g-aboutdialog img.icon-dropshadow {
+.g-aboutdialog .icon-dropshadow img:not([hidden]),
+.g-aboutdialog img.icon-dropshadow:not([hidden]) {
 	width: 128px !important;
 	height: 128px !important;
 	object-fit: contain !important;
@@ -164,8 +164,8 @@ const aboutDialogCss=`
 	padding: 8px 12px;
 	gap: 4px 12px;
 }
-.vgtk-theme .g-aboutdialog[data-vgtk] .dialog-action-area,
-.g-aboutdialog .dialog-action-area {
+.vgtk-theme .g-aboutdialog[data-vgtk] .dialog-action-area:not([hidden]),
+.g-aboutdialog .dialog-action-area:not([hidden]) {
 	display: flex !important;
 	align-items: center !important;
 	gap: 6px !important;

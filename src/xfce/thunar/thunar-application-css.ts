@@ -11,10 +11,10 @@ export const thunarApplicationCss = `
 .thunar .standard-view.drop-active { border-width: 2px !important; }
 .thunar .split-view-inactive-pane .view { background-color: var(--vgtk-color-theme_unfocused_bg_color) !important; }
 .thunar .g-headerbar .g-toolbar { background: none !important; }
-.thunar .g-toolbar { display: flex !important; align-items: center !important; padding: 2px 4px !important; min-height: 30px !important; }
-.thunar .g-toolbar .g-toolbutton, .thunar .g-toolbar .g-toolitem { display: inline-flex !important; align-items: center !important; align-self: center !important; margin: 0 !important; }
-.thunar .g-toolbar .g-toolbutton > button { display: inline-flex !important; align-items: center !important; justify-content: center !important; min-width: 26px !important; height: 26px !important; min-height: 26px !important; padding: 0 5px !important; margin: 0 !important; box-sizing: border-box !important; }
-.thunar .g-toolbar .g-toolbutton > button img { display: block !important; width: 16px !important; height: 16px !important; max-width: 16px !important; max-height: 16px !important; }
+.thunar .g-toolbar:not([hidden]) { display: flex !important; align-items: center !important; padding: 2px 4px !important; min-height: 30px !important; }
+.thunar .g-toolbar .g-toolbutton:not([hidden]), .thunar .g-toolbar .g-toolitem:not([hidden]) { display: inline-flex !important; align-items: center !important; align-self: center !important; margin: 0 !important; }
+.thunar .g-toolbar .g-toolbutton > button:not([hidden]) { display: inline-flex !important; align-items: center !important; justify-content: center !important; min-width: 26px !important; height: 26px !important; min-height: 26px !important; padding: 0 5px !important; margin: 0 !important; box-sizing: border-box !important; }
+.thunar .g-toolbar .g-toolbutton > button img:not([hidden]) { display: block !important; width: 16px !important; height: 16px !important; max-width: 16px !important; max-height: 16px !important; }
 .thunar .g-toolbar .g-entry { flex: 1 1 auto !important; width: 100% !important; min-width: 0 !important; height: 26px !important; min-height: 26px !important; align-self: center !important; box-sizing: border-box !important; }
 .thunar .sidebar, .thunar .sidebar .g-treeview { user-select: none !important; -webkit-user-select: none !important; }
 .thunar .sidebar .g-treeview:active, .thunar .sidebar .g-treeview.view:active, .thunar .sidebar .g-treeview:focus, .thunar .sidebar .g-treeview.view:focus { background-color: inherit !important; }

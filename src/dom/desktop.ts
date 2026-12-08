@@ -684,8 +684,16 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			if(!(event.currentTarget instanceof Node) || !element.contains(event.currentTarget))return;
 			if(!minimized && !element.hidden)focus();
 		};
-		const trackIframes = () => {
-			for(const frame of element.querySelectorAll('iframe'))frame.addEventListener('focus', onFrameFocus);
+		const trackIframes = (records: MutationRecord[]) => {
+			for(const record of records){
+				for(const node of record.addedNodes){
+					if(!(node instanceof Element))continue;
+					if(node.tagName === 'IFRAME')node.addEventListener('focus', onFrameFocus);
+					else if(node.childElementCount > 0){
+						for(const frame of node.getElementsByTagName('iframe'))frame.addEventListener('focus', onFrameFocus);
+					}
+				}
+			}
 		};
 		const frameObserver = new MutationObserver(trackIframes);
 		frameObserver.observe(content, {childList: true, subtree: true});
@@ -2716,7 +2724,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		clock.title = clock.dataset.tooltip;
 	};
 	refreshClock();
-	window.setInterval(refreshClock, 15000);
+	window.setInterval(() => {
+		if(root.dataset.nativeShell === 'native' || panel.hidden)return;
+		refreshClock();
+	}, 15000);
 	const bootNativeShell = async (): Promise<void> => {
 		try {
 			// xfwm4-settings and the other dialogs write the session's xfconfd;

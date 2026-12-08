@@ -368,10 +368,23 @@ class AppfinderView implements ViewProgram {
 		} else if (this.buttonLaunch.getProperty<boolean>('sensitive')) this.launchClicked();
 	}
 
-	// xfce_appfinder_window_launch_clicked; execute runs in the worker
+	// xfce_appfinder_window_launch_clicked; execute runs in the worker.
+	// Hide the window on the same tick when closing on launch so there is zero
+	// perceived delay waiting for the worker spawn roundtrip.
 	private launchClicked(): void {
-		if (this.expanded) this.context.send('activate', { id: this.selectedId() });
-		else if (this.entry.getText()) this.context.send('activate', { text: this.entry.getText() });
+		if (this.expanded) {
+			const id = this.selectedId();
+			if (id === undefined) return;
+			this.context.send('activate', { id });
+		} else if (this.entry.getText()) {
+			this.context.send('activate', { text: this.entry.getText() });
+		} else {
+			return;
+		}
+		if (!this.keepOpen) {
+			const hostWin = this.context.root.closest<HTMLElement>('.vo-window');
+			if (hostWin) hostWin.classList.add('vo-window-closing');
+		}
 	}
 
 	// xfce_appfinder_window_row_activated
@@ -827,6 +840,10 @@ class AppfinderView implements ViewProgram {
 				// xfce_appfinder_window_execute: error icon on failure, cleared on
 				// success; the tooltip is the GError message or none.
 				const icon = message.payload as { error: boolean; tooltip?: string };
+				if (icon.error) {
+					const hostWin = this.context.root.closest<HTMLElement>('.vo-window');
+					if (hostWin) hostWin.classList.remove('vo-window-closing');
+				}
 				this.entry.setIconFromIconName('primary', icon.error ? iconNames.dialogError : '');
 				this.entry.setIconTooltipText('primary', icon.tooltip ?? '');
 				break;

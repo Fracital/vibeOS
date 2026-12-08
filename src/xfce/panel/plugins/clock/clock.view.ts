@@ -2,7 +2,6 @@
 // GPL-2.0-or-later. The clock toggle button, its label and drawing
 // children, the calendar window and the "Time settings" menu item.
 import { GtkToggleButton, GtkBox, GtkLabel, GtkWindow, GtkCalendar, GtkMenuItem, type GtkWidget } from '../../../../vgtk/index.ts';
-import { applyThemeScope, defaultThemeScope } from '../../../../vgtk/theme/scope.ts';
 import { AnalogView, SegmentedClockView, graphicSize } from './clock-graphic.view.ts';
 import { ClockMode, type ClockState } from './clock.ts';
 
@@ -108,9 +107,6 @@ export class ClockView extends GtkToggleButton {
 
 	// clock_plugin_calendar_show
 	private calendarShow(): void {
-		// Use the desktop GTK theme scope rather than the panel's dark-mode scope
-		// so the calendar popup renders light under Light Arc and dark under Arc-Dark.
-		if (this.calendarWindow) applyThemeScope(this.calendarWindow.element, defaultThemeScope);
 		const date = this.state?.calendar;
 		if (!date || !this.calendar) return;
 		this.calendar.selectMonth(date.month - 1, date.year);

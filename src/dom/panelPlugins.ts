@@ -398,8 +398,12 @@ export const createPanelPlugins = (options: PanelPluginsOptions): PanelManager =
 	// AUTOHIDE_BEHAVIOR_INTELLIGENTLY: hide when a visible window overlaps the
 	// panel's unhidden area, measured from layout rather than the transform.
 	const updateOcclusion = (): void => {
-		const anyVisible = [...panels.values()].some((element) => !element.hidden);
-		const windows = anyVisible
+		const nativeShell = options.root.dataset.nativeShell;
+		if (nativeShell === 'native' || nativeShell === 'booting' || nativeShell === 'starting') return;
+		const anyIntelligent = [...panels.values()].some(
+			(element) => !element.hidden && element.dataset.autohide === 'intelligently'
+		);
+		const windows = anyIntelligent
 			? [...options.windowsLayer.querySelectorAll<HTMLElement>(':scope > .vo-window:not([hidden])')]
 					.map((element) => element.getBoundingClientRect())
 					.filter((bounds) => bounds.width > 0 && bounds.height > 0)
@@ -407,8 +411,10 @@ export const createPanelPlugins = (options: PanelPluginsOptions): PanelManager =
 		for (const [id, element] of panels) {
 			const rect = rects.get(id);
 			const covered =
+				anyIntelligent &&
 				!!rect &&
 				!element.hidden &&
+				element.dataset.autohide === 'intelligently' &&
 				windows.some(
 					(bounds) =>
 						bounds.right > rect.x + 1 &&

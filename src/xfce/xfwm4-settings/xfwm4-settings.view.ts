@@ -79,6 +79,7 @@ export class XfwmSettingsView extends DialogView {
 		style.setProperty('spacing', 12);
 		style.packStart(frame('The_me', themeScroll), false, true);
 		const styleOptions = box(true, 18);
+		styleOptions.element.style.minWidth = '0';
 		const fontBox = box();
 		const font = this.font = new GtkFontButton({hexpand: true});
 		font.element.style.width = '100%';
@@ -94,7 +95,9 @@ export class XfwmSettingsView extends DialogView {
 		this.choiceCombo(alignment, 'title_alignment', titleAlignValues, value => titlebar.setTitleAlignment(value));
 		styleOptions.packStart(frame('Title _alignment', alignment));
 		const layout = this.layoutBox = box();
-		layout.packStart(label('Click and drag the buttons to change the layout'));
+		const layoutHint = label('Click and drag the buttons to change the layout');
+		layoutHint.setProperty('wrap', true);
+		layout.packStart(layoutHint);
 		layout.packStart(titlebar);
 		styleOptions.packStart(frame('Button layout', layout));
 		style.packStart(styleOptions, true, true);

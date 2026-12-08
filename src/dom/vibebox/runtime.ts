@@ -9,6 +9,13 @@ import { QMainWindow, QStatusBar } from '../../vqt/widgets';
 import { vibeBoxStore, vboxIcon } from './model';
 import type { VmConfig, VmState } from './model';
 import { V86Session } from './v86Bridge';
+import {
+	buildAboutDialogContent,
+	isWarningSuppressed,
+	resetAllWarnings,
+	setWarningSuppressed,
+	type VibeBoxWarningKey,
+} from './dialogs';
 
 export interface VmRuntimeCallbacks {
 	openSettings?: (vmId: string, category?: string, parent?: DesktopWindow) => void;
@@ -79,14 +86,16 @@ function formatBytes(bytes: number): string {
 	return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-// GTK-themed menubar with right-aligned VirtualBox Host+ accelerator hints.
+// GTK-themed menubar with 16px PNG icons, nested submenu flyouts, and right-aligned Host+ accelerator hints.
 interface VBoxMenuEntry {
 	label: string;
+	icon?: string;
 	accel?: string;
 	kind?: 'check' | 'radio';
 	checked?: boolean;
 	sensitive?: boolean;
 	activate?: () => void;
+	submenu?: () => VBoxMenuRow[];
 }
 type VBoxMenuRow = VBoxMenuEntry | 'separator';
 interface VBoxMenuSpec {
@@ -141,11 +150,19 @@ function createVBoxMenubar(menus: VBoxMenuSpec[], options: { label: string; onCl
 		mnemonic: string | null;
 	}
 
+	interface OpenSubmenu {
+		popup: HTMLElement;
+		items: OpenItem[];
+		selected: OpenItem | null;
+		parentItem: OpenItem;
+	}
+
 	let open: {
 		index: number;
 		popup: HTMLElement;
 		items: OpenItem[];
 		selected: OpenItem | null;
+		submenu: OpenSubmenu | null;
 		shield: HTMLElement;
 		press: { x: number; y: number } | null;
 		mnemonics: boolean;
@@ -160,6 +177,13 @@ function createVBoxMenubar(menus: VBoxMenuSpec[], options: { label: string; onCl
 
 	const sensitive = (item: OpenItem): boolean => item.entry.sensitive !== false;
 
+	const closeSubmenu = (): void => {
+		if (!open?.submenu) return;
+		open.submenu.popup.remove();
+		open.submenu.parentItem.element.setAttribute('aria-expanded', 'false');
+		open.submenu = null;
+	};
+
 	const select = (item: OpenItem | null): void => {
 		if (!open || open.selected === item) return;
 		open.selected?.element.classList.remove('vo-selected');
@@ -169,22 +193,43 @@ function createVBoxMenubar(menus: VBoxMenuSpec[], options: { label: string; onCl
 		else open.popup.removeAttribute('aria-activedescendant');
 	};
 
+	const selectSub = (item: OpenItem | null): void => {
+		if (!open?.submenu || open.submenu.selected === item) return;
+		open.submenu.selected?.element.classList.remove('vo-selected');
+		open.submenu.selected = item;
+		item?.element.classList.add('vo-selected');
+		if (item) open.submenu.popup.setAttribute('aria-activedescendant', item.element.id);
+		else open.submenu.popup.removeAttribute('aria-activedescendant');
+	};
+
+	const stepList = (
+		items: OpenItem[],
+		current: OpenItem | null,
+		direction: 1 | -1,
+		fromEdge: boolean
+	): OpenItem | null => {
+		const activeItems = items.filter(sensitive);
+		if (!activeItems.length) return null;
+		const index = fromEdge || !current ? -1 : activeItems.indexOf(current);
+		return index < 0
+			? direction > 0
+				? activeItems[0]
+				: activeItems[activeItems.length - 1]
+			: activeItems[(index + direction + activeItems.length) % activeItems.length];
+	};
+
 	const step = (direction: 1 | -1, fromEdge = false): void => {
 		if (!open) return;
-		const items = open.items.filter(sensitive);
-		if (!items.length) return;
-		const index = fromEdge || !open.selected ? -1 : items.indexOf(open.selected);
-		const next =
-			index < 0
-				? direction > 0
-					? items[0]
-					: items[items.length - 1]
-				: items[(index + direction + items.length) % items.length];
-		select(next);
+		if (open.submenu) {
+			selectSub(stepList(open.submenu.items, open.submenu.selected, direction, fromEdge));
+		} else {
+			select(stepList(open.items, open.selected, direction, fromEdge));
+		}
 	};
 
 	const close = (): void => {
 		if (!open) return;
+		closeSubmenu();
 		const { popup, shield, index, focus } = open;
 		open = null;
 		popup.remove();
@@ -203,8 +248,45 @@ function createVBoxMenubar(menus: VBoxMenuSpec[], options: { label: string; onCl
 		options.onClose?.();
 	};
 
+	const openSubmenuFor = (item: OpenItem, focusFirst = false): void => {
+		if (!open || !item.entry.submenu || !sensitive(item)) return;
+		if (open.submenu?.parentItem === item) {
+			if (focusFirst && !open.submenu.selected) {
+				selectSub(stepList(open.submenu.items, null, 1, true));
+			}
+			return;
+		}
+		closeSubmenu();
+		const built = build(item.entry.submenu(), open.mnemonics, true);
+		built.popup.style.zIndex = '12002';
+		document.body.append(built.popup);
+		const anchor = item.element.getBoundingClientRect();
+		const { width, height } = built.popup.getBoundingClientRect();
+		const left =
+			anchor.right + width <= innerWidth - 4
+				? anchor.right - 2
+				: Math.max(4, anchor.left - width + 2);
+		const top = Math.max(4, Math.min(anchor.top - 2, innerHeight - height - 4));
+		built.popup.style.left = `${Math.round(left)}px`;
+		built.popup.style.top = `${Math.round(top)}px`;
+		item.element.setAttribute('aria-expanded', 'true');
+		open.submenu = {
+			popup: built.popup,
+			items: built.items,
+			selected: null,
+			parentItem: item,
+		};
+		if (focusFirst) {
+			selectSub(stepList(built.items, null, 1, true));
+		}
+	};
+
 	const activate = (item: OpenItem): void => {
 		if (!sensitive(item)) return;
+		if (item.entry.submenu) {
+			openSubmenuFor(item, true);
+			return;
+		}
 		close();
 		item.entry.activate?.();
 	};
@@ -216,40 +298,69 @@ function createVBoxMenubar(menus: VBoxMenuSpec[], options: { label: string; onCl
 		if (event.key === 'Alt') {
 			open.mnemonics = true;
 			open.popup.classList.add('vo-mnemonics');
+			open.submenu?.popup.classList.add('vo-mnemonics');
 			bar.classList.add('vo-mnemonics');
 			return;
 		}
-		if (event.key === 'Escape') return close();
+		if (event.key === 'Escape') {
+			if (open.submenu) {
+				closeSubmenu();
+				return;
+			}
+			return close();
+		}
 		if (event.key === 'ArrowDown') return step(1);
 		if (event.key === 'ArrowUp') return step(-1);
 		if (event.key === 'Home') return step(1, true);
 		if (event.key === 'End') return step(-1, true);
-		if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-			const next = (open.index + (event.key === 'ArrowRight' ? 1 : -1) + heads.length) % heads.length;
+		if (event.key === 'ArrowRight') {
+			if (!open.submenu && open.selected?.entry.submenu && sensitive(open.selected)) {
+				openSubmenuFor(open.selected, true);
+				return;
+			}
+			const next = (open.index + 1) % heads.length;
 			show(next, null, true);
 			return;
 		}
+		if (event.key === 'ArrowLeft') {
+			if (open.submenu) {
+				closeSubmenu();
+				return;
+			}
+			const prev = (open.index - 1 + heads.length) % heads.length;
+			show(prev, null, true);
+			return;
+		}
 		if (event.key === 'Enter' || event.key === ' ') {
-			if (open.selected) activate(open.selected);
+			const target = open.submenu ? open.submenu.selected : open.selected;
+			if (target) activate(target);
 			return;
 		}
 		if (event.key.length !== 1 || event.ctrlKey || event.metaKey) return;
 		const key = event.key.toLowerCase();
-		const matches = open.items.filter((item) => item.mnemonic === key && sensitive(item));
+		const activeList = open.submenu ? open.submenu.items : open.items;
+		const matches = activeList.filter((item) => item.mnemonic === key && sensitive(item));
 		if (matches.length === 1) activate(matches[0]);
 		else if (matches.length > 1) {
-			const index = open.selected ? matches.indexOf(open.selected) : -1;
-			select(matches[(index + 1) % matches.length]);
+			const current = open.submenu ? open.submenu.selected : open.selected;
+			const index = current ? matches.indexOf(current) : -1;
+			const next = matches[(index + 1) % matches.length];
+			if (open.submenu) selectSub(next);
+			else select(next);
 		}
 	};
 
-	const build = (rows: VBoxMenuRow[], mnemonics: boolean): { popup: HTMLElement; items: OpenItem[] } => {
+	const build = (
+		rows: VBoxMenuRow[],
+		mnemonics: boolean,
+		isSubmenu = false
+	): { popup: HTMLElement; items: OpenItem[] } => {
 		const popup = document.createElement('div');
 		popup.className = 'vo-window-popup vo-gtk-menu vo-gtk-menubar-menu';
 		popup.classList.toggle('vo-mnemonics', mnemonics);
 		popup.setAttribute('role', 'menu');
 		popup.tabIndex = -1;
-		popup.style.minWidth = '220px';
+		popup.style.minWidth = isSubmenu ? '185px' : '220px';
 		const font = getComputedStyle(bar);
 		popup.style.fontFamily = font.fontFamily;
 		popup.style.fontSize = font.fontSize;
@@ -258,6 +369,7 @@ function createVBoxMenubar(menus: VBoxMenuSpec[], options: { label: string; onCl
 
 		const items: OpenItem[] = [];
 		const hasToggles = rows.some((row) => row !== 'separator' && row.kind);
+		const hasIcons = rows.some((row) => row !== 'separator' && row.icon);
 
 		for (const row of rows) {
 			if (row === 'separator') {
@@ -278,6 +390,10 @@ function createVBoxMenubar(menus: VBoxMenuSpec[], options: { label: string; onCl
 				row.kind === 'check' ? 'menuitemcheckbox' : row.kind === 'radio' ? 'menuitemradio' : 'menuitem'
 			);
 			if (row.kind) node.setAttribute('aria-checked', String(!!row.checked));
+			if (row.submenu) {
+				node.setAttribute('aria-haspopup', 'menu');
+				node.setAttribute('aria-expanded', 'false');
+			}
 			if (row.sensitive === false) node.setAttribute('aria-disabled', 'true');
 
 			if (hasToggles) {
@@ -288,6 +404,21 @@ function createVBoxMenubar(menus: VBoxMenuSpec[], options: { label: string; onCl
 					toggle.dataset.checked = String(!!row.checked);
 				}
 				node.append(toggle);
+			}
+
+			if (hasIcons) {
+				const iconSlot = document.createElement('span');
+				iconSlot.className = 'vibebox-menu-icon';
+				if (row.icon) {
+					const img = document.createElement('img');
+					img.src = VBOX_ICON_URL(row.icon);
+					img.width = 16;
+					img.height = 16;
+					img.alt = '';
+					img.draggable = false;
+					iconSlot.appendChild(img);
+				}
+				node.append(iconSlot);
 			}
 
 			const { node: label, mnemonic } = parseMnemonicLabel(row.label, 'vo-gtk-menu-label');
@@ -303,6 +434,10 @@ function createVBoxMenubar(menus: VBoxMenuSpec[], options: { label: string; onCl
 				accel.style.fontSize = '11px';
 				accel.style.whiteSpace = 'nowrap';
 				node.append(accel);
+			} else if (row.submenu) {
+				const arrow = document.createElement('span');
+				arrow.className = 'vo-gtk-menu-arrow';
+				node.append(arrow);
 			}
 
 			const item: OpenItem = { element: node, entry: row, mnemonic };
@@ -314,7 +449,16 @@ function createVBoxMenubar(menus: VBoxMenuSpec[], options: { label: string; onCl
 				if (open.press && Math.hypot(event.clientX - open.press.x, event.clientY - open.press.y) > 3) {
 					open.press = null;
 				}
-				select(sensitive(item) ? item : null);
+				if (isSubmenu) {
+					selectSub(sensitive(item) ? item : null);
+				} else {
+					select(sensitive(item) ? item : null);
+					if (item.entry.submenu && sensitive(item)) {
+						openSubmenuFor(item, false);
+					} else {
+						closeSubmenu();
+					}
+				}
 			});
 			node.addEventListener('pointerup', (event) => {
 				if (!open) return;
@@ -327,7 +471,10 @@ function createVBoxMenubar(menus: VBoxMenuSpec[], options: { label: string; onCl
 			});
 		}
 
-		popup.addEventListener('pointerleave', () => select(null));
+		popup.addEventListener('pointerleave', () => {
+			if (isSubmenu) selectSub(null);
+			else if (!open?.submenu) select(null);
+		});
 		popup.addEventListener('pointerdown', (event) => {
 			event.preventDefault();
 			event.stopPropagation();
@@ -368,12 +515,13 @@ function createVBoxMenubar(menus: VBoxMenuSpec[], options: { label: string; onCl
 		const previous = open;
 		const mnemonics = keyboard || !!previous?.mnemonics;
 		if (previous) {
+			closeSubmenu();
 			previous.popup.remove();
 			heads[previous.index].head.classList.remove('vo-selected');
 			heads[previous.index].head.setAttribute('aria-expanded', 'false');
 		}
 		const { head, menu } = heads[index];
-		const { popup, items } = build(menu.rows(), mnemonics);
+		const { popup, items } = build(menu.rows(), mnemonics, false);
 		const shield = previous?.shield ?? makeShield();
 		if (!previous) document.body.append(shield);
 		document.body.append(popup);
@@ -383,6 +531,7 @@ function createVBoxMenubar(menus: VBoxMenuSpec[], options: { label: string; onCl
 			popup,
 			items,
 			selected: null,
+			submenu: null,
 			shield,
 			press: press ?? previous?.press ?? null,
 			mnemonics,
@@ -519,6 +668,8 @@ export function launchVmRuntime(
 
 	let vm: VmConfig = initialVm;
 	let session = new V86Session(vm);
+	let allowClose = false;
+	let requestCloseDialog: (() => void) | null = null;
 
 	const win = api.openWindow({
 		title: `${vm.name} [Running] - vibeBox`,
@@ -529,6 +680,15 @@ export function launchVmRuntime(
 		minWidth: 420,
 		minHeight: 320,
 		resizable: true,
+		beforeClose: () => {
+			if (allowClose) return true;
+			const st = vibeBoxStore.getState(vmId);
+			if (st === 'running' || st === 'paused') {
+				requestCloseDialog?.();
+				return false;
+			}
+			return true;
+		},
 		render: (windowHandle) => {
 			let closed = false;
 			let preserveSavedState = false;
@@ -538,12 +698,14 @@ export function launchVmRuntime(
 			let fullscreenMode = false;
 			let scalePercent = vm.scalePercent || 100;
 			let keybarOpen = false;
-			let sharedClipboard = false;
+			let sharedClipboardMode: 'disabled' | 'host-to-guest' | 'guest-to-host' | 'bidirectional' = 'disabled';
+			let dragAndDropMode: 'disabled' | 'host-to-guest' | 'guest-to-host' | 'bidirectional' = 'disabled';
 			let mouseIntegration = true;
 			let guestAbsoluteMouse = false;
 			let hostKeyHeld = false;
 			let hostKeyComboUsed = false;
 			let activeModal: HTMLElement | null = null;
+			let closeDialogOpen = false;
 			let previewTickCounter = 0;
 
 			// Pure-black 640x480 VGA BIOS splash state
@@ -843,10 +1005,18 @@ export function launchVmRuntime(
 				}
 			});
 
-			// Real VirtualBox dims/desaturates the guest screen when paused (no invented overlay banner)
+			// Real VirtualBox dims/desaturates the guest screen when paused or while Close Virtual Machine dialog is open
 			const syncPauseOverlay = (): void => {
-				const isPaused = session.isPaused();
-				screenEl.style.filter = isPaused ? 'grayscale(1)' : '';
+				if (closeDialogOpen) {
+					screenEl.style.filter = 'grayscale(100%) brightness(0.65)';
+					biosOverlay.style.filter = 'grayscale(100%) brightness(0.65)';
+				} else if (session.isPaused()) {
+					screenEl.style.filter = 'grayscale(1)';
+					biosOverlay.style.filter = '';
+				} else {
+					screenEl.style.filter = '';
+					biosOverlay.style.filter = '';
+				}
 			};
 
 			// Full-screen VirtualBox-style bottom hover mini-toolbar
@@ -1064,8 +1234,8 @@ export function launchVmRuntime(
 				applyDisplayScale();
 			};
 
-			const toggleFullscreenMode = (): void => {
-				fullscreenMode = !fullscreenMode;
+			const applyFullscreenMode = (enable: boolean): void => {
+				fullscreenMode = enable;
 				if (fullscreenMode) {
 					if (!windowHandle.isMaximized()) windowHandle.toggleMaximize();
 					if (document.fullscreenElement !== mainWin.element && mainWin.element.requestFullscreen) {
@@ -1073,7 +1243,7 @@ export function launchVmRuntime(
 							// Fallback to maximized desktop window if browser fullscreen is blocked.
 						});
 					}
-					showStatus('Full-screen mode enabled (press Host+F to exit)');
+					showStatus(`Full-screen mode enabled (press ${hostKeyLabel(vm.hostKey)}+F to exit)`);
 				} else {
 					if (document.fullscreenElement === mainWin.element && document.exitFullscreen) {
 						void document.exitFullscreen().catch(() => {});
@@ -1082,6 +1252,26 @@ export function launchVmRuntime(
 					showStatus('Exited full-screen mode');
 				}
 				applyChromeVisibility();
+			};
+
+			const toggleFullscreenMode = (): void => {
+				if (fullscreenMode) {
+					applyFullscreenMode(false);
+					return;
+				}
+				if (isWarningSuppressed('confirmFullscreenMode')) {
+					applyFullscreenMode(true);
+					return;
+				}
+				openWarningDialog({
+					title: 'vibeBox - Information',
+					iconFile: 'VirtualBox_32px.png',
+					message: 'You are about to switch the virtual machine window into Full-screen mode.',
+					detail: `You can switch back at any time by pressing ${hostKeyLabel(vm.hostKey)}+F.`,
+					warningKey: 'confirmFullscreenMode',
+					confirmLabel: 'Switch',
+					onConfirm: () => applyFullscreenMode(true),
+				});
 			};
 
 			const onDocumentFullscreenChange = (): void => {
@@ -1094,17 +1284,38 @@ export function launchVmRuntime(
 			document.addEventListener('fullscreenchange', onDocumentFullscreenChange);
 
 			const toggleSeamlessMode = (): void => {
-				seamlessMode = !seamlessMode;
-				applyChromeVisibility();
-				showStatus(seamlessMode ? 'Seamless chrome-less mode enabled (Host+L to exit)' : 'Seamless mode disabled');
+				showStatus('Seamless mode requires Guest Additions');
+			};
+
+			const applyScaledMode = (enable: boolean): void => {
+				scaledMode = enable;
+				autoResizeGuest = enable;
+				applyDisplayScale();
+				showStatus(
+					scaledMode
+						? `Scaled mode enabled (press ${hostKeyLabel(vm.hostKey)}+C to exit)`
+						: `Fixed scale: ${scalePercent}%`
+				);
 			};
 
 			const toggleScaledMode = (): void => {
-				scaledMode = !scaledMode;
-				if (scaledMode) autoResizeGuest = true;
-				else autoResizeGuest = false;
-				applyDisplayScale();
-				showStatus(scaledMode ? 'Scaled mode enabled (fit to window)' : `Fixed scale: ${scalePercent}%`);
+				if (scaledMode) {
+					applyScaledMode(false);
+					return;
+				}
+				if (isWarningSuppressed('confirmScaledMode')) {
+					applyScaledMode(true);
+					return;
+				}
+				openWarningDialog({
+					title: 'vibeBox - Information',
+					iconFile: 'VirtualBox_32px.png',
+					message: 'You are about to switch the virtual machine window into Scaled mode.',
+					detail: `You can switch back at any time by pressing ${hostKeyLabel(vm.hostKey)}+C.`,
+					warningKey: 'confirmScaledMode',
+					confirmLabel: 'Switch',
+					onConfirm: () => applyScaledMode(true),
+				});
 			};
 
 			const toggleAutoResizeGuest = (): void => {
@@ -1450,6 +1661,10 @@ export function launchVmRuntime(
 
 			// Modal helpers
 			const closeActiveModal = (): void => {
+				if (closeDialogOpen) {
+					closeDialogOpen = false;
+					syncPauseOverlay();
+				}
 				if (activeModal) {
 					activeModal.remove();
 					activeModal = null;
@@ -1457,13 +1672,18 @@ export function launchVmRuntime(
 				}
 			};
 
-			const showModal = (title: string, bodyEl: HTMLElement, footerButtons: HTMLElement[]): void => {
+			const showModal = (
+				title: string,
+				bodyEl: HTMLElement,
+				footerButtons: HTMLElement[],
+				extraClass?: string
+			): void => {
 				closeActiveModal();
 				const backdrop = document.createElement('div');
 				backdrop.className = 'vibebox-modal-backdrop';
 
 				const dialog = document.createElement('div');
-				dialog.className = 'vibebox-modal';
+				dialog.className = extraClass ? `vibebox-modal ${extraClass}` : 'vibebox-modal';
 				dialog.setAttribute('role', 'dialog');
 				dialog.setAttribute('aria-modal', 'true');
 
@@ -1488,66 +1708,173 @@ export function launchVmRuntime(
 				activeModal = backdrop;
 			};
 
-			// Authentic VirtualBox "Close Virtual Machine" dialog
-			const openCloseVmDialog = (): void => {
-				const content = document.createElement('div');
-				content.className = 'vibebox-close-dialog';
+			const openWarningDialog = (opts: {
+				title: string;
+				iconFile: string;
+				message: string;
+				detail: string;
+				warningKey: VibeBoxWarningKey;
+				confirmLabel: string;
+				onConfirm: () => void;
+			}): void => {
+				const body = document.createElement('div');
+				body.className = 'vibebox-confirm-body';
+				body.style.padding = '0';
 
-				const lead = document.createElement('p');
-				lead.className = 'vibebox-modal-lead';
-				lead.textContent = `You want to close the virtual machine "${vm.name}":`;
-				content.appendChild(lead);
+				const icon = document.createElement('img');
+				icon.className = 'vb-icon vibebox-confirm-icon';
+				icon.src = VBOX_ICON_URL(opts.iconFile);
+				icon.width = 32;
+				icon.height = 32;
+				icon.alt = '';
+				icon.draggable = false;
 
-				const options: Array<{ value: 'save' | 'acpi' | 'poweroff'; label: string; desc: string }> = [
-					{
-						value: 'save',
-						label: 'Save the machine state',
-						desc: 'Next time this machine is started, it will be restored from the saved state and continue execution.',
-					},
-					{
-						value: 'acpi',
-						label: 'Send the shutdown signal',
-						desc: 'Sends an ACPI power button signal so the guest OS can perform a clean shutdown.',
-					},
-					{
-						value: 'poweroff',
-						label: 'Power off the machine',
-						desc: 'Immediately powers off the virtual machine without a clean guest shutdown.',
-					},
-				];
+				const textCol = document.createElement('div');
+				textCol.className = 'vibebox-confirm-text';
 
-				let selected: 'save' | 'acpi' | 'poweroff' = 'poweroff';
-				const radioName = `vibebox-close-mode-${vmId}`;
+				const msg = document.createElement('p');
+				msg.className = 'vibebox-confirm-msg';
+				msg.textContent = opts.message;
 
-				for (const opt of options) {
-					const row = document.createElement('label');
-					row.className = 'vibebox-radio-row';
-					const radio = document.createElement('input');
-					radio.type = 'radio';
-					radio.name = radioName;
-					radio.value = opt.value;
-					radio.checked = opt.value === selected;
-					radio.addEventListener('change', () => {
-						if (radio.checked) selected = opt.value;
-					});
-					const textWrap = document.createElement('div');
-					textWrap.className = 'vibebox-radio-text';
-					const strong = document.createElement('div');
-					strong.className = 'vibebox-radio-label';
-					strong.textContent = opt.label;
-					const small = document.createElement('div');
-					small.className = 'vibebox-radio-desc';
-					small.textContent = opt.desc;
-					textWrap.append(strong, small);
-					row.append(radio, textWrap);
-					content.appendChild(row);
-				}
+				const detail = document.createElement('p');
+				detail.className = 'vibebox-confirm-detail';
+				detail.textContent = opts.detail;
+
+				const checkLabel = document.createElement('label');
+				checkLabel.className = 'vqt-checkbox vibebox-suppress-check';
+				const cb = document.createElement('input');
+				cb.type = 'checkbox';
+				const cbSpan = document.createElement('span');
+				cbSpan.textContent = 'Do not show this message again';
+				checkLabel.append(cb, cbSpan);
+
+				textCol.append(msg, detail, checkLabel);
+				body.append(icon, textCol);
+
+				const confirmBtn = document.createElement('button');
+				confirmBtn.type = 'button';
+				confirmBtn.className = 'vqt-pushbutton vqt-default';
+				confirmBtn.textContent = opts.confirmLabel;
+				confirmBtn.addEventListener('click', () => {
+					if (cb.checked) setWarningSuppressed(opts.warningKey, true);
+					closeActiveModal();
+					opts.onConfirm();
+				});
 
 				const cancelBtn = document.createElement('button');
 				cancelBtn.type = 'button';
 				cancelBtn.className = 'vqt-pushbutton';
 				cancelBtn.textContent = 'Cancel';
 				cancelBtn.addEventListener('click', closeActiveModal);
+
+				showModal(opts.title, body, [confirmBtn, cancelBtn]);
+			};
+
+			// Authentic VirtualBox 7.0 UICloseMachineDialog with dimmed grayscale framebuffer
+			const openCloseVmDialog = (): void => {
+				if (closed) return;
+				const snaps = vibeBoxStore.getSnapshots(vmId);
+				const latestSnap = snaps.length > 0 ? snaps[snaps.length - 1] : null;
+
+				const content = document.createElement('div');
+				content.className = 'vibebox-close-dialog';
+
+				const icon = document.createElement('img');
+				icon.className = 'vb-icon vibebox-close-icon';
+				icon.src = VBOX_ICON_URL('VirtualBox_32px.png');
+				icon.width = 32;
+				icon.height = 32;
+				icon.alt = '';
+				icon.draggable = false;
+
+				const main = document.createElement('div');
+				main.className = 'vibebox-close-main';
+
+				const lead = document.createElement('p');
+				lead.className = 'vibebox-modal-lead';
+				lead.style.margin = '0';
+				lead.textContent = 'You want to:';
+				main.appendChild(lead);
+
+				const optionsWrap = document.createElement('div');
+				optionsWrap.className = 'vibebox-close-options';
+
+				const options: Array<{
+					value: 'save' | 'acpi' | 'poweroff';
+					label: string;
+					iconFile: string;
+				}> = [
+					{
+						value: 'save',
+						label: 'Save the machine state',
+						iconFile: 'state_saved_16px.png',
+					},
+					{
+						value: 'acpi',
+						label: 'Send the shutdown signal',
+						iconFile: 'vm_poweroff_16px.png',
+					},
+					{
+						value: 'poweroff',
+						label: 'Power off the machine',
+						iconFile: 'state_powered_off_16px.png',
+					},
+				];
+
+				let selected: 'save' | 'acpi' | 'poweroff' = 'poweroff';
+				const radioName = `vibebox-close-mode-${vmId}`;
+
+				const restoreCheckLabel = document.createElement('label');
+				restoreCheckLabel.className = 'vqt-checkbox vibebox-close-subcheck';
+				const restoreCheck = document.createElement('input');
+				restoreCheck.type = 'checkbox';
+				const restoreText = document.createElement('span');
+				restoreText.textContent = latestSnap
+					? `Restore current snapshot '${latestSnap.name}'`
+					: 'Restore current snapshot';
+				restoreCheckLabel.append(restoreCheck, restoreText);
+
+				const syncRestoreCheckState = (): void => {
+					const enabled = Boolean(latestSnap && selected === 'poweroff');
+					restoreCheck.disabled = !enabled;
+					if (!enabled) restoreCheck.checked = false;
+					restoreCheckLabel.classList.toggle('vqt-disabled', !enabled);
+				};
+
+				for (const opt of options) {
+					const row = document.createElement('label');
+					row.className = 'vibebox-close-radio-row';
+					const radio = document.createElement('input');
+					radio.type = 'radio';
+					radio.name = radioName;
+					radio.value = opt.value;
+					radio.checked = opt.value === selected;
+					radio.addEventListener('change', () => {
+						if (radio.checked) {
+							selected = opt.value;
+							syncRestoreCheckState();
+						}
+					});
+					const optIcon = document.createElement('img');
+					optIcon.className = 'vb-icon';
+					optIcon.src = VBOX_ICON_URL(opt.iconFile);
+					optIcon.width = 16;
+					optIcon.height = 16;
+					optIcon.alt = '';
+					optIcon.draggable = false;
+
+					const labelSpan = document.createElement('span');
+					labelSpan.className = 'vibebox-close-radio-label';
+					labelSpan.textContent = opt.label;
+
+					row.append(radio, optIcon, labelSpan);
+					optionsWrap.appendChild(row);
+				}
+
+				syncRestoreCheckState();
+				optionsWrap.appendChild(restoreCheckLabel);
+				main.appendChild(optionsWrap);
+				content.append(icon, main);
 
 				const okBtn = document.createElement('button');
 				okBtn.type = 'button';
@@ -1579,6 +1906,7 @@ export function launchVmRuntime(
 								return;
 							}
 							closeActiveModal();
+							allowClose = true;
 							windowHandle.close();
 							return;
 						}
@@ -1589,22 +1917,19 @@ export function launchVmRuntime(
 							return;
 						}
 
+						if (restoreCheck.checked && latestSnap?.stateBytes) {
+							try {
+								await session.restoreState(latestSnap.stateBytes.slice(0));
+							} catch {
+								// ignore restore errors during power off
+							}
+						}
+
 						closeActiveModal();
+						allowClose = true;
 						windowHandle.close();
 					})();
 				});
-
-				showModal('Close Virtual Machine', content, [cancelBtn, okBtn]);
-			};
-
-			// Authentic VirtualBox Reset Confirmation Dialog
-			const openResetConfirmDialog = (): void => {
-				if (!session.getInstance()) return;
-				const content = document.createElement('div');
-				const msg = document.createElement('p');
-				msg.className = 'vibebox-modal-lead';
-				msg.textContent = `Are you sure you want to reset the virtual machine "${vm.name}"? Any unsaved data in the guest will be lost.`;
-				content.appendChild(msg);
 
 				const cancelBtn = document.createElement('button');
 				cancelBtn.type = 'button';
@@ -1612,21 +1937,37 @@ export function launchVmRuntime(
 				cancelBtn.textContent = 'Cancel';
 				cancelBtn.addEventListener('click', closeActiveModal);
 
-				const resetBtn = document.createElement('button');
-				resetBtn.type = 'button';
-				resetBtn.className = 'vqt-pushbutton vqt-default';
-				resetBtn.textContent = 'Reset';
-				resetBtn.addEventListener('click', () => {
-					closeActiveModal();
-					startBiosSplash();
-					session.reset();
-					emulatorReady = true;
-					syncPauseOverlay();
-					showStatus('Machine reset');
-					updateWindowTitle();
-				});
+				showModal('Close Virtual Machine', content, [okBtn, cancelBtn]);
+				closeDialogOpen = true;
+				syncPauseOverlay();
+			};
+			requestCloseDialog = openCloseVmDialog;
 
-				showModal('vibeBox - Question', content, [cancelBtn, resetBtn]);
+			// Authentic VirtualBox Reset Confirmation Dialog (toggleable via "Do not show this message again")
+			const performReset = (): void => {
+				startBiosSplash();
+				session.reset();
+				emulatorReady = true;
+				syncPauseOverlay();
+				showStatus('Machine reset');
+				updateWindowTitle();
+			};
+
+			const openResetConfirmDialog = (): void => {
+				if (!session.getInstance()) return;
+				if (isWarningSuppressed('confirmReset')) {
+					performReset();
+					return;
+				}
+				openWarningDialog({
+					title: 'vibeBox - Question',
+					iconFile: 'vm_reset_16px.png',
+					message: `Are you sure you want to reset the machine "${vm.name}"?`,
+					detail: 'This will cause any unsaved data in the guest operating system to be lost.',
+					warningKey: 'confirmReset',
+					confirmLabel: 'Reset',
+					onConfirm: performReset,
+				});
 			};
 
 			// Authentic VirtualBox Session Information Dialog
@@ -1746,16 +2087,33 @@ export function launchVmRuntime(
 				nameInput.select();
 			};
 
-			const openAboutDialog = (): void => {
+			const openHelpContentsDialog = (): void => {
 				const content = document.createElement('div');
-				content.className = 'vibebox-about-dialog';
-				content.innerHTML =
-					`<div class="vibebox-about-head"><div>` +
-					`<div class="vibebox-about-title">vibeBox Virtual Machine</div>` +
-					`<div class="vibebox-about-sub">v86 x86 Virtualizer on vibeOS</div>` +
-					`</div></div>` +
-					`<p class="vibebox-about-text">Running <strong>${vm.name}</strong> with ${vm.memoryMb} MB RAM, ` +
-					`${vm.vgaMemoryMb} MB VGA memory, and virtual networking.</p>`;
+				content.style.display = 'flex';
+				content.style.flexDirection = 'column';
+				content.style.gap = '8px';
+				const heading = document.createElement('div');
+				heading.style.fontWeight = '700';
+				heading.textContent = 'vibeBox Virtual Machine Help';
+				const p = document.createElement('p');
+				p.style.margin = '0';
+				p.style.lineHeight = '1.45';
+				p.textContent =
+					`Press ${hostKeyLabel(vm.hostKey)} to release pointer capture. ` +
+					`Use ${hostKeyLabel(vm.hostKey)}+F for Full-screen Mode, ${hostKeyLabel(vm.hostKey)}+C for Scaled Mode, ` +
+					`${hostKeyLabel(vm.hostKey)}+A to Adjust Window Size, and ${hostKeyLabel(vm.hostKey)}+Q to close the virtual machine.`;
+				content.append(heading, p);
+
+				const closeBtn = document.createElement('button');
+				closeBtn.type = 'button';
+				closeBtn.className = 'vqt-pushbutton vqt-default';
+				closeBtn.textContent = 'Close';
+				closeBtn.addEventListener('click', closeActiveModal);
+				showModal('vibeBox Help Contents', content, [closeBtn]);
+			};
+
+			const openAboutDialog = (): void => {
+				const content = buildAboutDialogContent();
 
 				const okBtn = document.createElement('button');
 				okBtn.type = 'button';
@@ -1763,7 +2121,7 @@ export function launchVmRuntime(
 				okBtn.textContent = 'Close';
 				okBtn.addEventListener('click', closeActiveModal);
 
-				showModal('About vibeBox', content, [okBtn]);
+				showModal('About vibeBox', content, [okBtn], 'vibebox-modal-about');
 			};
 
 			const triggerAcpiShutdown = (closeAfter = false): void => {
@@ -1776,12 +2134,24 @@ export function launchVmRuntime(
 				}
 				if (closeAfter) {
 					window.setTimeout(() => {
-						if (!closed) windowHandle.close();
+						if (!closed) {
+							allowClose = true;
+							windowHandle.close();
+						}
 					}, 900);
 				}
 			};
 
-			// Exact VirtualBox Runtime Menu Bar: Machine, View, Input, Devices, Help
+			const ejectStorageSlot = (slot: 'cdrom' | 'fda'): void => {
+				const nextStorage = { ...vm.storage };
+				delete nextStorage[slot];
+				vm = { ...vm, storage: nextStorage };
+				vibeBoxStore.upsertVm(vm);
+				syncLeds();
+				showStatus(slot === 'cdrom' ? 'Removed optical disk from virtual drive' : 'Removed floppy disk from virtual drive');
+			};
+
+			// Authentic VirtualBox 7.0 Runtime Menu Bar: Machine, View, Input, Devices, Help
 			const menubar = createVBoxMenubar(
 				[
 					{
@@ -1789,24 +2159,28 @@ export function launchVmRuntime(
 						rows: (): VBoxMenuRow[] => [
 							{
 								label: '_Settings...',
+								icon: 'vm_settings_32px.png',
 								accel: 'Host+S',
 								sensitive: Boolean(callbacks?.openSettings),
 								activate: () => callbacks?.openSettings?.(vmId, undefined, windowHandle),
 							},
 							{
 								label: 'Take _Snapshot...',
+								icon: 'snapshot_take_32px.png',
 								accel: 'Host+T',
 								sensitive: Boolean(session.getInstance()),
 								activate: openTakeSnapshotDialog,
 							},
 							{
 								label: 'Session _Information...',
+								icon: 'machine_details_manager_16px.png',
 								accel: 'Host+N',
 								activate: openSessionInfoDialog,
 							},
 							'separator',
 							{
 								label: '_Pause',
+								icon: 'vm_pause_16px.png',
 								accel: 'Host+P',
 								kind: 'check',
 								checked: session.isPaused(),
@@ -1815,19 +2189,22 @@ export function launchVmRuntime(
 							},
 							{
 								label: '_Reset',
+								icon: 'vm_reset_16px.png',
 								accel: 'Host+R',
 								sensitive: Boolean(session.getInstance()),
 								activate: openResetConfirmDialog,
 							},
-							'separator',
 							{
 								label: '_ACPI Shutdown',
+								icon: 'vm_poweroff_16px.png',
 								accel: 'Host+H',
 								sensitive: Boolean(session.getInstance()),
 								activate: () => triggerAcpiShutdown(false),
 							},
+							'separator',
 							{
 								label: '_Close...',
+								icon: 'vm_poweroff_16px.png',
 								accel: 'Host+Q',
 								activate: openCloseVmDialog,
 							},
@@ -1848,6 +2225,7 @@ export function launchVmRuntime(
 								accel: 'Host+L',
 								kind: 'check',
 								checked: seamlessMode,
+								sensitive: false,
 								activate: toggleSeamlessMode,
 							},
 							{
@@ -1873,32 +2251,72 @@ export function launchVmRuntime(
 							'separator',
 							{
 								label: 'Take Screensh_ot...',
+								icon: 'video_capture_16px.png',
 								accel: 'Host+E',
 								activate: takeScreenshot,
 							},
 							'separator',
 							{
-								label: 'Virtual Screen 1: Auto-fit',
-								kind: 'radio',
-								checked: scaledMode || autoResizeGuest,
-								activate: () => setVirtualScreenScale('auto'),
+								label: 'Virtual Screen _1',
+								icon: 'vrdp_24px.png',
+								submenu: (): VBoxMenuRow[] => [
+									{
+										label: 'Auto-fit',
+										kind: 'radio',
+										checked: scaledMode || autoResizeGuest,
+										activate: () => setVirtualScreenScale('auto'),
+									},
+									'separator',
+									...([100, 125, 150, 175, 200] as const).map((pct): VBoxMenuRow => ({
+										label: `Scale to ${pct}%`,
+										kind: 'radio',
+										checked: !scaledMode && !autoResizeGuest && scalePercent === pct,
+										activate: () => setVirtualScreenScale(pct),
+									})),
+								],
 							},
-							...([100, 125, 150, 175, 200] as const).map((pct): VBoxMenuRow => ({
-								label: `Virtual Screen 1: Scale to ${pct}%`,
-								kind: 'radio',
-								checked: !scaledMode && !autoResizeGuest && scalePercent === pct,
-								activate: () => setVirtualScreenScale(pct),
-							})),
 							'separator',
 							{
-								label: 'Show _Keyboard Input Bar',
-								kind: 'check',
-								checked: keybarOpen,
-								activate: () => {
-									keybarOpen = !keybarOpen;
-									keybarEl.hidden = !keybarOpen;
-									if (keybarOpen) keyInput.focus();
-								},
+								label: '_Menu Bar',
+								icon: 'interface_24px.png',
+								submenu: (): VBoxMenuRow[] => [
+									{
+										label: 'Menu Bar Settings...',
+										sensitive: Boolean(callbacks?.openSettings),
+										activate: () => callbacks?.openSettings?.(vmId, 'user-interface', windowHandle),
+									},
+									{
+										label: 'Show Menu Bar',
+										kind: 'check',
+										checked: vm.showMenubar,
+										activate: () => {
+											vm = { ...vm, showMenubar: !vm.showMenubar };
+											vibeBoxStore.upsertVm(vm);
+											applyChromeVisibility();
+										},
+									},
+								],
+							},
+							{
+								label: 'Status _Bar',
+								icon: 'interface_24px.png',
+								submenu: (): VBoxMenuRow[] => [
+									{
+										label: 'Status Bar Settings...',
+										sensitive: Boolean(callbacks?.openSettings),
+										activate: () => callbacks?.openSettings?.(vmId, 'user-interface', windowHandle),
+									},
+									{
+										label: 'Show Status Bar',
+										kind: 'check',
+										checked: vm.showStatusbar,
+										activate: () => {
+											vm = { ...vm, showStatusbar: !vm.showStatusbar };
+											vibeBoxStore.upsertVm(vm);
+											applyChromeVisibility();
+										},
+									},
+								],
 							},
 						],
 					},
@@ -1906,47 +2324,60 @@ export function launchVmRuntime(
 						label: '_Input',
 						rows: (): VBoxMenuRow[] => [
 							{
-								label: 'Keyboard: Insert _Ctrl-Alt-Del',
-								accel: 'Host+Del',
-								sensitive: Boolean(session.getInstance()),
-								activate: () => {
-									void session.sendCtrlAltDel();
-									showStatus('Sent Ctrl+Alt+Del');
-								},
+								label: '_Keyboard',
+								icon: 'hostkey_16px.png',
+								submenu: (): VBoxMenuRow[] => [
+									{
+										label: 'Keyboard Settings...',
+										sensitive: Boolean(callbacks?.openSettings),
+										activate: () => callbacks?.openSettings?.(vmId, 'user-interface', windowHandle),
+									},
+									'separator',
+									{
+										label: 'Insert _Ctrl-Alt-Del',
+										accel: 'Host+Del',
+										sensitive: Boolean(session.getInstance()),
+										activate: () => {
+											void session.sendCtrlAltDel();
+											showStatus('Sent Ctrl+Alt+Del');
+										},
+									},
+									{
+										label: 'Insert Ctrl-Alt-_Backspace',
+										accel: 'Host+Backspace',
+										sensitive: Boolean(session.getInstance()),
+										activate: () => {
+											void session.sendCtrlAltBackspace();
+											showStatus('Sent Ctrl+Alt+Backspace');
+										},
+									},
+									{
+										label: 'Insert _F12 (Boot Menu)',
+										activate: () => {
+											if (splashPhase !== 'hidden') {
+												openBootMenu();
+											} else {
+												void session.sendScancodes([0x58, 0xd8]);
+												showStatus('Sent F12');
+											}
+										},
+									},
+									'separator',
+									{
+										label: '_Soft Keyboard',
+										kind: 'check',
+										checked: keybarOpen,
+										activate: () => {
+											keybarOpen = !keybarOpen;
+											keybarEl.hidden = !keybarOpen;
+											if (keybarOpen) keyInput.focus();
+										},
+									},
+								],
 							},
-							{
-								label: 'Keyboard: Insert Ctrl-Alt-_Backspace',
-								accel: 'Host+Backspace',
-								sensitive: Boolean(session.getInstance()),
-								activate: () => {
-									void session.sendCtrlAltBackspace();
-									showStatus('Sent Ctrl+Alt+Backspace');
-								},
-							},
-							{
-								label: 'Keyboard: Insert _F12 (Boot Menu)',
-								activate: () => {
-									if (splashPhase !== 'hidden') {
-										openBootMenu();
-									} else {
-										void session.sendScancodes([0x58, 0xd8]);
-										showStatus('Sent F12');
-									}
-								},
-							},
-							{
-								label: 'Keyboard: _Soft Keyboard...',
-								kind: 'check',
-								checked: keybarOpen,
-								activate: () => {
-									keybarOpen = !keybarOpen;
-									keybarEl.hidden = !keybarOpen;
-									if (keybarOpen) keyInput.focus();
-								},
-							},
-							'separator',
 							{
 								label: '_Mouse Integration',
+								icon: 'mouse_can_seamless_16px.png',
 								accel: 'Host+I',
 								kind: 'check',
 								checked: mouseIntegration,
@@ -1958,50 +2389,191 @@ export function launchVmRuntime(
 						label: '_Devices',
 						rows: (): VBoxMenuRow[] => [
 							{
-								label: `Optical _Drives (${vm.storage.cdrom?.label || 'Empty'})...`,
-								sensitive: Boolean(callbacks?.openSettings),
-								activate: () => callbacks?.openSettings?.(vmId, 'storage', windowHandle),
+								label: '_Optical Drives',
+								icon: 'cd_16px.png',
+								submenu: (): VBoxMenuRow[] => [
+									{
+										label: vm.storage.cdrom?.label || '[Empty]',
+										sensitive: false,
+									},
+									'separator',
+									{
+										label: 'Choose a disk file...',
+										sensitive: Boolean(callbacks?.openSettings),
+										activate: () => callbacks?.openSettings?.(vmId, 'storage', windowHandle),
+									},
+									{
+										label: 'Remove disk from virtual drive',
+										sensitive: Boolean(vm.storage.cdrom && vm.storage.cdrom.source !== 'none'),
+										activate: () => ejectStorageSlot('cdrom'),
+									},
+								],
+							},
+							{
+								label: '_Floppy Drives',
+								icon: 'fd_16px.png',
+								submenu: (): VBoxMenuRow[] => [
+									{
+										label: vm.storage.fda?.label || '[Empty]',
+										sensitive: false,
+									},
+									'separator',
+									{
+										label: 'Choose a disk file...',
+										sensitive: Boolean(callbacks?.openSettings),
+										activate: () => callbacks?.openSettings?.(vmId, 'storage', windowHandle),
+									},
+									{
+										label: 'Remove disk from virtual drive',
+										sensitive: Boolean(vm.storage.fda && vm.storage.fda.source !== 'none'),
+										activate: () => ejectStorageSlot('fda'),
+									},
+								],
+							},
+							{
+								label: '_Audio',
+								icon: 'audio_16px.png',
+								submenu: (): VBoxMenuRow[] => [
+									{
+										label: 'Audio Output',
+										kind: 'check',
+										checked: !session.isAudioMuted(),
+										activate: toggleAudioMute,
+									},
+									{
+										label: 'Audio Input',
+										kind: 'check',
+										checked: false,
+										sensitive: false,
+									},
+									'separator',
+									{
+										label: 'Audio Settings...',
+										sensitive: Boolean(callbacks?.openSettings),
+										activate: () => callbacks?.openSettings?.(vmId, 'audio', windowHandle),
+									},
+								],
+							},
+							{
+								label: '_Network',
+								icon: 'nw_16px.png',
+								submenu: (): VBoxMenuRow[] => [
+									{
+										label: 'Connect Network Adapter',
+										kind: 'check',
+										checked: session.isCableConnected(),
+										sensitive: Boolean(vm.adapters[0]?.enabled && vm.adapters[0].attachment !== 'none'),
+										activate: toggleNetworkCable,
+									},
+									'separator',
+									{
+										label: 'Network Settings...',
+										sensitive: Boolean(callbacks?.openSettings),
+										activate: () => callbacks?.openSettings?.(vmId, 'network', windowHandle),
+									},
+								],
+							},
+							{
+								label: '_USB',
+								icon: 'usb_16px.png',
+								submenu: (): VBoxMenuRow[] => [
+									{
+										label: 'USB Settings...',
+										sensitive: Boolean(callbacks?.openSettings),
+										activate: () => callbacks?.openSettings?.(vmId, 'usb', windowHandle),
+									},
+								],
+							},
+							{
+								label: 'Shared _Clipboard',
+								icon: 'description_16px.png',
+								submenu: (): VBoxMenuRow[] =>
+									(
+										[
+											['disabled', 'Disabled'],
+											['host-to-guest', 'Host to Guest'],
+											['guest-to-host', 'Guest to Host'],
+											['bidirectional', 'Bidirectional'],
+										] as const
+									).map(([mode, label]): VBoxMenuRow => ({
+										label,
+										kind: 'radio',
+										checked: sharedClipboardMode === mode,
+										activate: () => {
+											sharedClipboardMode = mode;
+											showStatus(`Shared Clipboard: ${label}`);
+										},
+									})),
+							},
+							{
+								label: '_Drag and Drop',
+								icon: 'welcome_screen_24px.png',
+								submenu: (): VBoxMenuRow[] =>
+									(
+										[
+											['disabled', 'Disabled'],
+											['host-to-guest', 'Host to Guest'],
+											['guest-to-host', 'Guest to Host'],
+											['bidirectional', 'Bidirectional'],
+										] as const
+									).map(([mode, label]): VBoxMenuRow => ({
+										label,
+										kind: 'radio',
+										checked: dragAndDropMode === mode,
+										activate: () => {
+											dragAndDropMode = mode;
+											showStatus(`Drag and Drop: ${label}`);
+										},
+									})),
+							},
+							{
+								label: 'Shared _Folders',
+								icon: 'sf_16px.png',
+								submenu: (): VBoxMenuRow[] => [
+									{
+										label: 'Shared Folders Settings...',
+										sensitive: Boolean(callbacks?.openSettings),
+										activate: () => callbacks?.openSettings?.(vmId, 'shared-folders', windowHandle),
+									},
+								],
 							},
 							'separator',
 							{
-								label: 'Network: Connect _Network Adapter',
-								kind: 'check',
-								checked: session.isCableConnected(),
-								sensitive: Boolean(vm.adapters[0]?.enabled && vm.adapters[0].attachment !== 'none'),
-								activate: toggleNetworkCable,
-							},
-							{
-								label: 'Network: Network _Settings...',
-								sensitive: Boolean(callbacks?.openSettings),
-								activate: () => callbacks?.openSettings?.(vmId, 'network', windowHandle),
-							},
-							'separator',
-							{
-								label: '_Shared Clipboard (Bidirectional)',
-								kind: 'check',
-								checked: sharedClipboard,
-								activate: () => {
-									sharedClipboard = !sharedClipboard;
-									showStatus(sharedClipboard ? 'Shared Clipboard: Bidirectional' : 'Shared Clipboard: Disabled');
-								},
-							},
-							{
-								label: '_Audio: Audio Output',
-								kind: 'check',
-								checked: !session.isAudioMuted(),
-								activate: toggleAudioMute,
-							},
-							{
-								label: '_USB: USB Settings...',
-								sensitive: Boolean(callbacks?.openSettings),
-								activate: () => callbacks?.openSettings?.(vmId, 'usb', windowHandle),
+								label: 'Insert _Guest Additions CD image...',
+								icon: 'cd_16px.png',
+								activate: () => showStatus('Guest Additions are integrated via v86 drivers'),
 							},
 						],
 					},
 					{
 						label: '_Help',
 						rows: (): VBoxMenuRow[] => [
-							{ label: '_About vibeBox...', activate: openAboutDialog },
+							{
+								label: '_Contents...',
+								icon: 'description_16px.png',
+								activate: openHelpContentsDialog,
+							},
+							{
+								label: 'VirtualBox _Web Site...',
+								icon: 'welcome_screen_24px.png',
+								activate: () => {
+									window.open('https://www.virtualbox.org/', '_blank', 'noopener,noreferrer');
+								},
+							},
+							'separator',
+							{
+								label: '_Reset All Warnings',
+								activate: () => {
+									resetAllWarnings();
+									showStatus('All warning dialogs have been reset.');
+								},
+							},
+							'separator',
+							{
+								label: '_About vibeBox...',
+								icon: 'VirtualBox_16px.png',
+								activate: openAboutDialog,
+							},
 						],
 					},
 				],
@@ -2037,6 +2609,13 @@ export function launchVmRuntime(
 			const onWindowKeyDown = (event: KeyboardEvent): void => {
 				if (closed) return;
 				const activeNow = isRuntimeActive();
+
+				if (activeModal && activeNow && event.key === 'Escape') {
+					event.preventDefault();
+					event.stopPropagation();
+					closeActiveModal();
+					return;
+				}
 
 				// Track Host Key pressed state for status bar LED and Host+<key> shortcuts
 				if (isConfiguredHostKey(event.code)) {

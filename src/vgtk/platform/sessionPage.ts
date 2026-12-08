@@ -332,15 +332,15 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	}
 	function revealWindowAfterImages(
 		win:DesktopWindow,
-		extraWait?:Promise<unknown>,
+		_extraWait?:Promise<unknown>,
 		beforeReveal?:()=>void,
 		isReady?:()=>boolean,
-		timeoutMs=3500
+		timeoutMs=500
 	):void{
 		const el=win.element;
 		el.dataset.vgtkRevealLock='1';
 		el.classList.add('vo-window-loading');
-		let done=false,extraSettled=!extraWait,rafId=0,timerId=0;
+		let done=false,rafId=0,timerId=0;
 		const cleanups:Array<()=>void>=[];
 		const finish=()=>{
 			if(done)return;done=true;
@@ -354,7 +354,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				const activeEl=document.activeElement;
 				const needsFocus=!activeEl||activeEl===document.body||!el.contains(activeEl)||activeEl===el||activeEl.classList.contains('vo-content');
 				if(el.classList.contains('vo-active')&&needsFocus){
-					const target=el.querySelector<HTMLElement>('.vte-terminal canvas[tabindex], canvas[tabindex="0"], .g-textview .g-text[contenteditable="plaintext-only"], .g-textview .g-text[contenteditable="true"]');
+					const target=el.querySelector<HTMLElement>('.vte-terminal canvas[tabindex], canvas[tabindex="0"], .g-textview .g-text[contenteditable="plaintext-only"], .g-textview .g-text[contenteditable="true"], .g-entry input');
 					if(target){
 						if(el.style.visibility==='hidden'){
 							requestAnimationFrame(()=>{
@@ -366,34 +366,22 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				}
 			}
 		};
+		// Never block window reveal on icon downloads or decodes: icons have
+		// pre-allocated pixel-size dimensions and stream in without shifting layout.
 		const tryFinish=()=>{
 			if(done)return;
 			if(dead||!el.isConnected){finish();return;}
 			beforeReveal?.();
 			if(isReady&&!isReady())return;
-			if(!extraSettled)return;
-			const imgs=el.querySelectorAll('img');
-			const decoding:Promise<unknown>[]=[];
-			for(const img of imgs){
-				if(img.dataset.vgtkImagePending==='1'||img.dataset.vgtkForceSize==='pending')return;
-				const src=img.getAttribute('src');
-				if(!src||erroredImages.has(img))continue;
-				if(!img.complete||img.naturalWidth===0)return;
-				if(typeof img.decode==='function')decoding.push(img.decode().catch(()=>{}));
-			}
-			if(!decoding.length){finish();return;}
-			void Promise.all(decoding).then(()=>{if(!done&&extraSettled&&(!isReady||isReady())&&windowImagesReady(el))finish();else scheduleCheck();});
+			finish();
 		};
 		const scheduleCheck=()=>{if(!done&&!rafId)rafId=requestAnimationFrame(()=>{rafId=0;tryFinish();});};
-		const onImgError=(event:Event)=>{if(event.target instanceof HTMLImageElement)erroredImages.add(event.target);scheduleCheck();};
-		const mo=new MutationObserver(scheduleCheck);
-		mo.observe(el,{subtree:true,childList:true,attributes:true,attributeFilter:['src','hidden','data-vgtk-force-size','data-vgtk-image-pending','data-vgtk-content-ready']});
-		cleanups.push(()=>mo.disconnect());
-		el.addEventListener('load',scheduleCheck,true);
-		el.addEventListener('error',onImgError,true);
-		cleanups.push(()=>{el.removeEventListener('load',scheduleCheck,true);el.removeEventListener('error',onImgError,true);});
-		if(extraWait)void extraWait.catch(()=>{}).then(()=>{extraSettled=true;scheduleCheck();});
-		timerId=window.setTimeout(finish,timeoutMs);
+		if(isReady&&!isReady()){
+			const mo=new MutationObserver(scheduleCheck);
+			mo.observe(el,{subtree:true,childList:true,attributes:true,attributeFilter:['data-vgtk-content-ready']});
+			cleanups.push(()=>mo.disconnect());
+			timerId=window.setTimeout(finish,timeoutMs);
+		}
 		queueMicrotask(tryFinish);
 	}
 	function mountTransient(view:View,dialog:GtkDialog,portId:NativePortId):()=>void{
@@ -678,7 +666,8 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				const pid=cliPid??processIds.get(id.split('#')[0]);if(pid!==undefined)win.element.dataset.gtkPid=String(pid);
 				if(!win.element.dataset.windowId)throw Error('Native frame has no WM identity');
 				Object.assign(root.style,{width:'100%',height:'100%',overflow:'hidden'});
-				createClientPaintProducer.groupNativeClientSurface(root);
+				const releaseGroup=createClientPaintProducer.groupNativeClientSurface(root);
+				(view.children??=new Set()).add(releaseGroup);
 				resizeClient(win,options.width,options.height);
 				bindClientRequests(win,root,()=>!!view.initialRequisition,{modal:options.modal===true,transient:options.transientFor!==undefined,resizable:options.resizable!==false});
 				normalGeometry(view);
@@ -1029,8 +1018,9 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			}
 			const provider=getWindowStateProvider();
 			if(provider){snapshot.windowStates=provider.list();cleanups.push(provider.subscribe(event=>rpc.emit('wm.state',[event])));}
+			const fsChangeBuffer=(value.files as {changeBuffer?:SharedArrayBuffer}|undefined)?.changeBuffer;
 			bootMark('initialize');
-			await rpc.call('initialize',[{...value.env},snapshot,{},Boolean(wm&&getDesktop()),!!value.pty,nativeDataDirs]);
+			await rpc.call('initialize',[{...value.env},snapshot,{},Boolean(wm&&getDesktop()),!!value.pty,nativeDataDirs,fsChangeBuffer]);
 			bootMark('initialized');
 		},
 		async startService(id){

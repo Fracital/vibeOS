@@ -26,9 +26,12 @@ export function isSingleDocumentClient(root:HTMLElement):boolean{
  return !root.querySelector('button,input,select,textarea,.g-dialog,.g-grid,.g-combobox,.g-switch,.g-scale');
 }
 
-export function groupNativeClientSurface(root:HTMLElement):void{
- let owned=false;
+export function groupNativeClientSurface(root:HTMLElement):()=>void{
+ let owned=false,disposed=false,frame=0;
+ const view=root.ownerDocument.defaultView;
  const update=()=>{
+  frame=0;
+  if(disposed)return;
   const eligible=root.isConnected&&root.parentElement?.classList.contains('vo-window-content')&&isSingleDocumentClient(root);
   if(owned&&(!eligible||root.style.filter!=='opacity(1)')){
    if(root.style.filter==='opacity(1)')root.style.removeProperty('filter');
@@ -38,9 +41,25 @@ export function groupNativeClientSurface(root:HTMLElement):void{
    registerIdentityClientFilter(root);root.style.filter='opacity(1)';owned=true;
   }
  };
+ const schedule=()=>{
+  if(disposed||frame)return;
+  if(view?.requestAnimationFrame)frame=view.requestAnimationFrame(update);
+  else update();
+ };
  // View creation precedes population by the controller. Observe only this
  // root, and revoke the group as soon as the supported topology changes.
  // No document-wide observer or retained registry of detached clients.
- new MutationObserver(update).observe(root,{subtree:true,childList:true,attributes:true,attributeFilter:['class','hidden']});
+ const observer=new MutationObserver(schedule);
+ observer.observe(root,{subtree:true,childList:true,attributes:true,attributeFilter:['class','hidden']});
  update();
+ return ()=>{
+  if(disposed)return;
+  disposed=true;
+  observer.disconnect();
+  if(frame){view?.cancelAnimationFrame(frame);frame=0;}
+  if(owned){
+   if(root.style.filter==='opacity(1)')root.style.removeProperty('filter');
+   unregisterIdentityClientFilter(root);owned=false;
+  }
+ };
 }

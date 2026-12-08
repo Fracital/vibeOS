@@ -84,20 +84,20 @@ export const structureCss=`
 .vgtk-theme input,.vgtk-theme textarea,.vgtk-theme [contenteditable],.vgtk-theme .g-textview {user-select:text;-webkit-user-select:text;cursor:text}
 .vgtk-theme button,.vgtk-theme .g-menuitem,.vgtk-theme .g-label {cursor:default}
 :where(.vgtk-theme .g-menubar) {border:none}
-.vgtk-theme .g-menubar {display:flex;flex-direction:row;align-items:stretch;flex-shrink:0;padding:0;min-height:24px;border-top:none;border-left:none;border-right:none}
-.vgtk-theme .g-menubar > .g-menuitem {display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;white-space:nowrap;padding:3px 8px;margin:0;border:none;border-radius:0;box-shadow:none;line-height:normal}
-.vgtk-theme .g-menubar > .g-menuitem > .g-label {display:inline-flex;align-items:center;align-self:center;line-height:normal}
+.vgtk-theme .g-menubar:not([hidden]) {display:flex;flex-direction:row;align-items:stretch;flex-shrink:0;padding:0;min-height:24px;border-top:none;border-left:none;border-right:none}
+.vgtk-theme .g-menubar > .g-menuitem:not([hidden]) {display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;white-space:nowrap;padding:3px 8px;margin:0;border:none;border-radius:0;box-shadow:none;line-height:normal}
+.vgtk-theme .g-menubar > .g-menuitem > .g-label:not([hidden]) {display:inline-flex;align-items:center;align-self:center;line-height:normal}
 .vgtk-theme .g-menubar > .g-menuitem[data-vgtk-menu-selected],.vgtk-theme .g-menubar > .g-menuitem:hover {border:none;border-radius:0;box-shadow:none}
 .vgtk-theme .g-menubar > .g-menuitem > .vgtk-menu-arrow {display:none}
 .vgtk-theme.vgtk-menu-surface > .g-decoration {border:none;background:transparent;border-radius:5px}
 .vgtk-theme.vgtk-menu-surface > .g-menu,.vgtk-theme .g-menu {border-radius:5px;overflow:hidden}
 :where(.vgtk-theme.vgtk-menu-surface > .g-menu) {border:1px solid var(--vgtk-color-borders,var(--gtk-borders,rgba(0,0,0,0.2)))}
 .vgtk-theme.vgtk-menubar-popup > .g-menu {padding:4px 0;border-top-left-radius:0;border-top-right-radius:0}
-.vgtk-theme .g-menu > .g-menuitem {display:flex;align-items:center;min-height:24px;padding:3px 10px 3px 6px;box-sizing:border-box;line-height:normal}
-.vgtk-theme .g-menu > .g-menuitem > .g-label {display:inline-flex;align-items:center;align-self:center;line-height:normal}
-.vgtk-theme .g-menu > .g-menuitem > .g-check,.vgtk-theme .g-menu > .g-menuitem > .g-radio {width:16px;min-width:16px;height:16px;min-height:16px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;align-self:center}
+.vgtk-theme .g-menu > .g-menuitem:not([hidden]) {display:flex;align-items:center;min-height:24px;padding:3px 10px 3px 6px;box-sizing:border-box;line-height:normal}
+.vgtk-theme .g-menu > .g-menuitem > .g-label:not([hidden]) {display:inline-flex;align-items:center;align-self:center;line-height:normal}
+.vgtk-theme .g-menu > .g-menuitem > .g-check:not([hidden]),.vgtk-theme .g-menu > .g-menuitem > .g-radio:not([hidden]) {width:16px;min-width:16px;height:16px;min-height:16px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;align-self:center}
 .vgtk-theme .g-menu > .g-menuitem > .g-image {width:16px;min-width:16px;height:16px;object-fit:contain;flex-shrink:0;align-self:center}
-.vgtk-theme .g-menu > .g-menuitem > .vgtk-menu-arrow {display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;flex-shrink:0;align-self:center}
+.vgtk-theme .g-menu > .g-menuitem > .vgtk-menu-arrow:not([hidden]) {display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;flex-shrink:0;align-self:center}
 .vgtk-theme .g-menu > .g-separator,.vgtk-theme .g-menu > [role="separator"] {min-height:1px;height:1px;margin:3px 0;padding:0;border:0;background-color:var(--vgtk-color-borders,var(--gtk-borders,rgba(128,128,128,0.25)))}
 .vgtk-theme .g-menu .g-accelerator {margin-inline-start:auto;padding-inline-start:20px;opacity:0.65;white-space:nowrap;text-align:end}
 .vgtk-theme .g-tooltip[hidden] {display:none!important}
@@ -115,7 +115,7 @@ export const structureCss=`
 .vgtk-theme .vgtk-sort-arrow {mask-size:16px 16px;mask-position:center;mask-repeat:no-repeat;background-size:16px 16px;background-repeat:no-repeat}
 .vgtk-theme .g-button {font:inherit;color:inherit;text-align:center}
 .vgtk-theme .g-checkbutton,.vgtk-theme .g-radiobutton {border:0;background:none;text-align:left;align-items:center;padding:0;box-shadow:none}
-.vgtk-theme .g-check,.vgtk-theme .g-radio {display:inline-flex;align-items:center;justify-content:center;position:relative;flex-shrink:0;background-position:center;background-repeat:no-repeat;background-size:contain;--vgtk-indicator-mask:none}
+.vgtk-theme .g-check:not([hidden]),.vgtk-theme .g-radio:not([hidden]) {display:inline-flex;align-items:center;justify-content:center;position:relative;flex-shrink:0;background-position:center;background-repeat:no-repeat;background-size:contain;--vgtk-indicator-mask:none}
 :where(.vgtk-theme .g-switch) {min-width:max-content;background-color:transparent;border:0;border-radius:12px;overflow:hidden}
 .vgtk-theme .g-switch {box-sizing:border-box;background-repeat:no-repeat;background-position:center}
 .vgtk-theme .g-notebook > .g-stack > *,.vgtk-theme .g-notebook .g-tab {transition:none}

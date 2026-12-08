@@ -127,6 +127,7 @@ export interface NativeSkel {
 export interface NativeFsServer {
 	genBuffer: SharedArrayBuffer;
 	slotBuffer?: SharedArrayBuffer;
+	changeBuffer?: SharedArrayBuffer;
 	mounts(): Array<[string, number]>;
 	request(pid: number, op: number, a: number, b: number, payload: Uint8Array | null): Promise<NativeFsReply>;
 	hold(h: number, pid: number): boolean;
@@ -205,14 +206,23 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void, 
 	// an extra request
 	const genBuffer = new SharedArrayBuffer(4);
 	const gen = new Int32Array(genBuffer);
+	// Monotonic counter incremented on any writable-FS change (both tree
+	// renumberings and in-place file writes), so file watchers skip idle polls.
+	const changeBuffer = new SharedArrayBuffer(4);
+	const change = new Int32Array(changeBuffer);
+	const noteChange = (): void => {
+		Atomics.add(change, 0, 1);
+	};
 	const bump = (): void => {
 		Atomics.add(gen, 0, 1);
+		noteChange();
 	};
 	const slotBuffer = new SharedArrayBuffer(4 * SLOTS);
 	const slots = new Int32Array(slotBuffer);
 	const slotOf = (ino: number): number => Atomics.load(slots, ino & (SLOTS - 1));
 	const touch = (ino: number): void => {
 		Atomics.add(slots, ino & (SLOTS - 1), 1);
+		noteChange();
 	};
 	const stats = { requests: 0, flushes: 0, reloads: 0 };
 
@@ -1187,6 +1197,7 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void, 
 					const options=data as {target?:string;exclusive?:boolean}|undefined;
 					if(options?.exclusive!==true||typeof options.target!=='string'||!options.target||options.target.includes('\0'))throw new Errno('EINVAL');
 					await vfs.symlink(options.target,path,DESKTOP_USER);
+					noteChange();
 					return 0;
 				} catch(error) {
 					const code=codeOf(error)??'EIO';
@@ -1302,6 +1313,7 @@ export const createNativeFs = (kernel: VibeKernel, log: (line: string) => void, 
 	return {
 		genBuffer,
 		slotBuffer,
+		changeBuffer,
 		mounts: () => deviceOnly ? [['/dev',devIno]] : [
 			[NATIVE_HOME, homeIno],
 			[NATIVE_TMP, tmpIno],

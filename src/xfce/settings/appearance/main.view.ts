@@ -14,8 +14,8 @@ const escapeMarkup=(s:string)=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;').repl
 type ThemeSnapshot = {rows: ThemeRow[]; selected?: string};
 
 const appearanceCss = `
-.vgtk-theme .xfce4-appearance-list-frame,
-.xfce4-appearance-list-frame {
+.vgtk-theme .xfce4-appearance-list-frame:not([hidden]),
+.xfce4-appearance-list-frame:not([hidden]) {
 	display: flex;
 	flex-direction: column;
 	width: 100%;
@@ -33,8 +33,8 @@ const appearanceCss = `
 	background-color: var(--vgtk-color-theme_base_color, var(--gtk-base, #ffffff));
 	box-sizing: border-box !important;
 }
-.vgtk-theme .xfce4-appearance-inline-toolbar,
-.xfce4-appearance-inline-toolbar {
+.vgtk-theme .xfce4-appearance-inline-toolbar:not([hidden]),
+.xfce4-appearance-inline-toolbar:not([hidden]) {
 	display: flex;
 	flex-direction: row;
 	align-items: center;
@@ -64,8 +64,8 @@ const appearanceCss = `
 	gap: 12px;
 	box-sizing: border-box !important;
 }
-.vgtk-theme .xfce4-appearance-sync-labels,
-.xfce4-appearance-sync-labels {
+.vgtk-theme .xfce4-appearance-sync-labels:not([hidden]),
+.xfce4-appearance-sync-labels:not([hidden]) {
 	display: flex !important;
 	flex-direction: row;
 	flex-wrap: wrap;

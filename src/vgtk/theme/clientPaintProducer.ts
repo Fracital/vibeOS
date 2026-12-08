@@ -95,14 +95,31 @@ export function createClientPaintProducer(root:HTMLElement){
  const resize=new ResizeObserver(change);resize.observe(root);
  const doc=root.ownerDocument,view=doc.defaultView;
  for(const event of ['vgtk:client-raster','focusin','focusout','pointerover','pointerout','input','scroll'])root.addEventListener(event,change,true);
- doc.addEventListener('vgtk:theme-changed',change);view?.addEventListener('resize',change);
- let scale=view?.devicePixelRatio,frame=0;
- const tick=()=>{if(disposed)return;if(scale!==view?.devicePixelRatio){scale=view?.devicePixelRatio;change();}frame=view?.requestAnimationFrame(tick)??0;};
- frame=view?.requestAnimationFrame(tick)??0;
+ doc.addEventListener('vgtk:theme-changed',change);
+ let scale=view?.devicePixelRatio,media:MediaQueryList|undefined;
+ const onScaleChange=()=>{
+  if(disposed)return;
+  if(scale!==view?.devicePixelRatio){scale=view?.devicePixelRatio;change();}
+  watchDpr();
+ };
+ const watchDpr=()=>{
+  media?.removeEventListener('change',onScaleChange);
+  media=undefined;
+  if(disposed||!view?.matchMedia||typeof scale!=='number')return;
+  media=view.matchMedia(`(resolution: ${scale}dppx)`);
+  media.addEventListener('change',onScaleChange,{once:true});
+ };
+ const onResize=()=>{
+  if(disposed)return;
+  if(scale!==view?.devicePixelRatio){scale=view?.devicePixelRatio;watchDpr();}
+  change();
+ };
+ view?.addEventListener('resize',onResize);
+ watchDpr();
  return {snapshot:()=>disposed?undefined:snapshotClientPaint(root),subscribe(listener:()=>void){if(disposed)return()=>{};listeners.add(listener);return()=>listeners.delete(listener);},
- dispose(){if(disposed)return;disposed=true;activeClientRoots.delete(root);mutations.disconnect();resize.disconnect();view?.cancelAnimationFrame(frame);listeners.clear();
+ dispose(){if(disposed)return;disposed=true;activeClientRoots.delete(root);mutations.disconnect();resize.disconnect();media?.removeEventListener('change',onScaleChange);media=undefined;listeners.clear();
  for(const event of ['vgtk:client-raster','focusin','focusout','pointerover','pointerout','input','scroll'])root.removeEventListener(event,change,true);
- doc.removeEventListener('vgtk:theme-changed',change);view?.removeEventListener('resize',change);}};
+ doc.removeEventListener('vgtk:theme-changed',change);view?.removeEventListener('resize',onResize);}};
 }
 
 createClientPaintProducer.groupNativeClientSurface=groupNativeClientSurface;

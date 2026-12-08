@@ -447,24 +447,40 @@ export class GtkTreeView extends GtkWidget {
 						continue;
 					}
 					const icon = column.getProperty<number | undefined>('iconColumn');
-					if (icon !== undefined && model.get(iter, icon)) {
-						const image = document.createElement('img');
-						image.src = String(model.get(iter, icon));
-						image.alt = '';
-						const size = Number(column.getProperty('iconSize'));
-						if (Number.isFinite(size) && size > 0) {
-							image.style.width = size + 'px';
-							image.style.height = size + 'px';
-							image.style.objectFit = 'contain';
+					if (icon !== undefined) {
+						const iconSrc = model.get(iter, icon);
+						const rawSize = Number(column.getProperty('iconSize'));
+						const size = Number.isFinite(rawSize) && rawSize > 0 ? rawSize : 0;
+						if (iconSrc) {
+							const image = document.createElement('img');
+							image.src = String(iconSrc);
+							image.alt = '';
+							if (size > 0) {
+								image.style.width = size + 'px';
+								image.style.height = size + 'px';
+								image.style.objectFit = 'contain';
+							}
+							// GtkCellRendererPixbuf padding contributes to its preferred size.
+							image.style.boxSizing='content-box';
+							image.style.paddingInline=Math.max(0,Number(column.getProperty('iconXpad'))||0)+'px';
+							image.style.paddingBlock=Math.max(0,Number(column.getProperty('iconYpad'))||0)+'px';
+							image.style.flexShrink = '0';
+							contents.append(image);
+							if(!cellSensitive)markCellInsensitive(image,false);
+							paintPixbuf(image,'cell-pixbuf');
+						} else if (size > 0) {
+							// Reserve exact icon dimensions while async icons load so rows do not shift.
+							const slot = document.createElement('span');
+							slot.className = 'g-cell-icon-slot';
+							slot.style.display = 'inline-block';
+							slot.style.width = size + 'px';
+							slot.style.height = size + 'px';
+							slot.style.boxSizing = 'content-box';
+							slot.style.paddingInline = Math.max(0, Number(column.getProperty('iconXpad')) || 0) + 'px';
+							slot.style.paddingBlock = Math.max(0, Number(column.getProperty('iconYpad')) || 0) + 'px';
+							slot.style.flexShrink = '0';
+							contents.append(slot);
 						}
-						// GtkCellRendererPixbuf padding contributes to its preferred size.
-						image.style.boxSizing='content-box';
-						image.style.paddingInline=Math.max(0,Number(column.getProperty('iconXpad'))||0)+'px';
-						image.style.paddingBlock=Math.max(0,Number(column.getProperty('iconYpad'))||0)+'px';
-						image.style.flexShrink = '0';
-						contents.append(image);
-						if(!cellSensitive)markCellInsensitive(image,false);
-						paintPixbuf(image,'cell-pixbuf');
 					}
 					const toggleColumn=column.getProperty<number|undefined>('toggleColumn');
 					const renderer=column.getProperty<GtkCellRendererToggle|undefined>('toggleRenderer');

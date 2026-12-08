@@ -74,8 +74,13 @@ export class DirectoryMenuView extends GtkToggleButton {
 				mi.setSubmenu(sub);
 				this.submenus.set(item.path, { menu: sub, item: mi });
 				sub.connect('show', () => this.send('directory-load', item.path));
-				// directory_menu_plugin_menu_unload
-				sub.connect('hide', () => { for (const old of sub.getChildren()) old.destroy(); });
+				// directory_menu_plugin_menu_unload: defer child destruction until after
+				// GtkMenuItem.activate() emits its 'activate' signal following deactivateChain().
+				sub.connect('hide', () => {
+					queueMicrotask(() => {
+						if (!sub.getProperty('visible')) for (const old of sub.getChildren()) old.destroy();
+					});
+				});
 			} else mi.connect('activate', () => this.send('directory-action', JSON.stringify([item.action, item.path])));
 			menu.append(mi);
 		}

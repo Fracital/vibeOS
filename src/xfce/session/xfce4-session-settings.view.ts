@@ -318,6 +318,7 @@ export function createSessionSettingsView(context: ViewContext): ViewProgram {
 		visible: true,
 		xalign: 0,
 		hexpand: true,
+		ellipsize: 'end',
 	});
 	const saveSessionBtn = new GtkButton({ label: 'Save Session', visible: true });
 	const refreshClientsBtn = new GtkButton({ label: 'Refresh', visible: true });

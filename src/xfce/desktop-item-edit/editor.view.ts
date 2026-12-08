@@ -22,7 +22,7 @@ const editorCss = `
 	padding: 0;
 	overflow: hidden;
 }
-.xfce-die-dialog .xfce-die-grid {
+.xfce-die-dialog .xfce-die-grid:not([hidden]) {
 	padding: 12px;
 	display: grid !important;
 	grid-template-columns: max-content minmax(0, 1fr);
@@ -36,13 +36,13 @@ const editorCss = `
 	text-align: right;
 	white-space: nowrap;
 }
-.xfce-die-dialog .xfce-die-icon-row {
+.xfce-die-dialog .xfce-die-icon-row:not([hidden]) {
 	display: flex !important;
 	flex-direction: row !important;
 	align-items: center !important;
 	gap: 8px;
 }
-.xfce-die-dialog .xfce-die-icon-preview {
+.xfce-die-dialog .xfce-die-icon-preview:not([hidden]) {
 	min-width: 56px;
 	min-height: 56px;
 	padding: 4px;
@@ -52,7 +52,7 @@ const editorCss = `
 	box-sizing: border-box;
 	flex: 0 0 auto;
 }
-.xfce-die-dialog .xfce-die-icon-preview img {
+.xfce-die-dialog .xfce-die-icon-preview img:not([hidden]) {
 	width: 48px !important;
 	height: 48px !important;
 	object-fit: contain;
@@ -63,7 +63,7 @@ const editorCss = `
 	color: #f48771;
 	font-size: 12px;
 }
-.xfce-die-dialog .xfce-die-actions {
+.xfce-die-dialog .xfce-die-actions:not([hidden]) {
 	padding: 6px 12px 10px 12px;
 	display: flex !important;
 	flex-direction: row !important;
@@ -206,9 +206,8 @@ export function createView(context: ViewContext): ViewProgram {
 	actions.packStart(saveBtn, false, false);
 	main.packEnd(actions, false, false);
 
-	const setRowVisible = (widget: { element: HTMLElement; setProperty(k: string, v: unknown): void }, show: boolean) => {
+	const setRowVisible = (widget: { setProperty(k: string, v: unknown): void }, show: boolean) => {
 		widget.setProperty('visible', show);
-		widget.element.style.display = show ? '' : 'none';
 	};
 
 	const updateVisibility = () => {
@@ -229,15 +228,11 @@ export function createView(context: ViewContext): ViewProgram {
 		if (url) {
 			iconPreviewImage.setFromFile(url);
 			iconPreviewImage.setProperty('visible', true);
-			iconPreviewImage.element.style.display = '';
 			iconEmptyLabel.setProperty('visible', false);
-			iconEmptyLabel.element.style.display = 'none';
 		} else {
 			iconPreviewImage.setFromFile('');
 			iconPreviewImage.setProperty('visible', false);
-			iconPreviewImage.element.style.display = 'none';
 			iconEmptyLabel.setProperty('visible', true);
-			iconEmptyLabel.element.style.display = '';
 		}
 	};
 
@@ -262,7 +257,6 @@ export function createView(context: ViewContext): ViewProgram {
 		const current = readState();
 		if (!isComplete(current)) return;
 		errorLabel.setProperty('visible', false);
-		errorLabel.element.style.display = 'none';
 		context.send('save', current as unknown as Record<string, unknown>);
 	};
 
@@ -355,7 +349,6 @@ export function createView(context: ViewContext): ViewProgram {
 			if (message.type === 'save-error' && typeof message.payload === 'string') {
 				errorLabel.setLabel(message.payload);
 				errorLabel.setProperty('visible', true);
-				errorLabel.element.style.display = '';
 			}
 		},
 		dispose() {

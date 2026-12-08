@@ -41,7 +41,9 @@ rpc.handle('prepare',async(value:string)=>{
 	bootMark('prepare');
 	search=value;registry=await loadRegistry(search);bootMark('prepare-done');return registry.metadata(search);
 });
-rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapshot,desktopEnvironment:Record<string,string>={},cliDisplayAvailable=false,ptyAvailable=false,panelDataDirs?:string)=>{
+let fsChangeBuffer:SharedArrayBuffer|undefined;
+rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapshot,desktopEnvironment:Record<string,string>={},cliDisplayAvailable=false,ptyAvailable=false,panelDataDirs?:string,changeBuffer?:SharedArrayBuffer)=>{
+	fsChangeBuffer=changeBuffer instanceof SharedArrayBuffer?changeBuffer:undefined;
 	// Every desktop service (including shared Garcon and icon/font lookup)
 	// sees the same launcher environment as the native GUI process.
 	// runCli still uses the actual invocation environment via its scope.
@@ -68,7 +70,7 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 	cleanups.push(()=>bus.dispose());
 	await bus.initialize();
 	bootMark('initialize-bus');
-	const fs=new GuestFileSystem((op,path,data)=>rpc.call('guest.fs',[op,path,data]));
+	const fs=new GuestFileSystem((op,path,data)=>rpc.call('guest.fs',[op,path,data]),{changeBuffer:fsChangeBuffer,home:env.HOME});
 	cleanups.push(()=>fs.dispose());
 	const xfconf=new XfconfClient(new BusXfconfTransport(bus));
 	cleanups.push(()=>xfconf.dispose());
@@ -224,7 +226,7 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 			};
 		},
 		scopeProcessServices(pid,shared,processEnv){
-			const fs=new GuestFileSystem((op,path,data)=>rpc.call('guest.fs',[op,path,data,pid]));
+			const fs=new GuestFileSystem((op,path,data)=>rpc.call('guest.fs',[op,path,data,pid]),{changeBuffer:fsChangeBuffer,home:init.env.HOME});
 			const pick=processInstances.get(pid)==='taskmanager'&&new URLSearchParams(search).get('taskmanager-identify')==='1'?wm.scopePicking(pid):undefined;
 			const garcon=new GuestGarcon(fs,processEnv);
 			const scopedSpawn=(argv:string[],options?:{cwd?:string;env?:Record<string,string>})=>spawn(argv,{...options,env:{...processEnv,...options?.env},ppid:pid});

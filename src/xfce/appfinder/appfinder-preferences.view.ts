@@ -127,9 +127,9 @@ export class AppfinderPreferencesView {
 		actions.setBorderWidth(12);
 		this.notebook.appendPage(actions, tabLabel('Custom _Actions'));
 		const infobar = new GtkInfoBar({ visible: true });
-		const info = new GtkLabel({ visible: true, wrap: false });
+		const info = new GtkLabel({ visible: true, wrap: true });
 		info.setMarkup('Custom actions are only available in collapsed mode.');
-		infobar.getContentArea().packStart(info, false, true);
+		infobar.getContentArea().packStart(info, true, true);
 		actions.packStart(infobar, false, true);
 		const hbox1 = box('horizontal', 6);
 		actions.packStart(hbox1, true, true);

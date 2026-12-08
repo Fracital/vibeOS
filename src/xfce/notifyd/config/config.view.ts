@@ -66,7 +66,7 @@ export function createConfigView(context: ViewContext): ViewProgram {
 	notRunning.add(warning); plug.packStart(notRunning);
 	const dnd = new gtk.GtkRevealer({ ...visible, name: 'do_not_disturb_info', 'margin-bottom': 12 });
 	const info = new gtk.GtkInfoBar({ ...visible });
-	const infoLabel = markup('<b>Currently only urgent notifications are shown.</b>\nNotification logging is disabled.');
+	const infoLabel = label('<b>Currently only urgent notifications are shown.</b>\nNotification logging is disabled.', { 'use-markup': true, wrap: true });
 	infoLabel.setProperty('name', 'infobar_label');
 	const infoContent = box('horizontal', 18);
 	infoContent.packStart(themedImage('dialog-information-symbolic', 16));
@@ -114,9 +114,9 @@ export function createConfigView(context: ViewContext): ViewProgram {
 	general.attach(markup('<b>Behavior</b>'), 0, 0);
 	attach(general, 1, 'When displaying notifications, show', combo('/notification-display-fields', 'display_fields', [
 		['full', 'icon, summary, and body'], ['icon-summary', 'icon and summary'], ['icon-appname', 'icon and application name'],
-	]));
+	]), { wrap: true });
 	attach(general, 2, 'Do not disturb', toggle('/do-not-disturb'));
-	attach(general, 3, 'Always show percent-value notifications', toggle('/gauge-ignores-dnd'));
+	attach(general, 3, 'Always show percent-value notifications', toggle('/gauge-ignores-dnd'), { wrap: true });
 	attach(general, 4, 'Show notifications on', combo('/show-notifications-on', 'show_notifications_on', [
 		['active-monitor', 'monitor with mouse pointer'], ['primary-monitor', 'primary monitor'], ['all-monitors', 'all monitors'],
 	]), { 'tooltip-text': 'By default the notification bubbles will be shown on the display on which the mouse pointer is located.', ellipsize: 'end' });
@@ -150,9 +150,11 @@ export function createConfigView(context: ViewContext): ViewProgram {
 	const durationBox = box('horizontal', 6); durationBox.packEnd(label('seconds')); durationBox.packEnd(duration, false, false); appearance.attach(durationBox, 1, 4);
 	attach(appearance, 5, 'Honor app-requested "Disappear after" time', toggle('/expire-timeout-allow-override'), {
 		'use-underline': true,
+		wrap: true,
 		'tooltip-text': 'When creating a notification, applications can request how long they\'d like the notification remain on screen. This setting controls whether or not that request is honored.',
 	});
 	attach(appearance, 6, 'Show text with percent _values', toggle('/show-text-with-gauge'), {
+		wrap: true,
 		'tooltip-text': 'Show the notification summary and body when the notification is a percent value, such as audio volume or screen brightness',
 	});
 	const date = combo('/date-time-format', 'datetime_format', [['locale-default', 'Locale default'], ['relative-times', 'Relative times'], ['iso8601', 'ISO8601'], ['custom', 'Custom']]);

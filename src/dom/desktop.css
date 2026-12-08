@@ -299,6 +299,11 @@
 	color: #000;
 	pointer-events: auto;
 	overflow: visible;
+	contain: style;
+}
+
+.vo-window.vo-xfwm-moving {
+	will-change: left, top;
 }
 
 /* Keep the outer window shell transparent across both CSS and pixmap themes so
@@ -495,6 +500,7 @@ body.vo-desktop-menu-open iframe,
 	overflow: auto;
 	user-select: text;
 	-webkit-user-select: text;
+	contain: style;
 }
 
 .vo-window-content:has(> [data-native-port]),

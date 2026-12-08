@@ -1005,11 +1005,12 @@ export async function showPortalFileChooser(
 						return null;
 					}
 				},
-				makeDirectory: allowMkdir
-					? async (targetPath: string) => {
-							await guestFs.mkdir(guestPath(targetPath), { recursive: true });
-						}
-					: undefined,
+				makeDirectory: async (targetPath: string) => {
+					await guestFs.mkdir(guestPath(targetPath), { recursive: true });
+				},
+				writeFile: async (targetPath: string, data: Uint8Array) => {
+					await guestFs.writeFile(guestPath(targetPath), data);
+				},
 			}
 		);
 
@@ -1678,7 +1679,7 @@ export function installPortalFileInputHooks(targetWindow: Window): void {
 		'click',
 		event => {
 			const fileInput = findFileInputFromTarget(event.target, doc);
-			if (!fileInput || fileInput.disabled) return;
+			if (!fileInput || fileInput.disabled || fileInput.hasAttribute('data-vgtk-native-upload')) return;
 			event.preventDefault();
 			event.stopImmediatePropagation();
 			void openPortalForFileInput(targetWindow, fileInput);
@@ -1695,7 +1696,7 @@ export function installPortalFileInputHooks(targetWindow: Window): void {
 		if (proto) {
 			const origClick = proto.click;
 			proto.click = function (this: HTMLInputElement) {
-				if (this.type === 'file') {
+				if (this.type === 'file' && !this.hasAttribute('data-vgtk-native-upload')) {
 					if (!this.disabled) {
 						void openPortalForFileInput(targetWindow, this);
 					}
@@ -1706,7 +1707,7 @@ export function installPortalFileInputHooks(targetWindow: Window): void {
 
 			const origShowPicker = proto.showPicker;
 			proto.showPicker = function (this: HTMLInputElement) {
-				if (this.type === 'file') {
+				if (this.type === 'file' && !this.hasAttribute('data-vgtk-native-upload')) {
 					if (!this.disabled) {
 						void openPortalForFileInput(targetWindow, this);
 					}

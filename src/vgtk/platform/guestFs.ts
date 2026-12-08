@@ -21,12 +21,33 @@ function glibFileError(path:string,result:GFileContentsFailure):Error{
 }
 export type FsCall = (op:string,path:string,data?:unknown)=>Promise<unknown>;
 const types:Record<string,string>={png:'image/png',svg:'image/svg+xml',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',webp:'image/webp',ttf:'font/ttf',otf:'font/otf',woff2:'font/woff2',ogg:'audio/ogg',wav:'audio/wav'};
+export interface GuestFileSystemOptions {
+	changeBuffer?: SharedArrayBuffer;
+	home?: string;
+}
+interface SharedWatch {
+	callbacks: Set<() => void>;
+	last?: string;
+	lastGen?: number;
+	reading: boolean;
+}
 export class GuestFileSystem implements FileSystem {
 	private readonly urls=new Map<string,string>();
 	private readonly watches=new Set<()=>void>();
+	private readonly sharedWatches=new Map<string,SharedWatch>();
+	private watchTimer?:ReturnType<typeof setInterval>;
+	private readonly changeGen?:Int32Array;
+	private readonly home?:string;
 	private next=1;
 	private mime?:Promise<GuestMimeGlobs>;
-	constructor(private readonly call:FsCall){}
+	constructor(private readonly call:FsCall,options?:GuestFileSystemOptions){
+		if(options?.changeBuffer instanceof SharedArrayBuffer)this.changeGen=new Int32Array(options.changeBuffer);
+		this.home=options?.home;
+	}
+	private isMutablePath(path:string):boolean{
+		const home=this.home||'/home/user';
+		return path===home||path.startsWith(home+'/')||path==='/home'||path.startsWith('/home/')||path==='/tmp'||path.startsWith('/tmp/');
+	}
 	async readFile(path:string):Promise<Uint8Array>{
 		const bytes=await this.call('read',guestPath(path));
 		if(!(bytes instanceof Uint8Array))throw Error('Guest FS returned non-bytes');
@@ -110,11 +131,18 @@ export class GuestFileSystem implements FileSystem {
 	// Replacing an existing file between polls is CHANGED, not CREATED.
 	watchFile(path:string,callback:(event:FileMonitorEvent)=>void):()=>void{
 		path=guestPath(path);
+		if(this.changeGen&&!this.isMutablePath(path))return ()=>{};
 		let dead=false, timer:ReturnType<typeof setTimeout>|undefined;
 		let last:FileInfo|null;
+		let lastGen:number|undefined;
 		const query=async()=>{try{return await this.stat(path);}catch{return null;}};
 		const arm=()=>{if(!dead)timer=setTimeout(()=>void poll(),5000);};
 		const poll=async()=>{
+			if(this.changeGen){
+				const currentGen=Atomics.load(this.changeGen,0);
+				if(lastGen!==undefined&&currentGen===lastGen){arm();return;}
+				lastGen=currentGen;
+			}
 			const next=await query();
 			if(dead)return;
 			const event:FileMonitorEvent|undefined=last===null
@@ -128,37 +156,72 @@ export class GuestFileSystem implements FileSystem {
 			}
 			arm();
 		};
+		if(this.changeGen)lastGen=Atomics.load(this.changeGen,0);
 		void query().then(info=>{last=info;arm();});
 		const stop=()=>{if(dead)return;dead=true;clearTimeout(timer);this.watches.delete(stop);};
 		this.watches.add(stop);return stop;
 	}
+	private async checkSharedWatch(path:string,entry:SharedWatch):Promise<void>{
+		if(entry.reading||!entry.callbacks.size)return;
+		const currentGen=this.changeGen?Atomics.load(this.changeGen,0):undefined;
+		if(currentGen!==undefined&&entry.last!==undefined&&entry.lastGen===currentGen)return;
+		entry.reading=true;
+		let current:string;
+		try{
+			// a missing path (an XDG menu or applications directory that
+			// does not exist yet) is polled with exists, which answers
+			// false: a stat would reject with ENOENT every 500 ms, and the
+			// one in flight when the session page goes away is reported
+			// as an uncaught error on the vibeOS page
+			if(await this.call('exists',path)===false)current='missing';
+			else{
+				const stat=await this.stat(path);
+				current=JSON.stringify(stat.directory?await Promise.all((await this.readDir(path)).map(async name=>[name,await this.stat(path+'/'+name).catch(()=>null)])):stat);
+			}
+		}catch(error){current=String(error);}
+		finally{entry.reading=false;}
+		if(!entry.callbacks.size)return;
+		entry.lastGen=currentGen;
+		const previous=entry.last;entry.last=current;
+		if(previous!==undefined&&previous!==current){
+			for(const cb of [...entry.callbacks])cb();
+		}
+	}
 	watch(path:string,callback:()=>void):()=>void{
 		path=guestPath(path);
-		let dead=false,last:string|undefined,reading=false;
-		const check=async()=>{
-			if(dead||reading)return;reading=true;
-			let current:string;
-			try{
-				// a missing path (an XDG menu or applications directory that
-				// does not exist yet) is polled with exists, which answers
-				// false: a stat would reject with ENOENT every 500 ms, and the
-				// one in flight when the session page goes away is reported
-				// as an uncaught error on the vibeOS page
-				if(await this.call('exists',path)===false)current='missing';
-				else{
-					const stat=await this.stat(path);
-					current=JSON.stringify(stat.directory?await Promise.all((await this.readDir(path)).map(async name=>[name,await this.stat(path+'/'+name).catch(()=>null)])):stat);
-				}
-			}catch(error){current=String(error);}
-			finally{reading=false;}
-			if(dead)return;
-			const previous=last;last=current;
-			if(previous!==undefined&&previous!==current)callback();
+		// Packed rootfs paths (/usr, /etc, etc.) are read-only at runtime; skip polling them.
+		if(this.changeGen&&!this.isMutablePath(path))return ()=>{};
+		let entry=this.sharedWatches.get(path);
+		if(!entry){
+			entry={callbacks:new Set(),reading:false};
+			this.sharedWatches.set(path,entry);
+			void this.checkSharedWatch(path,entry);
+		}
+		entry.callbacks.add(callback);
+		if(this.watchTimer===undefined){
+			this.watchTimer=setInterval(()=>{
+				for(const [watchedPath,watchedEntry] of this.sharedWatches)void this.checkSharedWatch(watchedPath,watchedEntry);
+			},500);
+		}
+		let dead=false;
+		const stop=()=>{
+			if(dead)return;dead=true;
+			this.watches.delete(stop);
+			const current=this.sharedWatches.get(path);
+			if(current){
+				current.callbacks.delete(callback);
+				if(!current.callbacks.size)this.sharedWatches.delete(path);
+			}
+			if(!this.sharedWatches.size&&this.watchTimer!==undefined){
+				clearInterval(this.watchTimer);this.watchTimer=undefined;
+			}
 		};
-		const timer=setInterval(()=>void check(),500);
-		void check();
-		const stop=()=>{if(dead)return;dead=true;clearInterval(timer);this.watches.delete(stop);};
 		this.watches.add(stop);return stop;
 	}
-	dispose():void{for(const stop of this.watches)stop();for(const id of this.urls.keys())this.releaseUrl(id);}
+	dispose():void{
+		for(const stop of [...this.watches])stop();
+		if(this.watchTimer!==undefined){clearInterval(this.watchTimer);this.watchTimer=undefined;}
+		this.sharedWatches.clear();
+		for(const id of this.urls.keys())this.releaseUrl(id);
+	}
 }

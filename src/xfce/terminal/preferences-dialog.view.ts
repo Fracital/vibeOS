@@ -1028,7 +1028,7 @@ export class TerminalPreferencesDialog extends GtkDialog {
 		const infobar=new GtkInfoBar({'border-width':1,'message-type':'warning',visible:true});
 		infobar.getContentArea().add(new GtkLabel({label:'These options may cause some applications to behave incorrectly.\n'
 			+'They are only here to allow you to work around certain applications\n'
-			+'and operating systems that expect different terminal behavior.','use-markup':true,visible:true}));
+			+'and operating systems that expect different terminal behavior.','use-markup':true,wrap:true,visible:true}));
 		grid!.attach(infobar,0,row,2,1);
 		row++;
 		const bindingRow=(text:string,property:string,items:string[])=>{
@@ -1054,7 +1054,9 @@ export class TerminalPreferencesDialog extends GtkDialog {
 
 		/* section: Double Click */
 		section('Double Click');
-		grid!.attach(label('Consider the following characters part of a word when double clicking:'),0,row,1,1);
+		const wordCharsLabel=label('Consider the following characters part of a word when double clicking:');
+		wordCharsLabel.setProperty('wrap',true);
+		grid!.attach(wordCharsLabel,0,row,1,1);
 		row++;
 		entry=new GtkEntry({hexpand:true,visible:true});
 		this.bind('word-chars',entry,'text',G_BINDING_BIDIRECTIONAL|G_BINDING_SYNC_CREATE);

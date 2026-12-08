@@ -636,9 +636,14 @@ export class VteTerminalWidget extends GtkDrawingArea implements GtkScrollable {
 		const t=this.terminal;
 		if(!t.cursorBlinks&&t.textBlinkMode===0)return;
 		this.blinkTimer=setInterval(()=>{
-			this.cursorBlinkState=t.cursorBlinks?!this.cursorBlinkState:true;
-			const enabled=t.textBlinkMode&(t.focused?1:2);
-			this.textBlinkState=enabled?Math.floor(performance.now()/600)%2===0:true;
+			const textBlinkActive=Boolean(t.textBlinkMode&(t.focused?1:2));
+			const cursorBlinkActive=t.cursorBlinks&&t.focused;
+			if(!cursorBlinkActive&&!textBlinkActive)return;
+			const el=this.drawing?.element;
+			if(typeof document!=='undefined'&&document.hidden)return;
+			if(!el||!el.isConnected||el.closest('[hidden], .vo-workspace-hidden'))return;
+			this.cursorBlinkState=cursorBlinkActive?!this.cursorBlinkState:true;
+			this.textBlinkState=textBlinkActive?Math.floor(performance.now()/600)%2===0:true;
 			this.drawing?.queueDraw();
 		},600);
 	}

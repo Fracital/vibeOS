@@ -32,6 +32,12 @@ import { connectedVmIds } from './network';
 import { runningSessions } from './v86Bridge';
 import { openVmSettings } from './settings';
 import { openNewVmWizard, vbIconEl, vbIconHtml, vbIconUrl, vbOsIconFile, vbStateIconFile } from './wizard';
+import {
+	isWarningSuppressed,
+	openAboutWindowDialog,
+	openManagerConfirmDialog,
+	resetAllWarnings,
+} from './dialogs';
 
 export interface VibeBoxManagerOptions {
 	selectVmId?: string;
@@ -251,61 +257,6 @@ function openHelpContentsDialog(api: DesktopAPI, parentWindow: DesktopWindow): v
 	win.setModal(true);
 }
 
-function openAboutDialog(api: DesktopAPI, parentWindow: DesktopWindow): void {
-	const win = api.openWindow({
-		title: 'About vibeBox',
-		icon: 'apps/24/bash.png',
-		width: 440,
-		height: 250,
-		resizable: false,
-		position: 'center',
-		render: (w) => {
-			const root = new QWidget();
-			root.element.classList.add('vibebox-settings');
-			const layout = new QVBoxLayout();
-			layout.setSpacing(10);
-			layout.setContentsMargins(16, 16, 16, 12);
-			root.setLayout(layout);
-
-			const header = document.createElement('div');
-			header.className = 'vibebox-about-head';
-
-			const logo = vbIconEl('VirtualBox_64px.png', 52);
-
-			const info = document.createElement('div');
-			const title = document.createElement('div');
-			title.className = 'vibebox-about-title';
-			title.textContent = 'vibeBox Virtual Machine Manager';
-			const sub = document.createElement('div');
-			sub.className = 'vibebox-about-sub';
-			sub.textContent = 'x86 virtualization powered by v86, Wisp relay, and L2 virtual LAN.';
-			info.append(title, sub);
-			header.append(logo, info);
-
-			const desc = new QLabel(
-				'Manage multiple concurrent DOS, Windows, KolibriOS, and Linux virtual machines with live snapshots, virtual networks, and Qt6 Fusion parity.'
-			);
-			desc.setWordWrap(true);
-
-			layout.addElement(header);
-			layout.addWidget(desc);
-			layout.addStretch();
-
-			const footer = document.createElement('div');
-			footer.className = 'vqt-dialog-footer';
-			const okBtn = new QPushButton('OK');
-			okBtn.setDefault(true);
-			okBtn.clicked.connect(() => w.close());
-			footer.appendChild(okBtn.element);
-			layout.addElement(footer);
-
-			w.content.replaceChildren(root.element);
-		},
-	});
-	win.setTransientFor(parentWindow);
-	win.setModal(true);
-}
-
 export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOptions): DesktopWindow {
 	const startVm = (vmId: string): void => {
 		if (options?.showVm(vmId)) return;
@@ -467,6 +418,38 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				renderAll();
 			};
 
+			const performRemoveVm = (vmId: string, deleteFiles: boolean): void => {
+				const vm = vibeBoxStore.getVm(vmId);
+				if (!vm) return;
+				if (deleteFiles) {
+					const snaps = vibeBoxStore.getSnapshots(vmId);
+					for (const snap of [...snaps]) {
+						vibeBoxStore.removeSnapshot(vmId, snap.id);
+					}
+					const otherUploadIds = new Set<string>();
+					for (const other of vibeBoxStore.getVms()) {
+						if (other.id === vmId) continue;
+						for (const slot of [other.storage.hda, other.storage.cdrom, other.storage.fda]) {
+							if (slot?.uploadId) otherUploadIds.add(slot.uploadId);
+						}
+					}
+					for (const slot of [vm.storage.hda, vm.storage.cdrom, vm.storage.fda]) {
+						if (slot?.uploadId && !otherUploadIds.has(slot.uploadId)) {
+							vibeBoxStore.uploadedFiles.delete(slot.uploadId);
+						}
+					}
+				}
+				vibeBoxStore.removeVm(vmId);
+				if (selectedVmId === vmId) {
+					selectedVmId = null;
+					activeTool = 'welcome';
+				}
+				statusBar.showMessage(
+					deleteFiles ? `Removed "${vm.name}" and deleted associated files.` : `Removed "${vm.name}".`
+				);
+				renderAll();
+			};
+
 			const handleRemoveVm = (vmId: string): void => {
 				const vm = vibeBoxStore.getVm(vmId);
 				if (!vm) return;
@@ -474,13 +457,54 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 					statusBar.showMessage(`Power off "${vm.name}" before removing it.`);
 					return;
 				}
-				vibeBoxStore.removeVm(vmId);
-				if (selectedVmId === vmId) {
-					selectedVmId = null;
-					activeTool = 'welcome';
+				if (isWarningSuppressed('confirmRemoveVm')) {
+					performRemoveVm(vmId, false);
+					return;
 				}
-				statusBar.showMessage(`Removed "${vm.name}".`);
-				renderAll();
+				openManagerConfirmDialog(api, w, {
+					title: 'vibeBox - Question',
+					iconFile: 'vm_delete_32px.png',
+					message: `You are about to remove the virtual machine "${vm.name}" from the machine list.`,
+					detail: 'Would you like to delete the files containing the virtual machine from your storage as well?',
+					warningKey: 'confirmRemoveVm',
+					buttons: [
+						{ id: 'delete', label: 'Delete all files', suppressesWarning: true },
+						{ id: 'remove', label: 'Remove Only', isDefault: true, suppressesWarning: true },
+						{ id: 'cancel', label: 'Cancel' },
+					],
+					onResult: (choice) => {
+						if (choice === 'delete') performRemoveVm(vmId, true);
+						else if (choice === 'remove') performRemoveVm(vmId, false);
+					},
+				});
+			};
+
+			const handleResetVm = (vmId: string): void => {
+				const vm = vibeBoxStore.getVm(vmId);
+				const session = runningSessions.get(vmId);
+				if (!vm || !session) return;
+				if (isWarningSuppressed('confirmReset')) {
+					session.reset();
+					statusBar.showMessage(`Reset "${vm.name}".`);
+					return;
+				}
+				openManagerConfirmDialog(api, w, {
+					title: 'vibeBox - Question',
+					iconFile: 'vm_reset_16px.png',
+					message: `Are you sure you want to reset the machine "${vm.name}"?`,
+					detail: 'This will cause any unsaved data in the guest operating system to be lost.',
+					warningKey: 'confirmReset',
+					buttons: [
+						{ id: 'reset', label: 'Reset', isDefault: true, suppressesWarning: true },
+						{ id: 'cancel', label: 'Cancel' },
+					],
+					onResult: (choice) => {
+						if (choice === 'reset') {
+							runningSessions.get(vmId)?.reset();
+							statusBar.showMessage(`Reset "${vm.name}".`);
+						}
+					},
+				});
 			};
 
 			const handleCloneVm = (vmId: string): void => {
@@ -703,7 +727,9 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 								{
 									label: 'R_eset',
 									sensitive: isRunning,
-									activate: () => session?.reset(),
+									activate: () => {
+										if (vm) handleResetVm(vm.id);
+									},
 								},
 								{
 									label: 'St_op (Power Off)',
@@ -738,8 +764,16 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 							},
 							'separator',
 							{
+								label: '_Reset All Warnings',
+								activate: () => {
+									resetAllWarnings();
+									statusBar.showMessage('All warning dialogs have been reset.');
+								},
+							},
+							'separator',
+							{
 								label: '_About vibeBox...',
-								activate: () => openAboutDialog(api, w),
+								activate: () => openAboutWindowDialog(api, w),
 							},
 						],
 					},
@@ -844,7 +878,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 							label: 'Reset',
 							iconFile: 'vm_reset_16px.png',
 							enabled: isRunning,
-							onClick: () => session?.reset(),
+							onClick: () => handleResetVm(vm.id),
 						},
 						{
 							label: 'Power Off',
@@ -949,7 +983,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 						label: 'Reset',
 						iconFile: 'vm_reset_16px.png',
 						enabled: isRunning,
-						onClick: () => session?.reset(),
+						onClick: () => handleResetVm(vm.id),
 					},
 					{
 						label: 'Power Off',
@@ -1033,6 +1067,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 						const state = vibeBoxStore.getState(vm.id);
 						const row = document.createElement('div');
 						row.className = 'vibebox-vm-row';
+						row.dataset.vmId = vm.id;
 						if (activeTool === null && selectedVmId === vm.id) {
 							row.classList.add('vqt-selected');
 						}
@@ -1058,23 +1093,33 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 						meta.append(nameEl, stateEl);
 						row.append(iconSpan, meta);
 
-						row.addEventListener('click', () => {
+						const selectRowInPlace = (): void => {
+							const changed = selectedVmId !== vm.id || activeTool !== null;
 							selectedVmId = vm.id;
 							activeTool = null;
 							selectedSnapId = null;
-							renderAll();
+							toolsHeaderRow.classList.remove('vqt-selected');
+							toolsSubText.textContent = 'Global Tools';
+							for (const el of vmListEl.querySelectorAll<HTMLElement>('.vibebox-vm-row')) {
+								el.classList.toggle('vqt-selected', el.dataset.vmId === vm.id);
+							}
+							if (changed) {
+								renderToolbar();
+								renderRightPane();
+								updateStatusBar();
+							}
+						};
+
+						row.addEventListener('click', () => {
+							selectRowInPlace();
 						});
 						row.addEventListener('dblclick', () => {
-							selectedVmId = vm.id;
-							activeTool = null;
-							renderAll();
+							selectRowInPlace();
 							startVm(vm.id);
 						});
 						row.addEventListener('contextmenu', (ev) => {
 							ev.preventDefault();
-							selectedVmId = vm.id;
-							activeTool = null;
-							renderAll();
+							selectRowInPlace();
 							showVmContextMenu(vm, ev.clientX, ev.clientY);
 						});
 

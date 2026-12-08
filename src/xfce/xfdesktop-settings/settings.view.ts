@@ -209,7 +209,7 @@ export function createView(ctx:ViewContext):ViewProgram{
 	grid.attach(color('color2_btn',false,'Select Second Color',black,tip('Specifies the "right" or "bottom" color of the gradient.')),3,1);
 	grid.attach(check('chk_apply_to_all','Apply to all _workspaces',true),6,1);background.packStart(grid);
 	const cycle=box('horizontal',12);
-	cycle.element.style.alignItems='center';
+	Object.assign(cycle.element.style,{alignItems:'center',flexWrap:'wrap',rowGap:'6px'});
 	cycle.packStart(check('chk_cycle_backdrop','Change the _background ',false,tip('Automatically select a different background from the current directory.')));
 	cycle.packStart(combo('combo_cycle_backdrop_period',['in seconds:','in minutes:','in hours:','at start up','every hour','every day','chronologically'],1,tip('Specify how often the background will change.')));
 	cycle.packStart(spin('spin_backdrop_time',1,65535,1,10,10,tip('Amount of time before a different background is selected.')));

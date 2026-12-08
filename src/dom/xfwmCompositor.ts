@@ -254,9 +254,12 @@ export const installCompositorShadows = (root: HTMLElement, settings: () => Comp
 	let options = settings();
 	let frame = 0;
 	const pending = new Set<HTMLElement>();
-	const update = (target: HTMLElement): void => {
+	type ShadowMeasurement =
+		| { shadow: HTMLElement; hidden: true }
+		| { shadow: HTMLElement; hidden: false; zIndex: string; x: number; y: number; width: number; height: number; opacity: number };
+	const measure = (target: HTMLElement): ShadowMeasurement | null => {
 		const entry = targets.get(target);
-		if (!entry) return;
+		if (!entry) return null;
 		const { shadow } = entry;
 		const isFrame = target.classList.contains('vo-window');
 		const dock = target.classList.contains('vo-panel') || target.dataset.gtkShell === 'panel' || target.dataset.gtkCompositor === 'dock' || target.parentElement?.dataset.wmKind === 'dock';
@@ -265,13 +268,11 @@ export const installCompositorShadows = (root: HTMLElement, settings: () => Comp
 		const allowed = target.dataset.gtkCompositor !== 'none' && (dock ? options.dock : popup ? options.popup : regular && options.frame);
 		if (!options.enabled || !allowed || target.hidden || target.classList.contains('vo-workspace-hidden') ||
 			target.classList.contains('vo-maximized') || target.classList.contains('vo-xfwm-fullscreen')) {
-			shadow.hidden = true;
-			return;
+			return { shadow, hidden: true };
 		}
 		const css = getComputedStyle(target);
 		if (css.display === 'none' || css.visibility !== 'visible') {
-			shadow.hidden = true;
-			return;
+			return { shadow, hidden: true };
 		}
 		// left and top are relative to the same containing block as the shadow.
 		// offsetLeft rounds half-pixel centered positions, so use computed values
@@ -281,19 +282,30 @@ export const installCompositorShadows = (root: HTMLElement, settings: () => Comp
 		const width = css.width.endsWith('px') && css.boxSizing === 'border-box' ? parseFloat(css.width) : target.offsetWidth;
 		const height = css.height.endsWith('px') && css.boxSizing === 'border-box' ? parseFloat(css.height) : target.offsetHeight;
 		if (width < 1 || height < 1 || popup && width >= innerWidth && height >= innerHeight) {
-			shadow.hidden = true;
-			return;
+			return { shadow, hidden: true };
 		}
-		shadow.style.zIndex = css.zIndex;
 		// compositor.c:2009-2014 uses the applied client opacity, also for
 		// shadows on popup and dock windows; frame_opacity applies to all.
 		const opacity = options.frameOpacity * options.shadowOpacity * Number(css.opacity);
-		styleShadow(shadow, x, y, width, height, { opacity, delta: options.delta, scale: window.devicePixelRatio || 1 });
+		return { shadow, hidden: false, zIndex: css.zIndex, x, y, width, height, opacity };
 	};
 	const flush = (): void => {
 		frame = 0;
-		for (const target of pending) update(target);
+		const measurements: ShadowMeasurement[] = [];
+		for (const target of pending) {
+			const m = measure(target);
+			if (m) measurements.push(m);
+		}
 		pending.clear();
+		const scale = window.devicePixelRatio || 1;
+		for (const m of measurements) {
+			if (m.hidden) {
+				m.shadow.hidden = true;
+				continue;
+			}
+			m.shadow.style.zIndex = m.zIndex;
+			styleShadow(m.shadow, m.x, m.y, m.width, m.height, { opacity: m.opacity, delta: options.delta, scale });
+		}
 	};
 	const queue = (target: HTMLElement): void => {
 		pending.add(target);
