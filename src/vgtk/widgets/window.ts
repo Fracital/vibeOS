@@ -220,12 +220,13 @@ export class GtkDialog extends GtkWindow {
 	private readonly insetThemeChanged=()=>syncDialogInset(this.element);
 	constructor(properties: WidgetProperties = {}) {
 		// gtk/ui/gtkdialog.ui sets GTK_WIN_POS_CENTER_ON_PARENT.
-		super({ 'default-response': -1, ...properties }, 'dialog');
+		super({ 'default-response': -1, 'window-position': 'center-on-parent', ...properties }, 'dialog');
 		const layout = new GtkBox({ orientation: 'vertical', visible: true });
 		layout.element.style.height='100%';layout.element.style.minHeight='0';
 		layout.element.style.boxSizing='border-box';
 		this.content = new GtkBox({ orientation: 'vertical', visible: true });
 		this.content.element.style.minHeight='0';
+		this.content.element.style.overflow='hidden';
 		this.actions = new GtkButtonBox({ orientation: 'horizontal', spacing: 6, visible: true, 'layout-style':'end' });
 		this.actions.element.style.justifyContent = 'flex-end';
 		this.actions.element.classList.add('dialog-action-area');

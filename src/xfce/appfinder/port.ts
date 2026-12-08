@@ -95,7 +95,7 @@ async function start(host: NativePortHost, context: NativePortContext) {
 		check();
 	};
 	const send = (type: string, payload?: CloneValue) => {
-		effects = effects.then(async () => {
+		effects = effects.catch(() => {}).then(async () => {
 			if (!active) return;
 			if (type === 'open') {
 				const options = payload as { expanded: boolean; width: number; height: number; position: 'center' | 'none' };

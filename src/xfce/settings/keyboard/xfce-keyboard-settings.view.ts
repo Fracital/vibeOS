@@ -30,7 +30,8 @@ export function createKeyboardView(context:ViewContext):ViewProgram{
 	const behavior=new GtkBox({orientation:'vertical',spacing:12,visible:true,'margin-start':12,'margin-end':12,'margin-top':12,'margin-bottom':12});
 	notebook.appendPage(behavior,'Behavior');
 	function section(title:string):GtkBox{
-		const f=new GtkFrame({label:title,'shadow-type':'none',visible:true});
+		const lbl=new GtkLabel({label:title,visible:true,xalign:0});lbl.element.style.fontWeight='700';
+		const f=new GtkFrame({'label-widget':lbl,'shadow-type':'none',visible:true});
 		const b=new GtkBox({orientation:'vertical',spacing:6,visible:true,'margin-start':12,'margin-top':6});
 		f.add(b);behavior.packStart(f,false,true);return b;
 	}

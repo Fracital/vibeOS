@@ -17,7 +17,8 @@ export function createMouseView(context:ViewContext):ViewProgram{
 	devices.packStart(new GtkLabel({label:'Pointer device controls are unavailable without a device provider.',wrap:true,visible:true}),false,true);
 	const behavior=page();notebook.appendPage(behavior,'Behavior');
 	function section(parent:GtkBox,title:string){
-		const frame=new GtkFrame({label:title,'shadow-type':'none',visible:true}),grid=new GtkGrid({visible:true,'margin-start':12,'margin-top':6,'row-spacing':6,'column-spacing':12});
+		const lbl=new GtkLabel({label:title,visible:true,xalign:0});lbl.element.style.fontWeight='700';
+		const frame=new GtkFrame({'label-widget':lbl,'shadow-type':'none',visible:true}),grid=new GtkGrid({visible:true,'margin-start':12,'margin-top':6,'row-spacing':6,'column-spacing':12});
 		frame.add(grid);parent.packStart(frame,false,true);return grid;
 	}
 	function scale(grid:GtkGrid,path:BindingPath,row:number,label:string,min:number,max:number,format:(v:number)=>string){

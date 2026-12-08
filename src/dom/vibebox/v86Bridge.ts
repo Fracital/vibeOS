@@ -46,9 +46,15 @@ export interface V86Options {
 	autostart: boolean;
 }
 
+export interface V86InternalRunner {
+	cpu?: { mem8?: Uint8Array };
+	yield?: (delay: number, tick: number) => void;
+	yield_callback?: (tick: number) => void;
+}
+
 export interface V86Instance {
 	bus?: V86Bus;
-	v86?: { cpu?: { mem8?: Uint8Array } };
+	v86?: V86InternalRunner;
 	add_listener(name: string, listener: (event: unknown) => void): void;
 	remove_listener?(name: string, listener: (event: unknown) => void): void;
 	stop(): void | Promise<void>;
@@ -517,6 +523,7 @@ export interface V86SessionCallbacks {
 	onDiskActivity?: (drive: 'hd' | 'cd' | 'fd', kind: 'read' | 'write') => void;
 	onNetActivity?: (dir: 'tx' | 'rx') => void;
 	onMouseIntegration?: (enabled: boolean) => void;
+	onScreenSize?: (width: number, height: number, isGraphical: boolean) => void;
 	onSerialChar?: (port: number, byte: number) => void;
 	onStopped?: () => void;
 }
@@ -548,6 +555,13 @@ export class V86Session {
 	private startedAt: number | null = null;
 	private diskReads = 0;
 	private diskWrites = 0;
+	private focused = true;
+	private nativeWidth = 640;
+	private nativeHeight = 400;
+	private isGraphicalMode = false;
+	private previewCanvas: HTMLCanvasElement | null = null;
+	private previewCtx: CanvasRenderingContext2D | null = null;
+	private pacerCleanup: (() => void) | null = null;
 
 	constructor(config: VmConfig) {
 		this.vmId = config.id;
@@ -675,6 +689,7 @@ export class V86Session {
 			this.startedAt = Date.now();
 			this.diskReads = 0;
 			this.diskWrites = 0;
+			this.installMainThreadPacer(vm);
 
 			if (primaryAdapter) {
 				this.attachedNet = attachV86Network(this.vmId, vm, primaryAdapter, networkDef, {
@@ -758,16 +773,52 @@ export class V86Session {
 				this.callbacks.onError?.(`Failed to download ${event.file_name ?? 'disk'}`);
 			});
 
-			vm.add_listener('ide-read-start', () => {
+			const resolveIdeDrive = (raw: unknown): 'hd' | 'cd' => {
+				if (Array.isArray(raw) && typeof raw[0] === 'number' && raw[0] === 1) return 'cd';
+				if (!this.config.storage.hda && this.config.storage.cdrom) return 'cd';
+				return 'hd';
+			};
+
+			vm.add_listener('ide-read-start', (raw) => {
 				if (sequence !== this.generation || this.destroyed) return;
 				this.diskReads++;
-				this.callbacks.onDiskActivity?.('hd', 'read');
+				this.callbacks.onDiskActivity?.(resolveIdeDrive(raw), 'read');
+			});
+
+			vm.add_listener('ide-read-end', (raw) => {
+				if (sequence !== this.generation || this.destroyed) return;
+				this.callbacks.onDiskActivity?.(resolveIdeDrive(raw), 'read');
+			});
+
+			vm.add_listener('ide-write-start', () => {
+				if (sequence !== this.generation || this.destroyed) return;
+				this.callbacks.onDiskActivity?.('hd', 'write');
 			});
 
 			vm.add_listener('ide-write-end', () => {
 				if (sequence !== this.generation || this.destroyed) return;
 				this.diskWrites++;
 				this.callbacks.onDiskActivity?.('hd', 'write');
+			});
+
+			vm.add_listener('screen-set-size-graphical', (raw) => {
+				if (sequence !== this.generation || this.destroyed) return;
+				if (Array.isArray(raw) && typeof raw[0] === 'number' && typeof raw[1] === 'number' && raw[0] > 0 && raw[1] > 0) {
+					this.nativeWidth = raw[0];
+					this.nativeHeight = raw[1];
+					this.isGraphicalMode = true;
+					this.callbacks.onScreenSize?.(raw[0], raw[1], true);
+				}
+			});
+
+			vm.add_listener('screen-set-size-text', (raw) => {
+				if (sequence !== this.generation || this.destroyed) return;
+				if (Array.isArray(raw) && typeof raw[0] === 'number' && typeof raw[1] === 'number' && raw[0] > 0 && raw[1] > 0) {
+					this.nativeWidth = Math.max(320, raw[0] * 9);
+					this.nativeHeight = Math.max(200, raw[1] * 16);
+					this.isGraphicalMode = false;
+					this.callbacks.onScreenSize?.(this.nativeWidth, this.nativeHeight, false);
+				}
 			});
 
 			vm.add_listener('mouse-enable', (enabled) => {
@@ -856,6 +907,128 @@ export class V86Session {
 		this.attachedNet?.setCableConnected(connected);
 	}
 
+	setFocused(focused: boolean): void {
+		this.focused = focused;
+	}
+
+	getNativeDisplaySize(): { width: number; height: number; isGraphical: boolean } {
+		if (this.screenContainer) {
+			const canvas = this.screenContainer.querySelector('canvas');
+			if (this.isGraphicalMode && canvas && canvas.width > 0 && canvas.height > 0) {
+				return { width: canvas.width, height: canvas.height, isGraphical: true };
+			}
+			const textEl = this.screenContainer.querySelector<HTMLElement>('.vibebox-text-screen, div');
+			if (!this.isGraphicalMode && textEl && textEl.offsetWidth > 64 && textEl.offsetHeight > 64) {
+				return { width: textEl.offsetWidth, height: textEl.offsetHeight, isGraphical: false };
+			}
+		}
+		return { width: this.nativeWidth, height: this.nativeHeight, isGraphical: this.isGraphicalMode };
+	}
+
+	// Cooperative frame-budget pacer for v86's main-thread CPU loop.
+	// Without this, a busy guest invokes main_loop() back-to-back via a 0ms worker ping-pong
+	// and starves desktop rendering, pointer events, and other open windows.
+	private installMainThreadPacer(vm: V86Instance): void {
+		this.pacerCleanup?.();
+		this.pacerCleanup = null;
+
+		const runner = vm.v86;
+		if (!runner || typeof runner.yield !== 'function' || typeof runner.yield_callback !== 'function') return;
+
+		const origYield = runner.yield.bind(runner);
+		let sliceStart = 0;
+		let pendingRaf = 0;
+		let pendingTimeout = 0;
+		let disposed = false;
+
+		const cancelPending = (): void => {
+			if (pendingRaf) {
+				cancelAnimationFrame(pendingRaf);
+				pendingRaf = 0;
+			}
+			if (pendingTimeout) {
+				window.clearTimeout(pendingTimeout);
+				pendingTimeout = 0;
+			}
+		};
+
+		runner.yield = (delay: number, tick: number): void => {
+			if (disposed) return;
+
+			// Guest CPU is halted/idling: let v86's native timer wake it on schedule.
+			if (delay >= 1) {
+				sliceStart = 0;
+				origYield(delay, tick);
+				return;
+			}
+
+			const hidden = document.hidden || !this.screenContainer || this.screenContainer.offsetParent === null;
+			if (hidden) {
+				sliceStart = 0;
+				cancelPending();
+				pendingTimeout = window.setTimeout(() => {
+					pendingTimeout = 0;
+					if (!disposed) runner.yield_callback?.(tick);
+				}, 40);
+				return;
+			}
+
+			const now = performance.now();
+			if (sliceStart === 0) sliceStart = now;
+
+			// Reserve headroom in each 16.6ms frame for desktop paint and input handling.
+			const budgetMs = this.focused ? 10 : 5;
+			if (now - sliceStart >= budgetMs) {
+				cancelPending();
+				const resume = (): void => {
+					cancelPending();
+					sliceStart = performance.now();
+					if (!disposed) runner.yield_callback?.(tick);
+				};
+				pendingRaf = requestAnimationFrame(resume);
+				pendingTimeout = window.setTimeout(resume, 24);
+				return;
+			}
+
+			origYield(delay, tick);
+		};
+
+		this.pacerCleanup = () => {
+			disposed = true;
+			cancelPending();
+			runner.yield = origYield;
+		};
+	}
+
+	// Lightweight downscaled JPEG preview for vibeBox Manager (avoids 40-80ms main-thread PNG encodes).
+	capturePreview(): string | null {
+		if (!this.screenContainer) return null;
+		const canvas = this.screenContainer.querySelector('canvas');
+		if (!canvas || canvas.width === 0 || canvas.height === 0) return null;
+		try {
+			if (!this.previewCanvas) {
+				this.previewCanvas = document.createElement('canvas');
+				this.previewCanvas.width = 240;
+				this.previewCanvas.height = 180;
+				this.previewCtx = this.previewCanvas.getContext('2d', { alpha: false });
+			}
+			if (!this.previewCtx) return null;
+			this.previewCtx.fillStyle = '#000000';
+			this.previewCtx.fillRect(0, 0, 240, 180);
+			const scale = Math.min(240 / canvas.width, 180 / canvas.height);
+			const dw = Math.round(canvas.width * scale);
+			const dh = Math.round(canvas.height * scale);
+			const dx = Math.round((240 - dw) / 2);
+			const dy = Math.round((180 - dh) / 2);
+			this.previewCtx.drawImage(canvas, dx, dy, dw, dh);
+			const dataUrl = this.previewCanvas.toDataURL('image/jpeg', 0.65);
+			vibeBoxStore.setPreview(this.vmId, dataUrl);
+			return dataUrl;
+		} catch {
+			return null;
+		}
+	}
+
 	captureScreenshot(): string | null {
 		if (!this.screenContainer) return null;
 		const canvas = this.screenContainer.querySelector('canvas');
@@ -901,6 +1074,8 @@ export class V86Session {
 	}
 
 	private async teardownInstance(): Promise<void> {
+		this.pacerCleanup?.();
+		this.pacerCleanup = null;
 		const vm = this.instance;
 		const load = this.loadPromise;
 		this.instance = null;

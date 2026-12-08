@@ -1,0 +1,14 @@
+VirtualBox Icon Assets
+======================
+
+The PNG icon files in this directory are copied from the upstream Oracle
+VirtualBox Open Source Edition (OSE) Qt frontend:
+
+  Source: https://www.virtualbox.org/ (src/VBox/Frontends/VirtualBox/images/)
+  License: GNU General Public License, version 3 (GPL-3.0)
+
+Copyright (C) 2006-2026 Oracle and/or its affiliates.
+
+These files are distributed under the terms of the GNU General Public License
+version 3, as published by the Free Software Foundation. See the full GPL-3.0
+license text at https://www.gnu.org/licenses/gpl-3.0.txt.

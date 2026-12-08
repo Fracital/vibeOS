@@ -1225,6 +1225,8 @@ function openVmProfiles(api: DesktopAPI): void {
 // the desktop accepts absolute HTTP(S) icons after validating their origin and protocol.
 function siteIconForMenu(icon: string | undefined, fallback: string): string {
 	if (!icon) return fallback;
+	if (icon === '/tango/mimetypes/16/html.png' || icon === assetUrl('/tango/mimetypes/16/html.png'))
+		return fallback;
 	if (icon.startsWith('/tango/') || icon.startsWith('/stomp-bookmarks/icons/') || icon.startsWith('/electron-apps/'))
 		return assetUrl(icon);
 	try {

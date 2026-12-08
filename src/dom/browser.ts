@@ -132,36 +132,60 @@ const overlayProperties = ['position', 'left', 'top', 'width', 'height', 'inset'
 // window or menu above it covers the panel (the frame is drawn over the whole desktop)
 function overlayFrame(panel: HTMLElement, frame: () => HTMLIFrameElement, win: HTMLElement): () => void {
 	let raf = 0;
+	let lastLeft = NaN;
+	let lastTop = NaN;
+	let lastWidth = NaN;
+	let lastHeight = NaN;
+	let lastZ = NaN;
+	let lastShown: boolean | null = null;
+	let lastCoverCheck = 0;
+	let lastCovered = false;
 	const covers = (box: DOMRect, rect: DOMRect): boolean =>
 		rect.right > box.left && rect.left < box.right && rect.bottom > box.top && rect.top < box.bottom;
-	const update = () => {
+	const update = (now = performance.now()) => {
 		raf = requestAnimationFrame(update);
 		const element = frame();
 		if(element.parentNode === panel)return;
 		const box = panel.getBoundingClientRect();
-		const style = element.style;
-		style.setProperty('position', 'fixed');
-		style.setProperty('inset', 'auto');
-		style.setProperty('left', `${box.left}px`);
-		style.setProperty('top', `${box.top}px`);
-		style.setProperty('width', `${box.width}px`);
-		style.setProperty('height', `${box.height}px`);
-		style.setProperty('transform', 'none');
-		style.setProperty('clip-path', 'none');
 		const z = Number(win.style.zIndex) || 0;
-		let shown = !panel.hidden && panel.getClientRects().length > 0 && !win.hidden;
+		const moved = box.left !== lastLeft || box.top !== lastTop || box.width !== lastWidth || box.height !== lastHeight || z !== lastZ;
+		if(moved){
+			lastLeft = box.left;
+			lastTop = box.top;
+			lastWidth = box.width;
+			lastHeight = box.height;
+			lastZ = z;
+			const style = element.style;
+			style.setProperty('position', 'fixed');
+			style.setProperty('inset', 'auto');
+			style.setProperty('left', `${box.left}px`);
+			style.setProperty('top', `${box.top}px`);
+			style.setProperty('width', `${box.width}px`);
+			style.setProperty('height', `${box.height}px`);
+			style.setProperty('transform', 'none');
+			style.setProperty('clip-path', 'none');
+		}
+		let shown = !panel.hidden && box.width > 0 && box.height > 0 && !win.hidden;
 		if(shown){
-			for(const other of document.querySelectorAll<HTMLElement>(overlayCovers)){
-				if(other === win || win.contains(other) && !other.matches(windowMenus))continue;
-				if(other.hidden || !other.getClientRects().length)continue;
-				const above = other.classList.contains('vo-window') ? (Number(other.style.zIndex) || 0) > z : true;
-				if(above && covers(box, other.getBoundingClientRect())){
-					shown = false;
-					break;
+			if(moved || now - lastCoverCheck >= 100){
+				lastCoverCheck = now;
+				lastCovered = false;
+				for(const other of document.querySelectorAll<HTMLElement>(overlayCovers)){
+					if(other === win || win.contains(other) && !other.matches(windowMenus))continue;
+					if(other.hidden || !other.getClientRects().length)continue;
+					const above = other.classList.contains('vo-window') ? (Number(other.style.zIndex) || 0) > z : true;
+					if(above && covers(box, other.getBoundingClientRect())){
+						lastCovered = true;
+						break;
+					}
 				}
 			}
+			if(lastCovered)shown = false;
 		}
-		style.setProperty('visibility', shown ? 'visible' : 'hidden');
+		if(shown !== lastShown){
+			lastShown = shown;
+			element.style.setProperty('visibility', shown ? 'visible' : 'hidden');
+		}
 		// a minimized window's frame is out of reach too, as the window is
 		if(element.inert !== win.hidden)element.inert = win.hidden;
 	};
@@ -334,6 +358,8 @@ interface BrowserTab {
 	favicon: string;
 	request: number;
 	metadataRequest: number;
+	lastMetadataUrl: string | null;
+	metadataTimer: number;
 	closed: boolean;
 	// the host's tab this one shows (an embedded desktop), and what stops following it
 	host: HostTab | null;
@@ -405,6 +431,15 @@ const createOpenAppIcon = (): SVGSVGElement => createOmniboxSvg([
 	'M13.5 2.5L7.5 8.5',
 ]);
 
+let cachedInstalledList: InstalledSite[] | null = null;
+const invalidateInstalledCache = (): void => {
+	cachedInstalledList = null;
+};
+const getCachedInstalledSites = (): InstalledSite[] => {
+	if (!cachedInstalledList) cachedInstalledList = installedSites();
+	return cachedInstalledList;
+};
+
 function findInstalledForUrl(current: string | null): InstalledSite | null {
 	if (!current || !/^https?:\/\//i.test(current)) return null;
 	let normalized: string;
@@ -413,7 +448,7 @@ function findInstalledForUrl(current: string | null): InstalledSite | null {
 	} catch {
 		return null;
 	}
-	const sites = installedSites();
+	const sites = getCachedInstalledSites();
 	const exactPwa = sites.find((item) => item.kind === 'pwa' && (item.url === normalized || item.startUrl === normalized));
 	if (exactPwa) return exactPwa;
 	const exactAny = sites.find((item) => item.url === normalized || item.startUrl === normalized);
@@ -813,6 +848,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					removeBtn.addEventListener('click', (event) => {
 						event.stopPropagation();
 						uninstallSite(entry.id);
+						invalidateInstalledCache();
 						renderInstalledMenu();
 						updateActive();
 					});
@@ -1066,23 +1102,33 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				tab.button.title = tab.title;
 				if (tab === active) updateActive();
 			};
-			const refreshMetadata = async (tab: BrowserTab) => {
+			const refreshMetadata = (tab: BrowserTab) => {
 				// a host's tab has its title and icon from the host
 				if (tab.host || browserHost) return;
 				const current = tab.frame?.url || tab.url;
-				if (!current || tab.closed) return;
-				const request = ++tab.metadataRequest;
-				const document = tabDocument(tab);
-				try {
-					const info = await inspectSite(current, document);
-					if (closed || tab.closed || request !== tab.metadataRequest || (tab.frame?.url || tab.url) !== current) return;
-					const metadata = info as unknown as Record<string, unknown>;
-					if (typeof metadata.title === 'string' && metadata.title.trim()) tab.title = metadata.title.trim().slice(0, 160);
-					tab.favicon = siteIcon(metadata.icon ?? metadata.favicon, current);
-					updateTab(tab);
-				} catch {
-					// A failed metadata fetch must not interrupt navigation.
-				}
+				if (!current || tab.closed || current === tab.lastMetadataUrl) return;
+				if (tab.metadataTimer) window.clearTimeout(tab.metadataTimer);
+				tab.metadataTimer = window.setTimeout(() => {
+					tab.metadataTimer = 0;
+					if (closed || tab.closed) return;
+					const targetUrl = tab.frame?.url || tab.url;
+					if (!targetUrl || targetUrl === tab.lastMetadataUrl) return;
+					tab.lastMetadataUrl = targetUrl;
+					const request = ++tab.metadataRequest;
+					const document = tabDocument(tab);
+					void (async () => {
+						try {
+							const info = await inspectSite(targetUrl, document);
+							if (closed || tab.closed || request !== tab.metadataRequest || (tab.frame?.url || tab.url) !== targetUrl) return;
+							const metadata = info as unknown as Record<string, unknown>;
+							if (typeof metadata.title === 'string' && metadata.title.trim()) tab.title = metadata.title.trim().slice(0, 160);
+							tab.favicon = siteIcon(metadata.icon ?? metadata.favicon, targetUrl);
+							updateTab(tab);
+						} catch {
+							// A failed metadata fetch must not interrupt navigation.
+						}
+					})();
+				}, 180);
 			};
 			const clearError = (tab: BrowserTab) => {
 				tab.errorPage.hidden = true;
@@ -1274,6 +1320,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				const request = ++tab.request;
 				tab.button.classList.add('is-loading');
 				tab.metadataRequest++;
+				tab.lastMetadataUrl = null;
 				tab.url = target;
 				tab.title = new URL(target).hostname || target;
 				tab.favicon = browserFallbackIcon();
@@ -1307,6 +1354,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				for (const entry of tabs) {
 					const selected = entry === tab;
 					entry.panel.hidden = !selected;
+					if (!browserHost) entry.panel.style.contentVisibility = selected ? 'visible' : 'hidden';
 					entry.button.setAttribute('aria-selected', String(selected));
 					entry.button.tabIndex = selected ? 0 : -1;
 				}
@@ -1332,6 +1380,10 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					if (tab.iframe.parentNode === tab.panel) browserHost?.returnTab(host);
 				}
 				const index = tabs.indexOf(tab);
+				if (tab.metadataTimer) {
+					window.clearTimeout(tab.metadataTimer);
+					tab.metadataTimer = 0;
+				}
 				tab.closed = true;
 				tab.request++;
 				tab.metadataRequest++;
@@ -1385,6 +1437,10 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					recentlyClosed.splice(8);
 				}
 				const index = tabs.indexOf(tab);
+				if (tab.metadataTimer) {
+					window.clearTimeout(tab.metadataTimer);
+					tab.metadataTimer = 0;
+				}
 				tab.closed = true;
 				tab.request++;
 				tab.metadataRequest++;
@@ -1614,12 +1670,14 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				const panel = document.createElement('div');
 				panel.className = 'vibe-browser-panel';
 				panel.id = 'vibe-browser-panel-' + id;
+				panel.style.contain = 'strict';
 				panel.hidden = true;
 				button.setAttribute('aria-controls', panel.id);
 				const iframe = document.createElement('iframe');
 				iframe.className = 'vibe-browser-frame';
 				iframe.title = 'Browser tab';
 				iframe.referrerPolicy = 'no-referrer';
+				iframe.style.contain = 'strict';
 				iframe.hidden = true;
 				const home = document.createElement('div');
 				home.className = 'vibe-browser-home';
@@ -1630,7 +1688,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					id, button, label, icon, close, panel, iframe, home, errorPage,
 					frame: null, owner: null, connection: null, frameNavigate: null, frameLoad: null, bridgeLoad: null,
 					innerDocument: null, url: null, title: 'New Tab',
-					favicon: browserFallbackIcon(), request: 0, metadataRequest: 0, closed: false,
+					favicon: browserFallbackIcon(), request: 0, metadataRequest: 0, lastMetadataUrl: null, metadataTimer: 0, closed: false,
 					host: null, unbindHost: null,
 				};
 				tab.bridgeLoad = () => attachDocument(tab);
@@ -1891,6 +1949,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				installError.textContent = '';
 				try {
 					await installSite(current, 'pwa', doc, customTitle ? { title: customTitle } : undefined);
+					invalidateInstalledCache();
 					if (!closed) {
 						dismissInstallPopover();
 						for (const other of tabs) {
@@ -1921,6 +1980,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					const host = api as DesktopAPI & { installWebApp?: (target: string, type: 'stomp' | 'pwa', document?: Document | null) => Promise<unknown> | unknown };
 					if (host.installWebApp) await host.installWebApp(current, kind, doc);
 					else await installSite(current, kind, doc);
+					invalidateInstalledCache();
 					if (!closed) {
 						menuStatus.textContent = 'Installed successfully';
 						renderInstalledMenu();
@@ -2007,6 +2067,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				updateMenu(false);
 			});
 			const outside = (event: Event) => {
+				if (installPopover.hidden && bookmarkMenu.hidden && tabMenu.hidden && menu.hidden) return;
 				const target = event.target as Node;
 				if(!installPopover.hidden && !installPopover.contains(target) && !installAppBtn.contains(target))dismissInstallPopover();
 				if(!bookmarkMenu.hidden && !bookmarkMenu.contains(target) && !bookmarkOverflow.contains(target))dismissBookmarkMenu();
@@ -2032,6 +2093,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				for(const tab of tabs)if(!tab.url && !tab.closed)void renderHome(tab);
 			};
 			const refreshInstalled = () => {
+				invalidateInstalledCache();
 				updateActive();
 				if (!menu.hidden) renderInstalledMenu();
 				for (const tab of tabs) {

@@ -79,7 +79,7 @@ export class TerminalPainter {
 		const cellBg=(cell:Cell|undefined,row:number,col:number):number=>{
 			if(!reverseImage&&!hasSelection){
 				if(!cell)return DEFAULT_BG;
-				if(!(cell.attr.attr&REVERSE))return cell.attr.back;
+				if(!(cell.attr.attr&REVERSE))return cell.attr.back();
 			}
 			return this.colors(cell,row,col)[1];
 		};

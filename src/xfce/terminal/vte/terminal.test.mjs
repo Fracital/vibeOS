@@ -1,8 +1,11 @@
 // Screen-state tests; these are not the real-session pixel parity gate.
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Terminal } from '../../../../.parity/ring-oracle/js/vte.js';
 import { appendToString } from '../../../../.parity/ring-oracle/js/vteunistr.js';
+import { TerminalPainter } from '../../../../.parity/ring-oracle/js/paint.js';
+import { DrawingMetrics } from '../../../../.parity/ring-oracle/js/drawing-cairo.js';
 const enc=new TextEncoder(),dec=new TextDecoder();
 const feed=(t,s)=>t.feed(enc.encode(s));
 function text(t,row){
@@ -130,3 +133,27 @@ test('OSC palette setting, precedence, query, special colors and reset',()=>{
 	assert.deepEqual(t.palette.determineColors(row.cells[2].attr,true,true,false,true),[257,521|1024,256]);
 });
 test('BEL-terminated OSC color query replies with BEL',()=>{const replies=[],t=new Terminal(8,2,30,{send:b=>replies.push(dec.decode(b))});feed(t,'\x1b]11;?\x07');assert.deepEqual(replies,['\x1b]11;rgb:0000/0000/0000\x07']);});
+test('TerminalPainter paints text with no selection without throwing',()=>{
+	const paintSource=readFileSync(new URL('./paint.ts',import.meta.url),'utf8');
+	assert.doesNotMatch(paintSource,/\.attr\.(fore|back|deco)\b(?!\s*\()/,
+		'paint.ts must invoke CellAttr color accessors as methods');
+	const t=new Terminal(16,4);
+	feed(t,'hello \x1b[44mworld\x1b[0m\r\nsecond line');
+	assert.equal(t.selection.resolved,undefined);
+	const metrics=new DrawingMetrics({width:8,ascent:12,descent:4});
+	const drawnText=[],filledRects=[];
+	const surface={
+		metrics,
+		clear(){},
+		fillRectangle(x,y,w,h,c){filledRects.push([x,y,w,h,c]);},
+		drawRectangle(){},
+		drawLine(){},
+		drawUndercurl(){},
+		drawText(items,attr,fg){drawnText.push([items,attr,fg]);},
+		getCharEdges(_,cols){return {left:0,right:cols*8};},
+	};
+	const painter=new TerminalPainter(t,surface);
+	assert.doesNotThrow(()=>painter.paint({usableHeight:64}));
+	assert.ok(drawnText.length>0,'expected text runs to be drawn');
+	assert.ok(filledRects.length>0,'expected colored cell background to be filled');
+});

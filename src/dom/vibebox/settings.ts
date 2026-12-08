@@ -1,4 +1,4 @@
-// vibeBox VM Settings dialog (10-category VirtualBox settings built on vqt).
+// vibeBox VM Settings dialog (1:1 10-category VirtualBox settings built on vqt with real VirtualBox icons).
 import type { DesktopAPI, DesktopWindow } from '../types';
 import {
 	QCheckBox,
@@ -22,7 +22,6 @@ import {
 	DEFAULT_WISP_RELAY,
 	createDefaultVms,
 	generateMac,
-	vboxIcon,
 	vibeBoxStore,
 	type NetworkAdapterType,
 	type NetworkAttachment,
@@ -33,221 +32,25 @@ import {
 	type VmStorageSlot,
 } from './model';
 import { runningSessions } from './v86Bridge';
-
-const SETTINGS_STYLE_ID = 'vibebox-settings-styles';
-
-function ensureSettingsStyles(): void {
-	if (document.getElementById(SETTINGS_STYLE_ID)) return;
-	const style = document.createElement('style');
-	style.id = SETTINGS_STYLE_ID;
-	style.textContent = `
-.vibebox-settings-root {
-	display: flex;
-	flex-direction: column;
-	width: 100%;
-	height: 100%;
-	background: var(--gtk-bg, #f6f5f4);
-	color: var(--gtk-fg, #2e3436);
-	overflow: hidden;
-}
-.vibebox-settings-sidebar {
-	display: flex;
-	flex-direction: column;
-	background: var(--gtk-base, #ffffff);
-	overflow-y: auto;
-	padding: 4px;
-	gap: 2px;
-	user-select: none;
-}
-.vibebox-settings-cat {
-	display: flex;
-	align-items: center;
-	gap: 8px;
-	padding: 6px 8px;
-	border: 1px solid transparent;
-	border-radius: 3px;
-	background: transparent;
-	color: inherit;
-	font: inherit;
-	text-align: left;
-	cursor: pointer;
-	width: 100%;
-}
-.vibebox-settings-cat:hover {
-	background: rgba(128, 128, 128, 0.12);
-}
-.vibebox-settings-cat.vqt-selected {
-	background: var(--gtk-selected-bg, #3584e4);
-	color: #ffffff;
-}
-.vibebox-settings-cat-icon {
-	display: inline-flex;
-	flex-shrink: 0;
-}
-.vibebox-settings-page-wrap {
-	display: flex;
-	flex-direction: column;
-	height: 100%;
-	min-height: 0;
-	overflow: hidden;
-}
-.vibebox-settings-page-header {
-	display: flex;
-	align-items: center;
-	gap: 8px;
-	padding: 8px 12px;
-	border-bottom: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.28));
-	background: var(--gtk-bg, #f6f5f4);
-	font-weight: 600;
-	font-size: 13px;
-	flex-shrink: 0;
-}
-.vibebox-settings-page-body {
-	flex: 1 1 auto;
-	min-height: 0;
-	overflow-y: auto;
-	padding: 10px 12px;
-	display: flex;
-	flex-direction: column;
-	gap: 8px;
-}
-.vibebox-slider-row {
-	display: flex;
-	align-items: center;
-	gap: 8px;
-}
-.vibebox-slider-row input[type="range"] {
-	flex: 1 1 auto;
-	min-width: 80px;
-}
-.vibebox-boot-list {
-	display: flex;
-	flex-direction: column;
-	border: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.3));
-	background: var(--gtk-base, #ffffff);
-	border-radius: 3px;
-	min-width: 180px;
-}
-.vibebox-boot-row {
-	display: flex;
-	align-items: center;
-	gap: 6px;
-	padding: 5px 8px;
-	cursor: pointer;
-	user-select: none;
-}
-.vibebox-boot-row.vqt-selected {
-	background: var(--gtk-selected-bg, #3584e4);
-	color: #ffffff;
-}
-.vibebox-storage-tree {
-	display: flex;
-	flex-direction: column;
-	background: var(--gtk-base, #ffffff);
-	border: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.28));
-	border-radius: 3px;
-	padding: 4px;
-	gap: 2px;
-	overflow-y: auto;
-}
-.vibebox-storage-ctrl {
-	font-weight: 600;
-	font-size: 11px;
-	padding: 5px 6px 2px;
-	opacity: 0.8;
-}
-.vibebox-storage-slot {
-	display: flex;
-	align-items: center;
-	gap: 6px;
-	padding: 5px 8px 5px 16px;
-	border-radius: 3px;
-	cursor: pointer;
-	border: none;
-	background: transparent;
-	color: inherit;
-	font: inherit;
-	text-align: left;
-	width: 100%;
-}
-.vibebox-storage-slot:hover {
-	background: rgba(128, 128, 128, 0.12);
-}
-.vibebox-storage-slot.vqt-selected {
-	background: var(--gtk-selected-bg, #3584e4);
-	color: #ffffff;
-}
-.vibebox-storage-slot-label {
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-.vibebox-details-box {
-	border: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.28));
-	border-radius: 4px;
-	padding: 6px 10px;
-	margin-top: 6px;
-}
-.vibebox-details-box > summary {
-	cursor: pointer;
-	font-weight: 600;
-	user-select: none;
-	padding: 2px 0;
-}
-.vibebox-inline-row {
-	display: flex;
-	align-items: center;
-	gap: 6px;
-}
-.vibebox-inline-row > .vqt-lineedit,
-.vibebox-inline-row > .vqt-combobox {
-	flex: 1 1 auto;
-	min-width: 0;
-}
-.vibebox-table-wrap {
-	border: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.28));
-	border-radius: 3px;
-	overflow: auto;
-	max-height: 160px;
-	background: var(--gtk-base, #ffffff);
-}
-.vibebox-table-input {
-	width: 100%;
-	min-width: 54px;
-	padding: 2px 4px;
-	border: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.35));
-	border-radius: 2px;
-	background: var(--gtk-base, #ffffff);
-	color: inherit;
-	font: inherit;
-	font-size: 11px;
-	box-sizing: border-box;
-}
-.vibebox-note {
-	font-size: 11px;
-	opacity: 0.78;
-}
-`;
-	document.head.appendChild(style);
-}
+import { vbIconEl } from './wizard';
 
 interface CategoryDef {
 	id: string;
 	label: string;
-	icon: string;
+	iconFile: string;
 }
 
 const CATEGORIES: CategoryDef[] = [
-	{ id: 'general', label: 'General', icon: 'general' },
-	{ id: 'system', label: 'System', icon: 'system' },
-	{ id: 'display', label: 'Display', icon: 'display' },
-	{ id: 'storage', label: 'Storage', icon: 'storage' },
-	{ id: 'audio', label: 'Audio', icon: 'audio' },
-	{ id: 'network', label: 'Network', icon: 'network' },
-	{ id: 'serial', label: 'Serial Ports', icon: 'serial' },
-	{ id: 'usb', label: 'USB', icon: 'usb' },
-	{ id: 'shared-folders', label: 'Shared Folders', icon: 'shared-folders' },
-	{ id: 'user-interface', label: 'User Interface', icon: 'user-interface' },
+	{ id: 'general', label: 'General', iconFile: 'machine_24px.png' },
+	{ id: 'system', label: 'System', iconFile: 'chipset_24px.png' },
+	{ id: 'display', label: 'Display', iconFile: 'vrdp_24px.png' },
+	{ id: 'storage', label: 'Storage', iconFile: 'hd_24px.png' },
+	{ id: 'audio', label: 'Audio', iconFile: 'sound_24px.png' },
+	{ id: 'network', label: 'Network', iconFile: 'nw_24px.png' },
+	{ id: 'serial', label: 'Serial Ports', iconFile: 'serial_port_24px.png' },
+	{ id: 'usb', label: 'USB', iconFile: 'usb_24px.png' },
+	{ id: 'shared-folders', label: 'Shared Folders', iconFile: 'sf_24px.png' },
+	{ id: 'user-interface', label: 'User Interface', iconFile: 'interface_24px.png' },
 ];
 
 const CATEGORY_ALIASES: Record<string, string> = {
@@ -334,17 +137,18 @@ function createRangeSpinRow(
 	return wrap;
 }
 
-function buildPageContainer(title: string, iconName: string): { root: HTMLElement; body: HTMLElement } {
+function buildPageContainer(title: string, iconFile: string): { root: HTMLElement; body: HTMLElement } {
 	const root = document.createElement('div');
 	root.className = 'vibebox-settings-page-wrap';
+
 	const header = document.createElement('div');
 	header.className = 'vibebox-settings-page-header';
-	const iconSpan = document.createElement('span');
-	iconSpan.className = 'vibebox-settings-cat-icon';
-	iconSpan.innerHTML = vboxIcon(iconName, 20);
 	const titleSpan = document.createElement('span');
 	titleSpan.textContent = title;
-	header.append(iconSpan, titleSpan);
+	const iconSpan = document.createElement('span');
+	iconSpan.className = 'vibebox-settings-cat-icon';
+	iconSpan.appendChild(vbIconEl(iconFile, 24));
+	header.append(titleSpan, iconSpan);
 
 	const body = document.createElement('div');
 	body.className = 'vibebox-settings-page-body';
@@ -353,7 +157,7 @@ function buildPageContainer(title: string, iconName: string): { root: HTMLElemen
 }
 
 function buildGeneralPage(draft: VmConfig, onNameChange: (name: string) => void): HTMLElement {
-	const { root, body } = buildPageContainer('General', 'general');
+	const { root, body } = buildPageContainer('General', 'machine_24px.png');
 	const tabs = new QTabWidget();
 
 	// Basic tab
@@ -383,15 +187,37 @@ function buildGeneralPage(draft: VmConfig, onNameChange: (name: string) => void)
 	osFamilyCombo.currentDataChanged.connect((val) => {
 		draft.osFamily = val as VmOsFamily;
 	});
-	basicForm.addRow('OS Family:', osFamilyCombo);
+	basicForm.addRow('Type:', osFamilyCombo);
 
 	const osLabelInput = new QLineEdit(draft.osLabel);
 	osLabelInput.textChanged.connect((text) => {
 		draft.osLabel = text;
 	});
-	basicForm.addRow('OS Label:', osLabelInput);
+	basicForm.addRow('Version:', osLabelInput);
 
 	tabs.addTab(basicPane, 'Basic');
+
+	// Advanced tab
+	const advPane = new QWidget();
+	const advForm = new QFormLayout();
+	advPane.setLayout(advForm);
+
+	const snapFolder = new QLineEdit('Browser Session Memory');
+	snapFolder.setEnabled(false);
+	advForm.addRow('Snapshot Folder:', snapFolder);
+
+	const clipCombo = new QComboBox();
+	clipCombo.addItem('Disabled', 'disabled');
+	clipCombo.addItem('Host to Guest (Keyboard Paste)', 'host-to-guest');
+	clipCombo.setCurrentData('host-to-guest');
+	advForm.addRow('Shared Clipboard:', clipCombo);
+
+	const dndCombo = new QComboBox();
+	dndCombo.addItem('Disabled', 'disabled');
+	dndCombo.setEnabled(false);
+	advForm.addRow("Drag'n'Drop:", dndCombo);
+
+	tabs.addTab(advPane, 'Advanced');
 
 	// Description tab
 	const descPane = new QWidget();
@@ -409,15 +235,30 @@ function buildGeneralPage(draft: VmConfig, onNameChange: (name: string) => void)
 
 	tabs.addTab(descPane, 'Description');
 
+	// Disk Encryption tab
+	const encPane = new QWidget();
+	const encLayout = new QVBoxLayout();
+	encPane.setLayout(encLayout);
+	const encCheck = new QCheckBox('Enable Encryption', false);
+	encCheck.setEnabled(false);
+	const encNote = new QLabel('Disk encryption is not required for in-browser v86 disk images.');
+	encNote.element.className = 'vibebox-note';
+	encLayout.addWidget(encCheck);
+	encLayout.addWidget(encNote);
+	tabs.addTab(encPane, 'Disk Encryption');
+
 	body.appendChild(tabs.element);
 	return root;
 }
 
 function buildSystemPage(draft: VmConfig): HTMLElement {
-	const { root, body } = buildPageContainer('System', 'system');
-	const mbGroup = new QGroupBox('Motherboard');
+	const { root, body } = buildPageContainer('System', 'chipset_24px.png');
+	const tabs = new QTabWidget();
+
+	// Motherboard tab
+	const mbPane = new QWidget();
 	const form = new QFormLayout();
-	mbGroup.setLayout(form);
+	mbPane.setLayout(form);
 
 	const memRow = createRangeSpinRow(16, 512, 8, draft.memoryMb, 'MB', (val) => {
 		draft.memoryMb = val;
@@ -433,10 +274,10 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	const bootListEl = document.createElement('div');
 	bootListEl.className = 'vibebox-boot-list';
 
-	const bootLabels: Record<'fda' | 'cdrom' | 'hda', { label: string; icon: string }> = {
-		fda: { label: 'Floppy', icon: 'fd' },
-		cdrom: { label: 'Optical', icon: 'cd' },
-		hda: { label: 'Hard Disk', icon: 'hd' },
+	const bootLabels: Record<'fda' | 'cdrom' | 'hda', { label: string; iconFile: string }> = {
+		fda: { label: 'Floppy', iconFile: 'fd_16px.png' },
+		cdrom: { label: 'Optical', iconFile: 'cd_16px.png' },
+		hda: { label: 'Hard Disk', iconFile: 'hd_16px.png' },
 	};
 
 	const canonical: ('fda' | 'cdrom' | 'hda')[] = ['fda', 'cdrom', 'hda'];
@@ -456,7 +297,7 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 			if (idx === selectedIdx) row.classList.add('vqt-selected');
 			const icon = document.createElement('span');
 			icon.className = 'vibebox-settings-cat-icon';
-			icon.innerHTML = vboxIcon(bootLabels[dev].icon, 16);
+			icon.appendChild(vbIconEl(bootLabels[dev].iconFile, 16));
 			const text = document.createElement('span');
 			text.textContent = `${idx + 1}. ${bootLabels[dev].label}`;
 			row.append(icon, text);
@@ -522,32 +363,108 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	flagsLayout.addWidget(bootMenuCheck);
 	form.addRow('Extended Features:', flagsWrap);
 
-	body.appendChild(mbGroup.element);
+	tabs.addTab(mbPane, 'Motherboard');
+
+	// Processor tab
+	const cpuPane = new QWidget();
+	const cpuForm = new QFormLayout();
+	cpuPane.setLayout(cpuForm);
+
+	const cpuSpin = new QSpinBox(1, 1, 1);
+	cpuSpin.setEnabled(false);
+	cpuSpin.setFixedWidth(74);
+	cpuForm.addRow('Processor(s):', cpuSpin);
+
+	const capSpin = new QSpinBox(100, 100, 100);
+	capSpin.setEnabled(false);
+	capSpin.setFixedWidth(74);
+	cpuForm.addRow('Execution Cap (%):', capSpin);
+
+	const cpuNote = new QLabel('v86 emulates a single-core 32-bit x86 processor in WebAssembly.');
+	cpuNote.element.className = 'vibebox-note';
+	cpuForm.addRow('', cpuNote);
+	tabs.addTab(cpuPane, 'Processor');
+
+	// Acceleration tab
+	const accelPane = new QWidget();
+	const accelForm = new QFormLayout();
+	accelPane.setLayout(accelForm);
+
+	const paraCombo = new QComboBox();
+	paraCombo.addItem('Default (v86 WASM JIT)', 'default');
+	paraCombo.setEnabled(false);
+	accelForm.addRow('Paravirtualization Interface:', paraCombo);
+
+	const jitCheck = new QCheckBox('Enable WebAssembly JIT Execution', true);
+	jitCheck.setEnabled(false);
+	accelForm.addRow('Hardware Virtualization:', jitCheck);
+	tabs.addTab(accelPane, 'Acceleration');
+
+	body.appendChild(tabs.element);
 	return root;
 }
 
 function buildDisplayPage(draft: VmConfig): HTMLElement {
-	const { root, body } = buildPageContainer('Display', 'display');
-	const screenGroup = new QGroupBox('Screen');
+	const { root, body } = buildPageContainer('Display', 'vrdp_24px.png');
+	const tabs = new QTabWidget();
+
+	// Screen tab
+	const screenPane = new QWidget();
 	const form = new QFormLayout();
-	screenGroup.setLayout(form);
+	screenPane.setLayout(form);
 
 	const vramRow = createRangeSpinRow(2, 16, 1, draft.vgaMemoryMb, 'MB', (val) => {
 		draft.vgaMemoryMb = val;
 	});
 	form.addRow('Video Memory:', vramRow);
 
+	const monSpin = new QSpinBox(1, 1, 1);
+	monSpin.setEnabled(false);
+	monSpin.setFixedWidth(74);
+	form.addRow('Monitor Count:', monSpin);
+
 	const scaleRow = createRangeSpinRow(100, 200, 10, draft.scalePercent, '%', (val) => {
 		draft.scalePercent = val;
 	});
 	form.addRow('Scale Factor:', scaleRow);
 
-	body.appendChild(screenGroup.element);
+	const gfxCombo = new QComboBox();
+	gfxCombo.addItem('Bochs VBE / Standard VGA', 'vga');
+	gfxCombo.setEnabled(false);
+	form.addRow('Graphics Controller:', gfxCombo);
+
+	tabs.addTab(screenPane, 'Screen');
+
+	// Remote Display tab
+	const rdpPane = new QWidget();
+	const rdpLayout = new QVBoxLayout();
+	rdpPane.setLayout(rdpLayout);
+	const rdpCheck = new QCheckBox('Enable Server', false);
+	rdpCheck.setEnabled(false);
+	const rdpNote = new QLabel('Remote Display (VRDE) is not enabled in browser sessions.');
+	rdpNote.element.className = 'vibebox-note';
+	rdpLayout.addWidget(rdpCheck);
+	rdpLayout.addWidget(rdpNote);
+	tabs.addTab(rdpPane, 'Remote Display');
+
+	// Recording tab
+	const recPane = new QWidget();
+	const recLayout = new QVBoxLayout();
+	recPane.setLayout(recLayout);
+	const recCheck = new QCheckBox('Enable Recording', false);
+	recCheck.setEnabled(false);
+	const recNote = new QLabel('Use View -> Take Screenshot in the runtime window to capture VM frames.');
+	recNote.element.className = 'vibebox-note';
+	recLayout.addWidget(recCheck);
+	recLayout.addWidget(recNote);
+	tabs.addTab(recPane, 'Recording');
+
+	body.appendChild(tabs.element);
 	return root;
 }
 
 function buildStoragePage(draft: VmConfig): HTMLElement {
-	const { root, body } = buildPageContainer('Storage', 'storage');
+	const { root, body } = buildPageContainer('Storage', 'hd_24px.png');
 	const splitter = new QSplitter(Qt.Horizontal);
 	splitter.element.style.flex = '1 1 auto';
 	splitter.element.style.minHeight = '280px';
@@ -568,10 +485,10 @@ function buildStoragePage(draft: VmConfig): HTMLElement {
 
 	const presetCatalog = createDefaultVms();
 
-	const slotMeta: Record<SlotKey, { title: string; icon: string }> = {
-		hda: { title: 'IDE Primary Master (Hard Disk)', icon: 'hd' },
-		cdrom: { title: 'IDE Secondary Master (Optical)', icon: 'cd' },
-		fda: { title: 'Floppy Device 0', icon: 'fd' },
+	const slotMeta: Record<SlotKey, { title: string; iconFile: string }> = {
+		hda: { title: 'IDE Primary Master (Hard Disk)', iconFile: 'hd_16px.png' },
+		cdrom: { title: 'IDE Secondary Master (Optical)', iconFile: 'cd_16px.png' },
+		fda: { title: 'Floppy Device 0', iconFile: 'fd_16px.png' },
 	};
 
 	const renderTree = (): void => {
@@ -593,7 +510,7 @@ function buildStoragePage(draft: VmConfig): HTMLElement {
 
 			const ic = document.createElement('span');
 			ic.className = 'vibebox-settings-cat-icon';
-			ic.innerHTML = vboxIcon(slotMeta[key].icon, 16);
+			ic.appendChild(vbIconEl(slotMeta[key].iconFile, 16));
 
 			const lbl = document.createElement('span');
 			lbl.className = 'vibebox-storage-slot-label';
@@ -737,22 +654,28 @@ function buildStoragePage(draft: VmConfig): HTMLElement {
 	renderTree();
 	renderAttributes();
 
-	splitter.addWidget(treePanel, 210);
+	splitter.addWidget(treePanel, 215);
 	splitter.addWidget(attrGroup);
 	body.appendChild(splitter.element);
 	return root;
 }
 
 function buildAudioPage(draft: VmConfig): HTMLElement {
-	const { root, body } = buildPageContainer('Audio', 'audio');
+	const { root, body } = buildPageContainer('Audio', 'sound_24px.png');
 	const group = new QGroupBox('Audio');
 	const layout = new QVBoxLayout();
+	layout.setSpacing(8);
 	group.setLayout(layout);
 
-	const enableCheck = new QCheckBox('Enable Audio Output', draft.audioEnabled);
+	const enableCheck = new QCheckBox('Enable Audio', draft.audioEnabled);
 	const formHost = document.createElement('div');
 	const form = new QFormLayout();
 	form.attachTo(formHost);
+
+	const driverCombo = new QComboBox();
+	driverCombo.addItem('Web Audio API', 'webaudio');
+	driverCombo.setEnabled(false);
+	form.addRow('Host Audio Driver:', driverCombo);
 
 	const ctrlCombo = new QComboBox();
 	ctrlCombo.addItem('SoundBlaster 16', 'sb16');
@@ -762,13 +685,24 @@ function buildAudioPage(draft: VmConfig): HTMLElement {
 	ctrlCombo.currentDataChanged.connect((val) => {
 		if (val === 'sb16' || val === 'pcspkr') draft.audioController = val;
 	});
+	form.addRow('Audio Controller:', ctrlCombo);
+
+	const outputCheck = new QCheckBox('Enable Audio Output', draft.audioEnabled);
+	outputCheck.setEnabled(draft.audioEnabled);
+	outputCheck.toggled.connect((checked) => {
+		draft.audioEnabled = checked;
+		enableCheck.setChecked(checked);
+		ctrlCombo.setEnabled(checked);
+	});
+	form.addRow('Extended Features:', outputCheck);
 
 	enableCheck.toggled.connect((checked) => {
 		draft.audioEnabled = checked;
 		ctrlCombo.setEnabled(checked);
+		outputCheck.setEnabled(checked);
+		outputCheck.setChecked(checked);
 	});
 
-	form.addRow('Audio Controller:', ctrlCombo);
 	layout.addWidget(enableCheck);
 	layout.addElement(formHost);
 
@@ -922,7 +856,6 @@ function buildAdapterTab(vmId: string, adapter: VmNetworkAdapter): HTMLElement {
 	attachCombo.setCurrentData(adapter.attachment);
 	form.addRow('Attached to:', attachCombo);
 
-	// Network Name row (dropdown for wisp-nat-network, editable input with datalist for internal)
 	const nameHost = document.createElement('div');
 	nameHost.className = 'vibebox-inline-row';
 
@@ -975,7 +908,6 @@ function buildAdapterTab(vmId: string, adapter: VmNetworkAdapter): HTMLElement {
 
 	layout.addElement(formHost);
 
-	// Collapsible Advanced section
 	const advDetails = document.createElement('details');
 	advDetails.className = 'vibebox-details-box';
 	const advSummary = document.createElement('summary');
@@ -1069,7 +1001,7 @@ function buildAdapterTab(vmId: string, adapter: VmNetworkAdapter): HTMLElement {
 }
 
 function buildNetworkPage(vmId: string, draft: VmConfig): HTMLElement {
-	const { root, body } = buildPageContainer('Network', 'network');
+	const { root, body } = buildPageContainer('Network', 'nw_24px.png');
 	const tabs = new QTabWidget();
 
 	for (let i = 0; i < 4; i++) {
@@ -1083,36 +1015,64 @@ function buildNetworkPage(vmId: string, draft: VmConfig): HTMLElement {
 }
 
 function buildSerialPage(draft: VmConfig): HTMLElement {
-	const { root, body } = buildPageContainer('Serial Ports', 'serial');
-	const group = new QGroupBox('Serial Ports');
-	const layout = new QVBoxLayout();
-	layout.setSpacing(6);
-	group.setLayout(layout);
+	const { root, body } = buildPageContainer('Serial Ports', 'serial_port_24px.png');
+	const tabs = new QTabWidget();
 
-	for (const portNum of [1, 2, 3]) {
-		let entry = draft.serialPorts.find((p) => p.port === portNum);
+	const portSpecs = [
+		{ port: 1, com: 'COM1', irq: '4', io: '0x3F8' },
+		{ port: 2, com: 'COM2', irq: '3', io: '0x2F8' },
+		{ port: 3, com: 'COM3', irq: '4', io: '0x3E8' },
+		{ port: 4, com: 'COM4', irq: '3', io: '0x2E8' },
+	];
+
+	for (const spec of portSpecs) {
+		let entry = draft.serialPorts.find((p) => p.port === spec.port);
 		if (!entry) {
-			entry = { port: portNum, enabled: false };
+			entry = { port: spec.port, enabled: false };
 			draft.serialPorts.push(entry);
 		}
 		const target = entry;
-		const chk = new QCheckBox(`Enable Serial Port ${portNum} (COM${portNum})`, target.enabled);
+
+		const pane = new QWidget();
+		const layout = new QVBoxLayout();
+		layout.setSpacing(8);
+		pane.setLayout(layout);
+
+		const chk = new QCheckBox('Enable Serial Port', target.enabled);
+		const formHost = document.createElement('div');
+		const form = new QFormLayout();
+		form.attachTo(formHost);
+
+		const comCombo = new QComboBox();
+		comCombo.addItem(`${spec.com} (IRQ ${spec.irq}, I/O ${spec.io})`, spec.com);
+		comCombo.setEnabled(false);
+		form.addRow('Port Number:', comCombo);
+
+		const modeCombo = new QComboBox();
+		modeCombo.addItem('Raw UART Console (vibeBox)', 'console');
+		modeCombo.setEnabled(target.enabled);
+		form.addRow('Port Mode:', modeCombo);
+
 		chk.toggled.connect((checked) => {
 			target.enabled = checked;
+			modeCombo.setEnabled(checked);
 		});
+
+		const note = new QLabel('Enabled UART ports emit guest serial output to the runtime serial console.');
+		note.element.className = 'vibebox-note';
+
 		layout.addWidget(chk);
+		layout.addElement(formHost);
+		layout.addWidget(note);
+		tabs.addTab(pane, `Port ${spec.port}`);
 	}
 
-	const note = new QLabel('Enabled UART ports emit guest serial output to the runtime serial console.');
-	note.element.className = 'vibebox-note';
-	layout.addWidget(note);
-
-	body.appendChild(group.element);
+	body.appendChild(tabs.element);
 	return root;
 }
 
 function buildUsbPage(draft: VmConfig): HTMLElement {
-	const { root, body } = buildPageContainer('USB', 'usb');
+	const { root, body } = buildPageContainer('USB', 'usb_24px.png');
 	const group = new QGroupBox('USB Controller');
 	const layout = new QVBoxLayout();
 	layout.setSpacing(6);
@@ -1133,7 +1093,7 @@ function buildUsbPage(draft: VmConfig): HTMLElement {
 }
 
 function buildSharedFoldersPage(draft: VmConfig): HTMLElement {
-	const { root, body } = buildPageContainer('Shared Folders', 'shared-folders');
+	const { root, body } = buildPageContainer('Shared Folders', 'sf_24px.png');
 
 	const tableWrap = document.createElement('div');
 	tableWrap.className = 'vibebox-table-wrap';
@@ -1141,7 +1101,7 @@ function buildSharedFoldersPage(draft: VmConfig): HTMLElement {
 
 	const table = document.createElement('table');
 	table.className = 'vqt-table';
-	table.innerHTML = '<thead><tr><th>Name</th><th>Guest Path</th><th>Access</th><th></th></tr></thead>';
+	table.innerHTML = '<thead><tr><th>Name</th><th>Path</th><th>Access</th><th></th></tr></thead>';
 	const tbody = document.createElement('tbody');
 	table.appendChild(tbody);
 	tableWrap.appendChild(table);
@@ -1153,7 +1113,7 @@ function buildSharedFoldersPage(draft: VmConfig): HTMLElement {
 			const td = document.createElement('td');
 			td.colSpan = 4;
 			td.className = 'vibebox-note';
-			td.textContent = 'No shared folders configured.';
+			td.textContent = 'No machine folders configured.';
 			tr.appendChild(td);
 			tbody.appendChild(tr);
 			return;
@@ -1178,7 +1138,7 @@ function buildSharedFoldersPage(draft: VmConfig): HTMLElement {
 		});
 	};
 
-	const addGroup = new QGroupBox('Add Shared Folder');
+	const addGroup = new QGroupBox('Add Share');
 	const addForm = new QFormLayout();
 	addGroup.setLayout(addForm);
 
@@ -1201,7 +1161,7 @@ function buildSharedFoldersPage(draft: VmConfig): HTMLElement {
 	});
 
 	addForm.addRow('Folder Name:', nameInput);
-	addForm.addRow('Guest Path:', pathInput);
+	addForm.addRow('Folder Path:', pathInput);
 	addForm.addRow('Permissions:', roCheck);
 	addForm.addRow('', addBtn);
 
@@ -1211,17 +1171,17 @@ function buildSharedFoldersPage(draft: VmConfig): HTMLElement {
 }
 
 function buildUserInterfacePage(draft: VmConfig): HTMLElement {
-	const { root, body } = buildPageContainer('User Interface', 'user-interface');
+	const { root, body } = buildPageContainer('User Interface', 'interface_24px.png');
 	const group = new QGroupBox('Runtime Window');
 	const layout = new QVBoxLayout();
 	layout.setSpacing(6);
 	group.setLayout(layout);
 
-	const menubarCheck = new QCheckBox('Show Menubar', draft.showMenubar);
+	const menubarCheck = new QCheckBox('Show Menu Bar', draft.showMenubar);
 	menubarCheck.toggled.connect((checked) => {
 		draft.showMenubar = checked;
 	});
-	const statusbarCheck = new QCheckBox('Show Statusbar', draft.showStatusbar);
+	const statusbarCheck = new QCheckBox('Show Status Bar', draft.showStatusbar);
 	statusbarCheck.toggled.connect((checked) => {
 		draft.showStatusbar = checked;
 	});
@@ -1237,7 +1197,7 @@ function buildUserInterfacePage(draft: VmConfig): HTMLElement {
 	hostKeyCombo.currentDataChanged.connect((val) => {
 		if (val === 'ControlRight' || val === 'AltRight') draft.hostKey = val;
 	});
-	form.addRow('Host Key:', hostKeyCombo);
+	form.addRow('Host Key Combination:', hostKeyCombo);
 
 	layout.addWidget(menubarCheck);
 	layout.addWidget(statusbarCheck);
@@ -1255,7 +1215,6 @@ export function openVmSettings(
 ): void {
 	const existing = vibeBoxStore.getVm(vmId);
 	if (!existing) return;
-	ensureSettingsStyles();
 
 	const draft = existing;
 	const normalizedInitial = initialCategory
@@ -1269,17 +1228,19 @@ export function openVmSettings(
 	const win = api.openWindow({
 		title: `${draft.name} - Settings`,
 		icon: 'apps/24/bash.png',
-		width: 740,
-		height: 520,
+		width: 760,
+		height: 540,
 		minWidth: 620,
 		minHeight: 420,
 		resizable: true,
 		position: 'center',
 		render: (w) => {
 			const root = document.createElement('div');
-			root.className = 'vibebox-settings-root';
+			root.className = 'vibebox-settings';
 
-			const splitter = new QSplitter(Qt.Horizontal);
+			const bodyFrame = document.createElement('div');
+			bodyFrame.className = 'vibebox-settings-body-frame';
+
 			const sidebar = document.createElement('div');
 			sidebar.className = 'vibebox-settings-sidebar';
 
@@ -1304,6 +1265,11 @@ export function openVmSettings(
 			const selectCategory = (idx: number): void => {
 				activeIndex = idx;
 				stack.setCurrentIndex(idx);
+				pages.forEach((page, i) => {
+					const active = i === idx;
+					page.hidden = !active;
+					page.style.display = active ? 'flex' : 'none';
+				});
 				catButtons.forEach((btn, i) => btn.classList.toggle('vqt-selected', i === idx));
 			};
 
@@ -1313,7 +1279,7 @@ export function openVmSettings(
 				btn.className = 'vibebox-settings-cat';
 				const ic = document.createElement('span');
 				ic.className = 'vibebox-settings-cat-icon';
-				ic.innerHTML = vboxIcon(cat.icon, 24);
+				ic.appendChild(vbIconEl(cat.iconFile, 24));
 				const lbl = document.createElement('span');
 				lbl.textContent = cat.label;
 				btn.append(ic, lbl);
@@ -1324,8 +1290,7 @@ export function openVmSettings(
 
 			selectCategory(activeIndex);
 
-			splitter.addWidget(sidebar, 175);
-			splitter.addWidget(stack);
+			bodyFrame.append(sidebar, stack.element);
 
 			// Footer with OK / Cancel
 			const footer = document.createElement('div');
@@ -1353,7 +1318,7 @@ export function openVmSettings(
 			footerLayout.addWidget(cancelBtn);
 			footerLayout.attachTo(footer);
 
-			root.append(splitter.element, footer);
+			root.append(bodyFrame, footer);
 			w.content.replaceChildren(root);
 		},
 	});

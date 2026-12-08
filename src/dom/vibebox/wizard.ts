@@ -1,4 +1,4 @@
-// vibeBox New Virtual Machine wizard modal dialog built on vqt.
+// vibeBox New Virtual Machine wizard modal dialog built on vqt with real VirtualBox icons.
 import type { DesktopAPI, DesktopWindow } from '../types';
 import {
 	QComboBox,
@@ -16,75 +16,67 @@ import {
 	createDefaultAdapters,
 	createDefaultSerialPorts,
 	createDefaultVms,
-	vboxIcon,
 	vibeBoxStore,
 	type NetworkAttachment,
 	type VmConfig,
 	type VmOsFamily,
+	type VmState,
 	type VmStorageSlot,
 } from './model';
 
-const WIZARD_STYLE_ID = 'vibebox-wizard-styles';
+export function vbIconUrl(filename: string): string {
+	return `/vibebox-icons/${filename}`;
+}
 
-function ensureWizardStyles(): void {
-	if (document.getElementById(WIZARD_STYLE_ID)) return;
-	const style = document.createElement('style');
-	style.id = WIZARD_STYLE_ID;
-	style.textContent = `
-.vibebox-wizard-root {
-	display: flex;
-	flex-direction: column;
-	width: 100%;
-	height: 100%;
-	background: var(--gtk-bg, #f6f5f4);
-	color: var(--gtk-fg, #2e3436);
-	overflow: hidden;
+export function vbIconHtml(filename: string, size: number): string {
+	return `<img class="vb-icon" src="/vibebox-icons/${filename}" width="${size}" height="${size}" alt="" draggable="false" />`;
 }
-.vibebox-wizard-banner {
-	display: flex;
-	align-items: center;
-	gap: 12px;
-	padding: 10px 14px;
-	background: var(--gtk-base, #ffffff);
-	border-bottom: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.28));
-	flex-shrink: 0;
+
+export function vbIconEl(filename: string, size: number): HTMLImageElement {
+	const img = document.createElement('img');
+	img.className = 'vb-icon';
+	img.src = vbIconUrl(filename);
+	img.width = size;
+	img.height = size;
+	img.alt = '';
+	img.draggable = false;
+	return img;
 }
-.vibebox-wizard-title {
-	font-size: 14px;
-	font-weight: 600;
+
+export function vbOsIconFile(osFamily: VmOsFamily): string {
+	switch (osFamily) {
+		case 'dos':
+			return 'os_dos.png';
+		case 'win31':
+			return 'os_win31.png';
+		case 'win95':
+			return 'os_win95.png';
+		case 'win98':
+			return 'os_win98.png';
+		case 'win2k':
+			return 'os_win2k.png';
+		case 'linux':
+			return 'os_linux.png';
+		case 'kolibri':
+			return 'os_other.png';
+		default:
+			return 'os_other.png';
+	}
 }
-.vibebox-wizard-sub {
-	font-size: 11px;
-	opacity: 0.78;
-}
-.vibebox-wizard-body {
-	flex: 1 1 auto;
-	min-height: 0;
-	overflow-y: auto;
-	padding: 10px 14px;
-	display: flex;
-	flex-direction: column;
-	gap: 8px;
-}
-.vibebox-wizard-row {
-	display: flex;
-	align-items: center;
-	gap: 8px;
-}
-.vibebox-wizard-row input[type="range"] {
-	flex: 1 1 auto;
-	min-width: 80px;
-}
-.vibebox-wizard-media-name {
-	font-size: 11px;
-	opacity: 0.8;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-	flex: 1 1 auto;
-}
-`;
-	document.head.appendChild(style);
+
+export function vbStateIconFile(state: VmState): string {
+	switch (state) {
+		case 'running':
+			return 'state_running_16px.png';
+		case 'paused':
+			return 'state_paused_16px.png';
+		case 'saved':
+			return 'state_saved_16px.png';
+		case 'aborted':
+			return 'state_aborted_16px.png';
+		default:
+			return 'state_powered_off_16px.png';
+	}
 }
 
 const OS_FAMILIES: Array<{ value: VmOsFamily; label: string; defaultOsLabel: string; defaultRam: number }> = [
@@ -125,37 +117,34 @@ export function openNewVmWizard(
 	parentWindow?: DesktopWindow,
 	onCreated?: (vmId: string) => void
 ): void {
-	ensureWizardStyles();
 	const presets = createDefaultVms();
 
 	const win = api.openWindow({
 		title: 'Create Virtual Machine',
 		icon: 'apps/24/bash.png',
-		width: 560,
-		height: 440,
+		width: 580,
+		height: 460,
 		minWidth: 480,
 		minHeight: 380,
 		resizable: true,
 		position: 'center',
 		render: (w) => {
-			const root = document.createElement('div');
-			root.className = 'vibebox-wizard-root';
-
-			// Header banner
+			// Real VirtualBox wizard top banner: title + description on left, OS icon on right
 			const banner = document.createElement('div');
 			banner.className = 'vibebox-wizard-banner';
-			const bannerIcon = document.createElement('span');
-			bannerIcon.style.display = 'inline-flex';
-			bannerIcon.innerHTML = vboxIcon('new', 32);
+
 			const bannerText = document.createElement('div');
 			const titleEl = document.createElement('div');
 			titleEl.className = 'vibebox-wizard-title';
-			titleEl.textContent = 'Name, Operating System, and Hardware';
+			titleEl.textContent = 'Name and Operating System';
 			const subEl = document.createElement('div');
 			subEl.className = 'vibebox-wizard-sub';
-			subEl.textContent = 'Configure a new x86 virtual machine for vibeBox.';
+			subEl.textContent =
+				'Choose a descriptive name, operating system type, memory size, and boot media for the new virtual machine.';
 			bannerText.append(titleEl, subEl);
-			banner.append(bannerIcon, bannerText);
+
+			const bannerIcon = vbIconEl('os_linux.png', 40);
+			banner.append(bannerText, bannerIcon);
 
 			const body = document.createElement('div');
 			body.className = 'vibebox-wizard-body';
@@ -165,7 +154,7 @@ export function openNewVmWizard(
 			let uploadedSlot: VmStorageSlot | null = null;
 			let selectedPreset: VmConfig | null = null;
 
-			// Identity group
+			// Virtual Machine Name & OS group
 			const idGroup = new QGroupBox('Virtual Machine');
 			const idForm = new QFormLayout();
 			idGroup.setLayout(idForm);
@@ -176,13 +165,13 @@ export function openNewVmWizard(
 			const familyCombo = new QComboBox();
 			for (const fam of OS_FAMILIES) familyCombo.addItem(fam.label, fam.value);
 			familyCombo.setCurrentData('linux');
-			idForm.addRow('OS Family:', familyCombo);
+			idForm.addRow('Type:', familyCombo);
 
 			const osLabelInput = new QLineEdit('Linux (32-bit)');
 			osLabelInput.textChanged.connect(() => {
 				osLabelEdited = true;
 			});
-			idForm.addRow('OS Label:', osLabelInput);
+			idForm.addRow('Version:', osLabelInput);
 
 			// Memory slider + spinbox
 			const memRow = document.createElement('div');
@@ -207,7 +196,9 @@ export function openNewVmWizard(
 			idForm.addRow('Base Memory:', memRow);
 
 			familyCombo.currentDataChanged.connect((val) => {
-				const info = OS_FAMILIES.find((f) => f.value === val);
+				const fam = val as VmOsFamily;
+				bannerIcon.src = vbIconUrl(vbOsIconFile(fam));
+				const info = OS_FAMILIES.find((f) => f.value === fam);
 				if (!info) return;
 				if (!osLabelEdited) osLabelInput.setText(info.defaultOsLabel);
 				setMemory(info.defaultRam);
@@ -227,6 +218,7 @@ export function openNewVmWizard(
 				selectedPreset = presets.find((p) => p.id === val) ?? null;
 				if (selectedPreset) {
 					familyCombo.setCurrentData(selectedPreset.osFamily);
+					bannerIcon.src = vbIconUrl(vbOsIconFile(selectedPreset.osFamily));
 					osLabelInput.setText(selectedPreset.osLabel);
 					osLabelEdited = false;
 					setMemory(selectedPreset.memoryMb);
@@ -242,17 +234,17 @@ export function openNewVmWizard(
 			fileInput.accept = '.img,.iso,.bin,.ima';
 			fileInput.style.display = 'none';
 
-			const uploadBtn = new QPushButton('Upload ISO / Floppy...');
+			const uploadBtn = new QPushButton('ISO / Floppy Image...');
 			const clearUploadBtn = new QPushButton('Clear');
 			clearUploadBtn.setEnabled(false);
 			const mediaStatus = document.createElement('span');
 			mediaStatus.className = 'vibebox-wizard-media-name';
-			mediaStatus.textContent = 'No file selected';
+			mediaStatus.textContent = '<not selected>';
 
 			uploadBtn.clicked.connect(() => fileInput.click());
 			clearUploadBtn.clicked.connect(() => {
 				uploadedSlot = null;
-				mediaStatus.textContent = 'No file selected';
+				mediaStatus.textContent = '<not selected>';
 				clearUploadBtn.setEnabled(false);
 				fileInput.value = '';
 			});
@@ -287,23 +279,23 @@ export function openNewVmWizard(
 			});
 
 			uploadRow.append(uploadBtn.element, clearUploadBtn.element, mediaStatus, fileInput);
-			mediaForm.addRow('Disk Image:', uploadRow);
+			mediaForm.addRow('ISO Image:', uploadRow);
 
 			const netCombo = new QComboBox();
 			for (const mode of NETWORK_MODES) netCombo.addItem(mode.label, mode.value);
 			netCombo.setCurrentData('wisp-nat');
-			mediaForm.addRow('Network Mode:', netCombo);
+			mediaForm.addRow('Network Adapter:', netCombo);
 
 			body.append(idGroup.element, mediaGroup.element);
 
-			// Footer
+			// Footer (Qt DialogButtonBox: Finish / Cancel)
 			const footer = document.createElement('div');
 			footer.className = 'vqt-dialog-footer';
 			const footerLayout = new QHBoxLayout();
 			footerLayout.setSpacing(8);
 			footerLayout.addStretch();
 
-			const createBtn = new QPushButton('Create');
+			const createBtn = new QPushButton('Finish');
 			createBtn.setDefault(true);
 			createBtn.clicked.connect(() => {
 				const vmName = nameInput.text().trim() || 'New Virtual Machine';
@@ -388,7 +380,6 @@ export function openNewVmWizard(
 			footerLayout.addWidget(cancelBtn);
 			footerLayout.attachTo(footer);
 
-			// Prevent unused QWidget/QVBoxLayout lint if any
 			const container = new QWidget();
 			const vLayout = new QVBoxLayout();
 			vLayout.setSpacing(0);
@@ -396,7 +387,7 @@ export function openNewVmWizard(
 			vLayout.addElement(body, 1);
 			vLayout.addElement(footer);
 			container.setLayout(vLayout);
-			container.element.className = 'vibebox-wizard-root';
+			container.element.className = 'vibebox-wizard';
 
 			w.content.replaceChildren(container.element);
 		},

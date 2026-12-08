@@ -84,16 +84,18 @@ function installPanelBaseCss(document: Document): void {
 	background-color: rgba(0, 0, 0, 0.35);
 	color: #ffffff;
 }
-/* Flat XFCE tasklist buttons with clean bottom indicator instead of rounded pill chrome. */
+/* Real XFCE tasklist toggle buttons: flat recessed background when active, no blue underline bar. */
 .xfce4-panel.panel.background[data-vgtk-theme-scope] .tasklist > .g-button.tasklist-button {
 	border-radius: 0;
 	padding: 0 4px;
 	box-shadow: none;
+	border: 1px solid transparent;
 }
 .xfce4-panel.panel.background[data-vgtk-theme-scope] .tasklist > .g-button.tasklist-button.checked {
 	border-radius: 0;
-	background-color: rgba(0, 0, 0, 0.25);
-	box-shadow: inset 0 -2px var(--vgtk-color-theme_selected_bg_color, #5294e2);
+	background-color: rgba(0, 0, 0, 0.30);
+	border-color: rgba(0, 0, 0, 0.45);
+	box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.28);
 }
 .xfce4-panel.background[data-vgtk-theme-scope].marching-ants-dashed { border: 1px dashed #ff0000 !important; }
 .xfce4-panel.background[data-vgtk-theme-scope].marching-ants-dotted { border: 1px dotted #ff0000 !important; }

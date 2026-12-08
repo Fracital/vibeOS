@@ -105,7 +105,9 @@ export function createSessionSettingsView(context: ViewContext): ViewProgram {
 		});
 
 	const makeSection = (parent: GtkBox, title: string): GtkBox => {
-		const frame = new GtkFrame({ label: title, 'shadow-type': 'none', visible: true });
+		const lbl = new GtkLabel({ label: title, visible: true, xalign: 0 });
+		lbl.element.style.fontWeight = '700';
+		const frame = new GtkFrame({ 'label-widget': lbl, 'shadow-type': 'none', visible: true });
 		const box = new GtkBox({
 			orientation: 'vertical',
 			spacing: 6,

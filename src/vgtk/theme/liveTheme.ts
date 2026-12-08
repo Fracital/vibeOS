@@ -110,7 +110,7 @@ export const structureCss=`
 .vgtk-theme .vgtk-entry-icon.right {margin-left:6px}
 .vgtk-theme .g-entry {align-items:center}
 .vgtk-theme .vgtk-sort-arrow {mask-size:16px 16px;mask-position:center;mask-repeat:no-repeat;background-size:16px 16px;background-repeat:no-repeat}
-.vgtk-theme .g-button {font:inherit;text-align:center}
+.vgtk-theme .g-button {font:inherit;color:inherit;text-align:center}
 .vgtk-theme .g-checkbutton,.vgtk-theme .g-radiobutton {border:0;background:none;text-align:left;align-items:center;padding:0;box-shadow:none}
 .vgtk-theme .g-check,.vgtk-theme .g-radio {display:inline-flex;align-items:center;justify-content:center;position:relative;flex-shrink:0;background-position:center;background-repeat:no-repeat;background-size:contain;--vgtk-indicator-mask:none}
 :where(.vgtk-theme .g-switch) {min-width:max-content;background-color:transparent;border:0;border-radius:12px;overflow:hidden}
@@ -135,6 +135,7 @@ export const structureCss=`
 :where(.vgtk-theme .g-calendar) {background-color:var(--vgtk-color-theme_base_color,var(--gtk-base,var(--vgtk-color-theme_bg_color,#ffffff)));color:var(--vgtk-color-theme_text_color,var(--gtk-text,var(--vgtk-color-theme_fg_color,#2e3436)));border:1px solid var(--vgtk-color-borders,var(--gtk-borders,rgba(0,0,0,0.2)));box-shadow:0 2px 6px rgba(0,0,0,0.18)}
 .vgtk-theme .g-calendar[data-vgtk] {padding:4px 6px;border-radius:0}
 .vgtk-theme .g-calendar,.vgtk-theme .g-calendar:focus,.vgtk-theme .g-calendar:focus-visible {outline:none}
+.vgtk-theme .g-dialog:focus,.vgtk-theme .g-dialog:focus-visible,.vgtk-theme .g-window:focus,.vgtk-theme .g-window:focus-visible {outline:none}
 .vgtk-theme .g-calendar > .g-header {gap:2px;height:22px;padding:0 2px 3px;margin:0;border:none}
 .vgtk-theme .g-calendar > .g-header > .g-label {flex:0 1 auto;text-align:center;font-size:12px;font-weight:400;line-height:18px;padding:0 2px}
 .vgtk-theme .g-calendar > .g-header > .g-button {min-width:16px;min-height:18px;padding:0 4px;font-size:12px;line-height:18px;background:transparent;border:none;border-radius:0;box-shadow:none;cursor:pointer}

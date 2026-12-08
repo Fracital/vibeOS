@@ -427,7 +427,7 @@ export class GtkNotebook extends GtkContainer {
 	private destroying=false;
 	private drag?:{record:NotebookTab;pointer:number;startX:number;startY:number;active:boolean};
 	constructor(properties: WidgetProperties = {}) {
-		super({page: -1, 'show-tabs': true, ...properties}, 'notebook');
+		super({page: -1, 'show-tabs': true, 'show-border': true, ...properties}, 'notebook');
 		this.element.style.display='flex';this.element.style.flexDirection='column';
 		this.element.style.minHeight='0';this.element.style.minWidth='0';
 		this.tabs = document.createElement('div'); this.tabs.className = 'g-header top';
@@ -575,6 +575,7 @@ export class GtkNotebook extends GtkContainer {
 	}
 	private update():void{
 		this.tabs.hidden=!this.getProperty('show-tabs');
+		this.element.classList.toggle('frame',this.getProperty('show-border')!==false);
 		for(const record of this.records){
 			const {child,element:tab}=record,active=this.selected===child;
 			child.element.style.gridArea='page';
@@ -592,7 +593,7 @@ export class GtkNotebook extends GtkContainer {
 		super.propertyChanged(name,value);
 		if(name==='page'&&!this.syncingPage){
 			const child=this.getNthPage(Number(value));this.select(child&&this.visible(child)?child:this.selected);
-		}else if(name==='show-tabs')this.update();
+		}else if(name==='show-tabs'||name==='show-border')this.update();
 	}
 	removePage(position:number):void{const child=this.getNthPage(position);if(child)this.remove(child);}
 	override remove(child:GtkWidget):void{

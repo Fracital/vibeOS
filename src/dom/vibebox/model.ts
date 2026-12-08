@@ -525,7 +525,7 @@ export function createDefaultVms(): VmConfig[] {
 		sharedFolders: [],
 		showMenubar: true,
 		showStatusbar: true,
-		hostKey: 'AltRight',
+		hostKey: 'ControlRight',
 		presetKey: seed.key,
 		...(seed.stateImageUrl ? { stateImageUrl: seed.stateImageUrl } : {}),
 		...(seed.preserveMacFromState !== undefined ? { preserveMacFromState: seed.preserveMacFromState } : {}),

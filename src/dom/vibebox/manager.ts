@@ -1,5 +1,5 @@
-// vibeBox Manager: 1:1 VirtualBox Manager built on vqt (QMainWindow, QToolBar, QSplitter, QStatusBar).
-import { iconUrl, type DesktopAPI, type DesktopWindow } from '../types';
+// vibeBox Manager: 1:1 VirtualBox Manager built on vqt (QMainWindow, QToolBar, QSplitter, QStatusBar) with real VirtualBox icons.
+import type { DesktopAPI, DesktopWindow } from '../types';
 import { createGtkMenubar } from '../gtkMenubar';
 import {
 	QAction,
@@ -21,7 +21,6 @@ import {
 } from '../../vqt';
 import {
 	DEFAULT_WISP_RELAY,
-	vboxIcon,
 	vibeBoxStore,
 	type PortForwardRule,
 	type VirtualNetwork,
@@ -31,7 +30,7 @@ import {
 import { connectedVmIds } from './network';
 import { runningSessions } from './v86Bridge';
 import { openVmSettings } from './settings';
-import { openNewVmWizard } from './wizard';
+import { openNewVmWizard, vbIconEl, vbIconHtml, vbIconUrl, vbOsIconFile, vbStateIconFile } from './wizard';
 
 export interface VibeBoxManagerOptions {
 	selectVmId?: string;
@@ -42,452 +41,6 @@ export interface VibeBoxManagerOptions {
 
 type GlobalTool = 'welcome' | 'media' | 'network' | 'activity';
 type VmSubMode = 'details' | 'snapshots' | 'activity';
-
-const MANAGER_STYLE_ID = 'vibebox-manager-styles';
-
-function ensureManagerStyles(): void {
-	if (document.getElementById(MANAGER_STYLE_ID)) return;
-	const style = document.createElement('style');
-	style.id = MANAGER_STYLE_ID;
-	style.textContent = `
-.vibebox-left-pane {
-	display: flex;
-	flex-direction: column;
-	background: var(--gtk-base, #ffffff);
-	overflow: hidden;
-	min-width: 180px;
-}
-.vibebox-tools-header {
-	padding: 6px 8px 4px;
-	font-size: 11px;
-	font-weight: 600;
-	text-transform: uppercase;
-	letter-spacing: 0.04em;
-	opacity: 0.72;
-	background: var(--gtk-bg, #f6f5f4);
-	border-bottom: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.24));
-}
-.vibebox-tools-bar {
-	display: grid;
-	grid-template-columns: repeat(2, minmax(0, 1fr));
-	gap: 3px;
-	padding: 5px 6px;
-	border-bottom: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.28));
-	background: var(--gtk-bg, #f6f5f4);
-}
-.vibebox-tool-btn {
-	display: flex;
-	align-items: center;
-	gap: 6px;
-	padding: 4px 7px;
-	border: 1px solid transparent;
-	border-radius: 3px;
-	background: transparent;
-	color: inherit;
-	font: inherit;
-	font-size: 11px;
-	cursor: pointer;
-	text-align: left;
-}
-.vibebox-tool-btn:hover {
-	background: rgba(128, 128, 128, 0.14);
-}
-.vibebox-tool-btn.vqt-selected {
-	background: var(--gtk-selected-bg, #3584e4);
-	color: #ffffff;
-}
-.vibebox-search-wrap {
-	padding: 6px;
-	border-bottom: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.24));
-	background: var(--gtk-base, #ffffff);
-}
-.vibebox-search-wrap .vqt-lineedit {
-	width: 100%;
-}
-.vibebox-vm-list {
-	flex: 1 1 auto;
-	min-height: 0;
-	overflow-y: auto;
-	user-select: none;
-}
-.vibebox-group-header {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	padding: 5px 8px;
-	font-size: 11px;
-	font-weight: 600;
-	background: var(--gtk-bg, #f6f5f4);
-	border-bottom: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.22));
-	cursor: pointer;
-}
-.vibebox-vm-row {
-	display: flex;
-	align-items: center;
-	gap: 8px;
-	padding: 6px 10px;
-	border-bottom: 1px solid rgba(128, 128, 128, 0.12);
-	cursor: pointer;
-}
-.vibebox-vm-row:hover {
-	background: rgba(128, 128, 128, 0.1);
-}
-.vibebox-vm-row.vqt-selected {
-	background: var(--gtk-selected-bg, #3584e4);
-	color: #ffffff;
-}
-.vibebox-vm-icon {
-	display: inline-flex;
-	flex-shrink: 0;
-}
-.vibebox-vm-meta {
-	min-width: 0;
-	flex: 1 1 auto;
-	display: flex;
-	flex-direction: column;
-	gap: 2px;
-}
-.vibebox-vm-name {
-	font-weight: 600;
-	font-size: 12px;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-.vibebox-vm-state {
-	display: inline-flex;
-	align-items: center;
-	gap: 4px;
-	font-size: 11px;
-	opacity: 0.85;
-}
-.vibebox-right-pane {
-	display: flex;
-	flex-direction: column;
-	background: var(--gtk-bg, #f6f5f4);
-	overflow: hidden;
-	min-width: 0;
-	min-height: 0;
-}
-.vibebox-scroll-pane {
-	flex: 1 1 auto;
-	min-height: 0;
-	overflow-y: auto;
-	padding: 12px;
-	display: flex;
-	flex-direction: column;
-	gap: 10px;
-}
-.vibebox-welcome-hero {
-	display: flex;
-	align-items: center;
-	gap: 14px;
-	padding: 16px;
-	background: var(--gtk-base, #ffffff);
-	border: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.28));
-	border-radius: 5px;
-}
-.vibebox-welcome-logo {
-	width: 48px;
-	height: 48px;
-	object-fit: contain;
-	flex-shrink: 0;
-}
-.vibebox-welcome-title {
-	font-size: 18px;
-	font-weight: 700;
-}
-.vibebox-welcome-sub {
-	font-size: 12px;
-	opacity: 0.8;
-	margin-top: 2px;
-}
-.vibebox-tile-grid {
-	display: grid;
-	grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
-	gap: 10px;
-}
-.vibebox-tile {
-	display: flex;
-	flex-direction: column;
-	align-items: flex-start;
-	gap: 6px;
-	padding: 12px;
-	background: var(--gtk-base, #ffffff);
-	border: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.28));
-	border-radius: 5px;
-	cursor: pointer;
-	color: inherit;
-	font: inherit;
-	text-align: left;
-}
-.vibebox-tile:hover {
-	border-color: var(--gtk-selected-bg, #3584e4);
-	background: rgba(53, 132, 228, 0.06);
-}
-.vibebox-tile-title {
-	font-weight: 600;
-	font-size: 12px;
-}
-.vibebox-tile-desc {
-	font-size: 11px;
-	opacity: 0.78;
-}
-.vibebox-vm-header {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	gap: 10px;
-	padding: 8px 12px;
-	background: var(--gtk-base, #ffffff);
-	border-bottom: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.28));
-	flex-shrink: 0;
-}
-.vibebox-vm-header-left {
-	display: flex;
-	align-items: center;
-	gap: 10px;
-	min-width: 0;
-}
-.vibebox-vm-header-title {
-	font-size: 15px;
-	font-weight: 700;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-.vibebox-badge {
-	display: inline-flex;
-	align-items: center;
-	gap: 4px;
-	padding: 2px 7px;
-	border-radius: 10px;
-	font-size: 11px;
-	font-weight: 600;
-	background: rgba(128, 128, 128, 0.14);
-}
-.vibebox-badge.state-running {
-	background: rgba(35, 150, 72, 0.16);
-	color: #1c7c3b;
-}
-.vibebox-badge.state-paused {
-	background: rgba(212, 136, 6, 0.16);
-	color: #9a6304;
-}
-.vibebox-badge.state-saved {
-	background: rgba(30, 107, 184, 0.16);
-	color: #195694;
-}
-.vibebox-badge.state-aborted {
-	background: rgba(207, 46, 46, 0.16);
-	color: #a61f1f;
-}
-.vibebox-mode-tabs {
-	display: flex;
-	gap: 4px;
-	flex-shrink: 0;
-}
-.vibebox-mode-tab {
-	padding: 4px 10px;
-	border: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.34));
-	border-radius: 3px;
-	background: transparent;
-	color: inherit;
-	font: inherit;
-	font-size: 11px;
-	cursor: pointer;
-}
-.vibebox-mode-tab.vqt-selected {
-	background: var(--gtk-selected-bg, #3584e4);
-	border-color: var(--gtk-selected-bg, #3584e4);
-	color: #ffffff;
-}
-.vibebox-details-grid {
-	display: grid;
-	grid-template-columns: minmax(0, 1fr) 230px;
-	gap: 10px;
-	align-items: start;
-}
-@media (max-width: 780px) {
-	.vibebox-details-grid {
-		grid-template-columns: minmax(0, 1fr);
-	}
-}
-.vibebox-details-col {
-	display: flex;
-	flex-direction: column;
-	gap: 8px;
-	min-width: 0;
-}
-.vibebox-card {
-	background: var(--gtk-base, #ffffff);
-	border: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.28));
-	border-radius: 4px;
-	overflow: hidden;
-}
-.vibebox-card-head {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	gap: 6px;
-	padding: 5px 9px;
-	background: var(--gtk-bg, #f6f5f4);
-	border-bottom: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.22));
-	font-weight: 600;
-	font-size: 12px;
-}
-.vibebox-card-title-btn {
-	display: inline-flex;
-	align-items: center;
-	gap: 6px;
-	border: none;
-	background: transparent;
-	color: inherit;
-	font: inherit;
-	font-weight: 600;
-	cursor: pointer;
-	padding: 0;
-	text-align: left;
-}
-.vibebox-card-title-btn:hover {
-	color: var(--gtk-selected-bg, #3584e4);
-	text-decoration: underline;
-}
-.vibebox-card-toggle {
-	border: none;
-	background: transparent;
-	color: inherit;
-	cursor: pointer;
-	font-size: 11px;
-	opacity: 0.7;
-	padding: 0 4px;
-}
-.vibebox-card-body {
-	padding: 7px 10px;
-	display: grid;
-	grid-template-columns: max-content minmax(0, 1fr);
-	gap: 4px 12px;
-	font-size: 11.5px;
-}
-.vibebox-card-key {
-	opacity: 0.74;
-	font-weight: 600;
-}
-.vibebox-card-val {
-	overflow-wrap: anywhere;
-}
-.vibebox-preview-box {
-	padding: 8px;
-	display: flex;
-	flex-direction: column;
-	align-items: center;
-	justify-content: center;
-	min-height: 150px;
-	background: #14181e;
-	color: #a9b4c2;
-	font-size: 11px;
-	text-align: center;
-}
-.vibebox-preview-img {
-	width: 100%;
-	height: auto;
-	max-height: 170px;
-	object-fit: contain;
-	border-radius: 2px;
-	image-rendering: pixelated;
-}
-.vibebox-snap-item {
-	display: flex;
-	align-items: center;
-	gap: 10px;
-	padding: 8px 10px;
-	background: var(--gtk-base, #ffffff);
-	border: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.26));
-	border-radius: 4px;
-	cursor: pointer;
-}
-.vibebox-snap-item.vqt-selected {
-	border-color: var(--gtk-selected-bg, #3584e4);
-	background: rgba(53, 132, 228, 0.1);
-}
-.vibebox-snap-thumb {
-	width: 72px;
-	height: 48px;
-	object-fit: contain;
-	background: #14181e;
-	border-radius: 2px;
-	flex-shrink: 0;
-}
-.vibebox-ctx-menu {
-	position: fixed;
-	z-index: 99999;
-	min-width: 165px;
-	padding: 4px;
-	background: var(--gtk-base, #ffffff);
-	color: var(--gtk-fg, #2e3436);
-	border: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.4));
-	border-radius: 4px;
-	box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
-	display: flex;
-	flex-direction: column;
-	gap: 1px;
-	font-size: 12px;
-}
-.vibebox-ctx-item {
-	display: flex;
-	align-items: center;
-	gap: 8px;
-	padding: 5px 10px;
-	border: none;
-	border-radius: 3px;
-	background: transparent;
-	color: inherit;
-	font: inherit;
-	text-align: left;
-	cursor: pointer;
-}
-.vibebox-ctx-item:hover:not(:disabled) {
-	background: var(--gtk-selected-bg, #3584e4);
-	color: #ffffff;
-}
-.vibebox-ctx-item:disabled {
-	opacity: 0.42;
-	cursor: default;
-}
-.vibebox-ctx-sep {
-	height: 1px;
-	margin: 3px 4px;
-	background: var(--gtk-borders, rgba(128, 128, 128, 0.28));
-}
-.vibebox-table-card {
-	background: var(--gtk-base, #ffffff);
-	border: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.28));
-	border-radius: 4px;
-	overflow: auto;
-}
-.vibebox-net-layout {
-	display: flex;
-	flex-direction: column;
-	gap: 10px;
-	flex: 1 1 auto;
-	min-height: 0;
-	overflow-y: auto;
-}
-.vibebox-pf-input {
-	width: 100%;
-	min-width: 54px;
-	padding: 2px 4px;
-	border: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.35));
-	border-radius: 2px;
-	background: var(--gtk-base, #ffffff);
-	color: inherit;
-	font: inherit;
-	font-size: 11px;
-	box-sizing: border-box;
-}
-`;
-	document.head.appendChild(style);
-}
 
 function stateLabel(state: VmState): string {
 	switch (state) {
@@ -536,14 +89,15 @@ function attachmentLabel(att: string): string {
 
 function openPreferencesDialog(api: DesktopAPI, parentWindow: DesktopWindow): void {
 	const win = api.openWindow({
-		title: 'vibeBox Preferences',
+		title: 'vibeBox - Preferences',
 		icon: 'apps/24/bash.png',
-		width: 440,
-		height: 260,
+		width: 460,
+		height: 270,
 		resizable: false,
 		position: 'center',
 		render: (w) => {
 			const root = new QWidget();
+			root.element.classList.add('vibebox-settings');
 			const layout = new QVBoxLayout();
 			layout.setSpacing(10);
 			layout.setContentsMargins(12, 12, 12, 12);
@@ -553,18 +107,86 @@ function openPreferencesDialog(api: DesktopAPI, parentWindow: DesktopWindow): vo
 			const form = new QFormLayout();
 			group.setLayout(form);
 
-			const relayLabel = new QLabel(DEFAULT_WISP_RELAY);
-			const vmCount = new QLabel(String(vibeBoxStore.getVms().length));
-			const netCount = new QLabel(String(vibeBoxStore.getNetworks().length));
-			const uploads = new QLabel(String(vibeBoxStore.uploadedFiles.size));
-
-			form.addRow('Default Wisp Relay:', relayLabel);
-			form.addRow('Registered VMs:', vmCount);
-			form.addRow('Virtual Networks:', netCount);
-			form.addRow('Session Uploads:', uploads);
+			form.addRow('Default Wisp Relay:', new QLabel(DEFAULT_WISP_RELAY));
+			form.addRow('Registered VMs:', new QLabel(String(vibeBoxStore.getVms().length)));
+			form.addRow('Virtual Networks:', new QLabel(String(vibeBoxStore.getNetworks().length)));
+			form.addRow('Session Uploads:', new QLabel(String(vibeBoxStore.uploadedFiles.size)));
 
 			layout.addWidget(group);
 			layout.addStretch();
+
+			const footer = document.createElement('div');
+			footer.className = 'vqt-dialog-footer';
+			const closeBtn = new QPushButton('OK');
+			closeBtn.setDefault(true);
+			closeBtn.clicked.connect(() => w.close());
+			footer.appendChild(closeBtn.element);
+			layout.addElement(footer);
+
+			w.content.replaceChildren(root.element);
+		},
+	});
+	win.setTransientFor(parentWindow);
+	win.setModal(true);
+}
+
+function openShowLogDialog(api: DesktopAPI, parentWindow: DesktopWindow, vm: VmConfig): void {
+	const win = api.openWindow({
+		title: `${vm.name} - Log Viewer`,
+		icon: 'apps/24/bash.png',
+		width: 640,
+		height: 400,
+		resizable: true,
+		position: 'center',
+		render: (w) => {
+			const root = new QWidget();
+			root.element.classList.add('vibebox-settings');
+			const layout = new QVBoxLayout();
+			layout.setSpacing(8);
+			layout.setContentsMargins(10, 10, 10, 10);
+			root.setLayout(layout);
+
+			const session = runningSessions.get(vm.id);
+			const state = vibeBoxStore.getState(vm.id);
+			const lines: string[] = [
+				`00:00:00.000 vibeBox VM Log: ${vm.name} (${vm.osLabel})`,
+				`00:00:00.001 State: ${stateLabel(state)}`,
+				`00:00:00.002 Base Memory: ${vm.memoryMb} MB | Video Memory: ${vm.vgaMemoryMb} MB`,
+				`00:00:00.003 Boot Order: ${vm.bootOrder.join(', ')} | ACPI: ${vm.acpi ? 'On' : 'Off'}`,
+				`00:00:00.004 Storage HDA: ${vm.storage.hda?.label ?? '[Empty]'}`,
+				`00:00:00.005 Storage CDROM: ${vm.storage.cdrom?.label ?? '[Empty]'}`,
+				`00:00:00.006 Storage FDA: ${vm.storage.fda?.label ?? '[Empty]'}`,
+			];
+			for (const adapter of vm.adapters) {
+				if (!adapter.enabled) continue;
+				lines.push(
+					`00:00:00.007 NIC ${adapter.index + 1}: ${adapter.type} (${attachmentLabel(adapter.attachment)}) MAC=${adapter.mac} Link=${adapter.cableConnected ? 'Up' : 'Down'}`
+				);
+			}
+			if (session) {
+				const stats = session.getStats();
+				lines.push(
+					`00:00:00.010 Live session uptime: ${formatUptime(stats.uptimeMs)}`,
+					`00:00:00.011 Disk I/O: ${stats.diskReads} reads, ${stats.diskWrites} writes`,
+					`00:00:00.012 Network TX: ${stats.net.txPackets} pkts (${formatBytes(stats.net.txBytes)})`,
+					`00:00:00.013 Network RX: ${stats.net.rxPackets} pkts (${formatBytes(stats.net.rxBytes)})`
+				);
+			} else {
+				lines.push('00:00:00.010 Machine is not currently running.');
+			}
+
+			const pre = document.createElement('pre');
+			pre.className = 'vibebox-mono';
+			pre.style.flex = '1 1 auto';
+			pre.style.margin = '0';
+			pre.style.padding = '8px 10px';
+			pre.style.overflow = 'auto';
+			pre.style.background = 'var(--gtk-base, #ffffff)';
+			pre.style.border = '1px solid var(--gtk-borders, #b8b8b8)';
+			pre.style.borderRadius = '3px';
+			pre.textContent = lines.join('\n');
+
+			layout.addElement(pre, 1);
 
 			const footer = document.createElement('div');
 			footer.className = 'vqt-dialog-footer';
@@ -581,46 +203,86 @@ function openPreferencesDialog(api: DesktopAPI, parentWindow: DesktopWindow): vo
 	win.setModal(true);
 }
 
-function openAboutDialog(api: DesktopAPI, parentWindow: DesktopWindow): void {
+function openHelpContentsDialog(api: DesktopAPI, parentWindow: DesktopWindow): void {
 	const win = api.openWindow({
-		title: 'About vibeBox',
+		title: 'vibeBox Help Contents',
 		icon: 'apps/24/bash.png',
-		width: 420,
-		height: 240,
+		width: 480,
+		height: 300,
 		resizable: false,
 		position: 'center',
 		render: (w) => {
 			const root = new QWidget();
+			root.element.classList.add('vibebox-settings');
+			const layout = new QVBoxLayout();
+			layout.setSpacing(10);
+			layout.setContentsMargins(14, 14, 14, 10);
+			root.setLayout(layout);
+
+			const title = new QLabel('vibeBox Quick Reference');
+			title.element.style.fontWeight = '700';
+			title.element.style.fontSize = '14px';
+
+			const body = new QLabel(
+				'Double-click any virtual machine in the list to boot it in a dedicated window. ' +
+					'Click any section header in the Details pane to jump directly to that Settings category. ' +
+					'Use the Host Key (Right Alt or Right Ctrl) inside a running VM to release pointer capture, ' +
+					'or press F12 at boot to open the interactive boot device menu.'
+			);
+			body.setWordWrap(true);
+
+			layout.addWidget(title);
+			layout.addWidget(body);
+			layout.addStretch();
+
+			const footer = document.createElement('div');
+			footer.className = 'vqt-dialog-footer';
+			const okBtn = new QPushButton('Close');
+			okBtn.setDefault(true);
+			okBtn.clicked.connect(() => w.close());
+			footer.appendChild(okBtn.element);
+			layout.addElement(footer);
+
+			w.content.replaceChildren(root.element);
+		},
+	});
+	win.setTransientFor(parentWindow);
+	win.setModal(true);
+}
+
+function openAboutDialog(api: DesktopAPI, parentWindow: DesktopWindow): void {
+	const win = api.openWindow({
+		title: 'About vibeBox',
+		icon: 'apps/24/bash.png',
+		width: 440,
+		height: 250,
+		resizable: false,
+		position: 'center',
+		render: (w) => {
+			const root = new QWidget();
+			root.element.classList.add('vibebox-settings');
 			const layout = new QVBoxLayout();
 			layout.setSpacing(10);
 			layout.setContentsMargins(16, 16, 16, 12);
 			root.setLayout(layout);
 
 			const header = document.createElement('div');
-			header.style.display = 'flex';
-			header.style.alignItems = 'center';
-			header.style.gap = '12px';
+			header.className = 'vibebox-about-head';
 
-			const logo = document.createElement('img');
-			logo.src = iconUrl('apps/24/bash.png');
-			logo.alt = '';
-			logo.style.width = '40px';
-			logo.style.height = '40px';
+			const logo = vbIconEl('VirtualBox_64px.png', 52);
 
 			const info = document.createElement('div');
 			const title = document.createElement('div');
-			title.style.fontWeight = '700';
-			title.style.fontSize = '15px';
+			title.className = 'vibebox-about-title';
 			title.textContent = 'vibeBox Virtual Machine Manager';
 			const sub = document.createElement('div');
-			sub.style.fontSize = '11.5px';
-			sub.style.opacity = '0.8';
+			sub.className = 'vibebox-about-sub';
 			sub.textContent = 'x86 virtualization powered by v86, Wisp relay, and L2 virtual LAN.';
 			info.append(title, sub);
 			header.append(logo, info);
 
 			const desc = new QLabel(
-				'Manage multiple concurrent DOS, Windows, KolibriOS, and Linux virtual machines with snapshots, virtual networks, and live telemetry.'
+				'Manage multiple concurrent DOS, Windows, KolibriOS, and Linux virtual machines with live snapshots, virtual networks, and Qt6 Fusion parity.'
 			);
 			desc.setWordWrap(true);
 
@@ -644,8 +306,6 @@ function openAboutDialog(api: DesktopAPI, parentWindow: DesktopWindow): void {
 }
 
 export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOptions): DesktopWindow {
-	ensureManagerStyles();
-
 	const startVm = (vmId: string): void => {
 		if (options?.showVm(vmId)) return;
 		options?.startVm(api, vmId);
@@ -655,8 +315,8 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 		appId: 'emulator',
 		title: 'vibeBox Manager',
 		icon: 'apps/24/bash.png',
-		width: 940,
-		height: 610,
+		width: 960,
+		height: 620,
 		minWidth: 640,
 		minHeight: 420,
 		resizable: true,
@@ -692,6 +352,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 			document.addEventListener('keydown', onDocKeyDown);
 
 			const mainWin = new QMainWindow();
+			mainWin.element.classList.add('vibebox-manager');
 			const toolbar = new QToolBar();
 			toolbar.setToolButtonStyle(Qt.ToolButtonTextUnderIcon);
 			const statusBar = new QStatusBar();
@@ -701,11 +362,74 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 			leftPane.className = 'vibebox-left-pane';
 			const rightPane = document.createElement('div');
 			rightPane.className = 'vibebox-right-pane';
-			splitter.addWidget(leftPane, 255);
+			splitter.addWidget(leftPane, 260);
 			splitter.addWidget(rightPane);
 
 			const selectedVm = (): VmConfig | undefined =>
 				selectedVmId ? vibeBoxStore.getVm(selectedVmId) : undefined;
+
+			// Hidden file input for Import Appliance / Add VM (.json)
+			const importInput = document.createElement('input');
+			importInput.type = 'file';
+			importInput.accept = '.json,.vibebox.json';
+			importInput.style.display = 'none';
+			importInput.addEventListener('change', () => {
+				const file = importInput.files?.[0];
+				importInput.value = '';
+				if (!file) return;
+				void (async () => {
+					try {
+						const text = await file.text();
+						const parsed = JSON.parse(text) as Partial<VmConfig>;
+						if (!parsed || typeof parsed.name !== 'string') {
+							statusBar.showMessage('Invalid appliance file.');
+							return;
+						}
+						const existingIds = new Set(vibeBoxStore.getVms().map((v) => v.id));
+						let id = parsed.id || `imported-${Date.now().toString(36)}`;
+						while (existingIds.has(id)) id = `${id}-imp`;
+						const vm: VmConfig = {
+							...(parsed as VmConfig),
+							id,
+							name: parsed.name,
+						};
+						vibeBoxStore.upsertVm(vm);
+						selectedVmId = vm.id;
+						activeTool = null;
+						vmSubMode = 'details';
+						statusBar.showMessage(`Imported virtual machine "${vm.name}".`);
+						renderAll();
+					} catch (error) {
+						statusBar.showMessage(`Import failed: ${error instanceof Error ? error.message : String(error)}`);
+					}
+				})();
+			});
+			mainWin.element.appendChild(importInput);
+
+			const exportSelectedVm = (): void => {
+				const vm = selectedVm();
+				if (!vm) {
+					statusBar.showMessage('Select a virtual machine to export.');
+					return;
+				}
+				const blob = new Blob([JSON.stringify(vm, null, 2)], { type: 'application/json' });
+				const url = URL.createObjectURL(blob);
+				const a = document.createElement('a');
+				a.href = url;
+				a.download = `${vm.id}.vibebox.json`;
+				a.click();
+				URL.revokeObjectURL(url);
+				statusBar.showMessage(`Exported "${vm.name}" appliance configuration.`);
+			};
+
+			const openWizard = (): void => {
+				openNewVmWizard(api, w, (newId) => {
+					selectedVmId = newId;
+					activeTool = null;
+					vmSubMode = 'details';
+					renderAll();
+				});
+			};
 
 			const createNewNetwork = (kind: 'wisp-nat-network' | 'internal'): void => {
 				const existing = vibeBoxStore.getNetworks();
@@ -782,31 +506,128 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				}
 			};
 
-			// GTK Menubar
+			const showPopupMenu = (
+				anchorX: number,
+				anchorY: number,
+				items: Array<'separator' | { label: string; iconFile: string; enabled?: boolean; onClick: () => void }>
+			): void => {
+				dismissContextMenu();
+				const menu = document.createElement('div');
+				menu.className = 'vibebox-ctx-menu';
+				for (const item of items) {
+					if (item === 'separator') {
+						const sep = document.createElement('div');
+						sep.className = 'vibebox-ctx-sep';
+						menu.appendChild(sep);
+						continue;
+					}
+					const btn = document.createElement('button');
+					btn.type = 'button';
+					btn.className = 'vibebox-ctx-item';
+					btn.disabled = item.enabled === false;
+					btn.append(vbIconEl(item.iconFile, 16), document.createTextNode(item.label));
+					btn.addEventListener('click', () => {
+						dismissContextMenu();
+						item.onClick();
+					});
+					menu.appendChild(btn);
+				}
+				document.body.appendChild(menu);
+				const rect = menu.getBoundingClientRect();
+				const left = Math.max(4, Math.min(anchorX, window.innerWidth - rect.width - 4));
+				const top = Math.max(4, Math.min(anchorY, window.innerHeight - rect.height - 4));
+				menu.style.left = `${left}px`;
+				menu.style.top = `${top}px`;
+				activeContextMenu = menu;
+			};
+
+			const showToolsPopup = (anchorEl: HTMLElement): void => {
+				const rect = anchorEl.getBoundingClientRect();
+				showPopupMenu(rect.left, rect.bottom + 2, [
+					{
+						label: 'Welcome',
+						iconFile: 'welcome_screen_24px.png',
+						onClick: () => {
+							activeTool = 'welcome';
+							renderAll();
+						},
+					},
+					{
+						label: 'Media',
+						iconFile: 'media_manager_32px.png',
+						onClick: () => {
+							activeTool = 'media';
+							renderAll();
+						},
+					},
+					{
+						label: 'Network',
+						iconFile: 'nw_32px.png',
+						onClick: () => {
+							activeTool = 'network';
+							renderAll();
+						},
+					},
+					{
+						label: 'Activity',
+						iconFile: 'performance_monitor_32px.png',
+						onClick: () => {
+							activeTool = 'activity';
+							renderAll();
+						},
+					},
+				]);
+			};
+
+			// Exact VirtualBox Manager Menu Bar: File | Machine | Help
 			const menubar = createGtkMenubar(
 				[
 					{
 						label: '_File',
 						rows: () => [
 							{
-								label: '_Preferences...',
-								activate: () => openPreferencesDialog(api, w),
+								label: '_Tools: Welcome',
+								activate: () => {
+									activeTool = 'welcome';
+									renderAll();
+								},
 							},
 							{
-								label: '_Network Manager',
+								label: 'Tools: Virtual _Media Manager',
+								activate: () => {
+									activeTool = 'media';
+									renderAll();
+								},
+							},
+							{
+								label: 'Tools: _Network Manager',
 								activate: () => {
 									activeTool = 'network';
 									renderAll();
 								},
 							},
 							{
-								label: '_Media Manager',
+								label: 'Tools: VM _Activity Overview',
 								activate: () => {
-									activeTool = 'media';
+									activeTool = 'activity';
 									renderAll();
 								},
 							},
 							'separator',
+							{
+								label: '_Import Appliance...',
+								activate: () => importInput.click(),
+							},
+							{
+								label: '_Export Appliance...',
+								sensitive: Boolean(selectedVm()),
+								activate: () => exportSelectedVm(),
+							},
+							'separator',
+							{
+								label: '_Preferences...',
+								activate: () => openPreferencesDialog(api, w),
+							},
 							{
 								label: '_Reset Default VMs',
 								activate: () => {
@@ -819,7 +640,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 							},
 							'separator',
 							{
-								label: '_Close',
+								label: 'E_xit',
 								activate: () => w.close(),
 							},
 						],
@@ -834,13 +655,11 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 							return [
 								{
 									label: '_New...',
-									activate: () =>
-										openNewVmWizard(api, w, (newId) => {
-											selectedVmId = newId;
-											activeTool = null;
-											vmSubMode = 'details';
-											renderAll();
-										}),
+									activate: () => openWizard(),
+								},
+								{
+									label: '_Add...',
+									activate: () => importInput.click(),
 								},
 								{
 									label: '_Settings...',
@@ -886,10 +705,18 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 									activate: () => session?.reset(),
 								},
 								{
-									label: 'Power _Off',
+									label: 'St_op (Power Off)',
 									sensitive: isRunning,
 									activate: () => {
 										if (session) void session.destroy();
+									},
+								},
+								'separator',
+								{
+									label: 'Show _Log...',
+									sensitive: Boolean(vm),
+									activate: () => {
+										if (vm) openShowLogDialog(api, w, vm);
 									},
 								},
 							];
@@ -898,6 +725,17 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 					{
 						label: '_Help',
 						rows: () => [
+							{
+								label: '_Contents...',
+								activate: () => openHelpContentsDialog(api, w),
+							},
+							{
+								label: 'VirtualBox _Web Site...',
+								activate: () => {
+									window.open('https://www.virtualbox.org/', '_blank', 'noopener,noreferrer');
+								},
+							},
+							'separator',
 							{
 								label: '_About vibeBox...',
 								activate: () => openAboutDialog(api, w),
@@ -908,26 +746,27 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				{ label: 'vibeBox Manager Menubar' }
 			);
 
-			// Toolbar builder (context-sensitive)
+			// Real VirtualBox Main Toolbar with 32px PNG icons & split Start/Show button
 			const renderToolbar = (): void => {
 				toolbar.clear();
-				const newAction = new QAction('New', vboxIcon('new', 32));
+
+				const newAction = new QAction('New', vbIconHtml('vm_new_32px.png', 32));
 				newAction.setToolTip('Create a new virtual machine');
-				newAction.triggered.connect(() =>
-					openNewVmWizard(api, w, (newId) => {
-						selectedVmId = newId;
-						activeTool = null;
-						vmSubMode = 'details';
-						renderAll();
-					})
-				);
+				newAction.triggered.connect(() => openWizard());
+
+				const addAction = new QAction('Add', vbIconHtml('vm_add_32px.png', 32));
+				addAction.setToolTip('Add an existing virtual machine (.vibebox.json)');
+				addAction.triggered.connect(() => importInput.click());
+
+				const toolsAction = new QAction('Tools', vbIconHtml('tools_global_32px.png', 32));
+				toolsAction.setToolTip('Switch global tools (Welcome, Media, Network, Activity)');
 
 				if (activeTool === 'network') {
-					const createNetAction = new QAction('Create', vboxIcon('add', 32));
+					const createNetAction = new QAction('Create', vbIconHtml('vm_add_32px.png', 32));
 					createNetAction.setToolTip('Create a new virtual network');
 					createNetAction.triggered.connect(() => createNewNetwork(netTabKind));
 
-					const removeNetAction = new QAction('Remove', vboxIcon('delete', 32));
+					const removeNetAction = new QAction('Remove', vbIconHtml('vm_delete_32px.png', 32));
 					removeNetAction.setToolTip('Remove selected virtual network');
 					removeNetAction.setEnabled(Boolean(selectedNetId));
 					removeNetAction.triggered.connect(() => removeSelectedNetwork());
@@ -936,76 +775,139 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 					toolbar.addAction(removeNetAction);
 					toolbar.addSeparator();
 					toolbar.addAction(newAction);
+					const toolsBtn = toolbar.addAction(toolsAction);
+					toolsAction.triggered.connect(() => showToolsPopup(toolsBtn.element));
 					return;
 				}
 
 				const vm = selectedVm();
-				const isRunning = Boolean(vm && runningSessions.has(vm.id));
+				const session = vm ? runningSessions.get(vm.id) : undefined;
+				const isRunning = Boolean(session);
+				const isPaused = Boolean(session?.isPaused());
 				const state = vm ? vibeBoxStore.getState(vm.id) : 'powered-off';
 
-				const settingsAction = new QAction('Settings', vboxIcon('settings', 32));
-				settingsAction.setToolTip('Configure selected virtual machine');
+				const settingsAction = new QAction('Settings', vbIconHtml('vm_settings_32px.png', 32));
+				settingsAction.setToolTip('Open settings for selected virtual machine');
 				settingsAction.setEnabled(Boolean(vm));
 				settingsAction.triggered.connect(() => {
 					if (vm) openVmSettings(api, vm.id, 'general', w);
 				});
 
-				const discardAction = new QAction('Discard', vboxIcon('discard', 32));
+				const discardAction = new QAction('Discard', vbIconHtml('vm_discard_32px.png', 32));
 				discardAction.setToolTip(isRunning ? 'Power off running machine' : 'Discard saved state');
 				discardAction.setEnabled(Boolean(vm && (isRunning || state !== 'powered-off')));
 				discardAction.triggered.connect(() => {
 					if (vm) handleDiscardVm(vm.id);
 				});
 
-				const startAction = new QAction(
-					isRunning ? 'Show' : 'Start',
-					vboxIcon(isRunning ? 'show' : 'start', 32)
-				);
-				startAction.setToolTip(isRunning ? 'Focus running VM window' : 'Start virtual machine');
-				startAction.setEnabled(Boolean(vm));
-				startAction.triggered.connect(() => {
+				// Split Start/Show button matching real VirtualBox toolbar
+				const splitWrap = document.createElement('div');
+				splitWrap.className = 'vibebox-split-btn';
+
+				const startMain = document.createElement('button');
+				startMain.type = 'button';
+				startMain.className = 'vibebox-split-main';
+				startMain.disabled = !vm;
+				startMain.title = isRunning ? 'Show running VM window' : 'Start virtual machine';
+				startMain.append(vbIconEl('vm_start_32px.png', 32), document.createTextNode(isRunning ? 'Show' : 'Start'));
+				startMain.addEventListener('click', () => {
 					if (vm) startVm(vm.id);
 				});
 
+				const startArrow = document.createElement('button');
+				startArrow.type = 'button';
+				startArrow.className = 'vibebox-split-arrow';
+				startArrow.disabled = !vm;
+				startArrow.title = 'Start / machine actions';
+				startArrow.textContent = '\u25BE';
+				startArrow.addEventListener('click', () => {
+					if (!vm) return;
+					const rect = splitWrap.getBoundingClientRect();
+					showPopupMenu(rect.left, rect.bottom + 2, [
+						{
+							label: isRunning ? 'Show Window' : 'Normal Start',
+							iconFile: 'vm_start_32px.png',
+							onClick: () => startVm(vm.id),
+						},
+						{
+							label: isPaused ? 'Resume' : 'Pause',
+							iconFile: 'vm_pause_16px.png',
+							enabled: isRunning,
+							onClick: () => {
+								if (!session) return;
+								if (session.isPaused()) session.resume();
+								else void session.pause();
+							},
+						},
+						{
+							label: 'Reset',
+							iconFile: 'vm_reset_16px.png',
+							enabled: isRunning,
+							onClick: () => session?.reset(),
+						},
+						{
+							label: 'Power Off',
+							iconFile: 'vm_poweroff_16px.png',
+							enabled: isRunning,
+							onClick: () => {
+								if (session) void session.destroy();
+							},
+						},
+						'separator',
+						{
+							label: 'Show Log...',
+							iconFile: 'vm_show_logs_32px.png',
+							onClick: () => openShowLogDialog(api, w, vm),
+						},
+					]);
+				});
+
+				splitWrap.append(startMain, startArrow);
+
 				toolbar.addAction(newAction);
+				toolbar.addAction(addAction);
+				toolbar.addSeparator();
 				toolbar.addAction(settingsAction);
 				toolbar.addAction(discardAction);
-				toolbar.addAction(startAction);
+				toolbar.addWidget(splitWrap);
+				toolbar.addSeparator();
+				const toolsBtn = toolbar.addAction(toolsAction);
+				toolsAction.triggered.connect(() => showToolsPopup(toolsBtn.element));
 			};
 
-			// Left Pane static structure: Tools bar + Search input + VM list container
-			const toolsHeader = document.createElement('div');
-			toolsHeader.className = 'vibebox-tools-header';
-			toolsHeader.textContent = 'Tools';
+			// Left Pane: Real VirtualBox "Tools" header row + hamburger menu + quick strip + search + VM chooser
+			const toolsHeaderRow = document.createElement('div');
+			toolsHeaderRow.className = 'vibebox-tools-header-row';
 
-			const toolsBar = document.createElement('div');
-			toolsBar.className = 'vibebox-tools-bar';
+			const toolsHeaderLeft = document.createElement('div');
+			toolsHeaderLeft.className = 'vibebox-tools-header-left';
+			const toolsHeaderIcon = vbIconEl('tools_global_32px.png', 20);
+			const toolsTitleWrap = document.createElement('div');
+			const toolsTitleText = document.createElement('div');
+			toolsTitleText.textContent = 'Tools';
+			const toolsSubText = document.createElement('div');
+			toolsSubText.className = 'vibebox-tools-header-sub';
+			toolsSubText.textContent = 'Welcome';
+			toolsTitleWrap.append(toolsTitleText, toolsSubText);
+			toolsHeaderLeft.append(toolsHeaderIcon, toolsTitleWrap);
 
-			const toolDefs: Array<{ id: GlobalTool; label: string; icon: string }> = [
-				{ id: 'welcome', label: 'Welcome', icon: 'welcome' },
-				{ id: 'media', label: 'Media', icon: 'media' },
-				{ id: 'network', label: 'Network', icon: 'network' },
-				{ id: 'activity', label: 'Activity', icon: 'activity' },
-			];
+			const toolsHamburger = document.createElement('button');
+			toolsHamburger.type = 'button';
+			toolsHamburger.className = 'vibebox-tools-hamburger';
+			toolsHamburger.title = 'Tools Menu';
+			toolsHamburger.appendChild(vbIconEl('tools_menu_24px.png', 16));
+			toolsHamburger.addEventListener('click', (ev) => {
+				ev.stopPropagation();
+				showToolsPopup(toolsHamburger);
+			});
 
-			const toolButtons = new Map<GlobalTool, HTMLButtonElement>();
-			for (const def of toolDefs) {
-				const btn = document.createElement('button');
-				btn.type = 'button';
-				btn.className = 'vibebox-tool-btn';
-				const ic = document.createElement('span');
-				ic.style.display = 'inline-flex';
-				ic.innerHTML = vboxIcon(def.icon, 16);
-				const lbl = document.createElement('span');
-				lbl.textContent = def.label;
-				btn.append(ic, lbl);
-				btn.addEventListener('click', () => {
-					activeTool = def.id;
+			toolsHeaderRow.addEventListener('click', () => {
+				if (activeTool === null) {
+					activeTool = 'welcome';
 					renderAll();
-				});
-				toolButtons.set(def.id, btn);
-				toolsBar.appendChild(btn);
-			}
+				}
+			});
+			toolsHeaderRow.append(toolsHeaderLeft, toolsHamburger);
 
 			const searchWrap = document.createElement('div');
 			searchWrap.className = 'vibebox-search-wrap';
@@ -1020,68 +922,76 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 			const vmListEl = document.createElement('div');
 			vmListEl.className = 'vibebox-vm-list';
 
-			leftPane.append(toolsHeader, toolsBar, searchWrap, vmListEl);
+			leftPane.append(toolsHeaderRow, searchWrap, vmListEl);
 
 			const showVmContextMenu = (vm: VmConfig, clientX: number, clientY: number): void => {
-				dismissContextMenu();
-				const menu = document.createElement('div');
-				menu.className = 'vibebox-ctx-menu';
 				const session = runningSessions.get(vm.id);
 				const isRunning = Boolean(session);
 				const isPaused = Boolean(session?.isPaused());
-
-				const addItem = (label: string, iconName: string, enabled: boolean, onClick: () => void): void => {
-					const btn = document.createElement('button');
-					btn.type = 'button';
-					btn.className = 'vibebox-ctx-item';
-					btn.disabled = !enabled;
-					const ic = document.createElement('span');
-					ic.style.display = 'inline-flex';
-					ic.innerHTML = vboxIcon(iconName, 14);
-					const lbl = document.createElement('span');
-					lbl.textContent = label;
-					btn.append(ic, lbl);
-					btn.addEventListener('click', () => {
-						dismissContextMenu();
-						onClick();
-					});
-					menu.appendChild(btn);
-				};
-
-				const addSep = (): void => {
-					const sep = document.createElement('div');
-					sep.className = 'vibebox-ctx-sep';
-					menu.appendChild(sep);
-				};
-
-				addItem(isRunning ? 'Show' : 'Start', isRunning ? 'show' : 'start', true, () => startVm(vm.id));
-				addItem(isPaused ? 'Resume' : 'Pause', 'pause', isRunning, () => {
-					if (!session) return;
-					if (session.isPaused()) session.resume();
-					else void session.pause();
-				});
-				addItem('Reset', 'reset', isRunning, () => session?.reset());
-				addItem('Power Off', 'stop', isRunning, () => {
-					if (session) void session.destroy();
-				});
-				addSep();
-				addItem('Settings...', 'settings', true, () => openVmSettings(api, vm.id, 'general', w));
-				addItem('Clone...', 'clone', true, () => handleCloneVm(vm.id));
-				addItem('Remove...', 'delete', !isRunning, () => handleRemoveVm(vm.id));
-
-				document.body.appendChild(menu);
-				const rect = menu.getBoundingClientRect();
-				const left = Math.max(4, Math.min(clientX, window.innerWidth - rect.width - 4));
-				const top = Math.max(4, Math.min(clientY, window.innerHeight - rect.height - 4));
-				menu.style.left = `${left}px`;
-				menu.style.top = `${top}px`;
-				activeContextMenu = menu;
+				showPopupMenu(clientX, clientY, [
+					{
+						label: isRunning ? 'Show' : 'Start',
+						iconFile: 'vm_start_32px.png',
+						onClick: () => startVm(vm.id),
+					},
+					{
+						label: isPaused ? 'Resume' : 'Pause',
+						iconFile: 'vm_pause_16px.png',
+						enabled: isRunning,
+						onClick: () => {
+							if (!session) return;
+							if (session.isPaused()) session.resume();
+							else void session.pause();
+						},
+					},
+					{
+						label: 'Reset',
+						iconFile: 'vm_reset_16px.png',
+						enabled: isRunning,
+						onClick: () => session?.reset(),
+					},
+					{
+						label: 'Power Off',
+						iconFile: 'vm_poweroff_16px.png',
+						enabled: isRunning,
+						onClick: () => {
+							if (session) void session.destroy();
+						},
+					},
+					'separator',
+					{
+						label: 'Settings...',
+						iconFile: 'vm_settings_32px.png',
+						onClick: () => openVmSettings(api, vm.id, 'general', w),
+					},
+					{
+						label: 'Clone...',
+						iconFile: 'vm_clone_32px.png',
+						onClick: () => handleCloneVm(vm.id),
+					},
+					{
+						label: 'Show Log...',
+						iconFile: 'vm_show_logs_32px.png',
+						onClick: () => openShowLogDialog(api, w, vm),
+					},
+					{
+						label: 'Remove...',
+						iconFile: 'vm_delete_32px.png',
+						enabled: !isRunning,
+						onClick: () => handleRemoveVm(vm.id),
+					},
+				]);
 			};
 
 			const renderVmList = (): void => {
-				for (const [id, btn] of toolButtons) {
-					btn.classList.toggle('vqt-selected', activeTool === id);
-				}
+				const toolLabelMap: Record<GlobalTool, string> = {
+					welcome: 'Welcome',
+					media: 'Virtual Media Manager',
+					network: 'Network Manager',
+					activity: 'Activity Overview',
+				};
+				toolsHeaderRow.classList.toggle('vqt-selected', activeTool !== null);
+				toolsSubText.textContent = activeTool ? toolLabelMap[activeTool] : 'Global Tools';
 
 				vmListEl.replaceChildren();
 				const allVms = vibeBoxStore.getVms();
@@ -1102,7 +1012,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 					const groupHeader = document.createElement('div');
 					groupHeader.className = 'vibebox-group-header';
 					const leftText = document.createElement('span');
-					leftText.textContent = `${collapsed ? '>' : 'v'} ${groupName} (${groupVms.length})`;
+					leftText.textContent = `${collapsed ? '\u25B8' : '\u25BE'} ${groupName} (${groupVms.length})`;
 					groupHeader.appendChild(leftText);
 					groupHeader.addEventListener('click', () => {
 						if (collapsedGroups.has(groupName)) collapsedGroups.delete(groupName);
@@ -1123,7 +1033,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 
 						const iconSpan = document.createElement('span');
 						iconSpan.className = 'vibebox-vm-icon';
-						iconSpan.innerHTML = vboxIcon(`os_${vm.osFamily}`, 32);
+						iconSpan.appendChild(vbIconEl(vbOsIconFile(vm.osFamily), 32));
 
 						const meta = document.createElement('div');
 						meta.className = 'vibebox-vm-meta';
@@ -1134,9 +1044,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 
 						const stateEl = document.createElement('div');
 						stateEl.className = 'vibebox-vm-state';
-						const stateIc = document.createElement('span');
-						stateIc.style.display = 'inline-flex';
-						stateIc.innerHTML = vboxIcon(state, 12);
+						const stateIc = vbIconEl(vbStateIconFile(state), 14);
 						const stateTxt = document.createElement('span');
 						stateTxt.textContent = stateLabel(state);
 						stateEl.append(stateIc, stateTxt);
@@ -1175,34 +1083,52 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				const pane = document.createElement('div');
 				pane.className = 'vibebox-scroll-pane';
 
-				const hero = document.createElement('div');
-				hero.className = 'vibebox-welcome-hero';
+				const panel = document.createElement('div');
+				panel.className = 'vibebox-welcome-panel';
 				const logo = document.createElement('img');
 				logo.className = 'vibebox-welcome-logo';
-				logo.src = iconUrl('apps/24/bash.png');
+				logo.src = vbIconUrl('VirtualBox_64px.png');
 				logo.alt = 'vibeBox';
 
-				const heroText = document.createElement('div');
+				const headerText = document.createElement('div');
 				const title = document.createElement('div');
 				title.className = 'vibebox-welcome-title';
 				title.textContent = 'Welcome to vibeBox!';
 				const sub = document.createElement('div');
 				sub.className = 'vibebox-welcome-sub';
 				sub.textContent =
-					'Run multiple concurrent x86 virtual machines with v86, Wisp NAT relays, virtual L2 LAN switching, and live snapshots.';
-				heroText.append(title, sub);
-				hero.append(logo, heroText);
+					'The left part of the application window contains global tools and a list of all virtual machines. Select a machine to view its details or double-click to start it.';
+				headerText.append(title, sub);
+				panel.append(logo, headerText);
 
+				// Real VirtualBox 7.x Welcome action bar: New, Add, Import, Export
+				const actionBar = new QWidget();
+				const actionLayout = new QHBoxLayout();
+				actionLayout.setSpacing(8);
+				actionBar.setLayout(actionLayout);
+
+				const addWelcomeBtn = (iconFile: string, label: string, onClick: () => void): void => {
+					const btn = new QPushButton(label);
+					btn.element.prepend(vbIconEl(iconFile, 20));
+					btn.clicked.connect(onClick);
+					actionLayout.addWidget(btn);
+				};
+
+				addWelcomeBtn('vm_new_32px.png', 'New', () => openWizard());
+				addWelcomeBtn('vm_add_32px.png', 'Add', () => importInput.click());
+				addWelcomeBtn('vm_add_32px.png', 'Import', () => importInput.click());
+				addWelcomeBtn('vm_clone_32px.png', 'Export', () => exportSelectedVm());
+				actionLayout.addStretch();
+
+				const toolsGroup = new QGroupBox('Tools');
 				const grid = document.createElement('div');
 				grid.className = 'vibebox-tile-grid';
 
-				const addTile = (iconName: string, label: string, desc: string, onClick: () => void): void => {
+				const addTile = (iconFile: string, label: string, desc: string, onClick: () => void): void => {
 					const tile = document.createElement('button');
 					tile.type = 'button';
 					tile.className = 'vibebox-tile';
-					const ic = document.createElement('span');
-					ic.style.display = 'inline-flex';
-					ic.innerHTML = vboxIcon(iconName, 28);
+					const ic = vbIconEl(iconFile, 32);
 					const t = document.createElement('div');
 					t.className = 'vibebox-tile-title';
 					t.textContent = label;
@@ -1214,42 +1140,21 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 					grid.appendChild(tile);
 				};
 
-				addTile('new', 'New', 'Create a custom virtual machine with your own disk or preset.', () =>
-					openNewVmWizard(api, w, (newId) => {
-						selectedVmId = newId;
-						activeTool = null;
-						vmSubMode = 'details';
-						renderAll();
-					})
-				);
-				addTile('network', 'Network Manager', 'Manage Wisp NAT networks, internal LANs, and port forwarding.', () => {
-					activeTool = 'network';
-					renderAll();
-				});
-				addTile('media', 'Media Manager', 'Inspect preset, streamed, and uploaded disk images.', () => {
+				addTile('media_manager_32px.png', 'Media', 'Inspect preset, streamed, and uploaded disk images.', () => {
 					activeTool = 'media';
 					renderAll();
 				});
-				addTile('os_dos', 'Start FreeDOS', 'Boot FreeDOS 720 KB floppy image immediately.', () => {
-					selectedVmId = 'freedos';
-					activeTool = null;
+				addTile('nw_32px.png', 'Network', 'Manage Wisp NAT networks, internal LANs, and port forwarding.', () => {
+					activeTool = 'network';
 					renderAll();
-					startVm('freedos');
 				});
-				addTile('os_win95', 'Start Windows 95', 'Boot streamed Windows 95 desktop with saved state.', () => {
-					selectedVmId = 'windows95';
-					activeTool = null;
+				addTile('performance_monitor_32px.png', 'Activity', 'View live uptime, RAM, disk I/O, and network telemetry.', () => {
+					activeTool = 'activity';
 					renderAll();
-					startVm('windows95');
 				});
-				addTile('os_linux', 'Start Linux 3', 'Boot Linux 3.x live CD with BusyBox and networking.', () => {
-					selectedVmId = 'linux3';
-					activeTool = null;
-					renderAll();
-					startVm('linux3');
-				});
+				toolsGroup.contentElement().appendChild(grid);
 
-				pane.append(hero, grid);
+				pane.append(panel, actionBar.element, toolsGroup.element);
 				rightPane.replaceChildren(pane);
 			};
 
@@ -1257,12 +1162,13 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				vm: VmConfig,
 				cardKey: string,
 				title: string,
-				iconName: string,
+				iconFile: string,
 				settingsCategory: string,
 				rows: Array<[string, string]>
 			): HTMLElement => {
+				const collapsed = collapsedCards.has(cardKey);
 				const card = document.createElement('div');
-				card.className = 'vibebox-card';
+				card.className = collapsed ? 'vibebox-card vibebox-card-collapsed' : 'vibebox-card';
 
 				const head = document.createElement('div');
 				head.className = 'vibebox-card-head';
@@ -1271,19 +1177,14 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				titleBtn.type = 'button';
 				titleBtn.className = 'vibebox-card-title-btn';
 				titleBtn.title = `Open ${title} settings`;
-				const ic = document.createElement('span');
-				ic.style.display = 'inline-flex';
-				ic.innerHTML = vboxIcon(iconName, 16);
-				const lbl = document.createElement('span');
-				lbl.textContent = title;
-				titleBtn.append(ic, lbl);
+				titleBtn.append(vbIconEl(iconFile, 16), document.createTextNode(title));
 				titleBtn.addEventListener('click', () => openVmSettings(api, vm.id, settingsCategory, w));
 
-				const collapsed = collapsedCards.has(cardKey);
 				const toggleBtn = document.createElement('button');
 				toggleBtn.type = 'button';
 				toggleBtn.className = 'vibebox-card-toggle';
-				toggleBtn.textContent = collapsed ? '+' : '-';
+				toggleBtn.title = collapsed ? 'Expand section' : 'Collapse section';
+				toggleBtn.textContent = collapsed ? '\u25B8' : '\u25BE';
 				toggleBtn.addEventListener('click', () => {
 					if (collapsedCards.has(cardKey)) collapsedCards.delete(cardKey);
 					else collapsedCards.add(cardKey);
@@ -1326,7 +1227,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 
 				// General
 				leftCol.appendChild(
-					makeDetailsCard(vm, 'general', 'General', 'general', 'general', [
+					makeDetailsCard(vm, 'general', 'General', 'machine_24px.png', 'general', [
 						['Name:', vm.name],
 						['Operating System:', vm.osLabel],
 						['Group:', vm.group],
@@ -1340,38 +1241,45 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 					hda: 'Hard Disk',
 				};
 				leftCol.appendChild(
-					makeDetailsCard(vm, 'system', 'System', 'system', 'system', [
+					makeDetailsCard(vm, 'system', 'System', 'chipset_24px.png', 'system', [
 						['Base Memory:', `${vm.memoryMb} MB`],
 						['Boot Order:', vm.bootOrder.map((b) => bootNames[b]).join(', ')],
-						['ACPI:', vm.acpi ? 'Enabled' : 'Disabled'],
-						['Fast Boot:', vm.fastBoot ? 'Enabled' : 'Disabled'],
+						['Acceleration:', `v86 WASM JIT${vm.acpi ? ', ACPI' : ''}${vm.fastBoot ? ', Fast Boot' : ''}`],
 					])
 				);
 
 				// Display
 				leftCol.appendChild(
-					makeDetailsCard(vm, 'display', 'Display', 'display', 'display', [
+					makeDetailsCard(vm, 'display', 'Display', 'vrdp_24px.png', 'display', [
 						['Video Memory:', `${vm.vgaMemoryMb} MB`],
+						['Graphics Controller:', 'Bochs VBE / VGA'],
 						['Scale Factor:', `${vm.scalePercent}%`],
 					])
 				);
 
 				// Storage
 				const storageRows: Array<[string, string]> = [
-					['IDE Primary Master:', vm.storage.hda ? `${vm.storage.hda.label} (${formatBytes(vm.storage.hda.size)})` : '[Empty]'],
+					[
+						'Controller: IDE',
+						`Primary Master: ${vm.storage.hda ? `${vm.storage.hda.label} (${formatBytes(vm.storage.hda.size)})` : '[Empty]'}`,
+					],
 					[
 						'IDE Secondary Master:',
 						vm.storage.cdrom ? `${vm.storage.cdrom.label} (${formatBytes(vm.storage.cdrom.size)})` : '[Empty]',
 					],
-					['Floppy Device 0:', vm.storage.fda ? `${vm.storage.fda.label} (${formatBytes(vm.storage.fda.size)})` : '[Empty]'],
+					[
+						'Controller: Floppy',
+						`Floppy Device 0: ${vm.storage.fda ? `${vm.storage.fda.label} (${formatBytes(vm.storage.fda.size)})` : '[Empty]'}`,
+					],
 				];
-				leftCol.appendChild(makeDetailsCard(vm, 'storage', 'Storage', 'storage', 'storage', storageRows));
+				leftCol.appendChild(makeDetailsCard(vm, 'storage', 'Storage', 'hd_16px.png', 'storage', storageRows));
 
 				// Audio
 				leftCol.appendChild(
-					makeDetailsCard(vm, 'audio', 'Audio', 'audio', 'audio', [
-						['Output:', vm.audioEnabled ? 'Enabled' : 'Disabled'],
+					makeDetailsCard(vm, 'audio', 'Audio', 'sound_24px.png', 'audio', [
+						['Host Driver:', 'Web Audio API'],
 						['Controller:', vm.audioController === 'sb16' ? 'SoundBlaster 16' : 'PC Speaker'],
+						['Output:', vm.audioEnabled ? 'Enabled' : 'Disabled'],
 					])
 				);
 
@@ -1386,27 +1294,27 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 						`${adapter.type.toUpperCase()} (${attachmentLabel(adapter.attachment)}${netSuffix}, ${link})`,
 					]);
 				}
-				if (netRows.length === 0) netRows.push(['Adapters:', 'All adapters disabled']);
-				leftCol.appendChild(makeDetailsCard(vm, 'network', 'Network', 'network', 'network', netRows));
+				if (netRows.length === 0) netRows.push(['Adapters:', 'Disabled']);
+				leftCol.appendChild(makeDetailsCard(vm, 'network', 'Network', 'nw_16px.png', 'network', netRows));
 
 				// USB
 				leftCol.appendChild(
-					makeDetailsCard(vm, 'usb', 'USB', 'usb', 'usb', [
+					makeDetailsCard(vm, 'usb', 'USB', 'usb_16px.png', 'usb', [
 						['USB Controller:', vm.usbEnabled ? 'Enabled' : 'Disabled'],
 					])
 				);
 
 				// Shared Folders
 				leftCol.appendChild(
-					makeDetailsCard(vm, 'shared-folders', 'Shared Folders', 'shared-folders', 'shared-folders', [
+					makeDetailsCard(vm, 'shared-folders', 'Shared Folders', 'sf_16px.png', 'shared-folders', [
 						['Shared Folders:', vm.sharedFolders.length > 0 ? `${vm.sharedFolders.length} configured` : 'None'],
 					])
 				);
 
 				// Description
 				leftCol.appendChild(
-					makeDetailsCard(vm, 'description', 'Description', 'details', 'general', [
-						['Notes:', vm.description || 'None'],
+					makeDetailsCard(vm, 'description', 'Description', 'description_16px.png', 'general', [
+						['Description:', vm.description || 'None'],
 					])
 				);
 
@@ -1416,7 +1324,11 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				const previewHead = document.createElement('div');
 				previewHead.className = 'vibebox-card-head';
 				const pTitle = document.createElement('span');
-				pTitle.textContent = 'Preview';
+				pTitle.style.display = 'inline-flex';
+				pTitle.style.alignItems = 'center';
+				pTitle.style.gap = '6px';
+				pTitle.append(vbIconEl('vrdp_24px.png', 16), document.createTextNode('Preview'));
+
 				const session = runningSessions.get(vm.id);
 				const refreshBtn = document.createElement('button');
 				refreshBtn.type = 'button';
@@ -1440,7 +1352,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 					previewBox.appendChild(img);
 				} else {
 					const emptyMsg = document.createElement('span');
-					emptyMsg.textContent = session ? 'Waiting for video frame...' : 'Preview not available (Powered Off)';
+					emptyMsg.textContent = session ? 'Waiting for video frame...' : 'No preview';
 					previewBox.appendChild(emptyMsg);
 				}
 				previewCard.append(previewHead, previewBox);
@@ -1464,7 +1376,8 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				btnLayout.setSpacing(6);
 				btnRow.setLayout(btnLayout);
 
-				const takeBtn = new QPushButton('Take Snapshot');
+				const takeBtn = new QPushButton('Take');
+				takeBtn.element.prepend(vbIconEl('snapshot_take_32px.png', 16));
 				takeBtn.setEnabled(Boolean(session));
 				takeBtn.clicked.connect(() => {
 					if (!session) return;
@@ -1494,6 +1407,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				});
 
 				const restoreBtn = new QPushButton('Restore');
+				restoreBtn.element.prepend(vbIconEl('snapshot_restore_32px.png', 16));
 				restoreBtn.setEnabled(Boolean(session && selectedSnap?.stateBytes));
 				restoreBtn.clicked.connect(() => {
 					if (!session || !selectedSnap?.stateBytes) return;
@@ -1509,6 +1423,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				});
 
 				const deleteBtn = new QPushButton('Delete');
+				deleteBtn.element.prepend(vbIconEl('snapshot_delete_32px.png', 16));
 				deleteBtn.setEnabled(Boolean(selectedSnap));
 				deleteBtn.clicked.connect(() => {
 					if (!selectedSnap) return;
@@ -1527,7 +1442,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				if (snaps.length === 0) {
 					const emptyNote = new QLabel(
 						session
-							? 'No snapshots yet. Click Take Snapshot to capture the live machine state.'
+							? 'No snapshots yet. Click Take to capture the live machine state.'
 							: 'No snapshots yet. Start this virtual machine to take a snapshot.'
 					);
 					pane.appendChild(emptyNote.element);
@@ -1571,16 +1486,14 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 					}
 				}
 
+				const curState = vibeBoxStore.getState(vm.id);
 				const currentStateItem = document.createElement('div');
 				currentStateItem.className = 'vibebox-snap-item';
-				currentStateItem.style.opacity = '0.85';
-				const curIc = document.createElement('span');
-				curIc.style.display = 'inline-flex';
-				curIc.innerHTML = vboxIcon(vibeBoxStore.getState(vm.id), 20);
+				currentStateItem.style.opacity = '0.88';
 				const curText = document.createElement('div');
-				curText.textContent = `Current State (${stateLabel(vibeBoxStore.getState(vm.id))})`;
+				curText.textContent = `Current State (${stateLabel(curState)})`;
 				curText.style.fontWeight = '600';
-				currentStateItem.append(curIc, curText);
+				currentStateItem.append(vbIconEl(vbStateIconFile(curState), 16), curText);
 				pane.appendChild(currentStateItem);
 
 				host.appendChild(pane);
@@ -1592,7 +1505,9 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				const session = runningSessions.get(vm.id);
 
 				if (!session) {
-					const note = new QLabel(`"${vm.name}" is currently ${stateLabel(vibeBoxStore.getState(vm.id))}. Start it to view live telemetry.`);
+					const note = new QLabel(
+						`"${vm.name}" is currently ${stateLabel(vibeBoxStore.getState(vm.id))}. Start it to view live telemetry.`
+					);
 					pane.appendChild(note.element);
 					host.appendChild(pane);
 					return;
@@ -1638,30 +1553,28 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 
 				const left = document.createElement('div');
 				left.className = 'vibebox-vm-header-left';
-				const osIc = document.createElement('span');
-				osIc.style.display = 'inline-flex';
-				osIc.innerHTML = vboxIcon(`os_${vm.osFamily}`, 28);
+				const osIc = vbIconEl(vbOsIconFile(vm.osFamily), 28);
 				const title = document.createElement('div');
 				title.className = 'vibebox-vm-header-title';
 				title.textContent = vm.name;
-				const badge = document.createElement('span');
-				badge.className = `vibebox-badge state-${state}`;
-				badge.textContent = stateLabel(state);
-				left.append(osIc, title, badge);
+				const stateRow = document.createElement('span');
+				stateRow.className = 'vibebox-vm-header-state';
+				stateRow.append(vbIconEl(vbStateIconFile(state), 16), document.createTextNode(stateLabel(state)));
+				left.append(osIc, title, stateRow);
 
 				const modeTabs = document.createElement('div');
 				modeTabs.className = 'vibebox-mode-tabs';
-				const modes: Array<{ id: VmSubMode; label: string }> = [
-					{ id: 'details', label: 'Details' },
-					{ id: 'snapshots', label: 'Snapshots' },
-					{ id: 'activity', label: 'Activity' },
+				const modes: Array<{ id: VmSubMode; label: string; iconFile: string }> = [
+					{ id: 'details', label: 'Details', iconFile: 'machine_details_manager_16px.png' },
+					{ id: 'snapshots', label: 'Snapshots', iconFile: 'snapshot_manager_16px.png' },
+					{ id: 'activity', label: 'Activity', iconFile: 'performance_monitor_16px.png' },
 				];
 				for (const m of modes) {
 					const btn = document.createElement('button');
 					btn.type = 'button';
 					btn.className = 'vibebox-mode-tab';
 					if (vmSubMode === m.id) btn.classList.add('vqt-selected');
-					btn.textContent = m.label;
+					btn.append(vbIconEl(m.iconFile, 14), document.createTextNode(m.label));
 					btn.addEventListener('click', () => {
 						vmSubMode = m.id;
 						renderRightPane();
@@ -1871,7 +1784,6 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 					}
 					wrap.appendChild(tableCard);
 
-					// Lower Properties Editor
 					if (kind === netTabKind && selectedNetId) {
 						const source = vibeBoxStore.getNetwork(selectedNetId);
 						if (source) {
@@ -1985,9 +1897,13 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				const pane = document.createElement('div');
 				pane.className = 'vibebox-scroll-pane';
 
-				const title = new QLabel('Virtual Media Manager');
-				title.element.style.fontWeight = '700';
-				title.element.style.fontSize = '14px';
+				const titleRow = document.createElement('div');
+				titleRow.style.display = 'flex';
+				titleRow.style.alignItems = 'center';
+				titleRow.style.gap = '8px';
+				titleRow.style.fontWeight = '700';
+				titleRow.style.fontSize = '14px';
+				titleRow.append(vbIconEl('media_manager_32px.png', 22), document.createTextNode('Virtual Media Manager'));
 
 				const tableCard = document.createElement('div');
 				tableCard.className = 'vibebox-table-card';
@@ -2060,7 +1976,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 					tbody.appendChild(tr);
 				}
 
-				pane.append(title.element, tableCard);
+				pane.append(titleRow, tableCard);
 				rightPane.replaceChildren(pane);
 			};
 
@@ -2068,9 +1984,16 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				const pane = document.createElement('div');
 				pane.className = 'vibebox-scroll-pane';
 
-				const title = new QLabel('VM Activity Overview (updates every 1s)');
-				title.element.style.fontWeight = '700';
-				title.element.style.fontSize = '14px';
+				const titleRow = document.createElement('div');
+				titleRow.style.display = 'flex';
+				titleRow.style.alignItems = 'center';
+				titleRow.style.gap = '8px';
+				titleRow.style.fontWeight = '700';
+				titleRow.style.fontSize = '14px';
+				titleRow.append(
+					vbIconEl('performance_monitor_32px.png', 22),
+					document.createTextNode('VM Activity Overview (updates every 1s)')
+				);
 
 				const tableCard = document.createElement('div');
 				tableCard.className = 'vibebox-table-card';
@@ -2113,7 +2036,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 					}
 				}
 
-				pane.append(title.element, tableCard);
+				pane.append(titleRow, tableCard);
 				rightPane.replaceChildren(pane);
 			};
 
@@ -2150,9 +2073,9 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				if (activeTool === 'network') {
 					statusBar.showMessage(`Network Manager | ${vibeBoxStore.getNetworks().length} virtual networks`);
 				} else if (activeTool === 'media') {
-					statusBar.showMessage(`Media Manager | ${totalVms} VMs`);
+					statusBar.showMessage(`Virtual Media Manager | ${totalVms} VMs`);
 				} else if (activeTool === 'activity') {
-					statusBar.showMessage(`Activity Monitor | ${runningCount} running / ${totalVms} total VMs`);
+					statusBar.showMessage(`VM Activity Overview | ${runningCount} running / ${totalVms} total VMs`);
 				} else if (vm) {
 					statusBar.showMessage(
 						`${vm.name} (${stateLabel(vibeBoxStore.getState(vm.id))}) | ${runningCount} running / ${totalVms} total VMs`
@@ -2177,12 +2100,10 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 			w.content.replaceChildren(mainWin.element);
 			renderAll();
 
-			// Subscribe to store updates
 			const unsubscribe = vibeBoxStore.subscribe(() => {
 				renderAll();
 			});
 
-			// 1s live telemetry refresh when viewing Activity or VM Activity
 			const telemetryTimer = window.setInterval(() => {
 				if (activeTool === 'activity' || (activeTool === null && vmSubMode === 'activity')) {
 					renderRightPane();

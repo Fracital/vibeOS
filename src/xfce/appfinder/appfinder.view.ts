@@ -376,7 +376,7 @@ class AppfinderView implements ViewProgram {
 
 	// xfce_appfinder_window_row_activated
 	private rowActivated(): void {
-		if (this.buttonLaunch.getProperty<boolean>('sensitive')) this.launchClicked();
+		if (this.selectedId() !== undefined || this.buttonLaunch.getProperty<boolean>('sensitive')) this.launchClicked();
 	}
 
 	// The view half of xfce_appfinder_window_set_expanded: the collapse

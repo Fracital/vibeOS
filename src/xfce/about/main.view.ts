@@ -74,26 +74,64 @@ const xfce4AboutCss = `
 	background-color: var(--vgtk-color-theme_base_color, var(--gtk-base, #404552));
 }
 .xfce4-about .inline-toolbar {
+	display: flex !important;
+	flex-direction: row !important;
 	padding: 6px 0;
 	border-top: 1px solid var(--vgtk-color-borders, #2b2e39);
 	width: 100% !important;
 	justify-content: center;
+	align-items: center;
+	gap: 6px;
+	transition: none !important;
+}
+.xfce4-about .inline-toolbar button {
+	min-width: 85px;
+	flex: 0 0 auto !important;
+	transition: none !important;
+}
+.xfce4-about-license-dialog,
+.xfce4-about-license-dialog:focus,
+.xfce4-about-license-dialog:focus-visible {
+	outline: none !important;
 }
 .xfce4-about-license-dialog > .g-box {
 	padding: 12px 12px 6px 12px !important;
 	gap: 8px;
 	box-sizing: border-box;
+	height: 100%;
+	min-height: 0;
 }
 .xfce4-about-license-dialog .g-scrolledwindow {
 	border: 1px solid var(--vgtk-color-borders, #2b2e39);
 	background-color: var(--vgtk-color-theme_base_color, var(--gtk-base, #404552));
+	min-height: 0;
+	overflow: hidden;
 }
 .xfce4-about-license-dialog .g-textview,
 .xfce4-about-license-dialog .g-textview > .g-text {
 	background-color: var(--vgtk-color-theme_base_color, var(--gtk-base, #404552));
+	font-family: 'DejaVu Sans Mono', monospace;
+	font-size: 12px;
+	line-height: 1.45;
 }
 .xfce4-about-license-dialog .dialog-action-area {
 	padding: 4px 0 6px 0 !important;
+	flex-shrink: 0;
+}
+.xfce4-about-license-dialog .dialog-action-area button {
+	min-height: 28px;
+	min-width: 78px;
+	padding: 4px 12px;
+	box-sizing: border-box;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+}
+.xfce4-about-license-dialog .dialog-action-area button img {
+	width: 16px !important;
+	height: 16px !important;
+	flex: 0 0 16px;
 }
 .xfce4-about .xfce4-about-system {
 	display: flex !important;
@@ -467,17 +505,22 @@ export function createView(context: ViewContext): ViewProgram {
 		BSD: new GtkTextBuffer({ text: aboutDialog.licenses.BSD }),
 	};
 	const licenseDialog = new GtkDialog({ title: aboutDialog.licenseTitle, modal: true, visible: false,
+		'window-position': 'center-on-parent',
 		'default-width': aboutDialog.licenseWidth, 'default-height': aboutDialog.licenseHeight });
 	licenseDialog.addCssClass('xfce4-about-license-dialog');
-	const licenseText = textView(licenseBuffers.GPL, { justification: 'center', 'top-margin': 10, 'bottom-margin': 10, 'left-margin': 12, 'right-margin': 12 });
-	licenseDialog.getContentArea().packStart(scroll(licenseText), true, true);
-	const licenseCloseBtn = new GtkButton({ visible: true });
-	const licenseCloseBox = new GtkBox({ orientation: 'horizontal', spacing: 6, visible: true, halign: 'center', valign: 'center' });
-	licenseCloseBox.packStart(icon('window-close-symbolic', 16), false, false);
-	licenseCloseBox.packStart(new GtkLabel({ label: 'Close', visible: true }), false, false);
-	licenseCloseBtn.add(licenseCloseBox);
-	licenseCloseBtn.addCssClass('image-button');
-	licenseCloseBtn.addCssClass('text-button');
+	const licenseText = textView(licenseBuffers.GPL, { justification: 'left', 'top-margin': 10, 'bottom-margin': 10, 'left-margin': 12, 'right-margin': 12 });
+	const licenseScroll = scroll(licenseText);
+	licenseScroll.setProperty('hscrollbar-policy', 'never');
+	licenseScroll.setProperty('vscrollbar-policy', 'automatic');
+	licenseScroll.setProperty('overlay-scrolling', false);
+	licenseDialog.getContentArea().packStart(licenseScroll, true, true);
+	const licenseCloseBtn = new GtkButton({
+		label: '_Close',
+		'use-underline': true,
+		image: icon('window-close-symbolic', 16),
+		'always-show-image': true,
+		visible: true,
+	});
 	licenseCloseBtn.element.style.boxSizing = 'border-box';
 	licenseCloseBtn.element.style.minWidth = '78px';
 	licenseCloseBtn.element.style.minHeight = '28px';
@@ -502,18 +545,19 @@ export function createView(context: ViewContext): ViewProgram {
 	const presentLicense: LicensePresenter = buffer => {
 		if (!context.mountTransient) throw Error('About License requires a transient WM host');
 		licenseText.setBuffer(buffer);
+		licenseScroll.getVadjustment().setValue(0);
 		restoreLicenseFocus ??= keepFocus(licenseDialog.element);
 		closeTransient ??= context.mountTransient(licenseDialog);
 		licenseDialog.present();
+		licenseCloseBtn.grabFocus();
 	};
-	const licenseButtons = new GtkBox({ orientation: 'horizontal', homogeneous: true, visible: true, halign: 'center' });
+	const licenseButtons = new GtkBox({ orientation: 'horizontal', spacing: 6, visible: true, halign: 'center' });
 	licenseButtons.addCssClass('inline-toolbar');
-	licenseButtons.element.style.width = 'max-content';
 	for (const [title, action] of [['GPL', xfceAboutLicenseGpl], ['LGPL', xfceAboutLicenseLgpl], ['BSD', xfceAboutLicenseBsd]] as const) {
 		const button = new GtkButton({ label: title, visible: true, 'width-request': 85 });
 		button.element.style.boxSizing = 'border-box';
 		button.connect('clicked', () => action(presentLicense, licenseBuffers[title]));
-		licenseButtons.packStart(button);
+		licenseButtons.packStart(button, false, false);
 	}
 	copyright.packEnd(licenseButtons, false, false);
 	notebook.appendPage(copyright, 'Copyright');
