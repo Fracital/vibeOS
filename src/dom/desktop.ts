@@ -5,6 +5,7 @@ import { openAppManager, registerApplications } from './apps';
 import { applicationEntries, entryIcon, installApplicationRegistry, menuAppEntries, onApplicationsChanged, openVibeosApp, registerProgram, runCommand, setIconImage, vibeosAppsApi, windowDesktopId } from './appRegistry';
 import { browserErrorPage, launchBrowser, mountProxiedWebview, setBrowserHost } from './browser';
 import { launchEmulator, setEmulatorHost } from './emulator';
+import { setPythonGuiHost } from './pythonGuiHost';
 import { openMouseSettings, applyMouseSettings, readMouseSettings } from './mouse';
 import { cachedSiteInfo, inspectSite, installSite } from './catalog';
 import { bootWelcome, openWelcome } from './welcome';
@@ -1627,6 +1628,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	};
 	registerPortalGuestFs(portalGuestFs);
 	registerPortalDesktopApi(api);
+	setPythonGuiHost(api);
 	installPortalFileInputHooks(window);
 
 	if(!nativeEnabled)root.dataset.nativeShell = 'legacy';

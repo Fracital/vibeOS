@@ -13,6 +13,8 @@ import type { ProcessManager } from '@nightnetwork/dusk';
 import type { IpcFunc, IpcReply, IpcTable } from './guestVfs';
 import { assetUrl } from './types';
 import { registerProcessSignal } from './processSignalDisposition';
+import { disposePythonGuiSession, handlePythonGuiRequest, type PythonGuiRequest } from './pythonGuiHost';
+import { PYTHON_GUI_SHIMS, PYTHON_GUI_SITE_DIR } from './pythonGuiShims';
 
 interface Result {
 	stdout: number[];
@@ -31,12 +33,13 @@ interface Run {
 	finish?: () => void;
 }
 type ToWorker =
-	| { type: 'init'; loader: string; interrupt?: Int32Array }
+	| { type: 'init'; loader: string; interrupt?: Int32Array; guiShims?: Record<string, string>; guiSiteDir?: string }
 	| { type: 'run'; id: number; code: string; argv: string[]; stdin: string; scriptPath?: string; cwd?: string; tty?: boolean[] }
 	| { type: 'call'; id: number; op: 'version' | 'writeFile' | 'readFile'; path?: string; data?: unknown };
 type FromWorker =
 	| { type: 'tty'; id:number; fd:number; op:'read'|'write'|'ioctl'; request?:number; size:number; shared:SharedArrayBuffer }
 	| { type: 'fs'; id: number; request: Record<string, unknown>; inLen: number; shared: SharedArrayBuffer }
+	| { type: 'gui'; id: number; request: Record<string, unknown>; shared: SharedArrayBuffer }
 	| { type: 'ready' }
 	| { type: 'failed'; error: string }
 	| { type: 'out'; id: number; fd: 1 | 2; bytes: Uint8Array }
@@ -190,6 +193,33 @@ const workerMain = (): void => {
 		const bytes = fsRaw(request, payload);
 		return bytes.length ? JSON.parse(new TextDecoder().decode(bytes)) : null;
 	};
+	// Synchronous RPC from Python GUI shims (PyQt6, PySide6, gi.repository.Gtk)
+	// to the page's main-thread vQt/vGTK host over SharedArrayBuffer.
+	const guiCall = (jsonText: string): string => {
+		const request = JSON.parse(jsonText) as Record<string, unknown>;
+		let cap = 1 << 16;
+		for (;;) {
+			const shared = new SharedArrayBuffer(8 + cap);
+			const ctrl = new Int32Array(shared, 0, 2);
+			const data = new Uint8Array(shared, 8);
+			scope.postMessage({ type: 'gui', id: current, request, shared });
+			while (Atomics.load(ctrl, 0) === 0) {
+				Atomics.wait(ctrl, 0, 0, 50);
+				if (interrupt && Atomics.load(interrupt, 0) !== 0) {
+					return JSON.stringify([{ target: 0, signal: '__exit__', args: [] }]);
+				}
+			}
+			const status = Atomics.load(ctrl, 0);
+			const len = Atomics.load(ctrl, 1);
+			if (status === 3) { cap = len + 64; continue; }
+			if (status === 2) {
+				const errText = new TextDecoder().decode(data.slice(0, len));
+				throw new Error(errText || 'Python GUI host error');
+			}
+			return len ? new TextDecoder().decode(data.slice(0, len)) : 'null';
+		}
+	};
+	(globalThis as unknown as { _vibeGuiCall?: (jsonText: string) => string })._vibeGuiCall = guiCall;
 	// Mount the guest filesystem (src/dom/guestVfs.ts) over Pyodide's own
 	// Emscripten FS at the Linux paths, so python3 reads and writes the user's
 	// real files. Pyodide's /lib, /dev and /proc are left as they are.
@@ -338,7 +368,8 @@ const workerMain = (): void => {
 				" def close(self): object.__getattribute__(self, '_f').flush()\n" +
 				"if type(sys.stdout).__name__ != '_VibeStream': sys.stdout = _VibeStream(sys.stdout)\n" +
 				"if type(sys.stderr).__name__ != '_VibeStream': sys.stderr = _VibeStream(sys.stderr)\n" +
-				"try:\n _vsite.addsitedir('/home/user/.local/lib/python' + ('%d.%d' % sys.version_info[:2]) + '/site-packages')\nexcept Exception: pass\n"
+				"try:\n _vsite.addsitedir('/home/user/.local/lib/python' + ('%d.%d' % sys.version_info[:2]) + '/site-packages')\nexcept Exception: pass\n" +
+				"if '_vibe_gui' in sys.modules:\n _vg = sys.modules['_vibe_gui']; _vg._handlers.clear(); _vg._timers.clear(); _vg._running = False\n"
 			);
 			// Load any Pyodide package the code imports (micropip, numpy, ...), so
 			// `import micropip` works without an explicit install step.
@@ -392,6 +423,17 @@ const workerMain = (): void => {
 					python.setStderr(out(2));
 					if (interrupt) python.setInterruptBuffer(interrupt);
 					try { mountGuestFs(python); } catch { /* without a mount python keeps its own sandbox fs */ }
+					if (m.guiShims && m.guiSiteDir) {
+						try {
+							for (const [rel, src] of Object.entries(m.guiShims)) {
+								const full = m.guiSiteDir + '/' + rel;
+								const dir = full.substring(0, full.lastIndexOf('/'));
+								if (dir && !python.FS.analyzePath(dir).exists) python.FS.mkdirTree(dir);
+								python.FS.writeFile(full, src);
+							}
+							python.runPython(`import sys\nif ${JSON.stringify(m.guiSiteDir)} not in sys.path: sys.path.insert(0, ${JSON.stringify(m.guiSiteDir)})\n`);
+						} catch { /* gui shims remain unavailable if Emscripten FS refuses writes */ }
+					}
 					py = python;
 					scope.postMessage({ type: 'ready' });
 				} catch (error) {
@@ -540,6 +582,31 @@ export const installPythonStreaming = (manager: ProcessManager): void => {
 					);
 					return;
 				}
+				if (m.type === 'gui') {
+					const ctrl = new Int32Array(m.shared, 0, 2), data = new Uint8Array(m.shared, 8);
+					const done = (status: number, len: number): void => { Atomics.store(ctrl, 1, len); Atomics.store(ctrl, 0, status); Atomics.notify(ctrl, 0); };
+					const run = active?.id === m.id ? active.run : undefined;
+					if (!run || run.killed) {
+						const exitBytes = encoder.encode(JSON.stringify([{ target: 0, signal: '__exit__', args: [] }]));
+						data.set(exitBytes);
+						return done(1, exitBytes.length);
+					}
+					handlePythonGuiRequest(m.id, m.request as unknown as PythonGuiRequest).then(
+						(value) => {
+							const bytes = encoder.encode(JSON.stringify(value ?? null));
+							if (bytes.length > data.length) return done(3, bytes.length);
+							if (bytes.length) data.set(bytes);
+							done(1, bytes.length);
+						},
+						(error: unknown) => {
+							const msg = encoder.encode(error instanceof Error ? error.message : String(error));
+							const take = Math.min(msg.length, data.length);
+							data.set(msg.subarray(0, take));
+							done(2, take);
+						}
+					);
+					return;
+				}
 				if (m.type === 'ready') return URL.revokeObjectURL(url), (ready = true), resolve(w);
 				if (m.type === 'failed') return URL.revokeObjectURL(url), w.terminate(), reject(Error(m.error));
 				if (m.type === 'reply') {
@@ -562,7 +629,13 @@ export const installPythonStreaming = (manager: ProcessManager): void => {
 				w.terminate();
 				reject(Error(event.message || 'the Python worker did not start'));
 			};
-			w.postMessage({ type: 'init', loader: new URL(assetUrl('/dusk/pyodide.js'), location.href).href, interrupt } satisfies ToWorker);
+			w.postMessage({
+				type: 'init',
+				loader: new URL(assetUrl('/dusk/pyodide.js'), location.href).href,
+				interrupt,
+				guiShims: PYTHON_GUI_SHIMS,
+				guiSiteDir: PYTHON_GUI_SITE_DIR,
+			} satisfies ToWorker);
 		}).catch((error: unknown) => {
 			worker = undefined;
 			throw error;
@@ -576,7 +649,10 @@ export const installPythonStreaming = (manager: ProcessManager): void => {
 			stderr: Array.from(concat(run.stderr.splice(0))),
 			exitCode: run.killed ? 130 : exitCode,
 		};
-		if (active?.run === run) active = undefined;
+		if (active?.run === run) {
+			disposePythonGuiSession(active.id);
+			active = undefined;
+		}
 		run.finish?.();
 	};
 
@@ -624,6 +700,7 @@ export const installPythonStreaming = (manager: ProcessManager): void => {
 		if (run.killed || run.result) return;
 		run.killed = true;
 		if (active?.run !== run) return;
+		disposePythonGuiSession(active.id);
 		if (interrupt) Atomics.store(interrupt, 0, 2);
 		setTimeout(() => {
 			if (run.result || active?.run !== run) return;

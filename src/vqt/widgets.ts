@@ -90,6 +90,15 @@ export class QBoxLayout extends QLayout {
 		this.container?.appendChild(el);
 	}
 
+	addLayout(layout: QLayout, stretch = 0): void {
+		const wrapper = document.createElement('div');
+		wrapper.className = 'vqt-widget';
+		if (stretch > 0) wrapper.style.flex = `${stretch} 1 0%`;
+		layout.attachTo(wrapper);
+		this.items.push({ el: wrapper, stretch });
+		this.container?.appendChild(wrapper);
+	}
+
 	addStretch(stretch = 1): void {
 		const spacer = document.createElement('div');
 		spacer.style.flex = `${stretch} 1 0%`;
@@ -423,6 +432,7 @@ export class QGroupBox extends QWidget {
 
 export class QCheckBox extends QWidget {
 	readonly input: HTMLInputElement;
+	private readonly labelSpan: HTMLSpanElement;
 	readonly toggled = new QSignal<[boolean]>();
 	constructor(text = '', checked = false) {
 		super('label');
@@ -431,12 +441,13 @@ export class QCheckBox extends QWidget {
 		this.input.type = 'checkbox';
 		this.input.checked = checked;
 		this.input.addEventListener('change', () => this.toggled.emit(this.input.checked));
-		const span = document.createElement('span');
-		span.textContent = text;
-		this.element.append(this.input, span);
+		this.labelSpan = document.createElement('span');
+		this.labelSpan.textContent = text;
+		this.element.append(this.input, this.labelSpan);
 	}
 	isChecked(): boolean { return this.input.checked; }
 	setChecked(checked: boolean): void { this.input.checked = checked; }
+	setText(text: string): void { this.labelSpan.textContent = text; }
 	override setEnabled(enabled: boolean): void { this.input.disabled = !enabled; super.setEnabled(enabled); }
 }
 
@@ -531,5 +542,134 @@ export class QProgressBar extends QWidget {
 		const span = Math.max(1, this._max - this._min);
 		const pct = Math.max(0, Math.min(100, ((value - this._min) / span) * 100));
 		this.fill.style.width = `${pct}%`;
+	}
+}
+
+export class QGridLayout extends QLayout {
+	private readonly cells: Array<{ el: HTMLElement; row: number; col: number; rowSpan: number; colSpan: number }> = [];
+
+	addWidget(widget: QWidget, row: number, col: number, rowSpan = 1, colSpan = 1): void {
+		this.addElement(widget.element, row, col, rowSpan, colSpan);
+	}
+
+	addLayout(layout: QLayout, row: number, col: number, rowSpan = 1, colSpan = 1): void {
+		const wrapper = document.createElement('div');
+		wrapper.className = 'vqt-widget';
+		layout.attachTo(wrapper);
+		this.addElement(wrapper, row, col, rowSpan, colSpan);
+	}
+
+	addElement(el: HTMLElement, row: number, col: number, rowSpan = 1, colSpan = 1): void {
+		el.style.gridRow = `${row + 1} / span ${Math.max(1, rowSpan)}`;
+		el.style.gridColumn = `${col + 1} / span ${Math.max(1, colSpan)}`;
+		this.cells.push({ el, row, col, rowSpan, colSpan });
+		this.container?.appendChild(el);
+	}
+
+	attachTo(el: HTMLElement): void {
+		this.container = el;
+		el.style.display = 'grid';
+		el.style.gap = `${this.spacing}px`;
+		const [l, t, r, b] = this.margins;
+		if (l || t || r || b) el.style.padding = `${t}px ${r}px ${b}px ${l}px`;
+		for (const cell of this.cells) el.appendChild(cell.el);
+	}
+}
+
+export class QSlider extends QWidget {
+	readonly valueChanged = new QSignal<[number]>();
+	private readonly input: HTMLInputElement;
+	constructor(orientation: QtOrientation = Qt.Horizontal) {
+		super('div');
+		this.element.classList.add('vqt-slider-wrap');
+		this.input = document.createElement('input');
+		this.input.type = 'range';
+		this.input.className = orientation === Qt.Vertical ? 'vqt-slider vqt-slider-vertical' : 'vqt-slider';
+		this.input.min = '0';
+		this.input.max = '99';
+		this.input.value = '0';
+		this.input.addEventListener('input', () => this.valueChanged.emit(Number(this.input.value)));
+		this.element.appendChild(this.input);
+	}
+	value(): number { return Number(this.input.value); }
+	setValue(v: number): void { this.input.value = String(v); }
+	setMinimum(v: number): void { this.input.min = String(v); }
+	setMaximum(v: number): void { this.input.max = String(v); }
+	setRange(min: number, max: number): void { this.input.min = String(min); this.input.max = String(max); }
+	setSingleStep(step: number): void { this.input.step = String(step); }
+}
+
+export class QRadioButton extends QWidget {
+	readonly toggled = new QSignal<[boolean]>();
+	readonly clicked = new QSignal<[boolean]>();
+	private readonly input: HTMLInputElement;
+	private readonly span: HTMLSpanElement;
+	constructor(text = '', group = 'vqt-radio') {
+		super('label');
+		this.element.classList.add('vqt-checkbox', 'vqt-radiobutton');
+		this.input = document.createElement('input');
+		this.input.type = 'radio';
+		this.input.name = group;
+		this.span = document.createElement('span');
+		this.span.textContent = text;
+		this.element.append(this.input, this.span);
+		this.input.addEventListener('change', () => {
+			this.toggled.emit(this.input.checked);
+			this.clicked.emit(this.input.checked);
+		});
+	}
+	isChecked(): boolean { return this.input.checked; }
+	setChecked(checked: boolean): void { this.input.checked = checked; }
+	setText(text: string): void { this.span.textContent = text; }
+	setGroup(group: string): void { this.input.name = group; }
+}
+
+export class QListWidget extends QWidget {
+	readonly currentRowChanged = new QSignal<[number]>();
+	readonly itemClicked = new QSignal<[string, number]>();
+	private readonly rows: Array<{ el: HTMLDivElement; text: string }> = [];
+	private selectedRow = -1;
+	constructor() {
+		super('div');
+		this.element.classList.add('vqt-listwidget');
+	}
+	clear(): void {
+		this.rows.length = 0;
+		this.selectedRow = -1;
+		this.element.replaceChildren();
+	}
+	addItem(text: string): void {
+		const idx = this.rows.length;
+		const row = document.createElement('div');
+		row.className = 'vqt-list-item';
+		row.textContent = text;
+		row.addEventListener('click', () => {
+			this.setCurrentRow(idx);
+			this.itemClicked.emit(text, idx);
+		});
+		this.rows.push({ el: row, text });
+		this.element.appendChild(row);
+	}
+	count(): number { return this.rows.length; }
+	currentRow(): number { return this.selectedRow; }
+	setCurrentRow(row: number): void {
+		if (row < -1 || row >= this.rows.length) return;
+		this.selectedRow = row;
+		this.rows.forEach((item, i) => item.el.classList.toggle('vqt-selected', i === row));
+		this.currentRowChanged.emit(row);
+	}
+	itemText(row: number): string { return this.rows[row]?.text ?? ''; }
+}
+
+export class QFrame extends QWidget {
+	constructor() {
+		super('div');
+		this.element.classList.add('vqt-frame');
+	}
+	setFrameShape(shape: number): void {
+		this.element.classList.remove('vqt-frame-hline', 'vqt-frame-vline', 'vqt-frame-box');
+		if (shape === 4) this.element.classList.add('vqt-frame-hline');
+		else if (shape === 5) this.element.classList.add('vqt-frame-vline');
+		else if (shape > 0) this.element.classList.add('vqt-frame-box');
 	}
 }
