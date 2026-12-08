@@ -21,6 +21,7 @@ import {
 } from '../../vqt';
 import {
 	DEFAULT_WISP_RELAY,
+	VM_GROUPS,
 	vibeBoxStore,
 	type PortForwardRule,
 	type VirtualNetwork,
@@ -1004,7 +1005,12 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 						)
 					: allVms;
 
-				for (const groupName of ['Systems', 'Games'] as const) {
+				const groupOrder: string[] = [...VM_GROUPS, 'Systems', 'Games'];
+				for (const vm of filtered) {
+					if (!groupOrder.includes(vm.group)) groupOrder.push(vm.group);
+				}
+
+				for (const groupName of groupOrder) {
 					const groupVms = filtered.filter((vm) => vm.group === groupName);
 					if (groupVms.length === 0) continue;
 
@@ -1336,14 +1342,13 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				refreshBtn.textContent = 'Refresh';
 				refreshBtn.disabled = !session;
 				refreshBtn.addEventListener('click', () => {
-					session?.captureScreenshot();
-					renderRightPane();
+					session?.capturePreview();
 				});
 				previewHead.append(pTitle, refreshBtn);
 
 				const previewBox = document.createElement('div');
 				previewBox.className = 'vibebox-preview-box';
-				const previewUrl = session?.captureScreenshot() ?? vibeBoxStore.getPreview(vm.id);
+				const previewUrl = vibeBoxStore.getPreview(vm.id);
 				if (previewUrl) {
 					const img = document.createElement('img');
 					img.className = 'vibebox-preview-img';
@@ -2085,11 +2090,18 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				}
 			};
 
+			let rendering = false;
 			const renderAll = (): void => {
-				renderToolbar();
-				renderVmList();
-				renderRightPane();
-				updateStatusBar();
+				if (rendering) return;
+				rendering = true;
+				try {
+					renderToolbar();
+					renderVmList();
+					renderRightPane();
+					updateStatusBar();
+				} finally {
+					rendering = false;
+				}
 			};
 
 			mainWin.setMenuBar(menubar.element);

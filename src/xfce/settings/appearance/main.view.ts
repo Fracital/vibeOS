@@ -53,22 +53,27 @@ const appearanceCss = `
 	padding: 2px 10px;
 	box-sizing: border-box !important;
 }
-.vgtk-theme .xfce4-appearance-sync-row,
-.xfce4-appearance-sync-row {
+.vgtk-theme .xfce4-appearance-sync-row:not([hidden]),
+.xfce4-appearance-sync-row:not([hidden]) {
 	display: flex;
 	flex-direction: row;
 	align-items: center;
 	justify-content: space-between;
 	width: 100%;
+	min-width: 0;
 	gap: 12px;
 	box-sizing: border-box !important;
 }
 .vgtk-theme .xfce4-appearance-sync-labels,
 .xfce4-appearance-sync-labels {
-	display: inline-flex;
+	display: flex !important;
 	flex-direction: row;
+	flex-wrap: wrap;
 	align-items: baseline;
-	flex: 0 1 auto;
+	flex: 1 1 0 !important;
+	min-width: 0 !important;
+	row-gap: 2px;
+	column-gap: 4px;
 }
 .vgtk-theme .xfce4-appearance-link-button,
 .xfce4-appearance-link-button {
@@ -180,8 +185,9 @@ export function createAppearanceView(context: ViewContext): ViewProgram {
 	link.connect('clicked',()=>context.send('xfwm4-link'));
 	labelBox.packStart(link,false,false);
 	labelBox.packStart(new GtkLabel({label:'if there is one',visible:true}),false,false);
-	syncRow.packStart(labelBox,false,false);
+	syncRow.packStart(labelBox,true,true);
 	const sync = new GtkSwitch({active:false,visible:true,valign:'center'});
+	sync.element.style.flexShrink = '0';
 	sync.element.setAttribute('aria-label','Set matching Xfwm4 theme if there is one');
 	syncRow.packEnd(sync,false,false);
 	stylePage.packStart(syncRow,false,true);

@@ -110,13 +110,24 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 	const ptys=ptyAvailable?guestPtyClient(rpc):undefined;
 	if(ptys)cleanups.push(()=>ptys.dispose());
 	const processes=new GuestProcesses(fs,(pid,signal)=>rpc.call('guest.kill',[pid,signal]));
+	const tryDirectPageOpen=async(argv:readonly string[]):Promise<boolean>=>{
+		const cmd=argv[0]?.slice(argv[0].lastIndexOf('/')+1);
+		if(cmd==='vibeos-open'&&argv[1]&&!argv[1].startsWith('-')){
+			try{return await rpc.call<boolean>('vibeos.open',[argv[1],argv.slice(2)]);}catch{return false;}
+		}
+		if((cmd==='xfce-open'||cmd==='exo-open')&&argv[1]==='--launch'&&argv[2]?.toLowerCase()==='webbrowser'){
+			try{return await rpc.call<boolean>('vibeos.open',['browser',argv.slice(3)]);}catch{return false;}
+		}
+		return false;
+	};
 	const spawn=async(argv:string[],options?:{cwd?:string;env?:Record<string,string>;ppid?:number})=>{
-		// Fast-path xfce-open --launch TerminalEmulator / FileManager directly to
-		// the native JS ports instead of bouncing through a vibeos-host process.
+		// Fast-path xfce-open / exo-open --launch TerminalEmulator / FileManager
+		// directly to the native JS ports instead of bouncing through a vibeos-host process.
 		let effectiveArgv=argv;
-		if((argv[0]==='xfce-open'||argv[0]==='/usr/bin/xfce-open')&&argv[1]==='--launch'){
-			if(argv[2]==='TerminalEmulator'&&registry?.route(search,['xfce4-terminal']))effectiveArgv=['xfce4-terminal',...argv.slice(3)];
-			else if(argv[2]==='FileManager'&&registry?.route(search,['thunar']))effectiveArgv=['thunar',...argv.slice(3)];
+		const cmd=argv[0]?.slice(argv[0].lastIndexOf('/')+1);
+		if((cmd==='xfce-open'||cmd==='exo-open')&&argv[1]==='--launch'){
+			if(argv[2]==='TerminalEmulator'&&registry?.route(search,['xfce4-terminal'])!=='wasm')effectiveArgv=['xfce4-terminal',...argv.slice(3)];
+			else if(argv[2]==='FileManager'&&registry?.route(search,['thunar'])!=='wasm')effectiveArgv=['thunar',...argv.slice(3)];
 		}
 		// A PID-returning guest launch requires the kernel registration seam.
 		// Do not return an invented PID for a worker-owned view.
@@ -167,9 +178,13 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 			async launch(entry,options){
 				let argv=desktopExec(entry,options);
 				if(options?.terminal??entry.terminal)argv=['xfce4-terminal','-x',...argv];
+				else if(await tryDirectPageOpen(argv))return;
 				await desktopSpawn(argv,{cwd:entry.pathDirectory});
 			},
-			async openUri(uri){await desktopSpawn(['xfce-open',uri]);},
+			async openUri(uri){
+				if(/^https?:/i.test(uri)&&await tryDirectPageOpen(['vibeos-open','browser',uri]))return;
+				await desktopSpawn(['xfce-open',uri]);
+			},
 		},
 		notifications:{
 			async notify(request){
@@ -218,9 +233,13 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 				async launch(entry,options){
 					let argv=desktopExec(entry,options);
 					if(options?.terminal??entry.terminal)argv=['xfce4-terminal','-x',...argv];
+					else if(await tryDirectPageOpen(argv))return;
 					await scopedSpawn(argv,{cwd:entry.pathDirectory});
 				},
-				async openUri(uri){await scopedSpawn(['xfce-open',uri]);},
+				async openUri(uri){
+					if(/^https?:/i.test(uri)&&await tryDirectPageOpen(['vibeos-open','browser',uri]))return;
+					await scopedSpawn(['xfce-open',uri]);
+				},
 			};
 			// Emscripten's PAGESIZE (musl arch/emscripten/bits/limits.h)
 			const system:PlatformServices['system']={pageSize:65536,uname:()=>rpc.call('guest.system.uname'),statvfs:path=>rpc.call('guest.system.statvfs',[pid,path])};

@@ -3,7 +3,7 @@
 import {guestClipboardGetRevisioned,guestClipboardSet,guestClipboardClearIfOwned} from '../../dom/guestClipboard';
 import { getWmHost } from '../../dom/wmHost';
 import {dispatchSessionAction} from '../../dom/nativeLaunchRouting';
-import {nativeDataDirs} from '../../dom/appRegistry';
+import {nativeDataDirs,openVibeosApp} from '../../dom/appRegistry';
 import type { DesktopAPI, DesktopWindow } from '../../dom/types';
 import type { NativePortDescriptor, NativePortId, NativePortMetadata, NativeViewOpenOptions, NativeCloseGeometry, GtkWindowPosition } from './nativePorts';
 import type { SessionPortHost, SessionBridge } from './sessionContract';
@@ -423,9 +423,13 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			Object.assign(frame.style,{position:'',visibility:'',left:'',top:'',width:'100%',height:'100%'});
 			Object.assign(dialog.element.style,{width:'100%',height:'100%',boxSizing:'border-box'});
 			const parentIcon=view.window?.element.querySelector<HTMLImageElement>(':scope > .vo-titlebar > .vo-title-icon')?.getAttribute('src')||undefined;
+			// gtk_window_set_icon_name (or GtkAboutDialog's logo-icon-name) is its frame's icon.
+			const iconName=dialog.getProperty<string>('icon-name')||dialog.getProperty<string>('logo-icon-name'),resolveIdentity=window.vibeosNativeShell?.resolveWindowIdentity;
+			const dialogIdentityKey=iconName&&view.programName?windowIdentityKey(view.programName,undefined,iconName):undefined;
+			const cachedDialogIdentity=dialogIdentityKey?windowIdentityCache.get(dialogIdentityKey):undefined;
 			win=api.openWindow({
 				title:String(dialog.getProperty('title')),appId:'native-'+portId,
-				icon:parentIcon,
+				icon:cachedDialogIdentity?.icon??parentIcon,
 				width:width>0?width:undefined,height:height>0?height:undefined,
 				resizable:Boolean(dialog.getProperty('resizable')),
 				...nativeWindowHints({geometryHints:windowGeometryRequest(dialog.element)?.hints}),
@@ -433,12 +437,11 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				render(window){window.content.append(frame);},
 			});
 			if(view.window)win.setTransientFor(view.window);
-			// gtk_window_set_icon_name (or GtkAboutDialog's logo-icon-name) is its frame's icon.
-			const iconName=dialog.getProperty<string>('icon-name')||dialog.getProperty<string>('logo-icon-name'),resolveIdentity=window.vibeosNativeShell?.resolveWindowIdentity;
 			let identityWait:Promise<unknown>|undefined;
-			if(iconName&&view.programName&&resolveIdentity){
+			if(!cachedDialogIdentity&&dialogIdentityKey&&iconName&&view.programName&&resolveIdentity){
 				const dialogWin=win;
 				identityWait=Promise.resolve().then(()=>resolveIdentity.call(window.vibeosNativeShell,{program:view.programName!,iconName})).then(resolved=>{
+					cacheWindowIdentity(dialogIdentityKey,resolved);
 					if(live&&resolved.icon&&dialogWin.element.isConnected)dialogWin.setIcon(resolved.icon);
 				}).catch(error=>console.warn('Native dialog icon lookup failed',error));
 			}
@@ -509,8 +512,41 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		return textLoad;
 	};
 	cleanups.push(()=>{releaseText?.();textService?.dispose();});
+	// Page-side cache for icon-name lookups and resolved window identities so
+	// repeated app launches and toolbar icons avoid cross-worker RPC round-trips.
+	const iconLookupCache=new Map<string,Promise<{url:string;symbolic:boolean}|undefined>>();
+	const maxIconLookupCache=512;
+	type CachedWindowIdentity={program:string;desktopId?:string;icon?:string};
+	const windowIdentityCache=new Map<string,CachedWindowIdentity>();
+	const maxWindowIdentityCache=128;
+	const windowIdentityKey=(program:string,desktopId?:string,iconName?:string)=>program+'\0'+(desktopId??'')+'\0'+(iconName??'');
+	const cacheWindowIdentity=(key:string,value:CachedWindowIdentity)=>{
+		if(windowIdentityCache.size>=maxWindowIdentityCache&&!windowIdentityCache.has(key)){
+			const oldest=windowIdentityCache.keys().next().value;
+			if(oldest!==undefined)windowIdentityCache.delete(oldest);
+		}
+		windowIdentityCache.set(key,value);
+	};
+	const clearAppsIdentityCache=()=>windowIdentityCache.clear();
+	window.addEventListener('vibeos:apps-changed',clearAppsIdentityCache);
+	cleanups.push(()=>{window.removeEventListener('vibeos:apps-changed',clearAppsIdentityCache);windowIdentityCache.clear();iconLookupCache.clear();});
 	// The views' icon-name images resolve through the session's icon theme.
-	setIconNameResolver(document,(name,size,scale)=>rpc.call<{url:string;symbolic:boolean}|undefined>('icons.lookup',[name,size,scale]));
+	setIconNameResolver(document,(name,size,scale)=>{
+		const key=name+'\0'+size+'\0'+scale;
+		let pending=iconLookupCache.get(key);
+		if(!pending){
+			pending=rpc.call<{url:string;symbolic:boolean}|undefined>('icons.lookup',[name,size,scale]).catch(error=>{
+				if(iconLookupCache.get(key)===pending)iconLookupCache.delete(key);
+				throw error;
+			});
+			if(iconLookupCache.size>=maxIconLookupCache){
+				const oldest=iconLookupCache.keys().next().value;
+				if(oldest!==undefined)iconLookupCache.delete(oldest);
+			}
+			iconLookupCache.set(key,pending);
+		}
+		return pending;
+	});
 	cleanups.push(()=>setIconNameResolver(document,undefined));
 	const scheduleThemeCachePersist=(scope:string,theme:string,css:string)=>{
 		if(typeof localStorage==='undefined'||(scope!==defaultThemeScope&&scope!=='vgtk-process-1'))return;
@@ -532,6 +568,8 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			}catch{/* storage quota or private browsing */}
 		},0);
 	};
+	let lastDefaultFontFaces='';
+	const extractFontFaces=(css:string)=>(css.match(/^@font-face\{[^}]*\}/gm)??[]).join('\n');
 	rpc.handle('theme.install',async(snapshot:LiveThemeSnapshot,scope=defaultThemeScope)=>{
 		if(dead)throw Error('Native shell is closed');
 		const generation=(themeGenerations.get(scope)??0)+1;themeGenerations.set(scope,generation);
@@ -542,16 +580,22 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			if(generation===themeGenerations.get(scope)&&snapshot.textFontOptions)text?.setScopeOptions(scope,snapshot.textFontOptions);
 			return;
 		}
+		const hadLiveDefault=scope===defaultThemeScope&&!!existing&&!existing.dataset.vgtkThemeCached;
 		const next=document.createElement('style');
 		next.dataset.vgtkTheme=snapshot.theme;next.dataset.vgtkThemeScope=scope;
 		next.textContent=snapshot.css;
 		document.head.append(next);
 		try{
-			const fontsToLoad=scope===defaultThemeScope?snapshot.fonts:snapshot.fonts.filter(font=>!loadedThemeFonts.has(font));
+			const defaultFontFaces=scope===defaultThemeScope?extractFontFaces(snapshot.css):'';
+			const defaultFacesChanged=scope===defaultThemeScope&&defaultFontFaces!==lastDefaultFontFaces;
+			if(defaultFacesChanged)loadedThemeFonts.clear();
+			const fontsToLoad=defaultFacesChanged?snapshot.fonts:snapshot.fonts.filter(font=>!loadedThemeFonts.has(font));
 			const [,text]=await Promise.all([fontsToLoad.length?Promise.all(fontsToLoad.map(font=>document.fonts.load(font))):Promise.resolve(),ensureText(snapshot)]);
 			if(dead)throw Error('Native shell is closed');
 			if(generation!==themeGenerations.get(scope)){next.remove();return;}
-			if(scope===defaultThemeScope)for(const font of snapshot.fonts)loadedThemeFonts.add(font);
+			if(scope===defaultThemeScope)lastDefaultFontFaces=defaultFontFaces;
+			for(const font of fontsToLoad)loadedThemeFonts.add(font);
+			if(hadLiveDefault){iconLookupCache.clear();windowIdentityCache.clear();}
 			if(snapshot.textFontOptions)text?.setScopeOptions(scope,snapshot.textFontOptions);
 			themeStyles.get(scope)?.remove();themeStyles.set(scope,next);
 			document.dispatchEvent(new Event('vgtk:theme-changed'));
@@ -594,12 +638,15 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				// The actual program and explicit desktop ID are available at map
 				// time. GTK's icon-theme lookup can await guest Xfconf and image
 				// bytes; never hold the WM open RPC hostage to that optional work.
-				const identity={program:options.program,desktopId:options.desktopId};
+				const identityKey=options.program?windowIdentityKey(options.program,options.desktopId,options.iconName):undefined;
+				const cachedIdentity=identityKey?windowIdentityCache.get(identityKey):undefined;
+				const identity={program:cachedIdentity?.program??options.program,desktopId:cachedIdentity?.desktopId??options.desktopId};
 				// a GtkHeaderBar titlebar (gtk_window_set_titlebar): the frame
 				// keeps resize edges, stacking, focus and the taskbar entry
 				const clientDecorated=options.clientDecorated===true;
 				const win=api.openWindow({
 					title:options.title??portId,appId:'native-'+portId,width:options.width,height:options.height,chrome:clientDecorated,
+					...(cachedIdentity?.icon?{icon:cachedIdentity.icon}:{}),
 					...identity,
 					...nativeWindowHints(options),
 					resizable:options.resizable,
@@ -616,9 +663,10 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				win.element.classList.add('vo-window-loading');
 				if(clientDecorated)win.element.classList.add('vo-gtk-csd');
 				let identityWait:Promise<unknown>|undefined;
-				if(options.program&&window.vibeosNativeShell?.resolveWindowIdentity){
+				if(!cachedIdentity&&identityKey&&options.program&&window.vibeosNativeShell?.resolveWindowIdentity){
 					const resolve=window.vibeosNativeShell.resolveWindowIdentity.bind(window.vibeosNativeShell);
 					identityWait=Promise.resolve().then(()=>resolve({program:options.program!,desktopId:options.desktopId,iconName:options.iconName})).then(resolved=>{
+						cacheWindowIdentity(identityKey,resolved);
 						if(dead||views.get(id)!==view||view.window!==win||!win.element.isConnected)return;
 						win.setAppId('native-'+portId,{program:resolved.program,desktopId:resolved.desktopId});
 						if(resolved.icon)win.setIcon(resolved.icon);
@@ -629,7 +677,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				// a keyed window ('<instance>#<key>') belongs to its instance's process
 				const pid=cliPid??processIds.get(id.split('#')[0]);if(pid!==undefined)win.element.dataset.gtkPid=String(pid);
 				if(!win.element.dataset.windowId)throw Error('Native frame has no WM identity');
-				Object.assign(root.style,{width:'100%',height:'100%',overflow:'auto'});
+				Object.assign(root.style,{width:'100%',height:'100%',overflow:'hidden'});
 				createClientPaintProducer.groupNativeClientSurface(root);
 				resizeClient(win,options.width,options.height);
 				bindClientRequests(win,root,()=>!!view.initialRequisition,{modal:options.modal===true,transient:options.transientFor!==undefined,resizable:options.resizable!==false});
@@ -644,7 +692,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				if(!monitor)throw Error('Native modal requires an active monitor');
 				const shield=document.createElement('div');
 				Object.assign(shield.style,{position:'absolute',inset:'0',display:'flex',alignItems:'center',justifyContent:'center',pointerEvents:'auto'});
-				Object.assign(root.style,{width:'max-content',height:'max-content',maxWidth:'100%',maxHeight:'100%',overflow:'auto'});
+				Object.assign(root.style,{width:'max-content',height:'max-content',maxWidth:'100%',maxHeight:'100%',overflow:'hidden'});
 				root.setAttribute('role','dialog');root.setAttribute('aria-modal','true');
 				shield.append(root);
 				const focus=document.activeElement as HTMLElement|null;
@@ -694,18 +742,27 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		if(typeof title!=='string')throw Error('Invalid native window title');
 		win.setTitle(title);
 	});
+	const deliverViewMessage=(id:string,message:ProgramMessage,view:View):void=>{
+		if(views.get(id)!==view)return;
+		try{
+			const result=view.program?.receive(message);
+			initialRequisition(view);
+			if(result&&typeof (result as PromiseLike<unknown>).then==='function')void Promise.resolve(result).then(()=>{if(views.get(id)===view)initialRequisition(view);}).catch(console.error);
+		}catch(error){console.error(error);}
+	};
 	rpc.on('view.message',(id:string,message:ProgramMessage)=>{
 		const view=views.get(id);if(!view)return;
+		// While a toplevel is hidden awaiting its initial render, deliver its
+		// messages immediately instead of adding a full animation-frame delay.
+		if(view.window?.element.dataset.vgtkRevealLock==='1'&&!pending.some(entry=>entry.id===id)){
+			deliverViewMessage(id,message,view);
+			return;
+		}
 		pending.push({id,message,view});
 		if(frame)return;
 		frame=requestAnimationFrame(()=>{
 			frame=0;
-			for(const entry of pending.splice(0))if(views.get(entry.id)===entry.view)
-				try{
-					const result=entry.view.program?.receive(entry.message);
-					initialRequisition(entry.view);
-					if(result&&typeof (result as PromiseLike<unknown>).then==='function')void Promise.resolve(result).then(()=>{if(views.get(entry.id)===entry.view)initialRequisition(entry.view);}).catch(console.error);
-				}catch(error){console.error(error);}
+			for(const entry of pending.splice(0))deliverViewMessage(entry.id,entry.message,entry.view);
 		});
 	});
 	const requireBridge=()=>{if(!bridge||dead)throw Error('Native session bridge unavailable');return bridge;};
@@ -842,6 +899,10 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		if(!kernel.waitForExit)throw Error('Native guest wait requires the kernel CLI provider');
 		return await kernel.waitForExit(pid);
 	});
+	rpc.handle('vibeos.open',(appId:string,args:string[]=[])=>{
+		if(dead||typeof appId!=='string'||!appId)return false;
+		return openVibeosApp(appId,Array.isArray(args)?args.map(String):[]);
+	});
 	// ppid names the native process that launches the program (Settings Manager
 	// starting a dialog), so the child is that process's child as in the wasm build.
 	rpc.handle('guest.spawn',(argv:string[],options?:{cwd?:string;env?:Record<string,string>;ppid?:number})=>{
@@ -894,23 +955,52 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		if(JSON.stringify(selected)!==JSON.stringify(metadata))throw Error('Native page/worker registry mismatch');
 	}catch(error){for(const style of themeStyles.values())style.remove();themeStyles.clear();rpc.close();worker.terminate();throw error;}
 	// Right after the desktop is painted and interactive (vibeos:shell-native),
-	// background-prefetch every lazy app chunk on both page and worker so
-	// opening any app or settings dialog hits memory/cache with zero network wait.
-	const postBootPrefetchIds:NativePortId[]=[
-		'thunar','mousepad','terminal','taskmanager','settings','about',
-		'appfinder','xfwm4-settings','xfdesktop-settings','notifyd-config',
-		'screenshooter','fastfetch','xfconf-query','busybox',
+	// idle-prefetch lazy app chunks on both page and worker so opening any app
+	// or settings dialog hits parsed memory with zero network wait and zero
+	// contention with cold boot or takeover layout.
+	const primaryPrefetchIds:NativePortId[]=[
+		'terminal','thunar','mousepad','taskmanager','appfinder','settings','about',
 	];
-	let prefetched=false;
-	const runPostBootPrefetch=()=>{
+	const secondaryPrefetchIds:NativePortId[]=[
+		'xfwm4-settings','xfdesktop-settings','notifyd-config',
+		'screenshooter','desktop-item-edit','fastfetch','xfconf-query','busybox',
+	];
+	let prefetched=false,prefetchTimer=0,prefetchIdle=0;
+	const winIdle=window as Window&{
+		requestIdleCallback?:(cb:()=>void,opts?:{timeout:number})=>number;
+		cancelIdleCallback?:(id:number)=>void;
+	};
+	const runPrefetchNow=()=>{
+		if(dead)return;
+		void prefetchPorts(primaryPrefetchIds,search).then(()=>{
+			if(!dead)void prefetchPorts(secondaryPrefetchIds,search);
+		});
+		void rpc.call('prefetch',[primaryPrefetchIds]).then(()=>{
+			if(!dead)void rpc.call('prefetch',[secondaryPrefetchIds]).catch(()=>{});
+		}).catch(()=>{});
+	};
+	const schedulePostBootPrefetch=()=>{
 		if(prefetched||dead)return;
 		prefetched=true;
-		window.removeEventListener('vibeos:shell-native',runPostBootPrefetch);
-		void prefetchPorts(postBootPrefetchIds,search);
-		void rpc.call('prefetch',[postBootPrefetchIds]).catch(()=>{});
+		window.removeEventListener('vibeos:shell-native',schedulePostBootPrefetch);
+		// Let the takeover frame and afterShellStart settle before prewarming.
+		prefetchTimer=window.setTimeout(()=>{
+			prefetchTimer=0;
+			if(dead)return;
+			if(typeof winIdle.requestIdleCallback==='function'){
+				prefetchIdle=winIdle.requestIdleCallback(()=>{prefetchIdle=0;runPrefetchNow();},{timeout:1500});
+			}else{
+				runPrefetchNow();
+			}
+		},200);
 	};
-	window.addEventListener('vibeos:shell-native',runPostBootPrefetch);
-	cleanups.push(()=>window.removeEventListener('vibeos:shell-native',runPostBootPrefetch));
+	window.addEventListener('vibeos:shell-native',schedulePostBootPrefetch);
+	if(window.vibeosNativeShell?.state?.()==='native')schedulePostBootPrefetch();
+	cleanups.push(()=>{
+		window.removeEventListener('vibeos:shell-native',schedulePostBootPrefetch);
+		if(prefetchTimer){window.clearTimeout(prefetchTimer);prefetchTimer=0;}
+		if(prefetchIdle){winIdle.cancelIdleCallback?.(prefetchIdle);prefetchIdle=0;}
+	});
 	return {
 		metadata,
 		async initialize(value){

@@ -6,7 +6,7 @@ import { stompFetch } from '../browser';
 import { pinnedFile, v86Core, v86Images } from '../v86files';
 import type { HostFetch } from '../v86files';
 import { DEFAULT_WISP_RELAY, vibeBoxStore } from './model';
-import type { VmConfig, VmStorageSlot } from './model';
+import type { VirtualNetwork, VmConfig, VmNetworkAdapter, VmStorageSlot } from './model';
 import { attachV86Network } from './network';
 import type { AttachedV86Network, NetworkTelemetry, V86Bus } from './network';
 
@@ -107,6 +107,14 @@ interface StreamedState {
 type StreamedManifest = Omit<StateManifest, 'machines'> & { machines: Record<string, StreamedState> };
 
 const v86Base = (): string => assetUrl('/scripts/v86/');
+const SANDBOX_ORIGIN = 'https://sandbox.vibeos.fracit.al';
+const SANDBOX_RUNNER_URL = `${SANDBOX_ORIGIN}/vm-runner.html`;
+const SANDBOX_READY_TIMEOUT_MS = 4000;
+
+function shouldUseCrossOriginRunner(): boolean {
+	if (hostNetwork) return false;
+	return location.hostname === 'vibeos.fracit.al';
+}
 
 let v86ScriptPromise: Promise<void> | null = null;
 let relayInstalled = false;
@@ -556,12 +564,24 @@ export class V86Session {
 	private diskReads = 0;
 	private diskWrites = 0;
 	private focused = true;
+	private visible = true;
 	private nativeWidth = 640;
 	private nativeHeight = 400;
 	private isGraphicalMode = false;
 	private previewCanvas: HTMLCanvasElement | null = null;
 	private previewCtx: CanvasRenderingContext2D | null = null;
 	private pacerCleanup: (() => void) | null = null;
+	private remoteIframe: HTMLIFrameElement | null = null;
+	private remoteActive = false;
+	private remoteRunning = false;
+	private remoteMessageHandler: ((event: MessageEvent) => void) | null = null;
+	private remoteBusListeners = new Map<string, Set<(data: unknown) => void>>();
+	private remoteReqId = 1;
+	private pendingSaveState = new Map<number, { resolve: (buf: ArrayBuffer) => void; reject: (err: Error) => void }>();
+	private pendingRestoreState = new Map<number, { resolve: () => void; reject: (err: Error) => void }>();
+	private pendingRelayAborts = new Map<number, AbortController>();
+	private lastPreviewDataUrl: string | null = null;
+	private lastScreenshotDataUrl: string | null = null;
 
 	constructor(config: VmConfig) {
 		this.vmId = config.id;
@@ -619,13 +639,17 @@ export class V86Session {
 
 			const presetKey = this.config.presetKey;
 			const cold = Boolean(options?.cold);
-			const [Constructor, files, localState, streamedStateBuf] = await Promise.all([
-				ensureV86(),
+			const tryRemote = shouldUseCrossOriginRunner();
+			const [remoteFrame, files, localState, streamedStateBuf] = await Promise.all([
+				tryRemote ? this.mountRemoteRunner(screenContainer, sequence) : Promise.resolve(null),
 				machineFiles(this.config),
 				!cold && presetKey ? machineState(presetKey, this.config) : Promise.resolve(null),
 				!cold && presetKey ? streamedState(presetKey, this.config) : Promise.resolve(null),
 			]);
-			if (this.destroyed || sequence !== this.generation) return;
+			if (this.destroyed || sequence !== this.generation) {
+				if (remoteFrame) this.unmountRemoteIframe(remoteFrame, screenContainer);
+				return;
+			}
 
 			const primaryAdapter = this.config.adapters[0];
 			const adapterEnabled = Boolean(primaryAdapter?.enabled && primaryAdapter.attachment !== 'none');
@@ -683,6 +707,24 @@ export class V86Session {
 				preserve_mac_from_state_image: this.config.preserveMacFromState ?? !streamed,
 				autostart: !localState && !streamedStateBuf,
 			};
+
+			if (remoteFrame) {
+				this.startRemoteSession(
+					remoteFrame,
+					screenContainer,
+					callbacks,
+					sequence,
+					v86Options,
+					primaryAdapter,
+					networkDef,
+					localState,
+					streamedStateBuf
+				);
+				return;
+			}
+
+			const Constructor = await ensureV86();
+			if (this.destroyed || sequence !== this.generation) return;
 
 			const vm = new Constructor(v86Options);
 			this.instance = vm;
@@ -842,6 +884,511 @@ export class V86Session {
 		}
 	}
 
+	private postRemote(msg: Record<string, unknown>, transfer?: Transferable[]): void {
+		const win = this.remoteIframe?.contentWindow;
+		if (!win) return;
+		try {
+			if (transfer && transfer.length > 0) {
+				win.postMessage(msg, SANDBOX_ORIGIN, transfer);
+			} else {
+				win.postMessage(msg, SANDBOX_ORIGIN);
+			}
+		} catch {
+			// Ignore postMessage failures during teardown.
+		}
+	}
+
+	private unmountRemoteIframe(iframe: HTMLIFrameElement, container: HTMLElement | null): void {
+		if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+		if (!container) return;
+		for (const child of Array.from(container.children)) {
+			if (child instanceof HTMLElement && child.dataset.remoteHidden === 'true') {
+				child.style.display = child.dataset.remotePrevDisplay ?? '';
+				delete child.dataset.remoteHidden;
+				delete child.dataset.remotePrevDisplay;
+			}
+		}
+	}
+
+	private mountRemoteRunner(screenContainer: HTMLElement, sequence: number): Promise<HTMLIFrameElement | null> {
+		return new Promise<HTMLIFrameElement | null>((resolve) => {
+			for (const child of Array.from(screenContainer.children)) {
+				if (child instanceof HTMLElement && !child.classList.contains('vibebox-runner-frame')) {
+					if (child.dataset.remoteHidden !== 'true') {
+						child.dataset.remotePrevDisplay = child.style.display;
+						child.dataset.remoteHidden = 'true';
+						child.style.display = 'none';
+					}
+				}
+			}
+
+			const iframe = document.createElement('iframe');
+			iframe.className = 'vibebox-runner-frame';
+			iframe.src = SANDBOX_RUNNER_URL;
+			iframe.setAttribute('allow', 'autoplay; fullscreen; pointer-lock');
+			iframe.style.width = '100%';
+			iframe.style.height = '100%';
+			iframe.style.border = '0';
+			iframe.style.display = 'block';
+			iframe.style.background = '#000000';
+
+			let settled = false;
+			const finish = (ready: boolean): void => {
+				if (settled) return;
+				settled = true;
+				window.clearTimeout(timer);
+				window.removeEventListener('message', onReady);
+				if (!ready || this.destroyed || sequence !== this.generation) {
+					this.unmountRemoteIframe(iframe, screenContainer);
+					resolve(null);
+					return;
+				}
+				resolve(iframe);
+			};
+
+			const onReady = (event: MessageEvent): void => {
+				if (event.origin !== SANDBOX_ORIGIN || event.source !== iframe.contentWindow) return;
+				const data = event.data as { type?: string } | null;
+				if (data && data.type === 'runner-ready') {
+					finish(true);
+				}
+			};
+
+			const timer = window.setTimeout(() => {
+				console.warn('v86: sandbox VM runner timed out after 4s, falling back to in-process v86');
+				finish(false);
+			}, SANDBOX_READY_TIMEOUT_MS);
+
+			iframe.addEventListener('error', () => finish(false), { once: true });
+			window.addEventListener('message', onReady);
+			screenContainer.appendChild(iframe);
+		});
+	}
+
+	private handleRemoteRelayFetch(msg: {
+		reqId: number;
+		method?: string;
+		url?: string;
+		headers?: Record<string, string>;
+		body?: string | ArrayBuffer | null;
+	}): void {
+		const reqId = msg.reqId;
+		if (typeof reqId !== 'number' || typeof msg.url !== 'string') return;
+		const abort = new AbortController();
+		this.pendingRelayAborts.set(reqId, abort);
+
+		void (async () => {
+			try {
+				const relayed = await remoteFetch();
+				if (abort.signal.aborted) return;
+				const response = await relayed(msg.url!, {
+					method: msg.method || 'GET',
+					headers: { 'Accept-Encoding': 'identity', ...(msg.headers ?? {}) },
+					body: msg.body ?? undefined,
+					signal: abort.signal,
+				});
+				const total = Number(response.headers.get('content-length')) || 0;
+				const chunks: Uint8Array[] = [];
+				let loaded = 0;
+				let lastProgressAt = 0;
+				if (response.body) {
+					const reader = response.body.getReader();
+					for (;;) {
+						const part = await reader.read();
+						if (part.done) break;
+						chunks.push(part.value);
+						loaded += part.value.byteLength;
+						const now = performance.now();
+						if (now - lastProgressAt >= 120 || (total > 0 && loaded >= total)) {
+							lastProgressAt = now;
+							this.postRemote({ type: 'relay-fetch-progress', reqId, loaded, total });
+						}
+					}
+				}
+				if (abort.signal.aborted) return;
+				const bytes = new Uint8Array(loaded);
+				let offset = 0;
+				for (const chunk of chunks) {
+					bytes.set(chunk, offset);
+					offset += chunk.byteLength;
+				}
+				this.pendingRelayAborts.delete(reqId);
+				this.postRemote(
+					{
+						type: 'relay-fetch-result',
+						reqId,
+						ok: true,
+						status: response.status,
+						statusText: response.statusText,
+						headers: [...response.headers.entries()],
+						body: bytes.buffer,
+					},
+					[bytes.buffer]
+				);
+			} catch (error) {
+				this.pendingRelayAborts.delete(reqId);
+				if (abort.signal.aborted) return;
+				console.error('v86 sandbox disk relay:', msg.url, error);
+				this.postRemote({
+					type: 'relay-fetch-result',
+					reqId,
+					ok: false,
+					status: 0,
+					statusText: '',
+					headers: [],
+					error: error instanceof Error ? error.message : String(error),
+				});
+			}
+		})();
+	}
+
+	private requestRemoteSaveState(): Promise<ArrayBuffer> {
+		if (!this.remoteActive) return Promise.reject(new Error('VM is not running'));
+		const reqId = this.remoteReqId++;
+		return new Promise<ArrayBuffer>((resolve, reject) => {
+			this.pendingSaveState.set(reqId, { resolve, reject });
+			this.postRemote({ type: 'saveState', reqId });
+		});
+	}
+
+	private requestRemoteRestoreState(buf: ArrayBuffer): Promise<void> {
+		if (!this.remoteActive) return Promise.reject(new Error('VM is not running'));
+		const reqId = this.remoteReqId++;
+		const copy = buf.slice(0);
+		return new Promise<void>((resolve, reject) => {
+			this.pendingRestoreState.set(reqId, { resolve, reject });
+			this.postRemote({ type: 'restoreState', reqId, buffer: copy }, [copy]);
+		});
+	}
+
+	private startRemoteSession(
+		iframe: HTMLIFrameElement,
+		screenContainer: HTMLElement,
+		callbacks: V86SessionCallbacks,
+		sequence: number,
+		v86Options: V86Options,
+		primaryAdapter: VmNetworkAdapter | undefined,
+		networkDef: VirtualNetwork | undefined,
+		localState: { entry: MachineState; data: ArrayBuffer } | null,
+		streamedStateBuf: ArrayBuffer | null
+	): void {
+		this.remoteIframe = iframe;
+		this.remoteActive = true;
+		this.remoteRunning = true;
+		this.remoteBusListeners.clear();
+		this.lastPreviewDataUrl = null;
+		this.lastScreenshotDataUrl = null;
+
+		const bus: V86Bus = {
+			register: (name: string, fn: (data: unknown) => void): void => {
+				let set = this.remoteBusListeners.get(name);
+				if (!set) {
+					set = new Set();
+					this.remoteBusListeners.set(name, set);
+				}
+				set.add(fn);
+			},
+			unregister: (name: string, fn: (data: unknown) => void): void => {
+				this.remoteBusListeners.get(name)?.delete(fn);
+			},
+			send: (name: string, data?: unknown): void => {
+				if (!this.remoteActive) return;
+				if (name === 'net0-send') {
+					// Originated from the iframe; attachV86Network already handled stats and VirtualLanSwitch.
+					return;
+				}
+				if (name === 'net0-receive') {
+					if (data instanceof Uint8Array) {
+						const copy = data.slice();
+						this.postRemote({ type: 'netRx', frame: copy.buffer }, [copy.buffer]);
+					}
+					return;
+				}
+				if (name === 'acpi-power-button') {
+					this.postRemote({ type: 'shutdown' });
+					return;
+				}
+				this.postRemote({ type: 'busSend', name, data });
+			},
+		};
+
+		const proxyVm: V86Instance = {
+			bus,
+			add_listener: () => {},
+			stop: () => {
+				this.remoteRunning = false;
+				this.postRemote({ type: 'pause' });
+			},
+			run: () => {
+				this.remoteRunning = true;
+				this.postRemote({ type: 'resume' });
+			},
+			restart: () => {
+				this.remoteRunning = true;
+				this.postRemote({ type: 'restart' });
+			},
+			destroy: () => {
+				this.remoteRunning = false;
+				this.postRemote({ type: 'stop' });
+			},
+			is_running: () => this.remoteRunning,
+			keyboard_set_status: (enabled: boolean) => {
+				this.postRemote({ type: 'setKeyboard', enabled });
+			},
+			keyboard_send_text: async (text: string) => {
+				this.postRemote({ type: 'sendKeys', text });
+			},
+			keyboard_send_scancodes: async (scancodes: number[]) => {
+				this.postRemote({ type: 'sendKeys', scancodes });
+			},
+			mouse_set_status: (enabled: boolean) => {
+				this.postRemote({ type: 'setMouse', enabled });
+			},
+			lock_mouse: () => {
+				this.postRemote({ type: 'lockMouse' });
+			},
+			save_state: () => this.requestRemoteSaveState(),
+			restore_state: (buf: ArrayBuffer) => this.requestRemoteRestoreState(buf),
+		};
+
+		this.instance = proxyVm;
+		this.startedAt = Date.now();
+		this.diskReads = 0;
+		this.diskWrites = 0;
+
+		if (primaryAdapter) {
+			this.attachedNet = attachV86Network(this.vmId, proxyVm, primaryAdapter, networkDef, {
+				onActivity: (dir) => {
+					if (sequence === this.generation && !this.destroyed) {
+						this.callbacks.onNetActivity?.(dir);
+					}
+				},
+			});
+		}
+
+		let resolveLoad: (() => void) | null = null;
+		this.loadPromise = new Promise<void>((resolve) => {
+			resolveLoad = resolve;
+			window.setTimeout(resolve, 60000);
+		});
+
+		const resolveIdeDrive = (raw: unknown): 'hd' | 'cd' => {
+			if (Array.isArray(raw) && typeof raw[0] === 'number' && raw[0] === 1) return 'cd';
+			if (!this.config.storage.hda && this.config.storage.cdrom) return 'cd';
+			return 'hd';
+		};
+
+		const onMessage = (event: MessageEvent): void => {
+			if (event.origin !== SANDBOX_ORIGIN || event.source !== iframe.contentWindow) return;
+			if (sequence !== this.generation || this.destroyed) return;
+			const msg = event.data as Record<string, unknown> | null;
+			if (!msg || typeof msg.type !== 'string') return;
+
+			switch (msg.type) {
+				case 'emulator-loaded':
+					resolveLoad?.();
+					resolveLoad = null;
+					break;
+				case 'emulator-started':
+					this.paused = false;
+					this.remoteRunning = true;
+					vibeBoxStore.setState(this.vmId, 'running');
+					this.callbacks.onReady?.();
+					window.setTimeout(() => {
+						if (sequence === this.generation && !this.destroyed && this.remoteActive) {
+							this.capturePreview();
+						}
+					}, 1500);
+					break;
+				case 'emulator-ready':
+					this.callbacks.onReady?.();
+					break;
+				case 'emulator-stopped':
+					this.paused = true;
+					this.remoteRunning = false;
+					vibeBoxStore.setState(this.vmId, 'paused');
+					this.callbacks.onStopped?.();
+					break;
+				case 'state-restore-failed':
+					console.warn(`v86: saved state of ${this.config.name} did not load, starting cold`, msg.error);
+					if (sequence === this.generation && !this.destroyed) {
+						void this.start(screenContainer, callbacks, { cold: true });
+					}
+					break;
+				case 'download-progress': {
+					const total = typeof msg.total === 'number' ? msg.total : 0;
+					const loaded = typeof msg.loaded === 'number' ? msg.loaded : 0;
+					const fileName = typeof msg.file_name === 'string' ? msg.file_name : 'disk';
+					if (total > 0) {
+						const fraction = Math.max(0, Math.min(1, loaded / total));
+						this.callbacks.onProgress?.(fileName, fraction);
+					}
+					break;
+				}
+				case 'download-error': {
+					resolveLoad?.();
+					resolveLoad = null;
+					const fileName = typeof msg.file_name === 'string' ? msg.file_name : 'disk';
+					this.callbacks.onError?.(`Failed to download ${fileName}`);
+					break;
+				}
+				case 'error':
+					resolveLoad?.();
+					resolveLoad = null;
+					this.remoteRunning = false;
+					vibeBoxStore.setState(this.vmId, 'aborted');
+					runningSessions.delete(this.vmId);
+					this.callbacks.onError?.(typeof msg.message === 'string' ? msg.message : 'VM runner error');
+					break;
+				case 'ide-read-start':
+					this.diskReads++;
+					this.callbacks.onDiskActivity?.(resolveIdeDrive(msg.raw), 'read');
+					break;
+				case 'ide-read-end':
+					this.callbacks.onDiskActivity?.(resolveIdeDrive(msg.raw), 'read');
+					break;
+				case 'ide-write-start':
+					this.callbacks.onDiskActivity?.('hd', 'write');
+					break;
+				case 'ide-write-end':
+					this.diskWrites++;
+					this.callbacks.onDiskActivity?.('hd', 'write');
+					break;
+				case 'screen-set-size-graphical':
+					if (typeof msg.width === 'number' && typeof msg.height === 'number' && msg.width > 0 && msg.height > 0) {
+						this.nativeWidth = msg.width;
+						this.nativeHeight = msg.height;
+						this.isGraphicalMode = true;
+						this.callbacks.onScreenSize?.(msg.width, msg.height, true);
+					}
+					break;
+				case 'screen-set-size-text':
+					if (typeof msg.cols === 'number' && typeof msg.rows === 'number' && msg.cols > 0 && msg.rows > 0) {
+						this.nativeWidth = Math.max(320, msg.cols * 9);
+						this.nativeHeight = Math.max(200, msg.rows * 16);
+						this.isGraphicalMode = false;
+						this.callbacks.onScreenSize?.(this.nativeWidth, this.nativeHeight, false);
+					}
+					break;
+				case 'mouse-enable':
+					this.callbacks.onMouseIntegration?.(Boolean(msg.enabled));
+					break;
+				case 'serial-output-byte':
+					if (typeof msg.port === 'number' && typeof msg.byte === 'number') {
+						this.callbacks.onSerialChar?.(msg.port, msg.byte);
+					}
+					break;
+				case 'net0-send':
+					if (msg.frame instanceof ArrayBuffer) {
+						proxyVm.bus?.send('net0-send', new Uint8Array(msg.frame));
+					}
+					break;
+				case 'eth-receive-end':
+					if (typeof msg.length === 'number' && msg.length > 0) {
+						const listeners = this.remoteBusListeners.get('eth-receive-end');
+						if (listeners) {
+							for (const fn of listeners) fn([msg.length]);
+						}
+					}
+					break;
+				case 'capturePreview-result':
+					if (typeof msg.dataUrl === 'string' && msg.dataUrl) {
+						this.lastPreviewDataUrl = msg.dataUrl;
+						vibeBoxStore.setPreview(this.vmId, msg.dataUrl);
+					}
+					break;
+				case 'captureScreenshot-result':
+					if (typeof msg.dataUrl === 'string' && msg.dataUrl) {
+						this.lastScreenshotDataUrl = msg.dataUrl;
+						vibeBoxStore.setPreview(this.vmId, msg.dataUrl);
+					}
+					break;
+				case 'saveState-result': {
+					const reqId = typeof msg.reqId === 'number' ? msg.reqId : -1;
+					const pending = this.pendingSaveState.get(reqId);
+					if (pending) {
+						this.pendingSaveState.delete(reqId);
+						if (msg.buffer instanceof ArrayBuffer) pending.resolve(msg.buffer);
+						else pending.reject(new Error(typeof msg.error === 'string' ? msg.error : 'Failed to save state'));
+					}
+					break;
+				}
+				case 'restoreState-result': {
+					const reqId = typeof msg.reqId === 'number' ? msg.reqId : -1;
+					const pending = this.pendingRestoreState.get(reqId);
+					if (pending) {
+						this.pendingRestoreState.delete(reqId);
+						if (typeof msg.error === 'string' && msg.error) pending.reject(new Error(msg.error));
+						else pending.resolve();
+					}
+					break;
+				}
+				case 'runner-focus':
+					this.focused = Boolean(msg.focused);
+					break;
+				case 'relay-fetch':
+					this.handleRemoteRelayFetch(
+						msg as unknown as {
+							reqId: number;
+							method?: string;
+							url?: string;
+							headers?: Record<string, string>;
+							body?: string | ArrayBuffer | null;
+						}
+					);
+					break;
+				case 'relay-fetch-abort':
+					if (typeof msg.reqId === 'number') {
+						const ac = this.pendingRelayAborts.get(msg.reqId);
+						if (ac) {
+							ac.abort();
+							this.pendingRelayAborts.delete(msg.reqId);
+						}
+					}
+					break;
+			}
+		};
+
+		this.remoteMessageHandler = onMessage;
+		window.addEventListener('message', onMessage);
+
+		// Build cloneable options payload and collect transferable ArrayBuffers.
+		const { screen_container: _sc, wasm_fn: _wf, ...serializableOptions } = v86Options;
+		const transferSet = new Set<ArrayBuffer>();
+		const collectBuffer = (opt: unknown): void => {
+			if (opt && typeof opt === 'object' && 'buffer' in opt) {
+				const buf = (opt as { buffer?: unknown }).buffer;
+				if (buf instanceof ArrayBuffer) transferSet.add(buf);
+			}
+		};
+		collectBuffer(serializableOptions.bios);
+		collectBuffer(serializableOptions.vga_bios);
+		collectBuffer(serializableOptions.fda);
+		collectBuffer(serializableOptions.hda);
+		collectBuffer(serializableOptions.cdrom);
+
+		const initialStateBuffer = localState?.data ?? streamedStateBuf ?? null;
+		if (initialStateBuffer instanceof ArrayBuffer) {
+			transferSet.add(initialStateBuffer);
+		}
+
+		this.postRemote(
+			{
+				type: 'start',
+				options: serializableOptions,
+				initialStateBuffer,
+				clockState: localState?.entry ?? null,
+				audioMuted: this.audioMuted,
+				cableConnected: this.attachedNet?.isCableConnected() ?? true,
+			},
+			Array.from(transferSet)
+		);
+	}
+
+	async stop(): Promise<void> {
+		await this.pause();
+	}
+
 	async pause(): Promise<void> {
 		if (!this.instance || this.paused) return;
 		this.paused = true;
@@ -863,8 +1410,37 @@ export class V86Session {
 		vibeBoxStore.setState(this.vmId, 'running');
 	}
 
+	restart(): void {
+		this.reset();
+	}
+
+	acpiShutdown(): void {
+		if (this.remoteActive) {
+			this.postRemote({ type: 'shutdown' });
+			return;
+		}
+		try {
+			this.instance?.bus?.send('acpi-power-button');
+		} catch {
+			// Guest may not support ACPI power button.
+		}
+	}
+
+	focus(): void {
+		if (this.remoteActive && this.remoteIframe) {
+			this.remoteIframe.focus({ preventScroll: true });
+			this.postRemote({ type: 'focus' });
+			return;
+		}
+		this.screenContainer?.focus({ preventScroll: true });
+	}
+
 	async sendCtrlAltDel(): Promise<void> {
 		if (!this.instance) return;
+		if (this.remoteActive) {
+			this.postRemote({ type: 'ctrlAltDel' });
+			return;
+		}
 		await this.instance.keyboard_send_scancodes([0x1d, 0x38, 0x53, 0xd3, 0xb8, 0x9d]);
 	}
 
@@ -884,6 +1460,11 @@ export class V86Session {
 	}
 
 	setKeyboardEnabled(enabled: boolean): void {
+		// Moving focus from the parent screen container into the cross-origin iframe fires blur
+		// on the container; keep guest keyboard active when the iframe itself holds focus.
+		if (this.remoteActive && !enabled && document.activeElement === this.remoteIframe) {
+			return;
+		}
 		this.instance?.keyboard_set_status(enabled);
 	}
 
@@ -897,6 +1478,10 @@ export class V86Session {
 
 	setAudioMuted(muted: boolean): void {
 		this.audioMuted = muted;
+		if (this.remoteActive) {
+			this.postRemote({ type: 'setAudioMuted', muted });
+			return;
+		}
 		const audio = this.instance?.speaker_adapter?.audio_context;
 		if (!audio) return;
 		if (muted) void audio.suspend();
@@ -905,13 +1490,33 @@ export class V86Session {
 
 	setCableConnected(connected: boolean): void {
 		this.attachedNet?.setCableConnected(connected);
+		if (this.remoteActive) {
+			this.postRemote({ type: 'setCable', connected });
+		}
 	}
 
 	setFocused(focused: boolean): void {
+		if (this.remoteActive && !focused && document.activeElement === this.remoteIframe) {
+			this.focused = true;
+			return;
+		}
 		this.focused = focused;
 	}
 
+	setVisible(visible: boolean): void {
+		this.visible = visible;
+	}
+
+	setScale(mode: 'fit' | 'fixed', scale?: number): void {
+		if (this.remoteActive) {
+			this.postRemote({ type: 'setScale', mode, scale });
+		}
+	}
+
 	getNativeDisplaySize(): { width: number; height: number; isGraphical: boolean } {
+		if (this.remoteActive) {
+			return { width: this.nativeWidth, height: this.nativeHeight, isGraphical: this.isGraphicalMode };
+		}
 		if (this.screenContainer) {
 			const canvas = this.screenContainer.querySelector('canvas');
 			if (this.isGraphicalMode && canvas && canvas.width > 0 && canvas.height > 0) {
@@ -962,7 +1567,8 @@ export class V86Session {
 				return;
 			}
 
-			const hidden = document.hidden || !this.screenContainer || this.screenContainer.offsetParent === null;
+			const hidden =
+				!this.visible || document.hidden || !this.screenContainer || this.screenContainer.offsetParent === null;
 			if (hidden) {
 				sliceStart = 0;
 				cancelPending();
@@ -1002,6 +1608,11 @@ export class V86Session {
 
 	// Lightweight downscaled JPEG preview for vibeBox Manager (avoids 40-80ms main-thread PNG encodes).
 	capturePreview(): string | null {
+		if (this.remoteActive) {
+			const reqId = this.remoteReqId++;
+			this.postRemote({ type: 'capturePreview', reqId });
+			return this.lastPreviewDataUrl;
+		}
 		if (!this.screenContainer) return null;
 		const canvas = this.screenContainer.querySelector('canvas');
 		if (!canvas || canvas.width === 0 || canvas.height === 0) return null;
@@ -1030,6 +1641,11 @@ export class V86Session {
 	}
 
 	captureScreenshot(): string | null {
+		if (this.remoteActive) {
+			const reqId = this.remoteReqId++;
+			this.postRemote({ type: 'captureScreenshot', reqId });
+			return this.lastScreenshotDataUrl ?? this.lastPreviewDataUrl;
+		}
 		if (!this.screenContainer) return null;
 		const canvas = this.screenContainer.querySelector('canvas');
 		if (!canvas || canvas.width === 0 || canvas.height === 0) return null;
@@ -1049,6 +1665,14 @@ export class V86Session {
 
 	async restoreState(buf: ArrayBuffer): Promise<void> {
 		if (!this.instance) throw new Error('VM is not running');
+		if (this.remoteActive) {
+			await this.requestRemoteRestoreState(buf);
+			if (!this.paused) {
+				this.remoteRunning = true;
+				vibeBoxStore.setState(this.vmId, 'running');
+			}
+			return;
+		}
 		const wasRunning = this.instance.is_running();
 		if (wasRunning) await this.instance.stop();
 		await this.instance.restore_state(buf);
@@ -1057,6 +1681,10 @@ export class V86Session {
 			this.instance.run();
 			vibeBoxStore.setState(this.vmId, 'running');
 		}
+	}
+
+	get stats(): V86SessionStats {
+		return this.getStats();
 	}
 
 	getStats(): V86SessionStats {
@@ -1083,6 +1711,31 @@ export class V86Session {
 		if (this.attachedNet) {
 			this.attachedNet.detach();
 			this.attachedNet = null;
+		}
+		if (this.remoteActive) {
+			for (const ac of this.pendingRelayAborts.values()) ac.abort();
+			this.pendingRelayAborts.clear();
+			for (const pending of this.pendingSaveState.values()) {
+				pending.reject(new Error('VM session closed'));
+			}
+			this.pendingSaveState.clear();
+			for (const pending of this.pendingRestoreState.values()) {
+				pending.reject(new Error('VM session closed'));
+			}
+			this.pendingRestoreState.clear();
+			this.postRemote({ type: 'stop' });
+			if (this.remoteMessageHandler) {
+				window.removeEventListener('message', this.remoteMessageHandler);
+				this.remoteMessageHandler = null;
+			}
+			if (this.remoteIframe) {
+				this.unmountRemoteIframe(this.remoteIframe, this.screenContainer);
+				this.remoteIframe = null;
+			}
+			this.remoteActive = false;
+			this.remoteRunning = false;
+			this.remoteBusListeners.clear();
+			return;
 		}
 		if (!vm) return;
 		if (load) await load;

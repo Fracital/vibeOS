@@ -595,6 +595,27 @@ async function probeServiceWorkerInterception(): Promise<boolean> {
 	});
 }
 
+async function pingServiceWorkerChannel(worker: ServiceWorker | null): Promise<boolean> {
+	if (!worker) return false;
+	return await new Promise<boolean>((resolve) => {
+		const ch = new MessageChannel();
+		let done = false;
+		const finish = (ok: boolean): void => {
+			if (done) return;
+			done = true;
+			window.clearTimeout(timer);
+			resolve(ok);
+		};
+		const timer = window.setTimeout(() => finish(false), 1500);
+		ch.port1.onmessage = (ev) => finish(Boolean(ev.data && ev.data.ok));
+		try {
+			worker.postMessage({ type: 'vibeos-sw-ping' }, [ch.port2]);
+		} catch {
+			finish(false);
+		}
+	});
+}
+
 async function ensureServiceWorker(): Promise<void> {
 	if (!('serviceWorker' in navigator)) {
 		throw new Error('Service Worker API is unavailable in this browser context');
@@ -610,6 +631,12 @@ async function ensureServiceWorker(): Promise<void> {
 	// Verify the Service Worker actually intercepts iframe navigations under
 	// /electron-apps/vscode/app/ rather than falling through to the SPA index.html.
 	if (!(await probeServiceWorkerInterception())) {
+		const swAlive = await pingServiceWorkerChannel(reg.active);
+		if (swAlive) {
+			throw new Error(
+				'Firefox bypassed the VS Code Service Worker (this happens after a hard reload / Ctrl+Shift+R). Reload the page normally (F5) and open VS Code again.'
+			);
+		}
 		await reg.unregister().catch(() => {});
 		reg = await navigator.serviceWorker.register(VSCODE_SW_PATH, {
 			scope: VSCODE_APP_PREFIX,
@@ -617,7 +644,9 @@ async function ensureServiceWorker(): Promise<void> {
 		});
 		await waitForWorkerActivation(reg);
 		if (!(await probeServiceWorkerInterception())) {
-			throw new Error('VS Code Service Worker is not intercepting /electron-apps/vscode/app/ requests');
+			throw new Error(
+				'VS Code Service Worker is not intercepting /electron-apps/vscode/app/ requests. Reload the page normally (F5, not Ctrl+Shift+R) and try again.'
+			);
 		}
 	}
 }

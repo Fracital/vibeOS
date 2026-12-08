@@ -81,13 +81,24 @@
 
 .vqt-toolbutton:hover:not(:disabled) {
 	background: rgba(128, 128, 128, 0.14);
-	border-color: var(--gtk-borders, rgba(128, 128, 128, 0.32));
+	border-color: var(--gtk-borders, #a6a6a6);
 }
 
 .vqt-toolbutton:active:not(:disabled),
 .vqt-toolbutton.vqt-checked {
-	background: rgba(53, 132, 228, 0.2);
+	background: rgba(53, 132, 228, 0.18);
 	border-color: var(--gtk-selected-bg, #3584e4);
+	box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.18);
+}
+
+.vqt-toolbutton:active:not(:disabled) {
+	padding-top: 5px;
+	padding-bottom: 3px;
+}
+
+.vqt-toolbutton:focus-visible {
+	outline: 1px solid var(--gtk-selected-bg, #3584e4);
+	outline-offset: -1px;
 }
 
 .vqt-toolbutton:disabled {
@@ -230,9 +241,10 @@
 	gap: 5px;
 	min-height: 26px;
 	padding: 3px 12px;
-	border: 1px solid var(--gtk-borders, rgba(128, 128, 128, 0.4));
+	border: 1px solid var(--gtk-borders, #adadad);
 	border-radius: 3px;
-	background: var(--gtk-button-bg, rgba(128, 128, 128, 0.12));
+	background: var(--gtk-button-bg, rgba(128, 128, 128, 0.1));
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 1px 0 rgba(0, 0, 0, 0.04);
 	color: inherit;
 	font: inherit;
 	cursor: pointer;
@@ -240,17 +252,46 @@
 }
 
 .vqt-pushbutton:hover:not(:disabled) {
-	background: rgba(128, 128, 128, 0.22);
+	border-color: var(--gtk-selected-bg, #3584e4);
+	background: rgba(53, 132, 228, 0.1);
+}
+
+.vqt-pushbutton:active:not(:disabled) {
+	border-color: var(--gtk-selected-bg, #286ec2);
+	background: rgba(53, 132, 228, 0.2);
+	box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.22);
+	padding-top: 4px;
+	padding-bottom: 2px;
+}
+
+.vqt-pushbutton:focus-visible {
+	outline: 1px solid var(--gtk-selected-bg, #3584e4);
+	outline-offset: 1px;
 }
 
 .vqt-pushbutton.vqt-default {
 	background: var(--gtk-selected-bg, #3584e4);
-	border-color: var(--gtk-selected-bg, #3584e4);
+	border-color: #2468ba;
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
 	color: #ffffff;
 }
 
+.vqt-pushbutton.vqt-default:hover:not(:disabled) {
+	background: #408ee8;
+	border-color: #1f5ca8;
+}
+
+.vqt-pushbutton.vqt-default:active:not(:disabled) {
+	background: #276fc4;
+	border-color: #1b5094;
+	box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.3);
+	padding-top: 4px;
+	padding-bottom: 2px;
+}
+
 .vqt-pushbutton:disabled {
-	opacity: 0.45;
+	opacity: 0.48;
+	box-shadow: none;
 	cursor: default;
 }
 
@@ -360,6 +401,11 @@
 	grid-template-columns: max-content minmax(0, 1fr);
 	gap: 8px 12px;
 	align-items: center;
+}
+
+.vqt-form-grid > label {
+	text-align: right;
+	justify-self: end;
 }
 
 .vqt-dialog-footer {

@@ -194,6 +194,7 @@ const xfwmWindowOps = new WeakMap<HTMLElement, XfwmWindowOps>();
 
 // host: the page that embeds the desktop (src/dom/embed.ts), whose tabs the browser shows
 export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
+	if (typeof location !== 'undefined' && location.pathname.startsWith('/electron-apps/vscode/app/')) return null;
 	const root = document.getElementById('vibeos-root');
 	if(!root)throw new Error('Missing desktop root');
 	if(root.dataset.booted === 'true')return null;
@@ -921,18 +922,20 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			let minResizeWidth = spec.minWidth ?? 220;
 			let minResizeHeight = (spec.minHeight ?? 100) + 20;
 			if(!geometryHints){
-				const nativeRoot = content.querySelector<HTMLElement>(':scope > .g-window, :scope > [data-native-port] > .g-window, :scope > [data-native-port]');
+				const nativeRoot = content.querySelector<HTMLElement>(':scope > .g-window, :scope > .g-dialog, :scope > [data-native-port] > .g-window, :scope > [data-native-port] > .g-dialog, :scope > [data-native-port]');
 				if(nativeRoot){
 					const prevW = nativeRoot.style.width;
 					const prevH = nativeRoot.style.height;
 					nativeRoot.style.width = 'min-content';
 					nativeRoot.style.height = 'min-content';
 					const minRect = nativeRoot.getBoundingClientRect();
+					const minW = Math.max(minRect.width, nativeRoot.scrollWidth);
+					const minH = Math.max(minRect.height, nativeRoot.scrollHeight);
 					nativeRoot.style.width = prevW;
 					nativeRoot.style.height = prevH;
 					const extents = frameExtents();
-					if(minRect.width > 0)minResizeWidth = Math.max(minResizeWidth, Math.min(width, Math.ceil(minRect.width) + extents.width));
-					if(minRect.height > 0)minResizeHeight = Math.max(minResizeHeight, Math.min(height, Math.ceil(minRect.height) + extents.height));
+					if(minW > 0)minResizeWidth = Math.max(minResizeWidth, Math.min(width, Math.ceil(minW) + extents.width));
+					if(minH > 0)minResizeHeight = Math.max(minResizeHeight, Math.min(height, Math.ceil(minH) + extents.height));
 				}
 			}
 			try { handle.setPointerCapture(event.pointerId); } catch { /* synthetic or detached */ }
@@ -1885,8 +1888,21 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			workspaceHidden: element.classList.contains('vo-workspace-hidden'),
 		}];
 	});
+	let nativeWindowIdentityModule: Promise<typeof import('./nativeWindowIdentity')> | null = null;
+	const loadNativeWindowIdentity = (): Promise<typeof import('./nativeWindowIdentity')> =>
+		(nativeWindowIdentityModule ??= import('./nativeWindowIdentity'));
+	if(nativeEnabled && nativeKernelFeaturesWanted()){
+		const warmIdentity = () => {
+			if(nativeWindowIdentityModule)return;
+			const load = () => { void loadNativeWindowIdentity().catch(() => { nativeWindowIdentityModule = null; }); };
+			const ric = (window as Window & {requestIdleCallback?: (cb: () => void, opts?: {timeout: number}) => number}).requestIdleCallback;
+			if(typeof ric === 'function')ric(load, {timeout: 1500});
+			else window.setTimeout(load, 400);
+		};
+		window.addEventListener('vibeos:shell-native', warmIdentity, {once: true});
+	}
 	window.vibeosNativeShell = {
-		...(nativeEnabled && nativeKernelFeaturesWanted() ? {resolveWindowIdentity: async (request: import('./nativeWindowIdentity').NativeWindowIdentityRequest) => (await import('./nativeWindowIdentity')).resolveNativeWindowIdentity(request)} : {}),
+		...(nativeEnabled && nativeKernelFeaturesWanted() ? {resolveWindowIdentity: async (request: import('./nativeWindowIdentity').NativeWindowIdentityRequest) => (await loadNativeWindowIdentity()).resolveNativeWindowIdentity(request)} : {}),
 		async pickWindow(signal) {
 			const wm=window.vibeosGtkWm;
 			if(!wm?.pickWindow)return -52;

@@ -497,6 +497,12 @@ body.vo-desktop-menu-open iframe,
 	-webkit-user-select: text;
 }
 
+.vo-window-content:has(> [data-native-port]),
+.vo-window-content:has(> .g-window),
+.vo-window-content:has(> .g-dialog) {
+	overflow: hidden;
+}
+
 /* Complete native client pixels share the existing rounded content clip.
    Opacity, unlike visibility/display/inert, preserves the semantic DOM's
    layout, pointer targets, focus chain and accessibility tree. */
@@ -739,7 +745,9 @@ html > body > .vgtk-menu-surface {
 	box-shadow: none !important;
 }
 html > body > .vgtk-menu-surface > .g-decoration {
-	border-radius: 0;
+	border: none !important;
+	background: transparent !important;
+	border-radius: 5px;
 }
 :where(html > body > .vgtk-menu-surface > .g-menu) {
 	background-color: var(--vgtk-color-theme_base_color, var(--gtk-menu-bg, #2f343f));
@@ -747,7 +755,7 @@ html > body > .vgtk-menu-surface > .g-decoration {
 }
 html > body > .vgtk-menu-surface > .g-menu {
 	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, rgba(0, 0, 0, 0.22)));
-	border-radius: 0;
+	border-radius: 5px;
 	overflow: hidden;
 	box-sizing: border-box;
 }

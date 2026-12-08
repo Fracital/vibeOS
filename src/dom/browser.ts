@@ -37,6 +37,10 @@ const stompDirectory = '/scripts/stomp/';
 // the proxied pages and workers so they can load inside the isolated desktop
 const stompServiceWorker = 'vibeos-isolation-sw.js';
 const stompRelay = 'wss://holywisp.fracit.al/';
+const sandboxRunnerOrigin = 'https://sandbox.vibeos.fracit.al';
+const sandboxRunnerUrl = `${sandboxRunnerOrigin}/proxy-runner.html`;
+const sandboxRunnerChannel = 'vibeos-proxy-runner';
+const useCrossOriginRunner = (): boolean => !browserHost && location.hostname === 'vibeos.fracit.al';
 let controllerPromise: Promise<StompControllerInstance> | null = null;
 let controllerScriptPromise: Promise<void> | null = null;
 let openFromProxy: (url: string, source?: StompFrame) => void = () => {};
@@ -87,6 +91,18 @@ export interface LaunchOptions {
 type MovableParent = Element & {moveBefore?: (node: Node, child: Node | null) => void};
 const canMoveFrames = (): boolean => typeof (Element.prototype as MovableParent).moveBefore === 'function';
 
+interface RunnerTabState {
+	ready: boolean;
+	initialized: boolean;
+	canGoBack: boolean;
+	canGoForward: boolean;
+	loading: boolean;
+	pendingUrl: string | null;
+	readyTimer: number;
+	queue: Array<Record<string, unknown>>;
+	post(message: Record<string, unknown>): void;
+}
+
 interface LiveTabTransfer {
 	iframe: HTMLIFrameElement;
 	// the host's tab the window shows (an embedded desktop): its element moves to the new
@@ -94,7 +110,7 @@ interface LiveTabTransfer {
 	host: HostTab | null;
 	available(): boolean;
 	// detaches the tab from its source window without unloading the iframe
-	release(): {frame: StompFrame | null; owner: StompControllerInstance | null};
+	release(): {frame: StompFrame | null; owner: StompControllerInstance | null; runner: RunnerTabState | null};
 }
 
 // Snapshots handed to another window carry the live tab so it can be adopted.
@@ -348,6 +364,7 @@ interface BrowserTab {
 	errorPage: HTMLElement;
 	frame: StompFrame | null;
 	owner: StompControllerInstance | null;
+	runner: RunnerTabState | null;
 	connection: Promise<StompFrame | null> | null;
 	frameNavigate: EventListener | null;
 	frameLoad: EventListener | null;
@@ -1042,12 +1059,12 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				let canBack = false;
 				let canForward = false;
 				try {
-					canBack = host ? host.canGoBack() : active.frame?.canGoBack === true;
-					canForward = host ? host.canGoForward() : active.frame?.canGoForward === true;
+					canBack = host ? host.canGoBack() : active.runner ? active.runner.canGoBack : active.frame?.canGoBack === true;
+					canForward = host ? host.canGoForward() : active.runner ? active.runner.canGoForward : active.frame?.canGoForward === true;
 				} catch { /* transient frame navigation / cross-origin document */ }
 				back.disabled = !canBack;
 				forward.disabled = !canForward;
-				reload.disabled = !current || !(active.frame || host || !active.errorPage.hidden);
+				reload.disabled = !current || !(active.frame || active.runner || host || !active.errorPage.hidden);
 				star.disabled = !current;
 				const saved = !!current && bookmarks.some(item => item.url === current);
 				star.textContent = saved ? '★' : '☆';
@@ -1303,6 +1320,124 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				};
 				syncFrame(tab);
 			};
+			const clearRunnerTimer = (tab: BrowserTab) => {
+				if (tab.runner?.readyTimer) {
+					window.clearTimeout(tab.runner.readyTimer);
+					tab.runner.readyTimer = 0;
+				}
+			};
+			const ensureRunner = (tab: BrowserTab, target: string) => {
+				if (tab.runner) {
+					if (tab.runner.ready) {
+						if (!tab.runner.initialized) {
+							tab.runner.initialized = true;
+							tab.runner.pendingUrl = null;
+							tab.runner.post({ type: 'init', relay: stompRelay, url: target });
+						} else {
+							tab.runner.post({ type: 'navigate', url: target });
+						}
+					} else {
+						tab.runner.pendingUrl = target;
+					}
+					return;
+				}
+				const runner: RunnerTabState = {
+					ready: false,
+					initialized: false,
+					canGoBack: false,
+					canGoForward: false,
+					loading: true,
+					pendingUrl: target,
+					readyTimer: 0,
+					queue: [],
+					post: (message) => {
+						if (!runner.ready) {
+							runner.queue.push(message);
+							return;
+						}
+						try {
+							tab.iframe.contentWindow?.postMessage({ channel: sandboxRunnerChannel, ...message }, sandboxRunnerOrigin);
+						} catch {
+							// Cross-origin runner frame may have been unloaded.
+						}
+					},
+				};
+				tab.runner = runner;
+				runner.readyTimer = window.setTimeout(() => {
+					runner.readyTimer = 0;
+					if (closed || tab.closed || tab.runner !== runner || runner.ready) return;
+					tab.runner = null;
+					tab.button.classList.remove('is-loading');
+					showError(tab, runner.pendingUrl || tab.url, new Error('Sandbox proxy runner did not respond'));
+				}, 15000);
+				tab.iframe.src = sandboxRunnerUrl;
+			};
+			const onRunnerMessage = (event: MessageEvent) => {
+				if (closed || event.origin !== sandboxRunnerOrigin) return;
+				const data = event.data as Record<string, unknown> | null;
+				if (!data || typeof data !== 'object' || data.channel !== sandboxRunnerChannel || typeof data.type !== 'string') return;
+				const tab = tabs.find((item) => !item.closed && item.runner && item.iframe.contentWindow === event.source);
+				if (!tab || !tab.runner) return;
+				const runner = tab.runner;
+				switch (data.type) {
+					case 'ready': {
+						clearRunnerTimer(tab);
+						runner.ready = true;
+						if (!runner.initialized) {
+							runner.initialized = true;
+							const initialUrl = runner.pendingUrl;
+							runner.pendingUrl = null;
+							runner.post({ type: 'init', relay: stompRelay, url: initialUrl ?? undefined });
+						}
+						while (runner.queue.length) {
+							const next = runner.queue.shift();
+							if (next) runner.post(next);
+						}
+						if (pageZoom !== 1) runner.post({ type: 'zoom', zoom: pageZoom });
+						break;
+					}
+					case 'state': {
+						runner.canGoBack = data.canGoBack === true;
+						runner.canGoForward = data.canGoForward === true;
+						runner.loading = data.loading === true;
+						tab.button.classList.toggle('is-loading', runner.loading);
+						if (typeof data.url === 'string' && data.url) {
+							if (data.url !== tab.url) tab.metadataRequest++;
+							tab.url = data.url;
+							clearError(tab);
+							tab.home.hidden = true;
+							tab.iframe.hidden = false;
+						}
+						if (typeof data.title === 'string' && data.title.trim()) {
+							tab.title = data.title.trim().slice(0, 160);
+						}
+						if (typeof data.favicon === 'string' && data.favicon.trim()) {
+							tab.favicon = siteIcon(data.favicon, tab.url || '');
+						}
+						updateTab(tab);
+						if (tab === active) updateActive();
+						break;
+					}
+					case 'error': {
+						runner.loading = false;
+						tab.button.classList.remove('is-loading');
+						const failedUrl = typeof data.url === 'string' && data.url ? data.url : tab.url;
+						const message = typeof data.message === 'string' && data.message ? data.message : 'Could not load page';
+						showError(tab, failedUrl, new Error(message));
+						break;
+					}
+					case 'openTab': {
+						if (typeof data.url === 'string' && data.url) {
+							createTab(data.url, data.foreground !== false);
+						}
+						break;
+					}
+					case 'focus': {
+						win.focus();
+						break;
+					}
+				}
+			};
 			const navigate = async (tab: BrowserTab, target: string) => {
 				if (closed || tab.closed) return;
 				dismissTabMenu();
@@ -1329,6 +1464,11 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				clearError(tab);
 				updateTab(tab);
 				if (tab === active) updateActive(true);
+				if (useCrossOriginRunner() && /^https?:\/\//i.test(target)) {
+					tab.iframe.hidden = false;
+					ensureRunner(tab, target);
+					return;
+				}
 				try {
 					const frame = await connect(tab);
 					if (!frame || closed || tab.closed || request !== tab.request) return;
@@ -1368,7 +1508,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 			// Hands a tab whose iframe another window has adopted over without
 			// unloading it: drop this window's listeners and model entry only.
 			const releaseTab = (tab: BrowserTab) => {
-				const handover = {frame: tab.frame, owner: tab.owner};
+				const handover = {frame: tab.frame, owner: tab.owner, runner: tab.runner};
 				dismissTabMenu();
 				if (tab.host) {
 					// the host keeps its tab: only this window stops following it. Its element is
@@ -1407,6 +1547,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				if (tab.bridgeLoad) tab.iframe.removeEventListener('load', tab.bridgeLoad);
 				tab.frame = null;
 				tab.owner = null;
+				tab.runner = null;
 				tab.frameNavigate = null;
 				tab.frameLoad = null;
 				tab.bridgeLoad = null;
@@ -1461,6 +1602,8 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					const ownerIndex = tab.owner?.frames.indexOf(tab.frame) ?? -1;
 					if (ownerIndex !== -1) tab.owner?.frames.splice(ownerIndex, 1);
 				}
+				clearRunnerTimer(tab);
+				tab.runner = null;
 				if (tab.frameLoad) tab.iframe.removeEventListener('load', tab.frameLoad);
 				if (tab.bridgeLoad) tab.iframe.removeEventListener('load', tab.bridgeLoad);
 				if (tab.host) {
@@ -1507,6 +1650,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					entry('New Tab', () => createTab()),
 					entry('Reload', () => {
 						if(tab.host)tab.host.reload();
+						else if(tab.runner)tab.runner.post({ type: 'reload' });
 						else if(tab.frame)void tab.frame.reload();
 						else if(tab.url)void navigate(tab, tab.url);
 						else void renderHome(tab);
@@ -1627,7 +1771,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					return false;
 				}
 				if(live.iframe.parentNode !== tab.panel)return false;
-				const {frame, owner} = live.release();
+				const {frame, owner, runner} = live.release();
 				if (tab.bridgeLoad) tab.iframe.removeEventListener('load', tab.bridgeLoad);
 				tab.iframe.remove();
 				tab.iframe = live.iframe;
@@ -1637,8 +1781,11 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				tab.favicon = restored.favicon;
 				if(tab.url)tab.iframe.hidden = false;
 				tab.home.hidden = !tab.iframe.hidden;
-				if (frame && owner) bindFrame(tab, frame, owner);
-				else void connect(tab).catch(() => { /* the page stays usable without proxy metadata */ });
+				if (runner) {
+					tab.runner = runner;
+					if (runner.ready && pageZoom !== 1) runner.post({ type: 'zoom', zoom: pageZoom });
+				} else if (frame && owner) bindFrame(tab, frame, owner);
+				else if (!useCrossOriginRunner()) void connect(tab).catch(() => { /* the page stays usable without proxy metadata */ });
 				attachDocument(tab);
 				applyPageZoom();
 				return true;
@@ -1686,7 +1833,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				panel.append(iframe, home, errorPage);
 				const tab: BrowserTab = {
 					id, button, label, icon, close, panel, iframe, home, errorPage,
-					frame: null, owner: null, connection: null, frameNavigate: null, frameLoad: null, bridgeLoad: null,
+					frame: null, owner: null, runner: null, connection: null, frameNavigate: null, frameLoad: null, bridgeLoad: null,
 					innerDocument: null, url: null, title: 'New Tab',
 					favicon: browserFallbackIcon(), request: 0, metadataRequest: 0, lastMetadataUrl: null, metadataTimer: 0, closed: false,
 					host: null, unbindHost: null,
@@ -1749,9 +1896,11 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					// The adopted iframe already shows its page, so never navigate it again.
 					if(!tab.url && !tab.host)void renderHome(tab);
 				} else {
-					void connect(tab).catch((error: unknown) => {
-						if (!closed && !tab.closed && !target && tab.request === 0) showError(tab, null, error);
-					});
+					if (!useCrossOriginRunner()) {
+						void connect(tab).catch((error: unknown) => {
+							if (!closed && !tab.closed && !target && tab.request === 0) showError(tab, null, error);
+						});
+					}
 					if (target) {
 						const destination = resolveAddress(target);
 						if (destination) void navigate(tab, destination);
@@ -1777,6 +1926,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					if(pageZoom === 1)tab.home.style.removeProperty('zoom');
 					else tab.home.style.zoom = String(pageZoom);
 					if(pageZoom === 1 && tab.home.style.length === 0)tab.home.removeAttribute('style');
+					if(tab.runner?.ready)tab.runner.post({ type: 'zoom', zoom: pageZoom });
 					try {
 						const doc = tabDocument(tab);
 						if(doc){
@@ -1868,7 +2018,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				const destination = resolveAddress(address.value);
 				if (active && destination) void navigate(active, destination);
 			};
-			const command = async (name: 'back' | 'forward' | 'reload', hard = false) => {
+			const command = async (name: 'back' | 'forward' | 'reload' | 'stop', hard = false) => {
 				dismissTabMenu();
 				const tab = active;
 				if (tab?.host) {
@@ -1881,6 +2031,11 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					await navigate(tab, tab.url);
 					return;
 				}
+				if (tab.runner) {
+					tab.runner.post({ type: name, ...(name === 'reload' ? { hard } : {}) });
+					return;
+				}
+				if (name === 'stop') return;
 				if (!tab.frame) return;
 				try {
 					const moved = await tab.frame[name]();
@@ -2106,6 +2261,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 			document.addEventListener('contextmenu', outside, true);
 			window.addEventListener('blur', dismissAllMenus);
 			window.addEventListener('resize', dismissAllMenus);
+			window.addEventListener('message', onRunnerMessage);
 			window.addEventListener('vibeos:dismiss-context-menus', onGlobalDismiss);
 			window.addEventListener('storage', syncBookmarks);
 			window.addEventListener('vibeos:bookmarks-changed', syncBookmarks);
@@ -2238,6 +2394,7 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 				document.removeEventListener('contextmenu', outside, true);
 				window.removeEventListener('blur', dismissAllMenus);
 				window.removeEventListener('resize', dismissAllMenus);
+				window.removeEventListener('message', onRunnerMessage);
 				window.removeEventListener('vibeos:dismiss-context-menus', onGlobalDismiss);
 				window.removeEventListener('storage', syncBookmarks);
 				window.removeEventListener('vibeos:bookmarks-changed', syncBookmarks);
@@ -2261,6 +2418,8 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 						const index = tab.owner?.frames.indexOf(tab.frame) ?? -1;
 						if (index !== -1) tab.owner?.frames.splice(index, 1);
 					}
+					clearRunnerTimer(tab);
+					tab.runner = null;
 					if (tab.frameLoad) tab.iframe.removeEventListener('load', tab.frameLoad);
 					if (tab.bridgeLoad) tab.iframe.removeEventListener('load', tab.bridgeLoad);
 					if (tab.host) {

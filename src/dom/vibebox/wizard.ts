@@ -55,6 +55,12 @@ export function vbOsIconFile(osFamily: VmOsFamily): string {
 			return 'os_win98.png';
 		case 'win2k':
 			return 'os_win2k.png';
+		case 'archlinux':
+			return 'os_archlinux.png';
+		case 'debian':
+			return 'os_debian.png';
+		case 'freebsd':
+			return 'os_freebsd.png';
 		case 'linux':
 			return 'os_linux.png';
 		case 'kolibri':
@@ -86,6 +92,9 @@ const OS_FAMILIES: Array<{ value: VmOsFamily; label: string; defaultOsLabel: str
 	{ value: 'win98', label: 'Windows 98', defaultOsLabel: 'Windows 98', defaultRam: 128 },
 	{ value: 'win2k', label: 'Windows 2000', defaultOsLabel: 'Windows 2000', defaultRam: 256 },
 	{ value: 'linux', label: 'Linux', defaultOsLabel: 'Linux (32-bit)', defaultRam: 64 },
+	{ value: 'archlinux', label: 'Arch Linux', defaultOsLabel: 'Arch Linux (32-bit)', defaultRam: 512 },
+	{ value: 'debian', label: 'Debian', defaultOsLabel: 'Debian (32-bit)', defaultRam: 256 },
+	{ value: 'freebsd', label: 'BSD / Unix', defaultOsLabel: 'FreeBSD (32-bit)', defaultRam: 256 },
 	{ value: 'kolibri', label: 'KolibriOS', defaultOsLabel: 'KolibriOS', defaultRam: 64 },
 	{ value: 'other', label: 'Other', defaultOsLabel: 'Other / Unknown', defaultRam: 64 },
 ];
@@ -342,7 +351,7 @@ export function openNewVmWizard(
 				const newVm: VmConfig = {
 					id,
 					name: vmName,
-					group: selectedPreset?.group ?? 'Systems',
+					group: selectedPreset?.group ?? 'Linux',
 					osFamily,
 					osLabel,
 					description: selectedPreset

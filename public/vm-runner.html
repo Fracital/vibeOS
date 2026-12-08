@@ -1,0 +1,794 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>vibeBox VM Runner</title>
+	<style>
+		html, body {
+			margin: 0;
+			padding: 0;
+			overflow: hidden;
+			background: #000000;
+			width: 100vw;
+			height: 100vh;
+			display: flex;
+			align-items: center;
+			justify-content: center;
+		}
+		#screen_container {
+			position: relative;
+			display: flex;
+			align-items: center;
+			justify-content: center;
+			width: 100%;
+			height: 100%;
+			background: #000000;
+			outline: none;
+			line-height: 0;
+			transform-origin: center center;
+		}
+		#screen_container > div {
+			white-space: pre;
+			font: 14px/16px 'DejaVu Sans Mono', 'Liberation Mono', monospace;
+			color: #d8dee9;
+			background: #000000;
+			transform-origin: center center;
+		}
+		#screen_container > canvas {
+			display: block;
+			image-rendering: pixelated;
+			image-rendering: crisp-edges;
+			background: #000000;
+		}
+	</style>
+</head>
+<body>
+	<div id="screen_container" tabindex="0">
+		<div id="screen_text"></div>
+		<canvas id="screen_canvas"></canvas>
+	</div>
+	<script src="/scripts/v86/libv86.js"></script>
+	<script>
+		(function () {
+			'use strict';
+
+			const screenContainer = document.getElementById('screen_container');
+			const screenText = document.getElementById('screen_text');
+			const screenCanvas = document.getElementById('screen_canvas');
+
+			// Derive allowed parent origin dynamically so the runner accepts its parent host or same origin.
+			const selfOrigin = location.origin;
+			const derivedParentOrigin = selfOrigin.replace('://sandbox.', '://');
+			let parentOrigin = derivedParentOrigin;
+
+			function isAllowedOrigin(origin) {
+				return origin === selfOrigin || origin === derivedParentOrigin;
+			}
+
+			function postToParent(msg, transfer) {
+				if (!window.parent || window.parent === window) return;
+				const target = parentOrigin || derivedParentOrigin;
+				try {
+					if (transfer && transfer.length > 0) {
+						window.parent.postMessage(msg, target, transfer);
+					} else {
+						window.parent.postMessage(msg, target);
+					}
+				} catch (_err) {
+					// Ignore postMessage failures when parent is tearing down.
+				}
+			}
+
+			// Relay XHR requests for copy.sh disk images through the parent window.
+			const pendingRelays = new Map();
+			let nextRelayId = 1;
+			let relayPatched = false;
+
+			function installParentRelay() {
+				if (relayPatched) return;
+				relayPatched = true;
+				const NativeXHR = window.XMLHttpRequest;
+				const copyShHosts = ['copy.sh', 'i.copy.sh', 'c.copy.sh'];
+				function matchesRelayHost(url) {
+					try {
+						return copyShHosts.includes(new URL(String(url), location.href).hostname);
+					} catch (_err) {
+						return false;
+					}
+				}
+				function setProps(xhr, values) {
+					for (const key of Object.keys(values)) {
+						Object.defineProperty(xhr, key, { value: values[key], configurable: true, writable: true });
+					}
+				}
+				function fire(xhr, name, progress) {
+					xhr.dispatchEvent(progress ? new ProgressEvent(name, progress) : new Event(name));
+				}
+				function PatchedXHR() {
+					const xhr = new NativeXHR();
+					const origOpen = xhr.open.bind(xhr);
+					const origHeader = xhr.setRequestHeader.bind(xhr);
+					const origSend = xhr.send.bind(xhr);
+					const origAbort = xhr.abort.bind(xhr);
+					const origGetHeader = xhr.getResponseHeader.bind(xhr);
+					const origGetAllHeaders = xhr.getAllResponseHeaders.bind(xhr);
+					let req = null;
+
+					xhr.open = function (method, url) {
+						const rest = Array.prototype.slice.call(arguments, 2);
+						if (!matchesRelayHost(url)) {
+							req = null;
+							return origOpen.apply(xhr, [method, url].concat(rest));
+						}
+						if (rest[0] === false) {
+							throw new Error('Synchronous requests are unavailable for streamed VM disks');
+						}
+						req = {
+							id: nextRelayId++,
+							method: String(method).toUpperCase(),
+							url: new URL(String(url), location.href).href,
+							headers: {},
+							responseHeaders: new Map(),
+							aborted: false,
+						};
+						setProps(xhr, { readyState: 1, status: 0, response: null, responseURL: req.url });
+						fire(xhr, 'readystatechange');
+					};
+
+					xhr.setRequestHeader = function (name, value) {
+						if (!req) return origHeader(name, value);
+						if (String(name).toLowerCase() !== 'x-accept-encoding') {
+							req.headers[name] = String(value);
+						}
+					};
+
+					xhr.getResponseHeader = function (name) {
+						if (!req) return origGetHeader(name);
+						return req.responseHeaders.get(String(name).toLowerCase()) ?? null;
+					};
+
+					xhr.getAllResponseHeaders = function () {
+						if (!req) return origGetAllHeaders();
+						const lines = [];
+						req.responseHeaders.forEach(function (v, k) {
+							lines.push(k + ': ' + v);
+						});
+						return lines.join('\r\n');
+					};
+
+					xhr.abort = function () {
+						if (!req) return origAbort();
+						req.aborted = true;
+						pendingRelays.delete(req.id);
+						postToParent({ type: 'relay-fetch-abort', reqId: req.id });
+						fire(xhr, 'abort');
+						fire(xhr, 'loadend');
+					};
+
+					xhr.send = function (body) {
+						if (!req) return origSend(body);
+						const item = req;
+						pendingRelays.set(item.id, {
+							xhr: xhr,
+							req: item,
+							onProgress: function (loaded, total) {
+								if (item.aborted) return;
+								fire(xhr, 'progress', { lengthComputable: total > 0, loaded: loaded, total: total });
+							},
+							onResult: function (msg) {
+								pendingRelays.delete(item.id);
+								if (item.aborted) return;
+								if (!msg.ok) {
+									setProps(xhr, { readyState: 4, status: 0 });
+									fire(xhr, 'readystatechange');
+									fire(xhr, 'error');
+									fire(xhr, 'loadend');
+									return;
+								}
+								if (Array.isArray(msg.headers)) {
+									for (let i = 0; i < msg.headers.length; i++) {
+										const pair = msg.headers[i];
+										if (pair && pair.length >= 2) {
+											item.responseHeaders.set(String(pair[0]).toLowerCase(), String(pair[1]));
+										}
+									}
+								}
+								setProps(xhr, { readyState: 2, status: msg.status || 200, statusText: msg.statusText || '' });
+								fire(xhr, 'readystatechange');
+
+								const buf = msg.body instanceof ArrayBuffer ? msg.body : new ArrayBuffer(0);
+								const bytes = new Uint8Array(buf);
+								let result;
+								if (xhr.responseType === 'json') {
+									result = JSON.parse(new TextDecoder().decode(bytes));
+								} else if (xhr.responseType === 'text' || xhr.responseType === '') {
+									result = new TextDecoder().decode(bytes);
+								} else if (xhr.responseType === 'blob') {
+									result = new Blob([bytes]);
+								} else {
+									result = buf;
+								}
+								setProps(xhr, {
+									readyState: 4,
+									response: result,
+									responseText: typeof result === 'string' ? result : undefined,
+								});
+								fire(xhr, 'readystatechange');
+								fire(xhr, 'load');
+								fire(xhr, 'loadend');
+							},
+						});
+
+						let sendBody = null;
+						const transfer = [];
+						if (typeof body === 'string') {
+							sendBody = body;
+						} else if (body instanceof ArrayBuffer) {
+							sendBody = body;
+							transfer.push(body);
+						} else if (ArrayBuffer.isView(body)) {
+							const copy = new Uint8Array(body.buffer, body.byteOffset, body.byteLength).slice();
+							sendBody = copy.buffer;
+							transfer.push(copy.buffer);
+						}
+						postToParent(
+							{
+								type: 'relay-fetch',
+								reqId: item.id,
+								method: item.method,
+								url: item.url,
+								headers: item.headers,
+								body: sendBody,
+							},
+							transfer
+						);
+					};
+
+					return xhr;
+				}
+				PatchedXHR.prototype = NativeXHR.prototype;
+				window.XMLHttpRequest = PatchedXHR;
+			}
+
+			installParentRelay();
+
+			let vm = null;
+			let generation = 0;
+			let audioMuted = false;
+			let cableConnected = true;
+			let scaleMode = 'fit';
+			let fixedScale = 1;
+			let isGraphical = false;
+			let nativeWidth = 640;
+			let nativeHeight = 400;
+			let rxFromParent = false;
+			let previewCanvas = null;
+			let previewCtx = null;
+			const quietAudio = new WeakSet();
+
+			function applyViewportFit() {
+				const vpW = window.innerWidth || 640;
+				const vpH = window.innerHeight || 400;
+
+				if (scaleMode === 'fit') {
+					screenContainer.style.width = '100%';
+					screenContainer.style.height = '100%';
+					screenContainer.style.transform = '';
+					if (isGraphical) {
+						screenCanvas.style.width = '100%';
+						screenCanvas.style.height = '100%';
+						screenCanvas.style.objectFit = 'contain';
+						screenText.style.transform = '';
+					} else {
+						const textW = screenText.offsetWidth > 64 ? screenText.offsetWidth : nativeWidth;
+						const textH = screenText.offsetHeight > 64 ? screenText.offsetHeight : nativeHeight;
+						const factor = Math.min(vpW / textW, vpH / textH);
+						screenText.style.transform = factor > 0 && Number.isFinite(factor) ? 'scale(' + factor.toFixed(4) + ')' : '';
+					}
+				} else {
+					const factor = Math.max(0.5, Number(fixedScale) || 1);
+					if (isGraphical) {
+						screenCanvas.style.objectFit = '';
+						screenCanvas.style.width = Math.round(nativeWidth * factor) + 'px';
+						screenCanvas.style.height = Math.round(nativeHeight * factor) + 'px';
+						screenText.style.transform = '';
+					} else {
+						screenText.style.transform = factor === 1 ? '' : 'scale(' + factor.toFixed(4) + ')';
+					}
+				}
+			}
+
+			window.addEventListener('resize', applyViewportFit);
+
+			function correctClock(instance, state) {
+				const memory = instance && instance.v86 && instance.v86.cpu && instance.v86.cpu.mem8;
+				if (!memory || !state) return;
+				const view = new DataView(memory.buffer, memory.byteOffset, memory.byteLength);
+				const now = Date.now();
+				const seconds = Math.round((now - state.savedAt) / 1000);
+				const days = Math.floor(now / 86400000) - Math.floor(state.savedAt / 86400000);
+				const ns = BigInt(seconds) * 1000000000n;
+				const clock = state.clock || {};
+				function words(kind) {
+					return (clock[kind] || []).filter(function (at) {
+						return at >= 0 && at + 8 <= memory.byteLength;
+					});
+				}
+				for (const at of words('day1980')) view.setUint16(at, view.getUint16(at, true) + days, true);
+				for (const at of words('sec')) view.setUint32(at, view.getUint32(at, true) + seconds, true);
+				for (const at of words('negsec')) view.setInt32(at, view.getInt32(at, true) - seconds, true);
+				for (const at of words('ns')) view.setBigInt64(at, view.getBigInt64(at, true) + ns, true);
+				for (const at of words('negns')) view.setBigInt64(at, view.getBigInt64(at, true) - ns, true);
+				if (state.bda) {
+					view.setUint32(0x46c, Math.floor((((now / 1000) % 86400) * 1193180) / 65536), true);
+					memory[0x470] = 0;
+				}
+			}
+
+			async function waitSpeakerLoaded(instance) {
+				const dac = instance && instance.speaker_adapter && instance.speaker_adapter.dac;
+				const ctx = instance && instance.speaker_adapter && instance.speaker_adapter.audio_context;
+				if (!dac || !('node_processor' in dac) || !ctx) return;
+				const end = Date.now() + 5000;
+				while (!dac.node_processor && Date.now() < end) {
+					await new Promise(function (resolve) {
+						setTimeout(resolve, 10);
+					});
+				}
+			}
+
+			async function teardownVm() {
+				generation++;
+				const current = vm;
+				vm = null;
+				if (!current) return;
+				await waitSpeakerLoaded(current);
+				try {
+					await current.stop();
+				} catch (_err) {
+					// Ignore stop errors during teardown.
+				}
+				try {
+					await current.destroy();
+				} catch (_err) {
+					// Ignore destroy errors during teardown.
+				}
+			}
+
+			function capturePreviewDataUrl() {
+				if (!screenCanvas || screenCanvas.width === 0 || screenCanvas.height === 0) return null;
+				try {
+					if (!previewCanvas) {
+						previewCanvas = document.createElement('canvas');
+						previewCanvas.width = 240;
+						previewCanvas.height = 180;
+						previewCtx = previewCanvas.getContext('2d', { alpha: false });
+					}
+					if (!previewCtx) return null;
+					previewCtx.fillStyle = '#000000';
+					previewCtx.fillRect(0, 0, 240, 180);
+					const scale = Math.min(240 / screenCanvas.width, 180 / screenCanvas.height);
+					const dw = Math.round(screenCanvas.width * scale);
+					const dh = Math.round(screenCanvas.height * scale);
+					const dx = Math.round((240 - dw) / 2);
+					const dy = Math.round((180 - dh) / 2);
+					previewCtx.drawImage(screenCanvas, dx, dy, dw, dh);
+					return previewCanvas.toDataURL('image/jpeg', 0.65);
+				} catch (_err) {
+					return null;
+				}
+			}
+
+			function captureScreenshotDataUrl() {
+				if (!screenCanvas || screenCanvas.width === 0 || screenCanvas.height === 0) return null;
+				try {
+					const out = document.createElement('canvas');
+					out.width = screenCanvas.width;
+					out.height = screenCanvas.height;
+					const ctx = out.getContext('2d', { alpha: false });
+					if (!ctx) return screenCanvas.toDataURL('image/png');
+					ctx.drawImage(screenCanvas, 0, 0);
+					return out.toDataURL('image/png');
+				} catch (_err) {
+					return null;
+				}
+			}
+
+			async function startVm(msg) {
+				await teardownVm();
+				const seq = ++generation;
+				if (typeof window.V86 !== 'function') {
+					postToParent({ type: 'error', message: 'The v86 emulator core is missing' });
+					return;
+				}
+
+				audioMuted = Boolean(msg.audioMuted);
+				cableConnected = msg.cableConnected !== false;
+				isGraphical = false;
+				nativeWidth = 640;
+				nativeHeight = 400;
+
+				const opts = Object.assign({}, msg.options || {}, {
+					screen_container: screenContainer,
+				});
+
+				let instance;
+				try {
+					instance = new window.V86(opts);
+				} catch (err) {
+					postToParent({ type: 'error', message: err instanceof Error ? err.message : String(err) });
+					return;
+				}
+
+				if (seq !== generation) {
+					try {
+						await instance.destroy();
+					} catch (_err) {
+						// Ignore
+					}
+					return;
+				}
+
+				vm = instance;
+
+				// Hook bus for L2 frame forwarding and cable control.
+				if (instance.bus && typeof instance.bus.send === 'function') {
+					const bus = instance.bus;
+					const origBusSend = bus.send.bind(bus);
+					bus.send = function (name, data) {
+						if (name === 'net0-send') {
+							if (!cableConnected) return;
+							if (data instanceof Uint8Array) {
+								const copy = data.slice();
+								postToParent({ type: 'net0-send', frame: copy.buffer }, [copy.buffer]);
+							}
+							origBusSend(name, data);
+							return;
+						}
+						if (name === 'net0-receive') {
+							if (!cableConnected) return;
+							origBusSend(name, data);
+							return;
+						}
+						origBusSend(name, data);
+					};
+					bus.register('eth-receive-end', function (data) {
+						if (seq !== generation || !cableConnected) return;
+						if (rxFromParent) {
+							rxFromParent = false;
+							return;
+						}
+						const len = Array.isArray(data) && typeof data[0] === 'number' ? data[0] : 0;
+						if (len > 0) {
+							postToParent({ type: 'eth-receive-end', length: len });
+						}
+					});
+				}
+
+				let pendingState = msg.initialStateBuffer instanceof ArrayBuffer ? msg.initialStateBuffer : null;
+				const clockState = msg.clockState || null;
+
+				instance.add_listener('emulator-loaded', function () {
+					if (seq !== generation) return;
+					postToParent({ type: 'emulator-loaded' });
+					if (pendingState) {
+						const saved = pendingState;
+						pendingState = null;
+						(async function () {
+							try {
+								await instance.restore_state(saved);
+								if (clockState) correctClock(instance, clockState);
+								if (seq === generation) instance.run();
+							} catch (err) {
+								if (seq === generation) {
+									postToParent({
+										type: 'state-restore-failed',
+										error: err instanceof Error ? err.message : String(err),
+									});
+								}
+							}
+						})();
+					}
+				});
+
+				instance.add_listener('emulator-started', function () {
+					if (seq !== generation) return;
+					const audio = instance.speaker_adapter && instance.speaker_adapter.audio_context;
+					if (audio && !quietAudio.has(audio)) {
+						quietAudio.add(audio);
+						const origResume = audio.resume.bind(audio);
+						const origSuspend = audio.suspend.bind(audio);
+						audio.resume = function () {
+							return origResume().catch(function () {});
+						};
+						audio.suspend = function () {
+							return origSuspend().catch(function () {});
+						};
+					}
+					if (audioMuted && audio) {
+						void audio.suspend();
+					}
+					applyViewportFit();
+					postToParent({ type: 'emulator-started' });
+				});
+
+				instance.add_listener('emulator-ready', function () {
+					if (seq !== generation) return;
+					postToParent({ type: 'emulator-ready' });
+				});
+
+				instance.add_listener('emulator-stopped', function () {
+					if (seq !== generation) return;
+					postToParent({ type: 'emulator-stopped' });
+				});
+
+				instance.add_listener('download-progress', function (raw) {
+					if (seq !== generation || !raw) return;
+					postToParent({
+						type: 'download-progress',
+						file_name: raw.file_name,
+						loaded: raw.loaded,
+						total: raw.total,
+					});
+				});
+
+				instance.add_listener('download-error', function (raw) {
+					if (seq !== generation) return;
+					postToParent({
+						type: 'download-error',
+						file_name: raw && raw.file_name ? raw.file_name : 'disk',
+					});
+				});
+
+				instance.add_listener('ide-read-start', function (raw) {
+					if (seq !== generation) return;
+					postToParent({ type: 'ide-read-start', raw: raw });
+				});
+
+				instance.add_listener('ide-read-end', function (raw) {
+					if (seq !== generation) return;
+					postToParent({ type: 'ide-read-end', raw: raw });
+				});
+
+				instance.add_listener('ide-write-start', function () {
+					if (seq !== generation) return;
+					postToParent({ type: 'ide-write-start' });
+				});
+
+				instance.add_listener('ide-write-end', function () {
+					if (seq !== generation) return;
+					postToParent({ type: 'ide-write-end' });
+				});
+
+				instance.add_listener('screen-set-size-graphical', function (raw) {
+					if (seq !== generation) return;
+					if (Array.isArray(raw) && typeof raw[0] === 'number' && typeof raw[1] === 'number' && raw[0] > 0 && raw[1] > 0) {
+						nativeWidth = raw[0];
+						nativeHeight = raw[1];
+						isGraphical = true;
+						applyViewportFit();
+						postToParent({ type: 'screen-set-size-graphical', width: raw[0], height: raw[1] });
+					}
+				});
+
+				instance.add_listener('screen-set-size-text', function (raw) {
+					if (seq !== generation) return;
+					if (Array.isArray(raw) && typeof raw[0] === 'number' && typeof raw[1] === 'number' && raw[0] > 0 && raw[1] > 0) {
+						nativeWidth = Math.max(320, raw[0] * 9);
+						nativeHeight = Math.max(200, raw[1] * 16);
+						isGraphical = false;
+						applyViewportFit();
+						postToParent({ type: 'screen-set-size-text', cols: raw[0], rows: raw[1] });
+					}
+				});
+
+				instance.add_listener('mouse-enable', function (enabled) {
+					if (seq !== generation) return;
+					postToParent({ type: 'mouse-enable', enabled: Boolean(enabled) });
+				});
+
+				for (let port = 0; port < 4; port++) {
+					(function (p) {
+						instance.add_listener('serial' + p + '-output-byte', function (byte) {
+							if (seq !== generation) return;
+							if (typeof byte === 'number') {
+								postToParent({ type: 'serial-output-byte', port: p, byte: byte });
+							}
+						});
+					})(port);
+				}
+			}
+
+			screenContainer.addEventListener('pointerdown', function () {
+				screenContainer.focus({ preventScroll: true });
+				if (vm) vm.keyboard_set_status(true);
+				postToParent({ type: 'runner-focus', focused: true });
+			});
+
+			window.addEventListener('focus', function () {
+				if (vm) vm.keyboard_set_status(true);
+				postToParent({ type: 'runner-focus', focused: true });
+			});
+
+			window.addEventListener('blur', function () {
+				if (vm) vm.keyboard_set_status(false);
+				postToParent({ type: 'runner-focus', focused: false });
+			});
+
+			window.addEventListener('message', function (event) {
+				if (!isAllowedOrigin(event.origin)) return;
+				parentOrigin = event.origin;
+				const msg = event.data;
+				if (!msg || typeof msg.type !== 'string') return;
+
+				switch (msg.type) {
+					case 'start':
+						void startVm(msg);
+						break;
+					case 'pause':
+						if (vm) void vm.stop();
+						break;
+					case 'resume':
+						if (vm) vm.run();
+						break;
+					case 'restart':
+						if (vm) vm.restart();
+						break;
+					case 'shutdown':
+						if (vm && vm.bus) {
+							try {
+								vm.bus.send('acpi-power-button');
+							} catch (_err) {
+								// Ignore if guest has no ACPI handler.
+							}
+						}
+						break;
+					case 'stop':
+						void teardownVm();
+						break;
+					case 'ctrlAltDel':
+						if (vm) void vm.keyboard_send_scancodes([0x1d, 0x38, 0x53, 0xd3, 0xb8, 0x9d]);
+						break;
+					case 'focus':
+						window.focus();
+						screenContainer.focus({ preventScroll: true });
+						if (vm) vm.keyboard_set_status(true);
+						break;
+					case 'sendKeys':
+						if (vm) {
+							if (Array.isArray(msg.scancodes) && msg.scancodes.length > 0) {
+								void vm.keyboard_send_scancodes(msg.scancodes);
+							}
+							if (typeof msg.text === 'string' && msg.text.length > 0) {
+								void vm.keyboard_send_text(msg.text);
+							}
+						}
+						break;
+					case 'setKeyboard':
+						if (vm) vm.keyboard_set_status(Boolean(msg.enabled));
+						break;
+					case 'setMouse':
+						if (vm) vm.mouse_set_status(Boolean(msg.enabled));
+						break;
+					case 'lockMouse':
+						if (vm) void vm.lock_mouse();
+						break;
+					case 'setAudioMuted': {
+						audioMuted = Boolean(msg.muted);
+						const audio = vm && vm.speaker_adapter && vm.speaker_adapter.audio_context;
+						if (audio) {
+							if (audioMuted) void audio.suspend();
+							else if (vm && vm.is_running()) void audio.resume();
+						}
+						break;
+					}
+					case 'setCable':
+						cableConnected = Boolean(msg.connected);
+						break;
+					case 'netRx':
+						if (vm && vm.bus && cableConnected) {
+							const frame =
+								msg.frame instanceof Uint8Array
+									? msg.frame
+									: msg.frame instanceof ArrayBuffer
+										? new Uint8Array(msg.frame)
+										: null;
+							if (frame && frame.byteLength > 0) {
+								rxFromParent = true;
+								vm.bus.send('net0-receive', frame);
+							}
+						}
+						break;
+					case 'busSend':
+						if (vm && vm.bus && typeof msg.name === 'string') {
+							try {
+								vm.bus.send(msg.name, msg.data);
+							} catch (_err) {
+								// Ignore bus errors.
+							}
+						}
+						break;
+					case 'setScale':
+						if (msg.mode === 'fixed') {
+							scaleMode = 'fixed';
+							fixedScale = Number(msg.scale) || 1;
+						} else {
+							scaleMode = 'fit';
+						}
+						applyViewportFit();
+						break;
+					case 'fit':
+						scaleMode = 'fit';
+						applyViewportFit();
+						break;
+					case 'capturePreview':
+						postToParent({
+							type: 'capturePreview-result',
+							reqId: msg.reqId,
+							dataUrl: capturePreviewDataUrl(),
+						});
+						break;
+					case 'captureScreenshot':
+						postToParent({
+							type: 'captureScreenshot-result',
+							reqId: msg.reqId,
+							dataUrl: captureScreenshotDataUrl(),
+						});
+						break;
+					case 'saveState':
+						if (!vm) {
+							postToParent({ type: 'saveState-result', reqId: msg.reqId, error: 'VM is not running' });
+							break;
+						}
+						vm.save_state()
+							.then(function (buf) {
+								postToParent({ type: 'saveState-result', reqId: msg.reqId, buffer: buf }, [buf]);
+							})
+							.catch(function (err) {
+								postToParent({
+									type: 'saveState-result',
+									reqId: msg.reqId,
+									error: err instanceof Error ? err.message : String(err),
+								});
+							});
+						break;
+					case 'restoreState':
+						if (!vm || !(msg.buffer instanceof ArrayBuffer)) {
+							postToParent({ type: 'restoreState-result', reqId: msg.reqId, error: 'VM is not running' });
+							break;
+						}
+						(async function () {
+							try {
+								const wasRunning = vm.is_running();
+								if (wasRunning) await vm.stop();
+								await vm.restore_state(msg.buffer);
+								if (wasRunning) vm.run();
+								postToParent({ type: 'restoreState-result', reqId: msg.reqId });
+							} catch (err) {
+								postToParent({
+									type: 'restoreState-result',
+									reqId: msg.reqId,
+									error: err instanceof Error ? err.message : String(err),
+								});
+							}
+						})();
+						break;
+					case 'relay-fetch-progress': {
+						const entry = pendingRelays.get(msg.reqId);
+						if (entry) entry.onProgress(msg.loaded || 0, msg.total || 0);
+						break;
+					}
+					case 'relay-fetch-result': {
+						const entry = pendingRelays.get(msg.reqId);
+						if (entry) entry.onResult(msg);
+						break;
+					}
+				}
+			});
+
+			postToParent({ type: 'runner-ready' });
+		})();
+	</script>
+</body>
+</html>

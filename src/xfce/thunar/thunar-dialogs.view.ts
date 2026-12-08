@@ -154,7 +154,7 @@ export function showAboutDialog(context:ViewContext,iconUrl:string,finished:()=>
 	dialog.addButton('Close',-7);
 	dialog.setDefaultResponse(-7);
 	const body=new GtkBox({orientation:'vertical',spacing:8,'margin-start':20,'margin-end':20,'margin-top':16,'margin-bottom':12});
-	const image=new GtkImage({...(iconUrl?{src:iconUrl}:{'icon-name':'org.xfce.thunar'}),'pixel-size':48,halign:'center'});
+	const image=new GtkImage({'icon-name':'org.xfce.thunar','pixel-size':64,halign:'center'});
 	const title=new GtkLabel({label:'Thunar 4.21.7',halign:'center'});
 	title.element.style.fontWeight='700';
 	title.element.style.fontSize='1.15em';

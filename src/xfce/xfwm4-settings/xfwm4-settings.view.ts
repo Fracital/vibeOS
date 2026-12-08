@@ -82,6 +82,7 @@ export class XfwmSettingsView extends DialogView {
 		const fontBox = box();
 		const font = this.font = new GtkFontButton({hexpand: true});
 		font.element.style.width = '100%';
+		font.element.style.boxSizing = 'border-box';
 		font.connect('choose-font', () => this.context.send('font-list'));
 		font.connect('font-set', () => this.set('title_font', font.getFontName()));
 		this.updateWith(values => font.setFontName(String(values.title_font)));

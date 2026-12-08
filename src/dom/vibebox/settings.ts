@@ -20,6 +20,7 @@ import {
 } from '../../vqt';
 import {
 	DEFAULT_WISP_RELAY,
+	VM_GROUPS,
 	createDefaultVms,
 	generateMac,
 	vibeBoxStore,
@@ -27,6 +28,7 @@ import {
 	type NetworkAttachment,
 	type PortForwardRule,
 	type VmConfig,
+	type VmGroup,
 	type VmNetworkAdapter,
 	type VmOsFamily,
 	type VmStorageSlot,
@@ -72,6 +74,9 @@ const OS_FAMILY_OPTIONS: Array<{ value: VmOsFamily; label: string }> = [
 	{ value: 'win98', label: 'Windows 98' },
 	{ value: 'win2k', label: 'Windows 2000' },
 	{ value: 'linux', label: 'Linux' },
+	{ value: 'archlinux', label: 'Arch Linux' },
+	{ value: 'debian', label: 'Debian' },
+	{ value: 'freebsd', label: 'BSD / Unix' },
 	{ value: 'kolibri', label: 'KolibriOS' },
 	{ value: 'other', label: 'Other / Boot Sector' },
 ];
@@ -172,12 +177,18 @@ function buildGeneralPage(draft: VmConfig, onNameChange: (name: string) => void)
 	});
 	basicForm.addRow('Name:', nameInput);
 
+	const folderInput = new QLineEdit(`/vibeBox VMs/${draft.id}`);
+	folderInput.setEnabled(false);
+	basicForm.addRow('Folder:', folderInput);
+
 	const groupCombo = new QComboBox();
-	groupCombo.addItem('Systems', 'Systems');
-	groupCombo.addItem('Games', 'Games');
+	for (const g of VM_GROUPS) groupCombo.addItem(g, g);
+	if (!VM_GROUPS.includes(draft.group as (typeof VM_GROUPS)[number])) {
+		groupCombo.addItem(draft.group, draft.group);
+	}
 	groupCombo.setCurrentData(draft.group);
 	groupCombo.currentDataChanged.connect((val) => {
-		if (val === 'Systems' || val === 'Games') draft.group = val;
+		draft.group = val as VmGroup;
 	});
 	basicForm.addRow('Group:', groupCombo);
 
@@ -221,29 +232,58 @@ function buildGeneralPage(draft: VmConfig, onNameChange: (name: string) => void)
 
 	// Description tab
 	const descPane = new QWidget();
-	const descLayout = new QVBoxLayout();
-	descPane.setLayout(descLayout);
+	descPane.element.classList.add('vibebox-settings-desc-pane');
 
-	const descHint = new QLabel('Machine description and notes:');
+	const descHint = new QLabel('Description:');
 	const descEdit = new QTextEdit(draft.description);
-	descEdit.setMinimumHeight(180);
+	descEdit.setMinimumHeight(200);
 	descEdit.textChanged.connect((text) => {
 		draft.description = text;
 	});
-	descLayout.addWidget(descHint);
-	descLayout.addWidget(descEdit, 1);
+	descPane.element.append(descHint.element, descEdit.element);
 
 	tabs.addTab(descPane, 'Description');
 
-	// Disk Encryption tab
+	// Disk Encryption tab (authentic VirtualBox layout)
 	const encPane = new QWidget();
 	const encLayout = new QVBoxLayout();
+	encLayout.setSpacing(6);
 	encPane.setLayout(encLayout);
+
 	const encCheck = new QCheckBox('Enable Encryption', false);
-	encCheck.setEnabled(false);
+	const encFormHost = document.createElement('div');
+	encFormHost.className = 'vibebox-indent-form';
+	const encForm = new QFormLayout();
+	encForm.attachTo(encFormHost);
+
+	const cipherCombo = new QComboBox();
+	cipherCombo.addItem('AES-XTS256-PLAIN64', 'aes256');
+	cipherCombo.addItem('AES-XTS128-PLAIN64', 'aes128');
+	cipherCombo.setEnabled(false);
+	encForm.addRow('Encryption Cipher:', cipherCombo);
+
+	const pass1 = new QLineEdit();
+	(pass1.element as HTMLInputElement).type = 'password';
+	pass1.setEnabled(false);
+	encForm.addRow('Enter New Password:', pass1);
+
+	const pass2 = new QLineEdit();
+	(pass2.element as HTMLInputElement).type = 'password';
+	pass2.setEnabled(false);
+	encForm.addRow('Confirm New Password:', pass2);
+
+	encCheck.toggled.connect((checked) => {
+		cipherCombo.setEnabled(checked);
+		pass1.setEnabled(checked);
+		pass2.setEnabled(checked);
+	});
+
 	const encNote = new QLabel('Disk encryption is not required for in-browser v86 disk images.');
 	encNote.element.className = 'vibebox-note';
+	encNote.setWordWrap(true);
+
 	encLayout.addWidget(encCheck);
+	encLayout.addElement(encFormHost);
 	encLayout.addWidget(encNote);
 	tabs.addTab(encPane, 'Disk Encryption');
 
@@ -628,7 +668,7 @@ function buildStoragePage(draft: VmConfig): HTMLElement {
 			})();
 		});
 
-		const uploadBtn = new QPushButton('Upload Local Image...');
+		const uploadBtn = new QPushButton('Choose Disk File...');
 		uploadBtn.clicked.connect(() => fileInput.click());
 
 		const ejectBtn = new QPushButton('Eject');

@@ -18,6 +18,12 @@ self.addEventListener('activate', (event) => {
 	event.waitUntil(self.clients.claim());
 });
 
+self.addEventListener('message', (event) => {
+	if (event.data && event.data.type === 'vibeos-sw-ping' && event.ports && event.ports[0]) {
+		event.ports[0].postMessage({ ok: true, version: 'vibeos-vscode-sw' });
+	}
+});
+
 function makeJsResponse(source) {
 	return new Response(source, {
 		status: 200,

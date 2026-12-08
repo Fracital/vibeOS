@@ -41,10 +41,12 @@ export const gtkWindowIconUrl = (bytes: Uint8Array): string | undefined => {
 
 async function iconFor(session: VibeosSessionApi, name: string): Promise<string | undefined> {
 	// Prefer the JS GuestIconLookup RPC (zero subprocesses, zero vibeos-window-icon.wasm).
-	const resolver = iconNameResolver(document);
+	// When installed, it already searches the active icon theme, fallbacks and pixmaps,
+	// so a miss must not fall through to spawning xfconf-query and vibeos-window-icon.wasm.
+	const resolver = typeof document !== 'undefined' ? iconNameResolver(document) : undefined;
 	if (resolver) {
 		const fast = await resolver(name, 16, 1).catch(() => undefined);
-		if (fast?.url) return fast.url;
+		return fast?.url;
 	}
 	// Read the native setting, not the HTML channel's initial mirror.
 	const setting = await session.xfconfQuery(['-c', 'xsettings', '-p', '/Net/IconThemeName']);

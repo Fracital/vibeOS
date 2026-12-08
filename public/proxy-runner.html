@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Sandbox</title>
+<style>
+html, body {
+	margin: 0;
+	padding: 0;
+	width: 100%;
+	height: 100%;
+	overflow: hidden;
+	background: #ffffff;
+}
+#frame {
+	display: block;
+	width: 100%;
+	height: 100%;
+	border: 0;
+}
+</style>
+</head>
+<body>
+<iframe id="frame" title="Web content" referrerpolicy="no-referrer"></iframe>
+<script>
+(function () {
+	'use strict';
+
+	var CHANNEL = 'vibeos-proxy-runner';
+	var STOMP_DIR = '/scripts/stomp/';
+	var STOMP_SW = 'vibeos-isolation-sw.js';
+	var DEFAULT_RELAY = 'wss://holywisp.fracit.al/';
+	var PROD_PARENT_ORIGIN = 'https://vibeos.fracit.al';
+	var SANDBOX_HOST = 'sandbox.vibeos.fracit.al';
+
+	var innerIframe = document.getElementById('frame');
+	var parentOrigin = location.hostname === SANDBOX_HOST ? PROD_PARENT_ORIGIN : '*';
+	var relayUrl = DEFAULT_RELAY;
+	var controllerPromise = null;
+	var scriptPromise = null;
+	var frame = null;
+	var currentUrl = '';
+	var loading = false;
+	var navSeq = 0;
+	var currentZoom = 1;
+	var hookedDoc = null;
+	var titleObserver = null;
+
+	function isAllowedParentOrigin(origin) {
+		if (!origin || origin === 'null') return false;
+		if (origin === PROD_PARENT_ORIGIN || origin === location.origin) return true;
+		try {
+			var parsed = new URL(origin);
+			return (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+				&& (parsed.protocol === 'http:' || parsed.protocol === 'https:');
+		} catch (e) {
+			return false;
+		}
+	}
+
+	function post(payload) {
+		if (!window.parent || window.parent === window) return;
+		var message = Object.assign({ channel: CHANNEL }, payload);
+		try {
+			window.parent.postMessage(message, parentOrigin);
+		} catch (e) {
+			// Parent frame may have been detached.
+		}
+	}
+
+	function getInnerDoc() {
+		try {
+			return innerIframe && innerIframe.contentDocument ? innerIframe.contentDocument : null;
+		} catch (e) {
+			return null;
+		}
+	}
+
+	function readFavicon(doc, pageUrl) {
+		if (!doc) return '';
+		try {
+			var selectors = [
+				'link[rel="icon"]',
+				'link[rel="shortcut icon"]',
+				'link[rel~="icon"]',
+				'link[rel="apple-touch-icon"]',
+			];
+			for (var i = 0; i < selectors.length; i++) {
+				var el = doc.querySelector(selectors[i]);
+				if (!el) continue;
+				var raw = el.getAttribute('href');
+				if (!raw || !raw.trim()) continue;
+				if (/^data:image\//i.test(raw)) return raw;
+				if (pageUrl) {
+					try {
+						var resolved = new URL(raw, pageUrl);
+						if (/^https?:$/.test(resolved.protocol)) return resolved.href;
+					} catch (e) {
+						// Ignore malformed icon URL.
+					}
+				}
+			}
+		} catch (e) {
+			// Ignore inaccessible document.
+		}
+		return '';
+	}
+
+	function emitState() {
+		var doc = getInnerDoc();
+		var url = '';
+		var title = '';
+		var canGoBack = false;
+		var canGoForward = false;
+		try {
+			url = (frame && frame.url) || currentUrl || '';
+		} catch (e) {
+			url = currentUrl || '';
+		}
+		try {
+			title = (frame && frame.title) || (doc && doc.title) || '';
+		} catch (e) {
+			title = '';
+		}
+		try {
+			canGoBack = !!(frame && frame.canGoBack === true);
+			canGoForward = !!(frame && frame.canGoForward === true);
+		} catch (e) {
+			canGoBack = false;
+			canGoForward = false;
+		}
+		var favicon = readFavicon(doc, url);
+		post({
+			type: 'state',
+			url: url,
+			title: title,
+			favicon: favicon,
+			loading: loading,
+			canGoBack: canGoBack,
+			canGoForward: canGoForward,
+		});
+	}
+
+	function applyZoom() {
+		var doc = getInnerDoc();
+		if (!doc || !doc.documentElement) return;
+		try {
+			if (currentZoom === 1) doc.documentElement.style.removeProperty('zoom');
+			else doc.documentElement.style.zoom = String(currentZoom);
+		} catch (e) {
+			// Ignore restricted document.
+		}
+	}
+
+	function onInnerPointerDown() {
+		post({ type: 'focus' });
+	}
+
+	function onInnerLinkGesture(event) {
+		if (event.button !== 1 && !event.ctrlKey && !event.metaKey && !event.shiftKey) return;
+		var target = event.target;
+		if (!target || typeof target.closest !== 'function') return;
+		var anchor = target.closest('a[href], area[href]');
+		if (!anchor || anchor.hasAttribute('download')) return;
+		var raw = anchor.getAttribute('href');
+		if (!raw || raw.charAt(0) === '#') return;
+		try {
+			var base = (frame && frame.url) || currentUrl || (hookedDoc && hookedDoc.baseURI) || location.href;
+			var destination = new URL(raw, base);
+			if (destination.protocol !== 'http:' && destination.protocol !== 'https:') return;
+			event.preventDefault();
+			event.stopImmediatePropagation();
+			var foreground = !!(event.shiftKey && (event.ctrlKey || event.metaKey));
+			post({ type: 'openTab', url: destination.href, foreground: foreground });
+		} catch (e) {
+			// Leave invalid links alone.
+		}
+	}
+
+	function onInnerMiddleDown(event) {
+		var target = event.target;
+		if (event.button === 1 && target && typeof target.closest === 'function' && target.closest('a[href], area[href]')) {
+			event.preventDefault();
+		}
+	}
+
+	function detachInnerDoc() {
+		if (titleObserver) {
+			try { titleObserver.disconnect(); } catch (e) {}
+			titleObserver = null;
+		}
+		if (hookedDoc) {
+			try {
+				hookedDoc.removeEventListener('pointerdown', onInnerPointerDown, true);
+				hookedDoc.removeEventListener('click', onInnerLinkGesture, true);
+				hookedDoc.removeEventListener('auxclick', onInnerLinkGesture, true);
+				hookedDoc.removeEventListener('mousedown', onInnerMiddleDown, true);
+			} catch (e) {
+				// Document already unloaded.
+			}
+			hookedDoc = null;
+		}
+	}
+
+	function attachInnerDoc() {
+		detachInnerDoc();
+		var doc = getInnerDoc();
+		if (!doc) return;
+		hookedDoc = doc;
+		try {
+			doc.addEventListener('pointerdown', onInnerPointerDown, true);
+			doc.addEventListener('click', onInnerLinkGesture, true);
+			doc.addEventListener('auxclick', onInnerLinkGesture, true);
+			doc.addEventListener('mousedown', onInnerMiddleDown, true);
+		} catch (e) {
+			// Ignore restricted document.
+		}
+		applyZoom();
+		try {
+			var titleEl = doc.querySelector('title');
+			if (titleEl && typeof MutationObserver === 'function') {
+				titleObserver = new MutationObserver(function () {
+					emitState();
+				});
+				titleObserver.observe(titleEl, { childList: true, characterData: true, subtree: true });
+			}
+		} catch (e) {
+			// Ignore observer errors.
+		}
+	}
+
+	function ensureStompScript() {
+		if (window.StompController) return Promise.resolve();
+		if (scriptPromise) return scriptPromise;
+		scriptPromise = new Promise(function (resolve, reject) {
+			var script = document.createElement('script');
+			script.src = STOMP_DIR + 'Controller.js';
+			script.onload = function () {
+				if (window.StompController) resolve();
+				else reject(new Error('Proxy controller did not load'));
+			};
+			script.onerror = function () {
+				reject(new Error('Proxy controller script is missing'));
+			};
+			document.head.appendChild(script);
+		}).catch(function (err) {
+			scriptPromise = null;
+			throw err;
+		});
+		return scriptPromise;
+	}
+
+	function ensureFrame() {
+		if (frame) return Promise.resolve(frame);
+		if (controllerPromise) return controllerPromise;
+		controllerPromise = (async function () {
+			if (!window.isSecureContext || !('serviceWorker' in navigator) || !/^https?:$/.test(location.protocol)) {
+				throw new Error('Web browsing requires HTTPS or localhost for its service worker');
+			}
+			await ensureStompScript();
+			var Ctor = window.StompController;
+			if (!Ctor) throw new Error('Proxy controller is unavailable');
+			var registration = await Ctor.register(STOMP_DIR, { assets: { serviceWorker: STOMP_SW } });
+			var controller = new Ctor({
+				serviceworker: registration,
+				transport: { module: STOMP_DIR + 'epoxy/index.mjs', options: [{ wisp: relayUrl }] },
+				directory: STOMP_DIR,
+				codec: 'xor',
+				onOpen: function (targetUrl) {
+					post({ type: 'openTab', url: targetUrl, foreground: true });
+				},
+			});
+			await controller.wait();
+			var created = controller.createFrame(innerIframe);
+			created.addEventListener('navigate', function () {
+				if (!loading) emitState();
+			});
+			innerIframe.addEventListener('load', function () {
+				attachInnerDoc();
+				if (!loading) emitState();
+			});
+			frame = created;
+			return created;
+		})().catch(function (err) {
+			controllerPromise = null;
+			throw err;
+		});
+		return controllerPromise;
+	}
+
+	async function navigateTo(url) {
+		if (!url || typeof url !== 'string') return;
+		var seq = ++navSeq;
+		currentUrl = url;
+		loading = true;
+		emitState();
+		try {
+			var activeFrame = await ensureFrame();
+			if (seq !== navSeq) return;
+			await activeFrame.go(url);
+			if (seq !== navSeq) return;
+			loading = false;
+			attachInnerDoc();
+			emitState();
+		} catch (err) {
+			if (seq !== navSeq) return;
+			loading = false;
+			post({
+				type: 'error',
+				url: url,
+				message: err instanceof Error ? err.message : String(err),
+			});
+			emitState();
+		}
+	}
+
+	async function runHistory(action) {
+		if (!frame) return;
+		loading = true;
+		emitState();
+		try {
+			await frame[action]();
+			loading = false;
+			attachInnerDoc();
+			emitState();
+		} catch (err) {
+			loading = false;
+			if (!frame.url) {
+				post({
+					type: 'error',
+					url: currentUrl,
+					message: err instanceof Error ? err.message : String(err),
+				});
+			}
+			emitState();
+		}
+	}
+
+	function stopLoading() {
+		navSeq++;
+		loading = false;
+		try {
+			if (innerIframe && innerIframe.contentWindow) innerIframe.contentWindow.stop();
+		} catch (e) {
+			// Ignore stop errors.
+		}
+		emitState();
+	}
+
+	window.addEventListener('message', function (event) {
+		if (event.source !== window.parent) return;
+		if (!isAllowedParentOrigin(event.origin)) return;
+		var data = event.data;
+		if (!data || typeof data !== 'object' || data.channel !== CHANNEL) return;
+		parentOrigin = event.origin;
+		switch (data.type) {
+			case 'init':
+				if (typeof data.relay === 'string' && data.relay.trim()) relayUrl = data.relay.trim();
+				if (typeof data.url === 'string' && data.url.trim()) {
+					void navigateTo(data.url.trim());
+				} else {
+					void ensureFrame().then(emitState, function (err) {
+						post({ type: 'error', url: '', message: err instanceof Error ? err.message : String(err) });
+					});
+				}
+				break;
+			case 'navigate':
+				if (typeof data.url === 'string' && data.url.trim()) void navigateTo(data.url.trim());
+				break;
+			case 'back':
+				void runHistory('back');
+				break;
+			case 'forward':
+				void runHistory('forward');
+				break;
+			case 'reload':
+				if (frame && frame.url) void runHistory('reload');
+				else if (currentUrl) void navigateTo(currentUrl);
+				break;
+			case 'stop':
+				stopLoading();
+				break;
+			case 'zoom':
+				if (typeof data.zoom === 'number' && isFinite(data.zoom)) {
+					currentZoom = data.zoom;
+					applyZoom();
+				}
+				break;
+		}
+	});
+
+	post({ type: 'ready' });
+})();
+</script>
+</body>
+</html>

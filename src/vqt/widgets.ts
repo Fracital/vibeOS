@@ -380,8 +380,6 @@ export class QTabWidget extends QWidget {
 			const active = i === index;
 			t.btn.classList.toggle('vqt-active', active);
 			t.page.hidden = !active;
-			if (!active) t.page.style.setProperty('display', 'none', 'important');
-			else t.page.style.removeProperty('display');
 		});
 		this.currentChanged.emit(index);
 	}
@@ -401,7 +399,6 @@ export class QStackedWidget extends QWidget {
 	addWidget(widget: QWidget | HTMLElement): number {
 		const el = widget instanceof QWidget ? widget.element : widget;
 		el.hidden = true;
-		el.style.setProperty('display', 'none', 'important');
 		el.style.flex = '1 1 auto';
 		el.style.minHeight = '0';
 		this.pages.push(el);
@@ -413,10 +410,7 @@ export class QStackedWidget extends QWidget {
 		if (index < 0 || index >= this.pages.length) return;
 		this._currentIndex = index;
 		this.pages.forEach((p, i) => {
-			const active = i === index;
-			p.hidden = !active;
-			if (!active) p.style.setProperty('display', 'none', 'important');
-			else p.style.removeProperty('display');
+			p.hidden = i !== index;
 		});
 	}
 	currentIndex(): number { return this._currentIndex; }
