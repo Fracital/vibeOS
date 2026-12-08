@@ -128,21 +128,21 @@ const preloadHints = {
 			if(rolldown)hints.push(`<link rel="modulepreload" href="/_astro/${rolldown}">`);
 			if(files.includes(vgtkText))hints.push(`<link rel="modulepreload" href="/_astro/${vgtkText}">`);
 			if(nativeEnabled){
-				// Boot-critical native fetches, placeholder /native/session/ URLs
+				// Boot-critical native fetch, placeholder /native/session/ URL
 				// that tooling/version-native.mjs rewrites to the versioned
-				// /native/v/<hash>/ ones after it stamps the deployment.
-				// programs.json is intentionally not preloaded here because
-				// kernel.ts fetches it with credentials: 'omit' and no-cache,
-				// causing Firefox to warn that the preload was unused.
+				// /native/v/<hash>/ one after it stamps the deployment.
+				// rootfs-light.json and rootfs-light.data.gz are already fetched
+				// earlier in <head> by the inline script in index.astro (preloading
+				// them after the inline script caused duplicate fetches and unused-
+				// preload warnings). native-port-boot.mjs is only imported inside
+				// the Web Worker, so a document preload can never match it.
+				// programs.json is intentionally not preloaded because kernel.ts
+				// fetches it with credentials: 'omit' and no-cache.
 				hints.push('<link rel="preload" as="fetch" crossorigin="anonymous" href="/native/session/apps-catalog.json">');
-				hints.push('<link rel="preload" as="fetch" crossorigin="anonymous" href="/native/session/native-port-boot.mjs">');
-				hints.push('<link rel="preload" as="fetch" crossorigin="anonymous" href="/native/session/rootfs-light.json">');
-				hints.push('<link rel="preload" as="fetch" crossorigin="anonymous" href="/native/session/rootfs-light.data.gz">');
-				// Preload the two always-booted shell port chunks as raw scripts
-				// (HTTP cache warm only, no main-thread module parse/compile) so
-				// they download in parallel with e.*.js without stealing parse time.
-				if(files.includes('xfce-panel.js'))hints.push('<link rel="preload" as="script" crossorigin="anonymous" href="/_astro/xfce-panel.js">');
-				if(files.includes('xfce-xfdesktop.js'))hints.push('<link rel="preload" as="script" crossorigin="anonymous" href="/_astro/xfce-xfdesktop.js">');
+				// Preload the two always-booted shell port chunks as ES modules so
+				// they match dynamic import() in registry.ts with no preload warnings.
+				if(files.includes('xfce-panel.js'))hints.push('<link rel="modulepreload" href="/_astro/xfce-panel.js">');
+				if(files.includes('xfce-xfdesktop.js'))hints.push('<link rel="modulepreload" href="/_astro/xfce-xfdesktop.js">');
 			}
 			if(!hints.length)return;
 			const html = await readFile(indexPath, 'utf8');

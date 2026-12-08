@@ -57,9 +57,20 @@ export interface DrawingSurface {
 	drawText(items:readonly TextRequest[],attr:number,c:Rgb):void;
 }
 export class DrawingCairo implements DrawingSurface {
+	private readonly colorCache=new Map<string,string>();
+	private readonly edgeCache=new Map<string,{left:number;right:number}>();
+	private readonly asciiMonoWidthCache=new Map<FontStyle,boolean>();
 	constructor(readonly context:CanvasRenderingContext2D,readonly metrics:DrawingMetrics,
 		readonly rasterizer:FontRasterizer,readonly engine?:BidiEngine,readonly styles?:Readonly<Partial<Record<FontStyle,FontMetrics>>>){}
-	cssColor(c:Rgb):string {return 'rgb('+[c.red,c.green,c.blue].map(v=>v/65535*100+'%').join(' ')+')';}
+	cssColor(c:Rgb):string {
+		const key=c.red+','+c.green+','+c.blue;
+		let hit=this.colorCache.get(key);
+		if(hit===undefined){
+			hit=`rgb(${c.red/655.35}% ${c.green/655.35}% ${c.blue/655.35}%)`;
+			if(this.colorCache.size<4096)this.colorCache.set(key,hit);
+		}
+		return hit;
+	}
 	private style(attr:number):FontStyle {
 		const italic=Boolean(attr&ITALIC),bold=Boolean(attr&BOLD);
 		const regular=italic?'italic':'normal',heavy=italic?'bold-italic':'bold';
@@ -68,12 +79,17 @@ export class DrawingCairo implements DrawingSurface {
 		return Math.abs(Math.trunc(heavyWidth*100/normalWidth)-100)>10?regular:heavy;
 	}
 	clear(x:number,y:number,w:number,h:number,c:Rgb,alpha=1):void {
-		const ctx=this.context;ctx.save();ctx.globalAlpha=1;ctx.clearRect(x,y,w,h);ctx.restore();
+		const ctx=this.context;
+		ctx.globalAlpha=1;ctx.clearRect(x,y,w,h);
 		this.fillRectangle(x,y,w,h,c,alpha);
 	}
 	fillRectangle(x:number,y:number,w:number,h:number,c:Rgb,alpha=1):void {
-		const ctx=this.context;ctx.save();ctx.globalCompositeOperation='source-over';ctx.globalAlpha=alpha;
-		ctx.fillStyle=this.cssColor(c);ctx.fillRect(Math.trunc(x),Math.trunc(y),Math.trunc(w),Math.trunc(h));ctx.restore();
+		const ctx=this.context;
+		if(ctx.globalCompositeOperation!=='source-over')ctx.globalCompositeOperation='source-over';
+		ctx.globalAlpha=alpha;
+		ctx.fillStyle=this.cssColor(c);
+		ctx.fillRect(Math.trunc(x),Math.trunc(y),Math.trunc(w),Math.trunc(h));
+		if(alpha!==1)ctx.globalAlpha=1;
 	}
 	drawRectangle(x:number,y:number,w:number,h:number,c:Rgb):void {
 		const ctx=this.context;ctx.save();ctx.globalCompositeOperation='source-over';ctx.globalAlpha=1;ctx.strokeStyle=this.cssColor(c);
@@ -94,24 +110,70 @@ export class DrawingCairo implements DrawingSurface {
 			ctx.arc(left+w*3/4,center-w/4,r,Math.PI*3/4,Math.PI/4,true);ctx.stroke();
 		}ctx.restore();
 	}
-	getCharEdges(c:number,columns:number,attr:number):{left:number;right:number} {
+	private getCharEdgesForStyle(c:number,columns:number,style:FontStyle):{left:number;right:number} {
 		const m=this.metrics;
 		if(isLocalGraphic(c))return {left:0,right:m.cellWidth*columns};
-		const width=this.rasterizer.measure(appendToString(c),this.style(attr)).width;
+		const key=style+':'+columns+':'+c;
+		const hit=this.edgeCache.get(key);
+		if(hit)return hit;
+		const width=this.rasterizer.measure(appendToString(c),style).width;
 		const normal=m.font.width*columns,fits=m.cellWidth*columns;
 		const left=width<=normal?m.padding.left+(columns===2?m.padding.right:0):width<=fits?Math.trunc((fits-width)/2):0;
-		return {left,right:left+width};
+		const res={left,right:left+width};
+		if(this.edgeCache.size<4096)this.edgeCache.set(key,res);
+		return res;
+	}
+	getCharEdges(c:number,columns:number,attr:number):{left:number;right:number} {
+		return this.getCharEdgesForStyle(c,columns,this.style(attr));
+	}
+	private canBatchAscii(style:FontStyle):boolean {
+		let hit=this.asciiMonoWidthCache.get(style);
+		if(hit!==undefined)return hit;
+		const m=this.metrics;
+		if(m.cellWidth!==m.font.width||m.padding.left!==0){
+			this.asciiMonoWidthCache.set(style,false);
+			return false;
+		}
+		const wM=this.rasterizer.measure('M',style).width;
+		const wi=this.rasterizer.measure('i',style).width;
+		const w2=this.rasterizer.measure('Mi',style).width;
+		hit=wM===m.cellWidth&&wi===m.cellWidth&&w2===m.cellWidth*2;
+		this.asciiMonoWidthCache.set(style,hit);
+		return hit;
 	}
 	drawText(items:readonly TextRequest[],attr:number,color:Rgb):void {
 		const ctx=this.context,m=this.metrics,style=this.style(attr);
-		ctx.save();ctx.globalCompositeOperation='source-over';ctx.globalAlpha=1;
-		try {for(const item of items){
+		const baselineOff=m.padding.top+m.font.ascent;
+		const fontWidth=this.styles?.[style]?.width??m.font.width;
+		const batchAscii=this.canBatchAscii(style);
+		if(ctx.globalCompositeOperation!=='source-over')ctx.globalCompositeOperation='source-over';
+		ctx.globalAlpha=1;
+		for(let i=0;i<items.length;){
+			const item=items[i];
 			const c=item.mirror?mirrorChar(item.c,item.boxMirror,this.engine):item.c;
 			if(isLocalGraphic(c)){
-				drawGraphic(this,c,color,item.x,item.y,this.styles?.[style]?.width??m.font.width,item.columns);continue;
+				drawGraphic(this,c,color,item.x,item.y,fontWidth,item.columns);
+				i++;
+				continue;
 			}
-			const {left}=this.getCharEdges(c,item.columns,attr);
-			this.rasterizer.draw(ctx,appendToString(c),item.x+left,item.y+m.padding.top+m.font.ascent,style,color);
-		}} finally{ctx.restore();}
+			if(batchAscii&&!item.mirror&&item.columns===1&&c>=0x20&&c<=0x7e){
+				let str=String.fromCharCode(c);
+				let expectedX=item.x+m.cellWidth;
+				let j=i+1;
+				while(j<items.length){
+					const next=items[j];
+					if(next.y!==item.y||next.x!==expectedX||next.mirror||next.columns!==1||next.c<0x20||next.c>0x7e)break;
+					str+=String.fromCharCode(next.c);
+					expectedX+=m.cellWidth;
+					j++;
+				}
+				this.rasterizer.draw(ctx,str,item.x,item.y+baselineOff,style,color);
+				i=j;
+				continue;
+			}
+			const {left}=this.getCharEdgesForStyle(c,item.columns,style);
+			this.rasterizer.draw(ctx,appendToString(c),item.x+left,item.y+baselineOff,style,color);
+			i++;
+		}
 	}
 }

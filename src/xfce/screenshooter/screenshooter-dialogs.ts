@@ -157,6 +157,11 @@ export function screenshooterRegionDialogNew(sd: DialogData, plugin = false): Gt
 }
 export function screenshooterActionsDialogNew(sd: DialogData, applications: readonly Application[], actions: readonly CustomAction[], previewUrl: string, clipboardPersistence: boolean, screenshot?: Uint8Array, previewSize?: {width:number;height:number}): GtkDialog {
 	const dlg=makeDialog([['Help',Response.Help],['Back',Response.Reject],['Cancel',Response.Cancel],['OK',Response.Ok]]);
+	dlg.setProperty('default-width', 560);
+	// Fall back to Save if the remembered action has no available handler.
+	if ((sd.action & Action.Open) && !applications.length) sd.action = Action.Save;
+	if ((sd.action & Action.CustomAction) && !actions.length) sd.action = Action.Save;
+	if ((sd.action & Action.Clipboard) && !clipboardPersistence) sd.action = Action.Save;
 	let outer=dialogMainBox(dlg);
 	const grid=new GtkGrid({'column-spacing':20});
 	outer.packStart(grid,true,true);
@@ -181,16 +186,16 @@ export function screenshooterActionsDialogNew(sd: DialogData, applications: read
 		actionsGrid.attach(clip,0,2);
 		radio=clip;
 	}
-	const open=new GtkRadioButton({group:radio,label:'Open with:',active:Boolean(sd.action&Action.Open),'tooltip-text':'Open the screenshot with the chosen application'});
+	const apps=populateListstore(applications);
+	const open=new GtkRadioButton({group:radio,label:'Open with:',active:Boolean(sd.action&Action.Open)&&apps.length>0,sensitive:apps.length>0,'tooltip-text':apps.length?'Open the screenshot with the chosen application':'No image applications are installed'});
 	open.connect('toggled',()=>cbOpenToggled(open,sd));
 	activateRadio(open,dlg);
 	actionsGrid.attach(open,0,3);
-	const apps=populateListstore(applications);
 	const appCombo=new GtkComboBoxText({'tooltip-text':'Application to open the screenshot'});
 	for (const app of apps) appCombo.append(app.id,app.name);
 	setDefaultItem(appCombo,sd,apps);
 	appCombo.connect('changed',()=>cbComboActiveItemChanged(appCombo,sd,apps));
-	appCombo.setSensitive(open.getActive());
+	appCombo.setSensitive(apps.length>0&&open.getActive());
 	open.connect('toggled',()=>cbToggleSetSensi(open,appCombo));
 	actionsGrid.attach(appCombo,1,3);
 	if (actions.length) {

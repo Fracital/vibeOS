@@ -139,7 +139,8 @@ export class GtkTextView extends GtkWidget {
 		this.textElement.contentEditable=editable?'plaintext-only':'false';
 		this.textElement.setAttribute('aria-readonly',String(!editable));
 		const wrap=this.getProperty<string>('wrap-mode');
-		Object.assign(this.textElement.style,{whiteSpace:wrap==='none'?'pre':'pre-wrap',overflowWrap:wrap==='char'||wrap==='word-char'?'anywhere':'normal',fontFamily:this.getProperty('monospace')?'var(--vgtk-monospace, monospace)':'inherit',paddingLeft:(editable?Number(this.getProperty('left-margin')):0)+'px',paddingRight:(editable?Number(this.getProperty('right-margin')):0)+'px',paddingTop:Number(this.getProperty('top-margin'))+'px',paddingBottom:Number(this.getProperty('bottom-margin'))+'px'});
+		this.element.style.overflowX=wrap==='none'?'auto':'hidden';
+		Object.assign(this.textElement.style,{whiteSpace:wrap==='none'?'pre':'pre-wrap',overflowWrap:wrap==='char'||wrap==='word-char'?'anywhere':'break-word',maxWidth:wrap==='none'?'':'100%',boxSizing:'border-box',fontFamily:this.getProperty('monospace')?'var(--vgtk-monospace, monospace)':'inherit',paddingLeft:(editable?Number(this.getProperty('left-margin')):0)+'px',paddingRight:(editable?Number(this.getProperty('right-margin')):0)+'px',paddingTop:Number(this.getProperty('top-margin'))+'px',paddingBottom:Number(this.getProperty('bottom-margin'))+'px'});
 	}
 	private render():void{
 		if(this.composing||this.applying)return;

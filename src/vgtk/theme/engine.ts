@@ -257,7 +257,13 @@ export class ThemeEngine {
 			if(color===undefined){unsupported.add(token);return token;}
 			return substitute(color,[...seen,name]);
 		});
-		const declarations=async(body:string,path:string,selector=''):Promise<string>=>{
+		const resolvedUrls=new Map<string,Promise<string|undefined>>();
+		const resolveUrlCached=(resource:string):Promise<string|undefined>=>{
+			let p=resolvedUrls.get(resource);
+			if(!p){p=source.resolveUrl(resource);resolvedUrls.set(resource,p);}
+			return p;
+		};
+		const declarations=async(body:string,path:string,selector=''):Promise<string[]>=>{
 			const result:string[]=[];
 			for(const declaration of splitTop(body,';')){
 				const i=declaration.indexOf(':');if(i<0)continue;
@@ -297,14 +303,16 @@ export class ThemeEngine {
 				value=expressions(substitute(value),unsupported);
 				if(key==='background-image'&&/^image\([\s\S]+\)$/.test(value)){const color=value.slice(6,-1);if(parseColor(color))value='linear-gradient('+color+','+color+')';}
 				value=value.replace(/-gtk-scaled\(\s*(url\([^)]*\))\s*,\s*(url\([^)]*\))\s*\)/g,'image-set($1 1x, $2 2x)');
-				const urls=[...value.matchAll(/url\(\s*(?:"([^"]+)"|'([^']+)'|([^\s)]+))\s*\)/g)];
-				for(const match of urls){
-					const url=match[1]??match[2]??match[3];
-					if(url.startsWith('data:'))continue;
-					const resource=resolvePath(path,url);
-					const target=await source.resolveUrl(resource);
-					if(target===undefined){unsupported.add('missing resource: '+resource);value='';break;}
-					value=value.replace(match[0],'url('+JSON.stringify(target)+')');
+				if(value.includes('url(')){
+					const urls=[...value.matchAll(/url\(\s*(?:"([^"]+)"|'([^']+)'|([^\s)]+))\s*\)/g)];
+					for(const match of urls){
+						const url=match[1]??match[2]??match[3];
+						if(url.startsWith('data:'))continue;
+						const resource=resolvePath(path,url);
+						const target=await resolveUrlCached(resource);
+						if(target===undefined){unsupported.add('missing resource: '+resource);value='';break;}
+						value=value.replace(match[0],'url('+JSON.stringify(target)+')');
+					}
 				}
 				if(!value)continue;
 				if(/-gtk-|(?<![\w-])(?:alpha|shade|mix|lighter|darker)\(/.test(value)){unsupported.add(key+': '+value);continue;}
@@ -315,7 +323,7 @@ export class ThemeEngine {
 				if(key==='caret-color')result.push('--vgtk-caret-color:'+value);
 				result.push(key+':'+value);
 			}
-			return result.join(';');
+			return result;
 		};
 		const output:string[]=[];
 		for(const {rule,path} of rules){
@@ -324,7 +332,7 @@ export class ThemeEngine {
 				const name=/^@keyframes\s+([\w-]+)$/.exec(rule.selector)?.[1];
 				if(!name){unsupported.add(rule.selector);continue;}
 				const frames=[];
-				for(const frame of parseRules(rule.body))if(frame.body!==undefined)frames.push(frame.selector+'{'+await declarations(frame.body,path)+'}');
+				for(const frame of parseRules(rule.body))if(frame.body!==undefined)frames.push(frame.selector+'{'+(await declarations(frame.body,path)).join(';')+'}');
 				output.push('@keyframes '+animations.get(name)+'{'+frames.join('')+'}');continue;
 			}
 			if(rule.selector.startsWith('@')){unsupported.add(rule.selector);continue;}
@@ -334,7 +342,7 @@ export class ThemeEngine {
 				// it after :where() is invalid CSS and drops the entire rule.
 				return [':where(.'+scope+') '+translated,':where(.'+scope+')'+translated.replace(/^\*/, '')];
 			});
-			const compiled=splitTop(await declarations(rule.body,path,rule.selector),';').filter(Boolean);
+			const compiled=await declarations(rule.body,path,rule.selector);
 			// GTK CSS outlines are parameters to gtk_render_focus, not an
 			// unconditional border paint. Keep their cascade and metrics
 			// intact, but paint only the keyboard-visible focus owner.

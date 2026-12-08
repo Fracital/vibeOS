@@ -604,8 +604,13 @@ export class TerminalWindow implements TerminalScreenWindow {
 	// nothing.
 	private frameObserver?:MutationObserver;
 	private focusActiveIfReady(frame:Element):void{
+		if(this.destroyed||!frame.classList.contains('vo-active')||frame.classList.contains('vo-window-loading'))return;
+		if((frame as HTMLElement).style.visibility==='hidden')return;
 		const focus=document.activeElement;
-		if(!this.destroyed&&frame.classList.contains('vo-active')&&!frame.classList.contains('vo-window-loading')&&(!focus||!frame.contains(focus)))this.active?.focus();
+		const canvas=this.active?.terminal.canvas;
+		if(focus&&focus===canvas)return;
+		const nonInteractiveContainer=!focus||focus===document.body||!frame.contains(focus)||focus===frame||focus===this.ctx.root||focus===this.gtkWindow.element||focus.classList.contains('vo-content')||focus.classList.contains('vo-titlebar');
+		if(nonInteractiveContainer)this.active?.focus();
 	}
 	private watchFrameActive():void{
 		const frame=this.gtkWindow.element.closest('.vo-window');
@@ -620,6 +625,28 @@ export class TerminalWindow implements TerminalScreenWindow {
 			wasLoading=loading;
 		});
 		this.frameObserver.observe(frame,{attributes:true,attributeFilter:['class']});
+		const onFrameFocus=(e:FocusEvent)=>{
+			if(this.destroyed)return;
+			const target=e.target as HTMLElement|null;
+			if(target&&(target===frame||target===this.ctx.root||target===this.gtkWindow.element||target.classList.contains('vo-content')))
+				queueMicrotask(()=>this.focusActiveIfReady(frame));
+		};
+		const onCanvasBlur=(e:FocusEvent)=>{
+			if(this.destroyed)return;
+			const next=e.relatedTarget as HTMLElement|null;
+			// If focus dropped to nothing/body or a non-interactive frame container while
+			// this terminal window is still the active window and no menu/modal is open,
+			// restore focus to the active VTE canvas.
+			if(!next||next===document.body||next===frame||next===this.ctx.root||next===this.gtkWindow.element||next.classList.contains('vo-content')){
+				queueMicrotask(()=>{
+					if(this.destroyed||!frame.classList.contains('vo-active')||frame.classList.contains('vo-window-loading'))return;
+					if(document.querySelector('.g-menu:not([hidden]), .vo-menu:not([hidden]), [aria-modal="true"]'))return;
+					this.focusActiveIfReady(frame);
+				});
+			}
+		};
+		frame.addEventListener('focusin',onFrameFocus as EventListener,{signal:this.listeners.signal});
+		this.gtkWindow.element.addEventListener('focusout',onCanvasBlur as EventListener,{signal:this.listeners.signal});
 		this.listeners.signal.addEventListener('abort',()=>{this.frameObserver?.disconnect();this.frameObserver=undefined;});
 		if(wasActive&&!wasLoading)queueMicrotask(()=>this.focusActiveIfReady(frame));
 	}

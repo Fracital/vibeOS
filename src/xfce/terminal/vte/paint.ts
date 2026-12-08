@@ -1,6 +1,6 @@
 // VTE 0.76.6 vte.cc draw_cells, draw_rows, paint_cursor.
 // SPDX-License-Identifier: LGPL-3.0-or-later
-import { BOLD,ITALIC,UNDERLINE,STRIKETHROUGH,OVERLINE,BLINK,INVISIBLE,BOXED } from './attr.ts';
+import { BOLD,ITALIC,UNDERLINE,STRIKETHROUGH,OVERLINE,REVERSE,BLINK,INVISIBLE,BOXED } from './attr.ts';
 import { DEFAULT_BG,DEFAULT_FG } from './color-triple.ts';
 import { RingView } from './ringview.ts';
 import { BIDI_BOX_MIRROR,type BidiEngine } from './bidi.ts';
@@ -16,7 +16,7 @@ export interface PaintOptions {
 	cursorShape?:CursorShape;cursorAspectRatio?:number;hyperlinkHover?:number;
 	regexMatch?:(row:number,col:number)=>boolean;
 }
-const isMark=(c:number)=>c!==0&&/\p{M}/u.test(String.fromCodePoint(getBase(c)));
+const isMark=(c:number)=>c>=0x300&&/\p{M}/u.test(String.fromCodePoint(getBase(c)));
 const clamp=(n:number,min:number,max:number)=>Math.max(min,Math.min(max,n));
 const runMask=BOLD|ITALIC|UNDERLINE|STRIKETHROUGH|OVERLINE|BLINK|INVISIBLE;
 export class TerminalPainter {
@@ -74,13 +74,23 @@ export class TerminalPainter {
 		const end=Math.min(t.screen.insertDelta+t.rows,start+Math.ceil((options.usableHeight-this.rowToPixel(start))/m.cellHeight));
 		d.clear(0,0,t.columns*m.cellWidth,options.usableHeight,p.rgbFromIndex(DEFAULT_BG),options.backgroundAlpha??1);
 		this.textToBlink=false;this.prepare(start,end);
+		const reverseImage=t.modesPrivate.enabled('DEC_REVERSE_IMAGE');
+		const hasSelection=t.selection.resolved;
+		const cellBg=(cell:Cell|undefined,row:number,col:number):number=>{
+			if(!reverseImage&&!hasSelection){
+				if(!cell)return DEFAULT_BG;
+				if(!(cell.attr.attr&REVERSE))return cell.attr.back;
+			}
+			return this.colors(cell,row,col)[1];
+		};
 		for(let row=start;row<end;row++){
 			const data=this.ringView.getRow(row),bidi=this.ringView.getBidiRow(row),y=this.rowToPixel(row);
+			if(!data&&!reverseImage&&!hasSelection)continue;
 			let col=0;
 			while(col<t.columns){
-				const logical=bidi.vis2log(col),[,bg]=this.colors(data?.get(logical),row,logical);
+				const logical=bidi.vis2log(col),bg=cellBg(data?.get(logical),row,logical);
 				let j=col+1;
-				for(;j<t.columns;j++){const l=bidi.vis2log(j);if(this.colors(data?.get(l),row,l)[1]!==bg)break;}
+				for(;j<t.columns;j++){const l=bidi.vis2log(j);if(cellBg(data?.get(l),row,l)!==bg)break;}
 				if(bg!==DEFAULT_BG)d.fillRectangle(col*m.cellWidth,y,(j-col)*m.cellWidth,m.cellHeight,p.rgbFromIndex(bg));
 				col=j;
 			}
@@ -109,14 +119,15 @@ export class TerminalPainter {
 				lcol=j;
 			}flush();
 		}
-		this.paintCursor(options);
+		const cursorRow=t.screen.cursor.row;
+		this.paintCursor(options,cursorRow>=start&&cursorRow<end);
 	}
-	paintCursor(options:PaintOptions):void {
+	paintCursor(options:PaintOptions,prepared=false):void {
 		const t=this.terminal,d=this.draw,m=d.metrics,p=t.palette;
 		if(!t.modesPrivate.enabled('DEC_TEXT_CURSOR')||options.imPreeditActive||t.focused&&options.cursorBlinkState===false)return;
 		let {col:lcol,row}=t.screen.cursor;const y=this.rowToPixel(row),w=m.cellWidth,h=m.cellHeight;
 		if(lcol<0||lcol>=t.columns||y-1>=options.usableHeight+Math.min(options.bottomPadding??0,1))return;
-		this.prepare(row,row+1);
+		if(!prepared)this.prepare(row,row+1);
 		const data=this.ringView.getRow(row),bidi=this.ringView.getBidiRow(row);
 		let cell=data?.get(lcol);
 		while(cell?.attr.fragment()&&cell.c!==9&&lcol>0)cell=data?.get(--lcol);

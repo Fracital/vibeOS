@@ -64,28 +64,114 @@ function scaleReal(src:Pixbuf,width:number,height:number,scaleX:number,scaleY:nu
   }
   return result;
  }
- const fx=dimension(scaleX,mode),fy=dimension(scaleY,mode),weights=table(fx,fy),n=fx.n*fy.n;
+ const fx=dimension(scaleX,mode),fy=dimension(scaleY,mode),weights=table(fx,fy),fxn=fx.n,fyn=fy.n,n=fxn*fyn;
  const offX=Math.floor(fx.offset*SHIFT),offY=Math.floor(fy.offset*SHIFT);
- for(let y=0;y<height;y++){
-  const ypos=y*stepY+offY,sy=Math.floor(ypos/SHIFT),rowPhase=(Math.floor(ypos/4096)&15)*SUB;
-  for(let x=0;x<width;x++){
-   const xpos=x*stepX+offX,sx=Math.floor(xpos/SHIFT),wi=(rowPhase+(Math.floor(xpos/4096)&15))*n;
-   let r=0,g=0,b=0,a=0;
-   for(let i=0;i<fy.n;i++){
-    const row=clamp(sy+i,0,sh-1)*sw;
-    for(let j=0;j<fx.n;j++){
-     const q=(row+clamp(sx+j,0,sw-1))*4,w=weights[wi+i*fx.n+j]*(hasAlpha?data[q+3]:1);
-     r+=w*data[q];g+=w*data[q+1];b+=w*data[q+2];a+=w;
+ const rowBases=new Int32Array(fyn);
+ const sw4=sw*4,maxX=sw-fxn;
+ if(!hasAlpha){
+  const roundAdd=fxn===2&&fyn===2?0x8000:0xffff;
+  for(let y=0;y<height;y++){
+   const ypos=y*stepY+offY,sy=Math.floor(ypos/SHIFT),rowPhase=(Math.floor(ypos/4096)&15)*SUB;
+   for(let i=0;i<fyn;i++){const ry=sy+i;rowBases[i]=(ry<0?0:ry>=sh?sh-1:ry)*sw4;}
+   let p=y*width*4;
+   const r0=rowBases[0],r1=fyn>1?rowBases[1]:0,r2=fyn>2?rowBases[2]:0;
+   for(let x=0;x<width;x++,p+=4){
+    const xpos=x*stepX+offX,sx=Math.floor(xpos/SHIFT),wi=(rowPhase+(Math.floor(xpos/4096)&15))*n;
+    if(sx>=0&&sx<=maxX){
+     const sx4=sx<<2;
+     let r=0,g=0,b=0;
+     if(fxn===2&&fyn===2){
+      const q0=r0+sx4,q1=r1+sx4;
+      const w0=weights[wi],w1=weights[wi+1],w2=weights[wi+2],w3=weights[wi+3];
+      r=w0*data[q0]+w1*data[q0+4]+w2*data[q1]+w3*data[q1+4];
+      g=w0*data[q0+1]+w1*data[q0+5]+w2*data[q1+1]+w3*data[q1+5];
+      b=w0*data[q0+2]+w1*data[q0+6]+w2*data[q1+2]+w3*data[q1+6];
+     }else if(fxn===3&&fyn===3){
+      const q0=r0+sx4,q1=r1+sx4,q2=r2+sx4;
+      const w0=weights[wi],w1=weights[wi+1],w2=weights[wi+2],w3=weights[wi+3],w4=weights[wi+4],w5=weights[wi+5],w6=weights[wi+6],w7=weights[wi+7],w8=weights[wi+8];
+      r=w0*data[q0]+w1*data[q0+4]+w2*data[q0+8]+w3*data[q1]+w4*data[q1+4]+w5*data[q1+8]+w6*data[q2]+w7*data[q2+4]+w8*data[q2+8];
+      g=w0*data[q0+1]+w1*data[q0+5]+w2*data[q0+9]+w3*data[q1+1]+w4*data[q1+5]+w5*data[q1+9]+w6*data[q2+1]+w7*data[q2+5]+w8*data[q2+9];
+      b=w0*data[q0+2]+w1*data[q0+6]+w2*data[q0+10]+w3*data[q1+2]+w4*data[q1+6]+w5*data[q1+10]+w6*data[q2+2]+w7*data[q2+6]+w8*data[q2+10];
+     }else{
+      let wIdx=wi;
+      for(let i=0;i<fyn;i++){
+       let q=rowBases[i]+sx4;
+       for(let j=0;j<fxn;j++,q+=4){
+        const w=weights[wIdx++];
+        r+=w*data[q];g+=w*data[q+1];b+=w*data[q+2];
+       }
+      }
+     }
+     dest[p]=(r+roundAdd)>>16;dest[p+1]=(g+roundAdd)>>16;dest[p+2]=(b+roundAdd)>>16;dest[p+3]=255;
+    }else{
+     let r=0,g=0,b=0,wIdx=wi;
+     for(let i=0;i<fyn;i++){
+      const rb=rowBases[i];
+      for(let j=0;j<fxn;j++){
+       const cx=sx+j,q=rb+(cx<0?0:cx>=sw?sw-1:cx)*4,w=weights[wIdx++];
+       r+=w*data[q];g+=w*data[q+1];b+=w*data[q+2];
+      }
+     }
+     // process_pixel at clipped horizontal edges uses its separate 24-bit rounding.
+     dest[p]=Math.floor((r*255+0xffffff)/0x1000000);
+     dest[p+1]=Math.floor((g*255+0xffffff)/0x1000000);
+     dest[p+2]=Math.floor((b*255+0xffffff)/0x1000000);
+     dest[p+3]=255;
     }
    }
-   const p=(y*width+x)*4;
-   if(hasAlpha){if(a){if(a===0xff0000){dest[p]=r/a;dest[p+1]=g/a;dest[p+2]=b/a;}else{const reciprocal=1/a;dest[p]=r*reciprocal;dest[p+1]=g*reciprocal;dest[p+2]=b*reciprocal;}dest[p+3]=Math.floor(a/SHIFT);}}
-   else{
-    // scale_line_22_33 uses round-to-nearest; the general line uses ceil.
-    // process_pixel at clipped horizontal edges uses its separate 24-bit rounding.
-    const edge=sx<0||sx+fx.n>sw;
-    const rgb=(v:number)=>edge?Math.floor((v*255+0xffffff)/0x1000000):Math.floor((v+(fx.n===2&&fy.n===2?0x8000:0xffff))/SHIFT);
-    dest[p]=rgb(r);dest[p+1]=rgb(g);dest[p+2]=rgb(b);dest[p+3]=255;
+  }
+  return result;
+ }
+ for(let y=0;y<height;y++){
+  const ypos=y*stepY+offY,sy=Math.floor(ypos/SHIFT),rowPhase=(Math.floor(ypos/4096)&15)*SUB;
+  for(let i=0;i<fyn;i++){const ry=sy+i;rowBases[i]=(ry<0?0:ry>=sh?sh-1:ry)*sw4;}
+  let p=y*width*4;
+  const r0=rowBases[0],r1=fyn>1?rowBases[1]:0,r2=fyn>2?rowBases[2]:0;
+  for(let x=0;x<width;x++,p+=4){
+   const xpos=x*stepX+offX,sx=Math.floor(xpos/SHIFT),wi=(rowPhase+(Math.floor(xpos/4096)&15))*n;
+   let r=0,g=0,b=0,a=0;
+   if(sx>=0&&sx<=maxX){
+    const sx4=sx<<2;
+    if(fxn===2&&fyn===2){
+     const q0=r0+sx4,q1=r1+sx4;
+     const w0=weights[wi]*data[q0+3],w1=weights[wi+1]*data[q0+7],w2=weights[wi+2]*data[q1+3],w3=weights[wi+3]*data[q1+7];
+     r=w0*data[q0]+w1*data[q0+4]+w2*data[q1]+w3*data[q1+4];
+     g=w0*data[q0+1]+w1*data[q0+5]+w2*data[q1+1]+w3*data[q1+5];
+     b=w0*data[q0+2]+w1*data[q0+6]+w2*data[q1+2]+w3*data[q1+6];
+     a=w0+w1+w2+w3;
+    }else if(fxn===3&&fyn===3){
+     const q0=r0+sx4,q1=r1+sx4,q2=r2+sx4;
+     const w0=weights[wi]*data[q0+3],w1=weights[wi+1]*data[q0+7],w2=weights[wi+2]*data[q0+11];
+     const w3=weights[wi+3]*data[q1+3],w4=weights[wi+4]*data[q1+7],w5=weights[wi+5]*data[q1+11];
+     const w6=weights[wi+6]*data[q2+3],w7=weights[wi+7]*data[q2+7],w8=weights[wi+8]*data[q2+11];
+     r=w0*data[q0]+w1*data[q0+4]+w2*data[q0+8]+w3*data[q1]+w4*data[q1+4]+w5*data[q1+8]+w6*data[q2]+w7*data[q2+4]+w8*data[q2+8];
+     g=w0*data[q0+1]+w1*data[q0+5]+w2*data[q0+9]+w3*data[q1+1]+w4*data[q1+5]+w5*data[q1+9]+w6*data[q2+1]+w7*data[q2+5]+w8*data[q2+9];
+     b=w0*data[q0+2]+w1*data[q0+6]+w2*data[q0+10]+w3*data[q1+2]+w4*data[q1+6]+w5*data[q1+10]+w6*data[q2+2]+w7*data[q2+6]+w8*data[q2+10];
+     a=w0+w1+w2+w3+w4+w5+w6+w7+w8;
+    }else{
+     let wIdx=wi;
+     for(let i=0;i<fyn;i++){
+      let q=rowBases[i]+sx4;
+      for(let j=0;j<fxn;j++,q+=4){
+       const w=weights[wIdx++]*data[q+3];
+       if(w){r+=w*data[q];g+=w*data[q+1];b+=w*data[q+2];a+=w;}
+      }
+     }
+    }
+   }else{
+    let wIdx=wi;
+    for(let i=0;i<fyn;i++){
+     const rb=rowBases[i];
+     for(let j=0;j<fxn;j++){
+      const cx=sx+j,q=rb+(cx<0?0:cx>=sw?sw-1:cx)*4,w=weights[wIdx++]*data[q+3];
+      if(w){r+=w*data[q];g+=w*data[q+1];b+=w*data[q+2];a+=w;}
+     }
+    }
+   }
+   if(a){
+    if(a===0xff0000){dest[p]=r/a;dest[p+1]=g/a;dest[p+2]=b/a;}
+    else{const reciprocal=1/a;dest[p]=r*reciprocal;dest[p+1]=g*reciprocal;dest[p+2]=b*reciprocal;}
+    dest[p+3]=a>>16;
    }
   }
  }

@@ -2097,7 +2097,54 @@ export class BrowserWindow extends EventEmitterShim {
 				} else if (this.backgroundColor) {
 					frame.style.backgroundColor = this.backgroundColor;
 				}
+				let spaFallbackRetried = false;
 				frame.addEventListener?.('load', () => {
+					// Guard against SPA fallback serving vibeOS index.html inside the app iframe
+					// when the app Service Worker did not intercept the navigation.
+					try {
+						const doc = frame.contentDocument;
+						const loadedVibeos =
+							Boolean(doc?.querySelector('#vibeos-desktop, .vo-desktop, .xfce4-panel, #desktop')) ||
+							/\bvibeOS\b/i.test(doc?.title || '');
+						if (loadedVibeos && sameOriginIframeUrl.startsWith('/electron-apps/vscode/app/')) {
+							frame.src = 'about:blank';
+							if (!spaFallbackRetried && 'serviceWorker' in navigator) {
+								spaFallbackRetried = true;
+								void navigator.serviceWorker
+									.register('/electron-apps/vscode/app/sw.js', {
+										scope: '/electron-apps/vscode/app/',
+										updateViaCache: 'none',
+									})
+									.then((reg) => {
+										const w = reg.installing ?? reg.waiting ?? reg.active;
+										if (!w || w.state === 'activated') return;
+										return new Promise<void>((resolve) => {
+											const t = window.setTimeout(resolve, 4000);
+											w.addEventListener('statechange', () => {
+												if (w.state === 'activated' || w.state === 'redundant') {
+													window.clearTimeout(t);
+													resolve();
+												}
+											});
+										});
+									})
+									.catch(() => {})
+									.finally(() => {
+										if (!this.destroyed && frame.isConnected) {
+											frame.src = frameUrl;
+										}
+									});
+								return;
+							}
+							frame.srcdoc =
+								'<!doctype html><html><body style="margin:0;padding:24px;background:#1e1e1e;color:#d4d4d4;font:14px/1.5 system-ui,sans-serif">' +
+								'<h3 style="margin:0 0 8px;color:#fff">Visual Studio Code Service Worker unavailable</h3>' +
+								'<p style="margin:0">Reload vibeOS with a normal refresh (not hard refresh) so the VS Code Service Worker can serve the workbench.</p></body></html>';
+							return;
+						}
+					} catch {
+						// Ignore cross-origin frames.
+					}
 					void import('../vgtk/platform/xdgPortal')
 						.then((portal) => {
 							try {

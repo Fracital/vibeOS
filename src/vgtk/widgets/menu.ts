@@ -30,6 +30,10 @@ function keyboardTrigger(trigger:Event|undefined):boolean{
 	return trigger.type==='contextmenu'&&mouse.button===0&&!mouse.ctrlKey;
 }
 const currentEvent=(document:Document)=>(document.defaultView as unknown as {event?:Event}|null)?.event;
+const openMenus = new Set<GtkMenu>();
+function syncMenuOpenState(doc: Document | null | undefined): void {
+	doc?.body?.classList.toggle('vo-menu-open', openMenus.size > 0);
+}
 
 export class GtkMenu extends GtkContainer {
 	private popupListeners?: AbortController;
@@ -169,7 +173,7 @@ export class GtkMenu extends GtkContainer {
 				this.surface=document.createElement('div');
 				this.surface.className='g-window background csd popup vgtk-menu-surface';
 				this.decoration=document.createElement('div');this.decoration.className='g-decoration';
-				Object.assign(this.surface.style,{position:'fixed',display:'flex',flexDirection:'column',zIndex:'10000',pointerEvents:'none',boxSizing:'content-box',margin:'0',border:'0',background:'transparent',backgroundColor:'transparent',boxShadow:'none'});
+				Object.assign(this.surface.style,{position:'fixed',display:'flex',flexDirection:'column',width:'max-content',zIndex:'10000',pointerEvents:'none',boxSizing:'content-box',margin:'0',border:'0',background:'transparent',backgroundColor:'transparent',boxShadow:'none'});
 				Object.assign(this.decoration.style,{position:'absolute',margin:'0',pointerEvents:'none'});
 				this.surface.append(this.decoration,this.element);
 				Object.assign(this.element.style,{position:'relative',left:'auto',top:'auto',zIndex:'1',pointerEvents:'auto',margin:'0'});
@@ -184,9 +188,14 @@ export class GtkMenu extends GtkContainer {
 			Object.assign(this.decoration!.style,{top:e.top+'px',right:e.right+'px',bottom:e.bottom+'px',left:e.left+'px'});
 		}else if (!this.element.isConnected) document.body.append(this.element);
 		this.showAll();
+		openMenus.add(this);
+		syncMenuOpenState(document);
 		this.layout(x,y,menuAnchor);
 		this.popupListeners?.abort();
 		this.popupListeners = new AbortController();
+		document.defaultView?.addEventListener('blur', () => {
+			if (this.getProperty('visible')) this.popdown();
+		}, { signal: this.popupListeners.signal });
 		document.addEventListener('pointerdown', event => {
 			if (this.containsPopup(event.target as Node)) return;
 			const anchor = this.anchorWidget?.element;
@@ -236,6 +245,9 @@ export class GtkMenu extends GtkContainer {
 	// the measuring and placing half of gtk_menu_position
 	private layout(x:number,y:number,menuAnchor:MenuAnchor):void{
 		const document=this.element.ownerDocument;
+		const view = document.defaultView!, surface=this.surface??this.element;
+		surface.style.left='0px';
+		surface.style.top='0px';
 		this.element.style.width='max-content';
 		this.element.style.maxWidth='calc(100vw - 2px)';
 		refreshPangoNaturalSize(this.element);
@@ -244,14 +256,30 @@ export class GtkMenu extends GtkContainer {
 		// gtk_menu_item_allocate subtracts only the leading toggle and any
 		// real submenu arrow. Keep that measured menu width while allocating
 		// the full remaining child rectangle (including accelerator space).
-		this.element.style.width=getComputedStyle(this.element).width;
+		const measuredWidth = Math.ceil(parseFloat(getComputedStyle(this.element).width));
+		this.element.style.width = Number.isFinite(measuredWidth) && measuredWidth > 0 ? measuredWidth + 'px' : getComputedStyle(this.element).width;
 		for(const item of items)item.allocateChild();
 		const rect = this.element.getBoundingClientRect();
 		const [ax, ay] = anchor(new DOMRect(0, 0, rect.width, rect.height), menuAnchor);
-		const view = document.defaultView!,surface=this.surface??this.element;
 		const bounds=surface.getBoundingClientRect();
-		surface.style.left = (Math.max(0, Math.min(x - ax, view.innerWidth - rect.width)) - (rect.left-bounds.left)) + 'px';
-		surface.style.top = (Math.max(0, Math.min(y - ay, view.innerHeight - rect.height)) - (rect.top-bounds.top)) + 'px';
+		let targetX = x - ax;
+		let targetY = y - ay;
+		if (this.owner) {
+			const ownerRect = this.owner.element.getBoundingClientRect();
+			// Open submenus beside the parent item, flipping left when there is
+			// not enough room on the right so the submenu never covers the parent.
+			targetX = ownerRect.right + rect.width <= view.innerWidth
+				? ownerRect.right
+				: Math.max(0, ownerRect.left - rect.width);
+			targetY = ownerRect.top;
+		} else if (!this.anchorWidget) {
+			if (targetX + rect.width > view.innerWidth && x - rect.width >= 0) targetX = x - rect.width;
+			if (targetY + rect.height > view.innerHeight && y - rect.height >= 0) targetY = y - rect.height;
+		}
+		const finalX = Math.max(0, Math.min(targetX, view.innerWidth - rect.width));
+		const finalY = Math.max(0, Math.min(targetY, view.innerHeight - rect.height));
+		surface.style.left = Math.round(finalX - (rect.left - bounds.left)) + 'px';
+		surface.style.top = Math.round(finalY - (rect.top - bounds.top)) + 'px';
 	}
 	// gtk_menu_reposition: an open (drawable) menu whose contents changed is
 	// measured and placed again against the anchor it was popped up at
@@ -281,7 +309,7 @@ export class GtkMenu extends GtkContainer {
 		for(const item of items)item.allocateColumns(toggle,accel);
 		return items;
 	}
-	private containsPopup(node: Node): boolean { return this.element.contains(node) || Boolean(this.submenu?.containsPopup(node)); }
+	containsPopup(node: Node): boolean { return this.element.contains(node) || Boolean(this.submenu?.containsPopup(node)); }
 	// trigger is gtk_menu_popup_at_pointer's trigger_event; it defaults
 	// to the event being dispatched, as gtk_get_current_event.
 	popupAtPointer(event: {clientX: number; clientY: number;target?:EventTarget|null},owner?:GtkWidget,trigger?:Event): void {
@@ -307,6 +335,8 @@ export class GtkMenu extends GtkContainer {
 		if(keyboard)menu.selectItem(menu.items()[0]);
 	}
 	popdown(): void {
+		openMenus.delete(this);
+		syncMenuOpenState(this.element.ownerDocument);
 		if (!this.getProperty('visible')) return;
 		this.submenu?.popdown(); this.submenu = undefined;
 		this.selected?.element.removeAttribute('data-vgtk-menu-selected');this.selected=undefined;
@@ -334,7 +364,7 @@ export class GtkMenu extends GtkContainer {
 		this.popdownChain();
 		if (bar && !(bar instanceof GtkMenu) && typeof bar.deactivate === 'function') bar.deactivate();
 	}
-	override dispose(): void { this.popupListeners?.abort(); this.submenu?.popdown();this.surface?.remove(); super.dispose(); }
+	override dispose(): void { openMenus.delete(this); syncMenuOpenState(this.element.ownerDocument); this.popupListeners?.abort(); this.submenu?.popdown();this.surface?.remove(); super.dispose(); }
 }
 
 export class GtkMenuItem extends GtkBin {

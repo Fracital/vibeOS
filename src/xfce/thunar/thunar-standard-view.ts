@@ -13,6 +13,8 @@ import { ThunarTreeViewModel, type FileRow, type FileRowMetadata } from './thuna
 import { ThunarColumnModel } from './thunar-column-model';
 import {launchDefaultHandler} from './thunar-file-applications';
 import { ThunarFileMetadata } from './thunar-file-metadata';
+import { ThunarContentTypes } from './thunar-content-types';
+import { createExecutePolicy, executeThunarFile } from './thunar-launcher';
 import { ThunarPreferences, readLegacyConfiguration } from './thunar-preferences';
 import { columns, zoomLevelToIconSize, zoomLevels, type ThunarColumn } from './thunar-enum-types';
 import { formatSize, getStatusbarTextForFiles, getStatusbarTextForSingleFile } from './thunar-util';
@@ -415,6 +417,7 @@ export interface StandardViewResources {
 	readonly folders:ThunarFolderCache;
 	readonly preferences:ThunarPreferences;
 	readonly metadata:ThunarFileMetadata;
+	readonly types:ThunarContentTypes;
 	readonly home:string;
 	readonly scale:()=>number;
 	// set by the window: shows the application chooser for a file without a
@@ -429,6 +432,7 @@ export interface StandardViewSession extends WorkerProgram {
 	readonly folders:ThunarFolderCache;
 	readonly preferences:ThunarPreferences;
 	readonly metadata:ThunarFileMetadata;
+	readonly types:ThunarContentTypes;
 	readonly home:string;
 	readonly scale:()=>number;
 	receive(message:ProgramMessage):Promise<void>;
@@ -447,9 +451,10 @@ export async function createStandardViewResources(context:WorkerContext):Promise
 	const trashFs=withLocalTrashFs(services.fs,dataHome);
 	const files=new ThunarFileCache(trashFs),folders=new ThunarFolderCache(trashFs,files);
 	const metadata=new ThunarFileMetadata(services.fs,services.icons,services.env);
+	const types=new ThunarContentTypes(services,metadata);
 	const scale=()=>services.display.monitors().find(m=>m.id===services.display.activeMonitor())?.scale??1;
 	const lifetime:PoolLifetime={services,refs:0,closed:false,finalize:()=>{folders.dispose();files.dispose();preferences.dispose()}};
-	const resources:StandardViewResources={files,folders,preferences,metadata,home,scale,dispose(){
+	const resources:StandardViewResources={files,folders,preferences,metadata,types,home,scale,dispose(){
 		if(lifetime.closed)return;
 		lifetime.closed=true;
 		if(!lifetime.refs)lifetime.finalize();
@@ -470,7 +475,19 @@ export async function createStandardViewSession(context:WorkerContext,shared?:St
 	const send=(type:string,payload?:CloneValue)=>{if(!disposed)context.send(type,payload)};
 	const error=(error:unknown)=>send('error',error instanceof Error?error.message:String(error));
 	const statfs=services.fs.statfs;
-	const view=new ThunarStandardView({files,folders,preferences,metadata,home,scale,launch:async uri=>{if(services.appInfo){const file=await files.getForUri(uri);if(await resources.chooserForFile?.(file))return;await launchDefaultHandler(file,services.appInfo,{contentType:async f=>f.getContentType(),contentTypeEquals:(a,b)=>metadata.contentTypeEquals(a,b)})}else await services.launcher.openUri(uri)},error,freeSpace:statfs?async path=>{const value=(await statfs.call(services.fs,path)).freeBytes;return value===null?undefined:value}:undefined});
+	const view=new ThunarStandardView({files,folders,preferences,metadata,home,scale,launch:async uri=>{
+		const file=await files.getForUri(uri);
+		const policy=await createExecutePolicy({env:services.env,prefs:preferences,metadata,types:resources.types});
+		const executable=await files.canExecute(file,policy);
+		if(executable.canExecute){
+			await executeThunarFile({files,fs:services.fs,env:services.env,launcher:services.launcher,policy},file,null,false,[]);
+			return;
+		}
+		if(services.appInfo){
+			if(await resources.chooserForFile?.(file))return;
+			await launchDefaultHandler(file,services.appInfo,{contentType:f=>metadata.contentType(f),contentTypeEquals:(a,b)=>metadata.contentTypeEquals(a,b)});
+		}else await services.launcher.openUri(uri);
+	},error,freeSpace:statfs?async path=>{const value=(await statfs.call(services.fs,path)).freeBytes;return value===null?undefined:value}:undefined});
 	view.connect('state-changed',(_sender,state:StandardViewState)=>send('state',state as unknown as CloneValue));
 	const stopScale=services.display.subscribe(()=>view.requestMetadata());
 	const stopIcons=services.icons.subscribe(()=>view.requestMetadata());

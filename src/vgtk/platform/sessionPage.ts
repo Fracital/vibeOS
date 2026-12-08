@@ -351,8 +351,18 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			if(!dead&&el.isConnected){
 				beforeReveal?.();
 				el.classList.remove('vo-window-loading');
-				if(el.classList.contains('vo-active')&&!el.contains(document.activeElement)){
-					el.querySelector<HTMLElement>('.vte-terminal canvas[tabindex], canvas[tabindex="0"], .g-textview .g-text[contenteditable="plaintext-only"], .g-textview .g-text[contenteditable="true"]')?.focus({preventScroll:true});
+				const activeEl=document.activeElement;
+				const needsFocus=!activeEl||activeEl===document.body||!el.contains(activeEl)||activeEl===el||activeEl.classList.contains('vo-content');
+				if(el.classList.contains('vo-active')&&needsFocus){
+					const target=el.querySelector<HTMLElement>('.vte-terminal canvas[tabindex], canvas[tabindex="0"], .g-textview .g-text[contenteditable="plaintext-only"], .g-textview .g-text[contenteditable="true"]');
+					if(target){
+						if(el.style.visibility==='hidden'){
+							requestAnimationFrame(()=>{
+								if(!dead&&el.isConnected&&el.classList.contains('vo-active')&&el.style.visibility!=='hidden')
+									target.focus({preventScroll:true});
+							});
+						}else target.focus({preventScroll:true});
+					}
 				}
 			}
 		};

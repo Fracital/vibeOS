@@ -178,6 +178,15 @@ const onMonitor = async (bridge: Bridge, line: string): Promise<void> => {
 	const kind = kindOf(change.path);
 	if (!kind) return;
 	if (kind === 'strings') {
+		// If this monitor event is the echo of our own write and no newer HTML
+		// write is queued, consume the echo directly without spawning a
+		// redundant xfconf-query process just to read back what we wrote.
+		const expected = bridge.echoes.get(change.path);
+		if (change.value !== null && expected?.length && !bridge.queue.has(change.path)) {
+			expected.shift();
+			if (!expected.length) bridge.echoes.delete(change.path);
+			return;
+		}
 		// _xfconf_string_from_gvalue () has no text for an array: read it
 		applyNative(bridge, change.path, change.value === null ? [] : ((await readArray(bridge, change.path)) ?? undefined));
 		return;
@@ -255,7 +264,10 @@ const start = async (session: VibeosSessionApi): Promise<void> => {
 	// already show some of them, which applyNative takes as no-ops
 	startMonitor(bridge, ['-c', 'xfwm4', '-m', '-v'], (line) => void onMonitor(bridge, line));
 	let shortcutTimer = 0;
-	startMonitor(bridge, ['-c', 'xfce4-keyboard-shortcuts', '-m'], () => {
+	startMonitor(bridge, ['-c', 'xfce4-keyboard-shortcuts', '-m'], (line) => {
+		// Ignore startup banner lines ("Start monitoring channel ..."): only
+		// real property changes trigger a re-read of the shortcut tree.
+		if (!/^(?:set|reset): \//.test(line)) return;
 		// one dialog action writes many properties (a reset of the tree):
 		// read the tree once they are done
 		window.clearTimeout(shortcutTimer);
@@ -271,7 +283,7 @@ const start = async (session: VibeosSessionApi): Promise<void> => {
 			{ channel: 'xfwm4' }
 		)
 	);
-	const listed = await session.xfconfQuery(['-c', 'xfwm4', '-lv']);
+	const [listed] = await Promise.all([session.xfconfQuery(['-c', 'xfwm4', '-lv']), readShortcuts(session)]);
 	if (bridge.stopped) return;
 	const native = listed.code === 0 ? parseListing(listed.stdout) : new Map<string, string>();
 	let writes = 0;
@@ -288,7 +300,6 @@ const start = async (session: VibeosSessionApi): Promise<void> => {
 		writes++;
 	}
 	if (writes) console.info(`vibeOS xfwm4 bridge: wrote ${writes} xfwm4 options to xfconfd`);
-	await readShortcuts(session);
 };
 
 export const stopXfwmBridge = (): void => {

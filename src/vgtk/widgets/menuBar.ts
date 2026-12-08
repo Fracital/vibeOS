@@ -88,8 +88,9 @@ export class GtkMenuBar extends GtkContainer {
 			this.focusedBefore=active instanceof HTMLElement&&!this.element.contains(active)?active:undefined;
 			this.grab=new AbortController();
 			this.element.ownerDocument.addEventListener('pointerdown',event=>{
-				if(!this.element.contains(event.target as Node)&&!this.selected?.getSubmenu()?.element.contains(event.target as Node))this.deactivate();
+				if(!this.element.contains(event.target as Node)&&!this.selected?.getSubmenu()?.containsPopup(event.target as Node))this.deactivate();
 			},{capture:true,signal:this.grab.signal});
+			this.element.ownerDocument.defaultView?.addEventListener('blur',()=>{this.deactivate();},{signal:this.grab.signal});
 		}
 		this.selected?.element.removeAttribute('data-vgtk-menu-selected');
 		this.selected?.getSubmenu()?.popdown();

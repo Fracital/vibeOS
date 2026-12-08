@@ -307,7 +307,7 @@ export const installJobControl = (manager: ProcessManager, fs: FSBackend, vfs: G
 			return false;
 		}
 		dispatch(record, signal);
-		return false;
+		return Boolean(listening.get(record.pid)?.has(signal));
 	};
 	const hangupJobs = (shell: number): void => {
 		const list = [...(jobs.get(shell) ?? [])];

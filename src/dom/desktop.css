@@ -309,13 +309,24 @@ html #vibeos-root[data-xfwm-engine] .vo-windows > .vo-window:not(.vo-window-chro
 	background: transparent;
 }
 
-/* a minimized window keeps its layout box, unseen and (inert) out of reach: a frame without
-   one loses its scroll position and its focus */
+/* Hide minimized and Show Desktop windows immediately so native and overlay
+   scrollbars inside them cannot linger after the frame disappears. */
 .vo-window[hidden] {
-	visibility: hidden;
-	opacity: 0;
-	pointer-events: none;
-	transition: none;
+	display: none !important;
+	visibility: hidden !important;
+	opacity: 0 !important;
+	pointer-events: none !important;
+	transition: none !important;
+}
+
+/* Keep iframes from swallowing pointer events during window drags, resizes,
+   open menus, or when clicking an inactive iframe window to focus it. */
+body.vo-dragging iframe,
+body.vo-resizing iframe,
+body.vo-menu-open iframe,
+body.vo-desktop-menu-open iframe,
+.vo-window:not(.vo-active) iframe {
+	pointer-events: none !important;
 }
 
 .vo-window.vo-window-closing {
@@ -722,13 +733,26 @@ html[data-xfwm-compositing='true'] > body > .vgtk-menu-surface {
 	opacity: var(--xfwm-popup-opacity);
 }
 html > body > .vgtk-menu-surface {
+	width: max-content;
 	background: transparent !important;
 	background-color: transparent !important;
 	box-shadow: none !important;
 }
+html > body > .vgtk-menu-surface > .g-decoration {
+	border-radius: 4px;
+}
 :where(html > body > .vgtk-menu-surface > .g-menu) {
 	background-color: var(--vgtk-color-theme_base_color, var(--gtk-menu-bg, #2f343f));
 	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
+}
+html > body > .vgtk-menu-surface > .g-menu {
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, rgba(0, 0, 0, 0.22)));
+	border-radius: 4px;
+	overflow: hidden;
+	box-sizing: border-box;
+}
+html > body > .vgtk-menu-surface:not(.vgtk-menubar-popup) > .g-menu {
+	padding: 4px 0;
 }
 .vgtk-menu-surface .g-menu > .g-menuitem > .g-image {
 	max-width: 16px;

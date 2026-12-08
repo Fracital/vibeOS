@@ -1036,7 +1036,6 @@ export function pluginOrderItems(providers:readonly (readonly ThunarxMenuItem[])
 // ---------------------------------------------------------------------------
 // what an activation the port cannot run yet reports, by action name
 export const notPortedActions:Readonly<Record<string,string>>={
-	'execute':'Executing files (thunar_action_manager_execute_files and thunar_file_execute from a window)',
 	'edit-launcher':'The launcher editor (thunar_action_manager_action_edit_launcher, plugins/thunar-apr)',
 	'open-location':'Open Item Location (search results, thunar_window_open_files_in_location)',
 	'sendto-shortcuts':'Adding bookmarks (thunar_action_manager_action_add_shortcuts, thunar_shortcuts_model_add)',

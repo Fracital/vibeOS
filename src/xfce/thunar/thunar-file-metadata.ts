@@ -61,6 +61,62 @@ const decodeXml = (value:string) => value.replace(/&(amp|lt|gt|quot|apos|#\d+|#x
 	}
 	return ({amp:'&',lt:'<',gt:'>',quot:'"',apos:"'"} as Record<string,string>)[key]??_match;
 });
+const SYSTEM_BIN_DIRS = ['/bin/', '/usr/bin/', '/sbin/', '/usr/sbin/', '/usr/local/bin/', '/usr/local/sbin/'] as const;
+const MAX_SNIFF_BYTES = 2 * 1024 * 1024;
+const fallbackDescriptions: Readonly<Record<string, string>> = {
+	'inode/directory': 'folder',
+	'application/octet-stream': 'unknown',
+	'application/x-executable': 'Executable',
+	'application/x-shellscript': 'shell script',
+	'text/x-python3': 'Python 3 script',
+	'text/x-python': 'Python script',
+	'application/javascript': 'JavaScript program',
+	'application/x-desktop': 'desktop configuration file',
+};
+export function isInSystemBinDir(path: string | null): boolean {
+	return path !== null && SYSTEM_BIN_DIRS.some(dir => path.startsWith(dir));
+}
+export function sniffMagicContentType(bytes: Uint8Array): string | null {
+	if (bytes.length >= 4) {
+		// ELF executable header (\x7fELF)
+		if (bytes[0] === 0x7f && bytes[1] === 0x45 && bytes[2] === 0x4c && bytes[3] === 0x46) return 'application/x-executable';
+		// WebAssembly binary module (\0asm)
+		if (bytes[0] === 0x00 && bytes[1] === 0x61 && bytes[2] === 0x73 && bytes[3] === 0x6d) return 'application/x-executable';
+	}
+	if (bytes.length >= 2 && bytes[0] === 0x23 && bytes[1] === 0x21) {
+		const limit = Math.min(bytes.length, 256);
+		let end = limit;
+		for (let i = 2; i < limit; i++) {
+			if (bytes[i] === 0x0a || bytes[i] === 0x0d) { end = i; break; }
+		}
+		const line = new TextDecoder().decode(bytes.subarray(2, end)).trim();
+		const tokens = line.split(/\s+/);
+		let interp = tokens[0]?.split('/').pop() ?? '';
+		if (interp === 'env') {
+			const next = tokens.slice(1).find(token => !token.startsWith('-') && !token.includes('='));
+			interp = next?.split('/').pop() ?? '';
+		}
+		if (/^python3(\.\d+)?$/.test(interp)) return 'text/x-python3';
+		if (/^python(2(\.\d+)?)?$/.test(interp)) return 'text/x-python';
+		if (/^(sh|bash|dash|dsh|ash|ksh|zsh|mksh|busybox)$/.test(interp)) return 'application/x-shellscript';
+		if (/^(node|nodejs|deno|bun)$/.test(interp)) return 'application/javascript';
+		if (/^perl(\d.*)?$/.test(interp)) return 'application/x-perl';
+		if (/^ruby(\d.*)?$/.test(interp)) return 'application/x-ruby';
+		if (/^lua(\d.*)?$/.test(interp)) return 'text/x-lua';
+		if (/^(awk|gawk|mawk|nawk)$/.test(interp)) return 'application/x-awk';
+		if (/^php(\d.*)?$/.test(interp)) return 'application/x-php';
+		return 'application/x-shellscript';
+	}
+	return null;
+}
+function looksBinary(bytes: Uint8Array): boolean {
+	const limit = Math.min(bytes.length, 512);
+	for (let i = 0; i < limit; i++) {
+		const b = bytes[i];
+		if (b === 0x00 || b < 0x07 || (b > 0x0d && b < 0x1b) || (b > 0x1b && b < 0x20)) return true;
+	}
+	return false;
+}
 export class ThunarFileMetadata {
 	private readonly fs:Pick<FileSystem,'readFile'|'readDir'> & Partial<Pick<FileSystem,'stat'>>;
 	private readonly icons:IconLookup;
@@ -122,8 +178,25 @@ export class ThunarFileMetadata {
 	async contentType(file:ThunarFile):Promise<string> {
 		await this.load();
 		const type=file.getContentType();if(type)return type;
-		const mime=this.globs.find(g=>g.pattern.test(file.getBasename()))?.mime??'application/octet-stream';
-		file.setContentType(mime);return mime;
+		const globMime=this.globs.find(g=>g.pattern.test(file.getBasename()))?.mime;
+		if(globMime){file.setContentType(globMime);return globMime;}
+		if(file.path!==null&&file.isRegular()){
+			const inBin=isInSystemBinDir(file.path);
+			const execBit=file.hasExecuteBit();
+			let bytes:Uint8Array|null=null;
+			if(file.getSize()<=MAX_SNIFF_BYTES){
+				try{bytes=await this.fs.readFile(file.path);}catch{bytes=null;}
+			}
+			if(bytes){
+				const magic=sniffMagicContentType(bytes);
+				if(magic){file.setContentType(magic);return magic;}
+			}
+			if(inBin){file.setContentType('application/x-executable');return 'application/x-executable';}
+			if(execBit&&(file.getSize()>MAX_SNIFF_BYTES||(bytes!==null&&bytes.length>0&&looksBinary(bytes)))){
+				file.setContentType('application/x-executable');return 'application/x-executable';
+			}
+		}
+		file.setContentType('application/octet-stream');return 'application/octet-stream';
 	}
 	// g_content_type_get_description
 	description(mime:string):Promise<string> {
@@ -136,7 +209,7 @@ export class ThunarFileMetadata {
 					const match=/<comment\s*>([^<]*)<\/comment>/.exec(xml);
 					if(match)return decodeXml(match[1]);
 				}
-				return mime==='inode/directory'?'folder':mime==='application/octet-stream'?'unknown':mime+' type';
+				return fallbackDescriptions[mime]??mime+' type';
 			})();
 			this.descriptions.set(mime,result);
 		}
@@ -191,6 +264,8 @@ export class ThunarFileMetadata {
 		}
 		const named=this.namedIcons.get(mime);if(named)names.push(named);
 		names.push(mime.replace('/','-'));
+		if(mime==='text/x-python3')names.push('text-x-python');
+		else if(mime==='application/x-shellscript')names.push('text-x-script');
 		const generic=this.genericIcons.get(mime);if(generic)names.push(generic);
 		names.push(mime.split('/')[0]+'-x-generic','text-x-generic');
 		for(const name of new Set(names)){
@@ -207,7 +282,8 @@ export class ThunarFileMetadata {
 		const group=info?.gid===undefined?undefined:this.groups.get(info.gid);
 		const count=countFolders&&file.isDirectory()&&file.path!==null
 			?file.countFiles(this.fs):Promise.resolve(undefined);
-		const [description,iconUrl,itemCount]=await Promise.all([this.description(mime),this.icon(file,size,scale),count]);
+		const [rawDescription,iconUrl,itemCount]=await Promise.all([this.description(mime),this.icon(file,size,scale),count]);
+		const description=file.getContentTypeDesc(()=>rawDescription,true)||rawDescription;
 		return {description,owner,ownerName:user?.name,group,itemCount,iconUrl};
 	}
 }

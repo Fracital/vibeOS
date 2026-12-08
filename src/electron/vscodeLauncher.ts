@@ -526,17 +526,7 @@ function ensurePtyBackend(api: DesktopAPI): void {
 	});
 }
 
-async function ensureServiceWorker(): Promise<void> {
-	if (!('serviceWorker' in navigator)) {
-		throw new Error('Service Worker API is unavailable in this browser context');
-	}
-
-	const reg = await navigator.serviceWorker.register(VSCODE_SW_PATH, {
-		scope: VSCODE_APP_PREFIX,
-		updateViaCache: 'none',
-	});
-	await reg.update().catch(() => {});
-
+async function waitForWorkerActivation(reg: ServiceWorkerRegistration): Promise<void> {
 	const pendingWorker = reg.installing ?? reg.waiting;
 	if (!pendingWorker && reg.active && reg.active.state === 'activated') {
 		return;
@@ -550,17 +540,86 @@ async function ensureServiceWorker(): Promise<void> {
 			resolve();
 			return;
 		}
+		const timer = window.setTimeout(() => {
+			worker.removeEventListener('statechange', onStateChange);
+			if (reg.active && reg.active.state === 'activated') {
+				resolve();
+			} else {
+				reject(new Error('VS Code Service Worker activation timed out'));
+			}
+		}, 6000);
 		const onStateChange = (): void => {
 			if (worker.state === 'activated') {
+				window.clearTimeout(timer);
 				worker.removeEventListener('statechange', onStateChange);
 				resolve();
 			} else if (worker.state === 'redundant') {
+				window.clearTimeout(timer);
 				worker.removeEventListener('statechange', onStateChange);
-				reject(new Error('VS Code Service Worker became redundant during activation'));
+				if (reg.active && reg.active.state === 'activated') {
+					resolve();
+				} else {
+					reject(new Error('VS Code Service Worker became redundant during activation'));
+				}
 			}
 		};
 		worker.addEventListener('statechange', onStateChange);
 	});
+}
+
+async function probeServiceWorkerInterception(): Promise<boolean> {
+	if (typeof document === 'undefined' || !document.body) return true;
+	return await new Promise<boolean>((resolve) => {
+		const frame = document.createElement('iframe');
+		frame.style.cssText = 'position:fixed;width:0;height:0;border:0;opacity:0;pointer-events:none;';
+		let settled = false;
+		const finish = (ok: boolean): void => {
+			if (settled) return;
+			settled = true;
+			window.clearTimeout(timer);
+			frame.remove();
+			resolve(ok);
+		};
+		const timer = window.setTimeout(() => finish(false), 3000);
+		frame.addEventListener('load', () => {
+			try {
+				const text = frame.contentDocument?.body?.textContent?.trim() ?? '';
+				finish(text === 'vibeos-vscode-sw');
+			} catch {
+				finish(false);
+			}
+		});
+		frame.addEventListener('error', () => finish(false));
+		frame.src = `${VSCODE_APP_PREFIX}__vibeos_sw_ping__?t=${Date.now()}`;
+		document.body.appendChild(frame);
+	});
+}
+
+async function ensureServiceWorker(): Promise<void> {
+	if (!('serviceWorker' in navigator)) {
+		throw new Error('Service Worker API is unavailable in this browser context');
+	}
+
+	let reg = await navigator.serviceWorker.register(VSCODE_SW_PATH, {
+		scope: VSCODE_APP_PREFIX,
+		updateViaCache: 'none',
+	});
+	await reg.update().catch(() => {});
+	await waitForWorkerActivation(reg);
+
+	// Verify the Service Worker actually intercepts iframe navigations under
+	// /electron-apps/vscode/app/ rather than falling through to the SPA index.html.
+	if (!(await probeServiceWorkerInterception())) {
+		await reg.unregister().catch(() => {});
+		reg = await navigator.serviceWorker.register(VSCODE_SW_PATH, {
+			scope: VSCODE_APP_PREFIX,
+			updateViaCache: 'none',
+		});
+		await waitForWorkerActivation(reg);
+		if (!(await probeServiceWorkerInterception())) {
+			throw new Error('VS Code Service Worker is not intercepting /electron-apps/vscode/app/ requests');
+		}
+	}
 }
 
 function isValidJsonText(rawB64: string | undefined): boolean {

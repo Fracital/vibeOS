@@ -4,7 +4,7 @@
 // Skipped: xfce_about_system and xfce_about_vendor (compile-time disabled in
 // the wasm build); GObject refs and gtk_main (host owns lifecycle).
 // Text buffers and transient windows use the shared vgtk implementations.
-import { GtkBox, GtkButton, GtkCheckButton, GtkDialog, GtkGrid, GtkImage, GtkLabel, GtkMenu, GtkMenuItem, GtkNotebook, GtkScrolledWindow, GtkSeparator, GtkTextBuffer, GtkTextView, GtkViewport } from '../../vgtk';
+import { GtkBox, GtkButton, GtkCheckButton, GtkDialog, GtkGrid, GtkImage, GtkLabel, GtkMenu, GtkMenuItem, GtkMessageDialog, GtkNotebook, GtkScrolledWindow, GtkSeparator, GtkTextBuffer, GtkTextView, GtkViewport } from '../../vgtk';
 import type { GtkWidget, GtkTextTag, ViewContext, ViewProgram, ProgramMessage } from '../../vgtk';
 import { xfceContributors } from './contributors';
 import { aboutDialog } from './xfce4-about-dialog';
@@ -348,7 +348,7 @@ function insertTagged(buffer: GtkTextBuffer, text: string, tag: GtkTextTag): voi
 
 export function xfceAboutCredits(buffer: GtkTextBuffer): void {
 	const title = buffer.createTag('title', { 'pixels-below-lines': 6, scale: 1.1, weight: 700 });
-	const indent = buffer.createTag('indent', { 'left-margin': margin, indent: -margin });
+	const indent = buffer.createTag('indent', { 'left-margin': 24, indent: 0, 'pixels-below-lines': 2 });
 	for (const group of xfceContributors) {
 		insertTagged(buffer, group.name, title);
 		buffer.insert(buffer.getEndIter(), '\n');
@@ -451,11 +451,15 @@ export function createView(context: ViewContext): ViewProgram {
 	notebook.appendPage(aboutScroll, 'About');
 	const creditsBuffer = new GtkTextBuffer();
 	xfceAboutCredits(creditsBuffer);
-	notebook.appendPage(scroll(textView(creditsBuffer, { 'top-margin': 12, 'bottom-margin': 12, 'left-margin': 12, 'right-margin': 12 })), 'Credits');
+	const creditsScroll = scroll(textView(creditsBuffer, { 'top-margin': 12, 'bottom-margin': 12, 'left-margin': 12, 'right-margin': 12 }));
+	creditsScroll.setProperty('hscrollbar-policy', 'never');
+	notebook.appendPage(creditsScroll, 'Credits');
 	const copyright = new GtkBox({ orientation: 'vertical', visible: true });
 	const copyrightBuffer = new GtkTextBuffer();
 	xfceAboutCopyright(copyrightBuffer);
-	copyright.packStart(scroll(textView(copyrightBuffer, { 'top-margin': 8, 'bottom-margin': 8, 'left-margin': 10, 'right-margin': 10 })), true, true);
+	const copyrightScroll = scroll(textView(copyrightBuffer, { 'top-margin': 8, 'bottom-margin': 8, 'left-margin': 10, 'right-margin': 10 }));
+	copyrightScroll.setProperty('hscrollbar-policy', 'never');
+	copyright.packStart(copyrightScroll, true, true);
 
 	const licenseBuffers = {
 		GPL: new GtkTextBuffer({ text: aboutDialog.licenses.GPL }),
@@ -518,19 +522,22 @@ export function createView(context: ViewContext): ViewProgram {
 	let closeHelp: (() => void) | undefined;
 	const showHelp = () => {
 		if (helpDialog || !context.mountTransient) return;
-		const dialog = new GtkDialog({ title: 'Read the manual', modal: true, visible: true });
+		const dialog = new GtkMessageDialog({
+			title: 'Read the manual',
+			'message-type': 'question',
+			buttons: 'none',
+			'icon-name': 'dialog-question',
+			modal: true,
+			resizable: false,
+			visible: true,
+			text: 'Do you want to read the manual online?',
+			'secondary-text': 'You will be redirected to the documentation website where the help pages are maintained and translated.',
+		});
 		const restoreFocus = keepFocus(dialog.element);
 		helpDialog = dialog;
-		const content = new GtkBox({ orientation: 'horizontal', spacing: 12, visible: true, ...padding(12) });
-		content.packStart(icon('dialog-question', 48), false, false);
-		const message = new GtkBox({ orientation: 'vertical', spacing: 12, visible: true });
-		message.packStart(textLabel('<b>Do you want to read the manual online?</b>', { 'use-markup': true }));
-		message.packStart(textLabel('You will be redirected to the documentation website where the help pages are maintained and translated.'));
-		content.packStart(message, true, true);
-		dialog.getContentArea().packStart(content, true, true);
-		const always = new GtkCheckButton({ label: 'Always go directly to the online documentation', visible: true, ...padding(6) });
+		const always = new GtkCheckButton({ label: 'Always go directly to the online documentation', visible: true, halign: 'end', hexpand: true, 'margin-start': 6, 'margin-end': 6 });
 		always.connect('toggled', () => context.send('help-auto', always.getActive()));
-		dialog.getContentArea().packEnd(always, false, true);
+		dialog.getMessageArea().packEnd(always, false, true);
 		dialog.addButton('Cancel', -9);
 		dialog.addButton('Read Online', -8);
 		dialog.setDefaultResponse(-8);

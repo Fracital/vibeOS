@@ -300,60 +300,90 @@ self.addEventListener('fetch', (event) => {
 	const url = new URL(req.url);
 	if (url.origin !== self.location.origin) return;
 	if (!url.pathname.startsWith(APP_PREFIX)) return;
+	if (url.pathname === APP_PREFIX + '__vibeos_sw_ping__') {
+		event.respondWith(
+			new Response('vibeos-vscode-sw', {
+				status: 200,
+				statusText: 'OK',
+				headers: {
+					'Content-Type': 'text/plain; charset=utf-8',
+					'Cache-Control': 'no-store',
+					'X-VibeOS-VSCode-SW': '1',
+					'Cross-Origin-Resource-Policy': 'same-origin',
+					'Cross-Origin-Embedder-Policy': 'credentialless',
+					'Cross-Origin-Opener-Policy': 'same-origin',
+				},
+			})
+		);
+		return;
+	}
 	if (PASSTHROUGH.has(url.pathname)) return;
 
 	event.respondWith(
-		matchFromCaches(url.pathname).then(async (cached) => {
-			if (cached) {
-				const preloadToken = url.searchParams.get('vibeosPreload');
-				const contentType = cached.headers.get('Content-Type') || '';
-				const isHtml = contentType.includes('text/html') || url.pathname.endsWith('.html');
-				if (preloadToken && isHtml) {
-					const rawHtml = await cached.text();
-					const injectedHtml = injectPreloadIntoHtml(rawHtml, preloadToken);
-					const headers = new Headers(cached.headers);
-					headers.set('Content-Type', 'text/html; charset=utf-8');
-					headers.set('Cross-Origin-Resource-Policy', 'same-origin');
-					headers.set('Cross-Origin-Embedder-Policy', 'credentialless');
-					headers.set('Cross-Origin-Opener-Policy', 'same-origin');
-					headers.delete('Content-Length');
-					return new Response(injectedHtml, {
-						status: cached.status,
-						statusText: cached.statusText,
-						headers,
-					});
-				}
-				if (
-					!cached.headers.has('Cross-Origin-Resource-Policy') ||
-					(isHtml && !cached.headers.has('Cross-Origin-Embedder-Policy'))
-				) {
-					const headers = new Headers(cached.headers);
-					headers.set('Cross-Origin-Resource-Policy', 'same-origin');
-					if (isHtml) {
+		matchFromCaches(url.pathname)
+			.then(async (cached) => {
+				if (cached) {
+					const preloadToken = url.searchParams.get('vibeosPreload');
+					const contentType = cached.headers.get('Content-Type') || '';
+					const isHtml = contentType.includes('text/html') || url.pathname.endsWith('.html');
+					if (preloadToken && isHtml) {
+						const rawHtml = await cached.text();
+						const injectedHtml = injectPreloadIntoHtml(rawHtml, preloadToken);
+						const headers = new Headers(cached.headers);
+						headers.set('Content-Type', 'text/html; charset=utf-8');
+						headers.set('Cross-Origin-Resource-Policy', 'same-origin');
 						headers.set('Cross-Origin-Embedder-Policy', 'credentialless');
 						headers.set('Cross-Origin-Opener-Policy', 'same-origin');
+						headers.delete('Content-Length');
+						return new Response(injectedHtml, {
+							status: cached.status,
+							statusText: cached.statusText,
+							headers,
+						});
 					}
-					return new Response(cached.body, {
-						status: cached.status,
-						statusText: cached.statusText,
-						headers,
-					});
+					if (
+						!cached.headers.has('Cross-Origin-Resource-Policy') ||
+						(isHtml && !cached.headers.has('Cross-Origin-Embedder-Policy'))
+					) {
+						const headers = new Headers(cached.headers);
+						headers.set('Cross-Origin-Resource-Policy', 'same-origin');
+						if (isHtml) {
+							headers.set('Cross-Origin-Embedder-Policy', 'credentialless');
+							headers.set('Cross-Origin-Opener-Policy', 'same-origin');
+						}
+						return new Response(cached.body, {
+							status: cached.status,
+							statusText: cached.statusText,
+							headers,
+						});
+					}
+					return cached;
 				}
-				return cached;
-			}
-			const synthetic = matchSyntheticModule(url.pathname);
-			if (synthetic) return synthetic;
-			// Return a real 404 for uncached bundle paths (e.g. optional .nls.json files)
-			// instead of falling through to the SPA index.html fallback.
-			return new Response('Not Found', {
-				status: 404,
-				statusText: 'Not Found',
-				headers: {
-					'Content-Type': 'text/plain; charset=utf-8',
-					'Cross-Origin-Resource-Policy': 'same-origin',
-					'Cross-Origin-Embedder-Policy': 'credentialless',
-				},
-			});
-		})
+				const synthetic = matchSyntheticModule(url.pathname);
+				if (synthetic) return synthetic;
+				// Return a real 404 for uncached bundle paths (e.g. optional .nls.json files)
+				// instead of falling through to the SPA index.html fallback.
+				return new Response('Not Found', {
+					status: 404,
+					statusText: 'Not Found',
+					headers: {
+						'Content-Type': 'text/plain; charset=utf-8',
+						'Cross-Origin-Resource-Policy': 'same-origin',
+						'Cross-Origin-Embedder-Policy': 'credentialless',
+					},
+				});
+			})
+			.catch(
+				(err) =>
+					new Response('VS Code Service Worker error: ' + (err && err.message ? err.message : String(err)), {
+						status: 500,
+						statusText: 'Service Worker Error',
+						headers: {
+							'Content-Type': 'text/plain; charset=utf-8',
+							'Cross-Origin-Resource-Policy': 'same-origin',
+							'Cross-Origin-Embedder-Policy': 'credentialless',
+						},
+					})
+			)
 	);
 });

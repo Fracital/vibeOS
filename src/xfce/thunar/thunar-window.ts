@@ -24,7 +24,7 @@ import { ThunarPropertiesDialogs, propertiesDialogServices } from './thunar-prop
 import { ThunarChooserDialogs, chooserDialogServices } from './thunar-chooser-dialog';
 import { ThunarRenamerDialogs, renamerFileRename } from './thunar-renamer-dialog';
 import { listGuestDirectory } from '../../vgtk/platform/choosers';
-import { ThunarContentTypes } from './thunar-content-types';
+import { createExecutePolicy, executeThunarFile } from './thunar-launcher';
 import { columns } from './thunar-enum-types';
 import type { ThunarColumn } from './thunar-enum-types';
 import { notebookTabMenu, toolbarMenu, statusbarMenu, statusBarInfoToggleBit, notPortedActions, THUNAR_UCA_ACTION_ID_PREFIX, TWP_SET_WALLPAPER, type MenuItem, type MenuNode, type ShortcutGroup } from './thunar-menu';
@@ -233,9 +233,15 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 		// files with their default application
 		activate:async list=>{
 			const appInfo=(services as {appInfo?:Parameters<typeof launchDefaultHandler>[1]}).appInfo;
+			const policy=await createExecutePolicy({env:services.env,prefs,metadata,types:resources.types});
 			for(const file of list){
 				if(file.isDirectory()){if(openNewWindow)await openNewWindow(file.uri);continue}
-				if(appInfo)await launchDefaultHandler(file,appInfo,{contentType:async f=>f.getContentType(),contentTypeEquals:(a,b)=>metadata.contentTypeEquals(a,b)});
+				const executable=await files.canExecute(file,policy);
+				if(executable.canExecute){
+					await executeThunarFile({files,fs:services.fs,env:services.env,launcher:services.launcher,policy},file,null,false,[]);
+					continue;
+				}
+				if(appInfo)await launchDefaultHandler(file,appInfo,{contentType:f=>metadata.contentType(f),contentTypeEquals:(a,b)=>metadata.contentTypeEquals(a,b)});
 				else await services.launcher.openUri(file.uri);
 			}
 		},
@@ -298,7 +304,7 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 	// item list, the view reports the activated item
 	const appInfoService=(services as {appInfo?:ContextMenuServices['appInfo']}).appInfo;
 	const menuServices:ContextMenuServices={
-		files,metadata,types:new ThunarContentTypes(services,metadata),prefs,fs:services.fs,env:services.env,icons:services.icons,scale,home,appInfo:appInfoService,
+		files,metadata,types:resources.types,prefs,fs:services.fs,env:services.env,icons:services.icons,scale,home,appInfo:appInfoService,
 		canPaste:async()=>!!clipboard&&await clipboard.getCanPaste(),
 	};
 	type MenuRecord={serial:number;items:MenuNode[];target:ContextMenuTarget|null;view:StandardViewSession['view']|null};
@@ -355,6 +361,14 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 					else if(file.isDirectory())await menuView.navigate(file.uri);
 				}
 				return;
+			case 'execute':{
+				const policy=await createExecutePolicy({env:services.env,prefs,metadata,types:resources.types});
+				const workingDir=target?.directory?.path??null;
+				for(const file of targetFiles){
+					await executeThunarFile({files,fs:services.fs,env:services.env,launcher:services.launcher,policy},file,workingDir,false,[]);
+				}
+				return;
+			}
 			case 'open-with-app':{
 				const app=target?.applications.find(app=>app.id===arg);
 				if(app&&appInfoService&&!await appInfoService.launchAppInfo(app,targetFiles.map(file=>file.uri)))throw new GioError('FAILED','Failed to open selection with '+app.displayName);

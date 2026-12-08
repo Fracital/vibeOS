@@ -334,6 +334,25 @@ export class VteTerminalWidget extends GtkDrawingArea implements GtkScrollable {
 	private hoverCell?:string;
 	private hoverMatchCursor:string|null=null;
 	private disposedWidget=false;
+	private pendingFeed:Uint8Array[]=[];
+	private pendingFeedBytes=0;
+	private feedRaf=0;
+	private flushPendingFeed():void{
+		if(this.feedRaf){cancelAnimationFrame(this.feedRaf);this.feedRaf=0;}
+		if(this.pendingFeedBytes===0)return;
+		const chunks=this.pendingFeed;
+		this.pendingFeed=[];
+		const total=this.pendingFeedBytes;
+		this.pendingFeedBytes=0;
+		if(chunks.length===1){
+			this.terminal.feed(chunks[0]);
+			return;
+		}
+		const merged=new Uint8Array(total);
+		let offset=0;
+		for(const chunk of chunks){merged.set(chunk,offset);offset+=chunk.length;}
+		this.terminal.feed(merged);
+	}
 	constructor(clipboard:TerminalClipboard,columns=80,rows=24){
 		super({visible:true,hexpand:true,vexpand:true,'can-focus':true});
 		this.clipboard=clipboard;
@@ -390,7 +409,14 @@ export class VteTerminalWidget extends GtkDrawingArea implements GtkScrollable {
 		this.committed++;
 		this.emit('commit',bytes);
 	}
-	private queueRepaint():void{this.binding?.sync();this.drawing?.queueDraw();}
+	private syncQueued=false;
+	private queueRepaint():void{
+		if(!this.syncQueued){
+			this.syncQueued=true;
+			requestAnimationFrame(()=>{this.syncQueued=false;if(!this.disposedWidget)this.binding?.sync();});
+		}
+		this.drawing?.queueDraw();
+	}
 	// GtkScrollable
 	getHadjustment(){return this.h;}
 	getVadjustment(){return this.v;}
@@ -438,23 +464,28 @@ export class VteTerminalWidget extends GtkDrawingArea implements GtkScrollable {
 			const ascentPx=Math.ceil(ref.fontBoundingBoxAscent||ref.actualBoundingBoxAscent||12);
 			const descentPx=Math.ceil(ref.fontBoundingBoxDescent||ref.actualBoundingBoxDescent||4);
 			const heightPx=Math.max(1,ascentPx+descentPx);
+			const hUnits=heightPx*1024,baselineUnits=ascentPx*1024;
+			const measureCache=new Map<string,{baseline:number;ink:{x:number;y:number;width:number;height:number};logical:{x:number;y:number;width:number;height:number};missingGlyphs:number}>();
 			return {
 				measureUnits(text:string){
-					measureCtx.font=cssFont;
+					const hit=measureCache.get(text);
+					if(hit)return hit;
+					if(measureCtx.font!==cssFont)measureCtx.font=cssFont;
 					const m=measureCtx.measureText(text);
 					const w=Math.max(0,Math.round(m.width*1024));
-					const h=heightPx*1024;
-					return {baseline:ascentPx*1024,ink:{x:0,y:0,width:w,height:h},logical:{x:0,y:0,width:w,height:h},missingGlyphs:0};
+					const res={baseline:baselineUnits,ink:{x:0,y:0,width:w,height:hUnits},logical:{x:0,y:0,width:w,height:hUnits},missingGlyphs:0};
+					if(measureCache.size<2048)measureCache.set(text,res);
+					return res;
 				},
-				contextMetrics(){return {ascent:ascentPx*1024,descent:descentPx*1024,height:heightPx*1024};},
+				contextMetrics(){return {ascent:baselineUnits,descent:descentPx*1024,height:hUnits};},
 				draw(){},
 				drawCanvas(ctx,text,x,baseline,color){
-					ctx.font=cssFont;
-					ctx.textBaseline='alphabetic';
+					if(ctx.font!==cssFont)ctx.font=cssFont;
+					if(ctx.textBaseline!=='alphabetic')ctx.textBaseline='alphabetic';
 					ctx.fillStyle=`rgb(${Math.round(color.red/257)},${Math.round(color.green/257)},${Math.round(color.blue/257)})`;
 					ctx.fillText(text,x,baseline);
 				},
-				dispose(){},
+				dispose(){measureCache.clear();},
 			};
 		}};
 	}
@@ -508,7 +539,7 @@ export class VteTerminalWidget extends GtkDrawingArea implements GtkScrollable {
 		canvas.addEventListener('compositionend',e=>{this.keyboard.commitText(e.data);},{signal});
 		canvas.addEventListener('paste',e=>{const text=e.clipboardData?.getData('text/plain');if(text!==undefined){e.preventDefault();this.keyboard.pasteText(text);}},{signal});
 		canvas.addEventListener('focus',()=>{this.keyboard.focus(true);this.cursorBlinkState=true;this.drawing?.queueDraw();this.emit('focus-in-event');},{signal});
-		canvas.addEventListener('blur',()=>{this.keyboard.focus(false);this.emit('focus-out-event');},{signal});
+		canvas.addEventListener('blur',()=>{this.keyboard.focus(false);this.drawing?.queueDraw();this.emit('focus-out-event');},{signal});
 		canvas.addEventListener('contextmenu',e=>e.preventDefault(),{signal});
 		// gdkevents.c _gdk_event_button_generate: a press of the same button
 		// within gtk-double-click-time ms and gtk-double-click-distance px of
@@ -715,15 +746,31 @@ export class VteTerminalWidget extends GtkDrawingArea implements GtkScrollable {
 	}
 	getInputEnabled():boolean{return this.terminal.inputEnabled;}
 	setInputEnabled(enabled:boolean):void{this.terminal.setInputEnabled(enabled);}
-	writeContentsSync():Uint8Array{return this.terminal.screen.rowData.writeContents();}
+	writeContentsSync():Uint8Array{this.flushPendingFeed();return this.terminal.screen.rowData.writeContents();}
 	// vte feed_child: does nothing while input is disabled
 	feedChild(data:string|Uint8Array):void{this.terminal.feedChild(data);}
-	feed(bytes:Uint8Array):void{this.terminal.feed(bytes);}
+	feed(bytes:Uint8Array):void{
+		if(bytes.length===0)return;
+		this.pendingFeed.push(bytes);
+		this.pendingFeedBytes+=bytes.length;
+		if(this.pendingFeedBytes>=131072){
+			this.flushPendingFeed();
+			return;
+		}
+		if(!this.feedRaf){
+			this.feedRaf=requestAnimationFrame(()=>{
+				this.feedRaf=0;
+				if(!this.disposedWidget)this.flushPendingFeed();
+			});
+		}
+	}
 	getWindowTitle():string{return this.terminal.windowTitle;}
 	getCurrentDirectoryUri():string|null{return this.terminal.currentDirectoryUri||null;}
 	queueRedraw():void{this.drawing?.queueDraw();}
 	override dispose():void{
 		if(this.disposedWidget)return;this.disposedWidget=true;
+		if(this.feedRaf){cancelAnimationFrame(this.feedRaf);this.feedRaf=0;}
+		this.pendingFeed=[];this.pendingFeedBytes=0;
 		this.listeners.abort();if(this.blinkTimer!==undefined)clearInterval(this.blinkTimer);
 		this.mouse.dispose();this.drawing?.dispose();
 		this.setVadjustment(null);this.setHadjustment(null);super.dispose();

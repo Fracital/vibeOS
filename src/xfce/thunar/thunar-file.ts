@@ -288,6 +288,10 @@ export class ThunarFile extends GObject implements NavigatorFile {
 	isAncestor(ancestor: ThunarFile): boolean { return this.isGfileAncestor({path:ancestor.path,uri:ancestor.uri}); }
 	isReadable(): boolean { return this.info !== null && (this.info.readable ?? true); }
 	isWritable(): boolean { return this.info !== null && (this.info.writable ?? (this.info.readonly === undefined || !this.info.readonly)); }
+	hasExecuteBit(): boolean {
+		if (!this.info || this.isDirectory()) return false;
+		return this.info.executable ?? ((this.info.mode ?? 0) & 0o111) !== 0;
+	}
 	isHidden(): boolean {
 		return this.info !== null && ((this.info.hidden ?? this.basename.startsWith('.')) || (this.info.backup ?? this.basename.endsWith('~')));
 	}
@@ -632,11 +636,13 @@ export class ThunarFileCache {
 		const info=target.getInfo();
 		if (!info) return deny;
 		if (!target.isDesktopFile()) {
-			if (info.executable!==true) return deny;
+			if (!target.hasExecuteBit()) return deny;
 			const type=await policy.contentType(target);
 			if (!type || !policy.contentTypeCanExecute(type)) return deny;
 			if (['text/plain','application/json','application/xml'].some(other=>policy.contentTypeEquals(type,other))) return deny;
 			if (policy.contentTypeIsA(type,'text/plain')) {
+				const inSystemBin=target.path!==null&&['/bin/','/usr/bin/','/sbin/','/usr/sbin/','/usr/local/bin/','/usr/local/sbin/'].some(dir=>target.path!.startsWith(dir));
+				if (inSystemBin) return {canExecute:true,ask:false};
 				if (policy.shellScripts==='never') return deny;
 				return {canExecute:true,ask:policy.shellScripts==='ask'};
 			}
@@ -644,7 +650,7 @@ export class ThunarFileCache {
 		}
 		if (target.path!==null && policy.systemDataDirs.some(dir=>target.path!.startsWith(dir)))
 			return {canExecute:true,ask:false};
-		if (info.executable!==true || (policy.metadataSupported&&info.trusted!==true)) return deny;
+		if (!target.hasExecuteBit() || (policy.metadataSupported&&info.trusted!==true)) return deny;
 		return {canExecute:true,ask:false};
 	}
 

@@ -92,7 +92,7 @@ export class XfceShortcutsEditor extends GtkBox {
 	private readonly host:XfceShortcutsEditorHost;
 	// xfce_shortcuts_editor_new_array
 	constructor(sections:readonly XfceShortcutsEditorSection[],accelMap:XfceShortcutsAccelMap,host:XfceShortcutsEditorHost={}){
-		super({});
+		super({orientation:'vertical'});
 		this.arrays=sections.map(s=>({sectionName:s.sectionName,entries:s.entries}));
 		this.accelMap=accelMap;this.host=host;
 		this.createContents();
@@ -105,9 +105,11 @@ export class XfceShortcutsEditor extends GtkBox {
 	}
 	// xfce_shortcuts_editor_create_contents
 	private createContents():void{
-		const frame=new GtkFrame({'border-width':0,'shadow-type':'none',visible:true});
-		this.packStart(frame,false,true,0);
-		const swin=new GtkScrolledWindow({'hscrollbar-policy':'automatic','vscrollbar-policy':'automatic',hexpand:true,vexpand:true,visible:true});
+		const frame=new GtkFrame({'border-width':0,'shadow-type':'none',visible:true,hexpand:true,vexpand:true});
+		Object.assign(frame.element.style,{flex:'1 1 auto',minHeight:'0',minWidth:'0',display:'flex',flexDirection:'column'});
+		this.packStart(frame,true,true,0);
+		const swin=new GtkScrolledWindow({'hscrollbar-policy':'never','vscrollbar-policy':'automatic',hexpand:true,vexpand:true,visible:true});
+		Object.assign(swin.element.style,{flex:'1 1 auto',minHeight:'0',minWidth:'0'});
 		frame.add(swin);
 		const grid=new GtkGrid({'column-spacing':12,'row-spacing':6,'margin-top':6,'margin-start':12,'margin-end':16,visible:true});
 		swin.add(grid);

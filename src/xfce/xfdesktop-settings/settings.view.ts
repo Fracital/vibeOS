@@ -276,7 +276,7 @@ export function createView(ctx:ViewContext):ViewProgram{
 	const column=new GtkTreeViewColumn({textColumn:1,iconColumn:0,iconSize:16,spacing:6,expand:true,toggleColumn:2,toggleSensitiveColumn:3,toggleRenderer:toggle});
 	column.connect('toggled',(_c,path:number[])=>ctx.send('special-toggle',[...path]));
 	treeView.appendColumn(column);
-	const treeScroll=new GtkScrolledWindow({...visible,'margin-start':12,'margin-top':6,'shadow-type':'etched-in',vexpand:true});treeScroll.addCssClass('xfdesktop-settings-tree-scroll');treeScroll.add(treeView);
+	const treeScroll=new GtkScrolledWindow({...visible,'margin-start':12,'margin-top':6,'shadow-type':'etched-in','hscrollbar-policy':'never',vexpand:true});treeScroll.addCssClass('xfdesktop-settings-tree-scroll');treeScroll.add(treeView);
 	const treeFrame=frame('Default Icons',treeScroll);Object.assign(treeFrame.element.style,{display:'flex',flexDirection:'column'});Object.assign(treeScroll.element.style,{flex:'1 1 auto',minHeight:'110px'});fileContent.packStart(treeFrame,true,true);files.packStart(fileContent,true,true);notebook.appendPage(files,tab('_File/Launcher Icons'));
 	// xfdesktop_keyboard_shortcut_settings_init: the libxfce4ui editor over
 	// the worker's GtkAccelMap. Lookups come from the snapshot the worker

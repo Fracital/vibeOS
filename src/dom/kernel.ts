@@ -1163,19 +1163,69 @@ const bootstrap = async (): Promise<VibeKernel> => {
 			repl.context.process = proc;
 			repl.context.Buffer = globalThis.Buffer;
 			repl.on('exit', () => {stopped = true;});
-				// The stock Dusk REPL only splits lines and does not interpret
-				// terminal escape sequences. Decode history keys before it sees them.
 				const history = [];
 				let historyIndex = 0;
 				let pendingLine = '';
 				let escape = '';
+				let ctrlCCount = 0;
+				let exitCode = 0;
+				const handleInterrupt = () => {
+					if(pendingLine.length > 0 || (repl && repl._multilineBuffer)){
+						pendingLine = '';
+						ctrlCCount = 0;
+						proc.stdout.write('^C\n');
+						emit('data', new TextEncoder().encode('.break\n'));
+						return;
+					}
+					if(ctrlCCount === 0){
+						ctrlCCount = 1;
+						proc.stdout.write('\n(To exit, press Ctrl+C again or Ctrl+D or type .exit)\n> ');
+						return;
+					}
+					stopped = true;
+					proc.stdout.write('\n');
+				};
+				if(typeof proc.on === 'function'){
+					proc.on('SIGINT', handleInterrupt);
+				}else{
+					const prevOnSignal = globalThis.__process?.onSignal;
+					const rec = globalThis.__process ??= {};
+					rec.onSignal = (sig, num) => {
+						if(sig === 'SIGINT'){handleInterrupt();return;}
+						prevOnSignal?.(sig, num);
+					};
+				}
+				const handleEof = () => {
+					if(pendingLine.length === 0 && !(repl && repl._multilineBuffer)){
+						stopped = true;
+						proc.stdout.write('\n');
+					}
+				};
+				const pollSignals = () => {
+					const ipc = globalThis.ipc;
+					if(!ipc)return;
+					let q = [];
+					try{q = ipc.send({f: 'vibe.signal.poll'}).value || [];}catch{}
+					for(const sig of q){
+						if(sig === 'SIGINT'){handleInterrupt();}
+						else if(sig === 'SIGTERM' || sig === 'SIGHUP' || sig === 'SIGQUIT'){
+							const nums = {SIGHUP: 1, SIGINT: 2, SIGQUIT: 3, SIGTERM: 15};
+							exitCode = 128 + (nums[sig] || 15);
+							stopped = true;
+							proc.stdout.write('\n');
+							break;
+						}
+					}
+				};
 				const inputDecoder = new TextDecoder();
 				const acceptInput = chunk => {
 					const text = inputDecoder.decode(chunk, {stream: true});
 					for(const character of text){
+						if(stopped)return;
 						if(escape){
 							escape += character;
 							if(escape === '\x1b[A' || escape === '\x1b[B'){
+								ctrlCCount = 0;
 								if(history.length){
 									historyIndex = Math.max(0, Math.min(history.length, historyIndex + (character === 'A' ? -1 : 1)));
 									pendingLine = history[historyIndex] ?? '';
@@ -1187,6 +1237,16 @@ const bootstrap = async (): Promise<VibeKernel> => {
 							continue;
 						}
 						if(character === '\x1b'){escape = character;continue;}
+						if(character === '\x03'){
+							handleInterrupt();
+							continue;
+						}
+						if(character === '\x04'){
+							handleEof();
+							if(stopped)return;
+							continue;
+						}
+						ctrlCCount = 0;
 						if(character === '\x7f' || character === '\b'){
 							pendingLine = pendingLine.slice(0, -1);
 							continue;
@@ -1202,28 +1262,39 @@ const bootstrap = async (): Promise<VibeKernel> => {
 							emit('data', new TextEncoder().encode(line + '\n'));
 							continue;
 						}
-						if(character === '\x03'){
-							pendingLine = '';
-							emit('data', new TextEncoder().encode('.break\n'));
-							continue;
-						}
 						pendingLine += character;
 					}
 				};
 			while(!stopped){
+				pollSignals();
+				if(stopped)break;
 				let chunk = null;
-				try{chunk = proc.stdin.read();}catch(error){
+				let sawEof = false;
+				try{
+					const ipc = globalThis.ipc;
+					if(ipc){
+						const raw = ipc.send({f: 'proc.readStdin'}).value;
+						if(raw === null)sawEof = true;
+						else if(Array.isArray(raw) && raw.length)chunk = new Uint8Array(raw);
+					}else{
+						chunk = proc.stdin.read();
+					}
+				}catch(error){
 					proc.stderr.write(String(error) + "\n");
 					break;
 				}
+				if(sawEof){
+					handleEof();
+					if(stopped)break;
+				}
 				if(chunk?.length){
-						acceptInput(chunk);
+					acceptInput(chunk);
 				}else{
-					await new Promise(resolve => setTimeout(resolve, 8));
+					await new Promise(resolve => setTimeout(resolve, 16));
 				}
 			}
 			emit('end');
-			proc.exit(0);
+			proc.exit(exitCode);
 		};
 		const record = globalThis.__process ??= {};
 		record._exitReserved = true;

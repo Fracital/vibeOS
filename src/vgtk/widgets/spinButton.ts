@@ -66,6 +66,8 @@ export class GtkSpinButton extends GtkWidget {
 	private makeButton(label: string, text: string, direction: SpinDirection): HTMLButtonElement {
 		const button = document.createElement('button');
 		button.type = 'button'; button.className = 'g-button ' + (label === 'decrease' ? 'down' : 'up');
+		button.style.appearance = 'none';
+		button.style.backgroundColor = 'transparent';
 		button.style.flex = '0 0 auto'; button.style.display = 'inline-flex';
 		button.style.alignItems = 'center'; button.style.justifyContent = 'center';
 		button.setAttribute('aria-label', label);

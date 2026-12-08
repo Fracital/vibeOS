@@ -16,6 +16,9 @@ export class WidgetGrid {
 	readonly metrics:DrawingMetrics;
 	private allocation?:GridAllocation;
 	private ratio=1;
+	private cachedCtx?:CanvasRenderingContext2D;
+	private cachedDraw?:DrawingCairo;
+	private cachedPainter?:TerminalPainter;
 	constructor(readonly canvas:HTMLCanvasElement,readonly terminal:Terminal,service:GuestFontLayouts,
 		descriptions:Record<FontStyle,string>,readonly styleBorder:Border,readonly onResize?:(size:PtySize)=>void,
 		readonly bidi?:BidiEngine,widthScale=1,heightScale=1,readonly manageCssSize=true){
@@ -37,13 +40,17 @@ export class WidgetGrid {
 	paint(options:Omit<PaintOptions,'usableHeight'|'bottomPadding'>={}):void{
 		const grid=this.allocation;if(!grid)throw Error('VTE widget not allocated');
 		const ctx=prepareGridCanvas(this.canvas,grid,this.ratio,this.manageCssSize);
-		const draw=new DrawingCairo(ctx,this.metrics,this.fonts,this.bidi,this.fonts.metrics);
+		if(ctx!==this.cachedCtx||!this.cachedDraw||!this.cachedPainter){
+			this.cachedCtx=ctx;
+			this.cachedDraw=new DrawingCairo(ctx,this.metrics,this.fonts,this.bidi,this.fonts.metrics);
+			this.cachedPainter=new TerminalPainter(this.terminal,this.cachedDraw,this.bidi);
+		}
 		// In GTK3 the style border belongs to the allocation; the Cairo
 		// origin is the grid's top-left. Clear the full widget once.
-		draw.clear(-grid.border.left,-grid.border.top,grid.width,grid.height,
+		this.cachedDraw.clear(-grid.border.left,-grid.border.top,grid.width,grid.height,
 			this.terminal.palette.rgbFromIndex(DEFAULT_BG),options.backgroundAlpha??1);
-		new TerminalPainter(this.terminal,draw,this.bidi).paint({...options,
+		this.cachedPainter.paint({...options,
 			usableHeight:grid.usableHeight,bottomPadding:grid.border.bottom});
 	}
-	dispose():void{this.fonts.dispose();}
+	dispose():void{this.cachedCtx=undefined;this.cachedDraw=undefined;this.cachedPainter=undefined;this.fonts.dispose();}
 }

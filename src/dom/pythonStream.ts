@@ -673,7 +673,13 @@ export const installPythonStreaming = (manager: ProcessManager): void => {
 		table['tty.isatty'] = (message, send) => send({ value: [0, 1, 2].includes(Number(message['fd'])) });
 		table['vibe.pty.feed'] = (message, send) => {
 			if (message['eof']) closed = true;
-			else { const data = message['data']; if (Array.isArray(data)) for (const byte of data as number[]) input.push(byte & 255); }
+			else {
+				const data = message['data'];
+				if (Array.isArray(data)) {
+					if (data.length === 1 && (data[0] & 255) === 4 && input.length === 0) closed = true;
+					else for (const byte of data as number[]) input.push(byte & 255);
+				}
+			}
 			send({ value: input.length });
 		};
 		table['vibe.pty.read'] = (message, send) => {

@@ -160,7 +160,8 @@ const positionInsideDesktop = (element: HTMLElement, width: number, height: numb
 	element.style.width = `${safeWidth}px`;
 	element.style.height = `${safeHeight}px`;
 	element.style.left = `${Math.min(Math.max(x, fitInside ? leftMargin : 60 - safeWidth), Math.max(leftMargin, rightBoundary - (fitInside ? safeWidth : 60)))}px`;
-	element.style.top = `${safeHeight >= desktopHeight - panelInset ? topMargin : Math.min(Math.max(y, topMargin), Math.max(topMargin, bottomBoundary - (fitInside ? safeHeight : titlebarHeight())))}px`;
+	const maxTop = Math.max(topMargin, bottomBoundary - (fitInside ? safeHeight : titlebarHeight()));
+	element.style.top = `${fitInside && safeHeight >= desktopHeight - panelInset ? topMargin : Math.min(Math.max(y, topMargin), maxTop)}px`;
 };
 
 // the work area as a rectangle in page coordinates
@@ -408,6 +409,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		const changed = (['top', 'right', 'bottom', 'left'] as const).some(edge => workarea[edge] !== next[edge]);
 		workarea = {...next};
 		if(changed)for(const element of windowsLayer.querySelectorAll<HTMLElement>('.vo-window')){
+			if(element.hidden)continue;
 			if(element.classList.contains('vo-maximized'))fillWorkarea(element);
 			else if(!preserveHtmlWindows || element.hasAttribute('data-gtk-surface') ||
 				element.dataset.appId?.startsWith('native-') || element.querySelector('[data-native-port]'))
@@ -826,18 +828,26 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			let startLeft = element.offsetLeft;
 			let startTop = element.offsetTop;
 			focus();
-			handle.setPointerCapture(event.pointerId);
+			try { handle.setPointerCapture(event.pointerId); } catch { /* synthetic or detached */ }
 			const box = xfwmOption('/general/box_move') ? outline() : null;
 			const moving = box ?? element;
 			element.classList.add('vo-xfwm-moving');
+			document.body.classList.add('vo-dragging');
 			let previous = elementRect(element);
 			let pendingTile: TileMode | 'maximize' | null = null;
 			let dragArea = workareaRect();
 			let dragOthers = otherWindowRects(element);
 			let dragWidth = element.offsetWidth;
 			let dragHeight = element.offsetHeight;
+			let stopped = false;
+			const targetWindow = handle.ownerDocument.defaultView ?? window;
+			const windows = targetWindow === window ? [window] : [window, targetWindow];
 			const onMove = (current: PointerEvent) => {
-				if(current.pointerId !== event.pointerId)return;
+				if(stopped || current.pointerId !== event.pointerId)return;
+				if(current.pointerType === 'mouse' && current.buttons === 0){
+					stop();
+					return;
+				}
 				const speed = mouseSettings.speed;
 				const {x, y} = point(current);
 				const dx = x - startX;
@@ -873,10 +883,16 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				edgeWrap({clientX: x}, element);
 			};
 			const stop = () => {
-				handle.removeEventListener('pointermove', onMove);
-				handle.removeEventListener('pointerup', stop);
-				handle.removeEventListener('pointercancel', stop);
+				if(stopped)return;
+				stopped = true;
+				for(const w of windows){
+					w.removeEventListener('pointermove', onMove, true);
+					w.removeEventListener('pointerup', stop, true);
+					w.removeEventListener('pointercancel', stop, true);
+				}
+				try { if(handle.hasPointerCapture(event.pointerId))handle.releasePointerCapture(event.pointerId); } catch { /* already released */ }
 				element.classList.remove('vo-xfwm-moving');
+				document.body.classList.remove('vo-dragging');
 				if(box){
 					positionInsideDesktop(element, element.offsetWidth, element.offsetHeight, box.offsetLeft, box.offsetTop);
 					box.remove();
@@ -886,9 +902,11 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 					if(!maximized)toggleMaximize();
 				}else if(pendingTile)tile(pendingTile);
 			};
-			handle.addEventListener('pointermove', onMove);
-			handle.addEventListener('pointerup', stop);
-			handle.addEventListener('pointercancel', stop);
+			for(const w of windows){
+				w.addEventListener('pointermove', onMove, true);
+				w.addEventListener('pointerup', stop, true);
+				w.addEventListener('pointercancel', stop, true);
+			}
 			if(firstMotion)onMove(firstMotion);
 		};
 		const startResize = (event: PointerEvent, handle: HTMLElement, edge: ResizeEdge, point: PointerPoint = pagePoint): void => {
@@ -899,12 +917,37 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			const top = element.offsetTop;
 			const width = element.offsetWidth;
 			const height = element.offsetHeight;
-			handle.setPointerCapture(event.pointerId);
+			let minResizeWidth = spec.minWidth ?? 220;
+			let minResizeHeight = (spec.minHeight ?? 100) + 20;
+			if(!geometryHints){
+				const nativeRoot = content.querySelector<HTMLElement>(':scope > .g-window, :scope > [data-native-port] > .g-window, :scope > [data-native-port]');
+				if(nativeRoot){
+					const prevW = nativeRoot.style.width;
+					const prevH = nativeRoot.style.height;
+					nativeRoot.style.width = 'min-content';
+					nativeRoot.style.height = 'min-content';
+					const minRect = nativeRoot.getBoundingClientRect();
+					nativeRoot.style.width = prevW;
+					nativeRoot.style.height = prevH;
+					const extents = frameExtents();
+					if(minRect.width > 0)minResizeWidth = Math.max(minResizeWidth, Math.min(width, Math.ceil(minRect.width) + extents.width));
+					if(minRect.height > 0)minResizeHeight = Math.max(minResizeHeight, Math.min(height, Math.ceil(minRect.height) + extents.height));
+				}
+			}
+			try { handle.setPointerCapture(event.pointerId); } catch { /* synthetic or detached */ }
 			const box = xfwmOption('/general/box_resize') ? outline() : null;
 			const sizing = box ?? element;
 			element.classList.add('vo-xfwm-resizing');
+			document.body.classList.add('vo-resizing');
+			let stopped = false;
+			const targetWindow = handle.ownerDocument.defaultView ?? window;
+			const windows = targetWindow === window ? [window] : [window, targetWindow];
 			const onMove = (current: PointerEvent) => {
-				if(current.pointerId !== event.pointerId)return;
+				if(stopped || current.pointerId !== event.pointerId)return;
+				if(current.pointerType === 'mouse' && current.buttons === 0){
+					stop();
+					return;
+				}
 				if(maximized)return;
 				const {x, y} = point(current);
 				const dx = x - startX;
@@ -921,25 +964,33 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				const maxHeight = fromTop ? top + height - workarea.top : window.innerHeight - workarea.bottom - top;
 				const newWidth = geometryHints
 					? (fromLeft || fromRight ? constrainWidth(desiredWidth,Math.max(width,maxWidth)) : width)
-					: Math.min(Math.max(spec.minWidth ?? 220, desiredWidth), Math.max(width, maxWidth));
+					: Math.min(Math.max(minResizeWidth, desiredWidth), Math.max(width, maxWidth));
 				const newHeight = geometryHints
 					? (fromTop || fromBottom ? constrainHeight(desiredHeight,Math.max(height,maxHeight)) : height)
-					: Math.min(Math.max((spec.minHeight ?? 100) + 20, desiredHeight), Math.max(height, maxHeight));
+					: Math.min(Math.max(minResizeHeight, desiredHeight), Math.max(height, maxHeight));
 				positionInsideDesktop(sizing, newWidth, newHeight, fromLeft ? left + width - newWidth : left, fromTop ? top + height - newHeight : top);
 			};
 			const stop = () => {
-				handle.removeEventListener('pointermove', onMove);
-				handle.removeEventListener('pointerup', stop);
-				handle.removeEventListener('pointercancel', stop);
+				if(stopped)return;
+				stopped = true;
+				for(const w of windows){
+					w.removeEventListener('pointermove', onMove, true);
+					w.removeEventListener('pointerup', stop, true);
+					w.removeEventListener('pointercancel', stop, true);
+				}
+				try { if(handle.hasPointerCapture(event.pointerId))handle.releasePointerCapture(event.pointerId); } catch { /* already released */ }
 				element.classList.remove('vo-xfwm-resizing');
+				document.body.classList.remove('vo-resizing');
 				if(box){
 					positionInsideDesktop(element, box.offsetWidth, box.offsetHeight, box.offsetLeft, box.offsetTop);
 					box.remove();
 				}
 			};
-			handle.addEventListener('pointermove', onMove);
-			handle.addEventListener('pointerup', stop);
-			handle.addEventListener('pointercancel', stop);
+			for(const w of windows){
+				w.addEventListener('pointermove', onMove, true);
+				w.addEventListener('pointerup', stop, true);
+				w.addEventListener('pointercancel', stop, true);
+			}
 		};
 		const bindDrag = (handle: HTMLElement): (() => void) => {
 			const move = (event: PointerEvent) => {
@@ -2074,6 +2125,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	};
 	const setMenu = (open: boolean) => {
 		applicationMenu.hidden = !open;
+		document.body.classList.toggle('vo-desktop-menu-open', open);
 		if(open)placeApplicationMenu();
 		launcher.classList.toggle('vo-open', open);
 		launcher.setAttribute('aria-expanded', String(open));
@@ -2082,6 +2134,9 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			row.querySelector(':scope > button')?.setAttribute('aria-expanded', 'false');
 		}
 	};
+	window.addEventListener('blur', () => {
+		if(!applicationMenu.hidden)setMenu(false);
+	});
 	const createDesktopFile = async (kind: 'folder' | 'file'): Promise<void> => {
 		const name = window.prompt(kind === 'folder' ? 'New folder name:' : 'New file name:',
 			kind === 'folder' ? 'New Folder' : 'New File.txt');

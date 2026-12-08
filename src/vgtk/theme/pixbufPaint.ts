@@ -150,7 +150,6 @@ export function colorSymbolicPixbuf(p:Pixbuf,palette:SymbolicPalette):Pixbuf{
 	return {...p,data,hasAlpha:true};
 }
 const limit=1024*1024;
-const paeth=(a:number,b:number,c:number)=>{const p=a+b-c,pa=Math.abs(p-a),pb=Math.abs(p-b),pc=Math.abs(p-c);return pa<=pb&&pa<=pc?a:pb<=pc?b:c;};
 // Decode the straight (not canvas-round-tripped) PNG channels. Only
 // eight-bit RGB/RGBA/indexed PNG (including Adam7) is admitted. Unsupported
 // formats and profiles retain the browser image path, without parity claims.
@@ -176,6 +175,33 @@ export async function decodePixbufPng(bytes:Uint8Array,options:{allowProfile?:bo
 		p=end;
 	}
 	if(!ended||!parts.length||(type===3&&(!palette||palette.length%3||palette.length>768))||(type!==3&&alpha))throw Error('Unsupported PNG data');
+	// Fast native decode for large opaque 8-bit RGB/RGBA PNGs (e.g. desktop
+	// wallpapers): when every pixel has alpha=255, canvas premultiplication is
+	// the identity function and colorSpaceConversion:'none' preserves exact raw
+	// PNG channel bytes. For RGBA (type===6), verify every pixel is opaque
+	// before accepting; any translucent pixel falls back to the pure-JS decoder.
+	if((type===2||type===6)&&width*height>=16384&&typeof createImageBitmap==='function'&&typeof OffscreenCanvas==='function'){
+		try{
+			const blobPart=bytes.buffer instanceof ArrayBuffer?bytes as Uint8Array<ArrayBuffer>:new Uint8Array(bytes);
+			const bmp=await createImageBitmap(new Blob([blobPart],{type:'image/png'}),{colorSpaceConversion:'none',premultiplyAlpha:'none'});
+			try{
+				if(bmp.width===width&&bmp.height===height){
+					const canvas=new OffscreenCanvas(width,height);
+					const ctx=canvas.getContext('2d',{willReadFrequently:true});
+					if(ctx){
+						ctx.drawImage(bmp,0,0);
+						const img=ctx.getImageData(0,0,width,height);
+						const out=new Uint8Array(img.data.buffer,img.data.byteOffset,img.data.byteLength);
+						let opaque=true;
+						if(type===6){
+							for(let i=3,len=out.length;i<len;i+=4)if(out[i]!==255){opaque=false;break;}
+						}
+						if(opaque)return {width,height,data:out,hasAlpha:type===6};
+					}
+				}
+			}finally{bmp.close();}
+		}catch{/* fall back to pure-JS decoder */}
+	}
 	// PNG Adam7: each pass is a separate filtered subimage.
 	const pattern=interlace?[[0,0,8,8],[4,0,8,8],[0,4,4,8],[2,0,4,4],[0,2,2,4],[1,0,2,2],[0,1,1,2]]:[[0,0,1,1]];
 	const passes=pattern.map(([x,y,dx,dy])=>({x,y,dx,dy,w:Math.max(0,Math.ceil((width-x)/dx)),h:Math.max(0,Math.ceil((height-y)/dy))})).filter(p=>p.w&&p.h);
@@ -188,16 +214,53 @@ export async function decodePixbufPng(bytes:Uint8Array,options:{allowProfile?:bo
 	const data=new Uint8Array(width*height*4);
 	let offset=0;
 	for(const pass of passes){
-		const stride=pass.w*channels,prior=new Uint8Array(stride),line=new Uint8Array(stride);
+		const pw=pass.w,stride=pw*channels;
+		let prior=new Uint8Array(stride),line=new Uint8Array(stride);
 		for(let y=0;y<pass.h;y++){
 			const filter=raw[offset++];if(filter>4)throw Error('Invalid PNG filter');
-			for(let x=0;x<stride;x++){const a=x>=channels?line[x-channels]:0,b=prior[x],c=x>=channels?prior[x-channels]:0;line[x]=raw[offset++]+(filter===1?a:filter===2?b:filter===3?(a+b)>>1:filter===4?paeth(a,b,c):0);}
-			for(let x=0;x<pass.w;x++){
-				const p=x*channels,q=((pass.y+y*pass.dy)*width+pass.x+x*pass.dx)*4;
-				if(type===3){const index=line[p],i=index*3;if(i+2>=palette!.length)throw Error('Invalid PNG palette index');data[q]=palette![i];data[q+1]=palette![i+1];data[q+2]=palette![i+2];data[q+3]=alpha?.[index]??255;}
-				else{data[q]=line[p];data[q+1]=line[p+1];data[q+2]=line[p+2];data[q+3]=type===6?line[p+3]:255;}
+			if(filter===0){
+				line.set(raw.subarray(offset,offset+stride));
+				offset+=stride;
+			}else if(filter===1){
+				for(let x=0;x<channels;x++)line[x]=raw[offset++];
+				for(let x=channels;x<stride;x++)line[x]=(raw[offset++]+line[x-channels])&255;
+			}else if(filter===2){
+				for(let x=0;x<stride;x++)line[x]=(raw[offset++]+prior[x])&255;
+			}else if(filter===3){
+				for(let x=0;x<channels;x++)line[x]=(raw[offset++]+(prior[x]>>1))&255;
+				for(let x=channels;x<stride;x++)line[x]=(raw[offset++]+((line[x-channels]+prior[x])>>1))&255;
+			}else{
+				for(let x=0;x<channels;x++)line[x]=(raw[offset++]+prior[x])&255;
+				for(let x=channels;x<stride;x++){
+					const a=line[x-channels],b=prior[x],c=prior[x-channels];
+					const p=a+b-c;
+					let pa=p-a;if(pa<0)pa=-pa;
+					let pb=p-b;if(pb<0)pb=-pb;
+					let pc=p-c;if(pc<0)pc=-pc;
+					line[x]=(raw[offset++]+(pa<=pb&&pa<=pc?a:pb<=pc?b:c))&255;
+				}
 			}
-			prior.set(line);
+			if(!interlace){
+				const rowOut=y*width*4;
+				if(type===6){
+					data.set(line,rowOut);
+				}else if(type===2){
+					for(let p=0,q=rowOut;p<stride;p+=3,q+=4){data[q]=line[p];data[q+1]=line[p+1];data[q+2]=line[p+2];data[q+3]=255;}
+				}else{
+					for(let x=0,q=rowOut;x<pw;x++,q+=4){
+						const index=line[x],i=index*3;if(i+2>=palette!.length)throw Error('Invalid PNG palette index');
+						data[q]=palette![i];data[q+1]=palette![i+1];data[q+2]=palette![i+2];data[q+3]=alpha?.[index]??255;
+					}
+				}
+			}else{
+				const rowBase=(pass.y+y*pass.dy)*width;
+				for(let x=0;x<pw;x++){
+					const p=x*channels,q=(rowBase+pass.x+x*pass.dx)*4;
+					if(type===3){const index=line[p],i=index*3;if(i+2>=palette!.length)throw Error('Invalid PNG palette index');data[q]=palette![i];data[q+1]=palette![i+1];data[q+2]=palette![i+2];data[q+3]=alpha?.[index]??255;}
+					else{data[q]=line[p];data[q+1]=line[p+1];data[q+2]=line[p+2];data[q+3]=type===6?line[p+3]:255;}
+				}
+			}
+			const swap=prior;prior=line;line=swap;
 		}
 	}
 	return {width,height,data,hasAlpha:type===6||!!alpha};

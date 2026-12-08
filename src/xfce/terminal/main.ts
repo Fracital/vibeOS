@@ -129,10 +129,13 @@ async function loginShell(services:PlatformServices,uid:number):Promise<string|u
 		return entry?.[6];
 	}catch{return undefined;}
 }
-// g_get_current_dir (): $PWD when it names a directory, else "/"
+// g_get_current_dir (): non-root $PWD when it names a directory, else $HOME ("/home/user"), else "/"
 async function currentDir(services:PlatformServices,env:Readonly<Record<string,string>>):Promise<string> {
 	const pwd=env.PWD;
-	if(pwd?.startsWith('/')){try{if((await services.fs.stat(pwd)).directory)return pwd;}catch{}}
+	if(pwd?.startsWith('/')&&pwd!=='/'){try{if((await services.fs.stat(pwd)).directory)return pwd;}catch{}}
+	const home=env.HOME||'/home/user';
+	if(home.startsWith('/')){try{if((await services.fs.stat(home)).directory)return home;}catch{}}
+	if(pwd==='/'){try{if((await services.fs.stat('/')).directory)return '/';}catch{}}
 	return '/';
 }
 

@@ -1734,7 +1734,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			categories: ['System', 'TerminalEmulator'],
 			launch: (args) => {
 				const path = firstPath(args);
-				if (path === undefined) openShellTerminal(api);
+				if (path === undefined) openShellTerminal(api, '/home/user');
 				else openShellTerminal(api, path);
 			},
 		},

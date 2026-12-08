@@ -187,6 +187,7 @@ export class GtkNotebook extends GtkContainer {
 	}
 	private makeTab(child:GtkWidget,label:GtkWidget):NotebookTab{
 		const tab=document.createElement('div');tab.className='g-tab';tab.setAttribute('role','tab');tab.tabIndex=-1;
+		Object.assign(tab.style,{display:'flex',alignItems:'center',justifyContent:'center',flexShrink:'0',whiteSpace:'nowrap'});
 		label.parent=this;tab.append(label.element);label.showAll();
 		const record:NotebookTab={child,label,element:tab,reorderable:false,detachable:false,visibleSignal:0};
 		tab.addEventListener('click',event=>{
@@ -471,7 +472,7 @@ export class GtkNotebook extends GtkContainer {
 	}
 	setTabFill(child:GtkWidget,fill:boolean):void{
 		const record=this.record(child);if(!record)return;
-		Object.assign(record.element.style,{display:'flex',justifyContent:fill?'':'center'});
+		Object.assign(record.element.style,{display:'flex',alignItems:'center',justifyContent:fill?'':'center'});
 		record.label.element.style.flexGrow=fill?'1':'';
 	}
 	setGroupName(name:string|null|undefined):void{this.setProperty('group-name',name??undefined);}

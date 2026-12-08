@@ -128,9 +128,24 @@ export async function runScreenshooter(io: Io, services: PlatformServices, view:
 		apps = [];
 		for (const entry of await services.garcon.listApplications()) {
 			if (entry.hidden) continue;
-			try { const text = decoder.decode(await fs.readFile(entry.path)); if (/^MimeType=(?:.*;)?image\/png(?:;|$)/m.test(text)) apps.push(entry); } catch { /* disappeared */ }
+			try { const text = decoder.decode(await fs.readFile(entry.path)); if (/^MimeType=(?:.*;)?image\/(?:png|\*)(?:;|$)/m.test(text)) apps.push(entry); } catch { /* disappeared */ }
 		}
 		return apps.map(app => ({id: app.id, name: app.name, command: shellParseArgv(app.exec ?? '')?.[0] ?? '', icon: app.icon}));
+	}
+	// Omit bundled custom actions whose helper script is not installed in the
+	// guest rootfs (e.g. the upstream imgur-upload.sh script) so the Actions
+	// dialog never offers a dead command that fails on spawn.
+	async function availableCustomActions(): Promise<CustomAction[]> {
+		const loaded = await screenshooterCustomActionLoad(channel);
+		const usable: CustomAction[] = [];
+		for (const action of loaded) {
+			const program = shellParseArgv(action.command)?.find(token => !token.includes('='));
+			if (program?.startsWith('/')) {
+				try { await fs.stat(program); } catch { continue; }
+			}
+			usable.push(action);
+		}
+		return usable;
 	}
 	const saveServices: SaveServices = {
 		formats: sessionPixbufFormats, tmpDir,
@@ -162,7 +177,7 @@ export async function runScreenshooter(io: Io, services: PlatformServices, view:
 	};
 	const actions: ActionServices = {
 		async actionsDialog(sd) {
-			const list = await applications(), custom = await screenshooterCustomActionLoad(channel);
+			const list = await applications(), custom = await availableCustomActions();
 			const result = await request<{response: number; data: ReturnType<typeof data>}>('actions-dialog', data(sd) as unknown as CloneValue, list as unknown as CloneValue, custom as unknown as CloneValue);
 			Object.assign(sd, result.data);
 			return result.response;

@@ -120,8 +120,8 @@ export function createView(context: ViewContext): ViewProgram {
 	async function actionsDialog(sd: Data, apps: Application[], actions: CustomAction[]) {
 		if (!sd.screenshot) throw Error('Missing screenshot');
 		const preview = await thumbnailURL(sd.screenshot);
-		// gdk_display_supports_clipboard_persistence is FALSE on Broadway
-		const dialog = screenshooterActionsDialogNew(sd as ScreenshotData, apps, actions, preview.url, false, sd.screenshot, {width: preview.width, height: preview.height});
+		// Clipboard persistence is backed by clipboardStore + clipboardPage.
+		const dialog = screenshooterActionsDialogNew(sd as ScreenshotData, apps, actions, preview.url, true, sd.screenshot, {width: preview.width, height: preview.height});
 		f1(dialog);
 		const response = await run(dialog, response => {
 			if (response === Response.Help) { help(); return true; }
@@ -188,12 +188,12 @@ export function createView(context: ViewContext): ViewProgram {
 	}
 	// screenshooter_error
 	async function errorDialog(markup: string) {
-		const dialog = new GtkMessageDialog({title: 'Error', modal: true, 'message-type': 'error', buttons: 'ok', text: markup, 'use-markup': true, 'icon-name': 'dialog-error-symbolic'});
+		const dialog = new GtkMessageDialog({title: 'Error', modal: true, 'message-type': 'error', buttons: 'ok', text: markup, 'use-markup': true, 'icon-name': 'dialog-error'});
 		await run(dialog);
 	}
 	// xfce_dialog_show_warning and xfce_dialog_show_error
 	async function xfceDialog(kind: 'warning' | 'error', primary: string, secondary: string | null) {
-		const dialog = new GtkMessageDialog({title: kind === 'warning' ? 'Warning' : 'Error', 'message-type': kind, buttons: 'none', text: primary, 'secondary-text': secondary ?? ''});
+		const dialog = new GtkMessageDialog({title: kind === 'warning' ? 'Warning' : 'Error', 'message-type': kind, buttons: 'none', 'icon-name': kind === 'warning' ? 'dialog-warning' : 'dialog-error', text: primary, 'secondary-text': secondary ?? ''});
 		dialog.addButton('Close', -7);
 		await run(dialog);
 	}

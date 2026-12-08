@@ -6,6 +6,20 @@
 import type { FileSystem } from '../../vgtk/platform/types';
 import type { ThunarFileMetadata } from './thunar-file-metadata';
 
+// Built-in shared-mime-info fallback subclasses for executable scripts and binaries
+// when /usr/share/mime/subclasses is absent or incomplete.
+const builtinSubclasses:Readonly<Record<string,readonly string[]>>={
+	'application/x-shellscript':['application/x-executable','text/plain'],
+	'application/javascript':['application/x-executable','text/plain'],
+	'text/javascript':['application/x-executable','text/plain'],
+	'application/x-perl':['application/x-executable','text/plain'],
+	'application/x-ruby':['application/x-executable','text/plain'],
+	'application/x-awk':['application/x-executable','text/plain'],
+	'application/x-php':['text/plain'],
+	'application/x-sharedlib':['application/x-executable'],
+	'application/wasm':['application/x-executable'],
+};
+
 // the xdgmime subclass rules g_content_type_is_a follows
 export class ThunarContentTypes {
 	private parents:Map<string,string[]>|undefined;
@@ -37,7 +51,7 @@ export class ThunarContentTypes {
 			seen.add(current);
 			if(supertype==='text/plain'&&current.startsWith('text/'))return true;
 			if(supertype==='application/octet-stream'&&!current.startsWith('inode/'))return true;
-			queue.push(...(this.parents?.get(current)??[]));
+			queue.push(...(this.parents?.get(current)??[]),...(builtinSubclasses[current]??[]));
 		}
 		return false;
 	}

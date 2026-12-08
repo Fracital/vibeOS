@@ -230,12 +230,14 @@ const primeRootfsLight = (base: string): void => {
 	const existing = window.vibeosNativeRootfs as RootfsCacheShare | null | undefined;
 	const earlyBytes = existing && existing.url === dataUrl ? existing.bytes : null;
 	const persistable = versionedBase.test(base);
-	let pendingIndex: Promise<unknown> | undefined;
-	const earlyJson = takeEarlyFetch(base + 'rootfs-light.json');
-	if (earlyJson) {
-		pendingIndex = earlyJson
-			.then((r) => (r.ok ? r.json() : undefined))
-			.catch(() => undefined);
+	let pendingIndex: Promise<unknown> | undefined = existing && existing.url === dataUrl ? existing.index : undefined;
+	if (!pendingIndex) {
+		const earlyJson = takeEarlyFetch(base + 'rootfs-light.json');
+		if (earlyJson) {
+			pendingIndex = earlyJson
+				.then((r) => (r.ok ? r.json() : undefined))
+				.catch(() => undefined);
+		}
 	}
 	const bytes = (async (): Promise<Uint8Array> => {
 		if (persistable) {
@@ -793,7 +795,8 @@ const identify = (iframe: HTMLIFrameElement, owner: GtkWmOwner): GtkWmIdentity |
 
 const readManifest = async (signal: AbortSignal): Promise<boolean> => {
 	const url = `${nativeSessionBase}manifest.json`;
-	const response = await (takeEarlyFetch(url) ?? fetch(url, { cache: 'no-cache', signal }));
+	const init: RequestInit = versionedBase.test(nativeSessionBase) ? { signal } : { cache: 'no-cache', signal };
+	const response = await (takeEarlyFetch(url) ?? fetch(url, init));
 	// the SPA fallback answers unknown paths with index.html, so check the type
 	if (!response.ok || !(response.headers.get('content-type') ?? '').includes('json')) return false;
 	const value: unknown = await response.json().catch(() => null);

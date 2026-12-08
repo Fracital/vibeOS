@@ -20,12 +20,14 @@ import { main as mouseMain } from './mouse/main';
 import { createMouseView } from './mouse/main.view';
 import { main as editorMain } from './editor/main';
 import { createEditorView } from './editor/xfce-settings-editor-box.view';
+import { main as mimeMain } from './mime/main';
+import { createMimeView } from './mime/main.view';
 
 // Signals whose default action terminates a GTK program that installs no
 // handlers (signal(7)); stop, continue and ignore defaults are left alone.
 const terminating = new Set([1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 24, 25, 26, 27, 29, 30, 31]);
 
-type SettingsDialogKind = 'manager' | 'appearance' | 'keyboard' | 'mouse' | 'editor';
+type SettingsDialogKind = 'manager' | 'appearance' | 'keyboard' | 'mouse' | 'editor' | 'mime';
 type SubDialogMain = (host: NativePortHost, context: NativePortContext) => Promise<NativePortHandle>;
 
 interface SubDialogEntry {
@@ -55,6 +57,11 @@ const subDialogs: Record<string, SubDialogEntry> = {
 		main: editorMain,
 		windowMeta: { iconName: 'org.xfce.settings.editor', desktopId: 'xfce4-settings-editor.desktop' },
 	},
+	'xfce4-mime-settings': {
+		kind: 'mime',
+		main: mimeMain,
+		windowMeta: { iconName: 'preferences-desktop-default-applications', desktopId: 'xfce4-mime-settings.desktop' },
+	},
 };
 
 const viewFactories: Record<SettingsDialogKind, (context: ViewContext) => ViewProgram> = {
@@ -63,6 +70,7 @@ const viewFactories: Record<SettingsDialogKind, (context: ViewContext) => ViewPr
 	keyboard: createKeyboardView,
 	mouse: createMouseView,
 	editor: createEditorView,
+	mime: createMimeView,
 };
 
 const settingsCommands = [
@@ -71,6 +79,7 @@ const settingsCommands = [
 	'xfce4-keyboard-settings',
 	'xfce4-mouse-settings',
 	'xfce4-settings-editor',
+	'xfce4-mime-settings',
 ] as const;
 
 function basename(path: string): string {
