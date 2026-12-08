@@ -292,13 +292,21 @@
 	display: flex;
 	flex-direction: column;
 	border-radius: 9px;
-	background: #ccc;
+	background: transparent;
 	box-shadow: 0 0 8px 2px rgb(0 0 0 / 52%);
 	min-width: 120px;
 	min-height: 30px;
 	color: #000;
 	pointer-events: auto;
 	overflow: visible;
+}
+
+/* Keep the outer window shell transparent across both CSS and pixmap themes so
+   light container backgrounds (such as --gtk-bg from gtkTheme.css) do not bleed
+   behind the anti-aliased rounded top corners of the titlebar. .vo-window-content
+   carries the window body background. */
+html #vibeos-root[data-xfwm-engine] .vo-windows > .vo-window:not(.vo-window-chrome) {
+	background: transparent;
 }
 
 /* a minimized window keeps its layout box, unseen and (inert) out of reach: a frame without

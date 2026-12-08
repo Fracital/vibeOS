@@ -64,6 +64,241 @@ const inlinePointerBase = ((): string | null => {
 	}
 })();
 if (inlinePointerBase) nativeSessionBase = inlinePointerBase;
+
+// Optional early-fetch registry populated by an inline head script
+// (window.__vibeosEarlyFetch) so rootfs-light and manifest requests start
+// before the main bundle parses, with zero double-fetch.
+interface EarlyFetchBag {
+	base?: string;
+	manifest?: Promise<Response>;
+	rootfsDataGz?: Promise<Response>;
+	rootfsData?: Promise<Response>;
+	data?: Promise<Response>;
+	rootfsJson?: Promise<Response>;
+	json?: Promise<Response>;
+	[key: string]: unknown;
+}
+interface RootfsCacheShare {
+	url: string;
+	bytes: Promise<Uint8Array>;
+	index?: Promise<unknown>;
+}
+declare global {
+	interface Window {
+		__vibeosEarlyFetch?: EarlyFetchBag | Map<string, Promise<Response>> | null;
+	}
+}
+
+const isResponsePromise = (value: unknown): value is Promise<Response> =>
+	typeof value === 'object' && value !== null && typeof (value as PromiseLike<unknown>).then === 'function';
+
+const takeEarlyFetch = (url: string): Promise<Response> | null => {
+	if (typeof window === 'undefined') return null;
+	const bag = window.__vibeosEarlyFetch;
+	if (!bag) return null;
+	const absolute = new URL(url, location.href).href;
+	const pathname = new URL(url, location.href).pathname;
+	const file = pathname.slice(pathname.lastIndexOf('/') + 1);
+	if (bag instanceof Map) {
+		for (const key of [absolute, url, pathname, file]) {
+			const hit = bag.get(key);
+			if (isResponsePromise(hit)) {
+				bag.delete(key);
+				return hit;
+			}
+		}
+		return null;
+	}
+	for (const key of [absolute, url, pathname, file]) {
+		const hit = bag[key];
+		if (isResponsePromise(hit)) {
+			delete bag[key];
+			return hit;
+		}
+	}
+	const baseMatches = !bag.base || pathname.startsWith(bag.base);
+	if (!baseMatches) return null;
+	const aliases: Record<string, readonly (keyof EarlyFetchBag)[]> = {
+		'manifest.json': ['manifest'],
+		'rootfs-light.data.gz': ['rootfsDataGz', 'rootfsData', 'data'],
+		'rootfs-light.data': ['rootfsData', 'data'],
+		'rootfs-light.json': ['rootfsJson', 'json'],
+	};
+	for (const key of aliases[file] ?? []) {
+		const hit = bag[key];
+		if (isResponsePromise(hit)) {
+			delete bag[key];
+			return hit;
+		}
+	}
+	return null;
+};
+
+// Persistent IndexedDB cache for decompressed rootfs-light bytes (and parsed
+// JSON index when pre-fetched), keyed by immutable versioned URL
+// (/native/v/<hash>/rootfs-light.data). Repeat visits skip both the 5.7 MB
+// network transfer and gzip decompression; cold-boot writes are deferred until
+// after the shell paints so disk IO never contends with first paint.
+const rootfsCacheDb = 'vibeos-rootfs-cache';
+const rootfsCacheStore = 'entries';
+interface RootfsCacheEntry {
+	url: string;
+	bytes: ArrayBuffer;
+	index?: unknown;
+}
+const openRootfsCache = (): Promise<IDBDatabase | null> =>
+	new Promise((resolve) => {
+		if (typeof indexedDB === 'undefined') {
+			resolve(null);
+			return;
+		}
+		try {
+			const req = indexedDB.open(rootfsCacheDb, 1);
+			req.onupgradeneeded = () => {
+				const db = req.result;
+				if (!db.objectStoreNames.contains(rootfsCacheStore)) {
+					db.createObjectStore(rootfsCacheStore, { keyPath: 'url' });
+				}
+			};
+			req.onsuccess = () => resolve(req.result);
+			req.onerror = () => resolve(null);
+		} catch {
+			resolve(null);
+		}
+	});
+
+const readRootfsCache = async (url: string): Promise<RootfsCacheEntry | null> => {
+	const db = await openRootfsCache();
+	if (!db) return null;
+	try {
+		return await new Promise<RootfsCacheEntry | null>((resolve) => {
+			try {
+				const tx = db.transaction(rootfsCacheStore, 'readonly');
+				const req = tx.objectStore(rootfsCacheStore).get(url);
+				req.onsuccess = () => {
+					const val = req.result as RootfsCacheEntry | undefined;
+					resolve(val && val.bytes instanceof ArrayBuffer && val.bytes.byteLength > 0 ? val : null);
+				};
+				req.onerror = () => resolve(null);
+			} catch {
+				resolve(null);
+			}
+		});
+	} finally {
+		db.close();
+	}
+};
+
+const writeRootfsCache = async (entry: RootfsCacheEntry): Promise<void> => {
+	const db = await openRootfsCache();
+	if (!db) return;
+	try {
+		await new Promise<void>((resolve) => {
+			try {
+				const tx = db.transaction(rootfsCacheStore, 'readwrite');
+				const store = tx.objectStore(rootfsCacheStore);
+				// Keep only the current versioned rootfs so old deploys do not accumulate.
+				store.clear();
+				store.put(entry);
+				tx.oncomplete = () => resolve();
+				tx.onerror = () => resolve();
+				tx.onabort = () => resolve();
+			} catch {
+				resolve();
+			}
+		});
+	} finally {
+		db.close();
+	}
+};
+
+const gunzipBuffer = async (buffer: ArrayBuffer): Promise<ArrayBuffer> => {
+	const head = new Uint8Array(buffer, 0, Math.min(2, buffer.byteLength));
+	if (head[0] !== 0x1f || head[1] !== 0x8b) return buffer;
+	const stream = new Blob([buffer]).stream().pipeThrough(new DecompressionStream('gzip'));
+	return new Response(stream).arrayBuffer();
+};
+
+const primedRootfs = new Set<string>();
+const primeRootfsLight = (base: string): void => {
+	if (typeof window === 'undefined') return;
+	const query = new URLSearchParams(location.search);
+	if (query.get('rootfs') === 'full' || query.get('kernel') === 'worker') return;
+	const dataUrl = new URL(base + 'rootfs-light.data', location.href).href;
+	if (primedRootfs.has(dataUrl)) return;
+	primedRootfs.add(dataUrl);
+	const existing = window.vibeosNativeRootfs as RootfsCacheShare | null | undefined;
+	const earlyBytes = existing && existing.url === dataUrl ? existing.bytes : null;
+	const persistable = versionedBase.test(base);
+	let pendingIndex: Promise<unknown> | undefined;
+	const earlyJson = takeEarlyFetch(base + 'rootfs-light.json');
+	if (earlyJson) {
+		pendingIndex = earlyJson
+			.then((r) => (r.ok ? r.json() : undefined))
+			.catch(() => undefined);
+	}
+	const bytes = (async (): Promise<Uint8Array> => {
+		if (persistable) {
+			const cached = await readRootfsCache(dataUrl);
+			if (cached) {
+				if (cached.index !== undefined && !pendingIndex) {
+					pendingIndex = Promise.resolve(cached.index);
+				}
+				return new Uint8Array(cached.bytes);
+			}
+		}
+		let result: Uint8Array | null = null;
+		if (earlyBytes) {
+			try {
+				result = await earlyBytes;
+			} catch {
+				result = null;
+			}
+		}
+		if (!result) {
+			let buffer: ArrayBuffer | null = null;
+			if (typeof DecompressionStream === 'function') {
+				try {
+					const gzUrl = base + 'rootfs-light.data.gz';
+					const response = await (takeEarlyFetch(gzUrl) ?? fetch(gzUrl));
+					if (!response.ok) throw new Error(`HTTP ${response.status}`);
+					buffer = await gunzipBuffer(await response.arrayBuffer());
+				} catch {
+					buffer = null;
+				}
+			}
+			if (!buffer) {
+				const rawUrl = base + 'rootfs-light.data';
+				const response = await (takeEarlyFetch(rawUrl) ?? fetch(rawUrl));
+				if (!response.ok) throw new Error(`rootfs-light.data: HTTP ${response.status}`);
+				buffer = await response.arrayBuffer();
+			}
+			result = new Uint8Array(buffer);
+		}
+		if (persistable) {
+			const toStore =
+				result.buffer instanceof ArrayBuffer && result.byteOffset === 0 && result.byteLength === result.buffer.byteLength
+					? result.buffer
+					: result.slice().buffer;
+			const indexPromise = pendingIndex;
+			// Defer IndexedDB persistence until after the shell paints so disk
+			// writes never contend with the first frame on a cold boot.
+			void afterShellStart().then(async () => {
+				const index = indexPromise ? await indexPromise.catch(() => undefined) : undefined;
+				await writeRootfsCache({ url: dataUrl, bytes: toStore, ...(index !== undefined ? { index } : {}) });
+			});
+		}
+		return result;
+	})();
+	bytes.catch(() => {
+		primedRootfs.delete(dataUrl);
+		const cur = window.vibeosNativeRootfs as RootfsCacheShare | null | undefined;
+		if (cur?.url === dataUrl) window.vibeosNativeRootfs = null;
+	});
+	const share: RootfsCacheShare = { url: dataUrl, bytes, ...(pendingIndex ? { index: pendingIndex } : {}) };
+	window.vibeosNativeRootfs = share;
+};
+
 let baseLookup: Promise<void> | null = null;
 const lookUpBase = (): Promise<void> =>
 	(baseLookup ??= (async () => {
@@ -78,7 +313,9 @@ const lookUpBase = (): Promise<void> =>
 			// the fixed folder serves the same files
 		}
 	})());
-if (typeof __VIBEOS_NATIVE__ !== 'undefined' && __VIBEOS_NATIVE__) void lookUpBase();
+if (typeof __VIBEOS_NATIVE__ !== 'undefined' && __VIBEOS_NATIVE__) {
+	void lookUpBase().then(() => primeRootfsLight(nativeSessionBase));
+}
 const sessionRuntime = 'session';
 const sessionEntry = 'index.html';
 const sessionDocs = 'docs/VIBEOS_SESSION.md';
@@ -555,7 +792,8 @@ const identify = (iframe: HTMLIFrameElement, owner: GtkWmOwner): GtkWmIdentity |
 };
 
 const readManifest = async (signal: AbortSignal): Promise<boolean> => {
-	const response = await fetch(`${nativeSessionBase}manifest.json`, { cache: 'no-cache', signal });
+	const url = `${nativeSessionBase}manifest.json`;
+	const response = await (takeEarlyFetch(url) ?? fetch(url, { cache: 'no-cache', signal }));
 	// the SPA fallback answers unknown paths with index.html, so check the type
 	if (!response.ok || !(response.headers.get('content-type') ?? '').includes('json')) return false;
 	const value: unknown = await response.json().catch(() => null);
@@ -632,35 +870,58 @@ const ensureSession = (api: DesktopAPI | null, app: NativeSessionApp | null): Pr
 	current = session;
 	const controller = new AbortController();
 	session.ready = (async () => {
-		let staged = false;
 		performance.mark('native-session:start');
-		try {
-			await lookUpBase();
-			staged = await readManifest(controller.signal);
-			// a tab of an earlier deploy names a folder that deploy took
-			// along: start from the fixed one
-			if (!staged && nativeSessionBase !== fixedBase) {
-				nativeSessionBase = fixedBase;
+		if (!globalThis.crossOriginIsolated) throw new Error(isolationMessage);
+		const pageQuery = new URLSearchParams(location.search);
+		const wantPorts =
+			pageQuery.has('native-all') ||
+			[...pageQuery.keys()].some((key) => key.startsWith('native-')) ||
+			defaultNativePortSelected(pageQuery);
+		// Kick off manifest verification, nativeHost import, and vgtk port
+		// module imports in parallel instead of awaiting each sequentially.
+		const manifestPromise = (async () => {
+			let staged = false;
+			try {
+				await lookUpBase();
+				primeRootfsLight(nativeSessionBase);
 				staged = await readManifest(controller.signal);
+				// a tab of an earlier deploy names a folder that deploy took
+				// along: start from the fixed one
+				if (!staged && nativeSessionBase !== fixedBase) {
+					nativeSessionBase = fixedBase;
+					primeRootfsLight(nativeSessionBase);
+					staged = await readManifest(controller.signal);
+				}
+			} catch (error) {
+				console.warn('vibeOS session: manifest check failed', error);
 			}
-		} catch (error) {
-			console.warn('vibeOS session: manifest check failed', error);
-		}
+			return staged;
+		})();
+		// the session page looks for the vibeOS kernel in its parent at once
+		// (an inline guard: the lite build must not see this import at all,
+		// or the bundler keeps this module for the chunk it would load)
+		const hostPromise =
+			typeof __VIBEOS_NATIVE__ !== 'undefined' &&
+			__VIBEOS_NATIVE__ &&
+			!(typeof __VIBEOS_EMBED__ !== 'undefined' && __VIBEOS_EMBED__) &&
+			!nativeHost
+				? import('./nativeHost').then((mod) => {
+						nativeHost = mod;
+					})
+				: Promise.resolve();
+		const portModulesPromise = wantPorts
+			? Promise.all([
+					import('../vgtk/platform/nativePorts'),
+					import('../vgtk/platform/registry'),
+					import('../vgtk/platform/sessionPage'),
+				])
+			: Promise.resolve(null);
+		const [staged, , portModules] = await Promise.all([manifestPromise, hostPromise, portModulesPromise]);
 		if (!staged)
 			throw new Error(
 				`Native runtime not built. Build the session as described in ${sessionDocs}, then run npm run dev or npm run build again to stage it.`
 			);
 		performance.mark('native-session:manifest');
-		if (!globalThis.crossOriginIsolated) throw new Error(isolationMessage);
-		// the session page looks for the vibeOS kernel in its parent at once
-		// (an inline guard: the lite build must not see this import at all,
-		// or the bundler keeps this module for the chunk it would load)
-		if (
-			typeof __VIBEOS_NATIVE__ !== 'undefined' &&
-			__VIBEOS_NATIVE__ &&
-			!(typeof __VIBEOS_EMBED__ !== 'undefined' && __VIBEOS_EMBED__)
-		)
-			nativeHost ??= await import('./nativeHost');
 		nativeHost?.installNativeHost();
 		// wm=1 tells the session page to attach to window.parent.vibeosGtkWm
 		// and start the vibeOS WM path (one xfwm4 kernel process, one
@@ -674,21 +935,18 @@ const ensureSession = (api: DesktopAPI | null, app: NativeSessionApp | null): Pr
 		// wasm/xfce/vibeos-session-wasm/www/vibeos-session.mjs). With wm=0 the
 		// session skips both the manager attach and the xfwm4 kernel process,
 		// and broadwayd.wasm (4.3 MB) is not loaded on the page.
-		const pageQuery = new URLSearchParams(location.search);
 		const gtkWasmProgramIds = ['panel', 'xfdesktop', 'notifyd', 'taskmanager', 'appfinder', 'session', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'notifyd-config', 'thunar', 'terminal', 'mousepad'];
 		const anyGtkWasm = gtkWasmProgramIds.some(id => !nativePortSelected(pageQuery, id));
 		const sessionQuery = new URLSearchParams(anyGtkWasm ? { wm: '1' } : {});
 		forwardGlobalNativeSelectors(pageQuery,sessionQuery);
 		// Keep the default path independent of the native shell code and worker.
-		if (pageQuery.has('native-all') || [...pageQuery.keys()].some(key => key.startsWith('native-')) || defaultNativePortSelected(pageQuery)) {
-			const { enabledNativePorts, nativePortIds } = await import('../vgtk/platform/nativePorts');
+		if (portModules) {
+			const [{ enabledNativePorts, nativePortIds }, { forwardPortOptIns }, { prepareSessionPorts }] = portModules;
 			for (const key of ['native-all', ...nativePortIds.map(id => 'native-' + id)]) {
 				if (pageQuery.has(key)) sessionQuery.set(key, pageQuery.get(key)!);
 			}
 			if (enabledNativePorts(sessionQuery.toString()).length) {
-				const {forwardPortOptIns}=await import('../vgtk/platform/registry');
 				forwardPortOptIns(pageQuery,sessionQuery);
-				const { prepareSessionPorts } = await import('../vgtk/platform/sessionPage');
 				(iframe as HTMLIFrameElement & { vibeosNativePortFactory?: SessionPortFactory }).vibeosNativePortFactory =
 					async (search, base) => {
 						const ports=await prepareSessionPorts(search,base,()=>nativeDesktop);
@@ -718,17 +976,33 @@ const ensureSession = (api: DesktopAPI | null, app: NativeSessionApp | null): Pr
 			}
 		}
 		performance.mark('native-session:iframe');
+		let wakeLoad: (() => void) | null = null;
+		const onFrameLoad = () => {
+			wakeLoad?.();
+			wakeLoad = null;
+		};
+		iframe.addEventListener('load', onFrameLoad, { once: true });
 		iframe.src = `${nativeSessionBase}${sessionEntry}?${sessionQuery}`;
 		document.body.append(iframe);
 		// the page defines window.vibeosSession synchronously in its module
 		const started = Date.now();
-		let page: SessionFrame | null = null;
+		let page: SessionFrame | null = frameWindow(iframe);
 		while (page?.vibeosSession?.ready == null) {
 			if (session.dead || !iframe.isConnected) throw new Error('The native session was closed while it started.');
 			if (Date.now() - started > 120000) throw new Error('The native session page did not load.');
-			await new Promise((resolve) => setTimeout(resolve, 16));
+			await new Promise<void>((resolve) => {
+				const timer = setTimeout(() => {
+					wakeLoad = null;
+					resolve();
+				}, 16);
+				wakeLoad = () => {
+					clearTimeout(timer);
+					resolve();
+				};
+			});
 			page = frameWindow(iframe);
 		}
+		iframe.removeEventListener('load', onFrameLoad);
 		const ready = await page.vibeosSession.ready;
 		performance.mark('native-session:ready');
 		readyApi = ready;
@@ -790,10 +1064,11 @@ const ensureSession = (api: DesktopAPI | null, app: NativeSessionApp | null): Pr
 export const startNativeSession = (api: DesktopAPI | null = null): Promise<VibeosSessionApi> =>
 	ensureSession(api, null);
 
-// The full desktop starts its shell only after the applications folder is on
-// the shared file system. Garcon has no file monitor in this runtime, so an
-// earlier panel would keep a menu without the HTML applications.
-export const startNativeShell = (api: DesktopAPI): Promise<void> => {
+// Starts the native shell immediately in parallel with the applications sync.
+// JS panel subscribes to garcon updates; legacy wasm shell programs (when
+// native-panel=0 or native-xfdesktop=0) still await appsReady before spawn
+// because wasm Garcon has no file monitor.
+export const startNativeShell = (api: DesktopAPI, appsReady?: Promise<void>): Promise<void> => {
 	if (shellAttempt) return shellAttempt;
 	publishShellState('starting');
 	let started = false;
@@ -807,10 +1082,15 @@ export const startNativeShell = (api: DesktopAPI): Promise<void> => {
 			stopShell(run, 'ended');
 		});
 		try {
-			for (const program of ['xfdesktop', 'xfce4-panel']) {
-				if (session.services.nativePorts?.some(port => port.id === 'session') || session.replacesNative?.(program)) continue;
-				const { pid } = session.spawn([program], { env: { XDG_DATA_DIRS: nativeDataDirs }, nativeOnly: true });
-				run.pids.set(pid, program);
+			const wasmShell = ['xfdesktop', 'xfce4-panel'].filter(
+				(program) => !(session.services.nativePorts?.some((port) => port.id === 'session') || session.replacesNative?.(program))
+			);
+			if (wasmShell.length) {
+				if (appsReady) await appsReady;
+				for (const program of wasmShell) {
+					const { pid } = session.spawn([program], { env: { XDG_DATA_DIRS: nativeDataDirs }, nativeOnly: true });
+					run.pids.set(pid, program);
+				}
 			}
 		} catch (error) {
 			stopShell(run, 'failed');

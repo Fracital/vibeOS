@@ -309,6 +309,9 @@ export class NativePortRuntime {
 	private directXfconf?: XfconfClient;
 	private xdgPortal?: XdgDesktopPortalHandle;
 	private sessionEnvironment?: NativeSessionEnvironment;
+	private bootCompleted = false;
+	private deferredBootTasks: Array<() => void> = [];
+	private deferredBootTimer?: ReturnType<typeof setTimeout>;
 	private disposed = false;
 	constructor(private readonly registry: NativePortRegistry, private readonly search: string, private readonly adapter: NativePortAdapter) {
 		for (const port of registry.select(search)) this.selected.set(port.id, port);
@@ -459,34 +462,75 @@ export class NativePortRuntime {
 		const port = this.selected.get(id);
 		if (!port) return false;
 		if (port.startup === 'on-demand') throw Error('Not a boot service: ' + id);
+		// vibeos-session.mjs calls startService('notifyd') alongside
+		// startService('session') before startBoot(). Defer notifyd until
+		// startDeferredBoot() so it does not compete with panel and xfdesktop
+		// on the shared port worker before first paint, while still returning
+		// true so the session does not spawn the wasm xfce4-notifyd fallback.
+		if (id === 'notifyd' && !this.bootCompleted && this.selected.has('session')) {
+			return true;
+		}
 		await this.serial(id, async () => {
 			if (!this.handles.has(id)) await this.start(port, port.bootArgv??[port.replaces[0] ?? id]);
 		});
 		return true;
 	}
+	private async startDeferredBoot(deferredIds: readonly NativePortId[]): Promise<void> {
+		if (this.disposed) return;
+		const tasks = this.deferredBootTasks.splice(0);
+		for (const run of tasks) {
+			if (this.disposed) return;
+			try { run(); } catch (error) { console.warn('Deferred native boot task failed', error); }
+		}
+		for (const id of deferredIds) {
+			if (this.disposed) return;
+			const port = this.selected.get(id);
+			if (port && port.startup !== 'on-demand' && !this.delegatedBoot.has(id) && !this.handles.has(id)) {
+				try { await this.startService(id); } catch (error) { console.warn('Deferred native boot service failed: ' + id, error); }
+			}
+		}
+		if (!this.disposed && !this.xdgPortal && typeof this.adapter.connectDBus === 'function' && typeof this.adapter.readDBusBody === 'function') {
+			try {
+				this.xdgPortal = await startXdgDesktopPortal({
+					connectDBus: () => this.adapter.connectDBus(),
+					readDBusBody: message => this.adapter.readDBusBody(message),
+					services: this.services,
+				});
+			} catch (error) {
+				console.warn('XDG Desktop Portal startup failed', error);
+			}
+		}
+	}
 	async startBoot(): Promise<void> {
 		if (this.disposed) throw Error('Native port runtime is disposed');
 		// Xfconf must own its name before any other component reads settings.
-		// Start session/panel/xfdesktop before notifyd so the desktop paints first.
-		const order: NativePortId[] = ['xfconfd', 'session', 'panel', 'xfdesktop', 'notifyd', 'taskmanager', 'appfinder', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'xfconf-query', 'notifyd-config', 'thunar', 'terminal', 'mousepad', 'fastfetch', 'busybox', 'screenshooter', 'desktop-item-edit'];
+		// Start session, then panel and xfdesktop in parallel so the desktop
+		// paints first. Defer non-visual background daemons (notifyd, Thunar
+		// --daemon, xdgPortal) until after bootReady is signalled.
+		const criticalSerial: NativePortId[] = ['xfconfd', 'session'];
+		const visualShell: NativePortId[] = ['panel', 'xfdesktop'];
+		const deferredOrder: NativePortId[] = ['notifyd', 'taskmanager', 'appfinder', 'settings', 'xfwm4-settings', 'xfdesktop-settings', 'about', 'xfconf-query', 'notifyd-config', 'thunar', 'terminal', 'mousepad', 'fastfetch', 'busybox', 'screenshooter', 'desktop-item-edit'];
 		bootMark('boot');
 		try {
-			for (const id of order) {
+			for (const id of criticalSerial) {
 				const port = this.selected.get(id);
 				if (port && port.startup !== 'on-demand' && !this.delegatedBoot.has(id)) await this.startService(id);
 			}
-			if (!this.xdgPortal && typeof this.adapter.connectDBus === 'function' && typeof this.adapter.readDBusBody === 'function') {
-				try {
-					this.xdgPortal = await startXdgDesktopPortal({
-						connectDBus: () => this.adapter.connectDBus(),
-						readDBusBody: message => this.adapter.readDBusBody(message),
-						services: this.services,
-					});
-				} catch (error) {
-					console.warn('XDG Desktop Portal startup failed', error);
-				}
+			const visualToStart = visualShell.filter(id => {
+				const port = this.selected.get(id);
+				return !!port && port.startup !== 'on-demand' && !this.delegatedBoot.has(id);
+			});
+			if (visualToStart.length) {
+				await Promise.all(visualToStart.map(id => this.startService(id)));
 			}
+			this.bootCompleted = true;
 			bootMark('boot-done');
+			if (!this.disposed) {
+				this.deferredBootTimer = setTimeout(() => {
+					this.deferredBootTimer = undefined;
+					void this.startDeferredBoot(deferredOrder);
+				}, 0);
+			}
 		} catch (error) {
 			try { await this.dispose(); } catch (cleanup) { throw new AggregateError([error, cleanup], 'Native port startup and cleanup failed'); }
 			throw error;
@@ -671,6 +715,32 @@ export class NativePortRuntime {
 		let listeners=this.exits.get(key);
 		if(!listeners)this.exits.set(key,listeners=new Set());
 		const identity=listeners;
+		// Defer non-visual background daemons (Thunar --daemon) until after
+		// panel and xfdesktop mount so xfce4-session does not stall xfdesktop
+		// behind loading Thunar's lazy bundle during boot.
+		if(port.id==='thunar'&&argv.includes('--daemon')&&!this.bootCompleted){
+			let cancelled=false;
+			this.deferredBootTasks.push(()=>{
+				if(cancelled||this.disposed)return;
+				const run=this.serial(key,async()=>{
+					if(!cancelled&&!this.disposed&&(!this.handles.has(key)||port.startup==='on-demand'))await this.start(port,argv,key,options?.env);
+				});
+				void run.catch(()=>{if(this.exits.get(key)===identity)this.emitExit(key);});
+			});
+			const lifecycle:SessionClientLifecycle={
+				onExit:callback=>{
+					if(this.exits.get(key)!==identity){callback();return()=>{};}
+					identity.add(callback);return()=>identity.delete(callback);
+				},
+				stop:()=>{
+					cancelled=true;
+					return this.serial(key,async()=>{
+						if(this.exits.get(key)===identity)await this.stop(key);
+					});
+				},
+			};
+			return {kind:'native',ready:Promise.resolve(),lifecycle};
+		}
 		const ready=this.serial(key,async()=>{
 			if(!this.handles.has(key)||port.startup==='on-demand')await this.start(port,argv,key,options?.env);
 		});
@@ -769,6 +839,11 @@ export class NativePortRuntime {
 	async dispose(): Promise<void> {
 		if (this.disposed) return;
 		this.disposed = true;
+		if (this.deferredBootTimer !== undefined) {
+			clearTimeout(this.deferredBootTimer);
+			this.deferredBootTimer = undefined;
+		}
+		this.deferredBootTasks.length = 0;
 		await Promise.allSettled([...this.bootModals.values()].map(modal=>modal.cancel()));
 		await Promise.allSettled([...this.cliViews.values()].map(view=>view.shutdown()));
 		await Promise.allSettled([...this.queues.values()]);

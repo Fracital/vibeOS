@@ -603,20 +603,25 @@ export class TerminalWindow implements TerminalScreenWindow {
 	// body in that case, so keys after Save Contents or Preferences reached
 	// nothing.
 	private frameObserver?:MutationObserver;
+	private focusActiveIfReady(frame:Element):void{
+		const focus=document.activeElement;
+		if(!this.destroyed&&frame.classList.contains('vo-active')&&!frame.classList.contains('vo-window-loading')&&(!focus||!frame.contains(focus)))this.active?.focus();
+	}
 	private watchFrameActive():void{
 		const frame=this.gtkWindow.element.closest('.vo-window');
 		if(!frame||this.frameObserver)return;
 		let wasActive=frame.classList.contains('vo-active');
+		let wasLoading=frame.classList.contains('vo-window-loading');
 		this.frameObserver=new MutationObserver(()=>{
 			const active=frame.classList.contains('vo-active');
-			if(active&&!wasActive)queueMicrotask(()=>{
-				const focus=document.activeElement;
-				if(!this.destroyed&&(!focus||focus===document.body))this.active?.focus();
-			});
+			const loading=frame.classList.contains('vo-window-loading');
+			if(active&&!loading&&(!wasActive||wasLoading))queueMicrotask(()=>this.focusActiveIfReady(frame));
 			wasActive=active;
+			wasLoading=loading;
 		});
 		this.frameObserver.observe(frame,{attributes:true,attributeFilter:['class']});
 		this.listeners.signal.addEventListener('abort',()=>{this.frameObserver?.disconnect();this.frameObserver=undefined;});
+		if(wasActive&&!wasLoading)queueMicrotask(()=>this.focusActiveIfReady(frame));
 	}
 	// gtk_widget_get_mapped: TRUE from the gtk_widget_show that ends
 	// terminal_app_open_window. The WM shows the client element as soon as
@@ -1409,7 +1414,9 @@ export class TerminalWindow implements TerminalScreenWindow {
 		const frame=this.ctx.root.closest('.vo-window') as HTMLElement|null;
 		if(frame){
 			requestAnimationFrame(()=>{
-				if(!this.destroyed)frame.style.visibility='';
+				if(this.destroyed)return;
+				frame.style.visibility='';
+				this.focusActiveIfReady(frame);
 			});
 		}
 		if(p.x!==null||p.y!==null){

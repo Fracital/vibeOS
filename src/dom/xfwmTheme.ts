@@ -70,6 +70,48 @@ const parseThemerc = (text: string): Map<string, string> => {
 	}
 	return rc;
 };
+const preloadedButtonUrls = new Set<string>();
+const preloadedButtonImages: HTMLImageElement[] = [];
+const preloadButtonUrl = (url: string): void => {
+	if (typeof Image === 'undefined' || preloadedButtonUrls.has(url)) return;
+	preloadedButtonUrls.add(url);
+	const image = new Image();
+	image.src = url;
+	// Retain the decoded bitmap so the first :hover or :active swap paints without flicker.
+	if (typeof image.decode === 'function') void image.decode().catch(() => {});
+	preloadedButtonImages.push(image);
+};
+const cssButtonAssets = [
+	'/tango/window/min_idle.png',
+	'/tango/window/min_hover.png',
+	'/tango/window/min_press.png',
+	'/tango/window/max_idle.png',
+	'/tango/window/max_hover.png',
+	'/tango/window/max_press.png',
+	'/tango/window/close_idle.png',
+	'/tango/window/close_hover.png',
+	'/tango/window/close_press.png',
+	'/tango/actions/16/go-up.png',
+	'/tango/actions/16/go-down.png',
+	'/tango/emblems/16/emblem-favorite.png',
+] as const;
+const buttonNames: readonly ButtonName[] = ['menu', 'stick', 'shade', 'hide', 'maximize', 'close'];
+const buttonStates = ['active', 'inactive', 'prelight', 'pressed'] as const;
+const preloadThemeButtons = (loaded: LoadedXfwmTheme | null): void => {
+	if (!loaded) {
+		for (const path of cssButtonAssets) preloadButtonUrl(assetUrl(path));
+		return;
+	}
+	for (const name of buttonNames) {
+		for (const state of buttonStates) {
+			const regular = loaded.images.get(`${name}-${state}`)?.url;
+			if (regular) preloadButtonUrl(regular);
+			const toggled = loaded.images.get(`${name}-toggled-${state}`)?.url;
+			if (toggled) preloadButtonUrl(toggled);
+		}
+	}
+};
+
 const loadImage = (url: string): Promise<Pixmap | null> =>
 	new Promise((resolve) => {
 		const image = new Image();
@@ -103,7 +145,9 @@ export const loadXfwmTheme = (name: XfwmThemeName): Promise<LoadedXfwmTheme | nu
 					if (image) images.set(item, image);
 				});
 				if (!images.has('title-3-active')) throw new Error('xfwm4 theme has no title-3-active image');
-				return { name, rc, images };
+				const loadedTheme: LoadedXfwmTheme = { name, rc, images };
+				preloadThemeButtons(loadedTheme);
+				return loadedTheme;
 			} catch (error) {
 				console.error('xfwm4 theme ' + name, error);
 				cache.delete(name);
@@ -238,10 +282,12 @@ export const createXfwmEngine = (root: HTMLElement, layer: HTMLElement): XfwmEng
 		root.dataset.xfwmTitlelessMaximize = String(xfconf.getProperty('xfwm4', '/general/titleless_maximize'));
 		if (!theme) {
 			root.dataset.xfwmEngine = 'css';
+			preloadThemeButtons(null);
 			for (const name of [...root.style].filter((item) => item.startsWith('--xfwm-frame-'))) root.style.removeProperty(name);
 			return;
 		}
 		root.dataset.xfwmEngine = 'pixmap';
+		preloadThemeButtons(theme);
 		const set = (name: string, value: string): void => root.style.setProperty('--xfwm-frame-' + name, value);
 		set('top', decorationTop() + 'px');
 		set('border-top', rcInt(theme, 'frame_border_top') + 'px');

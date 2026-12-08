@@ -86,7 +86,7 @@ function matchSyntheticModule(pathname) {
 		);
 	}
 
-	// Bridge @xterm/addon-search and stub optional @xterm/addon-* modules so terminal init never 404s.
+	// Bridge @xterm/addon-* modules so terminal init never 404s or throws on missing addon APIs.
 	const addonMatch = /\/node_modules(?:\.asar(?:\.unpacked)?)?\/@xterm\/addon-([a-z0-9-]+)\/lib\/addon-[a-z0-9-]+\.js$/i.exec(
 		pathname
 	);
@@ -97,17 +97,142 @@ function matchSyntheticModule(pathname) {
 				.split('-')
 				.map((part) => part.charAt(0).toUpperCase() + part.slice(1))
 				.join('') + 'Addon';
+		if (addonSlug === 'unicode11') {
+			return makeJsResponse(
+				[
+					'(function(){',
+					'  function wcwidth(cp){',
+					'    if (cp === 0 || (cp >= 0x0300 && cp <= 0x036f)) return 0;',
+					'    if (cp < 32 || (cp >= 0x7f && cp < 0xa0)) return 0;',
+					'    if ((cp >= 0x1100 && cp <= 0x115f) || (cp >= 0x2e80 && cp <= 0xa4cf && cp !== 0x303f) ||',
+					'        (cp >= 0xac00 && cp <= 0xd7a3) || (cp >= 0xf900 && cp <= 0xfaff) ||',
+					'        (cp >= 0xfe10 && cp <= 0xfe19) || (cp >= 0xfe30 && cp <= 0xfe6f) ||',
+					'        (cp >= 0xff00 && cp <= 0xff60) || (cp >= 0xffe0 && cp <= 0xffe6) ||',
+					'        (cp >= 0x1f300 && cp <= 0x1f9ff) || (cp >= 0x20000 && cp <= 0x3fffd)) return 2;',
+					'    return 1;',
+					'  }',
+					'  var provider = {',
+					'    version: "11",',
+					'    wcwidth: wcwidth,',
+					'    charProperties: function(cp){ return (wcwidth(cp) & 3) << 1; }',
+					'  };',
+					'  class Unicode11Addon {',
+					'    activate(terminal){',
+					'      try { if (terminal && terminal.unicode && typeof terminal.unicode.register === "function") terminal.unicode.register(provider); } catch {}',
+					'    }',
+					'    dispose(){}',
+					'  }',
+					'  if (typeof define === "function" && define.amd) {',
+					'    define(["exports"], function(exports){ exports.Unicode11Addon = Unicode11Addon; });',
+					'  } else if (typeof module === "object" && module && module.exports) {',
+					'    module.exports = { Unicode11Addon: Unicode11Addon };',
+					'  }',
+					'})();',
+				].join('\n')
+			);
+		}
+		if (addonSlug === 'progress') {
+			return makeJsResponse(
+				[
+					'(function(){',
+					'  class ProgressAddon {',
+					'    constructor(){ this._progress = { state: 0, value: 0 }; this._listeners = new Set(); }',
+					'    get progress(){ return this._progress; }',
+					'    set progress(v){ this._progress = v || { state: 0, value: 0 }; for (var fn of [...this._listeners]) { try { fn(this._progress); } catch {} } }',
+					'    onChange(fn){ this._listeners.add(fn); var self = this; return { dispose: function(){ self._listeners.delete(fn); } }; }',
+					'    activate(){}',
+					'    dispose(){ this._listeners.clear(); }',
+					'  }',
+					'  if (typeof define === "function" && define.amd) {',
+					'    define(["exports"], function(exports){ exports.ProgressAddon = ProgressAddon; });',
+					'  } else if (typeof module === "object" && module && module.exports) {',
+					'    module.exports = { ProgressAddon: ProgressAddon };',
+					'  }',
+					'})();',
+				].join('\n')
+			);
+		}
 		if (addonSlug === 'search') {
 			return makeJsResponse(
 				[
 					'(function(){',
-					'  var Ctor = null;',
-					'  try { Ctor = window.parent && window.parent.__vibeosXterm && window.parent.__vibeosXterm.SearchAddon; } catch {}',
-					'  if (!Ctor) { Ctor = class SearchAddon { activate(){} dispose(){} findNext(){ return false; } findPrevious(){ return false; } clearDecorations(){} }; }',
+					'  var Base = null;',
+					'  try { Base = window.parent && window.parent.__vibeosXterm && window.parent.__vibeosXterm.SearchAddon; } catch {}',
+					'  var noopEvent = function(){ return { dispose: function(){} }; };',
+					'  class SearchAddonWrapper {',
+					'    constructor(opts){',
+					'      this._inner = Base ? new Base(opts) : null;',
+					'      this.onDidChangeResults = (this._inner && typeof this._inner.onDidChangeResults === "function") ? this._inner.onDidChangeResults.bind(this._inner) : noopEvent;',
+					'      this.onBeforeSearch = (this._inner && typeof this._inner.onBeforeSearch === "function") ? this._inner.onBeforeSearch.bind(this._inner) : noopEvent;',
+					'      this.onAfterSearch = (this._inner && typeof this._inner.onAfterSearch === "function") ? this._inner.onAfterSearch.bind(this._inner) : noopEvent;',
+					'    }',
+					'    activate(t){ if (this._inner && this._inner.activate) this._inner.activate(t); }',
+					'    dispose(){ if (this._inner && this._inner.dispose) this._inner.dispose(); }',
+					'    findNext(term, opts){ return this._inner && this._inner.findNext ? this._inner.findNext(term, opts) : false; }',
+					'    findPrevious(term, opts){ return this._inner && this._inner.findPrevious ? this._inner.findPrevious(term, opts) : false; }',
+					'    clearDecorations(){ if (this._inner && this._inner.clearDecorations) this._inner.clearDecorations(); }',
+					'    clearActiveDecoration(){ if (this._inner && this._inner.clearActiveDecoration) this._inner.clearActiveDecoration(); }',
+					'  }',
 					'  if (typeof define === "function" && define.amd) {',
-					'    define(["exports"], function(exports){ exports.SearchAddon = Ctor; });',
+					'    define(["exports"], function(exports){ exports.SearchAddon = SearchAddonWrapper; });',
 					'  } else if (typeof module === "object" && module && module.exports) {',
-					'    module.exports = { SearchAddon: Ctor };',
+					'    module.exports = { SearchAddon: SearchAddonWrapper };',
+					'  }',
+					'})();',
+				].join('\n')
+			);
+		}
+		if (addonSlug === 'webgl') {
+			return makeJsResponse(
+				[
+					'(function(){',
+					'  class WebglAddon {',
+					'    activate(){ throw new Error("WebGL renderer disabled in vibeOS; using DOM renderer"); }',
+					'    onContextLoss(){ return { dispose(){} }; }',
+					'    clearTextureAtlas(){}',
+					'    dispose(){}',
+					'  }',
+					'  if (typeof define === "function" && define.amd) {',
+					'    define(["exports"], function(exports){ exports.WebglAddon = WebglAddon; });',
+					'  } else if (typeof module === "object" && module && module.exports) {',
+					'    module.exports = { WebglAddon: WebglAddon };',
+					'  }',
+					'})();',
+				].join('\n')
+			);
+		}
+		if (addonSlug === 'serialize') {
+			return makeJsResponse(
+				[
+					'(function(){',
+					'  class SerializeAddon {',
+					'    activate(){}',
+					'    serialize(){ return ""; }',
+					'    serializeAsHTML(){ return ""; }',
+					'    dispose(){}',
+					'  }',
+					'  if (typeof define === "function" && define.amd) {',
+					'    define(["exports"], function(exports){ exports.SerializeAddon = SerializeAddon; });',
+					'  } else if (typeof module === "object" && module && module.exports) {',
+					'    module.exports = { SerializeAddon: SerializeAddon };',
+					'  }',
+					'})();',
+				].join('\n')
+			);
+		}
+		if (addonSlug === 'image') {
+			return makeJsResponse(
+				[
+					'(function(){',
+					'  class ImageAddon {',
+					'    activate(){}',
+					'    onImageAdded(){ return { dispose(){} }; }',
+					'    dispose(){}',
+					'  }',
+					'  if (typeof define === "function" && define.amd) {',
+					'    define(["exports"], function(exports){ exports.ImageAddon = ImageAddon; });',
+					'  } else if (typeof module === "object" && module && module.exports) {',
+					'    module.exports = { ImageAddon: ImageAddon };',
 					'  }',
 					'})();',
 				].join('\n')

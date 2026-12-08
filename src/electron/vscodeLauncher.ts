@@ -6,11 +6,15 @@ import { Terminal as XtermTerminal } from '@xterm/xterm';
 import { SearchAddon as XtermSearchAddon } from '@xterm/addon-search';
 import { launchApplication } from '../dom/appRegistry';
 import * as fsPromises from '../dom/fsPromises';
+import { getKernel, KERNEL_HOME, KERNEL_SHELL, type KernelProcess } from '../dom/kernel';
 import { openShellTerminal } from '../dom/terminal';
+import { TerminalPtyPort, registerTerminalPort } from '../dom/terminalPty';
 import { assetUrl, type DesktopAPI, type DesktopWindow } from '../dom/types';
 import { parseAsar, type AsarArchive } from './asar';
 import { bootAsarArchive } from './loader';
 import { registerPtyBackend, type IPty, type IPtySpawnOptions } from './nativeModuleShims';
+import { createVscodePtyHostHandler } from './ptyHost';
+import { registerUtilityProcessHandler } from './runtime';
 import { wispFetch } from './wispNet';
 
 const VSCODE_DESKTOP_CACHE_NAME = 'vibeos-vscode-desktop-1.149.0';
@@ -387,32 +391,89 @@ function ensurePtyBackend(api: DesktopAPI): void {
 	if (ptyBackendRegistered) return;
 	ptyBackendRegistered = true;
 
+	registerUtilityProcessHandler(createVscodePtyHostHandler());
+
 	let nextPid = 5000;
-	registerPtyBackend((file: string, _args: string[] | string, options: IPtySpawnOptions): IPty => {
-		const pid = nextPid++;
+	const encoder = new TextEncoder();
+	registerPtyBackend((file: string, args: string[] | string, options: IPtySpawnOptions): IPty => {
+		const fallbackPid = nextPid++;
 		let cols = options.cols ?? 80;
 		let rows = options.rows ?? 24;
 		let closed = false;
+		let proc: KernelProcess | null = null;
+		let transport: TerminalPtyPort | null = null;
+		let releaseTransport: (() => void) | null = null;
+		const pendingInput: Uint8Array[] = [];
 		const dataListeners = new Set<(data: string) => void>();
 		const exitListeners = new Set<(ev: { exitCode: number; signal?: number }) => void>();
 
-		if (activeDesktopApi) {
-			openTerminalAt(activeDesktopApi, options.cwd || '/home/user');
-		}
-
 		const emitData = (chunk: string): void => {
+			if (!chunk || closed) return;
 			for (const fn of [...dataListeners]) fn(chunk);
 		};
+		const emitExit = (exitCode: number): void => {
+			if (closed) return;
+			closed = true;
+			releaseTransport?.();
+			releaseTransport = null;
+			transport = null;
+			proc = null;
+			for (const fn of [...exitListeners]) fn({ exitCode, signal: 0 });
+		};
+
+		const cwd = typeof options.cwd === 'string' && options.cwd.trim() ? options.cwd.trim() : KERNEL_HOME;
+		const shellArgs = Array.isArray(args) ? args.map(String) : typeof args === 'string' && args ? ['-c', args] : [];
+
+		void getKernel()
+			.then(async (kernel) => {
+				if (closed) return;
+				const spawned = await kernel.spawn(KERNEL_SHELL, shellArgs, {
+					cwd,
+					pty: { cols, rows },
+				});
+				if (closed) {
+					spawned.kill();
+					return;
+				}
+				proc = spawned;
+				const master = spawned.master;
+				const decoder = new TextDecoder();
+				if (master) {
+					transport = new TerminalPtyPort(
+						{
+							write: (bytes) => master.masterWrite(bytes),
+							resize: (size) => master.resize(size.columns, size.rows),
+							output: (bytes) => emitData(decoder.decode(bytes, { stream: true })),
+							error: (error) => emitData(`\r\n[Terminal transport error: ${String(error)}]\r\n`),
+						},
+						{ columns: cols, rows, pixelWidth: 0, pixelHeight: 0 }
+					);
+					releaseTransport = registerTerminalPort(spawned.pid, transport);
+					master.onMasterData((bytes) => emitData(decoder.decode(bytes, { stream: true })));
+					for (const chunk of pendingInput.splice(0, pendingInput.length)) {
+						transport.write(chunk);
+					}
+				}
+				void spawned.exit.then(
+					(code) => emitExit(typeof code === 'number' ? code : 0),
+					() => emitExit(1)
+				);
+			})
+			.catch(() => {
+				emitExit(1);
+			});
 
 		const pty: IPty = {
-			pid,
+			get pid() {
+				return proc?.pid ?? fallbackPid;
+			},
 			get cols() {
 				return cols;
 			},
 			get rows() {
 				return rows;
 			},
-			process: file || '/bin/sh',
+			process: file || KERNEL_SHELL,
 			handleFlowControl: Boolean(options.handleFlowControl),
 			onData: (listener) => {
 				dataListeners.add(listener);
@@ -423,21 +484,30 @@ function ensurePtyBackend(api: DesktopAPI): void {
 				return { dispose: () => exitListeners.delete(listener) };
 			},
 			write: (data: string) => {
-				if (!closed) emitData(data);
+				if (closed || !data) return;
+				const bytes = encoder.encode(data);
+				if (transport) {
+					transport.write(bytes);
+				} else {
+					pendingInput.push(bytes);
+				}
 			},
 			resize: (c: number, r: number) => {
 				if (c > 0) cols = Math.floor(c);
 				if (r > 0) rows = Math.floor(r);
+				transport?.resize({ columns: cols, rows, pixelWidth: 0, pixelHeight: 0 });
 			},
 			clear: () => {
 				if (!closed) emitData('\x1b[2J\x1b[H');
 			},
 			kill: () => {
 				if (closed) return;
-				closed = true;
-				queueMicrotask(() => {
-					for (const fn of [...exitListeners]) fn({ exitCode: 0, signal: 0 });
-				});
+				try {
+					proc?.kill();
+				} catch {
+					// Ignore.
+				}
+				queueMicrotask(() => emitExit(0));
 			},
 			pause: () => undefined,
 			resume: () => undefined,
@@ -508,6 +578,30 @@ function isValidJsonText(rawB64: string | undefined): boolean {
 	}
 }
 
+const WORKSPACE_TRUST_DEFAULTS: Record<string, unknown> = {
+	'security.workspace.trust.enabled': false,
+	'security.workspace.trust.startupPrompt': 'never',
+	'security.workspace.trust.banner': 'never',
+	'security.workspace.trust.emptyWindow': true,
+};
+
+function parseJsonObjectFromBase64(rawB64: string | undefined): Record<string, unknown> | null {
+	if (!rawB64 || rawB64.trim().length === 0) return null;
+	try {
+		const text = atob(rawB64).trim();
+		if (!text) return null;
+		const stripped = text.replace(/^\s*\/\/.*$/gm, '').trim();
+		if (!stripped) return null;
+		const parsed: unknown = JSON.parse(stripped);
+		if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+			return parsed as Record<string, unknown>;
+		}
+		return null;
+	} catch {
+		return null;
+	}
+}
+
 function ensureDefaultVscodeSettings(): void {
 	if (typeof localStorage === 'undefined') return;
 	const storageKey = 'vibeos:electron-fs:vscode';
@@ -545,9 +639,25 @@ function ensureDefaultVscodeSettings(): void {
 			}
 		}
 
-		if (!isValidJsonText(files[settingsPath])) {
-			const defaultSettings = JSON.stringify({ 'window.titleBarStyle': 'native' }, null, 2) + '\n';
+		const existingSettings = parseJsonObjectFromBase64(files[settingsPath]);
+		if (!existingSettings) {
+			const defaultSettings =
+				JSON.stringify(
+					{
+						'window.titleBarStyle': 'native',
+						...WORKSPACE_TRUST_DEFAULTS,
+					},
+					null,
+					2
+				) + '\n';
 			files[settingsPath] = btoa(defaultSettings);
+			changed = true;
+		} else if (!('security.workspace.trust.enabled' in existingSettings)) {
+			const merged: Record<string, unknown> = { ...existingSettings };
+			for (const [k, v] of Object.entries(WORKSPACE_TRUST_DEFAULTS)) {
+				if (!(k in merged)) merged[k] = v;
+			}
+			files[settingsPath] = btoa(JSON.stringify(merged, null, 2) + '\n');
 			changed = true;
 		}
 

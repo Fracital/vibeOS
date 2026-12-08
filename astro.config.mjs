@@ -36,6 +36,15 @@ const textModule = /\/src\/vgtk\/theme\/(?:(?:pango|harfbuzz|freetype|fontconfig
 // and breaks the acyclic chunk-graph invariant that tooling/immutable-assets
 // dependencyOrder relies on for stable final-byte hashes.
 const portModule = /\/src\/xfce\/(?!screenshooter\/|fastfetch\/(?:tests|tools)\/|.+\/tests\/|.+\/tools\/)[^/]+\//;
+// Electron runtime (src/electron/*) and isomorphic-git are lazy-loaded only
+// when an Electron app (VS Code, Vesktop) or git is launched. Keep them out of
+// the initial boot bundle. Entry-only modules (index.astro, desktop.ts,
+// apps.ts) stay in e.[hash].js while shared runtime modules live in d.[hash].js
+// so electron -> d.[hash].js and e.[hash].js -> electron -> d.[hash].js stay
+// strictly acyclic for tooling/immutable-assets dependencyOrder.
+const electronModule = /\/src\/electron\//;
+const gitModule = /\/node_modules\/isomorphic-git\//;
+const entryOnlyModule = /(?:\/src\/pages\/index\.astro|\/src\/dom\/(?:desktop|apps)\.ts$)/;
 
 // only the two self-contained pixbuf modules may take the literal-pool path.
 // the final protected asset still gets its content hash in protect-build.
@@ -110,48 +119,30 @@ const preloadHints = {
 			}
 			const find = (prefix, ext) => files.find(name => name.startsWith(prefix) && name.endsWith(ext));
 			const entry = find('e.', '.js') ?? find('index.astro_astro_type_script_index_0_lang', '.js');
+			const desktopCore = find('d.', '.js');
 			const rolldown = find('r.', '.js') ?? find('rolldown-runtime', '.js');
 			const vgtkText = 'vgtk-text.js';
 			const hints = [];
 			if(entry)hints.push(`<link rel="modulepreload" href="/_astro/${entry}">`);
+			if(desktopCore)hints.push(`<link rel="modulepreload" href="/_astro/${desktopCore}">`);
 			if(rolldown)hints.push(`<link rel="modulepreload" href="/_astro/${rolldown}">`);
 			if(files.includes(vgtkText))hints.push(`<link rel="modulepreload" href="/_astro/${vgtkText}">`);
-			// The default-on port chunks (xfce-about, xfce-xfconf-query,
-			// xfce-session, xfce-busybox, xfce-notifyd, xfce-notifyd-config) are
-			// deliberately NOT modulepreloaded here. On the 2026-12-01 fast-boot-2
-			// split waterfall, busybox / notifyd / xfconf-query loaded at
-			// 1695-1906 ms, but their initiator was the native port worker, not
-			// the main document, so a head hint does not reach the worker's
-			// module graph. about and session already load at ~228 ms with the
-			// first wave from main. Measured sequentially (n=6 each):
-			//   no port hint:          shell-synced median 3447 ms
-			//   modulepreload normal:  3974 ms (-527 ms slower)
-			//   modulepreload low:     4203 ms (-756 ms slower, huge variance)
-			// modulepreload parses-and-compiles up front, which steals main-thread
-			// time from the much bigger main module parse.
 			if(nativeEnabled){
 				// Boot-critical native fetches, placeholder /native/session/ URLs
 				// that tooling/version-native.mjs rewrites to the versioned
 				// /native/v/<hash>/ ones after it stamps the deployment.
-				hints.push('<link rel="preload" as="fetch" crossorigin="anonymous" href="/native/session/programs.json">');
-				// apps-catalog.json: the packed .desktop files and icons
-				// (tooling/stage-native.mjs buildAppsCatalog) that
-				// src/dom/nativeApplications.ts installs at cold boot. One fetch
-				// in the 400 KB range replaces the previous 1.2 MB rootfs.json
-				// plus 10.1 MB gzipped rootfs.data.gz pair; the rootfs is only
-				// loaded later from the session iframe once a wasm process asks
-				// to start (openNativeSessionApp), so it is not a cold-boot
-				// hint on train-6 defaults.
+				// programs.json is intentionally not preloaded here because
+				// kernel.ts fetches it with credentials: 'omit' and no-cache,
+				// causing Firefox to warn that the preload was unused.
 				hints.push('<link rel="preload" as="fetch" crossorigin="anonymous" href="/native/session/apps-catalog.json">');
-				// gtk-shell.wasm is no longer preloaded. On train-6 defaults the
-				// session's earlyModules skips it when every GTK wasm program is
-				// replaced by a JS port (wasm/xfce/vibeos-session-wasm/www/vibeos-session.mjs);
-				// the hint would then fetch 16.8 MB raw / 5.4 MB gzipped that
-				// nothing consumes. An opt-out boot (?native-<id>=0 or
-				// ?native-all=0) brings gtk-shell back through the session's own
-				// fetch, one RTT later; the 2026-12-01 fast-boot measurements
-				// recorded about 300 ms added depth for that path, which only
-				// users who ask for a wasm GTK program pay.
+				hints.push('<link rel="preload" as="fetch" crossorigin="anonymous" href="/native/session/native-port-boot.mjs">');
+				hints.push('<link rel="preload" as="fetch" crossorigin="anonymous" href="/native/session/rootfs-light.json">');
+				hints.push('<link rel="preload" as="fetch" crossorigin="anonymous" href="/native/session/rootfs-light.data.gz">');
+				// Preload the two always-booted shell port chunks as raw scripts
+				// (HTTP cache warm only, no main-thread module parse/compile) so
+				// they download in parallel with e.*.js without stealing parse time.
+				if(files.includes('xfce-panel.js'))hints.push('<link rel="preload" as="script" crossorigin="anonymous" href="/_astro/xfce-panel.js">');
+				if(files.includes('xfce-xfdesktop.js'))hints.push('<link rel="preload" as="script" crossorigin="anonymous" href="/_astro/xfce-xfdesktop.js">');
 			}
 			if(!hints.length)return;
 			const html = await readFile(indexPath, 'utf8');
@@ -191,8 +182,8 @@ export default defineConfig({
 						output: {
 							codeSplitting: {
 								groups: [
-									{name: 'vgtk-pixops', test: pixopsModule, priority: 1},
-									{name: 'vgtk-text', test: textModule, priority: 1},
+									{name: 'vgtk-pixops', test: pixopsModule, priority: 3},
+									{name: 'vgtk-text', test: textModule, priority: 3},
 									// one per-port chunk, matched by its src/xfce/<port>/ directory
 									{
 										name: id => {
@@ -200,9 +191,21 @@ export default defineConfig({
 											return m ? `xfce-${m[1]}` : 'xfce';
 										},
 										test: portModule,
-										priority: 1,
+										priority: 3,
 									},
-									{name: 'desktop', test: id => !pixopsModule.test(id) && !textModule.test(id) && !portModule.test(id)},
+									{name: 'git', test: gitModule, priority: 3},
+									{
+										name: 'desktop',
+										test: id =>
+											!pixopsModule.test(id) &&
+											!textModule.test(id) &&
+											!portModule.test(id) &&
+											!electronModule.test(id) &&
+											!gitModule.test(id) &&
+											!entryOnlyModule.test(id),
+										priority: 2,
+									},
+									{name: 'electron', test: electronModule, priority: 1},
 								],
 							},
 							entryFileNames: '_astro/e.[hash].js',
@@ -214,9 +217,11 @@ export default defineConfig({
 								chunk.name === 'xfce-notifyd' ||
 								chunk.name === 'xfce-session'
 									? `_astro/${chunk.name}.js`
-									: chunk.name === 'rolldown-runtime'
-										? '_astro/r.[hash].js'
-										: '_astro/c.[hash].js',
+									: chunk.name === 'desktop'
+										? '_astro/d.[hash].js'
+										: chunk.name === 'rolldown-runtime'
+											? '_astro/r.[hash].js'
+											: '_astro/c.[hash].js',
 							assetFileNames: asset => asset.names?.some(n => n.startsWith('vibeos-kfs.')) ? '_astro/[name].[hash][extname]' : '_astro/a.[hash][extname]',
 						},
 					},

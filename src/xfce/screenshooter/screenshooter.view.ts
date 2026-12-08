@@ -35,7 +35,7 @@ async function decodePng(png: Uint8Array): Promise<{rgba: Uint8ClampedArray; wid
 }
 const canvasPng = (canvas: HTMLCanvasElement) => encodePng(canvas.getContext('2d', {willReadFrequently: true})!.getImageData(0, 0, canvas.width, canvas.height).data, canvas.width, canvas.height, deflate);
 // screenshot_get_thumbnail: 200x? or ?x125, GDK_INTERP_BILINEAR
-async function thumbnailURL(png: Uint8Array): Promise<string> {
+async function thumbnailURL(png: Uint8Array): Promise<{url: string; width: number; height: number}> {
 	const bitmap = await createImageBitmap(new Blob([png.slice().buffer], {type: 'image/png'}));
 	try {
 		const canvas = document.createElement('canvas');
@@ -43,7 +43,7 @@ async function thumbnailURL(png: Uint8Array): Promise<string> {
 		else { canvas.height = 125; canvas.width = Math.trunc(125 * bitmap.width / bitmap.height); }
 		const ctx = canvas.getContext('2d')!; ctx.imageSmoothingQuality = 'low';
 		ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-		return canvas.toDataURL('image/png');
+		return {url: canvas.toDataURL('image/png'), width: canvas.width, height: canvas.height};
 	} finally { bitmap.close(); }
 }
 // gdk_pixbuf_new_from_file_at_scale (path, 128, 128, TRUE): the session's
@@ -121,7 +121,7 @@ export function createView(context: ViewContext): ViewProgram {
 		if (!sd.screenshot) throw Error('Missing screenshot');
 		const preview = await thumbnailURL(sd.screenshot);
 		// gdk_display_supports_clipboard_persistence is FALSE on Broadway
-		const dialog = screenshooterActionsDialogNew(sd as ScreenshotData, apps, actions, preview, false, sd.screenshot);
+		const dialog = screenshooterActionsDialogNew(sd as ScreenshotData, apps, actions, preview.url, false, sd.screenshot, {width: preview.width, height: preview.height});
 		f1(dialog);
 		const response = await run(dialog, response => {
 			if (response === Response.Help) { help(); return true; }
@@ -223,7 +223,7 @@ export function createView(context: ViewContext): ViewProgram {
 	// screenshooter_save_screenshot: the GtkFileChooserDialog in save mode
 	async function saveDialog(options: SaveDialogOptions): Promise<string | null> {
 		// the chooser maps its own overwrite question and error dialogs
-		const chooser = new GtkFileChooserDialog({title: options.title, action: 'save', modal: true, 'icon-name': 'org.xfce.screenshooter', 'do-overwrite-confirmation': true, 'local-only': false}, {mount: dialog => mount(dialog)});
+		const chooser = new GtkFileChooserDialog({title: options.title, action: 'save', modal: true, 'icon-name': 'camera-photo', 'do-overwrite-confirmation': true, 'local-only': false}, {mount: dialog => mount(dialog)});
 		chooser.connect('folder-requested', (_sender, path: string, generation: number) => {
 			folders.set(generation, chooser);
 			context.send('list-folder', {path, generation});

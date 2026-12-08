@@ -88,6 +88,7 @@ const xfceIcons: Readonly<Record<string, string>> = {
 	'org.xfce.settings.default-applications': 'categories/16/preferences-system.png',
 	'org.xfce.notification': 'apps/16/cs-notifications.png',
 	'org.xfce.about': 'apps/16/help-browser.png',
+	'org.xfce.screenshooter': 'devices/16/camera-photo.png',
 	'applications-science': 'categories/16/applications-accessories.png',
 	'preferences-desktop-screensaver': 'apps/16/preferences-desktop-screensaver.png',
 };

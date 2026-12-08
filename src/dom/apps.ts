@@ -1671,7 +1671,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			id: 'vesktop',
 			name: 'Vesktop',
 			genericName: 'Discord Client',
-			comment: 'Vencord Vesktop v1.7.2 (Electron app.asar)',
+			comment: 'Custom Discord desktop app',
 			icon: '/electron-apps/vesktop/icon.png',
 			categories: ['Network', 'Chat'],
 			launch: () => {
@@ -1691,7 +1691,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			id: 'vscode',
 			name: 'Visual Studio Code',
 			genericName: 'Code Editor',
-			comment: 'Visual Studio Code 1.149.0 (real upstream desktop)',
+			comment: 'Code Editing. Redefined.',
 			icon: '/electron-apps/vscode/icon.png',
 			categories: ['Development', 'IDE', 'TextEditor'],
 			launch: (args) => {

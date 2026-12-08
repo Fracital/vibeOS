@@ -641,6 +641,51 @@ portMc.port1.close();
 portMc.port2.close();
 portWin.destroy();
 
+// clipboard.has / readBuffer / writeBuffer / readFindText / writeFindText
+booted.runtime.clipboard.clear();
+assert.equal(booted.runtime.clipboard.has('text/plain'), false);
+booted.runtime.clipboard.writeText('hello vibeOS');
+assert.equal(booted.runtime.clipboard.has('text/plain'), true);
+booted.runtime.clipboard.writeBuffer('vscode/custom', new Uint8Array([1, 2, 3]));
+assert.equal(booted.runtime.clipboard.has('vscode/custom'), true);
+assert.deepEqual([...booted.runtime.clipboard.readBuffer('vscode/custom')], [1, 2, 3]);
+booted.runtime.clipboard.writeFindText('needle');
+assert.equal(booted.runtime.clipboard.readFindText(), 'needle');
+
+// MessagePortMain queuing before listener attachment
+const queuedMc = new booted.runtime.MessageChannelMain();
+queuedMc.port1.postMessage({ queued: 42 });
+await new Promise((r) => setTimeout(r, 10));
+const receivedQueued = await new Promise((resolve) => {
+	queuedMc.port2.on('message', (ev) => resolve(ev.data));
+	queuedMc.port2.start();
+});
+assert.deepEqual(receivedQueued, { queued: 42 });
+queuedMc.port1.close();
+queuedMc.port2.close();
+
+// utilityProcess.fork custom handler delegation
+const { registerUtilityProcessHandler } = await import('./runtime.ts');
+let customForkSeen = null;
+const unregisterUtility = registerUtilityProcessHandler((modulePath, _args, options, pid) => {
+	customForkSeen = { modulePath, serviceName: options.serviceName, pid };
+	const EventsMod = booted.shims.resolveBuiltin('events');
+	const fake = Object.assign(new EventsMod.EventEmitter(), {
+		pid,
+		postMessage: () => undefined,
+		kill: () => true,
+	});
+	return fake;
+});
+try {
+	const uproc = booted.runtime.utilityProcess.fork('/opt/vscode/bootstrap-fork.js', [], {
+		serviceName: 'ptyHost-test',
+	});
+	assert.ok(customForkSeen && customForkSeen.serviceName === 'ptyHost-test' && uproc.pid === customForkSeen.pid);
+} finally {
+	unregisterUtility();
+}
+
 console.log(
 	`PASS: parsed & booted vesktop@${pkg.version} app.asar (${allFiles.length} files, main.js=${mainStat.size} bytes, tray.png=${png.byteLength} bytes ${traySize.width}x${traySize.height}, splash.webp=${protoSplash.bytes.byteLength} bytes, wispCalls=${curlCalls.length}) + systemwide native shims & ESM checks`
 );

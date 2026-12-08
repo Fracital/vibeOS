@@ -84,7 +84,7 @@ function dialogMainBox(dialog: GtkDialog): GtkBox {
 	return mainBox;
 }
 function makeDialog(buttons: readonly (readonly [string,number])[]): GtkDialog {
-	const dlg = new GtkDialog({title:'Screenshot',resizable:false,'icon-name':'org.xfce.screenshooter','border-width':0});
+	const dlg = new GtkDialog({title:'Screenshot',resizable:false,'icon-name':'camera-photo','border-width':0});
 	for (const [label,response] of buttons) dlg.addButton(label,response);
 	dlg.setDefaultResponse(Response.Ok);
 	return dlg;
@@ -155,7 +155,7 @@ export function screenshooterRegionDialogNew(sd: DialogData, plugin = false): Gt
 	dlg.connect('present',()=>focused?.grabFocus());
 	return dlg;
 }
-export function screenshooterActionsDialogNew(sd: DialogData, applications: readonly Application[], actions: readonly CustomAction[], previewUrl: string, clipboardPersistence: boolean, screenshot?: Uint8Array): GtkDialog {
+export function screenshooterActionsDialogNew(sd: DialogData, applications: readonly Application[], actions: readonly CustomAction[], previewUrl: string, clipboardPersistence: boolean, screenshot?: Uint8Array, previewSize?: {width:number;height:number}): GtkDialog {
 	const dlg=makeDialog([['Help',Response.Help],['Back',Response.Reject],['Cancel',Response.Cancel],['OK',Response.Ok]]);
 	let outer=dialogMainBox(dlg);
 	const grid=new GtkGrid({'column-spacing':20});
@@ -211,6 +211,14 @@ export function screenshooterActionsDialogNew(sd: DialogData, applications: read
 	previewBox.packStart(header('Preview','center'),false,false);
 	const evbox=box(0);
 	const preview=new GtkImage({src:previewUrl});
+	// Reserve the thumbnail's intrinsic layout box before the data URL decodes
+	// so initial dialog requisition measures the full preview column width.
+	if(previewSize){
+		preview.image.width=previewSize.width;
+		preview.image.height=previewSize.height;
+		preview.image.style.width=`${previewSize.width}px`;
+		preview.image.style.height=`${previewSize.height}px`;
+	}
 	evbox.packStart(preview,false,false);
 	previewBox.packStart(evbox,false,false);
 	// DND for the preview image: gtk_drag_source_set (evbox, GDK_BUTTON1_MASK,
@@ -257,7 +265,7 @@ export function cbCustomActionDelete(data:CustomActionDialogData):void{
 	if(iter){data.name.setText('');data.cmd.setText('');data.liststore.remove(iter);cbCustomActionTreeSelection(data);}
 }
 export function screenshooterPreferenceDialogNew(actions:readonly CustomAction[],icons:Readonly<Record<string,string>>={}):{dialog:GtkDialog;getActions():CustomAction[]}{
-	const dialog=new GtkDialog({title:'Preferences',modal:true,'default-width':380,'icon-name':'org.xfce.screenshooter'});
+	const dialog=new GtkDialog({title:'Preferences',modal:true,'default-width':380,'icon-name':'camera-photo'});
 	dialog.addButton('Close',Response.Close);dialog.setDefaultResponse(Response.Close);
 	const main=dialogMainBox(dialog);
 	main.packStart(header('Custom Actions'),false,false);

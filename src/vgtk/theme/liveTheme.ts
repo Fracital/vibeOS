@@ -1,7 +1,7 @@
 import type { FileSystem, IconLookup } from '../platform/types';
 import type { FontService } from '../platform/choosers';
 import type { XfconfChannel } from '../platform/xfconfChannel';
-import type { ThemeEngine } from './engine';
+import type { ThemeEngine, ThemeResult } from './engine';
 import {gtkTextFontOptions} from './guestText';
 import type {TextFontOptions} from './textRasterizer';
 import { parseFontDescription } from './fontDescription';
@@ -10,6 +10,72 @@ import {ini} from '../platform/guestIcons';
 
 const sfntMetricsCache=new WeakMap<FileSystem,Map<string,Promise<SfntVerticalMetrics>>>();
 const iconCssCache=new WeakMap<IconLookup,Map<string,Promise<string[]>>>();
+const fontAliasesCache=new WeakMap<FileSystem,Promise<Map<string,string[]>>>();
+const channelPrefetchCache=new WeakMap<XfconfChannel,Promise<void>>();
+const loadedThemeCache=new WeakMap<ThemeEngine,Map<string,Promise<ThemeResult>>>();
+
+function bytesEqual(a:Uint8Array,b:Uint8Array):boolean{
+	if(a.byteLength!==b.byteLength)return false;
+	for(let i=0;i<a.byteLength;i++)if(a[i]!==b[i])return false;
+	return true;
+}
+
+function getFontAliases(fs:FileSystem):Promise<Map<string,string[]>>{
+	let cached=fontAliasesCache.get(fs);
+	if(!cached){
+		cached=Promise.all(['60-generic.conf','60-latin.conf'].map(file=>fs.readFile('/etc/fonts/conf.d/'+file).then(b=>new TextDecoder().decode(b)).catch(()=>'')))
+			.then(aliasFiles=>{
+				const aliases=new Map<string,string[]>();
+				for(const xml of aliasFiles)if(xml)for(const [key,values] of fontAliases(xml))aliases.set(key,values);
+				return aliases;
+			}).catch(err=>{fontAliasesCache.delete(fs);throw err;});
+		fontAliasesCache.set(fs,cached);
+	}
+	return cached;
+}
+
+function ensureChannelPrefetched(channel:XfconfChannel):Promise<void>{
+	if(typeof channel.prefetch!=='function')return Promise.resolve();
+	let cached=channelPrefetchCache.get(channel);
+	if(!cached){
+		cached=channel.prefetch('/').catch(()=>{channelPrefetchCache.delete(channel);});
+		channelPrefetchCache.set(channel,cached);
+	}
+	return cached;
+}
+
+async function loadTheme(engine:ThemeEngine,fs:FileSystem,theme:string,scope:string,preferDark:boolean):Promise<ThemeResult>{
+	let cache=loadedThemeCache.get(engine);
+	if(!cache){cache=new Map();loadedThemeCache.set(engine,cache);}
+	const key=theme+'\x00'+(preferDark?'1':'0');
+	let basePromise=cache.get(key);
+	if(!basePromise){
+		const lightPromise=preferDark?cache.get(theme+'\x000'):undefined;
+		basePromise=(async()=>{
+			if(lightPromise){
+				try{
+					const light=await lightPromise;
+					const entry=light.sources[0];
+					if(entry&&!entry.startsWith('resource:///')&&entry.endsWith('/gtk.css')){
+						const darkEntry=entry.slice(0,-'/gtk.css'.length)+'/gtk-dark.css';
+						let darkBytes:Uint8Array|undefined;
+						try{darkBytes=await fs.readFile(darkEntry);}catch{/* no gtk-dark.css */}
+						if(!darkBytes)return light;
+						try{
+							const lightBytes=await fs.readFile(entry);
+							if(bytesEqual(darkBytes,lightBytes))return light;
+						}catch{/* fall through to engine.load */}
+					}
+				}catch{/* fall through to engine.load */}
+			}
+			return engine.load(theme,'vgtk-theme',preferDark);
+		})().catch(err=>{cache!.delete(key);throw err;});
+		cache.set(key,basePromise);
+	}
+	const base=await basePromise;
+	if(scope==='vgtk-theme')return base;
+	return {...base,css:base.css.replaceAll('.vgtk-theme','.'+scope)};
+}
 
 export interface LiveThemeSnapshot {css:string; theme:string; font:string; unsupported:string[]; fonts:string[];namedColors:Record<string,string>;textFontOptions?:TextFontOptions;}
 const paths=['/Net/ThemeName','/Gtk/FontName','/Net/IconThemeName','/Xft/DPI','/Xft/Antialias','/Xft/Hinting','/Xft/HintStyle','/Xft/RGBA','/Net/CursorBlink','/Net/CursorBlinkTime','/Gtk/KeynavUseCaret','/Gtk/CursorBlinkTimeout','/Gtk/ButtonImages','/Gtk/PrimaryButtonWarpsSlider','/Net/DndDragThreshold'];
@@ -33,6 +99,10 @@ export const structureCss=`
 .vgtk-theme .g-menu .g-accelerator {margin-inline-start:auto;padding-inline-start:20px;opacity:0.65;white-space:nowrap;text-align:end}
 .vgtk-theme .g-tooltip[hidden] {display:none!important}
 .vgtk-theme button,.vgtk-theme input,.vgtk-theme select,.vgtk-theme textarea {font:inherit;color:inherit;box-sizing:content-box}
+/* GTK widgets default to a transparent background; reset the browser UA ButtonFace
+ * fill at zero specificity so theme rules that only clear background-image (such as
+ * Adwaita spinbutton buttons) do not expose a light native button background. */
+:where(.vgtk-theme button) {background-color:transparent}
 .vgtk-theme input.g-entry-text,.vgtk-theme input.g-entry-text:focus,.vgtk-theme input.g-entry-text:focus-visible {border:0;background:transparent;padding:0;outline:none;box-shadow:none;border-radius:0}
 .vgtk-theme .g-entry input {min-width:0}
 .vgtk-theme .vgtk-entry-icon {padding:0;border:0;margin:0;min-height:0;min-width:0;background:transparent;box-shadow:none;background-size:16px 16px;background-repeat:no-repeat;background-position:center;mask-size:16px 16px;mask-repeat:no-repeat;mask-position:center;flex-shrink:0}
@@ -127,6 +197,7 @@ export class LiveTheme {
 	private ignoreXsettings:boolean;
 	private environment:Readonly<Record<string,string>>;
 	private fontUrls=new Map<string,{url:string;releaseId:string}>();
+	private lastSignature?:string;
 	constructor(private readonly channel:XfconfChannel,private readonly fs:FileSystem,private readonly fonts:FontService,private readonly engine:ThemeEngine,private readonly install:(snapshot:LiveThemeSnapshot)=>Promise<void>,private readonly setIcons:(theme:string)=>void,private readonly icons?:IconLookup,private readonly language='',options:LiveThemeScope={scope:'vgtk-theme'}){
 		if(!/^[a-zA-Z_][\w-]*$/.test(options.scope))throw Error('Invalid live theme scope');
 		this.scope=options.scope;this.preferDark=options.preferDark;this.ignoreXsettings=!!options.ignoreXsettings;this.environment=options.environment??{};
@@ -158,6 +229,7 @@ export class LiveTheme {
 	}
 	private async compile(generation:number):Promise<void>{
 		const defaults=this.ignoreXsettings?await readDefaultGtkSettings(this.fs,this.environment):undefined;
+		if(!defaults)await ensureChannelPrefetched(this.channel);
 		const [themeName,fontName,iconName,dpiValue,antialias,hinting,hintStyle,rgba,cursorBlink,cursorBlinkTime,keynavUseCaret,cursorBlinkTimeout,buttonImages,primaryButtonWarpsSlider,dragThreshold]=defaults?[defaults.theme,defaults.font,defaults.icon,defaults.dpi,defaults.antialias,defaults.hinting,defaults.hintStyle,defaults.rgba,defaults.cursorBlink,defaults.cursorBlinkTime,defaults.keynavUseCaret,defaults.cursorBlinkTimeout,defaults.buttonImages,defaults.primaryButtonWarpsSlider,defaults.dragThreshold]:await Promise.all([
 			this.channel.getProperty<string>(paths[0],'Adwaita'),this.channel.getProperty<string>(paths[1],'Sans 10'),
 			this.channel.getProperty<string>(paths[2],'Tango'),this.channel.getProperty<number>(paths[3],96),
@@ -165,13 +237,16 @@ export class LiveTheme {
 			this.channel.getProperty<string>(paths[6],''),this.channel.getProperty<string>(paths[7],''),this.channel.getProperty<boolean>(paths[8],true),this.channel.getProperty<number>(paths[9],1200),this.channel.getProperty<boolean>(paths[10],false),this.channel.getProperty<number>(paths[11],10),this.channel.getProperty<boolean>(paths[12],true),this.channel.getProperty<boolean>(paths[13],true),this.channel.getProperty<number>(paths[14],8),
 		]);
 		const theme=themeName??'Adwaita',font=fontName??'Sans 10',dpi=typeof dpiValue==='number'&&dpiValue>0?dpiValue:96;
+		const resolvedIconTheme=iconName??'Tango';
+		const effectivePreferDark=defaults?.themeOverride?defaults.preferDark:this.preferDark??defaults?.preferDark??false;
+		const longPressTime=defaults?.longPressTime??500;
+		const signature=JSON.stringify([this.scope,theme,effectivePreferDark,font,resolvedIconTheme,dpi,antialias,hinting,hintStyle,rgba,cursorBlink,cursorBlinkTime,keynavUseCaret,cursorBlinkTimeout,buttonImages,primaryButtonWarpsSlider,dragThreshold,longPressTime,this.language]);
+		if(signature===this.lastSignature)return;
 		const description=parseFontDescription(font);
-		const [catalog,aliasFiles]=await Promise.all([
+		const [catalog,aliases]=await Promise.all([
 			this.fonts.list(),
-			Promise.all(['60-generic.conf','60-latin.conf'].map(file=>this.fs.readFile('/etc/fonts/conf.d/'+file).then(b=>new TextDecoder().decode(b)).catch(()=>''))),
+			getFontAliases(this.fs),
 		]);
-		const aliases=new Map<string,string[]>();
-		for(const xml of aliasFiles)if(xml)for(const [key,values] of fontAliases(xml))aliases.set(key,values);
 		const families=description.families.flatMap(f=>[f,...(aliases.get(f.toLowerCase()==='sans'?'sans-serif':f.toLowerCase())??[])]);
 		const selected=families.map(name=>catalog.find(f=>f.name.toLowerCase()===name.toLowerCase())).find(Boolean);
 		if(!selected)throw Error('No guest font matching '+font);
@@ -196,12 +271,11 @@ export class LiveTheme {
 				}
 				return '@font-face{font-family:'+JSON.stringify(family.name)+';src:url('+JSON.stringify(lease.url)+');font-weight:'+f.weight+';font-style:'+(/italic/i.test(f.style)?'italic':/oblique/i.test(f.style)?'oblique':'normal')+'}';
 			})),
-			this.engine.load(theme,this.scope,defaults?.themeOverride?defaults.preferDark:this.preferDark??defaults?.preferDark??false),
+			loadTheme(this.engine,this.fs,theme,this.scope,effectivePreferDark),
 		]);
 		if(this.disposed||generation!==this.generation)return;
 		const metrics=pangoPixelMetrics(sfntMetrics,description.size,dpi,description.absolute);
 		const declarations=fontEntries.filter(Boolean);
-		const resolvedIconTheme=iconName??'Tango';
 		this.setIcons(resolvedIconTheme);
 		const iconCss:string[]=[];
 		if(this.icons){
@@ -244,8 +318,10 @@ export class LiveTheme {
 		}
 		if(this.disposed||generation!==this.generation)return;
 		const fontFamilyCss=/^sans(?:-serif)?$/i.test(selected.name)?'"Open Sans",sans-serif':JSON.stringify(selected.name)+',"Open Sans",sans-serif';
-		const css=iconCss.join('\n')+'\n'+declarations.join('\n')+'\n'+structureCss.replaceAll('.vgtk-theme','.'+this.scope)+'\n.'+this.scope+'{--vgtk-button-images:'+(buttonImages?'1':'0')+';--vgtk-primary-button-warps-slider:'+(primaryButtonWarpsSlider===false?'0':'1')+';--vgtk-long-press-time:'+(defaults?.longPressTime??500)+';--vgtk-dnd-drag-threshold:'+(dragThreshold??8)+';--vgtk-keynav-use-caret:'+(keynavUseCaret?'1':'0')+';--vgtk-cursor-blink:'+(cursorBlink===false?'0':'1')+';--vgtk-cursor-blink-time:'+(cursorBlinkTime??1200)+';--vgtk-cursor-blink-timeout:'+(cursorBlinkTimeout??10)+';--vgtk-point-size:'+dpi/72+'px;--vgtk-font-family:'+fontFamilyCss+';--vgtk-monospace:"Inconsolata",monospace;font-family:var(--vgtk-font-family);font-size:'+metrics.px+'px;font-weight:'+description.weight+';font-style:'+description.style+';line-height:'+metrics.height+'px}\n'+result.css;
+		const scopedStructure=this.scope==='vgtk-theme'?structureCss:structureCss.replaceAll('.vgtk-theme','.'+this.scope);
+		const css=iconCss.join('\n')+'\n'+declarations.join('\n')+'\n'+scopedStructure+'\n.'+this.scope+'{--vgtk-button-images:'+(buttonImages?'1':'0')+';--vgtk-primary-button-warps-slider:'+(primaryButtonWarpsSlider===false?'0':'1')+';--vgtk-long-press-time:'+longPressTime+';--vgtk-dnd-drag-threshold:'+(dragThreshold??8)+';--vgtk-keynav-use-caret:'+(keynavUseCaret?'1':'0')+';--vgtk-cursor-blink:'+(cursorBlink===false?'0':'1')+';--vgtk-cursor-blink-time:'+(cursorBlinkTime??1200)+';--vgtk-cursor-blink-timeout:'+(cursorBlinkTimeout??10)+';--vgtk-point-size:'+dpi/72+'px;--vgtk-font-family:'+fontFamilyCss+';--vgtk-monospace:"Inconsolata",monospace;font-family:var(--vgtk-font-family);font-size:'+metrics.px+'px;font-weight:'+description.weight+';font-style:'+description.style+';line-height:'+metrics.height+'px}\n'+result.css;
 		await this.install({css,theme,font,unsupported:[...description.unsupported,...result.unsupported],fonts:[metrics.px+'px '+JSON.stringify(selected.name)],namedColors:result.namedColors,textFontOptions:gtkTextFontOptions(font,dpi,this.language,antialias??-1,hinting??-1,hintStyle,rgba)});
+		if(!this.disposed&&generation===this.generation)this.lastSignature=signature;
 	}
 	dispose():void{
 		this.disposed=true;this.generation++;

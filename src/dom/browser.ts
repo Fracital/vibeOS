@@ -228,13 +228,15 @@ function getController(): Promise<StompControllerInstance> {
 // since the transport worker drops it; tooling/test-stomp-fetch.mjs holds its cases.
 import { transportFetch } from './stompFetch';
 import type { StompFetchInit } from './stompFetch';
-import { setWispProxyFetch } from '../electron/wispNet';
 import { installPortalFileInputHooks } from '../vgtk/platform/xdgPortal';
 export function stompFetch(url: string, init: StompFetchInit = {}): Promise<Response> {
 	return transportFetch(async () => (await getController()).transport, url, init);
 }
 setProxyFetch((url, init) => stompFetch(url, init));
-setWispProxyFetch((url, init) => stompFetch(url, init as StompFetchInit));
+// Expose the Stomp proxy fetch lazily on globalThis so src/electron/wispNet.ts
+// stays out of the boot bundle until an Electron app is launched.
+(globalThis as unknown as { __vibeosWispProxyFetch?: (url: string, init?: RequestInit) => Promise<Response> }).__vibeosWispProxyFetch =
+	(url, init) => stompFetch(url, init as StompFetchInit);
 
 // External webview windows share the same Stomp controller and transport as vibeBrowser.
 // A direct remote iframe would bypass the proxy and often fail to render at all.

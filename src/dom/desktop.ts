@@ -2649,17 +2649,21 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			// xfwm4-settings and the other dialogs write the session's xfconfd;
 			// the bridge copies their xfwm4 channel to this window manager
 			void import('./xfwmBridge').then(bridge => bridge.installXfwmBridge()).catch(() => {});
-			// Start the native session iframe, kernel attach, and xfconfd in parallel
-			// with installing and syncing the applications folder, then start the
-			// XFCE shell once the applications folder is ready for Garcon.
-			void import('./nativeSession').then(nativeSession => nativeSession.startNativeSession(api)).catch(() => {});
-			const nativeApplications = await import('./nativeApplications');
-			await nativeApplications.installNativeApplications(api);
-			performance.mark('vibeos:shell-apps-installed');
-			await vibeosAppsApi.synced();
-			performance.mark('vibeos:shell-synced');
+			// Start the native session and shell in parallel with installing and
+			// syncing the applications folder. JS panel subscribes to garcon
+			// updates; wasm shell processes still wait for appsSynced before spawn.
+			const appsSynced = (async () => {
+				const nativeApplications = await import('./nativeApplications');
+				await nativeApplications.installNativeApplications(api);
+				performance.mark('vibeos:shell-apps-installed');
+				await vibeosAppsApi.synced();
+				performance.mark('vibeos:shell-synced');
+			})();
 			const nativeSession = await import('./nativeSession');
-			await nativeSession.startNativeShell(api);
+			await Promise.all([
+				nativeSession.startNativeShell(api, appsSynced),
+				appsSynced,
+			]);
 		} catch(error) {
 			legacyShell();
 			console.warn('vibeOS: native shell startup failed; keeping the legacy shell', error);

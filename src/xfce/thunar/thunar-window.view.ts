@@ -235,6 +235,10 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 		if(selected.scrolledWindow!==p.widget){p.page.remove(p.widget);p.widget=selected.scrolledWindow;p.page.pack1(p.widget,true,true);p.widget.showAll()}
 		updateSearchCount(next);
 		selected.applyState(filterViewState(next));
+		if(!next.loading&&next.directory!==null&&(next.rows.length===0||next.rows.slice(0,48).every(row=>Boolean(row.iconUrl)))){
+			folderReady=true;
+			markContentReady();
+		}
 	}
 	// thunar-window.c:1218-1232: misc-use-csd when the window was created
 	// gives it a GtkHeaderBar titlebar with the window buttons
@@ -285,6 +289,14 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	headerBar?.bindToplevelFrame();
 	const toolButtons=new Map<string,{button:GtkToolButton;image:GtkImage}>();
 	let settings:WindowSettings|undefined,state:StandardViewState|undefined,shortcutRows:Shortcut[]=[];
+	let settingsReady=false,shortcutsReady=false,folderReady=false,contentReady=false;
+	const markContentReady=()=>{
+		if(contentReady||!settingsReady||!shortcutsReady||!folderReady)return;
+		contentReady=true;
+		context.root.dataset.vgtkContentReady='1';
+		const frame=context.root.closest<HTMLElement>('.vo-window');
+		if(frame)frame.dataset.vgtkContentReady='1';
+	};
 	let store=new GtkListStore(),applying=false,disposed=false,popup:GtkMenu|undefined,toolbarSpec='';
 	let menuActions:{menu:GtkMenu;items:Map<GtkMenuItem,string>}|undefined;
 	let associationSerial=0,associationMenu:{id:number;item:GtkMenuItem;menu:GtkMenu;parent:GtkMenu}|undefined;
@@ -568,8 +580,8 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 					applyPageState(data.id,data.state);if(data.id===activeId)applyState(data.state);break;
 				}
 				case 'close-window':context.requestClose();break;
-				case 'window-settings':applySettings(message.payload as unknown as WindowSettings);break;
-				case 'shortcuts':applyShortcuts(message.payload as unknown as Shortcut[]);break;
+				case 'window-settings':applySettings(message.payload as unknown as WindowSettings);settingsReady=true;markContentReady();break;
+				case 'shortcuts':applyShortcuts(message.payload as unknown as Shortcut[]);shortcutsReady=true;markContentReady();break;
 				case 'history-menu':{
 					const data=message.payload as unknown as HistoryMenuRequest&{entries:HistoryMenuEntry[]},pending=pendingHistory;
 					if(!pending||!sameHistoryMenuRequest(pending.request,data)||data.tab!==activeId||data.directory!==state?.directory)break;

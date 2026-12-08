@@ -141,14 +141,43 @@ export interface ElectronShell {
 }
 
 export interface ElectronClipboard {
-	readText(): string;
-	writeText(text: string): void;
-	readHTML(): string;
-	writeHTML(markup: string): void;
-	readImage(): ElectronNativeImage;
-	writeImage(image: ElectronNativeImage): void;
-	availableFormats(): string[];
-	clear(): void;
+	readText(type?: string): string;
+	writeText(text: string, type?: string): void;
+	readHTML(type?: string): string;
+	writeHTML(markup: string, type?: string): void;
+	readImage(type?: string): ElectronNativeImage;
+	writeImage(image: ElectronNativeImage, type?: string): void;
+	readFindText(): string;
+	writeFindText(text: string): void;
+	readBuffer(format: string): Uint8Array;
+	writeBuffer(format: string, buffer: Uint8Array, type?: string): void;
+	has(format: string, type?: string): boolean;
+	availableFormats(type?: string): string[];
+	clear(type?: string): void;
+}
+
+export interface UtilityProcessHandle extends EventEmitterShim {
+	pid: number;
+	stdout?: EventEmitterShim | null;
+	stderr?: EventEmitterShim | null;
+	postMessage(message: unknown, transfer?: unknown[]): void;
+	kill(): boolean;
+}
+
+export type UtilityProcessForkHandler = (
+	modulePath: string,
+	args: string[],
+	options: Record<string, unknown>,
+	pid: number
+) => UtilityProcessHandle | null;
+
+const utilityProcessHandlers = new Set<UtilityProcessForkHandler>();
+
+export function registerUtilityProcessHandler(handler: UtilityProcessForkHandler): () => void {
+	utilityProcessHandlers.add(handler);
+	return () => {
+		utilityProcessHandlers.delete(handler);
+	};
 }
 
 export interface ElectronNativeTheme extends EventEmitterShim {
@@ -1198,6 +1227,8 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 		beep(): void {},
 	};
 
+	const clipboardBuffers = new Map<string, Uint8Array>();
+	let clipboardFindText = '';
 	const clipboard: ElectronClipboard = {
 		readText(): string {
 			return clipboardFallback;
@@ -1224,17 +1255,47 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 		writeImage(image: ElectronNativeImage): void {
 			clipboardImageFallback = image;
 		},
+		readFindText(): string {
+			return clipboardFindText;
+		},
+		writeFindText(text: string): void {
+			clipboardFindText = String(text ?? '');
+		},
+		readBuffer(format: string): Uint8Array {
+			const hit = clipboardBuffers.get(format);
+			if (hit) return new Uint8Array(hit);
+			if (format === 'text/plain' && clipboardFallback) {
+				return new TextEncoder().encode(clipboardFallback);
+			}
+			if (format === 'text/html' && clipboardHtmlFallback) {
+				return new TextEncoder().encode(clipboardHtmlFallback);
+			}
+			return new Uint8Array(0);
+		},
+		writeBuffer(format: string, buffer: Uint8Array): void {
+			const copy = new Uint8Array(buffer.byteLength);
+			copy.set(buffer);
+			clipboardBuffers.set(format, copy);
+		},
+		has(format: string): boolean {
+			if (clipboardBuffers.has(format)) return true;
+			if (format === 'text/plain') return clipboardFallback.length > 0;
+			if (format === 'text/html') return clipboardHtmlFallback.length > 0;
+			if (format === 'image/png') return Boolean(clipboardImageFallback && !clipboardImageFallback.isEmpty());
+			return false;
+		},
 		availableFormats(): string[] {
-			const formats: string[] = [];
-			if (clipboardFallback) formats.push('text/plain');
-			if (clipboardHtmlFallback) formats.push('text/html');
-			if (clipboardImageFallback && !clipboardImageFallback.isEmpty()) formats.push('image/png');
-			return formats;
+			const formats = new Set<string>(clipboardBuffers.keys());
+			if (clipboardFallback) formats.add('text/plain');
+			if (clipboardHtmlFallback) formats.add('text/html');
+			if (clipboardImageFallback && !clipboardImageFallback.isEmpty()) formats.add('image/png');
+			return [...formats];
 		},
 		clear(): void {
 			clipboardFallback = '';
 			clipboardHtmlFallback = '';
 			clipboardImageFallback = null;
+			clipboardBuffers.clear();
 		},
 	};
 
@@ -2452,19 +2513,52 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 	class MessagePortMainShim extends EventEmitterShim {
 		public _peer: MessagePortMainShim | null = null;
 		private _closed = false;
+		private _started = false;
+		private _pending: Array<{ data: unknown; ports: unknown[] }> = [];
+
+		private _flushPending(): void {
+			if (this._closed || this._pending.length === 0) return;
+			if (!this._started && this.listenerCount('message') === 0) return;
+			const queued = this._pending.splice(0, this._pending.length);
+			for (const item of queued) {
+				this.emit('message', item);
+			}
+		}
+
+		public override addListener(event: string, listener: (...args: unknown[]) => void): this {
+			super.addListener(event, listener);
+			if (event === 'message' && this._pending.length > 0) {
+				queueMicrotask(() => this._flushPending());
+			}
+			return this;
+		}
 
 		public postMessage(message: unknown, transfer?: unknown[]): void {
 			if (this._closed || !this._peer || this._peer._closed) return;
 			const target = this._peer;
 			const ports = Array.isArray(transfer) ? transfer : [];
 			queueMicrotask(() => {
+				if (target._closed) return;
+				if (!target._started && target.listenerCount('message') === 0) {
+					target._pending.push({ data: message, ports });
+					return;
+				}
 				target.emit('message', { data: message, ports });
 			});
 		}
-		public start(): void {}
+
+		public start(): void {
+			if (this._closed) return;
+			this._started = true;
+			if (this._pending.length > 0) {
+				queueMicrotask(() => this._flushPending());
+			}
+		}
+
 		public close(): void {
 			if (this._closed) return;
 			this._closed = true;
+			this._pending.length = 0;
 			this.emit('close');
 		}
 	}
@@ -2480,9 +2574,14 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 
 	let nextUtilityPid = 2000;
 	const utilityProcessMod = {
-		fork: (_modulePath: string, _args?: string[], _options?: Record<string, unknown>) => {
-			const proc = Object.assign(new EventEmitterShim(), {
-				pid: nextUtilityPid++,
+		fork: (modulePath: string, args: string[] = [], options: Record<string, unknown> = {}): UtilityProcessHandle => {
+			const pid = nextUtilityPid++;
+			for (const handler of utilityProcessHandlers) {
+				const handled = handler(modulePath, args, options, pid);
+				if (handled) return handled;
+			}
+			const proc: UtilityProcessHandle = Object.assign(new EventEmitterShim(), {
+				pid,
 				postMessage: () => undefined,
 				kill: () => {
 					queueMicrotask(() => proc.emit('exit', 0));

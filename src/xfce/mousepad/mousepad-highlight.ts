@@ -226,7 +226,7 @@ export function applySyntaxHighlight(buffer: GtkTextBuffer, langId: string | nul
 	const end = buffer.getEndIter();
 	for (const kind of ALL_KINDS) {
 		const name = TAG_PREFIX + kind;
-		if (buffer.tagTable.lookup(name)) buffer.removeTagByName(name, start, end);
+		if (buffer.getTagTable().lookup(name)) buffer.removeTagByName(name, start, end);
 	}
 	if (!langId) return;
 	const text = buffer.getText();
@@ -265,7 +265,7 @@ export function applySyntaxHighlight(buffer: GtkTextBuffer, langId: string | nul
 	for (const kind of ALL_KINDS) {
 		const name = TAG_PREFIX + kind;
 		const spec = palette[kind];
-		const existing = buffer.tagTable.lookup(name);
+		const existing = buffer.getTagTable().lookup(name);
 		if (existing) {
 			existing.setProperty('foreground', spec.foreground);
 			existing.setProperty('style', spec.style);

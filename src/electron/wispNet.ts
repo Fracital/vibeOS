@@ -49,6 +49,13 @@ let stompProxyFetch: ProxyFetchFn | null = null;
 
 export function setWispProxyFetch(fn: ProxyFetchFn | null): void {
 	stompProxyFetch = fn;
+	(globalThis as unknown as { __vibeosWispProxyFetch?: ProxyFetchFn | null }).__vibeosWispProxyFetch = fn;
+}
+
+function getStompProxyFetch(): ProxyFetchFn | null {
+	if (stompProxyFetch) return stompProxyFetch;
+	const g = globalThis as unknown as { __vibeosWispProxyFetch?: ProxyFetchFn | null };
+	return typeof g.__vibeosWispProxyFetch === 'function' ? g.__vibeosWispProxyFetch : null;
 }
 
 function isHttpUrl(urlStr: string): boolean {
@@ -262,8 +269,9 @@ export async function wispFetch(input: string | URL | Request, init?: RequestIni
 		return normalizeResponse(raw, urlStr, method);
 	}
 
-	if (stompProxyFetch) {
-		const raw = await stompProxyFetch(urlStr, curlInit);
+	const proxyFetch = getStompProxyFetch();
+	if (proxyFetch) {
+		const raw = await proxyFetch(urlStr, curlInit);
 		return normalizeResponse(raw, urlStr, method);
 	}
 

@@ -19,6 +19,37 @@ import { nativeEnabled } from '../dom/variant';
 				    delays the native session's start). In dev the fixed base
 				    stays; nativeSession.ts then falls back to the fetch. */}
 				<script type="application/json" id="vibeos-native-pointer" set:html='{"base":"/native/session/"}'></script>
+				{/* Kick off rootfs-light.json and rootfs-light.data.gz immediately during
+				    HTML parse so the bytes download in parallel with e.*.js. Reads the
+				    versioned base from #vibeos-native-pointer (stamped by version-native.mjs)
+				    so it survives estrogen inline-script string encryption. Also populates
+				    window.vibeosNativeRootfs so vibeos-session.mjs reuses the decompressed
+				    bytes without a second download. */}
+				<script is:inline>
+					(function(){
+						var el=document.getElementById('vibeos-native-pointer');
+						var base='/native/session/';
+						try{var p=el&&JSON.parse(el.textContent||'');if(p&&typeof p.base==='string')base=p.base;}catch(e){}
+						var jsonP=fetch(base+'rootfs-light.json');
+						var dataP=fetch(base+'rootfs-light.data.gz');
+						jsonP.catch(function(){});
+						dataP.catch(function(){});
+						window.__vibeosEarlyFetch={base:base,rootfsJson:jsonP,rootfsDataGz:dataP};
+						if(typeof DecompressionStream==='function'&&!window.vibeosNativeRootfs){
+							var dataUrl=new URL(base+'rootfs-light.data',location.href).href;
+							var bytesP=dataP.then(function(r){
+								if(!r.ok)throw new Error('HTTP '+r.status);
+								return r.arrayBuffer();
+							}).then(function(buf){
+								var h=new Uint8Array(buf,0,Math.min(2,buf.byteLength));
+								if(h[0]!==0x1f||h[1]!==0x8b)return new Uint8Array(buf);
+								return new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer().then(function(b){return new Uint8Array(b);});
+							});
+							bytesP.catch(function(){});
+							window.vibeosNativeRootfs={url:dataUrl,bytes:bytesP};
+						}
+					})();
+				</script>
 			</Fragment>
 		)}
 		{/* Dusk is the kernel's worker runtime (src/dom/kernel.ts loadDusk):
@@ -56,10 +87,10 @@ import { nativeEnabled } from '../dom/variant';
 		<div id="vibeos-root" aria-label="vibeOS desktop"></div>
 		<noscript>vibeOS needs JavaScript to run the desktop.</noscript>
 		<!-- Keep the original vendored browser transports and x86 emulator available for apps.
-		     Load async so they never block desktop boot on slower CPUs. -->
-		<script is:inline src="/scripts/net/libcurl.js" async></script>
-		<script is:inline src="/scripts/stomp/Controller.js" async></script>
-		<script is:inline src="/scripts/v86/libv86.js" async></script>
+		     Load deferred at low priority so they never contend with boot bandwidth or parse time. -->
+		<script is:inline src="/scripts/net/libcurl.js" defer fetchpriority="low"></script>
+		<script is:inline src="/scripts/stomp/Controller.js" defer fetchpriority="low"></script>
+		<script is:inline src="/scripts/v86/libv86.js" defer fetchpriority="low"></script>
 		<script>
 			import '../dom/page.css';
 			import { bootDesktop } from '../dom/desktop';

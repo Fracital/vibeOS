@@ -81,7 +81,9 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 	const themeSource=new GuestThemeSource(fs,await resourcePromise);cleanups.push(()=>themeSource.dispose());
 	bootMark('initialize-gresource');
 	const theme=new ThemeEngine(themeSource,guestThemeRoots(env));
-	const liveTheme=new LiveTheme(xfconf.channel('xsettings'),fs,fonts,theme,snapshot=>rpc.call('theme.install',[snapshot]),name=>icons.setTheme(name),icons,(env.LC_ALL||env.LC_CTYPE||env.LANG||'').split('.')[0].replace(/_/g,'-'));
+	const xsettings=xfconf.channel('xsettings');
+	const themeLocale=(env.LC_ALL||env.LC_CTYPE||env.LANG||'').split('.')[0].replace(/_/g,'-');
+	const liveTheme=new LiveTheme(xsettings,fs,fonts,theme,snapshot=>rpc.call('theme.install',[snapshot]),name=>icons.setTheme(name),icons,themeLocale);
 	cleanups.push(()=>liveTheme.dispose());
 	// Keep a separate LiveTheme per controller, and do not replace the
 	// global stylesheet when one process changes its dark preference.
@@ -93,7 +95,7 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 		let entry=processThemes.get(id);
 		if(!entry){
 			const scope='vgtk-process-'+nextTheme++;
-			entry={scope,theme:new LiveTheme(xfconf.channel('xsettings'),fs,fonts,theme,snapshot=>rpc.call('theme.install',[snapshot,scope]),()=>{},icons,(env.LC_ALL||env.LC_CTYPE||env.LANG||'').split('.')[0].replace(/_/g,'-'),{scope,preferDark})};
+			entry={scope,theme:new LiveTheme(xsettings,fs,fonts,theme,snapshot=>rpc.call('theme.install',[snapshot,scope]),()=>{},icons,themeLocale,{scope,preferDark})};
 			processThemes.set(id,entry);
 		}
 		return entry;
@@ -261,7 +263,7 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 			return rpc.call<string|undefined>('view.open',[id,viewOptions,portId,scope,cliPid]);
 		},
 		setTitle:(id,title)=>rpc.call<void>('view.title',[id,title]),
-		async setPreferDark(id,value){processPreferences.set(id,value);await liveTheme.ensure();await processTheme(id,value).theme.setPreferDark(value);},
+		async setPreferDark(id,value){processPreferences.set(id,value);await liveTheme.ensure();if(value||processThemes.has(id))await processTheme(id,value).theme.setPreferDark(value);},
 		closeView:async id=>{try{await rpc.call('view.close',[id]);}finally{if(nativeViewOwner(id).key===undefined){if(id.startsWith('cli:'))processPreferences.delete(id);await dropTheme(id);}}},
 		send:(id,message)=>rpc.emit('view.message',[id,message]),
 	});

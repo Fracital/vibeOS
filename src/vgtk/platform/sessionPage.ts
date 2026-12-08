@@ -93,7 +93,60 @@ interface View {
 	initialRequisition?:{width?:number;height?:number;position?:GtkWindowPosition;parent?:DesktopWindow};
 }
 const basename=(path:string)=>path.slice(path.lastIndexOf('/')+1);
+const themeCacheKey='vibeos.vgtkThemeCache.v1';
+const themeCacheVersion=1;
+const maxCachedThemeBytes=1_500_000;
+const blankSvgDataUrl='url("data:image/svg+xml,<svg xmlns=\'http://www.w3.org/2000/svg\'/>")';
+interface CachedThemeScope {theme:string;aliasOf?:string;css?:string;}
+interface CachedThemeStore {v:number;app:string;theme:string;css:string;scopes:Record<string,CachedThemeScope>;}
+function sanitizeCachedThemeCss(css:string):string{
+	return css.replace(/^@font-face\{[^}]*\}\n?/gm,'').replace(/url\(\s*["']?blob:[^)"'\s]+["']?\s*\)/g,blankSvgDataUrl);
+}
+function readExpectedXfconfTheme():string|undefined{
+	try{
+		const raw=typeof localStorage!=='undefined'?localStorage.getItem('vibeos.xfconf.v1'):null;
+		if(!raw)return;
+		const parsed=JSON.parse(raw) as {channels?:{xsettings?:Record<string,unknown>};xsettings?:Record<string,unknown>};
+		const val=parsed?.channels?.xsettings?.['/Net/ThemeName']??parsed?.xsettings?.['/Net/ThemeName'];
+		return typeof val==='string'&&val?val:undefined;
+	}catch{return;}
+}
+function readCachedThemeStore(app:string):CachedThemeStore|undefined{
+	if(typeof localStorage==='undefined')return;
+	try{
+		const raw=localStorage.getItem(themeCacheKey);
+		if(!raw)return;
+		const parsed=JSON.parse(raw) as Partial<CachedThemeStore>;
+		if(parsed.v!==themeCacheVersion||parsed.app!==app||typeof parsed.theme!=='string'||typeof parsed.css!=='string'||!parsed.css)return;
+		const expected=readExpectedXfconfTheme();
+		if(expected&&expected!==parsed.theme)return;
+		return {v:themeCacheVersion,app,theme:parsed.theme,css:parsed.css,scopes:parsed.scopes&&typeof parsed.scopes==='object'?parsed.scopes:{}};
+	}catch{return;}
+}
 export async function prepareSessionPorts(search:string,base:string,getDesktop:()=>DesktopAPI|null):Promise<SessionPortHost>{
+	const searchParams=new URLSearchParams(search);
+	const themeStyles=new Map<string,HTMLStyleElement>(),themeGenerations=new Map<string,number>();
+	const loadedThemeFonts=new Set<string>(),warnedThemeUnsupported=new Set<string>();
+	const cacheApp=base;
+	const cachedStore=readCachedThemeStore(cacheApp);
+	let pendingCacheStore:CachedThemeStore|undefined=cachedStore;
+	let cachePersistTimer=0;
+	if(cachedStore){
+		const injectCached=(scope:string,theme:string,css:string)=>{
+			const style=document.createElement('style');
+			style.dataset.vgtkTheme=theme;style.dataset.vgtkThemeScope=scope;style.dataset.vgtkThemeCached='1';
+			style.textContent=css;
+			document.head.append(style);
+			themeStyles.set(scope,style);
+		};
+		injectCached(defaultThemeScope,cachedStore.theme,cachedStore.css);
+		for(const [scope,entry] of Object.entries(cachedStore.scopes)){
+			if(!entry||typeof entry.theme!=='string')continue;
+			const css=entry.aliasOf===defaultThemeScope?cachedStore.css.replaceAll('.'+defaultThemeScope,'.'+scope):entry.css;
+			if(typeof css==='string'&&css)injectCached(scope,entry.theme,css);
+		}
+		bootMark('theme-cache-hydrated');
+	}
 	const registry=await loadRegistry(search);
 	const descriptors=new Map<NativePortId,NativePortDescriptor>(registry.select(search).map(d=>[d.id,d]));
 	const metadata=registry.metadata(search);
@@ -106,7 +159,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	let bridge:SessionBridge|undefined,dead=false,frame=0,bootReady=false,nextClipboardOwner=1;
 	let actionsModule:Awaited<ReturnType<(typeof sessionActionModules)[string]>>|undefined,actions:SessionActions|undefined;
 	let detachActions:(()=>void)|undefined;
-	const shellMounts=new Set<{element:HTMLElement;portId:NativePortId;frame:number;dispose():void}>();
+	const shellMounts=new Set<{element:HTMLElement;portId:NativePortId;frame:number;ready:boolean;check():void;dispose():void}>();
 	const pending:{id:string;message:ProgramMessage;view:View}[]=[];
 	const fail=(event:ErrorEvent)=>{console.error('Native shell worker',event.message);rpc.close();void dispose();};
 	worker.addEventListener('error',fail);
@@ -121,7 +174,21 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			const remove=()=>{if(kind==='desktop'&&view.desktopParents?.get(monitor)===element.parentElement)view.desktopParents.delete(monitor);unmount();};
 			if((kind==='dock'&&portId!=='panel')||(kind==='desktop'&&portId!=='xfdesktop'))return remove;
 			const children=view.children??=new Set();
-			const entry={element,portId,frame:0,dispose(){
+			const entry={element,portId,frame:0,ready:false,check(){
+				if(dead||!shellMounts.has(entry)||!entry.ready||!bootReady||element.dataset.vgtkShellPainted)return;
+				if(!element.isConnected){entry.dispose();return;}
+				const rect=element.getBoundingClientRect();
+				if(rect.width>0&&rect.height>0){
+					const style=getComputedStyle(element);
+					if(style.visibility==='visible'&&style.display!=='none'&&Number(style.opacity)>0){
+						element.dataset.vgtkShellPainted=portId;
+						bootMark('painted:'+portId);
+						window.dispatchEvent(new Event('vibeos:native-shell-painted'));
+						return;
+					}
+				}
+				entry.frame=requestAnimationFrame(()=>entry.check());
+			},dispose(){
 				if(!shellMounts.delete(entry))return;
 				cancelAnimationFrame(entry.frame);
 				delete element.dataset.vgtkShellPainted;
@@ -132,17 +199,11 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			// Only a mounted, laid-out surface after successful service startup
 			// counts toward takeover. Wait through a rendering frame, not a
 			// hidden worker controller or a merely registered descriptor.
-			const painted=()=>{
-				if(dead||!shellMounts.has(entry))return;
-				if(!element.isConnected){entry.dispose();return;}
-				const rect=element.getBoundingClientRect(),style=getComputedStyle(element);
-				if(bootReady&&rect.width>0&&rect.height>0&&style.visibility==='visible'&&style.display!=='none'&&Number(style.opacity)>0){
-					element.dataset.vgtkShellPainted=portId;
-					bootMark('painted:'+portId);
-					window.dispatchEvent(new Event('vibeos:native-shell-painted'));
-				}else entry.frame=requestAnimationFrame(painted);
-			};
-			entry.frame=requestAnimationFrame(()=>{entry.frame=requestAnimationFrame(painted);});
+			entry.frame=requestAnimationFrame(()=>{entry.frame=requestAnimationFrame(()=>{
+				entry.frame=0;
+				entry.ready=true;
+				entry.check();
+			});});
 			return entry.dispose;
 		};
 		return {...display,mountDock:(id,element,monitor)=>mount('dock',id,element,monitor),
@@ -161,12 +222,16 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	// GtkWindow requests client dimensions. The desktop API sizes the frame.
 	function resizeClient(win:DesktopWindow,width?:number,height?:number,initial=false,clientPosition?:ClientPosition):void{
 		if(win.isMaximized()||win.element.classList.contains('vo-xfwm-fullscreen'))return;
-		const outer=win.element.getBoundingClientRect(),client=win.content.getBoundingClientRect();
 		const valid=(n:unknown):n is number=>typeof n==='number'&&Number.isFinite(n)&&n>0;
+		const hasW=valid(width),hasH=valid(height);
+		if(!hasW&&!hasH&&!initial)return;
+		const outer=win.element.getBoundingClientRect(),client=win.content.getBoundingClientRect();
+		const nextW=hasW?width+outer.width-client.width:outer.width;
+		const nextH=hasH?height+outer.height-client.height:outer.height;
+		if(!initial&&Math.abs(nextW-outer.width)<0.5&&Math.abs(nextH-outer.height)<0.5)return;
 		// The WM owner extends setSize with the optional initial placement hint.
 		const setSize:(width:number,height:number,options?:{initial:boolean;clientPosition?:ClientPosition})=>void=win.setSize.bind(win);
-		setSize(valid(width)?width+outer.width-client.width:outer.width,
-			valid(height)?height+outer.height-client.height:outer.height,initial?{initial:true,...(clientPosition?{clientPosition}:{})}:undefined);
+		setSize(nextW,nextH,initial?{initial:true,...(clientPosition?{clientPosition}:{})}:undefined);
 	}
 	function applyGeometryHints(win:DesktopWindow,hints?:GtkWindowGeometryHints):void{
 		// Older WM revisions omit this seam. No vgtk-side resize emulation:
@@ -269,7 +334,8 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		win:DesktopWindow,
 		extraWait?:Promise<unknown>,
 		beforeReveal?:()=>void,
-		isReady?:()=>boolean
+		isReady?:()=>boolean,
+		timeoutMs=3500
 	):void{
 		const el=win.element;
 		el.dataset.vgtkRevealLock='1';
@@ -285,6 +351,9 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			if(!dead&&el.isConnected){
 				beforeReveal?.();
 				el.classList.remove('vo-window-loading');
+				if(el.classList.contains('vo-active')&&!el.contains(document.activeElement)){
+					el.querySelector<HTMLElement>('.vte-terminal canvas[tabindex], canvas[tabindex="0"], .g-textview .g-text[contenteditable="plaintext-only"], .g-textview .g-text[contenteditable="true"]')?.focus({preventScroll:true});
+				}
 			}
 		};
 		const tryFinish=()=>{
@@ -292,23 +361,29 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			if(dead||!el.isConnected){finish();return;}
 			beforeReveal?.();
 			if(isReady&&!isReady())return;
-			if(!extraSettled||!windowImagesReady(el))return;
-			const decoding=[...el.querySelectorAll('img')]
-				.filter(img=>img.getAttribute('src')&&img.complete&&img.naturalWidth>0&&typeof img.decode==='function')
-				.map(img=>img.decode().catch(()=>{}));
+			if(!extraSettled)return;
+			const imgs=el.querySelectorAll('img');
+			const decoding:Promise<unknown>[]=[];
+			for(const img of imgs){
+				if(img.dataset.vgtkImagePending==='1'||img.dataset.vgtkForceSize==='pending')return;
+				const src=img.getAttribute('src');
+				if(!src||erroredImages.has(img))continue;
+				if(!img.complete||img.naturalWidth===0)return;
+				if(typeof img.decode==='function')decoding.push(img.decode().catch(()=>{}));
+			}
 			if(!decoding.length){finish();return;}
 			void Promise.all(decoding).then(()=>{if(!done&&extraSettled&&(!isReady||isReady())&&windowImagesReady(el))finish();else scheduleCheck();});
 		};
 		const scheduleCheck=()=>{if(!done&&!rafId)rafId=requestAnimationFrame(()=>{rafId=0;tryFinish();});};
 		const onImgError=(event:Event)=>{if(event.target instanceof HTMLImageElement)erroredImages.add(event.target);scheduleCheck();};
 		const mo=new MutationObserver(scheduleCheck);
-		mo.observe(el,{subtree:true,childList:true,attributes:true,attributeFilter:['src','hidden','data-vgtk-force-size','data-vgtk-image-pending']});
+		mo.observe(el,{subtree:true,childList:true,attributes:true,attributeFilter:['src','hidden','data-vgtk-force-size','data-vgtk-image-pending','data-vgtk-content-ready']});
 		cleanups.push(()=>mo.disconnect());
 		el.addEventListener('load',scheduleCheck,true);
 		el.addEventListener('error',onImgError,true);
 		cleanups.push(()=>{el.removeEventListener('load',scheduleCheck,true);el.removeEventListener('error',onImgError,true);});
 		if(extraWait)void extraWait.catch(()=>{}).then(()=>{extraSettled=true;scheduleCheck();});
-		timerId=window.setTimeout(finish,3500);
+		timerId=window.setTimeout(finish,timeoutMs);
 		queueMicrotask(tryFinish);
 	}
 	function mountTransient(view:View,dialog:GtkDialog,portId:NativePortId):()=>void{
@@ -394,12 +469,10 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		const reshow=()=>{if(hidden&&views.get(id)===view){win.element.classList.remove('vo-window-closing');win.element.hidden=false;win.element.inert=false;}};
 		void rpc.call<boolean>('view.closed',[id,geometry],[],negotiable?null:undefined).then(approved=>{if(views.get(id)!==view)return;if(approved)disposeView(id);else{view.closing=false;reshow();}},error=>{view.closing=false;reshow();console.error('Native view close failed',id,error);});
 	}
-	const themeStyles=new Map<string,HTMLStyleElement>(),themeGenerations=new Map<string,number>();
 	let guestTextFs:GuestTextRead|undefined,textService:GuestPageText|undefined,textLoad:Promise<GuestPageText|undefined>|undefined;
 	let releaseText:(()=>void)|undefined;
 	const ensureText=(snapshot:LiveThemeSnapshot)=>{
-		const params=new URLSearchParams(search);
-		if(params.get('native-canvas-paint')!=='1'&&!params.has('native-text-rasterizer'))return Promise.resolve(undefined);
+		if(searchParams.get('native-canvas-paint')!=='1'&&!searchParams.has('native-text-rasterizer'))return Promise.resolve(undefined);
 		if(!snapshot.textFontOptions||!guestTextFs||!bridge)return Promise.resolve(undefined);
 		if(!textLoad){
 			const options=snapshot.textFontOptions,fs=guestTextFs,env=bridge.env;
@@ -416,7 +489,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				const service=await prepareGuestPageText(module,fs,env,options,cairoBackendFromSearch(search));
 				if(dead){service.dispose();return undefined;}
 				textService=service;releaseText=installGuestPageText(service);
-				if(new URLSearchParams(search).get('native-button-paint')==='1'){
+				if(searchParams.get('native-button-paint')==='1'){
 					const {installGtkButtonDomPaint}=await import('../theme/gtkButtonDomPaint');
 					if(!dead)cleanups.push(installGtkButtonDomPaint(document));
 				}
@@ -429,21 +502,57 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	// The views' icon-name images resolve through the session's icon theme.
 	setIconNameResolver(document,(name,size,scale)=>rpc.call<{url:string;symbolic:boolean}|undefined>('icons.lookup',[name,size,scale]));
 	cleanups.push(()=>setIconNameResolver(document,undefined));
+	const scheduleThemeCachePersist=(scope:string,theme:string,css:string)=>{
+		if(typeof localStorage==='undefined'||(scope!==defaultThemeScope&&scope!=='vgtk-process-1'))return;
+		const sanitized=sanitizeCachedThemeCss(css);
+		if(scope===defaultThemeScope){
+			const prevScopes=pendingCacheStore?.theme===theme?pendingCacheStore.scopes:{};
+			pendingCacheStore={v:themeCacheVersion,app:cacheApp,theme,css:sanitized,scopes:prevScopes};
+		}else if(pendingCacheStore){
+			const sameAsBase=sanitized.replaceAll('.'+scope,'.'+defaultThemeScope)===pendingCacheStore.css;
+			pendingCacheStore.scopes[scope]=sameAsBase?{theme,aliasOf:defaultThemeScope}:{theme,css:sanitized};
+		}else return;
+		if(cachePersistTimer)return;
+		cachePersistTimer=window.setTimeout(()=>{
+			cachePersistTimer=0;
+			if(dead||!pendingCacheStore)return;
+			try{
+				const serialized=JSON.stringify(pendingCacheStore);
+				if(serialized.length<=maxCachedThemeBytes)localStorage.setItem(themeCacheKey,serialized);
+			}catch{/* storage quota or private browsing */}
+		},0);
+	};
 	rpc.handle('theme.install',async(snapshot:LiveThemeSnapshot,scope=defaultThemeScope)=>{
 		if(dead)throw Error('Native shell is closed');
 		const generation=(themeGenerations.get(scope)??0)+1;themeGenerations.set(scope,generation);
+		const existing=themeStyles.get(scope);
+		if(existing&&!existing.dataset.vgtkThemeCached&&existing.textContent===snapshot.css){
+			const text=await ensureText(snapshot);
+			if(dead)throw Error('Native shell is closed');
+			if(generation===themeGenerations.get(scope)&&snapshot.textFontOptions)text?.setScopeOptions(scope,snapshot.textFontOptions);
+			return;
+		}
 		const next=document.createElement('style');
 		next.dataset.vgtkTheme=snapshot.theme;next.dataset.vgtkThemeScope=scope;
 		next.textContent=snapshot.css;
 		document.head.append(next);
 		try{
-			const [,text]=await Promise.all([Promise.all(snapshot.fonts.map(font=>document.fonts.load(font))),ensureText(snapshot)]);
+			const fontsToLoad=scope===defaultThemeScope?snapshot.fonts:snapshot.fonts.filter(font=>!loadedThemeFonts.has(font));
+			const [,text]=await Promise.all([fontsToLoad.length?Promise.all(fontsToLoad.map(font=>document.fonts.load(font))):Promise.resolve(),ensureText(snapshot)]);
 			if(dead)throw Error('Native shell is closed');
 			if(generation!==themeGenerations.get(scope)){next.remove();return;}
+			if(scope===defaultThemeScope)for(const font of snapshot.fonts)loadedThemeFonts.add(font);
 			if(snapshot.textFontOptions)text?.setScopeOptions(scope,snapshot.textFontOptions);
 			themeStyles.get(scope)?.remove();themeStyles.set(scope,next);
 			document.dispatchEvent(new Event('vgtk:theme-changed'));
-			if(snapshot.unsupported.length)console.warn('GTK theme unsupported declarations',snapshot.theme,snapshot.unsupported);
+			scheduleThemeCachePersist(scope,snapshot.theme,snapshot.css);
+			if(snapshot.unsupported.length){
+				const warnKey=snapshot.theme+'\0'+snapshot.unsupported.join('\0');
+				if(!warnedThemeUnsupported.has(warnKey)){
+					warnedThemeUnsupported.add(warnKey);
+					console.warn('GTK theme unsupported declarations',snapshot.theme,snapshot.unsupported);
+				}
+			}
 		}catch(error){next.remove();throw error;}
 	});
 	rpc.handle('theme.remove',(scope:string)=>{
@@ -451,7 +560,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		textService?.removeScopeOptions(scope);
 		themeStyles.get(scope)?.remove();themeStyles.delete(scope);
 	});
-	cleanups.push(()=>{for(const style of themeStyles.values())style.remove();themeStyles.clear();});
+	cleanups.push(()=>{if(cachePersistTimer){window.clearTimeout(cachePersistTimer);cachePersistTimer=0;}for(const style of themeStyles.values())style.remove();themeStyles.clear();});
 	rpc.handle('view.open',async(id:string,options:NativeViewOpenOptions={},portId:NativePortId,themeScope=defaultThemeScope,cliPid?:number)=>{
 		if(dead)throw Error('Native shell is closed');
 		bootMark('view-open:'+id);
@@ -548,7 +657,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			const keyboardGrab=wm as typeof wm & Partial<DesktopKeyboardGrab>;
 			const clip=createViewClipboard(Object.values(clipboardPages)[0]?.clipboardPage,Object.values(clipboardStores)[0],'vgtk:'+id+':'+nextClipboardOwner++);
 			if(clip)(view.children??=new Set()).add(()=>clip.dispose());
-			if(view.window&&new URLSearchParams(search).get('native-client-paint')==='1'){const release=attachOptInClientPaint(view.window,root);if(release)(view.children??=new Set()).add(release);}
+			if(view.window&&searchParams.get('native-client-paint')==='1'){const release=attachOptInClientPaint(view.window,root);if(release)(view.children??=new Set()).add(release);}
 			view.program=factory({id,root,themeScope,display:portDisplay(wm.display,portId,view),clipboard:clip?.clipboard,
 				...(view.window&&options.clientDecorated===true?{clientDecorated:true}:{}),
 				keyboardGrab:typeof keyboardGrab.grabKeyboard==='function'?{grabKeyboard:()=>keyboardGrab.grabKeyboard!()}:undefined,
@@ -562,7 +671,8 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				view.window,
 				view.identityWait,
 				()=>{if(views.get(id)===view)initialRequisition(view);},
-				()=>views.get(id)!==view||!view.initialRequisition
+				()=>views.get(id)!==view||(!view.initialRequisition&&(portId!=='thunar'||view.window?.element.dataset.vgtkContentReady==='1'||root.dataset.vgtkContentReady==='1')),
+				portId==='thunar'?2500:3500
 			);
 			bootMark('view-opened:'+id);
 			return view.window?.element.dataset.windowId;
@@ -584,7 +694,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				try{
 					const result=entry.view.program?.receive(entry.message);
 					initialRequisition(entry.view);
-					void Promise.resolve(result).then(()=>{if(views.get(entry.id)===entry.view)initialRequisition(entry.view);}).catch(console.error);
+					if(result&&typeof (result as PromiseLike<unknown>).then==='function')void Promise.resolve(result).then(()=>{if(views.get(entry.id)===entry.view)initialRequisition(entry.view);}).catch(console.error);
 				}catch(error){console.error(error);}
 		});
 	});
@@ -609,7 +719,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 	const picking=serveWindowPicking(rpc,()=>{
 		const kernel=bridge?.kernel as ProcessKernel|undefined;
 		return kernel?.pickWindow?.bind(kernel);
-	},pid=>!dead&&descriptors.has('taskmanager')&&new URLSearchParams(search).get('taskmanager-identify')==='1'&&processIds.get('taskmanager')===pid);
+	},pid=>!dead&&descriptors.has('taskmanager')&&searchParams.get('taskmanager-identify')==='1'&&processIds.get('taskmanager')===pid);
 	cleanups.push(()=>picking.dispose());
 	const livePid=(pid:number)=>!dead&&([...processIds.values()].includes(pid)||cliPids.has(pid));
 	const ptys=serveGuestPtys(rpc,()=>bridge?.pty,livePid);
@@ -772,7 +882,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		const selected=await rpc.call<NativePortMetadata[]>('prepare',[search]);
 		bootMark('prepared');
 		if(JSON.stringify(selected)!==JSON.stringify(metadata))throw Error('Native page/worker registry mismatch');
-	}catch(error){rpc.close();worker.terminate();throw error;}
+	}catch(error){for(const style of themeStyles.values())style.remove();themeStyles.clear();rpc.close();worker.terminate();throw error;}
 	// Right after the desktop is painted and interactive (vibeos:shell-native),
 	// background-prefetch every lazy app chunk on both page and worker so
 	// opening any app or settings dialog hits memory/cache with zero network wait.
@@ -799,7 +909,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			// joins the kernel's program table, so the kernel spawns it and
 			// routes it to the port (jsOnlyNativePrograms)
 			const table=(value.kernel as {programs?:Record<string,unknown>}).programs;
-			for(const name of jsOnlyProgramsSelected(new URLSearchParams(search)))
+			for(const name of jsOnlyProgramsSelected(searchParams))
 				if(table&&!Object.hasOwn(table,name))table[name]={script:null,factory:null,display:false};
 			const load=Object.values(sessionActionModules)[0];
 			if(load){actionsModule=await load();actions=actionsModule.virtualSessionActions();}
@@ -836,7 +946,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 			}
 			return started;
 		},
-		async startBoot(){await rpc.call('startBoot',[],[],null);bootReady=true;bootMark('boot-ready');},
+		async startBoot(){await rpc.call('startBoot',[],[],null);bootReady=true;bootMark('boot-ready');for(const entry of [...shellMounts])entry.check();},
 		launch:(argv,environment)=>rpc.call('launch',[argv,environment]),
 		route:argv=>registry.route(search,argv),
 		async startCli(init,port){
