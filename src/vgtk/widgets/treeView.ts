@@ -468,13 +468,14 @@ export class GtkTreeView extends GtkWidget {
 							contents.append(image);
 							if(!cellSensitive)markCellInsensitive(image,false);
 							paintPixbuf(image,'cell-pixbuf');
-						} else if (size > 0) {
+						} else {
 							// Reserve exact icon dimensions while async icons load so rows do not shift.
+							const slotSize = size > 0 ? size : 16;
 							const slot = document.createElement('span');
 							slot.className = 'g-cell-icon-slot';
 							slot.style.display = 'inline-block';
-							slot.style.width = size + 'px';
-							slot.style.height = size + 'px';
+							slot.style.width = slotSize + 'px';
+							slot.style.height = slotSize + 'px';
 							slot.style.boxSizing = 'content-box';
 							slot.style.paddingInline = Math.max(0, Number(column.getProperty('iconXpad')) || 0) + 'px';
 							slot.style.paddingBlock = Math.max(0, Number(column.getProperty('iconYpad')) || 0) + 'px';
@@ -619,10 +620,18 @@ export class GtkTreeView extends GtkWidget {
 			const sensitive=this.cellSensitive(column,model,iter)&&r.sensitive!==false&&(r.sensitiveColumn===undefined||Boolean(model.get(iter,r.sensitiveColumn)));
 			if(!sensitive)markCellInsensitive(node,r.kind==='text');
 			if(node instanceof HTMLImageElement){
-				node.src=String(r.iconColumn!==undefined?model.get(iter,r.iconColumn)??'':r.iconUrl??'');node.alt='';
-				if(r.size!==undefined&&r.size>0){node.style.width=r.size+'px';node.style.height=r.size+'px';}
+				const iconUrl=String(r.iconColumn!==undefined?model.get(iter,r.iconColumn)??'':r.iconUrl??'');
+				const slotSize=r.size!==undefined&&r.size>0?r.size:16;
+				node.alt='';
+				node.style.width=slotSize+'px';
+				node.style.height=slotSize+'px';
 				node.style.objectFit='contain';
-				paintPixbuf(node,'cell-pixbuf');
+				if(iconUrl){
+					node.src=iconUrl;
+					paintPixbuf(node,'cell-pixbuf');
+				}else{
+					node.style.visibility='hidden';
+				}
 			}else if(r.kind==='spinner'){
 				node.className='g-spinner';node.classList.toggle('checked',r.activeColumn===undefined||Boolean(model.get(iter,r.activeColumn)));
 				node.style.width=(r.size??16)+'px';node.style.height=(r.size??16)+'px';

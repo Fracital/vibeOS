@@ -106,20 +106,29 @@ export class GtkIconView extends GtkWidget {
 			let iconNode:HTMLImageElement|undefined;
 			item.tabIndex = 0;
 			const iconColumn = this.getProperty<number>('pixbuf-column');
-			if (iconColumn >= 0 && model.get(iter, iconColumn)) {
+			if (iconColumn >= 0) {
+				const iconSrc = model.get(iter, iconColumn);
 				const image = document.createElement('img');
-				image.src = String(model.get(iter, iconColumn));
 				image.alt = '';
 				// GtkIconView is a drag source only through
 				// gtk_drag_source_set; a browser image drag would
 				// otherwise export the icon URL.
 				image.draggable=false;
 				const size=this.getProperty<number>('pixbuf-size');
-				if(size>0){image.style.maxWidth=size+'px';image.style.maxHeight=size+'px';image.style.objectFit='scale-down';}
+				const slotSize=size>0?size:48;
+				image.style.width=slotSize+'px';
+				image.style.height=slotSize+'px';
+				image.style.objectFit='contain';
 				image.style.flexShrink='0';
 				image.style.position='absolute';
-				image.addEventListener('load',()=>{const cell=this.cellNodes.get(iter);if(cell?.image===image){cell.request=undefined;this.allocateItems();}},{once:true});
-				iconNode=image;item.append(image);paintPixbuf(image);
+				if (iconSrc) {
+					image.src = String(iconSrc);
+					if(size<=0)image.addEventListener('load',()=>{const cell=this.cellNodes.get(iter);if(cell?.image===image){cell.request=undefined;this.allocateItems();}},{once:true});
+					paintPixbuf(image);
+				} else {
+					image.style.visibility='hidden';
+				}
+				iconNode=image;item.append(image);
 			}
 			const label = document.createElement('span');
 			const textColumn = this.getProperty<number>('text-column');
@@ -193,7 +202,7 @@ export class GtkIconView extends GtkWidget {
 			const cells:CellRequest[]=[];
 			if(image){
 				const iconSize=Number(this.getProperty('pixbuf-size'));
-				const iw=iconSize>0?iconSize:image.naturalWidth,ih=iconSize>0?iconSize:image.naturalHeight;
+				const iw=iconSize>0?iconSize:(image.naturalWidth||48),ih=iconSize>0?iconSize:(image.naturalHeight||48);
 				const xpad=this.number('icon-xpad'),ypad=this.number('icon-ypad');
 				cells.push({width:iw+2*xpad,height:ih+2*ypad,xpad,ypad,xalign:this.alignment('pixbuf-xalign'),yalign:this.alignment('pixbuf-yalign')});
 			}

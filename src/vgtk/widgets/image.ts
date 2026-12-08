@@ -339,9 +339,13 @@ export class GtkImage extends GtkWidget {
 		if(storage.kind!=='icon-name'||storage.url){this.resolving='';delete this.image.dataset.vgtkImagePending;}
 		if(source!==this.source){
 			this.resetScaled();this.source=source;this.sourceSize=undefined;this.image.removeAttribute('srcset');
-			if(source)this.image.src=source;else this.image.removeAttribute('src');
+			if(source){this.image.src=source;this.image.style.visibility='';}
+			else{this.image.removeAttribute('src');this.image.style.visibility='hidden';}
+		}else if(!source&&this.image.style.visibility!=='hidden'){
+			this.image.style.visibility='hidden';
 		}
-		const intrinsic=size>0?size+'px':'';
+		const resolvedSize=size>0?size:(storage.kind==='icon-name'?iconSizePixels(this.getProperty('icon-size')):0);
+		const intrinsic=resolvedSize>0?resolvedSize+'px':'';
 		// Only replace our own intrinsic defaults. A parent's allocated
 		// dimensions (including BOTH_HORIZ height:auto) survive async src.
 		if(intrinsic!==this.intrinsicCssSize){
