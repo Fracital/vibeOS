@@ -39,6 +39,10 @@ export const createPanelPopup = (root: HTMLElement): PanelPopup => {
 	const menus: HTMLElement[] = [];
 	const closeFrom = (level: number): void => {
 		for (const menu of menus.splice(level)) menu.remove();
+		if (level > 0 && menus[level - 1]) {
+			for (const expanded of menus[level - 1].querySelectorAll('[aria-expanded="true"]'))
+				expanded.setAttribute('aria-expanded', 'false');
+		}
 	};
 	const dismiss = (): void => closeFrom(0);
 	const contains = (target: EventTarget | null): boolean =>
@@ -99,7 +103,7 @@ export const createPanelPopup = (root: HTMLElement): PanelPopup => {
 					const rect = item.getBoundingClientRect();
 					const childRect = child.getBoundingClientRect();
 					const x =
-						rect.right + childRect.width > innerWidth - 4 ? rect.left - childRect.width : rect.right - 2;
+						rect.right + childRect.width > innerWidth - 4 ? rect.left - childRect.width : rect.right;
 					const y =
 						rect.top - 4 + childRect.height > innerHeight - 4
 							? rect.bottom - childRect.height + 4

@@ -2,10 +2,24 @@
 // Speaks VS Code's MessagePort binary IPC protocol (vs/base/parts/ipc/common/ipc) on
 // both the main-process ("ptyHost", "heartbeat", "logger") and renderer ("ptyHostWindow")
 // MessagePorts so VS Code's integrated terminal runs real interactive vibeOS shells.
-import { getKernel, KERNEL_ENV, KERNEL_HOME, KERNEL_SHELL, type KernelProcess } from '../dom/kernel';
-import { TerminalPtyPort, registerTerminalPort } from '../dom/terminalPty';
+import type { KernelProcess } from '../dom/kernel';
+import type { TerminalPtyPort } from '../dom/terminalPty';
 import { EventEmitterShim } from './nodeShims';
 import type { UtilityProcessForkHandler, UtilityProcessHandle } from './runtime';
+
+const DEFAULT_HOME = '/home/user';
+const DEFAULT_SHELL = '/bin/dsh';
+const DEFAULT_ENV: Record<string, string> = {
+	HOME: DEFAULT_HOME,
+	PWD: '/home/user/workspace',
+	USER: 'user',
+	HOSTNAME: 'vibeos',
+	PATH: '/usr/local/bin:/usr/bin:/bin',
+	TERM: 'xterm-256color',
+	SHELL: DEFAULT_SHELL,
+	COLORTERM: 'truecolor',
+	LANG: 'en_US.UTF-8',
+};
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -31,7 +45,10 @@ const RES_EVENT_FIRE = 204;
 
 class ByteReader {
 	public pos = 0;
-	public constructor(private readonly buf: Uint8Array) {}
+	private readonly buf: Uint8Array;
+	public constructor(buf: Uint8Array) {
+		this.buf = buf;
+	}
 
 	public readByte(): number {
 		if (this.pos >= this.buf.byteLength) return 0;
@@ -259,24 +276,50 @@ function resolveCwd(rawCwd: unknown, fallback: string): string {
 
 function resolveShellCommand(rawExecutable: unknown): string {
 	if (typeof rawExecutable !== 'string' || rawExecutable.trim().length === 0) {
-		return KERNEL_SHELL;
+		return DEFAULT_SHELL;
 	}
 	const cleaned = rawExecutable.trim();
 	const base = cleaned.split('/').pop()?.toLowerCase() ?? '';
 	if (base === 'sh' || base === 'bash' || base === 'zsh' || base === 'dash' || base === 'fish' || base === 'dsh') {
-		return KERNEL_SHELL;
+		return DEFAULT_SHELL;
 	}
 	return cleaned;
 }
 
-function resolveShellArgs(rawArgs: unknown): string[] {
+function resolveShellArgs(rawArgs: unknown, executable: string): string[] {
+	let args: string[];
 	if (Array.isArray(rawArgs)) {
-		return rawArgs.map((a) => String(a));
-	}
-	if (typeof rawArgs === 'string' && rawArgs.trim().length > 0) {
+		args = rawArgs.map((a) => String(a));
+	} else if (typeof rawArgs === 'string' && rawArgs.trim().length > 0) {
 		return ['-c', rawArgs];
+	} else {
+		return [];
 	}
-	return [];
+	if (executable !== DEFAULT_SHELL) return args;
+	const cIdx = args.indexOf('-c');
+	if (cIdx !== -1 && cIdx + 1 < args.length) {
+		return ['-c', args[cIdx + 1]];
+	}
+	const filtered: string[] = [];
+	for (let i = 0; i < args.length; i++) {
+		const a = args[i];
+		if (a === '--init-file' || a === '--rcfile') {
+			i++;
+			continue;
+		}
+		if (
+			a === '-l' ||
+			a === '--login' ||
+			a === '-i' ||
+			a === '--interactive' ||
+			a === '--norc' ||
+			a === '--noprofile'
+		) {
+			continue;
+		}
+		filtered.push(a);
+	}
+	return filtered;
 }
 
 function createPtyHostUtilityProcess(pid: number): UtilityProcessHandle {
@@ -343,9 +386,9 @@ function createPtyHostUtilityProcess(pid: number): UtilityProcessHandle {
 				const rows = typeof args[3] === 'number' && args[3] > 0 ? Math.floor(args[3]) : 24;
 				const unicodeVersion = typeof args[4] === 'string' ? args[4] : '11';
 
-				const cwd = resolveCwd(launchConfig.cwd, resolveCwd(cwdArg, KERNEL_HOME));
+				const cwd = resolveCwd(launchConfig.cwd, resolveCwd(cwdArg, DEFAULT_HOME));
 				const executable = resolveShellCommand(launchConfig.executable);
-				const shellArgs = resolveShellArgs(launchConfig.args);
+				const shellArgs = resolveShellArgs(launchConfig.args, executable);
 				const title =
 					typeof launchConfig.name === 'string' && launchConfig.name.trim().length > 0
 						? launchConfig.name.trim()
@@ -387,6 +430,8 @@ function createPtyHostUtilityProcess(pid: number): UtilityProcessHandle {
 				session.started = true;
 
 				try {
+					const { getKernel, KERNEL_HOME, KERNEL_SHELL } = await import('../dom/kernel');
+					const { TerminalPtyPort, registerTerminalPort } = await import('../dom/terminalPty');
 					const kernel = await getKernel();
 					let proc: KernelProcess;
 					try {
@@ -585,20 +630,26 @@ function createPtyHostUtilityProcess(pid: number): UtilityProcessHandle {
 			}
 
 			case 'getDefaultSystemShell':
-				return KERNEL_SHELL;
+				return DEFAULT_SHELL;
 
-			case 'getEnvironment':
-				return {
-					...KERNEL_ENV,
-					COLORTERM: 'truecolor',
-					LANG: 'en_US.UTF-8',
-				};
+			case 'getEnvironment': {
+				try {
+					const { KERNEL_ENV } = await import('../dom/kernel');
+					return {
+						...KERNEL_ENV,
+						COLORTERM: 'truecolor',
+						LANG: 'en_US.UTF-8',
+					};
+				} catch {
+					return { ...DEFAULT_ENV };
+				}
+			}
 
 			case 'getProfiles':
 				return [
 					{
 						profileName: 'dsh',
-						path: KERNEL_SHELL,
+						path: DEFAULT_SHELL,
 						isDefault: true,
 					},
 				];
@@ -622,12 +673,12 @@ function createPtyHostUtilityProcess(pid: number): UtilityProcessHandle {
 
 			case 'getInitialCwd': {
 				const session = sessions.get(Number(args[0]));
-				return session?.initialCwd ?? KERNEL_HOME;
+				return session?.initialCwd ?? DEFAULT_HOME;
 			}
 
 			case 'getCwd': {
 				const session = sessions.get(Number(args[0]));
-				return session?.cwd ?? KERNEL_HOME;
+				return session?.cwd ?? DEFAULT_HOME;
 			}
 
 			case 'refreshProperty': {
@@ -717,6 +768,17 @@ function createPtyHostUtilityProcess(pid: number): UtilityProcessHandle {
 		}
 	};
 
+	const handleLoggerCall = (method: string): unknown => {
+		switch (method) {
+			case 'getRegisteredLoggers':
+				return [];
+			case 'getLogLevel':
+				return 3;
+			default:
+				return undefined;
+		}
+	};
+
 	const attachPort = (port: PortLike): void => {
 		if (killed) return;
 		ports.add(port);
@@ -754,7 +816,9 @@ function createPtyHostUtilityProcess(pid: number): UtilityProcessHandle {
 				const promise =
 					channelName === 'ptyHost' || channelName === 'ptyHostWindow'
 						? handlePtyCall(methodName, callArgs)
-						: Promise.resolve(undefined);
+						: channelName === 'logger'
+							? Promise.resolve(handleLoggerCall(methodName))
+							: Promise.resolve(undefined);
 
 				void promise.then(
 					(result) => {

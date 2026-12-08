@@ -6,7 +6,7 @@
 	max-height: calc(100vh - 32px);
 	padding: 4px 0;
 	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
-	border-radius: 0;
+	border-radius: 5px;
 	background: var(--vgtk-color-menu_bg, var(--vgtk-color-theme_bg_color, var(--gtk-menu-bg, #383c4a)));
 	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
 	box-shadow: 0 2px 6px rgb(0 0 0 / 32%);
@@ -65,7 +65,8 @@
 }
 
 .vo-desktop-popup-item:hover:not(:disabled),
-.vo-desktop-popup-item:focus-visible:not(:disabled) {
+.vo-desktop-popup-item:focus-visible:not(:disabled),
+.vo-desktop-popup-item[aria-expanded='true']:not(:disabled) {
 	background: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2));
 	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, #ffffff));
 	outline: none;

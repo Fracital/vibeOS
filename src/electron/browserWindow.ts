@@ -658,10 +658,14 @@ export class BrowserWindow extends EventEmitterShim {
 					const mainPort = port as {
 						on?: (ev: string, fn: (e: { data: unknown }) => void) => void;
 						postMessage?: (data: unknown) => void;
+						start?: () => void;
 						close?: () => void;
 					};
 					if (typeof mainPort.on === 'function' && typeof mainPort.postMessage === 'function') {
-						const mc = new MessageChannel();
+						const MC =
+							(self.frameWinRef as unknown as { MessageChannel?: typeof MessageChannel } | null)?.MessageChannel ??
+							MessageChannel;
+						const mc = new MC();
 						mainPort.on('message', (ev: { data: unknown }) => {
 							try {
 								mc.port1.postMessage(ev.data);
@@ -676,6 +680,7 @@ export class BrowserWindow extends EventEmitterShim {
 								// Ignore close errors.
 							}
 						});
+						mainPort.start?.();
 						mc.port1.onmessage = (ev: MessageEvent) => {
 							try {
 								mainPort.postMessage?.(ev.data);
@@ -1143,7 +1148,11 @@ export class BrowserWindow extends EventEmitterShim {
 				emit: (ev: string, ...a: unknown[]) => preloadProcEmitter.emit(ev, ...a),
 			};
 
-			const fn = new Function(
+			// Compile preload in the iframe's own realm so window.postMessage() sets
+			// MessageEvent.source === iframeWin (required by VS Code's acquirePort check).
+			const FrameFunction =
+				(iframeWin as unknown as { Function?: FunctionConstructor }).Function ?? Function;
+			const fn = new FrameFunction(
 				'exports',
 				'require',
 				'module',
@@ -1656,14 +1665,10 @@ export class BrowserWindow extends EventEmitterShim {
 		menu.setAttribute('data-vgtk', '');
 		menu.tabIndex = -1;
 		menu.style.position = 'relative';
-		menu.style.display = 'flex';
-		menu.style.flexDirection = 'column';
 		menu.style.zIndex = '1';
 		menu.style.pointerEvents = 'auto';
 		menu.style.margin = '0';
-		menu.style.minWidth = '156px';
 		menu.style.outline = 'none';
-		menu.style.boxShadow = '0 2px 8px rgba(0, 0, 0, 0.32)';
 
 		surface.appendChild(decoration);
 		surface.appendChild(menu);
@@ -1780,12 +1785,18 @@ export class BrowserWindow extends EventEmitterShim {
 		});
 
 		for (const item of items) {
+			if (item.label === 'Select All' && menu.childElementCount > 0) {
+				const hr = document.createElement('div');
+				hr.className = 'g-separator g-separatormenuitem';
+				hr.setAttribute('role', 'separator');
+				hr.setAttribute('data-vgtk', '');
+				menu.appendChild(hr);
+			}
 			const row = document.createElement('div');
 			row.className = 'g-menuitem';
 			row.setAttribute('role', 'menuitem');
 			row.setAttribute('data-vgtk', '');
 			row.tabIndex = -1;
-			row.style.outline = 'none';
 			if (!item.enabled) {
 				row.setAttribute('aria-disabled', 'true');
 			}
@@ -1793,9 +1804,6 @@ export class BrowserWindow extends EventEmitterShim {
 			const labelEl = document.createElement('span');
 			labelEl.className = 'g-label';
 			labelEl.setAttribute('data-vgtk', '');
-			labelEl.style.flex = '1 1 auto';
-			labelEl.style.textAlign = 'left';
-			labelEl.style.whiteSpace = 'nowrap';
 			labelEl.textContent = item.label;
 			row.appendChild(labelEl);
 

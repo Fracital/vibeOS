@@ -331,7 +331,14 @@ export class GtkMenu extends GtkContainer {
 		if (this.submenu !== menu) this.submenu?.popdown();
 		this.submenu = menu;
 		menu.owner = owner;
-		if(!menu.getProperty('visible'))menu.popupAtWidget(owner, 'north-east', 'north-west');
+		if(!menu.getProperty('visible')){
+			// Match GTK3 gtkmenu.c horizontal-offset (-2px) so submenus overlap their
+			// parent menu border cleanly without a visible gap.
+			menu.anchorWidget=owner;
+			menu.placement={point:()=>{const [x,y]=anchor(owner.element.getBoundingClientRect(),'north-east');return [x-2,y];},menuAnchor:'north-west'};
+			const [x,y]=anchor(owner.element.getBoundingClientRect(),'north-east');
+			menu.place(x-2,y,'north-west',owner.element);
+		}
 		if(keyboard)menu.selectItem(menu.items()[0]);
 	}
 	popdown(): void {

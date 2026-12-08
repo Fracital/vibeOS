@@ -83,6 +83,7 @@ html[data-gtk-palette] #vibeos-root .vo-applications.vo-open {
 	.vo-desktop-icon-menu,
 	.vo-terminal-menu-popup,
 	.vo-terminal-context-menu,
+	.vo-files-popup,
 	.vo-app-editor-context,
 	.vo-app-editor-menu-items,
 	.vibe-browser-tab-menu,
@@ -90,7 +91,7 @@ html[data-gtk-palette] #vibeos-root .vo-applications.vo-open {
 ) {
 	padding: 4px 0;
 	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
-	border-radius: 0;
+	border-radius: 5px;
 	background: var(--vgtk-color-menu_bg, var(--vgtk-color-theme_bg_color, var(--gtk-menu-bg, #383c4a)));
 	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
 	box-shadow: 0 2px 6px rgb(0 0 0 / 32%);
@@ -100,6 +101,21 @@ html[data-gtk-palette] #vibeos-root .vo-applications.vo-open {
 	cursor: default;
 	user-select: none;
 	outline: none;
+}
+:is(
+	.vo-context-menu,
+	.vo-panel-popup,
+	.vo-window-popup.vo-gtk-menu,
+	.vo-desktop-icon-menu,
+	.vo-terminal-menu-popup,
+	.vo-terminal-context-menu,
+	.vo-files-popup,
+	.vo-app-editor-context,
+	.vo-app-editor-menu-items,
+	.vibe-browser-tab-menu,
+	.vibe-browser-menu
+) {
+	overflow: hidden;
 }
 :is(
 	.vo-context-menu-item,
@@ -112,6 +128,7 @@ html[data-gtk-palette] #vibeos-root .vo-applications.vo-open {
 	.vo-docklike-menu-action,
 	.vo-desktop-icon-menu button,
 	.vo-terminal-menu-item,
+	.vo-files-menu-item,
 	.vo-app-editor-context-item,
 	.vo-app-editor-action,
 	.vibe-browser-tab-menu button,
@@ -144,12 +161,13 @@ html[data-gtk-palette] #vibeos-root .vo-applications.vo-open {
 	.vo-docklike-menu-action,
 	.vo-desktop-icon-menu button,
 	.vo-terminal-menu-item,
+	.vo-files-menu-item,
 	.vo-app-editor-context-item,
 	.vo-app-editor-action,
 	.vibe-browser-tab-menu button,
 	.vibe-browser-menu button
-):is(:hover, :focus-visible, .vo-selected):not(:disabled):not([aria-disabled='true']),
-.vo-panel-popup-item[aria-expanded='true'] {
+):is(:hover, :focus-visible, .vo-selected, [aria-expanded='true']):not(:disabled):not([aria-disabled='true']),
+.vo-menu-entry.vo-expanded > .vo-menu-item {
 	background: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2));
 	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, #ffffff));
 	border-color: transparent;
@@ -164,6 +182,7 @@ html[data-gtk-palette] #vibeos-root .vo-applications.vo-open {
 	.vo-docklike-menu-action,
 	.vo-desktop-icon-menu button,
 	.vo-terminal-menu-item,
+	.vo-files-menu-item,
 	.vo-app-editor-context-item,
 	.vo-app-editor-action,
 	.vibe-browser-tab-menu button,
@@ -188,6 +207,7 @@ html[data-gtk-palette] #vibeos-root .vo-applications.vo-open {
 	.vo-window-popup .vo-gtk-menu-separator,
 	.vo-directory-menu-separator,
 	.vo-terminal-menu-divider,
+	.vo-files-separator,
 	.vo-app-editor-context-divider,
 	.vibe-browser-tab-menu-separator
 ) {

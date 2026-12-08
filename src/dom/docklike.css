@@ -121,11 +121,11 @@
 	max-height: min(420px, calc(100vh - 40px));
 	padding: 5px;
 	overflow-y: auto;
-	border: 1px solid #5c6f87;
-	border-radius: 3px;
-	background: #e9edf3;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
+	border-radius: 5px;
+	background: var(--vgtk-color-menu_bg, var(--vgtk-color-theme_bg_color, var(--gtk-menu-bg, #383c4a)));
 	box-shadow: 0 4px 16px rgb(0 0 0 / 32%);
-	color: #1b2634;
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
 	font: 12px 'Open Sans', sans-serif;
 	user-select: none;
 }
@@ -191,7 +191,8 @@
 }
 
 .vo-docklike-window-item.vo-selected {
-	background: #d5e2f0;
+	background: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2));
+	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, #ffffff));
 }
 
 .vo-docklike-window-close {
@@ -203,8 +204,8 @@
 .vo-docklike-window-item:hover,
 .vo-docklike-window-close:hover,
 .vo-docklike-menu-action:hover {
-	background: #2872b7;
-	color: white;
+	background: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2));
+	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, #ffffff));
 }
 
 .vo-docklike-menu-action {

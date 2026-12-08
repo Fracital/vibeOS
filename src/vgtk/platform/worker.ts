@@ -226,7 +226,7 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 			};
 		},
 		scopeProcessServices(pid,shared,processEnv){
-			const fs=new GuestFileSystem((op,path,data)=>rpc.call('guest.fs',[op,path,data,pid]),{changeBuffer:fsChangeBuffer,home:init.env.HOME});
+			const fs=new GuestFileSystem((op,path,data)=>rpc.call('guest.fs',[op,path,data,pid]),{changeBuffer:fsChangeBuffer,home:processEnv.HOME});
 			const pick=processInstances.get(pid)==='taskmanager'&&new URLSearchParams(search).get('taskmanager-identify')==='1'?wm.scopePicking(pid):undefined;
 			const garcon=new GuestGarcon(fs,processEnv);
 			const scopedSpawn=(argv:string[],options?:{cwd?:string;env?:Record<string,string>})=>spawn(argv,{...options,env:{...processEnv,...options?.env},ppid:pid});

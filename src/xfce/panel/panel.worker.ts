@@ -180,7 +180,14 @@ export class PanelWorker implements WorkerProgram {
 
 	private async load(initialProperties?: Promise<PanelProperties>, pendingCore?: Promise<PanelCore>): Promise<void> {
 		if (this.disposed) return;
-		const config = loadReal(await (initialProperties ?? this.channel.getProperties('/') as Promise<PanelProperties>));
+		const rawProperties = await (initialProperties ?? this.channel.getProperties('/') as Promise<PanelProperties>);
+		if (rawProperties['/plugins/plugin-2'] === 'tasklist' && rawProperties['/plugins/plugin-2/vibeos-docklike-migrated'] !== true) {
+			rawProperties['/plugins/plugin-2'] = 'docklike';
+			rawProperties['/plugins/plugin-2/vibeos-docklike-migrated'] = true;
+			void this.channel.setProperty('/plugins/plugin-2', 'docklike', 's').catch(() => {});
+			void this.channel.setProperty('/plugins/plugin-2/vibeos-docklike-migrated', true, 'b').catch(() => {});
+		}
+		const config = loadReal(rawProperties);
 		const allBuiltin = config.panels.every(panel =>
 			panel.plugins.every(plugin => plugin.name !== null && plugin.id >= 1 && (implementedPluginNames as readonly string[]).includes(plugin.name))
 		);

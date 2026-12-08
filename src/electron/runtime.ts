@@ -1429,22 +1429,14 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 		popup.setAttribute('data-vgtk', '');
 		popup.tabIndex = -1;
 		popup.style.position = 'relative';
-		popup.style.display = 'flex';
-		popup.style.flexDirection = 'column';
 		popup.style.zIndex = '1';
 		popup.style.pointerEvents = 'auto';
 		popup.style.margin = '0';
-		popup.style.minWidth = '160px';
-		popup.style.maxWidth = '320px';
 		popup.style.outline = 'none';
-		popup.style.boxShadow = '0 2px 8px rgba(0, 0, 0, 0.32)';
 
 		surface.appendChild(decoration);
 		surface.appendChild(popup);
 
-		const hasToggleColumn = menu.items.some(
-			(it) => it.visible !== false && (it.type === 'checkbox' || it.type === 'radio')
-		);
 		const selectableRows: HTMLElement[] = [];
 		let selectedIdx = -1;
 
@@ -1459,16 +1451,29 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 		};
 
 		const populate = (container: HTMLElement, items: Record<string, unknown>[]): void => {
-			for (const item of items) {
-				if (item.visible === false) continue;
+			const visibleItems = items.filter((it) => it.visible !== false);
+			const hasToggleColumn = visibleItems.some(
+				(it) => it.type === 'checkbox' || it.type === 'radio'
+			);
+			let lastWasSeparator = true;
+			let pendingSeparator = false;
+
+			for (const item of visibleItems) {
 				if (item.type === 'separator') {
+					if (!lastWasSeparator) {
+						pendingSeparator = true;
+					}
+					continue;
+				}
+				if (pendingSeparator) {
 					const hr = document.createElement('div');
 					hr.className = 'g-separator g-separatormenuitem';
 					hr.setAttribute('role', 'separator');
 					hr.setAttribute('data-vgtk', '');
 					container.appendChild(hr);
-					continue;
+					pendingSeparator = false;
 				}
+				lastWasSeparator = false;
 
 				const row = document.createElement('div');
 				row.className = 'g-menuitem';
@@ -1479,24 +1484,15 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 				if (!enabled) {
 					row.setAttribute('aria-disabled', 'true');
 				}
-				row.style.outline = 'none';
 
 				if (hasToggleColumn) {
 					const indicator = document.createElement('span');
+					indicator.className = 'vo-electron-menu-toggle';
 					if (item.type === 'checkbox' || item.type === 'radio') {
-						indicator.className = item.type === 'radio' ? 'g-radio' : 'g-check';
-						indicator.setAttribute('data-vgtk', '');
 						if (item.checked) {
-							indicator.classList.add('checked');
 							indicator.setAttribute('aria-checked', 'true');
+							indicator.textContent = item.type === 'radio' ? '\u2022' : '\u2713';
 						}
-						indicator.style.marginInlineEnd = '6px';
-					} else {
-						indicator.style.display = 'inline-block';
-						indicator.style.width = '16px';
-						indicator.style.minWidth = '16px';
-						indicator.style.marginInlineEnd = '6px';
-						indicator.style.flexShrink = '0';
 					}
 					row.appendChild(indicator);
 				}
@@ -1504,9 +1500,6 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 				const label = document.createElement('span');
 				label.className = 'g-label';
 				label.setAttribute('data-vgtk', '');
-				label.style.flex = '1 1 auto';
-				label.style.textAlign = 'left';
-				label.style.whiteSpace = 'nowrap';
 				label.textContent = String(item.label ?? item.role ?? '').replace(/&([^&])/g, '$1');
 				row.appendChild(label);
 
@@ -1514,13 +1507,12 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 					const arrow = document.createElement('span');
 					arrow.className = 'g-arrow right vgtk-menu-arrow';
 					arrow.setAttribute('data-vgtk', '');
-					arrow.style.marginInlineStart = '12px';
 					arrow.textContent = '\u25B8';
 					row.appendChild(arrow);
 				} else if (typeof item.accelerator === 'string' && item.accelerator) {
 					const acc = document.createElement('span');
 					acc.className = 'g-accelerator';
-					acc.textContent = item.accelerator.replace(/CommandOrControl/gi, 'Ctrl');
+					acc.textContent = item.accelerator.replace(/CommandOrControl|CmdOrCtrl/gi, 'Ctrl');
 					row.appendChild(acc);
 				}
 

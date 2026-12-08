@@ -686,6 +686,103 @@ try {
 	unregisterUtility();
 }
 
+// ptyHost utilityProcess IPC protocol: initialize, logger.getRegisteredLoggers, heartbeat, ptyHostWindow
+const { createVscodePtyHostHandler, encodeIpcMessage, decodeIpcMessage } = await import('./ptyHost.ts');
+const unregisterPtyHost = registerUtilityProcessHandler(createVscodePtyHostHandler());
+try {
+	const ptyProc = booted.runtime.utilityProcess.fork('/opt/vscode/bootstrap-fork.js', [], {
+		serviceName: 'ptyHost-1',
+		env: { VSCODE_ESM_ENTRYPOINT: 'vs/platform/terminal/node/ptyHostMain' },
+	});
+	const mainMc = new booted.runtime.MessageChannelMain();
+	const winMc = new booted.runtime.MessageChannelMain();
+	ptyProc.postMessage(undefined, [mainMc.port2]);
+	ptyProc.postMessage(undefined, [winMc.port2]);
+
+	const makeClient = (port) => {
+		const queue = [];
+		const waiters = [];
+		port.on('message', (ev) => {
+			const msg = decodeIpcMessage(ev.data);
+			if (waiters.length > 0) {
+				waiters.shift()(msg);
+			} else {
+				queue.push(msg);
+			}
+		});
+		port.start();
+		const nextMsg = () =>
+			queue.length > 0
+				? Promise.resolve(queue.shift())
+				: new Promise((resolve) => waiters.push(resolve));
+		return {
+			send: (header, body) => port.postMessage(encodeIpcMessage(header, body)),
+			nextMsg,
+		};
+	};
+
+	const mainClient = makeClient(mainMc.port1);
+	const winClient = makeClient(winMc.port1);
+
+	// Handshake: client sends context string, server responds with [200]
+	mainClient.send('ptyHost', undefined);
+	const mainInit = await mainClient.nextMsg();
+	assert.deepEqual(mainInit.header, [200]);
+
+	winClient.send('window:1', undefined);
+	const winInit = await winClient.nextMsg();
+	assert.deepEqual(winInit.header, [200]);
+
+	// logger.getRegisteredLoggers must return an iterable array (fixes TypeError: t is not iterable)
+	mainClient.send([100, 1, 'logger', 'getRegisteredLoggers'], undefined);
+	const loggersResp = await mainClient.nextMsg();
+	assert.deepEqual(loggersResp.header, [201, 1]);
+	assert.deepEqual(loggersResp.body, []);
+
+	// heartbeat.onBeat fires on subscribe
+	mainClient.send([102, 2, 'heartbeat', 'onBeat'], undefined);
+	const beatEvt = await mainClient.nextMsg();
+	assert.deepEqual(beatEvt.header, [204, 2]);
+
+	// ptyHostWindow direct proxy: getDefaultSystemShell, getProfiles, createProcess, shutdown
+	winClient.send([100, 10, 'ptyHostWindow', 'getDefaultSystemShell'], undefined);
+	const shellResp = await winClient.nextMsg();
+	assert.deepEqual(shellResp.header, [201, 10]);
+	assert.equal(shellResp.body, '/bin/dsh');
+
+	winClient.send([100, 11, 'ptyHostWindow', 'getProfiles'], undefined);
+	const profResp = await winClient.nextMsg();
+	assert.deepEqual(profResp.header, [201, 11]);
+	assert.ok(Array.isArray(profResp.body) && profResp.body.length >= 1 && profResp.body[0].path === '/bin/dsh');
+
+	winClient.send([102, 12, 'ptyHostWindow', 'onProcessExit'], undefined);
+	winClient.send([100, 13, 'ptyHostWindow', 'createProcess'], [
+		{ executable: '/bin/bash', args: ['--init-file', '/tmp/si.sh', '-l'], cwd: '/home/user' },
+		'/home/user',
+		80,
+		24,
+		'11',
+	]);
+	const createResp = await winClient.nextMsg();
+	assert.deepEqual(createResp.header, [201, 13]);
+	assert.equal(createResp.body, 1);
+
+	winClient.send([100, 14, 'ptyHostWindow', 'shutdown'], [1, true]);
+	const shutdownMsgs = [await winClient.nextMsg(), await winClient.nextMsg()];
+	const exitEvt = shutdownMsgs.find((m) => Array.isArray(m.header) && m.header[0] === 204 && m.header[1] === 12);
+	const shutdownOk = shutdownMsgs.find((m) => Array.isArray(m.header) && m.header[0] === 201 && m.header[1] === 14);
+	assert.ok(exitEvt && exitEvt.body && exitEvt.body.id === 1);
+	assert.ok(shutdownOk);
+
+	ptyProc.kill();
+	mainMc.port1.close();
+	mainMc.port2.close();
+	winMc.port1.close();
+	winMc.port2.close();
+} finally {
+	unregisterPtyHost();
+}
+
 console.log(
 	`PASS: parsed & booted vesktop@${pkg.version} app.asar (${allFiles.length} files, main.js=${mainStat.size} bytes, tray.png=${png.byteLength} bytes ${traySize.width}x${traySize.height}, splash.webp=${protoSplash.bytes.byteLength} bytes, wispCalls=${curlCalls.length}) + systemwide native shims & ESM checks`
 );

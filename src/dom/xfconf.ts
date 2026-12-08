@@ -348,7 +348,7 @@ export const xfconfDefaults: Readonly<{[C in XfconfChannel]: Readonly<XfconfSche
 		'/panels/panel-2/output-name': '',
 		'/panels/panel-2/plugin-ids': Object.freeze([11, 12, 13, 14, 15, 16, 17, 18]),
 		'/plugins/plugin-1': 'applicationsmenu',
-		'/plugins/plugin-2': 'tasklist',
+		'/plugins/plugin-2': 'docklike',
 		'/plugins/plugin-2/grouping': true,
 		'/plugins/plugin-3': 'separator',
 		'/plugins/plugin-3/expand': true,
@@ -796,10 +796,8 @@ const resetOldPanelLayout = (result: XfconfSchema, source: Record<string, unknow
 	const panelValues = result['xfce4-panel'] as unknown as Record<string, XfconfAtom>;
 	const value = (path: string): XfconfAtom | undefined => own(panelValues,path) ? panelValues[path] : undefined;
 	const panels = (value('/panels') ?? []) as readonly number[];
-	const docklike = panels.some(panel => ((value(`/panels/panel-${panel}/plugin-ids`) ?? []) as readonly number[])
-		.some(plugin => value(`/plugins/plugin-${plugin}`) === 'docklike'));
 	const impliedPanel0 = panels.includes(0) && !own(source,'/panels/panel-0/plugin-ids');
-	if(!docklike && !impliedPanel0)return;
+	if(!impliedPanel0)return;
 	const kept: Record<string, XfconfAtom> = {};
 	for(const path of Object.keys(panelValues))
 		if(path.startsWith('/plugins/plugin-1/') && own(xfconfDefaults['xfce4-panel'],path))kept[path] = panelValues[path];

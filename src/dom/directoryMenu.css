@@ -32,11 +32,11 @@
 	max-height: min(620px, calc(100vh - 6px));
 	overflow-y: auto;
 	padding: 3px 2px;
-	border: 1px solid #727272;
-	border-radius: 2px;
-	background: #ececec;
+	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
+	border-radius: 5px;
+	background: var(--vgtk-color-menu_bg, var(--vgtk-color-theme_bg_color, var(--gtk-menu-bg, #383c4a)));
 	box-shadow: 2px 4px 10px rgb(0 0 0 / 35%);
-	color: #161616;
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
 	font:
 		12px 'Open Sans',
 		Arial,
@@ -59,9 +59,11 @@
 	cursor: var(--vo-cursor-pointer, pointer);
 }
 .vo-directory-menu-entry:hover,
-.vo-directory-menu-entry:focus-visible {
-	background: #3c78b5;
-	color: white;
+.vo-directory-menu-entry:focus-visible,
+.vo-directory-menu-entry[aria-expanded='true'] {
+	background: var(--vgtk-color-theme_selected_bg_color, var(--gtk-selected-bg, #5294e2));
+	color: var(--vgtk-color-theme_selected_fg_color, var(--gtk-selected-fg, #ffffff));
+	outline: none;
 }
 .vo-directory-menu-entry > img {
 	flex: 0 0 16px;

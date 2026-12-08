@@ -89,11 +89,13 @@ export const structureCss=`
 .vgtk-theme .g-menubar > .g-menuitem > .g-label:not([hidden]) {display:inline-flex;align-items:center;align-self:center;line-height:normal}
 .vgtk-theme .g-menubar > .g-menuitem[data-vgtk-menu-selected],.vgtk-theme .g-menubar > .g-menuitem:hover {border:none;border-radius:0;box-shadow:none}
 .vgtk-theme .g-menubar > .g-menuitem > .vgtk-menu-arrow {display:none}
-.vgtk-theme.vgtk-menu-surface > .g-decoration {border:none;background:transparent;border-radius:5px}
-.vgtk-theme.vgtk-menu-surface > .g-menu,.vgtk-theme .g-menu {border-radius:5px;overflow:hidden}
+.vgtk-theme.vgtk-menu-surface > .g-decoration {border:none!important;background:transparent!important;border-radius:5px!important}
+.vgtk-theme.vgtk-menu-surface > .g-menu,.vgtk-theme .g-menu {border-radius:5px!important;overflow:hidden!important}
 :where(.vgtk-theme.vgtk-menu-surface > .g-menu) {border:1px solid var(--vgtk-color-borders,var(--gtk-borders,rgba(0,0,0,0.2)))}
-.vgtk-theme.vgtk-menubar-popup > .g-menu {padding:4px 0;border-top-left-radius:0;border-top-right-radius:0}
+.vgtk-theme.vgtk-menubar-popup > .g-menu {padding:4px 0;border-top-left-radius:0!important;border-top-right-radius:0!important}
 .vgtk-theme .g-menu > .g-menuitem:not([hidden]) {display:flex;align-items:center;min-height:24px;padding:3px 10px 3px 6px;box-sizing:border-box;line-height:normal}
+.vgtk-theme .g-menu > .g-menuitem:focus,.vgtk-theme .g-menu > .g-menuitem:focus-visible {outline:none}
+:where(.vgtk-theme .g-menu > .g-menuitem:not([hidden]):not([aria-disabled="true"]):is([data-vgtk-menu-selected],:focus-visible)) {background-color:var(--vgtk-color-theme_selected_bg_color,var(--gtk-selected-bg,#5294e2));color:var(--vgtk-color-theme_selected_fg_color,var(--gtk-selected-fg,#ffffff))}
 .vgtk-theme .g-menu > .g-menuitem > .g-label:not([hidden]) {display:inline-flex;align-items:center;align-self:center;line-height:normal}
 .vgtk-theme .g-menu > .g-menuitem > .g-check:not([hidden]),.vgtk-theme .g-menu > .g-menuitem > .g-radio:not([hidden]) {width:16px;min-width:16px;height:16px;min-height:16px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;align-self:center}
 .vgtk-theme .g-menu > .g-menuitem > .g-image {width:16px;min-width:16px;height:16px;object-fit:contain;flex-shrink:0;align-self:center}
