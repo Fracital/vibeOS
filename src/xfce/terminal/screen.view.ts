@@ -789,6 +789,7 @@ export class TerminalScreen extends GtkOverlay {
 		const tv=new GtkTextView({buffer,visible:true,'cursor-visible':true,monospace:true,'top-margin':6,'bottom-margin':6,'right-margin':6,'left-margin':6});
 		const sw=new GtkScrolledWindow({visible:true,'min-content-width':300,'min-content-height':200,vexpand:true});
 		const dialog=new GtkDialog({title:'Warning: Potentially Unsafe Paste',modal:true});
+		Object.assign(dialog.getActionArea().element.style,{padding:'6px 10px 10px 10px',boxSizing:'border-box'});
 		const infobar=new GtkInfoBar({visible:true});
 		const box=new GtkBox({orientation:'vertical',spacing:8,visible:true});
 		const label=new GtkLabel({label:terminalScreenUnsafePasteMessage(text),wrap:true,visible:true});

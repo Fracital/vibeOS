@@ -72,6 +72,7 @@ export function createView(context: ViewContext): ViewProgram {
 	filterBar.packStart(filterEntry, true, false);
 	const content = dialog.getContentArea();
 	content.element.style.minHeight = '0';
+	content.element.style.minWidth = '0';
 	content.packStart(filterBar, false, true);
 
 	// gtk_container_set_border_width (scroll, 6) is drawn as margins:
@@ -81,11 +82,15 @@ export function createView(context: ViewContext): ViewProgram {
 		'margin-top': 6, 'margin-bottom': 6, 'margin-start': 6, 'margin-end': 6,
 	});
 	categoryScroll.element.style.flexShrink = '1';
+	categoryScroll.element.style.minHeight = '0';
+	categoryScroll.element.style.minWidth = '0';
 	content.packStart(categoryScroll, true, true);
 
 	const categoryViewport = new GtkViewport({ visible: true });
 	categoryScroll.add(categoryViewport);
 	const categoryBox = new GtkBox({ orientation: 'vertical', spacing: 6, visible: true, 'border-width': 6 });
+	categoryBox.element.style.minWidth = '0';
+	categoryBox.element.style.maxWidth = '100%';
 	categoryViewport.add(categoryBox);
 	categoryBox.setSizeRequest(TEXT_WIDTH + ICON_WIDTH + 5 * 6, -1);
 
@@ -101,8 +106,9 @@ export function createView(context: ViewContext): ViewProgram {
 		+ ' .xfceiconview.view .g-iconview .g-cell:hover:not(.selected) { background-color: rgba(128, 128, 128, 0.14); background-color: color-mix(in srgb, currentColor 10%, transparent); }'
 		+ ' .xfceiconview.view .g-iconview .g-cell.selected, .xfceiconview.view .g-iconview .g-cell.selected:hover, .xfceiconview.view .g-iconview .g-cell:active { background-color: var(--vgtk-color-theme_selected_bg_color, #5294e2); color: var(--vgtk-color-theme_selected_fg_color, #ffffff); }'
 		+ ' .xfceiconview.view .g-iconview .g-cell > span { display: flex; align-items: center; justify-content: flex-start; }'
-		+ ' .xfce-settings-manager-dialog .dialog-action-area { padding: 2px 6px 6px 6px; gap: 6px; }'
-		+ ' .xfce-settings-manager-dialog .dialog-action-area > button { min-height: 28px; min-width: 72px; padding: 4px 12px; }';
+		+ ' .xfce-settings-manager-dialog .dialog-action-area { padding: 6px 12px 12px 12px; gap: 8px; }'
+		+ ' .xfce-settings-manager-dialog .dialog-action-area > button { min-height: 28px; min-width: 72px; padding: 4px 12px; flex: 0 0 auto; }'
+		+ ' .xfce-settings-manager-dialog .g-dialog-content { min-width: 0; min-height: 0; }';
 	dialog.element.append(css);
 
 	// C 357-400: response. Every response but NONE and HELP saves the size

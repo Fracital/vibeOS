@@ -108,7 +108,8 @@ class MousepadEncodingDialog extends GtkDialog {
 		// set some dialog properties
 		// upstream sets no title; the wasm program's untitled toplevel shows
 		// g_get_application_name ("Mousepad") in the WM, as the differential records
-		super({modal:true,visible:true,title:MOUSEPAD_UNTITLED,'default-width':550,'default-height':350});
+		super({modal:true,visible:true,title:MOUSEPAD_UNTITLED,'default-width':500,'default-height':340});
+		Object.assign(this.getActionArea().element.style,{padding:'6px 10px 10px 10px',boxSizing:'border-box'});
 
 		// add buttons
 		this.addButton(MOUSEPAD_LABEL_CANCEL,MOUSEPAD_RESPONSE_CANCEL);
@@ -141,30 +142,31 @@ class MousepadEncodingDialog extends GtkDialog {
 		}else this.radioSystem=null;
 
 		// history charset: shown only if different from default and system
-		this.radioHistory=new GtkRadioButton({label:'',group:this.radioDefault});
+		this.radioHistory=new GtkRadioButton({label:'',group:this.radioDefault,'no-show-all':true});
 		this.radioHistory.connect('toggled',()=>this.buttonToggled(this.radioHistory));
 		hbox.packStart(this.radioHistory,false,false,0);
 
 		// valid conversions to UTF-8 if there are any, else partially valid conversions, else hidden
-		this.radioOther=new GtkRadioButton({label:'Other:',group:this.radioDefault});
+		this.radioOther=new GtkRadioButton({label:'Other:',group:this.radioDefault,'no-show-all':true});
 		this.radioOther.connect('toggled',()=>this.buttonToggled(this.radioOther));
 		hbox.packStart(this.radioOther,false,false,0);
 
 		// combobox with other charsets, text renderer for 1st column
-		this.combo=new GtkComboBox({model:this.store,'text-column':COLUMN_LABEL});
+		this.combo=new GtkComboBox({model:this.store,'text-column':COLUMN_LABEL,'no-show-all':true});
+		Object.assign(this.combo.element.style,{minWidth:'0',maxWidth:'100%'});
 		hbox.packStart(this.combo,false,false,0);
 		this.combo.connect('changed',()=>this.comboChanged());
 
 		// progress bar
-		this.progressBar=new GtkProgressBar({text:'Checking encodings...','show-text':true,visible:true});
+		this.progressBar=new GtkProgressBar({text:'Checking encodings...','show-text':true,'no-show-all':true,visible:true});
 		hbox.packStart(this.progressBar,true,true,0);
 
 		// cancel button: mousepad_encoding_dialog_cancel_encoding_test
-		this.buttonCancel=new GtkButton({label:MOUSEPAD_LABEL_CANCEL,'use-underline':true,visible:true});
+		this.buttonCancel=new GtkButton({label:MOUSEPAD_LABEL_CANCEL,'use-underline':true,'no-show-all':true,visible:true});
 		hbox.packStart(this.buttonCancel,false,false,0);
 
 		// error box
-		this.errorBox=new GtkBox({orientation:'horizontal',spacing:6});
+		this.errorBox=new GtkBox({orientation:'horizontal',spacing:6,'no-show-all':true});
 		vbox.packStart(this.errorBox,false,false,0);
 
 		// error icon

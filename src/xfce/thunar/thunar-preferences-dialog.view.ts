@@ -54,14 +54,16 @@ export function createPreferencesDialogHost(context: ViewContext): {receive(mess
 		const send = (type: string, payload: Record<string, CloneValue>) => { if (!disposed && dialogs.has(id)) context.send(type, {id, ...payload}); };
 		// the parent is only used to center the dialog (bug #3586); the
 		// D-Bus dialog has none
-		const dialog = new GtkDialog({title: spec.title, 'icon-name': spec.iconName, resizable: spec.resizable, 'window-position': spec.centerOnParent ? 'center-on-parent' : 'none'});
+		const dialog = new GtkDialog({title: spec.title, 'icon-name': spec.iconName, resizable: spec.resizable, 'default-width': 480, 'default-height': 460, 'window-position': spec.centerOnParent ? 'center-on-parent' : 'none'});
 		for (const [label, iconName, response] of spec.buttons) {
 			const button = dialog.addButton(label, response);
 			button.setProperty('image', new GtkImage({'icon-name': iconName, 'icon-size': 'button', visible: true}));
 		}
+		Object.assign(dialog.getActionArea().element.style, {padding: '6px 10px 10px 10px', boxSizing: 'border-box'});
 
 		// xfce_notebook_new
 		const notebook = new GtkNotebook({'border-width': spec.notebookBorderWidth, visible: true});
+		Object.assign(notebook.element.style, {minWidth: '0', minHeight: '0'});
 		notebook.connect('scroll-event', (_sender: unknown, event: WheelEvent) => notebookScroll(notebook, event));
 		dialog.getContentArea().packStart(notebook, true, true, 0);
 
@@ -118,6 +120,7 @@ export function createPreferencesDialogHost(context: ViewContext): {receive(mess
 				}
 				case 'combo': {
 					const combo = new GtkComboBoxText({});
+					Object.assign(combo.element.style, {minWidth: '0', maxWidth: '100%'});
 					for (const [itemId, text] of node.items) combo.append(itemId ?? text, text);
 					const rowIds = node.items.map(([itemId]) => itemId);
 					bindSetter(node.bind.property, value => {
@@ -153,6 +156,8 @@ export function createPreferencesDialogHost(context: ViewContext): {receive(mess
 				case 'entry': {
 					// shown by the combo's handler only: showAll must not map it
 					const entry = new GtkEntry({'no-show-all': true});
+					Object.assign(entry.element.style, {minWidth: '0', maxWidth: '100%'});
+					Object.assign(entry.input.style, {minWidth: '0', width: '100%'});
 					bindSetter(node.bind.property, value => { if (entry.getText() !== String(value)) entry.setText(String(value)); });
 					entry.connect('changed', () => changed(node.bind.property, entry.getText()));
 					late.push(() => {
@@ -181,6 +186,7 @@ export function createPreferencesDialogHost(context: ViewContext): {receive(mess
 				}
 				case 'grid': {
 					const grid = new GtkGrid({'column-spacing': node.columnSpacing, 'row-spacing': node.rowSpacing, 'column-homogeneous': node.columnHomogeneous ?? false});
+					Object.assign(grid.element.style, {minWidth: '0', maxWidth: '100%', boxSizing: 'border-box'});
 					for (const {child, left, top, width, height} of node.cells) grid.attach(build(child), left, top, width, height);
 					widget = grid;
 					break;
@@ -225,6 +231,7 @@ export function createPreferencesDialogHost(context: ViewContext): {receive(mess
 
 		for (const page of spec.pages) {
 			const vbox = new GtkBox({orientation: 'vertical', 'border-width': page.borderWidth, spacing: page.spacing});
+			Object.assign(vbox.element.style, {minWidth: '0', minHeight: '0', overflowY: 'auto', boxSizing: 'border-box'});
 			notebook.appendPage(vbox, new GtkLabel({label: page.label, visible: true}));
 			for (const frameSpec of page.frames) {
 				const frame = new GtkFrame({'border-width': 0, 'shadow-type': frameSpec.shadow});

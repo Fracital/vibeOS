@@ -52,7 +52,8 @@ export class PluginPropertiesView extends GtkDialog {
 		this.boundProperties = plugin.properties;
 		const content = this.getContentArea();
 		content.setProperty('spacing', 6);
-		content.element.style.padding = '6px';
+		Object.assign(content.element.style, { padding: '8px 10px 6px 10px', minWidth: '0', minHeight: '0', overflowY: 'auto', overflowX: 'hidden' });
+		this.getActionArea().element.style.padding = '6px 12px 12px 12px';
 		if (plugin.name === 'separator') {
 			const box = this.frame('Appearance');
 			this.combo(box, 'Style:', 'style', ['Transparent', 'Separator', 'Handle', 'Dots']);

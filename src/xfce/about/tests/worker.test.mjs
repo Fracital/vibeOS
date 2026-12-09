@@ -8,7 +8,7 @@ test('upstream component, contributor and license data', () => {
 	assert.equal(xfceAboutInfo.length, 11);
 	assert.equal(xfceContributors.length, 7);
 	assert.equal(xfceContributors.filter(group => group.contributors === null).length, 1);
-	assert.deepEqual(aboutWindow, {title: 'About the Xfce Desktop Environment', width: 550, height: 600});
+	assert.deepEqual(aboutWindow, {title: 'About the Xfce Desktop Environment', width: 500, height: 480});
 	assert.deepEqual(Object.keys(aboutDialog.licenses).sort(), ['BSD', 'GPL', 'LGPL']);
 	assert.match(aboutDialog.licenses.GPL, /GNU GENERAL PUBLIC LICENSE/);
 });

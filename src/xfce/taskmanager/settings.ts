@@ -6,8 +6,8 @@
 // The status icon binding is X11-only upstream and is omitted.
 
 export const channelName = 'xfce4-taskmanager';
-export const defaultWindowWidth = 400;
-export const defaultWindowHeight = 600;
+export const defaultWindowWidth = 520;
+export const defaultWindowHeight = 460;
 
 export const defaults = {
 	'show-all-processes': false,

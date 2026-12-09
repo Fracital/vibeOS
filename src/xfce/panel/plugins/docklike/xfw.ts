@@ -371,7 +371,12 @@ export class Xfw extends Emitter {
 	// xfw_window_get_icon's application icon; GIO's search step is not run
 	windowIconName(window: XfwWindow): string | null {
 		const appId = window.getClassIds()[0];
-		const entry = this.desktopEntries.find(e => e.id === appId + '.desktop') ?? this.desktopEntries.find(e => e.id === appId.toLowerCase() + '.desktop');
-		return entry?.icon ?? null;
+		const lower = appId.toLowerCase();
+		const entry = this.desktopEntries.find(e => e.id === appId + '.desktop')
+			?? this.desktopEntries.find(e => e.id.toLowerCase() === lower + '.desktop')
+			?? this.desktopEntries.find(e => e.id.toLowerCase().endsWith('.' + lower + '.desktop'));
+		if (entry?.icon) return entry.icon;
+		if (lower === 'thunar' || lower === 'org.xfce.thunar') return 'org.xfce.thunar';
+		return null;
 	}
 }

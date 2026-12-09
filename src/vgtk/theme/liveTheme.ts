@@ -86,9 +86,9 @@ export const structureCss=`
 .vgtk-theme a {cursor:pointer}
 :where(.vgtk-theme .g-menubar) {border:none}
 .vgtk-theme .g-menubar:not([hidden]) {display:flex;flex-direction:row;align-items:stretch;flex-shrink:0;padding:0;min-height:24px;border-top:none;border-left:none;border-right:none}
-.vgtk-theme .g-menubar > .g-menuitem:not([hidden]) {display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;white-space:nowrap;padding:3px 8px;margin:0;border:none;border-radius:0;box-shadow:none;line-height:normal}
+:where(.vgtk-theme .g-menubar > .g-menuitem:not([hidden])) {padding:3px 8px;margin:0;border:none;border-radius:0;box-shadow:none}
+.vgtk-theme .g-menubar > .g-menuitem:not([hidden]) {display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;white-space:nowrap;line-height:normal}
 .vgtk-theme .g-menubar > .g-menuitem > .g-label:not([hidden]) {display:inline-flex;align-items:center;align-self:center;line-height:normal}
-.vgtk-theme .g-menubar > .g-menuitem[data-vgtk-menu-selected],.vgtk-theme .g-menubar > .g-menuitem:hover {border:none;border-radius:0;box-shadow:none}
 .vgtk-theme .g-menubar > .g-menuitem > .vgtk-menu-arrow {display:none}
 .vgtk-theme.vgtk-menu-surface > .g-decoration {border:none!important;background:transparent!important;border-radius:5px!important}
 .vgtk-theme.vgtk-menu-surface > .g-menu,.vgtk-theme .g-menu {border-radius:5px!important;overflow:hidden!important}
@@ -117,6 +117,20 @@ export const structureCss=`
 .vgtk-theme .g-entry {align-items:center}
 .vgtk-theme .vgtk-sort-arrow {mask-size:16px 16px;mask-position:center;mask-repeat:no-repeat;background-size:16px 16px;background-repeat:no-repeat}
 .vgtk-theme .g-button {font:inherit;color:inherit;text-align:center}
+:where(.vgtk-theme .g-button) {max-width:100%;padding:4px 10px;border:1px solid var(--vgtk-color-borders,var(--gtk-borders,rgba(0,0,0,0.22)));border-radius:3px}
+:where(.vgtk-theme .g-button:not(:disabled):not([aria-disabled="true"]):hover) {background-color:rgba(128,128,128,0.12)}
+:where(.vgtk-theme .g-button:not(:disabled):not([aria-disabled="true"]):is(:active,.checked)) {background-color:rgba(0,0,0,0.16);box-shadow:inset 0 1px 2px rgba(0,0,0,0.2)}
+:where(.vgtk-theme .g-button.flat) {border-color:transparent;background-color:transparent;background-image:none;box-shadow:none}
+:where(.vgtk-theme .g-button.flat:not(:disabled):not([aria-disabled="true"]):hover) {border-color:var(--vgtk-color-borders,var(--gtk-borders,rgba(0,0,0,0.22)));background-color:rgba(128,128,128,0.12)}
+:where(.vgtk-theme .g-button.flat:not(:disabled):not([aria-disabled="true"]):is(:active,.checked)) {border-color:var(--vgtk-color-borders,var(--gtk-borders,rgba(0,0,0,0.22)));background-color:rgba(0,0,0,0.16);box-shadow:inset 0 1px 2px rgba(0,0,0,0.2)}
+:where(.vgtk-theme .g-button.suggested-action:not(:disabled):not([aria-disabled="true"])) {background-color:var(--vgtk-color-theme_selected_bg_color,var(--gtk-selected-bg,#3584e4));color:var(--vgtk-color-theme_selected_fg_color,var(--gtk-selected-fg,#ffffff));border-color:var(--vgtk-color-theme_selected_bg_color,var(--gtk-selected-bg,#3584e4))}
+:where(.vgtk-theme .g-button:is(:disabled,[aria-disabled="true"])) {opacity:0.55}
+:where(.vgtk-theme .g-button > .g-label) {min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+:where(.vgtk-theme .g-grid) {min-width:0;min-height:0;box-sizing:border-box}
+:where(.vgtk-theme .g-grid > *) {min-width:0;box-sizing:border-box}
+:where(.vgtk-theme .g-box) {min-width:0;min-height:0;box-sizing:border-box}
+:where(.vgtk-theme .g-entry,.vgtk-theme .g-combobox) {min-width:0;max-width:100%;box-sizing:border-box}
+:where(.vgtk-theme .g-notebook,.vgtk-theme .g-notebook > .g-header,.vgtk-theme .g-notebook > .g-stack) {min-width:0;min-height:0;box-sizing:border-box}
 .vgtk-theme .g-checkbutton,.vgtk-theme .g-radiobutton {border:0;background:none;text-align:left;align-items:center;padding:0;box-shadow:none}
 .vgtk-theme .g-expander {display:flex;flex-direction:column;align-items:stretch;gap:4px}
 .vgtk-theme .g-expander > .g-title {display:inline-flex;align-items:center;align-self:flex-start;gap:4px;border:0;background:none;padding:0;margin:0;box-shadow:none;text-align:left;color:inherit;font:inherit;cursor:pointer}
@@ -136,10 +150,12 @@ export const structureCss=`
 /* gtk_window_get_preferred_size ignores the window node's CSS padding.
  * gtk_dialog_update_spacings instead applies GtkDialog's style properties
  * to the internal content box and action area. */
-.vgtk-theme .g-dialog[data-vgtk] {padding:var(--vgtk-window-border-width,0px);margin:0;box-sizing:border-box!important}
-.vgtk-theme .g-dialog[data-vgtk] > .g-box {padding:var(--vgtk-dialog-content-area-border,2px)}
-.vgtk-theme .g-dialog[data-vgtk] .dialog-action-area {padding:var(--vgtk-dialog-action-area-border,5px)}
-.vgtk-theme .g-dialog[data-vgtk] .dialog-action-area:not(.linked) {gap:var(--vgtk-dialog-button-spacing,6px)!important}
+.vgtk-theme .g-dialog[data-vgtk] {padding:var(--vgtk-window-border-width,0px);margin:0;box-sizing:border-box!important;min-width:0;min-height:0}
+.vgtk-theme .g-dialog[data-vgtk] > .g-box {padding:0;min-width:0;min-height:0;box-sizing:border-box}
+.vgtk-theme .g-dialog[data-vgtk] .dialog-content-area {padding:8px 10px;min-width:0;min-height:0;flex:1 1 auto;overflow:auto;box-sizing:border-box}
+.vgtk-theme .g-dialog[data-vgtk] .dialog-action-area,.vgtk-theme .g-dialog[data-vgtk] .g-dialog-actions {padding:8px 10px 10px 10px;box-sizing:border-box;min-width:0}
+.vgtk-theme .g-dialog[data-vgtk] .dialog-action-area:not(.linked),.vgtk-theme .g-dialog[data-vgtk] .g-dialog-actions:not(.linked) {gap:var(--vgtk-dialog-button-spacing,6px)!important}
+.vgtk-theme .g-dialog[data-vgtk] .dialog-action-area:not(.linked) > .g-button,.vgtk-theme .g-dialog[data-vgtk] .g-dialog-actions:not(.linked) > .g-button {flex:0 0 auto;min-width:72px;box-sizing:border-box}
 :where(.vgtk-theme fieldset.g-frame) {margin:0;padding:4px 6px 6px;border:1px solid var(--vgtk-color-borders,var(--gtk-borders,rgba(0,0,0,0.2)));border-radius:0;min-width:0;box-sizing:border-box}
 :where(.vgtk-theme fieldset.g-frame.flat) {border:0;padding:0}
 :where(.vgtk-theme fieldset.g-frame > legend.g-label) {padding:0 4px;margin:0;color:inherit;font:inherit}

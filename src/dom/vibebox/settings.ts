@@ -1306,10 +1306,10 @@ export function openVmSettings(
 	const win = api.openWindow({
 		title: `${draft.name} - Settings`,
 		icon: 'apps/24/bash.png',
-		width: 760,
-		height: 540,
-		minWidth: 620,
-		minHeight: 420,
+		width: 660,
+		height: 480,
+		minWidth: 500,
+		minHeight: 360,
 		resizable: true,
 		position: 'center',
 		render: (w) => {

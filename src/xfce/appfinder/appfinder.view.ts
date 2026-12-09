@@ -154,6 +154,8 @@ class AppfinderView implements ViewProgram {
 		this.image.addCssClass('application-icon');
 		this.image.setSizeRequest(48, 48);
 		header.packStart(this.image, false, false);
+		Object.assign(this.entry.element.style, { minWidth: '0', maxWidth: '100%' });
+		Object.assign(this.entry.input.style, { minWidth: '0', width: '100%' });
 		header.packStart(this.entry, true, true);
 		this.entry.setIconFromIconName('secondary', iconNames.goDown);
 		this.entry.setIconTooltipText('secondary', 'Toggle view mode');
@@ -637,7 +639,8 @@ class AppfinderView implements ViewProgram {
 	private messageDialog(icon: string, iconUrl: string | undefined, primary: string, secondary: string,
 		buttons: { label: string; response: number; icon?: string; iconUrl?: string }[], done: (response: number) => void): void {
 		this.confirmation?.destroy();
-		const dialog = new GtkDialog({ title: '', modal: true, 'default-width': 500, visible: true });
+		const dialog = new GtkDialog({ title: '', modal: true, 'default-width': 420, visible: true });
+		Object.assign(dialog.getActionArea().element.style, { padding: '6px 10px 10px 10px', boxSizing: 'border-box' });
 		this.confirmation = dialog;
 		const row = box('horizontal', 12);
 		row.setBorderWidth(12);

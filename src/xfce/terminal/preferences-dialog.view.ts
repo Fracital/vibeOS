@@ -602,7 +602,8 @@ export class TerminalPreferencesDialog extends GtkDialog {
 	// terminal_preferences_dialog_init
 	constructor(host:TerminalPreferencesDialogHost){
 		// configure the dialog properties
-		super({'icon-name':'org.xfce.terminal',resizable:false,title:'Terminal Preferences'});
+		super({'icon-name':'org.xfce.terminal',resizable:false,'default-width':500,'default-height':480,title:'Terminal Preferences'});
+		Object.assign(this.getActionArea().element.style,{padding:'6px 10px 10px 10px',boxSizing:'border-box'});
 		this.host=host;
 		// grab a reference on the preferences
 		this.preferences=host.preferences;
@@ -610,7 +611,7 @@ export class TerminalPreferencesDialog extends GtkDialog {
 		// gtk_label_new_with_mnemonic and gtk_check_button_new_with_mnemonic
 		const label=(text:string)=>new GtkLabel({label:text,'use-underline':true,xalign:0,visible:true});
 		const check=(text:string,tooltip?:string)=>new GtkCheckButton({label:text,'use-underline':true,visible:true,...(tooltip?{'tooltip-text':tooltip}:{})});
-		const combo=(items:string[])=>{const c=new GtkComboBoxText({visible:true});for(const t of items)c.appendText(t);return c;};
+		const combo=(items:string[])=>{const c=new GtkComboBoxText({visible:true});Object.assign(c.element.style,{minWidth:'0',maxWidth:'100%'});for(const t of items)c.appendText(t);return c;};
 		const scale=(min:number,max:number,step:number)=>new GtkScale({min,max,step,digits:rangeDigits(step),'value-pos':'right',hexpand:true,visible:true});
 		const spin=(min:number,max:number,step:number)=>new GtkSpinButton({lower:min,upper:max,step,digits:rangeDigits(step),halign:'start',visible:true});
 		const color=()=>{const b=new GtkColorButton({halign:'start',visible:true});b.connect('choose-color',()=>this.chooseColor(b));return b;};
@@ -619,6 +620,7 @@ export class TerminalPreferencesDialog extends GtkDialog {
 		const page=(title:string,visible=true)=>{
 			const tab=new GtkLabel({label:title,visible,'no-show-all':!visible});
 			vbox=new GtkBox({orientation:'vertical','border-width':12,spacing:18,visible,'no-show-all':!visible});
+			Object.assign(vbox.element.style,{minWidth:'0',minHeight:'0',overflowY:'auto',boxSizing:'border-box'});
 			notebook.appendPage(vbox,tab);
 			return tab;
 		};
@@ -632,6 +634,7 @@ export class TerminalPreferencesDialog extends GtkDialog {
 		this.connect('response',(_d:unknown,response:unknown)=>this.onResponse(Number(response)));
 
 		const notebook=new GtkNotebook({'border-width':6,visible:true});
+		Object.assign(notebook.element.style,{minWidth:'0',minHeight:'0'});
 		this.getContentArea().packStart(notebook,true,true,0);
 		this.dropdownNotebook=notebook;
 
@@ -1139,6 +1142,7 @@ export class TerminalPreferencesDialog extends GtkDialog {
 		label.setMarkup('<b>'+header.replace(/&/g,'&amp;').replace(/</g,'&lt;')+'</b>');
 		frame.setLabelWidget(label);
 		const grid=new GtkGrid({'column-spacing':12,'row-spacing':6,'margin-top':6,'margin-start':12,visible:true});
+		Object.assign(grid.element.style,{minWidth:'0',maxWidth:'100%',boxSizing:'border-box'});
 		frame.add(grid);
 		return {frame,grid};
 	}

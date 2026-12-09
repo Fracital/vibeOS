@@ -217,7 +217,8 @@ export function createView(ctx:ViewContext):ViewProgram{
 	// columns, and a column range that follows the selected line.
 	function goTo(p:Page){
 		const buffer=p.buffer,text=buffer.getText(),position=mousepadCursorPosition(text,buffer.getInsert().offset,tabWidth);
-		const d=new GtkDialog({title:'Go To',modal:true,resizable:false,visible:true});
+		const d=new GtkDialog({title:'Go To',modal:true,resizable:false,'default-width':280,visible:true});
+		Object.assign(d.getActionArea().element.style,{padding:'6px 10px 10px 10px',boxSizing:'border-box'});
 		const content=new GtkBox({orientation:'vertical',spacing:6,'margin-start':6,'margin-end':6,'margin-top':6,'margin-bottom':6,visible:true});
 		const line=new GtkSpinButton({lower:-position.lines,upper:position.lines,step:1,'snap-to-ticks':true,'width-chars':8,visible:true});
 		const column=new GtkSpinButton({lower:0,upper:0,step:1,'snap-to-ticks':true,'width-chars':8,visible:true});
@@ -244,10 +245,10 @@ export function createView(ctx:ViewContext):ViewProgram{
 		showDialog(d);d.present();line.grabFocus();line.input.select();
 	}
 	function aboutDialog(){
-		const d=new GtkDialog({title:'About Mousepad',modal:true,resizable:false,visible:true});
+		const d=new GtkDialog({title:'About Mousepad',modal:true,resizable:false,'default-width':360,visible:true});
+		Object.assign(d.getActionArea().element.style,{padding:'6px 10px 10px 10px',boxSizing:'border-box'});
 		const content=new GtkBox({orientation:'vertical',spacing:8,'margin-start':20,'margin-end':20,'margin-top':16,'margin-bottom':12,visible:true});
 		content.element.style.alignItems='center';
-		content.element.style.minWidth='300px';
 		const icon=new GtkImage({'icon-name':'org.xfce.mousepad','pixel-size':48,visible:true});
 		const title=new GtkLabel({label:'Mousepad',visible:true});
 		Object.assign(title.element.style,{fontWeight:'700',fontSize:'1.25em'});

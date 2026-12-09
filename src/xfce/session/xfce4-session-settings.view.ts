@@ -38,9 +38,15 @@ const RESPONSE_YES = -8;
 
 export function createSessionSettingsView(context: ViewContext): ViewProgram {
 	const dialog = new GtkDialog({ title: 'Session and Startup', visible: true, decorated: false });
-	dialog.element.style.width = '100%';
-	dialog.element.style.height = '100%';
+	dialog.addCssClass('xfce4-session-settings-dialog');
+	Object.assign(dialog.element.style, { width: '100%', height: '100%', minWidth: '0', minHeight: '0' });
+	const css = dialog.element.ownerDocument.createElement('style');
+	css.textContent = '.xfce4-session-settings-dialog .dialog-action-area{padding:6px 12px 12px 12px !important;gap:8px;box-sizing:border-box}'
+		+ '.xfce4-session-settings-dialog .dialog-action-area>button{min-width:72px;flex:0 0 auto}';
+	dialog.element.append(css);
 
+	const contentArea = dialog.getContentArea();
+	Object.assign(contentArea.element.style, { minWidth: '0', minHeight: '0' });
 	const notebook = new GtkNotebook({
 		visible: true,
 		'margin-start': 6,
@@ -48,7 +54,8 @@ export function createSessionSettingsView(context: ViewContext): ViewProgram {
 		'margin-top': 6,
 		'margin-bottom': 6,
 	});
-	dialog.getContentArea().packStart(notebook, true, true, 0);
+	Object.assign(notebook.element.style, { minWidth: '0', minHeight: '0' });
+	contentArea.packStart(notebook, true, true, 0);
 	dialog.addButton('Close', RESPONSE_CLOSE);
 	dialog.connect('response', () => context.send('session-settings-close'));
 
@@ -93,8 +100,8 @@ export function createSessionSettingsView(context: ViewContext): ViewProgram {
 		release = mount(child);
 	};
 
-	const makePage = (spacing = 12): GtkBox =>
-		new GtkBox({
+	const makePage = (spacing = 12): GtkBox => {
+		const b = new GtkBox({
 			orientation: 'vertical',
 			spacing,
 			visible: true,
@@ -103,6 +110,9 @@ export function createSessionSettingsView(context: ViewContext): ViewProgram {
 			'margin-top': 12,
 			'margin-bottom': 12,
 		});
+		Object.assign(b.element.style, { minWidth: '0', minHeight: '0', overflowY: 'auto', overflowX: 'hidden' });
+		return b;
+	};
 
 	const makeSection = (parent: GtkBox, title: string): GtkBox => {
 		const lbl = new GtkLabel({ label: title, visible: true, xalign: 0 });
@@ -238,7 +248,9 @@ export function createSessionSettingsView(context: ViewContext): ViewProgram {
 			modal: true,
 			visible: true,
 			resizable: false,
+			'default-width': 380,
 		});
+		editor.getActionArea().element.style.padding = '6px 12px 12px 12px';
 		const grid = new GtkGrid({
 			visible: true,
 			'row-spacing': 6,

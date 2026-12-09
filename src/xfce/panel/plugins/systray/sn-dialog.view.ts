@@ -61,9 +61,11 @@ export class SnDialogView extends GtkDialog {
 
 	// sn_dialog_new and sn_dialog_build
 	constructor(readonly plugin: ConfiguredPlugin, state: SnState | undefined, private readonly callbacks: SnDialogCallbacks) {
-		super({title: 'Status Tray Items', 'default-width': 425, 'default-height': 575, 'icon-name': 'org.xfce.panel.systray', visible: true});
+		super({title: 'Status Tray Items', 'default-width': 420, 'default-height': 480, 'icon-name': 'org.xfce.panel.systray', visible: true});
 		const area = this.getContentArea();
 		area.setProperty('spacing', 2);
+		Object.assign(area.element.style, {minWidth: '0', minHeight: '0'});
+		this.getActionArea().element.style.padding = '6px 12px 12px 12px';
 
 		const close = this.addButton('Close', 0);
 		close.setProperty('image', new GtkImage({'icon-name': 'window-close-symbolic', 'pixel-size': 16, visible: true}));

@@ -87,6 +87,7 @@ function makeDialog(buttons: readonly (readonly [string,number])[]): GtkDialog {
 	const dlg = new GtkDialog({title:'Screenshot',resizable:false,'icon-name':'camera-photo','border-width':0});
 	for (const [label,response] of buttons) dlg.addButton(label,response);
 	dlg.setDefaultResponse(Response.Ok);
+	Object.assign(dlg.getActionArea().element.style,{padding:'6px 10px 10px 10px',boxSizing:'border-box'});
 	return dlg;
 }
 function activateRadio(radio: GtkRadioButton, dlg: GtkDialog): void {
@@ -108,8 +109,9 @@ export function screenshooterRegionDialogShow(sd: DialogData, plugin: boolean, h
 }
 export function screenshooterRegionDialogNew(sd: DialogData, plugin = false): GtkDialog {
 	const dlg = makeDialog(plugin ? [['Preferences',Response.Preferences],['Help',Response.Help],['Close',Response.Ok]] : [['Help',Response.Help],['Preferences',Response.Preferences],['Cancel',Response.Cancel],['OK',Response.Ok]]);
+	dlg.setProperty('default-width', 440);
 	let mainBox = dialogMainBox(dlg);
-	const grid = new GtkGrid({'column-spacing':100});
+	const grid = new GtkGrid({'column-spacing':32});
 	mainBox.packStart(grid,true,true);
 	mainBox = box(6);
 	grid.attach(mainBox,0,0,1,2);
@@ -157,18 +159,21 @@ export function screenshooterRegionDialogNew(sd: DialogData, plugin = false): Gt
 }
 export function screenshooterActionsDialogNew(sd: DialogData, applications: readonly Application[], actions: readonly CustomAction[], previewUrl: string, clipboardPersistence: boolean, screenshot?: Uint8Array, previewSize?: {width:number;height:number}): GtkDialog {
 	const dlg=makeDialog([['Help',Response.Help],['Back',Response.Reject],['Cancel',Response.Cancel],['OK',Response.Ok]]);
-	dlg.setProperty('default-width', 560);
+	dlg.setProperty('default-width', 500);
 	// Fall back to Save if the remembered action has no available handler.
 	if ((sd.action & Action.Open) && !applications.length) sd.action = Action.Save;
 	if ((sd.action & Action.CustomAction) && !actions.length) sd.action = Action.Save;
 	if ((sd.action & Action.Clipboard) && !clipboardPersistence) sd.action = Action.Save;
 	let outer=dialogMainBox(dlg);
 	const grid=new GtkGrid({'column-spacing':20});
+	Object.assign(grid.element.style,{gridTemplateColumns:'minmax(0, 1fr) auto',minWidth:'0',maxWidth:'100%'});
 	outer.packStart(grid,true,true);
 	outer=box(6,{hexpand:true,vexpand:true,...margins});
+	outer.element.style.minWidth='0';
 	grid.attach(outer,0,0,1,1);
 	outer.packStart(header('Action'),false,false);
 	const actionsGrid=new GtkGrid({'row-spacing':6,'column-spacing':6});
+	Object.assign(actionsGrid.element.style,{gridTemplateColumns:'auto minmax(0, 1fr)',minWidth:'0',maxWidth:'100%'});
 	outer.packStart(actionsGrid,true,true);
 	const save=new GtkRadioButton({label:'Save',active:Boolean(sd.action&Action.Save),'tooltip-text':'Save the screenshot to a file'});
 	save.connect('toggled',()=>cbSaveToggled(save,sd));
@@ -192,6 +197,7 @@ export function screenshooterActionsDialogNew(sd: DialogData, applications: read
 	activateRadio(open,dlg);
 	actionsGrid.attach(open,0,3);
 	const appCombo=new GtkComboBoxText({'tooltip-text':'Application to open the screenshot'});
+	Object.assign(appCombo.element.style,{minWidth:'0',maxWidth:'100%'});
 	for (const app of apps) appCombo.append(app.id,app.name);
 	setDefaultItem(appCombo,sd,apps);
 	appCombo.connect('changed',()=>cbComboActiveItemChanged(appCombo,sd,apps));
@@ -204,6 +210,7 @@ export function screenshooterActionsDialogNew(sd: DialogData, applications: read
 		activateRadio(custom,dlg);
 		actionsGrid.attach(custom,0,4);
 		const combo=new GtkComboBoxText({'tooltip-text':'Custom action to execute'});
+		Object.assign(combo.element.style,{minWidth:'0',maxWidth:'100%'});
 		for (const [index,action] of actions.entries()) combo.append(String(index),action.name);
 		customActionLoadLastUsed(combo,sd,actions);
 		combo.setSensitive(custom.getActive());
@@ -272,6 +279,7 @@ export function cbCustomActionDelete(data:CustomActionDialogData):void{
 export function screenshooterPreferenceDialogNew(actions:readonly CustomAction[],icons:Readonly<Record<string,string>>={}):{dialog:GtkDialog;getActions():CustomAction[]}{
 	const dialog=new GtkDialog({title:'Preferences',modal:true,'default-width':380,'icon-name':'camera-photo'});
 	dialog.addButton('Close',Response.Close);dialog.setDefaultResponse(Response.Close);
+	Object.assign(dialog.getActionArea().element.style,{padding:'6px 10px 10px 10px',boxSizing:'border-box'});
 	const main=dialogMainBox(dialog);
 	main.packStart(header('Custom Actions'),false,false);
 	const gridMargins={'margin-top':6,'margin-bottom':0,'margin-start':12,'margin-end':12,'row-spacing':6,'column-spacing':6};
@@ -296,11 +304,18 @@ export function screenshooterPreferenceDialogNew(actions:readonly CustomAction[]
 	remove.add(new GtkImage({'icon-name':'list-remove-symbolic',src:icons['list-remove-symbolic']??'','pixel-size':16}));
 	toolbar.insert(add,-1);toolbar.insert(remove,-1);hbox.packEnd(toolbar,false,false);
 	grid=new GtkGrid({...gridMargins,vexpand:true});
+	Object.assign(grid.element.style,{gridTemplateColumns:'auto minmax(0, 1fr)',width:'100%',minWidth:'0',maxWidth:'100%',boxSizing:'border-box'});
 	main.packStart(grid,true,true);
 	grid.attach(new GtkLabel({label:'Name',xalign:1,'tooltip-text':'Name of the action that will be displayed in Actions dialog'}),0,0);
-	const name=new GtkEntry({sensitive:false,hexpand:true});grid.attach(name,1,0);
+	const name=new GtkEntry({sensitive:false,hexpand:true});
+	Object.assign(name.element.style,{minWidth:'0',maxWidth:'100%',width:'100%',boxSizing:'border-box'});
+	Object.assign(name.input.style,{minWidth:'0',width:'100%'});
+	grid.attach(name,1,0);
 	grid.attach(new GtkLabel({label:'Command','tooltip-text':'Command that will be executed for this custom action'}),0,1);
-	const cmd=new GtkEntry({sensitive:false,hexpand:true});grid.attach(cmd,1,1);
+	const cmd=new GtkEntry({sensitive:false,hexpand:true});
+	Object.assign(cmd.element.style,{minWidth:'0',maxWidth:'100%',width:'100%',boxSizing:'border-box'});
+	Object.assign(cmd.input.style,{minWidth:'0',width:'100%'});
+	grid.attach(cmd,1,1);
 	grid.attach(new GtkLabel({label:'Use %f as a placeholder for location of the screenshot captured',hexpand:true,wrap:true,'max-width-chars':30}),1,2);
 	const data:CustomActionDialogData={name,cmd,treeView:tree,liststore:store,updating:false};
 	tree.connect('selection-changed',()=>cbCustomActionTreeSelection(data));

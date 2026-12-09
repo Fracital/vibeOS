@@ -11,12 +11,12 @@ export async function main(host:NativePortHost,context:NativePortContext):Promis
 	try{
 		const [panedVal,widthVal,heightVal]=await Promise.all([
 			settings.getProperty<number>('/last/paned-position',180),
-			settings.getProperty<number>('/last/window-width',640),
-			settings.getProperty<number>('/last/window-height',500),
+			settings.getProperty<number>('/last/window-width',600),
+			settings.getProperty<number>('/last/window-height',460),
 		]);
 		paned=panedVal??180;
-		const width=widthVal??640;
-		const height=heightVal??500;
+		const width=widthVal??600;
+		const height=heightVal??460;
 		await host.openView({title:'Settings Editor',width,height});
 	}catch(error){editor.dispose();throw error;}
 	return {

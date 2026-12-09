@@ -26,23 +26,77 @@ export class GtkGrid extends GtkContainer {
 	constructor(properties: WidgetProperties = {}) {
 		super({ 'row-spacing': 0, 'column-spacing': 0, 'row-homogeneous': false, 'column-homogeneous': false, ...properties }, 'grid');
 		this.element.style.display = 'grid';
+		this.element.style.boxSizing = 'border-box';
+		if (this.getProperty<number>('width-request') < 0) this.element.style.minWidth = '0';
+		if (this.getProperty<number>('height-request') < 0) this.element.style.minHeight = '0';
 		this.layout();
 	}
 	private layout(): void {
 		this.element.style.rowGap = this.getProperty<number>('row-spacing') + 'px';
 		this.element.style.columnGap = this.getProperty<number>('column-spacing') + 'px';
-		this.element.style.gridAutoRows = this.getProperty<boolean>('row-homogeneous') ? '1fr' : 'auto';
-		this.element.style.gridAutoColumns = this.getProperty<boolean>('column-homogeneous') ? '1fr' : 'auto';
+		this.element.style.gridAutoRows = this.getProperty<boolean>('row-homogeneous') ? 'minmax(0, 1fr)' : 'auto';
+		this.element.style.gridAutoColumns = this.getProperty<boolean>('column-homogeneous') ? 'minmax(0, 1fr)' : 'auto';
+		this.placeVisibleChildren();
 	}
 	private placeVisibleChildren():void{
 		const visible=[...this.attachments].filter(([child])=>child.getProperty<boolean>('visible'));
 		const columns=compactGridAxis(visible.map(([,a])=>({start:a.left,span:a.width})));
 		const rows=compactGridAxis(visible.map(([,a])=>({start:a.top,span:a.height})));
+		let colCount=0,rowCount=0;
 		for(let i=0;i<visible.length;i++){
 			const [child,a]=visible[i],style=child.element.style;
 			const column=(columns[i]+1)+' / span '+a.width,row=(rows[i]+1)+' / span '+a.height;
 			if(style.gridColumn!==column)style.gridColumn=column;
 			if(style.gridRow!==row)style.gridRow=row;
+			colCount=Math.max(colCount,columns[i]+a.width);
+			rowCount=Math.max(rowCount,rows[i]+a.height);
+		}
+		// Use minmax(0, 1fr) for expanding and homogeneous tracks so entries,
+		// comboboxes and long labels shrink inside narrow dialogs instead of
+		// blowing out past the right edge.
+		const colHomogeneous=this.getProperty<boolean>('column-homogeneous');
+		if(colHomogeneous&&colCount>0){
+			const template='repeat('+colCount+', minmax(0, 1fr))';
+			if(this.element.style.gridTemplateColumns!==template)this.element.style.gridTemplateColumns=template;
+		}else if(colCount>0){
+			const expand=new Array<boolean>(colCount).fill(false);
+			for(let i=0;i<visible.length;i++){
+				const [child,a]=visible[i];
+				if(a.width===1&&child.computeExpand('horizontal'))expand[columns[i]]=true;
+			}
+			for(let i=0;i<visible.length;i++){
+				const [child,a]=visible[i];
+				if(a.width>1&&child.computeExpand('horizontal')){
+					const start=columns[i],end=start+a.width;
+					if(!expand.slice(start,end).some(Boolean))for(let c=start;c<end;c++)expand[c]=true;
+				}
+			}
+			const template=expand.some(Boolean)?expand.map(e=>e?'minmax(0, 1fr)':'auto').join(' '):'';
+			if(this.element.style.gridTemplateColumns!==template)this.element.style.gridTemplateColumns=template;
+		}else if(this.element.style.gridTemplateColumns){
+			this.element.style.gridTemplateColumns='';
+		}
+		const rowHomogeneous=this.getProperty<boolean>('row-homogeneous');
+		if(rowHomogeneous&&rowCount>0){
+			const template='repeat('+rowCount+', minmax(0, 1fr))';
+			if(this.element.style.gridTemplateRows!==template)this.element.style.gridTemplateRows=template;
+		}else if(rowCount>0){
+			const expand=new Array<boolean>(rowCount).fill(false);
+			for(let i=0;i<visible.length;i++){
+				const [child,a]=visible[i];
+				if(a.height===1&&child.computeExpand('vertical'))expand[rows[i]]=true;
+			}
+			for(let i=0;i<visible.length;i++){
+				const [child,a]=visible[i];
+				if(a.height>1&&child.computeExpand('vertical')){
+					const start=rows[i],end=start+a.height;
+					if(!expand.slice(start,end).some(Boolean))for(let r=start;r<end;r++)expand[r]=true;
+				}
+			}
+			const template=expand.some(Boolean)?expand.map(e=>e?'minmax(0, 1fr)':'auto').join(' '):'';
+			if(this.element.style.gridTemplateRows!==template)this.element.style.gridTemplateRows=template;
+		}else if(this.element.style.gridTemplateRows){
+			this.element.style.gridTemplateRows='';
 		}
 	}
 	override queueResize():void{

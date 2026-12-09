@@ -2,8 +2,8 @@
 // GPL-2.0-or-later. Exact text buffers and dimensions from GtkBuilder resource.
 export const aboutDialog = {
 	"title": "About the Xfce Desktop Environment",
-	"width": 550,
-	"height": 600,
+	"width": 500,
+	"height": 480,
 	"intro": "Xfce is a collection of programs that together provide a full-featured desktop environment.\nThe following programs are part of the Xfce core:",
 	"outro": "Xfce is also a development platform providing several libraries that help programmers create applications that fit in well with the desktop environment.\n\nXfce components are licensed under free or open source licences; GPL or BSDL for applications and LGPL or BSDL for libraries. Look at the documentation, the source code or the Xfce website (<a href=\"https://www.xfce.org\">https://www.xfce.org</a>) for more information.\n\nThank you for your interest in Xfce.\n\n\t- The Xfce Development Team",
 	"licenses": {

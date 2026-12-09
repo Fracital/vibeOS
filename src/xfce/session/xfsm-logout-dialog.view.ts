@@ -44,7 +44,7 @@ export function createView(context: ViewContext): ViewProgram {
 	// (gtk_css_font_size_get_default_px), not the browser medium keyword.
 	// The live vgtk-theme root supplies that guest font size.
 	// Preserve upstream GtkContainer border widths and Pango attributes.
-	style.textContent = '.xfsm-logout-dialog{font-size:inherit}.xfsm-logout-content{padding:12px}.xfsm-logout-label{font-size:1.2em;font-weight:bold;text-align:center}.xfsm-logout-button-content{padding:6px}.xfsm-logout-error-label{font-weight:bold}';
+	style.textContent = '.xfsm-logout-dialog{font-size:inherit}.xfsm-logout-content{padding:12px}.xfsm-logout-label{font-size:1.2em;font-weight:bold;text-align:center}.xfsm-logout-button-content{padding:6px}.xfsm-logout-error-label{font-weight:bold}.xfsm-logout-dialog .dialog-action-area{padding:4px 12px 12px 12px !important;gap:8px}';
 	context.root.append(style);
 	const render = (model: LogoutModel) => {
 		chooser.dispose();

@@ -422,7 +422,7 @@ export async function main(
 	try {
 		await Promise.all([
 			appearance.init(),
-			host.openView({title:'Appearance',width:400,height:540}),
+			host.openView({title:'Appearance',width:420,height:500}),
 		]);
 		appearance.publish();
 	} catch (error) {

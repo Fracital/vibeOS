@@ -293,10 +293,13 @@ class PanelProfilesDialog extends GtkDialog {
 		const close = this.addButton('Close', RESPONSE_CLOSE);
 		close.setProperty('image', new GtkImage({ 'icon-name': 'window-close-symbolic', 'pixel-size': 16, visible: true }));
 		close.setProperty('always-show-image', true);
+		this.getActionArea().element.style.padding = '6px 12px 12px 12px';
 		this.setDefaultResponse(RESPONSE_CLOSE);
 		this.connect('response', () => this.destroy());
 
 		const root = new GtkBox({ orientation: 'vertical', spacing: 8, 'border-width': 8, visible: true });
+		Object.assign(root.element.style, { minWidth: '0', minHeight: '0' });
+		this.getContentArea().element.style.minHeight = '0';
 		this.getContentArea().packStart(root, true, true);
 
 		const scrwin = new GtkScrolledWindow({ 'hscrollbar-policy': 'never', 'vscrollbar-policy': 'automatic', 'shadow-type': 'in', hexpand: true, vexpand: true, visible: true });
@@ -450,11 +453,12 @@ export class PreferencesGlade implements PreferencesBuilder {
 		const dialog = set('dialog', new GtkDialog({
 			title: 'Panel Preferences',
 			'icon-name': 'org.xfce.panel',
-			'default-width': 370,
-			'default-height': 535,
+			'default-width': 380,
+			'default-height': 480,
 			visible: true,
 		}) as GtkDialog & PrefsDialogWindow);
 		this.dialog = dialog;
+		dialog.getActionArea().element.style.padding = '6px 12px 12px 12px';
 		const close = dialog.addButton('Close', RESPONSE_CLOSE);
 		close.setProperty('image', new GtkImage({ 'icon-name': 'window-close-symbolic', 'pixel-size': 16, visible: true }));
 		close.setProperty('always-show-image', true);
@@ -466,7 +470,9 @@ export class PreferencesGlade implements PreferencesBuilder {
 
 		// plug-child
 		const plugChild = new GtkBox({ orientation: 'vertical', spacing: 12, 'border-width': 6, visible: true });
+		Object.assign(plugChild.element.style, { minWidth: '0', minHeight: '0' });
 		dialog.getContentArea().setProperty('spacing', 2);
+		Object.assign(dialog.getContentArea().element.style, { minWidth: '0', minHeight: '0' });
 		dialog.getContentArea().packStart(plugChild, true, true);
 
 		// panel-profiles
@@ -501,10 +507,12 @@ export class PreferencesGlade implements PreferencesBuilder {
 
 		// notebook
 		const notebook = set('notebook', new GtkNotebook({ sensitive: false, hexpand: true, vexpand: true, visible: true }));
+		Object.assign(notebook.element.style, { minWidth: '0', minHeight: '0' });
 		plugChild.packStart(notebook, true, true);
 
 		// Display tab
 		const vbox2 = new GtkBox({ orientation: 'vertical', spacing: 18, 'border-width': 12, visible: true });
+		Object.assign(vbox2.element.style, { minWidth: '0', minHeight: '0', overflowY: 'auto', overflowX: 'hidden' });
 		const general = new GtkGrid({ 'row-spacing': 6, 'column-spacing': 12, visible: true });
 		general.attach(header('General'), 0, 0, 2, 1);
 		const combo = (id: string, values: string[], hexpand = false): StoreCombo => {

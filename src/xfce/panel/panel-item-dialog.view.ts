@@ -27,8 +27,9 @@ export class PanelItemDialogView implements ItemDialogWidgets {
 	private visible: ItemDialogRow[] = [];
 	private dragIcon: string | null = null;
 	constructor(private readonly model: PanelItemDialog, private readonly iconUrl: (name: string) => string) {
-		const dialog = new GtkDialog({ title: 'Add New Items', 'icon-name': 'list-add', 'default-width': 400, 'default-height': 500, visible: true });
+		const dialog = new GtkDialog({ title: 'Add New Items', 'icon-name': 'list-add', 'default-width': 380, 'default-height': 460, visible: true });
 		this.dialog = dialog;
+		dialog.getActionArea().element.style.padding = '6px 12px 12px 12px';
 
 		this.addButton = dialog.addButton('Add', GTK_RESPONSE_OK);
 		this.addButton.setProperty('image', new GtkImage({ 'icon-name': 'list-add', 'pixel-size': 16, visible: true }));
@@ -40,18 +41,22 @@ export class PanelItemDialogView implements ItemDialogWidgets {
 		dialog.connect('response', (_sender, response: number) => model.response(response));
 
 		const mainVbox = new GtkBox({ orientation: 'vertical', spacing: BORDER * 2, 'border-width': BORDER, visible: true });
+		Object.assign(mainVbox.element.style, { minWidth: '0', minHeight: '0' });
+		Object.assign(dialog.getContentArea().element.style, { minWidth: '0', minHeight: '0' });
 		dialog.getContentArea().add(mainVbox);
 
 		// search widget
 		const hbox = new GtkBox({ orientation: 'horizontal', spacing: BORDER, visible: true });
 		mainVbox.packStart(hbox, false, false);
-		hbox.packStart(new GtkLabel({ label: 'Search:', xalign: 1, visible: true }), true, true);
-		this.entry = new GtkEntry({ 'tooltip-text': 'Enter search phrase here', visible: true });
+		hbox.packStart(new GtkLabel({ label: 'Search:', xalign: 1, visible: true }), false, false);
+		this.entry = new GtkEntry({ 'tooltip-text': 'Enter search phrase here', visible: true, hexpand: true });
+		Object.assign(this.entry.element.style, { minWidth: '0', flex: '1 1 auto' });
 		this.entry.setIconFromIconName('primary', 'edit-find');
-		hbox.packStart(this.entry, false, false);
+		hbox.packStart(this.entry, true, true);
 
 		// scroller
 		const scroll = new GtkScrolledWindow({ 'hscrollbar-policy': 'automatic', 'vscrollbar-policy': 'automatic', 'shadow-type': 'in', vexpand: true, visible: true });
+		Object.assign(scroll.element.style, { minWidth: '0', minHeight: '0' });
 		mainVbox.packStart(scroll, true, true);
 
 		// treeview over the filter model

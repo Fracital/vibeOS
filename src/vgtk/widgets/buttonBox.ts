@@ -60,6 +60,8 @@ export class GtkButtonBox extends GtkBox {
 		// GtkButtonBox allocates its independently measured primary and
 		// secondary groups, even when its GtkBox homogeneous flag is set.
 		this.element.style.display='flex';
+		this.element.style.minWidth='0';
+		this.element.style.boxSizing='border-box';
 		const layout=this.getProperty<string>('layout-style'),vertical=this.getProperty('orientation')==='vertical';
 		const primary=this.children.filter(c=>!this.secondary.has(c)),secondary=this.children.filter(c=>this.secondary.has(c));
 		const ordered=layout==='end'||layout==='center'?[...secondary,...primary]:[...primary,...secondary];
@@ -71,6 +73,7 @@ export class GtkButtonBox extends GtkBox {
 			child.element.style.marginTop=child.getProperty<number>('margin-top')+'px';
 			child.element.style.marginBottom=child.getProperty<number>('margin-bottom')+'px';
 			child.element.style.flexGrow=layout==='expand'?'1':'0';
+			child.element.style.flexShrink=layout==='expand'?'1':'0';
 			child.element.style.flexBasis=layout==='expand'?'0px':'auto';
 		}
 		this.element.style.justifyContent=layout==='spread'?'space-evenly':layout==='edge'?'space-between':layout==='end'?'flex-end':layout==='center'?'center':'flex-start';
@@ -105,7 +108,7 @@ export class GtkButtonBox extends GtkBox {
 			const w=child.getPreferredWidth().minimum,h=child.getPreferredHeight().minimum;
 			return {width:Math.max(w,child.getProperty<number>('width-request')),height:Math.max(h,child.getProperty<number>('height-request')),nonHomogeneous:this.nonHomogeneous.has(child)};
 		});
-		const sizes=buttonBoxChildRequisition(specs,{minWidth:number('child-min-width',85),minHeight:number('child-min-height',27),padX:number('child-internal-pad-x',4),padY:number('child-internal-pad-y',0)},this.getProperty('homogeneous'));
+		const sizes=buttonBoxChildRequisition(specs,{minWidth:number('child-min-width',72),minHeight:number('child-min-height',27),padX:number('child-internal-pad-x',4),padY:number('child-internal-pad-y',0)},this.getProperty('homogeneous'));
 		for(const [i,child] of children.entries()){
 			const style=child.element.style,width=sizes[i].width+'px',height=sizes[i].height+'px';
 			this.assigned.set(child,{boxSizing:style.boxSizing,minWidth:style.minWidth,minHeight:style.minHeight,width,height});

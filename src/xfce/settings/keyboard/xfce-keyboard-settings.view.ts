@@ -19,15 +19,25 @@ const shortcutLabel=acceleratorGetLabel;
 type CheckResult={request:number;valid:boolean;conflict?:{provider:string;command:string}};
 export function createKeyboardView(context:ViewContext):ViewProgram{
 	const dialog=new GtkDialog({title:'Keyboard',visible:true,decorated:false});
-	dialog.element.style.width='100%';dialog.element.style.height='100%';
+	dialog.addCssClass('xfce4-keyboard-dialog');
+	Object.assign(dialog.element.style,{width:'100%',height:'100%',minWidth:'0',minHeight:'0'});
+	const css=dialog.element.ownerDocument.createElement('style');
+	css.textContent='.xfce4-keyboard-dialog .dialog-action-area{padding:6px 12px 12px 12px !important;gap:8px;box-sizing:border-box}'
+		+'.xfce4-keyboard-dialog .dialog-action-area>button{min-width:72px;flex:0 0 auto}'
+		+'.xfce4-keyboard-dialog .g-grid{min-width:0;max-width:100%}';
+	dialog.element.append(css);
+	const contentArea=dialog.getContentArea();
+	Object.assign(contentArea.element.style,{minWidth:'0',minHeight:'0'});
 	const notebook=new GtkNotebook({visible:true,'margin-top':6,'margin-start':6,'margin-end':6,'margin-bottom':6});
-	dialog.getContentArea().packStart(notebook,true,true);
+	Object.assign(notebook.element.style,{minWidth:'0',minHeight:'0'});
+	contentArea.packStart(notebook,true,true);
 	dialog.addButton('Help',-11);dialog.addButton('Close',-7);
 	dialog.connect('response',(_,r)=>r===-11?context.send('help'):context.requestClose());
 	let applying=false;
 	const apply=new Map<Binding,(v:boolean|number)=>void>();
 	function set(path:Binding,value:boolean|number){if(!applying)context.send('set-binding',{path,value});}
 	const behavior=new GtkBox({orientation:'vertical',spacing:12,visible:true,'margin-start':12,'margin-end':12,'margin-top':12,'margin-bottom':12});
+	Object.assign(behavior.element.style,{minWidth:'0',minHeight:'0',overflowY:'auto',overflowX:'hidden'});
 	notebook.appendPage(behavior,'Behavior');
 	function section(title:string):GtkBox{
 		const lbl=new GtkLabel({label:title,visible:true,xalign:0});lbl.element.style.fontWeight='700';
@@ -57,6 +67,7 @@ export function createKeyboardView(context:ViewContext):ViewProgram{
 	test.attach(new GtkLabel({label:'Test area:',visible:true,xalign:0}),0,0);test.attach(new GtkEntry({visible:true,hexpand:true}),1,0);behavior.packStart(test,false,true);
 
 	const shortcuts=new GtkBox({orientation:'vertical',spacing:6,visible:true,'margin-start':12,'margin-end':12,'margin-top':12,'margin-bottom':12});
+	Object.assign(shortcuts.element.style,{minWidth:'0',minHeight:'0'});
 	notebook.appendPage(shortcuts,'Application Shortcuts');
 	shortcuts.packStart(new GtkLabel({label:'Define shortcuts for launching applications:',visible:true,xalign:0}),false,true);
 	const model=new GtkListStore(['string','string','boolean','string']);
@@ -64,8 +75,12 @@ export function createKeyboardView(context:ViewContext):ViewProgram{
 	const commandColumn=new GtkTreeViewColumn({title:'Command',textColumn:0,expand:true,sortable:true});
 	const shortcutColumn=new GtkTreeViewColumn({title:'Shortcut',textColumn:3,sortable:true});
 	tree.appendColumn(commandColumn);tree.appendColumn(shortcutColumn);
-	const scroll=new GtkScrolledWindow({visible:true,'hscrollbar-policy':'automatic','vscrollbar-policy':'automatic'});scroll.add(tree);shortcuts.packStart(scroll,true,true);
-	const buttons=new GtkBox({orientation:'horizontal',spacing:6,visible:true});shortcuts.packStart(buttons,false,true);
+	const scroll=new GtkScrolledWindow({visible:true,'hscrollbar-policy':'automatic','vscrollbar-policy':'automatic'});
+	Object.assign(scroll.element.style,{minWidth:'0',minHeight:'0'});
+	scroll.add(tree);shortcuts.packStart(scroll,true,true);
+	const buttons=new GtkBox({orientation:'horizontal',spacing:6,visible:true});
+	Object.assign(buttons.element.style,{flexWrap:'wrap',rowGap:'6px'});
+	shortcuts.packStart(buttons,false,true);
 	const add=new GtkButton({label:'Add',visible:true}),edit=new GtkButton({label:'Edit',visible:true,sensitive:false}),remove=new GtkButton({label:'Remove',visible:true,sensitive:false}),reset=new GtkButton({label:'Reset to Defaults',visible:true});
 	for(const b of [add,edit,remove])buttons.packStart(b,false,true);buttons.packEnd(reset,false,true);
 	let rows:Shortcut[]=[];let sortKey:'command'|'shortcut'='command',descending=false;

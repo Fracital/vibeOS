@@ -150,8 +150,9 @@ export class GtkLabel extends GtkWidget implements MnemonicLabel {
 		const maxChars=this.getProperty<number>('max-width-chars')??-1;
 		const chars=this.getProperty<number>('width-chars')??-1;
 		const shrinks=wrap||ellipsize!=='none'||maxChars>=0;
-		if(this.getProperty<number>('width-request')<0)this.element.style.minWidth=shrinks?'0':'';
-		this.content.style.maxWidth=maxChars>=0?maxChars+'ch':ellipsize!=='none'?'100%':'';
+		this.element.style.maxWidth='100%';
+		if(this.getProperty<number>('width-request')<0)this.element.style.minWidth='0';
+		this.content.style.maxWidth=maxChars>=0?maxChars+'ch':'100%';
 		this.content.style.minWidth=chars>=0?chars+'ch':shrinks?'0':'';
 		const justify=this.getProperty<string>('justify')??'left';
 		this.content.style.textAlign=justify==='fill'?'justify':justify;

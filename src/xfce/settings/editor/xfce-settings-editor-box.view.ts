@@ -8,18 +8,26 @@ import { propertyValidationError,propertyValue,valueTypes,type PropertyType } fr
 type Row={name:string;path:string;locked:boolean;type:string;signature?:PropertyType|string;value?:unknown;text:string;children:Row[]};
 export function createEditorView(context:ViewContext):ViewProgram{
 	const dialog=new GtkDialog({title:'Settings Editor',visible:true,decorated:false});
-	dialog.element.style.width='100%';dialog.element.style.height='100%';
+	dialog.addCssClass('xfce4-editor-dialog');
+	Object.assign(dialog.element.style,{width:'100%',height:'100%',minWidth:'0',minHeight:'0'});
+	const css=dialog.element.ownerDocument.createElement('style');
+	css.textContent='.xfce4-editor-dialog .dialog-action-area{padding:6px 12px 12px 12px !important;gap:8px;box-sizing:border-box}'
+		+'.xfce4-editor-dialog .dialog-action-area>button{min-width:72px;flex:0 0 auto}';
+	dialog.element.append(css);
 	dialog.addButton('Help',-11);dialog.addButton('Close',-5);
 	dialog.connect('response',(_,r)=>r===-11?context.send('help'):context.requestClose());
+	const contentArea=dialog.getContentArea();
+	Object.assign(contentArea.element.style,{minWidth:'0',minHeight:'0'});
 	const paned=new GtkPaned({position:180,visible:true,'margin-start':6,'margin-end':6,'margin-top':6,'margin-bottom':6});
-	dialog.getContentArea().packStart(paned,true,true);
+	Object.assign(paned.element.style,{minWidth:'0',minHeight:'0'});
+	contentArea.packStart(paned,true,true);
 	let applying=false;
 	paned.connect('notify::position',()=>{if(!applying)context.send('paned',paned.getProperty<number>('position'));});
 	const channels=new GtkListStore(['string']);
 	const channelView=new GtkTreeView({model:channels,visible:true});
 	channelView.appendColumn(new GtkTreeViewColumn({title:'Channel',textColumn:0,expand:true}));
-	const left=new GtkScrolledWindow({visible:true});left.add(channelView);paned.pack1(left);
-	const right=new GtkBox({orientation:'vertical',spacing:6,visible:true});paned.pack2(right);
+	const left=new GtkScrolledWindow({visible:true});Object.assign(left.element.style,{minWidth:'0',minHeight:'0'});left.add(channelView);paned.pack1(left);
+	const right=new GtkBox({orientation:'vertical',spacing:6,visible:true});Object.assign(right.element.style,{minWidth:'0',minHeight:'0'});paned.pack2(right);
 	const search=new GtkSearchEntry({visible:true,'placeholder-text':'Search'});right.packStart(search,false,true);
 	search.connect('changed',()=>context.send('search',search.getText()));
 	const model=new GtkTreeStore(['string','string','boolean','string','string','boolean']);
@@ -29,10 +37,10 @@ export function createEditorView(context:ViewContext):ViewProgram{
 	const lockCol=new GtkTreeViewColumn({title:'Locked',textColumn:-1,toggleColumn:2,toggleRenderer:new GtkCellRendererToggle({activatable:false})});
 	const valueCol=new GtkTreeViewColumn({title:'Value',textColumn:3,expand:true,editableColumn:5});
 	for(const column of [nameCol,typeCol,lockCol,valueCol])properties.appendColumn(column);
-	const scroll=new GtkScrolledWindow({visible:true});scroll.add(properties);right.packStart(scroll,true,true);
-	const buttons=new GtkBox({orientation:'horizontal',spacing:6,visible:true});right.packStart(buttons,false,true);
+	const scroll=new GtkScrolledWindow({visible:true});Object.assign(scroll.element.style,{minWidth:'0',minHeight:'0'});scroll.add(properties);right.packStart(scroll,true,true);
+	const buttons=new GtkBox({orientation:'horizontal',spacing:6,visible:true});Object.assign(buttons.element.style,{flexWrap:'wrap',rowGap:'6px'});right.packStart(buttons,false,true);
 	const add=new GtkButton({label:'Add',visible:true,sensitive:false}),edit=new GtkButton({label:'Edit',visible:true,sensitive:false}),reset=new GtkButton({label:'Reset',visible:true,sensitive:false});
-	for(const b of [add,edit,reset])buttons.packStart(b,true,true);
+	for(const b of [add,edit,reset]){Object.assign(b.element.style,{minWidth:'68px',flex:'0 0 auto'});buttons.packStart(b,false,false);}
 	let channelName:string|undefined,locked=true;
 	const rows=new Map<string,Row>();
 	function selectedChannel():string|undefined{const path=channelView.getSelectedPaths()[0],iter=path&&channels.getIter(path);return iter?channels.get<string>(iter,0):undefined;}
@@ -50,7 +58,8 @@ export function createEditorView(context:ViewContext):ViewProgram{
 		msg.connect('response',(_,r)=>{release();confirm?.(r===-8);});release=mount(msg);
 	}
 	function propertyDialog(row?:Row){
-		const child=new GtkDialog({title:row?'Edit Property':'New Property',modal:true,visible:true,'default-width':300,'default-height':200});
+		const child=new GtkDialog({title:row?'Edit Property':'New Property',modal:true,visible:true,'default-width':340,'default-height':190});
+		child.getActionArea().element.style.padding='6px 12px 12px 12px';
 		child.addButton('Cancel',-6);const save=child.addButton('Save',-5);child.setDefaultResponse(-5);
 		const grid=new GtkGrid({visible:true,'column-spacing':12,'row-spacing':6,'margin-start':6,'margin-end':6,'margin-top':6,'margin-bottom':6});child.getContentArea().add(grid);
 		const name=new GtkEntry({visible:true,text:row?.path??(selected()?.path?selected()!.path+'/':'/'),editable:!row?.signature,hexpand:true});
@@ -74,7 +83,8 @@ export function createEditorView(context:ViewContext):ViewProgram{
 	let monitorId=0;
 	const monitors=new Map<number,GtkTextBuffer>();
 	function monitor(name:string){
-		const id=++monitorId,child=new GtkDialog({title:'Monitor '+name,visible:true,'default-width':600,'default-height':400});
+		const id=++monitorId,child=new GtkDialog({title:'Monitor '+name,visible:true,'default-width':520,'default-height':360});
+		child.getActionArea().element.style.padding='6px 12px 12px 12px';
 		child.addButton('Clear',-2);child.addButton('Close',-7);child.setDefaultResponse(-7);
 		const buffer=new GtkTextBuffer();monitors.set(id,buffer);
 		const view=new GtkTextView({buffer,editable:false,monospace:true,visible:true});const sc=new GtkScrolledWindow({visible:true});sc.add(view);child.getContentArea().packStart(sc,true,true);

@@ -115,7 +115,8 @@ const xfce4AboutCss = `
 	line-height: 1.45;
 }
 .xfce4-about-license-dialog .dialog-action-area {
-	padding: 4px 0 6px 0 !important;
+	padding: 6px 12px 12px 12px !important;
+	gap: 8px;
 	flex-shrink: 0;
 }
 .xfce4-about-license-dialog .dialog-action-area button {
@@ -136,15 +137,17 @@ const xfce4AboutCss = `
 .xfce4-about .xfce4-about-system:not([hidden]):not([data-vgtk-inactive]) {
 	display: flex !important;
 	flex-direction: row !important;
+	flex-wrap: wrap !important;
 	align-items: flex-start !important;
-	gap: 24px;
-	padding: 20px 24px 24px 18px;
+	gap: 20px;
+	padding: 16px 20px 20px 16px;
 	background-color: transparent;
 	box-sizing: border-box;
+	min-width: 0;
 }
 .xfce4-about .xfce4-about-system-logo:not([hidden]) {
-	flex: 0 0 128px !important;
-	width: 128px !important;
+	flex: 0 0 96px !important;
+	width: 96px !important;
 	display: flex !important;
 	justify-content: center;
 	align-items: flex-start !important;
@@ -152,25 +155,26 @@ const xfce4AboutCss = `
 	padding-top: 2px;
 }
 .xfce4-about .xfce4-about-system-logo img {
-	width: 128px !important;
-	height: 128px !important;
+	width: 96px !important;
+	height: 96px !important;
 	object-fit: contain;
 	display: block;
 }
 .xfce4-about .xfce4-about-system-groups:not([hidden]) {
 	display: flex !important;
 	flex-direction: column !important;
-	gap: 18px;
-	flex: 1 1 auto;
+	gap: 14px;
+	flex: 1 1 220px;
 	min-width: 0;
 	align-self: flex-start !important;
 }
 .xfce4-about .xfce4-about-system-group:not([hidden]) {
 	display: grid !important;
-	grid-template-columns: 118px minmax(0, 1fr);
+	grid-template-columns: minmax(88px, 118px) minmax(0, 1fr);
 	column-gap: 12px;
 	row-gap: 6px;
 	align-items: baseline;
+	min-width: 0;
 }
 .xfce4-about .xfce4-about-system-key {
 	color: var(--vgtk-color-insensitive_fg_color, #8b92a1);
@@ -185,7 +189,8 @@ const xfce4AboutCss = `
 	word-break: break-word;
 }
 .xfce4-about .xfce4-about-actions {
-	padding: 6px 6px 6px;
+	padding: 8px 12px 12px 12px;
+	gap: 8px;
 	align-items: center;
 	box-sizing: border-box;
 }
@@ -193,6 +198,7 @@ const xfce4AboutCss = `
 	min-height: 28px;
 	min-width: 78px;
 	padding: 4px 12px;
+	flex: 0 0 auto;
 	box-sizing: border-box;
 	display: inline-flex;
 	align-items: center;

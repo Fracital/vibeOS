@@ -42,7 +42,8 @@ export class MousepadReplaceDialog extends GtkDialog{
 	private idles=new Set<ReturnType<typeof setTimeout>>();
 	// mousepad_replace_dialog_init
 	constructor(private readonly settings:MousepadSearchSettings){
-		super({title:'Find and Replace','default-width':400,'destroy-with-parent':true,visible:true});
+		super({title:'Find and Replace','default-width':420,'destroy-with-parent':true,visible:true});
+		Object.assign(this.getActionArea().element.style,{padding:'6px 10px 10px 10px',boxSizing:'border-box'});
 		this.connect('response',(_d,id:number)=>this.onResponse(id));
 		// dialog buttons
 		this.findButton=imageButton(this,'edit-find','_Find',MOUSEPAD_RESPONSE.FIND);
@@ -64,9 +65,12 @@ export class MousepadReplaceDialog extends GtkDialog{
 		let hbox=row(true);
 		let l=label('_Search for:');hbox.packStart(l,false,false);
 		this.searchBox=new GtkComboBoxText({'has-entry':true,visible:true});
+		Object.assign(this.searchBox.element.style,{minWidth:'0',maxWidth:'100%'});
 		mousepadHistorySearchFillBox(this.searchBox,settings.getSearchHistory('search'));
 		hbox.packStart(this.searchBox,true,true);l.setMnemonicWidget(this.searchBox);
 		this.searchEntry=this.searchBox.getChild()!;
+		Object.assign(this.searchEntry.element.style,{minWidth:'0',maxWidth:'100%'});
+		Object.assign(this.searchEntry.input.style,{minWidth:'0',width:'100%'});
 		this.searchEntry.connect('changed',()=>this.entryChanged());
 		// bind the find and replace sensitivity to the search text length
 		const sensitivity=()=>{const on=this.searchEntry.getText().length>0;this.findButton.setSensitive(on);this.replaceButton.setSensitive(on);};
@@ -75,9 +79,12 @@ export class MousepadReplaceDialog extends GtkDialog{
 		hbox=row(true);
 		l=label('Replace _with:');hbox.packStart(l,false,false);
 		this.replaceBox=new GtkComboBoxText({'has-entry':true,visible:true});
+		Object.assign(this.replaceBox.element.style,{minWidth:'0',maxWidth:'100%'});
 		mousepadHistorySearchFillBox(this.replaceBox,settings.getSearchHistory('replace'));
 		hbox.packStart(this.replaceBox,true,true);l.setMnemonicWidget(this.replaceBox);
 		this.replaceEntry=this.replaceBox.getChild()!;
+		Object.assign(this.replaceEntry.element.style,{minWidth:'0',maxWidth:'100%'});
+		Object.assign(this.replaceEntry.input.style,{minWidth:'0',width:'100%'});
 		// search direction
 		hbox=row(true);
 		l=label('Search _direction:');hbox.packStart(l,false,false);

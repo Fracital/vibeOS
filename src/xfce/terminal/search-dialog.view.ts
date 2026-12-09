@@ -114,6 +114,7 @@ export class TerminalSearchDialog extends GtkDialog {
 	// terminal_search_dialog_init
 	constructor(host:TerminalSearchDialogHost,properties:Record<string,unknown>={}){
 		super({title:'Find','default-width':400,'default-height':-1,...properties});
+		Object.assign(this.getActionArea().element.style,{padding:'6px 10px 10px 10px',boxSizing:'border-box'});
 		const close=this.addButton(mnemonic('_Close'),GTK_RESPONSE_CLOSE);
 		close.setImage(new GtkImage({'icon-name':'window-close','icon-size':'button',visible:true}));
 		this.buttonPrev=this.addButton(mnemonic('_Previous'),TERMINAL_RESPONSE_SEARCH_PREV);
@@ -137,6 +138,8 @@ export class TerminalSearchDialog extends GtkDialog {
 		const label=new GtkLabel({label:mnemonic('_Search for:'),visible:true});
 		hbox.packStart(label,false,false,0);
 		this.entry=new GtkEntry({visible:true});
+		Object.assign(this.entry.element.style,{minWidth:'0',maxWidth:'100%'});
+		Object.assign(this.entry.input.style,{minWidth:'0',width:'100%'});
 		hbox.packStart(this.entry,true,true,0);
 		label.element.id||='vgtk-terminal-search-label';
 		this.entry.element.setAttribute('aria-labelledby',label.element.id);

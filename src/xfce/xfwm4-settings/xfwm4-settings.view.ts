@@ -65,13 +65,13 @@ export class XfwmSettingsView extends DialogView {
 		this.themeTree.appendColumn(new GtkTreeViewColumn({title: 'Theme', textColumn: 0, expand: true}));
 		const themeScroll = new GtkScrolledWindow({
 			'shadow-type': 'in',
-			'width-request': 180,
-			'height-request': 260,
+			'width-request': 150,
+			'height-request': 180,
 			vexpand: true,
 		});
-		themeScroll.element.style.minWidth = '180px';
-		themeScroll.element.style.minHeight = '260px';
-		themeScroll.element.style.flex = '1 1 auto';
+		themeScroll.element.style.minWidth = '130px';
+		themeScroll.element.style.minHeight = '160px';
+		themeScroll.element.style.flex = '1 1 150px';
 		themeScroll.element.style.boxSizing = 'border-box';
 		themeScroll.element.style.border = '1px solid var(--vgtk-color-borders, #cfd6e6)';
 		themeScroll.element.style.backgroundColor = 'var(--vgtk-color-theme_base_color, #ffffff)';
@@ -130,8 +130,9 @@ export class XfwmSettingsView extends DialogView {
 			column.connect('clicked', () => this.columnSort(column.getProperty<number>('sortColumnId')));
 			this.shortcutTree.appendColumn(column);
 		}
-		const shortcuts = new GtkScrolledWindow({'shadow-type': 'in', vexpand: true, 'height-request': 220});
-		shortcuts.element.style.minHeight = '220px';
+		const shortcuts = new GtkScrolledWindow({'shadow-type': 'in', vexpand: true, 'height-request': 160});
+		shortcuts.element.style.minHeight = '150px';
+		shortcuts.element.style.minWidth = '0';
 		shortcuts.element.style.boxSizing = 'border-box';
 		shortcuts.element.style.border = '1px solid var(--vgtk-color-borders, #cfd6e6)';
 		shortcuts.element.style.backgroundColor = 'var(--vgtk-color-theme_base_color, #ffffff)';
@@ -142,6 +143,7 @@ export class XfwmSettingsView extends DialogView {
 		// xfwm4-dialog.glade alignment15: yalign 0, xscale 0 around hbox5.
 		const actionsAlignment = new GtkAlignment({yalign: 0, xscale: 0, visible: true});
 		const actions = box(false);
+		Object.assign(actions.element.style, {flexWrap: 'wrap', rowGap: '6px'});
 		const edit = new GtkButton({label: '_Edit', 'use-underline': true, image: this.buttonImage('document-edit-symbolic')});
 		const clear = new GtkButton({label: '_Clear', 'use-underline': true, image: this.buttonImage('edit-clear-symbolic')});
 		const reset = new GtkButton({label: '_Reset to Defaults', 'use-underline': true, image: this.buttonImage('document-revert-symbolic')});

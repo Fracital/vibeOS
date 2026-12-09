@@ -259,6 +259,29 @@ export class DocklikePlugin implements DocklikeContext {
 		};
 	}
 
+	private groupIconUrl(group: Group): string {
+		if (group.mAppInfo.mIcon !== '') {
+			const resolved = this.iconUrl(group.mAppInfo.mIcon, this.dock.mIconSize);
+			if (resolved) return resolved;
+		}
+		for (const gw of group.mWindows.mList) {
+			const info = gw.mXfwWindow.info;
+			if (info.icon) return info.icon;
+			const winIconName = this.xfw.windowIconName(gw.mXfwWindow);
+			if (winIconName) {
+				const resolved = this.iconUrl(winIconName, this.dock.mIconSize);
+				if (resolved) return resolved;
+			}
+		}
+		const idLower = group.mAppInfo.mName.toLowerCase();
+		if (idLower === 'thunar' || idLower === 'org.xfce.thunar') {
+			return this.iconUrl('org.xfce.thunar', this.dock.mIconSize)
+				|| this.iconUrl('system-file-manager', this.dock.mIconSize)
+				|| this.iconUrl(group.iconSource, this.dock.mIconSize);
+		}
+		return this.iconUrl(group.iconSource, this.dock.mIconSize);
+	}
+
 	snapshot(): DockState {
 		const s = this.settings;
 		const groups = this.dock.mBox.map((group): DockGroupState => ({
@@ -269,7 +292,7 @@ export class DocklikePlugin implements DocklikeContext {
 			windowsCount: group.mWindowsCount.get(),
 			tooltip: group.tooltip,
 			countMarkup: group.countMarkup,
-			iconUrl: this.iconUrl(group.iconSource, this.dock.mIconSize),
+			iconUrl: this.groupIconUrl(group),
 			openGroup: group.openGroup,
 			hasContextMenu: group.hasContextMenu(),
 			contextMenu: group.buildContextMenu(),

@@ -61,21 +61,23 @@ export class ThunarChooserDialogView {
 	constructor(state:ChooserState,send:(event:ChooserViewEvent)=>void){
 		this.send=send;
 		// setup basic window properties
-		const dialog=this.dialog=new GtkDialog({title:state.title,'destroy-with-parent':true,modal:state.modal});
+		const dialog=this.dialog=new GtkDialog({title:state.title,'default-width':400,'default-height':420,'destroy-with-parent':true,modal:state.modal});
+		Object.assign(dialog.getActionArea().element.style,{padding:'6px 10px 10px 10px',boxSizing:'border-box'});
 		// create the main widget box
 		const vbox=new GtkBox({orientation:'vertical','border-width':6,spacing:12,visible:true});
-		vbox.element.style.minHeight='0';
+		Object.assign(vbox.element.style,{minWidth:'0',minHeight:'0',boxSizing:'border-box'});
 		dialog.getContentArea().packStart(vbox,true,true,0);
 		// create the header box
 		const header=new GtkBox({orientation:'horizontal',spacing:6,visible:true});
+		header.element.style.minWidth='0';
 		vbox.packStart(header,false,false,0);
 		// create the header image (gtk_image_set_from_gicon at GTK_ICON_SIZE_DIALOG)
 		this.headerImage=new GtkImage({'pixel-size':48,visible:true});
 		header.packStart(this.headerImage,false,false,0);
 		// create the header label
-		this.headerLabel=new GtkLabel({label:'',xalign:0,wrap:true,visible:true});
-		this.headerLabel.setSizeRequest(350,-1);
-		header.packStart(this.headerLabel,false,false,0);
+		this.headerLabel=new GtkLabel({label:'',xalign:0,wrap:true,hexpand:true,visible:true});
+		Object.assign(this.headerLabel.element.style,{minWidth:'0',maxWidth:'100%'});
+		header.packStart(this.headerLabel,true,true,0);
 		// create the view box
 		const box=new GtkBox({orientation:'vertical',spacing:6,visible:true});
 		box.element.style.minHeight='0';
@@ -115,6 +117,8 @@ export class ThunarChooserDialogView {
 		// create the "Custom command" entry; Enter answers the default
 		// response through GtkDialog's key handling (activates-default)
 		this.customEntry=new GtkEntry({visible:true});
+		Object.assign(this.customEntry.element.style,{minWidth:'0',maxWidth:'100%'});
+		Object.assign(this.customEntry.input.style,{minWidth:'0',width:'100%'});
 		this.customEntry.connect('changed',()=>this.updateAccept());
 		hbox.packStart(this.customEntry,true,true,0);
 		// create the "Custom command" button

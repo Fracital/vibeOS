@@ -131,10 +131,10 @@ export function openNewVmWizard(
 	const win = api.openWindow({
 		title: 'Create Virtual Machine',
 		icon: 'apps/24/bash.png',
-		width: 580,
-		height: 460,
-		minWidth: 480,
-		minHeight: 380,
+		width: 520,
+		height: 430,
+		minWidth: 420,
+		minHeight: 340,
 		resizable: true,
 		position: 'center',
 		render: (w) => {

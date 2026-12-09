@@ -277,6 +277,7 @@ export class ThunarRenamerDialogView {
 		this.context=context;this.state=state;this.emit=emit;
 		const icon=(name:string,size=16)=>new GtkImage({src:state.iconUrls[name]??'','icon-name':name,'pixel-size':size,visible:true});
 		this.dialog=new GtkDialog({title:state.title,'default-width':state.width,'default-height':state.height});
+		Object.assign(this.dialog.getActionArea().element.style,{padding:'6px 10px 10px 10px',boxSizing:'border-box'});
 		// add the "Close" button
 		const close=this.dialog.addButton('_Close',GTK_RESPONSE_DELETE_EVENT);
 		close.setProperty('tooltip-text','Close this window, cancel further changes.');
@@ -309,6 +310,7 @@ export class ThunarRenamerDialogView {
 
 		// create the main vbox
 		const mbox=new GtkBox({orientation:'vertical',spacing:12,'border-width':6,visible:true});
+		Object.assign(mbox.element.style,{minWidth:'0',minHeight:'0',boxSizing:'border-box'});
 		content.packStart(mbox,true,true,0);
 		// the scrolled window; Thunar's own preference for overlay scrolling
 		this.swin=new GtkScrolledWindow({'hscrollbar-policy':'automatic','vscrollbar-policy':'automatic',visible:true});
@@ -469,7 +471,8 @@ export class ThunarRenamerDialogView {
 	// thunar_dialogs_show_about (gtk_show_about_dialog): program "Bulk Rename"
 	private showAbout():void{
 		if(this.about||!this.context.mountTransient)return;
-		const about=new GtkDialog({title:'About Bulk Rename',resizable:false,'destroy-with-parent':true});
+		const about=new GtkDialog({title:'About Bulk Rename',resizable:false,'default-width':380,'destroy-with-parent':true});
+		Object.assign(about.getActionArea().element.style,{padding:'6px 10px 10px 10px',boxSizing:'border-box'});
 		const box=new GtkBox({orientation:'vertical',spacing:8,'border-width':12,visible:true});
 		box.packStart(new GtkImage({'icon-name':'org.xfce.thunar','pixel-size':128,visible:true}),false,false,0);
 		const name=new GtkLabel({visible:true});

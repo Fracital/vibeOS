@@ -416,16 +416,18 @@ export const createXfwmEngine = (root: HTMLElement, layer: HTMLElement): XfwmEng
 			for (const letter of leftLetters) {
 				const node = usable(letter);
 				if (!node) continue;
-				Object.assign(node.style, { left: x + 'px', top: '5px', right: 'auto' });
-				x += size(letter) + 3;
+				const sz = size(letter);
+				Object.assign(node.style, { left: x + 'px', top: Math.floor((30 - sz) / 2) + 'px', right: 'auto' });
+				x += sz + 3;
 			}
 			let left = leftLetters.length ? x + 5 : 12;
 			let right = W - 10;
 			for (const letter of [...rightLetters].reverse()) {
 				const node = usable(letter);
 				if (!node) continue;
-				right -= size(letter);
-				Object.assign(node.style, { left: right + 'px', top: '5px', right: 'auto' });
+				const sz = size(letter);
+				right -= sz;
+				Object.assign(node.style, { left: right + 'px', top: Math.floor((30 - sz) / 2) + 'px', right: 'auto' });
 				right -= 3;
 			}
 			let inset = rightLetters.length ? W - right + 11 : 10;

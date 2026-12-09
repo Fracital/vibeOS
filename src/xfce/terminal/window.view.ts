@@ -554,7 +554,8 @@ export class TerminalWindow implements TerminalScreenWindow {
 		const foreground=confirm?await Promise.all(pages.map(p=>p.queryForegroundProcess().catch(()=>p.hasForegroundProcess()))):[];
 		const decision=confirmClose(confirm,screen!=null,pages.length,foreground,screen?pages.indexOf(screen):-1);
 		if(typeof decision==='number')return decision;
-		const dialog=new GtkDialog({title:'Warning',modal:true,'destroy-with-parent':true});
+		const dialog=new GtkDialog({title:'Warning',modal:true,'default-width':380,'destroy-with-parent':true});
+		Object.assign(dialog.getActionArea().element.style,{padding:'6px 10px 10px 10px',boxSizing:'border-box'});
 		dialog.addButton('Cancel',-6);
 		let focus:GtkButton|undefined;
 		if(decision.closeTab)focus=dialog.addButton('Close Tab',-7);

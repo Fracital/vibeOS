@@ -71,10 +71,13 @@ export class AppfinderPreferencesView {
 	constructor(private readonly context: ViewContext, private readonly onClose: () => void, private readonly toplevel = false) {
 		const content = this.dialog.getContentArea();
 		content.setProperty('spacing', 2);
+		Object.assign(this.notebook.element.style, { minWidth: '0', minHeight: '0' });
 		content.packStart(this.notebook, true, true);
+		Object.assign(this.dialog.getActionArea().element.style, { padding: '6px 10px 10px 10px', boxSizing: 'border-box' });
 
 		const general = box('vertical', 18);
 		general.setBorderWidth(12);
+		Object.assign(general.element.style, { minWidth: '0', minHeight: '0', overflowY: 'auto', boxSizing: 'border-box' });
 		this.notebook.appendPage(general, tabLabel('_General'));
 		const behaviour = this.frame(general, 'Behaviour');
 		const checks = new Map<string, GtkCheckButton>();
@@ -97,6 +100,7 @@ export class AppfinderPreferencesView {
 
 		const appearance = this.frame(general, 'Appearance');
 		const table2 = new GtkGrid({ 'row-spacing': 6, 'column-spacing': 12, visible: true });
+		Object.assign(table2.element.style, { gridTemplateColumns: 'auto minmax(0, 1fr)', minWidth: '0', maxWidth: '100%' });
 		appearance.add(table2);
 		table2.attach(check(setting('icon-view'), '_View items as icons'), 0, 0, 2);
 		table2.attach(check(setting('text-beside-icons'), 'Text besi_de icons'), 0, 1, 2);
@@ -125,6 +129,7 @@ export class AppfinderPreferencesView {
 
 		const actions = box('vertical', 6);
 		actions.setBorderWidth(12);
+		Object.assign(actions.element.style, { minWidth: '0', minHeight: '0', overflowY: 'auto', boxSizing: 'border-box' });
 		this.notebook.appendPage(actions, tabLabel('Custom _Actions'));
 		const infobar = new GtkInfoBar({ visible: true });
 		const info = new GtkLabel({ visible: true, wrap: true });
@@ -151,16 +156,24 @@ export class AppfinderPreferencesView {
 		vbox2.packStart(this.remove, true, true);
 
 		const type = new GtkComboBoxText({ visible: true, hexpand: true });
+		Object.assign(type.element.style, { minWidth: '0', maxWidth: '100%', width: '100%', boxSizing: 'border-box' });
 		type.appendText('Prefix');
 		type.appendText('Regular Expression');
+		const actionEntry = (extra: Record<string, unknown> = {}) => {
+			const e = new GtkEntry({ visible: true, hexpand: true, ...extra });
+			Object.assign(e.element.style, { minWidth: '0', maxWidth: '100%', width: '100%', boxSizing: 'border-box' });
+			Object.assign(e.input.style, { minWidth: '0', width: '100%' });
+			return e;
+		};
 		this.fields = {
 			type,
-			name: new GtkEntry({ visible: true }),
-			pattern: new GtkEntry({ visible: true }),
-			command: new GtkEntry({ visible: true, 'tooltip-text': 'If the type is set to prefix, %s will be replaced with the string after the pattern, %S with the complete entry text. For regular expressions you can use \\0 and \\<num>.' }),
+			name: actionEntry(),
+			pattern: actionEntry(),
+			command: actionEntry({ 'tooltip-text': 'If the type is set to prefix, %s will be replaced with the string after the pattern, %S with the complete entry text. For regular expressions you can use \\0 and \\<num>.' }),
 			save: new GtkCheckButton({ label: '_Save match in command history', 'use-underline': true, visible: true }),
 		};
 		const table1 = new GtkGrid({ 'row-spacing': 6, 'column-spacing': 12, visible: true });
+		Object.assign(table1.element.style, { gridTemplateColumns: 'auto minmax(0, 1fr)', width: '100%', minWidth: '0', maxWidth: '100%', boxSizing: 'border-box' });
 		actions.packStart(table1, false, true);
 		table1.attach(label('_Name:', this.fields.name), 0, 0);
 		table1.attach(this.fields.name, 1, 0);
@@ -566,7 +579,8 @@ export class AppfinderPreferencesView {
 	// modal message dialog transient for the preferences dialog.
 	private messageDialog(title: string | null, icon: string, primary: string, secondary: string | null,
 		buttons: MessageButton[], done: (response: number) => void, extra?: (dialog: GtkDialog) => void): GtkDialog {
-		const dialog = new GtkDialog({ title: title ?? '', modal: true, resizable: false, 'default-width': 500, 'icon-name': icon, 'transient-for': this.dialog, visible: true });
+		const dialog = new GtkDialog({ title: title ?? '', modal: true, resizable: false, 'default-width': 420, 'icon-name': icon, 'transient-for': this.dialog, visible: true });
+		Object.assign(dialog.getActionArea().element.style, { padding: '6px 10px 10px 10px', boxSizing: 'border-box' });
 		this.dialogs.add(dialog);
 		const row = box('horizontal');
 		row.setProperty('halign', 'start');

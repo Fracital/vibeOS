@@ -19,14 +19,17 @@ export class CommandDialog {
 	private releaseError?:()=>void;
 	private error?:GtkDialog;
 	constructor(private readonly context:ViewContext,shortcut:string|undefined,action:string,snotify:boolean,done:(value:CommandResult|undefined)=>void) {
-		const dialog=this.dialog=new GtkDialog({title:'Shortcut Command',modal:true,visible:true});
+		const dialog=this.dialog=new GtkDialog({title:'Shortcut Command',modal:true,visible:true,'default-width':380,'default-height':180});
+		dialog.getActionArea().element.style.padding='6px 12px 12px 12px';
 		dialog.addButton('Cancel',-6);
 		dialog.addButton('OK',-5);
 		dialog.setDefaultResponse(-5);
 		const box=new GtkBox({orientation:'vertical',spacing:6,visible:true,'margin-start':12,'margin-end':12,'margin-top':12,'margin-bottom':12});
+		Object.assign(box.element.style,{minWidth:'0',minHeight:'0'});
 		dialog.getContentArea().add(box);
-		if(!shortcut)box.packStart(new GtkLabel({label:'<i>Enter the command you want to trigger with a shortcut.</i>','use-markup':true,visible:true}),false,false);
+		if(!shortcut)box.packStart(new GtkLabel({label:'<i>Enter the command you want to trigger with a shortcut.</i>','use-markup':true,visible:true,wrap:true}),false,false);
 		const grid=new GtkGrid({'row-spacing':6,'column-spacing':12,'margin-top':6,visible:true});
+		Object.assign(grid.element.style,{minWidth:'0',width:'100%'});
 		box.add(grid);
 		if(shortcut){
 			grid.attach(new GtkLabel({label:'Shortcut:',visible:true,xalign:0}),0,0);
@@ -38,7 +41,9 @@ export class CommandDialog {
 		}
 		grid.attach(new GtkLabel({label:'Command:',visible:true,xalign:0}),0,1);
 		const row=new GtkBox({orientation:'horizontal',spacing:6,hexpand:true,visible:true});
+		Object.assign(row.element.style,{minWidth:'0',maxWidth:'100%'});
 		this.entry=new GtkEntry({text:action,visible:true,hexpand:true});
+		Object.assign(this.entry.element.style,{minWidth:'0',flex:'1 1 auto'});
 		this.entry.connect('activate',()=>dialog.response(-5));
 		row.packStart(this.entry,true,true);
 		const browse=new GtkButton({label:'Browse...',visible:true});

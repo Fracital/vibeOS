@@ -20,7 +20,7 @@ export async function main(host:NativePortHost,context:NativePortContext):Promis
 	try{
 		await Promise.all([
 			settings.constructed(),
-			host.openView({title:'Keyboard',width:400,height:600}),
+			host.openView({title:'Keyboard',width:460,height:490}),
 		]);
 		settings.publish();
 	}catch(error){settings.dispose();throw error;}

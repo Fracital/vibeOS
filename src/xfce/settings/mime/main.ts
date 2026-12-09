@@ -87,7 +87,7 @@ export async function main(host: NativePortHost, context: NativePortContext): Pr
 		context.send('state', state as unknown as Record<string, unknown>);
 	};
 
-	await host.openView({ title: 'Default Applications', width: 520, height: 460 });
+	await host.openView({ title: 'Default Applications', width: 480, height: 440 });
 
 	return {
 		async receive({ type, payload }) {

@@ -66,6 +66,8 @@ export class GtkScrolledWindow extends GtkBin {
 		this.listen('pointerleave',()=>{for(const i of this.indicators)i.leave();});
 		this.element.style.minHeight = Math.max(0,this.getProperty<number>('height-request'))+'px';
 		this.element.style.minWidth = Math.max(0,this.getProperty<number>('width-request'))+'px';
+		this.element.style.maxWidth = '100%';
+		this.element.style.boxSizing = 'border-box';
 		this.observer = new ResizeObserver(() => { this.requisition(); this.sync(); });
 		this.observer.observe(this.element);
 		this.connect('queue-resize',()=>this.requisition());

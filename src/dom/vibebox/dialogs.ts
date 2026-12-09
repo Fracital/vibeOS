@@ -189,8 +189,8 @@ export function openAboutWindowDialog(
 	const win = api.openWindow({
 		title: 'About vibeBox',
 		icon: VBOX_WINDOW_ICON,
-		width: 470,
-		height: 315,
+		width: 440,
+		height: 300,
 		resizable: false,
 		position: 'center',
 		render: (w) => {

@@ -67,14 +67,18 @@ export class ThunarPermissionsChooserView {
 	constructor(iconUrl:(name:string)=>string,emit:(event:PermissionsEvent)=>void){
 		// setup the chooser
 		this.root=new GtkBox({orientation:'vertical','border-width':12,visible:true});
+		Object.assign(this.root.element.style,{minWidth:'0',minHeight:'0',maxWidth:'100%',overflowY:'auto',boxSizing:'border-box'});
 		let row=0;
 		this.grid=new GtkGrid({'column-spacing':12,'row-spacing':6,visible:true});
+		Object.assign(this.grid.element.style,{gridTemplateColumns:'auto minmax(0, 1fr)',width:'100%',minWidth:'0',maxWidth:'100%',boxSizing:'border-box'});
 		this.root.packStart(this.grid,true,true,0);
 		let label=boldLabel('Owner:');
 		this.grid.attach(label,0,row,1,1);
 		let hbox=new GtkBox({orientation:'horizontal',spacing:6,hexpand:true,visible:true});
+		Object.assign(hbox.element.style,{minWidth:'0',maxWidth:'100%'});
 		this.grid.attach(hbox,1,row,1,1);
 		this.userLabel=new GtkLabel({label:'Unknown',xalign:0,visible:true});
+		Object.assign(this.userLabel.element.style,{minWidth:'0',maxWidth:'100%'});
 		hbox.packStart(this.userLabel,true,true,0);
 		labelSetA11yRelation(label,this.userLabel);
 		row+=1;
@@ -82,6 +86,7 @@ export class ThunarPermissionsChooserView {
 			const mnemonic=boldLabel(text,true);
 			this.grid.attach(mnemonic,0,row,1,1);
 			const combo=new GtkComboBox({'text-column':0,hexpand:true,visible:true});
+			Object.assign(combo.element.style,{minWidth:'0',maxWidth:'100%',width:'100%',boxSizing:'border-box'});
 			mnemonic.setMnemonicWidget(combo);
 			combo.connect('changed',()=>{if(!this.applying)emit({type:'access',n,active:combo.getActive()})});
 			this.grid.attach(combo,1,row,1,1);
@@ -98,6 +103,7 @@ export class ThunarPermissionsChooserView {
 		label=boldLabel('Gro_up:',true);
 		this.grid.attach(label,0,row,1,1);
 		this.groupCombo=new GtkComboBox({'text-column':0,hexpand:true,visible:true});
+		Object.assign(this.groupCombo.element.style,{minWidth:'0',maxWidth:'100%',width:'100%',boxSizing:'border-box'});
 		label.setMnemonicWidget(this.groupCombo);
 		// thunar_permissions_chooser_row_separator: rows without a name
 		this.groupCombo.setRowSeparatorFunc((model,iter)=>model.get(iter,0)==null);
@@ -112,32 +118,36 @@ export class ThunarPermissionsChooserView {
 		accessCombo('Acce_ss:',0);
 		separator();
 		this.programLabel=boldLabel('Program:');
+		this.programLabel.setProperty('no-show-all',true);this.programLabel.setVisible(false);
 		this.grid.attach(this.programLabel,0,row,1,1);
-		this.programButton=new GtkCheckButton({label:'Allow this file to _run as a program','use-underline':true,visible:true});
+		this.programButton=new GtkCheckButton({label:'Allow this file to _run as a program','use-underline':true,'no-show-all':true,visible:false});
 		this.programButton.connect('toggled',()=>{if(!this.applying)emit({type:'program',active:this.programButton.getActive()})});
 		this.grid.attach(this.programButton,1,row,1,1);
 		labelSetA11yRelation(this.programLabel,this.programButton);
 		row+=1;
 		const warning=()=>new GtkImage({src:iconUrl('dialog-warning'),'icon-name':'dialog-warning','pixel-size':24,visible:true});
-		this.programHbox=new GtkBox({orientation:'horizontal',spacing:6,visible:true});
+		this.programHbox=new GtkBox({orientation:'horizontal',spacing:6,'no-show-all':true,visible:false});
+		Object.assign(this.programHbox.element.style,{minWidth:'0',maxWidth:'100%'});
 		this.grid.attach(this.programHbox,1,row,1,1);
 		this.programHbox.packStart(warning(),false,false,0);
 		this.programHbox.packStart(smallItalicLabel('Allowing untrusted programs to run presents a security risk to your system.',{wrap:true,visible:true}),true,true,0);
-		this.fixpermHbox=new GtkBox({orientation:'horizontal',spacing:6,visible:true});
+		this.fixpermHbox=new GtkBox({orientation:'horizontal',spacing:6,'no-show-all':true,visible:false});
+		Object.assign(this.fixpermHbox.element.style,{minWidth:'0',maxWidth:'100%'});
 		this.grid.attach(this.fixpermHbox,1,row,1,1);
 		this.fixpermHbox.packStart(warning(),false,false,0);
-		this.fixpermLabel=smallItalicLabel('The folder permissions are inconsistent, you may not be able to work with files in this folder.',{wrap:true,visible:true});
+		this.fixpermLabel=smallItalicLabel('The folder permissions are inconsistent, you may not be able to work with files in this folder.',{wrap:true,'no-show-all':true,visible:false});
 		this.fixpermHbox.packStart(this.fixpermLabel,true,true,0);
 		row+=1;
-		this.fixpermButtonHbox=new GtkBox({orientation:'horizontal',spacing:6,visible:true});
+		this.fixpermButtonHbox=new GtkBox({orientation:'horizontal',spacing:6,'no-show-all':true,visible:false});
+		Object.assign(this.fixpermButtonHbox.element.style,{minWidth:'0',maxWidth:'100%'});
 		this.grid.attach(this.fixpermButtonHbox,1,row,1,1);
-		this.fixpermButton=new GtkButton({label:'Correct _folder permissions...','use-underline':true,'tooltip-text':'Click here to automatically fix the folder permissions.',visible:true});
+		this.fixpermButton=new GtkButton({label:'Correct _folder permissions...','use-underline':true,'tooltip-text':'Click here to automatically fix the folder permissions.','no-show-all':true,visible:false});
 		this.fixpermButton.connect('clicked',()=>emit({type:'fixperm'}));
 		this.fixpermButtonHbox.packEnd(this.fixpermButton,false,false,0);
 		// the job control stuff
-		this.jobHbox=new GtkBox({orientation:'horizontal',spacing:6});
+		this.jobHbox=new GtkBox({orientation:'horizontal',spacing:6,'no-show-all':true,visible:false});
 		this.root.packStart(this.jobHbox,false,false,0);
-		this.jobProgress=new GtkProgressBar({text:'Please wait...'});
+		this.jobProgress=new GtkProgressBar({text:'Please wait...','no-show-all':true,visible:false});
 		this.jobHbox.packStart(this.jobProgress,true,true,0);
 		const cancel=new GtkButton({'tooltip-text':'Stop applying permissions recursively.',visible:true});
 		cancel.connect('clicked',()=>emit({type:'job-cancel'}));

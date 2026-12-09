@@ -107,9 +107,10 @@ export class GtkNotebook extends GtkContainer {
 	constructor(properties: WidgetProperties = {}) {
 		super({page: -1, 'show-tabs': true, 'tab-pos':'top', scrollable:false, 'group-name':undefined, ...properties}, 'notebook');
 		this.element.style.display='flex';this.element.style.flexDirection='column';
-		this.element.style.minHeight='0';this.element.style.minWidth='0';
+		this.element.style.minHeight='0';this.element.style.minWidth='0';this.element.style.overflow='hidden';this.element.style.boxSizing='border-box';
 		this.tabs = document.createElement('div'); this.tabs.className = 'g-header top';
-		this.tabStrip=document.createElement('div');this.tabStrip.className='g-tabs';this.tabStrip.style.display='flex';this.tabs.append(this.tabStrip);
+		this.tabs.style.minWidth='0';this.tabs.style.maxWidth='100%';this.tabs.style.overflow='hidden';this.tabs.style.boxSizing='border-box';
+		this.tabStrip=document.createElement('div');this.tabStrip.className='g-tabs';this.tabStrip.style.display='flex';this.tabStrip.style.minWidth='0';this.tabStrip.style.overflow='hidden';this.tabs.append(this.tabStrip);
 		this.tabs.style.flex='0 0 auto'; this.tabs.setAttribute('role','tablist');
 		this.pages = document.createElement('div'); this.pages.className = 'g-stack';
 		this.pages.addEventListener('focusin',event=>this.trackPageFocus(event));
@@ -118,7 +119,7 @@ export class GtkNotebook extends GtkContainer {
 		this.pages.style.gridTemplateAreas = '"page"';
 		this.pages.style.gridTemplateRows='minmax(0,1fr)';
 		this.pages.style.gridTemplateColumns='minmax(0,1fr)';
-		this.pages.style.flex='1 1 auto';this.pages.style.minHeight='0';this.pages.style.minWidth='0';
+		this.pages.style.flex='1 1 auto';this.pages.style.minHeight='0';this.pages.style.minWidth='0';this.pages.style.overflowX='hidden';this.pages.style.overflowY='auto';
 		this.element.append(this.tabs,this.pages);
 		notebookElements.set(this.element,this);
 		// switch-page is G_SIGNAL_RUN_LAST: handlers see the old page

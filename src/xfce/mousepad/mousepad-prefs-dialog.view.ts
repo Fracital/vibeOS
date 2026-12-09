@@ -80,15 +80,17 @@ export class MousepadPrefsDialogView{
 		try{
 			// mousepad_prefs_dialog_init: title and icon, then the notebook in the
 			// content area (expand FALSE, fill TRUE)
-			this.dialog=new GtkDialog({title:PREFS_DIALOG_TITLE,'icon-name':PREFS_DIALOG_ICON,visible:true});
+			this.dialog=new GtkDialog({title:PREFS_DIALOG_TITLE,'icon-name':PREFS_DIALOG_ICON,'default-width':440,'default-height':460,visible:true});
+			Object.assign(this.dialog.getActionArea().element.style,{padding:'6px 10px 10px 10px',boxSizing:'border-box'});
 			this.notebook=new GtkNotebook({visible:true});
+			Object.assign(this.notebook.element.style,{minWidth:'0',minHeight:'0'});
 			this.fontButton=new GtkFontButton({visible:true,'receives-default':true,'font-name':String(snapshot.properties[WID_FONT_BUTTON]?.font??'Sans 12')});
 			this.pluginsBox=new GtkBox({visible:true,'border-width':6,orientation:'vertical',spacing:6});
 			// shown only if there is at least one plugin
-			this.pluginsTab=new GtkScrolledWindow({visible:snapshot.plugins.length>0});
+			this.pluginsTab=new GtkScrolledWindow({visible:snapshot.plugins.length>0,'no-show-all':snapshot.plugins.length===0});
 			this.pluginsTab.add(this.pluginsBox);
 			this.build(snapshot);
-			this.dialog.getContentArea().packStart(this.notebook,false,true,0);
+			this.dialog.getContentArea().packStart(this.notebook,true,true,0);
 			for(const [name,state] of Object.entries(snapshot.actions))this.setAction(name,state);
 			this.notebook.setCurrentPage(snapshot.page);
 		}finally{this.applying=false;}
@@ -141,6 +143,7 @@ export class MousepadPrefsDialogView{
 	private build(snapshot:PrefsSnapshot):void{
 		// "View" tab, .ui:220-508
 		const view=new GtkBox({visible:true,vexpand:true,'border-width':6,orientation:'vertical'});
+		Object.assign(view.element.style,{minWidth:'0',minHeight:'0',overflowY:'auto',boxSizing:'border-box'});
 		const display=vbox(2);
 		const longLine=this.check('Long line margin at column:','preferences.view.show-right-margin');
 		// .ui:303: an extra box so the binding with the checkbox takes effect
@@ -172,7 +175,9 @@ export class MousepadPrefsDialogView{
 
 		// "Editor" tab, .ui:512-735
 		const editor=new GtkBox({visible:true,'border-width':6,orientation:'vertical',spacing:6});
+		Object.assign(editor.element.style,{minWidth:'0',minHeight:'0',overflowY:'auto',boxSizing:'border-box'});
 		const indentation=new GtkGrid({visible:true,...inset,'row-spacing':6,'column-spacing':6});
+		Object.assign(indentation.element.style,{gridTemplateColumns:'auto minmax(0, 1fr)',minWidth:'0',maxWidth:'100%'});
 		indentation.attach(label('Tab width:'),0,0,1,1);
 		indentation.attach(label('Tab mode:'),0,1,1,1);
 		indentation.attach(this.spin(WID_TAB_WIDTH_SPIN),1,0,1,1);
@@ -193,6 +198,7 @@ export class MousepadPrefsDialogView{
 
 		// "Window" tab, .ui:740-1096
 		const window=new GtkBox({visible:true,'border-width':6,orientation:'vertical',spacing:6});
+		Object.assign(window.element.style,{minWidth:'0',minHeight:'0',overflowY:'auto',boxSizing:'border-box'});
 		const general=vbox(2);
 		pack(general,
 			this.check('Client-side decorations (restart required)','preferences.window.client-side-decorations'),
@@ -202,6 +208,7 @@ export class MousepadPrefsDialogView{
 			this.check('Remember window position','preferences.window.remember-position'),
 			this.check('Remember window state','preferences.window.remember-state'));
 		const toolbar=new GtkGrid({visible:true,...inset,'row-spacing':6,'column-spacing':6});
+		Object.assign(toolbar.element.style,{gridTemplateColumns:'auto minmax(0, 1fr)',minWidth:'0',maxWidth:'100%'});
 		const toolbarVisible=this.check('Show toolbar','preferences.window.toolbar-visible');
 		const styleLabel=label('Style:'),iconSizeLabel=label('Icon Size:');
 		const style=this.combo(WID_TOOLBAR_STYLE_COMBO,PREFS_COMBOS[WID_TOOLBAR_STYLE_COMBO].rows);
@@ -225,6 +232,7 @@ export class MousepadPrefsDialogView{
 
 		// "File" tab, .ui:1101-1439
 		const file=new GtkBox({visible:true,'border-width':6,orientation:'vertical',spacing:6});
+		Object.assign(file.element.style,{minWidth:'0',minHeight:'0',overflowY:'auto',boxSizing:'border-box'});
 		const saving=vbox(2);
 		pack(saving,
 			this.check('Ensure new line at file end','preferences.file.add-last-end-of-line'),

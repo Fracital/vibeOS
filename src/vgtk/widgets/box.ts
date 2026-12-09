@@ -23,6 +23,9 @@ export class GtkBox extends GtkContainer {
 		this.element.ownerDocument.addEventListener('vgtk:theme-changed',this.expansionThemeChanged);
 		this.connect('queue-resize',()=>this.scheduleExpansion());
 		this.element.style.display = 'flex';
+		this.element.style.boxSizing = 'border-box';
+		if (this.getProperty<number>('width-request') < 0) this.element.style.minWidth = '0';
+		if (this.getProperty<number>('height-request') < 0) this.element.style.minHeight = '0';
 		this.layout();
 	}
 	// gtk_box_size_allocate: distribute integer surplus in packing order;
@@ -82,8 +85,8 @@ export class GtkBox extends GtkContainer {
 		this.element.style.display = homogeneous ? 'grid' : 'flex';
 		this.element.classList.toggle('g-homogeneous',homogeneous);
 		this.element.style.gridAutoFlow = homogeneous ? (vertical ? 'row' : 'column') : '';
-		this.element.style.gridAutoRows = homogeneous && vertical ? '1fr' : '';
-		this.element.style.gridAutoColumns = homogeneous && !vertical ? '1fr' : '';
+		this.element.style.gridAutoRows = homogeneous && vertical ? 'minmax(0, 1fr)' : '';
+		this.element.style.gridAutoColumns = homogeneous && !vertical ? 'minmax(0, 1fr)' : '';
 		this.element.style.flexDirection = vertical ? 'column' : 'row';
 		this.element.style.gap = this.getProperty<number>('spacing') + 'px';
 		this.element.classList.toggle('vertical', vertical);

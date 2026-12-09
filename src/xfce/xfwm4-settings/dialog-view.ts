@@ -49,16 +49,19 @@ export class DialogView {
 
 	constructor(context: ViewContext) {
 		this.context = context;
+		Object.assign(this.root.element.style, {width: '100%', height: '100%', minWidth: '0', minHeight: '0', overflow: 'hidden'});
+		Object.assign(this.notebook.element.style, {minWidth: '0', minHeight: '0', overflow: 'hidden'});
 		this.root.packStart(this.notebook, true, true);
-		const actions = box(false, 6);
-		actions.setProperty('margin-start', 6);
-		actions.setProperty('margin-end', 6);
-		actions.setProperty('margin-bottom', 6);
+		const actions = box(false, 8);
+		actions.setProperty('margin-start', 12);
+		actions.setProperty('margin-end', 12);
+		actions.setProperty('margin-top', 4);
+		actions.setProperty('margin-bottom', 12);
 		// xfwm4-dialog.glade _Help and _Close (use_underline), Alt+H and Alt+C.
 		const help = new GtkButton({label: '_Help', 'use-underline': true});
 		const close = new GtkButton({label: '_Close', 'use-underline': true});
-		help.element.style.minWidth = '80px';
-		close.element.style.minWidth = '80px';
+		Object.assign(help.element.style, {minWidth: '72px', flex: '0 0 auto'});
+		Object.assign(close.element.style, {minWidth: '72px', flex: '0 0 auto'});
 		help.connect('clicked', () => this.context.send('help'));
 		close.connect('clicked', () => this.response(0));
 		actions.packStart(help);
@@ -122,6 +125,7 @@ export class DialogView {
 
 	page(name: string, vertical = true, margin = 12): GtkBox {
 		const page = box(vertical, 6, margin);
+		Object.assign(page.element.style, {minWidth: '0', minHeight: '0', overflowY: 'auto', overflowX: 'hidden', boxSizing: 'border-box'});
 		// gtk_notebook_append_page_menu with a mnemonic tab label: Alt+letter
 		// switches to the page (gtk_notebook_mnemonic_activate_switch_page).
 		this.notebook.appendPage(page, new GtkLabel({label: name, 'use-underline': true, visible: true}));
@@ -151,6 +155,7 @@ export class DialogView {
 
 	combo(parent: GtkBox, key: string, choices: readonly (readonly [string,string])[]): GtkComboBoxText {
 		const widget = new GtkComboBoxText({name: key});
+		Object.assign(widget.element.style, {minWidth: '0', maxWidth: '100%'});
 		for (const [text, value] of choices) widget.append(value, text);
 		widget.connect('changed', () => {
 			const value = widget.getProperty<string>('active-id');

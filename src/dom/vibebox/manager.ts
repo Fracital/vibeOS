@@ -105,8 +105,8 @@ function openPreferencesDialog(
 	const win = api.openWindow({
 		title: 'vibeBox - Preferences',
 		icon: VBOX_WINDOW_ICON,
-		width: 460,
-		height: 270,
+		width: 440,
+		height: 260,
 		resizable: false,
 		position: 'center',
 		render: (w) => {
@@ -162,8 +162,8 @@ function openShowLogDialog(
 	const win = api.openWindow({
 		title: `${vm.name} - Log Viewer`,
 		icon: VBOX_WINDOW_ICON,
-		width: 640,
-		height: 400,
+		width: 560,
+		height: 380,
 		resizable: true,
 		position: 'center',
 		render: (w) => {
@@ -248,8 +248,8 @@ function openHelpContentsDialog(
 	const win = api.openWindow({
 		title: 'vibeBox Help Contents',
 		icon: VBOX_WINDOW_ICON,
-		width: 480,
-		height: 300,
+		width: 440,
+		height: 270,
 		resizable: false,
 		position: 'center',
 		render: (w) => {
@@ -310,10 +310,10 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 		appId: 'emulator',
 		title: 'vibeBox Manager',
 		icon: 'apps/24/bash.png',
-		width: 960,
-		height: 620,
-		minWidth: 640,
-		minHeight: 420,
+		width: 760,
+		height: 500,
+		minWidth: 540,
+		minHeight: 360,
 		resizable: true,
 		render: (w) => {
 			let activeTool: GlobalTool | null = options?.selectVmId ? null : 'welcome';

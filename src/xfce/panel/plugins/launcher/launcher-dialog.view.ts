@@ -62,6 +62,7 @@ export class LauncherDialogView extends GtkDialog {
 	constructor(readonly plugin:ConfiguredPlugin,state:LauncherState,private readonly send:Send,private readonly mount:Mount){
 		// launcher-dialog.glade "dialog"
 		super({title:'Launcher','default-width':350,'default-height':400,visible:true,'icon-name':'org.xfce.panel.launcher'});
+		this.getActionArea().element.style.padding='6px 12px 12px 12px';
 		this.itemsChanged=state.itemsChanged;
 		const notebook=new GtkNotebook({visible:true,vexpand:true,'border-width':6});
 		this.getContentArea().packStart(notebook,true,true);

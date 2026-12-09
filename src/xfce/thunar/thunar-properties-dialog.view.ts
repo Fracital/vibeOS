@@ -54,9 +54,13 @@ class SizeLabelView {
 	private readonly spinner:GtkImage;
 	private readonly label=new GtkLabel({label:'Calculating...',xalign:0,selectable:true,wrap:true,visible:true});
 	constructor(spinnerUrl:string,cancel:()=>void){
-		this.spinner=new GtkImage({src:spinnerUrl,'icon-name':'process-working-symbolic','pixel-size':16,'tooltip-text':'Click here to stop calculating the total size of the folder.',visible:true});
+		this.spinner=new GtkImage({src:spinnerUrl,'icon-name':'process-working-symbolic','pixel-size':16,'tooltip-text':'Click here to stop calculating the total size of the folder.','no-show-all':true,visible:false});
 		// thunar_size_label_button_press_event: the left button cancels
 		this.spinner.connect('button-press-event',(_sender,event:PointerEvent)=>{if(event.button!==0)return false;cancel();return true});
+		this.root.element.style.minWidth='0';
+		this.root.element.style.maxWidth='100%';
+		this.label.element.style.minWidth='0';
+		this.label.element.style.maxWidth='100%';
 		this.root.packStart(this.spinner,false,false,0);
 		this.root.packStart(this.label,true,true,0);
 	}
@@ -112,17 +116,28 @@ export class ThunarPropertiesDialogView {
 	private whitespaceTimer?:ReturnType<typeof setTimeout>;
 	constructor(state:PropertiesState,emit:(event:PropertiesViewEvent)=>void){
 		const icon=(name:string)=>state.iconUrls[name]??'';
-		this.dialog=new GtkDialog({title:state.title,'default-width':400,'default-height':450});
+		this.dialog=new GtkDialog({title:state.title,'default-width':400,'default-height':430});
 		this.dialog.addButton('_Help',GTK_RESPONSE_HELP);
 		this.dialog.addButton('_Close',GTK_RESPONSE_CLOSE);
+		Object.assign(this.dialog.getActionArea().element.style,{padding:'6px 10px 10px 10px',boxSizing:'border-box'});
 		this.notebook=new GtkNotebook({'border-width':6,visible:true});
+		Object.assign(this.notebook.element.style,{minWidth:'0',minHeight:'0'});
 		this.dialog.getContentArea().packStart(this.notebook,true,true,0);
 		const grid=new GtkGrid({'column-spacing':12,'row-spacing':6,'border-width':12,visible:true});
+		Object.assign(grid.element.style,{gridTemplateColumns:'auto minmax(0, 1fr)',width:'100%',minWidth:'0',maxWidth:'100%',boxSizing:'border-box',overflowY:'auto'});
 		this.notebook.appendPage(grid,new GtkLabel({label:'General',visible:true}));
 		let row=0;
 
+		const fitControl=(widget:GtkWidget)=>{
+			Object.assign(widget.element.style,{minWidth:'0',maxWidth:'100%',width:'100%',boxSizing:'border-box'});
+		};
+		const fitEntry=(entry:GtkEntry)=>{
+			fitControl(entry);
+			Object.assign(entry.input.style,{minWidth:'0',width:'100%'});
+		};
+
 		// First box (icon, name) for 1 file
-		this.singleBox=new GtkBox({orientation:'horizontal',spacing:6});
+		this.singleBox=new GtkBox({orientation:'horizontal',spacing:6,'no-show-all':true});
 		grid.attach(this.singleBox,0,row,1,1);
 		// the icon button: XfceIconChooserDialog is not ported, so it opens nothing
 		const iconButton=new GtkButton({visible:true});
@@ -133,7 +148,8 @@ export class ThunarPropertiesDialogView {
 		let label=rowLabel('_Name:',true);
 		this.singleBox.packEnd(label,true,true,0);
 		// XfceFilenameInput with max-text-length 255 (thunar_g_file_get_fs_max_name_length (NULL))
-		this.nameEntry=new GtkEntry({hexpand:true,valign:'center'});
+		this.nameEntry=new GtkEntry({hexpand:true,valign:'center','no-show-all':true});
+		fitEntry(this.nameEntry);
 		label.setMnemonicWidget(this.nameEntry);
 		this.nameEntry.connect('changed',()=>this.filenameChanged());
 		this.nameEntry.connect('activate',()=>emit({type:'name',text:this.nameEntry.getText()}));
@@ -142,24 +158,28 @@ export class ThunarPropertiesDialogView {
 		++row;
 
 		// First box (icon, name) for multiple files
-		this.namesBox=new GtkBox({orientation:'horizontal',spacing:6,visible:true});
+		this.namesBox=new GtkBox({orientation:'horizontal',spacing:6,'no-show-all':true,visible:false});
 		grid.attach(this.namesBox,0,row,1,1);
 		const image=new GtkImage({src:icon('text-x-generic'),'icon-name':'text-x-generic','pixel-size':48,visible:true});
 		image.setSizeRequest(48,48);
 		this.namesBox.packStart(image,false,true,0);
 		this.namesBox.packEnd(rowLabel('Names:'),true,true,0);
-		this.namesLabel=new GtkLabel({label:'',xalign:0,hexpand:true,ellipsize:'end',selectable:true,visible:true});
+		this.namesLabel=new GtkLabel({label:'',xalign:0,hexpand:true,ellipsize:'end',selectable:true,'no-show-all':true,visible:false});
+		Object.assign(this.namesLabel.element.style,{minWidth:'0',maxWidth:'100%'});
 		grid.attach(this.namesLabel,1,row,1,1);
 		++row;
 
 		// Second box (kind, open with, link target, original path, location, volume)
 		grid.attach(rowLabel('Kind:'),0,row,1,1);
 		this.kindLabel=new GtkLabel({xalign:0,selectable:true,ellipsize:'end',visible:true});
+		Object.assign(this.kindLabel.element.style,{minWidth:'0',maxWidth:'100%'});
 		grid.attach(this.kindLabel,1,row,1,1);
 		++row;
 		this.openwithLabel=rowLabel('_Open With:',true);
+		this.openwithLabel.setProperty('no-show-all',true);
 		grid.attach(this.openwithLabel,0,row,1,1);
-		this.openwithChooser=new GtkComboBox({'text-column':0,hexpand:true,visible:true});
+		this.openwithChooser=new GtkComboBox({'text-column':0,hexpand:true,'no-show-all':true,visible:false});
+		fitControl(this.openwithChooser);
 		this.openwithLabel.setMnemonicWidget(this.openwithChooser);
 		// thunar_chooser_button_row_separator
 		this.openwithChooser.setRowSeparatorFunc((model,iter)=>model.get(iter,0)==null);
@@ -168,8 +188,11 @@ export class ThunarPropertiesDialogView {
 		++row;
 		const entryRow=(text:string,expand:boolean):[GtkLabel,GtkEntry]=>{
 			const rowName=rowLabel(text);
+			rowName.setProperty('no-show-all',true);
+			rowName.setVisible(false);
 			grid.attach(rowName,0,row,1,1);
-			const entry=new GtkEntry({editable:false,'has-frame':false,visible:true,...(expand?{hexpand:true}:{})});
+			const entry=new GtkEntry({editable:false,'has-frame':false,'no-show-all':true,visible:false,...(expand?{hexpand:true}:{})});
+			fitEntry(entry);
 			grid.attach(entry,1,row,1,1);
 			++row;
 			return [rowName,entry];
@@ -178,12 +201,15 @@ export class ThunarPropertiesDialogView {
 		[this.originLabel,this.originEntry]=entryRow('Original Path:',true);
 		[this.locationLabel,this.locationEntry]=entryRow('Location:',false);
 		label=rowLabel('Volume:');
+		label.setProperty('no-show-all',true);label.setVisible(false);
 		grid.attach(label,0,row,1,1);
-		const volumeBox=new GtkBox({orientation:'horizontal',spacing:6,hexpand:true,visible:true});
+		const volumeBox=new GtkBox({orientation:'horizontal',spacing:6,hexpand:true,'no-show-all':true,visible:false});
+		Object.assign(volumeBox.element.style,{minWidth:'0',maxWidth:'100%'});
 		grid.attach(volumeBox,1,row,1,1);
-		this.volumeImage=new GtkImage({'pixel-size':16,visible:true});
+		this.volumeImage=new GtkImage({'pixel-size':16,'no-show-all':true,visible:false});
 		volumeBox.packStart(this.volumeImage,false,true,0);
-		this.volumeLabel=new GtkLabel({xalign:0,selectable:true,visible:true});
+		this.volumeLabel=new GtkLabel({xalign:0,selectable:true,'no-show-all':true,visible:false});
+		Object.assign(this.volumeLabel.element.style,{minWidth:'0',maxWidth:'100%'});
 		volumeBox.packStart(this.volumeLabel,true,true,0);
 		this.volumeRow=[label,volumeBox,this.volumeImage,this.volumeLabel];
 		++row;
@@ -195,8 +221,10 @@ export class ThunarPropertiesDialogView {
 		// Third box (created, modified, accessed, deleted)
 		const dateRow=(text:string):[GtkLabel,GtkLabel]=>{
 			const rowName=rowLabel(text);
+			rowName.setProperty('no-show-all',true);rowName.setVisible(false);
 			grid.attach(rowName,0,row,1,1);
-			const value=new GtkLabel({xalign:0,selectable:true,hexpand:true,visible:true});
+			const value=new GtkLabel({xalign:0,selectable:true,hexpand:true,'no-show-all':true,visible:false});
+			Object.assign(value.element.style,{minWidth:'0',maxWidth:'100%'});
 			grid.attach(value,1,row,1,1);
 			++row;
 			return [rowName,value];
@@ -204,6 +232,7 @@ export class ThunarPropertiesDialogView {
 		const created=dateRow('Created:'),modified=dateRow('Modified:'),accessed=dateRow('Accessed:'),deleted=dateRow('Deleted:');
 		this.dates={created,modified,accessed,deleted};
 		this.accessedSpacer=spacer();
+		this.accessedSpacer.setProperty('no-show-all',true);
 		grid.attach(this.accessedSpacer,0,row,2,1);
 		++row;
 
@@ -223,18 +252,23 @@ export class ThunarPropertiesDialogView {
 
 		// Fifth box (content, capacity, free space)
 		const [contentLabel,content]=sizeRow('Content:','content');
+		contentLabel.setProperty('no-show-all',true);
+		content.root.setProperty('no-show-all',true);
 		this.contentLabel=contentLabel;
 		this.sizes={size,'size-on-disk':sizeOnDisk,content};
 		// separate filesystem data from file data
-		this.fsDataSeparator=new GtkSeparator({orientation:'horizontal',halign:'fill','margin-top':5,'margin-bottom':5,visible:true});
+		this.fsDataSeparator=new GtkSeparator({orientation:'horizontal',halign:'fill','margin-top':5,'margin-bottom':5,'no-show-all':true,visible:false});
 		grid.attach(this.fsDataSeparator,0,row,2,1);
 		++row;
 		const fsRow=(text:string,tooltip?:string):[GtkLabel,GtkBox,GtkLabel]=>{
 			const rowName=rowLabel(text);rowName.setProperty('yalign',0);
+			rowName.setProperty('no-show-all',true);rowName.setVisible(false);
 			grid.attach(rowName,0,row,1,1);
-			const vbox=new GtkBox({orientation:'vertical',spacing:4,hexpand:true,visible:true});
+			const vbox=new GtkBox({orientation:'vertical',spacing:4,hexpand:true,'no-show-all':true,visible:false});
+			Object.assign(vbox.element.style,{minWidth:'0',maxWidth:'100%'});
 			grid.attach(vbox,1,row,1,1);
-			const value=new GtkLabel({xalign:0,selectable:true,visible:true,...(tooltip?{'tooltip-text':tooltip}:{})});
+			const value=new GtkLabel({xalign:0,selectable:true,wrap:true,visible:true,...(tooltip?{'tooltip-text':tooltip}:{})});
+			Object.assign(value.element.style,{minWidth:'0',maxWidth:'100%',overflowWrap:'anywhere'});
 			vbox.packStart(value,true,true,0);
 			++row;
 			return [rowName,vbox,value];
@@ -244,6 +278,7 @@ export class ThunarPropertiesDialogView {
 		this.freespace=fsRow('Usage:','If the filesystem\u2019s usable capacity is unknown, its total capacity is assumed to represent 100%.');
 		this.freespaceBar=new GtkProgressBar({visible:true});
 		this.freespaceBar.setSizeRequest(-1,10);
+		Object.assign(this.freespaceBar.element.style,{minWidth:'0',maxWidth:'100%',width:'100%'});
 		this.freespace[1].packStart(this.freespaceBar,true,true,0);
 		space=spacer();space.show();
 		grid.attach(space,0,row,2,1);
@@ -285,7 +320,7 @@ export class ThunarPropertiesDialogView {
 				frame.add(infobar);
 				hrow++;
 			}
-			this.highlightButtons=new GtkBox({orientation:'horizontal',spacing:6,hexpand:true,vexpand:true,visible:true});
+			this.highlightButtons=new GtkBox({orientation:'horizontal',spacing:6,hexpand:true,vexpand:true,'no-show-all':true,visible:true});
 			highlight.attach(this.highlightButtons,0,hrow,1,1);
 			if(!state.metadataSupported)this.highlightButtons.setSensitive(false);
 			const button=(text:string,end:boolean)=>{
@@ -300,7 +335,7 @@ export class ThunarPropertiesDialogView {
 			// the highlight spinner is never shown without GVfs metadata
 			button('Set _Foreground',false);
 			button('Set _Background',false);
-			this.editorButton=new GtkBox({orientation:'vertical',spacing:0});
+			this.editorButton=new GtkBox({orientation:'vertical',spacing:0,'no-show-all':true,visible:false});
 			highlight.attach(this.editorButton,0,hrow,1,1);
 			const back=new GtkButton({visible:true});
 			back.add(new GtkImage({src:icon('go-previous'),'icon-name':'go-previous','pixel-size':16,visible:true}));
@@ -311,6 +346,7 @@ export class ThunarPropertiesDialogView {
 
 		// Permissions chooser
 		this.permissions=new ThunarPermissionsChooserView(icon,event=>emit(event as PropertiesViewEvent));
+		this.permissions.root.setProperty('no-show-all',true);
 		this.notebook.appendPage(this.permissions.root,new GtkLabel({label:'Permissions',visible:true}));
 
 		// thunar_properties_dialog_response; vgtk answers Escape with
@@ -364,6 +400,7 @@ export class ThunarPropertiesDialogView {
 	resetName(text:string):void{this.nameEntry.setText(text)}
 	present():void{
 		this.dialog.present();
+		if(this.state)this.apply(this.state);
 		if(this.state?.singleBox)this.focusName(this.state);
 	}
 
@@ -467,9 +504,10 @@ export class ThunarPropertiesDialogView {
 // thunar_permissions_chooser_ask_recursive's dialog
 function showRecursiveQuestion(context:ViewContext,iconUrl:string,respond:(response:number,remember:boolean)=>void):()=>void{
 	if(!context.mountTransient){respond(GTK_RESPONSE_DELETE_EVENT,false);return()=>{}}
-	const dialog=new GtkDialog({title:'Question',modal:true,'destroy-with-parent':true});
+	const dialog=new GtkDialog({title:'Question',modal:true,'destroy-with-parent':true,'default-width':380});
 	dialog.addButton('_Cancel',GTK_RESPONSE_CANCEL);dialog.addButton('_No',GTK_RESPONSE_NO);dialog.addButton('_Yes',GTK_RESPONSE_YES);
 	dialog.setDefaultResponse(GTK_RESPONSE_YES);
+	Object.assign(dialog.getActionArea().element.style,{padding:'6px 10px 10px 10px',boxSizing:'border-box'});
 	const hbox=new GtkBox({orientation:'horizontal',spacing:6,'border-width':8,visible:true});
 	dialog.getContentArea().packStart(hbox,true,true,0);
 	hbox.packStart(new GtkImage({src:iconUrl,'icon-name':'dialog-question','pixel-size':48,halign:'center',valign:'start',visible:true}),false,false,0);

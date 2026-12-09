@@ -39,6 +39,97 @@ const wrapperProcesses = new Map<number, object>();
 
 const escapeMarkup = (text: string) => text.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', '\'': '&#39;' }[c]!));
 
+const docklikeCss = `
+[name="docklike-plugin"] {
+	height: 100%;
+	max-height: 100%;
+	align-items: stretch;
+	box-sizing: border-box;
+}
+[name="docklike-plugin"] > button.group,
+.vgtk-theme [name="docklike-plugin"] > button.group {
+	height: 100% !important;
+	max-height: 100% !important;
+	min-height: 0 !important;
+	min-width: 26px !important;
+	padding: 0 4px !important;
+	margin: 0 !important;
+	box-sizing: border-box !important;
+	display: inline-flex !important;
+	align-items: center !important;
+	justify-content: center !important;
+	overflow: hidden;
+}
+[name="docklike-plugin"] > button.group img,
+.vgtk-theme [name="docklike-plugin"] > button.group img {
+	width: 18px !important;
+	height: 18px !important;
+	max-width: 18px !important;
+	max-height: 18px !important;
+	object-fit: contain;
+	display: block;
+}
+.xfce-docklike-window,
+.vgtk-theme .xfce-docklike-window {
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #eeeeec)) !important;
+	font-size: 12px;
+	line-height: 1.35;
+	box-sizing: border-box;
+}
+.xfce-docklike-window .menu,
+.vgtk-theme .xfce-docklike-window .menu {
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #eeeeec)) !important;
+	background-color: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #2f343f));
+	border: 1px solid var(--vgtk-color-borders, rgba(255, 255, 255, 0.14));
+	border-radius: 3px;
+	padding: 3px;
+	box-sizing: border-box;
+}
+.xfce-docklike-window .menu_item,
+.vgtk-theme .xfce-docklike-window .menu_item {
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #eeeeec)) !important;
+	border-radius: 2px;
+	cursor: pointer;
+}
+.xfce-docklike-window .menu_item .g-grid,
+.vgtk-theme .xfce-docklike-window .menu_item .g-grid {
+	align-items: center;
+}
+.xfce-docklike-window .menu_item .title,
+.vgtk-theme .xfce-docklike-window .menu_item .title {
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #eeeeec)) !important;
+	font-size: 12px !important;
+	font-weight: 400;
+}
+.xfce-docklike-window .menu_item .title b,
+.vgtk-theme .xfce-docklike-window .menu_item .title b {
+	font-weight: 600;
+	color: inherit !important;
+}
+.xfce-docklike-window .menu_item .g-button,
+.vgtk-theme .xfce-docklike-window .menu_item .g-button {
+	color: inherit !important;
+	min-width: 20px !important;
+	min-height: 20px !important;
+	padding: 2px !important;
+	opacity: 0.78;
+}
+.xfce-docklike-window .menu_item .g-button:hover,
+.vgtk-theme .xfce-docklike-window .menu_item .g-button:hover {
+	opacity: 1;
+}
+`;
+
+function ensureDocklikeStyle(doc: Document | null): void {
+	const head = doc?.head;
+	if (!head || typeof head.querySelector !== 'function') return;
+	if (head.querySelector('style[data-xfce-docklike-css]')) return;
+	const style = doc.createElement('style');
+	style.setAttribute('data-xfce-docklike-css', '');
+	style.textContent = docklikeCss;
+	head.append(style);
+}
+
 // GDK button numbers from DOM ones
 const gdkButton = (button: number) => button === 0 ? GDK_BUTTON_PRIMARY : button === 1 ? GDK_BUTTON_MIDDLE : button === 2 ? GDK_BUTTON_SECONDARY : button + 1;
 
@@ -209,7 +300,7 @@ class DockGroupMenuView {
 		}
 		state.items.forEach((item, i) => this.box.reorderChild(this.items.get(item.windowId)!, i));
 		const theme = this.group.dock.defaultTheme();
-		Object.assign(this.box.element.style, theme ? { margin: '0px', padding: '0px', border: '0px' } : { margin: '', padding: '', border: '' });
+		Object.assign(this.box.element.style, theme ? { margin: '0px', padding: '3px' } : { margin: '', padding: '' });
 		const changed = before !== state.items.map(item => item.windowId).join('\n');
 		if (changed && state.windowsCount < menuThreshold(this.group.dock.state.settings.noWindowsListIfSingle))
 			this.window.hide();
@@ -237,7 +328,18 @@ class DockGroupMenuView {
 		const attach = { x: Math.round(button.left), y: Math.round(button.top), width: Math.round(button.width), height: Math.round(button.height) };
 		const arrow = arrowType(this.group.dock.state.screenPosition, { x: dock.left, y: dock.top }, monitor);
 		const { x: wx, y: wy } = positionWidget(attach, requisition, arrow, monitor);
-		const { x, y } = updatePosition(wx, wy, requisition, attach, this.group.dock.state.mode, monitor);
+		let x = wx;
+		let y = wy;
+		if (this.group.dock.state.mode === 0) {
+			// Anchor cleanly under/over the hovered button, clamped inside monitor bounds
+			const minX = monitor.x + 4;
+			const maxX = Math.max(minX, monitor.x + monitor.width - requisition.width - 4);
+			x = Math.min(Math.max(attach.x, minX), maxX);
+			if (arrow === 'down') y = Math.min(attach.y + attach.height + 2, monitor.y + monitor.height - requisition.height - 4);
+			else if (arrow === 'up') y = Math.max(monitor.y + 4, attach.y - requisition.height - 2);
+		} else {
+			({ x, y } = updatePosition(wx, wy, requisition, attach, this.group.dock.state.mode, monitor));
+		}
 		element.style.left = x + 'px';
 		element.style.top = y + 'px';
 		element.style.visibility = '';
@@ -297,6 +399,14 @@ class DockGroupView {
 		this.button.addCssClass('group');
 		this.label.addCssClass('window_count');
 		this.button.element.style.position = 'relative';
+		Object.assign(this.button.element.style, {
+			height: '100%',
+			maxHeight: '100%',
+			minHeight: '0',
+			padding: '0 4px',
+			margin: '0',
+			boxSizing: 'border-box',
+		});
 		this.canvas = document.createElement('canvas');
 		Object.assign(this.canvas.style, { position: 'absolute', left: '0', top: '0', width: '100%', height: '100%', pointerEvents: 'none' });
 		this.button.element.append(this.canvas);
@@ -526,6 +636,7 @@ export class DocklikeView extends GtkBox {
 
 	constructor(readonly uniqueId: number, state: DockState, readonly host: DocklikeHost) {
 		super({ visible: true, orientation: state.orientation, spacing: state.spacing, name: 'docklike-plugin' });
+		ensureDocklikeStyle(this.element.ownerDocument);
 		this.state = state;
 		document.addEventListener('pointermove', this.trackPointer, true);
 		this.update(state);

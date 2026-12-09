@@ -94,7 +94,7 @@ export async function main(host:NativePortHost,context:NativePortContext):Promis
 		[themes]=await Promise.all([
 			cursorThemes(context.services),
 			settings.init(),
-			host.openView({title:'Mouse and Touchpad',width:500,height:450}),
+			host.openView({title:'Mouse and Touchpad',width:460,height:440}),
 		]);
 	}
 	catch(error){channel.disconnect(signal);settings.dispose();throw error;}

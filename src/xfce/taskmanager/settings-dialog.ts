@@ -25,11 +25,15 @@ export class XtmSettingsDialog {
 		onClose: () => void,
 		private readonly mountTransient?: (dialog: GtkDialog) => () => void,
 	) {
-		this.dialog = new GtkDialog({ title: 'Task Manager Settings', modal: true });
+		this.dialog = new GtkDialog({ title: 'Task Manager Settings', modal: true, 'default-width': 380, 'default-height': 400 });
+		this.dialog.getActionArea().element.style.padding = '6px 12px 12px 12px';
 		const content = this.dialog.getContentArea();
+		Object.assign(content.element.style, { minWidth: '0', minHeight: '0' });
 		const notebook = new GtkNotebook();
+		Object.assign(notebook.element.style, { minWidth: '0', minHeight: '0' });
 		content.packStart(notebook, true, true, 0);
 		const general = new GtkBox({ orientation:'vertical',spacing:12,'border-width':12 });
+		Object.assign(general.element.style, { minWidth: '0', minHeight: '0', overflowY: 'auto', overflowX: 'hidden' });
 		const interfaceFrame = new GtkFrame({ 'shadow-type':'none','label-xalign':0 });
 		interfaceFrame.setLabelWidget(new GtkLabel({label:'<b>Interface</b>','use-markup':true}));
 		const interfaceBox = new GtkBox({orientation:'vertical',spacing:6,'margin-start':12,'margin-top':6});
@@ -65,6 +69,7 @@ export class XtmSettingsDialog {
 		general.packStart(miscFrame, false, true, 0);
 		notebook.appendPage(general, new GtkLabel({ label: 'General' }));
 		const columnBox = new GtkBox({orientation:'vertical','border-width':12});
+		Object.assign(columnBox.element.style, { minWidth: '0', minHeight: '0', overflowY: 'auto', overflowX: 'hidden' });
 		for (const [key, label] of columnOptions) bindToggle(columnBox, key, label);
 		notebook.appendPage(columnBox, new GtkLabel({ label: 'Columns' }));
 

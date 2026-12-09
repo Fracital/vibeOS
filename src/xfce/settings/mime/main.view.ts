@@ -51,11 +51,11 @@ const utilitySections: CategorySection[] = [
 ];
 
 export function createMimeView(context: ViewContext): ViewProgram {
-	const root = new GtkBox({ orientation: 'vertical', spacing: 6, visible: true, vexpand: true, hexpand: true });
-	Object.assign(root.element.style, { height: '100%', padding: '6px', boxSizing: 'border-box' });
+	const root = new GtkBox({ orientation: 'vertical', spacing: 8, visible: true, vexpand: true, hexpand: true });
+	Object.assign(root.element.style, { height: '100%', width: '100%', minWidth: '0', minHeight: '0', padding: '8px 10px 10px 10px', boxSizing: 'border-box', overflow: 'hidden' });
 
 	const notebook = new GtkNotebook({ visible: true, vexpand: true, hexpand: true });
-	notebook.element.style.minHeight = '0';
+	Object.assign(notebook.element.style, { minHeight: '0', minWidth: '0', overflow: 'hidden' });
 	root.packStart(notebook, true, true);
 
 	const combos = new Map<Category, GtkComboBoxText>();
@@ -63,17 +63,21 @@ export function createMimeView(context: ViewContext): ViewProgram {
 
 	const buildCategoryPage = (sections: CategorySection[]): GtkBox => {
 		const page = new GtkBox({ orientation: 'vertical', spacing: 12, visible: true });
-		Object.assign(page.element.style, { padding: '12px' });
+		Object.assign(page.element.style, { padding: '10px 12px', minHeight: '0', minWidth: '0', overflowY: 'auto', overflowX: 'hidden', boxSizing: 'border-box' });
 		for (const sec of sections) {
 			const frame = new GtkFrame({ visible: true, 'shadow-type': 'none' });
+			frame.element.style.minWidth = '0';
 			const titleLabel = new GtkLabel({ visible: true, halign: 'start' });
 			titleLabel.setMarkup('<b>' + sec.title + '</b>');
 			frame.setLabelWidget(titleLabel);
 
 			const grid = new GtkGrid({ 'column-spacing': 12, 'row-spacing': 6, visible: true, 'margin-start': 12, 'margin-top': 6 });
+			Object.assign(grid.element.style, { minWidth: '0', width: '100%', gridTemplateColumns: 'auto minmax(0, 1fr)' });
 			const img = new GtkImage({ 'icon-name': sec.iconName, 'pixel-size': 32, visible: true, valign: 'start' });
 			const desc = new GtkLabel({ label: sec.description, wrap: true, xalign: 0, halign: 'start', visible: true, hexpand: true });
+			Object.assign(desc.element.style, { minWidth: '0', maxWidth: '100%' });
 			const combo = new GtkComboBoxText({ visible: true, hexpand: true });
+			Object.assign(combo.element.style, { minWidth: '0', maxWidth: '100%', width: '100%' });
 			combo.connect('changed', () => {
 				if (syncing) return;
 				const id = combo.getActiveId();
@@ -104,19 +108,21 @@ export function createMimeView(context: ViewContext): ViewProgram {
 	othersPage.packStart(mimeScroll, true, true);
 	notebook.appendPage(othersPage, new GtkLabel({ label: 'Others', visible: true }));
 
-	const actions = new GtkBox({ orientation: 'horizontal', spacing: 6, visible: true });
-	actions.element.style.flexShrink = '0';
+	const actions = new GtkBox({ orientation: 'horizontal', spacing: 8, visible: true });
+	Object.assign(actions.element.style, { flexShrink: '0', padding: '4px 2px 2px 2px' });
 	const helpBtn = new GtkButton({
 		label: 'Help',
 		image: new GtkImage({ 'icon-name': 'help-browser', 'pixel-size': 16, visible: true }),
 		visible: true,
 	});
+	Object.assign(helpBtn.element.style, { minWidth: '72px', flex: '0 0 auto' });
 	helpBtn.connect('clicked', () => context.send('help'));
 	const closeBtn = new GtkButton({
 		label: 'Close',
 		image: new GtkImage({ 'icon-name': 'window-close-symbolic', 'pixel-size': 16, visible: true }),
 		visible: true,
 	});
+	Object.assign(closeBtn.element.style, { minWidth: '72px', flex: '0 0 auto' });
 	closeBtn.connect('clicked', () => context.requestClose());
 	actions.packStart(helpBtn, false, false);
 	actions.packEnd(closeBtn, false, false);

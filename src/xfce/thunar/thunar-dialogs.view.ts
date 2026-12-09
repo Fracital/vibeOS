@@ -18,15 +18,19 @@ import type { ConflictResponse } from './thunar-transfer-job';
 // "Create New Folder", :2848 "New Empty File..."; thunar-application.c create_file)
 export function showCreateFileDialog(context:ViewContext,name:string,iconUrl:string,respond:(name:string|undefined)=>void,folder=false,title=folder?'Create New Folder':'New Empty File...'):()=>void {
 	if(!context.mountTransient){respond(undefined);return()=>{}}
-	const dialog=new GtkDialog({title,modal:true,resizable:false,'default-width':300});
+	const dialog=new GtkDialog({title,modal:true,resizable:false,'default-width':320});
 	const cancel=dialog.addButton('Cancel',-6);
 	const create=dialog.addButton('Create',-5);
 	dialog.setDefaultResponse(-5);
+	Object.assign(dialog.getActionArea().element.style,{padding:'6px 10px 10px 10px',boxSizing:'border-box'});
 	const row=new GtkBox({orientation:'horizontal',spacing:6,'margin-start':6,'margin-end':6,'margin-top':6,'margin-bottom':6});
 	const image=new GtkImage({src:iconUrl,'pixel-size':48});
 	const content=new GtkBox({orientation:'vertical',spacing:3,hexpand:true});
+	content.element.style.minWidth='0';
 	const label=new GtkLabel({label:'Enter the name:',xalign:0});
 	const entry=new GtkEntry({text:name,hexpand:true});
+	Object.assign(entry.element.style,{minWidth:'0',maxWidth:'100%',width:'100%',boxSizing:'border-box'});
+	Object.assign(entry.input.style,{minWidth:'0',width:'100%'});
 	labelSetA11yRelation(label,entry);
 	content.packStart(label);content.packStart(entry);row.packStart(image);row.packStart(content,true,true);dialog.getContentArea().packStart(row,true,true);
 	const valid=()=>{const value=entry.getText();return !!value&&value!=='.'&&value!=='..'&&!value.includes('/')&&!value.includes('\0')&&new TextEncoder().encode(value).length<=255};
@@ -58,11 +62,15 @@ export function showCopyConflictDialog(context:ViewContext,source:string,destina
 export interface SelectPattern { pattern:string;caseSensitive:boolean;matchDiacritics:boolean }
 export function showSelectPatternDialog(context:ViewContext,iconUrl:string,respond:(result:SelectPattern|undefined)=>void):()=>void{
 	if(!context.mountTransient){respond(undefined);return()=>{}}
-	const dialog=new GtkDialog({title:'Select by Pattern',modal:true,'default-width':290});
+	const dialog=new GtkDialog({title:'Select by Pattern',modal:true,'default-width':340});
 	dialog.addButton('Cancel',-6);dialog.addButton('Select',-5);dialog.setDefaultResponse(-5);
+	Object.assign(dialog.getActionArea().element.style,{padding:'6px 10px 10px 10px',boxSizing:'border-box'});
 	const grid=new GtkGrid({'column-spacing':10,'row-spacing':10,'margin-start':6,'margin-end':6,'margin-top':16,'margin-bottom':16});
+	Object.assign(grid.element.style,{gridTemplateColumns:'auto minmax(0, 1fr) auto',width:'100%',minWidth:'0',boxSizing:'border-box'});
 	const label=new GtkLabel({label:'Pattern:','tooltip-text':'Files whose name matches the wildcard pattern you enter will be selected in the main window.'});
-	const entry=new GtkEntry({hexpand:true,'width-chars':25});
+	const entry=new GtkEntry({hexpand:true,'width-chars':20});
+	Object.assign(entry.element.style,{minWidth:'0',maxWidth:'100%',width:'100%',boxSizing:'border-box'});
+	Object.assign(entry.input.style,{minWidth:'0',width:'100%'});
 	labelSetA11yRelation(label,entry);
 	const info=new GtkImage({src:iconUrl,'pixel-size':16,'tooltip-text':'? matches exactly one character,\n* matches any number of characters, including zero.\n\nFor example: *.txt, file??.png, pict\n\nWithout any * or ? wildcards, the pattern will match anywhere in a name. With wildcards, the pattern must match at both the start and the end of a name.'});
 	const sensitive=new GtkCheckButton({label:'Case sensitive',active:false,'tooltip-text':'If enabled, letter case must match the pattern.\nExamp* would match Example.txt and not example.txt'});
@@ -96,13 +104,17 @@ export function showErrorDialog(context:ViewContext,primary:string,secondary:str
 // name), preserve the copied original name, and return only a changed name.
 export function showRenameFileDialog(context:ViewContext,name:string,iconUrl:string,directory:boolean,respond:(name:string|undefined)=>void):()=>void{
 	if(!context.mountTransient){respond(undefined);return()=>{}}
-	const dialog=new GtkDialog({title:'Rename "'+name+'"',modal:true,'default-width':300});
+	const dialog=new GtkDialog({title:'Rename "'+name+'"',modal:true,'default-width':320});
 	dialog.addButton('Cancel',-6);const rename=dialog.addButton('Rename',-5);dialog.setDefaultResponse(-5);
+	Object.assign(dialog.getActionArea().element.style,{padding:'6px 10px 10px 10px',boxSizing:'border-box'});
 	const grid=new GtkGrid({'column-spacing':6,'row-spacing':3,'margin-start':6,'margin-end':6,'margin-top':6,'margin-bottom':6});
+	Object.assign(grid.element.style,{gridTemplateColumns:'auto minmax(0, 1fr)',width:'100%',minWidth:'0',boxSizing:'border-box'});
 	const image=new GtkImage({src:iconUrl,'pixel-size':48,'margin-start':6,'margin-end':6,'margin-top':6,'margin-bottom':6});
 	image.setSizeRequest(48,48);
 	const label=new GtkLabel({label:'Enter the new name:',xalign:0,hexpand:true});
 	const entry=new GtkEntry({text:name,hexpand:true,'max-width-chars':[...name].length});
+	Object.assign(entry.element.style,{minWidth:'0',maxWidth:'100%',width:'100%',boxSizing:'border-box'});
+	Object.assign(entry.input.style,{minWidth:'0',width:'100%'});
 	labelSetA11yRelation(label,entry);
 	grid.attach(image,0,0,1,2);grid.attach(label,1,0);grid.attach(entry,1,1);
 	dialog.getContentArea().packStart(grid,true,true);
@@ -153,6 +165,7 @@ export function showAboutDialog(context:ViewContext,iconUrl:string,finished:()=>
 	const dialog=new GtkDialog({title:'About Thunar',modal:true,resizable:false,'default-width':360});
 	dialog.addButton('Close',-7);
 	dialog.setDefaultResponse(-7);
+	Object.assign(dialog.getActionArea().element.style,{padding:'6px 10px 10px 10px',boxSizing:'border-box'});
 	const body=new GtkBox({orientation:'vertical',spacing:8,'margin-start':20,'margin-end':20,'margin-top':16,'margin-bottom':12});
 	const image=new GtkImage({'icon-name':'org.xfce.thunar','pixel-size':64,halign:'center'});
 	const title=new GtkLabel({label:'Thunar 4.21.7',halign:'center'});

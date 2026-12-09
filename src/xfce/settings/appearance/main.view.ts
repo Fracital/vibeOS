@@ -94,6 +94,17 @@ const appearanceCss = `
 .xfce4-appearance-link-button:hover {
 	opacity: 0.85;
 }
+.vgtk-theme .xfce4-appearance-dialog .dialog-action-area,
+.xfce4-appearance-dialog .dialog-action-area {
+	padding: 6px 12px 12px 12px !important;
+	gap: 8px;
+	box-sizing: border-box;
+}
+.vgtk-theme .xfce4-appearance-dialog .dialog-action-area > button,
+.xfce4-appearance-dialog .dialog-action-area > button {
+	min-width: 72px;
+	flex: 0 0 auto;
+}
 `;
 
 function ensureAppearanceStyle(doc: Document | null): void {
@@ -108,11 +119,18 @@ function ensureAppearanceStyle(doc: Document | null): void {
 
 export function createAppearanceView(context: ViewContext): ViewProgram {
 	const dialog = new GtkDialog({title:'Appearance', visible:true, decorated:false});
+	dialog.addCssClass('xfce4-appearance-dialog');
 	ensureAppearanceStyle(dialog.element.ownerDocument);
 	dialog.element.style.width = '100%';
 	dialog.element.style.height = '100%';
+	dialog.element.style.minWidth = '0';
+	dialog.element.style.minHeight = '0';
 	const content = dialog.getContentArea();
+	content.element.style.minHeight = '0';
+	content.element.style.minWidth = '0';
 	const notebook = new GtkNotebook({visible:true, 'margin-start':6, 'margin-end':6, 'margin-top':6, 'margin-bottom':6});
+	notebook.element.style.minHeight = '0';
+	notebook.element.style.minWidth = '0';
 	content.packStart(notebook,true,true);
 	dialog.addButton('Help',-11);
 	dialog.addButton('Close',-7);
@@ -126,6 +144,7 @@ export function createAppearanceView(context: ViewContext): ViewProgram {
 	function page(label:string):GtkBox {
 		const box = new GtkBox({orientation:'vertical',spacing:6,visible:true,
 			'margin-start':6,'margin-end':6,'margin-top':6,'margin-bottom':6});
+		Object.assign(box.element.style, {minHeight:'0', minWidth:'0', overflowY:'auto', overflowX:'hidden'});
 		notebook.appendPage(box,label);
 		return box;
 	}

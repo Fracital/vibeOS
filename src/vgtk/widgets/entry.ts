@@ -36,11 +36,15 @@ export class GtkEntry extends GtkWidget implements CompletionEntry {
 		super({ text: '', 'placeholder-text': '', editable: true, visibility: true, 'width-chars':-1, 'max-width-chars':-1, ...properties }, node);
 		this.element.style.display = 'inline-flex';
 		this.element.style.position = 'relative';
+		this.element.style.maxWidth = '100%';
+		this.element.style.boxSizing = 'border-box';
+		if (this.getProperty<number>('width-request') < 0) this.element.style.minWidth = '0';
 		installEntryBorderPaint(this.element.ownerDocument);
 		this.input = document.createElement('input');
 		this.input.className = 'g-entry-text';
 		this.input.style.flex = '1 1 auto';
 		this.input.style.minWidth = '0';
+		this.input.style.maxWidth = '100%';
 		// gtk_entry_measure: an ordinary entry requests 150 content pixels,
 		// not the browser's UA-dependent default input size (20ch).
 		this.input.style.width='150px';

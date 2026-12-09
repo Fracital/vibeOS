@@ -351,10 +351,18 @@
 .vibebox-manager .vqt-dialog-footer,
 .vibebox-settings .vqt-dialog-footer,
 .vibebox-wizard .vqt-dialog-footer {
-	padding: 8px 10px;
+	padding: 10px 14px 12px 14px;
 	gap: 8px;
 	border-top: 1px solid var(--gtk-borders, #b8b8b8);
 	background: var(--gtk-bg, #efefef);
+	flex-wrap: wrap;
+}
+
+.vibebox-manager .vqt-dialog-footer > button,
+.vibebox-settings .vqt-dialog-footer > button,
+.vibebox-wizard .vqt-dialog-footer > button {
+	flex: 0 0 auto;
+	min-width: 72px;
 }
 
 /* =========================================================================
@@ -366,7 +374,7 @@
 	flex-direction: column;
 	background: var(--gtk-base, #ffffff);
 	overflow: hidden;
-	min-width: 200px;
+	min-width: 170px;
 	height: 100%;
 }
 
@@ -656,7 +664,7 @@
 /* Real VirtualBox Details Grid & Flat Blue-Tinted Qt Fusion Cards */
 .vibebox-details-grid {
 	display: grid;
-	grid-template-columns: minmax(0, 1fr) 232px;
+	grid-template-columns: minmax(0, 1fr) minmax(160px, 210px);
 	gap: 10px;
 	align-items: start;
 }
@@ -884,12 +892,13 @@
 .vibebox-settings-sidebar {
 	display: flex;
 	flex-direction: column;
-	width: 172px;
-	flex: 0 0 172px;
+	width: 148px;
+	flex: 0 0 148px;
 	background: var(--gtk-base, #ffffff);
 	border: 1px solid var(--gtk-borders, #b8b8b8);
 	border-radius: 0;
 	overflow-y: auto;
+	overflow-x: hidden;
 	padding: 0;
 	gap: 0;
 	user-select: none;
@@ -958,6 +967,7 @@
 	min-height: 0;
 	min-width: 0;
 	overflow-y: auto;
+	overflow-x: hidden;
 	padding: 0;
 	display: flex;
 	flex-direction: column;
@@ -969,11 +979,13 @@
 	align-items: center;
 	gap: 8px;
 	width: 100%;
+	min-width: 0;
 }
 
 .vibebox-slider-row input[type='range'] {
 	flex: 1 1 auto;
-	min-width: 80px;
+	min-width: 60px;
+	max-width: 100%;
 	accent-color: var(--gtk-selected-bg, #3584e4);
 }
 
@@ -983,7 +995,8 @@
 	border: 1px solid var(--gtk-borders, #b8b8b8);
 	background: var(--gtk-base, #ffffff);
 	border-radius: 0;
-	min-width: 185px;
+	min-width: 0;
+	max-width: 100%;
 }
 
 .vibebox-boot-row {
@@ -1717,7 +1730,7 @@
 
 .vibebox-kv-row {
 	display: grid;
-	grid-template-columns: 140px minmax(0, 1fr);
+	grid-template-columns: minmax(90px, 130px) minmax(0, 1fr);
 	gap: 8px;
 	font-size: 11.5px;
 }

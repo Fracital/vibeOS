@@ -93,13 +93,16 @@ export class GtkMenuBar extends GtkContainer {
 			this.element.ownerDocument.defaultView?.addEventListener('blur',()=>{this.deactivate();},{signal:this.grab.signal});
 		}
 		this.selected?.element.removeAttribute('data-vgtk-menu-selected');
+		this.selected?.element.removeAttribute('aria-expanded');
 		this.selected?.getSubmenu()?.popdown();
 		this.selected=item;item.element.setAttribute('data-vgtk-menu-selected','');
+		if(item.getSubmenu())item.element.setAttribute('aria-expanded','true');
 		this.openSubmenu(item);
 	}
 	deactivate():void{
 		if(!this.selected)return;
 		this.selected.element.removeAttribute('data-vgtk-menu-selected');
+		this.selected.element.removeAttribute('aria-expanded');
 		this.selected.getSubmenu()?.popdown();
 		this.selected=undefined;this.keyboardMode=false;
 		this.altDisplay.cancel();

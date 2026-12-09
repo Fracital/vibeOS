@@ -223,13 +223,21 @@ export class GtkDialog extends GtkWindow {
 		super({ 'default-response': -1, 'window-position': 'center-on-parent', ...properties }, 'dialog');
 		const layout = new GtkBox({ orientation: 'vertical', visible: true });
 		layout.element.style.height='100%';layout.element.style.minHeight='0';
+		layout.element.style.minWidth='0';
 		layout.element.style.boxSizing='border-box';
 		this.content = new GtkBox({ orientation: 'vertical', visible: true });
+		this.content.element.classList.add('dialog-content-area');
+		this.content.element.style.flex='1 1 auto';
 		this.content.element.style.minHeight='0';
-		this.content.element.style.overflow='hidden';
+		this.content.element.style.minWidth='0';
+		this.content.element.style.overflow='auto';
+		this.content.element.style.boxSizing='border-box';
 		this.actions = new GtkButtonBox({ orientation: 'horizontal', spacing: 6, visible: true, 'layout-style':'end' });
 		this.actions.element.style.justifyContent = 'flex-end';
-		this.actions.element.classList.add('dialog-action-area');
+		this.actions.element.style.flex='0 0 auto';
+		this.actions.element.style.minWidth='0';
+		this.actions.element.style.boxSizing='border-box';
+		this.actions.element.classList.add('dialog-action-area','g-dialog-actions');
 		layout.packStart(this.content, true, true);
 		// GTK's content vbox owns the action area as well. Preserve the public
 		// content packing API while routing its border-width to the outer vbox.
