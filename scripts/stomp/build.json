@@ -1,6 +1,6 @@
 {
-	"version": "4.2.0-nightly.202612092046.gec2e930",
-	"build": "4.2.0-nightly.202612092046.gec2e930+d5b065b2d711",
-	"commit": "ec2e930ba2ba77f7e91c494ae1e63b5299bf876a",
-	"date": "2026-12-09T20:45:00.000Z"
+	"version": "4.2.0-nightly.202612092126.g238b093",
+	"build": "4.2.0-nightly.202612092126.g238b093+78dbaf6191b9",
+	"commit": "238b093ae348e39d35bd78e1e3b52833bb6ef73b",
+	"date": "2026-12-09T21:25:52.000Z"
 }

@@ -1,5 +1,5 @@
-npm @sysce/stomp@4.2.0-nightly.202612092046.gec2e930
-built from commit ec2e930ba2ba77f7e91c494ae1e63b5299bf876a of https://github.com/Fracital/powerMouse
+npm @sysce/stomp@4.2.0-nightly.202612092126.g238b093
+built from commit 238b093ae348e39d35bd78e1e3b52833bb6ef73b of https://github.com/Fracital/powerMouse
 (dist/ without the source maps, the type declarations and the ES module
 entry points controller.mjs, direct.mjs, omnibox.mjs and snapshot.mjs, which
 vibeOS does not load; rewriter.mjs is included for the standalone portable JS
