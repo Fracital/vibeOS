@@ -277,13 +277,76 @@ interface LibcurlGlobal {
 	fetch(url: string, init?: RequestInit): Promise<Response>;
 }
 
+// scripts/net/libcurl.js defines a top-level `const libcurl`, which is a global
+// lexical binding rather than a property on globalThis.
+declare const libcurl: LibcurlGlobal | undefined;
+
+function getLibcurl(): LibcurlGlobal | undefined {
+	const fromGlobal = (globalThis as unknown as { libcurl?: LibcurlGlobal }).libcurl;
+	if (fromGlobal) return fromGlobal;
+	return typeof libcurl !== 'undefined' ? libcurl : undefined;
+}
+
+let libcurlScriptPromise: Promise<void> | null = null;
 let libcurlReadyPromise: Promise<LibcurlGlobal> | null = null;
 
+function ensureLibcurlScript(): Promise<void> {
+	if (getLibcurl()) return Promise.resolve();
+	if (libcurlScriptPromise) return libcurlScriptPromise;
+	const scriptUrl = assetUrl('/scripts/net/libcurl.js');
+	libcurlScriptPromise = new Promise<void>((resolve, reject) => {
+		const inject = (): void => {
+			if (getLibcurl()) {
+				resolve();
+				return;
+			}
+			const script = document.createElement('script');
+			script.src = scriptUrl;
+			script.onload = () => (getLibcurl() ? resolve() : reject(new Error('libcurl script did not initialize')));
+			script.onerror = () => reject(new Error('libcurl script is missing'));
+			document.head.appendChild(script);
+		};
+		// index.astro loads libcurl.js with defer; wait for the existing tag if the
+		// document is still parsing so we do not execute a second `const libcurl`.
+		const existing = document.querySelector<HTMLScriptElement>('script[src*="scripts/net/libcurl.js"]');
+		if (existing && document.readyState !== 'complete') {
+			let settled = false;
+			const onReady = (): void => {
+				if (settled) return;
+				settled = true;
+				existing.removeEventListener('load', onReady);
+				existing.removeEventListener('error', onError);
+				document.removeEventListener('DOMContentLoaded', onReady);
+				if (getLibcurl()) resolve();
+				else inject();
+			};
+			const onError = (): void => {
+				if (settled) return;
+				settled = true;
+				existing.removeEventListener('load', onReady);
+				existing.removeEventListener('error', onError);
+				document.removeEventListener('DOMContentLoaded', onReady);
+				reject(new Error('libcurl script failed to load'));
+			};
+			existing.addEventListener('load', onReady, { once: true });
+			existing.addEventListener('error', onError, { once: true });
+			document.addEventListener('DOMContentLoaded', onReady, { once: true });
+			return;
+		}
+		inject();
+	}).catch((error: unknown) => {
+		libcurlScriptPromise = null;
+		throw error;
+	});
+	return libcurlScriptPromise;
+}
+
 async function ensureLibcurlFallback(): Promise<LibcurlGlobal> {
-	const lc = (globalThis as unknown as { libcurl?: LibcurlGlobal }).libcurl;
-	if (!lc) throw new Error('libcurl fallback unavailable');
 	if (!libcurlReadyPromise) {
 		libcurlReadyPromise = (async () => {
+			await ensureLibcurlScript();
+			const lc = getLibcurl();
+			if (!lc) throw new Error('libcurl fallback unavailable');
 			if (!lc.ready) {
 				await lc.load_wasm(assetUrl('/scripts/net/libcurl.wasm'));
 			}
@@ -310,12 +373,13 @@ export async function stompFetch(url: string, init: StompFetchInit = {}): Promis
 			if (currentInit.signal?.aborted) throw primaryErr;
 			try {
 				const lc = await ensureLibcurlFallback();
-				res = await lc.fetch(currentUrl, {
-					method: currentInit.method ?? 'GET',
-					headers: currentInit.headers,
-					body: currentInit.body ?? undefined,
-					signal: currentInit.signal,
-				});
+				const fallbackInit: RequestInit = {
+					method: (currentInit.method ?? 'GET').toUpperCase(),
+				};
+				if (currentInit.headers) fallbackInit.headers = currentInit.headers;
+				if (currentInit.body != null) fallbackInit.body = currentInit.body;
+				if (currentInit.signal) fallbackInit.signal = currentInit.signal;
+				res = await lc.fetch(currentUrl, fallbackInit);
 			} catch {
 				throw primaryErr;
 			}

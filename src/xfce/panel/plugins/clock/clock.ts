@@ -188,11 +188,9 @@ export async function findProgramInPath(name: string, env: Readonly<Record<strin
 		}
 	};
 	if (name.includes('/')) return await executable(name) ? name : undefined;
-	for (const dir of (env.PATH ?? '/bin:/usr/bin:.').split(':')) {
-		const path = (dir || '.') + '/' + name;
-		if (await executable(path)) return path;
-	}
-	return undefined;
+	const candidates = (env.PATH ?? '/bin:/usr/bin:.').split(':').map(dir => (dir || '.') + '/' + name);
+	const hits = await Promise.all(candidates.map(async path => (await executable(path)) ? path : undefined));
+	return hits.find(path => path !== undefined);
 }
 
 export class ClockPlugin extends GObject {
@@ -237,13 +235,18 @@ export class ClockPlugin extends GObject {
 	static async create(services: ClockServices, properties: Record<string, unknown>, options: ClockOptions = {}): Promise<ClockPlugin> {
 		const env = services.env ?? {};
 		const fs = services.fs as GuestFs & ZoneFs;
-		const localZone = await guestLocalZone(env, fs);
-		const zones = new Map<string, ClockZone | undefined>();
-		if (typeof properties.timezone === 'string' && properties.timezone) zones.set(properties.timezone, await resolveTimeZone(properties.timezone, env, fs));
+		const tzProp = typeof properties.timezone === 'string' && properties.timezone ? properties.timezone : undefined;
 		const tool = typeof properties['time-config-tool'] === 'string' ? properties['time-config-tool'] : DEFAULT_TIME_CONFIG_TOOL;
-		const programs = new Map<string, string | undefined>();
 		const name = tool ? tool.split(' ')[0] : undefined;
-		if (name !== undefined) programs.set(name, await findProgramInPath(name, env, services.fs));
+		const [localZone, resolvedTz, foundProgram] = await Promise.all([
+			guestLocalZone(env, fs),
+			tzProp ? resolveTimeZone(tzProp, env, fs) : Promise.resolve(undefined),
+			name !== undefined ? findProgramInPath(name, env, services.fs) : Promise.resolve(undefined),
+		]);
+		const zones = new Map<string, ClockZone | undefined>();
+		if (tzProp) zones.set(tzProp, resolvedTz);
+		const programs = new Map<string, string | undefined>();
+		if (name !== undefined) programs.set(name, foundProgram);
 		return new ClockPlugin(properties, {
 			locale: localeFromEnv(env), localZone,
 			resolve: identifier => zones.has(identifier) ? zones.get(identifier) : intlZone(identifier),

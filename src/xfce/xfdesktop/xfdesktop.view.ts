@@ -69,6 +69,8 @@ export class XfdesktopView implements ViewProgram {
 	private dialog?: GtkDialog;
 	private readonly dialogs = new Set<number>();
 	private themeKey?: string;
+	private themeFallback?: boolean;
+	private themeColors?: { foreground: string; background: string };
 	private lastWheelSwitch = 0;
 	menus?: MenuCache;
 
@@ -92,31 +94,37 @@ export class XfdesktopView implements ViewProgram {
 	// install the fallback styling (installStyles' theme-fallback rules, the
 	// fallback_CSS) if the named GTK provider has no XfdesktopIconView rules.
 	// The theme change is also each desktop window's style_updated.
-	private updateTheme(): void {
+	private updateTheme(forceApply = false): void {
 		const provider = document.querySelector<HTMLStyleElement>('style[data-vgtk-theme]');
 		// Other head changes are not a theme change; style_updated would
-		// repaint every backdrop.
+		// repaint every backdrop, and re-probing document.body forces layout.
 		const themeKey = provider ? (provider.dataset.vgtkTheme ?? '') + ':' + (provider.textContent?.length ?? 0) : '';
-		if (themeKey !== this.themeKey) {
+		const changed = themeKey !== this.themeKey;
+		if (!changed && !forceApply) return;
+		if (changed) {
 			const first = this.themeKey === undefined;
 			this.themeKey = themeKey;
+			this.themeFallback = !provider?.textContent?.includes('.g-XfdesktopIconView');
+			this.themeColors = undefined;
 			if (!first) for (const window of this.windows.values()) window.styleUpdated();
 		}
-		const fallback = !provider?.textContent?.includes('.g-XfdesktopIconView');
+		const fallback = this.themeFallback === true;
 		const roots = [this.root, ...[...this.monitors.values()].map(view => view.element.parentElement).filter((root): root is HTMLElement => !!root)];
 		for (const root of roots) root.classList.toggle('theme-fallback', fallback);
 		if (!fallback) return;
-		const probe = document.createElement('div');
-		probe.className = 'vgtk-theme';
-		probe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none';
-		const selected = document.createElement('div');
-		selected.className = 'view selected g-treeview';
-		probe.append(selected);
-		document.body.append(probe);
-		const style = getComputedStyle(selected);
-		const foreground = style.color;
-		const background = style.backgroundColor;
-		probe.remove();
+		if (!this.themeColors) {
+			const probe = document.createElement('div');
+			probe.className = 'vgtk-theme';
+			probe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none';
+			const selected = document.createElement('div');
+			selected.className = 'view selected g-treeview';
+			probe.append(selected);
+			document.body.append(probe);
+			const style = getComputedStyle(selected);
+			this.themeColors = { foreground: style.color, background: style.backgroundColor };
+			probe.remove();
+		}
+		const { foreground, background } = this.themeColors;
 		for (const root of roots) {
 			if (provider && foreground) root.style.setProperty('--xfdesktop-selected-fg', foreground);
 			if (provider && background && background !== 'rgba(0, 0, 0, 0)') root.style.setProperty('--xfdesktop-selected-bg', background);
@@ -155,7 +163,7 @@ export class XfdesktopView implements ViewProgram {
 			} else this.root.append(monitor.element);
 			// The XfceDesktop toplevel's events and placement, on the same element.
 			this.windows.set(id, new XfceDesktopWindowView(monitor.element, id, (type, payload) => this.send(type, payload), { forwardButtons: true }));
-			this.updateTheme();
+			this.updateTheme(true);
 		}
 		return monitor;
 	}

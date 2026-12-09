@@ -16,7 +16,7 @@ import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildRootfsLight } from './rootfs-light.mjs';
+import { buildRootfsLight, mergeRootfsOverlay } from './rootfs-light.mjs';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const demo = resolve(process.env.XFCE_DEMO ?? join(root, '..', 'xfce-demo'));
@@ -1242,7 +1242,7 @@ const stage = (spec) => {
 			return `stage-native: ERROR native port worker: ${error.message}`;
 		}
 	}
-	const chain = [...new Set([...spec.scripts, ...[...peerFiles.keys()].map(peerPath), ...(spec.id==='session' ? ['wasm/xfce/vibeos-session-wasm/tzdata/tzdata.zi','wasm/xfce/vibeos-session-wasm/tzdata/generate.py','wasm/xfce/vibeos-session-wasm/tzdata/README.md'] : []), ...portSources, ...(spec.id==='session' ? ['tooling/rootfs-light.mjs'] : []), self].map((path) => resolve(root, path)))];
+	const chain = [...new Set([...spec.scripts, ...[...peerFiles.keys()].map(peerPath), ...(spec.id==='session' ? ['wasm/xfce/vibeos-session-wasm/tzdata/tzdata.zi','wasm/xfce/vibeos-session-wasm/tzdata/generate.py','wasm/xfce/vibeos-session-wasm/tzdata/README.md'] : []), ...portSources, ...(spec.id==='session' ? ['tooling/rootfs-light.mjs', 'tooling/data/rootfs-extra-themes.pack.gz'] : []), self].map((path) => resolve(root, path)))];
 	const missingScripts = chain.filter((path) => !existsSync(path));
 	if(missingScripts.length)console.log(`stage-native: ${spec.id}: build chain files not found, not listed in the manifest: ${missingScripts.map(display).join(', ')}`);
 	const scripts = chain.filter((path) => existsSync(path)).map((path) => ({ path: display(path), sha256: sha256(path) }));
@@ -1273,7 +1273,9 @@ const stage = (spec) => {
 		}
 		return join(www, name);
 	};
-	const outputs = [...files.map(([name, role]) => ({ path: name, from: fromPath(name), role, builtBy: spec.build[spec.build.length - 1], source: name })), ...portFiles];
+	const extraThemesPack = join(root, 'tooling/data/rootfs-extra-themes.pack.gz');
+	const hasExtraThemes = spec.id === 'session' && existsSync(extraThemesPack) && existsSync(join(www, 'rootfs.json')) && existsSync(join(www, 'rootfs.data'));
+	const outputs = [...files.filter(([name]) => !(hasExtraThemes && (name === 'rootfs.json' || name === 'rootfs.data'))).map(([name, role]) => ({ path: name, from: fromPath(name), role, builtBy: spec.build[spec.build.length - 1], source: name })), ...portFiles];
 	for(const component of components){
 		component.commit ??= gitCommit(component.git);
 		for(const [from, as] of component.texts){
@@ -1286,7 +1288,10 @@ const stage = (spec) => {
 	];
 	try {
 		// level 9 and Node's fixed gzip header (no name, mtime 0) give the same bytes every run
-		for(const [name, role] of spec.compressed ?? [])generated.push({ path: name + '.gz', content: gzipSync(readFileSync(join(www, name)), { level: 9 }), role, builtBy: self });
+		for(const [name, role] of spec.compressed ?? []){
+			if(hasExtraThemes && name === 'rootfs.data') continue;
+			generated.push({ path: name + '.gz', content: gzipSync(readFileSync(join(www, name)), { level: 9 }), role, builtBy: self });
+		}
 	} catch (error) {
 		return busy(`${error.code ?? 'error'} compressing ${error.path ? display(error.path) : 'a build file'}`);
 	}
@@ -1312,7 +1317,19 @@ const stage = (spec) => {
 	// for rootfs.data.gz on 2026-12-02.
 	if(spec.id === 'session' && existsSync(join(www, 'rootfs.json')) && existsSync(join(www, 'rootfs.data'))) {
 		try {
-			const light = buildRootfsLight(JSON.parse(readFileSync(join(www, 'rootfs.json'), 'utf8')), readFileSync(join(www, 'rootfs.data')));
+			let rootIndex = JSON.parse(readFileSync(join(www, 'rootfs.json'), 'utf8'));
+			let rootData = readFileSync(join(www, 'rootfs.data'));
+			if(hasExtraThemes) {
+				const merged = mergeRootfsOverlay(rootIndex, rootData, extraThemesPack);
+				rootIndex = merged.index;
+				rootData = merged.data;
+				generated.push(
+					{ path: 'rootfs.json', content: JSON.stringify(rootIndex), role: 'the index of rootfs.data (with bundled GTK3 and xfwm4 themes)', builtBy: self },
+					{ path: 'rootfs.data', content: rootData, role: 'the read-only root file system of every process: fonts, icons, themes, GSettings schemas, the programs\' data files, /etc and /etc/skel', builtBy: self },
+					{ path: 'rootfs.data.gz', content: gzipSync(rootData, { level: 9 }), role: 'rootfs.data, gzip compressed (read with DecompressionStream)', builtBy: self },
+				);
+			}
+			const light = buildRootfsLight(rootIndex, rootData);
 			generated.push(
 				{ path: 'rootfs-light.json', content: JSON.stringify(light.index), role: 'the index of rootfs-light.data, with the path, mode and size of every file of rootfs.data it left out', builtBy: self },
 				{ path: 'rootfs-light.data', content: light.data, role: 'the files of rootfs.data the all-JS boot reads: fonts, /etc, themes, the mime database, the 16 to 48 px Tango and hicolor icons and the program descriptors', builtBy: self },

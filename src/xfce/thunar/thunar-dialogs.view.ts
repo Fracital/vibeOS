@@ -6,10 +6,14 @@ import { GtkDialog, GtkMessageDialog } from '../../vgtk/widgets/window';
 import { GtkGrid } from '../../vgtk/widgets/grid';
 import { GtkCheckButton } from '../../vgtk/widgets/checkButton';
 import { GtkBox } from '../../vgtk/widgets/box';
+import { GtkButton } from '../../vgtk/widgets/button';
 import { GtkEntry } from '../../vgtk/widgets/entry';
 import { GtkImage } from '../../vgtk/widgets/image';
 import { GtkLabel } from '../../vgtk/widgets/label';
+import { GtkSeparator } from '../../vgtk/widgets/separator';
 import type { ViewContext } from '../../vgtk/shell';
+import { googleDrive, subscribeGoogleDrive, type GoogleDriveStatus } from '../../dom/googleDriveSync';
+import { GOOGLE_DRIVE_ICON_DATA_URI } from './thunar-shortcuts-model';
 import { filenameExtension } from './thunar-util';
 import { labelSetA11yRelation } from './thunar-gtk-extensions.view';
 import type { ConflictResponse } from './thunar-transfer-job';
@@ -66,7 +70,7 @@ export function showSelectPatternDialog(context:ViewContext,iconUrl:string,respo
 	dialog.addButton('Cancel',-6);dialog.addButton('Select',-5);dialog.setDefaultResponse(-5);
 	Object.assign(dialog.getActionArea().element.style,{padding:'6px 10px 10px 10px',boxSizing:'border-box'});
 	const grid=new GtkGrid({'column-spacing':10,'row-spacing':10,'margin-start':6,'margin-end':6,'margin-top':16,'margin-bottom':16});
-	Object.assign(grid.element.style,{gridTemplateColumns:'auto minmax(0, 1fr) auto',width:'100%',minWidth:'0',boxSizing:'border-box'});
+	Object.assign(grid.element.style,{gridTemplateColumns:'auto minmax(0, 1fr) auto',width:'auto',alignSelf:'stretch',minWidth:'0',boxSizing:'border-box'});
 	const label=new GtkLabel({label:'Pattern:','tooltip-text':'Files whose name matches the wildcard pattern you enter will be selected in the main window.'});
 	const entry=new GtkEntry({hexpand:true,'width-chars':20});
 	Object.assign(entry.element.style,{minWidth:'0',maxWidth:'100%',width:'100%',boxSizing:'border-box'});
@@ -108,7 +112,7 @@ export function showRenameFileDialog(context:ViewContext,name:string,iconUrl:str
 	dialog.addButton('Cancel',-6);const rename=dialog.addButton('Rename',-5);dialog.setDefaultResponse(-5);
 	Object.assign(dialog.getActionArea().element.style,{padding:'6px 10px 10px 10px',boxSizing:'border-box'});
 	const grid=new GtkGrid({'column-spacing':6,'row-spacing':3,'margin-start':6,'margin-end':6,'margin-top':6,'margin-bottom':6});
-	Object.assign(grid.element.style,{gridTemplateColumns:'auto minmax(0, 1fr)',width:'100%',minWidth:'0',boxSizing:'border-box'});
+	Object.assign(grid.element.style,{gridTemplateColumns:'auto minmax(0, 1fr)',width:'auto',alignSelf:'stretch',minWidth:'0',boxSizing:'border-box'});
 	const image=new GtkImage({src:iconUrl,'pixel-size':48,'margin-start':6,'margin-end':6,'margin-top':6,'margin-bottom':6});
 	image.setSizeRequest(48,48);
 	const label=new GtkLabel({label:'Enter the new name:',xalign:0,hexpand:true});
@@ -179,6 +183,246 @@ export function showAboutDialog(context:ViewContext,iconUrl:string,finished:()=>
 	dialog.getContentArea().packStart(body,true,true);
 	let closed=false,release:()=>void=()=>{};
 	const close=()=>{if(closed)return;closed=true;release();dialog.destroy();finished()};
+	dialog.connect('response',close);
+	try{release=context.mountTransient(dialog);dialog.present()}
+	catch(error){close();throw error}
+	return close;
+}
+
+// Connect / configure Google Drive (/mnt/gdrive DriveFS + real-time /home/user sync).
+export function showGoogleDriveDialog(
+	context:ViewContext,
+	onOpenDrive:()=>void,
+	finished:()=>void
+):()=>void{
+	if(!context.mountTransient){finished();return()=>{}}
+	const initial=googleDrive.getStatus();
+	const dialog=new GtkDialog({
+		title:initial.connected?'Google Drive':'Connect Google Drive',
+		modal:true,
+		resizable:false,
+		'default-width':440,
+	});
+	dialog.addButton(initial.connected?'Close':'Cancel',-6);
+	dialog.setDefaultResponse(-6);
+	Object.assign(dialog.getActionArea().element.style,{padding:'6px 10px 10px 10px',boxSizing:'border-box'});
+
+	const body=new GtkBox({orientation:'vertical',spacing:10,'margin-start':14,'margin-end':14,'margin-top':12,'margin-bottom':8});
+
+	// Header row with official 48px Google Drive SVG triangle logo.
+	const header=new GtkBox({orientation:'horizontal',spacing:12});
+	const logo=new GtkImage({src:GOOGLE_DRIVE_ICON_DATA_URI,'pixel-size':48,valign:'start'});
+	logo.setSizeRequest(48,48);
+	const headerText=new GtkBox({orientation:'vertical',spacing:3,hexpand:true});
+	const titleLabel=new GtkLabel({label:initial.connected?'Google Drive Connected':'Connect Google Drive',xalign:0});
+	titleLabel.element.style.fontWeight='700';
+	titleLabel.element.style.fontSize='1.08em';
+	const subtitleLabel=new GtkLabel({
+		label:initial.connected
+			?(initial.email?`Signed in as ${initial.email}. Mounted at /mnt/gdrive.`:'Mounted at /mnt/gdrive.')
+			:'Mount your Google Drive at /mnt/gdrive with on-demand DriveFS browsing over Stomp.',
+		xalign:0,
+		wrap:true,
+	});
+	subtitleLabel.element.style.opacity='0.85';
+	headerText.packStart(titleLabel);
+	headerText.packStart(subtitleLabel);
+	header.packStart(logo);
+	header.packStart(headerText,true,true);
+	body.packStart(header);
+
+	// Primary action row: Sign in with Google (or Sync Now / Open / Disconnect when connected).
+	const actionRow=new GtkBox({orientation:'horizontal',spacing:8});
+	const signInBtn=new GtkButton({label:initial.connected?'Re-authenticate with Google':'Sign in with Google'});
+	const syncNowBtn=new GtkButton({label:'Sync /home/user Now',visible:initial.connected});
+	const disconnectBtn=new GtkButton({label:'Disconnect',visible:initial.connected});
+	actionRow.packStart(signInBtn);
+	actionRow.packStart(syncNowBtn);
+	actionRow.packStart(disconnectBtn);
+	body.packStart(actionRow);
+
+	// Real-time /home/user sync checkbox.
+	const syncCheck=new GtkCheckButton({
+		label:'Sync /home/user to Google Drive in real time',
+		active:initial.syncEnabled,
+		'tooltip-text':'Mirrors /home/user into a vibeOS/ folder on Google Drive with a .vibeos-inodes.json sidecar for POSIX modes, symlinks, and timestamps.',
+	});
+	body.packStart(syncCheck);
+
+	// Status feedback line.
+	const statusLabel=new GtkLabel({label:'',xalign:0,wrap:true});
+	statusLabel.element.style.fontSize='0.9em';
+	statusLabel.element.style.opacity='0.85';
+	body.packStart(statusLabel);
+
+	const sep=new GtkSeparator({orientation:'horizontal'});
+	body.packStart(sep);
+
+	// Expandable Advanced section for Custom OAuth Client ID or direct Access Token.
+	let advancedOpen=false;
+	const advancedToggle=new GtkButton({
+		label:'\u25b8 Advanced: Custom OAuth Client ID / Access Token',
+		relief:'none',
+		halign:'start',
+	});
+	body.packStart(advancedToggle);
+
+	const advancedGrid=new GtkGrid({'column-spacing':8,'row-spacing':6,visible:false});
+	Object.assign(advancedGrid.element.style,{gridTemplateColumns:'auto minmax(0, 1fr)',width:'auto',alignSelf:'stretch',minWidth:'0',boxSizing:'border-box'});
+	const clientIdLabel=new GtkLabel({label:'OAuth Client ID:',xalign:0});
+	const clientIdEntry=new GtkEntry({text:initial.clientId,hexpand:true});
+	Object.assign(clientIdEntry.element.style,{minWidth:'0',maxWidth:'100%',width:'100%',boxSizing:'border-box'});
+	Object.assign(clientIdEntry.input.style,{minWidth:'0',width:'100%'});
+
+	const tokenLabel=new GtkLabel({label:'Access Token:',xalign:0});
+	const tokenEntry=new GtkEntry({text:'',hexpand:true,'placeholder-text':'ya29....'});
+	Object.assign(tokenEntry.element.style,{minWidth:'0',maxWidth:'100%',width:'100%',boxSizing:'border-box'});
+	Object.assign(tokenEntry.input.style,{minWidth:'0',width:'100%'});
+
+	const tokenConnectBtn=new GtkButton({label:'Connect with Token',halign:'start'});
+	advancedGrid.attach(clientIdLabel,0,0);
+	advancedGrid.attach(clientIdEntry,1,0);
+	advancedGrid.attach(tokenLabel,0,1);
+	advancedGrid.attach(tokenEntry,1,1);
+	advancedGrid.attach(tokenConnectBtn,1,2);
+	body.packStart(advancedGrid);
+
+	dialog.getContentArea().packStart(body,true,true);
+
+	let closed=false,release:()=>void=()=>{};
+	let activeOAuthCancel:(()=>void)|null=null;
+
+	const setStatusText=(text:string,isError=false):void=>{
+		statusLabel.setProperty('label',text);
+		statusLabel.element.style.color=isError?'#cc241d':'';
+	};
+
+	const refreshFromStatus=(status:GoogleDriveStatus):void=>{
+		titleLabel.setProperty('label',status.connected?(status.mounted?'Google Drive Connected':'Google Drive (Unmounted)'):'Connect Google Drive');
+		if(status.connected){
+			const acct=status.email?`Signed in as ${status.email}. `:'';
+			const mountState=status.mounted?'Mounted at /mnt/gdrive.':'Currently unmounted.';
+			subtitleLabel.setProperty('label',acct+mountState);
+		}else{
+			subtitleLabel.setProperty('label','Mount your Google Drive at /mnt/gdrive with on-demand DriveFS browsing over Stomp.');
+		}
+		signInBtn.setProperty('label',status.connected?'Re-authenticate with Google':'Sign in with Google');
+		syncNowBtn.setProperty('visible',status.connected);
+		disconnectBtn.setProperty('visible',status.connected);
+		if(status.syncStatus==='syncing'){
+			setStatusText('Syncing /home/user with Google Drive (vibeOS/)...');
+		}else if(status.lastError){
+			setStatusText(status.lastError,true);
+		}else if(status.lastSyncAt){
+			setStatusText('Last synced at '+new Date(status.lastSyncAt).toLocaleTimeString());
+		}
+	};
+	refreshFromStatus(initial);
+
+	const unsubStatus=subscribeGoogleDrive(status=>{
+		if(!closed)refreshFromStatus(status);
+	});
+
+	advancedToggle.connect('clicked',()=>{
+		advancedOpen=!advancedOpen;
+		advancedToggle.setProperty('label',(advancedOpen?'\u25be':'\u25b8')+' Advanced: Custom OAuth Client ID / Access Token');
+		advancedGrid.setProperty('visible',advancedOpen);
+	});
+
+	syncCheck.connect('toggled',()=>{
+		const enabled=syncCheck.getActive();
+		if(googleDrive.getStatus().connected){
+			setStatusText(enabled?'Starting /home/user sync to vibeOS/...':'Real-time /home/user sync paused.');
+			void googleDrive.setSyncEnabled(enabled).catch(err=>{
+				if(!closed)setStatusText(err instanceof Error?err.message:String(err),true);
+			});
+		}
+	});
+
+	signInBtn.connect('clicked',()=>{
+		activeOAuthCancel?.();
+		const customClientId=clientIdEntry.getText().trim();
+		const syncEnabled=syncCheck.getActive();
+		setStatusText('Opening Google sign-in window... Waiting for OAuth redirect.');
+		signInBtn.setSensitive(false);
+		const flow=googleDrive.launchOAuthFlow({clientId:customClientId||undefined,syncEnabled});
+		activeOAuthCancel=flow.cancel;
+		void flow.promise.then(
+			()=>{
+				activeOAuthCancel=null;
+				if(closed)return;
+				signInBtn.setSensitive(true);
+				setStatusText('Connected and mounted /mnt/gdrive.');
+				onOpenDrive();
+				close();
+			},
+			(err:unknown)=>{
+				activeOAuthCancel=null;
+				if(closed)return;
+				signInBtn.setSensitive(true);
+				setStatusText(err instanceof Error?err.message:String(err),true);
+			}
+		);
+	});
+
+	tokenConnectBtn.connect('clicked',()=>{
+		const token=tokenEntry.getText().trim();
+		if(!token){
+			setStatusText('Enter a Google OAuth 2.0 access token first.',true);
+			return;
+		}
+		const customClientId=clientIdEntry.getText().trim();
+		const syncEnabled=syncCheck.getActive();
+		setStatusText('Validating token and mounting /mnt/gdrive...');
+		tokenConnectBtn.setSensitive(false);
+		void googleDrive.connectWithToken(token,{clientId:customClientId||undefined,syncEnabled}).then(
+			()=>{
+				if(closed)return;
+				tokenConnectBtn.setSensitive(true);
+				setStatusText('Connected and mounted /mnt/gdrive.');
+				onOpenDrive();
+				close();
+			},
+			(err:unknown)=>{
+				if(closed)return;
+				tokenConnectBtn.setSensitive(true);
+				setStatusText(err instanceof Error?err.message:String(err),true);
+			}
+		);
+	});
+
+	syncNowBtn.connect('clicked',()=>{
+		setStatusText('Syncing /home/user with Google Drive (vibeOS/)...');
+		syncNowBtn.setSensitive(false);
+		void googleDrive.syncHomeNow().then(
+			()=>{
+				if(closed)return;
+				syncNowBtn.setSensitive(true);
+				setStatusText('Sync complete.');
+			},
+			(err:unknown)=>{
+				if(closed)return;
+				syncNowBtn.setSensitive(true);
+				setStatusText(err instanceof Error?err.message:String(err),true);
+			}
+		);
+	});
+
+	disconnectBtn.connect('clicked',()=>{
+		googleDrive.disconnectDrive();
+		setStatusText('Disconnected Google Drive.');
+	});
+
+	const close=()=>{
+		if(closed)return;
+		closed=true;
+		activeOAuthCancel?.();
+		activeOAuthCancel=null;
+		unsubStatus();
+		release();
+		dialog.destroy();
+		finished();
+	};
 	dialog.connect('response',close);
 	try{release=context.mountTransient(dialog);dialog.present()}
 	catch(error){close();throw error}

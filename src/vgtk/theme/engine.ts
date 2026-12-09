@@ -238,7 +238,7 @@ export class ThemeEngine {
 				const imported=/^@import\s+(?:url\(\s*)?["']?([^"'\s)]+)["']?\s*\)?$/i.exec(rule.selector);
 				const color=/^@define-color\s+([\w-]+)\s+([\s\S]+)$/.exec(rule.selector);
 				if(imported)result.push(...await collect(resolvePath(path,imported[1]),[...stack,path]));
-				else if(color)colors.set(color[1],color[2]);
+				else if(color){const name=color[1],val=color[2].trim();if(val!=='@'+name||!colors.has(name))colors.set(name,val);}
 				else result.push({rule,path});
 			}
 			return result;
@@ -278,7 +278,7 @@ export class ThemeEngine {
 						value=value==='dim'?'0.5':value==='none'||value==='initial'?'1':value;
 					}
 					else if(key==='-gtk-icon-source'&&/(?:^|[ >])(?:check|radio)(?=[:.,\s]|$)/.test(selector)&&value==='none'){key='--vgtk-indicator-mask';value='none';}
-					else if(key==='-gtk-icon-source'&&/(?:^|[ >])(?:check|radio)(?=[:.,\s]|$)/.test(selector)&&/^-gtk-recolor\(url\([^)]*\)\)$/.test(value)){key='--vgtk-indicator-mask';value=value.slice(13,-1);}
+					else if(key==='-gtk-icon-source'&&/(?:^|[ >])(?:check|radio)(?=[:.,\s]|$)/.test(selector)&&/^(?:image\(\s*)?-gtk-recolor\((url\([^)]*\))\)/.test(value)){key='--vgtk-indicator-mask';value=/^(?:image\(\s*)?-gtk-recolor\((url\([^)]*\))\)/.exec(value)![1];}
 					else if(key==='-gtk-icon-source'&&/(?:^|[ >])(?:check|radio)(?=[:.,\s]|$)/.test(selector)&&/^-gtk-icontheme\(["']?([^"')]+)["']?\)$/.test(value)){
 						const iconName=/^-gtk-icontheme\(["']?([^"')]+)["']?\)$/.exec(value)?.[1]??'';
 						if(/check/i.test(iconName)){

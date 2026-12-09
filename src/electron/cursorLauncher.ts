@@ -1999,7 +1999,8 @@ function ensureDefaultCursorSettings(): void {
 			const defaultSettings =
 				JSON.stringify(
 					{
-						'window.titleBarStyle': 'native',
+						'window.titleBarStyle': 'custom',
+						'window.controlsStyle': 'custom',
 						'workbench.startupEditor': 'none',
 						'editor.fontFamily':
 							"'JetBrains Mono', 'Jetbrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
@@ -2013,6 +2014,21 @@ function ensureDefaultCursorSettings(): void {
 				) + '\n';
 			files[settingsPath] = btoa(defaultSettings);
 			changed = true;
+		} else {
+			const merged: Record<string, unknown> = { ...existingSettings };
+			let mergedChanged = false;
+			if (!('window.titleBarStyle' in merged) || merged['window.titleBarStyle'] === 'native') {
+				merged['window.titleBarStyle'] = 'custom';
+				mergedChanged = true;
+			}
+			if (!('window.controlsStyle' in merged) || merged['window.controlsStyle'] === 'native') {
+				merged['window.controlsStyle'] = 'custom';
+				mergedChanged = true;
+			}
+			if (mergedChanged) {
+				files[settingsPath] = btoa(JSON.stringify(merged, null, 2) + '\n');
+				changed = true;
+			}
 		}
 
 		if (!parseJsonObjectFromBase64(files[argvPath])) {

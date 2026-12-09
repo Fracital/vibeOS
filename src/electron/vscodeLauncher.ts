@@ -1420,7 +1420,8 @@ function ensureDefaultVscodeSettings(): void {
 			const defaultSettings =
 				JSON.stringify(
 					{
-						'window.titleBarStyle': 'native',
+						'window.titleBarStyle': 'custom',
+						'window.controlsStyle': 'custom',
 						...allDefaults,
 					},
 					null,
@@ -1431,6 +1432,14 @@ function ensureDefaultVscodeSettings(): void {
 		} else {
 			const merged: Record<string, unknown> = { ...existingSettings };
 			let mergedChanged = false;
+			if (!('window.titleBarStyle' in merged) || merged['window.titleBarStyle'] === 'native') {
+				merged['window.titleBarStyle'] = 'custom';
+				mergedChanged = true;
+			}
+			if (!('window.controlsStyle' in merged) || merged['window.controlsStyle'] === 'native') {
+				merged['window.controlsStyle'] = 'custom';
+				mergedChanged = true;
+			}
 			for (const [k, v] of Object.entries(allDefaults)) {
 				if (!(k in merged)) {
 					merged[k] = v;
@@ -1634,7 +1643,7 @@ async function launchVSCodeWebFallback(
 		minHeight: 380,
 		position: 'center',
 		resizable: true,
-		chrome: true,
+		frameless: true,
 		render: (desktopWin) => {
 			desktopWindowRef = desktopWin;
 			// Keep invisible until the VS Code workbench mounts so there is no blank flash.

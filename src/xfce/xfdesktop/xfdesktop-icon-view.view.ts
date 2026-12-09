@@ -493,6 +493,8 @@ export class DomPangoMeasurer implements PangoMeasurer {
 	private readonly box: HTMLElement;
 	private readonly text: HTMLElement;
 	private readonly cache = new Map<string, PangoRectangle>();
+	private readonly charWidths = new Map<number | null, number>();
+	private readonly lineHeights = new Map<number | null, number>();
 
 	constructor(parent: HTMLElement) {
 		this.box = parent.ownerDocument.createElement('div');
@@ -506,6 +508,19 @@ export class DomPangoMeasurer implements PangoMeasurer {
 
 	invalidate(): void {
 		this.cache.clear();
+		this.charWidths.clear();
+		this.lineHeights.clear();
+	}
+
+	lineHeight(fontSize: number | null): number {
+		const cached = this.lineHeights.get(fontSize);
+		if (cached !== undefined) return cached;
+		this.box.style.fontSize = fontSize === null ? '' : fontSize / PANGO_SCALE + 'pt';
+		const computed = getComputedStyle(this.box);
+		const px = parseFloat(computed.fontSize) || 13;
+		const lh = parseFloat(computed.lineHeight) || Math.round(px * 1.2);
+		this.lineHeights.set(fontSize, lh);
+		return lh;
 	}
 
 	private apply(spec: Readonly<PangoLayoutSpec>): void {
@@ -522,10 +537,8 @@ export class DomPangoMeasurer implements PangoMeasurer {
 		const key = JSON.stringify(spec);
 		const cached = this.cache.get(key);
 		if (cached) return { ...cached };
+		const lineHeight = this.lineHeight(spec.fontSize);
 		this.apply(spec);
-		const computed = getComputedStyle(this.box);
-		const fontSize = parseFloat(computed.fontSize) || 13;
-		const lineHeight = parseFloat(computed.lineHeight) || Math.round(fontSize * 1.2);
 		let lines = [...this.text.getClientRects()];
 		if (!lines.length) lines = [new DOMRect(0, 0, 0, lineHeight)];
 		let count = lines.length;
@@ -540,8 +553,12 @@ export class DomPangoMeasurer implements PangoMeasurer {
 	}
 
 	approximateCharWidth(spec: Readonly<PangoLayoutSpec>): number {
+		const cached = this.charWidths.get(spec.fontSize);
+		if (cached !== undefined) return cached;
 		this.apply({ ...spec, text: 'abcdefghijklmnopqrstuvwxyz', width: -1 });
-		return Math.round((this.text.getBoundingClientRect().width / 26) * PANGO_SCALE);
+		const width = Math.round((this.text.getBoundingClientRect().width / 26) * PANGO_SCALE);
+		this.charWidths.set(spec.fontSize, width);
+		return width;
 	}
 
 	dispose(): void {
@@ -645,7 +662,15 @@ export class XfdesktopIconViewDom implements XfdesktopIconViewBackend {
 	readonly remote: XfdesktopIconViewRemote;
 	readonly measurer: DomPangoMeasurer;
 	private readonly abort = new AbortController();
-	private readonly cells = new Map<string, { root: HTMLElement; icon: HTMLElement; image: HTMLImageElement; label: HTMLElement; text: HTMLElement }>();
+	private readonly cells = new Map<string, {
+		root: HTMLElement;
+		icon: HTMLElement;
+		image: HTMLImageElement;
+		overlays: readonly (readonly ['insensitive' | 'selected' | 'prelit', HTMLElement])[];
+		label: HTMLElement;
+		text: HTMLElement;
+		lastSig: string;
+	}>();
 	private readonly decorations: { band: HTMLElement; highlight: HTMLElement; tooltip: HTMLElement };
 	private readonly icons = new Map<string, Pixbuf | null>();
 	private readonly rasters = new Map<string, string | null>();
@@ -711,6 +736,7 @@ export class XfdesktopIconViewDom implements XfdesktopIconViewBackend {
 	styleUpdated(): void {
 		this.stateColors = null;
 		this.measurer.invalidate();
+		for (const cell of this.cells.values()) cell.lastSig = '';
 		this.remote.view.styleUpdated();
 		this.remote.view.invalidateAll(true);
 		this.remote.flushState();
@@ -899,9 +925,10 @@ export class XfdesktopIconViewDom implements XfdesktopIconViewBackend {
 		}, { signal });
 		document.addEventListener('mousemove', event => {
 			if (!this.grabbed && !element.contains(event.target as Node)) return;
-			view.motionNotify({ ...this.point(event), state: gdkEventState(event), time: Math.trunc(event.timeStamp) });
-			this.scheduleTooltip(event);
-			this.remote.flushState();
+			const pt = this.point(event);
+			view.motionNotify({ ...pt, state: gdkEventState(event), time: Math.trunc(event.timeStamp) });
+			this.scheduleTooltip(pt);
+			if (view.definitelyRubberBanding || view.definitelyDragging) this.remote.flushState();
 		}, { signal });
 		element.addEventListener('mouseleave', () => {
 			this.hideTooltip();
@@ -1067,11 +1094,10 @@ export class XfdesktopIconViewDom implements XfdesktopIconViewBackend {
 		});
 	}
 
-	private scheduleTooltip(event: MouseEvent): void {
+	private scheduleTooltip(point: { x: number; y: number }): void {
 		clearTimeout(this.tooltipTimer);
 		const revision = ++this.tooltipRevision;
 		if (!this.remote.view.hasTooltip) return;
-		const point = this.point(event);
 		// gtk-tooltip-timeout
 		this.tooltipTimer = setTimeout(() => void this.showTooltipAt(point.x, point.y, revision), 500);
 	}
@@ -1140,18 +1166,21 @@ export class XfdesktopIconViewDom implements XfdesktopIconViewBackend {
 			flexShrink: '0', objectFit: 'contain', visibility: 'hidden',
 		});
 		icon.append(image);
-		for (const effect of ['insensitive', 'selected', 'prelit']) {
+		const makeOverlay = (effect: 'insensitive' | 'selected' | 'prelit'): readonly [typeof effect, HTMLElement] => {
 			const overlay = document.createElement('div');
 			overlay.className = 'xfdesktop-icon-effect ' + effect;
+			overlay.hidden = true;
 			icon.append(overlay);
-		}
+			return [effect, overlay] as const;
+		};
+		const overlays = [makeOverlay('insensitive'), makeOverlay('selected'), makeOverlay('prelit')] as const;
 		const label = document.createElement('div');
 		const text = document.createElement('span');
 		label.append(text);
 		root.append(icon, label);
 		for (const node of [icon, label]) Object.assign(node.style, { position: 'absolute', boxSizing: 'border-box' });
 		this.element.append(root);
-		cell = { root, icon, image, label, text };
+		cell = { root, icon, image, overlays, label, text, lastSig: '' };
 		this.cells.set(key, cell);
 		return cell;
 	}
@@ -1161,20 +1190,25 @@ export class XfdesktopIconViewDom implements XfdesktopIconViewBackend {
 		const list = this.remote.view.draw();
 		const seen = new Set<string>();
 		const draggable = this.sourceActions !== 0;
+		const focused = this.hasFocus();
 		list.items.forEach((drawn, index) => {
 			if (drawn.key === null) return;
 			seen.add(drawn.key);
 			const cell = this.cell(drawn.key);
+			const row = this.remote.view.model?.row(drawn.key);
+			const ariaLabel = row?.label ?? '';
+			const icon = drawn.icon;
+			const raster = icon ? this.rasterForSurface(icon.surface) : null;
+			const sig = JSON.stringify([index, drawn.selected, ariaLabel, draggable, focused, icon, raster, drawn.iconSlot, drawn.label]);
+			if (cell.lastSig === sig) return;
+			cell.lastSig = sig;
 			cell.root.style.zIndex = String(index + 1);
 			cell.root.setAttribute('aria-selected', String(drawn.selected));
-			const row = this.remote.view.model?.row(drawn.key);
-			cell.root.setAttribute('aria-label', row?.label ?? '');
-			const icon = drawn.icon;
+			cell.root.setAttribute('aria-label', ariaLabel);
 			cell.icon.draggable = draggable;
 			if (icon) {
 				cell.icon.hidden = false;
 				Object.assign(cell.icon.style, { left: icon.clip.x + 'px', top: icon.clip.y + 'px', width: icon.clip.width + 'px', height: icon.clip.height + 'px', overflow: 'hidden' });
-				const raster = this.rasterForSurface(icon.surface);
 				cell.image.dataset.sourceUrl = icon.surface.url;
 				const url = raster ?? icon.surface.url;
 				if (url) {
@@ -1193,8 +1227,7 @@ export class XfdesktopIconViewDom implements XfdesktopIconViewBackend {
 				// update_icon_surface_for_state: multiply by the insensitive
 				// color, 40% of the active color atop, color dodge by 0.2 gray,
 				// each masked by the icon's own alpha.
-				for (const overlay of cell.icon.querySelectorAll<HTMLElement>('.xfdesktop-icon-effect')) {
-					const effect = overlay.classList.contains('insensitive') ? 'insensitive' : overlay.classList.contains('selected') ? 'selected' : 'prelit';
+				for (const [effect, overlay] of cell.overlays) {
 					const on = !raster && icon.surface.effects[effect];
 					overlay.hidden = !on;
 					if (!on) continue;
@@ -1221,14 +1254,14 @@ export class XfdesktopIconViewDom implements XfdesktopIconViewBackend {
 					width: slot.width + 'px', height: slot.height + 'px',
 					flexShrink: '0', objectFit: 'contain', visibility: 'hidden', opacity: '1',
 				});
-				for (const overlay of cell.icon.querySelectorAll<HTMLElement>('.xfdesktop-icon-effect')) overlay.hidden = true;
+				for (const [, overlay] of cell.overlays) overlay.hidden = true;
 			} else {
 				cell.icon.hidden = true;
 			}
 			const label = drawn.label;
 			cell.label.hidden = label === null;
 			cell.label.draggable = draggable;
-			if (label) this.paintLabel(cell.label, cell.text, label);
+			if (label) this.paintLabel(cell.label, cell.text, label, focused);
 		});
 		for (const [key, cell] of this.cells) {
 			if (seen.has(key)) continue;
@@ -1244,13 +1277,13 @@ export class XfdesktopIconViewDom implements XfdesktopIconViewBackend {
 
 	// xfdesktop_cell_renderer_icon_label_render's background, frame, focus
 	// and layout, as one box with the layout inside its padding.
-	private paintLabel(node: HTMLElement, text: HTMLElement, render: XfdesktopIconLabelRender): void {
+	private paintLabel(node: HTMLElement, text: HTMLElement, render: XfdesktopIconLabelRender, focused: boolean): void {
 		const flags = render.flags;
 		node.className = 'g-XfdesktopIconView view cell label';
 		node.classList.toggle('selected', (flags & GtkCellRendererState.Selected) !== 0);
 		node.classList.toggle('prelight', (flags & GtkCellRendererState.Prelit) !== 0);
 		node.classList.toggle('insensitive', (flags & GtkCellRendererState.Insensitive) !== 0);
-		node.classList.toggle('backdrop', !this.hasFocus());
+		node.classList.toggle('backdrop', !focused);
 		const { box, layout } = render;
 		const xpad = render.layoutX - box.x, ypad = render.layoutY - box.y;
 		Object.assign(node.style, {
@@ -1261,7 +1294,7 @@ export class XfdesktopIconViewDom implements XfdesktopIconViewBackend {
 		});
 		const attributes = layout.attributes;
 		const fg = attributes.foreground;
-		const lines = layout.ellipsize !== 'none' && layout.height >= 0 ? Math.max(1, Math.floor(layout.height / PANGO_SCALE / (parseFloat(getComputedStyle(node).lineHeight) || 16))) : 0;
+		const lines = layout.ellipsize !== 'none' && layout.height >= 0 ? Math.max(1, Math.floor(layout.height / PANGO_SCALE / (this.measurer.lineHeight(layout.fontSize) || 16))) : 0;
 		text.textContent = layout.text;
 		Object.assign(text.style, {
 			display: '-webkit-box', webkitBoxOrient: 'vertical', overflow: 'hidden',

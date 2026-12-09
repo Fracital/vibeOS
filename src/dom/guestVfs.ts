@@ -3,6 +3,21 @@
 // Dusk's mount table. This is a JavaScript emulation for browser workers.
 // There is no Linux VFS, no real uid switching and no device drivers.
 import { blockInfo, blockSnapshot, blockPath, blockRdev, openBlock, type BlockLease } from './nativeBlock';
+import {
+	getHostProcess,
+	getHostProcessCpuTotals,
+	getHostProcessRssBytes,
+	listHostProcesses,
+} from './hostProcessRegistry';
+import { GDRIVE_MOUNT_PATH, type DriveMountProvider } from './googleDriveSync';
+import {
+	WALLPAPER_GUEST_DIR,
+	getBuiltinWallpaperFile,
+	isBuiltinWallpaperSubdir,
+	listBuiltinWallpaperDir,
+	prefetchDefaultWallpaper,
+	readBuiltinWallpaperBytes,
+} from './builtinWallpapers.mjs';
 import type { FSBackend, ProcessManager } from '@nightnetwork/dusk';
 import {
 	fsError,
@@ -63,6 +78,8 @@ export interface GuestVfs {
 	processState: (pid: number) => ProcessState;
 	// Batch write UTF-8 files, coalescing persistent OPFS paths into one journal publish.
 	writeTextBatch?(entries: ReadonlyArray<readonly [path: string, text: string]>): Promise<void>;
+	// Register or clear the /mnt/gdrive DriveFS provider.
+	mountDrive?(provider: DriveMountProvider | null): void;
 }
 
 const HOME = '/home/user';
@@ -76,7 +93,7 @@ const O_NOFOLLOW = 0o400000;
 const O_TRUNC = 512;
 const O_APPEND = 1024;
 
-type Area = 'persistent' | 'memory' | 'home' | 'proc' | 'dev' | 'sys' | 'bin';
+type Area = 'persistent' | 'memory' | 'home' | 'proc' | 'dev' | 'sys' | 'bin' | 'gdrive';
 interface Meta {
 	mode?: number;
 	uid?: number;
@@ -96,6 +113,8 @@ interface VirtualHandle {
 	bytes: Uint8Array;
 	device?: string;
 	block?: BlockLease;
+	driveRelPath?: string;
+	dirty?: boolean;
 	flags?: number;
 	closed: boolean;
 }
@@ -165,12 +184,16 @@ const sysTree = (): Record<string, string | null> => {
 };
 
 export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, persistent: GuestFsBackend): GuestVfs => {
+	prefetchDefaultWallpaper();
 	const base = { ...layout } as FSBackend & {renameNoReplace(from:string,to:string,caller?:FSCaller):Promise<void>};
 	const meta = new Map<string, Meta>([['/etc/mtab',{target:'/proc/self/mounts',mode:0o777,uid:0,gid:0}]]);
 	const umasks = new Map<number, number>();
 	const handles = new Map<number, VirtualHandle>();
 	let nextHandle = 0x40000000;
 	const bootTime = performance.timeOrigin;
+	let driveMount: DriveMountProvider | null = null;
+	let stopDriveSub: (() => void) | null = null;
+	const extraSubscribers = new Set<(event: { type: string; path: string }) => void>();
 
 	const callerPid = (caller?: FSCaller): number => (caller && Number.isSafeInteger(caller.pid) ? caller.pid : 0);
 	// Calls without a caller come from the kernel itself and are privileged.
@@ -178,6 +201,7 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 	const uidOf = (caller?: FSCaller): number => (caller ? GUEST_UID : 0);
 	const areaOf = (path: string): Area => {
 		if (under(path, HOME) || under(path, PROJECT)) return 'persistent';
+		if (driveMount?.isMounted() && under(path, GDRIVE_MOUNT_PATH)) return 'gdrive';
 		if (under(path, '/proc')) return 'proc';
 		if (under(path, '/dev')) return 'dev';
 		if (under(path, '/sys')) return 'sys';
@@ -185,6 +209,7 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 		if (path === '/home') return 'home';
 		return 'memory';
 	};
+	const driveRel = (path: string): string => path.slice(GDRIVE_MOUNT_PATH.length) || '/';
 	const backendPath = (path: string): string => (under(path, PROJECT) ? path : path.slice(HOME.length) || '/');
 	// Errors from the persistent store name store paths; report guest paths.
 	const guestPathOf = (path: string): string => (under(path, PROJECT) ? path : path === '/' ? HOME : HOME + path);
@@ -226,9 +251,13 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 				if (path === '/proc/self') return callerPid(caller) > 0 ? String(callerPid(caller)) : undefined;
 				if (path === '/proc/mounts') return 'self/mounts';
 				const match = /^\/proc\/(\d+)\/(cwd|exe)$/.exec(path);
-				const record = match ? manager.getProcessRecord(Number(match[1])) : undefined;
-				if (!match || !record) return undefined;
-				return match[2] === 'cwd' ? record.cwd : record.execPath;
+				if (!match) return undefined;
+				const pid = Number(match[1]);
+				const record = manager.getProcessRecord(pid);
+				if (record) return match[2] === 'cwd' ? record.cwd : record.execPath;
+				const host = getHostProcess(pid);
+				if (!host) return undefined;
+				return match[2] === 'cwd' ? host.cwd : host.execPath;
 			}
 			default:
 				return undefined;
@@ -295,6 +324,8 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 				return path === '/dev' ? { mode: 0o755, uid: 0, gid: 0 } : { mode: 0o666, uid: 0, gid: 0 };
 			case 'home':
 				return { mode: 0o755, uid: 0, gid: 0 };
+			case 'gdrive':
+				return { mode: directory ? 0o755 : 0o644, uid: GUEST_UID, gid: GUEST_GID };
 			default:
 				return { mode: directory ? 0o555 : 0o444, uid: 0, gid: 0 };
 		}
@@ -358,11 +389,20 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 	// /proc
 	const processName = (pid: number): string => {
 		const record = manager.getProcessRecord(pid);
-		const name = record?.title || record?.argv0 || 'unknown';
-		return (name.split('/').pop() || name).slice(0, 15);
+		if (record) {
+			const name = record.title || record.argv0 || 'unknown';
+			return (name.split('/').pop() || name).slice(0, 15);
+		}
+		const host = getHostProcess(pid);
+		if (host) return host.comm.slice(0, 15);
+		return 'unknown';
 	};
-	const state = (pid: number, caller?: FSCaller): ProcessState =>
-		pid === callerPid(caller) ? 'R' : vfs.processState(pid);
+	const state = (pid: number, caller?: FSCaller): ProcessState => {
+		if (pid === callerPid(caller)) return 'R';
+		const host = getHostProcess(pid);
+		if (host) return host.state;
+		return vfs.processState(pid);
+	};
 	const stateLabel: Record<ProcessState, string> = { R: 'R (running)', S: 'S (sleeping)', T: 'T (stopped)' };
 	const procTop = (): Record<string, () => string> => ({
 		cpuinfo: () => {
@@ -382,14 +422,18 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 		filesystems: () => 'nodev\tproc\nnodev\tsysfs\nnodev\tdevtmpfs\nnodev\ttmpfs\nnodev\topfs\n',
 		loadavg: () => {
 			const pids = manager.activePids();
-			return '0.00 0.00 0.00 1/' + pids.length + ' ' + Math.max(0, ...pids) + '\n';
+			const hosts = listHostProcesses();
+			const allPids = [...pids, ...hosts.map((h) => h.pid)];
+			const running = 1 + hosts.filter((h) => h.state === 'R').length;
+			return '0.00 0.00 0.00 ' + running + '/' + allPids.length + ' ' + Math.max(0, ...allPids) + '\n';
 		},
 		meminfo: () => {
 			const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 4;
 			const heap =
 				(performance as Performance & { memory?: { usedJSHeapSize: number } }).memory?.usedJSHeapSize ?? 0;
+			const hostRss = getHostProcessRssBytes();
 			const total = Math.round(memory * 1024 * 1024);
-			const available = Math.max(0, total - Math.round(heap / 1024));
+			const available = Math.max(0, total - Math.round((heap + hostRss) / 1024));
 			const row = (name: string, value: number): string =>
 				(name + ':').padEnd(16) + String(value).padStart(10) + ' kB\n';
 			return (
@@ -409,13 +453,32 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 				'dusk-bin /bin dusk-bin ro 0 0',
 				'opfs ' + HOME + ' opfs rw 0 0',
 				'opfs ' + PROJECT + ' opfs rw 0 0',
+				...(driveMount?.isMounted() ? ['gdrive ' + GDRIVE_MOUNT_PATH + ' fuse.drivefs rw,nosuid,nodev 0 0'] : []),
 			].join('\n') + '\n' + blockSnapshot().mounts,
-		stat: () =>
-			'btime ' +
-			Math.floor(bootTime / 1000) +
-			'\nprocesses ' +
-			manager.activePids().length +
-			'\nprocs_running 1\n',
+		stat: () => {
+			const cores = Math.max(1, navigator.hardwareConcurrency || 1);
+			const hostCpu = getHostProcessCpuTotals();
+			const user = Math.floor(hostCpu.userMicros / 10000);
+			const system = Math.floor(hostCpu.systemMicros / 10000);
+			const capacity = Math.floor(((Date.now() - bootTime) * cores) / 10);
+			const idle = Math.max(0, capacity - user - system);
+			const totalProcs = manager.activePids().length + listHostProcesses().length;
+			return (
+				'cpu  ' +
+				user +
+				' 0 ' +
+				system +
+				' ' +
+				idle +
+				' 0 0 0 0 0 0\nbtime ' +
+				Math.floor(bootTime / 1000) +
+				'\nprocesses ' +
+				totalProcs +
+				'\nprocs_running ' +
+				(1 + hostCpu.runningCount) +
+				'\n'
+			);
+		},
 		uptime: () => ((Date.now() - bootTime) / 1000).toFixed(2) + ' 0.00\n',
 		version: () => 'vibeOS version 0.1.0 (browser worker userspace, not a Linux kernel) #1\n',
 	});
@@ -427,7 +490,12 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 	};
 	const procDirs = new Set(['/proc', '/proc/sys', '/proc/sys/kernel']);
 	const pidFiles: Record<string, (pid: number, caller?: FSCaller) => string> = {
-		cmdline: (pid) => (manager.getProcessRecord(pid)?.argv ?? []).join('\0') + '\0',
+		cmdline: (pid) => {
+			const record = manager.getProcessRecord(pid);
+			if (record) return (record.argv ?? []).join('\0') + '\0';
+			const host = getHostProcess(pid);
+			return (host?.cmdline ?? []).join('\0') + '\0';
+		},
 		comm: (pid) => processName(pid) + '\n',
 		environ: (pid, caller) => {
 			if (callerPid(caller) !== pid) throw fsError('EACCES', 'open', '/proc/' + pid + '/environ');
@@ -438,30 +506,121 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 			);
 		},
 		stat: (pid, caller) => {
-			const record = manager.getProcessRecord(pid)! as ReturnType<ProcessManager['getProcessRecord']> & {
-				nice?:number;threadCount?:number;userMicros?:number;systemMicros?:number;childUserMicros?:number;childSystemMicros?:number;
-			};
-			const ticks=Math.max(0,Math.floor((record!.startTime-bootTime)/10)),nice=record!.nice??0;
-			const clock=(us?:number)=>Math.floor((us??0)/10000);
-			return [pid,'('+processName(pid)+')',state(pid,caller),record!.ppid,record!.pgid,record!.pgid,
-				0,-1,0,0,0,0,0,clock(record!.userMicros),clock(record!.systemMicros),
-				clock(record!.childUserMicros),clock(record!.childSystemMicros),20+nice,nice,record!.threadCount??0,0,ticks,0,0].join(' ')+'\n';
-		},
-		status: (pid, caller) => {
-			const record = manager.getProcessRecord(pid)!;
+			const clock = (us?: number) => Math.floor((us ?? 0) / 10000);
+			const record = manager.getProcessRecord(pid) as
+				| (NonNullable<ReturnType<ProcessManager['getProcessRecord']>> & {
+						nice?: number;
+						threadCount?: number;
+						userMicros?: number;
+						systemMicros?: number;
+						childUserMicros?: number;
+						childSystemMicros?: number;
+				  })
+				| undefined;
+			if (record) {
+				const ticks = Math.max(0, Math.floor((record.startTime - bootTime) / 10));
+				const nice = record.nice ?? 0;
+				return (
+					[
+						pid,
+						'(' + processName(pid) + ')',
+						state(pid, caller),
+						record.ppid,
+						record.pgid,
+						record.pgid,
+						0,
+						-1,
+						0,
+						0,
+						0,
+						0,
+						0,
+						clock(record.userMicros),
+						clock(record.systemMicros),
+						clock(record.childUserMicros),
+						clock(record.childSystemMicros),
+						20 + nice,
+						nice,
+						record.threadCount ?? 0,
+						0,
+						ticks,
+						0,
+						0,
+					].join(' ') + '\n'
+				);
+			}
+			const host = getHostProcess(pid)!;
+			const ticks = Math.max(0, Math.floor((host.startTime - bootTime) / 10));
 			return (
 				[
-					'Name:\t' + processName(pid),
-					'Umask:\t' + umaskOf(pid).toString(8).padStart(4, '0'),
-					'State:\t' + stateLabel[state(pid, caller)],
+					pid,
+					'(' + host.comm.slice(0, 15) + ')',
+					host.state,
+					host.ppid,
+					host.pgid,
+					host.pgid,
+					0,
+					-1,
+					0,
+					0,
+					0,
+					0,
+					0,
+					clock(host.userMicros),
+					clock(host.systemMicros),
+					0,
+					0,
+					20 + host.nice,
+					host.nice,
+					host.threadCount,
+					0,
+					ticks,
+					host.vsizeBytes,
+					Math.floor(host.rssBytes / 65536),
+				].join(' ') + '\n'
+			);
+		},
+		statm: (pid) => {
+			const host = getHostProcess(pid);
+			if (host) return Math.ceil(host.vsizeBytes / 65536) + ' ' + Math.floor(host.rssBytes / 65536) + ' 0 0 0 0 0\n';
+			return '0 0 0 0 0 0 0\n';
+		},
+		status: (pid, caller) => {
+			const record = manager.getProcessRecord(pid);
+			if (record) {
+				return (
+					[
+						'Name:\t' + processName(pid),
+						'Umask:\t' + umaskOf(pid).toString(8).padStart(4, '0'),
+						'State:\t' + stateLabel[state(pid, caller)],
+						'Tgid:\t' + pid,
+						'Pid:\t' + pid,
+						'PPid:\t' + record.ppid,
+						'TracerPid:\t0',
+						'Uid:\t1000\t1000\t1000\t1000',
+						'Gid:\t1000\t1000\t1000\t1000',
+						'Groups:\t1000',
+						'Threads:\t1',
+					].join('\n') + '\n'
+				);
+			}
+			const host = getHostProcess(pid)!;
+			return (
+				[
+					'Name:\t' + host.comm.slice(0, 15),
+					'Umask:\t0022',
+					'State:\t' + stateLabel[host.state],
 					'Tgid:\t' + pid,
 					'Pid:\t' + pid,
-					'PPid:\t' + record.ppid,
+					'PPid:\t' + host.ppid,
 					'TracerPid:\t0',
 					'Uid:\t1000\t1000\t1000\t1000',
 					'Gid:\t1000\t1000\t1000\t1000',
 					'Groups:\t1000',
-					'Threads:\t1',
+					'VmSize:\t' + Math.round(host.vsizeBytes / 1024) + ' kB',
+					'VmRSS:\t' + Math.round(host.rssBytes / 1024) + ' kB',
+					'Threads:\t' + host.threadCount,
+					'VibeosRuntime:\t' + host.runtime,
 				].join('\n') + '\n'
 			);
 		},
@@ -470,7 +629,7 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 		const match = /^\/proc\/(\d+)(?:\/(.*))?$/.exec(path);
 		if (!match) return null;
 		const pid = Number(match[1]);
-		return manager.getProcessRecord(pid) ? { pid, rest: match[2] ?? '' } : null;
+		return manager.getProcessRecord(pid) || getHostProcess(pid) ? { pid, rest: match[2] ?? '' } : null;
 	};
 	const procRead = (path: string, caller?: FSCaller): string => {
 		if(/^\/proc\/(?:self|\d+)\/mounts$/.test(path))return procTop().mounts();
@@ -499,10 +658,15 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 		throw fsError('ENOENT', 'stat', path);
 	};
 	const procList = (path: string): string[] => {
-		if (path === '/proc')
-			return [...Object.keys(procTop()), 'self', 'sys', ...manager.activePids().map(String)].sort((a, b) =>
+		if (path === '/proc') {
+			const pids = new Set<string>([
+				...manager.activePids().map(String),
+				...listHostProcesses().map((host) => String(host.pid)),
+			]);
+			return [...Object.keys(procTop()), 'self', 'sys', ...pids].sort((a, b) =>
 				a.localeCompare(b, 'en', { numeric: true })
 			);
+		}
 		if (path === '/proc/sys') return ['kernel'];
 		if (path === '/proc/sys/kernel') return Object.keys(procSys).map(baseOf).sort();
 		const entry = procPid(path);
@@ -600,6 +764,8 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 		switch (areaOf(path)) {
 			case 'persistent':
 				return persistent.lstat(backendPath(path));
+			case 'gdrive':
+				return driveMount!.stat(driveRel(path));
 			case 'proc':
 				return procStat(path, caller);
 			case 'dev':
@@ -614,10 +780,14 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 			}
 			default: {
 				if(path==='/etc/mtab')return synthetic(path,S_IFLNK,0o777,17);
+				const wpFile = getBuiltinWallpaperFile(path);
+				if (wpFile) return synthetic(path, S_IFREG, 0o644, wpFile.size);
+				if (isBuiltinWallpaperSubdir(path)) return synthetic(path, S_IFDIR, 0o755);
 				let raw;
 				try {
 					raw = await base.stat(path, caller);
 				} catch (error) {
+					if (path === WALLPAPER_GUEST_DIR) return synthetic(path, S_IFDIR, 0o755);
 					throw (error as { code?: string }).code ? error : fsError('ENOENT', syscall, path);
 				}
 				const entry = meta.get(path) ?? {};
@@ -676,6 +846,23 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 
 	const vfs: GuestVfs = {
 		processState: () => 'S',
+		mountDrive: (provider) => {
+			stopDriveSub?.();
+			stopDriveSub = null;
+			driveMount = provider;
+			if (provider) {
+				stopDriveSub = provider.subscribe((mutation) => {
+					const guestPath = mutation.path === '/' ? GDRIVE_MOUNT_PATH : GDRIVE_MOUNT_PATH + mutation.path;
+					for (const listener of extraSubscribers) {
+						try {
+							listener({ type: mutation.type, path: guestPath });
+						} catch {
+							// isolate subscriber failures
+						}
+					}
+				});
+			}
+		},
 		writeTextBatch: async (entries) => {
 			if (!entries.length) return;
 			const opfs: Array<readonly [string, string]> = [];
@@ -702,6 +889,7 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 				const total=estimate.quota,free=Math.max(0,total-estimate.usage);
 				return {...unknown,totalBytes:total,freeBytes:free,availableBytes:free,usedBytes:estimate.usage,capacityScope:'origin'};
 			}
+			if(area==='gdrive'&&driveMount)return driveMount.statfs();
 			if(area==='proc'||area==='sys'||area==='dev')return {...unknown,totalBytes:0,freeBytes:0,availableBytes:0,usedBytes:0,capacityScope:'mount'};
 			// Dusk's ephemeral memory backend has no defined volume capacity.
 			return unknown;
@@ -763,6 +951,10 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 		renameNoReplace: async (from, to, caller) => {
 			const source = resolveEntry(from, caller, 'rename');
 			const destination = resolveEntry(to, caller, 'rename');
+			if (areaOf(source) === 'gdrive' && areaOf(destination) === 'gdrive') {
+				await driveMount!.rename(driveRel(source), driveRel(destination), true);
+				return;
+			}
 			for (const path of [source, destination]) {
 				const area = areaOf(path);
 				if (area !== 'persistent' && area !== 'memory') readOnly(path, 'rename');
@@ -812,6 +1004,12 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 	// filesystem (IPC handlers, host binaries, vibeOS apps) sees one view.
 	layout.readFile = async (path, caller) => {
 		const target = resolve(path, true, caller, 'open');
+		if (areaOf(target) === 'gdrive') {
+			return new TextDecoder().decode(await driveMount!.readFileBytes(driveRel(target)));
+		}
+		if (getBuiltinWallpaperFile(target)) {
+			return new TextDecoder().decode(await readBuiltinWallpaperBytes(target));
+		}
 		const bytes = syntheticBytes(target, caller);
 		if (bytes) return areaOf(target) === 'dev' ? latin(bytes) : new TextDecoder().decode(bytes);
 		demand(target, 4, caller, 'open');
@@ -819,6 +1017,12 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 	};
 	layout.readFileBytes = async (path, caller) => {
 		const target = resolve(path, true, caller, 'open');
+		if (areaOf(target) === 'gdrive') {
+			return driveMount!.readFileBytes(driveRel(target));
+		}
+		if (getBuiltinWallpaperFile(target)) {
+			return readBuiltinWallpaperBytes(target);
+		}
 		const bytes = syntheticBytes(target, caller);
 		if (bytes) return bytes;
 		demand(target, 4, caller, 'open');
@@ -863,9 +1067,17 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 		if (fresh) await created(target, caller, false);
 	};
 	layout.writeFile = (path, data, caller) =>
-		writeWith(path, caller, (target) => base.writeFile(target, data, caller));
+		writeWith(path, caller, (target) =>
+			areaOf(target) === 'gdrive'
+				? driveMount!.writeFileBytes(driveRel(target), encoder.encode(data))
+				: base.writeFile(target, data, caller)
+		);
 	layout.writeFileBytes = (path, data, caller) =>
-		writeWith(path, caller, (target) => base.writeFileBytes(target, data, caller));
+		writeWith(path, caller, (target) =>
+			areaOf(target) === 'gdrive'
+				? driveMount!.writeFileBytes(driveRel(target), data)
+				: base.writeFileBytes(target, data, caller)
+		);
 	// O_APPEND semantics: concurrent appenders never lose each other's data.
 	// The persistent store appends under its exclusive lock; memory files
 	// are serialized per path on this thread.
@@ -901,6 +1113,8 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 	layout.readdir = async (path, caller) => {
 		const target = resolve(path, true, caller, 'scandir');
 		switch (areaOf(target)) {
+			case 'gdrive':
+				return driveMount!.readdir(driveRel(target));
 			case 'proc':
 				return procList(target);
 			case 'sys':
@@ -919,9 +1133,21 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 				return [...new Set(names.filter((name) => !name.includes('/')))].sort();
 			}
 			default: {
+				if (isBuiltinWallpaperSubdir(target)) return listBuiltinWallpaperDir(target)!;
+				if (target === WALLPAPER_GUEST_DIR) {
+					let names: string[] = [];
+					try {
+						names = await base.readdir(target, caller);
+					} catch {
+						// /usr/share/backgrounds/xfce may only exist in the native rootfs
+					}
+					const extra = listBuiltinWallpaperDir(target) ?? [];
+					return [...new Set([...names, ...extra])].sort();
+				}
 				demand(target, 4, caller, 'scandir', true);
 				const names = await base.readdir(target, caller);
 				if(target==='/etc')return [...new Set([...names,'mtab'])].sort();
+				if(target==='/mnt'&&driveMount?.isMounted())return [...new Set([...names,'gdrive'])].sort();
 				if (target !== '/') return names;
 				return [...new Set([...names, 'bin', 'dev', 'home', 'proc', 'project', 'sys', 'tmp'])].sort();
 			}
@@ -930,6 +1156,10 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 	layout.mkdir = async (path, options, caller) => {
 		const target = resolveEntry(path, caller, 'mkdir');
 		const area = areaOf(target);
+		if (area === 'gdrive') {
+			await driveMount!.mkdir(driveRel(target), Boolean(options?.recursive));
+			return;
+		}
 		if (area !== 'persistent' && area !== 'memory') {
 			// mkdir(2) reports an existing name as EEXIST before any
 			// permission or read-only check (mkdir -p walks /home this way)
@@ -960,6 +1190,10 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 	layout.rm = async (path, options, caller) => {
 		const target = resolveEntry(path, caller, 'rm');
 		const area = areaOf(target);
+		if (area === 'gdrive') {
+			await driveMount!.rm(driveRel(target), Boolean(options?.recursive));
+			return;
+		}
 		if (area !== 'persistent' && area !== 'memory') readOnly(target, 'rm');
 		demandParent(target, caller, 'rm');
 		demandSticky(target, caller, 'rm');
@@ -980,6 +1214,10 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 	layout.rename = async (from, to, caller) => {
 		const source = resolveEntry(from, caller, 'rename');
 		const destination = resolveEntry(to, caller, 'rename');
+		if (areaOf(source) === 'gdrive' && areaOf(destination) === 'gdrive') {
+			await driveMount!.rename(driveRel(source), driveRel(destination), false);
+			return;
+		}
 		for (const path of [source, destination]) {
 			const area = areaOf(path);
 			if (area !== 'persistent' && area !== 'memory') readOnly(path, 'rename');
@@ -1017,6 +1255,34 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 		if(!exclusive && flags & O_NOFOLLOW && (await statAt(target,caller,'open')).isSymlink)throw fsError('ELOOP','open',target);
 		const writing = (flags & O_ACCMODE) !== 0 || (flags & (O_CREAT | O_TRUNC | O_APPEND)) !== 0;
 		const area = areaOf(target);
+		if (area === 'gdrive') {
+			const rel = driveRel(target);
+			let bytes: Uint8Array = new Uint8Array(0);
+			const exists = await existsAt(target, caller);
+			if (exclusive && exists) throw fsError('EEXIST', 'open', target);
+			if (!exists && !writing) throw fsError('ENOENT', 'open', target);
+			if (!exists && !(flags & O_CREAT)) throw fsError('ENOENT', 'open', target);
+			if (exists && !(flags & O_TRUNC)) {
+				bytes = await driveMount!.readFileBytes(rel);
+			}
+			const handle = nextHandle++;
+			handles.set(handle, {
+				path: target,
+				driveRelPath: rel,
+				bytes,
+				flags,
+				dirty: Boolean(writing && (!exists || (flags & O_TRUNC))),
+				closed: false,
+			});
+			return { handle, size: bytes.length, appendOnly: Boolean(flags & O_APPEND) };
+		}
+		if (getBuiltinWallpaperFile(target)) {
+			if (writing) throw fsError('EROFS', 'open', target);
+			const bytes = await readBuiltinWallpaperBytes(target);
+			const handle = nextHandle++;
+			handles.set(handle, { path: target, bytes, closed: false });
+			return { handle, size: bytes.length, appendOnly: false };
+		}
 		if (exclusive && area !== 'persistent' && area !== 'memory') {
 			if (await existsAt(target,caller)) throw fsError('EEXIST','open',target);
 			readOnly(target,'open');
@@ -1107,6 +1373,18 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 			if(position<0||position+data.length>record.block.device.info.size)throw fsError('ENOSPC','write',record.path);
 			await record.block.device.write(position,data);return {bytesWritten:data.length};
 		}
+		if (record.driveRelPath) {
+			const offset = record.flags && (record.flags & O_APPEND) ? record.bytes.length : Math.max(0, position);
+			const needed = offset + data.length;
+			if (needed > record.bytes.length) {
+				const grown = new Uint8Array(needed);
+				grown.set(record.bytes);
+				record.bytes = grown;
+			}
+			record.bytes.set(data, offset);
+			record.dirty = true;
+			return { bytesWritten: data.length };
+		}
 		if (!record.device) throw fsError('EBADF', 'write', record.path);
 		if (devices[record.device].write === 'ENOSPC') throw fsError('ENOSPC', 'write', record.path);
 		return { bytesWritten: data.length };
@@ -1115,6 +1393,10 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 		const record = handles.get(handle);
 		if (!record) return base.closeHandle(handle, caller);
 		handles.delete(handle);
+		if (record.driveRelPath && record.dirty && driveMount?.isMounted()) {
+			record.dirty = false;
+			await driveMount.writeFileBytes(record.driveRelPath, record.bytes);
+		}
 		if(record.block)await record.block.release();
 	};
 	layout.fstatHandle = async (handle, caller) => {
@@ -1126,12 +1408,35 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 	layout.ftruncateHandle = async (handle, length, caller) => {
 		const record = virtual(handle);
 		if (!record) return base.ftruncateHandle(handle, length, caller);
+		if (record.driveRelPath) {
+			const next = new Uint8Array(Math.max(0, length));
+			next.set(record.bytes.subarray(0, Math.min(record.bytes.length, next.length)));
+			record.bytes = next;
+			record.dirty = true;
+			return;
+		}
 		if (!record.device) throw fsError('EINVAL', 'ftruncate', record.path);
 	};
 	layout.fsyncHandle = async (handle, caller) => {
 		const record=virtual(handle);
 		if (!record) return base.fsyncHandle(handle, caller);
+		if (record.driveRelPath && record.dirty && driveMount?.isMounted()) {
+			record.dirty = false;
+			await driveMount.writeFileBytes(record.driveRelPath, record.bytes);
+		}
 		if(record.block)await record.block.device.flush();
+	};
+	const baseSubscribe = base.subscribe.bind(layout);
+	layout.subscribe = (listener) => {
+		const unsubBase = baseSubscribe(listener);
+		const wrapped = (event: { type: string; path: string }): void => {
+			listener(event as never);
+		};
+		extraSubscribers.add(wrapped);
+		return () => {
+			unsubBase();
+			extraSubscribers.delete(wrapped);
+		};
 	};
 
 	// Guest IPC: bind the caller PID to every path operation. Dusk's own

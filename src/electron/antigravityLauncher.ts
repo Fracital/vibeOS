@@ -26,6 +26,7 @@ interface AntigravityWindowActions {
 	maximize: () => void;
 	unmaximize: () => void;
 	isMaximized: () => boolean;
+	onMaximizedChange: (listener: (maximized: boolean) => void) => () => void;
 	close: () => void;
 }
 
@@ -1824,6 +1825,7 @@ export async function launchAntigravityNative(
 		width: 1220,
 		height: 780,
 		backgroundColor: '#131314',
+		frame: false,
 	});
 
 	if (!window.__vibeosAntigravityHosts) {
@@ -1838,6 +1840,28 @@ export async function launchAntigravityNative(
 			maximize: () => win.maximize(),
 			unmaximize: () => win.unmaximize(),
 			isMaximized: () => win.isMaximized(),
+			onMaximizedChange: (listener: (maximized: boolean) => void) => {
+				const onMax = (): void => {
+					try {
+						listener(true);
+					} catch {
+						// Ignore listener errors.
+					}
+				};
+				const onUnmax = (): void => {
+					try {
+						listener(false);
+					} catch {
+						// Ignore listener errors.
+					}
+				};
+				win.on('maximize', onMax);
+				win.on('unmaximize', onUnmax);
+				return () => {
+					win.off('maximize', onMax);
+					win.off('unmaximize', onUnmax);
+				};
+			},
 			close: () => win.close(),
 		},
 		openExternal,

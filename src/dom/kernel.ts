@@ -8,9 +8,11 @@ import type * as LunaSshDusk from '@nightnetwork/lunassh/dusk';
 import { registerGitCommand } from './git';
 import { registerNpmCommands } from './npmCli';
 import { registerProcessTools, setProcessStateSource } from './processTools';
+import { registerEmulatorCommands } from './vibebox/qemuCli';
 import { guardProcEnvironments } from './procSecurity';
 import { createGuestFsBackend, normalizePath } from './guestFs';
 import { extendGuestIpc, installGuestVfs, type GuestVfs } from './guestVfs';
+import { googleDrive } from './googleDriveSync';
 import { defaultUserlandFiles, extendPublishedUserlandResolver, nativeCoreutilsDisabled, nativeCoreutilsEnabled, patchUserlandShellResolver, publishUserlandFiles } from '../userland/publication';
 import { DEFAULT_LS_COLORS, DSH_CLI_PRELUDE } from '../userland/dshCli';
 import { installJobControl, type JobControl } from './jobControl';
@@ -793,6 +795,8 @@ const bootstrap = async (): Promise<VibeKernel> => {
 	const fs = (manager as unknown as { fs?: FSBackend }).fs;
 	if (!fs) throw Error('Dusk booted without a filesystem backend');
 	const vfs = installGuestVfs(manager, fs, persistent);
+	googleDrive.attachGuestFs(persistent);
+	vfs.mountDrive?.(googleDrive);
 	const jobs = installJobControl(manager, fs, vfs);
 	installPythonStreaming(manager);
 	vfs.processState = jobs.state;
@@ -875,6 +879,7 @@ const bootstrap = async (): Promise<VibeKernel> => {
 	registerGitCommand(manager);
 	registerNpmCommands(manager, fs, vfs);
 	registerProcessTools(manager);
+	registerEmulatorCommands(manager, fs);
 	// No eager command module load, registry IPC, or filesystem changes when
 	// disabled (native-coreutils=0). Use the staged native program manifest
 	// for collision priority.

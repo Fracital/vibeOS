@@ -3,7 +3,7 @@
 // Shared resource pool and per-tab views. Split view, search, job actions,
 // device monitor, application ownership and window placement remain pending.
 import { createStandardViewResources, createStandardViewSession, isThunarViewType, type ThunarViewType, type StandardViewSession, type StandardViewState } from './thunar-standard-view';
-import { ThunarShortcutsModel } from './thunar-shortcuts-model';
+import { ThunarShortcutsModel, type GoogleDriveShortcutState } from './thunar-shortcuts-model';
 import { localLocation, GioError, type ThunarFile } from './thunar-file';
 import { createFiles, childPath, makeDirectories, renameFile, type ExclusiveTreeOperations } from './thunar-io-jobs';
 import { nextNewFileNameRaw, filenameExtension } from './thunar-util';
@@ -523,6 +523,21 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 		clientDecorated,
 		async receive(message:ProgramMessage){
 			try{
+				if(message.type==='gdrive-state'){
+					const next=message.payload as unknown as GoogleDriveShortcutState;
+					if(next&&typeof next.mounted==='boolean'){
+						shortcuts.setGoogleDriveState(next);
+						if(!next.mounted){
+							for(const page of tabs.getPages()){
+								const cur=page.view.getCurrentDirectory()?.uri??'';
+								if(cur==='file:///mnt/gdrive'||cur.startsWith('file:///mnt/gdrive/')){
+									void page.view.navigate(localLocation(home).uri);
+								}
+							}
+						}
+					}
+					return;
+				}
 				if(message.type!=='window-init'&&!tabs.getActiveView())return;
 				if(await propertiesDialogs.receive(message))return;
 				if(await chooserDialogs.receive(message))return;
@@ -864,6 +879,10 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 						const special=await metadata.getSpecialDirs();
 						const desktop=special.get('DESKTOP')??`${env.HOME??'/home/user'}/Desktop`;
 						await view.navigate(localLocation(desktop).uri);
+						return;
+					}
+					case 'open-uri-in-new-tab':{
+						if(typeof message.payload==='string'&&message.payload)await addTab(message.payload,'switch');
 						return;
 					}
 					case 'add-bookmark':{

@@ -340,18 +340,18 @@ export class ActionsPlugin {
 
 	// the worker half of actions_plugin_action_button and
 	// actions_plugin_action_menu_item: entry, icons and sensitivity
-	private async actionItem(name: string, allowed: number): Promise<ActionItem | undefined> {
+	private async resolveActionIcons(name: string): Promise<{ entry: ActionEntry; icon: string; menuIcon: string } | undefined> {
 		const entry = actionsPluginLookupEntry(name);
 		if (!entry) return undefined;
+		if (this.iconSize === 16) {
+			const icon = await this.lookupIcon(entry, 16);
+			return { entry, icon, menuIcon: icon };
+		}
 		const [icon, menuIcon] = await Promise.all([
 			this.lookupIcon(entry, this.iconSize),
 			this.lookupIcon(entry, 16),
 		]);
-		return {
-			name: entry.name, type: entry.type, label: entry.displayName, mnemonic: entry.mnemonic,
-			icon, menuIcon,
-			allowed: (allowed & entry.type) !== 0,
-		};
+		return { entry, icon, menuIcon };
 	}
 
 	private async passwdEntry(): Promise<PasswdEntry | undefined> {
@@ -404,12 +404,20 @@ export class ActionsPlugin {
 			if (this.disposed) return undefined;
 			if (this.items === undefined) this.items = actionsPluginDefaultArray();
 			const visibleNames = this.items.filter(name => name.startsWith('+')).map(name => name.slice(1));
-			const [allowed, title] = await Promise.all([
+			const [allowed, title, resolved] = await Promise.all([
 				this.actionsAllowed(),
 				this.type === AppearanceType.Menu ? this.title() : Promise.resolve(''),
+				Promise.all(visibleNames.map(name => this.resolveActionIcons(name))),
 			]);
-			const resolved = await Promise.all(visibleNames.map(name => this.actionItem(name, allowed)));
-			const items = resolved.filter((item): item is ActionItem => item !== undefined);
+			const items: ActionItem[] = [];
+			for (const entry of resolved) {
+				if (!entry) continue;
+				items.push({
+					name: entry.entry.name, type: entry.entry.type, label: entry.entry.displayName, mnemonic: entry.entry.mnemonic,
+					icon: entry.icon, menuIcon: entry.menuIcon,
+					allowed: (allowed & entry.entry.type) !== 0,
+				});
+			}
 			this.state = { appearance: this.type, title, items, rows: actionsConfigureRows(this.items) };
 			return this.state;
 		}).catch(error => { console.warn('actions: pack', error); return undefined; });

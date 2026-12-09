@@ -511,6 +511,8 @@ export class BrowserWindow extends EventEmitterShim {
 	private audioMutedState = false;
 	private userAgent: string;
 	private disconnectObserver: (() => void) | null = null;
+	private stateChangeCleanup: (() => void) | null = null;
+	private lastSyncedMaximized = false;
 	private currentDragCleanup: (() => void) | null = null;
 	private currentContextMenuCleanup: (() => void) | null = null;
 	private windowOpenHandler: ((details: { url: string }) => { action: 'allow' | 'deny' }) | null = null;
@@ -934,6 +936,8 @@ export class BrowserWindow extends EventEmitterShim {
 		this.currentContextMenuCleanup = null;
 		this.disconnectObserver?.();
 		this.disconnectObserver = null;
+		this.stateChangeCleanup?.();
+		this.stateChangeCleanup = null;
 		this.currentViewCleanup = null;
 		this.desktopWindow = null;
 		this.desktopWindowKind = null;
@@ -1450,6 +1454,8 @@ export class BrowserWindow extends EventEmitterShim {
 		if (!this.desktopWindow) return;
 		this.disconnectObserver?.();
 		this.disconnectObserver = null;
+		this.stateChangeCleanup?.();
+		this.stateChangeCleanup = null;
 		this.replacingWindow = true;
 		try {
 			this.desktopWindow.close();
@@ -1464,6 +1470,8 @@ export class BrowserWindow extends EventEmitterShim {
 	private watchExternalWindow(win: DesktopWindow): void {
 		this.disconnectObserver?.();
 		this.disconnectObserver = null;
+		this.stateChangeCleanup?.();
+		this.stateChangeCleanup = null;
 		const root = win.element;
 		const parent = root.parentNode;
 		if (!parent || typeof MutationObserver === 'undefined') return;
@@ -1474,6 +1482,24 @@ export class BrowserWindow extends EventEmitterShim {
 		});
 		observer.observe(parent, { childList: true });
 		this.disconnectObserver = () => observer.disconnect();
+	}
+
+	private bindWindowStateSync(win: DesktopWindow): void {
+		this.stateChangeCleanup?.();
+		this.stateChangeCleanup = null;
+		this.lastSyncedMaximized = win.isMaximized();
+		if (typeof win.onStateChange !== 'function') return;
+		this.stateChangeCleanup = win.onStateChange(({ maximized, focused }) => {
+			if (this.destroyed) return;
+			if (maximized !== this.lastSyncedMaximized) {
+				this.lastSyncedMaximized = maximized;
+				this.emit(maximized ? 'maximize' : 'unmaximize');
+			}
+			if (focused !== this.focused) {
+				this.focused = focused;
+				this.emit(focused ? 'focus' : 'blur');
+			}
+		});
 	}
 
 	private applyWindowStyle(win: DesktopWindow): void {
@@ -1533,7 +1559,7 @@ export class BrowserWindow extends EventEmitterShim {
 			if (!doc || !cw) return;
 
 			const interactiveSelector =
-				'button, a, input, select, textarea, [contenteditable="true"], [role="button"], [role="menuitem"], [role="tab"]';
+				'button, a, input, select, textarea, [contenteditable="true"], [role="button"], [role="menuitem"], [role="tab"], .window-controls-container, [data-testid="custom-window-controls"]';
 
 			// Firefox drops -webkit-app-region from CSSOM, so also parse raw <style> blocks
 			// and inline style attributes to detect drag/no-drag regions in every browser.
@@ -1616,6 +1642,9 @@ export class BrowserWindow extends EventEmitterShim {
 					if (parsedRegions.drag.length > 0 && matchesAnySelector(cur, parsedRegions.drag)) {
 						return true;
 					}
+					if (cur.classList.contains('titlebar-drag-region')) {
+						return true;
+					}
 					cur = cur.parentElement;
 				}
 
@@ -1629,22 +1658,93 @@ export class BrowserWindow extends EventEmitterShim {
 
 			let stopActiveDrag: (() => void) | null = null;
 
-			const onMouseDown = (event: MouseEvent): void => {
+			const onPointerDown = (event: PointerEvent): void => {
 				if (event.button !== 0 || this.destroyed || !this.desktopWindow) return;
 				if (!isDragRegion(event.target)) return;
 				event.preventDefault();
+				stopActiveDrag?.();
 				const win = this.desktopWindow;
-				win.focus();
+				const remoteControl = window.__vibeosIdeHostBridge?.windowControl;
+				const pointerId = event.pointerId;
+				const captureEl = event.target instanceof cw.Element ? event.target : null;
+				try {
+					captureEl?.setPointerCapture(pointerId);
+				} catch {
+					// Ignore if target cannot capture pointer.
+				}
 
 				let startScreenX = event.screenX;
 				let startScreenY = event.screenY;
+
+				if (remoteControl) {
+					remoteControl.dragStart(startScreenX, startScreenY);
+
+					const onRemoteMove = (moveEvent: PointerEvent): void => {
+						if (moveEvent.pointerId !== pointerId) return;
+						if (this.destroyed || !this.desktopWindow) {
+							stopRemoteDrag();
+							return;
+						}
+						if ((moveEvent.buttons & 1) === 0) {
+							stopRemoteDrag();
+							return;
+						}
+						remoteControl.dragMove(
+							moveEvent.screenX - startScreenX,
+							moveEvent.screenY - startScreenY
+						);
+					};
+
+					const onRemoteKeyDown = (keyEvent: KeyboardEvent): void => {
+						if (keyEvent.key === 'Escape') stopRemoteDrag();
+					};
+
+					const stopRemoteDrag = (): void => {
+						window.removeEventListener('pointermove', onRemoteMove, true);
+						window.removeEventListener('pointerup', stopRemoteDrag, true);
+						window.removeEventListener('pointercancel', stopRemoteDrag, true);
+						window.removeEventListener('keydown', onRemoteKeyDown, true);
+						try {
+							cw?.removeEventListener('pointermove', onRemoteMove, true);
+							cw?.removeEventListener('pointerup', stopRemoteDrag, true);
+							cw?.removeEventListener('pointercancel', stopRemoteDrag, true);
+							cw?.removeEventListener('keydown', onRemoteKeyDown, true);
+							if (captureEl?.hasPointerCapture(pointerId)) {
+								captureEl.releasePointerCapture(pointerId);
+							}
+						} catch {
+							// Ignore if iframe navigated away.
+						}
+						remoteControl.dragEnd();
+						stopActiveDrag = null;
+					};
+
+					stopActiveDrag = stopRemoteDrag;
+					window.addEventListener('pointermove', onRemoteMove, true);
+					window.addEventListener('pointerup', stopRemoteDrag, true);
+					window.addEventListener('pointercancel', stopRemoteDrag, true);
+					window.addEventListener('keydown', onRemoteKeyDown, true);
+					try {
+						cw?.addEventListener('pointermove', onRemoteMove, true);
+						cw?.addEventListener('pointerup', stopRemoteDrag, true);
+						cw?.addEventListener('pointercancel', stopRemoteDrag, true);
+						cw?.addEventListener('keydown', onRemoteKeyDown, true);
+					} catch {
+						// Ignore if iframe is cross-origin.
+					}
+					return;
+				}
+
+				win.focus();
+
 				let startLeft = win.element.offsetLeft;
 				let startTop = win.element.offsetTop;
 				let startWidth = win.element.offsetWidth;
 				let startHeight = win.element.offsetHeight;
 				let dragging = false;
 
-				const onMouseMove = (moveEvent: MouseEvent): void => {
+				const onPointerMove = (moveEvent: PointerEvent): void => {
+					if (moveEvent.pointerId !== pointerId) return;
 					if (this.destroyed || !this.desktopWindow) {
 						stopDrag();
 						return;
@@ -1660,7 +1760,10 @@ export class BrowserWindow extends EventEmitterShim {
 						dragging = true;
 						if (win.isMaximized() && this.maximizable && this.resizable) {
 							win.toggleMaximize();
-							this.emit('unmaximize');
+							if (this.lastSyncedMaximized) {
+								this.lastSyncedMaximized = false;
+								this.emit('unmaximize');
+							}
 							startLeft = win.element.offsetLeft;
 							startTop = win.element.offsetTop;
 							startWidth = win.element.offsetWidth;
@@ -1682,13 +1785,18 @@ export class BrowserWindow extends EventEmitterShim {
 				};
 
 				const stopDrag = (): void => {
-					window.removeEventListener('mousemove', onMouseMove, true);
-					window.removeEventListener('mouseup', stopDrag, true);
+					window.removeEventListener('pointermove', onPointerMove, true);
+					window.removeEventListener('pointerup', stopDrag, true);
+					window.removeEventListener('pointercancel', stopDrag, true);
 					window.removeEventListener('keydown', onKeyDown, true);
 					try {
-						cw?.removeEventListener('mousemove', onMouseMove, true);
-						cw?.removeEventListener('mouseup', stopDrag, true);
+						cw?.removeEventListener('pointermove', onPointerMove, true);
+						cw?.removeEventListener('pointerup', stopDrag, true);
+						cw?.removeEventListener('pointercancel', stopDrag, true);
 						cw?.removeEventListener('keydown', onKeyDown, true);
+						if (captureEl?.hasPointerCapture(pointerId)) {
+							captureEl.releasePointerCapture(pointerId);
+						}
 					} catch {
 						// Ignore if iframe navigated away.
 					}
@@ -1696,12 +1804,14 @@ export class BrowserWindow extends EventEmitterShim {
 				};
 
 				stopActiveDrag = stopDrag;
-				window.addEventListener('mousemove', onMouseMove, true);
-				window.addEventListener('mouseup', stopDrag, true);
+				window.addEventListener('pointermove', onPointerMove, true);
+				window.addEventListener('pointerup', stopDrag, true);
+				window.addEventListener('pointercancel', stopDrag, true);
 				window.addEventListener('keydown', onKeyDown, true);
 				try {
-					cw?.addEventListener('mousemove', onMouseMove, true);
-					cw?.addEventListener('mouseup', stopDrag, true);
+					cw?.addEventListener('pointermove', onPointerMove, true);
+					cw?.addEventListener('pointerup', stopDrag, true);
+					cw?.addEventListener('pointercancel', stopDrag, true);
 					cw?.addEventListener('keydown', onKeyDown, true);
 				} catch {
 					// Ignore if iframe is cross-origin.
@@ -1712,16 +1822,25 @@ export class BrowserWindow extends EventEmitterShim {
 				if (this.destroyed || !this.desktopWindow) return;
 				if (!this.maximizable || !this.resizable) return;
 				if (!isDragRegion(event.target)) return;
+				const remoteControl = window.__vibeosIdeHostBridge?.windowControl;
+				if (remoteControl) {
+					void remoteControl.titlebarDblClick().catch(() => {});
+					return;
+				}
 				this.desktopWindow.toggleMaximize();
-				this.emit(this.desktopWindow.isMaximized() ? 'maximize' : 'unmaximize');
+				const nextMax = this.desktopWindow.isMaximized();
+				if (nextMax !== this.lastSyncedMaximized) {
+					this.lastSyncedMaximized = nextMax;
+					this.emit(nextMax ? 'maximize' : 'unmaximize');
+				}
 			};
 
-			doc.addEventListener('mousedown', onMouseDown, true);
+			doc.addEventListener('pointerdown', onPointerDown, true);
 			doc.addEventListener('dblclick', onDblClick);
 			activeCleanup = () => {
 				stopActiveDrag?.();
 				try {
-					doc?.removeEventListener('mousedown', onMouseDown, true);
+					doc?.removeEventListener('pointerdown', onPointerDown, true);
 					doc?.removeEventListener('dblclick', onDblClick);
 				} catch {
 					// Ignore teardown errors if the iframe navigated away.
@@ -2545,13 +2664,14 @@ export class BrowserWindow extends EventEmitterShim {
 			minWidth: this.minWidth,
 			minHeight: this.minHeight,
 			resizable: this.resizable,
-			...(frameless ? { chrome: true } : {}),
+			...(frameless ? { frameless: true } : {}),
 			...(useCenter ? { position: 'center' as const } : { x: this.bounds.x, y: this.bounds.y }),
 			...(this.skipTaskbar ? { skipTaskbar: true } : {}),
 			render: (desktopWin) => {
 				this.desktopWindow = desktopWin;
 				this.desktopWindowKind = 'view';
 				this.focused = this.visible;
+				this.bindWindowStateSync(desktopWin);
 				desktopWin.content.style.overflow = 'hidden';
 				this.applyWindowStyle(desktopWin);
 				const cleanup = renderFn(desktopWin.content, desktopWin);
@@ -2675,7 +2795,10 @@ export class BrowserWindow extends EventEmitterShim {
 		if (!this.desktopWindow.isMaximized()) {
 			this.desktopWindow.toggleMaximize();
 		}
-		this.emit('maximize');
+		if (!this.lastSyncedMaximized) {
+			this.lastSyncedMaximized = true;
+			this.emit('maximize');
+		}
 	}
 
 	public unmaximize(): void {
@@ -2683,7 +2806,10 @@ export class BrowserWindow extends EventEmitterShim {
 		if (this.desktopWindow.isMaximized()) {
 			this.desktopWindow.toggleMaximize();
 		}
-		this.emit('unmaximize');
+		if (this.lastSyncedMaximized) {
+			this.lastSyncedMaximized = false;
+			this.emit('unmaximize');
+		}
 	}
 
 	public restore(): void {

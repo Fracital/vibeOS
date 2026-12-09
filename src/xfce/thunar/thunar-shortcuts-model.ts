@@ -7,7 +7,25 @@ import { ThunarFileCache, localLocation, fileLocation, type ThunarFile } from '.
 import type { ThunarFileMetadata } from './thunar-file-metadata';
 import type { ThunarPreferences } from './thunar-preferences';
 import type { ShortcutGroup, ShortcutVisibilityRow } from './thunar-menu';
-export interface Shortcut { label:string; uri:string|null; iconUrl:string; tooltip:string; group?:ShortcutGroup }
+export interface Shortcut { label:string; uri:string|null; iconUrl:string; tooltip:string; group?:ShortcutGroup; mounted?:boolean; ejectIconUrl?:string; deviceId?:string }
+export interface GoogleDriveShortcutState { mounted:boolean; email?:string|null; syncEnabled?:boolean; syncing?:boolean }
+
+const gdriveSvg=(dimmed:boolean):string=>{
+	const inner=
+		'<g transform="translate(4.35,9)">'+
+		'<path d="m6.6 66.85 3.85 6.65c.8 1.4 1.95 2.5 3.3 3.3l13.75-23.8h-27.5c0 1.55.4 3.1 1.2 4.5z" fill="#0066da"/>'+
+		'<path d="m43.65 25-13.75-23.8c-1.35.8-2.5 1.9-3.3 3.3l-25.4 44a9.06 9.06 0 0 0 -1.2 4.5h27.5z" fill="#00ac47"/>'+
+		'<path d="m73.55 76.8c1.35-.8 2.5-1.9 3.3-3.3l1.6-2.75 7.65-13.25c.8-1.4 1.2-2.95 1.2-4.5h-27.502l5.852 11.5z" fill="#ea4335"/>'+
+		'<path d="m43.65 25 13.75-23.8c-1.35-.8-2.9-1.2-4.5-1.2h-18.5c-1.6 0-3.15.45-4.5 1.2z" fill="#00832d"/>'+
+		'<path d="m59.8 53h-32.3l-13.75 23.8c1.35.8 2.9 1.2 4.5 1.2h50.8c1.6 0 3.15-.45 4.5-1.2z" fill="#2684fc"/>'+
+		'<path d="m73.4 26.5-12.7-22c-.8-1.4-1.95-2.5-3.3-3.3l-13.75 23.8 16.15 28h27.45c0-1.55-.4-3.1-1.2-4.5z" fill="#ffba00"/>'+
+		'</g>';
+	const filter=dimmed?'<defs><filter id="d"><feColorMatrix type="saturate" values="0.35"/></filter></defs>':'';
+	const wrapped=dimmed?'<g opacity="0.48" filter="url(#d)">'+inner+'</g>':inner;
+	return 'data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96">'+filter+wrapped+'</svg>');
+};
+export const GOOGLE_DRIVE_ICON_DATA_URI=gdriveSvg(false);
+export const GOOGLE_DRIVE_ICON_DIMMED_DATA_URI=gdriveSvg(true);
 export function parseBookmarks(text:string):{uri:string;label?:string}[]{
 	const entries:{uri:string;label?:string}[]=[];
 	for(const line of text.split(/\r?\n/)){
@@ -35,6 +53,7 @@ export class ThunarShortcutsModel {
 	// every shortcut with its hidden state, headers included, as the child
 	// model thunar_shortcuts_view_context_menu_visibility walks
 	private allRows:ShortcutVisibilityRow[]=[];
+	private gdriveState:GoogleDriveShortcutState={mounted:false};
 	constructor(fs:FileSystem,files:ThunarFileCache,metadata:ThunarFileMetadata,icons:IconLookup,prefs:ThunarPreferences,env:Readonly<Record<string,string>>,scale:()=>number,update:(rows:Shortcut[])=>void){
 		this.fs=fs;
 		this.files=files;
@@ -51,6 +70,15 @@ export class ThunarShortcutsModel {
 		for(const name of ['hidden-bookmarks','shortcuts-icon-size'])this.prefSignals.push(this.prefs.connect('notify::'+name,()=>void this.reload()));
 		try{this.stopWatch=this.fs.watch(this.bookmarkPath,()=>void this.reload())}catch{}
 		void this.reload();
+	}
+	setGoogleDriveState(next:GoogleDriveShortcutState):void{
+		const changed=
+			this.gdriveState.mounted!==next.mounted||
+			this.gdriveState.email!==next.email||
+			this.gdriveState.syncEnabled!==next.syncEnabled||
+			this.gdriveState.syncing!==next.syncing;
+		this.gdriveState={...next};
+		if(changed&&!this.disposed)void this.reload();
 	}
 	async reload():Promise<void>{
 		const generation=++this.generation,home=this.env.HOME??'/home/user';
@@ -98,6 +126,33 @@ export class ThunarShortcutsModel {
 		for(const item of extraResolved)append(placeRows,item);
 		allRows.push({group:'devices-header',name:'Devices',visible:true,uri:''});
 		append(deviceRows,fsResolved);
+		const gdriveMounted=this.gdriveState.mounted;
+		const gdriveUri=gdriveMounted?'file:///mnt/gdrive':'gdrive://unmounted';
+		const gdriveHiddenKey='gdrive://device';
+		allRows.push({group:'devices-mounts',name:'Google Drive',visible:!hidden.has(gdriveHiddenKey),uri:gdriveHiddenKey});
+		if(!hidden.has(gdriveHiddenKey)){
+			let ejectIconUrl='';
+			if(gdriveMounted){
+				const ejectIcon=
+					(await this.icons.lookup('media-eject-symbolic',16,scale).catch(()=>undefined))??
+					(await this.icons.lookup('media-eject',16,scale).catch(()=>undefined));
+				ejectIconUrl=ejectIcon?.url??'';
+			}
+			const accountNote=this.gdriveState.email?` (${this.gdriveState.email})`:'';
+			const syncNote=this.gdriveState.syncing?' [Syncing...]':this.gdriveState.syncEnabled?' [Sync active]':'';
+			deviceRows.push({
+				label:'Google Drive',
+				uri:gdriveUri,
+				iconUrl:gdriveMounted?GOOGLE_DRIVE_ICON_DATA_URI:GOOGLE_DRIVE_ICON_DIMMED_DATA_URI,
+				tooltip:gdriveMounted
+					?`Google Drive${accountNote} - /mnt/gdrive${syncNote}`
+					:'Google Drive (unmounted) - click to connect',
+				group:'devices-mounts',
+				mounted:gdriveMounted,
+				ejectIconUrl,
+				deviceId:'gdrive',
+			});
+		}
 		allRows.push({group:'network-header',name:'Network',visible:true,uri:''});
 		this.allRows=allRows;
 		const previous=this.fileRetentions;

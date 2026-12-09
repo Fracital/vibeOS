@@ -134,9 +134,18 @@ export const createWmHost = (options: Options) => {
 	layerObserver.observe(windowsLayer,{childList:true});
 	refreshObservers();
 	const unsubscribeWorkspace = workspaces.subscribe(changed);
-	const resizeObserver = new ResizeObserver(() => {applyStruts();changed();});
+	let resizeFrame = 0;
+	const scheduleResize = (): void => {
+		if (resizeFrame) return;
+		resizeFrame = requestAnimationFrame(() => {
+			resizeFrame = 0;
+			applyStruts();
+			changed();
+		});
+	};
+	const resizeObserver = new ResizeObserver(scheduleResize);
 	resizeObserver.observe(root);
-	window.addEventListener('resize',changed);
+	window.addEventListener('resize', scheduleResize);
 	const find = (id: string): DesktopWindow => {
 		const win = options.listWindows().find(win => win.element.dataset.windowId === id);
 		if(!win)throw Error('Unknown WM window: '+id);

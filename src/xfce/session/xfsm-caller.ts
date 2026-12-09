@@ -29,6 +29,12 @@ export async function saveCallerProgram(client: XfsmClient, pid: number, service
 	properties.pid = pid;
 	properties.setString('ProcessID', String(pid));
 	if (!services) return;
+	// PID 0 (caller unknown) has no /proc/0/exe and `ps -p 0 -o comm=` always
+	// prints nothing; avoid spawning a guest ps process at boot just to get "".
+	if (pid <= 0) {
+		if (services.launcher) properties.setString('Program', '');
+		return;
+	}
 	try {
 		const path = await services.fs.readlink?.('/proc/' + pid + '/exe');
 		if (path) {

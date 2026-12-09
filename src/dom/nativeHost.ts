@@ -36,6 +36,7 @@ import { getKernel, KERNEL_ENV, KERNEL_HOME, KERNEL_SHELL, runtimeManager, type 
 import { createKernelFs, createNativeFs, kernelFsWanted, NATIVE_HOME, NATIVE_TMP, type NativeFsServer, type NativeSkel } from './nativeFs';
 import { SIGNALS } from './jobControl';
 import { extendGuestIpc, type IpcTable, type IpcFunc } from './guestVfs';
+import { getHostProcess, listHostProcesses, signalHostProcess } from './hostProcessRegistry';
 import { setForeignProcessSource, type ForeignProcess } from './processTools';
 import { nativeSessionBase, runningNativeSession, startNativeSession, type VibeosSessionApi } from './nativeSession';
 import { assetUrl } from './types';
@@ -172,7 +173,7 @@ export interface VibeosNativeHost {
 	allocPid(): number;
 	kernelStarted(kernel: NativeKernel): void;
 	// the vibeOS kernel's processes, for the session's /proc (kernel-proc.mjs)
-	processes(): Array<{ pid: number; ppid: number; pgid: number; argv: string[]; execPath: string; startTime: number; runtime: ProcessRuntime; state?: string; nice: number; threadCount?:number; userMicros?:number; systemMicros?:number; childUserMicros?:number; childSystemMicros?:number }>;
+	processes(): Array<{ pid: number; ppid: number; pgid: number; argv: string[]; execPath: string; startTime: number; runtime: ProcessRuntime; state?: string; nice: number; threadCount?:number; userMicros?:number; systemMicros?:number; childUserMicros?:number; childSystemMicros?:number; rssBytes?:number; vsizeBytes?:number }>;
 	// a signal to one of those processes (kill () in the session of a pid
 	// that /proc lists, xfce4-taskmanager's End and Kill); false if none
 	signal(pid: number, signal: number): boolean;
@@ -1123,10 +1124,54 @@ export const installNativeHost = (): void => {
 		kernelStarted: (kernel) => {
 			nativeKernel = kernel;
 		},
-		processes: () =>
-			vibe ? vibe.processes().map((p) => ({ pid: p.pid, ppid: p.ppid, pgid: p.pgid, argv: [...p.argv], execPath: p.execPath, startTime: p.startTime, runtime: p.runtime, state:vibe!.jobs.state(p.pid), nice:p.nice,threadCount:p.threadCount,userMicros:p.userMicros,systemMicros:p.systemMicros,childUserMicros:p.childUserMicros,childSystemMicros:p.childSystemMicros })) : [],
+		processes: () => {
+			const duskList = vibe
+				? vibe.processes().map((p) => ({
+						pid: p.pid,
+						ppid: p.ppid,
+						pgid: p.pgid,
+						argv: [...p.argv],
+						execPath: p.execPath,
+						startTime: p.startTime,
+						runtime: p.runtime,
+						state: vibe!.jobs.state(p.pid),
+						nice: p.nice,
+						threadCount: p.threadCount,
+						userMicros: p.userMicros,
+						systemMicros: p.systemMicros,
+						childUserMicros: p.childUserMicros,
+						childSystemMicros: p.childSystemMicros,
+					}))
+				: [];
+			const seen = new Set(duskList.map((p) => p.pid));
+			const hostList = listHostProcesses()
+				.filter((p) => !seen.has(p.pid))
+				.map((p) => ({
+					pid: p.pid,
+					ppid: p.ppid,
+					pgid: p.pgid,
+					argv: [...p.cmdline],
+					execPath: p.execPath,
+					startTime: p.startTime,
+					runtime: p.runtime,
+					state: p.state,
+					nice: p.nice,
+					threadCount: p.threadCount,
+					userMicros: p.userMicros,
+					systemMicros: p.systemMicros,
+					rssBytes: p.rssBytes,
+					vsizeBytes: p.vsizeBytes,
+				}));
+			return [...duskList, ...hostList];
+		},
 		setNice:(pid,nice)=>vibe?.jobs.setNice(pid,nice)??false,
 		signal: (pid, signal) => {
+			if (getHostProcess(pid)) {
+				if (signal === 0) return true;
+				const name = signalName(signal);
+				if (!name) return false;
+				return signalHostProcess(pid, name);
+			}
 			if (!vibe || !vibe.processes().some((p) => p.pid === pid)) return false;
 			if (signal === 0) return true;
 			const name = signalName(signal);

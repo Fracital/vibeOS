@@ -3014,6 +3014,11 @@ export function launchVmRuntime(
 							updateWindowTitle();
 							syncLeds();
 						},
+						onKilled: () => {
+							if (closed) return;
+							allowClose = true;
+							windowHandle.close();
+						},
 					},
 					{ cold }
 				);

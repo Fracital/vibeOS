@@ -201,6 +201,7 @@
   window.electronNative = {
     getZoomLevel: function () { return zoomLevel; },
     getPathForFile: function (file) { return (file && (file.path || file.name)) || ''; },
+    customWindowControls: true,
     setTitleBarOverlay: function () { return Promise.resolve(); },
     minimize: function () {
       if (host && host.windowActions && host.windowActions.minimize) host.windowActions.minimize();
@@ -217,7 +218,12 @@
     isMaximized: function () {
       return Promise.resolve(Boolean(host && host.windowActions && host.windowActions.isMaximized && host.windowActions.isMaximized()));
     },
-    onMaximizedChange: noopUnsub,
+    onMaximizedChange: function (cb) {
+      if (typeof cb === 'function' && host && host.windowActions && typeof host.windowActions.onMaximizedChange === 'function') {
+        return host.windowActions.onMaximizedChange(cb);
+      }
+      return function () {};
+    },
     close: function () {
       if (host && host.windowActions && host.windowActions.close) host.windowActions.close();
       return Promise.resolve();

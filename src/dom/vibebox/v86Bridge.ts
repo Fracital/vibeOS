@@ -10,7 +10,12 @@ import type { VirtualNetwork, VmConfig, VmNetworkAdapter, VmStorageSlot } from '
 import { attachV86Network } from './network';
 import type { AttachedV86Network, NetworkTelemetry, V86Bus } from './network';
 import { activeVmSessions } from './session';
-import type { VmSession } from './session';
+import type { VmProcessMeta, VmSession } from './session';
+import {
+	registerHostProcess,
+	unregisterHostProcess,
+	type HostProcessTelemetry,
+} from '../hostProcessRegistry';
 
 export interface V86DiskOption {
 	url?: string;
@@ -68,9 +73,12 @@ export interface V86Instance {
 		dac?: { node_processor?: AudioWorkletNode | null } | null;
 	};
 	is_running(): boolean;
+	get_instruction_counter?(): number;
 	keyboard_set_status(enabled: boolean): void;
 	keyboard_send_text(text: string): Promise<void>;
 	keyboard_send_scancodes(scancodes: number[]): Promise<void>;
+	serial0_send?(data: string): void;
+	serial_send_bytes?(port: number, data: Uint8Array): void;
 	mouse_set_status(enabled: boolean): void;
 	lock_mouse(): void | Promise<void>;
 	save_state(): Promise<ArrayBuffer>;
@@ -553,6 +561,7 @@ export interface V86SessionCallbacks {
 	onScreenSize?: (width: number, height: number, isGraphical: boolean) => void;
 	onSerialChar?: (port: number, byte: number) => void;
 	onStopped?: () => void;
+	onKilled?: () => void;
 }
 
 export interface V86SessionStats {
@@ -602,10 +611,19 @@ export class V86Session implements VmSession {
 	private pendingRelayAborts = new Map<number, AbortController>();
 	private lastPreviewDataUrl: string | null = null;
 	private lastScreenshotDataUrl: string | null = null;
+	private hostPid: number | null = null;
+	private cpuUserMicros = 0;
+	private cpuSystemMicros = 0;
+	private lastCpuSampleMs = 0;
+	private lastInsnCount = 0;
+	private pacerBusyMs = 0;
+	private lastActivityMs = 0;
+	private readonly processMeta?: VmProcessMeta;
 
-	constructor(config: VmConfig) {
+	constructor(config: VmConfig, processMeta?: VmProcessMeta) {
 		this.vmId = config.id;
 		this.config = config;
+		this.processMeta = processMeta;
 		this.audioMuted = !config.audioEnabled;
 	}
 
@@ -651,6 +669,7 @@ export class V86Session implements VmSession {
 
 		runningSessions.set(this.vmId, this);
 		vibeBoxStore.setState(this.vmId, 'running');
+		this.registerProcess();
 		this.callbacks.onProgress?.(`Loading ${this.config.name}...`, 0);
 
 		try {
@@ -902,6 +921,7 @@ export class V86Session implements VmSession {
 			if (sequence === this.generation && !this.destroyed) {
 				vibeBoxStore.setState(this.vmId, 'aborted');
 				runningSessions.delete(this.vmId);
+				this.unregisterProcess();
 				const msg = error instanceof Error ? error.message : String(error);
 				this.callbacks.onError?.(msg);
 			}
@@ -1265,10 +1285,12 @@ export class V86Session implements VmSession {
 					this.remoteRunning = false;
 					vibeBoxStore.setState(this.vmId, 'aborted');
 					runningSessions.delete(this.vmId);
+					this.unregisterProcess();
 					this.callbacks.onError?.(typeof msg.message === 'string' ? msg.message : 'VM runner error');
 					break;
 				case 'ide-read-start':
 					this.diskReads++;
+					this.lastActivityMs = performance.now();
 					this.callbacks.onDiskActivity?.(resolveIdeDrive(msg.raw), 'read');
 					break;
 				case 'ide-read-end':
@@ -1499,6 +1521,30 @@ export class V86Session implements VmSession {
 		this.instance?.mouse_set_status(enabled);
 	}
 
+	sendSerial(data: string): void {
+		if (!data) return;
+		if (this.remoteActive) {
+			this.postRemote({ type: 'serial0-send', data });
+			return;
+		}
+		if (this.instance?.serial0_send) {
+			this.instance.serial0_send(data);
+		} else if (this.instance?.bus) {
+			for (let i = 0; i < data.length; i++) {
+				this.instance.bus.send('serial0-input', data.charCodeAt(i) & 0xff);
+			}
+		}
+	}
+
+	getInstructionCounter(): number {
+		const insns = !this.remoteActive ? this.instance?.get_instruction_counter?.() : undefined;
+		return typeof insns === 'number' && Number.isFinite(insns) ? insns : 0;
+	}
+
+	getHostPid(): number | null {
+		return this.hostPid;
+	}
+
 	lockMouse(): void {
 		void this.instance?.lock_mouse();
 	}
@@ -1593,6 +1639,9 @@ export class V86Session implements VmSession {
 
 			// Guest CPU is halted/idling: let v86's native timer wake it on schedule.
 			if (delay >= 1) {
+				if (sliceStart > 0) {
+					this.pacerBusyMs += Math.min(25, Math.max(0, performance.now() - sliceStart));
+				}
 				sliceStart = 0;
 				origYield(delay, tick);
 				return;
@@ -1601,6 +1650,9 @@ export class V86Session implements VmSession {
 			const hidden =
 				!this.visible || document.hidden || !this.screenContainer || this.screenContainer.offsetParent === null;
 			if (hidden) {
+				if (sliceStart > 0) {
+					this.pacerBusyMs += Math.min(25, Math.max(0, performance.now() - sliceStart));
+				}
 				sliceStart = 0;
 				cancelPending();
 				pendingTimeout = window.setTimeout(() => {
@@ -1616,6 +1668,7 @@ export class V86Session implements VmSession {
 			// Reserve headroom in each 16.6ms frame for desktop paint and input handling.
 			const budgetMs = this.focused ? 10 : 5;
 			if (now - sliceStart >= budgetMs) {
+				this.pacerBusyMs += Math.min(25, Math.max(0, now - sliceStart));
 				cancelPending();
 				const resume = (): void => {
 					cancelPending();
@@ -1784,10 +1837,131 @@ export class V86Session implements VmSession {
 		}
 	}
 
+	private registerProcess(): void {
+		this.unregisterProcess();
+		const now = performance.now();
+		this.cpuUserMicros = 0;
+		this.cpuSystemMicros = 0;
+		this.lastCpuSampleMs = now;
+		this.lastInsnCount = 0;
+		this.pacerBusyMs = 0;
+		this.lastActivityMs = now;
+		this.hostPid = registerHostProcess({
+			comm: 'v86',
+			cmdline: this.processMeta?.cmdline?.length
+				? [...this.processMeta.cmdline]
+				: [
+					'v86',
+					'--vm',
+					this.config.name,
+					'--ram',
+					`${this.config.memoryMb}M`,
+					'--vram',
+					`${this.config.vgaMemoryMb}M`,
+				],
+			execPath: this.processMeta?.execPath ?? '/bin/v86',
+			cwd: this.processMeta?.cwd,
+			runtime: 'wasm',
+			startTime: this.startedAt ?? Date.now(),
+			getTelemetry: () => this.sampleProcessTelemetry(),
+			onSignal: (signal) => this.handleHostSignal(signal),
+		});
+	}
+
+	private unregisterProcess(): void {
+		if (this.hostPid !== null) {
+			unregisterHostProcess(this.hostPid);
+			this.hostPid = null;
+		}
+	}
+
+	private sampleProcessTelemetry(): HostProcessTelemetry {
+		const mem8Bytes = this.instance?.v86?.cpu?.mem8?.byteLength;
+		const ramBytes = mem8Bytes && mem8Bytes > 0 ? mem8Bytes : this.config.memoryMb * 1024 * 1024;
+		const vgaBytes = this.config.vgaMemoryMb * 1024 * 1024;
+		const wasmOverheadBytes = 16 * 1024 * 1024;
+		const fullBytes = ramBytes + vgaBytes + wasmOverheadBytes;
+		const rssBytes = this.paused
+			? Math.round(ramBytes * 0.85 + vgaBytes + wasmOverheadBytes * 0.5)
+			: fullBytes;
+
+		const now = performance.now();
+		const dtMs = this.lastCpuSampleMs > 0 ? Math.max(0, now - this.lastCpuSampleMs) : 0;
+		this.lastCpuSampleMs = now;
+		const running = !this.destroyed && !this.paused && (this.remoteActive ? this.remoteRunning : this.isRunning());
+
+		if (!running) {
+			this.pacerBusyMs = 0;
+			const insns = !this.remoteActive ? this.instance?.get_instruction_counter?.() : undefined;
+			if (typeof insns === 'number' && Number.isFinite(insns)) this.lastInsnCount = insns;
+			return {
+				state: this.paused ? 'T' : 'S',
+				rssBytes,
+				vsizeBytes: fullBytes,
+				userMicros: this.cpuUserMicros,
+				systemMicros: this.cpuSystemMicros,
+				threadCount: 1,
+			};
+		}
+
+		if (dtMs > 0) {
+			let activeMs = 0;
+			if (!this.remoteActive) {
+				const insns = this.instance?.get_instruction_counter?.();
+				let deltaInsns = 0;
+				if (typeof insns === 'number' && Number.isFinite(insns)) {
+					deltaInsns = Math.max(0, insns - this.lastInsnCount);
+					this.lastInsnCount = insns;
+				}
+				const pacerMs = Math.min(dtMs, this.pacerBusyMs);
+				this.pacerBusyMs = 0;
+				const ipsFraction = deltaInsns > 0 ? Math.min(1, deltaInsns / (dtMs * 60000)) : 0;
+				const pacerFraction = pacerMs / dtMs;
+				let busyFraction = Math.min(1, Math.max(pacerFraction, ipsFraction));
+				if (deltaInsns > 0 && busyFraction < 0.02) busyFraction = 0.02;
+				activeMs = dtMs * busyFraction;
+			} else {
+				const busyFraction = now - this.lastActivityMs < 2000 ? 0.6 : 0.35;
+				activeMs = dtMs * busyFraction;
+			}
+			const totalUs = Math.round(activeMs * 1000);
+			const sysUs = Math.round(totalUs * 0.12);
+			this.cpuUserMicros += totalUs - sysUs;
+			this.cpuSystemMicros += sysUs;
+		}
+
+		return {
+			state: 'R',
+			rssBytes,
+			vsizeBytes: fullBytes,
+			userMicros: this.cpuUserMicros,
+			systemMicros: this.cpuSystemMicros,
+			threadCount: 1,
+		};
+	}
+
+	private handleHostSignal(signal: string): boolean {
+		if (signal === 'SIGTERM' || signal === 'SIGKILL' || signal === 'SIGINT' || signal === 'SIGHUP') {
+			this.callbacks.onKilled?.();
+			void this.destroy();
+			return true;
+		}
+		if (signal === 'SIGSTOP' || signal === 'SIGTSTP') {
+			void this.pause();
+			return true;
+		}
+		if (signal === 'SIGCONT') {
+			this.resume();
+			return true;
+		}
+		return true;
+	}
+
 	async destroy(): Promise<void> {
 		if (this.destroyed) return;
 		this.destroyed = true;
 		this.generation++;
+		this.unregisterProcess();
 		await this.teardownInstance();
 		if (runningSessions.get(this.vmId) === this) {
 			runningSessions.delete(this.vmId);

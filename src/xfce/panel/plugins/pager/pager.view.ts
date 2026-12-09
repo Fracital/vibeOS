@@ -116,6 +116,8 @@ export class PagerView extends GtkGrid {
 	private shape = '';
 	private miniGrid?: HTMLDivElement;
 	private wsCells = new Map<number, HTMLDivElement>();
+	private wsWindows = new Map<number, Map<string, { el: HTMLDivElement; win: PagerWindowRect; screenW: number; screenH: number }>>();
+	private miniLayoutKey = '';
 	private preferredWidth = 0;
 	private preferredHeight = 0;
 	private miniatureActive = false;
@@ -156,6 +158,8 @@ export class PagerView extends GtkGrid {
 			this.miniGrid?.remove();
 			this.miniGrid = undefined;
 			this.wsCells.clear();
+			this.wsWindows.clear();
+			this.miniLayoutKey = '';
 			this.miniatureActive = false;
 			this.element.classList.remove('vgtk-pager-miniature');
 			this.shape = '';
@@ -212,47 +216,81 @@ export class PagerView extends GtkGrid {
 			this.miniGrid.className = 'vgtk-pager-mini-grid';
 			this.element.append(this.miniGrid);
 		}
-		this.miniGrid.style.gridTemplateColumns = `repeat(${maxCol}, ${cellW}px)`;
-		this.miniGrid.style.gridTemplateRows = `repeat(${maxRow}, ${cellH}px)`;
-		this.miniGrid.innerHTML = '';
-		this.wsCells.clear();
+		const layoutKey = `${maxCol}x${maxRow}:${cellW}x${cellH}:` + layout.map(item => `${item.id}@${item.left},${item.top}:${item.label}`).join('|');
+		if (layoutKey !== this.miniLayoutKey) {
+			this.miniLayoutKey = layoutKey;
+			this.miniGrid.style.gridTemplateColumns = `repeat(${maxCol}, ${cellW}px)`;
+			this.miniGrid.style.gridTemplateRows = `repeat(${maxRow}, ${cellH}px)`;
+			this.miniGrid.innerHTML = '';
+			this.wsCells.clear();
+			this.wsWindows.clear();
+			for (const item of layout) {
+				const cell = document.createElement('div');
+				cell.className = 'vgtk-pager-ws' + (item.active ? ' active' : '');
+				cell.dataset.workspaceId = String(item.id);
+				cell.title = item.label;
+				cell.style.width = `${cellW}px`;
+				cell.style.height = `${cellH}px`;
+				cell.style.gridColumn = String(item.left + 1);
+				cell.style.gridRow = String(item.top + 1);
+				cell.addEventListener('click', () => this.send('workspace', item.id));
+				this.wsCells.set(item.id, cell);
+				this.wsWindows.set(item.id, new Map());
+				this.miniGrid.append(cell);
+			}
+		}
 
 		const windows = state.windows ?? [];
 		for (const item of layout) {
-			const cell = document.createElement('div');
-			cell.className = 'vgtk-pager-ws' + (item.active ? ' active' : '');
-			cell.dataset.workspaceId = String(item.id);
-			cell.title = item.label;
-			cell.style.width = `${cellW}px`;
-			cell.style.height = `${cellH}px`;
-			cell.style.gridColumn = String(item.left + 1);
-			cell.style.gridRow = String(item.top + 1);
-			cell.addEventListener('click', () => this.send('workspace', item.id));
-
+			const cell = this.wsCells.get(item.id);
+			const winMap = this.wsWindows.get(item.id);
+			if (!cell || !winMap) continue;
+			cell.classList.toggle('active', item.active);
+			const liveIds = new Set<string>();
 			for (const win of windows) {
 				if (!win.sticky && win.workspace !== item.id) continue;
-				const rect = document.createElement('div');
-				rect.className = 'vgtk-pager-win' + (win.active ? ' active' : '');
-				rect.dataset.windowId = win.id;
-				rect.title = win.title;
+				liveIds.add(win.id);
 				const leftPct = Math.max(0, Math.min(94, (win.x / screenW) * 100));
 				const topPct = Math.max(0, Math.min(90, (win.y / screenH) * 100));
 				const widthPct = Math.max(10, Math.min(100 - leftPct, (win.width / screenW) * 100));
 				const heightPct = Math.max(12, Math.min(100 - topPct, (win.height / screenH) * 100));
-				rect.style.left = `${leftPct}%`;
-				rect.style.top = `${topPct}%`;
-				rect.style.width = `${widthPct}%`;
-				rect.style.height = `${heightPct}%`;
-				rect.addEventListener('pointerdown', (event) => {
-					if (event.button !== 0) return;
-					event.stopPropagation();
-					event.preventDefault();
-					this.startWindowDrag(event, rect, win, item.id, screenW, screenH);
-				});
-				cell.append(rect);
+				let entry = winMap.get(win.id);
+				if (!entry) {
+					const rect = document.createElement('div');
+					rect.className = 'vgtk-pager-win';
+					rect.dataset.windowId = win.id;
+					entry = { el: rect, win, screenW, screenH };
+					const currentEntry = entry;
+					rect.addEventListener('pointerdown', (event) => {
+						if (event.button !== 0) return;
+						event.stopPropagation();
+						event.preventDefault();
+						this.startWindowDrag(event, currentEntry.el, currentEntry.win, item.id, currentEntry.screenW, currentEntry.screenH);
+					});
+					winMap.set(win.id, entry);
+					cell.append(rect);
+				} else {
+					entry.win = win;
+					entry.screenW = screenW;
+					entry.screenH = screenH;
+				}
+				const rect = entry.el;
+				rect.classList.toggle('active', win.active);
+				if (rect.title !== win.title) rect.title = win.title;
+				const leftStr = `${leftPct}%`;
+				const topStr = `${topPct}%`;
+				const widthStr = `${widthPct}%`;
+				const heightStr = `${heightPct}%`;
+				if (rect.style.left !== leftStr) rect.style.left = leftStr;
+				if (rect.style.top !== topStr) rect.style.top = topStr;
+				if (rect.style.width !== widthStr) rect.style.width = widthStr;
+				if (rect.style.height !== heightStr) rect.style.height = heightStr;
 			}
-			this.wsCells.set(item.id, cell);
-			this.miniGrid.append(cell);
+			for (const [id, entry] of winMap) {
+				if (liveIds.has(id)) continue;
+				entry.el.remove();
+				winMap.delete(id);
+			}
 		}
 	}
 

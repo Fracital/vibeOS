@@ -149,3 +149,64 @@ for (const status of [204, 205, 304]) {
 		assert.ok(body.state.cancelled, 'the dropped body is cancelled');
 	});
 }
+
+test('an uninitialized page-hosted transport runs init() once before request()', async () => {
+	let initCalls = 0;
+	let requestCalls = 0;
+	let finishInit;
+	const linkObj = {
+		ready: false,
+		init() {
+			initCalls++;
+			return new Promise((resolve) => {
+				finishInit = () => {
+					linkObj.ready = true;
+					resolve();
+				};
+			});
+		},
+		async request() {
+			assert.equal(linkObj.ready, true, 'init() must finish before request()');
+			requestCalls++;
+			return answer(200, source([[42]]).stream);
+		},
+	};
+	const first = transportFetch(async () => linkObj, 'https://i.copy.sh/win31.img');
+	const second = transportFetch(async () => linkObj, 'https://i.copy.sh/win31.img');
+	await tick();
+	assert.equal(initCalls, 1, 'concurrent callers share one init()');
+	assert.equal(requestCalls, 0, 'request() waits for init()');
+	finishInit();
+	const [r1, r2] = await Promise.all([first, second]);
+	assert.equal(r1.status, 200);
+	assert.equal(r2.status, 200);
+	assert.equal(initCalls, 1);
+	assert.equal(requestCalls, 2);
+});
+
+test('an abort while transport.init() is pending rejects without calling request()', async () => {
+	let requested = false;
+	let finishInit;
+	const linkObj = {
+		ready: false,
+		init: () => new Promise((resolve) => {
+			finishInit = () => {
+				linkObj.ready = true;
+				resolve();
+			};
+		}),
+		request: async () => {
+			requested = true;
+			return answer(200, null);
+		},
+	};
+	const { controller, signal, live } = counted();
+	const pending = transportFetch(async () => linkObj, 'https://i.copy.sh/win31.img', { signal });
+	await tick();
+	controller.abort();
+	await assert.rejects(pending, { name: 'AbortError' });
+	finishInit();
+	await tick();
+	assert.equal(requested, false);
+	assert.equal(live(), 0, 'no abort listener left');
+});

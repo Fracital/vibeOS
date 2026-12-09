@@ -56,6 +56,8 @@ export interface PanelSnapshot {
 	data: Record<number, PanelPluginData>;
 	// xfconf_channel_is_property_locked of each /panels/panel-N
 	locked?: Record<number, boolean>;
+	// monotonic snapshot revision so duplicate ready handshakes skip full DOM rebuilds
+	revision?: number;
 }
 
 export class PanelWorker implements WorkerProgram {
@@ -73,6 +75,11 @@ export class PanelWorker implements WorkerProgram {
 	private readonly clocks = new Map<number, ClockPlugin>();
 	// reloads queued or running
 	private loads = 0;
+	private reloadPending = false;
+	private snapshotRevision = 0;
+	// Self-issued xfconf normalization writes whose property-changed echoes
+	// must not trigger redundant full-panel reloads right after boot.
+	private readonly ignoredPropertyWrites = new Map<string, number>();
 	private readonly windowMenus = new Map<number, WindowMenuPlugin>();
 	// plugins/docklike: in-process here, wrapper-2.0 in the wasm panel
 	private readonly docklikes = new Map<number, DocklikePlugin>();
@@ -106,9 +113,10 @@ export class PanelWorker implements WorkerProgram {
 	}
 	get darkMode():boolean{return this.config.darkMode;}
 
-	private sendSnapshot(): void {
+	private sendSnapshot(bumpRevision = false): void {
 		if (this.disposed) return;
-		this.ctx.send('snapshot', { config: this.config, data: this.data, locked: this.locked } as unknown as CloneValue);
+		if (bumpRevision) this.snapshotRevision++;
+		this.ctx.send('snapshot', { config: this.config, data: this.data, locked: this.locked, revision: this.snapshotRevision } as unknown as CloneValue);
 	}
 
 	private sendPlugin(id: number, data: PanelPluginData): void {
@@ -142,13 +150,27 @@ export class PanelWorker implements WorkerProgram {
 		const propertiesPromise = this.channel.getProperties('/') as Promise<PanelProperties>;
 		await this.load(propertiesPromise, true);
 		const changed = () => {
-			this.loads++;
-			this.queue = this.queue.then(() => this.load()).catch(error => {
-				if (!this.disposed) this.ctx.send('error', String(error));
-			}).finally(() => { this.loads--; });
+			if (this.reloadPending || this.disposed) return;
+			this.reloadPending = true;
+			queueMicrotask(() => {
+				this.reloadPending = false;
+				if (this.disposed) return;
+				this.loads++;
+				this.queue = this.queue.then(() => this.load()).catch(error => {
+					if (!this.disposed) this.ctx.send('error', String(error));
+				}).finally(() => { this.loads--; });
+			});
 		};
 		const handler = this.channel.connect('property-changed', (_channel: unknown, path: unknown, value: unknown) => {
-			if (typeof path === 'string' && this.pluginPropertyChanged(path, value)) return;
+			if (typeof path === 'string') {
+				const ignored = this.ignoredPropertyWrites.get(path);
+				if (ignored && ignored > 0) {
+					if (ignored === 1) this.ignoredPropertyWrites.delete(path);
+					else this.ignoredPropertyWrites.set(path, ignored - 1);
+					return;
+				}
+				if (this.pluginPropertyChanged(path, value)) return;
+			}
 			changed();
 		});
 		this.subscriptions.push(() => this.channel.disconnect(handler));
@@ -190,8 +212,24 @@ export class PanelWorker implements WorkerProgram {
 		if (this.loads) return false;
 		const match = /^\/plugins\/plugin-(\d+)\/([^/]+)$/.exec(path);
 		if (!match) return false;
-		const clock = this.clocks.get(Number(match[1]));
-		return clock?.xfconfChanged(match[2], value) ?? false;
+		const id = Number(match[1]);
+		const key = match[2];
+		const clock = this.clocks.get(id);
+		if (clock) return clock.xfconfChanged(key, value);
+		// Launcher saveDelayed writes its own normalized items list back to xfconf;
+		// ignore the echo when it already matches the in-memory launcher items.
+		if (key === 'items') {
+			const launcher = this.launchers.get(id);
+			if (launcher && Array.isArray(value)) {
+				const current = launcher.getItemsProperty();
+				if (current.length === value.length && current.every((item, index) => item === value[index])) return true;
+			}
+		}
+		return false;
+	}
+
+	private trackIgnoredWrites(paths: readonly string[]): void {
+		for (const path of paths) this.ignoredPropertyWrites.set(path, (this.ignoredPropertyWrites.get(path) ?? 0) + 1);
 	}
 
 	private async load(initialProperties?: Promise<PanelProperties>, isInitial = false): Promise<void> {
@@ -201,6 +239,7 @@ export class PanelWorker implements WorkerProgram {
 		if (rawProperties['/plugins/plugin-2'] === 'tasklist' && rawProperties['/plugins/plugin-2/vibeos-docklike-migrated'] !== true) {
 			rawProperties['/plugins/plugin-2'] = 'docklike';
 			rawProperties['/plugins/plugin-2/vibeos-docklike-migrated'] = true;
+			this.trackIgnoredWrites(['/plugins/plugin-2', '/plugins/plugin-2/vibeos-docklike-migrated']);
 			void this.channel.setProperty('/plugins/plugin-2', 'docklike', 's').catch(() => {});
 			void this.channel.setProperty('/plugins/plugin-2/vibeos-docklike-migrated', true, 'b').catch(() => {});
 		}
@@ -209,7 +248,7 @@ export class PanelWorker implements WorkerProgram {
 			panel.plugins.every(plugin => plugin.name !== null && plugin.id >= 1 && (implementedPluginNames as readonly string[]).includes(plugin.name))
 		);
 		this.externals ??= createWorkerExternals({services:this.ctx.services,channel:this.channel,send:(type,payload)=>this.ctx.send(type,payload),
-			changed:(id,data)=>{this.data[id]=data;this.sendSnapshot();}});
+			changed:(id,data)=>{this.data[id]=data;this.sendSnapshot(true);}});
 		const externalModules = allBuiltin ? new Map() : (await this.externals?.resolve(config) ?? new Map());
 		if (!allBuiltin && !this.core) await this.ensureCore();
 		// panel-core.ts: a plugin upstream cannot load waits for the remove
@@ -319,7 +358,7 @@ export class PanelWorker implements WorkerProgram {
 						confirmation:state=>this.ctx.send('action-confirmation',{id:plugin.id,state} as unknown as CloneValue),
 						showError:(primary,secondary)=>this.ctx.send('plugin-error',{primary,secondary}),
 						// the pack rebuilds the plugin child, so the view re-renders
-						packed:state=>{if(this.actions.get(plugin.id)!==action)return;this.data[plugin.id]={name:'actions',state};this.sendSnapshot();},
+						packed:state=>{if(this.actions.get(plugin.id)!==action)return;this.data[plugin.id]={name:'actions',state};this.sendSnapshot(true);},
 						storeItems:items=>this.channel.setProperty('/plugins/plugin-'+plugin.id+'/items',items),
 					});
 					actions.set(plugin.id,action);data[plugin.id]={name:'actions',state:await action.construct()};
@@ -454,18 +493,22 @@ export class PanelWorker implements WorkerProgram {
 		if(this.config.panels.length&&this.config.darkMode!==config.darkMode)await this.applyDarkMode?.(config.darkMode);
 		this.config = config;
 		this.locked = locked;
-		this.sendSnapshot();
+		this.sendSnapshot(true);
 		if (isInitial) bootMark('panel:snapshot-sent');
 		for (const clock of this.clocks.values()) clock.start();
 		if (isInitial) {
 			if (propertyWrites.length) {
+				this.trackIgnoredWrites(propertyWrites.map(([path]) => path));
 				void Promise.all(propertyWrites.map(([path, value, type]) => this.channel.setProperty(path, value, type)))
 					.catch(error => { if (!this.disposed) this.ctx.send('error', String(error)); });
 			}
 			this.deferredMenus = deferredMenus;
 		} else {
 			await this.core?.sync(config);
-			await Promise.all(propertyWrites.map(([path, value, type]) => this.channel.setProperty(path, value, type)));
+			if (propertyWrites.length) {
+				this.trackIgnoredWrites(propertyWrites.map(([path]) => path));
+				await Promise.all(propertyWrites.map(([path, value, type]) => this.channel.setProperty(path, value, type)));
+			}
 		}
 	}
 

@@ -4,6 +4,8 @@
 // through a same-origin Service Worker MessagePort, mocks Claude.ai account/org/bootstrap
 // endpoints for the locked-in Darcy Reed (Claude Max / Ultra) demo user, and routes chat
 // completions through puterAiBackend.
+import * as fsPromises from '../dom/fsPromises';
+import { getKernel } from '../dom/kernel';
 import { assetUrl, type DesktopAPI, type DesktopWindow } from '../dom/types';
 import { parseAsar, type AsarArchive } from './asar';
 import {
@@ -23,6 +25,7 @@ const CLAUDE_APP_PREFIX = '/electron-apps/claude/app/';
 const CLAUDE_SW_PATH = '/electron-apps/claude/app/sw.js';
 const CLAUDE_INDEX_PATH = '/electron-apps/claude/app/index.html';
 const CLAUDE_ICON_PATH = '/electron-apps/claude/icon.png';
+const CLAUDE_AVATAR_PATH = '/electron-apps/claude/avatar.png';
 const CLAUDE_DEFAULT_MODEL = 'claude-sonnet-4-6';
 
 interface ClaudeIonManifest {
@@ -89,7 +92,7 @@ export interface ClaudeDemoAccount {
 export const CLAUDE_DEMO_ORGANIZATION: ClaudeDemoOrganization = {
 	uuid: CLAUDE_DEMO_ORG_UUID,
 	name: `${VIBEOS_DEMO_USER.name}'s Organization`,
-	plan_display_name: 'Claude Max',
+	plan_display_name: 'Ultra',
 	billing_type: 'stripe_subscription',
 	rate_limit_tier: 'default_claude_max_20x',
 	active_plan: 'ultra',
@@ -113,7 +116,7 @@ export const CLAUDE_DEMO_ORGANIZATION: ClaudeDemoOrganization = {
 export const CLAUDE_DEMO_ACCOUNT: ClaudeDemoAccount = {
 	uuid: CLAUDE_DEMO_ACCOUNT_UUID,
 	full_name: VIBEOS_DEMO_USER.name,
-	display_name: 'Darcy',
+	display_name: VIBEOS_DEMO_USER.name,
 	email_address: VIBEOS_DEMO_USER.email,
 	verified_phone_number: null,
 	has_birth_date: true,
@@ -161,7 +164,10 @@ export const CLAUDE_DEMO_CURRENT_USER_ACCESS = {
 		{ feature: 'skills', status: 'available' },
 		{ feature: 'cobalt_plinth', status: 'available' },
 		{ feature: 'extended_thinking', status: 'available' },
-		{ feature: 'cowork', status: 'blocked_by_entitlement' },
+		{ feature: 'cowork', status: 'available' },
+		{ feature: 'explore', status: 'available' },
+		{ feature: 'customize', status: 'available' },
+		{ feature: 'scheduled_tasks', status: 'available' },
 	],
 };
 
@@ -265,8 +271,17 @@ export const CLAUDE_DEMO_BOOTSTRAP = {
 	feature_flags: {
 		desktop_app_enabled: true,
 		artifacts_enabled: true,
+		projects_enabled: true,
+		explore_enabled: true,
+		cowork_enabled: true,
+		code_enabled: true,
+		scheduled_tasks_enabled: true,
+		customize_enabled: true,
 		extended_thinking_enabled: true,
 		mcp_enabled: true,
+	},
+	growthbook: {
+		features: {},
 	},
 };
 
@@ -292,7 +307,66 @@ interface StoredConversation {
 	chat_messages: StoredChatMessage[];
 }
 
+interface StoredProject {
+	uuid: string;
+	name: string;
+	description: string;
+	is_private: boolean;
+	is_starter_project: boolean;
+	prompt_template: string;
+	created_at: string;
+	updated_at: string;
+	creator: {
+		uuid: string;
+		full_name: string;
+	};
+}
+
+const CLAUDE_DEMO_DIRECTORY_SERVERS = [
+	{
+		id: 'vibeos-shell',
+		slug: 'vibeos-shell',
+		name: 'vibeOS Shell',
+		display_name: 'vibeOS Shell',
+		description: 'Execute commands directly in the live vibeOS Linux kernel and /home/user workspace.',
+		category: 'Developer Tools',
+		is_installed: true,
+		enabled: true,
+	},
+	{
+		id: 'vibeos-filesystem',
+		slug: 'vibeos-filesystem',
+		name: 'vibeOS Filesystem',
+		display_name: 'vibeOS Filesystem',
+		description: 'Read, write, and browse files inside /home/user on vibeOS.',
+		category: 'Productivity',
+		is_installed: true,
+		enabled: true,
+	},
+	{
+		id: 'github',
+		slug: 'github',
+		name: 'GitHub',
+		display_name: 'GitHub',
+		description: 'Inspect repositories, pull requests, issues, and code search.',
+		category: 'Developer Tools',
+		is_installed: false,
+		enabled: false,
+	},
+	{
+		id: 'web-browser',
+		slug: 'web-browser',
+		name: 'Web Search & Fetch',
+		display_name: 'Web Search & Fetch',
+		description: 'Browse live pages and fetch documentation over the vibeOS network relay.',
+		category: 'Research',
+		is_installed: true,
+		enabled: true,
+	},
+];
+
 const demoConversations = new Map<string, StoredConversation>();
+const demoProjects = new Map<string, StoredProject>();
 const modelSelectorState = new Map<string, Record<string, unknown>>();
 
 function makeUuid(): string {
@@ -389,6 +463,177 @@ function wantsEventStream(init?: RequestInit): boolean {
 	return true;
 }
 
+const VIBEOS_HOME_DIR = '/home/user';
+const CLAUDE_TOOL_FENCE_OPEN = '```vibeos-tool';
+const CLAUDE_MAX_TOOL_ROUNDS = 4;
+
+const CLAUDE_VIBEOS_SYSTEM_PROMPT = [
+	'You are Claude running inside vibeOS (a live Linux desktop environment in the browser).',
+	`The signed-in user is ${VIBEOS_DEMO_USER.name} and the working directory is ${VIBEOS_HOME_DIR}.`,
+	'You HAVE real, live shell and filesystem access through vibeOS tools. NEVER say you cannot run commands or access the filesystem.',
+	'When the user asks you to run a command, list files, inspect directories, read a file, or write a file, invoke a tool by replying with a fenced tool block:',
+	'```vibeos-tool',
+	'{"tool":"bash","command":"ls -la"}',
+	'```',
+	'Available tools:',
+	'- {"tool":"bash","command":"<shell command>","cwd":"/home/user"}',
+	'- {"tool":"ls","path":"/home/user"}',
+	'- {"tool":"read_file","path":"/home/user/Documents/hello.c"}',
+	'- {"tool":"write_file","path":"/home/user/notes.txt","content":"hello"}',
+	'When you emit a tool block, emit only the tool block and wait for the real tool output before answering. After receiving the tool output, summarize or respond concisely using the actual output.',
+].join('\n');
+
+interface VibeosToolCall {
+	tool: string;
+	command?: string;
+	cmd?: string;
+	cwd?: string;
+	path?: string;
+	content?: string;
+}
+
+function normalizeVibeosPath(input?: string): string {
+	const raw = String(input || VIBEOS_HOME_DIR).trim();
+	const expanded =
+		raw === '~'
+			? VIBEOS_HOME_DIR
+			: raw.startsWith('~/')
+				? `${VIBEOS_HOME_DIR}/${raw.slice(2)}`
+				: raw;
+	const parts: string[] = [];
+	for (const seg of (expanded.startsWith('/') ? expanded : `${VIBEOS_HOME_DIR}/${expanded}`).split('/')) {
+		if (!seg || seg === '.') continue;
+		if (seg === '..') parts.pop();
+		else parts.push(seg);
+	}
+	return '/' + parts.join('/');
+}
+
+function parentVibeosDir(filePath: string): string {
+	const norm = normalizeVibeosPath(filePath);
+	const idx = norm.lastIndexOf('/');
+	return idx <= 0 ? '/' : norm.slice(0, idx);
+}
+
+async function execVibeosShell(
+	cmd: string,
+	cwd = VIBEOS_HOME_DIR
+): Promise<{ code: number; stdout: string; stderr: string }> {
+	const normCwd = normalizeVibeosPath(cwd);
+	const bridge = typeof window !== 'undefined' ? window.__vibeosAiBridge : undefined;
+	if (bridge && typeof bridge.execCommand === 'function') {
+		try {
+			return await bridge.execCommand(cmd, normCwd);
+		} catch {
+			// Fall back to direct kernel execution.
+		}
+	}
+	const kernel = await getKernel();
+	const res = await kernel.exec(cmd, { cwd: normCwd });
+	return {
+		code: res.exitCode,
+		stdout: res.stdout,
+		stderr: res.stderr,
+	};
+}
+
+function formatShellOutput(cmd: string, res: { code: number; stdout: string; stderr: string }): string {
+	const lines: string[] = [`$ ${cmd}`];
+	if (res.stdout) lines.push(res.stdout.replace(/\r?\n$/, ''));
+	if (res.stderr) lines.push(res.stderr.replace(/\r?\n$/, ''));
+	if (!res.stdout && !res.stderr && res.code === 0) {
+		lines.push('(no output)');
+	}
+	if (res.code !== 0) {
+		lines.push(`[exit ${res.code}]`);
+	}
+	return `\`\`\`sh\n${lines.join('\n')}\n\`\`\``;
+}
+
+async function runVibeosTool(call: VibeosToolCall): Promise<{ label: string; output: string }> {
+	const tool = String(call.tool || '').trim().toLowerCase();
+	try {
+		if (tool === 'bash' || tool === 'shell' || tool === 'exec' || tool === 'run') {
+			const cmd = String(call.command ?? call.cmd ?? '').trim();
+			if (!cmd) return { label: 'bash', output: 'Error: missing command' };
+			const res = await execVibeosShell(cmd, call.cwd || VIBEOS_HOME_DIR);
+			const combined = [res.stdout, res.stderr].filter(Boolean).join('\n').trim();
+			const suffix = res.code !== 0 ? `\n[exit ${res.code}]` : '';
+			return {
+				label: `$ ${cmd}`,
+				output: (combined || '(no output)') + suffix,
+			};
+		}
+		if (tool === 'ls' || tool === 'list_directory' || tool === 'readdir') {
+			const target = normalizeVibeosPath(call.path || call.cwd || VIBEOS_HOME_DIR);
+			const entries = await fsPromises.readdir(target, { withFileTypes: true });
+			const sorted = entries
+				.map((e) => (e.isDirectory() ? `${e.name}/` : e.name))
+				.sort((a, b) => a.localeCompare(b));
+			return {
+				label: `ls ${target}`,
+				output: sorted.length > 0 ? sorted.join('\n') : '(empty directory)',
+			};
+		}
+		if (tool === 'read_file' || tool === 'cat') {
+			const target = normalizeVibeosPath(call.path || '');
+			if (!call.path) return { label: 'read_file', output: 'Error: missing path' };
+			const text = await fsPromises.readFile(target, 'utf8');
+			return {
+				label: `read_file ${target}`,
+				output: text || '(empty file)',
+			};
+		}
+		if (tool === 'write_file') {
+			const target = normalizeVibeosPath(call.path || '');
+			if (!call.path) return { label: 'write_file', output: 'Error: missing path' };
+			const content = typeof call.content === 'string' ? call.content : '';
+			const dir = parentVibeosDir(target);
+			if (dir !== '/') {
+				await fsPromises.mkdir(dir, { recursive: true }).catch(() => undefined);
+			}
+			await fsPromises.writeFile(target, content, 'utf8');
+			return {
+				label: `write_file ${target}`,
+				output: `Wrote ${content.length} bytes to ${target}`,
+			};
+		}
+		return { label: tool || 'tool', output: `Unknown tool: ${tool}` };
+	} catch (err) {
+		const msg = err instanceof Error ? err.message : String(err);
+		return { label: tool || 'tool', output: `Error: ${msg}` };
+	}
+}
+
+function parseVibeosToolCalls(text: string): VibeosToolCall[] {
+	const calls: VibeosToolCall[] = [];
+	const re = /```vibeos-tool\s*([\s\S]*?)```/gi;
+	let match: RegExpExecArray | null;
+	while ((match = re.exec(text)) !== null) {
+		const body = match[1].trim();
+		if (!body) continue;
+		try {
+			const parsed = JSON.parse(body) as unknown;
+			if (Array.isArray(parsed)) {
+				for (const item of parsed) {
+					if (item && typeof item === 'object' && typeof (item as Record<string, unknown>).tool === 'string') {
+						calls.push(item as VibeosToolCall);
+					}
+				}
+			} else if (parsed && typeof parsed === 'object' && typeof (parsed as Record<string, unknown>).tool === 'string') {
+				calls.push(parsed as VibeosToolCall);
+			}
+		} catch {
+			// Ignore malformed JSON tool blocks.
+		}
+	}
+	return calls;
+}
+
+function stripVibeosToolBlocks(text: string): string {
+	return text.replace(/```vibeos-tool\s*[\s\S]*?```/gi, '').trim();
+}
+
 async function handleClaudeConversationCompletion(
 	convId: string,
 	init?: RequestInit
@@ -436,16 +681,114 @@ async function handleClaudeConversationCompletion(
 		conv.current_leaf_message_uuid = humanMsgUuid;
 	}
 
-	const history: PuterMessage[] = conv.chat_messages.map((m) => ({
-		role: m.sender === 'human' ? 'user' : 'assistant',
-		content: m.text,
-	}));
-	if (history.length === 0) {
+	const trimmedPrompt = prompt.trim();
+	const isBangCommand = trimmedPrompt.startsWith('!') && trimmedPrompt.length > 1;
+	const bangCmd = isBangCommand ? trimmedPrompt.slice(1).trim() : '';
+
+	const history: PuterMessage[] = [
+		{ role: 'system', content: CLAUDE_VIBEOS_SYSTEM_PROMPT },
+		...conv.chat_messages.map((m) => ({
+			role: (m.sender === 'human' ? 'user' : 'assistant') as 'user' | 'assistant',
+			content: m.text,
+		})),
+	];
+	if (conv.chat_messages.length === 0) {
 		history.push({ role: 'user', content: prompt || 'Hello' });
 	}
 
+	const runCompletionWithTools = async (
+		onVisibleDelta?: (delta: string) => void
+	): Promise<string> => {
+		if (isBangCommand && bangCmd) {
+			const res = await execVibeosShell(bangCmd, VIBEOS_HOME_DIR);
+			const formatted = formatShellOutput(bangCmd, res);
+			onVisibleDelta?.(formatted);
+			return formatted;
+		}
+
+		const toolHistory: PuterMessage[] = [...history];
+		let visibleFull = '';
+
+		for (let round = 0; round < CLAUDE_MAX_TOOL_ROUNDS; round++) {
+			let pendingBuf = '';
+			let suppressedFence = false;
+			let roundStreamed = '';
+
+			const emitVisible = (chunk: string): void => {
+				if (typeof chunk !== 'string' || !chunk) return;
+				visibleFull += chunk;
+				roundStreamed += chunk;
+				onVisibleDelta?.(chunk);
+			};
+
+			const roundRaw = await puterChat(toolHistory, {
+				model: puterModel,
+				stream: Boolean(onVisibleDelta),
+				onChunk(delta) {
+					if (typeof delta !== 'string' || !delta) return;
+					if (suppressedFence) {
+						pendingBuf += delta;
+						return;
+					}
+					pendingBuf += delta;
+					const fenceIdx = pendingBuf.indexOf(CLAUDE_TOOL_FENCE_OPEN);
+					if (fenceIdx !== -1) {
+						if (fenceIdx > 0) {
+							emitVisible(pendingBuf.slice(0, fenceIdx));
+						}
+						pendingBuf = pendingBuf.slice(fenceIdx);
+						suppressedFence = true;
+						return;
+					}
+					// Keep a short tail if it could still be the start of ```vibeos-tool.
+					let holdLen = 0;
+					const maxCheck = Math.min(pendingBuf.length, CLAUDE_TOOL_FENCE_OPEN.length - 1);
+					for (let k = maxCheck; k >= 1; k--) {
+						if (CLAUDE_TOOL_FENCE_OPEN.startsWith(pendingBuf.slice(-k))) {
+							holdLen = k;
+							break;
+						}
+					}
+					const flushLen = pendingBuf.length - holdLen;
+					if (flushLen > 0) {
+						emitVisible(pendingBuf.slice(0, flushLen));
+						pendingBuf = pendingBuf.slice(flushLen);
+					}
+				},
+			});
+
+			const calls = parseVibeosToolCalls(roundRaw);
+			if (calls.length === 0) {
+				if (pendingBuf) {
+					emitVisible(pendingBuf);
+				} else if (!onVisibleDelta && roundRaw) {
+					emitVisible(roundRaw);
+				} else if (!roundStreamed && roundRaw) {
+					emitVisible(stripVibeosToolBlocks(roundRaw));
+				}
+				break;
+			}
+
+			const toolOutputs: string[] = [];
+			for (const call of calls) {
+				const result = await runVibeosTool(call);
+				const block = `\n\`\`\`sh\n${result.label}\n${result.output}\n\`\`\`\n`;
+				emitVisible(block);
+				toolOutputs.push(`Tool ${result.label} output:\n${result.output}`);
+			}
+
+			toolHistory.push({ role: 'assistant', content: roundRaw });
+			toolHistory.push({
+				role: 'user',
+				content: `Tool execution results:\n\n${toolOutputs.join('\n\n')}\n\nRespond to the user using these real results.`,
+			});
+		}
+
+		return visibleFull;
+	};
+
 	if (!wantsEventStream(init)) {
-		const replyText = await puterChat(history, { model: puterModel, stream: false });
+		const replyText = await runCompletionWithTools();
 		const doneAt = new Date().toISOString();
 		const assistantMsg: StoredChatMessage = {
 			uuid: msgUuid,
@@ -499,26 +842,22 @@ async function handleClaudeConversationCompletion(
 					content_block: { type: 'text', text: '' },
 				});
 
-				fullText = await puterChat(history, {
-					model: puterModel,
-					stream: true,
-					onChunk(delta) {
-						if (!delta) return;
-						if (renderingMode !== 'messages') {
-							emitSse('completion', {
-								type: 'completion',
-								id: msgUuid,
-								completion: delta,
-								stop_reason: null,
-								model: requestedModel,
-							});
-						}
-						emitSse('content_block_delta', {
-							type: 'content_block_delta',
-							index: 0,
-							delta: { type: 'text_delta', text: delta },
+				fullText = await runCompletionWithTools((delta) => {
+					if (typeof delta !== 'string' || !delta) return;
+					if (renderingMode !== 'messages') {
+						emitSse('completion', {
+							type: 'completion',
+							id: msgUuid,
+							completion: delta,
+							stop_reason: null,
+							model: requestedModel,
 						});
-					},
+					}
+					emitSse('content_block_delta', {
+						type: 'content_block_delta',
+						index: 0,
+						delta: { type: 'text_delta', text: delta },
+					});
 				});
 
 				const doneAt = new Date().toISOString();
@@ -676,26 +1015,150 @@ async function handleClaudeDesktopApiFetchInner(
 		return jsonResponse(CLAUDE_DEMO_CURRENT_USER_ACCESS);
 	}
 
-	// Bootstrap configuration (global, edge-api, or org-scoped).
+	// Bootstrap configuration (global, edge-api, or org-scoped including /app_start).
 	if (
 		method === 'GET' &&
 		(pathname === '/api/bootstrap' ||
 			pathname === '/edge-api/bootstrap' ||
-			/^\/api\/bootstrap\/[^/]+$/i.test(pathname) ||
+			/^\/(?:edge-)?api\/bootstrap\/[^/]+(?:\/app_start)?$/i.test(pathname) ||
 			/^\/api\/organizations\/[^/]+\/bootstrap$/i.test(pathname))
 	) {
 		return jsonResponse(CLAUDE_DEMO_BOOTSTRAP);
 	}
 
-	// Org sub-resources expected on boot by ion-dist.
-	if (/^\/api\/organizations\/[^/]+\/projects$/i.test(pathname)) {
-		return jsonResponse([]);
+	// Projects list, creation, count, and v2 pagination.
+	if (/^\/api\/organizations\/[^/]+\/projects\/count$/i.test(pathname)) {
+		return jsonResponse({ count: demoProjects.size });
 	}
+	if (/^\/api\/organizations\/[^/]+\/projects_v2$/i.test(pathname)) {
+		const list = Array.from(demoProjects.values()).sort((a, b) =>
+			b.updated_at.localeCompare(a.updated_at)
+		);
+		return jsonResponse({
+			data: list,
+			has_more: false,
+			pagination: { has_more: false, next_cursor: null },
+		});
+	}
+	if (/^\/api\/organizations\/[^/]+\/projects$/i.test(pathname)) {
+		if (method === 'POST') {
+			const body = parseJsonBody(init?.body);
+			const now = new Date().toISOString();
+			const proj: StoredProject = {
+				uuid: makeUuid(),
+				name: typeof body.name === 'string' && body.name.trim() ? body.name.trim() : 'Untitled Project',
+				description: typeof body.description === 'string' ? body.description : '',
+				is_private: Boolean(body.is_private ?? true),
+				is_starter_project: false,
+				prompt_template: typeof body.prompt_template === 'string' ? body.prompt_template : '',
+				created_at: now,
+				updated_at: now,
+				creator: {
+					uuid: CLAUDE_DEMO_ACCOUNT_UUID,
+					full_name: VIBEOS_DEMO_USER.name,
+				},
+			};
+			demoProjects.set(proj.uuid, proj);
+			return jsonResponse(proj, 201);
+		}
+		const list = Array.from(demoProjects.values()).sort((a, b) =>
+			b.updated_at.localeCompare(a.updated_at)
+		);
+		return jsonResponse(list);
+	}
+	const singleProjectMatch = pathname.match(
+		/^\/api\/organizations\/[^/]+\/projects\/([^/]+)(?:\/(docs|files|syncs|activity_v2|settings|roles))?$/i
+	);
+	if (singleProjectMatch) {
+		const projId = decodeURIComponent(singleProjectMatch[1]);
+		const sub = singleProjectMatch[2]?.toLowerCase();
+		if (sub === 'docs' || sub === 'files' || sub === 'syncs' || sub === 'roles') {
+			return jsonResponse([]);
+		}
+		if (sub === 'activity_v2') {
+			return jsonResponse({ data: [], has_more: false });
+		}
+		if (sub === 'settings') {
+			return jsonResponse({});
+		}
+		if (method === 'DELETE') {
+			demoProjects.delete(projId);
+			return new Response(null, { status: 204 });
+		}
+		const existing = demoProjects.get(projId);
+		if (method === 'PATCH' || method === 'PUT') {
+			const body = parseJsonBody(init?.body);
+			const updated: StoredProject = {
+				...(existing ?? {
+					uuid: projId,
+					name: 'Project',
+					description: '',
+					is_private: true,
+					is_starter_project: false,
+					prompt_template: '',
+					created_at: new Date().toISOString(),
+					updated_at: new Date().toISOString(),
+					creator: { uuid: CLAUDE_DEMO_ACCOUNT_UUID, full_name: VIBEOS_DEMO_USER.name },
+				}),
+				name: typeof body.name === 'string' ? body.name : (existing?.name ?? 'Project'),
+				description:
+					typeof body.description === 'string' ? body.description : (existing?.description ?? ''),
+				updated_at: new Date().toISOString(),
+			};
+			demoProjects.set(projId, updated);
+			return jsonResponse(updated);
+		}
+		return jsonResponse(
+			existing ?? {
+				uuid: projId,
+				name: 'Project',
+				description: '',
+				is_private: true,
+				is_starter_project: false,
+				prompt_template: '',
+				created_at: new Date().toISOString(),
+				updated_at: new Date().toISOString(),
+				creator: { uuid: CLAUDE_DEMO_ACCOUNT_UUID, full_name: VIBEOS_DEMO_USER.name },
+			}
+		);
+	}
+
+	// Artifacts and published artifacts.
+	if (/^\/api\/organizations\/[^/]+\/(?:published_artifacts|artifacts)(?:\/|$)/i.test(pathname)) {
+		return jsonResponse({
+			artifacts: [],
+			data: [],
+			has_more: false,
+			pagination: { has_more: false, next_cursor: null },
+		});
+	}
+
+	// Explore / Directory connectors, plugins, and skills.
+	if (/^\/api\/organizations\/[^/]+\/directory\/mcp-servers(?:\/|$)/i.test(pathname)) {
+		return jsonResponse(CLAUDE_DEMO_DIRECTORY_SERVERS);
+	}
+	if (/^\/api\/organizations\/[^/]+\/(?:directory\/plugins|plugins\/list-plugins)/i.test(pathname)) {
+		return jsonResponse({ plugins: [], data: [], total: 0, has_more: false });
+	}
+	if (/^\/api\/organizations\/[^/]+\/skills\/(?:list-skills|list-org-skills)/i.test(pathname)) {
+		return jsonResponse({ skills: [] });
+	}
+	if (/^\/api\/organizations\/[^/]+\/spaces(?:\/|$)/i.test(pathname)) {
+		return jsonResponse({ spaces: [], data: [] });
+	}
+
+	// Org sub-resources expected on boot by ion-dist.
 	if (/^\/api\/organizations\/[^/]+\/chat_styles$/i.test(pathname)) {
 		return jsonResponse({ defaultStyles: [], customStyles: [] });
 	}
 	if (/^\/api\/organizations\/[^/]+\/settings$/i.test(pathname)) {
 		return jsonResponse(CLAUDE_DEMO_ACCOUNT.settings);
+	}
+	if (/^\/api\/organizations\/[^/]+\/mcp\/remote_servers(?:_with_connection)?$/i.test(pathname)) {
+		return jsonResponse([]);
+	}
+	if (/^\/api\/organizations\/[^/]+\/mcp\/v2\/bootstrap$/i.test(pathname)) {
+		return jsonResponse({ servers: [], remote_servers: [], connectors: [] });
 	}
 	if (/^\/api\/organizations\/[^/]+\/mcp\//i.test(pathname)) {
 		return jsonResponse({ servers: [], tools: [], resources: [], prompts: [] });
@@ -718,7 +1181,11 @@ async function handleClaudeDesktopApiFetchInner(
 		const list = Array.from(demoConversations.values()).sort((a, b) =>
 			b.updated_at.localeCompare(a.updated_at)
 		);
-		return jsonResponse({ data: list, has_more: false });
+		return jsonResponse({
+			data: list,
+			has_more: false,
+			pagination: { has_more: false, next_cursor: null },
+		});
 	}
 
 	// Model selector state persistence.
@@ -1310,6 +1777,41 @@ async function attachClaudeAsarPort(worker: ServiceWorker, archive: AsarArchive)
 				if (/^assets\/v1\/shared-0-[^/]+\.js$/i.test(relPath)) {
 					const text = new TextDecoder('utf-8').decode(bytes);
 					const patched = text.replace('return window.self!==window.top', 'return!1');
+					if (patched !== text) {
+						bytes = new TextEncoder().encode(patched);
+					}
+				}
+				// Render Darcy Reed's avatar image in the bottom-left sidebar profile button.
+				if (/^assets\/v1\/shared-19-[^/]+\.js$/i.test(relPath)) {
+					const text = new TextDecoder('utf-8').decode(bytes);
+					const targetAvatar =
+						'let e=a==="sm"?16:20;return J1($,6,e)?K1($,6,e,T(z,{size:e,className:"shrink-0"})):$[7]';
+					const avatarUrl = assetUrl(CLAUDE_AVATAR_PATH);
+					const replacementAvatar =
+						`let e=a==="sm"?16:20;return J1($,6,e)?K1($,6,e,T("img",{src:${JSON.stringify(avatarUrl)},alt:${JSON.stringify(VIBEOS_DEMO_USER.name)},width:e,height:e,className:"shrink-0 rounded-full object-cover"})):$[7]`;
+					const patched = text.replace(targetAvatar, replacementAvatar);
+					if (patched !== text) {
+						bytes = new TextEncoder().encode(patched);
+					}
+				}
+				// Enable sidebar menu gates (Artifacts, Projects, Scheduled, Design, Explore)
+				// so all sidebar menus appear and open cleanly in vibeOS.
+				if (/^assets\/v1\/shared-20-[^/]+\.js$/i.test(relPath)) {
+					const text = new TextDecoder('utf-8').decode(bytes);
+					const targetGates = 'let n=new Set(te);h&&n.add("scheduled")';
+					const replacementGates =
+						'let n=new Set(te);n.add("artifacts");n.add("cowork-artifacts");n.add("artifacts-chorus");n.add("scheduled");n.add("design");n.add("frame-gallery");h&&n.add("scheduled")';
+					const targetFilter =
+						'return e.modes!==void 0&&!e.modes.includes(i)&&!r||!Qy(e,t)||e.id==="projects"&&!u||e.id==="projects"&&!d?!1:(e.id,!0)';
+					const replacementFilter =
+						'return e.modes!==void 0&&!e.modes.includes(i)&&!r||!Qy(e,t)?!1:(e.id,!0)';
+					const targetNavEnd = '{id:"customize",surface:"customize",icon:"Tool",label:$y.customize}]';
+					const replacementNavEnd =
+						'{id:"explore",href:"/directory",icon:"Globe",label:"Explore",modes:["chat","cowork","code"]},{id:"customize",surface:"customize",icon:"Tool",label:$y.customize}]';
+					const patched = text
+						.replace(targetGates, replacementGates)
+						.replace(targetFilter, replacementFilter)
+						.replace(targetNavEnd, replacementNavEnd);
 					if (patched !== text) {
 						bytes = new TextEncoder().encode(patched);
 					}

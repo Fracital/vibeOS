@@ -33,9 +33,9 @@
 	overflow-y: auto;
 	padding: 3px 2px;
 	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
-	border-radius: 5px;
+	border-radius: 2px;
 	background: var(--vgtk-color-menu_bg, var(--vgtk-color-theme_bg_color, var(--gtk-menu-bg, #383c4a)));
-	box-shadow: 2px 4px 10px rgb(0 0 0 / 35%);
+	box-shadow: 0 1px 3px rgb(0 0 0 / 22%);
 	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
 	font-family: var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
 	font-size: var(--gtk-font-size, 12px);

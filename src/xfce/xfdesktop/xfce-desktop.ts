@@ -77,11 +77,18 @@ const settingBindings = [
  */
 export const SYSTEM_BUS_UNAVAILABLE = 'Could not connect: No such file or directory';
 
+const defaultSystemBusWarn = (message: string): void => console.warn(message);
+let systemBusUnavailableWarned = false;
+
 // xfce-desktop.c set_accountsservice_user_bg
-export function setAccountsserviceUserBg(_background: string | null, warn: (message: string) => void = message => console.warn(message)): void {
+export function setAccountsserviceUserBg(_background: string | null, warn: (message: string) => void = defaultSystemBusWarn): void {
 	const bus = null;
 	const error = { message: SYSTEM_BUS_UNAVAILABLE };
 	if (bus === null) {
+		if (warn === defaultSystemBusWarn) {
+			if (systemBusUnavailableWarned) return;
+			systemBusUnavailableWarned = true;
+		}
 		warn('Failed to get system bus: ' + error.message);
 		return;
 	}
@@ -126,6 +133,7 @@ export class XfceDesktop extends GObject implements XfceDesktopHandle {
 
 	private backdropWorkspace: XfwWorkspace | null = null;
 	private backdropLoadCancellable: AbortController | null = null;
+	private pendingBackdropFetch: { forceReload: boolean } | null = null;
 	private bmedia: XfdesktopBackdropMedia | null = null;
 	private bgSurfaceRegion: GdkRectangle = { x: 0, y: 0, width: 0, height: 0 };
 
@@ -159,7 +167,7 @@ export class XfceDesktop extends GObject implements XfceDesktopHandle {
 		super({});
 		this.send = properties.send;
 		this.services = properties.services;
-		this.warn = properties.warn ?? (message => console.warn(message));
+		this.warn = properties.warn ?? defaultSystemBusWarn;
 		this.id = properties.monitor.id;
 		// xfce_desktop_init
 		this.singleWorkspaceMode = true;
@@ -293,8 +301,20 @@ export class XfceDesktop extends GObject implements XfceDesktopHandle {
 	}
 
 	// xfce-desktop.c fetch_backdrop
+	// Coalesce back-to-back fetch requests in the same microtask (for example
+	// backdropManager.monitorChanged followed immediately by desktop.monitorChanged)
+	// so we do not start and immediately abort a duplicate backdrop render.
 	private fetchBackdrop(forceReload: boolean): void {
-		if (this.realized && this.backdropWorkspace !== null) {
+		if (!this.realized || this.backdropWorkspace === null) return;
+		if (this.pendingBackdropFetch !== null) {
+			if (forceReload) this.pendingBackdropFetch.forceReload = true;
+			return;
+		}
+		this.pendingBackdropFetch = { forceReload };
+		queueMicrotask(() => {
+			const pending = this.pendingBackdropFetch;
+			this.pendingBackdropFetch = null;
+			if (!pending || this.destroyed || !this.realized || this.backdropWorkspace === null) return;
 			if (this.backdropLoadCancellable !== null) {
 				this.backdropLoadCancellable.abort();
 			}
@@ -305,8 +325,8 @@ export class XfceDesktop extends GObject implements XfceDesktopHandle {
 				(bmedia, region, imageFile, error) => {
 					if (!this.destroyed) this.backdropLoaded(bmedia, region, imageFile, error);
 				},
-				forceReload ? GetImageMode.ImageForceReload : GetImageMode.ImageGetCached);
-		}
+				pending.forceReload ? GetImageMode.ImageForceReload : GetImageMode.ImageGetCached);
+		});
 	}
 
 	// xfce-desktop.c screen_composited_changed_cb

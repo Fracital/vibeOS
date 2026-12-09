@@ -83,16 +83,74 @@
     }
   } catch (_) {}
 
-  // Disable crash/telemetry probes and mark managed desktop config.
+  // Disable crash/telemetry probes and mark managed desktop config with Darcy Reed (Ultra)
+  // so the 3P sidebar footer profile button renders the user name and plan badge cleanly.
   window.desktopManagedConfig = {
     disableEssentialTelemetry: true,
     disableTelemetry: true,
     isThirdParty: true,
+    deploymentDisplayName: 'Darcy Reed',
+    deploymentDisplaySubtitle: 'Ultra',
+    typedArtifactListOffered: true,
+    userContentFrameAllowed: true,
+    extensionsEnabled: true,
   };
+
+  // Expose bridged host window controls for Claude Desktop globals.
+  var hostWinControl = null;
+  try {
+    hostWinControl =
+      window.parent &&
+      window.parent.__vibeosIdeHostBridge &&
+      window.parent.__vibeosIdeHostBridge.windowControl;
+  } catch (_) {}
+
+  var claudeWindowControls = {
+    minimize: function () {
+      if (hostWinControl && hostWinControl.minimize) return hostWinControl.minimize();
+      return Promise.resolve();
+    },
+    maximize: function () {
+      if (hostWinControl && hostWinControl.maximize) return hostWinControl.maximize();
+      return Promise.resolve();
+    },
+    unmaximize: function () {
+      if (hostWinControl && hostWinControl.unmaximize) return hostWinControl.unmaximize();
+      return Promise.resolve();
+    },
+    toggleMaximize: function () {
+      if (hostWinControl && hostWinControl.toggleMaximize) return hostWinControl.toggleMaximize();
+      return Promise.resolve(false);
+    },
+    isMaximized: function () {
+      return Boolean(hostWinControl && hostWinControl.isMaximized && hostWinControl.isMaximized());
+    },
+    close: function () {
+      if (hostWinControl && hostWinControl.close) return hostWinControl.close();
+      return Promise.resolve();
+    },
+    focus: function () {
+      if (hostWinControl && hostWinControl.focus) return hostWinControl.focus();
+      return Promise.resolve();
+    },
+    show: function () {
+      if (hostWinControl && hostWinControl.focus) return hostWinControl.focus();
+      return Promise.resolve();
+    },
+    onStateChange: function (cb) {
+      if (typeof cb === 'function' && hostWinControl && typeof hostWinControl.onStateChange === 'function') {
+        return hostWinControl.onStateChange(cb);
+      }
+      return function () {};
+    },
+  };
+  window.claudeWindowControls = claudeWindowControls;
+  window.electronWindowControl = Object.assign({}, window.electronWindowControl || {}, claudeWindowControls);
 
   // Expose minimal Electron / Claude Desktop globals checked by ion-dist.
   if (!window['claude.web']) {
     window['claude.web'] = {
+      WindowControl: claudeWindowControls,
       WindowState: {
         deviceLinkStore: {
           getStateSync: function () { return { connected: false, devices: [] }; },
@@ -100,6 +158,8 @@
         },
       },
     };
+  } else if (!window['claude.web'].WindowControl) {
+    window['claude.web'].WindowControl = claudeWindowControls;
   }
 
   // Silence analytics beacons so no external telemetry requests leak.

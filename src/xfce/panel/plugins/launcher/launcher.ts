@@ -512,10 +512,11 @@ export class LauncherPlugin {
 	async snapshot():Promise<LauncherState>{
 		const urls:string[]=[];
 		const items:LauncherItemState[]=await Promise.all(this.items.map(async item=>{
+			const iconPromise=this.icon(item.icon,this.iconSize,urls);
 			const [icon,dialogIcon,editable]=await Promise.all([
-				this.icon(item.icon,this.iconSize,urls),
+				iconPromise,
 				// GTK_ICON_SIZE_DND
-				this.icon(item.icon,32,urls),
+				this.iconSize===32?iconPromise:this.icon(item.icon,32,urls),
 				this.itemIsEditable(item),
 			]);
 			return {
@@ -542,13 +543,13 @@ export class LauncherPlugin {
 	// g_find_program_in_path ("xfce-open") for the terminal prefix
 	private async terminalOpener():Promise<string>{
 		const path=this.services.env.PATH??'/bin:/usr/bin:.';
-		for(const dir of path.split(':')){
+		const hits=await Promise.all(path.split(':').map(async dir=>{
 			try{
 				const info=await this.services.fs.stat((dir||'.')+'/xfce-open');
-				if(!info.directory&&info.executable!==false)return 'xfce-open';
-			}catch{/* not here */}
-		}
-		return 'exo-open';
+				return !info.directory&&info.executable!==false;
+			}catch{return false;}
+		}));
+		return hits.some(Boolean)?'xfce-open':'exo-open';
 	}
 
 	// xfce_spawn with the item path as working directory; the Broadway
@@ -652,12 +653,12 @@ export class LauncherPlugin {
 
 	// launcher_dialog_add_populate_model_idle (launcher-dialog.c:191) rows
 	async poolRows():Promise<LauncherPoolItem[]>{
-		const rows:LauncherPoolItem[]=[];
 		const urls:string[]=[];
-		for(const entry of (await this.garconMenuPool()).values()){
+		const entries=[...(await this.garconMenuPool()).values()];
+		const rows:LauncherPoolItem[]=await Promise.all(entries.map(async entry=>{
 			const item=entry.item;
-			rows.push({uri:entry.uri,name:item.name,markup:itemMarkup(item.name,item.comment),icon:await this.icon(item.icon,32,urls),tooltip:item.file});
-		}
+			return {uri:entry.uri,name:item.name,markup:itemMarkup(item.name,item.comment),icon:await this.icon(item.icon,32,urls),tooltip:item.file};
+		}));
 		this.urls.push(urls);
 		return rows;
 	}
@@ -731,7 +732,8 @@ export class LauncherPlugin {
 			case 'dialog-icons':{
 				const icons:Record<string,string>={};
 				const names=['go-up-symbolic','go-down-symbolic','list-add-symbolic','list-remove-symbolic','document-edit-symbolic','document-new-symbolic','applications-internet-symbolic'];
-				for(const name of names)icons[name]=(await this.services.icons.lookup(name,16,this.scale,{symbolic:true}))?.url??'';
+				const resolved=await Promise.all(names.map(async name=>[name,(await this.services.icons.lookup(name,16,this.scale,{symbolic:true}))?.url??''] as const));
+				for(const [name,url] of resolved)icons[name]=url;
 				return {type:'launcher-icons',payload:{id:this.id,icons}};
 			}
 		}

@@ -195,8 +195,8 @@
 	font-family: var(--vgtk-font-family, var(--gtk-font-family, 'Open Sans', sans-serif));
 	font-size: var(--gtk-font-size, 12px);
 	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #2b2e39));
-	border-radius: 3px;
-	box-shadow: 0 3px 9px rgb(0 0 0 / 36%);
+	border-radius: 2px;
+	box-shadow: 0 1px 3px rgb(0 0 0 / 24%);
 	white-space: nowrap;
 	z-index: 3100;
 	pointer-events: none;
@@ -208,7 +208,7 @@
 	width: 160px;
 	padding: 4px 0;
 	margin: 0;
-	border-radius: 5px;
+	border-radius: 2px;
 	overflow: visible;
 }
 
@@ -285,9 +285,8 @@
 	left: 100%;
 	top: -5px;
 	width: 160px;
-	border-radius: 5px;
+	border-radius: 2px;
 	display: none;
-	filter: drop-shadow(1px 1px 1px rgb(0 0 0 / 12%));
 }
 
 .vo-submenu:not(:has(.vo-submenu)) {
@@ -381,6 +380,25 @@ body.vo-desktop-menu-open iframe,
 .vo-window-chrome > .vo-window-content {
 	border-radius: 5px 5px 3px 3px;
 	overflow: hidden;
+}
+
+.vo-window-frameless {
+	border-radius: 6px;
+	background: #181818;
+	border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.vo-window-frameless > .vo-window-content {
+	border-radius: 5px;
+}
+
+.vo-window-frameless.vo-maximized {
+	border: 0;
+	border-radius: 0;
+}
+
+.vo-window-frameless.vo-maximized > .vo-window-content {
+	border-radius: 0;
 }
 
 /* A replacement titlebar lives inside the client. Keep that strip visible
@@ -765,15 +783,13 @@ html > body > .vgtk-menu-surface {
 html > body > .vgtk-menu-surface > .g-decoration {
 	border: none !important;
 	background: transparent !important;
-	border-radius: 5px;
 }
 :where(html > body > .vgtk-menu-surface > .g-menu) {
 	background-color: var(--vgtk-color-theme_base_color, var(--gtk-menu-bg, #2f343f));
 	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
+	border: none;
 }
 html > body > .vgtk-menu-surface > .g-menu {
-	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, rgba(0, 0, 0, 0.22)));
-	border-radius: 5px;
 	overflow: hidden;
 	box-sizing: border-box;
 }
@@ -783,9 +799,6 @@ html > body > .vgtk-menu-surface:not(.vgtk-menubar-popup) > .g-menu {
 .vgtk-menu-surface .g-menu > .g-menuitem > .g-image {
 	max-width: 16px;
 	max-height: 16px;
-}
-html:where(:not([data-xfwm-upstream-compositor="true"]))[data-xfwm-popup-shadow='true'] > body > .vgtk-menu-surface > .g-menu {
-	box-shadow: var(--xfwm-shadow-x) var(--xfwm-shadow-y) 24px var(--xfwm-shadow-spread) rgb(0 0 0 / calc(var(--xfwm-shadow-alpha) * 100%));
 }
 
 /* The compositor keeps shadows separate from the window opacity, just like
@@ -999,17 +1012,17 @@ html > body > .vgtk-menu-surface.vo-electron-menu {
 	cursor: default;
 }
 
+:where(html > body > .vgtk-menu-surface.vo-electron-menu > .g-menu) {
+	background-color: var(--vgtk-color-theme_base_color, var(--gtk-menu-bg, #252526));
+	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
+}
+
 html > body > .vgtk-menu-surface.vo-electron-menu > .g-menu {
 	display: flex;
 	flex-direction: column;
 	min-width: 180px;
 	max-width: min(420px, calc(100vw - 16px));
 	padding: 4px 0;
-	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, rgb(255 255 255 / 12%)));
-	border-radius: 5px;
-	background-color: var(--vgtk-color-theme_base_color, var(--gtk-menu-bg, #252526));
-	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
-	box-shadow: 0 4px 16px rgb(0 0 0 / 42%), 0 1px 4px rgb(0 0 0 / 28%);
 	overflow: hidden;
 	box-sizing: border-box;
 }

@@ -24,6 +24,7 @@ export interface IsolatedIdeOptions {
 	minWidth?: number;
 	minHeight?: number;
 	backgroundColor?: string;
+	frameless?: boolean;
 	args?: readonly string[];
 	folder?: string;
 	file?: string;
@@ -43,6 +44,12 @@ export interface IdeRpcResponse {
 		name?: string;
 		code?: string;
 	};
+}
+
+export interface IdeHostEvent {
+	event: 'window-state-changed';
+	maximized: boolean;
+	focused: boolean;
 }
 
 export interface IdeRunnerInitPayload {
@@ -126,9 +133,24 @@ function openHostTerminal(api: DesktopAPI, cwd?: string): void {
 		});
 }
 
+interface RemoteDragSession {
+	startLeft: number;
+	startTop: number;
+	startWidth: number;
+	startHeight: number;
+	anchorDx: number;
+	anchorDy: number;
+	dragging: boolean;
+}
+
+interface HostWindowRpcState {
+	dragSession: RemoteDragSession | null;
+}
+
 async function handleRpcMethod(
 	api: DesktopAPI,
 	desktopWin: DesktopWindow,
+	rpcState: HostWindowRpcState,
 	method: string,
 	params: Record<string, unknown>
 ): Promise<{ result: unknown; transfer?: Transferable[] }> {
@@ -267,6 +289,79 @@ async function handleRpcMethod(
 		case 'window:isMaximized': {
 			return { result: desktopWin.isMaximized() };
 		}
+		case 'window:dragStart': {
+			desktopWin.focus();
+			rpcState.dragSession = {
+				startLeft: desktopWin.element.offsetLeft,
+				startTop: desktopWin.element.offsetTop,
+				startWidth: desktopWin.element.offsetWidth,
+				startHeight: desktopWin.element.offsetHeight,
+				anchorDx: 0,
+				anchorDy: 0,
+				dragging: false,
+			};
+			return { result: null };
+		}
+		case 'window:dragMove': {
+			const drag = rpcState.dragSession;
+			if (!drag) return { result: null };
+			const dx = typeof params.dx === 'number' && Number.isFinite(params.dx) ? params.dx : 0;
+			const dy = typeof params.dy === 'number' && Number.isFinite(params.dy) ? params.dy : 0;
+			if (!drag.dragging) {
+				if (Math.abs(dx) < 3 && Math.abs(dy) < 3) return { result: null };
+				drag.dragging = true;
+				if (desktopWin.isMaximized()) {
+					desktopWin.toggleMaximize();
+					drag.startLeft = desktopWin.element.offsetLeft;
+					drag.startTop = desktopWin.element.offsetTop;
+					drag.startWidth = desktopWin.element.offsetWidth;
+					drag.startHeight = desktopWin.element.offsetHeight;
+					drag.anchorDx = dx;
+					drag.anchorDy = dy;
+				}
+			}
+			const nextX = drag.startLeft + (dx - drag.anchorDx);
+			const nextY = drag.startTop + (dy - drag.anchorDy);
+			desktopWin.setBounds(nextX, nextY, drag.startWidth, drag.startHeight);
+			return { result: null };
+		}
+		case 'window:dragEnd': {
+			rpcState.dragSession = null;
+			return { result: null };
+		}
+		case 'window:titlebarDblClick': {
+			desktopWin.toggleMaximize();
+			return { result: desktopWin.isMaximized() };
+		}
+		case 'window:moveBy': {
+			const dx = typeof params.dx === 'number' && Number.isFinite(params.dx) ? params.dx : 0;
+			const dy = typeof params.dy === 'number' && Number.isFinite(params.dy) ? params.dy : 0;
+			if (typeof desktopWin.moveBy === 'function') {
+				desktopWin.moveBy(dx, dy);
+			} else if (!desktopWin.isMaximized()) {
+				desktopWin.setBounds(
+					desktopWin.element.offsetLeft + dx,
+					desktopWin.element.offsetTop + dy,
+					desktopWin.element.offsetWidth,
+					desktopWin.element.offsetHeight
+				);
+			}
+			return { result: null };
+		}
+		case 'window:setBounds': {
+			const x = typeof params.x === 'number' && Number.isFinite(params.x) ? params.x : desktopWin.element.offsetLeft;
+			const y = typeof params.y === 'number' && Number.isFinite(params.y) ? params.y : desktopWin.element.offsetTop;
+			const width = typeof params.width === 'number' && Number.isFinite(params.width) ? params.width : desktopWin.element.offsetWidth;
+			const height = typeof params.height === 'number' && Number.isFinite(params.height) ? params.height : desktopWin.element.offsetHeight;
+			desktopWin.setBounds(x, y, width, height);
+			return { result: null };
+		}
+		case 'window:setFrameless': {
+			const next = Boolean(params.frameless);
+			desktopWin.element.classList.toggle('vo-window-chrome', next);
+			desktopWin.element.classList.toggle('vo-window-frameless', next);
+			return { result: null };
+		}
 
 		case 'host:openExternal': {
 			const url = typeof params.url === 'string' ? params.url : '';
@@ -344,10 +439,14 @@ export function launchIsolatedIde(
 		minHeight: options.minHeight ?? 380,
 		position: 'center',
 		resizable: true,
+		...(options.frameless ? { frameless: true } : {}),
 		render: (win) => {
 			win.content.style.overflow = 'hidden';
 			win.content.style.position = 'relative';
 			win.content.style.background = bg;
+			if (options.frameless) {
+				win.element.style.background = bg;
+			}
 
 			const iframe = document.createElement('iframe');
 			iframe.className = 'vo-ide-sandbox-frame';
@@ -357,6 +456,8 @@ export function launchIsolatedIde(
 			iframe.setAttribute('allow', 'clipboard-read; clipboard-write; fullscreen');
 
 			const channel = new MessageChannel();
+			const rpcState: HostWindowRpcState = { dragSession: null };
+			let stopStateWatch: (() => void) | null = null;
 			let closed = false;
 			let connected = false;
 			let helloTimer = 0;
@@ -364,6 +465,11 @@ export function launchIsolatedIde(
 			const cleanup = (): void => {
 				if (closed) return;
 				closed = true;
+				rpcState.dragSession = null;
+				if (stopStateWatch) {
+					stopStateWatch();
+					stopStateWatch = null;
+				}
 				if (helloTimer) {
 					window.clearTimeout(helloTimer);
 					helloTimer = 0;
@@ -382,9 +488,10 @@ export function launchIsolatedIde(
 				const msg = event.data;
 				if (!msg || typeof msg.id !== 'number' || typeof msg.method !== 'string') return;
 				const params = (msg.params && typeof msg.params === 'object' ? msg.params : {}) as Record<string, unknown>;
-				void handleRpcMethod(api, win, msg.method, params)
+				const fireAndForget = msg.id === 0;
+				void handleRpcMethod(api, win, rpcState, msg.method, params)
 					.then(({ result, transfer }) => {
-						if (closed) return;
+						if (closed || fireAndForget) return;
 						const response: IdeRpcResponse = { id: msg.id, result };
 						if (transfer && transfer.length > 0) {
 							channel.port1.postMessage(response, transfer);
@@ -393,13 +500,27 @@ export function launchIsolatedIde(
 						}
 					})
 					.catch((err) => {
-						if (closed) return;
+						if (closed || fireAndForget) return;
 						const response: IdeRpcResponse = {
 							id: msg.id,
 							error: serializeError(err),
 						};
 						channel.port1.postMessage(response);
 					});
+			};
+
+			const pushWindowState = (maximized: boolean, focused: boolean): void => {
+				if (closed || !connected) return;
+				const payload: IdeHostEvent = {
+					event: 'window-state-changed',
+					maximized,
+					focused,
+				};
+				try {
+					channel.port1.postMessage(payload);
+				} catch {
+					// Ignore closed port.
+				}
 			};
 
 			const onHelloMessage = (event: MessageEvent): void => {
@@ -419,6 +540,12 @@ export function launchIsolatedIde(
 				channel.port1.onmessage = onPortMessage;
 				channel.port1.start();
 
+				if (typeof win.onStateChange === 'function') {
+					stopStateWatch = win.onStateChange(({ maximized, focused }) => {
+						pushWindowState(maximized, focused);
+					});
+				}
+
 				const initPayload: IdeRunnerInitPayload = {
 					type: 'vibeos-ide-runner-init',
 					sessionId,
@@ -434,6 +561,7 @@ export function launchIsolatedIde(
 					},
 				};
 				iframe.contentWindow?.postMessage(initPayload, sandboxOrigin, [channel.port2]);
+				pushWindowState(win.isMaximized(), win.isFocused?.() ?? true);
 			};
 
 			window.addEventListener('message', onHelloMessage);

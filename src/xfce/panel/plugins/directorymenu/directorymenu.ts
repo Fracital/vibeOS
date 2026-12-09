@@ -213,34 +213,58 @@ export class DirectoryMenuPlugin {
 	// directory_menu_plugin_menu_load
 	async menuLoad(path: string): Promise<DirectoryItem[]> {
 		if (!this.allowed.has(path)) return [];
-		const items: DirectoryItem[] = [];
+		const iconCache = new Map<string, Promise<string>>();
+		const cachedIcon = (name: string): Promise<string> => {
+			if (!name) return Promise.resolve('');
+			let pending = iconCache.get(name);
+			if (!pending) {
+				pending = this.icon(name);
+				iconCache.set(name, pending);
+			}
+			return pending;
+		};
+		const cachedFileIcon = async (info: FileInfo): Promise<string> => {
+			if (info.directory) return cachedIcon('folder');
+			const type = info.mimeType || 'application/octet-stream';
+			const icon = await cachedIcon(type.replace('/', '-'));
+			if (icon) return icon;
+			return cachedIcon(type.split('/')[0] + '-x-generic');
+		};
 		const actions: [boolean, DirectoryAction, string, string][] = [
 			[this.openFolder, 'open', 'Open Folder', 'folder-open'],
 			[this.openInTerminal, 'terminal', 'Open in Terminal', 'utilities-terminal'],
 			[this.newFolder, 'new-folder', 'Create Folder...', 'folder-new'],
 			[this.newDocument, 'new-document', 'Create Text Document...', 'document-new'],
 		];
-		for (const [shown, action, label, icon] of actions)
-			if (shown) items.push({ kind: 'action', action, label, path, icon: await this.icon(icon) });
-		let names: string[];
-		try { names = await this.services.fs.readDir(path); } catch { return items; }
-		const hiddenList = await this.hiddenNames(path);
-		const infos: Entry[] = [];
-		for (const name of names) {
-			if (name === '.' || name === '..' || name.includes('/')) continue;
-			let info: FileInfo;
-			try { info = await this.services.fs.stat(this.child(path, name)); } catch { continue; }
-			const hidden = info.hidden === true || name.startsWith('.') || hiddenList.has(name);
-			if (!this.hiddenFiles && hidden) continue;
-			if (!info.directory) {
-				if (!this.patterns.length) continue;
-				if (!this.patterns.some(pattern => patternMatches(pattern, name))) continue;
+		const shownActions = actions.filter(([shown]) => shown);
+		const [actionIcons, names, hiddenList] = await Promise.all([
+			Promise.all(shownActions.map(([, , , icon]) => cachedIcon(icon))),
+			this.services.fs.readDir(path).catch(() => null),
+			this.hiddenNames(path),
+		]);
+		const items: DirectoryItem[] = shownActions.map(([, action, label], index) => ({
+			kind: 'action', action, label, path, icon: actionIcons[index],
+		}));
+		if (names === null) return items;
+		const validNames = names.filter(name => name !== '.' && name !== '..' && !name.includes('/'));
+		const statResults = await Promise.all(validNames.map(async name => {
+			try {
+				const info = await this.services.fs.stat(this.child(path, name));
+				const hidden = info.hidden === true || name.startsWith('.') || hiddenList.has(name);
+				if (!this.hiddenFiles && hidden) return null;
+				if (!info.directory) {
+					if (!this.patterns.length) return null;
+					if (!this.patterns.some(pattern => patternMatches(pattern, name))) return null;
+				}
+				return { name, info, hidden } as Entry;
+			} catch {
+				return null;
 			}
-			infos.push({ name, info, hidden });
-		}
+		}));
+		const infos: Entry[] = statResults.filter((entry): entry is Entry => entry !== null);
 		sortDirectoryEntries(infos, this.sortMode === DirectoryMenuSortMode.ByDateModified, this.sortReversed);
 		if (infos.length && (this.openFolder || this.openInTerminal)) items.push({ kind: 'separator', label: '', path, icon: '' });
-		for (const { name, info } of infos) {
+		const resolvedItems = await Promise.all(infos.map(async ({ name, info }): Promise<DirectoryItem | null> => {
 			const full = this.child(path, name);
 			let label = name, icon: string | undefined, tooltip: string | undefined;
 			// native desktop files load like a normal menu item
@@ -248,17 +272,18 @@ export class DirectoryMenuPlugin {
 			if (!info.directory && name.endsWith('.desktop')) {
 				entry = await this.desktopAppInfo(name, full);
 				if (entry) {
-					if (!entry.name || entry.hidden) continue;
+					if (!entry.name || entry.hidden) return null;
 					label = entry.name;
-					if (entry.icon) icon = await this.icon(entry.icon);
+					if (entry.icon) icon = await cachedIcon(entry.icon);
 					if (entry.comment) tooltip = entry.comment;
 					this.desktopEntries.set(full, { ...entry, pathDirectory: entry.pathDirectory });
 				}
 			}
-			icon ??= await this.fileIcon(info);
+			icon ??= await cachedFileIcon(info);
 			this.allowed.add(full);
-			items.push({ kind: info.directory ? 'directory' : 'file', action: info.directory ? undefined : 'launch', label, path: full, icon, tooltip });
-		}
+			return { kind: info.directory ? 'directory' : 'file', action: info.directory ? undefined : 'launch', label, path: full, icon, tooltip };
+		}));
+		for (const item of resolvedItems) if (item) items.push(item);
 		return items;
 	}
 

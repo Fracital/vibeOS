@@ -254,10 +254,10 @@
 	max-width: min(320px, calc(100% - 8px));
 	padding: 3px;
 	border: 1px solid var(--vgtk-color-borders, var(--gtk-borders, #8d949b));
-	border-radius: 3px;
+	border-radius: 2px;
 	background: var(--vgtk-color-menu_bg, var(--vgtk-color-theme_bg_color, var(--gtk-menu-bg, #f3f3f3)));
 	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #222));
-	box-shadow: 2px 4px 12px rgb(0 0 0 / 25%);
+	box-shadow: 0 1px 3px rgb(0 0 0 / 22%);
 }
 .vo-files-menu-item {
 	width: 100%;

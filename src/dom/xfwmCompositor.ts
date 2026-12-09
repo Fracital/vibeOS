@@ -383,7 +383,14 @@ export const installCompositorShadows = (root: HTMLElement, settings: () => Comp
 	};
 	const shell = new MutationObserver(refresh);
 	shell.observe(root, { attributes: true, attributeFilter: ['data-native-shell'] });
-	window.addEventListener('resize', refresh);
+	let lastDpr = window.devicePixelRatio || 1;
+	const onResize = (): void => {
+		const dpr = window.devicePixelRatio || 1;
+		if (dpr === lastDpr) return;
+		lastDpr = dpr;
+		refresh();
+	};
+	window.addEventListener('resize', onResize);
 	return {
 		refresh,
 		dispose: () => {
@@ -391,7 +398,7 @@ export const installCompositorShadows = (root: HTMLElement, settings: () => Comp
 			popups.disconnect();
 			shell.disconnect();
 			sizes.disconnect();
-			window.removeEventListener('resize', refresh);
+			window.removeEventListener('resize', onResize);
 			if (frame) cancelAnimationFrame(frame);
 			for (const target of targets.keys()) remove(target);
 		},

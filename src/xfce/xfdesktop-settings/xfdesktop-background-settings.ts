@@ -10,7 +10,7 @@ import type { FileSystem, XfconfChannel, WorkspaceInfo, WindowInfo, PlatformServ
 import type { MonitorInfo } from '../../vgtk/display';
 import type { SettingsBindings } from './bindings';
 
-export const DEFAULT_BACKDROP = '/usr/share/backgrounds/xfce/xfce-verticals.png';
+export const DEFAULT_BACKDROP = "/usr/share/backgrounds/xfce/darcy/darcy's room.jpeg";
 
 export const SINGLE_WORKSPACE_MODE = '/backdrop/single-workspace-mode';
 export const SINGLE_WORKSPACE_NUMBER = '/backdrop/single-workspace-number';

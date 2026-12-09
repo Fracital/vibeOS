@@ -14,11 +14,36 @@ import { assetUrl, type DesktopAPI, type DesktopWindow, type WindowSpec } from '
 import type { ClientPaintHost } from '../dom/xfwmClientPaint';
 import { installIdeWebviewBridge } from './ideWebviewProxy';
 import type {
+	IdeHostEvent,
 	IdeRpcRequest,
 	IdeRpcResponse,
 	IdeRunnerInitPayload,
 	IsolatedIdeAppId,
 } from './ideSandboxBridge';
+
+export interface IdeWindowState {
+	maximized: boolean;
+	focused: boolean;
+}
+
+export interface IdeWindowControlBridge {
+	minimize: () => Promise<void>;
+	maximize: () => Promise<void>;
+	unmaximize: () => Promise<void>;
+	toggleMaximize: () => Promise<boolean>;
+	close: () => Promise<void>;
+	focus: () => Promise<void>;
+	isMaximized: () => boolean;
+	isFocused: () => boolean;
+	onStateChange: (listener: (state: IdeWindowState) => void) => () => void;
+	dragStart: (screenX: number, screenY: number) => void;
+	dragMove: (dx: number, dy: number) => void;
+	dragEnd: () => void;
+	titlebarDblClick: () => Promise<boolean>;
+	moveBy: (dx: number, dy: number) => void;
+	setBounds: (x: number, y: number, width: number, height: number) => void;
+	setFrameless: (frameless: boolean) => Promise<void>;
+}
 
 export interface IdeRunnerStatus {
 	appId: string;
@@ -37,6 +62,7 @@ declare global {
 		__vibeosIdeHostBridge?: {
 			showMessageBox: (options: Record<string, unknown>) => Promise<{ response: number; checkboxChecked: boolean }>;
 			showFileChooser: (options: Record<string, unknown>) => Promise<{ canceled: boolean; filePaths: string[] }>;
+			windowControl?: IdeWindowControlBridge;
 		};
 	}
 }
@@ -80,7 +106,11 @@ function createNoopClientPaintHost(): ClientPaintHost {
 	} as unknown as ClientPaintHost;
 }
 
-function createFullBleedDesktopApi(root: HTMLElement, rpcCall: RpcCall): DesktopAPI {
+function createFullBleedDesktopApi(
+	root: HTMLElement,
+	rpcCall: RpcCall,
+	windowControl: IdeWindowControlBridge
+): DesktopAPI {
 	let windowCount = 0;
 
 	const openWindow = (spec: WindowSpec): DesktopWindow => {
@@ -93,7 +123,6 @@ function createFullBleedDesktopApi(root: HTMLElement, rpcCall: RpcCall): Desktop
 			`position:absolute;inset:0;width:100%;height:100%;overflow:hidden;z-index:${zIndex};`;
 
 		const controls = document.createElement('div');
-		let maximized = false;
 		let closed = false;
 		let cleanup: (() => void) | void;
 
@@ -118,18 +147,19 @@ function createFullBleedDesktopApi(root: HTMLElement, rpcCall: RpcCall): Desktop
 			attachClientPaint: () => createNoopClientPaintHost(),
 			focus: () => {
 				if (closed) return;
-				void rpcCall('window:focus', {}).catch(() => {});
+				void windowControl.focus().catch(() => {});
 			},
 			minimize: () => {
 				if (closed) return;
-				void rpcCall('window:minimize', {}).catch(() => {});
+				void windowControl.minimize().catch(() => {});
 			},
 			toggleMaximize: () => {
 				if (closed) return;
-				maximized = !maximized;
-				void rpcCall('window:toggleMaximize', {}).catch(() => {});
+				void windowControl.toggleMaximize().catch(() => {});
 			},
-			isMaximized: () => maximized,
+			isMaximized: () => windowControl.isMaximized(),
+			isFocused: () => windowControl.isFocused(),
+			onStateChange: (listener) => windowControl.onStateChange(listener),
 			bindDrag: () => () => {},
 			beginMoveResize: () => {},
 			setKeepAbove: () => {},
@@ -144,11 +174,18 @@ function createFullBleedDesktopApi(root: HTMLElement, rpcCall: RpcCall): Desktop
 				} finally {
 					container.remove();
 					if (isPrimary) {
-						void rpcCall('window:close', {}).catch(() => {});
+						void windowControl.close().catch(() => {});
 					}
 				}
 			},
-			setBounds: () => {},
+			setBounds: (left, top, width, height) => {
+				if (closed || !isPrimary) return;
+				windowControl.setBounds(left, top, width, height);
+			},
+			moveBy: (dx, dy) => {
+				if (closed || !isPrimary) return;
+				windowControl.moveBy(dx, dy);
+			},
 			setTransientFor: () => {},
 			setModal: () => {},
 		};
@@ -267,6 +304,115 @@ function installRunnerBrowserShortcutGuard(): () => void {
 	return bindLast;
 }
 
+function installRunnerDragRegionListener(windowControl: IdeWindowControlBridge): () => void {
+	const interactiveSelector =
+		'button, a, input, select, textarea, [contenteditable="true"], [role="button"], [role="menuitem"], [role="tab"], .window-controls-container, [data-testid="custom-window-controls"]';
+	const rawAttrRegionRe = /(?:^|;)\s*(?:-webkit-)?app-region\s*:\s*(drag|no-drag)\b/i;
+
+	const isDragTarget = (target: EventTarget | null): boolean => {
+		if (!target) return false;
+		let cur: Element | null =
+			target instanceof Element
+				? target
+				: target instanceof Node
+					? target.parentElement
+					: null;
+		if (!cur) return false;
+		if (cur.closest(interactiveSelector)) return false;
+		while (cur) {
+			const computed = window.getComputedStyle(cur);
+			const inlineStyle = (cur as HTMLElement).style;
+			let region = (
+				computed.getPropertyValue('-webkit-app-region') ||
+				computed.getPropertyValue('app-region') ||
+				inlineStyle?.getPropertyValue('-webkit-app-region') ||
+				inlineStyle?.getPropertyValue('app-region') ||
+				''
+			)
+				.trim()
+				.toLowerCase();
+			if (!region) {
+				const rawStyle = cur.getAttribute('style');
+				if (rawStyle) {
+					const m = rawAttrRegionRe.exec(rawStyle);
+					if (m) region = m[1].toLowerCase();
+				}
+			}
+			if (region === 'no-drag') return false;
+			if (region === 'drag') return true;
+			if (cur.classList.contains('titlebar-drag-region')) return true;
+			cur = cur.parentElement;
+		}
+		return false;
+	};
+
+	let activeCleanup: (() => void) | null = null;
+
+	const onPointerDown = (event: PointerEvent): void => {
+		if (event.button !== 0 || !isDragTarget(event.target)) return;
+		event.preventDefault();
+		activeCleanup?.();
+		const startScreenX = event.screenX;
+		const startScreenY = event.screenY;
+		const pointerId = event.pointerId;
+		const captureEl = event.target instanceof Element ? event.target : null;
+		try {
+			captureEl?.setPointerCapture(pointerId);
+		} catch {
+			// Ignore if element cannot capture pointer.
+		}
+		windowControl.dragStart(startScreenX, startScreenY);
+
+		const onPointerMove = (moveEvent: PointerEvent): void => {
+			if (moveEvent.pointerId !== pointerId) return;
+			if ((moveEvent.buttons & 1) === 0) {
+				stop();
+				return;
+			}
+			windowControl.dragMove(moveEvent.screenX - startScreenX, moveEvent.screenY - startScreenY);
+		};
+
+		const onKeyDown = (keyEvent: KeyboardEvent): void => {
+			if (keyEvent.key === 'Escape') stop();
+		};
+
+		const stop = (): void => {
+			window.removeEventListener('pointermove', onPointerMove, true);
+			window.removeEventListener('pointerup', stop, true);
+			window.removeEventListener('pointercancel', stop, true);
+			window.removeEventListener('keydown', onKeyDown, true);
+			try {
+				if (captureEl?.hasPointerCapture(pointerId)) {
+					captureEl.releasePointerCapture(pointerId);
+				}
+			} catch {
+				// Ignore release errors.
+			}
+			windowControl.dragEnd();
+			activeCleanup = null;
+		};
+
+		activeCleanup = stop;
+		window.addEventListener('pointermove', onPointerMove, true);
+		window.addEventListener('pointerup', stop, true);
+		window.addEventListener('pointercancel', stop, true);
+		window.addEventListener('keydown', onKeyDown, true);
+	};
+
+	const onDblClick = (event: MouseEvent): void => {
+		if (event.button !== 0 || !isDragTarget(event.target)) return;
+		void windowControl.titlebarDblClick().catch(() => {});
+	};
+
+	document.addEventListener('pointerdown', onPointerDown, true);
+	document.addEventListener('dblclick', onDblClick);
+	return () => {
+		activeCleanup?.();
+		document.removeEventListener('pointerdown', onPointerDown, true);
+		document.removeEventListener('dblclick', onDblClick);
+	};
+}
+
 export function bootIdeRunnerClient(): void {
 	const rebindShortcutGuard = installRunnerBrowserShortcutGuard();
 	installIdeWebviewBridge(window);
@@ -322,14 +468,36 @@ export function bootIdeRunnerClient(): void {
 		window.removeEventListener('message', onInitMessage);
 
 		let nextRpcId = 1;
+		let currentMaximized = false;
+		let currentFocused = true;
+		const stateListeners = new Set<(state: IdeWindowState) => void>();
 		const pending = new Map<
 			number,
 			{ resolve: (value: unknown) => void; reject: (reason?: unknown) => void }
 		>();
 
-		port.onmessage = (portEvent: MessageEvent<IdeRpcResponse>) => {
+		const notifyWindowState = (maximized: boolean, focused: boolean): void => {
+			if (maximized === currentMaximized && focused === currentFocused) return;
+			currentMaximized = maximized;
+			currentFocused = focused;
+			const snapshot: IdeWindowState = { maximized, focused };
+			for (const listener of [...stateListeners]) {
+				try {
+					listener(snapshot);
+				} catch {
+					// Ignore listener errors.
+				}
+			}
+		};
+
+		port.onmessage = (portEvent: MessageEvent<IdeRpcResponse | IdeHostEvent>) => {
 			const msg = portEvent.data;
-			if (!msg || typeof msg.id !== 'number') return;
+			if (!msg) return;
+			if ('event' in msg && msg.event === 'window-state-changed') {
+				notifyWindowState(Boolean(msg.maximized), Boolean(msg.focused));
+				return;
+			}
+			if (!('id' in msg) || typeof msg.id !== 'number') return;
 			const entry = pending.get(msg.id);
 			if (!entry) return;
 			pending.delete(msg.id);
@@ -362,6 +530,49 @@ export function bootIdeRunnerClient(): void {
 			});
 		};
 
+		const rpcNotify = (method: string, rpcParams: Record<string, unknown> = {}): void => {
+			const request: IdeRpcRequest = { id: 0, method, params: rpcParams };
+			port.postMessage(request);
+		};
+
+		const windowControl: IdeWindowControlBridge = {
+			minimize: () => rpcCall<void>('window:minimize', {}),
+			maximize: () =>
+				rpcCall<void>('window:maximize', {}).then(() => {
+					notifyWindowState(true, currentFocused);
+				}),
+			unmaximize: () =>
+				rpcCall<void>('window:unmaximize', {}).then(() => {
+					notifyWindowState(false, currentFocused);
+				}),
+			toggleMaximize: () =>
+				rpcCall<boolean>('window:toggleMaximize', {}).then((next) => {
+					notifyWindowState(Boolean(next), currentFocused);
+					return Boolean(next);
+				}),
+			close: () => rpcCall<void>('window:close', {}),
+			focus: () => rpcCall<void>('window:focus', {}),
+			isMaximized: () => currentMaximized,
+			isFocused: () => currentFocused,
+			onStateChange: (listener) => {
+				stateListeners.add(listener);
+				return () => {
+					stateListeners.delete(listener);
+				};
+			},
+			dragStart: (screenX, screenY) => rpcNotify('window:dragStart', { screenX, screenY }),
+			dragMove: (dx, dy) => rpcNotify('window:dragMove', { dx, dy }),
+			dragEnd: () => rpcNotify('window:dragEnd', {}),
+			titlebarDblClick: () =>
+				rpcCall<boolean>('window:titlebarDblClick', {}).then((next) => {
+					notifyWindowState(Boolean(next), currentFocused);
+					return Boolean(next);
+				}),
+			moveBy: (dx, dy) => rpcNotify('window:moveBy', { dx, dy }),
+			setBounds: (x, y, width, height) => rpcNotify('window:setBounds', { x, y, width, height }),
+			setFrameless: (frameless) => rpcCall<void>('window:setFrameless', { frameless }),
+		};
+
 		// Install the MessagePort-backed remote filesystem immediately so no IDE code
 		// ever boots the Dusk kernel or touches OPFS in the isolated runner origin.
 		setRemoteFsDelegate(createRemoteFsDelegate(rpcCall));
@@ -371,9 +582,11 @@ export function bootIdeRunnerClient(): void {
 				rpcCall<{ response: number; checkboxChecked: boolean }>('host:showMessageBox', { options }),
 			showFileChooser: (options) =>
 				rpcCall<{ canceled: boolean; filePaths: string[] }>('host:showFileChooser', { options }),
+			windowControl,
 		};
 
-		const adapterApi = createFullBleedDesktopApi(mountRoot, rpcCall);
+		installRunnerDragRegionListener(windowControl);
+		const adapterApi = createFullBleedDesktopApi(mountRoot, rpcCall, windowControl);
 
 		void launchIdeInRunner(adapterApi, payload.appId, payload.options)
 			.then(() => {

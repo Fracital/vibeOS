@@ -120,3 +120,44 @@ test('view converts a premultiplied surface region to straight RGBA', () => {
 	assert.deepEqual([...backdropSurfaceImageData(surface, { x: 1, y: 0, width: 2, height: 1 })], [1, 2, 3, 255, 0, 0, 0, 0]);
 	assert.deepEqual([...backdropSurfaceImageData({ ...surface, format: 'rgb24' }, { x: 0, y: 0, width: 1, height: 1 })], [100, 50, 25, 255]);
 });
+
+test('loader sniffs and decodes JPEG, WebP, and GIF through createImageBitmap + OffscreenCanvas', async () => {
+	const origCreateImageBitmap = globalThis.createImageBitmap;
+	const origOffscreenCanvas = globalThis.OffscreenCanvas;
+	const seenMimes = [];
+	globalThis.createImageBitmap = async blob => {
+		seenMimes.push(blob.type);
+		return { width: 2, height: 1, close() {} };
+	};
+	globalThis.OffscreenCanvas = class {
+		constructor(w, h) { this.width = w; this.height = h; }
+		getContext() {
+			return {
+				drawImage() {},
+				getImageData: () => ({ data: new Uint8ClampedArray([10, 20, 30, 255, 40, 50, 60, 255]) }),
+			};
+		}
+	};
+	try {
+		const samples = [
+			['image/jpeg', Uint8Array.of(0xff, 0xd8, 0xff, 0xe0, 0, 16)],
+			['image/webp', Uint8Array.of(0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50)],
+			['image/gif', Uint8Array.of(0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0)],
+		];
+		for (const [mime, bytes] of samples) {
+			const loader = new GdkPixbufLoader();
+			assert.equal(loader.write(bytes), true, mime);
+			assert.equal(await loader.close(), true, mime);
+			const pb = loader.getPixbuf();
+			assert.ok(pb, mime);
+			assert.equal(pb.width, 2, mime);
+			assert.equal(pb.height, 1, mime);
+			assert.equal(pb.hasAlpha, mime !== 'image/jpeg', mime);
+			assert.deepEqual([...pb.data], [10, 20, 30, 255, 40, 50, 60, 255], mime);
+		}
+		assert.deepEqual(seenMimes, ['image/jpeg', 'image/webp', 'image/gif']);
+	} finally {
+		globalThis.createImageBitmap = origCreateImageBitmap;
+		globalThis.OffscreenCanvas = origOffscreenCanvas;
+	}
+});

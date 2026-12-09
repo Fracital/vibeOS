@@ -33,6 +33,8 @@ export class DesktopMenu {
 		if (this.show && channel) this.showIcons = channel.getCached<boolean>('/desktop-menu/show-icons', true) !== false;
 		this.signal = channel?.connect('property-changed', (_, path, value) => this.settingsChanged(path, value));
 		this.unsubscribe = this.garcon.subscribe(() => { this.tree = undefined; this.changed(); });
+		this.tree = undefined;
+		this.changed();
 	}
 
 	settingsChanged(path: string, value: unknown): void {

@@ -143,19 +143,24 @@ export class ClockView extends GtkToggleButton {
 	update(state: ClockState): void {
 		const previous = this.state;
 		this.state = state;
+		let layoutChanged = !previous;
 		// clock_plugin_set_property: a non-empty command disables toggling
 		if (state.command && previous?.command !== state.command) this.calendarWindow?.hide();
 		if (previous?.calendar.showWeekNumbers !== state.calendar.showWeekNumbers) this.setCalendarOptions();
 		if(state.graphic){
-			for(const label of this.labels)label.destroy();this.labels=[];
+			if (this.labels.length) {
+				for(const label of this.labels)label.destroy();this.labels=[];
+				layoutChanged = true;
+			}
 			if(this.graphicMode!==state.mode||!this.graphic){
 				this.graphic?.destroy();this.graphicMode=state.mode;
 				this.graphic=state.mode===ClockMode.Analog?new AnalogView():new SegmentedClockView(state.mode);
 				this.box.packStart(this.graphic,true,true);
+				layoutChanged = true;
 			}
 			const size=graphicSize(state.mode,state.graphic,this.size,this.horizontal);
 			this.graphic.setSizeRequest(size.width,size.height);this.graphic.update(state.graphic);
-		}else if(this.graphic){this.graphic.destroy();this.graphic=undefined;this.graphicMode=undefined;}
+		}else if(this.graphic){this.graphic.destroy();this.graphic=undefined;this.graphicMode=undefined;layoutChanged = true;}
 		if (this.labels.length !== state.labels.length) {
 			for (const label of this.labels) label.destroy();
 			this.labels = state.labels.map(() => {
@@ -163,28 +168,36 @@ export class ClockView extends GtkToggleButton {
 				this.box.packStart(label, false, false);
 				return label;
 			});
+			layoutChanged = true;
+			// The digital clock GtkBox is centered inside its button. GTK divides
+			// the constrained content height between homogeneous rows, even when
+			// their labels retain a larger natural height. Do not let CSS auto
+			// minimum grid tracks push the second row below the button.
+			this.box.element.style.maxHeight = state.labels.length > 1 ? '100%' : '';
+			this.box.element.style.gridAutoRows = state.labels.length > 1 ? 'minmax(0,1fr)' : '1fr';
 		}
-		// The digital clock GtkBox is centered inside its button. GTK divides
-		// the constrained content height between homogeneous rows, even when
-		// their labels retain a larger natural height. Do not let CSS auto
-		// minimum grid tracks push the second row below the button.
-		this.box.element.style.maxHeight = state.labels.length > 1 ? '100%' : '';
-		this.box.element.style.gridAutoRows = state.labels.length > 1 ? 'minmax(0,1fr)' : '1fr';
 		state.labels.forEach((item, index) => {
 			const label = this.labels[index];
+			const prevItem = previous?.labels[index];
 			// clock-digital.c installs the Pango font description before
 			// laying out the text. Direct CSS writes do not reach the
 			// GtkLabel rasterizer's Pango description or its requisition.
-			label.setProperty('font-description',item.font??'');
-			label.element.style.fontVariantNumeric='tabular-nums';
-			if (item.text !== null) {
+			if (!prevItem || prevItem.font !== item.font) {
+				label.setProperty('font-description',item.font??'');
+				label.element.style.fontVariantNumeric='tabular-nums';
+				layoutChanged = true;
+			}
+			if (item.text !== null && (!prevItem || prevItem.text !== item.text || prevItem.markup !== item.markup)) {
 				if (item.markup) label.setMarkup(item.text);
 				else label.setText(item.text);
+				layoutChanged = true;
 			}
 		});
-		// gtk_widget_set_tooltip_markup on the plugin
-		this.setTooltipMarkup(tooltipMarkup(state.tooltip));
-		this.changed();
+		// gtk_widget_set_tooltip_markup on the plugin; skip DOMParser when unchanged
+		if (!previous || previous.tooltip !== state.tooltip) {
+			this.setTooltipMarkup(tooltipMarkup(state.tooltip));
+		}
+		if (layoutChanged) this.changed();
 	}
 
 	// clock_plugin_free_data destroys the calendar window; gtk_widget_destroy

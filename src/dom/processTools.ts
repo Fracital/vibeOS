@@ -4,6 +4,7 @@
 // share the pid space, and a native program started from dsh has one row,
 // the pid of both kernels.
 import type { ProcessManager } from '@nightnetwork/dusk';
+import { getHostProcess, listHostProcesses, signalHostProcess } from './hostProcessRegistry';
 
 type DuskRecord = NonNullable<ReturnType<ProcessManager['getProcessRecord']>>;
 type ProcessRecord = Pick<DuskRecord, 'pid' | 'ppid' | 'pgid' | 'argv' | 'argv0' | 'execPath' | 'title' | 'cwd' | 'startTime'>;
@@ -46,14 +47,37 @@ const foreignRecords = (manager: ProcessManager): ProcessRecord[] => {
 		}));
 };
 
-const activeRecords = (manager: ProcessManager): ProcessRecord[] =>
-	[
-		...manager
-			.activePids()
-			.map((pid) => manager.getProcessRecord(pid))
-			.filter((record): record is DuskRecord => record !== undefined),
-		...foreignRecords(manager),
-	].sort((a, b) => a.pid - b.pid);
+const hostRecords = (manager: ProcessManager): ProcessRecord[] =>
+	listHostProcesses()
+		.filter((entry) => !manager.getProcessRecord(entry.pid))
+		.map((entry) => ({
+			pid: entry.pid,
+			ppid: entry.ppid,
+			pgid: entry.pgid,
+			argv: entry.cmdline.length ? [...entry.cmdline] : [entry.comm],
+			argv0: entry.cmdline[0] || entry.comm,
+			execPath: entry.execPath,
+			title: entry.comm,
+			cwd: entry.cwd,
+			startTime: entry.startTime,
+		}));
+
+const activeRecords = (manager: ProcessManager): ProcessRecord[] => {
+	const seen = new Set<number>();
+	const merged: ProcessRecord[] = [];
+	const push = (record: ProcessRecord): void => {
+		if (seen.has(record.pid)) return;
+		seen.add(record.pid);
+		merged.push(record);
+	};
+	for (const pid of manager.activePids()) {
+		const record = manager.getProcessRecord(pid);
+		if (record) push(record);
+	}
+	for (const record of foreignRecords(manager)) push(record);
+	for (const record of hostRecords(manager)) push(record);
+	return merged.sort((a, b) => a.pid - b.pid);
+};
 
 const commandLine = (record: ProcessRecord): string =>
 	[record.argv0 || record.execPath || record.title || 'process', ...record.argv.slice(1)].filter(Boolean).join(' ');
@@ -129,12 +153,43 @@ const psColumns: Record<string, [string, (record: ProcessRecord) => string]> = {
 	user: ['USER', () => 'user'],
 	uid: ['UID', () => '1000'],
 	tty: ['TTY', () => '?'],
-	stat: ['STAT', (record) => processState(record.pid)],
-	state: ['S', (record) => processState(record.pid)],
-	time: ['TIME', () => '?'],
+	stat: ['STAT', (record) => getHostProcess(record.pid)?.state ?? processState(record.pid)],
+	state: ['S', (record) => getHostProcess(record.pid)?.state ?? processState(record.pid)],
+	time: [
+		'TIME',
+		(record) => {
+			const host = getHostProcess(record.pid);
+			if (!host) return '?';
+			const secs = Math.floor((host.userMicros + host.systemMicros) / 1_000_000);
+			return String(Math.floor(secs / 60)) + ':' + String(secs % 60).padStart(2, '0');
+		},
+	],
 	cpu: ['%CPU', () => '?'],
 	pcpu: ['%CPU', () => '?'],
-	pmem: ['%MEM', () => '?'],
+	pmem: [
+		'%MEM',
+		(record) => {
+			const host = getHostProcess(record.pid);
+			if (!host) return '?';
+			const totalGb = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 4;
+			const totalBytes = Math.max(1, totalGb * 1024 * 1024 * 1024);
+			return ((host.rssBytes / totalBytes) * 100).toFixed(1);
+		},
+	],
+	rss: [
+		'RSS',
+		(record) => {
+			const host = getHostProcess(record.pid);
+			return host ? String(Math.round(host.rssBytes / 1024)) : '?';
+		},
+	],
+	vsz: [
+		'VSZ',
+		(record) => {
+			const host = getHostProcess(record.pid);
+			return host ? String(Math.round(host.vsizeBytes / 1024)) : '?';
+		},
+	],
 	comm: ['COMMAND', commandPath],
 	command: ['COMMAND', commandLine],
 	args: ['COMMAND', commandLine],
@@ -282,6 +337,14 @@ const kill = (manager: ProcessManager, args: string[]): { stdout?: string; stder
 		const pid = Number(raw);
 		if (!Number.isSafeInteger(pid)) {
 			errors.push('kill: invalid guest PID: ' + raw);
+			continue;
+		}
+		const hosts = listHostProcesses().filter((entry) => (pid > 0 ? entry.pid === pid : entry.pgid === -pid));
+		if (hosts.length) {
+			if (signame !== '0') {
+				for (const entry of hosts) signalHostProcess(entry.pid, 'SIG' + signame);
+			}
+			sent++;
 			continue;
 		}
 		const others = foreignRecords(manager).filter((record) => (pid > 0 ? record.pid === pid : record.pgid === -pid));

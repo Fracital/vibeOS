@@ -88,8 +88,14 @@ export interface GuestFsBackend extends FSBackend {
 const metaName = '.vibeos-inodes.json';
 const generationName = '.vibeos-inodes.gen';
 const legacyName = '.dusk-metadata.json';
+const gdriveStateName = '.vibeos-gdrive.json';
 export const testRootName = '.vibeos-fs-tests';
-const reserved = new Set([metaName, generationName, legacyName, '.TFS_STORE', testRootName]);
+const reserved = new Set([metaName, generationName, legacyName, gdriveStateName, '.TFS_STORE', testRootName]);
+// Stomp isolates proxied sites' OPFS buckets at the origin root under
+// encodeURIComponent(origin) (such as https%3A%2F%2Fclaude.ai). Hide those
+// buckets from /home/user while leaving Stomp free to manage them in OPFS.
+const isReservedRootEntry = (name: string): boolean =>
+	reserved.has(name) || /^https?%3A%2F%2F/i.test(name);
 const O_CREAT = 64;
 const O_EXCL = 128;
 const O_NOFOLLOW = 0o400000;
@@ -373,7 +379,7 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 	};
 	const lookup = async (path: string): Promise<Entry | null> => {
 		if (path === '/') return { kind: 'directory', handle: root };
-		if (parentOf(path) === '/' && reserved.has(baseOf(path))) return null;
+		if (parentOf(path) === '/' && isReservedRootEntry(baseOf(path))) return null;
 		let parent: FileSystemDirectoryHandle;
 		try {
 			parent = await directoryAt(parentOf(path), 'stat');
@@ -406,7 +412,7 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 	// Reserved journal names at the backend root are never guest files.
 	const guard = (path: string, syscall: string): void => {
 		const first = path.split('/')[1] ?? '';
-		if (reserved.has(first)) throw fsError('EACCES', syscall, path);
+		if (isReservedRootEntry(first)) throw fsError('EACCES', syscall, path);
 	};
 	const need = async (path: string, syscall: string): Promise<Entry> => {
 		const entry = await lookup(path);
@@ -576,7 +582,7 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 	const sizeOfTree = async (directory: FileSystemDirectoryHandle, path: string): Promise<number> => {
 		let total = 0;
 		for await (const [name, handle] of entriesOf(directory)) {
-			if (path === '/' && reserved.has(name)) continue;
+			if (path === '/' && isReservedRootEntry(name)) continue;
 			total +=
 				handle.kind === 'file'
 					? (await (handle as FileSystemFileHandle).getFile()).size
@@ -612,7 +618,7 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 							if (
 								typeof value?.mtimeMs !== 'number' ||
 								!path.startsWith('/') ||
-								reserved.has(path.slice(1))
+								isReservedRootEntry(path.slice(1))
 							)
 								continue;
 							const entry = await lookup(normalizePath(path)).catch(() => null);
@@ -840,7 +846,7 @@ export const createGuestFsBackend = async (options: GuestFsOptions = {}): Promis
 				const names: string[] = [];
 				try {
 					for await (const name of keysOf(entry.handle))
-						if (!(target === '/' && reserved.has(name))) names.push(name);
+						if (!(target === '/' && isReservedRootEntry(name))) names.push(name);
 				} catch (error) {
 					throw translate(error, 'scandir', target);
 				}

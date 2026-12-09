@@ -19,6 +19,7 @@ import {
 } from './wasmApps';
 import { openWelcome, readWelcomeOnBoot, saveWelcomeOnBoot } from './welcome';
 import { openMouseSettings } from './mouse';
+import { launchStandaloneEmulator } from './emulator';
 import { assetUrl, iconUrl } from './types';
 import {
 	cachedSiteInfo,
@@ -1632,6 +1633,24 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			launch: (args) => api.openEmulator(args[0]),
 		},
 		{
+			id: 'v86-emulator',
+			name: 'v86 Emulator',
+			genericName: 'x86 PC Emulator',
+			comment: 'Standalone v86 x86 emulator with QEMU GTK interface',
+			icon: emulatorIcon,
+			categories: ['System', 'Emulator'],
+			launch: () => launchStandaloneEmulator(api, 'v86'),
+		},
+		{
+			id: 'doswasmx-emulator',
+			name: 'DosWasmX Emulator',
+			genericName: 'DOSBox-X Emulator',
+			comment: 'Standalone DosWasmX (DOSBox-X) emulator with QEMU GTK interface',
+			icon: emulatorIcon,
+			categories: ['System', 'Emulator'],
+			launch: () => launchStandaloneEmulator(api, 'doswasmx'),
+		},
+		{
 			id: 'emulator-windows95',
 			name: 'Windows 95',
 			comment: 'Windows 95 in vibeBox',
@@ -1708,6 +1727,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 							width: 1120,
 							height: 740,
 							backgroundColor: '#1e1e1e',
+							frameless: true,
 							args,
 							...(target ? { folder: target } : {}),
 						},
@@ -1770,6 +1790,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 							width: 1220,
 							height: 780,
 							backgroundColor: '#131314',
+							frameless: true,
 							args,
 						},
 						(localApi) =>
@@ -1829,6 +1850,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 							width: 1180,
 							height: 740,
 							backgroundColor: '#181818',
+							frameless: true,
 							args,
 							...(target ? { folder: target } : {}),
 						},
@@ -1989,6 +2011,8 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		'opencode',
 		'cursor',
 		'emulator',
+		'v86-emulator',
+		'doswasmx-emulator',
 		'game-2048',
 		'game-tetris',
 		'game-breakout',

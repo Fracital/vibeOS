@@ -4,6 +4,12 @@ import type { NetworkTelemetry } from './network';
 
 export type VmEngine = 'v86' | 'unkernel' | 'doswasmx';
 
+export interface VmProcessMeta {
+	cmdline?: string[];
+	execPath?: string;
+	cwd?: string;
+}
+
 export interface VmSessionCallbacks {
 	onProgress?: (label: string, fraction: number) => void;
 	onReady?: () => void;
@@ -14,6 +20,7 @@ export interface VmSessionCallbacks {
 	onScreenSize?: (width: number, height: number, isGraphical: boolean) => void;
 	onSerialChar?: (port: number, byte: number) => void;
 	onStopped?: () => void;
+	onKilled?: () => void;
 }
 
 export interface VmSessionStats {
@@ -45,6 +52,9 @@ export interface VmSession {
 	sendCtrlAltBackspace(): Promise<void>;
 	sendScancodes(codes: number[]): Promise<void>;
 	sendText(text: string): Promise<void>;
+	sendSerial?(data: string): void;
+	getInstructionCounter?(): number;
+	getHostPid?(): number | null;
 	setKeyboardEnabled(enabled: boolean): void;
 	setMouseEnabled(enabled: boolean): void;
 	lockMouse(): void;

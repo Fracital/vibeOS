@@ -257,7 +257,8 @@ export class UnfocusedEntryTextPaint {
   for(const name of ['focus','pointerdown','compositionstart'])input.addEventListener(name,()=>this.clear(),{signal});
   for(const name of ['blur','input','select','scroll','compositionend'])input.addEventListener(name,()=>this.refresh(),{signal});
   for(const event of ['vgtk:theme-changed','focusin','focusout'])doc.addEventListener(event,()=>this.refresh(),{signal});
-  doc.defaultView?.addEventListener('resize',()=>this.refresh(),{signal});
+  let lastDpr=doc.defaultView?.devicePixelRatio??1;
+  doc.defaultView?.addEventListener('resize',()=>{const dpr=doc.defaultView?.devicePixelRatio??1;if(dpr!==lastDpr){lastDpr=dpr;this.refresh();}},{signal});
   this.refresh();
  }
  refresh():void{

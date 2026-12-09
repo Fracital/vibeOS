@@ -76,6 +76,13 @@
 .vo-gtk-menuitem[aria-disabled='true'] .vo-gtk-menu-image {
 	opacity: 0.5;
 }
+.vo-gtk-menu-accel {
+	margin-left: auto;
+	padding-left: 24px;
+	font-size: 0.9em;
+	opacity: 0.7;
+	white-space: nowrap;
+}
 
 /* Arc: menubar on $header_bg in $header_fg, the open item filled with $selected_bg; menus on
    $menu_bg with a 1 px $borders frame, compact item padding and subtle separators */

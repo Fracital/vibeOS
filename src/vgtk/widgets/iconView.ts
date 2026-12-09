@@ -233,8 +233,9 @@ export class GtkIconView extends GtkWidget {
 		if(!columnMajor)this.element.dataset.vgtkIconviewWidthRequest=String(layoutIcons(requests,{...layoutOptions,width:1}).width);
 		else delete this.element.dataset.vgtkIconviewWidthRequest;
 		const fillViewportHeight=viewport&&(parent===viewport||(parent?.classList.contains('g-viewport')&&parent.children.length===1));
-		this.element.style.width=viewport?(hHidden?(layout.width>width?layout.width+'px':''):Math.max(width,layout.width)+'px'):'';
-		this.element.style.height=Math.max(fillViewportHeight?height:0,layout.height)+'px';
+		this.element.style.boxSizing='border-box';
+		this.element.style.width=viewport&&layout.width>width?layout.width+'px':'';
+		this.element.style.height=layout.height>height?layout.height+'px':(fillViewportHeight?'100%':layout.height+'px');
 		for(const [index,cell] of [...this.cellNodes.values()].entries()){
 			const a=layout.items[index],req=requests[index].cells;
 			Object.assign(cell.item.style,{left:a.x-pad+'px',top:a.y-pad+'px',width:a.width+2*pad+'px',height:a.height+2*pad+'px'});

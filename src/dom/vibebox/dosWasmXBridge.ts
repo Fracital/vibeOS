@@ -5,7 +5,12 @@ import { stompFetch } from '../browser';
 import { vibeBoxStore } from './model';
 import type { VmConfig, VmStorageSlot } from './model';
 import { activeVmSessions } from './session';
-import type { VmSession, VmSessionCallbacks, VmSessionStats } from './session';
+import type { VmProcessMeta, VmSession, VmSessionCallbacks, VmSessionStats } from './session';
+import {
+	registerHostProcess,
+	unregisterHostProcess,
+	type HostProcessTelemetry,
+} from '../hostProcessRegistry';
 
 const SANDBOX_ORIGIN = 'https://vibeos.yeetahyeetah.workers.dev';
 const SANDBOX_RUNNER_URL = `${SANDBOX_ORIGIN}/doswasmx-runner`;
@@ -122,11 +127,22 @@ export class DosWasmXSession implements VmSession {
 	private pendingRelayAborts = new Map<number, AbortController>();
 	private lastPreviewDataUrl: string | null = null;
 	private lastScreenshotDataUrl: string | null = null;
+	private hostPid: number | null = null;
+	private cpuUserMicros = 0;
+	private cpuSystemMicros = 0;
+	private lastCpuSampleMs = 0;
+	private lastActivityMs = 0;
+	private readonly processMeta?: VmProcessMeta;
 
-	constructor(config: VmConfig) {
+	constructor(config: VmConfig, processMeta?: VmProcessMeta) {
 		this.vmId = config.id;
 		this.config = config;
+		this.processMeta = processMeta;
 		this.audioMuted = !config.audioEnabled;
+	}
+
+	getHostPid(): number | null {
+		return this.hostPid;
 	}
 
 	getInstance(): HTMLIFrameElement | null {
@@ -170,6 +186,7 @@ export class DosWasmXSession implements VmSession {
 
 		activeVmSessions.set(this.vmId, this);
 		vibeBoxStore.setState(this.vmId, 'running');
+		this.registerProcess();
 		this.callbacks.onProgress?.(`Loading ${this.config.name} (DOSBox-X)...`, 0);
 
 		try {
@@ -239,6 +256,7 @@ export class DosWasmXSession implements VmSession {
 				if (activeVmSessions.get(this.vmId) === this) {
 					activeVmSessions.delete(this.vmId);
 				}
+				this.unregisterProcess();
 				const msg = error instanceof Error ? error.message : String(error);
 				this.callbacks.onError?.(msg);
 			}
@@ -381,10 +399,12 @@ export class DosWasmXSession implements VmSession {
 					if (activeVmSessions.get(this.vmId) === this) {
 						activeVmSessions.delete(this.vmId);
 					}
+					this.unregisterProcess();
 					this.callbacks.onError?.(typeof msg.message === 'string' ? msg.message : 'DosWasmX runner error');
 					break;
 				case 'ide-read-end': {
 					this.diskReads++;
+					this.lastActivityMs = performance.now();
 					const drive = msg.drive === 'fd' ? 'fd' : msg.drive === 'cd' ? 'cd' : 'hd';
 					this.callbacks.onDiskActivity?.(drive, 'read');
 					break;
@@ -715,10 +735,86 @@ export class DosWasmXSession implements VmSession {
 		this.running = false;
 	}
 
+	private registerProcess(): void {
+		this.unregisterProcess();
+		const now = performance.now();
+		this.cpuUserMicros = 0;
+		this.cpuSystemMicros = 0;
+		this.lastCpuSampleMs = now;
+		this.lastActivityMs = now;
+		this.hostPid = registerHostProcess({
+			comm: 'doswasmx',
+			cmdline: this.processMeta?.cmdline?.length
+				? [...this.processMeta.cmdline]
+				: ['doswasmx', '--vm', this.config.name, '--ram', `${this.config.memoryMb}M`],
+			execPath: this.processMeta?.execPath ?? '/bin/doswasmx',
+			cwd: this.processMeta?.cwd,
+			runtime: 'wasm',
+			startTime: this.startedAt ?? Date.now(),
+			getTelemetry: () => this.sampleProcessTelemetry(),
+			onSignal: (signal) => this.handleHostSignal(signal),
+		});
+	}
+
+	private unregisterProcess(): void {
+		if (this.hostPid !== null) {
+			unregisterHostProcess(this.hostPid);
+			this.hostPid = null;
+		}
+	}
+
+	private sampleProcessTelemetry(): HostProcessTelemetry {
+		const ramBytes = this.config.memoryMb * 1024 * 1024;
+		const wasmHeapBytes = 24 * 1024 * 1024;
+		const fullBytes = ramBytes + wasmHeapBytes;
+		const rssBytes = this.paused ? Math.round(ramBytes * 0.85 + wasmHeapBytes * 0.5) : fullBytes;
+
+		const now = performance.now();
+		const dtMs = this.lastCpuSampleMs > 0 ? Math.max(0, now - this.lastCpuSampleMs) : 0;
+		this.lastCpuSampleMs = now;
+		const active = !this.destroyed && this.running && !this.paused;
+
+		if (active && dtMs > 0) {
+			const recentIo = now - this.lastActivityMs < 2000;
+			const busyFraction = recentIo ? 0.55 : 0.3;
+			const totalUs = Math.round(dtMs * busyFraction * 1000);
+			const sysUs = Math.round(totalUs * 0.15);
+			this.cpuUserMicros += totalUs - sysUs;
+			this.cpuSystemMicros += sysUs;
+		}
+
+		return {
+			state: active ? 'R' : this.paused ? 'T' : 'S',
+			rssBytes,
+			vsizeBytes: fullBytes,
+			userMicros: this.cpuUserMicros,
+			systemMicros: this.cpuSystemMicros,
+			threadCount: 1,
+		};
+	}
+
+	private handleHostSignal(signal: string): boolean {
+		if (signal === 'SIGTERM' || signal === 'SIGKILL' || signal === 'SIGINT' || signal === 'SIGHUP') {
+			this.callbacks.onKilled?.();
+			void this.destroy();
+			return true;
+		}
+		if (signal === 'SIGSTOP' || signal === 'SIGTSTP') {
+			void this.pause();
+			return true;
+		}
+		if (signal === 'SIGCONT') {
+			this.resume();
+			return true;
+		}
+		return true;
+	}
+
 	async destroy(): Promise<void> {
 		if (this.destroyed) return;
 		this.destroyed = true;
 		this.generation++;
+		this.unregisterProcess();
 		this.teardownIframe();
 		if (activeVmSessions.get(this.vmId) === this) {
 			activeVmSessions.delete(this.vmId);

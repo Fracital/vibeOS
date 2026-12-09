@@ -20,6 +20,8 @@ export interface DesktopWindow {
 	minimize(): void;
 	toggleMaximize(): void;
 	isMaximized(): boolean;
+	isFocused?(): boolean;
+	onStateChange?(listener: (state: { maximized: boolean; focused: boolean }) => void): () => void;
 	toggleFullscreen?(): void;
 	isFullscreen?(): boolean;
 	bindDrag(handle: HTMLElement): () => void;
@@ -34,6 +36,8 @@ export interface DesktopWindow {
 	// outer bounds in the windows layer's coordinates, kept inside the
 	// workarea; ignored while maximized
 	setBounds(left: number, top: number, width: number, height: number): void;
+	// shifts the window by (dx, dy) in workarea coordinates; ignored while maximized
+	moveBy?(dx: number, dy: number): void;
 	// a transient window stays above its parent; a modal one also takes
 	// the activation of its parent (xfwm4 behavior)
 	setTransientFor(parent: DesktopWindow | null): void;
@@ -54,6 +58,9 @@ export interface WindowSpec extends WindowApplicationIdentity {
 	y?: number;
 	resizable?: boolean;
 	chrome?: boolean;
+	// Hides the outer XFWM4 titlebar while keeping outer border, shadow, 8-edge resize
+	// handles, taskbar entry, focus/z-index, minimize/maximize/restore, and Alt+Drag.
+	frameless?: boolean;
 	render: (window: DesktopWindow) => void | (() => void);
 	beforeClose?: () => boolean;
 }
@@ -210,6 +217,8 @@ export interface StompControllerInstance {
 	createFrame(element: HTMLIFrameElement): StompFrame;
 	// the controller's transport (epoxy over wisp): the origin's answer, not a proxied one
 	transport: {
+		ready?: boolean;
+		init?: () => Promise<void>;
 		request(remote: URL, method: string, body: BodyInit | null, headers: [string, string][], signal?: AbortSignal): Promise<{ body: ReadableStream<Uint8Array> | null; headers: HeadersInit; status: number; statusText: string }>;
 	};
 }

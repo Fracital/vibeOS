@@ -139,6 +139,8 @@ export class ProcFs {
 		this.cpuSeen = new Map();
 		this.cpuEnded = 0;
 		this.cpuObserved = false;
+		this.hostCpuSeen = new Map();
+		this.hostCpuEnded = { user: 0, system: 0 };
 		this.guestCpu=kernelCounters?new GuestCpuAccounting(kernel):null;
 		this.browserMemory=kernelCounters?browserMemory:null;
 		this.networkSnapshot=kernelCounters?networkSnapshot:null;
@@ -207,6 +209,49 @@ export class ProcFs {
 		} catch (err) {
 			return false;
 		}
+	}
+
+	hostProcessList() {
+		if(!this.hostProcesses)return [];
+		try {
+			const list = this.hostProcesses() || [];
+			return list.filter((h)=>{
+				const p = this.kernel.procs.get(h.pid);
+				return !p || p.exited || p.placeholder;
+			});
+		} catch (err) {
+			return [];
+		}
+	}
+
+	hostCpuTotals() {
+		let user = 0, system = 0, running = 0;
+		const live = new Set();
+		for(const h of this.hostProcessList()) {
+			live.add(h.pid);
+			const prev = this.hostCpuSeen.get(h.pid) || { user: 0, system: 0 };
+			const u = Math.max(prev.user, Number.isFinite(h.userMicros) && h.userMicros > 0 ? h.userMicros : 0);
+			const s = Math.max(prev.system, Number.isFinite(h.systemMicros) && h.systemMicros > 0 ? h.systemMicros : 0);
+			this.hostCpuSeen.set(h.pid, { user: u, system: s });
+			user += u;
+			system += s;
+			if(h.state === 'R')running++;
+		}
+		for(const [pid, prev] of this.hostCpuSeen) {
+			if(live.has(pid))continue;
+			this.hostCpuEnded.user += prev.user;
+			this.hostCpuEnded.system += prev.system;
+			this.hostCpuSeen.delete(pid);
+		}
+		return { user: user + this.hostCpuEnded.user, system: system + this.hostCpuEnded.system, running };
+	}
+
+	hostRssTotal() {
+		let rss = 0;
+		for(const h of this.hostProcessList()) {
+			if(Number.isFinite(h.rssBytes) && h.rssBytes > 0)rss += h.rssBytes;
+		}
+		return rss;
 	}
 
 	// refreshes this.storage, at most once a second; a statfs () answers
@@ -341,7 +386,13 @@ export class ProcFs {
 	memoryFields(){
 		let browser=null;
 		try{browser=this.browserMemory?.();}catch{}
-		return measuredMemoryFields(this.wasmHeapTotals(),browser);
+		const fields=measuredMemoryFields(this.wasmHeapTotals(),browser);
+		const hostRss=this.hostRssTotal();
+		if(hostRss>0&&fields.MemTotal!=null){
+			fields.MemFree=Math.max(0,(fields.MemFree??0)-hostRss);
+			fields.MemAvailable=Math.max(0,(fields.MemAvailable??0)-hostRss);
+		}
+		return fields;
 	}
 
 	meminfoText() {
@@ -371,7 +422,7 @@ export class ProcFs {
 			}
 		}
 		const heap = globalThis.performance && performance.memory ? performance.memory.usedJSHeapSize : 0;
-		used += heap || 0;
+		used += (heap || 0) + this.hostRssTotal();
 		const lines = [];
 		// the total: navigator.deviceMemory, the device's memory in GiB,
 		// rounded down to a power of two and capped by the browser
@@ -496,36 +547,38 @@ export class ProcFs {
 	// and count as idle. A browser does not say which core ran a Worker,
 	// so each cpuN line is an equal share of the total.
 	statText() {
+		const host = this.hostCpuTotals();
 		if(this.guestCpu){
 			const a=this.guestCpu.snapshot();
 			const cores=Math.max(1,globalThis.navigator?.hardwareConcurrency||1);
 			const ticks=us=>Math.floor(us/10000);
-			const user=a.available?ticks(a.user):0;
-			const system=ticks(a.system);
+			const user=(a.available?ticks(a.user):0)+ticks(host.user);
+			const system=ticks(a.system+host.system);
 			// Virtual capacity of the reported logical CPUs, not physical
 			// CPU idle. Overcommit can exceed that capacity, so clamp at 0.
 			const capacity=Math.floor((this.uptimeStart+performance.now()-this.uptimeClock)*cores/10);
-			const idle=a.available?Math.max(0,capacity-user-system):0;
+			const idle=(a.available||host.user>0||host.system>0)?Math.max(0,capacity-user-system):0;
 			// No browser core affinity, nice split, IRQ, steal or I/O wait.
 			// Keep the Linux aggregate slots; omit the invented cpuN split.
 			return `cpu  ${user} 0 ${system} ${idle} 0 0 0 0 0 0
 btime ${Math.floor(this.bootTime/1000)}
 processes ${this.kernel.spawnCount??0}
-procs_running ${a.running}
+procs_running ${a.running+host.running}
 procs_blocked 0
 `;
 		}
 		const nav = globalThis.navigator;
 		const cores = Math.max(1, nav && nav.hardwareConcurrency || 1);
 		const up = Math.max(0, Date.now() - this.bootTime) / 10;
-		const user = Math.round(this.cpuTotal() / 10000);
-		const idle = Math.max(0, Math.round(up * cores) - user);
-		const line = (name, u, i)=>`${name} ${u} 0 0 ${i} 0 0 0 0 0 0`;
-		const lines = [line('cpu ', user, idle)];
-		for(let i = 0; i < cores; i++)lines.push(line(`cpu${i}`, Math.round(user / cores), Math.round(idle / cores)));
+		const user = Math.round((this.cpuTotal() + host.user) / 10000);
+		const system = Math.round(host.system / 10000);
+		const idle = Math.max(0, Math.round(up * cores) - user - system);
+		const line = (name, u, s, i)=>`${name} ${u} 0 ${s} ${i} 0 0 0 0 0 0`;
+		const lines = [line('cpu ', user, system, idle)];
+		for(let i = 0; i < cores; i++)lines.push(line(`cpu${i}`, Math.round(user / cores), Math.round(system / cores), Math.round(idle / cores)));
 		let running = 0;
 		for(const p of this.kernel.procs.values())if(!p.exited && !p.placeholder)running++;
-		lines.push(`btime ${Math.floor(this.bootTime / 1000)}`, `processes ${this.kernel.nextPid - 100}`, `procs_running ${running}`, 'procs_blocked 0');
+		lines.push(`btime ${Math.floor(this.bootTime / 1000)}`, `processes ${this.kernel.nextPid - 100}`, `procs_running ${running + host.running}`, 'procs_blocked 0');
 		return lines.join('\n') + '\n';
 	}
 
@@ -609,6 +662,7 @@ procs_blocked 0
 		const p=info.proc,h=info.hostRecord;
 		const m=this.memoryOf(p);
 		const wasmMemory=p?.inbox && m.vsize>0;
+		const hostMem=h && Number.isFinite(h.rssBytes) && h.rssBytes>=0;
 		const user=this.guestCpu&&!p?.host ? this.guestCpu.sample(p)?.busy??h?.userMicros : p?.cpu ? this.cpuOf(p) : h?.userMicros;
 		const system=p && !p.pageManaged ? (p.systemMicros??0)+(h?.systemMicros??0) : h?.systemMicros;
 		return {
@@ -618,12 +672,14 @@ procs_blocked 0
 			priority:20+(info.nice??0), nice:info.nice??0,
 			num_threads:p?.inbox ? 1+(p.livePthreads?.size??0) : h?.threadCount,
 			starttime:Math.max(0,Math.floor((info.start-this.bootTime)/10)),
-			vsize:wasmMemory?m.vsize:undefined,rss:wasmMemory?m.rss:undefined
+			vsize:wasmMemory?m.vsize:hostMem?Math.max(Number.isFinite(h.vsizeBytes)?h.vsizeBytes:h.rssBytes,h.rssBytes):undefined,
+			rss:wasmMemory?m.rss:hostMem?h.rssBytes:undefined
 		};
 	}
 
 	stateOf(info,caller){
 		if(info.proc?.stopped||info.state==='T')return 'T';
+		if(!info.proc&&(info.state==='R'||info.state==='S'))return info.state;
 		if(this.guestCpu){
 			const row=this.guestCpu.sample(info.proc);
 			if(row)return row.runnable||this.kernel.scheduler?.queues.has(info.pid)||this.kernel.scheduler?.activePid===info.pid?'R':'S';

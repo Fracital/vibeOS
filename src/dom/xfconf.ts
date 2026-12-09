@@ -5,8 +5,26 @@ export const xfconfStorageKey = 'vibeos.xfconf.v1';
 export const xfconfLegacyStorageKey = 'vibeos.xfconf.v0';
 export const xfconfVersion = 1;
 
-// Installed xfwm4 themes: the vibeOS CSS themes plus the vendored Arc variants (themes/arc/).
-export const xfwmThemeNames = ['Default', 'Arc', 'Arc-Dark', 'Arc-Darker', 'Arc-Lighter', 'Dark', 'Light'] as const;
+// Installed xfwm4 themes: the vibeOS CSS themes, the vendored Arc variants (themes/arc/),
+// and the packed upstream xfwm4-themes + Greybird + Daloa/Kokodi/Moheli (themes/xfwm4-themes.pack.gz).
+export const xfwmPackedThemeNames = [
+	'Adept', 'Agua', 'Agualemon', 'Alternate', 'Atlanta', 'Atlanta2', 'B5', 'B6', 'BBS', 'Basix',
+	'Beastie', 'Biz', 'Blackwall', 'Buzz', 'Coldsteel', 'Coolclean', 'Crux', 'Cruxish', 'Curve', 'Daloa',
+	'Default-4.0', 'Default-4.2', 'Default-4.4', 'Default-4.6', 'Default-4.8', 'Defcon-IV', 'Eazel-blue', 'Elberg', 'Exocet', 'Fbx',
+	'G2', 'Galaxy', 'Gaudy', 'Gelly', 'Gnububble', 'Gorilla', 'Greybird', 'Greybird-dark', 'Gtk', 'Iceg',
+	'Kde', 'Kde1', 'Keramik', 'Kindaker', 'Kleanux', 'Kokodi', 'Koynacity', 'LineArt', 'Linea', 'Meenee',
+	'Metabox', 'Microcurve', 'Microdeck', 'Microdeck2', 'Microdeck3', 'Microgui', 'Mofit', 'Moheli', 'Next', 'Ops',
+	'Opta', 'Oroborus', 'Perl', 'Pills', 'Piranha', 'Platinum', 'Prune', 'Quiet-purple', 'Quinx', 'R9X',
+	'Redmond', 'RedmondXP', 'Retro', 'Sassandra', 'Silverado', 'Slick', 'Slimline', 'Smallscreen', 'Smoothwall', 'Stoneage',
+	'Symphony', 'Synthetic', 'TUX', 'Tabs', 'Tgc', 'Tgc-large', 'Therapy', 'Today', 'Totem', 'Trench',
+	'Triviality', 'Tubular', 'Tyrex', 'Variation', 'Wallis', 'Waza', 'Wildbush', 'Xfce',
+] as const;
+export const xfwmThemeNames = [
+	'Default',
+	'Arc', 'Arc-Dark', 'Arc-Dark-solid', 'Arc-Darker', 'Arc-Darker-solid', 'Arc-Lighter',
+	'Dark', 'Light',
+	...xfwmPackedThemeNames,
+] as const;
 export type XfwmThemeName = (typeof xfwmThemeNames)[number];
 
 // The xfwm4 channel: every option of xfwm4 4.20 src/settings.c (loadSettings ())
@@ -191,6 +209,36 @@ export interface XfcePanelChannel extends XfcePanelWindowTree {
 	[key: `/plugins/plugin-${number}/${string}`]: XfconfAtom;
 }
 
+export const cursorThemeNames = [
+	'Default',
+	'Adwaita',
+	'Kittydog-Crystal-cursors',
+	'Lily-Nekosenin',
+	'Sweet-cursors',
+	'WhiteSur-cursors',
+] as const;
+export const acceptedCursorThemeNames = [
+	...cursorThemeNames,
+	'default',
+	'kittydog',
+	'tango',
+	'system',
+] as const;
+export type CursorThemeName = (typeof acceptedCursorThemeNames)[number];
+
+export interface PointersChannel {
+	'/Virtual_core_pointer/Enabled': boolean;
+	'/Virtual_core_pointer/RightHanded': boolean;
+	'/Virtual_core_pointer/ReverseScrolling': boolean;
+	'/Virtual_core_pointer/Acceleration': number;
+	'/Virtual_core_pointer/Threshold': number;
+	'/Touchpad/Enabled': boolean;
+	'/Touchpad/RightHanded': boolean;
+	'/Touchpad/ReverseScrolling': boolean;
+	'/Touchpad/Acceleration': number;
+	'/Touchpad/Threshold': number;
+}
+
 export interface XfconfSchema {
 	xsettings: {
 		'/Net/ThemeName': string;
@@ -212,10 +260,14 @@ export interface XfconfSchema {
 		'/Net/EnableInputFeedbackSounds': boolean;
 		'/Gdk/WindowScalingFactor': number;
 		'/Vibeos/RenderAtScreenResolution': boolean;
-		'/Gtk/CursorThemeName': 'kittydog' | 'tango' | 'system';
+		'/Gtk/CursorThemeName': CursorThemeName;
 		'/Gtk/CursorThemeSize': number;
 		'/Mouse/Speed': number;
+		'/Net/DndDragThreshold': number;
+		'/Net/DoubleClickTime': number;
+		'/Net/DoubleClickDistance': number;
 	};
+	pointers: PointersChannel;
 	xfwm4: XfwmChannel;
 	'xfce4-panel': XfcePanelChannel;
 	xfdesktop: {
@@ -289,9 +341,24 @@ export const xfconfDefaults: Readonly<{[C in XfconfChannel]: Readonly<XfconfSche
 		'/Net/EnableInputFeedbackSounds': false,
 		'/Gdk/WindowScalingFactor': 1,
 		'/Vibeos/RenderAtScreenResolution': true,
-		'/Gtk/CursorThemeName': 'kittydog',
-		'/Gtk/CursorThemeSize': 32,
+		'/Gtk/CursorThemeName': 'Kittydog-Crystal-cursors',
+		'/Gtk/CursorThemeSize': 24,
 		'/Mouse/Speed': 1,
+		'/Net/DndDragThreshold': 8,
+		'/Net/DoubleClickTime': 400,
+		'/Net/DoubleClickDistance': 5,
+	},
+	pointers: {
+		'/Virtual_core_pointer/Enabled': true,
+		'/Virtual_core_pointer/RightHanded': true,
+		'/Virtual_core_pointer/ReverseScrolling': false,
+		'/Virtual_core_pointer/Acceleration': 2,
+		'/Virtual_core_pointer/Threshold': 4,
+		'/Touchpad/Enabled': true,
+		'/Touchpad/RightHanded': true,
+		'/Touchpad/ReverseScrolling': false,
+		'/Touchpad/Acceleration': 2,
+		'/Touchpad/Threshold': 4,
 	},
 	xfwm4: {
 		...xfwmBooleanDefaults,
@@ -388,7 +455,7 @@ export const xfconfDefaults: Readonly<{[C in XfconfChannel]: Readonly<XfconfSche
 		'/plugins/plugin-1/custom-menu-file': '',
 	},
 	xfdesktop: {
-		'/backdrop/screen0/monitor0/workspace0/last-image': 'wallpapers/a.png',
+		'/backdrop/screen0/monitor0/workspace0/last-image': "/wallpapers/darcy/darcy's%20room.jpeg",
 		'/backdrop/screen0/monitor0/workspace0/color': '#1e79d4',
 		'/backdrop/single-workspace-mode': true,
 		'/desktop-icons/style': 'normal',
@@ -682,9 +749,29 @@ const validate = (channel: XfconfChannel, path: string, value: unknown, lookup?:
 			case '/Net/EnableEventSounds': case '/Net/EnableInputFeedbackSounds':
 			case '/Vibeos/RenderAtScreenResolution': return typeof value === 'boolean';
 			case '/Gdk/WindowScalingFactor': return value === 1 || value === 2;
-			case '/Gtk/CursorThemeName': return enumValue(value,['kittydog','tango','system']);
+			case '/Gtk/CursorThemeName': return enumValue(value, acceptedCursorThemeNames);
 			case '/Gtk/CursorThemeSize': return finiteRange(value,16,64,true);
 			case '/Mouse/Speed': return finiteRange(value,0.5,2);
+			case '/Net/DndDragThreshold': return finiteRange(value,1,100,true);
+			case '/Net/DoubleClickTime': return finiteRange(value,100,2000,true);
+			case '/Net/DoubleClickDistance': return finiteRange(value,1,100,true);
+		}
+	}
+	if(channel === 'pointers'){
+		switch(path){
+			case '/Virtual_core_pointer/Enabled':
+			case '/Virtual_core_pointer/RightHanded':
+			case '/Virtual_core_pointer/ReverseScrolling':
+			case '/Touchpad/Enabled':
+			case '/Touchpad/RightHanded':
+			case '/Touchpad/ReverseScrolling':
+				return typeof value === 'boolean';
+			case '/Virtual_core_pointer/Acceleration':
+			case '/Touchpad/Acceleration':
+				return finiteRange(value,0,10);
+			case '/Virtual_core_pointer/Threshold':
+			case '/Touchpad/Threshold':
+				return finiteRange(value,1,30,true);
 		}
 	}
 	if(channel === 'xfwm4')return validateXfwm(path,value) ?? false;
@@ -706,9 +793,10 @@ const validate = (channel: XfconfChannel, path: string, value: unknown, lookup?:
 	if(channel === 'xfdesktop'){
 		switch(path){
 			case '/backdrop/screen0/monitor0/workspace0/last-image':
-				return typeof value === 'string' && value.length <= 180 &&
+				return typeof value === 'string' && value.length <= 240 &&
 					(/^\/tango\/wallpapers\/[\w-]+\.png$/.test(value) ||
 					/^wallpapers\/[\w-]+\.png$/.test(value) ||
+					/^\/wallpapers\/[^"\\<>]+$/.test(value) ||
 					/^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(value));
 			case '/backdrop/screen0/monitor0/workspace0/color': return typeof value === 'string' && /^#[0-9a-fA-F]{6}$/.test(value);
 			case '/backdrop/single-workspace-mode': case '/desktop-icons/show-home': return typeof value === 'boolean';
@@ -721,6 +809,7 @@ const validate = (channel: XfconfChannel, path: string, value: unknown, lookup?:
 
 const defaultCopy = (): XfconfSchema => ({
 	xsettings: {...xfconfDefaults.xsettings},
+	pointers: {...xfconfDefaults.pointers},
 	xfwm4: {...xfconfDefaults.xfwm4},
 	'xfce4-panel': {...xfconfDefaults['xfce4-panel']},
 	xfdesktop: {...xfconfDefaults.xfdesktop},
@@ -728,6 +817,7 @@ const defaultCopy = (): XfconfSchema => ({
 });
 const copyValues = (state: XfconfSchema): XfconfSchema => ({
 	xsettings: {...state.xsettings},
+	pointers: {...state.pointers},
 	xfwm4: {...state.xfwm4},
 	'xfce4-panel': {...state['xfce4-panel']},
 	xfdesktop: {...state.xfdesktop},

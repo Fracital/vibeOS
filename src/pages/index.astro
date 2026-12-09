@@ -66,33 +66,109 @@ import { nativeEnabled } from '../dom/variant';
 		<link rel="modulepreload" href="/dusk/loader.js" />
 		<link rel="modulepreload" href="/dusk/duskjs.js" />
 		<style is:inline>
-			/* Clean XFCE desktop backdrop on initial HTML parse (no splash screen,
-			   no duplicate legacy interface) until the real XFCE4 shell paints. */
 			html, body {
 				margin: 0;
 				padding: 0;
 				width: 100%;
 				height: 100%;
 				overflow: hidden;
-				background: #0077a3;
+				background: #0d0f14;
 			}
 			#vibeos-root {
 				position: relative;
 				width: 100%;
 				height: 100%;
 				overflow: hidden;
-				background: radial-gradient(ellipse at 50% 62%, #0590bd 0%, #03688a 48%, #023f55 100%);
+				background: #0d0f14;
+			}
+			#vibeos-splash {
+				position: fixed;
+				inset: 0;
+				z-index: 2147483647;
+				display: flex;
+				flex-direction: column;
+				align-items: center;
+				justify-content: center;
+				gap: 20px;
+				background: radial-gradient(ellipse at 50% 42%, #181c26 0%, #0d0f14 70%);
+				color: #e6ebf2;
+				font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Ubuntu, sans-serif;
+				user-select: none;
+				transition: opacity 220ms ease-out;
+			}
+			#vibeos-splash.vo-splash-hide {
+				opacity: 0;
+				pointer-events: none;
+			}
+			#vibeos-splash-logo {
+				width: 84px;
+				height: 84px;
+				object-fit: contain;
+				filter: drop-shadow(0 6px 24px rgba(0, 0, 0, 0.55));
+			}
+			#vibeos-splash-title {
+				font-size: 24px;
+				font-weight: 600;
+				letter-spacing: 0.04em;
+				color: #f0f4f9;
+			}
+			#vibeos-splash-spinner {
+				width: 24px;
+				height: 24px;
+				border-radius: 50%;
+				border: 2.5px solid rgba(255, 255, 255, 0.14);
+				border-top-color: #5294e2;
+				animation: vo-splash-spin 0.8s linear infinite;
+			}
+			@keyframes vo-splash-spin {
+				to { transform: rotate(360deg); }
 			}
 		</style>
 		<script is:inline>
 			if (location.search.includes('vibeos_ide_runner=1')) {
 				var s = document.createElement('style');
-				s.textContent = 'html,body{background:#181818!important;margin:0;overflow:hidden}#vibeos-desktop,#vibeos-root,.vo-desktop{display:none!important}';
+				s.textContent = 'html,body{background:#181818!important;margin:0;overflow:hidden}#vibeos-desktop,#vibeos-root,#vibeos-splash,.vo-desktop{display:none!important}';
 				document.head.appendChild(s);
 			}
 		</script>
 	</head>
 	<body>
+		<div id="vibeos-splash" role="status" aria-label="Starting vibeOS">
+			<img id="vibeos-splash-logo" src="/favicon.png" alt="vibeOS" width="84" height="84" />
+			<div id="vibeos-splash-title">vibeOS</div>
+			<div id="vibeos-splash-spinner" aria-hidden="true"></div>
+		</div>
+		<script is:inline>
+			(function () {
+				var splash = document.getElementById('vibeos-splash');
+				if (!splash) return;
+				if (location.search.includes('vibeos_ide_runner=1')) {
+					splash.remove();
+					return;
+				}
+				var dismissed = false;
+				function dismiss() {
+					if (dismissed) return;
+					dismissed = true;
+					splash.classList.add('vo-splash-hide');
+					window.setTimeout(function () { splash.remove(); }, 260);
+				}
+				window.__vibeosDismissSplash = dismiss;
+				window.addEventListener('vibeos:shell-native', dismiss, { once: true });
+				window.addEventListener('vibeos:shell-ready', dismiss, { once: true });
+				var root = document.getElementById('vibeos-root');
+				if (root && typeof MutationObserver === 'function') {
+					var obs = new MutationObserver(function () {
+						if (root.dataset.nativeShell === 'native' || root.dataset.nativeShell === 'legacy') {
+							obs.disconnect();
+							dismiss();
+						}
+					});
+					obs.observe(root, { attributes: true, attributeFilter: ['data-native-shell'] });
+				}
+				window.setTimeout(dismiss, 8000);
+			})();
+		</script>
 		<div id="vibeos-root" aria-label="vibeOS desktop"></div>
 		<noscript>vibeOS needs JavaScript to run the desktop.</noscript>
 		<!-- Keep the original vendored browser transports and x86 emulator available for apps.

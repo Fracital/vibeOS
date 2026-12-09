@@ -38,7 +38,8 @@ import { ThunarPropertiesDialogsView } from './thunar-properties-dialog.view';
 import { ThunarChooserDialogsView } from './thunar-chooser-dialog.view';
 import { ThunarRenamerDialogsView } from './thunar-renamer-dialog.view';
 import { showThunarMenu, suppressDomContextMenu, isContextMenuKey, type MenuNodeView, type MenuPointer } from './thunar-menu.view';
-import { showCreateFileDialog, showCopyConflictDialog, showSelectPatternDialog, showErrorDialog, showRenameFileDialog, showOpenFoldersDialog, showAppMessageDialog, showAboutDialog, type AppMessageDialogSpec } from './thunar-dialogs.view';
+import { showCreateFileDialog, showCopyConflictDialog, showSelectPatternDialog, showErrorDialog, showRenameFileDialog, showOpenFoldersDialog, showAppMessageDialog, showAboutDialog, showGoogleDriveDialog, type AppMessageDialogSpec } from './thunar-dialogs.view';
+import { googleDrive, subscribeGoogleDrive, type GoogleDriveStatus } from '../../dom/googleDriveSync';
 type MenuAction=null|[label:string,action?:string,accel?:string];
 const menus:Record<string,MenuAction[]>={
 	File:[['New Tab','new-tab','Ctrl+T'],['New Window','new-window','Ctrl+N'],null,['Create Folder...','request-create-folder','Ctrl+Shift+N'],['Create Document: Empty File','request-create-file'],null,['Open','open-selected','Ctrl+O'],['Open in New Tab','open-in-new-tabs','Ctrl+Shift+P'],['Open in New Window','open-in-new-windows','Ctrl+Shift+O'],['Open With','open-with-menu'],null,['Properties...','request-properties','Alt+Return'],null,['Close Tab','close-tab','Ctrl+W'],['Close Window','close','Ctrl+Q']],
@@ -71,12 +72,19 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	// thunar-shortcuts-view.c:359-417: GtkListStore (not hierarchy),
 	// item-only empty GtkCellRendererText xpad=6, then icon and name.
 	const col=new GtkTreeViewColumn({expand:true,spacing:2});
-	const shortcutIcon:TreeCellRenderer={kind:'pixbuf',iconColumn:1,visibleColumn:3,size:24,xpad:0,ypad:0};
+	const shortcutIcon:TreeCellRenderer={kind:'pixbuf',iconColumn:1,visibleColumn:3,sensitiveColumn:5,size:24,xpad:0,ypad:0};
+	const shortcutEject:TreeCellRenderer={kind:'pixbuf',iconColumn:6,visibleColumn:7,size:16,xpad:2,ypad:0,activatable:true};
 	col.packEnd({kind:'text',textColumn:0,visibleColumn:4,weight:700,xpad:6,ypad:4,ellipsize:'end'},false);
+	col.packEnd(shortcutEject,false);
 	col.packStart({kind:'text',text:'',visibleColumn:3,xpad:6},false);
 	col.packStart(shortcutIcon,false);
-	col.packStart({kind:'text',textColumn:0,visibleColumn:3,ellipsize:'end'},true);
+	col.packStart({kind:'text',textColumn:0,visibleColumn:3,sensitiveColumn:5,ellipsize:'end'},true);
 	tree.appendColumn(col);
+	col.connect('renderer-activated',(_sender,renderer:TreeCellRenderer,indices:number[])=>{
+		if(applying||renderer!==shortcutEject)return;
+		const row=shortcutRows[indices[0]];
+		if(row?.deviceId==='gdrive'&&row.mounted)googleDrive.unmountDrive();
+	});
 	tree.setSelectionFunc(path=>shortcutRows[path[0]]?.uri!=null);
 	side.add(tree);
 	const sidepaneBox=new GtkBox({orientation:'vertical',spacing:0,visible:true});
@@ -348,10 +356,55 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	suppressDomContextMenu(status.element);
 	toolbar.element.addEventListener('contextmenu',event=>{if(!(event.target instanceof Node&&location.element.contains(event.target)))event.preventDefault()});
 	locationButtons.contextMenu=(uri,button,pointer)=>requestContextMenu({kind:'location-button',uri},pointer?{pointer,anchor:button}:{anchor:button});
+	const openGoogleDriveDialog=()=>{
+		closeDialog?.();
+		closeDialog=showGoogleDriveDialog(
+			context,
+			()=>{if(!disposed)context.send('open','file:///mnt/gdrive')},
+			()=>{closeDialog=undefined}
+		);
+	};
+	const showGoogleDriveMenu=(row:Shortcut,placement:MenuPlacement)=>{
+		const gStatus=googleDrive.getStatus();
+		const items:MenuNodeView[]=[];
+		const handlers:(()=>void)[]=[];
+		const addItem=(node:MenuNodeView,handler:()=>void)=>{items.push(node);handlers.push(handler)};
+		const addSep=()=>{items.push({kind:'separator'});handlers.push(()=>{})};
+		if(row.mounted&&gStatus.mounted){
+			addItem({kind:'image',label:'_Open',tooltip:'Open Google Drive (/mnt/gdrive)',accel:'',useUnderline:true,sensitive:true,icon:{kind:'name',name:'document-open'},action:'gdrive-open'},()=>context.send('open','file:///mnt/gdrive'));
+			addItem({kind:'image',label:'Open in New _Tab',tooltip:'Open Google Drive in a new tab',accel:'',useUnderline:true,sensitive:true,icon:{kind:'name',name:'tab-new'},action:'gdrive-open-tab'},()=>context.send('open-uri-in-new-tab','file:///mnt/gdrive'));
+			addSep();
+			addItem({kind:'image',label:gStatus.syncStatus==='syncing'?'Syncing /home/user...':'_Sync /home/user Now',tooltip:'Sync /home/user with vibeOS/ on Google Drive',accel:'',useUnderline:true,sensitive:gStatus.syncStatus!=='syncing',icon:{kind:'name',name:'view-refresh'},action:'gdrive-sync'},()=>{
+				void googleDrive.syncHomeNow().catch(err=>setStatus(err instanceof Error?err.message:String(err)));
+			});
+			addItem({kind:'item',label:'Google Drive _Settings...',tooltip:'Configure Google Drive account and /home/user sync',accel:'',useUnderline:true,sensitive:true,icon:null,action:'gdrive-settings'},openGoogleDriveDialog);
+			addSep();
+			addItem({kind:'image',label:'_Unmount',tooltip:'Unmount Google Drive (/mnt/gdrive)',accel:'',useUnderline:true,sensitive:true,icon:{kind:'name',name:'media-eject'},action:'gdrive-unmount'},()=>googleDrive.unmountDrive());
+			addItem({kind:'image',label:'_Disconnect Google Drive',tooltip:'Sign out and remove saved Google Drive credentials',accel:'',useUnderline:true,sensitive:true,icon:{kind:'name',name:'list-remove'},action:'gdrive-disconnect'},()=>googleDrive.disconnectDrive());
+		}else{
+			addItem({kind:'image',label:gStatus.connected?'_Mount Google Drive':'_Connect Google Drive...',tooltip:'Mount Google Drive at /mnt/gdrive',accel:'',useUnderline:true,sensitive:true,icon:{kind:'name',name:'drive-harddisk'},action:'gdrive-mount'},()=>{
+				if(gStatus.connected)void googleDrive.mountDrive().then(ok=>{if(ok&&!disposed)context.send('open','file:///mnt/gdrive')});
+				else openGoogleDriveDialog();
+			});
+			if(gStatus.connected){
+				addItem({kind:'item',label:'Google Drive _Settings...',tooltip:'Configure Google Drive account and /home/user sync',accel:'',useUnderline:true,sensitive:true,icon:null,action:'gdrive-settings'},openGoogleDriveDialog);
+				addSep();
+				addItem({kind:'image',label:'_Disconnect Google Drive',tooltip:'Sign out and remove saved Google Drive credentials',accel:'',useUnderline:true,sensitive:true,icon:{kind:'name',name:'list-remove'},action:'gdrive-disconnect'},()=>googleDrive.disconnectDrive());
+			}
+		}
+		popup?.popdown();
+		const menu=showThunarMenu(items,{
+			...placement,
+			activate:path=>{handlers[path[0]]?.()},
+			statusbar:{push:text=>{status.pop(menuStatus);status.push(menuStatus,text)},pop:()=>status.pop(menuStatus)},
+		});
+		if(menu){popup=menu;menu.connect('deactivate',()=>{if(popup===menu)popup=undefined})}
+	};
 	// thunar_shortcuts_view_button_press_event, button 3: an item row opens
 	// thunar_shortcuts_view_context_menu, a header or the empty area the
 	// visibility menu; thunar_shortcuts_view_popup_menu for the keyboard
 	const shortcutMenu=(row:Shortcut|undefined,placement:MenuPlacement)=>{
+		if(row?.deviceId==='gdrive'){showGoogleDriveMenu(row,placement);return}
 		if(row?.uri&&row.group)requestContextMenu({kind:'shortcut',uri:row.uri,group:row.group},placement);
 		else requestContextMenu({kind:'shortcut-visibility'},placement);
 	};
@@ -513,7 +566,7 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 		shortcutRows=rows;applying=true;
 		try{
 			const next=new GtkListStore();
-			for(const row of rows)next.append([row.label,row.iconUrl,row.uri,row.uri!==null,row.uri===null]);
+			for(const row of rows)next.append([row.label,row.iconUrl,row.uri,row.uri!==null,row.uri===null,row.mounted!==false,row.ejectIconUrl??'',Boolean(row.ejectIconUrl)]);
 			tree.setModel(next);store.dispose();store=next;
 			const index=rows.findIndex(row=>row.uri!==null&&row.uri===state?.directory);
 			if(index>=0)tree.selectPath([index]);
@@ -540,7 +593,23 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 			if(settings?.icons[iconKey])switcher.image.setProperty('src',settings.icons[iconKey]);
 		}
 	}
-	tree.connect('row-activated',(_sender,indices:number[])=>{if(!applying){const row=shortcutRows[indices[0]];if(row?.uri)context.send('open',row.uri)}});
+	tree.connect('row-activated',(_sender,indices:number[])=>{
+		if(applying)return;
+		const row=shortcutRows[indices[0]];
+		if(row?.deviceId==='gdrive'){
+			if(row.mounted===false){
+				if(googleDrive.getStatus().connected){
+					void googleDrive.mountDrive().then(ok=>{if(ok&&!disposed)context.send('open','file:///mnt/gdrive')});
+				}else{
+					openGoogleDriveDialog();
+				}
+			}else{
+				context.send('open','file:///mnt/gdrive');
+			}
+			return;
+		}
+		if(row?.uri)context.send('open',row.uri);
+	});
 	pane.connect('notify::position',()=>{if(!applying)context.send('paned-position',pane.getProperty<number>('position'))});
 	root.connect('key-press-event',(_sender,event:KeyboardEvent)=>{
 		if(menubar.windowActivateMenubar(event)||menubar.windowMnemonicActivate(event))return true;
@@ -587,7 +656,12 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	const propertiesDialogs=new ThunarPropertiesDialogsView(context);
 	const chooserDialogs=new ThunarChooserDialogsView(context);
 	const renamerDialogs=new ThunarRenamerDialogsView(context);
-	root.showAll();context.send('window-init');
+	const pushGoogleDriveState=(s:GoogleDriveStatus)=>{
+		if(disposed)return;
+		context.send('gdrive-state',{mounted:s.mounted,email:s.email,syncEnabled:s.syncEnabled,syncing:s.syncStatus==='syncing'});
+	};
+	const stopGoogleDriveSub=subscribeGoogleDrive(pushGoogleDriveState);
+	root.showAll();context.send('window-init');pushGoogleDriveState(googleDrive.getStatus());
 	return {
 		receive(message:ProgramMessage){
 			if(disposed||preferencesDialogs.receive(message))return;
@@ -676,6 +750,6 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 				case 'error':setStatus(String(message.payload));break;
 			}
 		},
-		dispose(){disposed=true;cancelHistoryMenu();closeDialog?.();preferencesDialogs.dispose();propertiesDialogs.dispose();chooserDialogs.dispose();renamerDialogs.dispose();for(const menu of menubarMenus)menu.destroy();if(popup&&!menubarMenus.includes(popup))popup.destroy();pathEntry.dispose();locationButtons.dispose();for(const id of [...pages.keys()])disposePage(id);store.dispose();root.destroy();removeApplicationCss()},
+		dispose(){disposed=true;stopGoogleDriveSub();cancelHistoryMenu();closeDialog?.();preferencesDialogs.dispose();propertiesDialogs.dispose();chooserDialogs.dispose();renamerDialogs.dispose();for(const menu of menubarMenus)menu.destroy();if(popup&&!menubarMenus.includes(popup))popup.destroy();pathEntry.dispose();locationButtons.dispose();for(const id of [...pages.keys()])disposePage(id);store.dispose();root.destroy();removeApplicationCss()},
 	};
 }

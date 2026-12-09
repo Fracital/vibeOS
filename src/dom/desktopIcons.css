@@ -97,7 +97,7 @@
 	padding: 3px;
 	background: var(--vgtk-color-menu_bg, var(--vgtk-color-theme_bg_color, var(--gtk-menu-bg, #f6f6f6)));
 	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #222));
-	box-shadow: 2px 3px 10px rgb(0 0 0 / 35%);
+	box-shadow: 0 1px 3px rgb(0 0 0 / 22%);
 	pointer-events: auto;
 	overflow: auto;
 }

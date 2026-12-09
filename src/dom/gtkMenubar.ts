@@ -9,6 +9,8 @@ import './gtkMenubar.css';
 export interface GtkMenuEntry {
 	// a GTK mnemonic label: '_' marks the mnemonic, as gtk_menu_item_new_with_mnemonic () reads it
 	label: string;
+	// optional right-aligned accelerator label (e.g. 'Ctrl+Alt+F')
+	accel?: string;
 	// a 16 px icon, shown where Gtk/MenuImages is on (GtkImageMenuItem), and its 32 px size,
 	// which GTK loads at a scale of 2 instead of stretching the 16 px one
 	icon?: string;
@@ -214,6 +216,12 @@ export const createGtkMenubar = (menus: GtkMenubarMenu[], options: { label: stri
 			}
 			const { node: label, mnemonic } = labelNode(row.label, 'vo-gtk-menu-label');
 			node.append(label);
+			if (row.accel) {
+				const accel = document.createElement('span');
+				accel.className = 'vo-gtk-menu-accel';
+				accel.textContent = row.accel;
+				node.append(accel);
+			}
 			const item: Item = { element: node, entry: row, mnemonic };
 			items.push(item);
 			popup.append(node);

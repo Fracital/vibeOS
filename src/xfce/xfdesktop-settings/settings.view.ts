@@ -191,7 +191,7 @@ export function createView(ctx:ViewContext):ViewProgram{
 		// xfdesktop-mime-type.c: the "Image files" filter, GdkPixbuf
 		// formats plus the directory types, the chooser's only filter
 		const filter=new GtkFileFilter();filter.setName('Image files');filter.addPixbufFormats();
-		for(const type of ['inode/directory','application/x-directory','text/directory'])filter.addMimeType(type);
+		for(const type of ['image/jpeg','image/webp','inode/directory','application/x-directory','text/directory'])filter.addMimeType(type);
 		d.addFilter(filter);
 		d.connect('folder-requested',(_w,path:string,generation:number)=>ctx.send('folder-list',{path,generation}));
 		d.connect('response',(_w,id:number)=>{

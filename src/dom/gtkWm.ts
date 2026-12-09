@@ -1556,7 +1556,14 @@ class GtkWmRuntime {
 		const mouseMove = (event: MouseEvent) => {
 			if (grabbed(event)) page.onMouseMove(event);
 		};
-		const onResize = () => this.layoutChanged();
+		let resizeFrame = 0;
+		const onResize = () => {
+			if (resizeFrame) return;
+			resizeFrame = requestAnimationFrame(() => {
+				resizeFrame = 0;
+				this.layoutChanged();
+			});
+		};
 		// a devicePixelRatio change (another display, page zoom) fires no
 		// resize event when the CSS viewport keeps its size
 		let resolution: MediaQueryList | null = null;

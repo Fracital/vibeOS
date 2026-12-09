@@ -89,10 +89,29 @@ const abortable = (source: ReadableStream<Uint8Array>, signal: AbortSignal): Rea
 	});
 };
 
+const pendingInit = new WeakMap<StompTransport, Promise<void>>();
+
+const ensureTransportReady = (link: StompTransport): Promise<void> => {
+	if (link.ready || typeof link.init !== 'function') return Promise.resolve();
+	let promise = pendingInit.get(link);
+	if (!promise) {
+		promise = Promise.resolve(link.init()).finally(() => {
+			if (pendingInit.get(link) === promise) pendingInit.delete(link);
+		});
+		pendingInit.set(link, promise);
+	}
+	return promise;
+};
+
 export async function transportFetch(transport: () => Promise<StompTransport>, url: string, init: StompFetchInit = {}): Promise<Response> {
 	const signal = init.signal;
 	signal?.throwIfAborted();
 	const link = await whileOpen(transport(), signal);
+	// When Stomp falls back to hosting the transport in the page instead of its worker,
+	// controller.transport is the raw transport wrapper whose init() has not run yet.
+	if (!link.ready && typeof link.init === 'function') {
+		await whileOpen(ensureTransportReady(link), signal);
+	}
 	const answer = await whileOpen(
 		link.request(new URL(url), (init.method ?? 'GET').toUpperCase(), init.body ?? null, Object.entries(init.headers ?? {}), undefined),
 		signal,

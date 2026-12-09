@@ -48,9 +48,71 @@ interface ImageData {
 // gdk-pixbuf-loader.c SNIFF_BUFFER_SIZE
 const SNIFF_BUFFER_SIZE = 4096;
 
+// Small LRU cache of decoded PNG pixbufs keyed by byte length + FNV-1a hash so
+// viewport resizes skip re-inflating and unfiltering the same wallpaper PNG.
+const PNG_DECODE_CACHE_MAX = 4;
+const pngDecodeCache = new Map<string, Pixbuf>();
+
+function pngCacheKey(bytes: Uint8Array): string {
+	let h1 = 0x811c9dc5;
+	let h2 = 0x01000193;
+	const len = bytes.length;
+	for (let i = 0; i < len; i++) {
+		h1 ^= bytes[i];
+		h1 = Math.imul(h1, 0x01000193);
+	}
+	// Mix length and sample head/tail bytes to avoid collisions.
+	h2 ^= len;
+	h2 = Math.imul(h2, 0x01000193);
+	if (len > 0) {
+		h2 ^= bytes[0] ^ (bytes[len - 1] << 8) ^ (bytes[len >> 1] << 16);
+		h2 = Math.imul(h2, 0x01000193);
+	}
+	return len + ':' + (h1 >>> 0).toString(16) + ':' + (h2 >>> 0).toString(16);
+}
+
+const MODULE_MIME: Record<'jpeg' | 'webp' | 'gif', string> = {
+	jpeg: 'image/jpeg',
+	webp: 'image/webp',
+	gif: 'image/gif',
+};
+
+async function decodeBrowserImage(bytes: Uint8Array, mime: string): Promise<Pixbuf> {
+	if (typeof createImageBitmap !== 'function' || typeof Blob !== 'function') {
+		throw new Error(`${mime} decoding requires browser createImageBitmap support`);
+	}
+	const copy = new Uint8Array(bytes.byteLength);
+	copy.set(bytes);
+	const bitmap = await createImageBitmap(new Blob([copy], { type: mime }));
+	try {
+		const width = bitmap.width;
+		const height = bitmap.height;
+		if (width <= 0 || height <= 0 || width * height > 64 * 1024 * 1024) {
+			throw new Error(`Invalid decoded image dimensions: ${width}x${height}`);
+		}
+		let ctx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D | null = null;
+		if (typeof OffscreenCanvas === 'function') {
+			const canvas = new OffscreenCanvas(width, height);
+			ctx = canvas.getContext('2d');
+		} else if (typeof document !== 'undefined') {
+			const canvas = document.createElement('canvas');
+			canvas.width = width;
+			canvas.height = height;
+			ctx = canvas.getContext('2d');
+		}
+		if (!ctx) throw new Error('2D canvas context unavailable for image decoding');
+		ctx.drawImage(bitmap, 0, 0);
+		const imageData = ctx.getImageData(0, 0, width, height);
+		const data = new Uint8Array(imageData.data.buffer, imageData.data.byteOffset, imageData.data.byteLength).slice();
+		return { width, height, hasAlpha: mime !== 'image/jpeg', data };
+	} finally {
+		bitmap.close();
+	}
+}
+
 /**
- * GdkPixbufLoader with the wasm build's builtin png and gif modules: header
- * sniffing, size-prepared and set_size, the needs_scale BILINEAR rescale of
+ * GdkPixbufLoader with PNG, JPEG, WebP and GIF modules: header sniffing,
+ * size-prepared and set_size, the needs_scale BILINEAR rescale of
  * gdk-pixbuf-scaled-anim.c, and "closed" on close or failed write. Decoding
  * happens at close, which is unobservable to the renderer's callbacks.
  */
@@ -58,7 +120,7 @@ export class GdkPixbufLoader extends GObject {
 	private headerBuf = new Uint8Array(SNIFF_BUFFER_SIZE);
 	private headerBufOffset = 0;
 	private chunks: Uint8Array[] = [];
-	private imageModule: 'png' | 'gif' | null = null;
+	private imageModule: 'png' | 'jpeg' | 'webp' | 'gif' | null = null;
 	private width = -1;
 	private height = -1;
 	private sizeFixed = false;
@@ -71,7 +133,9 @@ export class GdkPixbufLoader extends GObject {
 	private loadModule(): boolean {
 		const h = this.headerBuf.subarray(0, this.headerBufOffset);
 		if (h.length >= 8 && [137, 80, 78, 71, 13, 10, 26, 10].every((b, i) => h[i] === b)) this.imageModule = 'png';
-		else if (h.length >= 4 && h[0] === 71 && h[1] === 73 && h[2] === 70 && h[3] === 56) this.imageModule = 'gif';
+		else if (h.length >= 3 && h[0] === 0xff && h[1] === 0xd8 && h[2] === 0xff) this.imageModule = 'jpeg';
+		else if (h.length >= 12 && h[0] === 0x52 && h[1] === 0x49 && h[2] === 0x46 && h[3] === 0x46 && h[8] === 0x57 && h[9] === 0x45 && h[10] === 0x42 && h[11] === 0x50) this.imageModule = 'webp';
+		else if (h.length >= 6 && h[0] === 0x47 && h[1] === 0x49 && h[2] === 0x46 && h[3] === 0x38 && (h[4] === 0x37 || h[4] === 0x39) && h[5] === 0x61) this.imageModule = 'gif';
 		else {
 			this.error = new GError('gdk-pixbuf-error-quark', 3, 'Unrecognized image file format');
 			return false;
@@ -124,7 +188,7 @@ export class GdkPixbufLoader extends GObject {
 	private async closeReal(): Promise<boolean> {
 		let retval = true;
 		if (this.imageModule === null && !this.loadModule()) retval = false;
-		if (this.imageModule === 'png') {
+		if (this.imageModule !== null) {
 			let length = 0;
 			for (const chunk of this.chunks) length += chunk.length;
 			const bytes = new Uint8Array(length);
@@ -134,16 +198,28 @@ export class GdkPixbufLoader extends GObject {
 				offset += chunk.length;
 			}
 			try {
-				const decoded = await decodePixbufPng(bytes, { allowProfile: true, maxPixels: 64 * 1024 * 1024, maxBytes: 64 * 1024 * 1024 });
+				const cacheKey = pngCacheKey(bytes);
+				let decoded = pngDecodeCache.get(cacheKey);
+				if (decoded) {
+					// Refresh LRU order.
+					pngDecodeCache.delete(cacheKey);
+					pngDecodeCache.set(cacheKey, decoded);
+				} else {
+					decoded = this.imageModule === 'png'
+						? await decodePixbufPng(bytes, { allowProfile: true, maxPixels: 64 * 1024 * 1024, maxBytes: 64 * 1024 * 1024 })
+						: await decodeBrowserImage(bytes, MODULE_MIME[this.imageModule]);
+					if (pngDecodeCache.size >= PNG_DECODE_CACHE_MAX) {
+						const oldest = pngDecodeCache.keys().next().value;
+						if (oldest !== undefined) pngDecodeCache.delete(oldest);
+					}
+					pngDecodeCache.set(cacheKey, decoded);
+				}
 				this.sizeFunc(decoded.width, decoded.height);
 				this.prepare(decoded);
 			} catch (error) {
 				this.error = new GError('gdk-pixbuf-error-quark', 0, error instanceof Error ? error.message : String(error));
 				retval = false;
 			}
-		} else if (this.imageModule === 'gif') {
-			this.error = new GError('gdk-pixbuf-error-quark', 4, 'GIF decoding is not available in the native port');
-			retval = false;
 		}
 		this.chunks = [];
 		this.closed = true;

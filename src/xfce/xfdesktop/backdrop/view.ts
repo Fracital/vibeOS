@@ -25,19 +25,40 @@ export function backdropSurfaceImageData(surface: CairoImageSurface, region: Gdk
 }
 
 // xfce-desktop.c draw_backdrop_media: CAIRO_OPERATOR_SOURCE of the surface
-// at (-region.x, -region.y), scaled by 1 / scale. The canvas holds exactly
-// the region's raster and CSS maps it onto the window's CSS size.
+// at (-region.x, -region.y), scaled by 1 / scale. Paint directly into a
+// persistent <canvas> behind the icon view instead of encoding a full-screen
+// PNG via canvas.toDataURL() on the main thread.
 export function paintBackdropSurface(element: HTMLElement, surface: CairoImageSurface, region: GdkRectangle): void {
-	const canvas = element.ownerDocument.createElement('canvas');
-	canvas.width = Math.max(1, region.width);
-	canvas.height = Math.max(1, region.height);
+	let canvas = element.querySelector<HTMLCanvasElement>(':scope > canvas.vgtk-xfdesktop-backdrop');
+	if (!canvas) {
+		canvas = element.ownerDocument.createElement('canvas');
+		canvas.className = 'vgtk-xfdesktop-backdrop';
+		canvas.setAttribute('aria-hidden', 'true');
+		Object.assign(canvas.style, {
+			position: 'absolute',
+			inset: '0',
+			width: '100%',
+			height: '100%',
+			pointerEvents: 'none',
+			zIndex: '0',
+			display: 'block',
+		});
+		element.prepend(canvas);
+	}
+	const width = Math.max(1, region.width);
+	const height = Math.max(1, region.height);
+	if (canvas.width !== width) canvas.width = width;
+	if (canvas.height !== height) canvas.height = height;
 	const context = canvas.getContext('2d');
 	if (!context) throw Error('Cannot allocate wallpaper surface');
-	context.putImageData(new ImageData(backdropSurfaceImageData(surface, { ...region, width: canvas.width, height: canvas.height }), canvas.width, canvas.height), 0, 0);
+	context.putImageData(new ImageData(backdropSurfaceImageData(surface, { ...region, width, height }), width, height), 0, 0);
+	canvas.hidden = false;
 	element.style.backgroundColor = 'transparent';
-	element.style.backgroundImage = 'url(' + JSON.stringify(canvas.toDataURL()) + ')';
-	element.style.backgroundRepeat = 'no-repeat';
-	element.style.backgroundSize = 'cover';
-	element.style.backgroundPosition = 'center center';
+	element.style.backgroundImage = 'none';
 	element.dataset.backdropRaster = 'surface';
+}
+
+export function clearBackdropSurface(element: HTMLElement): void {
+	const canvas = element.querySelector<HTMLCanvasElement>(':scope > canvas.vgtk-xfdesktop-backdrop');
+	if (canvas) canvas.hidden = true;
 }

@@ -1,0 +1,427 @@
+/* QEMU GTK3 standalone UI stylesheet (replicating upstream QEMU ui/gtk.c). */
+
+.vo-window-content:has(.qemu-gtk-root) {
+	padding: 0;
+	overflow: hidden;
+	display: flex;
+	flex-direction: column;
+}
+
+.qemu-gtk-root {
+	display: flex;
+	flex-direction: column;
+	flex: 1 1 auto;
+	min-width: 0;
+	min-height: 0;
+	background: var(--gtk-bg, #f6f5f4);
+	color: var(--gtk-fg, #2e3436);
+	font-family: 'Open Sans', sans-serif;
+	font-size: 12px;
+	user-select: none;
+}
+
+.qemu-gtk-root [hidden] {
+	display: none !important;
+}
+
+.qemu-gtk-menubar-wrap {
+	flex: none;
+}
+
+/* GtkNotebook tab strip (shown when View -> Show Tabs is checked) */
+.qemu-gtk-tabs {
+	display: flex;
+	flex: none;
+	align-items: flex-end;
+	gap: 2px;
+	padding: 3px 6px 0;
+	background: var(--gtk-header-bg, var(--gtk-bg, #e8e7e5));
+	border-bottom: 1px solid var(--gtk-borders, #cdc7c2);
+}
+
+.qemu-gtk-tab {
+	appearance: none;
+	border: 1px solid transparent;
+	border-bottom: none;
+	border-radius: 3px 3px 0 0;
+	padding: 4px 12px 5px;
+	margin-bottom: -1px;
+	background: transparent;
+	color: var(--gtk-fg, #2e3436);
+	font-family: inherit;
+	font-size: 12px;
+	line-height: 1.2;
+	cursor: default;
+}
+
+.qemu-gtk-tab:hover:not(.qemu-gtk-tab-active) {
+	background: rgb(128 128 128 / 12%);
+}
+
+.qemu-gtk-tab-active {
+	background: var(--gtk-bg, #f6f5f4);
+	border-color: var(--gtk-borders, #cdc7c2);
+	border-bottom: 1px solid var(--gtk-bg, #f6f5f4);
+	font-weight: 600;
+}
+
+/* Main notebook page stack */
+.qemu-gtk-stack {
+	position: relative;
+	flex: 1 1 auto;
+	min-width: 0;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	background: #000000;
+	overflow: hidden;
+}
+
+.qemu-gtk-page {
+	position: relative;
+	flex: 1 1 auto;
+	min-width: 0;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+}
+
+/* VGA viewport */
+.qemu-gtk-vga-page {
+	align-items: center;
+	justify-content: center;
+	background: #000000;
+	overflow: auto;
+}
+
+.qemu-gtk-vga-page.qemu-gtk-fit {
+	overflow: hidden;
+}
+
+.qemu-gtk-vga-stage {
+	position: relative;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 100%;
+	height: 100%;
+	outline: none;
+}
+
+.qemu-gtk-screen {
+	position: relative;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	transform-origin: center center;
+	background: #000000;
+}
+
+.qemu-gtk-screen > canvas {
+	display: block;
+	image-rendering: pixelated;
+	background: #000000;
+}
+
+.qemu-gtk-screen > div {
+	font-family: 'Inconsolata', 'Roboto Mono', monospace;
+	line-height: 1.15;
+	white-space: pre;
+	background: #000000;
+}
+
+.qemu-gtk-screen > iframe.vibebox-runner-frame {
+	display: block;
+	width: 100%;
+	height: 100%;
+	border: none;
+	background: #000000;
+}
+
+/* Loading overlay */
+.qemu-gtk-overlay {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 10px;
+	background: rgb(0 0 0 / 82%);
+	color: #eeeeec;
+	padding: 24px;
+	text-align: center;
+	z-index: 4;
+}
+
+.qemu-gtk-overlay-title {
+	font-size: 13px;
+	font-weight: 600;
+}
+
+.qemu-gtk-progress-track {
+	width: 240px;
+	max-width: 80%;
+	height: 6px;
+	background: rgb(255 255 255 / 16%);
+	border-radius: 3px;
+	overflow: hidden;
+}
+
+.qemu-gtk-progress-fill {
+	width: 0%;
+	height: 100%;
+	background: var(--gtk-selected-bg, #3584e4);
+	transition: width 120ms ease;
+}
+
+.qemu-gtk-overlay-error {
+	color: #ff7b72;
+	font-size: 12px;
+	max-width: 420px;
+	white-space: pre-wrap;
+}
+
+/* Quick-boot image selector (shown when launched without VM/disk args) */
+.qemu-gtk-picker {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	flex-direction: column;
+	background: var(--gtk-bg, #f6f5f4);
+	color: var(--gtk-fg, #2e3436);
+	z-index: 5;
+	overflow: hidden;
+}
+
+.qemu-gtk-picker-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 12px 16px;
+	border-bottom: 1px solid var(--gtk-borders, #cdc7c2);
+	background: var(--gtk-header-bg, var(--gtk-bg, #efeeec));
+}
+
+.qemu-gtk-picker-title {
+	font-size: 14px;
+	font-weight: 600;
+	margin: 0;
+}
+
+.qemu-gtk-picker-sub {
+	font-size: 11px;
+	opacity: 0.75;
+	margin: 2px 0 0;
+}
+
+.qemu-gtk-picker-list {
+	flex: 1 1 auto;
+	overflow-y: auto;
+	padding: 6px;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.qemu-gtk-picker-item {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 8px 10px;
+	border-radius: 4px;
+	border: 1px solid transparent;
+	cursor: default;
+}
+
+.qemu-gtk-picker-item:hover {
+	background: rgb(128 128 128 / 12%);
+}
+
+.qemu-gtk-picker-item.qemu-gtk-picker-selected {
+	background: var(--gtk-selected-bg, #3584e4);
+	color: var(--gtk-selected-fg, #ffffff);
+}
+
+.qemu-gtk-picker-item-name {
+	font-weight: 600;
+	font-size: 12px;
+}
+
+.qemu-gtk-picker-item-desc {
+	font-size: 11px;
+	opacity: 0.8;
+	margin-top: 2px;
+}
+
+.qemu-gtk-picker-item-meta {
+	font-family: 'Inconsolata', 'Roboto Mono', monospace;
+	font-size: 11px;
+	opacity: 0.85;
+	white-space: nowrap;
+}
+
+.qemu-gtk-picker-footer {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	padding: 10px 16px;
+	border-top: 1px solid var(--gtk-borders, #cdc7c2);
+	background: var(--gtk-header-bg, var(--gtk-bg, #efeeec));
+}
+
+.qemu-gtk-picker-controls {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.qemu-gtk-picker-ram {
+	width: 72px;
+	padding: 3px 6px;
+	border: 1px solid var(--gtk-borders, #cdc7c2);
+	border-radius: 3px;
+	background: var(--gtk-base-bg, #ffffff);
+	color: var(--gtk-fg, #2e3436);
+	font-family: inherit;
+	font-size: 12px;
+}
+
+.qemu-gtk-btn {
+	appearance: none;
+	padding: 5px 14px;
+	border-radius: 4px;
+	border: 1px solid var(--gtk-borders, #cdc7c2);
+	background: var(--gtk-bg, #f6f5f4);
+	color: var(--gtk-fg, #2e3436);
+	font-family: inherit;
+	font-size: 12px;
+	font-weight: 600;
+	cursor: default;
+}
+
+.qemu-gtk-btn-primary {
+	background: var(--gtk-selected-bg, #3584e4);
+	border-color: var(--gtk-selected-bg, #3584e4);
+	color: var(--gtk-selected-fg, #ffffff);
+}
+
+.qemu-gtk-btn:disabled {
+	opacity: 0.5;
+}
+
+/* VTE-style serial0 and compat_monitor0 consoles */
+.qemu-gtk-console {
+	flex: 1 1 auto;
+	min-width: 0;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	background: #000000;
+	color: #d3d7cf;
+	font-family: 'Inconsolata', 'Roboto Mono', monospace;
+	font-size: 13px;
+	line-height: 1.3;
+	user-select: text;
+}
+
+.qemu-gtk-console-out {
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow-y: auto;
+	padding: 8px 10px;
+	margin: 0;
+	white-space: pre-wrap;
+	word-break: break-word;
+	outline: none;
+}
+
+.qemu-gtk-monitor-prompt-row {
+	display: flex;
+	align-items: center;
+	flex: none;
+	gap: 6px;
+	padding: 4px 10px 8px;
+	border-top: 1px solid #222222;
+	background: #0a0a0a;
+}
+
+.qemu-gtk-monitor-prompt {
+	color: #8ae234;
+	font-weight: 700;
+	white-space: nowrap;
+}
+
+.qemu-gtk-monitor-input {
+	flex: 1 1 auto;
+	min-width: 0;
+	border: none;
+	outline: none;
+	background: transparent;
+	color: #eeeeec;
+	font-family: inherit;
+	font-size: inherit;
+	line-height: inherit;
+}
+
+/* Bottom status strip */
+.qemu-gtk-statusbar {
+	display: flex;
+	flex: none;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	height: 22px;
+	padding: 0 8px;
+	background: var(--gtk-bg, #f6f5f4);
+	color: var(--gtk-fg, #2e3436);
+	border-top: 1px solid var(--gtk-borders, #cdc7c2);
+	font-size: 11px;
+	white-space: nowrap;
+	overflow: hidden;
+}
+
+.qemu-gtk-status-left,
+.qemu-gtk-status-right {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+}
+
+.qemu-gtk-status-sep {
+	opacity: 0.35;
+}
+
+.qemu-gtk-status-badge {
+	font-weight: 600;
+}
+
+.qemu-gtk-status-metric {
+	font-family: 'Inconsolata', 'Roboto Mono', monospace;
+	font-size: 11px;
+}
+
+.qemu-gtk-status-state {
+	font-weight: 600;
+}
+
+.qemu-gtk-status-state[data-state='running'] {
+	color: #26a269;
+}
+
+.qemu-gtk-status-state[data-state='paused'] {
+	color: #c64600;
+}
+
+.qemu-gtk-status-state[data-state='stopped'] {
+	color: #77767b;
+}
+
+.qemu-gtk-status-hint {
+	opacity: 0.72;
+}

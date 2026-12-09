@@ -5,6 +5,8 @@ import { vibeBoxStore } from './vibebox/model';
 import { focusVmRuntime, launchVmRuntime } from './vibebox/runtime';
 import { openVmSettings } from './vibebox/settings';
 import { setEmulatorHost } from './vibebox/v86Bridge';
+import { openQemuWindow } from './vibebox/qemuWindow';
+import type { StandaloneEngine } from './vibebox/qemuWindow';
 
 export { setEmulatorHost };
 
@@ -15,6 +17,10 @@ const startVm = (api: DesktopAPI, vmId: string): void => {
 		},
 	});
 };
+
+export function launchStandaloneEmulator(api: DesktopAPI, engine: StandaloneEngine): void {
+	openQemuWindow(api, { engine });
+}
 
 export function launchEmulator(api: DesktopAPI, profile?: string): void {
 	const requested = profile?.trim();

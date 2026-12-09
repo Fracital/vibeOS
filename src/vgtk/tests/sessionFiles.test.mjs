@@ -124,3 +124,42 @@ test('GFile contents retries interrupted fsync and does not retry interrupted cl
 	assert.deepEqual(kernel.page('list','/home/user'),['history']);
 	assert.equal(kernel.handles.size,0);
 });
+
+test('built-in wallpapers merge into /usr/share/backgrounds/xfce and fetch lazily with cache',async()=>{
+	const fs=createSessionFiles({index:{links:[]}},{
+		page(op,path){
+			if(op==='list'&&path==='/usr/share/backgrounds/xfce')return ['xfce-verticals.png','xfce-stripes.png'];
+			throw Object.assign(Error('ENOENT: '+path),{code:'ENOENT',errno:44});
+		},
+	},{},'/home/user');
+	const rootEntries=await fs('list','/usr/share/backgrounds/xfce');
+	assert.ok(rootEntries.includes('xfce-verticals.png'));
+	assert.ok(rootEntries.includes('darcy'));
+	assert.ok(rootEntries.includes('spek'));
+	assert.ok(rootEntries.includes('vibeOS'));
+	assert.ok(rootEntries.includes('BlackSand.jpg'));
+	assert.ok(rootEntries.includes('rs-227969-kanye.webp'));
+	assert.ok(rootEntries.includes('wall.gif'));
+	const darcyEntries=await fs('list','/usr/share/backgrounds/xfce/darcy');
+	assert.ok(darcyEntries.includes("darcy's room.jpeg"));
+	assert.ok(darcyEntries.includes('low'));
+	const st=await fs('stat',"/usr/share/backgrounds/xfce/darcy/darcy's room.jpeg");
+	assert.equal(st.type,'file');
+	assert.equal(st.size,514726);
+	const origFetch=globalThis.fetch;
+	let fetches=0;
+	globalThis.fetch=async url=>{
+		fetches++;
+		assert.equal(url,"/wallpapers/darcy/darcy's%20room.jpeg");
+		return new Response(Uint8Array.of(0xff,0xd8,0xff,0xe0));
+	};
+	try{
+		const a=await fs('read',"/usr/share/backgrounds/xfce/darcy/darcy's room.jpeg");
+		const b=await fs('read',"/usr/share/backgrounds/xfce/darcy/darcy's room.jpeg");
+		assert.deepEqual(a,Uint8Array.of(0xff,0xd8,0xff,0xe0));
+		assert.deepEqual(b,Uint8Array.of(0xff,0xd8,0xff,0xe0));
+		assert.equal(fetches,1);
+	}finally{
+		globalThis.fetch=origFetch;
+	}
+});

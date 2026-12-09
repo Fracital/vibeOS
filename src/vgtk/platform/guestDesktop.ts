@@ -102,6 +102,7 @@ export class GuestGarcon implements Garcon{
 				const info=await this.fs.stat(file);
 				if(info.directory)return {dir:true as const,name,file};
 				if(!name.endsWith('.desktop'))return undefined;
+				if(name==='vibeos-gtk-client.desktop'||name==='gtk3-demo.desktop')return undefined;
 				const id=prefix+name;
 				if(entries.has(id))return undefined;
 				const entry=parseDesktopEntry(id,file,await this.text(file),this.locale);

@@ -174,16 +174,15 @@ export class XfdesktopThumbnailer extends GObject {
 	// xfdesktop-thumbnailer.c xfdesktop_thumbnailer_is_supported
 	async isSupported(filename: string): Promise<boolean> {
 		await this.ready;
+		if (this.supportedMimetypes == null) return false;
 		const mimeType = await xfdesktopGetFileMimeType(this.services.fs, filename);
 		if (mimeType == null) {
 			XF_DEBUG('xfdesktop_thumbnailer_is_supported', 246, 'File %s has no mime type', filename);
 			return false;
 		}
-		if (this.supportedMimetypes != null) {
-			const types = await this.getContentTypes();
-			for (const supported of this.supportedMimetypes) {
-				if (types.isA(mimeType, supported)) return true;
-			}
+		const types = await this.getContentTypes();
+		for (const supported of this.supportedMimetypes) {
+			if (types.isA(mimeType, supported)) return true;
 		}
 		return false;
 	}

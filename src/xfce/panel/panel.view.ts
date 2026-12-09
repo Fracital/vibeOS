@@ -333,6 +333,7 @@ export function createView(context: ViewContext): ViewProgram {
 	}
 
 	function render(snapshot: PanelSnapshot) {
+		if (snapshot.revision !== undefined && current?.revision === snapshot.revision) return;
 		clear();
 		current = snapshot;
 		launcherDialogs.retain(new Set(snapshot.config.panels.flatMap(panel=>panel.plugins).filter(plugin=>plugin.name==='launcher').map(plugin=>plugin.id)));
@@ -407,7 +408,7 @@ export function createView(context: ViewContext): ViewProgram {
 					pagers.set(plugin.id,{widget,panel:view});
 				} else if (data.name === 'systray') {
 					const [widgetAnchor, menuAnchor] = anchors(model.snapPosition, model.horizontal);
-					const widget=new SnPluginView(plugin.properties,metrics.getSize(),metrics.nrows,metrics.getIconSize(),model.mode,(event,value)=>send(event,value),()=>view.relayout(),
+					const widget=new SnPluginView(plugin.properties,metrics.getSize(),metrics.nrows,metrics.getIconSize(),model.mode,(event,value)=>send(event,value),()=>view.queueResize(),
 						{widgetAnchor,menuAnchor,freeze:()=>view.freezeAutohide(),thaw:()=>view.thawAutohide(),themeScope:context.themeScope});
 					widget.update(data.state);view.itembar.insert(plugin.id,widget,ChildOption.None);trays.set(plugin.id,{widget,panel:view});
 				} else if (data.name === 'actions') {
@@ -451,7 +452,7 @@ export function createView(context: ViewContext): ViewProgram {
 				} else if (data.name === 'clock') {
 					const angle = model.mode === 1 && plugin.properties['rotate-vertically'] !== false ? 270 : 0;
 					let mounted = false;
-					const widget = new ClockView(angle, () => { if (mounted) view.relayout(); },metrics.getSize(),model.horizontal,send,{
+					const widget = new ClockView(angle, () => { if (mounted) view.queueResize(); },metrics.getSize(),model.horizontal,send,{
 						popupWindow:(window,attach)=>xfcePlugin?.popupWindow(window,attach)});
 					widget.update(data.state);
 					view.itembar.insert(plugin.id, widget, ChildOption.None);
@@ -536,7 +537,7 @@ export function createView(context: ViewContext): ViewProgram {
 				const payload = message.payload as unknown as { id: number; data: PanelPluginData };
 				if(payload.data.name==='launcher'){
 					const launcher=launcherViews.get(payload.id);
-					launcher?.widget.update(payload.data.state);launcher?.panel.relayout();
+					launcher?.widget.update(payload.data.state);launcher?.panel.queueResize();
 					launcherDialogs.state(payload.id,payload.data.state);
 					if(current)current.data[payload.id]=payload.data;
 				}
@@ -548,20 +549,20 @@ export function createView(context: ViewContext): ViewProgram {
 				if (payload.data.name === 'pager') {
 					const pager = pagers.get(payload.id);
 					pager?.widget.update(payload.data.state);
-					pager?.panel.relayout();
+					pager?.panel.queueResize();
 				}
 				if(payload.data.name==='whiskermenu'){whiskers.update(payload.id,payload.data.state);if(current)current.data[payload.id]=payload.data;}
-				if(payload.data.name==='windowmenu'){const menu=windowMenus.get(payload.id);menu?.widget.update(payload.data.state);menu?.panel.relayout();}
-				if(payload.data.name==='docklike'&&payload.data.state){const dock=docklikes.get(payload.id);dock?.widget.update(payload.data.state);dock?.panel.relayout();}
+				if(payload.data.name==='windowmenu'){const menu=windowMenus.get(payload.id);menu?.widget.update(payload.data.state);menu?.panel.queueResize();}
+				if(payload.data.name==='docklike'&&payload.data.state){const dock=docklikes.get(payload.id);dock?.widget.update(payload.data.state);dock?.panel.queueResize();}
 				if(payload.data.name==='systray'){
-					const tray=trays.get(payload.id);tray?.widget.update(payload.data.state);tray?.panel.relayout();
+					const tray=trays.get(payload.id);tray?.widget.update(payload.data.state);tray?.panel.queueResize();
 					const dialog=propertyDialogs.get(payload.id)?.widget;if(dialog instanceof SnDialogView)dialog.updateState(payload.data.state);
 				}
 				if (payload.data.name === 'clock') clocks.get(payload.id)?.update(payload.data.state);
 				if (payload.data.name === 'tasklist') {
 					const tasklist = tasklists.get(payload.id);
 					tasklist?.widget.update(payload.data.state);
-					tasklist?.panel.relayout();
+					tasklist?.panel.queueResize();
 				}
 			}
 			if(message.type==='preferences-select')dialogsHost.newWindowCreated((message.payload as unknown as {id:number}).id);

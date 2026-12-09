@@ -90,10 +90,12 @@ export const structureCss=`
 .vgtk-theme .g-menubar > .g-menuitem:not([hidden]) {display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;white-space:nowrap;line-height:normal}
 .vgtk-theme .g-menubar > .g-menuitem > .g-label:not([hidden]) {display:inline-flex;align-items:center;align-self:center;line-height:normal}
 .vgtk-theme .g-menubar > .g-menuitem > .vgtk-menu-arrow {display:none}
-.vgtk-theme.vgtk-menu-surface > .g-decoration {border:none!important;background:transparent!important;border-radius:5px!important}
-.vgtk-theme.vgtk-menu-surface > .g-menu,.vgtk-theme .g-menu {border-radius:5px!important;overflow:hidden!important}
-:where(.vgtk-theme.vgtk-menu-surface > .g-menu) {border:1px solid var(--vgtk-color-borders,var(--gtk-borders,rgba(0,0,0,0.2)))}
-.vgtk-theme.vgtk-menubar-popup > .g-menu {padding:4px 0;border-top-left-radius:0!important;border-top-right-radius:0!important}
+.vgtk-theme.vgtk-menu-surface > .g-decoration {border:none!important;background:transparent!important}
+:where(.vgtk-theme.vgtk-menu-surface > .g-decoration) {border-radius:2px;box-shadow:0 1px 3px rgba(0,0,0,0.22),0 0 0 1px var(--vgtk-color-borders,var(--gtk-borders,rgba(0,0,0,0.22)))}
+.vgtk-theme.vgtk-menu-surface > .g-menu,.vgtk-theme .g-menu {overflow:hidden}
+:where(.vgtk-theme.vgtk-menu-surface > .g-menu) {border:none;border-radius:2px}
+.vgtk-theme.vgtk-menubar-popup > .g-decoration,.vgtk-theme.vgtk-menubar-popup > .g-menu {border-top-left-radius:0!important;border-top-right-radius:0!important}
+.vgtk-theme.vgtk-menubar-popup > .g-menu {padding:4px 0}
 .vgtk-theme .g-menu > .g-menuitem:not([hidden]) {display:flex;align-items:center;min-height:24px;padding:3px 10px 3px 6px;box-sizing:border-box;line-height:normal}
 .vgtk-theme .g-menu > .g-menuitem:focus,.vgtk-theme .g-menu > .g-menuitem:focus-visible {outline:none}
 :where(.vgtk-theme .g-menu > .g-menuitem:not([hidden]):not([aria-disabled="true"]):is([data-vgtk-menu-selected],:focus-visible)) {background-color:var(--vgtk-color-theme_selected_bg_color,var(--gtk-selected-bg,#5294e2));color:var(--vgtk-color-theme_selected_fg_color,var(--gtk-selected-fg,#ffffff))}

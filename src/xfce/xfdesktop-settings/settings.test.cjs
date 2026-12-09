@@ -186,7 +186,7 @@ test('single workspace mode, labels, and style restrictions',async()=>{
 
 test('folder shortcuts use guest XDG paths and MIME metadata, not host FS',async()=>{
 	const fs={async readDir(dir){if(dir==='/usr/share/backgrounds/xfce')return ['a.png'];if(dir==='/home/user/.local/share/backgrounds')return ['x.txt'];throw Error('missing');},async stat(path){return {mimeType:path.endsWith('.png')?'image/png':'text/plain'};}};
-	assert.deepEqual(await bg.find_background_directories(fs,{HOME:'/home/user'}),['/usr/share/backgrounds/xfce']);
+	assert.deepEqual(await bg.find_background_directories(fs,{HOME:'/home/user'}),['/usr/share/backgrounds/xfce/darcy','/usr/share/backgrounds/xfce']);
 });
 
 test('normal close saves exact int geometry, maximized/fullscreen does not overwrite',async()=>{

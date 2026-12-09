@@ -744,11 +744,14 @@ export class XfdesktopApplication extends GObject implements XfdesktopFileIconMa
 		return false;
 	}
 
+	private lastMonitorChangedAt = 0;
+
 	// xfdesktop-application.c monitor_changed
 	private monitorChanged(monitor: XfwMonitor): void {
 		// Since we may get several property notify events for different
-		// properties in quick succession, register an idle handler so we
-		// don't keep reloading the backdrop over and over.
+		// properties in quick succession (or continuous resize frames while
+		// dragging the browser window), coalesce and debounce so we don't keep
+		// reloading the backdrop over and over.
 
 		for (const desktop of this.desktops) {
 			const aMonitor = desktop.getXfwMonitor();
@@ -758,9 +761,14 @@ export class XfdesktopApplication extends GObject implements XfdesktopFileIconMa
 			}
 		}
 
-		if (this.changedMonitorsIdleId === 0) {
-			this.changedMonitorsIdleId = setTimeout(() => this.monitorChangedIdled(), 0);
+		const now = Date.now();
+		const burst = now - this.lastMonitorChangedAt < 100;
+		this.lastMonitorChangedAt = now;
+		if (this.changedMonitorsIdleId !== 0) {
+			if (!burst) return;
+			clearTimeout(this.changedMonitorsIdleId);
 		}
+		this.changedMonitorsIdleId = setTimeout(() => this.monitorChangedIdled(), burst ? 40 : 0);
 	}
 
 	// xfdesktop-application.c screen_monitor_added

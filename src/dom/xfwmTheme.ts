@@ -3,7 +3,7 @@
 // frameCreateTitlePixmap and frameDrawWin, and src/client.c clientGetButtonPixmap. The vendored
 // Arc themes live in themes/arc/ (GPL-3.0, see themes/arc/SOURCE). The vibeOS themes
 // (Default, Dark, Light) stay CSS themes in desktop.css and xfceLayout.css.
-import { xfconf, xfconfDefaults, xfwmThemeNames, validButtonLayout } from './xfconf';
+import { xfconf, xfconfDefaults, xfwmPackedThemeNames, xfwmThemeNames, validButtonLayout } from './xfconf';
 import type { XfwmThemeName } from './xfconf';
 import { parseFontName } from './gtkTheme';
 import { assetUrl } from './types';
@@ -13,17 +13,26 @@ export interface XfwmThemeInfo {
 	name: XfwmThemeName;
 	directory: string | null;
 	assets: string | null;
+	packed?: boolean;
 }
 const arcAssets = '/themes/arc/xfwm4/assets.txt';
+const packedBundleUrl = '/themes/xfwm4-themes.pack.gz';
 // common/xfwm4/meson.build installs light/ for Arc and Arc-Lighter, dark/ for Arc-Dark and Arc-Darker.
-export const xfwmThemes: XfwmThemeInfo[] = [
+const baseXfwmThemes: XfwmThemeInfo[] = [
 	{ name: 'Default', directory: null, assets: null },
 	{ name: 'Arc', directory: '/themes/arc/xfwm4/light', assets: arcAssets },
 	{ name: 'Arc-Dark', directory: '/themes/arc/xfwm4/dark', assets: arcAssets },
+	{ name: 'Arc-Dark-solid', directory: '/themes/arc/xfwm4/dark', assets: arcAssets },
 	{ name: 'Arc-Darker', directory: '/themes/arc/xfwm4/dark', assets: arcAssets },
+	{ name: 'Arc-Darker-solid', directory: '/themes/arc/xfwm4/dark', assets: arcAssets },
 	{ name: 'Arc-Lighter', directory: '/themes/arc/xfwm4/light', assets: arcAssets },
 	{ name: 'Dark', directory: null, assets: null },
 	{ name: 'Light', directory: null, assets: null },
+	...xfwmPackedThemeNames.map((name): XfwmThemeInfo => ({ name, directory: null, assets: null, packed: true })),
+];
+export const xfwmThemes: XfwmThemeInfo[] = [
+	baseXfwmThemes[0],
+	...baseXfwmThemes.slice(1).sort((a, b) => a.name.localeCompare(b.name)),
 ];
 if (xfwmThemes.length !== xfwmThemeNames.length) throw new Error('xfwm4 theme list out of sync');
 
@@ -121,39 +130,106 @@ const loadImage = (url: string): Promise<Pixmap | null> =>
 	});
 const cache = new Map<XfwmThemeName, Promise<LoadedXfwmTheme | null>>();
 
+interface PackedThemeEntry {
+	rc: string;
+	images: Record<string, [number, number, number, number]>;
+}
+interface PackedThemeBundle {
+	themes: Record<string, PackedThemeEntry>;
+	payload: Uint8Array;
+	urls: Map<string, string>;
+}
+let packedBundlePromise: Promise<PackedThemeBundle> | null = null;
+const loadPackedBundle = (): Promise<PackedThemeBundle> => {
+	if (!packedBundlePromise) {
+		packedBundlePromise = (async () => {
+			const response = await fetch(assetUrl(packedBundleUrl));
+			if (!response.ok) throw new Error('xfwm4 theme pack HTTP ' + response.status);
+			const compressed = await response.arrayBuffer();
+			let raw: Uint8Array;
+			if (typeof DecompressionStream === 'function') {
+				const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream('gzip'));
+				raw = new Uint8Array(await new Response(stream).arrayBuffer());
+			} else {
+				throw new Error('DecompressionStream is required to load packed xfwm4 themes');
+			}
+			const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+			const headerLen = view.getUint32(0, true);
+			const headerText = new TextDecoder().decode(raw.subarray(4, 4 + headerLen));
+			const header = JSON.parse(headerText) as { themes: Record<string, PackedThemeEntry> };
+			const payload = raw.subarray(4 + headerLen);
+			return { themes: header.themes, payload, urls: new Map<string, string>() };
+		})().catch((error) => {
+			packedBundlePromise = null;
+			throw error;
+		});
+	}
+	return packedBundlePromise;
+};
+
 // Read themerc and every image named in the theme's asset list, like loadTheme.
 export const loadXfwmTheme = (name: XfwmThemeName): Promise<LoadedXfwmTheme | null> => {
 	const info = xfwmThemes.find((theme) => theme.name === name);
-	if (!info?.directory || !info.assets) return Promise.resolve(null);
-	const directory = info.directory;
-	const assets = info.assets;
+	if (!info || (!info.packed && (!info.directory || !info.assets))) return Promise.resolve(null);
 	let pending = cache.get(name);
 	if (!pending) {
-		pending = (async () => {
-			try {
-				const [rcResponse, listResponse] = await Promise.all([
-					fetch(assetUrl(directory + '/themerc')),
-					fetch(assetUrl(assets)),
-				]);
-				if (!rcResponse.ok || !listResponse.ok) throw new Error('xfwm4 theme files are missing');
-				const rc = parseThemerc(await rcResponse.text());
-				const names = (await listResponse.text()).split(/\s+/).filter((item) => /^[a-z0-9-]+$/.test(item));
-				const loaded = await Promise.all(names.map((item) => loadImage(assetUrl(`${directory}/${item}.png`))));
-				const images = new Map<string, Pixmap>();
-				names.forEach((item, i) => {
-					const image = loaded[i];
-					if (image) images.set(item, image);
-				});
-				if (!images.has('title-3-active')) throw new Error('xfwm4 theme has no title-3-active image');
-				const loadedTheme: LoadedXfwmTheme = { name, rc, images };
-				preloadThemeButtons(loadedTheme);
-				return loadedTheme;
-			} catch (error) {
-				console.error('xfwm4 theme ' + name, error);
-				cache.delete(name);
-				return null;
-			}
-		})();
+		if (info.packed) {
+			pending = (async () => {
+				try {
+					const bundle = await loadPackedBundle();
+					const entry = bundle.themes[name];
+					if (!entry) throw new Error('xfwm4 theme missing from pack: ' + name);
+					const rc = parseThemerc(entry.rc);
+					const images = new Map<string, Pixmap>();
+					for (const [part, [offset, length, width, height]] of Object.entries(entry.images)) {
+						const key = `${offset}:${length}`;
+						let url = bundle.urls.get(key);
+						if (!url) {
+							const slice = bundle.payload.subarray(offset, offset + length);
+							url = URL.createObjectURL(new Blob([new Uint8Array(slice)], { type: 'image/png' }));
+							bundle.urls.set(key, url);
+						}
+						images.set(part, { url, width, height });
+					}
+					if (!images.has('title-3-active')) throw new Error('xfwm4 theme has no title-3-active image');
+					const loadedTheme: LoadedXfwmTheme = { name, rc, images };
+					preloadThemeButtons(loadedTheme);
+					return loadedTheme;
+				} catch (error) {
+					console.error('xfwm4 theme ' + name, error);
+					cache.delete(name);
+					return null;
+				}
+			})();
+		} else {
+			const directory = info.directory!;
+			const assets = info.assets!;
+			pending = (async () => {
+				try {
+					const [rcResponse, listResponse] = await Promise.all([
+						fetch(assetUrl(directory + '/themerc')),
+						fetch(assetUrl(assets)),
+					]);
+					if (!rcResponse.ok || !listResponse.ok) throw new Error('xfwm4 theme files are missing');
+					const rc = parseThemerc(await rcResponse.text());
+					const names = (await listResponse.text()).split(/\s+/).filter((item) => /^[a-z0-9-]+$/.test(item));
+					const loaded = await Promise.all(names.map((item) => loadImage(assetUrl(`${directory}/${item}.png`))));
+					const images = new Map<string, Pixmap>();
+					names.forEach((item, i) => {
+						const image = loaded[i];
+						if (image) images.set(item, image);
+					});
+					if (!images.has('title-3-active')) throw new Error('xfwm4 theme has no title-3-active image');
+					const loadedTheme: LoadedXfwmTheme = { name, rc, images };
+					preloadThemeButtons(loadedTheme);
+					return loadedTheme;
+				} catch (error) {
+					console.error('xfwm4 theme ' + name, error);
+					cache.delete(name);
+					return null;
+				}
+			})();
+		}
 		cache.set(name, pending);
 	}
 	return pending;

@@ -8,7 +8,7 @@
 import type { DesktopPlaceMessage, DesktopWindowMessage } from './xfce-desktop.ts';
 import { GDK_CONTROL_MASK, GDK_SHIFT_MASK, type XfceDesktopEvent } from './xfce-desktop-handle.ts';
 import type { DesktopBackdrop } from './messages.ts';
-import { paintBackdropSurface } from './backdrop/view.ts';
+import { clearBackdropSurface, paintBackdropSurface } from './backdrop/view.ts';
 import { bootMark } from '../../vgtk/platform/bootTrace.ts';
 
 // GdkModifierType Mod1 (Alt) and Super, as gtk-accel.ts uses them.
@@ -133,6 +133,7 @@ export class XfceDesktopWindowView {
 	// surface: paint opaque black.
 	drawWithoutMedia(): void {
 		delete this.element.dataset.backdropRaster;
+		clearBackdropSurface(this.element);
 		Object.assign(this.element.style, { backgroundImage: 'none', backgroundColor: 'rgb(0, 0, 0)' });
 	}
 

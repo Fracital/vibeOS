@@ -1,4 +1,5 @@
 import { nativeKernelFeaturesWanted } from './nativeKernelFeatures';
+import { DEFAULT_WALLPAPER_REL, wallpaperUrl } from './builtinWallpapers.mjs';
 import { nativePortSelected } from '../vgtk/platform/nativeDefaults';
 import { resolveWindowApplication, type WindowApplicationIdentity } from './windowIdentity';
 import { openAppManager, registerApplications } from './apps';
@@ -6,7 +7,9 @@ import { applicationEntries, entryIcon, installApplicationRegistry, menuAppEntri
 import { browserErrorPage, launchBrowser, mountProxiedWebview, setBrowserHost } from './browser';
 import { launchEmulator, setEmulatorHost } from './emulator';
 import { setPythonGuiHost } from './pythonGuiHost';
+import { setQemuCliDesktopApi } from './vibebox/qemuCli';
 import { openMouseSettings, applyMouseSettings, readMouseSettings } from './mouse';
+import { initCursorTheme } from './cursorTheme';
 import { cachedSiteInfo, inspectSite, installSite } from './catalog';
 import { bootWelcome, openWelcome } from './welcome';
 import { createDocklikeTaskbar } from './docklike';
@@ -84,7 +87,7 @@ const trackHtmlWindowProcess = (spec: WindowSpec, element: HTMLElement, close: (
 	return () => {live = false;release?.();};
 };
 
-const defaultWallpaper = 'wallpapers/a.png';
+const defaultWallpaper = wallpaperUrl(DEFAULT_WALLPAPER_REL);
 const wallpaperKey = 'vibeos.wallpaper';
 const webLaunchersKey = 'vibeos.docklike.webapps.v1';
 
@@ -299,6 +302,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	window.addEventListener('resize',schedulePanelOcclusion);
 	let mouseSettings = readMouseSettings();
 	applyMouseSettings(root, mouseSettings);
+	initCursorTheme();
 	window.addEventListener('vibeos:mouse-changed', () => {
 		mouseSettings = readMouseSettings();
 		applyMouseSettings(root, mouseSettings);
@@ -387,6 +391,9 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		} else if(/^wallpapers\/[\w-]+\.png$/i.test(value)) {
 			wallpaper.style.backgroundColor = '#1e79d4';
 			wallpaper.style.backgroundImage = `url("${iconUrl(value)}")`;
+		} else if(/^\/wallpapers\/[^"\\<>]+$/i.test(value)) {
+			wallpaper.style.backgroundColor = '#1e79d4';
+			wallpaper.style.backgroundImage = `url("${value}")`;
 		} else return;
 		savedWallpaper = value;
 		try { localStorage.setItem(wallpaperKey, value); } catch { /* storage unavailable */ }
@@ -456,8 +463,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		const outerWidth = Math.max(spec.geometryHints ? 1 : spec.minWidth ?? 220, spec.width ?? 500);
 		// The original cwindow draws an extra 20px of frame beneath its height.
 		const outerHeight = Math.max(spec.geometryHints ? 1 : (spec.minHeight ?? 100) + 20, (spec.height ?? 418) + 20);
+		const isFrameless = Boolean(spec.chrome || spec.frameless);
 		const element = create('section', 'vo-window');
-		if(spec.chrome)element.classList.add('vo-window-chrome');
+		if(isFrameless)element.classList.add('vo-window-chrome');
+		if(spec.frameless)element.classList.add('vo-window-frameless');
 		element.setAttribute('role', 'dialog');
 		element.setAttribute('aria-label', spec.title);
 		element.dataset.appId = spec.appId ?? '';
@@ -511,16 +520,32 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			maxButton.hidden = true;
 			maxButton.dataset.xfwmHidden = 'true';
 		}
-		// The browser's integrated tab strip keeps exactly its minimize, maximize and close controls.
-		if(spec.chrome)controls.append(minButton, maxButton, closeButton);
+		// The browser's integrated tab strip and frameless windows keep minimize, maximize and close controls.
+		if(isFrameless)controls.append(minButton, maxButton, closeButton);
 		else controls.append(stickButton, shadeButton, minButton, maxButton, closeButton);
 		titlebar.append(titleIcon, title, controls);
 		const content = create('div', 'vo-window-content');
 		element.append(titlebar, content);
 		windowsLayer.append(element);
+		const stateListeners = new Set<(state: { maximized: boolean; focused: boolean }) => void>();
+		let lastEmittedMaximized = false;
+		let lastEmittedFocused = false;
+		const emitStateChange = (): void => {
+			if(stateListeners.size === 0)return;
+			const nextMaximized = element.classList.contains('vo-maximized');
+			const nextFocused = !element.hidden && !element.classList.contains('vo-window-closing') && element.classList.contains('vo-active');
+			if(nextMaximized === lastEmittedMaximized && nextFocused === lastEmittedFocused)return;
+			lastEmittedMaximized = nextMaximized;
+			lastEmittedFocused = nextFocused;
+			const snapshot = { maximized: nextMaximized, focused: nextFocused };
+			for(const listener of [...stateListeners]){
+				try { listener(snapshot); } catch { /* ignore listener errors */ }
+			}
+		};
 		const windowGeometryObserver = new MutationObserver(() => {
 			schedulePanelOcclusion();
 			nativeShellChanged();
+			emitStateChange();
 		});
 		windowGeometryObserver.observe(element,{attributes:true,attributeFilter:['style','class','hidden']});
 		// Explicit coordinates and centered-dialog hints remain client hints.
@@ -535,7 +560,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 					? {x: spec.x ?? 50, y: spec.y ?? 50}
 					: frozen
 						? xfwmPlaceFrozen(width, height, area, otherWindowRects(element))
-						: xfwmPlace(width, height, area, otherWindowRects(element), {left: 0, top: spec.chrome ? 0 : titlebarHeight()});
+						: xfwmPlace(width, height, area, otherWindowRects(element), {left: 0, top: isFrameless ? 0 : titlebarHeight()});
 			return {x: spec.x ?? placed.x, y: spec.y ?? placed.y};
 		};
 		let geometryHints: ClientGeometryHints | undefined;
@@ -716,6 +741,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			releaseProcess();
 			try { onDestroy?.(); } finally {
 				windowGeometryObserver.disconnect();
+				stateListeners.clear();
 				windowMenu?.dispose();
 				for(const cleanup of dragCleanups)cleanup();
 				unregisterDock();
@@ -798,6 +824,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			}
 			maxButton.title = maximized ? 'Restore window' : 'Maximize window';
 			maxButton.setAttribute('aria-label', maxButton.title);
+			emitStateChange();
 		};
 		type Bounds = {left: number; top: number; width: number; height: number};
 		const saveBounds = (): Bounds => ({left: element.offsetLeft, top: element.offsetTop, width: element.offsetWidth, height: element.offsetHeight});
@@ -1028,6 +1055,14 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			minimize,
 			toggleMaximize,
 			isMaximized: () => maximized,
+			isFocused: () => !closed && !minimized && element.classList.contains('vo-active'),
+			onStateChange(listener) {
+				if(closed)return () => {};
+				stateListeners.add(listener);
+				lastEmittedMaximized = maximized;
+				lastEmittedFocused = !closed && !minimized && element.classList.contains('vo-active');
+				return () => { stateListeners.delete(listener); };
+			},
 			toggleFullscreen: () => toggleFullscreen(),
 			isFullscreen: () => element.classList.contains('vo-xfwm-fullscreen'),
 			bindDrag,
@@ -1100,6 +1135,11 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				if(width !== element.offsetWidth)width = constrainWidth(width);
 				if(height !== element.offsetHeight)height = constrainHeight(height);
 				positionInsideDesktop(element, width, height, left, top, true);
+			},
+			moveBy(dx, dy) {
+				if(maximized || closed)return;
+				if(!Number.isFinite(dx) || !Number.isFinite(dy))return;
+				positionInsideDesktop(element, element.offsetWidth, element.offsetHeight, element.offsetLeft + dx, element.offsetTop + dy, true);
 			},
 			setTransientFor(parent) {
 				if(parent == null || parent.element === element){
@@ -1663,6 +1703,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	registerPortalGuestFs(portalGuestFs);
 	registerPortalDesktopApi(api);
 	setPythonGuiHost(api);
+	setQemuCliDesktopApi(api);
 	installPortalFileInputHooks(window);
 
 	if(!nativeEnabled)root.dataset.nativeShell = 'legacy';
@@ -2724,18 +2765,28 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			desktopMenus.dismiss();
 		}
 	});
+	let desktopResizeFrame = 0;
 	window.addEventListener('resize', () => {
-		for(const element of windowsLayer.querySelectorAll<HTMLElement>('.vo-window')) {
-			if(element.classList.contains('vo-xfwm-fullscreen')){
-				Object.assign(element.style, {width: window.innerWidth + 'px', height: window.innerHeight + 'px'});
-				continue;
+		if(desktopResizeFrame)return;
+		desktopResizeFrame = requestAnimationFrame(() => {
+			desktopResizeFrame = 0;
+			const nodes = [...windowsLayer.querySelectorAll<HTMLElement>('.vo-window')];
+			const regular: Array<{element: HTMLElement; w: number; h: number; x: number; y: number}> = [];
+			for(const element of nodes) {
+				if(element.classList.contains('vo-xfwm-fullscreen') || element.classList.contains('vo-maximized'))continue;
+				regular.push({element, w: element.offsetWidth, h: element.offsetHeight, x: element.offsetLeft, y: element.offsetTop});
 			}
-			if(element.classList.contains('vo-maximized')){
-				fillWorkarea(element);
-				continue;
+			for(const element of nodes) {
+				if(element.classList.contains('vo-xfwm-fullscreen')){
+					Object.assign(element.style, {width: window.innerWidth + 'px', height: window.innerHeight + 'px'});
+				}else if(element.classList.contains('vo-maximized')){
+					fillWorkarea(element);
+				}
 			}
-				positionInsideDesktop(element, element.offsetWidth, element.offsetHeight, element.offsetLeft, element.offsetTop, true);
-		}
+			for(const item of regular) {
+				positionInsideDesktop(item.element, item.w, item.h, item.x, item.y, true);
+			}
+		});
 	});
 	const refreshClock = () => {
 		const now = new Date();

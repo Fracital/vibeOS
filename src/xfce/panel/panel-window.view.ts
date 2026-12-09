@@ -303,6 +303,8 @@ export class PanelWindowView extends GtkContainer implements PanelWindowHost {
 	private pendingEvent: PointerEvent | undefined;
 	private resizeFrame?: number;
 	private drawFrame?: number;
+	private inRelayout = false;
+	private handlesDrawn = false;
 	private readonly afterDrawCallbacks: (() => void)[] = [];
 	private strutId: string;
 	// the itembar allocation in toplevel coordinates, as GTK gives it
@@ -408,11 +410,11 @@ export class PanelWindowView extends GtkContainer implements PanelWindowHost {
 	screenHeight(): number { return Math.max(0, ...this.display.monitors().map(m => m.y + m.height)); }
 	activeWindow(): XfwWindow | null { return this.active; }
 	childPreferredWidth() {
-		this.prepareItembar();
+		if (!this.inRelayout) this.prepareItembar();
 		return this.itembar.getPreferredWidth();
 	}
 	childPreferredHeight() {
-		this.prepareItembar();
+		if (!this.inRelayout) this.prepareItembar();
 		return this.itembar.getPreferredHeight();
 	}
 	private prepareItembar(): void {
@@ -560,7 +562,13 @@ export class PanelWindowView extends GtkContainer implements PanelWindowHost {
 	}
 
 	relayout(): void {
-		this.model.layout();
+		this.prepareItembar();
+		this.inRelayout = true;
+		try {
+			this.model.layout();
+		} finally {
+			this.inRelayout = false;
+		}
 	}
 
 	// panel_window_freeze_autohide / panel_window_thaw_autohide for plugin popups
@@ -605,13 +613,26 @@ export class PanelWindowView extends GtkContainer implements PanelWindowHost {
 	// each rectangle is cleared before it is filled
 	private drawHandles(): void {
 		const passes = this.model.draw();
+		const highlight = this.itembar.model.draw();
+		const canvas = this.handles;
+		if (!passes.length && !highlight) {
+			if (!this.handlesDrawn) return;
+			const context = canvas.getContext('2d');
+			if (context) {
+				context.setTransform(1, 0, 0, 1, 0, 0);
+				context.clearRect(0, 0, canvas.width, canvas.height);
+			}
+			this.handlesDrawn = false;
+			return;
+		}
 		const { width, height } = this.size;
 		const ratio = this.scaleFactor();
-		const canvas = this.handles;
+		const targetW = Math.max(1, Math.round(width * ratio));
+		const targetH = Math.max(1, Math.round(height * ratio));
 		canvas.style.width = width + 'px';
 		canvas.style.height = height + 'px';
-		canvas.width = Math.max(1, width * ratio);
-		canvas.height = Math.max(1, height * ratio);
+		if (canvas.width !== targetW) canvas.width = targetW;
+		if (canvas.height !== targetH) canvas.height = targetH;
 		const borders = this.model.getBorders();
 		canvas.style.left = (borders & PanelBorders.Left ? -1 : 0) + 'px';
 		canvas.style.top = (borders & PanelBorders.Top ? -1 : 0) + 'px';
@@ -619,20 +640,22 @@ export class PanelWindowView extends GtkContainer implements PanelWindowHost {
 		if (!context) return;
 		context.setTransform(ratio, 0, 0, ratio, 0, 0);
 		context.clearRect(0, 0, width, height);
-		const fg = parseCssColor(getComputedStyle(this.element).color);
-		for (const pass of passes) {
-			context.fillStyle = rgbaToString({ ...fg, alpha: pass.alpha });
-			for (const rect of pass.rects) {
-				context.clearRect(rect.x, rect.y, rect.width, rect.height);
-				context.fillRect(rect.x, rect.y, rect.width, rect.height);
+		if (passes.length) {
+			const fg = parseCssColor(getComputedStyle(this.element).color);
+			for (const pass of passes) {
+				context.fillStyle = rgbaToString({ ...fg, alpha: pass.alpha });
+				for (const rect of pass.rects) {
+					context.clearRect(rect.x, rect.y, rect.width, rect.height);
+					context.fillRect(rect.x, rect.y, rect.width, rect.height);
+				}
 			}
 		}
 		// panel_itembar_draw: the drop highlight, in itembar coordinates
-		const highlight = this.itembar.model.draw();
 		if (highlight) {
 			context.fillStyle = highlight.color;
 			context.fillRect(this.childRect.x + highlight.x, this.childRect.y + highlight.y, highlight.width, highlight.height);
 		}
+		this.handlesDrawn = true;
 	}
 
 	// event->window == the toplevel GdkWindow: the itembar and the handle
@@ -666,6 +689,12 @@ export class PanelWindowView extends GtkContainer implements PanelWindowHost {
 		});
 		element.addEventListener('pointermove', event => {
 			if (this.pointer !== null && event.pointerId !== this.pointer) return;
+			if (this.pointer === null) {
+				if (!this.model.getOpacityIsEnter()) {
+					this.model.motionNotifyEvent({ x: 0, y: 0, xRoot: Math.trunc(event.clientX), yRoot: Math.trunc(event.clientY) });
+				}
+				return;
+			}
 			const rect = element.getBoundingClientRect();
 			this.model.motionNotifyEvent({
 				x: Math.trunc(event.clientX - rect.left), y: Math.trunc(event.clientY - rect.top),

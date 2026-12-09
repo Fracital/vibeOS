@@ -429,6 +429,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 				title:String(dialog.getProperty('title')),appId:'native-'+portId,
 				icon:cachedDialogIdentity?.icon??parentIcon,
 				width:width>0?width:undefined,height:height>0?height:undefined,
+				minHeight:height>0?Math.min(height,64):undefined,
 				resizable:Boolean(dialog.getProperty('resizable')),
 				...nativeWindowHints({geometryHints:windowGeometryRequest(dialog.element)?.hints}),
 				beforeClose(){if(!live)return true;dialog.close();return false;},

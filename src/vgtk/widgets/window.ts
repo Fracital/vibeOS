@@ -318,9 +318,9 @@ export class GtkMessageDialog extends GtkDialog {
 	constructor(properties:WidgetProperties={}){
 		super({title:'',resizable:false,'message-type':'info',buttons:'none',text:'','secondary-text':'','use-markup':false,'secondary-use-markup':false,...properties});
 		this.element.classList.add('g-messagedialog');
-		(this.getChild() as GtkBox).setProperty('spacing',20);
-		const row=new GtkBox({visible:true,spacing:30,'margin-start':30,'margin-end':30});
-		this.area=new GtkBox({visible:true,orientation:'vertical',spacing:10});
+		(this.getChild() as GtkBox).setProperty('spacing',12);
+		const row=new GtkBox({visible:true,spacing:12,'margin-start':14,'margin-end':14,'margin-top':10});
+		this.area=new GtkBox({visible:true,orientation:'vertical',spacing:6});
 		this.primary=new GtkLabel({visible:true,wrap:true,'max-width-chars':60,justify:'center'});
 		this.secondary=new GtkLabel({visible:false,'no-show-all':true,wrap:true,'max-width-chars':60,justify:'center','margin-bottom':2});
 		this.area.packStart(this.primary,false,false);

@@ -441,11 +441,17 @@ class PixbufPainter{
 		// an exact opaque OVER. Never display raw palette-weight RGB there.
 		const backing=integral?bg:undefined;
 		if(!p||(!backing&&!palette)||e.symbolic&&!palette||!simple(style)||!cell&&style.objectFit!=='none'||style.visibility!=='visible'||!image.complete||!node.getClientRects().length||!Number.isFinite(x+y)||w>node.clientWidth||h>node.clientHeight||x<0||y<0||x+w>node.clientWidth||y+h>node.clientHeight)return ()=>restore(node,e);
-		const parentRect=node.parentElement?frame.rect(node.parentElement):undefined;
-		const relX=parentRect?Math.round((rect.left-parentRect.left)*1000):Math.round(rect.x*1000);
-		const relY=parentRect?Math.round((rect.top-parentRect.top)*1000):Math.round(rect.y*1000);
+		// The sibling canvas is position:absolute, so its containing block is
+		// offsetParent rather than parentElement (which may be static, e.g. a
+		// GtkToolButton's button moving when a window maximizes or resizes).
+		const offsetParent=(e.canvas?.isConnected?e.canvas.offsetParent:node.offsetParent) as HTMLElement|null;
+		const anchorRect=offsetParent?frame.rect(offsetParent):undefined;
+		const relX=anchorRect?Math.round((left-anchorRect.left)*1000):Math.round(left*1000);
+		const relY=anchorRect?Math.round((top-anchorRect.top)*1000):Math.round(top*1000);
 		const key=JSON.stringify([e.url,backing,palette,relX,relY,rect.width,rect.height,scale,x,y]);
-		if(e.key===key&&e.canvas?.isConnected&&e.canvas.parentElement===node.parentElement)return;
+		const canvasRect=e.canvas?.isConnected&&e.canvas.parentElement===node.parentElement?frame.rect(e.canvas):undefined;
+		const aligned=!!canvasRect&&Math.abs(canvasRect.left-left)<0.05&&Math.abs(canvasRect.top-top)<0.05;
+		if(e.key===key&&aligned)return;
 		return ()=>{
 			const canvas=e.canvas??this.doc.createElement('canvas');e.canvas=canvas;canvas.setAttribute('aria-hidden','true');
 			if(cell)canvas.dataset.vgtkCellPixbufOverlay='';

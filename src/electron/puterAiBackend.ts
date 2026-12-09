@@ -546,39 +546,52 @@ function flattenContent(content: unknown): string {
 		const rec = content as Record<string, unknown>;
 		if (typeof rec.text === 'string') return rec.text;
 		if (typeof rec.content === 'string') return rec.content;
+		return '';
 	}
-	return content == null ? '' : String(content);
+	return typeof content === 'number' || typeof content === 'boolean' ? String(content) : '';
 }
 
 function extractResponseText(resp: unknown): string {
 	if (typeof resp === 'string') return resp;
-	if (!resp || typeof resp !== 'object') return resp == null ? '' : String(resp);
+	if (!resp || typeof resp !== 'object') return '';
 	const rec = resp as Record<string, unknown>;
+	if (typeof rec.text === 'string') return rec.text;
+	if (rec.delta && typeof rec.delta === 'object') {
+		const delta = rec.delta as Record<string, unknown>;
+		if (typeof delta.text === 'string') return delta.text;
+		if (typeof delta.content === 'string') return delta.content;
+	}
 	if (rec.message && typeof rec.message === 'object') {
 		const msg = rec.message as Record<string, unknown>;
 		if (msg.content !== undefined) {
 			return flattenContent(msg.content);
 		}
 	}
-	if (typeof rec.text === 'string') return rec.text;
 	if (rec.content !== undefined) return flattenContent(rec.content);
-	if (rec.delta && typeof rec.delta === 'object') {
-		const delta = rec.delta as Record<string, unknown>;
-		if (typeof delta.text === 'string') return delta.text;
-		if (typeof delta.content === 'string') return delta.content;
-	}
 	if (Array.isArray(rec.choices) && rec.choices.length > 0) {
 		const first = rec.choices[0] as Record<string, unknown>;
-		if (first.delta && typeof first.delta === 'object') {
-			const delta = first.delta as Record<string, unknown>;
-			if (typeof delta.content === 'string') return delta.content;
-		}
-		if (first.message && typeof first.message === 'object') {
-			const msg = first.message as Record<string, unknown>;
-			if (msg.content !== undefined) return flattenContent(msg.content);
+		if (first && typeof first === 'object') {
+			if (first.delta && typeof first.delta === 'object') {
+				const delta = first.delta as Record<string, unknown>;
+				if (typeof delta.content === 'string') return delta.content;
+				if (typeof delta.text === 'string') return delta.text;
+			}
+			if (first.message && typeof first.message === 'object') {
+				const msg = first.message as Record<string, unknown>;
+				if (msg.content !== undefined) return flattenContent(msg.content);
+			}
+			if (typeof first.text === 'string') return first.text;
 		}
 	}
-	return String(resp);
+	if (Array.isArray(rec.candidates) && rec.candidates.length > 0) {
+		const first = rec.candidates[0] as Record<string, unknown>;
+		if (first && typeof first === 'object' && first.content && typeof first.content === 'object') {
+			const parts = (first.content as Record<string, unknown>).parts;
+			if (parts !== undefined) return flattenContent(parts);
+		}
+	}
+	// Never stringify non-text metadata or usage objects into "[object Object]".
+	return '';
 }
 
 function isAsyncIterable(value: unknown): value is AsyncIterable<unknown> {

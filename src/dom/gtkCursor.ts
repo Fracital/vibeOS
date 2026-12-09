@@ -2,6 +2,8 @@
 // device pixels on the Broadway C op and are presented by broadway.js.
 import { assetUrl } from './types';
 import { xfconf } from './xfconf';
+import type { CursorThemeName } from './xfconf';
+import { getPackedCursorStyle, normalizeCursorThemeId } from './cursorTheme';
 import { cursorPng, readXcursor, resizeCursor } from './xcursor';
 
 const names = new Set([
@@ -51,7 +53,7 @@ const tangoHotspots: Hotspots = {
 };
 
 export interface GtkCursorSettings {
-	theme: 'kittydog' | 'tango' | 'system';
+	theme: CursorThemeName;
 	size: number;
 	scale: number;
 }
@@ -122,7 +124,10 @@ const imageStyle = async (
 export const themedGtkCursor = (name: string, settings: GtkCursorSettings): Promise<string> => {
 	const fallback = cssCursorName(name);
 	const {theme, size, scale} = settings;
-	if (theme === 'system' || fallback === 'none') return Promise.resolve(fallback);
+	if (theme === 'system' || theme === 'Default' || theme === 'default' || fallback === 'none') return Promise.resolve(fallback);
+	if (theme !== 'kittydog' && theme !== 'tango') {
+		return getPackedCursorStyle(normalizeCursorThemeId(theme), fallback, size, fallback);
+	}
 	const file = theme === 'kittydog'
 		? kittydogNames.has(name) ? name : kittydogNames.has(fallback) ? fallback : undefined
 		: tangoFiles[fallback];

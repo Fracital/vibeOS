@@ -15,6 +15,7 @@ import { guestPath, guessMimeTypeFromName } from '../platform/choosers';
 import { GObject } from '../object';
 import { GtkDialog, GtkMessageDialog } from './window';
 import { GtkButton } from './button';
+import { GtkImage } from './image';
 import { GtkLabel } from './label';
 import { GtkBox } from './box';
 import { GtkEntry } from './entry';
@@ -158,9 +159,27 @@ class FilterList {
 
 export class GtkFileChooserButton extends GtkButton {
 	private readonly filterList=new FilterList();
+	private readonly iconWidget:GtkImage;
+	private readonly captionLabel:GtkLabel;
+	private readonly arrowEl:HTMLSpanElement;
 	constructor(properties:WidgetProperties={}){
 		super({title:'Select a File',action:'open',filename:'',...properties});
 		this.element.classList.add('g-filechooserbutton');
+		ensureFileChooserStyle(this.element.ownerDocument);
+		const row=new GtkBox({orientation:'horizontal',spacing:6,visible:true});
+		Object.assign(row.element.style,{width:'100%',alignItems:'center',minWidth:'0'});
+		const folderMode=this.getProperty<string>('action')==='select-folder';
+		this.iconWidget=new GtkImage({'icon-name':folderMode?'folder':'document-open','pixel-size':16,visible:true});
+		this.iconWidget.element.style.flex='0 0 auto';
+		this.captionLabel=new GtkLabel({label:'(None)',xalign:0,hexpand:true,ellipsize:'end',visible:true});
+		Object.assign(this.captionLabel.element.style,{flex:'1 1 auto',minWidth:'0',textAlign:'left',justifyContent:'flex-start'});
+		this.arrowEl=this.element.ownerDocument.createElement('span');
+		this.arrowEl.className='g-filechooserbutton-arrow';
+		this.arrowEl.setAttribute('aria-hidden','true');
+		row.packStart(this.iconWidget,false,false,0);
+		row.packStart(this.captionLabel,true,true,0);
+		row.element.append(this.arrowEl);
+		this.add(row);
 		this.connect('clicked',()=>this.emit('choose-file',this.getFilename(),this.getProperty('action')));
 		this.updateFile();
 	}
@@ -186,11 +205,16 @@ export class GtkFileChooserButton extends GtkButton {
 	}
 	private updateFile():void{
 		const path=this.getFilename();
-		this.setLabel(path?path.split('/').filter(Boolean).pop()??'/':'(None)');
+		const text=path?path.split('/').filter(Boolean).pop()??'/':'(None)';
+		const folderMode=this.getProperty<string>('action')==='select-folder';
+		this.iconWidget.setFromIconName(folderMode?'folder':(path?'text-x-generic':'document-open'),16);
+		this.captionLabel.setText(text);
+		this.element.setAttribute('aria-label',text);
 	}
+	getLabel():string{return this.captionLabel.getText();}
 	protected override propertyChanged(name:string,value:unknown):void{
 		super.propertyChanged(name,value);
-		if(name==='filename')this.updateFile();
+		if(name==='filename'||name==='action')this.updateFile();
 	}
 	getFilename():string|undefined{return this.getProperty<string>('filename')||undefined;}
 	setFilename(path:string):boolean{this.setProperty('filename',guestPath(path));return true;}
@@ -223,6 +247,20 @@ const dirname=(path:string)=>guestPath(path+'/..');
 const errorText=(error:unknown)=>error instanceof Error?error.message:String(error);
 
 const fileChooserCss=`
+.g-filechooserbutton:not([hidden]) {
+	justify-content: flex-start !important;
+	text-align: left !important;
+}
+.g-filechooserbutton-arrow {
+	flex: 0 0 auto;
+	width: 10px;
+	height: 10px;
+	margin-left: auto;
+	opacity: 0.85;
+	background-color: currentColor;
+	-webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' d='M2.5 4.25L6 7.75L9.5 4.25'/%3E%3C/svg%3E") center / contain no-repeat;
+	mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' d='M2.5 4.25L6 7.75L9.5 4.25'/%3E%3C/svg%3E") center / contain no-repeat;
+}
 .g-filechooser:not([hidden]) {
 	display: flex !important;
 	flex-direction: column !important;
