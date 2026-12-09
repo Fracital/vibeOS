@@ -94,18 +94,12 @@ import { nativeEnabled } from '../dom/variant';
 				color: #ffffff;
 				font-family: 'Segoe UI', Tahoma, 'DejaVu Sans', sans-serif;
 				user-select: none;
-				transition: opacity 150ms linear;
-			}
-			#vibeos-splash.vo-splash-hide {
-				opacity: 0;
-				pointer-events: none;
 			}
 			#vibeos-splash-brand {
 				display: flex;
 				flex-direction: column;
 				align-items: center;
 				gap: 12px;
-				opacity: 0;
 			}
 			#vibeos-splash-logo {
 				width: 80px;
@@ -128,7 +122,6 @@ import { nativeEnabled } from '../dom/variant';
 				padding: 2px;
 				box-sizing: border-box;
 				box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
-				opacity: 0;
 			}
 			#vibeos-splash-track {
 				position: relative;
@@ -188,19 +181,7 @@ import { nativeEnabled } from '../dom/variant';
 					splash.remove();
 					return;
 				}
-				var brand = document.getElementById('vibeos-splash-brand');
-				var bar = document.getElementById('vibeos-splash-bar');
 				var strip = document.getElementById('vibeos-splash-strip');
-				// Authentic Windows XP / ReactOS ntoskrnl/inbv/bootanim.c:
-				// BootLogoFadeIn: PALETTE_FADE_STEPS = 12, PALETTE_FADE_TIME = 15 ms
-				var fadeStep = 0;
-				var fadeTimer = window.setInterval(function () {
-					fadeStep++;
-					var alpha = String(Math.min(1, fadeStep / 12));
-					if (brand) brand.style.opacity = alpha;
-					if (bar) bar.style.opacity = alpha;
-					if (fadeStep >= 12) window.clearInterval(fadeTimer);
-				}, 15);
 				// InbvRotationThread (RB_SQUARE_CELLS): Delay = 80 ms, Total = 18
 				// Three 6x9 cells (22x9 strip) stepping 8px per tick across 120px track
 				var rotIndex = 0;
@@ -219,10 +200,8 @@ import { nativeEnabled } from '../dom/variant';
 				function dismiss() {
 					if (dismissed) return;
 					dismissed = true;
-					window.clearInterval(fadeTimer);
 					if (rotTimer) window.clearInterval(rotTimer);
-					splash.classList.add('vo-splash-hide');
-					window.setTimeout(function () { splash.remove(); }, 180);
+					splash.remove();
 				}
 				window.__vibeosDismissSplash = dismiss;
 				window.addEventListener('vibeos:shell-native', dismiss, { once: true });

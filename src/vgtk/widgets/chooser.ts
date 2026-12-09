@@ -287,10 +287,13 @@ const fileChooserCss=`
 	font-size: inherit !important;
 	line-height: normal !important;
 }
-.g-filechooser > .dialog-vbox {
+.g-filechooser > .dialog-vbox,
+.g-filechooser > .g-box,
+.g-filechooser .dialog-content-area {
 	flex: 1 1 auto !important;
 	min-height: 0 !important;
 	padding: 0 !important;
+	margin: 0 !important;
 	gap: 0 !important;
 }
 .g-filechooser .g-filechooser-save-grid {

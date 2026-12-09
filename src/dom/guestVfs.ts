@@ -12,6 +12,7 @@ import {
 import { GDRIVE_MOUNT_PATH, type DriveMountProvider } from './googleDriveSync';
 import {
 	WALLPAPER_GUEST_DIR,
+	WALLPAPER_USER_PARENT,
 	getBuiltinWallpaperFile,
 	isBuiltinWallpaperSubdir,
 	listBuiltinWallpaperDir,
@@ -762,8 +763,12 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 	};
 	const statAt = async (path: string, caller: FSCaller | undefined, syscall: string): Promise<GuestStat> => {
 		switch (areaOf(path)) {
-			case 'persistent':
+			case 'persistent': {
+				const wpFile = getBuiltinWallpaperFile(path);
+				if (wpFile) return synthetic(path, S_IFREG, 0o644, wpFile.size);
+				if (isBuiltinWallpaperSubdir(path)) return synthetic(path, S_IFDIR, 0o755);
 				return persistent.lstat(backendPath(path));
+			}
 			case 'gdrive':
 				return driveMount!.stat(driveRel(path));
 			case 'proc':
@@ -1147,6 +1152,8 @@ export const installGuestVfs = (manager: ProcessManager, layout: FSBackend, pers
 				demand(target, 4, caller, 'scandir', true);
 				const names = await base.readdir(target, caller);
 				if(target==='/etc')return [...new Set([...names,'mtab'])].sort();
+				if(target==='/usr/share')return [...new Set([...names,'wallpapers'])].sort();
+				if(target===WALLPAPER_USER_PARENT)return [...new Set([...names,'wallpapers'])].sort();
 				if(target==='/mnt'&&driveMount?.isMounted())return [...new Set([...names,'gdrive'])].sort();
 				if (target !== '/') return names;
 				return [...new Set([...names, 'bin', 'dev', 'home', 'proc', 'project', 'sys', 'tmp'])].sort();

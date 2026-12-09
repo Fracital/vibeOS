@@ -36,13 +36,14 @@ import {
 } from './xdgMenu';
 import { getKernel, KERNEL_HOME } from './kernel';
 
+const appHomeDir = KERNEL_HOME || '/home/user';
 export const systemApplicationsDir = '/usr/share/applications';
-export const userApplicationsDir = KERNEL_HOME + '/.local/share/applications';
+export const userApplicationsDir = appHomeDir + '/.local/share/applications';
 // native Garcon cannot see the host's read-only /usr/share. This dedicated
 // shared directory carries vibeOS's launchers without taking over user files.
-export const nativeApplicationsDir = KERNEL_HOME + '/.local/share/vibeos/applications';
-export const nativeIconsDir = KERNEL_HOME + '/.local/share/vibeos/icons';
-export const nativeDataDirs = KERNEL_HOME + '/.local/share/vibeos:/usr/local/share:/usr/share';
+export const nativeApplicationsDir = appHomeDir + '/.local/share/vibeos/applications';
+export const nativeIconsDir = appHomeDir + '/.local/share/vibeos/icons';
+export const nativeDataDirs = appHomeDir + '/.local/share/vibeos:/usr/local/share:/usr/share';
 // the desktop environment vibeOS is (OnlyShowIn and NotShowIn, XDG_CURRENT_DESKTOP)
 export const currentDesktop = 'XFCE';
 const appIdPattern = /^[a-z0-9][a-z0-9._-]{0,79}$/;

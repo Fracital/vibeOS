@@ -1,9 +1,13 @@
 // Built-in vibeOS wallpapers served lazily from /wallpapers/ and mounted
 // under /usr/share/backgrounds/xfce without inflating rootfs.data.
 export const WALLPAPER_GUEST_DIR = '/usr/share/backgrounds/xfce';
+export const WALLPAPER_SHARE_DIR = '/usr/share/wallpapers';
+export const WALLPAPER_USER_PARENT = '/home/user/Pictures';
+export const WALLPAPER_USER_DIR = '/home/user/Pictures/wallpapers';
+export const WALLPAPER_ROOTS = Object.freeze([WALLPAPER_SHARE_DIR, WALLPAPER_GUEST_DIR, WALLPAPER_USER_DIR]);
 export const WALLPAPER_URL_PREFIX = '/wallpapers/';
 export const DEFAULT_WALLPAPER_REL = "darcy/darcy's room.jpeg";
-export const DEFAULT_WALLPAPER_PATH = WALLPAPER_GUEST_DIR + '/' + DEFAULT_WALLPAPER_REL;
+export const DEFAULT_WALLPAPER_PATH = WALLPAPER_SHARE_DIR + '/' + DEFAULT_WALLPAPER_REL;
 
 /** @type {ReadonlyArray<{ readonly path: string; readonly size: number; readonly mime: string }>} */
 export const BUILTIN_WALLPAPERS = Object.freeze([
@@ -54,24 +58,26 @@ export const BUILTIN_WALLPAPERS = Object.freeze([
 /** @type {Map<string, { readonly path: string; readonly size: number; readonly mime: string }>} */
 const filesByGuestPath = new Map();
 /** @type {Map<string, Set<string>>} */
-const dirSets = new Map([[WALLPAPER_GUEST_DIR, new Set()]]);
+const dirSets = new Map(WALLPAPER_ROOTS.map((root) => [root, new Set()]));
 
-for (const entry of BUILTIN_WALLPAPERS) {
-	const fullPath = WALLPAPER_GUEST_DIR + '/' + entry.path;
-	filesByGuestPath.set(fullPath, entry);
-	const parts = entry.path.split('/');
-	let currentDir = WALLPAPER_GUEST_DIR;
-	for (let i = 0; i < parts.length; i++) {
-		const name = parts[i];
-		let set = dirSets.get(currentDir);
-		if (!set) {
-			set = new Set();
-			dirSets.set(currentDir, set);
-		}
-		set.add(name);
-		if (i < parts.length - 1) {
-			currentDir += '/' + name;
-			if (!dirSets.has(currentDir)) dirSets.set(currentDir, new Set());
+for (const root of WALLPAPER_ROOTS) {
+	for (const entry of BUILTIN_WALLPAPERS) {
+		const fullPath = root + '/' + entry.path;
+		filesByGuestPath.set(fullPath, entry);
+		const parts = entry.path.split('/');
+		let currentDir = root;
+		for (let i = 0; i < parts.length; i++) {
+			const name = parts[i];
+			let set = dirSets.get(currentDir);
+			if (!set) {
+				set = new Set();
+				dirSets.set(currentDir, set);
+			}
+			set.add(name);
+			if (i < parts.length - 1) {
+				currentDir += '/' + name;
+				if (!dirSets.has(currentDir)) dirSets.set(currentDir, new Set());
+			}
 		}
 	}
 }
@@ -118,9 +124,10 @@ export async function readBuiltinWallpaperBytes(guestPath) {
 	if (!entry) {
 		throw Object.assign(new Error('ENOENT: ' + guestPath), { code: 'ENOENT', errno: 44, path: guestPath });
 	}
-	const cached = byteCache.get(guestPath);
+	const key = entry.path;
+	const cached = byteCache.get(key);
 	if (cached) return cached.slice();
-	let pending = inflight.get(guestPath);
+	let pending = inflight.get(key);
 	if (!pending) {
 		const url = wallpaperUrl(entry.path);
 		pending = fetch(url).then(async (response) => {
@@ -132,12 +139,12 @@ export async function readBuiltinWallpaperBytes(guestPath) {
 				});
 			}
 			const bytes = new Uint8Array(await response.arrayBuffer());
-			byteCache.set(guestPath, bytes);
+			byteCache.set(key, bytes);
 			return bytes;
 		}).finally(() => {
-			inflight.delete(guestPath);
+			inflight.delete(key);
 		});
-		inflight.set(guestPath, pending);
+		inflight.set(key, pending);
 	}
 	const bytes = await pending;
 	return bytes.slice();

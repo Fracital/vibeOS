@@ -34,7 +34,7 @@ export enum CyclePeriod {
 export type Rgba = [number, number, number, number];
 
 // meson.build default_backdrop_filename, the -DDEFAULT_BACKDROP of the wasm build.
-export const DEFAULT_BACKDROP = "/usr/share/backgrounds/xfce/darcy/darcy's room.jpeg";
+export const DEFAULT_BACKDROP = "/usr/share/wallpapers/darcy/darcy's room.jpeg";
 export const SINGLE_WORKSPACE_MODE = '/backdrop/single-workspace-mode';
 export const SINGLE_WORKSPACE_NUMBER = '/backdrop/single-workspace-number';
 

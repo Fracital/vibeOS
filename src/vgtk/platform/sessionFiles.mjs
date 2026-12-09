@@ -1,6 +1,10 @@
 import {setGFileContents} from './gfileContents.mjs';
 import {
 	WALLPAPER_GUEST_DIR,
+	WALLPAPER_ROOTS,
+	WALLPAPER_SHARE_DIR,
+	WALLPAPER_USER_DIR,
+	WALLPAPER_USER_PARENT,
 	getBuiltinWallpaperFile,
 	isBuiltinWallpaperEntry,
 	isBuiltinWallpaperSubdir,
@@ -89,7 +93,12 @@ export function createSessionFiles(rootfs,files,kernel,home){
 			if(op==='text')return new TextDecoder().decode(await proc('read',resolved,callerPid));
 			return localBytes(await proc(op==='lstat'?'stat':op,resolved,callerPid));
 		}
-		if(under(resolved,WALLPAPER_GUEST_DIR)){
+		if(op==='list'&&(resolved===WALLPAPER_USER_PARENT||resolved==='/usr/share')){
+			let base=[];
+			try{base=await files.page('list',resolved,data);}catch(error){if(error?.errno!==44&&error?.code!=='ENOENT')throw error;}
+			return [...new Set([...base,'wallpapers'])].sort();
+		}
+		if(WALLPAPER_ROOTS.some(root=>under(resolved,root))){
 			if(op==='list'){
 				if(resolved===WALLPAPER_GUEST_DIR){
 					let base=[];
@@ -114,7 +123,7 @@ export function createSessionFiles(rootfs,files,kernel,home){
 				if(op==='stat'||op==='lstat')return wallpaperStat(resolved,null);
 				if(op==='exists')return true;
 			}
-			if(resolved===WALLPAPER_GUEST_DIR){
+			if(resolved===WALLPAPER_GUEST_DIR||resolved===WALLPAPER_SHARE_DIR||resolved===WALLPAPER_USER_DIR){
 				if(op==='exists')return true;
 				if(op==='stat'||op==='lstat'){
 					try{return localBytes(await files.page(op,path,data));}
