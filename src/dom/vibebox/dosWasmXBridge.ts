@@ -277,7 +277,7 @@ export class DosWasmXSession implements VmSession {
 			const iframe = document.createElement('iframe');
 			iframe.className = 'vibebox-runner-frame';
 			iframe.src = target.url;
-			iframe.setAttribute('allow', 'autoplay; fullscreen; pointer-lock');
+			iframe.setAttribute('allow', 'fullscreen');
 			iframe.style.width = '100%';
 			iframe.style.height = '100%';
 			iframe.style.border = '0';

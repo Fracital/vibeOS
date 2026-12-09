@@ -269,8 +269,75 @@ function getController(): Promise<StompControllerInstance> {
 import { transportFetch } from './stompFetch';
 import type { StompFetchInit } from './stompFetch';
 import { installPortalFileInputHooks } from '../vgtk/platform/xdgPortal';
-export function stompFetch(url: string, init: StompFetchInit = {}): Promise<Response> {
-	return transportFetch(async () => (await getController()).transport, url, init);
+
+interface LibcurlGlobal {
+	ready?: boolean;
+	load_wasm(path: string): Promise<void>;
+	set_websocket(url: string): void;
+	fetch(url: string, init?: RequestInit): Promise<Response>;
+}
+
+let libcurlReadyPromise: Promise<LibcurlGlobal> | null = null;
+
+async function ensureLibcurlFallback(): Promise<LibcurlGlobal> {
+	const lc = (globalThis as unknown as { libcurl?: LibcurlGlobal }).libcurl;
+	if (!lc) throw new Error('libcurl fallback unavailable');
+	if (!libcurlReadyPromise) {
+		libcurlReadyPromise = (async () => {
+			if (!lc.ready) {
+				await lc.load_wasm(assetUrl('/scripts/net/libcurl.wasm'));
+			}
+			lc.set_websocket(stompRelay);
+			return lc;
+		})().catch((err: unknown) => {
+			libcurlReadyPromise = null;
+			throw err;
+		});
+	}
+	return libcurlReadyPromise;
+}
+
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+export async function stompFetch(url: string, init: StompFetchInit = {}): Promise<Response> {
+	let currentUrl = url;
+	let currentInit: StompFetchInit = init;
+	for (let hop = 0; hop < 6; hop++) {
+		let res: Response;
+		try {
+			res = await transportFetch(async () => (await getController()).transport, currentUrl, currentInit);
+		} catch (primaryErr) {
+			if (currentInit.signal?.aborted) throw primaryErr;
+			try {
+				const lc = await ensureLibcurlFallback();
+				res = await lc.fetch(currentUrl, {
+					method: currentInit.method ?? 'GET',
+					headers: currentInit.headers,
+					body: currentInit.body ?? undefined,
+					signal: currentInit.signal,
+				});
+			} catch {
+				throw primaryErr;
+			}
+		}
+		if (REDIRECT_STATUSES.has(res.status)) {
+			const loc = res.headers.get('location');
+			if (loc) {
+				try {
+					await res.body?.cancel();
+				} catch {
+					// Ignore body cancel errors on redirect.
+				}
+				currentUrl = new URL(loc, currentUrl).href;
+				if (res.status === 303 || ((res.status === 301 || res.status === 302) && (currentInit.method ?? 'GET').toUpperCase() === 'POST')) {
+					currentInit = { ...currentInit, method: 'GET', body: undefined };
+				}
+				continue;
+			}
+		}
+		return res;
+	}
+	throw new Error(`stompFetch: too many redirects for ${url}`);
 }
 setProxyFetch((url, init) => stompFetch(url, init));
 // Expose the Stomp proxy fetch lazily on globalThis so src/electron/wispNet.ts

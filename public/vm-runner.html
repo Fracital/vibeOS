@@ -127,7 +127,26 @@
 					const origAbort = xhr.abort.bind(xhr);
 					const origGetHeader = xhr.getResponseHeader.bind(xhr);
 					const origGetAllHeaders = xhr.getAllResponseHeaders.bind(xhr);
+					const origResponseTypeDesc = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, 'responseType');
 					let req = null;
+					let customResponseType = '';
+
+					Object.defineProperty(xhr, 'responseType', {
+						configurable: true,
+						get: function () {
+							return req ? customResponseType : origResponseTypeDesc && origResponseTypeDesc.get ? origResponseTypeDesc.get.call(xhr) : customResponseType;
+						},
+						set: function (val) {
+							customResponseType = String(val || '');
+							if (!req && origResponseTypeDesc && origResponseTypeDesc.set) {
+								try {
+									origResponseTypeDesc.set.call(xhr, val);
+								} catch (_err) {
+									// Ignore if native XHR is in an incompatible state.
+								}
+							}
+						},
+					});
 
 					xhr.open = function (method, url) {
 						const rest = Array.prototype.slice.call(arguments, 2);
@@ -213,12 +232,13 @@
 
 								const buf = msg.body instanceof ArrayBuffer ? msg.body : new ArrayBuffer(0);
 								const bytes = new Uint8Array(buf);
+								const rtype = customResponseType || '';
 								let result;
-								if (xhr.responseType === 'json') {
+								if (rtype === 'json') {
 									result = JSON.parse(new TextDecoder().decode(bytes));
-								} else if (xhr.responseType === 'text' || xhr.responseType === '') {
+								} else if (rtype === 'text' || rtype === '') {
 									result = new TextDecoder().decode(bytes);
-								} else if (xhr.responseType === 'blob') {
+								} else if (rtype === 'blob') {
 									result = new Blob([bytes]);
 								} else {
 									result = buf;

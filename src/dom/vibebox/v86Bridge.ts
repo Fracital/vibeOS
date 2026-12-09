@@ -228,6 +228,8 @@ export function installCopyShRelay(): void {
 		const originalAbort = xhr.abort.bind(xhr);
 		const originalResponseHeader = xhr.getResponseHeader.bind(xhr);
 		const originalResponseHeaders = xhr.getAllResponseHeaders.bind(xhr);
+		const origResponseTypeDesc = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, 'responseType');
+		let customResponseType = '';
 		let request: {
 			method: string;
 			url: string;
@@ -235,6 +237,20 @@ export function installCopyShRelay(): void {
 			abort: AbortController;
 			response?: Response;
 		} | null = null;
+		Object.defineProperty(xhr, 'responseType', {
+			configurable: true,
+			get: () => (request ? customResponseType : origResponseTypeDesc?.get?.call(xhr) ?? customResponseType),
+			set: (val: unknown) => {
+				customResponseType = String(val ?? '');
+				if (!request && origResponseTypeDesc?.set) {
+					try {
+						origResponseTypeDesc.set.call(xhr, val);
+					} catch {
+						// Ignore if native XHR state disallows setting responseType.
+					}
+				}
+			},
+		});
 		(xhr as XMLHttpRequest & { open: (...args: unknown[]) => void }).open = (
 			method: unknown,
 			url: unknown,
@@ -309,12 +325,13 @@ export function installCopyShRelay(): void {
 						offset += chunk.byteLength;
 					}
 					const text = () => new TextDecoder().decode(bytes);
+					const rtype = customResponseType || '';
 					const result: unknown =
-						xhr.responseType === 'json'
+						rtype === 'json'
 							? JSON.parse(text())
-							: xhr.responseType === 'text' || xhr.responseType === ''
+							: rtype === 'text' || rtype === ''
 								? text()
-								: xhr.responseType === 'blob'
+								: rtype === 'blob'
 									? new Blob([bytes])
 									: bytes.buffer;
 					setState(xhr, {
@@ -932,7 +949,7 @@ export class V86Session implements VmSession {
 			const iframe = document.createElement('iframe');
 			iframe.className = 'vibebox-runner-frame';
 			iframe.src = SANDBOX_RUNNER_URL;
-			iframe.setAttribute('allow', 'autoplay; fullscreen; pointer-lock');
+			iframe.setAttribute('allow', 'fullscreen');
 			iframe.style.width = '100%';
 			iframe.style.height = '100%';
 			iframe.style.border = '0';
