@@ -1163,6 +1163,8 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				focus();
 			},
 			isMaximized: () => maximized,
+			isFullscreen: () => element.classList.contains('vo-xfwm-fullscreen'),
+			toggleFullscreen: () => toggleFullscreen(),
 			isResizable: () => spec.resizable !== false,
 			isTransient: () => transientParents.has(element),
 			isShaded: () => element.classList.contains('vo-shaded'),

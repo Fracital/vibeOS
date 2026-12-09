@@ -2,7 +2,7 @@
 // as a GTK 3 menu: Adwaita's menu, menuitem, check, radio, arrow and separator nodes, or the
 // colors of an Arc palette from gtkTheme.ts. Every entry runs the same window operation as the
 // titlebar buttons; entries this window manager has no operation for (Always Below Other
-// Windows, Fullscreen, Move to Another Monitor) are left out instead of drawn dead.
+// Windows, Move to Another Monitor) are left out instead of drawn dead.
 import './windowContextMenu.css';
 import { getWorkspaces } from './workspaces';
 
@@ -15,6 +15,8 @@ export interface WindowContextMenuOptions {
 	close(): void;
 	toggleMaximize(): void;
 	isMaximized(): boolean;
+	isFullscreen(): boolean;
+	toggleFullscreen(): void;
 	isResizable(): boolean;
 	isTransient(): boolean;
 	isAlwaysOnTop(): boolean;
@@ -354,17 +356,19 @@ export const createWindowContextMenu = (options: WindowContextMenuOptions): Wind
 	// events.c show_window_menu (): which items show and which are insensitive for this window
 	const rows = (): Row[] => {
 		const maximized = options.isMaximized();
+		const fullscreen = options.isFullscreen();
 		const resizable = options.isResizable();
 		const transient = options.isTransient();
 		const sticky = options.isSticky();
 		const above = options.isAlwaysOnTop();
 		const shaded = options.isShaded();
 		return [
-			{ label: maximized ? 'Unma_ximize' : 'Ma_ximize', sensitive: maximized || resizable, activate: options.toggleMaximize },
+			{ label: maximized ? 'Unma_ximize' : 'Ma_ximize', sensitive: !fullscreen && (maximized || resizable), activate: options.toggleMaximize },
+			{ label: fullscreen ? 'Leave _Fullscreen' : '_Fullscreen', sensitive: fullscreen || resizable, activate: options.toggleFullscreen },
 			{ label: 'Mi_nimize', activate: options.minimize },
 			{ label: 'Minimize _Other Windows', activate: options.minimizeOthers },
-			{ label: '_Move', activate: options.move },
-			{ label: '_Resize', sensitive: resizable && !maximized && !shaded, activate: options.resize },
+			{ label: '_Move', sensitive: !fullscreen, activate: options.move },
+			{ label: '_Resize', sensitive: resizable && !maximized && !fullscreen && !shaded, activate: options.resize },
 			'separator',
 			// radio items: the checked one is already the window's layer and does nothing
 			{ label: 'Always on _Top', kind: 'radio', checked: above, sensitive: !transient, activate: () => options.setAlwaysOnTop(true) },
