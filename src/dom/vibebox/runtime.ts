@@ -783,18 +783,58 @@ export function launchVmRuntime(
 			biosOverlay.style.userSelect = 'none';
 			biosOverlay.style.overflow = 'hidden';
 
+			const BIOS_W = 640;
+			const BIOS_H = 480;
+			const biosDpr = Math.max(2, Math.ceil(window.devicePixelRatio || 1));
 			const biosCanvas = document.createElement('canvas');
-			biosCanvas.width = 640;
-			biosCanvas.height = 480;
+			biosCanvas.width = BIOS_W * biosDpr;
+			biosCanvas.height = BIOS_H * biosDpr;
 			biosCanvas.style.width = '100%';
 			biosCanvas.style.height = '100%';
 			biosCanvas.style.objectFit = 'contain';
-			biosCanvas.style.imageRendering = 'pixelated';
 			biosCanvas.style.display = 'block';
 			biosCanvas.style.background = '#000000';
 			biosOverlay.appendChild(biosCanvas);
 
 			const biosCtx = biosCanvas.getContext('2d', { alpha: false });
+
+			const wrapBiosLines = (ctx: CanvasRenderingContext2D, text: string, maxWidth: number, maxLines = 6): string[] => {
+				const lines: string[] = [];
+				for (const para of text.split(/\r?\n/)) {
+					if (!para) {
+						lines.push('');
+						continue;
+					}
+					let current = '';
+					for (const token of para.split(/(\s+)/)) {
+						if (!token) continue;
+						const candidate = current + token;
+						if (current && ctx.measureText(candidate).width > maxWidth) {
+							lines.push(current.trimEnd());
+							current = token.trimStart();
+							while (current && ctx.measureText(current).width > maxWidth) {
+								let cut = current.length - 1;
+								while (cut > 1 && ctx.measureText(current.slice(0, cut)).width > maxWidth) cut--;
+								lines.push(current.slice(0, cut));
+								current = current.slice(cut);
+							}
+						} else if (!current && ctx.measureText(token).width > maxWidth) {
+							let rest = token;
+							while (rest && ctx.measureText(rest).width > maxWidth) {
+								let cut = rest.length - 1;
+								while (cut > 1 && ctx.measureText(rest.slice(0, cut)).width > maxWidth) cut--;
+								lines.push(rest.slice(0, cut));
+								rest = rest.slice(cut);
+							}
+							current = rest;
+						} else {
+							current = candidate;
+						}
+					}
+					if (current) lines.push(current.trimEnd());
+				}
+				return lines.slice(0, maxLines);
+			};
 
 			const bootMenuOptions: Array<{
 				key: string;
@@ -810,8 +850,9 @@ export function launchVmRuntime(
 
 			const renderBiosCanvas = (): void => {
 				if (!biosCtx) return;
-				const W = 640;
-				const H = 480;
+				const W = BIOS_W;
+				const H = BIOS_H;
+				biosCtx.setTransform(biosDpr, 0, 0, biosDpr, 0, 0);
 
 				// Pure black VGA background
 				biosCtx.fillStyle = '#000000';
@@ -863,7 +904,8 @@ export function launchVmRuntime(
 
 					if (bootMenuNotice) {
 						biosCtx.fillStyle = '#cccccc';
-						biosCtx.fillText(bootMenuNotice, 32, 330);
+						const noticeLines = wrapBiosLines(biosCtx, bootMenuNotice, W - 64, 3);
+						noticeLines.forEach((line, idx) => biosCtx.fillText(line, 32, 330 + idx * 18));
 					}
 
 					biosCtx.fillStyle = '#ffffff';
@@ -875,10 +917,12 @@ export function launchVmRuntime(
 
 				// Clean authentic BIOS splash: pure black screen, crisp white "vibeOS" centered,
 				// minimal white VGA monospace info in top-left and F12 prompt in bottom-left.
+				const engineTag =
+					vm.engine === 'unkernel' ? 'unkernel SMP' : vm.engine === 'doswasmx' ? 'DosWasmX' : 'v86';
 				biosCtx.font = '13px "DejaVu Sans Mono", "Liberation Mono", monospace';
 				biosCtx.textAlign = 'left';
 				biosCtx.fillStyle = '#cccccc';
-				biosCtx.fillText('vibeOS BIOS (v86)', 20, 18);
+				biosCtx.fillText(`vibeOS BIOS (${engineTag})`, 20, 18);
 				biosCtx.fillStyle = '#888888';
 				biosCtx.fillText(`${vm.name}  |  ${vm.memoryMb} MB Base Memory`, 20, 36);
 
@@ -887,20 +931,20 @@ export function launchVmRuntime(
 				biosCtx.textBaseline = 'middle';
 				biosCtx.fillStyle = '#ffffff';
 				biosCtx.font = '600 46px "DejaVu Sans", "Liberation Sans", sans-serif';
-				biosCtx.fillText('vibeOS', W / 2, H / 2 - 8);
+				biosCtx.fillText('vibeOS', W / 2, H / 2 - 24);
 
-				// Subtle status/download line only when streaming or on error
+				// Subtle status/download line only when streaming or on error (wrapped cleanly)
 				biosCtx.font = '13px "DejaVu Sans Mono", "Liberation Mono", monospace';
+				biosCtx.textBaseline = 'top';
 				if (splashErrorText) {
 					biosCtx.fillStyle = '#ff6b6b';
-					biosCtx.fillText(splashErrorText, W / 2, H / 2 + 44);
+					const errLines = wrapBiosLines(biosCtx, splashErrorText, W - 48, 6);
+					errLines.forEach((line, idx) => biosCtx.fillText(line, W / 2, H / 2 + 22 + idx * 18));
 				} else if (splashDownloadPct >= 0 && splashDownloadPct < 100) {
 					biosCtx.fillStyle = '#aaaaaa';
-					biosCtx.fillText(
-						splashStatusText || `Loading disk image... ${splashDownloadPct}%`,
-						W / 2,
-						H / 2 + 44
-					);
+					const statusMsg = splashStatusText || `Loading disk image... ${splashDownloadPct}%`;
+					const statusLines = wrapBiosLines(biosCtx, statusMsg, W - 48, 4);
+					statusLines.forEach((line, idx) => biosCtx.fillText(line, W / 2, H / 2 + 22 + idx * 18));
 				}
 
 				// Bottom-left crisp white VGA monospace prompt
