@@ -57,13 +57,27 @@
 			const screenText = document.getElementById('screen_text');
 			const screenCanvas = document.getElementById('screen_canvas');
 
-			// Derive allowed parent origin dynamically so the runner accepts its parent host or same origin.
+			// Allow the production vibeOS origin (vibeos.fracit.al), legacy sandbox parent, same origin, and localhost.
+			const PROD_PARENT_ORIGIN = 'https://vibeos.fracit.al';
 			const selfOrigin = location.origin;
 			const derivedParentOrigin = selfOrigin.replace('://sandbox.', '://');
-			let parentOrigin = derivedParentOrigin;
+			const isDedicatedRunnerHost =
+				location.hostname === 'vibeos.yeetahyeetah.workers.dev' ||
+				location.hostname === 'sandbox.vibeos.fracit.al';
+			let parentOrigin = isDedicatedRunnerHost ? PROD_PARENT_ORIGIN : derivedParentOrigin;
 
 			function isAllowedOrigin(origin) {
-				return origin === selfOrigin || origin === derivedParentOrigin;
+				if (!origin || origin === 'null') return false;
+				if (origin === PROD_PARENT_ORIGIN || origin === selfOrigin || origin === derivedParentOrigin) return true;
+				try {
+					const parsed = new URL(origin);
+					return (
+						(parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') &&
+						(parsed.protocol === 'http:' || parsed.protocol === 'https:')
+					);
+				} catch (_err) {
+					return false;
+				}
 			}
 
 			function postToParent(msg, transfer) {
@@ -260,7 +274,7 @@
 			let scaleMode = 'fit';
 			let fixedScale = 1;
 			let isGraphical = false;
-			let nativeWidth = 640;
+			let nativeWidth = 720;
 			let nativeHeight = 400;
 			let rxFromParent = false;
 			let previewCanvas = null;
@@ -290,11 +304,18 @@
 					const factor = Math.max(0.5, Number(fixedScale) || 1);
 					if (isGraphical) {
 						screenCanvas.style.objectFit = '';
-						screenCanvas.style.width = Math.round(nativeWidth * factor) + 'px';
-						screenCanvas.style.height = Math.round(nativeHeight * factor) + 'px';
+						const fitFactor = factor <= 1 ? Math.min(factor, vpW / nativeWidth, vpH / nativeHeight) : factor;
+						screenCanvas.style.width = Math.round(nativeWidth * fitFactor) + 'px';
+						screenCanvas.style.height = Math.round(nativeHeight * fitFactor) + 'px';
 						screenText.style.transform = '';
 					} else {
-						screenText.style.transform = factor === 1 ? '' : 'scale(' + factor.toFixed(4) + ')';
+						const textW = Math.max(screenText.offsetWidth, screenText.scrollWidth) > 64
+							? Math.max(screenText.offsetWidth, screenText.scrollWidth)
+							: nativeWidth;
+						const textH = screenText.offsetHeight > 64 ? screenText.offsetHeight : nativeHeight;
+						const fitFactor = factor <= 1 ? Math.min(factor, vpW / textW, vpH / textH) : factor;
+						screenText.style.transform =
+							Math.abs(fitFactor - 1) < 0.001 ? '' : 'scale(' + fitFactor.toFixed(4) + ')';
 					}
 				}
 			}
@@ -406,7 +427,7 @@
 				audioMuted = Boolean(msg.audioMuted);
 				cableConnected = msg.cableConnected !== false;
 				isGraphical = false;
-				nativeWidth = 640;
+				nativeWidth = 720;
 				nativeHeight = 400;
 
 				const opts = Object.assign({}, msg.options || {}, {

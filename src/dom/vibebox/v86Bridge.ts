@@ -565,7 +565,7 @@ export class V86Session {
 	private diskWrites = 0;
 	private focused = true;
 	private visible = true;
-	private nativeWidth = 640;
+	private nativeWidth = 720;
 	private nativeHeight = 400;
 	private isGraphicalMode = false;
 	private previewCanvas: HTMLCanvasElement | null = null;
@@ -607,6 +607,10 @@ export class V86Session {
 
 	isCableConnected(): boolean {
 		return this.attachedNet?.isCableConnected() ?? false;
+	}
+
+	isRemote(): boolean {
+		return this.remoteActive;
 	}
 
 	async start(
@@ -961,6 +965,9 @@ export class V86Session {
 
 			iframe.addEventListener('error', () => finish(false), { once: true });
 			window.addEventListener('message', onReady);
+			screenContainer.style.width = '100%';
+			screenContainer.style.height = '100%';
+			screenContainer.style.transform = '';
 			screenContainer.appendChild(iframe);
 		});
 	}
@@ -1523,8 +1530,12 @@ export class V86Session {
 				return { width: canvas.width, height: canvas.height, isGraphical: true };
 			}
 			const textEl = this.screenContainer.querySelector<HTMLElement>('.vibebox-text-screen, div');
-			if (!this.isGraphicalMode && textEl && textEl.offsetWidth > 64 && textEl.offsetHeight > 64) {
-				return { width: textEl.offsetWidth, height: textEl.offsetHeight, isGraphical: false };
+			if (!this.isGraphicalMode && textEl) {
+				const textW = Math.max(textEl.offsetWidth, textEl.scrollWidth);
+				const textH = Math.max(textEl.offsetHeight, textEl.scrollHeight);
+				if (textW > 64 && textH > 64) {
+					return { width: textW, height: textH, isGraphical: false };
+				}
 			}
 		}
 		return { width: this.nativeWidth, height: this.nativeHeight, isGraphical: this.isGraphicalMode };

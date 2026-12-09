@@ -1149,19 +1149,28 @@ export function launchVmRuntime(
 
 			centralWrap.append(viewport, keybarEl);
 
-			// View Modes & Fit-to-Window scaling (works for both VGA canvas and text-mode div)
+			// View Modes & Fit-to-Window scaling (works for both VGA canvas, text-mode div, and cross-site runner iframe)
 			const applyDisplayScale = (): void => {
 				const fitToWindow = scaledMode;
 				viewport.classList.toggle('vibebox-scaled', fitToWindow);
 
+				if (session.isRemote()) {
+					viewport.style.overflow = 'hidden';
+					screenEl.style.width = '100%';
+					screenEl.style.height = '100%';
+					screenEl.style.transform = '';
+					session.setScale(fitToWindow ? 'fit' : 'fixed', Math.max(0.5, scalePercent / 100));
+					return;
+				}
+
 				const native = session.getNativeDisplaySize();
 				const nativeW = Math.max(320, native.width);
 				const nativeH = Math.max(200, native.height);
+				const vpW = viewport.clientWidth;
+				const vpH = viewport.clientHeight;
 
 				if (fitToWindow) {
 					viewport.style.overflow = 'hidden';
-					const vpW = viewport.clientWidth;
-					const vpH = viewport.clientHeight;
 					if (native.isGraphical) {
 						// Canvas uses object-fit: contain inside 100%x100% wrapper for crisp aspect ratio
 						screenEl.style.transform = '';
@@ -1169,7 +1178,9 @@ export function launchVmRuntime(
 						screenEl.style.height = '100%';
 					} else if (vpW > 0 && vpH > 0) {
 						// Text-mode screen scales cleanly via CSS transform preserving aspect ratio
-						const textW = textScreen.offsetWidth > 64 ? textScreen.offsetWidth : nativeW;
+						const textW = Math.max(textScreen.offsetWidth, textScreen.scrollWidth) > 64
+							? Math.max(textScreen.offsetWidth, textScreen.scrollWidth)
+							: nativeW;
 						const textH = textScreen.offsetHeight > 64 ? textScreen.offsetHeight : nativeH;
 						const factor = Math.min(vpW / textW, vpH / textH);
 						screenEl.style.width = `${textW}px`;
@@ -1177,11 +1188,30 @@ export function launchVmRuntime(
 						screenEl.style.transform = `scale(${factor.toFixed(4)})`;
 					}
 				} else {
-					viewport.style.overflow = 'auto';
 					const factor = Math.max(0.5, scalePercent / 100);
-					screenEl.style.width = native.isGraphical ? `${nativeW}px` : '';
-					screenEl.style.height = native.isGraphical ? `${nativeH}px` : '';
-					screenEl.style.transform = factor === 1 ? '' : `scale(${factor})`;
+					const allowScroll = scalePercent > 100;
+					viewport.style.overflow = allowScroll ? 'auto' : 'hidden';
+					if (native.isGraphical) {
+						const fitFactor =
+							!allowScroll && vpW > 0 && vpH > 0
+								? Math.min(factor, vpW / nativeW, vpH / nativeH)
+								: factor;
+						screenEl.style.width = `${nativeW}px`;
+						screenEl.style.height = `${nativeH}px`;
+						screenEl.style.transform = Math.abs(fitFactor - 1) < 0.001 ? '' : `scale(${fitFactor.toFixed(4)})`;
+					} else {
+						const textW = Math.max(textScreen.offsetWidth, textScreen.scrollWidth) > 64
+							? Math.max(textScreen.offsetWidth, textScreen.scrollWidth)
+							: nativeW;
+						const textH = textScreen.offsetHeight > 64 ? textScreen.offsetHeight : nativeH;
+						const fitFactor =
+							!allowScroll && vpW > 0 && vpH > 0
+								? Math.min(factor, vpW / textW, vpH / textH)
+								: factor;
+						screenEl.style.width = `${textW}px`;
+						screenEl.style.height = `${textH}px`;
+						screenEl.style.transform = Math.abs(fitFactor - 1) < 0.001 ? '' : `scale(${fitFactor.toFixed(4)})`;
+					}
 				}
 			};
 

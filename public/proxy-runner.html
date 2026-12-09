@@ -32,10 +32,12 @@ html, body {
 	var STOMP_SW = 'vibeos-isolation-sw.js';
 	var DEFAULT_RELAY = 'wss://holywisp.fracit.al/';
 	var PROD_PARENT_ORIGIN = 'https://vibeos.fracit.al';
-	var SANDBOX_HOST = 'sandbox.vibeos.fracit.al';
+	var isDedicatedSandboxHost =
+		location.hostname === 'vibeos.yeetahyeetah.workers.dev' ||
+		location.hostname === 'sandbox.vibeos.fracit.al';
 
 	var innerIframe = document.getElementById('frame');
-	var parentOrigin = location.hostname === SANDBOX_HOST ? PROD_PARENT_ORIGIN : '*';
+	var parentOrigin = isDedicatedSandboxHost ? PROD_PARENT_ORIGIN : '*';
 	var relayUrl = DEFAULT_RELAY;
 	var controllerPromise = null;
 	var scriptPromise = null;
