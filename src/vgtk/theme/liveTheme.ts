@@ -85,8 +85,9 @@ export const structureCss=`
 .vgtk-theme button,.vgtk-theme .g-button,.vgtk-theme .g-menuitem,.vgtk-theme .g-label {cursor:default}
 .vgtk-theme a {cursor:pointer}
 :where(.vgtk-theme .g-menubar) {border:none}
-.vgtk-theme .g-menubar:not([hidden]) {display:flex;flex-direction:row;align-items:stretch;flex-shrink:0;padding:0;min-height:24px;border-top:none;border-left:none;border-right:none}
-:where(.vgtk-theme .g-menubar > .g-menuitem:not([hidden])) {padding:3px 8px;margin:0;border:none;border-radius:0;box-shadow:none}
+.vgtk-theme .g-menubar:not([hidden]) {display:flex;flex-direction:row;align-items:stretch;flex-shrink:0;padding:0;min-height:24px;box-sizing:border-box;border-top:none;border-left:none;border-right:none}
+:where(.vgtk-theme .g-menubar > .g-menuitem:not([hidden])) {padding:4px 8px;margin:0;border:none;border-radius:0;box-shadow:none}
+:where(.vgtk-theme .g-menubar > .g-menuitem:not([hidden]):not([aria-disabled="true"]):is(:hover,[data-vgtk-menu-selected])) {background-color:var(--vgtk-color-theme_selected_bg_color,var(--gtk-selected-bg,#5294e2));color:var(--vgtk-color-theme_selected_fg_color,var(--gtk-selected-fg,#ffffff))}
 .vgtk-theme .g-menubar > .g-menuitem:not([hidden]) {display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;white-space:nowrap;line-height:normal}
 .vgtk-theme .g-menubar > .g-menuitem > .g-label:not([hidden]) {display:inline-flex;align-items:center;align-self:center;line-height:normal}
 .vgtk-theme .g-menubar > .g-menuitem > .vgtk-menu-arrow {display:none}
@@ -140,6 +141,9 @@ export const structureCss=`
 :where(.vgtk-theme .g-box) {min-width:0;min-height:0;box-sizing:border-box}
 :where(.vgtk-theme .g-entry,.vgtk-theme .g-combobox) {min-width:0;max-width:100%;box-sizing:border-box}
 :where(.vgtk-theme .g-notebook,.vgtk-theme .g-notebook > .g-header,.vgtk-theme .g-notebook > .g-stack) {min-width:0;min-height:0;box-sizing:border-box}
+:where(.vgtk-theme .g-notebook > .g-header,.vgtk-theme .g-notebook > .g-header > .g-tabs) {overflow:hidden;min-width:0;min-height:0}
+:where(.vgtk-theme .g-notebook > .g-header > .g-tabs > .g-tab) {box-sizing:content-box;overflow:hidden}
+:where(.vgtk-theme .g-notebook > .g-header > .g-tabs > .g-tab > .g-label) {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .vgtk-theme .g-checkbutton,.vgtk-theme .g-radiobutton {border:0;background:none;text-align:left;align-items:center;padding:0;box-shadow:none}
 .vgtk-theme .g-checkbutton > .g-check,.vgtk-theme .g-radiobutton > .g-radio {margin-top:0;margin-bottom:0;align-self:center}
 .vgtk-theme .g-checkbutton > .g-label,.vgtk-theme .g-radiobutton > .g-label {display:inline-flex;align-items:center;line-height:1.25;margin-top:0;margin-bottom:0;align-self:center}
@@ -169,7 +173,7 @@ export const structureCss=`
 .vgtk-theme .g-dialog[data-vgtk] {padding:var(--vgtk-window-border-width,0px);margin:0;box-sizing:border-box!important;min-width:0;min-height:0;max-width:100%;overflow:hidden}
 .vgtk-theme .g-dialog[data-vgtk] > .g-box {padding:0;min-width:0;min-height:0;max-width:100%;box-sizing:border-box}
 .vgtk-theme .g-dialog[data-vgtk] .dialog-content-area {padding:8px 10px;min-width:0;min-height:0;max-width:100%;flex:1 1 auto;overflow-x:hidden;overflow-y:auto;box-sizing:border-box}
-.vgtk-theme .g-dialog[data-vgtk] .dialog-content-area:has(> .g-notebook) {padding:2px 2px 0;overflow:hidden}
+.vgtk-theme .g-dialog[data-vgtk] .dialog-content-area:has(> .g-notebook) {padding:6px 6px 0;overflow:hidden}
 .vgtk-theme .g-dialog[data-vgtk] .dialog-content-area > * {min-width:0;max-width:100%;box-sizing:border-box}
 .vgtk-theme .g-dialog[data-vgtk] .dialog-content-area .g-label {max-width:100%;overflow-wrap:anywhere}
 .vgtk-theme .g-dialog[data-vgtk] .dialog-action-area,.vgtk-theme .g-dialog[data-vgtk] .g-dialog-actions {padding:8px 10px 10px 10px;box-sizing:border-box;min-width:0;max-width:100%;flex-wrap:wrap}

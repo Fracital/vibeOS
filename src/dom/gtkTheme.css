@@ -7,7 +7,7 @@
 	font-style: var(--gtk-font-style, normal);
 }
 html[data-xft-dpi] #vibeos-root {
-	font-size: calc(var(--vo-ui-font-size, 10px) * 1.3 * var(--xft-dpi-scale, 1));
+	font-size: var(--gtk-font-size, calc(var(--vo-ui-font-size, 10px) * 1.2 * var(--xft-dpi-scale, 1)));
 }
 
 /* Xft/Antialias: honored where the browser exposes font smoothing (macOS WebKit and Blink).

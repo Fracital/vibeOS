@@ -191,6 +191,7 @@ test('menu sensitivity: single tab, no selection, read-only, zoom limits, search
 	assert.deepEqual([sens(term)['search-next'],sens(term)['search-prev']],[false,false]);
 	assert.ok(term.some(n=>n.kind==='encoding'));
 	assert.deepEqual(sens(viewMenu(state({zoom:7}))),{'zoom-in':false,'zoom-out':true,'zoom-reset':true});
+	assert.notEqual(viewMenu(state()).at(-1)?.kind,'separator');
 	assert.deepEqual(viewMenu(state()).filter(n=>n.kind==='toggle').map(n=>[n.name,n.active]),
 		[['show-menubar',true],['show-toolbar',false],['show-borders',true],['fullscreen',false]]);
 	const ctx=flat(contextMenu(state()));
@@ -209,6 +210,8 @@ test('Send Signal submenu: signals 1 to 30 as "%i - %s"',()=>{
 test('Tabs menu: go-to radio items with titles, sensitivity and the current page',()=>{
 	const one=tabsMenu(state({cycleTabs:false}));
 	assert.deepEqual(sens(one),{'prev-tab':false,'next-tab':false,'last-active-tab':false,'move-tab-left':false,'move-tab-right':false});
+	const firstGoto=one.findIndex(n=>n.kind==='goto');
+	assert.equal(one[firstGoto-1]?.kind,'separator');
 	assert.deepEqual(one.filter(n=>n.kind==='goto'),[{kind:'goto',index:0,label:'one',sensitive:false,active:true,accelPath:'<Actions>/terminal-window/goto-tab-1'}]);
 	const three=tabsMenu(state({nPages:3,page:1,titles:['a','b','c'],lastActive:true,cycleTabs:false}),p=>!p.endsWith('-3'));
 	assert.deepEqual(sens(three),{'prev-tab':true,'next-tab':true,'last-active-tab':true,'move-tab-left':true,'move-tab-right':true});

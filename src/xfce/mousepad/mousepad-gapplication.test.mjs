@@ -626,3 +626,40 @@ test('org.gtk.Actions.List gives the GHashTable order of the wasm build',async()
 		await primary.done;
 	}finally{h.close();}
 });
+
+test('opening an already-open file switches to its existing tab and presents the window without duplicates',async()=>{
+	const h=harness();
+	try{
+		const primary=h.launch(['mousepad','a.txt','b.txt']);
+		await until(()=>last(primary.windows[0]??{sent:[]},'state')?.documents.length===2,'two tabs');
+		const w=primary.windows[0];
+		const initial=last(w,'state');
+		assert.deepEqual(initial.documents.map(d=>d.path),['/home/user/a.txt','/home/user/b.txt']);
+		const idA=initial.documents[0].id;
+		const idB=initial.documents[1].id;
+		assert.equal(initial.active,idB);
+		// Reopening a.txt via remote CLI switches to tab A and presents the window
+		const presentsBefore=w.sent.filter(([t])=>t==='present').length;
+		const reopen=h.launch(['mousepad','/home/user/./a.txt']);
+		assert.deepEqual(await reopen.done,{code:0});
+		const afterReopen=last(w,'state');
+		assert.deepEqual(afterReopen.documents.map(d=>d.path),['/home/user/a.txt','/home/user/b.txt']);
+		assert.equal(afterReopen.active,idA);
+		assert.ok(w.sent.filter(([t])=>t==='present').length>presentsBefore);
+		// Reopening b.txt via view 'open' message with file:// URI switches to tab B without duplicating
+		await w.receive({type:'open',payload:{path:'file:///home/user/b.txt'}});
+		const afterViewOpen=last(w,'state');
+		assert.deepEqual(afterViewOpen.documents.map(d=>d.path),['/home/user/a.txt','/home/user/b.txt']);
+		assert.equal(afterViewOpen.active,idB);
+		// Concurrent opens of the same new file only add one tab
+		h.files.set('/home/user/c.txt','gamma\n');
+		await Promise.all([
+			w.receive({type:'open',payload:{path:'/home/user/c.txt'}}),
+			w.receive({type:'open',payload:{path:'/home/user/c.txt'}}),
+		]);
+		const afterConcurrent=last(w,'state');
+		assert.deepEqual(afterConcurrent.documents.map(d=>d.path),['/home/user/a.txt','/home/user/b.txt','/home/user/c.txt']);
+		assert.deepEqual(await h.launch(['mousepad','--quit']).done,{code:0});
+		await primary.done;
+	}finally{h.close();}
+});

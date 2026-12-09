@@ -324,8 +324,19 @@ export class PanelWindowView extends GtkContainer implements PanelWindowHost {
 	private childRect: Rectangle = { x: 0, y: 0, width: 0, height: 0 };
 	private strutSet = false;
 	private active: XfwWindow | null = null;
-	private readonly requisitionNodes = new Set<Element>();
-	private readonly requisitionObserver = new ResizeObserver(() => this.queueResize());
+	private readonly requisitionNodes = new Map<Element, string>();
+	private readonly requisitionObserver = new ResizeObserver(entries => {
+		let changed = false;
+		for (const entry of entries) {
+			const size = Math.round(entry.contentRect.width) + 'x' + Math.round(entry.contentRect.height);
+			const prev = this.requisitionNodes.get(entry.target);
+			this.requisitionNodes.set(entry.target, size);
+			// First observation after observe() records the baseline size without
+			// queueing a redundant relayout immediately after prepareItembar().
+			if (prev !== undefined && prev !== '' && prev !== size) changed = true;
+		}
+		if (changed) this.queueResize();
+	});
 	private readonly hiddenWindows = new Set<{ widget: GtkWidget; unmount: () => void }>();
 	private readonly themeChanged = () => { this.model.styleUpdated(); this.base.reapply(); this.queueDraw(); };
 	private readonly unsubscribe: () => void;
@@ -614,11 +625,11 @@ export class PanelWindowView extends GtkContainer implements PanelWindowHost {
 		// guest Pango installs natural text widths after the first allocation;
 		// follow realized content changes, as GTK queues a new size negotiation
 		const current = new Set(this.itembar.element.querySelectorAll('[data-vgtk-pango-text],img'));
-		for (const node of this.requisitionNodes) if (!current.has(node)) {
+		for (const node of [...this.requisitionNodes.keys()]) if (!current.has(node)) {
 			this.requisitionObserver.unobserve(node); this.requisitionNodes.delete(node);
 		}
 		for (const node of current) if (!this.requisitionNodes.has(node)) {
-			this.requisitionNodes.add(node); this.requisitionObserver.observe(node);
+			this.requisitionNodes.set(node, ''); this.requisitionObserver.observe(node);
 		}
 	}
 

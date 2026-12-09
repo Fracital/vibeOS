@@ -277,6 +277,7 @@ export class XfdesktopView implements ViewProgram {
 				break;
 			}
 			case 'desktop-backdrop-clear': this.windows.get(String(message.payload))?.drawWithoutMedia(); break;
+			case 'desktop-backdrop-failed': this.windows.get(String(message.payload))?.backdropFailed(); break;
 			// gtk_widget_reset_style: CSS applies to the children directly.
 			case 'desktop-reset-style': break;
 			case 'desktop-menu-popup': this.popupDesktopMenu(message.payload as unknown as DesktopMenuPopup); break;

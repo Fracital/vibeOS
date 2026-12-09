@@ -141,6 +141,23 @@ export class XfceDesktopWindowView {
 	// (backdrop/view.ts) paints the surface region.
 	draw(backdrop: DesktopBackdrop): void {
 		paintBackdropSurface(this.element, backdrop.surface, backdrop.region);
+		this.signalWallpaperReady();
+	}
+
+	// Non-cancelled backdrop load error: unblock boot splash so a missing or
+	// corrupt custom wallpaper cannot stall startup.
+	backdropFailed(): void {
+		this.signalWallpaperReady();
+	}
+
+	private signalWallpaperReady(): void {
+		const root = this.element.ownerDocument?.documentElement;
+		if (!root || root.dataset.vibeosWallpaperReady === '1') return;
+		root.dataset.vibeosWallpaperReady = '1';
+		const win = this.element.ownerDocument?.defaultView ?? (typeof window !== 'undefined' ? window : null);
+		if (win && typeof CustomEvent === 'function') {
+			win.dispatchEvent(new CustomEvent('vibeos:wallpaper-ready'));
+		}
 	}
 
 	// xfce-desktop.c xfce_desktop_enter_leave_event, the view half: the

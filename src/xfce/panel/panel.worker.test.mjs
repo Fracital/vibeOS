@@ -155,3 +155,63 @@ test('a bound clock property change reaches the clock alone, without reloading t
 		await worker.dispose();
 	}
 });
+
+test('garcon changes refresh applicationsmenu via plugin-state without reloading the panel', async () => {
+	const config = {
+		'/panels': [1],
+		'/panels/panel-1/plugin-ids': [1],
+		'/plugins/plugin-1': 'applicationsmenu',
+	};
+	const { context, messages } = servicesFor(config);
+	let garconCb;
+	let menuName = 'One';
+	context.services.garcon = {
+		load: async () => ({ id: 'root', name: 'Applications', children: [
+			{ kind: 'item', entry: { id: 'one.desktop', name: menuName, genericName: 'Generic', icon: 'one', categories: [], keywords: [] } },
+		] }),
+		subscribe: cb => { garconCb = cb; return () => {}; },
+	};
+	const worker = await createWorker(context);
+	try {
+		const snapshots = () => messages.filter(m => m.type === 'snapshot').length;
+		const before = snapshots();
+		menuName = 'Two';
+		garconCb();
+		garconCb();
+		await new Promise(resolve => setTimeout(resolve, 20));
+		const state = messages.filter(m => m.type === 'plugin-state' && m.payload.id === 1).at(-1)?.payload.data.state;
+		assert.equal(state?.nodes?.[0]?.label, 'Two');
+		assert.equal(snapshots(), before, 'garcon update must not emit full snapshot');
+	} finally {
+		await worker.dispose();
+	}
+});
+
+test('actions session owner updates use plugin-state instead of full panel snapshot', async () => {
+	const config = {
+		'/panels': [1],
+		'/panels/panel-1/plugin-ids': [1],
+		'/plugins/plugin-1': 'actions',
+	};
+	const { context, messages } = servicesFor(config);
+	let ownerChanged;
+	context.services.fs = {
+		readDir: async () => [], stat: async () => { throw Error('ENOENT'); },
+	};
+	context.services.bus = {
+		subscribe: (_match, cb) => { ownerChanged = cb; return () => {}; },
+		call: async (_d, _p, _i, method) => [method === 'NameHasOwner' ? false : true],
+	};
+	const worker = await createWorker(context);
+	try {
+		const snapshots = () => messages.filter(m => m.type === 'snapshot').length;
+		const before = snapshots();
+		ownerChanged({ args: ['org.xfce.SessionManager', '', ':1.42'] });
+		await new Promise(resolve => setTimeout(resolve, 20));
+		const actionUpdates = messages.filter(m => m.type === 'plugin-state' && m.payload.id === 1 && m.payload.data.name === 'actions');
+		assert.equal(actionUpdates.length, 1);
+		assert.equal(snapshots(), before, 'actions packed must not emit full snapshot');
+	} finally {
+		await worker.dispose();
+	}
+});

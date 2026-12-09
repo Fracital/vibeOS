@@ -108,11 +108,20 @@ export class ThunarDetailsView {
 	// thunar_standard_view_context_menu, set by the window; a pointer opens
 	// the menu there, none at the keyboard focus
 	contextMenu?:(pointer?:MenuPointer)=>void;
+	// thunar_details_view_button_press_event, middle button: open folder in a new tab
+	middleClick?:(uri:string)=>void;
 	// thunar_details_view_button_press_event, right button: an empty area
 	// clears the selection and opens the folder menu; the Name column
 	// selects the clicked row, other columns only drop a selection that
 	// does not contain it
 	private buttonPress(event:PointerEvent):boolean{
+		if(event.button===1&&this.middleClick){
+			const tree=this.treeView,rect=tree.element.getBoundingClientRect();
+			const path=tree.getPathAtPos(event.clientX-rect.left,event.clientY-rect.top);
+			const row=path?this.lastRows[path[0]]:undefined;
+			if(row?.directory){event.preventDefault();this.middleClick(row.uri);return true;}
+			return false;
+		}
 		if(event.button!==2||!this.contextMenu)return false;
 		const tree=this.treeView,rect=tree.element.getBoundingClientRect();
 		tree.grabFocus();

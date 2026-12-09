@@ -12,15 +12,44 @@ import { ActionType, AppearanceType, actionsConfigureRows, actionsConfigureVisib
 
 export class ActionsView extends GtkBox {
 	private menu?: GtkMenu;
+	private content?: GtkWidget;
+	private readonly mode: number;
+	private readonly size: number;
+	private readonly nrows: number;
+	private readonly iconSize: number;
+	private readonly widgetAnchor: MenuAnchor;
+	private readonly menuAnchor: MenuAnchor;
+	private readonly activate: (name: string) => void;
+	private readonly blockAutohide: (block: boolean) => void;
+
 	constructor(state: ActionsState, mode: number, size: number, nrows: number, iconSize: number,
 		widgetAnchor: MenuAnchor, menuAnchor: MenuAnchor, activate: (name: string) => void, blockAutohide: (block: boolean) => void = () => {}) {
 		super({ visible: true, orientation: mode === 0 ? 'horizontal' : 'vertical' });
+		this.mode = mode;
+		this.size = size;
+		this.nrows = nrows;
+		this.iconSize = iconSize;
+		this.widgetAnchor = widgetAnchor;
+		this.menuAnchor = menuAnchor;
+		this.activate = activate;
+		this.blockAutohide = blockAutohide;
+		this.update(state);
+	}
+
+	update(state: ActionsState): void {
+		this.menu?.popdown();
+		this.menu?.destroy();
+		this.menu = undefined;
+		this.content?.destroy();
+		this.content = undefined;
+		const { mode, size, nrows, iconSize, widgetAnchor, menuAnchor, activate, blockAutohide } = this;
 		if (state.appearance === AppearanceType.Buttons) {
 			// XFCE_PANEL_PLUGIN_MODE_DESKBAR packs a grid of nrows columns
 			const panelRows = mode === 2 ? nrows : 0;
 			const orientation = mode === 0 ? 'horizontal' : 'vertical';
 			const grid = panelRows ? new GtkGrid({ visible: true }) : undefined;
 			const box = grid ?? new GtkBox({ visible: true, orientation });
+			this.content = box;
 			this.add(box);
 			let left = 0, top = 0;
 			// actions_plugin_size_changed: square buttons of size / nrows
@@ -58,6 +87,7 @@ export class ActionsView extends GtkBox {
 		button.addCssClass('panel-arrow-button');
 		button.addCssClass('panel-actions-button');
 		button.add(new GtkLabel({ visible: true, label: state.title, angle: mode === 1 ? 270 : 0, ellipsize: mode === 2 ? 'end' : 'none' }));
+		this.content = button;
 		this.add(button);
 		// actions_plugin_menu: "toggled" pops up only when becoming active
 		button.connect('toggled', () => {

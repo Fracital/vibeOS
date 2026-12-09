@@ -93,6 +93,18 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	packThunarSidepane(pane,sidepaneBox,side);
 	const content=new GtkBox({orientation:'vertical',visible:true,hexpand:true,vexpand:true});
 	const notebook=new GtkNotebook({visible:true,hexpand:true,vexpand:true,'show-tabs':false});
+	const notebookHeader=notebook.element.querySelector<HTMLElement>('.g-header');
+	const notebookTabStrip=notebook.element.querySelector<HTMLElement>('.g-tabs');
+	if(notebookHeader)Object.assign(notebookHeader.style,{overflow:'hidden',minWidth:'0'});
+	if(notebookTabStrip)Object.assign(notebookTabStrip.style,{overflow:'hidden',minWidth:'0',flex:'1 1 auto'});
+	// thunar_window_notebook_button_press_event: double-click on empty tab bar opens a new tab
+	notebookHeader?.addEventListener('dblclick',event=>{
+		if(event.button!==0)return;
+		const target=event.target;
+		if(target instanceof Element&&target.closest('.g-tab'))return;
+		event.preventDefault();
+		context.send('new-tab');
+	});
 	let activeId:number|null=null,applyingTabs=false;
 	const pages=new Map<number,{
 		page:GtkPaned;labelBox:GtkBox;label:GtkLabel;close:GtkButton;closeIcon:GtkImage;
@@ -109,7 +121,11 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 		const details=new ThunarDetailsView(send),icons=new ThunarIconView(send),compact=new ThunarCompactView(send);
 		// thunar_standard_view_context_menu with the selection the view shows
 		details.contextMenu=pointer=>requestContextMenu({kind:'view',tab:id,selected:details.getSelectedFiles()},pointer?{pointer,anchor:details.treeView}:{anchor:details.treeView,anchorRect:details.keyboardAnchor()});
-		for(const iconView of [icons,compact])iconView.contextMenu=pointer=>requestContextMenu({kind:'view',tab:id,selected:iconView.getSelectedItems()},pointer?{pointer,anchor:iconView.iconView}:{anchor:iconView.iconView,anchorRect:iconView.keyboardAnchor()});
+		details.middleClick=uri=>context.send('open-uri-in-new-tab',uri);
+		for(const iconView of [icons,compact]){
+			iconView.contextMenu=pointer=>requestContextMenu({kind:'view',tab:id,selected:iconView.getSelectedItems()},pointer?{pointer,anchor:iconView.iconView}:{anchor:iconView.iconView,anchorRect:iconView.keyboardAnchor()});
+			iconView.middleClick=uri=>context.send('open-uri-in-new-tab',uri);
+		}
 		// thunar-window.c:3106-3142, built without VTE: every tab has a
 		// vertical paned with a non-resizing empty placeholder. showAll()
 		// deliberately shows the placeholder again, as in the frozen build.
@@ -119,8 +135,11 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 		page.pack2(placeholder,false,true);
 		placeholder.hide();
 		const labelBox=new GtkBox({orientation:'horizontal',spacing:0,visible:true});
+		Object.assign(labelBox.element.style,{minWidth:'0',overflow:'hidden',flex:'1 1 auto',alignItems:'center'});
 		const label=new GtkLabel({xalign:0,hexpand:true,'single-line-mode':true,'margin-start':3,'margin-end':3,'margin-top':3,'margin-bottom':3,visible:true});
+		Object.assign(label.element.style,{minWidth:'0',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap',flex:'1 1 auto'});
 		const close=new GtkButton({relief:'none','tooltip-text':'Close tab','focus-on-click':false,visible:true});
+		Object.assign(close.element.style,{flexShrink:'0'});
 		const closeIcon=new GtkImage({'pixel-size':16,visible:true});
 		close.add(closeIcon);close.connect('clicked',()=>context.send('close-tab',id));
 		labelBox.packStart(label,true,true);labelBox.packEnd(close,false,false);
@@ -224,7 +243,29 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 			for(const id of pages.keys())if(!desired.has(id))disposePage(id);
 			for(const [index,entry] of next.pages.entries()){
 				let p=pages.get(entry.id);
-				if(!p){p=createPage(entry.id);notebook.insertPage(p.page,p.labelBox,index);notebook.setTabReorderable(p.page,true);p.page.showAll()}
+				if(!p){
+					p=createPage(entry.id);
+					notebook.insertPage(p.page,p.labelBox,index);
+					notebook.setTabReorderable(p.page,true);
+					p.page.showAll();
+					const tabNode=p.labelBox.element.parentElement??p.labelBox.element;
+					Object.assign(tabNode.style,{flex:'1 1 0',minWidth:'0',overflow:'hidden'});
+					// thunar_window_notebook_button_press_event: middle click closes the tab
+					const tabId=entry.id;
+					let middleHandled=false;
+					tabNode.addEventListener('mousedown',event=>{
+						if(event.button!==1)return;
+						event.preventDefault();event.stopPropagation();
+						middleHandled=true;
+						context.send('close-tab',tabId);
+					});
+					tabNode.addEventListener('auxclick',event=>{
+						if(event.button!==1)return;
+						event.preventDefault();event.stopPropagation();
+						if(middleHandled){middleHandled=false;return;}
+						context.send('close-tab',tabId);
+					});
+				}
 				else if(notebook.pageNum(p.page)!==index)notebook.reorderChild(p.page,index);
 				p.label.setText(entry.title.label);p.label.setProperty('tooltip-text',entry.title.tooltip);
 				p.label.setProperty('ellipsize',entry.title.ellipsize);
@@ -436,6 +477,12 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 		else requestContextMenu({kind:'shortcut-visibility'},placement);
 	};
 	tree.connect('button-press-event',(_sender,event:PointerEvent)=>{
+		if(event.button===1){
+			const rect=tree.element.getBoundingClientRect(),path=tree.getPathAtPos(event.clientX-rect.left,event.clientY-rect.top);
+			const row=path?shortcutRows[path[0]]:undefined;
+			if(row?.uri){event.preventDefault();context.send('open-uri-in-new-tab',row.uri);return true;}
+			return false;
+		}
 		if(event.button!==2)return false;
 		const rect=tree.element.getBoundingClientRect(),path=tree.getPathAtPos(event.clientX-rect.left,event.clientY-rect.top);
 		tree.grabFocus();

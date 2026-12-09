@@ -82,10 +82,19 @@ export abstract class ThunarAbstractIconView {
 	}
 	// thunar_standard_view_context_menu, set by the window
 	contextMenu?:(pointer?:MenuPointer)=>void;
+	// thunar_abstract_icon_view_button_press_event, middle button: open folder in a new tab
+	middleClick?:(uri:string)=>void;
 	// thunar_abstract_icon_view_button_press_event, right button: an item is
 	// selected (Control keeps the others) and the menu queued; an empty
 	// area without modifiers clears the selection and opens the folder menu
 	private buttonPress(event:PointerEvent):boolean{
+		if(event.button===1&&this.middleClick){
+			const view=this.iconView,rect=view.element.getBoundingClientRect();
+			const item=view.getItemAtPos(event.clientX-rect.left-view.element.clientLeft,event.clientY-rect.top-view.element.clientTop);
+			const row=item?this.lastRows[item.path[0]]:undefined;
+			if(row?.directory){event.preventDefault();this.middleClick(row.uri);return true;}
+			return false;
+		}
 		if(event.button!==2||!this.contextMenu)return false;
 		const view=this.iconView,rect=view.element.getBoundingClientRect();
 		view.grabFocus();

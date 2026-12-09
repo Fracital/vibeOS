@@ -67,6 +67,11 @@ export class ThunarLocationButtonsView {
 					// "popup-menu" for button 3, as the keyboard does:
 					// thunar_location_buttons_context_menu
 					button.connect('button-press-event',(_sender,event:PointerEvent)=>{
+						if(event.button===1){
+							event.preventDefault();
+							this.send('open-uri-in-new-tab',entry.row.uri);
+							return true;
+						}
 						if(event.button!==2||!this.contextMenu)return false;
 						this.contextMenu(entry.row.uri,button,{clientX:event.clientX,clientY:event.clientY});return true;
 					});

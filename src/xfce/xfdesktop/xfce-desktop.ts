@@ -276,6 +276,7 @@ export class XfceDesktop extends GObject implements XfceDesktopHandle {
 			} else {
 				this.backdropLoadCancellable = null;
 				console.info('Failed to load backdrop for monitor ' + this.monitor!.getConnector() + ': ' + error.message);
+				this.send('desktop-backdrop-failed', this.id);
 			}
 		} else if (bmedia !== null) {
 			this.backdropLoadCancellable = null;

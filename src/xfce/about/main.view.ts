@@ -19,52 +19,6 @@ const xfce4AboutCss = `
 	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
 	box-sizing: border-box;
 }
-.xfce4-about .g-notebook {
-	background: transparent;
-	border: none;
-}
-.xfce4-about .g-notebook > .g-header {
-	background: transparent;
-	border: none;
-	border-bottom: 1px solid var(--vgtk-color-borders, #2b2e39);
-	padding: 0;
-}
-.xfce4-about .g-notebook > .g-header > .g-tabs {
-	gap: 1px;
-	margin: 0;
-	padding: 0;
-	border: none;
-	background: transparent;
-}
-.xfce4-about .g-notebook > .g-header > .g-tabs > .g-tab {
-	padding: 5px 12px;
-	margin: 0;
-	border: 1px solid transparent;
-	border-bottom: none;
-	border-radius: 2px 2px 0 0;
-	color: var(--vgtk-color-insensitive_fg_color, #8b92a1);
-	background: transparent;
-	box-shadow: none !important;
-	font-weight: 400;
-}
-.xfce4-about .g-notebook > .g-header > .g-tabs > .g-tab:hover {
-	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
-}
-.xfce4-about .g-notebook > .g-header > .g-tabs > .g-tab.checked,
-.xfce4-about .g-notebook > .g-header > .g-tabs > .g-tab[aria-selected="true"] {
-	background-color: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #383c4a));
-	color: var(--vgtk-color-theme_fg_color, var(--gtk-fg, #d3dae3));
-	border: 1px solid var(--vgtk-color-borders, #2b2e39);
-	border-bottom: 1px solid var(--vgtk-color-theme_bg_color, var(--gtk-bg, #383c4a));
-	margin-bottom: -1px;
-	box-shadow: none !important;
-}
-.xfce4-about .g-notebook > .g-stack {
-	background-color: var(--vgtk-color-theme_bg_color, var(--gtk-bg, #383c4a));
-	border: 1px solid var(--vgtk-color-borders, #2b2e39);
-	border-top: none;
-	border-radius: 0 0 2px 2px;
-}
 .xfce4-about .g-scrolledwindow:has(> .g-textview) {
 	background-color: var(--vgtk-color-theme_base_color, var(--gtk-base, #404552));
 }
@@ -139,37 +93,37 @@ const xfce4AboutCss = `
 	flex-wrap: wrap !important;
 	align-items: flex-start !important;
 	gap: 20px;
-	padding: 16px 20px 20px 16px;
+	padding: 20px;
 	background-color: transparent;
 	box-sizing: border-box;
 	min-width: 0;
 }
 .xfce4-about .xfce4-about-system-logo:not([hidden]) {
-	flex: 0 0 96px !important;
-	width: 96px !important;
+	flex: 0 0 112px !important;
+	width: 112px !important;
 	display: flex !important;
 	justify-content: center;
 	align-items: flex-start !important;
 	align-self: flex-start !important;
-	padding-top: 2px;
+	padding-top: 4px;
 }
 .xfce4-about .xfce4-about-system-logo img {
-	width: 96px !important;
-	height: 96px !important;
+	width: 112px !important;
+	height: 112px !important;
 	object-fit: contain;
 	display: block;
 }
 .xfce4-about .xfce4-about-system-groups:not([hidden]) {
 	display: flex !important;
 	flex-direction: column !important;
-	gap: 14px;
+	gap: 18px;
 	flex: 1 1 220px;
 	min-width: 0;
 	align-self: flex-start !important;
 }
 .xfce4-about .xfce4-about-system-group:not([hidden]) {
 	display: grid !important;
-	grid-template-columns: minmax(88px, 118px) minmax(0, 1fr);
+	grid-template-columns: minmax(110px, 130px) minmax(0, 1fr);
 	column-gap: 12px;
 	row-gap: 6px;
 	align-items: baseline;
@@ -186,7 +140,7 @@ const xfce4AboutCss = `
 	word-break: break-word;
 }
 .xfce4-about .xfce4-about-actions {
-	padding: 8px 12px 12px 12px;
+	padding: 4px 8px 8px 8px;
 	gap: 8px;
 	align-items: center;
 	box-sizing: border-box;
@@ -471,7 +425,6 @@ export function createView(context: ViewContext): ViewProgram {
 	Object.assign(main.element.style, { height: '100%', padding: '2px', boxSizing: 'border-box', overflow: 'hidden' });
 	const notebook = new GtkNotebook({ visible: true, vexpand: true, hexpand: true, ...padding(6) });
 	notebook.element.style.minHeight = '0';
-	notebook.element.style.overflow = 'hidden';
 	main.packStart(notebook, true, true);
 	notebook.appendPage(buildSystemTab(icon), 'System');
 	const about = new GtkBox({ orientation: 'vertical', spacing: 12, visible: true, ...padding(18) });

@@ -65,6 +65,49 @@ import { nativeEnabled } from '../dom/variant';
 		    page kernel regardless of the native variant. */}
 		<link rel="modulepreload" href="/dusk/loader.js" />
 		<link rel="modulepreload" href="/dusk/duskjs.js" />
+		<link rel="preload" as="image" href="/wallpapers/darcy/darcy's%20room.jpeg" fetchpriority="high" />
+		<script is:inline>
+			(function(){
+				if(/(?:^|[?&])vibeos_ide_runner=1(?:&|$)/.test(location.search))return;
+				var url="/wallpapers/darcy/darcy's%20room.jpeg";
+				try{
+					var raw=localStorage.getItem('vibeos.xfconf.v1')||localStorage.getItem('vibeos.xfconf.v0');
+					if(raw){
+						var doc=JSON.parse(raw);
+						var desk=(doc&&doc.values&&doc.values['xfce4-desktop'])||(doc&&doc.channels&&doc.channels['xfce4-desktop']);
+						if(desk&&typeof desk==='object'){
+							var imgPath=desk['/backdrop/screen0/monitor0/workspace0/last-image'];
+							if(typeof imgPath!=='string'){
+								var keys=Object.keys(desk);
+								for(var i=0;i<keys.length;i++){
+									if(keys[i].indexOf('/backdrop/')===0&&keys[i].slice(-11)==='/last-image'&&typeof desk[keys[i]]==='string'){
+										imgPath=desk[keys[i]];
+										break;
+									}
+								}
+							}
+							if(typeof imgPath==='string'&&imgPath){
+								var prefixes=['/usr/share/wallpapers/','/usr/share/backgrounds/xfce/','/home/user/Pictures/wallpapers/'];
+								var mapped='';
+								for(var j=0;j<prefixes.length;j++){
+									if(imgPath.indexOf(prefixes[j])===0){
+										mapped='/wallpapers/'+imgPath.slice(prefixes[j].length).split('/').map(encodeURIComponent).join('/');
+										break;
+									}
+								}
+								if(mapped)url=mapped;
+								else if(imgPath.indexOf('/wallpapers/')===0||imgPath.indexOf('/tango/wallpapers/')===0||imgPath.indexOf('data:')===0)url=imgPath;
+							}
+						}
+					}
+				}catch(e){}
+				var img=new Image();
+				if('fetchPriority' in img)img.fetchPriority='high';
+				img.src=url;
+				if(typeof img.decode==='function')img.decode().catch(function(){});
+				window.__vibeosPrefetchedWallpaper=img;
+			})();
+		</script>
 		<style is:inline>
 			html, body {
 				margin: 0;
@@ -173,6 +216,7 @@ import { nativeEnabled } from '../dom/variant';
 				</div>
 			</div>
 		</div>
+		<div id="vibeos-root" aria-label="vibeOS desktop"></div>
 		<script is:inline>
 			(function () {
 				var splash = document.getElementById('vibeos-splash');
@@ -197,29 +241,78 @@ import { nativeEnabled } from '../dom/variant';
 					rotIndex++;
 				}, 80) : 0;
 				var dismissed = false;
+				var dismissScheduled = false;
+				var shellReady = false;
+				var shellMode = '';
+				var wallpaperReady = document.documentElement.dataset.vibeosWallpaperReady === '1';
+				var postShellTimer = 0;
+				var obs = null;
+				var overallTimer = window.setTimeout(dismiss, 8000);
 				function dismiss() {
 					if (dismissed) return;
 					dismissed = true;
 					if (rotTimer) window.clearInterval(rotTimer);
+					if (postShellTimer) window.clearTimeout(postShellTimer);
+					if (overallTimer) window.clearTimeout(overallTimer);
+					if (obs) obs.disconnect();
 					splash.remove();
 				}
-				window.__vibeosDismissSplash = dismiss;
-				window.addEventListener('vibeos:shell-native', dismiss, { once: true });
-				window.addEventListener('vibeos:shell-ready', dismiss, { once: true });
-				var root = document.getElementById('vibeos-root');
-				if (root && typeof MutationObserver === 'function') {
-					var obs = new MutationObserver(function () {
-						if (root.dataset.nativeShell === 'native' || root.dataset.nativeShell === 'legacy') {
-							obs.disconnect();
-							dismiss();
-						}
-					});
-					obs.observe(root, { attributes: true, attributeFilter: ['data-native-shell'] });
+				function scheduleDismiss() {
+					if (dismissed || dismissScheduled) return;
+					dismissScheduled = true;
+					if (typeof requestAnimationFrame === 'function') {
+						requestAnimationFrame(function () {
+							requestAnimationFrame(dismiss);
+						});
+					} else {
+						dismiss();
+					}
 				}
-				window.setTimeout(dismiss, 8000);
+				function maybeDismiss() {
+					if (dismissed || !shellReady) return;
+					if (shellMode === 'legacy' || wallpaperReady || document.documentElement.dataset.vibeosWallpaperReady === '1') {
+						scheduleDismiss();
+					}
+				}
+				function onShellReady(mode) {
+					if (mode) shellMode = mode;
+					if (!shellReady) {
+						shellReady = true;
+						if (shellMode !== 'legacy') {
+							postShellTimer = window.setTimeout(dismiss, 4500);
+						}
+					}
+					maybeDismiss();
+				}
+				function onWallpaperReady() {
+					wallpaperReady = true;
+					maybeDismiss();
+				}
+				window.__vibeosDismissSplash = dismiss;
+				var root = document.getElementById('vibeos-root');
+				window.addEventListener('vibeos:shell-native', function () {
+					onShellReady('native');
+				}, { once: true });
+				window.addEventListener('vibeos:shell-ready', function () {
+					onShellReady((root && root.dataset.nativeShell) || '');
+				}, { once: true });
+				window.addEventListener('vibeos:wallpaper-ready', onWallpaperReady, { once: true });
+				if (root) {
+					if (root.dataset.nativeShell === 'native' || root.dataset.nativeShell === 'legacy') {
+						onShellReady(root.dataset.nativeShell);
+					} else if (typeof MutationObserver === 'function') {
+						obs = new MutationObserver(function () {
+							if (root.dataset.nativeShell === 'native' || root.dataset.nativeShell === 'legacy') {
+								obs.disconnect();
+								obs = null;
+								onShellReady(root.dataset.nativeShell);
+							}
+						});
+						obs.observe(root, { attributes: true, attributeFilter: ['data-native-shell'] });
+					}
+				}
 			})();
 		</script>
-		<div id="vibeos-root" aria-label="vibeOS desktop"></div>
 		<noscript>vibeOS needs JavaScript to run the desktop.</noscript>
 		<!-- Keep the original vendored browser transports and x86 emulator available for apps.
 		     Load deferred at low priority so they never contend with boot bandwidth or parse time. -->

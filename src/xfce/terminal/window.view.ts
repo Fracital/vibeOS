@@ -284,10 +284,19 @@ export class TerminalViewShared {
 }
 
 const NOTEBOOK_NAME='xfce4-terminal-notebook';
+// Homogeneous shrinking tabs for top/bottom tab strips so opening many tabs
+// shrinks and ellipsizes titles instead of overflowing or showing a scrollbar.
+const CSS_TABS=
+	'.'+NOTEBOOK_NAME+' > .g-header.top, .'+NOTEBOOK_NAME+' > .g-header.bottom { min-width: 0; overflow: hidden; }\n'+
+	'.'+NOTEBOOK_NAME+' > .g-header.top > .g-tabs, .'+NOTEBOOK_NAME+' > .g-header.bottom > .g-tabs { min-width: 0; overflow: hidden; }\n'+
+	'.'+NOTEBOOK_NAME+' > .g-header.top > .g-tabs > .g-tab, .'+NOTEBOOK_NAME+' > .g-header.bottom > .g-tabs > .g-tab { flex: 1 1 0; min-width: 0; overflow: hidden; box-sizing: border-box; }\n'+
+	'.'+NOTEBOOK_NAME+' > .g-header.top > .g-tabs > .g-tab > .g-box, .'+NOTEBOOK_NAME+' > .g-header.bottom > .g-tabs > .g-tab > .g-box { flex: 1 1 0; min-width: 0; overflow: hidden; }\n'+
+	'.'+NOTEBOOK_NAME+' > .g-header.top > .g-tabs > .g-tab .g-label, .'+NOTEBOOK_NAME+' > .g-header.bottom > .g-tabs > .g-tab .g-label { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n'+
+	'.'+NOTEBOOK_NAME+' > .g-header.top > .g-tabs > .g-tab .g-button, .'+NOTEBOOK_NAME+' > .g-header.bottom > .g-tabs > .g-tab .g-button { flex: 0 0 auto; }\n';
 // CSS_SLIM_TABS with the vgtk CSS node classes for tab and button
-const CSS_SLIM_TABS='#'+NOTEBOOK_NAME+' .g-tab {min-height: 0; font-weight: normal; padding: 1px; margin: 0;}\n'+
-	'#'+NOTEBOOK_NAME+' .g-tab .g-button {min-height: 0; min-width: 0; padding: 1px; margin: 0;}\n'+
-	'#'+NOTEBOOK_NAME+' .g-button {min-height: 0; min-width: 0; padding: 1px;}\n';
+const CSS_SLIM_TABS='.'+NOTEBOOK_NAME+' .g-tab {min-height: 0; font-weight: normal; padding: 1px; margin: 0;}\n'+
+	'.'+NOTEBOOK_NAME+' .g-tab .g-button {min-height: 0; min-width: 0; padding: 1px; margin: 0;}\n'+
+	'.'+NOTEBOOK_NAME+' .g-button {min-height: 0; min-width: 0; padding: 1px;}\n';
 // GtkPositionType, the misc-tab-position enum order
 const tabPositions:readonly NotebookTabPos[]=['left','right','top','bottom'];
 const tabPosition=(value:unknown):NotebookTabPos=>tabPositions[Number(value)]??'top';
@@ -354,8 +363,10 @@ export class TerminalWindow implements TerminalScreenWindow {
 		this.vbox.addCssClass('background');
 		this.notebook=new GtkNotebook({visible:true,scrollable:true,'show-border':false,'show-tabs':this.bool('misc-always-show-tabs'),
 			hexpand:true,vexpand:true,name:NOTEBOOK_NAME});
+		this.notebook.addCssClass(NOTEBOOK_NAME);
 		// set the notebook group id
 		this.notebook.setGroupName('xfce4-terminal');
+		this.installTabStyles();
 		this.updateSlimTabs();
 		this.notebook.connect('switch-page',(_n,page:TerminalScreen)=>this.notebookPageSwitched(page));
 		this.notebook.connect('page-removed',(_n,child:TerminalScreen)=>this.notebookPageRemoved(child));
@@ -364,6 +375,8 @@ export class TerminalWindow implements TerminalScreenWindow {
 		this.notebook.connect('page-reordered',()=>{if(this.tabsMenu)this.updateTabsMenu(this.tabsMenu);});
 		const signal=this.listeners.signal,nb=this.notebook.element;
 		nb.addEventListener('pointerdown',e=>{if(this.notebookButtonPressEvent(e,1)){e.preventDefault();e.stopPropagation();}},{capture:true,signal});
+		nb.addEventListener('mousedown',e=>{if(e.button===1&&this.tabAt(e.clientX,e.clientY)){e.preventDefault();e.stopPropagation();}},{capture:true,signal});
+		nb.addEventListener('auxclick',e=>{if(e.button===1&&this.notebookAuxClickEvent(e)){e.preventDefault();e.stopPropagation();}},{capture:true,signal});
 		nb.addEventListener('dblclick',e=>{if(this.notebookButtonPressEvent(e,2)){e.preventDefault();e.stopPropagation();}},{capture:true,signal});
 		nb.addEventListener('contextmenu',e=>{if(this.tabAt(e.clientX,e.clientY))e.preventDefault();},{signal});
 		nb.addEventListener('pointerup',()=>this.notebookButtonReleaseEvent(),{signal});
@@ -379,6 +392,7 @@ export class TerminalWindow implements TerminalScreenWindow {
 		this.updateMnemonicModifier();
 		this.releasers.push(shared.host.preferences.connect(name=>{
 			if(name==='misc-always-show-tabs')this.notebookShowTabs();
+			else if(name==='misc-slim-tabs')this.updateSlimTabs();
 			else if(name==='shortcuts-no-mnemonics')this.updateMnemonicModifier();
 			// the terminal_window_new binding; a drop-down keeps its bottom tabs
 			else if(name==='misc-tab-position'&&!this.dropDown)this.notebook.setTabPos(tabPosition(this.pref(name)));
@@ -673,9 +687,16 @@ export class TerminalWindow implements TerminalScreenWindow {
 	private shown=false;
 	isMapped():boolean{return this.shown&&this.gtkWindow.element.isConnected;}
 
+	private installTabStyles():void{
+		if(document.querySelector('style[data-xfce4-terminal-tabs]'))return;
+		const style=document.createElement('style');style.dataset.xfce4TerminalTabs='';style.textContent=CSS_TABS;
+		document.head.append(style);
+	}
 	// terminal_window_update_slim_tabs: one provider for the screen (document)
 	private updateSlimTabs():void{
-		if(!this.bool('misc-slim-tabs')||document.querySelector('style[data-xfce4-terminal-slim-tabs]'))return;
+		const existing=document.querySelector('style[data-xfce4-terminal-slim-tabs]');
+		if(!this.bool('misc-slim-tabs')){existing?.remove();return;}
+		if(existing)return;
 		const style=document.createElement('style');style.dataset.xfce4TerminalSlimTabs='';style.textContent=CSS_SLIM_TABS;
 		document.head.append(style);
 	}
@@ -747,23 +768,43 @@ export class TerminalWindow implements TerminalScreenWindow {
 		if((!focus||focus===document.body||child.element.contains(focus))&&this.gtkWindow.element.closest('.vo-window')?.classList.contains('vo-active'))this.active?.focus();
 	}
 
-	// terminal_window_notebook_event_in_allocation over the tab labels
+	private pendingMiddleClose:TerminalScreen|null=null;
+	// terminal_window_notebook_event_in_allocation over the tab widgets
 	private tabAt(x:number,y:number):{page:TerminalScreen;index:number}|undefined{
 		for(const [index,page] of this.pages().entries()){
 			const label=this.notebook.getTabLabel(page);
 			if(!label||!label.element.isConnected)continue;
-			const r=label.element.getBoundingClientRect();
+			const target=label.element.closest('.g-tab')??label.element;
+			const r=target.getBoundingClientRect();
 			if((r.width||r.height)&&x>=r.left&&x<=r.right&&y>=r.top&&y<=r.bottom)return {page,index};
 		}
 		return undefined;
+	}
+	private notebookAuxClickEvent(e:MouseEvent):boolean{
+		const hit=this.tabAt(e.clientX,e.clientY);
+		const alreadyHandled=this.pendingMiddleClose;
+		this.pendingMiddleClose=null;
+		if(!hit)return false;
+		if(alreadyHandled!==hit.page&&this.bool('misc-tab-close-middle-click'))void this.closeTabRequest(hit.page).catch(report);
+		return true;
 	}
 	// terminal_window_notebook_button_press_event; count 2 is GDK_2BUTTON_PRESS
 	private notebookButtonPressEvent(e:MouseEvent,count:number):boolean{
 		const button=e.button+1;
 		if(button===1){
-			if(count===2&&this.active){
-				const r=this.notebook.getTabLabel(this.active)?.element.getBoundingClientRect();
-				if(r&&e.clientX>=r.left&&e.clientX<=r.right&&e.clientY>=r.top&&e.clientY<=r.bottom){this.actionSetTitle();return true;}
+			if(count===2){
+				const target=e.target instanceof Element?e.target:null;
+				if(target?.closest('button, .g-arrow'))return false;
+				const hit=this.tabAt(e.clientX,e.clientY);
+				if(hit){
+					if(hit.page!==this.active)this.notebook.setCurrentPage(hit.index);
+					this.actionSetTitle();
+					return true;
+				}
+				if(target?.closest('.g-header')){
+					this.actionNewTab();
+					return true;
+				}
 			}
 			return false;
 		}
@@ -771,6 +812,8 @@ export class TerminalWindow implements TerminalScreenWindow {
 		const hit=this.tabAt(e.clientX,e.clientY);
 		if(!hit)return false;
 		if(button===2){
+			this.pendingMiddleClose=hit.page;
+			setTimeout(()=>{if(this.pendingMiddleClose===hit.page)this.pendingMiddleClose=null;},1000);
 			if(this.bool('misc-tab-close-middle-click'))void this.closeTabRequest(hit.page).catch(report);
 		}else{
 			this.notebook.setCurrentPage(hit.index);
@@ -1275,10 +1318,14 @@ export class TerminalWindow implements TerminalScreenWindow {
 	private buildMenu(menu:GtkMenu,nodes:readonly MenuNode[],hideAccels:boolean):void{
 		let group:GtkRadioMenuItem|undefined;
 		const accel=(path:string)=>hideAccels?'':acceleratorLabel(this.shared.accelMap.lookupEntry(path)??{key:'',mods:0});
-		for(const node of nodes){
+		for(let i=0;i<nodes.length;i++){
+			const node=nodes[i];
 			let item:GtkMenuItem;
 			switch(node.kind){
-				case 'separator':menu.append(new GtkSeparatorMenuItem({visible:true}));continue;
+				case 'separator':
+					if(i===nodes.length-1)continue;
+					menu.append(new GtkSeparatorMenuItem({visible:true}));
+					continue;
 				case 'action':{
 					const e=getActionEntry(node.name);
 					item=e.type==='image-menu-item'?new GtkImageMenuItem({label:e.label,'use-underline':true,'icon-name':e.icon??undefined,accelerator:accel(e.accelPath),visible:true})
@@ -1314,7 +1361,7 @@ export class TerminalWindow implements TerminalScreenWindow {
 				}
 				case 'goto':{
 					const index=node.index;
-					const radio:GtkRadioMenuItem=new GtkRadioMenuItem({label:node.label,'use-underline':true,group,active:node.active,
+					const radio:GtkRadioMenuItem=new GtkRadioMenuItem({label:node.label,'use-underline':false,group,active:node.active,
 						accelerator:node.accelPath?accel(node.accelPath):'',visible:true});
 					group??=radio;
 					radio.setSensitive(node.sensitive);

@@ -28,7 +28,7 @@ import {MousepadWindowSearch} from './mousepad-window-search.view';
 import type {SearchSettingsSnapshot} from './mousepad-search-settings';
 import {MousepadWindowBarsView,MOUSEPAD_BAR_CHECKS} from './mousepad-window-bars.view';
 import {MOUSEPAD_LANGUAGES,MOUSEPAD_COLOR_SCHEMES,applySyntaxHighlight,detectLanguage,languageById,type MousepadColorScheme} from './mousepad-highlight';
-interface Page {state:DocumentState;buffer:GtkSourceBuffer;view:GtkTextView;document:GtkScrolledWindow;label:GtkLabel;revision:number;initialCursor?:number;languageId:string|null;languageName:string|null;userSetLanguage?:boolean;hlTimer?:ReturnType<typeof setTimeout>}
+interface Page {state:DocumentState;buffer:GtkSourceBuffer;view:GtkTextView;document:GtkScrolledWindow;label:GtkLabel;tabNode:HTMLElement;revision:number;initialCursor?:number;languageId:string|null;languageName:string|null;userSetLanguage?:boolean;hlTimer?:ReturnType<typeof setTimeout>}
 const TAB_SIZES=[2,4,8] as const;
 const DEFAULT_FONT_SIZE_PX=14;
 const RECENT_FILES_KEY='vibeos.mousepad.recent.v1';
@@ -138,10 +138,31 @@ export function createView(ctx:ViewContext):ViewProgram{
 	Object.assign(toolbar.element.style,{padding:'2px 4px',gap:'2px',borderBottom:'1px solid rgba(0,0,0,0.12)'});
 	box.packStart(toolbar,false,true);
 	const notebook=new GtkNotebook({visible:true,'show-tabs':false,'show-border':false,scrollable:true});
+	const notebookHeader=notebook.element.querySelector<HTMLElement>('.g-header');
+	const notebookTabStrip=notebook.element.querySelector<HTMLElement>('.g-tabs');
+	if(notebookHeader)Object.assign(notebookHeader.style,{overflow:'hidden',minWidth:'0'});
+	if(notebookTabStrip)Object.assign(notebookTabStrip.style,{overflow:'hidden',minWidth:'0',flex:'1 1 auto'});
+	// mousepad_window_notebook_button_press_event: double-click on empty tab bar opens a new tab
+	notebookHeader?.addEventListener('dblclick',event=>{
+		if(event.button!==0)return;
+		const target=event.target;
+		if(target instanceof Element&&target.closest('.g-tab'))return;
+		event.preventDefault();
+		action('new');
+	});
 	// mousepad_window_create_notebook: PADDING=2 on the vertical box.
 	box.packStart(notebook,true,true,2);
 	const pages=new Map<number,Page>(),popups:GtkMenu[]=[];
-	let active:number|null=null,home='/',tabWidth=8,cycleTabs=false,sync=false,dead=false;
+	let active:number|null=null,home='/',tabWidth=8,cycleTabs=false,expandTabs=true,sync=false,dead=false;
+	const applyTabLayout=(tabNode:HTMLElement)=>{
+		Object.assign(tabNode.style,{flex:expandTabs?'1 1 0':'0 1 auto',minWidth:'0',overflow:'hidden'});
+	};
+	const updateTabHeader=(p:Page,modified=p.buffer.getModified())=>{
+		const tooltip=p.state.path??p.state.basename;
+		p.label.setText((modified?'*':'')+p.state.basename);
+		p.label.setProperty('tooltip-text',tooltip);
+		p.tabNode.title=tooltip;
+	};
 	let colorScheme:MousepadColorScheme='classic',zoomDelta=0,autoIndent=false;
 	let chooser:GtkFileChooserDialog|undefined,saveChooser:MousepadSaveDialog|undefined,dialog:GtkDialog|undefined,unmount:(()=>void)|undefined;
 	const current=()=>active===null?undefined:pages.get(active);
@@ -235,7 +256,7 @@ export function createView(ctx:ViewContext):ViewProgram{
 		sync=true;
 		try{p.buffer.beginNotUndoableAction();p.buffer.setModified(true);p.buffer.endNotUndoableAction();}
 		finally{sync=false;}
-		p.revision++;p.label.setText('*'+p.state.basename);
+		p.revision++;updateTabHeader(p,true);
 		ctx.send('file-format',{id:p.state.id,revision:p.revision,text:p.buffer.getText(),...change});
 	}
 	function openDialog(){
@@ -631,17 +652,23 @@ export function createView(ctx:ViewContext):ViewProgram{
 		Object.assign(view.element.style,{flex:'1 1 auto',minHeight:'0',minWidth:'0'});
 		document.add(view);
 		const tabBox=new GtkBox({orientation:'horizontal',spacing:4,visible:true});
-		tabBox.element.style.alignItems='center';
-		const label=new GtkLabel({label:(state.modified?'*':'')+state.basename,visible:true});
+		Object.assign(tabBox.element.style,{alignItems:'center',minWidth:'0',overflow:'hidden',flex:'1 1 auto'});
+		const tabTooltip=state.path??state.basename;
+		const label=new GtkLabel({label:(state.modified?'*':'')+state.basename,'tooltip-text':tabTooltip,visible:true});
+		Object.assign(label.element.style,{minWidth:'0',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap',flex:'1 1 auto'});
 		const closeBtn=new GtkButton({
 			image:new GtkImage({'icon-name':'window-close-symbolic','pixel-size':12,visible:true}),
 			relief:'none','can-focus':false,'focus-on-click':false,'tooltip-text':'Close Tab',visible:true,
 		});
-		Object.assign(closeBtn.element.style,{padding:'1px 2px',minWidth:'16px',minHeight:'16px',lineHeight:'1'});
+		Object.assign(closeBtn.element.style,{padding:'1px 2px',minWidth:'16px',minHeight:'16px',lineHeight:'1',flexShrink:'0'});
 		tabBox.packStart(label,true,true);
 		tabBox.packStart(closeBtn,false,false);
 		const detected=detectLanguage(state.path||state.basename,state.text);
-		const p:Page={state,buffer,view,document,label,revision:state.revision,initialCursor:state.cursorOffset,languageId:detected?.id??null,languageName:detected?.name??null};pages.set(state.id,p);
+		notebook.appendPage(document,tabBox);notebook.setTabReorderable(document,true);
+		const tabNode=tabBox.element.parentElement??tabBox.element;
+		applyTabLayout(tabNode);
+		tabNode.title=tabTooltip;
+		const p:Page={state,buffer,view,document,label,tabNode,revision:state.revision,initialCursor:state.cursorOffset,languageId:detected?.id??null,languageName:detected?.name??null};pages.set(state.id,p);
 		closeBtn.connect('clicked',()=>ctx.send('close-tab',{id:p.state.id},true));
 		applyColorSchemeToPage(p);
 		applyFontSizeToPage(p);
@@ -649,15 +676,27 @@ export function createView(ctx:ViewContext):ViewProgram{
 			if(sync||dead)return;
 			p.revision++;
 			ctx.send('edit',{id:state.id,text:buffer.getText(),modified:buffer.getModified(),revision:p.revision});
-			label.setText((buffer.getModified()?'*':'')+p.state.basename);
+			updateTabHeader(p);
 			if(p.languageId)scheduleHighlight(p);
 			if(current()===p)updateToolbarSensitivity();
 		};
 		buffer.connect('changed',edit,{after:true});buffer.connect('modified-changed',edit);
 		buffer.connect('mark-set',()=>{if(current()===p)updateToolbarSensitivity();});
 		bars.track(buffer);
-		notebook.appendPage(document,tabBox);notebook.setTabReorderable(document,true);
-		const tabNode=tabBox.element.parentElement??tabBox.element;
+		// mousepad_window_notebook_button_press_event: middle click closes the tab
+		let middleHandled=false;
+		tabNode.addEventListener('mousedown',event=>{
+			if(event.button!==1)return;
+			event.preventDefault();event.stopPropagation();
+			middleHandled=true;
+			ctx.send('close-tab',{id:p.state.id},true);
+		});
+		tabNode.addEventListener('auxclick',event=>{
+			if(event.button!==1)return;
+			event.preventDefault();event.stopPropagation();
+			if(middleHandled){middleHandled=false;return;}
+			ctx.send('close-tab',{id:p.state.id},true);
+		});
 		tabNode.addEventListener('contextmenu',event=>{
 			event.preventDefault();event.stopPropagation();
 			tabPopup?.destroy();
@@ -716,12 +755,14 @@ export function createView(ctx:ViewContext):ViewProgram{
 			if(bars.receive(message))return;
 			if(encodingDialogs.receive(message))return;
 			if(message.type==='state'){
-				const state=message.payload as unknown as {documents:DocumentState[];active:number|null;home:string;tabWidth?:number;alwaysShowTabs?:boolean;cycleTabs?:boolean};
+				const state=message.payload as unknown as {documents:DocumentState[];active:number|null;home:string;tabWidth?:number;alwaysShowTabs?:boolean;expandTabs?:boolean;cycleTabs?:boolean};
 				sync=true;
 				try{
 					tabWidth=state.tabWidth??8;cycleTabs=state.cycleTabs??false;
+					const nextExpand=state.expandTabs??true;
+					if(nextExpand!==expandTabs){expandTabs=nextExpand;for(const p of pages.values())applyTabLayout(p.tabNode);}
 					for(const id of pages.keys())if(!state.documents.some(d=>d.id===id))removePage(id);
-					for(const doc of state.documents){if(doc.path)recordRecentFile(doc.path);if(!pages.has(doc.id))addPage(doc);else {const p=pages.get(doc.id)!;if(doc.revision>=p.state.revision)p.state=doc;if(doc.revision===p.revision&&doc.modified!==p.buffer.getModified())p.buffer.setModified(doc.modified);p.view.textElement.style.tabSize=String(tabWidth);p.label.setText((p.buffer.getModified()?'*':'')+p.state.basename);}}
+					for(const doc of state.documents){if(doc.path)recordRecentFile(doc.path);if(!pages.has(doc.id))addPage(doc);else {const p=pages.get(doc.id)!;if(doc.revision>=p.state.revision)p.state=doc;if(doc.revision===p.revision&&doc.modified!==p.buffer.getModified())p.buffer.setModified(doc.modified);p.view.textElement.style.tabSize=String(tabWidth);updateTabHeader(p);}}
 					// Insertion after the current tab and drag reorder must agree
 					// with the primary's ordered document array.
 					for(const [index,doc] of state.documents.entries()){
@@ -746,7 +787,7 @@ export function createView(ctx:ViewContext):ViewProgram{
 						if(data.document.text===p.buffer.getText()+'\n')p.buffer.insert(p.buffer.getEndIter(),'\n');
 						p.buffer.setModified(false);
 					}finally{sync=false;}}
-					p.label.setText((p.buffer.getModified()?'*':'')+p.state.basename);
+					updateTabHeader(p);
 				}
 				bars.refresh();
 				updateToolbarSensitivity();
@@ -759,7 +800,7 @@ export function createView(ctx:ViewContext):ViewProgram{
 						try{p.buffer.setText(doc.text);p.buffer.setModified(doc.modified);}
 						finally{p.buffer.endNotUndoableAction();}
 						p.buffer.placeCursor(p.buffer.getIterAtOffset(doc.cursorOffset??0));
-						p.label.setText((doc.modified?'*':'')+doc.basename);
+						updateTabHeader(p,doc.modified);
 						if(current()===p){p.view.grabFocus();p.view.scrollToIter(p.buffer.getIterAtMark(p.buffer.getInsert()));}
 					}finally{sync=false;}
 				}

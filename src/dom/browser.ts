@@ -1980,7 +1980,10 @@ export function launchBrowser(api: DesktopAPI, url?: string, options: LaunchOpti
 					if(event.target instanceof Element && event.target.closest('.chrome-tab-close'))return;
 					switchTab(tab);
 				});
-					button.addEventListener('contextmenu', (event) => openTabMenu(tab, event));
+				button.addEventListener('contextmenu', (event) => openTabMenu(tab, event));
+				button.addEventListener('mousedown', (event) => {
+					if(event.button === 1)event.preventDefault();
+				});
 				button.addEventListener('auxclick', (event) => {
 					if(event.button !== 1)return;
 					event.preventDefault();

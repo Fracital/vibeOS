@@ -77,6 +77,7 @@ export class PanelWorker implements WorkerProgram {
 	// reloads queued or running
 	private loads = 0;
 	private reloadPending = false;
+	private garconRefreshPending = false;
 	private snapshotRevision = 0;
 	// Self-issued xfconf normalization writes whose property-changed echoes
 	// must not trigger redundant full-panel reloads right after boot.
@@ -157,12 +158,33 @@ export class PanelWorker implements WorkerProgram {
 			if (this.reloadPending || this.disposed) return;
 			this.reloadPending = true;
 			queueMicrotask(() => {
-				this.reloadPending = false;
-				if (this.disposed) return;
+				if (this.disposed) { this.reloadPending = false; return; }
 				this.loads++;
-				this.queue = this.queue.then(() => this.load()).catch(error => {
+				this.queue = this.queue.then(() => {
+					this.reloadPending = false;
+					if (this.disposed) return;
+					return this.load();
+				}).catch(error => {
 					if (!this.disposed) this.ctx.send('error', String(error));
 				}).finally(() => { this.loads--; });
+			});
+		};
+		const garconChanged = () => {
+			if (this.garconRefreshPending || this.disposed) return;
+			this.garconRefreshPending = true;
+			queueMicrotask(() => {
+				if (this.disposed) { this.garconRefreshPending = false; return; }
+				this.queue = this.queue.then(async () => {
+					this.garconRefreshPending = false;
+					if (this.disposed) return;
+					await Promise.all([...this.applicationsMenu].map(async ([id, menu]) => {
+						const fullState = await menu.populateMenu();
+						if (this.disposed || this.applicationsMenu.get(id) !== menu) return;
+						this.sendPlugin(id, { name: 'applicationsmenu', state: fullState });
+					}));
+				}).catch(error => {
+					if (!this.disposed) console.warn('applicationsmenu: garcon refresh failed', error);
+				});
 			});
 		};
 		const handler = this.channel.connect('property-changed', (_channel: unknown, path: unknown, value: unknown) => {
@@ -179,7 +201,7 @@ export class PanelWorker implements WorkerProgram {
 		});
 		this.subscriptions.push(() => this.channel.disconnect(handler));
 		this.subscriptions.push(this.ctx.services.icons.subscribe(changed));
-		this.subscriptions.push(this.ctx.services.garcon.subscribe(changed));
+		this.subscriptions.push(this.ctx.services.garcon.subscribe(garconChanged));
 
 		const windowMenuJson = new Map<number, string>();
 		const pagerJson = new Map<number, string>();
@@ -361,8 +383,8 @@ export class PanelWorker implements WorkerProgram {
 					const action=new ActionsPlugin(this.ctx.services,plugin.properties,scale,metrics.getIconSize(),{
 						confirmation:state=>this.ctx.send('action-confirmation',{id:plugin.id,state} as unknown as CloneValue),
 						showError:(primary,secondary)=>this.ctx.send('plugin-error',{primary,secondary}),
-						// the pack rebuilds the plugin child, so the view re-renders
-						packed:state=>{if(this.actions.get(plugin.id)!==action)return;this.data[plugin.id]={name:'actions',state};this.sendSnapshot(true);},
+						// update the actions view in place without rebuilding the panel itembar
+						packed:state=>{if(this.actions.get(plugin.id)!==action)return;this.sendPlugin(plugin.id,{name:'actions',state});},
 						storeItems:items=>this.channel.setProperty('/plugins/plugin-'+plugin.id+'/items',items),
 					});
 					actions.set(plugin.id,action);data[plugin.id]={name:'actions',state:await action.construct()};
@@ -372,7 +394,7 @@ export class PanelWorker implements WorkerProgram {
 					if(launcher)await launcher.updateProperties(plugin.properties,scale,metrics.getIconSize());
 					else{
 						const created:LauncherPlugin=new LauncherPlugin(this.ctx.services,plugin.id,scale,metrics.getIconSize(),{
-							save:items=>this.channel.setProperty('/plugins/plugin-'+plugin.id+'/items',items),
+							save:items=>{const path='/plugins/plugin-'+plugin.id+'/items';this.trackIgnoredWrites([path]);return this.channel.setProperty(path,items);},
 							changed:()=>{this.queue=this.queue.then(async()=>{if(this.launchers.get(plugin.id)===created)this.sendPlugin(plugin.id,{name:'launcher',state:await created.snapshot()});}).catch(error=>this.ctx.send('error',String(error)));},
 							error:(primary,secondary,dialog)=>this.ctx.send('launcher-error',{id:plugin.id,primary,secondary,dialog}),
 						});
@@ -434,7 +456,11 @@ export class PanelWorker implements WorkerProgram {
 					const clock: ClockPlugin = await ClockPlugin.create(this.ctx.services, plugin.properties, {
 						panelMode: metrics.mode,
 						update: state => { if (this.clocks.get(plugin.id) === clock) this.sendPlugin(plugin.id, { name: 'clock', state }); },
-						persist: (key, value) => void this.channel.setProperty('/plugins/plugin-' + plugin.id + '/' + key, value, clockProperties[key]?.type),
+						persist: (key, value) => {
+							const path = '/plugins/plugin-' + plugin.id + '/' + key;
+							this.trackIgnoredWrites([path]);
+							void this.channel.setProperty(path, value, clockProperties[key]?.type);
+						},
 						message: message => message.kind === 'error'
 							? this.ctx.send('plugin-error', { primary: message.primary, secondary: message.secondary })
 							: this.ctx.send('clock', { id: plugin.id, message } as unknown as CloneValue),

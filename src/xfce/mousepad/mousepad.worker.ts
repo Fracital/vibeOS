@@ -79,7 +79,7 @@ export async function runMousepad(io:NativeCliInvocation,services:PlatformServic
 	const encodingEnv:EncodingDialogEnv={fs,settings:fileSettings,defaultEncoding:()=>encodings.getDefault(),systemEncoding:()=>mousepad_encoding_get_system()};
 	const encodingDialogs=new MousepadEncodingDialogs(encodingEnv);
 	const confirmEncoding=(charset:string,userCharset:string|null)=>encodingDialogs.confirmEncoding(app.activeWindow&&bound.get(app.activeWindow)?.native,charset,userCharset);
-	const state=(entry:Bound)=>entry.native.send('state',{documents:entry.window.documents.map(d=>({...d.snapshot()})),active:entry.window.active,home,tabWidth:mousepadSettingGetUint(MOUSEPAD_SETTING.TAB_WIDTH),alwaysShowTabs:mousepadSettingGetBoolean(MOUSEPAD_SETTING.ALWAYS_SHOW_TABS),cycleTabs:mousepadSettingGetBoolean(MOUSEPAD_SETTING.CYCLE_TABS)} as unknown as CloneValue);
+	const state=(entry:Bound)=>entry.native.send('state',{documents:entry.window.documents.map(d=>({...d.snapshot()})),active:entry.window.active,home,tabWidth:mousepadSettingGetUint(MOUSEPAD_SETTING.TAB_WIDTH),alwaysShowTabs:mousepadSettingGetBoolean(MOUSEPAD_SETTING.ALWAYS_SHOW_TABS),expandTabs:mousepadSettingGetBoolean(MOUSEPAD_SETTING.EXPAND_TABS),cycleTabs:mousepadSettingGetBoolean(MOUSEPAD_SETTING.CYCLE_TABS)} as unknown as CloneValue);
 	const retitle=(entry:Bound)=>void entry.native.setTitle(entry.window.getTitle()).catch(()=>{});
 	const refresh=(entry:Bound)=>{if(bound.get(entry.window)===entry){state(entry);retitle(entry);}};
 	// gtk_widget_destroy on a MousepadWindow: unmap and drop the app hold
@@ -292,6 +292,36 @@ export async function runMousepad(io:NativeCliInvocation,services:PlatformServic
 			refresh(entry);
 		}catch(error){entry.native.send('error',String(error));}
 	};
+	const resolveCanonicalPath=async(rawPath:string):Promise<string>=>{
+		let current=guestPath(rawPath.startsWith('/')?rawPath:io.cwd+'/'+rawPath);
+		if(typeof fs.readlink!=='function')return current;
+		const seen=new Set<string>([current]);
+		for(let depth=0;depth<16;depth++){
+			let target:string;
+			try{target=await fs.readlink(current);}catch{return current;}
+			if(!target)return current;
+			const base=current.slice(0,current.lastIndexOf('/'))||'/';
+			const next=guestPath(target.startsWith('/')?target:base+'/'+target);
+			if(seen.has(next))return current;
+			seen.add(next);current=next;
+		}
+		return current;
+	};
+	const canonicalPaths=new WeakMap<MousepadDocument,string>();
+	const findOpenDocumentSync=(window:MousepadWindow,normalizedPath:string,canonicalPath:string):MousepadDocument|undefined=>
+		window.documents.find(d=>d.path===normalizedPath||d.path===canonicalPath||(d.path!==null&&canonicalPaths.get(d)===canonicalPath));
+	const findOpenDocument=async(window:MousepadWindow,normalizedPath:string,canonicalPath:string):Promise<MousepadDocument|undefined>=>{
+		const direct=findOpenDocumentSync(window,normalizedPath,canonicalPath);
+		if(direct)return direct;
+		if(typeof fs.readlink!=='function')return undefined;
+		for(const d of window.documents){
+			if(!d.path)continue;
+			const resolved=await resolveCanonicalPath(d.path);
+			canonicalPaths.set(d,resolved);
+			if(resolved===canonicalPath)return d;
+		}
+		return undefined;
+	};
 	const host:MousepadWindowHost={
 		async createWindow(){
 			let entry:Bound|undefined;
@@ -311,20 +341,30 @@ export async function runMousepad(io:NativeCliInvocation,services:PlatformServic
 		// and the count is the tabs gained, -1 for a window left without any
 		async openFiles(window,files:readonly OpenRequest[]){
 			const tabsIn=window.documents.length;
+			let selectedExisting=false;
 			for(const file of files){
 				const entry=bound.get(window);if(!entry)break;
 				try{
-					const rawPath=file.path.startsWith('file://')?decodeURIComponent(file.path.replace(/^file:\/\/(?:localhost)?/i,'')):file.path;
+					let rawPath=file.path;
+					if(rawPath.startsWith('file://')){
+						const stripped=rawPath.replace(/^file:\/\/(?:localhost)?/i,'');
+						try{rawPath=decodeURIComponent(stripped);}catch{rawPath=stripped;}
+					}
 					const path=guestPath(rawPath.startsWith('/')?rawPath:io.cwd+'/'+rawPath);
-					const existing=window.documents.find(d=>d.path===path);
-					if(existing){window.select(existing.id);continue;}
+					const canonicalPath=await resolveCanonicalPath(path);
+					const existing=await findOpenDocument(window,path,canonicalPath);
+					if(existing){window.select(existing.id);selectedExisting=true;continue;}
 					const opened=await mousepadWindowOpenFile(encodingDialogs,encodingEnv,entry.native,confirmEncoding,{path,encoding:file.encoding,userSetEncoding:file.userSetEncoding,mustExist:file.mustExist??false});
 					if(opened.kind==='cancelled')continue;
 					if(opened.kind==='failed')throw Error(opened.error?.message??'Failed to open the document');
 					// the window may be gone, e.g. by app.quit during the dialog
 					if(bound.get(window)!==entry)break;
+					// Re-check synchronously right before addDocument so concurrent opens cannot race
+					const existingAfter=findOpenDocumentSync(window,path,canonicalPath);
+					if(existingAfter){window.select(existingAfter.id);selectedExisting=true;continue;}
 					const loaded=opened.document;
 					const document=app.createDocument(path,loaded.text);
+					canonicalPaths.set(document,canonicalPath);
 					document.modified=loaded.modified;document.format=loaded.format;document.version=loaded.version;document.readOnly=loaded.readOnly;
 					if(file.userSetCursor)document.cursorOffset=mousepadCursorOffset(loaded.text,file.line,file.column,mousepadSettingGetUint(MOUSEPAD_SETTING.TAB_WIDTH));
 					window.addDocument(document);
@@ -334,7 +374,8 @@ export async function runMousepad(io:NativeCliInvocation,services:PlatformServic
 			const entry=bound.get(window);if(!entry)return -1;
 			refresh(entry);
 			const tabsOut=window.documents.length;
-			return tabsOut>0?tabsOut-tabsIn:-1;
+			const gained=tabsOut-tabsIn;
+			return tabsOut>0?(gained>0?gained:(selectedExisting?1:0)):-1;
 		},
 		async newDocument(window){window.addDocument(createDocument());const entry=bound.get(window);if(entry)refresh(entry);},
 		async present(window){app.focusWindow(window);const entry=bound.get(window);if(entry){refresh(entry);entry.native.send('present');}},
@@ -387,7 +428,7 @@ export async function runMousepad(io:NativeCliInvocation,services:PlatformServic
 	syncMode();
 	mousepadSettingConnect(MOUSEPAD_SETTING.OPENING_MODE,syncMode);
 	const syncViewSettings=()=>{for(const entry of bound.values())state(entry);};
-	const viewSettings=[MOUSEPAD_SETTING.TAB_WIDTH,MOUSEPAD_SETTING.ALWAYS_SHOW_TABS,MOUSEPAD_SETTING.CYCLE_TABS];
+	const viewSettings=[MOUSEPAD_SETTING.TAB_WIDTH,MOUSEPAD_SETTING.ALWAYS_SHOW_TABS,MOUSEPAD_SETTING.EXPAND_TABS,MOUSEPAD_SETTING.CYCLE_TABS];
 	for(const key of viewSettings)mousepadSettingConnect(key,syncViewSettings);
 	const stop=()=>gapp.quit();
 	io.signal.addEventListener('abort',stop,{once:true});

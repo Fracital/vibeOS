@@ -470,11 +470,15 @@ export class GtkNotebook extends GtkContainer {
 	setTabExpand(child:GtkWidget,expand:boolean):void{
 		const record=this.record(child);if(!record)return;
 		record.element.style.flexGrow=expand?'1':'';
+		record.element.style.flexShrink=expand?'1':'0';
+		record.element.style.minWidth=expand?'0':'';
+		record.element.style.overflow=expand?'hidden':'';
 	}
 	setTabFill(child:GtkWidget,fill:boolean):void{
 		const record=this.record(child);if(!record)return;
 		Object.assign(record.element.style,{display:'flex',alignItems:'center',justifyContent:fill?'':'center'});
 		record.label.element.style.flexGrow=fill?'1':'';
+		record.label.element.style.minWidth=fill?'0':'';
 	}
 	setGroupName(name:string|null|undefined):void{this.setProperty('group-name',name??undefined);}
 	getGroupName():string|undefined{return this.getProperty<string|undefined>('group-name')||undefined;}
@@ -536,8 +540,8 @@ export class GtkNotebook extends GtkContainer {
 		this.tabs.style.alignItems=boxed?'stretch':'';
 		const scrollable=this.getScrollable();
 		this.tabStrip.style.flex=boxed||scrollable?'1 1 auto':'';
-		this.tabStrip.style.minWidth=scrollable?'0':'';this.tabStrip.style.minHeight=scrollable?'0':'';
-		this.tabStrip.style.overflow=scrollable?'hidden':'';
+		this.tabStrip.style.minWidth='0';this.tabStrip.style.minHeight='0';
+		this.tabStrip.style.overflow='hidden';
 	}
 	// gtk_notebook_show_arrows / gtk_notebook_calculate_shown_tabs: a
 	// scrollable notebook shows only the tabs that fit, around the

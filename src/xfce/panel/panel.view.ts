@@ -63,11 +63,23 @@ function anchors(snap: SnapPosition, horizontal: boolean): [MenuAnchor, MenuAnch
 
 // showdesktop/directorymenu size_changed applies the square request to
 // XfcePanelPlugin (a container), not the nested relief-none button.
+class SquarePluginBox extends GtkBox {
+	constructor(private readonly squareSize: number) {
+		super({ visible: true, orientation: 'horizontal' });
+		this.setSizeRequest(squareSize, squareSize);
+	}
+	override getPreferredWidth() { return { minimum: this.squareSize, natural: this.squareSize }; }
+	override getPreferredHeight() { return { minimum: this.squareSize, natural: this.squareSize }; }
+}
+
 function squarePlugin(button:GtkWidget,size:number):GtkBox {
-	const plugin=new GtkBox({visible:true,orientation:'horizontal'});
-	plugin.setSizeRequest(size,size);
+	const plugin=new SquarePluginBox(size);
 	plugin.packStart(button,true,true);
 	return plugin;
+}
+
+function sameJson(a: unknown, b: unknown): boolean {
+	return a === b || JSON.stringify(a) === JSON.stringify(b);
 }
 
 class MouseLockButtonView extends GtkButton {
@@ -108,6 +120,7 @@ export function createView(context: ViewContext): ViewProgram {
 	const tasklists = new Map<number, { widget: TasklistView; panel: PanelWindowView }>();
 	const pagers = new Map<number, {widget:PagerView; panel:PanelWindowView}>();
 	const trays=new Map<number,{widget:SnPluginView;panel:PanelWindowView}>();
+	const actionViews=new Map<number,{widget:ActionsView;panel:PanelWindowView}>();
 	const confirmations=new Map<number,{widget:ActionConfirmationView;unmount:()=>void}>();
 	const directories=new Map<number,DirectoryMenuView>();
 	const windowMenus=new Map<number,{widget:WindowMenuView;panel:PanelWindowView}>();
@@ -359,13 +372,77 @@ export function createView(context: ViewContext): ViewProgram {
 		docklikes.clear();
 		launcherViews.clear();
 		trays.clear();
+		actionViews.clear();
 		tasklists.clear();
 	}
 
-	function render(snapshot: PanelSnapshot) {
-		if (snapshot.revision !== undefined && current?.revision === snapshot.revision) return;
-		clear();
-		current = snapshot;
+	function canUpdateInPlace(prev: PanelSnapshot, next: PanelSnapshot): boolean {
+		if (prev.config.panels.length !== next.config.panels.length) return false;
+		for (let i = 0; i < next.config.panels.length; i++) {
+			const prevPanel = prev.config.panels[i];
+			const nextPanel = next.config.panels[i];
+			if (prevPanel.id !== nextPanel.id || !panels.has(nextPanel.id)) return false;
+			if ((prev.locked?.[nextPanel.id] === true) !== (next.locked?.[nextPanel.id] === true)) return false;
+			for (const key of ['mode', 'size', 'nrows', 'icon-size', 'position'] as const) {
+				if (prevPanel.properties[key] !== nextPanel.properties[key]) return false;
+			}
+			if (prevPanel.plugins.length !== nextPanel.plugins.length) return false;
+			for (let j = 0; j < nextPanel.plugins.length; j++) {
+				const prevPlugin = prevPanel.plugins[j];
+				const nextPlugin = nextPanel.plugins[j];
+				if (prevPlugin.id !== nextPlugin.id || prevPlugin.name !== nextPlugin.name) return false;
+				const prevData = prev.data[nextPlugin.id];
+				const nextData = next.data[nextPlugin.id];
+				if (!prevData || !nextData || prevData.name !== nextData.name) return false;
+				switch (nextData.name) {
+					case 'separator':
+						if (!sameJson(prevPlugin.properties, nextPlugin.properties)) return false;
+						break;
+					case 'showdesktop':
+						if (prevData.name !== 'showdesktop' || prevData.icon !== nextData.icon || !showingDesktop.has(nextPlugin.id)) return false;
+						break;
+					case 'applicationsmenu':
+						if (prevData.name !== 'applicationsmenu' || prevData.state.small !== nextData.state.small || !applicationsMenus.has(nextPlugin.id)) return false;
+						break;
+					case 'tasklist':
+						if (!tasklists.has(nextPlugin.id)) return false;
+						break;
+					case 'pager':
+						if (!pagers.has(nextPlugin.id)) return false;
+						break;
+					case 'systray':
+						if (!sameJson(prevPlugin.properties, nextPlugin.properties) || !trays.has(nextPlugin.id)) return false;
+						break;
+					case 'actions':
+						if (!actionViews.has(nextPlugin.id)) return false;
+						break;
+					case 'launcher':
+						if (prevData.name !== 'launcher' || prevData.state.showLabel !== nextData.state.showLabel || !sameJson(prevData.state.actions, nextData.state.actions) || !launcherViews.has(nextPlugin.id)) return false;
+						break;
+					case 'directorymenu':
+						if (prevData.name !== 'directorymenu' || !sameJson(prevData.state, nextData.state)) return false;
+						break;
+					case 'whiskermenu':
+						if (!sameJson(prevPlugin.properties, nextPlugin.properties) || !whiskers.get(nextPlugin.id)) return false;
+						break;
+					case 'windowmenu':
+						if (prevData.name !== 'windowmenu' || prevData.state.style !== nextData.state.style || !windowMenus.has(nextPlugin.id)) return false;
+						break;
+					case 'docklike':
+						if (prevData.name !== 'docklike' || !prevData.state || !nextData.state || !docklikes.has(nextPlugin.id)) return false;
+						break;
+					case 'clock':
+						if (prevPlugin.properties['rotate-vertically'] !== nextPlugin.properties['rotate-vertically'] || !clocks.has(nextPlugin.id)) return false;
+						break;
+					default:
+						return false;
+				}
+			}
+		}
+		return true;
+	}
+
+	function updateDialogsAndMeta(snapshot: PanelSnapshot): void {
 		launcherDialogs.retain(new Set(snapshot.config.panels.flatMap(panel=>panel.plugins).filter(plugin=>plugin.name==='launcher').map(plugin=>plugin.id)));
 		dialogsHost.update(snapshot.config,display!.monitors());
 		requestBackgroundImages(snapshot);
@@ -376,6 +453,54 @@ export function createView(context: ViewContext): ViewProgram {
 			if(plugin&&dialog.widget instanceof SnDialogView&&trayData?.name==='systray')dialog.widget.updateState(trayData.state);
 			if(plugin&&dialog.widget instanceof PluginPropertiesView&&trayData?.name==='pager')dialog.widget.pagerWorkspacesChanged(trayData.state.workspaces.length);
 		}
+	}
+
+	function updateInPlace(prev: PanelSnapshot, snapshot: PanelSnapshot): void {
+		current = snapshot;
+		updateDialogsAndMeta(snapshot);
+		for (let i = 0; i < snapshot.config.panels.length; i++) {
+			const panel = snapshot.config.panels[i];
+			const prevPanel = prev.config.panels[i];
+			const view = panels.get(panel.id);
+			if (!view) continue;
+			const props = panel.properties;
+			const model = view.model;
+			model.setLocked(snapshot.locked?.[panel.id] === true);
+			const previous = boundProperties.get(panel.id);
+			applyBoundProperties(model, props, previous?.properties, snapshot.config.darkMode, previous?.darkMode);
+			boundProperties.set(panel.id, { properties: { ...props }, darkMode: snapshot.config.darkMode });
+			let needsResize = !sameJson(prevPanel.properties, props) || prev.config.darkMode !== snapshot.config.darkMode;
+			for (const plugin of panel.plugins) {
+				const prevData = prev.data[plugin.id];
+				const data = snapshot.data[plugin.id];
+				if (!data) continue;
+				if (data.name === 'launcher') launcherDialogs.state(plugin.id, data.state, plugin.properties);
+				if (sameJson(prevData, data)) continue;
+				if (data.name === 'showdesktop') showingDesktop.get(plugin.id)?.update(data.active, data.tooltip);
+				else if (data.name === 'applicationsmenu') { applicationsMenus.get(plugin.id)?.update(data.state); needsResize = true; }
+				else if (data.name === 'tasklist') { tasklists.get(plugin.id)?.widget.update(data.state); needsResize = true; }
+				else if (data.name === 'pager') { pagers.get(plugin.id)?.widget.update(data.state); needsResize = true; }
+				else if (data.name === 'systray') { trays.get(plugin.id)?.widget.update(data.state); needsResize = true; }
+				else if (data.name === 'actions') { actionViews.get(plugin.id)?.widget.update(data.state); needsResize = true; }
+				else if (data.name === 'launcher') { launcherViews.get(plugin.id)?.widget.update(data.state); needsResize = true; }
+				else if (data.name === 'whiskermenu') whiskers.update(plugin.id, data.state);
+				else if (data.name === 'windowmenu') { windowMenus.get(plugin.id)?.widget.update(data.state); needsResize = true; }
+				else if (data.name === 'docklike' && data.state) { docklikes.get(plugin.id)?.widget.update(data.state); needsResize = true; }
+				else if (data.name === 'clock') clocks.get(plugin.id)?.update(data.state);
+			}
+			if (needsResize) view.queueResize();
+		}
+	}
+
+	function render(snapshot: PanelSnapshot) {
+		if (snapshot.revision !== undefined && current?.revision === snapshot.revision) return;
+		if (current && canUpdateInPlace(current, snapshot)) {
+			updateInPlace(current, snapshot);
+			return;
+		}
+		clear();
+		current = snapshot;
+		updateDialogsAndMeta(snapshot);
 		// panel windows removed from /panels
 		for(const [id,view] of panels)if(!snapshot.config.panels.some(panel=>panel.id===id)){view.destroy();panels.delete(id);boundProperties.delete(id);}
 		for (const [index, panel] of snapshot.config.panels.entries()) {
@@ -445,7 +570,9 @@ export function createView(context: ViewContext): ViewProgram {
 					widget.update(data.state);view.itembar.insert(plugin.id,widget,ChildOption.None);trays.set(plugin.id,{widget,panel:view});
 				} else if (data.name === 'actions') {
 					const [a,b]=anchors(model.snapPosition,model.horizontal);
-					view.itembar.insert(plugin.id,new ActionsView(data.state,model.mode,metrics.getSize(),metrics.nrows,metrics.getIconSize(),a,b,name=>send('activate',name),block=>block?view.freezeAutohide():view.thawAutohide()),ChildOption.None);
+					const widget=new ActionsView(data.state,model.mode,metrics.getSize(),metrics.nrows,metrics.getIconSize(),a,b,name=>send('activate',name),block=>block?view.freezeAutohide():view.thawAutohide());
+					view.itembar.insert(plugin.id,widget,ChildOption.None);
+					actionViews.set(plugin.id,{widget,panel:view});
 				} else if (data.name === 'launcher') {
 					const [a,b]=anchors(model.snapPosition,model.horizontal);
 					const widget=new LauncherView(data.state,model.mode,metrics.getSize(),metrics.nrows,metrics.getIconSize(),a,b,send);
@@ -513,7 +640,7 @@ export function createView(context: ViewContext): ViewProgram {
 						// an SnButton that shows its item menu prevents the default (sn_button_button_press)
 						accept:event=>!((name==='tasklist'||name==='systray')&&event.defaultPrevented&&!event.ctrlKey),
 						confirm:request=>new Promise(resolve=>dialogsHost.confirm(request.stockId,request.confirmLabel,request.secondaryText,request.primaryText,resolve)),
-						configure:()=>openProperties(plugin),
+						configure:()=>{const latest=current?.config.panels.flatMap(p=>p.plugins).find(p=>p.id===plugin.id)??plugin;openProperties(latest);},
 						// xfce_panel_plugin_popup_window: popup root on the panel's monitor,
 						// the panel windows take their own presses (owner_events)
 						popup:{mount:(id,element)=>display!.mountPopup(id,element,monitor.id),toplevel:()=>view.element,monitor:()=>monitor,
@@ -575,23 +702,27 @@ export function createView(context: ViewContext): ViewProgram {
 			if (message.type === 'snapshot') render(message.payload as unknown as PanelSnapshot);
 			if (message.type === 'plugin-state') {
 				const payload = message.payload as unknown as { id: number; data: PanelPluginData };
+				if (current) current.data[payload.id] = payload.data;
 				if(payload.data.name==='launcher'){
 					const launcher=launcherViews.get(payload.id);
 					launcher?.widget.update(payload.data.state);launcher?.panel.queueResize();
 					launcherDialogs.state(payload.id,payload.data.state);
-					if(current)current.data[payload.id]=payload.data;
 				}
 				if (payload.data.name === 'showdesktop') showingDesktop.get(payload.id)?.update(payload.data.active, payload.data.tooltip);
 				if (payload.data.name === 'applicationsmenu') {
 					applicationsMenus.get(payload.id)?.update(payload.data.state);
-					if (current) current.data[payload.id] = payload.data;
 				}
 				if (payload.data.name === 'pager') {
 					const pager = pagers.get(payload.id);
 					pager?.widget.update(payload.data.state);
 					pager?.panel.queueResize();
 				}
-				if(payload.data.name==='whiskermenu'){whiskers.update(payload.id,payload.data.state);if(current)current.data[payload.id]=payload.data;}
+				if(payload.data.name==='actions'){
+					const action=actionViews.get(payload.id);
+					action?.widget.update(payload.data.state);
+					action?.panel.queueResize();
+				}
+				if(payload.data.name==='whiskermenu'){whiskers.update(payload.id,payload.data.state);}
 				if(payload.data.name==='windowmenu'){const menu=windowMenus.get(payload.id);menu?.widget.update(payload.data.state);menu?.panel.queueResize();}
 				if(payload.data.name==='docklike'&&payload.data.state){const dock=docklikes.get(payload.id);dock?.widget.update(payload.data.state);dock?.panel.queueResize();}
 				if(payload.data.name==='systray'){

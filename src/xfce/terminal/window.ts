@@ -441,7 +441,9 @@ export function editMenu(s:WindowMenuState):MenuNode[]{
 }
 // terminal_window_update_view_menu
 export function viewMenu(s:WindowMenuState):MenuNode[]{
-	return [...menuSection(s,MENU_SECTION_VIEW,false),...menuSection(s,MENU_SECTION_ZOOM,false)];
+	const items=[...menuSection(s,MENU_SECTION_VIEW,false),...menuSection(s,MENU_SECTION_ZOOM,false)];
+	if(items.at(-1)?.kind==='separator')items.pop();
+	return items;
 }
 // terminal_window_update_terminal_menu
 export function terminalMenu(s:WindowMenuState):MenuNode[]{
@@ -455,6 +457,7 @@ export function tabsMenu(s:WindowMenuState,hasAccel:(path:string)=>boolean=()=>t
 	const left=canGoLeft(s.cycleTabs,s.nPages,s.page),right=canGoRight(s.cycleTabs,s.nPages,s.page);
 	const items:MenuNode[]=[act('prev-tab',left),act('next-tab',right),act('last-active-tab',s.lastActive),sep,
 		act('move-tab-left',left),act('move-tab-right',right)];
+	if(s.nPages>0)items.push(sep);
 	for(let n=0;n<s.nPages;n++){
 		const path='<Actions>/terminal-window/goto-tab-'+(n+1);
 		// gtk_radio_action_set_current_value only runs with more than one page;
