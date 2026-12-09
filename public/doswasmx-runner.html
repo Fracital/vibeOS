@@ -245,12 +245,89 @@
 				}
 			}
 
+			// DosWasmX input bridge: main.wasm polls window.myApp.rivetsData.inputController.updateDosControls()
+			// 60 times/sec via EM_ASM and reads sendMouseMovement(dx, dy) for pointer deltas.
+			let sendDosControlsFn = null;
+			let sendMouseMovementFn = null;
+			let sendKeyFn = null;
+			const heldKeyCodes = [];
+			let mouseLeftDown = false;
+			let mouseRightDown = false;
+			let lastMouseX = null;
+			let lastMouseY = null;
+
+			function initInputWrappers() {
+				if (!window.Module || typeof window.Module.cwrap !== 'function') return;
+				if (!sendDosControlsFn) {
+					sendDosControlsFn = window.Module.cwrap('neil_send_dos_controls', null, [
+						'string',
+						'string',
+						'string',
+						'array',
+						'number',
+						'string',
+						'string',
+					]);
+				}
+				if (!sendMouseMovementFn) {
+					sendMouseMovementFn = window.Module.cwrap('neil_send_mouse_movement', null, ['number', 'number']);
+				}
+				if (!sendKeyFn) {
+					sendKeyFn = window.Module.cwrap('neil_send_key', null, ['number']);
+				}
+			}
+
+			function buildMobileControlBits() {
+				return '0000' + (mouseLeftDown ? '1' : '0') + (mouseRightDown ? '1' : '0') + '0000';
+			}
+
+			function pushKeyCode(code) {
+				if (typeof code !== 'number' || !Number.isFinite(code) || code <= 0) return;
+				if (heldKeyCodes.indexOf(code) === -1) heldKeyCodes.push(code);
+			}
+
+			function releaseKeyCode(code) {
+				const idx = heldKeyCodes.indexOf(code);
+				if (idx !== -1) heldKeyCodes.splice(idx, 1);
+			}
+
+			const inputController = {
+				updateDosControls: function () {
+					if (!started || paused) return;
+					if (!sendDosControlsFn) initInputWrappers();
+					if (!sendDosControlsFn) return;
+					try {
+						sendDosControlsFn(
+							buildMobileControlBits(),
+							'0',
+							'0',
+							heldKeyCodes,
+							heldKeyCodes.length,
+							'',
+							''
+						);
+					} catch (_err) {
+						// Ignore transient control errors during startup/teardown.
+					}
+				},
+			};
+
 			// Host bridge object called by EM_ASM inside DosWasmX main.js.
 			window.myApp = {
 				rivetsData: {
-					inputController: {
-						updateDosControls: function () {},
-					},
+					inputController: inputController,
+				},
+				sendDosControls: function (a, b, c, arr, len) {
+					if (!sendDosControlsFn) initInputWrappers();
+					if (sendDosControlsFn) sendDosControlsFn(a, b, c, arr, len, '', '');
+				},
+				sendMouseMovement: function (dx, dy) {
+					if (!sendMouseMovementFn) initInputWrappers();
+					if (sendMouseMovementFn) sendMouseMovementFn(dx, dy);
+				},
+				sendKey: function (code) {
+					if (!sendKeyFn) initInputWrappers();
+					if (sendKeyFn) sendKeyFn(code);
 				},
 				HandleMessage: function (name, props) {
 					if (name === 'neil-resolution-changed' && props) {
@@ -294,23 +371,71 @@
 				fullscreen: function () {},
 			};
 
-			// Block SDL input when parent disables keyboard or mouse.
-			function guardKeyboard(event) {
-				if (!keyboardEnabled && event.isTrusted) {
-					event.stopImmediatePropagation();
+			// Wire real DOM keyboard and mouse events into DosWasmX's inputController & sendMouseMovement.
+			function onKeyDown(event) {
+				if (!keyboardEnabled) return;
+				if (
+					event.key === 'Tab' ||
+					event.key === 'Backspace' ||
+					event.key === 'Enter' ||
+					event.key === ' ' ||
+					event.key === 'Escape' ||
+					event.key.startsWith('Arrow') ||
+					/^F\d+$/.test(event.key)
+				) {
+					event.preventDefault();
+				}
+				const kc = event.keyCode || event.which || 0;
+				pushKeyCode(kc);
+			}
+			function onKeyUp(event) {
+				const kc = event.keyCode || event.which || 0;
+				releaseKeyCode(kc);
+			}
+			function onMouseDown(event) {
+				canvas.focus({ preventScroll: true });
+				if (!mouseEnabled) return;
+				if (event.button === 0) mouseLeftDown = true;
+				else if (event.button === 2) mouseRightDown = true;
+				lastMouseX = event.clientX;
+				lastMouseY = event.clientY;
+			}
+			function onMouseUp(event) {
+				if (event.button === 0) mouseLeftDown = false;
+				else if (event.button === 2) mouseRightDown = false;
+			}
+			function onMouseMove(event) {
+				if (!mouseEnabled || !started || paused) return;
+				let dx = 0;
+				let dy = 0;
+				if (document.pointerLockElement === canvas) {
+					dx = event.movementX || 0;
+					dy = event.movementY || 0;
+				} else if (lastMouseX !== null && lastMouseY !== null) {
+					dx = event.clientX - lastMouseX;
+					dy = event.clientY - lastMouseY;
+				}
+				lastMouseX = event.clientX;
+				lastMouseY = event.clientY;
+				if (dx !== 0 || dy !== 0) {
+					window.myApp.sendMouseMovement(dx, dy);
 				}
 			}
-			function guardMouse(event) {
-				if (!mouseEnabled && event.isTrusted) {
-					event.stopImmediatePropagation();
-				}
-			}
-			window.addEventListener('keydown', guardKeyboard, true);
-			window.addEventListener('keyup', guardKeyboard, true);
-			canvas.addEventListener('mousedown', guardMouse, true);
-			canvas.addEventListener('mouseup', guardMouse, true);
-			canvas.addEventListener('mousemove', guardMouse, true);
-			canvas.addEventListener('wheel', guardMouse, true);
+			window.addEventListener('keydown', onKeyDown, true);
+			window.addEventListener('keyup', onKeyUp, true);
+			window.addEventListener('blur', function () {
+				heldKeyCodes.length = 0;
+				mouseLeftDown = false;
+				mouseRightDown = false;
+				lastMouseX = null;
+				lastMouseY = null;
+			});
+			canvas.addEventListener('mousedown', onMouseDown, true);
+			window.addEventListener('mouseup', onMouseUp, true);
+			canvas.addEventListener('mousemove', onMouseMove, true);
+			canvas.addEventListener('contextmenu', function (event) {
+				event.preventDefault();
+			});
 
 			// Load Emscripten Module and wait for onRuntimeInitialized.
 			let resolveRuntimeReady = null;
@@ -327,6 +452,7 @@
 					return '/scripts/doswasmx/' + path;
 				},
 				onRuntimeInitialized: function () {
+					initInputWrappers();
 					if (resolveRuntimeReady) {
 						resolveRuntimeReady();
 						resolveRuntimeReady = null;

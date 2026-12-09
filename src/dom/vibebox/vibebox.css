@@ -530,6 +530,8 @@
 	min-width: 0;
 	min-height: 0;
 	height: 100%;
+	container-type: inline-size;
+	container-name: vibebox-right;
 }
 
 /* Flat Qt Welcome View */
@@ -598,13 +600,15 @@
 /* VM Header Bar & Sub-Mode Switcher */
 .vibebox-vm-header {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
 	justify-content: space-between;
-	gap: 10px;
+	gap: 6px 10px;
 	padding: 7px 12px;
 	background: var(--gtk-base, #ffffff);
 	border-bottom: 1px solid var(--gtk-borders, #b8b8b8);
 	flex-shrink: 0;
+	min-width: 0;
 }
 
 .vibebox-vm-header-left {
@@ -612,6 +616,7 @@
 	align-items: center;
 	gap: 9px;
 	min-width: 0;
+	flex: 1 1 160px;
 }
 
 .vibebox-vm-header-title {
@@ -633,8 +638,10 @@
 
 .vibebox-mode-tabs {
 	display: flex;
+	flex-wrap: wrap;
 	gap: 3px;
 	flex-shrink: 0;
+	max-width: 100%;
 }
 
 .vibebox-mode-tab {
@@ -1766,8 +1773,17 @@
 }
 
 /* =========================================================================
-   Responsive Adjustments for Narrow Viewports
+   Responsive Adjustments for Narrow Windows & Viewports (Container Queries)
    ========================================================================= */
+
+@container vibebox-right (max-width: 560px) {
+	.vibebox-details-grid {
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.vibebox-vm-header {
+		padding: 6px 8px;
+	}
+}
 
 @media (max-width: 780px) {
 	.vibebox-details-grid {
