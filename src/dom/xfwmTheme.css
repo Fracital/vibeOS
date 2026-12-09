@@ -209,20 +209,8 @@
 	object-position: -9999px 0;
 }
 
-/* The browser keeps its integrated controls and layout, drawn with the theme's button images. */
-#vibeos-root[data-xfwm-engine='pixmap'] .vibe-browser-tabstrip > .vo-window-controls > button {
-	border-radius: 0;
-	background: var(--xfwm-i) center / contain no-repeat;
-}
-#vibeos-root[data-xfwm-engine='pixmap'] .vo-window.vo-active .vibe-browser-tabstrip > .vo-window-controls > button {
-	background-image: var(--xfwm-a);
-}
-#vibeos-root[data-xfwm-engine='pixmap'] .vo-window.vo-active .vibe-browser-tabstrip > .vo-window-controls > button:hover {
-	background-image: var(--xfwm-p);
-}
-#vibeos-root[data-xfwm-engine='pixmap'] .vo-window.vo-active .vibe-browser-tabstrip > .vo-window-controls > button:active {
-	background-image: var(--xfwm-d);
-}
+/* The browser tabstrip uses its own light glass surface, so keep its transparent
+   window control buttons rather than opaque pixmap titlebar tiles (e.g. Arc-Dark). */
 
 /* borderless_maximize off: a maximized window keeps its frame (frame.c
    frameLeft () and the other sizes are only 0 while the option is on) */

@@ -232,7 +232,7 @@ html, body {
 		}
 	}
 
-	function ensureStompScript() {
+	function ensureTransportScript() {
 		if (window.StompController) return Promise.resolve();
 		if (scriptPromise) return scriptPromise;
 		scriptPromise = new Promise(function (resolve, reject) {
@@ -260,7 +260,7 @@ html, body {
 			if (!window.isSecureContext || !('serviceWorker' in navigator) || !/^https?:$/.test(location.protocol)) {
 				throw new Error('Web browsing requires HTTPS or localhost for its service worker');
 			}
-			await ensureStompScript();
+			await ensureTransportScript();
 			var Ctor = window.StompController;
 			if (!Ctor) throw new Error('Proxy controller is unavailable');
 			var registration = await Ctor.register(STOMP_DIR, { assets: { serviceWorker: STOMP_SW } });

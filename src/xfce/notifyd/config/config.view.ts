@@ -174,6 +174,7 @@ export function createConfigView(context: ViewContext): ViewProgram {
 	appScroll.add(appList); applications.attach(appScroll, 0, 1, 2);
 	stack.addTitled(applications, 'applications', 'Applications');
 	const log = grid({ name: 'log' });
+	log.element.style.gridTemplateColumns = 'auto minmax(0, 1fr) auto';
 	log.element.style.gridTemplateRows = 'auto auto auto minmax(0, 1fr)';
 	const logLevelLabel = label('Log notifications');
 	log.attach(logLevelLabel, 0, 0);

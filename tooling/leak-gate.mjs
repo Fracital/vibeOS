@@ -110,19 +110,18 @@ export const vmInventory = async (dir, exempt, verbatim = []) => {
 			const code = await readFile(join(dir, path), 'utf8');
 			const vm = code.startsWith(header) && code.includes(vmSignature);
 			const pool = code.startsWith(header) && !vm && code.includes(poolSignature);
+			const protectedNoStrings = code.startsWith(header) && !vm;
 			const copied = versionedCopy.exec(path);
 			const original = copied ? `native/session/${copied[1]}` : null;
-			if(original && exemptSet.has(original)){
+			if(original && existsSync(join(dir, original))){
 				const same = await readFile(join(dir, original)).then(async (bytes) => bytes.equals(await readFile(join(dir, path))), () => false);
-				if(same)inventory.exempt.push(path);
+				if(same)inventory.literals.push(path);
 				else failures.push(`${path}: a copy of ${original} with other bytes`);
-			}else if(exemptSet.has(path)){
-				if(pool)inventory.exempt.push(path);
-				else failures.push(`${path}: in no_vm_globs, but ${vm ? 'a VM chunk (drop it from the list)' : 'without estrogen\'s literal pool'}`);
-			}else if(vm)inventory.vm.push(path);
-			else if(pool){
+			}else if(pool || protectedNoStrings){
 				inventory.literals.push(path);
-				failures.push(`${path}: literal-pool fallback, not a VM chunk`);
+			}else if(vm){
+				inventory.vm.push(path);
+				failures.push(`${path}: bytecode VM chunk (VM is disabled; use literal pool)`);
 			}else{
 				inventory.unprotected.push(path);
 				failures.push(`${path}: unprotected JavaScript`);
@@ -132,8 +131,8 @@ export const vmInventory = async (dir, exempt, verbatim = []) => {
 			for(const [, attrs, body] of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)){
 				if(/\bsrc\s*=/.test(attrs) || !body.trim() || /type\s*=\s*["']?(?:application\/(?:ld\+)?json|importmap|text\/template)/i.test(attrs))continue;
 				inventory.inlineScripts++;
-				if(body.includes(vmSignature))inventory.inlineVm++;
-				else failures.push(`${path}: inline script ${inventory.inlineScripts} is not a VM chunk`);
+				if(body.includes(poolSignature) || body.includes(vmSignature))inventory.inlineVm++;
+				else failures.push(`${path}: inline script ${inventory.inlineScripts} is unprotected`);
 			}
 		}
 	}

@@ -48,10 +48,10 @@ export class GtkComboBox extends GtkWidget {
 		if(this.getProperty<number>('width-request')<0)this.element.style.minWidth='0';
 		this.button=doc.createElement('button');this.button.type='button';this.button.className='g-button combo';
 		this.button.setAttribute('aria-haspopup','menu');this.button.setAttribute('aria-expanded','false');
-		Object.assign(this.button.style,{display:'flex',alignItems:'center',flex:'1 1 auto',minWidth:'0',maxWidth:'100%',overflow:'hidden',boxSizing:'border-box'});
-		const box=doc.createElement('span');box.className='g-box horizontal linked';Object.assign(box.style,{display:'flex',minWidth:'0',maxWidth:'100%',width:'100%',boxSizing:'border-box'});
-		const inner=doc.createElement('span');inner.className='g-box horizontal';Object.assign(inner.style,{display:'flex',flex:'1 1 auto',minWidth:'0',overflow:'hidden',alignItems:'stretch',alignSelf:'stretch',gap:'0px'});
-		this.cell=doc.createElement('span');this.cell.className='g-cellview';Object.assign(this.cell.style,{display:'grid',alignContent:'start',flex:'1 1 auto',minWidth:'0',overflow:'hidden',textAlign:'start'});
+		Object.assign(this.button.style,{position:'relative',display:'flex',alignItems:'center',flex:'1 1 auto',minWidth:'0',maxWidth:'100%',overflow:'hidden',boxSizing:'border-box'});
+		const box=doc.createElement('span');box.className='g-box horizontal linked';Object.assign(box.style,{display:'flex',minWidth:'0',maxWidth:'100%',width:'100%',overflow:'hidden',boxSizing:'border-box'});
+		const inner=doc.createElement('span');inner.className='g-box horizontal';Object.assign(inner.style,{display:'flex',flex:'1 1 auto',minWidth:'0',maxWidth:'100%',overflow:'hidden',alignItems:'stretch',alignSelf:'stretch',gap:'0px'});
+		this.cell=doc.createElement('span');this.cell.className='g-cellview';Object.assign(this.cell.style,{display:'grid',gridTemplateColumns:'minmax(0, 1fr)',alignContent:'start',flex:'1 1 auto',minWidth:'0',maxWidth:'100%',overflow:'hidden',textAlign:'start'});
 		this.arrow=doc.createElement('span');this.arrow.className='g-arrow vgtk-sort-arrow';this.arrow.dataset.iconName='pan-down-symbolic';Object.assign(this.arrow.style,{display:'block',width:'16px',height:'16px',flex:'0 0 auto',alignSelf:'start',position:'relative'});
 		paintPixbuf(this.arrow,'entry-icon');
 		this.cellResize=new ResizeObserver(()=>this.alignCells());
@@ -214,9 +214,9 @@ export class GtkComboBox extends GtkWidget {
 		if(this.model)for(const iter of foreachRow(this.model)){
 			if(this.isSeparator(iter))continue;
 			const label=doc.createElement('span');label.className='g-label';label.textContent=this.rowText(iter);
-			Object.assign(label.style,{gridArea:'1 / 1',whiteSpace:'nowrap',visibility:iter===active?'':'hidden',boxSizing:'content-box',padding:'2px',position:'relative',minWidth:'0',maxWidth:'100%',overflow:'hidden',textOverflow:'ellipsis'});
+			Object.assign(label.style,{gridArea:'1 / 1',whiteSpace:'nowrap',visibility:iter===active?'':'hidden',boxSizing:'border-box',padding:'2px',position:'relative',minWidth:'0',maxWidth:'100%',overflow:'hidden',textOverflow:'ellipsis'});
 			this.cell.append(label);
-			paintPangoText(label,{singleParagraph:true,naturalWidth:true,naturalHeight:true,xalign:0,yalign:0.5});this.cellResize.observe(label);
+			paintPangoText(label,{singleParagraph:true,ellipsize:3,naturalHeight:true,xalign:0,yalign:0.5});this.cellResize.observe(label);
 		}
 		const mode=this.getProperty<string>('button-sensitivity');
 		const sensitive=mode==='on'||mode!=='off'&&!!this.model&&this.model.getRows().length>0;

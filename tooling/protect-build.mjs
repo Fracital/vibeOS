@@ -52,26 +52,23 @@ const protect = (dir, args) => {
 	}
 };
 
-// what estrogen says it did: a VM chunk for every script, the literal pool for
-// the listed ones and for no other reason
-const reportFailures = (dir, report, exempt) => {
-	const listed = new Set(exempt);
+// what estrogen says it did: literal-pool + name obfuscation for every script, no bytecode VM
+const reportFailures = (dir, report) => {
 	const failures = [];
 	for(const file of report.files){
 		if(file.kind !== 'js')continue;
 		const path = relative(dir, resolve(file.path)).split(sep).join('/');
 		const how = file.protection == null ? `${file.status}${file.skip ? ': ' + file.skip : ''}` : `${file.protection}${file.fallback ? ': ' + file.fallback : ''}`;
-		if(listed.has(path)){
-			if(!(file.protection === 'literals' && file.fallback === 'no_vm_globs'))failures.push(`${path}: in no_vm_globs, but estrogen reports ${how}`);
-		}else if(file.protection == null){
-			// a fresh build has nothing estrogen already protected
-			if(file.status === 'skipped' && file.skip === 'already obfuscated')failures.push(`${path}: ${how}, not a VM chunk of this run`);
-		}else if(!file.protection.startsWith('vm'))failures.push(`${path}: ${how}, not a VM chunk`);
+		if(file.protection == null){
+			if(file.status === 'skipped' && file.skip === 'already obfuscated')failures.push(`${path}: ${how}, not obfuscated by this run`);
+		}else if(file.protection.startsWith('vm')){
+			failures.push(`${path}: ${how}, bytecode VM is disabled`);
+		}
 	}
 	return failures;
 };
 
-const check = async (dir, report, exempt, verbatim = []) => [...reportFailures(dir, report, exempt), ...(await vmInventory(dir, exempt, verbatim)).failures];
+const check = async (dir, report, exempt, verbatim = []) => [...reportFailures(dir, report), ...(await vmInventory(dir, exempt, verbatim)).failures];
 
 // The check against a scratch build: clean, it passes; each planted problem
 // must fail it. Returns the problems with the check itself.
@@ -83,15 +80,13 @@ const selfTest = async () => {
 		mkdirSync(join(build, 'session'), {recursive: true});
 		writeFileSync(join(build, 'index.html'), '<!doctype html><title>t</title><script>var greeting = "hello"; console.log(greeting);</script><script type="module" src="main.js"></script>');
 		writeFileSync(join(build, 'main.js'), 'export const add = (a, b) => a + b; console.log(add(1, 2), "main");\n');
-		writeFileSync(join(build, 'session/hot.js'), 'export const twice = (a) => a * 2; console.log(twice(2), "hot");\n');
 		mkdirSync(join(build, 'native/session'), {recursive: true});
 		writeFileSync(join(build, 'native/session/warm.js'), 'export const thrice = (a) => a * 3; console.log(thrice(2), "warm");\n');
 		const config = join(dir, 'estrogen.toml');
-		writeFileSync(config, "[proxy]\nnames = ['__vibeos_no_proxy_substitution_3c9e']\nvendor = []\n\n[options]\ninline_vm = true\nno_vm_globs = ['session/hot.js', 'native/session/warm.js']\nrequire_vm = false\n");
+		writeFileSync(config, "[proxy]\nnames = ['__vibeos_no_proxy_substitution_3c9e']\nvendor = []\n\n[options]\ninline_vm = false\nno_vm_globs = []\nrequire_vm = false\n");
 		const exempt = await vmExemptions(config);
-		const run = protect(build, ['--quiet', '-c', config]);
+		const run = protect(build, ['--no-vm', '--quiet', '-c', config]);
 		if(run.status !== 0 || !run.report)return [`estrogen exited ${run.status} on the scratch build`];
-		// the versioned copy tooling/version-native.mjs makes after protection
 		const copy = join(build, 'native/v/0123456789abcdef/warm.js');
 		mkdirSync(dirname(copy), {recursive: true});
 		const warm = readFileSync(join(build, 'native/session/warm.js'));
@@ -107,31 +102,7 @@ const selfTest = async () => {
 		await expectFailure('an unprotected script', () => writeFileSync(join(build, 'plain.js'), 'console.log("plain");\n'), () => rmSync(join(build, 'plain.js')));
 		const html = readFileSync(join(build, 'index.html'), 'utf8');
 		await expectFailure('an unprotected inline script', () => writeFileSync(join(build, 'index.html'), html + '<script>console.log("plain")</script>'), () => writeFileSync(join(build, 'index.html'), html));
-		await expectFailure('a no_vm_globs entry missing from its served directory', () => {}, () => {}, [...exempt, 'session/typo.js']);
 		await expectFailure('a versioned copy with other bytes than its original', () => writeFileSync(copy, Buffer.concat([warm, Buffer.from('\n')])), () => writeFileSync(copy, warm));
-		await expectFailure('a VM chunk listed in no_vm_globs', () => {}, () => {}, [...exempt, 'main.js']);
-		// A fixed Astro protection input becomes exactly one content-addressed
-		// served path, not a general filename-pattern exemption.
-		const pixops = '_astro/vgtk-pixops.js';
-		const pixopsList = [...exempt, pixops];
-		const astro = join(build, '_astro');
-		mkdirSync(astro);
-		const hot = readFileSync(join(build, 'session/hot.js'));
-		const hashed = join(astro, finalName('vgtk-pixops.js', hot));
-		writeFileSync(hashed, hot);
-		const mapped = await vmInventory(build, pixopsList);
-		if(mapped.failures.length || !mapped.inventory.exempt.includes('_astro/' + finalName('vgtk-pixops.js', hot)))problems.push('the content-addressed pixops exemption fails');
-		await expectFailure('modified content-addressed pixops bytes', () => writeFileSync(hashed, Buffer.concat([hot, Buffer.from('\n')])), () => writeFileSync(hashed, hot), pixopsList);
-		const second = Buffer.concat([hot, Buffer.from('\n')]);
-		const other = join(astro, finalName('vgtk-pixops.js', second));
-		await expectFailure('multiple content-addressed pixops chunks', () => writeFileSync(other, second), () => rmSync(other), pixopsList);
-		await expectFailure('fixed and content-addressed pixops together', () => writeFileSync(join(build, pixops), hot), () => rmSync(join(build, pixops)), pixopsList);
-		rmSync(hashed);
-		writeFileSync(config, "[options]\nno_vm_globs = ['session/*.js']\n");
-		try {
-			await vmExemptions(config);
-			problems.push('a glob in no_vm_globs is accepted');
-		} catch {}
 	} finally {
 		rmSync(dir, {recursive: true, force: true});
 	}
@@ -152,7 +123,14 @@ const dir = resolve(dirArg);
 const config = join(root, 'estrogen.toml');
 const exempt = await vmExemptions(config);
 const started = Date.now();
-const args = ['-c', config, '--canary', join(root, 'estrogen.canaries.json')];
+const args = ['--no-vm', '-c', config, '--canary', join(root, 'estrogen.canaries.json')];
+// Work around estrogen 0.5.9 --no-vm renaming `export const name = (...) => ...` without an alias.
+const normalizeArrowExports = (filePath) => {
+	if(!existsSync(filePath))return;
+	const src = readFileSync(filePath, 'utf8');
+	const fixed = src.replace(/^export const (\w+) = (\([^)]*\)\s*=>[^;\n]+;)/gm, 'const $1 = $2 export { $1 };');
+	if(fixed !== src)writeFileSync(filePath, fixed);
+};
 // Protect independent groups separately. An unrelated desktop code change
 // must not alter the native session's seed. For an Astro asset, the seed is
 // derived from its own input with its already-final dependency URLs.
@@ -199,6 +177,7 @@ try {
 	if(existsSync(native)){
 		mkdirSync(nativeGroup);
 		renameSync(native, join(nativeGroup, 'native'));
+		normalizeArrowExports(join(nativeGroup, 'native/session/dbus-wire.mjs'));
 		runGroup(nativeGroup);
 	}
 	runGroup(dir);
@@ -220,7 +199,7 @@ if(failures.length){
 	for(const line of [...new Set(failures)])console.error(`  ${line}`);
 	process.exit(4);
 }
-const literal = reports.flatMap(report => report.files).filter(file => file.kind === 'js' && file.fallback === 'no_vm_globs').length;
-console.log(`protect-build: estrogen ${version.text} protected ${relative(root, dir)} in ${((Date.now() - started) / 1000).toFixed(1)} s; ${literal ? `${literal} script(s) in the literal pool by no_vm_globs, every other script in the VM` : 'every script in the VM'}`);
+const totalJs = reports.flatMap(report => report.files).filter(file => file.kind === 'js').length;
+console.log(`protect-build: estrogen ${version.text} protected ${relative(root, dir)} in ${((Date.now() - started) / 1000).toFixed(1)} s (${totalJs} script(s) in literal-pool mode, bytecode VM off)`);
 const result = await runGate(dir);
 process.exit(result.failures.length ? 1 : 0);
