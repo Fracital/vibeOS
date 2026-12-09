@@ -170,7 +170,7 @@ export class LauncherPlugin {
 			await this.setProperty(name,properties[name]);
 		}
 		if(!this.items.length&&properties.items===undefined)this.buttonUpdate();
-		await this.startMonitor();
+		void this.startMonitor().catch(error=>console.error('Failed to start file monitor: '+String((error as Error)?.message??error)));
 	}
 
 	// the xfconf binding (xfconf-binding.c xfconf_g_property_channel_notify)
@@ -321,6 +321,22 @@ export class LauncherPlugin {
 		}
 	}
 
+	// Direct XDG lookup for a desktop ID before scanning the full garcon menu.
+	// Checks XDG_DATA_HOME and XDG_DATA_DIRS in priority order in parallel.
+	private async findDesktopFileById(desktopId: string): Promise<string | undefined> {
+		if (!desktopId || desktopId.includes('/')) return undefined;
+		const env = this.services.env;
+		const dataHome = (env.XDG_DATA_HOME || (env.HOME || '/home/user') + '/.local/share').replace(/\/+$/, '');
+		const dataDirs = (env.XDG_DATA_DIRS || '/usr/local/share:/usr/share')
+			.split(':')
+			.filter(Boolean)
+			.map(dir => dir.replace(/\/+$/, ''));
+		const dirs = [...new Set([dataHome, ...dataDirs])];
+		const candidates = dirs.map(dir => dir + '/applications/' + desktopId);
+		const hits = await Promise.all(candidates.map(async path => (await this.exists(path)) ? path : undefined));
+		return hits.find(path => path !== undefined);
+	}
+
 	// launcher_plugin_items_load (launcher.c:718)
 	async itemsLoad(array:readonly PanelConfigValue[]):Promise<void>{
 		const items:GarconItem[]=[];
@@ -336,12 +352,19 @@ export class LauncherPlugin {
 			if(item===undefined){
 				if(!desktopId)continue;
 				itemsModified=true;
-				pool??=await this.garconMenuPool();
-				const poolItem=pool.get(str);
-				if(poolItem){
-					item=(await this.itemLoad(poolItem.uri,previous)).item;
-					// not editable in the dialog, but it works
-					item??=poolItem.item;
+				const directPath=await this.findDesktopFileById(str);
+				if(directPath){
+					item=(await this.itemLoad(uriFromPath(directPath),previous)).item;
+					item??=await this.garconItemNew(directPath);
+				}
+				if(item===undefined){
+					pool??=await this.garconMenuPool();
+					const poolItem=pool.get(str);
+					if(poolItem){
+						item=(await this.itemLoad(poolItem.uri,previous)).item;
+						// not editable in the dialog, but it works
+						item??=poolItem.item;
+					}
 				}
 				if(item===undefined){pending.push({index:items.length,value:str});continue;}
 			}else if(locationChanged)itemsModified=true;
@@ -488,17 +511,21 @@ export class LauncherPlugin {
 
 	async snapshot():Promise<LauncherState>{
 		const urls:string[]=[];
-		const items:LauncherItemState[]=[];
-		for(const item of this.items){
-			items.push({
-				serial:item.serial,name:item.name,comment:item.comment,
-				icon:await this.icon(item.icon,this.iconSize,urls),
-				markup:itemMarkup(item.name,item.comment),
+		const items:LauncherItemState[]=await Promise.all(this.items.map(async item=>{
+			const [icon,dialogIcon,editable]=await Promise.all([
+				this.icon(item.icon,this.iconSize,urls),
 				// GTK_ICON_SIZE_DND
-				dialogIcon:await this.icon(item.icon,32,urls),
-				tooltip:item.file,uri:uriFromPath(item.file),editable:await this.itemIsEditable(item),
-			});
-		}
+				this.icon(item.icon,32,urls),
+				this.itemIsEditable(item),
+			]);
+			return {
+				serial:item.serial,name:item.name,comment:item.comment,
+				icon,
+				markup:itemMarkup(item.name,item.comment),
+				dialogIcon,
+				tooltip:item.file,uri:uriFromPath(item.file),editable,
+			};
+		}));
 		// keep the previous generation alive until the view has the new one
 		this.urls.push(urls);
 		while(this.urls.length>2)for(const id of this.urls.shift()!)this.services.fs.releaseUrl(id);

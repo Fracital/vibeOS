@@ -156,21 +156,16 @@ export class AppInfos {
 	// directory first, so mXdgDataDirs.front () is the first that exists
 	private async findXDGDirectories(): Promise<string[]> {
 		const dirSet = new Set<string>();
-		const topdirList: string[] = [];
-
+		const candidates: string[] = [];
 		for (let dir of this.dataDirs()) {
-			if (dir.endsWith('/'))
-				dir += 'applications/';
-			else
-				dir += '/applications/';
-
-			// ensure uniqueness and existing dirs
+			dir += dir.endsWith('/') ? 'applications/' : '/applications/';
 			if (!dirSet.has(dir)) {
 				dirSet.add(dir);
-				if (await this.isDir(dir)) topdirList.push(dir);
+				candidates.push(dir);
 			}
 		}
-		return topdirList;
+		const exists = await Promise.all(candidates.map(dir => this.isDir(dir)));
+		return candidates.filter((_, i) => exists[i]);
 	}
 
 	// g_find_program_for_path: an absolute or relative path is tested as is,
@@ -190,11 +185,12 @@ export class AppInfos {
 				const path = program.startsWith('/') || !workingDir ? program : workingDir + '/' + program;
 				return executable(path);
 			}
-			for (const dir of (this.services.env.PATH || '/bin:/usr/bin:.').split(':')) {
+			const dirs = (this.services.env.PATH || '/bin:/usr/bin:.').split(':');
+			const results = await Promise.all(dirs.map(dir => {
 				const base = dir === '' || dir === '.' ? workingDir ?? '.' : dir;
-				if (await executable(base.replace(/\/+$/, '') + '/' + program)) return true;
-			}
-			return false;
+				return executable(base.replace(/\/+$/, '') + '/' + program);
+			}));
+			return results.some(Boolean);
 		})();
 		this.programs.set(key, found);
 		return found;
@@ -248,20 +244,7 @@ export class AppInfos {
 		return { file, info: { entry, actions, actionNames, actionExecs }, name: localeString(file, 'Desktop Entry', 'Name', locale) };
 	}
 
-	async loadDesktopEntry(xdgDir: string, filename: string): Promise<void> {
-		if (!filename.endsWith('.desktop'))
-			return;
-
-		const id = pathBasename(filename, true);
-		const lowerId = toLowercase(id);
-		if (this.mAppInfoIds.get(lowerId) !== null)
-			return;
-
-		const path = xdgDir + filename;
-		const loaded = await this.newFromFilename(path);
-		if (loaded === null)
-			return;
-		// another load may have taken the id while this one read the file
+	private registerLoadedEntry(id: string, lowerId: string, path: string, loaded: { file: KeyFile; info: GDesktopAppInfo; name: string | null }): void {
 		if (this.mAppInfoIds.get(lowerId) !== null)
 			return;
 		const { file, info: gAppInfo } = loaded;
@@ -300,6 +283,22 @@ export class AppInfos {
 		}
 	}
 
+	async loadDesktopEntry(xdgDir: string, filename: string): Promise<void> {
+		if (!filename.endsWith('.desktop'))
+			return;
+
+		const id = pathBasename(filename, true);
+		const lowerId = toLowercase(id);
+		if (this.mAppInfoIds.get(lowerId) !== null)
+			return;
+
+		const path = xdgDir + filename;
+		const loaded = await this.newFromFilename(path);
+		if (loaded === null)
+			return;
+		this.registerLoadedEntry(id, lowerId, path, loaded);
+	}
+
 	// loadXDGDirectories over the garcon list: each top directory in order,
 	// and inside it the directories in the preorder ftw () visits them
 	async loadXDGDirectories(): Promise<void> {
@@ -322,7 +321,20 @@ export class AppInfos {
 			return { entry, top: top < 0 ? tops.length : top, rank: rank.get(dir) ?? Infinity, order, dir };
 		});
 		keyed.sort((a, b) => a.top - b.top || a.rank - b.rank || a.order - b.order);
-		for (const { entry, dir } of keyed) await this.loadDesktopEntry(dir, pathBasename(entry.path));
+		// Read and validate all .desktop files in parallel, then register in exact
+		// keyed order so directory precedence is unchanged.
+		const loadedList = await Promise.all(keyed.map(async ({ entry, dir }) => {
+			const filename = pathBasename(entry.path);
+			if (!filename.endsWith('.desktop')) return null;
+			const id = pathBasename(filename, true);
+			const lowerId = toLowercase(id);
+			const path = dir + filename;
+			const loaded = await this.newFromFilename(path);
+			return loaded ? { id, lowerId, path, loaded } : null;
+		}));
+		for (const item of loadedList) {
+			if (item) this.registerLoadedEntry(item.id, item.lowerId, item.path, item.loaded);
+		}
 	}
 
 	// loadDesktopEntry (dirname, basename) concatenates without a separator,

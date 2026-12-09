@@ -1,0 +1,10 @@
+Cursor Desktop Workbench (official upstream Linux x64 .deb)
+Version: 3.33.38
+Commit: a8bfc87b85413db79ee7568771c0de26b85f5150
+Upstream URL: https://downloads.cursor.com/production/a8bfc87b85413db79ee7568771c0de26b85f5150/linux/x64/deb/amd64/deb/cursor_3.33.38_amd64.deb
+Gzip SHA-256: 0196c01c84223d885652caa9626cc044462da58c3b645c8f0df8c4d41b7ad1b8
+Gzip size: 16665269 bytes (15.89 MiB)
+Uncompressed ASAR size: 60841127 bytes (58.02 MiB)
+Parts (1): desktop.asar.gz (15.89 MiB)
+Staged files: 280
+Staged extensions (33): theme-cursor, theme-defaults, theme-seti, theme-monokai, javascript, typescript-basics, html, css, json, markdown-basics, python, shellscript, rust, go, yaml, xml, diff, docker, ini, sql, java, lua, php, ruby, scss, less, bat, powershell, make, log, emmet, configuration-editing, merge-conflict

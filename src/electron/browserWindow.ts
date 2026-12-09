@@ -2048,25 +2048,6 @@ export class BrowserWindow extends EventEmitterShim {
 		this.webContents.emit('did-start-loading');
 
 		if (/^https?:\/\//i.test(url)) {
-			// Route Claude Desktop's claude.ai webview to the local Claude UI backed by
-			// claudeDesktopShim + puterAiBackend instead of hitting Cloudflare Turnstile.
-			if (
-				this.appId === 'claude' &&
-				/^https?:\/\/([a-z0-9-]+\.)?claude\.(ai|com)(\/|$)/i.test(url) &&
-				typeof window !== 'undefined'
-			) {
-				const localClaudeUrl = new URL('/electron-apps/claude/app/index.html', window.location.origin).href;
-				for (const other of activeWindows) {
-					if (other !== this && !other.destroyed && other.appId === 'claude' && other.currentUrl === localClaudeUrl) {
-						other.focus();
-						this.close();
-						return;
-					}
-				}
-				url = localClaudeUrl;
-				this.currentUrl = localClaudeUrl;
-				this.title = 'Claude';
-			}
 			if (this.desktopWindow) {
 				this.closeWindowForReplacement();
 			}
@@ -2257,20 +2238,6 @@ export class BrowserWindow extends EventEmitterShim {
 		if (this.destroyed) return;
 		const norm = normalizePosixPath(filePath);
 		this.currentUrl = `file://${norm}`;
-
-		if (this.appId === 'claude' && norm.includes('main_window/index.html') && typeof window !== 'undefined') {
-			const localClaudeUrl = new URL('/electron-apps/claude/app/index.html', window.location.origin).href;
-			for (const other of activeWindows) {
-				if (other !== this && !other.destroyed && other.appId === 'claude' && other.currentUrl === localClaudeUrl) {
-					other.focus();
-					this.close();
-					return;
-				}
-			}
-			this.title = 'Claude';
-			await this.loadURL(localClaudeUrl);
-			return;
-		}
 
 		if (this.asar) {
 			let rel = norm.replace(/^\/+/, '');

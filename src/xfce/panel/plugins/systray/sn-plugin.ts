@@ -184,16 +184,24 @@ export class SnPlugin {
 	async snapshot(): Promise<SnState> {
 		const buttons: SnButtonState[] = [];
 		this.box.forall(button => buttons.push(button.snapshot()));
-		const apps = await this.applications();
+		const known = [...this.config.getKnownItems(SnItemType.Default)];
+		const knownLegacy = [...this.config.getKnownItems(SnItemType.Legacy)];
+		const apps = known.length > 0 || knownLegacy.length > 0 ? await this.applications() : [];
+		const [items, legacyItems] = apps.length > 0 || known.length > 0 || knownLegacy.length > 0
+			? await Promise.all([
+				snDialogUpdateNames(this.config, SnItemType.Default, apps, this.services.icons, this.scale),
+				snDialogUpdateNames(this.config, SnItemType.Legacy, apps, this.services.icons, this.scale),
+			])
+			: [[], []];
 		return {
 			haveDbusmenu: this.haveDbusmenu,
 			buttons,
-			known: [...this.config.getKnownItems(SnItemType.Default)],
+			known,
 			hidden: this.config.getProperty('hidden-items') as string[],
-			knownLegacy: [...this.config.getKnownItems(SnItemType.Legacy)],
+			knownLegacy,
 			hiddenLegacy: this.config.getProperty('hidden-legacy-items') as string[],
-			items: await snDialogUpdateNames(this.config, SnItemType.Default, apps, this.services.icons, this.scale),
-			legacyItems: await snDialogUpdateNames(this.config, SnItemType.Legacy, apps, this.services.icons, this.scale),
+			items,
+			legacyItems,
 		};
 	}
 

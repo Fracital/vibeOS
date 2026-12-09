@@ -1712,7 +1712,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			genericName: 'AI Assistant',
 			comment: 'Desktop application for Claude.ai and Anthropic API',
 			icon: '/electron-apps/claude/icon.png',
-			categories: ['Development', 'Office'],
+			categories: ['Development', 'IDE'],
 			keywords: ['ai', 'chat', 'assistant', 'anthropic', 'claude', 'code', 'llm'],
 			launch: (args) => {
 				void import('../electron/claudeDesktopShim').then(({ launchClaudeDesktop }) =>

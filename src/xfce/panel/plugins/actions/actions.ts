@@ -58,14 +58,16 @@ function commandLineArgv(command: string): string[] {
 // g_find_program_in_path over the guest filesystem
 async function findProgramInPath(name: string, services: Pick<PlatformServices, 'env' | 'fs'>): Promise<string | undefined> {
 	const dirs = (services.env.PATH ?? '/usr/local/bin:/usr/bin:/bin').split(':');
-	for (const dir of dirs) {
+	const results = await Promise.all(dirs.map(async dir => {
 		const path = (dir || '.').replace(/\/$/, '') + '/' + name;
 		try {
 			const info = await services.fs.stat(path);
-			if (!info.directory && info.executable !== false) return path;
-		} catch { /* absent */ }
-	}
-	return undefined;
+			return !info.directory && info.executable !== false ? path : undefined;
+		} catch {
+			return undefined;
+		}
+	}));
+	return results.find(path => path !== undefined);
 }
 
 interface ActionTimeout { entry: ActionEntry; timeLeft: number; unattended: boolean; timer?: ReturnType<typeof setInterval>; finish(accept: boolean): void }
@@ -247,32 +249,52 @@ export class ActionsPlugin {
 	async actionsAllowed(): Promise<number> {
 		const find = (name: string) => findProgramInPath(name, this.services);
 		let mask: number = ActionType.Separator;
-		if (await find('xflock4')) {
+		if (this.proxy) {
+			mask |= ActionType.Logout | ActionType.LogoutDialog | ActionType.SwitchUser;
+			const [xflock4, canShutdown, canRestart, canSuspend, canHibernate, canHybridSleep] = await Promise.all([
+				find('xflock4'),
+				this.dbusCan('CanShutdown'),
+				this.dbusCan('CanRestart'),
+				this.dbusCan('CanSuspend'),
+				this.dbusCan('CanHibernate'),
+				this.dbusCan('CanHybridSleep'),
+			]);
+			if (xflock4) {
+				mask |= ActionType.LockScreen;
+				this.lockSessionCmd = 'xflock4';
+			}
+			if (canShutdown) mask |= ActionType.Shutdown;
+			if (canRestart) mask |= ActionType.Restart;
+			if (canSuspend) mask |= ActionType.Suspend;
+			if (canHibernate) mask |= ActionType.Hibernate;
+			if (canHybridSleep) mask |= ActionType.HybridSleep;
+			return mask;
+		}
+		const [xflock4, loginctl, dmTool, gdmflexiserver, shutdown, systemctl] = await Promise.all([
+			find('xflock4'),
+			find('loginctl'),
+			find('dm-tool'),
+			find('gdmflexiserver'),
+			find('shutdown'),
+			find('systemctl'),
+		]);
+		if (xflock4) {
 			mask |= ActionType.LockScreen;
 			this.lockSessionCmd = 'xflock4';
 		}
-		if (this.proxy) {
-			mask |= ActionType.Logout | ActionType.LogoutDialog | ActionType.SwitchUser;
-			if (await this.dbusCan('CanShutdown')) mask |= ActionType.Shutdown;
-			if (await this.dbusCan('CanRestart')) mask |= ActionType.Restart;
-			if (await this.dbusCan('CanSuspend')) mask |= ActionType.Suspend;
-			if (await this.dbusCan('CanHibernate')) mask |= ActionType.Hibernate;
-			if (await this.dbusCan('CanHybridSleep')) mask |= ActionType.HybridSleep;
-			return mask;
-		}
-		if (await find('loginctl')) {
+		if (loginctl) {
 			mask |= ActionType.LockScreen | ActionType.Logout;
 			this.lockSessionCmd = 'loginctl lock-session';
 		}
-		if (await find('dm-tool')) {
+		if (dmTool) {
 			mask |= ActionType.SwitchUser;
 			this.switchUserCmd = 'dm-tool switch-to-greeter';
-		} else if (await find('gdmflexiserver')) {
+		} else if (gdmflexiserver) {
 			mask |= ActionType.SwitchUser;
 			this.switchUserCmd = 'gdmflexiserver';
 		}
-		if (await find('shutdown')) mask |= ActionType.Shutdown | ActionType.Restart;
-		if (await find('systemctl')) mask |= ActionType.Suspend;
+		if (shutdown) mask |= ActionType.Shutdown | ActionType.Restart;
+		if (systemctl) mask |= ActionType.Suspend;
 		return mask;
 	}
 
@@ -321,9 +343,13 @@ export class ActionsPlugin {
 	private async actionItem(name: string, allowed: number): Promise<ActionItem | undefined> {
 		const entry = actionsPluginLookupEntry(name);
 		if (!entry) return undefined;
+		const [icon, menuIcon] = await Promise.all([
+			this.lookupIcon(entry, this.iconSize),
+			this.lookupIcon(entry, 16),
+		]);
 		return {
 			name: entry.name, type: entry.type, label: entry.displayName, mnemonic: entry.mnemonic,
-			icon: await this.lookupIcon(entry, this.iconSize), menuIcon: await this.lookupIcon(entry, 16),
+			icon, menuIcon,
 			allowed: (allowed & entry.type) !== 0,
 		};
 	}
@@ -377,14 +403,13 @@ export class ActionsPlugin {
 		this.packQueue = this.packQueue.then(async () => {
 			if (this.disposed) return undefined;
 			if (this.items === undefined) this.items = actionsPluginDefaultArray();
-			const allowed = await this.actionsAllowed();
-			const items: ActionItem[] = [];
-			for (const name of this.items) {
-				if (!name.startsWith('+')) continue;
-				const item = await this.actionItem(name.slice(1), allowed);
-				if (item) items.push(item);
-			}
-			const title = this.type === AppearanceType.Menu ? await this.title() : '';
+			const visibleNames = this.items.filter(name => name.startsWith('+')).map(name => name.slice(1));
+			const [allowed, title] = await Promise.all([
+				this.actionsAllowed(),
+				this.type === AppearanceType.Menu ? this.title() : Promise.resolve(''),
+			]);
+			const resolved = await Promise.all(visibleNames.map(name => this.actionItem(name, allowed)));
+			const items = resolved.filter((item): item is ActionItem => item !== undefined);
 			this.state = { appearance: this.type, title, items, rows: actionsConfigureRows(this.items) };
 			return this.state;
 		}).catch(error => { console.warn('actions: pack', error); return undefined; });

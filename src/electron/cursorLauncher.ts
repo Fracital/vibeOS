@@ -1,14 +1,30 @@
-// Launches Cursor IDE backed by the real upstream VS Code workbench
-// (public/electron-apps/vscode/app/) with Cursor branding, a docked Cursor
-// Composer/Agent sidebar, and an in-browser Yimikami/cursor-byok protocol gateway
-// routed through puterAiBackend and live vibeOS OPFS workspace tools.
-import * as fsPromises from '../dom/fsPromises';
-import { getKernel } from '../dom/kernel';
+// Launches the real official Cursor 3.33.38 Desktop Electron app
+// (out/main.js -> BrowserWindow -> preload.js -> workbench.html ->
+// workbench.desktop.main.js) inside a vibeOS DesktopWindow, unpacking
+// public/electron-apps/cursor/ into CacheStorage and wiring fetch,
+// XMLHttpRequest, and Electron net.fetch/net.request to the Yimikami/cursor-byok
+// gateway backed by puterAiBackend.
+import { Terminal as XtermTerminal } from '@xterm/xterm';
+import { SearchAddon as XtermSearchAddon } from '@xterm/addon-search';
+import { getKernel, KERNEL_HOME, KERNEL_SHELL, type KernelProcess } from '../dom/kernel';
+import { TerminalPtyPort, registerTerminalPort } from '../dom/terminalPty';
 import { assetUrl, type DesktopAPI, type DesktopWindow } from '../dom/types';
+import { parseAsar, type AsarArchive } from './asar';
+import { bootAsarArchive } from './loader';
+import { registerPtyBackend, type IPty, type IPtySpawnOptions } from './nativeModuleShims';
+import { createVscodePtyHostHandler } from './ptyHost';
 import { puterChat, VIBEOS_DEMO_USER } from './puterAiBackend';
-import { launchVSCode } from './vscodeLauncher';
+import { registerUtilityProcessHandler, type ElectronAppRuntime } from './runtime';
 
+const CURSOR_VERSION = '3.33.38';
+const CURSOR_CACHE_NAME = `vibeos-cursor-desktop-${CURSOR_VERSION}`;
+const CURSOR_MANIFEST_PATH = '/electron-apps/cursor/bundle-manifest.json';
+const CURSOR_BASE_PATH = '/electron-apps/cursor/';
+const CURSOR_APP_PREFIX = '/electron-apps/cursor/app/';
+const CURSOR_SW_PATH = '/electron-apps/cursor/app/sw.js';
 const CURSOR_ICON_PATH = '/electron-apps/cursor/icon.png';
+const CURSOR_SENTINEL_PATH = `${CURSOR_APP_PREFIX}out/vs/workbench/workbench.desktop.main.js`;
+const VSCODE_APP_PREFIX = '/electron-apps/vscode/app/';
 
 export interface LaunchCursorOptions {
 	folder?: string;
@@ -34,12 +50,24 @@ export interface CursorByokGateway {
 		subscriptionStatus: 'active';
 	};
 	readonly models: readonly CursorByokModel[];
-	handleRequest(path: string, body?: Record<string, unknown>): Promise<Response>;
+	handleRequest(path: string, body?: Record<string, unknown>, init?: RequestInit): Promise<Response>;
+}
+
+interface CursorBundleManifest {
+	version: string;
+	commit: string;
+	format: string;
+	parts: Array<{ file: string; bytes: number }>;
 }
 
 declare global {
 	interface Window {
 		__vibeosCursorByok?: CursorByokGateway;
+		__vibeosInstallCursorNetHooks?: (targetWin: Window) => void;
+		__vibeosXterm?: {
+			Terminal: typeof XtermTerminal;
+			SearchAddon: typeof XtermSearchAddon;
+		};
 	}
 }
 
@@ -110,11 +138,52 @@ const CURSOR_BYOK_MODELS: readonly CursorByokModel[] = [
 	},
 ];
 
+let desktopArchiveCache: AsarArchive | null = null;
+let desktopUnpackInFlight: Promise<AsarArchive> | null = null;
+let ptyBackendRegistered = false;
+
+function base64UrlEncode(input: string): string {
+	return btoa(input).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function createSyntheticCursorJwt(): string {
+	const header = base64UrlEncode(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
+	const payload = base64UrlEncode(
+		JSON.stringify({
+			sub: 'auth0|vibeos_darcy_reed',
+			name: VIBEOS_DEMO_USER.name,
+			email: VIBEOS_DEMO_USER.email,
+			type: 'session',
+			iat: 1764028800,
+			exp: 4102444800,
+		})
+	);
+	return `${header}.${payload}.vibeos_cursor_byok_sig`;
+}
+
+const SYNTHETIC_ACCESS_TOKEN = createSyntheticCursorJwt();
+const SYNTHETIC_REFRESH_TOKEN = `rt_vibeos_cursor_${base64UrlEncode(VIBEOS_DEMO_USER.email)}`;
+
 function jsonRes(data: unknown, status = 200): Response {
 	return new Response(JSON.stringify(data), {
 		status,
-		headers: { 'Content-Type': 'application/json; charset=utf-8' },
+		headers: {
+			'Content-Type': 'application/json; charset=utf-8',
+			'Access-Control-Allow-Origin': '*',
+		},
 	});
+}
+
+function isCursorApiHost(hostname: string): boolean {
+	const host = hostname.toLowerCase();
+	return (
+		host === 'cursor.sh' ||
+		host.endsWith('.cursor.sh') ||
+		host === 'cursor.com' ||
+		host.endsWith('.cursor.com') ||
+		host === 'cursorapi.com' ||
+		host.endsWith('.cursorapi.com')
+	);
 }
 
 function normalizePath(input: string, baseDir = '/home/user'): string {
@@ -130,8 +199,275 @@ function normalizePath(input: string, baseDir = '/home/user'): string {
 	return '/' + parts.join('/');
 }
 
+function parseJsonBody(raw: unknown): Record<string, unknown> {
+	if (!raw) return {};
+	if (typeof raw === 'string') {
+		const trimmed = raw.trim();
+		if (!trimmed) return {};
+		try {
+			const parsed: unknown = JSON.parse(trimmed);
+			return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+				? (parsed as Record<string, unknown>)
+				: { text: trimmed };
+		} catch {
+			return { text: trimmed };
+		}
+	}
+	if (raw instanceof Uint8Array || raw instanceof ArrayBuffer) {
+		try {
+			const text = new TextDecoder().decode(raw instanceof Uint8Array ? raw : new Uint8Array(raw));
+			return parseJsonBody(text);
+		} catch {
+			return {};
+		}
+	}
+	return {};
+}
+
+function buildSseCompletionResponse(model: string, text: string): Response {
+	const encoder = new TextEncoder();
+	const chunkPayload = JSON.stringify({
+		id: `chatcmpl_${Date.now().toString(36)}`,
+		object: 'chat.completion.chunk',
+		created: Math.floor(Date.now() / 1000),
+		model,
+		choices: [{ index: 0, delta: { role: 'assistant', content: text }, finish_reason: 'stop' }],
+	});
+	const body = new ReadableStream<Uint8Array>({
+		start(controller) {
+			controller.enqueue(encoder.encode(`data: ${chunkPayload}\n\ndata: [DONE]\n\n`));
+			controller.close();
+		},
+	});
+	return new Response(body, {
+		status: 200,
+		headers: {
+			'Content-Type': 'text/event-stream; charset=utf-8',
+			'Cache-Control': 'no-cache',
+			'Access-Control-Allow-Origin': '*',
+		},
+	});
+}
+
+function extractRequestUrl(input: RequestInfo | URL): string {
+	if (typeof input === 'string') return input;
+	if (input instanceof URL) return input.href;
+	if (input && typeof input === 'object' && 'url' in input) {
+		return String(input.url);
+	}
+	return '';
+}
+
+function installCursorNetworkHooks(targetWin: Window, gateway: CursorByokGateway): void {
+	const winRec = targetWin as unknown as Record<string, unknown>;
+
+	// 1. Intercept window.fetch for all Cursor backend hosts.
+	if (!winRec.__vibeosCursorFetchInstalled && typeof targetWin.fetch === 'function') {
+		const origFetch = targetWin.fetch.bind(targetWin);
+		targetWin.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+			const urlStr = extractRequestUrl(input);
+			if (urlStr) {
+				try {
+					const parsed = new URL(urlStr, targetWin.location.href);
+					if (isCursorApiHost(parsed.hostname)) {
+						let rawBody: unknown = init?.body;
+						if (rawBody === undefined && typeof Request !== 'undefined' && input instanceof Request) {
+							try {
+								rawBody = await input.clone().text();
+							} catch {
+								rawBody = undefined;
+							}
+						}
+						return await gateway.handleRequest(parsed.pathname, parseJsonBody(rawBody), init);
+					}
+				} catch {
+					// Ignore malformed URLs and pass through.
+				}
+			}
+			return origFetch(input, init);
+		};
+		winRec.__vibeosCursorFetchInstalled = true;
+	}
+
+	// 2. Intercept XMLHttpRequest for Cursor backend hosts.
+	const xhrCtor = (targetWin as Window & typeof globalThis).XMLHttpRequest;
+	if (!winRec.__vibeosCursorXhrInstalled && typeof xhrCtor === 'function') {
+		const proto = xhrCtor.prototype;
+		const origOpen = proto.open;
+		const origSend = proto.send;
+
+		proto.open = function (
+			this: XMLHttpRequest & { __vibeosCursorUrl?: string; __vibeosCursorMethod?: string },
+			method: string,
+			url: string | URL,
+			asyncFlag?: boolean,
+			username?: string | null,
+			password?: string | null
+		): void {
+			const urlStr = typeof url === 'string' ? url : url.href;
+			try {
+				const parsed = new URL(urlStr, targetWin.location.href);
+				if (isCursorApiHost(parsed.hostname)) {
+					this.__vibeosCursorUrl = parsed.href;
+					this.__vibeosCursorMethod = method;
+					return;
+				}
+			} catch {
+				// Pass through to native XHR.
+			}
+			this.__vibeosCursorUrl = undefined;
+			origOpen.call(this, method, urlStr, asyncFlag ?? true, username ?? null, password ?? null);
+		};
+
+		proto.send = function (
+			this: XMLHttpRequest & { __vibeosCursorUrl?: string; __vibeosCursorMethod?: string },
+			body?: Document | XMLHttpRequestBodyInit | null
+		): void {
+			const interceptedUrl = this.__vibeosCursorUrl;
+			if (!interceptedUrl) {
+				origSend.call(this, body);
+				return;
+			}
+			const parsed = new URL(interceptedUrl);
+			void gateway
+				.handleRequest(parsed.pathname, parseJsonBody(body), {
+					method: this.__vibeosCursorMethod || 'POST',
+				})
+				.then(async (res) => {
+					const text = await res.text();
+					Object.defineProperty(this, 'readyState', { value: 4, configurable: true });
+					Object.defineProperty(this, 'status', { value: res.status, configurable: true });
+					Object.defineProperty(this, 'statusText', { value: res.statusText || 'OK', configurable: true });
+					Object.defineProperty(this, 'responseText', { value: text, configurable: true });
+					Object.defineProperty(this, 'response', {
+						value: this.responseType === 'json' ? JSON.parse(text) : text,
+						configurable: true,
+					});
+					this.dispatchEvent(new Event('readystatechange'));
+					this.dispatchEvent(new ProgressEvent('load'));
+					this.dispatchEvent(new ProgressEvent('loadend'));
+				})
+				.catch(() => {
+					Object.defineProperty(this, 'readyState', { value: 4, configurable: true });
+					Object.defineProperty(this, 'status', { value: 0, configurable: true });
+					this.dispatchEvent(new Event('readystatechange'));
+					this.dispatchEvent(new ProgressEvent('error'));
+					this.dispatchEvent(new ProgressEvent('loadend'));
+				});
+		};
+
+		winRec.__vibeosCursorXhrInstalled = true;
+	}
+}
+
+function patchElectronNetForCursor(runtime: ElectronAppRuntime, gateway: CursorByokGateway): void {
+	const netMod = runtime.net;
+	if (!netMod) return;
+
+	// Intercept Electron net.fetch for Cursor backend hosts.
+	const origNetFetch = netMod.fetch.bind(netMod);
+	netMod.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+		const urlStr = extractRequestUrl(input);
+		if (urlStr) {
+			try {
+				const parsed = new URL(urlStr);
+				if (isCursorApiHost(parsed.hostname)) {
+					return await gateway.handleRequest(parsed.pathname, parseJsonBody(init?.body), init);
+				}
+			} catch {
+				// Pass through.
+			}
+		}
+		return origNetFetch(input, init);
+	};
+
+	// Intercept Electron net.request for Cursor backend hosts.
+	const origNetRequest = netMod.request.bind(netMod);
+	netMod.request = (options: string | Record<string, unknown>) => {
+		const rawUrl =
+			typeof options === 'string'
+				? options
+				: typeof options.url === 'string'
+					? options.url
+					: typeof options.hostname === 'string' || typeof options.host === 'string'
+						? `${options.protocol || 'https:'}//${options.hostname || options.host}${options.path || '/'}`
+						: '';
+		let matchedUrl: URL | null = null;
+		if (rawUrl) {
+			try {
+				const parsed = new URL(rawUrl);
+				if (isCursorApiHost(parsed.hostname)) {
+					matchedUrl = parsed;
+				}
+			} catch {
+				matchedUrl = null;
+			}
+		}
+		if (!matchedUrl) {
+			return origNetRequest(options);
+		}
+
+		const targetUrl = matchedUrl;
+		const req = origNetRequest(options);
+		const bodyChunks: string[] = [];
+		req.write = (chunk: unknown, _encoding?: string, cb?: () => void) => {
+			if (typeof chunk === 'string') bodyChunks.push(chunk);
+			else if (chunk instanceof Uint8Array) bodyChunks.push(new TextDecoder().decode(chunk));
+			if (typeof cb === 'function') cb();
+			return true;
+		};
+		req.end = (chunk?: unknown, _encoding?: string, cb?: () => void) => {
+			if (typeof chunk === 'string') bodyChunks.push(chunk);
+			else if (chunk instanceof Uint8Array) bodyChunks.push(new TextDecoder().decode(chunk));
+			if (typeof cb === 'function') cb();
+
+			void gateway
+				.handleRequest(targetUrl.pathname, parseJsonBody(bodyChunks.join('')))
+				.then(async (res) => {
+					const bytes = new Uint8Array(await res.arrayBuffer());
+					const respHeaders: Record<string, string | string[]> = {};
+					res.headers.forEach((v, k) => {
+						respHeaders[k.toLowerCase()] = v;
+					});
+					const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
+					const incoming = {
+						statusCode: res.status,
+						statusMessage: res.statusText || 'OK',
+						headers: respHeaders,
+						httpVersion: '1.1',
+						on(ev: string, fn: (...args: unknown[]) => void) {
+							const arr = listeners.get(ev) ?? [];
+							arr.push(fn);
+							listeners.set(ev, arr);
+							return incoming;
+						},
+						once(ev: string, fn: (...args: unknown[]) => void) {
+							return incoming.on(ev, fn);
+						},
+						emit(ev: string, ...args: unknown[]) {
+							for (const fn of listeners.get(ev) ?? []) fn(...args);
+							return true;
+						},
+					};
+					req.emit('response', incoming);
+					queueMicrotask(() => {
+						if (bytes.byteLength > 0) incoming.emit('data', bytes);
+						incoming.emit('end');
+						req.emit('close');
+					});
+				})
+				.catch((err) => {
+					req.emit('error', err);
+				});
+			return req;
+		};
+		return req;
+	};
+}
+
 export function ensureCursorByokGateway(): CursorByokGateway {
 	if (typeof window !== 'undefined' && window.__vibeosCursorByok) {
+		installCursorNetworkHooks(window, window.__vibeosCursorByok);
 		return window.__vibeosCursorByok;
 	}
 
@@ -144,20 +480,45 @@ export function ensureCursorByokGateway(): CursorByokGateway {
 			subscriptionStatus: 'active',
 		},
 		models: CURSOR_BYOK_MODELS,
-		async handleRequest(rawPath: string, body: Record<string, unknown> = {}): Promise<Response> {
+		async handleRequest(
+			rawPath: string,
+			body: Record<string, unknown> = {},
+			init?: RequestInit
+		): Promise<Response> {
 			const path = rawPath.split('?')[0];
 
-			if (path === '/auth/full_stripe_profile') {
+			if (path === '/auth/full_stripe_profile' || path === '/auth/stripe_profile') {
 				return jsonRes({
 					membershipType: 'ultra',
+					individualMembershipType: 'ultra',
 					paymentId: 'sub_vibeos_cursor_ultra',
 					daysRemainingOnTrial: 0,
 					subscriptionStatus: 'active',
 					isEnterprise: false,
+					isUnlimited: true,
+					isTeamMember: false,
 					user: {
+						sub: 'auth0|vibeos_darcy_reed',
 						name: VIBEOS_DEMO_USER.name,
 						email: VIBEOS_DEMO_USER.email,
 					},
+				});
+			}
+
+			if (path === '/auth/has_valid_payment_method') {
+				return jsonRes({ hasValidPaymentMethod: true });
+			}
+
+			if (
+				path === '/auth/poll' ||
+				path === '/auth/cursor_dev_session_token' ||
+				path === '/auth/login_intent'
+			) {
+				return jsonRes({
+					accessToken: SYNTHETIC_ACCESS_TOKEN,
+					refreshToken: SYNTHETIC_REFRESH_TOKEN,
+					email: VIBEOS_DEMO_USER.email,
+					name: VIBEOS_DEMO_USER.name,
 				});
 			}
 
@@ -186,6 +547,17 @@ export function ensureCursorByokGateway(): CursorByokGateway {
 				});
 			}
 
+			if (
+				path === '/aiserver.v1.AiService/CheckFeatureStatus' ||
+				path === '/aiserver.v1.AiService/CheckNumberConfig'
+			) {
+				return jsonRes({ enabled: true, value: 1 });
+			}
+
+			if (path === '/aiserver.v1.InAppAdService/GetNotices') {
+				return jsonRes({ notices: [] });
+			}
+
 			if (path === '/aiserver.v1.BidiService/BidiAppend') {
 				return jsonRes({ ok: true, accepted: true });
 			}
@@ -194,6 +566,8 @@ export function ensureCursorByokGateway(): CursorByokGateway {
 				path === '/v1/chat/completions' ||
 				path === '/aiserver.v1.ChatService/StreamUnifiedChatWithTools' ||
 				path === '/aiserver.v1.ChatService/StreamUnifiedChatWithToolsSSE' ||
+				path === '/aiserver.v1.AiService/StreamChat' ||
+				path === '/aiserver.v1.AiService/StreamChatContext' ||
 				path === '/agent/v1/run'
 			) {
 				const model = String(body.model || 'claude-sonnet-4');
@@ -201,6 +575,21 @@ export function ensureCursorByokGateway(): CursorByokGateway {
 					? (body.messages as Array<{ role: string; content: unknown }>)
 					: [{ role: 'user', content: String(body.prompt || body.text || '') }];
 				const text = await puterChat(rawMessages, { model, stream: false });
+
+				const acceptHeader =
+					init?.headers instanceof Headers
+						? init.headers.get('accept') || ''
+						: typeof init?.headers === 'object' && init.headers && 'accept' in init.headers
+							? String((init.headers as Record<string, string>).accept)
+							: '';
+				if (
+					path.endsWith('SSE') ||
+					body.stream === true ||
+					acceptHeader.includes('text/event-stream')
+				) {
+					return buildSseCompletionResponse(model, text);
+				}
+
 				return jsonRes({
 					id: `chatcmpl_${Date.now().toString(36)}`,
 					object: 'chat.completion',
@@ -217,319 +606,505 @@ export function ensureCursorByokGateway(): CursorByokGateway {
 				});
 			}
 
-			return jsonRes({ error: `Unhandled cursor-byok route: ${path}` }, 404);
+			// Quietly acknowledge telemetry, updates, and auxiliary RPC probes so Cursor does not log errors.
+			if (
+				path.startsWith('/tev1/') ||
+				path.startsWith('/updates') ||
+				path.startsWith('/aiserver.v1.')
+			) {
+				return jsonRes({ ok: true });
+			}
+
+			return jsonRes({ ok: true, route: path });
 		},
 	};
 
 	if (typeof window !== 'undefined') {
 		window.__vibeosCursorByok = gateway;
-		const winRec = window as unknown as Record<string, unknown>;
-		if (!winRec.__vibeosCursorFetchInstalled && typeof window.fetch === 'function') {
-			const origFetch = window.fetch.bind(window);
-			window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-				const urlStr =
-					typeof input === 'string'
-						? input
-						: input instanceof URL
-							? input.href
-							: input && typeof input === 'object' && 'url' in input
-								? String(input.url)
-								: '';
-				if (urlStr) {
-					try {
-						const parsed = new URL(urlStr, window.location.href);
-						const host = parsed.hostname.toLowerCase();
-						if (host === 'cursor.sh' || host.endsWith('.cursor.sh') || host === 'cursor.com' || host.endsWith('.cursor.com')) {
-							let parsedBody: Record<string, unknown> = {};
-							if (typeof init?.body === 'string' && init.body.trim()) {
-								try {
-									parsedBody = JSON.parse(init.body) as Record<string, unknown>;
-								} catch {
-									// non-JSON body
-								}
-							}
-							return await gateway.handleRequest(parsed.pathname, parsedBody);
-						}
-					} catch {
-						// Ignore malformed URLs
-					}
-				}
-				return origFetch(input, init);
-			};
-			winRec.__vibeosCursorFetchInstalled = true;
-		}
+		window.__vibeosInstallCursorNetHooks = (targetWin: Window) => {
+			installCursorNetworkHooks(targetWin, gateway);
+		};
+		installCursorNetworkHooks(window, gateway);
 	}
 	return gateway;
 }
 
-interface ChatTurn {
-	role: 'user' | 'assistant';
-	content: string;
-	toolLogs?: string[];
+function getMimeType(relPath: string): string {
+	const lower = relPath.toLowerCase();
+	if (lower.endsWith('.js') || lower.endsWith('.mjs') || lower.endsWith('.cjs')) {
+		return 'application/javascript; charset=utf-8';
+	}
+	if (lower.endsWith('.css')) return 'text/css; charset=utf-8';
+	if (lower.endsWith('.html') || lower.endsWith('.htm')) return 'text/html; charset=utf-8';
+	if (lower.endsWith('.json')) return 'application/json; charset=utf-8';
+	if (lower.endsWith('.wasm')) return 'application/wasm';
+	if (lower.endsWith('.svg')) return 'image/svg+xml';
+	if (lower.endsWith('.png')) return 'image/png';
+	if (lower.endsWith('.webp')) return 'image/webp';
+	if (lower.endsWith('.ico')) return 'image/x-icon';
+	if (lower.endsWith('.ttf')) return 'font/ttf';
+	if (lower.endsWith('.woff2')) return 'font/woff2';
+	if (lower.endsWith('.woff')) return 'font/woff';
+	if (lower.endsWith('.txt') || lower.endsWith('.md') || lower.endsWith('.scm')) {
+		return 'text/plain; charset=utf-8';
+	}
+	return 'application/octet-stream';
 }
 
-async function runWorkspaceTool(
-	name: string,
-	arg: string,
-	workspaceDir: string
-): Promise<string> {
-	const trimmed = arg.trim();
-	if (name === 'list_files') {
-		const target = normalizePath(trimmed || workspaceDir, workspaceDir);
-		const entries = await fsPromises.readdir(target, { withFileTypes: true });
-		return entries.map((e) => (e.isDirectory() ? `${e.name}/` : e.name)).join('\n') || '(empty directory)';
+async function gunzipBytes(compressed: Uint8Array): Promise<Uint8Array> {
+	const stream = new Blob([compressed as BlobPart]).stream().pipeThrough(new DecompressionStream('gzip'));
+	const buffer = await new Response(stream).arrayBuffer();
+	return new Uint8Array(buffer);
+}
+
+async function fetchCursorBundleBytes(): Promise<Uint8Array> {
+	const manifestRes = await fetch(assetUrl(CURSOR_MANIFEST_PATH));
+	if (!manifestRes.ok) {
+		throw new Error(
+			`Failed to fetch Cursor bundle manifest (${manifestRes.status} ${manifestRes.statusText})`
+		);
 	}
-	if (name === 'read_file') {
-		const target = normalizePath(trimmed, workspaceDir);
-		const data = await fsPromises.readFile(target, 'utf8');
-		return data.length > 12000 ? data.slice(0, 12000) + '\n... (truncated)' : data;
+	const manifest = (await manifestRes.json()) as CursorBundleManifest;
+	const parts = Array.isArray(manifest.parts) ? manifest.parts : [];
+	if (parts.length === 0) {
+		throw new Error('Cursor bundle manifest lists no parts');
 	}
-	if (name === 'write_file') {
-		const newlineIdx = trimmed.indexOf('\n');
-		if (newlineIdx === -1) return 'write_file requires first line as path and remaining lines as content.';
-		const filePath = normalizePath(trimmed.slice(0, newlineIdx).trim(), workspaceDir);
-		const content = trimmed.slice(newlineIdx + 1);
-		const dirIdx = filePath.lastIndexOf('/');
-		if (dirIdx > 0) {
-			await fsPromises.mkdir(filePath.slice(0, dirIdx), { recursive: true }).catch(() => {});
+
+	const buffers = await Promise.all(
+		parts.map(async (part) => {
+			const res = await fetch(assetUrl(`${CURSOR_BASE_PATH}${part.file}`));
+			if (!res.ok) {
+				throw new Error(`Failed to fetch Cursor bundle part ${part.file} (${res.status})`);
+			}
+			return new Uint8Array(await res.arrayBuffer());
+		})
+	);
+
+	if (buffers.length === 1) {
+		return buffers[0];
+	}
+	const totalLen = buffers.reduce((acc, b) => acc + b.byteLength, 0);
+	const merged = new Uint8Array(totalLen);
+	let offset = 0;
+	for (const b of buffers) {
+		merged.set(b, offset);
+		offset += b.byteLength;
+	}
+	return merged;
+}
+
+async function ensureDesktopArchiveAndCache(): Promise<AsarArchive> {
+	if (desktopArchiveCache) {
+		const cache = await caches.open(CURSOR_CACHE_NAME);
+		const hasWorkbench = await cache.match(CURSOR_SENTINEL_PATH);
+		if (hasWorkbench) {
+			return desktopArchiveCache;
 		}
-		await fsPromises.writeFile(filePath, content, 'utf8');
-		return `Wrote ${content.length} bytes to ${filePath}`;
-	}
-	if (name === 'run_command') {
-		const kernel = await getKernel();
-		const res = await kernel.exec(trimmed, { cwd: workspaceDir });
-		const combined = [res.stdout, res.stderr].filter(Boolean).join('\n').trim();
-		return `exit ${res.exitCode}${combined ? '\n' + combined.slice(0, 8000) : ''}`;
-	}
-	return `Unknown tool: ${name}`;
-}
-
-function buildComposerPanel(
-	workspaceDir: string,
-	gateway: CursorByokGateway,
-	onClosePanel: () => void
-): HTMLElement {
-	const panel = document.createElement('div');
-	panel.style.cssText = [
-		'width:360px',
-		'min-width:280px',
-		'max-width:46%',
-		'height:100%',
-		'display:flex',
-		'flex-direction:column',
-		'background:#141418',
-		'color:#e4e4e7',
-		'border-left:1px solid #27272e',
-		'font-family:system-ui,-apple-system,Segoe UI,sans-serif',
-		'font-size:12px',
-		'box-sizing:border-box',
-		'flex-shrink:0',
-	].join(';');
-
-	// Header
-	const header = document.createElement('div');
-	header.style.cssText =
-		'display:flex;align-items:center;justify-content:space-between;padding:8px 10px;border-bottom:1px solid #27272e;background:#18181d;gap:6px;';
-	const titleGroup = document.createElement('div');
-	titleGroup.style.cssText = 'display:flex;align-items:center;gap:6px;min-width:0;';
-	const titleSpan = document.createElement('span');
-	titleSpan.textContent = 'Cursor Composer';
-	titleSpan.style.cssText = 'font-weight:600;color:#fafafa;font-size:12px;white-space:nowrap;';
-	const ultraBadge = document.createElement('span');
-	ultraBadge.textContent = 'ULTRA';
-	ultraBadge.style.cssText =
-		'font-size:9px;font-weight:700;letter-spacing:0.06em;padding:2px 5px;border-radius:4px;background:#2e1065;color:#d8b4fe;border:1px solid #6b21a8;';
-	titleGroup.append(titleSpan, ultraBadge);
-
-	const closeBtn = document.createElement('button');
-	closeBtn.type = 'button';
-	closeBtn.textContent = 'x';
-	closeBtn.title = 'Hide Composer';
-	closeBtn.style.cssText =
-		'border:0;background:transparent;color:#a1a1aa;cursor:pointer;font-size:13px;padding:2px 6px;border-radius:4px;';
-	closeBtn.onclick = onClosePanel;
-	header.append(titleGroup, closeBtn);
-
-	// Account & BYOK strip
-	const subHeader = document.createElement('div');
-	subHeader.style.cssText =
-		'display:flex;align-items:center;justify-content:space-between;padding:5px 10px;border-bottom:1px solid #222228;background:#111115;color:#a1a1aa;font-size:11px;gap:6px;';
-	const userSpan = document.createElement('span');
-	userSpan.textContent = `${gateway.account.name} <${gateway.account.email}>`;
-	userSpan.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
-	const byokSpan = document.createElement('span');
-	byokSpan.textContent = 'cursor-byok: puter';
-	byokSpan.style.cssText = 'color:#4ade80;font-size:10px;white-space:nowrap;';
-	subHeader.append(userSpan, byokSpan);
-
-	// Controls (mode + model)
-	const controls = document.createElement('div');
-	controls.style.cssText =
-		'display:flex;align-items:center;gap:6px;padding:6px 10px;border-bottom:1px solid #222228;background:#16161b;';
-
-	const modeSelect = document.createElement('select');
-	modeSelect.style.cssText =
-		'background:#202028;color:#e4e4e7;border:1px solid #32323d;border-radius:4px;padding:3px 6px;font-size:11px;';
-	for (const mode of ['Agent', 'Ask', 'Plan']) {
-		const opt = document.createElement('option');
-		opt.value = mode.toLowerCase();
-		opt.textContent = mode;
-		modeSelect.appendChild(opt);
 	}
 
-	const modelSelect = document.createElement('select');
-	modelSelect.style.cssText =
-		'flex:1;min-width:0;background:#202028;color:#e4e4e7;border:1px solid #32323d;border-radius:4px;padding:3px 6px;font-size:11px;';
-	for (const m of gateway.models) {
-		const opt = document.createElement('option');
-		opt.value = m.id;
-		opt.textContent = m.name;
-		modelSelect.appendChild(opt);
-	}
-	controls.append(modeSelect, modelSelect);
+	if (!desktopUnpackInFlight) {
+		desktopUnpackInFlight = (async () => {
+			const compressed = await fetchCursorBundleBytes();
+			const asarBytes = await gunzipBytes(compressed);
+			const archive = parseAsar(asarBytes);
+			desktopArchiveCache = archive;
 
-	// Messages list
-	const log = document.createElement('div');
-	log.style.cssText =
-		'flex:1;overflow-y:auto;padding:10px;display:flex;flex-direction:column;gap:8px;';
-
-	const welcome = document.createElement('div');
-	welcome.style.cssText =
-		'padding:8px 10px;border-radius:6px;background:#1c1c24;border:1px solid #2b2b36;color:#d4d4d8;line-height:1.45;';
-	welcome.innerHTML =
-		`<div style="font-weight:600;color:#fff;margin-bottom:4px;">Cursor Ultra ready (${workspaceDir})</div>` +
-		'<div>Connected to <code>cursor-byok</code> gateway with free unlimited Puter AI models and live OPFS workspace tools.</div>';
-	log.appendChild(welcome);
-
-	// Input form
-	const form = document.createElement('form');
-	form.style.cssText =
-		'padding:8px 10px;border-top:1px solid #27272e;background:#18181d;display:flex;flex-direction:column;gap:6px;';
-	const input = document.createElement('textarea');
-	input.rows = 3;
-	input.placeholder = 'Ask Cursor Agent to inspect, edit, or run commands in ' + workspaceDir + '...';
-	input.style.cssText =
-		'width:100%;resize:none;box-sizing:border-box;background:#101014;color:#f4f4f5;border:1px solid #32323d;border-radius:6px;padding:7px 8px;font-family:inherit;font-size:12px;outline:none;';
-
-	const actionRow = document.createElement('div');
-	actionRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;';
-	const statusText = document.createElement('span');
-	statusText.textContent = 'Shift+Enter for newline';
-	statusText.style.cssText = 'color:#71717a;font-size:10px;';
-	const sendBtn = document.createElement('button');
-	sendBtn.type = 'submit';
-	sendBtn.textContent = 'Send';
-	sendBtn.style.cssText =
-		'background:#7c3aed;color:#fff;border:0;border-radius:5px;padding:4px 12px;font-size:11px;font-weight:600;cursor:pointer;';
-	actionRow.append(statusText, sendBtn);
-	form.append(input, actionRow);
-
-	const turns: ChatTurn[] = [];
-	let busy = false;
-
-	const appendBubble = (role: 'user' | 'assistant', initialText: string): HTMLElement => {
-		const bubble = document.createElement('div');
-		bubble.style.cssText =
-			role === 'user'
-				? 'align-self:flex-end;max-width:92%;padding:7px 10px;border-radius:8px;background:#3b1f6e;color:#f4f4f5;white-space:pre-wrap;word-break:break-word;line-height:1.45;'
-				: 'align-self:flex-start;width:100%;box-sizing:border-box;padding:8px 10px;border-radius:8px;background:#1b1b22;border:1px solid #2b2b36;color:#e4e4e7;white-space:pre-wrap;word-break:break-word;line-height:1.45;';
-		bubble.textContent = initialText;
-		log.appendChild(bubble);
-		log.scrollTop = log.scrollHeight;
-		return bubble;
-	};
-
-	const submitPrompt = async (): Promise<void> => {
-		if (busy) return;
-		const prompt = input.value.trim();
-		if (!prompt) return;
-		input.value = '';
-		busy = true;
-		sendBtn.disabled = true;
-		statusText.textContent = 'Streaming via cursor-byok...';
-
-		turns.push({ role: 'user', content: prompt });
-		appendBubble('user', prompt);
-		const replyEl = appendBubble('assistant', '...');
-
-		try {
-			const mode = modeSelect.value;
-			const model = modelSelect.value;
-			const systemPrompt = [
-				`You are Cursor IDE (${mode} mode) powered by cursor-byok and Puter AI inside vibeOS.`,
-				`User: ${gateway.account.name} <${gateway.account.email}> (Cursor Ultra).`,
-				`Workspace: ${workspaceDir}`,
-				mode === 'agent'
-					? 'You may invoke workspace tools by emitting <tool name="list_files|read_file|write_file|run_command">argument</tool>. For write_file, put the path on the first line and file content after.'
-					: 'Give concise, direct coding answers.',
-			].join('\n');
-
-			const messages = [
-				{ role: 'system', content: systemPrompt },
-				...turns.map((t) => ({ role: t.role, content: t.content })),
-			];
-
-			let acc = '';
-			const full = await puterChat(messages, {
-				model,
-				stream: true,
-				onChunk: (chunk) => {
-					acc += chunk;
-					replyEl.textContent = acc;
-					log.scrollTop = log.scrollHeight;
-				},
-			});
-			const finalText = acc || full;
-			replyEl.textContent = finalText;
-
-			// Execute any Agent tool invocations against live vibeOS OPFS / kernel
-			const toolRe = /<tool\s+name="(list_files|read_file|write_file|run_command)">([\s\S]*?)<\/tool>/g;
-			const toolOutputs: string[] = [];
-			let match: RegExpExecArray | null;
-			while ((match = toolRe.exec(finalText)) !== null) {
-				const toolName = match[1];
-				const toolArg = match[2];
-				try {
-					const out = await runWorkspaceTool(toolName, toolArg, workspaceDir);
-					toolOutputs.push(`[${toolName}] ${out}`);
-				} catch (err) {
-					toolOutputs.push(`[${toolName} error] ${err instanceof Error ? err.message : String(err)}`);
+			const cache = await caches.open(CURSOR_CACHE_NAME);
+			const hasWorkbench = await cache.match(CURSOR_SENTINEL_PATH);
+			if (!hasWorkbench) {
+				const files = archive.listFiles();
+				const batchSize = 32;
+				for (let i = 0; i < files.length; i += batchSize) {
+					const slice = files.slice(i, i + batchSize);
+					await Promise.all(
+						slice.map((relPath) => {
+							const data = archive.readFile(relPath);
+							const copy = new Uint8Array(data.byteLength);
+							copy.set(data);
+							const headers = new Headers({
+								'Content-Type': getMimeType(relPath),
+								'Cross-Origin-Resource-Policy': 'same-origin',
+								'Cross-Origin-Embedder-Policy': 'credentialless',
+							});
+							const response = new Response(copy, { status: 200, headers });
+							return cache.put(`${CURSOR_APP_PREFIX}${relPath}`, response);
+						})
+					);
 				}
 			}
+			return archive;
+		})().finally(() => {
+			desktopUnpackInFlight = null;
+		});
+	}
 
-			if (toolOutputs.length > 0) {
-				const toolBox = document.createElement('pre');
-				toolBox.style.cssText =
-					'margin:6px 0 0;padding:6px 8px;background:#0e0e12;border:1px solid #2b2b36;border-radius:4px;font-size:11px;color:#93c5fd;overflow-x:auto;white-space:pre-wrap;';
-				toolBox.textContent = toolOutputs.join('\n\n');
-				replyEl.appendChild(toolBox);
-				log.scrollTop = log.scrollHeight;
+	return await desktopUnpackInFlight;
+}
+
+function ensurePtyBackend(): void {
+	if (ptyBackendRegistered) return;
+	ptyBackendRegistered = true;
+
+	registerUtilityProcessHandler(createVscodePtyHostHandler());
+
+	let nextPid = 6000;
+	const encoder = new TextEncoder();
+	registerPtyBackend((file: string, args: string[] | string, options: IPtySpawnOptions): IPty => {
+		const fallbackPid = nextPid++;
+		let cols = options.cols ?? 80;
+		let rows = options.rows ?? 24;
+		let closed = false;
+		let proc: KernelProcess | null = null;
+		let transport: TerminalPtyPort | null = null;
+		let releaseTransport: (() => void) | null = null;
+		const pendingInput: Uint8Array[] = [];
+		const dataListeners = new Set<(data: string) => void>();
+		const exitListeners = new Set<(ev: { exitCode: number; signal?: number }) => void>();
+
+		const emitData = (chunk: string): void => {
+			if (!chunk || closed) return;
+			for (const fn of [...dataListeners]) fn(chunk);
+		};
+		const emitExit = (exitCode: number): void => {
+			if (closed) return;
+			closed = true;
+			releaseTransport?.();
+			releaseTransport = null;
+			transport = null;
+			proc = null;
+			for (const fn of [...exitListeners]) fn({ exitCode, signal: 0 });
+		};
+
+		const cwd = typeof options.cwd === 'string' && options.cwd.trim() ? options.cwd.trim() : KERNEL_HOME;
+		const shellArgs = Array.isArray(args) ? args.map(String) : typeof args === 'string' && args ? ['-c', args] : [];
+
+		void getKernel()
+			.then(async (kernel) => {
+				if (closed) return;
+				const spawned = await kernel.spawn(KERNEL_SHELL, shellArgs, {
+					cwd,
+					pty: { cols, rows },
+				});
+				if (closed) {
+					spawned.kill();
+					return;
+				}
+				proc = spawned;
+				const master = spawned.master;
+				const decoder = new TextDecoder();
+				if (master) {
+					transport = new TerminalPtyPort(
+						{
+							write: (bytes) => master.masterWrite(bytes),
+							resize: (size) => master.resize(size.columns, size.rows),
+							output: (bytes) => emitData(decoder.decode(bytes, { stream: true })),
+							error: (error) => emitData(`\r\n[Terminal transport error: ${String(error)}]\r\n`),
+						},
+						{ columns: cols, rows, pixelWidth: 0, pixelHeight: 0 }
+					);
+					releaseTransport = registerTerminalPort(spawned.pid, transport);
+					master.onMasterData((bytes) => emitData(decoder.decode(bytes, { stream: true })));
+					for (const chunk of pendingInput.splice(0, pendingInput.length)) {
+						transport.write(chunk);
+					}
+				}
+				void spawned.exit.then(
+					(code) => emitExit(typeof code === 'number' ? code : 0),
+					() => emitExit(1)
+				);
+			})
+			.catch(() => {
+				emitExit(1);
+			});
+
+		const pty: IPty = {
+			get pid() {
+				return proc?.pid ?? fallbackPid;
+			},
+			get cols() {
+				return cols;
+			},
+			get rows() {
+				return rows;
+			},
+			process: file || KERNEL_SHELL,
+			handleFlowControl: Boolean(options.handleFlowControl),
+			onData: (listener) => {
+				dataListeners.add(listener);
+				return { dispose: () => dataListeners.delete(listener) };
+			},
+			onExit: (listener) => {
+				exitListeners.add(listener);
+				return { dispose: () => exitListeners.delete(listener) };
+			},
+			write: (data: string) => {
+				if (closed || !data) return;
+				const bytes = encoder.encode(data);
+				if (transport) {
+					transport.write(bytes);
+				} else {
+					pendingInput.push(bytes);
+				}
+			},
+			resize: (c: number, r: number) => {
+				if (c > 0) cols = Math.floor(c);
+				if (r > 0) rows = Math.floor(r);
+				transport?.resize({ columns: cols, rows, pixelWidth: 0, pixelHeight: 0 });
+			},
+			clear: () => {
+				if (!closed) emitData('\x1b[2J\x1b[H');
+			},
+			kill: () => {
+				if (closed) return;
+				try {
+					proc?.kill();
+				} catch {
+					// Ignore.
+				}
+				queueMicrotask(() => emitExit(0));
+			},
+			pause: () => undefined,
+			resume: () => undefined,
+			on: (event: string, listener: (...a: unknown[]) => void) => {
+				if (event === 'data') dataListeners.add(listener as (d: string) => void);
+				else if (event === 'exit') exitListeners.add(listener as (e: { exitCode: number; signal?: number }) => void);
+				return pty;
+			},
+			removeListener: (event: string, listener: (...a: unknown[]) => void) => {
+				if (event === 'data') dataListeners.delete(listener as (d: string) => void);
+				else if (event === 'exit') exitListeners.delete(listener as (e: { exitCode: number; signal?: number }) => void);
+				return pty;
+			},
+		};
+		return pty;
+	});
+}
+
+async function waitForWorkerActivation(reg: ServiceWorkerRegistration): Promise<void> {
+	const pendingWorker = reg.installing ?? reg.waiting;
+	if (!pendingWorker && reg.active && reg.active.state === 'activated') {
+		return;
+	}
+	const worker = pendingWorker ?? reg.active;
+	if (!worker) return;
+
+	await new Promise<void>((resolve, reject) => {
+		if (worker.state === 'activated') {
+			resolve();
+			return;
+		}
+		const timer = window.setTimeout(() => {
+			worker.removeEventListener('statechange', onStateChange);
+			if (reg.active && reg.active.state === 'activated') resolve();
+			else reject(new Error('Cursor Service Worker activation timed out'));
+		}, 6000);
+		const onStateChange = (): void => {
+			if (worker.state === 'activated') {
+				window.clearTimeout(timer);
+				worker.removeEventListener('statechange', onStateChange);
+				resolve();
+			} else if (worker.state === 'redundant') {
+				window.clearTimeout(timer);
+				worker.removeEventListener('statechange', onStateChange);
+				if (reg.active && reg.active.state === 'activated') resolve();
+				else reject(new Error('Cursor Service Worker became redundant during activation'));
 			}
+		};
+		worker.addEventListener('statechange', onStateChange);
+	});
+}
 
-			turns.push({ role: 'assistant', content: finalText, toolLogs: toolOutputs });
-		} catch (err) {
-			replyEl.textContent = `Cursor BYOK error: ${err instanceof Error ? err.message : String(err)}`;
-		} finally {
-			busy = false;
-			sendBtn.disabled = false;
-			statusText.textContent = 'Shift+Enter for newline';
+async function probeServiceWorkerInterception(): Promise<boolean> {
+	if (typeof document === 'undefined' || !document.body) return true;
+	return await new Promise<boolean>((resolve) => {
+		const frame = document.createElement('iframe');
+		frame.style.cssText = 'position:fixed;width:0;height:0;border:0;opacity:0;pointer-events:none;';
+		let settled = false;
+		const finish = (ok: boolean): void => {
+			if (settled) return;
+			settled = true;
+			window.clearTimeout(timer);
+			frame.remove();
+			resolve(ok);
+		};
+		const timer = window.setTimeout(() => finish(false), 3000);
+		frame.addEventListener('load', () => {
+			try {
+				const text = frame.contentDocument?.body?.textContent?.trim() ?? '';
+				finish(text === 'vibeos-cursor-sw');
+			} catch {
+				finish(false);
+			}
+		});
+		frame.addEventListener('error', () => finish(false));
+		frame.src = `${CURSOR_APP_PREFIX}__vibeos_sw_ping__?t=${Date.now()}`;
+		document.body.appendChild(frame);
+	});
+}
+
+async function ensureServiceWorker(): Promise<void> {
+	if (!('serviceWorker' in navigator)) {
+		throw new Error('Service Worker API is unavailable in this browser context');
+	}
+
+	let reg = await navigator.serviceWorker.register(CURSOR_SW_PATH, {
+		scope: CURSOR_APP_PREFIX,
+		updateViaCache: 'none',
+	});
+	await reg.update().catch(() => {});
+	await waitForWorkerActivation(reg);
+
+	if (!(await probeServiceWorkerInterception())) {
+		await reg.unregister().catch(() => {});
+		reg = await navigator.serviceWorker.register(CURSOR_SW_PATH, {
+			scope: CURSOR_APP_PREFIX,
+			updateViaCache: 'none',
+		});
+		await waitForWorkerActivation(reg);
+		if (!(await probeServiceWorkerInterception())) {
+			throw new Error(
+				'Cursor Service Worker is not intercepting /electron-apps/cursor/app/ requests. Reload the page normally (F5) and try again.'
+			);
 		}
-	};
+	}
+}
 
-	form.onsubmit = (ev) => {
-		ev.preventDefault();
-		void submitPrompt();
-	};
-	input.onkeydown = (ev) => {
-		if (ev.key === 'Enter' && !ev.shiftKey) {
-			ev.preventDefault();
-			void submitPrompt();
+function parseJsonObjectFromBase64(rawB64: string | undefined): Record<string, unknown> | null {
+	if (!rawB64 || rawB64.trim().length === 0) return null;
+	try {
+		const text = atob(rawB64).trim();
+		if (!text) return null;
+		const stripped = text.replace(/^\s*\/\/.*$/gm, '').trim();
+		if (!stripped) return null;
+		const parsed: unknown = JSON.parse(stripped);
+		if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+			return parsed as Record<string, unknown>;
 		}
-	};
+		return null;
+	} catch {
+		return null;
+	}
+}
 
-	panel.append(header, subHeader, controls, log, form);
-	return panel;
+function ensureDefaultCursorSettings(): void {
+	if (typeof localStorage === 'undefined') return;
+	const storageKey = 'vibeos:electron-fs:cursor';
+	const settingsPath = '/home/user/.config/Cursor/User/settings.json';
+	const argvPath = '/home/user/.cursor/argv.json';
+
+	try {
+		// Seed Cursor auth keys so the official workbench recognizes Darcy Reed (Ultra) immediately.
+		const authDefaults: Record<string, string> = {
+			'cursorAuth/accessToken': SYNTHETIC_ACCESS_TOKEN,
+			'cursorAuth/refreshToken': SYNTHETIC_REFRESH_TOKEN,
+			'cursorAuth/cachedEmail': VIBEOS_DEMO_USER.email,
+			'cursorAuth/cachedSignUpType': 'Auth_0',
+			'cursorAuth/stripeMembershipType': 'ultra',
+			'cursorAuth/stripeSubscriptionStatus': 'active',
+			'cursorAuth/onboardingDate': '2026-11-25T00:00:00.000Z',
+		};
+		for (const [k, v] of Object.entries(authDefaults)) {
+			if (!localStorage.getItem(k)) {
+				localStorage.setItem(k, v);
+			}
+		}
+
+		const raw = localStorage.getItem(storageKey);
+		const parsed: { dirs?: string[]; files?: Record<string, string> } = raw ? JSON.parse(raw) : {};
+		const dirs = new Set<string>(Array.isArray(parsed.dirs) ? parsed.dirs : []);
+		const files: Record<string, string> =
+			parsed.files && typeof parsed.files === 'object' ? { ...parsed.files } : {};
+
+		let changed = false;
+		for (const [filePath, b64] of Object.entries(files)) {
+			if (filePath.endsWith('.json') && (!b64 || b64.trim().length === 0)) {
+				delete files[filePath];
+				changed = true;
+			}
+		}
+
+		for (const dir of [
+			'/home',
+			'/home/user',
+			'/home/user/.cursor',
+			'/home/user/.config',
+			'/home/user/.config/Cursor',
+			'/home/user/.config/Cursor/User',
+		]) {
+			if (!dirs.has(dir)) {
+				dirs.add(dir);
+				changed = true;
+			}
+		}
+
+		const existingSettings = parseJsonObjectFromBase64(files[settingsPath]);
+		if (!existingSettings) {
+			const defaultSettings =
+				JSON.stringify(
+					{
+						'window.titleBarStyle': 'native',
+						'security.workspace.trust.enabled': false,
+						'security.workspace.trust.startupPrompt': 'never',
+						'security.workspace.trust.banner': 'never',
+						'security.workspace.trust.emptyWindow': true,
+					},
+					null,
+					2
+				) + '\n';
+			files[settingsPath] = btoa(defaultSettings);
+			changed = true;
+		}
+
+		if (!parseJsonObjectFromBase64(files[argvPath])) {
+			files[argvPath] = btoa(JSON.stringify({ 'enable-crash-reporter': false }, null, 2) + '\n');
+			changed = true;
+		}
+
+		if (changed) {
+			localStorage.setItem(storageKey, JSON.stringify({ dirs: [...dirs], files }));
+		}
+	} catch {
+		// Ignore localStorage access errors.
+	}
+}
+
+function rewriteCursorIframeNode(node: Node): void {
+	if (!(node instanceof HTMLIFrameElement)) return;
+	const rawAttr = node.getAttribute('src') || node.src || '';
+	if (!rawAttr) return;
+	try {
+		const parsed = new URL(rawAttr, window.location.href);
+		if (parsed.origin === window.location.origin && parsed.pathname.startsWith(VSCODE_APP_PREFIX)) {
+			const nextPath = CURSOR_APP_PREFIX + parsed.pathname.slice(VSCODE_APP_PREFIX.length);
+			node.src = `${nextPath}${parsed.search}${parsed.hash}`;
+		}
+	} catch {
+		if (rawAttr.startsWith(VSCODE_APP_PREFIX)) {
+			node.src = CURSOR_APP_PREFIX + rawAttr.slice(VSCODE_APP_PREFIX.length);
+		}
+	}
+}
+
+function wrapContainerForCursorIframeRouting(container: HTMLElement): void {
+	const origAppendChild = container.appendChild.bind(container);
+	container.appendChild = (<T extends Node>(child: T): T => {
+		rewriteCursorIframeNode(child);
+		return origAppendChild(child);
+	}) as typeof container.appendChild;
+
+	const origInsertBefore = container.insertBefore.bind(container);
+	container.insertBefore = (<T extends Node>(child: T, ref: Node | null): T => {
+		rewriteCursorIframeNode(child);
+		return origInsertBefore(child, ref);
+	}) as typeof container.insertBefore;
+
+	const origAppend = container.append.bind(container);
+	container.append = (...nodes: Array<Node | string>): void => {
+		for (const n of nodes) {
+			if (n instanceof Node) rewriteCursorIframeNode(n);
+		}
+		origAppend(...nodes);
+	};
 }
 
 export async function launchCursor(
@@ -537,75 +1112,78 @@ export async function launchCursor(
 	options: LaunchCursorOptions = {}
 ): Promise<DesktopWindow> {
 	const gateway = ensureCursorByokGateway();
+	ensurePtyBackend();
+	ensureDefaultCursorSettings();
+	window.__vibeosXterm = {
+		Terminal: XtermTerminal,
+		SearchAddon: XtermSearchAddon,
+	};
+
 	const resolvedIcon = options.icon || assetUrl(CURSOR_ICON_PATH);
 	const workspaceDir = normalizePath(options.folder || '/home/user');
 
-	// Wrap api.openWindow so the VS Code Electron workbench opens branded as Cursor
-	// with a docked Cursor Composer/Agent panel alongside the real editor.
-	const cursorApi: DesktopAPI = {
-		...api,
-		openWindow: (spec) => {
-			return api.openWindow({
-				...spec,
-				title: 'Cursor',
-				appId: 'cursor',
-				icon: resolvedIcon,
-				width: Math.max(spec.width ?? 1180, 1220),
-				height: Math.max(spec.height ?? 740, 760),
-				render: (desktopWin) => {
-					// Build a flex split container: real VS Code workbench on left, Cursor Composer on right
-					const shell = document.createElement('div');
-					shell.style.cssText =
-						'position:relative;display:flex;width:100%;height:100%;background:#141418;overflow:hidden;';
+	const prevCursor = document.documentElement.style.cursor;
+	document.documentElement.style.cursor = 'progress';
+	try {
+		const archive = await ensureDesktopArchiveAndCache();
+		await ensureServiceWorker();
 
-					const editorHost = document.createElement('div');
-					editorHost.style.cssText =
-						'position:relative;flex:1;min-width:0;height:100%;overflow:hidden;';
-					shell.appendChild(editorHost);
+		let openedWindow: DesktopWindow | null = null;
+		const captureApi: DesktopAPI = {
+			...api,
+			openWindow: (spec) => {
+				const win = api.openWindow({
+					...spec,
+					title: 'Cursor',
+					appId: 'cursor',
+					icon: resolvedIcon,
+					width: Math.max(spec.width ?? 1180, 1180),
+					height: Math.max(spec.height ?? 740, 740),
+					render: (desktopWin) => {
+						wrapContainerForCursorIframeRouting(desktopWin.content);
+						const wrappedWin: DesktopWindow = {
+							...desktopWin,
+							setTitle: (nextTitle: string) => {
+								const clean = nextTitle?.trim();
+								desktopWin.setTitle(clean || 'Cursor');
+							},
+						};
+						return spec.render(wrappedWin);
+					},
+				});
+				if (!openedWindow) openedWindow = win;
+				return win;
+			},
+		};
 
-					let composerOpen = true;
-					const togglePill = document.createElement('button');
-					togglePill.type = 'button';
-					togglePill.textContent = 'Cursor Composer';
-					togglePill.style.cssText =
-						'position:absolute;top:6px;right:10px;z-index:20;display:none;background:#2e1065;color:#e9d5ff;border:1px solid #7c3aed;border-radius:5px;padding:3px 9px;font-size:11px;font-weight:600;cursor:pointer;';
+		const argv: string[] = [workspaceDir];
+		if (options.file) argv.push(options.file);
 
-					const composer = buildComposerPanel(workspaceDir, gateway, () => {
-						composerOpen = false;
-						composer.style.display = 'none';
-						togglePill.style.display = 'block';
-					});
+		const session = bootAsarArchive(captureApi, archive, {
+			appId: 'cursor',
+			name: 'Cursor',
+			icon: resolvedIcon,
+			width: 1180,
+			height: 740,
+			argv,
+		});
 
-					togglePill.onclick = () => {
-						composerOpen = !composerOpen;
-						composer.style.display = composerOpen ? 'flex' : 'none';
-						togglePill.style.display = composerOpen ? 'none' : 'block';
-					};
+		patchElectronNetForCursor(session.runtime, gateway);
 
-					shell.appendChild(composer);
-					shell.appendChild(togglePill);
-					desktopWin.content.appendChild(shell);
+		if (session.bootError) {
+			throw session.bootError;
+		}
 
-					// Delegate real VS Code workbench rendering into editorHost
-					const proxyWin: DesktopWindow = {
-						...desktopWin,
-						content: editorHost,
-						setTitle: (nextTitle: string) => {
-							const branded = nextTitle.replace(/Visual Studio Code/gi, 'Cursor');
-							desktopWin.setTitle(
-								branded.includes('Cursor') ? branded : `${branded} - Cursor`
-							);
-						},
-					};
-					return spec.render(proxyWin);
-				},
-			});
-		},
-	};
+		const deadline = Date.now() + 5000;
+		while (!openedWindow && Date.now() < deadline) {
+			await new Promise<void>((resolve) => window.setTimeout(resolve, 40));
+		}
 
-	return await launchVSCode(cursorApi, {
-		folder: workspaceDir,
-		file: options.file,
-		icon: resolvedIcon,
-	});
+		if (openedWindow) {
+			return openedWindow;
+		}
+		throw new Error('Official Cursor out/main.js did not open a BrowserWindow within 5000ms');
+	} finally {
+		document.documentElement.style.cursor = prevCursor;
+	}
 }

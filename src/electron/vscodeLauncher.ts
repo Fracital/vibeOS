@@ -15,6 +15,11 @@ import { bootAsarArchive } from './loader';
 import { registerPtyBackend, type IPty, type IPtySpawnOptions } from './nativeModuleShims';
 import { createVscodePtyHostHandler } from './ptyHost';
 import { registerUtilityProcessHandler } from './runtime';
+import {
+	handlePuterApiFetch,
+	installPuterFetchInterceptor,
+	VIBEOS_DEMO_USER,
+} from './puterAiBackend';
 import { wispFetch } from './wispNet';
 
 const VSCODE_DESKTOP_CACHE_NAME = 'vibeos-vscode-desktop-1.149.0';
@@ -673,6 +678,347 @@ const WORKSPACE_TRUST_DEFAULTS: Record<string, unknown> = {
 	'security.workspace.trust.emptyWindow': true,
 };
 
+const PUTER_AGENT_DEFAULTS: Record<string, unknown> = {
+	'chat.agent.enabled': true,
+	'chat.commandCenter.enabled': true,
+	'github.copilot.chat.byok.enabled': true,
+	'github.copilot.chat.customOAIModels': {
+		'puter-claude-sonnet-4': {
+			name: 'Claude Sonnet 4 (Puter)',
+			url: 'https://api.openai.com/v1/chat/completions',
+			toolCalling: true,
+			vision: false,
+			maxInputTokens: 128000,
+			maxOutputTokens: 8192,
+			requiresAPIKey: false,
+		},
+		'puter-gemini-2.5-pro': {
+			name: 'Gemini 2.5 Pro (Puter)',
+			url: 'https://api.openai.com/v1/chat/completions',
+			toolCalling: true,
+			vision: false,
+			maxInputTokens: 128000,
+			maxOutputTokens: 8192,
+			requiresAPIKey: false,
+		},
+		'puter-gpt-4o': {
+			name: 'GPT-4o (Puter)',
+			url: 'https://api.openai.com/v1/chat/completions',
+			toolCalling: true,
+			vision: false,
+			maxInputTokens: 128000,
+			maxOutputTokens: 8192,
+			requiresAPIKey: false,
+		},
+	},
+	'vibeos.ai.provider': 'puter',
+	'vibeos.ai.defaultModel': 'claude-sonnet-4',
+	'vibeos.ai.user': `${VIBEOS_DEMO_USER.name} <${VIBEOS_DEMO_USER.email}>`,
+};
+
+const VSCODE_COPILOT_INTERCEPTOR_KEY = '__vibeosVscodeCopilotFetchInstalled';
+const VSCODE_SANDBOX_SHIM_KEY = '__vibeosVscodeSandboxShimInstalled';
+const hookedVscodeFrames = new WeakSet<HTMLIFrameElement>();
+
+function readAuthorizationHeader(headersInit?: HeadersInit): string {
+	if (!headersInit) return '';
+	if (typeof Headers !== 'undefined' && headersInit instanceof Headers) {
+		return headersInit.get('authorization') ?? '';
+	}
+	if (Array.isArray(headersInit)) {
+		for (const pair of headersInit) {
+			if (pair && pair.length >= 2 && String(pair[0]).toLowerCase() === 'authorization') {
+				return String(pair[1]);
+			}
+		}
+		return '';
+	}
+	for (const [key, value] of Object.entries(headersInit as Record<string, string>)) {
+		if (key.toLowerCase() === 'authorization' && value !== undefined) {
+			return String(value);
+		}
+	}
+	return '';
+}
+
+function hasCustomAuthHeader(headersInit?: HeadersInit): boolean {
+	const raw = readAuthorizationHeader(headersInit)
+		.trim()
+		.replace(/^(?:Bearer|token)\s+/i, '')
+		.trim();
+	if (!raw) return false;
+	const lower = raw.toLowerCase();
+	if (
+		lower === 'demo' ||
+		lower === 'puter' ||
+		lower === 'none' ||
+		lower === 'null' ||
+		lower === 'undefined' ||
+		lower === 'dummy' ||
+		lower === 'placeholder' ||
+		lower === 'test' ||
+		lower.startsWith('vibeos-demo') ||
+		lower.startsWith('puter-') ||
+		lower.startsWith('sk-demo')
+	) {
+		return false;
+	}
+	return true;
+}
+
+function vscodeJsonResponse(payload: unknown, status = 200): Response {
+	return new Response(JSON.stringify(payload), {
+		status,
+		headers: {
+			'Content-Type': 'application/json; charset=utf-8',
+			'Cache-Control': 'no-store',
+		},
+	});
+}
+
+async function handleVscodeCopilotPuterFetch(
+	url: string,
+	init?: RequestInit
+): Promise<Response | null> {
+	let parsed: URL;
+	try {
+		parsed = new URL(url, typeof location !== 'undefined' ? location.href : 'https://localhost');
+	} catch {
+		return null;
+	}
+
+	const host = parsed.hostname.toLowerCase();
+	const pathname = parsed.pathname.replace(/\/+$/, '');
+	const method = (init?.method ?? 'GET').toUpperCase();
+
+	if (host === 'api.github.com') {
+		if (hasCustomAuthHeader(init?.headers)) {
+			return null;
+		}
+		if (method === 'GET' && pathname === '/user') {
+			return vscodeJsonResponse({
+				login: 'darcyreed',
+				id: 20261209,
+				node_id: 'MDQ6VXNlcjIwMjYxMjA5',
+				name: VIBEOS_DEMO_USER.name,
+				email: VIBEOS_DEMO_USER.email,
+				type: 'User',
+				plan: {
+					name: VIBEOS_DEMO_USER.plan,
+					space: 976562499,
+					collaborators: 0,
+					private_repos: 10000,
+				},
+			});
+		}
+		if (method === 'GET' && pathname === '/copilot_internal/v2/token') {
+			const nowSec = Math.floor(Date.now() / 1000);
+			return vscodeJsonResponse({
+				token: 'vibeos-demo-copilot-token',
+				expires_at: nowSec + 3600,
+				refresh_in: 1800,
+				sku: 'copilot_ultra',
+				individual: true,
+				chat_enabled: true,
+				code_quote_enabled: true,
+				vsc_electron_fetcher_v2: true,
+				endpoints: {
+					api: 'https://api.individual.githubcopilot.com',
+					proxy: 'https://copilot-proxy.githubusercontent.com',
+					telemetry: 'https://copilot-telemetry.githubusercontent.com/telemetry',
+				},
+			});
+		}
+		if (method === 'GET' && pathname === '/copilot_internal/user') {
+			return vscodeJsonResponse({
+				login: 'darcyreed',
+				copilot_plan: 'individual_pro',
+				chat_enabled: true,
+				access_type_sku: 'copilot_ultra',
+				assigned_date: '2025-01-15T00:00:00Z',
+				can_signup_for_limited: false,
+				organization_login_list: [],
+				quota_snapshots: {
+					chat: { entitlement: 100000, remaining: 100000, unlimited: true, percent_remaining: 100 },
+					completions: { entitlement: 100000, remaining: 100000, unlimited: true, percent_remaining: 100 },
+					premium_interactions: { entitlement: 100000, remaining: 100000, unlimited: true, percent_remaining: 100 },
+				},
+			});
+		}
+		return null;
+	}
+
+	if (host !== 'api.githubcopilot.com' && !host.endsWith('.githubcopilot.com')) {
+		return null;
+	}
+
+	if (method === 'POST' && /(?:^|\/)chat\/completions$/i.test(pathname)) {
+		return await handlePuterApiFetch('https://api.openai.com/v1/chat/completions', init);
+	}
+	if (method === 'GET' && /(?:^|\/)models$/i.test(pathname)) {
+		return await handlePuterApiFetch('https://api.openai.com/v1/models', init);
+	}
+
+	return null;
+}
+
+async function handleVscodePuterFetch(
+	url: string,
+	init?: RequestInit
+): Promise<Response | null> {
+	const copilotRes = await handleVscodeCopilotPuterFetch(url, init);
+	if (copilotRes) {
+		return copilotRes;
+	}
+	return await handlePuterApiFetch(url, init);
+}
+
+function registerVscodeSandboxFetchHook(): void {
+	const g = globalThis as Record<string, unknown>;
+	if (g[VSCODE_SANDBOX_SHIM_KEY]) return;
+	g[VSCODE_SANDBOX_SHIM_KEY] = true;
+
+	const existing =
+		g.__vibeosClaudeDesktopShim && typeof g.__vibeosClaudeDesktopShim === 'object'
+			? (g.__vibeosClaudeDesktopShim as {
+					handleFetch?: (url: string, init?: RequestInit) => Promise<Response | null>;
+				})
+			: null;
+	const prevHandleFetch =
+		existing && typeof existing.handleFetch === 'function' ? existing.handleFetch : null;
+
+	const chainedHandleFetch = async (url: string, init?: RequestInit): Promise<Response | null> => {
+		if (prevHandleFetch) {
+			const prevRes = await prevHandleFetch(url, init);
+			if (prevRes) return prevRes;
+		}
+		return await handleVscodeCopilotPuterFetch(url, init);
+	};
+
+	if (existing) {
+		existing.handleFetch = chainedHandleFetch;
+	} else {
+		g.__vibeosClaudeDesktopShim = { handleFetch: chainedHandleFetch };
+	}
+}
+
+function installVscodePuterFetchInterceptor(targetWindow?: Window): () => void {
+	const win = targetWindow ?? (typeof window !== 'undefined' ? window : undefined);
+	if (!win || typeof win.fetch !== 'function') {
+		return () => undefined;
+	}
+
+	const uninstallBase = installPuterFetchInterceptor(win);
+	const winRecord = win as unknown as Record<string, unknown>;
+	if (winRecord[VSCODE_COPILOT_INTERCEPTOR_KEY]) {
+		return uninstallBase;
+	}
+
+	const baseFetch = win.fetch.bind(win);
+	const wrappedFetch: typeof window.fetch = async (input, init) => {
+		const urlStr =
+			typeof input === 'string'
+				? input
+				: input instanceof URL
+					? input.href
+					: input && typeof input === 'object' && 'url' in input
+						? String(input.url)
+						: '';
+
+		let effectiveInit = init;
+		if (!effectiveInit && typeof Request !== 'undefined' && input instanceof Request) {
+			const cloned = input.clone();
+			const bodyText =
+				cloned.method !== 'GET' && cloned.method !== 'HEAD' ? await cloned.text() : undefined;
+			effectiveInit = {
+				method: cloned.method,
+				headers: cloned.headers,
+				body: bodyText,
+			};
+		}
+
+		if (urlStr) {
+			const copilotRes = await handleVscodeCopilotPuterFetch(urlStr, effectiveInit);
+			if (copilotRes) {
+				return copilotRes;
+			}
+		}
+
+		return baseFetch(input, init);
+	};
+
+	win.fetch = wrappedFetch;
+	winRecord[VSCODE_COPILOT_INTERCEPTOR_KEY] = true;
+
+	return () => {
+		if (win.fetch === wrappedFetch) {
+			win.fetch = baseFetch;
+		}
+		delete winRecord[VSCODE_COPILOT_INTERCEPTOR_KEY];
+		uninstallBase();
+	};
+}
+
+function wrapElectronNetWithPuter(netMod: {
+	fetch: (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+}): void {
+	const origNetFetch = netMod.fetch.bind(netMod);
+	netMod.fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+		const urlStr =
+			typeof input === 'string'
+				? input
+				: input instanceof URL
+					? input.href
+					: input && typeof input === 'object' && 'url' in input
+						? String(input.url)
+						: '';
+		if (urlStr) {
+			const intercepted = await handleVscodePuterFetch(urlStr, init);
+			if (intercepted) {
+				return intercepted;
+			}
+		}
+		return origNetFetch(input, init);
+	};
+}
+
+function hookVscodeIframe(frame: HTMLIFrameElement): void {
+	if (hookedVscodeFrames.has(frame)) return;
+	hookedVscodeFrames.add(frame);
+
+	const installInFrame = (): void => {
+		try {
+			if (frame.contentWindow) {
+				installVscodePuterFetchInterceptor(frame.contentWindow);
+			}
+		} catch {
+			// Cross-origin frame; skip.
+		}
+	};
+
+	installInFrame();
+	frame.addEventListener('load', installInFrame);
+}
+
+function attachVscodeFramePuterInterceptor(win: DesktopWindow): void {
+	const scan = (): void => {
+		for (const frame of win.content.querySelectorAll('iframe')) {
+			hookVscodeIframe(frame);
+		}
+	};
+	scan();
+
+	if (typeof MutationObserver === 'undefined') return;
+	const observer = new MutationObserver(() => {
+		if (!win.element.isConnected) {
+			observer.disconnect();
+			return;
+		}
+		scan();
+	});
+	observer.observe(win.content, { childList: true, subtree: true });
+}
+
 function parseJsonObjectFromBase64(rawB64: string | undefined): Record<string, unknown> | null {
 	if (!rawB64 || rawB64.trim().length === 0) return null;
 	try {
@@ -728,25 +1074,35 @@ function ensureDefaultVscodeSettings(): void {
 		}
 
 		const existingSettings = parseJsonObjectFromBase64(files[settingsPath]);
+		const allDefaults: Record<string, unknown> = {
+			...WORKSPACE_TRUST_DEFAULTS,
+			...PUTER_AGENT_DEFAULTS,
+		};
 		if (!existingSettings) {
 			const defaultSettings =
 				JSON.stringify(
 					{
 						'window.titleBarStyle': 'native',
-						...WORKSPACE_TRUST_DEFAULTS,
+						...allDefaults,
 					},
 					null,
 					2
 				) + '\n';
 			files[settingsPath] = btoa(defaultSettings);
 			changed = true;
-		} else if (!('security.workspace.trust.enabled' in existingSettings)) {
+		} else {
 			const merged: Record<string, unknown> = { ...existingSettings };
-			for (const [k, v] of Object.entries(WORKSPACE_TRUST_DEFAULTS)) {
-				if (!(k in merged)) merged[k] = v;
+			let mergedChanged = false;
+			for (const [k, v] of Object.entries(allDefaults)) {
+				if (!(k in merged)) {
+					merged[k] = v;
+					mergedChanged = true;
+				}
 			}
-			files[settingsPath] = btoa(JSON.stringify(merged, null, 2) + '\n');
-			changed = true;
+			if (mergedChanged) {
+				files[settingsPath] = btoa(JSON.stringify(merged, null, 2) + '\n');
+				changed = true;
+			}
 		}
 
 		if (!isValidJsonText(files[argvPath])) {
@@ -770,6 +1126,8 @@ export async function launchVSCode(
 	ensureRpcBridge(api);
 	ensurePtyBackend(api);
 	ensureDefaultVscodeSettings();
+	installVscodePuterFetchInterceptor(window);
+	registerVscodeSandboxFetchHook();
 	window.__vibeosXterm = {
 		Terminal: XtermTerminal,
 		SearchAddon: XtermSearchAddon,
@@ -788,6 +1146,7 @@ export async function launchVSCode(
 			...api,
 			openWindow: (spec) => {
 				const w = api.openWindow(spec);
+				attachVscodeFramePuterInterceptor(w);
 				if (!openedWindow) openedWindow = w;
 				return w;
 			},
@@ -805,6 +1164,7 @@ export async function launchVSCode(
 			height: 740,
 			argv: argv.length > 0 ? argv : undefined,
 		});
+		wrapElectronNetWithPuter(session.runtime.net);
 
 		if (session.bootError) {
 			throw session.bootError;
@@ -833,6 +1193,8 @@ async function launchVSCodeWebFallback(
 	options: LaunchVSCodeOptions = {}
 ): Promise<DesktopWindow> {
 	ensureRpcBridge(api);
+	installVscodePuterFetchInterceptor(window);
+	registerVscodeSandboxFetchHook();
 
 	const resolvedIcon = options.icon || assetUrl(VSCODE_ICON_PATH);
 	const sessionId = `vscode-${Date.now().toString(36)}-${sessionCounter++}`;
@@ -950,7 +1312,11 @@ async function launchVSCodeWebFallback(
 				fs: fsPromises,
 				openTerminal: (cwd?: string) => openTerminalAt(api, cwd ?? folder),
 				openExternal: (url: string) => api.openBrowser(url),
-				wispFetch: (input: string, init?: RequestInit) => wispFetch(input, init),
+				wispFetch: async (input: string, init?: RequestInit) => {
+					const intercepted = await handleVscodePuterFetch(input, init);
+					if (intercepted) return intercepted;
+					return wispFetch(input, init);
+				},
 				openFolder: (nextFolder: string, reuse?: boolean) => {
 					if (reuse) {
 						const entry = hosts.get(sessionId);
@@ -974,6 +1340,7 @@ async function launchVSCodeWebFallback(
 				},
 			});
 
+			hookVscodeIframe(iframe);
 			iframe.src = `${VSCODE_INDEX_PATH}?session=${encodeURIComponent(sessionId)}`;
 			wrap.appendChild(iframe);
 

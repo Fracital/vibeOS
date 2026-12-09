@@ -261,23 +261,17 @@ export async function launchClaude(api: DesktopAPI, args: readonly string[] = []
 
 export async function launchAntigravity(api: DesktopAPI, args: readonly string[] = []): Promise<void> {
 	ensureAiBridge(api);
-	const hubUrl = new URL(
-		assetUrl('/electron-apps/antigravity/hub/index.html'),
-		typeof window !== 'undefined' ? window.location.href : 'http://localhost/'
-	).href;
 	await launchAsarApp(api, assetUrl('/electron-apps/antigravity/app.asar'), {
 		appId: 'antigravity',
 		name: 'Antigravity',
 		icon: assetUrl('/electron-apps/antigravity/icon.png'),
-		fallbackUrl: hubUrl,
+		fallbackUrl: 'https://antigravity.google',
 		width: 1180,
 		height: 760,
 		argv: ['antigravity', ...args],
 		env: {
 			...buildDemoUserEnv(),
-			// Point the real Antigravity Electron shell (dist/main.js) at the local
-			// Antigravity Hub web app instead of spawning the native 242MB Go binary.
-			DEV_URL: hubUrl,
+			DEV_URL: 'https://antigravity.google',
 			ANTIGRAVITY_USER_NAME: VIBEOS_DEMO_USER.name,
 			ANTIGRAVITY_USER_EMAIL: VIBEOS_DEMO_USER.email,
 			ANTIGRAVITY_PLAN: VIBEOS_DEMO_USER.plan,

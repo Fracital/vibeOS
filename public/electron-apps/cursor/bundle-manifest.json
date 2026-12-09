@@ -1,0 +1,15 @@
+{
+  "version": "3.33.38",
+  "commit": "a8bfc87b85413db79ee7568771c0de26b85f5150",
+  "format": "asar.gz",
+  "gzipSha256": "0196c01c84223d885652caa9626cc044462da58c3b645c8f0df8c4d41b7ad1b8",
+  "gzipBytes": 16665269,
+  "uncompressedBytes": 60841127,
+  "fileCount": 280,
+  "parts": [
+    {
+      "file": "desktop.asar.gz",
+      "bytes": 16665269
+    }
+  ]
+}

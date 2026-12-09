@@ -950,9 +950,32 @@ const ensureSession = (api: DesktopAPI | null, app: NativeSessionApp | null): Pr
 			}
 			if (enabledNativePorts(sessionQuery.toString()).length) {
 				forwardPortOptIns(pageQuery,sessionQuery);
+				const eagerSearch = '?' + sessionQuery.toString();
+				const eagerBase = new URL(nativeSessionBase, location.href).href;
+				// Start loading the page registry and spawning native-port-worker.mjs
+				// immediately in parallel with iframe load, rootfs mount, and folder-sync.
+				let eagerPorts: Promise<SessionPortHost> | null = prepareSessionPorts(eagerSearch, eagerBase, () => nativeDesktop);
+				eagerPorts.then(ports => {
+					if (session.dead) void ports.dispose().catch(() => {});
+					else if (!session.portHost) session.portHost = ports;
+				}, () => {});
 				(iframe as HTMLIFrameElement & { vibeosNativePortFactory?: SessionPortFactory }).vibeosNativePortFactory =
 					async (search, base) => {
-						const ports=await prepareSessionPorts(search,base,()=>nativeDesktop);
+						const normSearch = search.startsWith('?') ? search : '?' + search;
+						const normBase = new URL(base, location.href).href;
+						let portsPromise: Promise<SessionPortHost>;
+						if (eagerPorts && normSearch === eagerSearch && normBase === eagerBase) {
+							portsPromise = eagerPorts;
+							eagerPorts = null;
+						} else {
+							if (eagerPorts) {
+								const stale = eagerPorts;
+								eagerPorts = null;
+								void stale.then(p => p.dispose()).catch(() => {});
+							}
+							portsPromise = prepareSessionPorts(search, base, () => nativeDesktop);
+						}
+						const ports=await portsPromise;
 						if(!ports.metadata.some(port=>port.id==='session')){
 							session.portHost=ports;
 							return ports;

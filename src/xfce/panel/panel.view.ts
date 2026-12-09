@@ -74,6 +74,7 @@ export function createView(context: ViewContext): ViewProgram {
 	if (!display) throw Error('Native panel requires DisplayHost');
 	const panels = new Map<number, PanelWindowView>();
 	const showingDesktop = new Map<number, ShowDesktopView>();
+	const applicationsMenus = new Map<number, ApplicationsMenuView>();
 	const tasklists = new Map<number, { widget: TasklistView; panel: PanelWindowView }>();
 	const pagers = new Map<number, {widget:PagerView; panel:PanelWindowView}>();
 	const trays=new Map<number,{widget:SnPluginView;panel:PanelWindowView}>();
@@ -320,6 +321,7 @@ export function createView(context: ViewContext): ViewProgram {
 		for (const panel of panels.values()) {panel.itembar.clear();panel.pluginProviders.clear();}
 		remotePopups.clear();
 		showingDesktop.clear();
+		applicationsMenus.clear();
 		clocks.clear();
 		externals.clear();
 		pagers.clear();
@@ -390,6 +392,7 @@ export function createView(context: ViewContext): ViewProgram {
 					const [widgetAnchor, menuAnchor] = anchors(model.snapPosition, model.horizontal);
 					const widget = new ApplicationsMenuView({state: data.state, size: metrics.getSize(), mode: model.mode, widgetAnchor, menuAnchor},
 						id => send('activate', id), active=>active?view.freezeAutohide():view.thawAutohide());
+					applicationsMenus.set(plugin.id, widget);
 					view.itembar.insert(plugin.id, widget, data.state.small ? ChildOption.Small : ChildOption.None);remotePopups.set(plugin.id,widget);
 				} else if (data.name === 'tasklist') {
 					const [widgetAnchor, menuAnchor] = anchors(model.snapPosition, model.horizontal);
@@ -538,6 +541,10 @@ export function createView(context: ViewContext): ViewProgram {
 					if(current)current.data[payload.id]=payload.data;
 				}
 				if (payload.data.name === 'showdesktop') showingDesktop.get(payload.id)?.update(payload.data.active, payload.data.tooltip);
+				if (payload.data.name === 'applicationsmenu') {
+					applicationsMenus.get(payload.id)?.update(payload.data.state);
+					if (current) current.data[payload.id] = payload.data;
+				}
 				if (payload.data.name === 'pager') {
 					const pager = pagers.get(payload.id);
 					pager?.widget.update(payload.data.state);

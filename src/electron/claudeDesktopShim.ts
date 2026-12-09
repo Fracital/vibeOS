@@ -3,7 +3,7 @@
 // addons (claude_native, keytar, electron-updater), mocks Claude.ai account/org/bootstrap
 // endpoints for the locked-in Darcy Reed (Claude Max / Ultra) demo user, and routes chat
 // completions through puterAiBackend.
-import { assetUrl, type DesktopAPI } from '../dom/types';
+import { assetUrl, type DesktopAPI, type DesktopWindow } from '../dom/types';
 import { launchAsarApp } from './loader';
 import {
 	handlePuterApiFetch,
@@ -806,6 +806,46 @@ function installClaudeFetchInterceptor(targetWindow?: Window): () => void {
 	};
 }
 
+const hookedClaudeFrames = new WeakSet<HTMLIFrameElement>();
+
+function hookClaudeIframe(frame: HTMLIFrameElement): void {
+	if (hookedClaudeFrames.has(frame)) return;
+	hookedClaudeFrames.add(frame);
+
+	const installInFrame = (): void => {
+		try {
+			if (frame.contentWindow) {
+				installPuterFetchInterceptor(frame.contentWindow);
+				installClaudeFetchInterceptor(frame.contentWindow);
+			}
+		} catch {
+			// Cross-origin frame; skip.
+		}
+	};
+
+	installInFrame();
+	frame.addEventListener('load', installInFrame);
+}
+
+function attachClaudeFrameInterceptor(win: DesktopWindow): void {
+	const scan = (): void => {
+		for (const frame of win.content.querySelectorAll('iframe')) {
+			hookClaudeIframe(frame);
+		}
+	};
+	scan();
+
+	if (typeof MutationObserver === 'undefined') return;
+	const observer = new MutationObserver(() => {
+		if (!win.element.isConnected) {
+			observer.disconnect();
+			return;
+		}
+		scan();
+	});
+	observer.observe(win.content, { childList: true, subtree: true });
+}
+
 export function installClaudeDesktopShims(): void {
 	// Ensure Puter AI backend fetch interceptor is active for /v1/messages etc.
 	installPuterFetchInterceptor();
@@ -826,12 +866,30 @@ export function installClaudeDesktopShims(): void {
 		...addonRegistry,
 	};
 
+	const existingShim =
+		g.__vibeosClaudeDesktopShim && typeof g.__vibeosClaudeDesktopShim === 'object'
+			? (g.__vibeosClaudeDesktopShim as {
+					handleFetch?: (url: string, init?: RequestInit) => Promise<Response | null>;
+				})
+			: null;
+	const prevHandleFetch =
+		existingShim && typeof existingShim.handleFetch === 'function' ? existingShim.handleFetch : null;
+
+	const chainedHandleFetch = async (url: string, init?: RequestInit): Promise<Response | null> => {
+		const claudeRes = await handleClaudeDesktopApiFetch(url, init);
+		if (claudeRes) return claudeRes;
+		if (prevHandleFetch) {
+			return await prevHandleFetch(url, init);
+		}
+		return null;
+	};
+
 	g.__vibeosClaudeDesktopShim = {
 		account: CLAUDE_DEMO_ACCOUNT,
 		organization: CLAUDE_DEMO_ORGANIZATION,
 		bootstrap: CLAUDE_DEMO_BOOTSTRAP,
 		nativeAddons: addonRegistry,
-		handleFetch: handleClaudeDesktopApiFetch,
+		handleFetch: chainedHandleFetch,
 	};
 	g[CLAUDE_SHIM_INSTALLED_KEY] = true;
 }
@@ -841,10 +899,24 @@ export async function launchClaudeDesktop(
 	args: readonly string[] = []
 ): Promise<void> {
 	installClaudeDesktopShims();
-	await launchAsarApp(api, assetUrl('/electron-apps/claude/asar-manifest.json'), {
+	const captureApi: DesktopAPI = {
+		...api,
+		openWindow: (spec) => {
+			const w = api.openWindow(spec);
+			attachClaudeFrameInterceptor(w);
+			return w;
+		},
+		openWebApp: (title, url, icon, width, height) => {
+			const w = api.openWebApp(title, url, icon, width, height);
+			attachClaudeFrameInterceptor(w);
+			return w;
+		},
+	};
+	await launchAsarApp(captureApi, assetUrl('/electron-apps/claude/asar-manifest.json'), {
 		appId: 'claude',
 		name: 'Claude',
 		icon: assetUrl('/electron-apps/claude/icon.png'),
+		fallbackUrl: 'https://claude.ai',
 		width: 1120,
 		height: 740,
 		argv: ['claude', ...args],

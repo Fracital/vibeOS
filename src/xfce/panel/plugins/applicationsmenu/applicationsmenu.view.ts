@@ -122,6 +122,27 @@ export class ApplicationsMenuView extends GtkToggleButton {
 		this.shown = false;
 	}
 
+	// Update menu state when background garcon population completes or settings change.
+	update(state: ApplicationsMenuState): void {
+		this.options.state = state;
+		this.image.setProperty('src', state.icon);
+		this.image.setProperty('pixel-size', state.iconSize);
+		this.label.setProperty('label', state.title);
+		this.label.setProperty('visible', state.showButtonTitle);
+		this.setProperty('tooltip-text', state.tooltip);
+		if (this.menuPopulated) {
+			for (const child of this.menu.getChildren()) {
+				this.menu.remove(child);
+				child.destroy();
+			}
+			if (this.menu.getProperty<boolean>('visible')) {
+				this.populate(this.menu, state.nodes, this.activateMenu);
+			} else {
+				this.menuPopulated = false;
+			}
+		}
+	}
+
 	// the widget half of applications_menu_plugin_remote_event: an active
 	// button means a menu is already shown
 	remotePopup(pointer?: { clientX: number; clientY: number }): void {

@@ -145,22 +145,49 @@ export class DocklikePlugin implements DocklikeContext {
 		this.xfw.changed = () => this.changed();
 	}
 
+	private backgroundInit?: () => void;
+
 	// Plugin::init; the X11 Hotkeys::init is not compiled in the wasm build
-	async init(): Promise<void> {
-		await this.settings.init();
-		await this.appInfos.init(this.settings.userSetApps.get(), () => {
-			this.xfw.desktopEntries = this.appInfos.entries;
-			this.dock.drawGroups();
-		});
-		this.xfw.desktopEntries = this.appInfos.entries;
-		this.launcherFolder = (await this.appInfos.launcherFolders()).current;
+	async init(deferBackground = false): Promise<void> {
+		await Promise.all([this.settings.init(), this.themeLoad()]);
 		if (this.disposed) return;
+		const hasPinned = this.settings.pinnedAppList.get().length > 0;
+		const loadAppInfos = async () => {
+			await this.appInfos.init(this.settings.userSetApps.get(), () => {
+				this.xfw.desktopEntries = this.appInfos.entries;
+				this.dock.drawGroups();
+			});
+			if (this.disposed) return;
+			this.xfw.desktopEntries = this.appInfos.entries;
+			this.launcherFolder = (await this.appInfos.launcherFolders()).current;
+		};
+		if (hasPinned) {
+			await loadAppInfos();
+			if (this.disposed) return;
+		}
 		this.xfw.init();
 		this.dock.init();
-		await this.themeLoad();
 		this.displaySubscription = this.services.display.subscribe(() => this.xfw.monitorsChanged());
 		this.initialized = true;
 		this.changed();
+		if (!hasPinned) {
+			const start = () => {
+				if (this.disposed) return;
+				void loadAppInfos().then(() => {
+					if (this.disposed) return;
+					this.dock.drawGroups();
+					this.changed();
+				}).catch(error => this.warn(String(error)));
+			};
+			if (deferBackground) this.backgroundInit = start;
+			else start();
+		}
+	}
+
+	startBackgroundInit(): void {
+		const start = this.backgroundInit;
+		this.backgroundInit = undefined;
+		start?.();
 	}
 
 	// "free-data"

@@ -33,6 +33,7 @@ import { PanelPluginMetrics } from './vgtk-panel/panel-plugin.ts';
 import { createWorkerExternals, externalEventValue, type ExternalPlugins, type ExternalPluginData } from './panel-plugin-external-host.ts';
 import { PanelCore } from './panel-core.ts';
 import { xfwWindowActionMenuIcons, xfwWindowActionParse } from './xfw/xfw-window-action-menu.ts';
+import { bootMark } from '../../vgtk/platform/bootTrace.ts';
 
 export type PanelPluginData =
 	| { name: 'separator' }
@@ -86,6 +87,11 @@ export class PanelWorker implements WorkerProgram {
 	private queue: Promise<void> = Promise.resolve();
 	// panel-core.ts: the PanelApplication, module factory and D-Bus target
 	core?: PanelCore;
+	private corePromise?: Promise<PanelCore | undefined>;
+	private readonly pendingMenuPopulations = new Map<number, Promise<void>>();
+	private deferredMenus: { id: number; menu: ApplicationsMenuPlugin }[] = [];
+	private postPaintScheduled = false;
+	private postPaintStarted = false;
 	// panel_dbus_service_exit_panel, installed by port-service.ts
 	onQuit?: (restart: boolean) => void;
 
@@ -111,20 +117,30 @@ export class PanelWorker implements WorkerProgram {
 		this.ctx.send('plugin-state', { id, data } as unknown as CloneValue);
 	}
 
-	async start(): Promise<void> {
-		// Start PanelCore creation (which scans plugin .desktop files) in parallel
-		// with reading panel xfconf properties so initial boot avoids a sequential
-		// waterfall before opening the panel view.
-		const corePromise = PanelCore.create(this.ctx, this.channel, {
+	private ensureCore(): Promise<PanelCore | undefined> {
+		if (this.core) return Promise.resolve(this.core);
+		if (this.disposed) return Promise.resolve(undefined);
+		this.corePromise ??= PanelCore.create(this.ctx, this.channel, {
 			remoteEvent: (plugin, name, value) => this.pluginRemoteEvent(plugin, name, value),
 			save: async id => { await this.launchers.get(id)?.flushSave(); },
 			// xfce_panel_plugin_provider_removed: launcher_plugin_removed deletes its desktop files
 			removed: async id => { await this.launchers.get(id)?.removed(); },
 			showDialog: (kind, panelId) => this.showDialog(kind, panelId),
 			quit: restart => this.onQuit?.(restart),
+		}).then(core => {
+			if (this.disposed) {
+				void core.dispose().catch(() => {});
+				return undefined;
+			}
+			this.core = core;
+			return core;
 		});
+		return this.corePromise;
+	}
+
+	async start(): Promise<void> {
 		const propertiesPromise = this.channel.getProperties('/') as Promise<PanelProperties>;
-		await this.load(propertiesPromise, corePromise);
+		await this.load(propertiesPromise, true);
 		const changed = () => {
 			this.loads++;
 			this.queue = this.queue.then(() => this.load()).catch(error => {
@@ -178,8 +194,9 @@ export class PanelWorker implements WorkerProgram {
 		return clock?.xfconfChanged(match[2], value) ?? false;
 	}
 
-	private async load(initialProperties?: Promise<PanelProperties>, pendingCore?: Promise<PanelCore>): Promise<void> {
+	private async load(initialProperties?: Promise<PanelProperties>, isInitial = false): Promise<void> {
 		if (this.disposed) return;
+		if (isInitial) bootMark('panel:load-start');
 		const rawProperties = await (initialProperties ?? this.channel.getProperties('/') as Promise<PanelProperties>);
 		if (rawProperties['/plugins/plugin-2'] === 'tasklist' && rawProperties['/plugins/plugin-2/vibeos-docklike-migrated'] !== true) {
 			rawProperties['/plugins/plugin-2'] = 'docklike';
@@ -194,7 +211,7 @@ export class PanelWorker implements WorkerProgram {
 		this.externals ??= createWorkerExternals({services:this.ctx.services,channel:this.channel,send:(type,payload)=>this.ctx.send(type,payload),
 			changed:(id,data)=>{this.data[id]=data;this.sendSnapshot();}});
 		const externalModules = allBuiltin ? new Map() : (await this.externals?.resolve(config) ?? new Map());
-		if (!allBuiltin && pendingCore && !this.core) this.core = await pendingCore;
+		if (!allBuiltin && !this.core) await this.ensureCore();
 		// panel-core.ts: a plugin upstream cannot load waits for the remove
 		// dialog of panel_application_load_real instead of failing the panel,
 		// and an empty /panels gets the application's empty window
@@ -230,6 +247,7 @@ export class PanelWorker implements WorkerProgram {
 		const data: Record<number, PanelPluginData> = {};
 		const scale = this.ctx.services.display.monitors().find(monitor => monitor.primary)?.scale ?? 1;
 		const writeBatches: [string, boolean | number | string, 'b' | 'u' | 's'][][] = [];
+		const deferredMenus: { id: number; menu: ApplicationsMenuPlugin }[] = [];
 		await Promise.all(config.panels.map(panel => {
 			const number = (key: string, fallback: number) => typeof panel.properties[key] === 'number' ? Number(panel.properties[key]) : fallback;
 			const metrics = new PanelPluginMetrics(number('size', 48), number('nrows', 1), number('icon-size', 0), number('mode', 0));
@@ -252,9 +270,10 @@ export class PanelWorker implements WorkerProgram {
 					data[plugin.id] = { name: 'showdesktop', icon, active: state.active, tooltip: state.updateTooltip() };
 				} else if (plugin.name === 'applicationsmenu') {
 					const menu = new ApplicationsMenuPlugin(this.ctx.services, plugin.properties, scale, metrics.getIconSize(), metrics.nrows);
-					const state = await menu.construct();
+					const state = isInitial ? await menu.constructShell() : await menu.construct();
 					applicationsMenu.set(plugin.id, menu);
 					data[plugin.id] = { name: 'applicationsmenu', state };
+					if (isInitial) deferredMenus.push({ id: plugin.id, menu });
 				} else if (plugin.name === 'tasklist') {
 					// the tasklist lives on across reloads: xfconf changes reach it as set_property
 					let tasklist = this.tasklists.get(plugin.id);
@@ -361,7 +380,7 @@ export class PanelWorker implements WorkerProgram {
 						const created: DocklikePlugin = new DocklikePlugin(this.ctx.services, plugin.id, scale,
 							state => { if (this.docklikes.get(plugin.id) === created) this.sendPlugin(plugin.id, { name: 'docklike', state }); },
 							message => this.ctx.send('error', message));
-						await created.init();
+						await created.init(isInitial);
 						dock = created;
 					}
 					const output = typeof panel.properties['output-name'] === 'string' ? panel.properties['output-name'] : null;
@@ -429,19 +448,47 @@ export class PanelWorker implements WorkerProgram {
 		// place, update or drop the plugins that run in wrapper-2.0
 		this.externals?.sync(config,externalModules);
 		for(const id of externalModules.keys()){const external=this.externals?.data(id);if(external)data[id]=external;}
-		if (pendingCore && !this.core) {
-			this.core = await pendingCore;
-			config.panels = this.core.checkLoad(config, new Set(externalModules.keys())).panels;
-		}
 		await lockedPromise;
+		if (isInitial) bootMark('panel:plugins-done');
 		this.data = data;
 		if(this.config.panels.length&&this.config.darkMode!==config.darkMode)await this.applyDarkMode?.(config.darkMode);
 		this.config = config;
 		this.locked = locked;
 		this.sendSnapshot();
-		await this.core?.sync(config);
+		if (isInitial) bootMark('panel:snapshot-sent');
 		for (const clock of this.clocks.values()) clock.start();
-		await Promise.all(propertyWrites.map(([path, value, type]) => this.channel.setProperty(path, value, type)));
+		if (isInitial) {
+			if (propertyWrites.length) {
+				void Promise.all(propertyWrites.map(([path, value, type]) => this.channel.setProperty(path, value, type)))
+					.catch(error => { if (!this.disposed) this.ctx.send('error', String(error)); });
+			}
+			this.deferredMenus = deferredMenus;
+		} else {
+			await this.core?.sync(config);
+			await Promise.all(propertyWrites.map(([path, value, type]) => this.channel.setProperty(path, value, type)));
+		}
+	}
+
+	private runPostPaintWork(readyMessage?: ProgramMessage): void {
+		if (this.postPaintStarted || this.disposed) return;
+		this.postPaintStarted = true;
+		for (const dock of this.docklikes.values()) dock.startBackgroundInit();
+		for (const { id, menu } of this.deferredMenus.splice(0)) {
+			const populate = menu.populateMenu().then(fullState => {
+				if (this.disposed || this.applicationsMenu.get(id) !== menu) return;
+				this.sendPlugin(id, { name: 'applicationsmenu', state: fullState });
+			}).catch(error => {
+				if (!this.disposed) console.warn('applicationsmenu: background populate failed', error);
+			}).finally(() => {
+				if (this.pendingMenuPopulations.get(id) === populate) this.pendingMenuPopulations.delete(id);
+			});
+			this.pendingMenuPopulations.set(id, populate);
+		}
+		void this.ensureCore().then(async core => {
+			if (!core || this.disposed) return;
+			if (readyMessage) await core.receive(readyMessage);
+			await core.sync(this.config);
+		}).catch(error => { if (!this.disposed) this.ctx.send('error', String(error)); });
 	}
 
 	panelId(requested: number): number | undefined {
@@ -627,13 +674,21 @@ export class PanelWorker implements WorkerProgram {
 	async receive(message: ProgramMessage): Promise<void> {
 		if (message.type === 'ready') {
 			this.sendSnapshot();this.sendActiveWindow();
-			// panel_application_load, whose dialogs need the view
-			await this.core?.receive(message);
+			// Defer background garcon menu population, docklike app scan, and
+			// PanelCore creation until after the browser paints the initial panel.
+			if (!this.postPaintScheduled) {
+				this.postPaintScheduled = true;
+				setTimeout(() => this.runPostPaintWork(message), 50);
+			}
 			return;
 		}
 		// panel_itembar_get_drop_index reads the itembar allocations; the
 		// application's itembar is never allocated, so the view sends its own
-		if(message.type==='panel-drag-motion')this.applyItembarLayout(message.payload);
+		if(message.type==='panel-drag-motion'){
+			if(!this.core)await this.ensureCore();
+			this.applyItembarLayout(message.payload);
+		}
+		if((message.type==='provider-signal'||message.type.startsWith('core-dialog'))&&!this.core)await this.ensureCore();
 		if(this.core&&await this.core.receive(message))return;
 		if(message.type==='panel-background-image'){await this.sendBackgroundImage(message.payload);return;}
 		if(message.type==='panel-profiles'){await this.handleProfiles(message.payload);return;}
@@ -660,6 +715,7 @@ export class PanelWorker implements WorkerProgram {
 		}
 		// panel-preferences-dialog.c and panel-item-dialog.c data that needs file I/O
 		if(message.type==='dialog-data'){
+			await this.ensureCore();
 			const services=this.ctx.services,scale=services.display.monitors().find(monitor=>monitor.primary)?.scale??1;
 			const data=await loadPanelDialogData({readDir:path=>services.fs.readDir(path),readFile:path=>services.fs.readFile(path),stat:path=>services.fs.stat(path),env:services.env??{},
 				lookupIcon:async(name,size)=>(await services.icons.lookup(name,size,scale))?.url,getProperty:path=>this.channel.getProperty(path),hasProperty:path=>this.channel.hasProperty(path)},
@@ -679,12 +735,12 @@ export class PanelWorker implements WorkerProgram {
 			const value=payload.value;
 			// the panel window menu (panel_window_menu_popup): panel_application_logout,
 			// panel_dialogs_show_about and panel_utils_show_help (NULL, NULL, NULL)
-			if(action==='logout'){await this.core?.application.logout();return;}
-			if(action==='about'){this.core?.application.host.showAbout();return;}
-			if(action==='window-help'){this.core?.application.host.showHelp(null,null);return;}
+			if(action==='logout'){await (await this.ensureCore())?.application.logout();return;}
+			if(action==='about'){(await this.ensureCore())?.application.host.showAbout();return;}
+			if(action==='window-help'){(await this.ensureCore())?.application.host.showHelp(null,null);return;}
 			// panel_utils_show_help (dialog, page, NULL) of the preferences and
 			// Add New Items dialogs: help.rc auto-online, else "Read the manual"
-			if(action==='help'){this.core?.application.host.showHelp(typeof value==='string'?value:'preferences',null);return;}
+			if(action==='help'){(await this.ensureCore())?.application.host.showHelp(typeof value==='string'?value:'preferences',null);return;}
 			if(action==='profiles'){await this.ctx.services.launcher.spawn(['xfce4-panel-profiles']);return;}
 			// g_spawn_command_line_async of the dialogs' fixed program names
 			if(action==='spawn'&&typeof value==='string'&&['xfce4-panel-profiles','xfpanel-switch','xfwm4-tweaks-settings'].includes(value)){await this.ctx.services.launcher.spawn([value]);return;}
@@ -726,7 +782,7 @@ export class PanelWorker implements WorkerProgram {
 			const plugin=this.config.panels.flatMap(panel=>panel.plugins).find(plugin=>plugin.id===payload.id);
 			// panel_utils_help_button_clicked: panel_utils_show_help with the
 			// plugin's name (xfce_panel_plugin_get_name) as the page
-			if(plugin?.name) this.core?.application.host.showHelp(plugin.name,null);
+			if(plugin?.name) (await this.ensureCore())?.application.host.showHelp(plugin.name,null);
 			return;
 		}
 		if (message.type === 'plugin-property') {
@@ -831,8 +887,11 @@ export class PanelWorker implements WorkerProgram {
 		if (typeof payload.event === 'string' && typeof payload.value === 'string')
 			await this.tasklists.get(payload.id)?.event(payload.event, payload.value);
 		await this.clocks.get(payload.id)?.event(payload.event, payload.value);
-		if (payload.event === 'activate' && typeof payload.value === 'string')
+		if (payload.event === 'activate' && typeof payload.value === 'string') {
+			if (!this.postPaintStarted) this.runPostPaintWork();
+			await this.pendingMenuPopulations.get(payload.id);
 			await this.applicationsMenu.get(payload.id)?.activate(payload.value);
+		}
 		// the applicationsmenu dialog's Edit Menu button
 		if (payload.event === 'edit-menu') {
 			const failed = await this.applicationsMenu.get(payload.id)?.configureEdit();
