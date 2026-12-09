@@ -1,7 +1,8 @@
-npm @sysce/stomp@4.2.0-nightly.202611230121.gbd761ab
-built from commit 3513e2073dfa898f7b816a844cc7ee67eac664df of https://github.com/Fracital/powerMouse
+npm @sysce/stomp@4.2.0-nightly.202612090745.ga0032b1
+built from commit a0032b12e509126031e9fcb233b0047c2593a4b6 of https://github.com/Fracital/powerMouse
 (dist/ without the source maps, the type declarations and the ES module
-entry points controller.mjs and omnibox.mjs, which vibeOS does not load;
+entry points controller.mjs, omnibox.mjs and snapshot.mjs, which vibeOS does
+not load; rewriter.mjs is included for the standalone portable JS rewriter;
 build.json is the build's own stamp)
 
 vibeos-isolation-sw.js is vibeOS's own service worker wrapper, not part of

@@ -3,6 +3,7 @@ import { assetUrl, type DesktopAPI } from '../dom/types';
 import { parseAsar, type AsarArchive } from './asar';
 import { BrowserWindow } from './browserWindow';
 import { createNodeShims, type NodeShimRegistry } from './nodeShims';
+import { prewarmElectronRewriter, rewriteElectronModule } from './rewriter';
 import { createElectronRuntime, type ElectronAppRuntime } from './runtime';
 import { wispFetch } from './wispNet';
 
@@ -678,6 +679,7 @@ export function bootAsarArchive(
 	const isPackageEsm = manifest.type === 'module';
 
 	BrowserWindow.setDesktopAPI(api);
+	void prewarmElectronRewriter();
 
 	let runtimeRef: ElectronAppRuntime | null = null;
 	let requireBridge: ((id: string, fromPath?: string) => unknown) | null = null;
@@ -883,7 +885,13 @@ export function bootAsarArchive(
 		moduleCache[cacheKey] = modRecord;
 
 		const rawSource = String(shims.fs.readFileSync(fsPath, 'utf8'));
-		const source = fsPath.endsWith('.mjs') ? transformEsmToCjs(rawSource) : rawSource;
+		const isEsm = fsPath.endsWith('.mjs');
+		const source = isEsm ? transformEsmToCjs(rawSource) : rawSource;
+		const body = rewriteElectronModule(source, {
+			filename: fsPath,
+			isModule: isEsm,
+			wrappedCjs: true,
+		});
 
 		const extRequire = Object.assign(
 			(req: string): unknown => {
@@ -917,7 +925,7 @@ export function bootAsarArchive(
 			'setImmediate',
 			'clearImmediate',
 			'fetch',
-			`${source}\n//# sourceURL=${fsPath}`
+			body
 		);
 		wrapper(
 			modRecord.exports,
@@ -1022,7 +1030,11 @@ export function bootAsarArchive(
 				'__dynamic_import',
 				'__import_meta',
 			];
-			const body = `${source}\n//# sourceURL=${fullFilename}`;
+			const body = rewriteElectronModule(source, {
+				filename: fullFilename,
+				isModule: true,
+				wrappedCjs: true,
+			});
 			const args = [
 				modRecord.exports,
 				localRequire,
@@ -1064,6 +1076,11 @@ export function bootAsarArchive(
 			}
 			wrapper(...args);
 		} else {
+			const body = rewriteElectronModule(source, {
+				filename: fullFilename,
+				isModule: false,
+				wrappedCjs: true,
+			});
 			const wrapper = new Function(
 				'exports',
 				'require',
@@ -1077,7 +1094,7 @@ export function bootAsarArchive(
 				'setImmediate',
 				'clearImmediate',
 				'fetch',
-				`${source}\n//# sourceURL=${fullFilename}`
+				body
 			);
 
 			wrapper(
@@ -1185,7 +1202,7 @@ export async function launchAsarApp(
 	let booted: BootedAsarSession | null = null;
 
 	try {
-		const archive = await loadCachedAsar(resolvedUrl);
+		const [archive] = await Promise.all([loadCachedAsar(resolvedUrl), prewarmElectronRewriter()]);
 		booted = bootAsarArchive(api, archive, options);
 	} catch (err) {
 		console.warn(`[electron/loader] Failed to load ASAR '${resolvedUrl}':`, err);

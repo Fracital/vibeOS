@@ -17,6 +17,7 @@ import { installJobControl, type JobControl } from './jobControl';
 import { installPythonStreaming } from './pythonStream';
 import { assetUrl } from './types';
 import { DEFAULT_EXEC_PATH, envInvocation, executablePath, resolveShellExecutable, shebangScript } from './guestExec';
+import { createJsRewriterBridge, prewarmJsRewriter, type JsRewriterBridge } from './jsRewriter';
 // build variant constants (astro.config.mjs, src/dom/variant.ts)
 declare const __VIBEOS_NATIVE__: boolean | undefined;
 declare const __VIBEOS_EMBED__: boolean | undefined;
@@ -347,6 +348,7 @@ export interface VibeKernel {
 	fs: FSBackend;
 	vfs: GuestVfs;
 	jobs: JobControl;
+	jsRewriter: JsRewriterBridge;
 	// the userland launchers published under /usr/bin for this boot
 	userlandNames: ReadonlySet<string>;
 	spawn(command: string, args?: string[], options?: ProcessOptions): Promise<KernelProcess>;
@@ -762,6 +764,10 @@ const bootstrap = async (): Promise<VibeKernel> => {
 		throw Error('The Origin Private File System (OPFS) is unavailable in this browser.');
 	}
 	setPhase('loading', 'Loading the worker runtime');
+	// prewarm the WASM JS rewriter in the background without blocking boot
+	const jsRewriter = createJsRewriterBridge();
+	(globalThis as typeof globalThis & { __vibeosJsRewriter?: JsRewriterBridge }).__vibeosJsRewriter = jsRewriter;
+	void prewarmJsRewriter();
 	// the ssh command's module is fetched while Dusk loads and boots; boot still
 	// fails if it cannot be loaded, as before
 	const sshModule = loadSsh();
@@ -915,6 +921,42 @@ const bootstrap = async (): Promise<VibeKernel> => {
 			const target = binaries.aliases.get('/bin/' + name)?.target ?? name;
 			send({ value: /^[A-Za-z0-9._+-]+$/.test(name) && (binaries.streamingHostBinaries.has(target) || userlandNames.has(name)) });
 		};
+		table['vibe.js.rewrite'] = (message, send) => {
+			try {
+				if (!jsRewriter.isReady()) {
+					send({ value: { ready: false, rewritten: false } });
+					return;
+				}
+				const code = String(message['code'] ?? '');
+				const profile = message['profile'] === 'repl' ? 'repl' : 'node';
+				const url = typeof message['url'] === 'string' ? message['url'] : undefined;
+				const isModule = Boolean(message['module']);
+				const rawMap = message['sourceMap'];
+				const sourceMap = rawMap === false || rawMap === 'external' || rawMap === 'inline' ? rawMap : undefined;
+				const sourceFile = typeof message['sourceFile'] === 'string' ? message['sourceFile'] : undefined;
+				const sourceRoot = typeof message['sourceRoot'] === 'string' ? message['sourceRoot'] : undefined;
+				const result =
+					profile === 'repl'
+						? jsRewriter.rewriteReplInputSync(code, { url, module: isModule, sourceMap, sourceFile, sourceRoot })
+						: jsRewriter.rewriteGuestModuleSync(code, { url, module: isModule, sourceMap, sourceFile, sourceRoot });
+				if (!result) {
+					send({ value: { ready: true, rewritten: false } });
+					return;
+				}
+				send({
+					value: {
+						ready: true,
+						rewritten: true,
+						code: result.code,
+						map: result.map ?? null,
+						marks: result.marks,
+						key: result.key,
+					},
+				});
+			} catch (error) {
+				send({ error: String((error as Error)?.message || error) });
+			}
+		};
 		extendPublishedUserlandResolver(table, userlandNames, manager, vfs, normalizePath, _pid);
 	});
 	// env is a real host executable. It searches guest PATH, preserves
@@ -1020,6 +1062,16 @@ const bootstrap = async (): Promise<VibeKernel> => {
 			}
 			globalThis.util = req('node:util');
 			const nodeUtil = globalThis.util;
+			if(typeof globalThis.__vibeRepl !== 'object' || !globalThis.__vibeRepl){
+				globalThis.__vibeRepl = {
+					import: (_base, specifier) => globalThis.__import__(specifier),
+					meta: (url) => ({
+						url,
+						dirname: typeof proc.cwd === 'function' ? proc.cwd() : '/',
+						resolve: (specifier) => specifier,
+					}),
+				};
+			}
 			const events = {data: [], end: []};
 			const input = {
 				on(event, fn){
@@ -1121,7 +1173,24 @@ const bootstrap = async (): Promise<VibeKernel> => {
 							}
 							return output;
 						};
-						const executable = rewriteImports(source);
+						let executable = null;
+						const ipc = globalThis.ipc;
+						if(ipc && typeof globalThis.__import__ === 'function'){
+							try{
+								const rewritten = ipc.send({
+									f: 'vibe.js.rewrite',
+									profile: 'repl',
+									code: source,
+									url: 'repl:///session',
+									module: false,
+									sourceMap: false,
+								});
+								if(rewritten && !rewritten.error && rewritten.value && rewritten.value.rewritten && typeof rewritten.value.code === 'string'){
+									executable = rewritten.value.code;
+								}
+							}catch{}
+						}
+						if(executable === null)executable = rewriteImports(source);
 					try{repl._defaultEval(executable, finish);}
 				catch(error){finish(error);}
 			};
@@ -1557,6 +1626,7 @@ const bootstrap = async (): Promise<VibeKernel> => {
 		fs,
 		vfs,
 		jobs,
+		jsRewriter,
 		userlandNames,
 		spawn,
 		execFile,

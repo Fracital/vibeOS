@@ -36,6 +36,25 @@ export {
 	type NodeShimsOptions,
 } from './nodeShims';
 export {
+	initElectronRewriterSync,
+	isElectronRewriterReady,
+	prewarmElectronRewriter,
+	resetElectronRewriter,
+	rewriteElectronModule,
+	DEFAULT_API_NAME,
+	DEFAULT_SOURCE_ROOT,
+	STOMP_REWRITER_MODULE_PATH,
+	STOMP_REWRITER_WASM_PATH,
+	type RewriteElectronModuleOptions,
+	type StompImportResolver,
+	type StompRewriteOptions,
+	type StompRewriteResult,
+	type StompRewriterInstance,
+	type StompRewriterModule,
+	type StompRewriterOptions,
+	type StompRewriterPasses,
+} from './rewriter';
+export {
 	createElectronRuntime,
 	type ElectronApp,
 	type ElectronAppPathName,

@@ -783,6 +783,78 @@ try {
 	unregisterPtyHost();
 }
 
+// 13. @sysce/stomp WASM rewriter integration (fallback + live core.wasm SourceMap v3 + CJS/ESM passes)
+const {
+	initElectronRewriterSync,
+	isElectronRewriterReady,
+	prewarmElectronRewriter,
+	resetElectronRewriter,
+	rewriteElectronModule,
+} = await import('./rewriter.ts');
+
+resetElectronRewriter();
+assert.equal(isElectronRewriterReady(), false, 'rewriter must start unloaded after reset');
+assert.equal(await prewarmElectronRewriter(), false, 'prewarm must gracefully return false without browser location');
+const fallbackOut = rewriteElectronModule('const a = 1;', {
+	filename: '/opt/app/fallback.js',
+	isModule: false,
+});
+assert.equal(fallbackOut, 'const a = 1;\n//# sourceURL=/opt/app/fallback.js');
+
+const stompRewriterMod = await import('../../scripts/stomp/rewriter.mjs');
+const stompWasmBytes = fs.readFileSync(path.resolve(here, '../../scripts/stomp/core.wasm'));
+initElectronRewriterSync(stompRewriterMod, stompWasmBytes);
+try {
+	assert.equal(isElectronRewriterReady(), true, 'rewriter must report ready after sync init');
+
+	// Wrapped CJS: pass.cjs=false preserves require, attaches inline SourceMap v3 + sourceURL
+	const cjsOut = rewriteElectronModule('const fs = require("fs");\nmodule.exports = fs;', {
+		filename: '/opt/app/cjs.js',
+		isModule: false,
+		wrappedCjs: true,
+	});
+	assert.ok(cjsOut.includes('require("fs")'), 'wrapped CJS must keep direct require binding');
+	assert.ok(
+		cjsOut.includes('//# sourceMappingURL=data:application/json;charset=utf-8;base64,'),
+		'CJS rewrite must emit inline SourceMap v3'
+	);
+	assert.ok(cjsOut.endsWith('\n//# sourceURL=/opt/app/cjs.js'), 'CJS rewrite must end with sourceURL');
+	const mapMatch = cjsOut.match(/sourceMappingURL=data:application\/json;charset=utf-8;base64,([A-Za-z0-9+/=]+)/);
+	assert.ok(mapMatch, 'inline source map base64 payload must be present');
+	const parsedMap = JSON.parse(Buffer.from(mapMatch[1], 'base64').toString('utf8'));
+	assert.equal(parsedMap.version, 3);
+	assert.equal(parsedMap.sourceRoot, 'electron://app');
+	assert.deepEqual(parsedMap.sources, ['/opt/app/cjs.js']);
+
+	// Standalone ESM-with-require: pass.cjs=true (with lexical shadowing), pass.importMeta=true, pass.imports=true
+	const esmOut = rewriteElectronModule(
+		'import fs from "fs";\nconst u = import.meta.url;\nconst p = require("path");\nfunction f(require) { return require("local"); }\nexport default { fs, u, p, f };',
+		{
+			filename: '/opt/app/mod.mjs',
+			isModule: true,
+			apiName: '__electron_rt',
+			resolveImport: (spec) => (spec === 'fs' ? 'node:fs' : spec),
+		}
+	);
+	assert.ok(esmOut.includes('from "node:fs"'), 'ESM bare import must route through resolveImport');
+	assert.ok(
+		esmOut.includes('__electron_rt.meta("file:///opt/app/mod.mjs").url'),
+		'import.meta.url must rewrite to virtual file:// path'
+	);
+	assert.ok(esmOut.includes('__electron_rt.require("path")'), 'unwrapped ESM require must rewrite via apiName');
+	assert.ok(
+		esmOut.includes('function f(require) { return require("local"); }'),
+		'lexically shadowed require must not be rewritten'
+	);
+	assert.ok(
+		esmOut.includes('//# sourceMappingURL=data:application/json;charset=utf-8;base64,'),
+		'ESM rewrite must emit inline SourceMap v3'
+	);
+	assert.ok(esmOut.endsWith('\n//# sourceURL=/opt/app/mod.mjs'), 'ESM rewrite must end with sourceURL');
+} finally {
+	resetElectronRewriter();
+}
+
 console.log(
 	`PASS: parsed & booted vesktop@${pkg.version} app.asar (${allFiles.length} files, main.js=${mainStat.size} bytes, tray.png=${png.byteLength} bytes ${traySize.width}x${traySize.height}, splash.webp=${protoSplash.bytes.byteLength} bytes, wispCalls=${curlCalls.length}) + systemwide native shims & ESM checks`
 );
