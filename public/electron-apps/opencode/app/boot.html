@@ -69,16 +69,20 @@
             delivered = true;
             window.postMessage('desktop-rpc-port', '*', [channel.port2]);
           }
-          // Deliver right after main module attaches window 'message' listener
+          // Deliver right after main module attaches its 'desktop-rpc-port' message listener
           var origAdd = window.addEventListener.bind(window);
           window.addEventListener = function (type, listener, options) {
             var res = origAdd(type, listener, options);
             if (type === 'message' && !delivered) {
-              setTimeout(deliverPort, 0);
+              var src = '';
+              try { src = typeof listener === 'function' ? Function.prototype.toString.call(listener) : ''; } catch (_) {}
+              if (src.indexOf('desktop-rpc-port') !== -1) {
+                setTimeout(deliverPort, 0);
+              }
             }
             return res;
           };
-          setTimeout(deliverPort, 150);
+          setTimeout(deliverPort, 1500);
         }
       })();
     </script>

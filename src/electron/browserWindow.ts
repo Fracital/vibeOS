@@ -3,8 +3,10 @@ import type { DesktopAPI, DesktopWindow, WindowSpec } from '../dom/types';
 import type { AsarArchive } from './asar';
 import {
 	emitDefaultIpcToRenderer,
+	ipcMain as defaultIpcMain,
 	ipcRenderer as defaultIpcRenderer,
 	type IpcBus,
+	type IpcMain,
 	type IpcRendererListener,
 } from './ipc';
 import { BufferShim, EventEmitterShim } from './nodeShims';
@@ -160,9 +162,11 @@ export interface WebContents extends EventEmitterShim {
 	isOffscreen(): boolean;
 	isLoading(): boolean;
 	isCrashed(): boolean;
+	isFocused(): boolean;
 	setBackgroundThrottling(allowed: boolean): void;
 	setZoomLevel(level: number): void;
 	getZoomLevel(): number;
+	ipc: IpcMain;
 }
 
 let defaultDesktopAPI: DesktopAPI | null = null;
@@ -774,11 +778,13 @@ export class BrowserWindow extends EventEmitterShim {
 			isOffscreen: (): boolean => false,
 			isLoading: (): boolean => false,
 			isCrashed: (): boolean => false,
+			isFocused: (): boolean => self.isFocused(),
 			setBackgroundThrottling: (): void => undefined,
 			setZoomLevel: (level: number): void => {
 				self.zoomLevel = level;
 			},
 			getZoomLevel: (): number => self.zoomLevel,
+			ipc: self.ipcBus ? self.ipcBus.ipcMain : defaultIpcMain,
 		}) as WebContents;
 
 		this.webContents = wc;
@@ -2042,6 +2048,25 @@ export class BrowserWindow extends EventEmitterShim {
 		this.webContents.emit('did-start-loading');
 
 		if (/^https?:\/\//i.test(url)) {
+			// Route Claude Desktop's claude.ai webview to the local Claude UI backed by
+			// claudeDesktopShim + puterAiBackend instead of hitting Cloudflare Turnstile.
+			if (
+				this.appId === 'claude' &&
+				/^https?:\/\/([a-z0-9-]+\.)?claude\.(ai|com)(\/|$)/i.test(url) &&
+				typeof window !== 'undefined'
+			) {
+				const localClaudeUrl = new URL('/electron-apps/claude/app/index.html', window.location.origin).href;
+				for (const other of activeWindows) {
+					if (other !== this && !other.destroyed && other.appId === 'claude' && other.currentUrl === localClaudeUrl) {
+						other.focus();
+						this.close();
+						return;
+					}
+				}
+				url = localClaudeUrl;
+				this.currentUrl = localClaudeUrl;
+				this.title = 'Claude';
+			}
 			if (this.desktopWindow) {
 				this.closeWindowForReplacement();
 			}
@@ -2232,6 +2257,20 @@ export class BrowserWindow extends EventEmitterShim {
 		if (this.destroyed) return;
 		const norm = normalizePosixPath(filePath);
 		this.currentUrl = `file://${norm}`;
+
+		if (this.appId === 'claude' && norm.includes('main_window/index.html') && typeof window !== 'undefined') {
+			const localClaudeUrl = new URL('/electron-apps/claude/app/index.html', window.location.origin).href;
+			for (const other of activeWindows) {
+				if (other !== this && !other.destroyed && other.appId === 'claude' && other.currentUrl === localClaudeUrl) {
+					other.focus();
+					this.close();
+					return;
+				}
+			}
+			this.title = 'Claude';
+			await this.loadURL(localClaudeUrl);
+			return;
+		}
 
 		if (this.asar) {
 			let rel = norm.replace(/^\/+/, '');
@@ -2547,6 +2586,59 @@ export class BrowserWindow extends EventEmitterShim {
 		}
 		return { ...this.bounds };
 	}
+
+	public getContentBounds(): BrowserWindowBounds {
+		const b = this.getBounds();
+		return {
+			x: b.x,
+			y: b.y + 30,
+			width: b.width,
+			height: Math.max(0, b.height - 30),
+		};
+	}
+
+	public setContentBounds(bounds: Partial<BrowserWindowBounds>): void {
+		this.setBounds({
+			x: bounds.x,
+			y: bounds.y !== undefined ? Math.max(0, bounds.y - 30) : undefined,
+			width: bounds.width,
+			height: bounds.height !== undefined ? bounds.height + 30 : undefined,
+		});
+	}
+
+	public getNormalBounds(): BrowserWindowBounds {
+		return this.getBounds();
+	}
+
+	public getContentSize(): [number, number] {
+		const b = this.getContentBounds();
+		return [b.width, b.height];
+	}
+
+	public setContentSize(width: number, height: number): void {
+		this.setSize(width, height + 30);
+	}
+
+	public setWindowButtonVisibility(_visible: boolean): void {}
+
+	public setVisibleOnAllWorkspaces(_visible: boolean, _options?: unknown): void {}
+
+	public readonly contentView = {
+		children: [] as unknown[],
+		addChildView: (view: unknown, index?: number): void => {
+			if (typeof index === 'number') {
+				this.contentView.children.splice(index, 0, view);
+			} else {
+				this.contentView.children.push(view);
+			}
+		},
+		removeChildView: (view: unknown): void => {
+			const idx = this.contentView.children.indexOf(view);
+			if (idx !== -1) this.contentView.children.splice(idx, 1);
+		},
+		setBounds: (): void => undefined,
+		getBounds: (): BrowserWindowBounds => this.getContentBounds(),
+	};
 
 	public setBounds(bounds: Partial<BrowserWindowBounds>): void {
 		this.bounds = {

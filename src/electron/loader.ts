@@ -3,7 +3,7 @@ import { assetUrl, type DesktopAPI } from '../dom/types';
 import { parseAsar, type AsarArchive } from './asar';
 import { BrowserWindow } from './browserWindow';
 import { createNodeShims, type NodeShimRegistry } from './nodeShims';
-import { prewarmElectronRewriter, rewriteElectronModule } from './rewriter';
+import { prewarmElectronRewriter } from './rewriter';
 import { createElectronRuntime, type ElectronAppRuntime } from './runtime';
 import { handlePuterApiFetch } from './puterAiBackend';
 import { wispFetch } from './wispNet';
@@ -56,6 +56,144 @@ function dirnamePosix(p: string): string {
 	return norm.slice(0, idx);
 }
 
+function probeAsarFile(asar: AsarArchive, rawPath: string): string | null {
+	const norm = normalizePosix(rawPath).replace(/^\/+/, '');
+	if (!norm) return null;
+	const probes = [
+		norm,
+		`${norm}.js`,
+		`${norm}.cjs`,
+		`${norm}.mjs`,
+		`${norm}.json`,
+		`${norm}/index.js`,
+		`${norm}/index.cjs`,
+		`${norm}/index.mjs`,
+	];
+	for (const probe of probes) {
+		if (asar.exists(probe) && asar.stat(probe).isFile()) {
+			return probe;
+		}
+	}
+	return null;
+}
+
+function unwrapExportTarget(target: unknown): string | null {
+	if (typeof target === 'string') return target;
+	if (Array.isArray(target)) {
+		for (const item of target) {
+			const hit = unwrapExportTarget(item);
+			if (hit) return hit;
+		}
+		return null;
+	}
+	if (target && typeof target === 'object') {
+		const rec = target as Record<string, unknown>;
+		for (const cond of ['require', 'node', 'default', 'import']) {
+			if (Object.prototype.hasOwnProperty.call(rec, cond)) {
+				const hit = unwrapExportTarget(rec[cond]);
+				if (hit) return hit;
+			}
+		}
+	}
+	return null;
+}
+
+function resolvePackageExports(exportsField: unknown, subpath: string): string | null {
+	if (typeof exportsField === 'string') {
+		return subpath === '.' ? exportsField : null;
+	}
+	if (!exportsField || typeof exportsField !== 'object') return null;
+	const rec = exportsField as Record<string, unknown>;
+	// Shorthand condition object (no '.' keys)
+	const keys = Object.keys(rec);
+	if (keys.length > 0 && !keys[0].startsWith('.')) {
+		return subpath === '.' ? unwrapExportTarget(rec) : null;
+	}
+	if (Object.prototype.hasOwnProperty.call(rec, subpath)) {
+		return unwrapExportTarget(rec[subpath]);
+	}
+	for (const [pattern, target] of Object.entries(rec)) {
+		const starIdx = pattern.indexOf('*');
+		if (starIdx === -1) continue;
+		const prefix = pattern.slice(0, starIdx);
+		const suffix = pattern.slice(starIdx + 1);
+		if (subpath.startsWith(prefix) && subpath.endsWith(suffix) && subpath.length >= prefix.length + suffix.length) {
+			const matched = subpath.slice(prefix.length, subpath.length - suffix.length);
+			const rawTarget = unwrapExportTarget(target);
+			if (rawTarget) {
+				return rawTarget.replace(/\*/g, matched);
+			}
+		}
+	}
+	return null;
+}
+
+function resolveAsarNodeModule(asar: AsarArchive, baseDirRel: string, request: string): string | null {
+	let pkgName: string;
+	let subpath: string;
+	if (request.startsWith('@')) {
+		const parts = request.split('/');
+		if (parts.length < 2) return null;
+		pkgName = `${parts[0]}/${parts[1]}`;
+		subpath = parts.length > 2 ? `./${parts.slice(2).join('/')}` : '.';
+	} else {
+		const slash = request.indexOf('/');
+		if (slash === -1) {
+			pkgName = request;
+			subpath = '.';
+		} else {
+			pkgName = request.slice(0, slash);
+			subpath = `./${request.slice(slash + 1)}`;
+		}
+	}
+
+	// Walk up directories from baseDirRel to root looking for node_modules/<pkgName>
+	const dirs: string[] = [];
+	let cur = baseDirRel ? normalizePosix(baseDirRel).replace(/^\/+/, '') : '';
+	while (true) {
+		dirs.push(cur);
+		if (!cur || cur === '.') break;
+		const parent = dirnamePosix(cur);
+		if (parent === cur || parent === '.') {
+			dirs.push('');
+			break;
+		}
+		cur = parent;
+	}
+
+	for (const dir of dirs) {
+		const pkgRoot = dir ? `${dir}/node_modules/${pkgName}` : `node_modules/${pkgName}`;
+		const pkgJsonPath = `${pkgRoot}/package.json`;
+		if (asar.exists(pkgJsonPath) && asar.stat(pkgJsonPath).isFile()) {
+			try {
+				const pkgJson = JSON.parse(asar.readText(pkgJsonPath)) as {
+					main?: string;
+					module?: string;
+					exports?: unknown;
+				};
+				if (pkgJson.exports !== undefined) {
+					const exportTarget = resolvePackageExports(pkgJson.exports, subpath);
+					if (exportTarget) {
+						const hit = probeAsarFile(asar, `${pkgRoot}/${exportTarget}`);
+						if (hit) return hit;
+					}
+				}
+				if (subpath === '.') {
+					const mainRel = pkgJson.main || pkgJson.module || 'index.js';
+					const hit = probeAsarFile(asar, `${pkgRoot}/${mainRel}`);
+					if (hit) return hit;
+				}
+			} catch {
+				// Ignore malformed package.json
+			}
+		}
+		const directPath = subpath === '.' ? pkgRoot : `${pkgRoot}/${subpath.slice(2)}`;
+		const hit = probeAsarFile(asar, directPath);
+		if (hit) return hit;
+	}
+	return null;
+}
+
 function resolveAsarEntry(asar: AsarArchive, baseDirRel: string, request: string, appPath: string): string | null {
 	let candidate = request.replace(/\\/g, '/');
 	if (candidate.startsWith('file://')) {
@@ -72,26 +210,10 @@ function resolveAsarEntry(asar: AsarArchive, baseDirRel: string, request: string
 	} else if (candidate.startsWith('/')) {
 		candidate = candidate.slice(1);
 	} else {
-		return null;
+		return resolveAsarNodeModule(asar, baseDirRel, candidate);
 	}
 
-	const norm = normalizePosix(candidate).replace(/^\/+/, '');
-	const probes = [
-		norm,
-		`${norm}.js`,
-		`${norm}.mjs`,
-		`${norm}.cjs`,
-		`${norm}.json`,
-		`${norm}/index.js`,
-		`${norm}/index.mjs`,
-		`${norm}/index.cjs`,
-	];
-	for (const probe of probes) {
-		if (asar.exists(probe) && asar.stat(probe).isFile()) {
-			return probe;
-		}
-	}
-	return null;
+	return probeAsarFile(asar, candidate);
 }
 
 const REGEX_PRECEDING_KEYWORDS = new Set([
@@ -709,9 +831,13 @@ export function bootAsarArchive(
 	});
 	runtimeRef = runtime;
 
-	const electronModule = {
+	const mainRuntimeExport = {
 		...runtime,
-		default: runtime,
+		ipcRenderer: undefined,
+	};
+	const electronModule = {
+		...mainRuntimeExport,
+		default: mainRuntimeExport,
 	};
 
 	const moduleCache: Record<
@@ -722,10 +848,47 @@ export function bootAsarArchive(
 		...args: string[]
 	) => (...args: unknown[]) => Promise<unknown>;
 
-	const setImmediateShim = (cb: (...args: unknown[]) => void, ...args: unknown[]): number =>
-		globalThis.setTimeout(() => cb(...args), 0) as unknown as number;
-	const clearImmediateShim = (id: number): void => {
-		globalThis.clearTimeout(id);
+	const wrapTimerHandle = (rawId: number) => {
+		const handle = {
+			_id: rawId,
+			ref() {
+				return handle;
+			},
+			unref() {
+				return handle;
+			},
+			refresh() {
+				return handle;
+			},
+			hasRef() {
+				return true;
+			},
+			[Symbol.toPrimitive]() {
+				return rawId;
+			},
+		};
+		return handle;
+	};
+	const unwrapTimerId = (handle: unknown): number => {
+		if (handle && typeof handle === 'object' && '_id' in (handle as Record<string, unknown>)) {
+			return Number((handle as { _id: number })._id);
+		}
+		return Number(handle);
+	};
+	const nodeSetTimeout = (cb: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) =>
+		wrapTimerHandle(globalThis.setTimeout(() => cb(...args), delay) as unknown as number);
+	const nodeClearTimeout = (handle: unknown): void => {
+		globalThis.clearTimeout(unwrapTimerId(handle));
+	};
+	const nodeSetInterval = (cb: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) =>
+		wrapTimerHandle(globalThis.setInterval(() => cb(...args), delay) as unknown as number);
+	const nodeClearInterval = (handle: unknown): void => {
+		globalThis.clearInterval(unwrapTimerId(handle));
+	};
+	const setImmediateShim = (cb: (...args: unknown[]) => void, ...args: unknown[]) =>
+		wrapTimerHandle(globalThis.setTimeout(() => cb(...args), 0) as unknown as number);
+	const clearImmediateShim = (handle: unknown): void => {
+		globalThis.clearTimeout(unwrapTimerId(handle));
 	};
 
 	const sandboxFetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
@@ -774,6 +937,15 @@ export function bootAsarArchive(
 		}
 
 		if (urlStr) {
+			const claudeShim = (globalThis as Record<string, unknown>).__vibeosClaudeDesktopShim as
+				| { handleFetch?: (url: string, init?: RequestInit) => Promise<Response | null> }
+				| undefined;
+			if (claudeShim && typeof claudeShim.handleFetch === 'function') {
+				const claudeRes = await claudeShim.handleFetch(urlStr, init);
+				if (claudeRes) {
+					return claudeRes;
+				}
+			}
 			const puterResponse = await handlePuterApiFetch(urlStr, init);
 			if (puterResponse) {
 				return puterResponse;
@@ -783,19 +955,41 @@ export function bootAsarArchive(
 		return wispFetch(input, init);
 	};
 
+	const electronRt = {
+		spread: <T>(v: T): T => v,
+		wrap: <T>(v: T): T => v,
+		meta: (url: string) => ({ url }),
+		access: (obj: unknown, key: PropertyKey) =>
+			obj != null ? (obj as Record<PropertyKey, unknown>)[key] : undefined,
+		eval: (code: unknown) => code,
+	};
+	(globalThis as Record<string, unknown>).__electron_rt = electronRt;
+
 	const sandboxGlobal = new Proxy(globalThis as Record<string | symbol, unknown>, {
 		get(target, prop, receiver) {
+			if (prop === '__electron_rt') return electronRt;
 			if (prop === 'fetch') return sandboxFetch;
 			if (prop === 'process') return shims.process;
 			if (prop === 'Buffer') return shims.Buffer;
 			if (prop === 'setImmediate') return setImmediateShim;
 			if (prop === 'clearImmediate') return clearImmediateShim;
+			if (prop === 'setTimeout') return nodeSetTimeout;
+			if (prop === 'clearTimeout') return nodeClearTimeout;
+			if (prop === 'setInterval') return nodeSetInterval;
+			if (prop === 'clearInterval') return nodeClearInterval;
 			if (prop === 'global' || prop === 'globalThis') return receiver;
 			const value = Reflect.get(target, prop, target);
 			return typeof value === 'function' ? value.bind(target) : value;
 		},
 		has(target, prop) {
-			if (prop === 'fetch' || prop === 'process' || prop === 'Buffer' || prop === 'global' || prop === 'globalThis') {
+			if (
+				prop === '__electron_rt' ||
+				prop === 'fetch' ||
+				prop === 'process' ||
+				prop === 'Buffer' ||
+				prop === 'global' ||
+				prop === 'globalThis'
+			) {
 				return true;
 			}
 			return Reflect.has(target, prop);
@@ -895,11 +1089,7 @@ export function bootAsarArchive(
 		const rawSource = String(shims.fs.readFileSync(fsPath, 'utf8'));
 		const isEsm = fsPath.endsWith('.mjs');
 		const source = isEsm ? transformEsmToCjs(rawSource) : rawSource;
-		const body = rewriteElectronModule(source, {
-			filename: fsPath,
-			isModule: isEsm,
-			wrappedCjs: true,
-		});
+		const body = `${source}\n//# sourceURL=${fsPath}`;
 
 		const extRequire = Object.assign(
 			(req: string): unknown => {
@@ -917,6 +1107,11 @@ export function bootAsarArchive(
 					return req;
 				},
 				cache: moduleCache,
+				extensions: ((shims.modules.module as Record<string, unknown>)?._extensions ?? {
+					'.js': () => undefined,
+					'.json': () => undefined,
+					'.node': () => undefined,
+				}) as Record<string, unknown>,
 			}
 		);
 
@@ -932,6 +1127,10 @@ export function bootAsarArchive(
 			'globalThis',
 			'setImmediate',
 			'clearImmediate',
+			'setTimeout',
+			'clearTimeout',
+			'setInterval',
+			'clearInterval',
 			'fetch',
 			body
 		);
@@ -947,6 +1146,10 @@ export function bootAsarArchive(
 			sandboxGlobal,
 			setImmediateShim,
 			clearImmediateShim,
+			nodeSetTimeout,
+			nodeClearTimeout,
+			nodeSetInterval,
+			nodeClearInterval,
 			sandboxFetch
 		);
 		modRecord.loaded = true;
@@ -996,6 +1199,11 @@ export function bootAsarArchive(
 					return resolvedRel ? `${appPath}/${resolvedRel}` : request;
 				},
 				cache: moduleCache,
+				extensions: ((shims.modules.module as Record<string, unknown>)?._extensions ?? {
+					'.js': () => undefined,
+					'.json': () => undefined,
+					'.node': () => undefined,
+				}) as Record<string, unknown>,
 			}
 		);
 
@@ -1032,17 +1240,17 @@ export function bootAsarArchive(
 				'globalThis',
 				'setImmediate',
 				'clearImmediate',
+				'setTimeout',
+				'clearTimeout',
+				'setInterval',
+				'clearInterval',
 				'fetch',
 				'__esm_require',
 				'__esm_default',
 				'__dynamic_import',
 				'__import_meta',
 			];
-			const body = rewriteElectronModule(source, {
-				filename: fullFilename,
-				isModule: true,
-				wrappedCjs: true,
-			});
+			const body = `${source}\n//# sourceURL=${fullFilename}`;
 			const args = [
 				modRecord.exports,
 				localRequire,
@@ -1055,6 +1263,10 @@ export function bootAsarArchive(
 				sandboxGlobal,
 				setImmediateShim,
 				clearImmediateShim,
+				nodeSetTimeout,
+				nodeClearTimeout,
+				nodeSetInterval,
+				nodeClearInterval,
 				sandboxFetch,
 				localRequire,
 				esmDefault,
@@ -1084,11 +1296,7 @@ export function bootAsarArchive(
 			}
 			wrapper(...args);
 		} else {
-			const body = rewriteElectronModule(source, {
-				filename: fullFilename,
-				isModule: false,
-				wrappedCjs: true,
-			});
+			const body = `${source}\n//# sourceURL=${fullFilename}`;
 			const wrapper = new Function(
 				'exports',
 				'require',
@@ -1101,6 +1309,10 @@ export function bootAsarArchive(
 				'globalThis',
 				'setImmediate',
 				'clearImmediate',
+				'setTimeout',
+				'clearTimeout',
+				'setInterval',
+				'clearInterval',
 				'fetch',
 				body
 			);
@@ -1117,6 +1329,10 @@ export function bootAsarArchive(
 				sandboxGlobal,
 				setImmediateShim,
 				clearImmediateShim,
+				nodeSetTimeout,
+				nodeClearTimeout,
+				nodeSetInterval,
+				nodeClearInterval,
 				sandboxFetch
 			);
 		}

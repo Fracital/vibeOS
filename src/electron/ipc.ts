@@ -24,11 +24,13 @@ export type IpcRendererListener = (event: IpcRendererEvent, ...args: unknown[]) 
 
 export interface IpcMain {
 	handle(channel: string, listener: IpcMainHandler): void;
+	handleOnce(channel: string, listener: IpcMainHandler): void;
 	removeHandler(channel: string): void;
 	on(channel: string, listener: IpcMainListener): IpcMain;
 	once(channel: string, listener: IpcMainListener): IpcMain;
 	off(channel: string, listener: IpcMainListener): IpcMain;
 	removeListener(channel: string, listener: IpcMainListener): IpcMain;
+	removeAllListeners(channel?: string): IpcMain;
 }
 
 export interface IpcRenderer {
@@ -76,6 +78,12 @@ export function createIpcBus(): IpcBus {
 		handle(channel: string, listener: IpcMainHandler): void {
 			handlers.set(channel, listener);
 		},
+		handleOnce(channel: string, listener: IpcMainHandler): void {
+			handlers.set(channel, (event, ...args) => {
+				handlers.delete(channel);
+				return listener(event, ...args);
+			});
+		},
 		removeHandler(channel: string): void {
 			handlers.delete(channel);
 		},
@@ -105,6 +113,14 @@ export function createIpcBus(): IpcBus {
 		},
 		removeListener(channel: string, listener: IpcMainListener): IpcMain {
 			return main.off(channel, listener);
+		},
+		removeAllListeners(channel?: string): IpcMain {
+			if (channel === undefined) {
+				mainListeners.clear();
+			} else {
+				mainListeners.delete(channel);
+			}
+			return main;
 		},
 	};
 

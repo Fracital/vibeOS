@@ -216,7 +216,7 @@ export interface ElectronSession extends ElectronSessionLike {
 		onResponseStarted(filterOrListener: unknown, listener?: unknown): void;
 		onSendHeaders(filterOrListener: unknown, listener?: unknown): void;
 	};
-	cookies: {
+	cookies: EventEmitterShim & {
 		get(filter?: Record<string, unknown>): Promise<ElectronCookie[]>;
 		set(details: ElectronCookie): Promise<void>;
 		remove(url: string, name: string): Promise<void>;
@@ -598,7 +598,7 @@ function createSession(protocolBridge?: ElectronSessionLike['protocol']): Electr
 		clearStorageData: async () => undefined,
 		clearHostResolverCache: async () => undefined,
 		clearAuthCache: async () => undefined,
-		cookies: {
+		cookies: Object.assign(new EventEmitterShim(), {
 			get: async (filter?: Record<string, unknown>) => {
 				if (!filter) return [...cookieStore];
 				return cookieStore.filter((c) => {
@@ -624,7 +624,7 @@ function createSession(protocolBridge?: ElectronSessionLike['protocol']): Electr
 				}
 			},
 			flushStore: async () => undefined,
-		},
+		}),
 		protocol: protocolBridge ?? {
 			handle: () => undefined,
 			registerFileProtocol: () => undefined,
@@ -737,6 +737,7 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 	const syncMainListeners = new Map<string, Set<IpcMainListener>>();
 	const wrappedIpcMain: IpcMain = {
 		handle: (channel, listener) => ipcBus.ipcMain.handle(channel, listener),
+		handleOnce: (channel, listener) => ipcBus.ipcMain.handleOnce(channel, listener),
 		removeHandler: (channel) => ipcBus.ipcMain.removeHandler(channel),
 		on: (channel, listener) => {
 			let set = syncMainListeners.get(channel);
@@ -765,6 +766,15 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 			return wrappedIpcMain;
 		},
 		removeListener: (channel, listener) => wrappedIpcMain.off(channel, listener),
+		removeAllListeners: (channel) => {
+			if (channel === undefined) {
+				syncMainListeners.clear();
+			} else {
+				syncMainListeners.delete(channel);
+			}
+			ipcBus.ipcMain.removeAllListeners(channel);
+			return wrappedIpcMain;
+		},
 	};
 
 	const sendSync = (channel: string, ...args: unknown[]): unknown => {

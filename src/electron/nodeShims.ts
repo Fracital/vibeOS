@@ -26,17 +26,60 @@ export interface NodeProcessShim {
 	browser: boolean;
 	pid: number;
 	ppid: number;
+	argv0: string;
+	execArgv: string[];
+	title: string;
+	release: { name: string };
+	config: Record<string, unknown>;
+	features: Record<string, boolean>;
+	isMainThread: boolean;
+	defaultApp: boolean;
+	mas: boolean;
+	windowsStore: boolean;
+	noAsar: boolean;
+	sandboxed: boolean;
+	contextIsolated: boolean;
+	noDeprecation?: boolean;
+	throwDeprecation?: boolean;
+	traceDeprecation?: boolean;
+	getSystemVersion(): string;
+	getCreationTime(): number;
+	getCPUUsage(): { percentCPUUsage: number; idleWakeupsPerSecond: number };
+	getHeapStatistics(): Record<string, number>;
+	getBlinkMemoryInfo(): Record<string, number>;
+	getProcessMemoryInfo(): Promise<Record<string, number>>;
+	getSystemMemoryInfo(): Record<string, number>;
 	cwd(): string;
 	chdir(dir: string): void;
 	getuid(): number;
+	getgid(): number;
+	geteuid(): number;
+	getegid(): number;
+	uptime(): number;
+	hrtime: ((time?: [number, number]) => [number, number]) & { bigint(): bigint };
+	memoryUsage: (() => { rss: number; heapTotal: number; heapUsed: number; external: number; arrayBuffers: number }) & {
+		rss(): number;
+	};
+	cpuUsage(): { user: number; system: number };
+	umask(mask?: number): number;
+	kill(pid: number, signal?: string | number): boolean;
+	abort(): void;
+	getBuiltinModule(id: string): unknown | undefined;
+	setUncaughtExceptionCaptureCallback(fn: ((err: Error) => void) | null): void;
+	hasUncaughtExceptionCaptureCallback(): boolean;
 	nextTick(cb: (...args: unknown[]) => void, ...args: unknown[]): void;
 	emitWarning(warning: string | Error): void;
 	exit(code?: number): void;
+	reallyExit(code?: number): void;
 	on(event: string, listener: (...args: unknown[]) => void): NodeProcessShim;
 	once(event: string, listener: (...args: unknown[]) => void): NodeProcessShim;
 	off(event: string, listener: (...args: unknown[]) => void): NodeProcessShim;
 	removeListener(event: string, listener: (...args: unknown[]) => void): NodeProcessShim;
+	removeAllListeners(event?: string): NodeProcessShim;
+	listeners(event: string): Array<(...args: unknown[]) => void>;
+	listenerCount(event: string): number;
 	emit(event: string, ...args: unknown[]): boolean;
+	stdin: { isTTY: boolean; resume(): void; pause(): void; on(ev: string, fn: (...args: unknown[]) => void): unknown };
 	stdout: { write(chunk: unknown): boolean; isTTY: boolean };
 	stderr: { write(chunk: unknown): boolean; isTTY: boolean };
 }
@@ -67,10 +110,22 @@ export class EventEmitterShim {
 	}
 
 	public on(event: string | symbol, listener: (...args: unknown[]) => void): this {
-		return this.addListener(event, listener);
+		if (!(this._events instanceof Map)) {
+			this._events = new Map();
+		}
+		let list = this._events.get(event);
+		if (!list) {
+			list = [];
+			this._events.set(event, list);
+		}
+		list.push({ fn: listener, once: false });
+		return this;
 	}
 
 	public addListener(event: string | symbol, listener: (...args: unknown[]) => void): this {
+		if (!(this._events instanceof Map)) {
+			this._events = new Map();
+		}
 		let list = this._events.get(event);
 		if (!list) {
 			list = [];
@@ -1222,6 +1277,12 @@ function createFsModule(options: NodeShimsOptions, cwd: () => string): FsShim {
 	};
 
 	const promises: Record<string, unknown> = {
+		readlink: async (p: string | URL) => {
+			throw new FsErrnoError('EINVAL', 'invalid argument', toPath(p));
+		},
+		symlink: async () => undefined,
+		chown: async () => undefined,
+		utimes: async () => undefined,
 		open: async (p: string | URL, flags?: string | number) => {
 			const fd = openFdSync(p, flags);
 			return {
@@ -1700,6 +1761,30 @@ export function createNodeShims(options: NodeShimsOptions): NodeShimRegistry {
 	let currentCwd = `/opt/${options.appId}`;
 	const getCwd = (): string => currentCwd;
 
+	const processStartMs = Date.now();
+	let uncaughtCallback: ((err: Error) => void) | null = null;
+	const hrtimeFn = Object.assign(
+		(prev?: [number, number]): [number, number] => {
+			const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now() - processStartMs;
+			const sec = Math.floor(nowMs / 1000);
+			const nsec = Math.floor((nowMs % 1000) * 1e6);
+			if (!prev) return [sec, nsec];
+			let dSec = sec - prev[0];
+			let dNsec = nsec - prev[1];
+			if (dNsec < 0) {
+				dSec -= 1;
+				dNsec += 1e9;
+			}
+			return [dSec, dNsec];
+		},
+		{
+			bigint: (): bigint => {
+				const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now() - processStartMs;
+				return BigInt(Math.floor(nowMs * 1e6));
+			},
+		}
+	);
+	let currentUmask = 0o022;
 	const processEmitter = new EventEmitterShim();
 	const processShim: NodeProcessShim = {
 		platform: 'linux',
@@ -1725,17 +1810,77 @@ export function createNodeShims(options: NodeShimsOptions): NodeShimRegistry {
 			...options.env,
 		},
 		argv: options.argv ?? [`/opt/${options.appId}/${options.appId}`],
+		argv0: options.argv?.[0] ?? options.appId,
+		execArgv: [],
 		execPath: `/opt/${options.appId}/${options.appId}`,
 		resourcesPath: `/opt/${options.appId}/resources`,
 		type: 'browser',
 		browser: true,
 		pid: 1000,
 		ppid: 1,
+		title: options.appId,
+		release: { name: 'node' },
+		config: { variables: {} },
+		features: { inspector: false, debug: false, uv: true, ipv6: true, tls_alpn: true, tls_sni: true, tls_ocsp: true, tls: true },
+		isMainThread: true,
+		defaultApp: false,
+		mas: false,
+		windowsStore: false,
+		noAsar: false,
+		sandboxed: false,
+		contextIsolated: false,
+		getSystemVersion: () => '6.8.0',
+		getCreationTime: () => processStartMs,
+		getCPUUsage: () => ({ percentCPUUsage: 0.5, idleWakeupsPerSecond: 1 }),
+		getHeapStatistics: () => ({
+			totalHeapSize: 64 * 1024,
+			totalHeapSizeExecutable: 4 * 1024,
+			totalPhysicalSize: 64 * 1024,
+			totalAvailableSize: 2 * 1024 * 1024,
+			usedHeapSize: 32 * 1024,
+			heapSizeLimit: 4 * 1024 * 1024,
+			mallocedMemory: 0,
+			peakMallocedMemory: 0,
+			doesZapGarbage: 0,
+		}),
+		getBlinkMemoryInfo: () => ({ allocated: 16 * 1024, total: 64 * 1024 }),
+		getProcessMemoryInfo: async () => ({ residentSet: 96 * 1024, private: 64 * 1024, shared: 16 * 1024 }),
+		getSystemMemoryInfo: () => ({ total: 4 * 1024 * 1024, free: 2 * 1024 * 1024, swapTotal: 0, swapFree: 0 }),
 		cwd: () => currentCwd,
 		chdir: (dir: string) => {
 			currentCwd = resolvePosix(getCwd, dir);
 		},
 		getuid: () => 1000,
+		getgid: () => 1000,
+		geteuid: () => 1000,
+		getegid: () => 1000,
+		uptime: () => (Date.now() - processStartMs) / 1000,
+		hrtime: hrtimeFn,
+		memoryUsage: Object.assign(
+			() => ({
+				rss: 96 * 1024 * 1024,
+				heapTotal: 64 * 1024 * 1024,
+				heapUsed: 32 * 1024 * 1024,
+				external: 4 * 1024 * 1024,
+				arrayBuffers: 2 * 1024 * 1024,
+			}),
+			{
+				rss: () => 96 * 1024 * 1024,
+			}
+		),
+		cpuUsage: () => ({ user: 10000, system: 2000 }),
+		umask: (mask?: number) => {
+			const prev = currentUmask;
+			if (typeof mask === 'number') currentUmask = mask;
+			return prev;
+		},
+		kill: () => true,
+		abort: () => undefined,
+		getBuiltinModule: (id: string) => resolveBuiltin(id),
+		setUncaughtExceptionCaptureCallback: (fn) => {
+			uncaughtCallback = fn;
+		},
+		hasUncaughtExceptionCaptureCallback: () => uncaughtCallback !== null,
 		nextTick: (cb, ...args) => {
 			queueMicrotask(() => cb(...args));
 		},
@@ -1743,6 +1888,7 @@ export function createNodeShims(options: NodeShimsOptions): NodeShimRegistry {
 			console.warn('[electron/node]', warning);
 		},
 		exit: () => undefined,
+		reallyExit: () => undefined,
 		on: (ev, fn) => {
 			processEmitter.on(ev, fn);
 			return processShim;
@@ -1759,7 +1905,14 @@ export function createNodeShims(options: NodeShimsOptions): NodeShimRegistry {
 			processEmitter.removeListener(ev, fn);
 			return processShim;
 		},
+		removeAllListeners: (ev) => {
+			processEmitter.removeAllListeners(ev);
+			return processShim;
+		},
+		listeners: (ev) => processEmitter.listeners(ev),
+		listenerCount: (ev) => processEmitter.listenerCount(ev),
 		emit: (ev, ...args) => processEmitter.emit(ev, ...args),
+		stdin: { isTTY: false, resume: () => undefined, pause: () => undefined, on: () => processShim.stdin },
 		stdout: { write: () => true, isTTY: false },
 		stderr: { write: () => true, isTTY: false },
 	};
@@ -1808,12 +1961,40 @@ export function createNodeShims(options: NodeShimsOptions): NodeShimRegistry {
 				},
 			],
 		}),
-		constants: { signals: { SIGINT: 2, SIGTERM: 15, SIGKILL: 9 } },
+		getPriority: () => 0,
+		setPriority: () => undefined,
+		constants: {
+			signals: { SIGINT: 2, SIGTERM: 15, SIGKILL: 9, SIGHUP: 1, SIGQUIT: 3 },
+			priority: {
+				PRIORITY_LOW: 19,
+				PRIORITY_BELOW_NORMAL: 10,
+				PRIORITY_NORMAL: 0,
+				PRIORITY_ABOVE_NORMAL: -7,
+				PRIORITY_HIGH: -14,
+				PRIORITY_HIGHEST: -20,
+			},
+			errno: { ENOENT: 2, EACCES: 13, EEXIST: 17, ENOTDIR: 20, EISDIR: 21 },
+		},
 	};
 
-	const eventsMod = Object.assign(EventEmitterShim, {
-		EventEmitter: EventEmitterShim,
-		default: EventEmitterShim,
+	const makeCallableClass = <T extends new (...args: never[]) => object>(Ctor: T): T => {
+		return new Proxy(Ctor, {
+			apply(target, thisArg, argArray) {
+				if (thisArg && typeof thisArg === 'object') {
+					const rec = thisArg as Record<string, unknown>;
+					if (!(rec._events instanceof Map)) rec._events = new Map();
+					if (typeof rec._maxListeners !== 'number') rec._maxListeners = 30;
+					return thisArg;
+				}
+				return Reflect.construct(target, argArray);
+			},
+		});
+	};
+
+	const CallableEventEmitter = makeCallableClass(EventEmitterShim);
+	const eventsMod = Object.assign(CallableEventEmitter, {
+		EventEmitter: CallableEventEmitter,
+		default: CallableEventEmitter,
 		once: (emitter: EventEmitterShim, name: string) =>
 			new Promise<unknown[]>((resolve) => {
 				emitter.once(name, (...args) => resolve(args));
@@ -1868,6 +2049,7 @@ export function createNodeShims(options: NodeShimsOptions): NodeShimRegistry {
 			Object.setPrototypeOf(ctor.prototype, superCtor.prototype);
 		},
 		inspect: (val: unknown) => {
+			if (val instanceof Error) return val.stack || `${val.name}: ${val.message}`;
 			try {
 				return typeof val === 'string' ? val : JSON.stringify(val);
 			} catch {
@@ -1875,6 +2057,30 @@ export function createNodeShims(options: NodeShimsOptions): NodeShimRegistry {
 			}
 		},
 		format: (...args: unknown[]) => args.map((a) => (typeof a === 'string' ? a : String(a))).join(' '),
+		formatWithOptions: (_options: unknown, ...args: unknown[]) =>
+			args.map((a) => (typeof a === 'string' ? a : String(a))).join(' '),
+		isDeepStrictEqual: function isDeepStrictEqual(a: unknown, b: unknown): boolean {
+			if (Object.is(a, b)) return true;
+			if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+			if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
+			if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime();
+			if (a instanceof RegExp && b instanceof RegExp) return a.source === b.source && a.flags === b.flags;
+			if (Array.isArray(a) && Array.isArray(b)) {
+				if (a.length !== b.length) return false;
+				for (let i = 0; i < a.length; i++) {
+					if (!isDeepStrictEqual(a[i], b[i])) return false;
+				}
+				return true;
+			}
+			const keysA = Object.keys(a as Record<string, unknown>);
+			const keysB = Object.keys(b as Record<string, unknown>);
+			if (keysA.length !== keysB.length) return false;
+			for (const k of keysA) {
+				if (!Object.prototype.hasOwnProperty.call(b, k)) return false;
+				if (!isDeepStrictEqual((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k])) return false;
+			}
+			return true;
+		},
 		deprecate: <T extends (...args: unknown[]) => unknown>(fn: T) => fn,
 		TextEncoder,
 		TextDecoder,
@@ -2055,13 +2261,19 @@ export function createNodeShims(options: NodeShimsOptions): NodeShimRegistry {
 		});
 	};
 
-	const streamMod = Object.assign(StreamShim, {
-		Stream: StreamShim,
-		Readable: ReadableShim,
-		Writable: WritableShim,
-		Duplex: DuplexShim,
-		Transform: TransformShim,
-		PassThrough: TransformShim,
+	const CallableStream = makeCallableClass(StreamShim);
+	const CallableReadable = makeCallableClass(ReadableShim);
+	const CallableWritable = makeCallableClass(WritableShim);
+	const CallableDuplex = makeCallableClass(DuplexShim);
+	const CallableTransform = makeCallableClass(TransformShim);
+	const streamMod = Object.assign(CallableStream, {
+		Stream: CallableStream,
+		default: CallableStream,
+		Readable: CallableReadable,
+		Writable: CallableWritable,
+		Duplex: CallableDuplex,
+		Transform: CallableTransform,
+		PassThrough: CallableTransform,
 		pipeline: (...args: unknown[]) => {
 			const cb = typeof args[args.length - 1] === 'function' ? (args.pop() as (err?: Error | null) => void) : null;
 			void runStreamPipeline(args).then(
@@ -2152,9 +2364,40 @@ export function createNodeShims(options: NodeShimsOptions): NodeShimRegistry {
 		}
 	}
 
+	class BlockListShim {
+		public rules: string[] = [];
+		public addAddress(address: string, type = 'ipv4'): void {
+			this.rules.push(`Address: ${type.toUpperCase()} ${address}`);
+		}
+		public addRange(start: string, end: string, type = 'ipv4'): void {
+			this.rules.push(`Range: ${type.toUpperCase()} ${start}-${end}`);
+		}
+		public addSubnet(net: string, prefix: number, type = 'ipv4'): void {
+			this.rules.push(`Subnet: ${type.toUpperCase()} ${net}/${prefix}`);
+		}
+		public check(_address: string, _type = 'ipv4'): boolean {
+			return false;
+		}
+	}
+
+	class SocketAddressShim {
+		public readonly address: string;
+		public readonly family: string;
+		public readonly flowlabel: number;
+		public readonly port: number;
+		public constructor(opts?: { address?: string; family?: string; flowlabel?: number; port?: number }) {
+			this.address = opts?.address ?? '127.0.0.1';
+			this.family = opts?.family ?? 'ipv4';
+			this.flowlabel = opts?.flowlabel ?? 0;
+			this.port = opts?.port ?? 0;
+		}
+	}
+
 	const netMod = {
 		Socket: StubSocket,
 		Server: StubServer,
+		BlockList: BlockListShim,
+		SocketAddress: SocketAddressShim,
 		createServer: () => new StubServer(),
 		createConnection: () => new StubSocket().connect(),
 		connect: () => new StubSocket().connect(),
@@ -2811,8 +3054,29 @@ export function createNodeShims(options: NodeShimsOptions): NodeShimRegistry {
 					getEntriesByType: () => [],
 				};
 
+	const nodeTiming = {
+		name: 'node',
+		entryType: 'node',
+		startTime: 0,
+		duration: 0,
+		nodeStart: 0,
+		v8Start: 0,
+		bootstrapComplete: 1,
+		environment: 0,
+		loopStart: 1,
+		loopExit: -1,
+		idleTime: 0,
+	};
+	const perfWithNodeTiming = new Proxy(perfObj as Record<string | symbol, unknown>, {
+		get(target, prop) {
+			if (prop === 'nodeTiming') return nodeTiming;
+			const val = Reflect.get(target, prop, target);
+			return typeof val === 'function' ? val.bind(target) : val;
+		},
+	});
+
 	const perfHooksMod = {
-		performance: perfObj,
+		performance: perfWithNodeTiming,
 		PerformanceObserver:
 			typeof globalThis.PerformanceObserver !== 'undefined'
 				? globalThis.PerformanceObserver
@@ -2848,7 +3112,28 @@ export function createNodeShims(options: NodeShimsOptions): NodeShimRegistry {
 	});
 
 	let compileCacheDir: string | undefined = undefined;
+	const moduleWrapper: [string, string] = [
+		'(function (exports, require, module, __filename, __dirname) { ',
+		'\n});',
+	];
+	const moduleExtensions: Record<string, (mod: unknown, filename: string) => void> = {
+		'.js': () => undefined,
+		'.json': () => undefined,
+		'.node': () => undefined,
+	};
 	const moduleMod: Record<string, unknown> = {
+		wrapper: moduleWrapper,
+		wrap: (script: string) => `${moduleWrapper[0]}${String(script)}${moduleWrapper[1]}`,
+		_extensions: moduleExtensions,
+		extensions: moduleExtensions,
+		prototype: {
+			require: (id: string) => {
+				if (options.requireResolver) {
+					return options.requireResolver(id);
+				}
+				return resolveBuiltin(id) ?? {};
+			},
+		},
 		constants: {
 			compileCacheStatus: {
 				FAILED: 0,
@@ -2908,6 +3193,7 @@ export function createNodeShims(options: NodeShimsOptions): NodeShimRegistry {
 			return Object.assign(reqFn, {
 				resolve: (id: string) => id,
 				cache: {} as Record<string, unknown>,
+				extensions: moduleExtensions,
 			});
 		},
 		builtinModules: [] as string[],
@@ -2919,6 +3205,294 @@ export function createNodeShims(options: NodeShimsOptions): NodeShimRegistry {
 		_nodeModulePaths: () => [] as string[],
 	};
 	moduleMod.Module = moduleMod;
+	moduleMod.default = moduleMod;
+
+	const vmContexts = new WeakSet<object>();
+	const runInContextHelper = (code: string, contextObj?: Record<string, unknown>): unknown => {
+		const src = String(code);
+		if (!contextObj || contextObj === (globalThis as unknown)) {
+			return (0, eval)(src);
+		}
+		const keys = Object.keys(contextObj).filter((k) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(k));
+		const values = keys.map((k) => contextObj[k]);
+		try {
+			const fn = new Function(...keys, `return (function() { ${src} })();`);
+			return fn(...values);
+		} catch {
+			// Fall back to expression eval or statement eval
+			try {
+				const fn = new Function(...keys, `return (${src});`);
+				return fn(...values);
+			} catch {
+				const fn = new Function(...keys, src);
+				return fn(...values);
+			}
+		}
+	};
+
+	class VmScriptShim {
+		private readonly code: string;
+		public constructor(code: string) {
+			this.code = String(code);
+		}
+		public runInThisContext(): unknown {
+			return (0, eval)(this.code);
+		}
+		public runInContext(contextifiedObject: Record<string, unknown>): unknown {
+			return runInContextHelper(this.code, contextifiedObject);
+		}
+		public runInNewContext(contextObject?: Record<string, unknown>): unknown {
+			const ctx = contextObject && typeof contextObject === 'object' ? contextObject : {};
+			vmContexts.add(ctx);
+			return runInContextHelper(this.code, ctx);
+		}
+		public createCachedData(): BufferShim {
+			return BufferShim.alloc(0);
+		}
+	}
+
+	const vmMod = {
+		Script: VmScriptShim,
+		createContext: (contextObject?: Record<string, unknown>) => {
+			const ctx = contextObject && typeof contextObject === 'object' ? contextObject : {};
+			vmContexts.add(ctx);
+			return ctx;
+		},
+		isContext: (obj: unknown): boolean => typeof obj === 'object' && obj !== null && vmContexts.has(obj),
+		runInThisContext: (code: string): unknown => (0, eval)(String(code)),
+		runInContext: (code: string, contextifiedObject: Record<string, unknown>): unknown =>
+			runInContextHelper(code, contextifiedObject),
+		runInNewContext: (code: string, contextObject?: Record<string, unknown>): unknown => {
+			const ctx = contextObject && typeof contextObject === 'object' ? contextObject : {};
+			vmContexts.add(ctx);
+			return runInContextHelper(code, ctx);
+		},
+		compileFunction: (code: string, params: string[] = []): ((...args: unknown[]) => unknown) => {
+			return new Function(...params, String(code)) as (...args: unknown[]) => unknown;
+		},
+		constants: {
+			USE_MAIN_CONTEXT_DEFAULT_LOADER: Symbol.for('vm.USE_MAIN_CONTEXT_DEFAULT_LOADER'),
+		},
+	};
+
+	const workerThreadsMod = {
+		isMainThread: true,
+		defaultApp: false,
+		mas: false,
+		windowsStore: false,
+		noAsar: false,
+		sandboxed: false,
+		contextIsolated: false,
+		getSystemVersion: () => '6.8.0',
+		getCreationTime: () => processStartMs,
+		getCPUUsage: () => ({ percentCPUUsage: 0.5, idleWakeupsPerSecond: 1 }),
+		getHeapStatistics: () => ({
+			totalHeapSize: 64 * 1024,
+			totalHeapSizeExecutable: 4 * 1024,
+			totalPhysicalSize: 64 * 1024,
+			totalAvailableSize: 2 * 1024 * 1024,
+			usedHeapSize: 32 * 1024,
+			heapSizeLimit: 4 * 1024 * 1024,
+			mallocedMemory: 0,
+			peakMallocedMemory: 0,
+			doesZapGarbage: 0,
+		}),
+		getBlinkMemoryInfo: () => ({ allocated: 16 * 1024, total: 64 * 1024 }),
+		getProcessMemoryInfo: async () => ({ residentSet: 96 * 1024, private: 64 * 1024, shared: 16 * 1024 }),
+		getSystemMemoryInfo: () => ({ total: 4 * 1024 * 1024, free: 2 * 1024 * 1024, swapTotal: 0, swapFree: 0 }),
+		threadId: 0,
+		parentPort: null,
+		workerData: null,
+		MessageChannel: typeof globalThis.MessageChannel !== 'undefined' ? globalThis.MessageChannel : class {},
+		MessagePort: typeof globalThis.MessagePort !== 'undefined' ? globalThis.MessagePort : class {},
+		BroadcastChannel: typeof globalThis.BroadcastChannel !== 'undefined' ? globalThis.BroadcastChannel : class {},
+		Worker: class WorkerStub extends EventEmitterShim {
+			public terminate(): Promise<number> {
+				return Promise.resolve(0);
+			}
+			public postMessage(): void {}
+			public unref(): void {}
+			public ref(): void {}
+		},
+		getEnvironmentData: () => undefined,
+		setEnvironmentData: () => undefined,
+	};
+
+	const diagnosticsChannels = new Map<string, { name: string; subscribers: Set<(...args: unknown[]) => void> }>();
+	const getOrCreateChannel = (name: string) => {
+		let ch = diagnosticsChannels.get(name);
+		if (!ch) {
+			ch = { name, subscribers: new Set() };
+			diagnosticsChannels.set(name, ch);
+		}
+		return {
+			name,
+			get hasSubscribers() {
+				return ch!.subscribers.size > 0;
+			},
+			subscribe(fn: (...args: unknown[]) => void) {
+				ch!.subscribers.add(fn);
+			},
+			unsubscribe(fn: (...args: unknown[]) => void) {
+				return ch!.subscribers.delete(fn);
+			},
+			publish(message: unknown) {
+				for (const fn of ch!.subscribers) {
+					try {
+						fn(message, name);
+					} catch {
+						// Ignore subscriber errors
+					}
+				}
+			},
+		};
+	};
+	const diagnosticsChannelMod = {
+		channel: getOrCreateChannel,
+		hasSubscribers: (name: string) => (diagnosticsChannels.get(name)?.subscribers.size ?? 0) > 0,
+		subscribe: (name: string, fn: (...args: unknown[]) => void) => getOrCreateChannel(name).subscribe(fn),
+		unsubscribe: (name: string, fn: (...args: unknown[]) => void) => getOrCreateChannel(name).unsubscribe(fn),
+		tracingChannel: (name: string) => {
+			const base = getOrCreateChannel(name);
+			return {
+				start: base,
+				end: base,
+				asyncStart: base,
+				asyncEnd: base,
+				error: base,
+				hasSubscribers: false,
+				subscribe: () => undefined,
+				unsubscribe: () => false,
+				traceSync: <T>(fn: (...args: unknown[]) => T, _ctx?: unknown, thisArg?: unknown, ...args: unknown[]) =>
+					fn.apply(thisArg, args),
+				tracePromise: <T>(fn: (...args: unknown[]) => Promise<T>, _ctx?: unknown, thisArg?: unknown, ...args: unknown[]) =>
+					fn.apply(thisArg, args),
+				traceCallback: <T>(fn: (...args: unknown[]) => T, _pos?: number, _ctx?: unknown, thisArg?: unknown, ...args: unknown[]) =>
+					fn.apply(thisArg, args),
+			};
+		},
+	};
+
+	class AsyncLocalStorageShim<T = unknown> {
+		private store: T | undefined = undefined;
+		public getStore(): T | undefined {
+			return this.store;
+		}
+		public run<R>(store: T, callback: (...args: unknown[]) => R, ...args: unknown[]): R {
+			const prev = this.store;
+			this.store = store;
+			try {
+				return callback(...args);
+			} finally {
+				this.store = prev;
+			}
+		}
+		public enterWith(store: T): void {
+			this.store = store;
+		}
+		public disable(): void {
+			this.store = undefined;
+		}
+		public exit<R>(callback: (...args: unknown[]) => R, ...args: unknown[]): R {
+			const prev = this.store;
+			this.store = undefined;
+			try {
+				return callback(...args);
+			} finally {
+				this.store = prev;
+			}
+		}
+	}
+
+	class AsyncResourceShim {
+		public readonly type: string;
+		public constructor(type = 'AsyncResource') {
+			this.type = type;
+		}
+		public runInAsyncScope<R>(fn: (...args: unknown[]) => R, thisArg?: unknown, ...args: unknown[]): R {
+			return fn.apply(thisArg, args);
+		}
+		public emitDestroy(): this {
+			return this;
+		}
+		public asyncId(): number {
+			return 1;
+		}
+		public triggerAsyncId(): number {
+			return 0;
+		}
+		public bind<T extends (...args: unknown[]) => unknown>(fn: T): T {
+			return fn;
+		}
+		public static bind<T extends (...args: unknown[]) => unknown>(fn: T): T {
+			return fn;
+		}
+	}
+
+	const asyncHooksMod = {
+		AsyncLocalStorage: AsyncLocalStorageShim,
+		AsyncResource: AsyncResourceShim,
+		executionAsyncId: () => 1,
+		triggerAsyncId: () => 0,
+		executionAsyncResource: () => ({}),
+		createHook: () => ({
+			enable: () => undefined,
+			disable: () => undefined,
+		}),
+	};
+
+	const http2Mod = {
+		constants: {
+			HTTP2_HEADER_STATUS: ':status',
+			HTTP2_HEADER_METHOD: ':method',
+			HTTP2_HEADER_PATH: ':path',
+			HTTP2_HEADER_SCHEME: ':scheme',
+			HTTP2_HEADER_AUTHORITY: ':authority',
+			HTTP2_HEADER_CONTENT_TYPE: 'content-type',
+			NGHTTP2_NO_ERROR: 0,
+			NGHTTP2_CANCEL: 8,
+		},
+		connect: () => {
+			const session = new EventEmitterShim() as EventEmitterShim & {
+				closed: boolean;
+				destroyed: boolean;
+				close: (cb?: () => void) => void;
+				destroy: () => void;
+				unref: () => void;
+				ref: () => void;
+				request: () => EventEmitterShim;
+			};
+			session.closed = false;
+			session.destroyed = false;
+			session.close = (cb?: () => void) => {
+				session.closed = true;
+				cb?.();
+			};
+			session.destroy = () => {
+				session.destroyed = true;
+			};
+			session.unref = () => undefined;
+			session.ref = () => undefined;
+			session.request = () => new EventEmitterShim();
+			return session;
+		},
+		createServer: () => httpMod.createServer(),
+		createSecureServer: () => httpMod.createServer(),
+	};
+
+	const inspectorMod = {
+		open: () => undefined,
+		close: () => undefined,
+		url: () => undefined,
+		waitForDebugger: () => undefined,
+		Session: class InspectorSession extends EventEmitterShim {
+			public connect(): void {}
+			public disconnect(): void {}
+			public post(_method: string, _params?: unknown, cb?: (err: Error | null, res?: unknown) => void): void {
+				cb?.(null, {});
+			}
+		},
+	};
 
 	const modules: Record<string, unknown> = {
 		...nativeShims,
@@ -2926,6 +3500,10 @@ export function createNodeShims(options: NodeShimsOptions): NodeShimRegistry {
 		'original-fs': fsMod,
 		'fs/promises': fsMod.promises,
 		path: pathMod,
+		'path/posix': pathMod,
+		'path/win32': pathMod,
+		inspector: inspectorMod,
+		'inspector/promises': inspectorMod,
 		os: osMod,
 		events: eventsMod,
 		url: urlMod,
@@ -2934,8 +3512,18 @@ export function createNodeShims(options: NodeShimsOptions): NodeShimRegistry {
 		crypto: cryptoMod,
 		stream: streamMod,
 		'stream/promises': streamPromisesMod,
+		'stream/web': {
+			ReadableStream: globalThis.ReadableStream,
+			WritableStream: globalThis.WritableStream,
+			TransformStream: globalThis.TransformStream,
+		},
 		string_decoder: stringDecoderMod,
 		v8: v8Mod,
+		vm: vmMod,
+		worker_threads: workerThreadsMod,
+		diagnostics_channel: diagnosticsChannelMod,
+		async_hooks: asyncHooksMod,
+		http2: http2Mod,
 		perf_hooks: perfHooksMod,
 		module: moduleMod,
 		http: httpMod,
@@ -2955,17 +3543,37 @@ export function createNodeShims(options: NodeShimsOptions): NodeShimRegistry {
 	};
 	moduleMod.builtinModules = Object.keys(modules);
 
+	const lookupGlobalOverride = (key: string): unknown | undefined => {
+		const overrides = (globalThis as Record<string, unknown>).__vibeosNativeModuleOverrides;
+		if (overrides && typeof overrides === 'object' && Object.prototype.hasOwnProperty.call(overrides, key)) {
+			return (overrides as Record<string, unknown>)[key];
+		}
+		return undefined;
+	};
+
 	const resolveBuiltin = (id: string): unknown | undefined => {
 		const clean = id.startsWith('node:') ? id.slice(5) : id;
+		const overrideExact = lookupGlobalOverride(id) ?? lookupGlobalOverride(clean);
+		if (overrideExact !== undefined) {
+			return overrideExact;
+		}
 		if (Object.prototype.hasOwnProperty.call(modules, clean)) {
 			return modules[clean];
 		}
 		if (clean.endsWith('.node')) {
 			const baseName = clean.slice(clean.lastIndexOf('/') + 1);
+			const overrideBase = lookupGlobalOverride(baseName);
+			if (overrideBase !== undefined) {
+				return overrideBase;
+			}
 			if (Object.prototype.hasOwnProperty.call(modules, baseName)) {
 				return modules[baseName];
 			}
 			const stem = baseName.replace(/\.node$/i, '').replace(/-(x64|arm64|ia32|linux|darwin|win32)$/i, '');
+			const overrideStem = lookupGlobalOverride(stem);
+			if (overrideStem !== undefined) {
+				return overrideStem;
+			}
 			if (Object.prototype.hasOwnProperty.call(modules, stem)) {
 				return modules[stem];
 			}

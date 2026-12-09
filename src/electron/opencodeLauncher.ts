@@ -39,6 +39,7 @@ interface OpenCodeSession {
 	id: string;
 	projectID: string;
 	directory: string;
+	location: { directory: string };
 	title: string;
 	version: string;
 	time: { created: number; updated: number };
@@ -212,13 +213,22 @@ function buildProviderCatalog(): {
 } {
 	const makeModel = (id: string, name: string, ctx = 200000, out = 16384) => ({
 		id,
+		modelID: id,
 		name,
+		family: id.split('-')[0] || 'general',
 		release_date: '2026-01-01',
 		attachment: true,
 		reasoning: id.includes('opus') || id.includes('o3') || id.includes('2.5-pro'),
 		temperature: true,
 		tool_call: true,
-		cost: { input: 0, output: 0, cache_read: 0, cache_write: 0 },
+		variants: [{ id: 'none', name: 'Default' }],
+		capabilities: {
+			input: ['text', 'image'],
+			output: ['text'],
+			tools: true,
+		},
+		cost: [{ input: 0, output: 0, cache: { read: 0, write: 0 } }],
+		time: { released: Date.parse('2026-01-01') },
 		limit: { context: ctx, output: out },
 		status: 'active',
 	});
@@ -314,6 +324,7 @@ function createOpenCodeServerShim(api: DesktopAPI, rootDir: string, windowId: st
 		id: welcomeId,
 		projectID: projectId,
 		directory: workspaceDir,
+		location: { directory: workspaceDir },
 		title: 'vibeOS Workspace',
 		version: OPENCODE_VERSION,
 		time: { created: now, updated: now },
@@ -386,6 +397,7 @@ function createOpenCodeServerShim(api: DesktopAPI, rootDir: string, windowId: st
 				id: sessionID,
 				projectID: projectId,
 				directory: workspaceDir,
+				location: { directory: workspaceDir },
 				title: String(body.text || 'New session').slice(0, 48),
 				version: OPENCODE_VERSION,
 				time: { created, updated: created },
@@ -526,11 +538,13 @@ function createOpenCodeServerShim(api: DesktopAPI, rootDir: string, windowId: st
 		rawInput?: RequestInfo | URL
 	): Promise<Response> => {
 		const url = new URL(apiPathWithQuery, 'http://opencode.local');
-		const path = url.pathname;
+		const rawPath = url.pathname;
+		const path = rawPath.startsWith('/api/') ? rawPath : `/api${rawPath.startsWith('/') ? rawPath : `/${rawPath}`}`;
 		const method = (init?.method || (rawInput instanceof Request ? rawInput.method : 'GET')).toUpperCase();
+		const loc = { directory: workspaceDir };
 
-		// SSE event stream
-		if (path === '/api/event' && method === 'GET') {
+		// SSE event stream (/event, /api/event, /global/event)
+		if ((path === '/api/event' || path === '/api/global/event') && method === 'GET') {
 			let ctrlRef: ReadableStreamDefaultController<Uint8Array> | null = null;
 			const stream = new ReadableStream<Uint8Array>({
 				start(controller) {
@@ -553,12 +567,29 @@ function createOpenCodeServerShim(api: DesktopAPI, rootDir: string, windowId: st
 			});
 		}
 
-		if (path === '/api/location') {
-			if (method === 'POST') return new Response(null, { status: 204 });
-			return jsonResponse({ directory: workspaceDir, project });
+		if (path === '/api/info') {
+			return jsonResponse({
+				version: OPENCODE_VERSION,
+				directory: workspaceDir,
+				location: loc,
+			});
 		}
 
-		if (path === '/api/project') {
+		if (path === '/api/location' || path === '/api/path') {
+			if (method === 'POST') return new Response(null, { status: 204 });
+			return jsonResponse({
+				directory: workspaceDir,
+				worktree: workspaceDir,
+				home: '/home/user',
+				state: '/home/user/.local/state/opencode',
+				config: '/home/user/.config/opencode',
+				location: loc,
+				project,
+			});
+		}
+
+		if (path === '/api/project' || path === '/api/project/current') {
+			if (path === '/api/project/current') return jsonResponse(project);
 			return jsonResponse([project]);
 		}
 
@@ -571,10 +602,41 @@ function createOpenCodeServerShim(api: DesktopAPI, rootDir: string, windowId: st
 
 		if (path === '/api/provider' || path.startsWith('/api/provider/')) {
 			const catalog = buildProviderCatalog();
-			if (path === '/api/provider') return jsonResponse(catalog);
+			if (path === '/api/provider') {
+				return jsonResponse({
+					...catalog,
+					location: loc,
+					data: catalog.all,
+				});
+			}
 			const id = decodeURIComponent(path.slice('/api/provider/'.length));
 			const found = catalog.all.find((p) => p.id === id) ?? catalog.all[0];
 			return jsonResponse(found);
+		}
+
+		if (path === '/api/model' || path === '/api/model/default') {
+			const catalog = buildProviderCatalog();
+			const flatModels = catalog.all.flatMap((p) =>
+				Object.values((p.models ?? {}) as Record<string, Record<string, unknown>>).map((m) => ({
+					...m,
+					providerID: p.id,
+					modelID: m.id,
+				}))
+			);
+			if (path === '/api/model/default') {
+				return jsonResponse({
+					location: loc,
+					data: { providerID: 'anthropic', modelID: 'claude-sonnet-4' },
+				});
+			}
+			return jsonResponse({
+				location: loc,
+				data: flatModels,
+			});
+		}
+
+		if (path === '/api/integration') {
+			return jsonResponse({ location: loc, data: [] });
 		}
 
 		if (path === '/api/config') {
@@ -627,7 +689,7 @@ function createOpenCodeServerShim(api: DesktopAPI, rootDir: string, windowId: st
 
 		if (path === '/api/session' && method === 'GET') {
 			const list = [...sessions.values()].sort((a, b) => b.time.updated - a.time.updated);
-			return jsonResponse(list);
+			return jsonResponse({ data: list, cursor: { next: null } });
 		}
 
 		if (path === '/api/session' && method === 'POST') {
@@ -638,6 +700,7 @@ function createOpenCodeServerShim(api: DesktopAPI, rootDir: string, windowId: st
 				id,
 				projectID: projectId,
 				directory: workspaceDir,
+				location: { directory: workspaceDir },
 				title: typeof body.title === 'string' && body.title ? body.title : 'New session',
 				version: OPENCODE_VERSION,
 				time: { created, updated: created },
@@ -762,7 +825,7 @@ function createOpenCodeServerShim(api: DesktopAPI, rootDir: string, windowId: st
 		}
 
 		if (path === '/api/vcs') {
-			return jsonResponse({ branch: 'main' });
+			return jsonResponse({ location: loc, data: { branch: 'main' }, branch: 'main' });
 		}
 
 		if (
@@ -784,6 +847,7 @@ function createOpenCodeServerShim(api: DesktopAPI, rootDir: string, windowId: st
 		return jsonResponse({});
 	};
 
+	let storageRevision = 1;
 	const attachRpcPort = (port: MessagePort): void => {
 		port.onmessage = (ev: MessageEvent) => {
 			const msg = ev.data as { _tag?: string; id?: number; tag?: string; payload?: Record<string, unknown> } | null;
@@ -847,7 +911,7 @@ function createOpenCodeServerShim(api: DesktopAPI, rootDir: string, windowId: st
 					return;
 				case 'StorageItems': {
 					const name = String(payload.name || 'default.dat');
-					reply(readStore(name));
+					reply({ items: readStore(name), revision: storageRevision });
 					return;
 				}
 				case 'StorageUpdate': {
@@ -862,19 +926,35 @@ function createOpenCodeServerShim(api: DesktopAPI, rootDir: string, windowId: st
 						for (const k of rem) delete current[k];
 					}
 					writeStore(name, current);
-					reply(null);
+					storageRevision += 1;
+					reply(storageRevision);
 					return;
 				}
 				case 'StorageClear': {
 					const name = String(payload.name || 'default.dat');
 					writeStore(name, {});
-					reply(null);
+					storageRevision += 1;
+					reply(storageRevision);
 					return;
 				}
 				case 'PluginList':
-				case 'PluginGuis':
 				case 'PluginMenubarItems':
 					reply([]);
+					return;
+				case 'PluginGuis':
+					reply({ plugins: [], reserved: [] });
+					return;
+				case 'PluginSubscribe':
+					reply({ available: false, state: undefined });
+					return;
+				case 'PluginState':
+				case 'PluginCall':
+				case 'PluginConfigure':
+					reply({});
+					return;
+				case 'AppRecordFatalRendererError':
+					console.error('[opencode/fatal]', JSON.stringify(payload));
+					reply(null);
 					return;
 				case 'FilesOpenBrowser': {
 					const targetUrl = String(payload.url || '');
@@ -903,10 +983,7 @@ function createOpenCodeServerShim(api: DesktopAPI, rootDir: string, windowId: st
 
 	return {
 		windowId,
-		getInitialStorage: () => ({
-			'opencode.global.dat': readStore('opencode.global.dat'),
-			'default.dat': readStore('default.dat'),
-		}),
+		getInitialStorage: () => ({}),
 		attachRpcPort,
 		handleApiFetch,
 	};
@@ -950,7 +1027,7 @@ export async function launchOpenCodeDesktop(
 	});
 
 	const win = new runtime.BrowserWindow({
-		title: `OpenCode (${VIBEOS_DEMO_USER.name} - ${VIBEOS_DEMO_USER.planLabel})`,
+		title: 'OpenCode',
 		appId: 'opencode',
 		icon: resolvedIcon,
 		width: 1180,

@@ -223,6 +223,41 @@ export function ensureCursorByokGateway(): CursorByokGateway {
 
 	if (typeof window !== 'undefined') {
 		window.__vibeosCursorByok = gateway;
+		const winRec = window as unknown as Record<string, unknown>;
+		if (!winRec.__vibeosCursorFetchInstalled && typeof window.fetch === 'function') {
+			const origFetch = window.fetch.bind(window);
+			window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+				const urlStr =
+					typeof input === 'string'
+						? input
+						: input instanceof URL
+							? input.href
+							: input && typeof input === 'object' && 'url' in input
+								? String(input.url)
+								: '';
+				if (urlStr) {
+					try {
+						const parsed = new URL(urlStr, window.location.href);
+						const host = parsed.hostname.toLowerCase();
+						if (host === 'cursor.sh' || host.endsWith('.cursor.sh') || host === 'cursor.com' || host.endsWith('.cursor.com')) {
+							let parsedBody: Record<string, unknown> = {};
+							if (typeof init?.body === 'string' && init.body.trim()) {
+								try {
+									parsedBody = JSON.parse(init.body) as Record<string, unknown>;
+								} catch {
+									// non-JSON body
+								}
+							}
+							return await gateway.handleRequest(parsed.pathname, parsedBody);
+						}
+					} catch {
+						// Ignore malformed URLs
+					}
+				}
+				return origFetch(input, init);
+			};
+			winRec.__vibeosCursorFetchInstalled = true;
+		}
 	}
 	return gateway;
 }
@@ -512,7 +547,7 @@ export async function launchCursor(
 		openWindow: (spec) => {
 			return api.openWindow({
 				...spec,
-				title: `Cursor (${gateway.account.name} - Ultra)`,
+				title: 'Cursor',
 				appId: 'cursor',
 				icon: resolvedIcon,
 				width: Math.max(spec.width ?? 1180, 1220),
