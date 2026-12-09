@@ -2666,9 +2666,18 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		setMenu(false);
 		desktopMenus.showRoot(event.clientX, event.clientY);
 	});
-	// Never expose the browser's default HTML context menu anywhere in vibeOS;
-	// widgets with their own XFCE/GTK context menus handle contextmenu first.
+	// Never expose the browser's default HTML context menu on desktop chrome,
+	// except on editable text inputs so browser spellcheck/grammar suggestions work.
 	document.addEventListener('contextmenu', (event) => {
+		const target = event.target;
+		if (
+			target instanceof Element &&
+			target.closest(
+				'input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="button"]):not([type="submit"]):not([readonly]):not(:disabled), textarea:not([readonly]):not(:disabled), [contenteditable="true"]'
+			)
+		) {
+			return;
+		}
 		event.preventDefault();
 	});
 	root.addEventListener('auxclick', (event) => {

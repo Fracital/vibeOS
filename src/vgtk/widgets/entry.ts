@@ -104,12 +104,16 @@ export class GtkEntry extends GtkWidget implements CompletionEntry {
 		this.update();
 	}
 	private showContextMenu(event: MouseEvent): void {
+		const editable = Boolean(this.getProperty('editable')) && Boolean(this.getProperty('sensitive'));
+		if (editable && !event.shiftKey) {
+			event.stopPropagation();
+			return;
+		}
 		event.preventDefault();
 		event.stopPropagation();
 		this.contextMenu?.destroy();
 		const menu = new GtkMenu();
 		this.contextMenu = menu;
-		const editable = Boolean(this.getProperty('editable')) && Boolean(this.getProperty('sensitive'));
 		const start = this.input.selectionStart ?? 0, end = this.input.selectionEnd ?? 0;
 		const hasSelection = end > start;
 		const visible = this.getProperty('visibility') !== false;
