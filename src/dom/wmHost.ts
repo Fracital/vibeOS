@@ -34,6 +34,7 @@ interface Options {
 	getShowingDesktop(): boolean;
 	setShowingDesktop(show: boolean): void;
 	unminimize(win: DesktopWindow): void;
+	fullscreen(win: DesktopWindow): void;
 	unfullscreen(win: DesktopWindow): void;
 	moveWindow?(win: DesktopWindow, workspace: number, x?: number, y?: number): void;
 }
@@ -170,6 +171,7 @@ export const createWmHost = (options: Options) => {
 		async unminimize(id: string){const win = find(id);options.unminimize(win);changed();await waitMinimized(win,false);},
 		maximize: action(win => {if(!win.isMaximized())win.toggleMaximize();}),
 		unmaximize: action(win => {if(win.isMaximized())win.toggleMaximize();}),
+		fullscreen: action(options.fullscreen),
 		unfullscreen: action(options.unfullscreen),
 		close: action(win => win.close()),
 		async moveToWorkspace(id: string, workspace: number, x?: number, y?: number){

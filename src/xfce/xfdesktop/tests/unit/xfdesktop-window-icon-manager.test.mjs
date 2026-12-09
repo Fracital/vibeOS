@@ -285,14 +285,14 @@ test('window action menu on Broadway capabilities', async () => {
 	views.get('m0').selected = ['a'];
 	const menu = manager.getContextMenu(desktops[0], 0, 0);
 	assert.deepEqual(menu.items.map(item => item.kind === 'separator' ? '-' : [item.label, item.sensitive !== false, item.toggle ?? '', item.active ?? '']), [
-		// Broadway drops CAN_MAXIMIZE from a minimized window.
-		['Unmi_nimize', true, '', ''], ['Ma_ximize', false, '', ''], ['_Move', false, '', ''], ['_Resize', false, '', ''], '-',
+		// Broadway drops CAN_MAXIMIZE and CAN_FULLSCREEN from a minimized window.
+		['Unmi_nimize', true, '', ''], ['Ma_ximize', false, '', ''], ['_Fullscreen', false, '', ''], ['_Move', false, '', ''], ['_Resize', false, '', ''], '-',
 		['Always on _Top', false, 'check', false], ['_Always on Visible Workspace', false, 'radio', false],
 		['_Only on This Workspace', false, 'radio', true], '-', ['_Close', true, '', ''],
 	]);
 	assert.equal(menu.items[0].url, 'menu:window-minimize-symbolic');
 	manager.menuItemActivated(menu.items[0].action);
-	manager.menuItemActivated(menu.items[9].action);
+	manager.menuItemActivated(menu.items[10].action);
 	await Promise.resolve();
 	assert.deepEqual(windows.calls, [['unminimize', 'a'], ['close', 'a']]);
 });

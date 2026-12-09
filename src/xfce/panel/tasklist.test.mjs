@@ -30,7 +30,7 @@ function fakeWm(windows, workspace = 0) {
 			wm.emit({ type: 'changed', window: wm.windows[index] });
 		},
 	};
-	for (const name of ['activate', 'minimize', 'unminimize', 'maximize', 'unmaximize', 'close', 'activateWorkspace'])
+	for (const name of ['activate', 'minimize', 'unminimize', 'maximize', 'unmaximize', 'fullscreen', 'unfullscreen', 'close', 'activateWorkspace'])
 		wm[name] = async (...args) => { calls.push([name, ...args]); };
 	wm.moveToWorkspace = async (...args) => { calls.push(['moveToWorkspace', ...args]); };
 	return wm;
@@ -274,6 +274,7 @@ test('window actions use the Broadway capabilities', async () => {
 	const items = xfwWindowActionMenuUpdate(xfwWindowActionMenuData(child.window, tasklist.actionMenuWorkspaces()));
 	assert.deepEqual(items, {
 		min: { label: 'Unmi_nimize', sensitive: true }, max: { label: 'Ma_ximize', sensitive: false },
+		fullscreen: { label: '_Fullscreen', sensitive: false },
 		move: { sensitive: false }, resize: { sensitive: false }, above: { active: false, sensitive: false },
 		pinned: false, pin: { sensitive: false }, unpin: { sensitive: false },
 		moveLeft: false, moveRight: false, moveUp: false, moveDown: false, moveWorkspace: null,

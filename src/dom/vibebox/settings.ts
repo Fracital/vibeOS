@@ -410,9 +410,13 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	const cpuForm = new QFormLayout();
 	cpuPane.setLayout(cpuForm);
 
-	const cpuSpin = new QSpinBox(1, 1, 1);
-	cpuSpin.setEnabled(false);
+	const initialEngine = draft.engine ?? 'v86';
+	const cpuSpin = new QSpinBox(1, 8, Math.max(1, Math.min(8, draft.cpuCount ?? (initialEngine === 'unkernel' ? 4 : 1))));
+	cpuSpin.setEnabled(initialEngine === 'unkernel');
 	cpuSpin.setFixedWidth(74);
+	cpuSpin.valueChanged.connect((val) => {
+		draft.cpuCount = Math.max(1, Math.min(8, Math.round(val)));
+	});
 	cpuForm.addRow('Processor(s):', cpuSpin);
 
 	const capSpin = new QSpinBox(100, 100, 100);
@@ -420,7 +424,12 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	capSpin.setFixedWidth(74);
 	cpuForm.addRow('Execution Cap (%):', capSpin);
 
-	const cpuNote = new QLabel('v86 emulates a single-core 32-bit x86 processor in WebAssembly.');
+	const engineCpuText = (eng: string): string => {
+		if (eng === 'unkernel') return 'unkernel runs a real Linux 7.x WASM kernel with multi-core SMP Web Workers (aarch64 JIT).';
+		if (eng === 'doswasmx') return 'DosWasmX runs DOSBox-X in a cross-site isolated WASM runner (single-core x86 + Sound Blaster 16).';
+		return 'v86 emulates a single-core 32-bit x86 processor in WebAssembly (cross-site isolated WASM JIT).';
+	};
+	const cpuNote = new QLabel(engineCpuText(initialEngine));
 	cpuNote.element.className = 'vibebox-note';
 	cpuForm.addRow('', cpuNote);
 	tabs.addTab(cpuPane, 'Processor');
@@ -430,12 +439,41 @@ function buildSystemPage(draft: VmConfig): HTMLElement {
 	const accelForm = new QFormLayout();
 	accelPane.setLayout(accelForm);
 
-	const paraCombo = new QComboBox();
-	paraCombo.addItem('Default (v86 WASM JIT)', 'default');
-	paraCombo.setEnabled(false);
-	accelForm.addRow('Paravirtualization Interface:', paraCombo);
+	const engineCombo = new QComboBox();
+	engineCombo.addItem('v86 (x86-32 WASM JIT)', 'v86');
+	engineCombo.addItem('unkernel (Linux 7.x SMP Multi-Core)', 'unkernel');
+	engineCombo.addItem('DosWasmX (DOSBox-X WASM)', 'doswasmx');
+	engineCombo.setCurrentData(initialEngine);
+	accelForm.addRow('Emulation Engine:', engineCombo);
 
-	const jitCheck = new QCheckBox('Enable WebAssembly JIT Execution', true);
+	const distroCombo = new QComboBox();
+	distroCombo.addItem('Alpine Linux 3.24 (local, sub-second boot)', 'alpine');
+	distroCombo.addItem('Debian 13 Trixie (streamed + WebGL2 GPU)', 'debian');
+	distroCombo.addItem('Ubuntu 26.10 (streamed)', 'ubuntu');
+	distroCombo.setCurrentData(draft.unkernelDistro ?? 'alpine');
+	distroCombo.setEnabled(initialEngine === 'unkernel');
+	distroCombo.currentDataChanged.connect((val) => {
+		draft.unkernelDistro = val as 'alpine' | 'debian' | 'ubuntu';
+	});
+	accelForm.addRow('unkernel Distro:', distroCombo);
+
+	engineCombo.currentDataChanged.connect((val) => {
+		const eng = val as 'v86' | 'unkernel' | 'doswasmx';
+		draft.engine = eng;
+		const isUnkernel = eng === 'unkernel';
+		cpuSpin.setEnabled(isUnkernel);
+		distroCombo.setEnabled(isUnkernel);
+		if (isUnkernel) {
+			if (!draft.cpuCount || draft.cpuCount < 2) draft.cpuCount = 4;
+			cpuSpin.setValue(draft.cpuCount);
+			if (!draft.unkernelDistro) draft.unkernelDistro = 'alpine';
+		} else {
+			cpuSpin.setValue(1);
+		}
+		cpuNote.setText(engineCpuText(eng));
+	});
+
+	const jitCheck = new QCheckBox('Enable WebAssembly JIT Execution', initialEngine !== 'doswasmx');
 	jitCheck.setEnabled(false);
 	accelForm.addRow('Hardware Virtualization:', jitCheck);
 	tabs.addTab(accelPane, 'Acceleration');

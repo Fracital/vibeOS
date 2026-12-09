@@ -16,6 +16,7 @@ export class XfwWindowActionMenu extends GtkMenu {
 	private window: XfwWindowActionMenuData;
 	private readonly minItem: GtkImageMenuItem;
 	private readonly maxItem: GtkImageMenuItem;
+	private readonly fullscreenItem: GtkMenuItem;
 	private readonly moveItem: GtkMenuItem;
 	private readonly resizeItem: GtkMenuItem;
 	private readonly aboveItem: GtkCheckMenuItem;
@@ -43,6 +44,7 @@ export class XfwWindowActionMenu extends GtkMenu {
 
 		this.minItem = connect(this.createImageMenuItem('', icons.minimize, icons.symbolic?.minimize), { action: 'minimize' }) as GtkImageMenuItem;
 		this.maxItem = connect(this.createImageMenuItem('', icons.maximize, icons.symbolic?.maximize), { action: 'maximize' }) as GtkImageMenuItem;
+		this.fullscreenItem = connect(new GtkMenuItem({ visible: true, label: '' }), { action: 'fullscreen' });
 		this.moveItem = connect(new GtkMenuItem({ visible: true, label: stripMnemonic('_Move') }), { action: 'move' });
 		this.resizeItem = connect(new GtkMenuItem({ visible: true, label: stripMnemonic('_Resize') }), { action: 'resize' });
 		this.append(new GtkSeparator({ visible: true }));
@@ -121,6 +123,9 @@ export class XfwWindowActionMenu extends GtkMenu {
 
 		this.setItemMnemonic(this.maxItem, states.max.label);
 		this.maxItem.setSensitive(states.max.sensitive);
+
+		this.setItemMnemonic(this.fullscreenItem, states.fullscreen.label);
+		this.fullscreenItem.setSensitive(states.fullscreen.sensitive);
 
 		this.moveItem.setSensitive(states.move.sensitive);
 		this.resizeItem.setSensitive(states.resize.sensitive);

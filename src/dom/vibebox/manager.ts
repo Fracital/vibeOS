@@ -1341,11 +1341,18 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 					cdrom: 'Optical',
 					hda: 'Hard Disk',
 				};
+				const engineLabel =
+					vm.engine === 'unkernel'
+						? `unkernel Linux SMP (${vm.cpuCount ?? 4} vCPUs, aarch64 JIT)`
+						: vm.engine === 'doswasmx'
+							? 'DosWasmX (DOSBox-X WASM)'
+							: 'v86 WASM JIT';
 				leftCol.appendChild(
 					makeDetailsCard(vm, 'system', 'System', 'chipset_24px.png', 'system', [
 						['Base Memory:', `${vm.memoryMb} MB`],
+						['Processors:', vm.engine === 'unkernel' ? `${vm.cpuCount ?? 4} (SMP Web Workers)` : '1'],
 						['Boot Order:', vm.bootOrder.map((b) => bootNames[b]).join(', ')],
-						['Acceleration:', `v86 WASM JIT${vm.acpi ? ', ACPI' : ''}${vm.fastBoot ? ', Fast Boot' : ''}`],
+						['Acceleration:', `${engineLabel}${vm.acpi ? ', ACPI' : ''}${vm.fastBoot ? ', Fast Boot' : ''}`],
 					])
 				);
 

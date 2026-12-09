@@ -1,0 +1,10 @@
+Upstream: https://github.com/nbarkhina/DosWasmX
+License: MIT (DosWasmX wrapper; DOSBox-X core is GPL-2.0)
+Commit: 644bfc8d448a63bc8adc84411b8c4fea7f899a90
+Date: 2026-02-08T23:51:29Z
+Files copied from dist/:
+- main.wasm (10,723,146 bytes)
+- main.js (217,708 bytes)
+- main.ttf (367,112 bytes)
+- dosbox-x-for-web.conf (590 bytes)
+- LICENSE (1,089 bytes, copied from LICENSE.txt)

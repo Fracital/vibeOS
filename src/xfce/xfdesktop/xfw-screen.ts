@@ -424,6 +424,16 @@ export class XfwWindow extends GObject {
 		return isMaximized ? this.screen.windows.maximize(this.id) : this.screen.windows.unmaximize(this.id);
 	}
 
+	// xfw_window_set_fullscreen
+	setFullscreen(isFullscreen: boolean): Promise<void> {
+		if (isFullscreen) {
+			return this.screen.windows.fullscreen
+				? this.screen.windows.fullscreen(this.id)
+				: Promise.reject(new XfwUnsupportedError('Fullscreen is not supported'));
+		}
+		return this.screen.windows.unfullscreen(this.id);
+	}
+
 	// xfw_window_move_to_workspace
 	moveToWorkspace(workspace: XfwWorkspace): Promise<void> {
 		return this.screen.windows.moveToWorkspace(this.id, workspace.id);

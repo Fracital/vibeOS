@@ -118,7 +118,7 @@
 +namespace {
 +	bool measured(const string& path, const char* field = nullptr) {
 +#ifdef __EMSCRIPTEN__
-+		return vibeos_proc_available(path.c_str(), field) == 1;
++		return VibeosCounters::cached_available(path.c_str(), field);
 +#else
 +		return true;
 +#endif
@@ -528,7 +528,7 @@
 +						// for a mount without a real capacity provider.
 +						bool capacity = true;
 +						for (const char* name : {"blocks", "frsize", "bfree", "bavail"})
-+							capacity &= vibeos_proc_available("/proc/self/mountinfo", ("statvfs:" + mountpoint + ":" + name).c_str()) == 1;
++							capacity &= VibeosCounters::cached_available("/proc/self/mountinfo", ("statvfs:" + mountpoint + ":" + name).c_str());
 +						if (!capacity) continue;
 +#endif
  
@@ -557,7 +557,7 @@
 @@ -39,0 +42,5 @@
 +static bool guest_counter_scope() {
 +    return VibeosCounters::guest_scope([](const char* path, const char* field) {
-+        return vibeos_proc_available(path, field) == 1;
++        return VibeosCounters::cached_available(path, field);
 +    });
 +}
 @@ -284 +291,5 @@
@@ -580,7 +580,7 @@
 @@ -304,0 +322,4 @@
 +#ifdef __EMSCRIPTEN__
 +            if (guest_counter_scope() &&
-+                field != "total" && vibeos_proc_available("/proc/stat", field.c_str()) != 1) continue;
++                field != "total" && !VibeosCounters::cached_available("/proc/stat", field.c_str())) continue;
 +#endif
 @@ -942,0 +964,3 @@
 +#ifdef __EMSCRIPTEN__
@@ -601,7 +601,7 @@
 +		// procfs/sysfs, not host rtnetlink. Retry a newly available
 +		// provider even if the legacy getifaddrs attempts failed.
 +		const auto available = [](const fs::path& path) {
-+			return vibeos_proc_available(path.c_str(), nullptr) == 1;
++			return VibeosCounters::cached_available(path.c_str(), nullptr);
 +		};
 +		const bool guest_net = available("/sys/class/net");
 +		std::unordered_map<string, array<uint64_t, 2>> guest_bytes;
@@ -746,3 +746,25 @@
 @@ -1944 +1966 @@
 -			const bool row_mem_known = physical_rss_measured(p.pid) && (mem_bytes || total_known);
 +			const bool row_mem_known = process_memory_measured(p.pid) && (mem_bytes || total_known);
+--- a/src/btop.cpp
++++ b/src/btop.cpp
+@@ -56,6 +56,9 @@
+ #include "btop_menu.hpp"
+ #include "fmt/core.h"
+ #include "fmt/ostream.h"
++#ifdef __EMSCRIPTEN__
++#include "vibeos-btop-counters.hpp"
++#endif
+ 
+ using std::atomic;
+ using std::cout;
+@@ -520,6 +523,9 @@
+ 			}
+ 
+ 			output.clear();
++#ifdef __EMSCRIPTEN__
++			if (not conf.no_update) VibeosCounters::reset_available_cache();
++#endif
+ 
+ 			//* Run collection and draw functions for all boxes
+ 			try {

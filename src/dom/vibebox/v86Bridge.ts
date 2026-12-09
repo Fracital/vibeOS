@@ -9,6 +9,8 @@ import { DEFAULT_WISP_RELAY, vibeBoxStore } from './model';
 import type { VirtualNetwork, VmConfig, VmNetworkAdapter, VmStorageSlot } from './model';
 import { attachV86Network } from './network';
 import type { AttachedV86Network, NetworkTelemetry, V86Bus } from './network';
+import { activeVmSessions } from './session';
+import type { VmSession } from './session';
 
 export interface V86DiskOption {
 	url?: string;
@@ -547,9 +549,10 @@ export interface V86SessionStats {
 	diskWrites: number;
 }
 
-export class V86Session {
+export class V86Session implements VmSession {
 	readonly vmId: string;
 	readonly config: VmConfig;
+	readonly engine = 'v86' as const;
 
 	private instance: V86Instance | null = null;
 	private loadPromise: Promise<void> | null = null;
@@ -1777,4 +1780,4 @@ export class V86Session {
 	}
 }
 
-export const runningSessions = new Map<string, V86Session>();
+export const runningSessions = activeVmSessions;

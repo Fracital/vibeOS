@@ -1,0 +1,1016 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>vibeBox DosWasmX Runner</title>
+	<style>
+		html, body {
+			margin: 0;
+			padding: 0;
+			overflow: hidden;
+			background: #000000;
+			width: 100vw;
+			height: 100vh;
+			display: flex;
+			align-items: center;
+			justify-content: center;
+		}
+		#screen_container {
+			position: relative;
+			display: flex;
+			align-items: center;
+			justify-content: center;
+			width: 100%;
+			height: 100%;
+			background: #000000;
+			outline: none;
+			line-height: 0;
+			transform-origin: center center;
+		}
+		#canvas {
+			display: block;
+			image-rendering: pixelated;
+			image-rendering: crisp-edges;
+			background: #000000;
+			outline: none;
+		}
+	</style>
+</head>
+<body>
+	<div id="screen_container" tabindex="0">
+		<!-- ID must remain "canvas" because Emscripten main.js references it directly. -->
+		<canvas id="canvas" width="640" height="480" tabindex="0"></canvas>
+	</div>
+	<script>
+		(function () {
+			'use strict';
+
+			const screenContainer = document.getElementById('screen_container');
+			const canvas = document.getElementById('canvas');
+			const ctx = canvas.getContext('2d', { alpha: false });
+
+			// Allow the production vibeOS origin (vibeos.fracit.al), legacy sandbox parent, same origin, and localhost.
+			const PROD_PARENT_ORIGIN = 'https://vibeos.fracit.al';
+			const selfOrigin = location.origin;
+			const derivedParentOrigin = selfOrigin.replace('://sandbox.', '://');
+			const isDedicatedRunnerHost =
+				location.hostname === 'vibeos.yeetahyeetah.workers.dev' ||
+				location.hostname === 'sandbox.vibeos.fracit.al';
+			let parentOrigin = isDedicatedRunnerHost ? PROD_PARENT_ORIGIN : derivedParentOrigin;
+
+			function isAllowedOrigin(origin) {
+				if (!origin || origin === 'null') return false;
+				if (origin === PROD_PARENT_ORIGIN || origin === selfOrigin || origin === derivedParentOrigin) return true;
+				try {
+					const parsed = new URL(origin);
+					return (
+						(parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') &&
+						(parsed.protocol === 'http:' || parsed.protocol === 'https:')
+					);
+				} catch (_err) {
+					return false;
+				}
+			}
+
+			function postToParent(msg, transfer) {
+				if (!window.parent || window.parent === window) return;
+				const target = parentOrigin || derivedParentOrigin;
+				try {
+					if (transfer && transfer.length > 0) {
+						window.parent.postMessage(msg, target, transfer);
+					} else {
+						window.parent.postMessage(msg, target);
+					}
+				} catch (_err) {
+					// Ignore postMessage failures when parent is tearing down.
+				}
+			}
+
+			// Asyncify sleep loop responder required by DosWasmX main.js.
+			window.addEventListener(
+				'message',
+				function (event) {
+					if (event.source !== window) return;
+					const data = event.data;
+					if (data && data.name === 'ws-sync-sleep' && data.props) {
+						window.postMessage({ name: 'wc-sync-sleep', props: data.props }, selfOrigin || '*');
+					}
+				},
+				{ passive: true }
+			);
+
+			let frameWidth = 640;
+			let frameHeight = 480;
+			let rgbaDestination = new Uint8ClampedArray(frameWidth * frameHeight * 4);
+			let frameImageData = ctx ? new ImageData(rgbaDestination, frameWidth, frameHeight) : null;
+			let scaleMode = 'fit';
+			let fixedScale = 1;
+			let started = false;
+			let paused = false;
+			let audioMuted = false;
+			let keyboardEnabled = true;
+			let mouseEnabled = true;
+			let previewCanvas = null;
+			let previewCtx = null;
+
+			// Audio ring buffer state (matches DosWasmX 48 kHz stereo Int16 ring buffer of 64000 samples).
+			const AUDIO_BUFF_SIZE = 1024;
+			const AUDIO_RING_SAMPLES = 64000;
+			let audioInited = false;
+			let audioContext = null;
+			let gainNode = null;
+			let pcmPlayer = null;
+			let audioBufferResampled = null;
+			let audioReadPosition = 0;
+			let lastHeapLength = 0;
+
+			// Pending parent relay fetch promises.
+			const pendingRelays = new Map();
+			let nextRelayId = 1;
+
+			function applyViewportFit() {
+				const vpW = window.innerWidth || 640;
+				const vpH = window.innerHeight || 480;
+				if (scaleMode === 'fit') {
+					canvas.style.width = '100%';
+					canvas.style.height = '100%';
+					canvas.style.objectFit = 'contain';
+				} else {
+					const factor = Math.max(0.5, Number(fixedScale) || 1);
+					const fitFactor = factor <= 1 ? Math.min(factor, vpW / frameWidth, vpH / frameHeight) : factor;
+					canvas.style.objectFit = '';
+					canvas.style.width = Math.round(frameWidth * fitFactor) + 'px';
+					canvas.style.height = Math.round(frameHeight * fitFactor) + 'px';
+				}
+			}
+
+			window.addEventListener('resize', applyViewportFit);
+
+			function updateCanvas(rgbSource) {
+				if (!ctx || !frameImageData) return;
+				const totalPixels = frameWidth * frameHeight;
+				if (rgbSource.length < totalPixels * 4) return;
+				rgbaDestination.set(rgbSource.subarray(0, totalPixels * 4));
+				for (let i = 3; i < totalPixels * 4; i += 4) {
+					rgbaDestination[i] = 255;
+				}
+				ctx.putImageData(frameImageData, 0, 0);
+			}
+
+			function initAudio() {
+				if (audioInited || !window.Module || typeof window.Module._neilGetSoundBufferResampledAddress !== 'function') {
+					return;
+				}
+				try {
+					const AudioCtx = window.AudioContext || window.webkitAudioContext;
+					if (!AudioCtx) return;
+					audioInited = true;
+					audioContext = new AudioCtx({
+						latencyHint: 'interactive',
+						sampleRate: 48000,
+					});
+					gainNode = audioContext.createGain();
+					gainNode.gain.value = audioMuted ? 0 : 1;
+					gainNode.connect(audioContext.destination);
+
+					audioBufferResampled = new Int16Array(
+						window.Module.HEAP16.buffer,
+						window.Module._neilGetSoundBufferResampledAddress(),
+						AUDIO_RING_SAMPLES
+					);
+					lastHeapLength = window.Module.HEAPU8.length;
+					audioReadPosition = 0;
+
+					pcmPlayer = audioContext.createScriptProcessor(AUDIO_BUFF_SIZE, 2, 2);
+					pcmPlayer.onaudioprocess = function (audioProcessingEvent) {
+						if (!started || paused || !window.Module || !window.Module.HEAPU8) return;
+						const heapLength = window.Module.HEAPU8.length;
+						if (lastHeapLength !== heapLength) {
+							audioBufferResampled = new Int16Array(
+								window.Module.HEAP16.buffer,
+								window.Module._neilGetSoundBufferResampledAddress(),
+								AUDIO_RING_SAMPLES
+							);
+							lastHeapLength = heapLength;
+						}
+						const outputBuffer = audioProcessingEvent.outputBuffer;
+						const outL = outputBuffer.getChannelData(0);
+						const outR = outputBuffer.getChannelData(1);
+						const writePos = window.Module._neilGetAudioWritePosition();
+
+						for (let i = 0; i < AUDIO_BUFF_SIZE; i++) {
+							if (writePos !== audioReadPosition) {
+								outL[i] = audioBufferResampled[audioReadPosition] / 32768;
+								outR[i] = audioBufferResampled[audioReadPosition + 1] / 32768;
+								audioReadPosition += 2;
+								if (audioReadPosition >= AUDIO_RING_SAMPLES) {
+									audioReadPosition = 0;
+								}
+							} else {
+								outL[i] = 0;
+								outR[i] = 0;
+							}
+						}
+					};
+					pcmPlayer.connect(gainNode);
+					if (audioMuted) {
+						void audioContext.suspend().catch(function () {});
+					}
+				} catch (_err) {
+					audioInited = false;
+				}
+			}
+
+			function setAudioMutedState(muted) {
+				audioMuted = Boolean(muted);
+				if (gainNode) {
+					gainNode.gain.value = audioMuted ? 0 : 1;
+				}
+				if (audioContext) {
+					if (audioMuted) {
+						void audioContext.suspend().catch(function () {});
+					} else if (started && !paused) {
+						void audioContext.resume().catch(function () {});
+					}
+				}
+			}
+
+			function resumeAudioOnGesture() {
+				if (!audioInited && started) {
+					initAudio();
+				}
+				if (audioContext && !audioMuted && started && !paused && audioContext.state === 'suspended') {
+					void audioContext.resume().catch(function () {});
+				}
+			}
+
+			// Host bridge object called by EM_ASM inside DosWasmX main.js.
+			window.myApp = {
+				rivetsData: {
+					inputController: {
+						updateDosControls: function () {},
+					},
+				},
+				HandleMessage: function (name, props) {
+					if (name === 'neil-resolution-changed' && props) {
+						const w = Math.max(1, Number(props.width) || 640);
+						const h = Math.max(1, Number(props.height) || 480);
+						frameWidth = w;
+						frameHeight = h;
+						rgbaDestination = new Uint8ClampedArray(w * h * 4);
+						canvas.width = w;
+						canvas.height = h;
+						frameImageData = ctx ? new ImageData(rgbaDestination, w, h) : null;
+						applyViewportFit();
+						postToParent({ type: 'screen-set-size-graphical', width: w, height: h });
+						return;
+					}
+					if (name === 'neil-update-frame' && props && window.Module && window.Module.HEAPU8) {
+						const byteLen = frameWidth * frameHeight * 4;
+						if (props.pointer >= 0 && props.pointer + byteLen <= window.Module.HEAPU8.byteLength) {
+							const rgbSource = new Uint8Array(window.Module.HEAPU8.buffer, props.pointer, byteLen);
+							updateCanvas(rgbSource);
+						}
+					}
+				},
+				SaveStateEvent: function () {},
+				newRom: function () {},
+				toggleFPS: function () {},
+				slowDown: function () {},
+				speedUp: function () {},
+				mouseDecreaseSpeed: function () {},
+				mouseIncreaseSpeed: function () {},
+				toggleOnscreenKeyboard: function () {},
+				exitToDos: function () {},
+				saveHardDriveDiffs: function () {},
+				updateCPU: function () {},
+				togglePause: function () {
+					if (!started || !window.Module || typeof window.Module._neil_toggle_pause !== 'function') return;
+					paused = !paused;
+					window.Module._neil_toggle_pause();
+					postToParent({ type: paused ? 'emulator-stopped' : 'emulator-started' });
+				},
+				fullscreen: function () {},
+			};
+
+			// Block SDL input when parent disables keyboard or mouse.
+			function guardKeyboard(event) {
+				if (!keyboardEnabled && event.isTrusted) {
+					event.stopImmediatePropagation();
+				}
+			}
+			function guardMouse(event) {
+				if (!mouseEnabled && event.isTrusted) {
+					event.stopImmediatePropagation();
+				}
+			}
+			window.addEventListener('keydown', guardKeyboard, true);
+			window.addEventListener('keyup', guardKeyboard, true);
+			canvas.addEventListener('mousedown', guardMouse, true);
+			canvas.addEventListener('mouseup', guardMouse, true);
+			canvas.addEventListener('mousemove', guardMouse, true);
+			canvas.addEventListener('wheel', guardMouse, true);
+
+			// Load Emscripten Module and wait for onRuntimeInitialized.
+			let resolveRuntimeReady = null;
+			let rejectRuntimeReady = null;
+			const runtimeReadyPromise = new Promise(function (resolve, reject) {
+				resolveRuntimeReady = resolve;
+				rejectRuntimeReady = reject;
+			});
+
+			window.Module = {
+				noInitialRun: true,
+				canvas: canvas,
+				locateFile: function (path) {
+					return '/scripts/doswasmx/' + path;
+				},
+				onRuntimeInitialized: function () {
+					if (resolveRuntimeReady) {
+						resolveRuntimeReady();
+						resolveRuntimeReady = null;
+					}
+				},
+				print: function (text) {
+					if (typeof text === 'string' && text.length > 0) {
+						// Forward short status lines for diagnostics without spamming parent.
+						if (text.indexOf('Exit') !== -1 || text.indexOf('Error') !== -1) {
+							console.warn('[DosWasmX]', text);
+						}
+					}
+				},
+				printErr: function (text) {
+					if (typeof text === 'string' && text.length > 0) {
+						console.warn('[DosWasmX err]', text);
+					}
+				},
+			};
+
+			const wasmScript = document.createElement('script');
+			wasmScript.src = '/scripts/doswasmx/main.js';
+			wasmScript.onerror = function () {
+				const err = new Error('Failed to load /scripts/doswasmx/main.js');
+				if (rejectRuntimeReady) {
+					rejectRuntimeReady(err);
+					rejectRuntimeReady = null;
+				}
+				postToParent({ type: 'error', message: err.message });
+			};
+			document.head.appendChild(wasmScript);
+
+			function relayFetchBuffer(url, label) {
+				return new Promise(function (resolve, reject) {
+					const reqId = nextRelayId++;
+					pendingRelays.set(reqId, {
+						label: label,
+						resolve: resolve,
+						reject: reject,
+					});
+					postToParent({
+						type: 'relay-fetch',
+						reqId: reqId,
+						method: 'GET',
+						url: url,
+						headers: {},
+						body: null,
+					});
+				});
+			}
+
+			async function directFetchBuffer(url, label) {
+				const response = await fetch(url);
+				if (!response.ok) {
+					throw new Error('HTTP ' + response.status + ' fetching ' + label);
+				}
+				const total = Number(response.headers.get('content-length')) || 0;
+				if (!response.body) {
+					const buf = await response.arrayBuffer();
+					postToParent({ type: 'download-progress', file_name: label, loaded: buf.byteLength, total: buf.byteLength });
+					return new Uint8Array(buf);
+				}
+				const reader = response.body.getReader();
+				const chunks = [];
+				let loaded = 0;
+				let lastReport = 0;
+				for (;;) {
+					const part = await reader.read();
+					if (part.done) break;
+					chunks.push(part.value);
+					loaded += part.value.byteLength;
+					const now = performance.now();
+					if (now - lastReport >= 120 || (total > 0 && loaded >= total)) {
+						lastReport = now;
+						postToParent({ type: 'download-progress', file_name: label, loaded: loaded, total: total || loaded });
+					}
+				}
+				const out = new Uint8Array(loaded);
+				let offset = 0;
+				for (let i = 0; i < chunks.length; i++) {
+					out.set(chunks[i], offset);
+					offset += chunks[i].byteLength;
+				}
+				return out;
+			}
+
+			async function fetchDiskBytes(slot) {
+				if (!slot) return null;
+				if (slot.buffer instanceof ArrayBuffer) {
+					return new Uint8Array(slot.buffer);
+				}
+				if (typeof slot.url === 'string' && slot.url.length > 0) {
+					const label = slot.label || slot.url;
+					if (slot.useRelay) {
+						return await relayFetchBuffer(slot.url, label);
+					}
+					return await directFetchBuffer(slot.url, label);
+				}
+				return null;
+			}
+
+			function isVhdImage(bytes, label) {
+				if (typeof label === 'string' && label.toLowerCase().endsWith('.vhd')) return true;
+				if (bytes.byteLength >= 512) {
+					const off = bytes.byteLength - 512;
+					if (
+						bytes[off] === 0x63 && // 'c'
+						bytes[off + 1] === 0x6f && // 'o'
+						bytes[off + 2] === 0x6e && // 'n'
+						bytes[off + 3] === 0x65 && // 'e'
+						bytes[off + 4] === 0x63 && // 'c'
+						bytes[off + 5] === 0x74 && // 't'
+						bytes[off + 6] === 0x69 && // 'i'
+						bytes[off + 7] === 0x78 // 'x'
+					) {
+						return true;
+					}
+				}
+				return false;
+			}
+
+			// Inspect MBR and image byte size to build an accurate DOSBox-X imgmount line for raw HDD images.
+			function buildHddMountLine(bytes, path, isVhd) {
+				if (isVhd) {
+					return 'imgmount c "' + path + '" -t hdd';
+				}
+				const totalSectors = Math.floor(bytes.byteLength / 512);
+				const hasMbrSig = bytes.byteLength >= 512 && bytes[510] === 0x55 && bytes[511] === 0xaa;
+				let hasFatPartition = false;
+				let detectedSpt = 0;
+				let detectedHeads = 0;
+
+				if (hasMbrSig) {
+					const fatTypes = [0x01, 0x04, 0x06, 0x0b, 0x0c, 0x0e];
+					for (let p = 0; p < 4; p++) {
+						const off = 0x1be + p * 16;
+						const partType = bytes[off + 4];
+						if (partType === 0) continue;
+						if (fatTypes.indexOf(partType) !== -1) hasFatPartition = true;
+						const endHead = bytes[off + 5];
+						const endSec = bytes[off + 6] & 0x3f;
+						if (endSec > 0 && endHead > 0 && detectedSpt === 0) {
+							const h = endHead + 1;
+							const s = endSec;
+							if (totalSectors > 0 && totalSectors % (s * h) === 0) {
+								detectedSpt = s;
+								detectedHeads = h;
+							}
+						}
+					}
+				}
+
+				if (detectedSpt === 0 && totalSectors > 0) {
+					const candidates = [
+						[63, 16],
+						[63, 32],
+						[63, 64],
+						[63, 128],
+						[63, 255],
+						[32, 16],
+						[17, 16],
+					];
+					for (let i = 0; i < candidates.length; i++) {
+						const s = candidates[i][0];
+						const h = candidates[i][1];
+						if (totalSectors % (s * h) === 0) {
+							detectedSpt = s;
+							detectedHeads = h;
+							break;
+						}
+					}
+				}
+
+				const fsFlag = hasFatPartition ? '' : ' -fs none';
+				if (detectedSpt > 0 && detectedHeads > 0) {
+					const cyls = Math.floor(totalSectors / (detectedSpt * detectedHeads));
+					if (cyls > 0) {
+						return 'imgmount c "' + path + '" -t hdd' + fsFlag + ' -size 512,' + detectedSpt + ',' + detectedHeads + ',' + cyls;
+					}
+				}
+				return 'imgmount c "' + path + '" -t hdd' + fsFlag;
+			}
+
+			function buildDosboxConf(config, mounted) {
+				const osFamily = config.osFamily || 'dos';
+				const isWin9x = osFamily === 'win95' || osFamily === 'win98';
+				const memMb = Math.max(4, Math.min(512, Math.round(Number(config.memoryMb) || (isWin9x ? 64 : 32))));
+				const vgaMb = Math.max(1, Math.min(8, Math.round(Number(config.vgaMemoryMb) || 8)));
+				const dosVer = isWin9x ? '7.1' : '6.22';
+				const title = String(config.name || 'vibeBox').replace(/[\r\n]/g, ' ');
+
+				const autoexecLines = [];
+				if (mounted.hda) {
+					autoexecLines.push(buildHddMountLine(mounted.hda.bytes, mounted.hda.path, mounted.hda.isVhd));
+				}
+				if (mounted.fda) {
+					autoexecLines.push('imgmount a "' + mounted.fda.path + '" -t floppy');
+				}
+				if (mounted.cdrom) {
+					autoexecLines.push('imgmount d "' + mounted.cdrom.path + '" -t iso');
+				}
+
+				const bootOrder = Array.isArray(config.bootOrder) && config.bootOrder.length > 0
+					? config.bootOrder
+					: ['hda', 'fda', 'cdrom'];
+
+				let booted = false;
+				for (let i = 0; i < bootOrder.length; i++) {
+					const dev = bootOrder[i];
+					if (dev === 'hda' && mounted.hda) {
+						autoexecLines.push('boot -l c');
+						booted = true;
+						break;
+					}
+					if (dev === 'fda' && mounted.fda) {
+						autoexecLines.push('boot -l a');
+						booted = true;
+						break;
+					}
+					if (dev === 'cdrom' && mounted.cdrom) {
+						autoexecLines.push('boot -l d');
+						booted = true;
+						break;
+					}
+				}
+
+				if (!booted) {
+					autoexecLines.push('echo vibeBox DOSBox-X ready.');
+				}
+
+				const lines = [
+					'[sdl]',
+					'autolock=false',
+					'showdetails=false',
+					'showmenu=false',
+					'mouse_wheel_key=1',
+					'',
+					'[dosbox]',
+					'title=' + title,
+					'machine=svga_s3',
+					'memsize=' + memMb,
+					'',
+					'[video]',
+					'vmemsize=' + vgaMb,
+					'vesa modelist width limit=0',
+					'vesa modelist height limit=0',
+					'',
+					'[dos]',
+					'ver=' + dosVer,
+					'hard drive data rate limit=0',
+					'floppy drive data rate limit=0',
+					'',
+					'[cpu]',
+					'cputype=pentium_mmx',
+					'core=normal',
+					'cycles=max',
+					'',
+					'[sblaster]',
+					'sbtype=sb16',
+					'',
+					'[fdc, primary]',
+					'int13fakev86io=true',
+					'',
+					'[ide, primary]',
+					'int13fakeio=true',
+					'int13fakev86io=true',
+					'',
+					'[ide, secondary]',
+					'int13fakeio=true',
+					'int13fakev86io=true',
+					'cd-rom insertion delay=4000',
+					'',
+					'[render]',
+					'scaler=none',
+					'',
+					'[autoexec]',
+				].concat(autoexecLines);
+
+				return lines.join('\r\n') + '\r\n';
+			}
+
+			function ensureDir(fs, path) {
+				try {
+					fs.mkdir(path);
+				} catch (_err) {
+					// Directory already exists.
+				}
+			}
+
+			async function startVm(msg) {
+				if (started) {
+					if (window.Module && typeof window.Module._neil_force_reset === 'function') {
+						if (paused && typeof window.Module._neil_toggle_pause === 'function') {
+							paused = false;
+							window.Module._neil_toggle_pause();
+						}
+						window.Module._neil_force_reset();
+						postToParent({ type: 'emulator-started' });
+					}
+					return;
+				}
+
+				audioMuted = Boolean(msg.audioMuted);
+				const config = msg.config || {};
+				const disks = msg.disks || {};
+
+				try {
+					postToParent({ type: 'download-progress', file_name: 'DOSBox-X WASM', loaded: 1, total: 10 });
+					await runtimeReadyPromise;
+
+					const fs = window.Module.FS;
+					ensureDir(fs, '/uploaded');
+					ensureDir(fs, '/res');
+					ensureDir(fs, '/save');
+
+					// Load required TTF font for DOSBox-X.
+					const fontBytes = await directFetchBuffer('/scripts/doswasmx/main.ttf', 'main.ttf');
+					fs.writeFile('/res/arial.ttf', fontBytes);
+					fs.writeFile('config.txt', '0\r\n0\r\n0\r\n0\r\n0\r\n0\r\n0\r\n');
+
+					// Fetch and stage attached disks into Emscripten FS.
+					const mounted = { hda: null, fda: null, cdrom: null };
+					if (disks.hda) {
+						const hdaBytes = await fetchDiskBytes(disks.hda);
+						if (hdaBytes && hdaBytes.byteLength > 0) {
+							const isVhd = isVhdImage(hdaBytes, disks.hda.label);
+							const hdaPath = isVhd ? '/hdd.vhd' : '/hdd.img';
+							fs.writeFile(hdaPath, hdaBytes);
+							mounted.hda = { path: hdaPath, bytes: hdaBytes, isVhd: isVhd };
+							postToParent({ type: 'ide-read-end', drive: 'hd' });
+						}
+					}
+					if (disks.fda) {
+						const fdaBytes = await fetchDiskBytes(disks.fda);
+						if (fdaBytes && fdaBytes.byteLength > 0) {
+							fs.writeFile('/fda.img', fdaBytes);
+							mounted.fda = { path: '/fda.img', bytes: fdaBytes };
+							postToParent({ type: 'ide-read-end', drive: 'fd' });
+						}
+					}
+					if (disks.cdrom) {
+						const cdBytes = await fetchDiskBytes(disks.cdrom);
+						if (cdBytes && cdBytes.byteLength > 0) {
+							fs.writeFile('/cdrom.iso', cdBytes);
+							mounted.cdrom = { path: '/cdrom.iso', bytes: cdBytes };
+							postToParent({ type: 'ide-read-end', drive: 'cd' });
+						}
+					}
+
+					const confText = buildDosboxConf(config, mounted);
+					fs.writeFile('dosbox.conf', confText);
+
+					started = true;
+					paused = false;
+					initAudio();
+					applyViewportFit();
+
+					postToParent({ type: 'emulator-loaded' });
+					window.Module.callMain();
+					postToParent({ type: 'emulator-started' });
+					postToParent({ type: 'emulator-ready' });
+				} catch (err) {
+					const message = err instanceof Error ? err.message : String(err);
+					postToParent({ type: 'error', message: message });
+				}
+			}
+
+			// Minimal AT Set 1 scancode lookup for synthetic key injection.
+			const SCANCODE_MAP = {
+				0x01: ['Escape', 'Escape', 27],
+				0x0e: ['Backspace', 'Backspace', 8],
+				0x0f: ['Tab', 'Tab', 9],
+				0x1c: ['Enter', 'Enter', 13],
+				0x1d: ['Control', 'ControlLeft', 17],
+				0x2a: ['Shift', 'ShiftLeft', 16],
+				0x36: ['Shift', 'ShiftRight', 16],
+				0x38: ['Alt', 'AltLeft', 18],
+				0x39: [' ', 'Space', 32],
+				0x3b: ['F1', 'F1', 112],
+				0x3c: ['F2', 'F2', 113],
+				0x3d: ['F3', 'F3', 114],
+				0x3e: ['F4', 'F4', 115],
+				0x3f: ['F5', 'F5', 116],
+				0x40: ['F6', 'F6', 117],
+				0x41: ['F7', 'F7', 118],
+				0x42: ['F8', 'F8', 119],
+				0x43: ['F9', 'F9', 120],
+				0x44: ['F10', 'F10', 121],
+				0x53: ['Delete', 'Delete', 46],
+				0x57: ['F11', 'F11', 122],
+				0x58: ['F12', 'F12', 123],
+			};
+
+			function dispatchSyntheticKey(type, key, code, keyCode) {
+				const ev = new KeyboardEvent(type, {
+					key: key,
+					code: code,
+					keyCode: keyCode,
+					which: keyCode,
+					bubbles: true,
+					cancelable: true,
+				});
+				canvas.dispatchEvent(ev);
+				window.dispatchEvent(ev);
+			}
+
+			function sendScancodes(codes) {
+				if (!Array.isArray(codes) || codes.length === 0) return;
+				// Recognize Ctrl+Alt+Del sequence and route through native DosWasmX hook.
+				if (codes.indexOf(0x1d) !== -1 && codes.indexOf(0x38) !== -1 && codes.indexOf(0x53) !== -1) {
+					if (window.Module && typeof window.Module._neil_send_ctrlaltdel === 'function') {
+						window.Module._neil_send_ctrlaltdel();
+						return;
+					}
+				}
+				for (let i = 0; i < codes.length; i++) {
+					const raw = codes[i];
+					const isBreak = (raw & 0x80) !== 0;
+					const make = raw & 0x7f;
+					const mapped = SCANCODE_MAP[make];
+					if (mapped) {
+						dispatchSyntheticKey(isBreak ? 'keyup' : 'keydown', mapped[0], mapped[1], mapped[2]);
+					}
+				}
+			}
+
+			function sendText(text) {
+				if (typeof text !== 'string' || text.length === 0) return;
+				for (let i = 0; i < text.length; i++) {
+					const ch = text[i];
+					if (ch === '\n' || ch === '\r') {
+						dispatchSyntheticKey('keydown', 'Enter', 'Enter', 13);
+						dispatchSyntheticKey('keyup', 'Enter', 'Enter', 13);
+						continue;
+					}
+					const code = ch.toUpperCase().charCodeAt(0);
+					dispatchSyntheticKey('keydown', ch, '', code);
+					dispatchSyntheticKey('keyup', ch, '', code);
+				}
+			}
+
+			function capturePreviewDataUrl() {
+				if (!canvas || canvas.width === 0 || canvas.height === 0) return null;
+				try {
+					if (!previewCanvas) {
+						previewCanvas = document.createElement('canvas');
+						previewCanvas.width = 240;
+						previewCanvas.height = 180;
+						previewCtx = previewCanvas.getContext('2d', { alpha: false });
+					}
+					if (!previewCtx) return null;
+					previewCtx.fillStyle = '#000000';
+					previewCtx.fillRect(0, 0, 240, 180);
+					const scale = Math.min(240 / canvas.width, 180 / canvas.height);
+					const dw = Math.round(canvas.width * scale);
+					const dh = Math.round(canvas.height * scale);
+					const dx = Math.round((240 - dw) / 2);
+					const dy = Math.round((180 - dh) / 2);
+					previewCtx.drawImage(canvas, dx, dy, dw, dh);
+					return previewCanvas.toDataURL('image/jpeg', 0.65);
+				} catch (_err) {
+					return null;
+				}
+			}
+
+			function captureScreenshotDataUrl() {
+				if (!canvas || canvas.width === 0 || canvas.height === 0) return null;
+				try {
+					return canvas.toDataURL('image/png');
+				} catch (_err) {
+					return null;
+				}
+			}
+
+			function stopVm() {
+				for (const entry of pendingRelays.values()) {
+					entry.reject(new Error('VM session stopped'));
+				}
+				pendingRelays.clear();
+				if (started && !paused && window.Module && typeof window.Module._neil_toggle_pause === 'function') {
+					paused = true;
+					try {
+						window.Module._neil_toggle_pause();
+					} catch (_err) {
+						// Ignore during teardown.
+					}
+				}
+				if (audioContext) {
+					void audioContext.suspend().catch(function () {});
+				}
+			}
+
+			screenContainer.addEventListener('pointerdown', function () {
+				canvas.focus({ preventScroll: true });
+				resumeAudioOnGesture();
+				postToParent({ type: 'runner-focus', focused: true });
+			});
+
+			window.addEventListener('focus', function () {
+				resumeAudioOnGesture();
+				postToParent({ type: 'runner-focus', focused: true });
+			});
+
+			window.addEventListener('blur', function () {
+				postToParent({ type: 'runner-focus', focused: false });
+			});
+
+			window.addEventListener('message', function (event) {
+				if (event.source === window) return;
+				if (!isAllowedOrigin(event.origin)) return;
+				parentOrigin = event.origin;
+				const msg = event.data;
+				if (!msg || typeof msg.type !== 'string') return;
+
+				switch (msg.type) {
+					case 'start':
+						void startVm(msg);
+						break;
+					case 'pause':
+						if (started && !paused && window.Module && typeof window.Module._neil_toggle_pause === 'function') {
+							paused = true;
+							window.Module._neil_toggle_pause();
+							if (audioContext) void audioContext.suspend().catch(function () {});
+							postToParent({ type: 'emulator-stopped' });
+						}
+						break;
+					case 'resume':
+						if (started && paused && window.Module && typeof window.Module._neil_toggle_pause === 'function') {
+							paused = false;
+							window.Module._neil_toggle_pause();
+							if (audioContext && !audioMuted) void audioContext.resume().catch(function () {});
+							postToParent({ type: 'emulator-started' });
+						}
+						break;
+					case 'restart':
+						if (started && window.Module && typeof window.Module._neil_force_reset === 'function') {
+							if (paused && typeof window.Module._neil_toggle_pause === 'function') {
+								paused = false;
+								window.Module._neil_toggle_pause();
+							}
+							window.Module._neil_force_reset();
+							if (audioContext && !audioMuted) void audioContext.resume().catch(function () {});
+							postToParent({ type: 'emulator-started' });
+						}
+						break;
+					case 'stop':
+						stopVm();
+						break;
+					case 'ctrlAltDel':
+						if (started && window.Module && typeof window.Module._neil_send_ctrlaltdel === 'function') {
+							window.Module._neil_send_ctrlaltdel();
+						}
+						break;
+					case 'focus':
+						window.focus();
+						canvas.focus({ preventScroll: true });
+						resumeAudioOnGesture();
+						break;
+					case 'sendKeys':
+						if (started) {
+							if (Array.isArray(msg.scancodes) && msg.scancodes.length > 0) {
+								sendScancodes(msg.scancodes);
+							}
+							if (typeof msg.text === 'string' && msg.text.length > 0) {
+								sendText(msg.text);
+							}
+						}
+						break;
+					case 'setKeyboard':
+						keyboardEnabled = Boolean(msg.enabled);
+						break;
+					case 'setMouse':
+						mouseEnabled = Boolean(msg.enabled);
+						break;
+					case 'lockMouse':
+						if (canvas && typeof canvas.requestPointerLock === 'function') {
+							try {
+								canvas.requestPointerLock();
+							} catch (_err) {
+								// Pointer lock requires a user gesture.
+							}
+						}
+						break;
+					case 'setAudioMuted':
+						setAudioMutedState(msg.muted);
+						break;
+					case 'setScale':
+						if (msg.mode === 'fixed') {
+							scaleMode = 'fixed';
+							fixedScale = Number(msg.scale) || 1;
+						} else {
+							scaleMode = 'fit';
+						}
+						applyViewportFit();
+						break;
+					case 'fit':
+						scaleMode = 'fit';
+						applyViewportFit();
+						break;
+					case 'capturePreview':
+						postToParent({
+							type: 'capturePreview-result',
+							reqId: msg.reqId,
+							dataUrl: capturePreviewDataUrl(),
+						});
+						break;
+					case 'captureScreenshot':
+						postToParent({
+							type: 'captureScreenshot-result',
+							reqId: msg.reqId,
+							dataUrl: captureScreenshotDataUrl(),
+						});
+						break;
+					case 'saveState':
+						if (!started || !window.Module || typeof window.Module._neil_serialize !== 'function') {
+							postToParent({ type: 'saveState-result', reqId: msg.reqId, error: 'VM is not running' });
+							break;
+						}
+						try {
+							window.Module._neil_serialize();
+							const raw = window.Module.FS.readFile('/save/1.sav');
+							const copy = new Uint8Array(raw.byteLength);
+							copy.set(raw);
+							postToParent({ type: 'saveState-result', reqId: msg.reqId, buffer: copy.buffer }, [copy.buffer]);
+						} catch (err) {
+							postToParent({
+								type: 'saveState-result',
+								reqId: msg.reqId,
+								error: err instanceof Error ? err.message : String(err),
+							});
+						}
+						break;
+					case 'restoreState':
+						if (
+							!started ||
+							!(msg.buffer instanceof ArrayBuffer) ||
+							!window.Module ||
+							typeof window.Module._neil_unserialize !== 'function'
+						) {
+							postToParent({ type: 'restoreState-result', reqId: msg.reqId, error: 'VM is not running' });
+							break;
+						}
+						try {
+							ensureDir(window.Module.FS, '/save');
+							window.Module.FS.writeFile('/save/1.sav', new Uint8Array(msg.buffer));
+							window.Module._neil_unserialize();
+							postToParent({ type: 'restoreState-result', reqId: msg.reqId });
+						} catch (err) {
+							postToParent({
+								type: 'restoreState-result',
+								reqId: msg.reqId,
+								error: err instanceof Error ? err.message : String(err),
+							});
+						}
+						break;
+					case 'relay-fetch-progress': {
+						const entry = pendingRelays.get(msg.reqId);
+						if (entry) {
+							postToParent({
+								type: 'download-progress',
+								file_name: entry.label,
+								loaded: msg.loaded || 0,
+								total: msg.total || 0,
+							});
+						}
+						break;
+					}
+					case 'relay-fetch-result': {
+						const entry = pendingRelays.get(msg.reqId);
+						if (entry) {
+							pendingRelays.delete(msg.reqId);
+							if (msg.ok && msg.body instanceof ArrayBuffer) {
+								entry.resolve(new Uint8Array(msg.body));
+							} else {
+								entry.reject(new Error(msg.error || 'Relay fetch failed for ' + entry.label));
+							}
+						}
+						break;
+					}
+				}
+			});
+
+			postToParent({ type: 'runner-ready' });
+		})();
+	</script>
+</body>
+</html>

@@ -52,6 +52,7 @@ export class TopTerminal {
 	private previousRows:string[]=[];
 	private previousSize='';
 	private interrupted=false;
+	private lastKeyAt=0;
 	invalidate(){this.first=true;this.previousRows=[];}
 	interruptInput(){this.interrupted=true;}
 	private savedKeys:string[]=[];
@@ -109,7 +110,7 @@ export class TopTerminal {
 			if(this.aborted())return {kind:'eof'};
 			const b=await this.endpoint.read(false,255);
 			if(b===null)return {kind:'eof'};
-			if(b.length)return {kind:'key',key:this.translate(b,editing)};
+			if(b.length){this.lastKeyAt=Date.now();return {kind:'key',key:this.translate(b,editing)};}
 			const now=Date.now();
 			if(now-start>=ms)return {kind:'refresh'};
 			if(now-lastSizeCheck>=250){
@@ -117,7 +118,8 @@ export class TopTerminal {
 				const next=await this.size();
 				if(next.rows!==size.rows||next.columns!==size.columns)return {kind:'refresh'};
 			}
-			await new Promise<void>(r=>setTimeout(r,Math.min(editing?20:40,Math.max(1,ms-(Date.now()-start)))));
+			const pollMs=(editing||now-this.lastKeyAt<1000)?4:16;
+			await new Promise<void>(r=>setTimeout(r,Math.min(pollMs,Math.max(1,ms-(Date.now()-start)))));
 		}
 	}
 	async waitInput(ms:number){const r=await this.read(false,ms);return r.kind==='interrupt'?{kind:'refresh' as const}:r;}

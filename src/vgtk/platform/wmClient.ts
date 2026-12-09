@@ -36,7 +36,7 @@ export function createWmClient(rpc:NativeRpc,snapshot:WmSnapshot){
 	const windows:WindowList={
 		list:()=>structuredClone(state.windows),subscribe(callback){windowListeners.add(callback);return()=>windowListeners.delete(callback);},
 		activate:action('activate'),minimize:action('minimize'),unminimize:action('unminimize'),
-		maximize:action('maximize'),unmaximize:action('unmaximize'),unfullscreen:action('unfullscreen'),close:action('close'),moveToWorkspace:action('moveToWorkspace'),
+		maximize:action('maximize'),unmaximize:action('unmaximize'),fullscreen:action('fullscreen'),unfullscreen:action('unfullscreen'),close:action('close'),moveToWorkspace:action('moveToWorkspace'),
 		activateWorkspace:action('activateWorkspace'),showDesktop:action('showDesktop'),
 		getWorkspace:()=>state.workspace,listWorkspaces:()=>structuredClone(state.workspaces),getShowingDesktop:()=>state.showingDesktop,
 	};

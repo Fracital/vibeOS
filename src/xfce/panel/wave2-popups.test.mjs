@@ -46,7 +46,7 @@ const info = (extra = {}) => ({ id: 'w', title: 'w', workspace: 1, minimized: fa
 function windows() {
 	const calls = [];
 	const op = name => async (...args) => { calls.push([name, ...args]); };
-	return { calls, minimize: op('minimize'), unminimize: op('unminimize'), maximize: op('maximize'), unmaximize: op('unmaximize'), moveToWorkspace: op('move'), close: op('close'), listWorkspaces: () => [{ id: 0, name: '' }, { id: 1, name: 'Mail 2' }] };
+	return { calls, minimize: op('minimize'), unminimize: op('unminimize'), maximize: op('maximize'), unmaximize: op('unmaximize'), fullscreen: op('fullscreen'), unfullscreen: op('unfullscreen'), moveToWorkspace: op('move'), close: op('close'), listWorkspaces: () => [{ id: 0, name: '' }, { id: 1, name: 'Mail 2' }] };
 }
 
 test('XfwWindowActionMenu update_menu_items and update_move_submenu follow state and capabilities', () => {
@@ -56,7 +56,7 @@ test('XfwWindowActionMenu update_menu_items and update_move_submenu follow state
 	const data = xfwWindowActionMenuData(maximized, xfwDummyWorkspaces(wm));
 	assert.deepEqual(data, { state: State.Maximized | State.Pinned, capabilities: maximized.getCapabilities(), workspace: null, workspaces: wm.listWorkspaces(), neighbors: [false, false, false, false] });
 	const items = xfwWindowActionMenuUpdate(data);
-	assert.deepEqual([items.min, items.max, items.pinned, items.moveWorkspace], [{ label: 'Mi_nimize', sensitive: true }, { label: 'Unma_ximize', sensitive: true }, true, null]);
+	assert.deepEqual([items.min, items.max, items.fullscreen, items.pinned, items.moveWorkspace], [{ label: 'Mi_nimize', sensitive: true }, { label: 'Unma_ximize', sensitive: true }, { label: '_Fullscreen', sensitive: true }, true, null]);
 
 	// a window manager that can do everything: the direction items need a neighbor and a workspace
 	const all = { state: State.Above, capabilities: 0x7fff, workspace: 1, workspaces: wm.listWorkspaces(), neighbors: [false, false, true, false] };
@@ -72,19 +72,19 @@ test('XfwWindowActionMenu handlers act through the Broadway request entry points
 	const wm = windows();
 	const window = xfwBroadwayWindow(wm, info());
 	const manager = { listWorkspaces: () => wm.listWorkspaces(), getNeighbor: (ws, d) => d === XfwDirection.Left ? ws - 1 : null };
-	for (const action of ['minimize', 'maximize', 'move', 'resize', 'above', 'pin', 'close']) xfwWindowActionMenuActivate(window, manager, { action });
+	for (const action of ['minimize', 'maximize', 'fullscreen', 'move', 'resize', 'above', 'pin', 'close']) xfwWindowActionMenuActivate(window, manager, { action });
 	// Broadway never advertises CAN_CHANGE_WORKSPACE, and pinning is unsupported
 	xfwWindowActionMenuActivate(window, manager, { action: 'workspace', direction: XfwDirection.Left });
 	xfwWindowActionMenuActivate(window, manager, { action: 'workspace', direction: XfwDirection.Up });
 	xfwWindowActionMenuActivate(window, manager, { action: 'workspace', workspace: 1 });
 	await new Promise(resolve => setTimeout(resolve, 0));
-	assert.deepEqual(wm.calls, [['minimize', 'w'], ['maximize', 'w'], ['close', 'w']]);
+	assert.deepEqual(wm.calls, [['minimize', 'w'], ['maximize', 'w'], ['fullscreen', 'w'], ['close', 'w']]);
 
 	// with a capable window the move unpins first, then moves to the neighbor
 	const calls = [];
 	const capable = {
 		getState: () => State.Pinned, getCapabilities: () => 0x7fff, getWorkspace: () => 3,
-		setMinimized: () => {}, setMaximized: () => {}, startMove: () => calls.push('start-move'), startResize: () => {},
+		setMinimized: () => {}, setMaximized: () => {}, setFullscreen: () => {}, startMove: () => calls.push('start-move'), startResize: () => {},
 		setAbove: above => calls.push(['above', above]), setPinned: pinned => calls.push(['pinned', pinned]),
 		moveToWorkspace: ws => calls.push(['move', ws]), close: () => {},
 	};

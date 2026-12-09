@@ -30,7 +30,7 @@ import {MousepadWindowBarsView,MOUSEPAD_BAR_CHECKS} from './mousepad-window-bars
 import {MOUSEPAD_LANGUAGES,MOUSEPAD_COLOR_SCHEMES,applySyntaxHighlight,detectLanguage,languageById,type MousepadColorScheme} from './mousepad-highlight';
 interface Page {state:DocumentState;buffer:GtkSourceBuffer;view:GtkTextView;document:GtkScrolledWindow;label:GtkLabel;revision:number;initialCursor?:number;languageId:string|null;languageName:string|null;userSetLanguage?:boolean;hlTimer?:ReturnType<typeof setTimeout>}
 const TAB_SIZES=[2,4,8] as const;
-const DEFAULT_FONT_SIZE_PX=13;
+const DEFAULT_FONT_SIZE_PX=14;
 const menus:Record<string,[string,string?,string?][]>={
 	File:[
 		['New','new','Ctrl+N'],
@@ -284,9 +284,11 @@ export function createView(ctx:ViewContext):ViewProgram{
 		for(const p of pages.values())applyColorSchemeToPage(p);
 	}
 	function applyFontSizeToPage(p:Page):void{
-		const cssSize=zoomDelta===0?'':`${Math.max(8,Math.min(36,DEFAULT_FONT_SIZE_PX+zoomDelta*2))}px`;
+		const cssSize=`${Math.max(8,Math.min(36,DEFAULT_FONT_SIZE_PX+zoomDelta*2))}px`;
 		p.view.textElement.style.fontSize=cssSize;
+		p.view.textElement.style.lineHeight='1.45';
 		p.view.gutter.style.fontSize=cssSize;
+		p.view.gutter.style.lineHeight='1.45';
 	}
 	function adjustZoom(delta:number|'reset'):void{
 		zoomDelta=delta==='reset'?0:Math.max(-3,Math.min(11,zoomDelta+delta));

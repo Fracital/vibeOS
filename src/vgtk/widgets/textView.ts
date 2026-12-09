@@ -62,13 +62,21 @@ export class GtkTextView extends GtkWidget {
 		this.render();
 	}
 	private showContextMenu(event:MouseEvent):void{
+		// Let the browser's native spellcheck/grammar context menu handle right-clicks
+		// on editable text so spelling/grammar suggestions work; Shift+Right-Click opens
+		// the custom GTK context menu. Stop propagation so the desktop root does not
+		// cancel the native menu.
+		const editable=Boolean(this.getProperty('editable'));
+		if(editable&&!event.shiftKey){
+			event.stopPropagation();
+			return;
+		}
 		event.preventDefault();
 		event.stopPropagation();
 		this.readSelection();
 		this.contextMenu?.destroy();
 		const menu=new GtkMenu();
 		this.contextMenu=menu;
-		const editable=Boolean(this.getProperty('editable'));
 		const hasSelection=this.buffer.getHasSelection();
 		const undoable=this.buffer as GtkTextBuffer&{canUndo?:()=>boolean;canRedo?:()=>boolean;undo?:()=>void;redo?:()=>void};
 		const addItem=(label:string,icon:string,sensitive:boolean,fn:()=>void)=>{

@@ -1023,6 +1023,8 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			minimize,
 			toggleMaximize,
 			isMaximized: () => maximized,
+			toggleFullscreen: () => toggleFullscreen(),
+			isFullscreen: () => element.classList.contains('vo-xfwm-fullscreen'),
 			bindDrag,
 			beginMoveResize: (mode) => moveResize(mode),
 			setKeepAbove: (above) => setAbove(above),
@@ -1295,18 +1297,20 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 		let fullscreenRestore: Bounds | null = null;
 		const toggleFullscreen = (): void => {
 			if(closed)return;
-			if(fullscreenRestore){
+			if(fullscreenRestore || element.classList.contains('vo-xfwm-fullscreen')){
 				element.classList.remove('vo-xfwm-fullscreen');
 				const bounds = fullscreenRestore;
 				fullscreenRestore = null;
 				if(maximized)fillWorkarea(element);
-				else positionInsideDesktop(element, bounds.width, bounds.height, bounds.left, bounds.top, true);
+				else if(bounds)positionInsideDesktop(element, bounds.width, bounds.height, bounds.left, bounds.top, true);
+				wmHostChanged();
 				return;
 			}
 			fullscreenRestore = saveBounds();
 			element.classList.add('vo-xfwm-fullscreen');
 			Object.assign(element.style, {left: '0px', top: '0px', width: window.innerWidth + 'px', height: window.innerHeight + 'px'});
 			focus();
+			wmHostChanged();
 		};
 		const raiseWindow = (): void => {
 			topWindow++;
@@ -2309,6 +2313,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			dockInsets = insets;applyWorkarea(rawWorkarea,nativeShellPreparing && !nativeShellActive);
 		}, getShowingDesktop: () => showingDesktop, setShowingDesktop,
 		unminimize: win => {if(win.element.hidden)restoreWindows.get(win.element)?.();},
+		fullscreen: win => {if(!win.element.classList.contains('vo-xfwm-fullscreen'))xfwmWindowOps.get(win.element)?.toggleFullscreen();},
 		unfullscreen: win => {if(win.element.classList.contains('vo-xfwm-fullscreen'))xfwmWindowOps.get(win.element)?.toggleFullscreen();},
 		moveWindow: (win, workspace, x, y) => {
 			const node = win.element;

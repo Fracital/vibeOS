@@ -92,6 +92,7 @@ const popup = (rows: Row[], options: PopupOptions): void => {
 	current?.dismiss();
 	const levels: Level[] = [];
 	let timer = 0;
+	let contextTimer = 0;
 	let ignoreRelease = options.pointer !== null;
 	let mnemonics = options.keyboard;
 	const root = document.getElementById('vibeos-root') ?? document.body;
@@ -302,6 +303,7 @@ const popup = (rows: Row[], options: PopupOptions): void => {
 		if (current?.dismiss !== dismiss) return;
 		current = null;
 		clearTimeout(timer);
+		clearTimeout(contextTimer);
 		for (const level of levels.splice(0)) level.element.remove();
 		window.removeEventListener('keydown', keydown, true);
 		document.removeEventListener('pointerdown', outside, true);
@@ -321,7 +323,13 @@ const popup = (rows: Row[], options: PopupOptions): void => {
 	window.addEventListener('keydown', keydown, true);
 	document.addEventListener('pointerdown', outside, true);
 	document.addEventListener('mousedown', outside, true);
-	document.addEventListener('contextmenu', outside, true);
+	// Defer the capture-phase contextmenu dismiss until after the current
+	// pointerup/contextmenu turn so a titlebar right-click does not dismiss
+	// the menu it just opened.
+	contextTimer = window.setTimeout(() => {
+		contextTimer = 0;
+		if (current?.dismiss === dismiss) document.addEventListener('contextmenu', outside, true);
+	}, 0);
 	window.addEventListener('blur', dismiss);
 	window.addEventListener('resize', dismiss);
 	window.addEventListener('vibeos:dismiss-context-menus', onGlobalDismiss);

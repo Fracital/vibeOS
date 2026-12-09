@@ -1,0 +1,71 @@
+// Shared multi-engine VM session interface for vibeBox (v86, unkernel SMP Linux, DosWasmX DOSBox-X).
+import type { VmConfig } from './model';
+import type { NetworkTelemetry } from './network';
+
+export type VmEngine = 'v86' | 'unkernel' | 'doswasmx';
+
+export interface VmSessionCallbacks {
+	onProgress?: (label: string, fraction: number) => void;
+	onReady?: () => void;
+	onError?: (msg: string) => void;
+	onDiskActivity?: (drive: 'hd' | 'cd' | 'fd', kind: 'read' | 'write') => void;
+	onNetActivity?: (dir: 'tx' | 'rx') => void;
+	onMouseIntegration?: (enabled: boolean) => void;
+	onScreenSize?: (width: number, height: number, isGraphical: boolean) => void;
+	onSerialChar?: (port: number, byte: number) => void;
+	onStopped?: () => void;
+}
+
+export interface VmSessionStats {
+	running: boolean;
+	paused: boolean;
+	startedAt: number | null;
+	uptimeMs: number;
+	memoryMb: number;
+	cpuCount?: number;
+	engine?: VmEngine;
+	net: NetworkTelemetry;
+	diskReads: number;
+	diskWrites: number;
+}
+
+export interface VmSession {
+	readonly vmId: string;
+	readonly config: VmConfig;
+	readonly engine: VmEngine;
+	start(screenContainer: HTMLElement, callbacks?: VmSessionCallbacks, options?: { cold?: boolean }): Promise<void>;
+	stop(): Promise<void>;
+	pause(): Promise<void>;
+	resume(): void;
+	reset(): void;
+	restart(): void;
+	acpiShutdown(): void;
+	focus(): void;
+	sendCtrlAltDel(): Promise<void>;
+	sendCtrlAltBackspace(): Promise<void>;
+	sendScancodes(codes: number[]): Promise<void>;
+	sendText(text: string): Promise<void>;
+	setKeyboardEnabled(enabled: boolean): void;
+	setMouseEnabled(enabled: boolean): void;
+	lockMouse(): void;
+	setAudioMuted(muted: boolean): void;
+	setCableConnected(connected: boolean): void;
+	setFocused(focused: boolean): void;
+	setVisible(visible: boolean): void;
+	setScale(mode: 'fit' | 'fixed', scale?: number): void;
+	getNativeDisplaySize(): { width: number; height: number; isGraphical: boolean };
+	getInstance(): unknown;
+	isRunning(): boolean;
+	isPaused(): boolean;
+	isAudioMuted(): boolean;
+	isCableConnected(): boolean;
+	isRemote(): boolean;
+	capturePreview(): string | null;
+	captureScreenshot(): string | null;
+	saveState(): Promise<ArrayBuffer>;
+	restoreState(buf: ArrayBuffer): Promise<void>;
+	getStats(): VmSessionStats;
+	destroy(): Promise<void>;
+}
+
+export const activeVmSessions = new Map<string, VmSession>();

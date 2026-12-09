@@ -126,35 +126,70 @@ export async function run_top(host:TopRunHost):Promise<number>{
 		};
 		const windows:FieldWindow[]=rc.win.map((w,i)=>({rc:w,winnum:i+1,begpflg:0,endpflg:0,pflgsall:[],procflgs:[],varcolsz:0,columnhdr:'',usrseltyp:''}));
 		interactive.windows=windows;interactive.hidePids=[];windows[rc.win_index].selection={usrseltyp:opts.usrseltyp,usrselflg:opts.usrselflg,usrseluid:opts.usrseluid};
+		const FAST_REDRAW_KEYS=new Set([
+			'UP','DOWN','LEFT','RIGHT','PGUP','PGDN','HOME','END',
+			'<','>','M','P','T','N','R','i','c','S','V','x','y','b','z','B',
+			'1','l','t','m','E','e','0','!','v','j','J','L','&','n','#','A','a','w','G',
+		]);
 		const geometry={w_set:false,w_cols:0,w_rows:0},history={cpu:new Map<string,bigint[]>()};
 		let previous=new Map<number,PidsStack>(),previousUptime:number|null=null,first=true,loops=opts.loops;
 		let threadMode=opts.thread_mode;
+		let cachedRefreshed:Awaited<ReturnType<typeof session_tasks>>|null=null;
+		let cachedSample:Awaited<ReturnType<typeof session_summary>>|null=null;
+		let cachedItemsKey='';
+		let cachedPidWidth:number|null=null;
+		let cachedCpuCount:number|null|undefined=undefined;
+		let lastSampleAt=0;
+		let forceRefresh=true;
 		while(!interactive.quit&&!host.aborted()){
 			while(pending.length){
 				const result=await apply_signal(host,pending.shift()!,opts.batch);
 				if(result.exit!==null)return result.exit;
-				if(result.redraw)delete interactive.bottom;
+				if(result.redraw){delete interactive.bottom;forceRefresh=true;}
 			}
 			const w=windows[rc.win_index];
 			for(const q of windows)q.usrseltyp=q.selection?.usrseltyp??'';
 			const size=await host.size(),g=adj_geometry(geometry,size.columns,size.rows,opts.batch,opts.width_mode,host.env,w.rc);
-			const cpuCount=await host.cpuCount();interactive.cpuCount=cpuCount;
-			const computedPmax=zap_fieldstab(table,false,await host.pidWidth(),cpuCount??1,0,rc,opts.thread_mode);
+			const now=Date.now();
+			const delayMs=Math.max(1,rc.delay_time*1000);
+			const reuseBase=!forceRefresh&&!opts.batch&&cachedRefreshed!==null&&cachedSample!==null
+				&&threadMode===opts.thread_mode&&now-lastSampleAt<delayMs;
+			const cpuCount=reuseBase&&cachedCpuCount!==undefined?cachedCpuCount:(cachedCpuCount=await host.cpuCount());
+			interactive.cpuCount=cpuCount;
+			const pidW=reuseBase&&cachedPidWidth!==null?cachedPidWidth:(cachedPidWidth=await host.pidWidth());
+			const computedPmax=zap_fieldstab(table,false,pidW,cpuCount??1,0,rc,opts.thread_mode);
 			const Cpu_pmax=cpuCount===null?Infinity:computedPmax;
 			const items=calibrate_fields(table,rc.mode_altscr?windows:[w],g.Screen_cols,Boolean(rc.mode_altscr),bottom_items(interactive));
+			const itemsKey=items.join(',');
+			const needRefresh=!reuseBase||itemsKey!==cachedItemsKey;
 			if(threadMode!==opts.thread_mode){previous=new Map();previousUptime=null;threadMode=opts.thread_mode;}
-			let refreshed;
-			try{refreshed=await session_tasks(host.reader,items,previous,opts.monpids,opts.thread_mode);}
-			catch(error){
-				if(!opts.batch&&opts.thread_mode&&error instanceof ProcUnavailable&&error.field==='threads'){
-					// H is not equivalent to inventing one thread per process.
-					opts.thread_mode=false;threadMode=false;interactive.message=error.message;
-					refreshed=await session_tasks(host.reader,items,previous,opts.monpids,false);
-				}else throw error;
+			let refreshed:Awaited<ReturnType<typeof session_tasks>>;
+			let sample:Awaited<ReturnType<typeof session_summary>>;
+			if(needRefresh){
+				try{refreshed=await session_tasks(host.reader,items,previous,opts.monpids,opts.thread_mode);}
+				catch(error){
+					if(!opts.batch&&opts.thread_mode&&error instanceof ProcUnavailable&&error.field==='threads'){
+						// H is not equivalent to inventing one thread per process.
+						opts.thread_mode=false;threadMode=false;interactive.message=error.message;
+						refreshed=await session_tasks(host.reader,items,previous,opts.monpids,false);
+					}else throw error;
+				}
+				if(previousUptime===null){
+					if(opts.batch){
+						await host.sleep(100);previous=refreshed.rows;previousUptime=refreshed.uptime;
+						refreshed=await session_tasks(host.reader,items,previous,opts.monpids,opts.thread_mode);
+					}else{
+						previousUptime=refreshed.uptime;
+					}
+				}
+				sample=await session_summary(host.reader,refreshed.rows,refreshed.uptime,host.clock(),history);
+				cachedRefreshed=refreshed;cachedSample=sample;cachedItemsKey=itemsKey;
+				lastSampleAt=Date.now();forceRefresh=false;
+			}else{
+				refreshed=cachedRefreshed!;
+				sample=cachedSample!;
 			}
-			if(previousUptime===null){await host.sleep(100);previous=refreshed.rows;previousUptime=refreshed.uptime;refreshed=await session_tasks(host.reader,items,previous,opts.monpids,opts.thread_mode);}
-			const sample=await session_summary(host.reader,refreshed.rows,refreshed.uptime,host.clock(),history);
-			const et=refreshed.uptime-previousUptime,scale=100/(Number(host.reader.hertz)*(et<0.01?0.005:et)*(rc.mode_irixps?1:(cpuCount??1)));
+			const et=refreshed.uptime-(previousUptime??refreshed.uptime),scale=100/(Number(host.reader.hertz)*(et<0.01?0.005:et)*(rc.mode_irixps?1:(cpuCount??1)));
 			const fmt:TaskFormatting={hertz:host.reader.hertz,Cpu_pmax,Frame_etscale:!rc.mode_irixps&&cpuCount===null?null:Math.fround(scale),
 				mem_TOT:sample.mem?.total??null,Restrict_some:false,allowUnknown:true,zero_suppress:Boolean(rc.zero_suppress),
 				tics_scaled:rc.tics_scaled,autox:new Set(),wcwidth:host.wcwidth};
@@ -166,18 +201,25 @@ export async function run_top(host:TopRunHost):Promise<number>{
 			interactive.topPid=w.firstPid??null;
 			if(opts.batch)await host.write(frame);
 			else await host.showFrame(frame,summaryRows,w.columnhdr,interactive.message,bottom);
-			interactive.message='';previous=refreshed.rows;previousUptime=refreshed.uptime;first=false;
+			interactive.message='';
+			if(needRefresh){previous=refreshed.rows;previousUptime=refreshed.uptime;}
+			first=false;
 			if(loops>0&&!--loops)break;
 			if(opts.batch){
 				if(!pending.length)await Promise.race([host.sleep(rc.delay_time*1000),new Promise<void>(resolve=>wakeSleep=resolve)]);
 				wakeSleep=undefined;
+				forceRefresh=true;
 			}
 			else {
-				const event=await host.waitInput(rc.delay_time*1000);
+				const remaining=Math.max(1,rc.delay_time*1000-(Date.now()-lastSampleAt));
+				const event=await host.waitInput(remaining);
 				if(event.kind==='eof'&&!pending.length)break;
 				if(event.kind==='key'){
 					await do_key(interactive,keyHost,event.key);
 					if(interactive.message){const messages=interactive.messages??(interactive.messages=[]);if(messages.at(-1)!==interactive.message)messages.push(interactive.message);if(messages.length>10)messages.shift();}
+					if(!FAST_REDRAW_KEYS.has(event.key))forceRefresh=true;
+				}else{
+					forceRefresh=true;
 				}
 			}
 		}

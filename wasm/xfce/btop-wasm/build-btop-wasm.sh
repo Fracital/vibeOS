@@ -15,8 +15,12 @@ kernel="$repo/wasm/xfce/session-wasm"
 mkdir -p "$work" "$out"
 tarball="$work/btop-$version.tar.gz"
 if [[ ! -s "$tarball" ]]; then
-    curl -fsSL --retry 3 -o "$tarball.part" "$url"
-    mv "$tarball.part" "$tarball"
+    if [[ -s "$repo/.claude/upstream-src/btop-$version.tar.gz" ]]; then
+        cp "$repo/.claude/upstream-src/btop-$version.tar.gz" "$tarball"
+    else
+        curl -fsSL --retry 3 -o "$tarball.part" "$url"
+        mv "$tarball.part" "$tarball"
+    fi
 fi
 printf '%s  %s\n' "$sha" "$tarball" | sha256sum --check --status
 rm -rf -- "$work/source"
@@ -32,7 +36,11 @@ if [[ "${1:-}" == --rootfs-only ]]; then
 fi
 rm -rf -- "$work/objects"
 mkdir -p "$work/objects"
-EMSDK_QUIET=1 source "$demo/toolchains/emsdk/emsdk_env.sh" >/dev/null 2>&1
+if [[ -f "$demo/toolchains/emsdk/emsdk_env.sh" ]]; then
+    EMSDK_QUIET=1 source "$demo/toolchains/emsdk/emsdk_env.sh" >/dev/null 2>&1
+elif [[ -f "/home/dev/emsdk/emsdk_env.sh" ]]; then
+    EMSDK_QUIET=1 source "/home/dev/emsdk/emsdk_env.sh" >/dev/null 2>&1
+fi
 export BINARYEN_CORES=4
 export BTOP_OBJECTS="$work/objects"
 export BTOP_PORT_HEADERS="$here"
@@ -72,10 +80,10 @@ if [[ -f "$runtime/vibeos-cpu-live.o" ]]; then
     wraps+=(pthread_create)
 fi
 em++ "$BTOP_OBJECTS/"*.o "${objs[@]}" "${wraps[@]/#/-Wl,--wrap=}" \
-    -pthread -fexceptions -O1 -sASSERTIONS=0 -sEXIT_RUNTIME=1 -sMODULARIZE=1 -sENVIRONMENT=web,worker \
+    -pthread -fexceptions -O2 -sASSERTIONS=0 -sEXIT_RUNTIME=1 -sMODULARIZE=1 -sENVIRONMENT=web,worker \
     -sALLOW_MEMORY_GROWTH=1 -sERROR_ON_UNDEFINED_SYMBOLS=1 --js-library "$kernel/proc/vibeos-kfd.js" \
     -sEXPORTED_RUNTIME_METHODS=FS,ENV,HEAPU8,UTF8ToString -sEXPORTED_FUNCTIONS=_main,_malloc,_free \
     '-sINCOMING_MODULE_JS_API=[arguments,thisProgram,locateFile,mainScriptUrlOrBlob,instantiateWasm,print,printErr,preRun,onExit,onAbort]' \
-    -sPROXY_TO_PTHREAD=1 -sPTHREAD_POOL_SIZE=8 -sSTACK_SIZE=1048576 -sDEFAULT_PTHREAD_STACK_SIZE=1048576 \
+    -sPROXY_TO_PTHREAD=1 -sPTHREAD_POOL_SIZE=4 -sSTACK_SIZE=1048576 -sDEFAULT_PTHREAD_STACK_SIZE=1048576 \
     -sINITIAL_MEMORY=67108864 -sEXPORT_NAME=createBtop -o "$out/btop.js"
 wc -c "$out/btop.wasm" "$out/btop.js"

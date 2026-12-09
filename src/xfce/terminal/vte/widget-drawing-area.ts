@@ -16,10 +16,11 @@ export class VteDrawingArea {
 	private readonly drawSignal:number;
 	private disposed=false;
 	allocation?:GridAllocation;
-	constructor(readonly area:DrawingArea,readonly grid:WidgetGrid,readonly options:()=>Omit<PaintOptions,'usableHeight'|'bottomPadding'>=()=>({})){
+	constructor(readonly area:DrawingArea,readonly grid:WidgetGrid,readonly options:()=>Omit<PaintOptions,'usableHeight'|'bottomPadding'>=()=>({}),readonly beforeDraw?:()=>void){
 		if(area.canvas!==grid.canvas||grid.manageCssSize)throw Error('VTE grid must use the GTK drawing area allocation');
 		this.drawSignal=area.connect('draw',(_sender,ctx,width,height)=>{
 			if(this.disposed)return;
+			beforeDraw?.();
 			// GtkDrawingArea sends logical client dimensions and initializes
 			// its backing surface. setTransform replaces, never compounds.
 			const ratio=ctx.getTransform().a;

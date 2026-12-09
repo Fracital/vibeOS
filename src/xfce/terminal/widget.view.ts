@@ -337,6 +337,7 @@ export class VteTerminalWidget extends GtkDrawingArea implements GtkScrollable {
 	private pendingFeed:Uint8Array[]=[];
 	private pendingFeedBytes=0;
 	private feedRaf=0;
+	private inDrawFlush=false;
 	private flushPendingFeed():void{
 		if(this.feedRaf){cancelAnimationFrame(this.feedRaf);this.feedRaf=0;}
 		if(this.pendingFeedBytes===0)return;
@@ -416,7 +417,7 @@ export class VteTerminalWidget extends GtkDrawingArea implements GtkScrollable {
 			this.syncQueued=true;
 			requestAnimationFrame(()=>{this.syncQueued=false;if(!this.disposedWidget)this.binding?.sync();});
 		}
-		this.drawing?.queueDraw();
+		if(!this.inDrawFlush)this.drawing?.queueDraw();
 	}
 	// GtkScrollable
 	getHadjustment(){return this.h;}
@@ -514,7 +515,10 @@ export class VteTerminalWidget extends GtkDrawingArea implements GtkScrollable {
 		t.cellWidth=m.cellWidth;t.cellHeight=m.cellHeight;
 		Object.assign(t.border,grid.styleBorder);t.updateViewExtents();
 		this.drawing=new VteDrawingArea(this,grid,()=>({allowBold:t.allowBold,cursorBlinkState:this.cursorBlinkState,
-			textBlinkState:this.textBlinkState,backgroundAlpha:this.backgroundAlpha}));
+			textBlinkState:this.textBlinkState,backgroundAlpha:this.backgroundAlpha}),()=>{
+			this.inDrawFlush=true;
+			try{this.flushPendingFeed();}finally{this.inDrawFlush=false;}
+		});
 		this.queueResize();this.drawing.queueDraw();
 		this.emit('char-size-changed',m.cellWidth,m.cellHeight);
 	}
@@ -762,6 +766,9 @@ export class VteTerminalWidget extends GtkDrawingArea implements GtkScrollable {
 			this.flushPendingFeed();
 			return;
 		}
+		// Queue the drawing area first so its rAF flushes pendingFeed and
+		// paints in the same frame instead of waiting a second rAF.
+		this.drawing?.queueDraw();
 		if(!this.feedRaf){
 			this.feedRaf=requestAnimationFrame(()=>{
 				this.feedRaf=0;

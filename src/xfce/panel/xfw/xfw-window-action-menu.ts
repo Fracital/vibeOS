@@ -24,6 +24,7 @@ export interface XfwActionMenuWindow {
 	getWorkspace(): number | null;
 	setMinimized(minimized: boolean): unknown;
 	setMaximized(maximized: boolean): unknown;
+	setFullscreen(fullscreen: boolean): unknown;
 	startMove(): unknown;
 	startResize(): unknown;
 	setAbove(above: boolean): unknown;
@@ -108,7 +109,7 @@ export function xfwWindowActionMenuData(window: XfwActionMenuWindow, manager: Xf
 
 // the activate handler of an item and its XfwWindowWorkspaceMoveData
 export type XfwWindowAction =
-	| { action: 'minimize' | 'maximize' | 'move' | 'resize' | 'above' | 'pin' | 'close' }
+	| { action: 'minimize' | 'maximize' | 'fullscreen' | 'move' | 'resize' | 'above' | 'pin' | 'close' }
 	| { action: 'workspace'; direction: XfwDirection }
 	| { action: 'workspace'; workspace: number };
 
@@ -152,6 +153,7 @@ export function xfwWindowActionMenuMoveSubmenu(data: XfwWindowActionMenuData): X
 export interface XfwActionMenuItemStates {
 	min: { label: string; sensitive: boolean };
 	max: { label: string; sensitive: boolean };
+	fullscreen: { label: string; sensitive: boolean };
 	move: { sensitive: boolean };
 	resize: { sensitive: boolean };
 	above: { active: boolean; sensitive: boolean };
@@ -173,6 +175,7 @@ export function xfwWindowActionMenuUpdate(data: XfwWindowActionMenuData): XfwAct
 	const { state, capabilities: caps, workspace } = data;
 	const minimized = (state & State.Minimized) !== 0;
 	const maximized = (state & State.Maximized) !== 0;
+	const fullscreen = (state & State.Fullscreen) !== 0;
 	const above = (state & State.Above) !== 0;
 	const changeWorkspace = (caps & Caps.CanChangeWorkspace) !== 0;
 	const direction = (d: XfwDirection) => changeWorkspace && workspace !== null && data.neighbors[d];
@@ -184,6 +187,10 @@ export function xfwWindowActionMenuUpdate(data: XfwWindowActionMenuData): XfwAct
 		max: {
 			label: !maximized ? 'Ma_ximize' : 'Unma_ximize',
 			sensitive: (!maximized && (caps & Caps.CanMaximize) !== 0) || (maximized && (caps & Caps.CanUnmaximize) !== 0),
+		},
+		fullscreen: {
+			label: !fullscreen ? '_Fullscreen' : 'Leave _Fullscreen',
+			sensitive: (!fullscreen && (caps & Caps.CanFullscreen) !== 0) || (fullscreen && (caps & Caps.CanUnfullscreen) !== 0),
 		},
 		move: { sensitive: (caps & Caps.CanMove) !== 0 },
 		resize: { sensitive: (caps & Caps.CanResize) !== 0 },
@@ -209,6 +216,7 @@ export function xfwWindowActionMenuActivate(window: XfwActionMenuWindow, manager
 	switch (item.action) {
 		case 'minimize': window.setMinimized((window.getState() & State.Minimized) === 0); break;
 		case 'maximize': window.setMaximized((window.getState() & State.Maximized) === 0); break;
+		case 'fullscreen': window.setFullscreen((window.getState() & State.Fullscreen) === 0); break;
 		case 'move': window.startMove(); break;
 		case 'resize': window.startResize(); break;
 		case 'above': window.setAbove((window.getState() & State.Above) === 0); break;
@@ -240,7 +248,7 @@ export function xfwWindowActionParse(value: unknown): XfwWindowAction | null {
 		if (typeof item.direction === 'number' && [0, 1, 2, 3].includes(item.direction)) return { action: 'workspace', direction: item.direction as XfwDirection };
 		return null;
 	}
-	if (['minimize', 'maximize', 'move', 'resize', 'above', 'pin', 'close'].includes(item.action as string))
+	if (['minimize', 'maximize', 'fullscreen', 'move', 'resize', 'above', 'pin', 'close'].includes(item.action as string))
 		return { action: item.action as 'minimize' };
 	return null;
 }
@@ -250,14 +258,16 @@ export function xfwWindowActionParse(value: unknown): XfwWindowAction | null {
 // window_capabilities_from_state and the request entry points of
 // xfw-window-broadway.c (the state requests need their capability; moves,
 // resizes, pinning and stacking layers are unsupported)
-export function xfwBroadwayWindow(windows: Pick<WindowList, 'minimize' | 'unminimize' | 'maximize' | 'unmaximize' | 'moveToWorkspace' | 'close'>,
+export function xfwBroadwayWindow(
+	windows: Pick<WindowList, 'minimize' | 'unminimize' | 'maximize' | 'unmaximize' | 'moveToWorkspace' | 'close'>
+		& Partial<Pick<WindowList, 'fullscreen' | 'unfullscreen'>>,
 	info: WindowInfo, windowState?: Pick<WindowStateProvider, 'get'>, error: (error: unknown) => void = () => {}): XfwActionMenuWindow {
 	const extra = windowState?.get(info.id);
 	let state: number = State.None;
 	if (info.active && !info.minimized) state |= State.Active;
 	if (info.minimized) state |= State.Minimized;
 	if (info.maximized) state |= State.Maximized;
-	if (extra?.fullscreen) state |= State.Fullscreen;
+	if (info.fullscreen || extra?.fullscreen) state |= State.Fullscreen;
 	if (extra?.skipPager) state |= State.SkipPager;
 	if (info.skipTaskbar) state |= State.SkipTasklist;
 	if (info.sticky) state |= State.Pinned;
@@ -274,6 +284,11 @@ export function xfwBroadwayWindow(windows: Pick<WindowList, 'minimize' | 'unmini
 			&& request(() => minimized ? windows.minimize(info.id) : windows.unminimize(info.id)),
 		setMaximized: maximized => (capabilities & (maximized ? Caps.CanMaximize : Caps.CanUnmaximize)) !== 0
 			&& request(() => maximized ? windows.maximize(info.id) : windows.unmaximize(info.id)),
+		setFullscreen: fullscreen => {
+			if ((capabilities & (fullscreen ? Caps.CanFullscreen : Caps.CanUnfullscreen)) === 0) return false;
+			const fn = fullscreen ? windows.fullscreen : windows.unfullscreen;
+			return fn ? request(() => fn.call(windows, info.id)) : false;
+		},
 		startMove: () => false,
 		startResize: () => false,
 		setAbove: () => false,

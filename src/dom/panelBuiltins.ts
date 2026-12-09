@@ -315,6 +315,12 @@ export const createTasklistPlugin = (context: PanelPluginContext): PanelPluginIn
 					win.toggleMaximize();
 				},
 			},
+			{
+				label: (win.isFullscreen?.() ?? win.element.classList.contains('vo-xfwm-fullscreen')) ? 'Leave Fullscreen' : 'Fullscreen',
+				activate: () => {
+					win.toggleFullscreen?.();
+				},
+			},
 		];
 		if (workspaces.count() > 1)
 			entries.push({

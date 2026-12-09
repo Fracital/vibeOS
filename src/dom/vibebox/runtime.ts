@@ -9,6 +9,15 @@ import { QMainWindow, QStatusBar } from '../../vqt/widgets';
 import { vibeBoxStore, vboxIcon } from './model';
 import type { VmConfig, VmState } from './model';
 import { V86Session } from './v86Bridge';
+import { UnkernelSession } from './unkernelBridge';
+import { DosWasmXSession } from './dosWasmXBridge';
+import type { VmSession } from './session';
+
+function createVmSession(vm: VmConfig): VmSession {
+	if (vm.engine === 'unkernel') return new UnkernelSession(vm);
+	if (vm.engine === 'doswasmx') return new DosWasmXSession(vm);
+	return new V86Session(vm);
+}
 import {
 	VBOX_WINDOW_ICON,
 	ChildDialogTracker,
@@ -27,7 +36,7 @@ export interface VmRuntimeCallbacks {
 interface RuntimeEntry {
 	vmId: string;
 	win: DesktopWindow;
-	session: V86Session;
+	session: VmSession;
 }
 
 const runtimeWindows = new Map<string, RuntimeEntry>();
@@ -670,7 +679,7 @@ export function launchVmRuntime(
 	if (!initialVm) return null;
 
 	let vm: VmConfig = initialVm;
-	let session = new V86Session(vm);
+	let session: VmSession = createVmSession(vm);
 	let allowClose = false;
 	let requestCloseDialog: (() => void) | null = null;
 
@@ -2215,10 +2224,9 @@ export function launchVmRuntime(
 			};
 
 			const triggerAcpiShutdown = (closeAfter = false): void => {
-				const inst = session.getInstance();
 				showStatus('Sending ACPI shutdown signal...');
 				try {
-					inst?.bus?.send('acpi-power-button');
+					session.acpiShutdown();
 				} catch {
 					// guest may not support ACPI power button
 				}
@@ -2971,7 +2979,7 @@ export function launchVmRuntime(
 				const prev = session;
 				await prev.destroy();
 				if (closed) return;
-				session = new V86Session(vm);
+				session = createVmSession(vm);
 				runtimeWindows.set(vmId, { vmId, win: windowHandle, session });
 				await startSession(cold);
 			};

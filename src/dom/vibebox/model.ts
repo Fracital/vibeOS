@@ -2,6 +2,10 @@
 
 export type VmState = 'powered-off' | 'running' | 'paused' | 'saved' | 'aborted';
 
+export type VmEngine = 'v86' | 'unkernel' | 'doswasmx';
+
+export type UnkernelDistro = 'alpine' | 'debian' | 'ubuntu';
+
 export type VmOsFamily = 'dos' | 'win31' | 'win95' | 'win98' | 'win2k' | 'linux' | 'archlinux' | 'debian' | 'freebsd' | 'kolibri' | 'other';
 
 export const VM_GROUPS = [
@@ -81,6 +85,9 @@ export interface VmConfig {
 	osFamily: VmOsFamily;
 	osLabel: string;
 	description: string;
+	engine?: VmEngine;
+	cpuCount?: number;
+	unkernelDistro?: UnkernelDistro;
 	memoryMb: number;
 	vgaMemoryMb: number;
 	bootOrder: ('fda' | 'cdrom' | 'hda')[];
@@ -200,6 +207,9 @@ interface PresetSeed {
 	osFamily: VmOsFamily;
 	osLabel: string;
 	description: string;
+	engine?: VmEngine;
+	cpuCount?: number;
+	unkernelDistro?: UnkernelDistro;
 	memoryMb?: number;
 	vgaMemoryMb?: number;
 	acpi?: boolean;
@@ -213,6 +223,121 @@ interface PresetSeed {
 }
 
 const PRESET_SEEDS: PresetSeed[] = [
+	{
+		key: 'unkernel-alpine',
+		name: 'Alpine Linux 3.24 (SMP)',
+		group: 'Linux',
+		osFamily: 'linux',
+		osLabel: 'Alpine Linux 3.24 (aarch64 SMP)',
+		description: 'Real Linux 7.x WASM kernel (unkernel) with multi-core SMP Web Workers, aarch64 JIT, Wisp networking, and sub-second boot.',
+		engine: 'unkernel',
+		unkernelDistro: 'alpine',
+		cpuCount: 4,
+		memoryMb: 128,
+		vgaMemoryMb: 16,
+		acpi: true,
+		bootOrder: ['hda', 'cdrom', 'fda'],
+		storage: {
+			hda: { kind: 'hda', source: 'preset', label: 'alpine.erofs', url: '/unkernel/alpine.erofs', size: 4046848 },
+		},
+	},
+	{
+		key: 'unkernel-debian',
+		name: 'Debian 13 (SMP + GPU)',
+		group: 'Linux',
+		osFamily: 'debian',
+		osLabel: 'Debian 13 Trixie (aarch64 SMP)',
+		description: 'Full Debian 13 aarch64 on unkernel Linux 7.x WASM with apt, WebGL2 virtio-gpu, and Wisp networking.',
+		engine: 'unkernel',
+		unkernelDistro: 'debian',
+		cpuCount: 4,
+		memoryMb: 512,
+		vgaMemoryMb: 16,
+		acpi: true,
+		bootOrder: ['hda', 'cdrom', 'fda'],
+		storage: {},
+	},
+	{
+		key: 'unkernel-ubuntu',
+		name: 'Ubuntu 26.10 (SMP)',
+		group: 'Linux',
+		osFamily: 'debian',
+		osLabel: 'Ubuntu 26.10 (aarch64 SMP)',
+		description: 'Ubuntu userland on unkernel Linux 7.x WASM kernel with systemd support and Wisp networking.',
+		engine: 'unkernel',
+		unkernelDistro: 'ubuntu',
+		cpuCount: 4,
+		memoryMb: 512,
+		vgaMemoryMb: 16,
+		acpi: true,
+		bootOrder: ['hda', 'cdrom', 'fda'],
+		storage: {},
+	},
+	{
+		key: 'doswasmx-win31',
+		name: 'Windows 3.1 (DosWasmX)',
+		group: 'Windows',
+		osFamily: 'win31',
+		osLabel: 'Windows 3.1 (DOSBox-X)',
+		description: 'Windows 3.1 booted on DosWasmX (DOSBox-X WASM) with Sound Blaster 16 and S3 Trio64 SVGA in an isolated runner.',
+		engine: 'doswasmx',
+		memoryMb: 32,
+		vgaMemoryMb: 4,
+		bootOrder: ['hda', 'cdrom', 'fda'],
+		storage: {
+			hda: {
+				kind: 'hda',
+				source: 'remote',
+				label: 'win31.img',
+				url: remoteUrl('win31.img'),
+				size: 34463744,
+				async: false,
+			},
+		},
+	},
+	{
+		key: 'doswasmx-msdos',
+		name: 'MS-DOS 4 (DosWasmX)',
+		group: 'DOS',
+		osFamily: 'dos',
+		osLabel: 'MS-DOS 4.01 (DOSBox-X)',
+		description: 'MS-DOS 4.01 floppy booted on DosWasmX (DOSBox-X WASM) with Sound Blaster 16 and SVGA.',
+		engine: 'doswasmx',
+		memoryMb: 16,
+		vgaMemoryMb: 4,
+		bootOrder: ['fda', 'hda', 'cdrom'],
+		storage: {
+			fda: { kind: 'fda', source: 'preset', label: 'msdos4.img', image: 'msdos4.img', size: 1474560 },
+		},
+	},
+	{
+		key: 'doswasmx-freedos',
+		name: 'FreeDOS (DosWasmX)',
+		group: 'DOS',
+		osFamily: 'dos',
+		osLabel: 'FreeDOS (DOSBox-X)',
+		description: 'FreeDOS booted on DosWasmX (DOSBox-X WASM) with Sound Blaster 16 and instant DOS compatibility.',
+		engine: 'doswasmx',
+		memoryMb: 32,
+		vgaMemoryMb: 4,
+		bootOrder: ['fda', 'hda', 'cdrom'],
+		storage: {
+			fda: { kind: 'fda', source: 'preset', label: 'freedos722.img', image: 'freedos722.img', size: 737280 },
+		},
+	},
+	{
+		key: 'doswasmx-dos',
+		name: 'DOSBox-X Prompt (DosWasmX)',
+		group: 'DOS',
+		osFamily: 'dos',
+		osLabel: 'MS-DOS 6.22 (DOSBox-X)',
+		description: 'Instant DOSBox-X command prompt with Sound Blaster 16, SVGA, and mountable floppy/CD/HDD images.',
+		engine: 'doswasmx',
+		memoryMb: 32,
+		vgaMemoryMb: 4,
+		bootOrder: ['hda', 'cdrom', 'fda'],
+		storage: {},
+	},
 	{
 		key: 'freedos',
 		name: 'FreeDOS',
@@ -628,6 +753,9 @@ export function createDefaultVms(): VmConfig[] {
 		osFamily: seed.osFamily,
 		osLabel: seed.osLabel,
 		description: seed.description,
+		...(seed.engine ? { engine: seed.engine } : {}),
+		...(seed.cpuCount ? { cpuCount: seed.cpuCount } : {}),
+		...(seed.unkernelDistro ? { unkernelDistro: seed.unkernelDistro } : {}),
 		memoryMb: seed.memoryMb ?? 64,
 		vgaMemoryMb: seed.vgaMemoryMb ?? 8,
 		bootOrder: seed.bootOrder ? [...seed.bootOrder] : ['fda', 'hda', 'cdrom'],

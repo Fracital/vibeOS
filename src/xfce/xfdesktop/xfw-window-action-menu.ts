@@ -68,6 +68,11 @@ function toggleMaximizeState(window: XfwWindow): void {
 	ignore(window.setMaximized((window.getState() & XfwWindowState.Maximized) === 0));
 }
 
+// xfw-window-action-menu.c toggle_fullscreen_state
+function toggleFullscreenState(window: XfwWindow): void {
+	ignore(window.setFullscreen((window.getState() & XfwWindowState.Fullscreen) === 0));
+}
+
 // xfw-window-action-menu.c move_window
 function moveWindow(window: XfwWindow): void {
 	ignore(window.startMove());
@@ -181,6 +186,13 @@ export function xfwWindowActionMenuNew(window: XfwWindow, manager: XfwWorkspaceM
 		sensitive: ((state & XfwWindowState.Maximized) === 0 && (caps & XfwWindowCapabilities.CanMaximize) !== 0)
 			|| ((state & XfwWindowState.Maximized) !== 0 && (caps & XfwWindowCapabilities.CanUnmaximize) !== 0),
 		action: callbacks.add(() => toggleMaximizeState(window)),
+	});
+	menu.push({
+		kind: 'item', useUnderline: true,
+		label: (state & XfwWindowState.Fullscreen) === 0 ? '_Fullscreen' : 'Leave _Fullscreen',
+		sensitive: ((state & XfwWindowState.Fullscreen) === 0 && (caps & XfwWindowCapabilities.CanFullscreen) !== 0)
+			|| ((state & XfwWindowState.Fullscreen) !== 0 && (caps & XfwWindowCapabilities.CanUnfullscreen) !== 0),
+		action: callbacks.add(() => toggleFullscreenState(window)),
 	});
 	menu.push({ kind: 'item', label: '_Move', useUnderline: true, sensitive: (caps & XfwWindowCapabilities.CanMove) !== 0, action: callbacks.add(() => moveWindow(window)) });
 	menu.push({ kind: 'item', label: '_Resize', useUnderline: true, sensitive: (caps & XfwWindowCapabilities.CanResize) !== 0, action: callbacks.add(() => resizeWindow(window)) });

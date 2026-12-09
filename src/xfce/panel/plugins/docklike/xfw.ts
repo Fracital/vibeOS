@@ -75,6 +75,7 @@ export function windowState(info: WindowInfo): number {
 	if (info.active) state |= XfwWindowState.Active;
 	if (info.minimized) state |= XfwWindowState.Minimized;
 	if (info.maximized) state |= XfwWindowState.Maximized;
+	if (info.fullscreen) state |= XfwWindowState.Fullscreen;
 	if (info.skipTaskbar) state |= XfwWindowState.SkipTasklist;
 	if (info.sticky) state |= XfwWindowState.Pinned;
 	if (info.urgent) state |= XfwWindowState.Urgent;
@@ -316,6 +317,12 @@ export class Xfw extends Emitter {
 	setMaximized(window: XfwWindow, maximized: boolean): void {
 		const id = window.id;
 		(maximized ? this.services.windows.maximize(id) : this.services.windows.unmaximize(id)).catch(() => {});
+	}
+
+	setFullscreen(window: XfwWindow, fullscreen: boolean): void {
+		const id = window.id;
+		const run = fullscreen ? this.services.windows.fullscreen?.(id) : this.services.windows.unfullscreen(id);
+		run?.catch(() => {});
 	}
 
 	getActiveWorkspace(): number { return this.services.windows.getWorkspace(); }

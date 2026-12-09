@@ -193,6 +193,7 @@ export interface WindowList {
 	unminimize(id: string): Promise<void>;
 	maximize(id: string): Promise<void>;
 	unmaximize(id: string): Promise<void>;
+	fullscreen?(id: string): Promise<void>;
 	unfullscreen(id: string): Promise<void>;
 	close(id: string): Promise<void>;
 	moveToWorkspace(id: string, workspace: number, x?: number, y?: number): Promise<void>;

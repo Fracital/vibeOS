@@ -20,6 +20,8 @@ export interface DesktopWindow {
 	minimize(): void;
 	toggleMaximize(): void;
 	isMaximized(): boolean;
+	toggleFullscreen?(): void;
+	isFullscreen?(): boolean;
 	bindDrag(handle: HTMLElement): () => void;
 	// the window menu's Move and Resize (xfwm4 keyboard move and resize)
 	beginMoveResize(mode: 'move' | 'resize'): void;

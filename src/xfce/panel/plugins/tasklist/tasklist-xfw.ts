@@ -169,6 +169,7 @@ export class XfwWindow extends XfwSignals {
 	isActive(): boolean { return (this.state & XfwWindowState.Active) !== 0; }
 	isMinimized(): boolean { return (this.state & XfwWindowState.Minimized) !== 0; }
 	isMaximized(): boolean { return (this.state & XfwWindowState.Maximized) !== 0; }
+	isFullscreen(): boolean { return (this.state & XfwWindowState.Fullscreen) !== 0; }
 	isShaded(): boolean { return (this.state & XfwWindowState.Shaded) !== 0; }
 	isPinned(): boolean { return (this.state & XfwWindowState.Pinned) !== 0; }
 	isUrgent(): boolean { return (this.state & XfwWindowState.Urgent) !== 0; }
@@ -263,6 +264,12 @@ export class XfwWindow extends XfwSignals {
 		const capability = maximized ? XfwWindowCapabilities.CanMaximize : XfwWindowCapabilities.CanUnmaximize;
 		if ((this.capabilities & capability) === 0) return false;
 		return this.request(() => maximized ? this.screen.windowList.maximize(this.id) : this.screen.windowList.unmaximize(this.id));
+	}
+	setFullscreen(fullscreen: boolean): boolean {
+		const capability = fullscreen ? XfwWindowCapabilities.CanFullscreen : XfwWindowCapabilities.CanUnfullscreen;
+		if ((this.capabilities & capability) === 0) return false;
+		const fn = fullscreen ? this.screen.windowList.fullscreen : this.screen.windowList.unfullscreen;
+		return fn ? this.request(() => fn.call(this.screen.windowList, this.id)) : false;
 	}
 	// broadwayd has a single workspace, which holds every window
 	moveToWorkspace(workspace: number): boolean {
@@ -361,7 +368,7 @@ export class XfwScreen extends XfwSignals {
 		let state: number = XfwWindowState.None;
 		if (info.minimized) state |= XfwWindowState.Minimized;
 		if (info.maximized) state |= XfwWindowState.Maximized;
-		if (extra?.fullscreen) state |= XfwWindowState.Fullscreen;
+		if (info.fullscreen || extra?.fullscreen) state |= XfwWindowState.Fullscreen;
 		if (extra?.skipPager) state |= XfwWindowState.SkipPager;
 		if (info.skipTaskbar) state |= XfwWindowState.SkipTasklist;
 		if (info.sticky) state |= XfwWindowState.Pinned;
