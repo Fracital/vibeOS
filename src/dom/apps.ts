@@ -1715,7 +1715,9 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			categories: ['Development', 'Office'],
 			keywords: ['ai', 'chat', 'assistant', 'anthropic', 'claude', 'code', 'llm'],
 			launch: (args) => {
-				void import('../electron/aiAppsLauncher').then(({ launchClaude }) => launchClaude(api, args));
+				void import('../electron/claudeDesktopShim').then(({ launchClaudeDesktop }) =>
+					launchClaudeDesktop(api, args)
+				);
 			},
 		},
 		{
@@ -1739,7 +1741,27 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			categories: ['Development', 'IDE'],
 			keywords: ['ai', 'agent', 'opencode', 'code', 'terminal', 'llm'],
 			launch: (args) => {
-				void import('../electron/aiAppsLauncher').then(({ launchOpenCode }) => launchOpenCode(api, args));
+				void import('../electron/opencodeLauncher').then(({ launchOpenCodeDesktop }) =>
+					launchOpenCodeDesktop(api, args)
+				);
+			},
+		},
+		{
+			id: 'cursor',
+			name: 'Cursor',
+			genericName: 'AI Code Editor',
+			comment: 'AI-first code editor powered by cursor-byok and Puter AI',
+			icon: '/electron-apps/cursor/icon.png',
+			categories: ['Development', 'IDE', 'TextEditor'],
+			keywords: ['ai', 'agent', 'cursor', 'ide', 'code', 'editor', 'composer', 'byok'],
+			launch: (args) => {
+				const target = args[0]?.trim();
+				void import('../electron/cursorLauncher').then(({ launchCursor }) =>
+					launchCursor(api, {
+						icon: assetUrl('/electron-apps/cursor/icon.png'),
+						...(target ? { folder: target } : {}),
+					})
+				);
 			},
 		},
 		{
@@ -1886,6 +1908,7 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 		'claude',
 		'antigravity',
 		'opencode',
+		'cursor',
 		'emulator',
 		'game-2048',
 		'game-tetris',

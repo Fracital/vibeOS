@@ -7,6 +7,14 @@ import { getKernel } from '../dom/kernel';
 import { openShellTerminal } from '../dom/terminal';
 import { assetUrl, type DesktopAPI } from '../dom/types';
 import { launchAsarApp } from './loader';
+import {
+	handlePuterApiFetch,
+	installPuterFetchInterceptor,
+	puterChat,
+	VIBEOS_DEMO_USER,
+	type PuterChatOptions,
+	type VibeosDemoUser,
+} from './puterAiBackend';
 import { createElectronRuntime } from './runtime';
 
 export interface VibeosFsEntry {
@@ -37,6 +45,7 @@ export interface VibeosExecResult {
 
 export interface VibeosAiBridge {
 	readonly homeDir: string;
+	readonly demoUser: VibeosDemoUser;
 	readdir(dirPath: string): Promise<VibeosFsEntry[]>;
 	readFile(filePath: string): Promise<string>;
 	writeFile(filePath: string, content: string): Promise<void>;
@@ -44,6 +53,10 @@ export interface VibeosAiBridge {
 	rm(targetPath: string, recursive?: boolean): Promise<void>;
 	stat(targetPath: string): Promise<{ isFile: boolean; isDirectory: boolean; size: number; mtimeMs: number }>;
 	httpFetch(url: string, init?: VibeosHttpFetchInit): Promise<VibeosHttpFetchResponse>;
+	puterChat(
+		messagesOrPrompt: string | ReadonlyArray<{ role: string; content: unknown }>,
+		options?: PuterChatOptions
+	): Promise<string>;
 	execCommand(cmd: string, cwd?: string): Promise<VibeosExecResult>;
 	openTerminal(cwd?: string): void;
 	openBrowser(url: string): void;
@@ -92,10 +105,14 @@ function openTerminalAt(api: DesktopAPI, cwd?: string): void {
 
 function ensureAiBridge(api: DesktopAPI): void {
 	activeApi = api;
-	if (typeof window === 'undefined' || window.__vibeosAiBridge) return;
+	if (typeof window === 'undefined') return;
+	installPuterFetchInterceptor(window);
+	if (window.__vibeosAiBridge) return;
 
 	window.__vibeosAiBridge = {
 		homeDir: '/home/user',
+		demoUser: VIBEOS_DEMO_USER,
+		puterChat,
 		async readdir(dirPath: string): Promise<VibeosFsEntry[]> {
 			const norm = normalizePath(dirPath);
 			const entries = await fsPromises.readdir(norm, { withFileTypes: true });
@@ -141,6 +158,16 @@ function ensureAiBridge(api: DesktopAPI): void {
 			const method = init?.method ?? 'GET';
 			const headers = init?.headers;
 			const body = init?.body;
+			const puterRes = await handlePuterApiFetch(url, { method, headers, body });
+			if (puterRes) {
+				const text = await puterRes.text();
+				return {
+					ok: puterRes.ok,
+					status: puterRes.status,
+					statusText: puterRes.statusText,
+					text,
+				};
+			}
 			const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::|\/|$)/i.test(url);
 			let res: Response;
 			if (isLocal) {
@@ -208,9 +235,19 @@ function ensureAiBridge(api: DesktopAPI): void {
 	};
 }
 
+function buildDemoUserEnv(): Record<string, string> {
+	return {
+		VIBEOS_DEMO_USER_NAME: VIBEOS_DEMO_USER.name,
+		VIBEOS_DEMO_USER_EMAIL: VIBEOS_DEMO_USER.email,
+		VIBEOS_DEMO_PLAN: VIBEOS_DEMO_USER.plan,
+		VIBEOS_DEMO_PLAN_LABEL: VIBEOS_DEMO_USER.planLabel,
+		VIBEOS_DEMO_TIER: VIBEOS_DEMO_USER.tier,
+	};
+}
+
 export async function launchClaude(api: DesktopAPI, args: readonly string[] = []): Promise<void> {
 	ensureAiBridge(api);
-	await launchAsarApp(api, assetUrl('/electron-apps/claude/app.asar'), {
+	await launchAsarApp(api, assetUrl('/electron-apps/claude/asar-manifest.json'), {
 		appId: 'claude',
 		name: 'Claude',
 		icon: assetUrl('/electron-apps/claude/icon.png'),
@@ -218,6 +255,7 @@ export async function launchClaude(api: DesktopAPI, args: readonly string[] = []
 		width: 1080,
 		height: 720,
 		argv: ['claude', ...args],
+		env: buildDemoUserEnv(),
 	});
 }
 
@@ -227,9 +265,19 @@ export async function launchAntigravity(api: DesktopAPI, args: readonly string[]
 		appId: 'antigravity',
 		name: 'Antigravity 2.0',
 		icon: assetUrl('/electron-apps/antigravity/icon.png'),
+		fallbackUrl: 'https://antigravity.google',
 		width: 1180,
 		height: 760,
 		argv: ['antigravity', ...args],
+		env: {
+			...buildDemoUserEnv(),
+			// Bypass native language_server binary check inside dist/main.js so the
+			// real Antigravity 2.0 Electron shell boots its hub window in vibeOS.
+			DEV_URL: 'https://antigravity.google',
+			ANTIGRAVITY_USER_NAME: VIBEOS_DEMO_USER.name,
+			ANTIGRAVITY_USER_EMAIL: VIBEOS_DEMO_USER.email,
+			ANTIGRAVITY_PLAN: VIBEOS_DEMO_USER.plan,
+		},
 	});
 }
 
@@ -242,5 +290,6 @@ export async function launchOpenCode(api: DesktopAPI, args: readonly string[] = 
 		width: 1080,
 		height: 720,
 		argv: ['opencode', ...args],
+		env: buildDemoUserEnv(),
 	});
 }

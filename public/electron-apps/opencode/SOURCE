@@ -1,0 +1,5 @@
+Upstream: anomalyco/opencode v2.5.0
+Package: https://github.com/anomalyco/opencode/releases/download/v2.5.0/opencode-desktop-linux-amd64.deb
+Staged: out/renderer/ (2813 files, 54.27 MiB raw, 18.43 MiB gzipped ASAR)
+Excluded: *.map source maps and office document editor *.wasm bundles to stay under Cloudflare Pages 25 MiB per-file limit.
+License: MIT

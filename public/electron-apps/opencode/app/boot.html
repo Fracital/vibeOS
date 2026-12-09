@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en" style="background-color: var(--background-base, #080808)">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title data-sm>OpenCode</title>
+    <link rel="icon" type="image/png" href="./favicon-96x96-v3.png" sizes="96x96" />
+    <link rel="icon" type="image/svg+xml" href="./favicon-v3.svg" />
+    <meta name="theme-color" content="#080808" />
+    <script>
+      (function () {
+        var params = new URLSearchParams(location.search);
+        var sessionId = params.get('session') || '';
+        var host = null;
+        try {
+          host = window.parent && window.parent.__vibeosOpenCodeHosts && window.parent.__vibeosOpenCodeHosts.get(sessionId);
+        } catch (_) {}
+
+        // Theme preload (default dark oc-2)
+        var themeId = localStorage.getItem('opencode-theme-id') || 'oc-2';
+        var scheme = localStorage.getItem('opencode-color-scheme') || 'dark';
+        var isDark = scheme === 'dark' || (scheme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
+        var mode = isDark ? 'dark' : 'light';
+        var bg = isDark ? '#080808' : '#fafafa';
+        document.documentElement.dataset.theme = themeId;
+        document.documentElement.dataset.colorScheme = mode;
+        document.documentElement.style.backgroundColor = bg;
+
+        // Expose Electron desktop preload contract expected by OpenCode v2.5.0
+        var windowId = (host && host.windowId) || ('opencode-' + (sessionId || '1'));
+        window.electron = {
+          windowID: windowId,
+          bootstrap: {
+            id: windowId,
+            firstLaunchPending: false,
+            packaged: true,
+          },
+          storageSnapshot: Promise.resolve((host && host.getInitialStorage) ? host.getInitialStorage() : {}),
+          plugins: Promise.resolve([]),
+          getPathForFile: function (file) {
+            return (file && (file.path || file.name)) || '';
+          },
+        };
+
+        // Intercept fetch() for OpenCode local server API (/api/...) and route to vibeOS shim
+        var origFetch = window.fetch.bind(window);
+        window.fetch = function (input, init) {
+          try {
+            var urlStr = typeof input === 'string' ? input : (input && input.url) || String(input);
+            var parsed = new URL(urlStr, location.href);
+            if (host && typeof host.handleApiFetch === 'function') {
+              var p = parsed.pathname;
+              if (p.startsWith('/__opencode_api/') || p.startsWith('/api/')) {
+                var apiPath = p.startsWith('/__opencode_api/') ? p.slice('/__opencode_api'.length) : p;
+                return host.handleApiFetch(apiPath + parsed.search, init, input);
+              }
+            }
+          } catch (_) {}
+          return origFetch(input, init);
+        };
+
+        // Connect Effect-RPC desktop MessagePort once the renderer registers its message listener
+        if (host && typeof host.attachRpcPort === 'function') {
+          var channel = new MessageChannel();
+          host.attachRpcPort(channel.port1);
+          var delivered = false;
+          function deliverPort() {
+            if (delivered) return;
+            delivered = true;
+            window.postMessage('desktop-rpc-port', '*', [channel.port2]);
+          }
+          // Deliver right after main module attaches window 'message' listener
+          var origAdd = window.addEventListener.bind(window);
+          window.addEventListener = function (type, listener, options) {
+            var res = origAdd(type, listener, options);
+            if (type === 'message' && !delivered) {
+              setTimeout(deliverPort, 0);
+            }
+            return res;
+          };
+          setTimeout(deliverPort, 150);
+        }
+      })();
+    </script>
+    <script type="module" crossorigin src="./assets/main-CbKflU4N.js"></script>
+    <link rel="modulepreload" crossorigin href="./assets/rolldown-runtime-hePW80VL.js">
+    <link rel="stylesheet" crossorigin href="./assets/main-DrBRjpwI.css">
+  </head>
+  <body class="antialiased overscroll-none text-12-regular overflow-hidden">
+    <noscript>You need to enable JavaScript to run this app.</noscript>
+    <div id="root" class="flex flex-col h-dvh"></div>
+  </body>
+</html>

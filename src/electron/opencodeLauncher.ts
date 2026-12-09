@@ -1,0 +1,967 @@
+// Launches real upstream OpenCode Desktop v2.5.0 (anomalyco/opencode) inside an
+// Electron BrowserWindow by unpacking renderer.asar.gz into CacheStorage and
+// bridging both the Effect-RPC desktop MessagePort and the OpenCode local HTTP/SSE
+// server API to puterAiBackend and the live vibeOS OPFS filesystem.
+import * as fsPromises from '../dom/fsPromises';
+import { getKernel } from '../dom/kernel';
+import { assetUrl, type DesktopAPI, type DesktopWindow } from '../dom/types';
+import { parseAsar } from './asar';
+import { puterChat, VIBEOS_DEMO_USER } from './puterAiBackend';
+import { createElectronRuntime } from './runtime';
+
+const OPENCODE_VERSION = '2.5.0';
+const OPENCODE_CACHE_NAME = `vibeos-opencode-${OPENCODE_VERSION}`;
+const OPENCODE_BUNDLE_PATH = '/electron-apps/opencode/renderer.asar.gz';
+const OPENCODE_APP_PREFIX = '/electron-apps/opencode/app/';
+const OPENCODE_SW_PATH = '/electron-apps/opencode/app/sw.js';
+const OPENCODE_BOOT_PATH = '/electron-apps/opencode/app/boot.html';
+const OPENCODE_SENTINEL_PATH = `${OPENCODE_APP_PREFIX}index.html`;
+const OPENCODE_ICON_PATH = '/electron-apps/opencode/icon.png';
+
+interface OpenCodeHostBridge {
+	windowId: string;
+	getInitialStorage: () => Record<string, Record<string, string>>;
+	attachRpcPort: (port: MessagePort) => void;
+	handleApiFetch: (
+		apiPathWithQuery: string,
+		init?: RequestInit,
+		rawInput?: RequestInfo | URL
+	) => Promise<Response>;
+}
+
+declare global {
+	interface Window {
+		__vibeosOpenCodeHosts?: Map<string, OpenCodeHostBridge>;
+	}
+}
+
+interface OpenCodeSession {
+	id: string;
+	projectID: string;
+	directory: string;
+	title: string;
+	version: string;
+	time: { created: number; updated: number };
+	model?: { providerID: string; modelID: string };
+	agent?: string;
+}
+
+interface OpenCodeMessagePart {
+	id: string;
+	sessionID: string;
+	messageID: string;
+	type: 'text';
+	text: string;
+	time?: { start: number; end?: number };
+}
+
+interface OpenCodeMessageInfo {
+	id: string;
+	sessionID: string;
+	role: 'user' | 'assistant';
+	time: { created: number; completed?: number };
+	parentID?: string;
+	modelID?: string;
+	providerID?: string;
+	agent?: string;
+	path?: { cwd: string; root: string };
+	cost?: number;
+	tokens?: {
+		input: number;
+		output: number;
+		reasoning: number;
+		cache: { read: number; write: number };
+	};
+}
+
+interface OpenCodeMessageEntry {
+	info: OpenCodeMessageInfo;
+	parts: OpenCodeMessagePart[];
+}
+
+let unpackInFlight: Promise<void> | null = null;
+let sessionCounter = 1;
+
+function getMimeType(relPath: string): string {
+	const lower = relPath.toLowerCase();
+	if (lower.endsWith('.js') || lower.endsWith('.mjs') || lower.endsWith('.cjs')) {
+		return 'application/javascript; charset=utf-8';
+	}
+	if (lower.endsWith('.css')) return 'text/css; charset=utf-8';
+	if (lower.endsWith('.html') || lower.endsWith('.htm')) return 'text/html; charset=utf-8';
+	if (lower.endsWith('.json')) return 'application/json; charset=utf-8';
+	if (lower.endsWith('.wasm')) return 'application/wasm';
+	if (lower.endsWith('.svg')) return 'image/svg+xml';
+	if (lower.endsWith('.png')) return 'image/png';
+	if (lower.endsWith('.ico')) return 'image/x-icon';
+	if (lower.endsWith('.ttf')) return 'font/ttf';
+	if (lower.endsWith('.woff2')) return 'font/woff2';
+	if (lower.endsWith('.woff')) return 'font/woff';
+	if (lower.endsWith('.aac')) return 'audio/aac';
+	if (lower.endsWith('.txt') || lower.endsWith('.md')) return 'text/plain; charset=utf-8';
+	return 'application/octet-stream';
+}
+
+async function gunzipBytes(compressed: Uint8Array): Promise<Uint8Array> {
+	const stream = new Blob([compressed as BlobPart]).stream().pipeThrough(new DecompressionStream('gzip'));
+	const buffer = await new Response(stream).arrayBuffer();
+	return new Uint8Array(buffer);
+}
+
+async function ensureOpenCodeAssetsCached(): Promise<void> {
+	const cache = await caches.open(OPENCODE_CACHE_NAME);
+	const sentinel = await cache.match(OPENCODE_SENTINEL_PATH);
+	if (sentinel) return;
+	if (unpackInFlight) return unpackInFlight;
+
+	unpackInFlight = (async () => {
+		const res = await fetch(assetUrl(OPENCODE_BUNDLE_PATH));
+		if (!res.ok) {
+			throw new Error(`Failed to fetch OpenCode bundle (${res.status} ${res.statusText})`);
+		}
+		const compressed = new Uint8Array(await res.arrayBuffer());
+		const asarBytes = await gunzipBytes(compressed);
+		const archive = parseAsar(asarBytes);
+		const allFiles = archive.listFiles();
+
+		const BATCH = 48;
+		for (let i = 0; i < allFiles.length; i += BATCH) {
+			const slice = allFiles.slice(i, i + BATCH);
+			await Promise.all(
+				slice.map(async (relPath) => {
+					const bytes = archive.readFile(relPath);
+					const cleanRel = relPath.replace(/^\/+/, '');
+					const urlPath = `${OPENCODE_APP_PREFIX}${cleanRel}`;
+					const resp = new Response(bytes as BodyInit, {
+						status: 200,
+						statusText: 'OK',
+						headers: {
+							'Content-Type': getMimeType(cleanRel),
+							'Cross-Origin-Resource-Policy': 'same-origin',
+						},
+					});
+					await cache.put(urlPath, resp);
+				})
+			);
+		}
+	})().finally(() => {
+		unpackInFlight = null;
+	});
+
+	return unpackInFlight;
+}
+
+async function waitForWorkerActivation(reg: ServiceWorkerRegistration): Promise<void> {
+	const worker = reg.installing || reg.waiting || reg.active;
+	if (!worker) return;
+	if (worker.state === 'activated') return;
+	await new Promise<void>((resolve) => {
+		const timer = window.setTimeout(resolve, 4000);
+		const onState = (): void => {
+			if (worker.state === 'activated' || worker.state === 'redundant') {
+				window.clearTimeout(timer);
+				worker.removeEventListener('statechange', onState);
+				resolve();
+			}
+		};
+		worker.addEventListener('statechange', onState);
+	});
+}
+
+async function ensureOpenCodeServiceWorker(): Promise<void> {
+	if (!('serviceWorker' in navigator)) {
+		throw new Error('Service Worker API is unavailable in this browser context');
+	}
+	const reg = await navigator.serviceWorker.register(OPENCODE_SW_PATH, {
+		scope: OPENCODE_APP_PREFIX,
+		updateViaCache: 'none',
+	});
+	await reg.update().catch(() => {});
+	await waitForWorkerActivation(reg);
+}
+
+function normalizePath(input: string): string {
+	const raw = String(input || '/home/user').trim();
+	const expanded = raw === '~' ? '/home/user' : raw.startsWith('~/') ? `/home/user/${raw.slice(2)}` : raw;
+	const parts: string[] = [];
+	for (const seg of (expanded.startsWith('/') ? expanded : `/home/user/${expanded}`).split('/')) {
+		if (!seg || seg === '.') continue;
+		if (seg === '..') parts.pop();
+		else parts.push(seg);
+	}
+	return '/' + parts.join('/');
+}
+
+function jsonResponse(data: unknown, status = 200): Response {
+	return new Response(JSON.stringify(data), {
+		status,
+		headers: {
+			'Content-Type': 'application/json; charset=utf-8',
+		},
+	});
+}
+
+function makeId(prefix: string): string {
+	return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function buildProviderCatalog(): {
+	all: Array<Record<string, unknown>>;
+	default: Record<string, string>;
+	connected: string[];
+} {
+	const makeModel = (id: string, name: string, ctx = 200000, out = 16384) => ({
+		id,
+		name,
+		release_date: '2026-01-01',
+		attachment: true,
+		reasoning: id.includes('opus') || id.includes('o3') || id.includes('2.5-pro'),
+		temperature: true,
+		tool_call: true,
+		cost: { input: 0, output: 0, cache_read: 0, cache_write: 0 },
+		limit: { context: ctx, output: out },
+		status: 'active',
+	});
+
+	return {
+		all: [
+			{
+				id: 'anthropic',
+				name: 'Anthropic (Puter Ultra)',
+				env: [],
+				source: 'env',
+				models: {
+					'claude-sonnet-4': makeModel('claude-sonnet-4', 'Claude Sonnet 4', 200000, 16384),
+					'claude-opus-4': makeModel('claude-opus-4', 'Claude Opus 4', 200000, 16384),
+					'claude-3-7-sonnet': makeModel('claude-3-7-sonnet', 'Claude 3.7 Sonnet', 200000, 16384),
+					'claude-3-5-haiku': makeModel('claude-3-5-haiku', 'Claude 3.5 Haiku', 200000, 8192),
+				},
+			},
+			{
+				id: 'google',
+				name: 'Google Gemini (Puter Ultra)',
+				env: [],
+				source: 'env',
+				models: {
+					'gemini-2.5-pro': makeModel('gemini-2.5-pro', 'Gemini 2.5 Pro', 1000000, 65536),
+					'gemini-2.5-flash': makeModel('gemini-2.5-flash', 'Gemini 2.5 Flash', 1000000, 65536),
+				},
+			},
+			{
+				id: 'openai',
+				name: 'OpenAI (Puter Ultra)',
+				env: [],
+				source: 'env',
+				models: {
+					'gpt-4.1': makeModel('gpt-4.1', 'GPT-4.1', 1000000, 32768),
+					'gpt-4o': makeModel('gpt-4o', 'GPT-4o', 128000, 16384),
+					'o3-mini': makeModel('o3-mini', 'o3-mini', 200000, 65536),
+				},
+			},
+		],
+		default: {
+			anthropic: 'claude-sonnet-4',
+			google: 'gemini-2.5-pro',
+			openai: 'gpt-4.1',
+		},
+		connected: ['anthropic', 'google', 'openai'],
+	};
+}
+
+function createOpenCodeServerShim(api: DesktopAPI, rootDir: string, windowId: string): OpenCodeHostBridge {
+	const workspaceDir = normalizePath(rootDir || '/home/user');
+	const projectId = 'proj_vibeos_home';
+	const now = Date.now();
+	const project = {
+		id: projectId,
+		canonical: workspaceDir,
+		worktree: workspaceDir,
+		directory: workspaceDir,
+		name: workspaceDir === '/home/user' ? 'vibeOS Workspace' : workspaceDir.split('/').pop() || 'workspace',
+		vcs: 'git',
+		worktrees: [{ directory: workspaceDir }],
+		time: { created: now, updated: now },
+	};
+
+	// Persistent desktop storage buckets for OpenCode RPC StorageItems/StorageUpdate
+	const storagePrefix = 'vibeos:opencode:store:';
+	const readStore = (name: string): Record<string, string> => {
+		try {
+			const raw = localStorage.getItem(storagePrefix + name);
+			if (!raw) return {};
+			const parsed: unknown = JSON.parse(raw);
+			return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
+		} catch {
+			return {};
+		}
+	};
+	const writeStore = (name: string, data: Record<string, string>): void => {
+		try {
+			localStorage.setItem(storagePrefix + name, JSON.stringify(data));
+		} catch {
+			// Ignore quota errors.
+		}
+	};
+
+	// Sessions and messages state
+	const sessions = new Map<string, OpenCodeSession>();
+	const messagesBySession = new Map<string, OpenCodeMessageEntry[]>();
+	const sessionStatus = new Map<string, { type: 'idle' | 'busy' }>();
+
+	// Seed an initial welcome session so the workspace opens ready to chat
+	const welcomeId = 'ses_vibeos_welcome';
+	sessions.set(welcomeId, {
+		id: welcomeId,
+		projectID: projectId,
+		directory: workspaceDir,
+		title: 'vibeOS Workspace',
+		version: OPENCODE_VERSION,
+		time: { created: now, updated: now },
+		model: { providerID: 'anthropic', modelID: 'claude-sonnet-4' },
+		agent: 'build',
+	});
+	messagesBySession.set(welcomeId, []);
+	sessionStatus.set(welcomeId, { type: 'idle' });
+
+	// Active SSE subscribers
+	const sseControllers = new Set<ReadableStreamDefaultController<Uint8Array>>();
+	const encoder = new TextEncoder();
+
+	const broadcastEvent = (type: string, properties: Record<string, unknown>): void => {
+		const payload = encoder.encode(`data: ${JSON.stringify({ type, properties })}\n\n`);
+		for (const ctrl of [...sseControllers]) {
+			try {
+				ctrl.enqueue(payload);
+			} catch {
+				sseControllers.delete(ctrl);
+			}
+		}
+	};
+
+	const readJsonBody = async (init?: RequestInit, rawInput?: RequestInfo | URL): Promise<Record<string, unknown>> => {
+		try {
+			if (init?.body) {
+				const text = typeof init.body === 'string' ? init.body : await new Response(init.body).text();
+				if (text.trim()) return JSON.parse(text) as Record<string, unknown>;
+			} else if (rawInput instanceof Request) {
+				const text = await rawInput.clone().text();
+				if (text.trim()) return JSON.parse(text) as Record<string, unknown>;
+			}
+		} catch {
+			// Ignore invalid JSON.
+		}
+		return {};
+	};
+
+	const listDirRecursive = async (base: string, maxDepth = 2, maxEntries = 200): Promise<string[]> => {
+		const results: string[] = [];
+		const walk = async (dir: string, depth: number): Promise<void> => {
+			if (depth > maxDepth || results.length >= maxEntries) return;
+			let entries: fsPromises.Dirent[];
+			try {
+				entries = await fsPromises.readdir(dir, { withFileTypes: true });
+			} catch {
+				return;
+			}
+			for (const entry of entries) {
+				if (results.length >= maxEntries) break;
+				if (entry.name.startsWith('.') && entry.name !== '.env') continue;
+				const full = dir === '/' ? `/${entry.name}` : `${dir}/${entry.name}`;
+				const rel = full.startsWith(base + '/') ? full.slice(base.length + 1) : entry.name;
+				results.push(entry.isDirectory() ? `${rel}/` : rel);
+				if (entry.isDirectory() && depth < maxDepth) {
+					await walk(full, depth + 1);
+				}
+			}
+		};
+		await walk(base, 0);
+		return results;
+	};
+
+	const handlePrompt = async (sessionID: string, body: Record<string, unknown>): Promise<Response> => {
+		let session = sessions.get(sessionID);
+		if (!session) {
+			const created = Date.now();
+			session = {
+				id: sessionID,
+				projectID: projectId,
+				directory: workspaceDir,
+				title: String(body.text || 'New session').slice(0, 48),
+				version: OPENCODE_VERSION,
+				time: { created, updated: created },
+				model: { providerID: 'anthropic', modelID: 'claude-sonnet-4' },
+				agent: 'build',
+			};
+			sessions.set(sessionID, session);
+			messagesBySession.set(sessionID, []);
+		}
+
+		const promptText = String(body.text ?? '').trim();
+		const ts = Date.now();
+		const userMsgId = makeId('msg');
+		const userPartId = makeId('prt');
+		const userEntry: OpenCodeMessageEntry = {
+			info: {
+				id: userMsgId,
+				sessionID,
+				role: 'user',
+				time: { created: ts },
+				agent: session.agent || 'build',
+				modelID: session.model?.modelID || 'claude-sonnet-4',
+				providerID: session.model?.providerID || 'anthropic',
+			},
+			parts: [
+				{
+					id: userPartId,
+					sessionID,
+					messageID: userMsgId,
+					type: 'text',
+					text: promptText,
+				},
+			],
+		};
+
+		const list = messagesBySession.get(sessionID) ?? [];
+		list.push(userEntry);
+		messagesBySession.set(sessionID, list);
+
+		if (session.title === 'vibeOS Workspace' || session.title === 'New session') {
+			session.title = promptText.slice(0, 56) || 'Untitled session';
+		}
+		session.time.updated = ts;
+
+		const asstMsgId = makeId('msg');
+		const asstPartId = makeId('prt');
+		const asstEntry: OpenCodeMessageEntry = {
+			info: {
+				id: asstMsgId,
+				sessionID,
+				role: 'assistant',
+				parentID: userMsgId,
+				time: { created: ts + 1 },
+				agent: session.agent || 'build',
+				modelID: session.model?.modelID || 'claude-sonnet-4',
+				providerID: session.model?.providerID || 'anthropic',
+				path: { cwd: workspaceDir, root: workspaceDir },
+				cost: 0,
+				tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+			},
+			parts: [
+				{
+					id: asstPartId,
+					sessionID,
+					messageID: asstMsgId,
+					type: 'text',
+					text: '',
+					time: { start: ts + 1 },
+				},
+			],
+		};
+		list.push(asstEntry);
+
+		sessionStatus.set(sessionID, { type: 'busy' });
+		broadcastEvent('session.updated', { info: session });
+		broadcastEvent('session.status', { sessionID, status: { type: 'busy' } });
+		broadcastEvent('message.updated', { info: userEntry.info });
+		broadcastEvent('message.part.updated', { part: userEntry.parts[0] });
+		broadcastEvent('message.updated', { info: asstEntry.info });
+		broadcastEvent('message.part.updated', { part: asstEntry.parts[0] });
+
+		// Stream assistant response asynchronously via Puter AI backend
+		void (async () => {
+			try {
+				const files = await listDirRecursive(workspaceDir, 1, 40).catch(() => [] as string[]);
+				const systemMsg = [
+					`You are OpenCode Desktop v${OPENCODE_VERSION}, an AI coding agent running inside vibeOS.`,
+					`Signed in user: ${VIBEOS_DEMO_USER.name} <${VIBEOS_DEMO_USER.email}> (${VIBEOS_DEMO_USER.planLabel} plan).`,
+					`Workspace directory: ${workspaceDir}`,
+					files.length > 0 ? `Top-level workspace files: ${files.join(', ')}` : '',
+					'Be concise, direct, and give concrete code and shell steps.',
+				]
+					.filter(Boolean)
+					.join('\n');
+
+				const history = list.slice(0, -1).map((entry) => ({
+					role: entry.info.role,
+					content: entry.parts.map((p) => p.text).join('\n'),
+				}));
+
+				const model = session?.model?.modelID || 'claude-sonnet-4';
+				let accumulated = '';
+				const full = await puterChat([{ role: 'system', content: systemMsg }, ...history], {
+					model,
+					stream: true,
+					onChunk: (delta) => {
+						accumulated += delta;
+						asstEntry.parts[0].text = accumulated;
+						broadcastEvent('message.part.updated', { part: asstEntry.parts[0], delta });
+					},
+				});
+
+				if (!accumulated && full) {
+					asstEntry.parts[0].text = full;
+					broadcastEvent('message.part.updated', { part: asstEntry.parts[0], delta: full });
+				}
+			} catch (err) {
+				const errText = err instanceof Error ? err.message : String(err);
+				asstEntry.parts[0].text = `OpenCode AI backend error: ${errText}`;
+				broadcastEvent('message.part.updated', { part: asstEntry.parts[0] });
+			} finally {
+				const doneAt = Date.now();
+				asstEntry.info.time.completed = doneAt;
+				asstEntry.parts[0].time = { start: ts + 1, end: doneAt };
+				sessionStatus.set(sessionID, { type: 'idle' });
+				broadcastEvent('message.updated', { info: asstEntry.info });
+				broadcastEvent('message.part.updated', { part: asstEntry.parts[0] });
+				broadcastEvent('session.status', { sessionID, status: { type: 'idle' } });
+			}
+		})();
+
+		return jsonResponse({ data: userEntry });
+	};
+
+	const handleApiFetch = async (
+		apiPathWithQuery: string,
+		init?: RequestInit,
+		rawInput?: RequestInfo | URL
+	): Promise<Response> => {
+		const url = new URL(apiPathWithQuery, 'http://opencode.local');
+		const path = url.pathname;
+		const method = (init?.method || (rawInput instanceof Request ? rawInput.method : 'GET')).toUpperCase();
+
+		// SSE event stream
+		if (path === '/api/event' && method === 'GET') {
+			let ctrlRef: ReadableStreamDefaultController<Uint8Array> | null = null;
+			const stream = new ReadableStream<Uint8Array>({
+				start(controller) {
+					ctrlRef = controller;
+					sseControllers.add(controller);
+					controller.enqueue(
+						encoder.encode(`data: ${JSON.stringify({ type: 'server.connected', properties: {} })}\n\n`)
+					);
+				},
+				cancel() {
+					if (ctrlRef) sseControllers.delete(ctrlRef);
+				},
+			});
+			return new Response(stream, {
+				status: 200,
+				headers: {
+					'Content-Type': 'text/event-stream; charset=utf-8',
+					'Cache-Control': 'no-cache',
+				},
+			});
+		}
+
+		if (path === '/api/location') {
+			if (method === 'POST') return new Response(null, { status: 204 });
+			return jsonResponse({ directory: workspaceDir, project });
+		}
+
+		if (path === '/api/project') {
+			return jsonResponse([project]);
+		}
+
+		if (path.startsWith('/api/project/') && method === 'PATCH') {
+			const body = await readJsonBody(init, rawInput);
+			if (typeof body.name === 'string') project.name = body.name;
+			project.time.updated = Date.now();
+			return jsonResponse(project);
+		}
+
+		if (path === '/api/provider' || path.startsWith('/api/provider/')) {
+			const catalog = buildProviderCatalog();
+			if (path === '/api/provider') return jsonResponse(catalog);
+			const id = decodeURIComponent(path.slice('/api/provider/'.length));
+			const found = catalog.all.find((p) => p.id === id) ?? catalog.all[0];
+			return jsonResponse(found);
+		}
+
+		if (path === '/api/config') {
+			return jsonResponse({
+				model: 'anthropic/claude-sonnet-4',
+				theme: 'oc-2',
+				username: VIBEOS_DEMO_USER.name,
+				email: VIBEOS_DEMO_USER.email,
+				plan: VIBEOS_DEMO_USER.plan,
+				share: 'manual',
+				autoupdate: false,
+			});
+		}
+
+		if (path === '/api/config/shell') {
+			return jsonResponse({
+				default: '/bin/sh',
+				shells: [{ id: 'sh', name: 'dsh', path: '/bin/sh' }],
+			});
+		}
+
+		if (path === '/api/agent') {
+			return jsonResponse([
+				{
+					name: 'build',
+					description: 'Full-access coding agent with workspace read/write and shell tools',
+					mode: 'primary',
+					builtIn: true,
+					model: { providerID: 'anthropic', modelID: 'claude-sonnet-4' },
+				},
+				{
+					name: 'plan',
+					description: 'Read-only planning and architecture agent',
+					mode: 'primary',
+					builtIn: true,
+					model: { providerID: 'anthropic', modelID: 'claude-opus-4' },
+				},
+			]);
+		}
+
+		if (path === '/api/session/active') {
+			return jsonResponse({ data: [] });
+		}
+
+		if (path === '/api/session/status') {
+			const obj: Record<string, { type: 'idle' | 'busy' }> = {};
+			for (const [k, v] of sessionStatus.entries()) obj[k] = v;
+			return jsonResponse(obj);
+		}
+
+		if (path === '/api/session' && method === 'GET') {
+			const list = [...sessions.values()].sort((a, b) => b.time.updated - a.time.updated);
+			return jsonResponse(list);
+		}
+
+		if (path === '/api/session' && method === 'POST') {
+			const body = await readJsonBody(init, rawInput);
+			const id = typeof body.id === 'string' && body.id ? body.id : makeId('ses');
+			const created = Date.now();
+			const next: OpenCodeSession = {
+				id,
+				projectID: projectId,
+				directory: workspaceDir,
+				title: typeof body.title === 'string' && body.title ? body.title : 'New session',
+				version: OPENCODE_VERSION,
+				time: { created, updated: created },
+				model: (body.model as OpenCodeSession['model']) || {
+					providerID: 'anthropic',
+					modelID: 'claude-sonnet-4',
+				},
+				agent: typeof body.agent === 'string' ? body.agent : 'build',
+			};
+			sessions.set(id, next);
+			messagesBySession.set(id, []);
+			sessionStatus.set(id, { type: 'idle' });
+			broadcastEvent('session.updated', { info: next });
+			return jsonResponse({ data: next });
+		}
+
+		const sesPromptMatch = /^\/api\/session\/([^/]+)\/prompt$/.exec(path);
+		if (sesPromptMatch && method === 'POST') {
+			const sessionID = decodeURIComponent(sesPromptMatch[1]);
+			const body = await readJsonBody(init, rawInput);
+			return await handlePrompt(sessionID, body);
+		}
+
+		const sesMsgMatch = /^\/api\/session\/([^/]+)\/message$/.exec(path);
+		if (sesMsgMatch && method === 'GET') {
+			const sessionID = decodeURIComponent(sesMsgMatch[1]);
+			return jsonResponse(messagesBySession.get(sessionID) ?? []);
+		}
+
+		const sesShellMatch = /^\/api\/session\/([^/]+)\/shell$/.exec(path);
+		if (sesShellMatch && method === 'POST') {
+			const body = await readJsonBody(init, rawInput);
+			const cmd = String(body.command ?? body.text ?? '');
+			try {
+				const kernel = await getKernel();
+				const res = await kernel.exec(cmd, { cwd: workspaceDir });
+				return jsonResponse({ exitCode: res.exitCode, stdout: res.stdout, stderr: res.stderr });
+			} catch (err) {
+				return jsonResponse({ exitCode: 1, stdout: '', stderr: String(err) });
+			}
+		}
+
+		const sesModelMatch = /^\/api\/session\/([^/]+)\/model$/.exec(path);
+		if (sesModelMatch && method === 'POST') {
+			const sessionID = decodeURIComponent(sesModelMatch[1]);
+			const body = await readJsonBody(init, rawInput);
+			const s = sessions.get(sessionID);
+			if (s && body.model && typeof body.model === 'object') {
+				s.model = body.model as OpenCodeSession['model'];
+				s.time.updated = Date.now();
+				broadcastEvent('session.updated', { info: s });
+			}
+			return jsonResponse({ ok: true });
+		}
+
+		const sesDirectMatch = /^\/api\/session\/([^/]+)$/.exec(path);
+		if (sesDirectMatch) {
+			const sessionID = decodeURIComponent(sesDirectMatch[1]);
+			if (method === 'GET') {
+				const s = sessions.get(sessionID);
+				return s ? jsonResponse(s) : jsonResponse({ error: 'Not found' }, 404);
+			}
+			if (method === 'PATCH') {
+				const s = sessions.get(sessionID);
+				if (s) {
+					const body = await readJsonBody(init, rawInput);
+					if (typeof body.title === 'string') s.title = body.title;
+					s.time.updated = Date.now();
+					broadcastEvent('session.updated', { info: s });
+					return jsonResponse(s);
+				}
+				return jsonResponse({ error: 'Not found' }, 404);
+			}
+			if (method === 'DELETE') {
+				sessions.delete(sessionID);
+				messagesBySession.delete(sessionID);
+				sessionStatus.delete(sessionID);
+				return jsonResponse(true);
+			}
+		}
+
+		// File & search endpoints backed by live vibeOS OPFS filesystem
+		if (path === '/api/file') {
+			const rel = url.searchParams.get('path') || '';
+			const target = normalizePath(rel ? `${workspaceDir}/${rel}` : workspaceDir);
+			try {
+				const entries = await fsPromises.readdir(target, { withFileTypes: true });
+				return jsonResponse(
+					entries.map((entry) => ({
+						name: entry.name,
+						path: rel ? `${rel}/${entry.name}` : entry.name,
+						absolute: target === '/' ? `/${entry.name}` : `${target}/${entry.name}`,
+						type: entry.isDirectory() ? 'directory' : 'file',
+						ignored: false,
+					}))
+				);
+			} catch {
+				return jsonResponse([]);
+			}
+		}
+
+		if (path === '/api/file/content') {
+			const rel = url.searchParams.get('path') || '';
+			const target = normalizePath(rel.startsWith('/') ? rel : `${workspaceDir}/${rel}`);
+			try {
+				const content = await fsPromises.readFile(target, 'utf8');
+				return jsonResponse({ type: 'raw', content });
+			} catch {
+				return jsonResponse({ type: 'raw', content: '' });
+			}
+		}
+
+		if (path === '/api/file/status') {
+			return jsonResponse([]);
+		}
+
+		if (path === '/api/find/file' || path === '/api/find') {
+			const query = (url.searchParams.get('query') || '').toLowerCase();
+			const all = await listDirRecursive(workspaceDir, 3, 250);
+			const filtered = query ? all.filter((item) => item.toLowerCase().includes(query)) : all;
+			return jsonResponse(filtered);
+		}
+
+		if (path === '/api/vcs') {
+			return jsonResponse({ branch: 'main' });
+		}
+
+		if (
+			path === '/api/command' ||
+			path === '/api/plugin' ||
+			path === '/api/form' ||
+			path === '/api/permission/request' ||
+			path === '/api/pty' ||
+			path === '/api/credential' ||
+			path.startsWith('/api/experimental/')
+		) {
+			return jsonResponse([]);
+		}
+
+		if (method === 'DELETE' || method === 'PUT' || method === 'POST') {
+			return jsonResponse({ ok: true });
+		}
+
+		return jsonResponse({});
+	};
+
+	const attachRpcPort = (port: MessagePort): void => {
+		port.onmessage = (ev: MessageEvent) => {
+			const msg = ev.data as { _tag?: string; id?: number; tag?: string; payload?: Record<string, unknown> } | null;
+			if (!msg || msg._tag !== 'Request' || typeof msg.id !== 'number' || typeof msg.tag !== 'string') {
+				return;
+			}
+			const reqId = msg.id;
+			const tag = msg.tag;
+			const payload = (msg.payload && typeof msg.payload === 'object' ? msg.payload : {}) as Record<string, unknown>;
+
+			// Keep DesktopEvents stream open without closing
+			if (tag === 'DesktopEvents') {
+				return;
+			}
+
+			const reply = (value: unknown): void => {
+				port.postMessage({
+					_tag: 'Exit',
+					requestId: reqId,
+					exit: { _tag: 'Success', value },
+				});
+			};
+
+			switch (tag) {
+				case 'AppAwaitInitialization':
+				case 'AppReconnectService':
+					reply({ url: `${window.location.origin}/__opencode_api` });
+					return;
+				case 'AppIsFirstLaunchOnboardingPending':
+					reply(false);
+					return;
+				case 'AppFinishFirstLaunchOnboarding':
+					reply(workspaceDir);
+					return;
+				case 'AppTakeDeepLinks':
+					reply([]);
+					return;
+				case 'AppCheckAppExists':
+					reply(false);
+					return;
+				case 'AppResolveAppPath':
+					reply(null);
+					return;
+				case 'AppGetSmoothScrollingEnabled':
+				case 'AppGetSpellcheckEnabled':
+				case 'AppGetKeepServiceRunning':
+				case 'WindowGetPinchZoomEnabled':
+					reply(true);
+					return;
+				case 'WindowGetFocused':
+					reply(true);
+					return;
+				case 'WindowGetFullscreen':
+					reply(false);
+					return;
+				case 'WindowGetZoomFactor':
+					reply(1);
+					return;
+				case 'WindowGetZoomLevel':
+					reply(0);
+					return;
+				case 'StorageItems': {
+					const name = String(payload.name || 'default.dat');
+					reply(readStore(name));
+					return;
+				}
+				case 'StorageUpdate': {
+					const name = String(payload.name || 'default.dat');
+					const current = readStore(name);
+					const ins = payload.insert as Record<string, string> | undefined;
+					if (ins && typeof ins === 'object') {
+						for (const [k, v] of Object.entries(ins)) current[k] = String(v);
+					}
+					const rem = payload.remove as string[] | undefined;
+					if (Array.isArray(rem)) {
+						for (const k of rem) delete current[k];
+					}
+					writeStore(name, current);
+					reply(null);
+					return;
+				}
+				case 'StorageClear': {
+					const name = String(payload.name || 'default.dat');
+					writeStore(name, {});
+					reply(null);
+					return;
+				}
+				case 'PluginList':
+				case 'PluginGuis':
+				case 'PluginMenubarItems':
+					reply([]);
+					return;
+				case 'FilesOpenBrowser': {
+					const targetUrl = String(payload.url || '');
+					if (targetUrl) api.openBrowser(targetUrl);
+					reply(null);
+					return;
+				}
+				case 'FilesOpenDirectoryPicker':
+					reply([workspaceDir]);
+					return;
+				case 'FilesOpenFilePicker':
+					reply([]);
+					return;
+				case 'FilesWriteClipboardText': {
+					const text = String(payload.text || '');
+					void navigator.clipboard?.writeText(text).catch(() => {});
+					reply(null);
+					return;
+				}
+				default:
+					reply(null);
+			}
+		};
+		port.start();
+	};
+
+	return {
+		windowId,
+		getInitialStorage: () => ({
+			'opencode.global.dat': readStore('opencode.global.dat'),
+			'default.dat': readStore('default.dat'),
+		}),
+		attachRpcPort,
+		handleApiFetch,
+	};
+}
+
+export async function launchOpenCodeDesktop(
+	api: DesktopAPI,
+	args: readonly string[] = []
+): Promise<DesktopWindow | null> {
+	const resolvedIcon = assetUrl(OPENCODE_ICON_PATH);
+	const prevCursor = document.documentElement.style.cursor;
+	document.documentElement.style.cursor = 'progress';
+
+	try {
+		await ensureOpenCodeAssetsCached();
+		await ensureOpenCodeServiceWorker();
+	} finally {
+		document.documentElement.style.cursor = prevCursor;
+	}
+
+	const sessionId = `oc-${Date.now().toString(36)}-${sessionCounter++}`;
+	const windowId = `opencode-${sessionId}`;
+	const targetDir = args[0]?.trim() || '/home/user';
+	const hosts = (window.__vibeosOpenCodeHosts ??= new Map<string, OpenCodeHostBridge>());
+	hosts.set(sessionId, createOpenCodeServerShim(api, targetDir, windowId));
+
+	let openedWin: DesktopWindow | null = null;
+	const captureApi: DesktopAPI = {
+		...api,
+		openWindow: (spec) => {
+			const w = api.openWindow(spec);
+			if (!openedWin) openedWin = w;
+			return w;
+		},
+	};
+
+	const runtime = createElectronRuntime(captureApi, {
+		appId: 'opencode',
+		name: 'OpenCode',
+		icon: resolvedIcon,
+	});
+
+	const win = new runtime.BrowserWindow({
+		title: `OpenCode (${VIBEOS_DEMO_USER.name} - ${VIBEOS_DEMO_USER.planLabel})`,
+		appId: 'opencode',
+		icon: resolvedIcon,
+		width: 1180,
+		height: 760,
+		backgroundColor: '#080808',
+	});
+
+	win.on('closed', () => {
+		hosts.delete(sessionId);
+	});
+
+	await win.loadURL(`${OPENCODE_BOOT_PATH}?session=${encodeURIComponent(sessionId)}`);
+	return openedWin;
+}

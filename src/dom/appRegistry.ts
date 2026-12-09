@@ -962,6 +962,7 @@ const cliAppLaunchers: ReadonlyArray<readonly [command: string, appId: string]> 
 	['claude-desktop', 'claude'],
 	['antigravity', 'antigravity'],
 	['opencode-desktop', 'opencode'],
+	['cursor', 'cursor'],
 ];
 // Remove older GUI wrapper scripts that shadowed /bin/claude and /bin/opencode CLIs.
 const obsoleteCliWrappers = ['claude', 'opencode'] as const;

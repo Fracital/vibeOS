@@ -5,6 +5,7 @@ import { BrowserWindow } from './browserWindow';
 import { createNodeShims, type NodeShimRegistry } from './nodeShims';
 import { prewarmElectronRewriter, rewriteElectronModule } from './rewriter';
 import { createElectronRuntime, type ElectronAppRuntime } from './runtime';
+import { handlePuterApiFetch } from './puterAiBackend';
 import { wispFetch } from './wispNet';
 
 export interface LaunchAsarAppOptions {
@@ -772,6 +773,13 @@ export function bootAsarArchive(
 			}
 		}
 
+		if (urlStr) {
+			const puterResponse = await handlePuterApiFetch(urlStr, init);
+			if (puterResponse) {
+				return puterResponse;
+			}
+		}
+
 		return wispFetch(input, init);
 	};
 
@@ -1154,10 +1162,86 @@ export function bootAsarArchive(
 const ASAR_CACHE_NAME = 'vibeos-electron-asar-v1';
 const asarMemoryCache = new Map<string, AsarArchive>();
 
+interface ChunkedAsarManifest {
+	totalSize: number;
+	chunks: string[];
+}
+
+async function fetchCachedBytes(url: string): Promise<Uint8Array> {
+	if (typeof caches !== 'undefined') {
+		try {
+			const cache = await caches.open(ASAR_CACHE_NAME);
+			const cached = await cache.match(url);
+			if (cached && cached.ok) {
+				return new Uint8Array(await cached.arrayBuffer());
+			}
+		} catch {
+			// CacheStorage may be unavailable in opaque origins or restricted contexts.
+		}
+	}
+
+	const response = await fetch(url);
+	if (!response.ok) {
+		throw new Error(`Failed to fetch ASAR chunk '${url}': HTTP ${response.status}`);
+	}
+	if (typeof caches !== 'undefined') {
+		try {
+			const cache = await caches.open(ASAR_CACHE_NAME);
+			await cache.put(url, response.clone());
+		} catch {
+			// Ignore CacheStorage quota or security errors.
+		}
+	}
+	return new Uint8Array(await response.arrayBuffer());
+}
+
+async function loadChunkedAsar(resolvedManifestUrl: string): Promise<AsarArchive> {
+	const manifestRes = await fetch(resolvedManifestUrl);
+	if (!manifestRes.ok) {
+		throw new Error(
+			`Failed to fetch ASAR manifest '${resolvedManifestUrl}': HTTP ${manifestRes.status}`
+		);
+	}
+	const manifest = (await manifestRes.json()) as ChunkedAsarManifest;
+	if (!manifest || !Array.isArray(manifest.chunks) || manifest.chunks.length === 0) {
+		throw new Error(`Invalid ASAR manifest at '${resolvedManifestUrl}': missing chunks array`);
+	}
+
+	const baseUrl = new URL(
+		resolvedManifestUrl,
+		typeof location !== 'undefined' ? location.href : 'https://localhost/'
+	);
+	const chunkUrls = manifest.chunks.map((chunkPath) => new URL(chunkPath, baseUrl).href);
+	const chunkBuffers = await Promise.all(chunkUrls.map((chunkUrl) => fetchCachedBytes(chunkUrl)));
+
+	const actualTotal = chunkBuffers.reduce((sum, buf) => sum + buf.byteLength, 0);
+	const totalSize =
+		typeof manifest.totalSize === 'number' && manifest.totalSize > 0
+			? Math.max(manifest.totalSize, actualTotal)
+			: actualTotal;
+
+	const combined = new Uint8Array(totalSize);
+	let offset = 0;
+	for (const buf of chunkBuffers) {
+		combined.set(buf, offset);
+		offset += buf.byteLength;
+	}
+
+	const finalBytes = offset === combined.byteLength ? combined : combined.subarray(0, offset);
+	const archive = parseAsar(finalBytes);
+	asarMemoryCache.set(resolvedManifestUrl, archive);
+	return archive;
+}
+
 async function loadCachedAsar(resolvedUrl: string): Promise<AsarArchive> {
 	const memHit = asarMemoryCache.get(resolvedUrl);
 	if (memHit) {
 		return memHit;
+	}
+
+	const pathWithoutQuery = resolvedUrl.split('?')[0].split('#')[0];
+	if (pathWithoutQuery.endsWith('.json')) {
+		return loadChunkedAsar(resolvedUrl);
 	}
 
 	if (typeof caches !== 'undefined') {
