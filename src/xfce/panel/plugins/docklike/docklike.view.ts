@@ -331,12 +331,14 @@ class DockGroupMenuView {
 		let x = wx;
 		let y = wy;
 		if (this.group.dock.state.mode === 0) {
-			// Anchor cleanly under/over the hovered button, clamped inside monitor bounds
-			const minX = monitor.x + 4;
-			const maxX = Math.max(minX, monitor.x + monitor.width - requisition.width - 4);
+			// Match upstream xfce4-docklike-plugin (xfce_panel_plugin_position_widget):
+			// flush (0px gap) against the panel edge so moving into the popup never crosses empty space.
+			const panelEdge = this.group.dock.element.closest('.xfce4-panel')?.getBoundingClientRect() ?? dock;
+			const minX = monitor.x;
+			const maxX = Math.max(minX, monitor.x + monitor.width - requisition.width);
 			x = Math.min(Math.max(attach.x, minX), maxX);
-			if (arrow === 'down') y = Math.min(attach.y + attach.height + 2, monitor.y + monitor.height - requisition.height - 4);
-			else if (arrow === 'up') y = Math.max(monitor.y + 4, attach.y - requisition.height - 2);
+			if (arrow === 'down') y = Math.min(Math.round(panelEdge.bottom), monitor.y + monitor.height - requisition.height);
+			else if (arrow === 'up') y = Math.max(monitor.y, Math.round(panelEdge.top) - requisition.height);
 		} else {
 			({ x, y } = updatePosition(wx, wy, requisition, attach, this.group.dock.state.mode, monitor));
 		}
