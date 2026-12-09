@@ -203,6 +203,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	if(!root)throw new Error('Missing desktop root');
 	if(root.dataset.booted === 'true')return null;
 	root.dataset.booted = 'true';
+	registerPortalGuestFs(portalGuestFs);
 	installClipboardPage();
 	performance.mark('vibeos:desktop-boot');
 	// the full build does not present the HTML panels. They stay in the page

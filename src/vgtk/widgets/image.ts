@@ -104,9 +104,13 @@ export class GtkImage extends GtkWidget {
 		this.image.style.objectFit='contain';
 		this.image.style.objectPosition='-9999px 0';
 		this.image.style.backgroundColor='currentColor';
+		this.image.style.webkitMaskImage=mask;
 		this.image.style.maskImage=mask;
+		this.image.style.webkitMaskPosition='center';
 		this.image.style.maskPosition='center';
+		this.image.style.webkitMaskRepeat='no-repeat';
 		this.image.style.maskRepeat='no-repeat';
+		this.image.style.webkitMaskSize='contain';
 		this.image.style.maskSize='contain';
 	}
 	private releaseScaledEntry():void{

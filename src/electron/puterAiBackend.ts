@@ -38,9 +38,19 @@ export interface PuterModelInfo {
 	vision?: boolean;
 }
 
-export const PUTER_DEFAULT_MODEL = 'claude-sonnet-4-6';
+export const PUTER_DEFAULT_MODEL = 'claude-haiku-5-5';
 
 export const PUTER_CURATED_MODELS: ReadonlyArray<PuterModelInfo> = [
+	{
+		id: 'claude-haiku-5-5',
+		name: 'Claude Haiku 5.5',
+		provider: 'anthropic',
+		family: 'claude-haiku-5.5',
+		maxInputTokens: 1_000_000,
+		maxOutputTokens: 128_000,
+		toolCalling: true,
+		vision: true,
+	},
 	{
 		id: 'claude-sonnet-4-6',
 		name: 'Claude Sonnet 4.6',
@@ -193,6 +203,7 @@ interface PuterAiApi {
 
 interface PuterGlobal {
 	ai?: PuterAiApi;
+	quiet?: boolean;
 }
 
 declare global {
@@ -216,6 +227,9 @@ let liveModelsPromise: Promise<PuterModelInfo[]> | null = null;
 
 function getExistingPuterAi(): PuterAiApi | null {
 	const g = globalThis as unknown as { puter?: PuterGlobal };
+	if (g.puter) {
+		g.puter.quiet = true;
+	}
 	if (g.puter?.ai && typeof g.puter.ai.chat === 'function') {
 		return g.puter.ai;
 	}
@@ -485,7 +499,7 @@ export function mapToPuterModel(requested?: string): string {
 	// Map legacy/alias names to current 2026 equivalents.
 	if (lower.includes('claude')) {
 		if (lower.includes('opus')) return 'claude-opus-4-8';
-		if (lower.includes('haiku')) return 'claude-haiku-4-5-20251001';
+		if (lower.includes('haiku')) return 'claude-haiku-5-5';
 		return 'claude-sonnet-4-6';
 	}
 

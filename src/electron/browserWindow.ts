@@ -11,6 +11,7 @@ import {
 } from './ipc';
 import { BufferShim, EventEmitterShim } from './nodeShims';
 import { wispFetch } from './wispNet';
+import { installIdeWebviewBridge } from './ideWebviewProxy';
 
 export type ElectronProtocolResolver = (url: string) => Promise<{ bytes: Uint8Array; mimeType: string } | null>;
 
@@ -989,6 +990,12 @@ export class BrowserWindow extends EventEmitterShim {
 		const asar = this.asar;
 		if (!asar || this.destroyed) return;
 		this.frameWinRef = iframeWin;
+		try {
+			const cleanupWebviewBridge = installIdeWebviewBridge(iframeWin);
+			this.preloadRendererCleanups.push(cleanupWebviewBridge);
+		} catch {
+			// Ignore cross-origin or restricted iframe windows.
+		}
 
 		const busRenderer = this.ipcBus ? this.ipcBus.ipcRenderer : defaultIpcRenderer;
 		const channelCleanups = new Map<string, Set<IpcRendererListener>>();
@@ -2227,6 +2234,15 @@ export class BrowserWindow extends EventEmitterShim {
 				this.currentIframe = webAppFrame;
 				this.bindFramelessDragInFrame(webAppFrame);
 				this.bindContextMenuInFrame(webAppFrame);
+				const attachWebAppBridge = (): void => {
+					try {
+						if (webAppFrame.contentWindow) installIdeWebviewBridge(webAppFrame.contentWindow);
+					} catch {
+						// Ignore cross-origin frames.
+					}
+				};
+				webAppFrame.addEventListener?.('load', attachWebAppBridge);
+				attachWebAppBridge();
 			}
 			this.visible = true;
 			this.focused = true;
@@ -2323,6 +2339,11 @@ export class BrowserWindow extends EventEmitterShim {
 					} catch {
 						// Ignore cross-origin frames.
 					}
+					try {
+						if (frame.contentWindow) installIdeWebviewBridge(frame.contentWindow);
+					} catch {
+						// Ignore cross-origin frames.
+					}
 					void import('../vgtk/platform/xdgPortal')
 						.then((portal) => {
 							try {
@@ -2388,6 +2409,13 @@ export class BrowserWindow extends EventEmitterShim {
 			} else if (this.backgroundColor) {
 				frame.style.backgroundColor = this.backgroundColor;
 			}
+			frame.addEventListener?.('load', () => {
+				try {
+					if (frame.contentWindow) installIdeWebviewBridge(frame.contentWindow);
+				} catch {
+					// Ignore cross-origin frames.
+				}
+			});
 			this.currentIframe = frame;
 			container.replaceChildren(frame);
 			this.bindFramelessDragInFrame(frame);
@@ -2443,6 +2471,11 @@ export class BrowserWindow extends EventEmitterShim {
 				frame.style.backgroundColor = this.backgroundColor;
 			}
 			frame.addEventListener?.('load', () => {
+				try {
+					if (frame.contentWindow) installIdeWebviewBridge(frame.contentWindow);
+				} catch {
+					// Ignore cross-origin frames.
+				}
 				try {
 					const cw = frame.contentWindow as (Window & { console?: Console }) | null;
 					if (!cw?.console) return;

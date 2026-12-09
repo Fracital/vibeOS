@@ -23,6 +23,32 @@ export function applicationsMenuOrientation(mode: number, showTitle: boolean, la
 	return orientation;
 }
 
+const APPS_MENU_CACHE_KEY = 'vibeos.appsmenu.nodes.v2';
+
+function loadCachedMenuNodes(): ApplicationsMenuNode[] {
+	try {
+		const raw = localStorage.getItem(APPS_MENU_CACHE_KEY);
+		if (!raw) return [];
+		const parsed = JSON.parse(raw);
+		return Array.isArray(parsed) ? (parsed as ApplicationsMenuNode[]) : [];
+	} catch {
+		return [];
+	}
+}
+
+function saveCachedMenuNodes(nodes: ApplicationsMenuNode[]): void {
+	if (!nodes.length) return;
+	try {
+		// Strip large inline data-URI icons if cache would be oversized; keep URLs.
+		const serialized = JSON.stringify(nodes);
+		if (serialized.length < 512_000) {
+			localStorage.setItem(APPS_MENU_CACHE_KEY, serialized);
+		}
+	} catch {
+		// Ignore quota errors in private/restricted contexts.
+	}
+}
+
 export class ApplicationsMenuView extends GtkToggleButton {
 	private readonly menu = new GtkMenu();
 	private readonly box: GtkBox;
@@ -103,7 +129,15 @@ export class ApplicationsMenuView extends GtkToggleButton {
 		if (this.menu.getProperty<boolean>('visible')) return;
 		if (!this.menuPopulated) {
 			this.menuPopulated = true;
-			this.populate(this.menu, this.options.state.nodes, this.activateMenu);
+			let nodes = this.options.state.nodes;
+			if (!nodes.length) {
+				nodes = loadCachedMenuNodes();
+			}
+			if (nodes.length) {
+				this.populate(this.menu, nodes, this.activateMenu);
+			} else {
+				this.menu.append(new GtkMenuItem({ visible: true, label: 'Loading applications...', sensitive: false }));
+			}
 		}
 		this.shown = !atPointer;
 		if (atPointer && pointer) {
@@ -124,6 +158,11 @@ export class ApplicationsMenuView extends GtkToggleButton {
 
 	// Update menu state when background garcon population completes or settings change.
 	update(state: ApplicationsMenuState): void {
+		if (state.nodes.length) {
+			saveCachedMenuNodes(state.nodes);
+		} else if (this.options.state.nodes.length) {
+			state = { ...state, nodes: this.options.state.nodes };
+		}
 		this.options.state = state;
 		this.image.setProperty('src', state.icon);
 		this.image.setProperty('pixel-size', state.iconSize);

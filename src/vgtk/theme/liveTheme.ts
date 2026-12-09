@@ -117,8 +117,9 @@ export const structureCss=`
 .vgtk-theme .vgtk-entry-icon.right {margin-left:6px}
 .vgtk-theme .g-entry {align-items:center}
 .vgtk-theme .vgtk-sort-arrow {mask-size:16px 16px;mask-position:center;mask-repeat:no-repeat;background-size:16px 16px;background-repeat:no-repeat}
-.vgtk-theme .g-button {font:inherit;color:inherit;text-align:center}
-:where(.vgtk-theme .g-button:not(.g-checkbutton):not(.g-radiobutton):not([hidden])) {display:inline-flex;align-items:center;justify-content:center}
+.vgtk-theme .g-button {font:inherit;color:var(--vgtk-color-theme_fg_color,inherit);text-align:center}
+:where(.vgtk-theme .g-button:not(.g-checkbutton):not(.g-radiobutton):not(th):not([hidden])) {display:inline-flex;align-items:center;justify-content:center}
+.vgtk-theme .g-treeview th.g-button:not([hidden]) {display:table-cell;vertical-align:middle}
 :where(.vgtk-theme .g-button > img.g-image) {display:block}
 :where(.vgtk-theme .g-button) {max-width:100%;padding:4px 10px;border:1px solid var(--vgtk-color-borders,var(--gtk-borders,rgba(0,0,0,0.22)));border-radius:3px}
 :where(.vgtk-theme .g-button:not(:disabled):not([aria-disabled="true"]):hover) {background-color:rgba(128,128,128,0.12)}
@@ -141,10 +142,12 @@ export const structureCss=`
 .vgtk-theme .g-expander > .g-title {display:inline-flex;align-items:center;align-self:flex-start;gap:4px;border:0;background:none;padding:0;margin:0;box-shadow:none;text-align:left;color:inherit;font:inherit;cursor:default}
 .vgtk-theme .g-expander > .g-title:focus:not(:focus-visible) {outline:none}
 .vgtk-theme .g-expander > .g-content[hidden] {display:none}
-.vgtk-theme .g-check:not([hidden]),.vgtk-theme .g-radio:not([hidden]) {display:inline-flex;align-items:center;justify-content:center;position:relative;flex-shrink:0;background-position:center;background-repeat:no-repeat;background-size:contain;--vgtk-indicator-mask:none}
-:where(.vgtk-theme .g-check.checked) {--vgtk-indicator-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath fill='none' stroke='%23000' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round' d='M2.8 7.3L5.7 10.2L11.2 3.8'/%3E%3C/svg%3E")}
-:where(.vgtk-theme .g-check.inconsistent) {--vgtk-indicator-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round' d='M3 7H11'/%3E%3C/svg%3E")}
-:where(.vgtk-theme .g-radio.checked) {--vgtk-indicator-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Ccircle cx='7' cy='7' r='3' fill='%23000'/%3E%3C/svg%3E")}
+:where(.vgtk-theme .g-check,.vgtk-theme .g-radio) {--vgtk-indicator-mask:none}
+.vgtk-theme .g-check:not([hidden]),.vgtk-theme .g-radio:not([hidden]) {display:inline-flex;align-items:center;justify-content:center;position:relative;flex-shrink:0;background-position:center;background-repeat:no-repeat;background-size:contain}
+.vgtk-theme .g-check.checked:not([hidden]) {--vgtk-indicator-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath fill='none' stroke='%23000' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round' d='M2.8 7.3L5.7 10.2L11.2 3.8'/%3E%3C/svg%3E")}
+.vgtk-theme .g-check.inconsistent:not([hidden]) {--vgtk-indicator-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round' d='M3 7H11'/%3E%3C/svg%3E")}
+.vgtk-theme .g-radio.checked:not([hidden]) {--vgtk-indicator-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Ccircle cx='7' cy='7' r='3' fill='%23000'/%3E%3C/svg%3E")}
+.vgtk-theme .g-checkbutton > .g-check.checked,.vgtk-theme .g-checkbutton > .g-check.inconsistent,.vgtk-theme .g-radiobutton > .g-radio.checked {color:var(--vgtk-color-theme_selected_fg_color,#ffffff)}
 :where(.vgtk-theme .g-switch) {min-width:max-content;background-color:transparent;border:0;border-radius:12px;overflow:hidden}
 .vgtk-theme .g-switch {box-sizing:border-box;background-repeat:no-repeat;background-position:center}
 .vgtk-theme .g-notebook > .g-stack > *,.vgtk-theme .g-notebook .g-tab {transition:none}

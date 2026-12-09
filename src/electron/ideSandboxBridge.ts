@@ -6,6 +6,8 @@ import * as fsPromises from '../dom/fsPromises';
 import { openShellTerminal } from '../dom/terminal';
 import { assetUrl, type DesktopAPI, type DesktopWindow } from '../dom/types';
 import {
+	registerPortalDesktopApi,
+	registerPortalGuestFs,
 	showPortalFileChooser,
 	showPortalMessageBox,
 	type PortalMessageBoxOptions,
@@ -294,10 +296,14 @@ async function handleRpcMethod(
 			return { result: null };
 		}
 		case 'host:showMessageBox': {
+			registerPortalDesktopApi(api);
+			registerPortalGuestFs(fsPromises);
 			const opts = (params.options ?? { message: '' }) as PortalMessageBoxOptions;
 			return { result: await showPortalMessageBox(opts) };
 		}
 		case 'host:showFileChooser': {
+			registerPortalDesktopApi(api);
+			registerPortalGuestFs(fsPromises);
 			const opts = (params.options ?? {}) as Partial<PortalFileChooserOptions>;
 			return { result: await showPortalFileChooser(opts) };
 		}

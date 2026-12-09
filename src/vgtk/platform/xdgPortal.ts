@@ -769,6 +769,7 @@ function ensurePortalChannelListener(): void {
 
 export function registerPortalDesktopApi(api: DesktopAPI): void {
 	registeredDesktopApi = api;
+	(globalThis as unknown as { __vibeosPortalDesktopApi?: DesktopAPI }).__vibeosPortalDesktopApi = api;
 	ensurePortalChannelListener();
 }
 
@@ -776,17 +777,32 @@ let registeredGuestFsModule: typeof GuestFsModule | null = null;
 
 export function registerPortalGuestFs(mod: typeof GuestFsModule): void {
 	registeredGuestFsModule = mod;
+	(globalThis as unknown as { __vibeosPortalGuestFs?: typeof GuestFsModule }).__vibeosPortalGuestFs = mod;
 }
 
 async function loadGuestFsModule(): Promise<typeof GuestFsModule> {
+	if (!registeredGuestFsModule) {
+		const shared = (globalThis as unknown as { __vibeosPortalGuestFs?: typeof GuestFsModule }).__vibeosPortalGuestFs;
+		if (shared) {
+			registeredGuestFsModule = shared;
+		}
+	}
 	if (!registeredGuestFsModule) {
 		throw new Error('Portal guest filesystem module is not registered');
 	}
 	return registeredGuestFsModule;
 }
 
+function getRegisteredDesktopApi(): DesktopAPI | null {
+	return (
+		registeredDesktopApi ??
+		(globalThis as unknown as { __vibeosPortalDesktopApi?: DesktopAPI }).__vibeosPortalDesktopApi ??
+		null
+	);
+}
+
 function mountPortalGtkDialog(dialog: GtkDialog, appId: string, icon?: string): () => void {
-	const api = registeredDesktopApi;
+	const api = getRegisteredDesktopApi();
 	const frame = document.createElement('div');
 	frame.className = 'g-window background';
 	applyThemeScope(frame, defaultThemeScope);

@@ -229,7 +229,7 @@ export class ApplicationsMenuPlugin {
 			if (!this.showMenuIcons || !name) return Promise.resolve({ url: '', symbolic: false });
 			let pending = iconCache.get(name);
 			if (!pending) {
-				pending = this.imageFromSourceInfo(name, DEFAULT_ICON_SIZE);
+				pending = this.imageFromSourceInfo(name, Math.max(32, DEFAULT_ICON_SIZE * Math.max(2, this.scale)));
 				iconCache.set(name, pending);
 			}
 			return pending;

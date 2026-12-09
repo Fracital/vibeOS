@@ -12,6 +12,7 @@ import {
 import { registerPortalGuestFs } from '../vgtk/platform/xdgPortal';
 import { assetUrl, type DesktopAPI, type DesktopWindow, type WindowSpec } from '../dom/types';
 import type { ClientPaintHost } from '../dom/xfwmClientPaint';
+import { installIdeWebviewBridge } from './ideWebviewProxy';
 import type {
 	IdeRpcRequest,
 	IdeRpcResponse,
@@ -268,6 +269,7 @@ function installRunnerBrowserShortcutGuard(): () => void {
 
 export function bootIdeRunnerClient(): void {
 	const rebindShortcutGuard = installRunnerBrowserShortcutGuard();
+	installIdeWebviewBridge(window);
 	const params = new URLSearchParams(location.search);
 	const appParam = params.get('app') || '';
 	const sessionId = params.get('session') || '';

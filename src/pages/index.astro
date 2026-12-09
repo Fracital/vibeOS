@@ -84,6 +84,13 @@ import { nativeEnabled } from '../dom/variant';
 				background: radial-gradient(ellipse at 50% 62%, #0590bd 0%, #03688a 48%, #023f55 100%);
 			}
 		</style>
+		<script is:inline>
+			if (location.search.includes('vibeos_ide_runner=1')) {
+				var s = document.createElement('style');
+				s.textContent = 'html,body{background:#181818!important;margin:0;overflow:hidden}#vibeos-desktop,#vibeos-root,.vo-desktop{display:none!important}';
+				document.head.appendChild(s);
+			}
+		</script>
 	</head>
 	<body>
 		<div id="vibeos-root" aria-label="vibeOS desktop"></div>

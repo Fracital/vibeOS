@@ -41,6 +41,9 @@
     if (window.localStorage.getItem('jetski.onboarding.cloudResourceDisclosureSeen') === null) {
       window.localStorage.setItem('jetski.onboarding.cloudResourceDisclosureSeen', 'true');
     }
+    if (window.localStorage.getItem('jetski.seasonalTouches.enabled') === null) {
+      window.localStorage.setItem('jetski.seasonalTouches.enabled', 'true');
+    }
   } catch (_) {}
 
   // Helper for no-op event subscriptions.
@@ -62,6 +65,7 @@
     return {
       'agy.onboarding.welcomeModalSeen': 'true',
       'jetski.onboarding.cloudResourceDisclosureSeen': 'true',
+      'jetski.seasonalTouches.enabled': 'true',
       'jetski.theme': hostTheme,
     };
   }
@@ -129,9 +133,27 @@
     },
   };
 
+  var deepLinkListeners = new Set();
+  var storedDeepLink = null;
+  function dispatchDeepLink(url) {
+    if (!url) return;
+    storedDeepLink = String(url);
+    deepLinkListeners.forEach(function (cb) {
+      try { cb(storedDeepLink); } catch (_) {}
+    });
+  }
+  if (host && typeof host.registerDeepLinkDispatcher === 'function') {
+    try { host.registerDeepLinkDispatcher(dispatchDeepLink); } catch (_) {}
+  }
+
   window.deepLink = {
-    onDeepLink: noopUnsub,
-    getStoredDeepLink: function () { return Promise.resolve(null); },
+    onDeepLink: function (cb) {
+      if (typeof cb === 'function') deepLinkListeners.add(cb);
+      return function () {
+        deepLinkListeners.delete(cb);
+      };
+    },
+    getStoredDeepLink: function () { return Promise.resolve(storedDeepLink); },
   };
 
   window.electronUpdater = {

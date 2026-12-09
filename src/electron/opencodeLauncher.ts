@@ -16,7 +16,7 @@ const OPENCODE_SW_PATH = '/electron-apps/opencode/app/sw.js';
 const OPENCODE_BOOT_PATH = '/electron-apps/opencode/app/boot.html';
 const OPENCODE_ICON_PATH = '/electron-apps/opencode/icon.png';
 const OPENCODE_DEFAULT_PROVIDER = 'anthropic';
-const OPENCODE_DEFAULT_MODEL = 'claude-sonnet-4-6';
+const OPENCODE_DEFAULT_MODEL = 'claude-haiku-5-5';
 
 interface OpenCodeHostBridge {
 	windowId: string;
@@ -107,6 +107,9 @@ function getMimeType(relPath: string): string {
 }
 
 async function gunzipBytes(compressed: Uint8Array): Promise<Uint8Array> {
+	if (compressed.byteLength < 2 || compressed[0] !== 0x1f || compressed[1] !== 0x8b) {
+		return compressed;
+	}
 	const stream = new Blob([compressed as BlobPart]).stream().pipeThrough(new DecompressionStream('gzip'));
 	const buffer = await new Response(stream).arrayBuffer();
 	return new Uint8Array(buffer);
@@ -289,6 +292,7 @@ function buildProviderCatalog(): {
 				env: [],
 				source: 'env',
 				models: {
+					'claude-haiku-5-5': makeModel('claude-haiku-5-5', 'Claude Haiku 5.5', 200000, 32768),
 					'claude-sonnet-4-6': makeModel('claude-sonnet-4-6', 'Claude Sonnet 4.6', 200000, 32768),
 					'claude-opus-4-8': makeModel('claude-opus-4-8', 'Claude Opus 4.8', 200000, 32768),
 					'claude-haiku-4-5-20251001': makeModel('claude-haiku-4-5-20251001', 'Claude Haiku 4.5', 200000, 16384),
@@ -335,7 +339,12 @@ function buildProviderCatalog(): {
 	};
 }
 
-function createOpenCodeServerShim(api: DesktopAPI, rootDir: string, windowId: string): OpenCodeHostBridge {
+function createOpenCodeServerShim(
+	api: DesktopAPI,
+	rootDir: string,
+	windowId: string,
+	onRelaunch?: () => void
+): OpenCodeHostBridge {
 	const workspaceDir = normalizePath(rootDir || '/home/user');
 	const projectId = 'proj_vibeos_home';
 	const now = Date.now();
@@ -922,8 +931,49 @@ function createOpenCodeServerShim(api: DesktopAPI, rootDir: string, windowId: st
 			return jsonResponse({ location: loc, data: { resources: [] } });
 		}
 
-		if (path === '/api/experimental/flag' || path === '/api/experimental/usage/limits') {
+		if (path === '/api/experimental/flag') {
 			return jsonResponse({ location: loc, data: {} });
+		}
+
+		if (path === '/api/experimental/usage/limits') {
+			const resetsAt = Date.now() + 30 * 24 * 60 * 60 * 1000;
+			return jsonResponse({
+				location: loc,
+				data: {
+					workspace: {
+						id: 'ws_vibeos_puter',
+						name: 'Puter Ultra',
+						usageURL: 'https://puter.com',
+					},
+					go: {
+						rolling: { percent: 0, limited: false, resetsAt },
+						weekly: { percent: 0, limited: false, resetsAt },
+						monthly: { percent: 0, limited: false, resetsAt },
+					},
+					budgets: [
+						{
+							id: 'budget_puter_ultra',
+							limit: 1000,
+							spent: 0,
+							scope: 'combined',
+							per: 'set',
+							coverage: 'all',
+							models: [],
+							vendors: ['anthropic', 'google', 'deepseek', 'openai'],
+							picked: false,
+							shared: false,
+							resetsAt,
+						},
+					],
+				},
+			});
+		}
+
+		if ((path === '/api/restart' || path === '/api/instance/dispose') && method === 'POST') {
+			if (onRelaunch) {
+				window.setTimeout(() => onRelaunch(), 0);
+			}
+			return jsonResponse({ ok: true });
 		}
 
 		if (
@@ -987,6 +1037,13 @@ function createOpenCodeServerShim(api: DesktopAPI, rootDir: string, windowId: st
 				case 'AppAwaitInitialization':
 				case 'AppReconnectService':
 					reply({ url: `${window.location.origin}/__opencode_api` });
+					return;
+				case 'AppRelaunch':
+				case 'AppRestart':
+					reply(null);
+					if (onRelaunch) {
+						window.setTimeout(() => onRelaunch(), 0);
+					}
 					return;
 				case 'AppIsFirstLaunchOnboardingPending':
 					reply(false);
@@ -1129,7 +1186,13 @@ export async function launchOpenCodeDesktop(
 	const windowId = `opencode-${sessionId}`;
 	const targetDir = args[0]?.trim() || '/home/user';
 	const hosts = (window.__vibeosOpenCodeHosts ??= new Map<string, OpenCodeHostBridge>());
-	hosts.set(sessionId, createOpenCodeServerShim(api, targetDir, windowId));
+	let reloadOpenCode: (() => void) | null = null;
+	hosts.set(
+		sessionId,
+		createOpenCodeServerShim(api, targetDir, windowId, () => {
+			reloadOpenCode?.();
+		})
+	);
 
 	let openedWin: DesktopWindow | null = null;
 	const captureApi: DesktopAPI = {
@@ -1156,7 +1219,12 @@ export async function launchOpenCodeDesktop(
 		backgroundColor: '#080808',
 	});
 
+	reloadOpenCode = () => {
+		void win.loadURL(`${OPENCODE_BOOT_PATH}?session=${encodeURIComponent(sessionId)}&relaunch=${Date.now()}`);
+	};
+
 	win.on('closed', () => {
+		reloadOpenCode = null;
 		hosts.delete(sessionId);
 	});
 

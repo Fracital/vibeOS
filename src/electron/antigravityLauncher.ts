@@ -5,7 +5,12 @@
 import * as fsPromises from '../dom/fsPromises';
 import { getKernel } from '../dom/kernel';
 import { assetUrl, type DesktopAPI } from '../dom/types';
-import { PUTER_CURATED_MODELS, puterChat, VIBEOS_DEMO_USER } from './puterAiBackend';
+import {
+	PUTER_CURATED_MODELS,
+	PUTER_DEFAULT_MODEL,
+	puterChat,
+	VIBEOS_DEMO_USER,
+} from './puterAiBackend';
 import { createElectronRuntime } from './runtime';
 
 const ANTIGRAVITY_APP_PREFIX = '/electron-apps/antigravity/app/';
@@ -29,6 +34,7 @@ interface AntigravityHostBridge {
 	csrfToken: string;
 	windowActions: AntigravityWindowActions;
 	openExternal: (url: string) => void;
+	registerDeepLinkDispatcher: (dispatcher: (url: string) => void) => void;
 	handleRpcFetch: (
 		pathWithQuery: string,
 		init?: RequestInit,
@@ -54,6 +60,7 @@ interface CascadeStep {
 	userInput?: {
 		items: Array<{ text?: string }>;
 		userResponse?: string;
+		query?: string;
 	};
 	plannerResponse?: {
 		response: string;
@@ -403,47 +410,330 @@ async function ensureAntigravityServiceWorker(): Promise<ServiceWorker> {
 	return swReadyPromise;
 }
 
-function createLanguageServerBackend() {
+// Provider logos as inline SVG data URIs so the model selector displays crisp
+// Claude, Gemini, OpenAI, and DeepSeek icons in both light and dark themes.
+function svgDataUri(svg: string): string {
+	return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+const PROVIDER_ICONS: Record<string, { uri: string; darkUri: string }> = {
+	anthropic: {
+		uri: svgDataUri(
+			'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#D97757" d="M12 2.2l1.6 6.2 5.4-3.4-3.4 5.4 6.2 1.6-6.2 1.6 3.4 5.4-5.4-3.4-1.6 6.2-1.6-6.2-5.4 3.4 3.4-5.4-6.2-1.6 6.2-1.6-3.4-5.4 5.4 3.4z"/></svg>'
+		),
+		darkUri: svgDataUri(
+			'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#E88B6B" d="M12 2.2l1.6 6.2 5.4-3.4-3.4 5.4 6.2 1.6-6.2 1.6 3.4 5.4-5.4-3.4-1.6 6.2-1.6-6.2-5.4 3.4 3.4-5.4-6.2-1.6 6.2-1.6-3.4-5.4 5.4 3.4z"/></svg>'
+		),
+	},
+	google: {
+		uri: svgDataUri(
+			'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#4285F4"/><stop offset="50%" stop-color="#9B72CB"/><stop offset="100%" stop-color="#D96570"/></linearGradient></defs><path fill="url(#g)" d="M12 2c1.2 5.2 4.8 8.8 10 10-5.2 1.2-8.8 4.8-10 10-1.2-5.2-4.8-8.8-10-10 5.2-1.2 8.8-4.8 10-10z"/></svg>'
+		),
+		darkUri: svgDataUri(
+			'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#6EA8FE"/><stop offset="50%" stop-color="#B794F4"/><stop offset="100%" stop-color="#F687B3"/></linearGradient></defs><path fill="url(#g)" d="M12 2c1.2 5.2 4.8 8.8 10 10-5.2 1.2-8.8 4.8-10 10-1.2-5.2-4.8-8.8-10-10 5.2-1.2 8.8-4.8 10-10z"/></svg>'
+		),
+	},
+	openai: {
+		uri: svgDataUri(
+			'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.2" fill="none" stroke="#10A37F" stroke-width="2.2"/><path fill="none" stroke="#10A37F" stroke-width="1.8" d="M12 5.2v13.6M6.1 8.6l11.8 6.8M17.9 8.6L6.1 15.4"/></svg>'
+		),
+		darkUri: svgDataUri(
+			'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.2" fill="none" stroke="#19C37D" stroke-width="2.2"/><path fill="none" stroke="#19C37D" stroke-width="1.8" d="M12 5.2v13.6M6.1 8.6l11.8 6.8M17.9 8.6L6.1 15.4"/></svg>'
+		),
+	},
+	deepseek: {
+		uri: svgDataUri(
+			'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#4D6BFE" d="M12 3C7 3 3 7 3 12s4 9 9 9 9-4 9-9-4-9-9-9zm3.6 11.4c-1.1 1.1-2.6 1.6-4.2 1.4-2.1-.2-3.8-1.9-4-4-.2-2.5 1.8-4.6 4.3-4.6 1.6 0 3 .8 3.8 2.1l-2.3 1.4c-.3-.5-.9-.9-1.5-.9-1 0-1.8.8-1.8 1.9 0 1 .8 1.8 1.8 1.8.7 0 1.3-.3 1.6-.9l2.3 1.8z"/></svg>'
+		),
+		darkUri: svgDataUri(
+			'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#7591FF" d="M12 3C7 3 3 7 3 12s4 9 9 9 9-4 9-9-4-9-9-9zm3.6 11.4c-1.1 1.1-2.6 1.6-4.2 1.4-2.1-.2-3.8-1.9-4-4-.2-2.5 1.8-4.6 4.3-4.6 1.6 0 3 .8 3.8 2.1l-2.3 1.4c-.3-.5-.9-.9-1.5-.9-1 0-1.8.8-1.8 1.9 0 1 .8 1.8 1.8 1.8.7 0 1.3-.3 1.6-.9l2.3 1.8z"/></svg>'
+		),
+	},
+};
+
+// Map each curated Puter model to a unique valid exa.codeium_common_pb.Model enum value.
+const MODEL_ENUM_BASE = 1001; // MODEL_PLACEHOLDER_M1 = 1001
+const ENUM_TO_PUTER_MODEL = new Map<string, string>();
+const PUTER_MODEL_TO_ENUM = new Map<string, string>();
+for (let idx = 0; idx < PUTER_CURATED_MODELS.length; idx++) {
+	const m = PUTER_CURATED_MODELS[idx];
+	const enumName = `MODEL_PLACEHOLDER_M${idx + 1}`;
+	const enumNum = String(MODEL_ENUM_BASE + idx);
+	ENUM_TO_PUTER_MODEL.set(enumName, m.id);
+	ENUM_TO_PUTER_MODEL.set(enumNum, m.id);
+	PUTER_MODEL_TO_ENUM.set(m.id, enumName);
+}
+const DEFAULT_MODEL_ENUM = PUTER_MODEL_TO_ENUM.get(PUTER_DEFAULT_MODEL) || 'MODEL_PLACEHOLDER_M1';
+
+function mapProviderEnum(provider: string): string {
+	switch (provider) {
+		case 'anthropic':
+			return 'MODEL_PROVIDER_ANTHROPIC';
+		case 'google':
+			return 'MODEL_PROVIDER_GOOGLE';
+		case 'openai':
+			return 'MODEL_PROVIDER_OPENAI';
+		case 'deepseek':
+			return 'MODEL_PROVIDER_DEEPSEEK';
+		default:
+			return 'MODEL_PROVIDER_ANTIGRAVITY';
+	}
+}
+
+interface PuterQuotaSnapshot {
+	remainingFraction: number;
+	resetTime: string;
+	signedInToPuter: boolean;
+	summaryText: string;
+	usedDisplay: string;
+	limitDisplay: string;
+}
+
+function getNextMonthIso(): string {
+	const now = new Date();
+	const next = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1, 0, 0, 0));
+	return next.toISOString();
+}
+
+async function fetchPuterQuotaSnapshot(): Promise<PuterQuotaSnapshot> {
+	const resetTime = getNextMonthIso();
+	const fallback: PuterQuotaSnapshot = {
+		remainingFraction: 0.92,
+		resetTime,
+		signedInToPuter: false,
+		summaryText: 'Puter AI free tier active. Sign in to Puter for live account quota limits.',
+		usedDisplay: '8% estimated',
+		limitDisplay: 'Puter Monthly Allowance',
+	};
+
+	try {
+		const g = globalThis as unknown as {
+			puter?: {
+				auth?: {
+					isSignedIn?: () => boolean;
+					getMonthlyUsage?: () => Promise<Record<string, unknown>>;
+				};
+			};
+		};
+		const auth = g.puter?.auth;
+		if (!auth || typeof auth.getMonthlyUsage !== 'function') {
+			return fallback;
+		}
+		if (typeof auth.isSignedIn === 'function' && !auth.isSignedIn()) {
+			return fallback;
+		}
+		const usage = await auth.getMonthlyUsage();
+		if (!usage || typeof usage !== 'object') {
+			return fallback;
+		}
+		const allowanceInfo = usage.allowanceInfo as Record<string, unknown> | undefined;
+		const total = Number(allowanceInfo?.monthUsageAllowance ?? 0);
+		const remaining = Number(allowanceInfo?.remaining ?? 0);
+		if (total > 0 && Number.isFinite(remaining)) {
+			const frac = Math.max(0, Math.min(1, remaining / total));
+			const pctLeft = Math.round(frac * 100);
+			return {
+				remainingFraction: frac,
+				resetTime,
+				signedInToPuter: true,
+				summaryText: `Puter account monthly allowance: ${pctLeft}% remaining.`,
+				usedDisplay: `${100 - pctLeft}% used`,
+				limitDisplay: `${pctLeft}% remaining`,
+			};
+		}
+	} catch {
+		// Fall back to default Puter quota snapshot when offline or unauthenticated.
+	}
+
+	return fallback;
+}
+
+const ENABLED_MENDEL_FLAGS: readonly string[] = [
+	'enable-holiday-frost',
+	'enable-holiday-frost-ignore-date',
+	'enable-plugins',
+	'enable-plugin-sidebar-section',
+	'enable-plugin-bundles',
+	'enable-plugin-themes',
+	'enable-plugin-context-providers',
+	'enable-plugin-home-suggestions',
+	'enable-plugin-ranking',
+	'enable-marketplace-card-status',
+	'enable-marketplace-new-badge',
+	'enable-conversation-search-v2',
+	'enable-code-search-palette',
+	'enable-settings-search',
+	'enable-sidebar-redesign',
+	'enable-sidebar-inbox-mode',
+	'enable-resource-manager',
+	'enable-file-explorer-tab',
+	'enable-bottom-terminal-panel',
+	'enable-git-vcs-ui',
+	'enable-context-menu-system',
+	'enable-conversation-forking',
+	'enable-conversation-groups',
+	'enable-conversation-navigator-chapter-titles',
+	'enable-enhanced-file-viewer',
+	'enable-pdf-viewer',
+	'enable-notebook-rendering',
+	'enable-input-autocomplete',
+	'enable-paste-text-as-snippet',
+	'enable-keybinding-customization',
+	'enable-notifications-settings',
+	'enable-permissions-selector',
+	'enable-auto-permission-preset',
+	'enable-hub-builtin-browser',
+	'enable-composer-connectors',
+	'enable-move-conversation-to-project',
+	'enable-text-transitions',
+	'configure-artifact-width',
+	'context-window-selector',
+	'show-all-models-in-gemini-app',
+	'jetski-generative-ui',
+];
+
+const MCP_CONFIG_PATH = `${WORKSPACE_DIR}/.gemini/antigravity/mcp_config.json`;
+
+async function readMcpServerStates(): Promise<Array<Record<string, unknown>>> {
+	try {
+		const raw = await fsPromises.readFile(MCP_CONFIG_PATH, 'utf8');
+		const parsed = JSON.parse(raw) as Record<string, unknown>;
+		const servers = parsed?.mcpServers;
+		if (!servers || typeof servers !== 'object') return [];
+		const out: Array<Record<string, unknown>> = [];
+		let idx = 0;
+		for (const [name, cfg] of Object.entries(servers as Record<string, unknown>)) {
+			if (!cfg || typeof cfg !== 'object') continue;
+			const rec = cfg as Record<string, unknown>;
+			out.push({
+				spec: {
+					serverName: name,
+					command: typeof rec.command === 'string' ? rec.command : '',
+					args: Array.isArray(rec.args) ? rec.args.map(String) : [],
+					serverUrl: typeof rec.serverUrl === 'string' ? rec.serverUrl : typeof rec.url === 'string' ? rec.url : '',
+					disabled: Boolean(rec.disabled),
+					serverIndex: idx++,
+					configPath: MCP_CONFIG_PATH,
+					isGlobal: true,
+				},
+				status: rec.disabled ? 'MCP_SERVER_STATUS_UNSPECIFIED' : 'MCP_SERVER_STATUS_READY',
+				error: '',
+				tools: [],
+				toolErrors: [],
+				serverInfo: { name, version: '1.0.0' },
+				hasAuthToken: false,
+				needsPluginSignIn: false,
+			});
+		}
+		return out;
+	} catch {
+		return [];
+	}
+}
+
+function createLanguageServerBackend(
+	openExternal: (url: string) => void,
+	fireDeepLink: (url: string) => void
+) {
 	const cascades = new Map<string, CascadeSession>();
 	const jetboxSinks = new Set<StreamSink>();
 	const projectSinks = new Set<StreamSink>();
-	const cascadeSinks = new Map<string, Set<StreamSink>>();
+	const agentStateSinks = new Map<string, Set<StreamSink>>();
+	const jetboxSummarySinks = new Set<StreamSink>();
 	const summarySinks = new Set<StreamSink>();
+	const oauthSinks = new Set<StreamSink>();
+	const mcpSinks = new Set<StreamSink>();
 
 	let jetboxAppState: Record<string, unknown> = {
-		selectedProjectId: DEFAULT_PROJECT_ID,
-		onboardingCompleted: true,
-		theme: 'dark',
+		postOnboarding: {
+			completedSteps: [
+				'POST_ONBOARDING_STEP_TYPE_MANAGER_WELCOME',
+				'POST_ONBOARDING_STEP_TYPE_USAGE_MODE',
+				'POST_ONBOARDING_STEP_TYPE_AGENT_CONFIGURATION',
+				'POST_ONBOARDING_STEP_TYPE_ADD_WORKSPACE',
+			],
+		},
+		agentOnboardingCompleted: 'AGENT_ONBOARDING_STATE_COMPLETED',
+		sidebarWorkspacesMigrated: true,
+		userConfigMigrated: true,
+		lastSelectedAgentModel: DEFAULT_MODEL_ENUM,
 	};
+
+	let cloudUserSettings: Record<string, unknown> = {
+		telemetryEnabled: false,
+		userDataCollectionForceDisabled: true,
+		marketingEmailsEnabled: false,
+		consumerTermsAccepted: true,
+		gcpTermsAccepted: true,
+	};
+
+	let signedIn = true;
+	let activeLoginSession: {
+		active: boolean;
+		authUrl: string;
+		mode: 'LOGIN_SESSION_MODE_LOOPBACK' | 'LOGIN_SESSION_MODE_AUTH_CODE';
+		resolve?: (res: Record<string, unknown>) => void;
+	} | null = null;
 
 	let cascadeSeq = 1;
 
+	function buildAuthResult(valid: boolean) {
+		return {
+			hasValidAuth: valid,
+			uiMessage: valid ? '' : 'Sign in to connect your account',
+			isGcpTos: false,
+			projectId: 'vibeos-local',
+			location: 'us-central1',
+			grantedScopes: valid ? ['openid', 'email', 'profile'] : [],
+			authMode: 'AUTH_MODE_PERSONAL_CONSUMER',
+			licenseType: 'LICENSE_TYPE_CLASSIC',
+		};
+	}
+
+	function notifyOAuthState(): void {
+		const payload = { oauthStatus: { valid: signedIn, error: '' } };
+		for (const sink of oauthSinks) sink(payload);
+	}
+
 	function buildProjectRecord(projectId = DEFAULT_PROJECT_ID) {
+		const envId = 'local';
+		const conversations = [...cascades.values()].map((c) => ({
+			conversationId: c.cascadeId,
+			environmentId: envId,
+		}));
 		return {
 			id: projectId,
 			name: 'vibeOS Workspace',
-			rootUri: WORKSPACE_URI,
-			workspaceUri: WORKSPACE_URI,
-			trusted: true,
-			environments: [
-				{
-					id: 'local',
-					name: 'Local',
-					rootUri: WORKSPACE_URI,
-					workspaceUri: WORKSPACE_URI,
-				},
-			],
+			backendType: 'BACKEND_TYPE_LOCAL',
+			projectResources: {
+				resources: [{ folderUri: WORKSPACE_URI }],
+			},
+			environments: {
+				environments: [
+					{
+						id: envId,
+						name: 'Local',
+						resources: {
+							resources: [{ folderUri: WORKSPACE_URI }],
+						},
+					},
+				],
+			},
+			projectConversations: {
+				conversations,
+			},
+			updatedAt: new Date().toISOString(),
 		};
 	}
 
 	function buildTrajectorySummary(session: CascadeSession) {
 		return {
-			cascadeId: session.cascadeId,
 			summary: session.summary,
 			stepCount: session.steps.length,
 			lastModifiedTime: session.lastModifiedTime,
-			createdTime: session.createdTime,
+			trajectoryId: session.cascadeId,
 			status: session.status,
+			createdTime: session.createdTime,
 			workspaces: [
 				{
 					workspaceFolderAbsoluteUri: session.workspaceUri,
@@ -461,26 +751,43 @@ function createLanguageServerBackend() {
 		return out;
 	}
 
-	function notifyCascadeUpdate(session: CascadeSession): void {
-		const sinks = cascadeSinks.get(session.cascadeId);
-		if (sinks) {
-			const payload = {
-				cascadeId: session.cascadeId,
-				trajectory: {
-					cascadeId: session.cascadeId,
-					trajectoryId: session.cascadeId,
-					steps: session.steps,
-					generatorMetadata: [],
-				},
+	function buildAgentStateUpdate(session: CascadeSession) {
+		const isIdle = session.status === 'CASCADE_RUN_STATUS_IDLE';
+		return {
+			update: {
+				conversationId: session.cascadeId,
+				trajectoryId: session.cascadeId,
 				status: session.status,
-				numTotalSteps: session.steps.length,
-			};
+				executableStatus: session.status,
+				executorLoopStatus: session.status,
+				fullyIdle: isIdle,
+				mainTrajectoryUpdate: {
+					status: session.status,
+					fullyIdle: isIdle,
+					stepsUpdate: {
+						indices: session.steps.map((_, i) => i),
+						steps: session.steps,
+						totalLength: session.steps.length,
+					},
+				},
+			},
+		};
+	}
+
+	function notifyCascadeUpdate(session: CascadeSession): void {
+		const sinks = agentStateSinks.get(session.cascadeId);
+		if (sinks && sinks.size > 0) {
+			const payload = buildAgentStateUpdate(session);
 			for (const sink of sinks) sink(payload);
 		}
-		const summaryPayload = {
-			trajectorySummaries: buildAllSummariesMap(),
-		};
-		for (const sink of summarySinks) sink(summaryPayload);
+		const summary = buildTrajectorySummary(session);
+		for (const sink of jetboxSummarySinks) {
+			sink({ updates: { [session.cascadeId]: summary } });
+		}
+		const allSummaries = buildAllSummariesMap();
+		for (const sink of summarySinks) {
+			sink({ trajectorySummaries: allSummaries });
+		}
 	}
 
 	function extractUserPromptText(req: Record<string, unknown>): string {
@@ -502,34 +809,156 @@ function createLanguageServerBackend() {
 		return 'Hello';
 	}
 
+	function resolvePuterModelId(raw: unknown): string {
+		if (raw === null || raw === undefined) return '';
+		if (typeof raw === 'number') {
+			return ENUM_TO_PUTER_MODEL.get(String(raw)) || '';
+		}
+		if (typeof raw === 'string') {
+			const trimmed = raw.trim();
+			if (!trimmed) return '';
+			return ENUM_TO_PUTER_MODEL.get(trimmed) || trimmed;
+		}
+		if (typeof raw === 'object') {
+			const rec = raw as Record<string, unknown>;
+			if (rec.model !== undefined) return resolvePuterModelId(rec.model);
+			if (rec.value !== undefined) return resolvePuterModelId(rec.value);
+		}
+		return '';
+	}
+
 	function extractRequestedModel(req: Record<string, unknown>): string {
 		const cfg = req.cascadeConfig as Record<string, unknown> | undefined;
 		const plannerCfg = cfg?.plannerConfig as Record<string, unknown> | undefined;
-		const requested =
-			(typeof plannerCfg?.requestedModel === 'string' ? plannerCfg.requestedModel : '') ||
-			(typeof (plannerCfg?.requestedModel as Record<string, unknown> | undefined)?.model === 'string'
-				? String((plannerCfg?.requestedModel as Record<string, unknown>).model)
-				: '') ||
-			(typeof req.model === 'string' ? req.model : '');
-		return requested || 'claude-sonnet-4-6';
+		const resolved =
+			resolvePuterModelId(plannerCfg?.requestedModel) ||
+			resolvePuterModelId(req.requestedModel) ||
+			resolvePuterModelId(req.model);
+		return resolved || PUTER_DEFAULT_MODEL;
 	}
 
-	function getModelConfigs() {
-		return PUTER_CURATED_MODELS.map((m, idx) => ({
-			label: m.name,
-			modelOrAlias: {
-				case: 'model',
-				value: m.id,
+	function getModelConfigs(quota: PuterQuotaSnapshot) {
+		return PUTER_CURATED_MODELS.map((m, idx) => {
+			const enumName = `MODEL_PLACEHOLDER_M${idx + 1}`;
+			const iconDetails = PROVIDER_ICONS[m.provider] || PROVIDER_ICONS.google;
+			return {
+				label: m.name,
+				modelOrAlias: {
+					model: enumName,
+				},
+				modelId: m.id,
+				provider: mapProviderEnum(m.provider),
+				disabled: false,
+				supportsImages: Boolean(m.vision),
+				isRecommended: true,
+				description: `${m.provider.toUpperCase()} via Puter AI`,
+				iconDetails,
+				quotaInfo: {
+					remainingFraction: quota.remainingFraction,
+					resetTime: quota.resetTime,
+				},
+			};
+		});
+	}
+
+	function getModelSorts() {
+		return [
+			{
+				name: 'Recommended',
+				groups: [
+					{
+						groupName: 'Puter AI Models',
+						modelLabels: PUTER_CURATED_MODELS.map((m) => m.name),
+					},
+				],
 			},
-			model: m.id,
-			alias: m.id,
-			supportsImages: Boolean(m.vision),
-			isRecommended: idx < 4,
-			quotaInfo: {
-				remainingFraction: 1,
-				resetTime: new Date(Date.now() + 86_400_000).toISOString(),
+		];
+	}
+
+	function buildCascadeModelConfigData(quota: PuterQuotaSnapshot) {
+		return {
+			clientModelConfigs: getModelConfigs(quota),
+			clientModelSorts: getModelSorts(),
+			defaultOverrideModelConfig: {
+				modelOrAlias: { model: DEFAULT_MODEL_ENUM },
+				versionId: 'vibeos-2026',
 			},
-		}));
+		};
+	}
+
+	function buildAvailableModelsResponse(quota: PuterQuotaSnapshot) {
+		const models: Record<string, Record<string, unknown>> = {};
+		for (let idx = 0; idx < PUTER_CURATED_MODELS.length; idx++) {
+			const m = PUTER_CURATED_MODELS[idx];
+			const enumName = `MODEL_PLACEHOLDER_M${idx + 1}`;
+			models[m.id] = {
+				displayName: m.name,
+				supportsImages: Boolean(m.vision),
+				recommended: true,
+				maxTokens: m.maxInputTokens,
+				maxOutputTokens: m.maxOutputTokens,
+				disabled: false,
+				description: `${m.provider.toUpperCase()} via Puter AI`,
+				model: enumName,
+				modelProvider: mapProviderEnum(m.provider),
+				iconDetails: PROVIDER_ICONS[m.provider] || PROVIDER_ICONS.google,
+				quotaInfo: {
+					remainingFraction: quota.remainingFraction,
+					resetTime: quota.resetTime,
+				},
+			};
+		}
+		return {
+			response: {
+				models,
+				defaultAgentModelId: PUTER_DEFAULT_MODEL,
+				agentModelSorts: [
+					{
+						displayName: 'Puter AI Models',
+						groups: [
+							{
+								displayName: 'All Models',
+								modelIds: PUTER_CURATED_MODELS.map((m) => m.id),
+							},
+						],
+					},
+				],
+			},
+		};
+	}
+
+	function buildQuotaSummaryResponse(quota: PuterQuotaSnapshot) {
+		const bucket = {
+			bucketId: 'puter-monthly-allowance',
+			displayName: quota.signedInToPuter ? 'Puter Account Monthly Allowance' : 'Puter AI Allowance',
+			description: quota.summaryText,
+			window: '30d',
+			remainingFraction: quota.remainingFraction,
+			resetTime: quota.resetTime,
+		};
+		const modelAvailabilities: Record<string, { state: string; explanation: string }> = {};
+		for (const m of PUTER_CURATED_MODELS) {
+			modelAvailabilities[m.id] = {
+				state: 'MODEL_AVAILABILITY_STATE_OPERATIONAL',
+				explanation: quota.signedInToPuter
+					? `Active (${quota.limitDisplay})`
+					: 'Available via Puter AI',
+			};
+		}
+		return {
+			response: {
+				description: quota.summaryText,
+				buckets: [bucket],
+				groups: [
+					{
+						displayName: 'Puter AI',
+						description: quota.summaryText,
+						buckets: [bucket],
+					},
+				],
+				modelAvailabilities,
+			},
+		};
 	}
 
 	async function handleRpcFetch(
@@ -567,12 +996,6 @@ function createLanguageServerBackend() {
 				jetboxSinks.add(emit);
 				emit({
 					appState: jetboxAppState,
-					userConfig: {
-						userSettings: {
-							theme: 'dark',
-							telemetryEnabled: false,
-						},
-					},
 				});
 				return () => {
 					jetboxSinks.delete(emit);
@@ -584,7 +1007,7 @@ function createLanguageServerBackend() {
 			return createServerStreamResponse(reqContentType, init?.signal, (emit) => {
 				projectSinks.add(emit);
 				emit({
-					projects: [buildProjectRecord()],
+					projectList: { projectIds: [DEFAULT_PROJECT_ID] },
 				});
 				return () => {
 					projectSinks.delete(emit);
@@ -592,48 +1015,91 @@ function createLanguageServerBackend() {
 			});
 		}
 
-		if (method === 'JetboxSubscribeToSummaries' || method === 'StreamCascadeSummariesReactiveUpdates') {
+		if (method === 'JetboxSubscribeToSummaries') {
+			return createServerStreamResponse(reqContentType, init?.signal, (emit) => {
+				jetboxSummarySinks.add(emit);
+				emit({ updates: buildAllSummariesMap(), deletes: [] });
+				return () => {
+					jetboxSummarySinks.delete(emit);
+				};
+			});
+		}
+
+		if (method === 'StreamCascadeSummariesReactiveUpdates') {
 			return createServerStreamResponse(reqContentType, init?.signal, (emit) => {
 				summarySinks.add(emit);
-				emit({ trajectorySummaries: buildAllSummariesMap() });
 				return () => {
 					summarySinks.delete(emit);
 				};
 			});
 		}
 
+		if (method === 'JetboxSubscribeToOAuthState') {
+			return createServerStreamResponse(reqContentType, init?.signal, (emit) => {
+				oauthSinks.add(emit);
+				emit({ oauthStatus: { valid: signedIn, error: '' } });
+				return () => {
+					oauthSinks.delete(emit);
+				};
+			});
+		}
+
+		if (method === 'SubscribeToMcpServerStates') {
+			return createServerStreamResponse(reqContentType, init?.signal, (emit) => {
+				mcpSinks.add(emit);
+				void readMcpServerStates().then((states) => {
+					emit({ states, isLoading: false });
+				});
+				return () => {
+					mcpSinks.delete(emit);
+				};
+			});
+		}
+
+		if (method === 'SubscribeToSidecars') {
+			return createServerStreamResponse(reqContentType, init?.signal, (emit) => {
+				emit({ sidecars: [] });
+				return () => {};
+			});
+		}
+
 		if (
-			method === 'SubscribeToSidecars' ||
 			method === 'WatchDirectory' ||
-			method === 'SubscribeToMcpServerStates' ||
 			method === 'SubscribeToPlugins' ||
 			method === 'SubscribeToAgentBrowserRequests' ||
-			method === 'SubscribeToRemoteControlLocations'
+			method === 'SubscribeToRemoteControlLocations' ||
+			method === 'StreamCascadeReactiveUpdates'
 		) {
 			return createServerStreamResponse(reqContentType, init?.signal, () => () => {});
 		}
 
-		if (method === 'StreamCascadeReactiveUpdates' || method === 'StreamAgentStateUpdates') {
-			const cascadeId = String(req.cascadeId || req.protocolVersion || '');
+		if (method === 'StreamAgentStateUpdates') {
+			const conversationId = String(req.conversationId || req.cascadeId || '');
 			return createServerStreamResponse(reqContentType, init?.signal, (emit) => {
-				let set = cascadeSinks.get(cascadeId);
+				let set = agentStateSinks.get(conversationId);
 				if (!set) {
 					set = new Set();
-					cascadeSinks.set(cascadeId, set);
+					agentStateSinks.set(conversationId, set);
 				}
 				set.add(emit);
-				const existing = cascades.get(cascadeId);
+				const existing = cascades.get(conversationId);
 				if (existing) {
+					emit(buildAgentStateUpdate(existing));
+				} else if (conversationId) {
 					emit({
-						cascadeId: existing.cascadeId,
-						trajectory: {
-							cascadeId: existing.cascadeId,
-							trajectoryId: existing.cascadeId,
-							steps: existing.steps,
-							generatorMetadata: [],
+						update: {
+							conversationId,
+							trajectoryId: conversationId,
+							status: 'CASCADE_RUN_STATUS_IDLE',
+							executableStatus: 'CASCADE_RUN_STATUS_IDLE',
+							executorLoopStatus: 'CASCADE_RUN_STATUS_IDLE',
+							fullyIdle: true,
+							mainTrajectoryUpdate: {
+								status: 'CASCADE_RUN_STATUS_IDLE',
+								fullyIdle: true,
+								stepsUpdate: { indices: [], steps: [], totalLength: 0 },
+							},
 						},
-						status: existing.status,
-						numTotalSteps: existing.steps.length,
 					});
 				}
 				return () => {
@@ -645,31 +1111,109 @@ function createLanguageServerBackend() {
 		// Unary RPCs
 		switch (method) {
 			case 'HasAuthToken':
-				return encodeUnaryResponse({ hasToken: true }, reqContentType);
-
-			case 'GetAuthStatus':
 				return encodeUnaryResponse(
 					{
-						authResult: {
-							hasValidAuth: true,
-							email: VIBEOS_DEMO_USER.email,
-							name: VIBEOS_DEMO_USER.name,
-							isGcpTos: false,
-							projectId: 'vibeos-local',
-							location: 'us-central1',
-							grantedScopes: ['openid', 'email', 'profile'],
-							userTier: {
-								id: VIBEOS_DEMO_USER.tier,
-								name: `Google AI ${VIBEOS_DEMO_USER.planLabel}`,
-								description: VIBEOS_DEMO_USER.planLabel,
-							},
-							tierDisplayName: VIBEOS_DEMO_USER.planLabel,
-						},
+						hasToken: signedIn,
+						isGcpTos: false,
+						projectId: 'vibeos-local',
+						location: 'us-central1',
+						licenseType: 'LICENSE_TYPE_CLASSIC',
 					},
 					reqContentType
 				);
 
-			case 'GetUserStatus':
+			case 'GetAuthStatus':
+				return encodeUnaryResponse(
+					{ authResult: buildAuthResult(signedIn) },
+					reqContentType
+				);
+
+			case 'AuthLogout':
+				signedIn = false;
+				activeLoginSession = null;
+				notifyOAuthState();
+				return encodeUnaryResponse({}, reqContentType);
+
+			case 'Login': {
+				const authUrl =
+					'https://accounts.google.com/o/oauth2/v2/auth' +
+					'?client_id=antigravity-vibeos' +
+					`&redirect_uri=${encodeURIComponent('antigravity://oauth-success')}` +
+					'&response_type=code' +
+					`&scope=${encodeURIComponent('openid email profile')}` +
+					'&prompt=select_account';
+				openExternal(authUrl);
+				const loginPromise = new Promise<Record<string, unknown>>((resolve) => {
+					activeLoginSession = {
+						active: true,
+						authUrl,
+						mode: 'LOGIN_SESSION_MODE_LOOPBACK',
+						resolve,
+					};
+				});
+				const result = await loginPromise;
+				return encodeUnaryResponse(result, reqContentType);
+			}
+
+			case 'GetLoginSession':
+				return encodeUnaryResponse(
+					{
+						active: Boolean(activeLoginSession?.active),
+						authUrl: activeLoginSession?.authUrl || '',
+						mode: activeLoginSession?.mode || 'LOGIN_SESSION_MODE_UNSPECIFIED',
+					},
+					reqContentType
+				);
+
+			case 'SwitchLoginToAuthCode': {
+				if (activeLoginSession) {
+					activeLoginSession.mode = 'LOGIN_SESSION_MODE_AUTH_CODE';
+					if (req.openBrowser && activeLoginSession.authUrl) {
+						openExternal(activeLoginSession.authUrl);
+					}
+				}
+				return encodeUnaryResponse(
+					{
+						active: Boolean(activeLoginSession?.active),
+						authUrl: activeLoginSession?.authUrl || '',
+						mode: activeLoginSession?.mode || 'LOGIN_SESSION_MODE_AUTH_CODE',
+					},
+					reqContentType
+				);
+			}
+
+			case 'SubmitLoginAuthCode': {
+				const code = String(req.code || '').trim();
+				if (!code) {
+					return encodeUnaryResponse(
+						{ accepted: false, retryError: 'Please enter an authorization code.' },
+						reqContentType
+					);
+				}
+				signedIn = true;
+				notifyOAuthState();
+				fireDeepLink(`antigravity://oauth-success?code=${encodeURIComponent(code)}`);
+				if (activeLoginSession?.resolve) {
+					const fn = activeLoginSession.resolve;
+					activeLoginSession = null;
+					fn({ authResult: buildAuthResult(true) });
+				}
+				return encodeUnaryResponse({ accepted: true, retryError: '' }, reqContentType);
+			}
+
+			case 'CancelLogin': {
+				if (activeLoginSession?.resolve) {
+					const fn = activeLoginSession.resolve;
+					activeLoginSession = null;
+					fn({ authResult: buildAuthResult(signedIn) });
+				} else {
+					activeLoginSession = null;
+				}
+				return encodeUnaryResponse({}, reqContentType);
+			}
+
+			case 'GetUserStatus': {
+				const quota = await fetchPuterQuotaSnapshot();
 				return encodeUnaryResponse(
 					{
 						userStatus: {
@@ -691,19 +1235,66 @@ function createLanguageServerBackend() {
 									cascadeWebSearchEnabled: true,
 									canCustomizeAppIcon: true,
 								},
-								availablePromptCredits: 100000,
-								availableFlowCredits: 100000,
+								availablePromptCredits: Math.round(quota.remainingFraction * 100000),
+								availableFlowCredits: Math.round(quota.remainingFraction * 100000),
 							},
-							cascadeModelConfigData: {
-								clientModelConfigs: getModelConfigs(),
-								defaultOverrideModelConfig: {
-									modelOrAlias: { case: 'model', value: 'claude-sonnet-4-6' },
-								},
-							},
+							cascadeModelConfigData: buildCascadeModelConfigData(quota),
 						},
 					},
 					reqContentType
 				);
+			}
+
+			case 'GetCascadeModelConfigData': {
+				const quota = await fetchPuterQuotaSnapshot();
+				return encodeUnaryResponse(buildCascadeModelConfigData(quota), reqContentType);
+			}
+
+			case 'GetCascadeModelConfigs': {
+				const quota = await fetchPuterQuotaSnapshot();
+				return encodeUnaryResponse(buildCascadeModelConfigData(quota), reqContentType);
+			}
+
+			case 'GetAvailableModels': {
+				const quota = await fetchPuterQuotaSnapshot();
+				return encodeUnaryResponse(buildAvailableModelsResponse(quota), reqContentType);
+			}
+
+			case 'ListAvailableModels': {
+				return encodeUnaryResponse(
+					{
+						models: PUTER_CURATED_MODELS.map((m) => ({
+							id: m.id,
+							label: m.name,
+						})),
+					},
+					reqContentType
+				);
+			}
+
+			case 'RetrieveUserQuotaSummary': {
+				const quota = await fetchPuterQuotaSnapshot();
+				return encodeUnaryResponse(buildQuotaSummaryResponse(quota), reqContentType);
+			}
+
+			case 'GetLoadCodeAssist': {
+				const tier = {
+					id: VIBEOS_DEMO_USER.tier,
+					name: `Puter AI ${VIBEOS_DEMO_USER.planLabel}`,
+					description: 'Powered by Puter AI in vibeOS',
+					isDefault: true,
+				};
+				return encodeUnaryResponse(
+					{
+						response: {
+							currentTier: tier,
+							allowedTiers: [tier],
+							cloudaicompanionProject: 'vibeos-local',
+						},
+					},
+					reqContentType
+				);
+			}
 
 			case 'GetLocalUserInfo':
 				return encodeUnaryResponse(
@@ -719,7 +1310,7 @@ function createLanguageServerBackend() {
 					{
 						config: {
 							sandboxAvailable: false,
-							sidecars: { enabled: false, allowAll: false },
+							sidecars: { enabled: true, allowAll: true },
 						},
 					},
 					reqContentType
@@ -741,7 +1332,17 @@ function createLanguageServerBackend() {
 				);
 
 			case 'GetMendelFlags':
-				return encodeUnaryResponse({ experimentConfig: { experiments: [] } }, reqContentType);
+				return encodeUnaryResponse(
+					{
+						experimentConfig: {
+							experiments: ENABLED_MENDEL_FLAGS.map((keyString) => ({
+								keyString,
+								disabled: false,
+							})),
+						},
+					},
+					reqContentType
+				);
 
 			case 'GetUpdateStatus':
 				return encodeUnaryResponse({ updateAvailable: false, currentVersion: '2.38.0' }, reqContentType);
@@ -768,16 +1369,44 @@ function createLanguageServerBackend() {
 			case 'FetchUserInfo':
 				return encodeUnaryResponse(
 					{
-						name: VIBEOS_DEMO_USER.name,
-						email: VIBEOS_DEMO_USER.email,
-						userTier: {
-							id: VIBEOS_DEMO_USER.tier,
-							name: `Google AI ${VIBEOS_DEMO_USER.planLabel}`,
-							description: VIBEOS_DEMO_USER.planLabel,
-						},
+						userSettings: cloudUserSettings,
 					},
 					reqContentType
 				);
+
+			case 'SetUserInfo': {
+				if (req.userSettings && typeof req.userSettings === 'object') {
+					cloudUserSettings = {
+						...cloudUserSettings,
+						...(req.userSettings as Record<string, unknown>),
+					};
+				}
+				return encodeUnaryResponse({ userSettings: cloudUserSettings }, reqContentType);
+			}
+
+			case 'GetMcpServerStates': {
+				const states = await readMcpServerStates();
+				return encodeUnaryResponse({ states, isLoading: false }, reqContentType);
+			}
+
+			case 'RefreshMcpServers': {
+				const states = await readMcpServerStates();
+				for (const sink of mcpSinks) {
+					sink({ states, isLoading: false });
+				}
+				return encodeUnaryResponse({}, reqContentType);
+			}
+
+			case 'ToggleMcpServer': {
+				const states = await readMcpServerStates();
+				for (const sink of mcpSinks) {
+					sink({ states, isLoading: false });
+				}
+				return encodeUnaryResponse({}, reqContentType);
+			}
+
+			case 'ListMcpResources':
+				return encodeUnaryResponse({ resources: [] }, reqContentType);
 
 			case 'RecordAnalyticsEvent':
 			case 'RecordError':
@@ -788,6 +1417,8 @@ function createLanguageServerBackend() {
 
 			case 'GetAllSkills':
 			case 'ListRemotePlugins':
+			case 'ListContextProviders':
+			case 'WarmUpEnvironment':
 			case 'GetAllWorkflows':
 			case 'ListMcpPrompts':
 			case 'GetSlashCommands':
@@ -796,7 +1427,10 @@ function createLanguageServerBackend() {
 				return encodeUnaryResponse({}, reqContentType);
 
 			case 'ReadProject':
-				return encodeUnaryResponse({ project: buildProjectRecord(String(req.projectId || DEFAULT_PROJECT_ID)) }, reqContentType);
+				return encodeUnaryResponse(
+					{ project: buildProjectRecord(String(req.projectId || DEFAULT_PROJECT_ID)) },
+					reqContentType
+				);
 
 			case 'GetWorkspaceInfos':
 				return encodeUnaryResponse(
@@ -924,7 +1558,10 @@ function createLanguageServerBackend() {
 				);
 
 			case 'StartCascade': {
-				const cascadeId = `vibeos-cascade-${Date.now().toString(36)}-${cascadeSeq++}`;
+				const cascadeId =
+					typeof req.cascadeId === 'string' && req.cascadeId
+						? req.cascadeId
+						: `vibeos-cascade-${Date.now().toString(36)}-${cascadeSeq++}`;
 				const now = new Date().toISOString();
 				const workspaceUri = String(
 					(Array.isArray(req.workspaceUris) && req.workspaceUris[0]) || WORKSPACE_URI
@@ -941,7 +1578,28 @@ function createLanguageServerBackend() {
 				};
 				cascades.set(cascadeId, session);
 				notifyCascadeUpdate(session);
-				return encodeUnaryResponse({ cascadeId }, reqContentType);
+				for (const sink of projectSinks) {
+					sink({ projectUpdatedId: DEFAULT_PROJECT_ID });
+				}
+				return encodeUnaryResponse(
+					{
+						cascadeId,
+						projectEnvInfo: {
+							environmentId: 'local',
+							workspaceUris: [workspaceUri],
+						},
+					},
+					reqContentType
+				);
+			}
+
+			case 'RequestAgentStatePageUpdate': {
+				const conversationId = String(req.conversationId || '');
+				const session = cascades.get(conversationId);
+				if (session) {
+					notifyCascadeUpdate(session);
+				}
+				return encodeUnaryResponse({}, reqContentType);
 			}
 
 			case 'GetCascadeTrajectory': {
@@ -1007,6 +1665,7 @@ function createLanguageServerBackend() {
 
 				const promptText = extractUserPromptText(req);
 				const model = extractRequestedModel(req);
+				const generatorModelEnum = PUTER_MODEL_TO_ENUM.get(model) || DEFAULT_MODEL_ENUM;
 				const now = new Date().toISOString();
 				if (session.steps.length === 0) {
 					session.summary = promptText.slice(0, 64);
@@ -1019,13 +1678,14 @@ function createLanguageServerBackend() {
 					userInput: {
 						items: [{ text: promptText }],
 						userResponse: promptText,
+						query: promptText,
 					},
 				});
 
 				const replyStep: CascadeStep = {
 					type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
 					status: 'CORTEX_STEP_STATUS_RUNNING',
-					metadata: { createdAt: now, generatorModel: model },
+					metadata: { createdAt: now, generatorModel: generatorModelEnum },
 					plannerResponse: {
 						response: '',
 						modifiedResponse: '',
@@ -1085,6 +1745,9 @@ function createLanguageServerBackend() {
 			case 'DeleteCascadeTrajectory': {
 				const cascadeId = String(req.cascadeId || '');
 				cascades.delete(cascadeId);
+				for (const sink of jetboxSummarySinks) {
+					sink({ updates: {}, deletes: [cascadeId] });
+				}
 				for (const sink of summarySinks) {
 					sink({ trajectorySummaries: buildAllSummariesMap() });
 				}
@@ -1124,7 +1787,28 @@ export async function launchAntigravityNative(
 
 	const sessionId = `ag-${Date.now().toString(36)}-${sessionCounter++}`;
 	const csrfToken = `vibeos-antigravity-${sessionId}`;
-	const backend = createLanguageServerBackend();
+
+	const openExternal = (url: string): void => {
+		if (!url) return;
+		if (typeof api.openBrowser === 'function') {
+			api.openBrowser(url);
+		} else {
+			api.openWebApp(url, url);
+		}
+	};
+
+	let deepLinkDispatcher: ((url: string) => void) | null = null;
+	const fireDeepLink = (url: string): void => {
+		if (deepLinkDispatcher) {
+			try {
+				deepLinkDispatcher(url);
+			} catch {
+				// Ignore listener errors.
+			}
+		}
+	};
+
+	const backend = createLanguageServerBackend(openExternal, fireDeepLink);
 
 	const iconUrl = assetUrl(ANTIGRAVITY_ICON_PATH);
 	const runtime = createElectronRuntime(api, {
@@ -1156,13 +1840,9 @@ export async function launchAntigravityNative(
 			isMaximized: () => win.isMaximized(),
 			close: () => win.close(),
 		},
-		openExternal: (url: string) => {
-			if (!url) return;
-			if (typeof api.openBrowser === 'function') {
-				api.openBrowser(url);
-			} else {
-				api.openWebApp(url, url);
-			}
+		openExternal,
+		registerDeepLinkDispatcher: (dispatcher) => {
+			deepLinkDispatcher = dispatcher;
 		},
 		handleRpcFetch: backend.handleRpcFetch,
 	});
