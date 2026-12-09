@@ -600,7 +600,8 @@ export const createXfwmEngine = (root: HTMLElement, layer: HTMLElement): XfwmEng
 			icon.setAttribute('role', 'button');
 			icon.setAttribute('aria-label', 'Window menu');
 			// xfwm4 opens the window menu from the menu button below the button.
-			icon.addEventListener('click', (event) => {
+			const openMenu = (event: MouseEvent): void => {
+				event.preventDefault();
 				event.stopPropagation();
 				const bounds = icon.getBoundingClientRect();
 				icon.closest('.vo-titlebar')?.dispatchEvent(
@@ -611,7 +612,9 @@ export const createXfwmEngine = (root: HTMLElement, layer: HTMLElement): XfwmEng
 						clientY: bounds.bottom,
 					})
 				);
-			});
+			};
+			icon.addEventListener('click', openMenu);
+			icon.addEventListener('contextmenu', openMenu);
 		}
 		relayoutWindow(element);
 	};

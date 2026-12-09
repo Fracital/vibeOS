@@ -1124,11 +1124,23 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				else modalWindows.delete(element);
 			},
 		};
-		minButton.addEventListener('click', (event) => { event.stopPropagation(); minimize(); });
-		maxButton.addEventListener('click', (event) => { event.stopPropagation(); toggleMaximize(); });
-		closeButton.addEventListener('click', (event) => { event.stopPropagation(); close(); });
-		shadeButton.addEventListener('click', (event) => { event.stopPropagation(); toggleShade(); });
-		stickButton.addEventListener('click', (event) => { event.stopPropagation(); toggleStick(); });
+		// Match xfwm4: right-clicking a titlebar button activates its action instead of opening the window menu.
+		const bindWindowButton = (button: HTMLButtonElement, action: () => void): void => {
+			button.addEventListener('click', (event) => {
+				event.stopPropagation();
+				action();
+			});
+			button.addEventListener('contextmenu', (event) => {
+				event.preventDefault();
+				event.stopPropagation();
+				action();
+			});
+		};
+		bindWindowButton(minButton, minimize);
+		bindWindowButton(maxButton, toggleMaximize);
+		bindWindowButton(closeButton, close);
+		bindWindowButton(shadeButton, toggleShade);
+		bindWindowButton(stickButton, toggleStick);
 		// the window menu's Always on Top and xfwm4's above_key share one setter
 		const setAbove = (above: boolean): void => {
 			if(alwaysOnTop === above)return;

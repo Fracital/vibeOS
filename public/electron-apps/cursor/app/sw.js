@@ -218,6 +218,18 @@ async function matchFromCaches(pathname) {
 		hit = await desktopCache.match(APP_PREFIX + 'out/vs/workbench/workbench.desktop.main.css');
 		if (hit) return hit;
 	}
+	if (
+		/\/(lockup-horizontal(?:-cursor)?-(?:dark|light)|grok-build-wordmark)\.png$/i.test(pathname)
+	) {
+		hit = await desktopCache.match(APP_PREFIX + 'out/vs/glass/browser/media/grok-build-wordmark.png');
+		if (hit) return hit;
+	}
+	if (/\/cursor_blame_logo\.svg$/i.test(pathname)) {
+		hit = await desktopCache.match(
+			APP_PREFIX + 'extensions/theme-defaults/fileicons/images/cursor_mini.svg'
+		);
+		if (hit) return hit;
+	}
 
 	return undefined;
 }
@@ -231,6 +243,8 @@ function injectPreloadIntoHtml(html, token) {
 	});
 	const importMap =
 		'<script type="importmap">{"imports":{"vscode-file://vscode-app/opt/cursor/resources/app.asar/out/vs/workbench/workbench.desktop.main.js":"/electron-apps/cursor/app/out/vs/workbench/workbench.desktop.main.js","vscode-file://vscode-app/opt/cursor/resources/app.asar/out/vs/workbench/workbench.glass.main.js":"/electron-apps/cursor/app/out/vs/workbench/workbench.desktop.main.js","vscode-file://vscode-app/opt/cursor/resources/app.asar/":"/electron-apps/cursor/app/"}}</script>';
+	const fontStyle =
+		'<style>html,body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,Roboto,Ubuntu,"Helvetica Neue",Arial,sans-serif;-webkit-font-smoothing:antialiased;}@font-face{font-family:"JetBrains Mono";font-display:swap;src:url("/electron-apps/cursor/app/out/media/jetbrains-mono-regular.ttf") format("truetype");}</style>';
 	const byokScript =
 		'<script>(function(){try{var fn=window.parent&&window.parent.__vibeosInstallCursorNetHooks;if(typeof fn==="function")fn(window);}catch(e){console.error("[vibeos/cursor-byok]",e);}})();</script>';
 	const hookScript = token
@@ -238,9 +252,11 @@ function injectPreloadIntoHtml(html, token) {
 			JSON.stringify(String(token)) +
 			'];if(typeof f==="function")f(window);}catch(e){console.error("[vibeos/electron-preload]",e);}})();</script>'
 		: '';
+	const shortcutGuardScript =
+		'<script>(function(){function s(e){var k=e.key;if(!k)return false;if(k==="F1"||k==="F3"||k==="F5")return !e.altKey;if(!(e.ctrlKey||e.metaKey)||e.altKey)return false;var l=k.toLowerCase();if(l==="c"||l==="v"||l==="x"||l==="a"||l==="z"||l==="y")return false;if(e.shiftKey)return l==="p"||l==="f"||l==="s";return l==="s"||l==="o"||l==="p"||l==="f"||l==="g"||l==="h"||l==="k"||l==="l";}function h(e){if(!e.defaultPrevented&&s(e))e.preventDefault();}function b(){window.removeEventListener("keydown",h,false);window.addEventListener("keydown",h,false);}b();window.addEventListener("load",function(){b();setTimeout(b,1500);});})();</script>';
 	// Run preload hook first so browserWindow.ts wraps fetch/wispFetch, then install cursor-byok
 	// on top so Cursor API hosts (fetch, XHR, WebSocket) are intercepted before wispFetch.
-	const injected = importMap + hookScript + byokScript;
+	const injected = importMap + fontStyle + hookScript + byokScript + shortcutGuardScript;
 	if (/<head(?:\s[^>]*)?>/i.test(out)) {
 		return out.replace(/<head(?:\s[^>]*)?>/i, (m) => m + injected);
 	}

@@ -292,7 +292,9 @@ function injectPreloadIntoHtml(html, token) {
 		'<script>(function(){try{var p=window.parent&&window.parent.__vibeosElectronPreloads;var f=p&&p[' +
 		safeToken +
 		'];if(typeof f==="function")f(window);}catch(e){console.error("[vibeos/electron-preload]",e);}})();</script>';
-	const injected = importMap + hookScript;
+	const shortcutGuardScript =
+		'<script>(function(){function s(e){var k=e.key;if(!k)return false;if(k==="F1"||k==="F3"||k==="F5")return !e.altKey;if(!(e.ctrlKey||e.metaKey)||e.altKey)return false;var l=k.toLowerCase();if(l==="c"||l==="v"||l==="x"||l==="a"||l==="z"||l==="y")return false;if(e.shiftKey)return l==="p"||l==="f"||l==="s";return l==="s"||l==="o"||l==="p"||l==="f"||l==="g"||l==="h"||l==="k"||l==="l";}function h(e){if(!e.defaultPrevented&&s(e))e.preventDefault();}function b(){window.removeEventListener("keydown",h,false);window.addEventListener("keydown",h,false);}b();window.addEventListener("load",function(){b();setTimeout(b,1500);});})();</script>';
+	const injected = importMap + hookScript + shortcutGuardScript;
 	if (/<head(?:\s[^>]*)?>/i.test(out)) {
 		return out.replace(/<head(?:\s[^>]*)?>/i, (m) => m + injected);
 	}

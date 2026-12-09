@@ -366,7 +366,6 @@ export const createWindowContextMenu = (options: WindowContextMenuOptions): Wind
 		const shaded = options.isShaded();
 		return [
 			{ label: maximized ? 'Unma_ximize' : 'Ma_ximize', sensitive: !fullscreen && (maximized || resizable), activate: options.toggleMaximize },
-			{ label: fullscreen ? 'Leave _Fullscreen' : '_Fullscreen', sensitive: fullscreen || resizable, activate: options.toggleFullscreen },
 			{ label: 'Mi_nimize', activate: options.minimize },
 			{ label: 'Minimize _Other Windows', activate: options.minimizeOthers },
 			{ label: '_Move', sensitive: !fullscreen, activate: options.move },
@@ -377,6 +376,7 @@ export const createWindowContextMenu = (options: WindowContextMenuOptions): Wind
 			{ label: '_Same as Other Windows', kind: 'radio', checked: !above, sensitive: !transient, activate: () => options.setAlwaysOnTop(false) },
 			'separator',
 			{ label: shaded ? 'Roll Window Down' : 'Roll Window Up', activate: options.toggleShade },
+			{ label: fullscreen ? 'Leave _Fullscreen' : '_Fullscreen', sensitive: fullscreen || resizable, activate: options.toggleFullscreen },
 			'separator',
 			{ label: 'Always on _Visible Workspace', kind: 'check', checked: sticky, sensitive: !transient, activate: options.toggleStick },
 			{ label: 'Move to Another _Workspace', sensitive: !transient && !sticky && !!getWorkspaces(), submenu: workspaceRows },

@@ -1894,6 +1894,48 @@ function parseJsonObjectFromBase64(rawB64: string | undefined): Record<string, u
 	}
 }
 
+function seedCursorSqliteStorage(defaults: Record<string, string>): void {
+	if (typeof localStorage === 'undefined') return;
+	const dbPaths = [
+		'/home/user/.config/Cursor/User/globalStorage/state.vscdb',
+		'/home/user/.config/cursor/User/globalStorage/state.vscdb',
+	];
+	for (const dbPath of dbPaths) {
+		const sqliteKey = `vibeos:sqlite:cursor:${dbPath}`;
+		try {
+			const raw = localStorage.getItem(sqliteKey);
+			type StoredTable = {
+				name: string;
+				columns: string[];
+				primaryKey: string | null;
+				rows: Array<Record<string, unknown>>;
+			};
+			const tables: StoredTable[] = raw ? (JSON.parse(raw) as StoredTable[]) : [];
+			let itemTable = tables.find((t) => t && typeof t.name === 'string' && t.name.toLowerCase() === 'itemtable');
+			if (!itemTable) {
+				itemTable = { name: 'ItemTable', columns: ['key', 'value'], primaryKey: 'key', rows: [] };
+				tables.push(itemTable);
+			}
+			const existingKeys = new Set(
+				itemTable.rows.map((r) => (typeof r.key === 'string' ? r.key : ''))
+			);
+			let changed = !raw;
+			for (const [k, v] of Object.entries(defaults)) {
+				if (!existingKeys.has(k)) {
+					itemTable.rows.push({ key: k, value: v });
+					existingKeys.add(k);
+					changed = true;
+				}
+			}
+			if (changed) {
+				localStorage.setItem(sqliteKey, JSON.stringify(tables));
+			}
+		} catch {
+			// Ignore malformed or restricted localStorage entries.
+		}
+	}
+}
+
 function ensureDefaultCursorSettings(): void {
 	if (typeof localStorage === 'undefined') return;
 	const storageKey = 'vibeos:electron-fs:cursor';
@@ -1901,7 +1943,8 @@ function ensureDefaultCursorSettings(): void {
 	const argvPath = '/home/user/.cursor/argv.json';
 
 	try {
-		// Seed Cursor auth keys so the official workbench recognizes Darcy Reed (Ultra) immediately.
+		// Seed Cursor auth and startup keys in both localStorage and Cursor's SQLite ItemTable
+		// so IStorageService immediately recognizes Darcy Reed (Ultra) and skips onboarding.
 		const authDefaults: Record<string, string> = {
 			'cursorAuth/accessToken': SYNTHETIC_ACCESS_TOKEN,
 			'cursorAuth/refreshToken': SYNTHETIC_REFRESH_TOKEN,
@@ -1910,12 +1953,17 @@ function ensureDefaultCursorSettings(): void {
 			'cursorAuth/stripeMembershipType': 'ultra',
 			'cursorAuth/stripeSubscriptionStatus': 'active',
 			'cursorAuth/onboardingDate': '2026-11-25T00:00:00.000Z',
+			'cursor/userWindowRestorationPreference': 'lastUsedWindows',
+			'cursor/glass.firstLaunchSplashShown': 'true',
+			'workbench.contrib.onboarding.browser.gettingStarted.contribution.ts.firsttime': 'false',
+			'workbench.welcomePage.walkthroughs.seen': 'true',
 		};
 		for (const [k, v] of Object.entries(authDefaults)) {
 			if (!localStorage.getItem(k)) {
 				localStorage.setItem(k, v);
 			}
 		}
+		seedCursorSqliteStorage(authDefaults);
 
 		const raw = localStorage.getItem(storageKey);
 		const parsed: { dirs?: string[]; files?: Record<string, string> } = raw ? JSON.parse(raw) : {};
@@ -1938,6 +1986,7 @@ function ensureDefaultCursorSettings(): void {
 			'/home/user/.config',
 			'/home/user/.config/Cursor',
 			'/home/user/.config/Cursor/User',
+			'/home/user/.config/Cursor/User/globalStorage',
 		]) {
 			if (!dirs.has(dir)) {
 				dirs.add(dir);
@@ -1951,6 +2000,9 @@ function ensureDefaultCursorSettings(): void {
 				JSON.stringify(
 					{
 						'window.titleBarStyle': 'native',
+						'workbench.startupEditor': 'none',
+						'editor.fontFamily':
+							"'JetBrains Mono', 'Jetbrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
 						'security.workspace.trust.enabled': false,
 						'security.workspace.trust.startupPrompt': 'never',
 						'security.workspace.trust.banner': 'never',
@@ -2051,7 +2103,7 @@ export async function launchCursor(
 			},
 		};
 
-		const argv: string[] = [workspaceDir];
+		const argv: string[] = ['--classic', workspaceDir];
 		if (options.file) argv.push(options.file);
 
 		const session = bootAsarArchive(captureApi, archive, {

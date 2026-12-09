@@ -4,6 +4,66 @@
 (function () {
   'use strict';
 
+  // Virtualize document.cookie with an in-memory jar so cross-site iframes
+  // (e.g. isolated runner origin inside the desktop host in Firefox) never reject cookies
+  // and ion-dist can freely read/write org, sidebar, and theme preferences.
+  (function installVirtualCookieJar() {
+    var jar = new Map();
+    jar.set('lastActiveOrg', '00000000-0000-4000-8000-0000000000a1');
+    jar.set('user-sidebar-visible-on-load', 'true');
+    jar.set('user-sidebar-pinned', 'true');
+    jar.set('CH-prefers-color-scheme', 'dark');
+
+    function readJar() {
+      var parts = [];
+      jar.forEach(function (v, k) {
+        parts.push(k + '=' + v);
+      });
+      return parts.join('; ');
+    }
+
+    function writeJar(raw) {
+      var str = String(raw == null ? '' : raw);
+      var segments = str.split(';');
+      var pair = (segments[0] || '').trim();
+      var eq = pair.indexOf('=');
+      if (eq <= 0) return;
+      var name = pair.slice(0, eq).trim();
+      var value = pair.slice(eq + 1).trim();
+      var expired = false;
+      for (var i = 1; i < segments.length; i++) {
+        var attr = segments[i].trim();
+        var lower = attr.toLowerCase();
+        if (lower.indexOf('max-age=') === 0) {
+          var maxAge = parseInt(attr.slice(8), 10);
+          if (!isNaN(maxAge) && maxAge <= 0) expired = true;
+        } else if (lower.indexOf('expires=') === 0) {
+          var ts = Date.parse(attr.slice(8));
+          if (!isNaN(ts) && ts <= Date.now()) expired = true;
+        }
+      }
+      if (expired || value === '[removed]') {
+        jar.delete(name);
+      } else {
+        jar.set(name, value);
+      }
+    }
+
+    var desc = {
+      configurable: true,
+      enumerable: true,
+      get: readJar,
+      set: writeJar,
+    };
+    try {
+      Object.defineProperty(Document.prototype, 'cookie', desc);
+    } catch (_) {
+      try {
+        Object.defineProperty(document, 'cookie', desc);
+      } catch (__) {}
+    }
+  })();
+
   var params = new URLSearchParams(location.search);
   var sessionId = params.get('session') || '';
   var host = null;

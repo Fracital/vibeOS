@@ -172,7 +172,7 @@ export const CLAUDE_DEMO_MODELS = [
 		name: 'Sonnet 4.6',
 		display_name: 'Sonnet 4.6',
 		description: 'Balanced speed and intelligence via Puter AI',
-		section: 'primary',
+		section: 'main',
 		context_window: 1_000_000,
 		puter_model: 'claude-sonnet-4-6',
 	},
@@ -182,7 +182,7 @@ export const CLAUDE_DEMO_MODELS = [
 		name: 'Opus 4.8',
 		display_name: 'Opus 4.8',
 		description: 'Flagship deep reasoning via Puter AI',
-		section: 'primary',
+		section: 'main',
 		context_window: 1_000_000,
 		puter_model: 'claude-opus-4-8',
 	},
@@ -192,7 +192,7 @@ export const CLAUDE_DEMO_MODELS = [
 		name: 'Opus 4.7',
 		display_name: 'Opus 4.7',
 		description: 'Deep reasoning via Puter AI',
-		section: 'primary',
+		section: 'main',
 		context_window: 1_000_000,
 		puter_model: 'claude-opus-4-7',
 	},
@@ -202,7 +202,7 @@ export const CLAUDE_DEMO_MODELS = [
 		name: 'Opus 4.6',
 		display_name: 'Opus 4.6',
 		description: 'High-capability reasoning via Puter AI',
-		section: 'primary',
+		section: 'main',
 		context_window: 1_000_000,
 		puter_model: 'claude-opus-4-6',
 	},
@@ -212,7 +212,7 @@ export const CLAUDE_DEMO_MODELS = [
 		name: 'Haiku 4.5',
 		display_name: 'Haiku 4.5',
 		description: 'Fast everyday assistant via Puter AI',
-		section: 'primary',
+		section: 'main',
 		context_window: 200_000,
 		puter_model: 'claude-haiku-4-5-20251001',
 	},
@@ -227,6 +227,7 @@ export const CLAUDE_DEMO_BOOTSTRAP = {
 	active_plan: 'ultra' as const,
 	billing_type: 'stripe_subscription' as const,
 	rate_limit_tier: 'default_claude_max_20x' as const,
+	classic_mode_available: true,
 	model_selector_config: [
 		{
 			id: 'chat',
@@ -273,6 +274,8 @@ interface StoredChatMessage {
 	uuid: string;
 	sender: 'human' | 'assistant';
 	text: string;
+	content: Array<{ type: 'text'; text: string }>;
+	parent_message_uuid: string;
 	created_at: string;
 	updated_at: string;
 	index: number;
@@ -283,6 +286,7 @@ interface StoredConversation {
 	name: string;
 	summary: string;
 	model: string;
+	current_leaf_message_uuid: string | null;
 	created_at: string;
 	updated_at: string;
 	chat_messages: StoredChatMessage[];
@@ -338,6 +342,7 @@ function getOrCreateConversation(convId: string, model?: string): StoredConversa
 			name: 'New Chat',
 			summary: '',
 			model: model || CLAUDE_DEFAULT_MODEL,
+			current_leaf_message_uuid: null,
 			created_at: now,
 			updated_at: now,
 			chat_messages: [],
@@ -390,6 +395,20 @@ async function handleClaudeConversationCompletion(
 ): Promise<Response> {
 	const body = parseJsonBody(init?.body);
 	const prompt = typeof body.prompt === 'string' ? body.prompt : '';
+	const renderingMode = typeof body.rendering_mode === 'string' ? body.rendering_mode : '';
+	const turnUuids =
+		body.turn_message_uuids && typeof body.turn_message_uuids === 'object'
+			? (body.turn_message_uuids as Record<string, unknown>)
+			: null;
+	const humanMsgUuid =
+		typeof turnUuids?.human_message_uuid === 'string' && turnUuids.human_message_uuid.trim()
+			? turnUuids.human_message_uuid.trim()
+			: makeUuid();
+	const msgUuid =
+		typeof turnUuids?.assistant_message_uuid === 'string' &&
+		turnUuids.assistant_message_uuid.trim()
+			? turnUuids.assistant_message_uuid.trim()
+			: makeUuid();
 	const requestedModel =
 		typeof body.model === 'string' && body.model.trim()
 			? body.model.trim()
@@ -397,19 +416,24 @@ async function handleClaudeConversationCompletion(
 	const puterModel = resolveClaudePuterModel(requestedModel);
 
 	const conv = getOrCreateConversation(convId, requestedModel);
+	const prevLeaf =
+		conv.current_leaf_message_uuid ?? '00000000-0000-4000-8000-000000000000';
 	const now = new Date().toISOString();
 	if (prompt) {
 		if (conv.chat_messages.length === 0) {
 			conv.name = prompt.slice(0, 60);
 		}
 		conv.chat_messages.push({
-			uuid: makeUuid(),
+			uuid: humanMsgUuid,
 			sender: 'human',
 			text: prompt,
+			content: [{ type: 'text', text: prompt }],
+			parent_message_uuid: prevLeaf,
 			created_at: now,
 			updated_at: now,
 			index: conv.chat_messages.length,
 		});
+		conv.current_leaf_message_uuid = humanMsgUuid;
 	}
 
 	const history: PuterMessage[] = conv.chat_messages.map((m) => ({
@@ -424,14 +448,17 @@ async function handleClaudeConversationCompletion(
 		const replyText = await puterChat(history, { model: puterModel, stream: false });
 		const doneAt = new Date().toISOString();
 		const assistantMsg: StoredChatMessage = {
-			uuid: makeUuid(),
+			uuid: msgUuid,
 			sender: 'assistant',
 			text: replyText,
+			content: [{ type: 'text', text: replyText }],
+			parent_message_uuid: humanMsgUuid,
 			created_at: doneAt,
 			updated_at: doneAt,
 			index: conv.chat_messages.length,
 		};
 		conv.chat_messages.push(assistantMsg);
+		conv.current_leaf_message_uuid = msgUuid;
 		conv.updated_at = doneAt;
 		return jsonResponse({
 			id: assistantMsg.uuid,
@@ -443,7 +470,6 @@ async function handleClaudeConversationCompletion(
 	}
 
 	const encoder = new TextEncoder();
-	const msgUuid = makeUuid();
 
 	const stream = new ReadableStream<Uint8Array>({
 		async start(controller) {
@@ -459,9 +485,11 @@ async function handleClaudeConversationCompletion(
 					type: 'message_start',
 					message: {
 						id: msgUuid,
+						uuid: msgUuid,
 						type: 'message',
 						role: 'assistant',
 						model: requestedModel,
+						parent_uuid: humanMsgUuid,
 						content: [],
 					},
 				});
@@ -476,13 +504,15 @@ async function handleClaudeConversationCompletion(
 					stream: true,
 					onChunk(delta) {
 						if (!delta) return;
-						emitSse('completion', {
-							type: 'completion',
-							id: msgUuid,
-							completion: delta,
-							stop_reason: null,
-							model: requestedModel,
-						});
+						if (renderingMode !== 'messages') {
+							emitSse('completion', {
+								type: 'completion',
+								id: msgUuid,
+								completion: delta,
+								stop_reason: null,
+								model: requestedModel,
+							});
+						}
 						emitSse('content_block_delta', {
 							type: 'content_block_delta',
 							index: 0,
@@ -496,10 +526,13 @@ async function handleClaudeConversationCompletion(
 					uuid: msgUuid,
 					sender: 'assistant',
 					text: fullText,
+					content: [{ type: 'text', text: fullText }],
+					parent_message_uuid: humanMsgUuid,
 					created_at: doneAt,
 					updated_at: doneAt,
 					index: conv.chat_messages.length,
 				});
+				conv.current_leaf_message_uuid = msgUuid;
 				conv.updated_at = doneAt;
 
 				emitSse('content_block_stop', {
@@ -552,6 +585,32 @@ function isClaudeApiHost(parsed: URL): boolean {
 }
 
 export async function handleClaudeDesktopApiFetch(
+	url: string,
+	init?: RequestInit
+): Promise<Response | null> {
+	const res = await handleClaudeDesktopApiFetchInner(url, init);
+	if (res && typeof window !== 'undefined') {
+		const method = (init?.method ?? 'GET').toUpperCase();
+		let pathname = url;
+		try {
+			pathname = new URL(url, location.href).pathname;
+		} catch {
+			// Keep raw url string.
+		}
+		window.__vibeosClaudeApiLog = window.__vibeosClaudeApiLog || [];
+		if (window.__vibeosClaudeApiLog.length < 250) {
+			window.__vibeosClaudeApiLog.push({
+				method,
+				path: pathname,
+				status: res.status,
+				fallback: false,
+			});
+		}
+	}
+	return res;
+}
+
+async function handleClaudeDesktopApiFetchInner(
 	url: string,
 	init?: RequestInit
 ): Promise<Response | null> {
@@ -650,6 +709,11 @@ export async function handleClaudeDesktopApiFetch(
 	if (/^\/api\/organizations\/[^/]+\/overage_spend_limit$/i.test(pathname)) {
 		return jsonResponse({ enabled: false, monthly_credit_limit: 0 });
 	}
+	if (/^\/api\/organizations\/[^/]+\/dust\/generate_session_title$/i.test(pathname)) {
+		const body = parseJsonBody(init?.body);
+		const first = typeof body.first_session_message === 'string' ? body.first_session_message.trim() : '';
+		return jsonResponse({ title: first ? first.slice(0, 60) : 'New Chat' });
+	}
 	if (/^\/api\/organizations\/[^/]+\/chat_conversations_v2$/i.test(pathname)) {
 		const list = Array.from(demoConversations.values()).sort((a, b) =>
 			b.updated_at.localeCompare(a.updated_at)
@@ -674,6 +738,21 @@ export async function handleClaudeDesktopApiFetch(
 				model: CLAUDE_DEFAULT_MODEL,
 			}
 		);
+	}
+
+	// Chat conversation title endpoint.
+	const titleMatch = pathname.match(
+		/^\/api\/organizations\/[^/]+\/chat_conversations\/([^/]+)\/title$/i
+	);
+	if (method === 'POST' && titleMatch) {
+		const convId = decodeURIComponent(titleMatch[1]);
+		const body = parseJsonBody(init?.body);
+		const conv = getOrCreateConversation(convId);
+		const content = typeof body.message_content === 'string' ? body.message_content.trim() : '';
+		if (content && (conv.name === 'New Chat' || !conv.name)) {
+			conv.name = content.slice(0, 60);
+		}
+		return jsonResponse({ title: conv.name || 'New Chat' });
 	}
 
 	// Chat conversation completion streaming endpoint.
@@ -1225,7 +1304,45 @@ async function attachClaudeAsarPort(worker: ServiceWorker, archive: AsarArchive)
 		if (msg.type === 'vibeos-claude-asar-read' && typeof msg.id === 'number') {
 			const relPath = String(msg.relPath || '').replace(/^\/+/, '');
 			try {
-				const bytes = archive.readFile(relPath);
+				let bytes = archive.readFile(relPath);
+				// Prevent ion-dist from treating our vibeOS app window iframe as a frameless
+				// embedded widget (which suppresses DesktopFrame, the sidebar, and Cmd+K).
+				if (/^assets\/v1\/shared-0-[^/]+\.js$/i.test(relPath)) {
+					const text = new TextDecoder('utf-8').decode(bytes);
+					const patched = text.replace('return window.self!==window.top', 'return!1');
+					if (patched !== text) {
+						bytes = new TextEncoder().encode(patched);
+					}
+				}
+				// Route Chat submissions through standard /api/organizations/.../chat_conversations
+				// + /completion SSE instead of Electron-only LocalSessions IPC.
+				if (/^assets\/v1\/shared-37-[^/]+\.js$/i.test(relPath)) {
+					const text = new TextDecoder('utf-8').decode(bytes);
+					const target =
+						'var Ek={agentRouteType:{type:"new"},isLocalAgentModeContext:!0,isCCDRoute:!1,currentCCDSessionId:null,isCCDLocalSession:!1}';
+					const replacement =
+						'var Ek={agentRouteType:null,isLocalAgentModeContext:!1,isCCDRoute:!1,currentCCDSessionId:null,isCCDLocalSession:!1}';
+					const patched = text.replace(target, replacement);
+					if (patched !== text) {
+						bytes = new TextEncoder().encode(patched);
+					}
+				}
+				// Mount the bundled chat conversation view at /chat/$conversationUuid inside
+				// the sidebar layout instead of redirecting back to /new?surface=cowork.
+				if (/^assets\/v1\/index-[^/]+\.js$/i.test(relPath)) {
+					const text = new TextDecoder('utf-8').decode(bytes);
+					const targetRoute = 'withSidebar:[n,...r?[r]:[],t("chat/$uuid"),';
+					const replacementRoute =
+						'withSidebar:[n,...r?[r]:[],Ax({getParentRoute:()=>aQ,path:"chat/$conversationUuid",component:PY("CicSidepanelChatRoute"),staticData:{titleCarriesUserContent:!0,appNameIsPageH1:!0}}),';
+					const targetGuard =
+						'if(n==="cowork")return J0($,0)?K0($,0,k(Rf,{to:Dw})):$[0];if(n==="pending")return J0($,1)?K0($,1,k(aI,{})):$[1];';
+					const patched = text
+						.replace(targetRoute, replacementRoute)
+						.replace(targetGuard, '');
+					if (patched !== text) {
+						bytes = new TextEncoder().encode(patched);
+					}
+				}
 				// Copy into a standalone ArrayBuffer so we can zero-copy transfer it to the SW.
 				const copy = new Uint8Array(bytes.byteLength);
 				copy.set(bytes);
@@ -1294,24 +1411,6 @@ export async function launchClaudeDesktop(
 		sessionId,
 		async handleApiFetch(url: string, init?: RequestInit): Promise<Response> {
 			const res = await handleClaudeDesktopApiFetch(url, init);
-			const method = (init?.method ?? 'GET').toUpperCase();
-			let pathname = url;
-			try {
-				pathname = new URL(url, location.href).pathname;
-			} catch {
-				// Keep raw url string.
-			}
-			if (typeof window !== 'undefined') {
-				window.__vibeosClaudeApiLog = window.__vibeosClaudeApiLog || [];
-				if (window.__vibeosClaudeApiLog.length < 250) {
-					window.__vibeosClaudeApiLog.push({
-						method,
-						path: pathname,
-						status: res ? res.status : 200,
-						fallback: !res,
-					});
-				}
-			}
 			return res ?? jsonResponse({});
 		},
 	};

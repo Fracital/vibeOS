@@ -218,7 +218,50 @@ async function launchIdeInRunner(
 	}
 }
 
+function shouldPreventBrowserShortcut(event: KeyboardEvent): boolean {
+	const key = event.key;
+	if (!key) return false;
+	if (key === 'F1' || key === 'F3' || key === 'F5') {
+		return !event.altKey;
+	}
+	const mod = event.ctrlKey || event.metaKey;
+	if (!mod || event.altKey) return false;
+	const lower = key.toLowerCase();
+	// Keep standard clipboard and edit defaults (Ctrl+C/V/X/A/Z/Y) intact in text inputs.
+	if (lower === 'c' || lower === 'v' || lower === 'x' || lower === 'a' || lower === 'z' || lower === 'y') {
+		return false;
+	}
+	if (event.shiftKey) {
+		return lower === 'p' || lower === 'f' || lower === 's';
+	}
+	return (
+		lower === 's' ||
+		lower === 'o' ||
+		lower === 'p' ||
+		lower === 'f' ||
+		lower === 'g' ||
+		lower === 'h' ||
+		lower === 'k' ||
+		lower === 'l'
+	);
+}
+
+function installRunnerBrowserShortcutGuard(): () => void {
+	const onBubbleKeyDown = (event: KeyboardEvent): void => {
+		if (!event.defaultPrevented && shouldPreventBrowserShortcut(event)) {
+			event.preventDefault();
+		}
+	};
+	const bindLast = (): void => {
+		window.removeEventListener('keydown', onBubbleKeyDown, false);
+		window.addEventListener('keydown', onBubbleKeyDown, false);
+	};
+	bindLast();
+	return bindLast;
+}
+
 export function bootIdeRunnerClient(): void {
+	const rebindShortcutGuard = installRunnerBrowserShortcutGuard();
 	const params = new URLSearchParams(location.search);
 	const appParam = params.get('app') || '';
 	const sessionId = params.get('session') || '';
@@ -320,6 +363,7 @@ export function bootIdeRunnerClient(): void {
 		void launchIdeInRunner(adapterApi, payload.appId, payload.options)
 			.then(() => {
 				status.launched = true;
+				rebindShortcutGuard();
 			})
 			.catch((err) => {
 				status.error = err instanceof Error ? err.message : String(err);

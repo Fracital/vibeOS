@@ -1,6 +1,8 @@
 // Puter AI backend and API fetch interceptor for vibeOS AI Electron apps.
-// Routes Anthropic, OpenAI, and Gemini API calls through Puter.js v2 when no
-// user-supplied API key is configured.
+// Routes Anthropic, OpenAI, and Gemini API calls through Puter.js v2 (tunneled
+// over Stomp/Wisp so puter.com works even behind restrictive network filters)
+// when no user-supplied API key is configured.
+import { wispFetch } from './wispNet';
 
 export const VIBEOS_DEMO_USER = {
 	name: 'Darcy Reed',
@@ -268,34 +270,70 @@ export function loadPuterSdk(): Promise<PuterAiApi> {
 		};
 
 		const existingScript = document.querySelector<HTMLScriptElement>(
-			`script[src="${PUTER_SDK_URL}"]`
+			`script[data-vibeos-puter-sdk="1"], script[src="${PUTER_SDK_URL}"]`
 		);
 		if (existingScript) {
 			waitForGlobal();
 			return;
 		}
 
-		const script = document.createElement('script');
-		script.src = PUTER_SDK_URL;
-		script.async = true;
-		script.crossOrigin = 'anonymous';
-		script.addEventListener('load', () => {
-			waitForGlobal();
-		});
-		script.addEventListener('error', () => {
-			finishError(
-				'Failed to load Puter AI SDK (https://js.puter.com/v2/). Check network connectivity or content blockers.'
-			);
-		});
+		// Ensure Puter's own api.puter.com calls route through Stomp/Wisp too.
+		installPuterFetchInterceptor(window);
 
 		const timer = globalThis.setTimeout(() => {
 			finishError('Timed out loading Puter AI SDK (https://js.puter.com/v2/).');
 		}, PUTER_LOAD_TIMEOUT_MS);
 
-		script.addEventListener('load', () => globalThis.clearTimeout(timer), { once: true });
-		script.addEventListener('error', () => globalThis.clearTimeout(timer), { once: true });
+		const attachScript = (src: string, revokeUrl?: string): void => {
+			const script = document.createElement('script');
+			script.dataset.vibeosPuterSdk = '1';
+			script.src = src;
+			script.async = true;
+			if (!revokeUrl) script.crossOrigin = 'anonymous';
+			script.addEventListener(
+				'load',
+				() => {
+					globalThis.clearTimeout(timer);
+					if (revokeUrl) URL.revokeObjectURL(revokeUrl);
+					waitForGlobal();
+				},
+				{ once: true }
+			);
+			script.addEventListener(
+				'error',
+				() => {
+					if (revokeUrl) URL.revokeObjectURL(revokeUrl);
+					if (revokeUrl) {
+						// Blob injection failed; try direct URL fallback.
+						attachScript(PUTER_SDK_URL);
+						return;
+					}
+					globalThis.clearTimeout(timer);
+					finishError(
+						'Failed to load Puter AI SDK (https://js.puter.com/v2/). Check network connectivity or content blockers.'
+					);
+				},
+				{ once: true }
+			);
+			(document.head ?? document.documentElement).appendChild(script);
+		};
 
-		(document.head ?? document.documentElement).appendChild(script);
+		// Fetch Puter.js v2 through Stomp/Wisp first so it bypasses network filters.
+		void wispFetch(PUTER_SDK_URL)
+			.then(async (resp) => {
+				if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+				const code = await resp.text();
+				if (!code || code.length < 256) throw new Error('Empty Puter SDK response');
+				if (settled) return;
+				const blobUrl = URL.createObjectURL(
+					new Blob([code], { type: 'application/javascript; charset=utf-8' })
+				);
+				attachScript(blobUrl, blobUrl);
+			})
+			.catch(() => {
+				if (settled) return;
+				attachScript(PUTER_SDK_URL);
+			});
 	});
 
 	return puterLoadPromise;
@@ -398,7 +436,9 @@ export async function listPuterModels(forceRefresh = false): Promise<PuterModelI
 		}
 
 		try {
-			const resp = await fetch(PUTER_MODELS_DETAILS_URL);
+			const resp = await wispFetch(PUTER_MODELS_DETAILS_URL).catch(() =>
+				fetch(PUTER_MODELS_DETAILS_URL)
+			);
 			if (resp.ok) {
 				const raw: unknown = await resp.json();
 				const normalized = normalizeRawModelList(raw);
@@ -1067,6 +1107,14 @@ export function installPuterFetchInterceptor(targetWindow?: Window): () => void 
 			const intercepted = await handlePuterApiFetch(urlStr, effectiveInit);
 			if (intercepted) {
 				return intercepted;
+			}
+			// Route Puter.js SDK traffic (*.puter.com) over Stomp/Wisp with direct fallback.
+			if (/^https?:\/\/(?:[^/]+\.)?puter\.com(?:\/|$)/i.test(urlStr)) {
+				try {
+					return await wispFetch(urlStr, effectiveInit);
+				} catch {
+					return originalFetch(input, init);
+				}
 			}
 		}
 

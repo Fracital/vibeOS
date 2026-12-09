@@ -2025,11 +2025,60 @@ export class BrowserWindow extends EventEmitterShim {
 				}
 			};
 
+			const shouldBlockBrowserShortcut = (event: KeyboardEvent): boolean => {
+				const key = event.key;
+				if (!key) return false;
+				if (key === 'F1' || key === 'F3' || key === 'F5') {
+					return !event.altKey;
+				}
+				const mod = event.ctrlKey || event.metaKey;
+				if (!mod || event.altKey) return false;
+				const lower = key.toLowerCase();
+				// Keep standard clipboard and edit defaults (Ctrl+C/V/X/A/Z/Y) intact in text inputs.
+				if (lower === 'c' || lower === 'v' || lower === 'x' || lower === 'a' || lower === 'z' || lower === 'y') {
+					return false;
+				}
+				if (event.shiftKey) {
+					return lower === 'p' || lower === 'f' || lower === 's';
+				}
+				return (
+					lower === 's' ||
+					lower === 'o' ||
+					lower === 'p' ||
+					lower === 'f' ||
+					lower === 'g' ||
+					lower === 'h' ||
+					lower === 'k' ||
+					lower === 'l'
+				);
+			};
+
+			// Bubble-phase listener without stopPropagation: the IDE's own keybinding handlers
+			// run first with defaultPrevented === false, and this blocks the host browser's
+			// Save Page / Print / Open / Find dialogs afterward.
+			const onBubbleKeyDown = (event: KeyboardEvent): void => {
+				if (!event.defaultPrevented && shouldBlockBrowserShortcut(event)) {
+					event.preventDefault();
+				}
+			};
+			const rebindBubbleKeyDown = (): void => {
+				try {
+					cw?.removeEventListener('keydown', onBubbleKeyDown, false);
+					cw?.addEventListener('keydown', onBubbleKeyDown, false);
+				} catch {
+					// Ignore if iframe navigated away.
+				}
+			};
+			rebindBubbleKeyDown();
+			const rebindTimer = window.setTimeout(rebindBubbleKeyDown, 1500);
+
 			doc.addEventListener('pointermove', updateSharedCursor, { passive: true });
 			doc.addEventListener('mousedown', updateSharedCursor, { passive: true });
 			doc.addEventListener('contextmenu', onContextMenu);
 			activeCleanup = () => {
+				window.clearTimeout(rebindTimer);
 				try {
+					cw?.removeEventListener('keydown', onBubbleKeyDown, false);
 					doc?.removeEventListener('pointermove', updateSharedCursor);
 					doc?.removeEventListener('mousedown', updateSharedCursor);
 					doc?.removeEventListener('contextmenu', onContextMenu);
