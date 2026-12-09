@@ -41,10 +41,17 @@ interface Pixmap {
 	width: number;
 	height: number;
 }
+export interface XfwmCornerRadii {
+	tl: number;
+	tr: number;
+	br: number;
+	bl: number;
+}
 export interface LoadedXfwmTheme {
 	name: XfwmThemeName;
 	rc: Map<string, string>;
 	images: Map<string, Pixmap>;
+	radii: XfwmCornerRadii;
 }
 type ButtonName = 'menu' | 'stick' | 'shade' | 'hide' | 'maximize' | 'close';
 const buttonLetters: Record<string, ButtonName> = {
@@ -121,6 +128,53 @@ const preloadThemeButtons = (loaded: LoadedXfwmTheme | null): void => {
 	}
 };
 
+const detectCornerRadius = (pixmap: Pixmap | undefined, corner: 'tl' | 'tr' | 'bl' | 'br'): Promise<number> => {
+	if (!pixmap || typeof document === 'undefined' || typeof Image === 'undefined') return Promise.resolve(0);
+	const { width, height, url } = pixmap;
+	if (width <= 0 || height <= 0) return Promise.resolve(0);
+	return new Promise((resolve) => {
+		const img = new Image();
+		img.onload = () => {
+			try {
+				const canvas = document.createElement('canvas');
+				canvas.width = width;
+				canvas.height = height;
+				const ctx = canvas.getContext('2d', { willReadFrequently: true });
+				if (!ctx) {
+					resolve(0);
+					return;
+				}
+				ctx.drawImage(img, 0, 0);
+				const data = ctx.getImageData(0, 0, width, height).data;
+				const y = corner === 'tl' || corner === 'tr' ? 0 : height - 1;
+				const fromLeft = corner === 'tl' || corner === 'bl';
+				const limit = Math.min(width, height);
+				let radius = 0;
+				for (let i = 0; i < limit; i++) {
+					const x = fromLeft ? i : width - 1 - i;
+					const alpha = data[(y * width + x) * 4 + 3];
+					if (alpha < 128) radius++;
+					else break;
+				}
+				resolve(radius);
+			} catch {
+				resolve(0);
+			}
+		};
+		img.onerror = () => resolve(0);
+		img.src = url;
+	});
+};
+const detectThemeRadii = async (images: Map<string, Pixmap>): Promise<XfwmCornerRadii> => {
+	const [tl, tr, br, bl] = await Promise.all([
+		detectCornerRadius(images.get('top-left-active'), 'tl'),
+		detectCornerRadius(images.get('top-right-active'), 'tr'),
+		detectCornerRadius(images.get('bottom-right-active'), 'br'),
+		detectCornerRadius(images.get('bottom-left-active'), 'bl'),
+	]);
+	return { tl, tr, br, bl };
+};
+
 const loadImage = (url: string): Promise<Pixmap | null> =>
 	new Promise((resolve) => {
 		const image = new Image();
@@ -192,7 +246,8 @@ export const loadXfwmTheme = (name: XfwmThemeName): Promise<LoadedXfwmTheme | nu
 						images.set(part, { url, width, height });
 					}
 					if (!images.has('title-3-active')) throw new Error('xfwm4 theme has no title-3-active image');
-					const loadedTheme: LoadedXfwmTheme = { name, rc, images };
+					const radii = await detectThemeRadii(images);
+					const loadedTheme: LoadedXfwmTheme = { name, rc, images, radii };
 					preloadThemeButtons(loadedTheme);
 					return loadedTheme;
 				} catch (error) {
@@ -220,7 +275,8 @@ export const loadXfwmTheme = (name: XfwmThemeName): Promise<LoadedXfwmTheme | nu
 						if (image) images.set(item, image);
 					});
 					if (!images.has('title-3-active')) throw new Error('xfwm4 theme has no title-3-active image');
-					const loadedTheme: LoadedXfwmTheme = { name, rc, images };
+					const radii = await detectThemeRadii(images);
+					const loadedTheme: LoadedXfwmTheme = { name, rc, images, radii };
 					preloadThemeButtons(loadedTheme);
 					return loadedTheme;
 				} catch (error) {
@@ -251,11 +307,14 @@ const rcBool = (theme: LoadedXfwmTheme, key: string, fallback: boolean): boolean
 	const option = channelOption(key);
 	return typeof option === 'boolean' ? option : fallback;
 };
-// getTitleShadow: "false" is none, "under" draws one shadow below right, anything else a frame.
+// getTitleShadow (xfwm4 src/settings.c): "true" and "under" draw one shadow below right;
+// "frame" draws a 4-way outline; "false" or anything else draws none.
 const rcShadow = (theme: LoadedXfwmTheme, key: string): 'none' | 'under' | 'frame' => {
 	const option = channelOption(key);
 	const value = (theme.rc.get(key) ?? (typeof option === 'string' ? option : 'false')).toLowerCase();
-	return value === 'false' ? 'none' : value === 'under' ? 'under' : 'frame';
+	if (value === 'frame') return 'frame';
+	if (value === 'true' || value === 'under') return 'under';
+	return 'none';
 };
 const rcColor = (theme: LoadedXfwmTheme, key: string, fallback: string): string => {
 	const value = theme.rc.get(key) ?? '';
@@ -336,13 +395,11 @@ export const createXfwmEngine = (root: HTMLElement, layer: HTMLElement): XfwmEng
 	};
 	const titleFont = () => {
 		const raw = xfconf.getProperty('xfwm4', '/general/title_font');
-		const isPixmapDefault = Boolean(theme && raw === xfconfDefaults.xfwm4['/general/title_font']);
-		const font = parseFontName(isPixmapDefault ? 'Sans Bold 9' : raw);
+		const font = parseFontName(raw);
 		const dpi = xfconf.getProperty('xsettings', '/Xft/DPI');
-		// vibeOS draws the Default 10 pt title at 14px; pixmap themes (Arc) use standard Pango pt-to-px.
-		const px = isPixmapDefault
-			? Math.round(font.size * ((dpi > 0 ? dpi : 96) / 72) * 10) / 10
-			: Math.round(font.size * 1.4 * ((dpi > 0 ? dpi : 96) / 96) * 10) / 10;
+		// Standard Pango pt-to-px conversion across all themes and fonts so switching themes
+		// or updating /general/title_font never jumps to a different font or scale.
+		const px = Math.round(font.size * ((dpi > 0 ? dpi : 96) / 72) * 10) / 10;
 		return { ...font, px, css: `${font.italic ? 'italic ' : ''}${font.weight} ${px}px ${font.cssFamily}` };
 	};
 
@@ -381,6 +438,10 @@ export const createXfwmEngine = (root: HTMLElement, layer: HTMLElement): XfwmEng
 		set('voffset-active', rcInt(theme, 'title_vertical_offset_active') + 'px');
 		set('voffset-inactive', rcInt(theme, 'title_vertical_offset_inactive') + 'px');
 		set('shadow-opacity', String(Math.max(0, Math.min(100, rcInt(theme, 'shadow_opacity', 50))) / 100));
+		set('radius-tl', theme.radii.tl + 'px');
+		set('radius-tr', theme.radii.tr + 'px');
+		set('radius-br', theme.radii.br + 'px');
+		set('radius-bl', theme.radii.bl + 'px');
 	};
 
 	const imageVar = (pixmap: Pixmap | undefined): string => (pixmap ? `url("${pixmap.url}")` : 'none');
@@ -596,14 +657,22 @@ export const createXfwmEngine = (root: HTMLElement, layer: HTMLElement): XfwmEng
 			if (w1 < left) w1 = left;
 		}
 		const x3 = w1 + w2;
-		const x4 = Math.min(x3 + w3, right - w4);
+		const x4 = Math.max(x3, Math.min(x3 + w3, right - w4));
+		// Clamp every middle title part inside [cornerLeft, W - cornerRight] so full_width_title=false
+		// themes (e.g. RedmondXP) never let title-5 extend behind rounded top-right corner transparency.
+		const maxRight = cornerLeft + topWidth;
+		const clampPart = (start: number, partWidth: number): [number, number] => {
+			const clampedStart = Math.max(cornerLeft, Math.min(start, maxRight));
+			const clampedWidth = Math.max(0, Math.min(partWidth, maxRight - clampedStart));
+			return [clampedStart, clampedWidth];
+		};
 		const geometry: Array<[number, number]> = [
 			[0, cornerLeft],
-			[cornerLeft, w1],
-			[cornerLeft + w1, w2],
-			[cornerLeft + x3, w3],
-			[cornerLeft + x4, w4],
-			[cornerLeft + x4 + w4, Math.max(0, w5)],
+			clampPart(cornerLeft, w1),
+			clampPart(cornerLeft + w1, w2),
+			clampPart(cornerLeft + x3, x4 - x3),
+			clampPart(cornerLeft + x4, w4),
+			clampPart(cornerLeft + x4 + w4, w5),
 			[W - cornerRight, cornerRight],
 		];
 		decoration?.parts.slice(1).forEach((part, i) => {

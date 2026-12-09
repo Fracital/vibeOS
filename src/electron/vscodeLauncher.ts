@@ -716,6 +716,9 @@ const PUTER_AGENT_DEFAULTS: Record<string, unknown> = {
 	'chat.agent.enabled': true,
 	'chat.commandCenter.enabled': true,
 	'chat.defaultModel': `puter/${PUTER_DEFAULT_MODEL}`,
+	'chat.defaultToCopilotHarness': false,
+	'chat.editor.preferCopilotHarness': false,
+	'chat.editor.localAgent.enabled': true,
 	'github.copilot.chat.byok.enabled': true,
 	'github.copilot.chat.customOAIModels': PUTER_CUSTOM_OAI_MODELS,
 	'vibeos.ai.provider': 'puter',
@@ -874,6 +877,7 @@ function registerVscodeWorkbenchPuterHook(): void {
 						void puterChat(flatMessages, {
 							model: cleanModel,
 							stream: true,
+							enableTools: true,
 							onChunk: (chunk) => {
 								chunks.push(chunk);
 								notifyNext?.();
@@ -941,111 +945,149 @@ function registerVscodeWorkbenchPuterHook(): void {
 		try {
 			const chatAgentService = accessor.get(serviceIds.IChatAgentService) as
 				| {
+						registerAgent?: (id: string, data: Record<string, unknown>) => void;
+						registerAgentImplementation?: (id: string, impl: Record<string, unknown>) => void;
 						registerDynamicAgent?: (
 							data: Record<string, unknown>,
 							impl: Record<string, unknown>
 						) => void;
 						getAgent?: (id: string) => unknown;
 						_hasDefaultAgent?: { set?: (val: boolean) => void };
+						_extensionAgentRegistered?: { set?: (val: boolean) => void };
+						_defaultAgentRegistered?: { set?: (val: boolean) => void };
 				  }
 				| undefined;
 
-			if (chatAgentService && typeof chatAgentService.registerDynamicAgent === 'function') {
+			if (
+				chatAgentService &&
+				(typeof chatAgentService.registerAgent === 'function' ||
+					typeof chatAgentService.registerDynamicAgent === 'function')
+			) {
 				const agentId = 'vibeos.puter-agent';
 				if (!chatAgentService.getAgent?.(agentId)) {
 					const extensionId = { value: 'vibeos.puter-ai', _lower: 'vibeos.puter-ai' };
-					chatAgentService.registerDynamicAgent(
-						{
-							id: agentId,
-							name: 'Puter',
-							fullName: 'Puter AI',
-							description: 'Chat with 2026 AI models via Puter',
-							isDefault: true,
-							isCore: false,
-							extensionId,
-							extensionVersion: '1.0.0',
-							extensionDisplayName: 'Puter AI',
-							extensionPublisherId: 'vibeos',
-							publisherDisplayName: 'vibeOS',
-							metadata: {},
-							slashCommands: [],
-							disambiguation: [],
-							locations: ['panel', 'editor', 'terminal', 'notebook'],
-							modes: ['ask', 'agent', 'edit'],
-						},
-						{
-							invoke: async (
-								request: {
-									message?: string;
-									userSelectedModelId?: string;
+					const agentData: Record<string, unknown> = {
+						id: agentId,
+						name: 'Puter',
+						fullName: 'Puter AI',
+						description: 'Chat with 2026 AI models via Puter',
+						isDefault: true,
+						isCore: false,
+						extensionId,
+						extensionVersion: '1.0.0',
+						extensionDisplayName: 'Puter AI',
+						extensionPublisherId: 'vibeos',
+						publisherDisplayName: 'vibeOS',
+						metadata: {},
+						slashCommands: [],
+						disambiguation: [],
+						locations: ['panel', 'editor', 'terminal', 'notebook'],
+						modes: ['ask', 'agent', 'edit'],
+					};
+					const agentImpl: Record<string, unknown> = {
+						invoke: async (
+							request: {
+								message?: string;
+								userSelectedModelId?: string;
+								workingDirectory?: { path?: string; fsPath?: string } | string;
+							},
+							progress: (parts: Array<Record<string, unknown>>) => void,
+							history: ReadonlyArray<{
+								request?: { message?: string };
+								response?: ReadonlyArray<{ kind?: string; content?: { value?: string } }>;
+							}>
+						) => {
+							const modelId = (request?.userSelectedModelId || PUTER_DEFAULT_MODEL).replace(
+								/^puter\//i,
+								''
+							);
+							const rawCwd = request?.workingDirectory;
+							const cwd =
+								typeof rawCwd === 'string' && rawCwd.trim()
+									? rawCwd.trim()
+									: rawCwd && typeof rawCwd === 'object'
+										? rawCwd.fsPath || rawCwd.path || '/home/user'
+										: '/home/user';
+							const messages: Array<{ role: string; content: string }> = [
+								{
+									role: 'system',
+									content:
+										'You are a coding agent inside Visual Studio Code on vibeOS with full shell and filesystem access in /home/user. Respond clearly and concisely in Markdown.',
 								},
-								progress: (parts: Array<Record<string, unknown>>) => void,
-								history: ReadonlyArray<{
-									request?: { message?: string };
-									response?: ReadonlyArray<{ kind?: string; content?: { value?: string } }>;
-								}>
-							) => {
-								const modelId = (request?.userSelectedModelId || PUTER_DEFAULT_MODEL).replace(
-									/^puter\//i,
-									''
-								);
-								const messages: Array<{ role: string; content: string }> = [
-									{
-										role: 'system',
-										content:
-											'You are a helpful coding assistant inside Visual Studio Code on vibeOS. Respond clearly and concisely in Markdown.',
-									},
-								];
-								if (Array.isArray(history)) {
-									for (const turn of history) {
-										if (turn?.request?.message) {
-											messages.push({ role: 'user', content: String(turn.request.message) });
-										}
-										if (Array.isArray(turn?.response)) {
-											const replyText = turn.response
-												.map((p: { kind?: string; content?: { value?: string } }) =>
-													p?.content && typeof p.content.value === 'string' ? p.content.value : ''
-												)
-												.filter(Boolean)
-												.join('');
-											if (replyText) {
-												messages.push({ role: 'assistant', content: replyText });
-											}
+							];
+							if (Array.isArray(history)) {
+								for (const turn of history) {
+									if (turn?.request?.message) {
+										messages.push({ role: 'user', content: String(turn.request.message) });
+									}
+									if (Array.isArray(turn?.response)) {
+										const replyText = turn.response
+											.map((p: { kind?: string; content?: { value?: string } }) =>
+												p?.content && typeof p.content.value === 'string' ? p.content.value : ''
+											)
+											.filter(Boolean)
+											.join('');
+										if (replyText) {
+											messages.push({ role: 'assistant', content: replyText });
 										}
 									}
 								}
-								messages.push({ role: 'user', content: String(request?.message ?? '') });
+							}
+							messages.push({ role: 'user', content: String(request?.message ?? '') });
 
-								try {
-									await puterChat(messages, {
-										model: modelId,
-										stream: true,
-										onChunk: (chunk) => {
-											if (chunk) {
-												progress([
-													{
-														kind: 'markdownContent',
-														content: { value: chunk, isTrusted: false },
-													},
-												]);
-											}
-										},
-									});
-									return { metadata: { model: modelId } };
-								} catch (err) {
-									const msg = err instanceof Error ? err.message : String(err);
+							let streamedAny = false;
+							try {
+								const fullText = await puterChat(messages, {
+									model: modelId,
+									stream: true,
+									enableTools: true,
+									cwd,
+									onChunk: (chunk) => {
+										if (chunk) {
+											streamedAny = true;
+											progress([
+												{
+													kind: 'markdownContent',
+													content: { value: chunk, isTrusted: false },
+												},
+											]);
+										}
+									},
+								});
+								if (!streamedAny && fullText) {
 									progress([
 										{
 											kind: 'markdownContent',
-											content: { value: `Puter AI error (${modelId}): ${msg}`, isTrusted: false },
+											content: { value: fullText, isTrusted: false },
 										},
 									]);
-									return { errorDetails: { message: msg } };
 								}
-							},
-						}
-					);
+								return { metadata: { model: modelId } };
+							} catch (err) {
+								const msg = err instanceof Error ? err.message : String(err);
+								console.warn(`[vibeos/vscode-ai] Puter chat error (${modelId}):`, err);
+								progress([
+									{
+										kind: 'markdownContent',
+										content: { value: `Puter AI error (${modelId}): ${msg}`, isTrusted: false },
+									},
+								]);
+								return { errorDetails: { message: msg } };
+							}
+						},
+					};
+					if (
+						typeof chatAgentService.registerAgent === 'function' &&
+						typeof chatAgentService.registerAgentImplementation === 'function'
+					) {
+						chatAgentService.registerAgent(agentId, agentData);
+						chatAgentService.registerAgentImplementation(agentId, agentImpl);
+					} else {
+						chatAgentService.registerDynamicAgent?.(agentData, agentImpl);
+					}
 					chatAgentService._hasDefaultAgent?.set?.(true);
+					chatAgentService._extensionAgentRegistered?.set?.(true);
+					chatAgentService._defaultAgentRegistered?.set?.(true);
 				}
 			}
 		} catch (err) {
@@ -1252,6 +1294,7 @@ function installVscodePuterFetchInterceptor(targetWindow?: Window): () => void {
 		return uninstallBase;
 	}
 
+	const isWorkbenchFrame = typeof window !== 'undefined' && win !== window;
 	const baseFetch = win.fetch.bind(win);
 	const wrappedFetch: typeof window.fetch = async (input, init) => {
 		const urlStr =
@@ -1276,9 +1319,27 @@ function installVscodePuterFetchInterceptor(targetWindow?: Window): () => void {
 		}
 
 		if (urlStr) {
-			const copilotRes = await handleVscodeCopilotPuterFetch(urlStr, effectiveInit);
-			if (copilotRes) {
-				return copilotRes;
+			const intercepted = await handleVscodePuterFetch(urlStr, effectiveInit);
+			if (intercepted) {
+				return intercepted;
+			}
+			// Route cross-origin HTTPS requests from the VS Code workbench (Marketplace,
+			// vscode-unpkg.net, vscode-cdn.net, gallerycdn.vsassets.io, Open VSX) over Wisp
+			// so browser CORS restrictions do not block the Extensions Marketplace.
+			if (isWorkbenchFrame && /^https?:\/\//i.test(urlStr)) {
+				let crossOrigin = false;
+				try {
+					crossOrigin = new URL(urlStr).origin !== win.location.origin;
+				} catch {
+					crossOrigin = false;
+				}
+				if (crossOrigin) {
+					try {
+						return await wispFetch(urlStr, effectiveInit);
+					} catch {
+						// Fall through to baseFetch if Wisp is temporarily unavailable.
+					}
+				}
 			}
 		}
 
@@ -1445,6 +1506,19 @@ function ensureDefaultVscodeSettings(): void {
 					merged[k] = v;
 					mergedChanged = true;
 				}
+			}
+			// Keep the local Puter chat agent active instead of delegating to the Copilot CLI harness.
+			if (merged['chat.defaultToCopilotHarness'] !== false) {
+				merged['chat.defaultToCopilotHarness'] = false;
+				mergedChanged = true;
+			}
+			if (merged['chat.editor.preferCopilotHarness'] !== false) {
+				merged['chat.editor.preferCopilotHarness'] = false;
+				mergedChanged = true;
+			}
+			if (merged['chat.editor.localAgent.enabled'] !== true) {
+				merged['chat.editor.localAgent.enabled'] = true;
+				mergedChanged = true;
 			}
 			if (mergedChanged) {
 				files[settingsPath] = btoa(JSON.stringify(merged, null, 2) + '\n');

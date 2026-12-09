@@ -39,18 +39,35 @@ export const isPointerLocked = (): boolean =>
 	typeof document !== 'undefined' && document.pointerLockElement != null;
 
 export const pointerLockTooltip = (locked: boolean): string =>
-	locked ? 'Unlock mouse pointer (Esc)' : 'Lock mouse pointer';
+	locked ? 'Exit fullscreen and unlock mouse (Esc)' : 'Fullscreen and lock mouse pointer';
 
 export const togglePointerLock = (): void => {
 	if (typeof document === 'undefined') return;
+	const el = document.documentElement;
 	if (document.pointerLockElement != null) {
 		try {
 			document.exitPointerLock();
 		} catch { /* ignore exit failure */ }
+		if (document.fullscreenElement != null) {
+			try {
+				const exitFs = document.exitFullscreen() as unknown;
+				if (exitFs && typeof (exitFs as Promise<void>).catch === 'function') {
+					void (exitFs as Promise<void>).catch(() => { /* ignore fullscreen exit failure */ });
+				}
+			} catch { /* ignore */ }
+		}
 		return;
 	}
+	if (document.fullscreenElement == null && typeof el.requestFullscreen === 'function') {
+		try {
+			const fsRes = el.requestFullscreen() as unknown;
+			if (fsRes && typeof (fsRes as Promise<void>).catch === 'function') {
+				void (fsRes as Promise<void>).catch(() => { /* fullscreen declined or unsupported */ });
+			}
+		} catch { /* ignore */ }
+	}
 	try {
-		const result = document.documentElement.requestPointerLock() as unknown;
+		const result = el.requestPointerLock() as unknown;
 		if (result && typeof (result as Promise<void>).catch === 'function') {
 			void (result as Promise<void>).catch(() => { /* user or browser declined lock */ });
 		}
@@ -169,155 +186,188 @@ const resolveCursorSpec = (target: Element | null): CursorSpec => {
 	return { kind: 'vector', role: 'default' };
 };
 
-const drawArrowCursor = (ctx: CanvasRenderingContext2D, x: number, y: number): void => {
+const getCursorSize = (): number => {
+	const raw = document.documentElement.style.getPropertyValue('--vo-cursor-size');
+	const parsed = Number(raw);
+	if (Number.isFinite(parsed) && parsed >= 16) {
+		return Math.min(64, Math.max(20, Math.round(parsed)));
+	}
+	return 24;
+};
+
+const drawArrowCursor = (ctx: CanvasRenderingContext2D, x: number, y: number, scale: number): void => {
 	ctx.save();
 	ctx.translate(x, y);
+	ctx.scale(scale, scale);
+	ctx.shadowColor = 'rgba(0, 0, 0, 0.38)';
+	ctx.shadowBlur = 2.2;
+	ctx.shadowOffsetX = 0.8;
+	ctx.shadowOffsetY = 1.4;
 	ctx.beginPath();
 	ctx.moveTo(0, 0);
-	ctx.lineTo(0, 17);
-	ctx.lineTo(4.2, 13.2);
-	ctx.lineTo(7.4, 19.6);
-	ctx.lineTo(10.1, 18.2);
-	ctx.lineTo(6.9, 12.1);
-	ctx.lineTo(12.4, 12.1);
+	ctx.lineTo(0, 18.5);
+	ctx.lineTo(4.6, 14.3);
+	ctx.lineTo(8.1, 21.4);
+	ctx.lineTo(11.0, 19.9);
+	ctx.lineTo(7.5, 13.1);
+	ctx.lineTo(13.6, 13.1);
 	ctx.closePath();
 	ctx.fillStyle = '#ffffff';
 	ctx.strokeStyle = '#111111';
-	ctx.lineWidth = 1.4;
-	ctx.lineJoin = 'round';
-	ctx.stroke();
-	ctx.fill();
-	ctx.restore();
-};
-
-const drawPointerCursor = (ctx: CanvasRenderingContext2D, x: number, y: number): void => {
-	ctx.save();
-	ctx.translate(x, y);
-	ctx.beginPath();
-	ctx.moveTo(0, 0);
-	ctx.lineTo(0, 15.5);
-	ctx.lineTo(3.8, 12.2);
-	ctx.lineTo(6.6, 17.8);
-	ctx.lineTo(9.1, 16.5);
-	ctx.lineTo(6.3, 11.1);
-	ctx.lineTo(11.4, 11.1);
-	ctx.closePath();
-	ctx.fillStyle = '#eaf2ff';
-	ctx.strokeStyle = '#143866';
 	ctx.lineWidth = 1.45;
 	ctx.lineJoin = 'round';
 	ctx.stroke();
+	ctx.shadowColor = 'transparent';
 	ctx.fill();
 	ctx.restore();
 };
 
-const drawTextCursor = (ctx: CanvasRenderingContext2D, x: number, y: number): void => {
+const drawPointerCursor = (ctx: CanvasRenderingContext2D, x: number, y: number, scale: number): void => {
 	ctx.save();
 	ctx.translate(x, y);
+	ctx.scale(scale, scale);
+	ctx.shadowColor = 'rgba(0, 0, 0, 0.38)';
+	ctx.shadowBlur = 2.2;
+	ctx.shadowOffsetX = 0.8;
+	ctx.shadowOffsetY = 1.4;
+	// Classic pointing hand with hotspot near index fingertip (0, 0)
+	ctx.beginPath();
+	ctx.moveTo(0, 0);
+	ctx.lineTo(2.4, 0);
+	ctx.lineTo(2.4, 7.6);
+	ctx.lineTo(5.0, 6.4);
+	ctx.lineTo(7.5, 7.2);
+	ctx.lineTo(9.8, 8.2);
+	ctx.lineTo(10.2, 13.6);
+	ctx.lineTo(8.4, 18.4);
+	ctx.lineTo(1.2, 18.4);
+	ctx.lineTo(-2.8, 12.2);
+	ctx.lineTo(-4.4, 9.6);
+	ctx.lineTo(-2.6, 8.0);
+	ctx.lineTo(-0.4, 10.2);
+	ctx.lineTo(-0.4, 0);
+	ctx.closePath();
+	ctx.fillStyle = '#ffffff';
 	ctx.strokeStyle = '#111111';
-	ctx.lineWidth = 3;
+	ctx.lineWidth = 1.35;
+	ctx.lineJoin = 'round';
+	ctx.stroke();
+	ctx.shadowColor = 'transparent';
+	ctx.fill();
+	ctx.restore();
+};
+
+const drawTextCursor = (ctx: CanvasRenderingContext2D, x: number, y: number, scale: number): void => {
+	ctx.save();
+	ctx.translate(x, y);
+	ctx.scale(scale, scale);
+	ctx.strokeStyle = '#111111';
+	ctx.lineWidth = 3.2;
 	ctx.lineCap = 'round';
 	ctx.beginPath();
-	ctx.moveTo(-3.5, -8);
-	ctx.lineTo(3.5, -8);
-	ctx.moveTo(0, -8);
-	ctx.lineTo(0, 8);
-	ctx.moveTo(-3.5, 8);
-	ctx.lineTo(3.5, 8);
+	ctx.moveTo(-4, -9);
+	ctx.lineTo(4, -9);
+	ctx.moveTo(0, -9);
+	ctx.lineTo(0, 9);
+	ctx.moveTo(-4, 9);
+	ctx.lineTo(4, 9);
 	ctx.stroke();
 
 	ctx.strokeStyle = '#ffffff';
-	ctx.lineWidth = 1.3;
+	ctx.lineWidth = 1.4;
 	ctx.beginPath();
-	ctx.moveTo(-3.5, -8);
-	ctx.lineTo(3.5, -8);
-	ctx.moveTo(0, -8);
-	ctx.lineTo(0, 8);
-	ctx.moveTo(-3.5, 8);
-	ctx.lineTo(3.5, 8);
+	ctx.moveTo(-4, -9);
+	ctx.lineTo(4, -9);
+	ctx.moveTo(0, -9);
+	ctx.lineTo(0, 9);
+	ctx.moveTo(-4, 9);
+	ctx.lineTo(4, 9);
 	ctx.stroke();
 	ctx.restore();
 };
 
-const drawDoubleArrow = (ctx: CanvasRenderingContext2D, x: number, y: number, angleRad: number): void => {
+const drawDoubleArrow = (ctx: CanvasRenderingContext2D, x: number, y: number, angleRad: number, scale: number): void => {
 	ctx.save();
 	ctx.translate(x, y);
+	ctx.scale(scale, scale);
 	ctx.rotate(angleRad);
 	ctx.beginPath();
-	ctx.moveTo(-9, 0);
-	ctx.lineTo(-4.5, -4);
-	ctx.lineTo(-4.5, -1.5);
-	ctx.lineTo(4.5, -1.5);
-	ctx.lineTo(4.5, -4);
-	ctx.lineTo(9, 0);
-	ctx.lineTo(4.5, 4);
-	ctx.lineTo(4.5, 1.5);
-	ctx.lineTo(-4.5, 1.5);
-	ctx.lineTo(-4.5, 4);
+	ctx.moveTo(-10, 0);
+	ctx.lineTo(-5, -4.4);
+	ctx.lineTo(-5, -1.7);
+	ctx.lineTo(5, -1.7);
+	ctx.lineTo(5, -4.4);
+	ctx.lineTo(10, 0);
+	ctx.lineTo(5, 4.4);
+	ctx.lineTo(5, 1.7);
+	ctx.lineTo(-5, 1.7);
+	ctx.lineTo(-5, 4.4);
 	ctx.closePath();
 	ctx.fillStyle = '#ffffff';
 	ctx.strokeStyle = '#111111';
-	ctx.lineWidth = 1.3;
+	ctx.lineWidth = 1.35;
 	ctx.lineJoin = 'round';
 	ctx.stroke();
 	ctx.fill();
 	ctx.restore();
 };
 
-const drawCrosshairCursor = (ctx: CanvasRenderingContext2D, x: number, y: number): void => {
+const drawCrosshairCursor = (ctx: CanvasRenderingContext2D, x: number, y: number, scale: number): void => {
 	ctx.save();
 	ctx.translate(x, y);
+	ctx.scale(scale, scale);
 	ctx.strokeStyle = '#111111';
-	ctx.lineWidth = 3;
+	ctx.lineWidth = 3.2;
 	ctx.beginPath();
-	ctx.moveTo(-8, 0);
-	ctx.lineTo(8, 0);
-	ctx.moveTo(0, -8);
-	ctx.lineTo(0, 8);
+	ctx.moveTo(-9, 0);
+	ctx.lineTo(9, 0);
+	ctx.moveTo(0, -9);
+	ctx.lineTo(0, 9);
 	ctx.stroke();
 
 	ctx.strokeStyle = '#ffffff';
-	ctx.lineWidth = 1.2;
+	ctx.lineWidth = 1.3;
 	ctx.beginPath();
-	ctx.moveTo(-8, 0);
-	ctx.lineTo(8, 0);
-	ctx.moveTo(0, -8);
-	ctx.lineTo(0, 8);
+	ctx.moveTo(-9, 0);
+	ctx.lineTo(9, 0);
+	ctx.moveTo(0, -9);
+	ctx.lineTo(0, 9);
 	ctx.stroke();
 	ctx.restore();
 };
 
-const drawVectorCursor = (ctx: CanvasRenderingContext2D, role: string, x: number, y: number): void => {
+const drawVectorCursor = (ctx: CanvasRenderingContext2D, role: string, x: number, y: number, size: number): void => {
+	const scale = size / 20;
 	switch (role) {
 		case 'pointer':
-			drawPointerCursor(ctx, x, y);
+			drawPointerCursor(ctx, x, y, scale);
 			return;
 		case 'text':
-			drawTextCursor(ctx, x, y);
+			drawTextCursor(ctx, x, y, scale);
 			return;
 		case 'ew-resize':
-			drawDoubleArrow(ctx, x, y, 0);
+			drawDoubleArrow(ctx, x, y, 0, scale);
 			return;
 		case 'ns-resize':
-			drawDoubleArrow(ctx, x, y, Math.PI / 2);
+			drawDoubleArrow(ctx, x, y, Math.PI / 2, scale);
 			return;
 		case 'nwse-resize':
-			drawDoubleArrow(ctx, x, y, Math.PI / 4);
+			drawDoubleArrow(ctx, x, y, Math.PI / 4, scale);
 			return;
 		case 'nesw-resize':
-			drawDoubleArrow(ctx, x, y, -Math.PI / 4);
+			drawDoubleArrow(ctx, x, y, -Math.PI / 4, scale);
 			return;
 		case 'crosshair':
-			drawCrosshairCursor(ctx, x, y);
+			drawCrosshairCursor(ctx, x, y, scale);
 			return;
 		case 'move':
 		case 'grab':
 		case 'grabbing':
-			drawDoubleArrow(ctx, x, y, 0);
-			drawDoubleArrow(ctx, x, y, Math.PI / 2);
+			drawDoubleArrow(ctx, x, y, 0, scale);
+			drawDoubleArrow(ctx, x, y, Math.PI / 2, scale);
 			return;
 		default:
-			drawArrowCursor(ctx, x, y);
+			drawArrowCursor(ctx, x, y, scale);
 	}
 };
 
@@ -354,6 +404,94 @@ const scrollNearestContainer = (target: Element | null, dx: number, dy: number):
 	}
 };
 
+const HOVER_ATTR = 'data-vo-pl-hover';
+const HOVER_STYLE_ID = 'vibeos-pointer-lock-hover';
+
+const buildHoverMirrorCss = (): string => {
+	const out: string[] = [];
+	const collect = (rules: CSSRuleList): void => {
+		for (let i = 0; i < rules.length; i++) {
+			const rule = rules[i];
+			if (rule instanceof CSSStyleRule) {
+				const sel = rule.selectorText;
+				if (!sel || !sel.includes(':hover')) continue;
+				const body = rule.style.cssText;
+				if (!body) continue;
+				const rewritten = sel
+					.split(',')
+					.filter((part) => part.includes(':hover'))
+					.map((part) => {
+						const mapped = part.trim().replace(/:hover\b/g, `[${HOVER_ATTR}="1"]`);
+						return mapped.startsWith('html') ? mapped.replace(/^html\b/, 'html.vo-pointer-locked') : `html.vo-pointer-locked ${mapped}`;
+					})
+					.join(', ');
+				if (rewritten) out.push(`${rewritten} { ${body} }`);
+			} else if ('cssRules' in rule && (rule as CSSGroupingRule).cssRules) {
+				try {
+					collect((rule as CSSGroupingRule).cssRules);
+				} catch { /* ignore cross-origin or empty */ }
+			}
+		}
+	};
+	for (let i = 0; i < document.styleSheets.length; i++) {
+		const sheet = document.styleSheets[i];
+		if ((sheet.ownerNode as HTMLElement | null)?.id === HOVER_STYLE_ID) continue;
+		try {
+			if (sheet.cssRules) collect(sheet.cssRules);
+		} catch { /* cross-origin stylesheet */ }
+	}
+	return out.join('\n');
+};
+
+const ancestorChain = (el: Element | null): Element[] => {
+	const chain: Element[] = [];
+	let cur: Element | null = el;
+	while (cur) {
+		chain.push(cur);
+		cur = cur.parentElement;
+	}
+	return chain;
+};
+
+type HitResult = {
+	target: Element;
+	win: Window;
+	clientX: number;
+	clientY: number;
+	iframe: HTMLIFrameElement | null;
+};
+
+const resolveHit = (vx: number, vy: number, canvas: HTMLCanvasElement | null): HitResult => {
+	let el = document.elementFromPoint(vx, vy);
+	if (!el || el === canvas) {
+		el = document.body ?? document.documentElement;
+	}
+	let win: Window = window;
+	let clientX = vx;
+	let clientY = vy;
+	let iframe: HTMLIFrameElement | null = null;
+	if (el instanceof HTMLIFrameElement) {
+		try {
+			const iDoc = el.contentDocument;
+			const iWin = el.contentWindow;
+			if (iDoc && iWin) {
+				const rect = el.getBoundingClientRect();
+				const ix = clientX - rect.left;
+				const iy = clientY - rect.top;
+				const inner = iDoc.elementFromPoint(ix, iy);
+				if (inner) {
+					iframe = el;
+					el = inner;
+					win = iWin;
+					clientX = ix;
+					clientY = iy;
+				}
+			}
+		} catch { /* cross-origin iframe */ }
+	}
+	return { target: el, win, clientX, clientY, iframe };
+};
+
 let installedCleanup: (() => void) | null = null;
 
 export const installPointerLockCursor = (): (() => void) => {
@@ -369,17 +507,24 @@ export const installPointerLockCursor = (): (() => void) => {
 	let vy = lastY;
 	let activePointerId = 1;
 	let dispatching = false;
+	let suppressTrustedClickUntil = 0;
 
 	let hovered: Element | null = null;
+	let hoveredChain: Element[] = [];
 	let downTarget: Element | null = null;
+	let downWin: Window = window;
+	let downClientX = 0;
+	let downClientY = 0;
 	let downX = 0;
 	let downY = 0;
+	let unlockedDownTarget: Element | null = null;
 	let lastClickAt = 0;
 	let lastClickX = 0;
 	let lastClickY = 0;
 
 	let canvas: HTMLCanvasElement | null = null;
 	let ctx: CanvasRenderingContext2D | null = null;
+	let hoverStyleEl: HTMLStyleElement | null = null;
 	let rafId = 0;
 	let dirty = false;
 	let currentCursor: CursorSpec = { kind: 'vector', role: 'default' };
@@ -425,14 +570,21 @@ export const installPointerLockCursor = (): (() => void) => {
 		const w = window.innerWidth;
 		const h = window.innerHeight;
 		ctx.clearRect(0, 0, w, h);
+		const cursorSize = getCursorSize();
 		if (currentCursor.kind === 'image') {
 			const img = getCachedImage(currentCursor.url);
 			if (img && img.complete && img.naturalWidth > 0) {
-				ctx.drawImage(img, Math.round(vx - currentCursor.xhot), Math.round(vy - currentCursor.yhot));
+				const maxDim = Math.max(img.naturalWidth, img.naturalHeight);
+				const factor = maxDim < 18 ? cursorSize / maxDim : 1;
+				const drawW = Math.round(img.naturalWidth * factor);
+				const drawH = Math.round(img.naturalHeight * factor);
+				const xhot = Math.round(currentCursor.xhot * factor);
+				const yhot = Math.round(currentCursor.yhot * factor);
+				ctx.drawImage(img, Math.round(vx - xhot), Math.round(vy - yhot), drawW, drawH);
 				return;
 			}
 		}
-		drawVectorCursor(ctx, currentCursor.kind === 'vector' ? currentCursor.role : 'default', vx, vy);
+		drawVectorCursor(ctx, currentCursor.kind === 'vector' ? currentCursor.role : 'default', vx, vy, cursorSize);
 	};
 
 	const scheduleDraw = (): void => {
@@ -442,21 +594,21 @@ export const installPointerLockCursor = (): (() => void) => {
 		}
 	};
 
-	const hitTest = (): Element => {
-		const el = document.elementFromPoint(vx, vy);
-		if (el && el !== canvas) return el;
-		return document.body ?? document.documentElement;
-	};
+	const hitTest = (): HitResult => resolveHit(vx, vy, canvas);
 
-	const mouseInitFrom = (source: MouseEvent, overrides?: Partial<MouseEventInit>): MouseEventInit => ({
+	const mouseInitFrom = (
+		source: MouseEvent,
+		hit: { win: Window; clientX: number; clientY: number },
+		overrides?: Partial<MouseEventInit>,
+	): MouseEventInit => ({
 		bubbles: true,
 		cancelable: true,
 		composed: true,
-		view: window,
+		view: hit.win,
 		screenX: Math.round(window.screenX + vx),
 		screenY: Math.round(window.screenY + vy),
-		clientX: vx,
-		clientY: vy,
+		clientX: hit.clientX,
+		clientY: hit.clientY,
 		ctrlKey: source.ctrlKey,
 		shiftKey: source.shiftKey,
 		altKey: source.altKey,
@@ -466,8 +618,12 @@ export const installPointerLockCursor = (): (() => void) => {
 		...overrides,
 	});
 
-	const pointerInitFrom = (source: MouseEvent, overrides?: Partial<PointerEventInit>): PointerEventInit => ({
-		...mouseInitFrom(source, overrides),
+	const pointerInitFrom = (
+		source: MouseEvent,
+		hit: { win: Window; clientX: number; clientY: number },
+		overrides?: Partial<PointerEventInit>,
+	): PointerEventInit => ({
+		...mouseInitFrom(source, hit, overrides),
 		pointerId: source instanceof PointerEvent ? source.pointerId : activePointerId,
 		pointerType: 'mouse',
 		isPrimary: true,
@@ -486,23 +642,67 @@ export const installPointerLockCursor = (): (() => void) => {
 		}
 	};
 
-	const updateHover = (nextTarget: Element, source: MouseEvent): void => {
+	const clearHoverState = (): void => {
+		for (const el of hoveredChain) {
+			try { el.removeAttribute(HOVER_ATTR); } catch { /* detached */ }
+		}
+		hoveredChain = [];
+		hovered = null;
+	};
+
+	const updateHover = (hit: HitResult, source: MouseEvent): void => {
+		const nextTarget = hit.target;
 		if (hovered !== nextTarget) {
 			const prev = hovered;
+			const prevChain = hoveredChain;
+			const nextChain = ancestorChain(nextTarget);
+			const nextSet = new Set(nextChain);
+			const prevSet = new Set(prevChain);
 			hovered = nextTarget;
+			hoveredChain = nextChain;
+
+			const PointerCtor = (hit.win as unknown as typeof window).PointerEvent ?? PointerEvent;
+			const MouseCtor = (hit.win as unknown as typeof window).MouseEvent ?? MouseEvent;
+
 			if (prev && prev.isConnected) {
-				dispatchSafe(prev, new PointerEvent('pointerout', pointerInitFrom(source, { relatedTarget: nextTarget })));
-				dispatchSafe(prev, new MouseEvent('mouseout', mouseInitFrom(source, { relatedTarget: nextTarget })));
-				if (!prev.contains(nextTarget)) {
-					dispatchSafe(prev, new PointerEvent('pointerleave', pointerInitFrom(source, { bubbles: false, relatedTarget: nextTarget })));
-					dispatchSafe(prev, new MouseEvent('mouseleave', mouseInitFrom(source, { bubbles: false, relatedTarget: nextTarget })));
+				const prevWin = prev.ownerDocument?.defaultView ?? window;
+				const PrevPointerCtor = (prevWin as unknown as typeof window).PointerEvent ?? PointerEvent;
+				const PrevMouseCtor = (prevWin as unknown as typeof window).MouseEvent ?? MouseEvent;
+				const prevHit = { win: prevWin, clientX: hit.clientX, clientY: hit.clientY };
+				dispatchSafe(prev, new PrevPointerCtor('pointerout', pointerInitFrom(source, prevHit, { relatedTarget: nextTarget })));
+				dispatchSafe(prev, new PrevMouseCtor('mouseout', mouseInitFrom(source, prevHit, { relatedTarget: nextTarget })));
+			}
+
+			// Fire pointerleave/mouseleave and clear hover attr up the leaving chain
+			for (const el of prevChain) {
+				if (nextSet.has(el)) break;
+				try { el.removeAttribute(HOVER_ATTR); } catch { /* detached */ }
+				if (el.isConnected) {
+					const elWin = el.ownerDocument?.defaultView ?? window;
+					const ElPointerCtor = (elWin as unknown as typeof window).PointerEvent ?? PointerEvent;
+					const ElMouseCtor = (elWin as unknown as typeof window).MouseEvent ?? MouseEvent;
+					const elHit = { win: elWin, clientX: hit.clientX, clientY: hit.clientY };
+					dispatchSafe(el, new ElPointerCtor('pointerleave', pointerInitFrom(source, elHit, { bubbles: false, relatedTarget: nextTarget })));
+					dispatchSafe(el, new ElMouseCtor('mouseleave', mouseInitFrom(source, elHit, { bubbles: false, relatedTarget: nextTarget })));
 				}
 			}
-			dispatchSafe(nextTarget, new PointerEvent('pointerover', pointerInitFrom(source, { relatedTarget: prev })));
-			dispatchSafe(nextTarget, new MouseEvent('mouseover', mouseInitFrom(source, { relatedTarget: prev })));
-			if (!prev || !nextTarget.contains(prev)) {
-				dispatchSafe(nextTarget, new PointerEvent('pointerenter', pointerInitFrom(source, { bubbles: false, relatedTarget: prev })));
-				dispatchSafe(nextTarget, new MouseEvent('mouseenter', mouseInitFrom(source, { bubbles: false, relatedTarget: prev })));
+
+			dispatchSafe(nextTarget, new PointerCtor('pointerover', pointerInitFrom(source, hit, { relatedTarget: prev })));
+			dispatchSafe(nextTarget, new MouseCtor('mouseover', mouseInitFrom(source, hit, { relatedTarget: prev })));
+
+			// Fire pointerenter/mouseenter and set hover attr down the entering chain (outermost -> innermost)
+			const entering: Element[] = [];
+			for (const el of nextChain) {
+				if (prevSet.has(el)) break;
+				entering.push(el);
+			}
+			for (let i = entering.length - 1; i >= 0; i--) {
+				const el = entering[i];
+				try { el.setAttribute(HOVER_ATTR, '1'); } catch { /* detached */ }
+				if (el.isConnected) {
+					dispatchSafe(el, new PointerCtor('pointerenter', pointerInitFrom(source, hit, { bubbles: false, relatedTarget: prev })));
+					dispatchSafe(el, new MouseCtor('mouseenter', mouseInitFrom(source, hit, { bubbles: false, relatedTarget: prev })));
+				}
 			}
 		}
 		const spec = resolveCursorSpec(nextTarget);
@@ -521,17 +721,32 @@ export const installPointerLockCursor = (): (() => void) => {
 		lastX = event.clientX;
 		lastY = event.clientY;
 		hasLastPos = true;
+		if (event.type === 'pointerdown' || event.type === 'mousedown') {
+			unlockedDownTarget = event.target instanceof Element ? event.target : null;
+		} else if (event.type === 'pointerup' || event.type === 'mouseup') {
+			unlockedDownTarget = null;
+		}
+	};
+
+	const suppressTrailingTrustedClick = (event: MouseEvent): void => {
+		if (locked || dispatching || !event.isTrusted) return;
+		if (performance.now() < suppressTrustedClickUntil) {
+			event.stopImmediatePropagation();
+			event.preventDefault();
+		}
 	};
 
 	const onLockedPointerMove = (event: PointerEvent): void => {
 		if (!locked || dispatching || !event.isTrusted) return;
 		activePointerId = event.pointerId;
 		event.stopImmediatePropagation();
+		event.preventDefault();
 	};
 
 	const onLockedMouseMove = (event: MouseEvent): void => {
 		if (!locked || dispatching || !event.isTrusted) return;
 		event.stopImmediatePropagation();
+		event.preventDefault();
 		const maxX = Math.max(0, window.innerWidth - 1);
 		const maxY = Math.max(0, window.innerHeight - 1);
 		vx = clamp(vx + event.movementX, 0, maxX);
@@ -540,31 +755,46 @@ export const installPointerLockCursor = (): (() => void) => {
 		lastY = vy;
 		hasLastPos = true;
 		scheduleDraw();
-		const target = hitTest();
-		updateHover(target, event);
-		dispatchSafe(target, new PointerEvent('pointermove', pointerInitFrom(event)));
-		dispatchSafe(target, new MouseEvent('mousemove', mouseInitFrom(event)));
+		const hit = hitTest();
+		updateHover(hit, event);
+		const PointerCtor = (hit.win as unknown as typeof window).PointerEvent ?? PointerEvent;
+		const MouseCtor = (hit.win as unknown as typeof window).MouseEvent ?? MouseEvent;
+		dispatchSafe(hit.target, new PointerCtor('pointermove', pointerInitFrom(event, hit)));
+		dispatchSafe(hit.target, new MouseCtor('mousemove', mouseInitFrom(event, hit)));
 	};
 
 	const onLockedPointerDown = (event: PointerEvent): void => {
 		if (!locked || dispatching || !event.isTrusted) return;
 		activePointerId = event.pointerId;
 		event.stopImmediatePropagation();
-		const target = hitTest();
-		updateHover(target, event);
-		dispatchSafe(target, new PointerEvent('pointerdown', pointerInitFrom(event)));
+		event.preventDefault();
+		const hit = hitTest();
+		downTarget = hit.target;
+		downWin = hit.win;
+		downClientX = hit.clientX;
+		downClientY = hit.clientY;
+		downX = vx;
+		downY = vy;
+		updateHover(hit, event);
+		const PointerCtor = (hit.win as unknown as typeof window).PointerEvent ?? PointerEvent;
+		dispatchSafe(hit.target, new PointerCtor('pointerdown', pointerInitFrom(event, hit)));
 	};
 
 	const onLockedMouseDown = (event: MouseEvent): void => {
 		if (!locked || dispatching || !event.isTrusted) return;
 		event.stopImmediatePropagation();
-		const target = hitTest();
-		downTarget = target;
+		event.preventDefault();
+		const hit = hitTest();
+		downTarget = hit.target;
+		downWin = hit.win;
+		downClientX = hit.clientX;
+		downClientY = hit.clientY;
 		downX = vx;
 		downY = vy;
-		const notCancelled = dispatchSafe(target, new MouseEvent('mousedown', mouseInitFrom(event)));
+		const MouseCtor = (hit.win as unknown as typeof window).MouseEvent ?? MouseEvent;
+		const notCancelled = dispatchSafe(hit.target, new MouseCtor('mousedown', mouseInitFrom(event, hit)));
 		if (notCancelled && event.button === 0) {
-			const focusable = target.closest<HTMLElement>('input, textarea, select, button, [tabindex]');
+			const focusable = hit.target.closest<HTMLElement>('input, textarea, select, button, [contenteditable="true"], [tabindex]');
 			if (focusable) {
 				try { focusable.focus({ preventScroll: true }); } catch { /* ignore */ }
 			}
@@ -575,31 +805,45 @@ export const installPointerLockCursor = (): (() => void) => {
 		if (!locked || dispatching || !event.isTrusted) return;
 		activePointerId = event.pointerId;
 		event.stopImmediatePropagation();
-		const target = hitTest();
-		dispatchSafe(target, new PointerEvent('pointerup', pointerInitFrom(event)));
+		event.preventDefault();
+		const hit = hitTest();
+		const PointerCtor = (hit.win as unknown as typeof window).PointerEvent ?? PointerEvent;
+		dispatchSafe(hit.target, new PointerCtor('pointerup', pointerInitFrom(event, hit)));
 	};
 
 	const onLockedMouseUp = (event: MouseEvent): void => {
 		if (!locked || dispatching || !event.isTrusted) return;
 		event.stopImmediatePropagation();
-		const target = hitTest();
-		dispatchSafe(target, new MouseEvent('mouseup', mouseInitFrom(event)));
+		event.preventDefault();
+		const hit = hitTest();
+		const MouseCtor = (hit.win as unknown as typeof window).MouseEvent ?? MouseEvent;
 		const origin = downTarget;
 		downTarget = null;
+		dispatchSafe(hit.target, new MouseCtor('mouseup', mouseInitFrom(event, hit)));
 		if (event.button === 0) {
 			const moved = Math.hypot(vx - downX, vy - downY);
-			const clickTarget = origin && moved < 10 ? findCommonAncestor(origin, target) : null;
+			const clickTarget = origin && origin.ownerDocument === hit.target.ownerDocument && moved < 10
+				? findCommonAncestor(origin, hit.target)
+				: null;
 			if (clickTarget) {
-				dispatchSafe(clickTarget, new MouseEvent('click', mouseInitFrom(event, { detail: 1 })));
+				dispatchSafe(clickTarget, new MouseCtor('click', mouseInitFrom(event, hit, { detail: 1 })));
 				const now = performance.now();
 				if (now - lastClickAt < 400 && Math.hypot(vx - lastClickX, vy - lastClickY) < 8) {
-					dispatchSafe(clickTarget, new MouseEvent('dblclick', mouseInitFrom(event, { detail: 2 })));
+					dispatchSafe(clickTarget, new MouseCtor('dblclick', mouseInitFrom(event, hit, { detail: 2 })));
 					lastClickAt = 0;
 				} else {
 					lastClickAt = now;
 					lastClickX = vx;
 					lastClickY = vy;
 				}
+			}
+		} else if (event.button === 1 || event.button === 2) {
+			const moved = Math.hypot(vx - downX, vy - downY);
+			const auxTarget = origin && origin.ownerDocument === hit.target.ownerDocument && moved < 10
+				? findCommonAncestor(origin, hit.target)
+				: null;
+			if (auxTarget) {
+				dispatchSafe(auxTarget, new MouseCtor('auxclick', mouseInitFrom(event, hit, { detail: 1 })));
 			}
 		}
 	};
@@ -614,24 +858,26 @@ export const installPointerLockCursor = (): (() => void) => {
 		if (!locked || dispatching || !event.isTrusted) return;
 		event.stopImmediatePropagation();
 		event.preventDefault();
-		const target = hitTest();
-		dispatchSafe(target, new MouseEvent('contextmenu', mouseInitFrom(event, { button: 2 })));
+		const hit = hitTest();
+		const MouseCtor = (hit.win as unknown as typeof window).MouseEvent ?? MouseEvent;
+		dispatchSafe(hit.target, new MouseCtor('contextmenu', mouseInitFrom(event, hit, { button: 2 })));
 	};
 
 	const onLockedWheel = (event: WheelEvent): void => {
 		if (!locked || dispatching || !event.isTrusted) return;
 		event.stopImmediatePropagation();
 		event.preventDefault();
-		const target = hitTest();
-		const synthetic = new WheelEvent('wheel', {
-			...mouseInitFrom(event),
+		const hit = hitTest();
+		const WheelCtor = (hit.win as unknown as typeof window).WheelEvent ?? WheelEvent;
+		const synthetic = new WheelCtor('wheel', {
+			...mouseInitFrom(event, hit),
 			deltaX: event.deltaX,
 			deltaY: event.deltaY,
 			deltaZ: event.deltaZ,
 			deltaMode: event.deltaMode,
 		});
-		const notCancelled = dispatchSafe(target, synthetic);
-		if (notCancelled) scrollNearestContainer(target, event.deltaX, event.deltaY);
+		const notCancelled = dispatchSafe(hit.target, synthetic);
+		if (notCancelled) scrollNearestContainer(hit.target, event.deltaX, event.deltaY);
 	};
 
 	const attachLockedListeners = (): void => {
@@ -643,6 +889,7 @@ export const installPointerLockCursor = (): (() => void) => {
 		window.addEventListener('mouseup', onLockedMouseUp, true);
 		window.addEventListener('click', onLockedClick, true);
 		window.addEventListener('dblclick', onLockedClick, true);
+		window.addEventListener('auxclick', onLockedClick, true);
 		window.addEventListener('contextmenu', onLockedContextMenu, true);
 		window.addEventListener('wheel', onLockedWheel, { capture: true, passive: false });
 		window.addEventListener('resize', sizeCanvas);
@@ -657,6 +904,7 @@ export const installPointerLockCursor = (): (() => void) => {
 		window.removeEventListener('mouseup', onLockedMouseUp, true);
 		window.removeEventListener('click', onLockedClick, true);
 		window.removeEventListener('dblclick', onLockedClick, true);
+		window.removeEventListener('auxclick', onLockedClick, true);
 		window.removeEventListener('contextmenu', onLockedContextMenu, true);
 		window.removeEventListener('wheel', onLockedWheel, true);
 		window.removeEventListener('resize', sizeCanvas);
@@ -664,11 +912,27 @@ export const installPointerLockCursor = (): (() => void) => {
 
 	const enterLock = (): void => {
 		if (locked) return;
+		// Flush any in-flight unlocked button press before intercepting pointer events
+		if (unlockedDownTarget && unlockedDownTarget.isConnected) {
+			const target = unlockedDownTarget;
+			unlockedDownTarget = null;
+			const init: MouseEventInit = { bubbles: true, cancelable: true, composed: true, view: window, clientX: lastX, clientY: lastY, button: 0, buttons: 0 };
+			dispatchSafe(target, new PointerEvent('pointerup', { ...init, pointerId: activePointerId, pointerType: 'mouse', isPrimary: true }));
+			dispatchSafe(target, new MouseEvent('mouseup', init));
+		}
+		unlockedDownTarget = null;
 		locked = true;
 		const maxX = Math.max(0, window.innerWidth - 1);
 		const maxY = Math.max(0, window.innerHeight - 1);
 		vx = hasLastPos ? clamp(lastX, 0, maxX) : Math.round(maxX / 2);
 		vy = hasLastPos ? clamp(lastY, 0, maxY) : Math.round(maxY / 2);
+
+		document.documentElement.classList.add('vo-pointer-locked');
+		hoverStyleEl?.remove();
+		hoverStyleEl = document.createElement('style');
+		hoverStyleEl.id = HOVER_STYLE_ID;
+		hoverStyleEl.textContent = buildHoverMirrorCss();
+		document.head.append(hoverStyleEl);
 
 		canvas = document.createElement('canvas');
 		canvas.className = 'vo-pointer-lock-canvas';
@@ -685,9 +949,13 @@ export const installPointerLockCursor = (): (() => void) => {
 		document.documentElement.append(canvas);
 		sizeCanvas();
 
-		const initialTarget = hitTest();
-		hovered = initialTarget;
-		currentCursor = resolveCursorSpec(initialTarget);
+		const initialHit = hitTest();
+		hovered = initialHit.target;
+		hoveredChain = ancestorChain(initialHit.target);
+		for (const el of hoveredChain) {
+			try { el.setAttribute(HOVER_ATTR, '1'); } catch { /* detached */ }
+		}
+		currentCursor = resolveCursorSpec(initialHit.target);
 		attachLockedListeners();
 		renderFrame();
 	};
@@ -695,17 +963,36 @@ export const installPointerLockCursor = (): (() => void) => {
 	const exitLock = (): void => {
 		if (!locked) return;
 		locked = false;
+		// Suppress any trailing trusted click/mouseup from the browser on the frozen lock origin
+		suppressTrustedClickUntil = performance.now() + 160;
 		if (rafId) {
 			cancelAnimationFrame(rafId);
 			rafId = 0;
 		}
 		dirty = false;
 		detachLockedListeners();
+		// If a mouse button was held down when exiting lock (e.g. Esc during drag), release it cleanly
+		if (downTarget && downTarget.isConnected) {
+			const target = downTarget;
+			const win = downWin;
+			const cx = downClientX;
+			const cy = downClientY;
+			downTarget = null;
+			const PointerCtor = (win as unknown as typeof window).PointerEvent ?? PointerEvent;
+			const MouseCtor = (win as unknown as typeof window).MouseEvent ?? MouseEvent;
+			const init: MouseEventInit = { bubbles: true, cancelable: true, composed: true, view: win, clientX: cx, clientY: cy, button: 0, buttons: 0 };
+			dispatchSafe(target, new PointerCtor('pointerup', { ...init, pointerId: activePointerId, pointerType: 'mouse', isPrimary: true }));
+			dispatchSafe(target, new MouseCtor('mouseup', init));
+		}
+		downTarget = null;
+		unlockedDownTarget = null;
+		clearHoverState();
+		document.documentElement.classList.remove('vo-pointer-locked');
+		hoverStyleEl?.remove();
+		hoverStyleEl = null;
 		canvas?.remove();
 		canvas = null;
 		ctx = null;
-		hovered = null;
-		downTarget = null;
 	};
 
 	const handleLockChange = (): void => {
@@ -719,6 +1006,10 @@ export const installPointerLockCursor = (): (() => void) => {
 	window.addEventListener('pointermove', trackUnlockedPointer, { capture: true, passive: true });
 	window.addEventListener('mousemove', trackUnlockedPointer, { capture: true, passive: true });
 	window.addEventListener('pointerdown', trackUnlockedPointer, { capture: true, passive: true });
+	window.addEventListener('mousedown', trackUnlockedPointer, { capture: true, passive: true });
+	window.addEventListener('pointerup', trackUnlockedPointer, { capture: true, passive: true });
+	window.addEventListener('mouseup', trackUnlockedPointer, { capture: true, passive: true });
+	window.addEventListener('click', suppressTrailingTrustedClick, true);
 	document.addEventListener('pointerlockchange', handleLockChange);
 
 	// sync in case pointer lock was already active when booting
@@ -729,6 +1020,10 @@ export const installPointerLockCursor = (): (() => void) => {
 		window.removeEventListener('pointermove', trackUnlockedPointer, true);
 		window.removeEventListener('mousemove', trackUnlockedPointer, true);
 		window.removeEventListener('pointerdown', trackUnlockedPointer, true);
+		window.removeEventListener('mousedown', trackUnlockedPointer, true);
+		window.removeEventListener('pointerup', trackUnlockedPointer, true);
+		window.removeEventListener('mouseup', trackUnlockedPointer, true);
+		window.removeEventListener('click', suppressTrailingTrustedClick, true);
 		document.removeEventListener('pointerlockchange', handleLockChange);
 		if (installedCleanup === cleanup) installedCleanup = null;
 	};

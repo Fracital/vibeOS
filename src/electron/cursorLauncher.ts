@@ -897,7 +897,7 @@ class CursorByokWebSocket extends EventTarget {
 					extracted.messages.length > 0
 						? extracted.messages
 						: [{ role: 'user', content: 'Hello' }];
-				const reply = await puterChat(messages, { model, stream: false });
+				const reply = await puterChat(messages, { model, stream: false, enableTools: true });
 				if (this.activeInvocations.has(invocationId) && !this.ended) {
 					this.sendServerEnvelope(
 						buildRunInferenceTextChunkProto(invocationId, reply, false, ++this.innerServerSeq)
@@ -961,6 +961,7 @@ class CursorByokWebSocket extends EventTarget {
 		const reply = await puterChat([{ role: 'user', content: prompt }], {
 			model: model || this.selectedModel,
 			stream: false,
+			enableTools: true,
 		});
 		if (!this.ended) {
 			this.sendServerEnvelope(buildAgentTextDeltaProto(reply));
@@ -1442,7 +1443,7 @@ export function ensureCursorByokGateway(): CursorByokGateway {
 						? (body.messages as Array<{ role: string; content: string }>)
 						: [{ role: 'user', content: String(body.prompt || body.text || 'Hello') }];
 				}
-				const reply = await puterChat(messages, { model, stream: false });
+				const reply = await puterChat(messages, { model, stream: false, enableTools: true });
 				return connectStreamRes([
 					buildRunInferenceRunReadyProto(model, 1),
 					buildRunInferenceTextChunkProto(invocationId, reply, false, 2),
@@ -1465,7 +1466,11 @@ export function ensureCursorByokGateway(): CursorByokGateway {
 				if (!prompt) {
 					prompt = String(body.prompt || body.text || 'Hello');
 				}
-				const reply = await puterChat([{ role: 'user', content: prompt }], { model, stream: false });
+				const reply = await puterChat([{ role: 'user', content: prompt }], {
+					model,
+					stream: false,
+					enableTools: true,
+				});
 				return connectStreamRes([buildAgentTextDeltaProto(reply), buildAgentTurnEndedProto()]);
 			}
 
@@ -1481,7 +1486,7 @@ export function ensureCursorByokGateway(): CursorByokGateway {
 				const rawMessages = Array.isArray(body.messages)
 					? (body.messages as Array<{ role: string; content: unknown }>)
 					: [{ role: 'user', content: String(body.prompt || body.text || '') }];
-				const text = await puterChat(rawMessages, { model, stream: false });
+				const text = await puterChat(rawMessages, { model, stream: false, enableTools: true });
 
 				const acceptHeader = getRequestHeader(init, 'accept');
 				if (

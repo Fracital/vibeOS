@@ -58,7 +58,7 @@
 
 /* Pixmap themes: the frame is drawn from the theme's part images. */
 #vibeos-root[data-xfwm-engine='pixmap'] .vo-windows > .vo-window:not(.vo-window-chrome) {
-	border-radius: 3px 3px 0 0;
+	border-radius: var(--xfwm-frame-radius-tl, 0px) var(--xfwm-frame-radius-tr, 0px) var(--xfwm-frame-radius-br, 0px) var(--xfwm-frame-radius-bl, 0px);
 	background: transparent;
 	outline: 0;
 	box-shadow: 0 2px 10px rgb(0 0 0 / calc(var(--xfwm-frame-shadow-opacity, 0.4) * 100%));

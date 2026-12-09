@@ -599,38 +599,45 @@ body.vo-desktop-menu-open iframe,
 
 .vo-resize {
 	position: absolute;
-	z-index: 3;
+	z-index: 20;
 	touch-action: none;
 }
 
-/* Upper handles occupy only the exterior, preserving the frozen titlebar
+.vo-resize-top-left,
+.vo-resize-top-right,
+.vo-resize-bottom-left,
+.vo-resize-bottom-right {
+	z-index: 21;
+}
+
+/* Upper handles occupy mostly the exterior, preserving the titlebar
    and the existing side/bottom hit regions. No new painted decoration. */
 .vo-resize-top {
-	top: -5px;
+	top: -6px;
 	left: 12px;
 	right: 12px;
-	height: 5px;
+	height: 7px;
 	cursor: var(--vo-cursor-ns, ns-resize);
 }
 
 .vo-resize-top-left,
 .vo-resize-top-right {
-	top: -5px;
-	width: 17px;
-	height: 5px;
+	top: -6px;
+	width: 18px;
+	height: 7px;
 }
 
 .vo-resize-top-left {
-	left: -5px;
+	left: -6px;
 	cursor: var(--vo-cursor-nwse, nwse-resize);
 }
 
 .vo-resize-top-right {
-	right: -5px;
+	right: -6px;
 	cursor: var(--vo-cursor-nesw, nesw-resize);
 }
 
-.vo-window.vo-maximized > :is(.vo-resize-top, .vo-resize-top-left, .vo-resize-top-right) {
+.vo-window.vo-maximized > .vo-resize {
 	pointer-events: none;
 }
 
@@ -648,6 +655,17 @@ body.vo-desktop-menu-open iframe,
 	right: -6px;
 	width: 10px;
 	cursor: var(--vo-cursor-ew, ew-resize);
+}
+
+/* Frameless and custom-chrome windows have no .vo-titlebar, so side and
+   top-corner resize handles cover the upper border without a 30px dead zone. */
+.vo-window-chrome > .vo-resize-left,
+.vo-window-chrome > .vo-resize-right {
+	top: 12px;
+}
+
+.vo-window-chrome > :is(.vo-resize-top-left, .vo-resize-top-right) {
+	height: 16px;
 }
 
 .vo-resize-bottom {

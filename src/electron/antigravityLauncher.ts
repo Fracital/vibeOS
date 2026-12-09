@@ -417,13 +417,16 @@ function svgDataUri(svg: string): string {
 	return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
 
+const CLAUDE_STARBURST_PATH =
+	'M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z';
+
 const PROVIDER_ICONS: Record<string, { uri: string; darkUri: string }> = {
 	anthropic: {
 		uri: svgDataUri(
-			'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#D97757" d="M12 2.2l1.6 6.2 5.4-3.4-3.4 5.4 6.2 1.6-6.2 1.6 3.4 5.4-5.4-3.4-1.6 6.2-1.6-6.2-5.4 3.4 3.4-5.4-6.2-1.6 6.2-1.6-3.4-5.4 5.4 3.4z"/></svg>'
+			`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#D97757" d="${CLAUDE_STARBURST_PATH}"/></svg>`
 		),
 		darkUri: svgDataUri(
-			'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#E88B6B" d="M12 2.2l1.6 6.2 5.4-3.4-3.4 5.4 6.2 1.6-6.2 1.6 3.4 5.4-5.4-3.4-1.6 6.2-1.6-6.2-5.4 3.4 3.4-5.4-6.2-1.6 6.2-1.6-3.4-5.4 5.4 3.4z"/></svg>'
+			`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#D97757" d="${CLAUDE_STARBURST_PATH}"/></svg>`
 		),
 	},
 	google: {
@@ -595,6 +598,223 @@ const ENABLED_MENDEL_FLAGS: readonly string[] = [
 
 const MCP_CONFIG_PATH = `${WORKSPACE_DIR}/.gemini/antigravity/mcp_config.json`;
 
+interface AntigravityCatalogPlugin {
+	id: string;
+	marketplace: string;
+	displayName: string;
+	description: string;
+	logo: string;
+	author: { name: string };
+	version: string;
+	repository: string;
+	tags: string[];
+	category: string;
+	defaultInstalled?: boolean;
+	isBuiltin?: boolean;
+}
+
+function makePluginBadgeSvg(bg: string, label: string): string {
+	return svgDataUri(
+		`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><rect width="40" height="40" rx="10" fill="${bg}"/><text x="20" y="25" text-anchor="middle" fill="#ffffff" font-family="system-ui,sans-serif" font-size="14" font-weight="700">${label}</text></svg>`
+	);
+}
+
+const ANTIGRAVITY_CATALOG_PLUGINS: readonly AntigravityCatalogPlugin[] = [
+	{
+		id: 'vibeos-shell-fs',
+		marketplace: 'antigravity',
+		displayName: 'vibeOS Shell & Filesystem',
+		description: 'Execute Linux shell commands and read, list, or edit files in /home/user directly from Agent chats.',
+		logo: makePluginBadgeSvg('#2563EB', 'SH'),
+		author: { name: 'vibeOS' },
+		version: '1.0.0',
+		repository: 'https://github.com/vibeos/vibeos-shell-fs',
+		tags: ['shell', 'filesystem', 'terminal', 'vibeos'],
+		category: 'developer-tools',
+		defaultInstalled: true,
+		isBuiltin: true,
+	},
+	{
+		id: 'github',
+		marketplace: 'antigravity',
+		displayName: 'GitHub',
+		description: 'Inspect repositories, pull requests, issues, diffs, and GitHub Actions workflows.',
+		logo: makePluginBadgeSvg('#24292F', 'GH'),
+		author: { name: 'GitHub' },
+		version: '2.4.0',
+		repository: 'https://github.com/github/github-mcp-server',
+		tags: ['git', 'vcs', 'code-review', 'ci'],
+		category: 'developer-tools',
+		defaultInstalled: true,
+	},
+	{
+		id: 'chrome-devtools',
+		marketplace: 'antigravity',
+		displayName: 'Chrome DevTools',
+		description: 'Inspect DOM trees, console logs, network traces, and responsive layouts in live web pages.',
+		logo: makePluginBadgeSvg('#1A73E8', 'DT'),
+		author: { name: 'Google' },
+		version: '1.8.2',
+		repository: 'https://github.com/ChromeDevTools/chrome-devtools-mcp',
+		tags: ['browser', 'debugging', 'frontend', 'web'],
+		category: 'developer-tools',
+		defaultInstalled: true,
+	},
+	{
+		id: 'google-workspace',
+		marketplace: 'antigravity',
+		displayName: 'Google Workspace',
+		description: 'Search and draft across Drive, Docs, Sheets, Gmail, and Calendar from your workspace.',
+		logo: makePluginBadgeSvg('#34A853', 'GW'),
+		author: { name: 'Google' },
+		version: '2.1.0',
+		repository: 'https://workspace.google.com',
+		tags: ['docs', 'drive', 'gmail', 'productivity'],
+		category: 'productivity',
+	},
+	{
+		id: 'cloudflare',
+		marketplace: 'antigravity',
+		displayName: 'Cloudflare',
+		description: 'Manage Workers, Pages deployments, KV namespaces, D1 databases, and DNS records.',
+		logo: makePluginBadgeSvg('#F38020', 'CF'),
+		author: { name: 'Cloudflare' },
+		version: '1.6.0',
+		repository: 'https://github.com/cloudflare/mcp-server-cloudflare',
+		tags: ['workers', 'pages', 'edge', 'cloud'],
+		category: 'cloud-infra',
+	},
+	{
+		id: 'figma',
+		marketplace: 'antigravity',
+		displayName: 'Figma',
+		description: 'Read design tokens, inspect component frames, and convert Figma specs into clean UI code.',
+		logo: makePluginBadgeSvg('#A259FF', 'FG'),
+		author: { name: 'Figma' },
+		version: '1.4.1',
+		repository: 'https://www.figma.com/developers',
+		tags: ['design', 'ui', 'css', 'tokens'],
+		category: 'productivity',
+	},
+	{
+		id: 'scientific-literature',
+		marketplace: 'antigravity',
+		displayName: 'Scientific Literature',
+		description: 'Search arXiv, PubMed, and Semantic Scholar papers with citation graphs and structured summaries.',
+		logo: makePluginBadgeSvg('#0D9488', 'SL'),
+		author: { name: 'Antigravity Research' },
+		version: '1.2.0',
+		repository: 'https://arxiv.org',
+		tags: ['research', 'papers', 'arxiv', 'citations'],
+		category: 'research-data',
+	},
+	{
+		id: 'postgres-sql',
+		marketplace: 'antigravity',
+		displayName: 'PostgreSQL & SQL',
+		description: 'Inspect schemas, explain query plans, and run read-only diagnostics against Postgres databases.',
+		logo: makePluginBadgeSvg('#336791', 'PG'),
+		author: { name: 'PostgreSQL Community' },
+		version: '1.5.0',
+		repository: 'https://www.postgresql.org',
+		tags: ['database', 'sql', 'postgres', 'schema'],
+		category: 'cloud-infra',
+	},
+	{
+		id: 'docker-containers',
+		marketplace: 'antigravity',
+		displayName: 'Docker & Containers',
+		description: 'Inspect running containers, compose stacks, image layers, and container logs.',
+		logo: makePluginBadgeSvg('#0DB7ED', 'DK'),
+		author: { name: 'Docker' },
+		version: '1.3.4',
+		repository: 'https://www.docker.com',
+		tags: ['containers', 'devops', 'docker'],
+		category: 'cloud-infra',
+	},
+	{
+		id: 'linear',
+		marketplace: 'antigravity',
+		displayName: 'Linear',
+		description: 'Browse issues, sprint cycles, and project roadmaps directly from your coding sessions.',
+		logo: makePluginBadgeSvg('#5E6AD2', 'LN'),
+		author: { name: 'Linear' },
+		version: '1.1.2',
+		repository: 'https://linear.app',
+		tags: ['issues', 'tracking', 'planning'],
+		category: 'productivity',
+	},
+];
+
+const ANTIGRAVITY_MARKETPLACE_GROUPS = [
+	{
+		id: 'developer-tools',
+		displayName: 'Developer Tools',
+		description: 'Shell, GitHub, and browser debugging tools',
+		memberIds: ['vibeos-shell-fs', 'github', 'chrome-devtools'],
+		nextPageToken: '',
+	},
+	{
+		id: 'cloud-infra',
+		displayName: 'Cloud & Infrastructure',
+		description: 'Edge workers, databases, and container tooling',
+		memberIds: ['cloudflare', 'postgres-sql', 'docker-containers'],
+		nextPageToken: '',
+	},
+	{
+		id: 'productivity',
+		displayName: 'Productivity & Design',
+		description: 'Docs, design systems, and issue tracking',
+		memberIds: ['google-workspace', 'figma', 'linear'],
+		nextPageToken: '',
+	},
+	{
+		id: 'research-data',
+		displayName: 'Research & Data',
+		description: 'Academic search and literature tools',
+		memberIds: ['scientific-literature'],
+		nextPageToken: '',
+	},
+] as const;
+
+const ANTIGRAVITY_MARKETPLACE_BUNDLES = [
+	{
+		id: 'vibeos-core-suite',
+		marketplace: 'antigravity',
+		displayName: 'vibeOS Core Suite',
+		description: 'Essential local shell, GitHub, and Chrome DevTools plugins for vibeOS.',
+		logo: makePluginBadgeSvg('#4F46E5', 'VC'),
+		repository: 'https://github.com/vibeos/plugins',
+		memberIds: ['vibeos-shell-fs', 'github', 'chrome-devtools'],
+		memberCount: 3,
+	},
+	{
+		id: 'fullstack-cloud-kit',
+		marketplace: 'antigravity',
+		displayName: 'Full-Stack Cloud Kit',
+		description: 'Cloudflare Workers, PostgreSQL, Figma, and GitHub for full-stack apps.',
+		logo: makePluginBadgeSvg('#EA580C', 'FS'),
+		repository: 'https://github.com/vibeos/plugins',
+		memberIds: ['cloudflare', 'postgres-sql', 'figma', 'github'],
+		memberCount: 4,
+	},
+] as const;
+
+function toMarketplaceCustomization(item: AntigravityCatalogPlugin) {
+	return {
+		id: item.id,
+		marketplace: item.marketplace,
+		displayName: item.displayName,
+		description: item.description,
+		logo: item.logo,
+		author: item.author,
+		version: item.version,
+		repository: item.repository,
+		tags: item.tags,
+		kind: { case: 'plugin', value: {} },
+	};
+}
+
 async function readMcpServerStates(): Promise<Array<Record<string, unknown>>> {
 	try {
 		const raw = await fsPromises.readFile(MCP_CONFIG_PATH, 'utf8');
@@ -644,6 +864,45 @@ function createLanguageServerBackend(
 	const summarySinks = new Set<StreamSink>();
 	const oauthSinks = new Set<StreamSink>();
 	const mcpSinks = new Set<StreamSink>();
+	const pluginSinks = new Set<StreamSink>();
+	const installedPluginIds = new Set<string>(
+		ANTIGRAVITY_CATALOG_PLUGINS.filter((p) => p.defaultInstalled).map((p) => p.id)
+	);
+	const disabledPluginIds = new Set<string>();
+
+	function buildInstalledPluginsList() {
+		const out: Array<Record<string, unknown>> = [];
+		for (const item of ANTIGRAVITY_CATALOG_PLUGINS) {
+			if (!installedPluginIds.has(item.id)) continue;
+			out.push({
+				name: item.displayName,
+				path: `${WORKSPACE_DIR}/.gemini/antigravity/plugins/${item.id}`,
+				disabled: disabledPluginIds.has(item.id),
+				isBuiltin: Boolean(item.isBuiltin),
+				description: item.description,
+				logo: item.logo,
+				installedFrom: {
+					id: item.id,
+					marketplace: item.marketplace,
+					version: item.version,
+				},
+				skills: [],
+				workflows: [],
+				agents: [],
+				rules: [],
+				mcpServers: [],
+				sidecars: [],
+			});
+		}
+		return out;
+	}
+
+	function notifyPluginsChanged(): void {
+		const plugins = buildInstalledPluginsList();
+		for (const sink of pluginSinks) {
+			sink({ plugins });
+		}
+	}
 
 	let jetboxAppState: Record<string, unknown> = {
 		postOnboarding: {
@@ -1064,9 +1323,18 @@ function createLanguageServerBackend(
 			});
 		}
 
+		if (method === 'SubscribeToPlugins') {
+			return createServerStreamResponse(reqContentType, init?.signal, (emit) => {
+				pluginSinks.add(emit);
+				emit({ plugins: buildInstalledPluginsList() });
+				return () => {
+					pluginSinks.delete(emit);
+				};
+			});
+		}
+
 		if (
 			method === 'WatchDirectory' ||
-			method === 'SubscribeToPlugins' ||
 			method === 'SubscribeToAgentBrowserRequests' ||
 			method === 'SubscribeToRemoteControlLocations' ||
 			method === 'StreamCascadeReactiveUpdates'
@@ -1416,6 +1684,160 @@ function createLanguageServerBackend(
 			case 'GetRemoteControlInfo':
 				return encodeUnaryResponse({}, reqContentType);
 
+			case 'GetAllPlugins':
+				return encodeUnaryResponse({ plugins: buildInstalledPluginsList() }, reqContentType);
+
+			case 'GetPlugin': {
+				const rawId = String(req.pluginId || '').trim();
+				const plugins = buildInstalledPluginsList();
+				const found =
+					plugins.find(
+						(p) =>
+							p.path === rawId ||
+							(p.installedFrom as { id?: string } | undefined)?.id === rawId ||
+							String(p.path || '').endsWith(`/${rawId}`)
+					) || plugins[0];
+				return encodeUnaryResponse({ plugin: found ?? null }, reqContentType);
+			}
+
+			case 'GetMarketplaceFeatured': {
+				const customizations = ANTIGRAVITY_CATALOG_PLUGINS.map(toMarketplaceCustomization);
+				return encodeUnaryResponse(
+					{
+						featured: [
+							{
+								id: 'featured-vibeos',
+								eyebrow: 'Featured in vibeOS',
+								memberIds: ['vibeos-shell-fs', 'github', 'cloudflare', 'google-workspace', 'figma', 'chrome-devtools'],
+							},
+						],
+						customizations,
+					},
+					reqContentType
+				);
+			}
+
+			case 'SearchMarketplace': {
+				const query = String(req.query || '').trim().toLowerCase();
+				const groupId = String(req.groupId || '').trim();
+				let filtered = [...ANTIGRAVITY_CATALOG_PLUGINS];
+				if (groupId) {
+					filtered = filtered.filter((p) => p.category === groupId);
+				}
+				if (query) {
+					filtered = filtered.filter(
+						(p) =>
+							p.displayName.toLowerCase().includes(query) ||
+							p.description.toLowerCase().includes(query) ||
+							p.id.toLowerCase().includes(query) ||
+							p.tags.some((t) => t.toLowerCase().includes(query))
+					);
+				}
+				const customizations = filtered.map(toMarketplaceCustomization);
+				const groups = query || groupId
+					? []
+					: ANTIGRAVITY_MARKETPLACE_GROUPS.map((g) => ({
+							id: g.id,
+							displayName: g.displayName,
+							description: g.description,
+							memberIds: [...g.memberIds],
+							nextPageToken: '',
+						}));
+				const matchingBundles = query
+					? ANTIGRAVITY_MARKETPLACE_BUNDLES.filter(
+							(b) =>
+								b.displayName.toLowerCase().includes(query) ||
+								b.description.toLowerCase().includes(query)
+						)
+					: [];
+				return encodeUnaryResponse(
+					{
+						customizations,
+						groups,
+						bundles: matchingBundles,
+						bundleCustomizations: ANTIGRAVITY_CATALOG_PLUGINS.map(toMarketplaceCustomization),
+						nextPageToken: '',
+					},
+					reqContentType
+				);
+			}
+
+			case 'GetMarketplaceCustomization': {
+				const id = String(req.id || '').trim();
+				const found =
+					ANTIGRAVITY_CATALOG_PLUGINS.find((p) => p.id === id) ||
+					ANTIGRAVITY_CATALOG_PLUGINS[0];
+				return encodeUnaryResponse(
+					{ customization: toMarketplaceCustomization(found) },
+					reqContentType
+				);
+			}
+
+			case 'GetMarketplaceBundles': {
+				const ids = Array.isArray(req.ids) ? req.ids.map(String) : [];
+				const bundles =
+					ids.length > 0
+						? ANTIGRAVITY_MARKETPLACE_BUNDLES.filter((b) => ids.includes(b.id))
+						: [...ANTIGRAVITY_MARKETPLACE_BUNDLES];
+				return encodeUnaryResponse(
+					{
+						bundles,
+						customizations: ANTIGRAVITY_CATALOG_PLUGINS.map(toMarketplaceCustomization),
+					},
+					reqContentType
+				);
+			}
+
+			case 'InstallCustomization': {
+				const id = String(req.id || '').trim();
+				const bundle = ANTIGRAVITY_MARKETPLACE_BUNDLES.find((b) => b.id === id);
+				const memberInstallDirs: string[] = [];
+				if (bundle) {
+					for (const memberId of bundle.memberIds) {
+						installedPluginIds.add(memberId);
+						disabledPluginIds.delete(memberId);
+						memberInstallDirs.push(`${WORKSPACE_DIR}/.gemini/antigravity/plugins/${memberId}`);
+					}
+				} else if (id) {
+					installedPluginIds.add(id);
+					disabledPluginIds.delete(id);
+				}
+				notifyPluginsChanged();
+				return encodeUnaryResponse(
+					{
+						success: true,
+						installDir: id ? `${WORKSPACE_DIR}/.gemini/antigravity/plugins/${id}` : '',
+						memberInstallDirs,
+					},
+					reqContentType
+				);
+			}
+
+			case 'IncludeBundleMember': {
+				const memberId = String(req.memberCustomizationId || '').trim();
+				if (memberId) {
+					installedPluginIds.add(memberId);
+					disabledPluginIds.delete(memberId);
+					notifyPluginsChanged();
+				}
+				return encodeUnaryResponse(
+					{
+						success: true,
+						installDir: memberId ? `${WORKSPACE_DIR}/.gemini/antigravity/plugins/${memberId}` : '',
+					},
+					reqContentType
+				);
+			}
+
+			case 'DeletePlugin': {
+				const rawId = String(req.pluginId || '').trim();
+				const slug = rawId.split('/').filter(Boolean).pop() || rawId;
+				installedPluginIds.delete(slug);
+				disabledPluginIds.delete(slug);
+				notifyPluginsChanged();
+				return encodeUnaryResponse({ success: true }, reqContentType);
+			}
+
 			case 'GetAllSkills':
 			case 'ListRemotePlugins':
 			case 'ListContextProviders':
@@ -1470,7 +1892,25 @@ function createLanguageServerBackend(
 
 			case 'JetboxWriteState': {
 				if (req.appState && typeof req.appState === 'object') {
-					jetboxAppState = { ...jetboxAppState, ...(req.appState as Record<string, unknown>) };
+					const incoming = req.appState as Record<string, unknown>;
+					jetboxAppState = { ...jetboxAppState, ...incoming };
+					const userConfig = incoming.userConfig as Record<string, unknown> | undefined;
+					const pluginMap = userConfig?.plugins as Record<string, { enabled?: boolean }> | undefined;
+					if (pluginMap && typeof pluginMap === 'object') {
+						let changed = false;
+						for (const [key, cfg] of Object.entries(pluginMap)) {
+							const slug = key.split('/').filter(Boolean).pop() || key;
+							if (cfg && typeof cfg.enabled === 'boolean') {
+								if (cfg.enabled) {
+									disabledPluginIds.delete(slug);
+								} else {
+									disabledPluginIds.add(slug);
+								}
+								changed = true;
+							}
+						}
+						if (changed) notifyPluginsChanged();
+					}
 				}
 				for (const sink of jetboxSinks) {
 					sink({ appState: jetboxAppState });
@@ -1533,8 +1973,12 @@ function createLanguageServerBackend(
 				const cmd = String(req.commandLine || req.command || '');
 				const cwd = uriToFsPath(req.cwd || WORKSPACE_DIR);
 				try {
-					const kernel = await getKernel();
-					const res = await kernel.exec(cmd, { cwd });
+					const hostBridge =
+						typeof window !== 'undefined' ? window.__vibeosIdeHostBridge : undefined;
+					const res =
+						hostBridge && typeof hostBridge.execCommand === 'function'
+							? await hostBridge.execCommand(cmd, cwd)
+							: await (await getKernel()).exec(cmd, { cwd });
 					return encodeUnaryResponse(
 						{
 							exitCode: res.exitCode,
@@ -1702,6 +2146,8 @@ function createLanguageServerBackend(
 				void puterChat(activeSession.messages, {
 					model,
 					stream: true,
+					enableTools: true,
+					cwd: uriToFsPath(activeSession.workspaceUri || WORKSPACE_DIR),
 					onChunk: (chunk) => {
 						if (replyStep.plannerResponse) {
 							replyStep.plannerResponse.response += chunk;

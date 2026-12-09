@@ -151,7 +151,8 @@ const aboutDialogCss=`
 	background-color: var(--vgtk-color-theme_base_color, var(--gtk-base, #ffffff));
 	color: var(--vgtk-color-theme_text_color, var(--gtk-text, inherit));
 	max-height: 200px;
-	overflow: auto;
+	overflow-x: hidden;
+	overflow-y: auto;
 	text-align: left;
 }
 .g-aboutdialog .g-text {

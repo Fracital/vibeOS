@@ -562,13 +562,21 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 			pathEntry.setDirectoryIcon(next.locationIcon);locationButtons.setIcons(next.icons);locationButtons.applyRows(next.locationButtons);installLocation();
 		}finally{applying=false}
 	}
+	let preferredShortcutUri:string|null=null;
+	let preferredShortcutIndex:number|null=null;
 	function applyShortcuts(rows:Shortcut[]):void{
 		shortcutRows=rows;applying=true;
 		try{
 			const next=new GtkListStore();
 			for(const row of rows)next.append([row.label,row.iconUrl,row.uri,row.uri!==null,row.uri===null,row.mounted!==false,row.ejectIconUrl??'',Boolean(row.ejectIconUrl)]);
 			tree.setModel(next);store.dispose();store=next;
-			const index=rows.findIndex(row=>row.uri!==null&&row.uri===state?.directory);
+			const dir=state?.directory;
+			let index=-1;
+			if(preferredShortcutIndex!==null&&rows[preferredShortcutIndex]?.uri!==null&&rows[preferredShortcutIndex]?.uri===dir&&preferredShortcutUri===dir){
+				index=preferredShortcutIndex;
+			}else{
+				index=rows.findIndex(row=>row.uri!==null&&row.uri===dir);
+			}
 			if(index>=0)tree.selectPath([index]);
 		}finally{applying=false}
 	}
@@ -596,6 +604,8 @@ export function createThunarWindowView(context:ViewContext):ViewProgram{
 	tree.connect('row-activated',(_sender,indices:number[])=>{
 		if(applying)return;
 		const row=shortcutRows[indices[0]];
+		preferredShortcutIndex=indices[0]??null;
+		preferredShortcutUri=row?.uri??null;
 		if(row?.deviceId==='gdrive'){
 			if(row.mounted===false){
 				if(googleDrive.getStatus().connected){

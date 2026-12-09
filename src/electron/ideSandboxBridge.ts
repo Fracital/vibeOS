@@ -3,6 +3,7 @@
 // and bridges filesystem, window, terminal, browser, and portal RPCs over a MessagePort.
 import { launchApplication } from '../dom/appRegistry';
 import * as fsPromises from '../dom/fsPromises';
+import { getKernel } from '../dom/kernel';
 import { openShellTerminal } from '../dom/terminal';
 import { assetUrl, type DesktopAPI, type DesktopWindow } from '../dom/types';
 import {
@@ -250,6 +251,21 @@ async function handleRpcMethod(
 			const length = typeof params.length === 'number' ? params.length : undefined;
 			await fsPromises.truncate(String(params.path), length);
 			return { result: null };
+		}
+
+		case 'shell:exec': {
+			const command = typeof params.command === 'string' ? params.command : '';
+			const cwd =
+				typeof params.cwd === 'string' && params.cwd.trim() ? params.cwd.trim() : '/home/user';
+			const kernel = await getKernel();
+			const res = await kernel.exec(command, { cwd });
+			return {
+				result: {
+					stdout: res.stdout,
+					stderr: res.stderr,
+					exitCode: res.exitCode,
+				},
+			};
 		}
 
 		case 'window:setTitle': {

@@ -122,8 +122,8 @@ const xfwmChoiceSpecs = {
 	'/general/double_click_action': ['maximize', 'shade', 'hide', 'fill', 'above', 'none'],
 	'/general/easy_click': ['Alt', 'None', 'Control', 'Hyper', 'Meta', 'Shift', 'Super', 'Mod1', 'Mod2', 'Mod3', 'Mod4', 'Mod5'],
 	'/general/placement_mode': ['center', 'mouse'],
-	'/general/title_shadow_active': ['false', 'true', 'frame'],
-	'/general/title_shadow_inactive': ['false', 'true', 'frame'],
+	'/general/title_shadow_active': ['false', 'true', 'under', 'frame'],
+	'/general/title_shadow_inactive': ['false', 'true', 'under', 'frame'],
 	'/general/vblank_mode': ['auto', 'off', 'glx', 'xpresent'],
 } as const satisfies Record<string, readonly string[]>;
 type XfwmBooleans = {-readonly [K in keyof typeof xfwmBooleanDefaults]: boolean};
@@ -324,8 +324,8 @@ export const xfconfDefaults: Readonly<{[C in XfconfChannel]: Readonly<XfconfSche
 	xsettings: {
 		'/Net/ThemeName': 'vibeOS Classic',
 		'/Net/IconThemeName': 'Tango',
-		'/Gtk/FontName': 'Open Sans 9',
-		'/Gtk/MonospaceFontName': 'Inconsolata 10',
+		'/Gtk/FontName': 'Noto Sans 10',
+		'/Gtk/MonospaceFontName': 'Noto Sans Mono 10',
 		'/Xft/Antialias': -1,
 		'/Xft/Hinting': -1,
 		'/Xft/HintStyle': 'hintnone',
@@ -365,7 +365,7 @@ export const xfconfDefaults: Readonly<{[C in XfconfChannel]: Readonly<XfconfSche
 		...(Object.fromEntries(Object.entries(xfwmIntegerSpecs).map(([path, [fallback]]) => [path, fallback])) as XfwmIntegers),
 		...(Object.fromEntries(Object.entries(xfwmChoiceSpecs).map(([path, [fallback]]) => [path, fallback])) as XfwmChoices),
 		'/general/theme': 'Default',
-		'/general/title_font': 'Open Sans Bold 9',
+		'/general/title_font': 'Noto Sans Bold 10',
 		'/general/title_alignment': 'left',
 		'/general/button_layout': 'O|HMC',
 		'/general/workspace_names': Object.freeze([] as string[]),

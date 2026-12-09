@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>vibeOS Google Drive Sign-In</title>
+<style>
+	html, body {
+		margin: 0;
+		height: 100%;
+		background: #1e1e1e;
+		color: #e6e6e6;
+		font: 13px/1.5 system-ui, -apple-system, sans-serif;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+	}
+	.box {
+		padding: 20px 24px;
+		border: 1px solid #3c3c3c;
+		border-radius: 6px;
+		background: #252526;
+		max-width: 360px;
+		text-align: center;
+	}
+</style>
+</head>
+<body>
+<div class="box" id="status">Completing Google Drive sign-in...</div>
+<script>
+(() => {
+	const url = window.location.href;
+	const hash = new URLSearchParams(window.location.hash.startsWith('#') ? window.location.hash.slice(1) : window.location.hash);
+	const query = new URLSearchParams(window.location.search);
+	const accessToken = hash.get('access_token') || query.get('access_token') || '';
+	const expiresRaw = hash.get('expires_in') || query.get('expires_in');
+	const expiresIn = expiresRaw ? Number(expiresRaw) : undefined;
+	const error = hash.get('error') || query.get('error') || '';
+	const state = hash.get('state') || query.get('state') || '';
+	const payload = {
+		type: 'vibeos-gdrive-oauth',
+		url,
+		accessToken: accessToken || undefined,
+		expiresIn: Number.isFinite(expiresIn) ? expiresIn : undefined,
+		error: error || undefined,
+		state: state || undefined,
+		at: Date.now(),
+	};
+
+	try {
+		if (typeof BroadcastChannel === 'function') {
+			const bc = new BroadcastChannel('vibeos-gdrive-oauth');
+			bc.postMessage(payload);
+			bc.close();
+		}
+	} catch {}
+
+	try {
+		localStorage.setItem('vibeos.gdrive.oauth.result', JSON.stringify(payload));
+	} catch {}
+
+	try {
+		if (window.opener && !window.opener.closed) {
+			window.opener.postMessage(payload, window.location.origin);
+		}
+	} catch {}
+
+	const el = document.getElementById('status');
+	if (el) {
+		el.textContent = error
+			? 'Google Drive sign-in failed: ' + error + '. You can close this window.'
+			: accessToken
+				? 'Signed in to Google Drive. You can close this window.'
+				: 'No token received. You can close this window.';
+	}
+	setTimeout(() => {
+		try { window.close(); } catch {}
+	}, 250);
+})();
+</script>
+</body>
+</html>

@@ -279,12 +279,32 @@ async function matchFromCaches(pathname) {
 }
 
 function injectPreloadIntoHtml(html, token) {
-	// Relax CSP only for the injected preload hook and importmap on ?vibeosPreload= loads.
+	// Relax CSP for the injected preload hook, importmap, Wisp sockets, and workers on ?vibeosPreload= loads.
 	let out = html.replace(/require-trusted-types-for\s+'script'\s*;?/gi, '');
+	out = out.replace(/default-src\s+'none'/i, "default-src 'self' data: blob: https: wss: ws:");
 	out = out.replace(/(script-src\s+[^;]*)/i, (match) => {
-		if (match.includes("'unsafe-inline'")) return match;
-		return match + " 'unsafe-inline'";
+		let next = match;
+		if (!next.includes("'unsafe-inline'")) next += " 'unsafe-inline'";
+		if (!next.includes('https:')) next += ' https:';
+		return next;
 	});
+	out = out.replace(/(connect-src\s+[^;]*)/i, (match) => {
+		let next = match;
+		if (!next.includes('wss:')) next += ' wss:';
+		if (!next.includes('blob:')) next += ' blob:';
+		if (!next.includes('data:')) next += ' data:';
+		return next;
+	});
+	out = out.replace(/(font-src\s+[^;]*)/i, (match) => {
+		let next = match;
+		if (!next.includes('data:')) next += ' data:';
+		if (!next.includes('blob:')) next += ' blob:';
+		if (!next.includes('https:')) next += ' https:';
+		return next;
+	});
+	if (!/worker-src\s+/i.test(out)) {
+		out = out.replace(/(script-src\s+[^;]*;)/i, "$1 worker-src 'self' blob: data:;");
+	}
 	const safeToken = JSON.stringify(String(token));
 	const importMap =
 		'<script type="importmap">{"imports":{"vscode-file://vscode-app/opt/vscode/resources/app.asar/out/vs/workbench/workbench.desktop.main.js":"/electron-apps/vscode/app/out/vs/workbench/workbench.desktop.main.js","vscode-file://vscode-app/opt/vscode/resources/app.asar/":"/electron-apps/vscode/app/"}}</script>';

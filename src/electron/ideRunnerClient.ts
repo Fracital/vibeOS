@@ -62,6 +62,10 @@ declare global {
 		__vibeosIdeHostBridge?: {
 			showMessageBox: (options: Record<string, unknown>) => Promise<{ response: number; checkboxChecked: boolean }>;
 			showFileChooser: (options: Record<string, unknown>) => Promise<{ canceled: boolean; filePaths: string[] }>;
+			execCommand?: (
+				command: string,
+				cwd?: string
+			) => Promise<{ stdout: string; stderr: string; exitCode: number }>;
 			windowControl?: IdeWindowControlBridge;
 		};
 	}
@@ -291,13 +295,49 @@ function shouldPreventBrowserShortcut(event: KeyboardEvent): boolean {
 }
 
 function installRunnerBrowserShortcutGuard(): () => void {
+	let altPressedAlone = false;
+
+	const onCaptureKeyDown = (event: KeyboardEvent): void => {
+		if (event.key === 'Alt' && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+			if (!event.repeat) {
+				altPressedAlone = true;
+			}
+			// Prevent Firefox and Chromium from focusing the browser's own menu bar on standalone Alt.
+			event.preventDefault();
+			return;
+		}
+		if (altPressedAlone) {
+			altPressedAlone = false;
+		}
+	};
+
+	const onCaptureKeyUp = (event: KeyboardEvent): void => {
+		if (event.key === 'Alt') {
+			if (altPressedAlone) {
+				altPressedAlone = false;
+				event.preventDefault();
+				window.dispatchEvent(new CustomEvent('vibeos-alt-menu-toggle'));
+			}
+		}
+	};
+
+	const onWindowBlur = (): void => {
+		altPressedAlone = false;
+	};
+
 	const onBubbleKeyDown = (event: KeyboardEvent): void => {
 		if (!event.defaultPrevented && shouldPreventBrowserShortcut(event)) {
 			event.preventDefault();
 		}
 	};
 	const bindLast = (): void => {
+		window.removeEventListener('keydown', onCaptureKeyDown, true);
+		window.removeEventListener('keyup', onCaptureKeyUp, true);
+		window.removeEventListener('blur', onWindowBlur);
 		window.removeEventListener('keydown', onBubbleKeyDown, false);
+		window.addEventListener('keydown', onCaptureKeyDown, true);
+		window.addEventListener('keyup', onCaptureKeyUp, true);
+		window.addEventListener('blur', onWindowBlur);
 		window.addEventListener('keydown', onBubbleKeyDown, false);
 	};
 	bindLast();
@@ -306,10 +346,12 @@ function installRunnerBrowserShortcutGuard(): () => void {
 
 function installRunnerDragRegionListener(windowControl: IdeWindowControlBridge): () => void {
 	const interactiveSelector =
-		'button, a, input, select, textarea, [contenteditable="true"], [role="button"], [role="menuitem"], [role="tab"], .window-controls-container, [data-testid="custom-window-controls"]';
+		'button, a, input, select, textarea, [contenteditable="true"], [role="button"], [role="menuitem"], [role="tab"], .monaco-action-bar, .menubar-menu-button, .window-controls-container, [data-testid="custom-window-controls"]';
+	const titlebarSelector =
+		'.part.titlebar, .titlebar-container, .titlebar-left, .titlebar-center, .titlebar-right, .titlebar-drag-region, [data-testid="titlebar"]';
 	const rawAttrRegionRe = /(?:^|;)\s*(?:-webkit-)?app-region\s*:\s*(drag|no-drag)\b/i;
 
-	const isDragTarget = (target: EventTarget | null): boolean => {
+	const isDragTarget = (target: EventTarget | null, clientY?: number): boolean => {
 		if (!target) return false;
 		let cur: Element | null =
 			target instanceof Element
@@ -319,9 +361,10 @@ function installRunnerDragRegionListener(windowControl: IdeWindowControlBridge):
 					: null;
 		if (!cur) return false;
 		if (cur.closest(interactiveSelector)) return false;
-		while (cur) {
-			const computed = window.getComputedStyle(cur);
-			const inlineStyle = (cur as HTMLElement).style;
+		let walker: Element | null = cur;
+		while (walker) {
+			const computed = window.getComputedStyle(walker);
+			const inlineStyle = (walker as HTMLElement).style;
 			let region = (
 				computed.getPropertyValue('-webkit-app-region') ||
 				computed.getPropertyValue('app-region') ||
@@ -332,7 +375,7 @@ function installRunnerDragRegionListener(windowControl: IdeWindowControlBridge):
 				.trim()
 				.toLowerCase();
 			if (!region) {
-				const rawStyle = cur.getAttribute('style');
+				const rawStyle = walker.getAttribute('style');
 				if (rawStyle) {
 					const m = rawAttrRegionRe.exec(rawStyle);
 					if (m) region = m[1].toLowerCase();
@@ -340,8 +383,13 @@ function installRunnerDragRegionListener(windowControl: IdeWindowControlBridge):
 			}
 			if (region === 'no-drag') return false;
 			if (region === 'drag') return true;
-			if (cur.classList.contains('titlebar-drag-region')) return true;
-			cur = cur.parentElement;
+			if (walker.matches(titlebarSelector)) return true;
+			walker = walker.parentElement;
+		}
+		// Firefox strips -webkit-app-region from both CSSOM and inline styles,
+		// so treat the top 38px titlebar band outside interactive controls as draggable.
+		if (typeof clientY === 'number' && clientY <= 38) {
+			return true;
 		}
 		return false;
 	};
@@ -349,7 +397,7 @@ function installRunnerDragRegionListener(windowControl: IdeWindowControlBridge):
 	let activeCleanup: (() => void) | null = null;
 
 	const onPointerDown = (event: PointerEvent): void => {
-		if (event.button !== 0 || !isDragTarget(event.target)) return;
+		if (event.button !== 0 || !isDragTarget(event.target, event.clientY)) return;
 		event.preventDefault();
 		activeCleanup?.();
 		const startScreenX = event.screenX;
@@ -400,7 +448,7 @@ function installRunnerDragRegionListener(windowControl: IdeWindowControlBridge):
 	};
 
 	const onDblClick = (event: MouseEvent): void => {
-		if (event.button !== 0 || !isDragTarget(event.target)) return;
+		if (event.button !== 0 || !isDragTarget(event.target, event.clientY)) return;
 		void windowControl.titlebarDblClick().catch(() => {});
 	};
 
@@ -582,6 +630,11 @@ export function bootIdeRunnerClient(): void {
 				rpcCall<{ response: number; checkboxChecked: boolean }>('host:showMessageBox', { options }),
 			showFileChooser: (options) =>
 				rpcCall<{ canceled: boolean; filePaths: string[] }>('host:showFileChooser', { options }),
+			execCommand: (command, cwd) =>
+				rpcCall<{ stdout: string; stderr: string; exitCode: number }>('shell:exec', {
+					command,
+					cwd: cwd || '/home/user',
+				}),
 			windowControl,
 		};
 

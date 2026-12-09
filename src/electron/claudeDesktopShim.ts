@@ -520,6 +520,19 @@ async function execVibeosShell(
 	cwd = VIBEOS_HOME_DIR
 ): Promise<{ code: number; stdout: string; stderr: string }> {
 	const normCwd = normalizeVibeosPath(cwd);
+	const hostBridge = typeof window !== 'undefined' ? window.__vibeosIdeHostBridge : undefined;
+	if (hostBridge && typeof hostBridge.execCommand === 'function') {
+		try {
+			const res = await hostBridge.execCommand(cmd, normCwd);
+			return {
+				code: res.exitCode,
+				stdout: res.stdout,
+				stderr: res.stderr,
+			};
+		} catch {
+			// Fall back to local AI bridge or direct kernel execution.
+		}
+	}
 	const bridge = typeof window !== 'undefined' ? window.__vibeosAiBridge : undefined;
 	if (bridge && typeof bridge.execCommand === 'function') {
 		try {
@@ -724,6 +737,7 @@ async function handleClaudeConversationCompletion(
 			const roundRaw = await puterChat(toolHistory, {
 				model: puterModel,
 				stream: Boolean(onVisibleDelta),
+				enableTools: false,
 				onChunk(delta) {
 					if (typeof delta !== 'string' || !delta) return;
 					if (suppressedFence) {

@@ -2,6 +2,8 @@
 // Routes Anthropic, OpenAI, and Gemini API calls through Puter.js v2 (tunneled
 // over Stomp/Wisp so puter.com works even behind restrictive network filters)
 // when no user-supplied API key is configured.
+import * as fsPromises from '../dom/fsPromises';
+import { getKernel } from '../dom/kernel';
 import { wispFetch } from './wispNet';
 
 export const VIBEOS_DEMO_USER = {
@@ -25,6 +27,8 @@ export interface PuterChatOptions {
 	onChunk?: (text: string) => void;
 	temperature?: number;
 	maxTokens?: number;
+	enableTools?: boolean;
+	cwd?: string;
 }
 
 export interface PuterModelInfo {
@@ -195,7 +199,7 @@ export const PUTER_CURATED_MODELS: ReadonlyArray<PuterModelInfo> = [
 
 interface PuterAiApi {
 	chat(
-		prompt: string | Array<{ role: string; content: string }>,
+		prompt: string | Array<Record<string, unknown>>,
 		options?: Record<string, unknown>
 	): Promise<unknown>;
 	listModels?: (provider?: string) => Promise<unknown>;
@@ -602,6 +606,411 @@ function isAsyncIterable(value: unknown): value is AsyncIterable<unknown> {
 	);
 }
 
+const VIBEOS_AGENT_HOME = '/home/user';
+const VIBEOS_MAX_TOOL_ROUNDS = 4;
+const VIBEOS_TOOL_FENCE_OPEN = '```vibeos-tool';
+
+const VIBEOS_AGENT_SYSTEM_PROMPT = [
+	'You are an AI coding agent running inside vibeOS with real shell and filesystem access rooted at /home/user.',
+	'You CAN execute real shell commands and read, list, or write files on this system. Never claim you lack shell or filesystem access.',
+	'Whenever the user asks to run a command, list files, inspect code, or edit files, immediately invoke the provided tools (run_command, list_dir, read_file, write_file).',
+	'If native tool calling is not available for the current model, emit a fenced tool block instead:',
+	'```vibeos-tool',
+	'{"tool":"run_command","command":"ls -la","cwd":"/home/user"}',
+	'```',
+	'Supported fallback tools: run_command (command, cwd), list_dir (path), read_file (path), write_file (path, content).',
+	'After receiving tool output, answer concisely using the real results.',
+].join('\n');
+
+const VIBEOS_AGENT_TOOLS = [
+	{
+		type: 'function',
+		function: {
+			name: 'run_command',
+			description: 'Execute a shell command inside the vibeOS Linux environment.',
+			parameters: {
+				type: 'object',
+				properties: {
+					command: { type: 'string', description: 'Shell command line to run.' },
+					cwd: { type: 'string', description: 'Working directory (defaults to /home/user).' },
+				},
+				required: ['command'],
+			},
+		},
+	},
+	{
+		type: 'function',
+		function: {
+			name: 'list_dir',
+			description: 'List files and subdirectories in a vibeOS directory.',
+			parameters: {
+				type: 'object',
+				properties: {
+					path: { type: 'string', description: 'Directory path (defaults to /home/user).' },
+				},
+			},
+		},
+	},
+	{
+		type: 'function',
+		function: {
+			name: 'read_file',
+			description: 'Read a UTF-8 text file from the vibeOS filesystem.',
+			parameters: {
+				type: 'object',
+				properties: {
+					path: { type: 'string', description: 'Path to the file to read.' },
+				},
+				required: ['path'],
+			},
+		},
+	},
+	{
+		type: 'function',
+		function: {
+			name: 'write_file',
+			description: 'Write UTF-8 text content to a file in the vibeOS filesystem.',
+			parameters: {
+				type: 'object',
+				properties: {
+					path: { type: 'string', description: 'Path to the file to write.' },
+					content: { type: 'string', description: 'Text content to write.' },
+				},
+				required: ['path', 'content'],
+			},
+		},
+	},
+] as const;
+
+interface NormalizedToolCall {
+	id: string;
+	name: string;
+	arguments: Record<string, unknown>;
+}
+
+function normalizeAgentPath(raw?: string, baseDir = VIBEOS_AGENT_HOME): string {
+	const trimmed = String(raw || baseDir).trim();
+	const expanded =
+		trimmed === '~'
+			? VIBEOS_AGENT_HOME
+			: trimmed.startsWith('~/')
+				? `${VIBEOS_AGENT_HOME}/${trimmed.slice(2)}`
+				: trimmed;
+	const combined = expanded.startsWith('/') ? expanded : `${baseDir}/${expanded}`;
+	const parts: string[] = [];
+	for (const seg of combined.split('/')) {
+		if (!seg || seg === '.') continue;
+		if (seg === '..') parts.pop();
+		else parts.push(seg);
+	}
+	return '/' + parts.join('/');
+}
+
+function parentAgentDir(filePath: string): string {
+	const norm = normalizeAgentPath(filePath);
+	const idx = norm.lastIndexOf('/');
+	return idx <= 0 ? '/' : norm.slice(0, idx);
+}
+
+async function execVibeosAgentCommand(
+	command: string,
+	cwd = VIBEOS_AGENT_HOME
+): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+	const normCwd = normalizeAgentPath(cwd);
+	const hostBridge =
+		typeof window !== 'undefined' ? window.__vibeosIdeHostBridge : undefined;
+	if (hostBridge && typeof hostBridge.execCommand === 'function') {
+		return await hostBridge.execCommand(command, normCwd);
+	}
+	const kernel = await getKernel();
+	const res = await kernel.exec(command, { cwd: normCwd });
+	return {
+		stdout: res.stdout,
+		stderr: res.stderr,
+		exitCode: res.exitCode,
+	};
+}
+
+function formatAgentCommandBlock(
+	label: string,
+	output: string,
+	exitCode?: number
+): string {
+	const lines: string[] = [label];
+	const cleanOut = output.replace(/\r?\n$/, '');
+	if (cleanOut) {
+		lines.push(cleanOut);
+	} else if (exitCode === undefined || exitCode === 0) {
+		lines.push('(no output)');
+	}
+	if (typeof exitCode === 'number' && exitCode !== 0) {
+		lines.push(`[exit ${exitCode}]`);
+	}
+	return `\`\`\`sh\n${lines.join('\n')}\n\`\`\``;
+}
+
+async function executeVibeosAgentTool(
+	rawName: string,
+	args: Record<string, unknown>,
+	defaultCwd = VIBEOS_AGENT_HOME
+): Promise<{ label: string; output: string; markdownBlock: string }> {
+	const name = rawName.trim().toLowerCase();
+	try {
+		if (name === 'run_command' || name === 'bash' || name === 'shell' || name === 'exec' || name === 'run') {
+			const cmd = String(args.command ?? args.cmd ?? '').trim();
+			if (!cmd) {
+				return {
+					label: '$ (empty)',
+					output: 'Error: missing command',
+					markdownBlock: formatAgentCommandBlock('$ (empty)', 'Error: missing command', 1),
+				};
+			}
+			const cwd = typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : defaultCwd;
+			const res = await execVibeosAgentCommand(cmd, cwd);
+			const combined = [res.stdout, res.stderr].filter(Boolean).join('\n').trim();
+			const output =
+				(combined || '(no output)') + (res.exitCode !== 0 ? `\n[exit ${res.exitCode}]` : '');
+			return {
+				label: `$ ${cmd}`,
+				output,
+				markdownBlock: formatAgentCommandBlock(`$ ${cmd}`, combined, res.exitCode),
+			};
+		}
+
+		if (name === 'list_dir' || name === 'ls' || name === 'list_directory' || name === 'readdir') {
+			const target = normalizeAgentPath(
+				typeof args.path === 'string' ? args.path : typeof args.cwd === 'string' ? args.cwd : defaultCwd,
+				defaultCwd
+			);
+			const entries = await fsPromises.readdir(target, { withFileTypes: true });
+			const sorted = entries
+				.map((e) => (e.isDirectory() ? `${e.name}/` : e.name))
+				.sort((a, b) => a.localeCompare(b));
+			const output = sorted.length > 0 ? sorted.join('\n') : '(empty directory)';
+			return {
+				label: `$ ls ${target}`,
+				output,
+				markdownBlock: formatAgentCommandBlock(`$ ls ${target}`, output),
+			};
+		}
+
+		if (name === 'read_file' || name === 'cat') {
+			const rawPath = typeof args.path === 'string' ? args.path : '';
+			if (!rawPath.trim()) {
+				return {
+					label: 'read_file',
+					output: 'Error: missing path',
+					markdownBlock: formatAgentCommandBlock('read_file', 'Error: missing path', 1),
+				};
+			}
+			const target = normalizeAgentPath(rawPath, defaultCwd);
+			const text = await fsPromises.readFile(target, 'utf8');
+			const output = text || '(empty file)';
+			const preview = output.length > 1600 ? `${output.slice(0, 1600)}\n... (${output.length} chars)` : output;
+			return {
+				label: `$ cat ${target}`,
+				output,
+				markdownBlock: formatAgentCommandBlock(`$ cat ${target}`, preview),
+			};
+		}
+
+		if (name === 'write_file') {
+			const rawPath = typeof args.path === 'string' ? args.path : '';
+			if (!rawPath.trim()) {
+				return {
+					label: 'write_file',
+					output: 'Error: missing path',
+					markdownBlock: formatAgentCommandBlock('write_file', 'Error: missing path', 1),
+				};
+			}
+			const target = normalizeAgentPath(rawPath, defaultCwd);
+			const content = typeof args.content === 'string' ? args.content : '';
+			const dir = parentAgentDir(target);
+			if (dir !== '/') {
+				await fsPromises.mkdir(dir, { recursive: true }).catch(() => undefined);
+			}
+			await fsPromises.writeFile(target, content, 'utf8');
+			const output = `Wrote ${content.length} bytes to ${target}`;
+			return {
+				label: `$ write_file ${target}`,
+				output,
+				markdownBlock: formatAgentCommandBlock(`$ write_file ${target}`, output),
+			};
+		}
+
+		const unknownMsg = `Unknown tool: ${rawName}`;
+		return {
+			label: rawName || 'tool',
+			output: unknownMsg,
+			markdownBlock: formatAgentCommandBlock(rawName || 'tool', unknownMsg, 1),
+		};
+	} catch (err) {
+		const msg = err instanceof Error ? err.message : String(err);
+		return {
+			label: rawName || 'tool',
+			output: `Error: ${msg}`,
+			markdownBlock: formatAgentCommandBlock(rawName || 'tool', `Error: ${msg}`, 1),
+		};
+	}
+}
+
+function parseToolArgs(raw: unknown): Record<string, unknown> {
+	if (!raw) return {};
+	if (typeof raw === 'object' && !Array.isArray(raw)) {
+		return raw as Record<string, unknown>;
+	}
+	if (typeof raw === 'string') {
+		const trimmed = raw.trim();
+		if (!trimmed) return {};
+		try {
+			const parsed = JSON.parse(trimmed);
+			if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+				return parsed as Record<string, unknown>;
+			}
+		} catch {
+			// Ignore malformed JSON arguments.
+		}
+	}
+	return {};
+}
+
+interface StreamingToolCallAcc {
+	id: string;
+	name: string;
+	argsText: string;
+	argsObj?: Record<string, unknown>;
+}
+
+function collectToolCallsFromObject(
+	obj: unknown,
+	accMap: Map<number, StreamingToolCallAcc>,
+	completedList: NormalizedToolCall[]
+): void {
+	if (!obj || typeof obj !== 'object') return;
+	const rec = obj as Record<string, unknown>;
+
+	const candidateArrays: unknown[] = [];
+	if (Array.isArray(rec.tool_calls)) candidateArrays.push(rec.tool_calls);
+	if (rec.message && typeof rec.message === 'object') {
+		const msg = rec.message as Record<string, unknown>;
+		if (Array.isArray(msg.tool_calls)) candidateArrays.push(msg.tool_calls);
+		if (Array.isArray(msg.content)) {
+			for (const block of msg.content) {
+				if (block && typeof block === 'object') {
+					const b = block as Record<string, unknown>;
+					if (b.type === 'tool_use' && typeof b.name === 'string') {
+						completedList.push({
+							id: typeof b.id === 'string' && b.id ? b.id : `call_${completedList.length + 1}`,
+							name: b.name,
+							arguments: parseToolArgs(b.input),
+						});
+					}
+				}
+			}
+		}
+	}
+	if (rec.delta && typeof rec.delta === 'object') {
+		const delta = rec.delta as Record<string, unknown>;
+		if (Array.isArray(delta.tool_calls)) candidateArrays.push(delta.tool_calls);
+	}
+	if (Array.isArray(rec.choices) && rec.choices.length > 0) {
+		const first = rec.choices[0] as Record<string, unknown>;
+		if (first && typeof first === 'object') {
+			if (first.message && typeof first.message === 'object') {
+				const msg = first.message as Record<string, unknown>;
+				if (Array.isArray(msg.tool_calls)) candidateArrays.push(msg.tool_calls);
+			}
+			if (first.delta && typeof first.delta === 'object') {
+				const delta = first.delta as Record<string, unknown>;
+				if (Array.isArray(delta.tool_calls)) candidateArrays.push(delta.tool_calls);
+			}
+		}
+	}
+
+	for (const arr of candidateArrays) {
+		if (!Array.isArray(arr)) continue;
+		for (let i = 0; i < arr.length; i++) {
+			const rawCall = arr[i];
+			if (!rawCall || typeof rawCall !== 'object') continue;
+			const call = rawCall as Record<string, unknown>;
+			const fn =
+				call.function && typeof call.function === 'object'
+					? (call.function as Record<string, unknown>)
+					: call;
+			const idx = typeof call.index === 'number' ? call.index : i;
+			let slot = accMap.get(idx);
+			if (!slot) {
+				slot = {
+					id: typeof call.id === 'string' && call.id ? call.id : `call_${Date.now().toString(36)}_${idx}`,
+					name: '',
+					argsText: '',
+				};
+				accMap.set(idx, slot);
+			}
+			if (typeof call.id === 'string' && call.id) slot.id = call.id;
+			if (typeof fn.name === 'string' && fn.name) slot.name = fn.name;
+			if (typeof fn.arguments === 'string') {
+				slot.argsText += fn.arguments;
+			} else if (fn.arguments && typeof fn.arguments === 'object') {
+				slot.argsObj = fn.arguments as Record<string, unknown>;
+			} else if (fn.input && typeof fn.input === 'object') {
+				slot.argsObj = fn.input as Record<string, unknown>;
+			}
+		}
+	}
+}
+
+function finalizeCollectedToolCalls(
+	accMap: Map<number, StreamingToolCallAcc>,
+	completedList: NormalizedToolCall[]
+): NormalizedToolCall[] {
+	const out: NormalizedToolCall[] = [...completedList];
+	const indices = [...accMap.keys()].sort((a, b) => a - b);
+	for (const idx of indices) {
+		const slot = accMap.get(idx);
+		if (!slot || !slot.name) continue;
+		out.push({
+			id: slot.id,
+			name: slot.name,
+			arguments: slot.argsObj ?? parseToolArgs(slot.argsText),
+		});
+	}
+	return out;
+}
+
+function parseFallbackToolBlocks(text: string): NormalizedToolCall[] {
+	const calls: NormalizedToolCall[] = [];
+	const re = /```vibeos-tool\s*([\s\S]*?)```/gi;
+	let match: RegExpExecArray | null;
+	let seq = 1;
+	while ((match = re.exec(text)) !== null) {
+		const body = match[1].trim();
+		if (!body) continue;
+		try {
+			const parsed = JSON.parse(body) as unknown;
+			const items = Array.isArray(parsed) ? parsed : [parsed];
+			for (const item of items) {
+				if (!item || typeof item !== 'object') continue;
+				const rec = item as Record<string, unknown>;
+				const name = typeof rec.tool === 'string' ? rec.tool : typeof rec.name === 'string' ? rec.name : '';
+				if (!name) continue;
+				calls.push({
+					id: `vibeos_tag_${seq++}`,
+					name,
+					arguments: rec,
+				});
+			}
+		} catch {
+			// Ignore malformed fallback tool block JSON.
+		}
+	}
+	return calls;
+}
+
+function stripFallbackToolBlocks(text: string): string {
+	return text.replace(/```vibeos-tool\s*[\s\S]*?```/gi, '').trim();
+}
+
 export async function puterChat(
 	messagesOrPrompt: string | ReadonlyArray<{ role: string; content: unknown }>,
 	options?: PuterChatOptions
@@ -609,45 +1018,247 @@ export async function puterChat(
 	const ai = await loadPuterSdk();
 	const model = mapToPuterModel(options?.model);
 	const wantStream = Boolean(options?.stream || options?.onChunk);
+	const enableTools = options?.enableTools !== false;
+	const defaultCwd = options?.cwd || VIBEOS_AGENT_HOME;
 
-	const payload: string | Array<{ role: string; content: string }> =
+	const baseMessages: Array<Record<string, unknown>> =
 		typeof messagesOrPrompt === 'string'
-			? messagesOrPrompt
+			? [{ role: 'user', content: messagesOrPrompt }]
 			: messagesOrPrompt.map((m) => ({
 					role: m.role === 'model' ? 'assistant' : m.role || 'user',
 					content: flattenContent(m.content),
 				}));
 
-	const chatOpts: Record<string, unknown> = {
+	if (enableTools) {
+		// Direct !command shortcut for instant shell execution in any IDE chat.
+		let lastUserText = '';
+		for (let i = baseMessages.length - 1; i >= 0; i--) {
+			if (baseMessages[i].role === 'user') {
+				lastUserText = String(baseMessages[i].content ?? '').trim();
+				break;
+			}
+		}
+		if (lastUserText.startsWith('!') && lastUserText.length > 1) {
+			const bangCmd = lastUserText.slice(1).trim();
+			if (bangCmd) {
+				const res = await execVibeosAgentCommand(bangCmd, defaultCwd);
+				const combined = [res.stdout, res.stderr].filter(Boolean).join('\n').trim();
+				const formatted = formatAgentCommandBlock(`$ ${bangCmd}`, combined, res.exitCode);
+				options?.onChunk?.(formatted);
+				return formatted;
+			}
+		}
+	}
+
+	const baseOpts: Record<string, unknown> = {
 		model,
 		stream: wantStream,
 	};
 	if (typeof options?.temperature === 'number') {
-		chatOpts.temperature = options.temperature;
+		baseOpts.temperature = options.temperature;
 	}
 	if (typeof options?.maxTokens === 'number') {
-		chatOpts.max_tokens = options.maxTokens;
+		baseOpts.max_tokens = options.maxTokens;
 	}
 
-	const resp = await ai.chat(payload, chatOpts);
+	if (!enableTools) {
+		const payload: string | Array<Record<string, unknown>> =
+			typeof messagesOrPrompt === 'string' ? messagesOrPrompt : baseMessages;
+		const resp = await ai.chat(payload, baseOpts);
 
-	if (isAsyncIterable(resp)) {
-		let fullText = '';
-		for await (const part of resp) {
-			const chunk = extractResponseText(part);
-			if (chunk) {
-				fullText += chunk;
-				options?.onChunk?.(chunk);
+		if (isAsyncIterable(resp)) {
+			let fullText = '';
+			for await (const part of resp) {
+				const chunk = extractResponseText(part);
+				if (chunk) {
+					fullText += chunk;
+					options?.onChunk?.(chunk);
+				}
+			}
+			return fullText;
+		}
+
+		const text = extractResponseText(resp);
+		if (text && options?.onChunk) {
+			options.onChunk(text);
+		}
+		return text;
+	}
+
+	// Build conversation with vibeOS agent system prompt injected once.
+	const conversation: Array<Record<string, unknown>> = baseMessages.map((m) => ({ ...m }));
+	const existingSysIdx = conversation.findIndex((m) => m.role === 'system');
+	if (existingSysIdx >= 0) {
+		const prev = String(conversation[existingSysIdx].content ?? '');
+		if (!prev.includes('vibeos-tool') && !prev.includes('run_command')) {
+			conversation[existingSysIdx] = {
+				role: 'system',
+				content: prev ? `${prev}\n\n${VIBEOS_AGENT_SYSTEM_PROMPT}` : VIBEOS_AGENT_SYSTEM_PROMPT,
+			};
+		}
+	} else {
+		conversation.unshift({ role: 'system', content: VIBEOS_AGENT_SYSTEM_PROMPT });
+	}
+
+	let totalVisible = '';
+	let nativeToolsSupported = true;
+
+	const emitVisible = (chunk: string): void => {
+		if (!chunk) return;
+		totalVisible += chunk;
+		options?.onChunk?.(chunk);
+	};
+
+	for (let round = 0; round < VIBEOS_MAX_TOOL_ROUNDS; round++) {
+		const roundOpts: Record<string, unknown> = { ...baseOpts };
+		if (nativeToolsSupported) {
+			roundOpts.tools = VIBEOS_AGENT_TOOLS;
+		}
+
+		let resp: unknown;
+		try {
+			resp = await ai.chat(conversation, roundOpts);
+		} catch (err) {
+			if (nativeToolsSupported) {
+				// Retry without native tools parameter if this Puter model rejects tool schemas.
+				nativeToolsSupported = false;
+				delete roundOpts.tools;
+				resp = await ai.chat(conversation, roundOpts);
+			} else {
+				throw err;
 			}
 		}
-		return fullText;
+
+		const accMap = new Map<number, StreamingToolCallAcc>();
+		const completedCalls: NormalizedToolCall[] = [];
+		let roundRawText = '';
+		let pendingBuf = '';
+		let suppressedFence = false;
+		let roundStreamed = '';
+
+		const feedTextChunk = (delta: string): void => {
+			if (!delta) return;
+			roundRawText += delta;
+			if (!options?.onChunk) return;
+			if (suppressedFence) {
+				pendingBuf += delta;
+				return;
+			}
+			pendingBuf += delta;
+			const fenceIdx = pendingBuf.indexOf(VIBEOS_TOOL_FENCE_OPEN);
+			if (fenceIdx !== -1) {
+				if (fenceIdx > 0) {
+					const before = pendingBuf.slice(0, fenceIdx);
+					roundStreamed += before;
+					emitVisible(before);
+				}
+				pendingBuf = pendingBuf.slice(fenceIdx);
+				suppressedFence = true;
+				return;
+			}
+			let holdLen = 0;
+			const maxCheck = Math.min(pendingBuf.length, VIBEOS_TOOL_FENCE_OPEN.length - 1);
+			for (let k = maxCheck; k >= 1; k--) {
+				if (VIBEOS_TOOL_FENCE_OPEN.startsWith(pendingBuf.slice(-k))) {
+					holdLen = k;
+					break;
+				}
+			}
+			const flushLen = pendingBuf.length - holdLen;
+			if (flushLen > 0) {
+				const out = pendingBuf.slice(0, flushLen);
+				roundStreamed += out;
+				emitVisible(out);
+				pendingBuf = pendingBuf.slice(flushLen);
+			}
+		};
+
+		if (isAsyncIterable(resp)) {
+			for await (const part of resp) {
+				collectToolCallsFromObject(part, accMap, completedCalls);
+				const chunk = extractResponseText(part);
+				if (chunk) {
+					feedTextChunk(chunk);
+				}
+			}
+		} else {
+			collectToolCallsFromObject(resp, accMap, completedCalls);
+			const text = extractResponseText(resp);
+			if (text) {
+				feedTextChunk(text);
+			}
+		}
+
+		const nativeCalls = finalizeCollectedToolCalls(accMap, completedCalls);
+		const tagCalls = nativeCalls.length === 0 ? parseFallbackToolBlocks(roundRawText) : [];
+		const activeCalls = nativeCalls.length > 0 ? nativeCalls : tagCalls;
+
+		if (activeCalls.length === 0) {
+			if (pendingBuf) {
+				emitVisible(pendingBuf);
+			} else if (!options?.onChunk && roundRawText) {
+				totalVisible += roundRawText;
+			} else if (!roundStreamed && roundRawText) {
+				emitVisible(stripFallbackToolBlocks(roundRawText));
+			}
+			break;
+		}
+
+		// Flush any pre-tool prose if not streamed yet.
+		if (!options?.onChunk) {
+			const prose = stripFallbackToolBlocks(roundRawText);
+			if (prose) {
+				totalVisible += prose;
+			}
+		}
+
+		const renderedBlocks: string[] = [];
+		const toolResults: Array<{ call: NormalizedToolCall; output: string }> = [];
+
+		for (const call of activeCalls) {
+			const res = await executeVibeosAgentTool(call.name, call.arguments, defaultCwd);
+			toolResults.push({ call, output: res.output });
+			renderedBlocks.push(res.markdownBlock);
+		}
+
+		const prefix = totalVisible && !totalVisible.endsWith('\n') ? '\n\n' : totalVisible ? '\n' : '';
+		const toolBlockText = `${prefix}${renderedBlocks.join('\n\n')}\n\n`;
+		emitVisible(toolBlockText);
+
+		if (nativeCalls.length > 0) {
+			conversation.push({
+				role: 'assistant',
+				content: roundRawText || '',
+				tool_calls: nativeCalls.map((c) => ({
+					id: c.id,
+					type: 'function',
+					function: {
+						name: c.name,
+						arguments: JSON.stringify(c.arguments),
+					},
+				})),
+			});
+			for (const { call, output } of toolResults) {
+				conversation.push({
+					role: 'tool',
+					tool_call_id: call.id,
+					name: call.name,
+					content: output,
+				});
+			}
+		} else {
+			conversation.push({ role: 'assistant', content: roundRawText });
+			const summaryLines = toolResults.map(
+				({ call, output }) => `[Tool ${call.name} output]\n${output}`
+			);
+			conversation.push({
+				role: 'user',
+				content: `${summaryLines.join('\n\n')}\n\nRespond concisely to the user using the actual tool output above.`,
+			});
+		}
 	}
 
-	const text = extractResponseText(resp);
-	if (text && options?.onChunk) {
-		options.onChunk(text);
-	}
-	return text;
+	return totalVisible;
 }
 
 function readHeadersMap(headersInit?: HeadersInit): Record<string, string> {

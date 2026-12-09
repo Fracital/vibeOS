@@ -878,15 +878,15 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			let startLeft = element.offsetLeft;
 			let startTop = element.offsetTop;
 			focus();
+			// Capture on handle only, and defer mounting .vo-resize-shield until movement
+			// exceeds 3px so double-click-to-maximize on .vo-titlebar is never intercepted.
+			try { handle.setPointerCapture(event.pointerId); } catch { /* synthetic or detached */ }
 			const shield = create('div', 'vo-resize-shield');
 			shield.style.cursor = 'var(--vo-cursor-default, default)';
-			document.body.append(shield);
-			try { shield.setPointerCapture(event.pointerId); } catch { /* fall back to handle capture */ }
-			try { handle.setPointerCapture(event.pointerId); } catch { /* synthetic or detached */ }
-			const box = xfwmOption('/general/box_move') ? outline() : null;
-			const moving = box ?? element;
-			element.classList.add('vo-xfwm-moving');
-			document.body.classList.add('vo-dragging');
+			let shieldMounted = false;
+			let moved = false;
+			let box: HTMLElement | null = null;
+			let moving: HTMLElement = element;
 			let previous = elementRect(element);
 			let pendingTile: TileMode | 'maximize' | null = null;
 			let dragArea = workareaRect();
@@ -906,6 +906,20 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				const {x, y} = point(current);
 				const dx = x - startX;
 				const dy = y - startY;
+				if(!moved){
+					if(Math.hypot(dx, dy) <= 3)return;
+					moved = true;
+					if(!shieldMounted){
+						shieldMounted = true;
+						document.body.append(shield);
+					}
+					if(xfwmOption('/general/box_move')){
+						box = outline();
+						moving = box;
+					}
+					element.classList.add('vo-xfwm-moving');
+					document.body.classList.add('vo-dragging');
+				}
 				// restore_on_move: a maximized or tiled window gets its size back
 				// under the pointer once it really moves
 				if((maximized || tiled) && Math.hypot(dx, dy) > 4){
@@ -952,13 +966,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 					w.removeEventListener('pointermove', onMove, true);
 					w.removeEventListener('pointerup', onUp, true);
 					w.removeEventListener('pointercancel', onCancel, true);
+					w.removeEventListener('blur', stop);
 				}
-				shield.removeEventListener('pointermove', onMove, true);
-				shield.removeEventListener('pointerup', onUp, true);
-				shield.removeEventListener('pointercancel', onCancel, true);
-				try { if(shield.hasPointerCapture(event.pointerId))shield.releasePointerCapture(event.pointerId); } catch { /* already released */ }
 				try { if(handle.hasPointerCapture(event.pointerId))handle.releasePointerCapture(event.pointerId); } catch { /* already released */ }
-				shield.remove();
+				if(shieldMounted)shield.remove();
 				element.classList.remove('vo-xfwm-moving');
 				document.body.classList.remove('vo-dragging');
 				if(box){
@@ -974,10 +985,8 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				w.addEventListener('pointermove', onMove, true);
 				w.addEventListener('pointerup', onUp, true);
 				w.addEventListener('pointercancel', onCancel, true);
+				w.addEventListener('blur', stop);
 			}
-			shield.addEventListener('pointermove', onMove, true);
-			shield.addEventListener('pointerup', onUp, true);
-			shield.addEventListener('pointercancel', onCancel, true);
 			if(firstMotion)onMove(firstMotion);
 		};
 		const startResize = (event: PointerEvent, handle: HTMLElement, edge: ResizeEdge, point: PointerPoint = pagePoint): void => {
@@ -988,30 +997,15 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			const top = element.offsetTop;
 			const width = element.offsetWidth;
 			const height = element.offsetHeight;
-			let minResizeWidth = spec.minWidth ?? 220;
-			let minResizeHeight = (spec.minHeight ?? 100) + 20;
-			if(!geometryHints){
-				const nativeRoot = content.querySelector<HTMLElement>(':scope > .g-window, :scope > .g-dialog, :scope > [data-native-port] > .g-window, :scope > [data-native-port] > .g-dialog, :scope > [data-native-port]');
-				if(nativeRoot){
-					const prevW = nativeRoot.style.width;
-					const prevH = nativeRoot.style.height;
-					nativeRoot.style.width = 'min-content';
-					nativeRoot.style.height = 'min-content';
-					const minRect = nativeRoot.getBoundingClientRect();
-					const minW = Math.max(minRect.width, nativeRoot.scrollWidth);
-					const minH = Math.max(minRect.height, nativeRoot.scrollHeight);
-					nativeRoot.style.width = prevW;
-					nativeRoot.style.height = prevH;
-					const extents = frameExtents();
-					if(minW > 0)minResizeWidth = Math.max(minResizeWidth, Math.min(width, Math.ceil(minW) + extents.width));
-					if(minH > 0)minResizeHeight = Math.max(minResizeHeight, Math.min(height, Math.ceil(minH) + extents.height));
-				}
-			}
+			const minResizeWidth = spec.minWidth ?? 220;
+			const minResizeHeight = (spec.minHeight ?? 100) + 20;
+			// Capture on handle (the actual pointerdown target); keep shield mounted
+			// on document.body to block iframes from stealing pointer events and to
+			// maintain the resize cursor across the viewport.
+			try { handle.setPointerCapture(event.pointerId); } catch { /* synthetic or detached */ }
 			const shield = create('div', 'vo-resize-shield');
 			shield.style.cursor = resizeCursorFor(edge);
 			document.body.append(shield);
-			try { shield.setPointerCapture(event.pointerId); } catch { /* fall back to handle capture */ }
-			try { handle.setPointerCapture(event.pointerId); } catch { /* synthetic or detached */ }
 			const box = xfwmOption('/general/box_resize') ? outline() : null;
 			const sizing = box ?? element;
 			element.classList.add('vo-xfwm-resizing');
@@ -1084,6 +1078,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				flushResize();
 				stop();
 			};
+			const onBlur = () => {
+				flushResize();
+				stop();
+			};
 			const stop = () => {
 				if(stopped)return;
 				stopped = true;
@@ -1096,11 +1094,8 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 					w.removeEventListener('pointermove', onMove, true);
 					w.removeEventListener('pointerup', onUp, true);
 					w.removeEventListener('pointercancel', onCancel, true);
+					w.removeEventListener('blur', onBlur);
 				}
-				shield.removeEventListener('pointermove', onMove, true);
-				shield.removeEventListener('pointerup', onUp, true);
-				shield.removeEventListener('pointercancel', onCancel, true);
-				try { if(shield.hasPointerCapture(event.pointerId))shield.releasePointerCapture(event.pointerId); } catch { /* already released */ }
 				try { if(handle.hasPointerCapture(event.pointerId))handle.releasePointerCapture(event.pointerId); } catch { /* already released */ }
 				shield.remove();
 				element.classList.remove('vo-xfwm-resizing');
@@ -1114,10 +1109,8 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				w.addEventListener('pointermove', onMove, true);
 				w.addEventListener('pointerup', onUp, true);
 				w.addEventListener('pointercancel', onCancel, true);
+				w.addEventListener('blur', onBlur);
 			}
-			shield.addEventListener('pointermove', onMove, true);
-			shield.addEventListener('pointerup', onUp, true);
-			shield.addEventListener('pointercancel', onCancel, true);
 		};
 		const bindDrag = (handle: HTMLElement): (() => void) => {
 			const move = (event: PointerEvent) => {
@@ -1503,7 +1496,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 					event.stopImmediatePropagation();
 					rightPress = event;
 					rightDragging = false;
-					handle.setPointerCapture(event.pointerId);
+					try { handle.setPointerCapture(event.pointerId); } catch { /* synthetic or detached */ }
 					return;
 				}
 				if(event.button !== 0)return;

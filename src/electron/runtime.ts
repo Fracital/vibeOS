@@ -1390,6 +1390,7 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 				sendSync: options.sendSync ?? sendSync,
 				clipboard: options.clipboard ?? clipboard,
 				shell: options.shell ?? shell,
+				getApplicationMenu: options.getApplicationMenu ?? (() => applicationMenu),
 			});
 			ownedWindows.add(this);
 			this.on('closed', () => {
@@ -2210,7 +2211,29 @@ export function createElectronRuntime(api: DesktopAPI, meta: ElectronRuntimeMeta
 				};
 			}).__vibeosIdeHostBridge;
 			if (hostBridge) {
-				return hostBridge.showFileChooser(openOpts as unknown as Record<string, unknown>);
+				const chosen = await hostBridge.showFileChooser(openOpts as unknown as Record<string, unknown>);
+				const fsP = meta.fs?.promises as
+					| {
+						stat: (p: string) => Promise<{ isDirectory: () => boolean; size: number }>;
+						readdir: (p: string, o?: { withFileTypes?: boolean }) => Promise<unknown>;
+						readFile: (p: string) => Promise<unknown>;
+					}
+					| undefined;
+				if (!chosen.canceled && Array.isArray(chosen.filePaths) && fsP) {
+					await Promise.all(
+						chosen.filePaths.map(async (fp) => {
+							try {
+								const st = await fsP.stat(fp);
+								if (st.isDirectory()) {
+									await fsP.readdir(fp, { withFileTypes: true });
+								} else if (st.size <= 8 * 1024 * 1024) {
+									await fsP.readFile(fp);
+								}
+							} catch { /* best-effort sync cache warmup */ }
+						})
+					);
+				}
+				return chosen;
 			}
 			const portal = await loadXdgPortal();
 			portal.registerPortalDesktopApi(api);

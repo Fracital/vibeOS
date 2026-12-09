@@ -835,14 +835,20 @@ function mountPortalGtkDialog(dialog: GtkDialog, appId: string, icon?: string): 
 	Object.assign(frame.style, { position: 'absolute', visibility: 'hidden', left: '-100000px', top: '0' });
 	document.body.append(frame);
 	dialog.getActionArea().requisition();
-	const { width, height } = measureNaturalClient(
-		dialog.element,
-		Number(dialog.getProperty('default-width')),
-		Number(dialog.getProperty('default-height'))
-	);
+	const defaultW = Number(dialog.getProperty('default-width'));
+	const defaultH = Number(dialog.getProperty('default-height'));
+	let { width, height } = measureNaturalClient(dialog.element, defaultW, defaultH);
+	if (dialog instanceof GtkMessageDialog && !(defaultW > 0)) {
+		const clampedWidth = Math.max(300, Math.min(width, 460));
+		if (clampedWidth !== width) {
+			const remeasured = measureNaturalClient(dialog.element, clampedWidth, defaultH);
+			width = remeasured.width;
+			height = remeasured.height;
+		}
+	}
 	frame.remove();
 	Object.assign(frame.style, { position: '', visibility: '', left: '', top: '', width: '100%', height: '100%' });
-	Object.assign(dialog.element.style, { width: '100%', height: '100%', boxSizing: 'border-box' });
+	Object.assign(dialog.element.style, { width: '100%', height: '100%', maxWidth: 'none', boxSizing: 'border-box' });
 
 	if (api) {
 		win = api.openWindow({
@@ -867,7 +873,8 @@ function mountPortalGtkDialog(dialog: GtkDialog, appId: string, icon?: string): 
 		if (width > 0 && height > 0 && outer.width > 0 && client.width > 0) {
 			win.setSize(
 				Math.ceil(width + outer.width - client.width),
-				Math.ceil(height + outer.height - client.height)
+				Math.ceil(height + outer.height - client.height),
+				{ initial: true }
 			);
 		}
 		win.setModal(Boolean(dialog.getProperty('modal')));
@@ -1162,16 +1169,6 @@ export async function showPortalMessageBox(options: PortalMessageBoxOptions): Pr
 			text: options.message || '',
 			'secondary-text': options.detail || '',
 		});
-
-		dialog.element.style.maxWidth = '420px';
-		const msgAreaEl = dialog.getMessageArea().element;
-		msgAreaEl.style.padding = '12px 18px 8px';
-		msgAreaEl.style.gap = '6px';
-		msgAreaEl.style.boxSizing = 'border-box';
-		const actionAreaEl = dialog.getActionArea().element;
-		actionAreaEl.style.padding = '6px 10px 10px';
-		actionAreaEl.style.gap = '6px';
-		actionAreaEl.style.boxSizing = 'border-box';
 
 		if (options.checkboxLabel) {
 			checkbox = new GtkCheckButton({

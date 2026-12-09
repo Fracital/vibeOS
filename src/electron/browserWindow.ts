@@ -119,6 +119,7 @@ export interface BrowserWindowOptions {
 	sendSync?: (channel: string, ...args: unknown[]) => unknown;
 	clipboard?: unknown;
 	shell?: unknown;
+	getApplicationMenu?: () => unknown;
 }
 
 export type BrowserWindowEvent =
@@ -465,6 +466,11 @@ export class BrowserWindow extends EventEmitterShim {
 	private sendSyncFn: ((channel: string, ...args: unknown[]) => unknown) | null;
 	private clipboardRef: unknown;
 	private shellRef: unknown;
+	private getApplicationMenuFn: (() => unknown) | null;
+	private altMenuBarEl: HTMLDivElement | null = null;
+	private altMenuDropdownEl: HTMLDivElement | null = null;
+	private altMenuDismissCleanup: (() => void) | null = null;
+	private altKeyHostCleanup: (() => void) | null = null;
 	private desktopWindow: DesktopWindow | null = null;
 	private desktopWindowKind: 'view' | 'webapp' | null = null;
 	private currentViewCleanup: (() => void) | null = null;
@@ -561,6 +567,7 @@ export class BrowserWindow extends EventEmitterShim {
 		this.sendSyncFn = options.sendSync ?? null;
 		this.clipboardRef = options.clipboard ?? null;
 		this.shellRef = options.shell ?? null;
+		this.getApplicationMenuFn = options.getApplicationMenu ?? null;
 		this.frame = options.frame !== false;
 		this.titleBarStyle = options.titleBarStyle ?? 'default';
 		this.titleBarOverlay = Boolean(options.titleBarOverlay);
@@ -932,6 +939,9 @@ export class BrowserWindow extends EventEmitterShim {
 		this.cleanupPreloadHook();
 		this.currentDragCleanup?.();
 		this.currentDragCleanup = null;
+		this.hideAltMenuBar();
+		this.altKeyHostCleanup?.();
+		this.altKeyHostCleanup = null;
 		this.currentContextMenuCleanup?.();
 		this.currentContextMenuCleanup = null;
 		this.disconnectObserver?.();
@@ -1541,6 +1551,9 @@ export class BrowserWindow extends EventEmitterShim {
 	private bindFramelessDragInFrame(frame: HTMLIFrameElement): void {
 		this.currentDragCleanup?.();
 		this.currentDragCleanup = null;
+		this.hideAltMenuBar();
+		this.altKeyHostCleanup?.();
+		this.altKeyHostCleanup = null;
 		if (!this.isFrameless()) return;
 
 		let activeCleanup: (() => void) | null = null;
@@ -1559,7 +1572,9 @@ export class BrowserWindow extends EventEmitterShim {
 			if (!doc || !cw) return;
 
 			const interactiveSelector =
-				'button, a, input, select, textarea, [contenteditable="true"], [role="button"], [role="menuitem"], [role="tab"], .window-controls-container, [data-testid="custom-window-controls"]';
+				'button, a, input, select, textarea, [contenteditable="true"], [role="button"], [role="menuitem"], [role="tab"], .monaco-action-bar, .menubar-menu-button, .window-controls-container, [data-testid="custom-window-controls"]';
+			const titlebarSelector =
+				'.part.titlebar, .titlebar-container, .titlebar-left, .titlebar-center, .titlebar-right, .titlebar-drag-region, [data-testid="titlebar"]';
 
 			// Firefox drops -webkit-app-region from CSSOM, so also parse raw <style> blocks
 			// and inline style attributes to detect drag/no-drag regions in every browser.
@@ -1602,7 +1617,7 @@ export class BrowserWindow extends EventEmitterShim {
 				return false;
 			};
 
-			const isDragRegion = (target: EventTarget | null): boolean => {
+			const isDragRegion = (target: EventTarget | null, clientY?: number): boolean => {
 				if (!target || !cw) return false;
 				let cur: Element | null =
 					target instanceof cw.Element
@@ -1642,10 +1657,16 @@ export class BrowserWindow extends EventEmitterShim {
 					if (parsedRegions.drag.length > 0 && matchesAnySelector(cur, parsedRegions.drag)) {
 						return true;
 					}
-					if (cur.classList.contains('titlebar-drag-region')) {
+					if (cur.matches(titlebarSelector)) {
 						return true;
 					}
 					cur = cur.parentElement;
+				}
+
+				// Firefox strips -webkit-app-region from CSSOM and inline style attributes,
+				// so treat the top 38px titlebar band outside interactive controls as draggable.
+				if (typeof clientY === 'number' && clientY <= 38) {
+					return true;
 				}
 
 				// Fallback for small non-resizable frameless splash windows (e.g. Vesktop splash)
@@ -1660,7 +1681,7 @@ export class BrowserWindow extends EventEmitterShim {
 
 			const onPointerDown = (event: PointerEvent): void => {
 				if (event.button !== 0 || this.destroyed || !this.desktopWindow) return;
-				if (!isDragRegion(event.target)) return;
+				if (!isDragRegion(event.target, event.clientY)) return;
 				event.preventDefault();
 				stopActiveDrag?.();
 				const win = this.desktopWindow;
@@ -1821,7 +1842,7 @@ export class BrowserWindow extends EventEmitterShim {
 			const onDblClick = (event: MouseEvent): void => {
 				if (this.destroyed || !this.desktopWindow) return;
 				if (!this.maximizable || !this.resizable) return;
-				if (!isDragRegion(event.target)) return;
+				if (!isDragRegion(event.target, event.clientY)) return;
 				const remoteControl = window.__vibeosIdeHostBridge?.windowControl;
 				if (remoteControl) {
 					void remoteControl.titlebarDblClick().catch(() => {});
@@ -1835,18 +1856,51 @@ export class BrowserWindow extends EventEmitterShim {
 				}
 			};
 
+			// Capture standalone Alt press-and-release inside the app frame to toggle the GTK3 menubar
+			// without letting Firefox/Chromium steal Alt for the browser menu bar.
+			let frameAltAlone = false;
+			const onFrameKeyDown = (event: KeyboardEvent): void => {
+				if (event.key === 'Alt' && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+					if (!event.repeat) frameAltAlone = true;
+					event.preventDefault();
+					return;
+				}
+				if (frameAltAlone) frameAltAlone = false;
+				if (event.key === 'Escape' && this.altMenuBarEl) {
+					this.hideAltMenuBar();
+				}
+			};
+			const onFrameKeyUp = (event: KeyboardEvent): void => {
+				if (event.key === 'Alt' && frameAltAlone) {
+					frameAltAlone = false;
+					event.preventDefault();
+					this.toggleAltMenuBar();
+				}
+			};
+			const onFrameBlur = (): void => {
+				frameAltAlone = false;
+			};
+
 			doc.addEventListener('pointerdown', onPointerDown, true);
 			doc.addEventListener('dblclick', onDblClick);
+			cw.addEventListener('keydown', onFrameKeyDown, true);
+			cw.addEventListener('keyup', onFrameKeyUp, true);
+			cw.addEventListener('blur', onFrameBlur);
 			activeCleanup = () => {
 				stopActiveDrag?.();
 				try {
 					doc?.removeEventListener('pointerdown', onPointerDown, true);
 					doc?.removeEventListener('dblclick', onDblClick);
+					cw?.removeEventListener('keydown', onFrameKeyDown, true);
+					cw?.removeEventListener('keyup', onFrameKeyUp, true);
+					cw?.removeEventListener('blur', onFrameBlur);
 				} catch {
 					// Ignore teardown errors if the iframe navigated away.
 				}
 			};
 		};
+
+		this.installHostAltMenuListener();
 
 		frame.addEventListener('load', attachToDocument);
 		try {
@@ -1861,7 +1915,376 @@ export class BrowserWindow extends EventEmitterShim {
 			frame.removeEventListener?.('load', attachToDocument);
 			activeCleanup?.();
 			activeCleanup = null;
+			this.hideAltMenuBar();
+			this.altKeyHostCleanup?.();
+			this.altKeyHostCleanup = null;
 		};
+	}
+
+	private installHostAltMenuListener(): void {
+		if (typeof window === 'undefined' || this.altKeyHostCleanup) return;
+		let hostAltAlone = false;
+		const isActiveWindow = (): boolean => {
+			if (this.destroyed || !this.desktopWindow) return false;
+			if (this.focused) return true;
+			const activeEl = document.activeElement;
+			return Boolean(activeEl && this.desktopWindow.element.contains(activeEl));
+		};
+		const onHostKeyDown = (event: KeyboardEvent): void => {
+			if (!isActiveWindow()) return;
+			if (event.key === 'Alt' && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+				if (!event.repeat) hostAltAlone = true;
+				event.preventDefault();
+				return;
+			}
+			if (hostAltAlone) hostAltAlone = false;
+			if (event.key === 'Escape' && this.altMenuBarEl) {
+				this.hideAltMenuBar();
+			}
+		};
+		const onHostKeyUp = (event: KeyboardEvent): void => {
+			if (event.key === 'Alt' && hostAltAlone) {
+				hostAltAlone = false;
+				if (isActiveWindow()) {
+					event.preventDefault();
+					this.toggleAltMenuBar();
+				}
+			}
+		};
+		const onHostBlur = (): void => {
+			hostAltAlone = false;
+		};
+		const onRunnerToggle = (): void => {
+			if (!this.destroyed && this.desktopWindow) {
+				this.toggleAltMenuBar();
+			}
+		};
+
+		window.addEventListener('keydown', onHostKeyDown, true);
+		window.addEventListener('keyup', onHostKeyUp, true);
+		window.addEventListener('blur', onHostBlur);
+		window.addEventListener('vibeos-alt-menu-toggle', onRunnerToggle);
+		this.altKeyHostCleanup = () => {
+			window.removeEventListener('keydown', onHostKeyDown, true);
+			window.removeEventListener('keyup', onHostKeyUp, true);
+			window.removeEventListener('blur', onHostBlur);
+			window.removeEventListener('vibeos-alt-menu-toggle', onRunnerToggle);
+		};
+	}
+
+	private buildAltMenuModel(): Array<{
+		label: string;
+		items: Array<{
+			type?: string;
+			label?: string;
+			accelerator?: string;
+			enabled?: boolean;
+			action?: () => void;
+		}>;
+	}> {
+		const stripAmp = (s: string): string => s.replace(/&/g, '').trim();
+		const runEditCommand = (cmd: string): void => {
+			try {
+				const frameDoc = this.currentIframe?.contentDocument;
+				if (frameDoc) {
+					frameDoc.execCommand(cmd);
+					return;
+				}
+			} catch {
+				// Ignore cross-origin restrictions.
+			}
+			try {
+				document.execCommand(cmd);
+			} catch {
+				// Ignore unsupported execCommand.
+			}
+		};
+		const runRole = (roleRaw: string): void => {
+			const role = roleRaw.toLowerCase();
+			if (role === 'reload') this.webContents.reload();
+			else if (role === 'forcereload') this.webContents.reloadIgnoringCache();
+			else if (role === 'zoomin') this.webContents.setZoomFactor(Math.min(3, this.zoomFactor + 0.1));
+			else if (role === 'zoomout') this.webContents.setZoomFactor(Math.max(0.5, this.zoomFactor - 0.1));
+			else if (role === 'resetzoom') this.webContents.setZoomFactor(1);
+			else if (role === 'togglefullscreen') this.setFullScreen(!this.fullScreen);
+			else if (role === 'minimize') this.minimize();
+			else if (role === 'close' || role === 'quit') this.close();
+			else if (role === 'undo' || role === 'redo' || role === 'cut' || role === 'copy' || role === 'paste' || role === 'selectall') {
+				runEditCommand(role === 'selectall' ? 'selectAll' : role);
+			}
+		};
+
+		const rawAppMenu = this.getApplicationMenuFn?.() as
+			| { items?: Array<Record<string, unknown>> }
+			| null
+			| undefined;
+		if (rawAppMenu && Array.isArray(rawAppMenu.items) && rawAppMenu.items.length > 0) {
+			const parsed: Array<{
+				label: string;
+				items: Array<{
+					type?: string;
+					label?: string;
+					accelerator?: string;
+					enabled?: boolean;
+					action?: () => void;
+				}>;
+			}> = [];
+			for (const topItem of rawAppMenu.items) {
+				if (!topItem || topItem.visible === false) continue;
+				const label = stripAmp(String(topItem.label || topItem.role || ''));
+				if (!label) continue;
+				const rawSub = topItem.submenu as
+					| { items?: Array<Record<string, unknown>> }
+					| Array<Record<string, unknown>>
+					| undefined;
+				const subEntries = Array.isArray(rawSub)
+					? rawSub
+					: rawSub && Array.isArray(rawSub.items)
+						? rawSub.items
+						: [];
+				const mappedSub = subEntries
+					.filter((entry) => entry && entry.visible !== false)
+					.map((entry) => {
+						if (entry.type === 'separator') {
+							return { type: 'separator' };
+						}
+						const subLabel = stripAmp(String(entry.label || entry.role || 'Item'));
+						const clickFn = typeof entry.click === 'function' ? (entry.click as (item: unknown, win: unknown, ev: unknown) => void) : null;
+						const role = typeof entry.role === 'string' ? entry.role : '';
+						return {
+							label: subLabel,
+							accelerator: typeof entry.accelerator === 'string' ? entry.accelerator : undefined,
+							enabled: entry.enabled !== false,
+							action: () => {
+								if (clickFn) {
+									clickFn(entry, this, {});
+								} else if (role) {
+									runRole(role);
+								}
+							},
+						};
+					});
+				if (mappedSub.length > 0) {
+					parsed.push({ label, items: mappedSub });
+				}
+			}
+			if (parsed.length > 0) {
+				return parsed;
+			}
+		}
+
+		return [
+			{
+				label: 'File',
+				items: [
+					{ label: 'Reload', accelerator: 'Ctrl+R', action: () => this.webContents.reload() },
+					{ type: 'separator' },
+					{ label: 'Close Window', accelerator: 'Ctrl+W', action: () => this.close() },
+				],
+			},
+			{
+				label: 'Edit',
+				items: [
+					{ label: 'Undo', accelerator: 'Ctrl+Z', action: () => runEditCommand('undo') },
+					{ label: 'Redo', accelerator: 'Ctrl+Y', action: () => runEditCommand('redo') },
+					{ type: 'separator' },
+					{ label: 'Cut', accelerator: 'Ctrl+X', action: () => runEditCommand('cut') },
+					{ label: 'Copy', accelerator: 'Ctrl+C', action: () => runEditCommand('copy') },
+					{ label: 'Paste', accelerator: 'Ctrl+V', action: () => runEditCommand('paste') },
+					{ type: 'separator' },
+					{ label: 'Select All', accelerator: 'Ctrl+A', action: () => runEditCommand('selectAll') },
+				],
+			},
+			{
+				label: 'View',
+				items: [
+					{ label: 'Reload', accelerator: 'Ctrl+R', action: () => this.webContents.reload() },
+					{ label: 'Force Reload', accelerator: 'Ctrl+Shift+R', action: () => this.webContents.reloadIgnoringCache() },
+					{ type: 'separator' },
+					{ label: 'Zoom In', accelerator: 'Ctrl++', action: () => runRole('zoomin') },
+					{ label: 'Zoom Out', accelerator: 'Ctrl+-', action: () => runRole('zoomout') },
+					{ label: 'Actual Size', accelerator: 'Ctrl+0', action: () => runRole('resetzoom') },
+					{ type: 'separator' },
+					{ label: 'Toggle Full Screen', accelerator: 'F11', action: () => this.setFullScreen(!this.fullScreen) },
+				],
+			},
+			{
+				label: 'Window',
+				items: [
+					{ label: 'Minimize', action: () => this.minimize() },
+					{
+						label: this.isMaximized() ? 'Unmaximize' : 'Maximize',
+						action: () => (this.isMaximized() ? this.unmaximize() : this.maximize()),
+					},
+					{ type: 'separator' },
+					{ label: 'Close', accelerator: 'Alt+F4', action: () => this.close() },
+				],
+			},
+			{
+				label: 'Help',
+				items: [
+					{
+						label: `About ${this.title || this.appId || 'Application'}`,
+						action: () => {
+							const bridge = typeof window !== 'undefined' ? window.__vibeosIdeHostBridge : undefined;
+							if (bridge && typeof bridge.showMessageBox === 'function') {
+								void bridge.showMessageBox({
+									title: `About ${this.title || this.appId || 'Application'}`,
+									message: `${this.title || this.appId || 'Electron App'} running on vibeOS`,
+									buttons: ['OK'],
+								}).catch(() => {});
+							}
+						},
+					},
+				],
+			},
+		];
+	}
+
+	private hideAltMenuBar(): void {
+		this.altMenuDismissCleanup?.();
+		this.altMenuDismissCleanup = null;
+		this.altMenuDropdownEl?.remove();
+		this.altMenuDropdownEl = null;
+		this.altMenuBarEl?.remove();
+		this.altMenuBarEl = null;
+	}
+
+	private toggleAltMenuBar(): void {
+		if (this.altMenuBarEl) {
+			this.hideAltMenuBar();
+			return;
+		}
+		if (this.destroyed || !this.desktopWindow) return;
+		const host = this.desktopWindow.content;
+		const menus = this.buildAltMenuModel();
+		if (menus.length === 0) return;
+
+		const bar = document.createElement('div');
+		bar.className = 'vgtk-theme vo-electron-alt-menubar';
+		bar.setAttribute('role', 'menubar');
+		bar.style.cssText =
+			'position:absolute;top:0;left:0;right:0;height:26px;z-index:99990;display:flex;align-items:center;gap:2px;padding:0 6px;background:var(--theme-bg-color,#2b2b2b);color:var(--theme-fg-color,#e8e8e8);border-bottom:1px solid var(--borders,rgba(255,255,255,0.12));font:12px/1 var(--vo-font-sans,system-ui,sans-serif);user-select:none;box-shadow:0 2px 8px rgba(0,0,0,0.35);';
+
+		let openIndex = -1;
+		const buttons: HTMLButtonElement[] = [];
+
+		const closeDropdown = (): void => {
+			this.altMenuDropdownEl?.remove();
+			this.altMenuDropdownEl = null;
+			for (const b of buttons) {
+				b.style.background = 'transparent';
+			}
+			openIndex = -1;
+		};
+
+		const openDropdown = (idx: number): void => {
+			closeDropdown();
+			const menuDef = menus[idx];
+			const btn = buttons[idx];
+			if (!menuDef || !btn) return;
+			openIndex = idx;
+			btn.style.background = 'var(--theme-selected-bg-color,#3584e4)';
+
+			const dropdown = document.createElement('div');
+			dropdown.className = 'vgtk-theme vo-electron-alt-dropdown';
+			dropdown.setAttribute('role', 'menu');
+			dropdown.style.cssText =
+				`position:absolute;top:26px;left:${btn.offsetLeft}px;min-width:190px;padding:4px 0;z-index:99991;background:var(--theme-bg-color,#2b2b2b);color:var(--theme-fg-color,#e8e8e8);border:1px solid var(--borders,rgba(255,255,255,0.16));border-radius:4px;box-shadow:0 6px 18px rgba(0,0,0,0.45);font:12px/1.3 var(--vo-font-sans,system-ui,sans-serif);user-select:none;`;
+
+			for (const item of menuDef.items) {
+				if (item.type === 'separator') {
+					const sep = document.createElement('div');
+					sep.style.cssText = 'height:1px;margin:4px 6px;background:var(--borders,rgba(255,255,255,0.12));';
+					dropdown.appendChild(sep);
+					continue;
+				}
+				const row = document.createElement('button');
+				row.type = 'button';
+				row.setAttribute('role', 'menuitem');
+				row.disabled = item.enabled === false;
+				row.style.cssText =
+					'display:flex;align-items:center;justify-content:space-between;gap:16px;width:100%;padding:5px 12px;border:0;background:transparent;color:inherit;text-align:left;cursor:pointer;font:inherit;';
+				if (row.disabled) {
+					row.style.opacity = '0.45';
+					row.style.cursor = 'default';
+				}
+				const lbl = document.createElement('span');
+				lbl.textContent = item.label ?? '';
+				row.appendChild(lbl);
+				if (item.accelerator) {
+					const acc = document.createElement('span');
+					acc.textContent = item.accelerator;
+					acc.style.cssText = 'opacity:0.65;font-size:11px;';
+					row.appendChild(acc);
+				}
+				row.addEventListener('mouseenter', () => {
+					if (!row.disabled) row.style.background = 'var(--theme-selected-bg-color,#3584e4)';
+				});
+				row.addEventListener('mouseleave', () => {
+					row.style.background = 'transparent';
+				});
+				row.addEventListener('click', (ev) => {
+					ev.stopPropagation();
+					this.hideAltMenuBar();
+					try {
+						item.action?.();
+					} catch {
+						// Ignore menu action errors.
+					}
+				});
+				dropdown.appendChild(row);
+			}
+
+			host.appendChild(dropdown);
+			this.altMenuDropdownEl = dropdown;
+		};
+
+		menus.forEach((menuDef, idx) => {
+			const btn = document.createElement('button');
+			btn.type = 'button';
+			btn.setAttribute('role', 'menuitem');
+			btn.textContent = menuDef.label;
+			btn.style.cssText =
+				'padding:3px 8px;border:0;border-radius:3px;background:transparent;color:inherit;font:inherit;cursor:pointer;';
+			btn.addEventListener('pointerdown', (ev) => {
+				ev.stopPropagation();
+				if (openIndex === idx) {
+					closeDropdown();
+				} else {
+					openDropdown(idx);
+				}
+			});
+			btn.addEventListener('mouseenter', () => {
+				if (openIndex !== -1 && openIndex !== idx) {
+					openDropdown(idx);
+				}
+			});
+			buttons.push(btn);
+			bar.appendChild(btn);
+		});
+
+		const onOutsidePointer = (ev: PointerEvent): void => {
+			const t = ev.target as Node | null;
+			if (t && (bar.contains(t) || this.altMenuDropdownEl?.contains(t))) return;
+			this.hideAltMenuBar();
+		};
+		const onEscape = (ev: KeyboardEvent): void => {
+			if (ev.key === 'Escape') {
+				ev.preventDefault();
+				this.hideAltMenuBar();
+			}
+		};
+
+		window.addEventListener('pointerdown', onOutsidePointer, true);
+		window.addEventListener('keydown', onEscape, true);
+		this.altMenuDismissCleanup = () => {
+			window.removeEventListener('pointerdown', onOutsidePointer, true);
+			window.removeEventListener('keydown', onEscape, true);
+		};
+
+		host.appendChild(bar);
+		this.altMenuBarEl = bar;
 	}
 
 	public getContentFrame(): HTMLIFrameElement | null {

@@ -123,15 +123,18 @@ export const structureCss=`
 :where(.vgtk-theme .g-button:not(.g-checkbutton):not(.g-radiobutton):not(th):not([hidden])) {display:inline-flex;align-items:center;justify-content:center}
 .vgtk-theme .g-treeview th.g-button:not([hidden]) {display:table-cell;vertical-align:middle}
 :where(.vgtk-theme .g-button > img.g-image) {display:block}
-:where(.vgtk-theme .g-button) {max-width:100%;padding:4px 10px;border:1px solid var(--vgtk-color-borders,var(--gtk-borders,rgba(0,0,0,0.22)));border-radius:3px}
-:where(.vgtk-theme .g-button:not(:disabled):not([aria-disabled="true"]):hover) {background-color:rgba(128,128,128,0.12)}
-:where(.vgtk-theme .g-button:not(:disabled):not([aria-disabled="true"]):is(:active,.checked)) {background-color:rgba(0,0,0,0.16);box-shadow:inset 0 1px 2px rgba(0,0,0,0.2)}
+:where(.vgtk-theme .g-button) {max-width:100%;padding:4px 12px;min-height:26px;box-sizing:border-box;border:1px solid var(--vgtk-color-borders,var(--gtk-borders,rgba(0,0,0,0.22)));border-radius:3px}
+:where(.vgtk-theme .g-button:not(.flat):not(.g-checkbutton):not(.g-radiobutton):not(th)) {background-color:var(--vgtk-color-theme_bg_color,var(--gtk-bg,rgba(128,128,128,0.14)))}
+:where(.vgtk-theme .g-button:not(:disabled):not([aria-disabled="true"]):hover) {background-color:rgba(128,128,128,0.18)}
+:where(.vgtk-theme .g-button:not(:disabled):not([aria-disabled="true"]):is(:active,.checked)) {background-color:rgba(0,0,0,0.18);box-shadow:inset 0 1px 2px rgba(0,0,0,0.2)}
 :where(.vgtk-theme .g-button.flat) {border-color:transparent;background-color:transparent;background-image:none;box-shadow:none}
 :where(.vgtk-theme .g-button.flat:not(:disabled):not([aria-disabled="true"]):hover) {border-color:var(--vgtk-color-borders,var(--gtk-borders,rgba(0,0,0,0.22)));background-color:rgba(128,128,128,0.12)}
 :where(.vgtk-theme .g-button.flat:not(:disabled):not([aria-disabled="true"]):is(:active,.checked)) {border-color:var(--vgtk-color-borders,var(--gtk-borders,rgba(0,0,0,0.22)));background-color:rgba(0,0,0,0.16);box-shadow:inset 0 1px 2px rgba(0,0,0,0.2)}
 :where(.vgtk-theme .g-button.suggested-action:not(:disabled):not([aria-disabled="true"])) {background-color:var(--vgtk-color-theme_selected_bg_color,var(--gtk-selected-bg,#3584e4));color:var(--vgtk-color-theme_selected_fg_color,var(--gtk-selected-fg,#ffffff));border-color:var(--vgtk-color-theme_selected_bg_color,var(--gtk-selected-bg,#3584e4))}
+:where(.vgtk-theme .g-button.destructive-action:not(:disabled):not([aria-disabled="true"])) {background-color:#e01b24;color:#ffffff;border-color:#c01c28}
 :where(.vgtk-theme .g-button:is(:disabled,[aria-disabled="true"])) {opacity:0.55}
 :where(.vgtk-theme .g-button > .g-label) {min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+:where(.vgtk-theme .g-entry) {background-color:var(--vgtk-color-theme_base_color,var(--gtk-base,rgba(0,0,0,0.14)));border:1px solid var(--vgtk-color-borders,var(--gtk-borders,rgba(0,0,0,0.28)));border-radius:3px;padding:4px 8px;min-height:26px;box-sizing:border-box}
 :where(.vgtk-theme .g-grid) {min-width:0;min-height:0;box-sizing:border-box}
 :where(.vgtk-theme .g-grid > *) {min-width:0;box-sizing:border-box}
 :where(.vgtk-theme .g-box) {min-width:0;min-height:0;box-sizing:border-box}
@@ -163,13 +166,18 @@ export const structureCss=`
 /* gtk_window_get_preferred_size ignores the window node's CSS padding.
  * gtk_dialog_update_spacings instead applies GtkDialog's style properties
  * to the internal content box and action area. */
-.vgtk-theme .g-dialog[data-vgtk] {padding:var(--vgtk-window-border-width,0px);margin:0;box-sizing:border-box!important;min-width:0;min-height:0}
-.vgtk-theme .g-dialog[data-vgtk] > .g-box {padding:0;min-width:0;min-height:0;box-sizing:border-box}
-.vgtk-theme .g-dialog[data-vgtk] .dialog-content-area {padding:8px 10px;min-width:0;min-height:0;flex:1 1 auto;overflow:auto;box-sizing:border-box}
-.vgtk-theme .g-dialog[data-vgtk] .dialog-action-area,.vgtk-theme .g-dialog[data-vgtk] .g-dialog-actions {padding:8px 10px 10px 10px;box-sizing:border-box;min-width:0}
+.vgtk-theme .g-dialog[data-vgtk] {padding:var(--vgtk-window-border-width,0px);margin:0;box-sizing:border-box!important;min-width:0;min-height:0;max-width:100%;overflow:hidden}
+.vgtk-theme .g-dialog[data-vgtk] > .g-box {padding:0;min-width:0;min-height:0;max-width:100%;box-sizing:border-box}
+.vgtk-theme .g-dialog[data-vgtk] .dialog-content-area {padding:8px 10px;min-width:0;min-height:0;max-width:100%;flex:1 1 auto;overflow-x:hidden;overflow-y:auto;box-sizing:border-box}
+.vgtk-theme .g-dialog[data-vgtk] .dialog-content-area > * {min-width:0;max-width:100%;box-sizing:border-box}
+.vgtk-theme .g-dialog[data-vgtk] .dialog-content-area .g-label {max-width:100%;overflow-wrap:anywhere}
+.vgtk-theme .g-dialog[data-vgtk] .dialog-action-area,.vgtk-theme .g-dialog[data-vgtk] .g-dialog-actions {padding:8px 10px 10px 10px;box-sizing:border-box;min-width:0;max-width:100%;flex-wrap:wrap}
 .vgtk-theme .g-dialog[data-vgtk] .dialog-action-area:not(.linked),.vgtk-theme .g-dialog[data-vgtk] .g-dialog-actions:not(.linked) {gap:var(--vgtk-dialog-button-spacing,6px)!important}
 .vgtk-theme .g-dialog[data-vgtk] .dialog-action-area:not(.linked) > .g-button,.vgtk-theme .g-dialog[data-vgtk] .g-dialog-actions:not(.linked) > .g-button {flex:0 0 auto;min-width:72px;box-sizing:border-box}
-.vgtk-theme .g-messagedialog[data-vgtk] .dialog-content-area {padding:4px 8px}
+.vgtk-theme .g-messagedialog[data-vgtk] .dialog-content-area {padding:6px 10px 4px;overflow:visible}
+.vgtk-theme .g-messagedialog[data-vgtk] .dialog-action-area {padding:6px 12px 12px;width:100%;box-sizing:border-box}
+.vgtk-theme .g-messagedialog[data-vgtk] .dialog-action-area.linked {flex-wrap:nowrap}
+.vgtk-theme .g-messagedialog[data-vgtk] .dialog-action-area.linked > .g-button {flex:1 1 0px;min-width:0;box-sizing:border-box}
 .vgtk-theme .g-messagedialog[data-vgtk] .dialog-action-area .g-button {min-height:28px;padding:4px 12px;font-size:inherit}
 :where(.vgtk-theme fieldset.g-frame) {margin:0;padding:4px 6px 6px;border:1px solid var(--vgtk-color-borders,var(--gtk-borders,rgba(0,0,0,0.2)));border-radius:0;min-width:0;box-sizing:border-box}
 :where(.vgtk-theme fieldset.g-frame.flat) {border:0;padding:0}

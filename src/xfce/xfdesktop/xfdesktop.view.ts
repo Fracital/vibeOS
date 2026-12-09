@@ -30,6 +30,14 @@ function installStyles(root: HTMLElement): HTMLStyleElement {
 		.vgtk-xfdesktop {position:absolute;inset:0;overflow:hidden;user-select:none;touch-action:none}
 		.vgtk-xfdesktop-monitor {position:absolute;overflow:hidden;outline:none}
 		.vgtk-xfdesktop .g-XfdesktopIconView.view {position:absolute;overflow:visible;outline:none}
+		/* GTK3 themes like Greybird and adw-gtk3 style XfdesktopIconView.view:active for selected
+		   icon labels, which in browser DOM matches the full-screen icon view container on mousedown.
+		   Keep the desktop container itself transparent across all interactive states. */
+		.vgtk-xfdesktop .g-XfdesktopIconView.view:not(.label),
+		.vgtk-xfdesktop .g-XfdesktopIconView.view:not(.label):active,
+		.vgtk-xfdesktop .g-XfdesktopIconView.view:not(.label):focus,
+		.vgtk-xfdesktop .g-XfdesktopIconView.view:not(.label):hover,
+		.vgtk-xfdesktop .g-XfdesktopIconView.view:not(.label).selected {background:transparent!important;background-color:transparent!important;border-color:transparent!important;box-shadow:none!important}
 		.vgtk-xfdesktop.theme-fallback .g-XfdesktopIconView.view {background-color:transparent}
 		.vgtk-xfdesktop.theme-fallback .g-XfdesktopIconView.view.label {background-color:transparent;border-radius:3px;color:var(--xfdesktop-selected-fg,HighlightText);text-shadow:1px 1px 2px black}
 		.vgtk-xfdesktop.theme-fallback .g-XfdesktopIconView.view.label.selected {background-color:var(--xfdesktop-selected-bg,Highlight)}

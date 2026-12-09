@@ -13,13 +13,15 @@ export interface FontDescription {
 }
 
 // Only the fonts vibeOS loads are offered (STYLE.md); Pango aliases map onto them.
-export const fontFamilies = ['Open Sans', 'Inconsolata', 'Roboto Mono'] as const;
+export const fontFamilies = ['Noto Sans', 'Noto Sans Mono', 'Open Sans', 'Inconsolata', 'Roboto Mono'] as const;
 const familyAliases: Record<string, string> = {
-	sans: 'Open Sans',
-	'sans-serif': 'Open Sans',
-	serif: 'Open Sans',
-	monospace: 'Inconsolata',
-	mono: 'Inconsolata',
+	sans: 'Noto Sans',
+	'sans-serif': 'Noto Sans',
+	serif: 'Noto Sans',
+	'dejavu sans': 'Noto Sans',
+	monospace: 'Noto Sans Mono',
+	mono: 'Noto Sans Mono',
+	'dejavu sans mono': 'Noto Sans Mono',
 };
 const fontStyles: Array<{ name: string; weight: number; italic: boolean }> = [
 	{ name: 'Semi-Bold Italic', weight: 600, italic: true },
@@ -47,8 +49,8 @@ export const parseFontName = (value: string): FontDescription => {
 		}
 	}
 	const alias = familyAliases[name.toLowerCase()];
-	const family = (fontFamilies as readonly string[]).includes(name) ? name : (alias ?? 'Open Sans');
-	const generic = family === 'Open Sans' ? 'sans-serif' : 'monospace';
+	const family = (fontFamilies as readonly string[]).includes(name) ? name : (alias ?? 'Noto Sans');
+	const generic = family === 'Noto Sans' || family === 'Open Sans' ? 'sans-serif' : 'monospace';
 	return { family, cssFamily: `'${family}', ${generic}`, weight, italic, size };
 };
 export const formatFontName = (family: string, style: string, size: number): string =>
@@ -295,6 +297,50 @@ const greybirdDarkPalette: GtkPalette = {
 	buttonBorder: '#1d1f1f',
 	dark: true,
 };
+const redmondPalette: GtkPalette = {
+	base: '#ffffff',
+	text: '#000000',
+	bg: '#c0c0c0',
+	fg: '#000000',
+	selectedBg: '#000080',
+	selectedFg: '#ffffff',
+	borders: '#808080',
+	link: '#0000ee',
+	insensitiveFg: '#808080',
+	headerBg: '#c0c0c0',
+	headerFg: '#000000',
+	headerBorder: '#808080',
+	menuBg: '#c0c0c0',
+	panelBg: '#c0c0c0',
+	panelFg: '#000000',
+	entryBg: '#ffffff',
+	entryBorder: '#808080',
+	buttonBg: '#c0c0c0',
+	buttonBorder: '#808080',
+	dark: false,
+};
+const redmondXpPalette: GtkPalette = {
+	base: '#ffffff',
+	text: '#000000',
+	bg: '#ece9d8',
+	fg: '#000000',
+	selectedBg: '#316ac5',
+	selectedFg: '#ffffff',
+	borders: '#aca899',
+	link: '#003399',
+	insensitiveFg: '#aca899',
+	headerBg: '#ece9d8',
+	headerFg: '#000000',
+	headerBorder: '#aca899',
+	menuBg: '#ffffff',
+	panelBg: '#245edb',
+	panelFg: '#ffffff',
+	entryBg: '#ffffff',
+	entryBorder: '#7f9db9',
+	buttonBg: '#f4f3ee',
+	buttonBorder: '#003c74',
+	dark: false,
+};
 const paletteTheme = (name: string, components: string, comment: string, palette: GtkPalette, xfwm4: boolean): GtkThemeInfo => ({
 	name,
 	components,
@@ -341,6 +387,8 @@ export const gtkThemes: GtkThemeInfo[] = [
 	paletteTheme('Greybird', 'Gtk3, Xfwm4', 'Default Xfce theme by the Shimmer Project', greybirdPalette, true),
 	paletteTheme('Greybird-dark', 'Gtk3, Xfwm4', 'Dark variant of the Greybird Xfce theme', greybirdDarkPalette, true),
 	cssTheme('HighContrast', 'High contrast style approximated by a vibeOS stylesheet', ['#ffffff', '#000000', '#ffec00']),
+	paletteTheme('Redmond', 'Gtk3, Xfwm4', 'Classic Windows 95/98 theme (Redmond97)', redmondPalette, true),
+	paletteTheme('RedmondXP', 'Gtk3, Xfwm4', 'Windows XP Luna theme (B00merang-Project/Windows-XP)', redmondXpPalette, true),
 	cssTheme('vibeOS Classic', 'The original vibeOS look', ['#000000', '#cccccc', '#287cd5']),
 ];
 export const gtkThemeInfo = (name: string): GtkThemeInfo | undefined => gtkThemes.find((theme) => theme.name === name);

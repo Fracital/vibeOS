@@ -189,7 +189,15 @@ export function showAboutDialog(context:ViewContext,iconUrl:string,finished:()=>
 	return close;
 }
 
-// Connect / configure Google Drive (/mnt/gdrive DriveFS + real-time /home/user sync).
+const formatDriveBytes=(bytes:number):string=>{
+	if(!Number.isFinite(bytes)||bytes<=0)return'0 B';
+	const units=['B','KB','MB','GB','TB'];
+	let idx=0,val=bytes;
+	while(val>=1024&&idx<units.length-1){val/=1024;idx++}
+	return (idx===0?String(Math.round(val)):val.toFixed(val>=100?0:1))+' '+units[idx];
+};
+
+// Simple native Google Drive mount & storage dialog (/mnt/gdrive DriveFS + /home/user sync).
 export function showGoogleDriveDialog(
 	context:ViewContext,
 	onOpenDrive:()=>void,
@@ -198,54 +206,158 @@ export function showGoogleDriveDialog(
 	if(!context.mountTransient){finished();return()=>{}}
 	const initial=googleDrive.getStatus();
 	const dialog=new GtkDialog({
-		title:initial.connected?'Google Drive':'Connect Google Drive',
+		title:'Google Drive',
 		modal:true,
-		resizable:false,
+		resizable:true,
 		'default-width':440,
 	});
 	dialog.addButton(initial.connected?'Close':'Cancel',-6);
 	dialog.setDefaultResponse(-6);
-	Object.assign(dialog.getActionArea().element.style,{padding:'6px 10px 10px 10px',boxSizing:'border-box'});
+	Object.assign(dialog.getActionArea().element.style,{padding:'6px 12px 10px 12px',boxSizing:'border-box'});
 
-	const body=new GtkBox({orientation:'vertical',spacing:10,'margin-start':14,'margin-end':14,'margin-top':12,'margin-bottom':8});
+	const body=new GtkBox({orientation:'vertical',spacing:12,'margin-start':16,'margin-end':16,'margin-top':14,'margin-bottom':8});
+	Object.assign(body.element.style,{minWidth:'0',maxWidth:'100%',boxSizing:'border-box',overflow:'hidden'});
 
 	// Header row with official 48px Google Drive SVG triangle logo.
 	const header=new GtkBox({orientation:'horizontal',spacing:12});
+	Object.assign(header.element.style,{minWidth:'0',maxWidth:'100%',alignItems:'center'});
 	const logo=new GtkImage({src:GOOGLE_DRIVE_ICON_DATA_URI,'pixel-size':48,valign:'start'});
 	logo.setSizeRequest(48,48);
 	const headerText=new GtkBox({orientation:'vertical',spacing:3,hexpand:true});
-	const titleLabel=new GtkLabel({label:initial.connected?'Google Drive Connected':'Connect Google Drive',xalign:0});
+	Object.assign(headerText.element.style,{minWidth:'0',flex:'1 1 0'});
+	const titleLabel=new GtkLabel({label:initial.connected?'Google Drive':'Connect Google Drive',xalign:0});
 	titleLabel.element.style.fontWeight='700';
-	titleLabel.element.style.fontSize='1.08em';
+	titleLabel.element.style.fontSize='1.1em';
 	const subtitleLabel=new GtkLabel({
 		label:initial.connected
-			?(initial.email?`Signed in as ${initial.email}. Mounted at /mnt/gdrive.`:'Mounted at /mnt/gdrive.')
-			:'Mount your Google Drive at /mnt/gdrive with on-demand DriveFS browsing over Stomp.',
+			?(initial.email?`${initial.email} (${initial.mounted?'mounted at /mnt/gdrive':'unmounted'})`:(initial.mounted?'Mounted at /mnt/gdrive':'Unmounted'))
+			:'Sign in with your Google account to mount Drive at /mnt/gdrive.',
 		xalign:0,
 		wrap:true,
 	});
-	subtitleLabel.element.style.opacity='0.85';
+	Object.assign(subtitleLabel.element.style,{opacity:'0.82',overflowWrap:'anywhere',maxWidth:'100%'});
 	headerText.packStart(titleLabel);
 	headerText.packStart(subtitleLabel);
 	header.packStart(logo);
 	header.packStart(headerText,true,true);
 	body.packStart(header);
 
-	// Primary action row: Sign in with Google (or Sync Now / Open / Disconnect when connected).
+	// Stacked multi-color storage usage meter + category legend.
+	const quotaBox=new GtkBox({orientation:'vertical',spacing:6,visible:initial.connected,'no-show-all':true});
+	Object.assign(quotaBox.element.style,{minWidth:'0',maxWidth:'100%'});
+	const quotaTrack=document.createElement('div');
+	Object.assign(quotaTrack.style,{
+		width:'100%',
+		height:'14px',
+		borderRadius:'4px',
+		background:'var(--vgtk-color-borders, rgba(128,128,128,0.24))',
+		overflow:'hidden',
+		display:'flex',
+		flexDirection:'row',
+		gap:'1px',
+		boxSizing:'border-box',
+	});
+	quotaBox.element.append(quotaTrack);
+	const quotaLabel=new GtkLabel({label:'Checking Drive storage...',xalign:0,wrap:true});
+	Object.assign(quotaLabel.element.style,{fontSize:'0.88em',opacity:'0.88',overflowWrap:'anywhere'});
+	quotaBox.packStart(quotaLabel);
+	const legendEl=document.createElement('div');
+	Object.assign(legendEl.style,{
+		display:'flex',
+		flexWrap:'wrap',
+		gap:'6px 12px',
+		fontSize:'0.84em',
+		opacity:'0.92',
+		minWidth:'0',
+		maxWidth:'100%',
+	});
+	quotaBox.element.append(legendEl);
+	body.packStart(quotaBox);
+
+	const renderQuotaMeter=(used:number|null,limit:number|null,categories?:Array<{label:string;color:string;bytes:number}>):void=>{
+		quotaTrack.replaceChildren();
+		legendEl.replaceChildren();
+		const denom=(limit&&limit>0)?limit:(used&&used>0?used:1);
+		if(categories&&categories.length>0){
+			for(const cat of categories){
+				const pct=(cat.bytes/denom)*100;
+				if(pct<=0)continue;
+				const seg=document.createElement('div');
+				seg.title=`${cat.label}: ${formatDriveBytes(cat.bytes)} (${pct.toFixed(1)}%)`;
+				Object.assign(seg.style,{
+					height:'100%',
+					width:`${Math.max(1.5,pct)}%`,
+					background:cat.color,
+					flexShrink:'1',
+				});
+				quotaTrack.append(seg);
+
+				const item=document.createElement('span');
+				Object.assign(item.style,{display:'inline-flex',alignItems:'center',gap:'5px',whiteSpace:'nowrap'});
+				const dot=document.createElement('span');
+				Object.assign(dot.style,{width:'8px',height:'8px',borderRadius:'2px',background:cat.color,display:'inline-block',flexShrink:'0'});
+				const pctLabel=Math.round(pct);
+				const txt=document.createTextNode(`${cat.label} ${pctLabel}% (${formatDriveBytes(cat.bytes)})`);
+				item.append(dot,txt);
+				legendEl.append(item);
+			}
+			if(limit!=null&&limit>0&&used!=null){
+				const free=Math.max(0,limit-used);
+				const freePct=Math.max(0,100-Math.round((used/limit)*100));
+				const item=document.createElement('span');
+				Object.assign(item.style,{display:'inline-flex',alignItems:'center',gap:'5px',whiteSpace:'nowrap',opacity:'0.75'});
+				const dot=document.createElement('span');
+				Object.assign(dot.style,{width:'8px',height:'8px',borderRadius:'2px',background:'var(--vgtk-color-borders, rgba(128,128,128,0.45))',display:'inline-block',flexShrink:'0'});
+				item.append(dot,document.createTextNode(`Free ${freePct}% (${formatDriveBytes(free)})`));
+				legendEl.append(item);
+			}
+		}else if(limit!=null&&limit>0&&used!=null){
+			const pct=Math.min(100,Math.max(0,Math.round((used/limit)*100)));
+			const seg=document.createElement('div');
+			Object.assign(seg.style,{
+				height:'100%',
+				width:pct+'%',
+				background:pct>=92?'#e01b24':pct>=80?'#e5a50a':'var(--vgtk-color-theme_selected_bg_color, #3584e4)',
+			});
+			quotaTrack.append(seg);
+		}
+		if(limit!=null&&limit>0&&used!=null){
+			const pct=Math.min(100,Math.max(0,Math.round((used/limit)*100)));
+			const free=Math.max(0,limit-used);
+			quotaLabel.setProperty('label',`${formatDriveBytes(used)} of ${formatDriveBytes(limit)} used (${pct}%) - ${formatDriveBytes(free)} free`);
+		}else if(used!=null){
+			quotaLabel.setProperty('label',`${formatDriveBytes(used)} used`);
+		}else{
+			quotaLabel.setProperty('label','Connected to Google Drive (/mnt/gdrive)');
+		}
+	};
+
+	// Responsive wrapping action row so buttons never overflow the dialog.
 	const actionRow=new GtkBox({orientation:'horizontal',spacing:8});
-	const signInBtn=new GtkButton({label:initial.connected?'Re-authenticate with Google':'Sign in with Google'});
-	const syncNowBtn=new GtkButton({label:'Sync /home/user Now',visible:initial.connected});
-	const disconnectBtn=new GtkButton({label:'Disconnect',visible:initial.connected});
+	Object.assign(actionRow.element.style,{flexWrap:'wrap',gap:'8px',minWidth:'0',maxWidth:'100%'});
+	const signInBtn=new GtkButton({label:'Sign in with Google',visible:!initial.connected,'no-show-all':true});
+	signInBtn.addCssClass('suggested-action');
+	const openDriveBtn=new GtkButton({label:'Open Drive',visible:initial.connected&&initial.mounted,'no-show-all':true});
+	openDriveBtn.addCssClass('suggested-action');
+	const mountToggleBtn=new GtkButton({label:initial.mounted?'Unmount':'Mount',visible:initial.connected,'no-show-all':true});
+	const syncNowBtn=new GtkButton({label:'Sync Now',visible:initial.connected,'no-show-all':true});
+	const disconnectBtn=new GtkButton({label:'Sign Out',visible:initial.connected,'no-show-all':true});
+	disconnectBtn.addCssClass('destructive-action');
 	actionRow.packStart(signInBtn);
+	actionRow.packStart(openDriveBtn);
+	actionRow.packStart(mountToggleBtn);
 	actionRow.packStart(syncNowBtn);
 	actionRow.packStart(disconnectBtn);
 	body.packStart(actionRow);
+
+	const sep=new GtkSeparator({orientation:'horizontal'});
+	body.packStart(sep);
 
 	// Real-time /home/user sync checkbox.
 	const syncCheck=new GtkCheckButton({
 		label:'Sync /home/user to Google Drive in real time',
 		active:initial.syncEnabled,
-		'tooltip-text':'Mirrors /home/user into a vibeOS/ folder on Google Drive with a .vibeos-inodes.json sidecar for POSIX modes, symlinks, and timestamps.',
+		'tooltip-text':'Keeps /home/user mirrored inside a vibeOS/ folder on Google Drive.',
 	});
 	body.packStart(syncCheck);
 
@@ -255,38 +367,6 @@ export function showGoogleDriveDialog(
 	statusLabel.element.style.opacity='0.85';
 	body.packStart(statusLabel);
 
-	const sep=new GtkSeparator({orientation:'horizontal'});
-	body.packStart(sep);
-
-	// Expandable Advanced section for Custom OAuth Client ID or direct Access Token.
-	let advancedOpen=false;
-	const advancedToggle=new GtkButton({
-		label:'\u25b8 Advanced: Custom OAuth Client ID / Access Token',
-		relief:'none',
-		halign:'start',
-	});
-	body.packStart(advancedToggle);
-
-	const advancedGrid=new GtkGrid({'column-spacing':8,'row-spacing':6,visible:false});
-	Object.assign(advancedGrid.element.style,{gridTemplateColumns:'auto minmax(0, 1fr)',width:'auto',alignSelf:'stretch',minWidth:'0',boxSizing:'border-box'});
-	const clientIdLabel=new GtkLabel({label:'OAuth Client ID:',xalign:0});
-	const clientIdEntry=new GtkEntry({text:initial.clientId,hexpand:true});
-	Object.assign(clientIdEntry.element.style,{minWidth:'0',maxWidth:'100%',width:'100%',boxSizing:'border-box'});
-	Object.assign(clientIdEntry.input.style,{minWidth:'0',width:'100%'});
-
-	const tokenLabel=new GtkLabel({label:'Access Token:',xalign:0});
-	const tokenEntry=new GtkEntry({text:'',hexpand:true,'placeholder-text':'ya29....'});
-	Object.assign(tokenEntry.element.style,{minWidth:'0',maxWidth:'100%',width:'100%',boxSizing:'border-box'});
-	Object.assign(tokenEntry.input.style,{minWidth:'0',width:'100%'});
-
-	const tokenConnectBtn=new GtkButton({label:'Connect with Token',halign:'start'});
-	advancedGrid.attach(clientIdLabel,0,0);
-	advancedGrid.attach(clientIdEntry,1,0);
-	advancedGrid.attach(tokenLabel,0,1);
-	advancedGrid.attach(tokenEntry,1,1);
-	advancedGrid.attach(tokenConnectBtn,1,2);
-	body.packStart(advancedGrid);
-
 	dialog.getContentArea().packStart(body,true,true);
 
 	let closed=false,release:()=>void=()=>{};
@@ -294,39 +374,62 @@ export function showGoogleDriveDialog(
 
 	const setStatusText=(text:string,isError=false):void=>{
 		statusLabel.setProperty('label',text);
-		statusLabel.element.style.color=isError?'#cc241d':'';
+		statusLabel.element.style.color=isError?'#e01b24':'';
 	};
 
+	let breakdownLoadedForEmail:string|null=null;
+	let breakdownInFlight=false;
+
 	const refreshFromStatus=(status:GoogleDriveStatus):void=>{
-		titleLabel.setProperty('label',status.connected?(status.mounted?'Google Drive Connected':'Google Drive (Unmounted)'):'Connect Google Drive');
+		titleLabel.setProperty('label',status.connected?'Google Drive':'Connect Google Drive');
 		if(status.connected){
-			const acct=status.email?`Signed in as ${status.email}. `:'';
-			const mountState=status.mounted?'Mounted at /mnt/gdrive.':'Currently unmounted.';
-			subtitleLabel.setProperty('label',acct+mountState);
+			const mountState=status.mounted?'Mounted at /mnt/gdrive':'Unmounted';
+			subtitleLabel.setProperty('label',status.email?`${status.email} (${mountState})`:mountState);
 		}else{
-			subtitleLabel.setProperty('label','Mount your Google Drive at /mnt/gdrive with on-demand DriveFS browsing over Stomp.');
+			subtitleLabel.setProperty('label','Sign in with your Google account to mount Drive at /mnt/gdrive.');
 		}
-		signInBtn.setProperty('label',status.connected?'Re-authenticate with Google':'Sign in with Google');
+		signInBtn.setProperty('visible',!status.connected);
+		openDriveBtn.setProperty('visible',status.connected&&status.mounted);
+		mountToggleBtn.setProperty('visible',status.connected);
+		mountToggleBtn.setProperty('label',status.mounted?'Unmount':'Mount');
 		syncNowBtn.setProperty('visible',status.connected);
 		disconnectBtn.setProperty('visible',status.connected);
+		quotaBox.setProperty('visible',status.connected);
+		if(status.connected){
+			const acctKey=status.email??'connected';
+			if(breakdownLoadedForEmail!==acctKey){
+				renderQuotaMeter(status.quotaUsage,status.quotaLimit);
+				if(!breakdownInFlight){
+					breakdownInFlight=true;
+					void googleDrive.getStorageBreakdown().then(
+						breakdown=>{
+							breakdownInFlight=false;
+							breakdownLoadedForEmail=acctKey;
+							if(!closed)renderQuotaMeter(breakdown.totalUsed,breakdown.quotaLimit,breakdown.categories);
+						},
+						()=>{
+							breakdownInFlight=false;
+						}
+					);
+				}
+			}
+		}else{
+			breakdownLoadedForEmail=null;
+		}
 		if(status.syncStatus==='syncing'){
 			setStatusText('Syncing /home/user with Google Drive (vibeOS/)...');
 		}else if(status.lastError){
 			setStatusText(status.lastError,true);
 		}else if(status.lastSyncAt){
 			setStatusText('Last synced at '+new Date(status.lastSyncAt).toLocaleTimeString());
+		}else if(status.connected){
+			setStatusText(status.mounted?'Ready at /mnt/gdrive.':'Drive is unmounted. Click Mount to access /mnt/gdrive.');
 		}
 	};
 	refreshFromStatus(initial);
 
 	const unsubStatus=subscribeGoogleDrive(status=>{
 		if(!closed)refreshFromStatus(status);
-	});
-
-	advancedToggle.connect('clicked',()=>{
-		advancedOpen=!advancedOpen;
-		advancedToggle.setProperty('label',(advancedOpen?'\u25be':'\u25b8')+' Advanced: Custom OAuth Client ID / Access Token');
-		advancedGrid.setProperty('visible',advancedOpen);
 	});
 
 	syncCheck.connect('toggled',()=>{
@@ -341,11 +444,10 @@ export function showGoogleDriveDialog(
 
 	signInBtn.connect('clicked',()=>{
 		activeOAuthCancel?.();
-		const customClientId=clientIdEntry.getText().trim();
 		const syncEnabled=syncCheck.getActive();
-		setStatusText('Opening Google sign-in window... Waiting for OAuth redirect.');
+		setStatusText('Opening Google sign-in window...');
 		signInBtn.setSensitive(false);
-		const flow=googleDrive.launchOAuthFlow({clientId:customClientId||undefined,syncEnabled});
+		const flow=googleDrive.launchOAuthFlow({syncEnabled});
 		activeOAuthCancel=flow.cancel;
 		void flow.promise.then(
 			()=>{
@@ -365,30 +467,21 @@ export function showGoogleDriveDialog(
 		);
 	});
 
-	tokenConnectBtn.connect('clicked',()=>{
-		const token=tokenEntry.getText().trim();
-		if(!token){
-			setStatusText('Enter a Google OAuth 2.0 access token first.',true);
-			return;
+	openDriveBtn.connect('clicked',()=>{
+		onOpenDrive();
+		close();
+	});
+
+	mountToggleBtn.connect('clicked',()=>{
+		const st=googleDrive.getStatus();
+		if(st.mounted){
+			googleDrive.unmountDrive();
+			setStatusText('Unmounted /mnt/gdrive.');
+		}else{
+			void googleDrive.mountDrive().then(()=>{
+				if(!closed)setStatusText('Mounted /mnt/gdrive.');
+			});
 		}
-		const customClientId=clientIdEntry.getText().trim();
-		const syncEnabled=syncCheck.getActive();
-		setStatusText('Validating token and mounting /mnt/gdrive...');
-		tokenConnectBtn.setSensitive(false);
-		void googleDrive.connectWithToken(token,{clientId:customClientId||undefined,syncEnabled}).then(
-			()=>{
-				if(closed)return;
-				tokenConnectBtn.setSensitive(true);
-				setStatusText('Connected and mounted /mnt/gdrive.');
-				onOpenDrive();
-				close();
-			},
-			(err:unknown)=>{
-				if(closed)return;
-				tokenConnectBtn.setSensitive(true);
-				setStatusText(err instanceof Error?err.message:String(err),true);
-			}
-		);
 	});
 
 	syncNowBtn.connect('clicked',()=>{
@@ -410,7 +503,7 @@ export function showGoogleDriveDialog(
 
 	disconnectBtn.connect('clicked',()=>{
 		googleDrive.disconnectDrive();
-		setStatusText('Disconnected Google Drive.');
+		setStatusText('Signed out of Google Drive.');
 	});
 
 	const close=()=>{

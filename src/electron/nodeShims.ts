@@ -912,7 +912,40 @@ function createFsModule(options: NodeShimsOptions, cwd: () => string): FsShim {
 		} else {
 			s = String(p);
 		}
+		const home = '/home/user';
+		if (s === '~') s = home;
+		else if (s.startsWith('~/')) s = `${home}/${s.slice(2)}`;
 		return resolvePosix(cwd, s);
+	};
+
+	type RemoteFsShim = {
+		stat(path: string): Promise<{ size: number; isDirectory: boolean; isSymbolicLink?: boolean; mtimeMs?: number }>;
+		lstat(path: string): Promise<{ size: number; isDirectory: boolean; isSymbolicLink?: boolean; mtimeMs?: number }>;
+		readdir(path: string, options?: { withFileTypes?: boolean }): Promise<Array<string | { name: string; isDirectory: boolean; isSymbolicLink?: boolean }>>;
+		readFile(path: string): Promise<Uint8Array>;
+		writeFile(path: string, data: Uint8Array | string): Promise<void>;
+		appendFile(path: string, data: Uint8Array | string): Promise<void>;
+		mkdir(path: string, options?: { recursive?: boolean }): Promise<void>;
+		rm(path: string, options?: { recursive?: boolean; force?: boolean }): Promise<void>;
+		unlink(path: string): Promise<void>;
+		rmdir(path: string, options?: { recursive?: boolean }): Promise<void>;
+		rename(from: string, to: string): Promise<void>;
+		realpath(path: string): Promise<string>;
+		access(path: string, mode?: number): Promise<void>;
+		copyFile(from: string, to: string): Promise<void>;
+	};
+
+	const getRemoteFs = (): RemoteFsShim | null => {
+		const bridge = (globalThis as unknown as { __vibeosIdeHostBridge?: { fs?: RemoteFsShim } }).__vibeosIdeHostBridge;
+		return bridge?.fs ?? null;
+	};
+
+	const cacheRemoteStat = (abs: string, st: { size: number; isDirectory: boolean; isSymbolicLink?: boolean }): OverlayStat => {
+		if (st.isDirectory) {
+			dirs.add(abs);
+			ensureParentDirs(abs);
+		}
+		return makeStat(st.size ?? 0, Boolean(st.isDirectory), Boolean(st.isSymbolicLink));
 	};
 
 	const asarRelPath = (absPath: string): string | null => {
@@ -1276,7 +1309,7 @@ function createFsModule(options: NodeShimsOptions, cwd: () => string): FsShim {
 		return statSync(entry.path);
 	};
 
-	const promises: Record<string, unknown> = {
+	const promises = {
 		readlink: async (p: string | URL) => {
 			throw new FsErrnoError('EINVAL', 'invalid argument', toPath(p));
 		},
@@ -1284,7 +1317,17 @@ function createFsModule(options: NodeShimsOptions, cwd: () => string): FsShim {
 		chown: async () => undefined,
 		utimes: async () => undefined,
 		open: async (p: string | URL, flags?: string | number) => {
-			const fd = openFdSync(p, flags);
+			const abs = toPath(p);
+			const remote = asarRelPath(abs) === null ? getRemoteFs() : null;
+			const flagStr = typeof flags === 'string' ? flags : 'r';
+			if (remote && !files.has(abs) && (flagStr.includes('r') || flagStr.includes('+'))) {
+				try {
+					const bytes = await remote.readFile(abs);
+					ensureParentDirs(abs);
+					files.set(abs, bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+				} catch { /* fall through to openFdSync */ }
+			}
+			const fd = openFdSync(abs, flags);
 			return {
 				fd,
 				read: async (buf: Uint8Array, off = 0, len = buf.byteLength, pos: number | null = null) => ({
@@ -1299,43 +1342,192 @@ function createFsModule(options: NodeShimsOptions, cwd: () => string): FsShim {
 				sync: async () => undefined,
 				datasync: async () => undefined,
 				close: async () => {
+					const written = files.get(abs);
 					closeFdSync(fd);
+					if (remote && written && (flagStr.includes('w') || flagStr.includes('a') || flagStr.includes('+'))) {
+						try { await remote.writeFile(abs, written); } catch { /* ignore */ }
+					}
 				},
 			};
 		},
-		readFile: async (p: string | URL, opt?: string | { encoding?: string | null }) => readFileSync(p, opt),
+		readFile: async (p: string | URL, opt?: string | { encoding?: string | null }) => {
+			const abs = toPath(p);
+			const remote = asarRelPath(abs) === null ? getRemoteFs() : null;
+			if (remote) {
+				try {
+					const bytes = await remote.readFile(abs);
+					const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+					ensureParentDirs(abs);
+					files.set(abs, u8);
+					const encoding = typeof opt === 'string' ? opt : opt?.encoding ?? null;
+					const buf = BufferShim.from(u8);
+					return encoding ? buf.toString(encoding) : buf;
+				} catch { /* fall back to local overlay */ }
+			}
+			return readFileSync(abs, opt);
+		},
 		writeFile: async (p: string | URL, data: string | Uint8Array) => {
-			writeFileSync(p, data);
+			const abs = toPath(p);
+			writeFileSync(abs, data);
+			const remote = asarRelPath(abs) === null ? getRemoteFs() : null;
+			if (remote) {
+				const bytes = typeof data === 'string' ? textEncoder.encode(data) : new Uint8Array(data);
+				try { await remote.writeFile(abs, bytes); } catch { /* ignore */ }
+			}
 		},
 		appendFile: async (p: string | URL, data: string | Uint8Array) => {
-			appendFileSync(p, data);
+			const abs = toPath(p);
+			appendFileSync(abs, data);
+			const remote = asarRelPath(abs) === null ? getRemoteFs() : null;
+			if (remote) {
+				const bytes = typeof data === 'string' ? textEncoder.encode(data) : new Uint8Array(data);
+				try { await remote.appendFile(abs, bytes); } catch { /* ignore */ }
+			}
 		},
-		mkdir: async (p: string | URL, opt?: { recursive?: boolean } | number) => mkdirSync(p, opt),
-		readdir: async (p: string | URL, opt?: { withFileTypes?: boolean } | string) => readdirSync(p, opt),
-		stat: async (p: string | URL) => statSync(p),
-		lstat: async (p: string | URL) => statSync(p),
-		realpath: async (p: string | URL) => realpathSync(p),
+		mkdir: async (p: string | URL, opt?: { recursive?: boolean } | number) => {
+			const abs = toPath(p);
+			const res = mkdirSync(abs, opt);
+			const remote = asarRelPath(abs) === null ? getRemoteFs() : null;
+			if (remote) {
+				const recursive = typeof opt === 'object' && opt !== null ? Boolean(opt.recursive) : false;
+				try { await remote.mkdir(abs, { recursive }); } catch { /* ignore */ }
+			}
+			return res;
+		},
+		readdir: async (p: string | URL, opt?: { withFileTypes?: boolean } | string) => {
+			const abs = toPath(p);
+			const remote = asarRelPath(abs) === null ? getRemoteFs() : null;
+			if (remote) {
+				const withFileTypes = typeof opt === 'object' && opt !== null && Boolean(opt.withFileTypes);
+				try {
+					const entries = await remote.readdir(abs, { withFileTypes: true });
+					dirs.add(abs);
+					ensureParentDirs(abs);
+					const byName = new Map<string, { isDir: boolean; isLink: boolean }>();
+					for (const item of entries) {
+						if (typeof item === 'string') {
+							byName.set(item, { isDir: false, isLink: false });
+						} else if (item && typeof item.name === 'string') {
+							byName.set(item.name, { isDir: Boolean(item.isDirectory), isLink: Boolean(item.isSymbolicLink) });
+							if (item.isDirectory) dirs.add(abs === '/' ? `/${item.name}` : `${abs}/${item.name}`);
+						}
+					}
+					const prefix = abs === '/' ? '/' : `${abs}/`;
+					for (const fp of files.keys()) {
+						if (fp.startsWith(prefix)) {
+							const rest = fp.slice(prefix.length);
+							if (rest && !rest.includes('/') && !byName.has(rest)) byName.set(rest, { isDir: false, isLink: false });
+						}
+					}
+					for (const dp of dirs) {
+						if (dp.startsWith(prefix)) {
+							const rest = dp.slice(prefix.length);
+							if (rest && !rest.includes('/') && !byName.has(rest)) byName.set(rest, { isDir: true, isLink: false });
+						}
+					}
+					const names = [...byName.keys()].sort();
+					if (withFileTypes) {
+						return names.map((name) => {
+							const meta = byName.get(name)!;
+							return {
+								name,
+								isFile: () => !meta.isDir && !meta.isLink,
+								isDirectory: () => meta.isDir,
+								isSymbolicLink: () => meta.isLink,
+								isBlockDevice: () => false,
+								isCharacterDevice: () => false,
+								isFIFO: () => false,
+								isSocket: () => false,
+							};
+						});
+					}
+					return names;
+				} catch { /* fall back to local overlay */ }
+			}
+			return readdirSync(abs, opt);
+		},
+		stat: async (p: string | URL) => {
+			const abs = toPath(p);
+			const remote = asarRelPath(abs) === null ? getRemoteFs() : null;
+			if (remote) {
+				try {
+					return cacheRemoteStat(abs, await remote.stat(abs));
+				} catch { /* fall back to local overlay */ }
+			}
+			return statSync(abs);
+		},
+		lstat: async (p: string | URL) => {
+			const abs = toPath(p);
+			const remote = asarRelPath(abs) === null ? getRemoteFs() : null;
+			if (remote) {
+				try {
+					return cacheRemoteStat(abs, await remote.lstat(abs));
+				} catch { /* fall back to local overlay */ }
+			}
+			return statSync(abs);
+		},
+		realpath: async (p: string | URL) => {
+			const abs = toPath(p);
+			const remote = asarRelPath(abs) === null ? getRemoteFs() : null;
+			if (remote) {
+				try {
+					return await remote.realpath(abs);
+				} catch { /* fall back */ }
+			}
+			return realpathSync(abs);
+		},
 		unlink: async (p: string | URL) => {
-			unlinkSync(p);
+			const abs = toPath(p);
+			try { unlinkSync(abs); } catch { /* may only exist on host */ }
+			const remote = asarRelPath(abs) === null ? getRemoteFs() : null;
+			if (remote) await remote.unlink(abs);
 		},
 		rm: async (p: string | URL, opt?: { recursive?: boolean; force?: boolean }) => {
-			rmSync(p, opt);
+			const abs = toPath(p);
+			try { rmSync(abs, opt); } catch { /* may only exist on host */ }
+			const remote = asarRelPath(abs) === null ? getRemoteFs() : null;
+			if (remote) await remote.rm(abs, opt);
 		},
 		rmdir: async (p: string | URL, opt?: { recursive?: boolean }) => {
-			rmdirSync(p, opt);
+			const abs = toPath(p);
+			try { rmdirSync(abs, opt); } catch { /* may only exist on host */ }
+			const remote = asarRelPath(abs) === null ? getRemoteFs() : null;
+			if (remote) await remote.rmdir(abs, opt);
 		},
 		rename: async (a: string | URL, b: string | URL) => {
-			renameSync(a, b);
+			const from = toPath(a);
+			const to = toPath(b);
+			try { renameSync(from, to); } catch { /* may only exist on host */ }
+			const remote = asarRelPath(from) === null ? getRemoteFs() : null;
+			if (remote) await remote.rename(from, to);
 		},
 		copyFile: async (a: string | URL, b: string | URL) => {
-			copyFileSync(a, b);
+			const from = toPath(a);
+			const to = toPath(b);
+			const remote = asarRelPath(from) === null ? getRemoteFs() : null;
+			if (remote) {
+				try {
+					await remote.copyFile(from, to);
+					return;
+				} catch { /* fall back */ }
+			}
+			copyFileSync(from, to);
 		},
 		access: async (p: string | URL) => {
-			accessSync(p);
+			const abs = toPath(p);
+			const remote = asarRelPath(abs) === null ? getRemoteFs() : null;
+			if (remote) {
+				try {
+					await remote.access(abs);
+					return;
+				} catch { /* fall back */ }
+			}
+			accessSync(abs);
 		},
 		chmod: async () => undefined,
 		cp: async (src: string | URL, dest: string | URL) => {
-			if (statSync(src).isFile()) copyFileSync(src, dest);
+			const s = await promises.stat(src);
+			if (s.isFile()) await promises.copyFile(src, dest);
 		},
 		constants: FS_CONSTANTS,
 	};
@@ -1371,17 +1563,17 @@ function createFsModule(options: NodeShimsOptions, cwd: () => string): FsShim {
 		unwatchFile: () => undefined,
 		createReadStream: (p: string | URL) => {
 			const stream = new ReadableShim();
-			queueMicrotask(() => {
-				try {
-					const data = readFileSync(p) as BufferShim;
+			void promises.readFile(p).then(
+				(data) => {
 					stream.emit('open', 3);
 					stream.emit('data', data);
 					stream.emit('end');
 					stream.emit('close');
-				} catch (err) {
+				},
+				(err) => {
 					stream.emit('error', err);
 				}
-			});
+			);
 			return stream;
 		},
 		createWriteStream: (p: string | URL) => {
@@ -1397,7 +1589,7 @@ function createFsModule(options: NodeShimsOptions, cwd: () => string): FsShim {
 			stream.end = (chunk?: unknown, encOrCb?: unknown, cb?: () => void): WritableShim => {
 				if (typeof chunk === 'string') chunks.push(textEncoder.encode(chunk));
 				else if (chunk instanceof Uint8Array) chunks.push(chunk);
-				writeFileSync(p, BufferShim.concat(chunks));
+				void promises.writeFile(p, BufferShim.concat(chunks));
 				return origEnd(undefined, encOrCb, cb);
 			};
 			return stream;
@@ -1408,98 +1600,66 @@ function createFsModule(options: NodeShimsOptions, cwd: () => string): FsShim {
 				data?: string | BufferShim
 			) => void;
 			const opt = typeof optOrCb === 'function' ? undefined : (optOrCb as string | { encoding?: string | null });
-			queueMicrotask(() => {
-				try {
-					done?.(null, readFileSync(p, opt));
-				} catch (err) {
-					done?.(err as Error);
-				}
-			});
+			void promises.readFile(p, opt).then(
+				(data) => done?.(null, data),
+				(err) => done?.(err as Error)
+			);
 		},
 		writeFile: (p, data, optOrCb, cb) => {
 			const done = (typeof optOrCb === 'function' ? optOrCb : cb) as (err: Error | null) => void;
-			queueMicrotask(() => {
-				try {
-					writeFileSync(p, data);
-					done?.(null);
-				} catch (err) {
-					done?.(err as Error);
-				}
-			});
+			void promises.writeFile(p, data).then(
+				() => done?.(null),
+				(err) => done?.(err as Error)
+			);
 		},
 		stat: (p, cb) => {
-			queueMicrotask(() => {
-				try {
-					cb(null, statSync(p));
-				} catch (err) {
-					cb(err as Error);
-				}
-			});
+			void promises.stat(p).then(
+				(st) => cb(null, st),
+				(err) => cb(err as Error)
+			);
 		},
 		lstat: (p, cb) => {
-			queueMicrotask(() => {
-				try {
-					cb(null, statSync(p));
-				} catch (err) {
-					cb(err as Error);
-				}
-			});
+			void promises.lstat(p).then(
+				(st) => cb(null, st),
+				(err) => cb(err as Error)
+			);
 		},
 		readdir: (p, optOrCb, cb) => {
 			const done = (typeof optOrCb === 'function' ? optOrCb : cb) as (err: Error | null, files?: unknown[]) => void;
 			const opt = typeof optOrCb === 'function' ? undefined : (optOrCb as { withFileTypes?: boolean } | string);
-			queueMicrotask(() => {
-				try {
-					done?.(null, readdirSync(p, opt));
-				} catch (err) {
-					done?.(err as Error);
-				}
-			});
+			void promises.readdir(p, opt).then(
+				(list) => done?.(null, list as unknown[]),
+				(err) => done?.(err as Error)
+			);
 		},
 		mkdir: (p, optOrCb, cb) => {
 			const done = (typeof optOrCb === 'function' ? optOrCb : cb) as (err: Error | null) => void;
 			const opt = typeof optOrCb === 'function' ? undefined : (optOrCb as { recursive?: boolean } | number);
-			queueMicrotask(() => {
-				try {
-					mkdirSync(p, opt);
-					done?.(null);
-				} catch (err) {
-					done?.(err as Error);
-				}
-			});
+			void promises.mkdir(p, opt).then(
+				() => done?.(null),
+				(err) => done?.(err as Error)
+			);
 		},
 		access: (p, modeOrCb, cb) => {
 			const done = (typeof modeOrCb === 'function' ? modeOrCb : cb) as (err: Error | null) => void;
-			queueMicrotask(() => {
-				try {
-					accessSync(p);
-					done?.(null);
-				} catch (err) {
-					done?.(err as Error);
-				}
-			});
+			void promises.access(p).then(
+				() => done?.(null),
+				(err) => done?.(err as Error)
+			);
 		},
 		unlink: (p, cb) => {
-			queueMicrotask(() => {
-				try {
-					unlinkSync(p);
-					cb(null);
-				} catch (err) {
-					cb(err as Error);
-				}
-			});
+			void promises.unlink(p).then(
+				() => cb(null),
+				(err) => cb(err as Error)
+			);
 		},
 		rm: (p, optOrCb, cb) => {
 			const done = (typeof optOrCb === 'function' ? optOrCb : cb) as (err: Error | null) => void;
 			const opt = typeof optOrCb === 'function' ? undefined : (optOrCb as { recursive?: boolean; force?: boolean });
-			queueMicrotask(() => {
-				try {
-					rmSync(p, opt);
-					done?.(null);
-				} catch (err) {
-					done?.(err as Error);
-				}
-			});
+			void promises.rm(p, opt).then(
+				() => done?.(null),
+				(err) => done?.(err as Error)
+			);
 		},
 		copyFile: (src, dest, cb) => {
 			queueMicrotask(() => {

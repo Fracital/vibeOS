@@ -139,8 +139,9 @@ export class ThunarPropertiesDialogView {
 		// First box (icon, name) for 1 file
 		this.singleBox=new GtkBox({orientation:'horizontal',spacing:6,'no-show-all':true});
 		grid.attach(this.singleBox,0,row,1,1);
-		// the icon button: XfceIconChooserDialog is not ported, so it opens nothing
-		const iconButton=new GtkButton({visible:true});
+		// In upstream Thunar, the icon button uses GTK_RELIEF_NONE for regular files/disks (no box background or border).
+		const iconButton=new GtkButton({visible:true,relief:'none'});
+		Object.assign(iconButton.element.style,{padding:'2px',minWidth:'0',minHeight:'0'});
 		this.singleBox.packStart(iconButton,false,true,0);
 		this.iconImage=new GtkImage({'pixel-size':48,visible:true});
 		this.iconImage.setSizeRequest(48,48);
@@ -295,10 +296,12 @@ export class ThunarPropertiesDialogView {
 
 		// Highlight Color Chooser, as built when GVfs metadata is unsupported
 		if(state.highlight){
-			const highlight=new GtkGrid({halign:'center','column-spacing':12,'row-spacing':6,'border-width':12,visible:true});
+			const highlight=new GtkGrid({halign:'fill','column-spacing':12,'row-spacing':8,'border-width':12,visible:true});
+			Object.assign(highlight.element.style,{gridTemplateColumns:'minmax(0, 1fr)',gridAutoRows:'max-content',alignContent:'start',overflowY:'auto',overflowX:'hidden',minWidth:'0',minHeight:'0',boxSizing:'border-box'});
 			this.notebook.appendPage(highlight,new GtkLabel({label:'Highlight',visible:true}));
 			let hrow=0;
-			this.colorChooser=new GtkColorChooserWidget({vexpand:true,visible:true});
+			this.colorChooser=new GtkColorChooserWidget({vexpand:false,hexpand:true,visible:true});
+			Object.assign(this.colorChooser.element.style,{minWidth:'0',maxWidth:'100%',overflow:'hidden'});
 			this.colorChooser.connect('notify::show-editor',()=>this.colorEditorChanged());
 			this.notebook.connect('switch-page',(_n,_child,page:number)=>{
 				// if the highlight tab is not active the color editor is switched off
@@ -308,19 +311,22 @@ export class ThunarPropertiesDialogView {
 			hrow++;
 			if(!state.metadataSupported){
 				const frame=new GtkFrame({'border-width':0,'shadow-type':'none',visible:true});
+				Object.assign(frame.element.style,{minWidth:'0',maxWidth:'100%'});
 				highlight.attach(frame,0,hrow,1,1);
 				this.colorChooser.setSensitive(false);
 				const title=new GtkLabel({label:'Missing dependencies',visible:true});
 				title.setAttributes(attrListBold());
 				frame.setLabelWidget(title);
-				const infobar=new GtkInfoBar({'border-width':12,'message-type':'warning',visible:true});
-				const message=new GtkLabel({visible:true});
+				const infobar=new GtkInfoBar({'border-width':8,'message-type':'warning',visible:true});
+				Object.assign(infobar.element.style,{minWidth:'0',maxWidth:'100%'});
+				const message=new GtkLabel({visible:true,wrap:true,xalign:0});
 				message.setMarkup('It looks like <a href="https://wiki.gnome.org/Projects/gvfs">gvfs</a> is not available.\nThis feature will not work. <a href="https://docs.xfce.org/xfce/thunar/unix-filesystem#gnome_virtual_file_system">[Read more]</a>');
 				infobar.getContentArea().add(message);
 				frame.add(infobar);
 				hrow++;
 			}
-			this.highlightButtons=new GtkBox({orientation:'horizontal',spacing:6,hexpand:true,vexpand:true,'no-show-all':true,visible:true});
+			this.highlightButtons=new GtkBox({orientation:'horizontal',spacing:6,hexpand:true,vexpand:false,'no-show-all':true,visible:true});
+			Object.assign(this.highlightButtons.element.style,{flexWrap:'wrap',gap:'6px',minWidth:'0',maxWidth:'100%'});
 			highlight.attach(this.highlightButtons,0,hrow,1,1);
 			if(!state.metadataSupported)this.highlightButtons.setSensitive(false);
 			const button=(text:string,end:boolean)=>{

@@ -11,12 +11,27 @@ const VIBEOS_ROOT_FOLDER = 'vibeOS';
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
 const DRIVE_API = 'https://www.googleapis.com/drive/v3';
 const DRIVE_UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3';
-const DEFAULT_OAUTH_CLIENT_ID = 'vibeos-drivefs-public.apps.googleusercontent.com';
+const DEFAULT_OAUTH_CLIENT_ID = '861537093509-ij658eouh18hp88imso1e7d3t3ht528o.apps.googleusercontent.com';
+const LEGACY_PLACEHOLDER_CLIENT_ID = 'vibeos-drivefs-public.apps.googleusercontent.com';
 const OAUTH_SCOPES = 'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/userinfo.email';
 const FOLDER_CACHE_TTL_MS = 20_000;
 const BLOB_CACHE_MAX_BYTES = 32 * 1024 * 1024;
 const SYNC_DEBOUNCE_MS = 800;
 const CHANGES_POLL_MS = 15_000;
+
+export interface DriveStorageCategory {
+	id: 'documents' | 'images' | 'videos' | 'audio' | 'archives' | 'other';
+	label: string;
+	color: string;
+	bytes: number;
+	count: number;
+}
+
+export interface DriveStorageBreakdown {
+	totalUsed: number;
+	quotaLimit: number | null;
+	categories: DriveStorageCategory[];
+}
 
 export interface GoogleDriveStatus {
 	connected: boolean;
@@ -29,6 +44,8 @@ export interface GoogleDriveStatus {
 	lastError: string | null;
 	clientId: string;
 	vibeosFolderId: string | null;
+	quotaLimit: number | null;
+	quotaUsage: number | null;
 }
 
 export interface DriveMountMutation {
@@ -60,6 +77,8 @@ interface PersistedDriveState {
 	vibeosFolderId: string | null;
 	startPageToken: string | null;
 	lastSyncAt: number | null;
+	quotaLimit: number | null;
+	quotaUsage: number | null;
 }
 
 interface DriveApiFile {
@@ -239,6 +258,8 @@ const defaultPersisted = (): PersistedDriveState => ({
 	vibeosFolderId: null,
 	startPageToken: null,
 	lastSyncAt: null,
+	quotaLimit: null,
+	quotaUsage: null,
 });
 
 const loadPersistedState = (): PersistedDriveState => {
@@ -250,7 +271,10 @@ const loadPersistedState = (): PersistedDriveState => {
 		return {
 			accessToken: typeof parsed.accessToken === 'string' && parsed.accessToken ? parsed.accessToken : null,
 			expiresAt: typeof parsed.expiresAt === 'number' ? parsed.expiresAt : 0,
-			clientId: typeof parsed.clientId === 'string' && parsed.clientId.trim() ? parsed.clientId.trim() : DEFAULT_OAUTH_CLIENT_ID,
+			clientId:
+				typeof parsed.clientId === 'string' && parsed.clientId.trim() && parsed.clientId.trim() !== LEGACY_PLACEHOLDER_CLIENT_ID
+					? parsed.clientId.trim()
+					: DEFAULT_OAUTH_CLIENT_ID,
 			email: typeof parsed.email === 'string' ? parsed.email : null,
 			displayName: typeof parsed.displayName === 'string' ? parsed.displayName : null,
 			mounted: Boolean(parsed.mounted && parsed.accessToken),
@@ -258,6 +282,8 @@ const loadPersistedState = (): PersistedDriveState => {
 			vibeosFolderId: typeof parsed.vibeosFolderId === 'string' ? parsed.vibeosFolderId : null,
 			startPageToken: typeof parsed.startPageToken === 'string' ? parsed.startPageToken : null,
 			lastSyncAt: typeof parsed.lastSyncAt === 'number' ? parsed.lastSyncAt : null,
+			quotaLimit: typeof parsed.quotaLimit === 'number' ? parsed.quotaLimit : null,
+			quotaUsage: typeof parsed.quotaUsage === 'number' ? parsed.quotaUsage : null,
 		};
 	} catch {
 		return base;
@@ -364,6 +390,7 @@ export class GoogleDriveManager implements DriveMountProvider {
 
 	constructor() {
 		this.state = loadPersistedState();
+		this.quota = { limit: this.state.quotaLimit, usage: this.state.quotaUsage };
 		if (this.state.mounted && this.state.accessToken) {
 			this.startChangesPoller();
 		}
@@ -432,6 +459,8 @@ export class GoogleDriveManager implements DriveMountProvider {
 			lastError: this.lastError,
 			clientId: this.state.clientId,
 			vibeosFolderId: this.state.vibeosFolderId,
+			quotaLimit: this.quota.limit ?? this.state.quotaLimit,
+			quotaUsage: this.quota.usage ?? this.state.quotaUsage,
 		};
 	}
 
@@ -570,6 +599,8 @@ export class GoogleDriveManager implements DriveMountProvider {
 				limit: about.storageQuota?.limit ? Number(about.storageQuota.limit) : null,
 				usage: about.storageQuota?.usage ? Number(about.storageQuota.usage) : null,
 			};
+			this.state.quotaLimit = this.quota.limit;
+			this.state.quotaUsage = this.quota.usage;
 		} catch (error) {
 			this.state.accessToken = null;
 			this.state.mounted = false;
@@ -699,29 +730,73 @@ export class GoogleDriveManager implements DriveMountProvider {
 				return false;
 			};
 
-			const onMessage = (event: MessageEvent): void => {
-				if (cancelled) return;
-				const data = event.data as { type?: string; url?: string; accessToken?: string; expiresIn?: number } | null;
-				if (!data || typeof data !== 'object') return;
-				if (data.type === 'vibeos-gdrive-oauth' && typeof data.accessToken === 'string') {
-					void this.connectWithToken(data.accessToken, {
-						expiresIn: data.expiresIn,
-						syncEnabled: options.syncEnabled,
-						clientId,
-					}).then(
-						(status) => finish(undefined, status),
-						(err: unknown) => finish(err instanceof Error ? err : new Error(String(err)))
-					);
-				} else if (typeof data.url === 'string' && data.url.includes('access_token=')) {
+			const onPayload = (data: { type?: string; url?: string; accessToken?: string; expiresIn?: number; error?: string } | null): void => {
+				if (cancelled || !data || typeof data !== 'object') return;
+				if (data.type === 'vibeos-gdrive-oauth') {
+					if (typeof data.error === 'string' && data.error) {
+						finish(new Error('Google OAuth failed: ' + data.error));
+						return;
+					}
+					if (typeof data.accessToken === 'string' && data.accessToken) {
+						void this.connectWithToken(data.accessToken, {
+							expiresIn: data.expiresIn,
+							syncEnabled: options.syncEnabled,
+							clientId,
+						}).then(
+							(status) => finish(undefined, status),
+							(err: unknown) => finish(err instanceof Error ? err : new Error(String(err)))
+						);
+						return;
+					}
+				}
+				if (typeof data.url === 'string' && (data.url.includes('access_token=') || data.url.includes('error='))) {
 					handleUrl(data.url);
 				}
 			};
 
+			const onMessage = (event: MessageEvent): void => {
+				onPayload(event.data as { type?: string; url?: string; accessToken?: string; expiresIn?: number; error?: string } | null);
+			};
+
+			const OAUTH_RESULT_KEY = 'vibeos.gdrive.oauth.result';
+			try { localStorage.removeItem(OAUTH_RESULT_KEY); } catch { /* ignore */ }
+
+			let bc: BroadcastChannel | null = null;
+			try {
+				if (typeof BroadcastChannel === 'function') {
+					bc = new BroadcastChannel('vibeos-gdrive-oauth');
+					bc.onmessage = (ev) => onPayload(ev.data as { type?: string; url?: string; accessToken?: string; expiresIn?: number; error?: string } | null);
+				}
+			} catch {
+				bc = null;
+			}
+
+			const onStorage = (event: StorageEvent): void => {
+				if (event.key !== OAUTH_RESULT_KEY || !event.newValue) return;
+				try {
+					onPayload(JSON.parse(event.newValue));
+				} catch { /* ignore */ }
+			};
+
 			window.addEventListener('message', onMessage);
+			window.addEventListener('storage', onStorage);
+			const startedAt = Date.now();
 			const timer = setInterval(() => {
 				if (cancelled) return;
-				if (popup.closed) {
-					finish(new Error('Google sign-in window was closed before completing authentication.'));
+				try {
+					const stored = localStorage.getItem(OAUTH_RESULT_KEY);
+					if (stored) {
+						localStorage.removeItem(OAUTH_RESULT_KEY);
+						onPayload(JSON.parse(stored));
+						return;
+					}
+				} catch { /* ignore */ }
+				// Note: under COOP same-origin (required for SharedArrayBuffer), popup.closed
+				// becomes true immediately when the popup navigates to accounts.google.com.
+				// Never reject early on popup.closed; rely on BroadcastChannel/localStorage
+				// callback and a generous 5-minute timeout instead.
+				if (Date.now() - startedAt > 5 * 60 * 1000) {
+					finish(new Error('Google sign-in timed out after 5 minutes.'));
 					return;
 				}
 				try {
@@ -736,13 +811,15 @@ export class GoogleDriveManager implements DriveMountProvider {
 						}
 					}
 				} catch {
-					// Cross-origin while user is on accounts.google.com; keep polling until redirect.
+					// Cross-origin while user is on accounts.google.com; keep waiting for callback.
 				}
 			}, 350);
 
 			cleanup = () => {
 				clearInterval(timer);
 				window.removeEventListener('message', onMessage);
+				window.removeEventListener('storage', onStorage);
+				try { bc?.close(); } catch { /* ignore */ }
 				try {
 					if (!popup.closed) popup.close();
 				} catch {
@@ -759,6 +836,74 @@ export class GoogleDriveManager implements DriveMountProvider {
 				cleanup?.();
 				cleanup = null;
 			},
+		};
+	}
+
+	// Compute a storage breakdown by file type across Drive for the stacked usage meter.
+	async getStorageBreakdown(): Promise<DriveStorageBreakdown> {
+		const cats: Record<DriveStorageCategory['id'], DriveStorageCategory> = {
+			videos: { id: 'videos', label: 'Videos', color: '#e01b24', bytes: 0, count: 0 },
+			images: { id: 'images', label: 'Images', color: '#e5a50a', bytes: 0, count: 0 },
+			documents: { id: 'documents', label: 'Documents', color: '#3584e4', bytes: 0, count: 0 },
+			audio: { id: 'audio', label: 'Audio', color: '#9141ac', bytes: 0, count: 0 },
+			archives: { id: 'archives', label: 'Archives', color: '#2ec27e', bytes: 0, count: 0 },
+			other: { id: 'other', label: 'Other', color: '#77767b', bytes: 0, count: 0 },
+		};
+		const classify = (mime: string, name: string): DriveStorageCategory['id'] => {
+			const m = (mime || '').toLowerCase();
+			const ext = name.includes('.') ? name.slice(name.lastIndexOf('.') + 1).toLowerCase() : '';
+			if (m.startsWith('video/') || ['mp4', 'mkv', 'webm', 'mov', 'avi'].includes(ext)) return 'videos';
+			if (m.startsWith('image/') || ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico'].includes(ext)) return 'images';
+			if (m.startsWith('audio/') || ['mp3', 'wav', 'flac', 'ogg', 'm4a', 'aac'].includes(ext)) return 'audio';
+			if (
+				m.includes('zip') || m.includes('tar') || m.includes('gzip') || m.includes('7z') || m.includes('rar') ||
+				m === 'application/wasm' || ['zip', 'tar', 'gz', 'tgz', '7z', 'rar', 'xz', 'iso', 'img', 'wasm'].includes(ext)
+			) return 'archives';
+			if (
+				m.startsWith('text/') || m === 'application/pdf' || m.startsWith('application/vnd.google-apps.') ||
+				m.includes('document') || m.includes('spreadsheet') || m.includes('presentation') || m.includes('json') ||
+				['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'md', 'csv', 'json', 'ts', 'js', 'py', 'c', 'rs'].includes(ext)
+			) return 'documents';
+			return 'other';
+		};
+
+		let pageToken: string | undefined;
+		let scannedPages = 0;
+		let totalBytes = 0;
+		do {
+			const params = new URLSearchParams({
+				q: `trashed = false and mimeType != '${FOLDER_MIME}'`,
+				fields: 'nextPageToken,files(name,mimeType,size)',
+				pageSize: '1000',
+			});
+			if (pageToken) params.set('pageToken', pageToken);
+			const data = await this.driveJson<{ files?: Array<{ name?: string; mimeType?: string; size?: string }>; nextPageToken?: string }>(
+				`${DRIVE_API}/files?${params.toString()}`
+			);
+			for (const file of data.files ?? []) {
+				const size = file.size ? Number(file.size) : 0;
+				if (!Number.isFinite(size) || size <= 0) continue;
+				const bucket = classify(file.mimeType ?? '', file.name ?? '');
+				cats[bucket].bytes += size;
+				cats[bucket].count += 1;
+				totalBytes += size;
+			}
+			pageToken = data.nextPageToken;
+			scannedPages++;
+		} while (pageToken && scannedPages < 4);
+
+		const quotaUsage = this.quota.usage ?? this.state.quotaUsage;
+		const effectiveUsed = Math.max(totalBytes, quotaUsage ?? 0);
+		if (effectiveUsed > totalBytes) {
+			cats.other.bytes += effectiveUsed - totalBytes;
+		}
+		const categories = Object.values(cats)
+			.filter((c) => c.bytes > 0)
+			.sort((a, b) => b.bytes - a.bytes);
+		return {
+			totalUsed: effectiveUsed,
+			quotaLimit: this.quota.limit ?? this.state.quotaLimit,
+			categories,
 		};
 	}
 
