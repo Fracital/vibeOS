@@ -42,7 +42,8 @@ const safeId=(id:string)=>!!id&&!/[\/\\\0\r\n]/.test(id)&&id!=='.'&&id!=='..';
 const dirs=(value:string|undefined,defaults:string)=> (value||defaults).split(':').filter(p=>p.startsWith('/'));
 const decode=(data:Uint8Array)=>new TextDecoder().decode(data);
 export class HelperDatabase {
-	private cache=new Map<string,Helper>();
+	private cache=new Map<string,Promise<Helper|undefined>>();
+	private idsCache?:Promise<string[]>;
 	readonly dataDirs:string[];
 	readonly configDirs:string[];
 	constructor(private fs:FileSystem,private env:Readonly<Record<string,string>>){
@@ -52,29 +53,42 @@ export class HelperDatabase {
 	}
 	private async read(path:string):Promise<string|undefined>{try{return decode(await this.fs.readFile(path));}catch{return undefined;}}
 	private async findBinary(name:string):Promise<string|undefined>{
-		for(const path of name.includes('/')?[name]:dirs(this.env.PATH,'/usr/local/bin:/usr/bin:/bin').map(d=>d+'/'+name)){
-			try{const st=await this.fs.stat(path);if(!st.directory&&(st.executable??!!((st.mode??0)&0o111)))return path;}catch{}
+		const candidates=name.includes('/')?[name]:dirs(this.env.PATH,'/usr/local/bin:/usr/bin:/bin').map(d=>d+'/'+name);
+		const results=await Promise.all(candidates.map(async path=>{
+			try{const st=await this.fs.stat(path);return !st.directory&&(st.executable??!!((st.mode??0)&0o111))?path:undefined;}catch{return undefined;}
+		}));
+		return results.find(Boolean);
+	}
+	private loadHelper(id:string):Promise<Helper|undefined>{
+		let pending=this.cache.get(id);
+		if(!pending){
+			pending=(async()=>{
+				for(const root of this.dataDirs){
+					const text=await this.read(root+'/xfce4/helpers/'+id+'.desktop');
+					if(text===undefined)continue;
+					return await parseHelper(id,text,this.env.LC_ALL||this.env.LC_MESSAGES||this.env.LANG||'C',bin=>this.findBinary(bin));
+				}
+				return undefined;
+			})();
+			this.cache.set(id,pending);
 		}
+		return pending;
 	}
 	async lookup(category:Category,id:string):Promise<Helper|undefined>{
 		if(!safeId(id))return;
-		let helper=this.cache.get(id);
-		if(!helper){
-			for(const root of this.dataDirs){
-				const text=await this.read(root+'/xfce4/helpers/'+id+'.desktop');
-				if(text===undefined)continue;
-				helper=await parseHelper(id,text,this.env.LC_ALL||this.env.LC_MESSAGES||this.env.LANG||'C',bin=>this.findBinary(bin));
-				break;
-			}
-			if(helper)this.cache.set(id,helper);
-		}
+		const helper=await this.loadHelper(id);
 		return helper?.category===category?helper:undefined;
 	}
 	async getAll(category:Category):Promise<Helper[]>{
-		const ids=new Set<string>();
-		for(const root of this.dataDirs){try{for(const file of await this.fs.readDir(root+'/xfce4/helpers'))if(file.endsWith('.desktop'))ids.add(file.slice(0,-8));}catch{}}
-		const helpers:Helper[]=[];
-		for(const id of ids){const h=await this.lookup(category,id);if(h)helpers.push(h);}
+		this.idsCache??=(async()=>{
+			const listings=await Promise.all(this.dataDirs.map(root=>this.fs.readDir(root+'/xfce4/helpers').catch(()=>[] as string[])));
+			const ids=new Set<string>();
+			for(const files of listings)for(const file of files)if(file.endsWith('.desktop'))ids.add(file.slice(0,-8));
+			return [...ids];
+		})();
+		const ids=await this.idsCache;
+		const found=await Promise.all(ids.map(id=>this.lookup(category,id)));
+		const helpers=found.filter((h):h is Helper=>h!==undefined);
 		return helpers.sort((a,b)=>a.name.localeCompare(b.name));
 	}
 	async getDefault(category:Category):Promise<Helper|undefined>{

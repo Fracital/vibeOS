@@ -117,17 +117,17 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 		if(cmd==='vibeos-open'&&argv[1]&&!argv[1].startsWith('-')){
 			try{return await rpc.call<boolean>('vibeos.open',[argv[1],argv.slice(2)]);}catch{return false;}
 		}
-		if((cmd==='xfce-open'||cmd==='exo-open')&&argv[1]==='--launch'&&argv[2]?.toLowerCase()==='webbrowser'){
+		if((cmd==='xfce-open'||cmd==='exo-open'||cmd==='xfce4-mime-helper')&&argv[1]==='--launch'&&argv[2]?.toLowerCase()==='webbrowser'){
 			try{return await rpc.call<boolean>('vibeos.open',['browser',argv.slice(3)]);}catch{return false;}
 		}
 		return false;
 	};
 	const spawn=async(argv:string[],options?:{cwd?:string;env?:Record<string,string>;ppid?:number})=>{
-		// Fast-path xfce-open / exo-open --launch TerminalEmulator / FileManager
+		// Fast-path xfce-open / exo-open / xfce4-mime-helper --launch TerminalEmulator / FileManager
 		// directly to the native JS ports instead of bouncing through a vibeos-host process.
 		let effectiveArgv=argv;
 		const cmd=argv[0]?.slice(argv[0].lastIndexOf('/')+1);
-		if((cmd==='xfce-open'||cmd==='exo-open')&&argv[1]==='--launch'){
+		if((cmd==='xfce-open'||cmd==='exo-open'||cmd==='xfce4-mime-helper')&&argv[1]==='--launch'){
 			if(argv[2]==='TerminalEmulator'&&registry?.route(search,['xfce4-terminal'])!=='wasm')effectiveArgv=['xfce4-terminal',...argv.slice(3)];
 			else if(argv[2]==='FileManager'&&registry?.route(search,['thunar'])!=='wasm')effectiveArgv=['thunar',...argv.slice(3)];
 		}
@@ -284,6 +284,7 @@ rpc.handle('initialize',async(sessionEnv:Record<string,string>,snapshot:WmSnapsh
 			return rpc.call<string|undefined>('view.open',[id,viewOptions,portId,scope,cliPid]);
 		},
 		setTitle:(id,title)=>rpc.call<void>('view.title',[id,title]),
+		setIcon:(id,icon)=>rpc.call<void>('view.icon',[id,icon]),
 		async setPreferDark(id,value){processPreferences.set(id,value);await liveTheme.ensure();if(value||processThemes.has(id))await processTheme(id,value).theme.setPreferDark(value);},
 		closeView:async id=>{try{await rpc.call('view.close',[id]);}finally{if(nativeViewOwner(id).key===undefined){if(id.startsWith('cli:'))processPreferences.delete(id);await dropTheme(id);}}},
 		send:(id,message)=>rpc.emit('view.message',[id,message]),

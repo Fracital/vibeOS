@@ -90,3 +90,36 @@ test('terminal_encoding_model_new: default row, group rows, a custom charset app
 	({current}=m.terminalEncodingModelNew('','UTF-8'));
 	assert.equal(current.value,null,'IS_STRING: empty is the default');
 });
+
+test('Set Encoding selection updates active radio checkmark, category bolding, and VTE decoder',async()=>{
+	const {Terminal}=await import('./vte/vte.ts');
+	const action=m.terminalEncodingActionNew('set-encoding','Set _Encoding','UTF-8');
+	const term=new Terminal(20,3,10);
+	action.connect('encoding-changed',(_a,charset)=>{
+		const effective=charset!=null&&charset!==''?charset:'UTF-8';
+		term.setEncoding(effective);
+		action.setCharset(term.getEncoding());
+	});
+	const menu=new GtkMenu();
+	action.menuShown(menu);
+	// Find WINDOWS-1252 in Western European and activate it
+	const western=menu.getChildren().slice(1).find(i=>i.getProperty('label')==='Western European');
+	const win1252=western['submenu'].getChildren().find(i=>i.getProperty('label')==='WINDOWS-1252');
+	assert.ok(win1252);
+	win1252.activate();
+	assert.equal(term.getEncoding(),'WINDOWS-1252');
+	assert.equal(action.getCurrent(),'WINDOWS-1252');
+	// Byte 0x80 in WINDOWS-1252 is U+20AC (€)
+	term.feed(new Uint8Array([0x80,0x35]));
+	assert.equal(term.getText(0,0,0,5,false,false).trim(),'€5');
+	// Re-opening the menu marks WINDOWS-1252 active and Default inactive
+	action.menuShown(menu);
+	assert.equal(menu.getChildren()[0].getActive(),false);
+	const western2=menu.getChildren().slice(1).find(i=>i.getProperty('label')==='Western European');
+	const win1252_2=western2['submenu'].getChildren().find(i=>i.getProperty('label')==='WINDOWS-1252');
+	assert.equal(win1252_2.getActive(),true);
+	// Selecting Default resets to UTF-8
+	menu.getChildren()[0].activate();
+	assert.equal(term.getEncoding(),'UTF-8');
+	assert.equal(action.getCurrent(),'UTF-8');
+});

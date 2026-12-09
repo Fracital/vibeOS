@@ -23,7 +23,7 @@ import {ThunarApplication,THUNAR_APPLICATION_ID,notPorted,thunarApplicationClass
 import {createExecutePolicy,executeThunarFile,expandDesktopEntryFieldCodes,shellQuote,spawnError} from './thunar-launcher';
 export {expandDesktopEntryFieldCodes,shellQuote,spawnError};
 
-export type ThunarWorkerFactory=(context:WorkerContext,setTitle?:(title:string)=>void|Promise<void>,openNewWindow?:(uri:string,state?:NewWindowState)=>Promise<void>)=>Promise<ThunarWindowProgram>;
+export type ThunarWorkerFactory=(context:WorkerContext,setTitle?:(title:string)=>void|Promise<void>,openNewWindow?:(uri:string,state?:NewWindowState)=>Promise<void>,setIcon?:(icon:string)=>void|Promise<void>)=>Promise<ThunarWindowProgram>;
 export interface ThunarRunOptions {createWorker?:ThunarWorkerFactory}
 
 // the GAppInfo association service the window's Open With also probes for
@@ -217,8 +217,8 @@ export async function runThunar(io:NativeCliInvocation,services:PlatformServices
 				if(native)native.send(type,payload);else early.push([type,payload]);
 			};
 			const context:WorkerContext={id:'thunar:'+io.pid,services,send:route};
-			// the view may map and report its first title before openWindow returns
-			let earlyTitle:string|undefined;
+			// the view may map and report its first title/icon before openWindow returns
+			let earlyTitle:string|undefined,earlyIcon:string|undefined;
 			handle.worker=await createWorker(context,async title=>{
 				if(handle.closed)return;
 				if(native)await native.setTitle(title);else earlyTitle=title;
@@ -230,6 +230,9 @@ export async function runThunar(io:NativeCliInvocation,services:PlatformServices
 				if(!state)return;
 				const inherit=()=>{void target.worker?.receive({type:'inherit-new-window',payload:{directory:uri,state} as unknown as CloneValue});};
 				if(target.activeTab!==null)inherit();else target.pendingSelect.push(inherit);
+			},async icon=>{
+				if(handle.closed)return;
+				if(native)await native.setIcon?.(icon);else earlyIcon=icon;
 			});
 			try{
 				const record=await windows.open({title:'Thunar',iconName:'org.xfce.thunar',width:640,height:480,...(handle.worker.clientDecorated?{clientDecorated:true}:{})},(message:ProgramMessage)=>{
@@ -247,6 +250,7 @@ export async function runThunar(io:NativeCliInvocation,services:PlatformServices
 				bound.set(record,handle);
 				for(const [type,payload] of early.splice(0))native.send(type,payload);
 				if(earlyTitle!==undefined)await native.setTitle(earlyTitle);
+				if(earlyIcon!==undefined)await native.setIcon?.(earlyIcon);
 			}catch(error){handle.closed=true;await handle.worker.dispose?.();throw error;}
 			return handle;
 		},

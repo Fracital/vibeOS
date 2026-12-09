@@ -557,6 +557,73 @@ export class PanelWorker implements WorkerProgram {
 		this.ctx.send('panel-background-image', { uri, bytes, mime });
 	}
 
+	private profilesDirectory(): string {
+		const env = this.ctx.services.env ?? {};
+		const configHome = (env.XDG_CONFIG_HOME || ((env.HOME || '/home/user') + '/.config')).replace(/\/$/, '');
+		return configHome + '/xfce4/panel-profiles';
+	}
+
+	private async handleProfiles(payload: unknown): Promise<void> {
+		const req = (payload ?? {}) as { action?: unknown; name?: unknown; properties?: unknown };
+		const fs = this.ctx.services.fs;
+		const dir = this.profilesDirectory();
+		const safeName = (raw: unknown): string => {
+			const cleaned = String(raw ?? '').trim().replace(/[\\/:\0]+/g, '_').slice(0, 80);
+			return cleaned || 'profile';
+		};
+		if (req.action === 'save' && typeof req.name === 'string') {
+			const name = req.name.trim() || 'Backup';
+			const properties = await this.channel.getProperties('/');
+			const savedAt = new Date().toISOString();
+			try { await fs.mkdir(dir, true); } catch {}
+			const bytes = new TextEncoder().encode(JSON.stringify({ name, savedAt, properties }, null, 2));
+			await fs.writeFileAtomic(dir + '/' + safeName(name) + '.json', bytes);
+		} else if (req.action === 'import' && typeof req.name === 'string' && req.properties && typeof req.properties === 'object') {
+			const name = req.name.trim() || 'Imported';
+			const savedAt = new Date().toISOString();
+			try { await fs.mkdir(dir, true); } catch {}
+			const bytes = new TextEncoder().encode(JSON.stringify({ name, savedAt, properties: req.properties }, null, 2));
+			await fs.writeFileAtomic(dir + '/' + safeName(name) + '.json', bytes);
+		} else if (req.action === 'apply' && typeof req.name === 'string') {
+			let raw: Uint8Array;
+			try { raw = await fs.readFile(dir + '/' + safeName(req.name) + '.json'); } catch { return; }
+			const parsed = JSON.parse(new TextDecoder().decode(raw)) as { properties?: Record<string, unknown> };
+			const props = parsed?.properties;
+			if (props && typeof props === 'object') {
+				await this.channel.resetProperty('/', true);
+				for (const [key, value] of Object.entries(props)) {
+					if (!key.startsWith('/') || value === undefined || value === null) continue;
+					await this.channel.setProperty(key, value as Parameters<XfconfChannel['setProperty']>[1]);
+				}
+			}
+		} else if (req.action === 'delete' && typeof req.name === 'string') {
+			try { await fs.unlink(dir + '/' + safeName(req.name) + '.json'); } catch {}
+		} else if (req.action === 'reset') {
+			await this.channel.resetProperty('/', true);
+		}
+		const profiles: { name: string; modified: string }[] = [];
+		try {
+			const entries = await fs.readDir(dir);
+			for (const entry of entries) {
+				const fileName = typeof entry === 'string' ? entry : entry.name;
+				if (!fileName.endsWith('.json')) continue;
+				const fallbackName = fileName.slice(0, -5);
+				let name = fallbackName;
+				let modified = '';
+				try {
+					const raw = await fs.readFile(dir + '/' + fileName);
+					const parsed = JSON.parse(new TextDecoder().decode(raw)) as { name?: unknown; savedAt?: unknown };
+					if (typeof parsed.name === 'string' && parsed.name.trim()) name = parsed.name.trim();
+					if (typeof parsed.savedAt === 'string') modified = parsed.savedAt.slice(0, 16).replace('T', ' ');
+				} catch {}
+				profiles.push({ name, modified });
+			}
+		} catch {}
+		profiles.sort((a, b) => b.modified.localeCompare(a.modified) || a.name.localeCompare(b.name));
+		const current = await this.channel.getProperties('/');
+		this.ctx.send('panel-profiles', { profiles, current } as unknown as CloneValue);
+	}
+
 	async receive(message: ProgramMessage): Promise<void> {
 		if (message.type === 'ready') {
 			this.sendSnapshot();this.sendActiveWindow();
@@ -569,6 +636,7 @@ export class PanelWorker implements WorkerProgram {
 		if(message.type==='panel-drag-motion')this.applyItembarLayout(message.payload);
 		if(this.core&&await this.core.receive(message))return;
 		if(message.type==='panel-background-image'){await this.sendBackgroundImage(message.payload);return;}
+		if(message.type==='panel-profiles'){await this.handleProfiles(message.payload);return;}
 		if(this.externals?.receive(message.type,message.payload))return;
 		if(message.type==='icon-chooser'){await handleIconChooserMessage(this.ctx.services,message.payload as unknown as IconChooserRequest,reply=>this.ctx.send('icon-chooser',reply));return;}
 		const payload = message.payload as { id?: number; event?: string; value?: unknown } | undefined;

@@ -180,13 +180,16 @@ export async function runSettingsProgram(io: NativeCliInvocation, services: Plat
 	// tweaks-settings.c ignores the result of xfconf_init (NULL).
 	if (!view) throw Error('xfwm4 settings view unavailable');
 	const icons: Record<string, string> = {};
-	for (const name of chromeIcons) {
-		try {
-			const icon = await services.icons.lookup(name, 16, 1, { gicon: true });
-			if (icon?.url) icons[name] = icon.url;
-		} catch { /* the button keeps its label only */ }
-	}
-	const useHeader = await dialogsUseHeader(services);
+	const [chromeResolved, useHeader] = await Promise.all([
+		Promise.all(chromeIcons.map(async name => {
+			try {
+				const icon = await services.icons.lookup(name, 16, 1, { gicon: true });
+				return icon?.url ? [name, icon.url] as const : undefined;
+			} catch { return undefined; /* the button keeps its label only */ }
+		})),
+		dialogsUseHeader(services),
+	]);
+	for (const entry of chromeResolved) if (entry) icons[entry[0]] = entry[1];
 	let finish!: (result: NativeCliResult) => void;
 	const done = new Promise<NativeCliResult>(resolve => { finish = resolve; });
 	const off = io.onSignal(signal => { if (terminating.has(signal)) finish({signal}); });
@@ -217,16 +220,20 @@ export async function runSettingsProgram(io: NativeCliInvocation, services: Plat
 		view.send('dialog', {dialog, chrome: {title: info.title, useHeader, icons}});
 		ready = createWorker({id: 'cli:' + io.pid, services, send: (type, payload) => view.send(type, payload)}, dialog, {warn, log: helpLog, prgname: plan.prgname});
 		ready.catch(() => {});
-		worker = await ready;
 		const extra = dialogIcons[dialog];
-		if (extra?.length) {
-			const urls: Record<string, string> = {};
-			for (const {name, size} of extra) {
+		const extraTask = extra?.length
+			? Promise.all(extra.map(async ({name, size}) => {
 				try {
 					const icon = await services.icons.lookup(name, size, 1, { gicon: true });
-					if (icon?.url) urls[name] = icon.url;
-				} catch { /* the image stays empty */ }
-			}
+					return icon?.url ? [name, icon.url] as const : undefined;
+				} catch { return undefined; /* the image stays empty */ }
+			}))
+			: Promise.resolve(undefined);
+		const [resolvedWorker, extraResolved] = await Promise.all([ready, extraTask]);
+		worker = resolvedWorker;
+		if (extraResolved) {
+			const urls: Record<string, string> = {};
+			for (const entry of extraResolved) if (entry) urls[entry[0]] = entry[1];
 			view.send('icons', urls);
 		}
 		const result = await done;

@@ -398,8 +398,14 @@ export class TerminalApp {
 		const record:WindowRecord={id,dropDown:open.dropDown,screens:[],focused:false,gridColumns:grid.columns,gridRows:grid.rows};
 		this.windows.unshift(record);
 		const icon=open.icon!==null&&!open.icon.startsWith('/')?open.icon:'org.xfce.terminal';
+		let process:{hostName:string;locale:string|null;systemMonospaceFont:string|null}|undefined;
+		let prefValues:Record<PreferenceName,PreferenceValue>;
 		try{
-			await this.deps.windows.open(id,{title:'Terminal',desktopId:'xfce4-terminal.desktop',iconName:icon,maximized:open.maximize,resizable:true});
+			[,process,prefValues]=await Promise.all([
+				this.deps.windows.open(id,{title:'Terminal',desktopId:'xfce4-terminal.desktop',iconName:icon,maximized:open.maximize,resizable:true}),
+				this.deps.windowProcess?.()??Promise.resolve(undefined),
+				this.preferences.snapshot(),
+			]);
 		// no fullscreen request: gdk_broadway_window_fullscreen is a no-op, so the
 		// wasm terminal maps --fullscreen windows at their normal size; the view
 		// keeps the GTK-side is_fullscreen state from WindowOpen.fullscreen
@@ -407,10 +413,9 @@ export class TerminalApp {
 			this.windows.splice(this.windows.indexOf(record),1);
 			throw error;
 		}
-		const process=await this.deps.windowProcess?.();
 		this.send(id,'window-open',{windowId:id,...open,env:{...this.deps.env},
 			...(process?{hostName:process.hostName,locale:process.locale,systemMonospaceFont:process.systemMonospaceFont}:{})});
-		this.send(id,'preferences',{values:await this.preferences.snapshot() as Record<string,CloneValue>});
+		this.send(id,'preferences',{values:prefValues as Record<string,CloneValue>});
 		if(this.accelLoaded)this.send(id,'accels',{map:this.accelMap.map()});
 		return record;
 	}
@@ -458,7 +463,11 @@ export class TerminalApp {
 		}
 		if(!attr.drop_down){
 			// try to apply the geometry to the window
-			let geometry=String(await this.preferences.get('misc-default-geometry')??'');
+			const [defaultGeometry,maximizeDefault]=await Promise.all([
+				this.preferences.get('misc-default-geometry'),
+				!window?this.preferences.get('misc-maximize-default'):Promise.resolve(false),
+			]);
+			let geometry=String(defaultGeometry??'');
 			let g=parseGeometry(geometry);
 			mask=g.mask;
 			if(g.mask&WidthValue)width=g.width;
@@ -475,7 +484,6 @@ export class TerminalApp {
 			}
 			if(!(mask&WidthValue)&&!(mask&XValue))console.warn('Invalid geometry string "'+geometry+'"');
 			if(!window){
-				const maximizeDefault=await this.preferences.get('misc-maximize-default');
 				window=await this.createWindow(this.windowOpen(attr,attr.role??this.defaultRole(),Boolean(maximizeDefault)||attr.maximize,attr.minimize),{columns:width,rows:height});
 			}
 		}

@@ -45,6 +45,27 @@ export function drawGraphic(draw:DrawingCairo,c:number,fg:Rgb,x:number,y:number,
 	if(c===0x1fb97){rect(1,4,0,1,1,2);rect(1,4,0,3,1,4);return;}
 	const ctx=draw.context,leftHalf=div(width,2),upperHalf=div(height,2);
 	const light=Math.max(div(fontWidth,5),1),heavy=c>=0x2550&&c<=0x256c?3*light:light+2;
+	if(c>=0x2500&&c<=0x257f&&boxDrawingBitmaps[c-0x2500]){
+		let bitmap=boxDrawingBitmaps[c-0x2500];
+		if(ctx.globalCompositeOperation!=='source-over')ctx.globalCompositeOperation='source-over';
+		ctx.globalAlpha=1;
+		ctx.fillStyle=draw.cssColor(fg);
+		const lh=div(heavy,2),ll=div(light,2);
+		const x0=0,x1=leftHalf-lh,x2=leftHalf-ll,x3=x2+light,x4=x1+heavy,x5=width;
+		const y0=0,y1=upperHalf-lh,y2=upperHalf-ll,y3=y2+light,y4=y1+heavy,y5=height;
+		const xb0=x0,xb1=x1,xb2=x2,xb3=x3,xb4=x4,xb5=x5;
+		const yb0=y0,yb1=y1,yb2=y2,yb3=y3,yb4=y4,yb5=y5;
+		const xb=[xb0,xb1,xb2,xb3,xb4,xb5],yb=[yb0,yb1,yb2,yb3,yb4,yb5];
+		for(let yi=4;yi>=0&&bitmap;yi--){
+			const rowBits=bitmap&31;bitmap>>=5;
+			if(!rowBits)continue;
+			const ry=y+yb[yi],rh=yb[yi+1]-yb[yi];
+			for(let xi=4;xi>=0;xi--){
+				if(rowBits&(1<<(4-xi)))ctx.fillRect(x+xb[xi],ry,xb[xi+1]-xb[xi],rh);
+			}
+		}
+		return;
+	}
 	const xc=x+leftHalf,yc=y+upperHalf,xr=x+width,yb=y+height;
 	ctx.save();ctx.fillStyle=ctx.strokeStyle=draw.cssColor(fg);ctx.globalCompositeOperation='source-over';ctx.globalAlpha=1;
 	const line=(points:readonly number[])=>{ctx.beginPath();ctx.moveTo(points[0],points[1]);for(let i=2;i<points.length;i+=2)ctx.lineTo(points[i],points[i+1]);ctx.stroke();};

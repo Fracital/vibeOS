@@ -18,8 +18,10 @@ export async function main(host:NativePortHost,context:NativePortContext):Promis
 	const options=parseShortcutsOption(context.argv);
 	let initialized=false;
 	try{
-		await settings.constructed();
-		await host.openView({title:'Keyboard',width:400,height:600});
+		await Promise.all([
+			settings.constructed(),
+			host.openView({title:'Keyboard',width:400,height:600}),
+		]);
 		settings.publish();
 	}catch(error){settings.dispose();throw error;}
 	return {

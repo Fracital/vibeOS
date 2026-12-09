@@ -52,23 +52,24 @@ export async function main(host: NativePortHost, context: NativePortContext): Pr
 	};
 
 	const loadState = async (): Promise<{ categories: MimeCategoryState[]; associations: MimeAssociationRow[] }> => {
-		const rcText = await readText(helpersRcPath);
+		const [rcText, mimeText] = await Promise.all([readText(helpersRcPath), readText(mimeappsPath)]);
 		const rcMap = ini('[helpers]\n' + rcText).get('helpers');
-		const catStates: MimeCategoryState[] = [];
-		for (const category of categories) {
-			const found = await db.getAll(category);
+		const catStates = await Promise.all(categories.map(async category => {
+			const configured = rcMap?.get(category);
+			const [found, defaultHelper] = await Promise.all([
+				db.getAll(category),
+				configured ? Promise.resolve(undefined) : db.getDefault(category),
+			]);
 			const options: MimeHelperOption[] = found.length
 				? found.map(h => ({ id: h.id, name: h.name, ...(h.icon ? { icon: h.icon } : {}) }))
 				: [...fallbackHelpers[category]];
-			const configured = rcMap?.get(category);
-			let selected = configured || (await db.getDefault(category))?.id || options[0]?.id || 'none';
+			let selected = configured || defaultHelper?.id || options[0]?.id || 'none';
 			if (selected === 'Thunar' && options.some(o => o.id === 'thunar')) selected = 'thunar';
 			if (!options.some(o => o.id === selected) && selected !== 'none') {
 				options.unshift({ id: selected, name: selected });
 			}
-			catStates.push({ category, selected, options });
-		}
-		const mimeText = await readText(mimeappsPath);
+			return { category, selected, options } satisfies MimeCategoryState;
+		}));
 		const mimeGroups = ini(mimeText);
 		const defaults = mimeGroups.get('Default Applications');
 		const associations: MimeAssociationRow[] = [];

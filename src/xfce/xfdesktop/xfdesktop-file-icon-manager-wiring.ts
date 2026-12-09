@@ -304,15 +304,19 @@ export class XfdesktopAppInfoCache implements XfdesktopAppInfoSource {
 		const byType = new Map<string, string[]>();
 		let list: DesktopEntry[] = [];
 		try { list = await this.services.garcon.listApplications(); } catch { list = []; }
-		for (const entry of list) {
-			if (entry.hidden) continue;
-			entries.set(entry.id, entry);
-			let types: string[] = [];
+		const visible = list.filter(entry => !entry.hidden);
+		const entryTypes = await Promise.all(visible.map(async entry => {
 			try {
 				const group = parseKeyFile(await this.services.fs.readFile(entry.path)).get('Desktop Entry');
-				types = (group?.get('MimeType') ?? '').split(';').filter(Boolean);
-			} catch { types = []; }
-			for (const type of types) {
+				return (group?.get('MimeType') ?? '').split(';').filter(Boolean);
+			} catch {
+				return [] as string[];
+			}
+		}));
+		for (let i = 0; i < visible.length; i++) {
+			const entry = visible[i];
+			entries.set(entry.id, entry);
+			for (const type of entryTypes[i]) {
 				const key = this.mime.canonical(type);
 				const ids = byType.get(key) ?? [];
 				if (!ids.includes(entry.id)) ids.push(entry.id);
@@ -558,7 +562,11 @@ export async function newFileIconManager(options: FileIconManagerWiringOptions):
 
 	const appInfos = new XfdesktopAppInfoCache(services, mime);
 	const templates = new XfdesktopTemplateCache(services, mime, options.templatesDir);
-	await Promise.all([appInfos.load(), templates.load()]);
+	// Context-menu caches (Open With and Templates) are not needed to display
+	// desktop icons; populate them in the background so icon enumeration starts
+	// immediately on boot while settled() still waits for them.
+	work.track(appInfos.load());
+	work.track(templates.load());
 
 	const dragAction = (action: number): 'move' | 'copy' | 'link' =>
 		action & FileDragAction.Move ? 'move' : action & FileDragAction.Link ? 'link' : 'copy';

@@ -53,7 +53,7 @@ const call = (f, args = {}) => {
  return r.value;
 };
 async function main() {
- const delay = () => new Promise(resolve => setTimeout(resolve, 10));
+ const delay = () => new Promise(resolve => setTimeout(resolve, 1));
  let buffered = [], eof = false;
  for (const signal of ${JSON.stringify(signals)}) process.on(signal, () => call('vibe.userland.signal', {signal}));
  // A registered Dusk binary receives [executable, ...args]; a Node

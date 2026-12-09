@@ -10,10 +10,13 @@ import { vibeBoxStore, vboxIcon } from './model';
 import type { VmConfig, VmState } from './model';
 import { V86Session } from './v86Bridge';
 import {
-	buildAboutDialogContent,
+	VBOX_WINDOW_ICON,
+	ChildDialogTracker,
+	bindDialogEscape,
 	isWarningSuppressed,
+	openAboutWindowDialog,
+	openManagerConfirmDialog,
 	resetAllWarnings,
-	setWarningSuppressed,
 	type VibeBoxWarningKey,
 } from './dialogs';
 
@@ -692,7 +695,7 @@ export function launchVmRuntime(
 		render: (windowHandle) => {
 			let closed = false;
 			let preserveSavedState = false;
-			let scaledMode = true;
+			let scaledMode = false;
 			let autoResizeGuest = true;
 			let seamlessMode = false;
 			let fullscreenMode = false;
@@ -704,7 +707,8 @@ export function launchVmRuntime(
 			let guestAbsoluteMouse = false;
 			let hostKeyHeld = false;
 			let hostKeyComboUsed = false;
-			let activeModal: HTMLElement | null = null;
+			const childDialogs = new ChildDialogTracker();
+			let closeDialogWin: DesktopWindow | null = null;
 			let closeDialogOpen = false;
 			let previewTickCounter = 0;
 
@@ -744,7 +748,7 @@ export function launchVmRuntime(
 			centralWrap.className = 'vibebox-runtime-central';
 
 			const viewport = document.createElement('div');
-			viewport.className = 'vibebox-viewport vibebox-scaled';
+			viewport.className = 'vibebox-viewport';
 			viewport.style.background = '#000000';
 
 			const screenEl = document.createElement('div');
@@ -1147,7 +1151,7 @@ export function launchVmRuntime(
 
 			// View Modes & Fit-to-Window scaling (works for both VGA canvas and text-mode div)
 			const applyDisplayScale = (): void => {
-				const fitToWindow = scaledMode || autoResizeGuest;
+				const fitToWindow = scaledMode;
 				viewport.classList.toggle('vibebox-scaled', fitToWindow);
 
 				const native = session.getNativeDisplaySize();
@@ -1264,7 +1268,7 @@ export function launchVmRuntime(
 					return;
 				}
 				openWarningDialog({
-					title: 'vibeBox - Information',
+					title: 'vibeBox - Question',
 					iconFile: 'VirtualBox_32px.png',
 					message: 'You are about to switch the virtual machine window into Full-screen mode.',
 					detail: `You can switch back at any time by pressing ${hostKeyLabel(vm.hostKey)}+F.`,
@@ -1308,7 +1312,7 @@ export function launchVmRuntime(
 					return;
 				}
 				openWarningDialog({
-					title: 'vibeBox - Information',
+					title: 'vibeBox - Question',
 					iconFile: 'VirtualBox_32px.png',
 					message: 'You are about to switch the virtual machine window into Scaled mode.',
 					detail: `You can switch back at any time by pressing ${hostKeyLabel(vm.hostKey)}+C.`,
@@ -1659,53 +1663,78 @@ export function launchVmRuntime(
 				applyLedBaseIcon(hostKeyLed);
 			};
 
-			// Modal helpers
-			const closeActiveModal = (): void => {
-				if (closeDialogOpen) {
-					closeDialogOpen = false;
-					syncPauseOverlay();
+			// Transient Xfwm4 dialog helpers (all VirtualBox dialogs open as real DesktopWindows)
+			const ensureDialogsVisible = (): void => {
+				if (document.fullscreenElement === mainWin.element && document.exitFullscreen) {
+					void document.exitFullscreen().catch(() => {});
 				}
-				if (activeModal) {
-					activeModal.remove();
-					activeModal = null;
+			};
+
+			const restoreScreenFocus = (): void => {
+				if (!closed && !allowClose && !childDialogs.hasOpen()) {
 					screenEl.focus({ preventScroll: true });
 				}
 			};
 
-			const showModal = (
-				title: string,
-				bodyEl: HTMLElement,
-				footerButtons: HTMLElement[],
-				extraClass?: string
-			): void => {
-				closeActiveModal();
-				const backdrop = document.createElement('div');
-				backdrop.className = 'vibebox-modal-backdrop';
+			const openRuntimeDialogWindow = (spec: {
+				title: string;
+				width: number;
+				height: number;
+				resizable?: boolean;
+				build: (w: DesktopWindow) => {
+					body: HTMLElement;
+					footerButtons: HTMLElement[];
+					initialFocus?: HTMLElement | null;
+					rootClass?: string;
+					bodyClass?: string;
+					onCleanup?: () => void;
+				};
+			}): DesktopWindow => {
+				ensureDialogsVisible();
+				const dlgWin = api.openWindow({
+					title: spec.title,
+					icon: VBOX_WINDOW_ICON,
+					width: spec.width,
+					height: spec.height,
+					resizable: spec.resizable ?? false,
+					position: 'center',
+					render: (w) => {
+						childDialogs.add(w);
+						const built = spec.build(w);
 
-				const dialog = document.createElement('div');
-				dialog.className = extraClass ? `vibebox-modal ${extraClass}` : 'vibebox-modal';
-				dialog.setAttribute('role', 'dialog');
-				dialog.setAttribute('aria-modal', 'true');
+						const root = document.createElement('div');
+						root.className = built.rootClass
+							? `vibebox-settings ${built.rootClass}`
+							: 'vibebox-settings vibebox-dialog-window';
 
-				const header = document.createElement('div');
-				header.className = 'vibebox-modal-header';
-				header.textContent = title;
+						const bodyWrap = document.createElement('div');
+						bodyWrap.className = built.bodyClass ?? 'vibebox-dialog-body';
+						bodyWrap.appendChild(built.body);
 
-				const body = document.createElement('div');
-				body.className = 'vibebox-modal-body';
-				body.appendChild(bodyEl);
+						const footer = document.createElement('div');
+						footer.className = 'vqt-dialog-footer';
+						for (const btn of built.footerButtons) footer.appendChild(btn);
 
-				const footer = document.createElement('div');
-				footer.className = 'vqt-dialog-footer';
-				for (const btn of footerButtons) footer.appendChild(btn);
+						root.append(bodyWrap, footer);
+						w.content.replaceChildren(root);
 
-				dialog.append(header, body, footer);
-				backdrop.appendChild(dialog);
-				backdrop.addEventListener('click', (ev) => {
-					if (ev.target === backdrop) closeActiveModal();
+						const focusEl = built.initialFocus ?? built.footerButtons[0] ?? null;
+						queueMicrotask(() => {
+							if (focusEl?.isConnected) focusEl.focus({ preventScroll: true });
+						});
+
+						const unbindEscape = bindDialogEscape(w);
+						return () => {
+							unbindEscape();
+							childDialogs.remove(w);
+							built.onCleanup?.();
+							restoreScreenFocus();
+						};
+					},
 				});
-				mainWin.element.appendChild(backdrop);
-				activeModal = backdrop;
+				dlgWin.setTransientFor(windowHandle);
+				dlgWin.setModal(true);
+				return dlgWin;
 			};
 
 			const openWarningDialog = (opts: {
@@ -1717,229 +1746,222 @@ export function launchVmRuntime(
 				confirmLabel: string;
 				onConfirm: () => void;
 			}): void => {
-				const body = document.createElement('div');
-				body.className = 'vibebox-confirm-body';
-				body.style.padding = '0';
-
-				const icon = document.createElement('img');
-				icon.className = 'vb-icon vibebox-confirm-icon';
-				icon.src = VBOX_ICON_URL(opts.iconFile);
-				icon.width = 32;
-				icon.height = 32;
-				icon.alt = '';
-				icon.draggable = false;
-
-				const textCol = document.createElement('div');
-				textCol.className = 'vibebox-confirm-text';
-
-				const msg = document.createElement('p');
-				msg.className = 'vibebox-confirm-msg';
-				msg.textContent = opts.message;
-
-				const detail = document.createElement('p');
-				detail.className = 'vibebox-confirm-detail';
-				detail.textContent = opts.detail;
-
-				const checkLabel = document.createElement('label');
-				checkLabel.className = 'vqt-checkbox vibebox-suppress-check';
-				const cb = document.createElement('input');
-				cb.type = 'checkbox';
-				const cbSpan = document.createElement('span');
-				cbSpan.textContent = 'Do not show this message again';
-				checkLabel.append(cb, cbSpan);
-
-				textCol.append(msg, detail, checkLabel);
-				body.append(icon, textCol);
-
-				const confirmBtn = document.createElement('button');
-				confirmBtn.type = 'button';
-				confirmBtn.className = 'vqt-pushbutton vqt-default';
-				confirmBtn.textContent = opts.confirmLabel;
-				confirmBtn.addEventListener('click', () => {
-					if (cb.checked) setWarningSuppressed(opts.warningKey, true);
-					closeActiveModal();
-					opts.onConfirm();
+				ensureDialogsVisible();
+				openManagerConfirmDialog(api, windowHandle, {
+					title: opts.title,
+					iconFile: opts.iconFile,
+					message: opts.message,
+					detail: opts.detail,
+					warningKey: opts.warningKey,
+					width: 430,
+					height: 185,
+					tracker: childDialogs,
+					onClose: restoreScreenFocus,
+					buttons: [
+						{ id: 'confirm', label: opts.confirmLabel, isDefault: true, suppressesWarning: true },
+						{ id: 'cancel', label: 'Cancel' },
+					],
+					onResult: (choice) => {
+						if (choice === 'confirm') opts.onConfirm();
+					},
 				});
-
-				const cancelBtn = document.createElement('button');
-				cancelBtn.type = 'button';
-				cancelBtn.className = 'vqt-pushbutton';
-				cancelBtn.textContent = 'Cancel';
-				cancelBtn.addEventListener('click', closeActiveModal);
-
-				showModal(opts.title, body, [confirmBtn, cancelBtn]);
 			};
 
-			// Authentic VirtualBox 7.0 UICloseMachineDialog with dimmed grayscale framebuffer
+			// Authentic VirtualBox 7.0 UICloseMachineDialog as a real Xfwm4 window with dimmed grayscale framebuffer
 			const openCloseVmDialog = (): void => {
 				if (closed) return;
+				if (closeDialogWin) {
+					closeDialogWin.focus();
+					return;
+				}
 				const snaps = vibeBoxStore.getSnapshots(vmId);
 				const latestSnap = snaps.length > 0 ? snaps[snaps.length - 1] : null;
 
-				const content = document.createElement('div');
-				content.className = 'vibebox-close-dialog';
-
-				const icon = document.createElement('img');
-				icon.className = 'vb-icon vibebox-close-icon';
-				icon.src = VBOX_ICON_URL('VirtualBox_32px.png');
-				icon.width = 32;
-				icon.height = 32;
-				icon.alt = '';
-				icon.draggable = false;
-
-				const main = document.createElement('div');
-				main.className = 'vibebox-close-main';
-
-				const lead = document.createElement('p');
-				lead.className = 'vibebox-modal-lead';
-				lead.style.margin = '0';
-				lead.textContent = 'You want to:';
-				main.appendChild(lead);
-
-				const optionsWrap = document.createElement('div');
-				optionsWrap.className = 'vibebox-close-options';
-
-				const options: Array<{
-					value: 'save' | 'acpi' | 'poweroff';
-					label: string;
-					iconFile: string;
-				}> = [
-					{
-						value: 'save',
-						label: 'Save the machine state',
-						iconFile: 'state_saved_16px.png',
-					},
-					{
-						value: 'acpi',
-						label: 'Send the shutdown signal',
-						iconFile: 'vm_poweroff_16px.png',
-					},
-					{
-						value: 'poweroff',
-						label: 'Power off the machine',
-						iconFile: 'state_powered_off_16px.png',
-					},
-				];
-
-				let selected: 'save' | 'acpi' | 'poweroff' = 'poweroff';
-				const radioName = `vibebox-close-mode-${vmId}`;
-
-				const restoreCheckLabel = document.createElement('label');
-				restoreCheckLabel.className = 'vqt-checkbox vibebox-close-subcheck';
-				const restoreCheck = document.createElement('input');
-				restoreCheck.type = 'checkbox';
-				const restoreText = document.createElement('span');
-				restoreText.textContent = latestSnap
-					? `Restore current snapshot '${latestSnap.name}'`
-					: 'Restore current snapshot';
-				restoreCheckLabel.append(restoreCheck, restoreText);
-
-				const syncRestoreCheckState = (): void => {
-					const enabled = Boolean(latestSnap && selected === 'poweroff');
-					restoreCheck.disabled = !enabled;
-					if (!enabled) restoreCheck.checked = false;
-					restoreCheckLabel.classList.toggle('vqt-disabled', !enabled);
-				};
-
-				for (const opt of options) {
-					const row = document.createElement('label');
-					row.className = 'vibebox-close-radio-row';
-					const radio = document.createElement('input');
-					radio.type = 'radio';
-					radio.name = radioName;
-					radio.value = opt.value;
-					radio.checked = opt.value === selected;
-					radio.addEventListener('change', () => {
-						if (radio.checked) {
-							selected = opt.value;
-							syncRestoreCheckState();
-						}
-					});
-					const optIcon = document.createElement('img');
-					optIcon.className = 'vb-icon';
-					optIcon.src = VBOX_ICON_URL(opt.iconFile);
-					optIcon.width = 16;
-					optIcon.height = 16;
-					optIcon.alt = '';
-					optIcon.draggable = false;
-
-					const labelSpan = document.createElement('span');
-					labelSpan.className = 'vibebox-close-radio-label';
-					labelSpan.textContent = opt.label;
-
-					row.append(radio, optIcon, labelSpan);
-					optionsWrap.appendChild(row);
-				}
-
-				syncRestoreCheckState();
-				optionsWrap.appendChild(restoreCheckLabel);
-				main.appendChild(optionsWrap);
-				content.append(icon, main);
-
-				const okBtn = document.createElement('button');
-				okBtn.type = 'button';
-				okBtn.className = 'vqt-pushbutton vqt-default';
-				okBtn.textContent = 'OK';
-				okBtn.addEventListener('click', () => {
-					okBtn.disabled = true;
-					void (async () => {
-						if (selected === 'save') {
-							showStatus('Saving machine state...');
-							try {
-								const [stateBytes, previewDataUrl] = await Promise.all([
-									session.saveState(),
-									Promise.resolve(session.capturePreview() ?? undefined),
-								]);
-								const stamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-								vibeBoxStore.addSnapshot(vmId, {
-									id: `snap-${Date.now().toString(36)}`,
-									name: `Saved State (${stamp})`,
-									description: 'Machine state saved on close.',
-									createdAt: Date.now(),
-									stateBytes,
-									previewDataUrl,
-								});
-								preserveSavedState = true;
-							} catch (error) {
-								showStatus(`Failed to save state: ${String(error)}`);
-								okBtn.disabled = false;
-								return;
-							}
-							closeActiveModal();
-							allowClose = true;
-							windowHandle.close();
-							return;
-						}
-
-						if (selected === 'acpi') {
-							closeActiveModal();
-							triggerAcpiShutdown(true);
-							return;
-						}
-
-						if (restoreCheck.checked && latestSnap?.stateBytes) {
-							try {
-								await session.restoreState(latestSnap.stateBytes.slice(0));
-							} catch {
-								// ignore restore errors during power off
-							}
-						}
-
-						closeActiveModal();
-						allowClose = true;
-						windowHandle.close();
-					})();
-				});
-
-				const cancelBtn = document.createElement('button');
-				cancelBtn.type = 'button';
-				cancelBtn.className = 'vqt-pushbutton';
-				cancelBtn.textContent = 'Cancel';
-				cancelBtn.addEventListener('click', closeActiveModal);
-
-				showModal('Close Virtual Machine', content, [okBtn, cancelBtn]);
 				closeDialogOpen = true;
 				syncPauseOverlay();
+
+				closeDialogWin = openRuntimeDialogWindow({
+					title: 'Close Virtual Machine',
+					width: 390,
+					height: 240,
+					resizable: false,
+					build: (w) => {
+						const content = document.createElement('div');
+						content.className = 'vibebox-close-dialog';
+
+						const icon = document.createElement('img');
+						icon.className = 'vb-icon vibebox-close-icon';
+						icon.src = VBOX_ICON_URL('VirtualBox_32px.png');
+						icon.width = 32;
+						icon.height = 32;
+						icon.alt = '';
+						icon.draggable = false;
+
+						const main = document.createElement('div');
+						main.className = 'vibebox-close-main';
+
+						const lead = document.createElement('p');
+						lead.className = 'vibebox-modal-lead';
+						lead.style.margin = '0';
+						lead.textContent = 'You want to:';
+						main.appendChild(lead);
+
+						const optionsWrap = document.createElement('div');
+						optionsWrap.className = 'vibebox-close-options';
+
+						const options: Array<{
+							value: 'save' | 'acpi' | 'poweroff';
+							label: string;
+							iconFile: string;
+						}> = [
+							{
+								value: 'save',
+								label: 'Save the machine state',
+								iconFile: 'state_saved_16px.png',
+							},
+							{
+								value: 'acpi',
+								label: 'Send the shutdown signal',
+								iconFile: 'vm_poweroff_16px.png',
+							},
+							{
+								value: 'poweroff',
+								label: 'Power off the machine',
+								iconFile: 'state_powered_off_16px.png',
+							},
+						];
+
+						let selected: 'save' | 'acpi' | 'poweroff' = 'poweroff';
+						const radioName = `vibebox-close-mode-${vmId}`;
+
+						const restoreCheckLabel = document.createElement('label');
+						restoreCheckLabel.className = 'vqt-checkbox vibebox-close-subcheck';
+						const restoreCheck = document.createElement('input');
+						restoreCheck.type = 'checkbox';
+						const restoreText = document.createElement('span');
+						restoreText.textContent = latestSnap
+							? `Restore current snapshot '${latestSnap.name}'`
+							: 'Restore current snapshot';
+						restoreCheckLabel.append(restoreCheck, restoreText);
+
+						const syncRestoreCheckState = (): void => {
+							const enabled = Boolean(latestSnap && selected === 'poweroff');
+							restoreCheck.disabled = !enabled;
+							if (!enabled) restoreCheck.checked = false;
+							restoreCheckLabel.classList.toggle('vqt-disabled', !enabled);
+						};
+
+						for (const opt of options) {
+							const row = document.createElement('label');
+							row.className = 'vibebox-close-radio-row';
+							const radio = document.createElement('input');
+							radio.type = 'radio';
+							radio.name = radioName;
+							radio.value = opt.value;
+							radio.checked = opt.value === selected;
+							radio.addEventListener('change', () => {
+								if (radio.checked) {
+									selected = opt.value;
+									syncRestoreCheckState();
+								}
+							});
+							const optIcon = document.createElement('img');
+							optIcon.className = 'vb-icon';
+							optIcon.src = VBOX_ICON_URL(opt.iconFile);
+							optIcon.width = 16;
+							optIcon.height = 16;
+							optIcon.alt = '';
+							optIcon.draggable = false;
+
+							const labelSpan = document.createElement('span');
+							labelSpan.className = 'vibebox-close-radio-label';
+							labelSpan.textContent = opt.label;
+
+							row.append(radio, optIcon, labelSpan);
+							optionsWrap.appendChild(row);
+						}
+
+						syncRestoreCheckState();
+						optionsWrap.appendChild(restoreCheckLabel);
+						main.appendChild(optionsWrap);
+						content.append(icon, main);
+
+						const okBtn = document.createElement('button');
+						okBtn.type = 'button';
+						okBtn.className = 'vqt-pushbutton vqt-default';
+						okBtn.textContent = 'OK';
+						okBtn.addEventListener('click', () => {
+							okBtn.disabled = true;
+							void (async () => {
+								if (selected === 'save') {
+									showStatus('Saving machine state...');
+									try {
+										const [stateBytes, previewDataUrl] = await Promise.all([
+											session.saveState(),
+											Promise.resolve(session.capturePreview() ?? undefined),
+										]);
+										const stamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+										vibeBoxStore.addSnapshot(vmId, {
+											id: `snap-${Date.now().toString(36)}`,
+											name: `Saved State (${stamp})`,
+											description: 'Machine state saved on close.',
+											createdAt: Date.now(),
+											stateBytes,
+											previewDataUrl,
+										});
+										preserveSavedState = true;
+									} catch (error) {
+										showStatus(`Failed to save state: ${String(error)}`);
+										okBtn.disabled = false;
+										return;
+									}
+									allowClose = true;
+									w.close();
+									windowHandle.close();
+									return;
+								}
+
+								if (selected === 'acpi') {
+									w.close();
+									triggerAcpiShutdown(true);
+									return;
+								}
+
+								if (restoreCheck.checked && latestSnap?.stateBytes) {
+									try {
+										await session.restoreState(latestSnap.stateBytes.slice(0));
+									} catch {
+										// ignore restore errors during power off
+									}
+								}
+
+								allowClose = true;
+								w.close();
+								windowHandle.close();
+							})();
+						});
+
+						const cancelBtn = document.createElement('button');
+						cancelBtn.type = 'button';
+						cancelBtn.className = 'vqt-pushbutton';
+						cancelBtn.textContent = 'Cancel';
+						cancelBtn.addEventListener('click', () => w.close());
+
+						return {
+							body: content,
+							footerButtons: [okBtn, cancelBtn],
+							initialFocus: okBtn,
+							rootClass: 'vibebox-close-window',
+							onCleanup: () => {
+								if (closeDialogWin === w) closeDialogWin = null;
+								if (closeDialogOpen) {
+									closeDialogOpen = false;
+									syncPauseOverlay();
+								}
+							},
+						};
+					},
+				});
 			};
 			requestCloseDialog = openCloseVmDialog;
 
@@ -1961,7 +1983,7 @@ export function launchVmRuntime(
 				}
 				openWarningDialog({
 					title: 'vibeBox - Question',
-					iconFile: 'vm_reset_16px.png',
+					iconFile: 'VirtualBox_32px.png',
 					message: `Are you sure you want to reset the machine "${vm.name}"?`,
 					detail: 'This will cause any unsaved data in the guest operating system to be lost.',
 					warningKey: 'confirmReset',
@@ -1976,152 +1998,190 @@ export function launchVmRuntime(
 				const native = session.getNativeDisplaySize();
 				const adapter = vm.adapters[0];
 
-				const content = document.createElement('div');
-				content.style.display = 'flex';
-				content.style.flexDirection = 'column';
-				content.style.gap = '6px';
+				openRuntimeDialogWindow({
+					title: `${vm.name} - Session Information`,
+					width: 440,
+					height: 330,
+					resizable: false,
+					build: (w) => {
+						const content = document.createElement('div');
+						content.style.display = 'flex';
+						content.style.flexDirection = 'column';
+						content.style.gap = '6px';
 
-				const rows: Array<[string, string]> = [
-					['Machine Name', vm.name],
-					['Operating System', vm.osLabel],
-					['State', stateTitleTag(vibeBoxStore.getState(vmId))],
-					['Base Memory', `${vm.memoryMb} MB`],
-					['Video Memory', `${vm.vgaMemoryMb} MB`],
-					['Screen Resolution', `${native.width}x${native.height} (${native.isGraphical ? 'Graphics' : 'Text'})`],
-					['Boot Order', vm.bootOrder.map((d) => d.toUpperCase()).join(', ')],
-					['Uptime', formatUptime(stats.uptimeMs)],
-					['Disk I/O', `${stats.diskReads} reads, ${stats.diskWrites} writes`],
-					[
-						'Network Adapter 1',
-						adapter?.enabled
-							? `${attachmentLabel(adapter.attachment)} (${adapter.mac})`
-							: 'Disabled',
-					],
-					[
-						'Network Traffic',
-						`TX ${stats.net.txPackets} pkts (${formatBytes(stats.net.txBytes)}) / RX ${stats.net.rxPackets} pkts (${formatBytes(stats.net.rxBytes)})`,
-					],
-					['Host Key', hostKeyLabel(vm.hostKey)],
-				];
+						const rows: Array<[string, string]> = [
+							['Machine Name', vm.name],
+							['Operating System', vm.osLabel],
+							['State', stateTitleTag(vibeBoxStore.getState(vmId))],
+							['Base Memory', `${vm.memoryMb} MB`],
+							['Video Memory', `${vm.vgaMemoryMb} MB`],
+							['Screen Resolution', `${native.width}x${native.height} (${native.isGraphical ? 'Graphics' : 'Text'})`],
+							['Boot Order', vm.bootOrder.map((d) => d.toUpperCase()).join(', ')],
+							['Uptime', formatUptime(stats.uptimeMs)],
+							['Disk I/O', `${stats.diskReads} reads, ${stats.diskWrites} writes`],
+							[
+								'Network Adapter 1',
+								adapter?.enabled
+									? `${attachmentLabel(adapter.attachment)} (${adapter.mac})`
+									: 'Disabled',
+							],
+							[
+								'Network Traffic',
+								`TX ${stats.net.txPackets} pkts (${formatBytes(stats.net.txBytes)}) / RX ${stats.net.rxPackets} pkts (${formatBytes(stats.net.rxBytes)})`,
+							],
+							['Host Key', hostKeyLabel(vm.hostKey)],
+						];
 
-				for (const [k, v] of rows) {
-					const row = document.createElement('div');
-					row.className = 'vibebox-kv-row';
-					const keyEl = document.createElement('div');
-					keyEl.className = 'vibebox-kv-key';
-					keyEl.textContent = k;
-					const valEl = document.createElement('div');
-					valEl.className = 'vibebox-kv-val';
-					valEl.textContent = v;
-					row.append(keyEl, valEl);
-					content.appendChild(row);
-				}
+						for (const [k, v] of rows) {
+							const row = document.createElement('div');
+							row.className = 'vibebox-kv-row';
+							const keyEl = document.createElement('div');
+							keyEl.className = 'vibebox-kv-key';
+							keyEl.textContent = k;
+							const valEl = document.createElement('div');
+							valEl.className = 'vibebox-kv-val';
+							valEl.textContent = v;
+							row.append(keyEl, valEl);
+							content.appendChild(row);
+						}
 
-				const closeBtn = document.createElement('button');
-				closeBtn.type = 'button';
-				closeBtn.className = 'vqt-pushbutton vqt-default';
-				closeBtn.textContent = 'Close';
-				closeBtn.addEventListener('click', closeActiveModal);
+						const closeBtn = document.createElement('button');
+						closeBtn.type = 'button';
+						closeBtn.className = 'vqt-pushbutton vqt-default';
+						closeBtn.textContent = 'Close';
+						closeBtn.addEventListener('click', () => w.close());
 
-				showModal(`${vm.name} - Session Information`, content, [closeBtn]);
+						return {
+							body: content,
+							footerButtons: [closeBtn],
+							initialFocus: closeBtn,
+						};
+					},
+				});
 			};
 
 			const openTakeSnapshotDialog = (): void => {
-				const content = document.createElement('div');
-				content.className = 'vqt-form-grid';
+				openRuntimeDialogWindow({
+					title: 'Take Snapshot of Virtual Machine',
+					width: 420,
+					height: 225,
+					resizable: false,
+					build: (w) => {
+						const content = document.createElement('div');
+						content.className = 'vqt-form-grid';
 
-				const existingSnaps = vibeBoxStore.getSnapshots(vmId);
-				const nameLabel = document.createElement('label');
-				nameLabel.textContent = 'Snapshot Name:';
-				const nameInput = document.createElement('input');
-				nameInput.type = 'text';
-				nameInput.className = 'vqt-lineedit';
-				nameInput.value = `Snapshot ${existingSnaps.length + 1}`;
+						const existingSnaps = vibeBoxStore.getSnapshots(vmId);
+						const nameLabel = document.createElement('label');
+						nameLabel.textContent = 'Snapshot Name:';
+						const nameInput = document.createElement('input');
+						nameInput.type = 'text';
+						nameInput.className = 'vqt-lineedit';
+						nameInput.value = `Snapshot ${existingSnaps.length + 1}`;
 
-				const descLabel = document.createElement('label');
-				descLabel.textContent = 'Description:';
-				const descInput = document.createElement('textarea');
-				descInput.className = 'vqt-textedit';
-				descInput.rows = 3;
-				descInput.placeholder = 'Optional notes about this machine state';
+						const descLabel = document.createElement('label');
+						descLabel.textContent = 'Description:';
+						const descInput = document.createElement('textarea');
+						descInput.className = 'vqt-textedit';
+						descInput.rows = 3;
+						descInput.placeholder = 'Optional notes about this machine state';
 
-				content.append(nameLabel, nameInput, descLabel, descInput);
+						content.append(nameLabel, nameInput, descLabel, descInput);
 
-				const cancelBtn = document.createElement('button');
-				cancelBtn.type = 'button';
-				cancelBtn.className = 'vqt-pushbutton';
-				cancelBtn.textContent = 'Cancel';
-				cancelBtn.addEventListener('click', closeActiveModal);
+						const cancelBtn = document.createElement('button');
+						cancelBtn.type = 'button';
+						cancelBtn.className = 'vqt-pushbutton';
+						cancelBtn.textContent = 'Cancel';
+						cancelBtn.addEventListener('click', () => w.close());
 
-				const okBtn = document.createElement('button');
-				okBtn.type = 'button';
-				okBtn.className = 'vqt-pushbutton vqt-default';
-				okBtn.textContent = 'OK';
-				okBtn.addEventListener('click', () => {
-					const snapName = nameInput.value.trim() || `Snapshot ${existingSnaps.length + 1}`;
-					okBtn.disabled = true;
-					showStatus(`Taking snapshot "${snapName}"...`);
-					void (async () => {
-						try {
-							const stateBytes = await session.saveState();
-							const previewDataUrl = session.capturePreview() ?? undefined;
-							vibeBoxStore.addSnapshot(vmId, {
-								id: `snap-${Date.now().toString(36)}`,
-								name: snapName,
-								description: descInput.value.trim(),
-								createdAt: Date.now(),
-								stateBytes,
-								previewDataUrl,
-							});
-							closeActiveModal();
-							showStatus(`Snapshot "${snapName}" saved (${Math.round(stateBytes.byteLength / 1024)} KB)`);
-						} catch (error) {
-							okBtn.disabled = false;
-							showStatus(`Snapshot failed: ${String(error)}`);
-						}
-					})();
+						const okBtn = document.createElement('button');
+						okBtn.type = 'button';
+						okBtn.className = 'vqt-pushbutton vqt-default';
+						okBtn.textContent = 'OK';
+						okBtn.addEventListener('click', () => {
+							const snapName = nameInput.value.trim() || `Snapshot ${existingSnaps.length + 1}`;
+							okBtn.disabled = true;
+							showStatus(`Taking snapshot "${snapName}"...`);
+							void (async () => {
+								try {
+									const stateBytes = await session.saveState();
+									const previewDataUrl = session.capturePreview() ?? undefined;
+									vibeBoxStore.addSnapshot(vmId, {
+										id: `snap-${Date.now().toString(36)}`,
+										name: snapName,
+										description: descInput.value.trim(),
+										createdAt: Date.now(),
+										stateBytes,
+										previewDataUrl,
+									});
+									w.close();
+									showStatus(`Snapshot "${snapName}" saved (${Math.round(stateBytes.byteLength / 1024)} KB)`);
+								} catch (error) {
+									okBtn.disabled = false;
+									showStatus(`Snapshot failed: ${String(error)}`);
+								}
+							})();
+						});
+
+						queueMicrotask(() => {
+							if (nameInput.isConnected) {
+								nameInput.focus({ preventScroll: true });
+								nameInput.select();
+							}
+						});
+
+						return {
+							body: content,
+							footerButtons: [okBtn, cancelBtn],
+							initialFocus: nameInput,
+						};
+					},
 				});
-
-				showModal('Take Snapshot of Virtual Machine', content, [cancelBtn, okBtn]);
-				nameInput.focus();
-				nameInput.select();
 			};
 
 			const openHelpContentsDialog = (): void => {
-				const content = document.createElement('div');
-				content.style.display = 'flex';
-				content.style.flexDirection = 'column';
-				content.style.gap = '8px';
-				const heading = document.createElement('div');
-				heading.style.fontWeight = '700';
-				heading.textContent = 'vibeBox Virtual Machine Help';
-				const p = document.createElement('p');
-				p.style.margin = '0';
-				p.style.lineHeight = '1.45';
-				p.textContent =
-					`Press ${hostKeyLabel(vm.hostKey)} to release pointer capture. ` +
-					`Use ${hostKeyLabel(vm.hostKey)}+F for Full-screen Mode, ${hostKeyLabel(vm.hostKey)}+C for Scaled Mode, ` +
-					`${hostKeyLabel(vm.hostKey)}+A to Adjust Window Size, and ${hostKeyLabel(vm.hostKey)}+Q to close the virtual machine.`;
-				content.append(heading, p);
+				openRuntimeDialogWindow({
+					title: 'vibeBox Help Contents',
+					width: 440,
+					height: 195,
+					resizable: false,
+					build: (w) => {
+						const content = document.createElement('div');
+						content.style.display = 'flex';
+						content.style.flexDirection = 'column';
+						content.style.gap = '8px';
+						const heading = document.createElement('div');
+						heading.style.fontWeight = '700';
+						heading.textContent = 'vibeBox Virtual Machine Help';
+						const p = document.createElement('p');
+						p.style.margin = '0';
+						p.style.lineHeight = '1.45';
+						p.textContent =
+							`Press ${hostKeyLabel(vm.hostKey)} to release pointer capture. ` +
+							`Use ${hostKeyLabel(vm.hostKey)}+F for Full-screen Mode, ${hostKeyLabel(vm.hostKey)}+C for Scaled Mode, ` +
+							`${hostKeyLabel(vm.hostKey)}+A to Adjust Window Size, and ${hostKeyLabel(vm.hostKey)}+Q to close the virtual machine.`;
+						content.append(heading, p);
 
-				const closeBtn = document.createElement('button');
-				closeBtn.type = 'button';
-				closeBtn.className = 'vqt-pushbutton vqt-default';
-				closeBtn.textContent = 'Close';
-				closeBtn.addEventListener('click', closeActiveModal);
-				showModal('vibeBox Help Contents', content, [closeBtn]);
+						const closeBtn = document.createElement('button');
+						closeBtn.type = 'button';
+						closeBtn.className = 'vqt-pushbutton vqt-default';
+						closeBtn.textContent = 'Close';
+						closeBtn.addEventListener('click', () => w.close());
+
+						return {
+							body: content,
+							footerButtons: [closeBtn],
+							initialFocus: closeBtn,
+						};
+					},
+				});
 			};
 
 			const openAboutDialog = (): void => {
-				const content = buildAboutDialogContent();
-
-				const okBtn = document.createElement('button');
-				okBtn.type = 'button';
-				okBtn.className = 'vqt-pushbutton vqt-default';
-				okBtn.textContent = 'Close';
-				okBtn.addEventListener('click', closeActiveModal);
-
-				showModal('About vibeBox', content, [okBtn], 'vibebox-modal-about');
+				ensureDialogsVisible();
+				openAboutWindowDialog(api, windowHandle, {
+					tracker: childDialogs,
+					onClose: restoreScreenFocus,
+				});
 			};
 
 			const triggerAcpiShutdown = (closeAfter = false): void => {
@@ -2580,7 +2640,7 @@ export function launchVmRuntime(
 				{
 					label: `${vm.name} menu`,
 					onClose: () => {
-						if (!closed && !activeModal) screenEl.focus({ preventScroll: true });
+						if (!closed && !childDialogs.hasOpen()) screenEl.focus({ preventScroll: true });
 					},
 				}
 			);
@@ -2610,13 +2670,6 @@ export function launchVmRuntime(
 				if (closed) return;
 				const activeNow = isRuntimeActive();
 
-				if (activeModal && activeNow && event.key === 'Escape') {
-					event.preventDefault();
-					event.stopPropagation();
-					closeActiveModal();
-					return;
-				}
-
 				// Track Host Key pressed state for status bar LED and Host+<key> shortcuts
 				if (isConfiguredHostKey(event.code)) {
 					if (!hostKeyHeld) {
@@ -2633,7 +2686,7 @@ export function launchVmRuntime(
 				}
 
 				// VirtualBox Host+<key> shortcuts while Host Key is held
-				if (hostKeyHeld && activeNow && !activeModal) {
+				if (hostKeyHeld && activeNow && !childDialogs.hasOpen()) {
 					const k = event.key.toLowerCase();
 					let handled = true;
 					if (k === 'f') toggleFullscreenMode();
@@ -2776,7 +2829,7 @@ export function launchVmRuntime(
 			});
 
 			screenEl.addEventListener('click', () => {
-				if (closed || !session.isRunning() || session.isPaused() || splashPhase !== 'hidden' || activeModal) return;
+				if (closed || !session.isRunning() || session.isPaused() || splashPhase !== 'hidden' || childDialogs.hasOpen()) return;
 				if (!mouseIntegration && !isPointerLocked()) {
 					session.lockMouse();
 				}
@@ -2844,6 +2897,7 @@ export function launchVmRuntime(
 							updateWindowTitle();
 							syncPauseOverlay();
 							syncLeds();
+							if (!scaledMode && autoResizeGuest) adjustWindowSize();
 							applyDisplayScale();
 							maybeDismissSplash();
 						},
@@ -2869,6 +2923,7 @@ export function launchVmRuntime(
 						},
 						onScreenSize: () => {
 							if (closed) return;
+							if (!scaledMode && autoResizeGuest) adjustWindowSize();
 							applyDisplayScale();
 						},
 						onStopped: () => {
@@ -2917,7 +2972,9 @@ export function launchVmRuntime(
 					if (item.timer) window.clearTimeout(item.timer);
 				}
 				unsubStore();
-				closeActiveModal();
+				childDialogs.closeAll();
+				closeDialogWin = null;
+				closeDialogOpen = false;
 				menubar.dispose();
 
 				const currentEntry = runtimeWindows.get(vmId);

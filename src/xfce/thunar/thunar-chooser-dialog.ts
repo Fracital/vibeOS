@@ -8,7 +8,7 @@
 // sensitivity itself. Dialogs the C code runs with gtk_dialog_run go to the
 // view as "chooser-ask" requests and resolve with the view's answer.
 import type { CloneValue, ProgramMessage, WorkerContext } from '../../vgtk/shell';
-import type { FileSystem, IconLookup } from '../../vgtk/platform/types';
+import type { FileSystem, Garcon, IconLookup } from '../../vgtk/platform/types';
 import type { AppInfo } from '../../dom/appInfoModel';
 import { listGuestDirectory } from '../../vgtk/platform/choosers';
 import { GioError, type ThunarFile, type ThunarFileCache } from './thunar-file';
@@ -69,6 +69,7 @@ export interface ChooserDialogServices {
 	fs:Pick<FileSystem,'stat'|'readDir'>;
 	env:Readonly<Record<string,string>>;
 	appInfo?:ChooserAppInfoService;
+	garcon?:Pick<Garcon,'listApplications'>;
 }
 
 // g_find_program_in_path: PATH (GLib's default "/bin:/usr/bin:." when it is
@@ -148,7 +149,7 @@ export class ThunarChooserDialog {
 		// destroy the chooser dialog if the file is deleted
 		this.destroySignal=file.connect('destroy',()=>this.destroy());
 		// allocate the new chooser model; thunar_chooser_dialog_expand runs in the view
-		const model=new ThunarChooserModel(await this.services.metadata.contentType(file),this.services.appInfo);
+		const model=new ThunarChooserModel(await this.services.metadata.contentType(file),this.services.appInfo,this.services.garcon,this.services.env);
 		await model.reload();
 		if(this.file!==file)return;
 		this.model=model;
@@ -436,5 +437,6 @@ export function chooserDialogServices(context:WorkerContext,resources:{files:Thu
 		files:resources.files,metadata:resources.metadata,icons:services.icons,scale:resources.scale,
 		fs:services.fs,env:services.env,
 		appInfo:(services as {appInfo?:ChooserAppInfoService}).appInfo,
+		garcon:services.garcon,
 	};
 }

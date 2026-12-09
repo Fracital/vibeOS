@@ -112,6 +112,7 @@
 	inset: 0 0 auto;
 	height: var(--xfwm-frame-top);
 	pointer-events: none;
+	cursor: var(--vo-cursor-default, default);
 }
 .vo-window.vo-maximized .vo-xfwm-title {
 	top: calc(-1 * var(--xfwm-frame-border-top));
@@ -121,6 +122,7 @@
 	position: absolute;
 	background-image: var(--xfwm-i);
 	pointer-events: none;
+	cursor: var(--vo-cursor-default, default);
 }
 .vo-window.vo-active .vo-xfwm-part,
 .vo-window.vo-active > .vo-xfwm-side {
@@ -183,6 +185,7 @@
 	border-radius: 0;
 	padding: 0;
 	background: var(--xfwm-i) 0 0 / 100% 100% no-repeat;
+	cursor: var(--vo-cursor-default, default);
 	z-index: 2;
 }
 #vibeos-root[data-xfwm-engine='pixmap'] .vo-window.vo-active > .vo-titlebar .vo-window-controls > button,

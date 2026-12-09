@@ -129,20 +129,26 @@ async function start(host: NativePortHost, context: NativePortContext) {
 		// attach rejection handler immediately; receive/launch also await effects.
 		void effects.catch(() => {});
 	};
-	const worker = await createWorker({ ...context, send });
 	const bus = context.services.bus;
 	// appfinder_window_open and appfinder_window_destroyed read these with
 	// TRUE defaults.
 	const channel = context.services.xfconf.channel('xfce4-appfinder');
+	const readFlags = async () => {
+		const [sw, es] = await Promise.all([
+			channel.getProperty('/single-window', true),
+			channel.getProperty('/enable-service', true),
+		]);
+		singleWindow = sw !== false;
+		enableService = es !== false;
+	};
+	const [worker] = await Promise.all([
+		createWorker({ ...context, send }),
+		serviceOwner ? readFlags() : Promise.resolve(),
+	]);
 	let watch = 0;
 	if (serviceOwner) {
-		const read = async () => {
-			singleWindow = await channel.getProperty('/single-window', true) !== false;
-			enableService = await channel.getProperty('/enable-service', true) !== false;
-		};
-		await read();
 		watch = channel.connect('property-changed', (_, path) => {
-			if (path === '/single-window' || path === '/enable-service') void read().catch(() => {});
+			if (path === '/single-window' || path === '/enable-service') void readFlags().catch(() => {});
 		});
 	}
 	let unexport: (() => void) | undefined;

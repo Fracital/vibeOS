@@ -100,6 +100,7 @@ export interface NativePortHost {
 	openView(options?: NativeViewOptions): Promise<string | undefined>;
 	setPreferDark?(value:boolean):Promise<void>;
 	setTitle?(title:string):Promise<void>;
+	setIcon?(icon:string):Promise<void>;
 	closeView(): Promise<void>;
 	/** A further toplevel of this same process, keyed by the port (one GTK
 	 * process with several windows: xfce4-terminal, Mousepad). Each key is
@@ -258,6 +259,7 @@ export interface NativePortAdapter {
 	openView(instanceId: string, options?: NativeViewOpenOptions, portId?: NativePortId, cliPid?:number): Promise<string | undefined>;
 	setPreferDark?(instanceId:string,value:boolean):Promise<void>;
 	setTitle?(instanceId:string,title:string):Promise<void>;
+	setIcon?(instanceId:string,icon:string):Promise<void>;
 	closeView(instanceId: string): Promise<void>;
 	send(instanceId: string, message: ProgramMessage): void;
 	/** parentPid: the guest process that launched this instance, if any. */
@@ -344,6 +346,10 @@ export class NativePortRuntime {
 			setTitle:this.adapter.setTitle?async title=>{
 				if(!live||this.disposed)throw Error('Native port is stopped: '+port.id);
 				await this.adapter.setTitle!(instanceId,title);
+			}:undefined,
+			setIcon:this.adapter.setIcon?async icon=>{
+				if(!live||this.disposed)throw Error('Native port is stopped: '+port.id);
+				await this.adapter.setIcon!(instanceId,icon);
 			}:undefined,
 			setPreferDark: this.adapter.setPreferDark ? value=>{if(!live||this.disposed)return Promise.reject(Error('Native port is stopped: '+port.id));return this.adapter.setPreferDark!(instanceId,value);}:undefined,
 			connectDBus: () => this.adapter.connectDBus(),
@@ -627,6 +633,7 @@ export class NativePortRuntime {
 				id,
 				send:(type,payload)=>{if(live&&!this.disposed&&!io.signal.aborted)this.adapter.send(id,structuredClone({type,payload}));},
 				setTitle:async title=>{if(!live)throw Error('Native window is closed: '+id);if(!this.adapter.setTitle)throw Error('Native window titles are unavailable');await this.adapter.setTitle(id,title);},
+				setIcon:this.adapter.setIcon?async icon=>{if(!live)throw Error('Native window is closed: '+id);await this.adapter.setIcon!(id,icon);}:undefined,
 				close:shutdown,
 			};
 		};
@@ -791,11 +798,37 @@ export class NativePortRuntime {
 		for(const key of [...keyed]){keyed.delete(key);try{await this.adapter.closeView(keyedViewId(instanceId,key));}catch(error){errors.push(error);}}
 		if(errors.length)throw new AggregateError(errors,'Native keyed view close failed');
 	}
+	private readonly respawnHistory = new Map<string, number[]>();
+	private scheduleDaemonRespawn(id: string): void {
+		if (this.disposed) return;
+		const now = Date.now();
+		const recent = (this.respawnHistory.get(id) ?? []).filter(t => now - t < 10_000);
+		if (recent.length >= 5) return;
+		recent.push(now);
+		this.respawnHistory.set(id, recent);
+		const delayMs = id === 'xfconfd' ? 50 : 350;
+		setTimeout(() => {
+			if (this.disposed || this.handles.has(id)) return;
+			void this.startService(id as NativePortId).catch(error => console.warn('Native daemon respawn failed:', id, error));
+		}, delayMs);
+	}
 	async processExited(id:string,pid:number,code:number,signal:number):Promise<void>{
+		let respawn = false;
 		await this.serial(id,async()=>{
 			const entry=this.handles.get(id);
-			if(entry?.pid===pid)await this.stop(id,code,signal,true);
+			if(entry?.pid===pid){
+				if (id === 'xfconfd') {
+					this.directXfconf?.dispose();
+					this.directXfconf = undefined;
+					this.services.xfconf = this.adapter.services.xfconf;
+				}
+				await this.stop(id,code,signal,true);
+				if (!this.disposed && (signal > 0 || code !== 0) && (id === 'xfconfd' || id === 'session' || id === 'panel' || id === 'xfdesktop' || id === 'notifyd')) {
+					respawn = true;
+				}
+			}
 		});
+		if (respawn) this.scheduleDaemonRespawn(id);
 	}
 	private async stop(id: string,code=0,signal=0,alreadyExited=false): Promise<void> {
 		const entry = this.handles.get(id);

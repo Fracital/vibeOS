@@ -11,12 +11,23 @@ import type { Terminal } from './vte.ts';
 type CursorShape='block'|'underline'|'ibeam';
 type Run={attr:number;fore:number;back:number;deco:number;hyperlink:boolean;hilite:boolean;items:TextRequest[]};
 export interface PaintOptions {
-	usableHeight:number;bottomPadding?:number;backgroundAlpha?:number;
+	usableHeight:number;bottomPadding?:number;backgroundAlpha?:number;skipClear?:boolean;
 	allowBold?:boolean;textBlinkState?:boolean;cursorBlinkState?:boolean;imPreeditActive?:boolean;
 	cursorShape?:CursorShape;cursorAspectRatio?:number;hyperlinkHover?:number;
 	regexMatch?:(row:number,col:number)=>boolean;
 }
-const isMark=(c:number)=>c>=0x300&&/\p{M}/u.test(String.fromCodePoint(getBase(c)));
+const markCache=new Map<number,boolean>();
+const isMark=(c:number)=>{
+	if(c<0x300||(c>=0x2500&&c<=0x2bff))return false;
+	const base=getBase(c);
+	if(base<0x300||(base>=0x2500&&base<=0x2bff))return false;
+	let hit=markCache.get(base);
+	if(hit===undefined){
+		hit=/\p{M}/u.test(String.fromCodePoint(base));
+		if(markCache.size<4096)markCache.set(base,hit);
+	}
+	return hit;
+};
 const clamp=(n:number,min:number,max:number)=>Math.max(min,Math.min(max,n));
 const runMask=BOLD|ITALIC|UNDERLINE|STRIKETHROUGH|OVERLINE|BLINK|INVISIBLE;
 export class TerminalPainter {
@@ -72,7 +83,7 @@ export class TerminalPainter {
 		const t=this.terminal,d=this.draw,m=d.metrics,p=t.palette;
 		const start=Math.floor(Math.round(t.screen.scrollDelta*m.cellHeight)/m.cellHeight);
 		const end=Math.min(t.screen.insertDelta+t.rows,start+Math.ceil((options.usableHeight-this.rowToPixel(start))/m.cellHeight));
-		d.clear(0,0,t.columns*m.cellWidth,options.usableHeight,p.rgbFromIndex(DEFAULT_BG),options.backgroundAlpha??1);
+		if(!options.skipClear)d.clear(0,0,t.columns*m.cellWidth,options.usableHeight,p.rgbFromIndex(DEFAULT_BG),options.backgroundAlpha??1);
 		this.textToBlink=false;this.prepare(start,end);
 		const reverseImage=t.modesPrivate.enabled('DEC_REVERSE_IMAGE');
 		const hasSelection=t.selection.resolved;

@@ -107,8 +107,8 @@ interface StreamedState {
 type StreamedManifest = Omit<StateManifest, 'machines'> & { machines: Record<string, StreamedState> };
 
 const v86Base = (): string => assetUrl('/scripts/v86/');
-const SANDBOX_ORIGIN = 'https://sandbox.vibeos.fracit.al';
-const SANDBOX_RUNNER_URL = `${SANDBOX_ORIGIN}/vm-runner.html`;
+const SANDBOX_ORIGIN = 'https://vibeos.yeetahyeetah.workers.dev';
+const SANDBOX_RUNNER_URL = `${SANDBOX_ORIGIN}/vm-runner`;
 const SANDBOX_READY_TIMEOUT_MS = 4000;
 
 function shouldUseCrossOriginRunner(): boolean {

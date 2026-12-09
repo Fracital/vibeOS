@@ -165,18 +165,20 @@ test('a GBinding does not write back the value it is transferring', () => {
 	assert.equal(a.getProperty('v'), 5);
 });
 
-test('output selector follows bindings_update for one monitor', () => {
+test('output selector follows bindings_update for one monitor and multiple monitors', () => {
 	const { o } = open([new Window(1)]);
-	assert.equal(o('output-name').getProperty('visible'), false);
-	assert.equal(o('output-label').getProperty('visible'), false);
-	assert.equal(o('span-monitors').getProperty('sensitive'), true);
-	// span-monitors is only shown on X11 with several monitors
-	assert.equal(o('span-monitors').getProperty('visible'), false);
+	assert.deepEqual(o('output-store').rows, [['Automatic', 'Automatic'], ['Primary', 'Primary'], ['DP-1', 'DP-1']]);
+	assert.equal(o('output-name').getActive(), 0);
+	assert.equal(o('output-name').getProperty('visible'), true);
+	assert.equal(o('output-label').getProperty('visible'), true);
+	// span-monitors is visible but insensitive on a single monitor
+	assert.equal(o('span-monitors').getProperty('visible'), true);
+	assert.equal(o('span-monitors').getProperty('sensitive'), false);
 
 	const w = new Window(1, { 'output-name': 'HDMI-9' });
-	const second = open([w]);
-	assert.deepEqual(second.o('output-store').rows, [['Automatic', 'Automatic'], ['Primary', 'Primary'], ['DP-1', 'DP-1'], ['HDMI-9', 'HDMI-9']]);
-	assert.equal(second.o('output-name').getActive(), 3);
+	const second = open([w], { nMonitors: () => 2, monitors: () => [{ connector: 'DP-1' }, { connector: 'HDMI-1' }] });
+	assert.deepEqual(second.o('output-store').rows, [['Automatic', 'Automatic'], ['Primary', 'Primary'], ['DP-1', 'DP-1'], ['HDMI-1', 'HDMI-1'], ['HDMI-9', 'HDMI-9']]);
+	assert.equal(second.o('output-name').getActive(), 4);
 	assert.equal(second.o('output-name').getProperty('visible'), true);
 	assert.equal(second.o('span-monitors').getProperty('sensitive'), false);
 	assert.deepEqual(w.writes, []);

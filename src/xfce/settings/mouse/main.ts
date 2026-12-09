@@ -32,7 +32,7 @@ export class MouseSettings {
 		this.channels={xsettings:services.xfconf.channel('xsettings'),pointers:services.xfconf.channel('pointers')};
 	}
 	async init():Promise<void>{
-		for(const path of Object.keys(bindings) as BindingPath[]){
+		await Promise.all((Object.keys(bindings) as BindingPath[]).map(async path=>{
 			const binding=bindings[path],channel=this.channels[binding.channel];
 			const apply=(value:unknown)=>{
 				if(this.disposed)return;
@@ -42,7 +42,7 @@ export class MouseSettings {
 			};
 			this.signals.push([channel,channel.connect('property-changed::'+path,(_,__,value)=>apply(value))]);
 			apply(await channel.getProperty<number|boolean>(path,binding.fallback));
-		}
+		}));
 	}
 	publish():void{for(const [path,value] of this.values)this.send('property',{path,value});}
 	async setBinding(path:BindingPath,value:number|boolean):Promise<void>{
@@ -67,30 +67,36 @@ export async function cursorThemes(services:Pick<PlatformServices,'fs'|'env'>):P
 	const {fs,env}=services,home=env.HOME||'/home/user';
 	const roots=(env.XCURSOR_PATH||home+'/.icons:/usr/share/icons:/usr/share/pixmaps:/usr/X11R6/lib/X11/icons').split(':').map(p=>p.startsWith('~/')?home+p.slice(1):p);
 	const result:CursorTheme[]=[{id:'default',name:'Default',comment:'',path:''}];
-	for(const root of roots){
-		let names:string[];try{names=await fs.readDir(root);}catch{continue;}
-		for(const name of names){
-			const path=root+'/'+name+'/cursors';
-			try{if(!(await fs.stat(path)).directory)continue;}catch{continue;}
-			let displayName=name,comment='';
-			try{
-				const group=ini(new TextDecoder().decode(await fs.readFile(root+'/'+name+'/index.theme'))).get('Icon Theme');
-				const locale=(env.LC_ALL||env.LC_MESSAGES||env.LANG||'C').replace(/\.[^@]+/,'');
-				const localized=(key:string)=>group?.get(key+'['+locale+']')??group?.get(key+'['+locale.split(/[_@]/)[0]+']')??group?.get(key);
-				displayName=localized('Name')??name;comment=localized('Comment')??'';
-			}catch{}
-			result.push({id:name,name:displayName,comment,path});
-		}
-	}
+	const locale=(env.LC_ALL||env.LC_MESSAGES||env.LANG||'C').replace(/\.[^@]+/,'');
+	const listings=await Promise.all(roots.map(root=>fs.readDir(root).then(names=>({root,names}),()=>({root,names:[] as string[]}))));
+	const candidates=listings.flatMap(({root,names})=>names.map(name=>({root,name})));
+	const resolved=await Promise.all(candidates.map(async({root,name})=>{
+		const path=root+'/'+name+'/cursors';
+		try{if(!(await fs.stat(path)).directory)return undefined;}catch{return undefined;}
+		let displayName=name,comment='';
+		try{
+			const group=ini(new TextDecoder().decode(await fs.readFile(root+'/'+name+'/index.theme'))).get('Icon Theme');
+			const localized=(key:string)=>group?.get(key+'['+locale+']')??group?.get(key+'['+locale.split(/[_@]/)[0]+']')??group?.get(key);
+			displayName=localized('Name')??name;comment=localized('Comment')??'';
+		}catch{}
+		return {id:name,name:displayName,comment,path} satisfies CursorTheme;
+	}));
+	for(const item of resolved)if(item)result.push(item);
 	return result;
 }
 
 export async function main(host:NativePortHost,context:NativePortContext):Promise<NativePortHandle>{
 	const settings=new MouseSettings(context.services,context.send),channel=context.services.xfconf.channel('xsettings');
-	const themes=await cursorThemes(context.services);
+	let themes:CursorTheme[]=[];
 	const publishThemes=async()=>context.send('themes',{themes:themes.map(t=>({...t})),selected:await channel.getProperty<string>('/Gtk/CursorThemeName','default')});
 	const signal=channel.connect('property-changed::/Gtk/CursorThemeName',()=>{void publishThemes().catch(e=>context.send('error',String(e)));});
-	try{await settings.init();await host.openView({title:'Mouse and Touchpad',width:500,height:450});}
+	try{
+		[themes]=await Promise.all([
+			cursorThemes(context.services),
+			settings.init(),
+			host.openView({title:'Mouse and Touchpad',width:500,height:450}),
+		]);
+	}
 	catch(error){channel.disconnect(signal);settings.dispose();throw error;}
 	return {async receive({type,payload}){
 		try{

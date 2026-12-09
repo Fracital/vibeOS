@@ -82,6 +82,7 @@ interface View {
 	root:HTMLElement;
 	themeScope:string;
 	window?:DesktopWindow;
+	customIcon?:boolean;
 	unmount?:()=>void;
 	closing:boolean;
 	approved:boolean;
@@ -657,7 +658,7 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 						cacheWindowIdentity(identityKey,resolved);
 						if(dead||views.get(id)!==view||view.window!==win||!win.element.isConnected)return;
 						win.setAppId('native-'+portId,{program:resolved.program,desktopId:resolved.desktopId});
-						if(resolved.icon)win.setIcon(resolved.icon);
+						if(resolved.icon&&!view.customIcon)win.setIcon(resolved.icon);
 					}).catch(error=>console.warn('Native window identity lookup failed',id,error));
 				}
 				view.identityWait=identityWait;
@@ -730,6 +731,12 @@ export async function prepareSessionPorts(search:string,base:string,getDesktop:(
 		const win=views.get(id)?.window;if(!win||dead)throw Error('Native toplevel unavailable: '+id);
 		if(typeof title!=='string')throw Error('Invalid native window title');
 		win.setTitle(title);
+	});
+	rpc.handle('view.icon',(id:string,icon:string)=>{
+		const view=views.get(id),win=view?.window;if(!view||!win||dead)throw Error('Native toplevel unavailable: '+id);
+		if(typeof icon!=='string')throw Error('Invalid native window icon');
+		view.customIcon=true;
+		win.setIcon(icon);
 	});
 	const deliverViewMessage=(id:string,message:ProgramMessage,view:View):void=>{
 		if(views.get(id)!==view)return;

@@ -1,14 +1,12 @@
 #vibeos-root[data-cursor-theme='kittydog'],
 #vibeos-root[data-cursor-theme='kittydog'] .vo-window,
+#vibeos-root[data-cursor-theme='kittydog'] .vo-titlebar,
+#vibeos-root[data-cursor-theme='kittydog'] .vo-window-controls button,
 .vo-mouse-preview[data-cursor-theme='kittydog'] {
 	cursor: var(--vo-cursor-default, url('/cursors/kittydog/left_ptr.png') 0 0, default);
 }
 
-#vibeos-root[data-cursor-theme='kittydog'] button,
-#vibeos-root[data-cursor-theme='kittydog'] a,
-#vibeos-root[data-cursor-theme='kittydog'] select,
-#vibeos-root[data-cursor-theme='kittydog'] summary,
-#vibeos-root[data-cursor-theme='kittydog'] label {
+#vibeos-root[data-cursor-theme='kittydog'] a {
 	cursor: var(--vo-cursor-pointer, url('/cursors/kittydog/hand2.png') 0 0, pointer);
 }
 
@@ -16,14 +14,6 @@
 #vibeos-root[data-cursor-theme='kittydog'] input:not([type='range']):not([type='checkbox']):not([type='radio']),
 #vibeos-root[data-cursor-theme='kittydog'] [contenteditable='true'] {
 	cursor: var(--vo-cursor-text, url('/cursors/kittydog/text.png') 15 15, text);
-}
-
-#vibeos-root[data-cursor-theme='kittydog'] .vo-titlebar {
-	cursor: var(--vo-cursor-grab, url('/cursors/kittydog/grab.png') 0 0, grab);
-}
-
-#vibeos-root[data-cursor-theme='kittydog'] .vo-titlebar:active {
-	cursor: var(--vo-cursor-grabbing, url('/cursors/kittydog/grabbing.png') 15 15, grabbing);
 }
 
 #vibeos-root[data-cursor-theme='kittydog'] .vo-clock {
@@ -49,25 +39,19 @@
 
 #vibeos-root[data-cursor-theme='tango'],
 #vibeos-root[data-cursor-theme='tango'] .vo-window,
+#vibeos-root[data-cursor-theme='tango'] .vo-titlebar,
+#vibeos-root[data-cursor-theme='tango'] .vo-window-controls button,
 .vo-mouse-preview[data-cursor-theme='tango'] {
 	cursor: var(--vo-cursor-default, url('/tango/cursor/pointer.cur'), default);
 }
 
-#vibeos-root[data-cursor-theme='tango'] button,
-#vibeos-root[data-cursor-theme='tango'] a,
-#vibeos-root[data-cursor-theme='tango'] select,
-#vibeos-root[data-cursor-theme='tango'] summary,
-#vibeos-root[data-cursor-theme='tango'] label {
+#vibeos-root[data-cursor-theme='tango'] a {
 	cursor: var(--vo-cursor-pointer, url('/tango/cursor/link.cur'), pointer);
 }
 
 #vibeos-root[data-cursor-theme='tango'] textarea,
 #vibeos-root[data-cursor-theme='tango'] input:not([type='range']):not([type='checkbox']):not([type='radio']) {
 	cursor: var(--vo-cursor-text, url('/tango/cursor/text.cur'), text);
-}
-
-#vibeos-root[data-cursor-theme='tango'] .vo-titlebar {
-	cursor: var(--vo-cursor-grab, url('/tango/cursor/move.cur'), move);
 }
 
 #vibeos-root[data-cursor-theme='tango'] .vo-clock {

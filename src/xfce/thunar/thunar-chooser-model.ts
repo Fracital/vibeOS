@@ -8,6 +8,7 @@
 // whose GAppInfoIface lacks that vfunc: GIO's own NOT_SUPPORTED error, or
 // FALSE for the can_* queries.
 import type { AppInfo } from '../../dom/appInfoModel';
+import type { DesktopEntry, Garcon } from '../../vgtk/platform/types';
 import { GioError } from './thunar-file';
 
 export interface ChooserAppInfoService {
@@ -75,6 +76,25 @@ export function pathGetBasename(fileName:string):string{
 }
 // binary_from_exec (gdesktopappinfo.c:1822)
 const binaryFromExec=(exec:string)=>exec.replace(/^ */,'').split(' ')[0];
+
+// Convert a Garcon DesktopEntry to an AppInfo for "Other Applications" when
+// the session has no GAppInfo getAll() implementation.
+export function desktopEntryToAppInfo(entry:DesktopEntry,desktops:readonly string[]):AppInfo|null{
+	if(entry.hidden||entry.noDisplay)return null;
+	const exec=entry.exec?.trim();
+	if(!exec)return null;
+	const showInDesktop=
+		(!entry.onlyShowIn?.length||entry.onlyShowIn.some(d=>desktops.includes(d)))&&
+		!entry.notShowIn?.some(d=>desktops.includes(d));
+	if(!showInDesktop)return null;
+	return {
+		id:entry.id,name:entry.name,displayName:entry.name,description:entry.comment??'',
+		icon:entry.icon??'',executable:binaryFromExec(exec),commandline:exec,
+		supportsFiles:/(?:^|[^%])(?:%%)*%[fF]/.test(exec),
+		supportsUris:/(?:^|[^%])(?:%%)*%[uU]/.test(exec),
+		shouldShow:true,thunarShouldShow:true,
+	};
+}
 // g_app_info_create_from_commandline (gdesktopappinfo.c:4359) with
 // G_APP_INFO_CREATE_NONE: an unsaved GDesktopAppInfo without a desktop id;
 // GIO 2.86 never fails here, so the dialog's "Failed to add new
@@ -121,7 +141,11 @@ export class ThunarChooserModel {
 	readonly contentType:string;
 	rows:ChooserModelRow[]=[];
 	private readonly service:ChooserAppInfoService|undefined;
-	constructor(contentType:string,service:ChooserAppInfoService|undefined){this.contentType=contentType;this.service=service;}
+	private readonly garcon:Pick<Garcon,'listApplications'>|undefined;
+	private readonly env:Readonly<Record<string,string>>|undefined;
+	constructor(contentType:string,service:ChooserAppInfoService|undefined,garcon?:Pick<Garcon,'listApplications'>,env?:Readonly<Record<string,string>>){
+		this.contentType=contentType;this.service=service;this.garcon=garcon;this.env=env;
+	}
 
 	// thunar_chooser_model_append
 	private append(title:string,iconName:string,appInfos:readonly AppInfo[]):void{
@@ -147,9 +171,27 @@ export class ThunarChooserModel {
 		// append the applications for this type as recommended
 		const recommended=sortAppInfos(await appInfoGetAllForType(service,this.contentType));
 		this.append('Recommended Applications','org.xfce.settings.default-applications',recommended);
-		// g_list_prepend reverses g_app_info_get_all before the stable sort
+		// g_list_prepend reverses g_app_info_get_all before the stable sort;
+		// when no GAppInfo getAll() is installed, populate from Garcon's desktop entries.
+		let allApps:AppInfo[];
+		if(service?.getAll){
+			allApps=await appInfoGetAll(service);
+		}else if(this.garcon){
+			const desktops=(this.env?.XDG_CURRENT_DESKTOP||'XFCE').split(':').filter(Boolean);
+			const entries=await this.garcon.listApplications().catch(()=>[]);
+			const seen=new Set<string>();
+			allApps=[];
+			for(const entry of entries){
+				if(seen.has(entry.id))continue;
+				seen.add(entry.id);
+				const info=desktopEntryToAppInfo(entry,desktops);
+				if(info)allApps.push(info);
+			}
+		}else{
+			allApps=[];
+		}
 		const other:AppInfo[]=[];
-		for(const app of await appInfoGetAll(service))
+		for(const app of allApps)
 			if(!recommended.some(r=>chooserAppInfoEqual(app,r)))other.unshift(app);
 		this.append('Other Applications','gnome-applications',sortAppInfos(other));
 	}

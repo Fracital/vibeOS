@@ -384,3 +384,66 @@ test('the window worker: Open With entries, the D-Bus request and a double click
 		assert.equal(messages.filter(m=>m.type==='chooser-browse').length,0);
 	}finally{worker.dispose()}
 });
+
+test('Other Applications falls back to garcon.listApplications() when appInfo lacks getAll',async()=>{
+	const garcon={
+		async listApplications(){
+			return [
+				{id:'org.xfce.mousepad.desktop',path:'/usr/share/applications/org.xfce.mousepad.desktop',name:'Mousepad',icon:'org.xfce.mousepad',exec:'mousepad %F',categories:['Utility'],keywords:[]},
+				{id:'xfce4-about.desktop',path:'/usr/share/applications/xfce4-about.desktop',name:'About Xfce',icon:'org.xfce.about',exec:'xfce4-about',categories:['System'],keywords:[]},
+				{id:'hidden.desktop',path:'/usr/share/applications/hidden.desktop',name:'Hidden App',icon:'hidden',exec:'hidden',categories:[],keywords:[],hidden:true},
+				{id:'nodisplay.desktop',path:'/usr/share/applications/nodisplay.desktop',name:'NoDisplay App',icon:'nd',exec:'nd',categories:[],keywords:[],noDisplay:true},
+				{id:'kde-only.desktop',path:'/usr/share/applications/kde-only.desktop',name:'KDE Only',icon:'kde',exec:'kde',categories:[],keywords:[],onlyShowIn:['KDE']},
+				{id:'no-xfce.desktop',path:'/usr/share/applications/no-xfce.desktop',name:'Not XFCE',icon:'noxfce',exec:'noxfce',categories:[],keywords:[],notShowIn:['XFCE']},
+				{id:'terminal.desktop',path:'/usr/share/applications/terminal.desktop',name:'Terminal',icon:'utilities-terminal',exec:'xfce4-terminal',categories:['System'],keywords:[]},
+			];
+		},
+	};
+	const editor=app('org.xfce.mousepad.desktop','Mousepad');
+	const partial=service({recommended:[editor],full:false});
+	const model=new M.ThunarChooserModel('text/plain',partial,garcon,{XDG_CURRENT_DESKTOP:'XFCE'});
+	await model.reload();
+	assert.deepEqual(names(model.rows),[
+		['Recommended Applications',['Mousepad']],
+		['Other Applications',['About Xfce','Terminal']],
+	]);
+	assert.deepEqual(model.rows[1].children.map(r=>r.icon),['org.xfce.about','utilities-terminal']);
+	// also works when appInfo service is completely absent
+	const noService=new M.ThunarChooserModel('application/x-sharedlib',undefined,garcon,{XDG_CURRENT_DESKTOP:'XFCE'});
+	await noService.reload();
+	assert.deepEqual(names(noService.rows),[
+		['Recommended Applications',['None available']],
+		['Other Applications',['About Xfce','Mousepad','Terminal']],
+	]);
+});
+
+test('the window worker updates the window icon to match the current directory',async()=>{
+	const {createThunarWindowWorker}=await import('../thunar-window.ts');
+	const tick=()=>new Promise(r=>setImmediate(r));
+	const children={'/home/xfce':['plugins'],'/home/xfce/plugins':[]};
+	const values=new Map([['/last-view','ThunarDetailsView']]);
+	const channel={
+		async hasProperty(key){return values.has(key)},getCached(key){return values.get(key)},
+		async getProperty(key){return values.get(key)},async prefetch(){},
+		async setProperty(key,value){values.set(key,value)},connect(){return 1},disconnect(){},
+	};
+	const windowIcons=[],messages=[];
+	const services={
+		env:{HOME:'/home/xfce'},
+		fs:{async stat(path){if(!children[path])throw Object.assign(Error('missing'),{code:'ENOENT'});return {directory:true,size:4096,mtime:1}},async readDir(path){if(!children[path])throw Error('not directory');return children[path]},async readFile(){throw Error('missing')},watch(){return()=>{}}},
+		xfconf:{channel:()=>channel},
+		display:{monitors:()=>[{id:'m',scale:1}],activeMonitor:()=>'m',subscribe:()=>()=>{}},
+		icons:{lookup:async(name,size)=>({url:'icon:'+name+':'+size,path:'/'+name,size,scale:1,symbolic:false}),subscribe:()=>()=>{}},
+		launcher:{openUri:async()=>{}},
+	};
+	const worker=await createThunarWindowWorker({id:'test-icon-window',services,send:(type,payload)=>messages.push({type,payload})},undefined,undefined,async icon=>{windowIcons.push(icon)});
+	try{
+		await worker.receive({type:'window-init',payload:'/home/xfce'});
+		await until(()=>windowIcons.includes('icon:user-home:16'),'home folder window icon');
+		const tab=messages.filter(m=>m.type==='tabs').at(-1).payload.activeId;
+		await worker.receive({type:'tab-event',payload:{id:tab,type:'open',payload:'file:///home/xfce/plugins'}});
+		await tick();
+		await until(()=>windowIcons.includes('icon:folder:16'),'subfolder window icon');
+		assert.deepEqual(windowIcons,['icon:user-home:16','icon:folder:16']);
+	}finally{worker.dispose()}
+});

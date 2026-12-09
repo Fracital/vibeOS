@@ -138,22 +138,17 @@ export class TaskManagerLinux {
 
 	dispose():void{this.hashCpuUser.clear();this.hashCpuSystem.clear();}
 
-	private async getTaskCmdline(task: Task): Promise<boolean> {
-		try {
-			const bytes = (await this.fs.readFile(`/proc/${task.pid}/cmdline`)).subarray(0, 1023);
-			const raw=Uint8Array.from(bytes,b=>b===0?32:b);
-            const length=raw.at(-1)===32?raw.length-1:raw.length;
-            const cmd=raw.subarray(0,length);
-            task.cmdline = decoder.decode(cmd);
-            // Only retain a byte copy for invalid UTF-8 (including an
-            // incomplete final sequence). Valid commands use the string.
-            try {new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(cmd);}
-            catch {task.cmdlineBytes=Array.from(cmd);}
-			if (bytes.length === 0) task.cmdline = `[${task.name}]`;
-			return true;
-		} catch {
-			return false;
-		}
+	private applyTaskCmdline(task: Task, rawBytes: Uint8Array): void {
+		const bytes = rawBytes.subarray(0, 1023);
+		const raw = Uint8Array.from(bytes, b => b === 0 ? 32 : b);
+		const length = raw.at(-1) === 32 ? raw.length - 1 : raw.length;
+		const cmd = raw.subarray(0, length);
+		task.cmdline = decoder.decode(cmd);
+		// Only retain a byte copy for invalid UTF-8 (including an
+		// incomplete final sequence). Valid commands use the string.
+		try { new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(cmd); }
+		catch { task.cmdlineBytes = Array.from(cmd); }
+		if (bytes.length === 0) task.cmdline = `[${task.name}]`;
 	}
 
 	private getCpuPercent(pid: number, jiffiesUser: number, jiffiesSystem: number): [number, number] {
@@ -173,7 +168,12 @@ export class TaskManagerLinux {
 
 	private async getTaskDetails(pid: number): Promise<Task | undefined> {
 		try {
-			const buffer = decoder.decode(await this.fs.readFile(`/proc/${pid}/stat`));
+			const [statBytes, statusBytes, cmdlineBytes] = await Promise.all([
+				this.fs.readFile(`/proc/${pid}/stat`),
+				this.fs.readFile(`/proc/${pid}/status`),
+				this.fs.readFile(`/proc/${pid}/cmdline`),
+			]);
+			const buffer = decoder.decode(statBytes);
 			const p1 = buffer.indexOf('(');
 			const p2 = buffer.lastIndexOf(')');
 			if (p1 < 0 || p2 <= p1 || Number(buffer.slice(0, p1).trim()) !== pid) return undefined;
@@ -188,11 +188,11 @@ export class TaskManagerLinux {
 				uid: 0, cpuUser, cpuSystem, vsz, rss: pages * guestPageSize, prio,
 				groupCpuUser: 0, groupCpuSystem: 0, groupVsz: 0, groupRss: 0,
 			};
-			const status = decoder.decode(await this.fs.readFile(`/proc/${pid}/status`));
+			const status = decoder.decode(statusBytes);
 			const uids = /^Uid:\s+(\d+)\s+(\d+)/m.exec(status);
 			if (uids) task.uid = Number(uids[2]);
 			task.runtime = readProcessRuntime(status);
-			if (!await this.getTaskCmdline(task)) return undefined;
+			this.applyTaskCmdline(task, cmdlineBytes);
 			return task;
 		} catch {
 			// proc entries can disappear between readdir and the individual reads.
@@ -207,14 +207,14 @@ export class TaskManagerLinux {
 		} catch {
 			return undefined;
 		}
-		const tasks: Task[] = [];
+		const pids: number[] = [];
 		for (const name of names) {
 			if (!/^\d+$/.test(name)) continue;
 			const pid = Number(name);
-			if (pid <= 0) continue;
-			const task = await this.getTaskDetails(pid);
-			if (task) tasks.push(task);
+			if (pid > 0) pids.push(pid);
 		}
+		const resolved = await Promise.all(pids.map(pid => this.getTaskDetails(pid)));
+		const tasks = resolved.filter((task): task is Task => task !== undefined);
 		tasks.sort((a, b) => a.pid - b.pid);
 		return tasks;
 	}

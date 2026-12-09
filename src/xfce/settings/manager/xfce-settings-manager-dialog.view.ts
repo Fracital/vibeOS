@@ -97,8 +97,9 @@ export function createView(context: ViewContext): ViewProgram {
 	categoryViewport.addCssClass('view');
 	categoryViewport.addCssClass('xfceiconview');
 	const css = document.createElement('style');
-	css.textContent = '.xfceiconview.view .g-cell:hover { box-shadow: inset 0 -1px 1px currentColor; border-left: 1px solid transparent; border-right: 1px solid transparent; }'
-		+ ' .xfceiconview.view .g-iconview .g-cell { cursor: pointer; }'
+	css.textContent = '.xfceiconview.view .g-iconview .g-cell { border: 0; border-radius: 3px; cursor: var(--vo-cursor-pointer, pointer); }'
+		+ ' .xfceiconview.view .g-iconview .g-cell:hover:not(.selected) { background-color: rgba(128, 128, 128, 0.14); background-color: color-mix(in srgb, currentColor 10%, transparent); }'
+		+ ' .xfceiconview.view .g-iconview .g-cell.selected, .xfceiconview.view .g-iconview .g-cell.selected:hover, .xfceiconview.view .g-iconview .g-cell:active { background-color: var(--vgtk-color-theme_selected_bg_color, #5294e2); color: var(--vgtk-color-theme_selected_fg_color, #ffffff); }'
 		+ ' .xfceiconview.view .g-iconview .g-cell > span { display: flex; align-items: center; justify-content: flex-start; }'
 		+ ' .xfce-settings-manager-dialog .dialog-action-area { padding: 2px 6px 6px 6px; gap: 6px; }'
 		+ ' .xfce-settings-manager-dialog .dialog-action-area > button { min-height: 28px; min-width: 72px; padding: 4px 12px; }';

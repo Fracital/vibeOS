@@ -80,7 +80,7 @@ export class DrawingCairo implements DrawingSurface {
 	}
 	clear(x:number,y:number,w:number,h:number,c:Rgb,alpha=1):void {
 		const ctx=this.context;
-		ctx.globalAlpha=1;ctx.clearRect(x,y,w,h);
+		if(alpha<1){ctx.globalAlpha=1;ctx.clearRect(x,y,w,h);}
 		this.fillRectangle(x,y,w,h,c,alpha);
 	}
 	fillRectangle(x:number,y:number,w:number,h:number,c:Rgb,alpha=1):void {

@@ -885,20 +885,26 @@ export class XfdesktopFileIconModel extends XfdesktopIconViewModel<string, Xfdes
 		for (let start = 0; ; start += 10) {
 			const batch = pendingError === null ? unique.slice(start, start + 10) : [];
 			const infos: [GFile, GFileInfo][] = [];
-			for (const name of batch) {
+			const queried = await Promise.all(batch.map(async name => {
 				const file = gFileGetChild(this.folder, name);
 				try {
-					infos.push([file, await gFileQueryInfo(this.context, file, cancellable)]);
+					return { file, info: await gFileQueryInfo(this.context, file, cancellable), error: null as unknown };
 				} catch (error) {
-					if (gErrorMatches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) return;
+					return { file, info: null as GFileInfo | null, error };
+				}
+			}));
+			if (cancellable.isCancelled()) return;
+			for (const entry of queried) {
+				if (entry.error !== null) {
+					if (gErrorMatches(entry.error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) return;
 					// GLocalFileEnumerator skips a file removed between readdir
 					// and stat; any other error ends the listing.
-					if (gErrorMatches(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND)) continue;
-					pendingError = error;
+					if (gErrorMatches(entry.error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND)) continue;
+					pendingError = entry.error;
 					break;
 				}
+				if (entry.info !== null) infos.push([entry.file, entry.info]);
 			}
-			if (cancellable.isCancelled()) return;
 
 			if (infos.length === 0 && (pendingError !== null || start >= unique.length)) {
 				this.enumeratorCloseDone();

@@ -61,7 +61,7 @@ export function windowTitle(state:Pick<StandardViewState,'directory'|'displayNam
 	const name=full?state.fullParsedPath:state.displayName;
 	return without?name:`${name} - Thunar`;
 }
-export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(title:string)=>void|Promise<void>,openNewWindow?:(uri:string,state?:NewWindowState)=>Promise<void>):Promise<ThunarWindowProgram>{
+export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(title:string)=>void|Promise<void>,openNewWindow?:(uri:string,state?:NewWindowState)=>Promise<void>,setIcon?:(icon:string)=>void|Promise<void>):Promise<ThunarWindowProgram>{
 	const resources=await createStandardViewResources(context);
 	const {preferences:prefs,files,metadata,home,scale}=resources;
 	// thunar_window_init reads misc-use-csd once: only new windows follow it
@@ -83,7 +83,7 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 		const payload:WindowTabsState={pages:tabs.getPages().map(page=>({id:page.id,title:tabTitle(page.view.snapshot(),full)})),activeId:activeId(),showTabs:tabs.showTabs(prefs.getProperty('misc-always-show-tabs'))};
 		context.send('tabs',payload as unknown as CloneValue);
 	};
-	let sentTitle:string|undefined;
+	let sentTitle:string|undefined,sentIcon:string|undefined;
 	const updateTitle=(state:StandardViewState)=>{
 		if(!setTitle||!state.directory)return;
 		const title=windowTitle(state,prefs.getProperty<string>('misc-window-title-style'));
@@ -93,6 +93,12 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 			if(sentTitle===title)sentTitle=undefined;
 			if(!disposed)context.send('error',error instanceof Error?error.message:String(error));
 		}})();
+	};
+	// thunar_window_update_window_icon: match the window icon to the active directory's icon
+	const updateWindowIcon=(icon:string|undefined)=>{
+		if(!setIcon||!icon||icon===sentIcon)return;
+		sentIcon=icon;
+		void (async()=>{try{await setIcon(icon)}catch{if(sentIcon===icon)sentIcon=undefined;}})();
 	};
 	const sendState=(id:number,state:StandardViewState)=>{
 		context.send('tab-state',{id,state} as unknown as CloneValue);
@@ -272,6 +278,7 @@ export async function createThunarWindowWorker(context:WorkerContext,setTitle?:(
 		const directory=view?.getCurrentDirectory()??null,locationIcon=directory?await metadata.icon(directory,16,scale()).catch(()=>undefined):undefined;
 		const locationStyle=prefs.getProperty<string>('last-location-bar');
 		if(disposed||id!==generation)return;
+		updateWindowIcon(locationIcon);
 		const locationButtons=locationStyle==='ThunarLocationButtons'?await pathButtons.setCurrentDirectory(directory,visiblePathButtons):(pathButtons.clear(),[]);
 		if(disposed||id!==generation)return;
 		const state:WindowSettings={menubar:prefs.getProperty('last-menubar-visible'),statusbar:prefs.getProperty('last-statusbar-visible'),showHidden:prefs.getProperty('last-show-hidden'),separator:prefs.getProperty('last-separator-position'),toolbar:prefs.getProperty('last-toolbar-items'),smallIcons,shortcutIconSize:Number(prefs.getProperty<string>('shortcuts-icon-size').split('_').pop())||24,icons,toolbarIconSurfaces,toolbarIconSymbolic,locationIcon:locationIcon??'',locationStyle,locationButtons};

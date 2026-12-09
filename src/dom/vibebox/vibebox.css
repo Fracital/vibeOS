@@ -1482,48 +1482,27 @@
 }
 
 /* =========================================================================
-   In-Window Modal Dialogs (Close VM, Take Snapshot, About vibeBox)
+   VirtualBox Dialog Windows (Close VM, About vibeBox, Question / Confirm)
    ========================================================================= */
 
-.vibebox-modal-backdrop {
-	position: absolute;
-	inset: 0;
-	z-index: 20;
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	padding: 16px;
-	background: rgba(0, 0, 0, 0.48);
-}
-
-.vibebox-modal {
-	width: min(410px, 100%);
-	max-height: 100%;
+.vibebox-dialog-window,
+.vibebox-close-window {
 	display: flex;
 	flex-direction: column;
-	border: 1px solid var(--gtk-borders, #a0a0a0);
-	border-radius: 2px;
+	width: 100%;
+	height: 100%;
 	background: var(--gtk-bg, #efefef);
-	color: var(--gtk-fg, #222222);
-	box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
-	overflow: hidden;
 }
 
-.vibebox-modal-header {
-	padding: 8px 12px;
-	font-weight: 700;
-	font-size: 13px;
-	border-bottom: 1px solid var(--gtk-borders, #b8b8b8);
-	background: var(--gtk-base, #ffffff);
-}
-
-.vibebox-modal-body {
+.vibebox-dialog-body {
+	flex: 1 1 auto;
+	min-height: 0;
 	padding: 12px 14px;
 	overflow: auto;
 }
 
 .vibebox-modal-lead {
-	margin: 0 0 10px;
+	margin: 0 0 8px;
 	font-size: 12px;
 }
 
@@ -1598,14 +1577,6 @@
 	background: var(--gtk-bg, #efefef);
 }
 
-.vibebox-modal.vibebox-modal-about {
-	width: min(460px, 100%);
-}
-
-.vibebox-modal.vibebox-modal-about .vibebox-modal-body {
-	padding: 0;
-}
-
 .vibebox-about-dialog {
 	display: flex;
 	flex-direction: column;
@@ -1668,11 +1639,24 @@
 }
 
 .vibebox-about-copy {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
 	margin: 0;
-	padding: 12px 16px;
+	padding: 14px 18px;
 	font-size: 11.5px;
 	line-height: 1.45;
 	color: var(--gtk-fg, #222222);
+	flex: 1 1 auto;
+}
+
+.vibebox-about-copy-line,
+.vibebox-about-license {
+	margin: 0;
+}
+
+.vibebox-about-license {
+	opacity: 0.82;
 }
 
 /* VirtualBox Confirmation / Warning Dialogs */
@@ -1687,8 +1671,8 @@
 .vibebox-confirm-body {
 	display: flex;
 	align-items: flex-start;
-	gap: 14px;
-	padding: 14px 16px;
+	gap: 12px;
+	padding: 12px 14px;
 	flex: 1 1 auto;
 	min-height: 0;
 	overflow: auto;
@@ -1706,7 +1690,7 @@
 	min-width: 0;
 	display: flex;
 	flex-direction: column;
-	gap: 8px;
+	gap: 6px;
 }
 
 .vibebox-confirm-msg {

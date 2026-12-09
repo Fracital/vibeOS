@@ -184,27 +184,37 @@ export async function startTerminal(host:NativePortHost,ctx:NativePortContext):P
 	delete env.DESKTOP_STARTUP_ID;
 
 	const preferences=new TerminalPreferences(services.xfconf.channel('xfce4-terminal'));
-	await preferences.init(services.xfconf.listChannels?.bind(services.xfconf),services.fs,env);
-	const ids=await processIds(services,ctx.pid);
+	const [,ids,cwd]=await Promise.all([
+		preferences.init(services.xfconf.listChannels?.bind(services.xfconf),services.fs,env),
+		processIds(services,ctx.pid),
+		currentDir(services,env),
+	]);
 	let service:TerminalGdbusService|undefined,servicePeer:DBusPeer|undefined;
+	let cachedLoginShell:Promise<string|undefined>|undefined;
 	const pty=services.pty;
 	const screens:ScreenServices={
 		pty:pty??{spawn:()=>Promise.reject(Error('The guest PTY service is not available'))},
 		env,pid:ctx.pid,
-		identity:async()=>({env,...ids,loginShell:await loginShell(services,ids.uid),executable:async path=>{
+		identity:async()=>({env,...ids,loginShell:await (cachedLoginShell??=loginShell(services,ids.uid)),executable:async path=>{
 			try{const info=await services.fs.stat(path);return !info.directory&&(info.executable??Boolean((info.mode??0)&0o111));}catch{return false;}
 		}}),
-		preferences:async()=>({
-			commandLoginShell:Boolean(await preferences.get('command-login-shell')),
-			runCustomCommand:Boolean(await preferences.get('run-custom-command')),
-			customCommand:await preferences.get('custom-command') as string|null,
-		}),
+		preferences:async()=>{
+			const [commandLoginShell,runCustomCommand,customCommand]=await Promise.all([
+				preferences.get('command-login-shell'),
+				preferences.get('run-custom-command'),
+				preferences.get('custom-command'),
+			]);
+			return {
+				commandLoginShell:Boolean(commandLoginShell),
+				runCustomCommand:Boolean(runCustomCommand),
+				customCommand:customCommand as string|null,
+			};
+		},
 		readlink:services.fs.readlink?.bind(services.fs),
 		readFile:path=>services.fs.readFile(path),
 		signal:(pid,signal)=>services.processes.signal(pid,signal),
 	};
 	const windows=keyedWindowHost(host,ctx);
-	const cwd=await currentDir(services,env);
 	// xfconf_channel_get ("xsettings"): terminal_screen_update_font reads
 	// /Gtk/MonospaceFontName when font-use-system is set
 	const xsettings=services.xfconf.channel('xsettings');
@@ -216,11 +226,17 @@ export async function startTerminal(host:NativePortHost,ctx:NativePortContext):P
 		}catch{return null;}
 	};
 	let hostName:Promise<string>|undefined;
-	const windowProcess=async()=>({
-		hostName:await (hostName??=gGetHostName(services)),
-		locale:setlocaleMessages(env),
-		systemMonospaceFont:await systemMonospaceFont(),
-	});
+	const windowProcess=async()=>{
+		const [resolvedHostName,resolvedMonoFont]=await Promise.all([
+			hostName??=gGetHostName(services),
+			systemMonospaceFont(),
+		]);
+		return {
+			hostName:resolvedHostName,
+			locale:setlocaleMessages(env),
+			systemMonospaceFont:resolvedMonoFont,
+		};
+	};
 	let fontHandler:number|undefined;
 	const newApp=async()=>{
 		const app=newTerminalApp();
@@ -260,17 +276,20 @@ export async function startTerminal(host:NativePortHost,ctx:NativePortContext):P
 	if(options.show_preferences){
 		// load the AccelMap for the XfceShortcutsEditor, then run the dialog
 		const app=await newApp();
-		await app.loadAccels();
 		if(!host.openKeyedView)throw Error('xfce4-terminal --preferences needs NativePortHost.openKeyedView');
-		await host.openKeyedView('preferences',{title:'Terminal Preferences',desktopId:'xfce4-terminal.desktop',iconName:'org.xfce.terminal',resizable:true});
-		ctx.sendView?.('preferences','preferences',{values:await preferences.snapshot() as Record<string,CloneValue>});
+		const [,values]=await Promise.all([
+			app.loadAccels(),
+			preferences.snapshot(),
+			host.openKeyedView('preferences',{title:'Terminal Preferences',desktopId:'xfce4-terminal.desktop',iconName:'org.xfce.terminal',resizable:true}),
+		]);
+		ctx.sendView?.('preferences','preferences',{values:values as Record<string,CloneValue>});
 		ctx.sendView?.('preferences','accels',{map:app.accelMap.map()});
 		ctx.sendView?.('preferences','preferences-dialog-open',{showDropDown:true,dropDown:false,env:{...env}});
 		return handle(app);
 	}
 
 	// a copy of the standard arguments with our additional stuff
-	const nargv=[ctx.argv[0]??PACKAGE_NAME,'--default-working-directory',await currentDir(services,env)];
+	const nargv=[ctx.argv[0]??PACKAGE_NAME,'--default-working-directory',cwd];
 	if(startupId!==undefined)nargv.push('--startup-id='+startupId);
 	nargv.push('--default-display='+(env.DISPLAY??''));
 	nargv.push(...ctx.argv.slice(1));
@@ -297,7 +316,7 @@ export async function startTerminal(host:NativePortHost,ctx:NativePortContext):P
 	}
 
 	const app=await newApp();
-	if(!disableServer){
+	const registerService=disableServer?Promise.resolve():(async()=>{
 		try{
 			servicePeer=await host.connectDBus();
 			service=await terminalGdbusRegisterService(app,servicePeer,message=>host.readDBusBody(message),ids.uid,env);
@@ -305,9 +324,10 @@ export async function startTerminal(host:NativePortHost,ctx:NativePortContext):P
 			servicePeer?.close();servicePeer=undefined;
 			console.warn('Unable to register terminal service: '+(error instanceof Error?error.message:String(error)));
 		}
-	}
-	try{await app.process(nargv);}
+	})();
+	try{await Promise.all([registerService,app.process(nargv)]);}
 	catch(error){
+		await registerService;
 		// parsing one of the arguments failed; the runtime disposes the app
 		const failed=exited(1,PACKAGE_NAME+': '+(error instanceof Error?error.message:String(error))+'\n');
 		return {...handle(app),exited:failed.exited};

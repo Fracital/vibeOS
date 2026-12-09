@@ -56,28 +56,49 @@ export class ThunarShortcutsModel {
 		const generation=++this.generation,home=this.env.HOME??'/home/user';
 		const hidden=new Set(this.prefs.getProperty<string[]|null>('hidden-bookmarks')??[]);
 		const size=Number(this.prefs.getProperty<string>('shortcuts-icon-size').split('_').pop())||24;
+		const scale=this.scale();
+		type Spec={group:ShortcutGroup;uri:string;label?:string;icon?:string;tooltip:string};
+		type Resolved={spec:Spec;file:ThunarFile;iconUrl:string};
+		const resolve=async(spec:Spec):Promise<Resolved|null>=>{
+			const file=await this.files.getForUri(spec.uri).catch(()=>null);
+			if(!file)return null;
+			const iconUrl=hidden.has(file.uri)
+				?''
+				:(spec.icon?(await this.icons.lookup(spec.icon,size,scale).catch(()=>undefined))?.url:await this.metadata.icon(file,size,scale).catch(()=>undefined))??'';
+			return {spec,file,iconUrl};
+		};
+		const homeSpec:Spec={group:'places-default',uri:localLocation(home).uri,icon:'go-home',tooltip:'Open the home folder'};
+		const fsSpec:Spec={group:'devices-filesystem',uri:'file:///',label:'File System',icon:'drive-harddisk',tooltip:'Browse the file system'};
+		const [homeResolved,fsResolved,specialDirs,bookmarks]=await Promise.all([
+			resolve(homeSpec),
+			resolve(fsSpec),
+			this.metadata.getSpecialDirs(),
+			this.fs.readFile(this.bookmarkPath).then(data=>parseBookmarks(new TextDecoder().decode(data))).catch(()=>[]),
+		]);
+		const desktop=specialDirs.get('DESKTOP');
+		const extraSpecs:Spec[]=[
+			...(desktop&&desktop!==home?[{group:'places-default' as const,uri:localLocation(desktop).uri,tooltip:'Open the desktop folder'}]:[]),
+			...bookmarks.map(entry=>({group:'places-bookmarks' as const,uri:entry.uri,label:entry.label,tooltip:''})),
+		];
+		const extraResolved=await Promise.all(extraSpecs.map(resolve));
+		if(this.disposed||generation!==this.generation)return;
 		const placeRows:Shortcut[]=[],deviceRows:Shortcut[]=[],modelFiles=new Set<ThunarFile>();
 		// thunar_shortcuts_model_shortcut_places, _devices and _network order
 		// the rows by group; only the Network header remains without GVfs
 		const allRows:ShortcutVisibilityRow[]=[{group:'places-header',name:'Places',visible:true,uri:''}];
-		const add=async(rows:Shortcut[],group:ShortcutGroup,uri:string,label?:string,icon?:string,tooltip='')=>{
-			const file=await this.files.getForUri(uri).catch(()=>null);
-			if(!file)return;
+		const append=(rows:Shortcut[],item:Resolved|null)=>{
+			if(!item)return;
+			const {spec,file,iconUrl}=item;
 			modelFiles.add(file);
-			allRows.push({group,name:label??file.displayName,visible:!hidden.has(file.uri),uri:file.uri});
+			allRows.push({group:spec.group,name:spec.label??file.displayName,visible:!hidden.has(file.uri),uri:file.uri});
 			if(hidden.has(file.uri)||rows.some(row=>row.uri===file.uri))return;
-			const iconUrl=icon?(await this.icons.lookup(icon,size,this.scale()).catch(()=>undefined))?.url:await this.metadata.icon(file,size,this.scale()).catch(()=>undefined);
-			rows.push({label:label??file.displayName,uri:file.uri,iconUrl:iconUrl??'',tooltip,group});
+			rows.push({label:spec.label??file.displayName,uri:file.uri,iconUrl,tooltip:spec.tooltip,group:spec.group});
 		};
-		await add(placeRows,'places-default',localLocation(home).uri,undefined,'go-home','Open the home folder');
-		const desktop=(await this.metadata.getSpecialDirs()).get('DESKTOP');
-		if(desktop&&desktop!==home)await add(placeRows,'places-default',localLocation(desktop).uri,undefined,undefined,'Open the desktop folder');
-		const bookmarks=await this.fs.readFile(this.bookmarkPath).then(data=>parseBookmarks(new TextDecoder().decode(data))).catch(()=>[]);
-		for(const entry of bookmarks)await add(placeRows,'places-bookmarks',entry.uri,entry.label);
+		append(placeRows,homeResolved);
+		for(const item of extraResolved)append(placeRows,item);
 		allRows.push({group:'devices-header',name:'Devices',visible:true,uri:''});
-		await add(deviceRows,'devices-filesystem','file:///','File System','drive-harddisk','Browse the file system');
+		append(deviceRows,fsResolved);
 		allRows.push({group:'network-header',name:'Network',visible:true,uri:''});
-		if(this.disposed||generation!==this.generation)return;
 		this.allRows=allRows;
 		const previous=this.fileRetentions;
 		this.fileRetentions=[...modelFiles].map(file=>this.files.retain(file));

@@ -796,6 +796,36 @@ const bootstrap = async (): Promise<VibeKernel> => {
 		'/etc/passwd',
 		'root:x:0:0:root:/root:/bin/sh\nuser:x:1000:1000:user:' + KERNEL_HOME + ':' + KERNEL_SHELL + '\n'
 	);
+	const standardEtcFiles: readonly [string, string][] = [
+		[
+			'/etc/os-release',
+			'NAME="vibeOS"\nID=vibeos\nVERSION="0.1.0"\nVERSION_ID="0.1.0"\nPRETTY_NAME="vibeOS 0.1.0"\nHOME_URL="https://vibeos.fracit.al"\nANSI_COLOR="38;2;82;148;226"\n',
+		],
+		[
+			'/etc/lsb-release',
+			'DISTRIB_ID=vibeOS\nDISTRIB_RELEASE=0.1.0\nDISTRIB_DESCRIPTION="vibeOS 0.1.0"\n',
+		],
+		['/etc/hostname', 'vibeos\n'],
+		[
+			'/etc/hosts',
+			'127.0.0.1\tlocalhost vibeos\n::1\t\tlocalhost ip6-localhost ip6-loopback\n',
+		],
+		['/etc/group', 'root:x:0:\nwheel:x:10:user\nusers:x:100:user\nuser:x:1000:\n'],
+		['/etc/shells', '/bin/sh\n/bin/dsh\n/bin/dash\n'],
+		['/etc/issue', 'vibeOS 0.1.0 \\n \\l\n\n'],
+		['/etc/motd', 'Welcome to vibeOS 0.1.0 (Xfce 4.20)\n'],
+		['/etc/profile', 'export PATH=/usr/local/bin:/usr/bin:/bin\nexport HOME=' + KERNEL_HOME + '\n'],
+		[
+			'/etc/fstab',
+			'rootfs\t/\ttmpfs\tdefaults\t0 0\nproc\t/proc\tproc\tdefaults\t0 0\nsysfs\t/sys\tsysfs\tdefaults\t0 0\ntmpfs\t/tmp\ttmpfs\tdefaults\t0 0\n',
+		],
+	];
+	await Promise.all([
+		...standardEtcFiles.map(([filePath, content]) => fs.writeFile(filePath, content)),
+		...['/var/log', '/var/tmp', '/var/run', '/opt', '/mnt', '/media', '/root', '/srv', '/usr/local/bin'].map((dir) =>
+			fs.mkdir(dir, { recursive: true })
+		),
+	]);
 	await fs.mkdir(KERNEL_WORKSPACE, { recursive: true });
 	await fs.mkdir(KERNEL_HOME + '/Desktop', { recursive: true });
 	const knownHostsFile = KERNEL_HOME + '/.ssh/known_hosts';

@@ -533,7 +533,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 	{"key":"gentleos16","name":"GentleOS/16","group":"Hobby & Retro OS","osFamily":"other","osLabel":"GentleOS/16","description":"Official copy.sh/v86 profile: GentleOS/16 (https://github.com/luke8086/gentleos)","memoryMb":64,"vgaMemoryMb":8,"bootOrder":["fda","hda","cdrom"],"storage":{"fda":{"kind":"fda","source":"remote","label":"gentleos16-fd1440.img","url":"https://i.copy.sh/gentleos16-fd1440.img","size":1474560}}},
 	{"key":"gentleos32","name":"GentleOS/32","group":"Hobby & Retro OS","osFamily":"other","osLabel":"GentleOS/32","description":"Official copy.sh/v86 profile: GentleOS/32 (https://github.com/luke8086/gentleos32)","memoryMb":64,"vgaMemoryMb":8,"bootOrder":["hda","cdrom","fda"],"storage":{"hda":{"kind":"hda","source":"remote","label":"gentleos32-disk.img","url":"https://i.copy.sh/gentleos32-disk.img","size":8388608,"async":false}}},
 	{"key":"windows2","name":"Windows 2.03","group":"Windows","osFamily":"win2k","osLabel":"Windows 2.03","description":"Official copy.sh/v86 profile: Windows 2.03","memoryMb":64,"vgaMemoryMb":8,"bootOrder":["hda","cdrom","fda"],"storage":{"hda":{"kind":"hda","source":"remote","label":"windows2.img","url":"https://i.copy.sh/windows2.img","size":4177920,"async":false}}},
-	{"key":"linux4","name":"Linux","group":"Linux","osFamily":"linux","osLabel":"Linux","description":"Official copy.sh/v86 profile: Linux","memoryMb":64,"vgaMemoryMb":8,"bootOrder":["cdrom","hda","fda"],"storage":{"cdrom":{"kind":"cdrom","source":"remote","label":"linux4.iso","url":"https://i.copy.sh/linux4.iso","size":7731200,"async":false}}},
+	{"key":"linux4","name":"Linux 4","group":"Linux","osFamily":"linux","osLabel":"Linux 4","description":"Official copy.sh/v86 profile: Linux 4","memoryMb":64,"vgaMemoryMb":8,"bootOrder":["cdrom","hda","fda"],"storage":{"cdrom":{"kind":"cdrom","source":"remote","label":"linux4.iso","url":"https://i.copy.sh/linux4.iso","size":7731200,"async":false}}},
 	{"key":"basiclinux","name":"BasicLinux","group":"Linux","osFamily":"linux","osLabel":"BasicLinux","description":"Official copy.sh/v86 profile: BasicLinux","memoryMb":64,"vgaMemoryMb":8,"bootOrder":["hda","cdrom","fda"],"storage":{"hda":{"kind":"hda","source":"remote","label":"bl3-5.img","url":"https://i.copy.sh/bl3-5.img","size":104857600,"async":false}}},
 	{"key":"xpud","name":"xPUD","group":"Linux","osFamily":"linux","osLabel":"xPUD","description":"Official copy.sh/v86 profile: xPUD","memoryMb":256,"vgaMemoryMb":8,"bootOrder":["cdrom","hda","fda"],"storage":{"cdrom":{"kind":"cdrom","source":"remote","label":"xpud-0.9.2.iso","url":"https://i.copy.sh/xpud-0.9.2.iso","size":67108864,"async":false}}},
 	{"key":"elks","name":"ELKS","group":"Linux","osFamily":"linux","osLabel":"ELKS","description":"Official copy.sh/v86 profile: ELKS (https://github.com/ghaerr/elks)","memoryMb":64,"vgaMemoryMb":8,"bootOrder":["hda","cdrom","fda"],"storage":{"hda":{"kind":"hda","source":"remote","label":"elks-hd32-fat.img","url":"https://i.copy.sh/elks-hd32-fat.img","size":32514048,"async":false}}},
@@ -558,7 +558,6 @@ const PRESET_SEEDS: PresetSeed[] = [
 	{"key":"windowsnt4","name":"Windows NT 4.0","group":"Windows","osFamily":"win2k","osLabel":"Windows NT 4.0","description":"Official copy.sh/v86 profile: Windows NT 4.0","memoryMb":512,"vgaMemoryMb":8,"bootOrder":["hda","cdrom","fda"],"storage":{"hda":{"kind":"hda","source":"remote","label":"winnt4_noacpi/.img","url":"https://i.copy.sh/winnt4_noacpi/.img","size":523837440,"async":true,"fixedChunkSize":262144,"useParts":true}}},
 	{"key":"windowsnt35","name":"Windows NT 3.51","group":"Windows","osFamily":"win2k","osLabel":"Windows NT 3.51","description":"Official copy.sh/v86 profile: Windows NT 3.51","memoryMb":256,"vgaMemoryMb":8,"bootOrder":["hda","cdrom","fda"],"storage":{"hda":{"kind":"hda","source":"remote","label":"windowsnt351-v2/.img","url":"https://i.copy.sh/windowsnt351-v2/.img","size":163577856,"async":true,"fixedChunkSize":262144,"useParts":true}}},
 	{"key":"windowsnt3","name":"Windows NT 3.1","group":"Windows","osFamily":"win2k","osLabel":"Windows NT 3.1","description":"Official copy.sh/v86 profile: Windows NT 3.1","memoryMb":256,"vgaMemoryMb":8,"bootOrder":["hda","cdrom","fda"],"storage":{"hda":{"kind":"hda","source":"remote","label":"winnt31/.img","url":"https://i.copy.sh/winnt31/.img","size":91226112,"async":true,"fixedChunkSize":262144,"useParts":true}}},
-	{"key":"windows30-old","name":"Windows 3.0","group":"Windows","osFamily":"win2k","osLabel":"Windows 3.0","description":"Official copy.sh/v86 profile: Windows 3.0","memoryMb":64,"vgaMemoryMb":8,"bootOrder":["cdrom","hda","fda"],"storage":{"cdrom":{"kind":"cdrom","source":"remote","label":"Win30.iso","url":"https://i.copy.sh/Win30.iso","size":7774208,"async":false}}},
 	{"key":"windows30","name":"Windows 3.0","group":"Windows","osFamily":"win2k","osLabel":"Windows 3.0","description":"Official copy.sh/v86 profile: Windows 3.0","memoryMb":128,"vgaMemoryMb":8,"bootOrder":["hda","cdrom","fda"],"storage":{"hda":{"kind":"hda","source":"remote","label":"windows30.img","url":"https://i.copy.sh/windows30.img","size":25165824,"async":false}}},
 	{"key":"tilck","name":"Tilck","group":"Hobby & Retro OS","osFamily":"other","osLabel":"Tilck","description":"Official copy.sh/v86 profile: Tilck (https://github.com/vvaltchev/tilck)","memoryMb":128,"vgaMemoryMb":8,"bootOrder":["hda","cdrom","fda"],"storage":{"hda":{"kind":"hda","source":"remote","label":"tilck.img","url":"https://i.copy.sh/tilck.img","size":37748736,"async":false}}},
 	{"key":"sanos","name":"Sanos","group":"Hobby & Retro OS","osFamily":"other","osLabel":"Sanos","description":"Official copy.sh/v86 profile: Sanos (http://www.jbox.dk/sanos/)","memoryMb":128,"vgaMemoryMb":8,"bootOrder":["hda","cdrom","fda"],"storage":{"hda":{"kind":"hda","source":"remote","label":"sanos-flp.img","url":"https://i.copy.sh/sanos-flp.img","size":1474560,"async":false}}},
@@ -614,7 +613,7 @@ const PRESET_SEEDS: PresetSeed[] = [
 	{"key":"vanadium","name":"Vanadium OS","group":"Hobby & Retro OS","osFamily":"other","osLabel":"Vanadium OS","description":"Official copy.sh/v86 profile: Vanadium OS (https://www.durlej.net/software.html)","memoryMb":64,"vgaMemoryMb":8,"bootOrder":["cdrom","hda","fda"],"storage":{"cdrom":{"kind":"cdrom","source":"remote","label":"vanadiumos.iso","url":"https://i.copy.sh/vanadiumos.iso","size":8388608,"async":false}}},
 	{"key":"xenus","name":"XENUS","group":"Hobby & Retro OS","osFamily":"other","osLabel":"XENUS","description":"Official copy.sh/v86 profile: XENUS (https://www.durlej.net/xenus/)","memoryMb":64,"vgaMemoryMb":8,"bootOrder":["hda","cdrom","fda"],"storage":{"hda":{"kind":"hda","source":"remote","label":"xenushdd.img","url":"https://i.copy.sh/xenushdd.img","size":52428800,"async":false}}},
 	{"key":"mojo","name":"Mojo OS","group":"Hobby & Retro OS","osFamily":"other","osLabel":"Mojo OS","description":"Official copy.sh/v86 profile: Mojo OS (https://archiveos.org/mojoos/)","memoryMb":64,"vgaMemoryMb":8,"bootOrder":["cdrom","hda","fda"],"storage":{"cdrom":{"kind":"cdrom","source":"remote","label":"mojo-0.2.2.iso","url":"https://i.copy.sh/mojo-0.2.2.iso","size":4048896,"async":false}}},
-	{"key":"bsdos","name":"BSD/OS","group":"DOS","osFamily":"dos","osLabel":"BSD/OS","description":"Official copy.sh/v86 profile: BSD/OS (https://en.wikipedia.org/wiki/BSD/OS)","memoryMb":128,"vgaMemoryMb":8,"bootOrder":["hda","cdrom","fda"],"storage":{"hda":{"kind":"hda","source":"remote","label":"bsdos43/.img.zst","url":"https://i.copy.sh/bsdos43/.img.zst","size":1073741824,"async":true,"fixedChunkSize":1048576,"useParts":true}},"stateImageUrl":"https://i.copy.sh/bsdos43_state.bin"},
+	{"key":"bsdos","name":"BSD/OS","group":"BSD & Unix","osFamily":"freebsd","osLabel":"BSD/OS","description":"Official copy.sh/v86 profile: BSD/OS (https://en.wikipedia.org/wiki/BSD/OS)","memoryMb":128,"vgaMemoryMb":8,"bootOrder":["hda","cdrom","fda"],"storage":{"hda":{"kind":"hda","source":"remote","label":"bsdos43/.img.zst","url":"https://i.copy.sh/bsdos43/.img.zst","size":1073741824,"async":true,"fixedChunkSize":1048576,"useParts":true}},"stateImageUrl":"https://i.copy.sh/bsdos43_state.bin"},
 	{"key":"asuro","name":"Asuro","group":"Hobby & Retro OS","osFamily":"other","osLabel":"Asuro","description":"Official copy.sh/v86 profile: Asuro (https://asuro.xyz/)","memoryMb":64,"vgaMemoryMb":8,"bootOrder":["cdrom","hda","fda"],"storage":{"cdrom":{"kind":"cdrom","source":"remote","label":"asuro.iso","url":"https://i.copy.sh/asuro.iso","size":5361664,"async":false}}},
 ];
 
@@ -717,17 +716,26 @@ export class VibeBoxStore {
 			const parsed = JSON.parse(raw) as Partial<PersistedPayload>;
 			if (parsed && parsed.version === 1 && Array.isArray(parsed.vms) && parsed.vms.length > 0) {
 				const defaultById = new Map(defaults.map((d) => [d.id, d]));
-				const loaded = parsed.vms.map((vm) => {
+				const seenIds = new Set<string>();
+				const loaded: VmConfig[] = [];
+				for (const vm of parsed.vms) {
 					const norm = this.normalizeVm(vm);
+					if (norm.id === 'windows30-old' || seenIds.has(norm.id)) continue;
+					seenIds.add(norm.id);
 					const def = defaultById.get(norm.id);
-					if (def && (norm.group === 'Systems' || norm.group === 'Games')) {
+					if (def && (norm.group === 'Systems' || norm.group === 'Games' || (norm.id === 'bsdos' && norm.group === 'DOS'))) {
 						norm.group = def.group;
 					}
-					return norm;
-				});
-				const existingIds = new Set(loaded.map((vm) => vm.id));
+					if (def && norm.id === 'linux4' && norm.name === 'Linux') {
+						norm.name = def.name;
+					}
+					loaded.push(norm);
+				}
 				for (const def of defaults) {
-					if (!existingIds.has(def.id)) loaded.push(def);
+					if (!seenIds.has(def.id)) {
+						seenIds.add(def.id);
+						loaded.push(def);
+					}
 				}
 				this.vms = loaded;
 			} else {

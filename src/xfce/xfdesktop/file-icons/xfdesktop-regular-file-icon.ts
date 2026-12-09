@@ -289,19 +289,42 @@ export class XfdesktopRegularFileIcon extends XfdesktopFileIcon {
 
 	// xfdesktop-regular-file-icon.c xfdesktop_regular_file_icon_constructed
 	async constructed(): Promise<void> {
-		this.displayName = await this.getDisplayName();
+		const env = this.services.env ?? {};
+		const path = gFileGetPath(this.file);
+		let cachedBytes: Promise<Uint8Array> | null = null;
+		const readCached = (file: string): Promise<Uint8Array> => {
+			if (path !== null && file === path) {
+				cachedBytes ??= this.services.fs.readFile(path);
+				return cachedBytes;
+			}
+			return this.services.fs.readFile(file);
+		};
+		const isDesktop = isDesktopFileForTooltip(this.file, this.fileInfo);
+		const readRc = async (): Promise<Map<string, string> | null> => {
+			if (!isDesktop || path === null) return null;
+			try { return readDesktopRc(await readCached(path), locale(env), env.LANGUAGE); }
+			catch { return null; }
+		};
 
-		this.filesystemInfo_ = await this.queryFilesystemInfo();
-
-		this.isHidden = await isFileHiddenForFile(this.services, this.file, this.fileInfo);
+		const [displayName, filesystemInfo, rcfile, parentCanWrite] = await Promise.all([
+			getDisplayName(path ?? this.file, {
+				...this.fileInfo.raw, name: this.fileInfo.name, displayName: this.fileInfo.displayName, mimeType: this.fileInfo.contentType,
+			}, readCached, locale(env), env.LANGUAGE),
+			this.queryFilesystemInfo(),
+			readRc(),
+			this.canWriteParent(),
+		]);
+		this.displayName = displayName;
+		this.filesystemInfo_ = filesystemInfo;
+		this.isHidden = this.fileInfo.isHidden || this.fileInfo.isBackup || (isDesktop && isDesktopFileHidden(rcfile));
+		this.desktopComment = rcfile?.get('Comment') ?? null;
+		this.parentCanWrite = parentCanWrite;
 
 		if (this.fileInfo.fileType === 'directory') {
 			this.monitor = gFileMonitor(this.context, this.file, true);
 			this.monitor?.connect('changed', (_monitor, file: GFile, otherFile: GFile | null, event: GFileMonitorEvent) =>
 				void this.cbFolderContentsChanged(file, otherFile, event));
 		}
-
-		await this.loadFileData();
 
 		if (this.channel) {
 			xfconfGPropertyBind(this.channel, DESKTOP_ICONS_SHOW_THUMBNAILS, 'boolean', this, 'show-thumbnails');

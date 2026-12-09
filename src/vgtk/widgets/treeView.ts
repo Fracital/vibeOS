@@ -610,7 +610,8 @@ export class GtkTreeView extends GtkWidget {
 	private renderPackedCells(contents:HTMLElement,column:GtkTreeViewColumn,model:GtkTreeStore,iter:TreeIter):void{
 		for(const {renderer:r,id,expand} of column.getPackedCells()){
 			if(r.visible===false||r.visibleColumn!==undefined&&!model.get(iter,r.visibleColumn))continue;
-			const node=document.createElement(r.kind==='pixbuf'?'img':'span');
+			const iconUrl=r.kind==='pixbuf'?String(r.iconColumn!==undefined?model.get(iter,r.iconColumn)??'':r.iconUrl??''):'';
+			const node=document.createElement(r.kind==='pixbuf'&&iconUrl?'img':'span');
 			node.dataset.vgtkRendererSlot=String(id);
 			node.dataset.vgtkCellYalign=String(r.yalign??0.5);
 			node.dataset.vgtkRendererExpand=String(expand);
@@ -619,18 +620,18 @@ export class GtkTreeView extends GtkWidget {
 			node.style.paddingInline=px+'px';node.style.paddingBlock=py+'px';
 			const sensitive=this.cellSensitive(column,model,iter)&&r.sensitive!==false&&(r.sensitiveColumn===undefined||Boolean(model.get(iter,r.sensitiveColumn)));
 			if(!sensitive)markCellInsensitive(node,r.kind==='text');
-			if(node instanceof HTMLImageElement){
-				const iconUrl=String(r.iconColumn!==undefined?model.get(iter,r.iconColumn)??'':r.iconUrl??'');
+			if(r.kind==='pixbuf'){
 				const slotSize=r.size!==undefined&&r.size>0?r.size:16;
-				node.alt='';
 				node.style.width=slotSize+'px';
 				node.style.height=slotSize+'px';
-				node.style.objectFit='contain';
-				if(iconUrl){
+				if(node instanceof HTMLImageElement){
+					node.alt='';
+					node.style.objectFit='contain';
 					node.src=iconUrl;
 					paintPixbuf(node,'cell-pixbuf');
 				}else{
-					node.style.visibility='hidden';
+					node.className='g-cell-icon-slot';
+					node.style.display='inline-block';
 				}
 			}else if(r.kind==='spinner'){
 				node.className='g-spinner';node.classList.toggle('checked',r.activeColumn===undefined||Boolean(model.get(iter,r.activeColumn)));
@@ -717,7 +718,7 @@ export class GtkTreeView extends GtkWidget {
 					if(!request){
 						// Compatibility path when guest Pango is absent or markup
 						// cannot use it: measure minimum and natural separately.
-						if(!(node instanceof HTMLImageElement)&&!node.classList.contains('g-spinner')){
+						if(!(node instanceof HTMLImageElement)&&!node.classList.contains('g-spinner')&&!node.classList.contains('g-cell-icon-slot')){
 							node.style.flex='none';node.style.width='max-content';
 							const min=Math.max(0,Math.ceil(node.getBoundingClientRect().width-padding));
 							node.style.maxWidth='none';

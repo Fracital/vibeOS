@@ -148,25 +148,29 @@ export class AppearanceSettings {
 	// C 633-696. Cairo composition stays in the view; worker resolves icons
 	// for exactly the four upstream positions and the 16px forced size.
 	async loadIconThemePreview(theme: string): Promise<PreviewIcon[]> {
-		const preview: PreviewIcon[] = [];
-		for (const icon of previewIcons) {
-			const lookup = (name: string) => this.services.icons.lookup(name, 16, this.scale, {theme});
+		const lookup = (name: string) => this.services.icons.lookup(name, 16, this.scale, {theme});
+		const results = await Promise.all(previewIcons.map(async icon => {
 			const result = await lookup(icon.name) ?? await lookup('image-missing');
-			if (result) preview.push({x: icon.x, y: icon.y, url: result.url});
-		}
-		return preview;
+			return result ? {x: icon.x, y: icon.y, url: result.url} : undefined;
+		}));
+		return results.filter((item): item is PreviewIcon => item !== undefined);
 	}
 
 	// C 698-818.
 	async handleIconTheme(path: string, checkList: Set<string>): Promise<ThemeRow | undefined> {
 		const file = path.slice(path.lastIndexOf('/') + 1);
+		if (checkList.has(file)) return;
 		const index = await this.readIndex(path + '/index.theme', 'Icon Theme');
 		if (!index || checkList.has(file) || !index.has('Directories') || /^true$/i.test(index.get('Hidden') ?? '')) return;
 		checkList.add(file);
 		const themeName = index.get('Name') ?? file;
 		const themeComment = index.get('Comment') ?? '';
+		const [hasCache, preview] = await Promise.all([
+			this.isRegular(path + '/icon-theme.cache'),
+			this.loadIconThemePreview(file),
+		]);
 		let comment = '';
-		if (!await this.isRegular(path + '/icon-theme.cache')) {
+		if (!hasCache) {
 			comment = 'Warning: this icon theme has no cache file. You can create this by running gtk-update-icon-cache -f -t ' + path + '/ in a terminal emulator.';
 		} else if (file === 'Adwaita' || file === 'HighContrast') {
 			comment = 'Warning: this icon theme is incomplete. Some icons will be missing.';
@@ -174,22 +178,61 @@ export class AppearanceSettings {
 			comment = 'Warning: this icon theme is incomplete. It only provides a base set of icons from which other themes can inherit.';
 		}
 		return {name: file, displayName: themeName, description: themeComment, comment,
-			warning: comment !== '', preview: await this.loadIconThemePreview(file)};
+			warning: comment !== '', preview};
 	}
 
 	// C 899-944: guest resource dirs instead of GFile enumerators/threadpool.
 	async appearanceSettingsLoadIconThemes(): Promise<void> {
 		const generation = ++this.iconGeneration;
-		const active = await this.xsettingsChannel.getProperty<string>('/Net/IconThemeName', 'Rodent') ?? 'Rodent';
-		const rows: ThemeRow[] = [];
-		const checkList = new Set<string>();
-		for (const dir of this.resourceDirs('icons')) {
-			for (const file of await this.readDir(dir)) {
-				if (this.disposed || generation !== this.iconGeneration) return;
-				const row = await this.handleIconTheme(dir + '/' + file, checkList);
-				if (row) rows.push(row);
+		const dirs = this.resourceDirs('icons');
+		const [activeRaw, listings] = await Promise.all([
+			this.xsettingsChannel.getProperty<string>('/Net/IconThemeName', 'Rodent'),
+			Promise.all(dirs.map(dir => this.readDir(dir).then(files => ({dir, files})))),
+		]);
+		const active = activeRaw ?? 'Rodent';
+		if (this.disposed || generation !== this.iconGeneration) return;
+		const candidates: string[] = [];
+		const seenNames = new Set<string>();
+		for (const {dir, files} of listings) {
+			for (const file of files) {
+				if (seenNames.has(file)) continue;
+				candidates.push(dir + '/' + file);
 			}
 		}
+		// Deduplicate across search dirs in resourceDirs precedence order after
+		// checking index.theme validity in parallel.
+		const checkList = new Set<string>();
+		const resolved = await Promise.all(candidates.map(async path => {
+			const file = path.slice(path.lastIndexOf('/') + 1);
+			const index = await this.readIndex(path + '/index.theme', 'Icon Theme');
+			if (!index || !index.has('Directories') || /^true$/i.test(index.get('Hidden') ?? '')) return undefined;
+			return {path, file, index};
+		}));
+		if (this.disposed || generation !== this.iconGeneration) return;
+		const unique: {path: string; file: string; index: Map<string, string>}[] = [];
+		for (const entry of resolved) {
+			if (!entry || checkList.has(entry.file)) continue;
+			checkList.add(entry.file);
+			unique.push(entry);
+		}
+		const rows = await Promise.all(unique.map(async ({path, file, index}) => {
+			const themeName = index.get('Name') ?? file;
+			const themeComment = index.get('Comment') ?? '';
+			const [hasCache, preview] = await Promise.all([
+				this.isRegular(path + '/icon-theme.cache'),
+				this.loadIconThemePreview(file),
+			]);
+			let comment = '';
+			if (!hasCache) {
+				comment = 'Warning: this icon theme has no cache file. You can create this by running gtk-update-icon-cache -f -t ' + path + '/ in a terminal emulator.';
+			} else if (file === 'Adwaita' || file === 'HighContrast') {
+				comment = 'Warning: this icon theme is incomplete. Some icons will be missing.';
+			} else if (file === 'gnome' || file === 'hicolor') {
+				comment = 'Warning: this icon theme is incomplete. It only provides a base set of icons from which other themes can inherit.';
+			}
+			return {name: file, displayName: themeName, description: themeComment, comment,
+				warning: comment !== '', preview} satisfies ThemeRow;
+		}));
 		if (this.disposed || generation !== this.iconGeneration) return;
 		this.iconThemes = rows.sort((a, b) => a.displayName.localeCompare(b.displayName));
 		this.selectedIconTheme = this.iconThemes.find(row => row.name === active)?.name;
@@ -198,28 +241,44 @@ export class AppearanceSettings {
 
 	// C 946-1115.
 	async appearanceSettingsLoadUiThemes(): Promise<void> {
-		const active = await this.xsettingsChannel.getProperty<string>('/Net/ThemeName', 'Default') ?? 'Default';
-		const rows: ThemeRow[] = [];
-		const checkList = new Set<string>();
-		for (const dir of this.resourceDirs('themes')) {
-			for (const file of await this.readDir(dir)) {
-				if (this.disposed) return;
-				const root = dir + '/' + file;
-				if (!await this.exists(root + '/gtk-3.0/gtk.css') || checkList.has(file)) continue;
-				checkList.add(file);
-				const index = await this.readIndex(root + '/index.theme');
-				const themeName = index?.get('Name') ?? file;
-				const hasGtk2 = await this.exists(root + '/gtk-2.0/gtkrc');
-				const hasXfwm4 = await this.exists(root + '/xfwm4/themerc');
-				const hasNotifyd = await this.exists(root + '/xfce-notify-4.0/gtk.css');
-				let description = 'Gtk3';
-				if (hasGtk2) description += ', Gtk2';
-				if (hasXfwm4) description += ', Xfwm4';
-				if (hasNotifyd) description += ', Xfce4-notifyd';
-				rows.push({name: file, displayName: themeName, description, comment: index?.get('Comment') ?? '',
-					warning: !hasXfwm4, preview: []});
-			}
+		const dirs = this.resourceDirs('themes');
+		const [activeRaw, listings] = await Promise.all([
+			this.xsettingsChannel.getProperty<string>('/Net/ThemeName', 'Default'),
+			Promise.all(dirs.map(dir => this.readDir(dir).then(files => ({dir, files})))),
+		]);
+		const active = activeRaw ?? 'Default';
+		if (this.disposed) return;
+		const candidates: {file: string; root: string}[] = [];
+		for (const {dir, files} of listings) {
+			for (const file of files) candidates.push({file, root: dir + '/' + file});
 		}
+		const checked = await Promise.all(candidates.map(async ({file, root}) => {
+			if (!await this.exists(root + '/gtk-3.0/gtk.css')) return undefined;
+			return {file, root};
+		}));
+		if (this.disposed) return;
+		const checkList = new Set<string>();
+		const unique: {file: string; root: string}[] = [];
+		for (const item of checked) {
+			if (!item || checkList.has(item.file)) continue;
+			checkList.add(item.file);
+			unique.push(item);
+		}
+		const rows = await Promise.all(unique.map(async ({file, root}) => {
+			const [index, hasGtk2, hasXfwm4, hasNotifyd] = await Promise.all([
+				this.readIndex(root + '/index.theme'),
+				this.exists(root + '/gtk-2.0/gtkrc'),
+				this.exists(root + '/xfwm4/themerc'),
+				this.exists(root + '/xfce-notify-4.0/gtk.css'),
+			]);
+			const themeName = index?.get('Name') ?? file;
+			let description = 'Gtk3';
+			if (hasGtk2) description += ', Gtk2';
+			if (hasXfwm4) description += ', Xfwm4';
+			if (hasNotifyd) description += ', Xfce4-notifyd';
+			return {name: file, displayName: themeName, description, comment: index?.get('Comment') ?? '',
+				warning: !hasXfwm4, preview: []} satisfies ThemeRow;
+		}));
 		if (this.disposed) return;
 		this.uiThemes = rows.sort((a, b) => a.displayName.localeCompare(b.displayName));
 		this.selectedUiTheme = this.uiThemes.find(row => row.name === active)?.name;
@@ -254,19 +313,27 @@ export class AppearanceSettings {
 	// C 1558-1824: worker side of xfconf_g_property_bind.
 	async appearanceSettingsDialogConfigureWidgets(): Promise<void> {
 		// g_find_program_in_path("xfwm4"): use guest PATH and executable metadata.
-		for (const dir of (this.services.env.PATH ?? '/usr/local/bin:/usr/bin:/bin').split(':')) {
-			if (!dir.startsWith('/')) continue;
-			try {
-				const stat = await this.services.fs.stat(dir + '/xfwm4');
-				if (!stat.directory && stat.executable === true) { this.syncVisible = true; break; }
-			} catch { /* try the next directory */ }
-		}
+		const pathDirs = (this.services.env.PATH ?? '/usr/local/bin:/usr/bin:/bin').split(':').filter(dir => dir.startsWith('/'));
+		const bindingPaths = Object.keys(bindings) as BindingPath[];
+		const [pathChecks, , , bindingValues] = await Promise.all([
+			Promise.all(pathDirs.map(async dir => {
+				try {
+					const stat = await this.services.fs.stat(dir + '/xfwm4');
+					return !stat.directory && stat.executable === true;
+				} catch { return false; }
+			})),
+			this.appearanceSettingsLoadIconThemes(),
+			this.appearanceSettingsLoadUiThemes(),
+			Promise.all(bindingPaths.map(async path => {
+				const binding = bindings[path];
+				const value = await this.xsettingsChannel.getProperty<boolean | string>(path, binding.fallback) ?? binding.fallback;
+				return [path, value] as const;
+			})),
+		]);
+		if (this.disposed) return;
+		this.syncVisible = pathChecks.some(Boolean);
 		this.send('sync-visible', this.syncVisible);
-		await this.appearanceSettingsLoadIconThemes();
-		await this.appearanceSettingsLoadUiThemes();
-		for (const path of Object.keys(bindings) as BindingPath[]) {
-			const binding = bindings[path];
-			const value = await this.xsettingsChannel.getProperty<boolean | string>(path, binding.fallback) ?? binding.fallback;
+		for (const [path, value] of bindingValues) {
 			this.boundValues.set(path, value);
 			if (path === '/Xfce/SyncThemes') this.syncThemes = value === true;
 			this.send('property', {path, value});
@@ -353,8 +420,10 @@ export async function main(
 ): Promise<import('../../../vgtk/platform').NativePortHandle> {
 	const appearance = new AppearanceSettings(context.services, context.send);
 	try {
-		await appearance.init();
-		await host.openView({title:'Appearance',width:400,height:540});
+		await Promise.all([
+			appearance.init(),
+			host.openView({title:'Appearance',width:400,height:540}),
+		]);
 		appearance.publish();
 	} catch (error) {
 		appearance.dispose();

@@ -48,18 +48,49 @@ const rule=(node:Xml,entry:DesktopEntry):boolean=>{
 	default:return false;
 	}
 };
+interface SharedGarconBucket {
+	roots:Map<string,{gen:number;promise:Promise<DesktopEntry[]>}>;
+	directories:Map<string,{gen:number;promise:Promise<({name?:string;icon?:string}&MenuDirectory)|null>}>;
+	menus:Map<string,{gen:number;promise:Promise<Xml>}>;
+}
+const sharedGarconCaches=new WeakMap<SharedArrayBuffer,SharedGarconBucket>();
+function getSharedGarconBucket(buffer:SharedArrayBuffer):SharedGarconBucket{
+	let bucket=sharedGarconCaches.get(buffer);
+	if(!bucket){
+		bucket={roots:new Map(),directories:new Map(),menus:new Map()};
+		sharedGarconCaches.set(buffer,bucket);
+	}
+	return bucket;
+}
+function isMutableGarconPath(path:string,home?:string):boolean{
+	const h=home||'/home/user';
+	return path===h||path.startsWith(h+'/')||path==='/home'||path.startsWith('/home/')||path==='/tmp'||path.startsWith('/tmp/');
+}
+function collectDirectoryNames(node:Xml,out:Set<string>):void{
+	const dir=child(node,'Directory')?.text.trim();
+	if(dir)out.add(dir);
+	for(const sub of node.children)if(sub.name==='Menu')collectDirectoryNames(sub,out);
+}
 export class GuestGarcon implements Garcon{
 	private readonly dirs:string[];
 	private readonly configDirs:string[];
 	private readonly locale:string;
 	private readonly listeners=new Set<()=>void>();
 	private readonly watches:(()=>void)[]=[];
+	private readonly shared?:SharedGarconBucket;
+	private readonly changeGen?:Int32Array;
 	private appsCache?:Promise<DesktopEntry[]>;
 	constructor(private readonly fs:FileSystem,private readonly env:Readonly<Record<string,string>>){
 		this.dirs=[env.XDG_DATA_HOME||env.HOME+'/.local/share',...(env.XDG_DATA_DIRS||'/usr/local/share:/usr/share').split(':')];
 		this.configDirs=[env.XDG_CONFIG_HOME||env.HOME+'/.config',...(env.XDG_CONFIG_DIRS||'/etc/xdg').split(':')];
 		this.locale=env.LC_MESSAGES||env.LC_ALL||env.LANG||'C';
+		const buffer=(fs as {changeBuffer?:SharedArrayBuffer}).changeBuffer;
+		if(buffer instanceof SharedArrayBuffer){
+			this.shared=getSharedGarconBucket(buffer);
+			this.changeGen=new Int32Array(buffer);
+		}
 	}
+	private currentGen():number{return this.changeGen?Atomics.load(this.changeGen,0):-1;}
 	private async text(path:string):Promise<string>{return new TextDecoder().decode(await this.fs.readFile(path));}
 	private async scan(path:string,prefix:string,entries:Map<string,DesktopEntry>):Promise<void>{
 		let names:string[];
@@ -85,46 +116,125 @@ export class GuestGarcon implements Garcon{
 		}
 		for(const sub of subdirs)await this.scan(sub.file,prefix+sub.name+'-',entries);
 	}
+	private scanRoot(root:string):Promise<DesktopEntry[]>{
+		const dirPath=root+'/applications';
+		if(this.shared){
+			const key=dirPath+'\0'+this.locale;
+			const mutable=isMutableGarconPath(dirPath,this.env.HOME);
+			const gen=mutable?this.currentGen():0;
+			const cached=this.shared.roots.get(key);
+			if(cached&&(!mutable||cached.gen===gen))return cached.promise;
+			const promise=(async()=>{
+				const entries=new Map<string,DesktopEntry>();
+				await this.scan(dirPath,'',entries);
+				return [...entries.values()];
+			})().catch(err=>{
+				if(this.shared?.roots.get(key)?.promise===promise)this.shared.roots.delete(key);
+				throw err;
+			});
+			this.shared.roots.set(key,{gen,promise});
+			return promise;
+		}
+		return (async()=>{
+			const entries=new Map<string,DesktopEntry>();
+			await this.scan(dirPath,'',entries);
+			return [...entries.values()];
+		})();
+	}
 	async listApplications(includeHidden=false):Promise<DesktopEntry[]>{
+		if(this.shared){
+			const batches=await Promise.all(this.dirs.map(root=>this.scanRoot(root)));
+			const entries=new Map<string,DesktopEntry>();
+			for(const batch of batches){
+				for(const entry of batch){
+					if(!entries.has(entry.id))entries.set(entry.id,entry);
+				}
+			}
+			const all=[...entries.values()];
+			return includeHidden?all:all.filter(e=>!e.hidden);
+		}
 		if(!this.appsCache){
 			this.appsCache=(async()=>{
+				const batches=await Promise.all(this.dirs.map(root=>this.scanRoot(root)));
 				const entries=new Map<string,DesktopEntry>();
-				for(const root of this.dirs)await this.scan(root+'/applications','',entries);
+				for(const batch of batches){
+					for(const entry of batch){
+						if(!entries.has(entry.id))entries.set(entry.id,entry);
+					}
+				}
 				return [...entries.values()];
 			})().catch(err=>{this.appsCache=undefined;throw err;});
 		}
 		const all=await this.appsCache;
 		return includeHidden?all:all.filter(e=>!e.hidden);
 	}
+	private async readMenuFile(path:string):Promise<Xml>{
+		if(this.shared){
+			const mutable=isMutableGarconPath(path,this.env.HOME);
+			const gen=mutable?this.currentGen():0;
+			const cached=this.shared.menus.get(path);
+			if(cached&&(!mutable||cached.gen===gen))return cached.promise;
+			const promise=this.text(path).then(xml).catch(err=>{
+				if(this.shared?.menus.get(path)?.promise===promise)this.shared.menus.delete(path);
+				throw err;
+			});
+			this.shared.menus.set(path,{gen,promise});
+			return promise;
+		}
+		return xml(await this.text(path));
+	}
 	private async readMenu(path?:string):Promise<Xml>{
-		if(path)return xml(await this.text(path));
-		for(const root of this.configDirs){try{return xml(await this.text(root+'/menus/xfce-applications.menu'));}catch{}}
+		if(path)return this.readMenuFile(path);
+		for(const root of this.configDirs){try{return await this.readMenuFile(root+'/menus/xfce-applications.menu');}catch{}}
 		throw Error('Guest Xfce applications menu not found');
 	}
+	private async directoryAt(root:string,name:string):Promise<({name?:string;icon?:string}&MenuDirectory)|null>{
+		const filePath=root+'/desktop-directories/'+name;
+		if(this.shared){
+			const key=filePath+'\0'+this.locale;
+			const mutable=isMutableGarconPath(filePath,this.env.HOME);
+			const gen=mutable?this.currentGen():0;
+			const cached=this.shared.directories.get(key);
+			if(cached&&(!mutable||cached.gen===gen))return cached.promise;
+			const promise=(async()=>{
+				try{const g=ini(await this.text(filePath)).get('Desktop Entry');if(g&&g.has('Name'))return {name:localized(g,'Name',this.locale),icon:g.get('Icon'),hidden:boolean(g.get('Hidden')),noDisplay:boolean(g.get('NoDisplay')),onlyShowIn:g.has('OnlyShowIn')?list(g.get('OnlyShowIn')):undefined,notShowIn:g.has('NotShowIn')?list(g.get('NotShowIn')):undefined};}catch{}
+				return null;
+			})();
+			this.shared.directories.set(key,{gen,promise});
+			return promise;
+		}
+		try{const g=ini(await this.text(filePath)).get('Desktop Entry');if(g&&g.has('Name'))return {name:localized(g,'Name',this.locale),icon:g.get('Icon'),hidden:boolean(g.get('Hidden')),noDisplay:boolean(g.get('NoDisplay')),onlyShowIn:g.has('OnlyShowIn')?list(g.get('OnlyShowIn')):undefined,notShowIn:g.has('NotShowIn')?list(g.get('NotShowIn')):undefined};}catch{}
+		return null;
+	}
 	private async directory(name:string):Promise<({name?:string;icon?:string}&MenuDirectory)|null>{
-		const candidates=await Promise.all(this.dirs.map(async root=>{
-			// garcon_menu_directory_new returns NULL for a file without Name.
-			try{const g=ini(await this.text(root+'/desktop-directories/'+name)).get('Desktop Entry');if(g&&g.has('Name'))return {name:localized(g,'Name',this.locale),icon:g.get('Icon'),hidden:boolean(g.get('Hidden')),noDisplay:boolean(g.get('NoDisplay')),onlyShowIn:g.has('OnlyShowIn')?list(g.get('OnlyShowIn')):undefined,notShowIn:g.has('NotShowIn')?list(g.get('NotShowIn')):undefined};}catch{}
-			return null;
-		}));
+		const candidates=await Promise.all(this.dirs.map(root=>this.directoryAt(root,name)));
 		return candidates.find(Boolean)??null;
 	}
 	async load(menuPath?:string,options?:{pool?:boolean}):Promise<MenuTree>{
-		const xmlRoot=await this.readMenu(menuPath),desktop=(this.env.XDG_CURRENT_DESKTOP||'XFCE').split(':');
+		const desktop=(this.env.XDG_CURRENT_DESKTOP||'XFCE').split(':');
 		// pool: every matched item, as garcon's item pool holds them, with
 		// Hidden, NoDisplay and ShowIn left for the caller to apply the way
 		// garcon_menu_item_get_element_visible does. xfce4-appfinder keeps
 		// such items as rows (frecency, command icons) while showing none.
-		const entries=options?.pool?await this.listApplications(true):(await this.listApplications()).filter(e=>!e.noDisplay&&(!e.onlyShowIn?.length||e.onlyShowIn.some(d=>desktop.includes(d)))&&!e.notShowIn?.some(d=>desktop.includes(d)));
+		const [xmlRoot,rawEntries]=await Promise.all([
+			this.readMenu(menuPath),
+			this.listApplications(options?.pool===true),
+		]);
+		const entries=options?.pool?rawEntries:rawEntries.filter(e=>!e.noDisplay&&(!e.onlyShowIn?.length||e.onlyShowIn.some(d=>desktop.includes(d)))&&!e.notShowIn?.some(d=>desktop.includes(d)));
+		const dirNames=new Set<string>();
+		collectDirectoryNames(xmlRoot,dirNames);
+		const dirMap=new Map<string,({name?:string;icon?:string}&MenuDirectory)|null>(
+			await Promise.all([...dirNames].map(async name=>[name,await this.directory(name)] as const))
+		);
 		const allocated=new Set<string>();
-		const build=async(node:Xml,parent:string):Promise<MenuTree>=>{
+		const build=(node:Xml,parent:string):MenuTree=>{
 			const id=child(node,'Name')?.text.trim()??'',dir=child(node,'Directory')?.text.trim();
-			const info=dir?await this.directory(dir):null;
+			const info=dir?dirMap.get(dir)??null:null;
 			const included=node.children.filter(n=>n.name==='Include'),excluded=node.children.filter(n=>n.name==='Exclude');
 			const items=entries.filter(e=>(!child(node,'OnlyUnallocated')||!allocated.has(e.id))&&included.some(n=>rule(n,e))&&!excluded.some(n=>rule(n,e)));
 			for(const e of items)allocated.add(e.id);
 			const menus:MenuTree[]=[];
-			for(const menu of node.children.filter(n=>n.name==='Menu')){const tree=await build(menu,parent+'/'+id);if(options?.pool||tree.children.length)menus.push(tree);}
+			for(const menu of node.children.filter(n=>n.name==='Menu')){const tree=build(menu,parent+'/'+id);if(options?.pool||tree.children.length)menus.push(tree);}
 			// The item pool and submenu list exist independently of the
 			// presentation layout. Appfinder walks both, not get_elements().
 			if(options?.pool)return {id:parent+'/'+id,name:info?.name??id,icon:info?.icon,directory:info,
@@ -157,7 +267,15 @@ export class GuestGarcon implements Garcon{
 	subscribe(callback:()=>void):()=>void{
 		if(!this.listeners.size){
 			for(const path of [...this.dirs.flatMap(p=>[p+'/applications',p+'/desktop-directories']),...this.configDirs.map(p=>p+'/menus')])
-				this.watches.push(this.fs.watch(path,()=>{this.appsCache=undefined;for(const listener of [...this.listeners])listener();}));
+				this.watches.push(this.fs.watch(path,()=>{
+					this.appsCache=undefined;
+					if(this.shared){
+						for(const key of this.shared.roots.keys())if(key.startsWith(path+'\0'))this.shared.roots.delete(key);
+						for(const key of this.shared.directories.keys())if(key.startsWith(path+'/'))this.shared.directories.delete(key);
+						for(const key of this.shared.menus.keys())if(key.startsWith(path+'/'))this.shared.menus.delete(key);
+					}
+					for(const listener of [...this.listeners])listener();
+				}));
 		}
 		this.listeners.add(callback);return()=>{this.listeners.delete(callback);if(!this.listeners.size)for(const stop of this.watches.splice(0))stop();};
 	}

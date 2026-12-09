@@ -745,32 +745,26 @@ export class PanelPreferencesDialog {
 		const outputName = this.active.getProperty<string | null>('output-name') ?? null;
 		const state = { outputSelected: false, n: 0 };
 
-		if (nMonitors > 1 || !isEmpty(outputName)) {
-			let iter = store.insertWithValues(state.n++, ['Automatic', 'Automatic']);
-			if (isEmpty(outputName) || outputName === 'Automatic') {
-				object.setActive(iter);
-				state.outputSelected = true;
-				spanMonitorsSensitive = true;
-			}
-			iter = store.insertWithValues(state.n++, ['Primary', 'Primary']);
-			if (outputName === 'Primary') {
-				object.setActive(iter);
-				state.outputSelected = true;
-				spanMonitorsSensitive = false;
-			}
+		let iter = store.insertWithValues(state.n++, ['Automatic', 'Automatic']);
+		if (isEmpty(outputName) || outputName === 'Automatic') {
+			object.setActive(iter);
+			state.outputSelected = true;
+			spanMonitorsSensitive = nMonitors > 1;
+		}
+		iter = store.insertWithValues(state.n++, ['Primary', 'Primary']);
+		if (outputName === 'Primary') {
+			object.setActive(iter);
+			state.outputSelected = true;
+			spanMonitorsSensitive = false;
+		}
 
-			if (nMonitors >= 1)
-				panelUtilsPopulateOutputList(store, object, outputName, this.application.monitors(), state);
+		if (nMonitors >= 1)
+			panelUtilsPopulateOutputList(store, object, outputName, this.application.monitors(), state);
 
-			// add the output from the config if still nothing has been selected
-			if (!state.outputSelected && !isEmpty(outputName)) {
-				iter = store.insertWithValues(state.n++, [outputName, outputName]);
-				object.setActive(iter);
-			}
-		} else {
-			// hide the selector
-			selectorVisible = false;
-			spanMonitorsSensitive = true;
+		// add the output from the config if still nothing has been selected
+		if (!state.outputSelected && !isEmpty(outputName)) {
+			iter = store.insertWithValues(state.n++, [outputName, outputName]);
+			object.setActive(iter);
 		}
 
 		this.outputChangedBlocked--;
@@ -779,10 +773,10 @@ export class PanelPreferencesDialog {
 		this.object('output-label').setProperty('visible', selectorVisible);
 		this.object('output-name').setProperty('visible', selectorVisible);
 
-		// monitor spanning is only active when no output is selected
+		// monitor spanning is only active when multiple monitors are present and no specific output is selected
 		const span = this.object('span-monitors');
 		span.setSensitive(spanMonitorsSensitive);
-		span.setProperty('visible', nMonitors > 1 && WINDOWING_IS_X11);
+		span.setProperty('visible', true);
 
 		// update sensitivity of "don't reserve space on borders" option
 		this.autohideChanged();
@@ -803,9 +797,9 @@ export class PanelPreferencesDialog {
 		const outputName = store.get(iter, 0) as string | null;
 		this.active.setProperty('output-name', outputName);
 
-		// monitor spanning does not work when an output is selected
+		// monitor spanning does not work when an output is selected or only one monitor exists
 		const span = this.object('span-monitors');
-		span.setSensitive(outputName == null || outputName === 'Automatic');
+		span.setSensitive(this.application.nMonitors() > 1 && (outputName == null || outputName === 'Automatic'));
 	}
 
 	// panel_preferences_dialog_autohide_changed

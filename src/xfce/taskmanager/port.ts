@@ -15,11 +15,17 @@ export const port: NativePortDescriptor = {
 	startup: 'on-demand',
 	view: createView,
 	async start(host, ctx): Promise<NativePortHandle> {
+		if (ctx.argv.includes('--standalone') || ctx.argv.includes('--start-hidden')) {
+			throw new Error('Native Task Manager does not yet support standalone or hidden launch');
+		}
 		const { bus, xfconf } = ctx.services;
 		const settings = xfconf.channel(channelName);
-		const width = await settings.getProperty<number>('/window-width', defaultWindowWidth);
-		const height = await settings.getProperty<number>('/window-height', defaultWindowHeight);
-		const maximized = await settings.getProperty<boolean>('/window-maximized', false);
+		const [width, height, maximized] = await Promise.all([
+			settings.getProperty<number>('/window-width', defaultWindowWidth),
+			settings.getProperty<number>('/window-height', defaultWindowHeight),
+			settings.getProperty<boolean>('/window-maximized', false),
+			bus.requestName(busName),
+		]);
 		const open = () => host.openView({
 			title: 'Task Manager', kind: 'window',
 			desktopId: 'xfce4-taskmanager.desktop', iconName: 'org.xfce.taskmanager',
@@ -35,10 +41,6 @@ export const port: NativePortDescriptor = {
 				await settings.setProperty('/window-height', Math.round(geometry.height), 'i');
 			}
 		};
-		if (ctx.argv.includes('--standalone') || ctx.argv.includes('--start-hidden')) {
-			throw new Error('Native Task Manager does not yet support standalone or hidden launch');
-		}
-		await bus.requestName(busName);
 		const unexports: (() => void)[] = [];
 		let opened = false;
 		try {

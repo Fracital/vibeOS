@@ -1,6 +1,6 @@
 // Bridge the published session /proc ABI to the procps-ng 4.0.4 adapter.
 // Never read the host /proc or accept compatibility-only fields.
-import { ProcUnavailable, read_task, type ProcReader } from './procfs.ts';
+import { ProcUnavailable, read_task, type ProcPrefetchRequest, type ProcReader } from './procfs.ts';
 import type { PidsStack } from './top.ts';
 
 export interface SessionProcApi {
@@ -38,6 +38,26 @@ export function session_proc_reader(api: SessionProcApi, caller: number, identit
 	};
 }
 
+const STAT_PREFETCH_FIELDS: Record<string, readonly string[]> = {
+	PIDS_ID_PPID:['4'], PIDS_ID_PGRP:['5'], PIDS_ID_SESSION:['6'], PIDS_ID_TPGID:['8'],
+	PIDS_FLAGS:['9'], PIDS_FLT_MIN:['10'], PIDS_FLT_MAJ:['12'], PIDS_PRIORITY:['18'], PIDS_NICE:['19'],
+	PIDS_NLWP:['20'], PIDS_TICS_BEGAN:['22'], PIDS_PROCESSOR:['39'], PIDS_STATE:['3'], PIDS_CMD:['2'],
+	PIDS_CMDLINE:['2'], PIDS_TTY_NAME:['7'], PIDS_PROCESSOR_NODE:['39'],
+	PIDS_TICS_ALL:['14','15'], PIDS_TICS_ALL_C:['14','15','16','17'],
+	PIDS_TICS_ALL_DELTA:['14','15','22'], PIDS_FLT_MAJ_DELTA:['12','22'], PIDS_FLT_MIN_DELTA:['10','22'],
+	PIDS_TIME_ELAPSED:['22'], PIDS_UTILIZATION:['14','15','22'], PIDS_UTILIZATION_C:['14','15','16','17','22'],
+	PIDS_MEM_VIRT:['23'], PIDS_MEM_RES:['24'],
+};
+const STATM_PREFETCH_FIELDS: Record<string, string> = {
+	PIDS_MEM_VIRT:'0', PIDS_MEM_RES:'1', PIDS_MEM_SHR:'2', PIDS_MEM_CODE:'3', PIDS_MEM_DATA:'5',
+};
+const STATUS_PREFETCH_FIELDS: Record<string, string> = {
+	PIDS_ID_TGID:'Tgid', PIDS_ID_EUID:'Uid', PIDS_ID_RUID:'Uid', PIDS_ID_SUID:'Uid', PIDS_ID_FUID:'Uid',
+	PIDS_ID_EGID:'Gid', PIDS_ID_EUSER:'Uid', PIDS_ID_RUSER:'Uid', PIDS_ID_SUSER:'Uid', PIDS_ID_EGROUP:'Gid',
+	PIDS_VM_SWAP:'VmSwap', PIDS_VM_RSS_ANON:'RssAnon', PIDS_VM_RSS_FILE:'RssFile',
+	PIDS_VM_RSS_LOCKED:'VmLck', PIDS_VM_RSS_SHARED:'RssShmem', PIDS_SUPGIDS:'Groups', PIDS_SUPGROUPS:'Groups',
+};
+
 export async function session_tasks(reader: ProcReader, items: readonly string[],
 	previous: ReadonlyMap<number,PidsStack>, pids: readonly number[] = [], threads = false) {
 	const uptimePath='/proc/uptime';
@@ -45,9 +65,43 @@ export async function session_tasks(reader: ProcReader, items: readonly string[]
 	const uptime=Number(new TextDecoder().decode(await reader.read(uptimePath)).split(/\s+/)[0]);
 	if(!Number.isFinite(uptime)) throw new ProcUnavailable(uptimePath,'uptime');
 	const all=(await reader.list('/proc')).filter(x=>/^\d+$/.test(x)).map(Number);
+	const targetPids=pids.length?all.filter(pid=>pids.includes(pid)):all;
+	if(reader.prefetch&&!threads&&targetPids.length>0){
+		const uniqueItems=new Set(items);
+		const statFields=new Set<string>(),statmFields=new Set<string>(),statusFields=new Set<string>();
+		let needCmdline=false;
+		for(const item of uniqueItems){
+			const sf=STAT_PREFETCH_FIELDS[item]; if(sf)for(const f of sf)statFields.add(f);
+			if(Object.hasOwn(STATM_PREFETCH_FIELDS,item))statmFields.add(STATM_PREFETCH_FIELDS[item]);
+			if(Object.hasOwn(STATUS_PREFETCH_FIELDS,item))statusFields.add(STATUS_PREFETCH_FIELDS[item]);
+			if(item==='PIDS_VM_USED'){statusFields.add('VmRSS');statusFields.add('VmSwap');}
+			if(item==='PIDS_CMDLINE'||item==='PIDS_CMDLINE_V')needCmdline=true;
+		}
+		const batch:ProcPrefetchRequest[]=[];
+		for(const pid of targetPids){
+			const base='/proc/'+pid;
+			batch.push({op:'available',path:base,field:''});
+			if(statFields.size){
+				for(const f of statFields)batch.push({op:'available',path:base+'/stat',field:f});
+				batch.push({op:'read',path:base+'/stat'});
+			}
+			if(statmFields.size){
+				for(const f of statmFields)batch.push({op:'available',path:base+'/statm',field:f});
+				batch.push({op:'read',path:base+'/statm'});
+			}
+			if(statusFields.size){
+				for(const f of statusFields)batch.push({op:'available',path:base+'/status',field:f});
+				batch.push({op:'read',path:base+'/status'});
+			}
+			if(needCmdline){
+				batch.push({op:'available',path:base+'/cmdline',field:'cmdline'});
+				batch.push({op:'read',path:base+'/cmdline'});
+			}
+		}
+		await reader.prefetch(batch);
+	}
 	const rows=new Map<number,PidsStack>();
-	for(const pid of all) {
-		if(pids.length&&!pids.includes(pid)) continue;
+	for(const pid of targetPids) {
 		const taskPath='/proc/'+pid+'/task';
 		if(threads&&!await reader.available(taskPath,'')) throw new ProcUnavailable(taskPath,'threads');
 		const tids=threads?(await reader.list(taskPath)).filter(x=>/^\d+$/.test(x)).map(Number):[null];
@@ -74,6 +128,17 @@ const decode=new TextDecoder();
 export interface SessionSummaryHistory {cpu: Map<string,bigint[]>}
 export async function session_summary(reader: ProcReader, rows: ReadonlyMap<number,PidsStack>, uptime: number,
 	clock: readonly [number,number,number], history: SessionSummaryHistory): Promise<SummarySample> {
+	if(reader.prefetch){
+		const batch:ProcPrefetchRequest[]=[
+			{op:'available',path:'/proc/loadavg',field:'loadavg'},
+			{op:'read',path:'/proc/loadavg'},
+			...['MemTotal','MemFree','MemAvailable','SwapTotal','SwapFree','Cached','SReclaimable','Buffers'].map(field=>({op:'available' as const,path:'/proc/meminfo',field})),
+			{op:'read',path:'/proc/meminfo'},
+			...['user','nice','system','idle','iowait','irq','softirq','steal','guest','guest_nice'].map(field=>({op:'available' as const,path:'/proc/stat',field})),
+			{op:'read',path:'/proc/stat'},
+		];
+		await reader.prefetch(batch);
+	}
 	const fields=async(path:string,keys:readonly string[])=>{
 		for(const key of keys) if(!await reader.available(path,key)) return false;
 		return true;

@@ -28,7 +28,7 @@
 //   resetActivity()                          [terminal_screen_reset_activity]
 //   getTabLabel():GtkBox                     [terminal_screen_get_tab_label]
 //   focus()                                  [terminal_screen_focus]
-//   getEncoding() / setEncoding(charset)     [..._get/set_encoding] (UTF-8 only, as the wasm VTE)
+//   getEncoding() / setEncoding(charset)     [..._get/set_encoding]
 //   searchSetGregex(regex:VteRegex|null,wrapAround) / searchHasGregex()  (vteRegexNewForSearch)
 //   searchFindNext() / searchFindPrevious()  [terminal_screen_search_*]
 //   updateScrollingBar() / updateFont()      [terminal_screen_update_scrolling_bar/font]
@@ -72,7 +72,6 @@ import type {TerminalClipboard} from './vte/keyboard.ts';
 import type {VteRegex} from './vte/regex.ts';
 import {terminalImageLoaderGet,pixbufToImageData,type TerminalImageLoader} from './image-loader.view.ts';
 import {terminalPreferencesViewFor,type PreferenceStore} from './preferences-dialog.view.ts';
-import {terminalScreenSetEncodingWasm} from './encoding-action.view.ts';
 import type {Rgb} from './vte/palette.ts';
 import {allocateGrid} from './vte/grid.ts';
 import {terminalScreenGeometryHints,terminalScreenForceResizeWindow,type TerminalGeometryHints} from './screen-geometry.ts';
@@ -390,6 +389,7 @@ export class TerminalScreen extends GtkOverlay {
 		});
 		// VteTerminal::current-directory-uri-changed: tell the worker the OSC 7 directory
 		terminal.connect('current-directory-uri-changed',()=>{if(this.pid>=0)void this.queryWorkingDirectory();});
+		terminal.connect('encoding-changed',()=>this.setProperty('encoding',this.terminal.getEncoding()));
 		terminal.connect('selection-reading',(_t,enabled)=>{if(!this.closed)host.send('screen-read-enabled',{screenId:this.screenId,enabled:enabled as boolean});});
 		const scrollbar=Number(this.preferences.get('scrolling-bar'));
 		this.swin=new GtkScrolledWindow({visible:true,hexpand:true,vexpand:true,'hscrollbar-policy':'never',
@@ -1017,10 +1017,8 @@ export class TerminalScreen extends GtkOverlay {
 	focus():void{this.terminal.grabFocus();}
 	getEncoding():string{return this.terminal.getEncoding();}
 	setEncoding(charset:string|null):void{
-		// g_get_charset when no charset is given; the wasm VTE only takes UTF-8
-		const r=terminalScreenSetEncodingWasm(charset,this.host.defaultCharset?.()??'UTF-8');
-		this.terminal.setEncoding(r.encoding);
-		if(r.warning)console.warn(r.warning);
+		const effective=charset!=null&&charset!==''?charset:(this.host.defaultCharset?.()??'UTF-8');
+		if(!this.terminal.setEncoding(effective))console.warn('Failed to set encoding '+effective);
 	}
 	searchSetGregex(regex:VteRegex|null,wrapAround:boolean):void{
 		this.terminal.searchSetRegex(regex,0);

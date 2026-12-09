@@ -31,19 +31,25 @@ interface SharedWatch {
 	lastGen?: number;
 	reading: boolean;
 }
+const sharedMimeGlobs=new WeakMap<SharedArrayBuffer,Promise<GuestMimeGlobs>>();
 export class GuestFileSystem implements FileSystem {
 	private readonly urls=new Map<string,string>();
 	private readonly watches=new Set<()=>void>();
 	private readonly sharedWatches=new Map<string,SharedWatch>();
 	private watchTimer?:ReturnType<typeof setInterval>;
 	private readonly changeGen?:Int32Array;
+	readonly changeBuffer?:SharedArrayBuffer;
 	private readonly home?:string;
 	private next=1;
 	private mime?:Promise<GuestMimeGlobs>;
 	constructor(private readonly call:FsCall,options?:GuestFileSystemOptions){
-		if(options?.changeBuffer instanceof SharedArrayBuffer)this.changeGen=new Int32Array(options.changeBuffer);
+		if(options?.changeBuffer instanceof SharedArrayBuffer){
+			this.changeBuffer=options.changeBuffer;
+			this.changeGen=new Int32Array(options.changeBuffer);
+		}
 		this.home=options?.home;
 	}
+	changeGeneration():number|undefined{return this.changeGen?Atomics.load(this.changeGen,0):undefined;}
 	private isMutablePath(path:string):boolean{
 		const home=this.home||'/home/user';
 		return path===home||path.startsWith(home+'/')||path==='/home'||path.startsWith('/home/')||path==='/tmp'||path.startsWith('/tmp/');
@@ -67,12 +73,25 @@ export class GuestFileSystem implements FileSystem {
 		return {size:value.size,mtime:value.mtime,directory:kind==='directory',mimeType,mode:value.mode,atime:value.atime,ctime:value.ctime,inode:value.inode??value.ino,nlink:value.nlink,filesystemId:value.filesystemId,kind,symlink,symlinkTarget:link.target,executable:!!(value.mode&0o111),readonly:!(value.mode&0o222),hidden:name.startsWith('.'),uid:value.uid,gid:value.gid};
 	}
 	private async contentType(name:string):Promise<string|undefined>{
-		this.mime??=(async()=>{
-			const decoder=new TextDecoder();
-			const globs=decoder.decode(await this.readFile('/usr/share/mime/globs2'));
-			const aliases=decoder.decode(await this.readFile('/usr/share/mime/aliases').catch(()=>new Uint8Array()));
-			return new GuestMimeGlobs(globs,parseMimeAliases(aliases));
-		})();
+		if(!this.mime){
+			const shared=this.changeBuffer?sharedMimeGlobs.get(this.changeBuffer):undefined;
+			if(shared){this.mime=shared;}
+			else{
+				const pending=(async()=>{
+					const decoder=new TextDecoder();
+					const [globsBytes,aliasesBytes]=await Promise.all([
+						this.readFile('/usr/share/mime/globs2'),
+						this.readFile('/usr/share/mime/aliases').catch(()=>new Uint8Array()),
+					]);
+					return new GuestMimeGlobs(decoder.decode(globsBytes),parseMimeAliases(decoder.decode(aliasesBytes)));
+				})();
+				this.mime=pending;
+				if(this.changeBuffer){
+					sharedMimeGlobs.set(this.changeBuffer,pending);
+					void pending.catch(()=>{if(sharedMimeGlobs.get(this.changeBuffer!)===pending)sharedMimeGlobs.delete(this.changeBuffer!);});
+				}
+			}
+		}
 		return (await this.mime.catch(()=>undefined))?.match(name);
 	}
 	async stat(path:string):Promise<FileInfo>{return this.metadata(path,true);}

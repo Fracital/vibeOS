@@ -49,7 +49,7 @@ export class WidgetGrid {
 		// origin is the grid's top-left. Clear the full widget once.
 		this.cachedDraw.clear(-grid.border.left,-grid.border.top,grid.width,grid.height,
 			this.terminal.palette.rgbFromIndex(DEFAULT_BG),options.backgroundAlpha??1);
-		this.cachedPainter.paint({...options,
+		this.cachedPainter.paint({...options,skipClear:true,
 			usableHeight:grid.usableHeight,bottomPadding:grid.border.bottom});
 	}
 	dispose():void{this.cachedCtx=undefined;this.cachedDraw=undefined;this.cachedPainter=undefined;this.fonts.dispose();}

@@ -64,6 +64,7 @@ export class ThunarChooserDialogView {
 		const dialog=this.dialog=new GtkDialog({title:state.title,'destroy-with-parent':true,modal:state.modal});
 		// create the main widget box
 		const vbox=new GtkBox({orientation:'vertical','border-width':6,spacing:12,visible:true});
+		vbox.element.style.minHeight='0';
 		dialog.getContentArea().packStart(vbox,true,true,0);
 		// create the header box
 		const header=new GtkBox({orientation:'horizontal',spacing:6,visible:true});
@@ -77,12 +78,16 @@ export class ThunarChooserDialogView {
 		header.packStart(this.headerLabel,false,false,0);
 		// create the view box
 		const box=new GtkBox({orientation:'vertical',spacing:6,visible:true});
+		box.element.style.minHeight='0';
 		vbox.packStart(box,true,true,0);
-		// create the scrolled window for the tree view
+		// create the scrolled window for the tree view; use height (not min-height)
+		// for the 270px initial request so expanding the custom command box shrinks
+		// the list instead of clipping the "Use as default" checkbox below it.
 		const swin=new GtkScrolledWindow({'hscrollbar-policy':'automatic','vscrollbar-policy':'automatic',visible:true});
-		swin.setSizeRequest(-1,270);
 		swin.setShadowType('in');
 		box.packStart(swin,true,true,0);
+		swin.element.style.height='270px';
+		swin.element.style.minHeight='80px';
 		// create the tree view; the expanders are not shown
 		this.treeView=new GtkTreeView({'headers-visible':false,'level-indentation':24,'show-expanders':false,visible:true});
 		this.treeView.connect('button-press-event',(_sender:unknown,event:PointerEvent)=>this.buttonPressEvent(event));
@@ -118,7 +123,7 @@ export class ThunarChooserDialogView {
 		hbox.packStart(this.customButton,false,false,0);
 		// create the "Use as default for this kind of file" button; its
 		// visibility is bound to the "open" property
-		this.defaultButton=new GtkCheckButton({label:'Use as _default for this kind of file','use-underline':true,active:false,visible:state.open});
+		this.defaultButton=new GtkCheckButton({label:'Use as _default for this kind of file','use-underline':true,active:false,visible:state.open,'no-show-all':!state.open});
 		box.packStart(this.defaultButton,false,false,0);
 		// add the "Cancel" and the "Ok"/"Open" button
 		dialog.addButton('_Cancel',GTK_RESPONSE_CANCEL);

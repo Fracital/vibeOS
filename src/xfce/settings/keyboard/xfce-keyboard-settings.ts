@@ -43,11 +43,8 @@ export class KeyboardSettings {
 
 	// C 416-519: non-layout bindings and shortcut model.
 	async constructed(): Promise<void> {
-		await this.provider.constructed();
-		this.providerSignal = this.provider.connect(() => {
-			void this.loadShortcuts().catch(error => this.send('error', String(error)));
-		});
-		for (const path of Object.keys(bindings) as Binding[]) {
+		const bindingPaths = Object.keys(bindings) as Binding[];
+		const bindingTask = Promise.all(bindingPaths.map(async path => {
 			const binding = bindings[path];
 			const channel = this.channelFor(path);
 			this.signals.push([channel, channel.connect('property-changed::' + path, (_, key, value) => {
@@ -55,8 +52,15 @@ export class KeyboardSettings {
 			})]);
 			const value = await channel.getProperty<boolean | number>(path, binding.fallback);
 			if (!this.disposed) {this.values.set(path,value??binding.fallback);this.send('binding', {path, value: value ?? binding.fallback});}
-		}
-		await this.loadShortcuts();
+		}));
+		const shortcutsTask = (async () => {
+			await this.provider.constructed();
+			this.providerSignal = this.provider.connect(() => {
+				void this.loadShortcuts().catch(error => this.send('error', String(error)));
+			});
+			await this.loadShortcuts();
+		})();
+		await Promise.all([bindingTask, shortcutsTask]);
 	}
 
 	publish():void{for(const [path,value] of this.values)this.send('binding',{path,value});this.send('shortcuts',this.rows);}

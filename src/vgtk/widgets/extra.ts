@@ -143,7 +143,10 @@ export class GtkExpander extends GtkBin{
 	private area:HTMLElement;
 	constructor(properties:WidgetProperties={}){
 		super({label:'',expanded:false,...properties},'expander');
-		this.header=document.createElement('button');this.header.type='button';this.header.className='g-title';this.header.onclick=()=>this.setExpanded(!this.getExpanded());
+		Object.assign(this.element.style,{display:'flex',flexDirection:'column',alignItems:'stretch',gap:'4px'});
+		this.header=document.createElement('button');this.header.type='button';this.header.className='g-title';
+		Object.assign(this.header.style,{display:'inline-flex',alignItems:'center',alignSelf:'flex-start',gap:'4px',border:'0',background:'none',padding:'0',margin:'0',boxShadow:'none',textAlign:'left',color:'inherit',font:'inherit',cursor:'pointer'});
+		this.header.onclick=()=>this.setExpanded(!this.getExpanded());
 		this.area=document.createElement('div');this.area.className='g-content';this.element.append(this.header,this.area);this.sync();
 	}
 	protected override childHost():HTMLElement{return this.area;}

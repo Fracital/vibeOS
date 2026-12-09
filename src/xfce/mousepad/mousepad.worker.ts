@@ -60,7 +60,16 @@ export async function runMousepad(io:NativeCliInvocation,services:PlatformServic
 	const fs=services.fs,home=io.env.HOME??'/';
 	const app=new MousepadApplication();
 	const bound=new Map<MousepadWindow,Bound>();
-	const environment=await processEnvironment(io,process);
+	let acquiredSettings=false;
+	const settingsInit=settingsAcquire(fs,io.env).then(()=>{acquiredSettings=true;});
+	let environment:Awaited<ReturnType<typeof processEnvironment>>;
+	try{
+		[environment]=await Promise.all([processEnvironment(io,process),settingsInit]);
+	}catch(error){
+		await settingsInit.catch(()=>{});
+		if(acquiredSettings)await settingsRelease();
+		throw error;
+	}
 	const actions=new GSimpleActionGroup();
 	let gapp!:GApplication,requestSerial=0,lastSaveFolder=home,searchSettings:MousepadSearchSettingsHost|undefined;
 	let prefs:MousepadPrefsController|undefined,bars:MousepadWindowBars|undefined;
@@ -341,7 +350,6 @@ export async function runMousepad(io:NativeCliInvocation,services:PlatformServic
 		if(!view?.openWindow){await environment.output.stderr('Gtk-WARNING **: cannot open display: \n');throw new GProcessExit(1);}
 		await needsDisplay?.(g);
 	};
-	await settingsAcquire(fs,io.env);
 	// mousepad_history_search_init, and the state.search keys every window's search widgets bind
 	searchSettings=new MousepadSearchSettingsHost({
 		getBoolean:mousepadSettingGetBoolean,getUint:mousepadSettingGetUint,getStrv:mousepadSettingGetStrv,
@@ -358,8 +366,10 @@ export async function runMousepad(io:NativeCliInvocation,services:PlatformServic
 		openStandalone:receive=>view!.openWindow!({kind:'dock',title:PREFS_DIALOG_TITLE,iconName:PREFS_DIALOG_ICON},receive,()=>{},PREFS_VIEW_MESSAGES),
 		schemes:async()=>{
 			schemeManager??=new GtkSourceStyleSchemeManager(fs,dataDirs.map(dir=>(dir+'/gtksourceview-4/styles').replace(/\/+/g,'/')));
+			const ids=await schemeManager.getSchemeIds();
+			const schemes=await Promise.all(ids.map(id=>schemeManager!.getScheme(id)));
 			const rows:[string,string][]=[];
-			for(const id of await schemeManager.getSchemeIds()){const scheme=await schemeManager.getScheme(id);if(scheme)rows.push([scheme.getId(),scheme.getName()]);}
+			for(const scheme of schemes){if(scheme)rows.push([scheme.getId(),scheme.getName()]);}
 			return rows;
 		},
 		fonts:async()=>(await services.fonts?.list()??[]) as unknown as CloneValue,

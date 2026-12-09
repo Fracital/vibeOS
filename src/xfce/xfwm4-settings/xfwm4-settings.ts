@@ -256,14 +256,20 @@ export class XfwmSettings {
 	// then xfwm_settings_constructed loads themes first.
 	async constructed(): Promise<void> {
 		try {
-			await this.constructProvider(providerName);
-			await this.loadThemes();
-			await this.binding.start();
-			await this.initializeShortcuts();
-			this.shortcutSignal = this.shortcutChannel.connect('property-changed', (_channel, path) => {
-				if (XfwmSettings.providerPropertyChanged(path)) void this.reloadShortcuts();
-			});
-			await this.reloadShortcuts();
+			await Promise.all([
+				(async () => {
+					await this.constructProvider(providerName);
+					await this.initializeShortcuts();
+					this.shortcutSignal = this.shortcutChannel.connect('property-changed', (_channel, path) => {
+						if (XfwmSettings.providerPropertyChanged(path)) void this.reloadShortcuts();
+					});
+					await this.reloadShortcuts();
+				})(),
+				(async () => {
+					await this.loadThemes();
+					await this.binding.start();
+				})(),
+			]);
 		} catch (error) {
 			this.finalize();
 			throw error;
@@ -299,18 +305,25 @@ export class XfwmSettings {
 	async loadThemes(): Promise<void> {
 		const seen = new Set<string>();
 		const themes: Theme[] = [];
-		const active = await this.getString(this.channel, '/general/theme', defaultTheme);
-		for (const dir of themeDirs(this.env)) {
-			let names: string[];
-			try { names = await this.files.readDir(dir); } catch { continue; }
+		const dirs = themeDirs(this.env);
+		const [active, listings] = await Promise.all([
+			this.getString(this.channel, '/general/theme', defaultTheme),
+			Promise.all(dirs.map(dir => this.files.readDir(dir).then(names => ({dir, names}), () => ({dir, names: [] as string[]})))),
+		]);
+		const candidates: {file: string; filename: string}[] = [];
+		for (const {dir, names} of listings) {
 			for (const file of names) {
-				const filename = buildFilename(dir, file, 'xfwm4', 'themerc');
-				// g_file_test (EXISTS | IS_REGULAR) passes for any existing path.
-				if (seen.has(file)) continue;
-				try { await this.files.stat(filename); } catch { continue; }
-				seen.add(file);
-				themes.push({name: file, rc: filename, selected: false, buttonLayout: false, titleAlignment: false});
+				candidates.push({file, filename: buildFilename(dir, file, 'xfwm4', 'themerc')});
 			}
+		}
+		// g_file_test (EXISTS | IS_REGULAR) passes for any existing path.
+		const exists = await Promise.all(candidates.map(async ({file, filename}) => {
+			try { await this.files.stat(filename); return {file, filename}; } catch { return undefined; }
+		}));
+		for (const item of exists) {
+			if (!item || seen.has(item.file)) continue;
+			seen.add(item.file);
+			themes.push({name: item.file, rc: item.filename, selected: false, buttonLayout: false, titleAlignment: false});
 		}
 		this.themes = themes.sort(XfwmSettings.themeSortFunc);
 		const selected = this.themes.find(theme => theme.name === active);

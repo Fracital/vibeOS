@@ -3,7 +3,7 @@
 // are accepted. No default switch or wasm suppression until all ten exist.
 import type { ProgramMessage, ViewContext, ViewProgram, MonitorInfo, MenuAnchor, CloneValue } from '../../vgtk/index.ts';
 import { GtkBox, GtkWidget, GtkDialog, GtkMenu, GtkMenuItem, GtkFileChooserDialog, GtkLabel, GtkSeparator, GtkComboBoxText, GtkMessageDialog } from '../../vgtk/index.ts';
-import { PanelDialogsHost } from './panel-preferences-dialog.view.ts';
+import { PanelDialogsHost, type PanelProfilesPayload } from './panel-preferences-dialog.view.ts';
 import type { PanelDialogData } from './panel-item-dialog.ts';
 import { PluginPropertiesView, pluginTitles } from './plugin-properties.view.ts';
 import type { ConfiguredPanel, ConfiguredPlugin } from './panel-application.ts';
@@ -559,6 +559,7 @@ export function createView(context: ViewContext): ViewProgram {
 			}
 			if(message.type==='preferences-select')dialogsHost.newWindowCreated((message.payload as unknown as {id:number}).id);
 			if(message.type==='dialog-data')dialogsHost.receiveData(message.payload as unknown as PanelDialogData);
+			if(message.type==='panel-profiles')dialogsHost.receiveProfiles(message.payload as unknown as PanelProfilesPayload);
 			if(message.type==='panel-file-list'){
 				const {path,generation,entries}=message.payload as unknown as {path:string;generation:number;entries:import('../../vgtk/platform/choosers.ts').GuestFileEntry[]};
 				dialogsHost.fileList(path,entries,generation);

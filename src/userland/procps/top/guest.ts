@@ -50,11 +50,51 @@ export async function run_guest(runtime:GuestRuntime):Promise<number>{
 	const optional=(p:string)=>{try{return read(p);}catch(e){if(/ENOENT|not found|no such file/i.test(String(e)))return null;throw e;}};
 	const entries=(p:string)=>{const b=optional(p);return b===null?[]:decoder.decode(b).split('\n').filter(l=>l&&l[0]!=='#').map(l=>l.split(':'));};
 	const passwd=entries('/etc/passwd'),groups=entries('/etc/group');
+	let batchSupported=true;
+	const prefetchedAvail=new Map<string,boolean>();
+	const prefetchedRead=new Map<string,Uint8Array|null>();
 	const reader=session_proc_reader({
-		procAvailable:(path,field)=>call('vibe.proc.available',{path,field})===true,
-		readProc:(op,path)=>{const v=call('vibe.proc.read',{op,path});return op==='read'&&Array.isArray(v)?Uint8Array.from(v):v;},
+		procAvailable:(path,field)=>{
+			const key=path+'\0'+(field??'');
+			if(prefetchedAvail.has(key))return prefetchedAvail.get(key)!;
+			return call('vibe.proc.available',{path,field})===true;
+		},
+		readProc:(op,path)=>{
+			if(op==='read'&&prefetchedRead.has(path)){
+				const hit=prefetchedRead.get(path);
+				if(hit!==null&&hit!==undefined)return hit;
+			}
+			const v=call('vibe.proc.read',{op,path});
+			return op==='read'&&Array.isArray(v)?Uint8Array.from(v):v;
+		},
 	},proc.pid,{userName:async uid=>passwd.find(p=>p[2]===String(uid))?.[0]??String(uid),
 		groupName:async gid=>groups.find(p=>p[2]===String(gid))?.[0]??String(gid)});
+	reader.prefetch=requests=>{
+		prefetchedAvail.clear();
+		prefetchedRead.clear();
+		if(!batchSupported||!requests.length)return;
+		for(let i=0;i<requests.length;i+=2048){
+			const slice=requests.slice(i,i+2048);
+			let res:unknown;
+			try{
+				const r=send({f:'vibe.proc.batch',ops:slice});
+				if(r.error){batchSupported=false;return;}
+				res=r.value;
+			}catch{batchSupported=false;return;}
+			if(!Array.isArray(res)||res.length!==slice.length){batchSupported=false;return;}
+			for(let j=0;j<slice.length;j++){
+				const req=slice[j],entry=res[j] as {ok?:boolean;value?:unknown};
+				if(!entry?.ok)continue;
+				if(req.op==='available'){
+					prefetchedAvail.set(req.path+'\0'+(req.field??''),entry.value===true);
+				}else if(req.op==='read'){
+					const v=entry.value;
+					if(Array.isArray(v))prefetchedRead.set(req.path,Uint8Array.from(v));
+					else if(v instanceof Uint8Array)prefetchedRead.set(req.path,v);
+				}
+			}
+		}
+	};
 	const status='/proc/self/status';
 	const uid=async()=>{
 		if(!await reader.available(status,'Uid'))throw new ProcUnavailable(status,'Uid');

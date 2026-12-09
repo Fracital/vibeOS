@@ -37,8 +37,8 @@ const stompDirectory = '/scripts/stomp/';
 // the proxied pages and workers so they can load inside the isolated desktop
 const stompServiceWorker = 'vibeos-isolation-sw.js';
 const stompRelay = 'wss://holywisp.fracit.al/';
-const sandboxRunnerOrigin = 'https://sandbox.vibeos.fracit.al';
-const sandboxRunnerUrl = `${sandboxRunnerOrigin}/proxy-runner.html`;
+const sandboxRunnerOrigin = 'https://vibeos.yeetahyeetah.workers.dev';
+const sandboxRunnerUrl = `${sandboxRunnerOrigin}/proxy-runner`;
 const sandboxRunnerChannel = 'vibeos-proxy-runner';
 const useCrossOriginRunner = (): boolean => !browserHost && location.hostname === 'vibeos.fracit.al';
 let controllerPromise: Promise<StompControllerInstance> | null = null;

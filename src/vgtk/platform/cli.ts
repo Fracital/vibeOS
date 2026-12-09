@@ -44,6 +44,7 @@ export interface NativeCliWindow {
 	readonly id:string;
 	send(type:string,payload?:CloneValue):void;
 	setTitle(title:string):Promise<void>;
+	setIcon?(icon:string):Promise<void>;
 	close():Promise<void>;
 }
 // Per-invocation resources a process gets from the kernel host: its own

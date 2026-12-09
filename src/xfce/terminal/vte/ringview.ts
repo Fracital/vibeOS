@@ -4,6 +4,7 @@
 import { BidiRow,BidiRunner,PARAGRAPH_LENGTH_MAX,type BidiEngine } from './bidi.ts';
 import { RowData } from './vterowdata.ts';
 import type { Ring } from './ring.ts';
+const EMPTY_ROW=new RowData();
 export class RingView {
 	private rows:RowData[]=[];
 	private bidirows:BidiRow[]=[];
@@ -31,21 +32,32 @@ export class RingView {
 		const ring=this.ring;if(!ring)throw new Error('RingView requires Ring');
 		let row=this.start;
 		for(let i=0;i<PARAGRAPH_LENGTH_MAX&&ring.isSoftWrapped(row-1);i++)row--;
-		this.top=row;this.rows=[];this.bidirows=[];
+		this.top=row;this.rows.length=0;
+		let count=0;
 		while(row<this.start+this.len+PARAGRAPH_LENGTH_MAX){
-			const data=ring.contains(row)?ring.index(row):undefined,copy=new RowData();
-			if(data){
+			const data=ring.contains(row)?ring.index(row):undefined;
+			let entry:RowData;
+			if(!data){
+				entry=EMPTY_ROW;
+			}else if(data.len<=this.width){
+				entry=data;
+			}else{
+				const copy=new RowData();
 				data.copy(copy);
-				if(copy.len>this.width){let j=this.width;while(j>0&&copy.get(j)?.attr.fragment())j--;copy.shrink(j);}
+				let j=this.width;while(j>0&&copy.get(j)?.attr.fragment())j--;copy.shrink(j);
+				entry=copy;
 			}
-			this.rows.push(copy);this.bidirows.push(new BidiRow());row++;
+			this.rows.push(entry);
+			if(count>=this.bidirows.length)this.bidirows.push(new BidiRow());
+			count++;row++;
 			if(row>=this.start+this.len&&!data?.attr.softWrapped)break;
 		}
+		this.bidirows.length=count;
 		const runner=new BidiRunner(this.width,this.engine);
 		let top=0;this.completeBidi=true;
-		for(let row=0;row<this.rows.length;row++)if(!this.rows[row].attr.softWrapped||row===this.rows.length-1){
-			this.completeBidi=runner.paragraph(this.rows.slice(top,row+1),this.bidirows.slice(top,row+1),this.enableBidi,this.enableShaping)&&this.completeBidi;
-			top=row+1;
+		for(let r=0;r<this.rows.length;r++)if(!this.rows[r].attr.softWrapped||r===this.rows.length-1){
+			this.completeBidi=runner.paragraph(this.rows.slice(top,r+1),this.bidirows.slice(top,r+1),this.enableBidi,this.enableShaping)&&this.completeBidi;
+			top=r+1;
 		}
 		this.invalid=false;
 	}

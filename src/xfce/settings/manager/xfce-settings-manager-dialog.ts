@@ -153,10 +153,11 @@ export class XfceSettingsManagerDialog {
 		const want: [string, number][] = [];
 		if (spec.icon) want.push([spec.icon, DIALOG_ICON_SIZE]);
 		for (const button of spec.buttons) if (button.type === 'mixed' && button.icon) want.push([button.icon, BUTTON_ICON_SIZE]);
-		for (const [name, size] of want) {
+		const resolved = await Promise.all(want.map(async ([name, size]) => {
 			const icon = await this.services.icons.lookup(name, size, 1, { gicon: true }).catch(() => undefined);
-			if (icon) icons[name + '@' + size] = icon.url;
-		}
+			return icon ? [name + '@' + size, icon.url] as const : undefined;
+		}));
+		for (const entry of resolved) if (entry) icons[entry[0]] = entry[1];
 		const id = this.nextDialog++;
 		return new Promise(resolve => {
 			this.dialogs.set(id, { resolve, toggled });
@@ -195,16 +196,17 @@ export class XfceSettingsManagerDialog {
 		const env = this.process.env;
 		const home = env.XDG_CONFIG_HOME || (env.HOME ? env.HOME + '/.config' : '');
 		const roots = [home, ...(env.XDG_CONFIG_DIRS || '/etc/xdg').split(':')].filter(root => root.startsWith('/'));
-		for (const root of roots) {
-			const path = root.replace(/\/$/, '') + '/' + SETTINGS_MENU;
-			try {
-				if (!(await this.services.fs.stat(path)).directory) { this.menuPath = path; break; }
-			} catch { /* resource lookup continues */ }
-		}
-		const [width, height] = await Promise.all([
+		const [menuCandidates, width, height] = await Promise.all([
+			Promise.all(roots.map(async root => {
+				const path = root.replace(/\/$/, '') + '/' + SETTINGS_MENU;
+				try { return !(await this.services.fs.stat(path)).directory ? path : undefined; }
+				catch { return undefined; }
+			})),
 			this.getInt('/last/window-width', 640),
 			this.getInt('/last/window-height', 500),
 		]);
+		const foundMenu = menuCandidates.find(Boolean);
+		if (foundMenu) this.menuPath = foundMenu;
 		this.width = width;
 		this.height = height;
 		await this.menuReload();

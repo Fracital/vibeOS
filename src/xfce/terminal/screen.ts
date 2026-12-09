@@ -115,8 +115,8 @@ export class TerminalScreen {
 		const services=this.services;
 		let command;
 		try{
-			const prefs=await services.preferences();
-			command=await getChildCommand(this.attr.command,await services.identity(),prefs.commandLoginShell,prefs.runCustomCommand,prefs.customCommand);
+			const [prefs,identity]=await Promise.all([services.preferences(),services.identity()]);
+			command=await getChildCommand(this.attr.command,identity,prefs.commandLoginShell,prefs.runCustomCommand,prefs.customCommand);
 		}catch(error){
 			this.events.error(this,error instanceof ChildCommandError?error.detail:error instanceof Error?error.message:String(error));
 			return;

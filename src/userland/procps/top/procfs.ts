@@ -4,12 +4,19 @@
 
 import type { PidsStack, PidsValue } from './top.ts';
 
+export interface ProcPrefetchRequest {
+	op: 'available' | 'read' | 'list' | 'readlink';
+	path: string;
+	field?: string | null;
+}
+
 export interface ProcReader {
 	read(path: string): Promise<Uint8Array>;
 	list(path: string): Promise<string[]>;
 	readlink(path: string): Promise<string>;
 	// The provider must confirm that counters are real, not placeholder zeros.
 	available(path: string, field: string): boolean | Promise<boolean>;
+	prefetch?(requests: readonly ProcPrefetchRequest[]): Promise<void> | void;
 	hertz: bigint;
 	pageBytes: bigint;
 	userName(uid: bigint): Promise<string>;
@@ -87,8 +94,20 @@ export async function read_task(reader: ProcReader, pid: number, tid: number | n
 	previous: PidsStack | null, uptimeSeconds: number, tolerateUnavailable = false): Promise<PidsStack> {
 	const base = '/proc/' + pid + (tid === null ? '' : '/task/' + tid);
 	const files = new Map<string, Promise<string>>();
+	const avail = new Map<string, Promise<boolean>>();
+	let parsedStat: ReturnType<typeof parse_stat> | undefined;
+	const parsedKv = new Map<string, Map<string, string>>();
+	const isAvailable = (path: string, field: string): Promise<boolean> => {
+		const key = path + '\0' + field;
+		let hit = avail.get(key);
+		if(!hit) {
+			hit = Promise.resolve(reader.available(path, field));
+			avail.set(key, hit);
+		}
+		return hit;
+	};
 	const assert = async (path: string, field: string) => {
-		if(!await reader.available(path, field)) throw new ProcUnavailable(path, field);
+		if(!await isAvailable(path, field)) throw new ProcUnavailable(path, field);
 	};
 	const read = async (name: string, field: string): Promise<string> => {
 		const path = base + '/' + name;
@@ -100,19 +119,29 @@ export async function read_task(reader: ProcReader, pid: number, tid: number | n
 		}
 		return val;
 	};
-	const stat = async (index: number) => parse_stat(await read('stat', String(index)), base + '/stat').field(index);
+	const statParsed = async (field: string) => {
+		const raw = await read('stat', field);
+		return parsedStat ??= parse_stat(raw, base + '/stat');
+	};
+	const stat = async (index: number) => (await statParsed(String(index))).field(index);
+	const kvMap = async (file: string, key: string) => {
+		const raw = await read(file, key);
+		let map = parsedKv.get(file);
+		if(!map) { map = parse_key_values(raw); parsedKv.set(file, map); }
+		return map;
+	};
 	const status = async (key: string) => {
-		const val = parse_key_values(await read('status', key)).get(key);
+		const val = (await kvMap('status', key)).get(key);
 		if(val === undefined) throw new ProcUnavailable(base + '/status', key);
 		return val;
 	};
 	const status_int = async (key: string, col = 0) => integer((await status(key)).split(/\s+/)[col], base + '/status', key);
-	const kv_int = async (file: string, key: string) => integer(parse_key_values(await read(file, key)).get(key)?.split(/\s+/)[0], base + '/' + file, key);
+	const kv_int = async (file: string, key: string) => integer((await kvMap(file, key)).get(key)?.split(/\s+/)[0], base + '/' + file, key);
 	const statm = async (index: number) => {
 		// libproc2's memory totals normally come from statm. The guest
 		// kernel publishes the equivalent vsize bytes and rss pages in
 		// stat, but not the unmeasured shared/code/data components.
-		if(await reader.available(base + '/statm', String(index)))
+		if(await isAvailable(base + '/statm', String(index)))
 			return integer((await read('statm', String(index))).trim().split(/\s+/)[index], base + '/statm', String(index)) * reader.pageBytes / 1024n;
 		if(index === 0) return await stat(23) / 1024n;
 		if(index === 1) return await stat(24) * reader.pageBytes / 1024n;
@@ -187,11 +216,11 @@ export async function read_task(reader: ProcReader, pid: number, tid: number | n
 			case 'PIDS_ID_SUSER': result[item] = await reader.userName(await status_int('Uid',2)); break;
 			case 'PIDS_ID_EGROUP': result[item] = await reader.groupName(await status_int('Gid',1)); break;
 			case 'PIDS_ID_LOGIN': result[item] = BigInt.asIntN(32, await scalar('loginuid')); break;
-			case 'PIDS_STATE': result[item] = parse_stat(await read('stat','3'),base+'/stat').state; break;
-			case 'PIDS_CMD': result[item] = parse_stat(await read('stat','2'),base+'/stat').comm; break;
+			case 'PIDS_STATE': result[item] = (await statParsed('3')).state; break;
+			case 'PIDS_CMD': result[item] = (await statParsed('2')).comm; break;
 			case 'PIDS_CMDLINE': {
 				const cmdline = nul(await read('cmdline','cmdline'));
-				result[item] = cmdline || '[' + parse_stat(await read('stat','2'),base+'/stat').comm + ']';
+				result[item] = cmdline || '[' + (await statParsed('2')).comm + ']';
 				break;
 			}
 			case 'PIDS_CMDLINE_V': result[item] = await read('cmdline','cmdline'); break;

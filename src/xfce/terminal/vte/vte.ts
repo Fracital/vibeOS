@@ -473,12 +473,38 @@ export class Terminal {
 		while(row<s.insertDelta){if(r.containsPromptBeginning(row))break;row++;}
 		this.queueAdjustmentValueChangedClamped(row);
 	}
-	// set_encoding without ICU: only UTF-8, as in the wasm build
+	// Encoding names from xfce4-terminal's charset list that map to WHATWG TextDecoder labels.
+	private static readonly ENCODING_ALIASES: Readonly<Record<string, string>> = {
+		'uhc': 'euc-kr',
+		'ibm874': 'windows-874',
+		'jis7': 'iso-2022-jp',
+	};
+	private encoding = 'UTF-8';
 	setEncoding(charset?: string|null): {ok:boolean;error?:string} {
-		if(charset==null||charset.toLowerCase()==='utf-8'){this.events.encodingChanged?.();return {ok:true};}
-		return {ok:false,error:'ICU support not available'};
+		if(charset==null||charset===''){
+			this.encoding='UTF-8';
+			this.input.setDecoder(null);
+			this.events.encodingChanged?.();
+			return {ok:true};
+		}
+		const lower=charset.toLowerCase();
+		if(lower==='utf-8'||lower==='utf8'){
+			this.encoding='UTF-8';
+			this.input.setDecoder(null);
+			this.events.encodingChanged?.();
+			return {ok:true};
+		}
+		const label=Terminal.ENCODING_ALIASES[lower]??charset;
+		try{
+			this.input.setDecoder(label);
+		}catch{
+			return {ok:false,error:'Unsupported encoding: '+charset};
+		}
+		this.encoding=charset;
+		this.events.encodingChanged?.();
+		return {ok:true};
 	}
-	getEncoding(): string {return 'UTF-8';}
+	getEncoding(): string {return this.encoding;}
 	setCjkAmbiguousWidth(width: number): boolean {
 		if(width!==1&&width!==2)return false;
 		if(this.ambiguousWidth===width)return false;

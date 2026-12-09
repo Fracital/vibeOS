@@ -684,8 +684,35 @@ export class ParserInput {
 	readonly parser = new Parser();
 	readonly sequence = new Sequence(this.parser);
 	private readonly decoder = new UTF8Decoder();
+	private textDecoder: TextDecoder | null = null;
+	private textDecoderLabel: string | null = null;
+
+	// Null selects the VTE UTF-8 decoder; any other label installs a streaming TextDecoder.
+	setDecoder(label: string | null): void {
+		if (label === null) {
+			this.textDecoder = null;
+			this.textDecoderLabel = null;
+			this.decoder.reset();
+			return;
+		}
+		const next = new TextDecoder(label, { fatal: false, ignoreBOM: true });
+		this.textDecoder = next;
+		this.textDecoderLabel = label;
+		this.decoder.reset();
+	}
 
 	feed(bytes: Uint8Array, dispatch: (result: SeqType, seq: Sequence) => void): void {
+		if (this.textDecoder !== null) {
+			const text = this.textDecoder.decode(bytes, { stream: true });
+			for (let i = 0; i < text.length;) {
+				const cp = text.codePointAt(i)!;
+				i += cp > 0xffff ? 2 : 1;
+				const result = this.parser.feed(cp);
+				if (result !== SeqType.NONE)
+					dispatch(result, this.sequence);
+			}
+			return;
+		}
 		for (let i = 0; i < bytes.length;) {
 			switch (this.decoder.decode(bytes[i++])) {
 				case UTF8Decoder.REJECT_REWIND:
@@ -707,12 +734,23 @@ export class ParserInput {
 	// Upstream inserts the unfinished character directly into the screen,
 	// not through the control parser. Keep that distinction at end of stream.
 	flush(insert: (codepoint: number) => void): void {
+		if (this.textDecoder !== null) {
+			const tail = this.textDecoder.decode();
+			for (let i = 0; i < tail.length;) {
+				const cp = tail.codePointAt(i)!;
+				i += cp > 0xffff ? 2 : 1;
+				insert(cp);
+			}
+			return;
+		}
 		if (this.decoder.flush())
 			insert(this.decoder.codepoint());
 	}
 
 	reset(): void {
 		this.decoder.reset();
+		if (this.textDecoderLabel !== null)
+			this.textDecoder = new TextDecoder(this.textDecoderLabel, { fatal: false, ignoreBOM: true });
 		this.parser.reset();
 	}
 }

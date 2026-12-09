@@ -64,11 +64,43 @@ test('scroll_to_previous_prompt and scroll_to_next_prompt stop at OSC 133 prompt
 	t.scrollToNextPrompt();
 	assert.equal(t.screen.scrollDelta, bottom);
 });
-test('set_encoding: UTF-8 only; enable-sixel does nothing in VTE 0.76.6', () => {
-	const t = new Terminal();
-	assert.deepEqual(t.setEncoding('UTF-8'), { ok: true });
-	assert.deepEqual(t.setEncoding('ISO-8859-15'), { ok: false, error: 'ICU support not available' });
+test('set_encoding switches TextDecoder and rejects unknown charsets; enable-sixel does nothing in VTE 0.76.6', () => {
+	let changes = 0;
+	const t = new Terminal(20, 4, 10, { encodingChanged: () => changes++ });
 	assert.equal(t.getEncoding(), 'UTF-8');
+	assert.deepEqual(t.setEncoding('UTF-8'), { ok: true });
+	assert.equal(changes, 1);
+
+	// ISO-8859-1: 0xE9 = 'é', 0xDF = 'ß'
+	assert.deepEqual(t.setEncoding('ISO-8859-1'), { ok: true });
+	assert.equal(t.getEncoding(), 'ISO-8859-1');
+	t.feed(new Uint8Array([0x63, 0x61, 0x66, 0xe9, 0x20, 0xdf]));
+	assert.equal(t.getText(0, 0, 0, 10, false, false).trim(), 'café ß');
+
+	// CP866: 0x8F 0xE0 0xA8 0xA2 0xA5 0xE2 = "Привет"
+	assert.deepEqual(t.setEncoding('CP866'), { ok: true });
+	assert.equal(t.getEncoding(), 'CP866');
+	t.feed(new Uint8Array([0x0d, 0x0a, 0x8f, 0xe0, 0xa8, 0xa2, 0xa5, 0xe2]));
+	assert.equal(t.getText(1, 0, 1, 10, false, false).trim(), 'Привет');
+
+	// SHIFT_JIS multi-byte split across chunks: 0x82 0xA0 = 'あ'
+	assert.deepEqual(t.setEncoding('SHIFT_JIS'), { ok: true });
+	assert.equal(t.getEncoding(), 'SHIFT_JIS');
+	t.feed(new Uint8Array([0x0d, 0x0a, 0x82]));
+	t.feed(new Uint8Array([0xa0]));
+	assert.equal(t.getText(2, 0, 2, 10, false, false).trim(), 'あ');
+
+	// Unknown charset fails and keeps previous encoding
+	const bad = t.setEncoding('X-NO-SUCH-CHARSET');
+	assert.equal(bad.ok, false);
+	assert.equal(t.getEncoding(), 'SHIFT_JIS');
+
+	// Null resets to UTF-8
+	assert.deepEqual(t.setEncoding(null), { ok: true });
+	assert.equal(t.getEncoding(), 'UTF-8');
+	t.feed(enc.encode('\r\ncafé'));
+	assert.equal(t.getText(3, 0, 3, 10, false, false).trim(), 'café');
+
 	t.setEnableSixel(true);
 	assert.equal(t.getEnableSixel(), false);
 });

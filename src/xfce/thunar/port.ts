@@ -16,7 +16,7 @@ export const port:NativePortDescriptor={
 	// the per-launch controller path predates kernel CLI routing; GUI
 	// launches of Thunar route to runThunar through cli
 	async start(host,context){
-		const worker=await createThunarWindowWorker(context,host.setTitle?title=>host.setTitle!(title):undefined);
+		const worker=await createThunarWindowWorker(context,host.setTitle?title=>host.setTitle!(title):undefined,undefined,host.setIcon?icon=>host.setIcon!(icon):undefined);
 		const initial=context.argv.slice(1).find(arg=>!arg.startsWith('-'));
 		try{await host.openView({title:'Thunar',width:640,height:480,...(worker.clientDecorated?{clientDecorated:true}:{})})}
 		catch(error){worker.dispose?.();throw error}

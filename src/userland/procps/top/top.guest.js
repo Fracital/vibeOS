@@ -4451,8 +4451,20 @@
 	async function read_task(reader, pid, tid, items, previous, uptimeSeconds, tolerateUnavailable = false) {
 		const base = "/proc/" + pid + (tid === null ? "" : "/task/" + tid);
 		const files = /* @__PURE__ */ new Map();
+		const avail = /* @__PURE__ */ new Map();
+		let parsedStat;
+		const parsedKv = /* @__PURE__ */ new Map();
+		const isAvailable = (path, field) => {
+			const key = path + "\0" + field;
+			let hit = avail.get(key);
+			if (!hit) {
+				hit = Promise.resolve(reader.available(path, field));
+				avail.set(key, hit);
+			}
+			return hit;
+		};
 		const assert = async (path, field) => {
-			if (!await reader.available(path, field)) throw new ProcUnavailable(path, field);
+			if (!await isAvailable(path, field)) throw new ProcUnavailable(path, field);
 		};
 		const read = async (name, field) => {
 			const path = base + "/" + name;
@@ -4464,16 +4476,29 @@
 			}
 			return val;
 		};
-		const stat = async (index) => parse_stat(await read("stat", String(index)), base + "/stat").field(index);
+		const statParsed = async (field) => {
+			const raw = await read("stat", field);
+			return parsedStat ??= parse_stat(raw, base + "/stat");
+		};
+		const stat = async (index) => (await statParsed(String(index))).field(index);
+		const kvMap = async (file, key) => {
+			const raw = await read(file, key);
+			let map = parsedKv.get(file);
+			if (!map) {
+				map = parse_key_values(raw);
+				parsedKv.set(file, map);
+			}
+			return map;
+		};
 		const status = async (key) => {
-			const val = parse_key_values(await read("status", key)).get(key);
+			const val = (await kvMap("status", key)).get(key);
 			if (val === void 0) throw new ProcUnavailable(base + "/status", key);
 			return val;
 		};
 		const status_int = async (key, col = 0) => integer((await status(key)).split(/\s+/)[col], base + "/status", key);
-		const kv_int = async (file, key) => integer(parse_key_values(await read(file, key)).get(key)?.split(/\s+/)[0], base + "/" + file, key);
+		const kv_int = async (file, key) => integer((await kvMap(file, key)).get(key)?.split(/\s+/)[0], base + "/" + file, key);
 		const statm = async (index) => {
-			if (await reader.available(base + "/statm", String(index))) return integer((await read("statm", String(index))).trim().split(/\s+/)[index], base + "/statm", String(index)) * reader.pageBytes / 1024n;
+			if (await isAvailable(base + "/statm", String(index))) return integer((await read("statm", String(index))).trim().split(/\s+/)[index], base + "/statm", String(index)) * reader.pageBytes / 1024n;
 			if (index === 0) return await stat(23) / 1024n;
 			if (index === 1) return await stat(24) * reader.pageBytes / 1024n;
 			throw new ProcUnavailable(base + "/statm", String(index));
@@ -4607,13 +4632,13 @@
 					result[item] = BigInt.asIntN(32, await scalar("loginuid"));
 					break;
 				case "PIDS_STATE":
-					result[item] = parse_stat(await read("stat", "3"), base + "/stat").state;
+					result[item] = (await statParsed("3")).state;
 					break;
 				case "PIDS_CMD":
-					result[item] = parse_stat(await read("stat", "2"), base + "/stat").comm;
+					result[item] = (await statParsed("2")).comm;
 					break;
 				case "PIDS_CMDLINE":
-					result[item] = nul(await read("cmdline", "cmdline")) || "[" + parse_stat(await read("stat", "2"), base + "/stat").comm + "]";
+					result[item] = nul(await read("cmdline", "cmdline")) || "[" + (await statParsed("2")).comm + "]";
 					break;
 				case "PIDS_CMDLINE_V":
 					result[item] = await read("cmdline", "cmdline");
@@ -4757,15 +4782,159 @@
 			}
 		};
 	}
+	const STAT_PREFETCH_FIELDS = {
+		PIDS_ID_PPID: ["4"],
+		PIDS_ID_PGRP: ["5"],
+		PIDS_ID_SESSION: ["6"],
+		PIDS_ID_TPGID: ["8"],
+		PIDS_FLAGS: ["9"],
+		PIDS_FLT_MIN: ["10"],
+		PIDS_FLT_MAJ: ["12"],
+		PIDS_PRIORITY: ["18"],
+		PIDS_NICE: ["19"],
+		PIDS_NLWP: ["20"],
+		PIDS_TICS_BEGAN: ["22"],
+		PIDS_PROCESSOR: ["39"],
+		PIDS_STATE: ["3"],
+		PIDS_CMD: ["2"],
+		PIDS_CMDLINE: ["2"],
+		PIDS_TTY_NAME: ["7"],
+		PIDS_PROCESSOR_NODE: ["39"],
+		PIDS_TICS_ALL: ["14", "15"],
+		PIDS_TICS_ALL_C: [
+			"14",
+			"15",
+			"16",
+			"17"
+		],
+		PIDS_TICS_ALL_DELTA: [
+			"14",
+			"15",
+			"22"
+		],
+		PIDS_FLT_MAJ_DELTA: ["12", "22"],
+		PIDS_FLT_MIN_DELTA: ["10", "22"],
+		PIDS_TIME_ELAPSED: ["22"],
+		PIDS_UTILIZATION: [
+			"14",
+			"15",
+			"22"
+		],
+		PIDS_UTILIZATION_C: [
+			"14",
+			"15",
+			"16",
+			"17",
+			"22"
+		],
+		PIDS_MEM_VIRT: ["23"],
+		PIDS_MEM_RES: ["24"]
+	};
+	const STATM_PREFETCH_FIELDS = {
+		PIDS_MEM_VIRT: "0",
+		PIDS_MEM_RES: "1",
+		PIDS_MEM_SHR: "2",
+		PIDS_MEM_CODE: "3",
+		PIDS_MEM_DATA: "5"
+	};
+	const STATUS_PREFETCH_FIELDS = {
+		PIDS_ID_TGID: "Tgid",
+		PIDS_ID_EUID: "Uid",
+		PIDS_ID_RUID: "Uid",
+		PIDS_ID_SUID: "Uid",
+		PIDS_ID_FUID: "Uid",
+		PIDS_ID_EGID: "Gid",
+		PIDS_ID_EUSER: "Uid",
+		PIDS_ID_RUSER: "Uid",
+		PIDS_ID_SUSER: "Uid",
+		PIDS_ID_EGROUP: "Gid",
+		PIDS_VM_SWAP: "VmSwap",
+		PIDS_VM_RSS_ANON: "RssAnon",
+		PIDS_VM_RSS_FILE: "RssFile",
+		PIDS_VM_RSS_LOCKED: "VmLck",
+		PIDS_VM_RSS_SHARED: "RssShmem",
+		PIDS_SUPGIDS: "Groups",
+		PIDS_SUPGROUPS: "Groups"
+	};
 	async function session_tasks(reader, items, previous, pids = [], threads = false) {
 		const uptimePath = "/proc/uptime";
 		if (!await reader.available(uptimePath, "uptime")) throw new ProcUnavailable(uptimePath, "uptime");
 		const uptime = Number(new TextDecoder().decode(await reader.read(uptimePath)).split(/\s+/)[0]);
 		if (!Number.isFinite(uptime)) throw new ProcUnavailable(uptimePath, "uptime");
 		const all = (await reader.list("/proc")).filter((x) => /^\d+$/.test(x)).map(Number);
+		const targetPids = pids.length ? all.filter((pid) => pids.includes(pid)) : all;
+		if (reader.prefetch && !threads && targetPids.length > 0) {
+			const uniqueItems = new Set(items);
+			const statFields = /* @__PURE__ */ new Set(), statmFields = /* @__PURE__ */ new Set(), statusFields = /* @__PURE__ */ new Set();
+			let needCmdline = false;
+			for (const item of uniqueItems) {
+				const sf = STAT_PREFETCH_FIELDS[item];
+				if (sf) for (const f of sf) statFields.add(f);
+				if (Object.hasOwn(STATM_PREFETCH_FIELDS, item)) statmFields.add(STATM_PREFETCH_FIELDS[item]);
+				if (Object.hasOwn(STATUS_PREFETCH_FIELDS, item)) statusFields.add(STATUS_PREFETCH_FIELDS[item]);
+				if (item === "PIDS_VM_USED") {
+					statusFields.add("VmRSS");
+					statusFields.add("VmSwap");
+				}
+				if (item === "PIDS_CMDLINE" || item === "PIDS_CMDLINE_V") needCmdline = true;
+			}
+			const batch = [];
+			for (const pid of targetPids) {
+				const base = "/proc/" + pid;
+				batch.push({
+					op: "available",
+					path: base,
+					field: ""
+				});
+				if (statFields.size) {
+					for (const f of statFields) batch.push({
+						op: "available",
+						path: base + "/stat",
+						field: f
+					});
+					batch.push({
+						op: "read",
+						path: base + "/stat"
+					});
+				}
+				if (statmFields.size) {
+					for (const f of statmFields) batch.push({
+						op: "available",
+						path: base + "/statm",
+						field: f
+					});
+					batch.push({
+						op: "read",
+						path: base + "/statm"
+					});
+				}
+				if (statusFields.size) {
+					for (const f of statusFields) batch.push({
+						op: "available",
+						path: base + "/status",
+						field: f
+					});
+					batch.push({
+						op: "read",
+						path: base + "/status"
+					});
+				}
+				if (needCmdline) {
+					batch.push({
+						op: "available",
+						path: base + "/cmdline",
+						field: "cmdline"
+					});
+					batch.push({
+						op: "read",
+						path: base + "/cmdline"
+					});
+				}
+			}
+			await reader.prefetch(batch);
+		}
 		const rows = /* @__PURE__ */ new Map();
-		for (const pid of all) {
-			if (pids.length && !pids.includes(pid)) continue;
+		for (const pid of targetPids) {
 			const taskPath = "/proc/" + pid + "/task";
 			if (threads && !await reader.available(taskPath, "")) throw new ProcUnavailable(taskPath, "threads");
 			const tids = threads ? (await reader.list(taskPath)).filter((x) => /^\d+$/.test(x)).map(Number) : [null];
@@ -4787,6 +4956,58 @@
 	}
 	const decode = new TextDecoder();
 	async function session_summary(reader, rows, uptime, clock, history) {
+		if (reader.prefetch) {
+			const batch = [
+				{
+					op: "available",
+					path: "/proc/loadavg",
+					field: "loadavg"
+				},
+				{
+					op: "read",
+					path: "/proc/loadavg"
+				},
+				...[
+					"MemTotal",
+					"MemFree",
+					"MemAvailable",
+					"SwapTotal",
+					"SwapFree",
+					"Cached",
+					"SReclaimable",
+					"Buffers"
+				].map((field) => ({
+					op: "available",
+					path: "/proc/meminfo",
+					field
+				})),
+				{
+					op: "read",
+					path: "/proc/meminfo"
+				},
+				...[
+					"user",
+					"nice",
+					"system",
+					"idle",
+					"iowait",
+					"irq",
+					"softirq",
+					"steal",
+					"guest",
+					"guest_nice"
+				].map((field) => ({
+					op: "available",
+					path: "/proc/stat",
+					field
+				})),
+				{
+					op: "read",
+					path: "/proc/stat"
+				}
+			];
+			await reader.prefetch(batch);
+		}
 		const fields = async (path, keys) => {
 			for (const key of keys) if (!await reader.available(path, key)) return false;
 			return true;
@@ -5337,6 +5558,7 @@
 			};
 			this.savedKeys = [];
 			const start = Date.now(), size = await this.size();
+			let lastSizeCheck = start;
 			for (;;) {
 				if (this.interrupted) {
 					this.interrupted = false;
@@ -5349,9 +5571,14 @@
 					kind: "key",
 					key: this.translate(b, editing)
 				};
-				const next = await this.size();
-				if (next.rows !== size.rows || next.columns !== size.columns || Date.now() - start >= ms) return { kind: "refresh" };
-				await new Promise((r) => setTimeout(r, Math.min(16, Math.max(1, ms - (Date.now() - start)))));
+				const now = Date.now();
+				if (now - start >= ms) return { kind: "refresh" };
+				if (now - lastSizeCheck >= 250) {
+					lastSizeCheck = now;
+					const next = await this.size();
+					if (next.rows !== size.rows || next.columns !== size.columns) return { kind: "refresh" };
+				}
+				await new Promise((r) => setTimeout(r, Math.min(editing ? 20 : 40, Math.max(1, ms - (Date.now() - start)))));
 			}
 		}
 		async waitInput(ms) {
@@ -5668,12 +5895,23 @@
 			return b === null ? [] : decoder.decode(b).split("\n").filter((l) => l && l[0] !== "#").map((l) => l.split(":"));
 		};
 		const passwd = entries("/etc/passwd"), groups = entries("/etc/group");
+		let batchSupported = true;
+		const prefetchedAvail = /* @__PURE__ */ new Map();
+		const prefetchedRead = /* @__PURE__ */ new Map();
 		const reader = session_proc_reader({
-			procAvailable: (path, field) => call("vibe.proc.available", {
-				path,
-				field
-			}) === true,
+			procAvailable: (path, field) => {
+				const key = path + "\0" + (field ?? "");
+				if (prefetchedAvail.has(key)) return prefetchedAvail.get(key);
+				return call("vibe.proc.available", {
+					path,
+					field
+				}) === true;
+			},
 			readProc: (op, path) => {
+				if (op === "read" && prefetchedRead.has(path)) {
+					const hit = prefetchedRead.get(path);
+					if (hit !== null && hit !== void 0) return hit;
+				}
 				const v = call("vibe.proc.read", {
 					op,
 					path
@@ -5684,6 +5922,43 @@
 			userName: async (uid) => passwd.find((p) => p[2] === String(uid))?.[0] ?? String(uid),
 			groupName: async (gid) => groups.find((p) => p[2] === String(gid))?.[0] ?? String(gid)
 		});
+		reader.prefetch = (requests) => {
+			prefetchedAvail.clear();
+			prefetchedRead.clear();
+			if (!batchSupported || !requests.length) return;
+			for (let i = 0; i < requests.length; i += 2048) {
+				const slice = requests.slice(i, i + 2048);
+				let res;
+				try {
+					const r = send({
+						f: "vibe.proc.batch",
+						ops: slice
+					});
+					if (r.error) {
+						batchSupported = false;
+						return;
+					}
+					res = r.value;
+				} catch {
+					batchSupported = false;
+					return;
+				}
+				if (!Array.isArray(res) || res.length !== slice.length) {
+					batchSupported = false;
+					return;
+				}
+				for (let j = 0; j < slice.length; j++) {
+					const req = slice[j], entry = res[j];
+					if (!entry?.ok) continue;
+					if (req.op === "available") prefetchedAvail.set(req.path + "\0" + (req.field ?? ""), entry.value === true);
+					else if (req.op === "read") {
+						const v = entry.value;
+						if (Array.isArray(v)) prefetchedRead.set(req.path, Uint8Array.from(v));
+						else if (v instanceof Uint8Array) prefetchedRead.set(req.path, v);
+					}
+				}
+			}
+		};
 		const status = "/proc/self/status";
 		const uid = async () => {
 			if (!await reader.available(status, "Uid")) throw new ProcUnavailable(status, "Uid");

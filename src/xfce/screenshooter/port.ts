@@ -83,10 +83,20 @@ export async function runScreenshooter(io: Io, services: PlatformServices, view:
 		},
 		async exists(uri: string) { const path = pathOf(uri); if (path === null) return false; try { await fs.stat(path); return true; } catch { return false; } },
 	};
-	const passwd = async () => (await readText('/etc/passwd'))?.split('\n').map(line => line.split(':')) ?? [];
+	let cachedPasswd: Promise<string[][]> | undefined;
+	const passwd = () => (cachedPasswd ??= readText('/etc/passwd').then(text => text?.split('\n').map(line => line.split(':')) ?? []));
 	// g_get_user_name: the passwd name of the process uid, which owns $HOME
+	// screenshooter_get_xdg_image_dir_uri: XDG_PICTURES_DIR from user-dirs.dirs, else $HOME
 	let userName = env.USER || env.LOGNAME || 'user';
-	try { const uid = (await fs.stat(home)).uid; const row = (await passwd()).find(r => Number(r[2]) === uid); if (row) userName = row[0]; } catch { /* keep the login name */ }
+	const [homeStat, passwdRows, userDirs] = await Promise.all([
+		fs.stat(home).catch(() => undefined),
+		passwd().catch(() => [] as string[][]),
+		readText((env.XDG_CONFIG_HOME || home + '/.config') + '/user-dirs.dirs'),
+	]);
+	if (homeStat?.uid !== undefined) {
+		const row = passwdRows.find(r => Number(r[2]) === homeStat.uid);
+		if (row) userName = row[0];
+	}
 	const errorDialog = async (markup: string) => {
 		write(2, 'Error: ' + markup + '\n');
 		try { await request<void>('error', markup); } catch { /* the view is gone */ }
@@ -125,11 +135,14 @@ export async function runScreenshooter(io: Io, services: PlatformServices, view:
 	});
 	let apps: DesktopEntry[] = [];
 	async function applications() {
-		apps = [];
-		for (const entry of await services.garcon.listApplications()) {
-			if (entry.hidden) continue;
-			try { const text = decoder.decode(await fs.readFile(entry.path)); if (/^MimeType=(?:.*;)?image\/(?:png|\*)(?:;|$)/m.test(text)) apps.push(entry); } catch { /* disappeared */ }
-		}
+		const entries = (await services.garcon.listApplications()).filter(entry => !entry.hidden);
+		const matched = await Promise.all(entries.map(async entry => {
+			try {
+				const text = decoder.decode(await fs.readFile(entry.path));
+				return /^MimeType=(?:.*;)?image\/(?:png|\*)(?:;|$)/m.test(text) ? entry : undefined;
+			} catch { return undefined; /* disappeared */ }
+		}));
+		apps = matched.filter((entry): entry is DesktopEntry => entry !== undefined);
 		return apps.map(app => ({id: app.id, name: app.name, command: shellParseArgv(app.exec ?? '')?.[0] ?? '', icon: app.icon}));
 	}
 	// Omit bundled custom actions whose helper script is not installed in the
@@ -137,15 +150,14 @@ export async function runScreenshooter(io: Io, services: PlatformServices, view:
 	// dialog never offers a dead command that fails on spawn.
 	async function availableCustomActions(): Promise<CustomAction[]> {
 		const loaded = await screenshooterCustomActionLoad(channel);
-		const usable: CustomAction[] = [];
-		for (const action of loaded) {
+		const checked = await Promise.all(loaded.map(async action => {
 			const program = shellParseArgv(action.command)?.find(token => !token.includes('='));
 			if (program?.startsWith('/')) {
-				try { await fs.stat(program); } catch { continue; }
+				try { await fs.stat(program); } catch { return undefined; }
 			}
-			usable.push(action);
-		}
-		return usable;
+			return action;
+		}));
+		return checked.filter((action): action is CustomAction => action !== undefined);
 	}
 	const saveServices: SaveServices = {
 		formats: sessionPixbufFormats, tmpDir,
@@ -177,17 +189,25 @@ export async function runScreenshooter(io: Io, services: PlatformServices, view:
 	};
 	const actions: ActionServices = {
 		async actionsDialog(sd) {
-			const list = await applications(), custom = await availableCustomActions();
+			const [list, custom] = await Promise.all([applications(), availableCustomActions()]);
 			const result = await request<{response: number; data: ReturnType<typeof data>}>('actions-dialog', data(sd) as unknown as CloneValue, list as unknown as CloneValue, custom as unknown as CloneValue);
 			Object.assign(sd, result.data);
 			return result.response;
 		},
 		async regionDialogShow(sd) {
-			const custom = await screenshooterCustomActionLoad(channel);
+			const iconNames = ['dialog-information', 'list-add-symbolic', 'list-remove-symbolic'] as const;
+			const [custom, iconEntries] = await Promise.all([
+				screenshooterCustomActionLoad(channel),
+				Promise.all(iconNames.map(async name => {
+					try {
+						const icon = await services.icons.lookup(name, name === 'dialog-information' ? 32 : 16, 1, { gicon: true });
+						return icon ? [name, icon.url] as const : undefined;
+					} catch { return undefined; /* missing icon */ }
+				})),
+				open(),
+			]);
 			const icons: Record<string, string> = {};
-			for (const name of ['dialog-information', 'list-add-symbolic', 'list-remove-symbolic']) {
-				try { const icon = await services.icons.lookup(name, name === 'dialog-information' ? 32 : 16, 1, { gicon: true }); if (icon) icons[name] = icon.url; } catch { /* missing icon */ }
-			}
+			for (const entry of iconEntries) if (entry) icons[entry[0]] = entry[1];
 			const result = await request<{response: number; data: ReturnType<typeof data>}>('region-dialog', data(sd) as unknown as CloneValue, custom as unknown as CloneValue, icons);
 			Object.assign(sd, result.data);
 			await preferencesWrite;
@@ -229,8 +249,6 @@ export async function runScreenshooter(io: Io, services: PlatformServices, view:
 		async capture(region, delay, mouse, border) { return request<Uint8Array | null>('capture', region, delay, mouse, border); },
 		sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
 	};
-	// screenshooter_get_xdg_image_dir_uri: XDG_PICTURES_DIR from user-dirs.dirs, else $HOME
-	const userDirs = await readText((env.XDG_CONFIG_HOME || home + '/.config') + '/user-dirs.dirs');
 	let pictures = userDirs?.match(/^XDG_PICTURES_DIR="([^"]*)"/m)?.[1] ?? null;
 	if (pictures !== null) {
 		pictures = pictures.startsWith('$HOME') ? home + pictures.slice(5) : pictures.startsWith('/') ? pictures : home + '/' + pictures;

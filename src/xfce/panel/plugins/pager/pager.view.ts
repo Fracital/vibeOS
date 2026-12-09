@@ -35,7 +35,7 @@ function ensureMiniatureStyles(): void {
 			border: 1px solid rgba(255, 255, 255, 0.16);
 			border-radius: 1px;
 			overflow: hidden;
-			cursor: pointer;
+			cursor: default;
 			transition: border-color 80ms ease, background-color 80ms ease;
 		}
 		.vgtk-pager-ws:hover {
@@ -60,7 +60,7 @@ function ensureMiniatureStyles(): void {
 			background: rgba(211, 218, 227, 0.55);
 			border: 1px solid rgba(255, 255, 255, 0.65);
 			border-radius: 1px;
-			cursor: grab;
+			cursor: default;
 		}
 		.vgtk-pager-win.active {
 			background: #5294e2;

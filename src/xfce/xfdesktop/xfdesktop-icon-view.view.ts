@@ -144,7 +144,13 @@ export class XfdesktopMonitorView {
 				widget.element.setAttribute('role', 'option');
 				widget.element.dataset.iconId = icon.id;
 				widget.element.draggable = true;
-				const image = new GtkImage({ visible: true, 'pixel-size': iconSize, valign: 'center', src: icon.url });
+				const image = new GtkImage({ visible: true, 'pixel-size': iconSize, valign: 'center', ...(icon.url ? { src: icon.url } : {}) });
+				image.image.loading = 'lazy';
+				image.image.decoding = 'async';
+				Object.assign(image.element.style, {
+					width: iconSize + 'px', height: iconSize + 'px', flexShrink: '0', objectFit: 'contain',
+					visibility: icon.url ? '' : 'hidden',
+				});
 				const label = new XfdesktopIconLabel(icon.label);
 				widget.element.append(image.element, label.element);
 				this.iconView.element.append(widget.element);
@@ -153,8 +159,18 @@ export class XfdesktopMonitorView {
 			}
 			cell.icon = icon;
 			cell.image.setProperty('pixel-size', iconSize);
-			if (cell.image.getProperty('src') !== icon.url) cell.image.setFromFile(icon.url);
-			cell.image.element.style.opacity = String(icon.opacity);
+			if (icon.url) {
+				if (cell.image.getProperty('src') !== icon.url) cell.image.setFromFile(icon.url);
+				cell.image.element.style.visibility = '';
+			} else {
+				if (cell.image.getProperty('src')) cell.image.setFromFile('');
+				cell.image.image.removeAttribute('src');
+				cell.image.element.style.visibility = 'hidden';
+			}
+			Object.assign(cell.image.element.style, {
+				width: iconSize + 'px', height: iconSize + 'px', flexShrink: '0', objectFit: 'contain',
+				opacity: String(icon.opacity),
+			});
 			cell.label.setText(icon.label);
 			cell.label.configure(iconSize, frame.cellStyle ?? defaultIconCellStyle, frame.fontSize, frame.labelColors ?? { foreground: null, background: null });
 			const node = cell.widget.element;
@@ -647,6 +663,7 @@ export class XfdesktopIconViewDom implements XfdesktopIconViewBackend {
 	private tooltipTimer: ReturnType<typeof setTimeout> | undefined;
 	private tooltipRevision = 0;
 	private labelCss: HTMLStyleElement | null = null;
+	private stateColors: { insensitive: SolidRgba; active: SolidRgba } | null = null;
 
 	constructor(readonly owner: XfdesktopIconViewDomOwner, id: string, readonly monitorId: string, properties: Record<string, unknown>) {
 		const document = globalThis.document;
@@ -692,6 +709,7 @@ export class XfdesktopIconViewDom implements XfdesktopIconViewBackend {
 
 	/** style_updated after a theme change; measurements start over. */
 	styleUpdated(): void {
+		this.stateColors = null;
 		this.measurer.invalidate();
 		this.remote.view.styleUpdated();
 		this.remote.view.invalidateAll(true);
@@ -741,31 +759,40 @@ export class XfdesktopIconViewDom implements XfdesktopIconViewBackend {
 	dragSourceSet(actions: number): void { this.sourceActions = actions; }
 	dragDestSet(actions: number): void { this.destActions = actions; }
 	dragDestUnset(): void { this.destActions = null; }
-	loadIcon(url: string, size: number, scale: number, isFile: boolean): { width: number; height: number } | null {
-		if (!this.icons.has(url)) {
-			this.icons.set(url, null);
-			void fetchIconRaster(url).then(pix => {
-				if (this.abort.signal.aborted) return;
-				this.icons.set(url, pix);
+	private ensureIconRaster(url: string, notifyLayout: boolean): void {
+		if (this.icons.has(url)) return;
+		this.icons.set(url, null);
+		void fetchIconRaster(url).then(pix => {
+			if (this.abort.signal.aborted) return;
+			this.icons.set(url, pix);
+			if (notifyLayout) {
 				this.remote.view.iconThemeChanged();
 				this.remote.flushState();
-				this.queueDraw();
-			}, () => {
-				// Preserve natural thumbnail geometry when fetch/decoding is not
-				// available but the original image can still be displayed.
+			}
+			this.queueDraw();
+		}, () => {
+			// Preserve natural thumbnail geometry when fetch/decoding is not
+			// available but the original image can still be displayed.
+			if (this.abort.signal.aborted || !notifyLayout) return;
+			const image = new Image();
+			image.onload = () => {
 				if (this.abort.signal.aborted) return;
-				const image = new Image();
-				image.onload = () => {
-					if (this.abort.signal.aborted) return;
-					this.fallbackSizes.set(url, { width: image.naturalWidth, height: image.naturalHeight });
-					this.remote.view.iconThemeChanged();
-					this.remote.flushState();
-				};
-				image.src = url;
-			});
-		}
+				this.fallbackSizes.set(url, { width: image.naturalWidth, height: image.naturalHeight });
+				this.remote.view.iconThemeChanged();
+				this.remote.flushState();
+			};
+			image.src = url;
+		});
+	}
+
+	loadIcon(url: string, size: number, scale: number, isFile: boolean): { width: number; height: number } | null {
+		// Themed icons always occupy the exact iconSize x iconSize box; avoid
+		// eagerly fetching/decoding PNG rasters or triggering full iconThemeChanged
+		// relayouts on boot. File thumbnails still probe natural aspect ratio lazily.
+		if (!isFile) return { width: size * scale, height: size * scale };
+		this.ensureIconRaster(url, true);
 		const natural = this.icons.get(url) ?? this.fallbackSizes.get(url);
-		if (!natural) return isFile ? null : { width: size * scale, height: size * scale };
+		if (!natural) return null;
 		const ratio = size * scale / Math.max(natural.width, natural.height);
 		return { width: Math.max(1, Math.round(natural.width * ratio)), height: Math.max(1, Math.round(natural.height * ratio)) };
 	}
@@ -787,9 +814,24 @@ export class XfdesktopIconViewDom implements XfdesktopIconViewBackend {
 		return color ? [color.red, color.green, color.blue, color.alpha] : [0, 0, 0, 1];
 	}
 
-	private rasterForSurface(surface: IconSurface, insensitive: SolidRgba, active: SolidRgba): string | null {
+	private getStateColors(): { insensitive: SolidRgba; active: SolidRgba } {
+		this.stateColors ??= {
+			insensitive: this.iconStateColor('--xfdesktop-insensitive-color', true),
+			active: this.iconStateColor('--xfdesktop-active-color', false),
+		};
+		return this.stateColors;
+	}
+
+	private rasterForSurface(surface: IconSurface): string | null {
+		// Idle icons with no state effects and full opacity render directly via
+		// <img> without JS PNG decode/scale/re-encode overhead.
+		if (surface.opacity === 1 && !surface.effects.insensitive && !surface.effects.selected && !surface.effects.prelit) {
+			return null;
+		}
+		this.ensureIconRaster(surface.url, false);
 		const source = this.icons.get(surface.url);
 		if (!source) return null;
+		const { insensitive, active } = this.getStateColors();
 		const key = JSON.stringify([surface, insensitive, active]);
 		if (!this.rasters.has(key)) {
 			// Bound the per-view state/size cache. The original pixbuf remains
@@ -1089,6 +1131,14 @@ export class XfdesktopIconViewDom implements XfdesktopIconViewBackend {
 		const image = document.createElement('img');
 		image.alt = '';
 		image.draggable = false;
+		image.loading = 'lazy';
+		image.decoding = 'async';
+		const iconSize = this.remote.view.iconSize;
+		Object.assign(image.style, {
+			position: 'absolute', left: '0px', top: '0px',
+			width: iconSize + 'px', height: iconSize + 'px',
+			flexShrink: '0', objectFit: 'contain', visibility: 'hidden',
+		});
 		icon.append(image);
 		for (const effect of ['insensitive', 'selected', 'prelit']) {
 			const overlay = document.createElement('div');
@@ -1109,8 +1159,6 @@ export class XfdesktopIconViewDom implements XfdesktopIconViewBackend {
 	// The draw handler: paints xfdesktop_icon_view_draw's list.
 	private paint(): void {
 		const list = this.remote.view.draw();
-		const insensitive = this.iconStateColor('--xfdesktop-insensitive-color', true);
-		const active = this.iconStateColor('--xfdesktop-active-color', false);
 		const seen = new Set<string>();
 		const draggable = this.sourceActions !== 0;
 		list.items.forEach((drawn, index) => {
@@ -1122,17 +1170,25 @@ export class XfdesktopIconViewDom implements XfdesktopIconViewBackend {
 			const row = this.remote.view.model?.row(drawn.key);
 			cell.root.setAttribute('aria-label', row?.label ?? '');
 			const icon = drawn.icon;
-			cell.icon.hidden = icon === null;
 			cell.icon.draggable = draggable;
 			if (icon) {
+				cell.icon.hidden = false;
 				Object.assign(cell.icon.style, { left: icon.clip.x + 'px', top: icon.clip.y + 'px', width: icon.clip.width + 'px', height: icon.clip.height + 'px', overflow: 'hidden' });
-				const raster = this.rasterForSurface(icon.surface, insensitive, active);
+				const raster = this.rasterForSurface(icon.surface);
 				cell.image.dataset.sourceUrl = icon.surface.url;
 				const url = raster ?? icon.surface.url;
-				if (cell.image.getAttribute('src') !== url) cell.image.src = url;
+				if (url) {
+					if (cell.image.getAttribute('src') !== url) cell.image.src = url;
+					cell.image.style.visibility = '';
+				} else {
+					cell.image.removeAttribute('src');
+					cell.image.style.visibility = 'hidden';
+				}
 				Object.assign(cell.image.style, {
 					position: 'absolute', left: (icon.rect.x - icon.clip.x) + 'px', top: (icon.rect.y - icon.clip.y) + 'px',
-					width: icon.surface.width + 'px', height: icon.surface.height + 'px', opacity: String(raster ? 1 : icon.surface.opacity),
+					width: icon.surface.width + 'px', height: icon.surface.height + 'px',
+					flexShrink: '0', objectFit: 'contain',
+					opacity: String(raster ? 1 : icon.surface.opacity),
 				});
 				// update_icon_surface_for_state: multiply by the insensitive
 				// color, 40% of the active color atop, color dodge by 0.2 gray,
@@ -1152,6 +1208,22 @@ export class XfdesktopIconViewDom implements XfdesktopIconViewBackend {
 						mixBlendMode: effect === 'insensitive' ? 'multiply' : effect === 'prelit' ? 'color-dodge' : 'normal',
 					});
 				}
+			} else if (drawn.iconSlot) {
+				// Pre-allocate the exact iconSize x iconSize slot box while the
+				// icon image is still resolving so labels and grid positions never shift.
+				const slot = drawn.iconSlot;
+				cell.icon.hidden = false;
+				Object.assign(cell.icon.style, { left: slot.x + 'px', top: slot.y + 'px', width: slot.width + 'px', height: slot.height + 'px', overflow: 'hidden' });
+				delete cell.image.dataset.sourceUrl;
+				cell.image.removeAttribute('src');
+				Object.assign(cell.image.style, {
+					position: 'absolute', left: '0px', top: '0px',
+					width: slot.width + 'px', height: slot.height + 'px',
+					flexShrink: '0', objectFit: 'contain', visibility: 'hidden', opacity: '1',
+				});
+				for (const overlay of cell.icon.querySelectorAll<HTMLElement>('.xfdesktop-icon-effect')) overlay.hidden = true;
+			} else {
+				cell.icon.hidden = true;
 			}
 			const label = drawn.label;
 			cell.label.hidden = label === null;

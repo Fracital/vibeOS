@@ -154,10 +154,16 @@ class DockGroupMenuView {
 	constructor(private readonly group: DockGroupView) {
 		this.window = new GtkWindow({ type: 'popup', decorated: false, visible: false, 'default-width': 1, 'default-height': 1 });
 		this.window.addCssClass('xfce-docklike-window');
+		// GtkWindow applies default-width/height (1px) as inline width/height;
+		// clear them so the popup sizes to its menu items instead of clipping to 1px.
+		this.window.element.style.width = 'max-content';
+		this.window.element.style.height = 'auto';
 		this.box = new GtkBox({ visible: true, orientation: 'vertical', spacing: 0 });
 		this.box.addCssClass('menu');
 		// the theme's menu node paints @menu_bgcolor, the GtkMenu background
 		this.box.element.classList.add('g-menu');
+		this.box.element.style.minWidth = '180px';
+		this.box.element.style.boxShadow = '0 2px 8px rgba(0, 0, 0, 0.28)';
 		this.window.add(this.box);
 
 		this.mPopupIdle.setup(() => {

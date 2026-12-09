@@ -692,7 +692,7 @@ const nativeCommand =
 			const reader = stdin.getReader();
 			let input: Promise<void> | undefined;
 			try {
-				const session = await startNativeSession();
+				const session = runningNativeSession() ?? await startNativeSession();
 				if (abort.signal.aborted) return 128 + SIGKILL;
 				const options = { executable: program, fixedPid: pid, callerPid, cwd, env: nativeEnv(env, cwd), signal: abort.signal };
 				const shell = toTerminal
@@ -914,39 +914,62 @@ export const installNativeCommands = (kernel: VibeKernel): Promise<void> => {
 				if(!/^\/(proc|sys)(\/|$)/.test(path)||path.split('/').includes('..'))throw Error('EINVAL: proc path');
 				return path;
 			};
+			const getSession=()=>runningNativeSession()??startNativeSession();
 			funcs['vibe.proc.available']=(m,send)=>reply(send,async()=>{
-				const session=await startNativeSession();
+				const session=await getSession();
 				return session.procAvailable(procPath(m),m['field']==null?null:String(m['field']),pid);
 			});
 			funcs['vibe.proc.read']=(m,send)=>reply(send,async()=>{
-				const session=await startNativeSession();
+				const session=await getSession();
 				const op=String(m['op']??'read');
 				if(!['read','stat','list','readlink'].includes(op))throw Error('EINVAL: proc operation');
 				const result=await session.readProc(op,procPath(m),pid);
 				return ArrayBuffer.isView(result)?Array.from(result as Uint8Array):result;
+			});
+			funcs['vibe.proc.batch']=(m,send)=>reply(send,async()=>{
+				const ops=m['ops'];
+				if(!Array.isArray(ops)||ops.length>4096)throw Error('EINVAL: proc batch');
+				const session=await getSession();
+				return await Promise.all(ops.map(async entry=>{
+					if(!entry||typeof entry!=='object')return {ok:false,error:'EINVAL: proc batch entry'};
+					const req=entry as Record<string,unknown>;
+					try{
+						const path=procPath(req);
+						const op=String(req['op']??'read');
+						if(op==='available'){
+							const val=await session.procAvailable(path,req['field']==null?null:String(req['field']),pid);
+							return {ok:true,value:val===true};
+						}
+						if(!['read','stat','list','readlink'].includes(op))throw Error('EINVAL: proc operation');
+						const result=await session.readProc(op,path,pid);
+						return {ok:true,value:ArrayBuffer.isView(result)?Array.from(result as Uint8Array):result};
+					}catch(e){
+						return {ok:false,error:errorText(e)};
+					}
+				}));
 			});
 			// the shared-mime-info database lives in the session's root file
 			// system only; the JS gio (src/userland/xdg-utils) reads it here
 			funcs['vibe.sysdata.read']=(m,send)=>reply(send,async()=>{
 				const path=String(m['path']);
 				if(!/^\/usr\/share\/mime\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(path))throw Error('EINVAL: system data path');
-				const session=await startNativeSession();
+				const session=await getSession();
 				return await session.fs('read',path);
 			});
 			funcs['vibe.proc.kill']=(m,send)=>reply(send,async()=>{
-				const session=await startNativeSession();
+				const session=await getSession();
 				const target=Number(m['pid']),sig=Number(m['signal']);
 				if(!Number.isSafeInteger(target)||target<=0||!Number.isInteger(sig)||sig<0||sig>64)throw Error('EINVAL: kill');
 				return session.killAcknowledged(target,sig);
 			});
 			funcs['vibe.proc.setpriority']=(m,send)=>reply(send,async()=>{
-				const session=await startNativeSession();
+				const session=await getSession();
 				const result=await session.setPriority(Number(m['pid']??0),Number(m['nice']),pid,Number(m['which']??0));
 				if(result<0)throw Error(({2:'EACCES',28:'EINVAL',71:'ESRCH',63:'EPERM',52:'ENOSYS'} as Record<number,string>)[-result]??'EIO');
 				return result;
 			});
 			funcs['vibe.proc.getpriority']=(m,send)=>reply(send,async()=>{
-				const session=await startNativeSession();
+				const session=await getSession();
 				const result=await session.getPriority(Number(m['pid']??0),pid,Number(m['which']??0));
 				if(result<0)throw Error(({28:'EINVAL',71:'ESRCH'} as Record<number,string>)[-result]??'EIO');
 				return result-20;

@@ -242,9 +242,9 @@ export async function createWorker(context: WorkerContext): Promise<WorkerProgra
 	}
 
 	try {
+		const menuInit = collectMenu(true);
 		await preferences.init();
-		await collectMenu(true);
-		await files.collectThread(preferences.values['/sort-by-frecency']);
+		await Promise.all([menuInit, files.collectThread(preferences.values['/sort-by-frecency'])]);
 		window.categorySetCategories();
 		unsubscribes.push(services.garcon.subscribe(() => {
 			if (menuTimer !== undefined) return;

@@ -24,28 +24,31 @@ export async function createWorker(context: WorkerContext & { pid?: number; sear
 	const backend = new TaskManagerLinux(fs);
 	// Do not claim a functioning native task manager against an adapter that
 	// exposes only the disk-backed guest filesystem. /proc is a kernel mount.
-	const procStat = decoder.decode(await fs.readFile('/proc/stat'));
+	const ownStatus = context.pid === undefined ? '/proc/self/status' : `/proc/${context.pid}/status`;
+	const [procStatBytes, , passwdBytes, ownStatusResult] = await Promise.all([
+		fs.readFile('/proc/stat'),
+		fs.readDir('/proc'),
+		fs.readFile('/etc/passwd').catch(() => undefined),
+		fs.readFile(ownStatus).then(
+			bytes => ({ ok: true as const, bytes }),
+			error => ({ ok: false as const, error }),
+		),
+	]);
+	const procStat = decoder.decode(procStatBytes);
 	if (!/^cpu\s+\d+\s+\d+\s+\d+\s+\d+/m.test(procStat)) {
 		throw new Error('Task Manager requires the session kernel /proc/stat');
 	}
-	await fs.readDir('/proc');
-	let passwd = '';
-	try {
-		passwd = decoder.decode(await fs.readFile('/etc/passwd'));
-	} catch {
-		// getpwuid_r fallback in upstream is "nobody".
-	}
+	// getpwuid_r fallback in upstream is "nobody".
+	const passwd = passwdBytes ? decoder.decode(passwdBytes) : '';
 	// The registered controller PID is authoritative, not the shell worker's
 	// process identity. Only older adapters without a PID use /proc/self.
 	let ownerUid = 1000;
-	const ownStatus = context.pid === undefined ? '/proc/self/status' : `/proc/${context.pid}/status`;
-	try {
-		const status = decoder.decode(await fs.readFile(ownStatus));
+	if (ownStatusResult.ok) {
+		const status = decoder.decode(ownStatusResult.bytes);
 		const match = /^Uid:\s+(\d+)/m.exec(status);
 		if (match) ownerUid = Number(match[1]);
-	} catch (error) {
-		if (context.pid !== undefined) throw error;
-		// Older virtual kernels use uid 1000.
+	} else if (context.pid !== undefined) {
+		throw ownStatusResult.error;
 	}
 	const manager = new XtmTaskManager(backend, uid => getUidName(uid, passwd));
 	let timer: ReturnType<typeof setTimeout> | undefined;
@@ -141,12 +144,11 @@ export async function createWorker(context: WorkerContext & { pid?: number; sear
 		if(key==='more-precision'||key==='full-command-line')void collectData();
 		else publish();
 	});
-	await settings.bindXfconf();
+	await Promise.all([settings.bindXfconf(), loadIcon()]);
 	if (readColumnsPositions(settings.getProperty('columns-positions')) === null) {
 		await settings.setProperty('columns-positions', null);
 	}
 	ready = true;
-	await loadIcon();
 	iconUnsubscribe = icons.subscribe(() => { void loadIcon(); });
 	manager.settingChanged(settings.getProperty('more-precision'), settings.getProperty('full-command-line'));
 	await collectData();

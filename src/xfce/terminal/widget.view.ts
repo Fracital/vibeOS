@@ -369,6 +369,7 @@ export class VteTerminalWidget extends GtkDrawingArea implements GtkScrollable {
 			resizeWindow:(c,r)=>this.emit('resize-window',c,r),
 			selectionChanged:()=>this.emit('selection-changed'),
 			hyperlinkHoverUriChanged:uri=>this.emit('hyperlink-hover-uri-changed',uri??null),
+			encodingChanged:()=>this.emit('encoding-changed'),
 		});
 		const report=(e:unknown)=>console.error('Terminal widget:',e);
 		this.keyboard=new TerminalKeyboard(this.terminal,{clipboard,ttyErase:()=>this.ttyErase,error:report,
@@ -654,7 +655,6 @@ export class VteTerminalWidget extends GtkDrawingArea implements GtkScrollable {
 	setBackspaceBinding(binding:VteEraseBinding):void{this.terminal.setBackspaceBinding(EraseBinding[binding]);}
 	setDeleteBinding(binding:VteEraseBinding):void{this.terminal.setDeleteBinding(EraseBinding[binding]);}
 	setCjkAmbiguousWidth(width:1|2):void{this.terminal.setCjkAmbiguousWidth(width);}
-	// no ICU in the wasm VTE: only UTF-8 (vte.cc set_encoding without WITH_ICU)
 	setEncoding(charset:string|null):boolean{return this.terminal.setEncoding(charset).ok;}
 	getEncoding():string{return this.terminal.getEncoding();}
 	setColors(foreground:Rgb|null,background:Rgb|null,palette:readonly Rgb[]):void{

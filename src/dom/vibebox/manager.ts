@@ -33,6 +33,9 @@ import { runningSessions } from './v86Bridge';
 import { openVmSettings } from './settings';
 import { openNewVmWizard, vbIconEl, vbIconHtml, vbIconUrl, vbOsIconFile, vbStateIconFile } from './wizard';
 import {
+	VBOX_WINDOW_ICON,
+	ChildDialogTracker,
+	bindDialogEscape,
 	isWarningSuppressed,
 	openAboutWindowDialog,
 	openManagerConfirmDialog,
@@ -94,15 +97,20 @@ function attachmentLabel(att: string): string {
 	}
 }
 
-function openPreferencesDialog(api: DesktopAPI, parentWindow: DesktopWindow): void {
+function openPreferencesDialog(
+	api: DesktopAPI,
+	parentWindow: DesktopWindow,
+	tracker?: ChildDialogTracker
+): void {
 	const win = api.openWindow({
 		title: 'vibeBox - Preferences',
-		icon: 'apps/24/bash.png',
+		icon: VBOX_WINDOW_ICON,
 		width: 460,
 		height: 270,
 		resizable: false,
 		position: 'center',
 		render: (w) => {
+			tracker?.add(w);
 			const root = new QWidget();
 			root.element.classList.add('vibebox-settings');
 			const layout = new QVBoxLayout();
@@ -131,21 +139,35 @@ function openPreferencesDialog(api: DesktopAPI, parentWindow: DesktopWindow): vo
 			layout.addElement(footer);
 
 			w.content.replaceChildren(root.element);
+			queueMicrotask(() => {
+				if (closeBtn.element.isConnected) closeBtn.element.focus({ preventScroll: true });
+			});
+			const unbindEscape = bindDialogEscape(w);
+			return () => {
+				unbindEscape();
+				tracker?.remove(w);
+			};
 		},
 	});
 	win.setTransientFor(parentWindow);
 	win.setModal(true);
 }
 
-function openShowLogDialog(api: DesktopAPI, parentWindow: DesktopWindow, vm: VmConfig): void {
+function openShowLogDialog(
+	api: DesktopAPI,
+	parentWindow: DesktopWindow,
+	vm: VmConfig,
+	tracker?: ChildDialogTracker
+): void {
 	const win = api.openWindow({
 		title: `${vm.name} - Log Viewer`,
-		icon: 'apps/24/bash.png',
+		icon: VBOX_WINDOW_ICON,
 		width: 640,
 		height: 400,
 		resizable: true,
 		position: 'center',
 		render: (w) => {
+			tracker?.add(w);
 			const root = new QWidget();
 			root.element.classList.add('vibebox-settings');
 			const layout = new QVBoxLayout();
@@ -204,21 +226,34 @@ function openShowLogDialog(api: DesktopAPI, parentWindow: DesktopWindow, vm: VmC
 			layout.addElement(footer);
 
 			w.content.replaceChildren(root.element);
+			queueMicrotask(() => {
+				if (closeBtn.element.isConnected) closeBtn.element.focus({ preventScroll: true });
+			});
+			const unbindEscape = bindDialogEscape(w);
+			return () => {
+				unbindEscape();
+				tracker?.remove(w);
+			};
 		},
 	});
 	win.setTransientFor(parentWindow);
 	win.setModal(true);
 }
 
-function openHelpContentsDialog(api: DesktopAPI, parentWindow: DesktopWindow): void {
+function openHelpContentsDialog(
+	api: DesktopAPI,
+	parentWindow: DesktopWindow,
+	tracker?: ChildDialogTracker
+): void {
 	const win = api.openWindow({
 		title: 'vibeBox Help Contents',
-		icon: 'apps/24/bash.png',
+		icon: VBOX_WINDOW_ICON,
 		width: 480,
 		height: 300,
 		resizable: false,
 		position: 'center',
 		render: (w) => {
+			tracker?.add(w);
 			const root = new QWidget();
 			root.element.classList.add('vibebox-settings');
 			const layout = new QVBoxLayout();
@@ -251,6 +286,14 @@ function openHelpContentsDialog(api: DesktopAPI, parentWindow: DesktopWindow): v
 			layout.addElement(footer);
 
 			w.content.replaceChildren(root.element);
+			queueMicrotask(() => {
+				if (okBtn.element.isConnected) okBtn.element.focus({ preventScroll: true });
+			});
+			const unbindEscape = bindDialogEscape(w);
+			return () => {
+				unbindEscape();
+				tracker?.remove(w);
+			};
 		},
 	});
 	win.setTransientFor(parentWindow);
@@ -284,6 +327,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 			let selectedNetId: string | null = null;
 			let netDraft: VirtualNetwork | null = null;
 			let activeContextMenu: HTMLElement | null = null;
+			const childDialogs = new ChildDialogTracker();
 
 			const dismissContextMenu = (): void => {
 				if (activeContextMenu) {
@@ -467,6 +511,9 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 					message: `You are about to remove the virtual machine "${vm.name}" from the machine list.`,
 					detail: 'Would you like to delete the files containing the virtual machine from your storage as well?',
 					warningKey: 'confirmRemoveVm',
+					width: 430,
+					height: 185,
+					tracker: childDialogs,
 					buttons: [
 						{ id: 'delete', label: 'Delete all files', suppressesWarning: true },
 						{ id: 'remove', label: 'Remove Only', isDefault: true, suppressesWarning: true },
@@ -490,10 +537,13 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 				}
 				openManagerConfirmDialog(api, w, {
 					title: 'vibeBox - Question',
-					iconFile: 'vm_reset_16px.png',
+					iconFile: 'VirtualBox_32px.png',
 					message: `Are you sure you want to reset the machine "${vm.name}"?`,
 					detail: 'This will cause any unsaved data in the guest operating system to be lost.',
 					warningKey: 'confirmReset',
+					width: 430,
+					height: 185,
+					tracker: childDialogs,
 					buttons: [
 						{ id: 'reset', label: 'Reset', isDefault: true, suppressesWarning: true },
 						{ id: 'cancel', label: 'Cancel' },
@@ -651,7 +701,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 							'separator',
 							{
 								label: '_Preferences...',
-								activate: () => openPreferencesDialog(api, w),
+								activate: () => openPreferencesDialog(api, w, childDialogs),
 							},
 							{
 								label: '_Reset Default VMs',
@@ -743,7 +793,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 									label: 'Show _Log...',
 									sensitive: Boolean(vm),
 									activate: () => {
-										if (vm) openShowLogDialog(api, w, vm);
+										if (vm) openShowLogDialog(api, w, vm, childDialogs);
 									},
 								},
 							];
@@ -754,7 +804,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 						rows: () => [
 							{
 								label: '_Contents...',
-								activate: () => openHelpContentsDialog(api, w),
+								activate: () => openHelpContentsDialog(api, w, childDialogs),
 							},
 							{
 								label: 'VirtualBox _Web Site...',
@@ -773,7 +823,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 							'separator',
 							{
 								label: '_About vibeBox...',
-								activate: () => openAboutWindowDialog(api, w),
+								activate: () => openAboutWindowDialog(api, w, { tracker: childDialogs }),
 							},
 						],
 					},
@@ -1393,6 +1443,14 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 
 				const previewBox = document.createElement('div');
 				previewBox.className = 'vibebox-preview-box';
+				previewBox.title = session ? `Click to show ${vm.name}` : `Double-click to start ${vm.name}`;
+				previewBox.style.cursor = session ? 'pointer' : 'default';
+				previewBox.addEventListener('click', () => {
+					if (runningSessions.has(vm.id)) startVm(vm.id);
+				});
+				previewBox.addEventListener('dblclick', () => {
+					startVm(vm.id);
+				});
 				const previewUrl = vibeBoxStore.getPreview(vm.id);
 				if (previewUrl) {
 					const img = document.createElement('img');
@@ -2178,6 +2236,7 @@ export function openVibeBoxManager(api: DesktopAPI, options?: VibeBoxManagerOpti
 			return () => {
 				unsubscribe();
 				window.clearInterval(telemetryTimer);
+				childDialogs.closeAll();
 				dismissContextMenu();
 				document.removeEventListener('pointerdown', onDocPointerDown);
 				document.removeEventListener('keydown', onDocKeyDown);

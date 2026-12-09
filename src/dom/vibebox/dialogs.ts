@@ -1,7 +1,9 @@
-// vibeBox shared VirtualBox 7.0 dialogs: UIAboutDialog and toggleable warning persistence.
+// vibeBox shared VirtualBox 7.0 dialogs: UIAboutDialog, confirmation/warning windows, and child-dialog lifecycle tracking.
 import type { DesktopAPI, DesktopWindow } from '../types';
 import { assetUrl } from '../types';
 import { QPushButton, QWidget } from '../../vqt';
+
+export const VBOX_WINDOW_ICON = '/vibebox-icons/VirtualBox_16px.png';
 
 const SUPPRESSED_WARNINGS_KEY = 'vibebox.suppressedWarnings';
 
@@ -10,6 +12,47 @@ export type VibeBoxWarningKey =
 	| 'confirmRemoveVm'
 	| 'confirmScaledMode'
 	| 'confirmFullscreenMode';
+
+// Tracks transient child dialog windows for a parent window so closing the parent closes all children.
+export class ChildDialogTracker {
+	private readonly openDialogs = new Set<DesktopWindow>();
+
+	add(win: DesktopWindow): void {
+		this.openDialogs.add(win);
+	}
+
+	remove(win: DesktopWindow): void {
+		this.openDialogs.delete(win);
+	}
+
+	hasOpen(): boolean {
+		return this.openDialogs.size > 0;
+	}
+
+	closeAll(): void {
+		for (const win of [...this.openDialogs]) {
+			this.openDialogs.delete(win);
+			win.close();
+		}
+	}
+}
+
+// Closes a modal DesktopWindow cleanly when Escape is pressed while it is active or focused.
+export function bindDialogEscape(win: DesktopWindow, onEscape?: () => void): () => void {
+	const onKeyDown = (event: KeyboardEvent): void => {
+		if (event.key !== 'Escape') return;
+		const activeEl = document.activeElement;
+		if (!win.element.contains(activeEl) && !win.element.classList.contains('vo-active')) return;
+		event.preventDefault();
+		event.stopPropagation();
+		onEscape?.();
+		win.close();
+	};
+	window.addEventListener('keydown', onKeyDown, true);
+	return () => {
+		window.removeEventListener('keydown', onKeyDown, true);
+	};
+}
 
 function readSuppressedMap(): Record<string, boolean> {
 	try {
@@ -114,24 +157,46 @@ export function buildAboutDialogContent(): HTMLElement {
 	bannerContent.append(logo, titleBlock);
 	banner.append(bgSvg, bannerContent);
 
-	const copy = document.createElement('p');
-	copy.className = 'vibebox-about-copy';
-	copy.textContent = 'Copyright (C) vibeOS Project. Powered by v86 x86 emulator.';
+	const copyWrap = document.createElement('div');
+	copyWrap.className = 'vibebox-about-copy';
 
-	wrap.append(banner, copy);
+	const copyLine = document.createElement('p');
+	copyLine.className = 'vibebox-about-copy-line';
+	copyLine.textContent = 'Copyright (C) vibeOS Project. Powered by the v86 x86 emulator.';
+
+	const licenseLine = document.createElement('p');
+	licenseLine.className = 'vibebox-about-license';
+	licenseLine.textContent =
+		'v86 is licensed under the BSD 2-Clause License. VirtualBox UI artwork is licensed under GPL-3.0.';
+
+	copyWrap.append(copyLine, licenseLine);
+	wrap.append(banner, copyWrap);
 	return wrap;
 }
 
-// Opens UIAboutDialog as a transient modal DesktopWindow (used by Manager).
-export function openAboutWindowDialog(api: DesktopAPI, parentWindow: DesktopWindow): void {
+export interface DialogWindowOptions {
+	tracker?: ChildDialogTracker;
+	onClose?: () => void;
+}
+
+// Opens UIAboutDialog as a transient modal DesktopWindow (used by Manager and Runtime).
+export function openAboutWindowDialog(
+	api: DesktopAPI,
+	parentWindow: DesktopWindow,
+	options?: DialogWindowOptions
+): DesktopWindow {
+	let winRef: DesktopWindow | null = null;
 	const win = api.openWindow({
 		title: 'About vibeBox',
-		icon: 'apps/24/bash.png',
-		width: 460,
-		height: 255,
+		icon: VBOX_WINDOW_ICON,
+		width: 470,
+		height: 315,
 		resizable: false,
 		position: 'center',
 		render: (w) => {
+			winRef = w;
+			options?.tracker?.add(w);
+
 			const root = new QWidget();
 			root.element.classList.add('vibebox-settings', 'vibebox-about-window');
 
@@ -146,10 +211,22 @@ export function openAboutWindowDialog(api: DesktopAPI, parentWindow: DesktopWind
 
 			root.element.append(content, footer);
 			w.content.replaceChildren(root.element);
+			queueMicrotask(() => {
+				if (closeBtn.element.isConnected) closeBtn.element.focus({ preventScroll: true });
+			});
+
+			const unbindEscape = bindDialogEscape(w);
+			return () => {
+				unbindEscape();
+				options?.tracker?.remove(w);
+				options?.onClose?.();
+			};
 		},
 	});
+	if (winRef) options?.tracker?.add(winRef);
 	win.setTransientFor(parentWindow);
 	win.setModal(true);
+	return win;
 }
 
 export interface ManagerConfirmOptions {
@@ -158,6 +235,10 @@ export interface ManagerConfirmOptions {
 	message: string;
 	detail?: string;
 	warningKey?: VibeBoxWarningKey;
+	width?: number;
+	height?: number;
+	tracker?: ChildDialogTracker;
+	onClose?: () => void;
 	buttons: Array<{
 		id: string;
 		label: string;
@@ -167,20 +248,23 @@ export interface ManagerConfirmOptions {
 	onResult: (buttonId: string) => void;
 }
 
-// Opens a VirtualBox-style modal confirmation dialog in Manager with optional "Do not show this message again".
+// Opens a VirtualBox-style modal confirmation/question DesktopWindow with optional "Do not show this message again".
 export function openManagerConfirmDialog(
 	api: DesktopAPI,
 	parentWindow: DesktopWindow,
 	opts: ManagerConfirmOptions
-): void {
+): DesktopWindow {
 	const win = api.openWindow({
 		title: opts.title,
-		icon: 'apps/24/bash.png',
-		width: 450,
-		height: opts.warningKey ? 210 : 185,
+		icon: VBOX_WINDOW_ICON,
+		width: opts.width ?? 430,
+		height: opts.height ?? 185,
 		resizable: false,
 		position: 'center',
 		render: (w) => {
+			opts.tracker?.add(w);
+			let settled = false;
+
 			const root = new QWidget();
 			root.element.classList.add('vibebox-settings', 'vibebox-confirm-window');
 
@@ -227,10 +311,17 @@ export function openManagerConfirmDialog(
 
 			const footer = document.createElement('div');
 			footer.className = 'vqt-dialog-footer';
+			let focusTarget: HTMLElement | null = null;
 			for (const b of opts.buttons) {
 				const btn = new QPushButton(b.label);
-				if (b.isDefault) btn.setDefault(true);
+				if (b.isDefault) {
+					btn.setDefault(true);
+					focusTarget = btn.element;
+				}
+				if (!focusTarget) focusTarget = btn.element;
 				btn.clicked.connect(() => {
+					if (settled) return;
+					settled = true;
 					if (opts.warningKey && b.suppressesWarning && suppressCheckbox?.checked) {
 						setWarningSuppressed(opts.warningKey, true);
 					}
@@ -242,8 +333,19 @@ export function openManagerConfirmDialog(
 
 			root.element.append(body, footer);
 			w.content.replaceChildren(root.element);
+			queueMicrotask(() => {
+				if (focusTarget?.isConnected) focusTarget.focus({ preventScroll: true });
+			});
+
+			const unbindEscape = bindDialogEscape(w);
+			return () => {
+				unbindEscape();
+				opts.tracker?.remove(w);
+				opts.onClose?.();
+			};
 		},
 	});
 	win.setTransientFor(parentWindow);
 	win.setModal(true);
+	return win;
 }

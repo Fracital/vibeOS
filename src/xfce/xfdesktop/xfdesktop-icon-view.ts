@@ -269,6 +269,8 @@ export interface IconViewDrawnItem {
 	selected: boolean;
 	flags: number;
 	icon: { surface: IconSurface; rect: Rectangle; clip: Rectangle } | null;
+	/** Pre-allocated iconSize x iconSize slot box in widget coordinates so the view reserves space before the icon resolves. */
+	iconSlot: Rectangle | null;
 	label: XfdesktopIconLabelRender | null;
 }
 
@@ -1617,8 +1619,15 @@ export class XfdesktopIconView extends GObject {
 		if (this.itemUnderPointer === item) flags |= GtkCellRendererState.Prelit;
 		if (!item.sensitive) flags |= GtkCellRendererState.Insensitive;
 		const icon = this.drawItemCell(area, item, this.iconRenderer, flags, item.iconExtents) as IconViewDrawnItem['icon'];
+		const iconSlotRect = this.shiftToSlotArea(item, {
+			x: Math.trunc(Math.max(0, (this.slotSize - this.iconSize) / 2)),
+			y: this.slotPadding,
+			width: this.iconSize,
+			height: this.iconSize,
+		});
+		const iconSlot = iconSlotRect !== null && gdkRectangleIntersect(area, iconSlotRect) !== null ? iconSlotRect : null;
 		const label = this.drawItemCell(area, item, this.textRenderer, flags, item.textExtents) as XfdesktopIconLabelRender | null;
-		return { key: item.ref, selected: item.selected, flags, icon, label };
+		return { key: item.ref, selected: item.selected, flags, icon, iconSlot, label };
 	}
 
 	// xfdesktop-icon-view.c xfdesktop_icon_view_draw

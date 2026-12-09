@@ -236,7 +236,7 @@ export class XfceAppfinderModel {
 		return exec !== undefined && this.programs.get(exec) === true;
 	}
 
-	async resolvePrograms(menu: MenuTree, fs: Pick<FileSystem, 'stat'>, env: Readonly<Record<string, string>>): Promise<void> {
+	async resolvePrograms(menu: MenuTree, fs: Pick<FileSystem, 'stat'> & Partial<Pick<FileSystem, 'readDir'>>, env: Readonly<Record<string, string>>): Promise<void> {
 		const names = new Set<string>();
 		const walk = (tree: MenuTree) => {
 			for (const node of tree.children) {
@@ -251,7 +251,23 @@ export class XfceAppfinderModel {
 		};
 		walk(menu);
 		const programs = new Map<string, boolean>();
-		for (const name of names) programs.set(name, await findProgramInPath(name, fs, env) !== undefined);
+		// Batch PATH lookup via parallel readDir (~4 RPCs) instead of hundreds of
+		// sequential per-binary stat() roundtrips on every AppFinder launch.
+		let pathEntries: Set<string> | undefined;
+		if (typeof fs.readDir === 'function') {
+			const dirs = (env.PATH || '/usr/local/bin:/usr/bin:/bin').split(':').filter(Boolean);
+			const listings = await Promise.all(dirs.map(dir => fs.readDir!(dir).catch(() => [] as string[])));
+			pathEntries = new Set<string>();
+			for (const list of listings) for (const entry of list) pathEntries.add(entry);
+		}
+		await Promise.all([...names].map(async name => {
+			if (!name) { programs.set(name, false); return; }
+			if (pathEntries && !name.includes('/')) {
+				programs.set(name, pathEntries.has(name));
+				return;
+			}
+			programs.set(name, await findProgramInPath(name, fs, env) !== undefined);
+		}));
 		const desktop = env.XDG_CURRENT_DESKTOP;
 		this.environment = desktop === undefined ? ['XFCE'] : desktop === '' ? null : desktop.split(':');
 		this.programs = programs;
@@ -861,19 +877,27 @@ export class ModelFiles {
 	}
 
 	async collectThread(sortByFrecency = false): Promise<void> {
-		const history = await this.lookup([this.historyPath]);
-		if (history) {
-			await this.collectFile(history, contents => this.model.collectHistory(contents, true));
-			await this.monitor('history', history);
-		}
-		await this.renameBookmarksFile();
-		const favorites = await this.lookup(this.configDirs.map(dir => dir + 'favorites'));
-		if (favorites) {
-			await this.collectFile(favorites, contents => this.model.favoritesCollect(contents));
-			await this.monitor('favorites', favorites);
-		}
-		const frecency = await this.lookup([this.frecencyPath]);
-		if (frecency) await this.collectFile(frecency, contents => this.model.frecencyCollect(contents));
+		await Promise.all([
+			(async () => {
+				const history = await this.lookup([this.historyPath]);
+				if (history) {
+					await this.collectFile(history, contents => this.model.collectHistory(contents, true));
+					await this.monitor('history', history);
+				}
+			})(),
+			(async () => {
+				await this.renameBookmarksFile();
+				const favorites = await this.lookup(this.configDirs.map(dir => dir + 'favorites'));
+				if (favorites) {
+					await this.collectFile(favorites, contents => this.model.favoritesCollect(contents));
+					await this.monitor('favorites', favorites);
+				}
+			})(),
+			(async () => {
+				const frecency = await this.lookup([this.frecencyPath]);
+				if (frecency) await this.collectFile(frecency, contents => this.model.frecencyCollect(contents));
+			})(),
+		]);
 		this.model.completeCollection(sortByFrecency);
 	}
 

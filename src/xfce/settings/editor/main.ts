@@ -6,11 +6,17 @@ import { SettingsEditorBox } from './xfce-settings-editor-box';
 import { propertyValue, type PropertyType } from './xfce-settings-prop-dialog';
 export async function main(host:NativePortHost,context:NativePortContext):Promise<NativePortHandle>{
 	const settings=context.services.xfconf.channel('xfce4-settings-editor');
-	let paned=await settings.getProperty<number>('/last/paned-position',180)??180;
 	const editor=new SettingsEditorBox(context.services,context.send);
+	let paned=180;
 	try{
-		const width=await settings.getProperty<number>('/last/window-width',640)??640;
-		const height=await settings.getProperty<number>('/last/window-height',500)??500;
+		const [panedVal,widthVal,heightVal]=await Promise.all([
+			settings.getProperty<number>('/last/paned-position',180),
+			settings.getProperty<number>('/last/window-width',640),
+			settings.getProperty<number>('/last/window-height',500),
+		]);
+		paned=panedVal??180;
+		const width=widthVal??640;
+		const height=heightVal??500;
 		await host.openView({title:'Settings Editor',width,height});
 	}catch(error){editor.dispose();throw error;}
 	return {
