@@ -10,6 +10,7 @@ import { setPythonGuiHost } from './pythonGuiHost';
 import { setQemuCliDesktopApi } from './vibebox/qemuCli';
 import { openMouseSettings, applyMouseSettings, readMouseSettings } from './mouse';
 import { initCursorTheme } from './cursorTheme';
+import { installPointerLockCursor } from './pointerLockCursor';
 import { cachedSiteInfo, inspectSite, installSite } from './catalog';
 import { bootWelcome, openWelcome } from './welcome';
 import { createDocklikeTaskbar } from './docklike';
@@ -303,6 +304,7 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	let mouseSettings = readMouseSettings();
 	applyMouseSettings(root, mouseSettings);
 	initCursorTheme();
+	installPointerLockCursor();
 	window.addEventListener('vibeos:mouse-changed', () => {
 		mouseSettings = readMouseSettings();
 		applyMouseSettings(root, mouseSettings);
@@ -863,6 +865,12 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			windowsLayer.append(box);
 			return box;
 		};
+		const resizeCursorFor = (edge: ResizeEdge): string => {
+			if(edge === 'left' || edge === 'right')return 'var(--vo-cursor-ew, ew-resize)';
+			if(edge === 'top' || edge === 'bottom')return 'var(--vo-cursor-ns, ns-resize)';
+			if(edge === 'top-left' || edge === 'bottom-right')return 'var(--vo-cursor-nwse, nwse-resize)';
+			return 'var(--vo-cursor-nesw, nesw-resize)';
+		};
 		const startMove = (event: PointerEvent, handle: HTMLElement, point: PointerPoint = pagePoint, firstMotion?: PointerEvent): void => {
 			if(closed || element.classList.contains('vo-xfwm-fullscreen'))return;
 			if(maximized && !xfwmOption('/general/restore_on_move'))return;
@@ -870,6 +878,10 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			let startLeft = element.offsetLeft;
 			let startTop = element.offsetTop;
 			focus();
+			const shield = create('div', 'vo-resize-shield');
+			shield.style.cursor = 'var(--vo-cursor-default, default)';
+			document.body.append(shield);
+			try { shield.setPointerCapture(event.pointerId); } catch { /* fall back to handle capture */ }
 			try { handle.setPointerCapture(event.pointerId); } catch { /* synthetic or detached */ }
 			const box = xfwmOption('/general/box_move') ? outline() : null;
 			const moving = box ?? element;
@@ -924,15 +936,29 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 				if((moving.dataset.xfwmTileHint ?? '') !== nextHint)moving.dataset.xfwmTileHint = nextHint;
 				edgeWrap({clientX: x}, element);
 			};
+			const onCancel = (current: PointerEvent) => {
+				if(stopped || current.pointerId !== event.pointerId)return;
+				if(current.pointerType === 'mouse' && (current.buttons & 1) !== 0)return;
+				stop();
+			};
+			const onUp = (current: PointerEvent) => {
+				if(stopped || current.pointerId !== event.pointerId)return;
+				stop();
+			};
 			const stop = () => {
 				if(stopped)return;
 				stopped = true;
 				for(const w of windows){
 					w.removeEventListener('pointermove', onMove, true);
-					w.removeEventListener('pointerup', stop, true);
-					w.removeEventListener('pointercancel', stop, true);
+					w.removeEventListener('pointerup', onUp, true);
+					w.removeEventListener('pointercancel', onCancel, true);
 				}
+				shield.removeEventListener('pointermove', onMove, true);
+				shield.removeEventListener('pointerup', onUp, true);
+				shield.removeEventListener('pointercancel', onCancel, true);
+				try { if(shield.hasPointerCapture(event.pointerId))shield.releasePointerCapture(event.pointerId); } catch { /* already released */ }
 				try { if(handle.hasPointerCapture(event.pointerId))handle.releasePointerCapture(event.pointerId); } catch { /* already released */ }
+				shield.remove();
 				element.classList.remove('vo-xfwm-moving');
 				document.body.classList.remove('vo-dragging');
 				if(box){
@@ -946,9 +972,12 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			};
 			for(const w of windows){
 				w.addEventListener('pointermove', onMove, true);
-				w.addEventListener('pointerup', stop, true);
-				w.addEventListener('pointercancel', stop, true);
+				w.addEventListener('pointerup', onUp, true);
+				w.addEventListener('pointercancel', onCancel, true);
 			}
+			shield.addEventListener('pointermove', onMove, true);
+			shield.addEventListener('pointerup', onUp, true);
+			shield.addEventListener('pointercancel', onCancel, true);
 			if(firstMotion)onMove(firstMotion);
 		};
 		const startResize = (event: PointerEvent, handle: HTMLElement, edge: ResizeEdge, point: PointerPoint = pagePoint): void => {
@@ -978,28 +1007,28 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 					if(minH > 0)minResizeHeight = Math.max(minResizeHeight, Math.min(height, Math.ceil(minH) + extents.height));
 				}
 			}
+			const shield = create('div', 'vo-resize-shield');
+			shield.style.cursor = resizeCursorFor(edge);
+			document.body.append(shield);
+			try { shield.setPointerCapture(event.pointerId); } catch { /* fall back to handle capture */ }
 			try { handle.setPointerCapture(event.pointerId); } catch { /* synthetic or detached */ }
 			const box = xfwmOption('/general/box_resize') ? outline() : null;
 			const sizing = box ?? element;
 			element.classList.add('vo-xfwm-resizing');
 			document.body.classList.add('vo-resizing');
 			let stopped = false;
+			let rafId = 0;
+			let pendingCoords: {x: number; y: number} | null = null;
 			const targetWindow = handle.ownerDocument.defaultView ?? window;
 			const windows = targetWindow === window ? [window] : [window, targetWindow];
-			const onMove = (current: PointerEvent) => {
-				if(stopped || current.pointerId !== event.pointerId)return;
-				if(current.pointerType === 'mouse' && current.buttons === 0){
-					stop();
-					return;
-				}
+			const fromLeft = edge.includes('left');
+			const fromRight = edge.includes('right');
+			const fromBottom = edge.includes('bottom');
+			const fromTop = edge.includes('top');
+			const applyResize = (x: number, y: number): void => {
 				if(maximized)return;
-				const {x, y} = point(current);
 				const dx = x - startX;
 				const dy = y - startY;
-				const fromLeft = edge.includes('left');
-				const fromRight = edge.includes('right');
-				const fromBottom = edge.includes('bottom');
-				const fromTop = edge.includes('top');
 				const desiredWidth = fromLeft ? width - dx : fromRight ? width + dx : width;
 				const desiredHeight = fromTop ? height - dy : fromBottom ? height + dy : height;
 				// a captured pointer can leave the viewport; the dragged edge stops at the workarea
@@ -1014,15 +1043,66 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 					: Math.min(Math.max(minResizeHeight, desiredHeight), Math.max(height, maxHeight));
 				positionInsideDesktop(sizing, newWidth, newHeight, fromLeft ? left + width - newWidth : left, fromTop ? top + height - newHeight : top);
 			};
+			const flushResize = (): void => {
+				if(rafId){
+					cancelAnimationFrame(rafId);
+					rafId = 0;
+				}
+				if(!pendingCoords)return;
+				const {x, y} = pendingCoords;
+				pendingCoords = null;
+				applyResize(x, y);
+			};
+			const onMove = (current: PointerEvent) => {
+				if(stopped || current.pointerId !== event.pointerId)return;
+				if(current.pointerType === 'mouse' && current.buttons === 0){
+					flushResize();
+					stop();
+					return;
+				}
+				if(maximized)return;
+				pendingCoords = point(current);
+				if(!rafId){
+					rafId = requestAnimationFrame(() => {
+						rafId = 0;
+						if(stopped || !pendingCoords)return;
+						const {x, y} = pendingCoords;
+						pendingCoords = null;
+						applyResize(x, y);
+					});
+				}
+			};
+			const onUp = (current: PointerEvent) => {
+				if(stopped || current.pointerId !== event.pointerId)return;
+				pendingCoords = point(current);
+				flushResize();
+				stop();
+			};
+			const onCancel = (current: PointerEvent) => {
+				if(stopped || current.pointerId !== event.pointerId)return;
+				if(current.pointerType === 'mouse' && (current.buttons & 1) !== 0)return;
+				flushResize();
+				stop();
+			};
 			const stop = () => {
 				if(stopped)return;
 				stopped = true;
+				if(rafId){
+					cancelAnimationFrame(rafId);
+					rafId = 0;
+				}
+				pendingCoords = null;
 				for(const w of windows){
 					w.removeEventListener('pointermove', onMove, true);
-					w.removeEventListener('pointerup', stop, true);
-					w.removeEventListener('pointercancel', stop, true);
+					w.removeEventListener('pointerup', onUp, true);
+					w.removeEventListener('pointercancel', onCancel, true);
 				}
+				shield.removeEventListener('pointermove', onMove, true);
+				shield.removeEventListener('pointerup', onUp, true);
+				shield.removeEventListener('pointercancel', onCancel, true);
+				try { if(shield.hasPointerCapture(event.pointerId))shield.releasePointerCapture(event.pointerId); } catch { /* already released */ }
 				try { if(handle.hasPointerCapture(event.pointerId))handle.releasePointerCapture(event.pointerId); } catch { /* already released */ }
+				shield.remove();
 				element.classList.remove('vo-xfwm-resizing');
 				document.body.classList.remove('vo-resizing');
 				if(box){
@@ -1032,9 +1112,12 @@ export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 			};
 			for(const w of windows){
 				w.addEventListener('pointermove', onMove, true);
-				w.addEventListener('pointerup', stop, true);
-				w.addEventListener('pointercancel', stop, true);
+				w.addEventListener('pointerup', onUp, true);
+				w.addEventListener('pointercancel', onCancel, true);
 			}
+			shield.addEventListener('pointermove', onMove, true);
+			shield.addEventListener('pointerup', onUp, true);
+			shield.addEventListener('pointercancel', onCancel, true);
 		};
 		const bindDrag = (handle: HTMLElement): (() => void) => {
 			const move = (event: PointerEvent) => {

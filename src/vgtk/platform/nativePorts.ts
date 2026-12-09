@@ -751,7 +751,7 @@ export class NativePortRuntime {
 		const ready=this.serial(key,async()=>{
 			if(!this.handles.has(key)||port.startup==='on-demand')await this.start(port,argv,key,options?.env);
 		});
-		void ready.catch(()=>{if(this.exits.get(key)===identity)this.emitExit(key);});
+		void ready.catch((err)=>{console.error('Native session client failed:', key, err);if(this.exits.get(key)===identity)this.emitExit(key);});
 		const lifecycle:SessionClientLifecycle={
 			onExit:callback=>{
 				if(this.exits.get(key)!==identity){callback();return()=>{};}

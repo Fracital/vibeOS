@@ -73,7 +73,7 @@ export function mergeRootfsOverlay(index, data, packPath) {
 	const header = JSON.parse(raw.subarray(4, 4 + headerLen).toString('utf8'));
 	const payload = raw.subarray(4 + headerLen);
 
-	const dirs = new Set(index.dirs);
+	const dirMap = new Map(index.dirs);
 	const existingByPath = new Map();
 	const dedup = new Map();
 	for (const entry of index.files) {
@@ -93,7 +93,8 @@ export function mergeRootfsOverlay(index, data, packPath) {
 		// Ensure all parent directories exist in index.dirs
 		let slash = vfsPath.indexOf('/', 1);
 		while (slash !== -1) {
-			dirs.add(vfsPath.slice(0, slash));
+			const parentDir = vfsPath.slice(0, slash);
+			if (!dirMap.has(parentDir)) dirMap.set(parentDir, 0o040755);
 			slash = vfsPath.indexOf('/', slash + 1);
 		}
 		const bytes = payload.subarray(offset, offset + length);
@@ -126,7 +127,7 @@ export function mergeRootfsOverlay(index, data, packPath) {
 		index: {
 			...index,
 			size,
-			dirs: [...dirs].sort(),
+			dirs: [...dirMap.entries()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)),
 			files: mergedFiles,
 		},
 		data: outData,

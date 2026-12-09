@@ -56,10 +56,23 @@ function installPanelBaseCss(document: Document): void {
 }
 .xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button.panel-applicationsmenu-button.checked,
 .xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button.panel-clock-button.checked,
-.xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button.panel-actions-button.checked {
+.xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button.panel-actions-button.checked,
+.xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button.panel-mouse-lock-button.checked,
+.xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button.panel-mouse-lock-button.active {
 	background-color: var(--vgtk-color-theme_selected_bg_color, #5294e2);
 	background-image: none;
 	color: var(--vgtk-color-theme_selected_fg_color, #ffffff);
+}
+.xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button.panel-mouse-lock-button {
+	padding: 0;
+	border-radius: 0;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+}
+.xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button.panel-mouse-lock-button:hover {
+	background-color: rgba(0, 0, 0, 0.17);
+	background-image: none;
 }
 .xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button#applicationmenu-button > .g-box > .g-label,
 .xfce4-panel.panel.background[data-vgtk-theme-scope] .g-button#applicationmenu-button > .g-box > .g-image,

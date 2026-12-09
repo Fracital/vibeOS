@@ -2,7 +2,8 @@
 // View-side mounting and widget creation. Only implemented internal plugins
 // are accepted. No default switch or wasm suppression until all ten exist.
 import type { ProgramMessage, ViewContext, ViewProgram, MonitorInfo, MenuAnchor, CloneValue } from '../../vgtk/index.ts';
-import { GtkBox, GtkWidget, GtkDialog, GtkMenu, GtkMenuItem, GtkFileChooserDialog, GtkLabel, GtkSeparator, GtkComboBoxText, GtkMessageDialog } from '../../vgtk/index.ts';
+import { GtkBox, GtkButton, GtkWidget, GtkDialog, GtkMenu, GtkMenuItem, GtkFileChooserDialog, GtkLabel, GtkSeparator, GtkComboBoxText, GtkMessageDialog } from '../../vgtk/index.ts';
+import { createMouseLockIconSvg, isPointerLocked, onPointerLockChange, pointerLockTooltip, togglePointerLock } from '../../dom/pointerLockCursor.ts';
 import { PanelDialogsHost, type PanelProfilesPayload } from './panel-preferences-dialog.view.ts';
 import type { PanelDialogData } from './panel-item-dialog.ts';
 import { PluginPropertiesView, pluginTitles } from './plugin-properties.view.ts';
@@ -67,6 +68,35 @@ function squarePlugin(button:GtkWidget,size:number):GtkBox {
 	plugin.setSizeRequest(size,size);
 	plugin.packStart(button,true,true);
 	return plugin;
+}
+
+class MouseLockButtonView extends GtkButton {
+	private readonly unsubscribe: () => void;
+	constructor() {
+		super({ visible: true, relief: 'none', name: 'mouse-lock-button' });
+		this.addCssClass('panel-convenience-button');
+		this.addCssClass('flat');
+		this.addCssClass('panel-mouse-lock-button');
+		if (typeof document !== 'undefined' && typeof document.createElementNS === 'function') {
+			this.element.append(createMouseLockIconSvg(16));
+		}
+		const sync = (locked: boolean): void => {
+			const tip = pointerLockTooltip(locked);
+			this.setProperty('tooltip-text', tip);
+			this.element.title = tip;
+			this.element.setAttribute('aria-label', tip);
+			this.element.setAttribute('aria-pressed', locked ? 'true' : 'false');
+			this.element.classList.toggle('active', locked);
+			this.element.classList.toggle('checked', locked);
+		};
+		sync(isPointerLocked());
+		this.connect('clicked', () => togglePointerLock());
+		this.unsubscribe = onPointerLockChange(sync);
+	}
+	override destroy(): void {
+		this.unsubscribe();
+		super.destroy();
+	}
 }
 
 export function createView(context: ViewContext): ViewProgram {
@@ -406,6 +436,8 @@ export function createView(context: ViewContext): ViewProgram {
 					widget.update(data.state);
 					view.itembar.insert(plugin.id,widget,ChildOption.None);
 					pagers.set(plugin.id,{widget,panel:view});
+					const mouseLock = new MouseLockButtonView();
+					view.itembar.insert(-10000 - plugin.id, squarePlugin(mouseLock, Math.trunc(metrics.getSize() / metrics.nrows)), ChildOption.Small);
 				} else if (data.name === 'systray') {
 					const [widgetAnchor, menuAnchor] = anchors(model.snapPosition, model.horizontal);
 					const widget=new SnPluginView(plugin.properties,metrics.getSize(),metrics.nrows,metrics.getIconSize(),model.mode,(event,value)=>send(event,value),()=>view.queueResize(),

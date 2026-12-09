@@ -1,4 +1,5 @@
 import type { DesktopAPI, DesktopWindow } from './types';
+import { createMouseLockIconSvg } from './pointerLockCursor';
 import './welcome.css';
 
 const storageKey = 'vibeos.welcome.showOnBoot.v1';
@@ -172,7 +173,18 @@ export const openWelcome = (api: DesktopAPI): void => {
 					element('p', '', topic.intro),
 					element('p', 'vo-welcome-tip', topic.tip),
 				);
-				if(topic.id === 'start')stopCommits = mountCommits(panel, api);
+				if(topic.id === 'start'){
+					const mouseTip = element('p', 'vo-welcome-tip vo-welcome-mouse-tip');
+					const badge = element('span', 'vo-welcome-icon-badge');
+					badge.append(createMouseLockIconSvg(14));
+					mouseTip.append(
+						document.createTextNode('Click the '),
+						badge,
+						document.createTextNode(' button in the top right of the taskbar (next to the workspace switcher) to lock or unlock your mouse.'),
+					);
+					panel.append(mouseTip);
+					stopCommits = mountCommits(panel, api);
+				}
 				if(topic.action){
 					const action = element('button', 'vo-welcome-link', topic.action.label);
 					action.type = 'button';

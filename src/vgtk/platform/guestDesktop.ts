@@ -81,8 +81,9 @@ export class GuestGarcon implements Garcon{
 	private readonly changeGen?:Int32Array;
 	private appsCache?:Promise<DesktopEntry[]>;
 	constructor(private readonly fs:FileSystem,private readonly env:Readonly<Record<string,string>>){
-		this.dirs=[env.XDG_DATA_HOME||env.HOME+'/.local/share',...(env.XDG_DATA_DIRS||'/usr/local/share:/usr/share').split(':')];
-		this.configDirs=[env.XDG_CONFIG_HOME||env.HOME+'/.config',...(env.XDG_CONFIG_DIRS||'/etc/xdg').split(':')];
+		const home=env.HOME&&env.HOME.startsWith('/')?env.HOME:'/home/user';
+		this.dirs=[env.XDG_DATA_HOME||home+'/.local/share',...(env.XDG_DATA_DIRS||'/usr/local/share:/usr/share').split(':')].filter(p=>p.startsWith('/'));
+		this.configDirs=[env.XDG_CONFIG_HOME||home+'/.config',...(env.XDG_CONFIG_DIRS||'/etc/xdg').split(':')].filter(p=>p.startsWith('/'));
 		this.locale=env.LC_MESSAGES||env.LC_ALL||env.LANG||'C';
 		const buffer=(fs as {changeBuffer?:SharedArrayBuffer}).changeBuffer;
 		if(buffer instanceof SharedArrayBuffer){
@@ -268,7 +269,7 @@ export class GuestGarcon implements Garcon{
 	subscribe(callback:()=>void):()=>void{
 		if(!this.listeners.size){
 			for(const path of [...this.dirs.flatMap(p=>[p+'/applications',p+'/desktop-directories']),...this.configDirs.map(p=>p+'/menus')])
-				this.watches.push(this.fs.watch(path,()=>{
+				if(path.startsWith('/'))this.watches.push(this.fs.watch(path,()=>{
 					this.appsCache=undefined;
 					if(this.shared){
 						for(const key of this.shared.roots.keys())if(key.startsWith(path+'\0'))this.shared.roots.delete(key);

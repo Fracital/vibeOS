@@ -122,6 +122,20 @@
 	color: var(--vgtk-color-insensitive_fg_color, var(--gtk-insensitive-fg, #555));
 }
 
+.vo-welcome-icon-badge {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 20px;
+	height: 20px;
+	margin: 0 2px;
+	vertical-align: -4px;
+	border: 1px solid #c2c9d2;
+	border-radius: 3px;
+	background: #2f343f;
+	color: #f2f2f2;
+}
+
 .vo-welcome-commits {
 	margin-top: 12px;
 }

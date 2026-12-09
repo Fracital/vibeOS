@@ -6,6 +6,7 @@
 import { xfconf, panelPluginTypes, panelWindowDefaults } from './xfconf';
 import type { PanelPluginTypeName, XfconfAtom } from './xfconf';
 import { createDirectoryMenu } from './directoryMenu';
+import { createMouseLockDomButton } from './pointerLockCursor';
 import {
 	formatPanelPosition,
 	panelHideEdge,
@@ -274,6 +275,7 @@ export const createPanelPlugins = (options: PanelPluginsOptions): PanelManager =
 		}
 	};
 	const handles = new Map<number, [HTMLButtonElement, HTMLButtonElement]>();
+	const mouseLockButtons = new Map<number, { element: HTMLButtonElement; destroy: () => void }>();
 	const handlesFor = (id: number): [HTMLButtonElement, HTMLButtonElement] => {
 		let pair = handles.get(id);
 		if (!pair) {
@@ -331,6 +333,14 @@ export const createPanelPlugins = (options: PanelPluginsOptions): PanelManager =
 					children.push(options.leave);
 					leavePlaced = true;
 				}
+				if (type === 'pager') {
+					let lockBtn = mouseLockButtons.get(plugin);
+					if (!lockBtn) {
+						lockBtn = createMouseLockDomButton();
+						mouseLockButtons.set(plugin, lockBtn);
+					}
+					children.push(lockBtn.element);
+				}
 			}
 			const [start, end] = handlesFor(id);
 			element.replaceChildren(...(config.locked ? children : [start, ...children, end]));
@@ -345,6 +355,11 @@ export const createPanelPlugins = (options: PanelPluginsOptions): PanelManager =
 			if (entry.type === 'directorymenu') directoryMenu.dismiss();
 			entry.instance.destroy();
 			instances.delete(plugin);
+		}
+		for (const [plugin, lockBtn] of mouseLockButtons) {
+			if (placed.has(plugin) && instances.get(plugin)?.type === 'pager') continue;
+			lockBtn.destroy();
+			mouseLockButtons.delete(plugin);
 		}
 		layout();
 		options.onChange?.();
