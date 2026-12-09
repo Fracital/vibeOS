@@ -1698,11 +1698,27 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			categories: ['Development', 'IDE', 'TextEditor'],
 			launch: (args) => {
 				const target = args[0]?.trim();
-				void import('../electron/vscodeLauncher').then(({ launchVSCode }) =>
-					launchVSCode(api, {
-						icon: assetUrl('/electron-apps/vscode/icon.png'),
-						...(target ? { folder: target } : {}),
-					})
+				void import('../electron/ideSandboxBridge').then(({ launchIsolatedIde }) =>
+					launchIsolatedIde(
+						api,
+						'vscode',
+						{
+							title: 'Visual Studio Code',
+							icon: '/electron-apps/vscode/icon.png',
+							width: 1120,
+							height: 740,
+							backgroundColor: '#1e1e1e',
+							args,
+							...(target ? { folder: target } : {}),
+						},
+						(localApi) =>
+							import('../electron/vscodeLauncher').then(({ launchVSCode }) =>
+								launchVSCode(localApi, {
+									icon: assetUrl('/electron-apps/vscode/icon.png'),
+									...(target ? { folder: target } : {}),
+								})
+							)
+					)
 				);
 			},
 		},
@@ -1715,8 +1731,23 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			categories: ['Development', 'IDE'],
 			keywords: ['ai', 'chat', 'assistant', 'anthropic', 'claude', 'code', 'llm'],
 			launch: (args) => {
-				void import('../electron/claudeDesktopShim').then(({ launchClaudeDesktop }) =>
-					launchClaudeDesktop(api, args)
+				void import('../electron/ideSandboxBridge').then(({ launchIsolatedIde }) =>
+					launchIsolatedIde(
+						api,
+						'claude',
+						{
+							title: 'Claude',
+							icon: '/electron-apps/claude/icon.png',
+							width: 1120,
+							height: 740,
+							backgroundColor: '#151515',
+							args,
+						},
+						(localApi) =>
+							import('../electron/claudeDesktopShim').then(({ launchClaudeDesktop }) =>
+								launchClaudeDesktop(localApi, args)
+							)
+					)
 				);
 			},
 		},
@@ -1729,7 +1760,24 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			categories: ['Development', 'IDE'],
 			keywords: ['ai', 'agent', 'antigravity', 'ide', 'code', 'workspace'],
 			launch: (args) => {
-				void import('../electron/aiAppsLauncher').then(({ launchAntigravity }) => launchAntigravity(api, args));
+				void import('../electron/ideSandboxBridge').then(({ launchIsolatedIde }) =>
+					launchIsolatedIde(
+						api,
+						'antigravity',
+						{
+							title: 'Antigravity 2.0',
+							icon: '/electron-apps/antigravity/icon.png',
+							width: 1220,
+							height: 780,
+							backgroundColor: '#131314',
+							args,
+						},
+						(localApi) =>
+							import('../electron/aiAppsLauncher').then(({ launchAntigravity }) =>
+								launchAntigravity(localApi, args)
+							)
+					)
+				);
 			},
 		},
 		{
@@ -1741,8 +1789,23 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			categories: ['Development', 'IDE'],
 			keywords: ['ai', 'agent', 'opencode', 'code', 'terminal', 'llm'],
 			launch: (args) => {
-				void import('../electron/opencodeLauncher').then(({ launchOpenCodeDesktop }) =>
-					launchOpenCodeDesktop(api, args)
+				void import('../electron/ideSandboxBridge').then(({ launchIsolatedIde }) =>
+					launchIsolatedIde(
+						api,
+						'opencode',
+						{
+							title: 'OpenCode',
+							icon: '/electron-apps/opencode/icon.png',
+							width: 1180,
+							height: 760,
+							backgroundColor: '#080808',
+							args,
+						},
+						(localApi) =>
+							import('../electron/opencodeLauncher').then(({ launchOpenCodeDesktop }) =>
+								launchOpenCodeDesktop(localApi, args)
+							)
+					)
 				);
 			},
 		},
@@ -1756,11 +1819,27 @@ export function vibeosApplications(api: DesktopAPI): VibeosApp[] {
 			keywords: ['ai', 'agent', 'cursor', 'ide', 'code', 'editor', 'composer', 'byok'],
 			launch: (args) => {
 				const target = args[0]?.trim();
-				void import('../electron/cursorLauncher').then(({ launchCursor }) =>
-					launchCursor(api, {
-						icon: assetUrl('/electron-apps/cursor/icon.png'),
-						...(target ? { folder: target } : {}),
-					})
+				void import('../electron/ideSandboxBridge').then(({ launchIsolatedIde }) =>
+					launchIsolatedIde(
+						api,
+						'cursor',
+						{
+							title: 'Cursor',
+							icon: '/electron-apps/cursor/icon.png',
+							width: 1180,
+							height: 740,
+							backgroundColor: '#181818',
+							args,
+							...(target ? { folder: target } : {}),
+						},
+						(localApi) =>
+							import('../electron/cursorLauncher').then(({ launchCursor }) =>
+								launchCursor(localApi, {
+									icon: assetUrl('/electron-apps/cursor/icon.png'),
+									...(target ? { folder: target } : {}),
+								})
+							)
+					)
 				);
 			},
 		},

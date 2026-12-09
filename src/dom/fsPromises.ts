@@ -9,10 +9,153 @@ export type FileData = string | Uint8Array | ArrayBuffer;
 export type FileOptions = Encoding | { encoding?: Encoding | null; signal?: AbortSignal } | null;
 export type WriteOptions =
 	FileOptions | { encoding?: Encoding | null; flag?: string; signal?: AbortSignal; mode?: number };
+export interface SerializedStats {
+	mode: number;
+	uid: number;
+	gid: number;
+	nlink: number;
+	ino: number;
+	dev: number;
+	rdev: number;
+	blksize: number;
+	blocks: number;
+	size: number;
+	mtimeMs: number;
+	atimeMs: number;
+	ctimeMs: number;
+	birthtimeMs: number;
+	isFile: boolean;
+	isDirectory: boolean;
+	isSymbolicLink: boolean;
+	isCharacterDevice?: boolean;
+}
+
+export interface SerializedDirent {
+	name: string;
+	parentPath: string;
+	isFile: boolean;
+	isDirectory: boolean;
+	isSymbolicLink: boolean;
+}
+
+export interface RemoteFsDelegate {
+	stat(path: string): Promise<SerializedStats>;
+	lstat(path: string): Promise<SerializedStats>;
+	readdir(path: string, options?: { withFileTypes?: boolean; recursive?: boolean }): Promise<string[] | SerializedDirent[]>;
+	readFile(path: string): Promise<Uint8Array>;
+	writeFile(path: string, data: Uint8Array, options?: { flag?: string; mode?: number }): Promise<void>;
+	appendFile(path: string, data: Uint8Array, options?: { flag?: string; mode?: number }): Promise<void>;
+	mkdir(path: string, options?: { recursive?: boolean }): Promise<void>;
+	rm(path: string, options?: { recursive?: boolean; force?: boolean }): Promise<void>;
+	unlink(path: string): Promise<void>;
+	rmdir(path: string, options?: { recursive?: boolean }): Promise<void>;
+	rename(from: string, to: string): Promise<void>;
+	realpath(path: string): Promise<string>;
+	readlink(path: string): Promise<string>;
+	symlink(target: string, path: string): Promise<void>;
+	chmod(path: string, mode: number): Promise<void>;
+	access(path: string, mode?: number): Promise<void>;
+	copyFile(from: string, to: string, mode?: number): Promise<void>;
+	truncate(path: string, length?: number): Promise<void>;
+}
+
+let remoteFsBackendOverride: FSBackend | null = null;
+let remoteFsDelegate: RemoteFsDelegate | null = null;
+
+export function setRemoteFsBackendOverride(override: FSBackend | null): void {
+	remoteFsBackendOverride = override;
+}
+
+export function setRemoteFsDelegate(delegate: RemoteFsDelegate | null): void {
+	remoteFsDelegate = delegate;
+}
+
+export function getRemoteFsDelegate(): RemoteFsDelegate | null {
+	return remoteFsDelegate;
+}
+
+export function serializeStats(st: Stats): SerializedStats {
+	return {
+		mode: st.mode,
+		uid: st.uid,
+		gid: st.gid,
+		nlink: st.nlink,
+		ino: st.ino,
+		dev: st.dev,
+		rdev: st.rdev,
+		blksize: st.blksize,
+		blocks: st.blocks,
+		size: st.size,
+		mtimeMs: st.mtimeMs,
+		atimeMs: st.atimeMs,
+		ctimeMs: st.ctimeMs,
+		birthtimeMs: st.birthtimeMs,
+		isFile: st.isFile(),
+		isDirectory: st.isDirectory(),
+		isSymbolicLink: st.isSymbolicLink(),
+		isCharacterDevice: st.isCharacterDevice(),
+	};
+}
+
+export function serializeDirent(entry: Dirent): SerializedDirent {
+	return {
+		name: entry.name,
+		parentPath: entry.parentPath,
+		isFile: entry.isFile(),
+		isDirectory: entry.isDirectory(),
+		isSymbolicLink: entry.isSymbolicLink(),
+	};
+}
+
+const wrapSerializedStat = (info: SerializedStats): Stats => ({
+	mode: info.mode,
+	uid: info.uid,
+	gid: info.gid,
+	nlink: info.nlink,
+	ino: info.ino,
+	dev: info.dev,
+	rdev: info.rdev,
+	blksize: info.blksize,
+	blocks: info.blocks,
+	size: info.size,
+	mtimeMs: info.mtimeMs,
+	atimeMs: info.atimeMs,
+	ctimeMs: info.ctimeMs,
+	birthtimeMs: info.birthtimeMs,
+	mtime: new Date(info.mtimeMs),
+	atime: new Date(info.atimeMs),
+	ctime: new Date(info.ctimeMs),
+	birthtime: new Date(info.birthtimeMs),
+	isFile: () => info.isFile,
+	isDirectory: () => info.isDirectory,
+	isSymbolicLink: () => info.isSymbolicLink,
+	isCharacterDevice: () => Boolean(info.isCharacterDevice),
+	isBlockDevice: () => false,
+	isFIFO: () => false,
+	isSocket: () => false,
+});
+
+const wrapSerializedDirent = (entry: SerializedDirent): Dirent => ({
+	name: entry.name,
+	parentPath: entry.parentPath,
+	isFile: () => entry.isFile,
+	isDirectory: () => entry.isDirectory,
+	isSymbolicLink: () => entry.isSymbolicLink,
+});
+
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-const backend = async (): Promise<FSBackend> => (await getKernel()).fs;
+const backend = async (): Promise<FSBackend> => remoteFsBackendOverride ?? (await getKernel()).fs;
 const vfs = async () => (await getKernel()).vfs;
+const pathExists = async (absolute: string): Promise<boolean> => {
+	if (remoteFsDelegate) {
+		return remoteFsDelegate.stat(absolute).then(
+			() => true,
+			() => false
+		);
+	}
+	return (await backend()).exists(absolute);
+};
 const encoding = (options?: FileOptions): Encoding | null => {
 	const format = typeof options === 'string' ? options : (options?.encoding ?? null);
 	if (format !== null && !['utf8', 'utf-8', 'hex', 'base64'].includes(format))
@@ -82,7 +225,10 @@ export async function readFile(path: string | URL, options?: FileOptions): Promi
 	const format = encoding(options);
 	const signal = signalOf(options);
 	checkAborted(signal);
-	const data = await (await backend()).readFileBytes(resolvePath(path));
+	const absolute = resolvePath(path);
+	const data = remoteFsDelegate
+		? await remoteFsDelegate.readFile(absolute)
+		: await (await backend()).readFileBytes(absolute);
 	checkAborted(signal);
 	return format ? fromBytes(data, format) : data;
 }
@@ -91,7 +237,6 @@ export const writeFile = async (path: string | URL, data: FileData, options?: Wr
 	const signal = signalOf(options);
 	checkAborted(signal);
 	const bytes = toBytes(data, format);
-	const fs = await backend();
 	const absolute = resolvePath(path);
 	const flags = typeof options === 'object' && options !== null && 'flag' in options ? options.flag : undefined;
 	const mode = typeof options === 'object' && options !== null && 'mode' in options ? options.mode : undefined;
@@ -99,6 +244,12 @@ export const writeFile = async (path: string | URL, data: FileData, options?: Wr
 		throw new RangeError('Invalid file mode');
 	if (flags !== undefined && !['w', 'wx', 'a', 'ax'].includes(flags))
 		throw Error('ENOSYS: writeFile flag ' + flags + ' is unsupported');
+	if (remoteFsDelegate) {
+		await remoteFsDelegate.writeFile(absolute, bytes, { flag: flags, mode });
+		checkAborted(signal);
+		return;
+	}
+	const fs = await backend();
 	const existed = await fs.exists(absolute);
 	if ((flags === 'wx' || flags === 'ax') && existed) throw Error('EEXIST: ' + absolute);
 	if (flags === 'a' || flags === 'ax') {
@@ -119,6 +270,11 @@ export const appendFile = async (path: string | URL, data: FileData, options?: W
 	if (flags !== undefined && !['a', 'ax'].includes(flags))
 		throw Error('ENOSYS: appendFile flag ' + flags + ' is unsupported');
 	const mode = typeof options === 'object' && options !== null && 'mode' in options ? options.mode : undefined;
+	if (remoteFsDelegate) {
+		await remoteFsDelegate.appendFile(resolvePath(path), toBytes(data, format), { flag: flags, mode });
+		checkAborted(signal);
+		return;
+	}
 	if (mode !== undefined) return writeFile(path, data, { ...(options as object), flag: flags ?? 'a' });
 	const fs = await backend();
 	const handle = await fs.openHandle(
@@ -185,8 +341,13 @@ export async function readdir(
 	path: string | URL,
 	options?: { withFileTypes?: boolean; recursive?: boolean }
 ): Promise<string[] | Dirent[]> {
-	const fs = await backend();
 	const parent = resolvePath(path);
+	if (remoteFsDelegate) {
+		const res = await remoteFsDelegate.readdir(parent, options);
+		if (!options?.withFileTypes) return res as string[];
+		return (res as SerializedDirent[]).map(wrapSerializedDirent);
+	}
+	const fs = await backend();
 	const entries: Array<{ name: string; parentPath: string; info: Awaited<ReturnType<FSBackend['stat']>> }> = [];
 	const walk = async (directory: string, depth: number): Promise<void> => {
 		if (depth > 256) throw Error('ELOOP: maximum directory depth exceeded');
@@ -214,8 +375,12 @@ export async function readdir(
 	}));
 }
 export const mkdir = async (path: string | URL, options?: { recursive?: boolean }): Promise<void> => {
-	const fs = await backend();
 	const absolute = resolvePath(path);
+	if (remoteFsDelegate) {
+		await remoteFsDelegate.mkdir(absolute, options);
+		return;
+	}
+	const fs = await backend();
 	if (options?.recursive && (await fs.exists(absolute))) {
 		if (!(await fs.stat(absolute)).isDirectory) throw Error('ENOTDIR: ' + absolute);
 		return;
@@ -223,9 +388,13 @@ export const mkdir = async (path: string | URL, options?: { recursive?: boolean 
 	await fs.mkdir(absolute, { recursive: !!options?.recursive });
 };
 export const rm = async (path: string | URL, options?: { recursive?: boolean; force?: boolean }): Promise<void> => {
-	const fs = await backend();
 	const absolute = resolvePath(path);
 	if (absolute === '/') throw Error('EPERM: cannot remove virtual root');
+	if (remoteFsDelegate) {
+		await remoteFsDelegate.rm(absolute, options);
+		return;
+	}
+	const fs = await backend();
 	const present = await (fs.lstat ?? fs.stat)(absolute).then(
 		() => true,
 		() => false
@@ -245,10 +414,14 @@ export const rm = async (path: string | URL, options?: { recursive?: boolean; fo
 	};
 	await removeChildren(absolute);
 };
-export const unlink = (path: string | URL): Promise<void> => rm(path);
-export const rmdir = (path: string | URL, options?: { recursive?: boolean }): Promise<void> => rm(path, options);
+export const unlink = (path: string | URL): Promise<void> =>
+	remoteFsDelegate ? remoteFsDelegate.unlink(resolvePath(path)) : rm(path);
+export const rmdir = (path: string | URL, options?: { recursive?: boolean }): Promise<void> =>
+	remoteFsDelegate ? remoteFsDelegate.rmdir(resolvePath(path), options) : rm(path, options);
 export const rename = async (from: string | URL, to: string | URL): Promise<void> =>
-	(await backend()).rename(resolvePath(from), resolvePath(to));
+	remoteFsDelegate
+		? remoteFsDelegate.rename(resolvePath(from), resolvePath(to))
+		: (await backend()).rename(resolvePath(from), resolvePath(to));
 export interface Stats {
 	mode: number;
 	uid: number;
@@ -308,21 +481,34 @@ const wrapStat = (info: RawStat): Stats => ({
 	isSocket: () => false,
 });
 export const stat = async (path: string | URL): Promise<Stats> =>
-	wrapStat(await (await backend()).stat(resolvePath(path)));
+	remoteFsDelegate
+		? wrapSerializedStat(await remoteFsDelegate.stat(resolvePath(path)))
+		: wrapStat(await (await backend()).stat(resolvePath(path)));
 export const lstat = async (path: string | URL): Promise<Stats> =>
-	wrapStat(await (await vfs()).lstat(resolvePath(path)));
+	remoteFsDelegate
+		? wrapSerializedStat(await remoteFsDelegate.lstat(resolvePath(path)))
+		: wrapStat(await (await vfs()).lstat(resolvePath(path)));
 // Permission checks are made as the desktop user (uid 1000), the same
 // identity guest processes run as, against the VFS mode bits.
-export const access = async (path: string | URL, mode = constants.F_OK): Promise<void> => {
+export const access = async (path: string | URL, mode: number = constants.F_OK): Promise<void> => {
 	if (!Number.isInteger(mode) || mode < 0 || (mode & ~7) !== 0) throw new TypeError('Invalid access mode');
+	if (remoteFsDelegate) {
+		await remoteFsDelegate.access(resolvePath(path), mode);
+		return;
+	}
 	await (await vfs()).access(resolvePath(path), mode, DESKTOP_USER);
 };
-export const realpath = async (path: string | URL): Promise<string> => (await vfs()).realpath(resolvePath(path));
+export const realpath = async (path: string | URL): Promise<string> =>
+	remoteFsDelegate ? remoteFsDelegate.realpath(resolvePath(path)) : (await vfs()).realpath(resolvePath(path));
 export const copyFile = async (from: string | URL, to: string | URL, mode = 0): Promise<void> => {
 	if (!Number.isInteger(mode) || mode < 0 || (mode & ~constants.COPYFILE_EXCL) !== 0)
 		throw Error('ENOSYS: unsupported copyFile flags');
 	const source = resolvePath(from);
 	const destination = resolvePath(to);
+	if (remoteFsDelegate) {
+		await remoteFsDelegate.copyFile(source, destination, mode);
+		return;
+	}
 	if (source === destination) throw Error('EINVAL: source and destination are identical');
 	if ((await stat(source)).isDirectory()) throw Error('EISDIR: cannot copy a directory as a file');
 	const fs = await backend();
@@ -351,22 +537,21 @@ export const cp = async (from: string | URL, to: string | URL, options: CpOption
 		(!Number.isInteger(options.mode) || options.mode < 0 || (options.mode & ~constants.COPYFILE_EXCL) !== 0)
 	)
 		throw Error('ENOSYS: unsupported copy mode');
-	const fs = await backend();
 	const copy = async (left: string, right: string, depth: number): Promise<void> => {
 		if (depth > 256) throw Error('ELOOP: maximum directory depth exceeded');
 		if (options.filter && !(await options.filter(left, right))) return;
-		const info = await fs.stat(left);
-		if (info.isDirectory) {
+		const info = await stat(left);
+		if (info.isDirectory()) {
 			if (!options.recursive) throw Error('EISDIR: recursive copy required');
-			if (await fs.exists(right)) {
-				if (!(await fs.stat(right)).isDirectory) throw Error('ENOTDIR: destination exists as a file');
-			} else await fs.mkdir(right, { recursive: true });
-			for (const name of await fs.readdir(left))
+			if (await pathExists(right)) {
+				if (!(await stat(right)).isDirectory()) throw Error('ENOTDIR: destination exists as a file');
+			} else await mkdir(right, { recursive: true });
+			for (const name of await readdir(left))
 				await copy(resolvePath(name, left), resolvePath(name, right), depth + 1);
 			return;
 		}
-		if (await fs.exists(right)) {
-			if ((await fs.stat(right)).isDirectory) throw Error('EISDIR: destination is a directory');
+		if (await pathExists(right)) {
+			if ((await stat(right)).isDirectory()) throw Error('EISDIR: destination is a directory');
 			if (options.force === false) {
 				if (options.errorOnExist) throw Error('EEXIST: destination already exists: ' + right);
 				return;
@@ -383,19 +568,24 @@ export const mkdtemp = async (prefix: string): Promise<string> => {
 			.join('')
 			.slice(0, 6);
 		const name = resolvePath(prefix + suffix);
-		if (await (await backend()).exists(name)) continue;
+		if (await pathExists(name)) continue;
 		await mkdir(name);
 		return name;
 	}
 	throw Error('EEXIST: unable to create a unique temp directory');
 };
-export const readlink = async (path: string | URL): Promise<string> => (await vfs()).readlink(resolvePath(path));
+export const readlink = async (path: string | URL): Promise<string> =>
+	remoteFsDelegate ? remoteFsDelegate.readlink(resolvePath(path)) : (await vfs()).readlink(resolvePath(path));
 export const symlink = async (target: string, path: string | URL): Promise<void> =>
-	(await vfs()).symlink(target, resolvePath(path));
+	remoteFsDelegate ? remoteFsDelegate.symlink(target, resolvePath(path)) : (await vfs()).symlink(target, resolvePath(path));
 // The host API acts with the privileges of the kernel. Modes and owners are
 // stored in the guest inode journal; there is no host OS uid behind them.
 export const chmod = async (path: string | URL, mode: number): Promise<void> => {
 	if (!Number.isInteger(mode) || mode < 0 || mode > 0o7777) throw new RangeError('Invalid file mode');
+	if (remoteFsDelegate) {
+		await remoteFsDelegate.chmod(resolvePath(path), mode);
+		return;
+	}
 	await (await vfs()).chmod(resolvePath(path), mode);
 };
 const unsupported = (operation: string): never => {
@@ -448,6 +638,10 @@ export const statfs = async (path: string | URL): Promise<StatFs> => {
 };
 export const truncate = async (path: string | URL, length = 0): Promise<void> => {
 	if (!Number.isSafeInteger(length) || length < 0) throw new RangeError('Invalid file length');
+	if (remoteFsDelegate) {
+		await remoteFsDelegate.truncate(resolvePath(path), length);
+		return;
+	}
 	const handle = await open(path, 'r+');
 	try {
 		await handle.truncate(length);
@@ -477,8 +671,10 @@ export const watch = (path: string | URL, options: WatchOptions = {}): AsyncIter
 		options.signal?.removeEventListener('abort', close);
 		for (const waiter of waiters.splice(0)) waiter({ done: true, value: undefined });
 	};
-	const setup = backend()
-		.then((fs) => {
+	const setup = remoteFsDelegate && !remoteFsBackendOverride
+		? Promise.resolve()
+		: backend()
+				.then((fs) => {
 			if (stopped) return;
 			unsubscribe = fs.subscribe((mutation) => {
 				const paths = [mutation.path, mutation.previousPath].filter((value): value is string => !!value);
@@ -546,7 +742,7 @@ export const glob = async function* (
 		const escape = (part: string): string => part.replace(/[|\\{}()[\]^$+.]|\*/g, '\\$&');
 		const walk = async function* (directory: string, offset: number): AsyncGenerator<string> {
 			if (offset === segments.length) {
-				if (await (await backend()).exists(directory)) yield directory;
+				if (await pathExists(directory)) yield directory;
 				return;
 			}
 			const part = segments[offset];
@@ -581,7 +777,7 @@ export const glob = async function* (
 					} catch {
 						/* missing path */
 					}
-				} else if (await (await backend()).exists(child)) yield child;
+				} else if (await pathExists(child)) yield child;
 			}
 		};
 		for await (const found of walk(start, 0)) {

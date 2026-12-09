@@ -27,6 +27,7 @@ import { nativeEnabled } from '../dom/variant';
 				    bytes without a second download. */}
 				<script is:inline>
 					(function(){
+						if(/(?:^|[?&])vibeos_ide_runner=1(?:&|$)/.test(location.search))return;
 						var el=document.getElementById('vibeos-native-pointer');
 						var base='/native/session/';
 						try{var p=el&&JSON.parse(el.textContent||'');if(p&&typeof p.base==='string')base=p.base;}catch(e){}

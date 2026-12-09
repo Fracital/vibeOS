@@ -195,6 +195,10 @@ const xfwmWindowOps = new WeakMap<HTMLElement, XfwmWindowOps>();
 // host: the page that embeds the desktop (src/dom/embed.ts), whose tabs the browser shows
 export function bootDesktop(host?: BrowserHost): DesktopAPI | null {
 	if (typeof location !== 'undefined' && location.pathname.startsWith('/electron-apps/vscode/app/')) return null;
+	if (typeof location !== 'undefined' && new URLSearchParams(location.search).get('vibeos_ide_runner') === '1') {
+		void import('../electron/ideRunnerClient').then((m) => m.bootIdeRunnerClient());
+		return null;
+	}
 	const root = document.getElementById('vibeos-root');
 	if(!root)throw new Error('Missing desktop root');
 	if(root.dataset.booted === 'true')return null;
